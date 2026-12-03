@@ -102,13 +102,21 @@ foreach(
         if(_gpu STREQUAL "gfx942")
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
-        set(_direct_cases)
+        set(_transfer_cases)
         if(_legacy)
-            set(_direct_cases
+            set(_transfer_cases
                 direct_lds_correct
                 direct_lds_racy
                 direct_lds_overlap
                 direct_lds_adjacent
+            )
+        elseif(_gpu STREQUAL "gfx1250")
+            set(_transfer_cases
+                async_to_lds_correct
+                async_to_lds_racy
+                async_to_lds_overlap
+                async_to_lds_adjacent
+                async_to_lds_bounds
             )
         endif()
         foreach(
@@ -130,7 +138,7 @@ foreach(
                 dense-sites
                 ${_names}
                 ${_barrier_cases}
-                ${_direct_cases}
+                ${_transfer_cases}
                 ${_target_recording_cases}
                 ${_uniform_store_cases}
         )
@@ -159,24 +167,30 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case IN_LIST _direct_cases)
+            if(_case IN_LIST _transfer_cases)
                 set(_case_number 1)
-                set(_source fixtures/direct_lds.s)
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})
-                set(_group_options -DCONSAN_DIRECT_LDS_BYTES=256)
+                if(_gpu STREQUAL "gfx1250")
+                    set(_source fixtures/async_to_lds.s)
+                else()
+                    set(_source fixtures/direct_lds.s)
+                    set(_group_options -DCONSAN_DIRECT_LDS_BYTES=256)
+                endif()
                 if(_gpu STREQUAL "gfx950")
                     set(_group_options
                         -DCONSAN_DIRECT_LDS_BYTES=1280
                         -DCONSAN_DIRECT_B128=1
                     )
                 endif()
-                if(_case STREQUAL "direct_lds_correct")
+                if(_case MATCHES "_correct$")
                     set(_layout_options -DCONSAN_ORDERED=1)
-                elseif(_case MATCHES "_(overlap|adjacent)$")
+                elseif(_case MATCHES "_(overlap|adjacent|bounds)$")
                     set(_layout_options -DCONSAN_SPARSE=1)
                     if(_case MATCHES "_adjacent$")
                         list(APPEND _layout_options -DCONSAN_ADJACENT=1)
+                    elseif(_case MATCHES "_bounds$")
+                        list(APPEND _layout_options -DCONSAN_ASYNC_BOUNDS=1)
                     endif()
                 endif()
             elseif(_case IN_LIST _target_recording_cases)
