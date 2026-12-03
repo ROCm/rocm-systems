@@ -695,12 +695,15 @@ TEST(Cdna4MatrixControlTest, DenseF32AndBf16ClampFiniteOverflowOnly) {
           {.vdst = DST_OFF, .src0 = 256 + A_OFF, .src1 = 256 + B_OFF, .src2 = 256 + INDEX_OFF});
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
       ASSERT_NE(instruction, nullptr);
+      // On MI350X (gfx950), dense BF16 MFMA clamps finite overflow to +/-FLT_MAX
+      // under MODE.FP16_OVFL, whereas dense F32 MFMA ignores MODE.FP16_OVFL and
+      // rounds finite overflow to +/-Inf.
       struct Case {
         uint32_t a, c, normal, clamped;
       };
       const Case cases[] = {
-          {bf16 ? 0x7f7f7f7fu : 0x7f7fffffu, 0, 0x7f800000, 0x7f7fffff},
-          {bf16 ? 0xff7fff7fu : 0xff7fffffu, 0, 0xff800000, 0xff7fffff},
+          {bf16 ? 0x7f7f7f7fu : 0x7f7fffffu, 0, 0x7f800000, bf16 ? 0x7f7fffffu : 0x7f800000u},
+          {bf16 ? 0xff7fff7fu : 0xff7fffffu, 0, 0xff800000, bf16 ? 0xff7fffffu : 0xff800000u},
           {bf16 ? 0x7f807f80u : 0x7f800000u, 0, 0x7f800000, 0x7f800000},
           {0, 0xff800000, 0xff800000, 0xff800000},
       };
@@ -723,28 +726,43 @@ TEST(Cdna4MatrixControlTest, DenseF32AndBf16ClampFiniteOverflowOnly) {
       }
     }
 
-    // CBSZ=1 broadcasts one half of A to both halves of the result.
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      fx.cu->write_vgpr(fx.vbase + A_OFF, lane, lane < 32 ? 0x7f7fffffu : 0x7f800000u);
-      fx.cu->write_vgpr(fx.vbase + B_OFF, lane, 0x40000000u);
-      fx.cu->write_vgpr(fx.vbase + INDEX_OFF, lane, 0);
-    }
-    fx.wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
-    for (uint8_t abid : {0, 1}) {
-      SCOPED_TRACE(::testing::Message() << "ABID=" << unsigned(abid) << " scalar=" << force_scalar);
-      auto words =
-          cdna4::build_vop3p_mfma(cdna4::kVMfmaF324x4x116bF32Vop3pMfma, {.vdst = DST_OFF,
-                                                                         .cbsz = 1,
-                                                                         .abid = abid,
-                                                                         .src0 = 256 + A_OFF,
-                                                                         .src1 = 256 + B_OFF,
-                                                                         .src2 = 256 + INDEX_OFF});
-      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
-      ASSERT_NE(instruction, nullptr);
-      ASSERT_TRUE(fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded());
-      const uint32_t expected = abid ? 0x7f800000u : 0x7f7fffffu;
-      for (uint32_t lane : {0u, 32u}) {
-        EXPECT_EQ(fx.cu->read_vgpr(fx.vbase + DST_OFF, lane), expected);
+    // CBSZ=1 selects one four-lane A block in each adjacent pair. gfx950
+    // saturates finite BF16 overflow, but preserves infinities read from A.
+    for (bool bf16 : {false, true}) {
+      const uint16_t opcode =
+          bf16 ? cdna4::kVMfmaF324x4x416bBf16Vop3pMfma : cdna4::kVMfmaF324x4x116bF32Vop3pMfma;
+      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+        const bool second_block = (lane & 4) != 0;
+        const uint32_t a = bf16 ? (second_block ? 0x7f807f80u : 0x7f7f7f7fu)
+                                : (second_block ? 0x7f7fffffu : 0x3f800000u);
+        for (uint32_t reg = 0; reg < (bf16 ? 2u : 1u); ++reg) {
+          fx.cu->write_vgpr(fx.vbase + A_OFF + reg, lane, a);
+          fx.cu->write_vgpr(fx.vbase + B_OFF + reg, lane, bf16 ? 0x40004000u : 0x40000000u);
+        }
+        for (uint32_t reg = 0; reg < 4; ++reg) {
+          fx.cu->write_vgpr(fx.vbase + INDEX_OFF + reg, lane, 0);
+        }
+      }
+      fx.wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
+      for (uint8_t abid : {0, 1}) {
+        SCOPED_TRACE(::testing::Message() << "BF16=" << bf16 << " ABID=" << unsigned(abid)
+                                          << " scalar=" << force_scalar);
+        const auto words = cdna4::build_vop3p_mfma(opcode, {.vdst = DST_OFF,
+                                                            .cbsz = 1,
+                                                            .abid = abid,
+                                                            .src0 = 256 + A_OFF,
+                                                            .src1 = 256 + B_OFF,
+                                                            .src2 = 256 + INDEX_OFF});
+        std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+        ASSERT_NE(instruction, nullptr);
+        ASSERT_TRUE(fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded());
+        const uint32_t expected = abid ? 0x7f800000u : bf16 ? 0x7f7fffffu : 0x40000000u;
+        for (uint32_t reg = 0; reg < 4; ++reg) {
+          for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+            EXPECT_EQ(fx.cu->read_vgpr(fx.vbase + DST_OFF + reg, lane), expected)
+                << "reg=" << reg << " lane=" << lane;
+          }
+        }
       }
     }
   }

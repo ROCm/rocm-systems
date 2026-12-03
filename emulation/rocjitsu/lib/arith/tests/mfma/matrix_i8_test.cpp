@@ -5,11 +5,13 @@
 #include "common/cpu.h"
 #include "common/integer.h"
 #include "common/semantics.h"
+#include "mfma/broadcast_test.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
 #include <array>
 #include <bit>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <random>
 #include <vector>
@@ -225,9 +227,9 @@ TEST(DenseIntegerMatrix, SingleBatchBlgpBroadcastPreservedOnGfx942Only) {
 }
 
 TEST(DenseIntegerMatrix, MfmaK4OverflowModeSaturatesSignedResults) {
-  arithmetic<32, 4, 2>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64, /*saturate_mfma=*/true);
-  arithmetic<16, 4, 4>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64, /*saturate_mfma=*/true);
-  arithmetic<4, 4, 16>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64, /*saturate_mfma=*/true);
+  arithmetic<32, 4, 2, false, 32>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64, /*saturate_mfma=*/true);
+  arithmetic<16, 4, 4, false, 16>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64, /*saturate_mfma=*/true);
+  arithmetic<4, 4, 16, false, 4>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64, /*saturate_mfma=*/true);
 }
 
 TEST(DenseIntegerMatrix, MfmaK4PreservesPartiallyOverlappingAccumulators) {
@@ -317,13 +319,13 @@ TEST(DenseIntegerMatrix, MfmaGfx950PerPassSaturationWideShapes) {
 }
 
 TEST(DenseIntegerMatrix, mfma_i32_32x32x4_2b_i8_w64) {
-  arithmetic<32, 4, 2>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64);
+  arithmetic<32, 4, 2, false, 32>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x4_4b_i8_w64) {
-  arithmetic<16, 4, 4>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64);
+  arithmetic<16, 4, 4, false, 16>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64);
 }
 TEST(DenseIntegerMatrix, mfma_i32_4x4x4_16b_i8_w64) {
-  arithmetic<4, 4, 16>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64);
+  arithmetic<4, 4, 16, false, 4>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x16_i8_w64) {
   arithmetic<32, 16, 1>(rj_arith_v_mfma_i32_32x32x16_i8_w64);
@@ -377,3 +379,10 @@ TEST(DenseIntegerMatrix, mfma_i32_16x16x16_i8_w64_gfx90a) {
   arithmetic<16, 16, 1, false, 16, true>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a);
 }
 } // namespace
+
+TEST(MfmaBroadcast, I8HardwareCapture) {
+  const auto encode = [](int value) { return uint32_t(value) * 0x01010101u; };
+  expect_hardware_broadcast<4, 4, 8, true>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64, encode);
+  expect_hardware_broadcast<16, 4, 8, true>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64, encode);
+  expect_hardware_broadcast<32, 4, 8, true>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64, encode);
+}

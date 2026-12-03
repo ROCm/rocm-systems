@@ -936,6 +936,9 @@ void VMovB16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t modifiers = (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) |
                              ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
                              ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u);
+  if (inst_.src0 >= 256 && amdgpu::arith::try_move_vgpr_half(wf, vdst, src0, modifiers)) {
+    return;
+  }
   amdgpu::arith::execute_integer16<1>(wf, rj_arith_v_mov_b16_w32, rj_arith_v_mov_b16_w64,
                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0);
 }
@@ -966,6 +969,9 @@ RJ_NOINLINE void VMovB16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
   const uint64_t modifiers = (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u) |
                              ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
                              ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u);
+  if (inst_.src0 >= 256 && amdgpu::arith::try_move_vgpr_half(wf, vdst, src0, modifiers)) {
+    return;
+  }
   amdgpu::arith::execute_integer16<1>(wf, rj_arith_v_mov_b16_w32, rj_arith_v_mov_b16_w64,
                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0);
   dpp_write_mask_scope_.restore();
@@ -3743,9 +3749,15 @@ void VCndmaskB32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |
       ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) | ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u);
-  amdgpu::arith::execute_conditional<false>(
-      *this, wf, rj_arith_v_cndmask_b32_w32, rj_arith_v_cndmask_b32_w64, wf.cu().arithmetic_flags(),
-      modifiers, vdst, src0, src1, amdgpu::read_wave_mask_scalar(src2, wf));
+  const uint64_t condition_mask = amdgpu::read_wave_mask_scalar(src2, wf);
+  if (!modifiers && inst_.src0 == OPR_SRC_NEG_INT_MIN &&
+      inst_.src1 == inst_.vdst + OPR_SRC_VGPR_MIN &&
+      amdgpu::arith::try_cndmask_inplace_ones(wf, vdst, src1, condition_mask)) {
+    return;
+  }
+  amdgpu::arith::execute_conditional<false>(*this, wf, rj_arith_v_cndmask_b32_w32,
+                                            rj_arith_v_cndmask_b32_w64, wf.cu().arithmetic_flags(),
+                                            modifiers, vdst, src0, src1, condition_mask);
 }
 
 RJ_NOINLINE void VCndmaskB32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -3774,9 +3786,15 @@ RJ_NOINLINE void VCndmaskB32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
   uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |
       ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) | ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u);
-  amdgpu::arith::execute_conditional<false>(
-      *this, wf, rj_arith_v_cndmask_b32_w32, rj_arith_v_cndmask_b32_w64, wf.cu().arithmetic_flags(),
-      modifiers, vdst, src0, src1, amdgpu::read_wave_mask_scalar(src2, wf));
+  const uint64_t condition_mask = amdgpu::read_wave_mask_scalar(src2, wf);
+  if (!modifiers && inst_.src0 == OPR_SRC_NEG_INT_MIN &&
+      inst_.src1 == inst_.vdst + OPR_SRC_VGPR_MIN &&
+      amdgpu::arith::try_cndmask_inplace_ones(wf, vdst, src1, condition_mask)) {
+    return;
+  }
+  amdgpu::arith::execute_conditional<false>(*this, wf, rj_arith_v_cndmask_b32_w32,
+                                            rj_arith_v_cndmask_b32_w64, wf.cu().arithmetic_flags(),
+                                            modifiers, vdst, src0, src1, condition_mask);
   dpp_write_mask_scope_.restore();
 }
 
@@ -6982,6 +7000,10 @@ void VAddLshlU32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
+  if (!inst_.clamp && inst_.src0 <= OPR_SRC_SGPR_MAX && inst_.src2 == OPR_SRC_POS_INT_MIN + 2 &&
+      amdgpu::arith::try_add_shift2(wf, vdst, src0, src1)) {
+    return;
+  }
   amdgpu::arith::execute_ternary32(wf, rj_arith_v_add_lshl_u32_w32, rj_arith_v_add_lshl_u32_w64,
                                    wf.cu().arithmetic_flags(),
                                    inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u, vdst, src0, src1, src2);
@@ -7006,6 +7028,10 @@ RJ_NOINLINE void VAddLshlU32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
   if (inst_.src0 == amdgpu::SRC_DPP) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
+  }
+  if (!inst_.clamp && inst_.src0 <= OPR_SRC_SGPR_MAX && inst_.src2 == OPR_SRC_POS_INT_MIN + 2 &&
+      amdgpu::arith::try_add_shift2(wf, vdst, src0, src1)) {
+    return;
   }
   amdgpu::arith::execute_ternary32(wf, rj_arith_v_add_lshl_u32_w32, rj_arith_v_add_lshl_u32_w64,
                                    wf.cu().arithmetic_flags(),
