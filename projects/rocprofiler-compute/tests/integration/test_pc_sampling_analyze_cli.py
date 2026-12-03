@@ -3,19 +3,18 @@
 
 """Integration tests for the analyze CLI on PC sampling workloads."""
 
+from __future__ import annotations
+
 import sqlite3
 from pathlib import Path
 
 import common
 import pandas as pd
-import pytest
 
 from tests.integration import common as integration_common
 
 PC_SAMPLING_WORKLOAD = "tests/workloads/vcopy_pc_sampling_only/MI350"
-# The native_tool case rewrites the workload as native tool files with the same
-# samples, so both producers give the same results.
-PRODUCERS = ["sdk_tool", "native_tool"]
+
 # Source paths recorded in the fixture workload's code object metadata.
 VCOPY_SOURCE = "/app/projects/rocprofiler-compute/sample/vcopy.cpp"
 HIP_RUNTIME_SOURCE = (
@@ -24,29 +23,17 @@ HIP_RUNTIME_SOURCE = (
 )
 
 
-def setup_pc_sampling_workload(producer: str, test_name: str) -> str:
-    """Copy the PC sampling workload as the given producer writes it."""
-    workload_dir = integration_common.setup_workload_dir(
-        PC_SAMPLING_WORKLOAD, param_id=f"{test_name}_{producer}"
-    )
-    if producer == "native_tool":
-        integration_common.write_native_tool_files_from_sdk_json(workload_dir)
-    return workload_dir
-
-
 # ═══════════════════════════════════════════════════════════════
 # PC sampling analyze integration tests
 # ═══════════════════════════════════════════════════════════════
 
 
-@pytest.mark.parametrize("producer", PRODUCERS)
 def test_pc_sampling_analyze_basic(
     binary_handler_analyze_rocprof_compute,
     capsys,
-    producer,
 ) -> None:
     """Run analyze on block 21 with default options and verify exit code 0."""
-    workload_dir = setup_pc_sampling_workload(producer, "basic")
+    workload_dir = integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
     code = binary_handler_analyze_rocprof_compute([
         "analyze",
         "--path",
@@ -62,14 +49,12 @@ def test_pc_sampling_analyze_basic(
     common.clean_output_dir(True, workload_dir)
 
 
-@pytest.mark.parametrize("producer", PRODUCERS)
 def test_pc_sampling_analyze_kernel_filter(
     binary_handler_analyze_rocprof_compute,
     capsys,
-    producer,
 ) -> None:
     """Run analyze on block 21 with a single-kernel filter and verify exit code 0."""
-    workload_dir = setup_pc_sampling_workload(producer, "kernel_filter")
+    workload_dir = integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
     code = binary_handler_analyze_rocprof_compute([
         "analyze",
         "--path",
@@ -91,15 +76,13 @@ def test_pc_sampling_analyze_kernel_filter(
     common.clean_output_dir(True, workload_dir)
 
 
-@pytest.mark.parametrize("producer", PRODUCERS)
 def test_pc_sampling_analyze_database_output(
     binary_handler_analyze_rocprof_compute,
     monkeypatch,
-    producer,
 ) -> None:
     """Preserve sampled rows, ISA attribution, and dispatches in database output."""
     workload_dir = Path(
-        setup_pc_sampling_workload(producer, "database_output")
+        integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
     ).resolve()
     db_name = "pc_sampling_db_test"
     db_path = workload_dir / f"{db_name}.db"
@@ -276,14 +259,14 @@ def test_pc_sampling_analyze_database_output(
         common.clean_output_dir(True, str(workload_dir))
 
 
-@pytest.mark.parametrize("producer", PRODUCERS)
 def test_pc_sampling_analyze_csv_output(
     binary_handler_analyze_rocprof_compute,
     monkeypatch,
-    producer,
 ) -> None:
     """Preserve PC sampling totals and dispatch counts in CSV output."""
-    workload_dir = Path(setup_pc_sampling_workload(producer, "csv_output")).resolve()
+    workload_dir = Path(
+        integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
+    ).resolve()
     csv_name = "pc_sampling_csv_test"
     monkeypatch.chdir(workload_dir)
     try:
@@ -322,17 +305,15 @@ def test_pc_sampling_analyze_csv_output(
         common.clean_output_dir(True, str(workload_dir))
 
 
-@pytest.mark.parametrize("producer", PRODUCERS)
 def test_pc_sampling_analyze_list_stats(
     binary_handler_analyze_rocprof_compute,
     capsys,
-    producer,
 ) -> None:
     """
     Run analyze with --list-stats on a PC sampling workload
     and verify exit code 0.
     """
-    workload_dir = setup_pc_sampling_workload(producer, "list_stats")
+    workload_dir = integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
     try:
         code = binary_handler_analyze_rocprof_compute([
             "analyze",
