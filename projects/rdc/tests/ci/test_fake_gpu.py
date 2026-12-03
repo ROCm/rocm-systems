@@ -62,8 +62,6 @@ UNREACHED_APIS = {
     "amdsmi_get_afids_from_cper": "needs CPER records; the fake reports none by default",
     "amdsmi_get_gpu_accelerator_partition_profile_config": "partition profile query",
     "amdsmi_get_gpu_compute_process_gpus": "needs processes; the fake reports none by default",
-    "amdsmi_set_gpu_perf_level": "rdci config --clear resets the performance level only when "
-    "the reported maximum clock differs from the top supported frequency; the fake's are equal",
     "amdsmi_reset_gpu": "policy reset action needs a breached threshold",
 }
 
