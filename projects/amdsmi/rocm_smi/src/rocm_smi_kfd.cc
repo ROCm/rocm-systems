@@ -1275,6 +1275,51 @@ rsmi_process_info_t MakeUnavailableProcessInfo(uint32_t pid) {
                              KFD_STATS_INVALID};
 }
 
+int KfdVramIsInGtt(uint32_t dv_ind, bool* in_gtt) {
+  *in_gtt = false;
+  RocmSMI& smi = RocmSMI::getInstance();
+  const auto& devices = smi.devices();
+  if (dv_ind >= devices.size()) return EINVAL;
+  const auto node = smi.kfd_node_map().find(devices[dv_ind]->kfd_gpu_id());
+  if (node == smi.kfd_node_map().end()) return ENOENT;
+  uint64_t kfd_memory = 0;
+  if (const int err = node->second->get_total_memory(&kfd_memory); err != 0) return err;
+
+  uint64_t vram = 0;
+  try {
+    const int err = devices[dv_ind]->readDevInfo(kDevMemTotVRAM, &vram);
+    if (err != 0) {
+      // A device of an unknown BDF id cannot be matched to its GPU's partitions.
+      constexpr uint64_t kUnknownBdfid = std::numeric_limits<uint64_t>::max();
+      const uint64_t bdfid = devices[dv_ind]->bdfid();
+      if (bdfid == kUnknownBdfid) return err;
+      const uint64_t gpu = bdfid_without_partition_id(bdfid);
+      const auto first = std::find_if(devices.begin(), devices.end(), [&](const auto& device) {
+        uint64_t total = 0;
+        if (device->bdfid() == kUnknownBdfid ||
+            bdfid_without_partition_id(device->bdfid()) != gpu ||
+            device->readDevInfo(kDevMemTotVRAM, &total) != 0) {
+          return false;
+        }
+        vram = total;
+        return true;
+      });
+      if (first == devices.end()) {
+        if (err != ENOENT) return err;
+        vram = 0;
+      }
+    }
+  } catch (const std::exception& e) {
+    // readDevInfo() throws on a total that is not a number.
+    std::ostringstream ss;
+    ss << __PRETTY_FUNCTION__ << " | device " << dv_ind << ": VRAM total: " << e.what();
+    LOG_ERROR(ss);
+    return ENXIO;
+  }
+  *in_gtt = kfd_memory > vram;
+  return 0;
+}
+
 int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
                          std::unordered_set<uint64_t>* gpu_set) {
   assert(proc != nullptr);

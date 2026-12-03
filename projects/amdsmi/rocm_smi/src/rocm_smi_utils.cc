@@ -1360,6 +1360,11 @@ uint64_t bdfid_from_domain(uint64_t bdfid, uint64_t domain) {
   return bdfid;
 }
 
+uint64_t bdfid_without_partition_id(uint64_t bdfid) {
+  constexpr uint64_t kPartitionIdBits = (uint64_t{0xF} << 28) | 0x7;
+  return bdfid & ~kPartitionIdBits;
+}
+
 // Use nanosleep in a loop so that signals (e.g. SIGCHLD) do not
 // shorten the sleep and cause the full duration to be skipped.
 void sleep_interruptible(const struct timespec& duration) {

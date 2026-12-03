@@ -613,6 +613,11 @@ inline ostream_joiner<std::decay_t<DelimiterType>, CharType, TraitsType> make_os
 
 uint64_t bdfid_from_domain(uint64_t bdfid, uint64_t domain);
 
+// A device's BDF id without its partition ID, which is the same for every
+// partition of a GPU. The partition ID is in bits 31:28 or, with some drivers,
+// in the PCI function, bits 2:0 (see rsmi_dev_pci_id_get()).
+uint64_t bdfid_without_partition_id(uint64_t bdfid);
+
 // Sleep for the given number of whole seconds, retrying on signal interruption
 // (EINTR) so the full duration is always served.
 void sleep_interruptible(uint32_t seconds);

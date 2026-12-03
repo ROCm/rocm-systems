@@ -14,15 +14,19 @@ extern "C" {
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -32,10 +36,8 @@ extern "C" {
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/amd_smi_utils.h"
 #include "amd_smi/impl/fdinfo.h"
-#include "rocm_smi/rocm_smi_device.h"
 #include "rocm_smi/rocm_smi_kfd.h"
 #include "rocm_smi/rocm_smi_logger.h"
-#include "rocm_smi/rocm_smi_main.h"
 #include "rocm_smi/rocm_smi_utils.h"
 
 namespace amd::smi {
@@ -189,45 +191,6 @@ SmiKfdProcessListerFn KfdProcessLister() {
   return lister != nullptr ? lister : GetProcessInfo;
 }
 
-// A partition's address holds its ID in bits 31:28 or, with some drivers, in the PCI
-// function (bits 2:0).
-constexpr uint64_t kPartitionIdBits = (uint64_t{0xF} << 28) | 0x7;
-
-// Whether amdgpu places the memory KFD allocates as VRAM on rocm_smi device
-// `index` (KFD id `kfd_gpu_id`) in GTT, as it does on an APU with less VRAM than
-// GTT. KFD then offers more local memory than the GPU has VRAM. The VRAM total
-// comes from sysfs, as rsmi_dev_memory_total_get() falls back to KFD's size, and
-// for a partition whose render node has none, from the GPU's first partition.
-// Where no partition has one, amdgpu manages no VRAM (an MI300A in native mode),
-// so the total is 0. No if a size cannot be read.
-bool KfdVramIsInGtt(uint32_t index, uint64_t kfd_gpu_id) {
-  try {
-    RocmSMI& smi = RocmSMI::getInstance();
-    const auto node = smi.kfd_node_map().find(kfd_gpu_id);
-    const auto& devices = smi.devices();
-    uint64_t kfd_memory = 0;
-    if (node == smi.kfd_node_map().end() || node->second->get_total_memory(&kfd_memory) != 0 ||
-        index >= devices.size()) {
-      return false;
-    }
-    uint64_t vram = 0;
-    const int vram_err = devices[index]->readDevInfo(kDevMemTotVRAM, &vram);
-    if (vram_err != 0) {
-      if (devices[index]->bdfid() == UINT64_MAX) return false;
-      const uint64_t gpu = devices[index]->bdfid() & ~kPartitionIdBits;
-      const auto first = std::find_if(devices.begin(), devices.end(), [&](const auto& device) {
-        return (device->bdfid() & ~kPartitionIdBits) == gpu &&
-               device->readDevInfo(kDevMemTotVRAM, &vram) == 0;
-      });
-      if (first == devices.end() && vram_err != ENOENT) return false;
-    }
-    return kfd_memory > vram;
-  } catch (...) {
-    // rocm_smi throws on a size that is not a number.
-    return false;
-  }
-}
-
 }  // namespace
 
 amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
@@ -295,7 +258,14 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
           "fall back to full KFD topology discovery.";
     LOG_WARN(ss);
   }
-  const bool kfd_vram_in_gtt = KfdVramIsInGtt(gpu_id_, kfd_gpu_id);
+  bool kfd_vram_in_gtt = false;
+  if (const int err = KfdVramIsInGtt(gpu_id_, &kfd_vram_in_gtt); err != 0) {
+    std::ostringstream ss;
+    ss << __PRETTY_FUNCTION__ << " | GPU " << gpu_id_
+       << ": cannot tell whether KFD's VRAM is in GTT, so it counts as VRAM: "
+       << std::strerror(err);
+    LOG_ERROR(ss);
+  }
 
   auto get_process_info = [&](const rsmi_process_info_t& rsmi_proc_info,
                               amdsmi_proc_info_t& amdsmi_proc_info) {

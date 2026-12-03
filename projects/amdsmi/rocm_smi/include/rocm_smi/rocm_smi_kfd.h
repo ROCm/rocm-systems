@@ -105,6 +105,15 @@ bool KfdProcessExitedDuringRead(uint32_t pid, int err);
 // pid with every KFD statistic not available: all-ones in each field.
 rsmi_process_info_t MakeUnavailableProcessInfo(uint32_t pid);
 
+// Sets `in_gtt` to whether amdgpu places the memory that KFD allocates as VRAM
+// on rocm_smi device `dv_ind` in GTT, as it does on an APU with less VRAM than
+// GTT: KFD then offers more local memory than the GPU has VRAM. The VRAM total
+// is the device's mem_info_vram_total; for a partition whose node has none, that
+// of the first partition of its GPU that has one; and 0 where no partition has
+// one, as amdgpu then manages no VRAM (an MI300A in native mode). Returns 0, or
+// errno when KFD's size or a VRAM total cannot be read, leaving `in_gtt` false.
+int KfdVramIsInGtt(uint32_t dv_ind, bool* in_gtt);
+
 // The directory of KFD's per-process directories, /sys/class/kfd/kfd/proc.
 const char* KFDProcPathRoot();
 
