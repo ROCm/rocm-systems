@@ -111,7 +111,7 @@ Checks:
   - -bugprone-unused-local-non-trivial-variable  # TODO(7)
   - -bugprone-use-after-move  # TODO(6)
   - -cert-err33-c  # TODO(128)
-  - -concurrency-mt-unsafe  # TODO(20)
+  - -concurrency-mt-unsafe  # TODO(10)
   - -cppcoreguidelines-avoid-const-or-ref-data-members  # TODO(5)
   - -cppcoreguidelines-avoid-do-while  # TODO(3)
   - -cppcoreguidelines-avoid-goto  # TODO(189)
