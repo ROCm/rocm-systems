@@ -77,6 +77,57 @@ The three-stage split has three purposes:
 
 ### Offline preparation
 
+`rj_consan_prepare` classifies requested entries independently. For the LDS
+profile, it first decodes the complete reachable code and checks its memory
+semantics. An entry proven to have no LDS memory accesses needs no probes,
+even when its ABI cannot be instrumented. Fixed LDS allocation alone is not a
+proof: FLAT accesses can address LDS, and incomplete control flow, calls,
+indirect transfers, or unclassified memory operations prevent certification.
+Barriers alone do not require LDS probes. Execution tracing always requires
+boundary probes and does not use this LDS-specific exemption.
+
+Entries have three preparation dispositions: `instrumented`,
+`no_probes_needed`, and `blocked`. A blocked entry remains native and
+uncovered; other qualified entries can still be instrumented in the same
+image. Schema 2 `preparation.json` records the original image SHA256, requested
+scope, exact requested entries, all three counts, and each entry's stage,
+reason code, instruction offset when available, and diagnostic. The legacy
+`skipped` count equals `blocked`. A `no_probes_needed` entry includes a
+versioned proof with decoded instruction count, covered code bytes, and a
+digest of its reachable native code ranges. Its `requested_coverage` describes
+the dispositions of explicitly requested entries. Capture coverage accounts
+for any site, workgroup, or cell sampling applied during preparation. `inventory_entries`
+counts every kernel in the original image; `not_requested` counts those outside
+the request. These counts preserve that distinction even for native-only
+results, which have no instrumented artifact facts. Invalid input
+images, unknown or duplicate entry names, exhausted budgets, and failed binary
+rewriting remain errors.
+
+When preparation produces no instrumented entries, it succeeds with an
+explicit `native_only` outcome and preserves the exact original bytes as
+`original.hsaco`. The directory contains `preparation.json`, but no
+`prepared.hsaco`, `facts.bin`, or `ready` marker. Configure that original image
+through `RJ_CONSAN_NATIVE_IMAGES` in application mode; it is not a selected
+artifact and produces no selected-execution capture or LDS verdict. Preparation
+does not silently construct empty facts to represent analysis that never ran.
+This can mean complete requested coverage when all requested entries have
+absence proofs, or `not_performed` coverage when every entry is blocked. A
+preparation proof is not an analyzer execution or an LDS race verdict.
+
+Use `--require-all` when a test or workflow requires every requested entry to
+be covered. Instrumented entries and `no_probes_needed` entries satisfy that
+requirement; a blocked entry fails preparation before publishing an artifact.
+The strict C++ `prepare_image()` API retains its existing behavior;
+`prepare_image_best_effort()` returns the owning coverage report and optional
+artifact. Binary rewriting and preservation validation use the same strict
+implementation for all entries that pass qualification.
+
+Coverage degradation emits one warning summary, including with the default
+log-groups-OFF build. Per-entry qualification details use the compile-time
+`CONSAN` log group (`-DRJ_LOG_GROUPS=CONSAN`); the structured report is always
+written regardless of logging configuration. Intentionally unrequested entries
+do not count as skipped and do not generate degradation warnings.
+
 The compiler inventories the exact original image, qualifies each selected entry,
 applies [site selection](#static-site-sampling), and plans probes, bootstrap and
 resources. One transactional rewrite produces a coherent replacement that
@@ -116,9 +167,10 @@ and closes the capture.
 A module binds every image entry after successful freeze. The actual kernel object
 selects an entry binding; selected dispatches use that entry's original argument
 ABI and prepared resource plan. Known unselected entries retain their original
-packet, resources and completion signal and are native/uncovered. Unknown kernel
-objects are rejected. One module, a controlled queue, nonoverlap and dedicated
-completion signals remain required, including for native siblings.
+packet, resources and completion signal and run natively. Unknown kernel objects
+are rejected. In controlled execution mode, one module, a controlled queue,
+nonoverlap and dedicated completion signals remain required, including for
+native siblings.
 For a bound symbol, the kernarg alignment query reports the maximum of the
 original metadata alignment and ROCr's alignment, matching packet admission.
 
@@ -144,13 +196,18 @@ accounting. No cross-dispatch LDS candidate is formed.
 The runtime neither compiles nor diagnoses races. Its transport completion does
 not synchronize guest LDS accesses.
 
-Applications integrating the plugin must check completion values and finish
-status. The plugin tracks signals successfully created through the hooked
+In either mode, applications must check completion values and finish status.
+The plugin tracks signals successfully created through the hooked
 `hsa_signal_create` or, when provided by the runtime, `hsa_amd_signal_create`
-after plugin installation. Dispatch completions must be fresh, dedicated signals
-initialized to `1`. Signals created before installation, imported from another
-process, or obtained through other APIs or by bypassing the hooks are untracked.
-They cannot be used as dispatch completions and receive no failure notification.
+after plugin installation. Signals created before installation, imported from
+another process, or obtained through other APIs or by bypassing the hooks are
+untracked and receive no failure notification.
+
+In controlled mode, every dispatch completion must be a fresh, dedicated tracked
+signal initialized to `1`. In application mode, the original dispatch completion
+must be null. The [multi-entry runner](../tests/patch/consan/consan_multi_entry_runner.cpp)
+leaves that field null, puts its own tracked signal on a following barrier on
+the same queue, and waits for the barrier signal.
 
 When the plugin rejects a dispatch before submission, it records failure and
 stores `-1` to its tracked application completion signal, unless pending work
@@ -169,15 +226,15 @@ check it before reading kernel output. A timeout or any other completion value
 is an execution failure.
 The [example runner](../tests/patch/consan/consan_hsa_runner.cpp) enforces these checks.
 
-Keep resources alive until their ownership handoffs have drained. The runner
-uses a successful `rj_consan_drain()` before releasing each completed dispatch's
-signal. Call `rj_consan_finish()` while HSA and the remaining dispatch resources
-are still alive, and check for return `0` before tearing them down or calling
-`hsa_shut_down`. A nonzero finish status means the capture was not successfully
-saved, even if earlier kernels completed normally. The plugin
-refuses HSA shutdown until finish reaches its terminal state. Shutdown acceptance
-does not establish capture success; the application must retain the finish
-status. A failed finish does not promise recovery from work still in flight.
+Keep resources alive until their ownership handoffs have drained. The controlled
+runner uses a successful `rj_consan_drain()` before releasing each completed
+dispatch's signal. Call `rj_consan_finish()` while HSA and the remaining dispatch
+resources are still alive, and check for return `0` before tearing them down or
+calling `hsa_shut_down`. A nonzero finish status means the capture was not saved
+successfully, even if earlier kernels completed normally. In controlled mode the
+plugin refuses HSA shutdown until finish reaches its terminal state. The
+application must retain the finish status to determine capture success. A failed
+finish does not promise recovery from work still in flight.
 Unexpected C++ exceptions terminate the process and do not promise recovery,
 cleanup or completion of outstanding work.
 
@@ -243,6 +300,34 @@ hooks. Deletion is deferred through an enclosing shutdown call. Both Linux plugi
 variants use `NODELETE` to keep hook code mapped when ROCR closes the tool inside
 that call; Runtime resources are still released, but the DSO mapping remains for
 the process lifetime.
+
+#### LDS capture in applications
+
+The application adapter accepts qualified LDS artifacts as well as execution
+trace artifacts. The analysis scope describes the GPU observations; the
+execution mode separately records how the runtime completes and captures them.
+Application LDS captures therefore record system-visible completion without
+claiming application-signal forwarding, a single queue, nonoverlap, or disabled
+profiling. The original dispatch completion must still be null.
+
+LDS qualification and launch limits remain in force. Each selected dispatch
+requires complete one-dimensional workgroups, at most sixteen workgroups,
+supported kernargs, and enough runtime-owned report storage. Extended-format-3
+selected dispatches require unit cluster sizes. Rejected geometry or allocation
+failure does not submit a partially bound dispatch or publish a successful
+capture.
+
+The observer owns each completed report snapshot before report storage can be
+reused. Pending executions retain independent reports and copied arguments;
+the collector preserves submission order even when completion arrives out of
+order. LDS diagnosis remains local to each execution and workgroup. These host
+transport mechanisms do not add guest LDS synchronization.
+
+`ConSanMultiEntrySim.ApplicationLds` and `.ApplicationLdsBarrier` execute the
+original A/B/C/A fixture and its numerical oracle through this application
+adapter, then analyze a closed LDS capture again without its original and
+prepared input paths. They exercise simulated GPU probes and establish no
+physical-GPU coverage.
 
 #### Execution trace for application transport
 
@@ -322,6 +407,31 @@ Their application's following completion barrier is part of the fixture; the
 ConSan interceptor adds none. These controls exercise simulator execution,
 including TTMP workgroup attribution, and do not establish physical-GPU coverage.
 
+### Execution evidence and analysis scope
+
+The capture producer declares its actual execution mode independently of the
+selected analysis scope. Controlled execution records the enforced single-queue,
+nonoverlap, profiling-disabled and system fine-grained conditions. It also records
+completion, visibility and successful forwarding to the original application
+signal. Application execution records system fine-grained transport and private
+completion visibility; its original null signal is not forwarded. Both modes
+require an independent owning snapshot before report storage can be reused.
+
+Readers accept only these two complete execution-condition combinations. Every
+execution's completion evidence must match its containing header: changing a
+header cannot relabel forwarded evidence as private visibility or the reverse.
+The LDS and execution-trace analyzers select their checks from the saved scope;
+queue restrictions and host signal forwarding do not establish guest LDS
+ordering. LDS barrier ordering still requires the GPU barrier observations.
+
+The application adapter admits selected entries with qualified LDS or execution
+trace facts. The shared capture codecs and analyzers validate the declared
+execution conditions and apply the checks for the saved analysis scope.
+
+The producer contract changed with this interpretation. Regenerate prepared
+artifacts and captures together; older producer contracts are rejected rather
+than guessed or silently upgraded.
+
 ### Offline diagnosis
 
 The analyzer validates the closed capture, joins GPU observations to static
@@ -329,12 +439,13 @@ instruction facts, runs the checks, and emits JSON findings and coverage. The
 capture owns the evidence needed for replay; analysis needs neither the
 original code-object files nor live HSA state.
 
-A prepared image's selected entries share one qualified scope; native entries
-have no analysis facts. Mixed selected LDS/trace scopes and mixed barrier/loop
-scopes are rejected before publication. The shared contract retains LDS scopes
-1 (no synchronization), 2 (workgroup barrier), and 3 (bounded barrier loop), with
-execution trace assigned scope 4. Readers interpret each scope's row fields
-independently; trace counters are never barrier completion evidence.
+A prepared image's selected entries share one qualified scope. A native entry
+can carry an LDS absence certificate in its image facts. Preparation rejects
+mixed selected LDS/trace scopes and mixed barrier/loop scopes. The shared
+contract retains LDS scopes 1 (no synchronization), 2 (workgroup barrier), and
+3 (bounded barrier loop), with execution trace assigned scope 4. Readers
+interpret each scope's row fields independently. Trace counters do not record
+barrier completions.
 
 ## Available analysis
 
@@ -604,16 +715,16 @@ could not retain at runtime.
 Each workgroup has its own LDS and barrier ordering evidence. Workgroup
 sampling skips access recording and barrier journaling together for groups
 outside the sample. Site sampling independently controls which access
-instructions have probes. With all three selectors at their defaults
-`(1, 0)`, ConSan applies no sampling filter. The usual qualification and
-bounded recording rules still apply. These sampling controls apply to the
-LDS analysis profile. The execution-trace profile records all its admitted
-workgroups.
+instructions have probes. The dense workgroup setting `(1, 0)` records
+every admitted workgroup. See [sampling presets](#sampling-presets) for
+the LDS prepare defaults. The execution-trace profile records all its
+admitted workgroups.
 
 Set `--workgroup-stride=N` and `--workgroup-offset=R` at prepare time. `N`
 must be a power of two from 1 through 16777216, with `0 <= R < N`.
-Preparation stores the selector with each selected entry. Non-default settings
-are encoded in the entry facts and included in the image selection profile.
+Preparation stores the selector with each selected entry. A setting other
+than `(1, 0)` is encoded in the entry facts and included in the image
+selection profile.
 For an admitted 1-D grid, let `H` be the XOR of workgroup X and both 32-bit
 halves of the dispatch serial. A workgroup is selected when
 `((H ^ (H >> 16)) * 0x85ebca6b) & (N - 1)` equals `R`, using unsigned 32-bit
@@ -653,16 +764,20 @@ adding recorder loss.
 
 ### LDS cell sampling
 
-In the LDS analysis profile, use `--cell-stride=N` and `--cell-offset=R`
-to sample LDS addresses independently of the site and workgroup selectors.
-The same bounds and dense default `(1, 0)` apply. All waves select effective
-starting byte addresses for which `((address >> 2) & (N - 1)) == R`. The
-recorder filters lanes before grouping their addresses. For example, among
-starts 0, 4, 8, 12 and 16, (8, 4) retains byte 16 in the first slot. A fully
-excluded access consumes neither a sequence number nor a group reservation.
-A dual instruction uses one base reservation if either element qualifies,
-and replay expands only the selected elements. A sampled transpose also
-saves the selected physical request mask, independently of guest EXEC.
+Use `--cell-stride=N` and `--cell-offset=R` to sample LDS addresses
+independently of the site and workgroup selectors. The same bounds and
+dense setting `(1, 0)` apply. All waves select effective starting byte
+addresses for which `((address >> 2) & (N - 1)) == R`. The recorder filters
+lanes before grouping their addresses. In a selected workgroup with starts
+0, 4, 8, 12 and 16, (8, 4) retains byte 16 in the first slot. To reproduce
+this on a single-workgroup grid, use
+`--sampling-preset=max --cell-stride=8 --cell-offset=4`. The preset keeps
+the workgroup selected while the explicit cell options filter its accesses.
+
+A fully excluded access consumes neither a sequence number nor a group
+reservation. A dual instruction uses one base reservation if either element
+qualifies, and replay expands only the selected elements. A sampled transpose
+also saves the selected physical request mask, independently of guest EXEC.
 
 Replay reports the resolved cell selector per selected entry and the LDS
 extent, addressable starting cells, and selected starting cells per
@@ -675,6 +790,39 @@ selects both starting cells. With stride 4, their starting cells select
 different offsets (0 and 2), so sweeping all offsets can still miss the
 pair even with zero recorder loss. Barrier journaling follows workgroup selection
 for every wave, including those with no selected access.
+
+### Sampling presets
+
+For the LDS analysis profile, both prepare command forms accept
+`--sampling-preset=NAME` to set the workgroup and cell strides together.
+Names are case-insensitive, and all preset offsets are zero. Omitting the
+preset applies `default`, which uses stride 256 for both selectors and can
+select no workgroups in a small grid.
+Use `--sampling-preset=max` to record all admitted workgroups and starting
+cells within the recorder limits.
+
+| Preset | Workgroup stride | Cell stride |
+| --- | ---: | ---: |
+| `low` | 1024 | 1024 |
+| `default` | 256 | 256 |
+| `high` | 16 | 16 |
+| `higher` | 1 | 4 |
+| `max` | 1 | 1 |
+
+Individual workgroup and cell flags override only the specified fields,
+in any order. For example, `--cell-offset=3 --sampling-preset=higher`
+selects every workgroup and starting cells 3, 7, 11, and so on. For the
+prototype's coupled runtime override, use `--runtime-stride=N` or
+`--runtime-offset=R`. Either option applies one stride and offset to
+both selectors. An omitted coupled stride inherits the effective preset's
+workgroup stride, and an omitted offset is zero. Prepare
+rejects mixing any coupled and individual runtime flags, even when their
+values agree. Static site selection is independent of both forms.
+Preset and override flags replace the prototype's environment settings
+at prepare time. Artifacts identify the effective policy, so equivalent
+settings produce the same probes and facts. Recorder quotas still apply
+at every density. The execution-trace profile rejects explicit sampling
+controls and does not apply these presets.
 
 ### Bounded recording and coverage
 
@@ -737,7 +885,8 @@ collisions. Shared-aperture proofs, selected-high or helper assumptions, and
 gfx1250 scalar-base addressing qualify the LDS range. Uniform-store suppression
 would additionally require the full effective address and selected payload
 for that form.
-Earlier captures without proofs keep their original findings under either policy.
+Captures without uniform-store proofs keep their original findings under either
+policy.
 
 JSON records the effective option in `suppress_uniform_store_collisions` and
 identifies each proved original site under its entry's `uniform_store_proofs`.
@@ -749,9 +898,12 @@ checks.
 
 The analyzer keeps ordered, confirmed unordered, and unresolved pairs separate.
 Only confirmed conflicts contribute to the findings exit status; incomplete
-coverage alone does not. Always inspect `coverage_complete` alongside findings.
-Zero findings with missing evidence does not establish that unobserved accesses
-were safe.
+coverage alone does not. `coverage_complete` describes the captured selected
+executions. `provided_entry_coverage_complete` additionally requires an observed
+execution for every selected entry and a valid LDS no-probes certificate for
+every native entry in the supplied image. An unrequested or blocked native entry
+leaves this wider coverage incomplete. Zero findings with missing evidence does
+not establish that unobserved accesses were safe.
 
 ## How to use
 
@@ -837,14 +989,17 @@ export RJ_CONSAN_CAPTURE_PATH="$consan_example/capture.bin"
 
 ```bash
 consan_preparation=$("$consan_prepare" \
-  "$consan_original" gfx1250 "$RJ_CONSAN_ARTIFACT_DIR" --entry lds_producer_consumer)
+  "$consan_original" gfx1250 "$RJ_CONSAN_ARTIFACT_DIR" --entry lds_producer_consumer \
+  --sampling-preset=max)
 export RJ_CONSAN_SELECTION_PROFILE=$(printf '%s\n' "$consan_preparation" | \
   sed -n 's/^selection_profile=//p')
 ```
 
-For a sampled run, add [site](#static-site-sampling),
-[workgroup](#workgroup-sampling), or [LDS cell](#lds-cell-sampling) selection
-controls to the prepare command and use the `selection_profile` it prints.
+This example uses `max` so the fixture's workgroup and LDS cell are selected.
+For a sampled run, choose a [preset](#sampling-presets) or set
+[site](#static-site-sampling), [workgroup](#workgroup-sampling), and
+[LDS cell](#lds-cell-sampling) selectors as needed. Use the
+`selection_profile` printed by that preparation.
 
 The artifact destination must be new. The runtime verifies that this artifact
 matches the exact original image and the independently configured selection
@@ -910,6 +1065,23 @@ that the application is race-free or that another run has the same result.
 Always inspect coverage independently of the verdict and exit code.
 
 The closed capture can be analyzed again without images or application state.
+For LDS captures, `lds_analysis` is `performed` only when at least one selected
+execution was analyzed; an empty execution list reports `not_performed` and
+incomplete coverage. An executed dispatch with no committed LDS observations
+still counts as analysis performed. Neither status changes the findings exit
+code.
+
+A native `no_probes_needed` entry carries a versioned LDS certificate in its
+owning image facts. The original image SHA256 and entry key bind its identity;
+its instruction count, reachable code extent, and canonical original-code
+SHA256 describe the compiler's absence proof. Admission with the original image
+checks that digest against the recorded native ranges. Offline replay validates
+the certificate's shape and owning image/entry metadata without requiring the
+original HSACO. As with other compiler facts, this is trusted producer evidence,
+not an independent security attestation of an arbitrary binary. It does not
+create an execution or an LDS verdict. An image containing only such entries
+remains native-only and publishes no capture.
+
 Other normal nonzero analyzer statuses indicate input/output failures. See the
 [analyzer CLI](../tools/rj_consan_analyze.cpp) and
 [analysis results](../lib/rocjitsu/src/rocjitsu/code/consan/analysis/lds_race.h)
@@ -926,7 +1098,8 @@ original spelling.
 Use repeated `--entry` options to select entries in one whole image:
 
 ```bash
-"$consan_prepare" original.hsaco gfx1250 new-artifact-directory --entry mk_a --entry mk_b
+"$consan_prepare" original.hsaco gfx1250 new-artifact-directory --entry mk_a --entry mk_b \
+  --sampling-preset=max
 ```
 
 A/B share one prepared ELF and one image table; an unselected C retains its native
@@ -1128,7 +1301,7 @@ consan_mutant="$consan_example/mutant.hsaco"
 export RJ_CONSAN_ARTIFACT_DIR="$consan_example/mutant-artifact"
 export RJ_CONSAN_CAPTURE_PATH="$consan_example/mutant-capture.bin"
 "$consan_prepare" \
-  "$consan_mutant" gfx1250 my_kernel "$RJ_CONSAN_ARTIFACT_DIR"
+  "$consan_mutant" gfx1250 my_kernel "$RJ_CONSAN_ARTIFACT_DIR" --sampling-preset=max
 ```
 
 If preparation admits the mutant, continue with [execution and capture](#2-execution-and-capture)

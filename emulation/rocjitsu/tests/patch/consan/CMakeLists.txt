@@ -101,6 +101,7 @@ if(AMDCXX AND EXISTS "${ROCM_PATH}/lib/llvm/bin/ld.lld")
             CONSAN_MULTI_ENTRY_NATIVE_GLOBAL_FIXTURE="${_fixture_dir}/multi-entry-native-global.hsaco"
             CONSAN_MULTI_ENTRY_UNREACHABLE_PC_FIXTURE="${_fixture_dir}/multi-entry-unreachable-pc.hsaco"
             CONSAN_MULTI_ENTRY_LOCAL_HELPER_FIXTURE="${_fixture_dir}/multi-entry-local-helper.hsaco"
+            CONSAN_MULTI_ENTRY_UNSUPPORTED_FIXTURE="${_fixture_dir}/multi-entry-unsupported.hsaco"
     )
 else()
     message(
@@ -127,6 +128,15 @@ set(RJ_CONSAN_TEST_ARTIFACT_ROOT
     "Directory for preserved ConSan integration evidence"
 )
 if(TARGET consan_original_fixtures)
+    add_test(
+        NAME ConSanPrepareCli.BestEffortCoverage
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/prepare_cli_coverage_test.py
+            $<TARGET_FILE:rj_consan_prepare>
+            ${_fixture_dir}/multi-entry-unsupported.hsaco
+            ${RJ_CONSAN_TEST_ARTIFACT_ROOT}
+    )
     add_test(
         NAME ConSanPrepareCli.RejectNonExecutableOriginalBeforePublication
         COMMAND
@@ -190,7 +200,7 @@ if(TARGET consan_original_fixtures)
         COMMAND ${CMAKE_COMMAND} -E rm -rf ${_artifact}
         COMMAND
             $<TARGET_FILE:rj_consan_prepare> ${_fixture_dir}/race.hsaco gfx1100
-            lds_producer_consumer ${_artifact}
+            lds_producer_consumer ${_artifact} --sampling-preset=max
         DEPENDS rj_consan_prepare ${_fixture_dir}/race.hsaco
         VERBATIM
     )
@@ -220,7 +230,7 @@ if(TARGET consan_original_fixtures)
             COMMAND ${CMAKE_COMMAND} -E rm -rf ${_scope_artifact}
             COMMAND
                 $<TARGET_FILE:rj_consan_prepare> ${_scope_image} gfx1100
-                lds_producer_consumer ${_scope_artifact}
+                lds_producer_consumer ${_scope_artifact} --sampling-preset=max
             DEPENDS rj_consan_prepare ${_scope_image}
             VERBATIM
         )
@@ -241,6 +251,7 @@ if(TARGET consan_original_fixtures)
         COMMAND
             $<TARGET_FILE:rj_consan_prepare> ${_fixture_dir}/multi-entry.hsaco
             gfx1250 ${_multi_artifact} --entry mk_a --entry mk_b
+            --sampling-preset=max
         DEPENDS rj_consan_prepare ${_fixture_dir}/multi-entry.hsaco
         VERBATIM
     )
@@ -260,7 +271,7 @@ if(TARGET consan_original_fixtures)
         COMMAND
             $<TARGET_FILE:rj_consan_prepare>
             ${_fixture_dir}/multi-entry-abi.hsaco gfx1250
-            ${_native_shape_artifact} --entry mk_b
+            ${_native_shape_artifact} --entry mk_b --sampling-preset=max
         DEPENDS rj_consan_prepare ${_fixture_dir}/multi-entry-abi.hsaco
         VERBATIM
     )
@@ -290,6 +301,7 @@ if(TARGET consan_original_fixtures)
                 $<TARGET_FILE:rj_consan_prepare>
                 ${_fixture_dir}/multi-entry-alignment.hsaco gfx1250
                 ${_alignment_artifact} --entry ${_alignment_entry}
+                --sampling-preset=max
             DEPENDS
                 rj_consan_prepare
                 ${_fixture_dir}/multi-entry-alignment.hsaco
@@ -347,6 +359,7 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
     add_executable(
         consan_hsa_plugin_test
         ${PROJECT_SOURCE_DIR}/tests/code/consan/hsa_plugin_test.cpp
+        aql_packet_test.cpp
     )
     target_link_libraries(
         consan_hsa_plugin_test
@@ -600,7 +613,16 @@ if(TARGET consan_hsa_runner)
                 )
             endforeach()
             if(RJ_BUILD_CONSAN_ANALYZER)
-                foreach(_case IN ITEMS cell_fifth cell_even cell_odd)
+                foreach(
+                    _case
+                    IN
+                    ITEMS
+                        cell_fifth
+                        cell_even
+                        cell_odd
+                        preset_higher
+                        preset_high_empty
+                )
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                         ${_case} ${_threads} production analysis
                     )
@@ -913,7 +935,14 @@ if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
     foreach(
         _profile
         IN
-        ITEMS SelectedAB WrongProfile BarrierAB LoopAB NativeApplication
+        ITEMS
+            SelectedAB
+            WrongProfile
+            BarrierAB
+            LoopAB
+            NativeApplication
+            ApplicationLds
+            ApplicationLdsBarrier
     )
         set(_profile_options)
         set(_multi_case_image ${_fixture_dir}/multi-entry.hsaco)
@@ -928,6 +957,12 @@ if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
             set(_multi_variant loop)
         elseif(_profile STREQUAL "NativeApplication")
             set(_profile_options --native-application)
+        elseif(_profile STREQUAL "ApplicationLds")
+            set(_profile_options --application)
+        elseif(_profile STREQUAL "ApplicationLdsBarrier")
+            set(_profile_options --application)
+            set(_multi_case_image ${_fixture_dir}/multi-entry-barrier.hsaco)
+            set(_multi_variant barrier)
         endif()
         set(_test ConSanMultiEntrySim.${_profile})
         add_test(

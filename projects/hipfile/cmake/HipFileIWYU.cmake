@@ -23,8 +23,12 @@ if(HIPFILE_USE_IWYU)
     # would otherwise suggest including directly (e.g. <bits/chrono.h> for
     # std::chrono, <bits/statx-generic.h> for statx). These are not part of the
     # bundled IWYU mappings, so redirect them to their public headers.
+    # HIP declares types such as hipMemcpyKind in hip/driver_types.h, which
+    # only compiles after hip/hip_runtime_api.h (it uses hipMemoryType from
+    # there), so redirect it to hip/hip_runtime_api.h.
     set(IWYU_MAPPINGS
         "${CMAKE_CURRENT_LIST_DIR}/iwyu-gtest.imp"
+        "${CMAKE_CURRENT_LIST_DIR}/iwyu-hip.imp"
         "${CMAKE_CURRENT_LIST_DIR}/iwyu-libc.imp")
 
     set(IWYU_COMMAND "${HIPFILE_IWYU_EXE}")

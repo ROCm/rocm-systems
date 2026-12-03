@@ -295,6 +295,32 @@ TEST_F(PluginLoaderTest, AdmissionRejectionPreservesActiveFileSink) {
   EXPECT_EQ(contents(), "boundary:init\nboundary:shutdown\nboundary:destroy\n");
 }
 
+TEST_F(PluginLoaderTest, OnlyAnInstalledRacePluginEmitsAShutdownSummary) {
+  rocjitsu::SoC soc("plugin_loader_test");
+  soc.set_plugin_group(nullptr);
+  std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(new rj_vm_t, rj_vm_destroy);
+  vm->soc = &soc;
+  const char *valid = R"({"require_all_plugins":true,"plugins":{"race":{}}})";
+  const char *invalid = R"({"require_all_plugins":true,"plugins":{"race":{},"missing":{}}})";
+  ASSERT_EQ(rj_vm_load_plugins(vm.get(), valid, PLUGIN_LOADER_RACE_DIR), ROCJITSU_STATUS_SUCCESS);
+  testing::internal::CaptureStderr();
+  const auto rejected = rj_vm_load_plugins(vm.get(), invalid, PLUGIN_LOADER_RACE_DIR);
+  const auto rejection = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(rejected, ROCJITSU_STATUS_INVALID_ARGUMENT);
+  EXPECT_NE(rejection.find("missing"), std::string::npos);
+  EXPECT_EQ(rejection.find("No races detected."), std::string::npos);
+  testing::internal::CaptureStderr();
+  const auto removed = rj_vm_load_plugins(vm.get(), "", PLUGIN_LOADER_RACE_DIR);
+  vm.reset();
+  soc.set_plugin_group(nullptr);
+  const auto shutdown = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(removed, ROCJITSU_STATUS_SUCCESS);
+  constexpr std::string_view summary = "No races detected.";
+  const auto first = shutdown.find(summary);
+  ASSERT_NE(first, std::string::npos);
+  EXPECT_EQ(shutdown.find(summary, first + summary.size()), std::string::npos);
+}
+
 TEST_F(PluginLoaderTest, RejectedFileOnlyCandidateDiscardsSimulationSummary) {
   rocjitsu::test::ScopedTempDirectory output;
   ASSERT_TRUE(output.initialize("rocjitsu-plugin-sinks-"));
