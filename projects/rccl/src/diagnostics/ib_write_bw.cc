@@ -169,7 +169,17 @@ static const char* toolFailure(int exitCode) {
 
 // Matches a known plugin name exactly or followed by a delimiter, rejecting prefix-sharing names.
 static bool pluginSupportsIb(const char* name) {
-  static const char* const kIbPluginNames[] = {"IB", "IBext", "SPCX", "NCCL RDMA Plugin"};
+  static const char* const kIbPluginNames[] = {
+    "IB",
+    "IBext",
+    "SPCX",
+    "NCCL RDMA Plugin",
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+    // [RCCL] RCCL's internal verbs transport (net_ib_cast/common.cc), the default on AMD AINIC. It names its devices
+    // and ports the way the IB plugin does, which is all that reaches ib_write_bw.
+    "IB-CAST",
+#endif
+  };
   if (name == nullptr) return false;
   for (const char* plugin : kIbPluginNames) {
     const size_t len = strlen(plugin);

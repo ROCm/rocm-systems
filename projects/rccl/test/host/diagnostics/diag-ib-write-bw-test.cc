@@ -691,6 +691,13 @@ TEST_F(DiagIbWriteBwMicrotest, PluginSupportsIb_ExactOrDelimitedKnownNames) {
   EXPECT_FALSE(pluginSupportsIb(nullptr));
 }
 
+TEST_F(DiagIbWriteBwMicrotest, PluginSupportsIb_AcceptsRcclIbCast) {
+  EXPECT_TRUE(pluginSupportsIb("IB-CAST"));
+  for (const char* name : {"IB-CASTX", "IB-CAS", "ib-cast"}) {
+    EXPECT_FALSE(pluginSupportsIb(name)) << name;
+  }
+}
+
 TEST_F(DiagIbWriteBwMicrotest, ResolveDeviceName_CopiesSegmentAndCutsDmaSuffixSysfsDoesNotKnow) {
   char out[IB_BW_NAME_SIZE];
   EXPECT_TRUE(resolveDeviceName("mlx5_1+mlx5_0", 6, out));
@@ -774,6 +781,19 @@ TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_RecordsHostChannelZeroDeviceAndCapa
   EXPECT_EQ(propsDev_, kNetDev);
   EXPECT_EQ(local.hostname[sizeof(local.hostname) - 1], '\0');
   EXPECT_EQ(local.device[sizeof(local.device) - 1], '\0');
+}
+
+TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_IbCastPluginResolvesItsDeviceAndPort) {
+  net_.name = "IB-CAST";
+  BuildComm(0, {{0}, {1}});
+  scene_.propName = "ionic_1";
+  sysfs_ = {SysPath("ionic_1")};
+  const LocalInfo local = Discover();
+  EXPECT_FALSE(local.setupFailed);
+  EXPECT_STREQ(local.device, "ionic_1");
+  EXPECT_EQ(local.deviceCount, 1);
+  EXPECT_EQ(local.port, kPhysPort);
+  EXPECT_EQ(propsDev_, kNetDev);
 }
 
 TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_CudaNeedsDeviceAndDmabufNeedsCommSupport) {
