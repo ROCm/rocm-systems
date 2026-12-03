@@ -268,11 +268,18 @@ void rcclUpdateCollectiveAlgorithm(struct ncclComm* comm, size_t nBytes, struct 
   // switch to Tree would keep the protocol picked for Ring.
   if (rcclNcclAlgoEnvIsSet() || rcclNcclProtoEnvIsSet()) return;
   if (info->func != ncclFuncAllReduce || info->algorithm != NCCL_ALGO_RING) return;
-  const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/true);
-  if (t == nullptr || t->arTreeMaxPerRank == 0 || nBytes > (uint64_t)comm->nRanks * t->arTreeMaxPerRank) return;
-  // rcclUpdateCollectiveProtocol then picks Tree LL or LL128, so both must be on offer.
+  size_t maxPerRank = 0;
+  if (comm->nNodes == 1) {
+    if (const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/true)) maxPerRank = t->arTreeMaxPerRank;
+  } else if (comm->nRanks == comm->nNodes * 8) {
+    if (const rcclArchThresholds* t = extAlgoArchTable(comm)) maxPerRank = t->arTreeMaxPerRankMultiNode;
+  }
+  if (maxPerRank == 0 || nBytes > (uint64_t)comm->nRanks * maxPerRank) return;
+  // rcclUpdateCollectiveProtocol then picks Tree LL, LL128 or Simple (above its LL128 ceiling or with LL128 off),
+  // so all three must be on offer.
   if (table[NCCL_ALGO_TREE][NCCL_PROTO_LL] == NCCL_ALGO_PROTO_IGNORE ||
-      table[NCCL_ALGO_TREE][NCCL_PROTO_LL128] == NCCL_ALGO_PROTO_IGNORE)
+      table[NCCL_ALGO_TREE][NCCL_PROTO_LL128] == NCCL_ALGO_PROTO_IGNORE ||
+      table[NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE] == NCCL_ALGO_PROTO_IGNORE)
     return;
   info->algorithm = NCCL_ALGO_TREE;
 }
@@ -547,7 +554,7 @@ ncclResult_t rcclOverrideChannels(struct ncclComm* comm, ncclFunc_t coll, size_t
     return ncclSuccess;
   }
 
-  if ((comm->nRanks == comm->nNodes) && !IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1151")) {
+  if ((comm->nRanks == comm->nNodes) && !rcclIsGfx1151Gfx117x(comm->topo->nodes[GPU].nodes[0].gpu.gcn)) {
     INFO(NCCL_TUNING, "RCCL tuning model channel thresholds not applied for single GPU per node case");
     return ncclSuccess;
   }
@@ -1573,6 +1580,11 @@ size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) {
   return std::min(nRanks * shard, table->ddaRsLL128PeerMaxBytes);
 }
 
+size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  return table != nullptr ? table->ddaArTreeKernelCopyMaxBytes : 0;
+}
+
 // Widest window any enabled DDA tier can serve for this collective. The entry
 // gate only decides whether the per-tier checks run, so a tier tuned off (0)
 // must not hide the tiers that are still on: gfx1250 ReduceScatter has
@@ -1937,15 +1949,32 @@ bool rcclUseCeReduceScatter(struct ncclComm* comm, size_t recvcount, ncclDataTyp
     return false;
   }
 
-  // No message-size cap: CE ReduceScatter pipelines through ceARTmpBuf slots, so
+  // No upper size cap: CE ReduceScatter pipelines through ceARTmpBuf slots, so
   // large messages are chunked rather than rejected (unlike CE AllReduce 2-shot).
+  // Honour the shared non-AR CE floor. ceNonRegMin[ReduceScatter] is 0 in every
+  // arch table, so in practice only RCCL_CE_COLL_MIN_BYTES gates this.
+  const size_t totalBytes = (size_t)comm->nRanks * recvcount * ncclTypeSize(datatype);
+  const size_t minBytes = rcclCeNonRegMinTab(extAlgoArchTable(comm), ncclFuncReduceScatter);
+  if (totalBytes < minBytes) {
+    INFO(NCCL_TUNING, "Skipping CE ReduceScatter: totalBytes %zu < ceNonRegMin %zu", totalBytes,
+         minBytes);
+    return false;
+  }
 
   if (comm->config.CTAPolicy != NCCL_CTA_POLICY_ZERO) {
     WARN("Skipping CE ReduceScatter: CTA policy is not ZERO");
     return false;
   }
-  if (op != ncclSum && op != ncclProd && op != ncclMin && op != ncclMax) {
+  const bool opSupported = op == ncclSum || op == ncclProd || op == ncclMin || op == ncclMax ||
+                           (op == ncclAvg && datatype == ncclBfloat16);
+  if (!opSupported) {
     WARN("Skipping CE ReduceScatter: unsupported reduction operation");
+    return false;
+  }
+  // Grouped CE ReduceScatter is validated for Primus BF16 Avg; keep other ops on
+  // ring/symk inside ncclGroupStart/End.
+  if (ncclGroupDepth > 0 && !(op == ncclAvg && datatype == ncclBfloat16)) {
+    INFO(NCCL_TUNING, "Skipping CE ReduceScatter: grouped path requires BF16 Avg");
     return false;
   }
   if (datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2) {
@@ -2321,6 +2350,7 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
           rcclCollDecision cand = *decision;
           cand.algo = RCCL_DDA_FABRIC_LL;
           cand.protocol = NCCL_PROTO_LL;
+          cand.ddaCap = ddaCap;
           cand.nMaxChannels = ncclAllReduceDdaFabricLLBlocks(comm, count, datatype, ddaCap);
           rcclCandSearchRecord(cs, RCCL_BACKEND_DDA, cand);
           if (!query) {
@@ -2795,18 +2825,24 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
       ncclDevrWindowHasSysmemSegment(rsSendWin) || ncclDevrWindowHasSysmemSegment(rsRecvWin);
     // CE ReduceScatter always stages through ceARTmpBuf, so user-buffer symmetric
     // registration is not required (unlike CE AllReduce's registered-window path).
-    const bool ceReduceScatterAllowed =
-      ncclGroupDepth == 0 && ceArGraphAllowed && rcclUseCeReduceScatter(comm, recvcount, datatype, op);
-    if (!symEligible && ceReduceScatterAllowed && comm->ceColl.ceARTmpBuf != NULL) {
+    // Eager 2-shot requires ncclGroupDepth == 0; CE_REGISTERED stays available
+    // inside a group so Primus-style ncclGroupStart/End batches can still queue CE.
+    const bool ceReduceScatterEligible =
+      ceArGraphAllowed && rcclUseCeReduceScatter(comm, recvcount, datatype, op);
+    const bool ceReduceScatterEagerAllowed = ncclGroupDepth == 0 && ceReduceScatterEligible;
+    // Preserve tuned symk precedence on the early arms; the late CE arm below can
+    // still win when both CE and symk are eligible.
+    if (!symEligible && ceReduceScatterEagerAllowed && comm->ceColl.ceARTmpBuf != NULL) {
       decision->algo = RCCL_CE_2SHOT;
       decision->nMaxChannels = ncclCeLocalReduceBlocks(datatype, recvcount);
       return ncclSuccess;
     }
-    // ceReduceScatterAllowed does not look at ceARTmpBuf. The buffer is allocated
+    // ceReduceScatterEligible does not look at ceARTmpBuf. The buffer is allocated
     // by the CE launch, which the eager CE early-return never reaches. Hand this
     // call to enqueue so CE init runs and ncclLaunchCeColl allocates staging.
     // Otherwise DDA is suppressed below and the call stays on the ring kernel.
-    if (!symEligible && ceReduceScatterAllowed && comm->ceColl.ceARTmpBuf == NULL) {
+    // Also covers grouped calls (eagerAllowed is false) that must stay queued.
+    if (!symEligible && ceReduceScatterEligible && comm->ceColl.ceARTmpBuf == NULL) {
       decision->algo = RCCL_CE_REGISTERED;
       decision->nMaxChannels = ncclCeLocalReduceBlocks(datatype, recvcount);
       return ncclSuccess;
@@ -2886,12 +2922,13 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
     }
 
     // (5) CE ReduceScatter via enqueue when an earlier CE arm did not return
-    // (e.g. symEligible skipped the eager arms). Reuse ceReduceScatterAllowed so
-    // this arm keeps the same gates as rcclUseCeReduceScatter (nNodes==1,
-    // symmetricSupport, recvcount, op, datatype, CTA ZERO) instead of rebuilding
-    // a weaker subset. CE intentionally has priority over symk when both are
-    // eligible; symk remains the fallback when CE is not.
-    if (ceReduceScatterAllowed && !hasSysmemSegment) {
+    // (e.g. symEligible skipped the eager arms, or the call is inside a group
+    // with staging already allocated). Reuse ceReduceScatterEligible so this
+    // arm keeps the same gates as rcclUseCeReduceScatter (nNodes==1,
+    // symmetricSupport, recvcount, op incl. Avg+bf16, datatype, CTA ZERO)
+    // instead of rebuilding a weaker subset. CE intentionally has priority
+    // over symk when both are eligible; symk remains the fallback when CE is not.
+    if (ceReduceScatterEligible && !hasSysmemSegment) {
       decision->algo = RCCL_CE_REGISTERED;
       decision->nMaxChannels = ncclCeLocalReduceBlocks(datatype, recvcount);
       return ncclSuccess;
@@ -3176,15 +3213,17 @@ bool rcclUseReduceScatterDirect(struct ncclComm* comm, size_t& msgSize) {
     return false;
   }
 
-  size_t threshold = rcclParamDirectReduceScatterThreshold();
-  if (threshold != (size_t)-1) {
-    // Set threshold to 8MiB hard limit
-    // NOTE: If the DirectReduceScatterThreshold / hard-limit is increased, ensure TEMP_BUFF_SIZE (init.cc)
-    // is increased accordingly -> TEMP_BUFF_SIZE >= 2 * (max enabled msgSize) for headroom.
-    threshold = std::min(threshold, (size_t)8388608);
-  } else {
-    threshold = 8388608;
+  int64_t thresholdParam = rcclParamDirectReduceScatterThreshold();
+  // enqueue.cc gives the device a direct limit of 0 for a negative threshold, so the kernel would run its
+  // ring body on a plan built without proxy ops. Never select Direct then.
+  if (thresholdParam < 0) {
+    INFO(NCCL_INIT, "RCCL DIRECT REDUCE-SCATTER disabled: negative threshold %ld", (long)thresholdParam);
+    return false;
   }
+  // Set threshold to 8MiB hard limit
+  // NOTE: If the DirectReduceScatterThreshold / hard-limit is increased, ensure TEMP_BUFF_SIZE (init.cc)
+  // is increased accordingly -> TEMP_BUFF_SIZE >= 2 * (max enabled msgSize) for headroom.
+  size_t threshold = std::min((size_t)thresholdParam, (size_t)8388608);
   INFO(NCCL_INIT, "RCCL DIRECT REDUCE-SCATTER threshold set to: %zu", threshold);
 
   if (msgSize > threshold) return false;
@@ -3645,7 +3684,14 @@ ncclResult_t rcclCommSetP2pShiftSize(struct ncclComm* comm) {
   int shiftSize = rcclParamP2pChannelShiftSize();
 
   // Use bit-reversal for default/invalid shiftSize (device uses shiftSize==-1 for that path).
-  if (shiftSize >= nChannelsLog2) {
+  // A shift is only valid if it leaves a distinct channel for every part of a peer: the device
+  // recovers the part from the channel id, masked with (nP2pChannels >> shiftSize) - 1.
+  if (shiftSize < 0 || shiftSize >= nChannelsLog2 || (nP2pChannels >> shiftSize) < comm->p2pnChannelsPerPeer) {
+    // The device reads the shift only past 2 nodes (ncclP2pChannelForPart).
+    if (shiftSize >= 0 && shiftSize < nChannelsLog2 && comm->nNodes > 2) {
+      INFO(NCCL_INIT, "RCCL_P2P_SHIFT_SIZE=%d leaves %d channels for %d parts per peer; using bit reversal",
+           shiftSize, nP2pChannels >> shiftSize, comm->p2pnChannelsPerPeer);
+    }
     comm->p2pChannelShiftSize = -1;
   } else {
     comm->p2pChannelShiftSize = shiftSize;

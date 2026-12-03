@@ -20,7 +20,7 @@ For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |
 
       [...]
 
-      nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buf_offset=*/0);
+      nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buffer_offset=*/0);
 
 ``open_file()`` calls ``hipFileHandleRegister()``:
 
@@ -47,6 +47,8 @@ For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |
 
     return 0;
   }
+
+The file must be a regular file or a block device. ``hipFileHandleRegister()`` returns ``hipFileInvalidFileType`` for any other type of file, such as a directory, a pipe or FIFO, a socket, or a character device, without opening it again.
 
 Two file descriptors, a buffered file descriptor and an unbuffered file descriptor, are kept for the registered file. The unbuffered descriptor is used by the fastpath backend and the buffered descriptor is used by the fallback backend.
 
