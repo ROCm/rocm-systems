@@ -927,6 +927,17 @@ static size_t g_rcclScheduleCollEstimateVisits;
 static bool g_rcclLaunchPrepareStopAfterPlanning;
 #endif
 
+// The collective is over budget. With work already in the plan it waits for the next plan;
+// in an empty plan it will never fit.
+static ncclResult_t collOverBudget(struct ncclKernelPlan* plan, struct ncclTaskColl* task, int nChannels,
+                                   struct ncclKernelPlanBudget* budget) {
+  if (plan->workBytes != 0) return ncclSuccess;
+  WARN("%s with %d channels does not fit an empty kernel plan (%zd bytes of kernel args); "
+       "lower NCCL_MAX_NCHANNELS",
+       ncclFuncToString(task->func), nChannels, budget->inArgsBytes);
+  return ncclInvalidUsage;
+}
+
 static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKernelPlan* plan,
                                             struct ncclKernelPlanBudget* budget) {
   struct ncclKernelPlanner* planner = &comm->planner;
@@ -1067,14 +1078,7 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
       int nChannels = task->nMaxChannels;
       // Ensure room for worst case of one new batch per channel
       if (!ncclTestBudget(budget, plan->nWorkBatches + nChannels, plan->workBytes + workNode->size)) {
-        // Nothing scheduled yet: this collective will never fit.
-        if (plan->workBytes == 0) {
-          WARN("%s with %d channels does not fit an empty kernel plan (%zd bytes of kernel args); "
-               "lower NCCL_MAX_NCHANNELS",
-               ncclFuncToString(task->func), nChannels, budget->inArgsBytes);
-          return ncclInvalidUsage;
-        }
-        return ncclSuccess;
+        return collOverBudget(plan, task, nChannels, budget);
       }
 
       size_t globalBytesPerElement = elementSize * ncclFuncMaxSendRecvCount(task->func, comm->nRanks, 1);
@@ -1127,14 +1131,7 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
 
       // Ensure room for worst case of one new batch per channel
       if (!ncclTestBudget(budget, plan->nWorkBatches + nChannels, plan->workBytes + workNode->size)) {
-        // Nothing scheduled yet: this collective will never fit.
-        if (plan->workBytes == 0) {
-          WARN("%s with %d channels does not fit an empty kernel plan (%zd bytes of kernel args); "
-               "lower NCCL_MAX_NCHANNELS",
-               ncclFuncToString(task->func), nChannels, budget->inArgsBytes);
-          return ncclInvalidUsage;
-        }
-        return ncclSuccess;
+        return collOverBudget(plan, task, nChannels, budget);
       }
 
       devWork->channelLo = channelId;
