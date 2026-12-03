@@ -157,6 +157,10 @@ def test_the_pr_trigger_covers_what_the_agent_edits_and_the_gates_build():
     needed = set(c.ALLOWED) - {c.CHANGELOG}
     needed |= set(gates.G7_TUS.values()) | {c.AMDSMI_HEADER, c.GOLDEN}
     needed |= {
+        f"{c.RDC}/rdc_libs/rdc/src/RdcPartitionImpl.cc",
+        f"{c.RDC}/rdc_libs/rdc/src/RdcSmiDiagnosticImpl.cc",
+        f"{c.RDC}/rdc_libs/rdc/src/RdcSmiLib.cc",
+        f"{c.RDC}/rdc_libs/rdc/src/RdcTelemetryModule.cc",
         f"{c.RDC}/rdc_libs/rdc/src/SmiUtils.cc",
         f"{c.RDC}/common/rdc_capabilities.cc",
         f"{c.RDC}/rdc_libs/bootstrap/src/RdcBootStrap.cc",

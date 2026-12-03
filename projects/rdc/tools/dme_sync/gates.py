@@ -146,7 +146,7 @@ DANGEROUS_BASE_FUNCTIONS = {
         "write_log_locked",
         "armed",
     },
-    "test": {"with_fake"},
+    "test": {"run_fake", "with_armed_fake"},
     "fetcher": set(),
 }
 
