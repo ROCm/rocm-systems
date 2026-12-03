@@ -558,10 +558,8 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_MessageTooLargeDeclinesCe_Isola
 }
 
 
-// ceZeroStagedWindow is exercised here with RCCL_FORCE_CE_ALLREDUCE absent (defaults to 1,
-// but rcclParamForceCeAllReduce() returns 0 when set to 0 below) so ceForceStagedWindow
-// stays false. ceArMaxBytes is set via RCCL_CE_AR_2SHOT_MAX_BYTES; ZERO policy makes
-// ceZeroStagedWindow true and the call takes CE.
+// With RCCL_FORCE_CE_ALLREDUCE unset, ceForceStagedWindow stays false and ZERO policy alone must
+// take CE via ceZeroStagedWindow, capped by rcclCeArNonRegCap (NCCL_CE_AR_TMPBUF_DEFAULT_BYTES here).
 TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyNoForce_TakesCe_Isolated)
 {
     if (!isCeRuntimeDriverSupported()) GTEST_SKIP() << "CE is unsupported by this runtime";
@@ -578,8 +576,6 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyNoForce_TakesCe_Isola
                 mock.comm.symmetricSupport = true;
                 mock.comm.config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
                 mock.comm.ceColl.ceARTmpBuf = nullptr;
-                // Set ceArMaxBytes to the default cap so a small message fits.
-                mock.comm.ceColl.ceArMaxBytes = kCeArMaxMsgBytesDefault;
 
                 const size_t count = 1024; // well within the cap
                 rcclCollDecision decision{};
@@ -589,14 +585,14 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyNoForce_TakesCe_Isola
                     /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false, &decision);
                 EXPECT_EQ(res, ncclSuccess);
                 EXPECT_EQ(decision.algo, RCCL_CE_REGISTERED)
-                    << "ZERO policy with ceArMaxBytes set must select CE via ceZeroStagedWindow "
+                    << "ZERO policy must select CE via ceZeroStagedWindow "
                        "even when RCCL_FORCE_CE_ALLREDUCE is not set";
             })
-            // RCCL_FORCE_CE_ALLREDUCE intentionally absent: ceForceStagedWindow stays false.
-            // RCCL_CE_AR_2SHOT_MAX_BYTES sets ceArMaxBytes in ncclCeInit, but the mock sets
-            // it directly above so the env var is not required here.
             .withEnvironment({{"RCCL_CE_ALLREDUCE", "1"},
                               {"RCCL_DDA_ENABLE", "0"}})
+            // An inherited RCCL_FORCE_CE_ALLREDUCE would close ceZeroStagedWindow (0) or open
+            // ceForceStagedWindow (1).
+            .clearVariable("RCCL_FORCE_CE_ALLREDUCE")
             .withTimeout(std::chrono::seconds(30))
             .withNumGpus(0));
 
@@ -625,7 +621,6 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyForceOff_NoCe_Isolate
                 mock.comm.symmetricSupport = true;
                 mock.comm.config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
                 mock.comm.ceColl.ceARTmpBuf = nullptr;
-                mock.comm.ceColl.ceArMaxBytes = kCeArMaxMsgBytesDefault;
 
                 const size_t count = 1024;
                 rcclCollDecision decision{};
