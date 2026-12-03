@@ -132,44 +132,101 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
       true);
 }
 
+// Every modifier the DOT4 entry points accept.
+constexpr uint32_t fp8_dot_modifiers = RJ_ARITH_DOT_ABS_C | RJ_ARITH_DOT_NEG_C |
+                                       RJ_ARITH_DOT_LO_A_HIGH | RJ_ARITH_DOT_LO_B_HIGH |
+                                       RJ_ARITH_DOT_HI_A_LOW | RJ_ARITH_DOT_HI_B_LOW;
+
+// Differential coverage of the exact SIMD kernels against the unchanged
+// inherited scalar model; the captured witnesses above remain the oracle.
+// Exact DOT4 must agree bit for bit at every CPU level.
+template <int Lanes, typename Call> void check_fp8_dot_simd(Call call) {
+  std::minstd_rand random;
+  auto word = [&] { return uint32_t(random() >> 7) ^ (uint32_t(random() >> 7) << 16); };
+  // Random bytes make NaN and infinity rare, so saturate selected operand
+  // exponents to reach the invalid-product and infinity-priority rules.
+  auto special_word = [&] { return word() | 0x7c7c7c7cU; };
+  auto cpus = supported_cpu_levels();
+  for (int scenario = 0; scenario < 192; ++scenario) {
+    Registers<4, Lanes> input;
+    for (int reg = 0; reg < 4; ++reg) {
+      for (int lane = 0; lane < Lanes; ++lane) {
+        input.v[reg][lane] = scenario % 3 == 0 && lane % 3 == reg % 3 ? special_word() : word();
+      }
+    }
+    uint64_t instruction_flags = word() & fp8_dot_modifiers;
+    if (scenario % 4 == 0) {
+      instruction_flags |= dpp_modes[1];
+    }
+    auto exec_mask = exec_mask_for_case<Lanes>(scenario % 5);
+    int aliasing_offset = scenario % 4;
+    uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+    auto reference = input;
+    ASSERT_EQ((invoke_dot<false, false>(call, flags, exec_mask, instruction_flags,
+                                        reference.v + aliasing_offset, reference.v, reference.v + 1,
+                                        reference.v + 2, nullptr)),
+              RJ_ARITH_SUCCESS);
+    for (uint64_t cpu : cpus) {
+      auto actual = input;
+      SCOPED_TRACE(::testing::Message() << scenario << '/' << cpu);
+      ASSERT_EQ((invoke_dot<false, false>(call, cpu | flags, exec_mask, instruction_flags,
+                                          actual.v + aliasing_offset, actual.v, actual.v + 1,
+                                          actual.v + 2, nullptr)),
+                RJ_ARITH_SUCCESS);
+      for (int lane = 0; lane < Lanes; ++lane) {
+        ASSERT_EQ(actual.v[aliasing_offset][lane], reference.v[aliasing_offset][lane]) << lane;
+      }
+      actual.expect_preserved(input, aliasing_offset, 1);
+    }
+  }
+}
+
 } // namespace
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Fp8W32, Arithmetic) {
   check_fp8_dot<32, false, false>(rj_arith_v_dot4_f32_fp8_fp8_w32);
+  check_fp8_dot_simd<32>(rj_arith_v_dot4_f32_fp8_fp8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Bf8W32, Arithmetic) {
   check_fp8_dot<32, false, true>(rj_arith_v_dot4_f32_fp8_bf8_w32);
+  check_fp8_dot_simd<32>(rj_arith_v_dot4_f32_fp8_bf8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Fp8W32, Arithmetic) {
   check_fp8_dot<32, true, false>(rj_arith_v_dot4_f32_bf8_fp8_w32);
+  check_fp8_dot_simd<32>(rj_arith_v_dot4_f32_bf8_fp8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Bf8W32, Arithmetic) {
   check_fp8_dot<32, true, true>(rj_arith_v_dot4_f32_bf8_bf8_w32);
+  check_fp8_dot_simd<32>(rj_arith_v_dot4_f32_bf8_bf8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Fp8W64, Arithmetic) {
   check_fp8_dot<64, false, false>(rj_arith_v_dot4_f32_fp8_fp8_w64);
+  check_fp8_dot_simd<64>(rj_arith_v_dot4_f32_fp8_fp8_w64);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Bf8W64, Arithmetic) {
   check_fp8_dot<64, false, true>(rj_arith_v_dot4_f32_fp8_bf8_w64);
+  check_fp8_dot_simd<64>(rj_arith_v_dot4_f32_fp8_bf8_w64);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Fp8W64, Arithmetic) {
   check_fp8_dot<64, true, false>(rj_arith_v_dot4_f32_bf8_fp8_w64);
+  check_fp8_dot_simd<64>(rj_arith_v_dot4_f32_bf8_fp8_w64);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Bf8W64, Arithmetic) {
   check_fp8_dot<64, true, true>(rj_arith_v_dot4_f32_bf8_bf8_w64);
+  check_fp8_dot_simd<64>(rj_arith_v_dot4_f32_bf8_bf8_w64);
 }
