@@ -6,7 +6,7 @@
 ///
 /// For each ISA, iterates auto-generated encodings that are safe to execute on
 /// a zeroed wavefront, decodes them, and calls execute(). Decode failures are
-/// rejected, and UnimplementedInst results must exactly match the explicit
+/// rejected, and unimplemented-instruction results must exactly match the explicit
 /// expectation for that ISA.
 
 #include "compute_unit_test_util.h"
@@ -66,7 +66,6 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "test_encodings_util.h"
-#include "util/except.h"
 #include "util/simd.h"
 #include "util/simd_test_hooks.h"
 
@@ -91,7 +90,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <exception>
 #include <limits>
 #include <memory>
 #include <set>
@@ -142,6 +140,36 @@ TEST(CdnaPairMoveTest, PackedWordsAliasAndInlineConstantsWiden) {
       EXPECT_EQ(cu->read_vgpr(base, 1), 0x7f812345U);
       EXPECT_EQ(cu->read_vgpr(base + 1, 1), 0xffc54321U);
     }
+  }
+}
+
+TEST(CdnaPairMoveTest, UniformScalarPairRespectsPartialExec) {
+  amdgpu::GpuMemory memory("uniform_move");
+  amdgpu::L2Cache l2("uniform_move_l2");
+  amdgpu::ComputeUnitCore::Config config{};
+  config.arch = IsaFamily::Cdna4;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 16;
+  config.vgprs_per_wf = 16;
+  auto cu = amdgpu::ComputeUnitCore::create("uniform_move", config, &memory, &l2);
+  auto *wave = cu->dispatch_wf(0, 0, 16, 16);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(0xaaaa'aaaa'aaaa'aaaaULL);
+  cu->write_sgpr(wave->sgpr_alloc().base + 4, 0x12345678u);
+  cu->write_sgpr(wave->sgpr_alloc().base + 5, 0x90abcdefu);
+  const uint32_t base = wave->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+    cu->write_vgpr(base, lane, lane);
+    cu->write_vgpr(base + 1, lane, ~lane);
+  }
+  auto decoder = Decoder::create(config.arch);
+  const auto words = cdna4::build_vop1(cdna4::kVMovB64Vop1, {.src0 = 4, .vdst = 0});
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded());
+  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+    EXPECT_EQ(cu->read_vgpr(base, lane), lane % 2 ? 0x12345678u : lane);
+    EXPECT_EQ(cu->read_vgpr(base + 1, lane), lane % 2 ? 0x90abcdefu : ~lane);
   }
 }
 
@@ -828,20 +856,12 @@ void run_execution_harness(rocjitsu::IsaFamily arch, std::string_view arch_name,
     ASSERT_NE(wf, nullptr) << "Failed to dispatch WF for " << te.mnemonic;
 
     // Expected rejections use the result and retain a reason for diagnostics.
-    try {
-      if (cu->execute_instruction(inst.get(), *wf).succeeded()) {
-        ++executed;
-      } else if (wf->instruction_execution_error() ==
-                 amdgpu::InstructionExecutionError::UnimplementedInstruction) {
-        unimpl_list.emplace_back(te.mnemonic);
-      } else {
-        execution_fail_list.emplace_back(te.mnemonic);
-      }
-    } catch (const util::UnimplementedInst &) {
+    if (cu->execute_instruction(inst.get(), *wf).succeeded()) {
+      ++executed;
+    } else if (wf->instruction_execution_error() ==
+               amdgpu::InstructionExecutionError::UnimplementedInstruction) {
       unimpl_list.emplace_back(te.mnemonic);
-    } catch (const std::exception &error) {
-      execution_fail_list.emplace_back(std::string(te.mnemonic).append(": ").append(error.what()));
-    } catch (...) {
+    } else {
       execution_fail_list.emplace_back(te.mnemonic);
     }
 
@@ -3142,7 +3162,7 @@ TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsIllegalScaleSelectors) {
   }
 }
 
-TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsReservedFormatsAndSourceModifiers) {
+TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsReservedFormatsAndAcceptsPrefixModifierBits) {
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
 
@@ -3158,12 +3178,20 @@ TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsReservedFormatsAndSourceModifiers) {
     }
   }
 
-  for (const auto &[word, bit] :
-       std::array<std::pair<uint32_t, uint32_t>, 4>{{{0, 8}, {0, 9}, {1, 29}, {1, 30}}}) {
-    SCOPED_TRACE(testing::Message() << "word=" << word << " bit=" << bit);
-    auto words = make_cdna4_mfma_scale_words(45, 1, vgpr_src(96), vgpr_src(97));
-    words[word] |= 1u << bit;
-    EXPECT_TRUE(decode_fails(*decoder, words.data()));
+  // On MI350X (gfx950) and in LLVM's AMDGPU disassembler, the v_mfma_ld_scale_b32 prefix word
+  // ignores VOP3P neg[2:0] (w1[31:29]) and neg_hi[2:0] (w0[10:8]) rather than faulting.
+  for (uint32_t op : {45u, 46u}) {
+    for (uint32_t neg = 0; neg < 8; ++neg) {
+      for (uint32_t neg_hi = 0; neg_hi < 8; ++neg_hi) {
+        SCOPED_TRACE(testing::Message() << "op=" << op << " neg=" << neg << " neg_hi=" << neg_hi);
+        auto words = make_cdna4_mfma_scale_words(op, 1, vgpr_src(96), vgpr_src(97));
+        words[0] |= neg_hi << 8;
+        words[1] |= neg << 29;
+        std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+        ASSERT_NE(inst, nullptr);
+        EXPECT_EQ(inst->size(), 16u);
+      }
+    }
   }
 }
 
@@ -3704,19 +3732,102 @@ TEST_F(Cdna4BlockScaleMfmaExecutionTest, E8m0FfScaleProducesNan) {
       std::isnan(std::bit_cast<float>(execute(16, true, 1, vgpr_src(kScaleA), vgpr_src(kScaleB)))));
 }
 
-TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixCModifiersApplyAbsBeforeNegate) {
-  seed_inputs(0);
-  constexpr std::array<float, 4> expected = {-3.0f, 3.0f, 3.0f, -3.0f};
-  for (uint32_t modifiers = 0; modifiers < 4; ++modifiers) {
-    seed_accumulator(std::bit_cast<uint32_t>(-3.0f), 4);
-    const uint32_t actual =
-        execute(16, true, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0, modifiers & 2u, modifiers & 1u);
-    EXPECT_EQ(actual, std::bit_cast<uint32_t>(expected[modifiers])) << "modifiers=" << modifiers;
-  }
+TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixModifierBitsAreIgnoredAcrossAllSemantics) {
+  // Physical MI350X (gfx950, w3c_asym_denorm_mxfp.bin) ignores all prefix neg[2:0] (w1[31:29])
+  // and neg_hi[2:0] (w0[10:8]) bits on v_mfma_scale_f32_{16x16x128,32x32x64}_f8f6f4 across all
+  // format pairs, scale byte selectors, and FP16_OVFL states: neither A, B, C, scale_a, nor
+  // scale_b is negated or absolute-valued.
+  for (auto semantics :
+       {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose,
+        amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
+        amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+    amdgpu::GpuMemory mem("cdna4_scale_prefix_mod_mem");
+    amdgpu::L2Cache cache("cdna4_scale_prefix_mod_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = rocjitsu::IsaFamily::Cdna4;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 106;
+    cfg.vgprs_per_wf = 256;
+    cfg.lds_size_kb = 64;
+    cfg.arithmetic.semantics = semantics;
 
-  EXPECT_EQ(execute(16, true, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0,
-                    /*c_abs=*/true, /*c_neg=*/false, /*-1.0f=*/243),
-            std::bit_cast<uint32_t>(1.0f));
+    auto test_cu = std::make_unique<ComputeUnit>("cdna4_scale_prefix_mod", cfg, &mem, &cache);
+    ASSERT_NE(test_cu, nullptr);
+    auto *test_wf = test_cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(test_wf, nullptr);
+    test_wf->set_exec(~uint64_t{0});
+    const uint32_t base = test_wf->vgpr_alloc().base;
+
+    for (uint32_t matrix_size : {16u, 32u}) {
+      const uint32_t op = matrix_size == 16 ? 45u : 46u;
+      const uint32_t out_regs = matrix_size == 16 ? 4u : 16u;
+      const uint32_t expected_vgpr_c =
+          std::bit_cast<uint32_t>(matrix_size == 16 ? -131.0f : -67.0f);
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          test_cu->write_vgpr(base + kSrc0 + reg, lane, 0xaaaaaaaaU); // FP4 -1.0
+          test_cu->write_vgpr(base + kSrc1 + reg, lane, 0x22222222U); // FP4 +1.0
+        }
+      }
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        test_cu->write_vgpr(base + kScaleA, lane, 0x7f7f7f7fU);
+        test_cu->write_vgpr(base + kScaleB, lane, 0x7f7f7f7fU);
+      }
+
+      for (uint32_t neg : {0u, 1u, 2u, 4u, 7u}) {
+        for (uint32_t neg_hi : {0u, 1u, 2u, 4u, 7u}) {
+          SCOPED_TRACE(testing::Message() << "sem=" << static_cast<int>(semantics) << " M="
+                                          << matrix_size << " neg=" << neg << " neg_hi=" << neg_hi);
+          for (uint32_t reg = 0; reg < out_regs; ++reg) {
+            for (uint32_t lane = 0; lane < 64; ++lane) {
+              test_cu->write_vgpr(base + kAccumulator + reg, lane, std::bit_cast<uint32_t>(-3.0f));
+              test_cu->write_vgpr(base + kDst + reg, lane, 0xdeadbeefU);
+            }
+          }
+          auto words = make_cdna4_mfma_scale_words(op, 1, vgpr_src(kScaleA), vgpr_src(kScaleB));
+          words[0] |= neg_hi << 8;
+          words[1] |= neg << 29;
+          std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+          ASSERT_NE(inst, nullptr);
+          ASSERT_TRUE(static_cast<amdgpu::ComputeUnitCore &>(*test_cu)
+                          .execute_instruction(inst.get(), *test_wf)
+                          .succeeded());
+          EXPECT_EQ(test_cu->read_vgpr(base + kDst, 0), expected_vgpr_c);
+        }
+      }
+    }
+
+    // Inline negative constant C (-1.0f = 243) with zeroed A/B also keeps its sign when
+    // prefix C-position modifier bits (w1[31] for neg[2] and w0[10] for neg_hi[2]) are set
+    // individually or together (under the former wmma_c_modifier decoding, either bit alone
+    // turned -1.0f into +1.0f).
+    for (uint32_t reg = 0; reg < 4; ++reg) {
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        test_cu->write_vgpr(base + kSrc0 + reg, lane, 0u);
+        test_cu->write_vgpr(base + kSrc1 + reg, lane, 0u);
+      }
+    }
+    for (auto [c_neg, c_neg_hi] : {std::pair{4u, 0u}, std::pair{0u, 4u}, std::pair{4u, 4u}}) {
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          test_cu->write_vgpr(base + kDst + reg, lane, 0xdeadbeefU);
+        }
+      }
+      auto inline_words =
+          make_cdna4_mfma_scale_words(45, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0, 4, 4, kDst,
+                                      vgpr_src(kSrc0), vgpr_src(kSrc1), /*-1.0f=*/243);
+      inline_words[0] |= c_neg_hi << 8;
+      inline_words[1] |= c_neg << 29;
+      std::unique_ptr<Instruction> inline_inst(decode_valid(*decoder, inline_words.data()));
+      ASSERT_NE(inline_inst, nullptr);
+      ASSERT_TRUE(static_cast<amdgpu::ComputeUnitCore &>(*test_cu)
+                      .execute_instruction(inline_inst.get(), *test_wf)
+                      .succeeded());
+      EXPECT_EQ(test_cu->read_vgpr(base + kDst, 0), std::bit_cast<uint32_t>(-1.0f))
+          << "c_neg=" << c_neg << " c_neg_hi=" << c_neg_hi;
+    }
+    test_wf->halt();
+  }
 }
 
 TEST_F(Cdna4BlockScaleMfmaExecutionTest, BareFp4FormatBitsDoNotModifyAccumulator) {

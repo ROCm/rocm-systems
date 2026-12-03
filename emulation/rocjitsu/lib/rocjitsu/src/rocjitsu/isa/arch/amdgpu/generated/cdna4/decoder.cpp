@@ -98,12 +98,7 @@ bool isValidMfmaScaleF8f6f4(const MachineInst *opcode) {
     return false;
   }
   auto suffix = *reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode + 2);
-  if (!isLegalMfmaF8f6f4Format(suffix.cbsz) || !isLegalMfmaF8f6f4Format(suffix.blgp)) {
-    return false;
-  }
-  auto neg = (opcode[1] >> 29) & 0x7u;
-  auto neg_hi = (opcode[0] >> 8) & 0x7u;
-  return (neg & 0x3u) == 0 && (neg_hi & 0x3u) == 0;
+  return isLegalMfmaF8f6f4Format(suffix.cbsz) && isLegalMfmaF8f6f4Format(suffix.blgp);
 }
 
 } // namespace

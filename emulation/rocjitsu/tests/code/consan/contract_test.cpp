@@ -33,7 +33,7 @@ TEST(ConSanDigest, OptionsIdentityNamesTheSoftwareAddressGroupReservation) {
       "address-groups-per-site=" + std::to_string(kAddressGroupsPerSite) + ";";
   EXPECT_NE(kMvpOptions.find(reservation), std::string_view::npos);
   EXPECT_EQ(hex(mvp_options_digest()),
-            "bb0b1d5a4d69edb2f6539d23c7e801ebabe6718b5eafa8b7e5420554333d6adb");
+            "3cd7b7a8b89b035af89ad9f3f64fbb69778bb1cb5ce4ed38265cd8847d8e524e");
 }
 
 TEST(ConSanDigest, KnownAnswersIncludePaddingAndMultipleBlocks) {
@@ -351,7 +351,7 @@ protected:
     rehash();
   }
 
-  size_t count_offset() const { return kEntry + 80 + example().entry.name.size(); }
+  size_t count_offset() const { return kEntry + 92 + example().entry.name.size(); }
   size_t site_offset() const { return count_offset() + 4; }
 
   util::StringDiagnostic error_;
@@ -376,7 +376,7 @@ TEST_F(ConSanContract, OwningFactsRoundTripIsCanonicalAndLittleEndian) {
   const FailureOr<std::vector<uint8_t>> reencoded = encode_manifest(decoded.value());
   ASSERT_TRUE(reencoded.succeeded());
   EXPECT_EQ(reencoded.value(), bytes_);
-  EXPECT_EQ(bytes_.size(), 64u + 144u + 80u + original.entry.name.size() + 4u + 2u * 68u + 4u);
+  EXPECT_EQ(bytes_.size(), 64u + 144u + 92u + original.entry.name.size() + 4u + 2u * 68u + 4u);
   // gfx1100 is encoded as the integer 1100, after the two image identities
   // and the options digest. This also pins the independently specified layout.
   EXPECT_EQ(bytes_[64 + 112], 0x4c);
@@ -384,6 +384,24 @@ TEST_F(ConSanContract, OwningFactsRoundTripIsCanonicalAndLittleEndian) {
   EXPECT_EQ(bytes_[64 + 114], 0);
   bytes_.assign(bytes_.size(), 0xa5);
   EXPECT_EQ(decoded.value(), original);
+}
+
+TEST_F(ConSanContract, RequiredWorkgroupShapeSurvivesEncodingAndConstrainsLaunches) {
+  Manifest manifest = example();
+  manifest.entry.required_workgroup_size = {64, 1, 1};
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(encoded.succeeded()) << error_.message();
+  const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+  ASSERT_TRUE(decoded.succeeded()) << error_.message();
+  EXPECT_EQ(decoded.value(), manifest);
+  EXPECT_TRUE(plan_launch(decoded.value(), {{64, 1, 1}, {64, 1, 1}}, 8, 0).succeeded());
+  EXPECT_TRUE(plan_launch(decoded.value(), {{32, 1, 1}, {32, 1, 1}}, 8, 0).failed());
+  for (const std::array<uint32_t, 3> shape :
+       {std::array<uint32_t, 3>{0, 1, 1}, {64, 64, 1}, {UINT32_MAX, 2, 1}}) {
+    manifest.entry.required_workgroup_size = shape;
+    EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+  }
 }
 
 TEST_F(ConSanContract, EveryTruncatedPrefixAndTrailingBytesAreRejected) {
@@ -786,8 +804,8 @@ TEST_F(ConSanContract, BarrierMaximumWorkgroupMustPermitTwoWaves) {
                   "barrier profile requires a maximum workgroup size permitting two waves");
         EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
         bytes_ = encoded.value();
-        // workgroup_id_scalar follows maximum_workgroup_size before the site count.
-        put32(count_offset() - 2 * sizeof(uint32_t), maximum);
+        // Workgroup source and three required dimensions follow the maximum.
+        put32(count_offset() - 5 * sizeof(uint32_t), maximum);
         rehash();
         EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
         EXPECT_EQ(error_.message(),
@@ -969,6 +987,75 @@ TEST_F(ConSanContract, GroupFlatOriginSurvivesRoundTripOnlyInItsProvenProfile) {
   site.origin = AccessOrigin::Native;
   site.access = AccessKind::Atomic;
   EXPECT_TRUE(validate_manifest(manifest).succeeded());
+}
+
+TEST_F(ConSanContract, UniformStoreProofUsesPreviouslyZeroBitsOfItsOwnSite) {
+  Manifest facts = example();
+  facts.target = 1250;
+  const FailureOr<std::vector<uint8_t>> legacy = encode_manifest(facts);
+  ASSERT_TRUE(legacy.succeeded());
+  EXPECT_EQ(legacy.value()[site_offset() + 19], 0);
+  facts.sites[0].uniform_store_proof = UniformStoreProof::BlockLocalBroadcast;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(facts);
+  ASSERT_TRUE(encoded.succeeded());
+  EXPECT_EQ(encoded.value().size(), legacy.value().size());
+  EXPECT_EQ(encoded.value()[site_offset() + 19], 0x10);
+  const FailureOr<Manifest> decoded = decode_manifest(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), facts);
+
+  bytes_ = encoded.value();
+  put32(site_offset() + 16, 2u << 28);
+  rehash();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "invalid uniform store proof for site");
+  for (FlatPolicy policy : {FlatPolicy::Strict, FlatPolicy::Likely}) {
+    util::Sha256 previous;
+    previous.update(kMvpOptions);
+    previous.update(policy == FlatPolicy::Strict ? "strict" : "likely");
+    facts.options = previous.finish();
+    EXPECT_EQ(saved_flat_policy(facts.options), policy);
+    EXPECT_TRUE(validate_manifest(facts).failed());
+    facts.sites[0].uniform_store_proof = UniformStoreProof::None;
+    EXPECT_TRUE(encode_manifest(facts).succeeded());
+    facts.sites[0].uniform_store_proof = UniformStoreProof::BlockLocalBroadcast;
+  }
+  facts.options = mvp_options_digest();
+  for (const TargetProfile &target : kNativeLdsTargets) {
+    facts.target = target.id;
+    for (uint32_t wave : {32u, 64u}) {
+      facts.wave_size = wave;
+      for (uint32_t width : {1u, 2u, 4u, 8u, 12u, 16u}) {
+        facts.sites[0].width = width;
+        EXPECT_EQ(validate_manifest(facts).succeeded(), supports_wave(target, wave))
+            << target.name << " wave" << wave << " width " << width;
+      }
+    }
+  }
+  facts.target = 1250;
+  facts.wave_size = 32;
+  SiteFacts &site = facts.sites[0];
+  for (uint32_t width : {0u, 3u, 20u}) {
+    site.width = width;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+  site.width = 8;
+  for (LdsRangeShape shape :
+       {LdsRangeShape::Dual, LdsRangeShape::DualStride64, LdsRangeShape::Transpose4}) {
+    site.lds_ranges.shape = shape;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+  site.lds_ranges.shape = LdsRangeShape::Single;
+  for (AccessKind role : {AccessKind::Read, AccessKind::Atomic}) {
+    site.access = role;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+  site.access = AccessKind::Write;
+  site.origin = AccessOrigin::GroupFlat;
+  site.original_size = site.prepared_guest_size = 12;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  site.uniform_store_proof = UniformStoreProof::None;
+  EXPECT_TRUE(validate_manifest(facts).succeeded());
 }
 
 TEST_F(ConSanContract, UnsignedHelperPremisesRequireMatchingFourByteReadsOrWrites) {

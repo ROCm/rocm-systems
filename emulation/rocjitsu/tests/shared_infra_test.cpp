@@ -337,7 +337,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBC000000u, 0x00000000u};
     rdna3::SWaitcntVscntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().vscnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -349,7 +349,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBC800000u, 0x00000000u};
     rdna3::SWaitcntVmcntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().vmcnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -361,7 +361,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBD000000u, 0x00000000u};
     rdna3::SWaitcntExpcntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().expcnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -373,7 +373,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBD800000u, 0x00000000u};
     rdna3::SWaitcntLgkmcntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().lgkmcnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -5630,7 +5630,7 @@ void cdna4_unsupported_sdwa_decode_halts_wave() {
     mem.write32(index * sizeof(uint32_t), words[index]);
   }
 
-  EXPECT_NO_THROW(static_cast<void>(cu->step()));
+  static_cast<void>(cu->step());
   EXPECT_TRUE(wf->is_halted());
 }
 
@@ -6161,6 +6161,48 @@ TEST(ExecMaskTest, RdnaGeneratedVcmpxWave32PreservesExecHi) {
   wave32_generated_vcmpx_preserves_exec_hi<Rdna3_5DppTraits>();
   wave32_generated_vcmpx_preserves_exec_hi<Rdna4DppTraits>();
   wave32_generated_vcmpx_preserves_exec_hi<Gfx1250DppTraits>();
+}
+
+TEST(DppPermuteTest, Rdna1AndRdna2QuadComparesMatchHardware) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    for (uint32_t width : {32u, 64u}) {
+      SCOPED_TRACE(::testing::Message() << arch << " wave" << width);
+      amdgpu::GpuMemory memory("memory");
+      amdgpu::L2Cache l2("l2");
+      amdgpu::ComputeUnitCore::Config config{};
+      config.arch = arch;
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 128;
+      config.vgprs_per_wf = 32;
+      config.lds_size_kb = 64;
+      auto cu = amdgpu::ComputeUnitCore::create("cu", config, &memory, &l2);
+      ASSERT_NE(cu, nullptr);
+      auto *wave = cu->dispatch_wf(0, 0, 32, 8, width);
+      ASSERT_NE(wave, nullptr);
+      const auto base = wave->vgpr_alloc().base;
+      for (unsigned lane = 0; lane < width; ++lane) {
+        cu->write_vgpr(base, lane, lane);
+        cu->write_vgpr(base + 1, lane, lane ^ (lane >> 5));
+        // Different high words detect a compare that accidentally consumes all 32 bits.
+        cu->write_vgpr(base + 3, lane, 0x10000u | lane);
+        cu->write_vgpr(base + 5, lane, 0x20000u | (lane & ~3u) | (lane >> 5));
+      }
+      auto decoder = Decoder::create(arch);
+      auto check = [&](std::array<uint32_t, 2> words, uint64_t expected) {
+        EXPECT_TRUE(decoder->decode_window(std::span(words).first(1)).failed());
+        auto inst = decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        wave->set_vcc_raw(0xa5a55a5a5a5aa5a5ULL);
+        ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        EXPECT_EQ(wave->vcc_mask(), expected & util::mask<uint64_t>(width));
+      };
+      check({0x7d0a02fa, 0xff0c0000}, 0xddddddddeeeeeeeeULL); // i32, quad_perm:[0,0,0,0]
+      check({0x7d1a0afa, 0xff0c1b03}, 0xbbbbbbbb77777777ULL); // i16, quad_perm:[3,2,1,0]
+      // A row shift and a DPP8 marker are outside the qualified forms.
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02fau, 0xff0d0100u}).failed());
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02e9u, 0xff0c0000u}).failed());
+    }
+  }
 }
 
 TEST(DppPermuteTest, Rdna1VopcDppRejectsUnsupported) {
@@ -7424,6 +7466,52 @@ TEST(Gfx1250AddrCalcTest, VbufferRangeCheckDoesNotWrapAt45Bits) {
   EXPECT_EQ(range_state.per_lane_addr[2], kBase + kMaxNumRecords - 4);
   EXPECT_EQ(range_state.per_lane_addr[3], 0ULL);
   EXPECT_EQ(range_state.per_lane_addr[4], 0ULL);
+}
+
+TEST(Gfx1250AddrCalcTest, LinearDwordStoresKeepTheFullBoundsAndLaneMask) {
+  amdgpu::GpuMemory mem("store_bounds_mem");
+  amdgpu::L2Cache l2("store_bounds_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 128;
+  cfg.vgprs_per_wf = 16;
+  cfg.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("store_bounds_cu", cfg, &mem, &l2);
+  auto *wf = cu->dispatch_wf(0, 0, 128, 16);
+  ASSERT_NE(wf, nullptr);
+  ASSERT_NE(wf, nullptr);
+  cdna5::VbufferMachineInst inst{};
+  inst.rsrc = 40;
+  inst.soffset = 4;
+  inst.ioffset = 1;
+  inst.offen = 1;
+  inst.vaddr = 4;
+  cu->write_sgpr(wf->sgpr_alloc().base + 4, 3);
+  wf->set_exec(UINT32_MAX);
+  const uint32_t base = wf->vgpr_alloc().base;
+  constexpr uint64_t global = 0x1'0000'0000;
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    cu->write_vgpr(base + 4, lane, lane % 2 ? 4 * lane : UINT32_MAX);
+  }
+  for (uint64_t bound : {uint64_t{4}, uint64_t{64}, global + 6, global + 7, global + 32}) {
+    SCOPED_TRACE(bound);
+    write_gfx1250_buffer_resource(*cu, *wf, 40, encode_gfx1250_buffer_resource(global, bound));
+    amdgpu::VectorMemState store(amdgpu::GLOBAL_MEM);
+    store.elem_size = 4;
+    store.num_elems = 1;
+    store.is_load = false;
+    cdna5::mubuf_calculate_addresses(inst, *wf, store);
+    uint64_t valid_lanes = 0;
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint64_t offset = lane % 2 ? 4 * lane : UINT32_MAX;
+      const bool valid = 4 + offset + 4 <= bound;
+      valid_lanes |= uint64_t{valid} << lane;
+      EXPECT_EQ(store.per_lane_addr[lane], valid ? global + 4 + offset : 0);
+    }
+    EXPECT_EQ(store.lane_mask, valid_lanes);
+    expect_element_lane_masks(store.element_lane_masks, {valid_lanes});
+  }
 }
 
 TEST(Gfx1250AddrCalcTest, VbufferRangeCheckAcceptsExactEndOnly) {

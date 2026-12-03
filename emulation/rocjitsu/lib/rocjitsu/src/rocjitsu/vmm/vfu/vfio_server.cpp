@@ -4,11 +4,12 @@
 #include "rocjitsu/vmm/vfu/vfio_server.h"
 
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/pci/bar_access_trace.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
 #include "rocjitsu/vm/amdgpu/pci/register_symbols.h"
-#include "rocjitsu/vm/fabric_endpoint.h"
+#include "rocjitsu/vm/peer_memory_fabric.h"
 #include "rocjitsu/vm/soc.h"
 #include "rocjitsu/vm/topology_assembly.h"
 #include "rocjitsu/vm/virtual_machine.h"
@@ -369,8 +370,8 @@ int run_vfio_server_impl(const std::string &config_path,
       return 1;
     }
   }
-  if (trace_effects && (machine_ptr->fabric_endpoint() == nullptr ||
-                        !machine_ptr->fabric_endpoint()->enable_effect_trace(200000))) {
+  if (trace_effects && (machine_ptr->peer_memory_fabric() == nullptr ||
+                        !machine_ptr->peer_memory_fabric()->enable_effect_trace(200000))) {
     util::Logger::warn("vfu: cannot enable the bounded fabric effect trace");
     return 1;
   }
@@ -457,7 +458,7 @@ int run_vfio_server_impl(const std::string &config_path,
           loaded.devices.empty() ? loaded.device : loaded.devices[gpu_index];
       if (socket_paths.size() > 1 &&
           !hosts.back()->enable_target_grants(target_grants, static_cast<uint32_t>(gpu_index),
-                                              identity.gpu_id, machine_ptr->fabric_endpoint())) {
+                                              identity.gpu_id, machine_ptr->peer_memory_fabric())) {
         util::Logger::warn("vfu: cannot bind the target-grant server group");
         status = 1;
         break;
@@ -657,9 +658,21 @@ int run_vfio_server_impl(const std::string &config_path,
   // owns the complete topology. Frontends release their borrowed SoC state
   // before the engine object later destroys that topology.
   engine_run.stop();
+  if (const auto &statistics = machine_ptr->statistics()) {
+    statistics->value.mark_run_complete();
+    const bool orderly_stop = engine_status.reason == simdojo::ExitReason::EXIT_REQUEST &&
+                              engine_status.message == "serving ended";
+    if (status != 0 || engine_status.code != 0 ||
+        (engine_status.reason != simdojo::ExitReason::COMPLETED && !orderly_stop) ||
+        engine_status.cause == simdojo::ExitCause::MAX_TICKS ||
+        engine_status.cause == simdojo::ExitCause::ACTIVE_PRIMARY_STALL)
+      statistics->value.mark_incomplete();
+    for (uint32_t gpu = 0; gpu < machine_ptr->num_socs(); ++gpu)
+      machine_ptr->soc(gpu)->mark_statistics_incomplete_if_pending();
+  }
   if (socket_paths.size() > 1) {
-    if (FabricEndpoint *fabric = machine_ptr->fabric_endpoint()) {
-      const FabricEndpoint::Diagnostics diagnostics = fabric->diagnostics();
+    if (PeerMemoryFabric *fabric = machine_ptr->peer_memory_fabric()) {
+      const PeerMemoryFabric::Diagnostics diagnostics = fabric->diagnostics();
       for (const auto &edge : diagnostics.directed_effects) {
         util::Logger::warn(
             std::format("vfu: committed fabric effects {} -> {}: reads={}, writes={}, "
@@ -692,6 +705,8 @@ int run_vfio_server_impl(const std::string &config_path,
   }
   if (!frontend_shutdown.shutdown()) {
     status = 1;
+    if (const auto &statistics = machine_ptr->statistics())
+      statistics->value.mark_incomplete();
   }
   if (engine_status.code != 0) {
     status = engine_status.code;

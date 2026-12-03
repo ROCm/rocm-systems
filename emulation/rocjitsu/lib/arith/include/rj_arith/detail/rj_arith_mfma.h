@@ -63,6 +63,28 @@ constexpr uint64_t RJ_ARITH_MFMA_CBSZ_MASK = 7ULL;
 constexpr uint64_t RJ_ARITH_MFMA_ABID_SHIFT = 3ULL;
 constexpr uint64_t RJ_ARITH_MFMA_BLGP_SHIFT = 7ULL;
 
+// Batched gfx942/gfx950 F32/F16/BF16/I8 forms broadcast within adjacent M-lane
+// blocks. MI300X and MI355X captures agree with the CDNA3/4 ISA (5-August-2025)
+// section 13.3.6.1 ABID description, which contradicts the full-wave formulas
+// in CDNA3 section 7.1.5.1 and CDNA4 section 7.1.6.1.
+//
+// Pass a Wave64 lane and the matrix block width, or zero for full-wave groups.
+// ABID wraps within the group. This helper leaves the lane unchanged for reserved
+// CBSZ values and groups wider than the wave.
+static inline uint32_t rj_arith_mfma_a_source_lane(uint32_t lane, uint32_t cbsz, uint32_t abid,
+                                                   uint32_t matrix_block_lanes) {
+  if (cbsz == 0 || cbsz > 4) {
+    return lane;
+  }
+  const uint32_t blocks = 1u << cbsz;
+  const uint32_t width = matrix_block_lanes ? matrix_block_lanes : 64u / blocks;
+  if (width > 64u / blocks) {
+    return lane;
+  }
+  const uint32_t group_size = width * blocks;
+  return (lane / group_size) * group_size + (abid % blocks) * width + (lane % width);
+}
+
 // gfx908/gfx90a signed-byte MFMA: A/B use M*K*batch/256 VGPRs each,
 // C/D use M*M*batch/64. CBSZ/ABID/BLGP controls follow the encoded fields above.
 // gfx908 broadcasts across Wave64; gfx90a selects adjacent M-lane block groups.
@@ -105,7 +127,9 @@ int rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a(uint64_t flags, uint64_t controls
 
 // Older BF16 and gfx90a FP16 MFMA: A/B use M*K*batch/128 VGPRs; C/D use M*M*batch/64.
 // CBSZ/ABID/BLGP fields are packed as above. gfx908 broadcasts across Wave64
-// and preserves denormals. gfx90a selects adjacent M-lane groups and always
+// and preserves denormals in Compatibility. Loose/allow-Loose may use native BF16
+// flushing, including when a tiny input would produce a normal result. gfx90a selects
+// adjacent M-lane groups and always
 // flushes input-format A/B denormals, FP32 C denormals and final FP32 denormals.
 // Other FP controls and EXEC are ignored. Loose, allow-Loose and Compatibility
 // are supported; the inherited models are not empirically qualified. D may
@@ -252,6 +276,30 @@ int rj_arith_v_mfma_f32_16x16x4_f32_w64(uint64_t flags, uint64_t controls, uint3
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c);
 
+// MI350X (gfx950) FP32 MFMA: Compatibility and Loose retain fast SIMD reduction (ignoring
+// RJ_ARITH_FP16_OVFL and applying CDNA4 adjacent-block CBSZ/ABID broadcast with lane % 16
+// clamping when 1 << CBSZ > 64 / M). Empirical exact modes additionally honor symmetric
+// FP32 input/output denormal flushing and MI350X NaN/0*Inf priority; split denormal flags
+// or CBSZ >= 5 return UNSUPPORTED_SEMANTICS in strict modes and fall back when allowed.
+int rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c);
+int rj_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c);
+int rj_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b,
+                                                 const uint32_t *const *c);
+int rj_arith_v_mfma_f32_32x32x2_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                               uint32_t *const *d, const uint32_t *const *a,
+                                               const uint32_t *const *b, const uint32_t *const *c);
+int rj_arith_v_mfma_f32_16x16x4_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                               uint32_t *const *d, const uint32_t *const *a,
+                                               const uint32_t *const *b, const uint32_t *const *c);
+
 // FP64 MFMA: A/B use two VGPRs each, C/D eight (16x16) or two (4x4 batches).
 // At zero controls this also implements gfx90a. Bits 0/1/2 negate A/B/C
 // on gfx942/gfx950; gfx90a has no such sign controls. All lanes
@@ -263,6 +311,20 @@ int rj_arith_v_mfma_f64_16x16x4_f64_w64(uint64_t flags, uint64_t controls, uint3
 int rj_arith_v_mfma_f64_4x4x4_4b_f64_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c);
+
+// MI350X (gfx950) FP64 MFMA: controls bits 0..2 negate A/B/C (BLGP) after bits 3..5
+// take |A|, |B|, |C| (VOP3P-MAI CBSZ / neg_hi). Compatibility and Loose retain the fast
+// SIMD reduction; empirical exact modes without FP status use sequential IEEE RNE FMA
+// with canonical -qNaN (0xfff8000000000000) on 0*Inf and Inf-Inf. Strict mode 2 qualifies
+// BLGP == 0 with CBSZ <= 4 and returns UNSUPPORTED_SEMANTICS otherwise; mode 3 returns
+// UNSUPPORTED_FP_STATUS without modifying D (CDNA4 DGEMM arithmetic exceptions have no
+// TRAPSTS output here).
+int rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(uint64_t flags, uint64_t controls,
+                                               uint32_t *const *d, const uint32_t *const *a,
+                                               const uint32_t *const *b, const uint32_t *const *c);
+int rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                uint32_t *const *d, const uint32_t *const *a,
+                                                const uint32_t *const *b, const uint32_t *const *c);
 
 // Signed-byte MFMA: A/B use M*K*batch/256 VGPRs, C/D use M*M*batch/64.
 // Accumulation wraps at 32 bits by default. Unsuffixed shared forms preserve the
