@@ -366,6 +366,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     previous_barrier_end = barrier.original_wait + 4;
     for (const SiteFacts &site : manifest.sites) {
+      // Only a legacy combined waitcnt can drain both a transfer and LDS.
+      if (split_barrier && requires_transfer_wait(site.origin) &&
+          site.original_completion_wait == barrier.original_drain)
+        return diagnostic.emit() << "transfer and split barrier require distinct original drains";
       if (requires_transfer_wait(site.origin) && site.original_offset < barrier.original_drain &&
           site.original_completion_wait > barrier.original_drain)
         return diagnostic.emit() << "LDS transfer completion crosses a workgroup barrier";

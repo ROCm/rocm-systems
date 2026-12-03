@@ -387,6 +387,65 @@ void check_tensor_transfer(bool store) {
           .failed());
 }
 
+TEST(ConSanInput, TensorPipelineRequiresDistinctGuestTransferAndWorkgroupDrains) {
+  const auto path = test::target_fixture_path({"gfx1250", 32}, "tensor_pipeline_full");
+  if (path.empty())
+    GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  const auto image = test::read_fixture(path);
+  const TargetProfile &target = *target_profile(1250);
+  InputError error;
+  const auto input = build_input_program(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(input.succeeded()) << error.message;
+  const auto artifact = prepare(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(artifact.succeeded()) << error.message;
+  const Manifest &manifest = artifact.value().manifest;
+  ASSERT_EQ(manifest.sites.size(), 4u);
+  ASSERT_EQ(manifest.barriers.size(), 2u);
+  const uint64_t text = input.value().text_file_offset;
+  const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+  ASSERT_TRUE(prepared.is_valid());
+  const char *rewritten = prepared.text_sections().front()->data();
+  const auto reject = [&](uint64_t offset, uint32_t word, std::string_view reason) {
+    std::vector<uint8_t> changed = image;
+    std::memcpy(changed.data() + text + offset, &word, sizeof(word));
+    EXPECT_TRUE(prepare(changed, target, "lds_producer_consumer", error).failed());
+    EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization) << error.message;
+    EXPECT_NE(error.message.find(reason), std::string::npos) << error.message;
+  };
+  const uint32_t ds_wait = cdna5::build_sopp(cdna5::kSWaitDscntSopp)[0];
+  const uint32_t tensor_wait = cdna5::build_sopp(cdna5::kSWaitTensorcntSopp)[0];
+  const uint32_t nop = cdna5::build_sopp(cdna5::kSNopSopp)[0];
+  const SiteFacts &load = manifest.sites.front();
+  const SiteFacts &store = manifest.sites.back();
+  ASSERT_EQ(load.origin, AccessOrigin::TensorToLds);
+  ASSERT_EQ(store.origin, AccessOrigin::TensorFromLds);
+  EXPECT_LT(load.original_completion_wait, manifest.barriers.front().original_drain);
+  EXPECT_GT(store.original_offset, manifest.barriers.back().original_wait);
+  for (const SiteFacts *site : {&load, &store}) {
+    ASSERT_EQ(site->prepared_guest_size, 12u);
+    EXPECT_EQ(std::memcmp(rewritten + site->prepared_guest_offset,
+                          image.data() + text + site->original_offset, 12),
+              0);
+    EXPECT_EQ(std::memcmp(image.data() + text + site->original_completion_wait, &tensor_wait, 4),
+              0);
+    EXPECT_EQ(std::memcmp(rewritten + site->original_completion_wait, &tensor_wait, 4), 0);
+    reject(site->original_completion_wait, nop, "original zero counter wait");
+    reject(site->original_completion_wait, ds_wait, "original zero counter wait");
+    // Each issue immediately follows the literal control word for D1[0].
+    const uint64_t control = site->original_offset - 4;
+    const uint32_t dword_elements = 2u << 16;
+    ASSERT_EQ(std::memcmp(image.data() + text + control, &dword_elements, 4), 0);
+    reject(control, dword_elements | (1u << 18), "atomic-barrier");
+    if (site->origin == AccessOrigin::TensorToLds)
+      reject(control, dword_elements | 1, "multicast");
+  }
+  for (const BarrierFacts &group : manifest.barriers) {
+    EXPECT_EQ(std::memcmp(image.data() + text + group.original_drain, &ds_wait, 4), 0);
+    EXPECT_EQ(std::memcmp(rewritten + group.original_drain, &ds_wait, 4), 0);
+    reject(group.original_drain, tensor_wait, "original zero LDS drain");
+  }
+}
+
 TEST(ConSanInput, TensorDescriptorRankFiveMasksInteriorAxesAndTracksExactExtent) {
   TensorFields fields{};
   fields.descriptor = 1;

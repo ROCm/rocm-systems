@@ -1738,6 +1738,68 @@ TEST_F(ConSanAnalysis, TensorStoreReadsConflictWithPeerWritesOnly) {
   }
 }
 
+TEST_F(ConSanAnalysis, TensorOrderingRequiresTheIdleWavesCompletionInBothDirections) {
+  for (const bool store : {false, true}) {
+    SCOPED_TRACE(store);
+    capture_.header = test::capture_header();
+    capture_.executions.clear();
+    append_execution({{96, 1, 1}, {96, 1, 1}});
+    barrier();
+    Manifest &facts = test::manifest(capture_.header);
+    BarrierFacts &group = facts.barriers.front();
+    group.original_drain = 16;
+    group.original_signal = 20;
+    group.original_wait = 24;
+    const uint32_t tensor_site = store ? 1 : 0;
+    SiteFacts &tensor = facts.sites[tensor_site];
+    tensor.origin = store ? AccessOrigin::TensorFromLds : AccessOrigin::TensorToLds;
+    tensor.width = 0;
+    tensor.original_size = tensor.prepared_guest_size = 12;
+    tensor.original_completion_wait = tensor.original_offset + 12;
+
+    access(0, 0, 1, 0, store ? 1u : UINT32_MAX);
+    access(1, 1, 1, 0, store ? UINT32_MAX : 1u);
+    auto &report = capture_.executions.front().report;
+    wire::write_u32(report, record(tensor_site, tensor_site) + wire::kRecordWidth, 4);
+    wire::write_u32(report, record(tensor_site, tensor_site) + wire::kRecordFlags,
+                    wire::kTensorSampleMask);
+    wire::write_u32(report, row(tensor_site) + wire::kRowTensorStatus, wire::kTensorSampled);
+
+    // Wave 2 participates in the WG barrier without recording any accesses.
+    wire::write_u32(report, row(2) + wire::kRowFinalPhase, 1);
+    for (uint32_t wave = 0; wave < 3; ++wave)
+      wire::write_u32(report, completion(wave) + wire::kSyncParticipants, 3);
+
+    enum class Witness { Complete, Absent, WrongOccurrence };
+    for (const Witness witness : {Witness::Complete, Witness::Absent, Witness::WrongOccurrence}) {
+      SCOPED_TRACE(static_cast<unsigned>(witness));
+      auto slot = report.begin() + completion(2);
+      std::copy_n(report.begin() + completion(1), kSyncRecordBytes, slot);
+      if (witness == Witness::Absent)
+        std::fill_n(slot, kSyncRecordBytes, 0);
+      if (witness == Witness::WrongOccurrence)
+        wire::write_u32(report, completion(2) + wire::kSyncOccurrence, 2);
+      const auto result = analyze();
+      ASSERT_TRUE(result.succeeded()) << error_.message();
+      const auto &execution = result.value().executions.front();
+      const bool witnessed = witness == Witness::Complete;
+      EXPECT_EQ(execution.valid_observations, 2u);
+      EXPECT_EQ(execution.required_barrier_waves, 3u);
+      EXPECT_EQ(execution.completed_barrier_waves, witnessed ? 3u : 2u);
+      EXPECT_EQ(execution.ordered_pairs, witnessed ? 1u : 0u);
+      EXPECT_EQ(execution.ordering_unresolved_pairs, witnessed ? 0u : 1u);
+      EXPECT_EQ(execution.cross_wave_pairs, 0u);
+      EXPECT_EQ(execution.collision_groups, 0u);
+      EXPECT_EQ(execution.rejected_records, 0u);
+      EXPECT_EQ(execution.lost_occurrences, 0u);
+      EXPECT_EQ(execution.synchronization_loss, 0u);
+      EXPECT_EQ(execution.integrity_events, witnessed ? 0u : 1u);
+      EXPECT_TRUE(execution.tensor_element_sampling);
+      EXPECT_FALSE(execution.coverage_complete);
+    }
+  }
+}
+
 TEST_F(ConSanAnalysis, OverlappingReadReadGroupsAreNotConflictCandidates) {
   test::manifest(capture_.header).sites[0].access = AccessKind::Read;
   access(0, 0, 1, 0, 3);

@@ -710,6 +710,32 @@ TEST_F(ConSanContract, BarrierGroupsCanEndExactlyAtTheOriginalTextBoundary) {
   }
 }
 
+TEST_F(ConSanContract, TransferCompletionCanShareOnlyALegacyBarrierDrain) {
+  for (const auto origin : {AccessOrigin::TensorToLds, AccessOrigin::TensorFromLds,
+                            AccessOrigin::AsyncToLds, AccessOrigin::DirectToLds}) {
+    SCOPED_TRACE(static_cast<unsigned>(origin));
+    const bool legacy = origin == AccessOrigin::DirectToLds;
+    Manifest manifest = barrier_example(*target_profile(legacy ? 950 : 1250), legacy ? 64 : 32,
+                                        ScopeKind::NativeLdsWorkgroupBarrier);
+    BarrierFacts &group = manifest.barriers.front();
+    group.original_drain = 16;
+    group.original_signal = 20;
+    group.original_wait = legacy ? 20 : 24;
+    SiteFacts &site = manifest.sites.front();
+    site.origin = origin;
+    site.access = origin == AccessOrigin::TensorFromLds ? AccessKind::Read : AccessKind::Write;
+    site.width = is_tensor_transfer(origin) ? 0 : 4;
+    site.original_size = site.prepared_guest_size = legacy ? 8 : 12;
+    site.original_completion_wait = 12;
+    ASSERT_TRUE(validate_manifest(manifest, error_.emitter()).succeeded()) << error_.message();
+    site.original_completion_wait = group.original_drain;
+    EXPECT_EQ(validate_manifest(manifest, error_.emitter()).succeeded(), legacy);
+    if (!legacy) {
+      EXPECT_EQ(error_.message(), "transfer and split barrier require distinct original drains");
+    }
+  }
+}
+
 TEST_F(ConSanContract, RejectsBarrierFormMismatchesInTypedAndRehashedEncodedFacts) {
   for (const TargetProfile &target : kNativeLdsTargets) {
     for (const uint32_t wave_size : {32u, 64u}) {
