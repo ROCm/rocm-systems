@@ -1834,7 +1834,7 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
         ownerNode = agent->node_id();
       } else {
         auto allowGpu = [&](const core::Agent* peer) {
-          if (numNodes == 0) return true; // all gpus get an import
+          if (nodes == nullptr) return true; // no nodes specified, allow import on all gpus
           // filter out gpu_agents that are not in nodes list
           return std::find(nodes, nodes + numNodes, peer->node_id()) != nodes + numNodes;
         };
@@ -2037,7 +2037,8 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
   importUnmapped=true -> keep BO alive -> CPU mmap -> manual per-GPU VA maps into
   requested gpu agents */
   if (ipc_dmabuf_supported_ && cpu_requested) {
-    hsa_status_t err = importMemory(num_nodes, num_nodes ? nodes : NULL, true);
+    // send nodes list as is since it helps differentiate between cpu-only and gpu+cpu access requests
+    hsa_status_t err = importMemory(num_nodes, nodes, true);
     if (err != HSA_STATUS_SUCCESS) return err;
 
     // System memory DMA Buf import
