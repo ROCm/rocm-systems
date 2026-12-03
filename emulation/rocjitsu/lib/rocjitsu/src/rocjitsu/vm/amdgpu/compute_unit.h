@@ -115,6 +115,27 @@ struct FunctionalQuantumResult {
   }
 };
 
+/// @brief A debugger stop claimed under a CU's wave-state lock, published after it drops.
+/// @details Publishing a stop serializes every CU of the queue, which takes each
+/// CU's wave-state lock. Doing that under the claiming CU's own lock closes an
+/// AB-BA cycle with a peer CU whose wave stops at the same time, so the claim
+/// is queued and the outermost WaveStateGuard publishes it once unlocked.
+struct PendingDebugStop {
+  enum class Kind : uint8_t { Watchpoint, MemoryViolation, AluException };
+  Kind kind = Kind::Watchpoint;
+  /// The claiming wave. Its slot outlives the claim, but queue teardown can
+  /// reuse it, so the identity below is rechecked before any rollback.
+  Wavefront *wave = nullptr;
+  uint32_t process_id = 0;
+  uint32_t queue_id = 0;
+  uint64_t dispatch_generation = 0;
+  uint64_t exception_mask = 0;
+  /// Retain the exception status for a later debugger query if no debugger is woken.
+  bool retain_on_rejection = false;
+  /// Debug-stop fields to restore when no debugger accepts the stop.
+  Wavefront::DebugStopState saved;
+};
+
 /// @brief Base AMDGPU compute unit that owns wavefront slots and register files.
 ///
 /// @details Owns the physical SGPR and VGPR register files and a fixed array of
@@ -527,6 +548,8 @@ public:
 
   void set_single_step_handler(SingleStepHandler cb) { single_step_handler_ = std::move(cb); }
 
+  /// @returns True if the frontend claimed the stop. A claim may still be rolled
+  /// back once the wave-state lock drops; see @ref PendingDebugStop.
   using WatchpointHandler = std::function<bool(Wavefront &wf, uint64_t address, uint32_t bytes,
                                                bool is_write, bool is_atomic)>;
 
@@ -562,8 +585,31 @@ public:
   void set_memory_violation_handler(MemoryViolationHandler cb) {
     memory_violation_handler_ = std::move(cb);
   }
+  /// @returns True if the frontend claimed the stop; it may still be rolled back
+  /// after the wave-state lock drops, see @ref PendingDebugStop.
   using AluExceptionHandler = std::function<bool(Wavefront &wf)>;
   void set_alu_exception_handler(AluExceptionHandler cb) { alu_exception_handler_ = std::move(cb); }
+
+  /// @brief Publishes debugger stops queued by @ref defer_debug_stop.
+  struct DebugStopHandler {
+    /// Serialize the stop and wake the debugger, with no wave-state lock held.
+    /// Returns true if a debugger now owns the stop; sets the flag to whether
+    /// the queue was serialized, for a later runtime-delivery failure.
+    std::function<bool(const PendingDebugStop &, bool &runtime_failure_debuggable)> publish;
+    /// Undo a stop no debugger accepted, under the wave-state lock. @p wave is
+    /// null if the slot no longer holds the wave that claimed the stop.
+    std::function<void(Wavefront *wave, const PendingDebugStop &, bool runtime_failure_debuggable)>
+        reject;
+  };
+  /// Bind before execution. The handler must outlive the CU.
+  void set_debug_stop_handler(const DebugStopHandler *handler) { debug_stop_handler_ = handler; }
+  /// @brief Queue a stop claimed under the wave-state lock for publication after it drops.
+  /// @warning Call only from a frontend callback running under a WaveStateGuard.
+  void defer_debug_stop(const PendingDebugStop &stop) {
+    std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
+    assert(wave_state_depth_ != 0 && "a debug stop must be claimed under a WaveStateGuard");
+    pending_debug_stops_.push_back(stop);
+  }
 
   /// @brief Notify a clocked driver when a dispatch reserves a wave slot.
   /// @details Install before execution. Called on the dispatching engine thread,
@@ -1953,9 +1999,9 @@ protected:
   /// @brief Whether command-processor notifications are pending.
   /// @details Inspected under @ref wave_state_mutex_.
   bool has_pending_execution_notifications() const {
-    return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
-           !pending_wg_completions_.empty() || pending_capacity_change_ ||
-           !pending_execution_failures_.empty();
+    return !pending_debug_stops_.empty() || !pending_dispatch_failures_.empty() ||
+           !pending_queue_exceptions_.empty() || !pending_wg_completions_.empty() ||
+           pending_capacity_change_ || !pending_execution_failures_.empty();
   }
 
   struct PendingQueueException {
@@ -2023,6 +2069,9 @@ protected:
   /// @details Drained before workgroup completions so an error cannot race a
   /// successful completion from a later instruction.
   std::vector<PendingQueueException> pending_queue_exceptions_;
+  /// @brief Debugger stops claimed while the wave-state lock was held.
+  /// @details Drained first, matching when they were published before deferral.
+  std::vector<PendingDebugStop> pending_debug_stops_;
   std::function<void()> notification_flush_hook_for_testing_;
   std::unique_ptr<WavefrontScheduler> scheduler_ = std::make_unique<OldestFirstScheduler>();
   uint64_t cycle_counter_ = 0;
@@ -2083,6 +2132,7 @@ protected:
   simdojo::Event *capacity_event_ = nullptr;
   bool dispatch_worker_owned_ = false;
   const QueueFaultSink *queue_fault_sink_ = nullptr;
+  const DebugStopHandler *debug_stop_handler_ = nullptr;
   const ClusterOperations *cluster_ = nullptr;
   std::optional<uint32_t> physical_xcc_id_;
   GpuVm *gpu_vm_ = nullptr;
@@ -2345,6 +2395,9 @@ InstructionComputeUnitView::wake_sleeping_workgroup(const Wavefront &issuer,
 
 inline void InstructionComputeUnitView::notify_trap_complete(Wavefront &wf) {
   raw_cu().notify_trap_complete(wf);
+}
+inline void InstructionComputeUnitView::defer_debug_stop(const PendingDebugStop &stop) {
+  raw_cu().defer_debug_stop(stop);
 }
 inline bool InstructionComputeUnitView::observes_tensor_dma_memory_access() const {
   return raw_cu().plugin_group().observes_tensor_dma_memory_access(raw_wavefront());

@@ -3771,6 +3771,7 @@ void SimulatedKfd::init_command_processors_locked() {
             [this](amdgpu::Wavefront &wf) { return on_wave_execution_failure(wf); });
         cu->set_alu_exception_handler(
             [this](amdgpu::Wavefront &wf) { return on_wave_alu_exception(wf); });
+        cu->set_debug_stop_handler(&debug_stop_handler_);
         cu->set_memory_violation_handler(
             [this](amdgpu::Wavefront &wf, uint64_t, bool, uint64_t issue_pc) {
               return on_wave_memory_violation(wf, issue_pc,
@@ -11088,6 +11089,75 @@ bool SimulatedKfd::report_wave_stopped(const std::shared_ptr<KfdProcess> &proc, 
                             /*reserve_runtime_on_rejection=*/retain_on_rejection);
 }
 
+bool SimulatedKfd::publish_debug_stop(const amdgpu::PendingDebugStop &stop,
+                                      bool &runtime_failure_debuggable) {
+  auto proc = find_process(stop.process_id);
+  if (!proc) {
+    return false;
+  }
+  // Read the queue's context now rather than at the claim: the queue can be
+  // destroyed, and its id reused, while the claiming CU drops its lock.
+  uint64_t ctx_base = 0;
+  uint32_t ctx_size = 0;
+  uint32_t gpu_id = 0;
+  {
+    std::lock_guard<std::mutex> lk(proc->alloc_mutex_);
+    auto queue = proc->queue_snapshot_map_.find(stop.queue_id);
+    if (queue == proc->queue_snapshot_map_.end()) {
+      return false;
+    }
+    ctx_base = queue->second.ctx_save_restore_address;
+    ctx_size = queue->second.ctx_save_restore_area_size;
+    gpu_id = queue->second.gpu_id;
+  }
+  if (ctx_base == 0) {
+    if (stop.retain_on_rejection) {
+      reserve_runtime_queue_exception(proc, stop.queue_id, stop.exception_mask);
+    }
+    return false;
+  }
+  return report_wave_stopped(proc, stop.queue_id, gpu_id, ctx_base, ctx_size, stop.exception_mask,
+                             stop.retain_on_rejection, &runtime_failure_debuggable);
+}
+
+void SimulatedKfd::reject_debug_stop(amdgpu::Wavefront *wave, const amdgpu::PendingDebugStop &stop,
+                                     bool runtime_failure_debuggable) {
+  using Kind = amdgpu::PendingDebugStop::Kind;
+  if (wave == nullptr) {
+    // The claiming wave is gone. Release the runtime reservation the rejected
+    // report took; there is no wave left to hand the exception to.
+    if (stop.retain_on_rejection) {
+      complete_runtime_queue_exception(stop.process_id, stop.queue_id, stop.exception_mask,
+                                       /*delivered=*/false, runtime_failure_debuggable);
+    }
+    return;
+  }
+  wave->restore_debug_stop_state(stop.saved);
+  if (stop.kind == Kind::Watchpoint) {
+    return;
+  }
+  if (stop.kind == Kind::MemoryViolation &&
+      stop.exception_mask == KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION)) {
+    // A retained translation fault keeps its XNACK cause after the debugger
+    // stop is rolled back.
+    constexpr uint32_t kTrapstsXnackError = 1u << 28;
+    bool has_runtime_signal = false;
+    if (auto proc = find_process(stop.process_id)) {
+      std::lock_guard<std::mutex> lk(proc->alloc_mutex_);
+      auto queue = proc->queue_snapshot_map_.find(stop.queue_id);
+      has_runtime_signal =
+          queue != proc->queue_snapshot_map_.end() && queue->second.has_runtime_exception_signal;
+    }
+    if (has_runtime_signal) {
+      wave->set_trapsts(wave->trapsts() | kTrapstsXnackError);
+    }
+  }
+  defer_wave_exception_to_runtime(*wave, stop.exception_mask,
+                                  /*suspend_while_pending=*/true,
+                                  /*clear_debug_stop_on_success=*/false,
+                                  /*runtime_already_reserved=*/true, runtime_failure_debuggable);
+}
+
 bool SimulatedKfd::notify_debug_event(const std::shared_ptr<KfdProcess> &proc, uint32_t queue_id,
                                       uint64_t exception_mask, bool retain_on_rejection,
                                       bool reserve_runtime_on_rejection) {
@@ -11381,7 +11451,6 @@ bool SimulatedKfd::on_wave_watchpoint(amdgpu::Wavefront &wave, uint64_t address,
   }
 
   uint64_t ctx_base = 0;
-  uint32_t ctx_size = 0;
   uint32_t gpu_id = 0;
   {
     std::lock_guard<std::mutex> lk(proc->alloc_mutex_);
@@ -11390,7 +11459,6 @@ bool SimulatedKfd::on_wave_watchpoint(amdgpu::Wavefront &wave, uint64_t address,
       return false;
     }
     ctx_base = queue->second.ctx_save_restore_address;
-    ctx_size = queue->second.ctx_save_restore_area_size;
     gpu_id = queue->second.gpu_id;
   }
   if (ctx_base == 0) {
@@ -11417,12 +11485,17 @@ bool SimulatedKfd::on_wave_watchpoint(amdgpu::Wavefront &wave, uint64_t address,
     wave.set_mode_raw(wave.mode_raw() | kModeExcpEnAddrWatch);
   }
   wave.debug_trap(0);
-  if (!report_wave_stopped(proc, wave.queue_id(), gpu_id, ctx_base, ctx_size,
-                           KFD_EC_MASK(EC_QUEUE_WAVE_TRAP),
-                           /*retain_on_rejection=*/false)) {
-    wave.restore_debug_stop_state(saved);
-    return false;
-  }
+  // Claimed now, published once the wave-state lock drops. If it is then
+  // rejected, the instruction's remaining watched ranges are not offered again:
+  // rejection comes from the session or the queue, not from the range.
+  wave.cu().defer_debug_stop({.kind = amdgpu::PendingDebugStop::Kind::Watchpoint,
+                              .wave = &wave,
+                              .process_id = wave.process_id(),
+                              .queue_id = wave.queue_id(),
+                              .dispatch_generation = wave.dispatch_generation(),
+                              .exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP),
+                              .retain_on_rejection = false,
+                              .saved = saved});
   return true;
 }
 
@@ -11470,6 +11543,10 @@ bool SimulatedKfd::on_wave_illegal_instruction(amdgpu::Wavefront &wave) {
   wave.set_trapsts(wave.trapsts() | kTrapstsIllegalInst);
   wave.set_fatal_exception_pending(true);
   wave.debug_trap(0);
+  // Still published inline, unlike the other stops (see PendingDebugStop): the
+  // compute unit decides from debug_halted() on return whether to cancel the
+  // dispatch, so a rejection cannot arrive later. Two CUs raising illegal
+  // instructions in one debugged queue together can still contend here.
   bool runtime_failure_debuggable = false;
   if (!report_wave_stopped(proc, wave.queue_id(), gpu_id, ctx_base, ctx_size, kException,
                            /*retain_on_rejection=*/true, &runtime_failure_debuggable)) {
@@ -11526,7 +11603,6 @@ bool SimulatedKfd::on_wave_memory_violation(amdgpu::Wavefront &wave, uint64_t is
     debugger_attached = session != debug_sessions_.end() && session->second.enabled;
   }
   uint64_t ctx_base = 0;
-  uint32_t ctx_size = 0;
   uint32_t gpu_id = 0;
   bool has_runtime_signal = false;
   {
@@ -11536,7 +11612,6 @@ bool SimulatedKfd::on_wave_memory_violation(amdgpu::Wavefront &wave, uint64_t is
       return false;
     }
     ctx_base = queue->second.ctx_save_restore_address;
-    ctx_size = queue->second.ctx_save_restore_area_size;
     gpu_id = queue->second.gpu_id;
     has_runtime_signal = queue->second.has_runtime_exception_signal;
   }
@@ -11567,20 +11642,14 @@ bool SimulatedKfd::on_wave_memory_violation(amdgpu::Wavefront &wave, uint64_t is
   const auto saved = wave.debug_stop_state();
   record_translation_fault();
   wave.debug_trap(0);
-  bool runtime_failure_debuggable = false;
-  if (!report_wave_stopped(proc, wave.queue_id(), gpu_id, ctx_base, ctx_size, exception,
-                           /*retain_on_rejection=*/true, &runtime_failure_debuggable)) {
-    wave.restore_debug_stop_state(saved);
-    // A retained translation fault keeps its XNACK cause after the debugger stop is rolled back.
-    if (has_runtime_signal && exception == KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION)) {
-      wave.set_trapsts(wave.trapsts() | kTrapstsXnackError);
-    }
-    return defer_wave_exception_to_runtime(wave, exception,
-                                           /*suspend_while_pending=*/true,
-                                           /*clear_debug_stop_on_success=*/false,
-                                           /*runtime_already_reserved=*/true,
-                                           runtime_failure_debuggable);
-  }
+  wave.cu().defer_debug_stop({.kind = amdgpu::PendingDebugStop::Kind::MemoryViolation,
+                              .wave = &wave,
+                              .process_id = wave.process_id(),
+                              .queue_id = wave.queue_id(),
+                              .dispatch_generation = wave.dispatch_generation(),
+                              .exception_mask = exception,
+                              .retain_on_rejection = true,
+                              .saved = saved});
   return true;
 }
 
@@ -11597,7 +11666,6 @@ bool SimulatedKfd::on_wave_alu_exception(amdgpu::Wavefront &wave) {
     }
   }
   uint64_t ctx_base = 0;
-  uint32_t ctx_size = 0;
   uint32_t gpu_id = 0;
   {
     std::lock_guard<std::mutex> lk(proc->alloc_mutex_);
@@ -11606,7 +11674,6 @@ bool SimulatedKfd::on_wave_alu_exception(amdgpu::Wavefront &wave) {
       return false;
     }
     ctx_base = queue->second.ctx_save_restore_address;
-    ctx_size = queue->second.ctx_save_restore_area_size;
     gpu_id = queue->second.gpu_id;
   }
   if (ctx_base == 0) {
@@ -11618,17 +11685,14 @@ bool SimulatedKfd::on_wave_alu_exception(amdgpu::Wavefront &wave) {
   const auto saved = wave.debug_stop_state();
   wave.set_fatal_exception_pending(true);
   wave.debug_trap(0);
-  constexpr uint64_t kException = KFD_EC_MASK(EC_QUEUE_WAVE_MATH_ERROR);
-  bool runtime_failure_debuggable = false;
-  if (!report_wave_stopped(proc, wave.queue_id(), gpu_id, ctx_base, ctx_size, kException,
-                           /*retain_on_rejection=*/true, &runtime_failure_debuggable)) {
-    wave.restore_debug_stop_state(saved);
-    return defer_wave_exception_to_runtime(wave, kException,
-                                           /*suspend_while_pending=*/true,
-                                           /*clear_debug_stop_on_success=*/false,
-                                           /*runtime_already_reserved=*/true,
-                                           runtime_failure_debuggable);
-  }
+  wave.cu().defer_debug_stop({.kind = amdgpu::PendingDebugStop::Kind::AluException,
+                              .wave = &wave,
+                              .process_id = wave.process_id(),
+                              .queue_id = wave.queue_id(),
+                              .dispatch_generation = wave.dispatch_generation(),
+                              .exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_MATH_ERROR),
+                              .retain_on_rejection = true,
+                              .saved = saved});
   return true;
 }
 
