@@ -27,12 +27,14 @@ THE SOFTWARE.
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "rdc/rdc.h"
@@ -224,6 +226,37 @@ TEST_F(Health, SetThatFailsLeavesNothingBehind) {
   EXPECT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_PCIE), RDC_ST_GROUP_NOT_FOUND);
   EXPECT_TRUE(health_field_groups().empty());
   EXPECT_FALSE(cached(RDC_HEALTH_PCIE_REPLAY_COUNT));
+}
+
+// Another client sets the group's health watch while the first set reads the first values.
+// The second set destroyed the first set's field group, the first set's field watch failed,
+// and its rollback cleared the second set's watch, which had succeeded. The sets now run one
+// at a time: the second set waits, then replaces the first set's watch.
+TEST_F(Health, ASetDuringAnotherSetKeepsItsWatch) {
+  fetcher_->values = {{{0, RDC_HEALTH_PCIE_REPLAY_COUNT}, 0},
+                      {{0, RDC_HEALTH_THERMAL_THROTTLE_TIME}, 0}};
+  std::atomic<int> reads{0};
+  std::atomic<bool> second_done{false};
+  std::atomic<rdc_status_t> second_status{RDC_ST_UNKNOWN_ERROR};
+  std::thread second;
+  fetcher_->on_fetch = [&] {
+    if (reads++ != 0) return;  // the first read of the first set only
+    second = std::thread([&] {
+      second_status = watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_THERMAL);
+      second_done = true;
+    });
+    // Unless it waits for the first set, the second set ends meanwhile.
+    for (int i = 0; i < 100 && !second_done; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  };
+  EXPECT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_PCIE), RDC_ST_OK);
+  second.join();
+  EXPECT_EQ(second_status.load(), RDC_ST_OK);
+  unsigned int components = 0;
+  ASSERT_EQ(watch_table_.rdc_health_get(group_, &components), RDC_ST_OK);
+  EXPECT_EQ(components, static_cast<unsigned int>(RDC_HEALTH_WATCH_THERMAL));
+  EXPECT_EQ(health_field_groups().size(), 1u);
 }
 
 TEST_F(Health, SetReadsTheOtherFieldsWhenOneCannotBeRead) {

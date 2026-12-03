@@ -625,8 +625,9 @@ rdc_status_t RdcWatchTableImpl::create_health_field_group(unsigned int component
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_health_set(rdc_gpu_group_t group_id, unsigned int components) {
+  std::lock_guard<std::mutex> health_guard(health_mutex_);
   // remove old health for same group_id
-  rdc_health_clear(group_id);
+  health_clear(group_id);
 
   // create a field group base on the components
   rdc_field_grp_t field_group_id;
@@ -667,7 +668,7 @@ rdc_status_t RdcWatchTableImpl::rdc_health_set(rdc_gpu_group_t group_id, unsigne
   result = rdc_field_watch(group_id, field_group_id, 1000000, 1, 1);
   if (result != RDC_ST_OK) {
     // Drop the entry, the field group and the initial values.
-    rdc_health_clear(group_id);
+    health_clear(group_id);
   }
   return result;
 }
@@ -1096,6 +1097,11 @@ rdc_status_t RdcWatchTableImpl::rdc_health_check(rdc_gpu_group_t group_id,
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_health_clear(rdc_gpu_group_t group_id) {
+  std::lock_guard<std::mutex> health_guard(health_mutex_);
+  return health_clear(group_id);
+}
+
+rdc_status_t RdcWatchTableImpl::health_clear(rdc_gpu_group_t group_id) {
   rdc_field_grp_t field_group_id;
 
   do {  //< lock guard for thread safe
