@@ -53,6 +53,7 @@ struct InputProgram {
   KernelDescriptorInfo kernel;
   // Canonical static table entry; never borrows the caller's aggregate/name.
   const TargetProfile *target = nullptr;
+  ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
   uint32_t wave_size = 0;
   uint32_t maximum_workgroup_size = 0;
   uint32_t kernarg_alignment = 8;
@@ -85,6 +86,7 @@ build_input_program(std::span<const uint8_t> image, const TargetProfile &target,
 [[nodiscard]] FailureOr<InputProgram>
 build_image_entry_program(std::span<const uint8_t> image, const TargetProfile &target,
                           std::string_view entry, InputError &error, const InputLimits &limits = {},
-                          FlatPolicy flat_policy = FlatPolicy::Likely);
+                          FlatPolicy flat_policy = FlatPolicy::Likely,
+                          ScopeKind scope = ScopeKind::NativeLdsNoSynchronization);
 
 } // namespace rocjitsu::consan
