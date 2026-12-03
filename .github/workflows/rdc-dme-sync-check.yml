@@ -92,7 +92,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    # The tests take about 15 minutes on a 24.04 container; hosted runners can be slower.
+    # The tests take 20 to 25 minutes.
     timeout-minutes: 45
     steps:
       - name: Checkout
