@@ -650,6 +650,68 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyForceOff_NoCe_Isolate
     EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests(options));
 }
 
+// Checks the selector applies RCCL_CE_AR_2SHOT_MIN_BYTES; here ceZeroStagedWindow is the only CE arm.
+TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyMinBound_Isolated)
+{
+    if (!isCeRuntimeDriverSupported()) GTEST_SKIP() << "CE is unsupported by this runtime";
+
+    struct ZeroPolicyMinBoundCase
+    {
+        std::string name;
+        size_t      count;
+        bool        expectCe;
+    };
+    // Both counts divide by nRanks=4. 252 floats = 1008 B < 1024 B; 256 floats = 1024 B.
+    const std::vector<ZeroPolicyMinBoundCase> cases = {
+        {"ZeroPolicyBelowMin_NoCe_Isolated", 252, false},
+        {"ZeroPolicyAtMin_TakesCe_Isolated", 256, true},
+    };
+
+    for (const auto& tc : cases)
+    {
+        ProcessIsolatedTestRunner::registerTest(
+            ProcessIsolatedTestRunner::TestConfig(
+                tc.name,
+                [tc]()
+                {
+                    CeAllReduceMockComm mock;
+                    mock.comm.nRanks = 4;
+                    mock.comm.devrState.lsaTeamSize = mock.comm.nRanks;
+                    mock.comm.nNodes = 1;
+                    mock.comm.symmetricSupport = true;
+                    mock.comm.config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+                    mock.comm.ceColl.ceARTmpBuf = nullptr;
+
+                    rcclCollDecision decision{};
+                    // query=false keeps the declined case's ring fallback off getAlgoInfo.
+                    ncclResult_t res = rcclSelectAllReduce(
+                        mock.get(), reinterpret_cast<void*>(0x1000), reinterpret_cast<void*>(0x2000),
+                        tc.count, ncclFloat32, ncclSum,
+                        /*stream=*/nullptr, /*query=*/false, /*graphCapturingHint=*/false, &decision);
+                    EXPECT_EQ(res, ncclSuccess);
+                    EXPECT_EQ(decision.algo == RCCL_CE_REGISTERED, tc.expectCe)
+                        << tc.name << ": algo=" << decision.algo;
+                    EXPECT_NE(decision.algo, RCCL_CE_2SHOT) << tc.name;
+                })
+                .withEnvironment({{"RCCL_CE_ALLREDUCE", "1"},
+                                  {"RCCL_CE_AR_2SHOT_MAX_BYTES", std::to_string(kCeArMaxMsgBytesDefault)},
+                                  {"RCCL_CE_AR_2SHOT_MIN_BYTES", "1024"},
+                                  {"RCCL_DDA_ENABLE", "0"}})
+                // If inherited: RCCL_FORCE_CE_ALLREDUCE=0 closes ceZeroStagedWindow, =1 opens ceForceStagedWindow,
+                // and RCCL_FORCE_DDA or RCCL_FORCE_SYMMETRIC move the preferred backend off CE.
+                .clearVariable("RCCL_FORCE_CE_ALLREDUCE")
+                .clearVariable("RCCL_FORCE_DDA")
+                .clearVariable("RCCL_FORCE_SYMMETRIC")
+                .withTimeout(std::chrono::seconds(30))
+                .withNumGpus(0));
+    }
+
+    ProcessIsolatedTestRunner::ExecutionOptions options;
+    options.stopOnFirstFailure = false;
+    options.verboseLogging = true;
+    EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests(options));
+}
+
 // ---------------------------------------------------------------------------
 // rcclCeNonRegMax(comm) / ncclCeInit staging-buffer growth.
 //
