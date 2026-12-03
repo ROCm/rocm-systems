@@ -2961,7 +2961,6 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
     tool_metadata->set_process_id(instrumented_pid, parent_pid);
     tool_metadata->process_end_ns = 0;
 
-    attachment_session_started.store(true, std::memory_order_release);
     for(uint64_t i = 0; i < context_ids_length; ++i)
     {
         // In selected-regions mode, these profiling contexts intentionally start stopped.
@@ -2975,16 +2974,33 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
             continue;
         }
 
-        if(int status = 0;
-           rocprofiler_context_is_active(context_ids[i], &status) == ROCPROFILER_STATUS_SUCCESS &&
-           status == 0)
+        auto is_active = int{0};
+        auto status    = rocprofiler_context_is_active(context_ids[i], &is_active);
+        if(status != ROCPROFILER_STATUS_SUCCESS)
+        {
+            ROCP_ERROR << "Attach mode: failed to query context ID " << context_ids[i].handle
+                       << ": " << rocprofiler_get_status_string(status);
+            // Returning an error lets rocprofiler-sdk stop and deactivate every context that this
+            // attachment attempt may already have started.
+            return 1;
+        }
+
+        if(is_active == 0)
         {
             ROCP_INFO << "Attach mode: starting context ID " << context_ids[i].handle;
-            ROCPROFILER_CALL(rocprofiler_start_context(context_ids[i]),
-                             "failed to start received context");
+            status = rocprofiler_start_context(context_ids[i]);
+            if(status != ROCPROFILER_STATUS_SUCCESS)
+            {
+                ROCP_ERROR << "Attach mode: failed to start context ID " << context_ids[i].handle
+                           << ": " << rocprofiler_get_status_string(status);
+                // Keep attachment_session_started false so the rollback does not generate output
+                // for a session that never became active.
+                return 1;
+            }
         }
     }
 
+    attachment_session_started.store(true, std::memory_order_release);
     return 0;
 }
 

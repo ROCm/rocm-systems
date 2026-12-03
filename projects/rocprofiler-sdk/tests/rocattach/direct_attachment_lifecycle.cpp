@@ -76,6 +76,29 @@ configure_anytime_client(const char* tool_path)
     setenv("ROCPROFILER_TEST_EXPECT_CLIENT_PRIORITY", "1", 1);
     return true;
 }
+
+bool
+verify_declined_tool_retained(const char* tool_path)
+{
+    auto* handle = dlopen(tool_path, RTLD_LOCAL | RTLD_LAZY | RTLD_NOLOAD);
+    if(handle == nullptr)
+    {
+        std::cerr << "Direct attachment lifecycle test FAILED: declined tool was unloaded\n";
+        return false;
+    }
+
+    using callback_registered_t = int (*)();
+    auto callback_registered    = callback_registered_t{};
+    *(void**) (&callback_registered) =
+        dlsym(handle, "rocprofiler_test_declined_intercept_callback_registered");
+    auto retained = (callback_registered != nullptr && callback_registered() == 1);
+    dlclose(handle);
+
+    if(!retained)
+        std::cerr << "Direct attachment lifecycle test FAILED: declined tool callback "
+                     "was not retained safely\n";
+    return retained;
+}
 }  // namespace
 
 int
@@ -90,6 +113,10 @@ main(int argc, char** argv)
     if(!load_register()) return 1;
 
     const auto expect_decline = (argc == 3 && std::string_view{argv[1]} == "--expect-decline");
+    const auto expect_declined_retained =
+        (argc == 3 && std::string_view{argv[1]} == "--expect-declined-retained");
+    const auto expect_callbackless =
+        (argc == 3 && std::string_view{argv[1]} == "--expect-callbackless");
     const auto decline_then_attach =
         (argc == 4 && std::string_view{argv[1]} == "--decline-then-attach");
     if(argc == 4 && !decline_then_attach) return 1;
@@ -97,15 +124,18 @@ main(int argc, char** argv)
     setenv("ROCPROFILER_TEST_EXPECT_ATTACH_COUNT", "1", 1);
     setenv("ROCPROFILER_TEST_EXPECT_CLIENT_PRIORITY", "0", 1);
 
-    if(argc == 3 && !expect_decline && !configure_anytime_client(argv[1])) return 1;
+    if(argc == 3 && !expect_decline && !expect_declined_retained && !expect_callbackless &&
+       !configure_anytime_client(argv[1]))
+        return 1;
 
-    if(expect_decline || decline_then_attach)
+    if(expect_decline || expect_declined_retained || decline_then_attach)
     {
         auto load_status = rocprofiler_load_attachment_tool(argv[2]);
         if(load_status == ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE)
         {
+            if(expect_declined_retained && !verify_declined_tool_retained(argv[2])) return 1;
             std::cout << "Declined attachment client test PASSED\n";
-            if(expect_decline) return 0;
+            if(expect_decline || expect_declined_retained) return 0;
             setenv("ROCPROFILER_TEST_EXPECT_CLIENT_PRIORITY", "1", 1);
         }
         else
@@ -130,6 +160,12 @@ main(int argc, char** argv)
     if(attachment_handle != nullptr)
         *(void**) (&context_active) =
             dlsym(attachment_handle, "rocprofiler_test_callbackless_context_active");
+    if(expect_callbackless && context_active == nullptr)
+    {
+        std::cerr << "Direct attachment lifecycle test FAILED: callback-less "
+                     "context probe was not exported\n";
+        return 1;
+    }
 
     auto check_context = [context_active](int expected, const char* phase) {
         if(context_active == nullptr || context_active() == expected) return true;
@@ -139,13 +175,19 @@ main(int argc, char** argv)
         return false;
     };
 
-    if(!check_context(0, "before attach") || rocprofiler_attach() != ROCPROFILER_STATUS_SUCCESS ||
-       !check_context(1, "after attach") || rocprofiler_detach() != ROCPROFILER_STATUS_SUCCESS ||
-       !check_context(0, "after detach"))
+    const auto num_cycles = (expect_callbackless) ? 2 : 1;
+    if(!check_context(0, "before attach")) return 1;
+    for(int cycle = 0; cycle < num_cycles; ++cycle)
     {
-        std::cerr << "Direct attachment lifecycle test FAILED: attachment "
-                     "lifecycle call failed\n";
-        return 1;
+        if(rocprofiler_attach() != ROCPROFILER_STATUS_SUCCESS ||
+           !check_context(1, "after attach") ||
+           rocprofiler_detach() != ROCPROFILER_STATUS_SUCCESS || !check_context(0, "after detach"))
+        {
+            std::cerr << "Direct attachment lifecycle test FAILED: attachment "
+                         "lifecycle call failed in cycle "
+                      << cycle + 1 << '\n';
+            return 1;
+        }
     }
 
     std::cout << "Direct attachment lifecycle test completed\n";

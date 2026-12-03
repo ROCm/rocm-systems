@@ -369,6 +369,7 @@ enum class client_role : uint8_t
     discovered,
     forced,
     attachment,
+    declined_attachment,
 };
 
 struct client_library
@@ -1347,7 +1348,6 @@ load_attachment_tool(const char* tool_path)
 
     auto attachment_client_ready = false;
     auto attachment_client_id    = std::optional<rocprofiler_client_id_t>{};
-    auto declined_client_handle  = static_cast<void*>(nullptr);
     {
         auto _lk = scoped_lock_t{get_registration_mutex()};
         for(auto& itr : *get_clients())
@@ -1361,10 +1361,11 @@ load_attachment_tool(const char* tool_path)
                 }
                 else
                 {
-                    declined_client_handle = itr->dlhandle;
-                    get_invoked_configures().erase(itr->configure_func);
+                    // A configure function may register process-lifetime callbacks before
+                    // returning nullptr. Retain the client and its DSO so those callbacks never
+                    // point into an unloaded library, but remove it from the attachment lifecycle.
+                    itr->role = client_role::declined_attachment;
                     internal_threading::deregister_client_callbacks(itr->internal_client_id.handle);
-                    itr.reset();
                 }
                 break;
             }
@@ -1373,7 +1374,6 @@ load_attachment_tool(const char* tool_path)
 
     if(!attachment_client_ready)
     {
-        if(declined_client_handle != nullptr) dlclose(declined_client_handle);
         ROCP_ERROR << fmt::format("Attachment tool '{}' declined configuration", tool_path);
         return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
     }
