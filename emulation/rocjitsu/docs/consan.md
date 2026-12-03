@@ -863,10 +863,11 @@ For a conflicting cross-wave pair, the result is:
 access instructions. Selecting fewer sites reduces the number of access probes and
 the access recording space allocated per wave. Preparation first qualifies
 the complete original entry, including FLAT classification and barrier
-checks. It then numbers eligible native LDS and Group-FLAT instructions
-together by original `.text` byte offset, starting at zero in each selected
-entry. FLAT exclusions consume no ordinal. Each selected entry needs at
-least one eligible access before sampling.
+checks. It then numbers eligible native LDS instructions, Group-FLAT
+instructions, and direct-to-LDS loads together by original `.text` byte
+offset, starting at zero in each selected entry. FLAT exclusions consume no
+ordinal. Each selected entry needs at least one eligible access before
+sampling.
 
 The prepare CLI controls site selection with `--site-stride=N` and
 `--site-offset=R`. It selects an instruction when `ordinal % N == R`. Both
@@ -883,6 +884,12 @@ program and execute without access probes. The decision applies to every
 execution of each instruction. Changing the offset to 3 selects zero access
 sites. Prepare still inserts entry, exit and qualified barrier completion
 probes.
+
+In the gfx950 [`direct_lds_correct` fixture](../tests/patch/consan/fixtures/direct_lds.s),
+the eligible sites in order are `buffer_load_dword offen lds`,
+`buffer_load_dwordx4 offen lds`, `ds_read_b32`, and `ds_read_b128`.
+`--site-stride=4 --site-offset=1` selects only the second load, at original
+`.text` byte offset 104. Both peer reads execute without access probes.
 
 The analyzer's `entries[].site_selection` object describes the saved static
 selection for each selected entry.
