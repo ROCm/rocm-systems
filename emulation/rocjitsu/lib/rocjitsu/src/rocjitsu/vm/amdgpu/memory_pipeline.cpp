@@ -157,7 +157,10 @@ VmAccessOutcome MemoryPipeline::complete_entry(PipelineEntry entry,
                                                counters = entry.counters,
                                                wave_generation = entry.wave_generation]() {
       std::unique_ptr<Instruction> completed(inst);
-      finish_completed_access(completed, *wf, counters, wave_generation);
+      // The backend can complete after step() returns. Releasing the last
+      // counter can retire the wave, so flush at the outermost guard exit.
+      wf->raw_cu().with_wave_state_locked(
+          [&] { finish_completed_access(completed, *wf, counters, wave_generation); });
     };
     writeback_owner.release();
     return callback;

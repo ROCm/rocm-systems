@@ -53,27 +53,31 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
               },
       }),
       exec_mode_(exec_mode) {
-  queue_fault_sink_ = {
-      [this](uint32_t q, uint32_t p, std::string reason) {
-        notify_execution_failure(q, p, std::move(reason));
-      },
-      [this](uint32_t q, uint32_t p, uint64_t d, std::optional<VmAccessOutcome> outcome) {
-        if (outcome)
-          notify_dispatch_vm_fault(q, p, d, *outcome);
-        else
-          notify_dispatch_failure(q, p, d);
-      },
-      [this](uint32_t q, uint32_t p, uint64_t status, bool wait) {
-        return signal_queue_exception(q, p, status, false) &&
-               publish_queue_exception(q, p, status, wait);
-      }};
+  queue_fault_sink_ = {[this](uint32_t queue_id, uint32_t process_id, std::string reason) {
+                         notify_execution_failure(queue_id, process_id, std::move(reason));
+                       },
+                       [this](uint32_t queue_id, uint32_t process_id, uint64_t dispatch_id,
+                              std::optional<VmAccessOutcome> outcome) {
+                         if (outcome)
+                           notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, *outcome);
+                         else
+                           notify_dispatch_failure(queue_id, process_id, dispatch_id);
+                       },
+                       [this](uint32_t queue_id, uint32_t process_id, uint64_t status, bool wait) {
+                         return signal_queue_exception(queue_id, process_id, status, false) &&
+                                publish_queue_exception(queue_id, process_id, status, wait);
+                       }};
   cluster_operations_ = {
-      [this](Wavefront &wf, int32_t id) { return cluster_barrier_signal(wf, id); },
-      [this](const Wavefront &wf, int32_t id, uint32_t blocks) {
-        return cluster_barrier_state(wf, id, blocks);
+      [this](Wavefront &wf, int32_t barrier_id) { return cluster_barrier_signal(wf, barrier_id); },
+      [this](const Wavefront &wf, int32_t barrier_id, uint32_t blocks) {
+        return cluster_barrier_state(wf, barrier_id, blocks);
       },
-      [this](const Wavefront &wf, int32_t id) { return cluster_barrier_valid(wf, id); },
-      [this](uint32_t d, uint32_t w, uint32_t mask) { return cluster_lds_targets(d, w, mask); }};
+      [this](const Wavefront &wf, int32_t barrier_id) {
+        return cluster_barrier_valid(wf, barrier_id);
+      },
+      [this](uint32_t dispatch_id, uint32_t workgroup_id, uint32_t mask) {
+        return cluster_lds_targets(dispatch_id, workgroup_id, mask);
+      }};
 
   // Bind the doorbell handler at construction, not in startup(): register_queue()
   // may start the doorbell poll thread (which fires doorbell_event_ via
