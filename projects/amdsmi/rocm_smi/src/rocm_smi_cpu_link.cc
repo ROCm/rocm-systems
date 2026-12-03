@@ -32,6 +32,13 @@ int DiscoverGpuCpuLinks(uint32_t gpu_kfd_node_indx, std::vector<GpuCpuLink>* out
     int gpu_id_ret = ReadKFDGpuId(node_to, &node_to_gpu_id);
     if (gpu_id_ret == ENOENT) {
       // No gpu_id file at all: node_to is a CPU, not a GPU.
+    } else if (gpu_id_ret == ENXIO) {
+      // gpu_id exists but didn't read as a clean number -- in practice a
+      // peer GPU this process can't see the identity of (e.g. a container/
+      // cgroup-restricted device grant), where the kernel denies the read
+      // and ReadKFDGpuId() observes that as empty content. Skip it rather
+      // than hard-failing the whole neighbor query.
+      continue;
     } else if (gpu_id_ret != 0) {
       return gpu_id_ret;
     } else if (node_to_gpu_id != 0) {
