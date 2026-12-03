@@ -446,3 +446,5 @@ TEST_F(IpcInitMicrotest, CommInit_HostPeerTableCopyFails_PublishesItAndSkipsDdaI
 }
 
 }  // namespace
+
+int64_t rcclParamAddonDoneEventOrdering() { return 1; }
