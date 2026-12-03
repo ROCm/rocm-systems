@@ -169,6 +169,8 @@ TEST(RasDiagnosticsXidMicrotest, AmdgpuFaultLinesYieldTheKindAndBdf) {
     {"amdgpu 0000:08:00.0: amdgpu: ring sdma0 timeout, but soft recovered", RAS_DIAG_AMDGPU_RING_TIMEOUT},
     {"amdgpu 0000:08:00.0: amdgpu: [gfxhub] no-retry page fault (src_id:0 ring:24 vmid:8 pasid:32769)",
      RAS_DIAG_AMDGPU_PAGE_FAULT},
+    {"amdgpu 0000:08:00.0: amdgpu: [gfxhub0] retry page fault (src_id:0 ring:0 vmid:3 pasid:4337)",
+     RAS_DIAG_AMDGPU_PAGE_FAULT},
     {"amdgpu 0000:08:00.0: amdgpu: {3}socket: 0, die: 1, 2 new uncorrectable hardware errors detected in umc block",
      RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
     {"amdgpu 0000:08:00.0: amdgpu: uncorrectable hardware error(ERREVENT_ATHUB_INTERRUPT) detected!",
@@ -213,7 +215,13 @@ TEST(RasDiagnosticsXidMicrotest, AmdgpuSetupAndNonFaultLinesAreRejected) {
         "amdgpu 0000:08:00.0: amdgpu: SMU timeout during ring buffer setup",
         "[drm] amdgpu kernel modesetting enabled.",
         "mlx5_core 0000:3b:00.0: ring 3 timeout, resetting",
-        "amdgpu: Virtual CRAT table created for CPU"}) {
+        "amdgpu: Virtual CRAT table created for CPU",
+        // Continuation lines of one page fault report; only its first line is an event.
+        "amdgpu 0000:f9:00.0: amdgpu: for process fault pid 3903338 thread fault pid 3903338)",
+        "amdgpu 0000:f9:00.0: amdgpu: in page starting at address 0x0000000000001000 from IH client 0x1b (UTCL2)",
+        "amdgpu 0000:f9:00.0: amdgpu: cookie node_id 1 fault from die AID0.XCD0",
+        "amdgpu 0000:f9:00.0: amdgpu: VM_L2_PROTECTION_FAULT_STATUS:0x00341050",
+        "amdgpu 0000:f9:00.0: amdgpu: \t Faulty UTCL2 client ID: TCP (0x8)"}) {
     Parse(line, &ok);
     EXPECT_FALSE(ok) << line;
   }
