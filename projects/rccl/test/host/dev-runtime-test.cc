@@ -1033,6 +1033,37 @@ TEST_F(SymMemoryExportSegmentHandleTest, AllocationWithoutTheCommType_SharesItsO
   EXPECT_EQ(msg.memHandle, handle);
 }
 
+// An allocation with both FABRIC and POSIX is shared with the comm's type, not the first type it lists.
+TEST_F(SymMemoryExportSegmentHandleTest, AllocationWithBothTypes_PrefersTheCommType) {
+  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+                     *prop = hipMemAllocationProp{};
+                     prop->requestedHandleTypes = static_cast<hipMemAllocationHandleType>(
+                         static_cast<unsigned>(kFabricHandle) | hipMemHandleTypePosixFileDescriptor);
+                     return hipSuccess;
+                   });
+  const hipMemGenericAllocationHandle_t handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x42);
+
+  EXPECT_EQ(symMemoryDescribeSegmentHandle(&msg, handle, 4096), ncclSuccess);
+  EXPECT_EQ(msg.handleType, hipMemHandleTypePosixFileDescriptor);
+  EXPECT_EQ(msg.memHandle, handle);
+}
+
+// A FABRIC-only allocation on a POSIX comm is shared as FABRIC, the type it has.
+TEST_F(SymMemoryExportSegmentHandleTest, FabricOnlyAllocationOnPosixComm_SharesFabric) {
+  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+                     *prop = hipMemAllocationProp{};
+                     prop->requestedHandleTypes = kFabricHandle;
+                     return hipSuccess;
+                   });
+
+  EXPECT_EQ(symMemoryDescribeSegmentHandle(&msg, {}, 4096), ncclSuccess);
+  EXPECT_EQ(msg.handleType, kFabricHandle);
+}
+
 // Branch: the export fails, so the second CUCHECKGOTO propagates the error.
 TEST_F(SymMemoryExportSegmentHandleTest, ExportFails_ReturnsError) {
   ncclCuMemHandleType = kMemHandleTypeNonPosix;
@@ -3712,6 +3743,7 @@ protected:
     int hostCftMode;
     uint64_t candidateRegistryId;
     ncclResult_t ownerFdStatus;
+    bool hasPosixSegment;
   };
 
   void SetUp() override {
@@ -3763,9 +3795,12 @@ protected:
       for (int r = 0; r < comm->nRanks; r++) {
         const SegmentInfo mine = r < n ? perRank[r] : SegmentInfo{};
         const int winFlags = r < static_cast<int>(winFlagsPerRank.size()) ? winFlagsPerRank[r] : 0;
+        // This rank's POSIX bit comes from its own handles; peers report none.
+        const bool hasPosix = r == comm->rank && info[r].hasPosixSegment;
         info[r] = GatheredSegmentInfo{mine.numSegments, mine.hasSysmemSegment,
                                       ncclDevrRegisterMaskFromWinFlags(winFlags), mine.totalSize,
-                                      comm->config.hostCftMode, /*candidateRegistryId=*/UINT64_MAX, ncclSuccess};
+                                      comm->config.hostCftMode, /*candidateRegistryId=*/UINT64_MAX, ncclSuccess,
+                                      hasPosix};
       }
       return ncclSuccess;
     };
@@ -4043,7 +4078,8 @@ TEST_F(SymMemoryObtainRegisterTest, HybridReuseOff_SkipsOwnerFdGather) {
 }
 
 // With MNNVL (which cross-clique P2P implies) an LSA domain is a fabric clique, and a cross-host refusal is agreed only
-// inside it. Even a device-only LSA window re-gathers the status, so a refusal in another clique fails this rank too.
+// inside it. A device-only LSA window with a POSIX-shared segment (the props fake's default) re-gathers the status, so
+// a refusal in another clique fails this rank too.
 TEST_F(SymMemoryObtainRegisterTest, Mnnvl_PeerDomainRefusalFailsThisRank) {
   comm->MNNVL = 1;
   auto deviceOnly = GatherReporting({{1, false, 4096}, {1, false, 4096}});
@@ -4057,6 +4093,50 @@ TEST_F(SymMemoryObtainRegisterTest, Mnnvl_PeerDomainRefusalFailsThisRank) {
   EXPECT_EQ(Obtain(), ncclInvalidUsage);
   EXPECT_EQ(gathers, 2);
   EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// Only a POSIX-shared segment can be refused across hosts, so an all-FABRIC MNNVL LSA window adds no status gather.
+TEST_F(SymMemoryObtainRegisterTest, Mnnvl_FabricOnlyLsaWindowSkipsStatusGather) {
+  comm->MNNVL = 1;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+                     *prop = hipMemAllocationProp{};
+                     prop->location.type = hipMemLocationTypeDevice;
+                     prop->requestedHandleTypes = kFabricHandle;
+                     return hipSuccess;
+                   });
+  ScopedHook gather(g_devrBootstrapAllGather, GatherReporting({{1, false, 4096}, {1, false, 4096}}));
+
+  ASSERT_EQ(Obtain(), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+}
+
+// A peer's POSIX segment is enough: its domain may refuse, so this all-FABRIC rank still re-gathers the status.
+TEST_F(SymMemoryObtainRegisterTest, Mnnvl_PeerPosixSegmentKeepsStatusGather) {
+  comm->MNNVL = 1;
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
+                     *prop = hipMemAllocationProp{};
+                     prop->location.type = hipMemLocationTypeDevice;
+                     prop->requestedHandleTypes = kFabricHandle;
+                     return hipSuccess;
+                   });
+  auto deviceOnly = GatherReporting({{1, false, 4096}, {1, false, 4096}});
+  int gathers = 0;
+  ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* buf, int size) {
+    auto* info = static_cast<GatheredSegmentInfo*>(buf);
+    if (gathers++ == 0) {
+      EXPECT_FALSE(info[comm->rank].hasPosixSegment);
+      const ncclResult_t ret = deviceOnly(state, buf, size);
+      info[1].hasPosixSegment = true;
+      return ret;
+    }
+    info[1].ownerFdStatus = ncclInvalidUsage;
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(Obtain(), ncclInvalidUsage);
+  EXPECT_EQ(gathers, 2);
 }
 
 // A window without LSA registration maps nothing and cannot refuse, so MNNVL alone adds no status gather.

@@ -527,6 +527,18 @@ static ncclResult_t symLsaRefusePosixAcrossHosts(struct ncclComm* comm, const sy
   return ncclSuccess;
 }
 
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+// RCCL: a segment whose properties cannot be read counts as POSIX, so the refusal is still agreed on.
+static bool symHasPosixSegment(const CUmemGenericAllocationHandle* memHandles, int numSegments) {
+  for (int segment = 0; segment < numSegments; segment++) {
+    CUmemAllocationProp prop;
+    if (cuMemGetAllocationPropertiesFromHandle(&prop, memHandles[segment]) != CUDA_SUCCESS) return true;
+    if (rcclShareableHandleType(prop) == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) return true;
+  }
+  return false;
+}
+#endif
+
 static ncclResult_t symMemorySetAccessForVASegment(struct ncclComm* comm, symLsaMessage* message, CUdeviceptr addr) {
   CUmemAccessDesc accessDesc;
   accessDesc.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
@@ -1278,6 +1290,7 @@ static ncclResult_t symMemoryObtain(struct ncclComm* comm, CUmemGenericAllocatio
     int hostCftMode;
     uint64_t candidateRegistryId; // invalidRegistryId if this rank has no compatible registration
     ncclResult_t ownerFdStatus;   // RCCL: re-gathered after the LSA map; see below
+    bool hasPosixSegment;         // RCCL: only a POSIX-shared segment can make an MNNVL LSA domain refuse
   };
   struct segmentInfo* globalSegmentInfo = nullptr;
   bool ucBound = false;
@@ -1295,6 +1308,7 @@ static ncclResult_t symMemoryObtain(struct ncclComm* comm, CUmemGenericAllocatio
   int maxGlobalNumSegments = 0;
   int minGlobalNumSegments = numSegments;
   bool globalHasSysmemSegment = false;
+  bool globalHasPosixSegment = false;
 
   // Look for an existing registration of the same backing allocation with compatible flags. memHead
   // is head-pushed, so the first match is the most recent one, which is the choice most likely to be
@@ -1321,6 +1335,11 @@ static ncclResult_t symMemoryObtain(struct ncclComm* comm, CUmemGenericAllocatio
   globalSegmentInfo[comm->rank].hostCftMode = comm->config.hostCftMode;
   globalSegmentInfo[comm->rank].candidateRegistryId = candidateRegistryId;
   globalSegmentInfo[comm->rank].ownerFdStatus = ncclSuccess;
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  if (comm->MNNVL && ncclDevrWinRegEnabled(winFlags, ncclDevrRegisterLsa)) {
+    globalSegmentInfo[comm->rank].hasPosixSegment = symHasPosixSegment(memHandles, numSegments);
+  }
+#endif
   NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, globalSegmentInfo, sizeof(*globalSegmentInfo)), ret,
                 fail_global_segment_info);
   for (int r = 0; r < comm->nRanks; r++) {
@@ -1335,6 +1354,7 @@ static ncclResult_t symMemoryObtain(struct ncclComm* comm, CUmemGenericAllocatio
     // RCCL: RMA registration requires the same segment count on every rank.
     minGlobalNumSegments = std::min(minGlobalNumSegments, globalSegmentInfo[r].numSegments);
     if (globalSegmentInfo[r].hasSysmemSegment) globalHasSysmemSegment = true;
+    if (globalSegmentInfo[r].hasPosixSegment) globalHasPosixSegment = true;
     // Reuse only if every rank found the same registration. A rank which found none has
     // mem == nullptr already, so its invalidRegistryId only has to veto reuse on the others.
     if (globalSegmentInfo[r].candidateRegistryId != candidateRegistryId) mem = nullptr;
@@ -1396,7 +1416,7 @@ static ncclResult_t symMemoryObtain(struct ncclComm* comm, CUmemGenericAllocatio
   // RCCL: owner-fd failures are rank-local and mixed-owner rejects or MNNVL LSA refusals per domain (cross-clique
   // implies MNNVL), so all ranks agree on them; else peers hang in the next collective (team setup, window, GIN).
   if ((globalHasSysmemSegment && ncclParamSymReuseSysmemHandles()) ||
-      (comm->MNNVL && ncclDevrWinRegEnabled(winFlags, ncclDevrRegisterLsa))) {
+      (comm->MNNVL && globalHasPosixSegment && ncclDevrWinRegEnabled(winFlags, ncclDevrRegisterLsa))) {
     globalSegmentInfo[comm->rank].ownerFdStatus = mem->hostOwnerFdStatus;
     NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, globalSegmentInfo, sizeof(*globalSegmentInfo)), ret,
                   fail_mem_space);
