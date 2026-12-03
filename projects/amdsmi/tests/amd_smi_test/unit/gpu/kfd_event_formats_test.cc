@@ -45,6 +45,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -1188,8 +1189,10 @@ TEST(GpuUnit, KFD_EVENT_FMT__LongestMessageIsNotTruncated) {
       expected);
 }
 
-// amdsmi_cli/subcommands/event.py splits a message on two spaces and then on the first ": ", and
-// silently drops a piece without one, so every field must have that shape.
+// amdsmi_cli/subcommands/event.py splits a message at each two-space gap, then on the first ": ",
+// and silently drops a piece without one, so every field must have that shape. The exception is
+// free text (task name, task, reset cause), which takes the rest of the message; that is covered
+// by the CLI's test_cli_event_thread_model.py.
 TEST(GpuUnit, KFD_EVENT_FMT__MessageFieldsParseAsLabelAndValueInTheCli) {
   FakeGpuWithKfdEvents gpu;
   ASSERT_EQ(InitEventNotification(gpu), AMDSMI_STATUS_SUCCESS);
@@ -1208,5 +1211,29 @@ TEST(GpuUnit, KFD_EVENT_FMT__MessageFieldsParseAsLabelAndValueInTheCli) {
           << "\" has no label and \": \" before its value, so the CLI would drop it";
     }
   }
+  EXPECT_EQ(StopEventNotification(gpu), AMDSMI_STATUS_SUCCESS);
+}
+
+// The CLI takes the rest of the message for these labels, as free text can hold two spaces. Keep
+// the set equal to _FREE_TEXT_LABELS in amdsmi_cli/subcommands/event.py, which
+// test_cli_event_thread_model.py checks against the same set.
+TEST(GpuUnit, KFD_EVENT_FMT__FreeTextLabelsAreTheOnesTheCliKnows) {
+  const std::set<std::string> kCliFreeTextLabels = {"task name", "task", "reset cause"};
+  FakeGpuWithKfdEvents gpu;
+  ASSERT_EQ(InitEventNotification(gpu), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(SetEventMask(gpu, AllEventsMask()), AMDSMI_STATUS_SUCCESS);
+  std::set<std::string> reported;
+  for (const EventFormat& row : kEventFormats) {
+    // A text value is reported only when nothing in the line is left out, and it comes last.
+    if (std::strstr(row.format, "%s") == nullptr || row.unreported != 0) {
+      continue;
+    }
+    ::testing::ScopedTrace trace(__FILE__, __LINE__, row.kernel_event);
+    const std::string message =
+        ReadReportedMessage(gpu, row.event, MakeSampleLine(row.format).text);
+    const std::string last_field = SplitFields(message).back();
+    reported.insert(last_field.substr(0, last_field.find(": ")));
+  }
+  EXPECT_EQ(reported, kCliFreeTextLabels);
   EXPECT_EQ(StopEventNotification(gpu), AMDSMI_STATUS_SUCCESS);
 }

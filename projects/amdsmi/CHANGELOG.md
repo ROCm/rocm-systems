@@ -173,6 +173,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - `QUEUE_EVICTION` and `QUEUE_RESTORE` messages carried an uninitialized `pid`, `node` and trigger, because the message was parsed with a format missing the space the kernel emits. `MIGRATE_START` and `MIGRATE_END` parsed `start` and `size` as decimal although the kernel prints them in hex, and the page fault, migrate and unmap events read addresses and sizes into 32-bit fields although the kernel prints 64-bit values. The `VMFAULT`, `PROCESS_START` and `PROCESS_END` messages cut a task name at its first space, so `Web Content` was reported as `Web`.
   - `MIGRATE_END` now reports a negative `error_code` correctly, and the message labels `nd:` and `migrate_udpate:` are now `ns:` and `migrate_update:`.
   - Fields an older kernel does not send, such as `error_code` in `MIGRATE_END` and `rescheduled` in `QUEUE_RESTORE`, are now reported as `N/A` instead of an uninitialized value, and a line too short for any known layout is logged.
+  - `amd-smi event` now shows task names and reset causes exactly as reported.
 
 - **Fixed `amd-smi reset --gpureset` resetting only the first GPU on UALink systems**.  
   - Each UALink GPU is now reset individually; GPUs in an XGMI hive are still reset once per hive.
