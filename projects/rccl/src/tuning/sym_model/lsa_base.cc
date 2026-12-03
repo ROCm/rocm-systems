@@ -228,14 +228,13 @@ void ncclSymkLsaBaseParamsFor(struct ncclTuningInput_t* input, enum ncclSymkKern
   params->baseLat = baseLat;
   params->smBw = smBw;
   params->peakBw = peakBw;
-  params->softMinExpM1 = std::exp(peakBw / smBw) - 1;
+  params->softMinExpM1 = ncclSoftMinExpM1(peakBw, smBw);
 }
 
 void ncclSymkLsaBaseEstimate(const struct ncclSymkLsaBaseParams* p, int nBlocks, struct ncclSymkLsaEstimate* estimate,
                              bool* modeled) {
   *estimate = {};
-  // ncclSoftMin(nBlocks * smBw * busMultiplier, peakBw, smBw), with its nBlocks-independent exp precomputed.
-  double bw = p->peakBw - p->smBw * std::log1p(p->softMinExpM1 * std::exp(-(nBlocks * p->smBw * p->busMultiplier) / p->smBw));
+  double bw = ncclSoftMinWithExpM1(nBlocks * p->smBw * p->busMultiplier, p->peakBw, p->smBw, p->softMinExpM1);
   estimate->ctaSelectionTimeUs = p->baseLat + ncclSoftPlus(p->busBytes / bw - 1, 1);
   estimate->timeUs = static_cast<float>(estimate->ctaSelectionTimeUs);
   estimate->selectionTimeUs = estimate->timeUs;
