@@ -9,21 +9,18 @@ What is ROCm Compute Profiler?
 ******************************
 
 ROCm Compute Profiler is a kernel-level profiling tool for machine learning and high
-performance computing (HPC) workloads running on AMD Instinct™ GPUs. It measures how
+performance computing (HPC) workloads running on AMD Instinct™ GPUs, AMD Ryzen™ APUs, and select AMD Radeon™ GPUs. It measures how
 efficiently a single GPU kernel dispatch uses the underlying hardware: compute unit
 occupancy, cache and memory bandwidth utilization, instruction mix, and achieved versus
 peak arithmetic throughput.
 
-This kernel-level view matters once you already know *which* kernel is worth optimizing.
+This kernel-level view matters once you already know which kernel is worth optimizing.
 Where ROCm Systems Profiler characterizes an entire application to find where time goes,
 ROCm Compute Profiler drills into a specific dispatch to explain why it runs at the speed
 it does, down to the hardware block level.
 
-AMD Instinct MI-Series GPUs are data center-class GPUs designed for
-compute and have some graphics capabilities disabled or removed.
-ROCm Compute Profiler primarily targets use with
-:doc:`GPUs in the AMD Instinct MI300, MI200, and MI100 Series <rocm:conceptual/gpu-arch>`.
-Development is in progress to support Radeon™ (RDNA) GPUs.
+AMD Instinct MI-Series GPUs are data center-class GPUs designed for compute and have some graphics capabilities disabled or removed.
+ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, and experimentally AMD Radeon™ (Navi 44 and Navi 48) GPUs. See :doc:`reference/compatible-accelerators` for the full support table.
 
 ROCm Compute Profiler is built on top of :doc:`ROCprofiler-SDK <rocprofiler-sdk:index>` to
 monitor hardware performance counters. For the full performance-model reference, see
