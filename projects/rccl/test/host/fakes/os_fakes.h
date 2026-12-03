@@ -60,12 +60,13 @@ extern int g_ncclOsMutexCondUnsharedCalls;
 extern std::function<ncclResult_t(struct ncclSocket*, bool)> g_ncclSocketClose;
 #endif
 
-// ncclInit() NCCLCHECKs this before its own call_once, so it is the one per-call way to fail ncclInit().
-extern ncclResult_t g_ncclOsTopoGetStrFromSysResult;
-extern int g_ncclOsTopoGetStrFromSysCalls;
 // ncclOsSetFilesLimit(): calls and the result it reports.
 extern int g_ncclOsSetFilesLimitCalls;
 extern ncclResult_t g_ncclOsSetFilesLimitResult;
+
+// ncclInit() NCCLCHECKs this before its own call_once, so it is the one per-call way to fail ncclInit().
+extern ncclResult_t g_ncclOsTopoGetStrFromSysResult;
+extern int g_ncclOsTopoGetStrFromSysCalls;
 extern std::function<ncclResult_t(const char*, const char*, char*, int)> g_ncclOsTopoGetStrFromSys;
 // A g_ncclOsTopoGetStrFromSys that answers bios_version and numa_balancing, as the IB GDR Hyper-V check reads
 // them; a null answer, or any other file, is a failed read.
