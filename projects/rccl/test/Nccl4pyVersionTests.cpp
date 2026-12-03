@@ -56,32 +56,37 @@ namespace RcclUnitTesting
     }
   }
 
-  // Consistency only: the bindings record the version of the library they ship with.
-  TEST(Nccl4pyVersion, BindingsMatchLibrary)
+  // Shared setup: collects the versions the bindings record and the library's own version.
+  // Skips when the bindings are absent (installed run); CMake fails the configure if the
+  // bindings directory moved in the source tree.
+  class Nccl4pyVersion : public ::testing::Test
   {
-    std::vector<std::pair<std::string, int>> recorded;
-    if (!CollectBindingVersions(recorded))
-      GTEST_SKIP() << "nccl4py bindings not found at " << RCCL_NCCL4PY_BINDINGS_DIR << " (installed run?)";
+  protected:
+    void SetUp() override
+    {
+      if (!CollectBindingVersions(recorded))
+        GTEST_SKIP() << "nccl4py bindings not found at " << RCCL_NCCL4PY_BINDINGS_DIR << " (installed run?)";
+      ASSERT_EQ(ncclGetVersion(&libVersion), ncclSuccess);
+    }
 
+    std::vector<std::pair<std::string, int>> recorded;
     int libVersion = 0;
-    ASSERT_EQ(ncclGetVersion(&libVersion), ncclSuccess);
+  };
+
+  // Consistency only: the bindings record the version of the library they ship with.
+  TEST_F(Nccl4pyVersion, BindingsMatchLibrary)
+  {
     for (const auto& r : recorded)
       EXPECT_EQ(r.second, libVersion) << r.first << " records a version other than ncclGetVersion()";
   }
 
   // The 2.32.6 release versioning: version.mk and every generated binding name 2.32.6 or later.
-  TEST(Nccl4pyVersion, RecordsAtLeast_2_32_6)
+  // Equality with the library is BindingsMatchLibrary's job, so the bindings are not
+  // compared to the library again here.
+  TEST_F(Nccl4pyVersion, RecordsAtLeast_2_32_6)
   {
-    std::vector<std::pair<std::string, int>> recorded;
-    if (!CollectBindingVersions(recorded))
-      GTEST_SKIP() << "nccl4py bindings not found at " << RCCL_NCCL4PY_BINDINGS_DIR << " (installed run?)";
-
-    int libVersion = 0;
-    ASSERT_EQ(ncclGetVersion(&libVersion), ncclSuccess);
     EXPECT_GE(libVersion, kMinVersionCode) << "librccl reports a version older than NCCL 2.32.6";
-    for (const auto& r : recorded) {
+    for (const auto& r : recorded)
       EXPECT_GE(r.second, kMinVersionCode) << r.first << " records a version older than NCCL 2.32.6";
-      EXPECT_EQ(r.second, libVersion) << r.first << " records a version other than ncclGetVersion()";
-    }
   }
 }
