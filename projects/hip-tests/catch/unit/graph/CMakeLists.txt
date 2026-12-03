@@ -89,6 +89,9 @@ if(HIP_PLATFORM MATCHES "amd")
     hipStreamCaptureAPIRestrictions.cc
     hipGraphExternalSemaphoresNodes.cc
     hipGraphInstantiateNullStreamFence.cc
+    # hipGraphNodeTypeMemcpyBatch and hipGraphNodeGetParams are not mapped to Nvidia
+    hipGraphMemcpyBatchNode.cc
+    hipGraphNodeGetParams.cc
   )
   set(TEST_SRC ${TEST_SRC} ${AMD_SRC})
 endif()
