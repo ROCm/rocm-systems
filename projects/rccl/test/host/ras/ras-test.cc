@@ -1477,6 +1477,81 @@ TEST_F(RasMicrotest, ConnSendSocketErrorPropagates) {
   FreeSendQueue(&conn);
 }
 
+TEST_F(RasMicrotest, ConnFlushSendsQueueAndDisarmsPollout) {
+  InitPollFds(1);
+  rasConnection conn{};
+  rasSocket sock{};
+  EnqueueMessage(&conn, &sock, RAS_SOCK_READY, RAS_MSG_KEEPALIVE, 0);
+  ASSERT_NE(0, rasPfds[0].events & POLLOUT);
+  int calls = 0;
+  g_ncclSocketProgress = [&](int, ncclSocket*, void*, int size, int* offset, bool* closed) {
+    ++calls;
+    *offset = size;
+    *closed = false;
+    return ncclSuccess;
+  };
+  g_clockNano = 123 * CLOCK_UNITS_PER_SEC;
+  rasConnFlushMsgs(&conn);
+  EXPECT_EQ(2, calls);
+  EXPECT_TRUE(ncclIntruQueueEmpty(&conn.sendQ));
+  EXPECT_EQ(0, rasPfds[0].events & POLLOUT);
+  EXPECT_EQ(123 * CLOCK_UNITS_PER_SEC, (uint64_t)sock.lastSendTime);
+}
+
+TEST_F(RasMicrotest, ConnFlushPartialSendKeepsPolloutArmed) {
+  InitPollFds(1);
+  rasConnection conn{};
+  rasSocket sock{};
+  EnqueueMessage(&conn, &sock, RAS_SOCK_READY, RAS_MSG_KEEPALIVE, 0);
+  g_ncclSocketProgress = [](int, ncclSocket*, void*, int, int* offset, bool* closed) {
+    *offset = 2;
+    *closed = false;
+    return ncclSuccess;
+  };
+  rasConnFlushMsgs(&conn);
+  ASSERT_FALSE(ncclIntruQueueEmpty(&conn.sendQ));
+  EXPECT_EQ(2, ncclIntruQueueHead(&conn.sendQ)->offset);
+  EXPECT_NE(0, rasPfds[0].events & POLLOUT);
+  FreeSendQueue(&conn);
+}
+
+TEST_F(RasMicrotest, ConnFlushLeavesErrorsAndClosedSocketsToEventLoop) {
+  InitPollFds(1);
+  rasConnection conn{};
+  rasSocket sock{};
+  EnqueueMessage(&conn, &sock, RAS_SOCK_READY, RAS_MSG_KEEPALIVE, 0);
+  g_ncclSocketProgress = [](int, ncclSocket*, void*, int, int*, bool* closed) {
+    *closed = true;
+    return ncclSuccess;
+  };
+  rasConnFlushMsgs(&conn);
+  g_ncclSocketProgress = [](int, ncclSocket*, void*, int, int*, bool*) { return ncclSystemError; };
+  rasConnFlushMsgs(&conn);
+  ASSERT_FALSE(ncclIntruQueueEmpty(&conn.sendQ));
+  EXPECT_NE(0, rasPfds[0].events & POLLOUT);
+  EXPECT_EQ(0, sock.lastSendTime);
+  EXPECT_EQ(0, g_socketTerminateCalls);
+  FreeSendQueue(&conn);
+}
+
+TEST_F(RasMicrotest, ConnFlushSkipsSocketsThatAreNotReady) {
+  InitPollFds(1);
+  rasConnection conn{};
+  rasSocket sock{};
+  EnqueueMessage(&conn, &sock, RAS_SOCK_HANDSHAKE, RAS_MSG_CONNINIT, 0);
+  int calls = 0;
+  g_ncclSocketProgress = [&](int, ncclSocket*, void*, int, int*, bool*) {
+    ++calls;
+    return ncclSuccess;
+  };
+  rasConnFlushMsgs(&conn);
+  conn.sock = nullptr;
+  rasConnFlushMsgs(&conn);
+  EXPECT_EQ(0, calls);
+  ASSERT_FALSE(ncclIntruQueueEmpty(&conn.sendQ));
+  FreeSendQueue(&conn);
+}
+
 TEST_F(RasMicrotest, MsgRecvCompletesLengthThenBodyAndResetsSocketState) {
   rasSocket sock{};
   const int msgLen = rasMsgLength(RAS_MSG_KEEPALIVE);

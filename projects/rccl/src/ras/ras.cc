@@ -361,6 +361,17 @@ void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t ms
   }
 }
 
+// [RCCL] Sends whatever part of the queued messages the socket accepts now, without waiting for the next poll.
+// Errors and closed connections are left to the event loop, which still has POLLOUT armed and handles them as usual.
+void rasConnFlushMsgs(struct rasConnection* conn) {
+  bool closed = false;
+  bool allSent = false;
+  if (conn->sock == nullptr || conn->sock->status != RAS_SOCK_READY) return;
+  if (rasConnSendMsg(conn, &closed, &allSent) != ncclSuccess || closed) return;
+  conn->sock->lastSendTime = clockNano();
+  if (allSent) rasPfds[conn->sock->pfd].events &= ~POLLOUT;
+}
+
 // Attempts to send the queued RAS messages to another RAS thread.
 ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allSent) {
   struct rasMsgMeta* meta;
