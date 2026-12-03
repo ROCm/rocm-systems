@@ -1029,12 +1029,17 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
   int wsWinLo = 0; // first channel of the next window, a multiple of wsMult
   if (warpSpeedPlan && planCollCount > 1 && wsMult > 1) {
     wsBlocks = nChannels[0] / wsMult;
+    size_t groupBytes = plan->workBytes;
     struct ncclTaskColl* t = ncclIntruQueueHead(&planner->collTaskQueue);
-    for (int i = 0; i < planCollCount; i++, t = t->next) {
+    struct ncclWorkList* w = ncclIntruQueueHead(&planner->collWorkQueue);
+    for (int i = 0; i < planCollCount; i++, t = t->next, w = w->next) {
       // The kernel groups nWarps waves per workgroup; windows are aligned on wsMult.
       if (t->isCollnet || t->isNvls || t->nWarps != wsMult) wsBlocks = 0;
+      groupBytes += w->size;
     }
     if (wsBlocks < planCollCount) wsBlocks = 0;
+    // No windows if the group already fits this plan with every coll packed over the whole pool.
+    if (ncclTestBudget(budget, plan->nWorkBatches + planCollCount * nMaxChannels[0], groupBytes)) wsBlocks = 0;
   }
   bool const wsWindows = wsBlocks != 0;
 #endif

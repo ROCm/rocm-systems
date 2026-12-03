@@ -372,6 +372,34 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_WindowPadCountsAgainstBudget) {
   EXPECT_EQ(104, scene.bp.p()->nWorkBatches);
 }
 
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupThatFitsWholePoolGetsNoWindows) {
+  // Three collectives over all 224 channels are at most 672 batches.
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/672, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(true);
+
+  // Every collective is packed from channel 0 over the whole pool.
+  int const hi[] = {213, 223, 219};
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(0, scene.tasks[i].channelLo);
+    EXPECT_EQ(hi[i], scene.tasks[i].channelHi);
+  }
+  EXPECT_EQ(658, scene.bp.p()->nWorkBatches);
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupOneBatchOverBudgetGetsWindows) {
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/671, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  EXPECT_EQ(104, scene.tasks[2].channelLo);
+  EXPECT_EQ(224, scene.bp.p()->nWorkBatches);
+}
+
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_HistoricalOrdinaryMultistreamStillEmitsThreePlusOne) {
   WarpSpeedScheduleScene scene({false, false, false, false},
                                {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
