@@ -126,8 +126,15 @@ def _json_safe(value: object) -> object:
 
 
 def _embed_json(payload: object) -> str:
-    """Serialize a model safely inside an HTML script element."""
-    return json.dumps(_json_safe(payload), allow_nan=False).replace("</", "<\\/")
+    """Serialize a model safely inside an HTML script element: <, > and & are
+    escaped, so no string in the model can end or reopen the element."""
+    serialized = json.dumps(_json_safe(payload), allow_nan=False)
+    return (
+        serialized
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
 
 
 class _AssetCache:

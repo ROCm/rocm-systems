@@ -54,11 +54,11 @@ def test_build_document_places_fragments_in_one_shell() -> None:
     assert f'"{DARK_THEME_CLASS}"' in read_asset(_ASSETS, "report_base.js")
 
 
-def test_embed_json_nulls_non_finite_floats_and_escapes_script_close() -> None:
+def test_embed_json_nulls_non_finite_floats_and_escapes_markup() -> None:
     payload = {
         "integers": [7, (8,)],
         "floats": [1.5, float("nan"), float("inf"), float("-inf")],
-        "name": "</script>",
+        "name": "<!--<script> & </script>",
         "nested": {
             "items": [(3, {"name": "already-json-safe", "value": float("-inf")})],
         },
@@ -69,12 +69,12 @@ def test_embed_json_nulls_non_finite_floats_and_escapes_script_close() -> None:
     assert json.loads(serialized) == {
         "integers": [7, [8]],
         "floats": [1.5, None, None, None],
-        "name": "</script>",
+        "name": "<!--<script> & </script>",
         "nested": {
             "items": [[3, {"name": "already-json-safe", "value": None}]],
         },
     }
-    assert "</" not in serialized
+    assert not set("<>&") & set(serialized)
 
 
 def test_read_asset_caches_utf8(tmp_path: Path) -> None:
