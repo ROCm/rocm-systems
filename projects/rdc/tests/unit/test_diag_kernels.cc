@@ -44,6 +44,7 @@ THE SOFTWARE.
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -198,27 +199,34 @@ TEST(DiagKernelPackaging, Gfx1250KernelsPresentAndTargeted) {
 TEST(DiagKernelPackaging, Gfx942KernelsPresentAndTargeted) { ExpectKernelsForTarget("gfx942"); }
 
 // Every target's kernels must be code object v4, so a target added later cannot
-// ship the compiler's default version. gfx940 and gfx941 are left out: ROCm has
+// ship the compiler's default version. The targets are the gfx* directories of
+// every kernel tree that is reachable. gfx940 and gfx941 are left out: ROCm has
 // dropped them, so no current runtime loads their kernels and no current
 // compiler builds them.
 TEST(DiagKernelPackaging, AllTargetsUseCodeObjectV4) {
-  const std::string base = RDC_KERNELS_HSACO_DIR;
-  if (!DirExists(base)) {
-    GTEST_SKIP() << "kernel source tree not available at '" << base << "'";
+  const std::vector<std::string> roots = KernelRoots();
+  if (roots.empty()) {
+    GTEST_SKIP() << "no kernel tree available: neither '" << RDC_KERNELS_HSACO_DIR
+                 << "' nor an installed <prefix>/lib/rdc/hsaco beside this binary";
   }
 
   std::vector<std::string> targets;
-  if (DIR* dir = opendir(base.c_str())) {
+  for (const std::string& base : roots) {
+    DIR* dir = opendir(base.c_str());
+    if (dir == nullptr) {
+      continue;  // ExpectKernelsForTarget() names the tree that is not there
+    }
     while (const dirent* entry = readdir(dir)) {
       const std::string name = entry->d_name;
       if (name.rfind("gfx", 0) == 0 && name != "gfx940" && name != "gfx941" &&
-          DirExists(base + "/" + name)) {
+          DirExists(base + "/" + name) &&
+          std::find(targets.begin(), targets.end(), name) == targets.end()) {
         targets.push_back(name);
       }
     }
     closedir(dir);
   }
-  ASSERT_FALSE(targets.empty()) << "no gfx* kernel directories under " << base;
+  ASSERT_FALSE(targets.empty()) << "no gfx* kernel directories in any kernel tree";
 
   for (const std::string& target : targets) {
     SCOPED_TRACE(target);
