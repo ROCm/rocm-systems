@@ -297,17 +297,31 @@ std::string UpstreamRefreshSteps(const UpstreamSource& source, const std::string
 
 std::string CollapseSpaces(const std::string& s) {
   std::string out;
-  bool pending_space = false;
-  for (char c : s) {
-    if (c == ' ' || c == '\t' || c == '\r') {
-      pending_space = !out.empty();
-    } else {
-      if (pending_space) {
-        out += ' ';
-        pending_space = false;
-      }
+  bool in_literal = false;       // between the quotes of a "..." string
+  bool after_backslash = false;  // the previous character in the literal was a backslash
+  bool pending_space = false;    // whitespace was seen; write one space before the next character
+  for (const char c : s) {
+    if (in_literal) {
       out += c;
+      if (after_backslash) {
+        after_backslash = false;  // an escaped character, such as \", cannot end the literal
+      } else if (c == '\\') {
+        after_backslash = true;
+      } else if (c == '"') {
+        in_literal = false;
+      }
+      continue;
     }
+    if (c == ' ' || c == '\t' || c == '\r') {
+      pending_space = !out.empty();  // none at the start
+      continue;
+    }
+    if (pending_space) {
+      out += ' ';
+      pending_space = false;
+    }
+    out += c;
+    in_literal = (c == '"');
   }
   return out;
 }

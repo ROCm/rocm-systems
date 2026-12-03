@@ -116,6 +116,38 @@ TEST(SystemUnit, UPSTREAM_DRIFT__ExtractDefineIgnoresFormattingAndLongerNames) {
   EXPECT_TRUE(ExtractDefine(text, "SAMPLE_MISSING").empty());
 }
 
+// ExtractDefine() squeezes the layout of a #define line but keeps what is inside a "..." string
+// exactly, because those spaces are part of what a format prints.
+TEST(SystemUnit, UPSTREAM_DRIFT__ExtractDefineKeepsSpacesInsideAString) {
+  struct Case {
+    const char* what;
+    std::string line;      // the #define line as it appears in a header
+    std::string expected;  // what ExtractDefine() returns for it
+  };
+  const Case cases[] = {
+      {"spaces outside the quotes are squeezed to one", "#define FMT(x)     \"%x  %s\",     (x)",
+       R"cpp(#define FMT(x) "%x  %s", (x))cpp"},
+      {"a tab outside the quotes is squeezed to one space", "#define FMT(x)\t\"%x  %s\",\t(x)",
+       R"cpp(#define FMT(x) "%x  %s", (x))cpp"},
+      {"two spaces inside the quotes stay two", R"cpp(#define FMT(x) "%x  %s", (x))cpp",
+       R"cpp(#define FMT(x) "%x  %s", (x))cpp"},
+      {"one space inside the quotes stays one", R"cpp(#define FMT(x) "%x %s", (x))cpp",
+       R"cpp(#define FMT(x) "%x %s", (x))cpp"},
+      {"three spaces inside the quotes stay three", R"cpp(#define FMT(x) "%x   %s", (x))cpp",
+       R"cpp(#define FMT(x) "%x   %s", (x))cpp"},
+      {"leading and trailing spaces inside the quotes stay",
+       R"cpp(#define FMT(x) "  %x %s  ", (x))cpp", R"cpp(#define FMT(x) "  %x %s  ", (x))cpp"},
+      {"an escaped quote does not end the string, so the spaces after it stay",
+       "#define FMT(x) \"a\\\"  b\",     (x)", R"cpp(#define FMT(x) "a\"  b", (x))cpp"},
+      {"a string that is never closed is kept to the end", R"cpp(#define FMT(x) "a  b,   (x))cpp",
+       R"cpp(#define FMT(x) "a  b,   (x))cpp"},
+  };
+  for (const Case& c : cases) {
+    ::testing::ScopedTrace trace(__FILE__, __LINE__, c.what);
+    EXPECT_EQ(ExtractDefine(c.line + "\n", "FMT"), c.expected);
+  }
+}
+
 TEST(SystemUnit, UPSTREAM_DRIFT__ExtractStructIgnoresCommentsAndLayout) {
   const std::string compact = "struct s { __u32 a; /* x */ __u32 b; };";
   const std::string spread = "struct s {\n\t__u32 a;\n\t__u32   b;  // y\n};\n";
