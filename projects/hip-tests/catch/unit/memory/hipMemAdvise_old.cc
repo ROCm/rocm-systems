@@ -275,7 +275,7 @@ HIP_TEST_CASE(Unit_hipMemAdvise_TstAlignedAllocMem) {
   }
 }
 
-HIP_TEST_CASE(Unit_hipMemAdvise_TstAlignedAllocMem_XNACK) {
+HIP_ISOLATED_TEST_CASE(Unit_hipMemAdvise_TstAlignedAllocMem_XNACK) {
   if (setenv("HSA_XNACK", "1", 1) != 0) {
     HIP_SKIP_TEST("cannot set XNACK via environment.");
   }

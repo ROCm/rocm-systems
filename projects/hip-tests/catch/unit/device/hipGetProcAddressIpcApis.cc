@@ -33,7 +33,7 @@
  * ------------------------
  *  - HIP_VERSION >= 6.2
  */
-HIP_TEST_CASE(Unit_hipGetProcAddress_IPC_Memory) {
+HIP_ISOLATED_TEST_CASE(Unit_hipGetProcAddress_IPC_Memory) {
   int N = 40;
   int Nbytes = N * sizeof(int);
 

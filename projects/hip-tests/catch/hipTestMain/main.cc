@@ -11,6 +11,7 @@
 CmdOptions cmd_options;
 
 int main(int argc, char** argv) {
+  if (HipTest::Isolation::initialize() != 0) return EXIT_FAILURE;
   auto& context = TestContext::get();
 
   Catch::Session session;
@@ -35,10 +36,19 @@ int main(int argc, char** argv) {
 
   session.cli(cli);
 
-  int out = session.run(argc, argv);
+  int out = session.applyCommandLine(argc, argv);
+  if (out == 0) {
+    std::vector<std::string> customArguments{
+        "--reduce-iterations", std::to_string(cmd_options.reduce_iterations),
+        "--reduce-input-size", std::to_string(cmd_options.reduce_input_size)};
+    if (cmd_options.no_display) customArguments.push_back("--no-display");
+    if (cmd_options.progress) customArguments.push_back("--progress");
+    out = HipTest::Isolation::configure(session.configData(), customArguments);
+    if (out == 0) out = session.run();
+  }
   context.cleanContext();
-  if (out == 0 && g_hipStrictLastErrorFailed.load(std::memory_order_relaxed)) {
+  if (g_hipStrictLastErrorFailed.load(std::memory_order_relaxed)) {
     out = EXIT_FAILURE;
   }
-  return out;
+  return HipTest::Isolation::finish(out);
 }

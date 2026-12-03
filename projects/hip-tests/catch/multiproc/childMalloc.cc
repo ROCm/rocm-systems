@@ -63,7 +63,7 @@ bool testMallocFromChild() {
 }
 
 
-HIP_TEST_CASE(ChildMalloc) {
+HIP_ISOLATED_TEST_CASE(ChildMalloc) {
   auto res = testMallocFromChild();
   REQUIRE(res == true);
 }

@@ -537,7 +537,7 @@ void setEnv() {
  *  - HIP_VERSION >= 6.2
  */
 
-HIP_TEST_CASE(Unit_UUID_setEnv_Thread) {
+HIP_ISOLATED_TEST_CASE(Unit_UUID_setEnv_Thread) {
   // Create Thread one
   std::thread t1(setEnv);
   t1.join();

@@ -217,7 +217,7 @@ HIP_TEST_CASE(Unit_hipStreamGetId_MultiDevice) {
  * ------------------------
  *  - HIP_VERSION >= 7.1
  */
-HIP_TEST_CASE(Unit_hipStreamGetId_MultiProcess) {
+HIP_ISOLATED_TEST_CASE(Unit_hipStreamGetId_MultiProcess) {
   auto pid = fork();
   REQUIRE(pid >= 0);
 

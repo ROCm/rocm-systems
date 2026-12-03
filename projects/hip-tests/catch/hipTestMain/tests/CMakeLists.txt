@@ -36,3 +36,28 @@ hip_add_host_test(HipTestLevelAbortTest
   PASS_REGULAR_EXPRESSION "is not a supported level"
   FAIL_REGULAR_EXPRESSION "LevelAbort_MustNotRun ran"
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(ISOLATION_TEST_SRC hip_test_isolation_test.cc
+      ../../multiproc/hipGetDeviceCountMproc.cc ../../multiproc/hipMemGetInfoMProc.cc)
+  set_source_files_properties(${ISOLATION_TEST_SRC} PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
+  add_executable(HipTestIsolationRegressionTest EXCLUDE_FROM_ALL
+                 ${ISOLATION_TEST_SRC} $<TARGET_OBJECTS:Main_Object>)
+  set_target_properties(HipTestIsolationRegressionTest PROPERTIES
+                        LINKER_LANGUAGE ${GPGPU_LANGUAGE})
+  target_link_libraries(HipTestIsolationRegressionTest PRIVATE
+                        Catch2::Catch2 ${GPGPU_LINKER_LIBRARIES} stdc++fs dl pthread rt)
+  add_dependencies(build_tests HipTestIsolationRegressionTest)
+  add_test(NAME HipTestIsolationRegression_WarmParent
+    COMMAND HipTestIsolationRegressionTest
+      "00_Isolation_WarmParent,Unit_hipGetDeviceCount_MaskedDevices,Unit_hipMemGetInfo_VerifyHiddenFreeMemForAllGpu"
+      --order lex)
+  add_test(NAME HipTestIsolationRegression_SectionsGenerate
+    COMMAND HipTestIsolationRegressionTest Isolation_SectionsGenerate)
+  add_test(NAME HipTestIsolationRegression_PassAndNested
+    COMMAND HipTestIsolationRegressionTest "Isolation_Pass,Isolation_Nested"
+      --reduce-iterations 7 --reduce-input-size 11)
+  set_tests_properties(HipTestIsolationRegression_WarmParent
+    HipTestIsolationRegression_SectionsGenerate HipTestIsolationRegression_PassAndNested
+    PROPERTIES LABELS "isolation-regression" TIMEOUT 120)
+endif()

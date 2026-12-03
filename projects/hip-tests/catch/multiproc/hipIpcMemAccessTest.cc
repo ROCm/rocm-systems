@@ -63,7 +63,7 @@ typedef struct mem_handle {
  *  - Host specific (LINUX)
  *  - HIP_VERSION >= 5.2
  */
-HIP_TEST_CASE(Unit_hipIpcMemAccess_Semaphores) {
+HIP_ISOLATED_TEST_CASE(Unit_hipIpcMemAccess_Semaphores) {
   hip_ipc_t* shrd_mem = NULL;
   pid_t pid;
   size_t N = 1024;
