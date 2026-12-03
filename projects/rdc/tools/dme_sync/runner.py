@@ -46,7 +46,7 @@ def unit_test_sources(rdc: Path) -> list[str]:
     for word in m.group(1).split() if m else []:
         prefix = next((p for p in prefixes if word.startswith(p)), None)
         rest = word[len(prefix) :] if prefix else ""
-        if not rest.endswith(".cc") or ".." in rest or rest.startswith(("/", "-")):
+        if not rest.endswith(".cc") or ".." in rest or rest.startswith(("/", "-", "@")):
             return []
         out.append(prefixes[prefix] + rest)
     return out
@@ -296,10 +296,13 @@ class Runner:
                 res["shifted"] = self._shifted(args[0], rdc, env, also_filter, shift)
                 # The same build, with other readings changed (a test that checks several
                 # fields gets a run per field).
-                res["more_shifted"] = [
-                    self._shifted(args[0], rdc, env, also_filter, more)
-                    for more in more_shifts or []
-                ]
+                res["more_shifted"] = []
+                last = res["shifted"]
+                for more in more_shifts or []:
+                    if last["timed_out"]:
+                        break
+                    last = self._shifted(args[0], rdc, env, also_filter, more)
+                    res["more_shifted"].append(last)
             return res
         finally:
             self._done(d)

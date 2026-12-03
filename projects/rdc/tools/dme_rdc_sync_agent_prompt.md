@@ -80,7 +80,7 @@ Rules:
   (`typedef`, `using X =`), `decltype` or `union`, no `template` declarations, `new` or `delete`, no
   `__builtin_*` or other `__` names, no `std::bit_cast`, no attributes, no raw strings. Cast with
   `static_cast`: a C-style cast is accepted only to `void` or an arithmetic type. No digit
-  separators, and no non-ASCII characters in code. Files, environment variables, processes,
+  separators, no alternative tokens such as `and` or `bitand`, and no non-ASCII characters in code. Files, environment variables, processes,
   sockets and time functions
   are off limits (the gates reject them). The token `remove` is rejected too: use a loop.
 - Edits only add: never delete, move or comment out existing code (comments do not count as

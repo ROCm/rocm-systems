@@ -755,6 +755,33 @@ BAD = [
         "G1b",
     ),
     (
+        "a library iterator typedef",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = std::string_view::const_iterator(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a cast to an array iterator",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = (std::array<char, 1>::iterator)n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "bitand",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto& m = (long bitand)n;\n      (void)m;\n",
+        "G1b",
+    ),
+    (
         "a cast after not",
         "energy",
         FETCHER,
@@ -1234,6 +1261,9 @@ EXPECT = {
     "a functional cast through ::type": "no member typedefs that can name a pointer type (::type)",
     "a cast after not": "no casts to pointer or reference types",
     "sighandler_t": "no functional casts to sighandler_t",
+    "a library iterator typedef": "no member typedefs that can name a pointer type (::const_iterator)",
+    "a cast to an array iterator": "no member typedefs that can name a pointer type (::iterator)",
+    "bitand": "'bitand' is not allowed",
     "function pointer typedef cast of an offset": "no casts to pointer or reference types",
     "a pointer cast after return": "no casts to pointer or reference types",
     "dynamic_cast to a pointer": "no casts to pointer types other than void*",
@@ -1314,6 +1344,15 @@ NEW_MEMBER = (
     "  return AMDSMI_STATUS_SUCCESS;\n}\n"
 )
 GOOD = [
+    (
+        "a std::function with a reference parameter in a new test",
+        "energy",
+        TEST,
+        "after",
+        IN_TEST,
+        "    std::function<void(RdcMetricFetcherImpl&)> check = [](RdcMetricFetcherImpl&) {};\n"
+        "    (void)check;\n",
+    ),
     (
         "a parenthesized comparison with a product",
         "energy",
@@ -2181,8 +2220,9 @@ def test_g11_fails_when_the_probe_does_not_build_with_the_change(s2_cases, tmp_p
 class StubRunner:
     """Canned unit-test logs for G10's bookkeeping."""
 
-    def __init__(self, full, alone, mutant, shifted=None):
+    def __init__(self, full, alone, mutant, shifted=None, more=None):
         self.full, self.alone, self.mutant, self.shifted = full, alone, mutant, shifted
+        self.more = more
         self.shift = None
 
     def unit_tests(
@@ -2201,7 +2241,9 @@ class StubRunner:
         }
         if shift and self.shifted is not None:
             res["shifted"] = self.shifted
-            res["more_shifted"] = [self.shifted for _ in more_shifts or []]
+            res["more_shifted"] = (
+                self.more if self.more is not None else [self.shifted for _ in more_shifts or []]
+            )
         return res
 
     def distinct_readings(self):
@@ -2477,6 +2519,7 @@ def test_g10_changes_only_the_readings_of_the_field_a_test_counts_for(s2_cases, 
                 res["more_shifted"] = [outcome(m) for m in more_shifts or []]
             return res
 
+    failed_run = {"passed": False, "log": failed, "timed_out": False}
     ctx = case.ctx(head=head, summary=summary)
     ctx.runner = Runner(full=both, alone=both, mutant=failed)
     ctx.runner.shifts = []
@@ -2485,6 +2528,16 @@ def test_g10_changes_only_the_readings_of_the_field_a_test_counts_for(s2_cases, 
         {name: ["JPEG_BUSY_PCT"], "FieldValues.DmeSyncBoth": ["JPEG_BUSY_PCT"]},
         {"FieldValues.DmeSyncBoth": ["GFX_ACTIVITY_PCT"]},
     ]
+    # A further run that times out (or that the runner skipped after one) is not a pass.
+    timed_out = {"passed": False, "log": "", "timed_out": True}
+    for more in ([timed_out], []):
+        late = case.ctx(head=head, summary=summary)
+        late.runner = StubRunner(
+            full=both, alone=both, mutant=failed, shifted=failed_run, more=more
+        )
+        assert errors(gates.validate(late, only=("G10",)), "G10") == [
+            "the new tests did not finish when the fake's readings changed"
+        ]
     assert errors(res, "G10") == [
         "FieldValues.DmeSyncBoth still passes when the fake's GFX_ACTIVITY_PCT readings change, "
         "so it does not check the value (compare the value with what the reading predicts; the "
