@@ -118,9 +118,12 @@ jobs:
 
       - name: Build host tests
         run: |
+          export CCACHE_LOGFILE="$GITHUB_WORKSPACE/ccache.log"
+          ccache --version | head -1
           ccache --zero-stats
           bash projects/rccl/test/host/run_host_tests.sh build
           ccache --show-stats
+          grep -i -m20 -E 'error|fail|unsupported|cannot' "$CCACHE_LOGFILE" || true
 
       - name: Run host tests
         run: bash projects/rccl/test/host/run_host_tests.sh run
