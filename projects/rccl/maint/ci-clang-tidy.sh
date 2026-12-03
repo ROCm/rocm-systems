@@ -37,15 +37,23 @@ install_build_deps() {
 }
 
 # ---------------------------------------------------------------------------
-# Fetch the NCCL ref used to tell RCCL-owned files from upstream ones
+# Fetch the NVIDIA refs used to tell RCCL-owned files from upstream ones.
+# Two of them: NCCL carries src/ and most of contrib/ at RCCL's own paths,
+# nccl-extensions carries contrib/nccl_m2n (see its UPSTREAM_VERSION).
 # ---------------------------------------------------------------------------
-fetch_nccl_ref() {
-  git config --global --add safe.directory "$REPO_ROOT"
-  if ! git remote get-url nccl >/dev/null 2>&1; then
-    git remote add nccl https://github.com/NVIDIA/nccl.git
-    git remote set-url --push nccl no_push
+add_remote() {
+  if ! git remote get-url "$1" >/dev/null 2>&1; then
+    git remote add "$1" "$2"
+    git remote set-url --push "$1" no_push
   fi
+}
+
+fetch_upstream_refs() {
+  git config --global --add safe.directory "$REPO_ROOT"
+  add_remote nccl https://github.com/NVIDIA/nccl.git
+  add_remote nccl-extensions https://github.com/NVIDIA/nccl-extensions.git
   git fetch --no-tags --depth=1 --filter=blob:none nccl master
+  git fetch --no-tags --depth=1 --filter=blob:none nccl-extensions main
 }
 
 # ---------------------------------------------------------------------------
@@ -83,7 +91,7 @@ summarise() {
 # Run
 # ---------------------------------------------------------------------------
 install_build_deps
-fetch_nccl_ref
+fetch_upstream_refs
 install_pre_commit
 
 export PATH="/opt/rocm/bin:${VENV_DIR}/bin:${PATH}"

@@ -16,15 +16,21 @@
 #   ./run-clang-tidy.sh                           # analyse RCCL-owned sources
 #   ./run-clang-tidy.sh --build-dir DIR           # use an existing build tree
 #   ./run-clang-tidy.sh --strict                  # exit non-zero on findings
-#   ./run-clang-tidy.sh --include-upstream        # also report NCCL-owned code
+#   ./run-clang-tidy.sh --include-upstream        # also report upstream-owned code
 #   ./run-clang-tidy.sh src/graph/tuning.cc       # analyse matching files only
 #
-# By default, findings in files that NVIDIA/nccl also ships at the same path
-# are dropped. Those files are maintained upstream, so a finding in one is
-# either something to raise with NVIDIA or something the next sync will
-# overwrite; either way it is noise when you are trying to see what RCCL owns.
-# Filtering needs the `nccl` remote, and the script stops rather than silently
-# widening its scope if that remote is missing.
+# By default, findings in files that NVIDIA also ships at the same path are
+# dropped. Those files are maintained upstream, so a finding in one is either
+# something to raise with NVIDIA or something the next sync will overwrite;
+# either way it is noise when you are trying to see what RCCL owns. Two
+# upstream trees are consulted, because NVIDIA splits the code RCCL vendors
+# across two repositories: NVIDIA/nccl for src/ and most of contrib/, and
+# NVIDIA/nccl-extensions, which keeps contrib/nccl_m2n under nccl_m2n/ (see
+# contrib/nccl_m2n/UPSTREAM_VERSION). Both lists are read out of the upstream
+# trees rather than hard-coded, so a file AMD adds to either directory has no
+# upstream counterpart and stays in the report. Filtering needs the `nccl` and
+# `nccl-extensions` remotes, and the script stops rather than silently widening
+# its scope if one is missing.
 #
 # If the build directory does not already have a compile database, the script
 # configures one and runs the hipify step, which takes a few minutes but needs
@@ -42,6 +48,7 @@ FILTER=""
 GPU_TARGETS="${GPU_TARGETS:-gfx942}"
 INCLUDE_UPSTREAM=0
 NCCL_REF="${NCCL_REF:-nccl/master}"
+NCCL_EXTENSIONS_REF="${NCCL_EXTENSIONS_REF:-nccl-extensions/main}"
 
 usage() {
   echo "Usage: $0 [--build-dir DIR] [--strict] [--include-upstream] [path-filter]" >&2
@@ -159,35 +166,56 @@ fi
 
 # Every run: skipping this analyses the previous run's hipified copies and
 # misses any edit since. Incremental, ~2s when nothing changed. The tuner
-# target generates a header csv_tuner.cc includes.
+# target generates a header csv_tuner.cc includes. copy_nccl_device_headers
+# stages <build>/include/nccl_device/, which the contrib/nccl_m2n translation
+# units include; it cannot be folded into hipify_all, which it depends on.
 cmake --build "$BUILD_DIR" \
-  --target hipify_all rccl_embedded_tuner_configs \
+  --target hipify_all rccl_embedded_tuner_configs copy_nccl_device_headers \
   -j "$(nproc)"
 
 # ---------------------------------------------------------------------------
-# Work out which files NCCL owns, so their findings can be dropped
+# Work out which files NVIDIA owns, so their findings can be dropped
 # ---------------------------------------------------------------------------
+require_upstream_ref() { # <ref> <remote> <clone-url>
+  if git -C "$RCCL_ROOT" rev-parse --verify --quiet "$1" >/dev/null; then
+    return 0
+  fi
+  echo "ERROR: cannot resolve '$1', needed to tell RCCL-owned files from" >&2
+  echo "       NVIDIA-owned ones. Add the upstream remote (fetch-only):" >&2
+  echo "" >&2
+  echo "         git remote add $2 $3" >&2
+  echo "         git remote set-url --push $2 no_push" >&2
+  echo "         git fetch $2" >&2
+  echo "" >&2
+  echo "       Or pass --include-upstream to report on every file." >&2
+  exit 2
+}
+
 UPSTREAM_LIST=""
 if [[ "$INCLUDE_UPSTREAM" -eq 0 ]]; then
-  if ! git -C "$RCCL_ROOT" rev-parse --verify --quiet "$NCCL_REF" >/dev/null; then
-    echo "ERROR: cannot resolve '$NCCL_REF', needed to tell RCCL-owned files from" >&2
-    echo "       NCCL-owned ones. Add the upstream remote (fetch-only):" >&2
-    echo "" >&2
-    echo "         git remote add nccl git@github.com:NVIDIA/nccl.git" >&2
-    echo "         git remote set-url --push nccl no_push" >&2
-    echo "         git fetch nccl" >&2
-    echo "" >&2
-    echo "       Or pass --include-upstream to report on every file." >&2
-    exit 2
-  fi
+  require_upstream_ref "$NCCL_REF" nccl git@github.com:NVIDIA/nccl.git
+  require_upstream_ref "$NCCL_EXTENSIONS_REF" nccl-extensions \
+    git@github.com:NVIDIA/nccl-extensions.git
 
   UPSTREAM_LIST="$(mktemp)"
   # shellcheck disable=SC2064
   trap "rm -f '$UPSTREAM_LIST'" EXIT
   # --full-tree matters: otherwise ls-tree restricts itself to the current
-  # directory, which does not exist in NCCL's tree, giving an empty list and
-  # silently unfiltered output.
-  git -C "$RCCL_ROOT" ls-tree -r --full-tree --name-only "$NCCL_REF" \
+  # directory, which does not exist in the upstream trees, giving an empty list
+  # and silently unfiltered output.
+  #
+  # NCCL ships the src/ tree and most of contrib/ at RCCL's own paths, so its
+  # listing is used as-is. nccl-extensions is rooted at the project, so only
+  # nccl_m2n/ is taken, rewritten to the contrib/nccl_m2n/ it is vendored to;
+  # -n ... p drops every other project in that repository, which RCCL does not
+  # carry. A file AMD adds under contrib/nccl_m2n/ matches nothing here and so
+  # stays in the report, which is the point of deriving the list rather than
+  # excluding the directory outright.
+  {
+    git -C "$RCCL_ROOT" ls-tree -r --full-tree --name-only "$NCCL_REF"
+    git -C "$RCCL_ROOT" ls-tree -r --full-tree --name-only "$NCCL_EXTENSIONS_REF" \
+      | sed -n 's|^nccl_m2n/|contrib/nccl_m2n/|p'
+  } \
     | grep -E '\.(c|cc|cpp|h|hpp|cu|cuh)$' \
     | sed 's|^|/|' \
     | sort -u > "$UPSTREAM_LIST"
@@ -207,12 +235,18 @@ fi
 
 # Keep stderr and check the driver's own status via PIPESTATUS: a driver that
 # dies early produces no output, which otherwise reads as a clean run.
+#
+# The two seds undo the renames the hipify steps make, so that each finding
+# names the source file it came from and the upstream filter below can match
+# it: add_file_unique() appends _tmp to a colliding basename, and
+# cmake/NcclM2N.cmake stages contrib/nccl_m2n's .cu units as .cu.cpp.
 STDERR_LOG="${BUILD_DIR}/clang-tidy-stderr.txt"
 set +e
 "$RUN_CLANG_TIDY" "${ARGS[@]}" 2>"$STDERR_LOG" \
   | grep -E '(warning|error):' \
   | sed "s|${BUILD_DIR}/hipify/||" \
   | sed 's/_tmp\.cc:/.cc:/' \
+  | sed 's/\.cu\.cpp:/.cu:/' \
   | sort -u > "${BUILD_DIR}/clang-tidy-all.txt"
 DRIVER_STATUS=${PIPESTATUS[0]}
 set -e

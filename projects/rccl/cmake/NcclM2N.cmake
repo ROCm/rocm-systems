@@ -66,6 +66,10 @@ endforeach()
 ## The staged headers have to exist before the first compile; after that the compiler-generated
 ## depfiles pick up header changes per translation unit.
 add_custom_target(nccl_m2n_hipify DEPENDS ${_nccl_m2n_hipify_outputs})
+## hipify_all is the contract for "the staged tree is ready to compile against", and consumers that
+## stage without building rely on it: maint/run-clang-tidy.sh builds it and then analyses every
+## entry of compile_commands.json, M2N's included.
+add_dependencies(hipify_all nccl_m2n_hipify)
 
 # Library
 #--------------------------------------------------------------------------------------------------
