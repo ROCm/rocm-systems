@@ -451,6 +451,10 @@ void RdcWatchTableImpl::refresh_fields_to_watch() {
     std::vector<RdcFieldKey> watch_fields;
     if (get_fields_from_group(watch.first.first, watch.first.second, watch_fields) != RDC_ST_OK) {
       release_watch_listeners(watch.first);
+      // The process events of the group's jobs go with its job watch.
+      if (watch.first.second == JOB_FIELD_ID) {
+        release_group_job_listeners(watch.first.first);
+      }
       continue;
     }
 
@@ -543,6 +547,24 @@ void RdcWatchTableImpl::release_job_listeners(const std::string& job_id) {
   rdc_status_t result = notifications_->remove_event_listeners(fields);
   if (result != RDC_ST_OK) {
     RDC_LOG(RDC_DEBUG, "Error in stopping event notification. Return " << result);
+  }
+}
+
+void RdcWatchTableImpl::release_group_job_listeners(rdc_gpu_group_t group_id) {
+  for (const auto& job : job_watch_table_) {
+    if (job.second.group_id != group_id) {
+      continue;
+    }
+    auto record = job_listeners_.find(job.first);
+    if (record == job_listeners_.end()) {
+      continue;
+    }
+    std::vector<RdcFieldKey> fields = std::move(record->second);
+    job_listeners_.erase(record);
+    rdc_status_t result = notifications_->remove_event_listeners(fields);
+    if (result != RDC_ST_OK) {
+      RDC_LOG(RDC_DEBUG, "Error in stopping event notification. Return " << result);
+    }
   }
 }
 

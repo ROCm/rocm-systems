@@ -138,6 +138,10 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< Removes the event listeners that the start of the job added. Takes watch_mutex_.
   void release_job_listeners(const std::string& job_id);
 
+  //!< Removes the event listeners that the starts of the jobs on the group added. The caller
+  //!< holds watch_mutex_.
+  void release_group_job_listeners(rdc_gpu_group_t group_id);
+
   //!< Erases the job from job_watch_table_ and, in the same critical section, takes the record
   //!< of the event listeners that its start added, then removes them. Takes watch_mutex_.
   void erase_job(const std::string& job_id);
