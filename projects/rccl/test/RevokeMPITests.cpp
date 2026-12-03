@@ -290,14 +290,14 @@ TEST_F(RevokeMPITest, Collective_Revoke_Shrink_Collective)
 // An unmatched receive must stop after revoke, while the completed direction keeps its data.
 TEST_F(RevokeMPITest, IncompleteP2P_Revoke_Destroy)
 {
-    SKIP_UNLESS_MPI_PREREQS(2, 2, false, 1, 1);
+    SKIP_UNLESS_MPI_PREREQS(2, 2, kNoPowerOfTwoRequired, 1, kRequireSingleNode);
 
-    // These cached startup settings keep the exchange on the Simple GPU kernel.
+    // Defaults or explicit zero overrides keep this 64 MiB exchange on the Simple GPU kernel.
     for(const char* name : {"NCCL_P2P_USE_CUDA_MEMCPY", "NCCL_P2P_LL_THRESHOLD", "NCCL_ALLOC_P2P_NET_LL_BUFFERS"})
     {
         const char* value = std::getenv(name);
-        if(!mpiAllRanks(value && std::string(value) == "0"))
-            GTEST_SKIP() << "Run with " << name << "=0";
+        if(!mpiAllRanks(!value || std::string(value) == "0"))
+            GTEST_SKIP() << "Run with " << name << " unset or set to 0";
     }
 
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
@@ -305,6 +305,7 @@ TEST_F(RevokeMPITest, IncompleteP2P_Revoke_Destroy)
     hipStream_t stream = getActiveStream();
     const int   rank   = MPIEnvironment::world_rank;
     constexpr size_t kCount = 16 * 1024 * 1024;
+    constexpr auto kStreamTimeout = std::chrono::seconds(30);
 
     void* send_buf = nullptr;
     void* recv_buf = nullptr;
@@ -323,8 +324,9 @@ TEST_F(RevokeMPITest, IncompleteP2P_Revoke_Destroy)
     ASSERT_MPI_EQ(ncclSuccess, send_result);
     ASSERT_MPI_EQ(ncclSuccess, recv_result);
     ASSERT_MPI_EQ(ncclSuccess, group_result);
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
-    ASSERT_MPI_EQ(true, verifyBufferData<float>(
+    DdaFabricMPI::abortJobUnlessAllRanksDrained(DdaFabricMPI::waitStreamBounded(stream, kStreamTimeout),
+                                              "P2P warmup");
+    ASSERT_MPI_TRUE(verifyBufferData<float>(
         recv_buf, kCount, [=](size_t i) { return float(2 - rank + i % 251); }, 0, 0.0));
     ASSERT_MPI_EQ(hipSuccess, hipMemset(recv_buf, 0xFF, kCount * sizeof(float)));
 
@@ -337,17 +339,18 @@ TEST_F(RevokeMPITest, IncompleteP2P_Revoke_Destroy)
     ASSERT_MPI_EQ(ncclSuccess, recv_result);
     ASSERT_MPI_EQ(ncclSuccess, group_result);
 
-    const hipError_t completed = rank == 1 ? hipStreamSynchronize(stream) : hipSuccess;
-    ASSERT_MPI_EQ(hipSuccess, completed);
+    const hipError_t completed = rank == 1 ? DdaFabricMPI::waitStreamBounded(stream, kStreamTimeout) : hipSuccess;
+    DdaFabricMPI::abortJobUnlessAllRanksDrained(completed, "P2P receive before revoke");
     ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
     if(rank == 0)
         EXPECT_EQ(hipErrorNotReady, hipStreamQuery(stream));
 
     ASSERT_MPI_EQ(ncclSuccess, ncclCommRevoke(comm, NCCL_REVOKE_DEFAULT));
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+    DdaFabricMPI::abortJobUnlessAllRanksDrained(DdaFabricMPI::waitStreamBounded(stream, kStreamTimeout),
+                                              "P2P wait after ncclCommRevoke");
     const bool correct = rank == 0 || verifyBufferData<float>(
         recv_buf, kCount, [](size_t i) { return float(1 + i % 251); }, 0, 0.0);
-    ASSERT_MPI_EQ(true, correct);
+    ASSERT_MPI_TRUE(correct);
 
     const ncclResult_t destroyed = ncclCommDestroy(comm);
     test_comm_ = nullptr;

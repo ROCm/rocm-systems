@@ -4079,7 +4079,7 @@
   },
   "test_suites": [
     {
-      "name": "Revoke - Incomplete P2P",
+      "name": "Revoke MPI Tests - Incomplete P2P (2-rank)",
       "description": "Two-rank Simple P2P recovery from a missing send",
       "config": "revoke_incomplete_p2p",
       "enabled": true
