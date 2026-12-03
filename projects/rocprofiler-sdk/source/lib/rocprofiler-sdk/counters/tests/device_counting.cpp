@@ -422,6 +422,8 @@ protected:
         bool   abort_focused_test        = false;
 
         hsa_init();
+        // Limit each barrier wait so a stalled dispatch fails the test before counter sampling.
+        constexpr uint64_t barrier_timeout_seconds = 5;
         uint64_t ticks_per_second = 0;
         ASSERT_EQ(hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &ticks_per_second),
                   HSA_STATUS_SUCCESS);
@@ -606,7 +608,7 @@ protected:
                     ASSERT_EQ(hsa_signal_wait_scacquire(barrier_signal,
                                                         HSA_SIGNAL_CONDITION_EQ,
                                                         0,
-                                                        5 * ticks_per_second,
+                                                        barrier_timeout_seconds * ticks_per_second,
                                                         HSA_WAIT_STATE_ACTIVE),
                               0) << metric.name();
                 };
