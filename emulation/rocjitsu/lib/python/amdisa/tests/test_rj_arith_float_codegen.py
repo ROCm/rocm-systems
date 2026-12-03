@@ -1940,7 +1940,9 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
         for wave in (32, 64):
             api = f'rj_arith_v_fma_f32_w{wave}' + ('_gfx12' if arch == 'cdna5' else '')
             assert api + ',' in body
-        assert 'SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+        assert ('SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
+            arch != 'cdna4' or name == 'V_FMAC_F32'
+        )
         source = (root / 'vop2_exec.cpp').read_text()
         method = (
             'void '
@@ -2383,8 +2385,10 @@ def test_cdna_literal_half_mad_reuses_mad_arithmetic(arch, name):
 
     sources = ['a', 'literal', 'b'] if name == 'V_MADMK_F16' else ['a', 'b', 'literal']
     body = gen_float_fma16(context(arch, name, ['d'], sources))
-    suffix = '_gfx90a' if arch == 'cdna2' else ''
+    suffix = '_gfx90a' if arch == 'cdna2' else ('_gfx950' if arch == 'cdna4' else '')
     assert f'rj_arith_v_mad_f16_w64{suffix},' in body
+    assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL' in body) == (arch == 'cdna4')
+    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' not in body
     assert 'arithmetic_flags(), 0,' in body
     assert 'd, ' + ', '.join(sources) + ', true, true' in body
     assert gen_float_fma16(context(arch, name, ['d'], sources, is_vop3=True)) is None
@@ -3917,7 +3921,7 @@ def test_inherited_exponents_preserve_integer_output_and_qualification(arch):
             assert f'rj_arith_v_frexp_exp_i32_f{bits}_w32' in body
             assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL' in body
             assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
-                arch != 'cdna4' or bits == 64 or not vop3
+                arch != 'cdna4' or (bits == 32 and not vop3)
             )
             assert 'UnsupportedOperandValue' in body
             assert 'inst_.omod' not in body and 'inst_.clamp' not in body

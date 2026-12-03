@@ -114,7 +114,11 @@ exist for sanitizers, clang-tidy, and documentation generation. Inspect
      - Installs host tools such as ``ais-stats`` when enabled on AMD builds.
    * - ``HIPFILE_BUILD_DOCS``
      - ``OFF``
-     - Enables the ``doc`` target when ``ON``. Requires Doxygen in your environment.
+     - Enables the ``hipfile-doc`` target when ``ON``. Requires Doxygen in your
+       environment. The target writes the API reference as HTML, XML, and
+       LaTeX to ``docs`` in the build directory, and fails if Doxygen warns.
+       When CMake also finds ``pdflatex``, ``makeindex``, and ``make``, the
+       target builds a PDF too, ``docs/latex/refman.pdf``.
    * - ``HIPFILE_USE_CODE_COVERAGE``
      - ``OFF``
      - Adds LLVM coverage instrumentation. Requires Clang as the C++

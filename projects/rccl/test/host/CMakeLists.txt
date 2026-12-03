@@ -1435,6 +1435,7 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroProxy proxy-test.cc
     fakes/proxy_micro_fakes.cc
     fakes/env_fakes.cc
     fakes/hip_fakes.cc
+    fakes/libc_fakes.cc
     fakes/os_fakes.cc
   EXTRA_DEFS
     PROXY_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/proxy.cc"
