@@ -27,7 +27,6 @@ SRC = src_candidate if os.path.isdir(src_candidate) else ROOT
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
-
 SINGLE_PASS_SET = "launch_stats"
 
 
