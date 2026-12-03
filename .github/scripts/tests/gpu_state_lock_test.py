@@ -50,7 +50,9 @@ def run(body: str, lock_dir: Path | None, name: str = "job") -> tuple[int, str, 
     return proc.returncode, out, time.monotonic() - began
 
 
-def holder(lock_dir: Path, mode: str, seconds: int, name: str = "holder") -> subprocess.Popen:
+def holder(
+    lock_dir: Path, mode: str, seconds: int, name: str = "holder"
+) -> subprocess.Popen:
     """A step that takes the lock, then keeps it for `seconds`."""
     proc = start(f"gpu_lock {mode} 10 && echo HELD && sleep {seconds}", lock_dir, name)
     for line in iter(proc.stdout.readline, ""):
@@ -140,7 +142,9 @@ def test_a_waiting_writer_blocks_new_readers(lock_dir):
 
 def test_one_deadline_covers_the_turnstile_and_the_lock(lock_dir):
     held = holder(lock_dir, "exclusive", 30)
-    first = start("gpu_lock exclusive 3", lock_dir, "first")  # holds the turnstile for 3 s
+    first = start(
+        "gpu_lock exclusive 3", lock_dir, "first"
+    )  # holds the turnstile for 3 s
     try:
         time.sleep(0.7)
         rc, _, took = run("gpu_lock shared 4", lock_dir)
