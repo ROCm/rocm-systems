@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include <exception>
 #include <fstream>
 #include <functional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -558,26 +559,38 @@ TEST(FieldStatus, AWatchReportsACounterThatFailsToStart) {
             });
 }
 
+// A stop that AMD SMI reports as not supported is a failure too.
 TEST(FieldStatus, AnUnwatchReportsACounterThatFailsToStop) {
   if (!can_start_counters()) {
     GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
   }
-  const std::string armed = arm_path("stop");
-  unlink(armed.c_str());
-  with_fake({{"RDC_FAKE_ARM", armed},
-             {"RDC_FAKE_FAIL", "amdsmi_gpu_control_counter=AMDSMI_STATUS_UNKNOWN_ERROR"}},
-            [&armed](RdcMetricFetcherImpl& fetcher) {
-              amd::rdc::RdcMetricFetcherPtr mf(&fetcher, [](amd::rdc::RdcMetricFetcher*) {});
-              auto lib = std::make_shared<amd::rdc::RdcSmiLib>(mf);
-              rdc_gpu_field_t counter = {0, RDC_EVNT_XGMI_0_THRPUT};
-              ASSERT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);
-              EXPECT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);  // started
-              rdc_gpu_field_t plain = {0, RDC_FI_GPU_TEMP};
-              EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&plain, 1), RDC_ST_OK);
-              arm(armed);
-              EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&counter, 1), RDC_ST_UNKNOWN_ERROR);
-            });
-  unlink(armed.c_str());
+  struct Case {
+    const char* status;
+    rdc_status_t expected;
+  };
+  for (const Case& c : {Case{"AMDSMI_STATUS_UNKNOWN_ERROR", RDC_ST_UNKNOWN_ERROR},
+                        Case{"AMDSMI_STATUS_NOT_SUPPORTED", RDC_ST_NOT_SUPPORTED}}) {
+    SCOPED_TRACE(c.status);
+    const std::string armed = arm_path("stop");
+    unlink(armed.c_str());
+    const rdc_status_t expected = c.expected;
+    with_fake({{"RDC_FAKE_ARM", armed},
+               {"RDC_FAKE_FAIL", std::string("amdsmi_gpu_control_counter=") + c.status}},
+              [&armed, expected](RdcMetricFetcherImpl& fetcher) {
+                amd::rdc::RdcMetricFetcherPtr mf(&fetcher, [](amd::rdc::RdcMetricFetcher*) {});
+                auto lib = std::make_shared<amd::rdc::RdcSmiLib>(mf);
+                rdc_gpu_field_t counter = {0, RDC_EVNT_XGMI_0_THRPUT};
+                ASSERT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);
+                EXPECT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);  // started
+                rdc_gpu_field_t plain = {0, RDC_FI_GPU_TEMP};
+                EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&plain, 1), RDC_ST_OK);
+                rdc_gpu_field_t never = {0, RDC_EVNT_XGMI_1_THRPUT};  // no counter started
+                EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&never, 1), RDC_ST_OK);
+                arm(armed);
+                EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&counter, 1), expected);
+              });
+    unlink(armed.c_str());
+  }
 }
 
 // A failed PCIe throughput read is read again a second later: of the async read, only a
@@ -622,17 +635,21 @@ TEST(FieldStatus, TheBulkFetchOutlivesAFailedMetricsRead) {
   unlink(armed.c_str());
 }
 
-// A partition's fields are not read in bulk, from the whole GPU's metrics: they go to
-// the partition's own read.
-TEST(FieldStatus, TheBulkFetchLeavesPartitionsToTheirOwnRead) {
+// A partition's clock and activity are not read in bulk, from the whole GPU's metrics:
+// they go to the partition's own read. Its temperature is still read in bulk.
+TEST(FieldStatus, TheBulkFetchLeavesAPartitionsClockAndActivityToItsOwnRead) {
   with_fake(
       {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", "2"}}, [](RdcMetricFetcherImpl& fetcher) {
         rdc_gpu_field_t fields[] = {{partition(0, 1), RDC_FI_GPU_UTIL},
                                     {partition(0, 1), RDC_FI_GPU_CLOCK},
+                                    {partition(0, 1), RDC_FI_GPU_TEMP},
                                     {0, RDC_FI_GPU_UTIL}};
         std::vector<rdc_gpu_field_value_t> results;
-        ASSERT_EQ(fetcher.bulk_fetch_smi_fields(fields, 3, results), RDC_ST_OK);
-        EXPECT_EQ(gpus_of(results), std::vector<uint32_t>{0});
+        ASSERT_EQ(fetcher.bulk_fetch_smi_fields(fields, 4, results), RDC_ST_OK);
+        std::set<std::pair<uint32_t, uint32_t>> read;
+        for (const auto& v : results) read.insert({v.gpu_index, v.field_value.field_id});
+        EXPECT_EQ(read, (std::set<std::pair<uint32_t, uint32_t>>{
+                            {0, RDC_FI_GPU_UTIL}, {partition(0, 1), RDC_FI_GPU_TEMP}}));
         // The fake reports no per-partition activity.
         rdc_field_value value = dirty_value();
         EXPECT_NE(fetcher.fetch_smi_field(partition(0, 1), RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
@@ -640,7 +657,8 @@ TEST(FieldStatus, TheBulkFetchLeavesPartitionsToTheirOwnRead) {
 }
 
 // When the partition count cannot be read, a GPU counts as one partition (as for its
-// clocks): the partitions past it read nothing, whatever the field.
+// clocks): fetch_smi_field() reads nothing for the partitions past it, whatever the
+// field.
 TEST(FieldStatus, PartitionsPastThePartitionCountReadNothing) {
   const std::string armed = arm_path("count");
   unlink(armed.c_str());

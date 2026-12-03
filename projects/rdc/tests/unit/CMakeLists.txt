@@ -47,15 +47,17 @@ endif()
 include(GoogleTest)
 
 # rdc_codec_tests: pure-logic tests (entity codec, AFID field registration,
-# library loader; the loader tests dlopen only libm and libc). Links only
-# librdc_bootstrap (which holds the codec, the field descriptor table and the
-# loader) and NOT librdc, so it pulls in no amdsmi and runs on GPU-less CI.
-# Uses gtest_main since it needs no custom setup.
+# library loader, field names, the ROCm path and the logger; the loader tests
+# dlopen only libm and libc). Links only librdc_bootstrap (which holds the codec,
+# the field descriptor table, the loader and the logger) and NOT librdc, so it
+# pulls in no amdsmi and runs on GPU-less CI. Uses gtest_main since it needs no
+# custom setup.
 add_executable(
     ${RDC_CODEC_TESTS}
     ${SRC_DIR}/test_entity_codec.cc
     ${SRC_DIR}/test_afid_field.cc
     ${SRC_DIR}/test_library_loader.cc
+    ${SRC_DIR}/test_bootstrap_checks.cc
 )
 target_include_directories(
     ${RDC_CODEC_TESTS}
@@ -76,6 +78,11 @@ target_compile_definitions(
     PRIVATE RDC_KERNELS_HSACO_DIR="${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/kernels/hsaco"
 )
 target_link_libraries(rdc_diag_kernel_tests PRIVATE GTest::gtest_main pthread)
+# Installed with the other unit tests, which test_gtest_runner.py runs from the package.
+set_target_properties(
+    rdc_diag_kernel_tests
+    PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib"
+)
 add_test(NAME rdc_diag_kernel_tests COMMAND rdc_diag_kernel_tests)
 
 # rdc_topology_tests: rdc_device_topology_get() against fake AMD SMI calls that
@@ -317,6 +324,35 @@ install(
     COMPONENT ${TESTS_COMPONENT}
 )
 
+# rdc_notification_tests: the GPU events RdcNotificationImpl reports and the event mask each
+# GPU gets from its listeners, against fake AMD SMI event calls, and RdcWatchTableImpl's
+# listeners. Compiles RdcNotificationImpl.cc, RdcWatchTableImpl.cc and RdcGroupSettingsImpl.cc;
+# test_notifications.cc defines the AMD SMI calls, the SmiUtils.cc lookups and
+# ModifyCapability() they use, so it needs neither librdc nor amd_smi nor a GPU.
+# librdc_bootstrap provides the logger, strncpy_with_null() and the entity codec.
+add_executable(
+    rdc_notification_tests
+    ${SRC_DIR}/test_notifications.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcNotificationImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcWatchTableImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcGroupSettingsImpl.cc
+)
+target_include_directories(
+    rdc_notification_tests
+    PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${AMD_SMI_INCLUDE_DIR}
+)
+target_link_libraries(rdc_notification_tests PRIVATE rdc_bootstrap GTest::gtest_main pthread)
+set_target_properties(
+    rdc_notification_tests
+    PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib"
+)
+add_test(NAME rdc_notification_tests COMMAND rdc_notification_tests)
+install(
+    TARGETS rdc_notification_tests
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+    COMPONENT ${TESTS_COMPONENT}
+)
+
 # rdc_status_tests: the statuses the health calls return for a GPU group that does
 # not exist, and rdc_status_string(). It compiles RdcWatchTableImpl.cc,
 # RdcGroupSettingsImpl.cc and SmiUtils.cc instead of linking librdc, so it needs no
@@ -407,6 +443,28 @@ install(
     COMPONENT ${TESTS_COMPONENT}
 )
 
+# rdc_config_tests: rdc_config_set(), rdc_config_get(), rdc_config_clear() and
+# the thread that re-applies the settings. It compiles RdcConfigSettingsImpl.cc
+# instead of linking librdc, so it needs no GPU; librdc_bootstrap provides the
+# logger.
+add_executable(
+    rdc_config_tests
+    ${SRC_DIR}/test_config.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcConfigSettingsImpl.cc
+)
+target_include_directories(
+    rdc_config_tests
+    PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${AMD_SMI_INCLUDE_DIR}
+)
+target_link_libraries(rdc_config_tests PRIVATE rdc_bootstrap GTest::gtest_main pthread)
+set_target_properties(rdc_config_tests PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib")
+add_test(NAME rdc_config_tests COMMAND rdc_config_tests)
+install(
+    TARGETS rdc_config_tests
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+    COMPONENT ${TESTS_COMPONENT}
+)
+
 # rdc_cache_bounds_tests: the retention limits of cached samples. It compiles
 # RdcCacheManagerImpl.cc instead of linking librdc, so it needs no GPU;
 # librdc_bootstrap provides the logger.
@@ -464,6 +522,43 @@ if(BUILD_RUNTIME)
     add_test(NAME rdc_rocr_lifetime_tests COMMAND rdc_rocr_lifetime_tests)
     install(
         TARGETS rdc_rocr_lifetime_tests
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+        COMPONENT ${TESTS_COMPONENT}
+    )
+endif()
+
+# rdc_rocp_field_tests: the profiler fields RdcRocpBase derives from its counters (the FLOPS
+# percents and OCC_ELAPSED). Compiles RdcRocpBase.cc into the test, which defines the counter
+# sampler and the HSA, rocprofiler-sdk and AMD SMI calls that file makes, so it links none of
+# them and runs on GPU-less CI; librdc_bootstrap provides the logger and the entity codec. It
+# needs the profiler's headers, so it is built with the profiler module.
+if(BUILD_PROFILER)
+    find_package(rocprofiler-sdk 1.1.0 HINTS ${ROCM_DIR}/lib/cmake CONFIG REQUIRED)
+    add_executable(
+        rdc_rocp_field_tests
+        ${SRC_DIR}/test_rocp_fields.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc
+    )
+    target_include_directories(
+        rdc_rocp_field_tests
+        PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${AMD_SMI_INCLUDE_DIR}
+    )
+    target_link_libraries(
+        rdc_rocp_field_tests
+        PRIVATE
+            rocprofiler-sdk::rocprofiler-sdk-headers
+            rocprofiler-sdk::rocprofiler-sdk-external-nolink
+            rdc_bootstrap
+            GTest::gtest_main
+            pthread
+    )
+    set_target_properties(
+        rdc_rocp_field_tests
+        PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib"
+    )
+    add_test(NAME rdc_rocp_field_tests COMMAND rdc_rocp_field_tests)
+    install(
+        TARGETS rdc_rocp_field_tests
         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
         COMPONENT ${TESTS_COMPONENT}
     )

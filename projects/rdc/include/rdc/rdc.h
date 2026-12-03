@@ -355,7 +355,7 @@ typedef enum {
   RDC_FI_PROF_ELAPSED_CYCLES,
   RDC_FI_PROF_TENSOR_ACTIVE_PERCENT,
   RDC_FI_PROF_GPU_UTIL_PERCENT,
-  // metrics with EVAL are divided by time passed
+  // metrics with EVAL are divided by time passed, except the EVAL_FLOPS_*_PERCENT ones
   RDC_FI_PROF_EVAL_MEM_R_BW,
   RDC_FI_PROF_EVAL_MEM_W_BW,
   RDC_FI_PROF_EVAL_FLOPS_16,
@@ -364,10 +364,12 @@ typedef enum {
   RDC_FI_PROF_VALU_PIPE_ISSUE_UTIL,
   RDC_FI_PROF_SM_ACTIVE,
   RDC_FI_PROF_OCC_PER_ACTIVE_CU,
-  RDC_FI_PROF_OCC_ELAPSED,
-  RDC_FI_PROF_EVAL_FLOPS_16_PERCENT,
-  RDC_FI_PROF_EVAL_FLOPS_32_PERCENT,
-  RDC_FI_PROF_EVAL_FLOPS_64_PERCENT,
+  RDC_FI_PROF_OCC_ELAPSED,  //!< OCC_PER_ACTIVE_CU * ACTIVE_CYCLES / ELAPSED_CYCLES
+  // On gfx950 (MI350 series) the fp16 and fp64 percents are ratios to the MI300 peaks, not to
+  // its own: CDNA 4 changed those rates.
+  RDC_FI_PROF_EVAL_FLOPS_16_PERCENT,  //!< fp16 ops/cycle over the MI200 or MI300 peak (1.0 = peak)
+  RDC_FI_PROF_EVAL_FLOPS_32_PERCENT,  //!< fp32 ops/cycle over the MI200 or MI300 peak (1.0 = peak)
+  RDC_FI_PROF_EVAL_FLOPS_64_PERCENT,  //!< fp64 ops/cycle over the MI200 or MI300 peak (1.0 = peak)
   // CPC
   RDC_FI_PROF_CPC_CPC_STAT_BUSY,
   RDC_FI_PROF_CPC_CPC_STAT_IDLE,
@@ -995,7 +997,12 @@ rdc_status_t rdc_init(uint64_t init_flags);
 /**
  *  @brief Shutdown ROCm RDC.
  *
- *  @details Do any necessary clean up.
+ *  @details Do any necessary clean up. RDC's libraries stay loaded until the
+ *  process exits, so handles from rdc_start_embedded() or rdc_connect() that
+ *  are still open stay usable; stop them with rdc_stop_embedded() or
+ *  rdc_disconnect().
+ *
+ *  @retval ::RDC_ST_OK is returned upon successful call.
  */
 rdc_status_t rdc_shutdown();
 
@@ -1025,7 +1032,8 @@ rdc_status_t rdc_shutdown();
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_FAIL_LOAD_MODULE is returned when librdc cannot be loaded
- *  or AMD SMI fails to initialize.
+ *  (also when a librdc from another RDC build needs a function that is
+ *  missing) or AMD SMI fails to initialize.
  */
 rdc_status_t rdc_start_embedded(rdc_operation_mode_t op_mode, rdc_handle_t* p_rdc_handle);
 
@@ -1066,6 +1074,9 @@ rdc_status_t rdc_stop_embedded(rdc_handle_t p_rdc_handle);
  *  Set it as nullptr if the communication is not encrypted.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_FAIL_LOAD_MODULE is returned when ipAndPort or
+ *  p_rdc_handle is NULL, or librdc_client cannot be loaded (also when a
+ *  librdc_client from another RDC build needs a function that is missing).
  */
 rdc_status_t rdc_connect(const char* ipAndPort, rdc_handle_t* p_rdc_handle, const char* root_ca,
                          const char* client_cert, const char* client_key);
@@ -1096,6 +1107,22 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle);
  *  In RDC_OPERATION_MODE_MANUAL, user must call rdc_field_update_all(1)
  *  at least once, before call rdc_job_get_stats()
  *
+ *  RDC watches the job fields of a group for one job at a time. RDC keeps
+ *  at most 256 jobs, running or stopped. A start of a new job ID that
+ *  succeeds when RDC keeps 256 removes the job that stopped first, whose
+ *  stats are then lost; a start that fails removes no other job. When RDC
+ *  keeps 256 jobs and none has stopped, a start on a group whose job fields
+ *  are not watched first stops the running job, started first, whose group
+ *  was destroyed while the job ran (rdc_group_gpu_destroy() does not stop a
+ *  job) or runs a later job (one that started after rdc_field_unwatch() of
+ *  the group's job fields), even if the start then fails; if there is no
+ *  such job, the start fails. Remove the jobs you no longer need with
+ *  rdc_job_remove(). Starting a stopped job again replaces its stats. A
+ *  start that fails because, when it begins, the job runs or its group does
+ *  not exist, has no GPU, has more than ::RDC_MAX_NUM_GPUS_PER_JOB GPUs or
+ *  has its job fields watched changes nothing; a start that fails later does
+ *  not keep the job, even one that ran before.
+ *
  *  @param[in] p_rdc_handle The RDC handler.
  *
  *  @param[in] group_id The group of GPUs to be watched.
@@ -1105,8 +1132,14 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle);
  *  @param[in] update_freq  How often to update this field in usec.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_ALREADY_EXIST is returned if the job is running.
+ *  @retval ::RDC_ST_GROUP_NOT_FOUND is returned if the group does not exist.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the group has no GPU.
+ *  @retval ::RDC_ST_CONFLICT is returned if the job fields of the group are
+ *  watched already, for example by another job.
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the group has more than
- *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs.
+ *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs, or if 256 jobs run, none of them on a
+ *  destroyed group or on a group that runs a later job.
  */
 rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                  const char job_id[64], uint64_t update_freq);
@@ -1125,6 +1158,9 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
  *  successful call, the value will contain the stats of the job.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if RDC has no such job: it never
+ *  started, was removed, or made room for another job (see
+ *  rdc_job_start_stats()).
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the job has more than
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs.
  */
@@ -1143,6 +1179,8 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
  *  @param[in] job_id The name of the job.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the job is not running, or if
+ *  its job fields are no longer watched; rdc_job_remove() removes such a job.
  */
 rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]);
 
@@ -1151,7 +1189,8 @@ rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]
  *
  *  @details After this call, you will no longer be able to call
  *  rdc_job_get_stats() on this job_id. But you will be able to reuse
- *  the job_id after this call.
+ *  the job_id after this call. A running job is stopped first. Removing
+ *  a job makes room for another (see rdc_job_start_stats()).
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1178,7 +1217,9 @@ rdc_status_t rdc_job_remove_all(rdc_handle_t p_rdc_handle);
  *  @brief Request RDC to update all fields to be watched.
  *
  *  @details In RDC_OPERATION_MODE_MANUAL, the user must call this method
- *  periodically.
+ *  periodically. With wait_for_update 0 the update runs in the background.
+ *  Each call first waits for the previous background update, from any thread,
+ *  to finish.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1272,6 +1313,8 @@ rdc_status_t rdc_device_get_component_version(rdc_handle_t p_rdc_handle, rdc_com
  *  group API calls.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval For RDC_GROUP_DEFAULT, the first error from listing the GPUs or adding one
+ *  of them to the group. No group is created then.
  */
 rdc_status_t rdc_group_gpu_create(rdc_handle_t p_rdc_handle, rdc_group_type_t type,
                                   const char* group_name, rdc_gpu_group_t* p_rdc_group_id);
@@ -1541,7 +1584,11 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
 /**
  *  @brief Run the diagnostic test cases
  *
- *  @details Run the diagnostic test cases at different levels.
+ *  @details Run the diagnostic test cases at different levels. On a handle
+ *  from rdc_connect(), rdcd runs at most two diagnostics at a time,
+ *  rdc_diagnostic_run() and rdc_test_case_run() together, for all of its
+ *  clients. A run keeps its place until it ends, also after its client has
+ *  gone away.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1551,7 +1598,8 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *  The RDC_DIAG_LVL_SHORT only take a few seconds, and the
  *  the RDC_DIAG_LVL_LONG may take up to 15 minutes.
  *
- *  @param[in] config  Implementation specific configuration.
+ *  @param[in] config  Implementation specific configuration. On a handle from
+ *  rdc_connect(), NULL is the same as an empty configuration.
  *
  *  @param[in] config_size  Length of the configuration.
  *
@@ -1560,6 +1608,14 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *  @param[inout] callback  Callback for realtime communication
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
+ *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
+ *  runs two diagnostics.
+ *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
+ *  be reached, or the connection failed during the run.
+ *  @retval ::RDC_ST_BAD_PARAMETER response is NULL, or, on a handle from
+ *  rdc_connect(), the run reported more test cases or GPU results than
+ *  rdc_diag_response_t holds.
  */
 rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                 rdc_diag_level_t level, const char* config, size_t config_size,
@@ -1568,7 +1624,9 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
 /**
  *  @brief Run one diagnostic test case
  *
- *  @details Run a specific diagnostic test case.
+ *  @details Run a specific diagnostic test case. On a handle from
+ *  rdc_connect(), it counts as one of the two diagnostics that rdcd runs at a
+ *  time (see rdc_diagnostic_run()).
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1576,7 +1634,8 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *
  *  @param[in] test_case  The test case to run.
  *
- *  @param[in] config  Implementation specific configuration.
+ *  @param[in] config  Implementation specific configuration. On a handle from
+ *  rdc_connect(), NULL is the same as an empty configuration.
  *
  *  @param[in] config_size  Length of the configuration.
  *
@@ -1585,6 +1644,14 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  @param[inout] callback  Callback for realtime communication
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
+ *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
+ *  runs two diagnostics.
+ *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
+ *  be reached, or the connection failed during the run.
+ *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, or, on a handle from
+ *  rdc_connect(), the run reported more GPU results than rdc_diag_test_result_t
+ *  holds.
  */
 rdc_status_t rdc_test_case_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                rdc_diag_test_cases_t test_case, const char* config,
@@ -1605,7 +1672,8 @@ const char* rdc_status_string(rdc_status_t status);
 /**
  *  @brief Get the name of a field
  *
- *  @details return the string in human readable format.
+ *  @details return the string in human readable format. A field ID that RDC does not
+ *  know, for example one from a newer RDC, gets "INVALID", the name of RDC_FI_INVALID.
  *
  *  @param[in] field_id The field id.
  *
@@ -1887,8 +1955,19 @@ rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* r
  *  @brief Set one configuration
  *
  *  @details Set the given configuration to all nodes belong to the given group.
- *  A GPU of the group that AMD SMI cannot identify (see rdc_device_get_all())
- *  gets the configuration within about a minute after AMD SMI identifies it.
+ *  Once a minute, RDC sets it again on each GPU of the group that no longer has
+ *  it, until rdc_config_clear(). When a GPU of the group rejects the setting, or
+ *  AMD SMI fails to look one up, the GPUs that took it get back the group's
+ *  previous setting of that type, or their default when the group had none,
+ *  and the group's settings stay as they were. A clock limit's default is the
+ *  automatic performance level, after which a GPU gets the group's limit of the
+ *  other clock again. amd-smi switches a GPU to the manual level before it
+ *  writes a clock limit, so a GPU that rejects one goes back to the automatic
+ *  level too when the group has no clock limit. A GPU that cannot be put back
+ *  stays as it is, and RDC logs it as an error; when the group has a setting of
+ *  that type, RDC tries to set it again within about a minute. On a GPU of the
+ *  group that AMD SMI cannot identify (see rdc_device_get_all()), RDC tries to
+ *  set the configuration within about a minute after AMD SMI identifies it.
  *
  *  @param[in] p_rdc_handle Node handle
  *
@@ -1897,6 +1976,11 @@ rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* r
  *  @param[in] setting Configuration to be set for the nodes
  *
  *  @retval RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER The setting type is not one of
+ *  ::rdc_config_type_t, the group has no GPU, the power limit in microwatts
+ *  does not fit in 64 bits, or a clock limit is 0 or above UINT32_MAX MHz.
+ *  @retval ::RDC_ST_UNKNOWN_ERROR The group cannot be read, AMD SMI failed to
+ *  look up a GPU of the group, or a GPU of the group rejected the setting.
  */
 rdc_status_t rdc_config_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             rdc_config_setting_t setting);
@@ -1920,16 +2004,36 @@ rdc_status_t rdc_config_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
 /**
  *  @brief Clear the setting
  *
- *  @details Clear all the configurations for the nodes belongs to the given group
+ *  @details Clear all the configurations for the nodes belongs to the given group.
+ *  Each GPU of the group gets the default of each setting back: its default power
+ *  cap, and the automatic performance level for a clock limit. A GPU that fails
+ *  does not stop the others, and the group's settings are removed in any case
+ *  once the group has been read.
  *
  *  @param[in] p_rdc_handle Node handle
  *
  *  @param[in] group_id Group id to which nodes belong
  *
- *  @retval RDC_ST_OK is returned upon successful call.
+ *  @retval RDC_ST_OK is returned upon successful call, and for a group with no
+ *  setting.
+ *  @retval ::RDC_ST_UNKNOWN_ERROR The group cannot be read (its settings stay), or
+ *  a GPU of the group could not be reset.
  */
 rdc_status_t rdc_config_clear(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id);
 
+/**
+ *  @brief Get the ROCm directory
+ *
+ *  @details Returns the parent of the directory of the first file mapped into this
+ *  process whose path contains search_string, for example "/opt/rocm/lib/.." for
+ *  "librdc.so". Without such a file, or for a NULL or empty search_string, returns the
+ *  ROCM_PATH environment variable, or "/opt/rocm" if it is not set. Safe to call from
+ *  several threads.
+ *
+ *  @param[in] search_string The name of a library to look for, such as "librdc.so".
+ *
+ *  @retval The path. It keeps its value until the process exits.
+ */
 const char* get_rocm_path(const char* search_string);
 
 /**

@@ -145,12 +145,13 @@ rdc_status_t RdcSmiLib::rdc_telemetry_fields_unwatch(rdc_gpu_field_t* fields,
     return RDC_ST_BAD_PARAMETER;
   }
 
-  // The first event counter that fails to stop; a field without a counter is no failure.
+  // The first event counter that fails to stop or to be destroyed, whatever the status;
+  // delete_smi_handle() returns RDC_ST_OK for a field without a counter.
   rdc_status_t result = RDC_ST_OK;
   for (uint32_t i = 0; i < fields_count; i++) {
     rdc_status_t ret =
         metric_fetcher_->delete_smi_handle({fields[i].gpu_index, fields[i].field_id});
-    if (ret != RDC_ST_OK && ret != RDC_ST_NOT_SUPPORTED && result == RDC_ST_OK) {
+    if (ret != RDC_ST_OK && result == RDC_ST_OK) {
       result = ret;
     }
   }
