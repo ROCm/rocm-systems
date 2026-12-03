@@ -313,7 +313,7 @@ TEST_F(HipFileStats, GenerateReportV1Histograms)
 namespace {
 // A stream buffer that throws on every write, to make report formatting fail
 struct ThrowingStreambuf : std::streambuf {
-    int_type overflow(int_type /*ch*/) override
+    [[noreturn]] int_type overflow(int_type /*ch*/) override
     {
         throw std::bad_alloc{};
     }
