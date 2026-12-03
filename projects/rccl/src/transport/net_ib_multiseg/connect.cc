@@ -65,6 +65,27 @@ static void IbMsegSendCommFreeCts(struct IbMsegSendComm* comm) {
   comm->layoutCache = NULL;
 }
 
+// RCCL: the receiver's local CTS block: combined slots with useMultiSeg, otherwise the legacy FIFO shadow.
+static ncclResult_t IbMsegRecvCommAllocCts(struct IbMsegRecvComm* comm) {
+  if (comm->useMultiSeg) {
+    NCCLCHECK(ncclIbMalloc((void**)&comm->ctsSlots, NCCL_IB_CTS_SLOTS_BYTES));
+    comm->ctsSlotStride = sizeof(struct IbMsegCtsSlot);
+  } else {
+    NCCLCHECK(ncclIbMalloc((void**)&comm->remCtsFifo.elems, NCCL_IB_CTS_FIFO_BYTES));
+    comm->ctsSlots = NULL;
+    comm->ctsSlotStride = NCCL_NET_IB_MAX_RECVS * sizeof(struct IbMsegSendFifo);
+  }
+  return ncclSuccess;
+}
+
+static void IbMsegRecvCommFreeCts(struct IbMsegRecvComm* comm) {
+  if (comm == NULL) return;
+  free(comm->ctsSlots);
+  free(comm->remCtsFifo.elems);
+  comm->ctsSlots = NULL;
+  comm->remCtsFifo.elems = NULL;
+}
+
 USE_NCCL_PARAM(ncclParamIbGidIndex, int32_t);
 USE_NCCL_PARAM(ncclParamIbRoutableFlidIbGidIndex, int32_t);
 USE_NCCL_PARAM(ncclParamIbRoceVersionNum, int32_t);
@@ -1952,14 +1973,7 @@ ib_recv:
 
   // RCCL: the sender's useMultiSeg was checked to match, so it selects the remote stride and the local slots or
   // legacy FIFO shadow.
-  if (rComm->useMultiSeg) {
-    NCCLCHECKGOTO(ncclIbMalloc((void**)&rComm->ctsSlots, NCCL_IB_CTS_SLOTS_BYTES), ret, fail);
-    rComm->ctsSlotStride = sizeof(struct IbMsegCtsSlot);
-  } else {
-    NCCLCHECKGOTO(ncclIbMalloc((void**)&rComm->remCtsFifo.elems, NCCL_IB_CTS_FIFO_BYTES), ret, fail);
-    rComm->ctsSlots = NULL;
-    rComm->ctsSlotStride = NCCL_NET_IB_MAX_RECVS * sizeof(struct IbMsegSendFifo);
-  }
+  NCCLCHECKGOTO(IbMsegRecvCommAllocCts(rComm), ret, fail);
 
   NCCLCHECKGOTO(IbMsegReceiverQpsCreateToRts(rComm, &remMeta, &meta), ret, fail);
   if (rComm->prepostReceiveWorkRequests) {
@@ -2199,8 +2213,7 @@ exit:
   return ret;
 fail:
   if (rComm) (void)IbMsegFreeFlagFlush(rComm);
-  if (rComm) free(rComm->ctsSlots); // RCCL: combined CTS slots, only when useMultiSeg.
-  if (rComm) free(rComm->remCtsFifo.elems); // RCCL: legacy FIFO shadow, only without useMultiSeg.
+  IbMsegRecvCommFreeCts(rComm);
   (void)ncclSocketClose(&rComm->base.sock);
   free(rComm);
   goto exit;
@@ -2291,8 +2304,7 @@ ncclResult_t IbMsegCloseRecv(void* recvComm) {
     if (comm->base.resiliency) {
       NCCLCHECK(IbMsegResiliencyDestroy(&comm->base.resiliency));
     }
-    free(comm->ctsSlots); // RCCL: combined CTS slots, only when useMultiSeg.
-    free(comm->remCtsFifo.elems); // RCCL: legacy FIFO shadow, only without useMultiSeg.
+    IbMsegRecvCommFreeCts(comm);
     free(comm);
   }
   return ncclSuccess;

@@ -171,10 +171,11 @@ TEST_F(NetIbMsegRegMicrotest, DeregMr_MultiSegmentReturnsFirstErrorAndStillDereg
   EXPECT_EQ(IbMsegDevs[0].mrCache.population, 0);
 }
 
-// Past the inline CTS limit, each segment in its own pages; fd 11 + s names segment s.
-struct WideSegmentArgs {
-  static constexpr int kSegs = RCCL_IB_CTS_INLINE_SEGS + 1;
-  explicit WideSegmentArgs(size_t page) : storage(page * kSegs) {
+// N segments, each in its own pages; fd 11 + s names segment s.
+template <int N>
+struct SegmentRunArgs {
+  static constexpr int kSegs = N;
+  explicit SegmentRunArgs(size_t page) : storage(page * kSegs) {
     for (int s = 0; s < kSegs; s++) {
       segAddrs[s] = storage.data() + s * page;
       segLens[s] = page;
@@ -191,6 +192,9 @@ struct WideSegmentArgs {
     return IbMsegRegMrDmaBufMultiSeg(comm, kSegs, segAddrs, segLens, segOffsets, segFds, NCCL_PTR_CUDA, handle);
   }
 };
+
+// Past the inline CTS limit.
+using WideSegmentArgs = SegmentRunArgs<RCCL_IB_CTS_INLINE_SEGS + 1>;
 
 // A receive registration past the inline limit publishes {va0, offsets, rkeys} in a remote-readable MR.
 TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_RecvPastTheInlineLimitPublishesItsLayout) {
@@ -235,6 +239,76 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_RecvPastTheInlineLimitPublishe
   EXPECT_EQ(IbMsegDeregMr(&comm, handle), ncclSuccess);
   EXPECT_EQ(deregs.size(), static_cast<size_t>(kSegs + 1));
   EXPECT_EQ(std::count(deregs.begin(), deregs.end(), &layoutMr), 1);
+}
+
+// A receive past the inline limit needs one MR per segment plus its layout MR, so it is admitted only when max_mr
+// has room for both; one short declines before any MR is registered.
+TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_RecvPastTheInlineLimitBudgetsItsLayoutMr) {
+  WideSegmentArgs args(static_cast<size_t>(sysconf(_SC_PAGESIZE)));
+  constexpr int kSegs = WideSegmentArgs::kSegs;
+  IbMsegRecvComm comm{};
+  InitRecvComm(comm, MakeDevBase(0));
+  ibv_mr segMrs[kSegs]{};
+  ScopedHook regSeg(g_ibvRegDmabufMr, [&segMrs](ibv_mr** out, ibv_pd*, uint64_t, size_t, uint64_t, int fd, int) {
+    *out = &segMrs[fd - 11];
+    return ncclSuccess;
+  });
+  ibv_mr layoutMr{};
+  ScopedHook regLayout(g_ibvRegMr, [&layoutMr](ibv_mr** out, ibv_pd*, void*, size_t, int) {
+    *out = &layoutMr;
+    return ncclSuccess;
+  });
+  ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
+  void* handle = reinterpret_cast<void*>(0x1);
+
+  const int savedMaxMr = IbMsegDevs[0].maxMr;
+  IbMsegDevs[0].maxMr = kSegs;
+  EXPECT_EQ(args.Register(&comm, &handle), ncclInvalidUsage);
+  EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
+  EXPECT_EQ(regSeg.calls + regLayout.calls, 0) << "the decline comes before any registration";
+
+  IbMsegDevs[0].maxMr = kSegs + 1;
+  const ncclResult_t admitted = args.Register(&comm, &handle);
+  IbMsegDevs[0].maxMr = savedMaxMr;
+  ASSERT_EQ(admitted, ncclSuccess);
+  EXPECT_EQ(regSeg.calls, kSegs);
+  EXPECT_EQ(regLayout.calls, 1);
+  EXPECT_EQ(IbMsegDeregMr(&comm, handle), ncclSuccess);
+}
+
+// Only a receive past the inline limit has a layout MR, so a send past it and a receive at it admit at exactly one
+// MR per segment.
+TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_SendPastOrRecvAtTheInlineLimitAdmitsAtOneMrPerSegment) {
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  ibv_mr mrs[WideSegmentArgs::kSegs]{};
+  ScopedHook reg(g_ibvRegDmabufMr, [&mrs](ibv_mr** out, ibv_pd*, uint64_t, size_t, uint64_t, int fd, int) {
+    *out = &mrs[fd - 11];
+    return ncclSuccess;
+  });
+  ScopedHook regLayout(g_ibvRegMr, [](ibv_mr**, ibv_pd*, void*, size_t, int) { return ncclSuccess; });
+  ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
+  const int savedMaxMr = IbMsegDevs[0].maxMr;
+
+  WideSegmentArgs wide(page);
+  IbMsegSendComm send{};
+  InitSendComm(send, {MakeDevBase(0)});
+  IbMsegDevs[0].maxMr = WideSegmentArgs::kSegs;
+  void* sendHandle = nullptr;
+  const ncclResult_t sendRet = wide.Register(&send, &sendHandle);
+  if (sendRet == ncclSuccess) EXPECT_EQ(IbMsegDeregMr(&send, sendHandle), ncclSuccess);
+
+  SegmentRunArgs<RCCL_IB_CTS_INLINE_SEGS> atLimit(page);
+  IbMsegRecvComm recv{};
+  InitRecvComm(recv, MakeDevBase(0));
+  IbMsegDevs[0].maxMr = RCCL_IB_CTS_INLINE_SEGS;
+  void* recvHandle = nullptr;
+  const ncclResult_t recvRet = atLimit.Register(&recv, &recvHandle);
+  IbMsegDevs[0].maxMr = savedMaxMr;
+
+  EXPECT_EQ(sendRet, ncclSuccess);
+  ASSERT_EQ(recvRet, ncclSuccess);
+  EXPECT_EQ(regLayout.calls, 0);
+  EXPECT_EQ(IbMsegDeregMr(&recv, recvHandle), ncclSuccess);
 }
 
 TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_LayoutRegistrationFailureUnwindsEverySegment) {
@@ -425,6 +499,33 @@ TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_ResilientCommDeclinesARangeBefore
   EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
   EXPECT_TRUE(fds_.empty());
   comm_.base.resiliency = nullptr;
+}
+
+// The export walk re-queries each segment; a mapping that now reports nothing left at the walk pointer declines,
+// and the fds already exported are closed.
+TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_EmptySegmentOnTheExportWalkDeclinesAndClosesItsFds) {
+  int queries = 0;
+  ScopedHook<hipError_t(hipDeviceptr_t*, size_t*, hipDeviceptr_t)> shrinking(
+      g_hipMemGetAddressRange, [&queries](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t ptr) {
+        const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
+        // Queries 1-2 count both segments, query 3 exports the first; query 4 sees the second one end at ptr.
+        const uintptr_t b = ++queries == 4 ? p - kRangeSegment : (p & ~(kRangeSegment - 1));
+        *base = reinterpret_cast<hipDeviceptr_t>(b);
+        *size = kRangeSegment;
+        return hipSuccess;
+      });
+  ScopedHook reg(g_ibvRegDmabufMr, [](ibv_mr**, ibv_pd*, uint64_t, size_t, uint64_t, int, int) {
+    return ncclSuccess;
+  });
+  void* handle = reinterpret_cast<void*>(0x1);
+
+  EXPECT_EQ(IbMsegRegMrDmaBuf(&comm_, reinterpret_cast<void*>(kRangeBase), 2 * kRangeSegment, NCCL_PTR_CUDA,
+                              /*flags=*/0, /*fd=*/-1, &handle),
+            ncclInvalidUsage);
+  EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
+  EXPECT_EQ(reg.calls, 0);
+  EXPECT_EQ(fds_.size(), 1u);
+  ExpectEveryFdClosed();
 }
 #endif
 

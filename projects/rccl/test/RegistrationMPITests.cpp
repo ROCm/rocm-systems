@@ -1701,10 +1701,12 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
     MultiSegmentBuffer buf;
     ASSERT_NO_FATAL_FAILURE(
         createMultiSegmentBuffer(dev, kSegmentSize, kMappedSegments, buf));
-    if (buf.totalSize == 0) {
-        GTEST_SKIP() << "Raw VMM allocation unavailable on this runtime";
-    }
     auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
+    {
+        const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
+            "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
+        if (!why.empty()) GTEST_SKIP() << why;
+    }
 
     const size_t registeredBytes = 2 * buf.segmentSize + buf.segmentSize / 2;
     const size_t halfSize = registeredBytes / 2;
@@ -1740,13 +1742,13 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
         ncclSuccess,
         ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
                       getActiveCommunicator(), getActiveStream()));
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    ASSERT_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+    ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
 
     std::vector<uint8_t> tail(tailSize);
-    ASSERT_EQ(hipSuccess,
-              hipMemcpy(tail.data(), base + registeredBytes, tailSize,
-                        hipMemcpyDeviceToHost));
+    ASSERT_MPI_EQ(hipSuccess,
+                  hipMemcpy(tail.data(), base + registeredBytes, tailSize,
+                            hipMemcpyDeviceToHost));
     EXPECT_TRUE(std::all_of(tail.begin(), tail.end(),
                             [](uint8_t byte) { return byte == kSentinel; }))
         << "NET transfer wrote past the receive buffer";
