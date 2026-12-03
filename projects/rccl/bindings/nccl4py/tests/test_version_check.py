@@ -25,6 +25,8 @@ import unittest
 
 _SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "nccl")
 _HEADER_VERSION = "2.32.6"
+_HEADER_VERSION_CODE = sum(int(part) * scale for part, scale in
+                           zip(_HEADER_VERSION.split("."), (10000, 100, 1)))
 
 
 class _ReachedLibrary(Exception):
@@ -76,7 +78,7 @@ class _Version(tuple):
 class _FakeBindings(_StubModule):
     """nccl.bindings.nccl: every function call is a call into the library."""
 
-    lib_version = 23206
+    lib_version = _HEADER_VERSION_CODE
 
     def __getattr__(self, name):
         if name[:1].islower():
@@ -121,9 +123,13 @@ def _load():
                if n == "dataclass" or not hasattr(m, n)]
     for mod, name, _, value in patches:
         setattr(mod, name, value)
-    # The loaded modules keep their stubbed globals; sys.modules is restored
-    # so a shared pytest session still sees the real packages.
-    saved = dict(sys.modules)
+    # Isolate imported package trees, including children cached by earlier tests.
+    def relevant(name):
+        return name.split(".", 1)[0] in ("nccl", "numpy", "cuda", "packaging")
+
+    saved = {name: module for name, module in sys.modules.copy().items() if relevant(name)}
+    for name in saved:
+        del sys.modules[name]
     sys.modules.update(stubs)
     try:
         return (bindings, importlib.import_module("nccl.core.communicator"),
@@ -134,11 +140,10 @@ def _load():
                 delattr(mod, name)
             else:
                 setattr(mod, name, orig)
-        for name in [k for k in sys.modules if saved.get(k) is not sys.modules[k]]:
-            if name in saved:
-                sys.modules[name] = saved[name]
-            else:
+        for name in list(sys.modules):
+            if relevant(name):
                 del sys.modules[name]
+        sys.modules.update(saved)
 
 
 BINDINGS, COMMUNICATOR, RESOURCES = _load()
@@ -161,35 +166,43 @@ def _dev_comm_resource():
     return res
 
 
-class VersionCheck(unittest.TestCase):
+class VersionCheckBase(unittest.TestCase):
     def setUp(self):
-        BINDINGS.lib_version = 23206
+        BINDINGS.lib_version = _HEADER_VERSION_CODE
 
+
+class VersionCheck(VersionCheckBase):
     def test_properties_rejects_older_library(self):
-        BINDINGS.lib_version = 23100
-        with self.assertRaisesRegex(RuntimeError, MISMATCH):
-            _communicator().properties
+        for version in (_HEADER_VERSION_CODE - 100, _HEADER_VERSION_CODE - 1):
+            with self.subTest(version=version):
+                BINDINGS.lib_version = version
+                with self.assertRaisesRegex(RuntimeError, MISMATCH):
+                    _communicator().properties
 
     def test_dev_comm_allocate_rejects_older_library(self):
-        BINDINGS.lib_version = 22900
-        with self.assertRaisesRegex(RuntimeError, MISMATCH):
-            _dev_comm_resource()._allocate()
+        for version in (_HEADER_VERSION_CODE - 300, _HEADER_VERSION_CODE - 1):
+            with self.subTest(version=version):
+                BINDINGS.lib_version = version
+                with self.assertRaisesRegex(RuntimeError, MISMATCH):
+                    _dev_comm_resource()._allocate()
 
 
-class Control(unittest.TestCase):
-    """Matching library: both calls go through to ncclCommQueryProperties /
-    ncclDevCommCreate on either tree."""
-
-    def setUp(self):
-        BINDINGS.lib_version = 23206
+class Control(VersionCheckBase):
+    """Matching or newer library: both calls reach the bindings."""
 
     def test_properties_reaches_library(self):
-        with self.assertRaisesRegex(_ReachedLibrary, "comm_query_properties"):
-            _communicator().properties
+        for version in (_HEADER_VERSION_CODE, 23300):
+            with self.subTest(version=version):
+                BINDINGS.lib_version = version
+                with self.assertRaisesRegex(_ReachedLibrary, "comm_query_properties"):
+                    _communicator().properties
 
     def test_dev_comm_allocate_reaches_library(self):
-        with self.assertRaisesRegex(_ReachedLibrary, "dev_comm_create"):
-            _dev_comm_resource()._allocate()
+        for version in (_HEADER_VERSION_CODE, 23300):
+            with self.subTest(version=version):
+                BINDINGS.lib_version = version
+                with self.assertRaisesRegex(_ReachedLibrary, "dev_comm_create"):
+                    _dev_comm_resource()._allocate()
 
 
 if __name__ == "__main__":
