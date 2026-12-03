@@ -55,6 +55,7 @@ from utils.utils_common import (
     replace_env,
     replace_rank,
     select_listed_ids,
+    table_id_of_row,
     validate_roofline_csv,
 )
 from utils.utils_exceptions import WorkloadCommandError
@@ -344,7 +345,7 @@ class RocProfCompute:
             # workload's channel count, so such a row lists as its table.
             selection.extend(
                 dict.fromkeys(
-                    row if row in metric_details else row.rsplit(".", 1)[0]
+                    row if row in metric_details else table_id_of_row(row)
                     for row in index.rows_of(token)
                 )
             )
