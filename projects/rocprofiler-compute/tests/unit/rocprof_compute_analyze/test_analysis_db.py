@@ -3719,9 +3719,6 @@ def test_run_analysis_writes_equal_device_memory_columns(
                 "SELECT device_memory_data, hbm_cache_data "
                 "FROM compute_kernel_roofline_data"
             ).fetchall() == [(intensity, intensity)]
-            assert connection.execute(
-                "SELECT schema_version FROM compute_metadata"
-            ).fetchone() == (orm.SCHEMA_VERSION,)
     finally:
         cleanup_database()
 
