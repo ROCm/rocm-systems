@@ -29,6 +29,7 @@
 #include "ProfilerRecorderHelpers.hpp"
 
 #include "comm.h"
+#include "rccl_common.h"
 #include "transport.h"
 #include "plugin/nccl_profiler.h"
 #include "plugin/profiler_kernelch_recorder.h"
@@ -447,6 +448,9 @@ protected:
         symSend_ = symRecv_ = nullptr;
         symComm_ = nullptr;
     }
+
+    void runGinAllGatherPhases();
+    void checkSymmetricPhases(const std::vector<RcclKchRecord>& recs, const KernelChStats& stats);
 
     ProfilerRecorder recorder_;
     long callerTid_ = 0;
@@ -977,6 +981,14 @@ TEST_F(ProfilerKernelChMPITest, SymmetricKernelPhasesTileKernelCh)
     KernelChStats s = checkBalanced(recs, "symmetric AllReduce");
     EXPECT_EQ((size_t)kIters, s.tasks);
 
+    checkSymmetricPhases(recs, s);
+    freeSymmetricBuffers();
+}
+
+
+void ProfilerKernelChMPITest::checkSymmetricPhases(
+    const std::vector<RcclKchRecord>& recs, const KernelChStats& stats)
+{
     std::map<int64_t, std::vector<const RcclKchRecord*>> phasesOf;  // KernelCh index -> its phases
     for(size_t i = 0; i < recs.size(); i++)
         if(recs[i].type == ncclProfileKernelCh) phasesOf[(int64_t)i];
@@ -989,7 +1001,7 @@ TEST_F(ProfilerKernelChMPITest, SymmetricKernelPhasesTileKernelCh)
         EXPECT_EQ(1, r.stopStates) << "KernelPhase " << r.phaseId << " got " << r.stopStates << " stop states";
         EXPECT_GT(r.stopTimer, r.startTimer) << "KernelPhase " << r.phaseId << " has no duration";
         for(long tid : {r.startTid, r.stopTid, r.stateTid})
-            EXPECT_EQ(1u, s.kernelChTids.count(tid)) << "KernelPhase " << r.phaseId
+            EXPECT_EQ(1u, stats.kernelChTids.count(tid)) << "KernelPhase " << r.phaseId
                                                      << " delivered off the profiler thread";
         bool underKernelCh = r.parentIndex >= 0 && recs[r.parentIndex].type == ncclProfileKernelCh;
         EXPECT_TRUE(underKernelCh) << "KernelPhase " << r.phaseId << " has no KernelCh parent";
@@ -997,7 +1009,7 @@ TEST_F(ProfilerKernelChMPITest, SymmetricKernelPhasesTileKernelCh)
         EXPECT_EQ(recs[r.parentIndex].channelId, r.channelId) << "KernelPhase on another channel than its KernelCh";
         phasesOf[r.parentIndex].push_back(&r);
     }
-    EXPECT_GT(phases, 0u) << "no KernelPhase events recorded for symmetric AllReduce";
+    EXPECT_GT(phases, 0u) << "no KernelPhase events recorded for the symmetric collective";
 
     for(auto& [chIdx, list] : phasesOf)
     {
@@ -1019,7 +1031,83 @@ TEST_F(ProfilerKernelChMPITest, SymmetricKernelPhasesTileKernelCh)
                 << " does not start where phase " << list[i - 1]->phaseId << " stopped";
         }
     }
+}
+
+void ProfilerKernelChMPITest::runGinAllGatherPhases()
+{
+    RECORDER_REQUIRE(recorder_);
+    if(!validateTestPrerequisites(4, 8, /*require_power_of_two=*/false, /*min_nodes=*/2))
+        GTEST_SKIP() << "Requires at least four ranks on two or more nodes";
+
+    const char* kernel = "AllGather_RailRing_LsaST";
+    MPIHelpers::MpiEnvGuard kernelGuard("NCCL_SYM_KERNEL", kernel);
+    const int mask = ncclProfileGroup | ncclProfileColl | ncclProfileKernelCh | ncclProfileKernelPhase;
+    MPIHelpers::MpiEnvGuard maskGuard("RCCL_TEST_KCH_EVENT_MASK", std::to_string(mask).c_str());
+    ncclComm_t comm = nullptr;
+    hipStream_t stream = nullptr;
+    KCH_SKIP_IF_NEEDED(createCommWithRecorder(&comm, &stream));
+    KCH_SKIP_IF_NEEDED(mpiCoordinatedSkipReason(
+        comm->globalGinSupport == NCCL_GIN_CONNECTION_NONE || comm->localRanks < 2 ||
+            comm->localRanks * comm->nNodes != comm->nRanks,
+        "Requires GIN and a uniform placement with at least two ranks per node"));
+    ncclCommProperties_t props = NCCL_COMM_PROPERTIES_INITIALIZER;
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommQueryProperties(comm, &props));
+    KCH_SKIP_IF_NEEDED(mpiCoordinatedSkipReason(!props.deviceApiSupport,
+                                                "Requires symmetric device API support"));
+
+    int rank = 0, nRanks = 0;
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(comm, &rank));
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(comm, &nRanks));
+    constexpr size_t kCount = 4099;
+    constexpr int kCalls = 3;
+    KCH_SKIP_IF_NEEDED(allocSymmetricBuffers(comm, kCount * nRanks));
+    const size_t sendCount = kCount;
+    const size_t recvCount = kCount * nRanks;
+    std::vector<float> send(sendCount), recv(recvCount);
+    auto pattern = [](int source, int call, size_t i) {
+        return static_cast<float>(source * 4 + call + i % 17);
+    };
+    int algorithm = -1, protocol = -1, channels = 0;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm,
+        ncclFuncAllGather, kCount, ncclFloat32, ncclSum,
+        symSend_, symRecv_, /*graphCapturing=*/0, &algorithm, &protocol, &channels));
+    ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algorithm);
+
+    for(int call = 0; call < kCalls; ++call)
+    {
+        SCOPED_TRACE("call " + std::to_string(call));
+        for(size_t i = 0; i < sendCount; ++i) send[i] = pattern(rank, call, i);
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(symSend_, send.data(), sendCount * sizeof(float), hipMemcpyHostToDevice));
+        ASSERT_MPI_EQ(hipSuccess, hipMemset(symRecv_, 0xff, recvCount * sizeof(float)));
+        MPI_Barrier(MPI_COMM_WORLD);
+        const ncclResult_t result = ncclAllGather(symSend_, symRecv_, kCount, ncclFloat32, comm, stream);
+        ASSERT_MPI_EQ(ncclSuccess, result);
+        ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(recv.data(), symRecv_, recvCount * sizeof(float), hipMemcpyDeviceToHost));
+        size_t firstBad = recvCount;
+        for(size_t i = 0; i < recvCount; ++i)
+        {
+            const float expected = pattern(i / kCount, call, i % kCount);
+            if(recv[i] != expected) { firstBad = i; break; }
+        }
+        ASSERT_MPI_EQ(recvCount, firstBad);
+    }
+
+    const auto recs = waitForDrain(kCalls);
+    const KernelChStats stats = checkBalanced(recs, kernel);
+    EXPECT_EQ(static_cast<size_t>(kCalls), stats.tasks);
+    size_t symmetricCalls = 0;
+    for(const auto& record : recs)
+        if(record.type == ncclProfileColl && record.isSymColl) ++symmetricCalls;
+    EXPECT_EQ(static_cast<size_t>(kCalls), symmetricCalls);
+    checkSymmetricPhases(recs, stats);
     freeSymmetricBuffers();
+}
+
+TEST_F(ProfilerKernelChMPITest, GinAllGatherPhases)
+{
+    runGinAllGatherPhases();
 }
 
 #endif  // MPI_TESTS_ENABLED
