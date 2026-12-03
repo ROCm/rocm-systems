@@ -32,8 +32,11 @@ extern CUmemAllocationHandleType ncclCuMemHandleType;
 
 #endif
 
-#define CUPFN(symbol) pfn_##symbol
 #if !defined(__HIP_PLATFORM_AMD__)
+// [RCCL] On AMD, rocmwrap.h owns CUPFN and the CUCHECK* macros below (they call HIP directly rather than
+// through pfn_ pointers). Defining them here too would redefine the rocmwrap.h ones (-Wmacro-redefined) and,
+// depending on include order, leave variants that cannot work on HIP in effect.
+#define CUPFN(symbol) pfn_##symbol
 // Pasted here, not forwarded to CUPFN: forwarding would expand aliases such as
 // cuMemGetAddressRange -> cuMemGetAddressRange_v2 before the paste.
 #define CUPROBE(call) pfn_##call
@@ -60,6 +63,12 @@ static inline void printCudaDriverErrorHint(CUresult err) {
   }
 }
 
+#define CUCALL(cmd) \
+  do { \
+    pfn_##cmd; \
+  } while (false)
+
+#if !defined(__HIP_PLATFORM_AMD__)
 // Check CUDA PFN driver calls
 #define CUCHECK(cmd) \
   do { \
@@ -71,11 +80,6 @@ static inline void printCudaDriverErrorHint(CUresult err) {
       printCudaDriverErrorHint(err); \
       return ncclUnhandledCudaError; \
     } \
-  } while (false)
-
-#define CUCALL(cmd) \
-  do { \
-    pfn_##cmd; \
   } while (false)
 
 #define CUCHECKGOTO(cmd, res, label) \
@@ -111,6 +115,7 @@ static inline void printCudaDriverErrorHint(CUresult err) {
       return args; \
     } \
   } while (0)
+#endif // !__HIP_PLATFORM_AMD__
 
 #define DECLARE_CUDA_PFN_EXTERN(symbol, version) extern PFN_##symbol##_v##version pfn_##symbol
 
