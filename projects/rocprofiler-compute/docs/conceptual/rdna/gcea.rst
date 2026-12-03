@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler - RDNA3.5 GCEA and DRAM interface metrics (gfx115x)
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GCEA, DRAM
+   :description: ROCm Compute Profiler - RDNA3.5 (gfx115x) and RDNA4 (gfx120x) GCEA and DRAM interface metrics
+   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GCEA, DRAM, RDNA3.5, gfx115x, RDNA4, gfx120x 
 
 .. _rdna-gcea:
 

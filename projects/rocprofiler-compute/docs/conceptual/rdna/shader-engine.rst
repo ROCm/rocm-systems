@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler - RDNA3.5 shader engine overview and navigation
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, shader engine
+   :description: ROCm Compute Profiler - RDNA3.5 (gfx115x) and RDNA4 (gfx120x) shader engine overview and navigation.
+   :keywords: ROCm Compute Profiler, RDNA, RDNA 3.5, gfx115x, shader engine, RDNA 4, gfx120x
 
 .. _rdna-shader-engine:
 

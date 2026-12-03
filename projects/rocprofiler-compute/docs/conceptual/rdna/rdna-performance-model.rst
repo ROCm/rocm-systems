@@ -52,8 +52,8 @@ The table provides key details for the RDNA architectures covered by these chapt
      - System memory through GCEA
      - VRAM
    * - Compute organization
-     - Each WGP pairs two CUs. Wave32 is the primary mode, and wave64 is supported
-     - Navi 48 has 4 shader engines, and each WGP pairs two CUs. The CU count depends on the board. Wave32 is the primary mode, and wave64 is supported
+     - Each WGP pairs two CUs. Wave32 is the primary mode, and Wave64 is supported
+     - Navi 48 has 4 shader engines, and each WGP pairs two CUs. The CU count depends on the board. Wave32 is the primary mode, and Wave64 is supported
    * - Matrix operations
      - This profiler has limited WMMA support on gfx115x
      - WMMA support, including FP8, BF8, FP16, and BF16.

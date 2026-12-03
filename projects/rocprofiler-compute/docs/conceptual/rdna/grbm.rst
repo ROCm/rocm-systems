@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler - RDNA3.5 GRBM GPU and shader-engine utilization
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GRBM
+   :description: ROCm Compute Profiler - RDNA3.5 (gfx115x) and RDNA4 (gfx120x) GRBM GPU and shader-engine utilization.
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, gfx115x, GRBM, RDNA4, gfx120x
 
 .. _rdna-grbm:
 

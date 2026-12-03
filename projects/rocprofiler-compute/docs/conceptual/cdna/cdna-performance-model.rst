@@ -19,7 +19,7 @@ including:
 
 .. note::
 
-  * For AMD Ryzen™ / RDNA™ APUs and Radeon GPUs (RDNA3.5 and RDNA4), see :doc:`RDNA3-RDNA4 <../rdna/rdna-performance-model>`.
+  * For AMD Ryzen™ / RDNA™ APUs and Radeon™ GPUs (RDNA3.5 and RDNA4), see :doc:`RDNA3-RDNA4 <../rdna/rdna-performance-model>`.
 
   * For top-level metrics details on CDNA and RDNA architecture, see :doc:`../performance-model`.
 
@@ -34,7 +34,7 @@ The table provides key details and support available for the different CDNA arch
   :widths: 30 30 30 30 30
 
   +-----------------+-----------+---------------------------------+-------------------------------------+-------------------------+
-  |Architecture     |CDNA       |CDNA 2                           |CDNA 3                               |CDNA 4                   |
+  |Architecture     |CDNA       |CDNA2                            |CDNA3                                |CDNA4                    |
   +=================+===========+=================================+=====================================+=========================+
   |Chip packaging   |Single Die |Up to two graphics Compute Dies  |One logical processor with dozen     |Similar to CDNA3,        |
   |                 |           |(GCDs) into single package.      |chiplets, configurable with partition|Multi-Die chiplet, but   |

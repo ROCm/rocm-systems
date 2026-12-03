@@ -67,7 +67,7 @@ subtrees:
         - file: conceptual/rdna/roofline.rst
           title: Roofline
         - file: conceptual/rdna/memory-chart.rst
-          title: Memory Chart
+          title: Memory chart
         - file: conceptual/rdna/shader-engine.rst
           title: Shader engine
           entries:

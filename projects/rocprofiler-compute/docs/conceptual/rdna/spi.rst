@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler - RDNA3.5 Workgroup Manager (SPI) metrics
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, SPI, Shader Processor Input
+   :description: ROCm Compute Profiler - RDNA3.5 and RDNA4 Workgroup Manager (SPI) metrics
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, gfx115x, SPI, Shader Processor, RDNA4, gfx120x
 
 .. _rdna-spi:
 

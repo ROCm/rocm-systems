@@ -1,6 +1,6 @@
 .. meta::
-   :description: Learn about GL2 Cache metrics in ROCm Compute Profiler, including cache performance, bandwidth, and request statistics on RDNA3.5 (gfx115x).
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GL2, GL2 Cache, GL2C
+   :description: Learn about GL2 Cache metrics in ROCm Compute Profiler, including cache performance, bandwidth, and request statistics on RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, gfx115x, GL2, GL2 Cache, GL2C, RDNA4, gfx120x
 
 .. _rdna-gl2:
 

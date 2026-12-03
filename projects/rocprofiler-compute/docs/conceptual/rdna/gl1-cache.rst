@@ -1,5 +1,5 @@
 .. meta::
-   :description: Learn about the GL1 Cache metrics in ROCm Compute Profiler, including utilization, request statistics, cache performance, the GL1-GL2 interface, and stalls on RDNA 3.5 (gfx115x).
+   :description: Learn about the GL1 Cache metrics in ROCm Compute Profiler, including utilization, request statistics, cache performance, the GL1-GL2 interface, and stalls on RDNA3.5 (gfx115x).
    :keywords: ROCm Compute Profiler, RDNA, gfx115x, GL1, GL1 Cache, GL1C
 
 .. _rdna-gl1:

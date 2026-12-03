@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler RDNA3.5 GL0 (TCP vector cache) metrics
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GL0, TCP, L0
+   :description: ROCm Compute Profiler RDNA3.5(gfx115x) and RDNA4 (gfx120x) GL0 (TCP vector cache) metrics.
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, gfx115x, GL0, TCP, L0, RDNA4, gfx120x
 
 .. _rdna-gl0:
 
@@ -16,8 +16,7 @@ The handoff toward GL2 cache is under :doc:`gl2-cache`.
 
 .. note::
 
-   On RDNA3.5, GL0 and TCP refer to the same cache. Hardware counter names
-   (for example, ``TCP_REQ_sum``) retain the TCP prefix.
+   On RDNA3.5, GL0 and TCP refer to the same cache. Hardware counter names (for example, ``TCP_REQ_sum``) retain the TCP prefix.
 
 GL0 cache panels
 ================

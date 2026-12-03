@@ -66,4 +66,4 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-arch-specs` for full AMD Ins
         - Supported ✅ (experimental, see :doc:`/conceptual/rdna/rdna-performance-model`)
 
       * - Navi 44 (gfx1200)
-        - Supported ✅ (experimental)
+        - Supported ✅ (experimental, see :doc:`/conceptual/rdna/rdna-performance-model`)

@@ -4,9 +4,9 @@
 
 .. _sys-sol-rdna:
 
-*********************
+======================
 System Speed-of-Light
-*********************
+======================
 
 The page lists the System Speed-of-Light metrics for RDNA3.5 (gfx115x) and
 RDNA4 (gfx120x). System Speed-of-Light is a high-level summary of workload
@@ -130,13 +130,13 @@ Multiply-Accumulate (WMMA) instructions have their own metric,
 Wavefronts and issue accounting
 -------------------------------
 
-RDNA4 supports both wave32 (wavefront size 32: primary execution mode) and wave64 (wavefront size 64).
+RDNA4 supports both Wave32 (wavefront size 32: primary execution mode) and Wave64 (wavefront size 64).
 The wavefront size is fixed per kernel at compile time. The profiler reads
 ``$wave_size`` from the hardware specs reported by ``rocminfo``, but a given
 kernel can be compiled for the other size.
 
 The ``WMMA FLOPs`` metric counts 8192 FLOPs per WMMA instruction, the work of one
-16x16x16 multiply-accumulate. The counter increments once per vec32, so a wave64
+16x16x16 multiply-accumulate. The counter increments once per vec32, so a Wave64
 WMMA counts twice. The counter does not separate FP16, BF16, FP8, and BF8 WMMA.
 The metric compares with 1024 FLOPs/CU/cycle. Treat that conversion and the
 percentage of peak as approximations.
@@ -164,7 +164,7 @@ scale with CUs.
 Bandwidth and cache metrics
 ---------------------------
 
-The memory hierarchy runs GL0 (TCP) -> GL1 write-combining buffer -> GL2 -> MALL (Infinity Cache) -> VRAM.
+The memory hierarchy runs GL0 (TCP) -> GL1 write-combining buffer -> GL2 -> Infinity Cache (MALL) -> VRAM.
 Metrics that have a peak use one transfer per cycle per instance, scaled by instance
 count and ``$max_sclk``.
 

@@ -1,6 +1,6 @@
 .. meta::
-   :description: Learn about the Command Processor Compute (CPC) metrics in ROCm Compute Profiler, including utilization, interface activity, stalls, and cache behavior on RDNA3.5 (gfx115x).
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, command processor, CPC
+   :description: Learn about the Command Processor Compute (CPC) metrics in ROCm Compute Profiler, including utilization, interface activity, stalls, and cache behavior on RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, gfx115x, command processor, CPC, RDNA4, gfx120x 
 
 .. _rdna-command-processor:
 

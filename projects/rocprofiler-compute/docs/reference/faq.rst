@@ -110,7 +110,7 @@ request metrics derived from them -- report zero even when the kernel
 issues global memory traffic.
 
 This is a hardware power-gating behavior rather than a counter-collection
-defect. It has been observed on gfx115x (RDNA 3.5). The same AUTO
+defect. It has been observed on gfx115x (RDNA3.5). The same AUTO
 gating is documented for RDNA4 (Navi4x).
 
 Setting the performance level requires sudo access. For example, if the target
