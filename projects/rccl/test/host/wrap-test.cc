@@ -9215,6 +9215,8 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_Gfx1250CeRegisteredWindowEndsAt4M) {
           ar.comm_->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", partition);
           ASSERT_NE(nullptr, ar.comm_->archThresholds);
           EXPECT_EQ(ceReg, ar.Select(4 * kMiB, /*capturing=*/false, true, ncclMax).algo) << name << " max, 4M";
+          EXPECT_EQ(NCCL_ALGO_RING, ar.Select(4 * kMiB - 4, /*capturing=*/false, true, ncclMax).algo)
+              << name << " max, 4M - 4: CE needs a count divisible by nRanks";
           EXPECT_EQ(NCCL_ALGO_RING, ar.Select(8 * kMiB, /*capturing=*/false, true, ncclMax).algo) << name << " max, 8M";
           EXPECT_EQ(NCCL_ALGO_RING, ar.Select(256 * kMiB, /*capturing=*/false, true, ncclMax).algo)
               << name << " max, 256M";
@@ -9268,6 +9270,51 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_Gfx1250ForceCeAllReduceKeepsCeRegist
       });
 }
 
+// gfx1250 sums with RCCL_CE_AR_REG_MAX_MSG_BYTES=256M: the variable widens only the CE-registered window, so the
+// eager symk window (16+ ranks) and the DDA LL128 re-route still run ahead of CE inside it.
+TEST(WrapMicrotestIsolated, SelectAllReduce_Gfx1250CeRegMaxEnvKeepsSymkAndDdaFirstForSums) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_Gfx1250CeRegMaxEnvKeepsSymkAndDdaFirstForSums",
+      []() {
+        g_loadParam = [](const char* env, int64_t def) -> int64_t {
+          return std::strcmp(env, "RCCL_CE_AR_REG_MAX_MSG_BYTES") == 0 ? int64_t(256 * kMiB) : def;
+        };
+        const int ceReg = (int)rcclAddonAlgos_t::RCCL_CE_REGISTERED;
+        const int symk = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
+        const int ll128 = (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128;
+        struct Case {
+          rcclTuningPartition partition;
+          ncclDataType_t dtype;
+          int nRanks;
+          std::vector<std::pair<size_t, int>> picks;
+        };
+        const rcclTuningPartition dpx = RCCL_TUNING_PARTITION_DPX, spx = RCCL_TUNING_PARTITION_SPX;
+        const Case cases[] = {
+            {dpx, ncclFloat32, 4, {{8 * kMiB, ceReg}, {256 * kMiB, ceReg}}},
+            {dpx, ncclFloat32, 8, {{8 * kMiB, ceReg}, {256 * kMiB, ceReg}}},
+            {dpx, ncclFloat32, 16, {{8 * kMiB, symk}, {16 * kMiB, ceReg}}},
+            {dpx, ncclFloat32, 32, {{16 * kMiB, symk}, {32 * kMiB, ceReg}}},
+            {dpx, ncclBfloat16, 32, {{8 * kMiB, symk}, {16 * kMiB, ceReg}}},
+            {spx, ncclFloat32, 8, {{8 * kMiB, ll128}, {16 * kMiB, ceReg}}},
+            {spx, ncclFloat32, 16, {{16 * kMiB, symk}, {32 * kMiB, ceReg}}},
+            {spx, ncclBfloat16, 16, {{8 * kMiB, symk}, {16 * kMiB, ll128}, {32 * kMiB, ceReg}}},
+            {spx, ncclFloat32, 32, {{32 * kMiB, symk}, {64 * kMiB, ceReg}}},
+            {spx, ncclBfloat16, 32, {{16 * kMiB, symk}, {32 * kMiB, ll128}, {64 * kMiB, ceReg}}},
+        };
+        RegisteredAr ar(8);
+        for (const Case& c : cases) {
+          ar.comm_->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", c.partition);
+          ASSERT_NE(nullptr, ar.comm_->archThresholds);
+          ar.SetRanks(c.nRanks);
+          for (const auto& p : c.picks) {
+            EXPECT_EQ(p.second, ar.Select(p.first, /*capturing=*/false, true, ncclSum, c.dtype).algo)
+                << (c.partition == dpx ? "DPX " : "SPX ") << (c.dtype == ncclFloat32 ? "fp32 " : "bf16 ") << c.nRanks
+                << " ranks, " << (p.first >> 20) << "M";
+          }
+        }
+      });
+}
+
 // gfx1250 SPX keeps the AllGather CE-registered window to 32M, for types DDA cannot run; DPX closes it.
 TEST(WrapMicrotestIsolated, AllGatherCeRegisteredWindow_Gfx1250SpxTo32MDpxClosed) {
   RUN_ISOLATED_TEST(
@@ -9284,6 +9331,47 @@ TEST(WrapMicrotestIsolated, AllGatherCeRegisteredWindow_Gfx1250SpxTo32MDpxClosed
             EXPECT_EQ(c.second, rcclAllGatherCeRegisteredWindow(comm, c.first, ncclSymSendRegRecvReg, false))
                 << (spx ? "SPX " : "DPX ") << c.first;
           }
+        }
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The SPX AllGather selector with a registered recv window: a type DDA cannot run takes CE-registered to 32M and
+// leaves CE above it; fp32 takes DDA LL128 first, and a requested symk runs ahead of both to symMaxR2[AG] (2M).
+TEST(WrapMicrotestIsolated, SelectAllGather_Gfx1250SpxCeRegisteredForTypesDdaCannotRun) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_Gfx1250SpxCeRegisteredForTypesDdaCannotRun",
+      []() {
+        ScopedHook ceAvailable(g_ceAvailable, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t,
+                                                 struct ncclDevrWindow*, struct ncclDevrWindow*) { return true; });
+        ScopedHook regType(g_getSymRegType,
+                           [](struct ncclDevrWindow*, struct ncclDevrWindow*, ncclSymRegType_t* out) {
+                             *out = ncclSymSendRegRecvReg;
+                             return ncclSuccess;
+                           });
+        ScopedHook ll128Eligible(g_allGatherDdaFabricLL128Eligible,
+                                 [](ncclComm*, const void*, void*, size_t, ncclDataType_t t) { return t != ncclInt32; });
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->nRanks = 4;
+        comm->nNodes = 1;
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        auto algo = [&](size_t totalBytes, ncclDataType_t dtype) {
+          rcclCollDecision decision{};
+          EXPECT_EQ(ncclSuccess,
+                    rcclSelectAllGather(comm, nullptr, nullptr, totalBytes / ncclTypeSize(dtype) / (size_t)comm->nRanks,
+                                        dtype, /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false,
+                                        &decision));
+          return decision.algo;
+        };
+        const int ceReg = (int)rcclAddonAlgos_t::RCCL_CE_REGISTERED;
+        EXPECT_EQ(ceReg, algo(32 * kMiB, ncclInt32)) << "int32, 32M";
+        EXPECT_EQ(NCCL_ALGO_RING, algo(64 * kMiB, ncclInt32)) << "int32, 64M";
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128, algo(32 * kMiB, ncclFloat32)) << "fp32, 32M";
+        {
+          SymkRequestedHooks symk;
+          EXPECT_NE(ceReg, algo(2 * kMiB, ncclInt32)) << "int32 symk requested, 2M: symk keeps CE off";
+          EXPECT_EQ(ceReg, algo(32 * kMiB, ncclInt32)) << "int32 symk requested, 32M: above symMaxR2[AG]";
         }
         DeleteCommWithArch(comm);
       });
