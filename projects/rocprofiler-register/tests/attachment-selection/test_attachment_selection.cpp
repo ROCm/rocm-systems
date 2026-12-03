@@ -189,6 +189,33 @@ verify_runtime_attach()
     std::cout << "Test fixture: runtime attachment loaded the SDK\n";
     return true;
 }
+
+bool
+verify_attachment_rejection_isolated()
+{
+    using api_table_call_count_t = int (*)(const char*);
+    auto* count_symbol = dlsym(RTLD_DEFAULT, "rocprofiler_test_api_table_call_count");
+    auto  call_count   = reinterpret_cast<api_table_call_count_t>(count_symbol);
+    if(call_count == nullptr || call_count("rocattach") != 1 || call_count("hsa") != 1)
+    {
+        std::cerr
+            << "Test FAILED: rejecting rocattach prevented HSA startup propagation\n";
+        return false;
+    }
+
+    using attach_func_t = rocprofiler_register_error_code_t (*)(const char*, const char*);
+    auto* attach_symbol = dlsym(RTLD_DEFAULT, "rocprofiler_register_attach");
+    auto  attach        = reinterpret_cast<attach_func_t>(attach_symbol);
+    if(attach == nullptr ||
+       attach(nullptr, "libgeneric-tool.so") != ROCP_REG_ATTACHMENT_NOT_AVAILABLE)
+    {
+        std::cerr << "Test FAILED: rejected rocattach remained available\n";
+        return false;
+    }
+
+    std::cout << "Test fixture: rocattach rejection preserved HSA startup propagation\n";
+    return true;
+}
 }  // namespace
 
 int
@@ -196,12 +223,15 @@ main(int argc, char** argv)
 {
     auto runtime_attach =
         (argc == 2 && std::string_view{ argv[1] } == "--runtime-attach");
+    auto expect_attachment_degraded =
+        (argc == 2 && std::string_view{ argv[1] } == "--expect-attachment-degraded");
     if(!verify_configure_symbol()) return 1;
-    if(argc != 1 && !runtime_attach) return 1;
+    if(argc != 1 && !runtime_attach && !expect_attachment_degraded) return 1;
 
     hsa_init();
     if(!verify_attachment_capability()) return 1;
     if(runtime_attach && !verify_runtime_attach()) return 1;
+    if(expect_attachment_degraded && !verify_attachment_rejection_isolated()) return 1;
     if(!verify_sdk_loaded()) return 1;
 
     std::cout << "Test PASSED: attachment coexists with startup initialization\n";

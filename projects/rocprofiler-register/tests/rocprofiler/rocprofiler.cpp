@@ -138,6 +138,8 @@ namespace
 {
 auto active_attach_calls         = std::atomic<int>{ 0 };
 auto max_concurrent_attach_calls = std::atomic<int>{ 0 };
+auto rocattach_api_table_calls   = std::atomic<int>{ 0 };
+auto hsa_api_table_calls         = std::atomic<int>{ 0 };
 }  // namespace
 
 extern "C" {
@@ -193,6 +195,18 @@ rocprofiler_test_max_concurrent_attach_calls()
 }
 
 int
+rocprofiler_test_api_table_call_count(const char* name)
+    ROCPROFILER_REGISTER_TEST_PUBLIC_API;
+
+int
+rocprofiler_test_api_table_call_count(const char* name)
+{
+    if(std::string_view{ name } == "rocattach") return rocattach_api_table_calls.load();
+    if(std::string_view{ name } == "hsa") return hsa_api_table_calls.load();
+    return 0;
+}
+
+int
 rocprofiler_detach() ROCPROFILER_REGISTER_TEST_PUBLIC_API;
 
 int
@@ -219,6 +233,18 @@ rocprofiler_set_api_table(const char* name,
            lib_version,
            lib_instance,
            num_tables);
+
+    if(std::string_view{ name } == "rocattach")
+    {
+        ++rocattach_api_table_calls;
+        if(const auto* reject = std::getenv("ROCPROFILER_REGISTER_TEST_REJECT_ROCATTACH");
+           reject != nullptr && std::atoi(reject) != 0)
+            return 1;
+    }
+    else if(std::string_view{ name } == "hsa")
+    {
+        ++hsa_api_table_calls;
+    }
 
     auto* _tool_libs = std::getenv("ROCP_TOOL_LIBRARIES");
     if(_tool_libs)

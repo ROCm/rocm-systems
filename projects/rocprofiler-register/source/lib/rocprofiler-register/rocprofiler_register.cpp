@@ -41,6 +41,7 @@
 #include <bitset>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <regex>
 #include <stdexcept>
@@ -1005,6 +1006,51 @@ rocp_propagate_registrations(bool invoke_all, const rocp_scan_data& scan_result)
     return ROCP_REG_SUCCESS;
 }
 
+bool
+propagate_attachment_registration(const rocp_scan_data& scan_result)
+{
+    if(scan_result.set_api_table_fn == nullptr) return true;
+
+    existing_scanned_data = scan_result;
+    constexpr auto rocattach_name =
+        supported_library_trait<ROCP_REG_ROCATTACH>::common_name;
+    for(auto itr = registered.begin(); itr != registered.end(); ++itr)
+    {
+        if(!*itr || std::string_view{ (*itr)->common_name } != rocattach_name) continue;
+        if((*itr)->propagated) return true;
+
+        auto status = scan_result.set_api_table_fn((*itr)->common_name,
+                                                   (*itr)->lib_version,
+                                                   (*itr)->instance_value,
+                                                   (*itr)->api_tables.data(),
+                                                   (*itr)->api_tables.size());
+        if(status == 0)
+        {
+            (*itr)->propagated = true;
+            return true;
+        }
+
+        // Attachment is optional. Do not let a startup SDK that rejects the private
+        // rocattach table prevent the current runtime table from being recorded and
+        // propagated normally.
+        LOG(ERROR)
+            << "rocprofiler-sdk rejected the rocattach API table. Disabling process "
+               "attachment while preserving startup profiling.";
+        // rocattach was inserted at the front. Close that gap so registrations which
+        // predated HSA retain their original propagation order when HSA is appended by
+        // the caller.
+        for(auto next = std::next(itr); next != registered.end(); ++itr, ++next)
+            *itr = std::move(*next);
+        registered.back().reset();
+        return false;
+    }
+
+    LOG(ERROR)
+        << "Attachment initialization did not register a rocattach API table. Disabling "
+           "process attachment while preserving startup profiling.";
+    return false;
+}
+
 rocprofiler_register_error_code_t
 rocp_invoke_registrations(bool invoke_all)
 {
@@ -1179,12 +1225,7 @@ initialize_attachment_hsa_interception(const loaded_library& attach_library,
     // initialized by an ambient configure symbol then captures those hooks as
     // the stable layer below its wrappers.
     auto startup_scan = rocp_reg_scan_for_tools();
-    if(startup_scan.set_api_table_fn != nullptr)
-    {
-        status = rocp_propagate_registrations(false, startup_scan);
-        if(status != ROCP_REG_SUCCESS) return status;
-    }
-
+    propagate_attachment_registration(startup_scan);
     return ROCP_REG_SUCCESS;
 }
 
