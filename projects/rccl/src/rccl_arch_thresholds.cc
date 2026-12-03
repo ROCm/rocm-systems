@@ -566,7 +566,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
 static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   // ddaLLMax: Broadcast LL one-shot over the IPC scratch; no fabric LL on gfx950.
   .ddaLLMax = {
-    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
+    256ULL*1024,          // [0] Broadcast      -- IPC one-shot, measured ahead of Ring to here; ddaBcIpc*Bytes first
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
     0,                    // [3] ReduceScatter   -- no fabric LL
@@ -713,6 +713,9 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  // Two-phase IPC Broadcast beats IPC LL from 256 KiB and the ring to 8 MiB; the ring catches up at 16 MiB.
+  .ddaBcIpcMinBytes = 256ULL*1024,
+  .ddaBcIpcMaxBytes = 8ULL*1024*1024,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
@@ -721,7 +724,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
 static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   // ddaLLMax: Broadcast LL one-shot over the IPC scratch; no fabric LL on gfx942.
   .ddaLLMax = {
-    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
+    256ULL*1024,          // [0] Broadcast      -- IPC one-shot, measured ahead of Ring to here; ddaBcIpc*Bytes first
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
     0,                    // [3] ReduceScatter   -- no fabric LL
@@ -867,6 +870,9 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  // Two-phase IPC Broadcast beats IPC LL from 256 KiB and the ring to 4 MiB; at 8 MiB it only ties the ring.
+  .ddaBcIpcMinBytes = 256ULL*1024,
+  .ddaBcIpcMaxBytes = 4ULL*1024*1024,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
