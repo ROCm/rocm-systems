@@ -203,8 +203,8 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                     // Activate the parameter sets and save slice NAL unit header of the picture currently being
                     // accumulated (first VCL NAL)
                     if (num_slices_ == 0) {
-                        if (ActivateParameterSets(curr_slice_header.pic_parameter_set_id) != PARSER_OK) {
-                            ErrorLog(g_rocdec_logger, "Error occurred in parameter set activation. This slice NAL unit is skipped.");
+                        if ((ret2 = ActivateParameterSets(curr_slice_header.pic_parameter_set_id)) != PARSER_OK) {
+                            ErrorLog(g_rocdec_logger, "Error occurred in parameter set activation (" + ROCDEC_TOSTR(ret2) + "). This slice NAL unit is skipped.");
                             break;
                         }
                         slice_nal_unit_header_ = nal_unit_header_;
