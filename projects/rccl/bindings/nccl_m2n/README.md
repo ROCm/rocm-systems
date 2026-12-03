@@ -9,6 +9,11 @@ the commit in `UPSTREAM_VERSION`. It builds on the RCCL port of nccl4py (`../ncc
 without it); `NCCL_M2N_LIBRARY` overrides it. ROCm mode is chosen by the installed nccl4py (the RCCL
 port), not by probing the GPU runtime.
 
+For a release build of this wheel and the nccl4py port it pins, run
+`contrib/nccl_m2n/scripts/manylinux_wheel.sh`, or take the pair from a run of the
+`RCCL M2N wheels` workflow (`.github/workflows/rccl-m2n-wheels.yml`), which builds exactly that
+and uploads them. Neither publishes to a package index; see the workflow's header for why.
+
 ## Why the extra environment (workaround)
 
 With upstream on CUDA, `pip install` is enough: torch, nccl4py and `libnccl_m2n` share one libnccl. Here
@@ -26,9 +31,10 @@ listed in `gpu_archs.txt` next to `libnccl_m2n.so` (skipped if the file is absen
 above resolve, and `/proc/self/maps` has a single `librccl`. Otherwise it raises with the details.
 
 There is no version pin in `pyproject.toml`: RCCL is not a pip package of its own. TheRock ships it inside
-`rocm-sdk-libraries`, versioned by ROCm (`7.15.0a…`), not by RCCL, and no published build has the APIs
-yet. Once one does, add `rocm-sdk-libraries>=<that build>` as a dependency (or a `therock` extra); until
-then the load-time check is the guard.
+`rocm-sdk-libraries`, versioned by ROCm (`10.3.0a…`), not by RCCL. A published build with the APIs now
+exists: the ROCm nightlies carry RCCL 2.32.7, and `10.3.0a20261203` exports all five. The GA releases do
+not yet, so a pin today would have to name a nightly. Adding `rocm-sdk-libraries>=<that build>` as a
+dependency (or a `therock` extra) is the eventual fix; until then the load-time check is the guard.
 
 ## Upstream files and resync
 
