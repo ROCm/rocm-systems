@@ -6,14 +6,10 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from membw_analysis.engine import (
-    evaluate_membw_dfs,
-    load_membw_spec,
-    run_membw_analysis,
-)
+from membw_analysis.engine import load_membw_spec, run_membw_analysis
 from membw_analysis.models import MEMBW_TABLE_IDS
 from memory_chart.loader import mem_chart_values
-from memory_chart.mem_chart_html import chart_view, mem_chart_document
+from memory_chart.mem_chart_html import chart_view, kernel_views, mem_chart_document
 from memory_chart.units import panel_units
 from ml_api_tracing.analyze.orchestrator import (
     apply_operator_filter,
@@ -270,18 +266,9 @@ class cli_analysis(OmniAnalyze_Base):
         chart for each kernel."""
         units = panel_units(mem_chart.panel, MetricIdMap.for_arch(gpu_arch))
         spec = load_membw_spec(gpu_arch) if workload.membw_result is not None else None
-        kernels = [
-            (
-                name,
-                chart_view(
-                    gpu_arch,
-                    mem_chart_values(tables, mem_chart.table_ids),
-                    units,
-                    evaluate_membw_dfs(tables, spec, gpu_arch) if spec else None,
-                ),
-            )
-            for name, tables in kernel_tables.values()
-        ]
+        kernels = kernel_views(
+            gpu_arch, mem_chart.table_ids, units, kernel_tables, spec
+        )
         aggregate = chart_view(gpu_arch, mem_chart.values, units, workload.membw_result)
         heading = f"{mem_chart.panel_id // 100}. Memory Chart"
         workload.mem_chart_html_path = write_report(
