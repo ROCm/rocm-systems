@@ -147,11 +147,7 @@ hipError_t hipGetDevice(int* device) {
   *device = 5;
   return hipSuccess;
 }
-hipError_t hipDeviceGetAttribute(int* value, hipDeviceAttribute_t attr, int) {
-  if (attr != hipDeviceAttributeWallClockRate || g_wallClockRateKHz == 0) return hipErrorInvalidValue;
-  *value = g_wallClockRateKHz;
-  return hipSuccess;
-}
+int GetDeviceWallClockRateInKhz(int) { return g_wallClockRateKHz; }
 hipError_t hipStreamCreateWithFlags(hipStream_t* stream, unsigned int) {
   *stream = reinterpret_cast<hipStream_t>(0x5A);
   return g_streamCreateResult;
