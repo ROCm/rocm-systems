@@ -23,6 +23,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdc_job_start_stats()` returns `RDC_ST_MAX_LIMIT` for a group of more than `RDC_MAX_NUM_GPUS_PER_JOB` (16) GPUs, the most that `rdc_job_info_t` holds.
 
+- RDC stops listening for a GPU's process start and end events once no job or watch on that GPU uses them. Before, they stayed enabled after a job stopped.
+
 - `rdc_job_get_stats()` fills `gpus[0]` to `gpus[num_gpus - 1]`, ordered by `gpu_id`, which names the GPU or GPU partition of each entry. It used to place each GPU at the index of its GPU ID. The summary averages each statistic over the GPUs that have samples for it.
 
 - `rdci stats -j` labels each GPU by its ID, such as `GPU 3`, or `GPU g0.1` for partition 1 of GPU 0, instead of by its position in the job. The JSON keys follow, such as `gpu_3` and `gpu_g0.1`. A statistic without samples prints as `N/A` in the text output and as `null` in JSON, instead of zeros and a minimum of 18446744073709551615. PCIe standard deviations print with two decimals, like the other statistics.
@@ -64,6 +66,17 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `RDC_FI_GPU_MEMORY_CUR_BANDWIDTH` is N/A instead of 0 when the GPU reports no memory activity.
 
+- With `RDC_BULK_FETCH_ENABLED=true`, a failed read of one GPU's metrics no longer stops the bulk fetch of every GPU until RDC restarts; the fields of that GPU are read one by one for that update. A partition's `RDC_FI_GPU_CLOCK` and `RDC_FI_GPU_UTIL` are no longer the whole GPU's when the bulk fetch is enabled.
+
+- When a GPU's partition count cannot be read, so that the GPU counts as one partition, the partitions past the first are N/A for every field, as they were for `RDC_FI_GPU_CLOCK`. Their memory and activity fields reported values.
+  - With `RDC_BULK_FETCH_ENABLED=true`, the bulk fetch still reads their temperatures and power, as it does for every partition.
+
+- `RDC_FI_PCIE_TX` and `RDC_FI_PCIE_RX` are read again a second after a failed read, instead of staying N/A for 30 seconds.
+
+- `rdc_instance_profile_get()` sets the profile's `resource_type` to the resource asked for. It left whatever the caller's structure held.
+
+- RDC's log reports a field that fails to read with its AMD SMI status, and with the RDC status converted once, as `rdc.h` now documents for `rdc_field_value.status`. Some lines printed an RDC status as an AMD SMI one, or a status converted twice.
+
 - `rdci group -l` lists 64 groups, the most RDC holds; it reported `The max limit reached`.
 
 - `rdc_job_get_stats()` and `rdc_policy_get()` with `rdcd` no longer report more GPUs, processes, or policies than the `rdcd` reply carries, or read past the entries it carries.
@@ -89,6 +102,14 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - Opening or stopping an RDC handle no longer crashes the process when another handle is in use, and concurrent `rdc_connect()` calls no longer fail at random.
 
+- An idle `rdcd`, or RDC in embedded mode, no longer checks for field updates every millisecond.
+
+- `rdc_shutdown()` before `rdc_stop_embedded()` no longer crashes the process.
+
+- `rdc_start_embedded()` and `rdc_connect()` return `RDC_ST_FAIL_LOAD_MODULE` when `librdc.so` or `librdc_client.so` comes from another RDC build and needs a function that is missing, instead of stopping the process when it first calls that function.
+
+- `rdcd` and RDC in embedded mode no longer crash when several clients or threads ask for background field updates at the same time, or start the first diagnostics at the same time.
+
 - Certificates signed with the RDC certificate authority setup in `authentication/openssl.cnf` can no longer sign other certificates. A certificate request could ask to become a signing certificate, and its holder could then create client and server certificates that `rdcd` and `rdci` trust.
   - If you signed requests that other people created, check the certificates in the `newcerts` directory of your CA for `CA:TRUE`. If you find one, create a new root certificate and reissue all certificates.
 
@@ -96,6 +117,16 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
   - A reading of 0 MHz now counts like any other. RDC skipped it, so partitions could report another partition's clock, or no clock.
 
 - `rdci discovery` now reports an error instead of exiting successfully with an incomplete GPU list when `rdcd` cannot read a GPU's attributes. Failed `rdc_device_get_attributes()` calls now return zeroed attributes, and `rdcd` replies to failed requests no longer contain garbage values.
+
+- `rdci dmon` no longer hangs when it watches a GPU event and a GPU sends two events of that kind at once. RDC now gives every GPU event its own timestamp.
+
+- `rdcd` no longer drops every GPU event read in one poll when one of them comes from a GPU that RDC does not list. It skips that event.
+
+- RDC skips GPU events of a kind it does not know, instead of recording them as field 0. With assertions enabled, `rdcd` aborted.
+
+- Watching a GPU event field, or starting a job, on several GPUs no longer stops at the first GPU whose AMD SMI handle lookup, capability or event mask write fails. RDC enables the events on the other GPUs.
+
+- Watching a GPU event field, for example with `rdci dmon -e 2000`, no longer replaces the GPU events that other watches and running jobs on that GPU use, such as the process start and end events that job statistics record, and ending the watch no longer stops them. After AMD SMI fails to stop a GPU's event notification, the next watch of the same events gets them.
 
 - `rdc_job_get_stats()` and `rdci stats -j` report every GPU of a job. Only the GPU with the lowest ID was summarized, and the entries of the other GPUs were not filled in. Job statistics for a GPU partition, or for a GPU whose ID is above 15, no longer crash `rdcd`. A GPU without a total memory reading reports memory utilization as unavailable instead of failing the call, and memory utilization is no longer inflated on GPUs with 400 GiB of memory or more.
 
@@ -132,6 +163,15 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdcd` exits with an error when it cannot listen on its port, for example when another process uses the port, and the message asks whether `rdcd` is already running. It printed "Server listening" and then crashed.
 
 - `rdc_stop_embedded()` after `rdc_config_set()` no longer aborts with "terminate called without an active exception".
+
+- `rdci config --set` no longer reports success when the setting is rejected.
+  - An empty group, an unknown setting type, a power limit too large to apply and a clock limit of 0 or above 4294967295 MHz are rejected, and when one GPU of the group rejects a setting, the GPUs that already took it get their previous setting back. A clock limit that is put back keeps the group's limit of the other clock, and a GPU that rejects a clock limit goes back to the automatic performance level when the group has no clock limit.
+
+- `rdci config --clear` no longer stops at the first GPU it cannot reset. It resets the other GPUs of the group and reports the failure, and now also puts a GPU whose clock limit was its top frequency back to the automatic performance level.
+
+- `rdcd` now restores a configured clock limit that a GPU lost even when it cannot read that GPU's power cap.
+
+- `rdcd` no longer stops unexpectedly when configuration settings are set and cleared at the same time.
 
 - `rdcd` names the owner of a lock file that it cannot open, instead of reporting "Numerical result out of range". It no longer reports "Bad file descriptor" for a lock file that does not exist, and prints the path of a lock file that it cannot read.
 

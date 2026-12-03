@@ -3,35 +3,25 @@
 
 #include "rocjitsu/code/consan/analysis/lds_race.h"
 
+#include "rocjitsu/code/consan/analysis/render_helpers.h"
+
 #include <locale>
 #include <sstream>
 
 namespace rocjitsu::consan {
 namespace {
 
-std::string hex_bytes(std::span<const uint8_t> bytes) {
-  constexpr char digits[] = "0123456789abcdef";
-  std::string result;
-  for (const uint8_t byte : bytes) {
-    result += digits[byte >> 4];
-    result += digits[byte & 15];
-  }
-  return result;
-}
+using render_detail::hex_bytes;
+using render_detail::write_json_string;
 
-void write_json_string(std::ostream &out, std::string_view value) {
-  constexpr char digits[] = "0123456789abcdef";
-  out << '"';
-  for (const unsigned char ch : value) {
-    if (ch == '"' || ch == '\\') {
-      out << '\\' << ch;
-    } else if (ch < 32) {
-      out << "\\u00" << digits[ch >> 4] << digits[ch & 15];
-    } else {
-      out << ch;
-    }
+template <typename T> void write_numbers(std::ostream &out, const std::vector<T> &values) {
+  out << '[';
+  for (size_t i = 0; i < values.size(); ++i) {
+    if (i)
+      out << ',';
+    out << values[i];
   }
-  out << '"';
+  out << ']';
 }
 
 std::string_view access_name(AccessKind access) {
@@ -177,6 +167,16 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
         << (entry.disposition == EntryDisposition::Selected ? "selected" : "native_uncovered")
         << '"';
     if (entry.disposition == EntryDisposition::Selected) {
+      out << ",\"cell_selection\":{\"stride\":" << entry.cell_selection.stride
+          << ",\"offset\":" << entry.cell_selection.offset << '}';
+      out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
+          << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
+          << entry.selected_offsets.size() + entry.excluded_offsets.size();
+      out << ",\"selected_offsets\":";
+      write_numbers(out, entry.selected_offsets);
+      out << ",\"excluded_offsets\":";
+      write_numbers(out, entry.excluded_offsets);
+      out << '}';
       out << ",\"uniform_store_proofs\":[";
       bool first_proof = true;
       for (const SiteFacts &site : entry.uniform_store_sites) {
@@ -224,8 +224,17 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << "{\"serial\":" << execution.serial << ",\"entry_key\":" << execution.entry_key
         << ",\"entry\":";
     write_json_string(out, execution.entry);
+    out << ",\"workgroup_selection\":{\"stride\":" << execution.workgroup_selection.stride
+        << ",\"offset\":" << execution.workgroup_selection.offset << ",\"selected_x\":";
+    write_numbers(out, execution.selected_workgroups);
+    out << ",\"observed_x\":";
+    write_numbers(out, execution.observed_workgroups);
+    out << '}';
     out << ",\"workgroup_count\":" << execution.workgroup_count
         << ",\"waves_per_workgroup\":" << execution.waves_per_workgroup
+        << ",\"lds_extent_bytes\":" << execution.lds_extent_bytes
+        << ",\"addressable_cells_per_workgroup\":" << execution.addressable_cells
+        << ",\"selected_addressable_cells_per_workgroup\":" << execution.selected_addressable_cells
         << ",\"valid_observations\":" << execution.valid_observations
         << ",\"rejected_records\":" << execution.rejected_records
         << ",\"lost_occurrences\":" << execution.lost_occurrences << ",\"dropped_representatives\":"

@@ -169,7 +169,7 @@ try {
 }
 catch (const DriverNotInitialized &) {
     // Mimic cuFile and return hipFileDriverClosing instead
-    // of hipFileDrivernotInitialized
+    // of hipFileDriverNotInitialized
     return {hipFileDriverClosing, hipSuccess};
 }
 catch (const BufferNotRegistered &) {
