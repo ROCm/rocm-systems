@@ -33,9 +33,11 @@ THE SOFTWARE.
 namespace amd {
 namespace rdc {
 
-// Copies a name into a char array of RDC_MAX_STR_LENGTH bytes. A longer name is cut before the
-// character that the cut would split, so that a valid UTF-8 name stays valid.
+// Copies a name into a char array of RDC_MAX_STR_LENGTH bytes, zero-filled after it. A longer
+// name is cut before the character that the cut would split, so that a valid UTF-8 name stays
+// valid.
 static void copy_name(char (&to)[RDC_MAX_STR_LENGTH], const char* name) {
+  memset(to, 0, sizeof(to));
   size_t length = strnlen(name, RDC_MAX_STR_LENGTH);
   if (length == RDC_MAX_STR_LENGTH) {
     length = RDC_MAX_STR_LENGTH - 1;
@@ -46,7 +48,6 @@ static void copy_name(char (&to)[RDC_MAX_STR_LENGTH], const char* name) {
     }
   }
   memcpy(to, name, length);
-  to[length] = '\0';
 }
 
 RdcGroupSettingsImpl::RdcGroupSettingsImpl(const RdcPartitionPtr& partition)
