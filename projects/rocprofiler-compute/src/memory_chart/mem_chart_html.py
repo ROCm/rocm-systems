@@ -25,7 +25,7 @@ from rocprof_compute_soc.metric_library.loader import (
     MetricLibrary,
     default_metric_library_dir,
 )
-from utils.html_report.report_shell import build_page, truncate_kernel_name
+from utils.html_report.report_shell import build_page, kernel_label
 from utils.parser import KernelTables
 
 MODEL_ID = "mem-chart-model"
@@ -137,8 +137,9 @@ def mem_chart_document(
             "aggregate": aggregate,
             "kernels": [
                 {
+                    "id": kernel.kernel_id,
                     "name": kernel.name,
-                    "label": truncate_kernel_name(kernel.name),
+                    "label": kernel_label(kernel.kernel_id, kernel.name),
                     "view": kernel.view,
                 }
                 for kernel in kernels

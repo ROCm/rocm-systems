@@ -34,6 +34,12 @@ def truncate_kernel_name(name: str) -> str:
     return name[: max_length - len(suffix)] + suffix
 
 
+def kernel_label(kernel_id: int, name: str) -> str:
+    """A kernel list label: the -k id that selects the kernel, then its capped
+    name."""
+    return f"[{kernel_id}] {truncate_kernel_name(name)}"
+
+
 def report_file_name(stem: str, device_id: int, kernel_ids: Sequence[int]) -> str:
     """File name of an analyze HTML report, such as empirRoof_gpu-0_1_3.html.
 

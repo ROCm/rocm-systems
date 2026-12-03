@@ -27,7 +27,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
   * It shows the same values as the terminal chart.
   * Click a stall to see its memory bandwidth guidance.
 
-* The HTML memory chart lists the kernels; click one to show its chart.
+* The HTML memory chart lists the kernels with their `-k` ids; click one to show its chart.
 
 ### Changed
 
@@ -53,6 +53,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * The System Speed-of-Light block has three tables on every architecture: GPU Speed-of-Light, Compute Throughput and Memory Throughput.
 
 * Analyze warns when a workload comes from a different ROCm Compute Profiler version. Analyzing such a workload is not supported.
+
+* The HTML roofline's kernel list shows each kernel's `-k` id, for example `[0] vecCopy(double*, double*, double*, int, int)`.
 
 ### Removed
 

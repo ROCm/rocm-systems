@@ -61,7 +61,7 @@ def run_calc_ai_analyze_with_values(
     levels available on the hardware. Cache levels will vary for other architectures.
     """
     kernel_name = "test_kernel"
-    kernel_id = 0
+    kernel_id = 3
 
     top_columns: dict[str, list[object]] = {"Kernel_Name": [kernel_name]}
     for column, value in (top_stats or {}).items():
@@ -118,6 +118,7 @@ def test_calc_ai_analyze_replaces_inf_with_zero(
     )
 
     assert result["kernelNames"] == ["test_kernel"]
+    assert result["kernelIds"] == [3]
     assert result["ai_hbm"][0] == [0], "np.inf should be replaced with 0"
     assert result["ai_hbm"][1] == [100.0]
     assert result["ai_l2"][0] == [0], "-np.inf should be replaced with 0"
