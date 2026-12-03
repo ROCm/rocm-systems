@@ -161,8 +161,8 @@ that `build_dfs()` expects, and analyze `-b`, `profile -b`, `--list-metrics` and
 deprecated database `metric_id` all read the same run-time positions, so profile and
 analyze agree by construction. A numeric ID typed in `-b` means the ID analyze shows.
 The memory chart layouts name each metric by its string ID, and the database gives each
-value the string ID of its column (`metric_library_id` in the `kernel_metric` and
-`workload_metric` views).
+value the string ID of its column (`metric_library_id` in the
+`compute_kernel_metric_view` and `compute_workload_metric_view` views).
 
 A numeric ID changes when a view moves its row; string IDs do not. Numeric IDs are
 removed in a later release, so no positions lock keeps them stable.

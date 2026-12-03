@@ -408,8 +408,8 @@ Examples:
         action=DeprecatedAction,
         base_action="store_true",
         advice=(
-            "To skip roofline, select blocks with -b or --set that do not include "
-            "block 4."
+            "To skip roofline, select blocks or metrics with -b that the roofline "
+            "panel does not show, or use --set."
         ),
         help="Profile without collecting roofline data.",
     )
