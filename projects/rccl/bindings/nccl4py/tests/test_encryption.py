@@ -20,15 +20,33 @@ import types
 
 import pytest
 
-try:
-    import hip  # noqa: F401
-except Exception:
-    # ``import nccl`` loads the cuda.core shim, which only binds ``hip.hip`` at
-    # import time; ncclSetEncryption needs no HIP call, so a stub is enough.
-    _hip = types.ModuleType("hip")
-    _hip.hip = types.ModuleType("hip.hip")
-    sys.modules["hip"] = _hip
-    sys.modules["hip.hip"] = _hip.hip
+@pytest.fixture(autouse=True)
+def _isolated_hip_import():
+    try:
+        __import__("hip")
+    except ModuleNotFoundError as error:
+        if error.name not in ("hip", "hip.hip"):
+            raise
+    else:
+        yield
+        return
+
+    def relevant(name):
+        return name.split(".", 1)[0] in ("hip", "cuda", "nccl")
+
+    saved = {name: module for name, module in sys.modules.copy().items() if relevant(name)}
+    for name in saved:
+        del sys.modules[name]
+    hip_stub = types.ModuleType("hip")
+    hip_stub.hip = types.ModuleType("hip.hip")
+    sys.modules.update({"hip": hip_stub, "hip.hip": hip_stub.hip})
+    try:
+        yield
+    finally:
+        for name in list(sys.modules):
+            if relevant(name):
+                del sys.modules[name]
+        sys.modules.update(saved)
 
 _PSK = "k" * 32  # ncclPskMinBytes
 
@@ -48,10 +66,12 @@ def test_bindings_set_encryption_reaches_rccl():
     cfg = b.EncryptionConfig()
     cfg.mode = b.EncryptionMode.PSK
     cfg.psk = "short"
-    _assert_invalid_argument(lambda: b.set_encryption(cfg))
-    cfg.psk = _PSK
-    b.set_encryption(cfg)
-    b.set_encryption(0)
+    try:
+        _assert_invalid_argument(lambda: b.set_encryption(cfg))
+        cfg.psk = _PSK
+        b.set_encryption(cfg)
+    finally:
+        b.set_encryption(0)
 
 
 def test_core_set_encryption():
@@ -71,7 +91,6 @@ def test_core_set_encryption():
 
     try:
         assert set_encryption(cfg) is None
-        # RCCL rejects these, so mode and psk must have reached ncclSetEncryption.
         _assert_invalid_argument(
             lambda: set_encryption(NCCLEncryptionConfig(mode=NcclEncryptionMode.PSK, psk="short"))
         )
@@ -81,3 +100,15 @@ def test_core_set_encryption():
         set_encryption(NCCLEncryptionConfig())
     finally:
         set_encryption()
+
+
+def test_core_clear_encryption_forwards_null(monkeypatch):
+    from nccl.core import encryption
+
+    calls = []
+    monkeypatch.setattr(encryption._nccl_bindings, "set_encryption", calls.append)
+    assert encryption.set_encryption(None) is None
+    assert calls == [0]
+    calls.clear()
+    assert encryption.set_encryption() is None
+    assert calls == [0]
