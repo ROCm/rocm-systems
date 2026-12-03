@@ -1017,9 +1017,8 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
   for (int c = 0; c < MAXCHANNELS; c++) channelCounts[c] = 0;
 #endif
 
-  int const planCollCount = nPlanColls;
-
 #ifdef ENABLE_WARP_SPEED
+  int const planCollCount = nPlanColls;
   // Classify the budgeted prefix once; finishPlan and launch reuse plan->warpSpeedPlan.
   plan->warpSpeedPlan =
     rcclWarpSpeedSupported(comm, plan, ncclIntruQueueHead(&planner->collTaskQueue), planCollCount);
@@ -3003,9 +3002,6 @@ ncclResult_t ncclLaunchKernel(struct ncclComm* comm, struct ncclKernelPlan* plan
   int smem = plan->isSymColl ? plan->kernelDynSmem : rcclShmemDynamicSize(comm->cudaArch, comm->WarpSize);
   cudaStream_t launchStream = planner->streams->stream;
   bool userKernelEvent = plan->launchCompletionEvent != nullptr;
-  bool userKernelEventArmed = false;
-  bool relayUserLaunchCompletionEvent = false;
-  cudaStream_t relayStream = nullptr;
 
   // Verify actual kernel launch geometry against init-time channel counts.
   bool isP2pPlan = !ncclIntruQueueEmpty(&plan->p2pTaskQueue);
@@ -3056,6 +3052,9 @@ ncclResult_t ncclLaunchKernel(struct ncclComm* comm, struct ncclKernelPlan* plan
 #if CUDART_VERSION >= 11080
     int compCap = comm->compCap;
     unsigned int clusterSize = (compCap >= 90) ? plan->cgaClusterSize : 0;
+    bool userKernelEventArmed = false;
+    bool relayUserLaunchCompletionEvent = false;
+    cudaStream_t relayStream = nullptr;
 
     CUlaunchConfig launchConfig = {0};
     CUlaunchAttribute launchAttrs[6] = {};

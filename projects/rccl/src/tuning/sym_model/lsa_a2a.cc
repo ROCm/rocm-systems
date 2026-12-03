@@ -87,6 +87,7 @@ static constexpr struct ncclSymkLsaA2AKernelTuningParameters lsaA2AParameters(
           peakRankEfficiency, 0.0,       0.0};
 }
 
+#if !defined(__HIP_PLATFORM_AMD__)
 // Rows follow ncclSymkLsaA2AArch; Rubin and later architectures share the VR parameters.
 static constexpr struct ncclSymkLsaA2AArchTuningParameters lsaA2AArchTuningParameters[ncclSymkLsaA2AArch_Count] = {
   {{},
@@ -176,6 +177,7 @@ static constexpr struct ncclSymkLsaA2AArchTuningParameters lsaA2AArchTuningParam
      lsaA2AParameters(12.0209, 0, 35.7418, 0, 0, 0, 1900.0000, true), // LDMC/STMC
    }},
 };
+#endif
 
 static const struct ncclSymkLsaA2AArchTuningParameters* lsaA2AArchTuningForComm(const struct ncclComm* comm) {
 #if defined(__HIP_PLATFORM_AMD__)

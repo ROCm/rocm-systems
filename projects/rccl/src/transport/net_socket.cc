@@ -23,7 +23,9 @@
 /* Init functions */
 static std::mutex ncclNetSocketMutex;
 
+#ifdef NCCL_ENABLE_NET_PROFILING
 static ncclProfilerCallback_t ncclProfilerFunction;
+#endif
 
 // With ncclNet_v11_t the NCCL core initializes the network plugin per-communicator
 // rather than once for all communicators. However, the internal plugin implementation
@@ -39,7 +41,9 @@ ncclResult_t ncclNetSocketInit(void** ctx, uint64_t commId, ncclNetCommConfig_t*
     netRefCount++;
     return ncclSuccess;
   }
+#ifdef NCCL_ENABLE_NET_PROFILING
   ncclProfilerFunction = profFunction;
+#endif
   NCCLCHECK(ncclNetSocketInitDevices("NET/Socket"));
   netRefCount++;
   return ncclSuccess;

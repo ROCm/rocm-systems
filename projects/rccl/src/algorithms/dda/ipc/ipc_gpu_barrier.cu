@@ -21,7 +21,7 @@
 namespace dda::common {
 
 __host__ DeviceMailbox::DeviceMailbox(int nRanks, int nBlocks, void* flagsBuf)
-  : nBlocks_(nBlocks), flags_(static_cast<FlagType*>(flagsBuf)) {
+  : flags_(static_cast<FlagType*>(flagsBuf)) {
   assert(nRanks == NRANKS);
 }
 
@@ -51,7 +51,7 @@ __host__ DeviceMailbox::DeviceMailbox(int nRanks, int nBlocks, void* flagsBuf)
 
 __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
                                       const std::array<DeviceMailbox, NRANKS>& allMailboxes, DdaKernelParams params)
-  : nBlocks_(nBlocks), selfRank_(selfRank), allMailboxes_(allMailboxes), params_(params) {
+  : selfRank_(selfRank), allMailboxes_(allMailboxes), params_(params) {
   assert(nRanks == NRANKS);
 }
 

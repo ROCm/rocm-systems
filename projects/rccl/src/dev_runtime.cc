@@ -2229,7 +2229,9 @@ ncclResult_t ncclDevrCommCreateInternal(struct ncclComm* comm, struct ncclDevCom
   struct ncclDevrWindow* win = nullptr;
   struct ncclWindow_vidmem* winHost = nullptr;
   size_t ginSignalShadowsOffset = 0;
+#ifdef ENABLE_ROCSHMEM_GIN
   size_t ginAnvilNetSignalsOffset = 0;
+#endif
   int nGinContextsTotal = nGinContextsRequested;
   bool ginDevCommSetupDone = false;
   void* outDevCommPreserve = nullptr;
@@ -2475,7 +2477,9 @@ ncclResult_t ncclDevrCommCreateInternal(struct ncclComm* comm, struct ncclDevCom
 
   ginSignalShadowsOffset = bufSizeTotal;
   bufSizeTotal += (size_t)nGinContextsTotal * ginSignalTotal * sizeof(uint64_t); // include signal shadows
+#ifdef ENABLE_ROCSHMEM_GIN
   ginAnvilNetSignalsOffset = bufSizeTotal;
+#endif
   if (devr->ginEnabled && ginSignalTotal > 0) {
     bufSizeTotal += (size_t)nGinContextsTotal * ginSignalTotal * sizeof(uint64_t);
   }

@@ -178,8 +178,8 @@ ncclResult_t ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymk
 
   bool isTma = ncclSymkTmaKernelMask() >> kernelId & 1;
   bool isLL = ncclSymkLLKernelMask() >> kernelId & 1;
-  bool isAG = ncclSymkAGKernelMask() >> kernelId & 1;
-  bool isAR = ncclSymkARKernelMask() >> kernelId & 1;
+  [[maybe_unused]] bool isAG = ncclSymkAGKernelMask() >> kernelId & 1;
+  [[maybe_unused]] bool isAR = ncclSymkARKernelMask() >> kernelId & 1;
   [[maybe_unused]] bool isRS = ncclSymkRSKernelMask() >> kernelId & 1;
   constexpr double GBps = (1 << 30) / 1.e6;
   double baseLat, smBw, peakBw;
