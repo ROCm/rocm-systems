@@ -434,11 +434,25 @@ namespace {
 
 // PM4 Type-3 header encoding: type=3, opcode in bits[8:15], count in bits[16:29].
 // 'count' is the number of body DWORDs minus 1 (i.e. total_dwords - 2).
-constexpr uint32_t kPm4Type3Shift    = 30;
-constexpr uint32_t kPm4OpcodeShift   = 8;
-constexpr uint32_t kPm4CountShift    = 16;
-constexpr uint32_t kPacket3Nop       = 0x10;  // IT_NOP opcode
-constexpr uint32_t kPacket3Indirect  = 0x3F;  // IT_INDIRECT_BUFFER opcode
+constexpr uint32_t kPm4Type3Shift        = 30;
+constexpr uint32_t kPm4OpcodeShift       = 8;
+constexpr uint32_t kPm4CountShift        = 16;
+constexpr uint32_t kPacket3Nop           = 0x10;  // IT_NOP opcode
+constexpr uint32_t kPacket3Indirect      = 0x3F;  // IT_INDIRECT_BUFFER opcode
+constexpr uint32_t kPacket3EventWrite    = 0x46;  // IT_EVENT_WRITE opcode
+constexpr uint32_t kPacket3SetUconfigReg = 0x79;  // IT_SET_UCONFIG_REG opcode
+
+// SET_UCONFIG_REG payload target.  PAL never spells the relative offset out; it passes the
+// absolute register down and subtracts the base inside the packet builder
+// (gfx12CmdUtil.cpp:520), so keep both halves visible here rather than the difference alone.
+// Both are unchanged from gfx9 through gfx13 — see PAL gfx{9_plus,12,13}_merged_offset.h
+// (USERDATA_0..7 at 0xC340..0xC347) and gfx{9_plus,12,13}_merged_enum.h.
+constexpr uint32_t kUconfigSpaceStart        = 0xC000;
+constexpr uint32_t kSqThreadTraceUserdata2   = 0xC342;
+constexpr uint32_t kUserdataReg2Offset       = kSqThreadTraceUserdata2 - kUconfigSpaceStart;
+// EVENT_WRITE payload: event_type[5:0] = THREAD_TRACE_MARKER, with
+// event_index[11:8] = event_index__mec_event_write__other (0).
+constexpr uint32_t kVgtEventThreadTraceMarker = 0x35;
 
 inline uint32_t Pm4Header(uint32_t opcode, uint32_t body_dwords) {
   // count field = total_dwords - 2 = body_dwords - 1
@@ -461,11 +475,6 @@ inline uint64_t Fnv1a64(const void* data, size_t size) {
   return hash;
 }
 
-// Maximum PM4 payload (marker bytes) that fits directly in hsa_ext_amd_aql_pm4_packet_t.
-// The packet has pm4_command[27] (27 × uint16 = 54 bytes). The NOP header consumes one
-// DWORD, leaving 52 bytes (13 DWORDs) for marker payload.
-constexpr size_t kMaxInlinePm4PayloadBytes = 52;
-
 // Returns a monotonic timestamp in the same units as HSA_SYSTEM_INFO_TIMESTAMP.
 // On Windows, HSA's ReadSystemClock() is unimplemented (aborts), so we use
 // QueryPerformanceCounter directly — it is the same underlying clock.
@@ -486,7 +495,28 @@ inline uint64_t GetSystemTimestamp() {
 // dispatchCounterAqlPacket(blocking=true) serialises callers, so in practice only one slot
 // is ever in-flight; the ring provides safety margin against future non-blocking use.
 constexpr uint32_t kMarkerRingSize = 16384;
-constexpr size_t   kMarkerSlotBytes = sizeof(uint32_t) + kMaxInlinePm4PayloadBytes;
+
+// Marker payload dwords carried by one ring slot, i.e. by one AQL submit.
+//
+// RGP markers are unbounded — the kernel-name UserEvent grows with the mangled symbol, up to
+// RgpSqttMaxUserEventStringLengthInDwords.
+// A command chunk is one ring slot, so WriteMarker splits a long marker across consecutive
+// slots instead of truncating it.
+constexpr size_t kMarkerPayloadDwordsPerSlot = 12;
+static_assert(kMarkerPayloadDwordsPerSlot % 2 == 0, "Chunk must end on a USERDATA_2/3 pair");
+
+// A slot holds the *expanded* PM4, not the raw marker bytes.  WriteMarker turns an N-dword
+// payload into ceil(N/2) SET_UCONFIG_REG packets — 4 dwords per full pair, 3 for an odd
+// trailing dword — so a chunk costs 2N + ceil(N/2) dwords.  Sizing the slot by the raw
+// payload instead would let any marker past 4 dwords run off the end of its slot.
+constexpr size_t kMaxMarkerPm4Dwords =
+    2 * kMarkerPayloadDwordsPerSlot + (kMarkerPayloadDwordsPerSlot + 1) / 2;
+constexpr size_t kMarkerSlotBytes = kMaxMarkerPm4Dwords * sizeof(uint32_t);
+
+// cbID is a 20-bit field in RgpSqttMarkerCbStart/CbEnd/BindPipeline/Event, and RGP masks it
+// to 20 bits when parsing the CbStart marker, so the id must stay inside that width to
+// survive the round trip into QueueEvent.sqttCmdBufId matching.
+constexpr uint32_t kCbIdMask = 0xFFFFFu;
 
 // ROCm-compatible allocator callbacks for DevDriverServer.
 // Delegates directly to the global CRT heap; DevDriver manages its own lifetimes.
@@ -528,6 +558,8 @@ RocUberTraceCaptureMgr::RocUberTraceCaptureMgr(Device* device)
       rpc_server_(DD_API_INVALID_HANDLE),
       global_disp_count_(1),  // Must start from 1 per RGP spec
       current_event_id_(0),
+      cmd_buf_id_(1),  // 0 is reserved as "no command buffer" in the 20-bit cbID field
+      current_cmd_buf_id_(1),
       user_event_(nullptr),
       trace_running_(false),
       sqtt_api_({}),
@@ -2183,6 +2215,14 @@ void RocUberTraceCaptureMgr::PreDispatch(VirtualGPU* gpu, const Kernel& kernel, 
             static_cast<int>(kernel.isInternalKernel()),
             static_cast<unsigned long long>(kernel.ApiHash()), static_cast<int>(apiEvent), x, y, z);
 
+    // Claim this dispatch's command-buffer id before any marker is written — CbStart,
+    // BindPipeline, Event and CbEnd must all carry the same one, and so must the
+    // QueueEvent record below.  Wrap to 1: 0 means "no command buffer" to RGP.
+    current_cmd_buf_id_ = cmd_buf_id_++ & kCbIdMask;
+    if ((cmd_buf_id_ & kCbIdMask) == 0) {
+      cmd_buf_id_ = 1;
+    }
+
     WriteCbStartMarker(gpu);
     WriteComputeBindMarker(gpu, kernel.ApiHash());
     WriteUserEventMarker(gpu, RgpSqttMarkerUserEventObjectName, kernel.name());
@@ -2197,9 +2237,9 @@ void RocUberTraceCaptureMgr::PreDispatch(VirtualGPU* gpu, const Kernel& kernel, 
     // get the cmdID that was written into the Event marker for this dispatch.
     PendingQueueEvent qe = {};
     qe.cpuTimestamp   = GetSystemTimestamp();
-    qe.sqttCmdBufId   = (gpu->gpu_queue() != nullptr)
-                            ? static_cast<uint32_t>(gpu->gpu_queue()->doorbell_signal.handle & 0xFFFFFu)
-                            : 0u;
+    // Must equal this dispatch's CbStart cbID — that pairing is how RGP's Queue Timing view
+    // ties a submit record to its SQTT command buffer.
+    qe.sqttCmdBufId   = current_cmd_buf_id_;
     qe.submitSubIndex = 0;
     qe.apiEventId     = current_event_id_ - 1;
     pending_queue_events_.push_back(qe);
@@ -2232,6 +2272,12 @@ void RocUberTraceCaptureMgr::PostDispatch(VirtualGPU* gpu) {
       pending_queue_events_.back().profilingSignal = sig;
     }
   }
+
+  // Close this dispatch out in the SQTT stream.  This is the token RGP counts to move from
+  // one event to the next when it attributes wavefronts, so it has to be emitted after the
+  // dispatch and before the stop paths below — otherwise the capture's last dispatch would
+  // lose its separator.  See WriteThreadTraceMarkerEvent().
+  WriteThreadTraceMarkerEvent(gpu);
 
   // RPC-driven abort (tool called CancelTrace() — deferred from the RPC thread).
   if (pending_abort_.load(std::memory_order_acquire)) {
@@ -2604,16 +2650,53 @@ void RocUberTraceCaptureMgr::FlushPendingTraceData() {
 // So the SET_UCONFIG_REG body lives in marker_cmd_buf_ (fine-grained host memory) and
 // is reached via an IT_INDIRECT_BUFFER in the AQL packet's pm4_command[] field.
 //
-// Callers must ensure data_size ≤ kMaxInlinePm4PayloadBytes (enforced by assert).
+// Markers of any length are accepted.  One longer than kMarkerPayloadDwordsPerSlot is split
+// across consecutive ring slots, the same way PAL's CmdInsertRgpTraceMarker re-allocates
+// command-stream space mid-marker for unbounded packets.
 void RocUberTraceCaptureMgr::WriteMarker(const VirtualGPU* gpu, const void* data,
                                          size_t data_size) const {
   assert((data_size % sizeof(uint32_t)) == 0);
-  assert(data_size > 0 && data_size <= kMaxInlinePm4PayloadBytes);
-  if (gpu == nullptr || data == nullptr || data_size == 0) {
+  if (gpu == nullptr || data == nullptr || data_size == 0 || marker_cmd_buf_ == nullptr) {
     return;
   }
 
-  if (marker_cmd_buf_ == nullptr) {
+  // Build SET_UCONFIG_REG packets.  Mirrors PAL's CmdInsertRgpTraceMarker: raw struct bytes,
+  // pairs to USERDATA_2+3, no GRBM write.
+  const uint32_t* src       = static_cast<const uint32_t*>(data);
+  uint32_t        remaining = static_cast<uint32_t>(data_size / sizeof(uint32_t));
+
+  while (remaining > 0) {
+    const uint32_t chunk_dwords =
+        std::min(remaining, static_cast<uint32_t>(kMarkerPayloadDwordsPerSlot));
+    uint32_t  cmd[kMaxMarkerPm4Dwords];
+    uint32_t* out = cmd;
+
+    for (uint32_t i = 0; i < chunk_dwords; ) {
+      const uint32_t pair = std::min(chunk_dwords - i, 2u);
+      *out++ = Pm4Header(kPacket3SetUconfigReg, /*body_dwords=*/1 + pair);
+      *out++ = kUserdataReg2Offset;
+      *out++ = src[i];
+      if (pair == 2) *out++ = src[i + 1];
+      i += pair;
+    }
+
+    SubmitPm4(gpu, cmd, static_cast<uint32_t>(out - cmd));
+    src       += chunk_dwords;
+    remaining -= chunk_dwords;
+  }
+}
+
+// ================================================================================================
+// Copies a PM4 command stream into the next marker ring slot and executes it on the HSA
+// compute queue.  Split out of WriteMarker() so non-marker packets (see
+// WriteThreadTraceMarkerEvent) reach the GPU the same proven way: the MEC firmware rejects
+// inline PM4 in pm4_command[] with EC_QUEUE_PACKET_VENDOR_UNSUPPORTED, so the body must live
+// in GPU-accessible memory reached by an IT_INDIRECT_BUFFER jump.
+void RocUberTraceCaptureMgr::SubmitPm4(const VirtualGPU* gpu, const uint32_t* cmd_dwords,
+                                       uint32_t num_dwords) const {
+  assert(num_dwords > 0 && num_dwords * sizeof(uint32_t) <= kMarkerSlotBytes);
+  if (gpu == nullptr || cmd_dwords == nullptr || num_dwords == 0 ||
+      marker_cmd_buf_ == nullptr) {
     return;
   }
 
@@ -2622,27 +2705,7 @@ void RocUberTraceCaptureMgr::WriteMarker(const VirtualGPU* gpu, const void* data
                             % kMarkerRingSize;
   auto* cmd = reinterpret_cast<uint32_t*>(
       reinterpret_cast<uintptr_t>(marker_cmd_buf_) + slot_idx * kMarkerSlotBytes);
-
-  // Build SET_UCONFIG_REG packets for one marker slot.
-  // IT_SET_UCONFIG_REG opcode = 0x79; UCONFIG_SPACE_START = 0xC000;
-  // mmSQ_THREAD_TRACE_USERDATA_2 = 0xC342 → reg_offset = 0x342.
-  // Mirrors PAL's CmdInsertRgpTraceMarker: raw struct bytes, pairs to USERDATA_2+3, no GRBM write.
-  constexpr uint32_t kSetUconfigRegOpcode = 0x79;
-  constexpr uint32_t kUserdataReg2Offset  = 0x342;  // USERDATA_2 - UCONFIG_SPACE_START
-
-  const uint32_t  data_dwords = static_cast<uint32_t>(data_size / sizeof(uint32_t));
-  const uint32_t* src         = static_cast<const uint32_t*>(data);
-  uint32_t*       out         = cmd;
-
-  for (uint32_t i = 0; i < data_dwords; ) {
-    const uint32_t pair = std::min(data_dwords - i, 2u);
-    *out++ = Pm4Header(kSetUconfigRegOpcode, /*body_dwords=*/1 + pair);
-    *out++ = kUserdataReg2Offset;
-    *out++ = src[i];
-    if (pair == 2) *out++ = src[i + 1];
-    i += pair;
-  }
-  const uint32_t cmd_dwords = static_cast<uint32_t>(out - cmd);
+  std::memcpy(cmd, cmd_dwords, num_dwords * sizeof(uint32_t));
 
   // Build the amd_aql_pm4_ib vendor-specific AQL packet:
   //   pm4_command[0]   = ven_hdr = AMD_AQL_FORMAT_PM4_IB (0x1)
@@ -2658,7 +2721,7 @@ void RocUberTraceCaptureMgr::WriteMarker(const VirtualGPU* gpu, const void* data
   // DW2: IB_BASE_HI — upper 16 bits of address.
   const uint32_t ib_hi  = static_cast<uint32_t>(buf_addr >> 32) & 0xFFFFu;
   // DW3: IB_SIZE[19:0] | IB_VALID[23].  Matches HSA runtime ExecutePM4 exactly.
-  const uint32_t ib_ctrl = (cmd_dwords & 0xFFFFFu) | (1u << 23);
+  const uint32_t ib_ctrl = (num_dwords & 0xFFFFFu) | (1u << 23);
 
   hsa_ext_amd_aql_pm4_packet_t aql = {};
   auto* p = reinterpret_cast<uint16_t*>(aql.pm4_command);
@@ -2677,6 +2740,18 @@ void RocUberTraceCaptureMgr::WriteMarker(const VirtualGPU* gpu, const void* data
 }
 
 // ================================================================================================
+// Emits the per-dispatch SQTT event separator: an EVENT_WRITE of THREAD_TRACE_MARKER.
+//
+// The marker is therefore a separator placed AFTER a dispatch's waves, not before it: waves of
+// dispatch 0 see counter 0, this packet bumps it to 1, waves of dispatch 1 see 1, and so on.
+void RocUberTraceCaptureMgr::WriteThreadTraceMarkerEvent(const VirtualGPU* gpu) const {
+  // PM4_ME_NON_SAMPLE_EVENT_WRITE
+  const uint32_t cmd[2] = {Pm4Header(kPacket3EventWrite, /*body_dwords=*/1),
+                           kVgtEventThreadTraceMarker};
+  SubmitPm4(gpu, cmd, 2);
+}
+
+// ================================================================================================
 // WriteCbStartMarker / WriteCbEndMarker — wrap each dispatch group with command-buffer
 // start/end markers so RGP's instrumentation processor can track command-buffer boundaries.
 //
@@ -2688,11 +2763,7 @@ void RocUberTraceCaptureMgr::WriteCbStartMarker(const VirtualGPU* gpu) const {
   RgpSqttMarkerCbStart marker = {};
   marker.identifier = RgpSqttMarkerIdentifierCbStart;
   marker.extDwords  = 0;
-
-  if (gpu->gpu_queue() != nullptr) {
-    marker.cbID = static_cast<uint32_t>(
-        gpu->gpu_queue()->doorbell_signal.handle & 0xFFFFFu);
-  }
+  marker.cbID       = current_cmd_buf_id_;
   marker.queueIndex = 0;
 
   // Derive a stable 64-bit device_id from the HSA agent handle.
@@ -2709,11 +2780,7 @@ void RocUberTraceCaptureMgr::WriteCbEndMarker(const VirtualGPU* gpu) const {
   RgpSqttMarkerCbEnd marker = {};
   marker.identifier = RgpSqttMarkerIdentifierCbEnd;
   marker.extDwords  = 0;
-
-  if (gpu->gpu_queue() != nullptr) {
-    marker.cbID = static_cast<uint32_t>(
-        gpu->gpu_queue()->doorbell_signal.handle & 0xFFFFFu);
-  }
+  marker.cbID       = current_cmd_buf_id_;
 
   const uint64_t agent_handle = device_->getBackendDevice().handle;
   marker.deviceIdLow  = static_cast<uint32_t>(agent_handle & 0xFFFFFFFFu);
@@ -2730,13 +2797,9 @@ void RocUberTraceCaptureMgr::WriteComputeBindMarker(const VirtualGPU* gpu,
   marker.extDwords  = 0;
   marker.bindPoint = 1;  // Compute bind point
 
-  // Use the low 20 bits of the HSA queue doorbell signal handle as a command-buffer ID proxy.
-  // This is unique per queue and stable for the lifetime of the queue, analogous to PAL's
-  // gpu->queue(MainEngine).cmdBufId().
-  if (gpu->gpu_queue() != nullptr) {
-    marker.cbID = static_cast<uint32_t>(
-        gpu->gpu_queue()->doorbell_signal.handle & 0xFFFFFu);
-  }
+  // Per-dispatch command-buffer ID, the analogue of PAL's gpu->queue(MainEngine).cmdBufId().
+  // Claimed in PreDispatch so every marker of this dispatch agrees.
+  marker.cbID = current_cmd_buf_id_;
 
   memcpy(marker.apiPsoHash, &api_hash, sizeof(api_hash));
 
@@ -2760,11 +2823,8 @@ void RocUberTraceCaptureMgr::WriteEventWithDimsMarker(const VirtualGPU* gpu,
   eventWithDims.threadY = y;
   eventWithDims.threadZ = z;
 
-  // Same doorbell-signal-handle cbID proxy as WriteComputeBindMarker().
-  if (gpu->gpu_queue() != nullptr) {
-    eventWithDims.event.cbID = static_cast<uint32_t>(
-        gpu->gpu_queue()->doorbell_signal.handle & 0xFFFFFu);
-  }
+  // Same per-dispatch cbID as WriteComputeBindMarker().
+  eventWithDims.event.cbID = current_cmd_buf_id_;
 
   WriteMarker(gpu, &eventWithDims, sizeof(eventWithDims));
 }

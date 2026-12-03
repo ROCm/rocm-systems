@@ -395,7 +395,9 @@ class RocUberTraceCaptureMgr final : public ICaptureMgr,
   void CollectSqttResults(VirtualGPU* gpu);
   void FreeSqttResources();
 
+  void SubmitPm4(const VirtualGPU* gpu, const uint32_t* cmd_dwords, uint32_t num_dwords) const;
   void WriteMarker(const VirtualGPU* gpu, const void* data, size_t data_size) const;
+  void WriteThreadTraceMarkerEvent(const VirtualGPU* gpu) const;
   void WriteCbStartMarker(const VirtualGPU* gpu) const;
   void WriteCbEndMarker(const VirtualGPU* gpu) const;
   void WriteComputeBindMarker(const VirtualGPU* gpu, uint64_t api_hash) const;
@@ -452,6 +454,13 @@ class RocUberTraceCaptureMgr final : public ICaptureMgr,
   DDRpcServer                   rpc_server_;          //!< DevDriver RPC server handle
   uint64_t                      global_disp_count_;
   mutable uint32_t              current_event_id_;
+  // Command-buffer id handed to the SQTT markers and the QueueEvent records.  PAL takes this
+  // from VirtualGPU::Queue::cmdBufId(), which increments on every submit; here each dispatch
+  // is its own submit, so it advances per dispatch.  A single constant (the old doorbell-
+  // derived value) collapses RGP's Queue Timing view, which matches QueueEvent.sqttCmdBufId
+  // against the CbStart marker's cbID first-match-wins.
+  mutable uint32_t              cmd_buf_id_;
+  mutable uint32_t              current_cmd_buf_id_;
   mutable std::mutex            trace_mutex_;
   RgpSqttMarkerUserEventWithString* user_event_;
 
