@@ -80,6 +80,55 @@ def test_publish_runs_git_without_the_github_tokens(monkeypatch):
     assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env and env["GIT_AUTHOR_NAME"] == "a"
 
 
+def test_publish_runs_git_and_commit_without_the_github_tokens(monkeypatch, tmp_path):
+    import subprocess
+
+    from dme_sync import publish
+
+    monkeypatch.setenv("GH_TOKEN", "x")
+    monkeypatch.setenv("GITHUB_TOKEN", "y")
+    envs = []
+
+    def run(argv, **kw):
+        envs.append(kw.get("env"))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(publish.subprocess, "run", run)
+    publish.git(tmp_path, "status")
+    publish.commit(tmp_path, "title", "url")
+    assert len(envs) == 2
+    assert all(e is not None and not {"GH_TOKEN", "GITHUB_TOKEN"} & set(e) for e in envs)
+    assert envs[1]["GIT_AUTHOR_NAME"] == "github-actions[bot]"
+
+
+def test_the_push_credential_helper_reads_the_token_from_the_environment(tmp_path):
+    import os
+    import subprocess
+
+    # The token is not on the command line: git asks the helper, which echoes GH_TOKEN.
+    helpers = set(re.findall(r"-c '(credential\.helper=![^']*)'", TEXT))
+    assert len(helpers) == 1 and TEXT.count("-c credential.helper= ") == 2
+    (helper,) = helpers
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GH_TOKEN": "tok-123",
+    }
+    p = subprocess.run(
+        ["git", "-c", "credential.helper=", "-c", helper, "credential", "fill"],
+        input="protocol=https\nhost=github.com\n\n",
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=True,
+    )
+    assert "username=x-access-token\n" in p.stdout and "password=tok-123\n" in p.stdout
+    assert "tok-123" not in helper
+
+
 def test_secret_use():
     for banned in ("secrets: inherit", "toJSON(secrets)", "secrets["):
         assert banned not in TEXT

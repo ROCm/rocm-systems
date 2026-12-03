@@ -485,6 +485,64 @@ def test_the_issue_keeps_the_markers_of_other_live_drift_sets():
     assert publish.carry_markers(None, body) == body
 
 
+def test_carried_markers_keep_their_windows_and_a_bounded_count():
+    import datetime as dt
+
+    day = dt.date(2026, 12, 2)
+
+    def mark(names, outcome, age):
+        at = (day - dt.timedelta(days=age)).isoformat()
+        return c.issue_marker(names, "develop", outcome, at)
+
+    body = "text\n" + mark(["GPU_Z"], "held", 0) + "\n"
+    old = "\n".join(
+        [
+            mark(["GPU_A"], "gates_failed", 27),
+            mark(["GPU_B"], "gates_failed", 28),
+            mark(["GPU_C"], "held", 13),
+            mark(["GPU_D"], "held", 14),
+            mark(["GPU_E"], "all_missing", -1),
+        ]
+    )
+    kept = [m["drift"] for m in c.parse_markers(publish.carry_markers(old, body))[1:]]
+    assert kept == [c.drift16(["GPU_A"]), c.drift16(["GPU_C"])]
+    # The first ones are the newest: each body has its own marker first.
+    many = "\n".join(mark([f"GPU_{i:03d}"], "gates_failed", 1) for i in range(60))
+    kept = [m["drift"] for m in c.parse_markers(publish.carry_markers(many, body))[1:]]
+    assert kept == [c.drift16([f"GPU_{i:03d}"]) for i in range(publish.MAX_CARRIED)]
+
+
+def test_upsert_keeps_the_markers_of_other_live_sets(fake_gh):
+    set_responses, calls = fake_gh
+    other = c.issue_marker(["GPU_B"], "develop", "gates_failed", "2026-11-30")
+    existing = {"number": 7, "user": {"login": plan.ISSUE_BOT}, "body": "old\n" + other + "\n"}
+    set_responses({f"repos/{REPO}/issues?state=open": {"body": [existing]}})
+    body = "new\n" + c.issue_marker(["GPU_A"], "develop", "held", "2026-12-01") + "\n"
+    publish.upsert_issue(REPO, "develop", "held", body)
+    assert [d["body"] for m, _, d in calls() if m == "PATCH"] == [body + other + "\n"]
+
+
+def test_the_issue_lists_the_drift_sets_to_pass_in_metrics():
+    names = [f"GPU_M{i:03d}" for i in range(19)]
+    plan_data = {
+        "handled": names[8:16],
+        "deferred": names[:8] + names[16:],
+        "drift_names": names,
+        "base_ref": "develop",
+    }
+    body = publish.issue_body("gates_failed", None, plan_data, "u", "5", "2026-12-01")
+    for k, s in enumerate((names[:8], names[8:16], names[16:]), 1):
+        assert f"\n{k}. `{','.join(s)}`\n" in body
+    one = dict(plan_data, drift_names=names[:8])
+    assert "Drift sets" not in publish.issue_body("held", None, one, "u", "5", "2026-12-01")
+    many = [f"GPU_M{i:03d}" for i in range(8 * (publish.MAX_SETS + 2))]
+    body = publish.issue_body(
+        "held", None, dict(plan_data, drift_names=many), "u", "5", "2026-12-01"
+    )
+    assert f"\n{publish.MAX_SETS}. `" in body and f"\n{publish.MAX_SETS + 1}. `" not in body
+    assert "Not shown: 2 more." in body
+
+
 def test_tracking_issue_ignores_other_authors_and_bases(fake_gh):
     set_responses, _ = fake_gh
     set_responses(
@@ -562,9 +620,12 @@ def test_assert_pr_closes_a_pr_that_is_not_what_was_published(fake_gh, tmp_path,
             f"repos/{REPO}/pulls/5": {"body": opened_pr(draft=False)},
         }
     )
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     args = assert_pr_args(tmp_path)
     with pytest.raises(c.StepError, match="not what was published: not a draft"):
         args.fn(args)
+    # The workflow then deletes the pushed branch: no PR stays open on it.
+    assert (tmp_path / "out").read_text() == "closed=true\n"
     # Closed without its marker, so the closed-unmerged rule does not hide the drift.
     assert [[m, p, d] for m, p, d in calls() if m != "GET"] == [
         [
@@ -600,7 +661,7 @@ def test_assert_pr_labels_the_pr_and_tells_the_tracking_issue(
         [f"repos/{REPO}/issues/5/labels", {"labels": ["rdc", plan.LABEL]}],
         [
             f"repos/{REPO}/issues/7/comments",
-            {"body": "Draft PR #5 proposes a change for these metrics."},
+            {"body": "Draft PR #5 proposes a change for the metrics it lists."},
         ],
         [f"repos/{REPO}/pulls/5/requested_reviewers", {"reviewers": ["alice", "bob"]}],
     ]
@@ -858,9 +919,18 @@ def test_check_summary_refuses_malformed_hashes_and_fields():
         "base_sha": SHA,
         "drift16": c.drift16(["GPU_A"]),
     }
-    cli.check_summary(dict(good, patch_sha16="0123456789abcdef"), plan_data, True)
+    patched = dict(good, patch_sha16="0123456789abcdef", files_sha256={c.ALLOWED[0]: "0" * 64})
+    cli.check_summary(patched, plan_data, True)
     with pytest.raises(c.StepError, match="patch hash"):
-        cli.check_summary(dict(good, patch_sha16="0123; rm -rf /"), plan_data, True)
+        cli.check_summary(dict(patched, patch_sha16="0123; rm -rf /"), plan_data, True)
+    for bad in ({"README.md": "0" * 64}, {c.ALLOWED[0]: "0" * 63}, [c.ALLOWED[0]]):
+        with pytest.raises(c.StepError, match="file hashes are malformed"):
+            cli.check_summary(dict(patched, files_sha256=bad), plan_data, True)
+    # A patch names the commit and the file hashes publish checks the applied files against.
+    for key in ("base_sha", "files_sha256"):
+        rest = {k: v for k, v in patched.items() if k != key}
+        with pytest.raises(c.StepError, match="must name its base commit and file hashes"):
+            cli.check_summary(rest, plan_data, False)
     with pytest.raises(c.StepError, match="malformed field"):
         cli.check_summary(dict(good, decisions=[{"rdc_field": "RDC_FI_X`"}]), plan_data, True)
 
@@ -929,6 +999,57 @@ def test_publish_of_another_branchs_run_writes_only_its_run_summary(tmp_path, mo
         monkeypatch.setenv("AGENT_RESULT", result)
         cli.cmd_publish(args)
         assert calls[-1] == (REPO, "9", "", attempt), result
+
+
+@pytest.mark.parametrize("tracks,word", [(["GPU_A"], "Closes"), (["GPU_B"], "Refs")])
+def test_publish_closes_the_issue_only_when_it_tracks_this_set(tmp_path, monkeypatch, tracks, word):
+    import argparse
+
+    import dme_rdc_sync_agent as cli
+
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(
+        json.dumps({"handled": ["GPU_A"], "base_ref": "develop", "base_sha": SHA, "dme_sha": SHA})
+    )
+    patch = b"the patch"
+    summary = summary_for(
+        [IMPLEMENT],
+        dry_run=False,
+        drift16=c.drift16(["GPU_A"]),
+        patch_sha16=c.sha256_bytes(patch)[:16],
+        files_sha256={c.ALLOWED[0]: "0" * 64},
+    )
+    issue = {"number": 7, "body": c.issue_marker(tracks, "develop", "held", "2026-12-01")}
+    monkeypatch.setattr(publish, "base_is_ancestor", lambda *a: True)
+    monkeypatch.setattr(publish, "find_summary", lambda *a: (summary, patch))
+    monkeypatch.setattr(plan, "bot_prs", lambda *a: [])
+    monkeypatch.setattr(plan, "tracking_issue", lambda *a: issue)
+    monkeypatch.setattr(publish, "prepare", lambda *a: [c.ALLOWED[0]])
+    monkeypatch.setattr(publish, "commit", lambda *a: None)
+    monkeypatch.setattr(publish, "git", lambda *a, **k: SHA + "\n")
+    for k, v in {
+        "GITHUB_REPOSITORY": REPO,
+        "GITHUB_RUN_ID": "9",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_SHA": SHA,
+        "GITHUB_REF_NAME": "develop",
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "step.md"),
+        "AUTO_PUBLISH": "true",
+        "AGENT_RESULT": "success",
+    }.items():
+        monkeypatch.setenv(k, v)
+    args = argparse.Namespace(
+        work=str(tmp_path / "w"),
+        plan=str(plan_file),
+        publish_from="",
+        artifact_id="",
+        pr_allowed=True,
+        target=str(tmp_path / "t"),
+    )
+    assert cli.cmd_publish(args) == 0
+    assert "pr_ready=true\n" in (tmp_path / "out").read_text()
+    assert f"\n{word} #7\n" in (tmp_path / "w" / "pr_body.md").read_text()
 
 
 def test_check_summary_refuses_a_malformed_base_or_decision_list():

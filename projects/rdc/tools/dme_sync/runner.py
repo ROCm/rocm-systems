@@ -235,7 +235,9 @@ class Runner:
 
     def _demangle(self, cwd: Path, names: list[str]) -> dict[str, str]:
         # Names go on the command line: root writes nothing into a directory the gate user used.
-        out: dict[str, str] = {}
+        # c++filt reads @name as a file of more names, even after "--": such a name stays.
+        out: dict[str, str] = {n: n for n in names if n.startswith("@")}
+        names = [n for n in names if not n.startswith("@")]
         for i in range(0, len(names), 400):
             batch = names[i : i + 400]
             # "--": a symbol named like an option (an asm label) must not change the others.

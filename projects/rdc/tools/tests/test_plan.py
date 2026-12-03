@@ -231,6 +231,9 @@ def test_skip_rules():
         ("held", 14, ""),
         ("gateway_error", 1, ""),
         ("sandbox_error", 1, ""),
+        # Dated after today: no run wrote it.
+        ("gates_failed", -1, ""),
+        ("held", -1, ""),
     ],
 )
 def test_issue_marker_retry_windows(outcome, days, skipped):

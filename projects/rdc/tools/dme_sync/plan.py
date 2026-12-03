@@ -239,9 +239,10 @@ def skip_reason(plan: dict, state: dict, today: dt.date) -> str:
                 age = (today - dt.date.fromisoformat(m["at"])).days
             except ValueError:
                 age = 10**6
-            if m["outcome"] in ("all_missing", "gates_failed") and age < FAILED_RETRY_DAYS:
+            # Runs date their markers in UTC, never after today: a later date holds nothing back.
+            if m["outcome"] in ("all_missing", "gates_failed") and 0 <= age < FAILED_RETRY_DAYS:
                 return "same_outcome"
-            if m["outcome"] == "held" and age < HELD_RETRY_DAYS:
+            if m["outcome"] == "held" and 0 <= age < HELD_RETRY_DAYS:
                 return "held"
     return ""
 
@@ -280,8 +281,8 @@ def _ours(pr: dict, base: str) -> bool:
 def bot_prs(repo: str, base: str, state: str) -> list[dict]:
     """This workflow's PRs against base. The pulls list returns at most 100 PRs and develop has
     hundreds open, so search finds the rest: every open PR of the app, and its closed PRs with
-    the label (every unmerged one: each drift set has its own). The newest page of the list covers PRs
-    the search index does not have yet."""
+    the label (every unmerged one: each drift set has its own). The newest page of the list
+    covers PRs the search index does not have yet."""
     found = {}
     recent = (
         f"repos/{repo}/pulls?state={state}&base={base}&per_page=100&sort=updated&direction=desc"

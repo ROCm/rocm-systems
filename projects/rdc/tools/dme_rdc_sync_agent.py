@@ -115,6 +115,7 @@ def cmd_plan(args) -> int:
             "handled",
             "deferred",
             "other_drift",
+            "drift_names",
             "drift",
             "drift16",
             "skip_reason",
@@ -240,6 +241,8 @@ def cmd_validate(args) -> int:
     wants_g4 = run is not None and (only is None or "G4" in only)
     base_values = driver.base_enum_values(Path(args.base), Path(args.scratch)) if wants_g4 else None
     res = gates.validate(ctx, only=only, base_values=base_values)
+    if "G4" in res and base_values is None:
+        res["G4"]["notes"].append("the base header's values were not read: pass --scratch")
     print(json.dumps(res, indent=2))
     return 0 if all(r["ok"] for r in res.values()) else 1
 
@@ -273,6 +276,9 @@ def check_summary(summary: dict, plan_data: dict, agent_path: bool) -> None:
     base_sha = summary.get("base_sha")
     if base_sha is not None and not (isinstance(base_sha, str) and c.SHA40_RE.fullmatch(base_sha)):
         raise c.StepError("the summary's base commit is malformed")
+    # prepare() checks the applied files against these hashes on the commit the gates ran on.
+    if sha16 is not None and (base_sha is None or hashes is None):
+        raise c.StepError("the summary of a patch must name its base commit and file hashes")
     decisions = summary.get("decisions") or []
     if not isinstance(decisions, list):
         raise c.StepError("the summary's decisions are not a list")
@@ -390,7 +396,7 @@ def cmd_assert_pr(args) -> int:
     if issue:
         publish.gh_post(
             f"repos/{repo}/issues/{issue['number']}/comments",
-            {"body": f"Draft PR #{args.number} proposes a change for these metrics."},
+            {"body": f"Draft PR #{args.number} proposes a change for the metrics it lists."},
         )
     reviewers = [r for r in env.get("REVIEWERS", "").replace(",", " ").split() if r]
     if reviewers:

@@ -490,6 +490,33 @@ def test_a_symbol_named_like_an_option_does_not_change_the_others(tmp_path):
     assert out == {"_ZN1a1bEv": "a::b()", "-p": "-p"}
 
 
+@pytest.mark.skipif(shutil.which("c++filt") is None, reason="needs c++filt")
+def test_a_symbol_named_like_a_response_file_is_not_read_as_one(tmp_path):
+    from conftest import REPO
+
+    # c++filt reads @name as a file of more names, even after "--".
+    (tmp_path / "names").write_text("_ZN1c1dEv\n")
+    r = runner.Runner(REPO, REPO, tmp_path)
+    out = r._demangle(tmp_path, ["_ZN1a1bEv", "@names"])
+    assert out == {"_ZN1a1bEv": "a::b()", "@names": "@names"}
+
+
+@pytest.mark.parametrize(
+    "requests,unanswered,want",
+    [
+        ([], 0, "agent_failed"),
+        ([3, 4], 2, "gateway_error"),
+        ([0, 0], 0, "agent_failed"),
+        ([3, 0], 1, "agent_failed"),
+        ([3, 0], 0, "gates_failed"),
+        ([5], 0, "gates_failed"),
+    ],
+)
+def test_only_a_round_the_gateway_answered_counts_against_the_change(requests, unanswered, want):
+    state = driver.State(rounds=len(requests), requests=requests, unanswered=unanswered)
+    assert driver.failed_outcome(state)[0] == want
+
+
 @pytest.mark.skipif(shutil.which("g++") is None, reason="needs g++")
 def test_base_enum_values_reads_the_header(tmp_path):
     from conftest import REPO
@@ -502,7 +529,6 @@ def test_local_validate_gives_g4_the_base_values(tmp_path, monkeypatch):
     import argparse
 
     import dme_rdc_sync_agent as cli
-
     from dme_sync import gates
 
     seen = {}
@@ -520,3 +546,27 @@ def test_local_validate_gives_g4_the_base_values(tmp_path, monkeypatch):
     )
     assert cli.cmd_validate(args) == 0
     assert seen["v"] == {"RDC_FI_X": 7}
+
+
+def test_local_validate_without_scratch_says_g4_had_no_base_values(tmp_path, monkeypatch, capsys):
+    import argparse
+
+    import dme_rdc_sync_agent as cli
+    from dme_sync import gates
+
+    monkeypatch.setattr(
+        gates,
+        "validate",
+        lambda ctx, only=None, base_values=None: {"G4": {"ok": True, "errors": [], "notes": []}},
+    )
+    args = argparse.Namespace(
+        summary=None,
+        base=str(tmp_path),
+        head=str(tmp_path),
+        scratch=None,
+        metrics="GPU_A",
+        only=None,
+    )
+    assert cli.cmd_validate(args) == 0
+    notes = json.loads(capsys.readouterr().out)["G4"]["notes"]
+    assert notes == ["the base header's values were not read: pass --scratch"]
