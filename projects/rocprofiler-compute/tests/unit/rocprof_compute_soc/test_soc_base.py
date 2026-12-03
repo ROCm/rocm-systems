@@ -10,7 +10,7 @@ required.
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Type
 from unittest.mock import MagicMock, patch
 
 import common
@@ -22,6 +22,7 @@ from rocprof_compute_soc.soc_base import (
     OmniSoC_Base,
     ProfileMetric,
 )
+from rocprof_compute_soc.soc_gfx908 import gfx908_soc
 from utils.counters.allocator import reads_one_pass
 from utils.counters.counter_file import flat_counters_in_perfmon_file
 from utils.mi_gpu_spec import mi_gpu_specs
@@ -30,7 +31,6 @@ from utils.utils_common import (
     canonical_config_arch,
     iter_view_rows,
     load_views,
-    row_ids_as_metric_ids,
     row_metric_ids,
 )
 from utils.utils_counter_defs import extract_counters_and_variables
@@ -150,6 +150,7 @@ def offline_soc(
     filter_blocks: List[str],
     membw_analysis: bool,
     set_selected: Optional[str] = None,
+    soc_class: Type[OmniSoC_Base] = OmniSoC_Base,
 ) -> OmniSoC_Base:
     """OmniSoC_Base that detects counters from the analysis views without a GPU.
     With one XCD and one L2 bank, each TCC channel template expands to channel 0
@@ -167,7 +168,7 @@ def offline_soc(
         rocminfo_lines=None,
     )
     with patch("rocprof_compute_soc.soc_base.console_debug"):
-        soc = OmniSoC_Base(args, machine_specs)
+        soc = soc_class(args, machine_specs)
     soc.set_arch(gpu_arch)
     return soc
 
@@ -630,6 +631,21 @@ def test_post_profiling_roofline_gating(
 
 
 @pytest.mark.parametrize(
+    ("token", "fails"),
+    [("4", True), ("04.1", True), ("roof", True), ("4.1.1", False), ("toy.bw", False)],
+)
+def test_gfx908_rejects_only_the_roofline_block(monkeypatch, token, fails):
+    """gfx908 has no roofline benchmark: selecting the roofline block, a table of it
+    or its alias fails, but a metric that a roofline row shows does not."""
+    common.use_toy_views(monkeypatch, "gfx908")
+    soc = offline_soc("gfx908", [token], False, soc_class=gfx908_soc)
+    monkeypatch.setattr(soc, "perfmon_filter", lambda: [token])
+    error = common.patch_console(monkeypatch, "rocprof_compute_soc.soc_gfx908", "error")
+    soc.profiling_setup()
+    assert error["error"].called is fails
+
+
+@pytest.mark.parametrize(
     ("filter_blocks", "set_selected", "selected"),
     [
         pytest.param(["2.1.1"], None, True, id="row_whose_metric_roofline_shows"),
@@ -641,9 +657,7 @@ def test_roofline_selection_counts_a_row_as_its_metric(
     monkeypatch, filter_blocks: list[str], set_selected: Optional[str], selected: bool
 ) -> None:
     """A typed row id runs the roofline benchmark when the roofline panel shows its
-    metric, before and after profile saves it as that metric; a --set never does."""
+    metric, as the metric id profile saves for it does; a --set never does."""
     common.use_toy_views(monkeypatch)
     soc = offline_soc("gfx942", filter_blocks, False, set_selected)
-    assert soc.roofline_selected() is selected
-    soc.get_args().filter_blocks = row_ids_as_metric_ids(filter_blocks, "gfx942")
     assert soc.roofline_selected() is selected

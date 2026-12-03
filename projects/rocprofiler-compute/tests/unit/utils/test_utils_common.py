@@ -1409,16 +1409,6 @@ def test_roofline_selection(monkeypatch, filter_blocks, selects):
 
 
 @pytest.mark.parametrize(
-    ("token", "names_block"),
-    [("4", True), ("04.1", True), ("roof", True), ("4.1.1", False), ("toy.bw", False)],
-)
-def test_only_the_roofline_block_or_table_names_it(monkeypatch, token, names_block):
-    """gfx908 rejects selecting the roofline block, but not a metric it shows."""
-    common.use_toy_views(monkeypatch)
-    assert utils_common.names_roofline_block([token], "gfx942") is names_block
-
-
-@pytest.mark.parametrize(
     ("token", "only_membw"),
     [
         ("30", True),
@@ -1436,24 +1426,13 @@ def test_membw_analysis_selection(monkeypatch, token, only_membw):
     assert utils_common.selects_only_membw_analysis(token, "gfx942") is only_membw
 
 
-def test_view_row_index_maps_ids_both_ways(monkeypatch):
-    """A metric id maps to every row that shows it, a row to each metric it shows (one
-    per column for a row with columns), and a block, table or row id to the metrics of
-    its rows."""
-    common.use_toy_views(monkeypatch)
-    index = ViewRowIndex.for_arch("gfx942")
-    assert index.rows_of("toy.flops") == ["2.1.1", "4.1.1"]
-    assert index.rows_of("toy.none") == []
-    assert index.metric_ids_of("11.2.0") == ["toy.unit_avg", "toy.unit_max"]
-    assert index.metric_ids_under("11") == ["toy.busy", "toy.unit_avg", "toy.unit_max"]
-    assert index.metric_ids_under("02.1") == ["toy.busy", "toy.flops"]
-    assert index.has_numeric_id("4.1.1") and not index.has_numeric_id("4.2")
-    assert index.alias_panels["roof"] == "4"
-
-
 def test_metric_ids_select_every_row_that_shows_them(monkeypatch):
-    """Aliases and numeric ids pass through."""
+    """Aliases and numeric ids pass through; a numeric id may have leading zeros."""
     common.use_toy_views(monkeypatch)
+    assert ViewRowIndex.for_arch("gfx942").metric_ids_under("02.1") == [
+        "toy.busy",
+        "toy.flops",
+    ]
     assert expand_metric_ids(["toy.flops", "sol", "11.1.0"], "gfx942") == [
         "2.1.1",
         "4.1.1",
