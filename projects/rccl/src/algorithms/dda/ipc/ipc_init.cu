@@ -102,43 +102,46 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   if (scratch != nullptr) ncclAllocTrack(comm->cudaDev, bytes, "ncclDdaIpcCommInit");
 
   auto handler = std::make_unique<ncclIpcMemHandler>(comm->bootstrap, comm->rank, comm->nRanks);
+  // From here a local failure still joins every exchange and the ready allgather, as its peers do.
   bool localOk = handler->addSelfDeviceMemPtr(scratch) == ncclSuccess;
   if (handler->exchangeMemPtrs() != ncclSuccess) {
     WARN("ncclDdaIpcCommInit: exchangeMemPtrs failed");
     localOk = false;
   }
 
-  auto cudaOk = [](cudaError_t error, const char* what) {
-    if (CUDACLEARERROR(error) != cudaSuccess) {
-      WARN("ncclDdaIpcCommInit: %s failed: %s", what, cudaGetErrorString(error));
+  auto cudaOk = [](cudaError_t err, const char* what) {
+    if (CUDACLEARERROR(err) != cudaSuccess) {
+      WARN("ncclDdaIpcCommInit: %s failed: %s", what, cudaGetErrorString(err));
       return false;
     }
     return true;
   };
 
+  // Device peer table: [0, kDdaNranks) scratch bases, [kDdaNranks, 2 * kDdaNranks) LL region bases (ddaLLRegion).
   void* peerDev = nullptr;
-  void* hostPtrs[kDdaNranks] = {};
-  bool tableOk = localOk && cudaOk(cudaMalloc(&peerDev, kDdaNranks * sizeof(void*)), "cudaMalloc(peer table)");
-  for (int peer = 0; tableOk && peer < kDdaNranks; ++peer) {
-    if (handler->getPeerDeviceMemPtr(peer, &hostPtrs[peer]) != ncclSuccess) {
+  void* h_ptrs[2 * kDdaNranks] = {};
+  bool tableOk = localOk && cudaOk(cudaMalloc(&peerDev, 2 * kDdaNranks * sizeof(void*)), "cudaMalloc(peer table)");
+  for (int i = 0; tableOk && i < kDdaNranks; ++i) {
+    if (handler->getPeerDeviceMemPtr(i, &h_ptrs[i]) != ncclSuccess) {
       WARN("ncclDdaIpcCommInit: getPeerDeviceMemPtr failed");
       tableOk = false;
+    } else {
+      h_ptrs[kDdaNranks + i] = static_cast<char*>(h_ptrs[i]) + (bytes - dda::common::kDdaIpcLLRegionBytes);
     }
   }
-  tableOk = tableOk && cudaOk(cudaMemcpy(peerDev, hostPtrs, kDdaNranks * sizeof(void*), cudaMemcpyHostToDevice),
+  tableOk = tableOk && cudaOk(cudaMemcpy(peerDev, h_ptrs, 2 * kDdaNranks * sizeof(void*), cudaMemcpyHostToDevice),
                               "cudaMemcpy(peer table)");
   if (tableOk && ncclCalloc(&comm->ddaPeerPtrsHost, kDdaNranks) != ncclSuccess) {
     WARN("ncclDdaIpcCommInit: OOM allocating host peer table");
     tableOk = false;
   }
   tableOk =
-    tableOk && cudaOk(cudaMemcpy(comm->ddaPeerPtrsHost, hostPtrs, kDdaNranks * sizeof(void*), cudaMemcpyHostToHost),
+    tableOk && cudaOk(cudaMemcpy(comm->ddaPeerPtrsHost, h_ptrs, kDdaNranks * sizeof(void*), cudaMemcpyHostToHost),
                       "cudaMemcpy(host peer table)");
 
   const int nBlocksMax = ddaMaxNBlocksForScratch();
   auto barrierPair = dda::common::IpcGpuBarrier::mallocAndInit(kDdaNranks, nBlocksMax, comm->rank, comm->bootstrap,
                                                                dda::common::DdaKernelParams{comm->abortFlagDev});
-  // From here on every rank reaches the ready allgather below, so a local failure cannot leave peers on DDA.
   DdaIpcBarrierState* barrierState = nullptr;
   if (!barrierPair.first || !barrierPair.first->initialized) {
     WARN("ncclDdaIpcCommInit: IpcGpuBarrier::mallocAndInit failed");
