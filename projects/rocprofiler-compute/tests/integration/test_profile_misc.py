@@ -53,6 +53,7 @@ def test_analyze_rocpd(
         KernelRooflineData,
         Metadata,
         MetricDefinition,
+        MetricValueDefinition,
         Workload,
         WorkloadMetricValue,
     )
@@ -60,6 +61,7 @@ def test_analyze_rocpd(
     table_name_map = {
         "compute_workload": Workload,
         "compute_metric_definition": MetricDefinition,
+        "compute_metric_value_definition": MetricValueDefinition,
         "compute_kernel_roofline_data": KernelRooflineData,
         "compute_dispatch": Dispatch,
         "compute_kernel": Kernel,

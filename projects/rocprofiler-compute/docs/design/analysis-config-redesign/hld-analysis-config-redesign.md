@@ -222,7 +222,7 @@ The current analysis config mixes four types of information in one file (see [Wh
 
 The proposed design separates these into distinct layers. Each layer owns one concern type and may only reference the layer(s) below it. Upward references are not permitted. Separating by file boundary is the simplest mechanism that makes the [[FR3]](#fr3--each-concern-type-should-be-separated-at-the-file-level) measurement ("a change to concern X touches only locations of type X") pass.
 
-Phase A changes no consumer: the analysis configs stay the production source, and a validator checks the metric library against them (see the [Phase A LLD](lld-phase-a-metric-library.md#stage-3----equivalence-with-the-analysis-configs)). At the cutover, an adapter, `views_to_panel_configs()`, translates the Layer 3 views into the structure the analysis pipeline expects, so the pipeline itself does not change; profile mode and the documentation pipeline read Layer 2 directly. This satisfies [[NFR1]](#nfr1--the-redesigned-config-structure-should-be-adoptable-incrementally) and allows migrating one layer at a time.
+Phase A changes no consumer: the analysis configs stay the production source, and a validator checks the metric library against them (see the [Phase A LLD](lld-phase-a-metric-library.md#stage-3----equivalence-with-the-analysis-configs)). At the cutover, an adapter, `views_to_panel_configs()`, translates the Layer 3 views into the structure the analysis pipeline expects, so the pipeline itself does not change; profile mode reads the metric ids of the views and their counters from Layer 2, and the documentation pipeline reads both layers. This satisfies [[NFR1]](#nfr1--the-redesigned-config-structure-should-be-adoptable-incrementally) and allows migrating one layer at a time.
 
 ```mermaid
 flowchart LR
@@ -251,6 +251,8 @@ flowchart LR
     L2 -.->|metric formulas, set membership| profile
     L2 -.->|metric descriptions| docs
     L3 -.->|view grouping + display| adapter -.-> analyze
+    L3 -.->|selected rows| profile
+    L3 -.->|view tables| docs
 ```
 > **Solid arrows** = layer references (each layer may only reference layers below it). **Dashed arrows** = consumers after the cutover; in Phase A every consumer reads the analysis configs.
 
@@ -444,14 +446,14 @@ Each change touches only the layer that owns the concern — satisfying the [[FR
 
 | Change | Files touched | Files not touched |
 |---|---|---|
-| Fix HBM Bandwidth formula | `metrics/memory/hbm_bandwidth.yaml` | `views/<arch>/0400_roofline.yaml`, `views/<arch>/0300_memory_chart.yaml`, `metrics/memory/l2_cache.yaml` |
-| Rename "HBM Bandwidth" to "HBM BW" | `metrics/memory/hbm_bandwidth.yaml` (`name` field only) | `views/<arch>/0400_roofline.yaml`, `views/<arch>/0300_memory_chart.yaml` (reference `id`, not `name`) |
-| Show "HBM BW" in roofline but "HBM Bandwidth" in memory chart | `views/<arch>/0400_roofline.yaml` (`label: "HBM BW"` on `fabric.hbm_bw`) | `metrics/memory/hbm_bandwidth.yaml`, `views/<arch>/0300_memory_chart.yaml` |
-| Change how roofline is rendered | `views/<arch>/0400_roofline.yaml` | `metrics/memory/hbm_bandwidth.yaml`, `metrics/memory/l2_cache.yaml` |
-| Fix L2 Hit formula for CDNA (Case A) | `metrics/memory/l2_cache.yaml` (CDNA family base definition only) | `views/<arch>/0300_memory_chart.yaml` |
-| Add a new RDNA-only metric (Case B) | `metrics/memory/l2_cache.yaml` (new entry), `views/gfx115x/0300_memory_chart.yaml` | `views/gfx942/0300_memory_chart.yaml`, `metrics/memory/hbm_bandwidth.yaml` |
-| Add a gfx950-only metric to roofline | `metrics/memory/hbm_bandwidth.yaml` (new entry), `views/gfx950/0400_roofline.yaml` (new id) | `views/gfx942/0400_roofline.yaml`, `views/<arch>/0300_memory_chart.yaml` |
-| Add a new gfx950-only view | new `metrics/memory/mem_bw.yaml`, new `views/gfx950/<file>.yaml` | `views/<arch>/0400_roofline.yaml`, `views/<arch>/0300_memory_chart.yaml` |
+| Fix HBM Bandwidth formula | `metric_library/<arch>/fabric.yaml` | `views/<arch>/0400_roofline.yaml`, `views/<arch>/0300_memory_chart.yaml`, `metric_library/<arch>/l2.yaml` |
+| Rename "HBM Bandwidth" to "HBM BW" | `metric_library/<arch>/fabric.yaml` (`name` field only) | `views/<arch>/0400_roofline.yaml`, `views/<arch>/0300_memory_chart.yaml` (reference `id`, not `name`) |
+| Show "HBM BW" in roofline but "HBM Bandwidth" in memory chart | `views/<arch>/0400_roofline.yaml` (`label: "HBM BW"` on `fabric.hbm_bw`) | `metric_library/<arch>/fabric.yaml`, `views/<arch>/0300_memory_chart.yaml` |
+| Change how roofline is rendered | `views/<arch>/0400_roofline.yaml` | `metric_library/<arch>/fabric.yaml`, `metric_library/<arch>/l2.yaml` |
+| Fix L2 Hit formula for CDNA (Case A) | `metric_library/gfx908/l2.yaml` (CDNA family base definition only) | `views/<arch>/0300_memory_chart.yaml` |
+| Add a new RDNA-only metric (Case B) | `metric_library/gfx115x/l2.yaml` (new entry), `views/gfx115x/0300_memory_chart.yaml` | `views/gfx942/0300_memory_chart.yaml`, `metric_library/<arch>/fabric.yaml` |
+| Add a gfx950-only metric to roofline | `metric_library/gfx950/fabric.yaml` (new entry), `views/gfx950/0400_roofline.yaml` (new id) | `views/gfx942/0400_roofline.yaml`, `views/<arch>/0300_memory_chart.yaml` |
+| Add a new gfx950-only view | new metrics in `metric_library/gfx950/`, new `views/gfx950/<file>.yaml` | `views/<arch>/0400_roofline.yaml`, `views/<arch>/0300_memory_chart.yaml` |
 
 
 ## Implementation phases

@@ -34,6 +34,7 @@ from utils.utils_common import (
     get_job_rank_and_size,
     is_only_pc_sampling,
     print_status,
+    selects_only_membw_analysis,
 )
 from utils.utils_exceptions import (
     ExecutableNotFoundError,
@@ -123,9 +124,7 @@ class RocProfCompute_Base:
 
         # Block 30 and block 21 require their respective experimental flags.
         for block_input in args.filter_blocks or []:
-            if block_input.startswith("30") and (
-                len(block_input) == 2 or block_input[2] == "."
-            ):
+            if selects_only_membw_analysis(block_input, self._soc.get_arch()):
                 if not getattr(args, "membw_analysis", False) or not getattr(
                     args, "experimental", False
                 ):

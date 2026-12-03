@@ -17,15 +17,22 @@ import pytest
 
 import utils.utils_common as utils_common
 from utils.utils_common import (
+    ViewRowIndex,
     canonical_config_arch,
     convert_filter_blocks_to_panel_ids,
     expand_metric_ids,
-    metric_placements,
+    reject_unknown_metric_ids,
     row_ids_as_metric_ids,
     warn_numeric_metric_ids,
 )
 
 LISTED_METRIC_IDS = ["0", "2", "2.1", "2.1.0", "2.1.1", "18", "18.1", "18.1.0", "18.2"]
+# The metric ids of the rows of LISTED_METRIC_IDS
+LISTED_ROW_METRIC_IDS = {
+    "2.1.0": ["compute.valu_util"],
+    "2.1.1": ["compute.valu_insts"],
+    "18.1.0": ["toy.a", "toy.b"],
+}
 LISTED_METRIC_DETAILS = {
     "0": ("Top Stats", "", ""),
     "2": ("System Speed-of-Light", "", ""),
@@ -1220,8 +1227,13 @@ def test_select_listed_ids_rejects_invalid_selection(selection):
 
 
 def test_format_metric_tables():
+    """Each row shows its metric ids, then its numeric id."""
     output = utils_common.format_metric_tables(
-        LISTED_METRIC_DETAILS, LISTED_METRIC_IDS, {"2": "sol"}, terminal_width=100
+        LISTED_METRIC_DETAILS,
+        LISTED_METRIC_IDS,
+        {"2": "sol"},
+        LISTED_ROW_METRIC_IDS.get,
+        terminal_width=120,
     )
     lines = output.splitlines()
 
@@ -1231,9 +1243,14 @@ def test_format_metric_tables():
     assert "18.1 Aggregate Stats" in lines
     assert not any(line.startswith("18.2") for line in lines)
     # The long description wraps to fit the terminal width
-    assert max(len(line) for line in lines) <= 100
-    row_start = next(i for i, line in enumerate(lines) if line.startswith("| 2.1.0 "))
-    assert lines[row_start + 1].startswith("|           | ")
+    assert max(len(line) for line in lines) <= 120
+    row_start = next(i for i, line in enumerate(lines) if " | 2.1.0 " in line)
+    cells = [line.split("|")[1:3] for line in lines[row_start : row_start + 2]]
+    assert [[cell.strip() for cell in row] for row in cells] == [
+        ["compute.valu_util", "2.1.0"],
+        ["", ""],
+    ]
+    assert "| toy.a, toy.b " in output
 
 
 # =============================================================================
@@ -1363,83 +1380,114 @@ def test_is_gfx1250_matches_only_the_supported_architecture():
 @pytest.mark.parametrize(
     ("filter_blocks", "selects"),
     [
-        (None, True),
-        ([], True),
-        (["4"], True),
-        (["roof"], True),
-        (["4.1.1"], True),
-        (["2", "4"], True),
-        (["2", "sol"], False),
-        (["40"], False),
-    ],
-    ids=[
-        "none",
-        "empty",
-        "block_4",
-        "alias",
-        "roofline_metric",
-        "with_other_block",
-        "no_roofline",
-        "block_40",
+        pytest.param(None, True, id="none"),
+        pytest.param([], True, id="empty"),
+        pytest.param(["4"], True, id="block_4"),
+        pytest.param(["4.1"], True, id="table"),
+        pytest.param(["roof"], True, id="alias"),
+        pytest.param(["toy.bw"], True, id="metric_only_roofline_shows"),
+        pytest.param(["toy.flops"], True, id="metric_roofline_also_shows"),
+        pytest.param(["2.1.1"], False, id="row_of_another_block"),
+        pytest.param(["2", "sol"], False, id="no_roofline"),
+        pytest.param(["40"], False, id="block_40"),
     ],
 )
-def test_roofline_selection(filter_blocks, selects):
-    """4, 4.x and the roof alias all count as roofline."""
-    assert utils_common.selects_roofline(filter_blocks) is selects
+def test_roofline_selection(monkeypatch, filter_blocks, selects):
+    """Roofline is selected by anything that reaches its panel."""
+    common.use_toy_views(monkeypatch)
+    assert utils_common.selects_roofline(filter_blocks, "gfx942") is selects
 
 
-def test_metric_ids_select_every_row_that_shows_them():
-    """compute.salu_util is in Speed of Light and Compute Pipeline on gfx942; aliases
-    and numeric ids pass through."""
-    assert expand_metric_ids(["compute.salu_util", "lds", "11.2.3"], "gfx942") == [
-        "2.1.7",
-        "11.2.2",
-        "lds",
-        "11.2.3",
+@pytest.mark.parametrize(
+    ("token", "names_block"),
+    [("4", True), ("04.1", True), ("roof", True), ("4.1.1", False), ("toy.bw", False)],
+)
+def test_only_the_roofline_block_or_table_names_it(monkeypatch, token, names_block):
+    """gfx908 rejects selecting the roofline block, but not a metric it shows."""
+    common.use_toy_views(monkeypatch)
+    assert utils_common.names_roofline_block([token], "gfx942") is names_block
+
+
+@pytest.mark.parametrize(
+    ("token", "only_membw"),
+    [
+        ("30", True),
+        ("30.1", True),
+        ("membw", True),
+        ("toy.stall", True),
+        ("30.1.0", True),
+        ("toy.busy", False),
+        ("2", False),
+    ],
+)
+def test_membw_analysis_selection(monkeypatch, token, only_membw):
+    """A token that selects only Memory Bandwidth Analysis rows needs its flags."""
+    common.use_toy_views(monkeypatch)
+    assert utils_common.selects_only_membw_analysis(token, "gfx942") is only_membw
+
+
+def test_view_row_index_maps_ids_both_ways(monkeypatch):
+    """A metric id maps to every row that shows it, a row to each metric it shows (one
+    per column for a row with columns), and a block, table or row id to the metrics of
+    its rows."""
+    common.use_toy_views(monkeypatch)
+    index = ViewRowIndex.for_arch("gfx942")
+    assert index.rows_of("toy.flops") == ["2.1.1", "4.1.1"]
+    assert index.rows_of("toy.none") == []
+    assert index.metric_ids_of("11.2.0") == ["toy.unit_avg", "toy.unit_max"]
+    assert index.metric_ids_under("11") == ["toy.busy", "toy.unit_avg", "toy.unit_max"]
+    assert index.metric_ids_under("02.1") == ["toy.busy", "toy.flops"]
+    assert index.has_numeric_id("4.1.1") and not index.has_numeric_id("4.2")
+    assert index.alias_panels["roof"] == "4"
+
+
+def test_metric_ids_select_every_row_that_shows_them(monkeypatch):
+    """Aliases and numeric ids pass through."""
+    common.use_toy_views(monkeypatch)
+    assert expand_metric_ids(["toy.flops", "sol", "11.1.0"], "gfx942") == [
+        "2.1.1",
+        "4.1.1",
+        "sol",
+        "11.1.0",
     ]
-    assert convert_filter_blocks_to_panel_ids(["compute.salu_util"], "gfx942") == {
-        200,
-        1100,
-    }
+    assert convert_filter_blocks_to_panel_ids(["toy.busy"], "gfx942") == {200, 1100}
 
 
 def test_saved_row_id_of_a_left_out_row_keeps_its_panel(monkeypatch):
-    """gfx908 Speed of Light 2.1.0 has no metric, so the views leave it out; a workload
-    saved with -b 2.1.0 still shows panel 2, without a warning."""
-    warning = common.patch_console(monkeypatch, "utils.utils_common", "warning")
-    assert convert_filter_blocks_to_panel_ids(["2.1.0", "lds"], "gfx908") == {200, 1200}
-    warning["warning"].assert_not_called()
+    """A workload saved with a row id the views no longer have still shows its panel."""
+    common.use_toy_views(monkeypatch)
+    assert convert_filter_blocks_to_panel_ids(["2.1.5", "cu"], "gfx942") == {200, 1100}
 
 
 def test_unknown_metric_id_names_the_id_and_arch(monkeypatch):
-    """gfx1151 (gfx115x views) has no SALU utilization metric."""
+    common.use_toy_views(monkeypatch, "gfx1151")
     error = common.patch_console(monkeypatch, "utils.utils_common", "error")["error"]
-    assert metric_placements("compute.salu_util", "gfx1151") == []
+    reject_unknown_metric_ids(["sol", "toy.busy", "toy.none"], "gfx1151")
     message = error.call_args.args[0]
-    assert "'compute.salu_util'" in message and "gfx115x" in message
+    assert "'toy.none'" in message and "gfx115x" in message
 
 
-def test_typed_numeric_row_ids_are_the_ids_analyze_shows(monkeypatch):
-    """gfx908's views leave out the Speed of Light rows without a metric, so view row
-    2.1.7 shows vL1D hit rate (panel file row 2.1.16). A typed row id means the view
-    row; block and table ids are not deprecated, a row id is, naming its metric id."""
+def test_typed_numeric_row_ids_are_deprecated(monkeypatch):
+    """Block and table ids are not deprecated; a row id is, naming its metric ids."""
+    common.use_toy_views(monkeypatch)
     warning = common.patch_console(monkeypatch, "utils.utils_common", "warning")
-    tokens = ["11", "11.2", "2.1.7", "lds"]
-    assert expand_metric_ids(tokens, "gfx908") == tokens
-    warn_numeric_metric_ids(tokens, "gfx908")
+    warn_numeric_metric_ids(["11", "11.2", "2.1.1", "11.2.0", "sol"], "gfx942")
     assert [call.args[0] for call in warning["warning"].call_args_list] == [
-        "Numeric metric id '2.1.7' is deprecated. Use 'vl1d.hit_rate' instead.",
+        "Numeric metric id '2.1.1' is deprecated. Use 'toy.flops' instead.",
+        "Numeric metric id '11.2.0' is deprecated. Use 'toy.unit_avg' or "
+        "'toy.unit_max' instead.",
     ]
 
 
-def test_typed_row_ids_are_saved_as_metric_ids():
+def test_typed_row_ids_are_saved_as_metric_ids(monkeypatch):
     """Profile saves the metric ids of typed row ids, once each, so the workload keeps
     its rows when later views renumber them; other tokens stay as typed."""
-    tokens = ["11", "2.1.7", "lds", "compute.salu_util", "2.1.7", "99.9.9"]
-    assert row_ids_as_metric_ids(tokens, "gfx908") == [
+    common.use_toy_views(monkeypatch)
+    tokens = ["11", "2.1.1", "sol", "toy.busy", "4.1.1", "99.9.9"]
+    assert row_ids_as_metric_ids(tokens, "gfx942") == [
         "11",
-        "vl1d.hit_rate",
-        "lds",
-        "compute.salu_util",
+        "toy.flops",
+        "sol",
+        "toy.busy",
         "99.9.9",
     ]

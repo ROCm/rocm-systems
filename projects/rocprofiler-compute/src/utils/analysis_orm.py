@@ -14,7 +14,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Tuple, Type, Union
 
 from sqlalchemy import (
     JSON,
@@ -26,6 +26,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
     case,
     cast,
     create_engine,
@@ -48,7 +49,7 @@ from pc_sampling.source_snapshot_analysis import (
 from utils.logger import console_debug, console_error, console_warning
 
 PREFIX = "compute_"
-SCHEMA_VERSION = "2.5.0"
+SCHEMA_VERSION = "2.6.0"
 
 
 Base = declarative_base()
@@ -92,7 +93,9 @@ class MetricDefinition(Base):
         Integer, ForeignKey(f"{PREFIX}workload.workload_id"), nullable=False
     )
     name = Column(String)  # e.g. Wavefronts Num
-    metric_id = Column(String)  # e.g. 4.1.3
+    # Deprecated: the run-time position of the row, e.g. 4.1.3; use the metric
+    # library id of each value in metric_value_definition.
+    metric_id = Column(String)
     description = Column(Text)  # e.g. Number of wavefronts
     table_name = Column(String)  # e.g. Wavefront
     sub_table_name = Column(String)  # e.g. Wavefront stats
@@ -106,6 +109,29 @@ class MetricDefinition(Base):
     workload_metric_values = relationship(
         "WorkloadMetricValue", back_populates="metric"
     )
+    # Each value column of the metric can have a metric library id
+    value_definitions = relationship("MetricValueDefinition", back_populates="metric")
+
+
+class MetricValueDefinition(Base):
+    """The metric library id of one value column of a metric definition.
+
+    A row with a metric per column, such as a per-channel row, has a different id in
+    each column. Kernel and workload values join it by metric_uuid and value_name.
+    """
+
+    __tablename__ = f"{PREFIX}metric_value_definition"
+
+    metric_uuid = Column(
+        Integer,
+        ForeignKey(f"{PREFIX}metric_definition.metric_uuid"),
+        primary_key=True,
+    )
+    value_name = Column(String, primary_key=True)  # e.g. Avg, L2 Read
+    metric_library_id = Column(String, nullable=False)  # e.g. l2.hit_rate
+
+    # Value definition has one metric
+    metric = relationship("MetricDefinition", back_populates="value_definitions")
 
 
 class KernelRooflineData(Base):
@@ -1025,6 +1051,17 @@ class Database:
         )
 
     @staticmethod
+    def _value_definition_of(
+        value_class: Union[Type[KernelMetricValue], Type[WorkloadMetricValue]],
+    ) -> ColumnElement[Any]:
+        """Join condition of a kernel or workload metric value class with the
+        definition of its value column."""
+        return and_(
+            MetricValueDefinition.metric_uuid == value_class.metric_uuid,
+            MetricValueDefinition.value_name == value_class.value_name,
+        )
+
+    @staticmethod
     def _compile_view_sql() -> dict[str, str]:
         """Build and compile the analysis views to SQLite SQL strings."""
         median_sort_subquery = (
@@ -1157,12 +1194,17 @@ class Database:
                 KernelMetricValue.value_uuid.label("value_uuid"),
                 KernelMetricValue.value_name,
                 KernelMetricValue.value,
+                MetricValueDefinition.metric_library_id,
             )
             .select_from(MetricDefinition)
             .join(Workload, MetricDefinition.workload_id == Workload.workload_id)
             .join(
                 KernelMetricValue,
                 MetricDefinition.metric_uuid == KernelMetricValue.metric_uuid,
+            )
+            .outerjoin(
+                MetricValueDefinition,
+                Database._value_definition_of(KernelMetricValue),
             )
             .join(Kernel, KernelMetricValue.kernel_uuid == Kernel.kernel_uuid),
             "workload_metric": select(
@@ -1178,12 +1220,17 @@ class Database:
                 WorkloadMetricValue.value_uuid.label("value_uuid"),
                 WorkloadMetricValue.value_name,
                 WorkloadMetricValue.value,
+                MetricValueDefinition.metric_library_id,
             )
             .select_from(MetricDefinition)
             .join(Workload, MetricDefinition.workload_id == Workload.workload_id)
             .join(
                 WorkloadMetricValue,
                 MetricDefinition.metric_uuid == WorkloadMetricValue.metric_uuid,
+            )
+            .outerjoin(
+                MetricValueDefinition,
+                Database._value_definition_of(WorkloadMetricValue),
             ),
             # One row per sampled kernel. A kernel is keyed by its name, so the
             # instructions of all its processes and code objects merge into it.

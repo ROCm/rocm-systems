@@ -17,9 +17,11 @@ from threading import Thread
 from typing import Set
 from unittest.mock import Mock
 
+import config
 from memory_chart.loader import Layouts, PanelConfigs
 from rocprof_compute_soc.metric_library import loader
 from utils import csv_compression
+from utils.utils_common import ViewRowIndex, canonical_config_arch, views_from_files
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 src_candidate = os.path.join(ROOT, "src")
@@ -28,6 +30,96 @@ if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
 SINGLE_PASS_SET = "launch_stats"
+
+# Made-up view files of one arch for the -b id tests. toy.flops is in Speed of Light
+# (2.1.1) and Roofline (4.1.1), toy.busy in Speed of Light (2.1.0) and Compute (11.1.0),
+# and row 11.2.0 shows a metric per column.
+_TOY_HEADER = {"metric": "Metric", "avg": "Avg", "unit": "Unit"}
+TOY_VIEW_FILES = {
+    Path("0200_speed_of_light.yaml"): {
+        "view": "Speed of Light",
+        "alias": "sol",
+        "tables": [
+            {
+                "title": "Speed of Light",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.busy"}, {"metric": "toy.flops"}],
+            }
+        ],
+    },
+    Path("0400_roofline.yaml"): {
+        "view": "Roofline",
+        "alias": "roof",
+        "tables": [
+            {
+                "title": "Roofline Rates",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.bw"}, {"metric": "toy.flops"}],
+            }
+        ],
+    },
+    Path("1100_compute.yaml"): {
+        "view": "Compute",
+        "alias": "cu",
+        "tables": [
+            {
+                "title": "Pipeline",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.busy"}],
+            },
+            {
+                "title": "Per Unit",
+                "header": {"metric": "Metric", "avg": "Avg", "max": "Max"},
+                "metrics": [
+                    {
+                        "label": "Unit 0",
+                        "columns": {"avg": "toy.unit_avg", "max": "toy.unit_max"},
+                    }
+                ],
+            },
+        ],
+    },
+    Path("3000_memory_bandwidth.yaml"): {
+        "view": "Memory Bandwidth Analysis",
+        "alias": "membw",
+        "tables": [
+            {
+                "title": "Stalls",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.stall"}],
+            }
+        ],
+    },
+}
+
+
+def use_views(monkeypatch, views: dict, arch: str = "gfx942") -> None:
+    """Make the -b id lookups of arch read views."""
+    key = (canonical_config_arch(arch), config.analysis_views_dir)
+    monkeypatch.setattr(ViewRowIndex, "_by_arch", {key: ViewRowIndex(views)})
+
+
+def use_toy_views(monkeypatch, arch: str = "gfx942") -> None:
+    """Make the -b id lookups of arch read TOY_VIEW_FILES."""
+    use_views(monkeypatch, views_from_files(TOY_VIEW_FILES), arch)
+
+
+def use_toy_memory_chart_view(monkeypatch, arch: str, *metric_ids: str) -> None:
+    """Make the view row lookups of arch read a memory chart view whose rows 3.1.0,
+    3.1.1, ... show metric_ids."""
+    view = {
+        "view": "Memory Chart",
+        "tables": [
+            {
+                "title": "Memory Chart",
+                "header": {"metric": "Metric", "value": "Value", "unit": "Unit"},
+                "metrics": [{"metric": metric_id} for metric_id in metric_ids],
+            }
+        ],
+    }
+    views = views_from_files({Path("0300_memory_chart.yaml"): view})
+    use_views(monkeypatch, views, arch)
+
 
 SUPPORTED_ARCHS = {
     "gfx908": {"mi100": ["MI100"]},
