@@ -30,7 +30,9 @@
 namespace {
 bool g_ipcBarrierFails = false;
 int g_ipcBarrierNBlocks = -1;  // nBlocks of the last IpcGpuBarrier::mallocAndInit
-  ++g_ipcBarrierInits;
+int g_ipcBarrierInits = 0;
+bool g_exchangeFails = false;
+int g_exchanges = 0;
 }  // namespace
 
 // The real handler and barrier open HIP IPC handles; these hand back this rank's own pointers.
