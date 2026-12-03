@@ -214,7 +214,7 @@ numeric ID still selects the row at its position and prints a deprecation warnin
 names the row's string IDs:
 
 ```
-Numeric metric id '11.2.2' is deprecated. Use 'compute.salu_util' instead.
+WARNING Numeric metric id '11.2.2' is deprecated. Use 'compute.salu_util' instead.
 ```
 
 `convert_metric_id_to_panel_info()` remains during the deprecation window for
