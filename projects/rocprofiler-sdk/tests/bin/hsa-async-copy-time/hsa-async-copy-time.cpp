@@ -191,7 +191,7 @@ main(int argc, char** argv)
         h2d = h2d_mask & -h2d_mask;
     }
     d2h_mask &= ~h2d;
-    auto d2h = d2h_mask & -d2h_mask;
+    auto       d2h         = d2h_mask & -d2h_mask;
     const bool can_overlap = h2d && d2h;
     if(!can_overlap)
     {
@@ -214,14 +214,30 @@ main(int argc, char** argv)
             hsa_signal_store_screlease(signal, 2);
             hsa_signal_store_screlease(gate, 1);
             if(mode == 1) roctxProfilerPause(0);
-            HSA_CHECK(hsa_amd_memory_async_copy_on_engine(
-                dev, gpu_agent, host, cpu_agent, copy_bytes, 1, &gate, signal,
-                static_cast<hsa_amd_sdma_engine_id_t>(h2d), true));
+            HSA_CHECK(
+                hsa_amd_memory_async_copy_on_engine(dev,
+                                                    gpu_agent,
+                                                    host,
+                                                    cpu_agent,
+                                                    copy_bytes,
+                                                    1,
+                                                    &gate,
+                                                    signal,
+                                                    static_cast<hsa_amd_sdma_engine_id_t>(h2d),
+                                                    true));
             if(mode == 1) roctxProfilerResume(0);
             if(mode == 2) roctxProfilerPause(0);
-            HSA_CHECK(hsa_amd_memory_async_copy_on_engine(
-                other_host, cpu_agent, other_dev, gpu_agent, copy_bytes, 0, nullptr, signal,
-                static_cast<hsa_amd_sdma_engine_id_t>(d2h), true));
+            HSA_CHECK(
+                hsa_amd_memory_async_copy_on_engine(other_host,
+                                                    cpu_agent,
+                                                    other_dev,
+                                                    gpu_agent,
+                                                    copy_bytes,
+                                                    0,
+                                                    nullptr,
+                                                    signal,
+                                                    static_cast<hsa_amd_sdma_engine_id_t>(d2h),
+                                                    true));
             if(mode == 2) roctxProfilerResume(0);
             wait_for(signal, 2);
             auto first = query_time(signal, "overlap-first", mode != 2, previous.end);

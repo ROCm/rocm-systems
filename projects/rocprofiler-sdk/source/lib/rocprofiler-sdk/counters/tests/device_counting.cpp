@@ -424,7 +424,7 @@ protected:
         hsa_init();
         // Limit each barrier wait so a stalled dispatch fails the test before counter sampling.
         constexpr uint64_t barrier_timeout_seconds = 5;
-        uint64_t ticks_per_second = 0;
+        uint64_t           ticks_per_second        = 0;
         ASSERT_EQ(hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &ticks_per_second),
                   HSA_STATUS_SUCCESS);
         registration::init_logging();
@@ -606,10 +606,10 @@ protected:
                     // These short dispatches can retire without waking a blocked host waiter.
                     // Check the signal itself and report a genuinely unfinished barrier.
                     return hsa_signal_wait_scacquire(barrier_signal,
-                                                        HSA_SIGNAL_CONDITION_EQ,
-                                                        0,
-                                                        barrier_timeout_seconds * ticks_per_second,
-                                                        HSA_WAIT_STATE_ACTIVE) == 0;
+                                                     HSA_SIGNAL_CONDITION_EQ,
+                                                     0,
+                                                     barrier_timeout_seconds * ticks_per_second,
+                                                     HSA_WAIT_STATE_ACTIVE) == 0;
                 };
 
                 uint64_t last_sample_user_data = 0;
