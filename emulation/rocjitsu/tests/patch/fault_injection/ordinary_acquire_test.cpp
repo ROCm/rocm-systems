@@ -377,6 +377,57 @@ TEST_P(FaultOrdinaryAcquire, OriginalPollingLoopAndBoundedAddressBookkeepingAreR
   EXPECT_TRUE(prefix_found.value().sites().empty());
 }
 
+void check_polling_exit_wait(bool keep_body_wait,
+                             const std::vector<OrdinaryAcquireMember> &expected_waits) {
+  const std::span<const test::OrdinaryTargetCase> fixtures = test::kOrdinaryTargetCases;
+  const std::span<const test::OrdinaryTargetCase>::iterator fixture =
+      std::ranges::find_if(fixtures, [](const test::OrdinaryTargetCase &target) {
+        return target.target == ROCJITSU_CODE_TARGET_GFX1201 && target.wave == 64;
+      });
+  ASSERT_NE(fixture, fixtures.end());
+  std::vector<uint8_t> image = test::make_ordinary_poll_elf(*fixture);
+  const AmdGpuCodeObject layout(image.data(), image.size());
+  ASSERT_TRUE(layout.is_valid());
+  ASSERT_EQ(layout.text_sections().size(), 1u);
+  const Section &text = *layout.text_sections().front();
+  ASSERT_GE(text.size(), 52u);
+  uint8_t *code = image.data() + text.sectionOffset();
+  if (!keep_body_wait) {
+    const uint32_t nop = build_s_nop(0, fixture->arch).value();
+    std::memcpy(code + 12, &nop, sizeof(nop));
+  }
+  const uint32_t exit_wait = test::kOrdinaryWaitLoadZero;
+  std::memcpy(code + 24, &exit_wait, sizeof(exit_wait));
+
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  const FailureOr<OrdinaryAcquireInventory> found =
+      discover_ordinary_acquires(context, "test_kernel", error);
+  ASSERT_TRUE(found.succeeded()) << error.message;
+  ASSERT_EQ(found.value().sites().size(), 1u);
+  const OrdinaryAcquireSite &site = found.value().sites().front();
+  EXPECT_EQ(site.offset, 0u);
+  EXPECT_EQ(site.instruction_size, 12u);
+  EXPECT_EQ(site.form, "global_load_b32");
+  EXPECT_EQ(site.raw_scope, 2u);
+  EXPECT_EQ(site.path, OrdinaryAcquirePath::ExactSelfLoopExit);
+  EXPECT_EQ(site.polling_loop_header, 0u);
+  EXPECT_EQ(site.container_name, "test_kernel");
+  ASSERT_EQ(site.affected_owners.size(), 1u);
+  EXPECT_EQ(site.affected_owners.front().entry, "test_kernel");
+  const std::vector<OrdinaryAcquireMember> expected_cache = {{40, 12, "global_inv"}};
+  EXPECT_EQ(site.cache_members, expected_cache);
+  EXPECT_EQ(site.wait_members, expected_waits);
+}
+
+TEST(FaultOrdinaryAcquirePolling, ExitWaitAloneQualifiesTheLoopLoad) {
+  check_polling_exit_wait(false, {{24, 4, "s_wait_loadcnt"}});
+}
+
+TEST(FaultOrdinaryAcquirePolling, BodyAndExitWaitsAreRecordedInPathOrder) {
+  check_polling_exit_wait(true, {{12, 4, "s_wait_loadcnt"}, {24, 4, "s_wait_loadcnt"}});
+}
+
 TEST_P(FaultOrdinaryAcquire, WaitAndGapBoundsMatchTheOriginalQualifier) {
   const test::OrdinaryTargetCase &fixture = GetParam();
   for (size_t nops : {15u, 16u}) {
