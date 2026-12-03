@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#define CONSAN_PUBLICATION 1
+#include "lds_fixture_macros.s"
+
+.amdgcn_target CONSAN_TARGET
+.text
+.globl CONSAN_KERNEL
+.type CONSAN_KERNEL,@function
+.p2align 8
+CONSAN_KERNEL:
+  s_load_b64 s[4:5], s[0:1], 0
+  s_load_b64 s[6:7], s[0:1], 8
+  s_wait_kmcnt 0
+  s_mov_b32 vcc_lo, 0x12500001
+  s_mov_b32 exec_lo, 1
+  s_cmp_eq_u32 s0, s0
+  v_mov_b32 v2, s4
+  v_mov_b32 v3, s5
+  v_lshrrev_b32 v7, 3, v0
+  VECTOR_ADD v8, 10, v0
+  ds_store_b32 v7, v8
+  v_mov_b32 v4, 1
+  s_wait_loadcnt 0
+  s_wait_storecnt 0
+  global_wb scope:SCOPE_DEV
+  s_wait_storecnt 0
+  s_wait_loadcnt 0
+  s_wait_dscnt 0
+  s_wait_xcnt 0
+  global_atomic_add_u32 v5, v[2:3], v4, off th:TH_ATOMIC_RETURN scope:SCOPE_DEV
+  s_wait_loadcnt 0
+  global_inv scope:SCOPE_DEV
+  s_wait_loadcnt 0
+  s_wait_dscnt 0
+  s_cselect_b32 s8, vcc_lo, 0
+  v_mov_b32 v13, s8
+  global_store_b32 v7, v13, s[6:7] offset:12
+  v_mov_b32 v13, exec_lo
+  global_store_b32 v7, v13, s[6:7] offset:20
+  global_store_b32 v7, v5, s[6:7]
+  v_cmp_eq_u32 vcc_lo, 1, v5
+  s_cbranch_vccz .Ldone
+  v_mov_b32 v9, 0
+  ds_load_b32 v10, v9
+  ds_load_b32 v11, v9 offset:4
+  s_wait_dscnt 0
+  VECTOR_ADD v12, v10, v11
+  global_store_b32 v9, v12, s[6:7] offset:8
+.Ldone:
+  s_wait_storecnt 0
+  s_endpgm
+.Lkernel_end:
+.size CONSAN_KERNEL, .Lkernel_end-CONSAN_KERNEL
+consan_kernel_descriptor

@@ -308,6 +308,8 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
         return diagnostic.emit() << "selected entry declares native code ranges";
       }
       const Manifest &manifest = *entry.selected;
+      if (manifest.scope == ScopeKind::DevicePublication && image.entries.size() != 1)
+        return diagnostic.emit() << "device publication requires a single image entry";
       if (validate_manifest(manifest, diagnostic, limits).failed()) {
         return Result::failure();
       }

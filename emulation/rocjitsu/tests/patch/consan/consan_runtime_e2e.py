@@ -8,6 +8,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -89,6 +90,7 @@ TENSOR_TILES = {
 }
 
 CASES = (
+    'publication',
     *(
         f'{prefix}_{case}'
         for prefix in ('direct_lds', 'async_to_lds', 'async_from_lds')
@@ -346,10 +348,19 @@ class Driver:
             if self.args.case.startswith('wide_') and self.args.case.endswith('_high'):
                 argv.append('--high-lane')
             if self.args.launcher:
+                config = self.args.config
+                if self.args.case == 'publication':
+                    mix = json.loads(config.read_text())
+                    directory = self.directory / label
+                    directory.mkdir()
+                    mix['plugins'] = {'instruction-mix': {}}
+                    mix['sinks'] = {'types': ['file'], 'dir': str(directory)}
+                    config = directory / 'config.json'
+                    config.write_text(json.dumps(mix))
                 argv = [
                     str(self.args.launcher),
                     '--config',
-                    str(self.args.config),
+                    str(config),
                     '--',
                     *argv,
                 ]
@@ -525,7 +536,9 @@ class Driver:
         )
         mode = 'synchronized' if synchronized else ('defined' if defined else 'observe')
         wide = fixture_name.startswith('wide_')
-        if fixture_name.startswith(('transpose_', 'tensor_')):
+        if fixture_name == 'publication' or fixture_name.startswith(
+            ('transpose_', 'tensor_')
+        ):
             mode = fixture_name
         if fixture_name.startswith('uniform_b'):
             mode = (
@@ -584,6 +597,7 @@ class Driver:
         # target cannot pass that control without a matching device.
         if (
             fixture_name in SITE_SELECTION
+            or fixture_name == 'publication'
             or synchronized
             or wide
             or fixture_name.startswith(
@@ -1312,6 +1326,43 @@ class Driver:
         ] == expected_peer
 
     def assert_observations(self, decoded, fixture):
+        if fixture == 'publication':
+            if self.args.launcher:
+                for label in ('original-baseline', 'application'):
+                    path = self.directory / label / 'instruction-mix.log'
+                    (dispatch,) = (
+                        r
+                        for r in map(json.loads, path.read_text().splitlines())
+                        if r['record'] == 'dispatch'
+                    )
+                    assert dispatch['kernel_name'] == 'lds_producer_consumer'
+                    assert dispatch['waves_per_workgroup'] == 2
+                    assert (
+                        dispatch['mnemonics']['global_atomic_add_u32']['executions']
+                        == 2
+                    )
+            (execution,) = decoded['executions']
+            rows = execution['rows']
+            assert len(rows) == 2
+            output = (self.directory / 'application.stdout').read_text()
+            values = re.search(r'output=(\d+),(\d+)', output)
+            address = int(re.search(r'counter_address=(\d+)', output)[1])
+            assert sorted(int(values[i]) for i in (1, 2)) == [0, 1]
+            for wave, row in enumerate(rows):
+                old = int(values[wave + 1])
+                assert row['publication'] == [
+                    0x43535041,
+                    1,
+                    address,
+                    old,
+                    old + 1,
+                    1,
+                    1,
+                ]
+                assert [
+                    (record['offset'], record['mask']) for record in row['records']
+                ] == ([(wave * 4, 1)] + ([(0, 1), (4, 1)] if old else []))
+            return
         if fixture.startswith('tensor_pipeline_'):
             no_a, no_b = fixture.endswith('_no_a'), fixture.endswith('_no_b')
             loop = fixture.endswith('_loop')

@@ -160,6 +160,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       << (result.has_dual_ranges ? "multi_range_" : "single_range_")
       << (result.has_transpose ? "transpose_" : "")
       << (!result.scope                                            ? "mixed_scopes"
+          : *result.scope == ScopeKind::DevicePublication          ? "device_publication"
           : *result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
                                                                    : "no_sync_bounded_1d")
       << "\",\"lds_analysis\":\"" << (result.executions.empty() ? "not_performed" : "performed")
@@ -310,6 +311,22 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     }
     out << "],\"cross_wave_examples\":";
     write_examples(out, execution.cross_wave_examples);
+    if (!execution.publication_outcomes.empty() || !execution.possible_token_stores.empty()) {
+      out << ",\"possible_token_stores\":[";
+      for (size_t i = 0; i < execution.possible_token_stores.size(); ++i)
+        out << (i ? "," : "") << execution.possible_token_stores[i];
+      out << "],\"publication_outcomes\":[";
+      for (size_t i = 0; i < execution.publication_outcomes.size(); ++i) {
+        const auto &event = execution.publication_outcomes[i];
+        out << (i ? "," : "") << "{\"wave\":" << event.wave
+            << ",\"lane\":0,\"occurrence\":1,\"site\":" << event.site
+            << ",\"address\":" << event.address << ",\"width\":4,\"old\":" << event.old_value
+            << ",\"new\":" << event.new_value
+            << ",\"preceding_sequence\":" << event.preceding_sequence
+            << ",\"order\":\"acq_rel\",\"scope\":\"device\"}";
+      }
+      out << ']';
+    }
     out << ",\"unresolved_examples\":";
     write_examples(out, execution.unresolved_examples);
     out << ",\"ordered_examples\":";

@@ -11,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -53,6 +54,7 @@ inline constexpr uint32_t kReportHeaderBytes = 64;
 inline constexpr uint32_t kRowHeaderBytes = 64;
 inline constexpr uint32_t kAccessRecordBytes = 64;
 inline constexpr uint32_t kContextBytes = 64;
+inline constexpr uint32_t kPublicationBytes = 32;
 inline constexpr uint32_t kSyncRecordBytes = 32;
 inline constexpr uint32_t kSyncCapacity = 16;
 inline constexpr uint32_t kWorkgroupCapacity = 16;
@@ -62,8 +64,10 @@ constexpr uint64_t sync_offset(uint64_t sites, uint32_t quota = kAddressGroupsPe
   return kRowHeaderBytes + sites * quota * kAccessRecordBytes;
 }
 constexpr uint64_t report_row_bytes(uint64_t sites, bool has_barriers,
-                                    uint32_t quota = kAddressGroupsPerSite) {
-  return sync_offset(sites, quota) + (has_barriers ? kSyncCapacity * kSyncRecordBytes : 0);
+                                    uint32_t quota = kAddressGroupsPerSite,
+                                    bool publication = false) {
+  return (publication ? kPublicationBytes : 0) + sync_offset(sites, quota) +
+         (has_barriers ? kSyncCapacity * kSyncRecordBytes : 0);
 }
 inline constexpr std::array<KernargExtensionPayloadLayout, 1> kContextPointerPayloads = {
     {{.size = sizeof(uint64_t), .alignment = alignof(uint64_t)}}};
@@ -116,12 +120,24 @@ enum class ScopeKind : uint32_t {
   NativeLdsNoSynchronization = 1,
   NativeLdsWorkgroupBarrier = 2,
   NativeLdsWorkgroupBarrierLoop = 3,
-  ExecutionTrace = 4
+  ExecutionTrace = 4,
+  DevicePublication = 5
 };
 enum class BoundaryKind : uint32_t { Entry = 1, Exit = 2 };
 
 /// @brief GPU wire offsets; consumers never serialize native C++ struct layout.
 namespace wire {
+// One slot per wave for the single qualified device-scope acq_rel add-one site.
+inline constexpr uint32_t kPublicationCommit = 0;
+inline constexpr uint32_t kPublicationMask = 4;
+inline constexpr uint32_t kPublicationAddress = 8;
+inline constexpr uint32_t kPublicationOld = 16;
+inline constexpr uint32_t kPublicationNew = 20;
+inline constexpr uint32_t kPublicationSequence = 24;
+inline constexpr uint32_t kPublicationOccurrence = 28;
+inline constexpr uint32_t kPublicationRecorded = 0x43535041;
+inline constexpr uint32_t kPublicationOverflow = 0x43535042;
+
 inline constexpr uint32_t kContextSerial = 0;
 inline constexpr uint32_t kContextEntry = 8;
 inline constexpr uint32_t kContextExcludedWorkgroups = 12;
@@ -401,6 +417,15 @@ struct ExcludedAccessSite {
   bool operator==(const ExcludedAccessSite &) const = default;
 };
 
+/// DevicePublication v1 encodes one aligned, returning U32 atomic addition by one,
+/// with a same-block device-scope release/acquire recipe and its original ready wait.
+struct PublicationFacts {
+  uint64_t atomic_offset = 0;
+  // Every other admitted instruction that could modify global memory.
+  std::vector<uint64_t> possible_stores = {};
+  bool operator==(const PublicationFacts &) const = default;
+};
+
 /// @brief Owning static handoff shared by AOT, runtime and offline readers.
 /// @details This subset admits one entry, dynamically sized wave rows, native LDS
 /// single-range Read/Write, qualified full workgroup barriers, no private frame
@@ -422,6 +447,7 @@ public:
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
   std::vector<BoundaryFacts> boundaries;
+  std::optional<PublicationFacts> publication = {};
   // The resolved number of access slots per site in each wave row.
   uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};

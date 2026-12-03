@@ -35,6 +35,31 @@
 namespace rocjitsu::consan {
 namespace {
 
+#ifdef CONSAN_FIXTURE_DIR
+TEST(ConSanPublication, RequiresPristineReadyWaitReleaseScopeAndLiveAddressPair) {
+  const auto bytes = test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication"));
+  const auto &target = *target_profile("gfx1250");
+  InputError error;
+  auto original = build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  const auto &program = original.value();
+  ASSERT_TRUE(program.publication);
+  ASSERT_EQ(program.publication->possible_stores.size(), 4u);
+  const size_t rmw = program.text_file_offset + program.publication->atomic_offset;
+  // The native source uses device scope, separate v5 result / v[2:3] address,
+  // an original ready wait and a release-side device writeback.
+  for (const auto &[displacement, toggled] : std::array<std::pair<int, uint32_t>, 5>{
+           {{12, 1}, {4, 1u << 18}, {4, 5 ^ 2}, {-24, 1u << 18}, {-8, 1}}}) {
+    auto altered = bytes;
+    auto word = wire::read_u32(altered, rmw + displacement);
+    ASSERT_TRUE(word);
+    wire::write_u32(altered, rmw + displacement, *word ^ toggled);
+    EXPECT_TRUE(build_input_program(altered, target, "lds_producer_consumer", error).failed());
+    EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization);
+  }
+}
+#endif
+
 #ifdef CONSAN_MULTI_ENTRY_FIXTURE
 class ConSanPrepareImage : public ::testing::Test {
 protected:

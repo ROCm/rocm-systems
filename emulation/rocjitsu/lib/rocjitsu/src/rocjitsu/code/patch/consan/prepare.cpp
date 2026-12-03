@@ -45,6 +45,8 @@ uint32_t workgroup_id_scalar(const InputProgram &program) {
 ScopeKind program_scope(const InputProgram &program) {
   if (program.scope == ScopeKind::ExecutionTrace)
     return ScopeKind::ExecutionTrace;
+  if (program.publication)
+    return ScopeKind::DevicePublication;
   return program.barriers.empty() ? ScopeKind::NativeLdsNoSynchronization
                                   : (program.repeated ? ScopeKind::NativeLdsWorkgroupBarrierLoop
                                                       : ScopeKind::NativeLdsWorkgroupBarrier);
@@ -113,6 +115,7 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
   manifest.site_selection = program.site_selection;
   manifest.excluded_sites = program.excluded_sites;
   manifest.flat_exclusions = program.flat_exclusions;
+  manifest.publication = program.publication;
   manifest.target = program.target->id;
   manifest.wave_size = program.wave_size;
   manifest.code_object_abi = 5;
@@ -234,6 +237,15 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
     }
     add(access.original_offset, InstrumentationKind::BeforeInst, symbol, std::move(args));
   }
+  if (program.publication) {
+    auto args = context_args;
+    args.push_back(probe_arg_vgpr(program.publication_address));
+    args.push_back(probe_arg_vgpr(program.publication_address + 1));
+    args.push_back(probe_arg_vgpr(program.publication_result));
+    args.push_back({ProbeArgSource::AnchorExecLo});
+    add(program.publication->atomic_offset + 12, InstrumentationKind::AfterInst,
+        "rj_consan_publication", std::move(args));
+  }
   // Advance phase only after the unchanged guest wait completes. Recording at
   // the signal or before the wait could certify ordering before synchronization.
   for (uint32_t group = 0; group < program.barriers.size(); ++group) {
@@ -283,6 +295,16 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
       if (!add_boundary(InstrumentationKind::KernelExit, offset))
         return reject(error, "SBI omitted an entry-owned trace exit");
     return Result::success();
+  }
+  if (program.publication) {
+    const auto mapping = std::ranges::find_if(sites, [&](const InstrumentedSite &site) {
+      return site.kind == InstrumentationKind::AfterInst &&
+             site.original_offset == program.publication->atomic_offset + 12;
+    });
+    if (mapping == sites.end() || mapping->guest_size != 4 ||
+        mapping->instrumentation_offset != mapping->guest_offset + 4 ||
+        !mapping->instrumentation_size)
+      return reject(error, "missing post-ready publication mapping");
   }
   for (const NativeLdsAccess &access : program.accesses) {
     const std::vector<InstrumentedSite>::const_iterator mapping =
@@ -343,8 +365,9 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
 }
 
 FailureOr<PreparedArtifact> lower(const InputProgram &program, InputError &error) {
-  const FailureOr<uint32_t> stride = lds_race_row_stride(
-      program.accesses.size(), error, !program.barriers.empty(), program.address_groups_per_site);
+  const FailureOr<uint32_t> stride =
+      lds_race_row_stride(program.accesses.size(), error, !program.barriers.empty(),
+                          program.address_groups_per_site, program.publication.has_value());
   if (stride.failed()) {
     return Result::failure();
   }
@@ -572,7 +595,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
         program.scope == ScopeKind::ExecutionTrace
             ? FailureOr<uint32_t>(kRowHeaderBytes)
             : lds_race_row_stride(program.accesses.size(), error, !program.barriers.empty(),
-                                  program.address_groups_per_site);
+                                  program.address_groups_per_site, program.publication.has_value());
     if (stride.failed()) {
       return Result::failure();
     }
