@@ -122,56 +122,6 @@ struct MemoryWaitScoreboardTest : ::testing::Test {
   }
 };
 
-TEST_F(MemoryWaitScoreboardTest, DeferredRegisterHazardUsesIssueEvidenceAndWritebackLanes) {
-  ComputeUnitCore::Config config{};
-  config.arch = IsaFamily::Cdna4;
-  config.num_wf_slots = 1;
-  config.sgprs_per_wf = 104;
-  config.vgprs_per_wf = 32;
-  GpuMemory memory("deferred_mem");
-  L2Cache l2("deferred_l2");
-  std::unique_ptr<ComputeUnitCore> cu;
-  ASSERT_NO_FATAL_FAILURE(test::initialize_compute_unit(cu, "deferred_cu", config, &memory, &l2));
-  auto *wf = cu->dispatch_wf(0, 0x100, 32, 8);
-  ASSERT_NE(wf, nullptr);
-  auto decoder = Decoder::create(config.arch);
-  const auto words = cdna4::build_ds(cdna4::kDsReadB32Ds, {.addr = 0, .vdst = 4});
-  const auto decoded = decoder->decode_window(words);
-  ASSERT_TRUE(decoded.succeeded());
-  auto bind = [&](uint64_t pc) {
-    state.bind(
-        pc, &hazards,
-        [](void *p, const auto &h) { static_cast<decltype(hazards) *>(p)->push_back(h); },
-        decoded.value().get());
-  };
-  const RegisterRef reg{RegClass::VGPR, 4, 1};
-  bind(0x100);
-  MemoryWaitScoreboard::Event old{
-      state.issue(WaitCounterKind::Ds), 0x100, 7, reg, WaitCounterKind::Ds, 0xf};
-  old.ordered_overwrite = false;
-  old.writeback_lanes = 5;
-  state.add(old);
-  bind(0x200);
-  auto deferred = state.defer_write(reg);
-  ASSERT_EQ(deferred->producers.size(), 1u);
-  deferred->result = {
-      state.issue(WaitCounterKind::Load), 0x200, 7, reg, WaitCounterKind::Load, 0x3};
-  deferred->result.order = 0;
-  deferred->result.instruction = state.bound_instruction();
-  bind(0x300);
-  state.complete_deferred_write(*deferred, 3, *wf);
-  ASSERT_EQ(hazards.size(), 1u);
-  const auto &h = hazards.front();
-  EXPECT_TRUE(h.write);
-  EXPECT_EQ(h.lanes, 1u);
-  EXPECT_EQ(h.bytes, 3u);
-  EXPECT_EQ(h.consumer_pc, 0x200u);
-  ASSERT_TRUE(h.consumer_instruction);
-  EXPECT_EQ(h.consumer_instruction->pc(), 0x200u);
-  ASSERT_TRUE(h.producer.instruction);
-  EXPECT_EQ(h.producer.instruction->pc(), 0x100u);
-}
-
 TEST_F(MemoryWaitScoreboardTest, CdnaLegacyTrapReturnOnlyConsumesTheSavedPc) {
   for (auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
                     rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
@@ -9491,10 +9441,7 @@ TEST(MemoryWaitExecutionTest, DiagnosticBudgetsAndCountersAreIndependentAcrossCU
         0x200,
         {RegClass::VGPR, 0, 1},
         false,
-        0,
-        1,
-        0xf,
-        std::nullopt};
+        0};
     testing::internal::CaptureStderr();
     for (unsigned report = 0; report < 20; ++report) {
       ComputeUnitCore::report_memory_wait(wf, hazard);

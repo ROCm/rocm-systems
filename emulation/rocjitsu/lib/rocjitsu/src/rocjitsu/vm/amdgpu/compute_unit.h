@@ -1770,7 +1770,6 @@ protected:
   /// @param wf The issuing wavefront.
   VmAccessOutcome route_memory_inst(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                     uint64_t deferred_gds_sources = 0);
-  void bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst, Wavefront &wf);
   void track_memory_wait(Instruction &inst, Wavefront &wf, uint64_t *deferred_gds_sources);
   void lock_gds_sources(const Instruction &inst, Wavefront &wf, uint64_t sequence);
 

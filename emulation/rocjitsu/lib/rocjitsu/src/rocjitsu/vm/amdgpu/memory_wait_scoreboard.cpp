@@ -1744,8 +1744,6 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
 }
 
 void MemoryWaitScoreboard::clear() {
-  instruction_.reset();
-  observing_ = false;
   events_.clear();
   superseded_.clear();
   pending_scalar_ = false;
@@ -2069,9 +2067,6 @@ void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
   if (!event.lanes || !event.bytes || !event.reg.width) {
     return;
   }
-  if (!event.instruction && instruction_ && event.pc == pc_) {
-    event.instruction = instruction_;
-  }
   if (event.reg.cls == RegClass::VGPR && wave_ && wave_->shared_vgprs().count) {
     const auto shared = wave_->logical_shared_vgprs();
     const unsigned begin = event.reg.index, end = begin + event.reg.width;
@@ -2379,16 +2374,12 @@ MemoryWaitScoreboard::defer_write(RegisterRef reg) const {
   return write;
 }
 
-void MemoryWaitScoreboard::complete_deferred_write(DeferredWrite &write, uint64_t lanes,
-                                                   const Wavefront &wave) {
+void MemoryWaitScoreboard::complete_deferred_write(DeferredWrite &write, uint64_t lanes) {
   auto &result = write.result;
   result.lanes &= lanes;
   if (result.lanes && !write.producers.empty()) {
     check_pending(pending_.canonical(result.reg), result.lanes, result.bytes, true,
                   {result.order, result.writeback}, &write);
-    if (wave.instruction_execution_failed()) {
-      return;
-    }
   }
   add(result, write.ordered_native_result);
 }
@@ -2401,22 +2392,16 @@ void MemoryWaitScoreboard::access_pending(RegisterRef reg, uint64_t lanes, uint8
 void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
                                          WriteOrder ordered_write_order,
                                          const DeferredWrite *deferred) {
-  const bool ordered_write = write && ordered_write_order.fifo != kUnordered;
-  bool retire_reported = false;
   for (auto &event : events_) {
-    const uint64_t overlap_lanes =
-        event.lanes & lanes & (ordered_write ? event.writeback_lanes : ~uint64_t{0});
     // Sharing a counter does not prove ordered writeback. The old result and
     // incoming write must also share their VGPR writeback class.
-    if (!observing_ && event.reported) {
-      retire_reported = true;
-      continue;
-    }
-    if ((!write && event.holds_source()) ||
-        (ordered_write && event.order == ordered_write_order.fifo &&
+    if (event.reported || (!write && event.holds_source()) ||
+        (write && ordered_write_order.fifo != kUnordered && !(event.writeback_lanes & lanes)) ||
+        (write && ordered_write_order.fifo != kUnordered &&
+         event.order == ordered_write_order.fifo &&
          ordered_vmem_writebacks(event.writeback, ordered_write_order.writeback) &&
          event.ordered_overwrite) ||
-        event.reg.cls != reg.cls || !overlap_lanes || !(event.bytes & bytes) ||
+        event.reg.cls != reg.cls || !(event.lanes & lanes) || !(event.bytes & bytes) ||
         reg.index >= event.reg.index + event.reg.width ||
         event.reg.index >= reg.index + reg.width) {
       continue;
@@ -2433,27 +2418,23 @@ void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_
     } else {
       threshold = required_wait(event);
     }
+    event.reported = true;
     if (reporter_) {
       const auto first = std::max(reg.index, event.reg.index);
       const auto end = std::min(reg.index + reg.width, event.reg.index + event.reg.width);
       const RegisterRef overlap{reg.cls, first, static_cast<uint8_t>(end - first)};
-      reporter_(context_, {event, deferred ? deferred->result.pc : pc_, overlap, write, threshold,
-                           overlap_lanes, static_cast<uint8_t>(event.bytes & bytes),
-                           deferred ? deferred->result.instruction : instruction_});
+      reporter_(context_, {event, deferred ? deferred->result.pc : pc_, overlap, write, threshold});
     }
-    event.reported = true;
-    retire_reported |= !observing_ || event.counter == WaitCounterKind::X;
   }
-  if (!retire_reported) {
-    return;
-  }
+  const auto size = events_.size();
   std::erase_if(events_, [&](const Event &event) {
-    if (event.reported && (!observing_ || event.counter == WaitCounterKind::X)) {
+    if (event.reported) {
       clear_destination(event);
-      return true;
     }
-    return false;
+    return event.reported;
   });
-  rebuild_mask();
+  if (size != events_.size()) {
+    rebuild_mask();
+  }
 }
 } // namespace rocjitsu::amdgpu

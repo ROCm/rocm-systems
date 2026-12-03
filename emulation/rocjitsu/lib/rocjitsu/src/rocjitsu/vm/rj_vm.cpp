@@ -336,19 +336,6 @@ rj_status_t rj_vm_load_plugins(rj_vm_t *vm, const char *config_json, const char 
     return ROCJITSU_STATUS_INVALID_ARGUMENT;
   }
   std::shared_ptr<ExecutionPluginGroup> group = std::move(configured).value();
-  if (group->observes_register_hazards()) {
-    bool compatible = true;
-    vm->soc->for_each_cu([&](const amdgpu::ComputeUnitCore *cu) {
-      compatible &= cu->config().memory_wait_diagnostics != amdgpu::MemoryWaitDiagnostics::Off &&
-                    cu->config().xcnt_diagnostics == amdgpu::MemoryWaitDiagnostics::Off;
-    });
-    if (!compatible) {
-      util::Logger::warn("rj_vm_load_plugins failed: register-hazard observers require "
-                         "ordinary wait checking enabled and XCNT disabled on every CU; "
-                         "use --wait-checking=on");
-      return ROCJITSU_STATUS_INVALID_ARGUMENT;
-    }
-  }
   // rj_vm_load_plugins() is a pre-run operation, so replacing and initializing
   // the group cannot overlap simulation callbacks.
   shutdown_plugin_group(vm);
