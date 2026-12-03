@@ -765,7 +765,7 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
   }
   const unsigned half_sources = unsigned((modifiers >> 13) & 7);
   const bool half_output = destination_bytes != 0xF;
-  // The inherited gfx10/gfx1150/gfx1250 models preserve half inputs and results.
+  // The inherited gfx10/gfx1250 models preserve half inputs and results.
   // Half outputs also preserve FP32 inputs; FP32 outputs apply their own MODE.
   const unsigned denorm32 = preserve_half_denormals && half_output ? 3u : wave.fp_denorm_mode_f32();
   const unsigned denorm16 = gfx908                    ? denorm32

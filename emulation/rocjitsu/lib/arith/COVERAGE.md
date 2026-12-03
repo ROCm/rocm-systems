@@ -288,6 +288,11 @@ claim is made for other counts. Scalar carriers replicate the appropriate
 U64 data or U32 count. Existing decoder and simulator coverage is retained.
 ## gfx1150 scalar floating point
 
+The RDNA 3.5 ISA, [section 6.8, SALU Floating Point](https://docs.amd.com/api/khub/documents/UVVZM22UN7tMUeiW_4ShTQ/content),
+describes the scalar instructions and their relationship to VALU operations.
+The paired scalar/VALU regression for signaling NaNs and subnormals under
+matching MODE settings remains a separate test follow-up.
+
 All 58 scalar FP forms used by Rocjitsu support Loose, Compatibility, and strict
 bit-exact numeric mode (mode 2, `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS`).
 Compatibility preserves the inherited software model, including guest rounding,
