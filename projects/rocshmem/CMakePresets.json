@@ -1,0 +1,627 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "description": "Settings shared by every rocSHMEM preset. All backends start OFF; backend mixins turn them on.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "installDir": "$env{HOME}/rocshmem",
+      "cacheVariables": {
+        "CMAKE_VERBOSE_MAKEFILE": "OFF",
+        "CMAKE_POSITION_INDEPENDENT_CODE": "ON",
+        "BUILD_FUNCTIONAL_TESTS": "ON",
+        "BUILD_UNIT_TESTS": "ON",
+        "BUILD_EXAMPLES": "ON",
+        "BUILD_CTESTS": "ON",
+        "BUILD_CODE_COVERAGE": "OFF",
+        "ASAN": "OFF",
+        "PROFILE": "OFF",
+        "USE_GDA": "OFF",
+        "USE_RO": "OFF",
+        "USE_IPC": "OFF",
+        "USE_THREADS": "OFF",
+        "USE_WF_COAL": "OFF",
+        "USE_HDP_FLUSH": "OFF",
+        "USE_HDP_FLUSH_HOST_SIDE": "OFF"
+      }
+    },
+    {
+      "name": "release",
+      "hidden": true,
+      "inherits": "base",
+      "description": "Release build type.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "debug",
+      "hidden": true,
+      "inherits": "base",
+      "description": "Debug build type.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "asan",
+      "hidden": true,
+      "description": "Mixin: AddressSanitizer. Run binaries with HSA_XNACK=1.",
+      "cacheVariables": {
+        "ASAN": "ON"
+      },
+      "environment": {
+        "HSA_XNACK": "1"
+      }
+    },
+    {
+      "name": "coverage",
+      "hidden": true,
+      "description": "Mixin: code coverage instrumentation (see scripts/build_configs/codecov).",
+      "cacheVariables": {
+        "BUILD_CODE_COVERAGE": "ON"
+      }
+    },
+    {
+      "name": "backend-all-backends",
+      "hidden": true,
+      "inherits": [
+        "backend-gda-mlx5",
+        "backend-gda-bnxt",
+        "backend-gda-ionic",
+        "backend-ro-ipc"
+      ],
+      "description": "Mixin: All backends (GDA mlx5/bnxt/ionic + RO + IPC), composed from the single-backend mixins. Mirrors scripts/build_configs/all_backends."
+    },
+    {
+      "name": "backend-gda",
+      "hidden": true,
+      "description": "Mixin: GDA backend (no NIC provider selected). Mirrors scripts/build_configs/gda.",
+      "cacheVariables": {
+        "USE_GDA": "ON"
+      }
+    },
+    {
+      "name": "backend-gda-bnxt",
+      "hidden": true,
+      "inherits": "backend-gda",
+      "description": "Mixin: GDA backend, Broadcom BNXT provider. Mirrors scripts/build_configs/gda_bnxt.",
+      "cacheVariables": {
+        "GDA_BNXT": "ON"
+      }
+    },
+    {
+      "name": "backend-gda-ionic",
+      "hidden": true,
+      "inherits": "backend-gda",
+      "description": "Mixin: GDA backend, AMD Pensando IONIC provider. Mirrors scripts/build_configs/gda_ionic.",
+      "cacheVariables": {
+        "GDA_IONIC": "ON"
+      }
+    },
+    {
+      "name": "backend-gda-mlx5",
+      "hidden": true,
+      "inherits": "backend-gda",
+      "description": "Mixin: GDA backend, Mellanox MLX5 provider. Mirrors scripts/build_configs/gda_mlx5.",
+      "cacheVariables": {
+        "GDA_MLX5": "ON"
+      }
+    },
+    {
+      "name": "backend-ipc-single",
+      "hidden": true,
+      "description": "Mixin: IPC backend, single-node only. Mirrors scripts/build_configs/ipc_single.",
+      "cacheVariables": {
+        "USE_IPC": "ON",
+        "USE_SINGLE_NODE": "ON"
+      }
+    },
+    {
+      "name": "backend-ipc-tests-only",
+      "hidden": true,
+      "inherits": "backend-ipc-single",
+      "description": "Mixin: IPC single-node tests only, linked against an installed rocSHMEM. Mirrors scripts/build_configs/ipc_tests_only.",
+      "cacheVariables": {
+        "BUILD_UNIT_TESTS": "OFF",
+        "BUILD_TESTS_ONLY": "ON"
+      }
+    },
+    {
+      "name": "backend-ro-ipc",
+      "hidden": true,
+      "description": "Mixin: RO (off-node) + IPC (on-node) backends. Mirrors scripts/build_configs/ro_ipc.",
+      "cacheVariables": {
+        "USE_RO": "ON",
+        "USE_IPC": "ON"
+      }
+    },
+    {
+      "name": "backend-ro-net",
+      "hidden": true,
+      "description": "Mixin: RO backend only. Mirrors scripts/build_configs/ro_net.",
+      "cacheVariables": {
+        "USE_RO": "ON"
+      }
+    },
+    {
+      "name": "all_backends",
+      "displayName": "all_backends (Release)",
+      "description": "All backends (GDA mlx5/bnxt/ionic + RO + IPC)",
+      "inherits": [
+        "backend-all-backends",
+        "release"
+      ]
+    },
+    {
+      "name": "all_backends_debug",
+      "displayName": "all_backends (Debug)",
+      "description": "All backends (GDA mlx5/bnxt/ionic + RO + IPC)",
+      "inherits": [
+        "backend-all-backends",
+        "debug"
+      ]
+    },
+    {
+      "name": "gda",
+      "displayName": "gda (Release)",
+      "description": "GDA backend (no NIC provider selected)",
+      "inherits": [
+        "backend-gda",
+        "release"
+      ]
+    },
+    {
+      "name": "gda_debug",
+      "displayName": "gda (Debug)",
+      "description": "GDA backend (no NIC provider selected)",
+      "inherits": [
+        "backend-gda",
+        "debug"
+      ]
+    },
+    {
+      "name": "gda_bnxt",
+      "displayName": "gda_bnxt (Release)",
+      "description": "GDA backend, Broadcom BNXT provider",
+      "inherits": [
+        "backend-gda-bnxt",
+        "release"
+      ]
+    },
+    {
+      "name": "gda_bnxt_debug",
+      "displayName": "gda_bnxt (Debug)",
+      "description": "GDA backend, Broadcom BNXT provider",
+      "inherits": [
+        "backend-gda-bnxt",
+        "debug"
+      ]
+    },
+    {
+      "name": "gda_ionic",
+      "displayName": "gda_ionic (Release)",
+      "description": "GDA backend, AMD Pensando IONIC provider",
+      "inherits": [
+        "backend-gda-ionic",
+        "release"
+      ]
+    },
+    {
+      "name": "gda_ionic_debug",
+      "displayName": "gda_ionic (Debug)",
+      "description": "GDA backend, AMD Pensando IONIC provider",
+      "inherits": [
+        "backend-gda-ionic",
+        "debug"
+      ]
+    },
+    {
+      "name": "gda_mlx5",
+      "displayName": "gda_mlx5 (Release)",
+      "description": "GDA backend, Mellanox MLX5 provider",
+      "inherits": [
+        "backend-gda-mlx5",
+        "release"
+      ]
+    },
+    {
+      "name": "gda_mlx5_debug",
+      "displayName": "gda_mlx5 (Debug)",
+      "description": "GDA backend, Mellanox MLX5 provider",
+      "inherits": [
+        "backend-gda-mlx5",
+        "debug"
+      ]
+    },
+    {
+      "name": "ipc_single",
+      "displayName": "ipc_single (Release)",
+      "description": "IPC backend, single-node only",
+      "inherits": [
+        "backend-ipc-single",
+        "release"
+      ]
+    },
+    {
+      "name": "ipc_single_debug",
+      "displayName": "ipc_single (Debug)",
+      "description": "IPC backend, single-node only",
+      "inherits": [
+        "backend-ipc-single",
+        "debug"
+      ]
+    },
+    {
+      "name": "ipc_tests_only",
+      "displayName": "ipc_tests_only (Release)",
+      "description": "IPC single-node tests only, linked against an installed rocSHMEM",
+      "inherits": [
+        "backend-ipc-tests-only",
+        "release"
+      ]
+    },
+    {
+      "name": "ipc_tests_only_debug",
+      "displayName": "ipc_tests_only (Debug)",
+      "description": "IPC single-node tests only, linked against an installed rocSHMEM",
+      "inherits": [
+        "backend-ipc-tests-only",
+        "debug"
+      ]
+    },
+    {
+      "name": "ro_ipc",
+      "displayName": "ro_ipc (Release)",
+      "description": "RO (off-node) + IPC (on-node) backends",
+      "inherits": [
+        "backend-ro-ipc",
+        "release"
+      ]
+    },
+    {
+      "name": "ro_ipc_debug",
+      "displayName": "ro_ipc (Debug)",
+      "description": "RO (off-node) + IPC (on-node) backends",
+      "inherits": [
+        "backend-ro-ipc",
+        "debug"
+      ]
+    },
+    {
+      "name": "ro_net",
+      "displayName": "ro_net (Release)",
+      "description": "RO backend only",
+      "inherits": [
+        "backend-ro-net",
+        "release"
+      ]
+    },
+    {
+      "name": "ro_net_debug",
+      "displayName": "ro_net (Debug)",
+      "description": "RO backend only",
+      "inherits": [
+        "backend-ro-net",
+        "debug"
+      ]
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "all_backends",
+      "configurePreset": "all_backends"
+    },
+    {
+      "name": "all_backends_debug",
+      "configurePreset": "all_backends_debug"
+    },
+    {
+      "name": "gda",
+      "configurePreset": "gda"
+    },
+    {
+      "name": "gda_debug",
+      "configurePreset": "gda_debug"
+    },
+    {
+      "name": "gda_bnxt",
+      "configurePreset": "gda_bnxt"
+    },
+    {
+      "name": "gda_bnxt_debug",
+      "configurePreset": "gda_bnxt_debug"
+    },
+    {
+      "name": "gda_ionic",
+      "configurePreset": "gda_ionic"
+    },
+    {
+      "name": "gda_ionic_debug",
+      "configurePreset": "gda_ionic_debug"
+    },
+    {
+      "name": "gda_mlx5",
+      "configurePreset": "gda_mlx5"
+    },
+    {
+      "name": "gda_mlx5_debug",
+      "configurePreset": "gda_mlx5_debug"
+    },
+    {
+      "name": "ipc_single",
+      "configurePreset": "ipc_single"
+    },
+    {
+      "name": "ipc_single_debug",
+      "configurePreset": "ipc_single_debug"
+    },
+    {
+      "name": "ipc_tests_only",
+      "configurePreset": "ipc_tests_only"
+    },
+    {
+      "name": "ipc_tests_only_debug",
+      "configurePreset": "ipc_tests_only_debug"
+    },
+    {
+      "name": "ro_ipc",
+      "configurePreset": "ro_ipc"
+    },
+    {
+      "name": "ro_ipc_debug",
+      "configurePreset": "ro_ipc_debug"
+    },
+    {
+      "name": "ro_net",
+      "configurePreset": "ro_net"
+    },
+    {
+      "name": "ro_net_debug",
+      "configurePreset": "ro_net_debug"
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "all_backends",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "all_backends"
+        },
+        {
+          "type": "build",
+          "name": "all_backends"
+        }
+      ]
+    },
+    {
+      "name": "all_backends_debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "all_backends_debug"
+        },
+        {
+          "type": "build",
+          "name": "all_backends_debug"
+        }
+      ]
+    },
+    {
+      "name": "gda",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "gda"
+        },
+        {
+          "type": "build",
+          "name": "gda"
+        }
+      ]
+    },
+    {
+      "name": "gda_debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "gda_debug"
+        },
+        {
+          "type": "build",
+          "name": "gda_debug"
+        }
+      ]
+    },
+    {
+      "name": "gda_bnxt",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "gda_bnxt"
+        },
+        {
+          "type": "build",
+          "name": "gda_bnxt"
+        }
+      ]
+    },
+    {
+      "name": "gda_bnxt_debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "gda_bnxt_debug"
+        },
+        {
+          "type": "build",
+          "name": "gda_bnxt_debug"
+        }
+      ]
+    },
+    {
+      "name": "gda_ionic",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "gda_ionic"
+        },
+        {
+          "type": "build",
+          "name": "gda_ionic"
+        }
+      ]
+    },
+    {
+      "name": "gda_ionic_debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "gda_ionic_debug"
+        },
+        {
+          "type": "build",
+          "name": "gda_ionic_debug"
+        }
+      ]
+    },
+    {
+      "name": "gda_mlx5",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "gda_mlx5"
+        },
+        {
+          "type": "build",
+          "name": "gda_mlx5"
+        }
+      ]
+    },
+    {
+      "name": "gda_mlx5_debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "gda_mlx5_debug"
+        },
+        {
+          "type": "build",
+          "name": "gda_mlx5_debug"
+        }
+      ]
+    },
+    {
+      "name": "ipc_single",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ipc_single"
+        },
+        {
+          "type": "build",
+          "name": "ipc_single"
+        }
+      ]
+    },
+    {
+      "name": "ipc_single_debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ipc_single_debug"
+        },
+        {
+          "type": "build",
+          "name": "ipc_single_debug"
+        }
+      ]
+    },
+    {
+      "name": "ipc_tests_only",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ipc_tests_only"
+        },
+        {
+          "type": "build",
+          "name": "ipc_tests_only"
+        }
+      ]
+    },
+    {
+      "name": "ipc_tests_only_debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ipc_tests_only_debug"
+        },
+        {
+          "type": "build",
+          "name": "ipc_tests_only_debug"
+        }
+      ]
+    },
+    {
+      "name": "ro_ipc",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ro_ipc"
+        },
+        {
+          "type": "build",
+          "name": "ro_ipc"
+        }
+      ]
+    },
+    {
+      "name": "ro_ipc_debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ro_ipc_debug"
+        },
+        {
+          "type": "build",
+          "name": "ro_ipc_debug"
+        }
+      ]
+    },
+    {
+      "name": "ro_net",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ro_net"
+        },
+        {
+          "type": "build",
+          "name": "ro_net"
+        }
+      ]
+    },
+    {
+      "name": "ro_net_debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ro_net_debug"
+        },
+        {
+          "type": "build",
+          "name": "ro_net_debug"
+        }
+      ]
+    }
+  ]
+}
