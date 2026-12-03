@@ -210,7 +210,8 @@ protected:
     }
   }
 
-  void runOnce(ncclFunc_t func, const IndexCase& c, bool inPlace) {
+  // rank0Last: require LL and enqueue rank 0 after the other ranks, after an MPI barrier and a drained stream.
+  void runOnce(ncclFunc_t func, const IndexCase& c, bool inPlace, bool rank0Last = false) {
     const bool rs = func == ncclFuncReduceScatter;
     const size_t elem = elemBytes(c.dtype);
     const size_t sendCount = rs ? c.count * static_cast<size_t>(nRanks_) : c.count;
@@ -242,14 +243,23 @@ protected:
     const bool ll = sendCount * elem <= rcclDdaLLThreshold(comm, func) &&
                     (rs ? ncclReduceScatterDdaFabricLLEligible : ncclAllReduceDdaFabricLLEligible)(
                       comm, sendBuf, recvBuf, c.count, c.dtype, ncclSum);
-    expectAlgo(func, c.count, c.dtype, sendBuf, recvBuf, ll ? RCCL_DDA_FABRIC_LL : RCCL_DDA_IPC, tag);
+    expectAlgo(func, c.count, c.dtype, sendBuf, recvBuf, rank0Last || ll ? RCCL_DDA_FABRIC_LL : RCCL_DDA_IPC, tag);
     if (HasFailure() || IsSkipped()) {
       return;
     }
 
-    const ncclResult_t res =
-      rs ? ncclReduceScatter(sendBuf, recvBuf, c.count, c.dtype, ncclSum, getActiveCommunicator(), getActiveStream()) :
-           ncclAllReduce(sendBuf, recvBuf, c.count, c.dtype, ncclSum, getActiveCommunicator(), getActiveStream());
+    auto enqueue = [&] {
+      return rs ? ncclReduceScatter(sendBuf, recvBuf, c.count, c.dtype, ncclSum, comm, getActiveStream()) :
+                  ncclAllReduce(sendBuf, recvBuf, c.count, c.dtype, ncclSum, comm, getActiveStream());
+    };
+    const bool waits = rank0Last && rank_ == 0;
+    ncclResult_t res = waits ? ncclSuccess : enqueue();
+    if (rank0Last) {
+      const hipError_t drained = waits ? hipStreamSynchronize(getActiveStream()) : hipSuccess;
+      MPI_Barrier(MPI_COMM_WORLD);
+      res = waits && drained == hipSuccess ? enqueue() : res;
+      ASSERT_MPI_EQ(hipSuccess, drained);
+    }
     ASSERT_MPI_EQ(ncclSuccess, res);
     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
 
@@ -559,11 +569,12 @@ TEST_F(DdaIpcMPI_IndexData, LLIgnoresStaleSimpleScratch) {
     if (HasFailure()) {
       return;
     }
-    // Rounds 0-3 broadcast from roots 0-3, root last, so a shared bank is polled stale; then AR and RS LL one-shots.
+    // Rounds 0-3 broadcast from roots 0-3, root last, so a shared bank is polled stale; then AR and RS LL one-shots,
+    // rank 0 last, as slot 0 holds its packets.
     if (round == 4) {
-      runOnce(ncclFuncAllReduce, {ncclFloat32, 1024}, /*inPlace=*/false);
+      runOnce(ncclFuncAllReduce, {ncclFloat32, 1024}, /*inPlace=*/false, /*rank0Last=*/true);
     } else if (round == 5) {
-      runOnce(ncclFuncReduceScatter, {ncclFloat32, 1024}, /*inPlace=*/false);
+      runOnce(ncclFuncReduceScatter, {ncclFloat32, 1024}, /*inPlace=*/false, /*rank0Last=*/true);
     } else {
       runBroadcast(kBcCount, round % nRanks_, /*rootLast=*/true);
     }
