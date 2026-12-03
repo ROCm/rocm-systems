@@ -748,24 +748,26 @@ static ncclResult_t ncclAllReduceDdaIpcDenseLLTyped(const void* sendbuff, void* 
   return ncclSuccess;
 }
 
+ncclResult_t ncclAllReduceDdaIpcDenseLL(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
+                                     ncclRedOp_t op, ncclComm* comm, cudaStream_t stream, uint32_t blocks) {
+  if (blocks == 0 || op != ncclSum) {
+    return ncclInvalidArgument;
+  }
+  switch (datatype) {
+  case ncclFloat32:
+    return ncclAllReduceDdaIpcDenseLLTyped<float>(sendbuff, recvbuff, count, blocks, comm, stream);
+  case ncclFloat16:
+    return ncclAllReduceDdaIpcDenseLLTyped<half>(sendbuff, recvbuff, count, blocks, comm, stream);
+  case ncclBfloat16:
+    return ncclAllReduceDdaIpcDenseLLTyped<bf16>(sendbuff, recvbuff, count, blocks, comm, stream);
+  default:
+    return ncclInvalidArgument;
+  }
+}
+
 ncclResult_t ncclAllReduceDdaFabricLL(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
                                       ncclRedOp_t op, ncclComm* comm, cudaStream_t stream, rcclDdaLaunchCap cap) {
   const size_t bytes = count * ncclTypeSize(datatype);
-
-  // The IPC DenseLL two-phase, when it takes this message (the selector asked the same).
-  const uint32_t denseBlocks = ncclAllReduceDdaIpcDenseLLBlocks(comm, count, datatype, op);
-  if (denseBlocks > 0) {
-    switch (datatype) {
-    case ncclFloat32:
-      return ncclAllReduceDdaIpcDenseLLTyped<float>(sendbuff, recvbuff, count, denseBlocks, comm, stream);
-    case ncclFloat16:
-      return ncclAllReduceDdaIpcDenseLLTyped<half>(sendbuff, recvbuff, count, denseBlocks, comm, stream);
-    case ncclBfloat16:
-      return ncclAllReduceDdaIpcDenseLLTyped<bf16>(sendbuff, recvbuff, count, denseBlocks, comm, stream);
-    default:
-      return ncclInvalidArgument;
-    }
-  }
 
   if (ddaLLArOneShotEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
     INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL one-shot path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
@@ -806,8 +808,6 @@ ncclResult_t ncclAllReduceDdaFabricLL(const void* sendbuff, void* recvbuff, size
     }
   }
 
-  // Callers gate on the DenseLL blocks or on ncclAllReduceDdaFabricLLEligible, which is the disjunction of the two LL
-  // selectors above, so none matching means the caller skipped them.
   WARN("ncclAllReduceDdaFabricLL called for a message no LL tier claims: count=%zu datatype=%d bytes=%zu", count,
        (int)datatype, bytes);
   return ncclInternalError;

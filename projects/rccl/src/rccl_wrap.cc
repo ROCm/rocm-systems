@@ -2266,14 +2266,13 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
       if (!query) INFO(NCCL_TUNING, "AR cand CE-2shot: inWindow=%d preferred=%d fallback=%d", (int)twoShotWindow, (int)cs.bestPreferredFound, (int)cs.bestFallbackFound);
     }
 
-    // Single-node IPC DenseLL two-phase in its window (rcclDdaIpcDenseLLBudget), after the CE 2-shot so a forced CE
-    // AllReduce keeps it, ahead of every other DDA candidate; the DDA LL launcher runs it.
     if (!cs.bestPreferredFound && !symkRequested) {
       if (const uint32_t arDenseBlocks = ncclAllReduceDdaIpcDenseLLBlocks(comm, count, datatype, op)) {
         rcclCollDecision cand = *decision;
         cand.algo = RCCL_DDA_FABRIC_LL;
         cand.protocol = NCCL_PROTO_LL;
         cand.nMaxChannels = arDenseBlocks;
+        cand.ddaIpcDenseLLBlocks = arDenseBlocks;
         rcclCandSearchRecord(cs, RCCL_BACKEND_DDA, cand);
         if (!query) {
           INFO(NCCL_TUNING, "AR cand DDA-DenseLL(IPC): blocks=%u", arDenseBlocks);

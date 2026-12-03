@@ -11226,6 +11226,7 @@ rcclCollDecision PoisonedDecision() {
   d.algo = -7;
   d.protocol = -7;
   d.nMaxChannels = 999;
+  d.ddaIpcDenseLLBlocks = 999;
   return d;
 }
 }  // namespace
@@ -13964,6 +13965,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_IpcDenseLLInItsWindow) {
         EXPECT_EQ(kLL, d.algo) << "inPlace " << inPlace;
         EXPECT_EQ(NCCL_PROTO_LL, d.protocol) << "inPlace " << inPlace;
         EXPECT_EQ(115u, d.nMaxChannels) << "inPlace " << inPlace;
+        EXPECT_EQ(115u, d.ddaIpcDenseLLBlocks) << "inPlace " << inPlace;
         EXPECT_EQ(ncclFloat32, seenType);
         EXPECT_EQ(ncclSum, seenOp);
         EXPECT_EQ(kLL, select(262144, inPlace).algo) << "inPlace " << inPlace;
@@ -13972,6 +13974,8 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_IpcDenseLLInItsWindow) {
         const rcclCollDecision below = select(131071, inPlace);
         EXPECT_EQ(kIpc, below.algo) << "inPlace " << inPlace;
         EXPECT_EQ(111u, below.nMaxChannels) << "inPlace " << inPlace;  // ncclAllReduceDdaIpcBlocks
+        EXPECT_EQ(0u, below.ddaIpcDenseLLBlocks) << "inPlace " << inPlace;
+        EXPECT_EQ(0u, select(262145, inPlace).ddaIpcDenseLLBlocks) << "inPlace " << inPlace;
         EXPECT_EQ(kIpc, select(262145, inPlace).algo) << "inPlace " << inPlace;
       }
       DeleteCommWithArch(comm);
@@ -14020,6 +14024,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_SymkRequestedInTheDenseLLWindowKeeps
         const rcclCollDecision d = select(count, inPlace);
         EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, d.algo) << "count " << count << " inPlace " << inPlace;
         EXPECT_EQ(6, d.nMaxChannels) << "count " << count << " inPlace " << inPlace;
+        EXPECT_EQ(0u, d.ddaIpcDenseLLBlocks) << "count " << count << " inPlace " << inPlace;
         symk = false;
         EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(count, inPlace).algo)
           << "count " << count << " inPlace " << inPlace;
@@ -14067,6 +14072,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_ForcedCeTwoShotAheadOfIpcDenseLL) {
         EXPECT_EQ(force ? (int)rcclAddonAlgos_t::RCCL_CE_2SHOT : (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, d.algo)
           << "count " << count;
         EXPECT_EQ(force ? 19u : 115u, d.nMaxChannels) << "count " << count;
+        EXPECT_EQ(force ? 0u : 115u, d.ddaIpcDenseLLBlocks) << "count " << count;
       }
     }
     DeleteCommWithArch(comm);

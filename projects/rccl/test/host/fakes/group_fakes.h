@@ -27,6 +27,8 @@ extern std::function<ncclResult_t(struct ncclComm*, int)> g_doLaunches;
 // The public ncclGroupStart/ncclGroupEnd. Fail loud until a test installs them.
 extern std::function<ncclResult_t()> g_ncclGroupStart;
 extern std::function<ncclResult_t()> g_ncclGroupEnd;
+extern std::function<ncclResult_t()> g_ncclGroupStartInternal;
+extern std::function<ncclResult_t(ncclSimInfo_t*)> g_ncclGroupEndInternal;
 
 void ResetGroupFakes();
 

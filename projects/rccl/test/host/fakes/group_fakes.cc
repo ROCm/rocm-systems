@@ -20,6 +20,8 @@ ASSERT_HOOK_MATCHES_PROD(g_ncclCollPreconnect, ncclCollPreconnect);
 ASSERT_HOOK_MATCHES_PROD(g_doLaunches, doLaunches);
 ASSERT_HOOK_MATCHES_PROD(g_ncclGroupStart, ncclGroupStart);
 ASSERT_HOOK_MATCHES_PROD(g_ncclGroupEnd, ncclGroupEnd);
+ASSERT_HOOK_MATCHES_PROD(g_ncclGroupStartInternal, ncclGroupStartInternal);
+ASSERT_HOOK_MATCHES_PROD(g_ncclGroupEndInternal, ncclGroupEndInternal);
 #undef ASSERT_HOOK_MATCHES_PROD
 
 // group.cc's thread-local group state. ncclGroupCommJoin is inline in group.h,
@@ -33,8 +35,12 @@ thread_local struct ncclComm* ncclGroupCommPreconnectHead = nullptr;
 // ncclProfilerStopGroupApiEvent has a hook in profiler_fakes.cc. RCCL only emits profiler GroupApi stop events
 // via calls to ncclGroupEndInternal. To allow testing of these events by replacing g_profilerStartGroupApiEvent,
 // the faked ncclGroupEndInternal needs to call ncclProfilerStopGroupApiEvent just like the real function.
-ncclResult_t ncclGroupStartInternal() { return ncclSuccess; }
-ncclResult_t ncclGroupEndInternal(ncclSimInfo_t*) { return ncclProfilerStopGroupApiEvent(); }
+static ncclResult_t DefaultGroupStartInternal() { return ncclSuccess; }
+static ncclResult_t DefaultGroupEndInternal(ncclSimInfo_t*) { return ncclProfilerStopGroupApiEvent(); }
+std::function<ncclResult_t()> g_ncclGroupStartInternal = DefaultGroupStartInternal;
+std::function<ncclResult_t(ncclSimInfo_t*)> g_ncclGroupEndInternal = DefaultGroupEndInternal;
+ncclResult_t ncclGroupStartInternal() { return g_ncclGroupStartInternal(); }
+ncclResult_t ncclGroupEndInternal(ncclSimInfo_t* info) { return g_ncclGroupEndInternal(info); }
 
 static ncclResult_t DefaultNcclGroupJobAbort(struct ncclGroupJob*) { return ncclSuccess; }
 std::function<ncclResult_t(struct ncclGroupJob*)> g_ncclGroupJobAbort = DefaultNcclGroupJobAbort;
@@ -76,4 +82,6 @@ void ResetGroupFakes() {
   g_doLaunches = DefaultDoLaunches;
   g_ncclGroupStart = DefaultGroupStart;
   g_ncclGroupEnd = DefaultGroupEnd;
+  g_ncclGroupStartInternal = DefaultGroupStartInternal;
+  g_ncclGroupEndInternal = DefaultGroupEndInternal;
 }

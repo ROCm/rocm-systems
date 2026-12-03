@@ -901,6 +901,10 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
     INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, count, (int)datatype, count * ncclTypeSize(datatype));
     return rcclAddonLaunch(info, [&] {
+      if (info.decision.ddaIpcDenseLLBlocks != 0) {
+        return ncclAllReduceDdaIpcDenseLL(sendbuff, recvbuff, count, datatype, op, comm, stream,
+                                        info.decision.ddaIpcDenseLLBlocks);
+      }
       return ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, op, comm, stream, info.decision.ddaCap);
     });
   case RCCL_DDA_FABRIC_LL128:

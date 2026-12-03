@@ -78,6 +78,9 @@ using DdaCappedReduceLaunchHook = std::function<ncclResult_t(const void*, void*,
                                                              ncclComm*, hipStream_t, rcclDdaLaunchCap)>;
 extern DdaReduceLaunchHook g_allReduceDdaIpc;
 extern DdaCappedReduceLaunchHook g_allReduceDdaFabric, g_allReduceDdaFabricLL, g_allReduceDdaFabricLL128;
+using DdaDenseLLLaunchHook = std::function<ncclResult_t(const void*, void*, size_t, ncclDataType_t, ncclRedOp_t,
+                                                     ncclComm*, hipStream_t, uint32_t)>;
+extern DdaDenseLLLaunchHook g_allReduceDdaIpcDenseLL;
 extern DdaReduceLaunchHook g_reduceScatterDdaIpc, g_reduceScatterDdaFabric, g_reduceScatterDdaFabricLL,
     g_reduceScatterDdaFabricLL128;
 using DdaRootLaunchHook =

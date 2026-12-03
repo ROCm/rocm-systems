@@ -2151,6 +2151,69 @@ TEST_F(CollectivesMicrotest, AllReduce_DdaArmsRunInsideAProfilerEvent) {
                   [&] { return AllReduce(); }, ncclProd, "AllReduce");
 }
 
+TEST_F(CollectivesMicrotest, AllReduce_DenseLLCarriesSelectedBlocksIntoTheAddonGroup) {
+  constexpr size_t count = (512u << 10) / sizeof(float);
+  constexpr uint32_t selectedBlocks = 11;
+  comm_->nRanks = 8;
+  size_t denseLaunches = 0;
+  ScopedHook<ncclResult_t()> groupStart{g_ncclGroupStartInternal, [] {
+    EXPECT_EQ(ncclGroupDepth, 0);
+    ++ncclGroupDepth;
+    return ncclSuccess;
+  }};
+  ScopedHook<ncclResult_t(ncclSimInfo_t*)> groupEnd{g_ncclGroupEndInternal, [](ncclSimInfo_t*) {
+    EXPECT_EQ(ncclGroupDepth, 1);
+    --ncclGroupDepth;
+    ncclGroupError = ncclSuccess;
+    return ncclProfilerStopGroupApiEvent();
+  }};
+  ScopedHook denseLaunch{g_allReduceDdaIpcDenseLL,
+                        [&](const void* send, void* recv, size_t elements, ncclDataType_t datatype,
+                            ncclRedOp_t op, ncclComm* comm, hipStream_t stream, uint32_t blocks) {
+    EXPECT_EQ(ncclGroupDepth, 1);
+    EXPECT_EQ(send, send_.data());
+    EXPECT_EQ(recv, recv_.data());
+    EXPECT_EQ(elements, count);
+    EXPECT_EQ(datatype, ncclFloat32);
+    EXPECT_EQ(op, ncclSum);
+    EXPECT_EQ(comm, comm_.get());
+    EXPECT_EQ(stream, stream_);
+    EXPECT_EQ(blocks, selectedBlocks);
+    ++denseLaunches;
+    return RecordAddon("ncclAllReduceDdaIpcDenseLL", send, recv, elements, datatype, op, comm, stream);
+  }};
+  for (bool profilerLoaded : {false, true}) {
+    ScopedHook<bool()> pluginLoaded{g_profilerPluginLoaded, [profilerLoaded] { return profilerLoaded; }};
+    for (ncclResult_t result : {ncclSuccess, ncclRemoteError}) {
+      fake.trace.clear();
+      fake.addons.clear();
+      Decide(RCCL_DDA_FABRIC_LL);
+      fake.decision.nMaxChannels = 91;
+      fake.decision.ddaIpcDenseLLBlocks = selectedBlocks;
+      fake.addonResult = result;
+      EXPECT_EQ(ncclGroupDepth, 0);
+      EXPECT_EQ(ncclAllReduce_impl(send_.data(), recv_.data(), count, ncclFloat32, ncclSum, comm_.get(), stream_),
+                result);
+      EXPECT_EQ(ncclGroupDepth, 0);
+      ASSERT_EQ(fake.addons.size(), 1u);
+      EXPECT_EQ(fake.addons[0].fn, "ncclAllReduceDdaIpcDenseLL");
+      EXPECT_EQ(fake.trace, ExpectTrace("ncclAllReduceDdaIpcDenseLL", "AllReduce", result));
+    }
+  }
+  EXPECT_EQ(denseLaunches, 4u);
+  EXPECT_TRUE(fake.ddaCaps.empty());
+  EXPECT_TRUE(fake.enqueued.empty());
+}
+
+TEST_F(CollectivesMicrotest, AllReduce_DenseLLReportingChannelsDoNotSelectDenseLL) {
+  Decide(RCCL_DDA_FABRIC_LL);
+  fake.decision.nMaxChannels = 11;
+  fake.decision.ddaIpcDenseLLBlocks = 0;
+  EXPECT_EQ(ncclSuccess, AllReduce());
+  ASSERT_EQ(fake.addons.size(), 1u);
+  EXPECT_EQ(fake.addons[0].fn, "ncclAllReduceDdaFabricLL");
+}
+
 // The decision's DDA cap (a re-routed call's, else none) reaches the fabric AllReduce launcher of each arm.
 TEST_F(CollectivesMicrotest, AllReduce_FabricArmsPassTheDecisionsCap) {
   for (int algo : {RCCL_DDA_FABRIC_LL, RCCL_DDA_FABRIC_LL128, RCCL_DDA_FABRIC_VMM}) {

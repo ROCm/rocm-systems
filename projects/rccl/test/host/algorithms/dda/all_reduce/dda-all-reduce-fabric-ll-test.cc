@@ -134,6 +134,16 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
     return ncclAllReduceDdaFabricLL(kSendbuff, kRecvbuff, count, datatype, ncclSum, mock_.get(), kStream, cap);
   }
 
+  ncclResult_t RunDenseLL(size_t count, uint32_t blocks, ncclDataType_t datatype = ncclFloat32) {
+    return ncclAllReduceDdaIpcDenseLL(kSendbuff, kRecvbuff, count, datatype, ncclSum, mock_.get(), kStream, blocks);
+  }
+
+  const DdaLaunch& RunOneDenseLL(size_t count, uint32_t blocks, ncclDataType_t datatype = ncclFloat32) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(RunDenseLL(count, blocks, datatype), ncclSuccess);
+    return Only();
+  }
+
   const DdaLaunch& RunOneLLOn(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype) {
     g_ddaLaunches.clear();
     EXPECT_EQ(ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, ncclSum, mock_.get(), kStream, {}),
@@ -767,11 +777,28 @@ TEST_F(DdaAllReduceFabricLLMicrotest, DenseLLBlocks_GateThenALinePerThreadWithin
   EXPECT_EQ(blocks(Floats(1u << 20)), 10u) << "the epoch cells";
 }
 
-// In its window the launcher runs DenseLL ahead of every LL tier: the LL region's peers, the shard, the epoch cells.
-TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_DenseLLTakesTheRegionShardAndEpoch) {
+TEST_F(DdaAllReduceFabricLLMicrotest, DenseLLSelectionSurvivesAddonGroup) {
   mock_.setIpcResourcesPresent();
-  g_rcclDdaIpcDenseLLBudget = [](const ncclComm*, size_t) { return 24u; };
-  const DdaLaunch launch = RunOneLL(Floats(1u << 20));
+  bool launchStarted = false;
+  size_t budgetQueries = 0;
+  g_rcclDdaIpcDenseLLBudget = [&](const ncclComm*, size_t) {
+    ++budgetQueries;
+    return launchStarted ? 0u : 24u;
+  };
+  const uint32_t selectedBlocks = ncclAllReduceDdaIpcDenseLLBlocks(mock_.get(), Floats(512u << 10), ncclFloat32,
+                                                                ncclSum);
+  ASSERT_EQ(selectedBlocks, 11u);
+  launchStarted = true;
+  EXPECT_EQ(ncclSuccess, RunDenseLL(Floats(512u << 10), selectedBlocks));
+  ASSERT_EQ(g_ddaLaunches.size(), 1u);
+  EXPECT_EQ(Only().kernel, DenseLL<float>());
+  EXPECT_EQ(Only().grid.x, selectedBlocks);
+  EXPECT_EQ(budgetQueries, 1u);
+}
+
+TEST_F(DdaAllReduceFabricLLMicrotest, RunDenseLL_TakesTheSelectedBlocksRegionShardAndEpoch) {
+  mock_.setIpcResourcesPresent();
+  const DdaLaunch launch = RunOneDenseLL(Floats(1u << 20), 22);
   EXPECT_EQ(launch.kernel, DenseLL<float>());
   EXPECT_EQ(launch.grid.x, 22u);
   EXPECT_EQ(launch.grid.y, 1u);
@@ -791,45 +818,51 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_DenseLLTakesTheRegionShardAndEpoch) 
   EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(8).flag, comm().abortFlagDev);
   // In place is one buffer; nothing in the decision reads it.
   g_ddaLaunches.clear();
-  ASSERT_EQ(ncclAllReduceDdaFabricLL(kSendbuff, kSendbuff, Floats(1u << 20), ncclFloat32, ncclSum, mock_.get(), kStream,
-                                     {}),
+  ASSERT_EQ(ncclAllReduceDdaIpcDenseLL(kSendbuff, kSendbuff, Floats(1u << 20), ncclFloat32, ncclSum, mock_.get(),
+                                    kStream, 22),
             ncclSuccess);
   EXPECT_EQ(Only().kernel, DenseLL<float>());
   EXPECT_EQ(Only().Arg<char*>(1), kSendbuff);
   EXPECT_EQ(Only().grid.x, 22u);
   g_hipGetLastError = [] { return hipErrorLaunchFailure; };
-  EXPECT_EQ(RunLL(Floats(1u << 20)), ncclUnhandledCudaError);
+  EXPECT_EQ(RunDenseLL(Floats(1u << 20), 22), ncclUnhandledCudaError);
 }
 
 // Each datatype launches its own instance; a message that is not a multiple of 8 dwords gets the dword-rounded shard.
-TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_DenseLLEachDatatypeAndARaggedShard) {
+TEST_F(DdaAllReduceFabricLLMicrotest, RunDenseLL_EachDatatypeAndARaggedShard) {
   mock_.setIpcResourcesPresent();
-  g_rcclDdaIpcDenseLLBudget = [](const ncclComm*, size_t) { return 24u; };
-  DdaLaunch launch = RunOneLL((512u << 10) / 2, ncclBfloat16);
+  DdaLaunch launch = RunOneDenseLL((512u << 10) / 2, 11, ncclBfloat16);
   EXPECT_EQ(launch.kernel, DenseLL<bf16>());
   EXPECT_EQ(launch.Arg<size_t>(3), 512u << 10);
   EXPECT_EQ(launch.Arg<size_t>(4), 65536u);
   EXPECT_EQ(launch.grid.x, 11u);
-  EXPECT_EQ(RunOneLL((512u << 10) / 2, ncclFloat16).kernel, DenseLL<half>());
-  launch = RunOneLL(Floats(524296));
+  EXPECT_EQ(RunOneDenseLL((512u << 10) / 2, 11, ncclFloat16).kernel, DenseLL<half>());
+  launch = RunOneDenseLL(Floats(524296), 11);
   EXPECT_EQ(launch.kernel, DenseLL<float>());
   EXPECT_EQ(launch.Arg<size_t>(3), 524296u);
   EXPECT_EQ(launch.Arg<size_t>(4), 65540u);
   EXPECT_EQ(launch.grid.x, 11u);
 }
 
-// With no DenseLL blocks for the message the launcher keeps the LL one-shot it ran before.
-TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_NoDenseLLBlocksKeepsTheLLOneShot) {
+TEST_F(DdaAllReduceFabricLLMicrotest, RunDenseLL_RejectsAnInvalidSelection) {
+  mock_.setIpcResourcesPresent();
+  EXPECT_EQ(RunDenseLL(Floats(512u << 10), 0), ncclInvalidArgument);
+  EXPECT_EQ(RunDenseLL(Floats(512u << 10), 11, ncclInt32), ncclInvalidArgument);
+  EXPECT_EQ(ncclAllReduceDdaIpcDenseLL(kSendbuff, kRecvbuff, Floats(512u << 10), ncclFloat32, ncclProd,
+                                    mock_.get(), kStream, 11),
+            ncclInvalidArgument);
+  EXPECT_TRUE(g_ddaLaunches.empty());
+}
+
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_DoesNotReconsiderDenseLL) {
   mock_.setIpcResourcesPresent();
   size_t asked = 0;
   g_rcclDdaIpcDenseLLBudget = [&](const ncclComm*, size_t) {
     ++asked;
-    return 0u;
+    return 24u;
   };
   EXPECT_EQ(RunOneLL(64).kernel, (LLOneShot<float, 8>()));
-  EXPECT_EQ(asked, 1u);
-  // In the window, 126 B is not whole dwords: no DenseLL, and no LL tier claims it either.
-  g_rcclDdaIpcDenseLLBudget = [](const ncclComm*, size_t) { return 24u; };
+  EXPECT_EQ(asked, 0u);
   g_ddaLaunches.clear();
   EXPECT_EQ(RunLL(63, ncclBfloat16), ncclInternalError);
   EXPECT_TRUE(g_ddaLaunches.empty());

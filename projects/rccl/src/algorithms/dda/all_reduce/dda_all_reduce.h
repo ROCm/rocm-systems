@@ -63,6 +63,9 @@ ncclResult_t ncclAllReduceDdaFabricLL(const void* sendbuff, void* recvbuff, size
                                       ncclRedOp_t op, ncclComm* comm, cudaStream_t stream,
                                       rcclDdaLaunchCap cap = {});
 
+ncclResult_t ncclAllReduceDdaIpcDenseLL(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
+                                     ncclRedOp_t op, ncclComm* comm, cudaStream_t stream, uint32_t blocks);
+
 // LL128-protocol fabric path (mid-message fast lane, 128B lines, no barrier).
 bool ncclAllReduceDdaFabricLL128Eligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                          ncclDataType_t datatype, ncclRedOp_t op);

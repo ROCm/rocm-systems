@@ -154,6 +154,15 @@ DEFINE_DDA_REDUCE_LAUNCH(allReduceDdaIpc, ncclAllReduceDdaIpc)
 DEFINE_DDA_CAPPED_REDUCE_LAUNCH(allReduceDdaFabric, ncclAllReduceDdaFabric)
 DEFINE_DDA_CAPPED_REDUCE_LAUNCH(allReduceDdaFabricLL, ncclAllReduceDdaFabricLL)
 DEFINE_DDA_CAPPED_REDUCE_LAUNCH(allReduceDdaFabricLL128, ncclAllReduceDdaFabricLL128)
+DdaDenseLLLaunchHook g_allReduceDdaIpcDenseLL = [](const void*, void*, size_t, ncclDataType_t, ncclRedOp_t,
+                                               ncclComm*, hipStream_t, uint32_t) -> ncclResult_t {
+  FailLoudUnfaked("dda_fakes", "ncclAllReduceDdaIpcDenseLL");
+};
+ncclResult_t ncclAllReduceDdaIpcDenseLL(const void* send, void* recv, size_t count, ncclDataType_t type,
+                                     ncclRedOp_t op, ncclComm* comm, hipStream_t stream, uint32_t blocks) {
+  return g_allReduceDdaIpcDenseLL(send, recv, count, type, op, comm, stream, blocks);
+}
+ASSERT_HOOK_MATCHES_PROD(g_allReduceDdaIpcDenseLL, ncclAllReduceDdaIpcDenseLL);
 DEFINE_DDA_REDUCE_LAUNCH(reduceScatterDdaIpc, ncclReduceScatterDdaIpc)
 DEFINE_DDA_REDUCE_LAUNCH(reduceScatterDdaFabric, ncclReduceScatterDdaFabric)
 DEFINE_DDA_REDUCE_LAUNCH(reduceScatterDdaFabricLL, ncclReduceScatterDdaFabricLL)
