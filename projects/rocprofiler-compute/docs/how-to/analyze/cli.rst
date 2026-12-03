@@ -712,6 +712,12 @@ Default file/folder name ``rocprof_compute_<uuid>`` can be overridden using ``--
 Analysis database schema
 ========================
 
+Schema version 2.5.1 adds ``device_memory_data`` to
+``compute_kernel_roofline_data``. It stores each kernel's arithmetic intensity
+at device memory, which can be HBM or VRAM. The existing ``hbm_cache_data``
+column contains the same values for compatibility. Use ``device_memory_data``
+for new queries. Existing database files keep their original schema.
+
 Analysis database tables
 
 .. image:: ../../data/analyze/analysis_data_dump_schema.png

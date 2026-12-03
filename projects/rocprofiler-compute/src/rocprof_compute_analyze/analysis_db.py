@@ -109,6 +109,16 @@ KernelKey = str
 CodeObjectKey = tuple[int, int]
 KernelSymbolKey = tuple[int, int, str]  # (pid, code_object_id, kernel_name)
 
+_AI_FIELD_TO_COLUMN: Dict[str, str] = {
+    "ai_l0": "l0_cache_data",
+    "ai_l1": "l1_cache_data",
+    "ai_l2": "l2_cache_data",
+    # HBM and VRAM are both device memory, so they share one column.
+    "ai_hbm": "device_memory_data",
+    "ai_vram": "device_memory_data",
+    "ai_lds": "lds_cache_data",
+}
+
 # db_analysis.evaluate runs once per kernel, so the same expression problem is
 # hit again for every kernel. Collect the messages here and report each
 # distinct one once, at the end of pre_processing.
@@ -440,13 +450,16 @@ class db_analysis(OmniAnalyze_Base):
                         "not found in dispatch data. Skipping roofline entry."
                     )
                     continue
+                device_memory_data = getattr(roofline_data, "device_memory_data", None)
                 Database.get_session().add(
                     orm.KernelRooflineData(
                         total_flops=getattr(roofline_data, "total_flops", None),
                         l0_cache_data=getattr(roofline_data, "l0_cache_data", None),
                         l1_cache_data=getattr(roofline_data, "l1_cache_data", None),
                         l2_cache_data=getattr(roofline_data, "l2_cache_data", None),
-                        hbm_cache_data=getattr(roofline_data, "hbm_cache_data", None),
+                        device_memory_data=device_memory_data,
+                        # Legacy duplicate; remove when consumers adopt the new column.
+                        hbm_cache_data=device_memory_data,
                         lds_cache_data=getattr(roofline_data, "lds_cache_data", None),
                         kernel=kernel_objs[kernel_key],
                     )
@@ -1583,14 +1596,9 @@ class db_analysis(OmniAnalyze_Base):
                 "total_flops": table.get("Performance (GFLOPs)", "")
             }
             for metric, expression in table.items():
-                field = AI_METRIC_TO_FIELD.get(metric)
-                if field is None:
-                    continue
-                # Each column is named after its memory level: "ai_l0" fills
-                # "l0_cache_data". The database has no VRAM column, so the
-                # VRAM point fills "hbm_cache_data".
-                level = "hbm" if field == "ai_vram" else field.removeprefix("ai_")
-                roofline_data_expressions[f"{level}_cache_data"] = expression
+                column = _AI_FIELD_TO_COLUMN.get(AI_METRIC_TO_FIELD.get(metric))
+                if column is not None:
+                    roofline_data_expressions[column] = expression
 
             # Calculate kernel-level roofline data
             top_kernels = (
