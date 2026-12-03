@@ -105,7 +105,7 @@ constexpr int kNetDev = 2;
 constexpr int kPhysPort = 1;
 constexpr double kAverage = 97.44;
 constexpr char kSelfHost[] = "nodeA0";
-constexpr char kHelp[] = "Usage:\n  --use_cuda=<cuda device id>\n  --use_cuda_dmabuf Use CUDA DMA-BUF\n";
+constexpr char kHelp[] = "Usage:\n  --use_rocm=<rocm device id>\n  --use_rocm_dmabuf Use ROCm DMA-BUF\n";
 constexpr char kClientOutput[] =
     "---------------------------------------------------------------------------------------\n"
     " Number of qps   : 1\t\tTransport type : IB\n"
@@ -177,7 +177,7 @@ struct IbMsg {
 
 constexpr int kSync = IB_BW_PAIR_SYNC_TAG;
 constexpr int kReady = IB_BW_SERVER_READY_TAG;
-constexpr char kCudaFlags[] = " --use_cuda=3 --use_cuda_dmabuf";
+constexpr char kCudaFlags[] = " --use_rocm=3 --use_rocm_dmabuf";
 
 bool operator==(const IbMsg& a, const IbMsg& b) {
   return a.kind == b.kind && a.peer == b.peer && a.tag == b.tag && a.bytes == b.bytes;
@@ -733,27 +733,40 @@ TEST_F(DiagIbWriteBwMicrotest, ProbeCapabilities_ReadsCudaAndDmabufFlagsFromHelp
   EXPECT_EQ(probeCapabilities(&local), 3);
   EXPECT_TRUE(local.cuda);
   EXPECT_TRUE(local.dmabuf);
-  help_ = "  --use_cuda=<id>\n";
+  help_ = "  --use_rocm=<id>\n";
   EXPECT_EQ(probeCapabilities(&local), 3);
   EXPECT_TRUE(local.cuda);
   EXPECT_FALSE(local.dmabuf);
-  help_ = "  --use_cuda_dmabuf\n";
+  help_ = "  --use_rocm_dmabuf\n";
   EXPECT_EQ(probeCapabilities(&local), 3);
   EXPECT_TRUE(local.cuda);
   EXPECT_TRUE(local.dmabuf);
-  help_ = "  --use_dmabuf --use_cud\n";
+  help_ = "  --use_dmabuf --use_roc\n";
   EXPECT_EQ(probeCapabilities(&local), 3);
   EXPECT_FALSE(local.cuda);
   EXPECT_FALSE(local.dmabuf);
 }
 
-TEST_F(DiagIbWriteBwMicrotest, ProbeCapabilities_RocmBuildHelpFallsBackToHostMemory) {
+TEST_F(DiagIbWriteBwMicrotest, ProbeCapabilities_CudaBuildHelpFallsBackToHostMemory) {
   LocalInfo local{};
-  help_ = "  --use_rocm=<rocm device id>\n  --use_rocm_dmabuf\n";
+  // A CUDA-enabled perftest needs libcuda.so, which a ROCm node does not have.
+  help_ = "  --use_cuda=<cuda device id>\n  --use_cuda_dmabuf\n";
   EXPECT_EQ(probeCapabilities(&local), 0);
-  // ROCm perftest spells it --use_rocm, so GPU memory is never measured on AMD; a fix flips this pin.
   EXPECT_FALSE(local.cuda);
   EXPECT_FALSE(local.dmabuf);
+}
+
+TEST_F(DiagIbWriteBwMicrotest, DiscoverAndRun_CudaBuildPerftestRunsFromHostMemory) {
+  help_ = "  --use_cuda=<cuda device id>\n  --use_cuda_dmabuf\n";
+  BuildComm(0, {{0}, {1}});
+  const LocalInfo local = Discover();
+  EXPECT_FALSE(local.setupFailed);
+  EXPECT_FALSE(local.cuda);
+  LocalInfo server = Info("srv", "mlx5_0", local.cuda, local.dmabuf);
+  char out[IB_BW_COMMAND_BYTES];
+  ASSERT_TRUE(buildCommand(out, sizeof(out), false, local, server, local.cuda, local.dmabuf, 5, 12345, 1));
+  EXPECT_EQ(std::string(out).find("--use_cuda"), std::string::npos) << out;
+  EXPECT_EQ(std::string(out).find("--use_rocm"), std::string::npos) << out;
 }
 
 TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_RecordsHostChannelZeroDeviceAndCapabilities) {
@@ -848,9 +861,9 @@ TEST_F(DiagIbWriteBwMicrotest, BuildCommand_ServerOmitsHostClientAppendsItAndTru
   ASSERT_TRUE(buildCommand(out, sizeof(out), true, local, server, false, true, 5, 12345, 4));
   EXPECT_EQ(out, fits);
   ASSERT_TRUE(buildCommand(out, sizeof(out), false, local, server, true, false, 5, 12345, 4));
-  EXPECT_EQ(out, fits + " --use_cuda=5 srv");
+  EXPECT_EQ(out, fits + " --use_rocm=5 srv");
   ASSERT_TRUE(buildCommand(out, sizeof(out), true, local, server, true, true, 5, 12345, 4));
-  EXPECT_EQ(out, fits + " --use_cuda=5 --use_cuda_dmabuf");
+  EXPECT_EQ(out, fits + " --use_rocm=5 --use_rocm_dmabuf");
   EXPECT_TRUE(buildCommand(out, static_cast<int>(fits.size()) + 1, true, local, server, false, false, 5, 12345, 4));
   EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()), true, local, server, false, false, 5, 12345, 4));
   EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()) + 4, false, local, server, false, false, 5, 12345, 4));
@@ -1048,7 +1061,7 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_ServerAnnouncesThenReturnsClientMeasureme
   std::string out;
   EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 88.5);
   EXPECT_EQ(out, "");
-  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_cuda=3", nullptr, 1, 3)}));
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_rocm=3", nullptr, 1, 3)}));
   EXPECT_TRUE(clientCommands_.empty());
   EXPECT_EQ(log_, (std::vector<IbMsg>{{'S', 2, kReady, Bytes(true)}, {'R', 2, kSync, Bytes(88.5)},
                                       {'S', 2, kSync, Bytes(88.5)}}));
@@ -1109,7 +1122,7 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_CrossClientRunsItsOwnDeviceAndPortAgainst
   EXPECT_EQ(clientCommands_, (std::vector<std::string>{Command("mlx5_1", Port(0), kCudaFlags, kSelfHost, 2)}));
   clientExit_ = 1;
   EXPECT_DOUBLE_EQ(RunPair(0, 3, true, &out), -1);
-  EXPECT_EQ(out, PairLine("cross", 0, 3, "memory=cuda+dmabuf tool run failed"));
+  EXPECT_EQ(out, PairLine("cross", 0, 3, "memory=rocm+dmabuf tool run failed"));
 }
 
 TEST_F(DiagIbWriteBwMicrotest, RunPair_ClientFailuresReportWithMemoryKind) {
@@ -1119,25 +1132,25 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_ClientFailuresReportWithMemoryKind) {
     bool reached;
   };
   const std::vector<Case> cases = {
-      {[] {}, "memory=cuda+dmabuf cannot receive the server status", false},
-      {[this] { inbox_[kReady] = {Bytes(false)}; }, "memory=cuda+dmabuf server did not start", false},
+      {[] {}, "memory=rocm+dmabuf cannot receive the server status", false},
+      {[this] { inbox_[kReady] = {Bytes(false)}; }, "memory=rocm+dmabuf server did not start", false},
       {[this] {
          inbox_[kReady] = {Bytes(true)};
          clientExit_ = 127;
        },
-       "memory=cuda+dmabuf tool missing", true},
+       "memory=rocm+dmabuf tool missing", true},
       {[this] {
          inbox_[kReady] = {Bytes(true)};
          clientExit_ = 127;
          clientOutput_ = "no rows\n";
        },
-       "memory=cuda+dmabuf tool missing", true},
+       "memory=rocm+dmabuf tool missing", true},
       {[this] {
          inbox_[kReady] = {Bytes(true)};
          clientOutput_ = "no rows\n";
          info_[0].dmabuf = false;
        },
-       "memory=cuda no bandwidth data", true},
+       "memory=rocm no bandwidth data", true},
       {[this] {
          inbox_[kReady] = {Bytes(false)};
          info_[2].cuda = false;
