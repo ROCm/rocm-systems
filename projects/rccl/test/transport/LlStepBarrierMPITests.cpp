@@ -492,6 +492,10 @@ TEST_F(BroadcastLl128WindowMPITest, WindowBoundariesPreserveSelectionAndData)
                                                       buffer, buffer, 0, &algorithm, &protocol, &maxChannels));
         RecordProperty("model_algorithm_at_" + std::to_string(bytes), algorithm);
         RecordProperty("model_protocol_at_" + std::to_string(bytes), protocol);
+        if(bytes >= start && bytes <= ceiling)
+        {
+            ASSERT_MPI_TRUE(algorithm != NCCL_ALGO_RING || protocol == NCCL_PROTO_LL || protocol == NCCL_PROTO_LL128);
+        }
         const auto expectedValue = [root, bytes](size_t index) {
             return static_cast<uint8_t>((index % 251 + root * 17 + bytes % 251) % 251);
         };
