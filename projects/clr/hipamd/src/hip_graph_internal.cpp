@@ -4128,7 +4128,11 @@ address GraphKernelArgManager::AllocKernArg(size_t size, size_t alignment, int d
   // Check if we have any pools allocated for this device
   auto& device_pools = kernarg_graph_[device];
   if (device_pools.empty()) {
-    return nullptr;
+    // A graph whose nodes had no kernel arguments at instantiate gets no pool. Create one when
+    // an update first needs kernel arguments.
+    if (!AllocGraphKernargPool(size + kKernArgChunkSize, device)) {
+      return nullptr;
+    }
   }
 
   auto& current_pool = device_pools.back();

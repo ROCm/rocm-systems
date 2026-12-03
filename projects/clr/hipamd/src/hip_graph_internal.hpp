@@ -1887,17 +1887,12 @@ class GraphKernelNode : public GraphNode {
     }
 
     amd::Kernel* kernel = hip::asKernel(func);
-    size_t newKernargSegmentByteSize = kernargSegmentByteSize_;
-    size_t newKernargSegmentAlignment = kernargSegmentAlignment_;
-    size_t newAlignedKernArgSize = alignedKernArgSize_;
-    if (parentGraph_ != nullptr) {
-      auto device = g_devices[dev_id_]->devices()[0];
-      device::Kernel* devKernel = const_cast<device::Kernel*>(kernel->getDeviceKernel(*device));
-      newKernargSegmentByteSize = devKernel->KernargSegmentByteSize();
-      newKernargSegmentAlignment = devKernel->KernargSegmentAlignment();
-      newAlignedKernArgSize =
-          amd::alignUp(devKernel->KernargSegmentByteSize(), devKernel->KernargSegmentAlignment());
-    }
+    auto device = g_devices[dev_id_]->devices()[0];
+    device::Kernel* devKernel = const_cast<device::Kernel*>(kernel->getDeviceKernel(*device));
+    const size_t newKernargSegmentByteSize = devKernel->KernargSegmentByteSize();
+    const size_t newKernargSegmentAlignment = devKernel->KernargSegmentAlignment();
+    const size_t newAlignedKernArgSize =
+        amd::alignUp(newKernargSegmentByteSize, newKernargSegmentAlignment);
 
     const amd::KernelSignature& signature = kernel->signature();
     const uint32_t newNumParams = signature.numParameters();
