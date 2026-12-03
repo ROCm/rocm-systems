@@ -796,9 +796,15 @@ and a forward exit, with all barrier groups inside that block. A preheader may
 bypass the loop for zero iterations. These restrictions give every completed
 iteration the same static barrier order without assuming uniform trip counts.
 
-On gfx942 and gfx950 wave64, zero-offset `buffer_load_dword` with `offen lds`
-and a zero scalar offset records a Write for each retained active physical lane.
-Gfx950 also admits `buffer_load_dwordx4` for a 16-byte Write. [MI300 ISA, §9.1.9](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf#page=80)
+On gfx942 and gfx950 wave64, `buffer_load_dword` with `offen lds` records a
+4-byte Write for each retained active physical lane. Gfx950 also admits
+`buffer_load_dwordx4` for a 16-byte Write. [MI300 ISA, §9.1.9](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf#page=80)
+
+Both forms require `offen lds` with `idxen` clear, a zero instruction offset,
+and inline `0` for `soffset`. The vector offset register and all four resource
+descriptor registers must be within the kernel's VGPR and SGPR allocations,
+respectively. The `sc0`, `sc1`, and `nt` modifiers must be clear. In particular,
+preparation rejects `buffer_load_dword` with `offen sc0 sc1 lds` on gfx942.
 
 Preparation requires a same-block `s_mov_b32 m0, constant`
 followed only by one or more `s_nop` instructions before the transfer. The
