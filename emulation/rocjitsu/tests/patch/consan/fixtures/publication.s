@@ -19,15 +19,29 @@ CONSAN_KERNEL:
   v_mov_b32 v2, s4
   v_mov_b32 v3, s5
   v_lshrrev_b32 v7, 3, v0
+#if CONSAN_CASE == 3
+  // Lane zero in waves 0 and 1 selects the first and second aligned U32.
+  VECTOR_ADD v2, v7, v2
+#endif
   VECTOR_ADD v8, 10, v0
   ds_store_b32 v7, v8
   v_mov_b32 v4, 1
   s_wait_loadcnt 0
   s_wait_storecnt 0
+#if CONSAN_CASE == 2
+  .rept 3
+    s_nop 0
+  .endr
+#else
   global_wb scope:SCOPE_DEV
+#endif
   s_wait_storecnt 0
   s_wait_loadcnt 0
+#if CONSAN_CASE == 2
+  s_nop 0
+#else
   s_wait_dscnt 0
+#endif
   s_wait_xcnt 0
   global_atomic_add_u32 v5, v[2:3], v4, off th:TH_ATOMIC_RETURN scope:SCOPE_DEV
   s_wait_loadcnt 0
