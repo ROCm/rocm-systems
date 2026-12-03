@@ -150,6 +150,8 @@ public:
     bool IsConcurrent() const { return concurrent_mode_; }
     // Is getting SPM data using driver public API?
     bool SpmKfdMode() const { return spm_kfd_mode_; }
+    bool SpmSq32BitEnabled() const { return spm_sq_enable_32bit_; }
+    bool SpmSqEvenLaneEnabled() const { return spm_sq_enable_even_lane_; }
 
     // Return PM4 command builder
     pm4_builder::CmdBuilder* GetCmdBuilder() const { return cmd_builder_; }
@@ -265,9 +267,7 @@ public:
     // Return GPU id for a given gfxip string. Pure mapping function; the
     // instance-side GetGpuId() above returns the cached value resolved by
     // this lookup at factory-construction time. Exposed for callers that
-    // need chip-family dispatch before a Pm4Factory exists -- e.g.
-    // populate_cu_bitmap_from_drm() gating the GFX11+ DRM bitmap fetch in
-    // pm4_factory.cpp without re-implementing the gfxip -> gpu_id_t table.
+    // need chip-family dispatch before a Pm4Factory exists.
     static gpu_id_t GetGpuId(std::string_view);
 
 protected:
@@ -298,7 +298,9 @@ protected:
     // Concurrent mode
     static bool concurrent_create_mode_;
     static bool spm_kfd_mode_;
-    bool        concurrent_mode_ = false;
+    bool        concurrent_mode_         = false;
+    bool        spm_sq_enable_32bit_     = true;
+    bool        spm_sq_enable_even_lane_ = true;
 
 private:
     // PM4 factory instance map type
@@ -313,7 +315,10 @@ private:
             if(cmp < 0) return true;
             if(cmp > 0) return false;
             // If gfxip strings are equal, compare cu_num
-            return a.cu_num < b.cu_num;
+            if(a.cu_num != b.cu_num) return a.cu_num < b.cu_num;
+            // Same SKU, different available WGPs: the PMC builder bakes in
+            // the CU bitmap, so it must not be shared.
+            return a.cu_bitmap < b.cu_bitmap;
         }
     };
     typedef std::map<AgentInfo, Pm4Factory*, instances_fncomp_t> instances_t;
@@ -340,6 +345,24 @@ private:
     static Pm4Factory* Mi350Create(const AgentInfo* agent_info);
     // Create MI450 factory
     static Pm4Factory* Mi450Create(const AgentInfo* agent_info);
+
+    void InitSpmSqPolicy()
+    {
+        const bool is_gfx12xx = gpu_id_ == GFX12_GPU_ID || gpu_id_ == MI450_GPU_ID;
+
+        spm_sq_enable_32bit_     = !is_gfx12xx;
+        spm_sq_enable_even_lane_ = !is_gfx12xx;
+
+        auto spm_enable_sq_32bit =
+            rocprofiler::common::get_env_optional("AQLPROFILE_SPM_ENABLE_SQ_32BIT");
+        if(spm_enable_sq_32bit && !spm_enable_sq_32bit->empty())
+            spm_sq_enable_32bit_ = spm_enable_sq_32bit->front() != '0';
+
+        auto spm_enable_sq_even_lane =
+            rocprofiler::common::get_env_optional("AQLPROFILE_SPM_ENABLE_SQ_EVEN_LANE");
+        if(spm_enable_sq_even_lane && !spm_enable_sq_even_lane->empty())
+            spm_sq_enable_even_lane_ = spm_enable_sq_even_lane->front() != '0';
+    }
 
     static bool CheckConcurrent(const profile_t* profile);
 
@@ -395,6 +418,8 @@ Pm4Factory::Create(const AgentInfo* agent_info, gpu_id_t gpu_id, bool concurrent
 
     if(it->second == nullptr) throw aql_profile_exc_msg("Pm4Factory::Create() failed");
     it->second->gpu_id_ = gpu_id;
+    it->second->InitSpmSqPolicy();
+
     return it->second;
 }
 

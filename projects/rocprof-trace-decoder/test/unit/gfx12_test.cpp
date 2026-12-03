@@ -262,12 +262,24 @@ TEST(Gfx12OtherSimdMapTest, AtBlockStoreReturnsVmem)
 TEST(Gfx12TokenGeneratorTest, ConstructorThrowsOnNullBuffer)
 {
     EXPECT_THROW(gfx12::TokenGenerator(nullptr, 100, 0, 0), std::exception);
+    EXPECT_THROW(gfx12::TokenGenerator(nullptr, 100, 0, 0, false), std::exception);
 }
 
 TEST(Gfx12TokenGeneratorTest, ConstructorThrowsOnZeroSize)
 {
     uint8_t buffer[16] = {0};
     EXPECT_THROW(gfx12::TokenGenerator(buffer, 0, 0, 0), std::exception);
+    EXPECT_THROW(gfx12::TokenGenerator(buffer, 0, 0, 0, false), std::exception);
+}
+
+TEST(Gfx12TokenGeneratorTest, ConstructorThrowsOnTruncatedHeader)
+{
+    uint8_t buffer[sizeof(header_type)] = {};
+    for (size_t size = 1; size < sizeof(buffer); ++size)
+    {
+        EXPECT_THROW(gfx12::TokenGenerator(buffer, size, 0, 0), std::exception);
+        EXPECT_NO_THROW(gfx12::TokenGenerator(buffer, size, 0, 0, false));
+    }
 }
 
 TEST(Gfx12TokenGeneratorTest, SmallBufferProcessesWithoutCrash)
@@ -347,14 +359,14 @@ TEST(Gfx12InstEdgeCaseTest, MaxFieldValues)
     inst.raw = 0;
     inst.tm = 7;     // Max for 3-bit
     inst.w64h = 1;   // Max for 1-bit
-    inst.wid = 31;   // Max for 5-bit
+    inst.raw |= (31ull << 7);
     inst.inst = 255; // Max for 8-bit
 
     inst_type_common common = inst.get();
 
     EXPECT_EQ(common.tm, 7);
     EXPECT_EQ(common.w64h, 1);
-    EXPECT_EQ(common.wid, 31);
+    EXPECT_EQ(common.wid, 15);
     EXPECT_EQ(common.inst, 255);
 }
 
