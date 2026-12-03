@@ -1531,13 +1531,18 @@ if(HIP_MEM_LOCATION_TYPE_HOST)
 endif()
 
 ## Set RCCL compile options
-if (HAVE_PARALLEL_JOBS)
+## -parallel-jobs and --offload-compress only affect device code. With ENABLE_DEVICE_LINKER the rccl target
+## is compiled --offload-host-only (device code is built, bundled and compressed by cmake/DeviceLinker.cmake),
+## so clang reports them as unused arguments there.
+if (HAVE_PARALLEL_JOBS AND NOT ENABLE_DEVICE_LINKER)
   target_compile_options(rccl PRIVATE -parallel-jobs=12)
 endif()
 
 if (ROCM_VERSION VERSION_GREATER_EQUAL "60200")
-  target_compile_options(rccl PRIVATE --offload-compress)    # Compress GPU code at compile time.
-  target_link_libraries(rccl PRIVATE --offload-compress)     # Compress GPU code at link time.
+  if (NOT ENABLE_DEVICE_LINKER)
+    target_compile_options(rccl PRIVATE --offload-compress)    # Compress GPU code at compile time.
+    target_link_libraries(rccl PRIVATE --offload-compress)     # Compress GPU code at link time.
+  endif()
   message(STATUS "--offload-compress enabled - ROCm version >= 6.2.0")
 else()
   message(STATUS "--offload-compress disabled - ROCm version < 6.2.0")
@@ -1894,7 +1899,8 @@ else()
 endif()
 
 ## Reserve 16GB for each linker job. Limit max number of linker jobs to 16
-if (HAVE_PARALLEL_JOBS)
+## (-parallel-jobs parallelizes the device link, which the device linker pipeline does itself.)
+if (HAVE_PARALLEL_JOBS AND NOT ENABLE_DEVICE_LINKER)
   math(EXPR num_linker_jobs "(${memory_in_gb} + ${RCCL_MEMORY_PER_LINK_JOB} - 1) / ${RCCL_MEMORY_PER_LINK_JOB}")
   if (${num_linker_jobs} GREATER_EQUAL "16")
     set(num_linker_jobs "16")

@@ -631,11 +631,10 @@ add_custom_command(
 # ===========================================================================
 set(COMMON_FAT_OBJ "${DEVICE_BUILD_DIR}/common.o")
 
-set(DL_HOST_COMPRESS "")
-if(ENABLE_COMPRESS)
-  set(DL_HOST_COMPRESS "--offload-compress")
-endif()
-
+# No --offload-compress here: this is a host-only compile that merely embeds the
+# device.hipfb bundle, which is already compressed by the bundler above
+# (DL_BUNDLER_COMPRESS). clang ignores the flag for host-only compiles and warns
+# that it is unused.
 # Gather include flags for host compile (same paths as device)
 set(_host_inc_flags "")
 if(_dev_includes)
@@ -666,7 +665,6 @@ add_custom_command(
     ${DL_MAIN_MODULE_HOST_CUID_FLAGS}
     -std=c++17
     -fPIC
-    ${DL_HOST_COMPRESS}
     -c -o ${COMMON_FAT_OBJ}
     ${HIPIFY_DIR}/src/device/common.cu.cpp
   DEPENDS ${DEVICE_HIPFB} ${HIPIFY_DIR}/src/device/common.cu.cpp
