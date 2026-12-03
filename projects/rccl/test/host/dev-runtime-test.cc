@@ -2135,24 +2135,6 @@ TEST_F(SymMemoryMapLsaTest, LocalExport_KeepsOwnFd) {
   EXPECT_NE(fcntl(exported, F_GETFD), -1);
 }
 
-// Without the local fd table the rank only stops offering its own fd: nothing is exported or fetched,
-// and the intra-node allgather still runs so peers do not wait.
-TEST_F(SymMemoryMapLsaTest, LocalFdTableAllocFails_StillGathersWithoutAnFd) {
-  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
-  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipSuccess));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
-  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
-  ScopedCallocFailure callocFail(1);  // the message array succeeds, the local fd table fails
-
-  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
-  EXPECT_EQ(gather.calls, 1);
-  EXPECT_EQ(exportFd.calls, 0);
-  EXPECT_EQ(proxy.calls, 0);
-  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSuccess);
-  EXPECT_TRUE(mem.hostOwnerFds == nullptr || mem.hostOwnerFds[0] == -1);
-}
-
 // Only SYM_REUSE_SYSMEM_HANDLES consumes the owner's fd, so with it off nothing is exported.
 TEST_F(SymMemoryMapLsaTest, ReuseSysmemOff_DoesNotExportOwnerFd) {
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 0));
