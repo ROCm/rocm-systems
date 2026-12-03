@@ -123,7 +123,6 @@ RCCL_PARAM(DdaBc, "DDA_BC", kDdaThresholdUnset);
 // Development only: lets Broadcast LL run on the single-node IPC DDA path (e.g. gfx950).
 RCCL_PARAM(DdaBcAllowIpc, "DDA_BC_ALLOW_IPC", 0);
 // Single-node Broadcast Ring LL ceiling in total bytes: -1 = arch table, 0 = tuning model, > 0 = this ceiling.
-RCCL_PARAM(BcSingleNodeRingLLMaxBytes, "BC_SINGLE_NODE_RING_LL_MAX_BYTES", -1);
 // When set, bypass the per-arch tuning table entirely and use base-commit
 // env-var defaults for all thresholds (DDA, CE, symMaxR2).  Useful for
 // isolating arch-table effects without rebuilding.
@@ -268,18 +267,14 @@ static bool rcclCommHasPartitionRank(const struct ncclComm* comm) {
 // min(base x nChannels^(p / 2) x (nRanks - 1)^(q / 2), cap). Every input is uniform across ranks, so every rank
 // computes the same ceiling.
 // Measured domain: 2 to 8 ranks on SPX nodes, one rank per GPU, all-pairs XGMI with P2P on. A comm outside it keeps the
-// model. RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES >= 0 is an explicit user choice and replaces both terms on a single-node
-// comm of at least 2 ranks whose arch table has no total-byte Broadcast ceilings (not gfx1250 DPX), outside it too.
+// model. NCCL_PROTO remains the explicit protocol override for measurements outside this domain.
 static size_t rcclBcSingleNodeRingLLMaxBytes(const struct ncclComm* comm) {
   const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/false);
   if (t == nullptr || comm->nRanks < 2) {
     return 0;
   }
-  const int64_t env = rcclParamBcSingleNodeRingLLMaxBytes();
-  if (env >= 0) {
-    return (size_t)env;
-  }
-  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
+  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || comm->isMultiRankGpu ||
+      !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
       ncclParamP2pDisable() || rcclCommHasPartitionRank(comm)) {
     return 0;
   }
@@ -463,7 +458,7 @@ void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, s
 
   // Single-node Broadcast: Ring Simple becomes Ring LL up to the per-arch ceiling when the cost table offers Ring LL.
   if (!userProtocolInput && info->func == ncclFuncBroadcast && info->algorithm == NCCL_ALGO_RING &&
-      info->protocol == NCCL_PROTO_SIMPLE && (table == nullptr || table[NCCL_ALGO_RING][NCCL_PROTO_LL] >= 0.0)) {
+      info->protocol == NCCL_PROTO_SIMPLE && table != nullptr && table[NCCL_ALGO_RING][NCCL_PROTO_LL] >= 0.0) {
     const size_t llMax = rcclBcSingleNodeRingLLMaxBytes(comm);
     if (nBytes > 0 && nBytes <= llMax) {
       info->protocol = NCCL_PROTO_LL;

@@ -1113,7 +1113,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx950AllGatherSmallSizeUse
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1135,13 +1135,13 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx950AllGatherLLCutoffBoun
         ncclTaskColl atCutoff{};
         atCutoff.func = ncclFuncAllGather;
         atCutoff.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/88448, &atCutoff);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/88448, &atCutoff, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, atCutoff.protocol);
 
         ncclTaskColl pastCutoff{};
         pastCutoff.func = ncclFuncAllGather;
         pastCutoff.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/88449, &pastCutoff);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/88449, &pastCutoff, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, pastCutoff.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1168,12 +1168,12 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx950ReduceScatterSmallSiz
 #else
         constexpr size_t kThreshold = 1048576;
 #endif
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/kThreshold, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/kThreshold, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         ncclTaskColl pastThreshold{};
         pastThreshold.func = ncclFuncReduceScatter;
         pastThreshold.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/kThreshold + 1, &pastThreshold);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/kThreshold + 1, &pastThreshold, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, pastThreshold.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1190,12 +1190,12 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx942ReduceScatterSmallSiz
         ncclTaskColl info{};
         info.func = ncclFuncReduceScatter;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/352128, &info); // exactly at the threshold
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/352128, &info, nullptr); // exactly at the threshold
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         ncclTaskColl pastThreshold{};
         pastThreshold.func = ncclFuncReduceScatter;
         pastThreshold.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/352129, &pastThreshold);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/352129, &pastThreshold, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, pastThreshold.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1212,7 +1212,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_UserOverrideLeavesProtocolU
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol); // untouched
         DeleteCommWithArch(comm);
       });
@@ -1230,7 +1230,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xDelegatesThenP2pDisa
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_LL; // whatever rcclGetProtoForGfx120x would pick, P2P_DISABLE overrides it
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1248,7 +1248,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xSingleNodeDelegatesT
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1266,13 +1266,13 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx110xSingleNodeDelegatesT
         ncclTaskColl atCutoff{};
         atCutoff.func = ncclFuncAllReduce;
         atCutoff.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/65536, &atCutoff);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/65536, &atCutoff, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, atCutoff.protocol);
 
         ncclTaskColl pastCutoff{};
         pastCutoff.func = ncclFuncAllReduce;
         pastCutoff.protocol = NCCL_PROTO_LL;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/65537, &pastCutoff);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/65537, &pastCutoff, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, pastCutoff.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1299,7 +1299,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xMultiNodeGetsNoAutoT
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_LL128;  // sentinel: not what rcclGetProtoForGfx120x nor the nNodes>=2 arm would pick
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL128, info.protocol)
             << "sentinel untouched -- confirms zero auto-tuning for multi-node gfx120x";
         DeleteCommWithArch(comm);
@@ -1321,7 +1321,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_MultiNodeUsesTunedLLRange) 
         info.protocol = NCCL_PROTO_SIMPLE;
         // AllReduce's sizePerRank is nBytes directly (rcclGetSizePerRank doesn't divide for AR).
         // Exactly at llMax: distinguishes the guard's <= from a plain <.
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/400, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/400, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1679,7 +1679,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_ScaledLl128BufferReduceScat
           info.func = ncclFuncReduceScatter;
           info.algorithm = NCCL_ALGO_RING;
           info.protocol = NCCL_PROTO_SIMPLE;
-          rcclUpdateCollectiveProtocol(comm, perRank * comm->nRanks, &info);
+          rcclUpdateCollectiveProtocol(comm, perRank * comm->nRanks, &info, nullptr);
           return info.protocol;
         };
         const size_t k7M = (size_t)7 << 20;
@@ -1841,7 +1841,7 @@ int ProtocolAfterUpdate(ncclComm* comm, ncclFunc_t func, int algorithm, size_t b
   info.protocol = NCCL_PROTO_SIMPLE;
   info.datatype = dt;
   const size_t nBytes = func == ncclFuncAllReduce ? bytes : bytes * (size_t)comm->nRanks;
-  rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+  rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
   return info.protocol;
 }
 int ArProtocol(ncclComm* comm, int algorithm, size_t nBytes) {
@@ -2054,11 +2054,12 @@ void SetModelBroadcastRanges(ncclComm* comm) {
 // The protocol rcclUpdateCollectiveProtocol leaves for Ring `func` when the model picked `seeded` from `table`.
 int ProtocolOf(ncclComm* comm, ncclFunc_t func, size_t nBytes, int seeded = NCCL_PROTO_UNDEF,
                float (*table)[NCCL_NUM_PROTOCOLS] = nullptr) {
+  float availableCosts[NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS]{};
   ncclTaskColl info{};
   info.func = func;
   info.algorithm = NCCL_ALGO_RING;
   info.protocol = seeded;
-  rcclUpdateCollectiveProtocol(comm, nBytes, &info, table);
+  rcclUpdateCollectiveProtocol(comm, nBytes, &info, table != nullptr ? table : availableCosts);
   return info.protocol;
 }
 }  // namespace
@@ -2120,7 +2121,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250DpxBroadcastHonorsUs
         ncclTaskColl info{};
         info.func = ncclFuncBroadcast;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, 1024, &info);
+        rcclUpdateCollectiveProtocol(comm, 1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -2156,9 +2157,9 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_UndefinedTuningWarnsOnceFor
         // minMaxLLRange left zero-initialized: both llMax and ll128Max read as RCCL_LL_LIMITS_UNDEFINED.
         ncclTaskColl info{};
         info.func = ncclFuncAllReduce;
-        std::string log1 = RcclUnitTesting::CaptureLog([&]() { rcclUpdateCollectiveProtocol(comm, 1024, &info); });
+        std::string log1 = RcclUnitTesting::CaptureLog([&]() { rcclUpdateCollectiveProtocol(comm, 1024, &info, nullptr); });
         EXPECT_NE(std::string::npos, log1.find("LL cutoff points not detected"));
-        std::string log2 = RcclUnitTesting::CaptureLog([&]() { rcclUpdateCollectiveProtocol(comm, 1024, &info); });
+        std::string log2 = RcclUnitTesting::CaptureLog([&]() { rcclUpdateCollectiveProtocol(comm, 1024, &info, nullptr); });
         EXPECT_EQ(std::string::npos, log2.find("LL cutoff points not detected")); // warn-once latch
         DeleteCommWithArch(comm);
       });
@@ -9219,7 +9220,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
 }
 
 // A comm with ranks on GPU partitions keeps the model at any rank count the fit covers, partition 0 alone included
-// (hasMloPart stays false there), while RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES > 0 still sets the ceiling.
+// (hasMloPart stays false there).
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingKeepsTheModelOnPartitionedComms) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingKeepsTheModelOnPartitionedComms",
@@ -9237,16 +9238,6 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
           EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << nRanks << " ranks";
           EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_LL)) << nRanks << " ranks";
         }
-        {
-          ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(4 * kMiB)));
-          for (const int nRanks : {8, 64}) {
-            comm->nRanks = nRanks;
-            EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 4 * kMiB, NCCL_PROTO_SIMPLE))
-                << nRanks << " ranks, env";
-            EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 4 * kMiB + 1, NCCL_PROTO_SIMPLE))
-                << nRanks << " ranks, env";
-          }
-        }
         DeleteCommWithArch(comm);
 
         for (const char* arch : {"gfx950", "gfx942"}) {
@@ -9261,8 +9252,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
       });
 }
 
-// The fit is all-pairs XGMI with P2P on: a node without it (e.g. PCIe) and NCCL_P2P_DISABLE=1 keep the model, while
-// RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES > 0 still sets the ceiling there.
+// The fit is all-pairs XGMI with P2P on: a node without it (e.g. PCIe) and NCCL_P2P_DISABLE=1 keep the model.
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingNeedsXgmiAndP2p) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingNeedsXgmiAndP2p",
@@ -9281,66 +9271,42 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
           {
             ScopedHook p2p(g_paramP2pDisable, []() -> int64_t { return 1; });
             EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "P2P off";
-            ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(kMiB)));
-            EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE)) << "P2P off, env";
           }
-          comm->topo->type &= ~RCCL_TOPO_XGMI_ALL;
-          ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(kMiB)));
-          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE)) << "no XGMI_ALL, env";
           DeleteCommWithArch(comm);
         }
       });
 }
 
-// RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES: -1 follows the table, 0 keeps the model, > 0 is the ceiling at any
-// single-node rank count, past 8 ranks, above the cap and where the table has no base. It is an explicit user choice,
-// so the measured 2- to 8-rank domain does not bound it. A 1-rank comm, a multi-node comm and no arch table ignore it.
-TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingEnvOverride) {
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingExcludesSharedGpus) {
   RUN_ISOLATED_TEST(
-      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingEnvOverride",
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingExcludesSharedGpus",
       []() {
         SetMicroEnvAbsent("NCCL_PROTO");
+        for (const char* arch : {"gfx942", "gfx950"}) {
+          const rcclArchThresholds* table =
+              real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, table);
+          for (int ranks : {2, 4, 8}) {
+            ncclComm* comm = MakeBcLLCeilingComm(table, ranks, 8, arch);
+            EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
+            comm->isMultiRankGpu = true;
+            EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
+            EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_LL));
+            DeleteCommWithArch(comm);
+          }
+        }
+      });
+}
+
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingPreservesForcedLL) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingPreservesForcedLL",
+      []() {
+        SetMicroEnv("NCCL_PROTO", "LL");
         const rcclArchThresholds table = MakeBcLLCeilingTable();
-        const size_t llMax = BcLLCeiling(8, 112);
         ncclComm* comm = MakeBcLLCeilingComm(&table, 8, 112);
-        {
-          ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(-1)));
-          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, llMax, NCCL_PROTO_SIMPLE));
-          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, llMax + 1, NCCL_PROTO_SIMPLE));
-        }
-        {
-          ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(0)));
-          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
-        }
-        {
-          ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(20 * kMiB)));
-          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 20 * kMiB, NCCL_PROTO_SIMPLE))
-              << "above the cap";
-          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 20 * kMiB + 1, NCCL_PROTO_SIMPLE));
-        }
-        {
-          ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(4 * kMiB)));
-          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 4 * kMiB, NCCL_PROTO_SIMPLE));
-          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 4 * kMiB + 1, NCCL_PROTO_SIMPLE));
-          comm->nRanks = 1;
-          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "1 rank";
-          comm->nRanks = 16;
-          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 4 * kMiB, NCCL_PROTO_SIMPLE)) << "16 ranks";
-          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 4 * kMiB + 1, NCCL_PROTO_SIMPLE))
-              << "16 ranks";
-          comm->nNodes = 2;
-          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "2 nodes";
-        }
-        DeleteCommWithArch(comm);
-
-        const rcclArchThresholds unmeasured{};
-        comm = MakeBcLLCeilingComm(&unmeasured, 8, 112);
-        ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(4 * kMiB)));
-        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 4 * kMiB, NCCL_PROTO_SIMPLE)) << "base 0";
-        DeleteCommWithArch(comm);
-
-        comm = MakeBcLLCeilingComm(nullptr, 8, 112);  // the arch-table fake returns no table
-        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "no table";
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_LL));
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 64 * kMiB, NCCL_PROTO_LL));
         DeleteCommWithArch(comm);
       });
 }
@@ -9369,12 +9335,17 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
         EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE, cost.t));
         cost.t[NCCL_ALGO_RING][NCCL_PROTO_LL] = NCCL_ALGO_PROTO_IGNORE;
         EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE, cost.t));
+        ncclTaskColl info{};
+        info.func = ncclFuncBroadcast;
+        info.algorithm = NCCL_ALGO_RING;
+        info.protocol = NCCL_PROTO_SIMPLE;
+        rcclUpdateCollectiveProtocol(comm, 1, &info, nullptr);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol);
         DeleteCommWithArch(comm);
       });
 }
 
-// gfx1250 DPX keeps its total-byte Broadcast ceilings even when the table also carries the single-node formula and
-// RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES is set: past the DPX LL128 ceiling, Simple stands under a 1 GiB override.
+// gfx1250 DPX keeps its total-byte Broadcast ceilings even when the table also carries the single-node formula.
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingYieldsToDpxCeilings) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingYieldsToDpxCeilings",
@@ -9390,7 +9361,6 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
         comm->archThresholds = &dpx;
         // 1 MiB is far below the single-node ceiling (16 MiB) but above the DPX LL ceiling (16 KiB).
         EXPECT_NE(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE));
-        ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(1024 * kMiB)));
         EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 512 * kMiB + 1, NCCL_PROTO_SIMPLE));
         DeleteCommWithArch(comm);
       });

@@ -237,8 +237,7 @@ struct rcclArchThresholds {
   // Base or cap 0 = tuning model. Fitted on 2 to 8 ranks (SPX, one rank per GPU, all-pairs XGMI, P2P on); other
   // comms keep the model.
   // Tables with bcRingLL128MaxBytes != 0 (gfx1250 DPX) use those ceilings instead.
-  // RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES > 0 replaces the computed ceiling on a single-node comm of at least 2 ranks
-  // whose table has no total-byte Broadcast ceilings (not gfx1250 DPX); 0 turns it off.
+  // NCCL_PROTO overrides the protocol for explicit LL or Simple measurement sweeps.
   size_t bcSingleNodeRingLLBaseBytes;
   unsigned int bcSingleNodeRingLLChannelPowHalves;
   unsigned int bcSingleNodeRingLLHopPowHalves;
