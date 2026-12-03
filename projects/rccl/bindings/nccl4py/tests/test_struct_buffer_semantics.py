@@ -1,24 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Struct wrapper semantics from the NCCL 2.32.4 cybind regeneration.
+"""Pin generated structs' buffer ownership, read-only flags and GIN fields.
 
-Upstream "update cybind for nccl 2.32.4" changed the Python-side behaviour of
-the generated struct wrappers in ``nccl.bindings``:
-
-* ``from_buffer()`` passes the buffer's read-only flag through; it used to
-  invert it, so a writable ``bytearray`` gave a read-only wrapper and a
-  read-only buffer gave a writable one.
-* ``obj[0] = buf`` accepts any buffer-protocol object, copies it into the
-  wrapper's inline storage, rejects a source smaller than the struct and
-  refuses to write into a read-only wrapper.
-* ``GinBarrierOptions`` and ``DevCommRequirements.gin_custom_array*`` are
-  exposed.
-
-``test_baseline_*`` covers wrapper behaviour that predates the regeneration.
-None of this calls into librccl, so it runs on a single rank without a GPU.
-The module runs under pytest or standalone (``python -m`` / ``python file``,
-optionally with a test-name regex), so it needs no pytest at run time.
+Run with pytest or ``python test_struct_buffer_semantics.py [test-name-regex]``.
+Compiled bindings and numpy are required; librccl and a GPU are not.
 """
 
 import contextlib
@@ -78,7 +64,9 @@ def test_unique_id_setitem_copies_any_buffer():
     src = bytes(i % 251 for i in range(size))
     uid = b.UniqueId()
     # A writable source leaves the wrapper writable.
-    uid[0] = bytearray(src)
+    raw = bytearray(src)
+    uid[0] = raw
+    raw[0] ^= 0xFF
     assert bytes(memoryview(uid)) == src
     assert not memoryview(uid).readonly
     # A read-only source (bytes) is copied too; the wrapper takes its
@@ -88,6 +76,29 @@ def test_unique_id_setitem_copies_any_buffer():
     assert memoryview(uid).readonly
     with _raises(ValueError, "read-only"):
         uid[0] = bytearray(src)
+
+
+def test_unique_id_setitem_detaches_from_borrowed_storage():
+    import nccl.bindings as bindings
+
+    size = bindings.unique_id_dtype.itemsize
+    borrowed = bytearray(size)
+    uid = bindings.UniqueId.from_buffer(borrowed)
+    source = bytearray([17] * size)
+    uid[0] = source
+    source[0] = 23
+    borrowed[0] = 31
+    assert bytes(memoryview(uid)) == bytes([17] * size)
+    assert borrowed[1:] == bytes(size - 1)
+
+
+def test_unique_id_setitem_accepts_oversized_buffer():
+    import nccl.bindings as bindings
+
+    size = bindings.unique_id_dtype.itemsize
+    uid = bindings.UniqueId()
+    uid[0] = bytes([19] * (size + 1))
+    assert bytes(memoryview(uid)) == bytes([19] * size)
 
 
 def test_unique_id_setitem_rejects_short_buffer():
@@ -115,7 +126,9 @@ def test_gin_barrier_options_and_custom_array():
     assert int(b.GinConnectionType.CUSTOM_ARRAY) == 4
 
     reqs = b.DevCommRequirements()
+    reqs.gin_custom_array = 0x12345678
     reqs.gin_custom_array_count = 3
+    assert reqs.gin_custom_array == 0x12345678
     assert reqs.gin_custom_array_count == 3
 
 

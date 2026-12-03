@@ -5,11 +5,7 @@
 #  * See LICENSE.txt for license information
 #  ************************************************************************
 #
-# Standalone check of the generated nccl.bindings struct wrappers, without
-# uv, CMake or pytest: Cython-compile the four generated extension modules
-# (nccl, cynccl, _internal.nccl, _internal.utils) from bindings/nccl4py into a
-# scratch package and run tests/test_struct_buffer_semantics.py against it.
-# The wrappers never call into librccl, so no GPU or RCCL build is needed.
+# Build generated bindings in a scratch package and check buffer semantics without a GPU or librccl.
 #
 # Usage: run_bindings_semantics.sh [test-name-regex]   (default: test_)
 # Exit: 0 pass, 1 test failure, 2 build error, 77 prerequisites missing.
@@ -17,7 +13,7 @@
 # Python with Cython>=3.1, numpy and setuptools is used as is; otherwise a
 # venv is created under $WORK (uv if available, else python -m venv + pip).
 
-set -u
+set -uo pipefail
 PATTERN=${1:-test_}
 HERE=$(cd "$(dirname "$0")" && pwd)
 RCCL_DIR=${RCCL_DIR:-$(cd "$HERE/../.." && pwd)}
@@ -29,11 +25,11 @@ skip() { echo "SKIP: $*"; exit 77; }
 
 command -v "$PY" >/dev/null || skip "$PY not found"
 mkdir -p "$WORK" || skip "cannot create $WORK"
-NEED='import Cython, numpy, setuptools; assert int(Cython.__version__.split(".")[0]) >= 3'
+NEED='import Cython, numpy, setuptools; assert tuple(map(int, Cython.__version__.split(".")[:2])) >= (3, 1)'
 if ! "$PY" -c "$NEED" 2>/dev/null; then
   VENV=$WORK/venv
   if ! "$VENV/bin/python" -c "$NEED" 2>/dev/null; then
-    rm -rf "$VENV"
+    VENV=$(mktemp -d "$WORK/venv.XXXXXX") || skip "mktemp failed"
     if command -v uv >/dev/null; then
       uv venv -q --python "$PY" "$VENV" &&
         uv pip install -q --python "$VENV/bin/python" 'Cython>=3.1' numpy setuptools
@@ -53,16 +49,19 @@ command -v "${CXX:-c++}" >/dev/null || command -v g++ >/dev/null || skip "no C++
 # empty nccl/__init__.py so the HIP cuda.core shim (hip-python) is not needed.
 PKG=$(mktemp -d "$WORK/pkg.XXXXXX") || skip "mktemp failed"
 trap 'rm -rf "$PKG"' EXIT
-mkdir -p "$PKG/nccl/bindings/_internal"
+mkdir -p "$PKG/nccl/bindings/_internal" || exit 2
 cp "$SRC"/nccl/bindings/nccl.pyx "$SRC"/nccl/bindings/nccl.pxd \
-   "$SRC"/nccl/bindings/cynccl.pyx "$SRC"/nccl/bindings/cynccl.pxd "$PKG/nccl/bindings/"
+   "$SRC"/nccl/bindings/cynccl.pyx "$SRC"/nccl/bindings/cynccl.pxd "$PKG/nccl/bindings/" || exit 2
 cp "$SRC"/nccl/bindings/_internal/*.pyx "$SRC"/nccl/bindings/_internal/*.pxd \
-   "$SRC"/nccl/bindings/_internal/__init__.py "$PKG/nccl/bindings/_internal/"
+   "$SRC"/nccl/bindings/_internal/__init__.py "$PKG/nccl/bindings/_internal/" || exit 2
 : > "$PKG/nccl/__init__.py"
 echo 'from .nccl import *' > "$PKG/nccl/bindings/__init__.py"
 cat > "$PKG/setup.py" <<'EOF'
 from Cython.Build import cythonize
 from setuptools import Extension, setup
+import sys
+
+sys.setrecursionlimit(10000)
 
 def ext(name, pyx):
     return Extension(name, [pyx], language="c++", extra_compile_args=["-std=c++14"], libraries=["dl"])
@@ -75,12 +74,13 @@ setup(name="nccl4py_standalone", ext_modules=cythonize([
 ], language_level=3, nthreads=4))
 EOF
 if ! (cd "$PKG" && "$PY" setup.py -q build_ext --inplace -j 4 > build.log 2>&1); then
-  tail -40 "$PKG/build.log"
+  tail -n 40 "$PKG/build.log"
   echo "ERROR: building nccl.bindings failed"
   exit 2
 fi
 
-cd "$PKG" && PYTHONPATH="$PKG" "$PY" "$SRC/tests/test_struct_buffer_semantics.py" "$PATTERN"
+cd "$PKG" || exit 2
+PYTHONPATH="$PKG${PYTHONPATH:+:$PYTHONPATH}" "$PY" "$SRC/tests/test_struct_buffer_semantics.py" "$PATTERN"
 rc=$?
-[ $rc -le 1 ] || exit 2
-exit $rc
+[ "$rc" -eq 0 ] && exit 0
+exit 1
