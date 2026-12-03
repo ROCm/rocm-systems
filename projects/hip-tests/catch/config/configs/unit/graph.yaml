@@ -1013,6 +1013,36 @@ graph:
   Unit_hipGraphNodeGetParams_Negative_Parameters:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_Basic:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Negative_Parameters:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_GetSetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_ExecNodeSetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_ExecUpdate:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_KernelDependencies:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_BroadcastPeerToPeer:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_AsymmetricSwap:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_WaitSignal:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_IntoCapturingGraph:
+    <<: *level_2
+    tags: [node]
   Unit_hipDrvGraphExecMemcpyNodeSetParams_Negative:
     <<: *level_default
     tags: [exec]
