@@ -438,13 +438,21 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_WarpSpeedCommCutsPlanAtModeChange) {
   scene.ExpectConservedInOrderFrom(/*consumed=*/1, /*accepted=*/2);
 }
 
-TEST_F(EnqueueMicrotest, WarpSpeedPlanner_TwoEligibleThenOrdinaryStayInOneOrdinaryPlan) {
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_WarpSpeedCommCutsPlanAfterWarpSpeedHead) {
   WarpSpeedScheduleScene scene({true, true, false},
                                {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
                                /*maxWorkBatches=*/3);
-  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.bp.c()->warpSpeedChannelMultiplier = 4;
+  scene.topo->warpSpeedEnabled = true;
+
+  EXPECT_EQ(2, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(true);
+  scene.ExpectConservedInOrder(/*accepted=*/2);
+
+  scene.ResetPlan();
+  EXPECT_EQ(1, scene.ScheduleAndFinish());
   scene.ExpectWarpSpeedMode(false);
-  scene.ExpectConservedInOrder(/*accepted=*/3);
+  scene.ExpectConservedInOrderFrom(/*consumed=*/2, /*accepted=*/1);
 }
 
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_TreeAndBelowThresholdTasksStayOrdinary) {
