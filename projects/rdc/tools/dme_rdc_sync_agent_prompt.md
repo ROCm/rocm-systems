@@ -78,11 +78,12 @@ Rules:
 - Never add an `#include` or any other preprocessor line. No `::` inside string literals, no casts to
   or from pointers (`reinterpret_cast`, `uintptr_t`), no function pointers, no type aliases
   (`typedef`, `using X =`), `decltype` or `union`, no `template` declarations, `new` or `delete`, no
-  `__builtin_*` or other `__` names, no `std::bit_cast`, no attributes, no raw strings. Cast with
-  `static_cast`: a C-style cast is accepted only to `void` or an arithmetic type. No digit
-  separators, no alternative tokens such as `and` or `bitand`, and no non-ASCII characters in code. Files, environment variables, processes,
-  sockets and time functions
-  are off limits (the gates reject them). The token `remove` is rejected too: use a loop.
+  `__builtin_*` or other `__` names, no `std::bit_cast`, no member types named `type`, `pointer`,
+  `const_pointer`, `iterator` or `const_iterator` after `::` (use `auto` or an index loop), no
+  attributes, no raw strings. Cast with `static_cast`: a C-style cast is accepted only to `void` or an
+  arithmetic type. No digit separators, no `and` or `bitand`, and no non-ASCII characters in code.
+  Files, environment variables, processes, sockets and time functions are off limits (the gates
+  reject them). The token `remove` is rejected too: use a loop.
 - Edits only add: never delete, move or comment out existing code (comments do not count as
   code).
 - String literals use no escapes other than `\n`, `\t`, `\\`, `\"` and `\'`. No `#`, `##` or
@@ -116,7 +117,9 @@ TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
   Compare the field's value with what that reading predicts. The gates run the new test again
   with the readings it names changed in the fake, and the test must then fail; a comment, or a
   check that holds for any value, does not count. When the fake sets the struct member your
-  field reads through `V(k<NAME>, ...)`, the test must name `Gpu0::<NAME>`.
+  field reads through `V(k<NAME>, ...)`, the test must name `Gpu0::<NAME>`. A test counts for your
+  field only when its code names the field and one of the field's own readings; when the gates
+  cannot find the field's readings, they list it for a person to check.
 - If the fake already returns a reading for that API, use it. Add a new `FAKE_VALUE` row only when
   the API's reading is not served yet; its readings must differ from every other row's on each of
   8 GPUs and from each other (keep base < modulo), and exactly one fake member uses it.

@@ -2625,7 +2625,8 @@ def _number(text: str) -> float | None:
 def read_changed(before: tuple, before2: tuple | None, after: tuple | None) -> bool:
     """Whether a read differs from the base. base1 starts at 0 ms, head at 700 ms and base2 at
     1500 ms: a read equal in both base runs must be equal in head; one that differs (it depends
-    on time) must show one of the base runs' statuses and, if it is a number, lie between them."""
+    on time) must show the statuses and type of one base run and, when both base runs show the
+    same ones and a number, lie within their range give or take 2 plus a tenth of it."""
     if after is None or before2 is None:
         return True
     if before == before2:
