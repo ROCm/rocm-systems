@@ -1350,6 +1350,13 @@ public:
   /// keeps such a wave stopped, so a stop no debugger accepted still reaches the
   /// runtime through the rollback.
   bool debug_stop_publication_pending() const { return debug_stop_publications_pending_ != 0; }
+  /// @brief Whether this wave raised a translation-fault memory violation that
+  /// a handler claimed and no debugger has accepted.
+  /// @details Survives a stop rollback, unlike the DebugStopState fields, so a
+  /// detach can tell that the runtime is about to need the matching VM fault.
+  /// Cleared once a debugger accepts the stop, which then owns the fault.
+  bool memory_violation_claimed() const { return memory_violation_claimed_; }
+  void set_memory_violation_claimed(bool claimed) { memory_violation_claimed_ = claimed; }
   void begin_debug_stop_publication() { ++debug_stop_publications_pending_; }
   void end_debug_stop_publication() {
     if (debug_stop_publications_pending_ != 0) {
@@ -1624,6 +1631,7 @@ public:
     fatal_exception_pending_ = false;
     fatal_exception_cwsr_valid_ = false;
     debug_stop_publications_pending_ = 0;
+    memory_violation_claimed_ = false;
     memory_rejection_ = {};
     single_step_ = false;
     trap_id_ = 0;
@@ -1822,6 +1830,8 @@ private:
   bool fatal_exception_cwsr_valid_ = false;
   /// See debug_stop_publication_pending().
   uint32_t debug_stop_publications_pending_ = 0;
+  /// See memory_violation_claimed().
+  bool memory_violation_claimed_ = false;
   MemoryRejection memory_rejection_; ///< See take_memory_rejection().
   uint32_t trap_id_ = 0;             ///< Trap id from the last s_trap (breakpoint = 1).
   uint64_t debug_wave_id_ = 0;       ///< Stable debugger wave id (TTMP4:5); 0 until assigned.

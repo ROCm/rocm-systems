@@ -3556,6 +3556,60 @@ TEST_F(SimulatedKfdTest, MappedReservationReportsNotPresentRatherThanReadOnly) {
   EXPECT_EQ(drv->close(), 0);
 }
 
+// A write the VM refuses on a mapped USERPTR page that was writable and is now
+// PROT_NONE names the cause an issued store would: the page is not present to
+// the GPU, so the probe a claimed store reports with must not say ReadOnly.
+TEST_F(SimulatedKfdTest, ProbedWriteToAProtNoneUserptrPageReportsNotPresent) {
+  util::StringDiagnostic t_diagnostic;
+  auto t_result = create_test_vm(t_diagnostic.emitter());
+  ASSERT_TRUE(t_result.succeeded()) << t_diagnostic.message();
+  auto t = std::move(t_result).value();
+  ASSERT_NE(t.driver(), nullptr);
+  auto *drv = t.driver();
+  auto *soc = t.soc();
+  ASSERT_NE(soc, nullptr);
+
+  ASSERT_GE(drv->open(), 0);
+  const uint32_t process_id = drv->local_process_id();
+  auto proc = drv->find_process(process_id);
+  ASSERT_NE(proc, nullptr);
+
+  constexpr size_t kSlots = 64;
+  std::vector<uint64_t> page(kSlots, 0);
+  proc->event_state_.adopt_page(page.data(), page.size() * sizeof(uint64_t));
+
+  kfd_ioctl_create_event_args create{};
+  create.event_type = KFD_IOC_EVENT_MEMORY;
+  ASSERT_EQ(drv->ioctl(AMDKFD_IOC_CREATE_EVENT, &create), 0);
+
+  void *raw = mmap(nullptr, rocjitsu::KfdProcess::kPageSize, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(raw, MAP_FAILED);
+  constexpr uint64_t kGpuVa = 0x8000'0000'0000ULL;
+  proc->map_pages(kGpuVa, raw, rocjitsu::KfdProcess::kPageSize);
+  ASSERT_EQ(::mprotect(raw, rocjitsu::KfdProcess::kPageSize, PROT_NONE), 0);
+  const auto access = soc->gpu_vm().snapshot_vmid(process_id);
+  ASSERT_TRUE(access);
+  EXPECT_EQ(access->probe(kGpuVa, sizeof(uint32_t), rocjitsu::amdgpu::VmAccessKind::Write),
+            rocjitsu::amdgpu::VmAccessOutcome::Faulted);
+
+  kfd_event_data ev{};
+  ev.event_id = create.event_id;
+  kfd_ioctl_wait_events_args wait{};
+  wait.events_ptr = reinterpret_cast<uint64_t>(&ev);
+  wait.num_events = 1;
+  wait.wait_for_all = 1;
+  wait.timeout = 0;
+  ASSERT_EQ(drv->ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+  ASSERT_EQ(wait.wait_result, KFD_IOC_WAIT_RESULT_COMPLETE);
+  EXPECT_EQ(ev.memory_exception_data.va, kGpuVa);
+  EXPECT_EQ(ev.memory_exception_data.failure.NotPresent, 1u);
+  EXPECT_EQ(ev.memory_exception_data.failure.ReadOnly, 0u);
+
+  munmap(raw, rocjitsu::KfdProcess::kPageSize);
+  EXPECT_EQ(drv->close(), 0);
+}
+
 #endif
 
 // The reporting path must stay quiet for addresses that do resolve, or every
