@@ -327,8 +327,10 @@ protected:
     ASSERT_NO_FATAL_FAILURE(patch(words, /*anchor_offset=*/4, probe_obj, return_restore_));
 
     // A plain indirect jump to the entry: the address comes from s_getpc_b64,
-    // not from a call's saved return address.
-    util::FailureOr<uint32_t> maybe_s_addc_u32_4 = build_s_addc_u32(5, 5, kInlineMinus1, a_.arch);
+    // not from a call's saved return address. The high half is a literal, as
+    // LLVM emits it.
+    util::FailureOr<uint32_t> maybe_s_addc_u32_4 =
+        build_s_addc_u32(5, 5, test::kScalarSrcLiteral, a_.arch);
     ASSERT_TRUE(maybe_s_addc_u32_4.succeeded());
     util::FailureOr<uint32_t> maybe_s_add_u32_5 =
         build_s_add_u32(4, 4, test::kScalarSrcLiteral, a_.arch);
@@ -338,7 +340,7 @@ protected:
     util::FailureOr<uint32_t> maybe_s_cmp_lg_u32_7 = build_s_cmp_lg_u32(6, kInline2, a_.arch);
     ASSERT_TRUE(maybe_s_cmp_lg_u32_7.succeeded());
     util::FailureOr<uint32_t> maybe_s_cbranch_scc_2 =
-        test::build_s_cbranch_scc(/*scc1=*/false, 5, a_.arch);
+        test::build_s_cbranch_scc(/*scc1=*/false, 6, a_.arch);
     ASSERT_TRUE(maybe_s_cbranch_scc_2.succeeded());
     const std::vector<uint32_t> jump_to_entry{maybe_s_cmp_lg_u32_7.value(),
                                               maybe_s_cbranch_scc_2.value(),
@@ -346,6 +348,7 @@ protected:
                                               maybe_s_add_u32_5.value(),
                                               static_cast<uint32_t>(-20),
                                               maybe_s_addc_u32_4.value(),
+                                              0xffffffffu,
                                               ret};
     words = {count_pass, guest_anchor};
     words.insert(words.end(), jump_to_entry.begin(), jump_to_entry.end());

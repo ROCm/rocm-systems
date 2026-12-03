@@ -678,11 +678,12 @@ TEST(DbiAfterInstSim, PreservesGuestValueReadAfterComputedReentry) {
   constexpr util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
   constexpr util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, 255, kArch);
   constexpr util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, 193, kArch);
+  constexpr util::FailureOr<uint32_t> high_literal = build_s_addc_u32(5, 5, 255, kArch);
   constexpr util::FailureOr<uint32_t> reentry_check = build_s_cmp_lg_u32(6, 128, kArch);
   constexpr util::FailureOr<uint32_t> direct = build_s_branch(-7, kArch);
   static_assert(nop.succeeded() && end.succeeded() && probe_ret.succeeded() && ret.succeeded() &&
                 call.succeeded() && getpc.succeeded() && low.succeeded() && high.succeeded() &&
-                reentry_check.succeeded() && direct.succeeded());
+                high_literal.succeeded() && reentry_check.succeeded() && direct.succeeded());
   const util::FailureOr<uint32_t> pass = test::build_v_readfirstlane_b32(6, 0, kArch);
   const util::FailureOr<uint32_t> read = build_v_mov_b32_src(2, 256 + 7, kArch);
   ASSERT_TRUE(pass.succeeded() && read.succeeded());
@@ -702,8 +703,8 @@ TEST(DbiAfterInstSim, PreservesGuestValueReadAfterComputedReentry) {
                     high.value(), ret.value()}},
       {.name = "getpc",
        .entry_offset = 4,
-       .transfer = {getpc.value(), low.value(), static_cast<uint32_t>(-28), high.value(),
-                    ret.value()}},
+       .transfer = {getpc.value(), low.value(), static_cast<uint32_t>(-28), high_literal.value(),
+                    0xffffffffu, ret.value()}},
   }};
   for (const Case &test_case : cases) {
     SCOPED_TRACE(test_case.name);
