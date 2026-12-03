@@ -451,8 +451,21 @@ void GraphExecSegmented::BuildSyncPlan() {
   //    root off this segment's stream. This segment's leading batch completes it to
   //    release those roots. The child's BuildSyncPlan has already run.
   //    A child's own entry waits take no slot: they name the parent's entry signal.
+  //  - A leaf on the stream of its join takes no slot either: the in-order queue orders it before
+  //    the join, which skips it (the root accumulate on stream slot 0, or the parent segment's
+  //    trailing batch on the child-node stream).
+  auto leaf_on_join_stream = [this](const Segment& segment) {
+    if (!segment.segment_ids_edges.empty()) {
+      return false;
+    }
+    if (inherited_exec_stream_id_ < 0) {
+      return segment.stream_id == 0;
+    }
+    return segment.dev_id == inherited_exec_dev_id_ &&
+           segment.stream_id == inherited_exec_stream_id_;
+  };
   for (size_t i = 0; i < segments_.size(); ++i) {
-    if (segments_[i].needs_completion_signal) {
+    if (segments_[i].needs_completion_signal && !leaf_on_join_stream(segments_[i])) {
       sync_plan_.seg_to_hw_event[i] = sync_plan_.num_hw_events++;
     }
     if (segments_[i].child_graph_ptr != nullptr) {
@@ -3216,7 +3229,7 @@ amd::Command* GraphExecSegmented::EnqueueSegmentedGraph(hip::Stream* launch_stre
       if (seg_id < 0 || seg_id >= static_cast<int>(segments_.size())) continue;
       hip::Stream* seg_stream = resolveSegmentStream(segments_[seg_id]);
       if (seg_stream == launch_stream) continue;
-      int hw_slot = sync_plan_.seg_to_hw_event[seg_id];  // PASS 1 guarantees >= 0; guard defensively.
+      int hw_slot = sync_plan_.seg_to_hw_event[seg_id];
       if (hw_slot < 0 || hw_slot >= static_cast<int>(segment_hw_events.size())) continue;
       graph_accumulate->addDepHwEvent(segment_hw_events[hw_slot]);
     }
