@@ -87,6 +87,64 @@ def main():
         assert not (destination / 'ready').exists(), record
         if name != 'occupied':
             assert not destination.exists(), record
+    for i, options in enumerate(
+        (
+            ['--cell-stride=0'],
+            ['--cell-stride=3'],
+            ['--cell-stride=33554432'],
+            ['--cell-stride=2', '--cell-offset=2'],
+            ['--cell-offset=-1'],
+            ['--cell-stride=4294967296'],
+            ['--cell-offset=1', '--cell-offset=1'],
+            ['--workgroup-stride=0'],
+            ['--workgroup-stride=3'],
+            ['--workgroup-stride=33554432'],
+            ['--workgroup-offset=1'],
+            ['--workgroup-stride=2', '--workgroup-offset=2'],
+            ['--workgroup-stride=2', '--workgroup-stride=2'],
+            ['--site-stride=0'],
+            ['--site-stride=2', '--site-offset=2'],
+            ['--site-stride=-1'],
+            ['--site-offset=-1'],
+            ['--site-stride=4294967296'],
+            ['--site-offset=4294967296'],
+            ['--site-stride=2junk'],
+            ['--profile', 'execution-trace', '--site-stride=1'],
+            ['--profile', 'execution-trace', '--workgroup-stride=2'],
+            ['--profile', 'execution-trace', '--workgroup-offset=0'],
+        )
+    ):
+        destination = directory / f'invalid-selection-{i}'
+        command = [
+            str(prepare),
+            str(fixture),
+            'gfx1100',
+            'lds_producer_consumer',
+            str(destination),
+            *options,
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 2 and not destination.exists(), (
+            command,
+            result.stderr,
+        )
+    for option in ('--cell-stride=1', '--cell-offset=0'):
+        destination = directory / f'trace-{option[2:]}'
+        command = [
+            str(prepare),
+            str(fixture.with_name('multi-entry.hsaco')),
+            'gfx1250',
+            'mk_a',
+            str(destination),
+            '--profile',
+            'execution-trace',
+            option,
+        ]
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=60, check=False
+        )
+        assert result.returncode == 2 and not destination.exists(), command
+        assert 'Cell selection applies only to the LDS profile' in result.stderr
     for target in ('gfx1150', 'GFX1100', ''):
         destination = directory / f'unknown-target-{target}'
         command = [

@@ -220,7 +220,8 @@ RocJpegStatus ROCJPEGAPI rocJpegStreamCreate(RocJpegStreamHandle *jpeg_stream_ha
  * stream handles are being decoded.
  *
  * @param data The pointer to the JPEG stream data.
- * @param length The length of the JPEG stream data.
+ * @param length The length of the JPEG stream data in bytes, at most UINT32_MAX. A larger length returns
+ *               ROCJPEG_STATUS_INVALID_PARAMETER.
  * @param jpeg_stream_handle The handle to the JPEG stream.
  * @return The status of the JPEG stream parsing operation.
  */
@@ -347,6 +348,9 @@ typedef struct {
  * @brief Creates a RocJpegHandle for JPEG decoding.
  *
  * This function creates a RocJpegHandle for JPEG decoding using the specified backend and device ID.
+ *
+ * The calling thread's current HIP device is not changed, whether the function succeeds or fails. To allocate the
+ * output buffers on device_id, make device_id current first, for example with hipSetDevice().
  *
  * @param backend The backend to be used for JPEG decoding.
  * @param device_id The ID of the device to be used for JPEG decoding.

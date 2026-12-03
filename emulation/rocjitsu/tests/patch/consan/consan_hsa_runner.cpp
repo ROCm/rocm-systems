@@ -106,7 +106,8 @@ int run(int argc, char **argv) {
            "[--baseline] "
            "[--bad-geometry] [--profiling] [--reuse-signal] [--target GPU] [--wave-size N] "
            "[--threads N] [--test-statistics] [--batch-barrier-and|--batch-barrier-or] "
-           "[--separate-barrier] [--high-lane] [--workgroups N] [--amd-signals]\n"
+           "[--separate-barrier] [--high-lane] [--workgroups N] [--amd-signals] "
+           "[--dynamic-group-bytes N]\n"
            "MODE: grouped, grouped_sync, defined, synchronized, mixed, wide_u8, wide_i8, "
            "wide_b8_peer, wide_d16_u8, wide_d16_i8, wide_d16_u16, wide_d16_peer, wide_u16, "
            "wide_i16, "
@@ -166,6 +167,7 @@ int run(int argc, char **argv) {
   }
   std::string_view target = "gfx1100";
   uint32_t threads = 64, wave_size = 32, workgroups = 1;
+  uint32_t dynamic_group_bytes = 0;
   bool baseline = false, bad_geometry = false, profiling = false, reuse_signal = false;
   bool test_statistics = false, separate_barrier = false, high_lane = false, amd_signals = false;
   uint16_t barrier_type = 0;
@@ -192,12 +194,14 @@ int run(int argc, char **argv) {
       separate_barrier = true;
     } else if (option == "--target" && index + 1 < argc) {
       target = argv[++index];
-    } else if ((option == "--threads" || option == "--wave-size" || option == "--workgroups") &&
+    } else if ((option == "--threads" || option == "--wave-size" || option == "--workgroups" ||
+                option == "--dynamic-group-bytes") &&
                index + 1 < argc) {
       const char *value = argv[++index];
-      uint32_t &number = option == "--threads"     ? threads
-                         : option == "--wave-size" ? wave_size
-                                                   : workgroups;
+      uint32_t &number = option == "--threads"      ? threads
+                         : option == "--wave-size"  ? wave_size
+                         : option == "--workgroups" ? workgroups
+                                                    : dynamic_group_bytes;
       const std::from_chars_result conversion =
           std::from_chars(value, value + std::strlen(value), number);
       if (conversion.ec != std::errc{} || *conversion.ptr != '\0') {
@@ -209,7 +213,7 @@ int run(int argc, char **argv) {
   }
   const rocjitsu::consan::TargetProfile *profile = rocjitsu::consan::target_profile(target);
   if (profile == nullptr || !rocjitsu::consan::supports_wave(*profile, wave_size) || threads == 0 ||
-      threads > 1024 || workgroups == 0 || workgroups > 32) {
+      threads > 1024 || workgroups == 0 || workgroups > 32 || dynamic_group_bytes > 65536) {
     return 3;
   }
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
@@ -320,7 +324,7 @@ int run(int argc, char **argv) {
        !require(hsa_executable_symbol_get_info(
                     symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_GROUP_SEGMENT_SIZE, &group_bytes),
                 "LDS extent") ||
-       kernarg_bytes != 16 || kernel == 0)) {
+       kernarg_bytes != 16 || kernel == 0 || group_bytes > 65536 - dynamic_group_bytes)) {
     result = 20;
   }
   const hsa_amd_memory_pool_t pool = fine_pool(hardware.cpu);
@@ -396,7 +400,7 @@ int run(int argc, char **argv) {
     packet->workgroup_size_y = packet->workgroup_size_z = 1;
     packet->grid_size_x = threads * workgroups + uint32_t{bad_geometry};
     packet->grid_size_y = packet->grid_size_z = 1;
-    packet->group_segment_size = group_bytes;
+    packet->group_segment_size = group_bytes + dynamic_group_bytes;
     packet->kernel_object = kernel;
     packet->kernarg_address = arguments;
     packet->completion_signal = signal;

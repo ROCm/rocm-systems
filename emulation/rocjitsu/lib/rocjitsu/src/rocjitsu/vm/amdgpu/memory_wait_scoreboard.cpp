@@ -11,18 +11,31 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx1150_compare_input.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/buffer_format.h"
+#include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/ordered_count.h"
+#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
 
 namespace rocjitsu::amdgpu {
 
@@ -1731,6 +1744,8 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
 }
 
 void MemoryWaitScoreboard::clear() {
+  instruction_.reset();
+  observing_ = false;
   events_.clear();
   superseded_.clear();
   pending_scalar_ = false;
@@ -1869,6 +1884,10 @@ std::optional<uint32_t> completion_order_kind(const waitcheck_detail::Classified
                                               rocjitsu::IsaFamily arch) {
   using namespace waitcheck_detail;
   const auto model = waitcnt_model(arch).value();
+  // GLOBAL_INV occupies a LOADcnt slot in order with VMEM on gfx1250.
+  if (arch == rocjitsu::IsaFamily::Cdna5 && event.kind == WaitEventKind::GlobalInv) {
+    return uint32_t{1} << static_cast<unsigned>(WaitEventKind::VmemNoSamplerLoad);
+  }
   const bool legacy_flat =
       model == WaitcntModel::LegacyNoVscnt &&
       (event.kind == WaitEventKind::FlatLoad || event.kind == WaitEventKind::FlatStore);
@@ -2050,6 +2069,36 @@ void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
   if (!event.lanes || !event.bytes || !event.reg.width) {
     return;
   }
+  if (!event.instruction && instruction_ && event.pc == pc_) {
+    event.instruction = instruction_;
+  }
+  if (event.reg.cls == RegClass::VGPR && wave_ && wave_->shared_vgprs().count) {
+    const auto shared = wave_->logical_shared_vgprs();
+    const unsigned begin = event.reg.index, end = begin + event.reg.width;
+    const unsigned first = std::max(begin, shared.base);
+    const unsigned last = std::min(end, shared.base + shared.count);
+    if (first < last) {
+      // A multi-register result can cross the shared allocation boundary.
+      const auto record_private = [&](unsigned start, unsigned stop) {
+        if (start < stop) {
+          auto part = event;
+          part.reg.index = static_cast<uint16_t>(start);
+          part.reg.width = static_cast<uint8_t>(stop - start);
+          record_event(part, ordered_native_result);
+        }
+      };
+      record_private(begin, first);
+      record_private(last, end);
+      event.reg.index = static_cast<uint16_t>(first);
+      event.reg.width = static_cast<uint8_t>(last - first);
+      event.lanes = shared_vgpr_lanes(event.lanes);
+      event.writeback_lanes = shared_vgpr_lanes(event.writeback_lanes);
+    }
+  }
+  record_event(event, ordered_native_result);
+}
+
+void MemoryWaitScoreboard::record_event(Event event, bool ordered_native_result) {
   event.reg = pending_.canonical(event.reg);
   stamp_order(event);
   // A newer result covering the entire old destination is the stronger
@@ -2227,6 +2276,24 @@ void MemoryWaitScoreboard::xcnt_ordered_write(RegisterRef reg, uint64_t lanes, u
   }
 }
 
+bool MemoryWaitScoreboard::counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                                 WaitCounterKind counter) {
+  // Replay-source lifetime is independent of completion-counter occupancy.
+  if (arch != rocjitsu::IsaFamily::Cdna5 || counter == WaitCounterKind::X) {
+    return true;
+  }
+  const MemoryIssueInfo *info = inst.amdgpu_memory_issue_info();
+  if (!info || !info->exec_masked) {
+    return true;
+  }
+  const MemoryIssueInfo counted = info->for_exec_zero(arch, inst.mnemonic());
+  const WaitcntModel model = waitcnt_model(arch).value();
+  return std::ranges::any_of(
+      counted.counter_obligations(), [&](MemoryCounterObligation obligation) {
+        return canonical_wait_counter(obligation.wait_counter_type(), model) == counter;
+      });
+}
+
 void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily arch,
                                   uint64_t exec) {
   using namespace waitcheck_detail;
@@ -2245,6 +2312,9 @@ void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily a
     auto &events = classification_scratch_;
     if (WaitcheckTarget::classify_events_into(inst, arch, events).succeeded()) {
       for (const auto &event : events) {
+        if (exec == 0 && !counts_with_zero_exec(inst, arch, event.counter)) {
+          continue;
+        }
         // Fixed-domain FLAT reserves both counter slots before reading its address.
         // Targets with address-dependent counters apply capacity after routing.
         if (!flat_issues_both_counter_domains(arch, exec) &&
@@ -2309,12 +2379,16 @@ MemoryWaitScoreboard::defer_write(RegisterRef reg) const {
   return write;
 }
 
-void MemoryWaitScoreboard::complete_deferred_write(DeferredWrite &write, uint64_t lanes) {
+void MemoryWaitScoreboard::complete_deferred_write(DeferredWrite &write, uint64_t lanes,
+                                                   const Wavefront &wave) {
   auto &result = write.result;
   result.lanes &= lanes;
   if (result.lanes && !write.producers.empty()) {
     check_pending(pending_.canonical(result.reg), result.lanes, result.bytes, true,
                   {result.order, result.writeback}, &write);
+    if (wave.instruction_execution_failed()) {
+      return;
+    }
   }
   add(result, write.ordered_native_result);
 }
@@ -2327,16 +2401,22 @@ void MemoryWaitScoreboard::access_pending(RegisterRef reg, uint64_t lanes, uint8
 void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
                                          WriteOrder ordered_write_order,
                                          const DeferredWrite *deferred) {
+  const bool ordered_write = write && ordered_write_order.fifo != kUnordered;
+  bool retire_reported = false;
   for (auto &event : events_) {
+    const uint64_t overlap_lanes =
+        event.lanes & lanes & (ordered_write ? event.writeback_lanes : ~uint64_t{0});
     // Sharing a counter does not prove ordered writeback. The old result and
     // incoming write must also share their VGPR writeback class.
-    if (event.reported || (!write && event.holds_source()) ||
-        (write && ordered_write_order.fifo != kUnordered && !(event.writeback_lanes & lanes)) ||
-        (write && ordered_write_order.fifo != kUnordered &&
-         event.order == ordered_write_order.fifo &&
+    if (!observing_ && event.reported) {
+      retire_reported = true;
+      continue;
+    }
+    if ((!write && event.holds_source()) ||
+        (ordered_write && event.order == ordered_write_order.fifo &&
          ordered_vmem_writebacks(event.writeback, ordered_write_order.writeback) &&
          event.ordered_overwrite) ||
-        event.reg.cls != reg.cls || !(event.lanes & lanes) || !(event.bytes & bytes) ||
+        event.reg.cls != reg.cls || !overlap_lanes || !(event.bytes & bytes) ||
         reg.index >= event.reg.index + event.reg.width ||
         event.reg.index >= reg.index + reg.width) {
       continue;
@@ -2353,23 +2433,27 @@ void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_
     } else {
       threshold = required_wait(event);
     }
-    event.reported = true;
     if (reporter_) {
       const auto first = std::max(reg.index, event.reg.index);
       const auto end = std::min(reg.index + reg.width, event.reg.index + event.reg.width);
       const RegisterRef overlap{reg.cls, first, static_cast<uint8_t>(end - first)};
-      reporter_(context_, {event, deferred ? deferred->result.pc : pc_, overlap, write, threshold});
+      reporter_(context_, {event, deferred ? deferred->result.pc : pc_, overlap, write, threshold,
+                           overlap_lanes, static_cast<uint8_t>(event.bytes & bytes),
+                           deferred ? deferred->result.instruction : instruction_});
     }
+    event.reported = true;
+    retire_reported |= !observing_ || event.counter == WaitCounterKind::X;
   }
-  const auto size = events_.size();
+  if (!retire_reported) {
+    return;
+  }
   std::erase_if(events_, [&](const Event &event) {
-    if (event.reported) {
+    if (event.reported && (!observing_ || event.counter == WaitCounterKind::X)) {
       clear_destination(event);
+      return true;
     }
-    return event.reported;
+    return false;
   });
-  if (size != events_.size()) {
-    rebuild_mask();
-  }
+  rebuild_mask();
 }
 } // namespace rocjitsu::amdgpu
