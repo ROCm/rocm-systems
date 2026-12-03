@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -246,10 +247,48 @@ struct LocalGpuUse {
 // also the GPUs whose render node it holds open; also its queues' GPUs.
 enum class LocalGpuRead { kKfd, kHeld, kQueues };
 
+// The file that an entry of a /proc/<pid>/fd directory points to.
+struct FdTarget {
+  bool is_char_device = false;
+  uint32_t rdev_major = 0;
+  uint32_t rdev_minor = 0;
+  FileId file;
+};
+
+// Whether statx() was refused rather than failed for the file: by a seccomp
+// profile (EPERM or ENOSYS), or by glibc's fallback for a kernel without it,
+// which rejects AT_STATX_DONT_SYNC (EINVAL).
+static bool StatxRefused(int err) { return err == EPERM || err == ENOSYS || err == EINVAL; }
+
+// Reads which file the fd entry `name` of the open fd directory `fd_dir_fd`
+// points to, by device number, whatever its name in the process's mount
+// namespace. Returns 0 or errno. AT_STATX_DONT_SYNC keeps a network or FUSE
+// file system that an fd points into from blocking the read. Where statx() is
+// refused, fstatat() reads the same numbers.
+static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
+  struct statx stx{};
+  if (statx(fd_dir_fd, name, AT_STATX_DONT_SYNC, STATX_TYPE | STATX_INO, &stx) == 0) {
+    *target = {S_ISCHR(stx.stx_mode), stx.stx_rdev_major, stx.stx_rdev_minor,
+               FileId{stx.stx_dev_major, stx.stx_dev_minor, stx.stx_ino}};
+    return 0;
+  }
+  if (!StatxRefused(errno)) {
+    return errno;
+  }
+  struct stat st{};
+  if (fstatat(fd_dir_fd, name, &st, 0) != 0) {
+    return errno;
+  }
+  *target = {S_ISCHR(st.st_mode), major(st.st_rdev), minor(st.st_rdev),
+             FileId{major(st.st_dev), minor(st.st_dev), st.st_ino}};
+  return 0;
+}
+
 // Reads as much of `use` for process `pid` as `what` asks, through one open
 // /proc/<pid>, so that a PID reused meanwhile fails rather than reads another
 // process. Returns 0, or the errno of the reads: ENOENT or ESRCH once the
-// process has exited, EACCES when the caller may not read its open files.
+// process has exited, EACCES when the caller may not read its open files, and
+// that of the stat of its fds when both statx() and fstatat() are refused.
 static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   // A /proc mounted with hidepid=noaccess denies another user's process with
   // EPERM, where the ptrace access check gives EACCES.
@@ -267,30 +306,43 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
     return access_errno(err);
   }
   std::unordered_set<uint32_t> drm_minors;
+  int stat_err = 0;
   while (const dirent* entry = readdir(fd_dir)) {
     if (entry->d_name[0] == '.') continue;
-    // An fd's file by device number, whatever its name in the process's mount
-    // namespace. AT_STATX_DONT_SYNC: a network or FUSE file system that an fd
-    // points into must not block the read.
-    struct statx stx{};
-    if (statx(dirfd(fd_dir), entry->d_name, AT_STATX_DONT_SYNC, STATX_TYPE | STATX_INO, &stx) !=
-            0 ||
-        !S_ISCHR(stx.stx_mode)) {
+    FdTarget target;
+    const int err = StatFdTarget(dirfd(fd_dir), entry->d_name, &target);
+    if (err != 0) {
+      // Where neither call may read an fd, none of the process's fds can be
+      // told apart, so the read fails rather than find no /dev/kfd. Otherwise
+      // the fd was closed meanwhile (ENOENT), or it points to a file that is
+      // not a device node, whose stat can fail: a device node's does not.
+      if (StatxRefused(err)) {
+        stat_err = err;
+        break;
+      }
       continue;
     }
-    if (majors.kfd != 0 && stx.stx_rdev_major == majors.kfd) {
-      const FileId kfd_file{stx.stx_dev_major, stx.stx_dev_minor, stx.stx_ino};
+    if (!target.is_char_device) continue;
+    if (majors.kfd != 0 && target.rdev_major == majors.kfd) {
       // More fds for the same file add nothing to match maps against.
-      if (std::find(use->kfd_files.begin(), use->kfd_files.end(), kfd_file) ==
+      if (std::find(use->kfd_files.begin(), use->kfd_files.end(), target.file) ==
           use->kfd_files.end()) {
-        use->kfd_files.push_back(kfd_file);
+        use->kfd_files.push_back(target.file);
       }
       if (what == LocalGpuRead::kKfd) break;
-    } else if (majors.drm != 0 && stx.stx_rdev_major == majors.drm) {
-      drm_minors.insert(stx.stx_rdev_minor);
+    } else if (majors.drm != 0 && target.rdev_major == majors.drm) {
+      drm_minors.insert(target.rdev_minor);
     }
   }
   closedir(fd_dir);
+  if (stat_err != 0) {
+    close(proc_fd);
+    std::ostringstream ss;
+    ss << __PRETTY_FUNCTION__ << " | pid " << pid
+       << ": cannot read which files its fds are: " << std::strerror(stat_err);
+    LOG_ERROR(ss);
+    return stat_err;
+  }
   const int err = use->has_kfd() && what == LocalGpuRead::kQueues
                       ? access_errno(ReadLocalQueueGpus(proc_fd, use->kfd_files, &use->queues))
                       : 0;

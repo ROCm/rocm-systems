@@ -4,22 +4,33 @@
 // Reads the processes of a PID namespace other than the initial one, as in a
 // container, from a mock /proc, so that the namespaced listing, GPU lookup and
 // process lists run without a GPU, a container or another process. A mock fd
-// links to a character device of this machine, which statx() then reports as
-// it would through /proc/<pid>/fd.
+// links to a character device of this machine, which the library's stat of
+// the fd then reports as it would through /proc/<pid>/fd.
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cinttypes>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <functional>
+#include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -71,14 +82,15 @@ struct CharDevice {
   uint64_t inode = 0;
 };
 
+// stat(), not statx(), so that the tests that use it run where statx() is
+// refused, as the library's reads must.
 std::optional<CharDevice> StatCharDevice(const char* path) {
-  struct statx stx{};
-  if (statx(AT_FDCWD, path, 0, STATX_TYPE | STATX_INO, &stx) != 0 || !S_ISCHR(stx.stx_mode)) {
+  struct stat st{};
+  if (stat(path, &st) != 0 || !S_ISCHR(st.st_mode)) {
     return std::nullopt;
   }
   return CharDevice{
-      path,       stx.stx_rdev_major, stx.stx_rdev_minor, stx.stx_dev_major, stx.stx_dev_minor,
-      stx.stx_ino};
+      path, major(st.st_rdev), minor(st.st_rdev), major(st.st_dev), minor(st.st_dev), st.st_ino};
 }
 
 // Stand in for the two GPUs' render nodes, /dev/zero and /dev/full: they share
@@ -439,6 +451,112 @@ TEST(GpuUnit, PidNamespaceListsLeaveOutAProcessThatHidepidDenies) {
                     "unprivileged caller";
   }
   EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
+}
+
+// Makes statx() fail with `err` in this process from now on, as a container's
+// seccomp profile that predates statx() does (EPERM), or a kernel without it
+// (ENOSYS). Returns false where a seccomp filter cannot be set.
+bool RefuseStatx(int err) {
+#if defined(__x86_64__)
+  constexpr uint32_t kArch = AUDIT_ARCH_X86_64;
+#elif defined(__aarch64__)
+  constexpr uint32_t kArch = AUDIT_ARCH_AARCH64;
+#else
+  constexpr uint32_t kArch = 0;
+#endif
+  if (kArch == 0) return false;
+  // Allow every call but statx() of this architecture.
+  sock_filter filter[] = {
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 1, 0, kArch},
+      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 1, __NR_statx},
+      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)},
+      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
+  };
+  sock_fprog program{static_cast<unsigned short>(std::size(filter)), filter};
+  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
+}
+
+// Runs `fn` in a forked child in which statx() fails with `err`, and returns its
+// status: AMDSMI_STATUS_NOT_SUPPORTED where the filter cannot be set, and
+// AMDSMI_STATUS_UNKNOWN_ERROR for a failure that `fn` records, which only the
+// child's stderr shows.
+amdsmi_status_t RunWithStatxRefused(int err, const std::function<amdsmi_status_t()>& fn) {
+  int fds[2];
+  if (pipe(fds) != 0) {
+    ADD_FAILURE() << "pipe() failed: " << strerror(errno);
+    return AMDSMI_STATUS_UNKNOWN_ERROR;
+  }
+  const pid_t child = fork();
+  if (child < 0) {
+    ADD_FAILURE() << "fork() failed: " << strerror(errno);
+    close(fds[0]);
+    close(fds[1]);
+    return AMDSMI_STATUS_UNKNOWN_ERROR;
+  }
+  if (child == 0) {
+    close(fds[0]);
+    amdsmi_status_t status = AMDSMI_STATUS_NOT_SUPPORTED;
+    if (RefuseStatx(err)) {
+      status = fn();
+      if (::testing::Test::HasFailure()) status = AMDSMI_STATUS_UNKNOWN_ERROR;
+    }
+    const ssize_t written = write(fds[1], &status, sizeof(status));
+    static_cast<void>(written);
+    _exit(0);
+  }
+  close(fds[1]);
+  amdsmi_status_t status = AMDSMI_STATUS_UNKNOWN_ERROR;
+  const ssize_t got = read(fds[0], &status, sizeof(status));
+  close(fds[0]);
+  waitpid(child, nullptr, 0);
+  if (got != static_cast<ssize_t>(sizeof(status))) {
+    ADD_FAILURE() << "The child did not report a status";
+    return AMDSMI_STATUS_UNKNOWN_ERROR;
+  }
+  return status;
+}
+
+TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesWhereStatxIsRefused) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  WaitOutProcessListCache();
+
+  auto read_lists = [&](int err) {
+    // statx() itself fails, so the lists below come through the other call.
+    struct statx stx{};
+    const long statx_ret = syscall(__NR_statx, AT_FDCWD, "/dev/null", 0, STATX_TYPE, &stx);
+    const int statx_errno = errno;
+    EXPECT_EQ(statx_ret, -1);
+    EXPECT_EQ(statx_errno, err);
+    // The same lists as where statx() is allowed.
+    uint32_t num_items = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_items, 5U);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_processes, 3U);
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(gpu_count, 1U);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  // EPERM, as a seccomp profile refuses it; ENOSYS, as a kernel without it,
+  // which glibc's fallback turns into EINVAL for the library's flags.
+  for (const int err : {EPERM, ENOSYS}) {
+    const amdsmi_status_t status = RunWithStatxRefused(err, [&] { return read_lists(err); });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "statx() refused with " << strerror(err);
+  }
 }
 
 // A mock /proc whose self/ns/pid links to `target`, or is missing when it is
