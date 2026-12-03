@@ -5,10 +5,14 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <mutex>
 #include <poll.h>
 #include <unistd.h>
+#include <vector>
 
 #include "alloc.h"
 #include "checks.h"
@@ -73,6 +77,22 @@ std::mutex ncclCommsMutex;
 struct ncclComm** ncclComms = nullptr;
 int nNcclComms = 0;
 bool ncclCommsSorted = false; // Whether the array is currently sorted. We sort by the comms' commHash and rank.
+
+// [RCCL] Communicators that expect the init-time RAS diagnostics gather (NCCL_RUN_RAS_DIAGNOSTICS=1) and have not
+// been collected by this process yet. Destroying one waits for the collection first: the request reaches the
+// processes over the RAS network, and a short job would otherwise tear the communicator down before it arrives.
+struct rasDiagInitWait {
+  const struct ncclComm* comm;
+  struct rasCommId commId;
+};
+static std::mutex rasDiagInitMutex;
+static std::condition_variable rasDiagInitCond;
+static std::vector<struct rasDiagInitWait> rasDiagInitWaits;
+// Recently collected init-time requests, for a request that gets here before its communicator registers the wait.
+static struct rasCommId rasDiagInitDone[RAS_DIAG_INIT_DONE_HISTORY];
+static int nRasDiagInitDone = 0;
+static int rasDiagInitDoneNext = 0;
+static void rasDiagInitForget(const struct ncclComm* comm);
 
 static ncclResult_t rasLocalNotify(const struct rasNotification* msg);
 static ncclResult_t rasLocalHandle(bool* terminate);
@@ -160,6 +180,7 @@ fail:
 // Invoked by regular NCCL threads on every comm termination.
 ncclResult_t ncclRasCommFini(const struct ncclComm* comm) {
   if (!rasInitialized) return ncclSuccess;
+  rasDiagInitForget(comm); // [RCCL]
   {
     std::lock_guard<std::mutex> lock(ncclCommsMutex);
     for (int i = 0; i < nNcclComms; i++) {
@@ -194,6 +215,74 @@ ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks) {
   msg.addRanks.nranks = nranks;
   NCCLCHECK(rasLocalNotify(&msg));
   return ncclSuccess;
+}
+
+// [RCCL] Identifies the communicator the way an init-time diagnostics request filters it (by its rank 0).
+static void rasDiagInitCommId(const struct ncclComm* comm, struct rasCommId* commId) {
+  commId->commHash = comm->commHash;
+  commId->hostHash = comm->peerInfo[0].hostHash;
+  commId->pidHash = comm->peerInfo[0].pidHash;
+}
+
+static bool rasDiagInitSameComm(const struct rasCommId* id1, const struct rasCommId* id2) {
+  return id1->commHash == id2->commHash && id1->hostHash == id2->hostHash && id1->pidHash == id2->pidHash;
+}
+
+static bool rasDiagInitWaiting(const struct ncclComm* comm) {
+  return std::any_of(rasDiagInitWaits.begin(), rasDiagInitWaits.end(),
+                     [comm](const struct rasDiagInitWait& wait) { return wait.comm == comm; });
+}
+
+static void rasDiagInitForget(const struct ncclComm* comm) {
+  std::lock_guard<std::mutex> lock(rasDiagInitMutex);
+  rasDiagInitWaits.erase(std::remove_if(rasDiagInitWaits.begin(), rasDiagInitWaits.end(),
+                                        [comm](const struct rasDiagInitWait& wait) { return wait.comm == comm; }),
+                         rasDiagInitWaits.end());
+}
+
+// [RCCL] Invoked by regular NCCL threads on every rank when NCCL_RUN_RAS_DIAGNOSTICS=1, before rank 0 starts the
+// init-time diagnostics of this communicator.
+void ncclRasCommExpectDiagnostics(const struct ncclComm* comm) {
+  struct rasCommId commId;
+  if (!rasInitialized || ncclParamRasEnable() != 1) return;
+  rasDiagInitCommId(comm, &commId);
+  std::lock_guard<std::mutex> lock(rasDiagInitMutex);
+  for (int i = 0; i < nRasDiagInitDone; i++) {
+    if (rasDiagInitSameComm(&rasDiagInitDone[i], &commId)) return;
+  }
+  rasDiagInitWaits.push_back({comm, commId});
+}
+
+// [RCCL] Invoked by regular NCCL threads before a communicator is finalized or destroyed. Returns once this process
+// has collected the communicator's init-time diagnostics, or after the time a collective leg may take.
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
+  std::unique_lock<std::mutex> lock(rasDiagInitMutex);
+  if (!rasDiagInitWaiting(comm)) return;
+  INFO(NCCL_RAS, "RAS waiting for the init-time diagnostics of comm 0x%lx before tearing it down",
+       (unsigned long)comm->commHash);
+  if (!rasDiagInitCond.wait_for(lock, std::chrono::nanoseconds(RAS_COLLECTIVE_LEG_TIMEOUT),
+                                [comm] { return !rasDiagInitWaiting(comm); })) {
+    INFO(NCCL_RAS, "RAS init-time diagnostics did not reach comm 0x%lx in time; tearing it down",
+         (unsigned long)comm->commHash);
+    lock.unlock();
+    rasDiagInitForget(comm);
+  }
+}
+
+// [RCCL] Invoked by the RAS thread once it has collected the local diagnostics for a communicator-scoped request.
+void rasDiagInitCollected(const struct rasCommId* commId) {
+  {
+    std::lock_guard<std::mutex> lock(rasDiagInitMutex);
+    rasDiagInitDone[rasDiagInitDoneNext] = *commId;
+    rasDiagInitDoneNext = (rasDiagInitDoneNext + 1) % RAS_DIAG_INIT_DONE_HISTORY;
+    if (nRasDiagInitDone < RAS_DIAG_INIT_DONE_HISTORY) nRasDiagInitDone++;
+    rasDiagInitWaits.erase(std::remove_if(rasDiagInitWaits.begin(), rasDiagInitWaits.end(),
+                                          [commId](const struct rasDiagInitWait& wait) {
+                                            return rasDiagInitSameComm(&wait.commId, commId);
+                                          }),
+                           rasDiagInitWaits.end());
+  }
+  rasDiagInitCond.notify_all();
 }
 
 // Requests the RAS thread to run RAS diagnostics for this communicator.

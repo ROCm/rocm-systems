@@ -2962,7 +2962,10 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   }
   NCCLCHECKGOTO(ncclCalloc(&comm->gproxyConn, comm->nRanks), ret, fail);
 
-  if (ncclParamRasDiagnostics() && comm->rank == 0) ncclRunRasDiagnostics(comm);
+  if (ncclParamRasDiagnostics()) {
+    ncclRasCommExpectDiagnostics(comm); // [RCCL]
+    if (comm->rank == 0) ncclRunRasDiagnostics(comm);
+  }
   if (ncclParamDiagnostics()) NCCLCHECKGOTO(ncclRunDiagnostics(comm), ret, fail);
 
   timers[TIMER_INIT_CONNECT] = clockNano();
@@ -4814,6 +4817,7 @@ NCCL_API(ncclResult_t, ncclCommFinalize, ncclComm_t comm);
 ncclResult_t ncclCommFinalize_impl(ncclComm_t comm) {
   NCCLCHECK(Recorder::instance().record(rrCommFinalize, comm));
   NVTX3_RANGE(NcclNvtxParamsCommFinalize);
+  if (comm != NULL) ncclRasCommWaitDiagnostics(comm); // [RCCL]
 
   ncclResult_t ret = ncclSuccess;
   struct ncclCommFinalizeAsyncJob* job = NULL;
@@ -5009,6 +5013,7 @@ ncclResult_t ncclCommDestroy_impl(ncclComm_t comm) {
     NCCL_NVTX3_FUNC_RANGE;
     return ncclSuccess;
   }
+  ncclRasCommWaitDiagnostics(comm); // [RCCL]
   INFO(NCCL_INIT, "Memory used = %ld", allocTracker[comm->cudaDev].totalAllocSize);
 
 #ifdef ENABLE_ROCSHMEM
