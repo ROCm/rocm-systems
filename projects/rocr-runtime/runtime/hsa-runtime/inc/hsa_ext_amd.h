@@ -2586,7 +2586,9 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   src, src_agent  -- first buffer pointer and agent (modified in place)
  *   dst, dst_agent  -- second buffer pointer and agent (modified in place)
  *   src_size        -- size of the source region in bytes
- *   dst_size        -- size of the destination region in bytes
+ *   dst_size        -- size of the destination region in bytes; must equal
+ *                      src_size (asymmetric swaps are not supported and are
+ *                      rejected with HSA_STATUS_ERROR_INVALID_ARGUMENT)
  *   num_entries     -- 0
  *
  * LINEAR_INDIRECT_SRC / _DST / _SRCDST: one or more indirect transfers whose
@@ -2698,7 +2700,8 @@ typedef struct hsa_amd_memory_copy_op_s {
  * Each operation is self-describing via its @c type field. A BROADCAST operation
  * is a single op that copies one source to multiple destinations via @c dst_list
  * and @c num_entries. A SWAP operation exchanges two buffers using @c src_size and
- * @c dst_size. SWAP operations require addresses to be 64-byte aligned for gfx94x/gfx95x
+ * @c dst_size, which must be equal (asymmetric swaps are not supported). SWAP
+ * operations require addresses to be 64-byte aligned for gfx94x/gfx95x
  * and 32-byte aligned for gfx1250. A RECT operation copies the boxes described
  * by @c rect_src, @c rect_dst, and @c range_list, each under the requirements of
  * hsa_amd_memory_async_copy_rect, and requires SDMA.
@@ -2715,7 +2718,8 @@ typedef struct hsa_amd_memory_copy_op_s {
  * @retval ::HSA_STATUS_SUCCESS The batch copy was submitted successfully.
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT copy_ops is NULL, num_copy_ops
- * is 0, any src/dst pointers are NULL, or completion_signal is invalid.
+ * is 0, any src/dst pointers are NULL, a SWAP op's src_size and dst_size differ,
+ * or completion_signal is invalid. On this error no op in the batch is submitted.
  */
 hsa_status_t HSA_API
     hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* copy_ops,

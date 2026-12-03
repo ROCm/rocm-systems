@@ -1752,13 +1752,9 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     }
   }
 
-  // Reject asymmetric swaps before this op submits; the caller decomposes them.
-  if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP && dst_size_list != nullptr) {
-    for (uint32_t d = 0; d < num_entries; ++d) {
-      if (dst_size_list[d] != size_list[d] && !engines[d].blit->NativeAsymmetricSwapSupported())
-        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-    }
-  }
+  // Asymmetric swaps (src_size != dst_size) are rejected up front in the
+  // hsa_amd_memory_async_batch_copy validation pass, before any op is dispatched,
+  // so every swap that reaches here is symmetric.
 
   const bool is_indirect =
       (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC) ||

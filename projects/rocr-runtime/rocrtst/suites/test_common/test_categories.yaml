@@ -43,6 +43,7 @@ test_categories:
       - "rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest"
       - "DoorbellTypeValidation.*"
       - "BroadcastCapabilityQuery.*"
+      - "BatchCopySwapValidation.*"
     exclude:
       - "rocrtstFunc.Memory_Max_Mem"
     exclude_windows: []
@@ -98,6 +99,7 @@ test_categories:
       - "rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest"
       - "DoorbellTypeValidation.*"
       - "BroadcastCapabilityQuery.*"
+      - "BatchCopySwapValidation.*"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"
@@ -231,6 +233,7 @@ test_categories:
       - "rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest"
       - "DoorbellTypeValidation.*"
       - "BroadcastCapabilityQuery.*"
+      - "BatchCopySwapValidation.*"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"
@@ -365,6 +368,7 @@ test_categories:
       - "rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest"
       - "DoorbellTypeValidation.*"
       - "BroadcastCapabilityQuery.*"
+      - "BatchCopySwapValidation.*"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"

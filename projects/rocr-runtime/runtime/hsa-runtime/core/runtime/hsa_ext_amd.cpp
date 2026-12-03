@@ -708,7 +708,12 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
         IS_BAD_PTR(op.dst);
         dst_agent = core::Agent::Convert(op.dst_agent);
         IS_VALID(dst_agent);
-        if (op.src_size == 0 || op.dst_size == 0)
+        // Reject zero-size and asymmetric (src_size != dst_size) swaps up front.
+        // No blit natively supports an asymmetric swap, so one can never be
+        // serviced; rejecting it here - before any op in the batch is dispatched -
+        // keeps it from being refused only after an earlier op is already in flight
+        // against the shared completion signal, which could then never reach zero.
+        if (op.src_size == 0 || op.dst_size == 0 || op.src_size != op.dst_size)
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       }
       break;

@@ -228,7 +228,6 @@ class BlitSdmaBase : public core::Blit {
       const size_t* dst_size_list = nullptr) = 0;
 
   virtual bool SwapSupported() const = 0;
-  virtual bool NativeAsymmetricSwapSupported() const = 0;
   virtual bool IndirectCopySupported() const = 0;
   virtual bool UsesGCR() const = 0;
 };
@@ -373,7 +372,6 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       const size_t* dst_size_list = nullptr) override;
 
   bool SwapSupported() const override { return swap_supported_; }
-  bool NativeAsymmetricSwapSupported() const override { return false; }
   bool IndirectCopySupported() const override { return indirect_copy_supported_; }
   bool UsesGCR() const override { return useGCR; }
 
