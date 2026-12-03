@@ -550,8 +550,9 @@ TEST_F(RevokeMPITest, IncompleteCollective_Revoke_Shrink_Collective)
  *
  * Cases that force a tier through RCCL_DDA_* overrides only take effect if the
  * parameter has not been read yet in this process (RCCL caches parameters), so
- * they skip rather than fail when the expected tier is not selected. Run them in
- * their own process, as the test-runner configs do.
+ * they skip when the override has not taken effect. The pipeline case checks its
+ * effective minimum directly, then requires the expected tier and grid. Run these
+ * cases in their own process, as the test-runner configs do.
  */
 namespace
 {
@@ -666,18 +667,25 @@ void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc)
                   rcclGetCollImplInfo(parent, tc.func, tc.count, ncclFloat32, ncclSum, sendBuf,
                                       recvBuf, /*graphCapturing=*/0, &algo, &protocol,
                                       &maxChannels));
-    const bool pathOk = algo == tc.expectedAlgo && protocol == tc.expectedProtocol
-                        && (tc.expectedMaxChannels < 0 || maxChannels == tc.expectedMaxChannels);
+    const bool tierOk = algo == tc.expectedAlgo && protocol == tc.expectedProtocol;
     if(!tc.overrides.empty())
     {
+        bool overrideNotEffective = !tierOk;
+        for(const DdaEnvSetting& setting : tc.overrides)
+        {
+            if(std::string(setting.name) == "RCCL_DDA_BC_IPC_PIPE_MIN_BYTES")
+                overrideNotEffective = rcclDdaBcIpcPipeMinBytes(parent)
+                                       != MPIHelpers::getEnvParam<size_t>(setting.name, 0);
+        }
         const std::string skipReason = mpiCoordinatedSkipReason(
-            !pathOk,
+            overrideNotEffective,
             "RCCL_DDA_* override did not select the expected DDA tier (parameters are cached per "
             "process); run this test on its own");
         if(!skipReason.empty())
             GTEST_SKIP() << skipReason << " (algo=" << algo << " protocol=" << protocol << ")";
     }
-    ASSERT_MPI_TRUE(pathOk);
+    ASSERT_MPI_TRUE(tierOk);
+    ASSERT_MPI_TRUE(tc.expectedMaxChannels < 0 || maxChannels == tc.expectedMaxChannels);
 
     ncclResult_t launchRes = ncclSuccess;
     if(rank != skipRank)

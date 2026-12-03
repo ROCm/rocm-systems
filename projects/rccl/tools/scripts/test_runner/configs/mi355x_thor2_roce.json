@@ -4128,6 +4128,7 @@
           "description": "DDA IPC pipelined Broadcast across its window, with roots, in-place, unaligned and back-to-back calls mixed with two-phase and LL; the caps are cached per process",
           "test_filter": "DdaMPI_BroadcastIpcPipe.*",
           "env_variables": {
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1",
             "RCCL_DDA_BC": "1",
             "RCCL_DDA_LL_THRESHOLD": "262144",
             "RCCL_DDA_LL128_THRESHOLD": "4194304",

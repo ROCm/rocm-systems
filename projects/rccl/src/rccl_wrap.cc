@@ -1467,7 +1467,7 @@ void rcclDdaBcIpcWindow(const ncclComm* comm, size_t* minBytes, size_t* maxBytes
   rcclDdaBcIpcWindowTab(extAlgoArchTable(comm), minBytes, maxBytes);
 }
 
-// RCCL_DDA_BC_IPC_PIPE_MIN_BYTES when set (a negative value reads as 0, off), else the table, else 0.
+// RCCL_DDA_BC_IPC_PIPE_MIN_BYTES: -1 uses the table; 0 or values below -1 turn the pipeline off.
 size_t rcclDdaBcIpcPipeMinBytes(const ncclComm* comm) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
   size_t minBytes = table != nullptr ? table->ddaBcIpcPipeMinBytes : 0;
