@@ -1834,6 +1834,13 @@ TEST_F(ConSanAnalysis, AsyncFromLdsChecksFullSourceRangeBeforeJoiningPeerWrite) 
     EXPECT_EQ(execution.valid_observations, in_bounds ? 2u : 1u);
     EXPECT_EQ(execution.cross_wave_pairs, in_bounds ? 1u : 0u);
     EXPECT_EQ(execution.rejected_records, in_bounds ? 0u : 1u);
+    if (!in_bounds) {
+      EXPECT_TRUE(
+          std::ranges::any_of(execution.issues, [&source](const LdsRaceIntegrityIssue &issue) {
+            return issue.wave == 1 && issue.site == source.id &&
+                   issue.reason == "invalid_or_out_of_bounds_effective_range";
+          }));
+    }
   }
 }
 
