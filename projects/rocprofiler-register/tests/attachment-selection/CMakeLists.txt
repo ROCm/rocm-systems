@@ -63,6 +63,13 @@ rocp_register_add_attachment_test(
     test-ambient-configure-attachment TARGET test-ambient-configure-attachment
     ENVIRONMENT "${ROCPROFILER_REGISTER_MEMCHECK_PRELOAD_ENV}")
 
+set(attachment-rejection-env
+    "ROCPROFILER_REGISTER_TEST_REJECT_ROCATTACH=1;${ROCPROFILER_REGISTER_MEMCHECK_PRELOAD_ENV}"
+    )
+rocp_register_add_attachment_test(
+    test-attachment-propagation-failure TARGET test-ambient-configure-attachment ARGS
+    --expect-attachment-degraded ENVIRONMENT "${attachment-rejection-env}")
+
 rocp_register_add_attachment_test(
     test-anytime-runtime-attachment TARGET test-anytime-runtime-attachment ARGS
     --runtime-attach ENVIRONMENT
