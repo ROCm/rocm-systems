@@ -39,6 +39,12 @@ track register-level hazards use this callback to check whether a
 pending memory operation has been properly waited on before the
 destination register is consumed.
 
+Plugins can also implement `AmdgpuRegisterHazardObserver` to receive hazards
+from the core memory-wait scoreboard. Set top-level `wait_checking` to `"on"`
+for these observers. Each finding identifies the producing and consuming
+instructions, register overlap and required wait. The same pending operation
+can produce findings at several instruction PCs.
+
 ### Barrier
 
 Called as waves synchronize through a barrier. Three steps are reported
