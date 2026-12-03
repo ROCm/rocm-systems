@@ -320,9 +320,70 @@ struct FlatPointers {
   }
 };
 
+Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
+                          InputProgram &program, RegisterSet &used, const InputLimits &limits,
+                          InputError &error) {
+  size_t instruction_count = 0;
+  for (const std::unique_ptr<BasicBlock> &block : blocks) {
+    if (block->has_implicit_terminator() ||
+        block->successor_issue() != BasicBlock::SuccessorIssue::None ||
+        !block->call_edges().empty()) {
+      return reject(error, InputErrorCode::UnsupportedFlow, "original control flow is not closed",
+                    block->start_offset());
+    }
+    for (const Instruction &instruction : block->instructions()) {
+      if (instruction_count++ >= limits.instructions) {
+        return reject(error, InputErrorCode::ResourceLimit, "instruction analysis budget exceeded");
+      }
+      const uint64_t offset = instruction.src_loc();
+      if ((instruction.flags() & (INDIRECT_BRANCH | INDIRECT_CALL)) != 0) {
+        return reject(error, InputErrorCode::UnsupportedFlow, "indirect transfer is outside MVP",
+                      offset);
+      }
+      const std::string_view name = instruction.mnemonic();
+      if (name == "s_getpc_b64" || name == "s_get_pc_i64") {
+        return reject(error, InputErrorCode::UnsupportedFlow,
+                      "execution tracing does not admit guest code-address introspection", offset);
+      }
+      // VGPR deallocation releases the registers required by the exit callback.
+      if ((name == "s_sendmsg" || name == "s_sendmsghalt") &&
+          (instruction.raw_encoding()[0] & 0x7f) == 3) {
+        return reject(error, InputErrorCode::UnsupportedFlow,
+                      "execution tracing does not admit guest VGPR deallocation", offset);
+      }
+      const InstDefUse effects(instruction, program.wave_size);
+      used |= effects.uses;
+      used |= effects.defs;
+      const std::optional<int64_t> branch = instruction.branch_offset_bytes();
+      if (branch) {
+        const int64_t destination = static_cast<int64_t>(offset) + instruction.size() + *branch;
+        if (destination < 0 || static_cast<uint64_t>(destination) >= program.text_bytes) {
+          return reject(error, InputErrorCode::UnsupportedFlow, "branch leaves original text",
+                        offset);
+        }
+      }
+      if ((instruction.flags() & PROGRAM_TERMINATOR) != 0) {
+        if (name != "s_endpgm") {
+          return reject(error, InputErrorCode::UnsupportedFlow,
+                        "kernel exit requires a recognized s_endpgm", offset);
+        }
+        program.exit_offsets.push_back(offset);
+      }
+    }
+  }
+  if (program.exit_offsets.empty()) {
+    return reject(error, InputErrorCode::UnsupportedFlow, "selected entry has no kernel exit");
+  }
+  std::ranges::sort(program.exit_offsets);
+  return Result::success();
+}
+
 Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
                              const AmdGpuCodeObject &object, InputProgram &program,
                              RegisterSet &used, const InputLimits &limits, InputError &error) {
+  if (program.scope == ScopeKind::ExecutionTrace) {
+    return collect_trace_code(blocks, program, used, limits, error);
+  }
   std::vector<BasicBlock *> scope;
   for (const auto &block : blocks)
     scope.push_back(block.get());
@@ -489,7 +550,8 @@ Result validate_original_registers(const RegisterSet &used, uint32_t declared_vg
 FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
                                             const TargetProfile &target, std::string_view entry,
                                             InputError &error, const InputLimits &limits,
-                                            FlatPolicy flat_policy, bool allow_siblings) {
+                                            FlatPolicy flat_policy, bool allow_siblings,
+                                            ScopeKind requested_scope) {
   error = {};
   if (image.size() > limits.image_bytes) {
     return reject(error, InputErrorCode::ResourceLimit, "code object exceeds image budget");
@@ -547,6 +609,21 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
                       std::to_string(kernels.size()) + " kernels");
   }
   const KernelDescriptorInfo &kernel = *selected;
+  if (requested_scope != ScopeKind::NativeLdsNoSynchronization &&
+      requested_scope != ScopeKind::ExecutionTrace) {
+    return reject(error, InputErrorCode::UnsupportedEntry, "unknown preparation profile");
+  }
+  if (requested_scope == ScopeKind::ExecutionTrace && flat_policy != FlatPolicy::Likely) {
+    return reject(error, InputErrorCode::UnsupportedEntry,
+                  "FLAT policy applies only to LDS preparation");
+  }
+  if (requested_scope == ScopeKind::ExecutionTrace &&
+      (profile->id != 1250 ||
+       RJ_AMDHSA_BITS_GET(kernel.descriptor.compute_pgm_rsrc2,
+                          kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X) == 0)) {
+    return reject(error, InputErrorCode::UnsupportedEntry,
+                  "execution trace requires gfx1250 and an original workgroup-X input");
+  }
   if (validate_entry_abi(kernel.descriptor, *profile, error).failed()) {
     return Result::failure();
   }
@@ -554,8 +631,10 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   program.flat_policy = flat_policy;
   program.kernel = kernel;
   program.target = profile;
+  program.scope = requested_scope;
   program.wave_size = kernel_wavefront_size(arch, kernel.descriptor);
-  if (qualify_lds_race_entry(program, error).failed()) {
+  if (requested_scope == ScopeKind::NativeLdsNoSynchronization &&
+      qualify_lds_race_entry(program, error).failed()) {
     return Result::failure();
   }
   if (text.vaddr() > std::numeric_limits<uint64_t>::max() - kernel.entry_text_offset ||
@@ -574,8 +653,19 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   if (metadata.failed()) {
     return reject(error, InputErrorCode::UnsupportedEntry, metadata_error);
   }
+  if (metadata.value().uses_dynamic_stack) {
+    return reject(error, InputErrorCode::UnsupportedEntry,
+                  "selected entry requires a statically bounded private frame");
+  }
+  if (metadata.value().required_workgroup_size[1] > 1 ||
+      metadata.value().required_workgroup_size[2] > 1) {
+    return reject(error, InputErrorCode::UnsupportedEntry,
+                  "selected entry requires a 1D workgroup shape");
+  }
   program.original_sgprs = metadata.value().sgprs;
   program.maximum_workgroup_size = metadata.value().maximum_workgroup_size;
+  program.kernarg_alignment = metadata.value().kernarg_alignment;
+  program.required_workgroup_size = metadata.value().required_workgroup_size;
   program.original_vgprs =
       (RJ_AMDHSA_BITS_GET(kernel.descriptor.compute_pgm_rsrc1,
                           kd::COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT) +
@@ -622,12 +712,14 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
       validate_original_registers(used, metadata.value().vgprs, program, error).failed()) {
     return Result::failure();
   }
-  std::vector<BasicBlock *> scope;
-  for (const std::unique_ptr<BasicBlock> &block : blocks.value()) {
-    scope.push_back(block.get());
-  }
-  if (qualify_lds_race_barrier(program, scope, error).failed()) {
-    return Result::failure();
+  if (requested_scope != ScopeKind::ExecutionTrace) {
+    std::vector<BasicBlock *> scope;
+    for (const std::unique_ptr<BasicBlock> &block : blocks.value()) {
+      scope.push_back(block.get());
+    }
+    if (qualify_lds_race_barrier(program, scope, error).failed()) {
+      return Result::failure();
+    }
   }
   program.identity = {.sha256 = digest(image), .bytes = image.size()};
   program.image.assign(image.begin(), image.end());
@@ -641,16 +733,16 @@ FailureOr<InputProgram> build_input_program(std::span<const uint8_t> image,
                                             InputError &error, const InputLimits &limits,
                                             FlatPolicy flat_policy) {
   return build_entry_program(image, target, entry, error, limits, flat_policy,
-                             /*allow_siblings=*/false);
+                             /*allow_siblings=*/false, ScopeKind::NativeLdsNoSynchronization);
 }
 
 FailureOr<InputProgram> build_image_entry_program(std::span<const uint8_t> image,
                                                   const TargetProfile &target,
                                                   std::string_view entry, InputError &error,
-                                                  const InputLimits &limits,
-                                                  FlatPolicy flat_policy) {
+                                                  const InputLimits &limits, FlatPolicy flat_policy,
+                                                  ScopeKind scope) {
   return build_entry_program(image, target, entry, error, limits, flat_policy,
-                             /*allow_siblings=*/true);
+                             /*allow_siblings=*/true, scope);
 }
 
 } // namespace rocjitsu::consan

@@ -18,6 +18,7 @@ from group_flat_width_oracle import (
 from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
+    SITE_SELECTION,
     build_root,
     identity,
     parse_target_arguments,
@@ -196,6 +197,8 @@ class AnalysisDriver(Driver):
                 in (
                     'race',
                     'high_lane',
+                    'recording_distinct_lanes',
+                    'recording_fourth_address',
                     'wide_b8_overlap',
                     'wide_b96_overlap',
                     'flat_load_helper',
@@ -297,8 +300,22 @@ class AnalysisDriver(Driver):
                 result['ordered_pairs'],
             )
         assert result['collision_groups'] == collisions
+        if case in SITE_SELECTION:
+            selection = result['entries'][0]['site_selection']
+            stride, residue = SITE_SELECTION[case]
+            assert (selection['stride'], selection['offset']) == (stride, residue)
+            offsets = sorted(
+                selection['selected_offsets'] + selection['excluded_offsets']
+            )
+            eligible = 2 if case == 'barrier_site_none' else 3
+            assert len(set(offsets)) == selection['eligible_sites'] == eligible
+            assert selection['selected_offsets'] == offsets[residue::stride]
+            assert selection['selected_offsets'] == [
+                s['original_offset'] for s in raw['sites']
+            ]
         assert result['coverage_complete'] == (
-            not transpose_loss
+            (case not in SITE_SELECTION or case == 'site_dense')
+            and not transpose_loss
             and not rejected
             and case
             not in (
@@ -308,6 +325,11 @@ class AnalysisDriver(Driver):
                 'flat_load_unknown',
                 'flat_load_unknownstrict',
                 'exhausted',
+                'recording_fourth_address',
+                'recording_repeated_disjoint',
+                'recording_groups_disjoint',
+                'recording_fifth_address',
+                'recording_repeated_same_lane',
                 'loop_access_loss',
                 'loop_sync_loss',
                 'loop_late',
@@ -340,6 +362,11 @@ class AnalysisDriver(Driver):
             assert analyzed['lost_occurrences'] == (
                 {
                     'exhausted': 1,
+                    'recording_fourth_address': 1,
+                    'recording_repeated_disjoint': 1,
+                    'recording_groups_disjoint': 1,
+                    'recording_fifth_address': 1,
+                    'recording_repeated_same_lane': 1,
                     'loop_access_loss': 4,
                     'loop_sync_loss': 32,
                     'loop_no_b0_full_journal': 24,
@@ -352,6 +379,11 @@ class AnalysisDriver(Driver):
                 or case
                 in (
                     'exhausted',
+                    'recording_fourth_address',
+                    'recording_repeated_disjoint',
+                    'recording_groups_disjoint',
+                    'recording_fifth_address',
+                    'recording_repeated_same_lane',
                     'loop_access_loss',
                     'loop_sync_loss',
                     'loop_late',
@@ -367,6 +399,43 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
+            if case.startswith('recording_'):
+                repeated = case in (
+                    'recording_distinct_lanes',
+                    'recording_repeated_disjoint',
+                    'recording_repeated_same_lane',
+                )
+                complete = case == 'recording_distinct_lanes'
+                expected_records = (3 if complete else 2) if repeated else 5
+                assert analyzed['valid_observations'] == expected_records
+                assert analyzed['address_group_exhaustion'] == int(not repeated)
+                assert analyzed['dropped_representatives'] == int(
+                    repeated and not complete
+                )
+                assert analyzed['synchronization_loss'] == 0
+                assert analyzed['integrity_events'] == 0
+                assert analyzed['coverage_complete'] is complete
+                assert (
+                    analyzed['ordered_pairs']
+                    == analyzed['ordering_unresolved_pairs']
+                    == 0
+                )
+                assert len(analyzed['cross_wave_examples']) == pairs
+                if pairs:
+                    (finding,) = analyzed['cross_wave_examples']
+                    assert finding['ordering'] == 'unordered'
+                    assert finding['first']['access'] == 'write'
+                    assert finding['second']['access'] == 'read'
+                    assert (
+                        finding['first']['offset']
+                        == finding['second']['offset']
+                        == (16 if repeated else 12)
+                    )
+                    assert (
+                        finding['first']['phase']
+                        == finding['second']['phase']
+                        == int(repeated)
+                    )
             if case in FLAT_WIDTH_CASES:
                 assert (
                     result['scope']
@@ -722,7 +791,19 @@ class AnalysisDriver(Driver):
                     4,
                     4,
                 )
-            if case.startswith('barrier'):
+            if case == 'barrier_site_none':
+                assert (
+                    analyzed['ordered_pairs']
+                    == analyzed['ordering_unresolved_pairs']
+                    == 0
+                )
+                assert (
+                    analyzed['valid_observations'] == analyzed['integrity_events'] == 0
+                )
+                assert analyzed['required_barrier_waves'] == 2
+                assert analyzed['completed_barrier_waves'] == 2
+                assert not analyzed['coverage_complete']
+            elif case.startswith('barrier'):
                 assert (
                     result['scope']
                     == 'native_lds_single_range_epoch_workgroup_barriers'

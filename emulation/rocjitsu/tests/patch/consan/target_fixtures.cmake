@@ -2,6 +2,14 @@
 # SPDX-License-Identifier: MIT
 
 set(_target_fixtures)
+set(_recording_cases
+    recording_distinct_lanes
+    recording_repeated_disjoint
+    recording_repeated_same_lane
+    recording_fourth_address
+    recording_fifth_address
+    recording_groups_disjoint
+)
 set(_uniform_store_cases
     uniform_store_read
     uniform_store_write
@@ -104,9 +112,11 @@ foreach(
                 14
                 unknown-environment
                 distant-entry
+                site-stores
                 dense-sites
                 ${_names}
                 ${_barrier_cases}
+                ${_recording_cases}
                 ${_uniform_store_cases}
         )
             set(_case_number ${_case})
@@ -134,7 +144,23 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case MATCHES "^uniform_")
+            if(_case IN_LIST _recording_cases)
+                set(_case_number 1)
+                set(_fixture_name ${_case})
+                if(_case MATCHES "^recording_(distinct_lanes|repeated_)")
+                    set(_layout_options -DCONSAN_RECORD_REPEATED=1)
+                else()
+                    set(_layout_options -DCONSAN_RECORD_GROUPS=1)
+                endif()
+                if(_case STREQUAL "recording_repeated_same_lane")
+                    list(APPEND _layout_options -DCONSAN_RECORD_SAME_LANE=1)
+                elseif(_case STREQUAL "recording_fifth_address")
+                    list(APPEND _layout_options -DCONSAN_RECORD_FIFTH=1)
+                endif()
+                if(_case MATCHES "_disjoint$")
+                    list(APPEND _layout_options -DCONSAN_RECORD_DISJOINT=1)
+                endif()
+            elseif(_case MATCHES "^uniform_")
                 set(_case_number 1)
                 set(_fixture_name ${_case})
                 set(_layout_options -DCONSAN_UNIFORM_STORE=1)
@@ -157,6 +183,9 @@ foreach(
             elseif(_case STREQUAL "distant-entry")
                 set(_case_number 2)
                 set(_layout_options -DCONSAN_PREFIX_NOPS=33000)
+            elseif(_case STREQUAL "site-stores")
+                set(_case_number 2)
+                set(_layout_options -DCONSAN_SITE_STORES=1)
             elseif(_case STREQUAL "dense-sites")
                 set(_case_number 2)
                 set(_layout_options -DCONSAN_LDS_ACCESS_PAIRS=256)
@@ -375,6 +404,42 @@ foreach(
         endif()
         foreach(_name IN ITEMS flat-store-overlap flat-store-helper)
             list(APPEND _flat_options_${_name} -DFLAT_COLLIDING_WRITERS=1)
+        endforeach()
+        set(_multi_entry_variants)
+        if(_legacy)
+            set(_multi_entry_variants 0 1 2 3)
+        elseif(
+            (_gpu STREQUAL "gfx1100" OR _gpu STREQUAL "gfx1201")
+            AND _wave_size EQUAL 64
+        )
+            set(_multi_entry_variants 3)
+        endif()
+        foreach(_native_agpr IN LISTS _multi_entry_variants)
+            set(_bundle ${_directory}/cdna-multi-${_native_agpr}.bundle)
+            set(_image ${_directory}/cdna-multi-${_native_agpr}.hsaco)
+            add_custom_command(
+                OUTPUT ${_bundle}
+                COMMAND
+                    ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x hip
+                    --offload-arch=${_gpu} --rocm-path=${ROCM_PATH}
+                    --cuda-device-only -O2 -mcode-object-version=5 -mllvm
+                    -amdgpu-enable-vopd=0 ${_wave_size_options}
+                    -DCONSAN_NATIVE_AGPR=${_native_agpr}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cdna_multi_entry.hip -o
+                    ${_bundle}
+                DEPENDS fixtures/cdna_multi_entry.hip ${AMDCXX}
+                VERBATIM
+            )
+            add_custom_command(
+                OUTPUT ${_image}
+                COMMAND
+                    ${ROCM_PATH}/lib/llvm/bin/clang-offload-bundler --type=o
+                    --unbundle --targets=hipv4-amdgcn-amd-amdhsa--${_gpu}
+                    --input=${_bundle} --output=${_image}
+                DEPENDS ${_bundle}
+                VERBATIM
+            )
+            list(APPEND _target_fixtures ${_image})
         endforeach()
         set(_atomic_specs)
         set(_atomic_forms u32 u64 f32 cas)

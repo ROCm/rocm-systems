@@ -5944,6 +5944,83 @@ TEST_F(InitMicrotest, ParseCommConfig_VersionAt2305_KeepsGraphStreamOrdering) {
   EXPECT_EQ(0, s.result_config().graphStreamOrdering);
 }
 
+// --- nvlsHostMode (NCCL 2.31): inert on AMD, but parseCommConfig still validates, defaults and version-gates it ---
+
+TEST_F(InitMicrotest, ParseCommConfig_NvlsHostModeOutsideTheFlagSet_RejectsAndNamesTheField) {
+  // An unknown flag, a known flag plus an unknown one, a negative non-default, and every bit but one (not Disable).
+  const int kBad[] = {1 << 2, ncclNvlsHostModeDisableTransport | (1 << 3), -1, INT_MAX - 1};
+  for (int bad : kBad) {
+    SCOPED_TRACE(::testing::Message() << "nvlsHostMode " << bad);
+    const std::string warning = "Invalid config nvlsHostMode attribute value " + std::to_string(bad);
+    ParseCfg_ExpectRejected([bad](ncclConfig_t& c) { c.nvlsHostMode = bad; }, warning.c_str());
+  }
+}
+TEST_F(InitMicrotest, ParseCommConfig_NvlsHostModeFlagCombinations_AreAcceptedAndAssigned) {
+  const int kModes[] = {ncclNvlsHostModeEnable, ncclNvlsHostModeDisableTransport,
+                        ncclNvlsHostModeDisableSymmetricMultimem,
+                        ncclNvlsHostModeDisableTransport | ncclNvlsHostModeDisableSymmetricMultimem,
+                        ncclNvlsHostModeDisable};
+  for (int mode : kModes) {
+    SCOPED_TRACE(::testing::Message() << "nvlsHostMode " << mode);
+    ParseCfg_Scene s;
+    s.config().nvlsHostMode = mode;
+    EXPECT_EQ(ncclSuccess, s.Run());
+    EXPECT_EQ(mode, s.result_config().nvlsHostMode);
+  }
+}
+TEST_F(InitMicrotest, ParseCommConfig_NvlsHostModeUndefined_DefaultsToEnable) {
+  ParseCfg_Scene s;  // the initializer leaves both the config and the comm at ncclNvlsHostModeDefault
+  EXPECT_EQ(ncclSuccess, s.Run());
+  EXPECT_EQ(ncclNvlsHostModeEnable, s.result_config().nvlsHostMode);
+}
+TEST_F(InitMicrotest, ParseCommConfig_VersionBelow231_ResetsNvlsHostModeToEnable) {
+  ParseCfg_Scene s;
+  s.config().version = NCCL_VERSION(2, 31, 0) - 1;
+  s.config().nvlsHostMode = 1 << 2;  // rejected at 2.31 and above
+  EXPECT_EQ(ncclSuccess, s.Run());
+  EXPECT_EQ(ncclNvlsHostModeEnable, s.result_config().nvlsHostMode);
+}
+TEST_F(InitMicrotest, ParseCommConfig_VersionAt231_KeepsNvlsHostMode) {
+  ParseCfg_Scene s;
+  s.config().version = NCCL_VERSION(2, 31, 0);
+  s.config().nvlsHostMode = ncclNvlsHostModeDisableTransport;  // a reset to Enable (0) would change it
+  EXPECT_EQ(ncclSuccess, s.Run());
+  EXPECT_EQ(ncclNvlsHostModeDisableTransport, s.result_config().nvlsHostMode);
+}
+// Every collective-path consumer (tuning input, symmetric scheduler, tuning models, buffer registration, the symmetric
+// kernels' multimem capability) reads nvlsHostMode only through these two predicates, so this is the one place that
+// pins what a parsed mode means to them. On AMD comm->nvlsSupport stays 0, so every mode must then read as disabled.
+TEST_F(InitMicrotest, ParseCommConfig_NvlsHostMode_ResolvesToTheTwoNvlsPredicatesCollectivesConsult) {
+  struct Case {
+    int mode;
+    bool transportWhenNvlsSupported;
+    bool symmetricMultimemWhenNvlsSupported;
+  };
+  const Case kCases[] = {
+    {ncclNvlsHostModeDefault, true, true},
+    {ncclNvlsHostModeEnable, true, true},
+    {ncclNvlsHostModeDisableTransport, false, true},
+    {ncclNvlsHostModeDisableSymmetricMultimem, true, false},
+    {ncclNvlsHostModeDisableTransport | ncclNvlsHostModeDisableSymmetricMultimem, false, false},
+    {ncclNvlsHostModeDisable, false, false},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(::testing::Message() << "nvlsHostMode " << c.mode);
+    ConfigComm cc;
+    ncclConfig_t cfg = NCCL_CONFIG_INITIALIZER;
+    cfg.nvlsHostMode = c.mode;
+    ASSERT_EQ(ncclSuccess, cc.RunParse(&cfg));
+
+    cc.comm()->nvlsSupport = 1;
+    EXPECT_EQ(c.transportWhenNvlsSupported, ncclNvlsTransportEnabled(cc.comm()));
+    EXPECT_EQ(c.symmetricMultimemWhenNvlsSupported, ncclNvlsSymmetricMultimemEnabled(cc.comm()));
+
+    cc.comm()->nvlsSupport = 0;
+    EXPECT_FALSE(ncclNvlsTransportEnabled(cc.comm())) << "no NVLS hardware: the flag cannot turn the transport on";
+    EXPECT_FALSE(ncclNvlsSymmetricMultimemEnabled(cc.comm())) << "no NVLS hardware: the flag cannot turn multimem on";
+  }
+}
+
 // --- graphStreamOrdering=0 is unsupported with graph mixing and is forced back to 1 (init.cc:3452) ---
 
 TEST_F(InitMicrotest, ParseCommConfig_StreamOrderingZeroWithGraphMixing_WarnsAndForcesSerialize) {

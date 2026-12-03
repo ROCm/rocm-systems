@@ -3,14 +3,18 @@
 
 #pragma once
 
+#include "rocjitsu/isa/instruction.h"
+
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string_view>
 
-namespace rocjitsu::plugins::race_detector {
+namespace rocjitsu {
 
 /// @brief A copy of one executed instruction's PC and encoding.
 ///
@@ -36,6 +40,21 @@ public:
     std::ranges::copy(encoding, words_.begin());
   }
 
+  /// Synthetic instructions can lack a complete encoding.
+  static std::optional<InstructionSnapshot> capture(uint64_t pc, const Instruction &inst) {
+    if (!inst.raw_encoding() || inst.size() <= 0 || inst.size() % sizeof(uint32_t) != 0 ||
+        static_cast<size_t>(inst.size()) > InstructionSnapshot::kMaxWords * sizeof(uint32_t)) {
+      return std::nullopt;
+    }
+    // Some synchronization operations lack the BARRIER flag.
+    const bool preserve_in_trace = inst.is_waitcnt() || inst.has_embedded_memory_wait() ||
+                                   inst.is_barrier() ||
+                                   inst.mnemonic().find("barrier") != std::string_view::npos ||
+                                   inst.mnemonic().starts_with("ds_gws_") || inst.writes_pc();
+    return InstructionSnapshot{pc, std::span(inst.raw_encoding(), inst.size() / sizeof(uint32_t)),
+                               preserve_in_trace, inst.mnemonic() == "s_nop"};
+  }
+
   constexpr uint64_t pc() const { return pc_; }
   constexpr std::span<const uint32_t> encoding() const {
     return std::span(words_).first(word_count_);
@@ -58,4 +77,4 @@ private:
   bool is_nop_;
 };
 
-} // namespace rocjitsu::plugins::race_detector
+} // namespace rocjitsu
