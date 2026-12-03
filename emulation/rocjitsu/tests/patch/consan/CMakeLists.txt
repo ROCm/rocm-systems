@@ -717,25 +717,32 @@ if(TARGET consan_hsa_runner)
                     endforeach()
                 endif()
                 if(_gpu MATCHES "^(gfx942|gfx950|gfx1250)$")
-                    set(_transfer direct_lds)
+                    set(_transfers direct_lds)
                     if(_gpu STREQUAL "gfx1250")
-                        set(_transfer async_to_lds)
+                        set(_transfers async_to_lds async_from_lds)
                     endif()
-                    set(_transfer_scenarios correct racy overlap adjacent)
-                    if(_gpu STREQUAL "gfx1250" AND _environment STREQUAL "Sim")
-                        list(APPEND _transfer_scenarios bounds)
-                    endif()
-                    foreach(_scenario IN LISTS _transfer_scenarios)
-                        set(_variant production)
-                        if(
-                            _scenario STREQUAL "correct"
-                            OR _scenario STREQUAL "racy"
+                    foreach(_transfer IN LISTS _transfers)
+                        set(_transfer_scenarios correct racy overlap adjacent)
+                        if(_transfer STREQUAL "async_from_lds")
+                            list(APPEND _transfer_scenarios readread)
+                        elseif(
+                            _transfer STREQUAL "async_to_lds"
+                            AND _environment STREQUAL "Sim"
                         )
-                            set(_variant production${_wave_size})
+                            list(APPEND _transfer_scenarios bounds)
                         endif()
-                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
-                            ${_transfer}_${_scenario} ${_threads} ${_variant} analysis
-                        )
+                        foreach(_scenario IN LISTS _transfer_scenarios)
+                            set(_variant production)
+                            if(
+                                _scenario STREQUAL "correct"
+                                OR _scenario STREQUAL "racy"
+                            )
+                                set(_variant production${_wave_size})
+                            endif()
+                            consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                                ${_transfer}_${_scenario} ${_threads} ${_variant} analysis
+                            )
+                        endforeach()
                     endforeach()
                 endif()
                 foreach(

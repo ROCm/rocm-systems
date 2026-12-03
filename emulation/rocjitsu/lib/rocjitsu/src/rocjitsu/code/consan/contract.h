@@ -92,9 +92,18 @@ struct FlatExclusion {
   FlatAssumption assumption = FlatAssumption::None;
   bool operator==(const FlatExclusion &) const = default;
 };
-enum class AccessOrigin : uint32_t { Native = 0, GroupFlat = 1, DirectToLds = 2, AsyncToLds = 3 };
+enum class AccessOrigin : uint32_t {
+  Native = 0,
+  GroupFlat = 1,
+  DirectToLds = 2,
+  AsyncToLds = 3,
+  AsyncFromLds = 4
+};
+constexpr bool is_async_transfer(AccessOrigin origin) {
+  return origin == AccessOrigin::AsyncToLds || origin == AccessOrigin::AsyncFromLds;
+}
 constexpr bool requires_transfer_wait(AccessOrigin origin) {
-  return origin == AccessOrigin::DirectToLds || origin == AccessOrigin::AsyncToLds;
+  return origin == AccessOrigin::DirectToLds || is_async_transfer(origin);
 }
 enum class AccessKind : uint32_t { Read = 1, Write = 2, Atomic = 3 };
 enum class ScopeKind : uint32_t {
