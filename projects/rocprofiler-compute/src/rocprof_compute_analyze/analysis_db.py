@@ -109,16 +109,6 @@ KernelKey = str
 CodeObjectKey = tuple[int, int]
 KernelSymbolKey = tuple[int, int, str]  # (pid, code_object_id, kernel_name)
 
-_AI_FIELD_TO_COLUMN: Dict[str, str] = {
-    "ai_l0": "l0_cache_data",
-    "ai_l1": "l1_cache_data",
-    "ai_l2": "l2_cache_data",
-    # HBM and VRAM are both device memory, so they share one column.
-    "ai_hbm": "device_memory_data",
-    "ai_vram": "device_memory_data",
-    "ai_lds": "lds_cache_data",
-}
-
 # db_analysis.evaluate runs once per kernel, so the same expression problem is
 # hit again for every kernel. Collect the messages here and report each
 # distinct one once, at the end of pre_processing.
@@ -1596,9 +1586,14 @@ class db_analysis(OmniAnalyze_Base):
                 "total_flops": table.get("Performance (GFLOPs)", "")
             }
             for metric, expression in table.items():
-                column = _AI_FIELD_TO_COLUMN.get(AI_METRIC_TO_FIELD.get(metric))
-                if column is not None:
-                    roofline_data_expressions[column] = expression
+                field = AI_METRIC_TO_FIELD.get(metric)
+                if field is None:
+                    continue
+                if field in ("ai_hbm", "ai_vram"):
+                    column = "device_memory_data"
+                else:
+                    column = f"{field[3:]}_cache_data"
+                roofline_data_expressions[column] = expression
 
             # Calculate kernel-level roofline data
             top_kernels = (
