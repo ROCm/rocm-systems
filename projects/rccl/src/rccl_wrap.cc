@@ -2748,7 +2748,7 @@ bool rcclDdaIpcLLWanted(const ncclComm* comm) {
     ipcOverride ? ipcCap : rcclDdaLLThresholdTab(table, ncclFuncReduceScatter, comm->nRanks);
   return broadcast || (allReduceCap >= 16 && rcclDdaLLOneShotThresholdTab(table, comm->nRanks) >= 16) ||
          reduceScatterCap >= 16 * static_cast<size_t>(comm->nRanks) ||
-         ddaIpcLLWideTop(table, ncclFuncAllGather) != 0;
+         ddaIpcLLWideTop(table, ncclFuncAllGather) != 0 || ddaIpcLLWideTop(table, ncclFuncReduceScatter) != 0;
 }
 
 ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,
@@ -2898,9 +2898,10 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
           decision->algo = RCCL_DDA_FABRIC_VMM;
           return rcclSelectDone("RS", query, decision);
         }
-      } else if (rsIpcLLMax > 0 && totalBytes <= rsIpcLLMax &&
+      } else if (((rsIpcLLMax > 0 && totalBytes <= rsIpcLLMax) ||
+                  rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, totalBytes) > 0) &&
                  ncclReduceScatterDdaFabricLLEligible(comm, sendbuff, recvbuff, recvcount, datatype, op)) {
-        // Single-node IPC LL one-shot: no barrier, no staging copy.
+        // Single-node IPC LL one-shot up to its cap or in its table wide window: no barrier, no staging copy.
         decision->algo = RCCL_DDA_FABRIC_LL;
         decision->protocol = NCCL_PROTO_LL;
         decision->nMaxChannels = ncclReduceScatterDdaFabricLLBlocks(comm, recvcount, datatype);
