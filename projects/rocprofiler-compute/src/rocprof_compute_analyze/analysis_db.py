@@ -1240,12 +1240,7 @@ class db_analysis(OmniAnalyze_Base):
             raw_pmc_df=pmc_df,
         )
 
-        candidates = [
-            (metric_id, row["Metric"], peak_col)
-            for metric_id, row, peak_col in dual_issue_candidates(
-                arch_config.dfs, arch_config.dfs_type
-            )
-        ]
+        candidates = list(dual_issue_candidates(arch_config.dfs, arch_config.dfs_type))
         if not candidates:
             return
 
@@ -1254,11 +1249,11 @@ class db_analysis(OmniAnalyze_Base):
             for metric_id, group in workload_values_df.groupby("metric_id")
         }
 
-        for metric_id, metric_name, peak_col in candidates:
+        for metric_id, row, peak_col in candidates:
             values = values_by_metric_id.get(metric_id)
             if values is None:
                 continue
-            detector.check(metric_name, values.get("Value"), values.get(peak_col))
+            detector.check(row["Metric"], values.get("Value"), values.get(peak_col))
 
     def calc_expressions(
         self,

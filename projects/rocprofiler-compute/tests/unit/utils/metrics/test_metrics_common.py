@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from utils.metrics.common import ValuDualIssueDetector
+from utils.metrics.common import ValuDualIssueDetector, dual_issue_candidates
 
 
 class TestValuDualIssueDetector:
@@ -36,21 +36,12 @@ class TestValuDualIssueDetector:
             detector.check("VALU FLOPs (F64)", value=10.0, peak="N/A")
         console_warning_mock.assert_not_called()
 
-    def test_valu_utilization_peak_is_100_whatever_the_row_shows(self):
-        """Percentage rows show no peak, so VALU Utilization checks against 100."""
+    def test_check_emits_valu_utilization_warning_above_peak(self):
+        """VALU Utilization above 100 emits the dual-issue warning on any arch, though
+        its percentage row shows no peak."""
         detector = ValuDualIssueDetector(gpu_arch="gfx942", raw_pmc_df=pd.DataFrame())
         with patch("utils.metrics.common.console_warning") as console_warning_mock:
             detector.check("VALU Utilization", value=150.0, peak=None)
-        assert (
-            "VALU Utilization can go up to 200%"
-            in (console_warning_mock.call_args.args[0])
-        )
-
-    def test_check_emits_valu_utilization_warning_above_peak(self):
-        """VALU Utilization above peak emits the dual-issue warning on any arch."""
-        detector = ValuDualIssueDetector(gpu_arch="gfx942", raw_pmc_df=pd.DataFrame())
-        with patch("utils.metrics.common.console_warning") as console_warning_mock:
-            detector.check("VALU Utilization", value=150.0, peak=100.0)
         console_warning_mock.assert_called_once()
         msg = console_warning_mock.call_args.args[0]
         assert "VALU Utilization can go up to 200%" in msg
@@ -131,3 +122,26 @@ class TestValuDualIssueDetector:
         msg = console_warning_mock.call_args.args[0]
         assert "VALU FLOPs exceeds twice the theoretical peak" in msg
         assert "raw performance counters" in msg
+
+
+def test_dual_issue_candidates_reads_metric_tables_with_a_peak():
+    """Only metric tables with a peak column are scanned, so a table without one (as
+    Pipeline Statistics) doesn't repeat the warning; Peak (Empirical) wins over Peak."""
+    with_both = pd.DataFrame({
+        "Metric": ["VALU FLOPs (F64)", "IPC"],
+        "Value": [1.0, 1.0],
+        "Peak": [2.0, 2.0],
+        "Peak (Empirical)": [3.0, 3.0],
+    })
+    no_peak = pd.DataFrame({"Metric": ["VALU Utilization"], "Value": [150.0]})
+    csv_table = pd.DataFrame({
+        "Metric": ["VALU Utilization"],
+        "Value": [150.0],
+        "Peak": [1.0],
+    })
+    dfs = {1: with_both, 2: no_peak, 3: csv_table}
+    dfs_type = {1: "metric_table", 2: "metric_table", 3: "raw_csv_table"}
+    assert [
+        (index, row["Metric"], peak_col)
+        for index, row, peak_col in dual_issue_candidates(dfs, dfs_type)
+    ] == [(0, "VALU FLOPs (F64)", "Peak (Empirical)")]

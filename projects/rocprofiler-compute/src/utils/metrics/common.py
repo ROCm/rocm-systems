@@ -1,7 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Shared metric-evaluation helpers used by evaluation_pipeline and analysis_db."""
+"""Shared metric-evaluation helpers: the analyze and analysis database dual-issue check,
+and the float parsing of table cells."""
 
 import builtins
 from typing import Any, Dict, Iterator, Optional, Tuple
@@ -59,8 +60,8 @@ class ValuDualIssueDetector:
 
     def check(self, metric_name: str, value: object, peak: object) -> None:
         """Emit dual-issue warning above peak; counter-issue warning above 2x peak.
-        value and peak are table cells; a missing or non-numeric one skips the
-        check."""
+        value and peak are table cells. A non-numeric value skips the check, and so
+        does a missing peak for a metric without a fixed one."""
         if metric_name not in self.candidate_metrics:
             return
         number = safe_float(value)

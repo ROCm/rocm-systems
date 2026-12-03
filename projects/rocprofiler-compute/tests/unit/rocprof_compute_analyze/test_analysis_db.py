@@ -1137,52 +1137,8 @@ class TestDerivePctOfPeakValues:
 # =============================================================================
 
 
-def test_validate_dual_issue_metrics_emits_warning_above_peak():
-    """Long-format VALU Utilization above peak triggers the dual-issue warning."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [150.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [1000]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx942"},
-            workload_values_df,
-            arch_config,
-        )
-
-    console_warning_mock.assert_called_once()
-    msg = console_warning_mock.call_args.args[0]
-    assert "VALU Utilization can go up to 200%" in msg
-
-
-def test_validate_dual_issue_metrics_silent_below_peak():
-    """Below-peak VALU Utilization stays silent."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [80.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [1000]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx942"},
-            workload_values_df,
-            arch_config,
-        )
-
-    console_warning_mock.assert_not_called()
-
-
-def test_validate_dual_issue_metrics_uses_peak_empirical_fallback():
-    """Peak (Empirical) wins when present; falls back to Peak otherwise."""
+def test_validate_dual_issue_metrics_reads_the_workload_values():
+    """The check reads a candidate's value and peak from the workload values."""
     arch_config = make_dual_issue_arch_config(
         "VALU FLOPs (F64)", peak_col="Peak (Empirical)"
     )
@@ -1204,50 +1160,6 @@ def test_validate_dual_issue_metrics_uses_peak_empirical_fallback():
     console_warning_mock.assert_called_once()
     msg = console_warning_mock.call_args.args[0]
     assert "VALU FLOPs can exceed the peak value" in msg
-
-
-def test_validate_dual_issue_metrics_appends_valu2_suffix_on_gfx950():
-    """gfx950 with non-zero SQ_ACTIVE_INST_VALU2 appends the confirmation."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [150.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"SQ_ACTIVE_INST_VALU2": [1, 2, 3]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx950"},
-            workload_values_df,
-            arch_config,
-        )
-
-    msg = console_warning_mock.call_args.args[0]
-    assert "Dual-issue activity detected via SQ_ACTIVE_INST_VALU2 counter" in msg
-
-
-def test_validate_dual_issue_metrics_skips_non_metric_table_dfs():
-    """dfs entries whose dfs_type is not metric_table are ignored."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    arch_config.dfs_type = {201: "raw_csv_table"}
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [150.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [1000]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx942"},
-            workload_values_df,
-            arch_config,
-        )
-
-    console_warning_mock.assert_not_called()
 
 
 # =============================================================================
