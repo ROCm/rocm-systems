@@ -392,6 +392,25 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OwnerFdSegmentFirst_FlushesTheExpor
   close(ownerFd);
 }
 
+// An owner fd that covers the segment but cannot be duplicated fails the walk instead of exporting the segment.
+TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OwnerFdDupFails_FailsWithoutExporting) {
+  GinTwoSegmentScene scene;
+  ScopedHook ranges(g_hipMemGetAddressRange, TwoSegmentRanges());
+  ScopedHook exportFd(g_hipMemGetHandleForAddressRange, ExportsDevNull());
+  ScopedHook lookup(g_hostSegmentFdLookup, [](uintptr_t base, size_t, uint64_t*) {
+    return base == GinTwoSegmentScene::kSegBase ? RCCL_HOST_SEGMENT_FD_DUP_FAILED : -1;
+  });
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, RegMrSucceeds);
+  ScopedHook gather(g_ginCollAllGather, CopyGather);
+  void* handle = nullptr;
+
+  EXPECT_EQ(RegSegments(scene, 2 * GinTwoSegmentScene::kSegBytes, &handle), ncclSystemError);
+  EXPECT_EQ(handle, nullptr);
+  EXPECT_EQ(exportFd.calls, 0) << "a segment with an owner fd is never exported";
+  EXPECT_EQ(regMrDmaBuf.calls, 0);
+  EXPECT_EQ(gather.calls, 1) << "the failure travels in the status exchange so peers do not hang";
+}
+
 #if NCCL_CUMEM_HOST_GATE
 // Every segment in host memory: no flush segment, so a flush of this window posts nothing.
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_AllHostSegments_HasNoFlushSegment) {

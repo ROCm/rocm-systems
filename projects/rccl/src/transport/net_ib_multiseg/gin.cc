@@ -527,8 +527,7 @@ struct IbMsegRmaIbProxyCtx {
   struct rcclRmaRoundQueues pending; // RCCL: multi-segment ops wider than one round, per peer.
 };
 
-// RCCL: a failed doorbell loses the batch's signaled tail, so no CQE completes its requests and a later one would hide
-// them. Fail every request with a WR in the batch.
+// RCCL: a failed doorbell drops the batch's signaled tail, so every request with a WR in the batch fails.
 static void rcclRmaIbProxyFailBatch(struct IbMsegRmaIbProxyCtx* ctx) {
   struct IbMsegRmaIbProxyWrBatch* batch = &ctx->batch;
   for (int r = 0; ctx->fullSendComm && r < ctx->nranks; r++) {
@@ -842,11 +841,6 @@ static_assert(offsetof(struct rcclRmaIbProxySegMrHandle, tag) == 0, "segment-cou
 static_assert(offsetof(struct rcclRmaIbProxySegMrHandle, nSegments) == sizeof(uint32_t),
               "nSegments follows the tag");
 
-// RCCL: tests read nSegments from the handle. A single-MR handle has no tag, so the count is 0.
-int rcclRmaIbProxyMrSegmentCount(void* mhandle) {
-  return rcclRmaMrSegmentCount(mhandle);
-}
-
 ncclResult_t rcclRmaIbProxySegStats(void* rmaCtx, int context, int rank, struct rcclIbSegStats* out) {
   struct IbMsegRmaIbProxyCtx* gc = (struct IbMsegRmaIbProxyCtx*)rmaCtx;
   if (gc == NULL || out == NULL || context < 0 || context >= gc[0].nContexts || rank < 0 || rank >= gc[0].nranks)
@@ -1018,7 +1012,8 @@ static ncclResult_t rcclRmaIbProxyTakeRequest(struct IbMsegRmaIbProxyCtx* ctx, s
   return ncclSuccess;
 }
 
-// RCCL: take a request for a multi-segment chain and stamp its WRs. A chain without WRs reuses the previous id.
+// RCCL: take a request for a multi-segment chain and stamp its WRs. A chain without WRs reuses the previous id,
+// so it completes with what posted before it.
 static ncclResult_t rcclRmaIbProxyStartRequest(struct IbMsegRmaIbProxyCtx* ctx, struct IbMsegNetCommBase* base,
                                                uint64_t* postedSeq, int type, uint32_t rank, struct ibv_send_wr* wr,
                                                int nWr, int signalLast, struct IbMsegRequest** reqPtr) {
@@ -1052,8 +1047,7 @@ static ncclResult_t rcclRmaIbRoundBuild(const struct rcclRmaRoundOp* op, struct 
                                   op->remaining, covered);
 }
 
-// RCCL: counts and traces one posted round of op that ends before localEnd and remoteEnd. Counting at post, not
-// build, keeps the probe build of rcclRmaRoundFirst out of the counters.
+// RCCL: counts one posted round of op at post, so rcclRmaRoundFirst's probe build stays out of the counters.
 static void rcclRmaIbNoteRound(const struct rcclRmaRoundOp* op, uint64_t localEnd, uint64_t remoteEnd, int nWr) {
   const int nData = nWr - (op->hasSignal && op->remaining == 0 ? 1 : 0);
   if (nData <= 0 || localEnd == 0 || remoteEnd == 0) return;
@@ -1142,8 +1136,7 @@ static ncclResult_t rcclRmaIbProxyEnqueue(struct IbMsegRmaIbProxyCtx* ctx, struc
   return ncclSuccess;
 }
 
-// RCCL: post a multi-segment op as one chain when it fits in one round with nothing queued ahead, otherwise round by
-// round from the peer's queue. A chain without WRs reuses the previous id, so it completes with what posted before it.
+// RCCL: one chain when the op fits a round with nothing queued ahead, otherwise round by round from the peer's queue.
 static ncclResult_t rcclRmaIbProxySubmit(struct IbMsegRmaIbProxyCtx* ctx, struct IbMsegNetCommBase* base,
                                          uint64_t* postedSeq, int type, uint32_t rank, const struct rcclRmaRoundOp* op,
                                          uint32_t optFlags, bool addEvent, void** request) {
@@ -1565,8 +1558,7 @@ ncclResult_t rcclRmaIbProxyIFlush(void* rmaCtx, int context, void* mhandle, uint
                                  wr.sg_list, 1, /*optFlags=*/0, /*addEvent=*/false, request);
 }
 
-// RCCL: a signaled tail that never posted has no CQE, so later completions must not hide it. The error is fatal for
-// the context: accepted prefix WRs may still be moving data after the slot is freed.
+// RCCL: an unposted signaled tail has no CQE; fatal, as accepted prefix WRs may move data after the slot is freed.
 ncclResult_t rcclRmaIbProxyTestFailed(struct IbMsegRequest* req, int* done) {
   *done = 1;
   NCCLCHECK(IbMsegFreeRequest(req));
