@@ -78,7 +78,7 @@ hardware blocks. Refer to the following top-level block diagram for each archite
       :sync: gfx120x
 
       .. image:: ../../data/conceptual/RDNA4_Block_Diagram.png
-         :alt: AMD RDNA4 generation series block diagram - host CPU, system and device memory, memory controller with DMAs, L2 read/write cache, GL1 write-combining buffer, command processors, ultra-threaded dispatch processor, and WGPs with local data share, vector and scalar ALUs, instruction cache, and constant cache
+         :alt: AMD RDNA4 generation series block diagram - host CPU, system and device memory, memory controller with DMAs, L2 read/write cache, GL1 write-combining buffer, command processors, ultra-threaded dispatch processor, and WGPs with Local Data Share (LDS), vector and scalar ALUs, instruction cache, and constant cache
          :align: center
 
       .. image:: ../../data/conceptual/RDNA4_Shared_Memory_Hierarchy.png

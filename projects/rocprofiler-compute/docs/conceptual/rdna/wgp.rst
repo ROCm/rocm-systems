@@ -5,7 +5,7 @@
 .. _rdna-wgp:
 
 =========================
-Workgroup processor (WGP)
+Workgroup Processor (WGP)
 =========================
 
 Within each shader engine, Workgroup Processors (WGPs) pair two Compute Units (CUs) that share resources and execute dispatched waves after the Workgroup Manager (SPI) hands off work.

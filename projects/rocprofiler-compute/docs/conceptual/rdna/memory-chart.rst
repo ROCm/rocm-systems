@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler Memory Chart metrics for RDNA3.5 and RDNA4.
-   :keywords: ROCm Compute Profiler, RDNA3.5, RDNA4, Memory Chart, caches
+   :description: ROCm Compute Profiler Memory chart metrics for RDNA3.5 and RDNA4.
+   :keywords: ROCm Compute Profiler, RDNA3.5, RDNA4, Memory chart, caches
 
 .. _rdna-memory-chart:
 
@@ -10,11 +10,14 @@ Memory chart
 
 The Memory chart summarizes traffic through the RDNA memory hierarchy.
 The tables below follow the path from workgroup processors and local caches
-through GL0, GL1, and GL2 to the system memory. Select the architecture tab on each table.
-For hardware panel metrics, see :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl1-cache`,
-:doc:`gl2-cache` and :doc:`gcea`.
+through GL0, GL1, and GL2 to the system memory. 
 
-Memory chart - Workgroup processors (WGPs)
+Select the architecture tab on each table.
+
+For hardware panel metrics, see :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl1-cache`,
+:doc:`gl2-cache`, and :doc:`gcea`.
+
+Memory chart - Workgroup Processors (WGPs)
 ------------------------------------------
 
 .. tab-set::
@@ -24,7 +27,7 @@ Memory chart - Workgroup processors (WGPs)
       :sync: gfx115x
       :selected:
 
-      RDNA3.5 has no WGP Memory Chart table.
+      RDNA3.5 has no WGP Memory chart table.
 
    .. tab-item:: RDNA4
       :sync: gfx120x
@@ -89,7 +92,7 @@ Memory chart - TCP cache (GL0 vector cache)
       .. jinja:: rdna4-memory-chart-gl0-cache-gfx120x
          :file: _templates/metrics_table.j2
 
-Memory chart - LDS (local data share)
+Memory chart - LDS (Local Data Share)
 --------------------------------------
 
 .. tab-set::
@@ -108,10 +111,10 @@ Memory chart - LDS (local data share)
       .. jinja:: rdna4-memory-chart-lds-gfx120x
          :file: _templates/metrics_table.j2
 
-On RDNA4, two CUs share the LDS of a workgroup processor, so a saturated LDS reads well below 100% on ``LDS Utilization``.
+On RDNA4, two CUs share a workgroup processor's LDS, so a saturated LDS reads well below 100% on ``LDS Utilization``.
 
-Memory chart - TCP-GL1 interface
----------------------------------
+Memory chart - GL0 (TCP)-GL1 interface
+---------------------------------------
 
 .. tab-set::
    :sync-group: rdna-arch
@@ -126,7 +129,7 @@ Memory chart - TCP-GL1 interface
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GL0-GL1 interface Memory Chart table.
+      RDNA4 has no GL0-GL1 interface Memory chart table.
 
 Memory chart - GL1 cache
 ------------------------
@@ -144,7 +147,7 @@ Memory chart - GL1 cache
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GL1 cache Memory Chart table.
+      RDNA4 has no GL1 cache Memory chart table.
 
 Memory chart - GL1-GL2 interface
 --------------------------------
@@ -162,7 +165,7 @@ Memory chart - GL1-GL2 interface
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GL1-GL2 interface Memory Chart table.
+      RDNA4 has no GL1-GL2 interface Memory chart table.
 
 Memory chart - GL2 cache
 ------------------------
@@ -210,8 +213,8 @@ peak does not by itself indicate an invalid counter.
 Memory chart - Infinity Cache and VRAM
 --------------------------------------
 
-Device memory on gfx115x APUs is system memory, in the table above.
+In the table above, device memory on gfx115x APUs is the system memory.
 
-On RDNA4, the Memory Chart draws Infinity Cache and VRAM boxes without metrics,
+On RDNA4, the Memory chart draws Infinity Cache and VRAM boxes with no metrics values,
 because no counter measures them. Do not infer the Infinity Cache hit rate or the
-VRAM bandwidth from the memory-destined traffic in the table above.
+VRAM bandwidth from the traffic destined for memory in the table above.
