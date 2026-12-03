@@ -1032,16 +1032,24 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
   if (warpSpeedPlan && planCollCount > 1 && wsMult > 1) {
     wsBlocks = nChannels[0] / wsMult;
     size_t groupBytes = plan->workBytes;
+    int packBatches = plan->nWorkBatches; // batches with every coll packed over the whole pool
     struct ncclTaskColl* t = ncclIntruQueueHead(&planner->collTaskQueue);
     struct ncclWorkList* w = ncclIntruQueueHead(&planner->collWorkQueue);
     for (int i = 0; i < planCollCount; i++, t = t->next, w = w->next) {
       // The kernel groups nWarps waves per workgroup; windows are aligned on wsMult.
       if (t->isCollnet || t->isNvls || t->nWarps != wsMult) wsBlocks = 0;
       groupBytes += w->size;
+      int const trafficPerByte = ncclFuncTrafficPerByte(t->func, comm->nRanks) * (t->protocol == NCCL_PROTO_LL ? 4 : 1);
+      size_t const perChannel = std::max(
+        MinTrafficPerChannel,
+        ncclCollTrafficPerChannel(std::max(MinTrafficPerChannel, t->trafficBytes), nMaxChannels[0]));
+      packBatches += ncclComputeCollChannelLayout(t->count, ncclTypeSize(t->datatype), trafficPerByte, perChannel,
+                                                  /*currentTraffic=*/0, /*channelId=*/0, nMaxChannels[0])
+                       .nChannels;
     }
     if (wsBlocks < planCollCount) wsBlocks = 0;
     // No windows if the group already fits this plan with every coll packed over the whole pool.
-    if (ncclTestBudget(budget, plan->nWorkBatches + planCollCount * nMaxChannels[0], groupBytes)) wsBlocks = 0;
+    if (ncclTestBudget(budget, packBatches, groupBytes)) wsBlocks = 0;
   }
   bool const wsWindows = wsBlocks != 0;
 #endif

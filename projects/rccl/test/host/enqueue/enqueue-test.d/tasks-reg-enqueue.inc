@@ -373,9 +373,9 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_WindowPadCountsAgainstBudget) {
 }
 
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupThatFitsWholePoolGetsNoWindows) {
-  // Three collectives over all 224 channels are at most 672 batches.
+  // Packed over the whole pool the three collectives take 214 + 224 + 220 batches.
   WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
-                               /*maxWorkBatches=*/672, /*historicalMultistream=*/true);
+                               /*maxWorkBatches=*/658, /*historicalMultistream=*/true);
   SetGroupedAllGathers(scene);
 
   EXPECT_EQ(3, scene.ScheduleAndFinish());
@@ -392,7 +392,7 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupThatFitsWholePoolGetsNoWindows) {
 
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupOneBatchOverBudgetGetsWindows) {
   WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
-                               /*maxWorkBatches=*/671, /*historicalMultistream=*/true);
+                               /*maxWorkBatches=*/657, /*historicalMultistream=*/true);
   SetGroupedAllGathers(scene);
 
   EXPECT_EQ(3, scene.ScheduleAndFinish());
