@@ -801,6 +801,73 @@ def locate_package(build_dir: Path, package_format: str) -> Path:
     return max(matches, key=lambda p: p.stat().st_mtime)
 
 
+AMD_VENDOR_ID = 0x1002
+# PCI base classes of a GPU: display controller and processing accelerator. The same rule
+# the CLI uses to find GPU hardware (DRIVER_DEVICES in amdsmi_cli/amdsmi_helpers.py).
+GPU_PCI_BASE_CLASSES = (0x03, 0x12)
+
+
+def host_has_amd_gpu(pci_dir: Optional[Path] = None) -> bool:
+    """True when an AMD GPU is on the PCI bus and no other driver owns it.
+
+    A GPU bound to another driver, such as vfio-pci for a VM, is not usable here, so it does
+    not count. The driver does not have to be loaded: a host with a GPU and no driver is
+    exactly the case the full verification has to catch.
+    """
+    pci_dir = pci_dir or Path("/sys/bus/pci/devices")
+    try:
+        devices = sorted(pci_dir.iterdir())
+    except OSError:
+        return False
+    for dev in devices:
+        try:
+            vendor = int((dev / "vendor").read_text().strip(), 16)
+            base_class = int((dev / "class").read_text().strip(), 16) >> 16
+            driver = (
+                os.path.basename(os.readlink(dev / "driver"))
+                if (dev / "driver").is_symlink()
+                else ""
+            )
+        except (OSError, ValueError):
+            continue
+        if vendor == AMD_VENDOR_ID and base_class in GPU_PCI_BASE_CLASSES:
+            if driver in ("", "amdgpu"):
+                return True
+    return False
+
+
+def resolve_verify_mode(mode: str) -> str:
+    """Turn --verify-mode into "full" or "no-gpu". "auto" looks for an AMD GPU."""
+    if mode != "auto":
+        return mode
+    return "full" if host_has_amd_gpu() else "no-gpu"
+
+
+def _fail_stage(name: str, cmd: List[str], message: str, log_dir: Path) -> None:
+    """Raise a CommandError for a check that is not a command, with a log of why."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"{_timestamp()}-{name}.log"
+    log_path.write_text(message + "\n", encoding="utf-8")
+    raise CommandError(name, cmd, 1, log_path)
+
+
+def verify_library_deps(cfg: "RunnerConfig", rocm_binary: Path) -> None:
+    """Fail if libamd_smi.so is missing or has a dependency the loader cannot find."""
+    lib_dir = rocm_binary.parent.parent / "lib"
+    libs = sorted(lib_dir.glob("libamd_smi.so*"))
+    cmd = ["ldd", str(lib_dir / "libamd_smi.so")]
+    if not libs:
+        _fail_stage("verify-lib-deps", cmd, f"no libamd_smi.so under {lib_dir}", cfg.log_dir)
+    lib = lib_dir / "libamd_smi.so"
+    cmd = ["ldd", str(lib if lib.exists() else libs[0])]
+    log_path = run_command(cmd, name="verify-lib-deps", retries=1, log_dir=cfg.log_dir)
+    missing = [ln.strip() for ln in read_log(log_path).splitlines() if "not found" in ln]
+    if missing:
+        _fail_stage(
+            "verify-lib-deps", cmd, "missing dependencies:\n" + "\n".join(missing), cfg.log_dir
+        )
+
+
 def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
     print(f"Installing package {package_path}")
     if cfg.package_manager == "apt":
@@ -911,10 +978,26 @@ def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
         "amdsmi.amdsmi_shut_down(); "
         "print('init/shutdown ok')"
     )
-    verify_commands = [[str(rocm_binary), "version"], [system_python, "-c", import_smoke]]
+    mode = resolve_verify_mode(cfg.verify_mode)
+    if mode == "full":
+        print(f"Verification mode: full ({cfg.verify_mode}): the driver and a GPU are checked")
+        verify_commands = [[str(rocm_binary), "version"], [system_python, "-c", import_smoke]]
+    else:
+        # No AMD GPU (or asked for): `amd-smi version` and amdsmi_init() need the driver,
+        # so check what does not. The library loads, the CLI starts and the module imports
+        # under the interpreter the CLI uses. The GPU test jobs run the full verification.
+        print(
+            f"Verification mode: no-gpu ({cfg.verify_mode}): skipping the checks that need the driver"
+        )
+        verify_library_deps(cfg, rocm_binary)
+        import_only = "import amdsmi; print('amdsmi from:', amdsmi.__file__)"
+        verify_commands = [[str(rocm_binary), "--help"], [system_python, "-c", import_only]]
     for idx, verify_cmd in enumerate(verify_commands, start=1):
         try:
-            run_command(verify_cmd, name=f"verify-{idx}", retries=1, log_dir=cfg.log_dir)
+            name = (
+                f"verify-{idx}" if mode == "full" else ("verify-cli-help", "verify-import")[idx - 1]
+            )
+            run_command(verify_cmd, name=name, retries=1, log_dir=cfg.log_dir)
         except CommandError as exc:
             print(f"Verification command failed: {exc}")
             raise
@@ -943,12 +1026,7 @@ def verify_wheel_site_packages(cfg: "RunnerConfig") -> None:
         # instead. The runner is a disposable container, so overriding PEP 668
         # is safe here.
         install_cmd.append("--break-system-packages")
-    run_command(
-        install_cmd,
-        name="pip-install-wheel",
-        retries=1,
-        log_dir=cfg.log_dir,
-    )
+    run_command(install_cmd, name="pip-install-wheel", retries=1, log_dir=cfg.log_dir)
 
     run_command(
         ["python3", "-m", "pip", "show", "amdsmi"],
@@ -1121,6 +1199,7 @@ class RunnerConfig:
     qa_rpaths: bool
     skip_build: bool
     skip_install: bool
+    verify_mode: str
     upgrade_from: "Optional[Path]"
     python_interpreters: "Optional[str]"
 
@@ -1167,6 +1246,22 @@ def parse_args() -> RunnerConfig:
         "--skip-build", action="store_true", help="Skip build step (use existing build dir)"
     )
     parser.add_argument("--skip-install", action="store_true", help="Skip package installation")
+    parser.add_argument(
+        "--verify-mode",
+        choices=["auto", "full", "no-gpu"],
+        default="auto",
+        help="How to verify the install. full: `amd-smi version` and amdsmi_init(), which "
+        "need the amdgpu driver. no-gpu: checks that need no driver (library dependencies, "
+        "CLI starts, module imports). auto (default): full when an AMD GPU is on the PCI bus, "
+        "otherwise no-gpu.",
+    )
+    parser.add_argument(
+        "--skip-verify",
+        dest="verify_mode",
+        action="store_const",
+        const="no-gpu",
+        help="Same as --verify-mode no-gpu",
+    )
     parser.add_argument(
         "--upgrade-from",
         type=Path,
@@ -1223,6 +1318,7 @@ def parse_args() -> RunnerConfig:
         qa_rpaths=args.qa_rpaths or profile.get("qa_rpaths", False),
         skip_build=args.skip_build,
         skip_install=args.skip_install,
+        verify_mode=args.verify_mode,
         upgrade_from=args.upgrade_from,
         python_interpreters=args.python_interpreters,
     )
