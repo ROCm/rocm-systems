@@ -10,6 +10,8 @@ from pathlib import Path
 from string import Template
 from typing import Dict, Final, Optional, Sequence
 
+from utils.logger import console_warning
+
 DARK_THEME_CLASS: Final[str] = "report-theme-dark"
 KERNEL_NAME_FONT_FAMILY: Final[str] = (
     "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
@@ -49,11 +51,16 @@ def write_report(
     device_id: int,
     kernel_ids: Sequence[int],
     document: str,
-) -> str:
+) -> Optional[str]:
     """Write a report into the workload directory, named by report_file_name, and
-    return its path."""
+    return its path; warn and return None when it can't be written, so the
+    terminal report still runs."""
     path = Path(workload_dir) / report_file_name(stem, device_id, kernel_ids)
-    path.write_text(document, encoding="utf-8")
+    try:
+        path.write_text(document, encoding="utf-8")
+    except OSError as error:
+        console_warning("analysis", f"Could not write {path}: {error}")
+        return None
     return str(path)
 
 
