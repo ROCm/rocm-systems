@@ -21487,6 +21487,120 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
     }
   }
 }
+
+// RDNA2 (gfx1030) qualifies all six VINTRP/VOP3 interpolation ops in strict mode 2;
+// RDNA1 (gfx1010) shares qualified MOV and F16 stages while keeping P1_F32/P2_F32
+// unqualified until RDNA1's unfused model is wired separately.
+TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna1}) {
+    const bool rdna2 = arch == rocjitsu::IsaFamily::Rdna2;
+    for (auto semantics :
+         {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
+          ArithmeticSemantics::BitExactEmpirical}) {
+      const bool mode2 = semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus;
+      const bool mode3 = semantics == ArithmeticSemantics::BitExactEmpirical;
+      BridgeFixture f(arch, 32, ArithmeticPolicy{semantics});
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      f.wave->set_exec(0x00000003ULL);
+      f.wave->set_mode_raw(0x03f0u); // DX10_CLAMP=1, IEEE=1, keep denorms, RNE
+      f.wave->set_m0(0);
+      f.wave->set_lds_base(0);
+      f.wave->set_lds_size(4096);
+
+      // F32 LDS parameters: attr0.x -> P0=lds[0], P10=lds[1], P20=lds[8].
+      // Provenance: hw-gfx1030.bin MODE 0xf0 it=2 l=2 (fused=0x4080cd0d vs unfused=0x4080cd0c).
+      f.wave->lds().write32(0, 0x3ccd0c7du);
+      f.wave->lds().write32(4, 0x00800001u);
+      f.wave->lds().write32(32, 0x3ee4b54cu);
+      f.cu->write_vgpr(f.base() + 1, 0, 0x7f7fffffu); // I
+      f.cu->write_vgpr(f.base() + 1, 1, 0x7f7fffffu);
+      f.cu->write_vgpr(f.base() + 2, 0, 0x3eaf4e9bu); // J
+      f.cu->write_vgpr(f.base() + 2, 1, 0x3eaf4e9bu);
+      f.cu->write_vgpr(f.base() + 3, 0, 0x3ccd0c7du); // P2 acc
+      f.cu->write_vgpr(f.base() + 3, 1, 0x3ccd0c7du);
+
+      // 1. V_INTERP_P1_F32 & V_INTERP_P2_F32: accepted on RDNA2 in mode 2, refused on RDNA1.
+      const auto p1_w =
+          rdna2 ? rdna2::build_vintrp(rdna2::kVInterpP1F32Vintrp, {.vsrc = 1, .vdst = 4})
+                : rdna1::build_vintrp(rdna1::kVInterpP1F32Vintrp, {.vsrc = 1, .vdst = 4});
+      auto p1_inst = f.decoder->decode_window(p1_w);
+      ASSERT_TRUE(p1_inst.succeeded());
+      const bool f32_ok = rdna2 ? !mode3 : (!mode2 && !mode3);
+      EXPECT_EQ(f.cu->execute_instruction(p1_inst.value().get(), *f.wave).succeeded(), f32_ok)
+          << "rdna2=" << rdna2 << " mode2=" << mode2 << " mode3=" << mode3;
+      if (f32_ok && rdna2) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 4, 0), 0x4080cd0du);
+      }
+
+      const auto p2_w =
+          rdna2 ? rdna2::build_vintrp(rdna2::kVInterpP2F32Vintrp, {.vsrc = 2, .vdst = 3})
+                : rdna1::build_vintrp(rdna1::kVInterpP2F32Vintrp, {.vsrc = 2, .vdst = 3});
+      auto p2_inst = f.decoder->decode_window(p2_w);
+      ASSERT_TRUE(p2_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(p2_inst.value().get(), *f.wave).succeeded(), f32_ok)
+          << "rdna2=" << rdna2 << " mode2=" << mode2 << " mode3=" << mode3;
+      if (f32_ok && rdna2) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), 0x3e363fb8u);
+      }
+
+      // 2. V_INTERP_MOV_F32: accepted on both RDNA1 and RDNA2 in mode 2, rejected in mode 3.
+      const auto mov_w =
+          rdna2 ? rdna2::build_vintrp(rdna2::kVInterpMovF32Vintrp, {.vsrc = 2, .vdst = 5})
+                : rdna1::build_vintrp(rdna1::kVInterpMovF32Vintrp, {.vsrc = 2, .vdst = 5});
+      auto mov_inst = f.decoder->decode_window(mov_w);
+      ASSERT_TRUE(mov_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(mov_inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 5, 0), 0x3ccd0c7du);
+      }
+
+      // 3. Shared F16 stages (P1LL, P1LV, P2_F16): accepted on both RDNA1 and RDNA2 in mode 2.
+      //    Provenance: hw-gfx1030/1010.bin MODE 0xf0 it=39 l=17.
+      f.wave->lds().write32(0, 0x04014223u);  // P0
+      f.wave->lds().write32(4, 0x7e003800u);  // P10
+      f.wave->lds().write32(32, 0x38007d46u); // P20
+      f.cu->write_vgpr(f.base() + 1, 0, 0x3eaaaaabu);
+      f.cu->write_vgpr(f.base() + 2, 0, 0xffc00001u);
+      f.cu->write_vgpr(f.base() + 6, 0, 0x04014223u);
+      f.cu->write_vgpr(f.base() + 7, 0, 0xa5a50000u);
+
+      const auto p1ll_w =
+          rdna2
+              ? rdna2::build_vop3(rdna2::kVInterpP1llF16Vop3, {.vdst = 8, .src0 = 0, .src1 = 257})
+              : rdna1::build_vop3(rdna1::kVInterpP1llF16Vop3, {.vdst = 8, .src0 = 0, .src1 = 257});
+      auto p1ll_inst = f.decoder->decode_window(p1ll_w);
+      ASSERT_TRUE(p1ll_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(p1ll_inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 8, 0), 0x404f0aabu);
+      }
+
+      const auto p1lv_w = rdna2
+                              ? rdna2::build_vop3(rdna2::kVInterpP1lvF16Vop3,
+                                                  {.vdst = 9, .src0 = 0, .src1 = 257, .src2 = 262})
+                              : rdna1::build_vop3(rdna1::kVInterpP1lvF16Vop3,
+                                                  {.vdst = 9, .src0 = 0, .src1 = 257, .src2 = 262});
+      auto p1lv_inst = f.decoder->decode_window(p1lv_w);
+      ASSERT_TRUE(p1lv_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(p1lv_inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 9, 0), 0x404f0aabu);
+      }
+
+      const auto p2f16_w =
+          rdna2 ? rdna2::build_vop3(rdna2::kVInterpP2F16Vop3,
+                                    {.vdst = 7, .src0 = 0, .src1 = 258, .src2 = 264})
+                : rdna1::build_vop3(rdna1::kVInterpP2F16Vop3,
+                                    {.vdst = 7, .src0 = 0, .src1 = 258, .src2 = 264});
+      auto p2f16_inst = f.decoder->decode_window(p2f16_w);
+      ASSERT_TRUE(p2f16_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(p2f16_inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0xa5a57f46u);
+      }
+    }
+  }
+}
 } // namespace
 
 } // namespace rocjitsu::amdgpu

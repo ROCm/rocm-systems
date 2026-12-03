@@ -561,3 +561,21 @@ flags and rejecting uncaptured `MODE.IEEE=0`, input-only or output-only denormal
 flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
 strict mode 2 (falling back to Loose in allow-Loose). Mode 3 returns
 `UNSUPPORTED_FP_STATUS` on the DOT2 and mixed FMA entry points.
+
+## RDNA2 (gfx1030) and shared gfx10 VINTRP interpolation
+
+RDNA2 (`gfx1030`, RX 6800 XT) `V_INTERP_P1_F32`/`V_INTERP_P2_F32` (`_gfx1030`)
+and the shared `gfx10` stages `V_INTERP_MOV_F32`, `V_INTERP_P1LL_F16`,
+`V_INTERP_P1LV_F16`, and `V_INTERP_P2_F16` (`_gfx10`, bit-identical across
+RX 5700 XT `gfx1010` and RX 6800 XT `gfx1030`) are calibrated against hardware
+captures across all five `HW_REG_MODE` configurations (`0xf0`, `0x00`, `0xf3`,
+`0x3c`, `0x30`) and RX 6800 XT silicon probes. Compatibility resolves to mode 2
+(`RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS`), mode 2 succeeds across
+scalar, AVX2 (`V3`), and AVX-512 (`V4`), and mode 3 returns
+`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` (no FP status output). `V_INTERP_P2_F16`
+uses mixed-FMA `A > B > C` NaN priority and the FP16 output denormal flush
+threshold (`2^-14 - 2^-26` in RNE, `2^-14 - 2^-25` in RTP); `V_INTERP_MOV_F32`
+performs a raw bitwise copy in exact modes. Unqualified `_gfx10`
+`V_INTERP_P1_F32`/`V_INTERP_P2_F32` (used by `rdna1`) remain loose-only pending
+RDNA1 unfused-model qualification.
+
