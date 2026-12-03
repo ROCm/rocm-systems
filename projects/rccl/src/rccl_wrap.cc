@@ -2734,6 +2734,23 @@ static bool rcclDdaBcEnabled(const rcclArchThresholds* table, int nRanks) {
           ddaTierCapFromTable(table, table->ddaLL128Max, table->ddaLL128MaxPerRank, ncclFuncBroadcast, nRanks) != 0);
 }
 
+bool rcclDdaIpcLLWanted(const ncclComm* comm) {
+  if (comm == nullptr || !rcclParamDdaEnable() || !rcclParamDdaLL() || rcclNcclAlgoEnvIsSet()) {
+    return false;
+  }
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  const bool broadcast = rcclDdaBcEnabled(table, comm->nRanks) &&
+                         rcclDdaLLThresholdTab(table, ncclFuncBroadcast, comm->nRanks) >= 16;
+  size_t ipcCap = 0;
+  const bool ipcOverride = ddaThresholdFromEnv(rcclParamDdaIpcLLThreshold(), &ipcCap);
+  const size_t allReduceCap = ipcOverride ? ipcCap : rcclDdaLLThresholdTab(table, ncclFuncAllReduce, comm->nRanks);
+  const size_t reduceScatterCap =
+    ipcOverride ? ipcCap : rcclDdaLLThresholdTab(table, ncclFuncReduceScatter, comm->nRanks);
+  return broadcast || (allReduceCap >= 16 && rcclDdaLLOneShotThresholdTab(table, comm->nRanks) >= 16) ||
+         reduceScatterCap >= 16 * static_cast<size_t>(comm->nRanks) ||
+         ddaIpcLLWideTop(table, ncclFuncAllGather) != 0;
+}
+
 ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,
                                  struct rcclCollDecision* decision) {
   if (comm == nullptr) return ncclInvalidArgument;
