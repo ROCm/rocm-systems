@@ -9607,10 +9607,26 @@ bool LL128Offered(const ncclComm* comm, ncclFunc_t func = ncclFuncBroadcast, int
 }
 }  // namespace
 
-// ncclTopoTuneModel's LL128 offer: with ll128Enabled off, only single-node Ring Broadcast inside the window gets it.
-TEST(WrapMicrotestIsolated, LL128EnabledByDefault_OffersOnlySingleNodeRingBroadcastInTheWindow) {
+TEST(WrapMicrotestIsolated, LL128EnabledByDefault_SharedGpuRanksKeepTheModel) {
+  RUN_ISOLATED_TEST("Wrap_LL128EnabledByDefault_SharedGpuRanksKeepTheModel", []() {
+    SetMicroEnvAbsent("NCCL_PROTO");
+    for (int ranks : {3, 8}) {
+      ncclComm* comm = MakeBcLL128Comm(ranks, 56);
+      EXPECT_TRUE(LL128Offered(comm));
+      comm->isMultiRankGpu = true;
+      EXPECT_FALSE(LL128Offered(comm));
+      EXPECT_EQ(0u, rcclBcSingleNodeRingLLMaxBytes(comm));
+      EXPECT_EQ(0u, rcclBcSingleNodeRingLL128MaxBytes(comm));
+      EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 16 * kMiB, NCCL_PROTO_SIMPLE));
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// ncclTopoTuneModel's LL128 offer applies to single-node Ring Broadcast; protocol selection enforces the size window.
+TEST(WrapMicrotestIsolated, LL128EnabledByDefault_OffersOnlyEligibleSingleNodeRingBroadcast) {
   RUN_ISOLATED_TEST(
-      "Wrap_LL128EnabledByDefault_OffersOnlySingleNodeRingBroadcastInTheWindow",
+      "Wrap_LL128EnabledByDefault_OffersOnlyEligibleSingleNodeRingBroadcast",
       []() {
         ncclComm* comm = MakeBcLL128Comm(8, 56);
         std::unique_ptr<ncclTopoGraph> graph = MakeLL128LimitGraph();

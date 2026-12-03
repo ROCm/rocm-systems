@@ -275,7 +275,8 @@ static size_t rcclBcSingleNodeRingCeiling(const struct ncclComm* comm, int64_t e
   if (env >= 0) {
     return (size_t)env;
   }
-  if (comm->nRanks > kBcSingleNodeRingMaxRanks || !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
+  if (comm->nRanks > kBcSingleNodeRingMaxRanks || comm->isMultiRankGpu ||
+      !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
       ncclParamP2pDisable() || rcclCommHasPartitionRank(comm)) {
     return 0;
   }
