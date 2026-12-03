@@ -2950,7 +2950,7 @@
         },
         {
           "name": "Nccl4pyVersion.RecordsAtLeast_2_32_6",
-          "description": "The generated nccl4py bindings record NCCL 2.32.6 or later, equal to ncclGetVersion() of librccl",
+          "description": "The generated nccl4py bindings and librccl record NCCL 2.32.6 or later",
           "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6"
         }
       ]
