@@ -9345,7 +9345,15 @@ TEST(InstrumentorDisjointEntries, BothSelectedEntriesHaveIndependentBootstrapRes
   const std::vector<uint8_t> body =
       make_amdgpu_probe_elf("entry_growth_probe", {ret.value()}, EF_AMDGPU_MACH_AMDGCN_GFX1250);
   const AmdGpuCodeObject probe(body.data(), body.size());
-  const std::vector<uint8_t> image = make_disjoint_entry_growth_image();
+  std::vector<uint8_t> image = make_disjoint_entry_growth_image();
+  // More launch prefetch than the patched code has after either stub.
+  constexpr uint32_t kCompilerLines = 107;
+  for (const KernelDescriptorInfo &kernel : entry_growth_kernels(image)) {
+    amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
+    RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc3,
+                       amdhsa::COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE, kCompilerLines);
+    std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
+  }
   const std::vector<uint8_t> original = image;
   const AmdGpuCodeObject source(image.data(), image.size());
   const std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
@@ -9377,6 +9385,9 @@ TEST(InstrumentorDisjointEntries, BothSelectedEntriesHaveIndependentBootstrapRes
   // Both caves end with gfx1250's code-end padding: s_code_end to a 128-byte
   // line, then three more lines.
   EXPECT_GE(code.size() * sizeof(uint32_t) - code_end_offset(code, kArch), 384u);
+  // The later cave follows the earlier stub, so each stub prefetches to the end of the last cave.
+  const uint64_t text_vaddr = prepared.text_sections().front()->vaddr();
+  const uint64_t code_end = text_vaddr + code_end_offset(code, kArch);
   const FailureOr<amdhsa::MetadataDocument> metadata =
       amdhsa::MetadataDocument::parse(result.elf_bytes);
   ASSERT_TRUE(metadata.succeeded());
@@ -9390,6 +9401,12 @@ TEST(InstrumentorDisjointEntries, BothSelectedEntriesHaveIndependentBootstrapRes
     EXPECT_EQ(entry.prepared_entry_offset, updated[index].entry_text_offset);
     EXPECT_EQ(entry.resources.kernarg_bytes, index == 0 ? 32u : 48u);
     EXPECT_EQ(updated[index].descriptor.kernarg_size, entry.resources.kernarg_bytes);
+    const uint64_t entry_line = (text_vaddr + entry.prepared_entry_offset) / 128 * 128;
+    const uint64_t expected_lines = (code_end - entry_line + 127) / 128;
+    ASSERT_LT(expected_lines, kCompilerLines);
+    EXPECT_EQ(RJ_AMDHSA_BITS_GET(updated[index].descriptor.compute_pgm_rsrc3,
+                                 amdhsa::COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE),
+              expected_lines);
     EXPECT_GT(entry.resources.sgprs, index == 0 ? 16u : 32u);
     EXPECT_GE(entry.resources.vgprs, index == 0 ? 8u : 24u);
     EXPECT_EQ(metadata_entries->array[index].integer_field(".sgpr_count"), entry.resources.sgprs);
