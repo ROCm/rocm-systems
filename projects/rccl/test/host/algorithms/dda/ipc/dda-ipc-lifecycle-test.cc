@@ -313,6 +313,8 @@ protected:
   int delayCloseRank_ = -1;
   std::atomic<bool> delayedClose_{false};
   bool keepFailedMappingOpen_ = false;
+  int failScratchCloseRank_ = -1;
+  int failedScratchCloses_ = 0;
 
   ScopedHook<ncclResult_t(void*, void*, int)> bootstrapAllGatherHook_{
     g_bootstrapAllGather, [](void* state, void* allData, int size) {
@@ -429,7 +431,11 @@ protected:
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     std::lock_guard<std::mutex> lock(memoryMu_);
-    const bool failThisClose = failCloseCalls_.count(++closeCalls_) != 0;
+    const bool failScratchClose = t_rank == failScratchCloseRank_ && scratchAllocations_.count(ptr) != 0;
+    if (failScratchClose) {
+      ++failedScratchCloses_;
+    }
+    const bool failThisClose = failCloseCalls_.count(++closeCalls_) != 0 || failScratchClose;
     if (failThisClose && keepFailedMappingOpen_) {
       return hipErrorInvalidValue;
     }
@@ -564,6 +570,13 @@ TEST_F(DdaIpcLifecycleMicrotest, FailedImportCloseRetainsExportsAndReportsSystem
 TEST_F(DdaIpcLifecycleMicrotest, FailedCloseRendezvousRetainsExportsAndReportsSystemErrorOnEveryRank) {
   bootstrap_.failGatherRound = 3;
   expectUnconfirmedCleanupRetainsExports(0);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, FailedScratchImportCloseRetainsExportsAndReportsSystemErrorOnEveryRank) {
+  failScratchCloseRank_ = kFailRank;
+  keepFailedMappingOpen_ = true;
+  expectUnconfirmedCleanupRetainsExports(kRanks - 1);
+  EXPECT_EQ(kRanks - 1, failedScratchCloses_);
 }
 
 TEST_F(DdaIpcLifecycleMicrotest, DisabledDdaKeepsScratchForCeScratchCollectives) {
