@@ -5,12 +5,14 @@
  */
 
 #include <sys/stat.h>
+#include <atomic>
 #include <cinttypes>
 #include <cassert>
 #include "impl/wddm/gpu_memory.h"
 #include "impl/wddm/device.h"
 #include "util/os.h"
 #include "util/utils.h"
+#include "dxcore_loader.h"
 
 using namespace std;
 
@@ -419,9 +421,12 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
   const auto &device_info = GetDevice()->DeviceInfo();
 
   // Host-accessible local mem: try GPU-local visible FB on large-BAR parts, fall back to GART.
+  // Some stacks refuse a lockable FB allocation outright: latch it instead of retrying forever.
+  static std::atomic<bool> visible_fb_refused(false);
   const bool try_visible_fb =
       IsLocal() && (desc_.mem_flags & Wkmi::kHostAccess) &&
-      GetDevice()->LocalVisibleHeapSize() != 0;
+      GetDevice()->LocalVisibleHeapSize() != 0 &&
+      !visible_fb_refused.load(std::memory_order_relaxed);
 
   auto status = ErrorCode::Success;
   for (int attempt = 0; attempt < (try_visible_fb ? 2 : 1); ++attempt) {
@@ -485,7 +490,10 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
       args.Flags.CreateResource = 1;
     }
 
-    status = d3dthunk::CreateAllocation(&args);
+    // Keep the raw NTSTATUS; TranslateNtStatus collapses it to ErrorCode::Unknown.
+    const NTSTATUS raw = DXCORE_CALL(D3DKMTCreateAllocation2(&args));
+    status = TranslateNtStatus(raw);
+
     if (status == ErrorCode::Success) {
       for (size_t i = 0; i < num_allocations; i++)
         alloc_handles_ptr_[i] = alloc_info[i].hAllocation;
@@ -499,7 +507,13 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
     if (!(try_visible_fb && attempt == 0))
       break;
 
-    pr_warn("[host-alloc] visible-FB placement failed (code=%d); retrying in GART\n", static_cast<int>(status));
+    // pr_err on purpose: pr_warn expands to nothing under NDEBUG. Reported once.
+    if (!visible_fb_refused.exchange(true, std::memory_order_relaxed))
+      pr_err("[host-alloc] visible-FB placement refused by KMD "
+             "(NTSTATUS=0x%08x, code=%d, size=%zu, visible_heap=%llu); "
+             "using GART for host-accessible device memory from here on\n",
+             static_cast<unsigned>(raw), static_cast<int>(status), desc_.size,
+             static_cast<unsigned long long>(GetDevice()->LocalVisibleHeapSize()));
   }
 
   free(priv_drv_data);
@@ -517,6 +531,9 @@ ErrorCode GpuMemory::FreePhysicalMemory() {
 
   alloc_handle_ = 0;
   alloc_handles_ptr_ = &alloc_handle_;
+
+  // DestroyAllocation took the resource down too; keeping it dangles on the next free.
+  resource_ = 0;
 
   is_phymem_created = 0;
   return code;
@@ -621,11 +638,14 @@ ErrorCode GpuMemory::CpuMap(void** out_cpu_addr) {
   args.hDevice = device_->DeviceHandle();
   args.hAllocation = GetAllocationHandle(0);
 
-  auto code = d3dthunk::Lock2(&args);
+  // Keep the raw NTSTATUS; TranslateNtStatus collapses it to ErrorCode::Unknown.
+  const NTSTATUS raw = DXCORE_CALL(D3DKMTLock2(&args));
+  auto code = TranslateNtStatus(raw);
   if (code != ErrorCode::Success) {
     // Expected when the allocation was not created lockable.
-    pr_err("[cpu-map] D3DKMTLock2 failed (code=%d) size=%llu mem_flags=0x%x\n",
-           static_cast<int>(code), static_cast<unsigned long long>(desc_.size),
+    pr_err("[cpu-map] D3DKMTLock2 failed (NTSTATUS=0x%08x, code=%d) size=%llu mem_flags=0x%x\n",
+           static_cast<unsigned>(raw), static_cast<int>(code),
+           static_cast<unsigned long long>(desc_.size),
            static_cast<unsigned>(desc_.mem_flags));
     return code;
   }

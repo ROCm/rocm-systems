@@ -799,6 +799,15 @@ hsa_status_t Runtime::AllowAccess(uint32_t num_agents, const hsa_agent_t* agents
   const AMD::MemoryRegion* amd_region = NULL;
   size_t alloc_size = 0;
 
+  /* This can reach VMemoryMapAllowAccess() -> DxgEnableHostAccess() with the lock held. */
+  bool grants_host_access = false;
+  for (uint32_t i = 0; i < num_agents; i++) {
+    Agent* agent = Agent::Convert(agents[i]);
+    if (agent != nullptr && agent->device_type() == Agent::DeviceType::kAmdCpuDevice)
+      grants_host_access = true;
+  }
+  PrepareDxgHostAccessCopy(grants_host_access);
+
   {
     std::lock_guard<std::shared_mutex> lock(memory_lock_);
 
@@ -4759,8 +4768,7 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::DxgEnableHostAccess(
   HsaMemoryObjectHandle bo = reinterpret_cast<HsaMemoryObjectHandle>(
       mappedHandle->mem_handle->driver_handle.handle);
 
-  /* NOT_SUPPORTED means no CPU view is deliverable: report it rather than grant a
-     permission whose first use would SIGSEGV. */
+  /* NOT_SUPPORTED means no CPU view is deliverable; granting it anyway would SIGSEGV. */
   HSAKMT_STATUS kmt = HSAKMT_CALL(hsaKmtMemoryCpuMapToVa(bo, va, size));
   if (kmt == HSAKMT_STATUS_NOT_SUPPORTED) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
   if (kmt != HSAKMT_STATUS_SUCCESS) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
@@ -4897,7 +4905,8 @@ Runtime::MemoryHandle::MemoryHandle(const MemoryRegion* region, uint64_t flags_u
       imported(false),
       is_fabric_handle(false),
       alloc_flag(alloc_flag),
-      drm_owner(nullptr) {
+      drm_owner(nullptr),
+      host_accessible(!!(alloc_flag & MemoryRegion::AllocateHostAccess)) {
   assert(driver_handle.handle != 0);
 }
 
@@ -4909,7 +4918,8 @@ Runtime::MemoryHandle::MemoryHandle(int dmabuf_fd)
       imported(true),
       is_fabric_handle(false),
       alloc_flag(MemoryRegion::AllocateNoFlags),
-      drm_owner(nullptr) {
+      drm_owner(nullptr),
+      host_accessible(false) {
   /* Caller holds memory_lock_. Ask each agent driver in turn and take the first
    * that recognizes the fd. AgentDriver(KFD) is not used because it throws when
    * no KFD driver is present. alloc_flag stays AllocateNoFlags: the dmabuf carries
@@ -4935,7 +4945,8 @@ Runtime::MemoryHandle::MemoryHandle(hsa_fabric_handle_t fabric_handle)
       imported(true),
       is_fabric_handle(true),
       alloc_flag(MemoryRegion::AllocateNoFlags),
-      drm_owner(nullptr) {}
+      drm_owner(nullptr),
+      host_accessible(false) {}
 
 Runtime::MemoryHandle::~MemoryHandle() {
   if (driver_handle.handle != 0) {
@@ -4951,11 +4962,161 @@ Runtime::MemoryHandle::~MemoryHandle() {
   }
 }
 
+/* WSL/DXG: FB cannot be CPU-lockable and cannot move, so rebuild in GART and copy forward. */
+hsa_status_t Runtime::DxgMigrateHandleToHostAccess(MemoryHandle* memHandle) {
+  if (memHandle->host_accessible) return HSA_STATUS_SUCCESS;
+
+  /* An import is owned elsewhere and system memory is already host reachable: nothing to do. */
+  const AMD::MemoryRegion* region = static_cast<const AMD::MemoryRegion*>(memHandle->region);
+  if (memHandle->imported || region == nullptr || !region->IsLocalMemory()) {
+    memHandle->host_accessible = true;
+    return HSA_STATUS_SUCCESS;
+  }
+
+  Agent* owner = memHandle->drmAgent();
+  if (owner == nullptr || owner->device_type() != Agent::DeviceType::kAmdGpuDevice)
+    return HSA_STATUS_ERROR_INVALID_AGENT;
+
+  /* Snapshot what must survive the swap. The VAs do not move, only the backing store. */
+  struct Grant {
+    Agent* agent;
+    hsa_access_permission_t perm;
+  };
+  struct Mapping {
+    void* va;
+    MappedHandle* mappedHandle;
+    std::vector<Grant> grants;
+  };
+  std::vector<Mapping> mappings;
+  for (auto& entry : mapped_handle_map_) {
+    if (entry.second.mem_handle != memHandle) continue;
+    Mapping mapping = {const_cast<void*>(entry.first), &entry.second, {}};
+    for (auto& allowed : entry.second.allowed_agents)
+      mapping.grants.push_back({allowed.first, allowed.second.permissions});
+    mappings.push_back(std::move(mapping));
+  }
+
+  /* Nothing to preserve unless a GPU could already reach the contents. */
+  const Mapping* source = nullptr;
+  for (const Mapping& mapping : mappings) {
+    for (const Grant& grant : mapping.grants) {
+      if (grant.agent->device_type() == Agent::DeviceType::kAmdGpuDevice &&
+          grant.perm != HSA_ACCESS_PERMISSION_NONE) {
+        source = &mapping;
+        break;
+      }
+    }
+    if (source != nullptr) break;
+  }
+
+  DriverMemoryHandle staging = {};
+  bool staged = false;
+  MAKE_SCOPE_GUARD([&]() {
+    if (staged) region->Free(staging);
+  });
+
+  if (source != nullptr) {
+    size_t stagingSize = source->mappedHandle->size;
+    hsa_status_t status =
+        region->Allocate(stagingSize, MemoryRegion::AllocateNoFlags, 0, &staging);
+    if (status != HSA_STATUS_SUCCESS) return status;
+    staged = true;
+    status = owner->DmaCopy(staging.vaddr, source->va, source->mappedHandle->size);
+    if (status != HSA_STATUS_SUCCESS) return status;
+  }
+
+  /* Build the replacement first, so a failure here leaves the handle exactly as it was. */
+  MemoryRegion::AllocateFlags newFlags = memHandle->alloc_flag | MemoryRegion::AllocateHostAccess;
+  size_t newSize = memHandle->driver_handle.size;
+  DriverMemoryHandle newHandle = {};
+  hsa_status_t status = region->Allocate(newSize, newFlags, 0, &newHandle);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  uint64_t offset;
+  status = owner->driver().CreateShareableHandle(&newHandle, *owner, &offset);
+  if (status != HSA_STATUS_SUCCESS) {
+    region->Free(newHandle);
+    return status;
+  }
+
+  /* Drop every grant: each holds an import of the old backing store, which is about to go. */
+  for (Mapping& mapping : mappings) {
+    for (auto it = mapping.mappedHandle->allowed_agents.begin();
+         it != mapping.mappedHandle->allowed_agents.end();) {
+      status = it->second.RemoveAccess();
+      if (status != HSA_STATUS_SUCCESS) {
+        region->Free(newHandle);
+        return status;
+      }
+      it = mapping.mappedHandle->allowed_agents.erase(it);
+    }
+  }
+
+  DriverMemoryHandle oldHandle = memHandle->driver_handle;
+  memHandle->driver_handle = newHandle;
+  memHandle->alloc_flag = newFlags;
+  memHandle->host_accessible = true;
+  owner->driver().DestroyMemoryHandle(&oldHandle);
+
+  /* Re-granting imports the handle, so the replacement needs an fd for the duration. */
+  bool created_dmabuf_fd = false;
+  MAKE_SCOPE_GUARD([&]() {
+    if (created_dmabuf_fd) os::DmaBufClose(&memHandle->driver_handle.dmabuf_fd);
+  });
+  if (memHandle->driver_handle.dmabuf_fd == -1) {
+    int dmabuf_fd = -1;
+    status = owner->driver().ExportMemoryHandle(*owner, memHandle->driver_handle,
+                                                ShareType::DMABUF_FD, &dmabuf_fd);
+    if (status != HSA_STATUS_SUCCESS) return status;
+    memHandle->driver_handle.dmabuf_fd = dmabuf_fd;
+    created_dmabuf_fd = true;
+  }
+
+  for (Mapping& mapping : mappings) {
+    for (const Grant& grant : mapping.grants) {
+      auto it = mapping.mappedHandle->allowed_agents
+                    .emplace(std::piecewise_construct, std::forward_as_tuple(grant.agent),
+                             std::forward_as_tuple(mapping.mappedHandle, grant.agent, mapping.va,
+                                                   mapping.mappedHandle->size, grant.perm))
+                    .first;
+      status = it->second.EnableAccess(grant.perm);
+      if (status != HSA_STATUS_SUCCESS) {
+        mapping.mappedHandle->allowed_agents.erase(it);
+        return status;
+      }
+    }
+  }
+
+  if (staged) {
+    status = owner->DmaCopy(source->va, staging.vaddr, source->mappedHandle->size);
+    if (status != HSA_STATUS_SUCCESS) return status;
+  }
+
+  return HSA_STATUS_SUCCESS;
+}
+
 // Note: VMemorySetAccessPerHandle should be called with &memory_lock_ held
 hsa_status_t Runtime::VMemorySetAccessPerHandle(void* va, MappedHandle& mappedHandle,
                                                 const hsa_amd_memory_access_desc_t* desc,
                                                 const size_t desc_cnt) {
   MemoryHandle* memHandle = mappedHandle.mem_handle;
+
+  /* Migrate on the first host descriptor only; replaces driver_handle, so precedes the export. */
+  if (!memHandle->host_accessible && thunkLoader()->IsWslDxg()) {
+    bool grants_host_access = false;
+    for (size_t i = 0; i < desc_cnt; i++) {
+      Agent* targetAgent = Agent::Convert(desc[i].agent_handle);
+      if (targetAgent != nullptr &&
+          targetAgent->device_type() == Agent::DeviceType::kAmdCpuDevice &&
+          desc[i].permissions != HSA_ACCESS_PERMISSION_NONE) {
+        grants_host_access = true;
+        break;
+      }
+    }
+    if (grants_host_access) {
+      hsa_status_t status = DxgMigrateHandleToHostAccess(memHandle);
+      if (status != HSA_STATUS_SUCCESS) return status;
+    }
+  }
 
   /*
    * For locally-created shareable handles CreateShareableHandle leaves dmabuf_fd as -1 to avoid
@@ -5017,17 +5178,31 @@ hsa_status_t Runtime::VMemorySetAccessPerHandle(void* va, MappedHandle& mappedHa
   return HSA_STATUS_SUCCESS;
 }
 
+/* Building a blit allocates, which retakes non-recursive memory_lock_. Owner unknown, so all. */
+void Runtime::PrepareDxgHostAccessCopy(bool grants_host_access) {
+  if (!grants_host_access || !thunkLoader()->IsWslDxg()) return;
+
+  for (Agent* gpu : gpu_agents()) gpu->PrepareDeviceCopy();
+}
+
 hsa_status_t Runtime::VMemorySetAccess(void* va, size_t size,
                                        const hsa_amd_memory_access_desc_t* desc,
                                        const size_t desc_cnt) {
   std::list<std::pair<void*, MappedHandle*>> mappedHandles;
 
   // Validate all agents
+  bool grants_host_access = false;
   for (int i = 0; i < desc_cnt; i++) {
     Agent* targetAgent = Agent::Convert(desc[i].agent_handle);
 
     if (targetAgent == NULL || !targetAgent->IsValid()) return HSA_STATUS_ERROR_INVALID_AGENT;
+
+    if (targetAgent->device_type() == Agent::DeviceType::kAmdCpuDevice &&
+        desc[i].permissions != HSA_ACCESS_PERMISSION_NONE)
+      grants_host_access = true;
   }
+
+  PrepareDxgHostAccessCopy(grants_host_access);
 
   std::lock_guard<std::shared_mutex> lock(memory_lock_);
 
