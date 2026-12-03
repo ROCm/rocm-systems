@@ -65,8 +65,6 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
   resources->ipcMemHandler = std::make_unique<ncclIpcMemHandler>(bootstrap, selfRank, nRanks);
   auto& selfMboxBuf = resources->selfMailboxBuf;
   auto& memHandler = resources->ipcMemHandler;
-
-  // A failed mailbox still joins the exchange, so peers do not wait in it.
   ncclResult_t result = memHandler->addSelfDeviceMemPtr(selfMboxBuf ? selfMboxBuf->get() : nullptr);
   const ncclResult_t exchangeResult = memHandler->exchangeMemPtrs();
   if (result == ncclSuccess || result == ncclInProgress) {

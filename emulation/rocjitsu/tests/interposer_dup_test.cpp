@@ -35,6 +35,7 @@ RJ_DIAGNOSTIC_POP
 #include <array>
 #include <atomic>
 #include <barrier>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -1764,6 +1765,51 @@ std::string mapping_dump_flags(void *address) {
 
 } // namespace
 
+TEST(InterposerDrmTest, ReportsDrmVersionAndUserQueueMask) {
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_version version{};
+  EXPECT_EQ(ioctl(drm, DRM_IOCTL_VERSION, &version), 0);
+  EXPECT_EQ(version.version_major, 3);
+  EXPECT_EQ(version.version_minor, 59);
+  EXPECT_EQ(version.version_patchlevel, 0);
+
+  drm_amdgpu_info_device device{};
+  device.userq_ip_mask = ~0u;
+  EXPECT_TRUE(query_drm_device_info(drm, &device));
+  EXPECT_EQ(device.userq_ip_mask, 0u);
+  EXPECT_EQ(close(drm), 0);
+}
+
+TEST(InterposerDrmTest, VramGemAllocationsStartZeroed) {
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  constexpr size_t kSize = 8192;
+
+  for (int allocation = 0; allocation < 2; ++allocation) {
+    SCOPED_TRACE(allocation);
+    drm_amdgpu_gem_create create{};
+    create.in.bo_size = kSize;
+    create.in.domains = AMDGPU_GEM_DOMAIN_VRAM;
+    create.in.domain_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
+    ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_CREATE, &create), 0);
+    drm_amdgpu_gem_mmap offset{};
+    offset.in.handle = create.out.handle;
+    ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_MMAP, &offset), 0);
+    void *view = mmap(nullptr, kSize, PROT_READ | PROT_WRITE, MAP_SHARED, drm,
+                      static_cast<off_t>(offset.out.addr_ptr));
+    ASSERT_NE(view, MAP_FAILED);
+    const auto *bytes = static_cast<const uint8_t *>(view);
+    EXPECT_TRUE(std::all_of(bytes, bytes + kSize, [](uint8_t byte) { return byte == 0; }));
+    std::memset(view, 0xa7, kSize);
+    EXPECT_EQ(munmap(view, kSize), 0);
+    drm_gem_close release{};
+    release.handle = create.out.handle;
+    EXPECT_EQ(ioctl(drm, DRM_IOCTL_GEM_CLOSE, &release), 0);
+  }
+  EXPECT_EQ(close(drm), 0);
+}
+
 TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
@@ -1777,6 +1823,31 @@ TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   EXPECT_EQ(device.device_id, 30112u);
   EXPECT_EQ(device.cu_active_number, 256u);
 
+  EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDrmTest, Gfx10CuBitmapMatchesActiveCount) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_amdgpu_info_device device{};
+  ASSERT_TRUE(query_drm_device_info(drm, &device));
+  ASSERT_TRUE(device.device_id == 0x731fu || device.device_id == 0x73bfu);
+  const uint32_t expected_cus = device.device_id == 0x731fu ? 40u : 72u;
+  EXPECT_EQ(device.cu_active_number, expected_cus);
+  ASSERT_EQ(device.num_shader_engines, device.device_id == 0x731fu ? 2u : 4u);
+  ASSERT_EQ(device.num_shader_arrays_per_engine, 2u);
+  ASSERT_EQ(device.num_cu_per_sh, 10u);
+  uint32_t total = 0;
+  for (const auto &row : device.cu_bitmap) {
+    for (uint32_t mask : row) {
+      EXPECT_EQ(mask >> device.num_cu_per_sh, 0u);
+      total += std::popcount(mask);
+    }
+  }
+  EXPECT_EQ(total, expected_cus);
   EXPECT_EQ(close(drm), 0);
   EXPECT_EQ(close(kfd), 0);
 }
@@ -4320,7 +4391,7 @@ TEST_F(InterposerPm4Test, ClearStatePushPopRestoresContextAcrossSubmissions) {
   EXPECT_EQ(memory_[1538], 88u);
 }
 
-TEST_F(InterposerPm4Test, ClearStateResetUsesRdna3Defaults) {
+TEST_F(InterposerPm4Test, ClearStateResetRestoresContextDefaults) {
   drm_amdgpu_info_device device{};
   drm_amdgpu_info info{};
   info.query = AMDGPU_INFO_DEV_INFO;
@@ -4338,7 +4409,7 @@ TEST_F(InterposerPm4Test, ClearStateResetUsesRdna3Defaults) {
       packets.insert(packets.end(), words.begin(), words.end());
     };
     // A zero default, three nonzero defaults, and a gap outside the shadow ranges.
-    const uint32_t registers[] = {0, 0xd, 0x81, 0xb5, 0x22};
+    const uint32_t registers[] = {0, 0xd, 0x81, 0xb5, 0x1e8};
     for (uint32_t reg : registers) {
       emit(0x69, {reg, 99});
     }
@@ -6507,6 +6578,16 @@ TEST(InterposerFreshForkTest, ChildAndGrandchildInitializeIndependentBackends) {
 // guarantees that a vanished thread holds the inherited lock when it is reset.
 TEST(InterposerFreshForkTest, ConcurrentMappingsPreserveIndependentChildBackends) {
   check_fresh_fork_backends(/*concurrent_mappings=*/true);
+}
+
+TEST(InterposerAttachTest, MissingSelectedDaemonDoesNotOpenLocalBackend) {
+  errno = 0;
+  int kfd = open_kfd();
+  if (kfd >= 0) {
+    close(kfd);
+  }
+  EXPECT_LT(kfd, 0) << "explicit attach must not fall back to a local backend";
+  EXPECT_NE(errno, 0);
 }
 
 // After GPU initialization, local mode supports fork-then-exec only: state lives in

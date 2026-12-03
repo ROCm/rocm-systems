@@ -125,11 +125,11 @@ class IpcInitMicrotest : public ::testing::Test {
       }
       return hipSuccess;
     };
-    g_hipMemcpy = [this](void* dst, const void* src, size_t n, hipMemcpyKind kind) {
+    g_hipMemcpy = [this](void* dst, const void* src, size_t bytes, hipMemcpyKind kind) {
       if (kind == failCopyKind_) {
         return hipErrorInvalidValue;
       }
-      std::memcpy(dst, src, n);
+      std::memcpy(dst, src, bytes);
       return hipSuccess;
     };
     g_hipGetLastError = [] { return hipSuccess; };
@@ -484,3 +484,6 @@ TEST_F(IpcInitMicrotest, CommInit_CloseGatherFails_RetainsExportAndReportsSystem
 }
 
 }  // namespace
+
+// ipc_init.cu references this via RCCL_PARAM_DECLARE; this binary does not link enqueue.cc.
+int64_t rcclParamAddonDoneEventOrdering() { return 1; }
