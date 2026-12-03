@@ -13942,7 +13942,7 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
               } else {
                 const int shift = (lane & 3) * 8;
                 const uint32_t byte = op == 2     ? ((arch == rocjitsu::IsaFamily::Cdna3 ||
-                                                      arch == rocjitsu::IsaFamily::Cdna4)
+                                                  arch == rocjitsu::IsaFamily::Cdna4)
                                                          ? 2
                                                          : 1)
                                       : modifiers ? 0
@@ -19735,22 +19735,22 @@ TEST(ArithBridgeTest, Gfx1150BucketCMatchesRdna3InStrictNumeric) {
   };
   run_pair(32, vopd_words, vopd_words, 2, a_lo, a_hi, b_lo, b_hi, c_lo, c_hi);
 
-  // Control: RDNA 2 remains un-migrated on this branch and still refuses mode 2.
-  BridgeFixture rdna2_fix(rocjitsu::IsaFamily::Rdna2, 32,
+  // Control: CDNA 2 remains outside RDNA qualification and still refuses mode 2.
+  BridgeFixture cdna2_fix(rocjitsu::IsaFamily::Cdna2, 64,
                           ArithmeticPolicy{ArithmeticSemantics::BitExactEmpiricalNoFpStatus});
-  ASSERT_NE(rdna2_fix.wave, nullptr);
-  rdna2_fix.wave->set_exec(1);
-  const std::array<std::array<uint32_t, 2>, 4> rdna2_refused = {{
-      rdna2::build_vop3(rdna2::kVFmaF64Vop3, {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
-      rdna2::build_vop3(rdna2::kVCeilF16Vop3, {.vdst = 6, .src0 = 256}),
-      rdna2::build_vop3(rdna2::kVDivFmasF32Vop3,
+  ASSERT_NE(cdna2_fix.wave, nullptr);
+  cdna2_fix.wave->set_exec(1);
+  const std::array<std::array<uint32_t, 2>, 4> cdna2_refused = {{
+      cdna2::build_vop3(cdna2::kVCvtF64F32Vop3, {.vdst = 6, .src0 = 256}),
+      cdna2::build_vop3(cdna2::kVCeilF16Vop3, {.vdst = 6, .src0 = 256}),
+      cdna2::build_vop3(cdna2::kVDivFmasF32Vop3,
                         {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
-      rdna2::build_vop3(rdna2::kVMulLegacyF32Vop3, {.vdst = 6, .src0 = 256, .src1 = 258}),
+      cdna2::build_vop3(cdna2::kVMulLegacyF32Vop3, {.vdst = 6, .src0 = 256, .src1 = 258}),
   }};
-  for (const auto &words : rdna2_refused) {
-    auto inst = rdna2_fix.decoder->decode_window(words);
+  for (const auto &words : cdna2_refused) {
+    auto inst = cdna2_fix.decoder->decode_window(words);
     ASSERT_TRUE(inst.succeeded());
-    EXPECT_TRUE(rdna2_fix.cu->execute_instruction(inst.value().get(), *rdna2_fix.wave).failed());
+    EXPECT_TRUE(cdna2_fix.cu->execute_instruction(inst.value().get(), *cdna2_fix.wave).failed());
   }
 }
 

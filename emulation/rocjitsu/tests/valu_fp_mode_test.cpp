@@ -5073,14 +5073,14 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
   // LLVM gfx1150 encodings, operands v1/v2. VOPD pairs a MUL with MOV.
   // All vector/VOPD FP ops now share RDNA 3's numeric-only Compatibility contract.
   const Witness cases[] = {
-      {{0x10000501}, 0, 0x7f800000, 0},                      // 0 * infinity (RDNA3 contract)
-      {{0x06000501}, 0x7f7fffff, 0x7f7fffff, 0},             // ADD overflow
-      {{0x08000501}, 0x7f800000, 0x7f800000, 0},             // SUB invalid
-      {{0x0a000501}, 0x7f800000, 0x7f800000, 0},             // SUBREV invalid
-      {{0x08000501}, 0x7f7fffff, 0xff7fffff, 0},             // SUB overflow
-      {{0xd5040000, 0x02020501}, 0x7f800000, 0x7f800000, 0}, // E64 SUB invalid
-      {{0xd6130000, 0x02020501}, 0, 0x7f800000, 0},          // FMA 0 * infinity + 0
-      {{0xc8d00501, 0x00020104}, 0x7f7fffff, 0x40000000, 0}, // dual MUL overflow
+      {{0x10000501}, 0, 0x7f800000, 0},                         // 0 * infinity (RDNA3 contract)
+      {{0x06000501}, 0x7f7fffff, 0x7f7fffff, 0},                // ADD overflow
+      {{0x08000501}, 0x7f800000, 0x7f800000, 0},                // SUB invalid
+      {{0x0a000501}, 0x7f800000, 0x7f800000, 0},                // SUBREV invalid
+      {{0x08000501}, 0x7f7fffff, 0xff7fffff, 0},                // SUB overflow
+      {{0xd5040000, 0x02020501}, 0x7f800000, 0x7f800000, 0},    // E64 SUB invalid
+      {{0xd6130000, 0x02020501}, 0, 0x7f800000, 0},             // FMA 0 * infinity + 0
+      {{0xc8d00501, 0x00020104}, 0x7f7fffff, 0x40000000, 0},    // dual MUL overflow
       {{0xd412806a, 0x02020501}, 0x7fc00000, 0x3f800000, 0x01}, // signaling CMP
       {{0xd412006a, 0x02020501}, 0x7fc00000, 0x3f800000, 0},    // quiet CMP
       {{0xd400806a, 0x02020501}, 0x7e00, 0x3c00, 0x01},         // Signaling CMP_F_F16

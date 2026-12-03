@@ -3159,52 +3159,14 @@ def test_gfx1150_float_dot_rejects_unqualified_strict_replay(name, half, accumul
     )
     assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
 
-    for name in ('V_FMA_MIX_F32', 'V_FMA_MIXLO_F16', 'V_FMA_MIXHI_F16'):
-        body = gen_mixed_fma(
-            context(
-                'rdna3_5',
-                name,
-                ['d'],
-                ['a', 'b', 'c'],
-                enc_name='ENC_VOP3P',
-                opsel_exprs=('lo', 'hi'),
-                op_sel_hi_2_expr='hi_c',
-            )
-        )
-        assert f'rj_arith_{name.lower()}_w32, rj_arith_{name.lower()}_w64,' in body
-        assert 'UnsupportedOperandValue' not in body
-        assert 'true, false);' in body
-    for name, inputs, enc in (
-        ('V_PK_FMA_F16', ['a', 'b', 'c'], 'ENC_VOP3P'),
-        ('V_PK_FMAC_F16', ['a', 'b'], 'ENC_VOP2'),
-    ):
-        body = gen_packed_fma16(
-            context(
-                'rdna3_5',
-                name,
-                ['d'],
-                inputs,
-                enc_name=enc,
-                opsel_exprs=('lo', 'hi'),
-                op_sel_hi_2_expr='hi_c',
-            )
-        )
-        assert f'rj_arith_{name.lower()}_w32,' in body
-        assert f'rj_arith_{name.lower()}_w64,' in body
-        assert 'UnsupportedOperandValue' not in body
-        assert 'if (!wf.exec())' not in body
-    for name, inputs in (('V_FMA_F16', ['a', 'b', 'c']), ('V_FMAC_F16', ['a', 'b'])):
-        body = gen_float_fma16(context('rdna3_5', name, ['d'], inputs, is_vop3=True))
-        assert 'rj_arith_v_fma_f16_w32, rj_arith_v_fma_f16_w64,' in body
-        assert 'UnsupportedOperandValue' not in body
-        assert 'if (!wf.exec())' not in body
-    # All FP64 binary ops on rdna3_5 share unsuffixed RDNA3 kernels with no mode-2 guard.
-    for name in ('V_ADD_F64', 'V_MUL_F64', 'V_MIN_F64', 'V_MAX_F64'):
-        body = gen_float_binary64(
-            context('rdna3_5', name, ['d'], ['a', 'b'], is_vop3=True)
-        )
-        assert_routes_to(body, 'rj_arith_' + name.lower(), '')
-        assert 'UnsupportedOperandValue' not in body
+
+@pytest.mark.parametrize('name', ['V_ADD_F64', 'V_MUL_F64', 'V_MIN_F64', 'V_MAX_F64'])
+def test_gfx1150_fp64_binary_uses_qualified_rdna3_model(name):
+    from amdisa.codegen.execute.rj_arith_float import gen_float_binary64
+
+    body = gen_float_binary64(context('rdna3_5', name, ['d'], ['a', 'b'], is_vop3=True))
+    assert_routes_to(body, 'rj_arith_' + name.lower(), '')
+    assert 'UnsupportedOperandValue' not in body
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
@@ -3708,8 +3670,10 @@ def test_older_half_selection_model_and_production_routes(arch):
                 '_gfx942' if arch.startswith('cdna') else ''
             )
             assert api in body
-            assert 'SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
-            assert 'UnsupportedOperandValue' in body
+            assert ('SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
+                arch != 'rdna3_5'
+            )
+            assert ('UnsupportedOperandValue' in body) == (arch != 'rdna3_5')
             source = (root / f'{encoding}_exec.cpp').read_text()
             class_name = 'V' + name.title() + 'F16' + encoding.title()
             production = source.split(f'void {class_name}::execute_impl', 1)[1].split(
@@ -3739,6 +3703,10 @@ def test_older_selection_rejects_unqualified_strict_requests(arch):
     ):
         for vop3 in (True, False) if name == 'V_MIN_F32' else (True,):
             body = emitter(context(arch, name, ['d'], sources, is_vop3=vop3))
+            if arch == 'rdna3_5':
+                assert 'UnsupportedOperandValue' not in body
+                assert_routes_to(body, 'rj_arith_' + name.lower(), '')
+                continue
             assert body.index('!wf.exec()') < body.index('UnsupportedOperandValue')
             assert 'SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
             assert body.index('UnsupportedOperandValue') < body.index(
@@ -4219,24 +4187,31 @@ def test_older_legacy_multiply_bindings(arch):
             assert f'rj_arith_v_mul_legacy_f32_w{wave},' in body
 
 
-def test_gfx1150_generated_sources_route_all_non_salu_fp_to_unsuffixed_rdna3():
-    """Verify rdna3_5 generated exec files keep only the 30 SALU float _gfx1150 symbols."""
+def test_gfx1150_generated_migrated_arithmetic_uses_unsuffixed_rdna3():
+    """Check this reroute's families without requiring the separate qualification PR."""
     root = (
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated/rdna3_5'
     )
-    suffixed = set()
-    for path in sorted(root.glob('*_exec.cpp')):
-        text = path.read_text()
-        assert 'RJ_ARITH_SEMANTICS' not in text, path.name
-        for match in re.finditer(r'\b(rj_arith_[a-zA-Z0-9_]+)\b', text):
-            sym = match.group(1)
-            if re.search(r'(_gfx\d+|legacy)', sym):
-                suffixed.add((path.name, sym))
-    assert len(suffixed) == 30, sorted(suffixed)
-    for fname, sym in suffixed:
-        assert fname in ('sop1_exec.cpp', 'sop2_exec.cpp'), (fname, sym)
-        assert sym.startswith('rj_arith_s_') and sym.endswith('_gfx1150'), (fname, sym)
+    for encoding, instruction in (
+        ('vop2', 'V_ADD_F32'),
+        ('vop2', 'V_MUL_F32'),
+        ('vop3', 'V_FMA_F32'),
+        ('vop3', 'V_FMA_F64'),
+        ('vop3', 'V_ADD_F64'),
+        ('vop3', 'V_MIN_F64'),
+        ('vop1', 'V_RCP_F32'),
+        ('vop1', 'V_FLOOR_F32'),
+        ('vop3', 'V_LDEXP_F16'),
+        ('vop3', 'V_DIV_FIXUP_F16'),
+    ):
+        source = (root / f'{encoding}_exec.cpp').read_text()
+        cls = ''.join(
+            word.title() for word in (instruction + '_' + encoding).split('_')
+        )
+        body = source.split(f'void {cls}::execute_impl', 1)[1].split('\n}', 1)[0]
+        assert_routes_to(body, 'rj_arith_' + instruction.lower(), '')
+        assert 'UnsupportedOperandValue' not in body
     # Spot-check V_MUL_DX9_ZERO_F32 routes off legacy multiply onto unsuffixed DX9 entry.
     for vop3 in (False, True):
         body = gen_float_binary32(

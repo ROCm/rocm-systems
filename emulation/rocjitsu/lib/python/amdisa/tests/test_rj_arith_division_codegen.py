@@ -62,7 +62,9 @@ def test_division_operands_and_guest_policy(arch, name):
     assert gen_division(context(arch, name, dst, ['a', 'b', 'c'], False)) is None
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5'])
+@pytest.mark.parametrize(
+    'arch', ['rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5']
+)
 def test_generated_division_handlers_use_rj_arith(arch):
     root = (
         Path(__file__).resolve().parents[3]

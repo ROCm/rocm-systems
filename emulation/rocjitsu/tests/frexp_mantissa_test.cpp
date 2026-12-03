@@ -295,7 +295,7 @@ TEST(FrexpMantissa, Arithmetic) {
                                                (uint32_t(bits) & 0x7fffffffU) > 0x7f800000U;
                     const auto value =
                         preserve_snan ? ((output.clamp && output.nan_to_zero) ? 0ULL : bits)
-                        : wide ? std::bit_cast<uint64_t>(rocjitsu::test::finish_floating(
+                        : wide        ? std::bit_cast<uint64_t>(rocjitsu::test::finish_floating(
                                      std::bit_cast<double>(mantissa), output))
                                : uint64_t(std::bit_cast<uint32_t>(rocjitsu::test::finish_floating(
                                      std::bit_cast<float>(uint32_t(mantissa)), output)));
