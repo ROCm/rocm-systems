@@ -387,7 +387,16 @@ TEST_F(DdaAllReduceIpcDispatchTest, BankedScratchBanksTheFlatKernelOnTheBankTabl
 }
 
 TEST_F(DdaAllReduceIpcDispatchTest, BankedScratchKeepsTheHostCopiedTreeOnTheScratchTable) {
-  mock_.comm.ddaIpcBarrierState = BankedBarrierState();
+  static DdaIpcBarrierState* const treeBarrierState = [] {
+    auto* state = new DdaIpcBarrierState();
+    state->barrierHost = BankedBarrierState()->barrierHost;
+    state->stagingBankBytes = nccl_dda_detail::kDdaIpcStagingBankBytes;
+    state->stagingBankPeerPtrsDev = kStagingBankPeerPtrsDev;
+    return state;
+  }();
+  mock_.comm.ddaIpcBarrierState = treeBarrierState;
+  ASSERT_TRUE(nccl_dda_detail::ddaIpcCallBanked(mock_.comm.ddaIpcBarrierState,
+                                              kFp32CountCopiedBeforeTree * sizeof(float)));
   ASSERT_EQ(ncclSuccess, Run(kFp32CountCopiedBeforeTree, ncclFloat32));
   ASSERT_EQ(1u, launches_.size());
   EXPECT_EQ(Tree<float>(), launches_[0].kernel);

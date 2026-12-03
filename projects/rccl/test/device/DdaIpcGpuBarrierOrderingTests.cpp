@@ -221,6 +221,11 @@ __global__ void abortedBarrierStaysSilent(IpcGpuBarrier bar, uint32_t* const* fl
   bar.syncOnSameBlockIdx<true, false>(barAborted);
 }
 
+__global__ void preAbortedBankedBarrierKeepsCounters(IpcGpuBarrier barrier) {
+  bool aborted = true;
+  barrier.syncOnSameBlockIdx<true, true, true>(aborted);
+}
+
 // Uncached is the production scratch; Coarse (cached) is the only allocation where a relaxed release is observable.
 enum class Alloc {
   kUncached,
@@ -431,6 +436,19 @@ void runStickyAbortTest() {
     }
   }
   EXPECT_EQ(signaled, 0) << "an aborted block signaled a barrier after giving up on an earlier one";
+
+  uint32_t* bankControl = nullptr;
+  const std::array<uint32_t, 2> initialControl{17u, 0u};
+  std::array<uint32_t, 2> observedControl{};
+  HIP_CHECK(hipMalloc(&bankControl, sizeof(initialControl)));
+  HIP_CHECK(hipMemcpy(bankControl, initialControl.data(), sizeof(initialControl), hipMemcpyHostToDevice));
+  hipLaunchKernelGGL(preAbortedBankedBarrierKeepsCounters, dim3(1), dim3(64), 0, nullptr,
+                     makeBarrier(kSelf, mailboxes, DdaKernelParams{abortFlag}, kBlocks, bankControl));
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipDeviceSynchronize());
+  HIP_CHECK(hipMemcpy(observedControl.data(), bankControl, sizeof(observedControl), hipMemcpyDeviceToHost));
+  EXPECT_EQ(initialControl, observedControl);
+  HIP_EXPECT(hipFree(bankControl));
 
   HIP_EXPECT(hipFree(dFlags));
   HIP_EXPECT(hipFree(abortFlag));

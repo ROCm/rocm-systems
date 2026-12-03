@@ -16,6 +16,7 @@
 #include "bootstrap.h"
 #include "param.h"
 #include "rccl_arch_thresholds.h"
+#include "rccl_common.h"
 
 #include <cuda_runtime.h>
 
@@ -186,7 +187,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   }
 
   const bool archBanked = comm->archThresholds != nullptr && comm->archThresholds->ddaIpcBankedScratch;
-  const bool wantBanked = nccl_dda_detail::ddaIpcBankedScratchWanted(rcclParamDdaIpcBankedScratch(), archBanked);
+  const bool wantBanked = rcclParamDdaEnable() &&
+                          nccl_dda_detail::ddaIpcBankedScratchWanted(rcclParamDdaIpcBankedScratch(), archBanked);
 
   // Rank-uniform outcome, else ranks pick different backends and hang. 0: no DDA IPC, 1: no LL epoch cells, 2: all.
   int ready = (barrierState == nullptr || !zeroed) ? 0 : (epochDev == nullptr ? 1 : 2);

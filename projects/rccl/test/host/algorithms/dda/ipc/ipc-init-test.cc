@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"  // RCCL_DDA_IPC_BANKED_SCRATCH per test through g_loadParam
+#include "fakes/rccl_wrap_fakes.h"
 
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/dda_ll_region.h"
@@ -106,6 +108,7 @@ const rcclArchThresholds kUnbankedArch = MakeArchTable(false);
 class IpcInitMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
+    ResetRcclWrapFakes();
     ASSERT_NE(kEpochBytes, kPeerTableBytes);
     g_ipcBarrierFails = false;
     g_ipcBarrierInits = 0;
@@ -207,6 +210,7 @@ class IpcInitMicrotest : public ::testing::Test {
     g_loadParam = [](const char*, int64_t deftVal) { return deftVal; };
     ResetBootstrapStubs();
     ResetHipFakes();
+    ResetRcclWrapFakes();
   }
 
   hipError_t Alloc(void** ptr, size_t size) {
@@ -542,6 +546,27 @@ TEST_F(IpcInitMicrotest, CommInit_EnvOff_OverridesTheArchTable) {
   ExpectUnbanked();
 }
 
+TEST_F(IpcInitMicrotest, CommInit_DdaDisabled_DoesNotReserveDefaultBanks) {
+  comm_->archThresholds = &kBankedArch;
+  g_rcclParamDdaEnable = 0;
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{2}, published_);
+  ExpectUnbanked();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_DdaDisabled_OverridesForcedBanks) {
+  comm_->archThresholds = &kUnbankedArch;
+  g_rcclParamDdaEnable = 0;
+  g_loadParam = ParamOverride({{"RCCL_DDA_IPC_BANKED_SCRATCH", 1}});
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{2}, published_);
+  ExpectUnbanked();
+}
+
 // How an A/B turns it on where the table leaves it off (gfx942).
 TEST_F(IpcInitMicrotest, CommInit_EnvOn_OverridesTheArchTable) {
   comm_->archThresholds = &kUnbankedArch;
@@ -615,6 +640,7 @@ TEST(DdaIpcBankedScratchMicrotest, OnlyTheLastBlockToCountInBumpsTheCall) {
   EXPECT_TRUE(dda::common::ipcStagingBankLastArrival(23, 24));
   EXPECT_FALSE(dda::common::ipcStagingBankLastArrival(22, 24));
   EXPECT_FALSE(dda::common::ipcStagingBankLastArrival(0, 24));
+  EXPECT_FALSE(dda::common::ipcStagingBankLastArrival(~0u, 1));
 }
 
 TEST(DdaIpcBankedScratchMicrotest, OnlyUnsetFollowsTheArchTableAndAnyOtherNonZeroIsOn) {
@@ -637,17 +663,28 @@ TEST(DdaIpcBankedScratchMicrotest, PayloadBanksAndLLRegionTileTheScratch) {
             nccl_dda_detail::ddaIpcStagingBankOffset(scratch, 1) + nccl_dda_detail::kDdaIpcStagingBankBytes);
 }
 
-// Spelled out from rccl_arch_thresholds.cc: gfx950 caps AR/RS 128M, AG 64M, A2A 4M; gfx942 caps all four at 8M or less.
+// The architecture tables' full-message caps fit the payload and their AllGather shards fit one bank.
 TEST(DdaIpcBankedScratchMicrotest, EveryDefaultCapFitsTheBankedLayout) {
   void* table[2 * kNRanks] = {};
   DdaIpcBarrierState state;
   state.stagingBankBytes = nccl_dda_detail::kDdaIpcStagingBankBytes;
   state.stagingBankPeerPtrsDev = table;
   // Host-copy footprints (AR tree, RS and A2A host copy) stage the whole message below the banks.
-  EXPECT_LE(128 * kMiB, nccl_dda_detail::ddaIpcPayloadBytes(DDA_IPC_BUFFER_SIZE, true));
+  for (const char* arch : {"gfx950", "gfx942"}) {
+    SCOPED_TRACE(arch);
+    const rcclArchThresholds* thresholds = rcclGetArchThresholds(arch);
+    ASSERT_NE(nullptr, thresholds);
+    for (ncclFunc_t function : {ncclFuncAllReduce, ncclFuncAllGather, ncclFuncReduceScatter, ncclFuncAlltoAll}) {
+      const size_t cap = std::max(thresholds->ddaVmmMax[function], thresholds->ddaVmmMaxGraph[function]);
+      EXPECT_LE(cap, nccl_dda_detail::ddaIpcPayloadBytes(DDA_IPC_BUFFER_SIZE, true))
+        << "collective " << function;
+    }
+    const size_t allGatherCap = std::max(thresholds->ddaVmmMax[ncclFuncAllGather],
+                                       thresholds->ddaVmmMaxGraph[ncclFuncAllGather]);
+    EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, allGatherCap / kNRanks));
+  }
   // In-kernel footprints: AR flat <= 256K, AG shard = total / 8, RS in-kernel < 8M, A2A in-kernel < 64K.
   EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, 256 * 1024));
-  EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, 64 * kMiB / 8));
   EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, 8 * kMiB - 16));
   EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, 64 * 1024 - 16));
 }
