@@ -34,6 +34,7 @@ TEST_P(ConSanCallableProbe, CompiledBodiesAreSelfContainedAndUseOnlyTheirArgumen
   ASSERT_TRUE(object.is_valid());
   for (const auto &[name, arguments] : {std::pair{"rj_consan_entry", uint8_t{5}},
                                         {"rj_consan_access", uint8_t{12}},
+                                        {"rj_consan_sampled_access", uint8_t{16}},
                                         {"rj_consan_exit", uint8_t{5}},
                                         {"rj_consan_barrier", uint8_t{8}}}) {
     SCOPED_TRACE(name);
@@ -68,6 +69,7 @@ TEST_P(ConSanCallableProbe, IntegerBookkeepingHasNoFloatingPointInstructions) {
   ASSERT_TRUE(decoder);
   for (const auto &[name, arguments] : {std::pair{"rj_consan_entry", uint8_t{5}},
                                         {"rj_consan_access", uint8_t{12}},
+                                        {"rj_consan_sampled_access", uint8_t{16}},
                                         {"rj_consan_exit", uint8_t{5}},
                                         {"rj_consan_barrier", uint8_t{8}}}) {
     SCOPED_TRACE(name);
@@ -84,8 +86,10 @@ TEST_P(ConSanCallableProbe, IntegerBookkeepingHasNoFloatingPointInstructions) {
       const std::string_view mnemonic = instruction.value()->mnemonic();
       // The call envelope does not save FP exception state. Check the compiled
       // body because integer source expressions can still lower to FP helpers.
-      for (const std::string_view format : {"_f4", "_f8", "_f16", "_f32", "_f64", "_bf8", "_bf16"})
+      for (const std::string_view format :
+           {"_f4", "_f8", "_f16", "_f32", "_f64", "_bf8", "_bf16"}) {
         EXPECT_EQ(mnemonic.find(format), std::string_view::npos) << mnemonic;
+      }
       cursor += instruction.value()->size() / sizeof(uint32_t);
     }
   }
