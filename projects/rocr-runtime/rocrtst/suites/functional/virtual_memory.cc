@@ -2545,6 +2545,7 @@ void VirtMemoryTestInterProcess::ParentProcessPeerGpuHostAccess() {
     if (pools[i].handle == 0 || rocrtst::AcquirePoolInfo(pools[i], &pool_i) != HSA_STATUS_SUCCESS ||
         !pool_i.alloc_allowed) {
       if (verbosity() > 0) std::cout << "    No allocatable GPU pool - Skipping." << std::endl;
+      shared_->parent_status = -1;  // Tell the importer to exit instead of waiting out the phase.
       return;
     }
     granule = std::max(granule, pool_i.alloc_rec_granule);
@@ -2554,6 +2555,7 @@ void VirtMemoryTestInterProcess::ParentProcessPeerGpuHostAccess() {
   size_t buf_size = std::min(kPeerMaxBufSize, min_avail / 8) / granule * granule;
   if (buf_size < kPeerMinBufSize) {
     if (verbosity() > 0) std::cout << "    Not enough free GPU memory - Skipping." << std::endl;
+    shared_->parent_status = -1;  // Tell the importer to exit instead of waiting out the phase.
     return;
   }
   shared_->size = buf_size;
