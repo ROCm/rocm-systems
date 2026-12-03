@@ -66,6 +66,9 @@ memory:
   Unit_hipMemcpy3D_Negative_Parameters:
     <<: *level_default
     tags: [transfer, P1]
+  Unit_hipMemcpy3D_Positive_UnalignedDeviceToDevice:
+    <<: *level_default
+    tags: [transfer, P1]
   Unit_hipMemcpy3D_Capture:
     <<: *level_default
     tags: [transfer]
@@ -151,6 +154,9 @@ memory:
     <<: *level_default
     tags: [transfer, P1]
   Unit_hipMemcpy2D_Negative_Parameters:
+    <<: *level_default
+    tags: [transfer, P1]
+  Unit_hipMemcpy2D_Positive_UnalignedDeviceToDevice:
     <<: *level_default
     tags: [transfer, P1]
   Unit_hipMemcpy2D_Capture:
@@ -998,9 +1004,42 @@ memory:
   Unit_hipMemcpyBatchAsync_LegacyFlags_Ignored:
     <<: *level_2
     tags: [P1]
-  Unit_hipExtMemcpyBatchAsync_WaitsSignals_Reserved_Negative:
+  Unit_hipExtMemcpyBatchAsync_WaitsSignals_Negative:
     <<: *level_2
     tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Signal:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Signal_AfterCopy:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Wait:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Wait_FullWidth:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_WaitSignal_Kernel:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_WaitSignal_Swap:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_WaitSignal_MixedDirection:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_WaitSignal_Peer:
+    <<: *level_2
+    tags: [multigpu, P1]
+  Unit_hipExtMemcpyBatchAsync_Wait_PageableProducer:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Wait_ShaderProducer:
+    <<: *level_2
+    tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Wait_OtherDeviceProducer:
+    <<: *level_2
+    tags: [P1, multigpu]
   Unit_hipExtMemcpyBatchAsync_StreamCapture_Negative:
     <<: *level_2
     tags: [P1]
@@ -1058,6 +1097,9 @@ memory:
   Unit_hipMemsetD2D16_NegTsts:
     <<: *level_default
     tags: [memset]
+  Unit_hipMemsetD2D16_ShortRowPadding:
+    <<: *level_default
+    tags: [memset]
   Unit_hipMemsetD2D16Async_BasicFunctional:
     <<: *level_default
     tags: [memset]
@@ -1074,6 +1116,9 @@ memory:
     <<: *level_default
     tags: [memset]
   Unit_hipMemsetD2D32_NegTsts:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D32_ShortRowPadding:
     <<: *level_default
     tags: [memset]
   Unit_hipMemsetD2D32Async_BasicFunctional:
@@ -1307,6 +1352,9 @@ memory:
   Unit_hipGetSymbolSizeAddress_Positive_Basic:
     <<: *level_default
     tags: [query, P0]
+  Unit_hipGetSymbolSizeAddress_Positive_Managed:
+    <<: *level_default
+    tags: [query, managed_memory, P0]
   Unit_hipGetSymbolAddress_Negative_Parameters: *level_default
   Unit_hipGetSymbolSize_Negative_Parameters: *level_default
   Unit_hipMemPrefetchAsync_v2_Device_Host:
@@ -2883,6 +2931,18 @@ memory:
     <<: *level_default
     tags: [query, image, P1]
   Unit_hipArrayGetPlane_Negative_Parameters:
+    <<: *level_default
+    tags: [query, image, P1]
+  Unit_hipArrayGetMemoryRequirements_Positive_Basic:
+    <<: *level_default
+    tags: [query, image, P1]
+  Unit_hipArrayGetMemoryRequirements_Positive_SizeScalesWithExtent:
+    <<: *level_default
+    tags: [query, image, P1]
+  Unit_hipArrayGetMemoryRequirements_Negative_Parameters:
+    <<: *level_default
+    tags: [query, image, P1]
+  Unit_hipArrayGetMemoryRequirements_Positive_GetProcAddress:
     <<: *level_default
     tags: [query, image, P1]
   Unit_hipArrayCreate_DiffSizes:

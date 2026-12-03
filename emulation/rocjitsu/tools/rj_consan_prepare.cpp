@@ -3,16 +3,21 @@
 
 #include "rocjitsu/code/patch/consan/prepare.h"
 
+#include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <utility>
 
 namespace {
 
 bool write(const std::filesystem::path &path, std::span<const uint8_t> bytes) {
-  if (!std::in_range<std::streamsize>(bytes.size()))
+  if (!std::in_range<std::streamsize>(bytes.size())) {
     return false;
+  }
   std::ofstream file(path, std::ios::binary | std::ios::trunc);
   file.write(reinterpret_cast<const char *>(bytes.data()),
              static_cast<std::streamsize>(bytes.size()));
@@ -20,11 +25,164 @@ bool write(const std::filesystem::path &path, std::span<const uint8_t> bytes) {
   return !file.fail();
 }
 
+struct Preset {
+  std::string_view name;
+  uint32_t workgroup_stride;
+  uint32_t cell_stride;
+};
+
+constexpr Preset kDefaultPreset = {.name = "default", .workgroup_stride = 256, .cell_stride = 256};
+
+const Preset *find_preset(std::string_view value) {
+  static constexpr Preset presets[] = {
+      {"low", 1024, 1024}, kDefaultPreset, {"high", 16, 16}, {"higher", 1, 4}, {"max", 1, 1}};
+  std::string lower(value);
+  for (char &ch : lower)
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  const Preset *found = std::ranges::find(presets, lower, &Preset::name);
+  return found == std::end(presets) ? nullptr : found;
+}
+
 int run(int argc, char **argv) {
-  if (argc != 5) {
-    std::cerr << "Usage: rj_consan_prepare ORIGINAL.hsaco TARGET ENTRY NEW-ARTIFACT-DIRECTORY\n";
+  std::vector<std::string_view> entries;
+  std::filesystem::path destination;
+  if (argc < 5) {
+    std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY [OPTIONS]\n"
+                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
+                 "[--entry NAME] [OPTIONS]\n"
+                 "Options: [--profile lds|execution-trace] [--flat-policy=likely|strict]\n"
+                 "         [--site-stride=N] [--site-offset=N]\n"
+                 "         [--sampling-preset=low|default|high|higher|max]\n"
+                 "         [--workgroup-stride=N] [--workgroup-offset=N] "
+                 "[--cell-stride=N] [--cell-offset=N]\n"
+                 "     or: [--runtime-stride=N] [--runtime-offset=N] for both selectors\n"
+                 "For LDS, omitting the preset uses default (workgroup and cell strides 256).\n"
+                 "The execution-trace profile records all admitted workgroups.\n";
     return 2;
   }
+  const bool explicit_entries = std::string_view(argv[4]).starts_with("--");
+  int index = 5;
+  if (!explicit_entries) {
+    entries.push_back(argv[3]);
+    destination = argv[4];
+  } else {
+    destination = argv[3];
+    index = 4;
+  }
+  rocjitsu::consan::ScopeKind scope = rocjitsu::consan::ScopeKind::NativeLdsNoSynchronization;
+  bool profile_seen = false;
+  rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
+  const Preset *preset = nullptr;
+  std::optional<uint32_t> site_stride, site_offset, workgroup_stride, workgroup_offset, cell_stride,
+      cell_offset, runtime_stride, runtime_offset;
+  struct NumericOption {
+    std::string_view name;
+    std::optional<uint32_t> &value;
+  };
+  const NumericOption numeric_options[] = {
+      {"--site-stride", site_stride},           {"--site-offset", site_offset},
+      {"--workgroup-stride", workgroup_stride}, {"--workgroup-offset", workgroup_offset},
+      {"--cell-stride", cell_stride},           {"--cell-offset", cell_offset},
+      {"--runtime-stride", runtime_stride},     {"--runtime-offset", runtime_offset}};
+  bool seen_policy = false;
+  for (; index < argc; ++index) {
+    const std::string_view option(argv[index]);
+    if ((option == "--profile" || (option == "--entry" && explicit_entries)) && index + 1 < argc) {
+      const std::string_view value(argv[++index]);
+      if (option == "--profile" && !profile_seen &&
+          (value == "lds" || value == "execution-trace")) {
+        profile_seen = true;
+        scope = value == "execution-trace"
+                    ? rocjitsu::consan::ScopeKind::ExecutionTrace
+                    : rocjitsu::consan::ScopeKind::NativeLdsNoSynchronization;
+      } else if (option == "--entry") {
+        entries.push_back(value);
+      } else {
+        std::cerr << "Expected --entry NAME or one --profile lds|execution-trace\n";
+        return 2;
+      }
+      continue;
+    }
+    const size_t equals = option.find('=');
+    if (equals == std::string_view::npos || equals + 1 == option.size()) {
+      std::cerr << "Expected prepare option with a value: " << option << '\n';
+      return 2;
+    }
+    const std::string_view name = option.substr(0, equals);
+    const std::string_view value = option.substr(equals + 1);
+    if (!seen_policy && name == "--flat-policy" && (value == "strict" || value == "likely")) {
+      seen_policy = true;
+      if (value == "strict")
+        policy = rocjitsu::consan::FlatPolicy::Strict;
+      continue;
+    }
+    if (!preset && name == "--sampling-preset") {
+      preset = find_preset(value);
+      if (!preset) {
+        std::cerr << "Unknown sampling preset: " << value << '\n';
+        return 2;
+      }
+      continue;
+    }
+    const NumericOption *field = std::ranges::find(numeric_options, name, &NumericOption::name);
+    if (field == std::end(numeric_options) || field->value) {
+      std::cerr << "Unknown or repeated prepare option: " << option << '\n';
+      return 2;
+    }
+    const char *end = value.data() + value.size();
+    const std::from_chars_result parsed =
+        std::from_chars(value.data(), end, field->value.emplace());
+    if (parsed.ec != std::errc{} || parsed.ptr != end) {
+      std::cerr << "Expected unsigned 32-bit selection value\n";
+      return 2;
+    }
+  }
+  const bool execution_trace = scope == rocjitsu::consan::ScopeKind::ExecutionTrace;
+  if (execution_trace) {
+    if (site_stride || site_offset) {
+      std::cerr << "Site selection applies only to the LDS profile\n";
+      return 2;
+    }
+    if (workgroup_stride || workgroup_offset) {
+      std::cerr << "Workgroup selection applies only to the LDS profile\n";
+      return 2;
+    }
+    if (cell_stride || cell_offset) {
+      std::cerr << "Cell selection applies only to the LDS profile\n";
+      return 2;
+    }
+    if (preset || runtime_stride || runtime_offset) {
+      std::cerr << "Sampling presets and runtime selection apply only to the LDS profile\n";
+      return 2;
+    }
+    if (seen_policy) {
+      std::cerr << "--flat-policy applies only to the LDS profile\n";
+      return 2;
+    }
+  }
+  if (entries.empty()) {
+    std::cerr << "At least one --entry NAME is required\n";
+    return 2;
+  }
+  const Preset &effective_preset = preset ? *preset : kDefaultPreset;
+  if (runtime_stride || runtime_offset) {
+    if (workgroup_stride || workgroup_offset || cell_stride || cell_offset) {
+      std::cerr << "Coupled runtime and individual workgroup/cell selectors cannot be combined\n";
+      return 2;
+    }
+    workgroup_stride = runtime_stride.value_or(effective_preset.workgroup_stride);
+    cell_stride = workgroup_stride;
+    workgroup_offset = runtime_offset;
+    cell_offset = runtime_offset;
+  }
+  const rocjitsu::consan::SiteSelection selection = {.stride = site_stride.value_or(1),
+                                                     .offset = site_offset.value_or(0)};
+  const rocjitsu::consan::WorkgroupSelection workgroups = {
+      .stride = workgroup_stride.value_or(execution_trace ? 1 : effective_preset.workgroup_stride),
+      .offset = workgroup_offset.value_or(0)};
+  const rocjitsu::consan::CellSelection cells = {
+      .stride = cell_stride.value_or(execution_trace ? 1 : effective_preset.cell_stride),
+      .offset = cell_offset.value_or(0)};
   const rocjitsu::consan::TargetProfile *target = rocjitsu::consan::target_profile(argv[2]);
   if (target == nullptr) {
     std::cerr << "Preparation rejected input: unsupported concrete native LDS target\n";
@@ -47,19 +205,19 @@ int run(int argc, char **argv) {
     return 2;
   }
   rocjitsu::consan::InputError error;
-  const rocjitsu::FailureOr<rocjitsu::consan::PreparedArtifact> artifact =
-      rocjitsu::consan::prepare(original, *target, argv[3], error);
+  const rocjitsu::FailureOr<rocjitsu::consan::PreparedImageArtifact> artifact =
+      rocjitsu::consan::prepare_image(original, *target, entries, error, policy, scope, selection,
+                                      workgroups, cells);
   if (artifact.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;
   }
   const rocjitsu::FailureOr<std::vector<uint8_t>> facts =
-      rocjitsu::consan::encode_manifest(artifact.value().manifest);
+      rocjitsu::consan::encode_image_facts(artifact.value().facts);
   if (facts.failed()) {
     std::cerr << "Cannot encode validated static facts\n";
     return 3;
   }
-  const std::filesystem::path destination(argv[4]);
   std::error_code status;
   if (!std::filesystem::create_directory(destination, status)) {
     std::cerr << "Artifact directory must be new: "
@@ -74,15 +232,29 @@ int run(int argc, char **argv) {
     std::cerr << "Artifact write/close failed\n";
     return 3;
   }
-  const rocjitsu::consan::Manifest &manifest = artifact.value().manifest;
-  std::cout << "prepared_bytes=" << manifest.prepared.bytes << " sites=" << manifest.sites.size()
-            << " entry_offset=" << manifest.entry.prepared_entry_offset
-            << " sgprs=" << manifest.entry.prepared_sgprs
-            << " vgprs=" << manifest.entry.prepared_vgprs << '\n';
-  for (const rocjitsu::consan::SiteFacts &site : manifest.sites)
-    std::cout << "site=" << site.id << " original=" << site.original_offset
-              << " guest=" << site.prepared_guest_offset << " probe=" << site.probe_offset
-              << " probe_bytes=" << site.probe_size << '\n';
+  constexpr std::string_view kHex = "0123456789abcdef";
+  std::cout << "selection_profile=";
+  for (const uint8_t byte : artifact.value().facts.selection_profile) {
+    std::cout << kHex[byte >> 4] << kHex[byte & 15];
+  }
+  std::cout << '\n';
+  for (const rocjitsu::consan::ImageEntryFacts &entry : artifact.value().facts.entries) {
+    std::cout << "entry=" << entry.binding.name << " key=" << entry.key
+              << " disposition=" << (entry.selected ? "selected" : "native") << '\n';
+    if (!entry.selected) {
+      continue;
+    }
+    const rocjitsu::consan::Manifest &manifest = *entry.selected;
+    std::cout << "prepared_bytes=" << manifest.prepared.bytes << " sites=" << manifest.sites.size()
+              << " entry_offset=" << manifest.entry.prepared_entry_offset
+              << " sgprs=" << manifest.entry.prepared_sgprs
+              << " vgprs=" << manifest.entry.prepared_vgprs << '\n';
+    for (const rocjitsu::consan::SiteFacts &site : manifest.sites) {
+      std::cout << "site=" << site.id << " original=" << site.original_offset
+                << " guest=" << site.prepared_guest_offset << " probe=" << site.probe_offset
+                << " probe_bytes=" << site.probe_size << '\n';
+    }
+  }
   return 0;
 }
 

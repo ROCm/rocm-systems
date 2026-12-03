@@ -40,7 +40,7 @@ The three-stage split has three purposes:
   evidence's contract.
 
 ```text
-             Original code object + target/entry
+             Original code object + target/selected entries
                               |
                               v
 +------------------------------------------------------------+
@@ -77,13 +77,17 @@ The three-stage split has three purposes:
 
 ### Offline preparation
 
-The compiler qualifies the exact original image and entry, plans probes and
-resources, and rewrites code while preserving the original operations. Its
-artifact directory contains:
+The compiler inventories the exact original image, qualifies each selected entry,
+applies [site selection](#static-site-sampling), and plans probes, bootstrap and
+resources. One transactional rewrite produces a coherent replacement that
+preserves unselected native entries. Its artifact directory contains:
 
 - `prepared.hsaco`: the instrumented code object.
-- `facts.bin`: image identities and static instruction facts, including each
-  observation site's read/write kind and width.
+- `facts.bin`: exact image and selection identities, an owning entry table with
+  selected/native dispositions and ABI/resources, and each selected entry's
+  site selection and instruction facts, including observation kind and width.
+  Native rows retain their reachable code ranges for byte preservation checks;
+  entry-address order does not determine ownership of intervening instructions.
 - `ready`: a marker published after the artifact files close successfully.
 
 The preparation tool embeds probe bodies compiled at build time for each
@@ -92,6 +96,8 @@ Register counts and kernarg size in the prepared descriptor and AMDHSA note
 are updated together by the shared code-object editor. Missing fields or integer
 encodings too narrow for the requested sizes reject preparation before artifact
 publication. ConSan keeps its own target, argument, and launch admission checks.
+Unselected native entries can retain zero-byte kernarg segments and zero SGPR/VGPR
+counts; selected entries still require the resources needed for instrumentation.
 
 The compiled probes use [`DeviceWaveState`](../lib/rocjitsu/src/rocjitsu/code/patch/consan/wave_state.h)
 for counters owned by each wave. State persists in runtime-owned memory across
@@ -106,6 +112,34 @@ report storage; GPU probes publish site identities, effective LDS addresses,
 widths, and lane masks. An independent host snapshot lets GPU report storage be
 reused while capture writing continues. Explicit finish drains these handoffs
 and closes the capture.
+
+A module binds every image entry after successful freeze. The actual kernel object
+selects an entry binding; selected dispatches use that entry's original argument
+ABI and prepared resource plan. Known unselected entries retain their original
+packet, resources and completion signal and are native/uncovered. Unknown kernel
+objects are rejected. One module, a controlled queue, nonoverlap and dedicated
+completion signals remain required, including for native siblings.
+For a bound symbol, the kernarg alignment query reports the maximum of the
+original metadata alignment and ROCr's alignment, matching packet admission.
+
+Dispatches must also match an entry's nonzero `.reqd_workgroup_size`
+exactly in all three dimensions. For example, when `mk_a` requires
+`64x1x1`, a complete `32x1x1` workgroup is rejected even though it fits the
+flat workgroup size limit.
+
+Native siblings using a dynamic callstack can remain in the prepared image, but
+the controlled runtime rejects their dispatches because it supports only the
+static private-segment size.
+Admission recognizes a native completion already visible to the application even
+if the observer has not yet processed it. The observer retains its signal lease
+until its wait returns, so callers still drain before releasing that signal.
+
+The capture header owns the immutable image/entry facts. Each selected execution
+references its original descriptor offset within that exact image. Guest probe
+entry IDs remain local zero; host EntryKeys distinguish entries. Report generation
+increases across all uses of a slot, including a change of entry. Native dispatches
+are omitted from the selected-execution capture and require separate application
+accounting. No cross-dispatch LDS candidate is formed.
 
 The runtime neither compiles nor diagnoses races. Its transport completion does
 not synchronize guest LDS accesses.
@@ -147,6 +181,147 @@ status. A failed finish does not promise recovery from work still in flight.
 Unexpected C++ exceptions terminate the process and do not promise recovery,
 cleanup or completion of outstanding work.
 
+#### Application infrastructure profile
+
+`RJ_CONSAN_APPLICATION_PROFILE=1` enables the bounded application adapter.
+`RJ_CONSAN_NATIVE_IMAGES` is a colon-separated list of exact original code-object
+files whose entries remain native and uncovered. The runtime verifies their
+complete ELF/metadata inventory and matches both bytes and digest before loading
+them. These images do not require a prepared artifact. An optional selected
+artifact still requires `RJ_CONSAN_ARTIFACT_DIR` and
+`RJ_CONSAN_SELECTION_PROFILE`, together with `RJ_CONSAN_CAPTURE_PATH` for its
+capture. Native-only execution does not require a capture path; native execution
+cannot substitute for a selected artifact's capture.
+
+This adapter imposes no additional limit on the number of live system-memory
+compute queues; queue creation remains subject to ROCR and system resources.
+Queues created through `hsa_amd_queue_create` before image loading are supported.
+Queue priority and CU mask are retained. Freeze resolves every entry before
+publishing bindings, and kernel objects must be distinct across the admitted
+modules. Native ABI checks permit compiler hidden arguments, constant pointers,
+nonzero private segments, and descriptor register allocations larger than their
+metadata requirement.
+Selected-entry qualification retains its stricter register and ISA requirements.
+
+The native packet profile accepts standard dispatches and AMD extended format 3
+dispatches with original completion signal zero. ROCR callback batches are split
+in their original order, up to the shared 1024-execution budget. Hardware workgroup
+limits and required workgroup shapes are checked; the metadata flat bound is
+retained as inventory rather than imposing the selected detector's launch bound
+on native packets. Only the null completion field changes, to a fresh runtime-owned
+signal. Header fences, dependency signal, arguments, resources, cluster geometry
+and performance hints are preserved. No barrier or dependency edge is added.
+The private completion publication has a cost; exact timing equivalence is not
+claimed. Nonzero native dispatch completions and extended format 4 are unsupported.
+
+Multiple launches may remain pending. The observer retires each private signal
+only after observing exactly zero, without reading, resetting or forwarding an
+application signal. Original barriers pass through while admission is healthy;
+queue profiling calls use the original API. Queue and executable destruction wait
+for their own launches. Drain waits for the submitted prefix even if a later
+launch completes first.
+Coalesced batches apply the execution budget to dispatches individually, so a
+trailing barrier does not consume an execution slot. If a dispatch exceeds that
+budget, following tracked barrier completions receive failure notification while
+pending dispatch ownership is retained.
+
+Native-only finish drains and joins the observer without creating a selected
+capture. Success means native infrastructure completion, with no ConSan probe or
+LDS-analysis coverage. A configured selected artifact that never starts capture
+fails finish. In application mode, shutdown automatically finishes before releasing
+the final tracked HSA reference. An intermediate `hsa_shut_down` leaves admission
+open for clients that still hold a reference. Tracking starts with the installing
+`hsa_init` reference and counts successful initialization and shutdown calls
+through the installed API table; cached calls that bypass its hooks are outside
+this contract. Explicit finish remains available for retaining its status.
+An application must treat tool-install failure as failure: ROCR may continue
+running the original program after rejecting a tool.
+
+Runtime ownership ends at `OnUnload`, rather than at C++ static destruction, so
+earlier-registered HIP exit handlers can still destroy executables through the
+hooks. Deletion is deferred through an enclosing shutdown call. Both Linux plugin
+variants use `NODELETE` to keep hook code mapped when ROCR closes the tool inside
+that call; Runtime resources are still released, but the DSO mapping remains for
+the process lifetime.
+
+#### Execution trace for application transport
+
+Use an explicit profile to instrument entry and terminal boundaries without
+performing LDS analysis:
+
+```bash
+"$consan_prepare" original.hsaco gfx1250 new-artifact-directory \
+  --profile execution-trace --entry kernel_a --entry kernel_b
+export RJ_CONSAN_APPLICATION_PROFILE=1
+export RJ_CONSAN_ARTIFACT_DIR=/absolute/path/to/new-artifact-directory
+export RJ_CONSAN_SELECTION_PROFILE=<printed-selection-profile>
+export RJ_CONSAN_NATIVE_IMAGES=/absolute/path/to/exact-runtime-helper.hsaco
+```
+
+Keep the selected original image out of `RJ_CONSAN_NATIVE_IMAGES`: exact native
+matches deliberately remain native. The new profile has a distinct options and
+selection digest. Existing artifacts/captures must be regenerated after a producer
+contract change; runtime and offline decoding reject mismatched contracts.
+The LDS-only `--flat-policy` option cannot be combined with
+`--profile execution-trace`; tracing does not classify or exclude FLAT accesses.
+
+This profile admits gfx1250 wave32 selected entries with zero private segment,
+a closed direct CFG, recognizable terminal instructions, an enabled original
+workgroup-X input, and the shared SBI preservation/resource checks. Natural
+loops and zero LDS are supported. Calls, indirect control flow, guest PC
+introspection and VGPR deallocation remain outside this profile. Entry/exit boundary mappings are
+separate from LDS access sites; a trace manifest has no LDS sites.
+
+Selected dispatches require complete 1D workgroups, up to 512 groups, and retain
+the original required workgroup shape and metadata flat bound. Extended-format-3
+selected packets require unit cluster sizes in every dimension: TTMP9 supplies
+a cluster coordinate for nonunit clusters and cannot identify a unique report
+row. Native dispatches retain support for nonunit clusters. A GPU probe uses
+snapshots of original VGPR0 lane zero and TTMP9 to identify local wave and
+workgroup. Every expected row must contain its own serial, entry, flattened row,
+workgroup, local wave and exactly one entry plus one exit observation. The host
+initializes these counters to zero; it does not synthesize probe execution.
+
+Application trace accepts original kernargs only when pointer-info proves a
+known HSA allocation, a nonnull equal host/agent base, and the full argument
+extent. CPU-mapped coarse allocations are allowed for this pre-publication copy;
+unknown, locked, inaccessible or aliased pointers are rejected. The runtime-owned
+wrapper, context and report still use a fine-grained CPU pool. Original arguments
+and the original guest pointer are saved before forwarding the dispatch, so
+completion never requires rereading application-owned kernargs.
+
+Selected packets retain their representation, dependency signal, cluster
+geometry, performance hints and barrier bit. They replace kernargs/completion and
+strengthen acquire/release fences to SYSTEM for report visibility. ConSan adds
+no barrier packet, dependency edge or per-dispatch host wait. This visibility
+requirement and instrumentation overhead mean timing equivalence is not claimed.
+The initial application profile requires null dispatch completions; no nonexistent
+application signal is forwarded. Saved completion evidence certifies visibility,
+without claiming signal forwarding or single-queue/nonoverlap restrictions.
+
+The observer copies each completed report into independent owning host bytes
+before permitting storage reuse. A serial-keyed queue lets observation and copy
+continue while the writer emits captures in submission order. Application report
+slots are bounded by the execution and cumulative capture-byte budgets; legacy
+LDS admission retains its 16-slot limit. Queue/executable teardown waits through
+its launches' independent copy, and finish waits for the submitted prefix and
+successful End/close/publication.
+
+`rj_consan_analyze` dispatches trace captures to a separate transport analyzer.
+Its JSON says `scope: execution_trace` and `lds_analysis: not_performed`, with
+expected/completed rows, validated entry/exit event counts, per-execution gaps and
+native-uncovered entries. It emits no LDS verdict or race counters. Trace exit
+codes are 0 for complete observed transport, 1 for transport gaps, 2 for invalid
+input, and 3 for output failure; `--examples` remains an LDS-only option and does
+not change trace diagnostics. An empty execution list cannot certify transport.
+
+Registered `ConSanExecutionTraceSim.Groups1`, `.Groups16` and `.Groups512` controls
+execute the original whole A/B/C/A fixture with original CPU output oracles and
+native mixing, then replay in a fresh process after removing test artifacts.
+Their application's following completion barrier is part of the fixture; the
+ConSan interceptor adds none. These controls exercise simulator execution,
+including TTMP workgroup attribution, and do not establish physical-GPU coverage.
+
 ### Offline diagnosis
 
 The analyzer validates the closed capture, joins GPU observations to static
@@ -154,43 +329,166 @@ instruction facts, runs the checks, and emits JSON findings and coverage. The
 capture owns the evidence needed for replay; analysis needs neither the
 original code-object files nor live HSA state.
 
+A prepared image's selected entries share one qualified scope; native entries
+have no analysis facts. Mixed selected LDS/trace scopes and mixed barrier/loop
+scopes are rejected before publication. The shared contract retains LDS scopes
+1 (no synchronization), 2 (workgroup barrier), and 3 (bounded barrier loop), with
+execution trace assigned scope 4. Readers interpret each scope's row fields
+independently; trace counters are never barrier completion evidence.
+
 ## Available analysis
 
-`LdsRaceDetection` is the only implemented analysis. It checks ordinary native
-LDS reads/writes at naturally aligned addresses, using the same observations
-for two checks. All supported targets admit ordinary single-range b16, b32,
-b64, and b128: gfx942/gfx950 wave64, gfx1100/gfx1201 wave32 or wave64, and
-gfx1250 wave32.
+`LdsRaceDetection` is the only implemented analysis. It checks ordinary native LDS
+reads/writes, admitted Group-FLAT loads/stores, and admitted relaxed LDS atomics
+at naturally aligned addresses. It uses the same observations for two checks.
+All supported targets admit ordinary single-range b8, b16, b32, b64, b96, and
+b128 native LDS operations on gfx942/gfx950 wave64, gfx1100/gfx1201 wave32 or
+wave64, and gfx1250 wave32.
 
 | Check | What it reports |
 | --- | --- |
-| Cross-wave conflict | Address-group records from different waves access overlapping half-open byte ranges, with at least one write. Read/read pairs do not conflict. |
+| Cross-wave conflict | Address-group records from different waves access overlapping half-open byte ranges, with at least one ordinary write or an ordinary read paired with an atomic. Atomic/atomic and read/read pairs are excluded. |
 | Same-instruction ordinary-store collision | Multiple lanes of one store observation write the same LDS range. |
 
 ### Analysis and admission
 
 Preparation accepts a limited instruction/access subset with no synchronization,
-or multiple qualified full-workgroup barriers on **gfx1250 wave32**. Other barrier
-forms and atomics are rejected. Exact
+or qualified full-workgroup barriers on the supported target/wave profiles.
+On every supported target and wave size, relaxed native `ds_add_u32` and
+`ds_add_f32` record four-byte Atomic accesses. `ds_add_u64` records eight bytes.
+The native `ds_add_f64` also records eight bytes on gfx942, gfx950 and gfx1250.
+The gfx1100 and gfx1201 instruction sets have no native FP64 LDS atomic add.
+Returning `ds_cmpst_rtn_b32` / `ds_cmpstore_rtn_b32` contributes one four-byte
+Atomic access on both compare outcomes and preserves the guest destination.
+If the comparison succeeds, the instruction writes the replacement value; if it
+fails, LDS remains unchanged. Either outcome can produce a conflict report with
+an unordered ordinary load of the same bytes from another wave.
+The probe captures the effective address and guest EXEC before the original RMW.
+The report alone therefore cannot tell whether a compare-store exchange succeeded.
+This observation contributes no ordering edge. Other atomic and barrier forms
+require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
 
-The input code object must contain exactly one kernel, matching the requested
-entry. Selecting an entry does not exclude sibling kernels from this requirement;
-provide a code object containing only the selected kernel.
+Entries in one image must have disjoint, closed scopes and the same target/wave
+mode. Shared code, cross-entry control flow, calls and unknown ownership reject
+preparation. Each selected entry has its own original ABI, bootstrap, resources
+and static site mapping. Unselected native siblings remain in the whole image;
+this does not provide arbitrary native queue or HIP application integration.
+The multi-entry simulator fixture qualifies gfx1250 wave32; single-entry coverage
+on other modes does not establish their multi-entry execution qualification.
 
-The forms are `ds_store_b16`, `ds_load_u16`, `ds_load_i16`, and
-`ds_store_b32/b64/b128` or `ds_load_b32/b64/b128` on gfx1100/gfx1201/gfx1250.
+The subword forms are byte/halfword stores and whole-register signed or
+unsigned byte/halfword loads. D16 loads place a zero- or sign-extended byte
+(`ds_load_u8_d16`, `ds_load_i8_d16`) or a halfword (`ds_load_u16_d16`) in
+the low half of a VGPR. Their `_hi` variants select the high half. In active
+lanes the unselected half is preserved on gfx1100/gfx1201 and cleared on the
+SRAM-ECC gfx942/gfx950/gfx1250 profiles. Inactive lanes keep the entire VGPR.
+`ds_store_b8_d16_hi` and `ds_store_b16_d16_hi` store bits 23:16 or 31:16
+of the source VGPR, respectively. The LDS range is one byte for byte forms
+and two bytes for halfword forms.
+
+The wider forms are
+`ds_store_b32/b64/b96/b128` or `ds_load_b32/b64/b96/b128` on gfx1100/gfx1201/gfx1250.
 gfx942/gfx950 use the corresponding `ds_write_*` and `ds_read_*` names.
-The b16 loads write a whole 32-bit result with unsigned or signed extension. Access probes
-capture addresses before an aliased load can overwrite them, record actual byte
-widths and byte immediates, and preserve every guest result word. b8/b96,
-partial-register subword loads, dual-range, transpose, FLAT, and atomic forms
-remain unsupported. The existing minimum fixed LDS extent remains four bytes.
+Access probes capture addresses before an aliased load can overwrite them, record actual byte
+widths and byte immediates, and preserve every guest result word. For b96 the
+range spans three dwords. Its effective start must be 16-byte aligned so the
+range is independent of the launch alignment mode. The minimum fixed LDS extent is four bytes.
+
+On all seven supported target/wave profiles, Group-FLAT B32 loads and stores
+record four-byte LDS ranges. Unsigned and signed halfword loads, D16 low/high
+loads, and low/high halfword stores record two bytes. B64 and B128 loads and
+stores accept two- and four-word data tuples, respectively. They record a single
+eight- or sixteen-byte range. A native access that overlaps any part of the tuple
+can produce a finding. The saved site identifies the Group-FLAT origin and its
+byte width.
+
+Preparation follows the shared-aperture high word through register copies
+into the address VGPR pair. A site is exact when the shared high word is proven
+on every incoming path for every active lane. The probe samples the low word
+before the access, including when a load overwrites an address register, and
+adds the byte displacement. gfx942, gfx950, and gfx1100 use 8-byte instructions.
+gfx1201 and gfx1250 use 12-byte VFLAT instructions with a signed displacement.
+
+The default policy also admits a scalar pointer-high select between a known
+shared high word and either an unknown SGPR or the inline zero used in a
+null-pointer check. Its range and findings are conditional on the shared high
+word being selected. The guest executes the original instruction on either
+branch. If the other arm selects a valid global address, its sampled low word
+can fall outside the LDS allocation. Replay then reports
+`invalid_or_out_of_bounds_effective_range` and marks coverage incomplete.
+
+The default policy also recognizes two local hip-moi specializations,
+`hip_moi::context::lds_load_at<unsigned>` and `lds_store_at<unsigned>`.
+A single kernel calls a uniquely named, sized ELF function with one direct call.
+The straight-line body must preserve the call's return SGPR pair and return to the
+caller's continuation. The matching four-byte read or write must be the body's
+last memory operation. Its condition is the API contract that the pointer
+belongs to this workgroup's LDS. Known non-group address facts take precedence.
+The saved site retains the calling kernel as its owner and identifies the helper
+premise at the original instruction PC. Other specializations, ambiguous
+function symbols and additional calls have no helper-contract qualification.
+
+The original PCs of observed LDS accesses and workgroup barrier completions
+must increase along the executed path through the caller and helper. Replay
+uses those PCs to assign each access to its barrier phase. For example, a
+helper load that executes before a caller barrier must have a lower PC than
+the barrier completion. A helper store that executes before a caller LDS read
+must likewise have a lower PC than that read.
+
+Append `--flat-policy=strict` to the prepare command to admit only proven
+Group-FLAT sites. A **FLAT exclusion** keeps a FLAT instruction in the guest
+program while omitting it from the LDS observation set during qualification.
+This lets ConSan observe other eligible accesses in the same entry. The
+analyzer reports the original offset and the reason in `flat_exclusions`.
+
+| Reason | Why qualification excluded the site | Effect on LDS coverage |
+| --- | --- | --- |
+| `non_group` | The address is known to be outside LDS, for example global or private memory. | No reduction from this site. |
+| `unresolved` | The address could be in LDS, but neither policy can classify it as an LDS access. | Incomplete. |
+| `strict_excludes_likely` | The default `likely` policy would admit the site under a saved premise, but `strict` requires proof. | Incomplete. |
+
+Two-address native LDS loads and stores support 32- and 64-bit elements.
+One guest instruction produces one occurrence and shares the four sampled
+address groups across both elements. Each group records the pre-instruction
+base and lane mask. Saved site facts retain both encoded offsets in operand
+order. Replay adds each offset times the element size to the recorded base,
+with an additional factor of 64 for stride-64 forms. For example, a b32
+operation with offsets 3 and 5 covers bytes [base + 12, base + 16) and
+[base + 20, base + 24). With equal offsets, gfx942/gfx950 coalesce the access
+and a store uses DATA0.
+
+The following matrix transpose reads gather LDS data from physical source lanes
+and distribute the result across destination lanes. Each source lane contributes
+one contiguous range starting at its pre-instruction address VGPR plus the byte
+immediate. Only the returned elements undergo the matrix permutation. The
+before-instruction probe also covers an address VGPR aliased by the destination.
+
+| Element bits | gfx950, wave64 | gfx1250, wave32 |
+| --- | --- | --- |
+| 4 | `ds_read_b64_tr_b4` (8 bytes) | `ds_load_tr4_b64` (8 bytes) |
+| 6 | `ds_read_b96_tr_b6` (12 bytes) | `ds_load_tr6_b96` (12 bytes) |
+| 8 | `ds_read_b64_tr_b8` (8 bytes) | `ds_load_tr8_b64` (8 bytes) |
+| 16 | `ds_read_b64_tr_b16` (8 bytes) | `ds_load_tr16_b128` (16 bytes) |
+
+On gfx950, a defined active transpose requires full EXEC and the B64
+destination starts at an even VGPR. The simulator issues no requests at
+empty EXEC. Replay rejects a nonempty partial EXEC and reports
+`partial_exec_lds_transpose`. The capture profile conservatively requires a
+16-byte-aligned effective start for packed B96. [CDNA4 ISA, section 11.4](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna4-instruction-set-architecture.pdf)
+
+On gfx1250, all 32 physical source lanes request data even at partial or empty
+EXEC and in a short final wave. Each transpose record preserves the guest
+EXEC separately from the source lanes which actually requested the recorded
+range. Finding examples expose `mask_role` as `transpose_source_lanes` and
+`anchor_exec` as the original mask. Physical source lanes may exceed the
+number of logical workitems in the last wave. These reads share the four
+address-group retention limit with ordinary operations. [CDNA5 ISA, section 11.2.4](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf)
 
 Access widths are measured in bytes. `NativeLdsAccess::width` and
 `SiteFacts::width` default to zero, meaning unspecified and invalid. Producers
-must explicitly supply 2, 4, 8, or 16; zero never implies b32 or a zero-length
+must explicitly supply 1, 2, 4, 8, 12, or 16; zero never implies b32 or a zero-length
 access. Manifest admission rejects zero, and a committed observation must match
 its site's width. An all-zero uncommitted report slot still represents vacant
 storage, not an access.
@@ -213,8 +511,16 @@ including partial final waves. Multi-group launches require the original
 kernel's workgroup-X input, which entry snapshots preserve before guest
 instructions can overwrite it.
 
-Barrier qualification recognizes an original LDS drain followed by a matching
-full-workgroup signal/wait pair. It requires at least two waves per workgroup.
+Barrier qualification recognizes an original LDS drain followed by a
+full-workgroup barrier: `s_barrier` on gfx942/gfx950/gfx1100, or a matching
+signal/wait pair on gfx1201/gfx1250. It requires at least two waves per workgroup.
+Legacy barriers require an original `s_waitcnt` with a zero LGKM threshold
+immediately before `s_barrier`. Preparation rejects sequences with an intervening
+instruction, including a global store or `s_waitcnt_vscnt`, even if an earlier
+wait drained LDS.
+Split-barrier drains may use `s_wait_dscnt` or a combined load/DS or store/DS
+wait, provided the DS threshold is zero. The additional load/store threshold
+may be nonzero.
 In acyclic flow, every path to an exit must pass through each barrier group.
 A barrier loop may instead use one basic block with a conditional self-backedge
 and a forward exit, with all barrier groups inside that block. A preheader may
@@ -251,6 +557,162 @@ For a conflicting cross-wave pair, the result is:
 - **Unresolved:** missing or contradictory evidence prevents either conclusion.
   A contradictory access position cannot be certified using another boundary.
 
+### Static site sampling
+
+**Site selection** is the LDS profile's prepare-time sampling of original
+access instructions. Selecting fewer sites reduces the number of access probes and
+the access recording space allocated per wave. Preparation first qualifies
+the complete original entry, including FLAT classification and barrier
+checks. It then numbers eligible native LDS and Group-FLAT instructions
+together by original `.text` byte offset, starting at zero in each selected
+entry. FLAT exclusions consume no ordinal. Each selected entry needs at
+least one eligible access before sampling.
+
+The prepare CLI controls site selection with `--site-stride=N` and
+`--site-offset=R`. It selects an instruction when `ordinal % N == R`. Both
+values are unsigned 32-bit integers with `N > 0` and `0 <= R < N`. The offset
+`R` is a remainder in the ordinal sequence. Every selected entry in the
+image uses the same settings. The default site selector `(1, 0)` selects
+every eligible site and adds no site-selection metadata. The artifact and
+selection profile still reflect the effective workgroup and cell selectors.
+
+For example, with three eligible sites, `--site-stride=4 --site-offset=1`
+selects only ordinal 1. That instruction gets a probe and becomes site ID 0
+in the recording layout. The other two instructions remain in the guest
+program and execute without access probes. The decision applies to every
+execution of each instruction. Changing the offset to 3 selects zero access
+sites. Prepare still inserts entry, exit and qualified barrier completion
+probes.
+
+The analyzer's `entries[].site_selection` object describes the saved static
+selection for each selected entry.
+
+- `stride` and `offset` are the effective prepare settings.
+- `eligible_sites` is the count before sampling.
+- `selected_offsets` lists original `.text` byte offsets with access probes.
+- `excluded_offsets` lists original `.text` byte offsets that passed
+  qualification but were skipped by the sampling rule.
+
+For a captured execution of an entry with any sampled-out sites,
+`coverage_complete` is false even when recording loss is zero. Sampling
+exclusions describe which eligible instructions received no access probe.
+Recording loss describes observations or barrier completions that probes
+could not retain at runtime.
+
+### Workgroup sampling
+
+Each workgroup has its own LDS and barrier ordering evidence. Workgroup
+sampling skips access recording and barrier journaling together for groups
+outside the sample. Site sampling independently controls which access
+instructions have probes. The dense workgroup setting `(1, 0)` records
+every admitted workgroup. See [sampling presets](#sampling-presets) for
+the LDS prepare defaults. The execution-trace profile records all its
+admitted workgroups.
+
+Set `--workgroup-stride=N` and `--workgroup-offset=R` at prepare time. `N`
+must be a power of two from 1 through 16777216, with `0 <= R < N`.
+Preparation stores the selector with each selected entry. A setting other
+than `(1, 0)` is encoded in the entry facts and included in the image
+selection profile.
+For an admitted 1-D grid, let `H` be the XOR of workgroup X and both 32-bit
+halves of the dispatch serial. A workgroup is selected when
+`((H ^ (H >> 16)) * 0x85ebca6b) & (N - 1)` equals `R`, using unsigned 32-bit
+arithmetic.
+
+The serial lets a fixed selector visit different X coordinates on successive
+dispatches. For example, with two workgroups and `(2, 0)`, serial 1 selects
+X=1 and serial 2 selects X=0. The rule adapts the mix used by the prototype's
+in-probe workgroup selector to a 1-D grid. Its shift and multiply match the
+opening steps of MurmurHash3's `fmix32`.
+The fixed integer formula lets replay recompute and verify the same mask
+across processes and builds. A change to the mapping must preserve the
+ability to replay captures written with the current rule.
+
+To sample a particular workgroup on the first recorded dispatch, compute
+its residue using serial 1 and pass that value as the offset. For example,
+with stride 2048 and at least two workgroups, offset 0 selects X=1 on that
+dispatch. A valid offset can be unreachable: offset 2 selects no workgroup
+for serials 1 through 1024 (the capture limit) and X coordinates 0 through
+15 (the grid limit). A fresh capture starts again at serial 1, so rerunning
+the same capture repeats the selection for the same dispatches and grids.
+
+The host computes the mask once per launch. Access and barrier probes read
+their workgroup's bit before updating records. All workgroups execute the
+original accesses and barriers, and entry and exit still identify every wave.
+The report allocates and saves rows for the full grid. Workgroup sampling can
+reduce the number of probe writes while leaving the per-dispatch report size
+the same for a given grid and site layout.
+
+The analyzer reports `executions[].workgroup_selection` with `stride`,
+`offset`, `selected_x` (the X coordinates chosen by the rule), and
+`observed_x` (those with valid access observations). A dispatch may select
+zero workgroups. Replay expects barrier evidence only from selected groups
+and checks that excluded rows have no access or barrier evidence. Excluding
+any workgroup makes that execution's `coverage_complete` false without
+adding recorder loss.
+
+### LDS cell sampling
+
+Use `--cell-stride=N` and `--cell-offset=R` to sample LDS addresses
+independently of the site and workgroup selectors. The same bounds and
+dense setting `(1, 0)` apply. All waves select effective starting byte
+addresses for which `((address >> 2) & (N - 1)) == R`. The recorder filters
+lanes before grouping their addresses. In a selected workgroup with starts
+0, 4, 8, 12 and 16, (8, 4) retains byte 16 in the first slot. To reproduce
+this on a single-workgroup grid, use
+`--sampling-preset=max --cell-stride=8 --cell-offset=4`. The preset keeps
+the workgroup selected while the explicit cell options filter its accesses.
+
+A fully excluded access consumes neither a sequence number nor a group
+reservation. A dual instruction uses one base reservation if either element
+qualifies, and replay expands only the selected elements. A sampled transpose
+also saves the selected physical request mask, independently of guest EXEC.
+
+Replay reports the resolved cell selector per selected entry and the LDS
+extent, addressable starting cells, and selected starting cells per
+workgroup for each execution. These counts describe the address space. A sparse
+selector limits coverage even in a run with zero recorder loss. The
+capture does not count all executed accesses to excluded cells. Detection
+compares the original byte widths of retained accesses. For example,
+a 12-byte write at byte 16 overlaps a 4-byte write at byte 24, and (2, 0)
+selects both starting cells. With stride 4, their starting cells select
+different offsets (0 and 2), so sweeping all offsets can still miss the
+pair even with zero recorder loss. Barrier journaling follows workgroup selection
+for every wave, including those with no selected access.
+
+### Sampling presets
+
+For the LDS analysis profile, both prepare command forms accept
+`--sampling-preset=NAME` to set the workgroup and cell strides together.
+Names are case-insensitive, and all preset offsets are zero. Omitting the
+preset applies `default`, which uses stride 256 for both selectors and can
+select no workgroups in a small grid.
+Use `--sampling-preset=max` to record all admitted workgroups and starting
+cells within the recorder limits.
+
+| Preset | Workgroup stride | Cell stride |
+| --- | ---: | ---: |
+| `low` | 1024 | 1024 |
+| `default` | 256 | 256 |
+| `high` | 16 | 16 |
+| `higher` | 1 | 4 |
+| `max` | 1 | 1 |
+
+Individual workgroup and cell flags override only the specified fields,
+in any order. For example, `--cell-offset=3 --sampling-preset=higher`
+selects every workgroup and starting cells 3, 7, 11, and so on. For the
+prototype's coupled runtime override, use `--runtime-stride=N` or
+`--runtime-offset=R`. Either option applies one stride and offset to
+both selectors. An omitted coupled stride inherits the effective preset's
+workgroup stride, and an omitted offset is zero. Prepare
+rejects mixing any coupled and individual runtime flags, even when their
+values agree. Static site selection is independent of both forms.
+Preset and override flags replace the prototype's environment settings
+at prepare time. Artifacts identify the effective policy, so equivalent
+settings produce the same probes and facts. Recorder quotas still apply
+at every density. The execution-trace profile rejects explicit sampling
+controls and does not apply these presets.
+
 ### Bounded recording and coverage
 
 Recording retains representatives within fixed storage. In repeated profiles,
@@ -274,6 +736,53 @@ early closed interval can still confirm an unordered pair after later journal
 loss. Same-instruction store collisions use exact address and lane-mask evidence
 independently of barrier position. Capacity loss is reported separately from
 malformed-evidence integrity issues.
+
+By default, the analyzer reports every observed same-instruction store
+collision. To suppress collisions for an intentional same-value store, replay
+the same capture with `--suppress-uniform-store-collisions`. Prepare can prove
+native single-range B8, B16, B32, B64, B96, and B128 stores on gfx942 and
+gfx950 wave64 (`ds_write_*`), gfx1100 and gfx1201 wave32 or wave64, and
+gfx1250 wave32 (`ds_store_*`). A plain four-byte `v_mov_b32` of an SGPR or
+inline constant establishes uniform bytes in a VGPR. The entire address and
+all bytes selected for the payload must be uniform in the store's active
+lanes. B96 and B128 require three and four complete payload words,
+respectively. Each word can come from a different broadcast.
+
+B8 and B16 select the low byte or halfword. Their `_d16_hi` variants select
+bits 23:16 or 31:16. A native D16 load invalidates its destination half. Bytes
+already uniform in the opposite half stay uniform under both the preservation
+and SRAM-ECC zeroing behaviors described above. A plain register shift
+(`v_lshlrev_b32` or `v_lshrrev_b32`) by inline 8 carries each previously
+proved byte to its new position. For example, a high-half load into a
+broadcast word followed by a right shift of eight leaves byte zero proved for
+a B8 store. Byte one comes from the loaded half and a B16 store still reports
+its collision. The proof tracks bytes derived from the broadcast within one
+basic block. A register clobber or possible EXEC expansion invalidates it,
+including expansion into lanes 32–63 on wave64.
+
+The proof assumes the original program orders register dependencies as required
+by the target ISA. For example, an asynchronous load into a VGPR must complete
+before a VALU broadcast overwrites that VGPR. A wait at the store occurs after
+both instructions. The [waitcheck reference](sphinx/reference/waitcheck.md)
+describes how to check the original code object for these hazards.
+
+Two-address B32/B64 stores, including stride-64 forms, keep their collision
+diagnostics for both range ordinals. Each range uses its own displacement and
+DATA0 or DATA1 payload, subject to the target's coincident-offset rule.
+Group-FLAT B16 (low/high), B32, B64, and B128 stores also keep their observed
+collisions. Shared-aperture proofs, selected-high or helper assumptions, and
+gfx1250 scalar-base addressing qualify the LDS range. Uniform-store suppression
+would additionally require the full effective address and selected payload
+for that form.
+Earlier captures without proofs keep their original findings under either policy.
+
+JSON records the effective option in `suppress_uniform_store_collisions` and
+identifies each proved original site under its entry's `uniform_store_proofs`.
+`raw_collision_groups`, `suppressed_collision_groups`, and `collision_groups`
+count observed, suppressed, and remaining groups. The corresponding
+`*_lane_pairs` counts measure pairs of lanes. A suppressed self-collision
+still supplies a write observation for cross-wave read/write and write/write
+checks.
 
 The analyzer keeps ordered, confirmed unordered, and unresolved pairs separate.
 Only confirmed conflicts contribute to the findings exit status; incomplete
@@ -364,12 +873,31 @@ export RJ_CONSAN_CAPTURE_PATH="$consan_example/capture.bin"
 ### 1. Offline preparation
 
 ```bash
-"$consan_prepare" \
-  "$consan_original" gfx1250 lds_producer_consumer "$RJ_CONSAN_ARTIFACT_DIR"
+consan_preparation=$("$consan_prepare" \
+  "$consan_original" gfx1250 "$RJ_CONSAN_ARTIFACT_DIR" --entry lds_producer_consumer \
+  --sampling-preset=max)
+export RJ_CONSAN_SELECTION_PROFILE=$(printf '%s\n' "$consan_preparation" | \
+  sed -n 's/^selection_profile=//p')
 ```
 
+This example uses `max` so the fixture's workgroup and LDS cell are selected.
+For a sampled run, choose a [preset](#sampling-presets) or set
+[site](#static-site-sampling), [workgroup](#workgroup-sampling), and
+[LDS cell](#lds-cell-sampling) selectors as needed. Use the
+`selection_profile` printed by that preparation.
+
 The artifact destination must be new. The runtime verifies that this artifact
-matches the exact original image and qualified entry.
+matches the exact original image and the independently configured selection
+profile. `RJ_CONSAN_SELECTION_PROFILE` must be the 64 hexadecimal digits printed
+by the intended preparation command. Missing/malformed or different profile
+configuration rejects loading; the runtime does not infer a variant by symbol
+name or copy its expected profile from the artifact it is checking. The old
+single-entry positional CLI remains an explicit convenience that emits the same
+new image-facts format.
+
+The saved producer contract changed with image entry routing. Regenerate prepared
+artifacts and captures together; historical facts/captures are not accepted as
+compatible merely because guest records still use local entry ID zero.
 
 ### 2. Execution and capture
 
@@ -433,6 +961,88 @@ rejects malformed names with input-error exit 2 before writing JSON. Binary
 capture retains the original name bytes. ASCII and valid UTF-8 names keep their
 original spelling.
 
+## Multiple disjoint entries
+
+Use repeated `--entry` options to select entries in one whole image:
+
+```bash
+"$consan_prepare" original.hsaco gfx1250 new-artifact-directory --entry mk_a --entry mk_b \
+  --sampling-preset=max
+```
+
+A/B share one prepared ELF and one image table; an unselected C retains its native
+ABI/resources. Keep the printed selection profile with the exact original and
+prepared identities in the launch configuration. A bound symbol's kernarg
+alignment query reports `max(original metadata alignment, ROCr alignment)`,
+matching packet admission. Metadata alignment 8 with ROCr alignment 16 reports 16;
+metadata alignment 32 with ROCr alignment 16 reports 32. Use the bound symbol's
+reported alignment when reserving kernarg slots.
+
+The registered `ConSanMultiEntrySim.SelectedAB` integration control runs the
+[whole A/B/C assembly fixture](../tests/patch/consan/fixtures/multi_entry.s) with
+one real load, A→B→C→A dispatches, different A/B argument/resource demands,
+independent guarded CPU output oracles, selected facts/observation attribution,
+and native accounting. It removes original/prepared artifacts before fresh-process
+analysis. `ConSanMultiEntrySim.WrongProfile` checks that a different configured
+profile cannot publish a successful capture. Run these with the required test
+dependencies built; they do not establish toy Llama or physical-GPU support.
+
+The analyzer reports an image entry/disposition table and each selected
+execution's EntryKey/name. Decoder checks reject unknown/native keys and
+inconsistent facts/extents. Local guest ID zero does not independently prove
+entry provenance if a fabricated key selects another entry with an identical
+layout; correct attribution depends on the runtime's validated kernel-object
+binding. Checksums preserve recorded bytes, without providing a security
+attestation of guest identity.
+
+### Toy Llama prefill integration
+
+The Release CI lane runs one bounded toy Llama TP1 prefill through the
+production ConSan plugin. It reuses the three-layer model, fixed weights,
+tokens, and numerical oracle from
+[`iree-test-suites` at `08a7187a`](https://github.com/iree-org/iree-test-suites/tree/08a7187a92d6496e50c7f2f7fb0251711990ed09/sharktank_models/llama3.1).
+The model inputs stay upstream; they are not generated or downloaded while the
+application is running.
+
+The [integration driver](../tests/patch/consan/consan_iree_prefill_e2e.py) compiles
+the model once and uses ROCr's existing `LOADER_OPTIONS_APPEND=-dump-code`
+option during the original baseline to save its model and native helper code
+objects in a private directory. It prepares two executed model entries and
+runs the same prefill with `HSA_TOOLS_LIB` and the ConSan application
+environment. It checks the original numerical oracle, complete logits,
+selected entry/exit observations, and the closed capture. A fresh analyzer
+process must produce the same result after this test's original inputs and
+prepared artifact become unavailable. This is offline capture replay, not
+re-execution of captured kernels.
+
+The test requires 9 selected executions producing 99 entry/exit rows, with
+the whole model inventory retaining 2 selected and 53 native-uncovered entries.
+Its trace result explicitly
+says `lds_analysis: not_performed`; it does not establish full-model LDS race
+analysis or physical-GPU coverage.
+
+The test uses the checkout's own build and pinned ROCm SDK, Python 3.12, and a
+separate environment with IREE compiler/runtime `3.13.0rc20261006`, NumPy, and
+pytest. The exact wheel pins and hashes are in the
+[CI workflow](https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml). It runs once
+as a separate Release step rather than being repeated by full CTest and
+required-ConSan selection. Each application uses four simulator CPU threads
+in CI, with a 60-second deadline shared by the compile and execution stages.
+Setup/download time is separate
+from application execution time.
+
+After building the ConSan tools and test dependencies, run from the repository
+root with the pinned upstream checkout available:
+
+```bash
+/path/to/prefill-venv/bin/python \
+  emulation/rocjitsu/tests/patch/consan/consan_iree_prefill_e2e.py \
+  --source emulation/rocjitsu --build emulation/rocjitsu/build \
+  --suite /path/to/iree-test-suites/sharktank_models/llama3.1 \
+  --root emulation/rocjitsu/build/Testing/ConSanPrefill \
+  --cpu-thread-budget 4 --timeout 60
+```
+
 ## Extending ConSan
 
 Preparation uses the shared `Instrumentor` and `TrampolineBuilder` with
@@ -462,7 +1072,7 @@ currently accepts those costs rather than selecting a different policy when
 an input exceeds the resource or branch-distance limits.
 
 The callable path uses register backups instead of introducing a private frame.
-It requires one kernel with enumerable register uses, zero VGPR banks at gfx1250
+It requires each selected kernel to have enumerable register uses, zero VGPR banks at gfx1250
 call sites, a bank-preserving probe body, and enough registers for the combined
 probe and preservation plan. An input exceeding that plan is rejected during
 preparation. Entry stubs and per-site trampolines use SOPP branches, whose
@@ -516,3 +1126,60 @@ the prepared guest wait while retaining its callback checks that instrumentation
 does not substitute for guest synchronization. These scheduling controls provide
 simulator evidence; physical hardware may schedule unsynchronized accesses
 differently.
+
+## Fault injection
+
+The independent offline `rj_code_mutate` CLI and its fault-injection library can
+remove a qualified complete barrier from an AMDGPU code object. They use
+Instrumentor's instruction-replacement path and do not require the ConSan
+compiler, runtime, or analyzer. See the [command-line usage](fault-injection.md#command-line-usage)
+and [Fault injection](fault-injection.md) for the library interface, current
+features, target/wave coverage, and limitations.
+
+Treat the mutant as a new original image: perform a **fresh ConSan prepare**,
+then execution/capture → analyze. Do not reuse pristine prepared artifacts or
+capture bindings. Drop uses branch-to-NOP trampolines, so emitted ELF file
+offsets and CFG block boundaries can differ from the pristine image. Preparation
+must discover the mutant's entries and instructions. Preparation may reject a
+target or program profile that the mutation library admits.
+
+Fresh preparation currently requires a **single-kernel code object**. A
+sibling-preserving multi-kernel mutant cannot use this path. Remaining barriers
+must satisfy ConSan's qualified gfx1250 wave32 workgroup-barrier profile; other
+barrier forms remain unsupported. The mutant must also satisfy ConSan's other
+target, entry, instruction, native-LDS and resource restrictions, enforced by
+[input qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/input.cpp) and
+the [LDS classifier](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp).
+Acyclic trampoline returns can be admitted. Apart from ConSan's qualified
+conditional single-block barrier loop, CFG cycles remain rejected. Native LDS
+access PCs must increase along each path within an iteration; the qualified
+loop uses repeated epochs. Mutation admission and detector admission remain
+independent decisions.
+
+For this example, reuse the paths and plugin environment from
+[Build and setup](#build-and-setup). Replace `original.hsaco` and `my_kernel`
+with a `gfx1250` workload's input and exact entry containing an admitted
+complete barrier:
+
+```bash
+consan_mutant="$consan_example/mutant.hsaco"
+"$consan_build/tools/rj_code_mutate" \
+  --input original.hsaco --kernel my_kernel --kind DropBarrier \
+  --ordinal 0 --output "$consan_mutant"
+export RJ_CONSAN_ARTIFACT_DIR="$consan_example/mutant-artifact"
+export RJ_CONSAN_CAPTURE_PATH="$consan_example/mutant-capture.bin"
+"$consan_prepare" \
+  "$consan_mutant" gfx1250 my_kernel "$RJ_CONSAN_ARTIFACT_DIR" --sampling-preset=max
+```
+
+If preparation admits the mutant, continue with [execution and capture](#2-execution-and-capture)
+using the workload's launch code to load `consan_mutant` and its matching entry.
+Keep the new artifact and capture bindings above, then run the existing
+[offline diagnosis](#3-offline-diagnosis) command. The plugin's original image
+is now the mutant; it must not bind the pristine image or its prepared artifact.
+
+Mutation success reports emission after input qualification. It establishes
+neither execution nor detector qualification: removing a barrier does not prove
+that a race occurs, that a particular execution observes it, or that ConSan
+reports it. Qualify those stages separately using the normal capture and analysis
+workflow.

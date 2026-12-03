@@ -39,6 +39,7 @@ table Gfx10WaveResources {
   queue_packet_id: uint;
   vgpr_count: uint;
   self_halted: bool;
+  shared_vgpr_count: uint;
 }
 
 table Gfx10CuResources {
