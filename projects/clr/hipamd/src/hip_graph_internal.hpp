@@ -1731,6 +1731,7 @@ class GraphKernelNode : public GraphNode {
   dim3 clusterDim_;                    //!< Cluster dimensions for cluster launch
   bool clusterDimsSpecified_ = false;  //!< Cluster dimensions were explicitly supplied
   uint32_t launchFlags_;               //!< Ext launch flags (e.g. hipExtAnyOrderLaunch)
+  amd::DynDataPrefetchConfig dynDataPrefetchConfig_;  //!< Dynamic data prefetch (stream capture)
   hipFunction_t resolvedFunc_ = nullptr;  //!< Cached resolved function to avoid redundant lookups
   hipError_t paramCopyStatus_ = hipSuccess;
   bool paramsValidated_ = false;
@@ -1748,6 +1749,7 @@ class GraphKernelNode : public GraphNode {
     clusterDim_ = rhs.clusterDim_;
     clusterDimsSpecified_ = rhs.clusterDimsSpecified_;
     launchFlags_ = rhs.launchFlags_;
+    dynDataPrefetchConfig_ = rhs.dynDataPrefetchConfig_;
     hipError_t status = copyParams(&rhs.kernelParams_);
     paramCopyStatus_ = status;
     if (status != hipSuccess) {
@@ -2056,6 +2058,7 @@ class GraphKernelNode : public GraphNode {
         clusterDim_.z != other->clusterDim_.z ||
         clusterDimsSpecified_ != other->clusterDimsSpecified_ ||
         launchFlags_ != other->launchFlags_ ||
+        !SameDynDataPrefetchConfig(dynDataPrefetchConfig_, other->dynDataPrefetchConfig_) ||
         std::memcmp(&accessPolicyWindow_, &other->accessPolicyWindow_, sizeof(accessPolicyWindow_)) != 0 ||
         cooperative_ != other->cooperative_ ||
         priority_ != other->priority_ ||
@@ -2144,6 +2147,10 @@ class GraphKernelNode : public GraphNode {
     if (status != hipSuccess) {
       return status;
     }
+    if (dynDataPrefetchConfig_.isEnabled()) {
+      static_cast<amd::NDRangeKernelCommand*>(command)->setDynDataPrefetchConfig(
+          dynDataPrefetchConfig_);
+    }
     if (signal_is_required_) {
       // Optimize the barriers by adding a signal into the dispatch packet directly
       command->RequireSignal();
@@ -2153,6 +2160,27 @@ class GraphKernelNode : public GraphNode {
   }
 
   void GetParams(hipKernelNodeParams* params) { *params = kernelParams_; }
+
+  //! Dynamic data prefetch regions of a captured hipLaunchKernelExC launch.
+  void SetDynDataPrefetchConfig(const amd::DynDataPrefetchConfig& cfg) {
+    dynDataPrefetchConfig_ = cfg;
+  }
+
+  static bool SameDynDataPrefetchConfig(const amd::DynDataPrefetchConfig& a,
+                                        const amd::DynDataPrefetchConfig& b) {
+    if (a.numRegions != b.numRegions || a.hints != b.hints) {
+      return false;
+    }
+    for (uint32_t i = 0; i < a.numRegions && i < amd::kDynDataPrefetchMaxRegions; ++i) {
+      if (a.regions[i].baseAddress != b.regions[i].baseAddress ||
+          a.regions[i].burstSize != b.regions[i].burstSize ||
+          a.regions[i].numBursts != b.regions[i].numBursts ||
+          a.regions[i].stride != b.regions[i].stride) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   hipError_t SetParams(const hipKernelNodeParams* params) {
     return SetParams(params, clusterDim_, clusterDimsSpecified_);

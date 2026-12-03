@@ -3004,6 +3004,31 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
   // timing extraction can fill the same record regardless of signal drain order. The
   // borrowed name stays valid until the command reports its activity:
   // __hipUnregisterFatBinary syncs every stream before removing a code object.
+  // Format 4 (EXT_KERNEL_DISPATCH_LD) packets point at their launch descriptor inside the
+  // metadata packet of the SAME ring slot. Captured packets cannot know that slot, so the
+  // pointer is filled in here, per replay, once the slot is known. Without a metadata ring
+  // the field stays as captured (NULL = no launch descriptor).
+  uint8_t* const metaBaseForLd =
+      (flatMetadataData != nullptr && metadata_preloader_.HasMetadataQueue())
+          ? static_cast<uint8_t*>(metadata_preloader_.GetQueueBase())
+          : nullptr;
+  auto patchLaunchDescriptor = [&](hsa_kernel_dispatch_packet_t* pkt, size_t i, uint64_t slotIdx) {
+    if (metaBaseForLd == nullptr) {
+      return;
+    }
+    const uint16_t hdr = static_cast<uint16_t>(validFullHeaders[i]);
+    const uint8_t amdFormat = static_cast<uint8_t>((validFullHeaders[i] >> 16) & 0xFF);
+    if (extractAqlBits(hdr, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE) !=
+            HSA_PACKET_TYPE_VENDOR_SPECIFIC ||
+        amdFormat != HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD) {
+      return;
+    }
+    auto* meta = reinterpret_cast<hsa_amd_metadata_kernel_dispatch_packet_t*>(
+        metaBaseForLd + slotIdx * kMetaPktSize);
+    reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(pkt)->launch_descriptor =
+        &meta->launch_descriptor;
+  };
+
   auto reportBatchPacket = [&](size_t i, uint64_t slotIdx, ProfilingSignal* packetSignal) {
     const auto* hostPkt = reinterpret_cast<const hsa_kernel_dispatch_packet_t*>(
         flatPacketData.data() + i * kPacketSize);
@@ -3205,6 +3230,16 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         }
       }
 
+      // Launch-descriptor pointers of format-4 packets (slot-dependent).
+      if (metaBaseForLd != nullptr) {
+        for (size_t i = chunkStart; i < chunkEnd; ++i) {
+          const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
+          patchLaunchDescriptor(
+              reinterpret_cast<hsa_kernel_dispatch_packet_t*>(queueBase + slotIdx * kPacketSize),
+              i, slotIdx);
+        }
+      }
+
       // Ordering point: drain all preceding NT body writes from the WC buffer
       // before writing any valid headers (diagram steps #6a, #7, #9).
       amd::nontemporalStoreFence();
@@ -3241,6 +3276,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         if ((i == 0) && (fork_dep.handle != 0)) {
           reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(&stg)->dep_signal = fork_dep;
         }
+        patchLaunchDescriptor(&stg, i, slotIdx);
         const uint32_t dword = validFullHeaders[i];
         const uint16_t hdr = (i == 0)                 ? firstHeader
                              : (i == numPackets - 1)  ? lastHeader
@@ -5970,8 +6006,10 @@ void VirtualGPU::HiddenHeapInit() {
 // ================================================================================================
 hsa_amd_packet_type8_t VirtualGPU::SelectExtDispatchAmdFormat(
     bool ext_dispatch_packet, const amd::NDRangeKernelCommand* vcmd) const {
-  if (ext_dispatch_packet && vcmd != nullptr &&
-      vcmd->dynDataPrefetchConfig().isEnabled()) {
+  // Format 4 carries the launch descriptor by pointer into the metadata packet, so it is only
+  // usable when this queue has a metadata ring to hold the descriptor.
+  if (ext_dispatch_packet && vcmd != nullptr && vcmd->dynDataPrefetchConfig().isEnabled() &&
+      metadata_preloader_.HasMetadataQueue()) {
     return HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD;
   }
   return HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH;
