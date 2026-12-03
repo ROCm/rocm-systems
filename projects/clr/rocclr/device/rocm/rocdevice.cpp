@@ -1859,6 +1859,27 @@ bool Device::populateOCLDeviceConstants() {
     LogInfo("Can not get image support info from ISA meta");
   }
 
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+  // hsa_amd_memory_async_batch_copy_v2 needs both the symbol (an older loaded ROCr
+  // lacks it) and extension minor 42 (the minor that defines its ABI contract).
+  uint16_t ext_version_minor = 0;
+  const hsa_status_t ext_version_status =
+      Hsa::system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR, &ext_version_minor);
+  if (HSA_STATUS_SUCCESS == ext_version_status) {
+    batch_copy_v2_supported_ =
+        Hsa::memory_async_batch_copy_v2_resolved() && (ext_version_minor >= 42);
+  } else {
+    // An old ROCr may not know this attribute either; that is an expected case here,
+    // not a real failure, so it is logged at info level and the status is kept for it.
+    LogPrintfInfo("HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR query returned %d; v2 batch copy disabled",
+                  static_cast<int>(ext_version_status));
+  }
+  if (!batch_copy_v2_supported_) {
+    LogPrintfInfo("Batch copy v2 unavailable (ext minor %u, symbol resolved %d); using v1",
+                  ext_version_minor, Hsa::memory_async_batch_copy_v2_resolved());
+  }
+#endif
+
   // Generic support for HMM interfaces
   if (HSA_STATUS_SUCCESS !=
       Hsa::system_get_info(HSA_AMD_SYSTEM_INFO_SVM_SUPPORTED, &info_.hmmSupported_)) {

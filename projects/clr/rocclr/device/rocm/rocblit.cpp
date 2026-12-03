@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <type_traits>
 
 namespace amd::roc {
 DmaBlitManager::DmaBlitManager(VirtualGPU& gpu, Setup setup)
@@ -376,6 +377,8 @@ bool DmaBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& copyOp
 
 // ================================================================================================
 bool DmaBlitManager::CopyBufferRectBatch(const std::vector<amd::BatchCopyRectOp>& copy_ops) const {
+  // Bypasses submitCopyBatch/rocrCopyBufferBatch, but RECT keeps the same 65535-entry
+  // cap under hsa_amd_memory_async_batch_copy_v2, so staying on v1 here changes nothing.
   constexpr uint32_t kMaxEntries = 65535;
   struct RectGroup {
     hsa_agent_t src_agent;
@@ -830,13 +833,86 @@ bool DmaBlitManager::submitCopyBatch(const std::vector<amd::BatchCopyOp>& copyOp
     hsaCopyOps.push_back(hsaOp);
   }
 
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+  if (dev().IsBatchCopyV2Supported()) {
+    std::vector<hsa_amd_memory_copy_op_v2_t> hsaCopyOpsV2;
+    hsaCopyOpsV2.reserve(hsaCopyOps.size());
+    for (const auto& op : hsaCopyOps) {
+      hsa_amd_memory_copy_op_v2_t opV2 = {};
+      opV2.version = HSA_AMD_MEMORY_COPY_OP_V2_VERSION;
+      opV2.type = op.type;
+      opV2.src = op.src;
+      opV2.src_agent = op.src_agent;
+      opV2.dst = op.dst;
+      opV2.dst_agent = op.dst_agent;
+      opV2.size = op.size;
+      opV2.dst_size = op.dst_size;
+      opV2.wait.function = op.wait.function;
+      opV2.wait.scope = op.wait.scope;
+      opV2.wait.addr = op.wait.addr;
+      opV2.wait.value = op.wait.value;
+      opV2.wait.mask = op.wait.mask;
+      opV2.signal.operation = op.signal.operation;
+      opV2.signal.scope = op.signal.scope;
+      opV2.signal.addr = op.signal.addr;
+      opV2.signal.data = op.signal.data;
+      hsaCopyOpsV2.push_back(opV2);
+    }
+    return rocrCopyBufferBatchV2(hsaCopyOpsV2, externalWaitEvents, outBatchSignals);
+  }
+#endif
   return rocrCopyBufferBatch(hsaCopyOps, externalWaitEvents, outBatchSignals);
 }
 
+namespace {
+// Per-type num_entries ceiling and chunking policy. v1 never chunks: a group larger
+// than its historical uint16_t field just truncates, matching today's behavior
+// unchanged. v2 chunks a group at the documented per-type ceiling instead.
+template <typename OpT>
+struct BatchOpTraits {
+  static constexpr uint32_t kVersion = HSA_AMD_MEMORY_COPY_OP_VERSION;
+  static constexpr size_t kMaxMulti = 0;      // 0 = never chunk
+  static constexpr size_t kMaxBroadcast = 0;
+  static constexpr size_t kMaxIndirect = 0;
+};
+
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+template <>
+struct BatchOpTraits<hsa_amd_memory_copy_op_v2_t> {
+  static constexpr uint32_t kVersion = HSA_AMD_MEMORY_COPY_OP_V2_VERSION;
+  static constexpr size_t kMaxMulti = HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES;
+  // BROADCAST and RECT keep their v1 bound of 65535 regardless of version (hsa_ext_amd.h).
+  static constexpr size_t kMaxBroadcast = std::numeric_limits<uint16_t>::max();
+  static constexpr size_t kMaxIndirect = HSA_AMD_MEMORY_COPY_OP_V2_MAX_INDIRECT_ENTRIES;
+};
+#endif
+
+// Emits one op per chunk of up to maxEntries items (0 = always a single op, matching
+// v1's historical truncating-cast behavior). fill(op, offset, count) sets num_entries
+// and offsets every *_list pointer by `offset`.
+template <typename OpT, typename FillFn>
+void EmitChunkedEntries(std::vector<OpT>& finalOps, const OpT& tmpl, size_t total,
+                        size_t maxEntries, FillFn&& fill) {
+  if (maxEntries == 0 || total <= maxEntries) {
+    OpT op = tmpl;
+    fill(op, size_t{0}, total);
+    finalOps.push_back(op);
+    return;
+  }
+  for (size_t offset = 0; offset < total; offset += maxEntries) {
+    const size_t count = std::min(maxEntries, total - offset);
+    OpT op = tmpl;
+    fill(op, offset, count);
+    finalOps.push_back(op);
+  }
+}
+}  // namespace
+
 // ================================================================================================
-bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_op_t>& copyOps,
-                                         const std::vector<hsa_signal_t>* externalWaitEvents,
-                                         std::vector<ProfilingSignal*>* outBatchSignals) const {
+template <typename OpT>
+bool DmaBlitManager::rocrCopyBufferBatchImpl(const std::vector<OpT>& copyOps,
+                                             const std::vector<hsa_signal_t>* externalWaitEvents,
+                                             std::vector<ProfilingSignal*>* outBatchSignals) const {
 
   if (copyOps.empty()) {
     return true;
@@ -849,9 +925,9 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
   // Group ops by engine type so each engine group gets its own completion signal.
   // Only SdmaD2H(1), SdmaH2D(2), SdmaD2D(3) are used; size must cover max index + 1.
   constexpr size_t kNumCopyOpBins = HwQueueEngine::SdmaD2D + 1;
-  std::vector<hsa_amd_memory_copy_op_t> engineOps[kNumCopyOpBins];
+  std::vector<OpT> engineOps[kNumCopyOpBins];
   // Ops with a wait or signal are submitted as-is; merging would change their scope.
-  std::vector<std::pair<HwQueueEngine, hsa_amd_memory_copy_op_t>> waitSignalOps;
+  std::vector<std::pair<HwQueueEngine, OpT>> waitSignalOps;
 
   for (const auto& op : copyOps) {
     HwQueueEngine engine;
@@ -888,7 +964,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
   std::vector<ProfilingSignal*> groupSignals;
 
   // Assigns one completion signal per op and submits the ops in chunks
-  auto submitOps = [&](std::vector<hsa_amd_memory_copy_op_t>& finalOps, HwQueueEngine engine) {
+  auto submitOps = [&](std::vector<OpT>& finalOps, HwQueueEngine engine) {
     // Submit in chunks so a capped signal ring never waits on a signal of an unsubmitted op.
     const size_t chunk = std::max<size_t>(gpu().Barriers().MaxUnsubmittedSignals(), 1);
     for (size_t first = 0; first < finalOps.size(); first += chunk) {
@@ -900,21 +976,22 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
 
       for (size_t i = first; i < last; ++i) {
         const auto& op = finalOps[i];
+        const size_t numEntries = op.num_entries;
         if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST) {
-          for (uint32_t d = 0; d < op.num_entries; ++d) {
+          for (size_t d = 0; d < numEntries; ++d) {
             ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
-                    "HSA BatchCopy Broadcast [%u/%u] engineOp=%s, src=%p, dst=%p, "
+                    "HSA BatchCopy Broadcast [%zu/%zu] engineOp=%s, src=%p, dst=%p, "
                     "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
-                    d + 1, op.num_entries, EngineOpName(engine), op.src, op.dst_list[d], op.size,
+                    d + 1, numEntries, EngineOpName(engine), op.src, op.dst_list[d], op.size,
                     (wait_events.size() != 0) ? wait_events[0].handle : 0,
                     op.completion_signal.handle);
           }
         } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP) {
-          for (uint32_t d = 0; d < op.num_entries; ++d) {
+          for (size_t d = 0; d < numEntries; ++d) {
             ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
-                    "HSA BatchCopy Swap [%u/%u] engineOp=%s, addr_a=%p, addr_b=%p, "
+                    "HSA BatchCopy Swap [%zu/%zu] engineOp=%s, addr_a=%p, addr_b=%p, "
                     "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
-                    d + 1, op.num_entries, EngineOpName(engine), op.src_list[d], op.dst_list[d],
+                    d + 1, numEntries, EngineOpName(engine), op.src_list[d], op.dst_list[d],
                     op.size_list[d], (wait_events.size() != 0) ? wait_events[0].handle : 0,
                     op.completion_signal.handle);
           }
@@ -925,21 +1002,21 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
               (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC)   ? "Src"
               : (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST) ? "Dst"
                                                                         : "SrcDst";
-          for (uint32_t d = 0; d < op.num_entries; ++d) {
+          for (size_t d = 0; d < numEntries; ++d) {
             ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
-                    "HSA BatchCopy Indirect%s [%u/%u] engineOp=%s, dst=%p, src=%p, "
+                    "HSA BatchCopy Indirect%s [%zu/%zu] engineOp=%s, dst=%p, src=%p, "
                     "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
-                    indirect_kind, d + 1, op.num_entries, EngineOpName(engine), op.dst_list[d],
+                    indirect_kind, d + 1, numEntries, EngineOpName(engine), op.dst_list[d],
                     op.src_list[d], op.size_list[d],
                     (wait_events.size() != 0) ? wait_events[0].handle : 0,
                     op.completion_signal.handle);
           }
-        } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR && op.num_entries > 0) {
-          for (uint32_t d = 0; d < op.num_entries; ++d) {
+        } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR && numEntries > 0) {
+          for (size_t d = 0; d < numEntries; ++d) {
             ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
-                    "HSA BatchCopy Multi [%u/%u] engineOp=%s, src=%p, dst=%p, "
+                    "HSA BatchCopy Multi [%zu/%zu] engineOp=%s, src=%p, dst=%p, "
                     "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
-                    d + 1, op.num_entries, EngineOpName(engine), op.src_list[d], op.dst_list[d],
+                    d + 1, numEntries, EngineOpName(engine), op.src_list[d], op.dst_list[d],
                     op.size_list[d], (wait_events.size() != 0) ? wait_events[0].handle : 0,
                     op.completion_signal.handle);
           }
@@ -954,13 +1031,28 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
         }
       }
 
-      status =
-          Hsa::memory_async_batch_copy(finalOps.data() + first, static_cast<uint32_t>(last - first),
-                                       wait_events.size(), wait_events.data());
+      size_t failIndex = std::numeric_limits<size_t>::max();
+      if constexpr (std::is_same_v<OpT, hsa_amd_memory_copy_op_t>) {
+        status = Hsa::memory_async_batch_copy(finalOps.data() + first,
+                                              static_cast<uint32_t>(last - first),
+                                              wait_events.size(), wait_events.data());
+      } else {
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+        status = Hsa::memory_async_batch_copy_v2(finalOps.data() + first,
+                                                 static_cast<uint32_t>(last - first),
+                                                 wait_events.size(), wait_events.data(), &failIndex);
+#endif
+      }
 
       if (status != HSA_STATUS_SUCCESS) {
         for (size_t s = first; s < last; ++s) {
           gpu().Barriers().ResetCurrentSignal();
+        }
+        if constexpr (!std::is_same_v<OpT, hsa_amd_memory_copy_op_t>) {
+          if (failIndex != std::numeric_limits<size_t>::max()) {
+            LogPrintfError("HSA v2 batch copy failed with code %d for engine %d, fail_index=%zu",
+                           status, engine, failIndex);
+          }
         }
         LogPrintfError("HSA batch copy failed with code %d for engine %d", status, engine);
         // The next dispatch waits on the submitted chunks on the GPU; holds stay until then
@@ -993,7 +1085,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       }
     };
     struct BcastEntry {
-      hsa_amd_memory_copy_op_t tmpl;
+      OpT tmpl;
       std::vector<void*> dsts;
       std::vector<hsa_agent_t> dst_agents;
     };
@@ -1078,7 +1170,8 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
     // multi bucket + one per populated indirect-mode bucket.
     multiStore.reserve(1 + 1 + indirectPending.size());
 
-    std::vector<hsa_amd_memory_copy_op_t> finalOps;
+    std::vector<OpT> finalOps;
+    using Traits = BatchOpTraits<OpT>;
 
     // --- Emit SWAP batch ---
     if (!swapPending.srcs.empty()) {
@@ -1087,8 +1180,8 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       if (has_asymmetric) {
         // Asymmetric: one scalar op per entry.
         for (size_t i = 0; i < swapPending.srcs.size(); ++i) {
-          hsa_amd_memory_copy_op_t swap = {};
-          swap.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
+          OpT swap = {};
+          swap.version = Traits::kVersion;
           swap.type = HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP;
           swap.src_agent = swapSrcAgent;
           swap.src = swapPending.srcs[i];
@@ -1100,36 +1193,41 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
           finalOps.push_back(swap);
         }
       } else {
-        // Symmetric: one multi-entry op.
+        // Symmetric: one multi-entry op, chunked under the per-type ceiling.
         multiStore.push_back(std::move(swapPending));
         auto& stored = multiStore.back();
 
-        hsa_amd_memory_copy_op_t swap = {};
-        swap.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
-        swap.type = HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP;
-        swap.src_agent = swapSrcAgent;
-        swap.src_list = stored.srcs.data();
-        swap.dst_list = stored.dsts.data();
-        swap.dst_agent_list = stored.dst_agents.data();
-        swap.size_list = stored.sizes.data();
-        swap.num_entries = static_cast<uint16_t>(stored.srcs.size());
-        finalOps.push_back(swap);
+        OpT tmpl = {};
+        tmpl.version = Traits::kVersion;
+        tmpl.type = HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP;
+        tmpl.src_agent = swapSrcAgent;
+        EmitChunkedEntries(finalOps, tmpl, stored.srcs.size(), Traits::kMaxMulti,
+                          [&](OpT& op, size_t offset, size_t count) {
+                            op.src_list = stored.srcs.data() + offset;
+                            op.dst_list = stored.dsts.data() + offset;
+                            op.dst_agent_list = stored.dst_agents.data() + offset;
+                            op.size_list = stored.sizes.data() + offset;
+                            op.num_entries = count;
+                          });
       }
     }
 
     // --- Emit LINEAR / BROADCAST batches ---
-    for (auto& [bcast_key, broadcast_entry] : broadcast_groups) {
+    for (auto& bcast_pair : broadcast_groups) {
+      auto& broadcast_entry = bcast_pair.second;
       if (broadcast_entry.dsts.size() > 1) {
-        hsa_amd_memory_copy_op_t bcast = {};
-        bcast.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
-        bcast.type = HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST;
-        bcast.src = broadcast_entry.tmpl.src;
-        bcast.src_agent = linear_src_agent;
-        bcast.dst_list = broadcast_entry.dsts.data();
-        bcast.dst_agent_list = broadcast_entry.dst_agents.data();
-        bcast.num_entries = static_cast<uint16_t>(broadcast_entry.dsts.size());
-        bcast.size = broadcast_entry.tmpl.size;
-        finalOps.push_back(bcast);
+        OpT tmpl = {};
+        tmpl.version = Traits::kVersion;
+        tmpl.type = HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST;
+        tmpl.src = broadcast_entry.tmpl.src;
+        tmpl.src_agent = linear_src_agent;
+        tmpl.size = broadcast_entry.tmpl.size;
+        EmitChunkedEntries(finalOps, tmpl, broadcast_entry.dsts.size(), Traits::kMaxBroadcast,
+                          [&](OpT& op, size_t offset, size_t count) {
+                            op.dst_list = broadcast_entry.dsts.data() + offset;
+                            op.dst_agent_list = broadcast_entry.dst_agents.data() + offset;
+                            op.num_entries = count;
+                          });
       } else {
         for (size_t i = 0; i < broadcast_entry.dsts.size(); ++i) {
           linear_pending.srcs.push_back(const_cast<void*>(broadcast_entry.tmpl.src));
@@ -1144,19 +1242,21 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       multiStore.push_back(std::move(linear_pending));
       auto& stored = multiStore.back();
 
-      hsa_amd_memory_copy_op_t multi = {};
-      multi.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
-      multi.type = HSA_AMD_MEMORY_COPY_OP_LINEAR;
-      multi.src_list = stored.srcs.data();
-      multi.src_agent = linear_src_agent;
-      multi.dst_list = stored.dsts.data();
-      multi.dst_agent_list = stored.dst_agents.data();
-      multi.size_list = stored.sizes.data();
-      multi.num_entries = static_cast<uint16_t>(stored.srcs.size());
-      finalOps.push_back(multi);
+      OpT tmpl = {};
+      tmpl.version = Traits::kVersion;
+      tmpl.type = HSA_AMD_MEMORY_COPY_OP_LINEAR;
+      tmpl.src_agent = linear_src_agent;
+      EmitChunkedEntries(finalOps, tmpl, stored.srcs.size(), Traits::kMaxMulti,
+                        [&](OpT& op, size_t offset, size_t count) {
+                          op.src_list = stored.srcs.data() + offset;
+                          op.dst_list = stored.dsts.data() + offset;
+                          op.dst_agent_list = stored.dst_agents.data() + offset;
+                          op.size_list = stored.sizes.data() + offset;
+                          op.num_entries = count;
+                        });
     } else if (linear_pending.srcs.size() == 1) {
-      hsa_amd_memory_copy_op_t linear = {};
-      linear.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
+      OpT linear = {};
+      linear.version = Traits::kVersion;
       linear.type = HSA_AMD_MEMORY_COPY_OP_LINEAR;
       linear.src = linear_pending.srcs[0];
       linear.src_agent = linear_src_agent;
@@ -1175,16 +1275,18 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       multiStore.push_back(std::move(bucket.pending));
       auto& stored = multiStore.back();
 
-      hsa_amd_memory_copy_op_t indirect = {};
-      indirect.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
-      indirect.type = type;
-      indirect.src_agent = bucket.src_agent;
-      indirect.src_list = stored.srcs.data();
-      indirect.dst_list = stored.dsts.data();
-      indirect.dst_agent_list = stored.dst_agents.data();
-      indirect.size_list = stored.sizes.data();
-      indirect.num_entries = static_cast<uint16_t>(stored.srcs.size());
-      finalOps.push_back(indirect);
+      OpT tmpl = {};
+      tmpl.version = Traits::kVersion;
+      tmpl.type = type;
+      tmpl.src_agent = bucket.src_agent;
+      EmitChunkedEntries(finalOps, tmpl, stored.srcs.size(), Traits::kMaxIndirect,
+                        [&](OpT& op, size_t offset, size_t count) {
+                          op.src_list = stored.srcs.data() + offset;
+                          op.dst_list = stored.dsts.data() + offset;
+                          op.dst_agent_list = stored.dst_agents.data() + offset;
+                          op.size_list = stored.sizes.data() + offset;
+                          op.num_entries = count;
+                        });
     }
 
     if (!finalOps.empty() && !submitOps(finalOps, engine)) {
@@ -1195,7 +1297,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
   // Waits may depend on lower-index entries, so these keep the input order across engines
   for (size_t first = 0; first < waitSignalOps.size();) {
     const HwQueueEngine engine = waitSignalOps[first].first;
-    std::vector<hsa_amd_memory_copy_op_t> run;
+    std::vector<OpT> run;
     for (; first < waitSignalOps.size() && waitSignalOps[first].first == engine; ++first) {
       run.push_back(waitSignalOps[first].second);
     }
@@ -1219,6 +1321,22 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
   gpu().setFenceDirty(false);
   return true;
 }
+
+// ================================================================================================
+bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_op_t>& copyOps,
+                                         const std::vector<hsa_signal_t>* externalWaitEvents,
+                                         std::vector<ProfilingSignal*>* outBatchSignals) const {
+  return rocrCopyBufferBatchImpl(copyOps, externalWaitEvents, outBatchSignals);
+}
+
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+// ================================================================================================
+bool DmaBlitManager::rocrCopyBufferBatchV2(const std::vector<hsa_amd_memory_copy_op_v2_t>& copyOps,
+                                           const std::vector<hsa_signal_t>* externalWaitEvents,
+                                           std::vector<ProfilingSignal*>* outBatchSignals) const {
+  return rocrCopyBufferBatchImpl(copyOps, externalWaitEvents, outBatchSignals);
+}
+#endif
 
 // ================================================================================================
 // Get Staging or Pinned memory buffer
