@@ -20,6 +20,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 */
 
+#include <optional>
 #include "../commons.h"
 #include "roc_decoder.h"
 
@@ -66,9 +67,17 @@ RocDecoder::RocDecoder(RocDecoderCreateInfo& decoder_create_info): va_video_deco
 }
 
  RocDecoder::~RocDecoder() {
-    // The interop memory belongs to the decoder's device. If it can't be made current, still try
-    // to free it; the guard has logged the failure.
-    DeviceGuard device_guard(device_id_);
+    // The interop memory belongs to the decoder's device. Switch only when there is some to free:
+    // a decoder that never imported a frame (or failed to initialize, e.g. on an invalid device)
+    // has none. If the device can't be made current, still try to free it; the guard has logged
+    // the failure.
+    std::optional<DeviceGuard> device_guard;
+    for (const auto &interop : hip_interop_) {
+        if (interop.hip_mapped_device_mem != nullptr || interop.hip_ext_mem != nullptr) {
+            device_guard.emplace(device_id_);
+            break;
+        }
+    }
     // clean up the VA-API/HIP interop memories
     for(auto i = 0; i < hip_interop_.size(); i++) {
         if (hip_interop_[i].hip_mapped_device_mem != nullptr) {

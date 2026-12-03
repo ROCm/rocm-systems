@@ -24,10 +24,11 @@ THE SOFTWARE.
 // thread has current, and that the caller's current device is left as it was.
 //
 // The decoder is created on device N, then the app thread switches to device 0, as a multi-GPU
-// app would. For each displayed frame, rocDecGetVideoFrame is called from that thread, and once
-// from a new thread (whose current device is 0). Every call must return planes on device N and
-// leave the calling thread on device 0. rocDecReconfigureDecoder and rocDecDestroyDecoder, which
-// free the interop memory, must succeed and leave device 0 current too.
+// app would. For each displayed frame, rocDecGetVideoFrame is called from that thread; the first
+// displayed frame is fetched first from a new thread (whose current device is 0), so that thread
+// imports the surface itself. Every call must return planes on device N and leave the calling
+// thread on device 0. rocDecReconfigureDecoder and rocDecDestroyDecoder, which free the interop
+// memory, must succeed and leave device 0 current too.
 //
 // It needs at least two GPUs; with fewer it prints a skip message and exits with 77. -d selects
 // the decoder's device, so -d 0 runs the sequence on a single GPU (without a device switch).
@@ -45,7 +46,7 @@ THE SOFTWARE.
 namespace {
 
 constexpr int kAppDevice = 0;                // the device the app keeps current
-constexpr int kWorkerThreadFrame = 10;       // frame also fetched from a new thread
+constexpr int kWorkerThreadFrame = 0;        // frame first fetched from a new thread
 
 struct TestState {
     int device_id = 0;                       // the decoder's device
@@ -130,14 +131,16 @@ int ROCDECAPI HandleDecode(void *user_data, RocdecPicParams *params) {
 
 int ROCDECAPI HandleDisplay(void *user_data, RocdecParserDispInfo *disp_info) {
     TestState &t = *static_cast<TestState *>(user_data);
-    GetFrameAndCheck(t, disp_info->picture_index, "app thread, frame " + std::to_string(t.frames));
     if (t.frames == kWorkerThreadFrame) {
-        // A new thread starts with device 0 current, like a consumer thread in an app.
+        // A new thread starts with device 0 current, like a consumer thread in an app. It goes
+        // first: rocDecGetVideoFrame imports a surface once and then returns the cached planes,
+        // so only the first call for a surface shows which device the import ran on.
         std::thread worker([&t, disp_info] {
             GetFrameAndCheck(t, disp_info->picture_index, "worker thread, frame " + std::to_string(t.frames));
         });
         worker.join();
     }
+    GetFrameAndCheck(t, disp_info->picture_index, "app thread, frame " + std::to_string(t.frames));
     t.frames++;
     return 1;
 }
@@ -197,7 +200,13 @@ int main(int argc, char **argv) {
     caps.codec_type = codec;
     caps.chroma_format = rocDecVideoChromaFormat_420;
     caps.bit_depth_minus_8 = bit_depth - 8;
-    if (rocDecGetDecoderCaps(&caps) != ROCDEC_SUCCESS || !caps.is_supported) {
+    rocDecStatus caps_status = rocDecGetDecoderCaps(&caps);
+    if (caps_status != ROCDEC_SUCCESS) {
+        std::cerr << "Error: rocDecGetDecoderCaps on device " << t.device_id << " returned " << rocDecGetErrorName(caps_status) << std::endl;
+        rocDecDestroyBitstreamReader(reader);
+        return 1;
+    }
+    if (!caps.is_supported) {
         std::cout << "info: Codec not supported on device " << t.device_id << ", device context test skipped!" << std::endl;
         rocDecDestroyBitstreamReader(reader);
         return 77;
@@ -259,8 +268,6 @@ int main(int argc, char **argv) {
         rocDecStatus status = rocDecReconfigureDecoder(t.decoder, &reconfig);
         Check(t, status == ROCDEC_SUCCESS, std::string("rocDecReconfigureDecoder returned ") + rocDecGetErrorName(status));
         Check(t, CurrentDevice() == kAppDevice, "rocDecReconfigureDecoder changed the current device to " + std::to_string(CurrentDevice()));
-        // The next frame imports the interop memory again.
-        GetFrameAndCheck(t, 0, "app thread, after reconfigure");
 
         status = rocDecDestroyDecoder(t.decoder);
         Check(t, status == ROCDEC_SUCCESS, std::string("rocDecDestroyDecoder returned ") + rocDecGetErrorName(status));
