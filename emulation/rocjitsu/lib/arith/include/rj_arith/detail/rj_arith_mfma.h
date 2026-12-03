@@ -402,6 +402,7 @@ int rj_arith_v_mfma_i32_32x32x32_i8_w64(uint64_t flags, uint64_t controls, uint3
 // M*K*batch/128 VGPRs each, C and D use M*M*batch/64; each pointer addresses 64 words.
 // CBSZ 0..4 broadcasts A blocks; reserved 5..7 retain identity, and ABID wraps
 // within the chosen block count. BLGP 0..7 selects the legacy B lane permutation.
+// The gfx950 32x32x8 and 16x16x16 FP16 forms ignore BLGP.
 // For gfx950 BF16 instructions, set RJ_ARITH_FP16_OVFL to saturate finite FP32
 // overflow. Infinities from source operands are preserved.
 // gfx942 approximate arithmetic ignores FP16_OVFL, preserving its legacy policy.

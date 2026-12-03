@@ -105,6 +105,9 @@ For example, `blgp:4` broadcasts B from lanes 0–15 on a batched FP32 MFMA.
 A pending load into B in lane 8 requires a wait. A load in lane 40 can still be
 outstanding when the MFMA issues.
 
+On gfx950, the single-batch `16x16x16` and `32x32x8` FP16 MFMA forms ignore
+`blgp` and read B from every lane.
+
 On gfx908, the emulator splits the wave into 2^CBSZ equal lane ranges and
 broadcasts A from range ABID. AMD's matrix calculator instead groups adjacent
 blocks of the instruction's M lanes. The two mappings differ for batched 4×4

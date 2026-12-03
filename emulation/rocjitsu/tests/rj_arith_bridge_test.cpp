@@ -20726,6 +20726,41 @@ TEST(ArithBridgeTest, Gfx942SmfmacFp16OvflSanitizesExactAndLeavesApproximateUnch
   }
 }
 
+TEST(ArithBridgeTest, Gfx950SingleBatchF16MfmaIgnoresBlgp) {
+  // MI355X D[0][0] with A and B lane groups weighted 1, 2, 4, 8.
+  for (const auto [opcode, expected] : {std::pair{cdna4::kVMfmaF3216x16x16F16Vop3pMfma, 340.0f},
+                                        std::pair{cdna4::kVMfmaF3232x32x8F16Vop3pMfma, 68.0f}}) {
+    SCOPED_TRACE(opcode);
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {ArithmeticSemantics::Loose}, 32);
+    ASSERT_NE(fixture.wave, nullptr);
+    const auto base = fixture.base();
+    constexpr std::array<uint32_t, 4> lane_groups{0x3c003c00, 0x40004000, 0x44004400, 0x48004800};
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      for (uint32_t reg : {0u, 1u, 4u, 5u}) {
+        fixture.cu->write_vgpr(base + reg, lane, lane_groups[lane / 16]);
+      }
+    }
+    for (uint8_t blgp = 0; blgp < 8; ++blgp) {
+      SCOPED_TRACE(blgp);
+      const auto words = cdna4::build_vop3p_mfma(
+          opcode, {.vdst = 16, .src0 = 256, .src1 = 260, .src2 = 128, .blgp = blgp});
+      auto decoded = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(decoded.succeeded());
+      fixture.recorder->reads.clear();
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(decoded.value().get(), *fixture.wave).succeeded());
+      std::array<uint64_t, 2> b_lanes{};
+      for (const auto &read : fixture.recorder->reads) {
+        if (read.reg == base + 4 || read.reg == base + 5) {
+          b_lanes[read.reg - (base + 4)] |= read.lanes;
+        }
+      }
+      EXPECT_EQ(b_lanes, (std::array<uint64_t, 2>{~uint64_t{0}, ~uint64_t{0}}));
+      EXPECT_EQ(fixture.cu->read_vgpr(base + 16, 0), std::bit_cast<uint32_t>(expected));
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Gfx950SingleBatchI8MfmaIsolationAndReadMasks) {
   for (bool cdna4 : {false, true}) {
     const auto arch = cdna4 ? rocjitsu::IsaFamily::Cdna4 : rocjitsu::IsaFamily::Cdna3;

@@ -6549,6 +6549,17 @@ TEST(MemoryWaitExecutionTest, Gfx950SingleBatchI8MfmaReadsBothFullOperands) {
                              cdna4::kVMfmaI3216x16x64I8Vop3pMfma);
 }
 
+TEST(MemoryWaitExecutionTest, Gfx950SingleBatchF16MfmaReadsFullB) {
+  for (const auto opcode :
+       {cdna4::kVMfmaF3216x16x16F16Vop3pMfma, cdna4::kVMfmaF3232x32x8F16Vop3pMfma}) {
+    SCOPED_TRACE(opcode);
+    check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna4, 0, 0, 4, {~uint64_t{0}, ~uint64_t{0}},
+                               opcode);
+  }
+  check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna4, 0, 0, 4, {~uint64_t{0}, 0xffff},
+                             cdna4::kVMfmaF3216x16x44bF16Vop3pMfma);
+}
+
 TEST(MemoryWaitExecutionTest, MfmaBBroadcastChecksFixedLaneGroups) {
   // CDNA4 ISA (5-August-2025), section 7.1.6.3, Table 29, and the AMD matrix
   // calculator's BLGP table (including selector 7). Fixed expectations keep

@@ -9407,10 +9407,16 @@ def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
                     or (arch in ('cdna3', 'cdna4') and batched)
                     else 0
                 )
+                blgp = 'static_cast<uint8_t>(inst_.blgp)'
+                if arch == 'cdna4' and name in (
+                    'VMfmaF3232x32x8F16Vop3pMfma',
+                    'VMfmaF3216x16x16F16Vop3pMfma',
+                ):
+                    blgp = '0'
                 assert (
                     'return {static_cast<uint8_t>(inst_.cbsz), '
-                    'static_cast<uint8_t>(inst_.abid), '
-                    f'static_cast<uint8_t>(inst_.blgp), {block_lanes}, {str(gfx950_f32).lower()}'
+                    f'static_cast<uint8_t>(inst_.abid), {blgp}, '
+                    f'{block_lanes}, {str(gfx950_f32).lower()}'
                 ) in ' '.join(body.split())
     assert broadcast_forms > 80
 

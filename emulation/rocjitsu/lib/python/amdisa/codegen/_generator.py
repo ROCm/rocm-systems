@@ -12387,11 +12387,17 @@ class CodeGenerator:
                                     or gfx950_f32
                                     or (arch in ('cdna3', 'cdna4') and mfma_blocks > 1)
                                 )
+                                blgp = 'static_cast<uint8_t>(inst_.blgp)'
+                                if arch == 'cdna4' and inst.name in (
+                                    'V_MFMA_F32_32X32X8_F16',
+                                    'V_MFMA_F32_16X16X16_F16',
+                                ):
+                                    blgp = '0'
                                 public_members.append(
                                     cgen.Line(
                                         'amdgpu::MfmaBroadcast mfma_broadcast() const {'
                                         'return {static_cast<uint8_t>(inst_.cbsz), '
-                                        'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
+                                        f'static_cast<uint8_t>(inst_.abid), {blgp}, '
                                         f'{rows if adjacent_blocks else 0}, {str(gfx950_f32).lower()}'
                                         '};}'
                                     )
