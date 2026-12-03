@@ -1,0 +1,6 @@
+wave.dispatched_wavefronts:
+  name: WGP Dispatched Wavefronts
+  formula: AVG(SQ_WAVES_sum)
+  unit: Wavefronts
+  description: >-
+    Total wavefronts dispatched.

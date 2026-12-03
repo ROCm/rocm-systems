@@ -171,6 +171,9 @@ UNIT_VARIANTS["gfx120x"] = {
     "9.2.0": ("Total Requests", "(Count + $normUnit)"),
     "11.3.0": ("Total Requests", "(Count + $normUnit)"),
 }
+UNIT_VARIANTS["gfx110x"] = {
+    "7.2.4": UNIT_VARIANTS["gfx120x"]["7.2.4"],
+}
 UNIT_VARIANTS["gfx1250"] = {
     "2.1.17": ("Active WGPs", "WGPs per Cycle"),
     "3.4.0": ("LDS Load Requests", "(Requests + $normUnit)"),

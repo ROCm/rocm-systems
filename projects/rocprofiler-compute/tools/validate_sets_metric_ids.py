@@ -122,6 +122,7 @@ def validate() -> list[str]:
     perfmon_configs = load_perfmon_configs()
     gpu_series_map = load_gpu_series_mapping()
     shared_arch_expansions = {
+        "gfx110x": ["gfx1100"],
         "gfx115x": ["gfx1150", "gfx1151", "gfx1152", "gfx1153"],
         "gfx120x": ["gfx1200", "gfx1201"],
     }

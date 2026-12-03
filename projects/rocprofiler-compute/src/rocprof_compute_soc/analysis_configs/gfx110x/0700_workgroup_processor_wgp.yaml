@@ -1,0 +1,102 @@
+Panel Config:
+  id: 700
+  alias: wgp
+  title: Workgroup Processor (WGP)
+  data source:
+  - metric_table:
+      id: 702
+      title: Wavefront Launch Stats
+      header:
+        metric: Metric
+        avg: Avg
+        min: Min
+        max: Max
+        unit: Unit
+      metric:
+        Grid Size:
+          avg: AVG(Grid_Size)
+          min: MIN(Grid_Size)
+          max: MAX(Grid_Size)
+          unit: Work-items
+        Workgroup Size:
+          avg: AVG(Workgroup_Size)
+          min: MIN(Workgroup_Size)
+          max: MAX(Workgroup_Size)
+          unit: Work-items
+        VGPRs:
+          avg: AVG(Arch_VGPR)
+          min: MIN(Arch_VGPR)
+          max: MAX(Arch_VGPR)
+          unit: Registers
+        SGPRs:
+          avg: AVG(SGPR)
+          min: MIN(SGPR)
+          max: MAX(SGPR)
+          unit: Registers
+        LDS Allocation:
+          avg: AVG(LDS_Per_Workgroup)
+          min: MIN(LDS_Per_Workgroup)
+          max: MAX(LDS_Per_Workgroup)
+          unit: Bytes
+        Scratch Allocation:
+          avg: AVG(Scratch_Per_Workitem)
+          min: MIN(Scratch_Per_Workitem)
+          max: MAX(Scratch_Per_Workitem)
+          unit: Bytes per Work-item
+  - metric_table:
+      id: 703
+      title: Wavefront Dispatch
+      header:
+        metric: Metric
+        avg: Avg
+        min: Min
+        max: Max
+        unit: Unit
+      metric:
+        Dispatched Waves:
+          avg: AVG(SQ_WAVES_sum)
+          min: MIN(SQ_WAVES_sum)
+          max: MAX(SQ_WAVES_sum)
+          unit: Wavefronts
+        Dispatched Threads:
+          avg: None
+          min: None
+          max: None
+          unit: Threads
+  - metric_table:
+      id: 708
+      title: VALU Instruction Mix
+      header:
+        metric: Metric
+        value: Avg
+        unit: Unit
+      metric:
+        SQ_INSTS_VALU:
+          value: ROUND(SUM(SQ_INSTS_VALU_sum), 0)
+          unit: Instructions
+          peak: None
+          pct_of_peak: false
+  metrics_description:
+    Dispatched Threads: >-
+      Total work-items dispatched.
+    Dispatched Waves: >-
+      Total wavefronts dispatched.
+    Grid Size: >-
+      Number of work-items in the dispatch grid, from dispatch metadata.
+    LDS Allocation: >-
+      Bytes of LDS allocated per workgroup, from dispatch metadata.
+    SGPRs: >-
+      Scalar general-purpose registers allocated for the kernel, from
+      dispatch metadata. Allocation granularity can increase the reported
+      value above the compiler's request.
+    SQ_INSTS_VALU: >-
+      Raw vector arithmetic instruction count. This includes integer and
+      floating-point instructions and is not a FLOP count.
+    Scratch Allocation: >-
+      Bytes of scratch memory allocated per work-item, from dispatch metadata.
+    VGPRs: >-
+      Architectural vector general-purpose registers allocated for the kernel,
+      from dispatch metadata. Allocation granularity can increase the
+      reported value above the compiler's request.
+    Workgroup Size: >-
+      Number of work-items per workgroup, from dispatch metadata.

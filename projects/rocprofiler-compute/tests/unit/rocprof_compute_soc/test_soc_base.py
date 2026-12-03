@@ -27,6 +27,8 @@ from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
     canonical_config_arch,
+    load_yaml,
+    select_arch_counter_definitions,
 )
 from utils.utils_counter_defs import Collectables, extract_counters_and_variables
 
@@ -574,6 +576,39 @@ def test_every_metric_reads_one_pass(gpu_arch: str) -> None:
         f"{gpu_arch}: split these metrics into collectables "
         "(see the metric library README and tools/counter_grouping_inspector.py)"
     )
+
+
+def test_gfx1100_counter_selectors_and_reductions() -> None:
+    soc = offline_soc("gfx1100", [], membw_analysis=False)
+    soc.set_perfmon_config(mi_gpu_specs.get_perfmon_config("gfx1100"))
+    counters, _ = soc.detect_counters()
+    sdk_config = load_yaml(
+        config.rocprof_compute_home
+        / "rocprof_compute_soc"
+        / "profile_configs"
+        / "sdk_config.yaml"
+    )
+    selected = select_arch_counter_definitions(sdk_config, "gfx1100")
+    definitions = {
+        counter["name"]: counter["definitions"][0]
+        for counter in selected["rocprofiler-sdk"]["counters"]
+    }
+    for raw, (block, event) in {
+        "SQ_WAVES": ("SQ", 4),
+        "SQ_INSTS_VALU": ("SQ", 62),
+        "GL2C_MC_WRREQ": ("GL2C", 83),
+        "GL2C_EA_WRREQ_64B": ("GL2C", 85),
+        "GL2C_EA_RDREQ_32B": ("GL2C", 99),
+        "GL2C_EA_RDREQ_64B": ("GL2C", 100),
+        "GL2C_EA_RDREQ_96B": ("GL2C", 101),
+        "GL2C_EA_RDREQ_128B": ("GL2C", 102),
+    }.items():
+        alias = f"{raw}_sum"
+        assert alias in counters
+        assert definitions[raw]["block"] == block
+        assert definitions[raw]["event"] == event
+        assert definitions[alias]["expression"] == f"reduce({raw},sum)"
+    assert {"GRBM_COUNT", "GRBM_GUI_ACTIVE"} <= counters
 
 
 # =============================================================================

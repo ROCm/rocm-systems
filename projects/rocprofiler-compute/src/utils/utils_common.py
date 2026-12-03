@@ -71,6 +71,11 @@ def is_gfx9(gpu_arch: Optional[str]) -> bool:
     return bool(gpu_arch and gpu_arch.startswith("gfx9"))
 
 
+def is_gfx110x(gpu_arch: Optional[str]) -> bool:
+    """Return True if gpu_arch uses the RDNA 3 gfx110x configuration."""
+    return gpu_arch in {"gfx1100", "gfx110x"}
+
+
 def is_gfx115x(gpu_arch: Optional[str]) -> bool:
     """Return True if gpu_arch is a gfx115x (RDNA 3.5 APU) architecture."""
     return bool(gpu_arch and gpu_arch.startswith("gfx115"))
@@ -90,6 +95,8 @@ def canonical_config_arch(gpu_arch: Optional[str]) -> Optional[str]:
     """Map GPU architectures to the shared analysis-config directory name."""
     if gpu_arch is None:
         return None
+    if is_gfx110x(gpu_arch):
+        return "gfx110x"
     if is_gfx115x(gpu_arch):
         return "gfx115x"
     if is_gfx120x(gpu_arch):
