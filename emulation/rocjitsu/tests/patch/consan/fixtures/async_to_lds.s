@@ -23,7 +23,18 @@
     VECTOR_ADD v2, 0x10000, v2
   .endif
 #endif
-  global_load_async_to_lds_b\bits v2, v3, s[4:5]
+  .if \bits == 32
+    // Build a full global address for the vector-only form, including carry.
+    VECTOR_ADD v8, s4, v3
+    v_mov_b32 v9, s5
+    v_cmp_gt_u32 MASK_VCC, s4, v8
+    MASK_AND_SAVE MASK_PEER_SAVE, MASK_VCC
+    VECTOR_ADD v9, 1, v9
+    MASK_MOVE MASK_EXEC, MASK_PEER_SAVE
+    global_load_async_to_lds_b32 v2, v[8:9], off
+  .else
+    global_load_async_to_lds_b\bits v2, v3, s[4:5]
+  .endif
   s_wait_asynccnt 0
 .endm
 

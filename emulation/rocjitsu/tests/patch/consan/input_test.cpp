@@ -188,7 +188,7 @@ TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
     EXPECT_EQ(site.kind, AccessKind::Write);
     EXPECT_EQ(site.width, widths[i]);
     EXPECT_EQ(site.guest_size, 12u);
-    EXPECT_EQ(site.address_vgpr, 2u); // The global offset is in v3.
+    EXPECT_EQ(site.address_vgpr, 2u); // The global address is a separate operand.
     EXPECT_EQ(site.original_completion_wait, site.original_offset + 12);
     const SiteFacts &saved = decoded.value().sites[i];
     EXPECT_EQ(saved.prepared_guest_size, 12u);
