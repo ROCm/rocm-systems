@@ -33,6 +33,16 @@ install(
     TARGETS rdc_fake_amdsmi
     LIBRARY DESTINATION ${FAKE_GPU_TEST_DIR} COMPONENT ${TESTS_COMPONENT}
 )
+# A library that calls a function no library of this build defines, for the test of
+# RDC libraries from another build. Linked for lazy binding, with the undefined
+# function allowed, so that only the RDC loader's flags decide when it is noticed.
+add_library(rdc_other_build SHARED other_build.cc)
+target_link_options(rdc_other_build PRIVATE "LINKER:-z,lazy" "LINKER:-z,undefs")
+set_target_properties(rdc_other_build PROPERTIES INSTALL_RPATH "")
+install(
+    TARGETS rdc_other_build
+    LIBRARY DESTINATION ${FAKE_GPU_TEST_DIR} COMPONENT ${TESTS_COMPONENT}
+)
 
 # Stand-in for replies rdci cannot get from a well-behaved rdcd (RDC_FAKE_CLIENT_*), for
 # tests/ci/test_fake_gpu_rdci.py. Test-only like the fake and preloaded into rdci, it finds the

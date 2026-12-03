@@ -54,8 +54,9 @@ public:
 
   [[nodiscard]] amdgpu::VmTranslationResult translate(uint64_t address, std::size_t size,
                                                       amdgpu::VmAccessKind access) const override {
-    if (address >= unmapped_base_)
+    if (address >= unmapped_base_) {
       return {.outcome = amdgpu::VmAccessOutcome::Faulted, .translation = {}};
+    }
     return identity_.translate(address, size, access);
   }
 
@@ -69,8 +70,9 @@ private:
 class ScalarBufferHarness {
 public:
   ~ScalarBufferHarness() {
-    if (wf)
+    if (wf) {
       wf->halt();
+    }
   }
 
   void init(rocjitsu::IsaFamily arch, bool translated,
@@ -88,8 +90,9 @@ public:
     wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, 16);
     ASSERT_NE(wf, nullptr);
     if (translated) {
-      if (!translator)
+      if (!translator) {
         translator = std::make_shared<amdgpu::IdentityAddressSpaceTranslator>();
+      }
       const auto address_space = vm.register_address_space(
           0, std::move(translator), std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(mem));
       ASSERT_TRUE(address_space);
@@ -204,8 +207,9 @@ TEST_P(ScalarBufferInstructionTest, ScalarBufferLoadsZeroOnlyOutOfRangeDwords) {
     ScalarBufferHarness harness;
     ASSERT_NO_FATAL_FAILURE(harness.init(arch, translated));
     constexpr uint64_t base = 0x1000;
-    for (uint32_t i = 0; i < 32; ++i)
+    for (uint32_t i = 0; i < 32; ++i) {
       harness.mem.write32(base + 4 * i, 100 + i);
+    }
     for (uint32_t stride : {0u, 4u}) {
       const uint32_t records = stride ? 3 : 12;
       harness.write_sgpr(0, base);
@@ -220,8 +224,9 @@ TEST_P(ScalarBufferInstructionTest, ScalarBufferLoadsZeroOnlyOutOfRangeDwords) {
         harness.write_sgpr(3, 0);
       }
       for (uint32_t offset : {0u, 4u, 12u, 16u}) {
-        for (uint32_t i = 0; i < 4; ++i)
+        for (uint32_t i = 0; i < 4; ++i) {
           harness.write_sgpr(8 + i, 0xdeadbeef);
+        }
         // s_buffer_load_{dwordx4,b128} s[8:11], s[0:3], offset.
         const uint32_t null_offset =
             (arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2)
@@ -232,14 +237,16 @@ TEST_P(ScalarBufferInstructionTest, ScalarBufferLoadsZeroOnlyOutOfRangeDwords) {
                                                     : 0xf4280200u,
                                             offset | (gfx9() ? 0u : null_offset)};
         ASSERT_NO_FATAL_FAILURE(harness.execute(words));
-        for (uint32_t i = 0; i < 4; ++i)
+        for (uint32_t i = 0; i < 4; ++i) {
           EXPECT_EQ(harness.read_sgpr(8 + i), offset + i * 4 < 12 ? 100 + offset / 4 + i : 0)
               << "offset=" << offset << " stride=" << stride << " dword=" << i;
+        }
       }
     }
     // Fully out-of-bounds loads must not touch even an unmapped base address.
-    for (uint32_t i = 0; i < 4; ++i)
+    for (uint32_t i = 0; i < 4; ++i) {
       harness.write_sgpr(i, 0);
+    }
     const uint32_t null_offset =
         (arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2) ? 0xfa000000u
                                                                                    : 0xf8000000u;
@@ -248,16 +255,18 @@ TEST_P(ScalarBufferInstructionTest, ScalarBufferLoadsZeroOnlyOutOfRangeDwords) {
                                                 : 0xf4280200u,
                                         gfx9() ? 0u : null_offset};
     ASSERT_NO_FATAL_FAILURE(harness.execute(words));
-    for (uint32_t i = 0; i < 4; ++i)
+    for (uint32_t i = 0; i < 4; ++i) {
       EXPECT_EQ(harness.read_sgpr(8 + i), 0u);
+    }
   }
 }
 
 // Every case is a gfx90a hardware result: a DWORD only partly inside the buffer
 // reads zero.
 TEST_P(ScalarBufferInstructionTest, Gfx9LoadsZeroDwordsThatEndPastTheBuffer) {
-  if (!gfx9())
+  if (!gfx9()) {
     GTEST_SKIP() << "GFX9 scalar buffer bounds";
+  }
   struct Case {
     uint16_t opcode;
     uint32_t offset;
@@ -284,8 +293,9 @@ TEST_P(ScalarBufferInstructionTest, Gfx9LoadsZeroDwordsThatEndPastTheBuffer) {
     ScalarBufferHarness harness;
     ASSERT_NO_FATAL_FAILURE(harness.init(GetParam(), translated));
     constexpr uint64_t base = 0x1000;
-    for (uint32_t i = 0; i < 8; ++i)
+    for (uint32_t i = 0; i < 8; ++i) {
       harness.mem.write32(base + 4 * i, 100 + i);
+    }
     harness.write_sgpr(0, base);
     harness.write_sgpr(3, 0);
     for (const auto &test_case : cases) {
@@ -307,8 +317,9 @@ TEST_P(ScalarBufferInstructionTest, Gfx9LoadsZeroDwordsThatEndPastTheBuffer) {
 
 // A DWORD outside the buffer is not read, so it cannot fault on an unmapped page.
 TEST_P(ScalarBufferInstructionTest, Gfx9LoadSkipsOutOfRangeDwordOnUnmappedPage) {
-  if (!gfx9())
+  if (!gfx9()) {
     GTEST_SKIP() << "GFX9 scalar buffer bounds";
+  }
   constexpr uint64_t kUnmappedBase = 0x2000;
   ScalarBufferHarness harness;
   ASSERT_NO_FATAL_FAILURE(harness.init(GetParam(), /*translated=*/true,
@@ -417,11 +428,14 @@ TEST(RdnaAddrCalcTest, ScalarBufferLoadsMaskEachDwordAndHonorStride) {
     ASSERT_NE(wf, nullptr);
     const uint32_t sb = wf->sgpr_alloc().base;
     constexpr uint64_t base = 0xffff800000001000ull;
-    for (uint32_t stride : {0u, 4u}) {
+    for (uint32_t stride : {0u, 4u, 5u}) {
+      SCOPED_TRACE(testing::Message() << "stride=" << stride);
       cu->write_sgpr(sb, uint32_t(base));
       cu->write_sgpr(sb + 1, (uint32_t(base >> 32) & 0xffff) | (stride << 16));
-      // Both descriptors expose 12 bytes. A 16-byte load at offset 4
-      // must return two dwords from memory and two zero dwords.
+      // Every descriptor bounds the buffer at 12 bytes: the first two expose it
+      // directly, and three 5-byte records expose 15 bytes, which both gfx1100 and
+      // gfx1201 round down to whole DWORDs. A 16-byte load at offset 4 must return
+      // two dwords from memory and two zero dwords.
       cu->write_sgpr(sb + 2, stride ? 3 : 12);
       for (uint32_t offset : {0u, 4u, 12u, 16u}) {
         amdgpu::ScalarMemState state;
@@ -445,22 +459,51 @@ TEST(RdnaAddrCalcTest, ScalarBufferLoadsMaskEachDwordAndHonorStride) {
         EXPECT_EQ(state.load_dword_mask, offset == 0 ? 7u : offset == 4 ? 3u : 0u);
       }
     }
+    // Non-multiple-of-4 NUM_RECORDS rounds down to whole DWORDs on both RDNA3 and RDNA4.
+    cu->write_sgpr(sb + 1, uint32_t(base >> 32) & 0xffff);
+    for (uint32_t records : {0u, 1u, 3u, 4u, 5u, 7u, 8u, 11u, 12u}) {
+      cu->write_sgpr(sb + 2, records);
+      amdgpu::ScalarMemState state;
+      state.num_dwords = 4;
+      std::optional<uint64_t> address;
+      if (arch == rocjitsu::IsaFamily::Rdna3) {
+        rdna3::SmemMachineInst inst{};
+        inst.op = 10;
+        inst.offset = 0;
+        inst.soffset = rdna3::OPR_SMEM_OFFSET_NULL;
+        address = rdna3::smem_calculate_address(inst, *wf, &state);
+      } else {
+        rdna4::SmemMachineInst inst{};
+        inst.op = 18;
+        inst.ioffset = 0;
+        inst.soffset = rdna4::OPR_SMEM_OFFSET_NULL;
+        address = rdna4::smem_calculate_address(inst, *wf, &state);
+      }
+      ASSERT_TRUE(address);
+      const uint32_t full_dwords = std::min(4u, records / 4u);
+      const uint32_t expected_mask = (1u << full_dwords) - 1u;
+      EXPECT_EQ(state.load_dword_mask, expected_mask) << "records=" << records;
+    }
     if (arch == rocjitsu::IsaFamily::Rdna4) {
       cu->write_sgpr(sb + 1, uint32_t(base >> 32) & 0xffff);
-      cu->write_sgpr(sb + 2, 12);
-      for (uint32_t size : {1u, 2u}) {
-        for (uint32_t offset : {1u, 2u, 3u, 11u, 12u}) {
-          rdna4::SmemMachineInst inst{};
-          inst.op = size == 1 ? 24 : 26;
-          inst.ioffset = offset;
-          inst.soffset = rdna4::OPR_SMEM_OFFSET_NULL;
-          amdgpu::ScalarMemState state;
-          state.num_dwords = 1;
-          state.elem_size = size;
-          const auto address = rdna4::smem_calculate_address(inst, *wf, &state);
-          ASSERT_TRUE(address);
-          EXPECT_EQ(*address, (base + offset) & ~uint64_t(size - 1));
-          EXPECT_EQ(state.load_dword_mask, offset < 12 ? 1u : 0u);
+      for (uint32_t records : {2u, 3u, 4u, 5u, 12u}) {
+        cu->write_sgpr(sb + 2, records);
+        for (uint32_t size : {1u, 2u}) {
+          for (uint32_t offset : {0u, 1u, 2u, 3u, 4u, 11u, 12u}) {
+            rdna4::SmemMachineInst inst{};
+            inst.op = size == 1 ? 24 : 26;
+            inst.ioffset = offset;
+            inst.soffset = rdna4::OPR_SMEM_OFFSET_NULL;
+            amdgpu::ScalarMemState state;
+            state.num_dwords = 1;
+            state.elem_size = size;
+            const auto address = rdna4::smem_calculate_address(inst, *wf, &state);
+            ASSERT_TRUE(address);
+            EXPECT_EQ(*address, (base + offset) & ~uint64_t(size - 1));
+            const uint32_t aligned_offset = offset & ~(size - 1);
+            EXPECT_EQ(state.load_dword_mask, aligned_offset < (records & ~3u) ? 1u : 0u)
+                << "records=" << records << " size=" << size << " offset=" << offset;
+          }
         }
       }
     }
@@ -575,7 +618,9 @@ TEST(Gfx12AddrCalcTest, ScalarLoadsAlignEachComponentAndBufferSize) {
         if (buffer) {
           EXPECT_EQ(state.load_dword_mask, 1u);
           EXPECT_EQ(address(0x1000, size, 0, size + 1, state), 0x1000u + size);
-          EXPECT_EQ(state.load_dword_mask, size == 1 ? 1u : 0u);
+          // gfx1201 rounds the bound down to whole dwords, so a 2-byte buffer holds none.
+          EXPECT_EQ(state.load_dword_mask,
+                    size == 1 && arch == rocjitsu::IsaFamily::Cdna5 ? 1u : 0u);
           EXPECT_EQ(address(0x1000, 0, 0, size - 1, state), 0x1000u);
           EXPECT_EQ(state.load_dword_mask, 0u);
         }
