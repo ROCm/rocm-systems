@@ -284,9 +284,10 @@ static size_t rcclBcSingleNodeRingLLMaxBytes(const struct ncclComm* comm) {
   if (t == nullptr || comm->nRanks < 2) {
     return 0;
   }
-  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || comm->isMultiRankGpu || rcclCommHasSharedGpuRank(comm) ||
+  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || comm->isMultiRankGpu ||
       !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
-      ncclParamP2pDisable() || rcclCommHasPartitionRank(comm)) {
+      ncclParamP2pDisable() || comm->peerInfo == nullptr || rcclCommHasPartitionRank(comm) ||
+      rcclCommHasSharedGpuRank(comm)) {
     return 0;
   }
   if (t->bcSingleNodeRingLLBaseBytes == 0 || t->bcSingleNodeRingLLCapBytes == 0) {
