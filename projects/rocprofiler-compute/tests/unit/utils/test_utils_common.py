@@ -12,10 +12,10 @@ from collections import OrderedDict
 from pathlib import Path
 from unittest import mock
 
-import common
 import pytest
 
 import utils.utils_common as utils_common
+from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import canonical_config_arch
 
 LISTED_METRIC_IDS = ["0", "2", "2.1", "2.1.0", "2.1.1", "18", "18.1", "18.1.0", "18.2"]
@@ -736,7 +736,7 @@ def test_convert_metric_id_to_panel_info_edge_case_dot_only():
         utils_common.convert_metric_id_to_panel_info(".02")
 
 
-@pytest.mark.parametrize("gpu_arch", sorted(common.SUPPORTED_ARCHS))
+@pytest.mark.parametrize("gpu_arch", sorted(mi_gpu_specs.get_gpu_series_dict()))
 def test_get_arch_alias_to_panel_id_finds_template_aliases(gpu_arch):
     assert utils_common.get_arch_alias_to_panel_id(gpu_arch)
 
