@@ -61,9 +61,9 @@ if(HAS_AMD_QUEUE_CREATE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_target_properties(replacement-cleanup PROPERTIES ENABLE_EXPORTS ON)
     target_compile_definitions(replacement-cleanup PRIVATE AMD_INTERNAL_BUILD)
     target_link_libraries(
-        replacement-cleanup PRIVATE hsa-runtime64::hsa-runtime64
-                                    rocprofiler-register::rocprofiler-register-headers
-                                    ${CMAKE_DL_LIBS})
+        replacement-cleanup
+        PRIVATE hsa-runtime64::hsa-runtime64
+                rocprofiler-register::rocprofiler-register-headers ${CMAKE_DL_LIBS})
 
     rocprofiler_add_integration_execute_test(
         hsa-mask-intersection-native
@@ -81,8 +81,8 @@ if(HAS_AMD_QUEUE_CREATE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             rocprofv3-test-${app}
             COMMAND
                 $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --sys-trace -d
-                ${CMAKE_CURRENT_BINARY_DIR}/${app}-trace --output-format csv ${PRELOAD_ARGS}
-                -- $<TARGET_FILE:${app}>
+                ${CMAKE_CURRENT_BINARY_DIR}/${app}-trace --output-format csv
+                ${PRELOAD_ARGS} -- $<TARGET_FILE:${app}>
             ENVIRONMENT "ROCR_VISIBLE_DEVICES=0" ${mask_env}
             DEPENDS ${app}
             LABELS "integration-tests")
