@@ -83,6 +83,7 @@ CPU_SMOKE_TESTS = (
     "tests/test_rocm_extensions.py",
     "tests/test_comm_properties_facade.py",
     "tests/test_nvls_host_mode_config.py",
+    "tests/test_bindings_version.py",
 )
 
 # Optional GPU-backed modules; each self-skips without enough HIP devices.
@@ -91,6 +92,7 @@ GPU_SMOKE_TESTS = (
     "tests/test_group_window.py",
     "tests/test_window_flags.py",
     "tests/test_coll_config.py",
+    "tests/test_bindings_version.py",
 )
 
 
