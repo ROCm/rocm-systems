@@ -310,9 +310,7 @@ TEST_F(TopoMicrotest, GetSystemFromXml_CpuNicGinRmaAndDisabledNets) {
   EXPECT_NE(system->nodes[NET].nodes[0].net.pciId, system->nodes[NET].nodes[1].net.pciId);
 }
 
-// NCCL 2.32.6 keeps the NUMA id in bits 55:48 of a NIC's local id (it used to sit at bit 56, which
-// NCCL_TOPO_ID masked off), and indexes the busid-less <nic>s under a <cpu> so they stay distinct.
-// Spelled out in literals: the macros themselves are what changed.
+// NIC local ids carry the NUMA id in bits 55:48; busid-less <nic>s under a <cpu> are indexed 0, 1, ...
 TEST_F(TopoMicrotest, GetSystemFromXml_NicIdsKeepTheirNumaNode) {
   std::string cpuNics = "<nic>" + Net("a", 0) + "</nic><nic>" + Net("b", 1) + "</nic>";
   SystemPtr system = BuildSystem(System(Cpu(0, cpuNics) + Cpu(1, "<nic>" + Net("c", 2) + "</nic>") +
@@ -322,10 +320,10 @@ TEST_F(TopoMicrotest, GetSystemFromXml_NicIdsKeepTheirNumaNode) {
   ASSERT_EQ(4, system->nodes[NIC].count);
   ASSERT_EQ(4, system->nodes[NET].count);
   std::vector<int64_t> ids;
-  for (int n = 0; n < system->nodes[NIC].count; n++) {
-    int64_t id = system->nodes[NIC].nodes[n].id;
+  for (int index = 0; index < system->nodes[NIC].count; index++) {
+    int64_t id = system->nodes[NIC].nodes[index].id;
     EXPECT_EQ(0, NCCL_TOPO_ID_SYSTEM_ID(id));
-    ids.push_back(id & 0x00ffffffffffffffLL);
+    ids.push_back(NCCL_TOPO_ID_LOCAL_ID(id));
   }
   std::sort(ids.begin(), ids.end());
   const int64_t numa1 = int64_t(1) << 48, numa2 = int64_t(2) << 48;
