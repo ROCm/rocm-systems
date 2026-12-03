@@ -210,7 +210,7 @@ protected:
     }
   }
 
-  // rank0Last: rank 0 enqueues after the other ranks, after an MPI barrier and a drained stream.
+  // rank0Last: require LL and enqueue rank 0 after the other ranks, after an MPI barrier and a drained stream.
   void runOnce(ncclFunc_t func, const IndexCase& c, bool inPlace, bool rank0Last = false) {
     const bool rs = func == ncclFuncReduceScatter;
     const size_t elem = elemBytes(c.dtype);
@@ -243,7 +243,7 @@ protected:
     const bool ll = sendCount * elem <= rcclDdaLLThreshold(comm, func) &&
                     (rs ? ncclReduceScatterDdaFabricLLEligible : ncclAllReduceDdaFabricLLEligible)(
                       comm, sendBuf, recvBuf, c.count, c.dtype, ncclSum);
-    expectAlgo(func, c.count, c.dtype, sendBuf, recvBuf, ll ? RCCL_DDA_FABRIC_LL : RCCL_DDA_IPC, tag);
+    expectAlgo(func, c.count, c.dtype, sendBuf, recvBuf, rank0Last || ll ? RCCL_DDA_FABRIC_LL : RCCL_DDA_IPC, tag);
     if (HasFailure() || IsSkipped()) {
       return;
     }
