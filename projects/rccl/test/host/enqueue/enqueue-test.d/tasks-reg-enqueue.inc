@@ -453,6 +453,45 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_OrdinaryPlanIsBudgetedInWorkgroups) {
   for (ncclTaskColl const& task : scene.tasks) EXPECT_EQ(56, task.nMaxChannels);
 }
 
+// A single-node comm with 224 wave-channels, 4 per workgroup, and reduce-scatters large enough to fill their caps.
+static void SetWaveChannelPool(WarpSpeedScheduleScene& scene, std::vector<int> const& nMaxChannels) {
+  ncclComm* comm = scene.bp.c();
+  comm->nChannels = 224;
+  comm->warpSpeedChannelMultiplier = 4;
+  scene.topo->warpSpeedEnabled = true;
+  for (size_t i = 0; i < scene.tasks.size(); ++i) {
+    ncclTaskColl& task = scene.tasks[i];
+    task.func = ncclFuncReduceScatter;
+    task.count = 7 << 20;
+    task.trafficBytes = task.count * sizeof(float) * ncclFuncTrafficPerByte(task.func, comm->nRanks);
+    task.nMaxChannels = nMaxChannels[i];
+    task.maxCTAs = MAXCHANNELS;
+  }
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_MixedPlanCountsWarpSpeedCapsInWorkgroups) {
+  WarpSpeedScheduleScene scene({true, true, false}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetWaveChannelPool(scene, {128, 128, 32});
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(false);
+  // 128 wave-channels are 32 workgroups: the caps add up to 96, above the 56 the pool allows.
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(55, scene.tasks[2].channelHi);
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_OrdinaryPlanKeepsLargestTaskCap) {
+  WarpSpeedScheduleScene scene({false, false, false}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetWaveChannelPool(scene, {96, 56, 56});
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(false);
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(95, scene.tasks[2].channelHi);
+}
+
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_TreeAndBelowThresholdTasksStayOrdinary) {
   WarpSpeedScheduleScene scene({false, false, false, false},
                                {NCCL_ALGO_TREE, NCCL_ALGO_RING, NCCL_ALGO_TREE, NCCL_ALGO_RING},
