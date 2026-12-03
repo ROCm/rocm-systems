@@ -35,6 +35,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed a rejected H.264 sequence parameter set discarding the valid one already stored under the same id, which stopped the stream decoding until a later sequence parameter set arrived.
 * Fixed AVC streams losing every picture after a memory management control operation 5, an end of stream, a sequence re-activation or a decoded picture buffer resize. Emptying the decoded picture buffer left its occupancy count unchanged, so once the count reached the buffer's size no later picture could be bumped out of it.
 * Fixed the VP9 loop filter level table being rebuilt based on `loop_filter_delta_update` instead of `loop_filter_delta_enabled`, so a frame that disables the deltas could pass the previous frame's levels to the decoder.
+* Fixed AVC memory management control operations that unmark or convert one field of a complementary reference field pair leaving the pair's frame level reference marking out of step with the reference frame counts. A pair is now a short-term reference frame while either of its fields is short-term and a long-term one once only a long-term field is left, so the sliding window process no longer evicts a frame the stream still references. Reference picture lists for frame pictures now skip a pair whose two fields are not marked the same way, as only complete reference frames may be used.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 
