@@ -28,6 +28,7 @@ SITE_SELECTION = {
     'site_first': (4, 0),
     'site_second': (4, 1),
     'site_none': (4, 3),
+    'barrier_site_none': (4, 3),
 }
 
 CASES = (
@@ -300,6 +301,7 @@ class Driver:
         fixture_name = {
             'repeat': 'disjoint',
             'repeat_race': 'race',
+            'barrier_site_none': 'barrier',
             'grouped_repeat': 'grouped_barrier',
             'grouped_oversized': 'grouped_disjoint',
             'grouped_edge': 'grouped_disjoint',
@@ -948,6 +950,15 @@ class Driver:
                 for row in (writer, reader)
                 for r in row['records']
             ] == expected
+            return
+        if self.args.case == 'barrier_site_none':
+            assert decoded['sites'] == []
+            (execution,) = decoded['executions']
+            assert len(execution['rows']) == 2
+            for row in execution['rows']:
+                assert row['status'] == ROW_ENTERED | ROW_EXITED and row['loss'] == 0
+                assert row['records'] == []
+                assert row['final_phase'] == len(row['completions']) == 1
             return
         if fixture in SITE_SELECTION:
             stride, residue = SITE_SELECTION[fixture]
