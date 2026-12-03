@@ -163,6 +163,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed multiple CSV tables written to a file**.
+  - Tables are now separated by a blank line, matching stdout.
+
 - **Fixed VRAM bandwidth in `amd-smi static --csv`**.
   - CSV output now reports the available maximum bandwidth instead of `N/A`.
 - **Fixed Go bindings build, linking and GPU monitoring**.

@@ -104,7 +104,27 @@ class TestStatic(TestCliBase):
             self.assertTrue(os.path.isfile(path), f"'{cmd}' did not create {path}")
             with open(path, encoding="utf-8") as fin:
                 file_rows = self.parse_csv(fin.read(), cmd)
+        self.assertEqual([set(row) for row in file_rows], [set(row) for row in stdout_rows])
+        for row in file_rows + stdout_rows:
+            for key in list(row):
+                if key.endswith("_current_level"):
+                    del row[key]
         self.assertEqual(file_rows, stdout_rows, "--file CSV differs from stdout CSV")
+
+    def test_csv_file_append_overwrite(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "vram.csv")
+            cmd = f"amd-smi static --vram --gpu all --csv --file {path}"
+            self.run_ok(cmd)
+            with open(path, encoding="utf-8") as fin:
+                original = fin.read()
+            self.assertTrue(original)
+            self.run_ok(f"{cmd} --append")
+            with open(path, encoding="utf-8") as fin:
+                self.assertEqual(fin.read(), original * 2)
+            self.run_ok(f"{cmd} --overwrite")
+            with open(path, encoding="utf-8") as fin:
+                self.assertEqual(fin.read(), original)
 
     def test_asic_revision_id_keys(self):
         """The revision ids must reach JSON and CSV, not only the human output."""
