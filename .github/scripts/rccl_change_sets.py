@@ -56,11 +56,8 @@ COVERAGE_RULES = (
         branches=("develop",),
         patterns=(
             "projects/rccl/test/host/*",
-            # CTest categories of the micro host binaries. Only the in-tree build of
-            # test/host reads them, and a parse error there is a CMake warning. The
-            # GPU suites' test_categories*.yaml do not match.
-            "projects/rccl/test/test_categories_micro.yaml",
-            "projects/rccl/test/test_categories_micro_*.yaml",
+            # CTest categories of rccl-UnitTestsHostAll, the host tests' front door.
+            "projects/rccl/test/test_categories_host_all.yaml",
         ),
     ),
     # Runs the test_runner unit tests (tests/). Its configs are run by external
