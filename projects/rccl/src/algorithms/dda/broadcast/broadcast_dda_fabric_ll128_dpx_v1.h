@@ -508,12 +508,16 @@ __device__ __forceinline__ void ddaDpxNonRootFanOutSU(
     ddaLL128StoreWire(tgtGather + wireOff, vr, st.flag, st.flagLane);
     ddaLL128StoreWire(sibGather + wireOff, vr, st.flag, st.flagLane);
 
-    const size_t dOff = ((size_t)selfChunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem  = totalBytes > dOff ? totalBytes - dOff : 0;
-    const int    elt  = rem < (size_t)kDdaLL128DataBytesPerSlice
-                          ? (int)rem : kDdaLL128DataBytesPerSlice;
-    if (elt > 0)
-      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
+    // Only write recvbuff for the first peer to avoid redundant writes.
+    // Other peers' warps handle the same slices but different targets.
+    if (globalPeerIdx == 0) {
+      const size_t dOff = ((size_t)selfChunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
+      const size_t rem  = totalBytes > dOff ? totalBytes - dOff : 0;
+      const int    elt  = rem < (size_t)kDdaLL128DataBytesPerSlice
+                            ? (int)rem : kDdaLL128DataBytesPerSlice;
+      if (elt > 0)
+        ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
+    }
   }
 }
 
