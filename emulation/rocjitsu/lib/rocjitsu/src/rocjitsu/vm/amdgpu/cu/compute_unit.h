@@ -116,6 +116,41 @@ struct FunctionalQuantumResult {
   }
 };
 
+/// @brief A debugger stop claimed under a CU's wave-state lock, published after it drops.
+/// @details Publishing a stop serializes every CU of the queue, which takes each
+/// CU's wave-state lock. Doing that under the claiming CU's own lock closes an
+/// AB-BA cycle with a peer CU whose wave stops at the same time, so the claim
+/// is queued and the outermost WaveStateGuard publishes it once unlocked. The
+/// guard takes the queue before unlocking, so only the claiming thread
+/// publishes it, never another thread whose guard on this CU drops meanwhile.
+struct PendingDebugStop {
+  enum class Kind : uint8_t { Watchpoint, MemoryViolation, AluException };
+  Kind kind = Kind::Watchpoint;
+  /// The claiming wave. Its slot outlives the claim, but queue teardown can
+  /// reuse it, so the identity below is rechecked before any rollback.
+  Wavefront *wave = nullptr;
+  uint32_t process_id = 0;
+  uint32_t queue_id = 0;
+  uint64_t dispatch_generation = 0;
+  uint64_t exception_mask = 0;
+  /// Retain the exception status for a later debugger query if no debugger is woken.
+  bool retain_on_rejection = false;
+  /// Enter the guest trap handler, not the runtime, if no debugger accepts the stop.
+  bool guest_handler_on_rejection = false;
+  /// Debug-stop fields to restore when no debugger accepts the stop.
+  Wavefront::DebugStopState saved;
+  /// The claim kept a single-step wave from reporting its completed step. A
+  /// rollback reports it then, as it was reported when the stop was rejected inline.
+  bool step_completion_suppressed = false;
+
+  /// @brief Whether the slot still holds the dispatch that claimed this stop.
+  /// @details Call under the claiming CU's wave-state lock.
+  bool claimed_by_same_dispatch() const {
+    return wave->process_id() == process_id && wave->queue_id() == queue_id &&
+           wave->dispatch_generation() == dispatch_generation;
+  }
+};
+
 /// @brief Base AMDGPU compute unit that owns wavefront slots and register files.
 ///
 /// @details Owns the physical SGPR and VGPR register files and a fixed array of
@@ -831,6 +866,8 @@ public:
 
   void set_single_step_handler(SingleStepHandler cb) { single_step_handler_ = std::move(cb); }
 
+  /// @returns True if the frontend claimed the stop. A claim may still be rolled
+  /// back once the wave-state lock drops; see @ref PendingDebugStop.
   using WatchpointHandler = std::function<bool(Wavefront &wf, uint64_t address, uint32_t bytes,
                                                bool is_write, bool is_atomic)>;
 
@@ -868,8 +905,59 @@ public:
   }
   /// Offer a committed ALU exception to the debugger or runtime. A declined
   /// event enters the guest TBA when guest_handler is true.
+  /// @returns True if the frontend claimed the stop; it may still be rolled back
+  /// after the wave-state lock drops, see @ref PendingDebugStop.
   using AluExceptionHandler = std::function<bool(Wavefront &wf, bool guest_handler)>;
   void set_alu_exception_handler(AluExceptionHandler cb) { alu_exception_handler_ = std::move(cb); }
+
+  /// @brief Publishes debugger stops queued by @ref defer_debug_stop.
+  struct DebugStopHandler {
+    /// Serialize the stop and wake the debugger, with no wave-state lock held.
+    /// Returns true if a debugger now owns the stop, after settling it on @p cu
+    /// (see @ref settle_accepted_debug_stop); sets the flag to whether the
+    /// queue was serialized, for a later runtime-delivery failure.
+    std::function<bool(ComputeUnitCore &cu, const PendingDebugStop &,
+                       bool &runtime_failure_debuggable)>
+        publish;
+    /// Undo a stop no debugger accepted, under the wave-state lock. @p wave is
+    /// null if the slot no longer holds the wave that claimed the stop.
+    std::function<void(Wavefront *wave, const PendingDebugStop &, bool runtime_failure_debuggable)>
+        reject;
+  };
+  /// Bind before execution. The handler must outlive the CU.
+  void set_debug_stop_handler(const DebugStopHandler *handler) { debug_stop_handler_ = handler; }
+  /// @brief Queue a stop claimed under the wave-state lock for publication after it drops.
+  /// @warning Call only from a frontend callback running under a WaveStateGuard.
+  void defer_debug_stop(const PendingDebugStop &stop) {
+    std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
+    assert(wave_state_depth_ != 0 && "a debug stop must be claimed under a WaveStateGuard");
+    stop.wave->begin_debug_stop_publication();
+    pending_debug_stops_.push_back(stop);
+  }
+  /// @brief Drop the pending-publication count of a stop a debugger accepted.
+  /// @details The frontend calls this before it lets a detach run, so a detach
+  /// that follows acceptance releases the wave as it releases any other stop.
+  void settle_accepted_debug_stop(const PendingDebugStop &stop) {
+    std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
+    if (stop.claimed_by_same_dispatch()) {
+      stop.wave->end_debug_stop_publication();
+    }
+  }
+
+  /// @brief Run @p fn under the wave-state lock without delivering notifications.
+  /// @details For callers that hold a lock a delivery must not wait behind, such
+  /// as a queue's CWSR publication lock: delivering a runtime exception can wait
+  /// for ROCr's acknowledgement. Notifications other threads queued stay with
+  /// them; each producer's own outermost guard delivers what it queued. @p fn
+  /// must not queue notifications or claim debugger stops: nothing would
+  /// deliver them until some later guard drops.
+  template <typename F> decltype(auto) with_wave_state_locked_unflushed(F &&fn) {
+    std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
+#ifndef NDEBUG
+    const UnflushedLockCheck check(*this);
+#endif
+    return std::forward<F>(fn)();
+  }
 
   /// @brief Notify a clocked driver when a dispatch reserves a wave slot.
   /// @details Install before execution. Called on the dispatching engine thread,
@@ -2480,31 +2568,52 @@ protected:
     ~WaveStateGuard() {
       // Inspect while locked. A later producer holds its own outer guard and
       // will flush its notifications; an ordinary instruction has none to send.
+      // Stops are published even inside a flush, as only their thread may.
       if (--cu_.wave_state_depth_ == 0 &&
-          (cu_.has_pending_execution_notifications() || cu_.notification_flush_hook_for_testing_) &&
-          !cu_.flushing_on_this_thread()) [[unlikely]] {
+          (!cu_.pending_debug_stops_.empty() || ((cu_.has_pending_execution_notifications() ||
+                                                  cu_.notification_flush_hook_for_testing_) &&
+                                                 !cu_.flushing_on_this_thread()))) [[unlikely]] {
         unlock_and_flush();
       }
     }
 
   private:
     RJ_NOINLINE void unlock_and_flush() {
-      auto hook = std::exchange(cu_.notification_flush_hook_for_testing_, {});
+      // Taken while locked, so a guard another thread drops before the flush
+      // below cannot publish this thread's stops under locks it holds.
+      std::vector<PendingDebugStop> debug_stops;
+      debug_stops.swap(cu_.pending_debug_stops_);
+      // A flush already running on this thread delivers what is queued meanwhile.
+      const bool nested = cu_.flushing_on_this_thread();
+      auto hook = nested ? std::function<void()>{}
+                         : std::exchange(cu_.notification_flush_hook_for_testing_, {});
       const std::thread::id self = std::this_thread::get_id();
-      cu_.flushing_threads_.push_back(self);
+      if (!nested) {
+        cu_.flushing_threads_.push_back(self);
+      }
       lock_.unlock();
       struct EndFlush {
         ComputeUnitCore &cu;
         std::thread::id self;
+        bool nested;
         ~EndFlush() {
-          std::lock_guard<std::recursive_mutex> lock(cu.wave_state_mutex_);
-          std::erase(cu.flushing_threads_, self);
+          if (!nested) {
+            std::lock_guard<std::recursive_mutex> lock(cu.wave_state_mutex_);
+            std::erase(cu.flushing_threads_, self);
+          }
         }
-      } end_flush{cu_, self};
+      } end_flush{cu_, self, nested};
       if (hook) {
         hook();
       }
-      cu_.flush_execution_notifications();
+      // Marking this thread as flushing keeps a guard dropped while publishing
+      // from delivering what was queued with the stops ahead of a rollback.
+      if (!debug_stops.empty()) {
+        cu_.publish_debug_stops(debug_stops);
+      }
+      if (!nested) {
+        cu_.flush_execution_notifications();
+      }
     }
 
     ComputeUnitCore &cu_;
@@ -2533,6 +2642,44 @@ protected:
     return std::ranges::find(flushing_threads_, std::this_thread::get_id()) !=
            flushing_threads_.end();
   }
+
+#ifndef NDEBUG
+  /// @brief Asserts that a @ref with_wave_state_locked_unflushed callback queued nothing.
+  class UnflushedLockCheck {
+  public:
+    explicit UnflushedLockCheck(const ComputeUnitCore &cu)
+        : cu_(cu), queued_(cu.pending_notification_counts()) {}
+    UnflushedLockCheck(const UnflushedLockCheck &) = delete;
+    UnflushedLockCheck &operator=(const UnflushedLockCheck &) = delete;
+    ~UnflushedLockCheck() {
+      const auto queued = cu_.pending_notification_counts();
+      for (size_t i = 0; i < queued.size(); ++i) {
+        assert(queued[i] <= queued_[i] &&
+               "with_wave_state_locked_unflushed must not queue notifications or stops");
+      }
+    }
+
+  private:
+    const ComputeUnitCore &cu_;
+    std::array<size_t, 7> queued_;
+  };
+#endif
+
+  /// @brief Sizes of the queues a WaveStateGuard delivers, debugger stops first.
+  /// @details Inspected under @ref wave_state_mutex_.
+  std::array<size_t, 7> pending_notification_counts() const {
+    return {pending_debug_stops_.size(),
+            pending_dispatch_failures_.size(),
+            pending_execution_failures_.size(),
+            pending_queue_exceptions_.size(),
+            pending_wg_completions_.size(),
+            pending_wg_withdrawals_.size(),
+            pending_capacity_change_ ? size_t{1} : size_t{0}};
+  }
+
+  /// @brief Report the step a rolled-back stop had kept from completing.
+  /// @details Called under the wave-state lock, as the step loop reports it.
+  void complete_suppressed_single_step(Wavefront &wave);
 
   /// @brief Whether command-processor notifications are pending.
   /// @details Inspected under @ref wave_state_mutex_.
@@ -2629,10 +2776,22 @@ protected:
     std::thread::id owner;
   };
   std::vector<PendingExecutionFailure> pending_execution_failures_;
+  /// @brief Publish stops this thread claimed, ahead of its other notifications.
+  /// @details Called with the wave-state lock released, while this thread is
+  /// marked as flushing this CU. Debugger stops go first: they were published
+  /// inline, ahead of anything else the same instruction queued, before
+  /// publication moved out from under the lock. A rejected stop's runtime
+  /// exception is queued for this thread, so its flush delivers it before the
+  /// completions queued with the stops.
+  void publish_debug_stops(std::span<const PendingDebugStop> stops);
   /// @brief Runtime queue exceptions raised while the wave-state lock was held.
   /// @details Drained before workgroup completions so an error cannot race a
   /// successful completion from a later instruction.
   std::vector<PendingQueueException> pending_queue_exceptions_;
+  /// @brief Debugger stops claimed while the wave-state lock was held.
+  /// @details Taken by the outermost WaveStateGuard of the claiming thread
+  /// before it unlocks, and published ahead of the other notifications.
+  std::vector<PendingDebugStop> pending_debug_stops_;
   std::function<void()> notification_flush_hook_for_testing_;
   std::unique_ptr<WavefrontScheduler> scheduler_ = std::make_unique<OldestFirstScheduler>();
   uint64_t cycle_counter_ = 0;
@@ -2703,6 +2862,7 @@ protected:
   simdojo::Event *capacity_event_ = nullptr;
   bool dispatch_worker_owned_ = false;
   const QueueFaultSink *queue_fault_sink_ = nullptr;
+  const DebugStopHandler *debug_stop_handler_ = nullptr;
   const ClusterOperations *cluster_ = nullptr;
   /// See set_shader_engine_scratch_operations().
   const ShaderEngineScratchOperations *shader_engine_scratch_ = nullptr;
@@ -2980,6 +3140,9 @@ InstructionComputeUnitView::wake_sleeping_workgroup(const Wavefront &issuer,
 
 inline void InstructionComputeUnitView::notify_trap_complete(Wavefront &wf) {
   raw_cu().notify_trap_complete(wf);
+}
+inline void InstructionComputeUnitView::defer_debug_stop(const PendingDebugStop &stop) {
+  raw_cu().defer_debug_stop(stop);
 }
 inline bool InstructionComputeUnitView::observes_tensor_dma_memory_access() const {
   return raw_cu().plugin_group().observes_tensor_dma_memory_access(raw_wavefront());
