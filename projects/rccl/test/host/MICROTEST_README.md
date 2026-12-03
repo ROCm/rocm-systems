@@ -115,7 +115,7 @@ test:
    pointing at the hipified copy, and `#include` it from the test TU *after* the
    fakes/macro shims are in scope. A new unit gets its own test file and binary, so its
    file-scope state stays isolated.
-   The unit's path fixes the test file, binary, suite and yaml names — see
+   The unit's path fixes the test file, binary and suite names — see
    [Naming a new microtest](#naming-a-new-microtest).
 2. **Register the source.** Add the test to its binary's
    `rccl_add_unit_micro_binary()` call (`test/host/CMakeLists.txt` for root tests,
@@ -141,7 +141,9 @@ test:
    link error, a wrongly
    defaulted hook as an unexpected call. Add or override the seam as needed
    (see "Adding more controllable seams" below).
-5. **Build and run** the test's binary (or `ctest -R <binary>`),
+5. **Build and run** the test's binary, or its cases through the front door
+   (`rccl-UnitTestsHostAll --gtest_filter='<Qualifier>/*'`, see
+   [`rccl-UnitTestsHostAll`](#rccl-unittestshostall--one-front-door-for-every-host-binary)),
    then re-render coverage (see the Coverage section) to confirm the new branch
    is covered.
 
@@ -773,11 +775,9 @@ name the qualifier to mean one arm:
 --gtest_filter='MicroInitUncached/InitMicrotest.*'
 ```
 
-A filter that selects nothing is not an error — gtest exits 0 for one too, and
-the shared categories yaml depends on that, since each binary is handed every
-category's patterns and most match none of them. The front door prints the
-qualification rule when it happens, so a pattern that silently selected nothing
-says why.
+A filter that selects nothing is not an error — gtest exits 0 for one too. The
+front door prints the qualification rule when it happens, so a pattern that
+silently selected nothing says why.
 
 The filter itself is resolved by **gtest**, not by the dispatcher: it registers
 the qualified names as empty tests and reads back `should_run()`. gtest exposes
@@ -796,6 +796,16 @@ not force a list; and a list longer than ~60,000 characters is split across
 several invocations of that binary, because the kernel caps one argv entry at
 `MAX_ARG_STRLEN` (128 KiB) and rejects a longer `exec` outright with `E2BIG`,
 which the biggest binary's 2,199 case names would exceed.
+
+### When a binary does not finish
+
+A binary killed at its timeout (`RCCL_HOST_DISPATCH_CHILD_TIMEOUT`, in seconds;
+none by default) or by a stop (SIGTERM or SIGINT to the front door) writes no
+gtest report. It appears in the merged report as one failing case,
+`<Qualifier>/HostTestDispatch.BinaryProducedAReport`, whatever it had run, and
+its failure message names the binary's log, which shows the cases it got
+through. The run still fails; only the merged totals stop being the sum of that
+binary's real cases.
 
 ### What the children inherit
 
