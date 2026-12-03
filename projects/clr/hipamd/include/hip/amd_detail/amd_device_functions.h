@@ -173,14 +173,9 @@ __device__ static inline unsigned int __bitextract_u32(unsigned int src0, unsign
 
 __device__ static inline __hip_uint64_t __bitextract_u64(__hip_uint64_t src0, unsigned int src1,
                                                          unsigned int src2) {
-  // No 64-bit BFE is usable here: v_bfe_u64 does not exist, and s_bfe_u64 packs offset and width
-  // into one operand, which costs more to assemble than it saves unless both are constants.
-  //
-  // Selecting on width == 0 made the whole body conditional and sank the operand loads into the
-  // exec region; the double shift makes width 0 fall out arithmetically instead, branch-free.
+  // No 64-bit BFE is usable here, instead we use a non-branching implementation
   __hip_uint32_t offset = src1 & 63;
   __hip_uint32_t width = src2 & 63;
-  // 63 - width needs no mask: width is in [0, 63] and shifts only read the low six bits.
   __hip_uint64_t mask = ((~(__hip_uint64_t)0) >> (63 - width)) >> 1;
   return (src0 >> offset) & mask;
 }
