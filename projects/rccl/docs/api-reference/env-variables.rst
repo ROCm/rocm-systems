@@ -1771,12 +1771,12 @@ threshold table introduced for gfx1250.
     * - | ``RCCL_DDA_IPC_DENSELL``
         | DDA DenseLL two-phase ``ncclAllReduce`` on the single-node 8-rank IPC path
           for fp32, fp16 and bf16 sum: each 16 B line carries 12 B of data, with no
-          GPU barrier and no staging copy. The gfx950 table runs it from 512 KiB to
+          inter-GPU barrier and no staging copy. The gfx950 table runs it from 512 KiB to
           1 MiB total on 11 to 22 blocks. ``RCCL_DDA_LL=0`` turns the table's window
           off, and ``RCCL_DDA_ENABLE=0`` and ``RCCL_DDA_THRESHOLD`` apply as for every
           DDA path. ``RCCL_IGNORE_ARCH_TABLE=1`` keeps the table on gfx950 and gfx942.
-          Where DenseLL can run, communicator init takes 12 MiB of the IPC scratch for
-          its lines; elsewhere the Simple scratch keeps its size. Set it alike on
+          With DDA enabled and a nonempty DenseLL window, communicator init takes 12 MiB
+          of the IPC scratch for its lines; otherwise the Simple scratch keeps its size. Set it alike on
           every rank.
       - | ``-1``: Per-arch table: 512 KiB to 1 MiB on gfx950, off elsewhere (default).
         | ``0`` (or any negative value but ``-1``): Disable DenseLL.

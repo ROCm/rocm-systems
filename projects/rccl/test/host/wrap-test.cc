@@ -13342,8 +13342,8 @@ TEST(WrapMicrotestIsolated, DdaIpcDenseLLBudget_EntryGate) {
 }
 
 // IPC init reserves the DenseLL region where rcclDdaIpcDenseLLWanted holds: the gfx950 table window or a forced one,
-// not turned off by RCCL_DDA_IPC_DENSELL, RCCL_DDA_LL (for the table's) or an empty MIN/MAX_BYTES window. It reads no
-// buffer, size or DDA entry gate, so every rank of one arch and env decides alike.
+// not turned off by RCCL_DDA_ENABLE, RCCL_DDA_IPC_DENSELL, RCCL_DDA_LL (for the table's) or an empty MIN/MAX_BYTES
+// window. It reads no per-call buffer, size or DDA entry gate, so every rank of one arch and env decides alike.
 TEST(WrapMicrotestIsolated, DdaIpcDenseLLWanted_TableOrForcedAndNotOff) {
   RUN_ISOLATED_TEST("Wrap_DdaIpcDenseLLWanted_TableOrForcedAndNotOff", []() {
     EXPECT_FALSE(rcclDdaIpcDenseLLWanted(nullptr));
@@ -13384,9 +13384,15 @@ TEST(WrapMicrotestIsolated, DdaIpcDenseLLWanted_TableOrForcedAndNotOff) {
 
       e = DenseLLEnv{};
       e.ddaEnable = 0;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_FALSE(rcclDdaIpcDenseLLWanted(comm)) << "DDA disabled globally";
+      e.dense = 1;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_FALSE(rcclDdaIpcDenseLLWanted(comm)) << "DDA disabled despite forced DenseLL";
+      e = DenseLLEnv{};
       e.ddaThreshold = 1;
       g_loadParam = DenseLLParams(e);
-      EXPECT_EQ(table, rcclDdaIpcDenseLLWanted(comm)) << "the DDA entry gate is per call";
+      EXPECT_EQ(table, rcclDdaIpcDenseLLWanted(comm)) << "the message-size entry gate is per call";
       DeleteCommWithArch(comm);
     }
   });

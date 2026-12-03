@@ -56,6 +56,8 @@
 #include "comm.h"
 #include "rccl_common.h"
 
+int64_t rcclParamDdaIpcDenseLL();
+
 using namespace RCCLTestGuards;
 using namespace RCCLTestHelpers;
 
@@ -82,19 +84,19 @@ size_t elemBytes(ncclDataType_t dtype) {
   return static_cast<size_t>(ncclTypeSize(dtype));
 }
 
-// fp32 sends rank * 1000 + j % 997, bf16 and fp16 rank + j % 29, so every partial sum is an integer the type holds
-// exactly.
-float inputValue(ncclDataType_t dtype, int rank, size_t j) {
-  if (dtype == ncclFloat32) {
-    return static_cast<float>(rank) * 1000.0f + static_cast<float>(j % 997);
-  }
-  return static_cast<float>(rank) + static_cast<float>(j % 29);
+// fp32 uses rank * 1000 + index % 997; bf16/fp16 use rank + index % 29. A call's generation shifts the pattern
+// and alternates its sign, preserving exactly representable partial sums while exposing stale previous-call data.
+float inputValue(ncclDataType_t dtype, int rank, size_t index, uint32_t generation = 0) {
+  const size_t shiftedIndex = index + generation;
+  const float value = dtype == ncclFloat32 ? static_cast<float>(rank) * 1000.0f + static_cast<float>(shiftedIndex % 997)
+                                          : static_cast<float>(rank) + static_cast<float>(shiftedIndex % 29);
+  return (generation & 1u) != 0 ? -value : value;
 }
 
-float expectedSum(ncclDataType_t dtype, int nRanks, size_t j) {
+float expectedSum(ncclDataType_t dtype, int nRanks, size_t index, uint32_t generation = 0) {
   float sum = 0.0f;
-  for (int r = 0; r < nRanks; ++r) {
-    sum += inputValue(dtype, r, j);
+  for (int sourceRank = 0; sourceRank < nRanks; ++sourceRank) {
+    sum += inputValue(dtype, sourceRank, index, generation);
   }
   return sum;
 }
@@ -136,8 +138,9 @@ bool expectAllRanksOk(bool ok, const std::string& tag) {
 }
 
 template <typename T>
-hipError_t fillInput(void* buf, size_t count, ncclDataType_t dtype, int rank) {
-  return initializeBufferWithPattern<T>(buf, count, [=](size_t j) { return T(inputValue(dtype, rank, j)); });
+hipError_t fillInput(void* buf, size_t count, ncclDataType_t dtype, int rank, uint32_t generation = 0) {
+  return initializeBufferWithPattern<T>(buf, count,
+                                        [=](size_t index) { return T(inputValue(dtype, rank, index, generation)); });
 }
 
 // Exact check of recv[i] against the analytic sum at global index base + i.
@@ -499,6 +502,8 @@ struct LLOp {
   bool inPlace;
   int root;               // Broadcast only
   size_t offsetBytes;     // of every user buffer from its 256 B-aligned allocation
+  uint32_t generation = 0;
+  bool requireRegularLL = false;
   // Filled by prepare().
   void* sendBuf = nullptr;
   void* recvBuf = nullptr;
@@ -508,6 +513,7 @@ struct LLOp {
 
 class DdaIpcMPI_LL : public DdaIpcMPI_IndexData {
 protected:
+  uint32_t generation_ = 0;
   // DdaIpcMPI_IndexData's skips (no DDA IPC), then the env's; past both every op asserts the LL one-shot.
   void SetUp() override {
     DdaIpcMPI_IndexData::SetUp();
@@ -549,20 +555,22 @@ protected:
   // Value recv element i must hold on this rank: the root's input, or the sum at this rank's shard.
   float wantValue(const LLOp& op, size_t i) const {
     if (op.func == ncclFuncBroadcast) {
-      return inputValue(op.dtype, op.root, i);
+      return inputValue(op.dtype, op.root, i, op.generation);
     }
     if (op.func == ncclFuncAllGather) {
-      return inputValue(op.dtype, static_cast<int>(i / op.count), i % op.count);
+      return inputValue(op.dtype, static_cast<int>(i / op.count), i % op.count, op.generation);
     }
     // AlltoAll: chunk p is what rank p sent this rank, from its send chunk rank_.
     if (op.func == ncclFuncAlltoAll) {
-      return inputValue(op.dtype, static_cast<int>(i / op.count), static_cast<size_t>(rank_) * op.count + i % op.count);
+      return inputValue(op.dtype, static_cast<int>(i / op.count), static_cast<size_t>(rank_) * op.count + i % op.count,
+                         op.generation);
     }
-    return expectedSum(op.dtype, nRanks_, inPlaceShardOffset(op) + i);
+    return expectedSum(op.dtype, nRanks_, inPlaceShardOffset(op) + i, op.generation);
   }
 
   // Allocates and fills op's buffers; in place they share one allocation, a Broadcast non-root sends its recv buffer.
   void prepare(LLOp& op) {
+    op.generation = ++generation_;
     const size_t elem = elemBytes(op.dtype);
     const size_t recvBytes = recvCount(op) * elem;
     const size_t sendBytes = sendCount(op) * elem;
@@ -595,12 +603,12 @@ protected:
     }
     const int r = op.func == ncclFuncBroadcast ? op.root : rank_;
     if (op.dtype == ncclFloat32) {
-      return fillInput<float>(op.sendBuf, sendCount(op), op.dtype, r);
+      return fillInput<float>(op.sendBuf, sendCount(op), op.dtype, r, op.generation);
     }
     if (op.dtype == ncclFloat16) {
-      return fillInput<__half>(op.sendBuf, sendCount(op), op.dtype, r);
+      return fillInput<__half>(op.sendBuf, sendCount(op), op.dtype, r, op.generation);
     }
-    return fillInput<hip_bfloat16>(op.sendBuf, sendCount(op), op.dtype, r);
+    return fillInput<hip_bfloat16>(op.sendBuf, sendCount(op), op.dtype, r, op.generation);
   }
 
   std::string tag(const LLOp& op) const {
@@ -612,6 +620,7 @@ protected:
     const char* type = op.dtype == ncclFloat32 ? " fp32" : op.dtype == ncclFloat16 ? " fp16" : " bf16";
     return std::string(name) + " count=" + std::to_string(op.count) + type +
            (op.inPlace ? " in-place" : " out-of-place") + " offset=" + std::to_string(op.offsetBytes) +
+           " generation=" + std::to_string(op.generation) +
            (op.func == ncclFuncBroadcast ? " root=" + std::to_string(op.root) : "");
   }
 
@@ -720,6 +729,7 @@ protected:
   bool stepEpoch() {
     std::vector<LLOp> ops;
     ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 4);
+    ops.back().requireRegularLL = true;
     return runLL(ops);
   }
 
@@ -740,9 +750,10 @@ protected:
       ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
       for (LLOp& op : ops) {
         verify(op);
-        // Clear the outputs and put back the inputs (in place they share a buffer), so the next replay must write
-        // them again.
+        // Clear the outputs and change the inputs (in place they share a buffer), so the next replay cannot pass
+        // by reusing a previous call's peer data.
         ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
+        op.generation = ++generation_;
         ASSERT_MPI_EQ(hipSuccess, fillSend(op));
       }
       if (!allRanksGoOn(ops.back())) {
@@ -1059,7 +1070,7 @@ protected:
   }
 
   // On every rank: an AllReduce DenseLL has blocks for runs on the DDA LL launcher on those blocks, and the other LL
-  // ops on the LL one-shot; an AllReduce with no DenseLL blocks may take any path.
+  // ops on the LL one-shot. Explicit regular-LL epoch shifters must use LL; other non-DenseLL calls may fall back.
   void expectOpTier(const LLOp& op, int capturing) override {
     if (op.func != ncclFuncAllReduce) {
       DdaIpcMPI_LL::expectOpTier(op, capturing);
@@ -1067,6 +1078,9 @@ protected:
     }
     const uint32_t blocks = denseBlocks(op.count, op.dtype);
     if (blocks == 0) {
+      if (op.requireRegularLL) {
+        DdaIpcMPI_LL::expectOpTier(op, capturing);
+      }
       return;
     }
     int algo = -1;
@@ -1115,7 +1129,7 @@ protected:
 TEST_F(DdaIpcMPI_DenseLL, TierFollowsTheWindow) {
   ncclComm* comm = getActiveCommunicator();
   const std::string arch = comm->archName != nullptr ? comm->archName : "";
-  const char* force = std::getenv("RCCL_DDA_IPC_DENSELL");
+  const int64_t force = rcclParamDdaIpcDenseLL();
   const bool moved = std::getenv("RCCL_DDA_IPC_DENSELL_MIN_BYTES") != nullptr ||
                      std::getenv("RCCL_DDA_IPC_DENSELL_MAX_BYTES") != nullptr ||
                      std::getenv("RCCL_DDA_IPC_DENSELL_BLOCKS") != nullptr || std::getenv("RCCL_DDA_LL") != nullptr;
@@ -1123,8 +1137,7 @@ TEST_F(DdaIpcMPI_DenseLL, TierFollowsTheWindow) {
   if (!skip.empty()) {
     GTEST_SKIP() << skip;
   }
-  const bool forcedOff = force != nullptr && std::strtoll(force, nullptr, 10) <= 0;
-  const bool on = !forcedOff && (force != nullptr || arch.rfind("gfx950", 0) == 0);
+  const bool on = force == -1 ? arch.rfind("gfx950", 0) == 0 : force > 0;
   struct Case {
     size_t count;
     ncclDataType_t dtype;
@@ -1191,6 +1204,7 @@ TEST_F(DdaIpcMPI_DenseLL, BackToBackAlternatingBanks) {
     ops.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseHiCount, round == 2);
     if (arLL && round % 2 == 1) {
       ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 1024);
+      ops.back().requireRegularLL = true;
     }
     ops.emplace_back(ncclFuncAllReduce, ncclBfloat16, 2 * kDenseLoCount, round == 3, 0, /*offsetBytes=*/2);
     if (rsWide && round == 2) {

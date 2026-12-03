@@ -422,8 +422,8 @@ uint32_t rcclDdaIpcLLWideBlocks(const ncclComm* comm, ncclFunc_t func, size_t to
 // DenseLL region (ncclComm::ddaIpcDenseLLBytes).
 uint32_t rcclDdaIpcDenseLLBudget(const ncclComm* comm, size_t totalBytes);
 // Whether the IPC DenseLL AllReduce can run on this comm at some size: the table sets a window or RCCL_DDA_IPC_DENSELL
-// forces one, and neither the env nor RCCL_DDA_LL turns it off. IPC init reserves the DenseLL region when every rank
-// wants it.
+// forces one, and RCCL_DDA_ENABLE, RCCL_DDA_LL, and the DenseLL env settings allow it. IPC init reserves the region
+// when every rank wants it.
 bool rcclDdaIpcDenseLLWanted(const ncclComm* comm);
 // DDA LL128 AllToAll block size for this total from the arch table, or 0 when it sets none.
 int rcclDdaFabricA2aLL128Threads(const ncclComm* comm, size_t totalBytes);

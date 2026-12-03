@@ -1569,7 +1569,7 @@ static bool rcclDdaIpcDenseLLWindow(const ncclComm* comm, size_t* minBytes, size
 bool rcclDdaIpcDenseLLWanted(const ncclComm* comm) {
   size_t minBytes = 0;
   size_t maxBytes = 0;
-  return comm != nullptr && rcclDdaIpcDenseLLWindow(comm, &minBytes, &maxBytes);
+  return comm != nullptr && rcclParamDdaEnable() && rcclDdaIpcDenseLLWindow(comm, &minBytes, &maxBytes);
 }
 
 // Block budget of the IPC DenseLL AllReduce for this total, 0 when it is off or outside its window, or when IPC init
