@@ -165,6 +165,10 @@ test_categories:
       - "rocrtstFunc.TrapHandler_NoTrap"
       - "rocrtstFunc.TrapHandler_Abort"
       - "rocrtstFunc.TrapHandler_Generic"
+      - "rocrtstFunc.TrapHandler_Debugger"
+      - "rocrtstFunc.TrapHandler_MemoryViolation"
+      - "rocrtstFunc.TrapHandler_IllegalInstruction"
+      - "rocrtstFunc.TrapHandler_ApertureViolation"
     labels:
       - "standard"
       - "pr"
@@ -180,6 +184,14 @@ test_categories:
       - "rocrtstFunc.TrapHandler_NoTrap"
       - "rocrtstFunc.TrapHandler_Abort"
       - "rocrtstFunc.TrapHandler_Generic"
+      - "rocrtstFunc.TrapHandler_Debugger"
+      # Fault the GPU on purpose. MemoryViolation and ApertureViolation
+      # dispatch from a forked child, because KFD evicts the process's queues
+      # on the faulting device for a memory violation. IllegalInstruction is
+      # a queue exception, which does not evict, so it runs in process.
+      - "rocrtstFunc.TrapHandler_MemoryViolation"
+      - "rocrtstFunc.TrapHandler_IllegalInstruction"
+      - "rocrtstFunc.TrapHandler_ApertureViolation"
     labels:
       - "standard"
       - "pr"
@@ -296,6 +308,7 @@ test_categories:
       - "rocrtstFunc.TrapHandler_NoTrap"
       - "rocrtstFunc.TrapHandler_Abort"
       - "rocrtstFunc.TrapHandler_Generic"
+      - "rocrtstFunc.TrapHandler_Debugger"
       - "rocrtstNeg.Memory_Negative_Tests"
       - "rocrtstNeg.Queue_Validation_InvalidDimension"
       - "rocrtstNeg.Queue_Validation_InvalidGroupMemory"
@@ -322,7 +335,11 @@ test_categories:
       - "nightly"
 
   full:
-    description: "Complete rocrtst gtest set for CI (excludes only Memory_Max_Mem; hours+ on slow hosts)"
+    description: >-
+      Complete rocrtst gtest set for CI (hours+ on slow hosts). Excludes
+      Memory_Max_Mem, and the three TrapHandler tests that fault the GPU on
+      purpose (MemoryViolation, IllegalInstruction, ApertureViolation), which
+      run only in the "isolated" category.
     test_patterns:
       - "rocrtst.Test_Example"
       - "rocrtst.Test_Example_InterruptDisabled"
@@ -432,6 +449,7 @@ test_categories:
       - "rocrtstFunc.TrapHandler_NoTrap"
       - "rocrtstFunc.TrapHandler_Abort"
       - "rocrtstFunc.TrapHandler_Generic"
+      - "rocrtstFunc.TrapHandler_Debugger"
       - "rocrtstNeg.Memory_Negative_Tests"
       - "rocrtstNeg.Queue_Validation_InvalidDimension"
       - "rocrtstNeg.Queue_Validation_InvalidGroupMemory"
@@ -455,6 +473,10 @@ test_categories:
       - "rocrtstFunc.Heap_Reservation"
     exclude:
       - "rocrtstFunc.Memory_Max_Mem"
+      # Run in the "isolated" category only: they fault the GPU on purpose.
+      - "rocrtstFunc.TrapHandler_MemoryViolation"
+      - "rocrtstFunc.TrapHandler_IllegalInstruction"
+      - "rocrtstFunc.TrapHandler_ApertureViolation"
     labels:
       - "full"
       - "weekly"
