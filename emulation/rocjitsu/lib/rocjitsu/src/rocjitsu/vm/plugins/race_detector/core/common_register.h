@@ -90,8 +90,8 @@ public:
   amdgpu::VmemWriteback type;
   // Parameter and direct LDS loads share an EXPCNT stream separate from indexed DS.
   bool direct_lds = false;
-  // GFX11 FLAT reads require both counters, while each lane writes back in
-  // the FIFO of the memory it accessed. A mask of zero means all lanes use VMEM.
+  // For a GFX11 FLAT read tracked on both counters, each lane writes back in
+  // the FIFO of the memory it accessed.
   std::optional<uint64_t> flat_lds_lanes;
 };
 

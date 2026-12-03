@@ -193,6 +193,7 @@ public:
         wf->set_lds(placement->lds);
         wf->set_workgroup_dispatch(wg.entry->dispatch_id, wg.entry->wfs_per_workgroup);
         wf->set_accum_vgpr_base(wg.entry->accum_vgpr_base);
+        wf->set_shared_vgpr_count(wg.entry->shared_vgpr_count);
         wf->set_address_space(wg.entry->address_space);
         wf->set_process_id(wg.entry->process_id, wg.entry->process_identity_kind);
         wf->set_queue_id(wg.entry->queue_id);

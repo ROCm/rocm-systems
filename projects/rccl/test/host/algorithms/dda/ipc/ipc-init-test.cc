@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"  // RCCL_DDA_IPC_BANKED_SCRATCH per test through g_loadParam
+#include "fakes/rccl_wrap_fakes.h"
 
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/dda_ll_region.h"
@@ -73,7 +75,9 @@ std::pair<std::unique_ptr<IpcGpuBarrierResources>, IpcGpuBarrier> IpcGpuBarrier:
                                                                                               DdaKernelParams) {
   ++g_ipcBarrierInits;
   if (g_ipcBarrierFails) return {nullptr, IpcGpuBarrier{}};
-  return {std::make_unique<IpcGpuBarrierResources>(), IpcGpuBarrier{}};
+  auto resources = std::make_unique<IpcGpuBarrierResources>();
+  resources->initialized = true;
+  return {std::move(resources), IpcGpuBarrier{}};
 }
 }  // namespace dda::common
 
@@ -106,6 +110,7 @@ const rcclArchThresholds kUnbankedArch = MakeArchTable(false);
 class IpcInitMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
+    ResetRcclWrapFakes();
     ASSERT_NE(kEpochBytes, kPeerTableBytes);
     g_ipcBarrierFails = false;
     g_ipcBarrierInits = 0;
@@ -138,11 +143,11 @@ class IpcInitMicrotest : public ::testing::Test {
       }
       return hipSuccess;
     };
-    g_hipMemcpy = [this](void* dst, const void* src, size_t n, hipMemcpyKind kind) {
+    g_hipMemcpy = [this](void* dst, const void* src, size_t bytes, hipMemcpyKind kind) {
       if (kind == failCopyKind_) {
         return hipErrorInvalidValue;
       }
-      std::memcpy(dst, src, n);
+      std::memcpy(dst, src, bytes);
       return hipSuccess;
     };
     g_hipGetLastError = [] { return hipSuccess; };
@@ -176,13 +181,14 @@ class IpcInitMicrotest : public ::testing::Test {
       EXPECT_EQ(kBootstrap, state);
       EXPECT_EQ(static_cast<int>(sizeof(int)), size);
       auto* slots = static_cast<int*>(allData);
-      published_.push_back(slots[kRank]);
+      const bool readyGather = published_.empty();
+      (readyGather ? published_ : closedPublished_).push_back(slots[kRank]);
       steps_.push_back({Step::Gather, nullptr, 0, nullptr, 0});
       for (int r = 0; r < kNRanks; ++r) {
         if (r != kRank) slots[r] = slots[kRank];
       }
-      if (peerReady_ >= 0) slots[kRank + 1] = peerReady_;
-      return gatherResult_;
+      if (readyGather && peerReady_ >= 0) slots[kRank + 1] = peerReady_;
+      return readyGather ? gatherResult_ : closeGatherResult_;
     };
 
     peerInfo_.resize(kNRanks);
@@ -207,6 +213,7 @@ class IpcInitMicrotest : public ::testing::Test {
     g_loadParam = [](const char*, int64_t deftVal) { return deftVal; };
     ResetBootstrapStubs();
     ResetHipFakes();
+    ResetRcclWrapFakes();
   }
 
   hipError_t Alloc(void** ptr, size_t size) {
@@ -225,7 +232,8 @@ class IpcInitMicrotest : public ::testing::Test {
     EXPECT_EQ(0, comm_->ddaLLEpochLen);
   }
 
-  void ExpectNoDda() const {
+  void ExpectNoDda(bool cleanupExpected = true) const {
+    EXPECT_EQ(cleanupExpected ? std::vector<int>{1} : std::vector<int>{}, closedPublished_);
     EXPECT_EQ(nullptr, comm_->ddaIpcMemHandler);
     EXPECT_EQ(nullptr, comm_->ddaScratch);
     EXPECT_EQ(nullptr, comm_->ddaPeerPtrsDev);
@@ -284,7 +292,9 @@ class IpcInitMicrotest : public ::testing::Test {
   std::vector<InitStep> steps_;
   int peerReady_ = -1;  // < 0: peers mirror this rank; else rank kRank + 1 publishes this ready word
   ncclResult_t gatherResult_ = ncclSuccess;
+  ncclResult_t closeGatherResult_ = ncclSuccess;
   std::vector<int> published_;
+  std::vector<int> closedPublished_;
   std::vector<void*> epochAllocs_;
   std::set<void*> live_;
   std::vector<ncclPeerInfo> peerInfo_;
@@ -352,8 +362,9 @@ TEST_F(IpcInitMicrotest, CommInit_ZeroStreamCreateFails_PublishesItAndSkipsDdaIp
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
   EXPECT_EQ(std::vector<int>{0}, published_);
-  ASSERT_EQ(1u, steps_.size());
+  ASSERT_EQ(2u, steps_.size());
   EXPECT_EQ(Step::Gather, steps_[0].step);
+  EXPECT_EQ(Step::Gather, steps_[1].step);
   ExpectNoDda();
 }
 
@@ -496,10 +507,10 @@ TEST_F(IpcInitMicrotest, CommInit_LocalBarrierFails_StillJoinsTheReadyGather) {
   ExpectNoDda();
 }
 
-TEST_F(IpcInitMicrotest, CommInit_ReadyGatherFails_SkipsDdaIpc) {
+TEST_F(IpcInitMicrotest, CommInit_ReadyGatherFails_ClosesImportsAndReportsSystemError) {
   gatherResult_ = ncclRemoteError;
 
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(ncclSystemError, ncclDdaIpcCommInit(comm_.get()));
 
   ExpectNoDda();
   EXPECT_TRUE(live_.empty());
@@ -537,6 +548,27 @@ TEST_F(IpcInitMicrotest, CommInit_EnvOff_OverridesTheArchTable) {
   g_loadParam = ParamOverride({{"RCCL_DDA_IPC_BANKED_SCRATCH", 0}});
 
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{2}, published_);
+  ExpectUnbanked();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_DdaDisabled_DoesNotReserveDefaultBanks) {
+  comm_->archThresholds = &kBankedArch;
+  g_rcclParamDdaEnable = 0;
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{2}, published_);
+  ExpectUnbanked();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_DdaDisabled_OverridesForcedBanks) {
+  comm_->archThresholds = &kUnbankedArch;
+  g_rcclParamDdaEnable = 0;
+  g_loadParam = ParamOverride({{"RCCL_DDA_IPC_BANKED_SCRATCH", 1}});
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
   EXPECT_EQ(std::vector<int>{2}, published_);
   ExpectUnbanked();
@@ -584,7 +616,7 @@ TEST_F(IpcInitMicrotest, CommInit_MultiNode_SkipsDdaIpcAndStagingBanks) {
 
   EXPECT_TRUE(published_.empty());
   EXPECT_TRUE(steps_.empty());
-  ExpectNoDda();
+  ExpectNoDda(false);
 }
 
 // Banking only lowers ddaScratchBytes; fini still untracks and frees the whole allocation.
@@ -615,6 +647,7 @@ TEST(DdaIpcBankedScratchMicrotest, OnlyTheLastBlockToCountInBumpsTheCall) {
   EXPECT_TRUE(dda::common::ipcStagingBankLastArrival(23, 24));
   EXPECT_FALSE(dda::common::ipcStagingBankLastArrival(22, 24));
   EXPECT_FALSE(dda::common::ipcStagingBankLastArrival(0, 24));
+  EXPECT_FALSE(dda::common::ipcStagingBankLastArrival(~0u, 1));
 }
 
 TEST(DdaIpcBankedScratchMicrotest, OnlyUnsetFollowsTheArchTableAndAnyOtherNonZeroIsOn) {
@@ -637,17 +670,29 @@ TEST(DdaIpcBankedScratchMicrotest, PayloadBanksAndLLRegionTileTheScratch) {
             nccl_dda_detail::ddaIpcStagingBankOffset(scratch, 1) + nccl_dda_detail::kDdaIpcStagingBankBytes);
 }
 
-// Spelled out from rccl_arch_thresholds.cc: gfx950 caps AR/RS 128M, AG 64M, A2A 4M; gfx942 caps all four at 8M or less.
+// The architecture tables' full-message caps fit the payload and their AllGather shards fit one bank.
 TEST(DdaIpcBankedScratchMicrotest, EveryDefaultCapFitsTheBankedLayout) {
   void* table[2 * kNRanks] = {};
   DdaIpcBarrierState state;
   state.stagingBankBytes = nccl_dda_detail::kDdaIpcStagingBankBytes;
   state.stagingBankPeerPtrsDev = table;
   // Host-copy footprints (AR tree, RS and A2A host copy) stage the whole message below the banks.
-  EXPECT_LE(128 * kMiB, nccl_dda_detail::ddaIpcPayloadBytes(DDA_IPC_BUFFER_SIZE, true));
+  for (const char* arch : {"gfx950", "gfx942"}) {
+    SCOPED_TRACE(arch);
+    const rcclArchThresholds* thresholds = rcclGetArchThresholds(arch);
+    ASSERT_NE(nullptr, thresholds);
+    EXPECT_TRUE(thresholds->ddaIpcBankedScratch);
+    for (ncclFunc_t function : {ncclFuncAllReduce, ncclFuncAllGather, ncclFuncReduceScatter, ncclFuncAlltoAll}) {
+      const size_t cap = std::max(thresholds->ddaVmmMax[function], thresholds->ddaVmmMaxGraph[function]);
+      EXPECT_LE(cap, nccl_dda_detail::ddaIpcPayloadBytes(DDA_IPC_BUFFER_SIZE, true))
+        << "collective " << function;
+    }
+    const size_t allGatherCap = std::max(thresholds->ddaVmmMax[ncclFuncAllGather],
+                                       thresholds->ddaVmmMaxGraph[ncclFuncAllGather]);
+    EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, allGatherCap / kNRanks));
+  }
   // In-kernel footprints: AR flat <= 256K, AG shard = total / 8, RS in-kernel < 8M, A2A in-kernel < 64K.
   EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, 256 * 1024));
-  EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, 64 * kMiB / 8));
   EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, 8 * kMiB - 16));
   EXPECT_TRUE(nccl_dda_detail::ddaIpcCallBanked(&state, 64 * 1024 - 16));
 }
@@ -690,4 +735,21 @@ TEST(DdaIpcBankedScratchMicrotest, UnbankedReadyWordIsThePlainReadyLevel) {
   }
 }
 
+TEST_F(IpcInitMicrotest, CommInit_CloseGatherFails_RetainsExportAndReportsSystemError) {
+  streamCreateResult_ = hipErrorOutOfMemory;
+  closeGatherResult_ = ncclRemoteError;
+
+  EXPECT_EQ(ncclSystemError, ncclDdaIpcCommInit(comm_.get()));
+
+  ExpectNoDda();
+  EXPECT_EQ(1u, live_.size());
+  for (void* allocation : live_) {
+    std::free(allocation);
+  }
+  live_.clear();
+}
+
 }  // namespace
+
+// ipc_init.cu references this via RCCL_PARAM_DECLARE; this binary does not link enqueue.cc.
+int64_t rcclParamAddonDoneEventOrdering() { return 1; }

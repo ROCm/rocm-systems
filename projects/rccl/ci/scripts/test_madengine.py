@@ -51,6 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
 
+import fetch_rccl_build
 from rccl_ci_utils import (
     SetupFailureReport,
     find_rccl_library,
@@ -99,8 +100,10 @@ OVERLAY_LIBS = {CANDIDATE: "rccl_libs", BASELINE: "rccl_libs_baseline"}
 SGLANG_MAD_DOCKERFILE = "docker/sglang_disagg_inference_full_overlay.ubuntu.amd.Dockerfile"
 
 # Must not predate ROCm/madengine#213: the A/B runs madengine inside salloc.
+# Nor #246: before it every container got --cap-add SYS_ADMIN, which
+# docker-authz on Crusoe refuses.
 MADENGINE_REPO = "https://github.com/ROCm/madengine.git"
-MADENGINE_REF = "00ee3e80c0a308599633caf74e5d91a72164a2fe"  # develop, has #190 and #213
+MADENGINE_REF = "32b9f30a609be88020a7083097700541a158d451"  # develop, has #190, #213 and #246
 MAD_REPO = "https://github.com/ROCm/MAD.git"
 MAD_REF = "36339bd825f9c3772e35a54adfeba9635d6765da"  # mad-rccl, has MAD#279, #280 and #284
 MAD_BRANCH = "mad-rccl"
@@ -394,6 +397,8 @@ WORKLOAD_CONFIGS = {
         # The image builds its own rdma-core 63 for Thor2; the host's 61
         # mounted over it would put nixl and MoRI on a stack never run here.
         "mount_host_ib_libs": False,
+        # The Thor2 NIC names above are Ruby's only.
+        "clusters": ["ruby"],
         "required_nodes": 4,
         "slurm_partition": "meta64",
         "gpus_per_node": 8,
@@ -432,8 +437,56 @@ CLUSTER_CONFIGS = {
             "NCCL_DEBUG": "WARN",
         },
         "results_base": "/apps/rccl-ci/madengine/perf",
-        # Mounted read-only at /models for the inference workloads.
-        "models_dir": "/apps/data/models",
+        # Host path -> container path, mounted read-only for the inference
+        # workloads; each workload's MODEL_PATH must fall under one of them.
+        "model_mounts": {"/apps/data/models": "/models"},
+    },
+    "crusoe": {
+        "gpu_target": "gfx950",
+        "scheduler": "spur",
+        "slurm_partition": "amd-spur-v2",
+        "slurm_qos": "amd-collectives-qos",
+        "slurm_account": "amd-collectives",
+        "slurm_no_gres": False,
+        # The images' own rdma-core carries the ionic provider.
+        "mount_host_ib_libs": False,
+        # The nodes' docker-authz plugin refuses the whole run over either one.
+        "docker_run_options_denied": ["--privileged", "-v /run/udev:/run/udev:ro"],
+        # Bind-mounted read-only at the same path.
+        "docker_ro_mounts": ["/etc/crusoe/rccl_topo"],
+        "nccl_env": {
+            "NCCL_IB_DISABLE": "0",
+            "NCCL_IB_HCA": "ionic_0:1,ionic_1:1,ionic_2:1,ionic_3:1,ionic_4:1,ionic_5:1,ionic_6:1,ionic_7:1",
+            "NCCL_IB_GID_INDEX": "1",
+            # P2P connections otherwise get a single QP, and 4-node all-to-all
+            # then fails with ibv receive-completion errors.
+            "RCCL_IB_QPS_PER_P2P": "4",
+            "NCCL_SOCKET_IFNAME": "ens3",
+            "NCCL_DEBUG": "WARN",
+            "RCCL_AINIC_ROCE": "1",
+            "RCCL_USE_AMD_SMI_LIB": "1",
+            # The VMs flatten PCIe: without the hosts' topology file every
+            # GPU-NIC path looks like it crosses the host bridge, and RCCL
+            # builds 2 rings across nodes instead of 64 channels.
+            "NCCL_TOPO_FILE": "/etc/crusoe/rccl_topo/mi355x-288gb-ib.xml",
+            "NCCL_DMABUF_ENABLE": "1",
+            "NCCL_NET_GDR_LEVEL": "SYS",
+            "RDMAV_DRIVERS": "ionic",
+            "IBV_DRIVERS": "ionic",
+            # HIP init narrows the process CPU mask to cores 0-7 on these
+            # 236-vCPU VMs, and RCCL pins every rank's threads there: 2N
+            # bus bandwidth falls from 56 to 2.4 GB/s.
+            "NCCL_IGNORE_CPU_AFFINITY": "1",
+        },
+        "results_base": "/shared_nfs/rccl-ci/madengine/perf",
+        # The cluster's shared Hugging Face cache. A snapshot's files are
+        # relative links into ../../blobs, so the blobs are mounted where
+        # those links land from /models/DeepSeek-R1-0528.
+        "model_mounts": {
+            "/mnt/hf_cache/models--deepseek-ai--DeepSeek-R1-0528/snapshots/"
+            "4236a6af538feda4548eca9ab308586007567f52": "/models/DeepSeek-R1-0528",
+            "/mnt/hf_cache/models--deepseek-ai--DeepSeek-R1-0528/blobs": "/blobs",
+        },
     },
 }
 
@@ -726,7 +779,8 @@ def get_rccl_fingerprint(rccl_lib: Path) -> dict:
         git_ref = ""
         for line in result.stdout.splitlines():
             if not semver:
-                m = re.match(r"^(\d+\.\d+\.\d+)$", line)
+                # RCCL 2.28 (ROCm 7.13) has it only inside the banner's literal.
+                m = re.match(r"^(?:RCCL version : )?(\d+\.\d+\.\d+)$", line)
                 if m:
                     semver = m.group(1)
             if not git_ref:
@@ -1541,6 +1595,28 @@ def slurm_time_seconds(limit: str) -> int:
     return (hours * 60 + minutes) * 60 + seconds
 
 
+def drop_docker_run_options(opts: str, denied: list[str]) -> str:
+    """*opts* without each of *denied*, matched only as whole options."""
+    for option in denied:
+        opts = " ".join(re.sub(
+            rf"(?:^|\s){re.escape(option)}(?=\s|$)", " ", opts).split())
+    return opts
+
+
+def salloc_cluster_args(cluster_config: dict, workload_config: dict) -> list[str]:
+    """The salloc options a cluster needs beyond nodes, partition and time."""
+    args = []
+    qos = cluster_config.get("slurm_qos", "")
+    if qos:
+        args += ["--qos", qos]
+    account = cluster_config.get("slurm_account", "")
+    if account:
+        args += ["--account", account]
+    if cluster_config.get("scheduler") == "spur":
+        args += ["--gpus-per-node", str(workload_config["gpus_per_node"])]
+    return args
+
+
 def generate_manifest(
     workload_name: str,
     workload_config: dict,
@@ -1611,6 +1687,8 @@ def generate_manifest(
     docker_env_vars = {
         **nccl_env,
         "NCCL_DEBUG": "WARN",
+        # madengine's multi-node SLURM preset sets NCCL_IB_DISABLE=1 for a run
+        # that leaves it unset, and RCCL then runs over TCP sockets.
         "NCCL_IB_DISABLE": "0",
         "NCCL_TIMEOUT": "900",
         "IBV_SHOW_WARNINGS": "1",
@@ -1620,7 +1698,9 @@ def generate_manifest(
         docker_env_vars["GLOO_SOCKET_IFNAME"] = socket_ifname
 
     docker_mounts = dict(workload_config.get("docker_mounts", {}))
-    docker_run_opts = workload_config.get("docker_run_options", "")
+    docker_run_opts = drop_docker_run_options(
+        workload_config.get("docker_run_options", ""),
+        cluster_config.get("docker_run_options_denied", []))
 
     # Mount the host's rdma-core stack into the container.
     # The host's libibverbs has a compiled-in provider search path of
@@ -1637,6 +1717,8 @@ def generate_manifest(
             " -v /usr/lib64/libibumad.so.3"
             ":/usr/lib/x86_64-linux-gnu/libibumad.so.3:ro"
         )
+    for path in cluster_config.get("docker_ro_mounts", ()):
+        docker_run_opts += f" -v {path}:{path}:ro"
 
     if family == "sglang-disagg":
         # The launcher writes its server logs, and the RCCL banner the
@@ -1651,7 +1733,8 @@ def generate_manifest(
         docker_run_opts += f" -v {run_logs}:/run_logs"
         # Read-only: run.sh downloads the weights into MODEL_PATH when they
         # look incomplete, and that must fail rather than fill shared storage.
-        docker_run_opts += f" -v {cluster_config['models_dir']}:/models:ro"
+        for host_path, container_path in cluster_config["model_mounts"].items():
+            docker_run_opts += f" -v {host_path}:{container_path}:ro"
 
     # When --skip-overlay-build is used the base image still has its
     # bundled RCCL.  Bind-mount the CI-built librccl.so (and kpack
@@ -1960,6 +2043,7 @@ def repro_env(
         # Provenance only, as above: the library is in overlay_ctx/rccl_libs_baseline.
         "BASELINE_ARTIFACT_RUN_ID": baseline_run_id,
         "BASELINE_RCCL_ARTIFACTS_URL": bucket_url(baseline_run_id),
+        "BASELINE_RCCL_SOURCE": env.get("BASELINE_RCCL_SOURCE", ""),
         "BASELINE_RCCL_MD5": baseline_fingerprint.get("md5", ""),
         "BASELINE_RCCL_VERSION": baseline_fingerprint.get("version", ""),
         "CANDIDATE_IMAGE": images.get(CANDIDATE, ""),
@@ -1976,6 +2060,7 @@ def repro_env(
             "slurm_partition", workload_config["slurm_partition"]
         ),
         "REPRO_TIME_LIMIT": workload_config["time_limit"],
+        "REPRO_SALLOC_ARGS": " ".join(salloc_cluster_args(cluster_config, workload_config)),
         # ruby's per-job /tmp is invisible to the Docker daemon; the workflow
         # sets this, and a run by hand has to as well.
         "SLURM_TMPDIR": env.get("SLURM_TMPDIR", ""),
@@ -2004,8 +2089,9 @@ the refs, image digests and cluster settings. The run's own numbers are in the
 3. `export MAD_DOCKER_BUILDS=<shared dir>` and `chmod 0777` it: node 0 saves the
    image there for the others through `sudo docker`, which a root-squashed NFS
    maps to `nobody`.
-4. `salloc -p "$REPRO_PARTITION" -N "$REPRO_NODES" --exclusive -t "$REPRO_TIME_LIMIT"`, then inside it:
-   `madengine run --manifest-file manifest.repro.json --live-output`
+4. `salloc -p "$REPRO_PARTITION" -N "$REPRO_NODES" --exclusive -t "$REPRO_TIME_LIMIT" $REPRO_SALLOC_ARGS`
+   (unquoted: the cluster's QoS, account and GPU options, if it needs any),
+   then inside it: `madengine run --manifest-file manifest.repro.json --live-output`
    madengine runs in place in the allocation; node 0 builds the image from
    `overlay_ctx/` and the other nodes load it.
 
@@ -2267,19 +2353,21 @@ def run_ab_in_one_allocation(
     job_name = f"rccl-ab-{workload_name}-{run_tag}"
     (work_dir / "allocation.name").write_text(job_name + "\n")
 
-    cmd = [
-        "salloc",
-        "--nodes", str(nodes),
-        "--ntasks-per-node", "1",
+    # SPUR's salloc has no --ntasks-per-node (it starts one task per node
+    # anyway), binds no GPUs unless asked to, and takes no command: it runs
+    # what its shell reads on stdin.
+    spur = cluster_config.get("scheduler") == "spur"
+    cmd = ["salloc", "--nodes", str(nodes)]
+    if not spur:
+        cmd += ["--ntasks-per-node", "1"]
+    cmd += [
         "--exclusive",
         "--partition",
         cluster_config.get("slurm_partition", workload_config["slurm_partition"]),
         "--time", workload_config["time_limit"],
         "--job-name", job_name,
     ]
-    qos = cluster_config.get("slurm_qos", "")
-    if qos:
-        cmd += ["--qos", qos]
+    cmd += salloc_cluster_args(cluster_config, workload_config)
     # Set from a repository variable by the workflow: the nodes to avoid are
     # the cluster's business and their names do not belong in this file.
     exclude = os.environ.get("MADENGINE_SLURM_EXCLUDE", "").strip()
@@ -2289,9 +2377,15 @@ def run_ab_in_one_allocation(
                 f"MADENGINE_SLURM_EXCLUDE is not a SLURM hostlist: {exclude!r}"
             )
         cmd += ["--exclude", exclude]
-    cmd += ["bash", str(script_path)]
+    shell_input = None
+    if spur:
+        shell_input = f"exec bash {shlex.quote(str(script_path))}\n"
+    else:
+        cmd += ["bash", str(script_path)]
 
     log.info("Running: %s", " ".join(cmd))
+    if shell_input:
+        log.info("  its shell reads: %s", shell_input.strip())
     log.info("Phases: %s", ", ".join(p for p, _ in phases))
     log.info("Timeout: %d minutes (includes time spent queueing)", timeout_minutes)
 
@@ -2311,7 +2405,11 @@ def run_ab_in_one_allocation(
 
     # Own process group: killing salloc alone leaves run_phases.sh and its
     # madengine/srun children running on the allocation.
-    proc = subprocess.Popen(cmd, cwd=work_dir, env=env, start_new_session=True)
+    proc = subprocess.Popen(cmd, cwd=work_dir, env=env, start_new_session=True,
+                            stdin=subprocess.PIPE if shell_input else None, text=True)
+    if shell_input:
+        proc.stdin.write(shell_input)
+        proc.stdin.close()
     setup_report.tests_started()
 
     def release_allocation(reason: str) -> None:
@@ -2326,8 +2424,10 @@ def run_ab_in_one_allocation(
         try:
             # By name, not by the id in allocation.txt: the name also reaches
             # a request that is still queued, which has no id there yet.
+            # --user rather than --me, which SPUR's scancel lacks.
+            user = pwd.getpwuid(os.getuid()).pw_name
             try:
-                subprocess.run(["scancel", "--me", "--name", job_name], timeout=60)
+                subprocess.run(["scancel", "--user", user, "--name", job_name], timeout=60)
             except (OSError, subprocess.SubprocessError) as exc:
                 log.warning("scancel --name %s failed: %s", job_name, exc)
         finally:
@@ -2672,7 +2772,8 @@ def artifact_build(build: str, env: dict | None = None) -> dict:
         known = {"event": env.get("GITHUB_EVENT_NAME", ""), "sha": env.get("GITHUB_SHA", "")}
     else:
         known = {"event": "", "sha": ""}
-    if not (build and env.get("GITHUB_REPOSITORY")):
+    # A release or nightly (fetch_rccl_build.py) was not built by a run.
+    if not (build.isdigit() and env.get("GITHUB_REPOSITORY")):
         return {**known, "created_at": ""}
     try:
         run = _github_json(f"/actions/runs/{build}", env)
@@ -2690,14 +2791,7 @@ def rccl_artifact_url(build: str, gpu_target: str, repo: str) -> str:
 
 
 def rccl_artifact_exists(build: str, gpu_target: str, repo: str, timeout: int = 30) -> bool:
-    request = urllib.request.Request(rccl_artifact_url(build, gpu_target, repo), method="HEAD")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout):
-            return True
-    except urllib.error.HTTPError as exc:
-        if exc.code in (403, 404):
-            return False
-        raise
+    return fetch_rccl_build.url_exists(rccl_artifact_url(build, gpu_target, repo), timeout)
 
 
 def previous_scheduled_build(
@@ -2835,6 +2929,45 @@ def pair_by_precision(
     return [comparisons[p] for p in sorted(comparisons)]
 
 
+def score_comparisons(
+    comparisons: list[dict],
+    workload_type: str,
+    report_only: bool = False,
+) -> tuple[list[str], bool]:
+    """One regression line per precision, and whether they fail the run.
+
+    A missing side always fails; a regression does not when *report_only*.
+    """
+    msgs = []
+    failed = False
+    for c in comparisons:
+        prec = c["precision"] or "?"
+        base, cand = c[BASELINE], c[CANDIDATE]
+        if c["ratio"] is None:
+            # A missing side is a job failure, not evidence about RCCL.
+            msgs.append(
+                f"[{prec}] no comparison — baseline={_format_phase(base)}, "
+                f"candidate={_format_phase(cand)}"
+            )
+            log.error("No comparison possible for %s", prec)
+            failed = True
+            continue
+        reg, msg = check_ab_regression(
+            base["metric_value"], cand["metric_value"], workload_type,
+        )
+        msgs.append(f"[{prec}] {msg}")
+        if reg:
+            log.warning(msg)
+            failed = failed or not report_only
+        else:
+            log.info(msg)
+
+    if not comparisons:
+        msgs.append("no metrics from either phase — nothing to compare")
+        failed = True
+    return msgs, failed
+
+
 def _format_phase(row: dict | None) -> str:
     """One side of a comparison line, or why it is absent."""
     if not row:
@@ -2860,11 +2993,18 @@ def generate_summary_report(
     phase_rccl: dict[str, str] | None = None,
     unit: str = "tok/s/GPU",
     builds: dict[str, str] | None = None,
+    report_only: bool = False,
 ) -> str:
     """Generate a plain-text summary report."""
     status = "PASSED" if exit_code == 0 else "FAILED"
+    if report_only:
+        status += " (report only: a regression does not fail the run)"
     phase_rccl = phase_rccl or {}
     builds = builds or {}
+
+    def build_label(build: str) -> str:
+        return f"CI build {build}" if build.isdigit() else build
+
     lines = [
         "RCCL MADEngine Workload Test Report",
         "=" * 40,
@@ -2875,13 +3015,13 @@ def generate_summary_report(
         f"Scale:      {scale}",
         f"Cluster:    {cluster}",
         f"Baseline:   RCCL {phase_rccl.get(BASELINE) or 'unknown'} "
-        f"(CI build {builds.get(BASELINE) or 'unknown'})",
+        f"({build_label(builds.get(BASELINE) or 'unknown')})",
         f"Candidate:  RCCL {phase_rccl.get(CANDIDATE) or 'unknown'} "
-        f"(CI build {builds.get(CANDIDATE) or rccl_commit})",
+        f"({build_label(builds.get(CANDIDATE) or rccl_commit)})",
         f"Nodes:      {nodelist or 'unknown'} (job {job_id or 'unknown'})",
         "",
         "Both numbers below were measured on those same nodes, back to back,",
-        "inside one allocation, with the two CI builds' RCCL laid over the",
+        "inside one allocation, with the two builds' RCCL laid over the",
         f"same base image. Throughput in {unit}.",
         "",
     ]
@@ -2908,6 +3048,23 @@ def generate_summary_report(
         lines.append(f"CI run: {run_url}/{repo}/actions/runs/{run_id}")
 
     return "\n".join(lines)
+
+
+def baseline_source(env: dict | None = None) -> str:
+    """The published build this run's baseline is, as a fetch_rccl_build spec, or ''.
+
+    BASELINE_ARTIFACT_RUN_ID carries one in place of a run ID. Raises
+    RuntimeError on a spec fetch_rccl_build.py does not take.
+    """
+    env = os.environ if env is None else env
+    chosen = env.get("BASELINE_ARTIFACT_RUN_ID", "").strip()
+    if ":" not in chosen:
+        return ""
+    try:
+        fetch_rccl_build.parse_source(chosen)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    return chosen
 
 
 def resolve_baseline(
@@ -2943,10 +3100,24 @@ def resolve_baseline(
     return build
 
 
+def report_subject(args: argparse.Namespace) -> str:
+    """Subject prefix of this run's reports; two clusters run the same workload."""
+    return f"RCCL MADEngine {args.workload} on {args.cluster}"
+
+
+def leg_artifacts_dir(results_dir: Path, run_id: str, workload: str, phase: str) -> Path:
+    """Where one phase of this leg keeps its perf files."""
+    # Matrix legs share GITHUB_RUN_ID, so the workload keeps them apart,
+    # and RUN_LABEL legs of one workload.
+    run_label = os.environ.get("RUN_LABEL", "")
+    leg = f"{workload}-{run_label}" if run_label else workload
+    return results_dir / "runs" / run_id / leg / phase
+
+
 def send_report(args: argparse.Namespace, report: str, exit_code: int) -> None:
     """Send *report* to the email and Teams channel the run was given."""
     status = "PASSED" if exit_code == 0 else "FAILED"
-    subject_prefix = f"RCCL MADEngine {args.workload}"
+    subject_prefix = report_subject(args)
     if args.notify_email:
         send_email_report(report, args.notify_email, status,
                           subject_prefix=subject_prefix)
@@ -2964,7 +3135,8 @@ def fail_before_run(args: argparse.Namespace, scale: str, reason: str) -> NoRetu
     report = generate_summary_report(
         args.workload, scale, 1, f"not run: {reason}", "", args.cluster,
         builds={CANDIDATE: os.environ.get("ARTIFACT_RUN_ID", ""),
-                BASELINE: os.environ.get("BASELINE_ARTIFACT_RUN_ID", "")},
+                BASELINE: os.environ.get("BASELINE_ARTIFACT_RUN_ID", "")
+                or os.environ.get("BASELINE_RCCL_SOURCE", "")},
     )
     log.info("\n%s", report)
     write_github_summary(report)
@@ -2990,10 +3162,11 @@ def main() -> None:
     parser.add_argument(
         "--resolve-baseline",
         action="store_true",
-        help="Print the baseline build as artifact_run_id=<id>, for "
-             "$GITHUB_OUTPUT, and exit. BASELINE_ARTIFACT_RUN_ID, when set, "
-             "is taken as is; otherwise the previous scheduled build of the "
-             "workload's schedule.",
+        help="Print the baseline build as artifact_run_id=<id> and "
+             "rccl_source=<spec>, for $GITHUB_OUTPUT, and exit. "
+             "BASELINE_ARTIFACT_RUN_ID, when set, is taken as is: a run ID, "
+             "or a fetch_rccl_build.py spec of a published build; otherwise "
+             "the previous scheduled build of the workload's schedule.",
     )
     parser.add_argument(
         "--workload",
@@ -3058,10 +3231,15 @@ def main() -> None:
         default="",
         help="Pre-built overlay image to use (requires --skip-overlay-build)",
     )
+    parser.add_argument(
+        "--report-only",
+        action="store_true",
+        help="Report and record a regression without failing on it; a phase "
+             "that fails or runs the wrong RCCL still fails the run",
+    )
 
     args = parser.parse_args()
-    setup_report.notify(args.notify_email, args.teams_webhook,
-                        f"RCCL MADEngine {args.workload}")
+    setup_report.notify(args.notify_email, args.teams_webhook, report_subject(args))
     setup_report.step("Check arguments")
     # madengine runs inside our allocation only for multi-node workloads; a
     # single-node phase gets its own sbatch, possibly on other nodes.
@@ -3084,6 +3262,11 @@ def main() -> None:
             args.workload, required_nodes, args.nodes,
         )
         sys.exit(1)
+    clusters = workload_config.get("clusters")
+    if clusters is not None and args.cluster not in clusters:
+        log.error("%s runs only on %s, not on %s.",
+                  args.workload, ", ".join(clusters), args.cluster)
+        sys.exit(1)
 
     scale = f"{args.nodes}N/{args.nodes * workload_config['gpus_per_node']}GPU"
 
@@ -3091,19 +3274,21 @@ def main() -> None:
     if args.resolve_baseline:
         setup_report.step("Resolve A/B baseline")
         try:
-            build = resolve_baseline(args.workload, cluster_config["gpu_target"])
+            source = baseline_source()
+            build = "" if source else resolve_baseline(args.workload, cluster_config["gpu_target"])
         except RuntimeError as exc:
             fail_before_run(args, scale, f"No A/B baseline: {exc}")
         print(f"artifact_run_id={build}")
+        print(f"rccl_source={source}")
         # Looked up here: the run step installs and runs third-party code, so
         # it gets no GITHUB_TOKEN and reads these from the env instead.
         for prefix, looked_up in (
             ("artifact", os.environ.get("ARTIFACT_RUN_ID", "")),
             ("baseline_artifact", build),
         ):
-            source = artifact_build(looked_up)
-            print(f"{prefix}_event={source['event']}")
-            print(f"{prefix}_sha={source['sha']}")
+            found = artifact_build(looked_up)
+            print(f"{prefix}_event={found['event']}")
+            print(f"{prefix}_sha={found['sha']}")
         sys.exit(0)
     if not (args.artifact_dir and args.baseline_artifact_dir):
         parser.error("--artifact-dir and --baseline-artifact-dir are required")
@@ -3118,9 +3303,10 @@ def main() -> None:
     libs = {BASELINE: baseline_lib, CANDIDATE: rccl_lib}
     rccl_commit = get_rccl_commit(rccl_lib)
     log.info("Run token: %s", rccl_commit)
+    published_baseline = os.environ.get("BASELINE_RCCL_SOURCE", "")
     builds = {
         CANDIDATE: os.environ.get("ARTIFACT_RUN_ID", ""),
-        BASELINE: os.environ.get("BASELINE_ARTIFACT_RUN_ID", ""),
+        BASELINE: os.environ.get("BASELINE_ARTIFACT_RUN_ID", "") or published_baseline,
     }
     sources = {
         phase: {"event": os.environ.get(f"{prefix}_EVENT", ""),
@@ -3290,8 +3476,7 @@ def main() -> None:
                   if workload_config["type"] == "inference" else None),
         )
 
-        # Matrix legs share GITHUB_RUN_ID, so the workload keeps them apart.
-        run_artifacts = results_dir / "runs" / run_id / args.workload / phase
+        run_artifacts = leg_artifacts_dir(results_dir, run_id, args.workload, phase)
         try:
             run_artifacts.mkdir(parents=True, exist_ok=True)
             for f in ["perf.csv", "perf_entry_super.csv", "perf_entry_super.json"]:
@@ -3318,31 +3503,10 @@ def main() -> None:
         phase_results.get(BASELINE, []), phase_results.get(CANDIDATE, []),
         expected=workload_config.get("precisions", []),
     )
-    regression_msgs = []
-    for c in comparisons:
-        prec = c["precision"] or "?"
-        base, cand = c[BASELINE], c[CANDIDATE]
-        if c["ratio"] is None:
-            # A missing side is a job failure, not evidence about RCCL.
-            regression_msgs.append(
-                f"[{prec}] no comparison — baseline={_format_phase(base)}, "
-                f"candidate={_format_phase(cand)}"
-            )
-            log.error("No comparison possible for %s", prec)
-            exit_code = max(exit_code, 1)
-            continue
-        reg, msg = check_ab_regression(
-            base["metric_value"], cand["metric_value"], workload_config["type"],
-        )
-        regression_msgs.append(f"[{prec}] {msg}")
-        if reg:
-            log.warning(msg)
-            exit_code = max(exit_code, 1)
-        else:
-            log.info(msg)
-
-    if not comparisons:
-        regression_msgs.append("no metrics from either phase — nothing to compare")
+    regression_msgs, regression_failed = score_comparisons(
+        comparisons, workload_config["type"], report_only=args.report_only,
+    )
+    if regression_failed:
         exit_code = max(exit_code, 1)
     regression_msg = "\n".join(regression_msgs)
 
@@ -3354,6 +3518,8 @@ def main() -> None:
         # The run's own gate verdict, final by now: it covers the phase exit
         # codes, RCCL verification and the regression check.
         "verdict": "pass" if exit_code == 0 else "fail",
+        "report_only": args.report_only,
+        "run_label": os.environ.get("RUN_LABEL", ""),
         "cluster": args.cluster,
         "overlay_image": images[CANDIDATE],
         "nodelist": allocation["nodelist"],
@@ -3365,7 +3531,8 @@ def main() -> None:
         "artifact_sha": sources[CANDIDATE]["sha"],
         "rccl_md5": rccl_fingerprint["md5"],
         "rccl_version": rccl_fingerprint["version"],
-        "baseline_artifact_run_id": builds[BASELINE],
+        "baseline_artifact_run_id": os.environ.get("BASELINE_ARTIFACT_RUN_ID", ""),
+        "baseline_rccl_source": published_baseline,
         "baseline_artifact_sha": sources[BASELINE]["sha"],
         "baseline_rccl_md5": fingerprints[BASELINE]["md5"],
         "baseline_rccl_version": fingerprints[BASELINE]["version"],
@@ -3419,6 +3586,7 @@ def main() -> None:
         },
         unit=workload_config.get("metric_unit", "tok/s/GPU"),
         builds=builds,
+        report_only=args.report_only,
     )
     log.info("\n%s", report)
     write_github_summary(report)

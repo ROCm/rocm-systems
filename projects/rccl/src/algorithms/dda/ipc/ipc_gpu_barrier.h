@@ -107,6 +107,7 @@ private:
 class IpcGpuBarrier;
 
 struct IpcGpuBarrierResources {
+  bool initialized = false;
   std::unique_ptr<ncclIpcMemHandler> ipcMemHandler;
   std::unique_ptr<DeviceBuffer> selfMailboxBuf;
   std::unique_ptr<DeviceBuffer> stagingBankCtlBuf;
@@ -154,7 +155,7 @@ public:
     if constexpr (hasPreviousMemAccess) {
       __syncthreads();
     }
-    uint32_t arrivedBefore = 0;
+    uint32_t arrivedBefore = ~0u;
     if (threadIdx.x < NRANKS && !aborted) {
       auto peerRank = threadIdx.x;
       bool signaled = false;
