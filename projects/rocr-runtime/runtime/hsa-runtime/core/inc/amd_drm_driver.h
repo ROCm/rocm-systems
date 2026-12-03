@@ -186,6 +186,11 @@ public:
   /// @param[out] info   A non-NULL pointer where the CWSR sizing will be stored.
   hsa_status_t QueryCwsrInfo(core::Agent &agent, struct drm_amdgpu_info_cwsr *info);
 
+  /// @brief Write the exception signal address into the L2 trap handler's TMA
+  /// for a given agent. The DRM trap handler reads TMA[0] to find where to
+  /// write the exception code via global_store.
+  void SetTrapSignalAddress(core::Agent& agent, volatile int64_t* signal_addr);
+
   /// @brief Map HSA queue priority to hardware queue priority
   ///
   /// @param hsa_priority HSA priority value (range: -3 to +3)
