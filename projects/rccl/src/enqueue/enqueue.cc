@@ -1023,9 +1023,7 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
     rcclWarpSpeedSupported(comm, plan, ncclIntruQueueHead(&planner->collTaskQueue), planCollCount);
   bool const warpSpeedPlan = plan->warpSpeedPlan;
 
-  // Several collectives in a WarpSpeed plan: give each its own window of whole workgroups, sized by
-  // traffic. A workgroup loads only its lead channel's batch chain and each wave runs a work only
-  // inside [channelLo, channelHi], so one work batch per channel is enough.
+  // Grouped WarpSpeed plan: each coll gets a traffic-sized window of whole workgroups, one batch per channel.
   int const wsMult = comm->warpSpeedChannelMultiplier;
   int wsBlocks = 0; // workgroups shared out between the collectives, 0 if windows do not apply
   int wsWinLo = 0; // first channel of the next window, a multiple of wsMult
@@ -1284,9 +1282,7 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
     }
 #ifdef ENABLE_WARP_SPEED
     if (wsWindows) {
-      // Pad to a whole workgroup so the next collective starts on a workgroup boundary. A pad channel
-      // needs a mask bit and a batch to keep the mask and batchZero dense; its wave is outside
-      // [channelLo, channelHi] and runs nothing.
+      // Pad to a workgroup boundary; pad channels get a mask bit and a batch (dense batchZero) but run nothing.
       int const collEnd = (int)devWork->channelLo + (int)task->nChannels;
       wsWinLo = divUp(collEnd, wsMult) * wsMult;
       for (int c = collEnd; c < wsWinLo; c++) {
