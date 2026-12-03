@@ -47,6 +47,7 @@ struct State {
   int factorySplitSegments = 1;
   int factorySplitQueueCount = 0;
   const int* factorySplitSlots = nullptr;
+  uint64_t* factorySplitPeers = nullptr;
   uint64_t factoryHostId = 0;
   int factoryRemoteHostsOk = -1;
   GinAnvilSdmaReach anvilReach = GinAnvilSdmaReach::Host;
@@ -103,10 +104,11 @@ void SetBootstrapIntResult(const int* values, int count) {
 }
 void SetFactoryCreateFail(bool fail) { g.factoryCreateFail = fail; }
 void SetFactoryNullHandles(bool nullHandles) { g.factoryNullHandles = nullHandles; }
-void SetFactorySplitPlan(int segments, int queueCount, const int* slots) {
+void SetFactorySplitPlan(int segments, int queueCount, const int* slots, uint64_t* splitPeers) {
   g.factorySplitSegments = segments;
   g.factorySplitQueueCount = queueCount;
   g.factorySplitSlots = slots;
+  g.factorySplitPeers = splitPeers;
 }
 uint64_t GetFactoryHostId() { return g.factoryHostId; }
 int GetFactoryRemoteHostsOk() { return g.factoryRemoteHostsOk; }
@@ -444,6 +446,11 @@ extern "C" int gin_anvil_sdma_get_split_plan(gin_anvil_sdma_handle_t handle, con
   if (out_slots) *out_slots = split ? GinAnvilPluginStubs::g.factorySplitSlots : nullptr;
   if (out_queue_count) *out_queue_count = split ? GinAnvilPluginStubs::g.factorySplitQueueCount : 0;
   return split ? GinAnvilPluginStubs::g.factorySplitSegments : 1;
+}
+
+extern "C" uint64_t* gin_anvil_sdma_get_split_peers(gin_anvil_sdma_handle_t handle) {
+  return handle && GinAnvilPluginStubs::g.factorySplitSegments > 1 ? GinAnvilPluginStubs::g.factorySplitPeers
+                                                                    : nullptr;
 }
 
 // Fakes for src/gin/gin_anvil_reach.cc (declared in gin/gin_anvil_reach.h).

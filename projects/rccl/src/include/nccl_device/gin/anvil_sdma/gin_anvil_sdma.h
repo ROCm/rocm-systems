@@ -153,10 +153,24 @@ NCCL_DEVICE_INLINE ::sdma_anvil::SdmaQueueDeviceHandle* queueHandle(ncclGinAnvil
 }
 
 // While puts are split (ranks share queues and splitMinBytes != 0), a put to one peer can sit on any
-// pooled queue, so every "queues to this peer" drain covers the whole pool.
+// pooled queue, so once one has been split (splitPeerMarked) every "queues to this peer" drain covers the pool.
 NCCL_DEVICE_INLINE bool splitPoolActive(ncclGinAnvilSdmaGPUContext* rsCtx) {
   return loadConst(&rsCtx->splitSegments) > 1 && loadConst(&rsCtx->splitMinBytes) != 0 &&
-         loadConst(&rsCtx->splitSlots) != nullptr && loadConst(&rsCtx->queueHandles) != nullptr;
+         loadConst(&rsCtx->splitSlots) != nullptr && loadConst(&rsCtx->splitPeers) != nullptr &&
+         loadConst(&rsCtx->queueHandles) != nullptr;
+}
+
+// Set after the pieces' doorbells, like markSdmaDirty, and never cleared, so a drain that sees the bit
+// covers every earlier split put to the peer from any thread. Peers past the mask always count as split.
+NCCL_DEVICE_INLINE void markSplitPeer(ncclGinAnvilSdmaGPUContext* rsCtx, int peer) {
+  if (peer < 0 || peer >= kSdmaDirtyBitWidth) return;
+  __scoped_atomic_fetch_or(loadConst(&rsCtx->splitPeers), 1ULL << peer, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+}
+
+NCCL_DEVICE_INLINE bool splitPeerMarked(ncclGinAnvilSdmaGPUContext* rsCtx, int peer) {
+  if (peer < 0 || peer >= kSdmaDirtyBitWidth) return true;
+  const uint64_t peers = __scoped_atomic_load_n(loadConst(&rsCtx->splitPeers), __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  return (peers >> peer) & 1ULL;
 }
 
 NCCL_DEVICE_INLINE int splitSegmentsFor(ncclGinAnvilSdmaGPUContext* rsCtx, size_t bytes) {
@@ -237,6 +251,7 @@ NCCL_DEVICE_INLINE void splitPut(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, ch
       markSdmaDirty(rsCtx, slot, /*numCh=*/1, /*effCh=*/0);
     }
   }
+  markSplitPeer(rsCtx, peer);
   if (!quietAfter) return;
 #pragma unroll 1
   for (int part = 0; part < parts; ++part) {
@@ -291,10 +306,10 @@ NCCL_DEVICE_INLINE bool skipFenceBeforeSignal(bool needSdmaQuiet, bool hasSignal
 // fenceBeforeStrongFusedSignal). The barrier does not use this path. It
 // reports no strong-signal support, so fenceFlush (quietOwnedSdmaDirtyBits,
 // then coop.sync()) plus a weak signal is the equivalent the barrier contract
-// requires. While puts are split (splitPoolActive) the queues to the peer are
-// the whole pool.
+// requires. Once a put to the peer has been split (splitPeerMarked) the queues
+// to it are the whole pool.
 NCCL_DEVICE_INLINE void quietPeerQueues(ncclGinAnvilSdmaGPUContext* rsCtx, int peer) {
-  if (splitPoolActive(rsCtx)) {
+  if (splitPoolActive(rsCtx) && splitPeerMarked(rsCtx, peer)) {
     quietPool(rsCtx);
     return;
   }
@@ -868,7 +883,7 @@ struct ncclGinApi_FlushAsync<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
         dirtyPtr == nullptr ? 0
                             : __scoped_atomic_load_n(dirtyPtr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
       // A split put to this peer marked the pooled queues it used, not the peer's bit.
-      if (nccl::gin::anvil::detail::splitPoolActive(rsCtx)) {
+      if (nccl::gin::anvil::detail::splitPoolActive(rsCtx) && nccl::gin::anvil::detail::splitPeerMarked(rsCtx, peer)) {
         if (dirty != 0) {
           request->peer = nccl::gin::anvil::detail::kSdmaPoolPeer;
           request->channelMask = 1;

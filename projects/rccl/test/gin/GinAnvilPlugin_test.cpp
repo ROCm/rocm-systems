@@ -478,6 +478,7 @@ TEST_F(GinAnvilPluginTest, CreateContext_EnvAndCounters) {
   EXPECT_EQ(hostCtx.splitSegments, 1);
   EXPECT_EQ(hostCtx.splitQueueCount, 0);
   EXPECT_EQ(hostCtx.splitSlots, nullptr);
+  EXPECT_EQ(hostCtx.splitPeers, nullptr);
   EXPECT_EQ(hostCtx.splitMinBytes, NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT);
 
   EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
@@ -489,7 +490,8 @@ TEST_F(GinAnvilPluginTest, CreateContext_EnvAndCounters) {
 // sets the split size, saturating past 32 bits; 0 turns splitting off and junk keeps the default.
 TEST_F(GinAnvilPluginTest, CreateContext_SplitPlanAndMinBytes) {
   static const int slots[3] = {0, 2, 5};
-  GinAnvilPluginStubs::SetFactorySplitPlan(3, 3, slots);
+  static uint64_t splitPeers = 0;
+  GinAnvilPluginStubs::SetFactorySplitPlan(3, 3, slots, &splitPeers);
   const struct {
     const char* env;
     uint32_t expect;
@@ -517,6 +519,7 @@ TEST_F(GinAnvilPluginTest, CreateContext_SplitPlanAndMinBytes) {
       EXPECT_EQ(h.splitSegments, 3);
       EXPECT_EQ(h.splitQueueCount, 3);
       EXPECT_EQ(h.splitSlots, slots);
+      EXPECT_EQ(h.splitPeers, &splitPeers);
       EXPECT_EQ(h.splitMinBytes, c.expect);
     }
 

@@ -15,7 +15,7 @@ struct ncclGinAnvilIpcBufEntry;
 #define NCCL_GIN_ANVIL_SDMA_NET_VERSION 115
 
 /** Must match host plugin and device kernel build; checked on device. */
-#define NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC 0xA6E17113u
+#define NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC 0xA6E17114u
 
 /** Default SDMA threshold (bytes). Transfers of at most this size use inlined IPC flat stores;
  *  larger transfers use direct Anvil SDMA. */
@@ -53,6 +53,7 @@ struct ncclGinAnvilSdmaGPUContext {
   int splitQueueCount;
   int splitSegments;               // queues one split put spans; <2 = never split
   uint32_t splitMinBytes;          // smallest put that is split; 0 = never split
+  uint64_t* splitPeers;            // bit per peer a split put has gone to; never cleared, nullptr = never split
 };
 
 struct ncclGinAnvilSdmaMemHandle {

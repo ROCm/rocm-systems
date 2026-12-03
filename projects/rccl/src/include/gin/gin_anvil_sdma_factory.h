@@ -84,6 +84,11 @@ int gin_anvil_sdma_get_channel_stride(gin_anvil_sdma_handle_t handle);
  * @return Queues one split put spans; 1 when puts are not split.
  */
 int gin_anvil_sdma_get_split_plan(gin_anvil_sdma_handle_t handle, const int** out_slots, int* out_queue_count);
+/**
+ * Device bitmask of the peers a split put has gone to (bit = peer), zeroed at create and never
+ * cleared by the host. nullptr when puts are not split.
+ */
+uint64_t* gin_anvil_sdma_get_split_peers(gin_anvil_sdma_handle_t handle);
 
 #ifdef __cplusplus
 }

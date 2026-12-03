@@ -350,6 +350,7 @@ TEST_F(GinAnvilSdmaFactoryTest, Getters_NullHandle) {
   EXPECT_EQ(gin_anvil_sdma_get_split_plan(nullptr, &slots, &poolSize), 1);
   EXPECT_EQ(slots, nullptr);
   EXPECT_EQ(poolSize, 0);
+  EXPECT_EQ(gin_anvil_sdma_get_split_peers(nullptr), nullptr);
 }
 
 // A queue per rank leaves every put whole.
@@ -365,6 +366,7 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_QueuePerRankDoesNotSplitPuts) {
   EXPECT_EQ(slots, nullptr);
   EXPECT_EQ(poolSize, 0);
   EXPECT_EQ(gin_anvil_sdma_get_split_plan(out.handle, nullptr, nullptr), 1);
+  EXPECT_EQ(gin_anvil_sdma_get_split_peers(out.handle), nullptr);
   destroyOut(&out);
 }
 
@@ -887,6 +889,11 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemoteGpusShareQueuesPastTheEngineCount) 
   }
   std::sort(pooled.begin(), pooled.end());
   EXPECT_EQ(std::unique(pooled.begin(), pooled.end()), pooled.end());
+  uint64_t* splitPeersDev = gin_anvil_sdma_get_split_peers(out.handle);
+  ASSERT_NE(splitPeersDev, nullptr);
+  uint64_t splitPeers = ~0ULL;
+  ASSERT_EQ(hipMemcpy(&splitPeers, splitPeersDev, sizeof(splitPeers), hipMemcpyDeviceToHost), hipSuccess);
+  EXPECT_EQ(splitPeers, 0ULL) << "no peer has been split to yet";
 
   // The same remote GPUs in reverse rank order, then each GPU on the shared queue alone. Planned
   // afresh, a lone GPU would get a set of its own; only the recorded placement keeps the one that

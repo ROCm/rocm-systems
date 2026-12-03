@@ -30,6 +30,7 @@ struct gin_anvil_sdma_opaque {
   sdma_anvil::SdmaQueueDeviceHandle** deviceHandles_d;
   uint64_t* sdmaDirty_d;
   int* splitSlots_d;
+  uint64_t* splitPeers_d;
   int splitQueueCount;
   int splitSegments;
 };
@@ -247,11 +248,16 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
   const int splitSegments = ginAnvilPlanSplitPut(std::vector<const void*>(host_handles.begin(), host_handles.end()),
                                                  nRanks, numChannels, NCCL_GIN_ANVIL_SDMA_DIRTY_BITS, splitSlots);
   int* splitSlots_d = nullptr;
+  uint64_t* splitPeers_d = nullptr;
   if (splitSegments > 1) {
     const size_t slotBytes = splitSlots.size() * sizeof(int);
     if (checkHip(hipMalloc(&splitSlots_d, slotBytes), "hipMalloc split slots") != 0 ||
         checkHip(hipMemcpy(splitSlots_d, splitSlots.data(), slotBytes, hipMemcpyHostToDevice),
-                 "hipMemcpy split slots") != 0) {
+                 "hipMemcpy split slots") != 0 ||
+        checkHip(hipExtMallocWithFlags((void**)&splitPeers_d, sizeof(uint64_t), hipDeviceMallocFinegrained),
+                 "hipExtMallocWithFlags split peers") != 0 ||
+        checkHip(hipMemset(splitPeers_d, 0, sizeof(uint64_t)), "hipMemset split peers") != 0) {
+      if (splitPeers_d) checkHip(hipFree(splitPeers_d), "hipFree split peers (cleanup)");
       if (splitSlots_d) checkHip(hipFree(splitSlots_d), "hipFree split slots (cleanup)");
       checkHip(hipFree(dev_row), "hipFree handles (cleanup)");
       checkHip(hipFree(dirty), "hipFree dirty (cleanup)");
@@ -270,6 +276,7 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
   impl->deviceHandles_d = dev_row;
   impl->sdmaDirty_d = dirty;
   impl->splitSlots_d = splitSlots_d;
+  impl->splitPeers_d = splitPeers_d;
   impl->splitQueueCount = static_cast<int>(splitSlots.size());
   impl->splitSegments = splitSegments;
 
@@ -287,6 +294,7 @@ extern "C" void gin_anvil_sdma_destroy(gin_anvil_sdma_handle_t handle) {
   if (impl->deviceHandles_d) checkHip(hipFree(impl->deviceHandles_d), "hipFree handles (destroy)");
   if (impl->sdmaDirty_d) checkHip(hipFree(impl->sdmaDirty_d), "hipFree dirty (destroy)");
   if (impl->splitSlots_d) checkHip(hipFree(impl->splitSlots_d), "hipFree split slots (destroy)");
+  if (impl->splitPeers_d) checkHip(hipFree(impl->splitPeers_d), "hipFree split peers (destroy)");
   delete impl;
 }
 
@@ -308,6 +316,10 @@ extern "C" int gin_anvil_sdma_get_split_plan(gin_anvil_sdma_handle_t handle, con
   if (out_slots) *out_slots = split ? handle->splitSlots_d : nullptr;
   if (out_queue_count) *out_queue_count = split ? handle->splitQueueCount : 0;
   return split ? handle->splitSegments : 1;
+}
+
+extern "C" uint64_t* gin_anvil_sdma_get_split_peers(gin_anvil_sdma_handle_t handle) {
+  return handle && handle->splitSegments > 1 ? handle->splitPeers_d : nullptr;
 }
 
 #endif // ENABLE_ROCSHMEM_GIN

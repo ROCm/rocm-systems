@@ -181,6 +181,7 @@ struct ginAnvilCollCtx {
   const int* splitSlots;
   int splitQueueCount;
   int splitSegments;
+  uint64_t* splitPeers;
   // Every rank opted in to fabric registration (RCCL_GIN_ANVIL_FABRIC_MEM).
   bool fabricMem;
 };
@@ -204,6 +205,7 @@ struct ginAnvilGinCtx {
   const int* splitSlots;
   int splitQueueCount;
   int splitSegments;
+  uint64_t* splitPeers;
   uintptr_t** signal_remote_addrs_dev;
   void* signalSpanLsaSelf;
 };
@@ -540,6 +542,7 @@ static ncclResult_t ginAnvilConnect(void* ctx, void* handles[], int nranks, int 
   cctx->numChannels = gin_anvil_sdma_get_num_channels(h);
   cctx->sdmaChannelStride = gin_anvil_sdma_get_channel_stride(h);
   cctx->splitSegments = gin_anvil_sdma_get_split_plan(h, &cctx->splitSlots, &cctx->splitQueueCount);
+  cctx->splitPeers = gin_anvil_sdma_get_split_peers(h);
 
   INFO(NCCL_INIT, "GIN anvil-sdma: standalone SDMA queues (%d ranks, %d ch, spread=%d)", nranks, cctx->numChannels,
        cctx->sdmaChannelStride);
@@ -1473,6 +1476,7 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
   ctx->splitSlots = cctx->splitSlots;
   ctx->splitQueueCount = cctx->splitQueueCount;
   ctx->splitSegments = cctx->splitSegments;
+  ctx->splitPeers = cctx->splitPeers;
 
   if (!cctx->gpu_queue_handles || !cctx->sdma_dirty_d) {
     WARN("GIN anvil-sdma: missing SDMA infrastructure (handles=%p dirty=%p)", cctx->gpu_queue_handles,
@@ -1529,6 +1533,7 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
     gpuCtx->splitSlots = ctx->splitSlots;
     gpuCtx->splitQueueCount = ctx->splitQueueCount;
     gpuCtx->splitSegments = ctx->splitSegments;
+    gpuCtx->splitPeers = ctx->splitPeers;
     gpuCtx->splitMinBytes = splitMinBytes;
     gpuCtx->counters =
         ctx->counters != nullptr ? ctx->counters + (size_t)contextId * (size_t)config->nCounters : nullptr;
