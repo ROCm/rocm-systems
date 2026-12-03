@@ -82,11 +82,6 @@ public:
     void handle(const memory_copy_sample& sample) override;
     void handle(const memory_allocate_sample&) override {}
     void handle(const scratch_memory_sample& sample) override;
-    void handle(const gpu_pmc_sample&) override {}
-    void handle(const ainic_pmc_sample&) override {}
-    void handle(const cpu_pmc_sample&) override {}
-    void handle(const gpu_perf_counter_sample&) override {}
-    void handle(const hipfile_pmc_sample&) override {}
     void handle(const counter_batch&) override {}
     void handle(const gap_marker&) override {}
     void handle(const backtrace_region_sample&) override {}
