@@ -444,6 +444,9 @@ function(rj_configure_shared_interposer target)
             rocjitsu_kmd
             rocjitsu_vm
             rocjitsu_vm_amdgpu
+            # Keep the CU observer API exported under --exclude-libs,ALL.
+            rocjitsu_cu_objects
+            rocjitsu_cu_execution
             # Host-side plugin loader. The logging/race plugins are no longer
             # linked in statically; they are separate librocjitsu_plugin_<name>.so
             # modules discovered and dlopen()ed at runtime.

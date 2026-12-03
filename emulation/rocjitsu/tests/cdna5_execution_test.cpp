@@ -12,7 +12,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/target_provider.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "scoped_fp_environment.h"
 #include "util/host_target.h"

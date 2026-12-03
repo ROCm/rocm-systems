@@ -5,7 +5,7 @@
 // Owns public entry points and their validation/dispatch policy.
 
 // Scalar lane-transfer rules follow rocjitsu generated RDNA3/RDNA4 execution
-// and vm/amdgpu/register_access.h (lane indices wrap to the wave size).
+// and vm/amdgpu/cu/register_access.h (lane indices wrap to the wave size).
 
 #include "common/bits.h"
 #include "common/validation.h"

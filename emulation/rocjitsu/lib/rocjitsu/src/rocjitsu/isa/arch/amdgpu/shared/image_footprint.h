@@ -32,7 +32,7 @@ inline int32_t image_anisotropic_lod(int32_t major_lod, int32_t minor_lod,
 /// bits affect whole-mip selection and must survive until logarithm conversion.
 // The five projection pairs and eight logarithm segments below come from
 // the Vulkan footprint model (image_polygon_norm and the derivative logarithm):
-// https://github.com/ROCm/rocm-systems/blob/75385e52eeb8a511eac26643f3efee0245c3e551/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/vm/graphics/image_filter.h
+// https://github.com/ROCm/rocm-systems/blob/75385e52eeb8a511eac26643f3efee0245c3e551/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/vm/amdgpu/cu/graphics/image_filter.h
 // These are the model's coefficients, empirically qualified against gfx1100
 // and gfx1201 captures. This HIP path fits no additional coefficients.
 inline uint32_t image_polygon_norm(int32_t first_component, int32_t second_component) {

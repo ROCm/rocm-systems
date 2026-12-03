@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rj_arith/rj_arith.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "util/simd.h"
 #include "util/simd_test_hooks.h"
 
