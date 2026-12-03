@@ -3846,7 +3846,7 @@ void GinMPIDeviceTests::runBarrierSessionVisibility(ncclGinConnectionType_t conn
     GTEST_SKIP() << "Requires a uniform rank placement";
 
   ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
-  SKIP_IF_GIN_REQUIRES(connectionType);
+  SKIP_IF_GIN_REQUIRES(customStride ? NCCL_GIN_CONNECTION_FULL : connectionType);
   ncclComm_t comm = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
   int rank = -1;
