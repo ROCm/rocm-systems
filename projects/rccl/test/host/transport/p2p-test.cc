@@ -2891,6 +2891,16 @@ TEST_F(FreshRegistrationMicrotest, LegacyIpcNullIsLegacyIpcPointerIsSkipped)
     EXPECT_TRUE(regRecord.ipcInfos[kPeerLocalRank]->impInfo.legacyIpcCap);
 }
 
+// Hook for `slot` that fails the test if it runs and returns `ret`.
+template <class R, class... A>
+ScopedHook<R(A...)> MustNotRun(std::function<R(A...)>& slot, const char* what,
+                               typename std::function<R(A...)>::result_type ret) {
+    return ScopedHook<R(A...)>(slot, [what, ret](A...) {
+        ADD_FAILURE() << what;
+        return ret;
+    });
+}
+
 #if ROCM_VERSION >= 70000
 
 // Branches 938:17 False and 935:17 False -- the two `if (isLegacyIpc)`
@@ -3043,16 +3053,6 @@ struct CrossProcessCuMemArm {
     ScopedHook<hipError_t(hipMemGenericAllocationHandle_t*, void*)> retain{g_hipMemRetainAllocationHandle,
                                                                           RetainSentinelHandle()};
 };
-
-// Hook for `slot` that fails the test if it runs and returns `ret`.
-template <class R, class... A>
-ScopedHook<R(A...)> MustNotRun(std::function<R(A...)>& slot, const char* what,
-                               typename std::function<R(A...)>::result_type ret) {
-    return ScopedHook<R(A...)>(slot, [what, ret](A...) {
-        ADD_FAILURE() << what;
-        return ret;
-    });
-}
 
 // A buffer whose allocation is POSIX fd only (host VMM) under a non-POSIX comm type is shared as an fd:
 // exported as POSIX, queried once, and sent to the proxy with handleType POSIX and the imported fd.
@@ -6537,11 +6537,7 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_FabricCrossProcess_ExportsHandlesIntoIpcDe
         });
     ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, CommHandleTypeProps());
     // The fd query must not run on the non-POSIX arm.
-    ScopedHook query(g_proxyClientBatchQueryFdBlocking,
-        [](struct ncclComm*, struct ncclProxyConnector*, int*, int*, int) -> ncclResult_t {
-            ADD_FAILURE() << "non-POSIX arm must not query fds";
-            return ncclSystemError;
-        });
+    auto query = MustNotRun(g_proxyClientBatchQueryFdBlocking, "non-POSIX arm must not query fds", ncclSystemError);
 
     const size_t userBuffSize = kSegSize * kNumSegments;
     auto [r, totalMappedBufferSize, numSegments, ipcInfos] = CallWalk(userBuffSize);
@@ -6688,16 +6684,10 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixSegmentPeerOnAnotherHost_SkipsWithout
     SegmentRangeEmulator seg(kSegSize);
 
     ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PosixOnlyProps());
-    ScopedHook xport(g_hipMemExportToShareableHandle,
-        [](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType, unsigned long long) -> hipError_t {
-            ADD_FAILURE() << "a POSIX fd must not be exported for a peer on another host";
-            return hipErrorInvalidValue;
-        });
-    ScopedHook query(g_proxyClientBatchQueryFdBlocking,
-        [](struct ncclComm*, struct ncclProxyConnector*, int*, int*, int) -> ncclResult_t {
-            ADD_FAILURE() << "no fd to query for a peer on another host";
-            return ncclSystemError;
-        });
+    auto xport = MustNotRun(g_hipMemExportToShareableHandle,
+                            "a POSIX fd must not be exported for a peer on another host", hipErrorInvalidValue);
+    auto query = MustNotRun(g_proxyClientBatchQueryFdBlocking, "no fd to query for a peer on another host",
+                            ncclSystemError);
 
     auto [r, totalMappedBufferSize, numSegments, ipcInfos] = CallWalk(kSegSize * kNumSegments);
 
@@ -6722,11 +6712,8 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PropertiesQueryFails_SkipsAndClearsTheLast
         [&](hipMemAllocationProp*, hipMemGenericAllocationHandle_t) -> hipError_t {
             return lastError.Fail(hipErrorInvalidValue);
         });
-    ScopedHook xport(g_hipMemExportToShareableHandle,
-        [](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType, unsigned long long) -> hipError_t {
-            ADD_FAILURE() << "nothing is exported after a failed properties query";
-            return hipErrorInvalidValue;
-        });
+    auto xport = MustNotRun(g_hipMemExportToShareableHandle, "nothing is exported after a failed properties query",
+                            hipErrorInvalidValue);
 
     auto [r, totalMappedBufferSize, numSegments, ipcInfos] = CallWalk(kSegSize * kNumSegments);
 
@@ -6796,6 +6783,35 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_SegmentHandlesAllocFails_PropagatesWithout
     EXPECT_EQ(r, ncclSystemError);
     EXPECT_EQ(seg.retainCalls, 0);
 }
+
+#if ROCM_VERSION >= 70000
+// A multi-segment buffer whose walk yields no infos (here a failed properties query) stays unregistered for the
+// peer: success with every output cleared, no proxy register, no IPC info, and every retained handle released.
+TEST_F(FreshRegistrationMicrotest, MultiSegmentWalkWithoutInfos_LeavesThePeerUnregistered)
+{
+    loadParam.emplace(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+        return std::strcmp(env, "MULTI_SEGMENT_REGISTER") == 0 ? 1 : deftVal;
+    });
+    cb.comm().gproxyConn[kPeerRank].initialized = true;
+    cb.comm().gproxyConn[kPeerRank].sameProcess = 0;
+    ScopedHook cuMemEnable(g_cuMemEnable, [] { return 1; });
+    SegmentRangeEmulator seg(0x800);  // two ranges cover the record's 0x1000 bytes
+    StickyHipLastError lastError;
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+        [&](hipMemAllocationProp*, hipMemGenericAllocationHandle_t) -> hipError_t {
+            return lastError.Fail(hipErrorInvalidValue);
+        });
+    auto proxy = MustNotRun(g_proxyCallBlocking, "no proxy register for a peer with no segment infos",
+                            ncclInternalError);
+
+    IpcRegOutputs out;
+    EXPECT_EQ(RegisterOnPeer(out), ncclSuccess);
+    out.ExpectZeroed();
+    EXPECT_EQ(regRecord.ipcInfos[kPeerLocalRank], nullptr);
+    EXPECT_EQ(props.calls, 1);
+    EXPECT_EQ(seg.releaseCalls, seg.retainCalls);
+}
+#endif  // ROCM_VERSION >= 70000
 
 // ===========================================================================
 // Proxy-side register / deregister, reached through the send vtable's

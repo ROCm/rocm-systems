@@ -75,11 +75,17 @@ bool rcclIbMrAdmit(IbMsegNetCommBase* base, int nMr) {
   return true;
 }
 
+// RCCL: a receive past the inline CTS limit publishes its layout in one more MR per rail.
+static inline bool rcclIbRegPublishesLayout(const struct IbMsegNetCommBase* base, int nSeg) {
+  return !base->isSend && nSeg > RCCL_IB_CTS_INLINE_SEGS;
+}
+
 // RCCL: comm-level declines for an nSeg-segment registration; the range walk runs them before exporting fds.
 static ncclResult_t rcclIbMultiSegAdmit(struct IbMsegNetCommBase* base, int nSeg) {
   if (nSeg <= 1) return ncclSuccess;
-  if (!rcclIbMrAdmit(base, nSeg)) {
-    INFO(NCCL_NET | NCCL_REG, "NET/IB: %d more MRs would pass the device max_mr; declining", nSeg);
+  const int nMr = nSeg + (rcclIbRegPublishesLayout(base, nSeg) ? 1 : 0);
+  if (!rcclIbMrAdmit(base, nMr)) {
+    INFO(NCCL_NET | NCCL_REG, "NET/IB: %d more MRs would pass the device max_mr; declining", nMr);
     return ncclInvalidUsage;
   }
   // RCCL: a resilient comm replays whole slots, so it stages multi-segment buffers on either side.
@@ -123,19 +129,25 @@ fail:
 }
 
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
-// RCCL: fd < 0 walks one MR per segment. offset is the export flags. The count comes from the walk and stops one
-// past the cap, which the caller declines.
+// RCCL: one step of the segment walk: the bytes from segPtr to the end of its segment, capped at remaining.
+static ncclResult_t rcclIbRangeSegmentStep(uintptr_t segPtr, size_t remaining, size_t* thisLen) {
+  CUdeviceptr segBase = 0;
+  size_t segSize = 0;
+  CUCHECK(cuMemGetAddressRange(&segBase, &segSize, (CUdeviceptr)segPtr));
+  size_t inSeg = IbMsegBytesRemainingInSegment(segPtr, (uintptr_t)segBase, segSize);
+  if (inSeg == 0) return ncclInvalidUsage;
+  *thisLen = remaining < inSeg ? remaining : inSeg;
+  return ncclSuccess;
+}
+
+// RCCL: the count comes from the walk and stops one past the cap, which the caller declines.
 static ncclResult_t rcclIbCountRangeSegments(void* data, size_t size, int* nSeg) {
   uintptr_t segPtr = (uintptr_t)data;
   size_t remaining = size;
   int n = 0;
   while (remaining > 0 && n <= RCCL_IB_REG_SEG_DEFAULT) {
-    CUdeviceptr segBase = 0;
-    size_t segSize = 0;
-    CUCHECK(cuMemGetAddressRange(&segBase, &segSize, (CUdeviceptr)segPtr));
-    size_t inSeg = IbMsegBytesRemainingInSegment(segPtr, (uintptr_t)segBase, segSize);
-    if (inSeg == 0) return ncclInvalidUsage;
-    size_t thisLen = remaining < inSeg ? remaining : inSeg;
+    size_t thisLen = 0;
+    NCCLCHECK(rcclIbRangeSegmentStep(segPtr, remaining, &thisLen));
     segPtr += thisLen;
     remaining -= thisLen;
     n++;
@@ -145,6 +157,7 @@ static ncclResult_t rcclIbCountRangeSegments(void* data, size_t size, int* nSeg)
   return ncclSuccess;
 }
 
+// RCCL: fd < 0 walks one MR per segment; offset is the export flags.
 static ncclResult_t rcclIbRegMrDmaBufFromRange(void* comm, void* data, size_t size, int type, uint64_t offset,
                                                void** mhandle) {
   const int handleFlags = (int)offset;
@@ -181,11 +194,8 @@ static ncclResult_t rcclIbRegMrDmaBufFromRange(void* comm, void* data, size_t si
     uintptr_t segPtr = (uintptr_t)data;
     size_t remaining = size;
     for (int s = 0; s < nSeg; s++) {
-      CUdeviceptr segBase = 0;
-      size_t segSize = 0;
-      CUCHECKGOTO(cuMemGetAddressRange(&segBase, &segSize, (CUdeviceptr)segPtr), ret, fail);
-      size_t inSeg = IbMsegBytesRemainingInSegment(segPtr, (uintptr_t)segBase, segSize);
-      size_t thisLen = remaining < inSeg ? remaining : inSeg;
+      size_t thisLen = 0;
+      NCCLCHECKGOTO(rcclIbRangeSegmentStep(segPtr, remaining, &thisLen), ret, fail);
       int fd = -1;
       CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&fd, (CUdeviceptr)segPtr, thisLen,
                                                 CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, handleFlags),
@@ -318,7 +328,7 @@ ncclResult_t IbMsegRegMrDmaBufMultiSeg(void* comm, int nSeg, void** segAddrs, si
   }
   // Alias segment 0 into mrs[] so single-segment consumers keep working.
   for (int i = 0; i < base->vProps.ndevs; i++) mhandleWrapper->mrs[i] = rcclIbSegMrAt(&mhandleWrapper->seg, 0, i);
-  if (!base->isSend && nSeg > RCCL_IB_CTS_INLINE_SEGS) {
+  if (rcclIbRegPublishesLayout(base, nSeg)) {
     ret = rcclIbMrHandlePublishLayout(base, mhandleWrapper);
     if (ret != ncclSuccess) {
       (void)rcclIbDeregMrMultiSeg(comm, mhandleWrapper);
