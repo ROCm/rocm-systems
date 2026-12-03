@@ -34,7 +34,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
-#include <hip/driver_types.h>
 #include <memory>
 #include <stdexcept>
 #include <string>

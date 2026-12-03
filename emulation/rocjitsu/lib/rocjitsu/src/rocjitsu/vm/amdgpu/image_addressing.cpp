@@ -707,6 +707,19 @@ std::optional<ImageAddressing> ImageAddressing::prepare(const ImageAddressConfig
     if (layout.samples > 1 && swizzle_mode >= 28) {
       result.block_bits_ = 14 + (config.gb_addr_config & 7u);
     }
+    const uint32_t block_mask = (1u << result.block_bits_) - 1;
+    if (gfx12) {
+      result.base_xor_mask_ = block_mask & ~255u;
+    } else if ((config.arch == IsaFamily::Rdna1 || config.arch == IsaFamily::Rdna2) &&
+               swizzle_mode >= 16) {
+      // AddrLib Gfx10Lib::ComputeSurfaceAddrFromCoordMacroTiled: the pipe and
+      // bank XOR fields are separated by two column bits within the block.
+      const uint32_t pipe_bits = config.gb_addr_config & 7;
+      const uint32_t interleave_bits = 8 + ((config.gb_addr_config >> 3) & 7);
+      const uint32_t pipe_mask = (1u << pipe_bits) - 1;
+      const uint32_t bank_mask = 0xfu << (pipe_bits + 2);
+      result.base_xor_mask_ = block_mask & ((pipe_mask | bank_mask) << interleave_bits);
+    }
     const uint32_t sample_bits = std::countr_zero(layout.samples);
     const uint32_t texel_bits = result.block_bits_ - element - sample_bits;
     const bool wide = !(sample_bits & 1u) || (result.block_bits_ & 1u);
@@ -747,17 +760,15 @@ bool ImageAddressing::contains(uint32_t x, uint32_t y, uint32_t z) const {
 }
 
 bool ImageAddressing::has_supported_base(uint64_t base) const {
-  const uint32_t alignment_bits =
-      config_.arch == rocjitsu::IsaFamily::Rdna4 && block_bits_ ? 8 : block_bits_;
-  return (base & ((uint64_t{1} << alignment_bits) - 1)) == 0;
+  const uint32_t block_mask = (1u << block_bits_) - 1;
+  return (base & (block_mask & ~base_xor_mask_)) == 0;
 }
 
 uint64_t ImageAddressing::byte_address(uint64_t base, uint32_t x, uint32_t y, uint32_t z,
                                        uint32_t sample) const {
   const uint64_t offset = byte_offset(x, y, z, sample);
-  return config_.arch == rocjitsu::IsaFamily::Rdna4
-             ? gfx12_image_address_from_offset(base, offset, block_bits_)
-             : base + offset;
+  const uint64_t base_xor = base & base_xor_mask_;
+  return (base - base_xor) + (offset ^ base_xor);
 }
 
 uint64_t ImageAddressing::byte_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t sample) const {

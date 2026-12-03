@@ -328,6 +328,19 @@ TEST(Vop3pPkInlineConstantCorrectness, AddF16LiteralValuedLikeInlineConstantIsVe
   expect_all_active(out, 0x08790879u, "v_pk_add_f16 v4, v0, lit(0xF2) op_sel_hi:[1,0]");
 }
 
+TEST(Vop3pPkInlineConstantCorrectness, Gfx10PackedFmacUsesTheEncodedHighHalf) {
+  // v_pk_fmac_f16 v4, 2.0, v1. LLVM encodes 0x00004000 inline here,
+  // while 0x40004000 requires the 32-bit literal extension.
+  constexpr std::array words{0x780802f4u};
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    Fixture fx(arch);
+    ASSERT_NE(fx.wf, nullptr);
+    const auto result = fx.run(words.data(), 0, 0x3c003c00u);
+    // 0xcdcd is -23.203125h. Only the low half accumulates 2.0.
+    expect_all_active(result, 0xcdcdcd4du, "GFX10 packed FMAC inline 2.0");
+  }
+}
+
 // Control: inline INTEGER constants are not float constants. v_pk_add_i16 with
 // inline 1 keeps reading 1 from the low half of the resolved value.
 TEST(Vop3pPkInlineConstantCorrectness, AddI16InlineIntegerConstantIsUnchanged) {

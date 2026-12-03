@@ -82,14 +82,16 @@ RocJpegDecoder::~RocJpegDecoder() {
 /**
  * @brief Initializes the HIP environment for the RocJpegDecoder.
  *
- * This function initializes the HIP environment for the RocJpegDecoder by setting the device, 
- * creating a HIP stream, and retrieving device properties.
+ * This function initializes the HIP environment for the RocJpegDecoder by retrieving the device properties and
+ * creating a HIP stream on the device. The device is made current only until this function returns, so the calling
+ * thread's current HIP device is left unchanged whether the initialization succeeds or fails.
  *
  * @param device_id The ID of the device to be used for decoding.
  * @return The status of the initialization process.
  *         - ROCJPEG_STATUS_SUCCESS if the initialization is successful.
  *         - ROCJPEG_STATUS_NOT_INITIALIZED if no GPU device is found.
  *         - ROCJPEG_STATUS_INVALID_PARAMETER if the requested device_id is not found.
+ *         - ROCJPEG_STATUS_EXECUTION_FAILED if device_id cannot be made current or a HIP call fails.
  */
 RocJpegStatus RocJpegDecoder::InitHIP(int device_id) {
     FunctionEntryLogWithArgs(g_rocjpeg_logger, ROCJPEG_TOSTR(device_id));
@@ -104,7 +106,14 @@ RocJpegStatus RocJpegDecoder::InitHIP(int device_id) {
         FunctionExitLog(g_rocjpeg_logger);
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
-    CHECK_HIP(hipSetDevice(device_id));
+    // hipStreamCreate creates the stream on the current device. The guard makes device_id current only until this
+    // function returns, so rocJpegCreate does not move the application's later HIP work to device_id.
+    ScopedHipDevice device_guard(device_id);
+    if (device_guard.Failed()) {
+        CriticalLog(g_rocjpeg_logger, "Failed to make device_id " + ROCJPEG_TOSTR(device_id) + " current!");
+        FunctionExitLog(g_rocjpeg_logger);
+        return ROCJPEG_STATUS_EXECUTION_FAILED;
+    }
     CHECK_HIP(hipGetDeviceProperties(&hip_dev_prop_, device_id));
     CHECK_HIP(hipStreamCreate(&hip_stream_));
     FunctionExitLog(g_rocjpeg_logger);
@@ -262,6 +271,31 @@ RocJpegStatus RocJpegDecoder::ValidateCropRectangle(const RocJpegDecodeParams &d
 }
 
 /**
+ * @brief Checks the decode parameters of one image before anything is submitted for it.
+ *
+ * Checking the output format here, rather than only when the decoded output is copied, rejects an image with an
+ * unknown output format before it is decoded, and a batch holding one before any of its images is decoded.
+ *
+ * @param decode_params The decode parameters to check.
+ * @param jpeg_stream_params The parsed JPEG stream parameters holding the image dimensions.
+ * @return ROCJPEG_STATUS_SUCCESS if the output format is a RocJpegOutputFormat value below ROCJPEG_OUTPUT_FORMAT_MAX
+ *         and the crop rectangle passes ValidateCropRectangle(), ROCJPEG_STATUS_INVALID_PARAMETER otherwise.
+ */
+RocJpegStatus RocJpegDecoder::ValidateDecodeParams(const RocJpegDecodeParams &decode_params, const JpegStreamParameters &jpeg_stream_params) {
+    // Copy the field into an integer rather than read it as a RocJpegOutputFormat: a C caller can store any 32-bit value
+    // there, and reading a value outside the range of the enumeration as the enum type is undefined in C++. Compare as
+    // unsigned, so that a negative value is rejected as well.
+    uint32_t output_format = 0;
+    static_assert(sizeof(output_format) == sizeof(decode_params.output_format), "RocJpegOutputFormat is not 32 bits wide");
+    std::memcpy(&output_format, &decode_params.output_format, sizeof(output_format));
+    if (output_format >= static_cast<uint32_t>(ROCJPEG_OUTPUT_FORMAT_MAX)) {
+        ErrorLog(g_rocjpeg_logger, "Invalid output format " + ROCJPEG_TOSTR(static_cast<int32_t>(output_format)));
+        return ROCJPEG_STATUS_INVALID_PARAMETER;
+    }
+    return ValidateCropRectangle(decode_params, jpeg_stream_params);
+}
+
+/**
  * @brief Decodes a JPEG image using the RocJpegDecoder.
  *
  * This function decodes a JPEG image from the provided JPEG stream handle and decode parameters,
@@ -289,7 +323,7 @@ RocJpegStatus RocJpegDecoder::Decode(RocJpegStreamHandle jpeg_stream_handle, con
     // SubmitDecode writes the crop rectangle into the parameters it is given, so decode a copy
     // rather than the stream handle's own parameters, as DecodeAsync and DecodeBatched do.
     JpegStreamParameters jpeg_stream_params = *rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
-    if (ValidateCropRectangle(*decode_params, jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
+    if (ValidateDecodeParams(*decode_params, jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
         FunctionExitLog(g_rocjpeg_logger);
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
@@ -333,7 +367,7 @@ RocJpegStatus RocJpegDecoder::DecodeAsync(RocJpegStreamHandle jpeg_stream_handle
 
     auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_stream_handle);
     const JpegStreamParameters *jpeg_stream_params = rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
-    if (ValidateCropRectangle(*decode_params, *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
+    if (ValidateDecodeParams(*decode_params, *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
         FunctionExitLog(g_rocjpeg_logger);
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
@@ -518,7 +552,10 @@ RocJpegStatus RocJpegDecoder::FinalizeSubBatches(const VASurfaceID *surface_ids,
                     CHECK_ROCJPEG(AccumulateColorConvertToRGBPlanar(mem, picture_width, picture_height, &destinations[idx], &decode_params[idx], is_roi_valid));
                     break;
                 default:
-                    break;
+                    // The decode functions reject any other output format before submitting the image. Fail rather
+                    // than report success with nothing written; FinalizeDecodeBatched releases the surfaces.
+                    ErrorLog(g_rocjpeg_logger, "Unknown output format " + ROCJPEG_TOSTR(static_cast<int32_t>(decode_params[idx].output_format)));
+                    return ROCJPEG_STATUS_INVALID_PARAMETER;
             }
         }
 
@@ -569,8 +606,8 @@ RocJpegStatus RocJpegDecoder::DecodeBatched(RocJpegStreamHandle *jpeg_streams, i
             return ROCJPEG_STATUS_INVALID_PARAMETER;
         }
         auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_streams[i]);
-        if (ValidateCropRectangle(decode_params[i], *rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters()) != ROCJPEG_STATUS_SUCCESS) {
-            ErrorLog(g_rocjpeg_logger, "Invalid crop rectangle for the image at index " + ROCJPEG_TOSTR(i));
+        if (ValidateDecodeParams(decode_params[i], *rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters()) != ROCJPEG_STATUS_SUCCESS) {
+            ErrorLog(g_rocjpeg_logger, "Invalid decode parameters for the image at index " + ROCJPEG_TOSTR(i));
             FunctionExitLog(g_rocjpeg_logger);
             return ROCJPEG_STATUS_INVALID_PARAMETER;
         }
@@ -651,8 +688,8 @@ RocJpegStatus RocJpegDecoder::DecodeBatchedAsync(RocJpegStreamHandle *jpeg_strea
         }
         auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_streams[i]);
         const JpegStreamParameters *jpeg_stream_params = rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
-        if (ValidateCropRectangle(decode_params[i], *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
-            ErrorLog(g_rocjpeg_logger, "Invalid crop rectangle for the image at index " + ROCJPEG_TOSTR(i));
+        if (ValidateDecodeParams(decode_params[i], *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
+            ErrorLog(g_rocjpeg_logger, "Invalid decode parameters for the image at index " + ROCJPEG_TOSTR(i));
             FunctionExitLog(g_rocjpeg_logger);
             return ROCJPEG_STATUS_INVALID_PARAMETER;
         }

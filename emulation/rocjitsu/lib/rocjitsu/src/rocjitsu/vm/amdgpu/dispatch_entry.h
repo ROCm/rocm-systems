@@ -360,6 +360,7 @@ struct DispatchEntry {
   uint32_t wfs_per_workgroup = 1;
   uint32_t sgprs_per_wf = 104;
   uint32_t vgprs_per_wf = 256;
+  uint32_t shared_vgpr_count = 0; ///< Included in vgprs_per_wf on GFX10.
   uint32_t accum_vgpr_base = 0;
   uint64_t kernarg_addr = 0;
   uint32_t kernarg_size = 0;
@@ -373,7 +374,7 @@ struct DispatchEntry {
   std::shared_ptr<Pm4FailureState>
       pm4_failure{};                     ///< Shared with all waves and the owning submission.
   std::array<uint32_t, 16> user_sgprs{}; ///< PM4 COMPUTE_USER_DATA register values.
-  uint32_t pm4_scratch_waves_per_se = 0; ///< COMPUTE_TMPRING_SIZE wave capacity per SE.
+  uint32_t pm4_scratch_slots = 0;        ///< Device-wide COMPUTE_TMPRING_SIZE wave capacity.
   std::shared_ptr<Pm4ScratchPool> pm4_scratch_pool{}; ///< Resident-wave slot allocator.
   uint32_t num_named_barriers = 0;
   /// Architectural wave size selected by the kernel descriptor and used by

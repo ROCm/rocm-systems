@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/prepared_canonical_writeback.h"
+#include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
 #include "rocjitsu/vm/amdgpu/translated_local_cache_policy.h"
 #include "util/except.h"
 #include "util/log.h"
@@ -492,6 +493,7 @@ L2Cache::read_translated_local(const GpuVmAccess &access, uint64_t addr, std::sp
     return VmAccessOutcome::Malformed;
   }
 
+  statistics_.request(dst.size());
   MemoryIngressAdmission transport = access.admit_pt_rewalk();
   if (transport.outcome != VmAccessOutcome::Complete) {
     return transport.outcome;
@@ -509,6 +511,7 @@ L2Cache::read_translated_local(const GpuVmAccess &access, uint64_t addr, std::sp
     return admission.outcome;
   }
   if (!admission.cacheable) {
+    statistics_.bypass();
     return access.read(addr, std::as_writable_bytes(dst));
   }
 
@@ -530,11 +533,13 @@ L2Cache::read_translated_local(const GpuVmAccess &access, uint64_t addr, std::sp
     if (!current) {
       return VmAccessOutcome::Unavailable;
     }
+    statistics_.hit();
     cache_.lookup(addr, nullptr, 0, identity);
     cache_.read_line(addr, dst.data(), offset, dst.size(), 0, identity);
     return VmAccessOutcome::Complete;
   }
 
+  statistics_.miss();
   std::array<uint8_t, LINE_SIZE> line_bytes{};
   const VmAccessOutcome fetched =
       access.read(line_address, std::as_writable_bytes(std::span<uint8_t>(line_bytes)));
@@ -614,22 +619,28 @@ bool L2Cache::try_read_peer_cached(uint64_t addr, std::span<uint8_t> dst, uint32
     return false;
   }
 
+  statistics_.request(dst.size());
+
   // This optional probe can run under a KFD page-table lease. Do not wait for
   // a cache owner that may need that lease to complete its own operation.
   auto access_lock = try_acquire_peer_cache_access();
   if (!access_lock.owns_lock()) {
+    statistics_.peer_probe_unavailable();
     return false;
   }
   std::unique_lock set_lock(set_mutex(addr), std::try_to_lock);
   if (!set_lock.owns_lock()) {
+    statistics_.peer_probe_unavailable();
     return false;
   }
   const simdojo::CacheTag *tag = cache_.peek(addr, vmid);
   if (tag == nullptr || tag->admission_generation != admission_generation ||
       tag->cache_identity != cache_identity ||
       !CacheStore::bytes_valid(*tag, offset, static_cast<uint32_t>(dst.size()))) {
+    statistics_.miss();
     return false;
   }
+  statistics_.hit();
   cache_.read_line(addr, dst.data(), offset, static_cast<uint32_t>(dst.size()), vmid);
   return true;
 }
@@ -1043,7 +1054,7 @@ bool L2Cache::try_read_scalar_ram(uint64_t addr, uint32_t *dst, uint32_t num_dwo
       return false;
     }
     auto maintenance_lock = acquire_cache_access();
-    std::lock_guard set_lock(set_mutex(addr));
+    std::shared_lock set_lock(set_mutex(addr));
     // Resident lines retain the existing flush/fault path. A miss neither
     // updates replacement state nor publishes or invalidates cached bytes.
     if (cache_.peek(addr, vmid)) {
@@ -1052,10 +1063,50 @@ bool L2Cache::try_read_scalar_ram(uint64_t addr, uint32_t *dst, uint32_t num_dwo
     const bool copied =
         access->try_read_uncached_ram(addr, std::as_writable_bytes(std::span(dst, num_dwords)));
     if (copied) {
+      statistics_.request(static_cast<uint64_t>(num_dwords) * sizeof(uint32_t));
+      statistics_.bypass();
       diagnostics(addr).backing_reads.fetch_add(1, std::memory_order_relaxed);
     }
     return copied;
   });
+}
+
+std::pair<uint32_t, VmAccessOutcome>
+L2Cache::read_local_uc_words(uint64_t addr, std::span<uint32_t> dst, uint32_t vmid,
+                             RequestMtypeResolver &mtypes, uint64_t generation) {
+  if (!backing_memory_ || !gpu_vm_ || vmid == 0 || (addr & 3) || dst.empty() ||
+      dst.size() > (LINE_SIZE - CacheStore::line_offset(addr)) / sizeof(uint32_t)) {
+    return {0, VmAccessOutcome::Complete};
+  }
+  const VmLocalGrantView *grant = mtypes.local_grant(addr, dst.size_bytes());
+  if (!grant || grant->generation() != generation ||
+      grant->identity() != current_cache_identity(vmid)) {
+    return {0, VmAccessOutcome::Complete};
+  }
+  auto maintenance_lock = acquire_cache_access();
+  std::shared_lock set_lock(set_mutex(addr));
+  if (cache_.peek(addr, vmid)) {
+    return {0, VmAccessOutcome::Complete};
+  }
+  uint32_t i = 0;
+  for (; i < dst.size(); ++i) {
+    const uint64_t ea = addr + i * sizeof(uint32_t);
+    if ((i != 0 && mtypes.at(ea) != Mtype::UC) || !grant->covers(ea, sizeof(uint32_t))) {
+      break;
+    }
+    // The grant admits every subspan. Keep the original guarded VM read,
+    // including its fault reporting and transaction boundaries.
+    uint32_t word{};
+    statistics_.request(sizeof(word));
+    statistics_.bypass();
+    diagnostics(ea).backing_reads.fetch_add(1, std::memory_order_relaxed);
+    const auto outcome = mtypes.access()->read(ea, std::as_writable_bytes(std::span(&word, 1)));
+    if (outcome != VmAccessOutcome::Complete) {
+      return {i + 1, outcome};
+    }
+    dst[i] = word;
+  }
+  return {i, VmAccessOutcome::Complete};
 }
 
 bool L2Cache::copy_resident_line(uint64_t addr, std::span<uint8_t> dst, uint32_t vmid) {
@@ -1078,6 +1129,7 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
   if (size == 0) {
     return VmAccessOutcome::Complete;
   }
+  statistics_.request(size);
   const VmAccessAdmission admission = admit_access(addr, size, vmid, VmAccessKind::Read);
   if (!admission) {
     return admission.outcome;
@@ -1094,13 +1146,27 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
         return chunk_admission.outcome;
       }
 
-      std::lock_guard set_lock(set_mutex(ea));
-      const VmAccessOutcome flush_outcome = flush_line_locked(ea, vmid);
-      if (flush_outcome != VmAccessOutcome::Complete) {
-        return flush_outcome;
-      }
-      const VmAccessOutcome read_outcome =
-          send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid);
+      statistics_.bypass();
+      const VmAccessOutcome read_outcome = [&] {
+        auto &mutex = set_mutex(ea);
+        if (backing_memory_) {
+          // Waves frequently read the same uncached kernel arguments. A miss
+          // does not update replacement state. Exclude writers and line fills
+          // through the backing read, but let other misses proceed.
+          std::shared_lock read_lock(mutex);
+          if (!cache_.peek(ea, vmid)) {
+            return send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid);
+          }
+        }
+        // A resident line needs exclusive access. Look it up again after
+        // switching locks because the previous tag may have been replaced.
+        std::lock_guard set_lock(mutex);
+        const VmAccessOutcome flushed = flush_line_locked(ea, vmid);
+        if (flushed != VmAccessOutcome::Complete) {
+          return flushed;
+        }
+        return send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid);
+      }();
       if (read_outcome != VmAccessOutcome::Complete) {
         return read_outcome;
       }
@@ -1126,6 +1192,7 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
     std::lock_guard set_lock(set_mutex(ea));
 
     if (!cache_line) {
+      statistics_.bypass();
       const VmAccessOutcome flush_outcome = flush_line_locked(ea, vmid);
       if (flush_outcome != VmAccessOutcome::Complete) {
         return flush_outcome;
@@ -1138,6 +1205,9 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
       copied += chunk;
       continue;
     }
+    if (mtype == Mtype::CC) {
+      statistics_.bypass();
+    }
     CacheStore::Allocation line;
     const VmAccessOutcome lookup =
         lookup_line_locked(ea, vmid, chunk_admission.generation, line, mtype == Mtype::CC);
@@ -1145,11 +1215,15 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
       return lookup;
     }
     if (line.tag && CacheStore::bytes_valid(*line.tag, line_offset, chunk)) {
+      statistics_.hit();
       std::memcpy(dst + copied, line.data + line_offset, chunk);
       copied += chunk;
       continue;
     }
 
+    if (mtype != Mtype::CC) {
+      statistics_.miss();
+    }
     const bool full_line = can_fetch_range(CacheStore::line_address(ea), LINE_SIZE, vmid);
     if (!full_line) {
       const VmAccessOutcome outcome =
@@ -1381,6 +1455,7 @@ VmAccessOutcome L2Cache::write_impl(uint64_t addr, const uint8_t *src, uint32_t 
 
 VmAccessOutcome L2Cache::fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                                     const VmLocalGrantView *local) {
+  statistics_.request(LINE_SIZE);
   const uint64_t line_addr = CacheStore::line_address(addr);
   const bool same_grant = local && local->covers(line_addr, LINE_SIZE) &&
                           current_cache_identity(vmid) == local->identity();
@@ -1393,6 +1468,7 @@ VmAccessOutcome L2Cache::fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t v
   auto maintenance_lock = acquire_cache_access();
   std::lock_guard set_lock(set_mutex(addr));
   if (!admission.cacheable) {
+    statistics_.bypass();
     const VmAccessOutcome flush_outcome = flush_line_locked(line_addr, vmid);
     if (flush_outcome != VmAccessOutcome::Complete) {
       return flush_outcome;
@@ -1406,10 +1482,13 @@ VmAccessOutcome L2Cache::fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t v
     return lookup;
   }
   if (!line.tag || !CacheStore::bytes_valid(*line.tag, 0, LINE_SIZE)) {
+    statistics_.miss();
     const VmAccessOutcome outcome = fill_line_locked(line_addr, vmid, admission.generation, line);
     if (outcome != VmAccessOutcome::Complete) {
       return outcome;
     }
+  } else {
+    statistics_.hit();
   }
   std::memcpy(line_buf, line.data, LINE_SIZE);
   return VmAccessOutcome::Complete;

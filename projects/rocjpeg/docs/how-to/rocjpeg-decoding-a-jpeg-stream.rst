@@ -37,7 +37,7 @@ rocJPEG provides two functions, ``rocJpegDecode()`` and ``rocJpegDecodeBatched()
 
 ``rocJpegDecodeBatched()`` is suited for use on ASICs with multiple JPEG cores and is more efficient than multiple calls to ``rocJpegDecode()``. Choosing a batch size that is a multiple of available JPEG cores is recommended. 
 
-Memory has to be allocate to each channel of ``RocJpegImage``, including every channel of every ``RocJpegImage`` in the destination image array passed to ``rocJpegDecodeBatched()``. Use |hipmalloc|_ to allocate memory.
+Memory has to be allocated to each channel of ``RocJpegImage``, including every channel of every ``RocJpegImage`` in the destination image array passed to ``rocJpegDecodeBatched()``. Use |hipmalloc|_ to allocate memory on the GPU device that the handle was created on. ``rocJpegCreate()`` doesn't change the calling thread's current device, so make that device current first, for example with ``hipSetDevice()``.
 
 .. |hipmalloc| replace:: ``hipMalloc()``
 .. _hipmalloc: https://rocm.docs.amd.com/projects/HIP/en/latest/how-to/virtual_memory.html
@@ -96,6 +96,8 @@ The behaviors of ``rocJpegDecode()`` and ``rocJpegDecodeBatched()`` depend on ``
   "ROCJPEG_OUTPUT_Y", "Return the Y component only."
   "ROCJPEG_OUTPUT_RGB", "Convert to interleaved RGB."
   "ROCJPEG_OUTPUT_RGB_PLANAR", "Convert to planar RGB."
+
+The decode functions return ``ROCJPEG_STATUS_INVALID_PARAMETER`` for any other value, including ``ROCJPEG_OUTPUT_FORMAT_MAX``, and a batched decode with such a value for any image rejects the whole batch without decoding any image.
 
 ``RocJpegOutputFormat`` is a member of the ``RocJpegDecodeParams`` struct. ``RocJpegDecodeParams`` defines the output format, crop rectangle, and target dimensions to use when decoding the image.
 
