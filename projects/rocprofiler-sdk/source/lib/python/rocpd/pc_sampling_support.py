@@ -462,6 +462,7 @@ def _setup_isa_decode_views(conn, codeobj_path_prefix_map, cache_disassembly):
                 if f"rocpd_disassembly_data{uuid}" in tables:
                     writeback_targets[str(guid_val)] = (path, str(uuid))
 
+    writeback_enabled = writeback_enabled and bindings.supported()
     if writeback_enabled:
         _discover_writeback_targets()
         # With nothing to route rows to, keep the pure in-memory decode path.
@@ -475,6 +476,9 @@ def _setup_isa_decode_views(conn, codeobj_path_prefix_map, cache_disassembly):
         return value
 
     def _build_decoder(key):
+        # If the bindings are not supported, return the decoder_unavailable to skip reading the code-object file
+        if not bindings.supported():
+            return decoder_unavailable
         metadata = code_object_metadata.get(key)
         if not metadata or not metadata["uri"]:
             return decoder_unavailable

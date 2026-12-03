@@ -39,6 +39,18 @@ __all__ = [
     "code_object_content_hash",
     "pc_sampling_instruction_type_name",
     "pc_sampling_instruction_not_issued_reason_name",
+    "format_path",
+    "write_perfetto",
+    "Agent",
+    "Node",
+    "Process",
+    "Thread",
+    "schema_jinja_variables",
+    "metadata",
+    "agent_indexing",
+    "sql_engine",
+    "sql_option",
+    "sql_schema",
 ]
 
 import os
