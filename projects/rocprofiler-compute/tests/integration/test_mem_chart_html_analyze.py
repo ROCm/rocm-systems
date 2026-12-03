@@ -40,7 +40,9 @@ def test_analyze_writes_the_chart_it_prints(
 ) -> None:
     """The page holds the values the terminal chart shows, on every arch."""
     gpu_arch = pd.read_csv(Path(workload) / "sysinfo.csv")["gpu_arch"][0]
-    workload_dir = integration_common.setup_workload_dir(workload)
+    workload_dir = integration_common.setup_workload_dir(
+        workload, param_id=Path(workload).name
+    )
     try:
         analyze = binary_handler_analyze_rocprof_compute
         assert analyze(["analyze", "-p", workload_dir]) == 0
