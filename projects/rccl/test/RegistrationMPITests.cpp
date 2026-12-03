@@ -26,6 +26,7 @@
  */
 
 #include "DeviceBufferHelpers.hpp"
+#include "GdrFlushFlagTestHelpers.hpp"
 #include "MPITestBase.hpp"
 #include "MPIHelpers.hpp"
 #include "ResourceGuards.hpp"
@@ -380,8 +381,10 @@ void RegistrationTestBase::runSimpleCollective(bool broadcast, SimpleCoveragePat
     MPIHelpers::MpiEnvGuard protoGuard("NCCL_PROTO", "Simple");
     if(!validateTestPrerequisites(broadcast ? 4 : 2, kNoProcessLimit, kNoPowerOfTwoRequired,
                                   2, kNoNodeLimit))
+    {
         GTEST_SKIP() << "Requires two or more nodes"
                      << " with " << (broadcast ? 4 : 2) << " or more ranks";
+    }
     MPIHelpers::MpiEnvGuard debugGuard("NCCL_DEBUG", "INFO");
     MPIHelpers::MpiEnvGuard subsysGuard("NCCL_DEBUG_SUBSYS", "INIT,REG,TUNING");
     MPIHelpers::TestLogAssertionContext logCtx(
@@ -394,7 +397,9 @@ void RegistrationTestBase::runSimpleCollective(bool broadcast, SimpleCoveragePat
     if(cheapFence) ASSERT_MPI_EQ(0, comm->cheapPostSendFenceOff);
     if(auto reason = mpiCoordinatedSkipReason(!comm->useGdr || comm->useNetPXN,
             "Requires direct GPU RDMA without PXN"); !reason.empty())
+    {
         GTEST_SKIP() << reason;
+    }
     int rank = 0, nRanks = 0;
     ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(comm, &rank));
     ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(comm, &nRanks));
@@ -430,7 +435,6 @@ void RegistrationTestBase::runSimpleCollective(bool broadcast, SimpleCoveragePat
     ASSERT_MPI_EQ(NCCL_ALGO_RING, algorithm);
     ASSERT_MPI_EQ(NCCL_PROTO_SIMPLE, protocol);
 
-    std::vector<float> input(kCount), output(recvCount);
     auto pattern = [](int source, int call, size_t i) {
         return static_cast<float>(100 * source + 10 * call + i % 97);
     };
@@ -438,8 +442,8 @@ void RegistrationTestBase::runSimpleCollective(bool broadcast, SimpleCoveragePat
     for(int call = 0; call < 2; ++call)
     {
         SCOPED_TRACE("call " + std::to_string(call));
-        for(size_t i = 0; i < kCount; ++i) input[i] = pattern(rank, call, i);
-        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(send.buffer, input.data(), kCount * sizeof(float), hipMemcpyHostToDevice));
+        ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<float>(send.buffer, kCount,
+            [&](size_t i) { return pattern(rank, call, i); }));
         ASSERT_MPI_EQ(hipSuccess, hipMemset(recv.buffer, 0xff, recvCount * sizeof(float)));
         MPI_Barrier(MPI_COMM_WORLD);
         const ncclResult_t result = broadcast
@@ -448,15 +452,12 @@ void RegistrationTestBase::runSimpleCollective(bool broadcast, SimpleCoveragePat
         ASSERT_MPI_EQ(ncclSuccess, result);
         ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
         ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
-        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(output.data(), recv.buffer, recvCount * sizeof(float), hipMemcpyDeviceToHost));
-        size_t firstBad = recvCount;
-        for(size_t i = 0; i < recvCount; ++i)
-        {
-            const int source = broadcast ? root : i / kCount;
-            const size_t offset = broadcast ? i : i % kCount;
-            if(output[i] != pattern(source, call, offset)) { firstBad = i; break; }
-        }
-        ASSERT_MPI_EQ(recvCount, firstBad);
+        ASSERT_MPI_TRUE(verifyBufferData<float>(recv.buffer, recvCount,
+            [&](size_t i) {
+                const int source = broadcast ? root : i / kCount;
+                const size_t offset = broadcast ? i : i % kCount;
+                return pattern(source, call, offset);
+            }, /*num_samples=*/0, /*tolerance=*/0));
     }
     const REGLogChecker checker(logCtx.readNcclDebugLog());
     if(registered)
@@ -517,7 +518,9 @@ TEST_F(Simple_AllGather, CheapPostSendFence_MultiNode)
     const char* setting = std::getenv("RCCL_CHEAP_POST_SEND_FENCE_OFF");
     if(auto reason = mpiCoordinatedSkipReason(!setting || std::string(setting) != "2",
             "Requires RCCL_CHEAP_POST_SEND_FENCE_OFF=2 before startup"); !reason.empty())
+    {
         GTEST_SKIP() << reason;
+    }
     runSimpleCollective(/*broadcast=*/false, SimpleCoveragePath::CheapFence);
 }
 
@@ -606,6 +609,14 @@ TEST_F(GdrFlush_CuMem, AllGatherUnregistered_MultiNode)
         GTEST_SKIP() << "Requires 2+ nodes (cross-node NET/IB GDR path)";
     }
 
+    ncclComm_t comm = getActiveCommunicator();
+    const bool checkFlushFlag = RcclUnitTesting::gdrFlushFlagRequested();
+    if(auto reason = mpiCoordinatedSkipReason(!comm->useGdr || (checkFlushFlag && !comm->ibGdrFlushFlag),
+            "Requires GPU RDMA and the GDR flush flag when requested"); !reason.empty())
+    {
+        GTEST_SKIP() << reason;
+    }
+
     // Gate on the library, not getenv: SetUp always writes NCCL_CUMEM_ENABLE=1,
     // and ncclCuMemEnable() is already 0 when the param was latched off or the
     // runtime has no dma-buf cuMem. Coordinate so one rank skipping cannot leave
@@ -660,9 +671,9 @@ TEST_F(GdrFlush_CuMem, AllGatherUnregistered_MultiNode)
         ASSERT_MPI_EQ(ncclSuccess, result);
         ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
 
-        ASSERT_TRUE(verifyAllGatherResult<T>(recvBuf, countPerRank, nRanks))
-            << "AllGather data incorrect over cuMem GDR path (countPerRank=" << countPerRank << ")";
+        ASSERT_MPI_TRUE(verifyAllGatherResult<T>(recvBuf, countPerRank, nRanks));
     }
+    ASSERT_MPI_TRUE(!checkFlushFlag || RcclUnitTesting::hasPublishedGdrFlushFlag(comm));
 }
 
 // Direct AllGather + UBR coexistence: Direct AllGather stays default under

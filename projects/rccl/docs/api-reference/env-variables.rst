@@ -1313,7 +1313,7 @@ intended for debugging and development purposes.
           memory builtins restrict it to unregistered collectives. Set before
           process startup.
       - | ``0``: Architecture default; enabled on gfx942 and gfx1250,
-          disabled on gfx950 (default).
+          disabled on other architectures (default).
         | ``1``: Use the full system fence.
         | ``2``: Enable the cheaper fence when the build supports the required
           cache-bypassing operations.

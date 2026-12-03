@@ -4052,16 +4052,21 @@
         }
       ]
     },
-    "simple_gdr_flush": {
+    "simple_gdr_flush_base": {
       "extends": "simple_net_base",
       "env_variables": {
-        "NCCL_ALGO": "Ring",
-        "NCCL_PROTO": "Simple",
         "RCCL_IB_GDR_FLUSH_FLAG": "1",
         "NCCL_IB_ADAPTIVE_ROUTING": "0",
         "NCCL_IB_MERGE_NICS": "1",
         "NCCL_IB_MERGE_VFS": "1",
         "HSA_NO_SCRATCH_RECLAIM": "1"
+      }
+    },
+    "simple_gdr_flush": {
+      "extends": "simple_gdr_flush_base",
+      "env_variables": {
+        "NCCL_ALGO": "Ring",
+        "NCCL_PROTO": "Simple"
       },
       "tests": [
         {
@@ -4071,7 +4076,7 @@
       ]
     },
     "simple_pat": {
-      "extends": "simple_net_base",
+      "extends": "simple_gdr_flush_base",
       "num_nodes": 8,
       "num_ranks": 8,
       "env_variables": {
@@ -4080,12 +4085,7 @@
         "NCCL_PAT_LAZY_INIT": "1",
         "NCCL_ALGO": "PAT",
         "NCCL_PROTO": "Simple",
-        "RCCL_HIERARCHICAL_ALLGATHER": "0",
-        "RCCL_IB_GDR_FLUSH_FLAG": "1",
-        "NCCL_IB_ADAPTIVE_ROUTING": "0",
-        "NCCL_IB_MERGE_NICS": "1",
-        "NCCL_IB_MERGE_VFS": "1",
-        "HSA_NO_SCRATCH_RECLAIM": "1"
+        "RCCL_HIERARCHICAL_ALLGATHER": "0"
       },
       "tests": [
         {
