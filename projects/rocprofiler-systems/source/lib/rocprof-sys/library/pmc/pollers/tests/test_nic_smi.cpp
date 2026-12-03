@@ -77,6 +77,15 @@ rdma_stats()
              { .name = "tx_rdma_cnp_pkts", .value = k_tx_cnp } };
 }
 
+// Every test NIC gets its own PCI address, so it never matches an agent that an earlier
+// test left in the process-wide agent manager.
+nic_api::pci_address
+unique_pci_address()
+{
+    static std::uint32_t s_location_id = 0;
+    return nic_api::pci_address{ .domain = 0, .location_id = ++s_location_id };
+}
+
 /** A NIC with one RDMA port; `port_count` 0 makes it unsupported. */
 std::shared_ptr<mock_backend>
 make_backend(std::uint8_t port_count = 1)
@@ -87,6 +96,7 @@ make_backend(std::uint8_t port_count = 1)
             Return(nic_api::asic_info{ .product_name = "NIC", .vendor_name = "AMD" }));
     EXPECT_CALL(*backend, get_nic_port_info())
         .WillOnce(Return(nic_api::port_info{ .device_name = "rdma" }));
+    EXPECT_CALL(*backend, get_nic_pci_address()).WillOnce(Return(unique_pci_address()));
     EXPECT_CALL(*backend, get_nic_rdma_info())
         .WillOnce(Return(nic_api::rdma_info{ .port_count = port_count }));
     return backend;
