@@ -445,8 +445,10 @@ hipError_t hipDeviceGetAttribute(int* pi, hipDeviceAttribute_t attr, int device)
       *pi = static_cast<int>(g_devices[device]->devices()[0]->info().hostAllocDmabufSupported_);
       break;
     case hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported:
+      // GPUDirect RDMA with VMM memory is GPUDirect RDMA, so it needs the same support.
       *pi = static_cast<int>(
-          g_devices[device]->devices()[0]->info().gpuDirectRdmaWithHipVmmSupported_);
+                g_devices[device]->devices()[0]->info().gpuDirectRdmaWithHipVmmSupported_) &&
+            prop.gpuDirectRDMASupported;
       break;
     case hipDeviceAttributeGPUDirectRDMASupported:
       *pi = prop.gpuDirectRDMASupported;
