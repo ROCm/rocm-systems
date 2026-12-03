@@ -458,6 +458,204 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_TemporalHints) {
   HIP_CHECK(hipFree(d_C));
 }
 
+#if HT_AMD && HT_LINUX
+
+#include <hip_test_aqllog.hh>
+
+#include <cstdlib>
+#include <iterator>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+
+namespace {
+
+namespace aqllog = hip::aqllog;
+
+constexpr char kAqlChildTest[] = "Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload";
+// Workgroup sizes that identify this test's dispatches in the AQL trace.
+constexpr uint32_t kStreamWorkgroup = 96;
+constexpr uint32_t kGraphWorkgroups[] = {97, 98};
+constexpr int kGraphLaunches = 3;
+// amd_format of an ext kernel dispatch that carries a launch descriptor
+// (HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD).
+constexpr int kDispatchWithLaunchDescriptor = 4;
+
+__global__ void prefetchedReadKernel(const uint32_t* in, uint32_t* out) {
+  out[threadIdx.x] = in[threadIdx.x] + 1;
+}
+
+// One prefetch-attributed launch of |workgroup| threads on |stream|.
+void launchWithPrefetch(hipStream_t stream, uint32_t workgroup, const uint32_t* in,
+                        uint32_t* out, size_t regionBytes) {
+  hipExtDynDataPrefetchConfig prefetchConfig = {};
+  prefetchConfig.numRegions = 1;
+  prefetchConfig.temporal = hipExtDynDataPrefetchTemporalRegular;
+  prefetchConfig.regions[0].address = const_cast<uint32_t*>(in);
+  prefetchConfig.regions[0].width = regionBytes;
+  prefetchConfig.regions[0].height = 1;
+  prefetchConfig.regions[0].stride = regionBytes;
+  hipLaunchAttribute attr = makeDynDataPrefetchAttr(&prefetchConfig);
+
+  hipLaunchConfig_t config = {};
+  config.gridDim = dim3{1, 1, 1};
+  config.blockDim = dim3{workgroup, 1, 1};
+  config.stream = stream;
+  config.attrs = &attr;
+  config.numAttrs = 1;
+  void* args[] = {&in, &out};
+  HIP_CHECK(hipLaunchKernelExC(&config, reinterpret_cast<void*>(prefetchedReadKernel), args));
+}
+
+// The value printed after "launch_descriptor=" on a format-4 dispatch line, or nullopt.
+std::optional<uint64_t> LaunchDescriptorPointer(const std::string& line) {
+  constexpr char kKey[] = "launch_descriptor=";
+  const size_t pos = line.find(kKey);
+  if (pos == std::string::npos) {
+    return std::nullopt;
+  }
+  return std::strtoull(line.c_str() + pos + sizeof(kKey) - 1, nullptr, 16);
+}
+
+// All dispatch lines of the trace for a 1D kernel of |workgroup| threads.
+std::vector<std::string> DispatchLines(const std::string& log, uint32_t workgroup) {
+  std::vector<std::string> lines;
+  std::istringstream stream(log);
+  std::string line;
+  const std::string token = aqllog::WorkgroupToken(workgroup);
+  while (std::getline(stream, line)) {
+    if (aqllog::IsDispatchLine(line) && line.find(token) != std::string::npos) {
+      lines.push_back(line);
+    }
+  }
+  return lines;
+}
+
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Internal child workload (only runs when driven by a parent case). On one stream,
+ *    launches a kernel with a prefetch region, then captures two such launches into a
+ *    graph and launches the graph several times, so the AQL trace holds both paths.
+ * Test source
+ * ------------------------
+ *  - catch/unit/kernel/hipExtDynDataPrefetch.cc
+ */
+HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
+  if (!aqllog::RunningAsChild()) {
+    SUCCEED("Skipping child workload outside of parent-driven run");
+    return;
+  }
+  constexpr size_t kRegionBytes = 16384;
+  uint32_t* in = nullptr;
+  uint32_t* out = nullptr;
+  HIP_CHECK(hipMalloc(&in, kRegionBytes));
+  HIP_CHECK(hipMalloc(&out, kRegionBytes));
+  HIP_CHECK(hipMemset(in, 0, kRegionBytes));
+
+  // The baseline and the graph run on the same stream, so on the same queue.
+  hipStream_t stream = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream));
+  launchWithPrefetch(stream, kStreamWorkgroup, in, out, kRegionBytes);
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  hipGraph_t graph = nullptr;
+  hipGraphExec_t graphExec = nullptr;
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
+  for (const uint32_t workgroup : kGraphWorkgroups) {
+    launchWithPrefetch(stream, workgroup, in, out, kRegionBytes);
+  }
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+  // Several launches put the replayed packets in different ring slots.
+  for (int i = 0; i < kGraphLaunches; ++i) {
+    HIP_CHECK(hipGraphLaunch(graphExec, stream));
+  }
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipGraphExecDestroy(graphExec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipFree(out));
+  HIP_CHECK(hipFree(in));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - A stream-captured launch keeps its prefetch regions: every graph replay of it is
+ *    dispatched as format 4 with a launch descriptor, each pointing into its own ring
+ *    slot, like the same launch on a plain stream.
+ *  - The plain stream launch is the baseline. If it has a launch descriptor, so must every
+ *    replay. If it does not while the queue has a metadata ring, prefetch was dropped and
+ *    the test fails. Only a queue without a metadata ring, where launch descriptors cannot
+ *    be used, skips.
+ *  - Runs with the default graph executor and with DEBUG_HIP_GRAPH_CLASSIC_PATH=1.
+ * Test source
+ * ------------------------
+ *  - catch/unit/kernel/hipExtDynDataPrefetch.cc
+ * Test requirements
+ * ------------------------
+ *  - Device supports dynamic data prefetch, Linux
+ */
+HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
+  if (aqllog::RunningAsChild()) {
+    SUCCEED("Skipping parent driver inside child invocation");
+    return;
+  }
+  int maxRegions = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&maxRegions, hipDeviceAttributeMaxDynDataPrefetchRegions, 0));
+  if (maxRegions < 1) {
+    HIP_SKIP_TEST("Device does not support prefetch regions");
+    return;
+  }
+
+  const char* classicPath = GENERATE("0", "1");
+  INFO("DEBUG_HIP_GRAPH_CLASSIC_PATH=" << classicPath);
+  // Level 6 adds the metadata packet lines, which show whether the queue has a metadata ring.
+  const std::string log = aqllog::RunChildTest(
+      kAqlChildTest, {{"AMD_LOG_LEVEL", "6"}, {"DEBUG_HIP_GRAPH_CLASSIC_PATH", classicPath}});
+
+  const std::vector<std::string> baseline = DispatchLines(log, kStreamWorkgroup);
+  // No dispatch line means the trace format changed or tracing is off: a harness failure.
+  REQUIRE(baseline.size() == 1);
+  INFO("stream dispatch: " << baseline[0]);
+  const bool hasMetadataRing = log.find("Metadata Packet [wptr=") != std::string::npos;
+  const int baselineFormat = aqllog::FieldValue(baseline[0], "amd_format=").value_or(-1);
+  if (baselineFormat != kDispatchWithLaunchDescriptor) {
+    if (hasMetadataRing) {
+      FAIL("A prefetch launch on a queue with a metadata ring went out without a launch "
+           "descriptor");
+    }
+    HIP_SKIP_TEST("No metadata ring on this queue, so launch descriptors are not in use");
+    return;
+  }
+  // Format 4 with a NULL descriptor is never valid: the CP would not prefetch.
+  REQUIRE(LaunchDescriptorPointer(baseline[0]).value_or(0) != 0);
+
+  std::set<uint64_t> pointers;
+  size_t replays = 0;
+  for (const uint32_t workgroup : kGraphWorkgroups) {
+    for (const std::string& line : DispatchLines(log, workgroup)) {
+      INFO("graph dispatch: " << line);
+      ++replays;
+      REQUIRE(aqllog::FieldValue(line, "amd_format=").value_or(-1) ==
+              kDispatchWithLaunchDescriptor);
+      const uint64_t pointer = LaunchDescriptorPointer(line).value_or(0);
+      REQUIRE(pointer != 0);
+      pointers.insert(pointer);
+    }
+  }
+  REQUIRE(replays == std::size(kGraphWorkgroups) * kGraphLaunches);
+  // Each replayed packet points at the descriptor of its own slot, not a captured one.
+  REQUIRE(pointers.size() == replays);
+}
+
+#endif  // HT_AMD && HT_LINUX
+
 /**
  * End doxygen group KernelTest.
  * @}

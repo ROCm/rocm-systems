@@ -108,6 +108,18 @@ kernel:
   Unit_hipExtDynDataPrefetch_TemporalHints:
     <<: *level_default
     tags: [launch, P1]
+  Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-2744 - Linux-only test (unit/kernel/hipExtDynDataPrefetch.cc wraps the AQL-trace tests in #if HT_AMD && HT_LINUX); never built or run on native Windows"
+    tags: [launch]
+  Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-2744 - Linux-only test (unit/kernel/hipExtDynDataPrefetch.cc wraps the AQL-trace tests in #if HT_AMD && HT_LINUX); never built or run on native Windows"
+    tags: [launch, graph, P1]
   Unit_KernelStackSize:
     <<: *level_default
     unsupported:

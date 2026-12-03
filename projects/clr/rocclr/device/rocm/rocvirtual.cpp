@@ -3072,12 +3072,18 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         if (isBaseKernelDispatch) {
           logAqlDispatchPacket(roc_device_, gpu_queue_, hdr, hostPkt, slotIdx, priority_);
         } else {
-          // The ring copy of the first packet may carry the fork wait
+          // Log what the ring holds: the first packet may carry the fork wait, a format-4
+          // packet the launch descriptor pointer of its slot, and the format and setup travel
+          // in the header dword, not in the flat buffer copy.
           hsa_amd_ext_kernel_dispatch_packet_t logged =
               *reinterpret_cast<const hsa_amd_ext_kernel_dispatch_packet_t*>(hostPkt);
+          logged.amd_format = static_cast<hsa_amd_packet_type8_t>(amdFormat);
+          logged.setup = static_cast<uint8_t>(validFullHeaders[i] >> 24);
           if ((i == 0) && (fork_dep.handle != 0)) {
             logged.dep_signal = fork_dep;
           }
+          patchLaunchDescriptor(reinterpret_cast<hsa_kernel_dispatch_packet_t*>(&logged), i,
+                                slotIdx);
           logAqlDispatchPacketExtended(roc_device_, gpu_queue_, hdr, &logged, slotIdx,
                                        priority_);
         }
