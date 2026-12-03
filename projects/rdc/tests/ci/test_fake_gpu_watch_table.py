@@ -16,8 +16,6 @@ from test_fake_gpu import (  # noqa: F401 (fixture)
     tools,
 )
 
-NO_SAMPLE = str(2**64 - 1)  # the minimum rdci shows for a statistic without samples
-
 
 def _group(d, name, gpus):
     gid = _created_id(d.ok("group", "-c", name))
@@ -61,6 +59,7 @@ def test_jobs_on_groups_sharing_a_gpu_both_get_its_samples(tools, tmp_path):
         for job in ("job_a", "job_b"):
             gpu0 = _gpu_sections(d.ok("stats", "-j", job, "-v"))[0]
             power = next(line for line in gpu0 if "Power Usage" in line)
-            assert NO_SAMPLE not in power, f"{job}: {power}"
+            # rdci shows "Max: ... Min: ...", or N/A for a statistic without samples
+            assert "Max:" in power, f"{job}: {power}"
     finally:
         d.stop()
