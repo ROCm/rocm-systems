@@ -19,6 +19,7 @@ on:
       - 'shared/cuid/**'
       - 'shared/sha256/**'
       - '.github/workflows/amdsmi-build.yml'
+      - '.github/scripts/gpu-state-lock.sh'
   push:
     branches: [develop]
     paths:
@@ -26,6 +27,7 @@ on:
       - 'shared/cuid/**'
       - 'shared/sha256/**'
       - '.github/workflows/amdsmi-build.yml'
+      - '.github/scripts/gpu-state-lock.sh'
   workflow_dispatch:
 
 permissions:
@@ -177,23 +179,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # The command and test steps change GPU settings, and several runners share one
-      # GPU, so they take the host GPU lock exclusively. Everything before this step
-      # (build, install, upload) and after the release runs in parallel. The steps
-      # below also require the lock, so a job that could not get it fails here instead
-      # of running them without it.
-      - name: Acquire host GPU lock
-        id: gpu-lock
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 65
-        run: sh .github/scripts/gpu-state-lock.sh acquire exclusive 3600
-
       # The command and test steps run whenever the install succeeded, so a failure
       # in one does not hide the results of the other.
       - name: AMDSMI Command Tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.gpu-lock.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
         run: |
           set -euo pipefail
+          # Only read commands: share the host GPU lock with other readers. It is freed
+          # when this step ends. Several runners share one GPU.
+          . .github/scripts/gpu-state-lock.sh
+          gpu_lock shared 1500
           mkdir -p /tmp/test-results-${{ matrix.os }}
           commands=(
             "amd-smi version"
@@ -240,7 +236,8 @@ jobs:
           path: /tmp/test-results-${{ matrix.os }}
 
       - name: Run AMDSMI, Python, and Example Tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.gpu-lock.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 35
         run: |
           set -euo pipefail
           RESULTS_DIR=/tmp/test-results-${{ matrix.os }}
@@ -248,10 +245,12 @@ jobs:
           # Every suite runs even after one fails, so one run reports them all. A
           # failed run gets an 'Exit code:' line that the summary step reports.
           failed=()
+          suite_times=()
           run() {
-            local log=$1 rc=0
+            local log=$1 rc=0 began=$SECONDS
             shift
             "$@" > "$log" 2>&1 || rc=$?
+            suite_times+=("$(basename "$log"): $((SECONDS - began)) s")
             if [ "$rc" -ne 0 ]; then
               # On its own line even when the output lacks a final newline.
               printf '\nExit code: %s\n' "$rc" >> "$log"
@@ -264,6 +263,12 @@ jobs:
           # were never written as a pass.
           finished=0
           trap '[ "$finished" = 1 ] || echo "FAILED: stopped at: $BASH_COMMAND" > "$RESULTS_DIR/test_step_result.txt"' EXIT
+
+          # This step changes GPU settings (test_set, the GpuFunctionalReadWrite gtests), and
+          # several runners share one GPU: take the host GPU lock exclusively. It is freed
+          # when this step ends; a failed or timed-out lock fails the step.
+          . .github/scripts/gpu-state-lock.sh
+          gpu_lock exclusive 1500
 
           cd /opt/rocm/share/amd_smi/tests
           source amdsmitst.exclude
@@ -292,14 +297,15 @@ jobs:
           run "$RESULTS_DIR/amd_smi_nodrm_ex.log" ./amd_smi_nodrm_ex
           finished=1
 
+          # How long each suite took, to see what a narrower lock could free.
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            { echo "### Test step timings (${{ matrix.os }})"; printf -- '- %s\n' "${suite_times[@]}"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           if [ "${#failed[@]}" -gt 0 ]; then
             echo "::error::Failed: ${failed[*]}"
             exit 1
           fi
-
-      - name: Release host GPU lock
-        if: always()
-        run: sh .github/scripts/gpu-state-lock.sh release
 
       - name: AMDSMI Test Results
         if: always()
