@@ -182,6 +182,7 @@ class cli_analysis(OmniAnalyze_Base):
                             run_parameters={
                                 "workload_dir": workload_path,
                                 "device_id": 0,
+                                "kernel_ids": workload.filter_kernel_ids,
                                 "gpu_arch": gpu_arch,
                                 "iteration_multiplexing": self._profiling_config.get(
                                     "iteration_multiplexing"

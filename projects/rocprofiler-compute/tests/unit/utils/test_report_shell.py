@@ -94,12 +94,8 @@ def test_shared_assets_have_no_plotly_dependency() -> None:
 
 
 def test_report_file_name_ends_with_the_kernel_filter_sorted_as_text() -> None:
-    """-k 10 2 -k 3 parses to [[10, 2], [3]]; the name lists the ids as text."""
-    assert report_file_name("empirRoof", 0, None) == "empirRoof_gpu-0.html"
-    assert (
-        report_file_name("empirRoof", 0, [[10, 2], [3]])
-        == "empirRoof_gpu-0_10_2_3.html"
-    )
+    assert report_file_name("empirRoof", 0, []) == "empirRoof_gpu-0.html"
+    assert report_file_name("empirRoof", 0, [3, 10, 2]) == "empirRoof_gpu-0_10_2_3.html"
 
 
 def test_truncate_kernel_name_caps_pathologically_long_names() -> None:
