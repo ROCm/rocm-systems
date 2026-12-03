@@ -1693,7 +1693,7 @@ TEST_F(InitMicrotest, CopyCommConfig_EnvConfigOverrideFails_PropagatesErrorAfter
 
 // A NULL-config child (ncclCommSplit, ncclCommShrink, existing ranks of ncclCommGrow) takes
 // copyCommConfig, whose envConfigOverride puts NCCL_GRAPH_STREAM_ORDERING=0 back on top of the parent's
-// parseCommConfig fallback. The unsupported pair must fall back again, and say so, instead of reaching the child.
+// ncclParseCommConfig fallback. The unsupported pair must fall back again, and say so, instead of reaching the child.
 TEST_F(InitMicrotest, CopyCommConfig_StreamOrderingEnvZeroWithGraphMixing_FallsBackAndLogs) {
   SetParams({{"GRAPH_STREAM_ORDERING", 0}});
   auto parent = std::make_unique<ncclComm>();
@@ -1720,8 +1720,9 @@ TEST_F(InitMicrotest, CopyCommConfig_StreamOrderingEnvZeroWithoutGraphMixing_Kee
   auto parent = std::make_unique<ncclComm>();
   auto child = std::make_unique<ncclComm>();
   FillParentConfig(parent->config);
-  parent->config.graphUsageMode = 0;  // differs from FillChildConfig's 1, so 0 below proves the copy landed
+  parent->config.graphUsageMode = 1;  // graphs without mixing: supported with ordering 0, so only mode 2 may fall back
   FillChildConfig(child->config);
+  child->config.graphUsageMode = 0;  // differs from the parent's 1, so 1 below proves the copy landed
   ScopedNetName freeNetName(child.get());
 
   ncclResult_t res = ncclInternalError;
@@ -1730,8 +1731,28 @@ TEST_F(InitMicrotest, CopyCommConfig_StreamOrderingEnvZeroWithoutGraphMixing_Kee
   ASSERT_EQ(ncclSuccess, res);
   EXPECT_TRUE(LogHas(log, "Comm config graphStreamOrdering reset to NCCL_GRAPH_STREAM_ORDERING=0"))
       << "actual log:\n" << log;
-  EXPECT_EQ(0, child->config.graphUsageMode);
+  EXPECT_EQ(1, child->config.graphUsageMode);
   EXPECT_EQ(0, child->config.graphStreamOrdering);
+  EXPECT_FALSE(LogHas(log, "graphStreamOrdering=0 with graphUsageMode=2")) << "actual log:\n" << log;
+}
+
+// Twin of ParseCommConfig_GraphMixingWithStreamOrderingOne_StaysOneAndIsSilent: with no env, a graph-mixing
+// parent's ordering 1 reaches the child as-is, and the fallback stays silent because there is nothing to fix.
+TEST_F(InitMicrotest, CopyCommConfig_GraphMixingWithStreamOrderingOne_StaysOneAndIsSilent) {
+  auto parent = std::make_unique<ncclComm>();
+  auto child = std::make_unique<ncclComm>();
+  FillParentConfig(parent->config);  // graphUsageMode=2, graphStreamOrdering=1
+  FillChildConfig(child->config);    // graphUsageMode=1, graphStreamOrdering=0, so 2 and 1 below prove the copy landed
+  ScopedNetName freeNetName(child.get());
+
+  ncclResult_t res = ncclInternalError;
+  const std::string log = CaptureInfoLog([&] { res = copyCommConfig(child.get(), parent.get()); });
+
+  ASSERT_EQ(ncclSuccess, res);
+  // Anchor: no env reset either, so ordering 1 below is the parent's value, not the env's.
+  EXPECT_FALSE(LogHas(log, "graphStreamOrdering reset to")) << "actual log:\n" << log;
+  EXPECT_EQ(2, child->config.graphUsageMode);
+  EXPECT_EQ(1, child->config.graphStreamOrdering);
   EXPECT_FALSE(LogHas(log, "graphStreamOrdering=0 with graphUsageMode=2")) << "actual log:\n" << log;
 }
 
