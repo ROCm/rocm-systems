@@ -70,7 +70,7 @@ for (const [filename, jobName] of [
     for (const action of ['opened', 'synchronize', 'reopened', 'ready_for_review']) {
       assert(workflow.on.pull_request.types.includes(action));
       const event = { ...github, event: { number: 42, action } };
-      assert.equal(evaluate(`!!(${job.if})`, event).coerceString(), 'true');
+      assert.equal(evaluate(`!!(${job.if || 'true'})`, event).coerceString(), 'true');
       assert.equal(render(workflow.concurrency.group, event), validationGroup);
     }
     assert(workflow.on.pull_request.types.includes('edited'));
@@ -82,7 +82,7 @@ for (const [filename, jobName] of [
         changes: { base: { ref: { from: 'release' } } },
       },
     };
-    assert.equal(evaluate(`!!(${job.if})`, retarget).coerceString(), 'true');
+    assert.equal(evaluate(`!!(${job.if || 'true'})`, retarget).coerceString(), 'true');
     assert.equal(render(workflow.concurrency.group, retarget), validationGroup);
     assert.deepEqual(
       job.strategy.matrix.include.map(matrix => render(job.name, retarget, matrix)),
@@ -90,30 +90,39 @@ for (const [filename, jobName] of [
     );
     assert(workflow.on.push.branches.includes('develop'));
     const push = { ...github, event: { before: 'base' } };
-    assert.equal(evaluate(`!!(${job.if})`, push).coerceString(), 'true');
+    assert.equal(evaluate(`!!(${job.if || 'true'})`, push).coerceString(), 'true');
   });
 
-  test(`${filename}: metadata edits neither cancel nor replace validation`, () => {
+  test(`${filename}: metadata edits follow the workflow validation contract`, () => {
     for (const changes of [{ title: { from: 'old' } }, { body: { from: 'old' } }, {}]) {
       const metadata = {
         ...github,
         run_id: 2,
         event: { number: 42, action: 'edited', changes },
       };
-      assert.equal(evaluate(`!!(${job.if})`, metadata).coerceString(), 'false');
-      assert.notEqual(render(workflow.concurrency.group, metadata), validationGroup);
-      // Job conditions are evaluated before matrix expansion. The skipped
-      // job must also be nonrequired with no matrix context at all.
-      assert(!requiredNames.includes(render(job.name, metadata, {})));
-      for (const matrix of job.strategy.matrix.include) {
-        assert(!requiredNames.includes(render(job.name, metadata, matrix)));
+      if (filename === 'scoped-formatting.yml') {
+        assert.equal(evaluate(`!!(${job.if || 'true'})`, metadata).coerceString(), 'true');
+        assert.equal(render(workflow.concurrency.group, metadata), validationGroup);
+        assert.deepEqual(
+          job.strategy.matrix.include.map(matrix => render(job.name, metadata, matrix)),
+          requiredNames,
+        );
+      } else {
+        assert.equal(evaluate(`!!(${job.if || 'true'})`, metadata).coerceString(), 'false');
+        assert.notEqual(render(workflow.concurrency.group, metadata), validationGroup);
+        // Job conditions are evaluated before matrix expansion. Skipped unit
+        // tests preserve their separately named validation results.
+        assert(!requiredNames.includes(render(job.name, metadata, {})));
+        for (const matrix of job.strategy.matrix.include) {
+          assert(!requiredNames.includes(render(job.name, metadata, matrix)));
+        }
       }
     }
   });
 
   if (filename === 'scoped-formatting.yml') {
     const summary = workflow.jobs['formatting-summary'];
-    test('formatting summary reports validation and isolates metadata skips', () => {
+    test('formatting summary reports every PR edit', () => {
       for (const event of [
         github,
         {
@@ -128,8 +137,8 @@ for (const [filename, jobName] of [
         ...github,
         event: { number: 42, action: 'edited', changes: { body: {} } },
       };
-      assert.equal(evaluate(`!!(${summary.if})`, metadata).coerceString(), 'false');
-      assert.notEqual(render(summary.name, metadata, {}), 'Scoped Formatting Summary');
+      assert.equal(evaluate(`!!(${summary.if})`, metadata).coerceString(), 'true');
+      assert.equal(render(summary.name, metadata, {}), 'Scoped Formatting Summary');
     });
   }
 }
