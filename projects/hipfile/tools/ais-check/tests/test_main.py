@@ -18,11 +18,14 @@ _UNAME = namedtuple("uname_result", "sysname nodename release version machine")
 @pytest.fixture
 def stub_checks(monkeypatch, ais_check):
     """
-    Stub the four component checks plus os.uname so main() runs hermetically.
-    Returns a setter that fixes each component's support and the HIP library map.
+    Stub the four component checks, the SR-IOV VF probe, and os.uname so main()
+    runs hermetically. Returns a setter that fixes each component's support, the
+    HIP library map, and the VF GPUs reported.
     """
 
-    def configure(*, p2pdma=True, amdgpu=True, hip_libraries=None, volumes=True):
+    def configure(
+        *, p2pdma=True, amdgpu=True, hip_libraries=None, volumes=True, vf_gpus=()
+    ):
         if hip_libraries is None:
             hip_libraries = {"/opt/rocm/lib/libamdhip64.so": True}
         # capable_volumes() touches /proc/self/mountinfo and probes O_DIRECT, so
@@ -44,6 +47,8 @@ def stub_checks(monkeypatch, ais_check):
             ais_check, "hip_runtime_supports_ais", lambda: dict(hip_libraries)
         )
         monkeypatch.setattr(ais_check, "capable_volumes", lambda: (rows, volumes))
+        # sriov_vf_gpus() runs amd-smi.
+        monkeypatch.setattr(ais_check, "sriov_vf_gpus", lambda: list(vf_gpus))
         monkeypatch.setattr(
             ais_check.os,
             "uname",
@@ -167,6 +172,18 @@ def test_quiet_still_returns_failure_code(monkeypatch, capsys, stub_checks, ais_
 
     assert rc != 0
     assert capsys.readouterr().out == ""
+
+
+def test_quiet_still_warns_about_vf_without_failing(
+    monkeypatch, capsys, stub_checks, ais_check
+):
+    stub_checks(vf_gpus=[("0000:05:00.0", "AMD Instinct MI300X VF")])
+    rc = _run(monkeypatch, ais_check, ["-q"])
+
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "0000:05:00.0" in captured.err
 
 
 def test_verbose_lists_libraries(monkeypatch, capsys, stub_checks, ais_check):

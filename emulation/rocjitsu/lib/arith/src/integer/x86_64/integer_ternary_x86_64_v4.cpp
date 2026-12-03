@@ -86,4 +86,13 @@ template void integer_ternary_x86_64_v4<IntegerTernary::Lerp>(uint32_t, uint32_t
 template void integer_ternary_x86_64_v4<IntegerTernary::Mad>(uint32_t, uint32_t *, const uint32_t *,
                                                              const uint32_t *, const uint32_t *);
 
+void add_shift2_x86_64_v4(uint32_t mask, uint32_t *d, uint32_t a, const uint32_t *b) {
+  const __m512i scalar = _mm512_set1_epi32(static_cast<int>(a));
+  for (int lane = 0; lane < 32; lane += 16) {
+    const __m512i input = _mm512_loadu_si512(b + lane);
+    const __m512i result = _mm512_slli_epi32(_mm512_add_epi32(scalar, input), 2);
+    _mm512_mask_storeu_epi32(d + lane, static_cast<__mmask16>(mask >> lane), result);
+  }
+}
+
 } // namespace rocjitsu::arith

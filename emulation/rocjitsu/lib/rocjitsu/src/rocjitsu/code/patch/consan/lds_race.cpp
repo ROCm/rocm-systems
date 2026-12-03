@@ -650,6 +650,11 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
         error, InputErrorCode::UnsupportedEntry,
         "barrier profile requires a maximum workgroup size permitting two waves");
   }
+  if (program.required_workgroup_size[0] != 0 &&
+      program.required_workgroup_size[0] <= program.wave_size) {
+    return reject_instruction(error, InputErrorCode::UnsupportedEntry,
+                              "required workgroup size must permit two waves for barrier profile");
+  }
   if (members != (split ? 2u : 1u) * program.barriers.size() || program.barriers.empty() ||
       program.barriers.size() > kSyncCapacity) {
     return reject_instruction(error, InputErrorCode::UnsupportedSynchronization,
@@ -707,7 +712,7 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
                                   std::span<BasicBlock *const> blocks,
                                   std::span<const uint8_t> prepared_text, InputError &error) {
   std::set<uint64_t> barrier_offsets;
-  std::set<uint64_t> access_offsets;
+  std::unordered_map<uint64_t, size_t> access_offsets;
   for (BasicBlock *block : blocks) {
     for (const Instruction &instruction : block->instructions()) {
       const amdgpu::Operation operation = instruction.amdgpu_operation();
@@ -717,7 +722,7 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
         barrier_offsets.insert(instruction.src_loc());
       }
       if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0) {
-        access_offsets.insert(instruction.src_loc());
+        access_offsets.emplace(instruction.src_loc(), instruction.size());
       }
     }
   }
@@ -735,7 +740,8 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
   if (barrier_offsets != expected_barriers) {
     return reject(error, "final reachable barrier multiplicity differs from original");
   }
-  if (access_offsets.size() != manifest.sites.size() + program.flat_exclusions.size()) {
+  if (access_offsets.size() !=
+      manifest.sites.size() + program.flat_exclusions.size() + program.excluded_sites.size()) {
     return reject(error, "final reachable guest access multiplicity differs from original");
   }
   for (const SiteFacts &site : manifest.sites) {
@@ -745,24 +751,27 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
       return reject(error, "final guest LDS operation/map differs from original bytes");
     }
   }
-  // Uninstrumented FLAT instructions can share an opcode with an observed
-  // FLAT site. Check their bytes/multiplicity after consuming the mapped sites.
-  const bool wide_flat =
-      program.target->arch == IsaFamily::Rdna4 || program.target->arch == IsaFamily::Cdna5;
-  const size_t flat_bytes = wide_flat ? 12 : 8;
-  std::multiset<std::array<uint8_t, 12>> excluded_guests;
-  for (const FlatExclusion &excluded : program.flat_exclusions) {
-    const uint64_t pc = excluded.original_offset;
-    std::array<uint8_t, 12> words{};
-    std::memcpy(words.data(), program.image.data() + program.text_file_offset + pc, flat_bytes);
-    excluded_guests.insert(words);
-  }
-  for (const uint64_t pc : access_offsets) {
-    std::array<uint8_t, 12> words{};
-    std::memcpy(words.data(), prepared_text.data() + pc, flat_bytes);
+  // Multiplicity matters when several uninstrumented accesses have identical bytes.
+  using EncodedAccess = std::array<uint8_t, 13>;
+  const auto encoding = [](const uint8_t *start, size_t size) {
+    EncodedAccess bytes{};
+    std::memcpy(bytes.data(), start, size);
+    bytes.back() = static_cast<uint8_t>(size);
+    return bytes;
+  };
+  std::multiset<EncodedAccess> excluded_guests;
+  const uint8_t *source = program.image.data() + program.text_file_offset;
+  for (const FlatExclusion &site : program.flat_exclusions)
+    excluded_guests.insert(encoding(source + site.original_offset, site.original_size));
+  for (const ExcludedAccessSite &site : program.excluded_sites)
+    excluded_guests.insert(encoding(source + site.original_offset, site.original_size));
+  for (const auto &[pc, size] : access_offsets) {
+    if (size != 8 && size != 12)
+      return reject(error, "unexpected unmapped access instruction size");
+    const EncodedAccess words = encoding(prepared_text.data() + pc, size);
     const auto found = excluded_guests.find(words);
     if (found == excluded_guests.end())
-      return reject(error, "unmapped guest FLAT operation differs from an excluded original");
+      return reject(error, "unmapped guest access differs from an excluded original");
     excluded_guests.erase(found);
   }
   return Result::success();

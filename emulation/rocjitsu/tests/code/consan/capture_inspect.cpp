@@ -111,6 +111,20 @@ int main(int argc, char **argv) {
         std::cout << ',';
       }
       const size_t row = kReportHeaderBytes + wave * layout.value().row_stride;
+      if (manifest->scope == ScopeKind::ExecutionTrace) {
+        std::cout << "{\"wave\":" << *wire::read_u32(execution.report, row + wire::kRowWave)
+                  << ",\"workgroup_x\":"
+                  << *wire::read_u32(execution.report, row + wire::kTraceRowWorkgroup)
+                  << ",\"local_wave\":"
+                  << *wire::read_u32(execution.report, row + wire::kTraceRowLocalWave)
+                  << ",\"serial\":" << *wire::read_u64(execution.report, row + wire::kRowSerial)
+                  << ",\"status\":" << *wire::read_u32(execution.report, row + wire::kRowStatus)
+                  << ",\"entries\":"
+                  << *wire::read_u32(execution.report, row + wire::kTraceRowEntries)
+                  << ",\"exits\":" << *wire::read_u32(execution.report, row + wire::kTraceRowExits)
+                  << '}';
+        continue;
+      }
       std::cout << "{\"wave\":" << *wire::read_u32(execution.report, row + wire::kRowWave)
                 << ",\"workgroup_x\":"
                 << *wire::read_u32(execution.report, row + wire::kRowWorkgroupX)
@@ -175,6 +189,10 @@ int main(int argc, char **argv) {
               << ",\"mask\":" << *wire::read_u64(execution.report, record + wire::kRecordGuestMask)
               << ",\"flags\":" << *wire::read_u32(execution.report, record + wire::kRecordFlags);
           if (is_transpose(site.lds_ranges.shape)) {
+            if (manifest->cell_selection != CellSelection{})
+              std::cout << ",\"selected_request_mask\":"
+                        << *wire::read_u64(execution.report,
+                                           record + wire::kRecordSelectedRequestMask);
             std::cout << ",\"anchor_exec\":"
                       << *wire::read_u64(execution.report, record + wire::kRecordAnchorExec);
           }

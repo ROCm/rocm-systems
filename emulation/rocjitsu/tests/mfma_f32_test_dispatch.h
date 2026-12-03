@@ -61,8 +61,11 @@ void execute_mfma_f32_shape(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t a,
       flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
     }
   }
-  const unsigned block =
-      (cu.arch() == rocjitsu::IsaFamily::Cdna2 || cu.arch() == rocjitsu::IsaFamily::Cdna4) ? M : 0;
+  const unsigned block = cu.arch() == rocjitsu::IsaFamily::Cdna2 ||
+                                 cu.arch() == rocjitsu::IsaFamily::Cdna4 ||
+                                 (cu.arch() == rocjitsu::IsaFamily::Cdna3 && Batch > 1)
+                             ? M
+                             : 0;
   uint64_t a_lanes = amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {
     if (cu.arch() == rocjitsu::IsaFamily::Cdna4 && cbsz > 0 && cbsz <= 4 &&
         (1u << cbsz) > 64u / M) {

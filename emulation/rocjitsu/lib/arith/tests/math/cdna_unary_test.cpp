@@ -452,3 +452,60 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
     }
   }
 }
+
+// Compatibility retains guest-directed narrowing even though strict modes are unqualified.
+TEST(CdnaIntegral, CompatibilityFractionRounding) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    Registers<2, 64> data;
+    // -3*2^-12 gives a fraction halfway between 0x3bfe and 0x3bff: upward selects the latter.
+    data.v[0][0] = data.v[0][63] = 0x9200U;
+    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_ROUND_UP;
+    uint32_t status = 0x80000000U;
+    ASSERT_EQ(rj_arith_v_fract_f16_w32_gfx942(flags, 1, 0, data.v + 1, data.v, &status), 0);
+    EXPECT_EQ(data.v[1][0] & 0xffffU, 0x3bffU);
+    ASSERT_EQ(rj_arith_v_fract_f16_w64_gfx942(flags, 1ULL << 63, 0, data.v + 1, data.v, &status),
+              0);
+    EXPECT_EQ(data.v[1][63] & 0xffffU, 0x3bffU);
+    EXPECT_EQ(status, 0x80000000U);
+  }
+}
+
+// Distinguish Loose ROUND/intermediate freedom from the inherited staged model.
+TEST(HalfUnaryLoose, RoundingAndIntermediateOverflow) {
+  using Call = decltype(&rj_arith_v_ceil_f16_w32_gfx12);
+  struct Case {
+    Call call;
+    uint32_t input;
+    uint64_t flags, mode;
+    uint16_t loose, staged, compatibility;
+  };
+  const Case cases[] = {
+      {rj_arith_v_ceil_f16_w32_gfx12, 0x7bff, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_ALU_OMOD_2, 0x7c00,
+       0x7c00, 0x7bff},
+      {rj_arith_v_fract_f16_w32_gfx942, 0x9200, RJ_ARITH_FP_ROUND_UP, 0, 0x3bfe, 0x3bfe, 0x3bff},
+      {rj_arith_v_exp_f16_w32_gfx12, 0x4c00, 0, RJ_ARITH_ALU_OMOD_HALF, 0x7800, 0x7c00, 0x7c00},
+      {rj_arith_v_exp_f16_w32_gfx12, 0x4c40, RJ_ARITH_FP16_OVFL, RJ_ARITH_ALU_OMOD_HALF, 0x7bff,
+       0x77ff, 0x77ff},
+  };
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (const auto &test : cases) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+        rocjitsu::arith::test::Registers<2, 32> r;
+        r.v[0][0] = test.input;
+        uint32_t status = 0x100;
+        ASSERT_EQ(test.call(cpu | semantics | test.flags, 1U, test.mode, r.v + 1, r.v, &status),
+                  RJ_ARITH_SUCCESS);
+        const uint16_t value = uint16_t(r.v[1][0]);
+        if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+          EXPECT_TRUE(value == test.loose || value == test.staged) << cpu << '/' << test.input;
+        } else {
+          EXPECT_EQ(value, test.compatibility) << cpu << '/' << test.input;
+        }
+        EXPECT_EQ(r.v[1][0] & 0xffff0000U, 0xdead0000U);
+        EXPECT_EQ(r.v[1][1], 0xdeadbeefU);
+        EXPECT_EQ(status, 0x100U);
+      }
+    }
+  }
+}
