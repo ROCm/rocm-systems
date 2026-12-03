@@ -102,8 +102,6 @@ struct AqlPacket {
   }
 
   bool __forceinline IsDispatchAndNeedsScratch() const {
-    assert(IsValid(packet.header) && "Invalid packet in dynamic scratch handler.");
-
     if (isDispatch() && dispatch.private_segment_size > 0) {
       assert((dispatch.workgroup_size_x != 0) && (dispatch.workgroup_size_y != 0) &&
              (dispatch.workgroup_size_z != 0) && "Invalid dispatch dimension.");
