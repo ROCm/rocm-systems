@@ -44,6 +44,8 @@ void encode_entry(Encoder &encoder, const EntryFacts &entry) {
   encoder.u32(entry.prepared_vgprs);
   encoder.u32(entry.maximum_workgroup_size);
   encoder.u32(entry.workgroup_id_scalar);
+  for (const uint32_t dimension : entry.required_workgroup_size)
+    encoder.u32(dimension);
 }
 
 bool decode_entry(Decoder &decoder, EntryFacts &entry, uint32_t string_limit) {
@@ -55,7 +57,10 @@ bool decode_entry(Decoder &decoder, EntryFacts &entry, uint32_t string_limit) {
          decoder.u32(entry.original_group_bytes) && decoder.u32(entry.prepared_group_bytes) &&
          decoder.u32(entry.original_private_bytes) && decoder.u32(entry.prepared_private_bytes) &&
          decoder.u32(entry.prepared_sgprs) && decoder.u32(entry.prepared_vgprs) &&
-         decoder.u32(entry.maximum_workgroup_size) && decoder.u32(entry.workgroup_id_scalar);
+         decoder.u32(entry.maximum_workgroup_size) && decoder.u32(entry.workgroup_id_scalar) &&
+         decoder.u32(entry.required_workgroup_size[0]) &&
+         decoder.u32(entry.required_workgroup_size[1]) &&
+         decoder.u32(entry.required_workgroup_size[2]);
 }
 
 } // namespace wire
@@ -68,9 +73,9 @@ constexpr std::array<uint8_t, 8> kFactsMagic = {'R', 'J', 'C', 'S', 'F', 'A', 'C
 constexpr size_t kEnvelopeBytes = 8 + 16 + 8 + 32;
 constexpr size_t kSiteWireBytes = 68;
 constexpr size_t kBarrierWireBytes = 56;
-// Manifest prefix (144), entry fields including the name length (80), and site
+// Manifest prefix (144), entry fields including the name length (92), and site
 // count (4). Name bytes and per-site records are accounted for separately.
-constexpr size_t kFixedPayloadBytes = 144 + 80 + 4;
+constexpr size_t kFixedPayloadBytes = 144 + 92 + 4;
 
 void encode_site(wire::Encoder &encoder, const SiteFacts &site) {
   encoder.u32(site.id);
@@ -78,7 +83,8 @@ void encode_site(wire::Encoder &encoder, const SiteFacts &site) {
   encoder.u32(static_cast<uint32_t>(site.analysis));
   encoder.u32(static_cast<uint32_t>(site.record));
   // The original single-range encoding wrote zero in this word.
-  encoder.u32((static_cast<uint32_t>(site.origin) << 24) |
+  encoder.u32((static_cast<uint32_t>(site.uniform_store_proof) << 28) |
+              (static_cast<uint32_t>(site.origin) << 24) |
               (static_cast<uint32_t>(site.assumption) << 20) |
               (static_cast<uint32_t>(site.lds_ranges.shape) << 16) |
               (uint32_t{site.lds_ranges.offset1} << 8) | site.lds_ranges.offset0);
@@ -106,7 +112,8 @@ bool decode_site(wire::Decoder &decoder, SiteFacts &site) {
       !decoder.u32(site.probe_size) || !decoder.u32(site.first_slot)) {
     return false;
   }
-  site.origin = static_cast<AccessOrigin>(ranges >> 24);
+  site.uniform_store_proof = static_cast<UniformStoreProof>(ranges >> 28);
+  site.origin = static_cast<AccessOrigin>((ranges >> 24) & 0xf);
   site.assumption = static_cast<FlatAssumption>((ranges >> 20) & 0xf);
   site.lds_ranges = {.shape = static_cast<LdsRangeShape>((ranges >> 16) & 0xf),
                      .offset0 = static_cast<uint8_t>(ranges),
@@ -117,7 +124,38 @@ bool decode_site(wire::Decoder &decoder, SiteFacts &site) {
   return true;
 }
 
+Digest flat_options_digest(FlatPolicy policy, bool uniform_store_proofs) {
+  util::Sha256 hash;
+  hash.update(kMvpOptions);
+  hash.update(policy == FlatPolicy::Strict ? "strict" : "likely");
+  if (uniform_store_proofs)
+    hash.update(";uniform-store-proof=block-local-broadcast");
+  return hash.finish();
+}
+
+std::optional<FlatPolicy> uniform_store_profile(const Digest &options) {
+  static const Digest likely = mvp_options_digest(FlatPolicy::Likely);
+  static const Digest strict = mvp_options_digest(FlatPolicy::Strict);
+  if (options == likely)
+    return FlatPolicy::Likely;
+  if (options == strict)
+    return FlatPolicy::Strict;
+  return std::nullopt;
+}
+
 } // namespace
+
+bool valid_workgroup_requirement(const std::array<uint32_t, 3> &shape, uint32_t maximum) {
+  if (shape == std::array<uint32_t, 3>{})
+    return true;
+  uint32_t product = 1;
+  for (const uint32_t dimension : shape) {
+    if (dimension == 0 || dimension > maximum / product)
+      return false;
+    product *= dimension;
+  }
+  return true;
+}
 
 Digest digest(std::span<const uint8_t> bytes) {
   util::Sha256 hash;
@@ -125,16 +163,13 @@ Digest digest(std::span<const uint8_t> bytes) {
   return hash.finish();
 }
 
-Digest mvp_options_digest(FlatPolicy policy) {
-  util::Sha256 hash;
-  hash.update(kMvpOptions);
-  hash.update(policy == FlatPolicy::Strict ? "strict" : "likely");
-  return hash.finish();
-}
+Digest mvp_options_digest(FlatPolicy policy) { return flat_options_digest(policy, true); }
 
 std::optional<FlatPolicy> saved_flat_policy(const Digest &options) {
-  static const Digest likely = mvp_options_digest(FlatPolicy::Likely);
-  static const Digest strict = mvp_options_digest(FlatPolicy::Strict);
+  if (const std::optional<FlatPolicy> policy = uniform_store_profile(options))
+    return policy;
+  static const Digest likely = flat_options_digest(FlatPolicy::Likely, false);
+  static const Digest strict = flat_options_digest(FlatPolicy::Strict, false);
   if (options == likely)
     return FlatPolicy::Likely;
   if (options == strict)
@@ -212,6 +247,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
       entry.prepared_sgprs > 106 || entry.prepared_vgprs == 0 || entry.prepared_vgprs > 256 ||
       (entry.prepared_vgprs % 4) != 0 || entry.maximum_workgroup_size == 0 ||
       entry.maximum_workgroup_size > 1024 ||
+      !valid_workgroup_requirement(entry.required_workgroup_size, entry.maximum_workgroup_size) ||
       (entry.workgroup_id_scalar != UINT32_MAX &&
        (isa_properties(target->arch).uses_ttmp_workgroup_ids
             ? entry.workgroup_id_scalar != kWorkgroupIdTtmp9Selector
@@ -310,6 +346,13 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
          (site.width == 4 ||
           (policy && (site.width == 2 || site.width == 8 || site.width == 16))) &&
          ranges.shape == LdsRangeShape::Single);
+    // A nonzero proof is valid only for a producer profile that defines it.
+    if (site.uniform_store_proof != UniformStoreProof::None &&
+        (site.uniform_store_proof != UniformStoreProof::BlockLocalBroadcast ||
+         !uniform_store_profile(manifest.options) || site.origin != AccessOrigin::Native ||
+         site.access != AccessKind::Write || ranges.shape != LdsRangeShape::Single)) {
+      return diagnostic.emit() << "invalid uniform store proof for site";
+    }
     const bool wide_flat = site.origin == AccessOrigin::GroupFlat &&
                            (target->arch == IsaFamily::Rdna4 || target->arch == IsaFamily::Cdna5);
     const uint32_t guest_size = wide_flat ? 12 : 8;
@@ -542,6 +585,10 @@ FailureOr<LaunchLayout> plan_launch(const Manifest &manifest, const LaunchDimens
       dimensions.grid[0] % dimensions.workgroup[0] != 0) {
     return diagnostic.emit()
            << "capture requires complete bounded 1D workgroups and no private segment";
+  }
+  if (manifest.entry.required_workgroup_size != std::array<uint32_t, 3>{} &&
+      dimensions.workgroup != manifest.entry.required_workgroup_size) {
+    return diagnostic.emit() << "launch differs from original required workgroup shape";
   }
   const uint32_t workgroups = dimensions.grid[0] / dimensions.workgroup[0];
   if (workgroups > kWorkgroupCapacity ||

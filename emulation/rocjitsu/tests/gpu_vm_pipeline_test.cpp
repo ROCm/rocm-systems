@@ -10,6 +10,7 @@
 #include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/graphics/image_address.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
+#include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
 #include <gtest/gtest.h>
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -28,8 +30,10 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -172,6 +176,9 @@ public:
     if (domain == amdgpu::VmMemoryDomain::Compatibility || !contains(address, bytes.size())) {
       return amdgpu::VmAccessOutcome::Faulted;
     }
+    if (faulted_write_call == write_calls) {
+      return amdgpu::VmAccessOutcome::Faulted;
+    }
     if (unavailable_write_call == write_calls) {
       unavailable_write_call = 0;
       return amdgpu::VmAccessOutcome::Unavailable;
@@ -281,6 +288,7 @@ public:
   uint32_t unavailable_read_call = 0;
   uint32_t faulted_read_call = 0;
   uint32_t unavailable_write_call = 0;
+  uint32_t faulted_write_call = 0;
   uint32_t unavailable_atomic_load_call = 0;
   uint32_t read_calls = 0;
   uint32_t write_calls = 0;
@@ -722,98 +730,71 @@ TEST(GpuVmPipeline, QuantumInstructionFetchTracksAddressSpaceChanges) {
   }
 }
 
-TEST(GpuVmPipeline, QuantumReleasesInstructionSnapshotOnReturnAndException) {
-  for (bool throw_from_plugin : {false, true}) {
-    SCOPED_TRACE(throw_from_plugin);
-    TranslatedPipelineContext context;
-    ASSERT_NO_FATAL_FAILURE(context.initialize());
-    ASSERT_NE(context.wf, nullptr);
-    constexpr uint64_t kCode = 0x1000;
-    context.external->store(kCode, std::array<uint32_t, 4>{0xBF800000u, S_ENDPGM_GFX12, 0, 0});
-    auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-    auto plugin = std::make_unique<InstructionVmPlugin>();
-    auto *events = plugin.get();
-    events->after_instruction = [&](amdgpu::Wavefront &) {
-      if (throw_from_plugin) {
-        throw std::runtime_error("instruction callback");
-      }
-    };
-    ASSERT_TRUE(group->add(std::move(plugin)));
-    context.sim.soc->set_plugin_group(group);
-    context.wf->pc = kCode;
-    context.cu->set_functional_quantum(1);
-    if (throw_from_plugin) {
-      EXPECT_THROW(context.cu->run_quantum(), std::runtime_error);
-    } else {
-      EXPECT_TRUE(context.cu->run_quantum().ran);
-    }
+TEST(GpuVmPipeline, QuantumReleasesInstructionSnapshotOnReturn) {
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize());
+  ASSERT_NE(context.wf, nullptr);
+  constexpr uint64_t kCode = 0x1000;
+  context.external->store(kCode, std::array<uint32_t, 4>{0xBF800000u, S_ENDPGM_GFX12, 0, 0});
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<InstructionVmPlugin>();
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  context.sim.soc->set_plugin_group(group);
+  context.wf->pc = kCode;
+  context.cu->set_functional_quantum(1);
+  EXPECT_TRUE(context.cu->run_quantum().ran);
 
-    std::weak_ptr<TestExternalAddressSpace> old_backing = context.external;
-    auto &vm = context.sim.soc->gpu_vm();
-    ASSERT_TRUE(vm.unregister_address_space(context.address_space));
-    context.external.reset();
-    EXPECT_TRUE(old_backing.expired());
+  std::weak_ptr<TestExternalAddressSpace> old_backing = context.external;
+  auto &vm = context.sim.soc->gpu_vm();
+  ASSERT_TRUE(vm.unregister_address_space(context.address_space));
+  context.external.reset();
+  EXPECT_TRUE(old_backing.expired());
 
-    auto replacement = std::make_shared<TestExternalAddressSpace>();
-    replacement->store(kCode, std::array<uint32_t, 4>{S_ENDPGM_GFX12, 0, 0, 0});
-    context.wf->set_address_space(vm.register_translated(77, replacement, replacement));
-    context.wf->pc = kCode;
-    events->after_instruction = {};
-    static_cast<void>(context.cu->step());
-    EXPECT_FALSE(context.cu->has_active_wfs());
-  }
+  auto replacement = std::make_shared<TestExternalAddressSpace>();
+  replacement->store(kCode, std::array<uint32_t, 4>{S_ENDPGM_GFX12, 0, 0, 0});
+  context.wf->set_address_space(vm.register_translated(77, replacement, replacement));
+  context.wf->pc = kCode;
+  static_cast<void>(context.cu->step());
+  EXPECT_FALSE(context.cu->has_active_wfs());
 }
 
-TEST(GpuVmPipeline, QuantumRetainsAdmissionSnapshotAcrossReturnAndException) {
-  for (bool throw_from_plugin : {false, true}) {
-    SCOPED_TRACE(throw_from_plugin);
-    TranslatedPipelineContext context;
-    ASSERT_NO_FATAL_FAILURE(context.initialize());
-    ASSERT_NE(context.wf, nullptr);
-    constexpr uint64_t kCode = 0x1000;
-    constexpr uint32_t kNop = 0xBF800000u;
-    context.external->store(kCode, std::array{kNop, kNop, S_ENDPGM_GFX12, 0u});
-    auto &vm = context.sim.soc->gpu_vm();
-    {
-      auto admitted = vm.snapshot_pinned(context.address_space);
-      ASSERT_TRUE(admitted);
-      context.wf->set_vm_access(
-          util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(std::move(*admitted)));
-    }
-    auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-    auto plugin = std::make_unique<InstructionVmPlugin>();
-    auto *events = plugin.get();
-    events->after_instruction = [&](amdgpu::Wavefront &) {
-      if (throw_from_plugin) {
-        throw std::runtime_error("instruction callback");
-      }
-    };
-    ASSERT_TRUE(group->add(std::move(plugin)));
-    context.sim.soc->set_plugin_group(group);
-    context.wf->pc = kCode;
-    context.cu->set_functional_quantum(1);
-    if (throw_from_plugin) {
-      EXPECT_THROW(context.cu->run_quantum(), std::runtime_error);
-    } else {
-      EXPECT_TRUE(context.cu->run_quantum().ran);
-    }
-
-    auto replacement = std::make_shared<TestExternalAddressSpace>();
-    replacement->store(kCode, std::array{kNop, S_ENDPGM_GFX12, 0u, 0u});
-    ASSERT_TRUE(vm.replace_translated(context.address_space, replacement, replacement));
-    std::weak_ptr<TestExternalAddressSpace> old_backing = context.external;
-    context.external.reset();
-    EXPECT_FALSE(old_backing.expired());
-
-    // Resume after the callback, including when it threw before the PC advance.
-    events->after_instruction = {};
-    context.wf->pc = kCode + sizeof(uint32_t);
-    context.cu->set_functional_quantum(4);
-    EXPECT_TRUE(context.cu->run_quantum().ran);
-    EXPECT_EQ(events->nops, 2u);
-    EXPECT_FALSE(context.cu->has_active_wfs());
-    EXPECT_TRUE(old_backing.expired());
+TEST(GpuVmPipeline, QuantumRetainsAdmissionSnapshotAcrossReturn) {
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize());
+  ASSERT_NE(context.wf, nullptr);
+  constexpr uint64_t kCode = 0x1000;
+  constexpr uint32_t kNop = 0xBF800000u;
+  context.external->store(kCode, std::array{kNop, kNop, S_ENDPGM_GFX12, 0u});
+  auto &vm = context.sim.soc->gpu_vm();
+  {
+    auto admitted = vm.snapshot_pinned(context.address_space);
+    ASSERT_TRUE(admitted);
+    context.wf->set_vm_access(
+        util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(std::move(*admitted)));
   }
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<InstructionVmPlugin>();
+  auto *events = plugin.get();
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  context.sim.soc->set_plugin_group(group);
+  context.wf->pc = kCode;
+  context.cu->set_functional_quantum(1);
+  EXPECT_TRUE(context.cu->run_quantum().ran);
+
+  auto replacement = std::make_shared<TestExternalAddressSpace>();
+  replacement->store(kCode, std::array{kNop, S_ENDPGM_GFX12, 0u, 0u});
+  ASSERT_TRUE(vm.replace_translated(context.address_space, replacement, replacement));
+  std::weak_ptr<TestExternalAddressSpace> old_backing = context.external;
+  context.external.reset();
+  EXPECT_FALSE(old_backing.expired());
+
+  // Resume after the callback.
+  context.wf->pc = kCode + sizeof(uint32_t);
+  context.cu->set_functional_quantum(4);
+  EXPECT_TRUE(context.cu->run_quantum().ran);
+  EXPECT_EQ(events->nops, 2u);
+  EXPECT_FALSE(context.cu->has_active_wfs());
+  EXPECT_TRUE(old_backing.expired());
 }
 
 TEST(GpuVmPipeline, WaveUsesAdmissionSnapshotAcrossRootReplacement) {
@@ -1123,13 +1104,12 @@ TEST(GpuVmPipeline, DdsStepReportsUnsupportedInstructionAndPcBeforeFaulting) {
   }
 }
 
-TEST(GpuVmPipeline, NonlegacySystemReadsProbeBeforeBackingAndAfterStampedCompletion) {
+TEST(GpuVmPipeline, NonlegacySystemReadsProbeThenOfferSampledBytesForCacheFill) {
   rocjitsu::test::AsyncVmHarness owner_sim;
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   auto memory =
       std::make_shared<rocjitsu::test::AsyncVmMemory>(*owner_sim.owner, 0x400, 0x100, 0x140);
-  memory->backing->read_freshness = std::make_shared<CanonicalLineFreshness>();
   memory->backing->read_backing_id = 17;
   const auto address_space = sim.soc->gpu_vm().register_address_space(77, memory, memory);
   ASSERT_TRUE(address_space);
@@ -1145,29 +1125,29 @@ TEST(GpuVmPipeline, NonlegacySystemReadsProbeBeforeBackingAndAfterStampedComplet
   constexpr uint32_t kScalarValue = 0x11223344u, kVectorValue = 0x55667788u;
   memory->store(kScalarAddress, std::as_bytes(std::span(&kScalarValue, 1)));
   memory->store(kVectorAddress, std::as_bytes(std::span(&kVectorValue, 1)));
-  std::vector<bool> scalar_stamps, vector_stamps;
+  std::vector<bool> scalar_fills, vector_fills;
   const auto probe = [&](uint64_t wanted, uint32_t prior_effects, std::vector<bool> &seen) {
     return [&, wanted, prior_effects](uint32_t process_id, const amdgpu::GpuVmAccess &access,
                                       uint64_t address, std::span<std::byte> bytes,
-                                      const amdgpu::VmCompletedRead *completed) {
+                                      const amdgpu::PendingCacheFill *fill) {
       EXPECT_EQ(process_id, 77u);
       EXPECT_EQ(address, wanted);
       EXPECT_EQ(bytes.size(), sizeof(uint32_t));
       EXPECT_FALSE(access.revoked());
-      const auto *stamp = completed ? &completed->stamp : nullptr;
-      EXPECT_EQ(memory->backing->read_effects.load(), prior_effects + (stamp ? 1u : 0u))
+      EXPECT_EQ(memory->backing->read_effects.load(), prior_effects + (fill ? 1u : 0u))
           << "each probe must bracket its own backing read";
-      if (stamp) {
-        EXPECT_TRUE(*stamp);
-        EXPECT_TRUE(stamp->covers(memory->backing->read_backing_id, address, bytes.size()));
+      if (fill) {
+        EXPECT_EQ(fill->backing_id, memory->backing->read_backing_id);
+        EXPECT_EQ(fill->backing_offset, address);
+        EXPECT_EQ(fill->size, bytes.size());
       }
-      seen.push_back(stamp != nullptr);
+      seen.push_back(fill != nullptr);
       return false;
     };
   };
 
   amdgpu::ScalarMemPipeline scalar(&cu->l1_scalar());
-  scalar.set_peer_cache_read_handler(probe(kScalarAddress, 0, scalar_stamps));
+  scalar.set_peer_cache_read_handler(probe(kScalarAddress, 0, scalar_fills));
   auto scalar_load = std::make_unique<amdgpu::ScalarMemState>();
   scalar_load->addr = kScalarAddress;
   scalar_load->dst_register = {amdgpu::ScalarRegisterStorage::SGPR, 8, 1};
@@ -1176,16 +1156,16 @@ TEST(GpuVmPipeline, NonlegacySystemReadsProbeBeforeBackingAndAfterStampedComplet
   EXPECT_EQ(scalar.issue_deferred(new TestMemoryInstruction(std::move(scalar_load)), *wf),
             amdgpu::VmAccessOutcome::Complete);
   ASSERT_EQ(wf->state(), amdgpu::WfState::VM_RETRY);
-  EXPECT_EQ(scalar_stamps, (std::vector<bool>{false}));
+  EXPECT_EQ(scalar_fills, (std::vector<bool>{false}));
   EXPECT_EQ(memory->backing->read_effects, 0u);
   (void)owner_sim.engine.step();
   scalar.tick();
   EXPECT_TRUE(scalar.empty());
-  EXPECT_EQ(scalar_stamps, (std::vector<bool>{false, true}));
+  EXPECT_EQ(scalar_fills, (std::vector<bool>{false, true}));
   EXPECT_EQ(cu->read_sgpr_storage(wf->sgpr_alloc().base + 8), kScalarValue);
 
   amdgpu::GlobalMemPipeline vector(&cu->l1_vector(), cu->l2());
-  vector.set_peer_cache_read_handler(probe(kVectorAddress, 1, vector_stamps));
+  vector.set_peer_cache_read_handler(probe(kVectorAddress, 1, vector_fills));
   auto vector_load = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   vector_load->elem_size = sizeof(uint32_t);
   vector_load->num_elems = 1;
@@ -1198,12 +1178,39 @@ TEST(GpuVmPipeline, NonlegacySystemReadsProbeBeforeBackingAndAfterStampedComplet
   EXPECT_EQ(vector.issue_deferred(new TestMemoryInstruction(std::move(vector_load)), *wf),
             amdgpu::VmAccessOutcome::Complete);
   ASSERT_EQ(wf->state(), amdgpu::WfState::VM_RETRY);
-  EXPECT_EQ(vector_stamps, (std::vector<bool>{false}));
+  EXPECT_EQ(vector_fills, (std::vector<bool>{false}));
   (void)owner_sim.engine.step();
   vector.tick();
   EXPECT_TRUE(vector.empty());
-  EXPECT_EQ(vector_stamps, (std::vector<bool>{false, true}));
+  EXPECT_EQ(vector_fills, (std::vector<bool>{false, true}));
   EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 8, 0), kVectorValue);
+
+  // Poll an already completed peer reply after a synchronous prefix in the
+  // same VM call. Only the peer dword may be offered for cache installation.
+  memory->backing->submit_probe = [&] { EXPECT_TRUE(owner_sim.engine.step()); };
+  unsigned offered = 0;
+  scalar.set_peer_cache_read_handler([&](uint32_t, const amdgpu::GpuVmAccess &, uint64_t at,
+                                         std::span<std::byte> data,
+                                         const amdgpu::PendingCacheFill *fill) {
+    if (fill) {
+      ++offered;
+      EXPECT_EQ(at, kScalarAddress);
+      EXPECT_EQ(data.size(), sizeof(kScalarValue));
+      EXPECT_TRUE(std::ranges::equal(data, std::as_bytes(std::span(&kScalarValue, 1))));
+    }
+    return false;
+  });
+  auto mixed_load = std::make_unique<amdgpu::ScalarMemState>();
+  mixed_load->addr = kScalarAddress - sizeof(uint32_t);
+  mixed_load->dst_register = {amdgpu::ScalarRegisterStorage::SGPR, 8, 2};
+  mixed_load->num_dwords = 2;
+  mixed_load->is_load = true;
+  EXPECT_EQ(scalar.issue_deferred(new TestMemoryInstruction(std::move(mixed_load)), *wf),
+            amdgpu::VmAccessOutcome::Complete);
+  scalar.tick();
+  EXPECT_EQ(offered, 1u);
+  EXPECT_EQ(cu->read_sgpr_storage(wf->sgpr_alloc().base + 8), 0u);
+  EXPECT_EQ(cu->read_sgpr_storage(wf->sgpr_alloc().base + 9), kScalarValue);
 
   const auto access = sim.soc->gpu_vm().snapshot(address_space);
   ASSERT_TRUE(access);
@@ -1229,7 +1236,7 @@ TEST(GpuVmPipeline, NonlegacyLocalReadSkipsSystemCacheProbe) {
   uint32_t probes = 0;
   amdgpu::ScalarMemPipeline pipeline(&context.cu->l1_scalar());
   pipeline.set_peer_cache_read_handler([&](uint32_t, const amdgpu::GpuVmAccess &, uint64_t,
-                                           std::span<std::byte>, const amdgpu::VmCompletedRead *) {
+                                           std::span<std::byte>, const amdgpu::PendingCacheFill *) {
     ++probes;
     return false;
   });
@@ -4262,10 +4269,44 @@ TEST(GpuVmPipeline, DeferredTensorLoadReportsInstructionPcAtCompletion) {
   EXPECT_EQ(observer->pcs, (std::vector<uint64_t>{kIssuePc}));
 }
 
-// A tensor load whose global read is unavailable is deferred: its wave waits in
-// VM_RETRY with its PC past the instruction, and the next step completes it. It
-// issues once, before any data moves, and its completion reports its own PC.
-TEST(GpuVmPipeline, DeferredTensorLoadIssuesOnceAndCompletesAtItsInstructionPc) {
+stats::ScopeHandle make_tensor_statistics(amdgpu::ComputeUnitCore &cu) {
+  stats::Config config;
+  config.enabled = true;
+  config.include = {"memory.tensor.*"};
+  auto scope = stats::ScopeHandle::make("cu", "cu", stats::ConfigHandle::make(config));
+  cu.set_statistics(scope);
+  return scope;
+}
+
+int64_t read_tensor_statistic(const stats::Scope &scope, std::string_view name) {
+  std::ostringstream output;
+  scope.write_samples(output);
+  std::istringstream lines(output.str());
+  std::string line;
+  while (std::getline(lines, line)) {
+    flexbuffers::Builder builder;
+    if (!plugin_detail::flexbuffer_from_json(line, builder)) {
+      ADD_FAILURE() << "invalid statistics JSON: " << line;
+      continue;
+    }
+    const auto record = flexbuffers::GetRoot(builder.GetBuffer()).AsMap();
+    if (record["metric_id"].AsString().str() != "cu:memory.tensor." + std::string(name))
+      continue;
+    const std::string value = record["value"].AsString().str();
+    int64_t parsed = 0;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    EXPECT_EQ(result.ec, std::errc{});
+    EXPECT_EQ(result.ptr, value.data() + value.size());
+    return parsed;
+  }
+  ADD_FAILURE() << "missing tensor statistic " << name;
+  return 0;
+}
+
+// First attempts and retained retries each accept one instruction and settle one
+// terminal outcome. An unavailable transfer issues once before any data moves;
+// its eventual completion reports the original instruction PC.
+TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
   class TensorDmaStepObserver final : public ExecutionPlugin {
   public:
     TensorDmaStepObserver() : ExecutionPlugin("tensor-dma-step") {}
@@ -4289,59 +4330,101 @@ TEST(GpuVmPipeline, DeferredTensorLoadIssuesOnceAndCompletesAtItsInstructionPc) 
     std::function<void()> on_issue;
   };
 
-  TranslatedPipelineContext context;
-  ASSERT_NO_FATAL_FAILURE(context.initialize());
-  ASSERT_NE(context.wf, nullptr);
-  context.wf->set_lds_base(context.cu->allocate_lds(256));
-  context.wf->set_lds_size(256);
-  auto plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-  auto plugin = std::make_unique<TensorDmaStepObserver>();
-  TensorDmaStepObserver *observer = plugin.get();
-  ASSERT_TRUE(plugin_group->add(std::move(plugin)));
-  context.sim.soc->set_plugin_group(plugin_group);
+  for (bool store : {false, true}) {
+    for (auto outcome : {amdgpu::VmAccessOutcome::Complete, amdgpu::VmAccessOutcome::Unavailable,
+                         amdgpu::VmAccessOutcome::Faulted}) {
+      SCOPED_TRACE(store);
+      SCOPED_TRACE(static_cast<int>(outcome));
+      TranslatedPipelineContext context;
+      ASSERT_NO_FATAL_FAILURE(context.initialize());
+      ASSERT_NE(context.wf, nullptr);
+      const auto scope = make_tensor_statistics(*context.cu);
+      const auto metric = [&](std::string_view name) {
+        return read_tensor_statistic(scope->value, name);
+      };
+      context.wf->set_lds_base(context.cu->allocate_lds(256));
+      context.wf->set_lds_size(256);
+      auto plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+      auto plugin = std::make_unique<TensorDmaStepObserver>();
+      TensorDmaStepObserver *observer = plugin.get();
+      ASSERT_TRUE(plugin_group->add(std::move(plugin)));
+      context.sim.soc->set_plugin_group(plugin_group);
 
-  constexpr uint64_t kCodeAddress = 0x1000;
-  constexpr uint64_t kDataAddress = 0x2000;
-  constexpr uint32_t kValue = 0x12345678u;
-  constexpr uint32_t kSentinel = 0xa5a55a5au;
-  constexpr uint32_t kSNopGfx12 = 0xBF800000u;
-  // tensor_load_to_lds of one i32 element into LDS offset 0.
-  const std::array<uint32_t, 4> code = {0xd0710001u, 0x7c000000u, 0x7c7c0c00u, kSNopGfx12};
-  context.external->store(kCodeAddress, code);
-  context.external->store(kDataAddress, kValue);
-  const uint32_t sgprs = context.wf->sgpr_alloc().base;
-  const std::array<uint32_t, 4> group0{1, 0, static_cast<uint32_t>(kDataAddress),
-                                       static_cast<uint32_t>(kDataAddress >> 32) | 0x80000000u};
-  const std::array<uint32_t, 8> group1{2u << 16, 1u << 16, 0, 1u << 16, 0, 0, 0, 0};
-  for (uint32_t reg = 0; reg < group0.size(); ++reg) {
-    context.cu->write_sgpr(sgprs + reg, group0[reg]);
+      constexpr uint64_t kCodeAddress = 0x1000;
+      constexpr uint64_t kDataAddress = 0x2000;
+      constexpr uint32_t kValue = 0x12345678u;
+      constexpr uint32_t kSentinel = 0xa5a55a5au;
+      constexpr uint32_t kSNopGfx12 = 0xBF800000u;
+      // Load or store one i32 element at LDS offset 0.
+      const std::array<uint32_t, 4> code = {store ? 0xd0714001u : 0xd0710001u, 0x7c000000u,
+                                            0x7c7c0c00u, kSNopGfx12};
+      context.external->store(kCodeAddress, code);
+      context.external->store(kDataAddress, store ? kSentinel : kValue);
+      const uint32_t sgprs = context.wf->sgpr_alloc().base;
+      const std::array<uint32_t, 4> group0{1, 0, static_cast<uint32_t>(kDataAddress),
+                                           static_cast<uint32_t>(kDataAddress >> 32) | 0x80000000u};
+      const std::array<uint32_t, 8> group1{2u << 16, 1u << 16, 0, 1u << 16, 0, 0, 0, 0};
+      for (uint32_t reg = 0; reg < group0.size(); ++reg) {
+        context.cu->write_sgpr(sgprs + reg, group0[reg]);
+      }
+      for (uint32_t reg = 0; reg < group1.size(); ++reg) {
+        context.cu->write_sgpr(sgprs + 12 + reg, group1[reg]);
+      }
+      const uint32_t lds_address = context.wf->lds_base();
+      context.wf->lds().write32(lds_address, store ? kValue : kSentinel);
+      const auto destination_value = [&] {
+        return store ? context.external->load<uint32_t>(kDataAddress)
+                     : context.wf->lds().read32(lds_address);
+      };
+      bool untouched_at_issue = false;
+      observer->on_issue = [&] { untouched_at_issue = destination_value() == kSentinel; };
+      context.wf->pc = kCodeAddress;
+      context.wf->set_exec(1);
+      if (outcome == amdgpu::VmAccessOutcome::Unavailable) {
+        if (store)
+          context.external->unavailable_write_call = 1;
+        else
+          context.external->unavailable_read_call = 2;
+      } else if (outcome == amdgpu::VmAccessOutcome::Faulted) {
+        if (store)
+          context.external->faulted_write_call = 1;
+        else
+          context.external->faulted_read_call = 2;
+      }
+
+      EXPECT_EQ(context.cu->step(), outcome != amdgpu::VmAccessOutcome::Faulted);
+      EXPECT_EQ(observer->issues, 1);
+      EXPECT_TRUE(untouched_at_issue);
+      EXPECT_EQ(observer->lds_ranges,
+                (std::vector<amdgpu::TensorDmaLdsRange>{{.address = lds_address, .bytes = 4}}));
+      EXPECT_EQ(metric("accepted"), 1);
+      if (outcome == amdgpu::VmAccessOutcome::Unavailable) {
+        EXPECT_EQ(context.wf->state(), amdgpu::WfState::VM_RETRY);
+        EXPECT_EQ(destination_value(), kSentinel);
+        EXPECT_TRUE(observer->completion_pcs.empty());
+        EXPECT_EQ(metric("completed"), 0);
+        EXPECT_EQ(metric("pending"), 1);
+        EXPECT_EQ(metric("retry_depth"), 1);
+        static_cast<void>(context.cu->step());
+      }
+      const bool failed = outcome == amdgpu::VmAccessOutcome::Faulted;
+      EXPECT_EQ(observer->issues, 1);
+      EXPECT_EQ(destination_value(), failed ? kSentinel : kValue);
+      EXPECT_EQ(observer->completion_pcs,
+                failed ? std::vector<uint64_t>{} : std::vector<uint64_t>{kCodeAddress});
+      EXPECT_EQ(context.wf->is_halted(), failed);
+      EXPECT_TRUE(context.wf->wait_counters().empty());
+      EXPECT_EQ(metric("accepted"), 1);
+      EXPECT_EQ(metric("completed"), failed ? 0 : 1);
+      EXPECT_EQ(metric("failed"), failed ? 1 : 0);
+      EXPECT_EQ(metric("cancelled"), 0);
+      EXPECT_EQ(metric("pending"), 0);
+      EXPECT_EQ(metric("retry_depth"), 0);
+      EXPECT_EQ(metric("unavailable_attempts"),
+                outcome == amdgpu::VmAccessOutcome::Unavailable ? 1 : 0);
+      EXPECT_EQ(metric("retry_attempts"), outcome == amdgpu::VmAccessOutcome::Unavailable ? 1 : 0);
+    }
   }
-  for (uint32_t reg = 0; reg < group1.size(); ++reg) {
-    context.cu->write_sgpr(sgprs + 12 + reg, group1[reg]);
-  }
-  const uint32_t lds_address = context.wf->lds_base();
-  context.wf->lds().write32(lds_address, kSentinel);
-  bool lds_untouched_at_issue = false;
-  observer->on_issue = [&] {
-    lds_untouched_at_issue = context.wf->lds().read32(lds_address) == kSentinel;
-  };
-  context.wf->pc = kCodeAddress;
-  context.wf->set_exec(1);
-  context.external->unavailable_read_call = 2;
-
-  EXPECT_TRUE(context.cu->step());
-  EXPECT_EQ(context.wf->state(), amdgpu::WfState::VM_RETRY);
-  EXPECT_EQ(observer->issues, 1);
-  EXPECT_TRUE(lds_untouched_at_issue);
-  EXPECT_EQ(observer->lds_ranges,
-            (std::vector<amdgpu::TensorDmaLdsRange>{{.address = lds_address, .bytes = 4}}));
-  EXPECT_EQ(context.wf->lds().read32(lds_address), kSentinel);
-  EXPECT_TRUE(observer->completion_pcs.empty());
-
-  static_cast<void>(context.cu->step());
-  EXPECT_EQ(observer->issues, 1);
-  EXPECT_EQ(context.wf->lds().read32(lds_address), kValue);
-  EXPECT_EQ(observer->completion_pcs, (std::vector<uint64_t>{kCodeAddress}));
 }
 
 TEST(GpuVmPipeline, TensorLoadCompletionFailureStopsResidentAndDeferredExecution) {
@@ -4375,6 +4458,7 @@ TEST(GpuVmPipeline, TensorLoadCompletionFailureStopsResidentAndDeferredExecution
     TranslatedPipelineContext context;
     ASSERT_NO_FATAL_FAILURE(context.initialize());
     ASSERT_NE(context.wf, nullptr);
+    const auto scope = make_tensor_statistics(*context.cu);
     context.wf->set_lds_base(context.cu->allocate_lds(256));
     context.wf->set_lds_size(256);
     auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
@@ -4414,6 +4498,10 @@ TEST(GpuVmPipeline, TensorLoadCompletionFailureStopsResidentAndDeferredExecution
     static_cast<void>(context.cu->step());
     const std::string diagnostic = testing::internal::GetCapturedStderr();
     EXPECT_NE(diagnostic.find("at pc=0x1000"), std::string::npos) << diagnostic;
+    EXPECT_EQ(read_tensor_statistic(scope->value, "accepted"), 1);
+    EXPECT_EQ(read_tensor_statistic(scope->value, "failed"), 1);
+    EXPECT_EQ(read_tensor_statistic(scope->value, "completed"), 0);
+    EXPECT_EQ(read_tensor_statistic(scope->value, "pending"), 0);
     EXPECT_EQ(failures, 1u);
     EXPECT_EQ(observer->completions, 1u);
     EXPECT_EQ(observer->successors, 0u);

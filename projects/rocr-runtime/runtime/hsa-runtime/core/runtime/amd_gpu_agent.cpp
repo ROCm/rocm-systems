@@ -75,7 +75,6 @@
 #include "inc/hsa_ven_amd_pc_sampling.h"
 
 #include "core/inc/amd_trap_handler_v1.h"
-#include "core/inc/amd_blit_shaders.h"
 #include "core/inc/hsa_api_trace_int.h"
 // Generated header
 #include "amd_trap_handler_v2.h"
@@ -365,8 +364,6 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
   };
 
   struct CompiledShader {
-    ASICShader compute_7;
-    ASICShader compute_8;
     ASICShader compute_9;
     ASICShader compute_90a;
     ASICShader compute_942;
@@ -382,13 +379,12 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
     // must fill this slot as well; leaving it zeroed hands a revision 0 part
     // a handler that is missing the fixup it requires.
     ASICShader compute_1250_rev0;
+    ASICShader compute_13;
   };
 
   std::map<std::string, CompiledShader> compiled_shaders = {
       {"TrapHandler",
        {
-           {NULL, 0, 0, 0},                                                 // gfx7
-           {kCodeTrapHandler8, sizeof(kCodeTrapHandler8), 2, 4},            // gfx8
            {kCodeTrapHandler9, sizeof(kCodeTrapHandler9), 2, 4},            // gfx9
            {kCodeTrapHandler90a, sizeof(kCodeTrapHandler90a), 2, 4},        // gfx90a
            {NULL, 0, 0, 0},                                                 // gfx942
@@ -398,11 +394,12 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            // GFX12_TODO: Using one for GFX10 for now.
            //             If NULL is used (like GFX11), get an assert.
            {kCodeTrapHandler10, sizeof(kCodeTrapHandler10), 2, 4},          // gfx12
+           {NULL, 0, 0, 0},                                                 // gfx1250
+           {NULL, 0, 0, 0},                                                 // gfx1250_rev0
+           {NULL, 0, 0, 0},                                                 // gfx13
        }},
       {"TrapHandlerKfdExceptions",
        {
-           {NULL, 0, 0, 0},                                                 // gfx7
-           {kCodeTrapHandler8, sizeof(kCodeTrapHandler8), 2, 4},            // gfx8
            {kCodeTrapHandlerV2_9, sizeof(kCodeTrapHandlerV2_9), 2, 4},      // gfx9
            {kCodeTrapHandlerV2_9, sizeof(kCodeTrapHandlerV2_9), 2, 4},      // gfx90a
            {kCodeTrapHandlerV2_942, sizeof(kCodeTrapHandlerV2_942), 2, 4},  // gfx942
@@ -412,11 +409,10 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeTrapHandlerV2_12, sizeof(kCodeTrapHandlerV2_12), 2, 4},    // gfx12
            {kCodeTrapHandlerV2_1250, sizeof(kCodeTrapHandlerV2_1250), 2, 4},  // gfx1250 rev 1+
            {kCodeTrapHandlerV2_1250_rev0, sizeof(kCodeTrapHandlerV2_1250_rev0), 2, 4},  // gfx1250 rev 0
+           {kCodeTrapHandlerV2_13, sizeof(kCodeTrapHandlerV2_13), 2, 4},    // gfx13
        }},
       {"CopyAligned",
        {
-           {kCodeCopyAligned7, sizeof(kCodeCopyAligned7), 32, 12},          // gfx7
-           {kCodeCopyAligned8, sizeof(kCodeCopyAligned8), 32, 12},          // gfx8
            {kCodeCopyAligned9, sizeof(kCodeCopyAligned9), 32, 12},          // gfx9
            {kCodeCopyAligned9, sizeof(kCodeCopyAligned9), 32, 12},          // gfx90a
            {kCodeCopyAligned9, sizeof(kCodeCopyAligned9), 32, 12},          // gfx942
@@ -425,11 +421,11 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeCopyAligned11, sizeof(kCodeCopyAligned11), 32, 12},        // gfx11
            {kCodeCopyAligned12, sizeof(kCodeCopyAligned12), 32, 12},        // gfx12
            {kCodeCopyAligned1250, sizeof(kCodeCopyAligned1250), 32, 12},    // gfx1250
+           {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
+           {kCodeCopyAligned13, sizeof(kCodeCopyAligned13), 32, 12},        // gfx13
        }},
       {"CopyMisaligned",
        {
-           {kCodeCopyMisaligned7, sizeof(kCodeCopyMisaligned7), 23, 10},    // gfx7
-           {kCodeCopyMisaligned8, sizeof(kCodeCopyMisaligned8), 23, 10},    // gfx8
            {kCodeCopyMisaligned9, sizeof(kCodeCopyMisaligned9), 23, 10},    // gfx9
            {kCodeCopyMisaligned9, sizeof(kCodeCopyMisaligned9), 23, 10},    // gfx90a
            {kCodeCopyMisaligned9, sizeof(kCodeCopyMisaligned9), 23, 10},    // gfx942
@@ -438,11 +434,11 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeCopyMisaligned11, sizeof(kCodeCopyMisaligned11), 23, 10},  // gfx11
            {kCodeCopyMisaligned12, sizeof(kCodeCopyMisaligned12), 23, 10},  // gfx12
            {kCodeCopyMisaligned1250, sizeof(kCodeCopyMisaligned1250), 23, 10},  // gfx1250
+           {NULL, 0, 0, 0},                                                     // gfx1250_rev0 (no revision-specific blob)
+           {kCodeCopyMisaligned13, sizeof(kCodeCopyMisaligned13), 23, 10},  // gfx13
        }},
       {"Fill",
        {
-           {kCodeFill7, sizeof(kCodeFill7), 19, 8},                         // gfx7
-           {kCodeFill8, sizeof(kCodeFill8), 19, 8},                         // gfx8
            {kCodeFill9, sizeof(kCodeFill9), 19, 8},                         // gfx9
            {kCodeFill9, sizeof(kCodeFill9), 19, 8},                         // gfx90a
            {kCodeFill9, sizeof(kCodeFill9), 19, 8},                         // gfx942
@@ -451,6 +447,8 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeFill11, sizeof(kCodeFill11), 19, 8},                       // gfx11
            {kCodeFill12, sizeof(kCodeFill12), 19, 8},                       // gfx12
            {kCodeFill1250, sizeof(kCodeFill1250), 19, 8},                   // gfx1250
+           {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
+           {kCodeFill13, sizeof(kCodeFill13), 19, 8},                       // gfx13
        }}};
 
   auto compiled_shader_it = compiled_shaders.find(func_name);
@@ -460,12 +458,6 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
   ASICShader* asic_shader = NULL;
 
   switch (supported_isas()[0]->GetMajorVersion()) {
-    case 7:
-      asic_shader = &compiled_shader_it->second.compute_7;
-      break;
-    case 8:
-      asic_shader = &compiled_shader_it->second.compute_8;
-      break;
     case 9:
       if((supported_isas()[0]->GetMinorVersion() == 0) && (supported_isas()[0]->GetStepping() == 10)) {
         asic_shader = &compiled_shader_it->second.compute_90a;
@@ -509,6 +501,9 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
         } else {
           asic_shader = &compiled_shader_it->second.compute_12;
         }
+      break;
+    case 13:
+      asic_shader = &compiled_shader_it->second.compute_13;
       break;
     default:
       assert(false && "Precompiled shader unavailable for target");
@@ -578,6 +573,8 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
       int gran_accvgprs = ((gran_vgprs + 1) * 8) / 4 - 1;
       header->max_scratch_backing_memory_byte_size = uint64_t(gran_accvgprs) << 32;
     }
+    header->wavefront_size = supported_isas()[0]->GetWavefront().IsWavefrontSize64() ? AMD_POWERTWO_64 : AMD_POWERTWO_32;
+    header->workitem_vgpr_count = asic_shader->num_vgprs;
   }
 
   // Copy shader code into the GPU-visible buffer.
@@ -627,6 +624,29 @@ void GpuAgent::InitRegionList() {
 
             regions_.push_back(std::make_shared<MemoryRegion>(true, false, false, false, user_visible, this,
                                                 mem_props[mem_idx]));
+
+            // Device kernarg memory. Allocations carry execute permission
+            // without the caller asking for it, so they stay eligible for the
+            // region's fragment allocator and small kernarg buffers no longer
+            // cost one buffer object each. Only host-visible VRAM is useful
+            // here since the CPU writes the arguments, and only on a discrete
+            // GPU: an APU's kernel arguments already live in system memory.
+            //
+            // This is a third view of the same coarse-grained memory. Its pool
+            // reports HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT and no grain
+            // flag, so callers that pick a device pool by grain, including HIP
+            // runtimes that predate this pool, never select it. It is not
+            // published through hsa_agent_iterate_regions at all (see
+            // IterateRegion), as hsa.h requires KERNARG regions to be fine
+            // grained. Inside ROCr, use MemoryRegion::IsGeneralCoarseLocal().
+            //
+            // HSA_AMD_REGION_INFO_HOST_ACCESSIBLE is false here as for all
+            // device memory; HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS for the CPU
+            // agent says whether the host can write the arguments.
+            if (!is_apu_node && mem_props[mem_idx].HeapType == HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC) {
+              regions_.push_back(std::make_shared<MemoryRegion>(false, true, false, false, true,
+                                                                this, mem_props[mem_idx]));
+            }
           }
           break;
         }
@@ -833,7 +853,23 @@ void GpuAgent::InitLibDrm() {
 hsa_status_t GpuAgent::IterateRegion(
     hsa_status_t (*callback)(hsa_region_t region, void* data),
     void* data) const {
-  return VisitRegion(true, callback, data);
+  // hsa.h requires a KERNARG region to be fine grained, so the coarse-grained
+  // device kernarg region is published only through the memory pool API.
+  struct Filter {
+    hsa_status_t (*callback)(hsa_region_t region, void* data);
+    void* data;
+  } filter = {callback, data};
+
+  return VisitRegion(
+      true,
+      [](hsa_region_t region, void* data) -> hsa_status_t {
+        const auto* filter = static_cast<const Filter*>(data);
+        const auto* amd_region =
+            static_cast<const AMD::MemoryRegion*>(core::MemoryRegion::Convert(region));
+        if (amd_region->kernarg() && amd_region->IsLocalMemory()) return HSA_STATUS_SUCCESS;
+        return filter->callback(region, filter->data);
+      },
+      &filter);
 }
 
 hsa_status_t GpuAgent::IterateCache(hsa_status_t (*callback)(hsa_cache_t cache, void* data),
@@ -963,6 +999,10 @@ core::Blit* GpuAgent::CreateBlitSdma(bool use_xgmi, int rec_eng) {
       } else {
         sdma = static_cast<BlitSdmaBase*>(new BlitSdmaV5());
       }
+      copy_size_override = copy_size_overrides[1];
+      break;
+    case 13:
+      sdma = new BlitSdmaV6();
       copy_size_override = copy_size_overrides[1];
       break;
     default:
@@ -1748,6 +1788,16 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   if (requires_multi_packet) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const bool fused = coordinator->IsGfx125Plus();
+
+  // gfx125+ fan-out completes the shared out_signal with 64-bit atomics only
+  // (see SubmitFusedCoordinator), so refuse it up front without them.
+  if (fused && !coordinator->PlatformAtomicSupport()) {
+    LogPrint(HSA_AMD_LOG_FLAG_SDMA,
+             "SDMA FanOut(%s): refused, gfx125+ fan-out needs 64-bit platform atomics",
+             op_name);
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
   const bool need_prologue = !fused || profiling_enabled();
 
   // Derive indirection flags from op for SubmitBodies.
@@ -1792,13 +1842,50 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   std::vector<core::unique_signal_ptr> body_signal_ptrs;
   std::vector<core::Signal*> body_signals_raw;
 
+  // Other ops of the same batch share out_signal, so an epilogue cannot poll
+  // it for a fixed value. When an epilogue runs, the final body packet of each
+  // engine group decrements a private group counter instead; the epilogue
+  // polls that counter to 0 and then decrements out_signal once.
+  const bool use_group_signal =
+      fused ? coordinator->FusedEpilogueRequired(out_signal) : !use_body_signals;
+  if (use_group_signal) {
+    body_signal_ptrs.emplace_back(
+        new core::DefaultSignal(static_cast<hsa_signal_value_t>(engine_groups.size())));
+    if (!body_signal_ptrs.back()->IsValid())
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    body_signals_raw.push_back(body_signal_ptrs.back().get());
+  }
+  core::Signal& body_out = use_group_signal ? *body_signals_raw[0] : out_signal;
+
+  // Once a doorbell has rung, SDMA packets can still poll or decrement the
+  // signals created above, so an error return must not free them: the engine
+  // would touch memory that gets reused. A cleanup deferred to out_signal
+  // would never run either, as the failed op's own decrement never comes. The
+  // signals are leaked instead, a few bytes per failed op.
+  bool in_flight = false;
+  auto fail = [&](hsa_status_t err) {
+    if (!in_flight) return err;
+    // gfx125+ bodies already queued on other engines wait for the prologue
+    // signal, which the coordinator's prologue would have set. Set it so they
+    // drain instead of stalling their engines.
+    if (fused && prologue_signal) prologue_signal->StoreRelease(0);
+    LogPrint(HSA_AMD_LOG_FLAG_SDMA,
+             "SDMA FanOut: error %d after the first submission, leaking %zu signal(s)",
+             static_cast<int>(err), body_signal_ptrs.size() + (prologue_signal ? 1 : 0));
+    prologue_signal.release();
+    for (auto& bp : body_signal_ptrs) bp.release();
+    return err;
+  };
+
   hsa_status_t stat;
 
   if (fused) {
     // === gfx125+ WaitSignal path (1 doorbell for coordinator) ===
 
-    // One final packet per engine group decrements out_signal.
-    out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size()));
+    // Without an epilogue the final packet of each engine group decrements
+    // out_signal directly; together they make this op's single decrement.
+    if (!use_group_signal && engine_groups.size() > 1)
+      out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size() - 1));
 
     // Gather coordinator group entries.
     std::vector<void*> coord_dsts;
@@ -1833,24 +1920,28 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
                core::Signal::Convert(&out_signal).handle);
       stat = engines[idxs[0]].blit->SubmitBodies(
           op, dst_list, src_list, size_list, idxs,
-          ind_src, ind_dst, body_deps, out_signal, nullptr, dst_size_list);
-      if (stat != HSA_STATUS_SUCCESS) return stat;
+          ind_src, ind_dst, body_deps, body_out, nullptr, dst_size_list);
+      if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+      in_flight = true;
     }
 
     // Coordinator: prologue + coord bodies + epilogue in one doorbell.
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut(%s) Coordinator: engine %02u, coord_entries=%zu, "
-             "other_groups=%zu, completion_signal=0x%zx, prologue_signal=%p",
+             "other_groups=%zu, completion_signal=0x%zx, prologue_signal=%p, "
+             "group_signal=%p",
              op_name, coord_idx, coord_dsts.size(),
              engine_groups.size() - (engine_groups.count(coord_idx) ? 1 : 0),
              core::Signal::Convert(&out_signal).handle,
-             prologue_signal ? prologue_signal.get() : nullptr);
+             prologue_signal ? prologue_signal.get() : nullptr,
+             use_group_signal ? &body_out : nullptr);
     stat = coordinator->SubmitFusedCoordinator(
         dep_signals, out_signal,
         prologue_signal.get(),
+        use_group_signal ? &body_out : nullptr,
         op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b,
         ind_src, ind_dst, body_deps);
-    if (stat != HSA_STATUS_SUCCESS) return stat;
+    if (stat != HSA_STATUS_SUCCESS) return fail(stat);
 
   } else {
     // === Classic path (gfx942 etc.): separate prologue/bodies/epilogue ===
@@ -1864,8 +1955,6 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
           return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
         body_signals_raw.push_back(body_signal_ptrs.back().get());
       }
-    } else {
-      out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size()));
     }
 
     // Prologue
@@ -1879,6 +1968,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
       stat = coordinator->SubmitPrologue(dep_signals, out_signal,
                                          *prologue_signal, fused);
       if (stat != HSA_STATUS_SUCCESS) return stat;
+      in_flight = true;
     }
 
     // Bodies: one SubmitBodies call per engine group
@@ -1894,8 +1984,9 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
                body_sig);
       stat = engines[idxs[0]].blit->SubmitBodies(
           op, dst_list, src_list, size_list, idxs,
-          ind_src, ind_dst, body_deps, out_signal, body_sig, dst_size_list);
-      if (stat != HSA_STATUS_SUCCESS) return stat;
+          ind_src, ind_dst, body_deps, body_out, body_sig, dst_size_list);
+      if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+      in_flight = true;
       ++grp_idx;
     }
 
@@ -1906,7 +1997,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
              op_name, coord_idx, core::Signal::Convert(&out_signal).handle,
              body_signals_raw.size());
     stat = coordinator->SubmitEpilogue(out_signal, body_signals_raw);
-    if (stat != HSA_STATUS_SUCCESS) return stat;
+    if (stat != HSA_STATUS_SUCCESS) return fail(stat);
   }
 
   // --- Async cleanup: destroy prologue_signal and body_signals when done ---
@@ -1959,9 +2050,8 @@ static std::string FormatDstList(void* const* dsts, uint32_t num) {
 }
 
 bool GpuAgent::PrefersSdmaBlit() const {
-  // User SDMA queues are unstable on gfx8 and unsupported on gfx1013.
-  bool use_sdma = (supported_isas()[0]->GetMajorVersion() != 8) &&
-                  (supported_isas()[0]->GetVersion() != std::make_tuple(10, 1, 3));
+  // User SDMA queues are unsupported on gfx1013.
+  bool use_sdma = supported_isas()[0]->GetVersion() != std::make_tuple(10, 1, 3);
 
   const Flag::SDMA_OVERRIDE sdma_override =
       core::Runtime::runtime_singleton_->flag().enable_sdma();
@@ -2490,11 +2580,7 @@ hsa_status_t GpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
           HSA_DEFAULT_FLOAT_ROUNDING_MODE_NEAR;
       break;
     case HSA_AGENT_INFO_FAST_F16_OPERATION:
-      if (supported_isas()[0]->GetMajorVersion() >= 8) {
-        *((bool*)value) = true;
-      } else {
-        *((bool*)value) = false;
-      }
+      *((bool*)value) = true;
       break;
     case HSA_AGENT_INFO_PROFILE:
       *((hsa_profile_t*)value) = profile_;
@@ -3108,8 +3194,6 @@ void GpuAgent::UnregisterAqlQueue(core::Queue* queue) {
 void GpuAgent::AcquireQueueMainScratch(ScratchInfo& scratch) {
   assert(scratch.main_queue_base == nullptr &&
          "AcquireQueueMainScratch called while holding scratch.");
-  bool need_queue_scratch_base = (supported_isas()[0]->GetMajorVersion() > 8);
-
   if (scratch.main_size == 0) {
     scratch.main_size = queue_scratch_len_;
     scratch.main_size_per_thread = scratch_per_thread_;
@@ -3155,8 +3239,7 @@ void GpuAgent::AcquireQueueMainScratch(ScratchInfo& scratch) {
             ((scratch_pool_.size() - scratch_pool_.remaining() - scratch_cache_.free_bytes() +
              scratch.main_size) > small_limit));
 
-  if ((supported_isas()[0]->GetMajorVersion() < 8) ||
-      core::Runtime::runtime_singleton_->flag().no_scratch_reclaim()) {
+  if (core::Runtime::runtime_singleton_->flag().no_scratch_reclaim()) {
     large = false;
     use_reclaim = false;
   }
@@ -3234,8 +3317,13 @@ void GpuAgent::AcquireQueueMainScratch(ScratchInfo& scratch) {
     }
 
     // Fail scratch allocation if reducing occupancy is disabled.
+    // gfx13+ SPI accounts scratch pressure per CU. The legacy trimming path
+    // reduces queue occupancy by shrinking a per-engine scratch allocation model,
+    // which does not match gfx13 slot accounting. Disable it until trimming is
+    // taught the gfx13 per-CU model.
     if (scratch.cooperative || (!use_reclaim) ||
-        core::Runtime::runtime_singleton_->flag().no_scratch_thread_limiter())
+        core::Runtime::runtime_singleton_->flag().no_scratch_thread_limiter() ||
+        supported_isas()[0]->GetMajorVersion() >= 13)
       return;
 
     // Attempt to trim the maximum number of concurrent waves to allow scratch to fit.
@@ -3285,9 +3373,7 @@ void GpuAgent::AcquireQueueMainScratch(ScratchInfo& scratch) {
     return;
   }();
 
-  scratch.main_queue_process_offset = need_queue_scratch_base
-      ? uintptr_t(scratch.main_queue_base)
-      : uintptr_t(scratch.main_queue_base) - uintptr_t(scratch_pool_.base());
+  scratch.main_queue_process_offset = uintptr_t(scratch.main_queue_base);
 }
 
 /* Should be called with scratch_lock_ */
@@ -3675,11 +3761,6 @@ void GpuAgent::WarnIfNoSecondLevelTrapHandler() {
 }
 
 void GpuAgent::BindTrapHandler() {
-  if (supported_isas()[0]->GetMajorVersion() == 7) {
-    // No trap handler support on Gfx7, soft error.
-    return;
-  }
-
   // Assemble the trap handler source code.
   void* tma_addr = nullptr;
   uint64_t tma_size = 0;
@@ -3723,19 +3804,7 @@ void GpuAgent::BindTrapHandler() {
 }
 
 void GpuAgent::InvalidateCodeCaches(void *ptr, size_t size) {
-  // Check for microcode cache invalidation support.
-  // This is deprecated in later microcode builds.
-  if (supported_isas()[0]->GetMajorVersion() == 7) {
-    if (properties_.uCodeEngineVersions.uCodeCompute < 420) {
-      // Microcode is handling code cache invalidation.
-      return;
-    }
-  } else if (supported_isas()[0]->GetMajorVersion() == 8 && supported_isas()[0]->GetMinorVersion() == 0) {
-    if (properties_.uCodeEngineVersions.uCodeCompute < 685) {
-      // Microcode is handling code cache invalidation.
-      return;
-    }
-  } else if (supported_isas()[0]->GetMajorVersion() > 12) {
+  if (supported_isas()[0]->GetMajorVersion() > 13) {
     assert(false && "Code cache invalidation not implemented for this agent");
   }
 
@@ -3784,8 +3853,7 @@ void GpuAgent::InvalidateCodeCaches(void *ptr, size_t size) {
       cache_inv_size_dw = 8;
   }
 
-  cache_inv[0] = PM4_HDR(PM4_HDR_IT_OPCODE_ACQUIRE_MEM, cache_inv_size_dw,
-             supported_isas()[0]->GetMajorVersion());
+  cache_inv[0] = PM4_HDR(PM4_HDR_IT_OPCODE_ACQUIRE_MEM, cache_inv_size_dw);
 
   if (ptr) {
     size_t size_granule = (size + 0xFF) >> 8;
@@ -3945,8 +4013,7 @@ void GpuAgent::InitAllocators() {
     if (amd_region->IsLocalMemory() && amd_region->fine_grain()) {
       finegrain_allocator_ = region_allocator;
       finegrain_deallocator_ = region_deallocator;
-    } else if (amd_region->IsLocalMemory() &&
-               !(amd_region->fine_grain() || amd_region->extended_scope_fine_grain())) {
+    } else if (amd_region->IsGeneralCoarseLocal()) {
       coarsegrain_allocator_ = region_allocator;
       coarsegrain_deallocator_ = region_deallocator;
     }
@@ -5050,7 +5117,7 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
   memset(cmd_data, 0, cmd_data_sz);
 
   // ATOMIC_MEM: Atomically swap buf_write_val, return old value
-  cmd_data[i++] = PM4_HDR(PM4_HDR_IT_OPCODE_ATOMIC_MEM, atomic_ex_cmd_sz, supported_isas()[0]->GetMajorVersion());
+  cmd_data[i++] = PM4_HDR(PM4_HDR_IT_OPCODE_ATOMIC_MEM, atomic_ex_cmd_sz);
   cmd_data[i++] = PM4_ATOMIC_MEM_DW1_ATOMIC(PM4_ATOMIC_MEM_GL2_OP_ATOMIC_SWAP_RTN_64);
   cmd_data[i++] = PM4_ATOMIC_MEM_DW2_ADDR_LO(buf_write_val_addr);
   cmd_data[i++] = PM4_ATOMIC_MEM_DW3_ADDR_HI(buf_write_val_addr >> 32);
@@ -5059,7 +5126,7 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
   i += 3;  // Reserved DWORDs
 
   // COPY_DATA: Copy atomic return value to host-accessible old_val
-  cmd_data[i++] = PM4_HDR(PM4_HDR_IT_OPCODE_COPY_DATA, copy_data_cmd_sz, supported_isas()[0]->GetMajorVersion());
+  cmd_data[i++] = PM4_HDR(PM4_HDR_IT_OPCODE_COPY_DATA, copy_data_cmd_sz);
   cmd_data[i++] =
       PM4_COPY_DATA_DW1(PM4_COPY_DATA_SRC_SEL_ATOMIC_RETURN_DATA | PM4_COPY_DATA_DST_SEL_TC_12 |
                         PM4_COPY_DATA_COUNT_SEL | PM4_COPY_DATA_WR_CONFIRM);
@@ -5078,7 +5145,7 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
   // 3. Parallelism remains at the sampling and command-construction level; only the
   //    PM4 submit-and-wait on the shared queue is serialized
   if (properties_.NumXcc > 1) {
-    cmd_data[0] = PM4_HDR(PM4_HDR_IT_OPCODE_PRED_EXEC, pred_exec_cmd_sz, supported_isas()[0]->GetMajorVersion());
+    cmd_data[0] = PM4_HDR(PM4_HDR_IT_OPCODE_PRED_EXEC, pred_exec_cmd_sz);
     cmd_data[1] = PM4_PRED_EXEC_DW2_EXEC_COUNT(i - pred_exec_cmd_sz) |
                   PM4_PRED_EXEC_DW2_VIRTUALXCCID_SELECT(0x1);
   }
@@ -5161,7 +5228,7 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
   // already visible to the CP past GL2; an overshoot past the armed reference still
   // satisfies the poll instead of hanging on a value that is never matched exactly.
   cmd_data[i++] =
-      PM4_HDR(PM4_HDR_IT_OPCODE_WAIT_REG_MEM, wait_reg_mem_cmd_sz, supported_isas()[0]->GetMajorVersion());
+      PM4_HDR(PM4_HDR_IT_OPCODE_WAIT_REG_MEM, wait_reg_mem_cmd_sz);
   cmd_data[i++] = PM4_WAIT_REG_MEM_DW1(PM4_WAIT_REG_MEM_FUNCTION_GREATER_OR_EQUAL_REF |
                                        PM4_WAIT_REG_MEM_MEM_SPACE_MEMORY_SPACE |
                                        PM4_WAIT_REG_MEM_OPERATION_WAIT_REG_MEM);
@@ -5181,7 +5248,7 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
   if (supported_isas()[0]->GetMajorVersion() == 12 &&
       (supported_isas()[0]->GetMinorVersion() == 0 || supported_isas()[0]->GetMinorVersion() == 5)) {
     cmd_data[i++] =
-        PM4_HDR(PM4_HDR_IT_OPCODE_ACQUIRE_MEM, acquire_mem_cmd_sz, supported_isas()[0]->GetMajorVersion());
+        PM4_HDR(PM4_HDR_IT_OPCODE_ACQUIRE_MEM, acquire_mem_cmd_sz);
     cmd_data[i++] = 0;                                // DW1: COHER_CNTL
     cmd_data[i++] = 0;                                // DW2: COHER_SIZE
     cmd_data[i++] = 0;                                // DW3: COHER_SIZE_HI
@@ -5203,7 +5270,7 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
   auto emit_dma_data = [&](uint8_t* src, uint8_t* dst, size_t bytes, bool is_last) {
     while (bytes > 0) {
       uint32_t chunk = std::min(bytes, (size_t)CP_DMA_DATA_TRANSFER_CNT_MAX);
-      cmd_data[i++] = PM4_HDR(PM4_HDR_IT_OPCODE_DMA_DATA, dma_data_cmd_sz, supported_isas()[0]->GetMajorVersion());
+      cmd_data[i++] = PM4_HDR(PM4_HDR_IT_OPCODE_DMA_DATA, dma_data_cmd_sz);
       cmd_data[i++] = PM4_DMA_DATA_DW1(PM4_DMA_DATA_DST_SEL_DST_ADDR_USING_L2 |
                                        PM4_DMA_DATA_SRC_SEL_SRC_ADDR_USING_L2);
       cmd_data[i++] = PM4_DMA_DATA_DW2_SRC_ADDR_LO((uint64_t)src);
@@ -5233,7 +5300,7 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
   }
 
   // WRITE_DATA: Reset buf_written_val for next cycle
-  cmd_data[i++] = PM4_HDR(PM4_HDR_IT_OPCODE_WRITE_DATA, write_data_cmd_sz, supported_isas()[0]->GetMajorVersion());
+  cmd_data[i++] = PM4_HDR(PM4_HDR_IT_OPCODE_WRITE_DATA, write_data_cmd_sz);
   cmd_data[i++] = PM4_WRITE_DATA_DW1(PM4_WRITE_DATA_DST_SEL_TC_L2 |
                                      PM4_WRITE_DATA_WR_CONFIRM_WAIT_CONFIRMATION);
   cmd_data[i++] = PM4_WRITE_DATA_DW2_DST_MEM_ADDR_LO(buf_written_val_addr[which_buffer]);
@@ -5242,7 +5309,7 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
 
   // Add PRED_EXEC wrapper for multi-XCC (see atomic swap comment for rationale)
   if (properties_.NumXcc > 1) {
-    cmd_data[0] = PM4_HDR(PM4_HDR_IT_OPCODE_PRED_EXEC, pred_exec_cmd_sz, supported_isas()[0]->GetMajorVersion());
+    cmd_data[0] = PM4_HDR(PM4_HDR_IT_OPCODE_PRED_EXEC, pred_exec_cmd_sz);
     cmd_data[1] = PM4_PRED_EXEC_DW2_EXEC_COUNT(i - pred_exec_cmd_sz) |
                   PM4_PRED_EXEC_DW2_VIRTUALXCCID_SELECT(0x1);
   }
