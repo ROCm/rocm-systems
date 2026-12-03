@@ -64,14 +64,18 @@ foreach(GPU_ARCH ${BITCODE_GPU_ARCHS})
   # librocshmem_device_${GPU_ARCH}.bc that DeviceBitcode.cmake already built
   # and ships to real users -- instead of independently recompiling
   # BITCODE_SOURCES a second time.
+  rocshmem_bitcode_depscan_command(_depscan ${GPU_ARCH}
+    ${CMAKE_CURRENT_SOURCE_DIR}/device_bitcode_tester_kernel.hip ${KERNEL_BC} ${KERNEL_BC}.d)
   add_custom_command(
     OUTPUT ${KERNEL_BC}
+    COMMAND ${_depscan}
     COMMAND ${LLVM_CLANG}
       ${BITCODE_COMPILE_FLAGS_BASE}
       --offload-arch=${_FULL_ARCH}
       -c ${CMAKE_CURRENT_SOURCE_DIR}/device_bitcode_tester_kernel.hip
       -o ${KERNEL_BC}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/device_bitcode_tester_kernel.hip
+    DEPFILE ${KERNEL_BC}.d
     COMMENT "device_bitcode_tester: compiling kernel for ${GPU_ARCH}"
     VERBATIM
   )
