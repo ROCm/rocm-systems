@@ -40,102 +40,111 @@ static_assert(CountConversions("%d%%") == 1, "%% is not a conversion");
 static_assert(CountConversions("%*d %d") == 1, "%* is not counted");
 static_assert(CountConversions("%x%*1[ ]%255[^\n]") == 2, "%*1[ ] is not counted");
 
+// What a message builder carries from one Add...() call to the next.
+struct EvtMessageState {
+  int fields_converted = 0;  // sscanf's return value: the fields it converted, or EOF
+  int fields_required = 0;
+  bool remaining_optional = false;
+  std::string text;
+};
+
 // Formats the fields of one KFD event line. sscanf converts fields left to right and returns how
 // many it converted, so field n is valid only if n <= that count; later fields read N/A. Add
 // fields in the order of sscanf's arguments. Older kernels omit trailing fields: mark those
-// optional. Every sscanf conversion needs one Add...() call; BuildAndLogIfShort() reports a
-// mismatch. To add or change an event, see the note above FormatEvtNotifMessage().
+// optional.
+//
+// Every value the sscanf format stores needs one Add...() call. FormatValueCount is how many values
+// the format stores; AddedFieldCount is how many Add...() calls came before. Each call returns a
+// builder with the count one higher, and BuildAndLogIfShort() does not compile unless the two are
+// equal. To add or change an event, see the note above FormatEvtNotifMessage().
+template <int FormatValueCount, int AddedFieldCount = 0>
 class EvtMessageBuilder {
+  // The builder that adds the field after this one: same format, one more field added.
+  using NextFieldBuilder = EvtMessageBuilder<FormatValueCount, AddedFieldCount + 1>;
+
  public:
   // `sscanf_result` is sscanf's return value: the fields it converted, or EOF.
-  // `format_conversions` is the number of values the sscanf format stores.
-  EvtMessageBuilder(int sscanf_result, int format_conversions)
-      : fields_converted_(sscanf_result), format_conversions_(format_conversions) {}
+  explicit EvtMessageBuilder(int sscanf_result) { state_.fields_converted = sscanf_result; }
 
   template <typename T>
-  EvtMessageBuilder& AddDecimal(const char* label, T value) {
+  NextFieldBuilder AddDecimal(const char* label, T value) {
     return AddCheckedField(label, std::to_string(value));
   }
 
   template <typename T>
-  EvtMessageBuilder& AddHex(const char* label, T value) {
+  NextFieldBuilder AddHex(const char* label, T value) {
     std::ostringstream os;
     os << "0x" << std::hex << value;
     return AddCheckedField(label, os.str());
   }
 
-  EvtMessageBuilder& AddChar(const char* label, char value) {
+  NextFieldBuilder AddChar(const char* label, char value) {
     return AddCheckedField(label, std::string(1, value));
   }
 
   // For text the kernel may leave empty, such as a task name: never N/A and never required.
-  EvtMessageBuilder& AddText(const char* label, const char* value) {
-    ++fields_added_;
+  NextFieldBuilder AddText(const char* label, const char* value) {
     AppendLabelAndValue(label, value);
-    return *this;
+    return StartNextField();
   }
 
   // Fields added after this call may be missing without being an error.
-  EvtMessageBuilder& MarkRemainingOptional() {
-    remaining_optional_ = true;
-    return *this;
+  EvtMessageBuilder MarkRemainingOptional() {
+    state_.remaining_optional = true;
+    return EvtMessageBuilder(std::move(state_));
   }
 
   // Logs the payload if sscanf converted fewer fields than are required, then returns the text.
-  // If the Add...() calls do not match the format, this is a coding error: it is logged and
-  // reported as the message instead of printing values under the wrong labels.
   std::string BuildAndLogIfShort(const char* event_name, const std::string& payload) const {
-    if (fields_added_ != format_conversions_) {
+    static_assert(AddedFieldCount == FormatValueCount,
+                  "the number of Add...() calls must equal the number of values the sscanf format "
+                  "stores");
+    if (state_.fields_converted < state_.fields_required) {
       std::ostringstream ss;
-      ss << "Internal error: " << event_name << " format has " << format_conversions_
-         << " conversions but " << fields_added_ << " fields were added";
-      const std::string error_text = ss.str();  // LOG_ERROR empties the stream
-      LOG_ERROR(ss);
-      return error_text;
-    }
-    if (fields_converted_ < fields_required_) {
-      std::ostringstream ss;
-      ss << "Unrecognized " << event_name << " payload (" << fields_converted_ << " of "
-         << fields_required_ << " fields): " << payload;
+      ss << "Unrecognized " << event_name << " payload (" << state_.fields_converted << " of "
+         << state_.fields_required << " fields): " << payload;
       LOG_ERROR(ss);
     }
-    return text_;
+    return state_.text;
   }
 
  private:
-  EvtMessageBuilder& AddCheckedField(const char* label, const std::string& value) {
-    ++fields_added_;
-    if (!remaining_optional_) {
-      fields_required_ = fields_added_;
+  template <int, int>
+  friend class EvtMessageBuilder;
+
+  explicit EvtMessageBuilder(EvtMessageState state) : state_(std::move(state)) {}
+
+  // Hands this builder's state to the builder for the next field.
+  NextFieldBuilder StartNextField() { return NextFieldBuilder(std::move(state_)); }
+
+  NextFieldBuilder AddCheckedField(const char* label, const std::string& value) {
+    constexpr int field_number = AddedFieldCount + 1;
+    if (!state_.remaining_optional) {
+      state_.fields_required = field_number;
     }
-    const bool was_converted = fields_added_ <= fields_converted_;
+    const bool was_converted = field_number <= state_.fields_converted;
     AppendLabelAndValue(label, was_converted ? value : std::string(kNotAvailable));
-    return *this;
+    return StartNextField();
   }
 
   void AppendLabelAndValue(const char* label, const std::string& value) {
-    if (!text_.empty()) {
-      text_ += "  ";
+    if (!state_.text.empty()) {
+      state_.text += "  ";
     }
-    text_ += label;
-    text_ += ": ";
-    text_ += value;
+    state_.text += label;
+    state_.text += ": ";
+    state_.text += value;
   }
 
-  const int fields_converted_;
-  const int format_conversions_;
-  int fields_added_ = 0;
-  int fields_required_ = 0;
-  bool remaining_optional_ = false;
-  std::string text_;
+  EvtMessageState state_;
 };
 
 }  // namespace
 
 // Runs sscanf with a literal format (so the compiler still checks the argument types) and starts
-// a builder that also knows how many values that format stores.
+// a builder that knows, at compile time, how many values that format stores.
 #define EVT_SCAN(message, format, ...) \
-  EvtMessageBuilder(sscanf((message), format, __VA_ARGS__), CountConversions(format))
+  EvtMessageBuilder<CountConversions(format)>(sscanf((message), format, __VA_ARGS__))
 
 // Each sscanf format below mirrors the matching KFD_EVENT_FMT_* macro in the kernel's
 // kfd_ioctl.h; widths and bases (%lx is hex, 64-bit) must match it.
@@ -147,8 +156,8 @@ class EvtMessageBuilder {
 //
 // To add or change an event: declare the variable, update the sscanf format and its arguments, and
 // add the matching Add...() call in the same position as the argument (the builder numbers fields
-// by call order). A field that older kernels do not send goes after MarkRemainingOptional(). Then
-// update the event's test in kfd_event_formats_test.cc.
+// by call order; a wrong number of calls does not compile). A field that older kernels do not send
+// goes after MarkRemainingOptional(). Then update the event's test in kfd_event_formats_test.cc.
 std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
   const char* message = payload.c_str();
 
