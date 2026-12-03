@@ -116,6 +116,33 @@ void store(T* address, type_identity_t<T> value) {
                           static_cast<int>(scope));
 }
 
+// Same as load/store, but cast to address_space(1) so global_* (not flat_*) is
+// emitted. The cast must be inside the function: a global->generic round trip
+// through a generic pointer parameter is folded away. Global addresses only.
+template <memory_scope scope = memory_scope::system,
+          memory_order order = memory_order::seq_cst, typename T>
+__host__ __device__ inline
+T load_global(const T* address) {
+  using U = atomic_storage_t<T>;
+  using GU = const U __attribute__((address_space(1)));
+  U bits = __scoped_atomic_load_n((GU*)address,
+                                  static_cast<int>(order),
+                                  static_cast<int>(scope));
+  return atomic_bit_cast<T>(bits);
+}
+
+template <memory_scope scope = memory_scope::system,
+          memory_order order = memory_order::seq_cst, typename T>
+__host__ __device__ inline
+void store_global(T* address, type_identity_t<T> value) {
+  using U = atomic_storage_t<T>;
+  using GU = U __attribute__((address_space(1)));
+  __scoped_atomic_store_n((GU*)address,
+                          atomic_bit_cast<U>(value),
+                          static_cast<int>(order),
+                          static_cast<int>(scope));
+}
+
 template <memory_scope scope = memory_scope::system,
           memory_order order = memory_order::seq_cst, typename T>
 __host__ __device__
