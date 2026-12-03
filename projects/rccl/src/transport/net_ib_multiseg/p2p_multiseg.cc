@@ -5,8 +5,7 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
-// RCCL: classic NET/IB work-request fill and CTS layout. IbMsegMultiSend calls rcclIbFillSendWrs;
-// the other hooks are IbMsegIsend, IbMsegPostFifo, IbMsegIrecv and IbMsegIflush.
+// RCCL: classic NET/IB work-request fill and CTS layout for p2p.cc and connect.cc.
 
 #include "p2p_multiseg_mseg.h"
 #include "p2p_mseg.h"
@@ -32,22 +31,28 @@ static inline const volatile struct IbMsegSegLayout* rcclIbCtsRemoteLayout(const
   return rcclIbCtsLayout(ctsRow, nreqs, r);
 }
 
-// RCCL: true when this CTS entry carries more than one segment inline or by reference.
+// RCCL: true when the layout carries more than one segment inline or by reference; byRef is the caller's one read.
+static inline bool IbMsegCtsLayoutIsMulti(const volatile struct IbMsegSegLayout* l, bool byRef) {
+  return l != NULL && (byRef || l->nSegments > 1);
+}
+
 static inline bool IbMsegCtsRemoteMultiSeg(const struct IbMsegSendComm* comm, int slot, int r) {
   const volatile struct IbMsegSegLayout* l = rcclIbCtsRemoteLayout(comm, slot, r);
-  return l != NULL && (l->byRef || l->nSegments > 1);
+  return IbMsegCtsLayoutIsMulti(l, l != NULL && l->byRef);
 }
 
 // RCCL: remote table from the inline or referenced layout, else one segment from the CTS slot.
 static ncclResult_t rcclIbBuildRemoteSegmentLayout(struct IbMsegSendComm* comm, int slot, int r, int remDevIdx,
                                                    struct rcclIbSendSegTable* t) {
   volatile struct IbMsegSendFifo* slots = rcclIbSendCtsRow(comm, slot);
-  if (!IbMsegCtsRemoteMultiSeg(comm, slot, r)) {
+  // RCCL: the peer writes this row, so byRef is read once; it selects the referenced table, nSegments the others.
+  const volatile struct IbMsegSegLayout* side = rcclIbCtsRemoteLayout(comm, slot, r);
+  const bool byRef = side != NULL && side->byRef;
+  if (!IbMsegCtsLayoutIsMulti(side, byRef)) {
     rcclIbSegTableSingle(t, slots[r].addr, slots[r].size, slots[r].rkeys[remDevIdx]);
     return ncclSuccess;
   }
-  const volatile struct IbMsegSegLayout* side = rcclIbCtsRemoteLayout(comm, slot, r);
-  if (side->byRef) {
+  if (byRef) {
     return rcclIbSegTableReferenced(comm->layoutCache, side, slots[r].addr, slots[r].size, remDevIdx, t);
   }
   return rcclIbSegTableInline(side, slots[r].addr, slots[r].size, remDevIdx, t);
