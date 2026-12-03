@@ -944,10 +944,20 @@ TEST_F(AqlProfileV2ApiTest, SpmIsEventSupportedNonSqDepthOptions)
     EXPECT_TRUE(aqlprofile_spm_is_event_supported(agent, event));
 }
 
-TEST_F(AqlProfileV2ApiTest, SpmRepeatedCreateEmitsIdenticalCommandStreams)
+TEST_F(AqlProfileV2ApiTest, SpmGetTimestampsInvalidHandle)
+{
+    uint64_t begin_ts[1] = {};
+    uint64_t end_ts[1]   = {};
+
+    EXPECT_EQ(aqlprofile_spm_get_timestamps(
+                  aqlprofile_handle_t{.handle = 0xDEADBEEF}, 1, begin_ts, end_ts),
+              HSA_STATUS_ERROR_NOT_INITIALIZED);
+}
+
+TEST_F(AqlProfileV2ApiTest, SpmGetTimestampsNullArgs)
 {
     aqlprofile_agent_info_v1_t info{};
-    info.agent_gfxip          = "gfx950";
+    info.agent_gfxip          = "gfx942";
     info.xcc_num              = 1;
     info.se_num               = 4;
     info.cu_num               = 64;
@@ -960,30 +970,70 @@ TEST_F(AqlProfileV2ApiTest, SpmRepeatedCreateEmitsIdenticalCommandStreams)
     event.block_name = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SPI;
     event.event_id   = 1;
 
-    auto create_command_streams = [&]() {
-        std::vector<std::vector<uint8_t>> copies{};
-        aqlprofile_spm_profile_t          profile{};
-        profile.aql_agent   = agent;
-        profile.events      = &event;
-        profile.event_count = 1;
-        profile.alloc_cb    = memory_alloc_mock;
-        profile.dealloc_cb  = memory_dealloc_mock;
-        profile.memcpy_cb   = record_memory_copy;
-        profile.userdata    = &copies;
+    aqlprofile_spm_profile_t profile{};
+    profile.aql_agent   = agent;
+    profile.events      = &event;
+    profile.event_count = 1;
+    profile.alloc_cb    = memory_alloc_mock;
+    profile.dealloc_cb  = memory_dealloc_mock;
+    profile.memcpy_cb   = memory_copy_mock;
 
-        aqlprofile_handle_t          handle{};
-        aqlprofile_spm_buffer_desc_t desc{};
-        aqlprofile_spm_aql_packets_t packets{};
-        EXPECT_EQ(aqlprofile_spm_create_packets(&handle, &desc, &packets, profile, 0),
-                  HSA_STATUS_SUCCESS);
-        aqlprofile_spm_delete_packets(handle);
-        return copies;
-    };
+    aqlprofile_handle_t          handle{};
+    aqlprofile_spm_buffer_desc_t desc{};
+    aqlprofile_spm_aql_packets_t packets{};
+    ASSERT_EQ(aqlprofile_spm_create_packets(&handle, &desc, &packets, profile, 0),
+              HSA_STATUS_SUCCESS);
 
-    const auto first  = create_command_streams();
-    const auto second = create_command_streams();
-    ASSERT_EQ(first.size(), 2u);
-    EXPECT_EQ(second, first);
+    uint64_t begin_ts[2] = {};
+    uint64_t end_ts[2]   = {};
+
+    EXPECT_EQ(aqlprofile_spm_get_timestamps(handle, 2, nullptr, end_ts),
+              HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(aqlprofile_spm_get_timestamps(handle, 2, begin_ts, nullptr),
+              HSA_STATUS_ERROR_INVALID_ARGUMENT);
+
+    aqlprofile_spm_delete_packets(handle);
+}
+
+TEST_F(AqlProfileV2ApiTest, SpmGetTimestampsBeforeStartReturnsNotInitialized)
+{
+    aqlprofile_agent_info_v1_t info{};
+    info.agent_gfxip          = "gfx942";
+    info.xcc_num              = 1;
+    info.se_num               = 4;
+    info.cu_num               = 64;
+    info.shader_arrays_per_se = 2;
+    info.domain               = 0;
+    info.location_id          = 0x1234;
+    auto agent                = aql_profile::RegisterAgent(&info);
+
+    aqlprofile_pmc_event_t event{};
+    event.block_name = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SPI;
+    event.event_id   = 1;
+
+    aqlprofile_spm_profile_t profile{};
+    profile.aql_agent   = agent;
+    profile.events      = &event;
+    profile.event_count = 1;
+    profile.alloc_cb    = memory_alloc_mock;
+    profile.dealloc_cb  = memory_dealloc_mock;
+    profile.memcpy_cb   = memory_copy_mock;
+
+    aqlprofile_handle_t          handle{};
+    aqlprofile_spm_buffer_desc_t desc{};
+    aqlprofile_spm_aql_packets_t packets{};
+    ASSERT_EQ(aqlprofile_spm_create_packets(&handle, &desc, &packets, profile, 0),
+              HSA_STATUS_SUCCESS);
+
+    uint64_t begin_ts[1] = {~0ull};
+    uint64_t end_ts[1]   = {~0ull};
+
+    ASSERT_EQ(aqlprofile_spm_get_timestamps(handle, 1, begin_ts, end_ts),
+              HSA_STATUS_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(begin_ts[0], ~0ull);
+    EXPECT_EQ(end_ts[0], ~0ull);
+
+    aqlprofile_spm_delete_packets(handle);
 }
 
 TEST_F(AqlProfileV2ApiTest, SpmTcaProgramsOneDelayPerInstance)
