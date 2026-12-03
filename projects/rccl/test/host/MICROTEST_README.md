@@ -266,6 +266,7 @@ symbol.
 | rocSHMEM host API | `fakes/rocshmem_fakes.cc` |
 | `src/transport/p2p.cc` shareable-buffer entry points (`rccl-UnitTestsMicroDiagnosticsP2p`, `rccl-UnitTestsMicroTransportNet`) | `fakes/transport_p2p_fakes.cc` |
 | `src/transport/p2p.cc` registration entry points, macro-renamed via `fakes/transport_p2p_reg_seam.h` (the `rccl-UnitTestsMicroRegister*` binaries) | `fakes/transport_p2p_reg_fakes.cc` |
+| `src/transport/p2p_prime.cu` (`ncclP2pPrimeBuffer` priming launcher; targets that compile `p2p.cc` without it) | `fakes/transport_p2p_prime_fakes.cc` |
 | `src/plugin/plugin_open.cc` library registry and `src/plugin/net/net_v*.cc` getters (targets that do not compile the real files) | `fakes/plugin_stubs.cc` |
 | selected entry points from `src/{transport,proxy}.cc`, `src/transport/{generic,coll_net,net,nvls}.cc`, `src/{graph/paths,tuning/tuning,plugin/net}.cc` (targets that do not compile the real files) | `fakes/transport_stubs.cc` |
 | libc (`gethostname`, `dladdr`), process-wide for units linking libc directly | `fakes/libc_interposers.cc` |
