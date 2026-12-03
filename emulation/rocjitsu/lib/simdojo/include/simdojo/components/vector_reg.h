@@ -52,50 +52,35 @@ public:
     return data_[idx];
   }
 
-  /// SIMD load of `native<T>` from W contiguous lanes starting at `lane_base`.
+  /// SIMD load of `RegisterBlock<T>` from W contiguous lanes starting at `lane_base`.
   /// The storage pointer never escapes the object. T is a 32-bit lane type.
-  template <typename T> util::native<T> simd_load(size_t lane_base) const {
+  template <typename T> util::RegisterBlock<T> simd_load(size_t lane_base) const {
     static_assert(sizeof(T) == sizeof(VecElem), "simd_load: T must match element width");
     return util::load<T>(reinterpret_cast<const uint32_t *>(&data_[lane_base]));
   }
 
   /// Masked SIMD store of `v` into W contiguous lanes at `lane_base`; bit i of
   /// `mask` enables lane `lane_base + i`.
-  template <typename T> void simd_store(size_t lane_base, util::native<T> v, uint64_t mask) {
+  template <typename T> void simd_store(size_t lane_base, util::RegisterBlock<T> v, uint64_t mask) {
     static_assert(sizeof(T) == sizeof(VecElem), "simd_store: T must match element width");
     util::masked_store<T>(reinterpret_cast<uint32_t *>(&data_[lane_base]), v, mask);
   }
 
-  /// Narrow (native_width64-wide) SIMD load of a 32-bit lane type from W
-  /// contiguous lanes at `lane_base`, used by the mixed-width f64<->32-bit glue.
-  /// The storage pointer never escapes the object.
-  template <typename T> util::narrow32<T> simd_load_narrow(size_t lane_base) const {
-    static_assert(sizeof(T) == sizeof(VecElem), "simd_load_narrow: T must match element width");
-    return util::load_narrow<T>(reinterpret_cast<const uint32_t *>(&data_[lane_base]));
-  }
-
-  /// Masked narrow (native_width64-wide) SIMD store of a 32-bit lane type into W
-  /// contiguous lanes at `lane_base`; bit i of `mask` enables lane `lane_base + i`.
-  template <typename T>
-  void simd_store_narrow(size_t lane_base, util::narrow32<T> v, uint64_t mask) {
-    static_assert(sizeof(T) == sizeof(VecElem), "simd_store_narrow: T must match element width");
-    util::masked_store_narrow<T>(reinterpret_cast<uint32_t *>(&data_[lane_base]), v, mask);
-  }
-
   /// 64-bit-lane SIMD load combining this register (lo, bits [31:0]) with `hi`
-  /// (bits [63:32]) over W = native_width64 lanes at `lane_base`. T is a 64-bit
+  /// (bits [63:32]) over W = register_block_lanes64 lanes at `lane_base`. T is a 64-bit
   /// lane type. The two storage pointers never escape the objects.
-  template <typename T> util::native<T> simd_load64(const VectorReg &hi, size_t lane_base) const {
+  template <typename T>
+  util::RegisterBlock<T> simd_load64(const VectorReg &hi, size_t lane_base) const {
     static_assert(sizeof(T) == sizeof(uint64_t), "simd_load64: T must be a 64-bit lane type");
     return util::load64<T>(reinterpret_cast<const uint32_t *>(&data_[lane_base]),
                            reinterpret_cast<const uint32_t *>(&hi.data_[lane_base]));
   }
 
   /// Masked 64-bit-lane SIMD store of `v` into this register (lo) + `hi` over W =
-  /// native_width64 lanes at `lane_base`; bit i of `mask` enables lane
+  /// register_block_lanes64 lanes at `lane_base`; bit i of `mask` enables lane
   /// `lane_base + i`. The two storage pointers never escape the objects.
   template <typename T>
-  void simd_store64(VectorReg &hi, size_t lane_base, util::native<T> v, uint64_t mask) {
+  void simd_store64(VectorReg &hi, size_t lane_base, util::RegisterBlock<T> v, uint64_t mask) {
     static_assert(sizeof(T) == sizeof(uint64_t), "simd_store64: T must be a 64-bit lane type");
     util::masked_store64<T>(reinterpret_cast<uint32_t *>(&data_[lane_base]),
                             reinterpret_cast<uint32_t *>(&hi.data_[lane_base]), v, mask);
@@ -104,8 +89,9 @@ public:
   template <size_t OtherN, typename OtherVecElem>
     requires(num_elems_ == VectorReg<OtherN, OtherVecElem>::num_elems_)
   VectorReg &operator=(const VectorReg<OtherN, OtherVecElem> &vreg) {
-    for (size_t i = 0; i < num_elems_; ++i)
+    for (size_t i = 0; i < num_elems_; ++i) {
       data_[i] = static_cast<VecElem>(vreg[i]);
+    }
     return *this;
   }
 
@@ -209,21 +195,24 @@ private:
   template <size_t OtherN, typename OtherVecElem, typename Op>
   VectorReg elementwise(const VectorReg<OtherN, OtherVecElem> &rhs, Op op) const {
     VectorReg result;
-    for (size_t i = 0; i < num_elems_; ++i)
+    for (size_t i = 0; i < num_elems_; ++i) {
       result[i] = op((*this)[i], rhs[i]);
+    }
     return result;
   }
 
   template <typename Scalar, typename Op> VectorReg scalar_op(Scalar s, Op op) const {
     VectorReg result;
-    for (size_t i = 0; i < num_elems_; ++i)
+    for (size_t i = 0; i < num_elems_; ++i) {
       result[i] = op((*this)[i], s);
+    }
     return result;
   }
 
   friend std::ostream &operator<<(std::ostream &os, const VectorReg<NUM_ELEMS, VecElem> &vec_reg) {
-    for (size_t i = 0; i < num_elems_; ++i)
+    for (size_t i = 0; i < num_elems_; ++i) {
       os << vec_reg.data_[i] << " ";
+    }
     return os;
   }
 
