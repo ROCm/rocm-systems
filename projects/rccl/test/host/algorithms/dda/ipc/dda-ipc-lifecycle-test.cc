@@ -61,7 +61,8 @@ public:
 
   ncclResult_t allGather(int rank, void* allData, int size) {
     std::unique_lock<std::mutex> lock(mu_);
-    GatherRound& round = gatherRounds_[nextGather_[rank]++];
+    const int roundIndex = nextGather_[rank]++;
+    GatherRound& round = gatherRounds_[roundIndex];
     if (round.size < 0) {
       round.size = size;
       round.data.assign(static_cast<size_t>(size) * kRanks, 0);
@@ -81,6 +82,9 @@ public:
     }
     if (round.mismatch) {
       return ncclInternalError;
+    }
+    if (roundIndex == failGatherRound) {
+      return ncclRemoteError;
     }
     std::memcpy(allData, round.data.data(), static_cast<size_t>(size) * kRanks);
     return ncclSuccess;
@@ -113,6 +117,7 @@ public:
   int timeouts = 0;
   int desyncs = 0;
   int barrierCalls = 0;
+  int failGatherRound = -1;
 
 private:
   struct GatherRound {
@@ -218,12 +223,26 @@ protected:
   }
 
   // One rank's local init failure; it must still join every collective its peers enter.
-  enum class Fail { kNone, kScratchAlloc, kScratchExport, kScratchOpen, kMailboxAlloc };
+  enum class Fail {
+    kNone,
+    kScratchAlloc,
+    kScratchExport,
+    kScratchOpen,
+    kPeerTableAlloc,
+    kMailboxAlloc,
+    kMailboxExport,
+    kMailboxOpen,
+    kMailboxZero,
+    kStreamCreate,
+    kScratchZero,
+    kStreamSync
+  };
   static constexpr int kFailRank = 3;
   bool failsHere(Fail f) const { return fail_ == f && t_rank == kFailRank; }
 
   void expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail fail) {
     fail_ = fail;
+    delayCloseRank_ = kFailRank;
     initializeDdaIpcForAllRanks();
     EXPECT_EQ(0, bootstrap_.timeouts);
     EXPECT_EQ(0, bootstrap_.desyncs);
@@ -232,11 +251,44 @@ protected:
       EXPECT_EQ(nullptr, comms_[rank]->ddaIpcMemHandler) << "rank " << rank;
       EXPECT_EQ(nullptr, comms_[rank]->ddaIpcBarrierState) << "rank " << rank;
       EXPECT_EQ(nullptr, comms_[rank]->ddaScratch) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaPeerPtrsDev) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaPeerPtrsHost) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaLLEpochDev) << "rank " << rank;
+      EXPECT_EQ(0u, allocTracker[rank].totalAlloc) << "rank " << rank;
+      EXPECT_EQ(0u, allocTracker[rank].totalAllocSize) << "rank " << rank;
     }
+    EXPECT_EQ(0, earlyFrees_);
+    EXPECT_EQ(0, importsOfFreedAllocations_);
     EXPECT_EQ(0, openMappingCount());
     EXPECT_TRUE(liveAllocations_.empty());
     // A failed mailbox allocation fails its zero fill, so the barrier init sees no mailbox buffer at all.
     EXPECT_EQ(fail == Fail::kMailboxAlloc ? 1 : 0, nullMemsets_.load());
+  }
+
+  void expectUnconfirmedCleanupRetainsExports(int expectedOpenMappings) {
+    fail_ = Fail::kStreamCreate;
+    initializeDdaIpcForAllRanks();
+    EXPECT_EQ(0, bootstrap_.timeouts);
+    EXPECT_EQ(0, bootstrap_.desyncs);
+    EXPECT_EQ(0, earlyFrees_);
+    EXPECT_EQ(0, importsOfFreedAllocations_);
+    EXPECT_EQ(expectedOpenMappings, openMappingCount());
+    EXPECT_EQ(2u * kRanks, liveAllocations_.size());
+    for (int rank = 0; rank < kRanks; ++rank) {
+      EXPECT_EQ(ncclSystemError, initResults_[rank]) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaIpcMemHandler) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaIpcBarrierState) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaScratch) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaPeerPtrsDev) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaPeerPtrsHost) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaLLEpochDev) << "rank " << rank;
+      EXPECT_EQ(1u, allocTracker[rank].totalAlloc) << "rank " << rank;
+    }
+    openMappings_.clear();
+    for (void* allocation : liveAllocations_) {
+      std::free(allocation);
+    }
+    liveAllocations_.clear();
   }
 
   Fail fail_ = Fail::kNone;
@@ -251,8 +303,15 @@ protected:
 
   std::mutex memoryMu_;
   std::set<void*> liveAllocations_;
+  std::set<void*> scratchAllocations_;
   std::map<void*, int> openMappings_;
   int earlyFrees_ = 0;
+  int importsOfFreedAllocations_ = 0;
+  int scratchOpenCalls_ = 0;
+  int mailboxOpenCalls_ = 0;
+  int delayCloseRank_ = -1;
+  std::atomic<bool> delayedClose_{false};
+  bool keepFailedMappingOpen_ = false;
 
   ScopedHook<ncclResult_t(void*, void*, int)> bootstrapAllGatherHook_{
     g_bootstrapAllGather, [](void* state, void* allData, int size) {
@@ -277,9 +336,17 @@ protected:
       return hipErrorOutOfMemory;
     }
     *ptr = allocate(size);
+    if (isScratch && *ptr != nullptr) {
+      std::lock_guard<std::mutex> lock(memoryMu_);
+      scratchAllocations_.insert(*ptr);
+    }
     return *ptr == nullptr ? hipErrorOutOfMemory : hipSuccess;
   }};
   ScopedHook<hipError_t(void**, size_t)> mallocHook_{g_hipMalloc, [this](void** ptr, size_t size) {
+    if (failsHere(Fail::kPeerTableAlloc) && size == 2 * kRanks * sizeof(void*)) {
+      *ptr = nullptr;
+      return hipErrorOutOfMemory;
+    }
     *ptr = allocate(size);
     return *ptr == nullptr ? hipErrorOutOfMemory : hipSuccess;
   }};
@@ -304,17 +371,27 @@ protected:
       ++nullMemsets_;
       return hipErrorInvalidValue;
     }
+    if (failsHere(Fail::kMailboxZero)) {
+      return hipErrorInvalidValue;
+    }
     return hipSuccess;
   }};
   // The scratch is a 64 B stand-in, so its zero fill is not written.
   ScopedHook<hipError_t(void*, int, size_t, hipStream_t)> memsetAsyncHook_{
-    g_hipMemsetAsync, [](void*, int, size_t, hipStream_t) { return hipSuccess; }};
+    g_hipMemsetAsync, [this](void*, int, size_t size, hipStream_t) {
+    return size == DDA_IPC_BUFFER_SIZE && failsHere(Fail::kScratchZero) ? hipErrorInvalidValue : hipSuccess;
+  }};
   ScopedHook<hipError_t(hipStream_t*, unsigned)> streamCreateHook_{
-    g_hipStreamCreateWithFlags, [](hipStream_t* stream, unsigned) {
+    g_hipStreamCreateWithFlags, [this](hipStream_t* stream, unsigned) {
+    if (failsHere(Fail::kStreamCreate)) {
+      return hipErrorOutOfMemory;
+    }
     *stream = reinterpret_cast<hipStream_t>(0x5);
     return hipSuccess;
   }};
-  ScopedHook<hipError_t(hipStream_t)> streamSyncHook_{g_hipStreamSynchronize, [](hipStream_t) { return hipSuccess; }};
+  ScopedHook<hipError_t(hipStream_t)> streamSyncHook_{g_hipStreamSynchronize, [this](hipStream_t) {
+    return failsHere(Fail::kStreamSync) ? hipErrorInvalidValue : hipSuccess;
+  }};
   ScopedHook<hipError_t(void*, const void*, size_t, hipMemcpyKind)> memcpyHook_{
     g_hipMemcpy, [](void* dst, const void* src, size_t bytes, hipMemcpyKind) {
     std::memcpy(dst, src, bytes);
@@ -323,7 +400,9 @@ protected:
   ScopedHook<hipError_t(hipIpcMemHandle_t*, void*)> exportHook_{
     g_hipIpcGetMemHandle, [this](hipIpcMemHandle_t* handle, void* ptr) {
     std::memset(handle, 0, sizeof(*handle));
-    if (failsHere(Fail::kScratchExport)) {
+    std::lock_guard<std::mutex> lock(memoryMu_);
+    const bool isScratch = scratchAllocations_.count(ptr) != 0;
+    if ((isScratch && failsHere(Fail::kScratchExport)) || (!isScratch && failsHere(Fail::kMailboxExport))) {
       return hipErrorInvalidValue;
     }
     std::memcpy(handle, &ptr, sizeof(ptr));
@@ -331,18 +410,29 @@ protected:
   }};
   ScopedHook<hipError_t(void**, hipIpcMemHandle_t, unsigned)> openHook_{
     g_hipIpcOpenMemHandle, [this](void** ptr, hipIpcMemHandle_t handle, unsigned) {
-    if (failsHere(Fail::kScratchOpen)) {
+    std::memcpy(ptr, &handle, sizeof(*ptr));
+    std::lock_guard<std::mutex> lock(memoryMu_);
+    const bool isScratch = scratchAllocations_.count(*ptr) != 0;
+    if ((isScratch && failsHere(Fail::kScratchOpen) && ++scratchOpenCalls_ == 2) ||
+        (!isScratch && failsHere(Fail::kMailboxOpen) && ++mailboxOpenCalls_ == 2)) {
       *ptr = nullptr;
       return hipErrorInvalidValue;
     }
-    std::memcpy(ptr, &handle, sizeof(*ptr));
-    std::lock_guard<std::mutex> lock(memoryMu_);
+    if (liveAllocations_.count(*ptr) == 0) {
+      ++importsOfFreedAllocations_;
+    }
     ++openMappings_[*ptr];
     return hipSuccess;
   }};
   ScopedHook<hipError_t(void*)> closeHook_{g_hipIpcCloseMemHandle, [this](void* ptr) {
+    if (delayCloseRank_ >= 0 && t_rank == delayCloseRank_ && !delayedClose_.exchange(true)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
     std::lock_guard<std::mutex> lock(memoryMu_);
     const bool failThisClose = failCloseCalls_.count(++closeCalls_) != 0;
+    if (failThisClose && keepFailedMappingOpen_) {
+      return hipErrorInvalidValue;
+    }
     auto it = openMappings_.find(ptr);
     EXPECT_NE(it, openMappings_.end());
     if (it != openMappings_.end()) {
@@ -435,6 +525,45 @@ TEST_F(DdaIpcLifecycleMicrotest, ScratchOpenFailureOnOneRankSkipsDdaIpcWithoutHa
 
 TEST_F(DdaIpcLifecycleMicrotest, MailboxAllocFailureOnOneRankSkipsDdaIpcWithoutHanging) {
   expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kMailboxAlloc);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, PeerTableAllocFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kPeerTableAlloc);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, MailboxExportFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kMailboxExport);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, PartialMailboxOpenFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kMailboxOpen);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, MailboxZeroFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kMailboxZero);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, StreamCreateFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kStreamCreate);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, ScratchZeroFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kScratchZero);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, StreamSyncFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kStreamSync);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, FailedImportCloseRetainsExportsAndReportsSystemErrorOnEveryRank) {
+  failCloseCalls_ = {1};
+  keepFailedMappingOpen_ = true;
+  expectUnconfirmedCleanupRetainsExports(1);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, FailedCloseRendezvousRetainsExportsAndReportsSystemErrorOnEveryRank) {
+  bootstrap_.failGatherRound = 3;
+  expectUnconfirmedCleanupRetainsExports(0);
 }
 
 TEST_F(DdaIpcLifecycleMicrotest, DisabledDdaKeepsScratchForCeScratchCollectives) {

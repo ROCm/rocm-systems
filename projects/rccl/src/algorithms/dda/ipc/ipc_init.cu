@@ -143,7 +143,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   auto barrierPair = dda::common::IpcGpuBarrier::mallocAndInit(kDdaNranks, nBlocksMax, comm->rank, comm->bootstrap,
                                                                dda::common::DdaKernelParams{comm->abortFlagDev});
   DdaIpcBarrierState* barrierState = nullptr;
-  if (!barrierPair.first) {
+  if (!barrierPair.first || !barrierPair.first->initialized) {
     WARN("ncclDdaIpcCommInit: IpcGpuBarrier::mallocAndInit failed");
   } else if ((barrierState = new (std::nothrow) DdaIpcBarrierState()) == nullptr) {
     WARN("ncclDdaIpcCommInit: OOM allocating DdaIpcBarrierState");
@@ -180,7 +180,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   int ready = (barrierState == nullptr || !zeroed) ? 0 : (epochDev == nullptr ? 1 : 2);
   std::vector<int> allReady(kDdaNranks, 0);
   allReady[comm->rank] = ready;
-  if (bootstrapAllGather(comm->bootstrap, allReady.data(), sizeof(int)) != ncclSuccess) {
+  const ncclResult_t readyResult = bootstrapAllGather(comm->bootstrap, allReady.data(), sizeof(int));
+  if (readyResult != ncclSuccess) {
     ready = 0;
   } else {
     ready = *std::min_element(allReady.begin(), allReady.end());
@@ -190,13 +191,35 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     epochDev = nullptr;
   }
   if (ready == 0) {
+    auto* resources = barrierState != nullptr ? barrierState->resources.get() : barrierPair.first.get();
+    bool localClosed = true;
+    if (resources != nullptr && resources->ipcMemHandler != nullptr) {
+      localClosed = resources->ipcMemHandler->closePeerMappings() == ncclSuccess;
+    }
+    localClosed = (handler->closePeerMappings() == ncclSuccess) && localClosed;
+    std::vector<int> allClosed(kDdaNranks, 0);
+    allClosed[comm->rank] = localClosed ? 1 : 0;
+    const ncclResult_t closeResult = bootstrapAllGather(comm->bootstrap, allClosed.data(), sizeof(int));
+    const bool allPeersClosed = closeResult == ncclSuccess &&
+                               *std::min_element(allClosed.begin(), allClosed.end()) == 1;
+    if (!allPeersClosed && resources != nullptr && resources->selfMailboxBuf != nullptr) {
+      resources->selfMailboxBuf->abandon();
+    }
     delete barrierState;
     barrierPair.first.reset();
     free(comm->ddaPeerPtrsHost);
     comm->ddaPeerPtrsHost = nullptr;
     CUDACHECKIGNORE(cudaFree(peerDev));
     handler.reset();
+    if (!allPeersClosed) {
+      WARN("DDA IPC cleanup could not confirm peer mappings closed; retaining exported allocations");
+      return ncclSystemError;
+    }
     freeDdaIpcScratch(comm, scratch, bytes);
+    if (readyResult != ncclSuccess) {
+      WARN("DDA IPC readiness exchange failed");
+      return ncclSystemError;
+    }
     ATTN("DDA IPC setup failed on a rank; skipping the DDA IPC path");
     return ncclSuccess;
   }
