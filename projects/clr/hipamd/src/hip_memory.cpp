@@ -1432,8 +1432,11 @@ hipError_t ihipHostRegister(void* hostPtr, size_t sizeBytes, unsigned int flags)
 
     constexpr bool sysMemAlloc = false;
     constexpr bool skipAlloc = false;
-    constexpr bool forceAlloc = true;
-    if (!mem->create(hostPtr, sysMemAlloc, skipAlloc, forceAlloc)) {
+    // Lazy mode: map the current device now, other devices on their first HIP API use.
+    const bool forceAlloc = !HIP_HOST_REGISTER_LAZY_MAP || (flags & hipHostRegisterPortable);
+    amd::Device* curDevice = hip::getCurrentDevice()->devices()[0];
+    if (!mem->create(hostPtr, sysMemAlloc, skipAlloc, forceAlloc) ||
+        mem->getDeviceMemory(*curDevice) == nullptr) {
       mem->release();
       LogPrintfError("Cannot create memory for size: %u with flags: %d", sizeBytes, flags);
       return hipErrorInvalidValue;
@@ -1443,7 +1446,7 @@ hipError_t ihipHostRegister(void* hostPtr, size_t sizeBytes, unsigned int flags)
     for (const auto& device : g_devices) {
       // Each device maintains its own VA->memory mapping to avoid conflicts
       amd::Device* amdDevice = device->devices()[0];
-      const device::Memory* devMem = mem->getDeviceMemory(*amdDevice);
+      const device::Memory* devMem = mem->getDeviceMemory(*amdDevice, false);
       if (devMem != nullptr) {
         void* vAddr = reinterpret_cast<void*>(devMem->virtualAddress());
         if (hostPtr != vAddr) {
@@ -1489,7 +1492,7 @@ hipError_t ihipHostUnregister(void* hostPtr) {
     for (const auto& device : g_devices) {
       // Remove device VA from per-device map
       amd::Device* amdDevice = device->devices()[0];
-      const device::Memory* devMem = mem->getDeviceMemory(*amdDevice);
+      const device::Memory* devMem = mem->getDeviceMemory(*amdDevice, false);
       if (devMem != nullptr) {
         void* vAddr = reinterpret_cast<void*>(devMem->virtualAddress());
         if (vAddr != hostPtr) {
