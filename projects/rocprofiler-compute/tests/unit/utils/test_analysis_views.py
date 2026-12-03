@@ -27,8 +27,8 @@ from utils.utils_common import (
 )
 
 ARCH = "gfx942"
-# gfx942's compute.ipc_issued per kernel: the per-dispatch partners of its summed
-# collectables.
+# gfx942's compute.ipc_issued per kernel: the <name>_per_dispatch collectables of its
+# summed collectables.
 IPC_ISSUED_PER_KERNEL = (
     "$ipc_valu_vmem_salu_smem_per_dispatch"
     " + $ipc_branch_sendmsg_vskipped_lds_per_dispatch"
@@ -223,8 +223,8 @@ def test_view_schema_errors():
 
 def test_view_metric_errors():
     """The shipped gfx942 views, with a metric and a measured peak the library lacks,
-    a Min/Max row whose metric reads a summed collectable without a per-dispatch
-    partner, and a metric and a measured peak no row shows."""
+    a Min/Max row whose metric reads a summed collectable without a
+    <name>_per_dispatch collectable, and a metric and a measured peak no row shows."""
     views = load_views(ARCH)
     library = loader.MetricLibrary.load(loader.default_metric_library_dir(), ARCH)
     collectables = library.collectable_formulas()

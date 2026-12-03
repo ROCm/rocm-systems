@@ -30,6 +30,7 @@ from utils.utils_common import (
     canonical_config_arch,
     iter_view_rows,
     load_views,
+    row_ids_as_metric_ids,
     row_metric_ids,
 )
 from utils.utils_counter_defs import extract_counters_and_variables
@@ -187,8 +188,7 @@ def membw_analysis_soc(monkeypatch) -> OmniSoC_Base:
     soc = offline_soc("gfx950", [], membw_analysis=False)
     library = soc._profile_library()
     library.metrics = dict(MEMBW_METRICS)
-    views = dict(MEMBW_VIEWS)
-    monkeypatch.setattr(soc, "_profile_views", lambda: views)
+    common.use_views(monkeypatch, MEMBW_VIEWS, "gfx950")
     return soc
 
 
@@ -378,32 +378,23 @@ def test_expand_tcc_no_templates(perfmon_config):
 # =============================================================================
 
 
-def _fake_soc_for_filter_token(arch: str = "gfx942") -> Any:
-    """Minimal stand-in with the arch and the (empty) views the method reads."""
-    return SimpleNamespace(
-        _mspec=SimpleNamespace(gpu_arch=arch), _profile_views=lambda: {}
-    )
-
-
 def test_filter_token_unknown_alias_exits_instead_of_keyerror(monkeypatch):
-    monkeypatch.setattr(
-        "rocprof_compute_soc.soc_base.get_arch_alias_to_panel_id",
-        lambda arch: {"lds": "10"},
-    )
+    common.use_toy_views(monkeypatch)
     with pytest.raises(SystemExit):
-        OmniSoC_Base._filter_token_metric_ids(_fake_soc_for_filter_token(), "SQ")
+        offline_soc("gfx942", [], False)._filter_token_metric_ids("SQ")
 
 
-def test_filter_token_known_alias_resolves_without_crash(monkeypatch):
-    monkeypatch.setattr(
-        "rocprof_compute_soc.soc_base.get_arch_alias_to_panel_id",
-        lambda arch: {"lds": "10"},
-    )
-    # Alias resolves to block id 10 -> panel 1000, absent from the empty
-    # views, so the token is skipped with a warning, not a crash.
-    assert (
-        OmniSoC_Base._filter_token_metric_ids(_fake_soc_for_filter_token(), "lds") == []
-    )
+def test_filter_token_selects_the_metrics_of_its_rows(monkeypatch):
+    """An alias selects its block's metrics, each once; an id the views lack selects
+    nothing."""
+    common.use_toy_views(monkeypatch)
+    soc = offline_soc("gfx942", [], False)
+    assert soc._filter_token_metric_ids("cu") == [
+        "toy.busy",
+        "toy.unit_avg",
+        "toy.unit_max",
+    ]
+    assert soc._filter_token_metric_ids("4.2") == []
 
 
 # =============================================================================
@@ -483,12 +474,12 @@ def test_membw_analysis_counter_selection(
     ],
 )
 def test_detect_counters_reads_only_metric_expressions(
-    membw_analysis_soc: OmniSoC_Base, filter_blocks: list[str]
+    monkeypatch, membw_analysis_soc: OmniSoC_Base, filter_blocks: list[str]
 ) -> None:
     """Titles, descriptions and metric names add no counters, whether a block or a
     table is selected. A row id selects its metric through the views and the metric
     library."""
-    membw_analysis_soc._profile_views()[200] = PROSE_VIEW
+    common.use_views(monkeypatch, {**MEMBW_VIEWS, 200: PROSE_VIEW}, "gfx950")
     membw_analysis_soc._profile_library().metrics.update(PROSE_METRICS)
     membw_analysis_soc.get_args().filter_blocks = filter_blocks
 
@@ -659,17 +650,18 @@ def test_post_profiling_roofline_gating(
 @pytest.mark.parametrize(
     ("filter_blocks", "set_selected", "selected"),
     [
-        pytest.param(["4.1.0"], None, True, id="typed_roofline_row"),
-        pytest.param(["2.1.0"], None, False, id="typed_other_row"),
+        pytest.param(["2.1.1"], None, True, id="row_whose_metric_roofline_shows"),
+        pytest.param(["2.1.0"], None, False, id="other_row"),
         pytest.param([], "compute_thruput_util", False, id="set"),
     ],
 )
-def test_roofline_selection_reads_the_typed_tokens(
-    filter_blocks: list[str], set_selected: Optional[str], selected: bool
+def test_roofline_selection_counts_a_row_as_its_metric(
+    monkeypatch, filter_blocks: list[str], set_selected: Optional[str], selected: bool
 ) -> None:
-    """A typed roofline row id runs the roofline benchmark although profile saves it
-    as its metric id; a --set never does."""
+    """A typed row id runs the roofline benchmark when the roofline panel shows its
+    metric, before and after profile saves it as that metric; a --set never does."""
+    common.use_toy_views(monkeypatch)
     soc = offline_soc("gfx942", filter_blocks, False, set_selected)
-    # pre_processing() stores the blocks profile saves back on the args
-    _, soc.get_args().filter_blocks = soc.detect_counters()
+    assert soc.roofline_selected() is selected
+    soc.get_args().filter_blocks = row_ids_as_metric_ids(filter_blocks, "gfx942")
     assert soc.roofline_selected() is selected

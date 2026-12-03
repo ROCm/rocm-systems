@@ -212,7 +212,7 @@ class cli_analysis(OmniAnalyze_Base):
                             "Skipping roofline charting: "
                             f"Invalid roofline.csv: {roofline_error_msg}",
                         )
-                elif selects_roofline(args.filter_metrics):
+                elif selects_roofline(args.filter_metrics, gpu_arch):
                     console_warning(
                         "roofline",
                         f"{gpu_arch} does not support the roofline benchmark, so "
@@ -224,5 +224,4 @@ class cli_analysis(OmniAnalyze_Base):
                 self._runs,
                 arch_config,
                 self._output,
-                self._profiling_config,
             )

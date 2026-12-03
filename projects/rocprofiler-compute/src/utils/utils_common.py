@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterator,
     List,
@@ -47,8 +48,6 @@ METRIC_ID_RE = re.compile(pattern=r"^\d{1,2}(?:\.\d{1,2}){0,2}$")
 # underscores.
 METRIC_LIBRARY_ID_RE = re.compile(r"^[a-z][a-z0-9]*\.[a-z0-9]+(_[a-z0-9]+)*$")
 PC_SAMPLING_BLOCK_IDS = ("21", "pc_sampling")
-# Block 4 and its alias; ids such as 4.1 are roofline metrics
-ROOFLINE_BLOCK_IDS = ("4", "roof")
 PROFILE_OUTPUT_FORMAT = "rocpd"
 # Profile names the native tool's per-pid CSVs <prefix>_<fbase>_<pid>.csv.gz
 # in the workload directory, and analyze reads them back by these prefixes.
@@ -576,12 +575,39 @@ def parse_pmc_perf(pmc_perf_file: str) -> List[str]:
     return jobs[0].get("pmc") or []
 
 
-def selects_roofline(filter_blocks: Optional[List[str]]) -> bool:
-    """Return True if nothing is selected (everything) or a block is 4, 4.x or roof."""
-    return not filter_blocks or any(
-        str(block) in ROOFLINE_BLOCK_IDS or str(block).startswith("4.")
-        for block in filter_blocks
+def selects_roofline(filter_blocks: Optional[List[str]], arch: Optional[str]) -> bool:
+    """Return True if nothing is selected (everything) or the -b tokens reach the
+    roofline panel on arch: its block, a table or row of it, its alias, or a metric
+    library id it shows."""
+    return not filter_blocks or ROOFLINE_PANEL_ID in convert_filter_blocks_to_panel_ids(
+        filter_blocks, arch
     )
+
+
+def names_roofline_block(filter_blocks: List[str], arch: str) -> bool:
+    """Return True if a -b token is the roofline block, one of its tables, or its
+    alias, rather than a metric that a roofline row shows."""
+    roofline_block = str(ROOFLINE_PANEL_ID // 100)
+    alias_panels = ViewRowIndex.for_arch(arch).alias_panels
+    return any(
+        alias_panels.get(token) == roofline_block
+        or (
+            METRIC_ID_RE.match(token) is not None
+            and token.count(".") < 2
+            and int(token.split(".")[0]) == ROOFLINE_PANEL_ID // 100
+        )
+        for token in map(str, filter_blocks)
+    )
+
+
+def selects_only_membw_analysis(token: str, arch: str) -> bool:
+    """Return True if a -b token selects only Memory Bandwidth Analysis (block 30)
+    rows on arch: the block, a table or row of it, its alias, or a metric no other
+    panel shows. A typed row id counts as the metric ids profile saves for it."""
+    panels = convert_filter_blocks_to_panel_ids(
+        row_ids_as_metric_ids([token], arch), arch
+    )
+    return panels == {MEMBW_ANALYSIS_PANEL_ID}
 
 
 def is_only_pc_sampling(filter_blocks: List[str]) -> bool:
@@ -793,16 +819,20 @@ def format_metric_tables(
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
     block_aliases: Dict[str, str],
+    row_metric_ids: Callable[[str], List[str]],
     terminal_width: int,
 ) -> str:
-    """Format a heading per listed block and a table per listed table."""
+    """Format a heading per listed block and a table per listed table. Each row shows
+    its metric ids (row_metric_ids) next to its numeric id."""
     lines: List[str] = []
     for block_id in [metric_id for metric_id in listed_ids if "." not in metric_id]:
         heading = f"{block_id}. {metric_details[block_id][0]}"
         if block_aliases.get(block_id):
             heading += f" (alias: {block_aliases[block_id]})"
         block_tables = [
-            _format_listed_table(table_id, metric_details, listed_ids, terminal_width)
+            _format_listed_table(
+                table_id, metric_details, listed_ids, row_metric_ids, terminal_width
+            )
             for table_id in listed_ids
             if table_id.count(".") == 1 and table_id.split(".")[0] == block_id
         ]
@@ -824,26 +854,15 @@ def convert_filter_blocks_to_panel_ids(
     out, so workloads saved by older versions keep their panels. Metric library ids
     select the panels that show the metric; other tokens are arch's panel aliases.
     """
+    filter_blocks = list(map(str, filter_blocks))
     if arch:
-        filter_blocks = [
-            placement
-            for bid in map(str, filter_blocks)
-            for placement in (
-                metric_placements(bid, arch)
-                if METRIC_LIBRARY_ID_RE.match(bid)
-                else [bid]
-            )
-        ]
-    alias_map: dict[str, str] = (
-        get_arch_alias_to_panel_id(arch)
-        if arch and any(not METRIC_ID_RE.match(str(bid)) for bid in filter_blocks)
-        else {}
-    )
+        filter_blocks = expand_metric_ids(filter_blocks, arch)
+    alias_map = get_arch_alias_to_panel_id(arch) if arch else {}
     resolved: set[int] = set()
     for bid in filter_blocks:
-        metric_id = resolve_block_token(str(bid), alias_map)
+        metric_id = resolve_block_token(bid, alias_map)
         if metric_id is None:
-            console_error(f"Invalid --block value {str(bid)!r}.{INVALID_BLOCK_HINT}")
+            console_error(f"Invalid --block value {bid!r}.{INVALID_BLOCK_HINT}")
         resolved.add(int(convert_metric_id_to_panel_info(metric_id)[0]))
     return resolved
 
@@ -953,12 +972,19 @@ def iter_view_rows(
     views: Dict[int, Dict[str, Any]],
 ) -> Iterator[Tuple[str, Dict[str, Any]]]:
     """Yield each metric table row of an arch's views with its numeric id."""
+    for table_id, table in iter_metric_tables(views):
+        for index, row in enumerate(table["metrics"]):
+            yield format_row_id(table_id, index), row
+
+
+def iter_metric_tables(
+    views: Dict[int, Dict[str, Any]],
+) -> Iterator[Tuple[int, Dict[str, Any]]]:
+    """Yield each metric table of an arch's views with its table id."""
     for panel_id, view in views.items():
         for table_id, table in numbered_view_tables(panel_id, view):
-            if view_table_render(table) != METRIC_TABLE:
-                continue
-            for index, row in enumerate(table["metrics"]):
-                yield format_row_id(table_id, index), row
+            if view_table_render(table) == METRIC_TABLE:
+                yield table_id, table
 
 
 def row_metric_ids(row: Dict[str, Any]) -> List[str]:
@@ -981,95 +1007,181 @@ def numbered_view_tables(
         yield panel_id + index + 1, table
 
 
-def has_views(arch: str) -> bool:
-    """Return whether arch has analysis views, as every arch with a metric library
-    has."""
-    return (config.analysis_views_dir / canonical_config_arch(arch)).is_dir()
+class ViewRowIndex:
+    """The metric table rows of one arch's views by numeric id, with the metric
+    library ids each row and each value column shows, and the panel aliases.
+
+    for_arch() builds each arch's index once and keeps it, so mapping -b ids reads the
+    view files once per run. It holds ids only: callers that build panel configs
+    change them, so they read load_views() themselves.
+    """
+
+    _by_arch: Dict[Tuple[Optional[str], Path], "ViewRowIndex"] = {}
+
+    def __init__(self, views: Dict[int, Dict[str, Any]]) -> None:
+        self._ids_by_row: Dict[str, Tuple[str, ...]] = {
+            row_id: tuple(row_metric_ids(row)) for row_id, row in iter_view_rows(views)
+        }
+        rows_by_id: Dict[str, List[str]] = {}
+        for row_id, metric_ids in self._ids_by_row.items():
+            for metric_id in metric_ids:
+                rows_by_id.setdefault(metric_id, []).append(row_id)
+        self._rows_by_id = {key: tuple(rows) for key, rows in rows_by_id.items()}
+        tables = {
+            format_table_id(table_id): table
+            for table_id, table in iter_metric_tables(views)
+        }
+        self._numeric_ids = {
+            *(str(panel_id // 100) for panel_id in views),
+            *tables,
+            *self._ids_by_row,
+        }
+        # Column title -> metric id of each row that shows a metric per column
+        self._column_ids_by_row = {
+            row_id: _column_metric_ids(tables[_row_table_id(row_id)], row)
+            for row_id, row in iter_view_rows(views)
+            if "columns" in row
+        }
+        # Table id -> its row, for each table that analyze repeats per channel
+        self._repeated_rows = {
+            _row_table_id(row_id): row_id
+            for row_id in self._ids_by_row
+            if PLACEHOLDER_RANGE_KEY in tables[_row_table_id(row_id)]
+        }
+        self.panel_aliases = panel_aliases(views)
+        self.alias_panels = {
+            alias: panel for panel, alias in self.panel_aliases.items() if alias
+        }
+
+    @classmethod
+    def for_arch(cls, arch: str) -> "ViewRowIndex":
+        """Return arch's index, built from its views on first use."""
+        key = (canonical_config_arch(arch), config.analysis_views_dir)
+        if key not in cls._by_arch:
+            cls._by_arch[key] = cls(load_views(arch))
+        return cls._by_arch[key]
+
+    def rows_of(self, metric_id: str) -> List[str]:
+        """Return the numeric ids of the rows that show metric_id, in view order; []
+        if no row shows it."""
+        return list(self._rows_by_id.get(metric_id, ()))
+
+    def metric_ids_of(self, row_id: str) -> List[str]:
+        """Return the metric library ids a row shows; [] for an unknown row."""
+        return list(self._ids_by_row.get(_normalized_numeric_id(row_id), ()))
+
+    def metric_ids_under(self, numeric_id: str) -> List[str]:
+        """Return the metric library ids of the rows of a block, table or row id, once
+        each, in view order."""
+        numeric_id = _normalized_numeric_id(numeric_id)
+        prefix = numeric_id + "."
+        return list(
+            dict.fromkeys(
+                metric_id
+                for row_id, metric_ids in self._ids_by_row.items()
+                if row_id == numeric_id or row_id.startswith(prefix)
+                for metric_id in metric_ids
+            )
+        )
+
+    def has_numeric_id(self, numeric_id: str) -> bool:
+        """Return whether the views have this block, metric table or row."""
+        return _normalized_numeric_id(numeric_id) in self._numeric_ids
+
+    def value_metric_id(self, row_id: str, value_name: str) -> Optional[str]:
+        """Return the metric library id of one value of an analysis row, such as its
+        "Avg" or "L2 Read": the row's metric, or that column's metric for a row that
+        shows a metric per column; None if no metric fills the value.
+
+        A row that analyze repeats per channel, such as 18.4.5, has the ids of the
+        one view row it repeats.
+        """
+        row_id = _normalized_numeric_id(row_id)
+        row_id = self._repeated_rows.get(_row_table_id(row_id), row_id)
+        if row_id in self._column_ids_by_row:
+            return self._column_ids_by_row[row_id].get(value_name)
+        metric_ids = self._ids_by_row.get(row_id)
+        return metric_ids[0] if metric_ids else None
+
+
+def _normalized_numeric_id(numeric_id: str) -> str:
+    """Return a numeric id without leading zeros, e.g. "4.1.7" for "04.1.7"."""
+    return ".".join(str(int(part)) for part in numeric_id.split("."))
+
+
+def _row_table_id(row_id: str) -> str:
+    """Return the table id of a row id, e.g. "18.4" for "18.4.5"."""
+    return row_id.rpartition(".")[0]
+
+
+def _column_metric_ids(table: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, str]:
+    """Return column title -> metric id of a view row that shows a metric per
+    column, leaving out the columns that show none."""
+    return {
+        table["header"][column]: metric_id
+        for column, metric_id in row["columns"].items()
+        if metric_id
+    }
 
 
 def get_arch_panel_id_to_alias(arch: str) -> Dict[str, str]:
-    """Return panel_aliases() of arch's views; {} for an arch without views."""
-    if not has_views(arch):
-        return {}
-    return panel_aliases(load_views(arch))
+    """Return panel_aliases() of arch's views."""
+    return dict(ViewRowIndex.for_arch(arch).panel_aliases)
 
 
 def get_arch_alias_to_panel_id(arch: str) -> Dict[str, str]:
     """Return -b alias -> panel number, for the panels that have an alias."""
-    return {
-        alias: pid for pid, alias in get_arch_panel_id_to_alias(arch).items() if alias
-    }
+    return dict(ViewRowIndex.for_arch(arch).alias_panels)
 
 
-def metric_placements(metric_id: str, arch: str) -> List[str]:
-    """Return the "block.table.row" ids of arch's rows that show metric_id, in view
-    order; exit with an error for an arch without views or an unknown metric_id."""
-    if not has_views(arch):
-        console_error(f"Metric ids such as {metric_id!r} are not supported on {arch}.")
-    placements = [
-        position
-        for position, row in iter_view_rows(load_views(arch))
-        if metric_id in row_metric_ids(row)
-    ]
-    if not placements:
-        console_error(
-            f"Unknown metric id {metric_id!r} for {canonical_config_arch(arch)}."
-            f"{INVALID_BLOCK_HINT}"
-        )
-    return placements
+def reject_unknown_metric_ids(tokens: List[str], arch: str) -> None:
+    """Exit with an error naming the first metric library id in typed -b tokens that
+    arch's views don't show."""
+    index = ViewRowIndex.for_arch(arch)
+    for token in tokens:
+        if METRIC_LIBRARY_ID_RE.match(token) and not index.rows_of(token):
+            console_error(
+                f"Unknown metric id {token!r} for {canonical_config_arch(arch)}."
+                f"{INVALID_BLOCK_HINT}"
+            )
 
 
-def shown_saved_blocks(
-    filter_blocks: List[str], arch: Optional[str], warn: bool = True
-) -> List[str]:
+def shown_saved_blocks(filter_blocks: List[str], arch: Optional[str]) -> List[str]:
     """Return a workload's saved -b tokens without the metric library ids that arch's
     views no longer show, so a workload profiled before the views dropped a metric
-    still analyzes; warn names each dropped id. A typed -b id the views don't show
-    stays an error (metric_placements())."""
-    if not arch or not has_views(arch):
+    still analyzes."""
+    if not arch:
         return list(filter_blocks)
-    shown = {
-        metric_id
-        for _, row in iter_view_rows(load_views(arch))
-        for metric_id in row_metric_ids(row)
-    }
-    kept = []
-    for token in map(str, filter_blocks):
-        if METRIC_LIBRARY_ID_RE.match(token) and token not in shown:
-            if warn:
-                console_warning(
-                    f"Skipping metric id {token!r} saved in the workload: "
-                    f"{canonical_config_arch(arch)} no longer shows it."
-                )
-            continue
-        kept.append(token)
-    return kept
+    index = ViewRowIndex.for_arch(arch)
+    return [
+        token
+        for token in map(str, filter_blocks)
+        if not METRIC_LIBRARY_ID_RE.match(token) or index.rows_of(token)
+    ]
 
 
 def expand_metric_ids(tokens: List[str], arch: str) -> List[str]:
-    """Return -b tokens with each metric library id replaced by the numeric ids of
-    arch's rows that show it."""
+    """Return the -b arguments with each metric library id replaced by its numeric row
+    ids on arch."""
+    index = ViewRowIndex.for_arch(arch)
     expanded: List[str] = []
     for token in tokens:
         if METRIC_LIBRARY_ID_RE.match(token):
-            expanded.extend(metric_placements(token, arch))
+            expanded.extend(index.rows_of(token))
         else:
             expanded.append(token)
     return expanded
 
 
 def row_ids_as_metric_ids(tokens: List[str], arch: str) -> List[str]:
-    """Return -b tokens, without duplicates, with each numeric row id replaced by its
-    row's metric ids, so a saved workload keeps its rows when later views renumber them.
-    """
-    rows = _rows_by_position(arch)
+    """Return the -b arguments with each numeric row id replaced by the metric library
+    ids of its row, without duplicates. Profile saves these, so a workload keeps its
+    metrics when later views move them."""
+    index = ViewRowIndex.for_arch(arch)
     replaced: List[str] = []
     for token in tokens:
-        for new in (
-            row_metric_ids(rows[token])
-            if _is_row_id(token) and token in rows
-            else [token]
-        ):
+        metric_ids = index.metric_ids_of(token) if _is_row_id(token) else []
+        for new in metric_ids or [token]:
             if new not in replaced:
                 replaced.append(new)
     return replaced
@@ -1077,11 +1189,12 @@ def row_ids_as_metric_ids(tokens: List[str], arch: str) -> List[str]:
 
 def warn_numeric_metric_ids(tokens: List[str], arch: str) -> None:
     """Warn that each numeric row id in tokens is deprecated, naming its metric ids."""
-    rows = _rows_by_position(arch)
+    index = ViewRowIndex.for_arch(arch)
     for token in tokens:
-        if not _is_row_id(token) or token not in rows:
+        metric_ids = index.metric_ids_of(token) if _is_row_id(token) else []
+        if not metric_ids:
             continue
-        hint = " or ".join(repr(metric_id) for metric_id in row_metric_ids(rows[token]))
+        hint = " or ".join(repr(metric_id) for metric_id in metric_ids)
         console_warning(
             f"Numeric metric id {token!r} is deprecated. Use {hint} instead."
         )
@@ -1503,14 +1616,20 @@ def _format_listed_table(
     table_id: str,
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
+    row_metric_ids: Callable[[str], List[str]],
     terminal_width: int,
 ) -> str:
     """Format one table with its heading, or "" if it lists no metrics."""
-    columns = ["Metric_ID", "Metric", "Unit", "Description"]
+    columns = ["Metric_ID", "Numeric_ID", "Metric", "Unit", "Description"]
     rows = [
-        dict(zip(columns, [metric_id, *metric_details[metric_id]]))
-        for metric_id in listed_ids
-        if metric_id.count(".") == 2 and metric_id.rsplit(".", 1)[0] == table_id
+        dict(
+            zip(
+                columns,
+                [", ".join(row_metric_ids(row_id)), row_id, *metric_details[row_id]],
+            )
+        )
+        for row_id in listed_ids
+        if row_id.count(".") == 2 and row_id.rsplit(".", 1)[0] == table_id
     ]
     if not rows:
         return ""
@@ -1533,10 +1652,3 @@ def _format_listed_table(
 
 def _is_row_id(token: str) -> bool:
     return bool(METRIC_ID_RE.match(token)) and token.count(".") == 2
-
-
-def _rows_by_position(arch: str) -> Dict[str, Dict[str, Any]]:
-    """Return numeric row id -> row of arch's views; {} for an arch without views."""
-    if not has_views(arch):
-        return {}
-    return dict(iter_view_rows(load_views(arch)))

@@ -45,9 +45,8 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from rocprof_compute_soc.soc_base import iter_panel_config_metrics
 from utils import file_io, parser, schema
-from utils.analysis_views import arch_panel_configs
+from utils.analysis_views import arch_panel_configs, iter_panel_config_metrics
 from utils.metrics.evaluation_pipeline import eval_metric
 from utils.metrics.expression import build_metric_value_string
 from utils.utils_analysis import pass_tables_on_rows

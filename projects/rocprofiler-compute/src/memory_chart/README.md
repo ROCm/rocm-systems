@@ -6,12 +6,10 @@ the chart, where each block goes, which metric each block and arrow shows, and h
 draw them. The analysis supplies the values.
 
 A layout file names each metric by its metric library id, such as `l2.hit_rate`.
-`analyze` shows the metric's value from the row of the architecture's memory chart view
-(`0300_memory_chart.yaml`) that shows the metric, so each metric is in one row of the
-view. Other tools that draw the chart, such as ROCm Optiq, read the same format from the
-analysis database, where each `metric_id` is that row's numeric id, such as `3.1.24`.
-The analysis stores each value unrounded: [`units.py`](units.py) sets how many
-decimals the terminal chart shows for each unit, and other renderers choose their own.
+Other tools that draw the chart, such as ROCm Optiq, read the same layout from the
+analysis database and look up each value by its metric library id. The analysis
+stores each value unrounded: [`units.py`](units.py) sets how many decimals the terminal
+chart shows for each unit, and other renderers choose their own.
 
 ## Example
 
@@ -149,8 +147,8 @@ All fields are required.
 - An arrow in row 0 goes to the next column. An arrow to row -1 starts at the top block
   of that column, and an arrow to row 1 starts at the bottom block. Both are `inline`.
 - No arrow starts or ends at a block that holds other blocks.
-- The memory chart view of each architecture in `archs` shows every `metric_id`;
-  `analyze` skips the layout for an architecture whose view does not.
+- The memory chart view of each architecture in `archs` must show every `metric_id`.
+  The layout format check and the unit tests enforce it.
 
 ## Versioning
 
@@ -158,7 +156,8 @@ All fields are required.
 stores it with each layout in the analysis database. It follows semantic versioning.
 Bump it in the same change that changes the format:
 
-- MAJOR: a field is renamed or removed, or its meaning changes.
+- MAJOR: a field is renamed or removed, or its meaning changes (2.0.0: `metric_id`
+  is a metric library id, not a numeric row id).
 - MINOR: an optional field is added, or a field is allowed in more places (1.1.0:
   `bar` in `list` blocks).
 - PATCH: a fix that changes no field.

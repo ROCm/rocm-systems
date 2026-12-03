@@ -1,7 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Checks every memory chart layout against the format rules and the panel configs."""
+"""Checks every memory chart layout against the format rules and the memory chart
+views."""
 
 import copy
 import json
@@ -18,9 +19,9 @@ from memory_chart.loader import (
     PanelConfigs,
     layout_files,
     load_layout,
+    view_metric_ids,
 )
 from memory_chart.units import display_unit, panel_units
-from utils.utils_common import MEMORY_CHART_PANEL_ID, metric_ids_by_name
 
 MEMORY_CHART_ARCHS = common.memory_chart_archs()
 
@@ -49,24 +50,6 @@ NESTED = {
 }
 # A second block above the grid, next to xGMI
 ABOVE = {"id": "outer", "title": "Outer", "column": 4, "row": -1, "style": "panel"}
-
-
-def panel_tables(arch):
-    """The memory chart table configs of an arch."""
-    return [
-        table
-        for source in PanelConfigs.for_arch(arch)["data source"]
-        for table in source.values()
-    ]
-
-
-def panel_metric_ids(arch):
-    """Memory chart metric ids of an arch."""
-    return {
-        metric_id
-        for table in panel_tables(arch)
-        for metric_id in metric_ids_by_name(table).values()
-    }
 
 
 def gfx950_data():
@@ -108,7 +91,7 @@ def with_metric_change(metric, **fields):
 
 
 # ---------------------------------------------------------------------------
-# Layouts against the panel configs
+# Layouts against the memory chart views
 # ---------------------------------------------------------------------------
 
 
@@ -120,18 +103,18 @@ def test_every_config_arch_has_one_layout(arch):
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_layout_shows_every_panel_metric_and_no_other(path, arch):
-    shown = load_layout(path, arch).metrics()
-    panel = panel_metric_ids(arch)
-    assert not shown - panel, (
-        f"not in the {arch} memory chart panel: {sorted(shown - panel)}"
+    shown = load_layout(path).metrics()
+    view = view_metric_ids(arch)
+    assert not shown - view, (
+        f"not in the {arch} memory chart view: {sorted(shown - view)}"
     )
-    assert not panel - shown, f"missing from {path.name}: {sorted(panel - shown)}"
+    assert not view - shown, f"missing from {path.name}: {sorted(view - shown)}"
 
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_every_shown_unit_has_a_display_rule(path, arch):
-    units = panel_units(PanelConfigs.for_arch(arch))
-    shown = load_layout(path, arch).metrics()
+    units = panel_units(PanelConfigs.for_arch(arch), arch)
+    shown = load_layout(path).metrics()
     unknown = {m: units.get(m) for m in shown if display_unit(units.get(m)) is None}
     assert not unknown
 
@@ -139,8 +122,8 @@ def test_every_shown_unit_has_a_display_rule(path, arch):
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_arrow_style_fits_the_metric_unit(path, arch):
     # A count reads best as one "title : value" line; a rate as title, value, arrow
-    units = panel_units(PanelConfigs.for_arch(arch))
-    layout = load_layout(path, arch)
+    units = panel_units(PanelConfigs.for_arch(arch), arch)
+    layout = load_layout(path)
     grid = {b.id for b in layout.blocks() if b.row == 0}
     wrong = [
         arrow.metric_id
@@ -154,10 +137,10 @@ def test_arrow_style_fits_the_metric_unit(path, arch):
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_bars_are_only_on_percent_metrics(path, arch):
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(PanelConfigs.for_arch(arch), arch)
     wrong = [
         item.metric_id
-        for block in load_layout(path, arch).blocks()
+        for block in load_layout(path).blocks()
         for item in block.items
         if item.bar and display_unit(units[item.metric_id]).kind != "percent"
     ]
@@ -193,27 +176,6 @@ def test_a_broken_layout_is_skipped_and_others_still_load(tmp_path, monkeypatch)
     assert "broken.json" in warning["warning"].call_args.args[1]
 
 
-def test_a_metric_the_arch_view_does_not_show_skips_the_arch(tmp_path, monkeypatch):
-    warning = common.patch_console(monkeypatch, "memory_chart.loader", "warning")
-    data = with_metric_change("l2.hit_rate", metric_id="l2.not_a_metric")
-    path = write_layout(tmp_path, data)
-    assert load_layout(path).archs == ("gfx950",)
-    assert "gfx950" not in loader._index_by_arch([path])
-    assert (
-        "'l2.not_a_metric' is not in the gfx950 memory chart view"
-        in (warning["warning"].call_args.args[1])
-    )
-
-
-def test_a_view_showing_a_metric_twice_is_rejected(monkeypatch):
-    views = loader.load_views("gfx950")
-    rows = views[MEMORY_CHART_PANEL_ID]["tables"][0]["metrics"]
-    rows.append(dict(rows[0]))
-    monkeypatch.setattr(loader, "load_views", lambda arch: views)
-    with pytest.raises(LayoutError, match="shows .* in rows 3.1.0 and 3.1."):
-        loader.memory_chart_row_ids("gfx950")
-
-
 # ---------------------------------------------------------------------------
 # Format rules
 # ---------------------------------------------------------------------------
@@ -222,7 +184,7 @@ def test_a_view_showing_a_metric_twice_is_rejected(monkeypatch):
 def test_block_list_order_does_not_matter(tmp_path):
     data = gfx950_data()
     random.Random(0).shuffle(data["blocks"])
-    assert load_layout(write_layout(tmp_path, data), "gfx950").columns == (
+    assert load_layout(write_layout(tmp_path, data)).columns == (
         Layouts.for_arch("gfx950").columns
     )
 

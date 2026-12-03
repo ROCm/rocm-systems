@@ -23,7 +23,7 @@ import pandas as pd
 
 import utils.analysis_orm as orm
 from config import rocprof_compute_home
-from memory_chart.loader import LAYOUT_VERSION, Layouts, layout_json
+from memory_chart.loader import LAYOUT_VERSION, Layouts
 from pc_sampling.code_object_analysis import (
     CodeObjectSymbol,
     InstructionPipelines,
@@ -104,6 +104,7 @@ from utils.utils_analysis import (
     pass_tables_on_rows,
 )
 from utils.utils_common import (
+    ViewRowIndex,
     get_uuid,
     get_version,
     normalize_filter_to_str_list,
@@ -322,18 +323,48 @@ class SourceFrameCollector:
         })
 
 
+class MetricValueDefinitionCollector:
+    """Creates one workload's metric value definitions as its values name them.
+
+    Each value column of a metric definition gets one definition, with the metric
+    library id that fills it.
+    """
+
+    def __init__(self, gpu_arch: str) -> None:
+        self._view_rows = ViewRowIndex.for_arch(gpu_arch)
+        self._seen: Set[Tuple[str, str]] = set()
+
+    def add(self, metric: orm.MetricDefinition, value_name: str) -> None:
+        """Store the metric library id of a value column of metric, the first time
+        a value names the column; a column that no metric fills gets none."""
+        key = (metric.metric_id, value_name)
+        if key in self._seen:
+            return
+        self._seen.add(key)
+        metric_library_id = self._view_rows.value_metric_id(
+            metric.metric_id, value_name
+        )
+        if metric_library_id is None:
+            return
+        Database.get_session().add(
+            orm.MetricValueDefinition(
+                metric=metric,
+                value_name=value_name,
+                metric_library_id=metric_library_id,
+            )
+        )
+
+
 def memory_chart_layout_extdata(gpu_arch: str) -> Optional[dict[str, Any]]:
-    """The memory chart layout file of *gpu_arch*, with gpu_arch's numeric row ids as
-    metric ids and the format version added; None if it has none.
+    """The memory chart layout file of *gpu_arch* with the format version added; None
+    if it has none.
 
     src/memory_chart/README.md documents the format.
     """
     layout = Layouts.for_arch(gpu_arch)
     if layout is None:
         return None
-    data = layout_json(layout.path, gpu_arch)
-    data["version"] = LAYOUT_VERSION
-    return data
+    return {**layout.source, "version": LAYOUT_VERSION}
 
 
 class db_analysis(OmniAnalyze_Base):
@@ -572,8 +603,12 @@ class db_analysis(OmniAnalyze_Base):
         workload_obj: orm.Workload,
         kernel_objs: dict[KernelKey, orm.Kernel],
     ) -> None:
-        """Add metric definitions and metric values to the database."""
+        """Add metric definitions, their value definitions and metric values to the
+        database."""
         # Add metrics and values - iterate on values, create metrics as needed
+        value_definitions = MetricValueDefinitionCollector(
+            self._runs[workload_path].sys_info.iloc[0]["gpu_arch"]
+        )
         metrics_info_dict = {
             row.metric_id: row
             for row in self._metrics_info_data_per_workload.get(
@@ -615,6 +650,7 @@ class db_analysis(OmniAnalyze_Base):
                 )
                 Database.get_session().add(metric_objs[value.metric_id])
 
+            value_definitions.add(metric_objs[value.metric_id], value.value_name)
             # Add kernel-level metric value
             Database.get_session().add(
                 orm.KernelMetricValue(
@@ -636,6 +672,7 @@ class db_analysis(OmniAnalyze_Base):
                 )
                 continue
 
+            value_definitions.add(metric_objs[value.metric_id], value.value_name)
             Database.get_session().add(
                 orm.WorkloadMetricValue(
                     metric=metric_objs[value.metric_id],

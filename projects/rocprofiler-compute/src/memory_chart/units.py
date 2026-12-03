@@ -11,11 +11,12 @@ on a chart has a unit with no rule here.
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Union
+from typing import Any, Dict, Literal, Mapping, Optional, TypeVar, Union
 
-from utils.utils_common import metric_ids_by_name
+from utils.utils_common import ViewRowIndex, metric_ids_by_name
 
 UnitKind = Literal["percent", "bandwidth", "count", "value"]
+RowValue = TypeVar("RowValue")
 
 
 @dataclass(frozen=True)
@@ -61,16 +62,31 @@ def display_unit(unit: Optional[str]) -> Optional[DisplayUnit]:
     return DisplayUnit("count", " " + _COUNT_SHORT[match.group(1)])
 
 
-def panel_units(panel_config: dict[str, Any]) -> dict[str, str]:
-    """Metric id -> unit, from a panel config."""
+def panel_units(panel_config: Dict[str, Any], arch: str) -> Dict[str, str]:
+    """Metric library id -> unit, from arch's memory chart panel config."""
     tables = [
         table for source in panel_config["data source"] for table in source.values()
     ]
-    return {
-        metric_id: table["metric"][name]["unit"]
+    units_by_row = {
+        row_id: table["metric"][name]["unit"]
         for table in tables
-        for name, metric_id in metric_ids_by_name(table).items()
+        for name, row_id in metric_ids_by_name(table).items()
         if table["metric"][name].get("unit")
+    }
+    return by_metric_id(units_by_row, arch)
+
+
+def by_metric_id(by_row_id: Mapping[str, RowValue], arch: str) -> Dict[str, RowValue]:
+    """Return memory chart entries by numeric row id, such as "3.1.0", keyed by the
+    metric library id that each row of arch's views shows instead.
+
+    Each row of a memory chart view shows one metric.
+    """
+    view_rows = ViewRowIndex.for_arch(arch)
+    return {
+        metric_id: entry
+        for row_id, entry in by_row_id.items()
+        for metric_id in view_rows.metric_ids_of(row_id)
     }
 
 
