@@ -192,8 +192,8 @@ def memory_chart_values(arch: str) -> Dict[str, float]:
 
 
 def memory_chart_text(arch, values=None, membw=None) -> str:
-    """Plain-text terminal chart for a memory chart arch, by default with
-    memory_chart_values."""
+    """Plain-text terminal chart for a memory chart arch (a trailing x, as in
+    gfx115x, stands for the GPU family), by default with memory_chart_values."""
     if values is None:
         values = memory_chart_values(arch)
     return strip_ansi(
