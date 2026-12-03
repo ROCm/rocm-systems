@@ -3248,6 +3248,7 @@ TEST(RcclDdaTierThresholds, IpcBankedScratchFitsTheArchCaps)
     {
         const rcclArchThresholds* t = rcclGetArchThresholds(arch);
         ASSERT_NE(t, nullptr);
+        EXPECT_TRUE(t->ddaIpcBankedScratch);
         auto cap = [t](int f) { return std::max(t->ddaVmmMax[f], t->ddaVmmMaxGraph[f]); };
         for (int f : {ncclFuncAllReduce, ncclFuncReduceScatter, ncclFuncAlltoAll})
         {
