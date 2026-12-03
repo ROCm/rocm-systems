@@ -72,6 +72,14 @@ def _make_arch_config(panels: list[tuple[int, dict[str, Any]]]) -> schema.ArchCo
     return ac
 
 
+def _tables_of_rows(row_ids: list[str]) -> list[int]:
+    """Return the table config ids of numeric row ids, e.g. [202] for ["2.2.7"]."""
+    return sorted({
+        int(row_id.split(".")[0]) * 100 + int(row_id.split(".")[1])
+        for row_id in row_ids
+    })
+
+
 def _sys_info() -> dict[str, Any]:
     return {"total_l2_chan": 4}
 
@@ -268,10 +276,7 @@ class TestBuildDfs:
         it, as typing those row ids does; only the row ids warn."""
         warning = common.patch_console(monkeypatch, "utils.utils_common", "warning")
         rows = ViewRowIndex.for_arch("gfx942").rows_of("compute.salu_util")
-        tables = {
-            int(block) * 100 + int(table)
-            for block, table, _ in (row.split(".") for row in rows)
-        }
+        tables = _tables_of_rows(rows)
         by_id, by_rows = schema.ArchConfig(), schema.ArchConfig()
         for ac, tokens in ((by_id, ["compute.salu_util"]), (by_rows, rows)):
             ac.panel_configs = arch_panel_configs("gfx942")
@@ -282,8 +287,8 @@ class TestBuildDfs:
                 profiling_config={},
                 arch="gfx942",
             )
-        assert len(rows) > 1 and tables <= set(by_id.dfs)
-        assert [len(by_id.dfs[table]) for table in sorted(tables)] == [1] * len(tables)
+        assert len(rows) > 1 and set(tables) <= set(by_id.dfs)
+        assert [len(by_id.dfs[table]) for table in tables] == [1] * len(tables)
         assert {table: df.to_dict() for table, df in by_id.dfs.items()} == {
             table: df.to_dict() for table, df in by_rows.dfs.items()
         }
