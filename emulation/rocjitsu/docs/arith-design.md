@@ -17,6 +17,11 @@ and results are written through destination pointers supplied by the caller.
 The user explicitly chooses between loose and bit-exact semantics through the
 [semantics control](#one-semantics-control).
 
+Graphics arithmetic includes interpolation, BVH intersection and image LOD queries.
+Rocjitsu supplies decoded operands, fetched node bytes or captured quad gradients;
+resource validation, image-memory operations, texture sampling and format decoding
+remain in the VM. LOD footprint arithmetic is shared with the sampler.
+
 Entry points are reentrant. Concurrent calls may share read-only operands, but
 execution is not guaranteed to be correct if one call writes storage that another
 concurrent call reads or writes.
@@ -24,11 +29,13 @@ concurrent call reads or writes.
 Calls use no threading or synchronization primitives, allocate no dynamic memory,
 and make no system calls. They never explicitly change the CPU FP environment,
 including rounding modes, denormal flushing, or exception controls. Ordinary
-arithmetic may raise sticky exception flags.
+arithmetic may raise sticky exception flags. The same no-mutation contract applies
+to all rocjitsu production code; see [the host FP contract](style.md#host-floating-point-environment).
 
 The library assumes the CPU's default floating-point environment: nearest-even
 rounding, denormal flushing disabled, and exceptions masked. Results are not
-guaranteed to be correct under a nondefault environment.
+guaranteed to be correct under a nondefault environment. The rest of rocjitsu makes
+the same assumption.
 
 The caller explicitly selects the CPU feature level through each entry point's
 `flags` argument, enabling internal SIMD paths such as AVX-512. Instruction calls
@@ -116,7 +123,8 @@ The [common header](../lib/arith/include/rj_arith/detail/rj_arith_common.h) defi
 
 Calls return `RJ_ARITH_SUCCESS` or an error distinguishing invalid controls,
 unsupported numerical semantics, unsupported FP status, and unsupported register
-effects. Errors leave all outputs unchanged, including FP status storage.
+effects. Host `errno` is not part of this interface. Errors leave all outputs
+unchanged, including FP status storage.
 Reserved semantics are rejected even for empty EXEC. Valid operand storage is
 an unchecked caller precondition unless the instruction explicitly permits null.
 
@@ -151,12 +159,20 @@ Mode 7 is a temporary, instruction-specific policy outside the ordered modes.
 Each entry point selects the arithmetic and FP status policy matching rocjitsu's
 previous behavior. This can retain instruction-specific details beyond the
 other modes, such as rounding FP16 results before applying OMOD.
-FP32 MUL retains rocjitsu's inherited numerical and exception-classification
-models inside the library for Compatibility; explicit mode 3 uses its separately
-qualified reporting domain. Gfx12 binary arithmetic and selection likewise own
-their inherited Compatibility causes in the library. Their status storage must
-be valid when these policies report. Gfx1250 selection has a separate entry-point
-suffix because its inherited Compatibility policy does not report causes.
+FP32 MUL retains rocjitsu's inherited numerical model for Compatibility and reports
+one hardware-fitted exception classifier in every guest mode, shared with explicit
+mode 3 inside its separately qualified reporting domain; gfx1250 MUL keeps the
+inherited range-only classifier because the shared rule has no capture there. Gfx12
+binary arithmetic and selection likewise own their inherited Compatibility causes in
+the library. Their status storage must be valid when these policies report. Gfx1250
+selection has a separate entry-point suffix because its inherited Compatibility
+policy does not report causes.
+
+Overflow and underflow causes for scalar arithmetic and conversions, FP32 MUL and
+FP16 FMA share one rule fitted to gfx1201 captures: the significand is rounded with the
+guest rounding mode and an unbounded exponent, and the result overflows or is tiny by
+that rounding, not by its stored encoding. A product stored as the minimum normal still
+raises UNDERFLOW when the unbounded rounding stays below it.
 
 Gfx12 scalar FP Compatibility computes the inherited numerical result and FP
 status inside the library; the VM commits the destination and raises guest traps.
@@ -171,10 +187,11 @@ floating-point compares on NaN. The comparison library owns the inherited
 Compatibility reporting gate: a nonfinite selected operand enables signaling
 causes across the wave, including denormal pairs in the other Wave64 half.
 The simulator only commits the comparison mask and causes.
-Dual FP32 arithmetic slots share the wave’s
-
-exception flags. Explicit numeric-only modes suppress these additional flags.
-rocjitsu's [`arithmetic.semantics`](configuration.md#cpu-arithmetic-policy)
+Dual FP32 arithmetic slots share the wave's exception flags. Gfx12 dual MUL
+owns its inherited FMA-style Compatibility classifier inside the library,
+including guest rounding and denormal controls; its VM adapter commits only
+results and causes. Explicit numeric-only modes suppress these additional flags.
+Rocjitsu's [`arithmetic.semantics`](configuration.md#cpu-arithmetic-policy)
 setting maps directly to these modes and defaults to compatibility. Its string
 values are the lowercase constant names without `RJ_ARITH_SEMANTICS_`.
 [Instruction coverage](../lib/arith/COVERAGE.md) describes the migrated families.
@@ -229,6 +246,72 @@ SIMD and scalar paths implement the same contract. Scalar fallbacks handle value
 outside a fast path without unnecessarily discarding SIMD work for other lanes.
 Reporting and non-reporting modes share arithmetic, with FP status calculations
 performed only when requested. EXEC masks generally control stores, not computation.
+
+### ISA-specific implementation boundaries
+
+CPU backends are compiled separately. Externally linkable implementation helpers
+carry their CPU tier in a namespace or name; runtime standard-library definitions
+must not be emitted from these objects. The Debug symbol audit checks both rules.
+
+Models shared with VM memory operations stay behind an out-of-line arithmetic
+interface, such as the internal sampler helpers in
+[`image_footprint.h`](../lib/arith/include/rj_arith/detail/image_footprint.h).
+The VM does not instantiate the library's ISA-specific implementation headers.
+
+### When a speedup justifies more code
+
+An extra code path must earn its size and complexity through speedup. The same
+trade-off applies within a path, for example when unrolling a loop.
+
+#### CPU paths
+
+`RJ_ARITH_CPU_*` paths implement equivalent behavior. Always keep
+`RJ_ARITH_CPU_BASELINE` as a simple reference for even the oldest supported
+CPUs. Its speed is secondary, and it never needs extra complexity for speed.
+
+Benchmark each additional path against the implementation dispatch would select
+without it, on the same host with the same inputs and requested semantics. If
+a Zen 4 host would fall back to V3 for that entry point, compare against V3.
+
+Run `rj_arith_benchmark > results.csv` to obtain the measurements. The CSV's
+`Speedup` column compares against scalar, not against the path being replaced.
+For a V4 path that otherwise falls back to V3, divide V3 `ns/wave` by V4
+`ns/wave`, matching the instruction, requested semantics, variant and input kind.
+A V4 speedup above 1.2x against scalar does not establish a 1.2x gain over V3.
+
+Use these thresholds as guidelines. Raise borderline cases and exceptions for
+discussion.
+
+- **Dense WMMA/MFMA and other typically performance-critical instructions.**
+  Unless a different threshold applies, generally omit paths below 1.1x speedup,
+  discuss 1.1x through 1.2x, and keep paths above 1.2x.
+- **Sparse WMMA/MFMA.** Less frequent use raises the discussion range to
+  1.2x–1.4x. For both dense and sparse WMMA/MFMA, the thresholds apply across
+  element types and tile shapes.
+- **Other instructions.** Adjust the threshold to the instruction's importance
+  in real workloads. For rarely performance-critical operations such as sine
+  and cosine, use at least 2x.
+
+`RJ_ARITH_CPU_X86_64_V3` is the effective baseline for many older CPUs. With
+no feature level between V3 and baseline x86-64, V3 should readily clear the
+usual thresholds.
+
+`RJ_ARITH_CPU_X86_64_V4` plays a narrower role between V3 and
+`RJ_ARITH_CPU_X86_64_ZEN4`. Use V4 when it lets older CPUs run the same
+AVX-512 code. Require Zen 4 features when they help. Keeping both paths for
+the same instruction and semantics should be rare and warrants discussion.
+
+#### Semantics paths
+
+A stricter implementation already satisfies the looser semantics contract, so a
+separate looser path must justify its cost with a speedup. Benchmark the same
+request with and without the looser path, applying the same instruction-specific
+thresholds used for CPU paths. Share common arithmetic when both paths earn
+their place.
+
+To isolate the gain from looser semantics, compare reasonably optimized paths
+at the same CPU feature level. If dispatch falls back to a different level,
+the measured gain includes both CPU specialization and the change in semantics.
 
 ## Testing
 

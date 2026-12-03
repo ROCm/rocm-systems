@@ -44,6 +44,12 @@ THE SOFTWARE.
  * decodable image. The second property is what catches over-acceptance, which
  * a corpus of valid images alone can never detect.
  *
+ * The crop regression test (TestCropMatchesFullDecode) decodes 64x64 4:2:0,
+ * 4:2:2 and 4:4:0 images in every output format, in full and with crop
+ * rectangles whose left or top edge is odd, and checks that each crop matches
+ * the same region of the full decode. It is skipped when the decoder crops
+ * while decoding (hw_roi_decode in RocJpegDecodeCaps).
+ *
  * The class also hosts a two-GPU regression test (TestCrossDeviceDecode). It
  * checks that a decode is finished on the handle's device whatever the calling
  * thread's current device is, and that the thread's current device is left
@@ -54,6 +60,17 @@ THE SOFTWARE.
  * integrated GPU that rocJPEG has no kernels for, only the direction with the
  * handle on the discrete GPU tests anything, and that GPU may be the first or
  * the last device. A direction whose handle device cannot decode is skipped.
+ *
+ * TestCreateKeepsCurrentDevice, also skipped unless at least two GPUs are
+ * visible, checks that rocJpegCreate leaves the calling thread's current
+ * device unchanged, whether it succeeds or fails, in both directions and from
+ * a new thread that never selected a device.
+ *
+ * It also checks the chroma of images with an odd width or height
+ * (TestOddDimensionChroma): rocJpegGetImageInfo must report the chroma sizes
+ * rounded up, the YUV planar output must fill planes of those sizes, including
+ * the last chroma row or column, which covers only the last image row or
+ * column, and no output may write past the sizes the documentation gives.
  */
 class RocJpegApiNegativeTests {
     public:
@@ -69,10 +86,14 @@ class RocJpegApiNegativeTests {
         int TestInvalidGetImageInfo();
         int TestInvalidDecode();
         int TestInvalidDecodeBatched();
+        int TestUnsupportedSamplingDecode();
         int TestInvalidGetErrorName();
         int TestInvalidGetDecoderCaps();
         int TestStreamParseFuzz();
+        int TestCropMatchesFullDecode();
+        int TestCreateKeepsCurrentDevice();
         int TestCrossDeviceDecode();
+        int TestOddDimensionChroma();
 
         /**
          * @brief Parses a stream out of an exactly sized heap allocation.
@@ -116,11 +137,18 @@ class RocJpegApiNegativeTests {
          * the reference is blank), the comparisons would test nothing, so this
          * direction is skipped instead.
          *
+         * The reference handle is created with handle_device current, and the
+         * other handles with caller_device current, so the comparisons also
+         * catch a handle that rocJpegCreate set up on caller_device instead of
+         * handle_device. Every rocJpegCreate must leave the current device
+         * unchanged, even in a direction that is then skipped.
+         *
          * @param handle_device The device the decoder handles are created on.
          * @param caller_device The current device of the threads that decode.
-         * @return EXIT_SUCCESS when every decode succeeds, matches the reference and
-         *         leaves its thread on caller_device, or when the direction is
-         *         skipped; EXIT_FAILURE otherwise.
+         * @return EXIT_SUCCESS when every rocJpegCreate leaves the current device
+         *         unchanged and either every decode succeeds, matches the
+         *         reference and leaves its thread on caller_device, or the
+         *         direction is skipped; EXIT_FAILURE otherwise.
          */
         int CheckCrossDeviceDecode(int handle_device, int caller_device);
 

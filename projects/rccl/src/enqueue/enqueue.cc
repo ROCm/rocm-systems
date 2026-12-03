@@ -422,18 +422,20 @@ static void finishPlan(struct ncclComm* comm, struct ncclKernelPlan* plan) {
     if (op) channelUbound = c + 1;
   }
 
-  // hasProfilerOps gates the captured host callback for KernelCh-only plans.
-  for (struct ncclTaskColl* ct = ncclIntruQueueHead(&plan->collTaskQueue); ct != nullptr; ct = ct->next) {
-    if (ct->eActivationMask & ncclProfileKernelCh) {
-      plan->hasProfilerOps = true;
-      break;
-    }
-  }
-  if (!plan->hasProfilerOps) {
-    for (struct ncclTaskP2p* pt = ncclIntruQueueHead(&plan->p2pTaskQueue); pt != nullptr; pt = pt->next) {
-      if (pt->eActivationMask & ncclProfileKernelCh) {
+  if (ncclProfilerPluginLoaded()) {
+    // hasProfilerOps gates the captured host callback for KernelCh-only plans.
+    for (struct ncclTaskColl* ct = ncclIntruQueueHead(&plan->collTaskQueue); ct != nullptr; ct = ct->next) {
+      if (ct->eActivationMask & ncclProfileKernelCh) {
         plan->hasProfilerOps = true;
         break;
+      }
+    }
+    if (!plan->hasProfilerOps) {
+      for (struct ncclTaskP2p* pt = ncclIntruQueueHead(&plan->p2pTaskQueue); pt != nullptr; pt = pt->next) {
+        if (pt->eActivationMask & ncclProfileKernelCh) {
+          plan->hasProfilerOps = true;
+          break;
+        }
       }
     }
   }
@@ -611,6 +613,34 @@ ncclResult_t ncclValidateCollConfigLaunchCompletionEvents(struct ncclComm* comm)
   if (comm->planner.nCollConfigLaunchCompletionEvents > 1) {
     WARN("Only one launch-completion event may be provided in one NCCL group");
     return ncclInvalidUsage;
+  }
+  return ncclSuccess;
+}
+
+// Direct AllGather is lowered to per-peer sends, so no collective task is costed and
+// ncclGroupSimulateEnd leaves estimatedTime at the initializer (-1). Estimate the
+// AllGather the caller issued. This runs only for a simulation, on a stack task
+// the planner does not launch, so the algorithm that actually runs stays Direct.
+static ncclResult_t rcclSimulateDirectAllGather(struct ncclComm* comm, ncclSimInfo_t* simInfo) {
+  if (simInfo == nullptr || simInfo->estimatedTime >= 0.0f) return ncclSuccess;
+  for (int peer = 0; peer < comm->nRanks; peer++) {
+    for (struct ncclTaskP2p* p2p = ncclIntruQueueHead(&comm->planner.peers[peer].sendQueue); p2p != nullptr;
+         p2p = p2p->next) {
+      if (p2p->collAPI != ncclFuncAllGather || p2p->count == 0) continue;
+      struct ncclTaskColl task = {};
+      task.func = ncclFuncAllGather;
+      task.sendbuff = p2p->buff;
+      task.count = p2p->count;
+      task.datatype = p2p->datatype;
+      task.opHost = ncclSum;
+      task.minCTAs = comm->config.minCTAs;
+      task.maxCTAs = comm->config.maxCTAs;
+      task.nvlsCTAs = comm->config.nvlsCTAs;
+      task.cgaClusterSize = comm->config.cgaClusterSize;
+      task.CTAPolicy = comm->config.CTAPolicy;
+      int nvlsSupport = ncclNvlsTransportEnabled(comm) ? 1 : 0;
+      return getAlgoInfo(comm, &task, /*collNetSupport=*/0, nvlsSupport, /*numPipeOps=*/1, simInfo);
+    }
   }
   return ncclSuccess;
 }
@@ -871,6 +901,7 @@ ncclResult_t ncclPrepareTasks(struct ncclComm* comm, bool* algoNeedConnect, bool
     }
   }
 
+  NCCLCHECK(rcclSimulateDirectAllGather(comm, simInfo));
   return ncclSuccess;
 }
 
@@ -1477,6 +1508,7 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
   int connIndex[2] = {p2pTasks[0] ? rcclP2pTaskConnIndex(comm, p2pTasks[0]->collAPI, recvRank) : 1,
                       p2pTasks[1] ? rcclP2pTaskConnIndex(comm, p2pTasks[1]->collAPI, sendRank) : 1};
   bool selfSend = (sendRank == comm->rank);
+  const bool profileP2p = ncclProfilerPluginLoaded();
   // recv: dir=0, send: dir=1
   void* addrs[2] = {recvAddr, sendAddr};
   ssize_t bytes[2] = {recvBytes, sendBytes};
@@ -1822,9 +1854,11 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
     a2aMinPeers = comm->p2pA2aMinPeers;
     a2aMaxPeers = comm->p2pA2aMaxPeers;
   }
-  ++plan->p2pPairCounter;
-  for (int i = 0; i < 2; i++) {
-    if (p2pTasks[i]) p2pTasks[i]->p2pPairId = plan->p2pPairCounter;
+  if (profileP2p) {
+    ++plan->p2pPairCounter;
+    for (int i = 0; i < 2; i++) {
+      if (p2pTasks[i]) p2pTasks[i]->p2pPairId = plan->p2pPairCounter;
+    }
   }
   for (int part = 0; part < nChannelsMax; part++) {
     int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer, comm->nNodes,
@@ -1832,8 +1866,10 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
     plan->channelMask.masks[channelId / 64] |= uint64_t(1) << (channelId % 64);
     // Each direction uses its first nChannels[dir] parts; track per-direction
     // channels so the profiler emits KernelCh per direction (see profiler.cc).
-    for (int i = 0; i < 2; i++)
-      if (part < nChannels[i]) p2pDirChannelMask[i] |= uint64_t(1) << channelId;
+    if (profileP2p) {
+      for (int i = 0; i < 2; i++)
+        if (part < nChannels[i]) p2pDirChannelMask[i] |= uint64_t(1) << channelId;
+    }
     // Add batch first.
     int funcIdx = ncclDevFuncId_P2p(useLL128SendRecv);
     if (funcIdx < 0) {
@@ -1893,8 +1929,10 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
       }
     }
   }
-  for (int i = 0; i < 2; i++) {
-    if (p2pTasks[i]) p2pTasks[i]->channelMask = p2pDirChannelMask[i];
+  if (profileP2p) {
+    for (int i = 0; i < 2; i++) {
+      if (p2pTasks[i]) p2pTasks[i]->channelMask = p2pDirChannelMask[i];
+    }
   }
 cleanup:
   free(handles[0]);
@@ -2460,6 +2498,7 @@ static ncclResult_t addPersistentPlanRef(struct ncclComm* comm, struct ncclCudaG
 }
 
 NCCL_PARAM(GraphStreamOrdering, "GRAPH_STREAM_ORDERING", NCCL_CONFIG_UNDEF_INT);
+RCCL_PARAM(AddonDoneEventOrdering, "ADDON_DONE_EVENT_ORDERING", 1);
 
 namespace {
 enum ncclImplicitOrder {
@@ -2473,6 +2512,65 @@ static bool ncclGraphStreamOrderingSerialize(struct ncclComm* comm) {
   return comm->config.graphStreamOrdering != 0;
 }
 } // namespace
+
+static ncclResult_t getImplicitOrder(enum ncclImplicitOrder* mode, struct ncclComm* comm, bool capturing,
+                                     int driver = -1) {
+  if (comm->config.launchOrderImplicit == 1) {
+#if !defined(__HIP_PLATFORM_AMD__) || !defined(__HIPCC__)
+    if (driver < 0) {
+      NCCLCHECK(ncclCudaDriverVersion(&driver));
+    }
+    if (capturing && driver < 12090) {
+      *mode = ncclImplicitOrderSerial;
+      return ncclSuccess;
+    }
+    *mode = 12030 <= std::min<int>(CUDART_VERSION, driver) ? ncclImplicitOrderLaunch : ncclImplicitOrderSerial;
+#else
+    *mode = ncclImplicitOrderSerial;
+#endif
+    return ncclSuccess;
+  }
+  *mode = ncclImplicitOrderNone;
+  return ncclSuccess;
+}
+
+// The launchOrder halves of an implicitly ordered launch, shared by kernel plans (ncclLaunchPrepare /
+// ncclLaunchFinish) and addon launches. A capture with GRAPH_STREAM_ORDERING=0 (useLaunchStream) is
+// ordered through the graph origin and acquires nothing. Otherwise context->launchOrder is acquired and the
+// caller owes ncclStrongStreamRelease on it, including when the launch fails. `acquired` may be null for a
+// caller that releases on !useLaunchStream instead, as ncclLaunchFinish does.
+static ncclResult_t implicitOrderPrepare(struct ncclComm* comm, struct ncclCudaGraph graph, bool useLaunchStream,
+                                         cudaStream_t stream, bool* acquired) {
+  cudaStream_t launchOrder;
+  if (useLaunchStream) {
+    launchOrder = graph.origin;
+  } else {
+    // Concurrent access is required under capture. Outside it, concurrency would break the deterministic
+    // program order of launches.
+    NCCLCHECK(ncclStrongStreamAcquire(graph, &comm->context->launchOrder, /*concurrent=*/ncclCudaGraphValid(graph),
+                                      &launchOrder));
+    if (acquired) *acquired = true;
+  }
+  if (launchOrder != stream) {
+    NCCLCHECK(ncclStreamWaitStream(stream, launchOrder, comm->sharedRes->scratchEvent));
+  }
+  return ncclSuccess;
+}
+
+// `event` marks the point the next launch on this device must wait for: the launch event under
+// ncclImplicitOrderLaunch, an event recorded after the work under ncclImplicitOrderSerial.
+static ncclResult_t implicitOrderFinish(struct ncclComm* comm, struct ncclCudaGraph graph, bool useLaunchStream,
+                                        cudaEvent_t event) {
+  cudaStream_t launchOrder;
+  if (useLaunchStream) {
+    launchOrder = graph.origin;
+  } else {
+    NCCLCHECK(ncclStrongStreamAcquiredWorkStream(graph, &comm->context->launchOrder,
+                                                 /*concurrent=*/ncclCudaGraphValid(graph), &launchOrder));
+  }
+  CUDACHECK(cudaStreamWaitEvent(launchOrder, event, 0));
+  return ncclSuccess;
+}
 
 // GRAPH_STREAM_ORDERING=0: makes a capture on the graph origin wait on serialEvent via
 // hipEventWaitExternal, which HIP allows on the origin stream during capture. That wait is what
@@ -2526,9 +2624,13 @@ static ncclResult_t rcclAddonCaptureOrderEnd(struct ncclComm* comm, cudaStream_t
 ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, struct rcclAddonLaunchState* state) {
   state->savedDev = -1;
   state->eventOffered = false;
+  state->doneEventOrdering = rcclParamAddonDoneEventOrdering() != 0;
   state->capturing = false;
   state->deviceStreamAcquired = false;
   state->deviceStream = nullptr;
+  state->launchOrderAcquired = false;
+  state->implicitOrdered = false;
+  state->implicitUseLaunchStream = false;
   comm->addonStopEvent = nullptr;
 
   CUDACHECK(hipGetDevice(&state->savedDev));
@@ -2541,7 +2643,7 @@ ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, st
   NCCLCHECK(ncclCudaGetCapturingGraph(&state->graph, stream, comm->config.graphUsageMode));
   state->capturing = ncclCudaGraphValid(state->graph);
 
-  if (streamChanged && !state->capturing) {
+  if (state->doneEventOrdering && streamChanged && !state->capturing) {
     // doneEvent may carry a node from another capture or from outside one, and waiting on such an
     // event inside a capture breaks capture isolation, so a captured stream gets no edge here and is
     // ordered through deviceStream below instead, as native captured launches are.
@@ -2552,9 +2654,19 @@ ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, st
   // records instead, exactly as the native general path does.
   if (state->capturing) {
     NCCLCHECK(rcclAddonCaptureOrderBegin(comm, stream, state));
-  } else {
+  } else if (state->doneEventOrdering) {
     state->eventOffered = true;
     comm->addonStopEvent = comm->doneEvent;
+  }
+
+  // Without this an addon kernel would bypass the per-device order the other communicators rely on.
+  enum ncclImplicitOrder implicitOrder;
+  NCCLCHECK(getImplicitOrder(&implicitOrder, comm, state->capturing));
+  if (implicitOrder != ncclImplicitOrderNone) {
+    state->implicitOrdered = true;
+    state->implicitUseLaunchStream = state->capturing && !ncclGraphStreamOrderingSerialize(comm);
+    NCCLCHECK(implicitOrderPrepare(comm, state->graph, state->implicitUseLaunchStream, stream,
+                                   &state->launchOrderAcquired));
   }
 
   return ncclSuccess;
@@ -2569,18 +2681,36 @@ ncclResult_t rcclAddonLaunchEnd(struct ncclComm* comm, cudaStream_t stream,
   comm->addonStopEvent = nullptr;
 
   if (result == ncclSuccess) {
-    if (!taken) {
+    if (state.doneEventOrdering && !taken) {
       CUDACHECKGOTO(hipEventRecord(comm->doneEvent, stream), result, release);
     }
-    // The tag advances however the event was recorded: it is what tells the next collective on
-    // another stream that an edge is needed.
-    comm->lastStreamTag = ncclStreamTag(stream);
+    // lastStreamTag is what makes a later launch on another stream wait on doneEvent. Advance it
+    // only when this launch recorded (or fused a record into) that event. With ordering disabled
+    // the event does not cover this addon work, so leaving the tag alone keeps the next native
+    // stream-change wait from blocking on an unrelated older record; the application must order
+    // a native collective after this addon one itself.
+    if (state.doneEventOrdering) {
+      comm->lastStreamTag = ncclStreamTag(stream);
+    }
     if (state.capturing) {
       NCCLCHECKGOTO(rcclAddonCaptureOrderEnd(comm, stream, state), result, release);
+    }
+    if (state.implicitOrdered) {
+      // An addon launch has no launch-completion event, so it is always ordered Serial: the next launch on
+      // this device waits for this one to finish.
+      CUDACHECKGOTO(cudaEventRecord(comm->sharedRes->scratchEvent, stream), result, release);
+      NCCLCHECKGOTO(implicitOrderFinish(comm, state.graph, state.implicitUseLaunchStream,
+                                        comm->sharedRes->scratchEvent),
+                    result, release);
     }
   }
 
 release:
+  if (state.launchOrderAcquired) {
+    ncclResult_t releaseRes =
+        ncclStrongStreamRelease(state.graph, &comm->context->launchOrder, /*concurrent=*/state.capturing);
+    if (result == ncclSuccess) result = releaseRes;
+  }
   if (state.deviceStreamAcquired) {
     ncclResult_t releaseRes = ncclStrongStreamRelease(state.graph, &comm->sharedRes->deviceStream,
                                                       /*concurrent=*/false);
@@ -2595,27 +2725,6 @@ release:
     }
   }
   return result;
-}
-
-static ncclResult_t getImplicitOrder(enum ncclImplicitOrder* mode, struct ncclComm* comm, bool capturing,
-                                     int driver = -1) {
-  if (comm->config.launchOrderImplicit == 1) {
-#if !defined(__HIP_PLATFORM_AMD__) || !defined(__HIPCC__)
-    if (driver < 0) {
-      NCCLCHECK(ncclCudaDriverVersion(&driver));
-    }
-    if (capturing && driver < 12090) {
-      *mode = ncclImplicitOrderSerial;
-      return ncclSuccess;
-    }
-    *mode = 12030 <= std::min<int>(CUDART_VERSION, driver) ? ncclImplicitOrderLaunch : ncclImplicitOrderSerial;
-#else
-    *mode = ncclImplicitOrderSerial;
-#endif
-    return ncclSuccess;
-  }
-  *mode = ncclImplicitOrderNone;
-  return ncclSuccess;
 }
 
 static bool ncclPlanCanScheduleP2p(struct ncclKernelPlan* plan) {
@@ -2773,7 +2882,7 @@ ncclResult_t ncclLaunchPrepare(struct ncclComm* comm) {
 #endif
 
     cudaStream_t launchStream = planner->streams->stream;
-    cudaStream_t deviceStream, launchOrder;
+    cudaStream_t deviceStream;
     bool capturing = ncclCudaGraphValid(planner->capturingGraph);
     bool useLaunchStream = capturing && !ncclGraphStreamOrderingSerialize(comm);
 
@@ -2811,20 +2920,9 @@ ncclResult_t ncclLaunchPrepare(struct ncclComm* comm) {
     NCCLCHECKGOTO(getImplicitOrder(&implicitOrder, comm, capturing), result, failure);
 
     if (implicitOrder != ncclImplicitOrderNone) {
-      // userStream[0] waits on per-device (context) launchOrder. Concurrent strong stream access is
-      // required if this is a graph capture, non-captured cannot be concurrent because that would violate
-      // deterministic program order of launches.
-      bool concurrent = capturing;
-      if (useLaunchStream) {
-        launchOrder = planner->capturingGraph.origin;
-      } else {
-        NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, &comm->context->launchOrder, concurrent,
-                                              &launchOrder),
-                      result, failure);
-      }
-      if (launchOrder != launchStream) {
-        NCCLCHECKGOTO(ncclStreamWaitStream(launchStream, launchOrder, comm->sharedRes->scratchEvent), result, failure);
-      }
+      // userStream[0] waits on per-device (context) launchOrder; ncclLaunchFinish releases it.
+      NCCLCHECKGOTO(implicitOrderPrepare(comm, planner->capturingGraph, useLaunchStream, launchStream, nullptr),
+                    result, failure);
     }
 
     if (!persistent && comm->sharedRes->persistentRefs)
@@ -3116,7 +3214,7 @@ ncclResult_t ncclLaunchFinish(struct ncclComm* comm) {
     bool capturing = ncclCudaGraphValid(planner->capturingGraph);
     bool useLaunchStream = capturing && !ncclGraphStreamOrderingSerialize(comm);
     cudaStream_t launchStream = planner->streams->stream; // First user stream gets launch
-    cudaStream_t deviceStream, launchOrder;
+    cudaStream_t deviceStream;
     cudaEvent_t finishedEvent = comm->sharedRes->scratchEvent;
 
     if (comm->workFifoProduced - comm->workFifoProducedLastRecorded > comm->workFifoBytes / 8) {
@@ -3164,25 +3262,19 @@ ncclResult_t ncclLaunchFinish(struct ncclComm* comm) {
     enum ncclImplicitOrder implicitOrder;
     NCCLCHECK(getImplicitOrder(&implicitOrder, comm, capturing));
     if (implicitOrder != ncclImplicitOrderNone) {
-      // As in ncclLaunchPrepare, strong stream can be non-concurrent when non-captured.
-      bool concurrent = capturing;
       // Incorporate launch event into per-device (context) launch order.
       // NOTE: launchOrder cannot be eliminated even when NCCL_GRAPH_STREAM_ORDERING=0.
       // comm->sharedRes->launchEvent is filled by CUDA via CU_LAUNCH_ATTRIBUTE_LAUNCH_COMPLETION_EVENT
       // when cuLaunchKernelEx returns. Users cannot query a stream for the launch event of its last
       // kernel, so this ordering dependency can never be delegated to the user's stream.
-      if (useLaunchStream) {
-        launchOrder = planner->capturingGraph.origin;
-      } else {
-        NCCLCHECK(ncclStrongStreamAcquiredWorkStream(planner->capturingGraph, &comm->context->launchOrder, concurrent,
-                                                     &launchOrder));
-      }
       // If we don't have launch events (requires CUDA 12.3) then just use completion event (serialize execution).
-      CUDACHECK(cudaStreamWaitEvent(
-        launchOrder, implicitOrder == ncclImplicitOrderLaunch ? comm->sharedRes->launchEvent : finishedEvent));
+      NCCLCHECK(implicitOrderFinish(
+        comm, planner->capturingGraph, useLaunchStream,
+        implicitOrder == ncclImplicitOrderLaunch ? comm->sharedRes->launchEvent : finishedEvent));
       if (!useLaunchStream) {
         // Release launchOrder as acquired in ncclLaunchPrepare()
-        NCCLCHECK(ncclStrongStreamRelease(planner->capturingGraph, &comm->context->launchOrder, concurrent));
+        NCCLCHECK(ncclStrongStreamRelease(planner->capturingGraph, &comm->context->launchOrder,
+                                          /*concurrent=*/capturing));
       }
     }
     if (!useLaunchStream) {
@@ -3596,6 +3688,17 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
     NCCLCHECK(comm->tuner->getCollInfo(comm->tunerContext, info->func, nBytes, numPipeOps, (float**)collCostTable,
                                        NCCL_NUM_ALGORITHMS, NCCL_NUM_PROTOCOLS, regBuff, &nMaxChannels));
     NCCLCHECK(topoGetAlgoInfo(comm, info, nBytes, (float**)collCostTable, simInfo));
+    // The CSV tuner forces its choice by writing 0 into that cost-table cell. The 0
+    // selects the algorithm; it is not the cost model's time. Report that time.
+    // updateCollCostTable also stores 0, and does not ask the model, for one rank
+    // and for any collective at or past NCCL_NUM_FUNCTIONS. The bandwidth tables
+    // have that many rows, so those 0s stay 0.
+    if (simInfo != nullptr && simInfo->estimatedTime == 0.0f && comm->nRanks > 1 &&
+        (int)info->func < NCCL_NUM_FUNCTIONS) {
+      float modelTime = NCCL_ALGO_PROTO_IGNORE;
+      NCCLCHECK(ncclTopoGetAlgoTime(comm, info->func, info->algorithm, info->protocol, nBytes, numPipeOps, &modelTime));
+      if (modelTime > 0.0f) simInfo->estimatedTime = modelTime;
+    }
   } else {
     NCCLCHECK(topoGetAlgoInfo(comm, info, nBytes, (float**)collCostTable, simInfo));
     // override algo, tree doesn't work with fewer than 64 bytes
@@ -4183,6 +4286,12 @@ static ncclResult_t p2pTaskAppend(struct ncclComm* comm, struct ncclInfo* info, 
   NCCLCHECK(ncclProfilerRecordGroupApiEventState(ncclProfilerGroupStartApiStop));
 
   NCCLCHECK(ncclProfilerStartP2pApiEvent(info, isGraphCaptured));
+  if (isGraphCaptured && info->comm->config.graphUsageMode == 0) {
+    INFO(NCCL_P2P | NCCL_ENV,
+         "Comm config graphUsageMode is set to %d but the user is capturing graphs on the stream. Violating "
+         "graphUsageMode semantics can lead to hangs!",
+         info->comm->config.graphUsageMode);
+  }
 
   struct ncclTaskP2p* p2p = ncclMemoryPoolAlloc<struct ncclTaskP2p>(&comm->memPool_ncclTaskP2p, &comm->memPermanent);
   p2p->func = coll;
@@ -4201,7 +4310,7 @@ static ncclResult_t p2pTaskAppend(struct ncclComm* comm, struct ncclInfo* info, 
                     comm->config.maxCTAs, 1, MAXCHANNELS);
     planner->p2pCollNeedsIsolation |= p2p->maxCTAs < MAXCHANNELS;
   }
-  p2p->launchCompletionEvent = ncclCollConfigGetLaunchCompletionEvent(&info->collConfig);
+  p2p->launchCompletionEvent = info->collConfig.size == 0 ? nullptr : info->collConfig.launchCompletionEvent;
   p2p->eActivationMask = ncclProfilerApiState.eActivationMask;
   p2p->groupApiEventHandle = ncclProfilerApiState.groupApiEventHandle;
   p2p->p2pApiEventHandle = ncclProfilerApiState.p2pApiEventHandle;
@@ -4323,6 +4432,12 @@ static ncclResult_t collTaskAppend(struct ncclComm* comm, struct ncclInfo* info,
   NCCLCHECK(ncclProfilerStartGroupApiEvent(info, isGraphCaptured));
   NCCLCHECK(ncclProfilerRecordGroupApiEventState(ncclProfilerGroupStartApiStop));
   NCCLCHECK(ncclProfilerStartCollApiEvent(info, isGraphCaptured));
+  if (isGraphCaptured && info->comm->config.graphUsageMode == 0) {
+    INFO(NCCL_COLL | NCCL_ENV,
+         "Comm config graphUsageMode is set to %d but the user is capturing graphs on the stream. Violating "
+         "graphUsageMode semantics can lead to hangs!",
+         info->comm->config.graphUsageMode);
+  }
 
   // Plain broadcasts (no user config) use the batched-broadcast (AllGatherV) optimization. A config
   // that sets only the observational profiler tag is schedule-neutral, so admit it too and carry the
@@ -4510,6 +4625,12 @@ static ncclResult_t ceCollTaskAppend(struct ncclComm* comm, struct ncclInfo* inf
   NCCLCHECK(ncclProfilerStartGroupApiEvent(info, isGraphCaptured));
   NCCLCHECK(ncclProfilerRecordGroupApiEventState(ncclProfilerGroupStartApiStop));
   NCCLCHECK(ncclProfilerStartCollApiEvent(info, isGraphCaptured));
+  if (isGraphCaptured && info->comm->config.graphUsageMode == 0) {
+    INFO(NCCL_COLL | NCCL_ENV,
+         "Comm config graphUsageMode is set to %d but the user is capturing graphs on the stream. Violating "
+         "graphUsageMode semantics can lead to hangs!",
+         info->comm->config.graphUsageMode);
+  }
 
   t = ncclMemoryPoolAlloc<struct ncclTaskColl>(&comm->memPool_ncclTaskColl, &comm->memPermanent);
 
@@ -5031,7 +5152,7 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
       }
 
       // Size gate for CE AllReduce / ReduceScatter without symmetric memory registration:
-      // the 2-shot window is rcclCeAr2ShotMax (arch table or RCCL_CE_AR_MAX_MSG_BYTES).
+      // the 2-shot window is rcclCeAr2ShotMax (arch table or RCCL_CE_AR_2SHOT_MAX_BYTES).
       bool ceAllReduceFits = false;
       bool ceReduceScatterFits = false;
       ncclSymRegType_t winRegType;
@@ -5097,7 +5218,8 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
       }
       if (info->coll == ncclFuncReduceScatter) {
         const bool ceReduceScatterOpSupported =
-          (info->op == ncclSum || info->op == ncclProd || info->op == ncclMin || info->op == ncclMax);
+          (info->op == ncclSum || info->op == ncclProd || info->op == ncclMin || info->op == ncclMax ||
+           (info->op == ncclAvg && info->datatype == ncclBfloat16));
         if (!ceArGraphAllowed || !ceReduceScatterOpSupported || !rcclParamCeReduceScatter()) {
           ceAvailable = false;
         } else if (ceReduceScatterOpSupported) {
@@ -5314,13 +5436,32 @@ void rcclLogCollInfo(const struct ncclInfo& info) {
        info.comm->localRankToRank[info.comm->localRank]);
 }
 
-ncclResult_t ncclEnqueueCheck(struct ncclInfo* info) {
-  // Early-out on invalid or revoked communicator
-  ncclResult_t ret = CommCheck(info->comm, info->opName, "comm");
-  if (ret != ncclSuccess) return ncclGroupErrCheck(ret);
-  if (info->comm->revokedFlag) {
-    WARN("%s: communicator was revoked", info->opName);
+// Early-out on an invalid, revoked or not-yet-ready comm. Call it before any comm read that precedes ncclEnqueueCheck.
+ncclResult_t ncclEnqueueCommCheck(struct ncclComm* comm, const char* opName) {
+  ncclResult_t ret = CommCheck(comm, opName, "comm");
+  if (ret != ncclSuccess) {
+    return ncclGroupErrCheck(ret);
+  }
+  if (COMPILER_ATOMIC_LOAD(&comm->revokedFlag, std::memory_order_acquire) != 0) {
+    WARN("%s: communicator was revoked", opName);
     return ncclGroupErrCheck(ncclInvalidUsage);
+  }
+  // A comm whose init or grow job has not finished passes CommCheck while the job still writes the fields callers
+  // read next. initState also covers a comm used in the same group as its own init, where asyncResult is still zero.
+  // Read the atomics directly: ncclCommGetAsyncError also reads proxyState and ginState and records to the Recorder.
+  if (COMPILER_ATOMIC_LOAD(&comm->initState, std::memory_order_acquire) == ncclInProgress ||
+      COMPILER_ATOMIC_LOAD(&comm->asyncResult, std::memory_order_acquire) == ncclInProgress) {
+    WARN("%s: communicator %p is not ready; wait until ncclCommGetAsyncError no longer returns ncclInProgress",
+         opName, comm);
+    return ncclGroupErrCheck(ncclInvalidArgument);
+  }
+  return ncclSuccess;
+}
+
+ncclResult_t ncclEnqueueCheck(struct ncclInfo* info) {
+  ncclResult_t ret = ncclEnqueueCommCheck(info->comm, info->opName);
+  if (ret != ncclSuccess) {
+    return ret;
   }
   // Profiler - If a group API event has already started, update the profilerGroupDepth so that the depth
   // updates correctly for implicit ncclGroupStartInternal and ncclGroupEndInternal calls
