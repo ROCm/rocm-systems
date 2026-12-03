@@ -140,17 +140,35 @@ def _fingerprint(path):
     return stat.st_mtime_ns, stat.st_size, hashlib.sha256(path.read_bytes()).digest()
 
 
-def _configure_profile(args, output_dir, output_name, synchronous):
+def _configure_profile(args, output_dir, output_name, synchronous, output_format="json"):
     os.environ["ROCPROF_ATTACH_TOOL_LIBRARY"] = args.tool
     os.environ["ROCPROF_KERNEL_TRACE"] = "1"
     os.environ.pop("ROCPROF_HIP_RUNTIME_API_TRACE", None)
     os.environ["ROCPROF_OUTPUT_PATH"] = str(output_dir)
     os.environ["ROCPROF_OUTPUT_FILE_NAME"] = output_name
-    os.environ["ROCPROF_OUTPUT_FORMAT"] = "json"
+    os.environ["ROCPROF_OUTPUT_FORMAT"] = output_format
     if synchronous:
         os.environ["ROCPROF_ATTACH_OUTPUT_GENERATION_SYNC"] = "1"
     else:
         os.environ.pop("ROCPROF_ATTACH_OUTPUT_GENERATION_SYNC", None)
+
+
+def _set_environment(changes):
+    previous = {name: os.environ.get(name) for name in changes}
+    for name, value in changes.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    return previous
+
+
+def _restore_environment(previous):
+    for name, value in previous.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 def _child(args):
@@ -220,6 +238,39 @@ def _stop_target(target, sync_dir):
             target.wait()
 
 
+def _expect_rejected_configuration(
+    label,
+    changes,
+    target,
+    output_dir,
+    initial_path,
+    initial_fingerprint,
+    rocattach,
+):
+    attempted_changes = {
+        **changes,
+        "ROCPROF_OUTPUT_FILE_NAME": f"rejected_{label}",
+    }
+    previous = _set_environment(attempted_changes)
+    before_rejection = _output_files(output_dir)
+    try:
+        if rocattach.rocattach_attach(target.pid) == 0:
+            raise RuntimeError(f"{label} configuration change unexpectedly succeeded")
+    finally:
+        _restore_environment(previous)
+
+    if target.poll() is not None:
+        raise RuntimeError(
+            f"{label} configuration change terminated target with "
+            f"status {target.returncode}"
+        )
+    if (
+        _output_files(output_dir) != before_rejection
+        or _fingerprint(initial_path) != initial_fingerprint
+    ):
+        raise RuntimeError(f"{label} configuration change created or modified output")
+
+
 def _run_reconfiguration(args, output_dir, rocattach):
     target, sync_dir = _launch_target(args, output_dir)
 
@@ -239,40 +290,68 @@ def _run_reconfiguration(args, output_dir, rocattach):
         )
         initial_fingerprint = _fingerprint(initial_path)
 
-        os.environ["ROCPROF_HIP_RUNTIME_API_TRACE"] = "1"
-        os.environ["ROCPROF_OUTPUT_FILE_NAME"] = "rejected"
-        before_rejection = _output_files(output_dir)
-        if rocattach.rocattach_attach(target.pid) == 0:
-            raise RuntimeError("changed attachment configuration unexpectedly succeeded")
-
-        time.sleep(0.1)
-        if target.poll() is not None:
-            raise RuntimeError(
-                f"changed attachment configuration terminated target with "
-                f"status {target.returncode}"
+        rejected_configurations = (
+            ("service", {"ROCPROF_HIP_RUNTIME_API_TRACE": "1"}),
+            (
+                "pmc-groups",
+                {"ROCPROF_COUNTER_GROUPS": "pmc: SQ_WAVES\npmc: GRBM_COUNT"},
+            ),
+            ("spm-interval", {"ROCPROF_SPM_SAMPLE_INTERVAL": "2"}),
+            ("pc-sampling-interval", {"ROCPROF_PC_SAMPLING_INTERVAL": "2"}),
+            ("kfd-service", {"ROCPROF_KFD_QUEUE_TRACE": "1"}),
+        )
+        for label, changes in rejected_configurations:
+            _expect_rejected_configuration(
+                label,
+                changes,
+                target,
+                output_dir,
+                initial_path,
+                initial_fingerprint,
+                rocattach,
             )
-        if (
-            _output_files(output_dir) != before_rejection
-            or _fingerprint(initial_path) != initial_fingerprint
-        ):
-            raise RuntimeError("rejected attachment created or modified output")
 
-        os.environ.pop("ROCPROF_HIP_RUNTIME_API_TRACE", None)
-        os.environ["ROCPROF_OUTPUT_FILE_NAME"] = "recovered"
-        before_recovery = _output_files(output_dir)
+        format_change_dir = output_dir / "format-change"
+        format_change_dir.mkdir(parents=True, exist_ok=True)
+        _configure_profile(
+            args,
+            format_change_dir,
+            "format_change",
+            False,
+            output_format="csv",
+        )
         if rocattach.rocattach_attach(target.pid) != 0:
-            raise RuntimeError("same-configuration reattachment failed after rejection")
+            raise RuntimeError("output-format-only reattachment failed")
+        if rocattach.rocattach_detach(target.pid) != 0:
+            raise RuntimeError("output-format-only detachment failed")
+
+        allowed_output_dir = output_dir / "allowed-output"
+        allowed_output_dir.mkdir(parents=True, exist_ok=True)
+        for path in allowed_output_dir.iterdir():
+            if path.is_file():
+                path.unlink()
+        _configure_profile(
+            args,
+            allowed_output_dir,
+            "allowed",
+            False,
+            output_format="json",
+        )
+        before_recovery = _output_files(allowed_output_dir)
+        if rocattach.rocattach_attach(target.pid) != 0:
+            raise RuntimeError("output-only reattachment failed after rejection")
         _run_target_phase(target, sync_dir, 3)
         if rocattach.rocattach_detach(target.pid) != 0:
-            raise RuntimeError("same-configuration detachment failed after rejection")
+            raise RuntimeError("output-only detachment failed after rejection")
         recovered_path, recovered_records = _wait_for_output(
-            output_dir, before_recovery, target.pid
+            allowed_output_dir, before_recovery, target.pid
         )
         if (
             recovered_path == initial_path
             or _fingerprint(initial_path) != initial_fingerprint
         ):
             raise RuntimeError("recovery overwrote the initial session output")
+        recovered_fingerprint = _fingerprint(recovered_path)
 
         _stop_target(target, sync_dir)
         if target.returncode != 0:
@@ -280,6 +359,11 @@ def _run_reconfiguration(args, output_dir, rocattach):
                 f"target failed after rejected configuration with status "
                 f"{target.returncode}"
             )
+        if (
+            _fingerprint(initial_path) != initial_fingerprint
+            or _fingerprint(recovered_path) != recovered_fingerprint
+        ):
+            raise RuntimeError("finalization modified completed session output")
         print(
             "Attachment reconfiguration rejection test PASSED: "
             f"initial={initial_records}, recovered={recovered_records}"
@@ -336,6 +420,8 @@ def _run_exit_attached(args, output_dir, rocattach):
         _stop_target(target, sync_dir)
         if target.returncode != 0:
             raise RuntimeError("target failed while exiting with an active attachment")
+        if rocattach.rocattach_detach(target.pid) != 0:
+            raise RuntimeError("rocattach did not clean up the naturally exited target")
         _, record_count = _wait_for_output(output_dir, previous, target.pid)
 
         print("Attachment active-exit output test PASSED: " f"records={record_count}")
