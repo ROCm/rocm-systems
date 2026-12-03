@@ -98,8 +98,6 @@ class PanelConfigMetric(NamedTuple):
     metric_idx: int  # zero-based position of the metric in its table
     metric_name: str
     expressions: List[str]  # metric_expressions of the metric
-    table: Dict[str, Any]
-    metric: Dict[str, Any]
 
 
 def views_to_panel_configs(
@@ -133,13 +131,10 @@ def arch_panel_configs(arch: str) -> "OrderedDict[int, Dict[str, Any]]":
 
 
 def iter_panel_config_metrics(
-    panel_configs: "OrderedDict[int, Dict[str, Any]]", exclude_panel_ids: Set[int]
+    panel_configs: "OrderedDict[int, Dict[str, Any]]",
 ) -> Iterator[PanelConfigMetric]:
-    """Iterate the metrics of panel_configs, skipping the panels in
-    exclude_panel_ids."""
+    """Iterate the metrics of panel_configs."""
     for panel_id, panel_config in panel_configs.items():
-        if panel_id in exclude_panel_ids:
-            continue
         for section in panel_config["data source"]:
             table = section.get("metric_table")
             if table is None:
@@ -152,8 +147,6 @@ def iter_panel_config_metrics(
                     idx,
                     metric_name,
                     metric_expressions(table, metric),
-                    table,
-                    metric,
                 )
 
 
