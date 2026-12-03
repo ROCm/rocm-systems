@@ -241,7 +241,7 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                         }
 
                         // Decode gaps in frame_num if needed (8.2.5.2)
-                        if (DecodeFrameNumGaps() == PARSER_NOT_SUPPORTED) {
+                        if (DecodeFrameNumGaps() != PARSER_OK) {
                             // Drop every reference and empty the DPB, as the IDR and MMCO 5 paths
                             // do, so the pictures after the gap start from a clean state.
                             for (int j = 0; j < AVC_MAX_DPB_FRAMES; j++) {
@@ -651,12 +651,16 @@ ParserResult AvcVideoParser::SendPicForDecode() {
     p_pic_param->curr_pic.top_field_order_cnt = curr_pic_.top_field_order_cnt;
     p_pic_param->curr_pic.bottom_field_order_cnt = curr_pic_.bottom_field_order_cnt;
 
+    // "Non-existing" frames (8.2.5.2) hold no decode buffer and 8.2.4.2.1 leaves prediction from
+    // them unspecified, so they are skipped below. Their list slots keep the pre-filled "no
+    // reference picture" entries, leaving the other references at their slice-assigned indices.
+
     // Reference pictures
     int buf_index = 0;
     for (i = 0; i < AVC_MAX_DPB_FRAMES; i++) {
         if (p_slice_header->field_pic_flag == 0) { // frame picture
             AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-            if (p_ref_pic->is_reference != kUnusedForReference) {
+            if (p_ref_pic->is_reference != kUnusedForReference && !p_ref_pic->is_non_existing) {
                 p_pic_param->ref_frames[buf_index].pic_idx = p_ref_pic->dec_buf_idx;
                 if ( p_ref_pic->is_reference == kUsedForLongTerm) {
                     p_pic_param->ref_frames[buf_index].frame_idx = p_ref_pic->long_term_pic_num;
@@ -788,7 +792,7 @@ ParserResult AvcVideoParser::SendPicForDecode() {
         if (p_slice_header->slice_type == kAvcSliceTypeP || p_slice_header->slice_type == kAvcSliceTypeP_5 || p_slice_header->slice_type == kAvcSliceTypeB || p_slice_header->slice_type == kAvcSliceTypeB_6) {
             for (i = 0; i <= p_slice_info->slice_header.num_ref_idx_l0_active_minus1; i++) {
                 AvcPicture *p_ref_pic = &p_slice_info->ref_list_0_[i];
-                if (p_ref_pic->is_reference != kUnusedForReference) {
+                if (p_ref_pic->is_reference != kUnusedForReference && !p_ref_pic->is_non_existing) {
                     p_slice_param->ref_pic_list_0[i].pic_idx = p_ref_pic->dec_buf_idx;
                     if ( p_ref_pic->is_reference == kUsedForLongTerm) {
                         p_slice_param->ref_pic_list_0[i].frame_idx = p_ref_pic->long_term_pic_num;
@@ -809,7 +813,7 @@ ParserResult AvcVideoParser::SendPicForDecode() {
         if (p_slice_header->slice_type == kAvcSliceTypeB || p_slice_header->slice_type == kAvcSliceTypeB_6 ) {
             for (i = 0; i <= p_slice_info->slice_header.num_ref_idx_l1_active_minus1; i++) {
                 AvcPicture *p_ref_pic = &p_slice_info->ref_list_1_[i];
-                if (p_ref_pic->is_reference != kUnusedForReference) {
+                if (p_ref_pic->is_reference != kUnusedForReference && !p_ref_pic->is_non_existing) {
                     p_slice_param->ref_pic_list_1[i].pic_idx = p_ref_pic->dec_buf_idx;
                     if ( p_ref_pic->is_reference == kUsedForLongTerm) {
                         p_slice_param->ref_pic_list_1[i].frame_idx = p_ref_pic->long_term_pic_num;
@@ -2126,56 +2130,68 @@ ParserResult AvcVideoParser::DecodeFrameNumGaps() {
     if (slice_nal_unit_header_.nal_unit_type == kAvcNalTypeSlice_IDR) {
         prev_ref_frame_num_ = 0;
     } else if ((p_slice_header->frame_num != prev_ref_frame_num_) && (p_slice_header->frame_num != ((prev_ref_frame_num_ + 1) % max_frame_num))) {
-        ErrorLog(g_rocdec_logger, "Support for gaps in frame_num is currently disabled.");
-        // Resynchronise so the pictures after the gap are not all seen as gaps too. The caller
-        // drops this picture only.
-        if (slice_nal_unit_header_.nal_ref_idc) {
-            prev_ref_frame_num_ = p_slice_header->frame_num;
+        int i;
+
+        // Eq. 8-27, so the subtraction below is on the same scale as the current frame_num.
+        // Only the last max_num_ref_frames generated frames survive the sliding window.
+        int prev_ref_frame_num_wrap = prev_ref_frame_num_;
+        if (prev_ref_frame_num_wrap > p_slice_header->frame_num) {
+            prev_ref_frame_num_wrap -= max_frame_num;
         }
-        return PARSER_NOT_SUPPORTED;
-        #if 0
-        int unused_short_term_frame_num = (prev_ref_frame_num_ + 1) % max_frame_num;
+        if ((p_slice_header->frame_num - prev_ref_frame_num_wrap) > static_cast<int>(p_sps->max_num_ref_frames)) {
+            prev_ref_frame_num_wrap = p_slice_header->frame_num - static_cast<int>(p_sps->max_num_ref_frames) - 1;
+        }
+        int unused_short_term_frame_num = ((prev_ref_frame_num_wrap + 1) % max_frame_num + max_frame_num) % max_frame_num;
+
+        InfoLog(g_rocdec_logger, "frame_num gap: prev_ref_frame_num = " + ROCDEC_TOSTR(prev_ref_frame_num_) +
+            ", frame_num = " + ROCDEC_TOSTR(p_slice_header->frame_num) +
+            ", max_frame_num = " + ROCDEC_TOSTR(max_frame_num) +
+            ", max_num_ref_frames = " + ROCDEC_TOSTR(p_sps->max_num_ref_frames) +
+            ", prev_ref_frame_num_wrap = " + ROCDEC_TOSTR(prev_ref_frame_num_wrap) +
+            ", first generated frame_num = " + ROCDEC_TOSTR(unused_short_term_frame_num));
+
         while (unused_short_term_frame_num != p_slice_header->frame_num) {
             AvcPicture non_existing_pic = {0};
             non_existing_pic.frame_num = unused_short_term_frame_num;
             non_existing_pic.is_reference = kUsedForShortTerm;
             non_existing_pic.pic_output_flag = 0;
+            non_existing_pic.is_non_existing = 1;
 
             // Calculate POC
             int frame_num_offset; // FrameNumOffset
             if (p_sps->pic_order_cnt_type == 0) {
-                // -1 is to try to avoid generating POC for the non-existing reference frames the same value as the existing ref.
-                // Need to implement a more robust way.
-                non_existing_pic.top_field_order_cnt = prev_top_field_order_cnt_ - 1;
-                non_existing_pic.bottom_field_order_cnt = non_existing_pic.top_field_order_cnt + p_slice_header->delta_pic_order_cnt_bottom - 1;
-
-                non_existing_pic.pic_order_cnt = non_existing_pic.top_field_order_cnt <= non_existing_pic.bottom_field_order_cnt ? non_existing_pic.top_field_order_cnt : non_existing_pic.bottom_field_order_cnt;
+                // 8.2.1.1 derives the count from pic_order_cnt_lsb, which these frames do not
+                // carry, so it is undefined here. Order them by distance before the current
+                // picture; they are never output.
+                int frames_before_curr_pic = p_slice_header->frame_num - unused_short_term_frame_num;
+                if (frames_before_curr_pic < 0) {
+                    frames_before_curr_pic += max_frame_num;
+                }
+                non_existing_pic.top_field_order_cnt = prev_top_field_order_cnt_ - frames_before_curr_pic;
+                non_existing_pic.bottom_field_order_cnt = non_existing_pic.top_field_order_cnt;
+                non_existing_pic.pic_order_cnt = non_existing_pic.top_field_order_cnt;
             } else if (p_sps->pic_order_cnt_type == 1) {
                 int abs_frame_num; // absFrameNum
                 if (prev_has_mmco_5_) {
                     prev_frame_num_offset_ = 0;
                     prev_frame_num_ = 0;
                 }
-                if (prev_frame_num_ > p_slice_header->frame_num) {
+                if (prev_frame_num_ > non_existing_pic.frame_num) {
                     frame_num_offset = prev_frame_num_offset_ + max_frame_num;
                 } else {
                     frame_num_offset = prev_frame_num_offset_;
                 }
 
                 if (p_sps->num_ref_frames_in_pic_order_cnt_cycle) {
-                    abs_frame_num = frame_num_offset + p_slice_header->frame_num;
+                    abs_frame_num = frame_num_offset + non_existing_pic.frame_num;
                 } else {
                     abs_frame_num = 0;
                 }
-                if ((!slice_nal_unit_header_.nal_ref_idc) && abs_frame_num > 0) {
-                    abs_frame_num--;
-                }
+                // nal_ref_idc inferred to be not equal to 0
 
                 int expected_delta_per_pic_order_cnt_cycle = 0; // ExpectedDeltaPerPicOrderCntCycle
-                if (p_sps->num_ref_frames_in_pic_order_cnt_cycle) {
-                    for (int i = 0; i < p_sps->num_ref_frames_in_pic_order_cnt_cycle; i++) {
-                        expected_delta_per_pic_order_cnt_cycle += p_sps->offset_for_ref_frame[i];
-                    }
+                for (int j = 0; j < p_sps->num_ref_frames_in_pic_order_cnt_cycle; j++) {
+                    expected_delta_per_pic_order_cnt_cycle += p_sps->offset_for_ref_frame[j];
                 }
 
                 int expected_pic_order_cnt; // expectedPicOrderCnt
@@ -2183,26 +2199,20 @@ ParserResult AvcVideoParser::DecodeFrameNumGaps() {
                     int pic_order_cnt_cycle_cnt = (abs_frame_num - 1) / p_sps->num_ref_frames_in_pic_order_cnt_cycle; // picOrderCntCycleCnt
                     int frame_num_in_pic_order_cnt_cycle = (abs_frame_num - 1) % p_sps->num_ref_frames_in_pic_order_cnt_cycle; // frameNumInPicOrderCntCycle
                     expected_pic_order_cnt = pic_order_cnt_cycle_cnt * expected_delta_per_pic_order_cnt_cycle;
-                    for (int i = 0; i <= frame_num_in_pic_order_cnt_cycle; i++) {
-                        expected_pic_order_cnt += p_sps->offset_for_ref_frame[i];
+                    for (int j = 0; j <= frame_num_in_pic_order_cnt_cycle; j++) {
+                        expected_pic_order_cnt += p_sps->offset_for_ref_frame[j];
                     }
                 } else {
                     expected_pic_order_cnt = 0;
                 }
-                if (!slice_nal_unit_header_.nal_ref_idc ) {
-                    expected_pic_order_cnt += p_sps->offset_for_non_ref_pic;
-                }
+                // nal_ref_idc inferred to be not equal to 0
 
-                if (!p_slice_header->field_pic_flag) {
-                    non_existing_pic.top_field_order_cnt = expected_pic_order_cnt + p_slice_header->delta_pic_order_cnt[0];
-                    non_existing_pic.bottom_field_order_cnt = non_existing_pic.top_field_order_cnt + p_sps->offset_for_top_to_bottom_field + p_slice_header->delta_pic_order_cnt[1];
-                } else if (p_slice_header->bottom_field_flag) {
-                    non_existing_pic.bottom_field_order_cnt = expected_pic_order_cnt + p_sps->offset_for_top_to_bottom_field + p_slice_header->delta_pic_order_cnt[0];
-                } else {
-                    non_existing_pic.top_field_order_cnt = expected_pic_order_cnt + p_slice_header->delta_pic_order_cnt[0];
-                }
+                // field_pic_flag and delta_pic_order_cnt[] inferred to be equal to 0
+                non_existing_pic.top_field_order_cnt = expected_pic_order_cnt;
+                non_existing_pic.bottom_field_order_cnt = non_existing_pic.top_field_order_cnt + p_sps->offset_for_top_to_bottom_field;
+                non_existing_pic.pic_order_cnt = non_existing_pic.top_field_order_cnt <= non_existing_pic.bottom_field_order_cnt ? non_existing_pic.top_field_order_cnt : non_existing_pic.bottom_field_order_cnt;
 
-                prev_frame_num_ = p_slice_header->frame_num;
+                prev_frame_num_ = non_existing_pic.frame_num;
                 prev_frame_num_offset_ = frame_num_offset;
             } else if (p_sps->pic_order_cnt_type == 2) {
                 if (prev_has_mmco_5_) {
@@ -2288,16 +2298,26 @@ ParserResult AvcVideoParser::DecodeFrameNumGaps() {
                     break;
                 }
             }
-            if (i < dpb_buffer_.dpb_size) {
-                non_existing_pic.pic_idx = dpb_buffer_.frame_buffer_list[i].pic_idx;
-                non_existing_pic.use_status = kFrameUsedForDecode;
-                dpb_buffer_.frame_buffer_list[i] = non_existing_pic;
-                dpb_buffer_.dpb_fullness++;
-                dpb_buffer_.num_short_term++;
-            } else {
+            if (i == dpb_buffer_.dpb_size) {
                 ErrorLog(g_rocdec_logger, "Could not find any free frame buffer in DPB.");
                 return PARSER_FAIL;
             }
+
+            // No decode buffer: the frame exists only so 8.2.4.1 and the sliding window see the
+            // frames the gap implies, and it is withheld from the hardware (see SendPicForDecode).
+            // A surface that was never rendered to makes the driver reject the picture outright.
+            non_existing_pic.pic_idx = dpb_buffer_.frame_buffer_list[i].pic_idx;
+            non_existing_pic.dec_buf_idx = -1;
+            non_existing_pic.use_status = kFrameUsedForDecode;
+            dpb_buffer_.frame_buffer_list[i] = non_existing_pic;
+            dpb_buffer_.dpb_fullness++;
+            dpb_buffer_.num_short_term++;
+
+            InfoLog(g_rocdec_logger, "frame_num gap: generated frame_num = " + ROCDEC_TOSTR(non_existing_pic.frame_num) +
+                ", pic_order_cnt = " + ROCDEC_TOSTR(non_existing_pic.pic_order_cnt) +
+                ", dpb slot = " + ROCDEC_TOSTR(i) +
+                ", num_short_term = " + ROCDEC_TOSTR(dpb_buffer_.num_short_term) +
+                ", dpb_fullness = " + ROCDEC_TOSTR(dpb_buffer_.dpb_fullness));
 
             // Update prev_ref_frame_num_ to value of frame_num for the last of the "non-existing" reference frames inferred 
             // by the decoding process for gaps in frame_num specified in clause 8.2.5.2.
@@ -2308,7 +2328,6 @@ ParserResult AvcVideoParser::DecodeFrameNumGaps() {
         if (slice_nal_unit_header_.nal_ref_idc) {
             prev_ref_frame_num_ = p_slice_header->frame_num;
         }
-        #endif
     } else {
         if (slice_nal_unit_header_.nal_ref_idc) {
             prev_ref_frame_num_ = p_slice_header->frame_num;
@@ -3307,6 +3326,21 @@ ParserResult AvcVideoParser::BumpPicFromDpb() {
     int min_poc_pic_idx_ref = AVC_MAX_DPB_FRAMES;
     int i;
 
+    // A "non-existing" frame (8.2.5.2) is never output and 8.2.1 does not define a picture order
+    // count for it, so it must not take part in the output decision below - a meaningless POC
+    // there drags real pictures out of order. Once it is no longer a reference, just reclaim it.
+    for (i = 0; i < dpb_buffer_.dpb_size; i++) {
+        AvcPicture *p_dpb_pic = &dpb_buffer_.frame_buffer_list[i];
+        if (p_dpb_pic->use_status != kNotUsed && p_dpb_pic->is_non_existing &&
+            p_dpb_pic->is_reference == kUnusedForReference) {
+            p_dpb_pic->use_status = kNotUsed;
+            if (dpb_buffer_.dpb_fullness > 0) {
+                dpb_buffer_.dpb_fullness--;
+            }
+            return PARSER_OK;
+        }
+    }
+
     for (i = 0; i < dpb_buffer_.dpb_size; i++) {
         if (dpb_buffer_.frame_buffer_list[i].use_status) {
             if (dpb_buffer_.frame_buffer_list[i].is_reference) {
@@ -3372,9 +3406,12 @@ ParserResult AvcVideoParser::BumpPicFromDpb() {
             }
         }
     }
-    // Remove it from DPB and mark unused for decode in decode buffer pool
+    // Remove it from DPB and mark unused for decode in decode buffer pool. A "non-existing"
+    // frame holds no decode buffer, so there is nothing to release.
     dpb_buffer_.frame_buffer_list[min_poc_pic_idx_no_ref].use_status = kNotUsed;
-    decode_buffer_pool_[dpb_buffer_.frame_buffer_list[min_poc_pic_idx_no_ref].dec_buf_idx].use_status &= ~kFrameUsedForDecode;
+    if (!dpb_buffer_.frame_buffer_list[min_poc_pic_idx_no_ref].is_non_existing) {
+        decode_buffer_pool_[dpb_buffer_.frame_buffer_list[min_poc_pic_idx_no_ref].dec_buf_idx].use_status &= ~kFrameUsedForDecode;
+    }
     if (dpb_buffer_.dpb_fullness > 0 ) {
         dpb_buffer_.dpb_fullness--;
     }
@@ -3493,8 +3530,16 @@ ParserResult AvcVideoParser::FlushDpb() {
         dpb_buffer_.frame_buffer_list[i].use_status = kNotUsed;
         dpb_buffer_.field_pic_list[i * 2].use_status = kNotUsed;
         dpb_buffer_.field_pic_list[i * 2 + 1].use_status = kNotUsed;
-        decode_buffer_pool_[dpb_buffer_.frame_buffer_list[i].dec_buf_idx].use_status = kNotUsed;
+        // A "non-existing" frame (8.2.5.2) holds no decode buffer and carries dec_buf_idx -1.
+        int dec_buf_idx = dpb_buffer_.frame_buffer_list[i].dec_buf_idx;
+        if (dec_buf_idx >= 0 && dec_buf_idx < static_cast<int>(dec_buf_pool_size_)) {
+            decode_buffer_pool_[dec_buf_idx].use_status = kNotUsed;
+        }
     }
+    // Every frame buffer was just released, so the occupancy count has to follow. Callers that
+    // do not reset it themselves (end of stream, sequence re-activation, DPB resize, MMCO 5)
+    // would otherwise leave it stuck at dpb_size, failing every later bump.
+    dpb_buffer_.dpb_fullness = 0;
     return PARSER_OK;
 }
 

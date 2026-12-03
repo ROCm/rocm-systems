@@ -73,6 +73,7 @@ public:
         uint32_t is_reference;
         uint32_t use_status;    // refer to FrameBufUseStatus
         uint32_t pic_output_flag;  // OutputFlag
+        uint32_t is_non_existing;  // frame marked "non-existing" by 8.2.5.2; holds no decode buffer
     } AvcPicture;
 
 protected:
