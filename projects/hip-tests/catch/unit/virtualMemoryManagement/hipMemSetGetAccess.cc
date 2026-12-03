@@ -1628,27 +1628,43 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_importedHandleNegative) {
   REQUIRE(hipSetDevice(0) == hipSuccess);
   checkVMMSupported(0);
 
+  // The VMM path only accepts hipMemHandleTypePosixFileDescriptor here, on Windows as well
+  // as POSIX: requesting hipMemHandleTypeWin32 makes hipMemCreate() fail with
+  // hipErrorNotSupported on the ROCr backend.
+  constexpr hipMemAllocationHandleType kHandleType = hipMemHandleTypePosixFileDescriptor;
+
   hipMemAllocationProp prop{};
   prop.type = hipMemAllocationTypePinned;
   prop.location.type = hipMemLocationTypeDevice;
   prop.location.id = 0;
-  prop.requestedHandleTypes = hipMemHandleTypePosixFileDescriptor;
+  prop.requestedHandleTypes = kHandleType;
 
   size_t gran = 0;
   HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
   const size_t mapSize = gran;
 
+  // Obtaining an imported handle is this test's precondition, not its subject. A backend that
+  // cannot export one (PAL implements no VMM shareable-handle export) can never reach the case
+  // under test, so skip instead of reporting a failure against an unrelated capability.
   hipMemGenericAllocationHandle_t handle{};
-  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+  if (hipMemCreate(&handle, mapSize, &prop, 0) != hipSuccess) {
+    (void)hipGetLastError();
+    HIP_SKIP_TEST("Exportable VMM allocation unsupported on this backend. Skipping Test..");
+    return;
+  }
 
   int shareable_handle = -1;
-  HIP_CHECK(hipMemExportToShareableHandle(&shareable_handle, handle,
-                                          hipMemHandleTypePosixFileDescriptor, 0));
+  if (hipMemExportToShareableHandle(&shareable_handle, handle, kHandleType, 0) != hipSuccess) {
+    (void)hipGetLastError();
+    HIP_CHECK(hipMemRelease(handle));
+    HIP_SKIP_TEST("VMM shareable-handle export unsupported on this backend. Skipping Test..");
+    return;
+  }
 
   hipMemGenericAllocationHandle_t imported_handle{};
   HIP_CHECK(hipMemImportFromShareableHandle(
       &imported_handle, reinterpret_cast<void*>(static_cast<uintptr_t>(shareable_handle)),
-      hipMemHandleTypePosixFileDescriptor));
+      kHandleType));
 
   void* addr = nullptr;
   HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, 0, 0));

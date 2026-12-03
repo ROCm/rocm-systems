@@ -2725,6 +2725,24 @@ cl_int Device::virtualUnmap(void* va, size_t size) {
 // ================================================================================================
 bool Device::SetMemAccess(void* va_addr, size_t va_size, VmmAccess access_flags,
                           VmmLocationType access_location, int numaNode) {
+  // PAL has no way to build a CPU view of a VMM allocation. The ROCr backend routes a
+  // host grant to the CPU agent through hsa_amd_vmem_set_access(); PAL has no equivalent,
+  // and before this check access_location was ignored outright, so a host grant was
+  // applied as if it were a device grant and reported as success. That handed the caller
+  // a pointer that access-violates on first touch (ROCM-33309) instead of a diagnosable
+  // error. Refuse the grant so the failure surfaces at the API call, matching ROCr, which
+  // returns false here and is reported as hipErrorInvalidValue by hipMemSetAccess().
+  switch (access_location) {
+    case VmmLocationType::kHost:
+    case VmmLocationType::kHostNuma:
+    case VmmLocationType::kHostNumaCurrent:
+      LogPrintfError("PAL does not support host access for VMM allocations (location type %d)",
+                     static_cast<int>(access_location));
+      return false;
+    default:
+      break;
+  }
+
   amd::Memory* amd_mem_obj = amd::MemObjMap::FindMemObj(va_addr);
   if (amd_mem_obj == nullptr) {
     // If the amd_mem_obj is null, the check if this is a valid va_addr, but not-mapped,
