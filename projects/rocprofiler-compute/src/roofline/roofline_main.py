@@ -648,9 +648,9 @@ class Roofline:
             return write_report(
                 self.__run_parameters["workload_dir"],
                 "empirRoof",
-                self.__run_parameters["device_id"],
-                getattr(self.__args, "gpu_kernel", None),
-                document,
+                device_id=self.__run_parameters["device_id"],
+                kernel_ids=self.__run_parameters["kernel_ids"],
+                document=document,
             )
         return None
 

@@ -8,7 +8,7 @@ import json
 import math
 from pathlib import Path
 from string import Template
-from typing import Any, Dict, Final, List, Optional
+from typing import Dict, Final, Optional, Sequence
 
 DARK_THEME_CLASS: Final[str] = "report-theme-dark"
 KERNEL_NAME_FONT_FAMILY: Final[str] = (
@@ -32,36 +32,29 @@ def truncate_kernel_name(name: str) -> str:
     return name[: max_length - len(suffix)] + suffix
 
 
-def report_file_name(
-    stem: str,
-    device_id: int,
-    gpu_kernel: Optional[List[Any]],
-) -> str:
+def report_file_name(stem: str, device_id: int, kernel_ids: Sequence[int]) -> str:
     """File name of an analyze HTML report, such as empirRoof_gpu-0_1_3.html.
 
     The -k kernel ids, sorted as text, end the name, so each kernel filter writes
     its own report.
     """
-    kernels = [
-        str(kernel)
-        for group in gpu_kernel or []
-        for kernel in (group if isinstance(group, list) else [group])
-    ]
-    return f"{stem}_gpu-{device_id}{''.join('_' + k for k in sorted(kernels))}.html"
+    kernels = sorted(str(kernel_id) for kernel_id in kernel_ids)
+    return f"{stem}_gpu-{device_id}{''.join('_' + k for k in kernels)}.html"
 
 
 def write_report(
     workload_dir: str,
     stem: str,
+    *,
     device_id: int,
-    gpu_kernel: Optional[List[Any]],
+    kernel_ids: Sequence[int],
     document: str,
 ) -> str:
-    """Write a report next to the workload, named by report_file_name, and return
-    its path."""
-    path = f"{workload_dir}/{report_file_name(stem, device_id, gpu_kernel)}"
-    Path(path).write_text(document, encoding="utf-8")
-    return path
+    """Write a report into the workload directory, named by report_file_name, and
+    return its path."""
+    path = Path(workload_dir) / report_file_name(stem, device_id, kernel_ids)
+    path.write_text(document, encoding="utf-8")
+    return str(path)
 
 
 def build_page(
