@@ -293,7 +293,8 @@ class MetricLibrary:
 ```
 
 Each `load()` reads the files again; a caller loads an arch once and passes the
-library on. Production keeps no library cache; each caller loads the arch it needs, and
+library on. Production keeps no library cache across callers: the SoC loads its arch's
+library once for profile, analyze loads it to build the panel configs, and
 `Collectables.of_arch()` keeps each arch's collectables.
 
 `get_counters_for_metrics()` extracts HW counters from the requested metrics (an id that
