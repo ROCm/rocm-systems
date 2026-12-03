@@ -165,8 +165,10 @@ without ``--debug-table-view``. The page replaces an earlier page of the same na
 It needs no network access, and shows:
 
 * The chart for all kernels together, the same chart the terminal shows.
-* A kernel list. Click a kernel to show the chart ``analyze -k <id>`` shows for it;
-  click it again or **Show all** to return to all kernels.
+* A kernel list, each kernel labeled with its ``-k`` id, as in
+  ``[0] vecCopy(double*, double*, double*, int, int)``. Click a kernel to show the
+  chart ``analyze -k <id>`` shows for it; click it again or **Show all** to return to
+  all kernels.
 * The memory bandwidth stalls and guidance. Click a stall to go to its guidance.
 * The metric name and description of a value, when you hover over it.
 

@@ -33,7 +33,11 @@ from roofline.roofline_html import (
 from roofline.run_benchmark import (
     BENCHMARKING_SUPPORTED as ROOFLINE_SUPPORTED,  # noqa: F401
 )
-from utils.html_report.report_shell import truncate_kernel_name, write_report
+from utils.html_report.report_shell import (
+    kernel_label,
+    truncate_kernel_name,
+    write_report,
+)
 from utils.logger import (
     console_debug,
     console_error,
@@ -388,6 +392,7 @@ class Roofline:
         traces: list[go.Scatter] = []
         kernels_model: list[dict[str, Any]] = []
 
+        kernel_ids = self.__ai_data["kernelIds"]
         counts = self.__ai_data.get("counts", [])
         kernel_time = self.__ai_data.get("kernelTime", [])
         kernel_pct_runtime = self.__ai_data.get("kernelPctRuntime", [])
@@ -445,7 +450,7 @@ class Roofline:
             )
             kernels_model.append({
                 "name": kernel_name,
-                "label": truncate_kernel_name(kernel_name),
+                "label": kernel_label(kernel_ids[kernel_index], kernel_name),
                 "color": color,
                 "points": points,
                 "pctRuntime": pct_val,

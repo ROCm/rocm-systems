@@ -164,12 +164,13 @@ def test_document_describes_each_value_and_groups_the_arrows():
     assert set(model["metrics"]) == layout.metrics()
     assert model["metrics"]["3.1.1"]["name"] == "VGPRs"
     assert all(metric["description"] for metric in model["metrics"].values())
-    # The kernel list shows names shortened as the roofline page does
+    # The kernel list shows each -k id and the name shortened, as roofline does
     assert [
-        (kernel["name"], kernel["label"]) for kernel in model["views"]["kernels"]
+        (kernel["id"], kernel["name"], kernel["label"])
+        for kernel in model["views"]["kernels"]
     ] == [
-        ("kernel_a", "kernel_a"),
-        (LONG_KERNEL_NAME, truncate_kernel_name(LONG_KERNEL_NAME)),
+        (0, "kernel_a", "[0] kernel_a"),
+        (3, LONG_KERNEL_NAME, f"[3] {truncate_kernel_name(LONG_KERNEL_NAME)}"),
     ]
     # Arrows to blocks attached above or below are drawn vertically, not in edges
     assert sorted(grouped) == [

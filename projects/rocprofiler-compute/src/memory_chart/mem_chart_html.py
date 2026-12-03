@@ -21,7 +21,7 @@ from memory_chart.units import (
     numeric,
     unit_of,
 )
-from utils.html_report.report_shell import build_page, truncate_kernel_name
+from utils.html_report.report_shell import build_page, kernel_label
 from utils.parser import KernelTables
 from utils.utils_common import build_metric_details
 
@@ -134,8 +134,9 @@ def mem_chart_document(
             "aggregate": aggregate,
             "kernels": [
                 {
+                    "id": kernel.kernel_id,
                     "name": kernel.name,
-                    "label": truncate_kernel_name(kernel.name),
+                    "label": kernel_label(kernel.kernel_id, kernel.name),
                     "view": kernel.view,
                 }
                 for kernel in kernels
