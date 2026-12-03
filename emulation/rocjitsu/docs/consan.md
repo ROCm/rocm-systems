@@ -657,12 +657,16 @@ Use `--cell-stride=N` and `--cell-offset=R` to sample LDS addresses
 independently of the site and workgroup selectors. The same bounds and
 dense setting `(1, 0)` apply. All waves select effective starting byte
 addresses for which `((address >> 2) & (N - 1)) == R`. The recorder filters
-lanes before grouping their addresses. For example, among starts 0, 4, 8,
-12 and 16, (8, 4) retains byte 16 in the first slot. A fully excluded access
-consumes neither a sequence number nor a group reservation. A dual instruction
-uses one base reservation if either element qualifies, and replay expands
-only the selected elements. A sampled transpose also saves the selected
-physical request mask, independently of guest EXEC.
+lanes before grouping their addresses. In a selected workgroup with starts
+0, 4, 8, 12 and 16, (8, 4) retains byte 16 in the first slot. To reproduce
+this on a single-workgroup grid, use
+`--sampling-preset=max --cell-stride=8 --cell-offset=4`. The preset keeps
+the workgroup selected while the explicit cell options filter its accesses.
+
+A fully excluded access consumes neither a sequence number nor a group
+reservation. A dual instruction uses one base reservation if either element
+qualifies, and replay expands only the selected elements. A sampled transpose
+also saves the selected physical request mask, independently of guest EXEC.
 
 Replay reports the resolved cell selector per selected entry and the LDS
 extent, addressable starting cells, and selected starting cells per
