@@ -138,6 +138,7 @@ bool may_require_cdna5_valu_spacing(const Instruction &inst) {
 bool is_unsupported_cdna5_valu_producer(const Instruction &inst) {
   return may_require_cdna5_valu_spacing(inst) &&
          inst.amdgpu_operation() != amdgpu::Operation::V_WMMA_F32_16X16X32_F16 &&
+         inst.amdgpu_operation() != amdgpu::Operation::V_WMMA_F32_16X16X4_F32 &&
          !inst.is_transcendental();
 }
 
