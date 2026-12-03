@@ -87,6 +87,32 @@ def main():
         assert not (destination / 'ready').exists(), record
         if name != 'occupied':
             assert not destination.exists(), record
+    for i, options in enumerate(
+        (
+            ['--site-stride=0'],
+            ['--site-stride=2', '--site-offset=2'],
+            ['--site-stride=-1'],
+            ['--site-offset=-1'],
+            ['--site-stride=4294967296'],
+            ['--site-offset=4294967296'],
+            ['--site-stride=2junk'],
+            ['--profile', 'execution-trace', '--site-stride=1'],
+        )
+    ):
+        destination = directory / f'invalid-selection-{i}'
+        command = [
+            str(prepare),
+            str(fixture),
+            'gfx1100',
+            'lds_producer_consumer',
+            str(destination),
+            *options,
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 2 and not destination.exists(), (
+            command,
+            result.stderr,
+        )
     for target in ('gfx1150', 'GFX1100', ''):
         destination = directory / f'unknown-target-{target}'
         command = [

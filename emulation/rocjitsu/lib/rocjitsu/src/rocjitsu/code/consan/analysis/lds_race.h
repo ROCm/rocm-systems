@@ -103,6 +103,9 @@ public:
   std::string name;
   EntryDisposition disposition = EntryDisposition::Native;
   uint32_t observed_sites = 0;
+  SiteSelection site_selection{};
+  std::vector<uint64_t> selected_offsets{};
+  std::vector<uint64_t> excluded_offsets{};
   std::vector<SiteFacts> flat_sites{};
   std::vector<SiteFacts> uniform_store_sites{};
   std::vector<FlatExclusion> flat_exclusions{};

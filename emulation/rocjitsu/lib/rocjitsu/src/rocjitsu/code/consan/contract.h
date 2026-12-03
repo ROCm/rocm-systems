@@ -316,6 +316,19 @@ public:
   bool operator==(const BarrierFacts &) const = default;
 };
 
+/// @brief Select eligible access ordinals in original text order within each entry.
+struct SiteSelection {
+  uint32_t stride = 1;
+  uint32_t offset = 0;
+  bool operator==(const SiteSelection &) const = default;
+};
+
+struct ExcludedAccessSite {
+  uint64_t original_offset = 0;
+  uint32_t original_size = 0;
+  bool operator==(const ExcludedAccessSite &) const = default;
+};
+
 /// @brief Owning static handoff shared by AOT, runtime and offline readers.
 /// @details This subset admits one entry, dynamically sized wave rows, native LDS
 /// single-range Read/Write, qualified full workgroup barriers, no private frame
@@ -337,6 +350,8 @@ public:
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
   std::vector<BoundaryFacts> boundaries;
+  SiteSelection site_selection{};
+  std::vector<ExcludedAccessSite> excluded_sites{};
   bool operator==(const Manifest &) const = default;
 };
 

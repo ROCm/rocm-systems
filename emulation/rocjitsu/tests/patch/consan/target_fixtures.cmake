@@ -112,6 +112,7 @@ foreach(
                 14
                 unknown-environment
                 distant-entry
+                site-stores
                 dense-sites
                 ${_names}
                 ${_barrier_cases}
@@ -182,6 +183,9 @@ foreach(
             elseif(_case STREQUAL "distant-entry")
                 set(_case_number 2)
                 set(_layout_options -DCONSAN_PREFIX_NOPS=33000)
+            elseif(_case STREQUAL "site-stores")
+                set(_case_number 2)
+                set(_layout_options -DCONSAN_SITE_STORES=1)
             elseif(_case STREQUAL "dense-sites")
                 set(_case_number 2)
                 set(_layout_options -DCONSAN_LDS_ACCESS_PAIRS=256)

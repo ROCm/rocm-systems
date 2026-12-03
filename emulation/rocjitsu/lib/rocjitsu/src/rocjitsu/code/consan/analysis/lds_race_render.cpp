@@ -157,6 +157,23 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
         << (entry.disposition == EntryDisposition::Selected ? "selected" : "native_uncovered")
         << '"';
     if (entry.disposition == EntryDisposition::Selected) {
+      out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
+          << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
+          << entry.selected_offsets.size() + entry.excluded_offsets.size();
+      const auto write_offsets = [&](const std::vector<uint64_t> &offsets) {
+        out << '[';
+        for (size_t i = 0; i < offsets.size(); ++i) {
+          if (i)
+            out << ',';
+          out << offsets[i];
+        }
+        out << ']';
+      };
+      out << ",\"selected_offsets\":";
+      write_offsets(entry.selected_offsets);
+      out << ",\"excluded_offsets\":";
+      write_offsets(entry.excluded_offsets);
+      out << '}';
       out << ",\"uniform_store_proofs\":[";
       bool first_proof = true;
       for (const SiteFacts &site : entry.uniform_store_sites) {

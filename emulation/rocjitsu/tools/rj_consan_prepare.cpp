@@ -3,6 +3,7 @@
 
 #include "rocjitsu/code/patch/consan/prepare.h"
 
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -25,18 +26,22 @@ int run(int argc, char **argv) {
   std::vector<std::string_view> entries;
   std::filesystem::path destination;
   if (argc < 5) {
-    std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
-                 "[--profile lds|execution-trace] [--flat-policy=likely|strict]\n"
-                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY "
-                 "[--profile lds|execution-trace] --entry NAME "
-                 "[--entry NAME] [--flat-policy=likely|strict]\n"
-                 "--flat-policy applies only to the LDS profile.\n";
+    std::cerr
+        << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
+           "[--profile lds|execution-trace] [--flat-policy=likely|strict] [--site-stride=N] "
+           "[--site-offset=N]\n"
+           "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY "
+           "[--profile lds|execution-trace] --entry NAME "
+           "[--entry NAME] [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N]\n"
+           "--flat-policy and site selection apply only to the LDS profile.\n";
     return 2;
   }
   rocjitsu::consan::ScopeKind scope = rocjitsu::consan::ScopeKind::NativeLdsNoSynchronization;
   rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
   bool profile_seen = false;
   bool policy_seen = false;
+  rocjitsu::consan::SiteSelection selection;
+  bool stride_seen = false, offset_seen = false;
   const bool explicit_entries = std::string_view(argv[4]).starts_with("--");
   int index = 5;
   if (!explicit_entries) {
@@ -70,10 +75,33 @@ int run(int argc, char **argv) {
                                                 : rocjitsu::consan::FlatPolicy::Likely;
       ++index;
     } else {
-      std::cerr << "Expected --entry NAME, one --profile lds|execution-trace or one "
-                   "--flat-policy=likely|strict\n";
-      return 2;
+      std::string_view number = option;
+      uint32_t *value = nullptr;
+      if (!stride_seen && number.starts_with("--site-stride=")) {
+        number.remove_prefix(std::string_view("--site-stride=").size());
+        stride_seen = true;
+        value = &selection.stride;
+      } else if (!offset_seen && number.starts_with("--site-offset=")) {
+        number.remove_prefix(std::string_view("--site-offset=").size());
+        offset_seen = true;
+        value = &selection.offset;
+      }
+      if (!value) {
+        std::cerr << "Unknown or repeated prepare option: " << option << '\n';
+        return 2;
+      }
+      const char *end = number.data() + number.size();
+      const std::from_chars_result parsed = std::from_chars(number.data(), end, *value);
+      if (parsed.ec != std::errc{} || parsed.ptr != end) {
+        std::cerr << "Expected unsigned 32-bit site selection value\n";
+        return 2;
+      }
+      ++index;
     }
+  }
+  if ((stride_seen || offset_seen) && scope == rocjitsu::consan::ScopeKind::ExecutionTrace) {
+    std::cerr << "Site selection applies only to the LDS profile\n";
+    return 2;
   }
   if (entries.empty()) {
     std::cerr << "At least one --entry NAME is required\n";
@@ -106,7 +134,7 @@ int run(int argc, char **argv) {
   }
   rocjitsu::consan::InputError error;
   const rocjitsu::FailureOr<rocjitsu::consan::PreparedImageArtifact> artifact =
-      rocjitsu::consan::prepare_image(original, *target, entries, error, policy, scope);
+      rocjitsu::consan::prepare_image(original, *target, entries, error, policy, scope, selection);
   if (artifact.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;

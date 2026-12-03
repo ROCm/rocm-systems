@@ -600,6 +600,24 @@ if(TARGET consan_hsa_runner)
                 )
             endforeach()
             if(RJ_BUILD_CONSAN_ANALYZER)
+                foreach(
+                    _site_case
+                    IN
+                    ITEMS site_dense site_first site_second site_none
+                )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        ${_site_case} ${_threads} production analysis
+                    )
+                endforeach()
+                if(
+                    _environment STREQUAL "Sim"
+                    AND _gpu STREQUAL "gfx1100"
+                    AND _wave_size EQUAL 32
+                )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        barrier_site_none ${_threads} production analysis
+                    )
+                endif()
                 if(_gpu STREQUAL "gfx950" OR _gpu STREQUAL "gfx1250")
                     foreach(_bits IN ITEMS 4 6 8 16)
                         foreach(

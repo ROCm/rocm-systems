@@ -18,6 +18,7 @@ from group_flat_width_oracle import (
 from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
+    SITE_SELECTION,
     build_root,
     identity,
     parse_target_arguments,
@@ -299,8 +300,22 @@ class AnalysisDriver(Driver):
                 result['ordered_pairs'],
             )
         assert result['collision_groups'] == collisions
+        if case in SITE_SELECTION:
+            selection = result['entries'][0]['site_selection']
+            stride, residue = SITE_SELECTION[case]
+            assert (selection['stride'], selection['offset']) == (stride, residue)
+            offsets = sorted(
+                selection['selected_offsets'] + selection['excluded_offsets']
+            )
+            eligible = 2 if case == 'barrier_site_none' else 3
+            assert len(set(offsets)) == selection['eligible_sites'] == eligible
+            assert selection['selected_offsets'] == offsets[residue::stride]
+            assert selection['selected_offsets'] == [
+                s['original_offset'] for s in raw['sites']
+            ]
         assert result['coverage_complete'] == (
-            not transpose_loss
+            (case not in SITE_SELECTION or case == 'site_dense')
+            and not transpose_loss
             and not rejected
             and case
             not in (
@@ -776,7 +791,19 @@ class AnalysisDriver(Driver):
                     4,
                     4,
                 )
-            if case.startswith('barrier'):
+            if case == 'barrier_site_none':
+                assert (
+                    analyzed['ordered_pairs']
+                    == analyzed['ordering_unresolved_pairs']
+                    == 0
+                )
+                assert (
+                    analyzed['valid_observations'] == analyzed['integrity_events'] == 0
+                )
+                assert analyzed['required_barrier_waves'] == 2
+                assert analyzed['completed_barrier_waves'] == 2
+                assert not analyzed['coverage_complete']
+            elif case.startswith('barrier'):
                 assert (
                     result['scope']
                     == 'native_lds_single_range_epoch_workgroup_barriers'

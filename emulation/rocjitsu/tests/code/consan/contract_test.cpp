@@ -580,6 +580,53 @@ TEST_F(ConSanContract, CountAndStringLengthsCannotCauseUnboundedAllocation) {
   EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
 }
 
+TEST_F(ConSanContract, SampledTablesRejectChecksumValidTruncationAndEnforceSharedSiteBudget) {
+  Manifest facts = example();
+  facts.site_selection = {.stride = 2, .offset = 0};
+  facts.excluded_sites = {{.original_offset = facts.sites.back().original_offset,
+                           .original_size = facts.sites.back().original_size}};
+  facts.sites.pop_back();
+  const FailureOr<std::vector<uint8_t>> sampled = encode_manifest(facts, error_.emitter());
+  ASSERT_TRUE(sampled.succeeded()) << error_.message();
+
+  // Four u32 fields (tag, stride, offset, count), then one offset/size pair.
+  const size_t table = sampled.value().size() - (4 * 4 + 8 + 4);
+  for (size_t size = table + 4; size < sampled.value().size(); ++size) {
+    SCOPED_TRACE(size - table);
+    bytes_ = sampled.value();
+    bytes_.resize(size);
+    reframe();
+    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(), "invalid static selection extent");
+  }
+
+  // Use the full table so only the site budget, rather than truncation, fails.
+  ContractLimits limits;
+  limits.sites = 1;
+  EXPECT_TRUE(decode_manifest(sampled.value(), error_.emitter(), limits).failed());
+  EXPECT_EQ(error_.message(), "invalid static selection extent");
+  limits.sites = 2;
+  const FailureOr<Manifest> decoded = decode_manifest(sampled.value(), error_.emitter(), limits);
+  ASSERT_TRUE(decoded.succeeded()) << error_.message();
+  EXPECT_EQ(decoded.value(), facts);
+
+  facts.flat_exclusions = {{32, 8, FlatExclusionReason::Unresolved}};
+  const FailureOr<std::vector<uint8_t>> combined = encode_manifest(facts, error_.emitter());
+  ASSERT_TRUE(combined.succeeded()) << error_.message();
+  EXPECT_TRUE(decode_manifest(combined.value(), error_.emitter(), limits).failed());
+  EXPECT_EQ(error_.message(), "invalid FLAT exclusion table");
+  limits.sites = 3;
+  const FailureOr<Manifest> both = decode_manifest(combined.value(), error_.emitter(), limits);
+  ASSERT_TRUE(both.succeeded()) << error_.message();
+  EXPECT_EQ(both.value(), facts);
+
+  bytes_ = combined.value();
+  bytes_.pop_back();
+  reframe();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter(), limits).failed());
+  EXPECT_EQ(error_.message(), "invalid FLAT exclusion table");
+}
+
 TEST_F(ConSanContract, ValidChecksumDoesNotBypassRequiredMappings) {
   // A prepared guest size of zero is missing; offset zero itself is legal.
   put32(site_offset() + 48, 0);
@@ -1251,7 +1298,8 @@ TEST_F(ConSanContract, FlatExclusionTrailerCannotBeReinterpretedAsTraceBoundarie
   EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
   EXPECT_EQ(error_.message(), "boundary count disagrees with extent");
   put32(trailer_offset - 4, 0);
-  for (const uint32_t count : {0u, std::numeric_limits<uint32_t>::max()}) {
+  // The maximum u32 is now reserved for the sampling table.
+  for (const uint32_t count : {0u, std::numeric_limits<uint32_t>::max() - 1}) {
     put32(trailer_offset, count);
     rehash();
     EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());

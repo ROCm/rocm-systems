@@ -78,16 +78,16 @@ The three-stage split has three purposes:
 ### Offline preparation
 
 The compiler inventories the exact original image, qualifies each selected entry,
-and plans its probes, bootstrap and resources. One transactional rewrite produces
-a coherent replacement that preserves unselected native entries. Its
-artifact directory contains:
+applies [site selection](#static-site-sampling), and plans probes, bootstrap and
+resources. One transactional rewrite produces a coherent replacement that
+preserves unselected native entries. Its artifact directory contains:
 
 - `prepared.hsaco`: the instrumented code object.
 - `facts.bin`: exact image and selection identities, an owning entry table with
   selected/native dispositions and ABI/resources, and each selected entry's
-  instruction facts including observation read/write kind and width. Native rows
-  retain their reachable code ranges for byte preservation checks; entry-address
-  order does not determine ownership of intervening instructions.
+  site selection and instruction facts, including observation kind and width.
+  Native rows retain their reachable code ranges for byte preservation checks;
+  entry-address order does not determine ownership of intervening instructions.
 - `ready`: a marker published after the artifact files close successfully.
 
 The preparation tool embeds probe bodies compiled at build time for each
@@ -437,12 +437,17 @@ helper load that executes before a caller barrier must have a lower PC than
 the barrier completion. A helper store that executes before a caller LDS read
 must likewise have a lower PC than that read.
 
-Append `--flat-policy=strict` to the prepare command to observe proven sites
-only. Known global/private accesses and unresolved pointers are excluded under
-both policies. Saved analysis reports the policy, original site offsets,
-conditional premises and exclusion reasons. An unresolved or policy-excluded
-site leaves coverage incomplete. Preparing an entry requires at least one
-observed site. Barrier ordering still requires independent completion evidence.
+Append `--flat-policy=strict` to the prepare command to admit only proven
+Group-FLAT sites. A **FLAT exclusion** keeps a FLAT instruction in the guest
+program while omitting it from the LDS observation set during qualification.
+This lets ConSan observe other eligible accesses in the same entry. The
+analyzer reports the original offset and the reason in `flat_exclusions`.
+
+| Reason | Why qualification excluded the site | Effect on LDS coverage |
+| --- | --- | --- |
+| `non_group` | The address is known to be outside LDS, for example global or private memory. | No reduction from this site. |
+| `unresolved` | The address could be in LDS, but neither policy can classify it as an LDS access. | Incomplete. |
+| `strict_excludes_likely` | The default `likely` policy would admit the site under a saved premise, but `strict` requires proof. | Incomplete. |
 
 Two-address native LDS loads and stores support 32- and 64-bit elements.
 One guest instruction produces one occurrence and shares the four sampled
@@ -551,6 +556,47 @@ For a conflicting cross-wave pair, the result is:
   profile, qualification itself rules out ordering between valid endpoints.
 - **Unresolved:** missing or contradictory evidence prevents either conclusion.
   A contradictory access position cannot be certified using another boundary.
+
+### Static site sampling
+
+**Site selection** is the LDS profile's prepare-time sampling of original
+access instructions. Selecting fewer sites reduces the number of access probes and
+the access recording space allocated per wave. Preparation first qualifies
+the complete original entry, including FLAT classification and barrier
+checks. It then numbers eligible native LDS and Group-FLAT instructions
+together by original `.text` byte offset, starting at zero in each selected
+entry. FLAT exclusions consume no ordinal. Each selected entry needs at
+least one eligible access before sampling.
+
+The prepare CLI controls site selection with `--site-stride=N` and
+`--site-offset=R`. It selects an instruction when `ordinal % N == R`. Both
+values are unsigned 32-bit integers with `N > 0` and `0 <= R < N`. The offset
+`R` is a remainder in the ordinal sequence. Every selected entry in the
+image uses the same settings. The defaults `(1, 0)` select every eligible
+site and preserve the existing dense artifact encoding and selection profile.
+
+For example, with three eligible sites, `--site-stride=4 --site-offset=1`
+selects only ordinal 1. That instruction gets a probe and becomes site ID 0
+in the recording layout. The other two instructions remain in the guest
+program and execute without access probes. The decision applies to every
+execution of each instruction. Changing the offset to 3 selects zero access
+sites. Prepare still inserts entry, exit and qualified barrier completion
+probes.
+
+The analyzer's `entries[].site_selection` object describes the saved static
+selection for each selected entry.
+
+- `stride` and `offset` are the effective prepare settings.
+- `eligible_sites` is the count before sampling.
+- `selected_offsets` lists original `.text` byte offsets with access probes.
+- `excluded_offsets` lists original `.text` byte offsets that passed
+  qualification but were skipped by the sampling rule.
+
+For a captured execution of an entry with any sampled-out sites,
+`coverage_complete` is false even when recording loss is zero. Sampling
+exclusions describe which eligible instructions received no access probe.
+Recording loss describes observations or barrier completions that probes
+could not retain at runtime.
 
 ### Bounded recording and coverage
 
@@ -717,6 +763,9 @@ consan_preparation=$("$consan_prepare" \
 export RJ_CONSAN_SELECTION_PROFILE=$(printf '%s\n' "$consan_preparation" | \
   sed -n 's/^selection_profile=//p')
 ```
+
+For a sampled run, add the [site selection controls](#static-site-sampling)
+to the prepare command and use the `selection_profile` it prints.
 
 The artifact destination must be new. The runtime verifies that this artifact
 matches the exact original image and the independently configured selection

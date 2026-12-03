@@ -23,7 +23,16 @@ ROW_ENTERED = 1
 ROW_EXITED = 2
 ROW_EXHAUSTED = 4
 
+SITE_SELECTION = {
+    'site_dense': (1, 0),
+    'site_first': (4, 0),
+    'site_second': (4, 1),
+    'site_none': (4, 3),
+    'barrier_site_none': (4, 3),
+}
+
 CASES = (
+    *SITE_SELECTION,
     'race',
     'disjoint',
     'read_read',
@@ -292,6 +301,7 @@ class Driver:
         fixture_name = {
             'repeat': 'disjoint',
             'repeat_race': 'race',
+            'barrier_site_none': 'barrier',
             'grouped_repeat': 'grouped_barrier',
             'grouped_oversized': 'grouped_disjoint',
             'grouped_edge': 'grouped_disjoint',
@@ -311,6 +321,8 @@ class Driver:
         )
         if args.fixture_kind == 'named-assembly':
             fixture = fixture_directory / f'{fixture_name}.hsaco'
+        elif fixture_name in SITE_SELECTION:
+            fixture = fixture_directory / 'native-site-stores.hsaco'
         elif fixture_name.startswith(('transpose_', 'atomic_', 'flat_')):
             # Run both policies against identical original bytes.
             source_name = {
@@ -411,7 +423,9 @@ class Driver:
             or args.case.startswith('loop_')
             else 1
         )
-        defined = fixture_name in ('disjoint', 'alias')
+        defined = (
+            fixture_name in ('disjoint', 'alias') or fixture_name in SITE_SELECTION
+        )
         synchronized = fixture_name.startswith('barrier') or (
             fixture_name.startswith('loop_')
             and not fixture_name.startswith('loop_no_b0')
@@ -471,7 +485,8 @@ class Driver:
         # runner. Check the requested agent first so an unavailable physical
         # target cannot pass that control without a matching device.
         if (
-            synchronized
+            fixture_name in SITE_SELECTION
+            or synchronized
             or wide
             or fixture_name.startswith(
                 ('transpose_', 'atomic_', 'flat_', 'uniform_', 'recording_')
@@ -497,6 +512,9 @@ class Driver:
         command = [args.prepare, original, args.target, entry, artifact]
         if args.case.startswith('flat_') and args.case.endswith('strict'):
             command.append('--flat-policy=strict')
+        if args.case in SITE_SELECTION and args.case != 'site_dense':
+            stride, offset = SITE_SELECTION[args.case]
+            command.extend([f'--site-stride={stride}', f'--site-offset={offset}'])
         preparation = self.run('prepare', command)
         profile = next(
             token.split('=', 1)[1]
@@ -932,6 +950,33 @@ class Driver:
                 for row in (writer, reader)
                 for r in row['records']
             ] == expected
+            return
+        if self.args.case == 'barrier_site_none':
+            assert decoded['sites'] == []
+            (execution,) = decoded['executions']
+            assert len(execution['rows']) == 2
+            for row in execution['rows']:
+                assert row['status'] == ROW_ENTERED | ROW_EXITED and row['loss'] == 0
+                assert row['records'] == []
+                assert row['final_phase'] == len(row['completions']) == 1
+            return
+        if fixture in SITE_SELECTION:
+            stride, residue = SITE_SELECTION[fixture]
+            ordinals = [i for i in range(3) if i % stride == residue]
+            assert [site['access'] for site in decoded['sites']] == [
+                (2, 2, 1)[ordinal] for ordinal in ordinals
+            ]
+            (execution,) = decoded['executions']
+            assert len(execution['rows']) == 2
+            for wave, row in enumerate(execution['rows']):
+                assert row['status'] == ROW_ENTERED | ROW_EXITED and row['loss'] == 0
+                assert [
+                    (r['site'], r['offset'], r['mask']) for r in row['records']
+                ] == [
+                    (site, 4 * wave, 1)
+                    for site, ordinal in enumerate(ordinals)
+                    if ordinal in (wave, 2)
+                ]
             return
         if fixture in FLAT_WIDTH_CASES:
             assert_flat_width_observations(
