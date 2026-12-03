@@ -73,12 +73,15 @@ uint64_t reference(int exponent, unsigned selector, unsigned mode, unsigned gues
 template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
   Registers<5, Lanes> input;
   std::minstd_rand random;
+  // Derive the exponent and the selector from the lane, not from lane % 32:
+  // a Wave64 that repeated its lower half would let a backend evaluate 32
+  // lanes and copy them. Strides coprime with 2048 and 32 keep every lane's
+  // 2/pi window distinct and reach all 32 selectors.
   for (int lane = 0; lane < Lanes; ++lane) {
-    int sample = lane % 32;
     input.v[0][lane] = random_word(random);
     input.v[1][lane] =
-        (uint32_t((1023 + sample * 33) % 2048) << 20) | (random_word(random) & 0x800fffffU);
-    input.v[2][lane] = uint32_t(sample % 7) | 0xdeadbee0U;
+        (uint32_t((1023 + lane * 33) % 2048) << 20) | (random_word(random) & 0x800fffffU);
+    input.v[2][lane] = uint32_t((lane * 7 + 3) % 32) | 0xdeadbee0U;
   }
   for (auto cpu : supported_cpu_levels()) {
     for (auto semantics : semantics_modes()) {

@@ -6,6 +6,8 @@
 #include "common/conversion64_reference.h"
 #include "common/floating_point.h"
 #include "common/half_reference.h"
+#include "common/nonuniform.h"
+#include "common/wave.h"
 #include "dot/helpers.h"
 #include "rj_arith/detail/rj_arith_dot.h"
 #include <bit>
@@ -35,8 +37,50 @@ template <bool Bf16> double half_dot_input(uint16_t bits, uint32_t instruction_f
   }
 }
 
+// Packed FP16/BF16 DOT2 is elementwise, so each destination lane must depend on
+// its own source lanes alone. The per-instruction witnesses above write one
+// value into every lane and the loose fixture keeps its special encodings in a
+// fixed low-lane window. Perturb one
+// source lane at a time on fully non-uniform operands and require every other
+// lane to stay bit-identical, at every semantics mode and CPU level.
+template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call call) {
+  constexpr uint32_t modifiers = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
+                                 RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
+                                 RJ_ARITH_ALU_HIGH_C | RJ_ARITH_ALU_HIGH_D;
+  const auto flag_cases = dot_instruction_flag_cases(modifiers);
+  int sample = 0;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      for (int step = 0; step < 3; ++step, ++sample) {
+        // Skip the DPP cases: routed sources deliberately cross lanes.
+        uint64_t instruction_flags =
+            flag_cases[size_t(sample * 5) % flag_cases.size()] & 0xffffffffU;
+        auto input = nonuniform_dot_inputs<16, Bf16, true, Lanes>(sample);
+        uint64_t flags = cpu | semantics | (sample % 2 ? RJ_ARITH_FP16_OVFL : 0);
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          continue; // Reports FP status, which these entry points do not offer.
+        }
+        SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << instruction_flags);
+        // Irregular masks: no 16-lane group and no wave64 half repeats another.
+        auto exec_mask =
+            step == 0 ? ~WaveMask<Lanes>(0) : WaveMask<Lanes>(nonuniform_exec_mask<Lanes>(sample));
+        expect_lane_isolation(
+            input,
+            [&](Registers<4, Lanes> &r) {
+              uint32_t status = 0x80000055U;
+              ASSERT_EQ(call(flags, exec_mask, instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2,
+                             &status),
+                        RJ_ARITH_SUCCESS);
+            },
+            {0, 1, 2}, /*destination=*/3, /*destination_count=*/1);
+      }
+    }
+  }
+}
+
 // Check 16-bit dot accumulation, packing, and source modifiers for the supplied entry point.
 template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(Call call) {
+  check_half_dot_simd<Lanes, Bf16>(call);
   // Selected gfx1100/gfx1201 witnesses from rocjitsu #13691 distinguish
   // the two accumulator floors without a large fixture corpus.
   for (uint64_t cpu : supported_cpu_levels()) {
