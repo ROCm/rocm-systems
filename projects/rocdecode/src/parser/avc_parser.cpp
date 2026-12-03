@@ -43,7 +43,6 @@ AvcVideoParser::AvcVideoParser() {
     slice_info_list_.assign(INIT_SLICE_LIST_NUM, {{0}});
     slice_param_list_.assign(INIT_SLICE_LIST_NUM, {0});
     memset(&curr_pic_, 0, sizeof(AvcPicture));
-    field_pic_count_ = 0;
     second_field_ = 0;
     first_field_pic_idx_ = 0;
     first_field_dec_buf_idx_ = 0;
@@ -223,8 +222,12 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                         pic_stream_data_size_ = pic_data_size - curr_start_code_offset_;
 
                         if (p_slice_header->field_pic_flag) {
-                            second_field_ = field_pic_count_ & 1;
-                            field_pic_count_++;
+                            // 7.4.3: this completes a pair only if the buffer still holds a first
+                            // field of the opposite parity with the same frame_num.
+                            AvcPicture *p_first_field = &dpb_buffer_.frame_buffer_list[first_field_pic_idx_];
+                            uint32_t first_field_use_status = p_slice_header->bottom_field_flag ? kTopFieldUsedForDecode : kBottomFieldUsedForDecode;
+                            second_field_ = p_first_field->use_status == first_field_use_status &&
+                                            p_first_field->frame_num == p_slice_header->frame_num;
                         } else {
                             second_field_ = 0;
                         }
@@ -306,7 +309,6 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
 
                 case kAvcNalTypeEnd_Of_Stream: {
                     pic_count_ = 0;
-                    field_pic_count_ = 0;
                     break;
                 }
 
@@ -2902,6 +2904,19 @@ ParserResult AvcVideoParser::FindFreeInDecBufPool() {
 ParserResult AvcVideoParser::FindFreeBufInDpb() {
     int i;
     if (curr_pic_.pic_structure == kFrame || !second_field_) {
+        // Only the second field counts a pair in dpb_fullness, so a first field this picture does
+        // not complete has to be released here or its buffers are never reused.
+        AvcPicture *p_first_field = &dpb_buffer_.frame_buffer_list[first_field_pic_idx_];
+        if (p_first_field->use_status == kTopFieldUsedForDecode || p_first_field->use_status == kBottomFieldUsedForDecode) {
+            decode_buffer_pool_[p_first_field->dec_buf_idx].use_status &= ~kFrameUsedForDecode;
+            p_first_field->use_status = kNotUsed;
+            p_first_field->is_reference = kUnusedForReference;
+            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2].use_status = kNotUsed;
+            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2].is_reference = kUnusedForReference;
+            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2 + 1].use_status = kNotUsed;
+            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2 + 1].is_reference = kUnusedForReference;
+        }
+
         if (dpb_buffer_.dpb_fullness == dpb_buffer_.dpb_size) {
             if (BumpPicFromDpb() != PARSER_OK) {
                     return PARSER_FAIL;

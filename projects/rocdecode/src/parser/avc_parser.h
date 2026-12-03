@@ -132,7 +132,6 @@ protected:
     int max_long_term_frame_idx_; // MaxLongTermFrameIdx
 
     // Field picture info
-    uint32_t field_pic_count_;
     int second_field_;
     int first_field_pic_idx_;
     int first_field_dec_buf_idx_;
