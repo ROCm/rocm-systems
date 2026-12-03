@@ -2057,7 +2057,10 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
   }
 
   if (repeatLaunch_ == true) {
-    if (firstNode != nullptr && firstNode->GetParentGraph()->GetMemAllocNodeCount() > 0) {
+    uint32_t cnt = firstNode ? firstNode->GetParentGraph()->GetMemAllocNodeCount() : 0;
+    ClPrint(amd::LOG_DEBUG, amd::LOG_CODE,
+            "[hipGraph] GraphExecClassic::Run repeatLaunch=true memAllocCount=%u", cnt);
+    if (firstNode != nullptr && cnt > 0) {
       this->release();
       return hipErrorInvalidValue;
     }

@@ -3673,8 +3673,10 @@ class GraphMemAllocNode final : public GraphNode {
       }
       if (!relaunch || remap_needed) {
         amd::Memory* vaddr_sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
-        assert(vaddr_sub_obj != nullptr);
-        queue()->device().SetMemAccess(vaddr_sub_obj->getSvmPtr(), aligned_size,
+        // vaddr_sub_obj may be null if submitVirtualMap returned early (e.g. base VA not in
+        // VirtualMemObjMap_). Fall back to va_->getSvmPtr() for SetMemAccess.
+        void* access_ptr = vaddr_sub_obj ? vaddr_sub_obj->getSvmPtr() : va_->getSvmPtr();
+        queue()->device().SetMemAccess(access_ptr, aligned_size,
                                        amd::Device::VmmAccess::kReadWrite);
 
         bool has_matching_free = (graph_->memAllocNodePtrs_.find(va_->getSvmPtr())
@@ -3697,7 +3699,6 @@ class GraphMemAllocNode final : public GraphNode {
         }
       }
 
-      graph_->IncrementMemAllocNodeCount();
       ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM_POOL, "Graph MemAlloc execute [%p-%p], %p",
               va_->getSvmPtr(),
               reinterpret_cast<char*>(va_->getSvmPtr()) + aligned_size, memory());
@@ -3801,6 +3802,7 @@ class GraphMemAllocNode final : public GraphNode {
         ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM_POOL, "Graph MemAlloc create: %p", node_params_.dptr);
       }
     }
+    if (auto* g = GetParentGraph()) g->IncrementMemAllocNodeCount();
     return error;
   }
 
@@ -3869,9 +3871,15 @@ class GraphMemFreeNode : public GraphNode {
 
     virtual void submit(device::VirtualDevice& device) final {
       auto vaddr_sub_obj = amd::MemObjMap::FindMemObj(ptr());
-      assert(vaddr_sub_obj != nullptr);
+      if (vaddr_sub_obj == nullptr) {
+        LogError("[hipGraph] MemFree: VA not in MemObjMap");
+        return;
+      }
       amd::Memory* phys_mem_obj = vaddr_sub_obj->getUserData().phys_mem_obj;
-      assert(phys_mem_obj != nullptr);
+      if (phys_mem_obj == nullptr) {
+        LogError("[hipGraph] MemFree: phys_mem_obj is null");
+        return;
+      }
       // Skip HW unmap: sub_obj, HSA mapping, and MemObjMap entry persist for reuse
       // The refcount > 0 guard in MemoryPool::FreeMemory also skips VA unmap
       if (!AMD_DIRECT_DISPATCH) {
@@ -3887,8 +3895,7 @@ class GraphMemFreeNode : public GraphNode {
               static_cast<hip::Stream*>(queue()), nullptr, kSkipEvent)) {
         LogError("Memory didn't belong to any pool!");
       }
-      // Skip MemObjMap::AddMemObj -- sub_obj is the active entry for this VA
-      graph_->DecrementMemAllocNodeCount();
+      // MemObjMap entry persists for reuse on the next graph relaunch
       ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM_POOL, "Graph MemFree execute: %p, %p", ptr(),
               vaddr_sub_obj);
     }
@@ -3921,6 +3928,14 @@ class GraphMemFreeNode : public GraphNode {
       if (graph != nullptr) {
         const auto& dev_info = stream->device().info();
         auto va = amd::MemObjMap::FindVirtualMemObj(device_ptr_);
+        if (va == nullptr) {
+          // On second+ runs the VirtualMemObj may have been released; fall back to MemObj
+          va = amd::MemObjMap::FindMemObj(device_ptr_);
+        }
+        if (va == nullptr) {
+          LogError("[hipGraph] MemFree CreateCommand: VA not in any MemObjMap, skipping");
+          return error;
+        }
         // Unmap virtual address from memory
         amd::Command* cmd = new VirtualMemFreeNode(
             graph, stream->DeviceId(), *stream, amd::Command::EventWaitList{}, device_ptr_,
@@ -3929,6 +3944,7 @@ class GraphMemFreeNode : public GraphNode {
         ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM_POOL, "Graph FreeMem create: %p", device_ptr_);
       }
     }
+    if (auto* g = GetParentGraph()) g->DecrementMemAllocNodeCount();
     return error;
   }
 
