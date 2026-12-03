@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "aql_packet.h"
+
 #include "rocjitsu/code/consan/target.h"
 #include "rocjitsu/hooks/consan/api.h"
 #include "rocjitsu/hooks/consan/testing.h"
@@ -23,6 +25,8 @@
 #include <vector>
 
 namespace {
+
+namespace aql = rocjitsu::consan::test;
 
 struct Agents {
   hsa_agent_t cpu = {};
@@ -106,11 +110,42 @@ struct Entry {
 };
 
 int run(int argc, char **argv) {
-  if (argc != 3 ||
-      (std::string_view(argv[2]) != "baseline" && std::string_view(argv[2]) != "instrumented")) {
+  if ((argc < 3 || argc > 5) ||
+      (std::string_view(argv[2]) != "baseline" && std::string_view(argv[2]) != "instrumented" &&
+       std::string_view(argv[2]) != "native-application")) {
     return 3;
   }
   const bool instrumented = std::string_view(argv[2]) == "instrumented";
+  const bool native_application = std::string_view(argv[2]) == "native-application";
+  const bool trace = argc >= 4;
+  if (native_application && trace)
+    return 3;
+  uint32_t cluster_size = 0;
+  uint32_t workgroups = 1;
+  if (trace) {
+    const std::string_view option(argv[3]);
+    constexpr std::string_view prefix = "--trace-workgroups=";
+    if (!option.starts_with(prefix))
+      return 3;
+    const std::string_view count = option.substr(prefix.size());
+    const std::from_chars_result parsed =
+        std::from_chars(count.data(), count.data() + count.size(), workgroups);
+    if (parsed.ec != std::errc{} || parsed.ptr != count.data() + count.size() || workgroups == 0 ||
+        workgroups > 512)
+      return 3;
+  }
+  if (argc == 5) {
+    const std::string_view option(argv[4]);
+    constexpr std::string_view prefix = "--cluster-size=";
+    if (!option.starts_with(prefix))
+      return 3;
+    const std::string_view count = option.substr(prefix.size());
+    const std::from_chars_result parsed =
+        std::from_chars(count.data(), count.data() + count.size(), cluster_size);
+    if (parsed.ec != std::errc{} || parsed.ptr != count.data() + count.size() ||
+        (cluster_size != 1 && cluster_size != 2) || workgroups % cluster_size != 0)
+      return 3;
+  }
   if (hsa_init() != HSA_STATUS_SUCCESS) {
     return 20;
   }
@@ -123,7 +158,7 @@ int run(int argc, char **argv) {
   rj_consan_finish_fn finish = nullptr;
   rj_consan_drain_fn drain = nullptr;
   rj_consan_statistics_fn statistics = nullptr;
-  if (instrumented) {
+  if (instrumented || native_application) {
     const char *path = std::getenv("RJ_CONSAN_PLUGIN_PATH");
     if (path) {
       plugin = ::dlopen(path, RTLD_NOW | RTLD_NOLOAD);
@@ -145,30 +180,63 @@ int run(int argc, char **argv) {
     std::cerr << operation << " failed: " << uint32_t(status) << '\n';
     return false;
   };
+  uint32_t initializations = 1;
+  uint32_t shutdowns = 0;
+  if (native_application) {
+    if (!require(hsa_init(), "second HSA reference"))
+      return 20;
+    ++initializations;
+  }
   hsa_executable_t executable = {};
   hsa_code_object_reader_t reader = {};
   hsa_queue_t *queue = nullptr;
+  std::vector<hsa_queue_t *> native_queues;
   hsa_signal_t signal = {};
   void *arguments = nullptr;
   void *output = nullptr;
   int result = 0;
   uint32_t loads = 0;
   uint32_t completed = 0;
+  uint32_t queues_created = 0, queues_destroyed = 0;
   std::array<Entry, 3> entries = {
       Entry{.name = "mk_a.kd", .argument_bytes = 16, .group_bytes = 8},
       Entry{.name = "mk_b.kd", .argument_bytes = 32, .group_bytes = 256},
       Entry{.name = "mk_c.kd", .argument_bytes = 24, .group_bytes = 64}};
-  const int descriptor = ::open(argv[1], O_RDONLY | O_CLOEXEC);
-  if (descriptor < 0 ||
-      !require(hsa_code_object_reader_create_from_file(descriptor, &reader), "reader") ||
-      !require(hsa_executable_create_alt(HSA_PROFILE_FULL, HSA_DEFAULT_FLOAT_ROUNDING_MODE_DEFAULT,
-                                         nullptr, &executable),
-               "executable") ||
-      !require(hsa_executable_load_agent_code_object(executable, initialized.gpu, reader, nullptr,
-                                                     nullptr),
-               "whole-image load")) {
+  if (native_application) {
+    constexpr uint32_t kNativeQueues = 17;
+    for (uint32_t index = 0; index < kNativeQueues; ++index) {
+      hsa_amd_queue_create_desc_t descriptor = {};
+      descriptor.version = HSA_AMD_QUEUE_CREATE_DESC_VERSION;
+      descriptor.engine_type = HSA_AMD_QUEUE_ENGINE_COMPUTE;
+      descriptor.queue_size_bytes = 128 * sizeof(hsa_kernel_dispatch_packet_t);
+      descriptor.priority = HSA_AMD_QUEUE_PRIORITY_NORMAL;
+      descriptor.engine.compute.type = HSA_QUEUE_TYPE_SINGLE;
+      const hsa_status_t status = hsa_amd_queue_create(initialized.gpu, &descriptor, 1);
+      const bool distinct =
+          descriptor.queue != nullptr && std::find(native_queues.begin(), native_queues.end(),
+                                                   descriptor.queue) == native_queues.end();
+      if (distinct)
+        native_queues.push_back(descriptor.queue);
+      if (!require(status, "AMD queue before image load") || !distinct) {
+        result = 20;
+        break;
+      }
+      ++queues_created;
+      queue = descriptor.queue;
+    }
+  }
+  const int descriptor = result == 0 ? ::open(argv[1], O_RDONLY | O_CLOEXEC) : -1;
+  if (result == 0 &&
+      (descriptor < 0 ||
+       !require(hsa_code_object_reader_create_from_file(descriptor, &reader), "reader") ||
+       !require(hsa_executable_create_alt(HSA_PROFILE_FULL, HSA_DEFAULT_FLOAT_ROUNDING_MODE_DEFAULT,
+                                          nullptr, &executable),
+                "executable") ||
+       !require(hsa_executable_load_agent_code_object(executable, initialized.gpu, reader, nullptr,
+                                                      nullptr),
+                "whole-image load"))) {
     result = 20;
-  } else {
+  } else if (result == 0) {
     ++loads;
   }
   if (descriptor >= 0) {
@@ -225,10 +293,20 @@ int run(int argc, char **argv) {
        !require(hsa_amd_agents_allow_access(1, &initialized.gpu, nullptr, arguments),
                 "args access") ||
        !require(hsa_amd_agents_allow_access(1, &initialized.gpu, nullptr, output), "out access") ||
-       !require(hsa_queue_create(initialized.gpu, 128, HSA_QUEUE_TYPE_SINGLE, nullptr, nullptr, 0,
-                                 0, &queue),
-                "queue"))) {
+       (!native_application &&
+        !require(hsa_queue_create(initialized.gpu, 128, HSA_QUEUE_TYPE_SINGLE, nullptr, nullptr, 0,
+                                  0, &queue),
+                 "queue")))) {
     result = 20;
+  }
+  if (!native_application && queue)
+    ++queues_created;
+  if (result == 0 && native_application) {
+    if (!require(hsa_shut_down(), "intermediate HSA shutdown")) {
+      result = 22;
+    } else {
+      ++shutdowns;
+    }
   }
   const std::array<uint32_t, 4> order = {0, 1, 2, 0};
   const std::array<uint32_t, 4> seeds = {7, 23, 55, 39};
@@ -238,7 +316,8 @@ int run(int argc, char **argv) {
     const Entry &entry = entries[index];
     const uint32_t seed = seeds[ordinal];
     const uint32_t bias = 100;
-    if (!require(hsa_signal_create(1, 0, nullptr, &signal), "dedicated completion")) {
+    if (!native_application &&
+        !require(hsa_signal_create(1, 0, nullptr, &signal), "dedicated completion")) {
       result = 21;
       break;
     }
@@ -257,22 +336,56 @@ int run(int argc, char **argv) {
     const uint64_t write_index = hsa_queue_add_write_index_relaxed(queue, 1);
     auto *packet = static_cast<hsa_kernel_dispatch_packet_t *>(queue->base_address) +
                    (write_index & (queue->size - 1));
-    std::memset(packet, 0, sizeof(*packet));
+    aql::clear_packet_body(*packet);
     packet->setup = 1;
-    packet->workgroup_size_x = packet->grid_size_x = 64;
+    packet->workgroup_size_x = 64;
+    packet->grid_size_x = 64 * workgroups;
     packet->workgroup_size_y = packet->workgroup_size_z = 1;
     packet->grid_size_y = packet->grid_size_z = 1;
     packet->group_segment_size = entry.group_bytes;
     packet->kernel_object = entry.kernel;
     packet->kernarg_address = arguments;
-    packet->completion_signal = signal;
-    const uint16_t header = (HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE) |
-                            (1u << HSA_PACKET_HEADER_BARRIER) |
-                            (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
-                            (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-    __atomic_store_n(&packet->header, header, __ATOMIC_RELEASE);
-    hsa_signal_store_screlease(queue->doorbell_signal, write_index);
-    hsa_signal_value_t value = 1;
+    packet->completion_signal = trace ? hsa_signal_t{} : signal;
+    uint16_t header = (HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE) |
+                      (1u << HSA_PACKET_HEADER_BARRIER) |
+                      (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+                      (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+    if (cluster_size != 0) {
+      hsa_amd_ext_kernel_dispatch_packet_t extended = {};
+      extended.amd_format = HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH;
+      extended.setup = packet->setup;
+      extended.workgroup_size_x = packet->workgroup_size_x;
+      extended.workgroup_size_y = extended.workgroup_size_z = 1;
+      extended.cluster_count_x = workgroups / cluster_size;
+      extended.cluster_count_y = extended.cluster_count_z = 1;
+      extended.cluster_size_x = cluster_size;
+      extended.cluster_size_y = extended.cluster_size_z = 1;
+      extended.group_segment_size = packet->group_segment_size;
+      extended.kernel_object = packet->kernel_object;
+      extended.kernarg_address = packet->kernarg_address;
+      extended.completion_signal = packet->completion_signal;
+      aql::copy_packet_body(*packet, extended);
+      header = (header & ~uint16_t{0xff}) | HSA_PACKET_TYPE_VENDOR_SPECIFIC;
+    }
+    aql::publish_packet_header(packet->header, header);
+    uint64_t published_index = write_index;
+    if (trace) {
+      // The fixture application waits through its own following barrier. ConSan
+      // sees the original null-completion dispatch and adds no dependency packet.
+      published_index = hsa_queue_add_write_index_relaxed(queue, 1);
+      auto *barrier = static_cast<hsa_barrier_and_packet_t *>(queue->base_address) +
+                      (published_index & (queue->size - 1));
+      aql::clear_packet_body(*barrier);
+      barrier->completion_signal = signal;
+      const uint16_t barrier_header = (header & ~uint16_t{0xff}) | HSA_PACKET_TYPE_BARRIER_AND;
+      aql::publish_packet_header(barrier->header, barrier_header);
+    }
+    hsa_signal_store_screlease(queue->doorbell_signal, published_index);
+    hsa_signal_value_t value = native_application ? 0 : 1;
+    if (native_application && drain() != 0) {
+      std::cerr << "native drain failed; retaining live dispatch resources\n";
+      ::_exit(22);
+    }
     const std::chrono::steady_clock::time_point deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(20);
     while (value == 1 && std::chrono::steady_clock::now() < deadline) {
@@ -297,21 +410,21 @@ int run(int argc, char **argv) {
       result = 23;
     }
     std::cout << "{\"ordinal\":" << ordinal + 1 << ",\"entry\":\"" << entry.name
-              << "\",\"native\":" << (index == 2 ? "true" : "false")
+              << "\",\"native\":" << (native_application || index == 2 ? "true" : "false")
               << ",\"kernarg_bytes\":" << entry.argument_bytes
               << ",\"kernarg_alignment\":" << entry.alignment
               << ",\"group_bytes\":" << entry.group_bytes << ",\"completion\":" << value
               << ",\"output\":[" << actual[0] << ',' << actual[1] << ',' << actual[2] << ','
               << actual[3] << "]}\n";
-    if (drain && drain() != 0) {
+    if (drain && !native_application && drain() != 0) {
       result = 22;
     }
-    if (!require(hsa_signal_destroy(signal), "completion release")) {
+    if (signal.handle && !require(hsa_signal_destroy(signal), "completion release")) {
       result = 22;
     }
     signal = {};
   }
-  const int finish_status = finish ? finish() : 0;
+  const int finish_status = finish && !native_application ? finish() : 0;
   if (finish_status != 0 && result == 0) {
     result = 22;
   }
@@ -319,8 +432,18 @@ int run(int argc, char **argv) {
   if (signal.handle && !require(hsa_signal_destroy(signal), "signal cleanup") && result == 0) {
     result = 22;
   }
-  if (queue && !require(hsa_queue_destroy(queue), "queue cleanup") && result == 0) {
-    result = 22;
+  if (native_application) {
+    for (hsa_queue_t *created : native_queues) {
+      if (require(hsa_queue_destroy(created), "native queue cleanup"))
+        ++queues_destroyed;
+      else if (result == 0)
+        result = 22;
+    }
+  } else if (queue) {
+    if (require(hsa_queue_destroy(queue), "queue cleanup"))
+      ++queues_destroyed;
+    else if (result == 0)
+      result = 22;
   }
   if (reader.handle && !require(hsa_code_object_reader_destroy(reader), "reader cleanup") &&
       result == 0) {
@@ -337,17 +460,28 @@ int run(int argc, char **argv) {
   if (output && !require(hsa_amd_memory_pool_free(output), "output cleanup") && result == 0) {
     result = 22;
   }
-  if (!require(hsa_shut_down(), "shutdown") && result == 0) {
-    result = 22;
+  while (shutdowns < initializations) {
+    if (!require(hsa_shut_down(), "shutdown")) {
+      if (result == 0)
+        result = 22;
+      break;
+    }
+    ++shutdowns;
   }
-  if (plugin) {
+  if (plugin)
     ::dlclose(plugin);
-  }
-  std::cout << "{\"app_status\":" << result << ",\"finish_status\":" << finish_status
-            << ",\"loads\":" << loads << ",\"completed\":" << completed
-            << ",\"submitted\":" << stats.submitted << ",\"forwarded\":" << stats.forwarded
-            << ",\"copied\":" << stats.copied << ",\"written\":" << stats.written
-            << ",\"reused\":" << stats.reused << ",\"native_submitted\":" << stats.native_submitted
+  std::cout << "{\"app_status\":" << result << ",\"finish_status\":";
+  if (native_application)
+    std::cout << "null";
+  else
+    std::cout << finish_status;
+  std::cout << ",\"initializations\":" << initializations << ",\"shutdowns\":" << shutdowns
+            << ",\"queues_created\":" << queues_created
+            << ",\"queues_destroyed\":" << queues_destroyed << ",\"loads\":" << loads
+            << ",\"completed\":" << completed << ",\"submitted\":" << stats.submitted
+            << ",\"forwarded\":" << stats.forwarded << ",\"copied\":" << stats.copied
+            << ",\"written\":" << stats.written << ",\"reused\":" << stats.reused
+            << ",\"native_submitted\":" << stats.native_submitted
             << ",\"native_completed\":" << stats.native_completed << "}\n";
   return result;
 }

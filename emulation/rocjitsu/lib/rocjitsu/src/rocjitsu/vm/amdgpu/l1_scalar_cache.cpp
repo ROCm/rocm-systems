@@ -66,15 +66,20 @@ bool L1ScalarCache::try_read_peer_cached(uint64_t addr, std::span<uint8_t> dst, 
     return false;
   }
 
+  statistics_.request(dst.size());
+
   auto l1_access = DeviceCacheCoherence::try_acquire_l1_access(registered_domain_.get());
   if (registered_domain_ && !l1_access.owns_lock()) {
+    statistics_.peer_probe_unavailable();
     return false;
   }
   std::unique_lock lock(maintenance_mutex_, std::try_to_lock);
   if (!lock.owns_lock()) {
+    statistics_.peer_probe_unavailable();
     return false;
   }
   if (l2_ == nullptr) {
+    statistics_.peer_probe_unavailable();
     return false;
   }
   synchronize_epoch();
@@ -82,8 +87,10 @@ bool L1ScalarCache::try_read_peer_cached(uint64_t addr, std::span<uint8_t> dst, 
   if (tag == nullptr || tag->admission_generation != admission_generation ||
       tag->cache_identity != cache_identity ||
       !CacheStore::bytes_valid(*tag, offset, static_cast<uint32_t>(dst.size()))) {
+    statistics_.miss();
     return false;
   }
+  statistics_.hit();
   cache_.read_line(addr, dst.data(), offset, static_cast<uint32_t>(dst.size()), vmid);
   return true;
 }
@@ -476,6 +483,7 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
   if (num_dwords > UINT32_MAX / sizeof(uint32_t)) {
     return VmAccessOutcome::Malformed;
   }
+  statistics_.request(static_cast<uint64_t>(num_dwords) * sizeof(uint32_t));
   const VmAccessAdmission admission =
       admit_access(addr, num_dwords * sizeof(uint32_t), vmid, VmAccessKind::Read);
   if (!admission) {
@@ -501,13 +509,16 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
             (addr & 3) == 0 && num_dwords * 4 <= CacheStore::LINE_SIZE - line_offset &&
             mtypes.cached_private_uc_hint(addr) &&
             l2_->try_read_scalar_ram(addr, dst, num_dwords, vmid)) {
+          statistics_.bypass(num_dwords);
           return VmAccessOutcome::Complete;
         }
+        statistics_.bypass();
         const VmAccessOutcome outcome = l2_->read(chunk_addr, buf + copied, chunk, Mtype::UC, vmid);
         if (outcome != VmAccessOutcome::Complete) {
           return outcome;
         }
       } else if (mtype == Mtype::CC || force_l1_bypass) {
+        statistics_.bypass();
         flush_line(chunk_addr, vmid);
         const VmAccessOutcome outcome = l2_->read(chunk_addr, buf + copied, chunk, mtype, vmid);
         if (outcome != VmAccessOutcome::Complete) {
@@ -524,6 +535,7 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
                          VmAccessKind::Read, /*report_fault=*/false);
         if (!line_admission || !line_admission.cacheable ||
             line_admission.generation != chunk_admission.generation) {
+          statistics_.bypass();
           flush_line(chunk_addr, vmid);
           const VmAccessOutcome outcome = l2_->read(chunk_addr, buf + copied, chunk, mtype, vmid);
           if (outcome != VmAccessOutcome::Complete) {
@@ -549,13 +561,16 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
                 grant->generation() == admission.generation &&
                 CacheStore::bytes_valid(*resident.tag, line_offset, size) &&
                 grant->covers(line_addr, CacheStore::LINE_SIZE)) {
+              statistics_.hit(num_dwords);
               std::memcpy(dst, resident.data + line_offset, size);
               return VmAccessOutcome::Complete;
             }
           }
+          statistics_.hit();
           std::memcpy(buf + copied, resident.data + line_offset, chunk);
         } else if (!l2_->can_fetch_range(CacheStore::line_address(chunk_addr),
                                          CacheStore::LINE_SIZE, vmid)) {
+          statistics_.miss();
           const uint64_t cache_identity = current_cache_identity(vmid);
           const VmAccessOutcome outcome = l2_->read(chunk_addr, buf + copied, chunk, mtype, vmid);
           if (outcome != VmAccessOutcome::Complete) {
@@ -566,6 +581,7 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
           copied += chunk;
           continue;
         } else {
+          statistics_.miss();
           const VmAccessOutcome outcome = ensure_line(chunk_addr, vmid, chunk_admission.generation);
           if (outcome != VmAccessOutcome::Complete) {
             return outcome;
@@ -588,6 +604,7 @@ VmAccessOutcome L1ScalarCache::load_bytes(uint64_t addr, uint32_t num_bytes, uin
   if (num_bytes == 0) {
     return VmAccessOutcome::Complete;
   }
+  statistics_.request(num_bytes);
   const VmAccessAdmission admission = admit_access(addr, num_bytes, vmid, VmAccessKind::Read);
   if (!admission) {
     return admission.outcome;
@@ -603,12 +620,14 @@ VmAccessOutcome L1ScalarCache::load_bytes(uint64_t addr, uint32_t num_bytes, uin
     const Mtype mtype = mtypes.at(ea);
 
     if (mtype == Mtype::UC) {
+      statistics_.bypass();
       flush_line(ea, vmid);
       const VmAccessOutcome outcome = l2_->read(ea, dst + copied, chunk, Mtype::UC, vmid);
       if (outcome != VmAccessOutcome::Complete) {
         return outcome;
       }
     } else if (mtype == Mtype::CC || force_l1_bypass) {
+      statistics_.bypass();
       flush_line(ea, vmid);
       const VmAccessOutcome outcome = l2_->read(ea, dst + copied, chunk, mtype, vmid);
       if (outcome != VmAccessOutcome::Complete) {
@@ -624,6 +643,7 @@ VmAccessOutcome L1ScalarCache::load_bytes(uint64_t addr, uint32_t num_bytes, uin
                        VmAccessKind::Read, /*report_fault=*/false);
       if (!line_admission || !line_admission.cacheable ||
           line_admission.generation != chunk_admission.generation) {
+        statistics_.bypass();
         flush_line(ea, vmid);
         const VmAccessOutcome outcome = l2_->read(ea, dst + copied, chunk, mtype, vmid);
         if (outcome != VmAccessOutcome::Complete) {
@@ -637,8 +657,10 @@ VmAccessOutcome L1ScalarCache::load_bytes(uint64_t addr, uint32_t num_bytes, uin
           resident->admission_generation == chunk_admission.generation &&
           resident->cache_identity == current_cache_identity(vmid) &&
           CacheStore::bytes_valid(*resident, line_offset, chunk)) {
+        statistics_.hit();
         cache_.read_line(ea, dst + copied, line_offset, chunk, vmid);
       } else if (!l2_->can_fetch_range(CacheStore::line_address(ea), CacheStore::LINE_SIZE, vmid)) {
+        statistics_.miss();
         const uint64_t cache_identity = current_cache_identity(vmid);
         const VmAccessOutcome outcome = l2_->read(ea, dst + copied, chunk, mtype, vmid);
         if (outcome != VmAccessOutcome::Complete) {
@@ -649,6 +671,7 @@ VmAccessOutcome L1ScalarCache::load_bytes(uint64_t addr, uint32_t num_bytes, uin
         copied += chunk;
         continue;
       } else {
+        statistics_.miss();
         const VmAccessOutcome outcome = ensure_line(ea, vmid, chunk_admission.generation);
         if (outcome != VmAccessOutcome::Complete) {
           return outcome;
