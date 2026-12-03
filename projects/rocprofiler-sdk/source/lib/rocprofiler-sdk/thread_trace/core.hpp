@@ -218,11 +218,7 @@ public:
     void resource_init();
     void resource_deinit();
 
-    void add_agent(rocprofiler_agent_id_t id, thread_trace_parameter_pack _params)
-    {
-        std::unique_lock<std::mutex> lk(agent_mut);
-        params[id] = std::move(_params);
-    }
+    void add_agent(rocprofiler_agent_id_t id, thread_trace_parameter_pack _params);
     bool has_agent(rocprofiler_agent_id_t id)
     {
         std::unique_lock<std::mutex> lk(agent_mut);
