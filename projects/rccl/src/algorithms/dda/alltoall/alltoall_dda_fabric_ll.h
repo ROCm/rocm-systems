@@ -1,10 +1,10 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * LL-protocol all-to-all device kernel for the DDA fabric path. Each 16-byte
+ * LL-protocol all-to-all device kernel for the DDA path. Each 16-byte
  * line holds 8 bytes of payload and two 4-byte flags; the flags carry cross-rank
- * sync, so no GPU barrier is needed. Staging uses the DDA scratch
- * (comm->ddaScratch, reachable via comm->ddaPeerPtrsDev).
+ * sync, so no GPU barrier is needed. Staging uses the LL-region peer table: the
+ * main DDA scratch on fabric, or the separate LL region after Simple on IPC.
  *
  * All-to-all is the "personalized" analogue of all-gather: instead of sending
  * one chunk to every peer, each rank sends a distinct chunk (sendbuff[peer]) to

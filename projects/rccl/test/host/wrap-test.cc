@@ -13307,7 +13307,7 @@ TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx942IpcLLInItsWideWindow) {
       };
       const bool gfx942 = std::strcmp(arch, "gfx942") == 0;
       g_loadParam = IpcLLParams(-1);
-      // count x 8 ranks x 4 B: 64 = 2 KiB, 128 = 4 KiB, 256 = 8 KiB, 260 = 8 KiB + 32 B.
+      // count x 8 ranks x 4 B: 64 = 2 KiB, 128 = 4 KiB, 256 = 8 KiB, 260 = 8 KiB + 128 B.
       for (bool inPlace : {false, true}) {
         const rcclCollDecision d = select(128, inPlace);
         EXPECT_EQ(gfx942 ? kLL : kIpc, d.algo) << "inPlace " << inPlace;
