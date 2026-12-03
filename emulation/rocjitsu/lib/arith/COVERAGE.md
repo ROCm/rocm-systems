@@ -579,3 +579,12 @@ flags and rejecting uncaptured `MODE.IEEE=0`, input-only or output-only denormal
 flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
 strict mode 2 (falling back to Loose in allow-Loose). Mode 3 returns
 `UNSUPPORTED_FP_STATUS` on the DOT2 and mixed FMA entry points.
+
+### RDNA3.5 decoded RCP_IFLAG/SQRT qualification
+
+The RDNA3.5 `V_RCP_IFLAG_F32` and `V_SQRT_F32` decoded routes use the shared
+RDNA numeric implementations in mode 2. Active mode-3 requests are refused
+before operand staging or writes: the inherited status classifiers do not yet
+match captured subnormal, signaling-NaN, inexact, and modifier-suppression behavior.
+Empty EXEC remains a no-op. Compatibility and Loose retain their current policy.
+This restriction does not change the shared library APIs used by other targets.

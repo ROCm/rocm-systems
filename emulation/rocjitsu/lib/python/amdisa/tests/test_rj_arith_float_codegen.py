@@ -4484,3 +4484,14 @@ def test_gfx1250_half_trig_keeps_qualification_and_true16_layout(vop3, op):
     else:
         # E32 operands carry their native half selection into the shared adapter.
         assert 'd, a,' in body
+
+
+@pytest.mark.parametrize('arch', ['rdna3_5'])
+@pytest.mark.parametrize('name', ['V_RCP_IFLAG_F32', 'V_SQRT_F32'])
+@pytest.mark.parametrize('vop3', [False, True])
+def test_rdna35_root_mode3_refuses_before_operand_staging(arch, name, vop3):
+    body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
+    assert_routes_to(body, 'rj_arith_' + name.lower(), '')
+    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' not in body
+    assert 'if (wf.exec() &&' in body
+    assert body.index('UnsupportedOperandValue') < body.index('amdgpu::arith::execute_')

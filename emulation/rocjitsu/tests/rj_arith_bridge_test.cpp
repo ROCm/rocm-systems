@@ -8844,6 +8844,67 @@ TEST(ArithBridgeTest, PseudoScalarIgnoresExecAndStagesScalarOutputs) {
   }
 }
 
+TEST(ArithBridgeTest, Rdna35RootNumericQualificationPreservesStatusAndRefusesMode3) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna3_5}) {
+    for (uint32_t lanes : {32u, 64u}) {
+      for (uint64_t cpu : {0u, 1u, 2u}) {
+        for (bool sqrt : {false, true}) {
+          for (bool vop3 : {false, true}) {
+            for (unsigned omod : {0u, 1u}) {
+              if (!vop3 && omod)
+                continue;
+              for (bool mode3 : {false, true}) {
+                for (bool empty : {false, true}) {
+                  ArithmeticPolicy policy{};
+                  policy.semantics = mode3 ? ArithmeticSemantics::BitExactEmpirical
+                                           : ArithmeticSemantics::BitExactEmpiricalNoFpStatus;
+                  BridgeFixture fixture(arch, lanes, policy);
+                  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+                  fixture.cu->limit_arithmetic_cpu_level(cpu);
+                  const uint64_t mask = empty ? 0 : (1ULL << (lanes - 1));
+                  fixture.wave->set_exec(mask);
+                  fixture.wave->set_mode_raw(0x2f0);
+                  fixture.wave->set_trapsts(0x41);
+                  const uint32_t input = sqrt ? 0x40000000u : 1u;
+                  for (uint32_t lane = 0; lane < lanes; ++lane)
+                    fixture.cu->write_vgpr(fixture.base(), lane, input);
+                  const std::array<uint32_t, 1> v1 = rdna3_5::build_vop1(
+                      sqrt ? rdna3_5::kVSqrtF32Vop1 : rdna3_5::kVRcpIflagF32Vop1,
+                      {.src0 = 256, .vdst = 0});
+                  const std::array<uint32_t, 2> v3 = rdna3_5::build_vop3(
+                      sqrt ? rdna3_5::kVSqrtF32Vop3 : rdna3_5::kVRcpIflagF32Vop3,
+                      {.vdst = 0, .src0 = 256, .omod = uint8_t(omod)});
+                  std::vector<uint32_t> words(v1.begin(), v1.end());
+                  if (vop3)
+                    words.assign(v3.begin(), v3.end());
+                  auto decoded = fixture.decoder->decode_window(words);
+                  ASSERT_TRUE(decoded.succeeded());
+                  fixture.recorder->writes.clear();
+                  const bool rejected = mode3 && !empty;
+                  EXPECT_EQ(fixture.cu->execute_instruction(decoded.value().get(), *fixture.wave)
+                                .failed(),
+                            rejected);
+                  EXPECT_EQ(fixture.wave->trapsts(), 0x41u);
+                  EXPECT_EQ(fixture.wave->exec(), mask);
+                  for (uint32_t lane = 0; lane < lanes; ++lane) {
+                    // Captured mode-2 results; IEEE disables numerical OMOD.
+                    const uint32_t expected = !mode3 && !empty && lane == lanes - 1
+                                                  ? (sqrt ? 0x3fb504f3u : 0x7f800000u)
+                                                  : input;
+                    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), expected);
+                  }
+                  if (mode3 || empty)
+                    EXPECT_TRUE(fixture.recorder->writes.empty());
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, RcpIflagAccumulatesArchitectureStatusAfterAliasedInputs) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {

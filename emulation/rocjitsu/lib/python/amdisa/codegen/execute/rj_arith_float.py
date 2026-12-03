@@ -613,6 +613,16 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         else wave_api(api, 64)
     )
     lines = cdna_qualification_guard(arch) if mnemonic == 'V_FREXP_EXP_I32_F32' else []
+    # Numeric captures qualify these routes, but the shared status classifiers
+    # miss subnormal RCP_IFLAG and SQRT causes and modifier suppression.
+    if arch in ('rdna3_5',) and mnemonic in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}:
+        lines += [
+            '  if (wf.exec() && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==',
+            '      RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+            '    return;',
+            '  }',
+        ]
     if arch == 'cdna4' and not is_vop3 and mnemonic in CDNA_MATH_F32:
         lines += [
             '  if ((inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()) {',
