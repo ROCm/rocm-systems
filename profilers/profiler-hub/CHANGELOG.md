@@ -255,9 +255,11 @@ downstream consumer of the library.
 - `ph_event_query_read()` no longer skips the row with id 0. The writer
   numbers rows from 0 in each table, so `after_id` 0 now means "start at the
   first row". Any other `after_id` still returns rows with a greater id. A page
-  that ends on id 0 cannot be continued with `after_id` 0, so use a capacity of
-  at least 2 when paging. The same applies to `read_table_events()` in the C++
-  reader.
+  of one row that starts at 0 could end on id 0 and could not be continued, so
+  `ph_event_query_read()` returns `PH_RESULT_INVALID_ARGUMENT` for a capacity of
+  1 with `after_id` 0. Use a capacity of at least 2 when starting from 0. The
+  same applies to `read_table_events()` in the C++ reader, which cannot report
+  the error.
 - `ph_trim_trace` writes the output to `<output_path>.partial` and renames it to
   `output_path` only after the trim succeeds. A failed or cancelled trim no
   longer leaves a partial file at the output path, and a stale `.partial` file

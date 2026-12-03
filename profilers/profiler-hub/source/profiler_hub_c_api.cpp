@@ -983,6 +983,12 @@ ph_event_query_read(ph_event_query_t  query,
     {
         return PH_RESULT_INVALID_ARGUMENT;
     }
+    // A single row read from the start can be the row with id 0. The caller
+    // would then pass after_id 0 again and read it forever.
+    if(capacity == 1 && after_id == 0)
+    {
+        return PH_RESULT_INVALID_ARGUMENT;
+    }
 
     return guard_call(
         [query, event_type, after_id, last_id, rows, capacity, count, future]() {

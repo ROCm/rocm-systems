@@ -633,8 +633,9 @@ extern "C"
      * @param after_id Pass 0 to start at the first row, including a row whose
      *        id is 0 (the profiler-hub writer numbers rows from 0). Any other
      *        value returns rows whose id is greater than it, so pass the last
-     *        returned id to continue. A page that ends on id 0 cannot be
-     *        continued with after_id 0, so use a capacity of at least 2.
+     *        returned id to continue. A page of one row that starts at 0 could
+     *        end on id 0 and could not be continued, so @p capacity must be at
+     *        least 2 when @p after_id is 0.
      * @param last_id Return rows whose id is not greater than this. Pass
      *        UINT64_MAX for no upper bound. Ranges from
      *        ph_event_query_id_span() let several threads read one table.
@@ -648,7 +649,8 @@ extern "C"
      *        ph_future_cancel requests the stop this call observes and
      *        interrupts the SQLite statement reading the page.
      * @return PH_RESULT_SUCCESS on success, PH_RESULT_INVALID_ARGUMENT if a
-     *         pointer is null, @p capacity is 0, or @p event_type is unknown,
+     *         pointer is null, @p capacity is 0, @p capacity is 1 and
+     *         @p after_id is 0, or @p event_type is unknown,
      *         PH_RESULT_INVALID_CONTEXT if the query has no trace,
      *         PH_RESULT_CANCELLED if @p future was cancelled.
      */
