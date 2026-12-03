@@ -468,3 +468,32 @@ def test_run_analysis_reports_each_workload_bound_map(
     ]
     assert "triton.JITFunction.rmsnorm_kernel" in report
     assert "aten::addmm" in report
+
+
+def test_run_analysis_skips_roofline_without_a_soc(
+    caplog, monkeypatch, simple_model_forest_with_relu_and_addmm
+):
+    """A workload whose SoC isn't loaded gets a warning and the terminal report."""
+    args = argparse.Namespace(
+        path=[["/w1"]], operator=None, list_operators=None, list_stats=False
+    )
+    cli = cli_with_two_operator_workloads(args, simple_model_forest_with_relu_and_addmm)
+    shown = []
+    monkeypatch.setattr(
+        "rocprof_compute_analyze.analysis_base.OmniAnalyze_Base.run_analysis",
+        lambda self: None,
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_analyze.analysis_cli.validate_roofline_csv",
+        lambda path: (True, ""),
+    )
+    monkeypatch.setattr(cli, "get_socs", lambda: {})
+    monkeypatch.setattr(
+        "rocprof_compute_analyze.analysis_cli.tty.show_all",
+        lambda *args: shown.append(True),
+    )
+
+    cli.run_analysis()
+
+    assert "Skipping roofline charting: gpu arch gfx950 not in soc {}" in caplog.text
+    assert shown == [True]

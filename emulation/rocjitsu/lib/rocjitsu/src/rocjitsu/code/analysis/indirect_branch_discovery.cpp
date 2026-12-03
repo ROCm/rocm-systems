@@ -2505,7 +2505,7 @@ private:
   [[nodiscard]] Map &writable_values() {
     if (!values_) {
       values_ = std::make_shared<Map>();
-    } else if (!values_.unique()) {
+    } else if (values_.use_count() != 1) {
       values_ = std::make_shared<Map>(*values_);
     }
     return *values_;

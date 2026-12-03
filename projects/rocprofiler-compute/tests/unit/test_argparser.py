@@ -10,10 +10,12 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import pytest
-from common import SUPPORTED_ARCHS, patch_console
+from common import patch_console
 
 from argparser import CliHelpFormatter, DeprecatedAction, build_parser
+from utils.mi_gpu_spec import mi_gpu_specs
 
+SUPPORTED_ARCHS = mi_gpu_specs.get_gpu_series_dict()
 HOME = Path.cwd()
 VERSION = {"ver_pretty": "rocprof-compute (unit test)"}
 REMOVAL = "is deprecated and will be removed in a future release."
