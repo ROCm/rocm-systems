@@ -452,6 +452,7 @@ class TestSet(TestCliBase):
 
         if not tested:
             self.skipTest("no GPU supports setting gfx clock limits")
+
     def test_power_stabilization_configure(self):
         """Test set --power-stabilization-configure (write path, gpu 0)."""
         self.common.print_func_name("")
