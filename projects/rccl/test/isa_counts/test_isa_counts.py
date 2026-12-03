@@ -823,14 +823,14 @@ class GoldenLogicTest(unittest.TestCase):
         tmp = self.tmpdir()
         env = dict(ROCM_PATH=tmp, HIPCXX=sys.executable, RCCL_ISA_TDM_ROCM_PATH="/no")
         with mock.patch.dict(os.environ, env):
-            default, tdm = isa_counts.toolchains()
+            default, tdm = isa_counts.toolchains(isa_counts.Tree(tmp))
         self.assertEqual(default.hipcxx, sys.executable)
         self.assertEqual(default.env, {"ROCM_PATH": tmp, "HIPCXX": sys.executable})
         self.assertIsNone(tdm.hipcxx)
         self.assertEqual(tdm.env, {"RCCL_ISA_TDM_ROCM_PATH": "/no"})
         goldens = isa_counts.golden_files(["tdm_deep_loop_lds_overlap"])
         runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (default, tdm))
-        runner.tree.missing = lambda: None
+        runner.tree.problem = lambda: None
         with mock.patch.object(isa_counts, "TDM_REQUIRED", True), mock.patch.object(
             isa_counts.Runner, "_compile", side_effect=AssertionError("compiled")
         ):
@@ -842,9 +842,165 @@ class GoldenLogicTest(unittest.TestCase):
         ) as environ:
             for key in ("HIPCXX", "RCCL_ISA_TDM_ROCM_PATH"):
                 environ.pop(key, None)
-            default, tdm = isa_counts.toolchains()
+            default, tdm = isa_counts.toolchains(isa_counts.Tree(tmp))
         self.assertIs(tdm, default)
         self.assertEqual(default.env, {"ROCM_PATH": tmp})
+
+    def fake_rocm(self, version):
+        """(root, compiler) of a ROCm install with .info/version, include/hip and bin/amdclang++."""
+        root = self.tmpdir()
+        for d in (".info", "bin", os.path.join("include", "hip")):
+            os.makedirs(os.path.join(root, d))
+        with open(os.path.join(root, ".info", "version"), "w") as f:
+            f.write(version + "\n")
+        cxx = os.path.join(root, "bin", "amdclang++")
+        with open(cxx, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(cxx, 0o755)
+        return root, cxx
+
+    def configured_tree(self, flags, **conf):
+        """A Tree whose configure wrote `flags` and a fat_object_toolchain.txt of `conf`."""
+        tree = isa_counts.Tree(self.tmpdir())
+        os.makedirs(os.path.dirname(tree.flags_file))
+        with open(tree.flags_file, "w") as f:
+            f.write("".join(flag + "\n" for flag in flags))
+        with open(tree.toolchain_file, "w") as f:
+            f.write("".join(f"{k}={v}\n" for k, v in conf.items()))
+        return tree
+
+    def default_toolchain(self, tree, **env):
+        with mock.patch.dict(os.environ, {}) as environ:
+            for key in ("HIPCXX", "ROCM_PATH"):
+                environ.pop(key, None)
+            environ.update(env)
+            return isa_counts.toolchains(tree)[0]
+
+    def test_default_toolchain_is_the_configured_one(self):
+        # The ROCm version is CMake's (e.g. EXPLICIT_ROCM_VERSION), not the install's.
+        rocm, cxx = self.fake_rocm("9.9.9")
+        flags = ["-DROCM_VERSION=70204", f"-I{rocm}/include", "--hip-path=/h"]
+        tree = self.configured_tree(
+            flags, compiler=cxx, rocm_path=rocm, rocm_version="7.2.4"
+        )
+        tc = self.default_toolchain(tree)
+        self.assertTrue(tc.configured)
+        self.assertEqual((tc.hipcxx, tc.key), (cxx, "7.2"))
+        self.assertEqual(tree.flags(tc), flags)
+        self.assertNotIn(f"--rocm-path={rocm}", tc.command("gfx942"))
+        # The printed --update command names the same toolchain, whatever the shell sets.
+        self.assertEqual(tc.env, {"HIPCXX": cxx, "ROCM_PATH": rocm})
+        self.assertTrue(self.default_toolchain(tree, **tc.env).configured)
+        # The same files by another path are the configured toolchain; another driver name is not.
+        link = os.path.join(self.tmpdir(), "rocm")
+        os.symlink(rocm, link)
+        same = {"HIPCXX": os.path.join(link, "bin", "amdclang++"), "ROCM_PATH": link}
+        self.assertTrue(self.default_toolchain(tree, **same).configured)
+        clang = os.path.join(rocm, "bin", "clang++")
+        os.symlink(cxx, clang)
+        self.assertFalse(self.default_toolchain(tree, HIPCXX=clang).configured)
+
+    def test_hipcxx_or_rocm_path_brings_its_own_rocm(self):
+        old, old_cxx = self.fake_rocm("7.2.4")
+        new, new_cxx = self.fake_rocm("10.2.0")
+        # Configured through a symlink, as /opt/rocm usually is; CMake may write either path.
+        link = os.path.join(self.tmpdir(), "rocm")
+        os.symlink(old, link)
+        flags = [
+            "--hip-path=" + link,
+            f"--hip-device-lib-path={link}/amdgcn/bitcode",
+            f"-I{link}/include",
+            f"-isystem{old}/include/hsa",
+            f"-I{old}-src/include",
+            "-DROCM_VERSION=70204",
+        ]
+        tree = self.configured_tree(
+            flags, compiler=old_cxx, rocm_path=link, rocm_version="7.2.4"
+        )
+        moved = [
+            f"-I{new}/include",
+            f"-isystem{new}/include/hsa",
+            f"-I{old}-src/include",
+        ]
+        for env in ({"HIPCXX": new_cxx}, {"ROCM_PATH": new}):
+            with self.subTest(env=env):
+                tc = self.default_toolchain(tree, **env)
+                self.assertFalse(tc.configured)
+                self.assertIsNone(tc.problem)
+                self.assertEqual((tc.hipcxx, tc.rocm, tc.key), (new_cxx, new, "10.2"))
+                self.assertEqual(tree.flags(tc), moved + ["-DROCM_VERSION=100200"])
+                self.assertIn(f"--rocm-path={new}", tc.command("gfx942"))
+                self.assertEqual(tc.env, {"HIPCXX": new_cxx, "ROCM_PATH": new})
+        # A compiler linked into a ROCm (a test install, say) is in the ROCm it is linked into.
+        other, _ = self.fake_rocm("7.3.0")
+        cxx = os.path.join(other, "bin", "clang++")
+        os.symlink(new_cxx, cxx)
+        tc = self.default_toolchain(tree, HIPCXX=cxx)
+        self.assertEqual((tc.rocm, tc.key), (other, "7.3"))
+
+    def test_hipcxx_and_rocm_path_of_two_rocms_fail(self):
+        # Else one ROCm's counts would be checked against, or recorded as, another's.
+        old, old_cxx = self.fake_rocm("7.2.4")
+        new, new_cxx = self.fake_rocm("10.2.0")
+        tree = self.configured_tree(
+            [], compiler=old_cxx, rocm_path=old, rocm_version="7.2.4"
+        )
+        tree.problem = lambda: None
+        for env in (
+            {"HIPCXX": new_cxx, "ROCM_PATH": old},
+            {"HIPCXX": old_cxx, "ROCM_PATH": new},
+        ):
+            with self.subTest(env=env):
+                tc = self.default_toolchain(tree, **env)
+                self.assertRegex(tc.problem, r"^HIPCXX=\S+ is in the ROCm at ")
+                runner = isa_counts.Runner(tree, self.tmpdir(), 1, (tc, tc))
+                g = isa_counts.Golden(os.path.join(tree.build, "g.json"), [self.ENTRY])
+                with mock.patch.object(
+                    isa_counts.Runner,
+                    "_compile",
+                    side_effect=AssertionError("compiled"),
+                ):
+                    (result,) = runner.run([g])
+                self.assertEqual(result.status, "fail")
+                self.assertIn(tc.problem, result.report())
+
+    def test_tree_from_an_older_configure_fails(self):
+        tree = self.configured_tree(["-O3"])
+        os.remove(tree.toolchain_file)
+        self.assertIsNone(tree.config())
+        status, why = tree.problem()
+        self.assertEqual(status, "fail")
+        self.assertIn("re-run cmake", why)
+        os.remove(tree.flags_file)
+        self.assertEqual(tree.problem()[0], "skip")
+
+    def test_stale_nccl_device_header_copy(self):
+        tree = isa_counts.Tree(self.tmpdir())
+        hipify, copy = tree.headers
+        for root in tree.headers:
+            os.makedirs(os.path.join(root, "nccl_device", "gin"))
+            for name in ("nccl_device.h", os.path.join("nccl_device", "gin", "a.h")):
+                with open(os.path.join(root, name), "w") as f:
+                    f.write("int a;\n")
+        self.assertIsNone(tree.stale_header())
+        # Same size and mtime: only the content tells them apart.
+        for name in ("nccl_device.h", os.path.join("nccl_device", "gin", "a.h")):
+            with self.subTest(name=name):
+                path = os.path.join(hipify, name)
+                with open(path, "w") as f:
+                    f.write("int b;\n")
+                stat = os.stat(os.path.join(copy, name))
+                os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                self.assertEqual(tree.stale_header(), os.path.join(copy, name))
+                with open(path, "w") as f:
+                    f.write("int a;\n")
+        os.remove(os.path.join(copy, "nccl_device.h"))
+        for path in tree.required:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "a").close()
+        status, why = tree.problem()
+        self.assertEqual(status, "skip")
+        self.assertIn("build copy_nccl_device_headers", why)
 
     def test_params_override_the_metric_defaults(self):
         self.ENTRY = dict(self.ENTRY, checks={"store_loops": {"max": 0}})
@@ -943,7 +1099,7 @@ class GoldenLogicTest(unittest.TestCase):
         )
         tc = isa_counts.Toolchain("tdm", None, tmp)
         runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (tc, tc))
-        runner.tree.missing = lambda: None
+        runner.tree.problem = lambda: None
         with mock.patch.object(isa_counts, "REQUIRE_RECORDED", True), mock.patch.object(
             isa_counts, "TDM_REQUIRED", False
         ):
@@ -1019,8 +1175,8 @@ class GoldenLogicTest(unittest.TestCase):
         isa_counts.Golden("x.json", [dict(self.ENTRY, params=dict(isa_counts.PARAMS))])
 
 
-DEFAULT = isa_counts.toolchains()[0]
 TREE = isa_counts.Tree()
+DEFAULT = isa_counts.toolchains(TREE)[0]
 
 
 class ToolchainTest(unittest.TestCase):
@@ -1028,15 +1184,16 @@ class ToolchainTest(unittest.TestCase):
 
     @unittest.skipIf(ALLOW_SKIP, "RCCL_ISA_TEST_ALLOW_SKIP=1")
     def test_hip_compiler_available(self):
-        msg = "no HIP compiler found: set ROCM_PATH or HIPCXX, or RCCL_ISA_TEST_ALLOW_SKIP=1"
+        msg = "no HIP compiler: configure RCCL, or set HIPCXX or ROCM_PATH, or RCCL_ISA_TEST_ALLOW_SKIP=1"
         self.assertIsNotNone(DEFAULT.hipcxx, msg)
+        self.assertIsNone(DEFAULT.problem)
 
     @unittest.skipIf(ALLOW_SKIP, "RCCL_ISA_TEST_ALLOW_SKIP=1")
     def test_hipified_tree_available(self):
         self.assertIsNone(
-            TREE.missing(),
+            TREE.problem(),
             f"no configured, hipified tree under {TREE.build}: configure RCCL and build "
-            "hipify_all, or point RCCL_BUILD_DIR at a build that has one",
+            "copy_nccl_device_headers, or point RCCL_BUILD_DIR at a build that has one",
         )
 
 

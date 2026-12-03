@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Static kernel ISA counts, checked against golden files. See README.md.
 
-Compiles a TU device-only (-S) with the build's flags, measures each kernel with
-asm_metrics.kernel_metrics() and checks the metrics a golden entry selects.
+Compiles a TU device-only (-S) with the compiler and fat-object flags the configure wrote,
+measures each kernel with asm_metrics.kernel_metrics() and checks the metrics a golden
+entry selects.
 
   isa_counts.py [GOLDEN | ENTRY ...] [--arch ARCH] [--update] [--json]
   (GOLDEN: a .json path, or a file name or stem in goldens/; --json prints only JSON
@@ -11,7 +12,7 @@ asm_metrics.kernel_metrics() and checks the metrics a golden entry selects.
 
 Environment (all optional):
   RCCL_BUILD_DIR              configured build dir with hipify/ (default: <rccl>/build)
-  HIPCXX, ROCM_PATH           HIP compiler (default: $ROCM_PATH/bin/amdclang++)
+  HIPCXX, ROCM_PATH           another HIP compiler or ROCm than the configure's; see README.md
   RCCL_ISA_TDM_ROCM_PATH      ROCm for the "tdm" entries; no TDM there fails them
   RCCL_ISA_TDM_REQUIRED=1     fail instead of skip the "tdm" entries without TDM
   RCCL_ISA_REQUIRE_RECORDED=1 fail instead of skip an entry with no golden for this ROCm
@@ -22,6 +23,7 @@ Environment (all optional):
 from __future__ import annotations
 
 import argparse
+import filecmp
 import hashlib
 import itertools
 import json
@@ -68,19 +70,15 @@ TDM_REQUIRED = bool(os.environ.get("RCCL_ISA_TDM_ROCM_PATH")) or (
 REQUIRE_RECORDED = os.environ.get("RCCL_ISA_REQUIRE_RECORDED") == "1"
 
 
-def find_hipcxx(rocm: str | None = None) -> str | None:
-    """A clang driver for -x hip, from `rocm` only if given. Not CXX: it is often g++."""
-    val = os.environ.get("HIPCXX")
-    if val and not rocm:
-        return shutil.which(val)
-    root = rocm or os.environ.get("ROCM_PATH", "/opt/rocm")
+def find_hipcxx(rocm: str) -> str | None:
+    """The clang driver for -x hip in `rocm`. Not CXX: it is often g++."""
     for cand in (
-        os.path.join(root, "bin", "amdclang++"),
-        os.path.join(root, "llvm", "bin", "clang++"),
+        os.path.join(rocm, "bin", "amdclang++"),
+        os.path.join(rocm, "llvm", "bin", "clang++"),
     ):
         if os.access(cand, os.X_OK):
             return cand
-    return None if rocm else shutil.which("amdclang++")
+    return None
 
 
 def rocm_version(rocm: str) -> tuple[int, int, int] | None:
@@ -98,34 +96,67 @@ def rocm_version(rocm: str) -> tuple[int, int, int] | None:
     return None
 
 
+def rocm_root(path: str) -> str | None:
+    """The ROCm that `path` (a compiler) is in: its nearest ancestor with a version file, symlinks kept, then resolved."""
+    for start in (os.path.abspath(path), os.path.realpath(path)):
+        d = os.path.dirname(start)
+        while os.path.dirname(d) != d:
+            if rocm_version(d):
+                return d
+            d = os.path.dirname(d)
+    return None
+
+
+def same_path(a: str | None, b: str | None) -> bool:
+    return bool(a and b) and os.path.realpath(a) == os.path.realpath(b)
+
+
+def same_compiler(a: str | None, b: str | None) -> bool:
+    """One driver: clang picks its mode from argv[0], and amdclang++ and clang++ resolve to one binary."""
+    return same_path(a, b) and os.path.basename(a) == os.path.basename(b)
+
+
 class Toolchain:
     """A HIP compiler and its ROCm. Goldens are kept per ROCm major.minor (`key`).
 
-    `env` is the environment that selects it, for the commands a failure prints.
+    `configured`: the configure's compiler and ROCm, which take its flags as written. Another
+    toolchain takes them with its own ROCm (see Tree.flags) and --rocm-path. `env` selects it,
+    for the commands a failure prints; `problem` fails every entry it compiles.
     """
 
-    def __init__(self, name, hipcxx, rocm, env=None):
+    def __init__(
+        self,
+        name,
+        hipcxx,
+        rocm,
+        env=None,
+        version=None,
+        configured=False,
+        problem=None,
+    ):
         self.name, self.hipcxx, self.rocm = name, hipcxx, rocm
         self.env = env or {}
-        self.version = rocm_version(rocm) if rocm else None
+        self.version = version or (rocm_version(rocm) if rocm else None)
         self.key = "%d.%d" % self.version[:2] if self.version else None
+        self.configured, self.problem = configured, problem
         self._no_tdm = {}
 
     def command(self, arch, *args):
         cmd = [self.hipcxx, "-x", "hip", f"--offload-arch={arch}"]
-        if self.rocm and os.path.isdir(os.path.join(self.rocm, "include", "hip")):
-            cmd.append(f"--rocm-path={self.rocm}")
+        if not self.configured and self.rocm:
+            if os.path.isdir(os.path.join(self.rocm, "include", "hip")):
+                cmd.append(f"--rocm-path={self.rocm}")
         return cmd + ["--offload-device-only", *args]
 
-    def tdm_missing(self, workdir):
-        """None if this compiler can build the gfx1250 TDM path, else the reason."""
+    def tdm_missing(self, workdir, flags):
+        """None if this compiler, with `flags`, can build the gfx1250 TDM path, else the reason."""
         if not self.hipcxx:
             return f"no HIP compiler under {self.rocm}"
         if workdir not in self._no_tdm:
             src = os.path.join(workdir, "tdm_toolchain_probe.cpp")
             with open(src, "w") as f:
                 f.write(TDM_PROBE_SRC)
-            cmd = self.command(TDM_ARCH, "-fsyntax-only", src)
+            cmd = self.command(TDM_ARCH, "-fsyntax-only", *flags, src)
             proc = subprocess.run(cmd, capture_output=True, text=True)
             out = (proc.stdout + proc.stderr).splitlines()
             errors = [ln.split("error: ", 1)[1] for ln in out if "error: " in ln]
@@ -135,13 +166,43 @@ class Toolchain:
         return no and f"{self.hipcxx}: {no}"
 
 
-def toolchains() -> tuple[Toolchain, Toolchain]:
-    """(default, tdm): RCCL_ISA_TDM_ROCM_PATH's compiler, or the default one."""
-    rocm = os.environ.get("ROCM_PATH", "/opt/rocm")
-    env = {"ROCM_PATH": rocm}
-    if os.environ.get("HIPCXX"):
-        env["HIPCXX"] = os.environ["HIPCXX"]
-    default = Toolchain("default", find_hipcxx(), rocm, env)
+def default_toolchain(conf: dict | None) -> Toolchain:
+    """The configure's compiler and ROCm (`conf`, see Tree.config), unless HIPCXX or ROCM_PATH name others.
+
+    HIPCXX alone brings the ROCm it is in, ROCM_PATH alone its compiler, so the flags, the
+    golden key and --rocm-path come from one ROCm. ROCM_PATH with HIPCXX names the ROCm of a
+    compiler outside any, and fails the run if HIPCXX is in another ROCm.
+    """
+    hipcxx_env, rocm_env = os.environ.get("HIPCXX"), os.environ.get("ROCM_PATH")
+    hipcxx = shutil.which(hipcxx_env) if hipcxx_env else None
+    if conf and conf["compiler"]:
+        same_cxx = not hipcxx_env or same_compiler(hipcxx, conf["compiler"])
+        if same_cxx and (not rocm_env or same_path(rocm_env, conf["rocm_path"])):
+            hipcxx, rocm = conf["compiler"], conf["rocm_path"]
+            env = {"HIPCXX": hipcxx, "ROCM_PATH": rocm}
+            return Toolchain("default", hipcxx, rocm, env, conf["version"], True)
+    if not hipcxx_env and not rocm_env:
+        return Toolchain("default", None, None)
+    problem, rocm = None, rocm_env
+    if hipcxx_env:
+        rocm = rocm_root(hipcxx) if hipcxx else None
+        if rocm and rocm_env and not same_path(rocm, rocm_env):
+            problem = (
+                f"HIPCXX={hipcxx_env} is in the ROCm at {rocm}, but ROCM_PATH={rocm_env}: "
+                "set one, or both to one ROCm"
+            )
+        rocm = rocm or rocm_env
+    else:
+        hipcxx = find_hipcxx(rocm_env)
+    env = {"HIPCXX": hipcxx or hipcxx_env, "ROCM_PATH": rocm}
+    return Toolchain(
+        "default", hipcxx, rocm, {k: v for k, v in env.items() if v}, problem=problem
+    )
+
+
+def toolchains(tree: Tree) -> tuple[Toolchain, Toolchain]:
+    """(default, tdm): the tdm one is RCCL_ISA_TDM_ROCM_PATH's compiler and ROCm, or the default one."""
+    default = default_toolchain(tree.config())
     tdm_rocm = os.environ.get("RCCL_ISA_TDM_ROCM_PATH")
     tdm_env = {"RCCL_ISA_TDM_ROCM_PATH": tdm_rocm}
     tdm = (
@@ -152,23 +213,36 @@ def toolchains() -> tuple[Toolchain, Toolchain]:
     return default, tdm
 
 
+def move_root(flag: str, roots: list[str], rocm: str) -> str:
+    """`flag` with its path, if under one of `roots`, moved under `rocm`."""
+    i = flag.find("/")
+    if i < 0:
+        return flag
+    head, path = flag[:i], flag[i:]
+    for root in roots:
+        if path == root or path.startswith(root + "/"):
+            return head + rocm + path[len(root) :]
+    return flag
+
+
 class Tree:
-    """A configured, hipified RCCL build dir and the device flags it was configured with."""
+    """A configured, hipified RCCL build dir and the fat-object flags it was configured with."""
 
     def __init__(self, build=None):
         self.build = build or os.environ.get("RCCL_BUILD_DIR")
         self.build = self.build or os.path.join(RCCL_ROOT, "build")
         src = os.path.join(self.build, "hipify", "src")
         self.gensrc = os.path.join(self.build, "hipify", "gensrc")
-        # hipify/src/include first: build/include/nccl_device/ is a copy that only
-        # copy_nccl_device_headers refreshes.
-        sub = ("include", "include/nccl_device", "include/plugin", "", "device")
-        self.includes = [os.path.join(src, d) for d in sub]
-        self.includes += [self.gensrc, os.path.join(self.build, "include")]
-        # dl_add_fat_object's flags with Release optimization, one per line, written by
-        # the RCCL configure (cmake/DeviceLinker.cmake).
-        self.flags_file = os.path.join(
-            self.build, "device_build", "fat_object_flags.txt"
+        # Written by the RCCL configure (cmake/DeviceLinker.cmake): dl_add_fat_object's
+        # flags with Release optimization, one per line, and the compiler and ROCm.
+        device_build = os.path.join(self.build, "device_build")
+        self.flags_file = os.path.join(device_build, "fat_object_flags.txt")
+        self.toolchain_file = os.path.join(device_build, "fat_object_toolchain.txt")
+        # The include path reads build/include before hipify/src/include, as the fat
+        # objects do: copy_nccl_device_headers must have copied the current headers.
+        self.headers = (
+            os.path.join(src, "include"),
+            os.path.join(self.build, "include"),
         )
         self.source = RCCL_ROOT
         try:
@@ -187,19 +261,82 @@ class Tree:
             os.path.join(self.gensrc, "device_table.h"),
             os.path.join(self.build, "include", "nccl.h"),
             self.flags_file,
+            self.toolchain_file,
         ]
 
-    def missing(self):
-        return next((p for p in self.required if not os.path.isfile(p)), None)
+    def problem(self):
+        """(status, reason) if this tree cannot compile the entries, else None."""
+        if os.path.isfile(self.flags_file) and not os.path.isfile(self.toolchain_file):
+            why = f"{self.flags_file} has no {os.path.basename(self.toolchain_file)} next to it"
+            return "fail", why + ", so an older configure wrote it: re-run cmake"
+        missing = next((p for p in self.required if not os.path.isfile(p)), None)
+        if missing:
+            return (
+                "skip",
+                f"no configured, hipified tree under {self.build} ({missing})",
+            )
+        stale = self.stale_header()
+        if stale:
+            why = (
+                f"{stale} differs from the hipify tree: build copy_nccl_device_headers"
+            )
+            return "skip", why
+        return None
+
+    def stale_header(self):
+        """A header that copy_nccl_device_headers copies and whose copy is missing or old, else None."""
+        hipify, copy = self.headers
+        names = ["nccl_device.h"]
+        for d, _, files in os.walk(os.path.join(hipify, "nccl_device")):
+            names += [os.path.relpath(os.path.join(d, f), hipify) for f in files]
+        for name in sorted(names):
+            ours = os.path.join(copy, name)
+            if not os.path.isfile(ours) or not filecmp.cmp(
+                os.path.join(hipify, name), ours, shallow=False
+            ):
+                return ours
+        return None
+
+    def config(self):
+        """{"compiler", "rocm_path", "rocm_core_path", "version"} of fat_object_toolchain.txt, or None."""
+        try:
+            with open(self.toolchain_file) as f:
+                conf = dict(
+                    ln.split("=", 1) for ln in f.read().splitlines() if "=" in ln
+                )
+        except OSError:
+            return None
+        m = re.match(r"(\d+)\.(\d+)\.(\d+)", conf.get("rocm_version", ""))
+        conf["version"] = tuple(int(x) for x in m.groups()) if m else None
+        for key in ("compiler", "rocm_path", "rocm_core_path"):
+            conf[key] = conf.get(key) or None
+        return conf
 
     def flags(self, toolchain):
-        """The configure's flags with ROCM_VERSION as CMake would define it for `toolchain`."""
+        """The configure's flags, as written for the configured toolchain.
+
+        Another toolchain gets its own ROCm in place of the configured one: no --hip-path or
+        --hip-device-lib-path, paths under the configured ROCm moved under its own, and the
+        ROCM_VERSION CMake would define for it.
+        """
         with open(self.flags_file) as f:
             flags = [ln for ln in f.read().splitlines() if ln]
+        if toolchain.configured or not toolchain.rocm:
+            return flags
+        conf = self.config() or {}
+        roots = {conf.get("rocm_path"), conf.get("rocm_core_path")} - {None}
+        roots |= {os.path.realpath(r) for r in roots}
+        roots = sorted({r.rstrip("/") for r in roots} - {""}, key=len, reverse=True)
+        out = []
+        for flag in flags:
+            if flag.startswith(("--hip-path=", "--hip-device-lib-path=")):
+                continue
+            if toolchain.version and flag.startswith("-DROCM_VERSION="):
+                continue
+            out.append(move_root(flag, roots, toolchain.rocm))
         if toolchain.version:
-            flags = [f for f in flags if not f.startswith("-DROCM_VERSION=")]
-            flags.append("-DROCM_VERSION=%d%02d%02d" % toolchain.version)
-        return flags + [f"-I{d}" for d in self.includes]
+            out.append("-DROCM_VERSION=%d%02d%02d" % toolchain.version)
+        return out
 
 
 class Golden:
@@ -331,7 +468,7 @@ class Runner:
 
     def __init__(self, tree=None, workdir=None, jobs=None, toolchain_pair=None):
         self.tree = tree or Tree()
-        self.default, self.tdm = toolchain_pair or toolchains()
+        self.default, self.tdm = toolchain_pair or toolchains(self.tree)
         self.workdir = workdir
         self.jobs = jobs or int(os.environ.get("RCCL_ISA_JOBS") or os.cpu_count() or 4)
 
@@ -358,14 +495,14 @@ class Runner:
 
     def _blocked(self, entry, tc):
         """(status, reason) if `entry` cannot be compiled here, else None."""
-        missing = self.tree.missing()
-        if missing:
-            return (
-                "skip",
-                f"no configured, hipified tree under {self.tree.build} ({missing})",
-            )
+        problem = self.tree.problem()
+        if problem:
+            return problem
+        if tc.problem:
+            return "fail", tc.problem
         if entry.get("toolchain") == "tdm":
-            no_tdm = tc.tdm_missing(self.workdir)
+            flags = self.tree.flags(tc) if tc.hipcxx else []
+            no_tdm = tc.tdm_missing(self.workdir, flags)
             if no_tdm:
                 msg = (
                     f"no TDM toolchain for {TDM_ARCH} ({no_tdm}), so Tma* compiles to LD: "
@@ -373,7 +510,7 @@ class Runner:
                 )
                 return ("fail" if TDM_REQUIRED else "skip"), msg
         elif not tc.hipcxx:
-            return "skip", "no HIP compiler: set ROCM_PATH or HIPCXX"
+            return "skip", "no HIP compiler: configure RCCL, or set HIPCXX or ROCM_PATH"
         return None
 
     def _source(self, golden, entry, tu):

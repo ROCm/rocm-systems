@@ -3,10 +3,12 @@
 Static per-kernel instruction counts with golden files, to guard device codegen
 regressions (a peer-pointer lookup that reads memory per peer, a lost wave of
 occupancy, serialized LDS reads) without a GPU. Each TU is compiled device-only
-(`-S`) with the flags the RCCL configure wrote to
-`<build>/device_build/fat_object_flags.txt` (Release optimization, no coverage
-instrumentation), and the asm is counted in text order. Nothing here counts
-executed instructions.
+(`-S`) as `cmake/DeviceLinker.cmake` compiles a fat object: the configure writes
+its compiler and ROCm to `<build>/device_build/fat_object_toolchain.txt`, and its
+flags (HIP, defines, include path, with Release optimization and no coverage
+instrumentation) to `fat_object_flags.txt`, so the script adds only `-x hip`, the
+arch, `--offload-device-only`, `-S` and the files. The asm is counted in text
+order. Nothing here counts executed instructions.
 
 | File | What |
 |------|------|
@@ -16,12 +18,14 @@ executed instructions.
 | `goldens/*.json` | golden entries; `goldens/*.cpp` are small TUs they compile |
 
 CI runs `test_isa_counts.py` in the `guards` phase of
-`test/host/run_host_tests.sh` (after `hipify`).
+`test/host/run_host_tests.sh` (after `hipify`), which builds
+`copy_nccl_device_headers` first: the include path reads `<build>/include` before
+the hipify tree, as the fat objects do.
 
 ## Running
 
 ```bash
-export RCCL_BUILD_DIR=<configured build dir with hipify_all built>
+export RCCL_BUILD_DIR=<configured build dir with copy_nccl_device_headers built>
 python3 test/isa_counts/test_isa_counts.py            # the guards, as CI runs them
 python3 test/isa_counts/isa_counts.py                 # print the checked metrics
 python3 test/isa_counts/isa_counts.py <golden file | entry name> --arch gfx950
@@ -112,25 +116,40 @@ toolchain write identical files.
 
 ## Toolchains
 
-Goldens are kept per ROCm major.minor (`<rocm>/.info/version`), since codegen
-differs between ROCm releases. ROCM_VERSION is defined as CMake would for the
-compiling ROCm; the other flags are the configure's. An entry recorded for other
-ROCm versions only is skipped with the command that records it, and fails with
-`RCCL_ISA_REQUIRE_RECORDED=1`, which `test/host/run_host_tests.sh` sets, so CI on
-a new ROCm fails until its goldens are recorded. An entry with recorded policies
-and no golden at all fails.
+Goldens are kept per ROCm major.minor, since codegen differs between ROCm
+releases. An entry recorded for other ROCm versions only is skipped with the
+command that records it, and fails with `RCCL_ISA_REQUIRE_RECORDED=1`, which
+`test/host/run_host_tests.sh` sets, so CI on a new ROCm fails until its goldens
+are recorded. An entry with recorded policies and no golden at all fails.
 
-The default toolchain is `$HIPCXX` or `$ROCM_PATH/bin/amdclang++`.
+The default toolchain is the configure's: its compiler, and the ROCm version
+CMake found (`EXPLICIT_ROCM_VERSION`, or `.info/version` under `ROCMCORE_PATH`).
+`HIPCXX` and `ROCM_PATH` override it, and keep the compiler, flags and golden key
+on one ROCm:
+
+- `HIPCXX` alone brings the ROCm it is installed in, `ROCM_PATH` alone its
+  `bin/amdclang++`. Both must name one ROCm, or every entry fails; `ROCM_PATH`
+  also names the ROCm of a `HIPCXX` outside any.
+- An override compiles with `--rocm-path`, the ROCM_VERSION of its
+  `.info/version`, and the configure's other flags with paths under the
+  configured ROCm moved under its own and no `--hip-path` or
+  `--hip-device-lib-path`.
+
+A build dir configured before `fat_object_toolchain.txt` existed fails every
+entry until cmake is re-run there.
+
 `"toolchain": "tdm"` entries need a ROCm with `hip/amd_detail/amd_gfx1250_TDM.h`
 and the `tensor_load_to_lds` builtin (TDM_SUPPORTED in
 `src/device/tdm/tdmCopy.h`); without them the Tma* kernels compile to LD and
 the entries skip, with the reason. `RCCL_ISA_TDM_ROCM_PATH` points them at a TDM
-ROCm, and then a ROCm without TDM fails them, as does `RCCL_ISA_TDM_REQUIRED=1`.
+ROCm, taken as an override is, and then a ROCm without TDM fails them, as does
+`RCCL_ISA_TDM_REQUIRED=1`.
 `RCCL_ISA_REQUIRE_RECORDED=1` does not fail a skip for a missing TDM toolchain,
 only a TDM ROCm with no golden for its version.
 
-The printed `--update` commands set the `ROCM_PATH`, `HIPCXX` and
-`RCCL_ISA_TDM_ROCM_PATH` of the run, so they record the same toolchains.
+The printed `--update` commands set `HIPCXX` and `ROCM_PATH` to the default
+toolchain (the configure's too, so another shell's values cannot change it) and
+`RCCL_ISA_TDM_ROCM_PATH` to the TDM one, so they record the same toolchains.
 Re-recording is part of moving a ROCm: the PR that moves the CI image
 (`.github/workflows/rccl-host-unit-tests.yml`) to a new ROCm major.minor fails its
 own CI (`RCCL_ISA_REQUIRE_RECORDED=1`) until it runs the printed `--update`

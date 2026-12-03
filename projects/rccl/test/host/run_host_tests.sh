@@ -23,15 +23,8 @@
 #                   prerequisite the host tests compile against
 #   configure       configure test/host
 #   build           build all host binaries (default target)
-#   guards          device-table unittest, the kernel-count and accl-reporter
-#                   pytest suites, the tools/scripts/test_runner unittests
-#                   (which include the rccl-device-compile driver cases),
-#                   src/include/test_poison_hip_atomics.py,
-#                   test/test_nccl_device_c99.py (after
-#                   copy_nccl_device_headers),
-#                   test/test_makefile_depflags.py,
-#                   test/isa_counts/test_isa_counts.py (needs hipify), and the
-#                   tools/RcclReplayer host checks (make test)
+#   guards          the CPU-only guards (do_guards); some need `hipify`.
+#                   CI gates them here, as nothing in RCCL CI runs ctest
 #   run             run the suite (timestamped log + JUnit XML). Always emits
 #                   llvm source-based coverage profiles (*.profraw) into
 #                   <BUILD_DIR>/coverage (requires the host tests to be built
@@ -243,11 +236,14 @@ do_nccl_device_c99() {
 }
 
 # Kernel ISA count guards (test/isa_counts/goldens); no GPU, needs amdclang++ and the
-# `hipify` phase. A missing compiler or tree fails unless RCCL_ISA_TEST_ALLOW_SKIP=1.
-# The "tdm" entries skip without a TDM ROCm, as in CI. RCCL_ISA_REQUIRE_RECORDED=1
-# (default here, set 0 to skip) fails an entry with no golden for this ROCm.
+# `hipify` phase. Builds copy_nccl_device_headers first: they compile with the fat
+# objects' include path, which reads build/include before the hipify tree. A missing
+# compiler or tree fails unless RCCL_ISA_TEST_ALLOW_SKIP=1. The "tdm" entries skip without a TDM ROCm, as in CI.
+# RCCL_ISA_REQUIRE_RECORDED=1 (default here, set 0 to skip) fails an entry with no
+# golden for this ROCm.
 do_isa_counts() {
   echo "==> Kernel ISA count guards (test/isa_counts/test_isa_counts.py)"
+  cmake --build "$RCCL_BUILD_DIR" --target copy_nccl_device_headers -j"$JOBS" || return
   RCCL_BUILD_DIR="$RCCL_BUILD_DIR" RCCL_ISA_REQUIRE_RECORDED="${RCCL_ISA_REQUIRE_RECORDED:-1}" \
     python3 "$RCCL_ROOT/test/isa_counts/test_isa_counts.py" -v
 }
@@ -322,14 +318,11 @@ do_test_runner_guards() {
     && python3 -m unittest discover -s tests -t . -v )
 }
 
-# All CPU-only guards: makefile -MM scan, the device-table unittest, the
-# kernel-count and accl-reporter pytest suites, the tools/scripts/test_runner
-# unittests, the __hip_atomic_* poison compile probe, the nccl_device.h C99
-# compile probe, the kernel ISA count guards, then the RcclReplayer host
-# checks. Collected with `|| rc=1` rather than run back to back so that under
-# `set -e` an early failure still leaves the later guards running and reported,
-# instead of aborting the phase at the first one. Same idiom as do_host_tests
-# above.
+# All CPU-only guards. They run here rather than as ctest cases because nothing
+# in RCCL CI runs `ctest`. Collected with `|| rc=1` rather than run back to back
+# so that under `set -e` an early failure still leaves the later guards running
+# and reported, instead of aborting the phase at the first one. Same idiom as
+# do_host_tests above.
 do_guards() {
   local rc=0
   do_makefile_depflags || rc=1
