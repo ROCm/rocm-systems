@@ -62,7 +62,8 @@ public:
                             std::vector<uint8_t>&       out_data,
                             size_t                      size);
 
-    int get_pid() const { return m_pid; }
+    int  get_pid() const { return m_pid; }
+    bool is_finished() const;
 
     rocattach_status_t call_function(const std::string& library,
                                      const std::string& symbol,

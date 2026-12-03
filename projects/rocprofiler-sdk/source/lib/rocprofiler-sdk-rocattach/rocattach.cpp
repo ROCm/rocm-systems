@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <unordered_map>
@@ -59,10 +60,12 @@ struct pid_entry_t
     explicit pid_entry_t(pid_t tid)
     : session(tid)
     {}
-    session_t session;
+    std::mutex mutex = {};
+    session_t  session;
+    bool       active = false;
 };
 
-using session_list_t = std::map<int, pid_entry_t>;
+using session_list_t = std::map<int, std::shared_ptr<pid_entry_t>>;
 // root pid of a rocattach_attach_tree() call -> the pids it attached. Kept apart from
 // session_list_t so that a tree is recorded even when the root itself failed to attach.
 using tree_list_t = std::map<int, std::vector<pid_t>>;
@@ -370,16 +373,24 @@ setup(int pid)
         }
     }
 
-    auto*      sessions = CHECK_NOTNULL(get_sessions());
-    session_t* session;
+    auto*                        sessions = CHECK_NOTNULL(get_sessions());
+    std::shared_ptr<pid_entry_t> entry    = {};
+    std::shared_ptr<pid_entry_t> stale    = {};
     {
         auto lg = get_sessions_lock_guard();
-        if(sessions->count(pid) > 0)
+        if(auto itr = sessions->find(pid); itr != sessions->end())
         {
-            ROCP_ERROR << "[rocprofiler-sdk-rocattach] rocattach_attach called for pid " << pid
-                       << ", which already has an active "
-                          "attachment session.";
-            return ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT;
+            if(itr->second->session.is_finished())
+            {
+                stale = std::move(itr->second);
+                sessions->erase(itr);
+            }
+            else
+            {
+                ROCP_ERROR << "[rocprofiler-sdk-rocattach] rocattach_attach called for pid " << pid
+                           << ", which already has an active attachment session.";
+                return ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT;
+            }
         }
 
         auto target_tid = resolve_attach_tid(pid);
@@ -396,9 +407,13 @@ setup(int pid)
 
         ROCP_INFO << "[rocprofiler-sdk-rocattach] Attaching to PID " << pid
                   << " via background thread TID " << target_tid;
-        sessions->emplace(pid, target_tid);
-        session = &(sessions->at(pid).session);
+        entry = std::make_shared<pid_entry_t>(target_tid);
+        sessions->emplace(pid, entry);
     }
+    stale.reset();
+    // Serialize all operations on this session while allowing unrelated PIDs to proceed.
+    auto  session_lk = std::unique_lock<std::mutex>{entry->mutex};
+    auto* session    = &entry->session;
 
     auto environment_buffer_addr = static_cast<void*>(nullptr);
     auto tool_lib_path_addr      = static_cast<void*>(nullptr);
@@ -408,8 +423,9 @@ setup(int pid)
         if(setup_complete) return;
 
         session->detach();
-        auto lg = get_sessions_lock_guard();
-        sessions->erase(pid);
+        auto lg  = get_sessions_lock_guard();
+        auto itr = sessions->find(pid);
+        if(itr != sessions->end() && itr->second == entry) sessions->erase(itr);
     }};
 
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Attempting attachment to pid " << pid;
@@ -491,6 +507,7 @@ setup(int pid)
         return ROCATTACH_STATUS_ERROR;
     }
 
+    entry->active  = true;
     setup_complete = true;
     return ROCATTACH_STATUS_SUCCESS;
 }
@@ -534,11 +551,12 @@ teardown(int pid)
                   "for pid "
                << pid;
 
-    auto*      sessions = CHECK_NOTNULL(get_sessions());
-    session_t* session;
+    auto*                        sessions = CHECK_NOTNULL(get_sessions());
+    std::shared_ptr<pid_entry_t> entry    = {};
     {
-        auto lg = get_sessions_lock_guard();
-        if(sessions->count(pid) == 0)
+        auto lg  = get_sessions_lock_guard();
+        auto itr = sessions->find(pid);
+        if(itr == sessions->end())
         {
             ROCP_ERROR << "[rocprofiler-sdk-rocattach] rocattach_detach called for pid " << pid
                        << ", which has no active "
@@ -546,8 +564,30 @@ teardown(int pid)
             return ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT;
         }
 
-        session = &(sessions->at(pid).session);
+        entry = itr->second;
     }
+    auto  session_lk    = std::unique_lock<std::mutex>{entry->mutex};
+    auto* session       = &entry->session;
+    auto  erase_session = [&]() {
+        auto lg  = get_sessions_lock_guard();
+        auto itr = sessions->find(pid);
+        if(itr != sessions->end() && itr->second == entry) sessions->erase(itr);
+    };
+
+    if(!entry->active)
+    {
+        erase_session();
+        return ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+
+    if(session->is_finished())
+    {
+        auto status   = session->detach();
+        entry->active = false;
+        erase_session();
+        return status;
+    }
+
     auto status = ROCATTACH_STATUS_SUCCESS;
 
     uint64_t retval = 0;
@@ -576,14 +616,17 @@ teardown(int pid)
     if(status != ROCATTACH_STATUS_SUCCESS)
     {
         ROCP_ERROR << "[rocprofiler-sdk-rocattach] Detachment failed from pid " << pid;
+        if(session->is_finished())
+        {
+            entry->active = false;
+            erase_session();
+        }
         return status;
     }
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Detachment success from pid " << pid;
 
-    {
-        auto lg = get_sessions_lock_guard();
-        sessions->erase(pid);
-    }
+    entry->active = false;
+    erase_session();
 
     return ROCATTACH_STATUS_SUCCESS;
 }
