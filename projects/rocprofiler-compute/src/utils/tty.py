@@ -23,7 +23,7 @@ from membw_analysis.summary import (
 )
 from memory_chart.loader import Layouts
 from memory_chart.render import format_mem_chart_heading, plot_mem_chart
-from memory_chart.units import panel_units
+from memory_chart.units import by_metric_id, panel_units
 from utils import parser, schema
 from utils.logger import console_log, console_warning
 from utils.metrics.aggregation import calc_pct_of_peak
@@ -687,10 +687,10 @@ def show_all(
             heading = format_mem_chart_heading(args.normal_unit, panel_id=panel_id)
             membw_result = getattr(first_run, "membw_result", None)
             chart_output = plot_mem_chart(
-                mem_chart_data,
+                by_metric_id(mem_chart_data, gpu_arch),
                 chart_title=heading,
                 gpu_arch=gpu_arch,
-                units=panel_units(panel),
+                units=panel_units(panel, gpu_arch),
                 membw=membw_result,
             )
             panel_content += chart_output + "\n"

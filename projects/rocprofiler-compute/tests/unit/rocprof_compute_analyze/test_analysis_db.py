@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 from sqlalchemy import text
 
-from memory_chart.loader import LAYOUT_VERSION, Layouts, layout_json
+from memory_chart.loader import LAYOUT_VERSION, Layouts
 from pc_sampling import (
     per_kernel_isa_export,
     per_source_line_export,
@@ -3690,10 +3690,9 @@ def test_calc_roofline_data_stores_each_point_in_its_level_column(
 def test_run_analysis_stores_the_memory_chart_layout_file_with_its_version(
     db_session, tmp_path
 ):
-    # The file names metric library ids; the database keeps the numeric row ids
-    # analyze shows.
     workload = run_memory_chart_workload(tmp_path, "gfx942")
-    expected = layout_json(Layouts.for_arch("gfx942").path, "gfx942")
+    layout_file = Layouts.for_arch("gfx942").path
+    expected = json.loads(layout_file.read_text(encoding="utf-8"))
     expected["version"] = LAYOUT_VERSION
     assert workload.memory_chart_layout_extdata == expected
 
@@ -3702,3 +3701,55 @@ def test_run_analysis_stores_null_for_an_arch_without_a_layout(db_session, tmp_p
     # Also covers a layout file skipped as broken
     workload = run_memory_chart_workload(tmp_path, "gfx1030")
     assert workload.memory_chart_layout_extdata is None
+
+
+# =============================================================================
+# Metric library ids of values (MetricValueDefinition)
+# =============================================================================
+
+
+def test_each_metric_value_gets_the_metric_library_id_of_its_column(
+    db_session, tmp_path
+):
+    # gfx942 row 18.1.0 shows l2.hit_rate. Per-channel rows 18.4.5 and 18.9.5 repeat
+    # view rows that show a metric per column; 18.9 shows none in its PCIe column.
+    expected = {
+        ("18.1.0", "Avg"): "l2.hit_rate",
+        ("18.4.5", "L2 Read"): "l2.chan_rd",
+        ("18.4.5", "L2 Write"): "l2.chan_wr",
+        ("18.9.5", "L2-Fabric Write Stall (PCIe)"): None,
+    }
+    workload_path = str(tmp_path)
+    analyzer = make_counter_backed_database_analyzer(workload_path, [], [])
+    analyzer._metrics_info_data_per_workload = {
+        workload_path: pd.DataFrame([
+            {
+                "name": "Channel 5",
+                "metric_id": metric_id,
+                "description": None,
+                "unit": None,
+                "table_name": "L2 Cache (per Channel)",
+                "sub_table_name": "L2 Requests",
+            }
+            for metric_id in ("18.1.0", "18.4.5", "18.9.5")
+        ])
+    }
+    values = [
+        {"metric_id": metric_id, "value_name": value_name, "value": 1.0}
+        for metric_id, value_name in expected
+    ]
+    analyzer._kernel_values_data_per_workload = {
+        workload_path: pd.DataFrame(values).assign(kernel_name="vecCopy")
+    }
+    analyzer._workload_values_data_per_workload = {workload_path: pd.DataFrame(values)}
+
+    run_analysis_with_existing_database(analyzer)
+    orm.Database.create_views()
+
+    for view in ("compute_kernel_metric_view", "compute_workload_metric_view"):
+        rows = db_session.execute(
+            text(f"SELECT metric_id, value_name, metric_library_id FROM {view}")
+        ).all()
+        assert {(row_id, name): metric_id for row_id, name, metric_id in rows} == (
+            expected
+        )

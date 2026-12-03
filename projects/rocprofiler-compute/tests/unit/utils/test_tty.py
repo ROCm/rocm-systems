@@ -9,6 +9,7 @@ from io import StringIO
 from types import SimpleNamespace
 from typing import Optional
 
+import common
 import pandas as pd
 import pytest
 
@@ -462,7 +463,9 @@ def test_show_all_membw_analysis_panel_gate(
 def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The chart gets the evaluated values, not the table values rounded for display."""
+    """The chart gets the evaluated values, not the table values rounded for display,
+    and the values and units by metric library id."""
+    common.use_toy_memory_chart_view(monkeypatch, "gfx1250", "toy.rd_bw", "toy.hit")
     args = argparse.Namespace(
         debug_table_decimal=2,
         filter_metrics=None,
@@ -523,10 +526,10 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     # Values are unscaled and unrounded; units are the config's, not the display's
     assert calls == [
         (
-            {"3.1.0": 512.0, "3.1.1": 34.2468},
+            {"toy.rd_bw": 512.0, "toy.hit": 34.2468},
             "3. Memory Chart (Normalization: per_wave)",
             "gfx1250",
-            {"3.1.0": "GB/s", "3.1.1": "Percent"},
+            {"toy.rd_bw": "GB/s", "toy.hit": "Percent"},
         )
     ]
     assert "rendered gfx1250 memory chart" in rendered_output.getvalue()

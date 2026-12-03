@@ -4,8 +4,8 @@
 
 """Check memory chart layouts and rewrite them in the canonical style.
 
-The loader checks each file first, including that each arch of the file has a
-memory chart view row for every metric id. The file is then written with keys in the
+The loader checks each file first, and the memory chart view of each arch of the
+file must show every metric id. The file is then written with keys in the
 loader's order, blocks column by column (each block followed by its nested
 blocks, then the column's blocks above and below the grid), one block, metric, or
 arrow per line, and a blank line between columns and between arrows of different
@@ -21,7 +21,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -36,6 +36,7 @@ from memory_chart.loader import (
     layout_files,
     layout_from_json,
     load_layout,
+    view_metric_ids,
 )
 
 
@@ -87,6 +88,23 @@ def _arrows(arrows: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def layout_errors(path: Path) -> List[str]:
+    """Return the errors of a layout file: why the loader rejects it, or each of its
+    archs whose memory chart view does not show every metric of the layout."""
+    try:
+        layout = load_layout(path)
+    except LayoutError as error:
+        return [str(error)]
+    errors = []
+    for arch in layout.archs:
+        unshown = sorted(layout.metrics() - view_metric_ids(arch))
+        if unshown:
+            errors.append(
+                f"{path.name}: the {arch} memory chart view does not show {unshown}"
+            )
+    return errors
+
+
 def format_layout(data: dict[str, Any]) -> str:
     """The canonical text of a layout."""
     lines = ["{"]
@@ -113,11 +131,10 @@ def main() -> int:
     args = parser.parse_args()
     stale = []
     for path in layout_files():
-        try:
-            for arch in load_layout(path).archs:
-                load_layout(path, arch)
-        except LayoutError as error:
+        errors = layout_errors(path)
+        for error in errors:
             print(f"error: {error}", file=sys.stderr)
+        if errors:
             return 1
         text = path.read_text(encoding="utf-8")
         canonical = format_layout(json.loads(text))

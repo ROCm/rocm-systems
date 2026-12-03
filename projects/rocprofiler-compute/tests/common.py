@@ -104,6 +104,23 @@ def use_toy_views(monkeypatch, arch: str = "gfx942") -> None:
     use_views(monkeypatch, views_from_files(TOY_VIEW_FILES), arch)
 
 
+def use_toy_memory_chart_view(monkeypatch, arch: str, *metric_ids: str) -> None:
+    """Make the view row lookups of arch read a memory chart view whose rows 3.1.0,
+    3.1.1, ... show metric_ids."""
+    view = {
+        "view": "Memory Chart",
+        "tables": [
+            {
+                "title": "Memory Chart",
+                "header": {"metric": "Metric", "value": "Value", "unit": "Unit"},
+                "metrics": [{"metric": metric_id} for metric_id in metric_ids],
+            }
+        ],
+    }
+    views = views_from_files({Path("0300_memory_chart.yaml"): view})
+    use_views(monkeypatch, views, arch)
+
+
 SUPPORTED_ARCHS = {
     "gfx908": {"mi100": ["MI100"]},
     "gfx90a": {"mi200": ["MI210", "MI250", "MI250X"]},

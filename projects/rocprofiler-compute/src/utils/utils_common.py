@@ -995,12 +995,19 @@ def iter_view_rows(
     views: Dict[int, Dict[str, Any]],
 ) -> Iterator[Tuple[str, Dict[str, Any]]]:
     """Yield each metric table row of an arch's views with its numeric id."""
+    for table_id, table in iter_metric_tables(views):
+        for index, row in enumerate(table["metrics"]):
+            yield format_row_id(table_id, index), row
+
+
+def iter_metric_tables(
+    views: Dict[int, Dict[str, Any]],
+) -> Iterator[Tuple[int, Dict[str, Any]]]:
+    """Yield each metric table of an arch's views with its table id."""
     for panel_id, view in views.items():
         for table_id, table in numbered_view_tables(panel_id, view):
-            if view_table_render(table) != METRIC_TABLE:
-                continue
-            for index, row in enumerate(table["metrics"]):
-                yield format_row_id(table_id, index), row
+            if view_table_render(table) == METRIC_TABLE:
+                yield table_id, table
 
 
 def row_metric_ids(row: Dict[str, Any]) -> List[str]:
@@ -1025,7 +1032,7 @@ def numbered_view_tables(
 
 class ViewRowIndex:
     """The metric table rows of one arch's views by numeric id, with the metric
-    library ids each row shows, and the panel aliases.
+    library ids each row and each value column shows, and the panel aliases.
 
     for_arch() builds each arch's index once and keeps it, so mapping -b ids reads the
     view files once per run. It holds ids only: callers that build panel configs
@@ -1043,15 +1050,26 @@ class ViewRowIndex:
             for metric_id in metric_ids:
                 rows_by_id.setdefault(metric_id, []).append(row_id)
         self._rows_by_id = {key: tuple(rows) for key, rows in rows_by_id.items()}
+        tables = {
+            format_table_id(table_id): table
+            for table_id, table in iter_metric_tables(views)
+        }
         self._numeric_ids = {
             *(str(panel_id // 100) for panel_id in views),
-            *(
-                format_table_id(table_id)
-                for panel_id, view in views.items()
-                for table_id, table in numbered_view_tables(panel_id, view)
-                if view_table_render(table) == METRIC_TABLE
-            ),
+            *tables,
             *self._ids_by_row,
+        }
+        # Column title -> metric id of each row that shows a metric per column
+        self._column_ids_by_row = {
+            row_id: _column_metric_ids(tables[_row_table_id(row_id)], row)
+            for row_id, row in iter_view_rows(views)
+            if "columns" in row
+        }
+        # Table id -> its row, for each table that analyze repeats per channel
+        self._repeated_rows = {
+            _row_table_id(row_id): row_id
+            for row_id in self._ids_by_row
+            if PLACEHOLDER_RANGE_KEY in tables[_row_table_id(row_id)]
         }
         self.panel_aliases = panel_aliases(views)
         self.alias_panels = {
@@ -1093,10 +1111,40 @@ class ViewRowIndex:
         """Return whether the views have this block, metric table or row."""
         return _normalized_numeric_id(numeric_id) in self._numeric_ids
 
+    def value_metric_id(self, row_id: str, value_name: str) -> Optional[str]:
+        """Return the metric library id of one value of an analysis row, such as its
+        "Avg" or "L2 Read": the row's metric, or that column's metric for a row that
+        shows a metric per column; None if no metric fills the value.
+
+        A row that analyze repeats per channel, such as 18.4.5, has the ids of the
+        one view row it repeats.
+        """
+        row_id = _normalized_numeric_id(row_id)
+        row_id = self._repeated_rows.get(_row_table_id(row_id), row_id)
+        if row_id in self._column_ids_by_row:
+            return self._column_ids_by_row[row_id].get(value_name)
+        metric_ids = self._ids_by_row.get(row_id)
+        return metric_ids[0] if metric_ids else None
+
 
 def _normalized_numeric_id(numeric_id: str) -> str:
     """Return a numeric id without leading zeros, e.g. "4.1.7" for "04.1.7"."""
     return ".".join(str(int(part)) for part in numeric_id.split("."))
+
+
+def _row_table_id(row_id: str) -> str:
+    """Return the table id of a row id, e.g. "18.4" for "18.4.5"."""
+    return row_id.rpartition(".")[0]
+
+
+def _column_metric_ids(table: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, str]:
+    """Return column title -> metric id of a view row that shows a metric per
+    column, leaving out the columns that show none."""
+    return {
+        table["header"][column]: metric_id
+        for column, metric_id in row["columns"].items()
+        if metric_id
+    }
 
 
 def get_arch_panel_id_to_alias(arch: str) -> Dict[str, str]:

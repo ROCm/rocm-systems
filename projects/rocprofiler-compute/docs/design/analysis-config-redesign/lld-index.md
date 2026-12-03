@@ -157,10 +157,12 @@ and a row's ID from its position in the table (`11.2.2` is the third row). The
 built-in views (top stats, system info) have fixed panel IDs.
 
 `views_to_panel_configs()` uses these IDs to build the numeric `OrderedDict[int, dict]`
-that `build_dfs()` expects, and analyze `-b`, `profile -b`, `--list-metrics`, the
-database `metric_id` and the memory chart layouts all read the same run-time positions,
-so profile and analyze agree by construction. A numeric ID typed in `-b` means the ID
-analyze shows.
+that `build_dfs()` expects, and analyze `-b`, `profile -b`, `--list-metrics` and the
+deprecated database `metric_id` all read the same run-time positions, so profile and
+analyze agree by construction. A numeric ID typed in `-b` means the ID analyze shows.
+The memory chart layouts name each metric by its string ID, and the database gives each
+value the string ID of its column (`metric_library_id` in the `kernel_metric` and
+`workload_metric` views).
 
 A numeric ID changes when a view moves its row; string IDs do not. Numeric IDs are
 removed in a later release, so no positions lock keeps them stable.
