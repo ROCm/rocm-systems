@@ -56,7 +56,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - Fixed attaching with a colon-delimited list of tool libraries in `-t`/`--attach-tool-library` or `ROCPROF_ATTACH_TOOL_LIBRARY`. Every library in the list is checked, and attachment fails if any of them is not found.
 - Fixed the last library of a colon-delimited `ROCP_TOOL_LIBRARIES` list not being loaded.
 - Fixed the application aborting when a library in `ROCP_TOOL_LIBRARIES` could not be loaded. An error is logged, none of the listed libraries are used, and an attach to the process reports failure.
-- `rocprofiler_attach` and `rocprofiler_detach` return the attach and detach status instead of always reporting success. A tool without `tool_attach` succeeds only on the attach that loaded it, and a warning is logged for each tool that does not support attach or detach.
+- `rocprofiler_attach` and `rocprofiler_detach` return the attach and detach status instead of always reporting success. For a tool without `tool_attach` or `tool_detach`, rocprofiler-sdk starts and stops the tool's contexts so the retained tool can be detached and reattached.
 - An attach now fails when no tool accepted configuration (every tool's `rocprofiler_configure` returned `NULL`).
 - Fixed `rocattach_attach_tree` reporting failure, and `rocprof-attach --attach-children` exiting without detaching, when only some processes in the tree attached. It now returns success when any process attached, and `rocattach_detach_tree` detaches those processes even if the root did not attach.
 - Fixed `rocattach` not unmapping the environment and tool-path buffers in the target when the attach call in the target reported failure.

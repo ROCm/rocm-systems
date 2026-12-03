@@ -232,15 +232,18 @@ The initial attachment process roughly follows this sequence:
 1. rocattach_attach(pid) ← Your tool calls this
 2. ptrace calls rocprofiler_register_attach(env_buffer)
 3. tool_library::rocprofiler_configure(...)
-4. tool_library::rocprofiler_configure_attach(...)
+4. tool_library::rocprofiler_configure_attach(...) [optional]
 5. tool_library::tool_init(...)
-6. tool_library::tool_attach(...)
+6. tool_library::tool_attach(...) [optional]
 7. [Profiling and data collection...]
 8. rocattach_detach(pid) ← Your tool calls this
 9. ptrace calls rocprofiler_register_detach()
-10. tool_library::tool_detach(...)
+10. tool_library::tool_detach(...) [optional]
 11. [Program ends]
 12. tool_library::tool_fini(...)
+
+When the optional attachment callbacks are absent, rocprofiler-sdk starts the
+tool's registered contexts at step 6 and stops them at step 10.
 
 Current retained-client reattachment sequence
 ----------------------------------------------
@@ -250,11 +253,11 @@ sequence when reattaching to a previously attached process:
 
 1. rocattach_attach(pid) ← Your tool calls this again
 2. ptrace calls rocprofiler_register_attach(env_buffer)
-3. tool_library::tool_attach(...)
+3. tool_library::tool_attach(...) [optional]
 4. [Continued profiling and data collection...]
 5. rocattach_detach(pid) ← Your tool calls this
 6. ptrace calls rocprofiler_register_detach()
-7. tool_library::tool_detach(...)
+7. tool_library::tool_detach(...) [optional]
 
 Tool library configuration
 ==========================
