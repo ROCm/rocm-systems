@@ -3638,6 +3638,9 @@ hipError_t Graph::RunOneNode(Node node) {
     // leaf runs after it on the same stream, so waiting on the new leaf still covers it.
     // The queue holds its own reference until the earlier leaf's commands complete.
     // Example: leaves L1 then L2 on stream 0; L1's reference is released here, L2's later.
+    // A non-null slot is always a leaf of the current launch whose extra reference is still
+    // held: RunNodes() clears leafs_ before it runs any node and empties each slot when it
+    // releases that leaf, and each graph (a child graph included) has its own leafs_.
     if (leafs_[node->stream_id_] != nullptr) {
       for (auto command : leafs_[node->stream_id_]->GetCommands()) {
         command->release();
@@ -3721,6 +3724,10 @@ hipError_t Graph::RunNodes(int32_t base_stream, const std::vector<hip::Stream*>*
           command->release();
         }
       }
+      // This leaf's extra reference is now released here or, through wait_list, below. Empty
+      // the slot, so that leafs_ holds no leaf whose reference was already released and
+      // RunOneNode() never releases it again, even if the clear at the start of RunNodes() moves.
+      leafs_[i] = nullptr;
     }
   }
   // Wait for leafs in the graph's app stream
