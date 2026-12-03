@@ -319,6 +319,9 @@ interposition_fini();
 void
 interposition_sync();
 
+void
+flush_ready_dispatches();
+
 /**
  * @brief Create the wake signal and launch the completion-monitor thread
  *
