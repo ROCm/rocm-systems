@@ -112,8 +112,9 @@ Examples:
             default=None,
             help="lcov tracefile holding the host-only tests' coverage, as written by "
                  "rccl-UnitTestsHostAll (host-coverage.lcov). Unioned into the coverage "
-                 "report so it covers the host tree too. Defaults to "
-                 "test/host/build/coverage/host-coverage.lcov when that file exists"
+                 "report so it covers the host tree too. Without it, only the tracefile "
+                 "this run wrote is used; pass test/host/build/coverage/host-coverage.lcov "
+                 "to use the one run_host_tests.sh wrote"
         )
         self.parser.add_argument(
             '--build-dir',
