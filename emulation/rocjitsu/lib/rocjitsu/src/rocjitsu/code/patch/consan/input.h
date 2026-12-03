@@ -8,6 +8,7 @@
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/patch/consan/lds_race.h"
 
+#include <array>
 #include <optional>
 #include <span>
 #include <string>
@@ -52,12 +53,19 @@ struct InputProgram {
   KernelDescriptorInfo kernel;
   // Canonical static table entry; never borrows the caller's aggregate/name.
   const TargetProfile *target = nullptr;
+  ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
   uint32_t wave_size = 0;
   uint32_t maximum_workgroup_size = 0;
+  uint32_t kernarg_alignment = 8;
+  std::array<uint32_t, 3> required_workgroup_size = {};
   uint32_t original_sgprs = 0;
   uint32_t original_vgprs = 0;
   std::vector<uint64_t> exit_offsets;
   std::vector<NativeLdsAccess> accesses;
+  SiteSelection site_selection{};
+  WorkgroupSelection workgroup_selection{};
+  CellSelection cell_selection{};
+  std::vector<ExcludedAccessSite> excluded_sites{};
   FlatPolicy flat_policy = FlatPolicy::Likely;
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
@@ -82,6 +90,7 @@ build_input_program(std::span<const uint8_t> image, const TargetProfile &target,
 [[nodiscard]] FailureOr<InputProgram>
 build_image_entry_program(std::span<const uint8_t> image, const TargetProfile &target,
                           std::string_view entry, InputError &error, const InputLimits &limits = {},
-                          FlatPolicy flat_policy = FlatPolicy::Likely);
+                          FlatPolicy flat_policy = FlatPolicy::Likely,
+                          ScopeKind scope = ScopeKind::NativeLdsNoSynchronization);
 
 } // namespace rocjitsu::consan
