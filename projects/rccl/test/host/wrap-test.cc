@@ -11563,17 +11563,26 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_ExplicitLLThresholdPrecedesTwoPhase)
     for (const char* arch : {"gfx942", "gfx950"}) {
       ncclComm* comm = MakeIpcBroadcastComm(arch);
       for (int64_t llCap : {int64_t(0), int64_t(128 * kKiB), int64_t(256 * kKiB), int64_t(kMiB),
-                           int64_t(16 * kMiB), INT64_MAX}) {
+                           int64_t(comm->archThresholds->ddaBcIpcMaxBytes), int64_t(16 * kMiB), INT64_MAX}) {
         g_loadParam = [base = Bc2PhaseParams(-1, -1), llCap](const char* env, int64_t def) -> int64_t {
           return std::strcmp(env, "RCCL_DDA_LL_THRESHOLD") == 0 ? llCap : base(env, def);
         };
         size_t minimum = 0;
         size_t maximum = 0;
         rcclDdaBcIpcWindow(comm, &minimum, &maximum);
-        EXPECT_EQ(std::max(comm->archThresholds->ddaBcIpcMinBytes, static_cast<size_t>(llCap) + 1), minimum);
-        EXPECT_EQ(comm->archThresholds->ddaBcIpcMaxBytes, maximum);
+        const size_t tableMinimum = comm->archThresholds->ddaBcIpcMinBytes;
+        const size_t tableMaximum = comm->archThresholds->ddaBcIpcMaxBytes;
+        const bool disabled = static_cast<size_t>(llCap) >= tableMaximum;
+        EXPECT_EQ(disabled ? tableMinimum : std::max(tableMinimum, static_cast<size_t>(llCap) + 1), minimum);
+        EXPECT_EQ(disabled ? 0 : tableMaximum, maximum);
+        if (disabled) {
+          const std::string log = RcclUnitTesting::CaptureLog([&]() {
+            EXPECT_FALSE(rcclWindowFits(tableMaximum, minimum, maximum));
+          });
+          EXPECT_TRUE(log.empty()) << log;
+        }
         for (size_t bytes : {size_t(128 * kKiB), size_t(256 * kKiB), size_t(512 * kKiB), size_t(kMiB),
-                             size_t(kMiB + kDdaBcIpcGranuleBytes), maximum}) {
+                             size_t(kMiB + kDdaBcIpcGranuleBytes), tableMaximum}) {
           const int expected = bytes <= static_cast<size_t>(llCap) ? kAlgoBcLL
                                : bytes >= minimum && bytes <= maximum ? kAlgoBcIpc : NCCL_ALGO_RING;
           EXPECT_EQ(expected, BroadcastAlgo(comm, bytes)) << arch << " cap " << llCap << " bytes " << bytes;
