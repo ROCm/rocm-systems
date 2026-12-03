@@ -1,6 +1,10 @@
 (range-replay-host)=
 # Host range replay (`sigsetjmp` / `siglongjmp`)
 
+The command-line form, the memory diagram, and the application's contract are in
+{ref}`using-range-replay-rocprofv3` (the contract is under the Advanced heading). This page is the
+mechanism and the tests.
+
 This line does not re-submit recorded packets. A real time-stepping loop mixes kernels on several
 streams, device-to-device and host-device copies, memsets, graph launches, scratch allocations, and
 host computation whose results feed the next step's kernels. Re-submitting dispatch packets cannot
