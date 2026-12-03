@@ -23,6 +23,7 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **`rdci health -c` reports a health check that did not complete instead of passing it**.
   - A watched component whose check cannot read the GPU, for example one that the GPU does not support, gets a Warning with the new code `RDC_FR_HEALTH_CHECK_NOT_RUN`.
+  - When the incidents fill the report (64 of them), `rdci health -c` shows them before its error. Before, it showed only the error.
 
 - `rdc_job_start_stats()` returns `RDC_ST_MAX_LIMIT` for a group of more than `RDC_MAX_NUM_GPUS_PER_JOB` (16) GPUs, the most that `rdc_job_info_t` holds.
 

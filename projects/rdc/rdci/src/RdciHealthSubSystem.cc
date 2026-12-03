@@ -448,7 +448,7 @@ unsigned int RdciHealthSubSystem::handle_one_gpu(rdc_health_response_t& response
 void RdciHealthSubSystem::health_check() const {
   unsigned int components = 0;
   rdc_status_t result;
-  rdc_health_response_t response;
+  rdc_health_response_t response{};
 
   result = rdc_health_get(rdc_handle_, group_id_, &components);
   if (result != RDC_ST_OK) {
@@ -465,7 +465,9 @@ void RdciHealthSubSystem::health_check() const {
   }
 
   result = rdc_health_check(rdc_handle_, group_id_, &response);
-  if (result != RDC_ST_OK) {
+  // A full response (RDC_ST_MAX_LIMIT) holds the incidents found until then: show them.
+  const bool full = result == RDC_ST_MAX_LIMIT && response.incidents_count > 0;
+  if (result != RDC_ST_OK && !full) {
     throw RdcException(result, rdc_status_string(result));
   }
 
@@ -498,6 +500,14 @@ void RdciHealthSubSystem::health_check() const {
   }
 
   if (is_json_output()) std::cout << "]}";  // end Group
+
+  if (full) {
+    if (is_json_output()) std::cout << ", ";
+    const std::string error_msg = "The report holds its maximum of " +
+                                  std::to_string(HEALTH_MAX_ERROR_ITEMS) +
+                                  " incidents; the checks after the last one did not run.";
+    throw RdcException(RDC_ST_MAX_LIMIT, error_msg.c_str());
+  }
 }
 
 void RdciHealthSubSystem::health_clear() const {
