@@ -92,7 +92,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    # The tests take 20 to 25 minutes.
+    # The tests take 20 to 30 minutes.
     timeout-minutes: 45
     steps:
       - name: Checkout

@@ -21,7 +21,7 @@ Exporter (DME) publishes. All of them run from
   agent may edit (except `CHANGELOG.md`), or a file the gates and tests read or
   build (see `paths:` in the workflow), the `pr-check` job runs. It fails on
   drift that the PR introduces or on a mapping that no longer parses, and it
-  runs `tests/` (20 to 25 minutes). A failure there can mean the PR changed
+  runs `tests/` (20 to 30 minutes). A failure there can mean the PR changed
   code the tools rely on; the test's message names the file to update. It
   reads DME's default branch, so a change in DME's layout turns it red until
   the tools are updated.
