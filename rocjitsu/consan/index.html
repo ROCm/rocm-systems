@@ -772,6 +772,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#lds-cell-sampling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LDS cell sampling
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#bounded-recording-and-coverage" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2043,6 +2054,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#lds-cell-sampling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LDS cell sampling
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#bounded-recording-and-coverage" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2748,7 +2770,7 @@ values are unsigned 32-bit integers with <code>N &gt; 0</code> and <code>0 &lt;=
 <code>R</code> is a remainder in the ordinal sequence. Every selected entry in the
 image uses the same settings. The default site selector <code>(1, 0)</code> selects
 every eligible site and adds no site-selection metadata. The artifact and
-selection profile still reflect the effective workgroup selector.</p>
+selection profile still reflect the effective workgroup and cell selectors.</p>
 <p>For example, with three eligible sites, <code>--site-stride=4 --site-offset=1</code>
 selects only ordinal 1. That instruction gets a probe and becomes site ID 0
 in the recording layout. The other two instructions remain in the guest
@@ -2774,12 +2796,11 @@ could not retain at runtime.</p>
 <p>Each workgroup has its own LDS and barrier ordering evidence. Workgroup
 sampling skips access recording and barrier journaling together for groups
 outside the sample. Site sampling independently controls which access
-instructions have probes. With both selectors at their defaults <code>(1, 0)</code>,
-ConSan applies no sampling filter: it instruments all eligible access sites
-and enables recording in every admitted workgroup. The usual qualification
-and bounded recording rules still apply. Workgroup sampling is available for
-the LDS analysis profile. The execution-trace profile records all its
-admitted workgroups.</p>
+instructions have probes. With all three selectors at their defaults
+<code>(1, 0)</code>, ConSan applies no sampling filter. The usual qualification and
+bounded recording rules still apply. These sampling controls apply to the
+LDS analysis profile. The execution-trace profile records all its admitted
+workgroups.</p>
 <p>Set <code>--workgroup-stride=N</code> and <code>--workgroup-offset=R</code> at prepare time. <code>N</code>
 must be a power of two from 1 through 16777216, with <code>0 &lt;= R &lt; N</code>.
 Preparation stores the selector with each selected entry. Non-default settings
@@ -2816,6 +2837,28 @@ zero workgroups. Replay expects barrier evidence only from selected groups
 and checks that excluded rows have no access or barrier evidence. Excluding
 any workgroup makes that execution's <code>coverage_complete</code> false without
 adding recorder loss.</p>
+<h3 id="lds-cell-sampling">LDS cell sampling<a class="headerlink" href="#lds-cell-sampling" title="Permanent link">&para;</a></h3>
+<p>In the LDS analysis profile, use <code>--cell-stride=N</code> and <code>--cell-offset=R</code>
+to sample LDS addresses independently of the site and workgroup selectors.
+The same bounds and dense default <code>(1, 0)</code> apply. All waves select effective
+starting byte addresses for which <code>((address &gt;&gt; 2) &amp; (N - 1)) == R</code>. The
+recorder filters lanes before grouping their addresses. For example, among
+starts 0, 4, 8, 12 and 16, (8, 4) retains byte 16 in the first slot. A fully
+excluded access consumes neither a sequence number nor a group reservation.
+A dual instruction uses one base reservation if either element qualifies,
+and replay expands only the selected elements. A sampled transpose also
+saves the selected physical request mask, independently of guest EXEC.</p>
+<p>Replay reports the resolved cell selector per selected entry and the LDS
+extent, addressable starting cells, and selected starting cells per
+workgroup for each execution. These counts describe the address space. A sparse
+selector limits coverage even in a run with zero recorder loss. The
+capture does not count all executed accesses to excluded cells. Detection
+compares the original byte widths of retained accesses. For example,
+a 12-byte write at byte 16 overlaps a 4-byte write at byte 24, and (2, 0)
+selects both starting cells. With stride 4, their starting cells select
+different offsets (0 and 2), so sweeping all offsets can still miss the
+pair even with zero recorder loss. Barrier journaling follows workgroup selection
+for every wave, including those with no selected access.</p>
 <h3 id="bounded-recording-and-coverage">Bounded recording and coverage<a class="headerlink" href="#bounded-recording-and-coverage" title="Permanent link">&para;</a></h3>
 <p>Recording retains representatives within fixed storage. In repeated profiles,
 each wave and site has four immutable access banks. An address group selects
@@ -2955,9 +2998,9 @@ the launcher passes the plugin settings to the runner.</p>
 <span class="nb">export</span><span class="w"> </span><span class="nv">RJ_CONSAN_SELECTION_PROFILE</span><span class="o">=</span><span class="k">$(</span><span class="nb">printf</span><span class="w"> </span><span class="s1">'%s\n'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$consan_preparation</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>sed<span class="w"> </span>-n<span class="w"> </span><span class="s1">'s/^selection_profile=//p'</span><span class="k">)</span>
 </code></pre></div>
-<p>For a sampled run, add the <a href="#static-site-sampling">site selection controls</a>,
-the <a href="#workgroup-sampling">workgroup selection controls</a>, or both to the prepare
-command and use the <code>selection_profile</code> it prints.</p>
+<p>For a sampled run, add <a href="#static-site-sampling">site</a>,
+<a href="#workgroup-sampling">workgroup</a>, or <a href="#lds-cell-sampling">LDS cell</a> selection
+controls to the prepare command and use the <code>selection_profile</code> it prints.</p>
 <p>The artifact destination must be new. The runtime verifies that this artifact
 matches the exact original image and the independently configured selection
 profile. <code>RJ_CONSAN_SELECTION_PROFILE</code> must be the 64 hexadecimal digits printed
