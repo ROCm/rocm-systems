@@ -634,11 +634,17 @@ class Driver:
         if fixture_name.startswith('async_to_lds_'):
             guest_image = original.read_bytes()
             prepared_image = (artifact / 'prepared.hsaco').read_bytes()
-            # The four VGLOBAL anchors encode LDS v2 and global v3 + s[4:5].
+            # All four VGLOBAL anchors use LDS v2. B32 uses global v[8:9],
+            # and the other widths use global v3 + s[4:5].
             # Each original 12-byte issue is immediately followed by ASYNC=0.
             wait = struct.pack('<I', 0xBFCA0000)
-            for opcode in (0xEE17C004, 0xEE180004, 0xEE184004, 0xEE188004):
-                issue = struct.pack('<III', opcode, 2, 3)
+            for opcode, vaddr in (
+                (0xEE17C004, 3),
+                (0xEE18007C, 8),
+                (0xEE184004, 3),
+                (0xEE188004, 3),
+            ):
+                issue = struct.pack('<III', opcode, 2, vaddr)
                 assert guest_image.count(issue + wait) == 1
                 assert prepared_image.count(issue) == 1
         capture = self.directory / 'capture.bin'
