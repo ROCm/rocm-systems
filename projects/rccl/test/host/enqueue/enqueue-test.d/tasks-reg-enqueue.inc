@@ -323,9 +323,8 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_ThreeEligibleThenOrdinaryEmitSeparateP
   EXPECT_EQ(0, scene.RemainingTaskCount());
 }
 
-TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupedCollectivesGetWorkgroupWindows) {
-  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
-                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+// Three ring all-gathers of different sizes on a 224-channel pool, four waves per workgroup.
+static void SetGroupedAllGathers(WarpSpeedScheduleScene& scene) {
   ncclComm* comm = scene.bp.c();
   comm->nChannels = 224;
   comm->warpSpeedChannelMultiplier = 4;
@@ -338,6 +337,12 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupedCollectivesGetWorkgroupWindows)
     task.maxCTAs = MAXCHANNELS;
     task.trafficBytes = bytes[i] * ncclFuncTrafficPerByte(task.func, comm->nRanks);
   }
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupedCollectivesGetWorkgroupWindows) {
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
 
   EXPECT_EQ(3, scene.ScheduleAndFinish());
   scene.ExpectWarpSpeedMode(true);
@@ -355,6 +360,16 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupedCollectivesGetWorkgroupWindows)
     EXPECT_EQ(c < end, ((scene.bp.p()->channelMask.masks[c / 64] >> (c % 64)) & 1) != 0) << c;
   }
   EXPECT_EQ(end, scene.bp.p()->nWorkBatches);
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_WindowPadCountsAgainstBudget) {
+  // The third collective needs 119 channels plus one pad on top of 104 batches: one more than the budget.
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/223, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
+
+  EXPECT_EQ(2, scene.ScheduleAndFinish());
+  EXPECT_EQ(104, scene.bp.p()->nWorkBatches);
 }
 
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_HistoricalOrdinaryMultistreamStillEmitsThreePlusOne) {
