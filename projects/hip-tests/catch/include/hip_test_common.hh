@@ -317,7 +317,7 @@ static void initHipCtx(hipCtx_t* pcontext, int deviceId = 0) {
 #define HIP_TEST_DRIVER_INIT()
 #endif
 
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if defined(__gfx1250__) || defined(__gfx1250_strict__) || defined(__gfx1251__)
 // Wrap __cluster_dims__ so a test's host code is NOT compiled away when the
 // offload-arch string mixes archs that support clusters with ones that don't
 // (e.g. gfx950). The attribute is only emitted for targets with cluster support.
@@ -652,6 +652,10 @@ inline constexpr char const kConcurrentManagedAccessUnsupported[] =
     "device does not support concurrent managed access.";
 inline constexpr char const kSdmaIndirectUnsupported[] =
     "SDMA indirect copy is not supported on this device.";
+inline constexpr char const kSdmaWaitSignalUnsupported[] =
+    "SDMA copy wait/signal is not supported on this device.";
+inline constexpr char const kSdmaPoll64Unsupported[] =
+    "SDMA 64-bit poll is not supported on this device.";
 }  // namespace SkipReason
 
 /**

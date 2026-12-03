@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/plugins/plugin_loader.h"
 #include "rocjitsu/vm/plugins/plugin_sink.h"
 #include "rocjitsu/vm/rj_vm.h"
@@ -14,8 +15,10 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #ifndef PLUGIN_LOADER_FIXTURE_DIR
 #error "PLUGIN_LOADER_FIXTURE_DIR must be defined"
@@ -26,12 +29,9 @@ namespace {
 class PluginLoaderTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    ASSERT_EQ(setenv("ROCJITSU_PLUGIN_TEST_TRACE", trace_.path().c_str(), 1), 0);
-  }
-
-  void TearDown() override {
-    unsetenv("ROCJITSU_PLUGIN_TEST_THROW_INIT");
-    unsetenv("ROCJITSU_PLUGIN_TEST_TRACE");
+    ASSERT_TRUE(trace_.initialize("rocjitsu-plugin-loader-"));
+    trace_environment_.emplace("ROCJITSU_PLUGIN_TEST_TRACE", trace_.path());
+    ASSERT_STREQ(std::getenv("ROCJITSU_PLUGIN_TEST_TRACE"), trace_.path().c_str());
   }
 
   std::string trace() const {
@@ -44,7 +44,8 @@ protected:
     return rocjitsu::PluginLoader::load_from_config(config, group, PLUGIN_LOADER_FIXTURE_DIR);
   }
 
-  rocjitsu::test::ScopedTempFile trace_{"rocjitsu-plugin-loader-"};
+  rocjitsu::test::ScopedTempFile trace_;
+  std::optional<rocjitsu::test::ScopedEnvironmentVariable> trace_environment_;
 };
 
 TEST_F(PluginLoaderTest, LoadsPluginAndDispatchesLifecycle) {
@@ -190,8 +191,9 @@ TEST_F(PluginLoaderTest, CApiRejectsAdmissionBeforeReplacingInstalledGroup) {
   const auto count = [](std::string_view text, std::string_view event) {
     size_t occurrences = 0;
     for (size_t offset = 0; (offset = text.find(event, offset)) != std::string_view::npos;
-         offset += event.size())
+         offset += event.size()) {
       ++occurrences;
+    }
     return occurrences;
   };
   const char *valid = R"({"require_all_plugins":true,"plugins":{"good":{}}})";
@@ -261,7 +263,8 @@ TEST_F(PluginLoaderTest, CApiRejectsAdmissionBeforeReplacingInstalledGroup) {
 }
 
 TEST_F(PluginLoaderTest, AdmissionRejectionPreservesActiveFileSink) {
-  rocjitsu::test::ScopedTempDirectory output("rocjitsu-plugin-sinks-");
+  rocjitsu::test::ScopedTempDirectory output;
+  ASSERT_TRUE(output.initialize("rocjitsu-plugin-sinks-"));
   rocjitsu::SoC soc("plugin_loader_test");
   soc.set_plugin_group(nullptr);
   std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(new rj_vm_t, rj_vm_destroy);
@@ -292,8 +295,35 @@ TEST_F(PluginLoaderTest, AdmissionRejectionPreservesActiveFileSink) {
   EXPECT_EQ(contents(), "boundary:init\nboundary:shutdown\nboundary:destroy\n");
 }
 
+TEST_F(PluginLoaderTest, OnlyAnInstalledRacePluginEmitsAShutdownSummary) {
+  rocjitsu::SoC soc("plugin_loader_test");
+  soc.set_plugin_group(nullptr);
+  std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(new rj_vm_t, rj_vm_destroy);
+  vm->soc = &soc;
+  const char *valid = R"({"require_all_plugins":true,"plugins":{"race":{}}})";
+  const char *invalid = R"({"require_all_plugins":true,"plugins":{"race":{},"missing":{}}})";
+  ASSERT_EQ(rj_vm_load_plugins(vm.get(), valid, PLUGIN_LOADER_RACE_DIR), ROCJITSU_STATUS_SUCCESS);
+  testing::internal::CaptureStderr();
+  const auto rejected = rj_vm_load_plugins(vm.get(), invalid, PLUGIN_LOADER_RACE_DIR);
+  const auto rejection = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(rejected, ROCJITSU_STATUS_INVALID_ARGUMENT);
+  EXPECT_NE(rejection.find("missing"), std::string::npos);
+  EXPECT_EQ(rejection.find("No races detected."), std::string::npos);
+  testing::internal::CaptureStderr();
+  const auto removed = rj_vm_load_plugins(vm.get(), "", PLUGIN_LOADER_RACE_DIR);
+  vm.reset();
+  soc.set_plugin_group(nullptr);
+  const auto shutdown = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(removed, ROCJITSU_STATUS_SUCCESS);
+  constexpr std::string_view summary = "No races detected.";
+  const auto first = shutdown.find(summary);
+  ASSERT_NE(first, std::string::npos);
+  EXPECT_EQ(shutdown.find(summary, first + summary.size()), std::string::npos);
+}
+
 TEST_F(PluginLoaderTest, RejectedFileOnlyCandidateDiscardsSimulationSummary) {
-  rocjitsu::test::ScopedTempDirectory output("rocjitsu-plugin-sinks-");
+  rocjitsu::test::ScopedTempDirectory output;
+  ASSERT_TRUE(output.initialize("rocjitsu-plugin-sinks-"));
   const std::string plugin_dir = PLUGIN_LOADER_RACE_DIR;
   rocjitsu::ExecutionPluginGroup probe(rocjitsu::PluginSinkConfig{});
   ASSERT_EQ(
@@ -309,28 +339,35 @@ TEST_F(PluginLoaderTest, RejectedFileOnlyCandidateDiscardsSimulationSummary) {
   EXPECT_EQ(diagnostic.find("No races detected."), std::string::npos);
 }
 
-TEST_F(PluginLoaderTest, CApiTranslatesForeignInitializationExceptions) {
-  for (const char *failure : {"standard", "nonstandard"}) {
-    SCOPED_TRACE(failure);
-    rocjitsu::SoC soc("plugin_loader_test");
-    soc.set_plugin_group(nullptr);
-    std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(new rj_vm_t, rj_vm_destroy);
-    vm->soc = &soc;
-    const char *config = R"({"require_all_plugins":true,"plugins":{"good":{}}})";
-    ASSERT_EQ(rj_vm_load_plugins(vm.get(), config, PLUGIN_LOADER_FIXTURE_DIR),
-              ROCJITSU_STATUS_SUCCESS);
-    ASSERT_EQ(setenv("ROCJITSU_PLUGIN_TEST_THROW_INIT", failure, 1), 0);
-    testing::internal::CaptureStderr();
-    rj_status_t status = ROCJITSU_STATUS_SUCCESS;
-    EXPECT_NO_THROW(status = rj_vm_load_plugins(vm.get(), config, PLUGIN_LOADER_FIXTURE_DIR));
-    const std::string diagnostic = testing::internal::GetCapturedStderr();
-    unsetenv("ROCJITSU_PLUGIN_TEST_THROW_INIT");
-    EXPECT_EQ(status, ROCJITSU_STATUS_ERROR);
-    EXPECT_NE(diagnostic.find(std::string_view(failure) == "standard"
-                                  ? "fixture initialization failed"
-                                  : "unknown plugin exception"),
-              std::string::npos);
+TEST_F(PluginLoaderTest, RegisterHazardObserverRequiresOrdinaryCheckingOnEachCu) {
+  const char *config =
+      R"({"wait_checking":"on","max_ticks":100,"num_threads":1,"cpu_dispatch_threads":1,
+    "vm":{"arch":"cdna4","gpu":{"pci":{"vram_aperture_bytes":2097152}}},"topology":{"root":{
+    "type":"soc","name":"soc","children":[{"name":"xcd0","type":"xcd","children":[
+    {"name":"se0","type":"shader_engine","children":[{"name":"cu[0:2]","type":"compute_unit"}]},
+    {"name":"cp","type":"command_processor"},{"name":"l2","type":"l2_cache"}]},
+    {"name":"vram","type":"gpu_memory"}]}}})";
+  rj_vm_t *raw = nullptr;
+  ASSERT_EQ(rj_vm_create_from_string(config, RJ_VM_MODE_DEFAULT, &raw), ROCJITSU_STATUS_SUCCESS);
+  std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(raw, rj_vm_destroy);
+  std::vector<rocjitsu::amdgpu::ComputeUnitCore *> units;
+  vm->soc->for_each_cu([&](rocjitsu::amdgpu::ComputeUnitCore *cu) { units.push_back(cu); });
+  ASSERT_EQ(units.size(), 2u);
+  const char *observer = R"({"plugins":{"hazards":{}}})";
+  using rocjitsu::amdgpu::MemoryWaitDiagnostics;
+  ASSERT_EQ(rj_vm_load_plugins(raw, observer, PLUGIN_LOADER_FIXTURE_DIR), ROCJITSU_STATUS_SUCCESS);
+  const auto *installed = &vm->soc->plugin_group();
+  ASSERT_TRUE(installed->observes_register_hazards());
+  for (bool replay : {false, true}) {
+    units.back()->restore_wait_diagnostics(
+        replay ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off,
+        replay ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off);
+    EXPECT_EQ(rj_vm_load_plugins(raw, observer, PLUGIN_LOADER_FIXTURE_DIR),
+              ROCJITSU_STATUS_INVALID_ARGUMENT);
+    EXPECT_EQ(&vm->soc->plugin_group(), installed);
   }
+  EXPECT_EQ(rj_vm_load_plugins(raw, R"({"plugins":{"good":{}}})", PLUGIN_LOADER_FIXTURE_DIR),
+            ROCJITSU_STATUS_SUCCESS);
 }
 
 TEST_F(PluginLoaderTest, CApiEmptyInputRemovesInstalledPlugins) {

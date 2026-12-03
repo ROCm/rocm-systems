@@ -256,7 +256,8 @@ def _leaf_case_status(case):
     """Map one executed gtest JSON leaf to PASSED / FAILED / SKIPPED / UNKNOWN.
 
     Returns None for leaves that were not run (DISABLED / SUPPRESSED). Those
-    must not inflate "test cases executed" or the unique-case counts.
+    are now emitted separately with status="DISABLED" by collect_gtest_case_details
+    so callers receive a complete picture of every case in the binary.
 
     A missing or empty ``result`` is not PASSED. Google Test writes COMPLETED
     or SKIPPED on a finished leaf. If the case was started (``status`` is RUN,
@@ -282,10 +283,35 @@ def _leaf_case_status(case):
     return str(result)
 
 
-def collect_gtest_case_details(obj):
-    """Leaf cases from a gtest JSON object (suite, case, full_name, status).
+def _gtest_case_duration_ms(case):
+    """Parse the per-case ``time`` field from the gtest JSON into milliseconds.
 
-    DISABLED / SUPPRESSED entries are omitted; they were not executed.
+    gtest writes the value as a string like "0.123s" or as a bare float.
+    Returns 0.0 when the field is absent or unparseable.
+    """
+    raw = case.get("time", "")
+    if not raw:
+        return 0.0
+    try:
+        return float(str(raw).rstrip("s")) * 1000.0
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def collect_gtest_case_details(obj):
+    """Leaf cases from a gtest JSON object.
+
+    Each entry contains:
+      suite        — test suite name
+      case         — test case name
+      full_name    — "Suite.Case"
+      status       — PASSED | FAILED | SKIPPED | DISABLED
+      duration_ms  — per-case wall time in milliseconds (0 if not reported)
+      message      — first failure assertion text for FAILED cases (else "")
+
+    Previously DISABLED / SUPPRESSED entries were silently omitted.  They are
+    now included with status="DISABLED" so the report can show a complete
+    count of every case present in the binary.
     """
     details = []
     if not isinstance(obj, dict):
@@ -299,13 +325,20 @@ def collect_gtest_case_details(obj):
                 continue
             status = _leaf_case_status(case)
             if status is None:
-                continue
+                # DISABLED / SUPPRESSED — include with explicit status rather
+                # than omitting, so the report can render a DISABLED table.
+                status = "DISABLED"
+
             name = case["name"]
+            fails = case.get("failures") or []
+            message = fails[0].get("failure", "") if isinstance(fails, list) and fails else ""
             details.append({
                 "suite": suite_name,
                 "case": name,
                 "full_name": f"{suite_name}.{name}" if suite_name else name,
                 "status": status,
+                "duration_ms": _gtest_case_duration_ms(case),
+                "message": message,
             })
     return details
 
@@ -419,6 +452,66 @@ def collect_gtest_case_details_from_file(json_path):
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
     return collect_gtest_case_details(data)
+
+
+def extract_skip_reasons_from_log(log_path):
+    """Return a mapping of full_name → skip_reason parsed from a captured gtest log.
+
+    Google Test does not carry the GTEST_SKIP() / SKIP() message in its JSON
+    report.  It only appears in stdout, two lines before the
+    ``[  SKIPPED ] Suite.Case (N ms)`` banner:
+
+        [ RUN      ] Suite.Case
+        path/to/test.cpp:42: Skipped
+        [  SKIPPED ] Suite.Case (0 ms)
+
+    We scan for that pattern and return a dict so callers can enrich the
+    case_details entries produced from the gtest JSON with the reason text.
+    Returns an empty dict when the log is absent or unreadable.
+    """
+    reasons = {}
+    if not log_path or not os.path.isfile(log_path):
+        return reasons
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return reasons
+
+    for i, line in enumerate(lines):
+        # Match the terminal "[  SKIPPED ] Suite.Case (N ms)" line.
+        m = re.match(r'\[  SKIPPED \] ([\w./]+)\s+\(\d+', line)
+        if not m:
+            continue
+        full_name = m.group(1)
+        # The skip reason is the line immediately before this one (index i-1),
+        # provided it looks like "path:line: message" and is not a gtest banner.
+        if i > 0:
+            prev = lines[i - 1].rstrip()
+            if prev and not prev.startswith("["):
+                reasons[full_name] = prev.strip()
+    return reasons
+
+
+def enrich_skip_reasons(case_details, log_path):
+    """Attach skip reason strings to SKIPPED entries in case_details in-place.
+
+    Reads the captured log file via extract_skip_reasons_from_log() and sets
+    the ``reason`` field on any SKIPPED case_detail entry whose full_name
+    appears in the log's skip map.  Non-SKIPPED entries are untouched.
+    Returns the (mutated) case_details list.
+    """
+    if not case_details or not log_path:
+        return case_details
+    reasons = extract_skip_reasons_from_log(log_path)
+    if not reasons:
+        return case_details
+    for entry in case_details:
+        if entry.get("status") == "SKIPPED":
+            fn = entry.get("full_name", "")
+            if fn in reasons:
+                entry["reason"] = reasons[fn]
+    return case_details
 
 
 def collect_pytest_case_details_from_junit(junit_path):
@@ -1071,6 +1164,16 @@ class TestExecutor:
         self.build_config = config_processor.get_build_config()
         self.rccl_tests_build_config = config_processor.get_rccl_tests_build_config()
 
+        # Must be set before setup_directories() which calls _prepare_incremental_emit()
+        self.emit_enabled = bool(
+            getattr(args, "emit_results", False) or getattr(args, "db_push", False)
+        )
+        # Incremental emission paths: initialized here so _open_incremental_writer()
+        # (called from setup_directories → _prepare_incremental_emit) can set them.
+        # DO NOT reassign these after setup_directories() or the paths get wiped.
+        self._incremental_jsonl_path = None
+        self._incremental_run_json_path = None
+
         # Setup directories
         self.setup_directories()
 
@@ -1100,13 +1203,12 @@ class TestExecutor:
         self.test_run_identities = []
         self.test_executed = []
 
-        # Structured result emission (dashboard). Enabling either --emit-results or
-        # --db-push turns on per-test log capture so perf output can be parsed.
-        self.emit_enabled = bool(
-            getattr(args, "emit_results", False) or getattr(args, "db_push", False)
-        )
+        # Structured result emission (dashboard). emit_enabled is set earlier in
+        # __init__ (before setup_directories) so _prepare_incremental_emit() can use it.
         self.test_records = []       # rich per-test records for the emitter
         self._emit_log_counter = 0   # keeps captured-log filenames unique
+        # _incremental_jsonl_path and _incremental_run_json_path are initialized
+        # before setup_directories() above; do not reassign here.
 
         # Rerun tracking
         self.failed_test_info = []  # Store info needed to rerun failed tests
@@ -1164,6 +1266,11 @@ class TestExecutor:
         self.log_dir = os.path.join(self.workspace_dir, "logs")
         self.report_dir = os.path.join(self.workspace_dir, "report")
         self.rawfiles_dir = os.path.join(self.log_dir, "rawfiles")
+        # Binaries this runner launched itself, for llvm-cov's --object set. An
+        # object is only worth passing when a profile for it exists: one without
+        # contributes its mappings as UNCOVERED, so listing binaries that did not
+        # run depresses the reported coverage. See _host_coverage_objects().
+        self.executed_binaries = set()
 
         # Create directories (skip build_dir if using custom lib)
         if not self.using_custom_lib:
@@ -1172,8 +1279,18 @@ class TestExecutor:
         os.makedirs(self.report_dir, exist_ok=True)
         os.makedirs(self.rawfiles_dir, exist_ok=True)
         if self.args.coverage_report and not getattr(self.args, "skip_tests", False):
-            for profile in Path(self.rawfiles_dir).glob("*.profraw"):
+            # Recursive: rccl-UnitTestsHostAll gives each binary it forks a
+            # directory of its own under here (see host_test_dispatch.cc,
+            # childProfileFile), so a flat glob would leave the previous run's
+            # host-test profiles in place and credit their coverage to this one.
+            for profile in Path(self.rawfiles_dir).rglob("*.profraw"):
                 profile.unlink()
+            # And the tracefile the host dispatcher writes beside them: a run that
+            # does not reach the host tests would otherwise report the last run's
+            # host coverage as its own.
+            stale = Path(self.rawfiles_dir, "host-coverage.lcov")
+            if stale.is_file():
+                stale.unlink()
 
         if self.args.verbose:
             print(f"Work directory:   {workdir}")
@@ -1183,6 +1300,110 @@ class TestExecutor:
                 print(f"  (Custom path via {'--build-dir' if self.args.build_dir else 'RCCL_LIB_PATH/RCCL_BUILD_DIR'})")
             print(f"Log directory:    {self.log_dir}")
             print(f"Report directory: {self.report_dir}")
+
+        # Open the incremental writer early so that _record_result() can start
+        # appending to tests.jsonl and refreshing run.json from the very first
+        # test. This way a killed or hung run leaves a valid result directory for
+        # all completed tests without any post-hoc log scraping.
+        if getattr(self, "emit_enabled", False):
+            self._prepare_incremental_emit()
+
+    def _prepare_incremental_emit(self):
+        """Build the run manifest and open the incremental writer.
+
+        Called once at the end of setup_directories() when emit is enabled.
+        Stores the partial manifest as self._manifest_snapshot so that
+        _record_result() can immediately start writing per-test lines to
+        tests.jsonl and refreshing run.json after every completed test.
+
+        The manifest built here is intentionally minimal (no host metadata,
+        no summary) because those are expensive/slow to collect and are not
+        needed for the incremental snapshot.  emit_results() enriches it later.
+        """
+        import socket
+        import uuid
+        from lib import results_emitter as re_mod
+
+        stamp = datetime.datetime.now(datetime.timezone.utc)
+        run_id = f"{stamp.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+
+        sys_cfg = {}
+        try:
+            sys_cfg = self.config_processor.config.get("system_configurations", {}) or {}
+        except AttributeError:
+            pass
+
+        run_tags = list(getattr(self.args, "tag", []) or [])
+        for _t in (getattr(self.args, "tags", "") or "").split(","):
+            _t = _t.strip()
+            if _t and _t not in run_tags:
+                run_tags.append(_t)
+
+        self._manifest_snapshot = {
+            "run_id": run_id,
+            "created_at": stamp.isoformat(),
+            "started_at": stamp.isoformat(),
+            "host": socket.gethostname(),
+            "node_names": re_mod.node_names_from_mpi_hosts(getattr(self, "mpi_hosts", None)) or [socket.gethostname()],
+            "gpu_arch": re_mod.gpu_arch(),
+            "config_name": sys_cfg.get("name"),
+            "config_file": os.path.basename(getattr(self.args, "config", "") or ""),
+            "label": getattr(self.args, "run_label", "") or None,
+            "tags": run_tags or None,
+        }
+
+        results_dir = (getattr(self.args, "results_dir", "") or
+                       os.path.join(self.workspace_dir, "results"))
+        self._open_incremental_writer(results_dir, run_id)
+
+    def _open_incremental_writer(self, results_dir, run_id):
+        """Prepare the paths for incremental per-test-result emission.
+
+        Called once by emit_results() before the first test record is written.
+        After this call, every _record_result() invocation appends a line to
+        tests.jsonl and rewrites run.json with the latest partial summary so
+        that a killed or hung run leaves a valid, readable result directory.
+        """
+        run_dir = os.path.join(results_dir, run_id)
+        os.makedirs(run_dir, exist_ok=True)
+        self._incremental_jsonl_path = os.path.join(run_dir, "tests.jsonl")
+        self._incremental_run_json_path = os.path.join(run_dir, "run.json")
+
+    def _append_test_record(self, record, manifest):
+        """Append one test result to the live tests.jsonl and refresh run.json.
+
+        Intended to be called from _record_result() immediately after a test
+        completes.  Both files are written atomically (tmp + rename) so a
+        mid-write kill cannot leave a truncated or corrupt JSON file.
+        """
+        if not self._incremental_jsonl_path:
+            return
+        import json as _json
+        from lib import results_emitter as re_mod
+
+        # Append the slim record (no perf_rows) to tests.jsonl.
+        slim = {k: v for k, v in record.items() if k != "perf_rows"}
+        with open(self._incremental_jsonl_path, "a", encoding="utf-8") as f:
+            f.write(_json.dumps(slim, default=str) + "\n")
+
+        # Rewrite run.json with the current partial summary so consumers can
+        # read a meaningful snapshot even if the run is killed immediately after.
+        partial_summary = {
+            "total": len(self.test_results),
+            "passed": self.test_results.count(TestResult.RESULT_PASSED.value),
+            "failed": self.test_results.count(TestResult.RESULT_FAILED.value),
+            "timeout": self.test_results.count(TestResult.RESULT_TIMEOUT.value),
+            "skipped": self.test_results.count(TestResult.RESULT_SKIPPED.value),
+            "disabled": self.test_results.count(TestResult.RESULT_DISABLED.value),
+            "duration_s": sum(self.test_durations) if self.test_durations else 0,
+            "partial": True,   # cleared to False when emit_results() finalises
+        }
+        partial_manifest = dict(manifest)
+        partial_manifest["summary"] = partial_summary
+        tmp = self._incremental_run_json_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(partial_manifest, f, indent=2, default=str)
+        os.replace(tmp, self._incremental_run_json_path)
 
     def _coverage_profile_pattern(self):
         """Absolute per-host/process profile path for the current workspace."""
@@ -1202,6 +1423,33 @@ class TestExecutor:
         pattern = self._coverage_profile_pattern()
         env["LLVM_PROFILE_FILE"] = pattern
         return pattern
+
+    def _claim_host_coverage_export(self, env):
+        """Stop anything turning off the host tracefile this report depends on.
+
+        rccl-UnitTestsHostAll reads RCCL_HOST_COVERAGE_EXPORT and skips writing
+        host-coverage.lcov when it is "0". That opt-out exists for a caller that
+        collects the .profraw files itself -- but this runner cannot, since the
+        binaries the front door forks compile the same sources under different
+        #defines and their profiles can only be read against the binary that
+        produced them. The tracefile is therefore the ONLY route by which the
+        host tests' coverage reaches this report, and honouring the opt-out here
+        would silently drop every one of their lines from it.
+
+        Called after the config's own env_variables are applied, so it is the
+        last word on the subject.
+        """
+        if not self.args.coverage_report:
+            return
+        previous = env.pop("RCCL_HOST_COVERAGE_EXPORT", None)
+        if previous is not None and previous != "0":
+            # Only "0" is an opt-out to the front door; anything else was a no-op
+            # and is not worth a line of output.
+            return
+        if previous == "0":
+            print("NOTE: ignoring RCCL_HOST_COVERAGE_EXPORT=0 for this run -- "
+                  "--coverage-report needs the host tracefile the front door "
+                  "writes, and has no other way to read the host tests' profiles")
 
     def _cmake_cache_value(self, name):
         """Return the CMake cache VALUE for <name>, or None if absent."""
@@ -1512,13 +1760,15 @@ class TestExecutor:
         parallel_jobs = self.build_config.get("parallel_jobs")
 
         if self.args.skip_mpi_check:
-            if "--enable-mpi-tests" in install_flags:
-                install_flags.remove("--enable-mpi-tests")
+            install_flags = [
+                flag for flag in install_flags
+                if flag not in ("--enable-mpi-tests", "--enable-rccl-ep-tests")
+            ]
             # Explicitly disable to override any cached CMake value from prior builds
             if cmake_options:
-                cmake_options += " -DENABLE_MPI_TESTS=OFF"
+                cmake_options += " -DENABLE_MPI_TESTS=OFF -DENABLE_RCCL_EP_TESTS=OFF"
             else:
-                cmake_options = "-DENABLE_MPI_TESTS=OFF"
+                cmake_options = "-DENABLE_MPI_TESTS=OFF -DENABLE_RCCL_EP_TESTS=OFF"
             print("NOTE: MPI tests disabled in build (--skip-mpi-check)")
 
         install_flags, cmake_options = configure_coverage_build(
@@ -1806,13 +2056,18 @@ class TestExecutor:
             print(f"  Binary resolved via default build_dir/test: {resolved}")
         return resolved
 
-    def _terminate_process_group(self, proc):
+    def _terminate_process_group(self, proc, post_kill_grace_s=10):
         """Tear down the entire process group of ``proc`` (SIGTERM, then SIGKILL).
 
         Tests are launched with ``start_new_session=True`` so the shell, mpirun,
         orted and all spawned ranks share one process group (pgid == proc.pid).
         Signalling the group -- rather than just ``proc`` -- guarantees a timed-out
         or interrupted MPI job does not leave orphaned ranks holding the GPUs.
+
+        After sending SIGKILL, the method waits up to ``post_kill_grace_s`` seconds
+        for the process to actually exit.  If it does not (e.g. a GPU kernel is stuck
+        in a hardware fence and the process is unkillable), a warning is printed and
+        the runner continues so that remaining tests are not blocked.
         """
         try:
             pgid = os.getpgid(proc.pid)
@@ -1831,11 +2086,18 @@ class TestExecutor:
                 return
             except subprocess.TimeoutExpired:
                 continue
-        # Reap to avoid a zombie even if it ignored SIGKILL (should not happen).
+
+        # Post-SIGKILL grace period: wait for the process to actually disappear.
+        # A GPU kernel stuck in a hardware fence may render the process unkillable;
+        # in that case we log a warning and move on rather than blocking forever.
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=post_kill_grace_s)
         except subprocess.TimeoutExpired:
-            pass
+            print(
+                f"  WARNING: process (pid={proc.pid}) did not exit within "
+                f"{post_kill_grace_s}s after SIGKILL -- possible GPU kernel hang. "
+                "Continuing with remaining tests; orphan ranks may still hold the GPU."
+            )
 
     @staticmethod
     def _normalize_mpi_args(value):
@@ -2047,6 +2309,10 @@ class TestExecutor:
                 "case_counts": _counts_from_details(missing_details),
             })
 
+        # Recorded after the existence checks above, so the set holds what was
+        # actually launched rather than what was asked for.
+        self.executed_binaries.add(os.path.abspath(test_binary_path))
+
         # For MPI tests, verify mpirun is available
         if num_ranks > 1:
             mpi_path = self.paths.get("mpi_path", "")
@@ -2151,6 +2417,7 @@ class TestExecutor:
         for key, value in merged_env.items():
             if key != 'LD_LIBRARY_PATH':
                 env[key] = str(value)
+        self._claim_host_coverage_export(env)
 
         # Executable to invoke. Use the fully-resolved absolute path (not
         # "./<binary>") so out-of-tree binaries work: gtest binaries live in
@@ -2280,10 +2547,18 @@ class TestExecutor:
                 p for p in (base_args, suite_args, test_args, cli_extra_args, env_extra_args) if p
             )
 
+            # Inject mpirun's own --timeout so that orted daemons on remote nodes
+            # kill their children cleanly when a test hangs. This is more reliable
+            # than an OS-level process-group kill from the head node, which cannot
+            # reach orted processes on other hosts. Only injected when the config
+            # specifies a finite timeout; unlimited tests are left unrestricted.
+            mpirun_timeout_arg = f"--timeout {timeout} " if timeout and timeout > 0 else ""
+
             mpi_args = (
                 f"-np {num_ranks} "
                 f"{host_arg}"
                 f"{map_by_arg}"
+                f"{mpirun_timeout_arg}"
                 f"{mca_params}"
             )
 
@@ -2381,6 +2656,7 @@ class TestExecutor:
                 case_details = merge_timeout_details(
                     parsed, test_name, test_filter, timeout
                 )
+                enrich_skip_reasons(case_details, emit_log_path)
                 case_counts = _counts_from_details(case_details)
                 print_case_result(
                     TestResult.RESULT_TIMEOUT.value,
@@ -2487,6 +2763,9 @@ class TestExecutor:
             if case_counts is not None:
                 result["case_counts"] = case_counts
             if case_details is not None:
+                # Enrich SKIPPED entries with the reason text from the captured
+                # log (gtest JSON does not carry GTEST_SKIP() messages).
+                enrich_skip_reasons(case_details, emit_log_path)
                 result["case_details"] = case_details
             return _done(result)
         finally:
@@ -2638,6 +2917,7 @@ class TestExecutor:
         for key, value in merged_env.items():
             if key != "LD_LIBRARY_PATH":
                 env[key] = str(value)
+        self._claim_host_coverage_export(env)
 
         # Keep the JUnit report as an artifact under the runner's log dir (it is
         # the only structured record of the pytest run), one file per test.
@@ -2871,6 +3151,11 @@ class TestExecutor:
             record["test_name"] = test_name
             record["duration"] = duration
             self.test_records.append(record)
+            # Write this result immediately so that a killed/hung run still
+            # leaves a valid tests.jsonl for all completed tests. _manifest_snapshot
+            # is set by emit_results() before the first test runs.
+            if hasattr(self, "_manifest_snapshot"):
+                self._append_test_record(record, self._manifest_snapshot)
 
     def record_disabled_suite(self, suite_config):
         """Record each config test as DISABLED without launching it.
@@ -3176,6 +3461,163 @@ class TestExecutor:
             f"Load a ROCm module or set rocm_path/--rocm_home."
         )
 
+    def _host_coverage_objects(self):
+        """Host-tree binaries to pass llvm-cov as --object, sorted.
+
+        The division of labour: this runner owns the binaries IT launched, and the
+        front door owns the ones it forks. A suite can name a host binary directly
+        (gin_micro_finalize runs host/micro/rccl-UnitTestsMicroPluginGinPluginInit), and that profile
+        lands flat in rawfiles_dir like any other test's, so it needs its object
+        here or its coverage cannot be attributed to anything. The binaries the
+        front door forks are not here: their profiles nest one directory down,
+        they are read against their own binary by the dispatcher, and they reach
+        this report as host-coverage.lcov.
+
+        Only binaries that ran are returned. An --object with no profile is not
+        free: llvm-cov counts its mappings as uncovered, so naming the whole host
+        tree -- as this did before the front door existed -- reports ~90 binaries'
+        worth of unexecuted product-source mappings against the library's numbers.
+        """
+        # Absolute on both sides: the launched paths are, and build_dir need not be.
+        host_dir = os.path.abspath(os.path.join(self.build_dir, "test", "host"))
+        launched = self.executed_binaries
+        if not launched:
+            # --coverage-report --skip-tests reports on an earlier run's
+            # workspace, so nothing was launched in this process. The configs name
+            # the same binaries that run would have used.
+            configs = self.config_processor.config.get("test_configurations", {}) or {}
+            launched = set()
+            for config in configs.values():
+                binary = config.get("binary")
+                if binary:
+                    launched.add(os.path.abspath(
+                        self._resolve_binary_path(binary, config)))
+
+        objects = []
+        for path in sorted(launched):
+            if not path.startswith(host_dir + os.sep) or not os.path.isfile(path):
+                continue
+            objects.append(path)
+        return objects
+
+    def _host_coverage_tracefile(self):
+        """The host-only tests' lcov tracefile, or None.
+
+        Written by rccl-UnitTestsHostAll, the only thing that can pair each host
+        binary's profiles with that binary as llvm-cov's --object. The host binaries
+        compile the same source under different #defines, so their profiles cannot be
+        merged into this runner's .profdata and read back at all -- see
+        test/host/MICROTEST_README.md, "Why the whole tree's coverage is unioned as
+        lcov". The tracefile is the form that does compose: object-free, and keyed by
+        file/line/branch rather than by a per-binary hash.
+        """
+        explicit = getattr(self.args, "host_coverage_lcov", None)
+        if explicit:
+            path = os.path.abspath(os.path.expanduser(os.path.expandvars(explicit)))
+            if not os.path.isfile(path):
+                # Not fallen back on: the caller named a file they believe in, and a
+                # discovered one would report a number they would read as theirs.
+                print(f"WARNING: --host-coverage-lcov not found: {path}")
+                return None
+            return path
+        # Otherwise, where it is written, most recent first. When this runner drives
+        # the host binary itself, LLVM_PROFILE_FILE points at rawfiles_dir and the
+        # dispatcher writes the tracefile beside the profiles (host_test_dispatch.cc,
+        # coverageDirectory), so that copy is this run's; the build tree's is
+        # whatever an earlier run_host_tests.sh left there. Then the two roots this
+        # runner already knows: the configured workdir, and the tree the build
+        # directory sits in (<root>/build/<type>). Looked for by path, never searched.
+        candidates = []
+        rawfiles = getattr(self, "rawfiles_dir", "")
+        if rawfiles:
+            candidates.append(os.path.join(rawfiles, "host-coverage.lcov"))
+        for root in [self.paths.get("workdir", ""),
+                     os.path.dirname(os.path.dirname(getattr(self, "build_dir", "") or ""))]:
+            if root:
+                candidates.append(os.path.join(root, "test", "host", "build", "coverage",
+                                               "host-coverage.lcov"))
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+        return None
+
+    def _merge_host_coverage(self, llvm_cov, merged_profdata, object_files,
+                             ignore_regex, host_lcov):
+        """Union this run's coverage with the host tree's, at the lcov level.
+
+        llvm-cov has no lcov input, so this run's own data is exported to lcov first
+        and the two are unioned there: a line is covered if either side covered it.
+
+        Best effort throughout. The llvm-cov reports for this run are already written
+        by the time this is called, so a missing lcov or a rejected tracefile costs
+        the combined view and nothing else -- a host-side problem must not turn a
+        green GPU run red.
+        """
+        combined = os.path.join(self.report_dir, "combined_coverage.lcov")
+        own = os.path.join(self.report_dir, "runner_coverage.lcov")
+
+        lcov = shutil.which("lcov")
+        if not lcov:
+            print("NOTE: lcov not installed -- host-only coverage is not unioned into "
+                  f"this report (it remains readable at {host_lcov})")
+            return False
+
+        export_cmd = [llvm_cov, "export", f"--instr-profile={merged_profdata}",
+                      "--format=lcov", f"--ignore-filename-regex={ignore_regex}"]
+        export_cmd.extend(object_files)
+        try:
+            with open(own, "w") as handle:
+                subprocess.run(export_cmd, stdout=handle, stderr=subprocess.PIPE,
+                               text=True, check=True)
+        except (subprocess.CalledProcessError, OSError) as exc:
+            print(f"WARNING: could not export this run's coverage as lcov: {exc}")
+            return False
+
+        # lcov 2.x enforces consistency checks that reject llvm-cov's tracefiles
+        # (e.g. "line is hit but no branches evaluated"); 1.x has neither those checks
+        # nor the error categories, so the flags differ by major version.
+        version = subprocess.run([lcov, "--version"], capture_output=True, text=True)
+        match = re.search(r"(\d+)", version.stdout or "")
+        major = int(match.group(1)) if match else 0
+        if major >= 2:
+            flags = ["--rc", "branch_coverage=1", "--rc", "check_data_consistency=0",
+                     "--ignore-errors", "inconsistent,unsupported,corrupt,format"]
+        else:
+            flags = ["--rc", "lcov_branch_coverage=1"]
+
+        union_cmd = [lcov, *flags, "--add-tracefile", own,
+                     "--add-tracefile", host_lcov, "-o", combined]
+        try:
+            subprocess.run(union_cmd, capture_output=True, text=True, check=True)
+        except subprocess.CalledProcessError as exc:
+            print(f"WARNING: could not union the host-only coverage: {exc.stderr}")
+            return False
+        print(f"Combined (library + host-only) tracefile: {combined}")
+
+        summary_path = os.path.join(self.report_dir, "combined_coverage_summary.txt")
+        summary = subprocess.run([lcov, *flags, "--summary", combined],
+                                 capture_output=True, text=True)
+        try:
+            with open(summary_path, "w") as handle:
+                handle.write((summary.stdout or "") + (summary.stderr or ""))
+            print(f"Combined coverage summary: {summary_path}")
+        except OSError as exc:
+            print(f"WARNING: could not write the combined summary: {exc}")
+
+        genhtml = shutil.which("genhtml")
+        if genhtml:
+            html_dir = os.path.join(self.report_dir, "combined_html")
+            html_args = [genhtml, "--branch-coverage"]
+            if major >= 2:
+                html_args += ["--ignore-errors", "inconsistent,unsupported,corrupt,format"]
+            result = subprocess.run(html_args + [combined, "-o", html_dir],
+                                    capture_output=True, text=True)
+            if result.returncode == 0:
+                print(f"Combined HTML report: {html_dir}/index.html")
+            else:
+                print("WARNING: genhtml failed -- no combined HTML report")
+        return True
+
     def generate_coverage_report(self):
         """Generate code coverage report.
 
@@ -3190,6 +3632,15 @@ class TestExecutor:
         print(f"{'='*80}")
 
         rccl_tests_build_dir = self._rccl_tests_build_dir()
+        # Flat, unlike the cleanup above: one directory down is where the host
+        # front door puts the profiles of the binaries it forks, and those are
+        # not this report's to merge. They were produced by ~90 binaries that
+        # compile the same sources under different #defines, so they can only be
+        # read against the binary that produced them -- which the dispatcher does,
+        # unioning the result into host-coverage.lcov for this report to take at
+        # the lcov level (see _host_coverage_tracefile). Merging them into this
+        # .profdata instead would read them against objects they were not built
+        # from.
         profraw_files = sorted(glob.glob(os.path.join(self.rawfiles_dir, "*.profraw")))
 
         if not profraw_files:
@@ -3281,17 +3732,13 @@ class TestExecutor:
                 if self.args.verbose:
                     print(f"Found binary: {binary_path}")
 
-        # Add host-only microtest binaries (test/host). Unlike the binaries above
-        # they don't link librccl.so -- they compile their unit-under-test
-        # (p2p.cc/init.cc + oracle TUs from the hipify tree) directly, so their
-        # counters live in the binary itself and must be listed as --object for
-        # llvm-cov to attribute that coverage.
-        host_test_dir = os.path.join(test_dir, "host")
-        for binary_path in sorted(glob.glob(os.path.join(host_test_dir, "rccl-UnitTestsMicro*"))):
-            if os.path.isfile(binary_path) and os.access(binary_path, os.X_OK):
-                object_files.extend(["--object", binary_path])
-                if self.args.verbose:
-                    print(f"Found microtest binary: {binary_path}")
+        # Host binaries this runner launched itself. Their profiles are flat in
+        # rawfiles_dir alongside every other test's, so without their objects the
+        # coverage of a suite that names a host binary directly is unattributable.
+        for host_binary in self._host_coverage_objects():
+            object_files.extend(["--object", host_binary])
+            if self.args.verbose:
+                print(f"Found host test binary: {host_binary}")
 
         # Add rccl-tests perf binaries so their host coverage mapping is attributed.
         if rccl_tests_build_dir and os.path.isdir(rccl_tests_build_dir):
@@ -3446,6 +3893,18 @@ class TestExecutor:
                 print(f"Command was: {' '.join(summary_cmd)}")
             return False
 
+        # This runner does not run the host-only tests, and their profiles could not
+        # be read against these objects if it did, so their coverage arrives as the
+        # tracefile the front door wrote and is unioned in at the lcov level.
+        host_lcov = self._host_coverage_tracefile()
+        if host_lcov:
+            print(f"Including host-only coverage from {host_lcov}")
+            self._merge_host_coverage(llvm_cov, merged_profdata, object_files,
+                                      ignore_regex, host_lcov)
+        elif self.args.verbose:
+            print("NOTE: no host-only tracefile found; this report covers the "
+                  "library and its GPU tests only")
+
         print(f"\n{'='*80}")
         print("COVERAGE REPORT GENERATION COMPLETE")
         print(f"{'='*80}")
@@ -3575,7 +4034,14 @@ class TestExecutor:
         print(f"{'='*80}")
 
         stamp = datetime.datetime.now(datetime.timezone.utc)
-        run_id = f"{stamp.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+        # Reuse the run_id minted in _prepare_incremental_emit() so that the
+        # run directory created during the run (and already populated with an
+        # incremental tests.jsonl) matches the directory emit_results() writes
+        # the final run.json into.
+        if hasattr(self, "_manifest_snapshot") and self._manifest_snapshot.get("run_id"):
+            run_id = self._manifest_snapshot["run_id"]
+        else:
+            run_id = f"{stamp.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
 
         sha, branch = re_mod.git_info(os.path.dirname(os.path.abspath(__file__)))
 
@@ -3619,6 +4085,7 @@ class TestExecutor:
             "num_nodes": num_nodes,
             "gpus_per_node": self.gpus_per_node or None,
             "config_name": sys_cfg.get("name"),
+            "config_file": os.path.basename(getattr(self.args, "config", "") or ""),
             "config_description": sys_cfg.get("description"),
             "label": getattr(self.args, "run_label", "") or None,
             "tags": run_tags or None,
@@ -3696,3 +4163,10 @@ class TestExecutor:
 
         if getattr(self.args, "db_push", False):
             emitter.push_postgres(timeout=getattr(self.args, "db_timeout", 10))
+
+        # Record the run directory so callers (e.g. --report) can locate it.
+        self._emit_run_dir = os.path.join(results_dir, run_id)
+
+    def get_emit_run_dir(self):
+        """Return the run directory written by emit_results(), or None if not yet emitted."""
+        return getattr(self, "_emit_run_dir", None)

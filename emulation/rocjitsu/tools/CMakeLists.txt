@@ -16,7 +16,7 @@ set(RJ_TOOL_OBJECT_LIBS
 
 add_library(rocjitsu_tooling STATIC dbt_translate.cpp)
 target_include_directories(rocjitsu_tooling PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_include_directories(rocjitsu_tooling PUBLIC ${CMAKE_SOURCE_DIR})
+target_include_directories(rocjitsu_tooling PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(
     rocjitsu_tooling
     PUBLIC ${RJ_TOOL_OBJECT_LIBS} util flatbuffers Threads::Threads
@@ -37,6 +37,16 @@ rj_configure_target(rocjitsu_translate_cli TOOL)
 add_executable(rj_dbt_translate rj_dbt_translate_main.cpp)
 target_link_libraries(rj_dbt_translate PRIVATE rocjitsu_translate_cli)
 rj_configure_target(rj_dbt_translate TOOL)
+
+add_executable(rj_code_mutate rj_code_mutate.cpp)
+target_link_libraries(
+    rj_code_mutate
+    PRIVATE
+        rocjitsu_cli
+        rocjitsu_dbt_internal
+        rocjitsu_amdgpu_isa_model_registry
+)
+rj_configure_target(rj_code_mutate PRIVATE_INCLUDES WARNINGS)
 
 add_executable(
     rj_decode_benchmark
@@ -184,37 +194,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             PRIVATE -static-libstdc++ -static-libgcc
         )
     endif()
-    file(
-        RELATIVE_PATH
-        _rj_keeper_relative
-        "${CMAKE_INSTALL_FULL_LIBDIR}"
-        "${CMAKE_INSTALL_FULL_LIBEXECDIR}/rocjitsu/rocjitsu-memory"
-    )
-    file(
-        RELATIVE_PATH
-        _rj_keeper_bin_relative
-        "${CMAKE_INSTALL_FULL_BINDIR}"
-        "${CMAKE_INSTALL_FULL_LIBEXECDIR}/rocjitsu/rocjitsu-memory"
-    )
-    file(
-        RELATIVE_PATH
-        _rj_keeper_test_relative
-        "${CMAKE_INSTALL_FULL_DATADIR}/rocjitsu/tests/bin"
-        "${CMAKE_INSTALL_FULL_LIBEXECDIR}/rocjitsu/rocjitsu-memory"
-    )
-    foreach(_target rocjitsu_memory rocjitsu_kmd)
-        target_compile_definitions(
-            ${_target}
-            PRIVATE
-                RJ_MEMORY_KEEPER_BUILD_LIBDIR="$<TARGET_FILE_DIR:rocjitsu_shared>"
-                RJ_MEMORY_KEEPER_BUILD_BINDIR="$<TARGET_FILE_DIR:rocjitsu_bin>"
-                RJ_MEMORY_KEEPER_BUILD_TESTDIR="$<$<BOOL:${BUILD_TESTING}>:$<TARGET_FILE_DIR:rocjitsu_tests>>"
-                RJ_MEMORY_KEEPER_BUILD_PATH="$<TARGET_FILE:rocjitsu_memory>"
-                RJ_MEMORY_KEEPER_INSTALL_PATH="${_rj_keeper_relative}"
-                RJ_MEMORY_KEEPER_BIN_INSTALL_PATH="${_rj_keeper_bin_relative}"
-                RJ_MEMORY_KEEPER_TEST_INSTALL_PATH="${_rj_keeper_test_relative}"
-        )
-    endforeach()
     add_dependencies(rocjitsu_kmd rocjitsu_memory)
     install(
         TARGETS rocjitsu_memory

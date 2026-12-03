@@ -4,15 +4,27 @@
 #ifndef ROCJITSU_ISA_ARCH_AMDGPU_SHARED_MEMORY_ISSUE_H_
 #define ROCJITSU_ISA_ARCH_AMDGPU_SHARED_MEMORY_ISSUE_H_
 
+#include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter.h"
+#include "rocjitsu/isa/isa_traits.h"
 
 #include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace rocjitsu::amdgpu {
+
+/// Generic FLAT allocates both counter positions, including for a single route.
+/// CDNA1–4 section 10.2 specifies both positions for an issued FLAT. Keep the
+/// existing empty-EXEC policy on those targets pending hardware validation.
+[[nodiscard]] constexpr bool flat_issues_both_counter_domains(rocjitsu::IsaFamily arch,
+                                                              uint64_t exec) {
+  return arch_is_rdna(arch) || arch == rocjitsu::IsaFamily::Cdna5 ||
+         (arch_is_cdna_4_or_lower(arch) && exec != 0);
+}
 
 /// @brief Completion ordering associated with an AMDGPU memory issue.
 /// @details Counter membership and completion ordering are separate: operations
@@ -68,7 +80,7 @@ private:
                                 static_cast<uint8_t>(wait_counter_type));
   }
 
-  static_assert(static_cast<uint8_t>(WaitCounterType::SAMPLECNT) < 16);
+  static_assert(static_cast<uint8_t>(WaitCounterType::BVHCNT) < 16);
   static_assert(static_cast<uint8_t>(MemoryCompletionClass::UNORDERED) < 8);
   uint8_t encoded_ = 0;
 };
@@ -80,7 +92,8 @@ private:
 /// Each obligation carries its own completion-order class because operations
 /// sharing one counter need not form one FIFO, and one instruction's different
 /// counter domains can have different ordering guarantees. Decoded FLAT metadata
-/// lists possible domains; address routing selects the domains actually used.
+/// lists both domains. Address routing identifies where each request completes.
+/// Counter occupancy also includes unused domains when required by the ISA.
 /// The dynamic race detector requires every attached obligation for whole-event
 /// completion, including destination-register and memory dependencies. This API
 /// does not represent a separate source-register lifetime. The same obligations
@@ -101,6 +114,43 @@ struct MemoryIssueInfo {
   }
   [[nodiscard]] bool empty() const { return num_counter_obligations_ == 0; }
 
+  /// @brief Conservatively retain completion obligations for an EXEC-zero issue.
+  /// @details CDNA5 ISA 3.2.2.1 permits skipping VMEM only when its vector
+  /// counters are empty, LDS when DScnt is empty, and FLAT when both are empty.
+  /// Other counters, such as an LDS barrier's ASYNCcnt, prove no progress.
+  /// RDNA retains its counter positions. CDNA1–4 retain non-FLAT VMCNT issues;
+  /// their DS and generic FLAT obligations are omitted to preserve the dynamic
+  /// race detector's current coverage. This is not an exhaustive hardware rule
+  /// for those targets; the core applies this filter only on CDNA5.
+  /// @pre arch and mnemonic describe the instruction that supplied this metadata.
+  [[nodiscard]] MemoryIssueInfo for_exec_zero(rocjitsu::IsaFamily arch,
+                                              std::string_view mnemonic) const {
+    if (!exec_masked || arch_is_rdna(arch)) {
+      return *this;
+    }
+    MemoryIssueInfo result;
+    result.exec_masked = exec_masked;
+    if (arch != rocjitsu::IsaFamily::Cdna5 && !arch_is_cdna_4_or_lower(arch)) {
+      return result;
+    }
+    const bool lds = mnemonic.starts_with("ds_");
+    const bool flat = mnemonic.starts_with("flat_");
+    for (const MemoryCounterObligation obligation : counter_obligations()) {
+      const WaitCounterType counter = obligation.wait_counter_type();
+      const bool counts = counter == WaitCounterType::DSCNT
+                              ? lds || flat
+                              : !lds && (counter == WaitCounterType::LOADCNT ||
+                                         counter == WaitCounterType::STORECNT ||
+                                         counter == WaitCounterType::ASYNCCNT ||
+                                         counter == WaitCounterType::TENSORCNT ||
+                                         (counter == WaitCounterType::VMCNT && !flat));
+      if (counts) {
+        result.counter_obligations_[result.num_counter_obligations_++] = obligation;
+      }
+    }
+    return result;
+  }
+
   /// Select FLAT's VMEM and/or DS obligations for the resolved request domains.
   /// Preserve each selected obligation's counter increment and completion class,
   /// exec_masked, and any obligations outside those domains. This only filters
@@ -108,19 +158,22 @@ struct MemoryIssueInfo {
   [[nodiscard]] MemoryIssueInfo for_flat_memory_domains(bool vmem, bool lds) const {
     MemoryIssueInfo result;
     result.exec_masked = exec_masked;
+    result.counts_with_empty_exec = counts_with_empty_exec;
     for (const auto obligation : counter_obligations()) {
       switch (obligation.wait_counter_type()) {
       case WaitCounterType::VMCNT:
       case WaitCounterType::VSCNT:
       case WaitCounterType::LOADCNT:
       case WaitCounterType::STORECNT:
-        if (!vmem)
+        if (!vmem) {
           continue;
+        }
         break;
       case WaitCounterType::LGKMCNT:
       case WaitCounterType::DSCNT:
-        if (!lds)
+        if (!lds) {
           continue;
+        }
         break;
       default:
         break;
@@ -133,6 +186,8 @@ struct MemoryIssueInfo {
   std::array<MemoryCounterObligation, MAX_COUNTER_OBLIGATIONS> counter_obligations_{};
   uint8_t num_counter_obligations_ = 0;
   bool exec_masked = true;
+  /// Count this instruction even when its EXEC-controlled data lanes are empty.
+  bool counts_with_empty_exec = false;
 };
 
 } // namespace rocjitsu::amdgpu

@@ -15,6 +15,13 @@ on:
         description: 'Runner label to run on.'
         type: string
         required: true
+      shared_scratch:
+        description: >-
+          Shared-filesystem scratch root when compute nodes cannot see the
+          runner workspace. Empty keeps RUNNER_TEMP.
+        type: string
+        required: false
+        default: ''
       job:
         description: 'coco job key to run.'
         type: string
@@ -27,7 +34,7 @@ on:
         description: 'ROCm/tRCCL git ref (commit, tag, or branch) to check out the harness at.'
         type: string
         required: false
-        default: '1.4.x'
+        default: '1.5.x'
       trigger_kind:
         description: 'coco --trigger-kind, recorded against the run. Required, so a caller that does not wire it through fails rather than mislabelling its run.'
         type: string
@@ -86,11 +93,13 @@ on:
         default: ''
     secrets:
       APP_ID:
-        description: 'GitHub App ID, used to mint a read token for the coco harness repository.'
-        required: true
+        description: >-
+          GitHub App ID, used to mint a read token for the coco harness repository.
+          Absent on a fork run, which then needs a permanent install.
+        required: false
       APP_PRIVATE_KEY:
         description: 'Private key for APP_ID.'
-        required: true
+        required: false
       RCCL_COCO_DB_URL:
         description: 'coco database URL for result ingest. Omit to run without publishing.'
         required: false
@@ -125,8 +134,15 @@ jobs:
       ARTIFACT_NAME: coco-${{ inputs.mode }}-${{ inputs.job }}${{ inputs.mode == 'pr' && format('-pr{0}', inputs.pr_number) || '' }}-${{ github.run_id }}-${{ github.run_attempt }}
       # ~/.cache/pip is on a small NFS home quota, here and on the compute nodes.
       PIP_NO_CACHE_DIR: '1'
+      UV_NO_CACHE: '1'
+      UV_VERSION: 0.9.26
+      UV_SHA256: 30ccbf0a66dc8727a02b0e245c583ee970bdafecf3a443c1686e1b30ec4939e8
+      # coco runs this venv on a compute node, which cannot see a TW or Crusoe
+      # workspace. Empty on other clusters, which keep RUNNER_TEMP.
+      COCO_SHARED_SCRATCH: ${{ inputs.shared_scratch }}
     steps:
       # In RUNNER_TEMP, so no step deletes NFS files coco may still hold open.
+      # COCO_SHARED_SCRATCH replaces it where compute nodes must run the venv.
       - name: Set up coco scratch
         env:
           MODE: ${{ inputs.mode }}
@@ -134,7 +150,22 @@ jobs:
           BUILD_JOB: ${{ inputs.build_job }}
         run: |
           set -euo pipefail
-          scratch=$(mktemp -d "${RUNNER_TEMP}/coco.XXXXXX")
+          base="${RUNNER_TEMP}"
+          if [[ -n "${COCO_SHARED_SCRATCH}" ]]; then
+            mkdir -p "${COCO_SHARED_SCRATCH}"
+            # The venv under here runs with the DB URL and HF token, so the root
+            # must be ours and closed to every other account.
+            if [[ -L "${COCO_SHARED_SCRATCH}" || ! -O "${COCO_SHARED_SCRATCH}" ]]; then
+              echo "::error::${COCO_SHARED_SCRATCH} must be a real directory owned by the runner user."
+              exit 1
+            fi
+            chmod 700 "${COCO_SHARED_SCRATCH}"
+            # Concurrent jobs share this root. A run lasts under 2 days, so a 5-day
+            # cutoff never deletes a live one.
+            find "${COCO_SHARED_SCRATCH}" -maxdepth 1 -name 'coco.*' -mtime +5 -exec rm -rf {} + || true
+            base="${COCO_SHARED_SCRATCH}"
+          fi
+          scratch=$(mktemp -d "${base}/coco.XXXXXX")
           # A nightly run reuses a persistent stage_dir, so this marks the
           # point before which an old *_summary.md must not reappear.
           touch "${scratch}/launch.stamp"
@@ -153,9 +184,42 @@ jobs:
         with:
           repository: ROCm/rocm-systems
           path: coco-rocm-systems
-          sparse-checkout: .github/actions/rccl-checkout-coco-harness
+          sparse-checkout: |
+            .github/actions/rccl-checkout-coco-harness
+            ${{ inputs.mode == 'pr' && '.github/scripts' || '' }}
+
+      # PR runs only: decides between the permanent coco install on this host and
+      # the checkout and install below.
+      - name: Find the permanent coco install
+        id: permanent
+        if: inputs.mode == 'pr'
+        env:
+          MODE: ${{ inputs.mode }}
+          RUNS_ON: ${{ inputs.runs_on }}
+          COCO_REF: ${{ inputs.coco_ref }}
+          HAS_APP: ${{ secrets.APP_ID != '' }}
+        run: |
+          set -euo pipefail
+          # A runner without a usable python3 must not fail a run that needs no
+          # install. A fork run cannot go on without one.
+          if ! command -v python3 > /dev/null 2>&1 \
+              || ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+            if [[ "${HAS_APP}" != 'true' ]]; then
+              echo "::error::This run has no GitHub App credentials and this runner has no python3 3.9 or later to find the permanent coco install."
+              exit 1
+            fi
+            echo "::notice::No python3 3.9 or later on this runner; not looking for a permanent coco install."
+            echo "use=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          python3 coco-rocm-systems/.github/scripts/rccl_coco_permanent.py \
+            --mode "${MODE}" \
+            --runs-on "${RUNS_ON}" \
+            --coco-ref "${COCO_REF}" \
+            --has-app "${HAS_APP}"
 
       - name: Checkout the coco harness
+        if: steps.permanent.outputs.use != 'true'
         uses: ./coco-rocm-systems/.github/actions/rccl-checkout-coco-harness
         with:
           ref: ${{ inputs.coco_ref }}
@@ -164,15 +228,70 @@ jobs:
           app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
       - name: Install coco
+        if: steps.permanent.outputs.use != 'true'
         working-directory: ${{ env.COCO_DIR }}/tRCCL
         run: |
           set -euo pipefail
           # Never activated; invoked by absolute path.
-          python3 -m venv "${COCO_VENV}"
-          "${COCO_VENV}/bin/python3" -m pip install -e .
+          # Fetch the uv release binary directly so runners do not need python3-venv.
+          mkdir -p "${CI_SCRATCH}/uv-boot/bin"
+          tarball="${CI_SCRATCH}/uv-boot/uv.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors -o "${tarball}" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "${tarball}" -C "${CI_SCRATCH}/uv-boot/bin" --strip-components=1
+          rm -f "${tarball}"
+          if [[ -n "${COCO_SHARED_SCRATCH}" ]]; then
+            # Runner is 3.12, compute nodes 3.10/3.12: uv-managed 3.10, non-editable install.
+            UV_PYTHON_INSTALL_DIR="${CI_SCRATCH}/python" \
+              "${CI_SCRATCH}/uv-boot/bin/uv" venv --python-preference only-managed \
+              --python 3.10 "${COCO_VENV}"
+            # setuptools only packages files inside the package directory;
+            # stage a fresh copy so the non-editable wheel carries configs/.
+            rm -rf coco/configs
+            cp -r configs coco/configs
+            "${CI_SCRATCH}/uv-boot/bin/uv" pip install --python "${COCO_VENV}/bin/python3" .
+          else
+            "${CI_SCRATCH}/uv-boot/bin/uv" venv "${COCO_VENV}"
+            "${CI_SCRATCH}/uv-boot/bin/uv" pip install --python "${COCO_VENV}/bin/python3" -e .
+          fi
           # Surfaces a packaging problem here rather than after the queue.
           "${COCO_VENV}/bin/coco" --help > /dev/null
           echo "==> coco installed from $(git rev-parse HEAD)"
+
+      # The install is never changed by a job: 21 legs and 4 runners per host
+      # would race. coco finds the cluster .env through tRCCL/.env, a symlink
+      # into the install root; it is not read or printed here.
+      - name: Use the permanent coco install
+        if: steps.permanent.outputs.use == 'true'
+        env:
+          PERM_DIR: ${{ steps.permanent.outputs.coco_dir }}
+          PERM_VENV: ${{ steps.permanent.outputs.coco_venv }}
+          PERM_COMMIT: ${{ steps.permanent.outputs.commit }}
+        run: |
+          set -euo pipefail
+          {
+            echo "COCO_DIR=${PERM_DIR}"
+            echo "COCO_VENV=${PERM_VENV}"
+            echo "PERMANENT_USED=true"
+            # The install is shared, so no run writes bytecode into it. This
+            # reaches the compute nodes too, through sbatch --export=ALL.
+            echo "PYTHONDONTWRITEBYTECODE=1"
+          } >> "${GITHUB_ENV}"
+          # Surfaces a broken install here rather than after the queue.
+          PYTHONDONTWRITEBYTECODE=1 "${PERM_VENV}/bin/coco" --help > /dev/null
+          py_version=$("${PERM_VENV}/bin/python3" --version)
+          echo "==> coco from the permanent install at ${PERM_COMMIT} (${py_version})"
+          {
+            echo "### Permanent coco install"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| commit | \`${PERM_COMMIT}\` |"
+            echo "| python | \`${py_version}\` |"
+            echo "| path | \`${PERM_DIR}\` |"
+            echo ""
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       # Scheduled runs (mode=run) use advanced.stage_dir from the tRCCL job
       # config; PR runs write under this job's scratch.
@@ -203,7 +322,9 @@ jobs:
 
       - name: Launch coco
         id: launch
-        working-directory: ${{ env.COCO_DIR }}/tRCCL
+        # coco finds its configs and .env through the project root of the install,
+        # not the working directory. The shared checkout is not a place to run in.
+        working-directory: ${{ steps.permanent.outputs.use == 'true' && env.CI_SCRATCH || format('{0}/tRCCL', env.COCO_DIR) }}
         env:
           MODE: ${{ inputs.mode }}
           JOB: ${{ inputs.job }}
@@ -222,7 +343,19 @@ jobs:
           MAD_SECRETS_HFTOKEN: ${{ secrets.HF_TOKEN || '' }}
         run: |
           set -euo pipefail
-          if [[ -z "${COCO_DATABASE_URL:-}" ]]; then
+          # An empty export would shadow the same name in the install's .env.
+          # Only the permanent install has one.
+          if [[ "${PERMANENT_USED:-}" == 'true' ]]; then
+            for name in COCO_DATABASE_URL MAD_SECRETS_HFTOKEN; do
+              [[ -n "${!name:-}" ]] || unset "${name}"
+            done
+          fi
+          # Systemd runner services do not source /etc/profile.d/*.sh (e.g. spur.sh on Crusoe).
+          if [[ -r /etc/profile.d/spur.sh ]]; then
+            # shellcheck disable=SC1091
+            source /etc/profile.d/spur.sh
+          fi
+          if [[ -z "${COCO_DATABASE_URL:-}" && "${PERMANENT_USED:-}" != 'true' ]]; then
             echo "::warning::RCCL_COCO_DB_URL is empty; this run will not publish results to the coco database."
           fi
 
@@ -313,6 +446,7 @@ jobs:
               --job "${JOB}" \
               --trigger-kind "${TRIGGER_KIND}" \
               ${COCO_ARGS} > "${LOG_FILE}" 2>&1
+            assert_built "${LOG_FILE}"
           else
             echo "::error::mode must be run or pr, got: ${MODE}"
             exit 1

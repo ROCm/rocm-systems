@@ -691,6 +691,8 @@ hipError_t ihipMemcpyCommand(amd::Command*& command, amd::Memory* dstMemory, amd
           *dstMemory->asBuffer(), srcOffset, dstOffset, sizeBytes,
           helper.copyMetadata());
       break;
+    case hipWriteBuffer:
+    case hipReadBuffer:
     case hipHostToHost:
       assert(false && "Unreachable case");
       break;
@@ -800,7 +802,8 @@ hipError_t ihipMemcpy(void* dst, const void* src, size_t sizeBytes, hipMemcpyKin
   if (!isHostAsync) {
     command->queue()->finishCommand(command);
   } else if (!isGPUAsync) {
-    assert(dstDeviceMemory != nullptr || srcDeviceMemory != nullptr && "Must have device memory to have GPU async");
+    assert((dstDeviceMemory != nullptr || srcDeviceMemory != nullptr) &&
+           "Must have device memory to have GPU async");
     amd::Memory* syncMemory = (dstDeviceMemory != nullptr) ? dstDeviceMemory : srcDeviceMemory;
     hip::Stream* pStream = hip::getNullStream(syncMemory->GetDeviceById()->context());
     amd::Command::EventWaitList waitList;
@@ -2567,7 +2570,7 @@ hipError_t hipMemcpy2DValidateArray(hipArray_const_t arr, size_t wOffset, size_t
 hipError_t hipMemcpy2D_common(void* dst, size_t dpitch, const void* src, size_t spitch,
                               size_t width, size_t height, hipMemcpyKind kind,
                               hipStream_t stream = nullptr, bool isAsync = false) {
-  hipError_t validateParams = hipSuccess, validateSrc = hipSuccess, validateDst = hipSuccess;
+  hipError_t validateParams = hipSuccess;
   if ((validateParams = hipMemcpy2DValidateParams(kind, stream)) != hipSuccess) {
     return validateParams;
   }
@@ -2968,7 +2971,8 @@ template <typename Command, typename Operation>
 static hipError_t EnqueueBatchCommands(std::vector<std::vector<Operation>>& operations_by_device,
                                        cl_command_type command_type, hip::Stream& stream,
                                        bool is_async, amd::Command* stream_wait_cmd,
-                                       amd::Command::EventWaitList& marker_wait_list) {
+                                       amd::Command::EventWaitList& marker_wait_list,
+                                       const amd::Command::EventWaitList* earlier_cmds = nullptr) {
   for (size_t device_id = 0; device_id < operations_by_device.size(); ++device_id) {
     std::vector<Operation>& operations = operations_by_device[device_id];
     if (operations.empty()) {
@@ -2981,6 +2985,9 @@ static hipError_t EnqueueBatchCommands(std::vector<std::vector<Operation>>& oper
     amd::Command::EventWaitList wait_list;
     if (queue_stream != &stream && stream_wait_cmd != nullptr) {
       wait_list.push_back(stream_wait_cmd);
+    }
+    if (earlier_cmds != nullptr) {
+      wait_list.insert(wait_list.end(), earlier_cmds->begin(), earlier_cmds->end());
     }
 
     Command* batch_cmd = nullptr;
@@ -3043,6 +3050,36 @@ static inline unsigned int getBatchCopyFlags(hipExtMemcpyAttributes* attrs, size
   if (attrs == nullptr || numAttrs == 0) return 0;
   while (attrIdx + 1 < numAttrs && attrsIdxs[attrIdx + 1] <= copyIdx) ++attrIdx;
   return attrs[attrIdx].flags;
+}
+
+// ================================================================================================
+// Returns true if the per-entry wait and signal are well formed.
+static bool validateBatchWaitSignal(const hipExtMemcpyWait* wait,
+                                    const hipExtMemcpySignal* signal) {
+  auto aligned8 = [](const void* p) { return (reinterpret_cast<uintptr_t>(p) & 7) == 0; };
+  if (wait != nullptr) {
+    if (wait->compareOp > hipExtMemcpyWaitGt || wait->reserved0 != 0) return false;
+    for (uint64_t r : wait->reserved) {
+      if (r != 0) return false;
+    }
+    if (wait->compareOp == hipExtMemcpyWaitNone) {
+      if (wait->addr != nullptr || wait->value != 0 || wait->mask != 0) return false;
+    } else if (wait->addr == nullptr || !aligned8(wait->addr)) {
+      return false;
+    }
+  }
+  if (signal != nullptr) {
+    if (signal->signalOp > hipExtMemcpySignalSub || signal->reserved0 != 0) return false;
+    for (uint64_t r : signal->reserved) {
+      if (r != 0) return false;
+    }
+    if (signal->signalOp == hipExtMemcpySignalNone) {
+      if (signal->addr != nullptr || signal->data != 0) return false;
+    } else if (signal->addr == nullptr || !aligned8(signal->addr)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // ================================================================================================
@@ -3135,9 +3172,13 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
     }
   }
 
-  // Per-entry waits/signals are reserved.
   if (waits != nullptr || signals != nullptr) {
-    return hipErrorNotSupported;
+    for (size_t i = 0; i < count; ++i) {
+      if (!validateBatchWaitSignal(waits != nullptr ? &waits[i] : nullptr,
+                                   signals != nullptr ? &signals[i] : nullptr)) {
+        return fail(i, hipErrorInvalidValue);
+      }
+    }
   }
 
   // Pre-compute memory objects once per copy to avoid repeated expensive
@@ -3217,11 +3258,50 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
     }
   }
 
+  // An asymmetric swap without SDMA support is decomposed into two ops: one extra op per such entry.
+  // sizesDst is non-zero only for swap entries (validated above).
+  size_t extraOps = 0;
+  if (sizesDst != nullptr && !stream.device().settings().sdma_asymmetric_swap_supported_) {
+    for (size_t i = 0; i < count; ++i) {
+      extraOps += (sizesDst[i] != 0 && sizesDst[i] != sizes[i]);
+    }
+  }
+
   // Classify copies by type and group them by the queue device that will execute each batch.
   std::vector<std::vector<amd::BatchCopyOp>> copy_ops_by_device(g_devices.size());
   std::vector<std::vector<amd::BatchWriteMemoryOp>> write_ops_by_device(g_devices.size());
   std::vector<std::vector<amd::BatchReadMemoryOp>> read_ops_by_device(g_devices.size());
   std::vector<size_t> hostToHostIndices;
+
+  // A wait may depend on any lower-index entry, so a batch with waits is submitted as contiguous
+  // runs of one kind and executing device, in input order.
+  enum class RunKind { kNone, kCopy, kWrite, kRead };
+  struct Run {
+    std::vector<std::vector<amd::BatchCopyOp>> copy_ops;
+    std::vector<std::vector<amd::BatchWriteMemoryOp>> write_ops;
+    std::vector<std::vector<amd::BatchReadMemoryOp>> read_ops;
+  };
+  std::vector<Run> runs;
+  RunKind run_kind = RunKind::kNone;
+  int run_device = -1;
+  bool ordered = false;
+  for (size_t i = 0; waits != nullptr && !ordered && i < count; ++i) {
+    ordered = waits[i].compareOp != hipExtMemcpyWaitNone;
+  }
+  auto closeRun = [&]() {
+    runs.push_back({std::move(copy_ops_by_device), std::move(write_ops_by_device),
+                    std::move(read_ops_by_device)});
+    copy_ops_by_device.assign(g_devices.size(), {});
+    write_ops_by_device.assign(g_devices.size(), {});
+    read_ops_by_device.assign(g_devices.size(), {});
+  };
+  auto startRun = [&](RunKind kind, int device) {
+    if (ordered && run_kind != RunKind::kNone && (run_kind != kind || run_device != device)) {
+      closeRun();
+    }
+    run_kind = kind;
+    run_device = device;
+  };
 
   // Swap and indirect operations require the SDMA batch path. Allow device-to-device
   // and pinned host/device transfers; reject host-only and pageable-host copies.
@@ -3229,112 +3309,195 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
       hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
   size_t attrIdx = 0;
 
-  for (size_t i = 0; i < count; ++i) {
-    hip::MemcpyType type;
-    if (srcMemories[i] == nullptr && dstMemories[i] == nullptr) {
-      type = hipHostToHost;
-    } else if (srcMemories[i] == nullptr) {
-      type = (getMemoryType(dstMemories[i]) == hipMemoryTypeHost) ? hipHostToHost : hipWriteBuffer;
-    } else if (dstMemories[i] == nullptr) {
-      type = (getMemoryType(srcMemories[i]) == hipMemoryTypeHost) ? hipHostToHost : hipReadBuffer;
-    } else {
-      type = ihipGetMemcpyType(srcMemories[i], dstMemories[i], hipMemcpyDefault);
-    }
-
-    const unsigned int copyFlags = getBatchCopyFlags(attrs, attrsIdxs, numAttrs, i, attrIdx);
-    if (copyFlags & kExtOpFlagMask) {
-      switch (type) {
-        case hipCopyBuffer:
-        case hipCopyBufferSDMA: {
-          amd::Memory* sMem = srcMemories[i];
-          amd::Memory* dMem = dstMemories[i];
-          if (sMem == nullptr || dMem == nullptr ||
-              (getMemoryType(sMem) == hipMemoryTypeHost &&
-               getMemoryType(dMem) == hipMemoryTypeHost)) {
-            return fail(i, hipErrorNotSupported);
-          }
-          break;
-        }
-        case hipCopyBufferP2P:
-          break;
-        case hipHostToHost:
-        case hipWriteBuffer:
-        case hipReadBuffer:
-          return fail(i, hipErrorNotSupported);
+  auto classifyEntries = [&](auto waitSignalTag) -> hipError_t {
+    constexpr bool withWaitSignal = decltype(waitSignalTag)::value;
+    for (size_t i = 0; i < count; ++i) {
+      hip::MemcpyType type;
+      if (srcMemories[i] == nullptr && dstMemories[i] == nullptr) {
+        type = hipHostToHost;
+      } else if (srcMemories[i] == nullptr) {
+        type =
+            (getMemoryType(dstMemories[i]) == hipMemoryTypeHost) ? hipHostToHost : hipWriteBuffer;
+      } else if (dstMemories[i] == nullptr) {
+        type = (getMemoryType(srcMemories[i]) == hipMemoryTypeHost) ? hipHostToHost : hipReadBuffer;
+      } else {
+        type = ihipGetMemcpyType(srcMemories[i], dstMemories[i], hipMemcpyDefault);
       }
 
-      // ROCr would reject it asynchronously, too late to report.
-      if (copyFlags & hipMemcpyFlagExtOpSwap) {
-        const uintptr_t alignMask = stream.device().settings().sdma_swap_alignment_ - 1;
-        if (((reinterpret_cast<uintptr_t>(srcs[i]) | reinterpret_cast<uintptr_t>(dsts[i])) &
-             alignMask) != 0) {
+      const unsigned int copyFlags = getBatchCopyFlags(attrs, attrsIdxs, numAttrs, i, attrIdx);
+
+      // Waits/signals run on SDMA and need memory objects on both sides.
+      amd::BatchCopyWait wait;
+      amd::BatchCopySignal signal;
+      if (withWaitSignal && waits != nullptr && waits[i].compareOp != hipExtMemcpyWaitNone) {
+        wait.addr = waits[i].addr;
+        wait.value = waits[i].value;
+        wait.mask = (waits[i].mask == 0) ? UINT64_MAX : waits[i].mask;
+        wait.function = waits[i].compareOp;
+      }
+      if (withWaitSignal && signals != nullptr && signals[i].signalOp != hipExtMemcpySignalNone) {
+        signal.addr = signals[i].addr;
+        signal.data = signals[i].data;
+        signal.operation = signals[i].signalOp;
+      }
+      const bool hasWaitSignal = wait.function != 0 || signal.operation != 0;
+      if (hasWaitSignal &&
+          ((type != hipCopyBuffer && type != hipCopyBufferSDMA && type != hipCopyBufferP2P) ||
+           (copyFlags & hipMemcpyFlagExtPreferComputeEngine) ||
+           (getMemoryType(srcMemories[i]) == hipMemoryTypeHost &&
+            getMemoryType(dstMemories[i]) == hipMemoryTypeHost))) {
+        return fail(i, hipErrorNotSupported);
+      }
+
+      if (copyFlags & kExtOpFlagMask) {
+        switch (type) {
+          case hipCopyBuffer:
+          case hipCopyBufferSDMA: {
+            amd::Memory* sMem = srcMemories[i];
+            amd::Memory* dMem = dstMemories[i];
+            if (sMem == nullptr || dMem == nullptr ||
+                (getMemoryType(sMem) == hipMemoryTypeHost &&
+                 getMemoryType(dMem) == hipMemoryTypeHost)) {
+              return fail(i, hipErrorNotSupported);
+            }
+            break;
+          }
+          case hipCopyBufferP2P:
+            break;
+          case hipHostToHost:
+          case hipWriteBuffer:
+          case hipReadBuffer:
+            return fail(i, hipErrorNotSupported);
+        }
+
+        // ROCr would reject it asynchronously, too late to report.
+        if (copyFlags & hipMemcpyFlagExtOpSwap) {
+          const uintptr_t alignMask = stream.device().settings().sdma_swap_alignment_ - 1;
+          if (((reinterpret_cast<uintptr_t>(srcs[i]) | reinterpret_cast<uintptr_t>(dsts[i])) &
+               alignMask) != 0) {
+            return fail(i, hipErrorInvalidValue);
+          }
+        }
+
+        // An indirect packet can't be split, so ROCr rejects larger entries.
+        if ((copyFlags & (hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst)) &&
+            sizes[i] > stream.device().settings().sdma_indirect_max_size_) {
           return fail(i, hipErrorInvalidValue);
         }
       }
 
-      // An indirect packet can't be split, so ROCr rejects larger entries.
-      if ((copyFlags & (hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst)) &&
-          sizes[i] > stream.device().settings().sdma_indirect_max_size_) {
-        return fail(i, hipErrorInvalidValue);
+      amd::CopyMetadata metadata =
+          buildCopyMetadataFromAttrs(attrs, attrsIdxs, numAttrs, i, isAsync);
+
+      // Validated up front; non-zero only for swap entries.
+      const size_t sizeB = (sizesDst != nullptr) ? sizesDst[i] : 0;
+
+      switch (type) {
+        case hipCopyBuffer:
+        case hipCopyBufferSDMA:
+        case hipCopyBufferP2P: {
+          int device_id;
+          if (type == hipCopyBufferP2P) {
+            device_id = stream.DeviceId();
+          } else {
+            const hipMemoryType src_memory_type = getMemoryType(srcMemories[i]);
+            const hipMemoryType dst_memory_type = getMemoryType(dstMemories[i]);
+            device_id =
+                (src_memory_type == hipMemoryTypeDevice && dst_memory_type == hipMemoryTypeHost)
+                    ? srcMemories[i]->getUserData().deviceId
+                    : dstMemories[i]->getUserData().deviceId;
+          }
+          if (hasWaitSignal) {
+            // ROCr on the executing device would reject these asynchronously, too late to report.
+            const amd::Device& sdmaDev = *g_devices[device_id]->devices()[0];
+            if (!sdmaDev.settings().sdma_wait_signal_supported_ ||
+                (signal.operation != 0 && !sdmaDev.info().pcie_atomics64_)) {
+              return fail(i, hipErrorNotSupported);
+            }
+            if (wait.function != 0 && !sdmaDev.settings().sdma_poll64_supported_) {
+              // The masked compare must fit in one dword.
+              const bool lo = (wait.mask >> 32) == 0 && (wait.value >> 32) == 0;
+              const bool hi =
+                  static_cast<uint32_t>(wait.mask) == 0 && static_cast<uint32_t>(wait.value) == 0;
+              if (!lo && !hi) return fail(i, hipErrorNotSupported);
+            }
+            // SDMA needs the executing device's mapping, which can differ for registered host
+            // memory.
+            auto resolve = [&](void*& addr, bool atomic) {
+              if (addr == nullptr) return hipSuccess;
+              size_t offset = 0;
+              amd::Memory* mem = getMemoryObject(dev, addr, offset);
+              if (mem == nullptr || offset + sizeof(uint64_t) > mem->getSize()) {
+                return hipErrorInvalidValue;
+              }
+              // A signal in another device's memory needs 64-bit atomics on the link to that
+              // device.
+              if (atomic && !g_devices[device_id]->devices()[0]->HasAtomics64Link(*mem)) {
+                return hipErrorNotSupported;
+              }
+              if (device::Memory* devMem = mem->getDeviceMemory(sdmaDev, false)) {
+                addr = reinterpret_cast<void*>(devMem->virtualAddress() + offset);
+              }
+              return hipSuccess;
+            };
+            hipError_t status = resolve(wait.addr, false);
+            if (status == hipSuccess) status = resolve(signal.addr, true);
+            if (status != hipSuccess) return fail(i, status);
+          }
+          if constexpr (withWaitSignal) startRun(RunKind::kCopy, device_id);
+          auto& ops = copy_ops_by_device[device_id];
+          // Size the vector once on first use: this device receives at most the remaining entries
+          // plus the extra op of each decomposed swap. Ordered runs grow as needed.
+          if (!ordered && ops.capacity() == 0) {
+            ops.reserve((count - i) + extraOps);
+          }
+          if (sizeB > 0 && sizeB != sizes[i] &&
+              !stream.device().settings().sdma_asymmetric_swap_supported_) {
+            // A wait/signal can't be applied once across the two decomposed ops.
+            if (hasWaitSignal) {
+              return fail(i, hipErrorNotSupported);
+            }
+            // Decompose: symmetric swap of [0, sizeB) plus a linear copy of the src tail
+            // [sizeB, sizes[i]). The ranges are disjoint, so the two ops are order-independent.
+            ops.emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i], dstOffsets[i], sizeB,
+                             metadata);
+            amd::CopyMetadata tailMeta = metadata;
+            tailMeta.copyOpType_ = amd::CopyMetadata::kCopyOpLinear;
+            ops.emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i] + sizeB,
+                             dstOffsets[i] + sizeB, sizes[i] - sizeB, tailMeta);
+          } else {
+            ops.emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i], dstOffsets[i], sizes[i],
+                             metadata, sizeB);
+            if constexpr (withWaitSignal) ops.back().wait = wait;
+            if constexpr (withWaitSignal) ops.back().signal = signal;
+          }
+          break;
+        }
+        case hipHostToHost:
+          hostToHostIndices.push_back(i);
+          break;
+        case hipWriteBuffer: {
+          const int device_id = dstMemories[i]->getUserData().deviceId;
+          if constexpr (withWaitSignal) startRun(RunKind::kWrite, device_id);
+          write_ops_by_device[device_id].emplace_back(srcs[i], dstMemories[i], dstOffsets[i],
+                                                      sizes[i], metadata);
+          break;
+        }
+        case hipReadBuffer: {
+          const int device_id = srcMemories[i]->getUserData().deviceId;
+          if constexpr (withWaitSignal) startRun(RunKind::kRead, device_id);
+          read_ops_by_device[device_id].emplace_back(srcMemories[i], dsts[i], srcOffsets[i],
+                                                     sizes[i], metadata);
+          break;
+        }
       }
     }
 
-    amd::CopyMetadata metadata = buildCopyMetadataFromAttrs(attrs, attrsIdxs, numAttrs, i, isAsync);
-
-    // Validated up front; non-zero only for swap entries.
-    const size_t sizeB = (sizesDst != nullptr) ? sizesDst[i] : 0;
-
-    switch (type) {
-      case hipCopyBuffer:
-      case hipCopyBufferSDMA:
-      case hipCopyBufferP2P: {
-        int device_id;
-        if (type == hipCopyBufferP2P) {
-          device_id = stream.DeviceId();
-        } else {
-          const hipMemoryType src_memory_type = getMemoryType(srcMemories[i]);
-          const hipMemoryType dst_memory_type = getMemoryType(dstMemories[i]);
-          device_id =
-              (src_memory_type == hipMemoryTypeDevice && dst_memory_type == hipMemoryTypeHost)
-                  ? srcMemories[i]->getUserData().deviceId
-                  : dstMemories[i]->getUserData().deviceId;
-        }
-        if (sizeB > 0 && sizeB != sizes[i]
-            && !stream.device().settings().sdma_asymmetric_swap_supported_) {
-          // Decompose: symmetric swap of [0, sizeB) plus a linear copy of the src tail
-          // [sizeB, sizes[i]). The ranges are disjoint, so the two ops are order-independent.
-          copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i],
-                                                     dstOffsets[i], sizeB, metadata);
-          amd::CopyMetadata tailMeta = metadata;
-          tailMeta.copyOpType_ = amd::CopyMetadata::kCopyOpLinear;
-          copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i],
-                                                     srcOffsets[i] + sizeB, dstOffsets[i] + sizeB,
-                                                     sizes[i] - sizeB, tailMeta);
-        } else {
-          copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i],
-                                                     dstOffsets[i], sizes[i], metadata, sizeB);
-        }
-        break;
-      }
-      case hipHostToHost:
-        hostToHostIndices.push_back(i);
-        break;
-      case hipWriteBuffer: {
-        const int device_id = dstMemories[i]->getUserData().deviceId;
-        write_ops_by_device[device_id].emplace_back(srcs[i], dstMemories[i], dstOffsets[i],
-                                                    sizes[i], metadata);
-        break;
-      }
-      case hipReadBuffer: {
-        const int device_id = srcMemories[i]->getUserData().deviceId;
-        read_ops_by_device[device_id].emplace_back(srcMemories[i], dsts[i], srcOffsets[i], sizes[i],
-                                                   metadata);
-        break;
-      }
-    }
-  }
-
-  hipError_t status = hipSuccess;
+    return hipSuccess;
+  };
+  hipError_t status = (waits != nullptr || signals != nullptr) ? classifyEntries(std::true_type{})
+                                                               : classifyEntries(std::false_type{});
+  if (status != hipSuccess) return status;
 
   // Handle Host-to-Host copies synchronously
   if (!hostToHostIndices.empty()) {
@@ -3347,18 +3510,47 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   amd::Command::EventWaitList marker_wait_list;
   amd::Command* stream_wait_cmd = stream.getLastQueuedCommand(true);
 
-  status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(
-      copy_ops_by_device, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, stream_wait_cmd,
-      marker_wait_list);
-  if (status == hipSuccess) {
-    status = EnqueueBatchCommands<amd::BatchWriteMemoryCommand>(
-        write_ops_by_device, ROCCLR_COMMAND_BATCH_WRITE_BUFFER, stream, isAsync, stream_wait_cmd,
-        marker_wait_list);
+  if (!ordered) {
+    status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(copy_ops_by_device, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, stream_wait_cmd, marker_wait_list);
+    if (status == hipSuccess)
+      status = EnqueueBatchCommands<amd::BatchWriteMemoryCommand>(
+          write_ops_by_device, ROCCLR_COMMAND_BATCH_WRITE_BUFFER, stream, isAsync, stream_wait_cmd,
+          marker_wait_list);
+    if (status == hipSuccess)
+      status = EnqueueBatchCommands<amd::BatchReadMemoryCommand>(
+          read_ops_by_device, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, isAsync, stream_wait_cmd,
+          marker_wait_list);
+    if (stream_wait_cmd != nullptr) stream_wait_cmd->release();
+    return EnqueueBatchMarker(status, stream, marker_wait_list);
   }
-  if (status == hipSuccess) {
-    status = EnqueueBatchCommands<amd::BatchReadMemoryCommand>(
-        read_ops_by_device, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, isAsync, stream_wait_cmd,
-        marker_wait_list);
+  closeRun();
+  size_t prev_run_begin = 0;
+  for (Run& run : runs) {
+    // A run also follows what the previous run queued on other devices' streams. That run
+    // followed its own predecessor, so the earlier ones are covered.
+    const amd::Command::EventWaitList earlier_cmds(marker_wait_list.begin() + prev_run_begin,
+                                                   marker_wait_list.end());
+    prev_run_begin = marker_wait_list.size();
+    const amd::Command::EventWaitList* earlier = ordered ? &earlier_cmds : nullptr;
+    amd::Command* run_wait_cmd = ordered ? stream.getLastQueuedCommand(true) : stream_wait_cmd;
+    if (status == hipSuccess) {
+      status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(
+          run.copy_ops, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, run_wait_cmd,
+          marker_wait_list, earlier);
+    }
+    if (status == hipSuccess) {
+      status = EnqueueBatchCommands<amd::BatchWriteMemoryCommand>(
+          run.write_ops, ROCCLR_COMMAND_BATCH_WRITE_BUFFER, stream, isAsync, run_wait_cmd,
+          marker_wait_list, earlier);
+    }
+    if (status == hipSuccess) {
+      status = EnqueueBatchCommands<amd::BatchReadMemoryCommand>(
+          run.read_ops, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, isAsync, run_wait_cmd,
+          marker_wait_list, earlier);
+    }
+    if (ordered && run_wait_cmd != nullptr) {
+      run_wait_cmd->release();
+    }
   }
 
   if (stream_wait_cmd != nullptr) {
@@ -3439,22 +3631,46 @@ hipError_t hipExtMemcpyBatchAsync(void** dsts, void** srcs,
                              *hip_stream, true, /*failIdx=*/nullptr));
 }
 
-hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opList, size_t* failIdx,
-                                 unsigned long long flags, hipStream_t stream) {
-  HIP_INIT_API(hipMemcpy3DBatchAsync, numOps, opList, failIdx, flags, stream);
-  size_t ignored_fail_idx = SIZE_MAX;
-  if (failIdx == nullptr) {
-    failIdx = &ignored_fail_idx;
-  }
-  if (flags != 0 || opList == nullptr || numOps == 0) {
-    *failIdx = SIZE_MAX;
-    HIP_RETURN(hipErrorInvalidValue);
-  }
+hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src, size_t size,
+                                        hipMemcpyAttributes* attr, hipStream_t stream) {
+  HIP_INIT_API(hipMemcpyWithAttributesAsync, dst, src, size, attr, stream);
   if (!hip::isValid(stream)) {
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
   CHECK_STREAM_DETACHED_API(stream);
 
+  if (dst == nullptr || src == nullptr || size == 0 || attr == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+
+  // Legacy flag set; other bits are ignored, matching hipMemcpyBatchAsync.
+  constexpr unsigned int kLegacyFlagMask =
+      hipMemcpyFlagPreferOverlapWithCompute | hipMemcpyFlagExtPreferCE |
+      hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
+
+  hipExtMemcpyAttributes extAttr{};
+  extAttr.srcAccessOrder = attr->srcAccessOrder;
+  extAttr.srcLocHint = attr->srcLocHint;
+  extAttr.dstLocHint = attr->dstLocHint;
+  extAttr.flags = attr->flags & kLegacyFlagMask;
+
+  // A single entry batch is exactly this copy. ihipMemcpyBatch validates the attribute itself.
+  void* dsts[1] = {dst};
+  void* srcs[1] = {const_cast<void*>(src)};
+  size_t sizes[1] = {size};
+  size_t attrsIdxs[1] = {0};
+
+  HIP_RETURN(ihipMemcpyBatch(dsts, srcs, sizes, /*sizesDst=*/nullptr,
+                             /*waits=*/nullptr, /*signals=*/nullptr, 1,
+                             &extAttr, attrsIdxs, 1,
+                             *hip::getStream(stream), true, /*failIdx=*/nullptr));
+}
+
+// ================================================================================================
+// Shared implementation behind hipMemcpy3DBatchAsync and hipMemcpy3DWithAttributesAsync. Callers
+// validate flags, opList and the stream before handing the operations over.
+static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* opList,
+                                    size_t* failIdx, hipStream_t stream) {
   *failIdx = SIZE_MAX;
   hip::Stream* hip_stream = hip::getStream(stream);
 
@@ -3465,18 +3681,18 @@ hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opLis
     const hipMemcpySrcAccessOrder access_order = opList[i].srcAccessOrder;
     if (access_order < hipMemcpySrcAccessOrderStream || access_order > hipMemcpySrcAccessOrderAny) {
       *failIdx = i;
-      HIP_RETURN(hipErrorInvalidValue);
+      return hipErrorInvalidValue;
     }
     hipMemcpy3DParms parms = getMemcpy3DParms(opList[i]);
     hipError_t status = ihipMemcpy3D_validate(&parms);
     if (status != hipSuccess) {
       *failIdx = i;
-      HIP_RETURN(status);
+      return status;
     }
     HIP_MEMCPY3D desc = getDrvMemcpy3DDesc(parms);
     if (desc.WidthInBytes == 0 || desc.Height == 0 || desc.Depth == 0) {
       *failIdx = i;
-      HIP_RETURN(hipErrorInvalidValue);
+      return hipErrorInvalidValue;
     }
 
     hipMemoryType src_memory_type;
@@ -3494,7 +3710,7 @@ hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opLis
                                       &dst_rect, &src_image, &dst_image);
     if (status != hipSuccess) {
       *failIdx = i;
-      HIP_RETURN(status);
+      return status;
     }
     if (src_memory_type == hipMemoryTypeArray || dst_memory_type == hipMemoryTypeArray) {
       per_entry_copies.emplace_back(i, desc);
@@ -3575,7 +3791,7 @@ hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opLis
   }
   status = EnqueueBatchMarker(status, *hip_stream, marker_wait_list);
   if (status != hipSuccess) {
-    HIP_RETURN(status);
+    return status;
   }
 
   for (auto& [index, desc] : per_entry_copies) {
@@ -3585,7 +3801,43 @@ hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opLis
       break;
     }
   }
-  HIP_RETURN(status);
+  return status;
+}
+
+// ================================================================================================
+hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opList, size_t* failIdx,
+                                 unsigned long long flags, hipStream_t stream) {
+  HIP_INIT_API(hipMemcpy3DBatchAsync, numOps, opList, failIdx, flags, stream);
+  size_t ignored_fail_idx = SIZE_MAX;
+  if (failIdx == nullptr) {
+    failIdx = &ignored_fail_idx;
+  }
+  if (flags != 0 || opList == nullptr || numOps == 0) {
+    *failIdx = SIZE_MAX;
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (!hip::isValid(stream)) {
+    HIP_RETURN(hipErrorInvalidResourceHandle);
+  }
+  CHECK_STREAM_DETACHED_API(stream);
+
+  HIP_RETURN(ihipMemcpy3DBatch(numOps, opList, failIdx, stream));
+}
+
+// ================================================================================================
+hipError_t hipMemcpy3DWithAttributesAsync(struct hipMemcpy3DBatchOp* op, unsigned long long flags,
+                                          hipStream_t stream) {
+  HIP_INIT_API(hipMemcpy3DWithAttributesAsync, op, flags, stream);
+  if (flags != 0 || op == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (!hip::isValid(stream)) {
+    HIP_RETURN(hipErrorInvalidResourceHandle);
+  }
+  CHECK_STREAM_DETACHED_API(stream);
+
+  size_t ignored_fail_idx = SIZE_MAX;
+  HIP_RETURN(ihipMemcpy3DBatch(1, op, &ignored_fail_idx, stream));
 }
 
 hipError_t ihipMemset_validate(amd::Memory* dstMemory, int64_t value, size_t valueSize,
@@ -4088,7 +4340,7 @@ hipError_t hipIpcOpenMemHandle(void** dev_ptr, hipIpcMemHandle_t handle, unsigne
     HIP_RETURN(hipErrorInvalidContext);
   }
 
-  if (ihandle->owners_device_id >= g_devices.size()) {
+  if (static_cast<size_t>(ihandle->owners_device_id) >= g_devices.size()) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
@@ -4184,8 +4436,8 @@ hipError_t hipPointerGetAttributes(hipPointerAttribute_t* attributes, const void
     HIP_RETURN(hipErrorInvalidValue);
   }
   size_t offset = 0;
-  amd::Memory* memObj = (ptr != nullptr) ? getMemoryObject(hip::getCurrentDevice(), ptr, offset) : nullptr;
-  int device = 0;
+  amd::Memory* memObj =
+      (ptr != nullptr) ? getMemoryObject(hip::getCurrentDevice(), ptr, offset) : nullptr;
   device::Memory* devMem = nullptr;
   memset(attributes, 0, sizeof(hipPointerAttribute_t));
 
@@ -4539,8 +4791,8 @@ hipError_t hipDrvPointerGetAttributes(unsigned int numAttributes, hipPointer_att
 
   // Ignore the status, hipDrvPointerGetAttributes always returns success
   // If the ptr is invalid, the queried attributes will be assigned default values
-  for (int i = 0; i < numAttributes; ++i) {
-    hipError_t status = ihipPointerGetAttributes(data[i], attributes[i], ptr);
+  for (size_t i = 0; i < numAttributes; ++i) {
+    (void)ihipPointerGetAttributes(data[i], attributes[i], ptr);
   }
   HIP_RETURN(hipSuccess);
 }
@@ -4646,6 +4898,28 @@ hipError_t hipArray3DGetDescriptor(HIP_ARRAY3D_DESCRIPTOR* pArrayDescriptor, hip
   }
 
   HIP_RETURN(ihipArray3DGetDescriptor(pArrayDescriptor, array));
+}
+
+hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray, unsigned int planeIdx) {
+  HIP_INIT_API(hipArrayGetPlane, pPlaneArray, hArray, planeIdx);
+  CHECK_STREAM_CAPTURE_SUPPORTED();
+
+  if (pPlaneArray == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+
+  {
+    amd::ScopedLock lock(hipArraySetLock);
+    if (hip::hipArraySet.find(hArray) == hip::hipArraySet.end()) {
+      HIP_RETURN(hipErrorInvalidHandle);
+    }
+  }
+
+  *pPlaneArray = nullptr;
+
+  ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
+          "HIP does not implement multiplanar arrays, so no array has planes to return");
+  HIP_RETURN(hipErrorNotSupported);
 }
 
 hipError_t hipMemcpyParam2DAsync(const hip_Memcpy2D* pCopy, hipStream_t stream) {
@@ -5076,6 +5350,53 @@ hipError_t ihipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* m
   return hipSuccess;
 }
 
+hipError_t ihipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                          hipArray_t array, hipDevice_t device) {
+  if (memoryRequirements == nullptr) {
+    return hipErrorInvalidValue;
+  }
+  if (array == nullptr) {
+    return hipErrorInvalidHandle;
+  }
+  {
+    amd::ScopedLock lock(hipArraySetLock);
+    if (hip::hipArraySet.find(array) == hip::hipArraySet.end()) {
+      return hipErrorInvalidHandle;
+    }
+  }
+  if (device < 0 || static_cast<size_t>(device) >= g_devices.size()) {
+    return hipErrorInvalidDevice;
+  }
+
+  cl_mem cl_mem_obj = reinterpret_cast<cl_mem>(array->data);
+  if (is_valid(cl_mem_obj) == false) {
+    return hipErrorInvalidValue;
+  }
+
+  amd::Image* image = as_amd(cl_mem_obj)->asImage();
+  if (image == nullptr) {
+    return hipErrorInvalidValue;
+  }
+  // A view, such as a mipmap level array, owns no memory of its own. As in CUDA, its requirements
+  // must be queried on the mipmapped array it belongs to.
+  if (image->parent() != nullptr) {
+    return hipErrorInvalidValue;
+  }
+
+  // The values are per device; read them from the device the array was created on.
+  amd::Device* amd_device = g_devices[image->getUserData().deviceId]->devices()[0];
+  device::Memory* device_memory = image->getDeviceMemory(*amd_device, false);
+  size_t size = 0;
+  size_t alignment = 0;
+  if (device_memory == nullptr || !device_memory->getImageMemoryRequirements(&size, &alignment)) {
+    return hipErrorNotSupported;
+  }
+
+  memoryRequirements->size = size;
+  memoryRequirements->alignment = alignment;
+  return hipSuccess;
+}
+
 hipError_t hipMipmappedArrayCreate(hipMipmappedArray_t* mipmapped_array_pptr,
                                    HIP_ARRAY3D_DESCRIPTOR* mipmapped_array_desc_ptr,
                                    unsigned int num_mipmap_levels) {
@@ -5105,6 +5426,34 @@ hipError_t hipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* me
                                                   hipDevice_t device) {
   HIP_INIT_API(hipMipmappedArrayGetMemoryRequirements, memoryRequirements, mipmap, device);
   HIP_RETURN(ihipMipmappedArrayGetMemoryRequirements(memoryRequirements, mipmap, device));
+}
+
+hipError_t hipArrayGetSparseProperties(hipArraySparseProperties* sparseProperties,
+                                       hipArray_t array) {
+  HIP_INIT_API(hipArrayGetSparseProperties, sparseProperties, array);
+
+  if (sparseProperties == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+
+  {
+    amd::ScopedLock lock(hipArraySetLock);
+    if (hip::hipArraySet.find(array) == hip::hipArraySet.end()) {
+      HIP_RETURN(hipErrorInvalidHandle);
+    }
+  }
+
+  *sparseProperties = {};
+
+  amd::Device* device = hip::getCurrentDevice()->devices()[0];
+  LogPrintfError("Sparse arrays not supported on the device %s", device->info().name_);
+  HIP_RETURN(hipErrorNotSupported);
+}
+
+hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                         hipArray_t array, hipDevice_t device) {
+  HIP_INIT_API(hipArrayGetMemoryRequirements, memoryRequirements, array, device);
+  HIP_RETURN(ihipArrayGetMemoryRequirements(memoryRequirements, array, device));
 }
 
 hipError_t hipMallocMipmappedArray(hipMipmappedArray_t* mipmappedArray,
@@ -5151,7 +5500,7 @@ hipError_t hipExternalMemoryGetMappedMipmappedArray(
   CHECK_STREAM_CAPTURE_SUPPORTED();
 
   auto buf = reinterpret_cast<amd::ExternalBuffer*>(extMem);
-  const device::Memory* devMem = buf->getDeviceMemory(*hip::getCurrentDevice()->devices()[0]);
+  (void)buf->getDeviceMemory(*hip::getCurrentDevice()->devices()[0]);
 
   HIP_ARRAY3D_DESCRIPTOR allocateArray = {mipmapDesc->extent.width,
                                           mipmapDesc->extent.height,
