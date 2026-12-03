@@ -876,10 +876,10 @@ struct FakePlugin2 {
     static std::vector<RecordCall> v;
     return v;
   }
-  static ncclResult_t Record(void* eHandle, ncclProfilerEventState_t s, ncclProfilerEventStateArgs_t* a) {
-    RecordCall r{eHandle, s, a != nullptr, {}};
-    if (a) r.args = *a;
-    records().push_back(r);
+  static ncclResult_t Record(void* eHandle, ncclProfilerEventState_t state, ncclProfilerEventStateArgs_t* args) {
+    RecordCall record{eHandle, state, args != nullptr, {}};
+    if (args) record.args = *args;
+    records().push_back(record);
     return ncclSuccess;
   }
   static ncclResult_t Finalize(void* ctx) {
@@ -968,24 +968,36 @@ TEST_F(ProfilerMicrotest, NetPluginCallback_OneOffUpdate_ReachesEveryPluginWithA
   };
   g_env["NCCL_PROFILER_PLUGIN"] = "a,b";
   fake_.initMask = ncclProfileNetPlugin;
+  fake_.initConfigRequest.cpuClock = ncclProfilerCpuClockMonotonic;
   FakePlugin2::initMask() = ncclProfileNetPlugin;
   ASSERT_EQ(ncclSuccess, ncclProfilerPluginInit(comm_.get()));
   ASSERT_EQ(profilerPluginCount, 2);
   fake_.Clear();
 
-  void* h = nullptr;
-  ASSERT_EQ(ncclSuccess, ncclProfilerCallback(&h, ncclProfilerNetEventUpdate, nullptr, 0, H(0xE5)));
-  ASSERT_EQ(ncclSuccess, ncclProfilerCallback(&h, ncclProfilerNetEventUpdateAndStop, nullptr, 0, H(0xE6)));
-  EXPECT_EQ(h, nullptr);
+  void* handle = nullptr;
+  const uint64_t before = MonoNowNs();
+  ASSERT_EQ(ncclSuccess, ncclProfilerCallback(&handle, ncclProfilerNetEventUpdate, nullptr, 0, H(0xE5)));
+  ASSERT_EQ(ncclSuccess, ncclProfilerCallback(&handle, ncclProfilerNetEventUpdateAndStop, nullptr, 0, H(0xE6)));
+  const uint64_t after = MonoNowNs();
+  EXPECT_EQ(handle, nullptr);
 
   for (const auto& records : {fake_.Records(), FakePlugin2::records()}) {
     ASSERT_EQ(records.size(), 2u);
-    for (size_t i = 0; i < 2; i++) {
-      EXPECT_EQ(records[i].handle, nullptr);
-      EXPECT_EQ(records[i].state, ncclProfilerNetPluginUpdate);
-      ASSERT_TRUE(records[i].hasArgs);
-      EXPECT_EQ(records[i].args.netPlugin.data, H(0xE5 + i));
+    for (size_t index = 0; index < records.size(); index++) {
+      EXPECT_EQ(records[index].handle, nullptr);
+      EXPECT_EQ(records[index].state, ncclProfilerNetPluginUpdate);
+      ASSERT_TRUE(records[index].hasArgs);
+      EXPECT_EQ(records[index].args.netPlugin.data, H(0xE5 + index));
     }
+  }
+  for (const auto& record : fake_.Records()) {
+    EXPECT_LE(before, record.args.tsCpu);
+    EXPECT_LE(record.args.tsCpu, after);
+    EXPECT_EQ(record.args.tsCpuUncertainty, 0u);
+  }
+  for (const auto& record : FakePlugin2::records()) {
+    EXPECT_EQ(record.args.tsCpu, NCCL_PROFILER_TS_NONE);
+    EXPECT_EQ(record.args.tsCpuUncertainty, 0u);
   }
   EXPECT_EQ(fake_.NumStops(), 0u);
   EXPECT_TRUE(FakePlugin2::stops().empty());
