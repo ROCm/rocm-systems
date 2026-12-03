@@ -37,7 +37,9 @@ Exporter (DME) publishes. All of them run from
   With `RDC_DME_SYNC_AUTO_PUBLISH=true` it opens that PR itself. When the
   agent ran and no PR opened, the workflow opens or updates **one tracking
   issue** per base branch (label `rdc-dme-sync`): it gives the command that
-  publishes a held patch, or says why there is nothing to publish.
+  publishes a held patch, or says why there is nothing to publish. A dry run,
+  a run a bot PR overtook, and another branch's tools run against develop
+  leave the issue alone.
 - When no drift is left, the tracking issue is closed.
 - A run is red when it ends without a PR, a held patch or a skip; the tracking
   issue says why. A dry run publishes nothing and files no issue, and it
@@ -166,10 +168,10 @@ To stop the workflow, disable it: `gh workflow disable rdc-dme-sync-check.yml`
 | `pr` | A draft PR opened (a dry run stops before it: its summary shows what it would publish). | Review it (see below). |
 | `held` | The patch passed and waits for a person. | Read the patch in the run's artifact, then publish it as shown above. For a fresh patch on today's develop instead, rerun with `force` (and the set's names in `metrics` when it is not the first 8: the tracking issue lists them). |
 | `all_missing` | Every metric stays `missing`: the agent found no way to serve any of them. Nothing to publish. | Read the reasons in the tracking issue; the run tries again after 28 days. |
-| `gates_failed` | The change failed the gates in every round the run had time and budget for. | The tracking issue lists the last errors. |
+| `gates_failed` | The change failed the gates in every round the run had time and budget for, and the gateway answered at least one round. | The tracking issue lists the last errors. |
 | `gateway_error` | The gateway refused or did not answer (in the preflight, or in every round). | Check the key and `RDC_DME_SYNC_GATEWAY_URL`. |
 | `sandbox_error` | The job could not set up or keep its sandbox: the self-test found something the agent users could change or read, the base's tests do not build, or a confined user's process or file outlived its step. | The run's notes name it; fix the runner or the tools. |
-| `agent_failed` | The agent job failed before it produced a result: the toolchain install (an unreachable package mirror, for example), the CLI or the driver (no round got an answer, and in at least one the CLI sent no request), or too little time or budget was left to start round 1. | Read the agent job's log. |
+| `agent_failed` | The agent job failed before it produced a result: the toolchain install (an unreachable package mirror, for example), the CLI or the driver (no round got an answer, and in at least one no request reached the gateway), or too little time or budget was left to start round 1. | Read the agent job's log. |
 | `skipped` | A skip rule applied, or a bot PR opened meanwhile. | Nothing; for a closed-PR, failed or held rule, rerun with `force` (and the set's names in `metrics` when it is not the first 8: the tracking issue lists them). |
 
 A red `check` job with "map them by hand" means DME has metric names that are

@@ -569,8 +569,9 @@ def failed_outcome(state: State) -> tuple[str, list[str]]:
     silent = sum(1 for n in state.requests if n == 0)
     if state.unanswered + silent == state.rounds:
         # The CLI failed or stopped before it asked anything.
+        rounds = f"{state.rounds} round" + ("s" if state.rounds != 1 else "")
         return "agent_failed", [
-            f"no round got an answer: the CLI sent no request in {silent} of {state.rounds} rounds"
+            f"no round got an answer: no request reached the gateway in {silent} of {rounds}"
         ]
     return "gates_failed", []
 

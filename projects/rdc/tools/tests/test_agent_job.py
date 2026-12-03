@@ -492,10 +492,17 @@ def test_a_symbol_named_like_an_option_does_not_change_the_others(tmp_path):
 
 @pytest.mark.skipif(shutil.which("c++filt") is None, reason="needs c++filt")
 def test_a_symbol_named_like_a_response_file_is_not_read_as_one(tmp_path):
+    import subprocess
+
     from conftest import REPO
 
-    # c++filt reads @name as a file of more names, even after "--".
+    # c++filt reads @name as a file of more names, even after "--" (binutils 2.38 does).
     (tmp_path / "names").write_text("_ZN1c1dEv\n")
+    seen = subprocess.run(
+        ["c++filt", "--", "@names"], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    if seen.stdout.strip() != "c::d()":
+        pytest.skip("this c++filt does not read @file arguments")
     r = runner.Runner(REPO, REPO, tmp_path)
     out = r._demangle(tmp_path, ["_ZN1a1bEv", "@names"])
     assert out == {"_ZN1a1bEv": "a::b()", "@names": "@names"}
@@ -515,6 +522,55 @@ def test_a_symbol_named_like_a_response_file_is_not_read_as_one(tmp_path):
 def test_only_a_round_the_gateway_answered_counts_against_the_change(requests, unanswered, want):
     state = driver.State(rounds=len(requests), requests=requests, unanswered=unanswered)
     assert driver.failed_outcome(state)[0] == want
+
+
+def test_rounds_that_reach_no_gateway_end_agent_failed(tmp_path, monkeypatch):
+    # The CLI ran in every round but no request reached the gateway: no skip rule.
+    layout = driver.Layout(tmp_path / "run")
+    (layout.base / "x").mkdir(parents=True)
+    (layout.base / "x" / "f").write_text("1\n")
+    layout.proxy.mkdir(parents=True)
+
+    class FakeRunner:
+        def __init__(self, *a, **k):
+            pass
+
+        def canary(self):
+            return True, ""
+
+    class Sync:
+        @staticmethod
+        def parse_dme_metrics_from_go(path):
+            return set()
+
+    for name in ("become_subreaper", "ensure_users", "kill_user", "make_agent_tree", "copy_back"):
+        monkeypatch.setattr(sandbox, name, lambda *a, **k: None)
+    monkeypatch.setattr(sandbox, "self_test", lambda *a, **k: [])
+    monkeypatch.setattr(os, "chown", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "Runner", FakeRunner)
+    monkeypatch.setattr(driver, "preflight", lambda *a, **k: True)
+    monkeypatch.setattr(driver, "base_enum_values", lambda *a: {})
+    monkeypatch.setattr(driver, "make_prompt", lambda *a: "p")
+    monkeypatch.setattr(driver, "claude", lambda *a, **k: {})
+    monkeypatch.setattr(driver, "proxy_stats", lambda *a: {"requests": 0})
+    monkeypatch.setattr(c, "load_sync_check", lambda path: Sync)
+    s = driver.run(
+        layout,
+        ["GPU_A"],
+        "Claude-Opus-5-5",
+        1,
+        1,
+        "develop",
+        "0" * 40,
+        "1" * 40,
+        False,
+        False,
+        job_start=time.time(),
+    )
+    assert (s["outcome"], s["requests"]) == ("agent_failed", [0] * driver.ROUNDS)
+    assert f"no request reached the gateway in {driver.ROUNDS} of {driver.ROUNDS} rounds" in (
+        " ".join(s["notes"])
+    )
 
 
 @pytest.mark.skipif(shutil.which("g++") is None, reason="needs g++")

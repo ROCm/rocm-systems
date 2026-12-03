@@ -452,8 +452,8 @@ def issue_body(
             "",
             "## Drift sets",
             "",
-            "A run takes the first set that no failed or closed-PR rule holds back. To run "
-            "another with `force`, pass its names in `metrics`:",
+            "The drift sets as of this run. A run takes the first set that no failed or "
+            "closed-PR rule holds back; to run another with `force`, pass its names in `metrics`:",
             "",
             *[f"{k}. `{','.join(s)}`" for k, s in enumerate(sets[:MAX_SETS], 1)],
         ]
@@ -492,7 +492,7 @@ def carry_markers(old_body: str | None, body: str) -> str:
         }.get(m.get("outcome") or "", 0)
         if 0 <= age < window and m["text"] not in kept:
             kept.append(m["text"])
-    # Each body has its own marker first, so the first ones kept are the newest.
+    # A body's own marker comes before the ones it carries, so the first ones kept are the newest.
     return body + "".join(f"{t}\n" for t in kept[:MAX_CARRIED])
 
 
