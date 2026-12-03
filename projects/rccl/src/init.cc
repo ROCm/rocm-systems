@@ -46,6 +46,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #include "graph/topo.h"
+#include "algorithms/dda/ipc/dda_nranks_relax_consensus.h"
 #include "graph/rome_topo_consensus.h"
 #include "graph/xml.h"
 #include "archinfo.h"
@@ -1938,6 +1939,40 @@ static bool willEnableWarpSpeed(struct ncclComm* parent, struct ncclComm* comm, 
 }
 #endif
 
+// The direct-mode half of the DDA IPC eligibility gate, as ncclTransportCheckP2pType()
+// computes it: any two local ranks share a process. That function only runs after
+// ncclTopoPostset(), and directMode feeds ddaIpcCommEligible() when the IPC comm init
+// runs after initTransportsRank(), so the relaxed-ranks check cannot read
+// comm->directMode here. The gathered peer table already holds the same evidence:
+// two ranks with one hostHash and one pidHash are two GPUs of one process.
+static bool commInDirectMode(const struct ncclComm* comm) {
+  for (int i = 0; i < comm->nRanks; ++i) {
+    for (int j = i + 1; j < comm->nRanks; ++j) {
+      if (comm->peerInfo[i].hostHash == comm->peerInfo[j].hostHash &&
+          comm->peerInfo[i].pidHash == comm->peerInfo[j].pidHash) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// The conditions under which comm init enters the DDA IPC path. `parent` and
+// `isGrow` are the job's, exactly as the ncclDdaIpcCommInit() call site gates
+// them; the rank count is checked on top with ncclDdaIpcNranksSupported(). The
+// relaxed-ranks consensus check in initTransportsRank() must use this same
+// shape predicate so it can only fail init on communicators ncclDdaIpcCommInit()
+// could actually run on.
+//
+// `nNodes` is a parameter because initTransportsRank() runs the check before
+// comm->nNodes is filled in; it is the same count that will be stored there.
+static bool ddaIpcCommInitApplies(const struct ncclComm* comm, const struct ncclComm* parent, bool isGrow,
+                                  int nNodes) {
+  return parent == nullptr && !isGrow &&
+         ncclDdaIpcCommEligibleForAnyRankCount(nNodes, comm->bootstrap, commInDirectMode(comm), comm->MNNVL != 0,
+                                               comm->archName);
+}
+
 static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* parent,
                                        uint64_t timers[TIMERS_INIT_COUNT]) {
   // We use 2 AllGathers
@@ -1994,6 +2029,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int localCollNetCount;
     int isAllNvlink;
     bool nicFused;
+    bool ddaNranksRelax;
     int minCTAs;
     int maxCTAs;
     int symAgHierMaxBlocks;
@@ -2586,6 +2622,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   allGather3Data[rank].cpuArch = comm->cpuArch;
   allGather3Data[rank].cpuVendor = comm->cpuVendor;
   allGather3Data[rank].romeTopoModelIdx = comm->topo->romeTopoModelIdx;
+  allGather3Data[rank].ddaNranksRelax = ncclDdaNranksRelaxEnabled();
   allGather3Data[rank].treeCompact = ncclParamTreeCompact() ? 1 : 0;
   {
     // The layout ncclCeInit would pick if this comm resolves to one node; the
@@ -2632,6 +2669,33 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
                     nranks, [&](int r) { return allGather3Data[r].romeTopoModelIdx; },
                     [&](int r) { return allGather3Data[r].hostname; },
                     [&](int r) { return comm->peerInfo[r].hostHash; }),
+                  ret, fail);
+  }
+
+  // RCCL_DDA_NRANKS_RELAX is read per process, so it is not guaranteed uniform
+  // across ranks the way comm->nRanks is. Check it here, against data every
+  // rank already populated above and just exchanged, rather than inside
+  // ncclDdaIpcCommInit(): that function is only entered on the branch it
+  // itself gates, so a mismatch there would mean only some ranks reach its
+  // bootstrap collectives -- exactly the hang this check exists to prevent.
+  //
+  // Gated to communicators that can reach ncclDdaIpcCommInit() at all: a
+  // split/grow child never runs it, and neither does a communicator that fails
+  // the rank-independent half of its eligibility gate (multi-node, one process
+  // driving several GPUs, MNNVL, or an arch DDA does not run on). On those the
+  // knob cannot change any rank's DDA IPC decision, so a mismatch must not fail
+  // init. Direct mode is derived from the peer table (commInDirectMode) because
+  // comm->directMode is only assigned after ncclTopoPostset(), later in this
+  // function. Within 2..kDdaNranks-1 ranks, a rank that reads 0 would skip IPC
+  // init while a peer that reads 1 enters it and blocks, so every rank of an
+  // eligible communicator must run this check -- including the ranks that would
+  // skip IPC themselves. At exactly kDdaNranks, and outside 2..kDdaNranks,
+  // ncclDdaIpcNranksSupported() returns the same answer either way, so the
+  // check is unnecessary there.
+  if (ddaIpcCommInitApplies(comm, parent, comm->isGrow, nNodes) && ncclDdaNranksRelaxConsensusMatters(nranks)) {
+    NCCLCHECKGOTO(ncclCheckDdaNranksRelaxConsensus(
+                    nranks, [&](int r) { return allGather3Data[r].ddaNranksRelax; },
+                    [&](int r) { return allGather3Data[r].hostname; }),
                   ret, fail);
   }
 
@@ -3644,7 +3708,7 @@ static ncclResult_t ncclCommInitRankFunc(struct ncclAsyncJob* job_) {
   if (!job->parent && !job->isGrow) {
     if (ncclDdaUseFabricPath(comm)) {
       NCCLCHECKGOTO(ncclDdaFabricCommInit(comm), res, fail);
-    } else if (comm->nNodes == 1 && comm->nRanks == 8) {
+    } else if (comm->nNodes == 1 && ncclDdaIpcNranksSupported(comm->nRanks)) {
       NCCLCHECKGOTO(ncclDdaIpcCommInit(comm), res, fail);
     }
   }

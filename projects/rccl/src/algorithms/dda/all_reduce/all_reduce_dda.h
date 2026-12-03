@@ -14,6 +14,13 @@
 
 namespace dda::common {
 
+// NRANKS semantics match the fabric kernels and the CollCommon helpers:
+//   - NRANKS  > 0 : compile-time clique size; the peer loop is fully unrolled.
+//                   nRanksRuntime is ignored.
+//   - NRANKS == 0 : runtime fallback; the clique size comes from nRanksRuntime and
+//                   the peer loop is partially unrolled 8-wide. One instantiation
+//                   then covers every clique size instead of one kernel per count.
+//
 // kInPlace: sendbuff == recvbuff. The kernel then reads its input through recvbuff and never dereferences sendbuff, so
 // every access to the user buffer is based on recvbuff and __restrict__ on both pointers holds.
 template <typename T, int NRANKS, bool hasAcc, bool kInPlace = false>
@@ -21,8 +28,9 @@ template <typename T, int NRANKS, bool hasAcc, bool kInPlace = false>
 __launch_bounds__(512)
 #endif
   __global__ void ddaAllReduceFlatIpc(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff, size_t count,
-                                      const T* __restrict__ sendbuff, int selfRank, const IpcGpuBarrier barrier,
-                                      const T* __restrict__ acc) {
+                                      const T* __restrict__ sendbuff, int selfRank, int nRanksRuntime,
+                                      const IpcGpuBarrier barrier, const T* __restrict__ acc) {
+  const int nRanks = (NRANKS > 0) ? NRANKS : nRanksRuntime;
   bool barrierAborted = false; // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
   constexpr auto countPerThread = sizeof(uint4) / sizeof(T);
   const auto gtIdx = blockDim.x * blockIdx.x + threadIdx.x;
@@ -34,12 +42,12 @@ __launch_bounds__(512)
   const T* const src = kInPlace ? recvbuff : sendbuff;
   copyFromSrcToDest<T>(src, ipcbuffs[selfRank], idxStart, idxEnd, idxStride);
 
-  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
+  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, NRANKS>(barrierAborted, nRanks);
 
   // pattern=2: full reduce into recvbuff (one-shot, not scatter)
-  reduceScatter<T, NRANKS, hasAcc>(ipcbuffs, recvbuff, acc, selfRank, NRANKS, idxStart, idxEnd, idxStride, 2);
+  reduceScatter<T, NRANKS, hasAcc>(ipcbuffs, recvbuff, acc, selfRank, nRanks, idxStart, idxEnd, idxStride, 2);
 
-  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */>(barrierAborted);
+  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */, NRANKS>(barrierAborted, nRanks);
 }
 
 // kCopyInKernel: the kernel copies sendbuff into its scratch first.
@@ -50,11 +58,12 @@ template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel = false, bool 
 __launch_bounds__(512)
 #endif
   __global__ void ddaAllReduceTreeIpc(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff, size_t count,
-                                      const T* __restrict__ sendbuff, int selfRank, const IpcGpuBarrier barrier,
-                                      const T* __restrict__ acc) {
+                                      const T* __restrict__ sendbuff, int selfRank, int nRanksRuntime,
+                                      const IpcGpuBarrier barrier, const T* __restrict__ acc) {
   static_assert(kCopyInKernel || !kInPlace, "only the kernel-copy tree reads sendbuff");
+  const int nRanks = (NRANKS > 0) ? NRANKS : nRanksRuntime;
   bool barrierAborted = false; // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
-  const size_t countPerRank = count / NRANKS;
+  const size_t countPerRank = count / nRanks;
   constexpr auto countPerThread = sizeof(uint4) / sizeof(T);
   const auto gtIdx = blockDim.x * blockIdx.x + threadIdx.x;
 
@@ -62,28 +71,30 @@ __launch_bounds__(512)
   const auto idxEnd = countPerRank;
   const size_t idxStride = gridDim.x * blockDim.x * countPerThread;
 
+  // NRANKS > 0 fully unrolls the slot copy; the runtime kernel unrolls it 8-wide, like reduceScatter/allGather.
+  constexpr int kSlotUnroll = (NRANKS > 0) ? NRANKS : 8;
   if constexpr (kCopyInKernel) {
     const T* const src = kInPlace ? recvbuff : sendbuff;
     // Every rank launches the same grid, so block b copies exactly the slots block b of every rank reads below.
     for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-#pragma unroll NRANKS
-      for (int s = 0; s < NRANKS; ++s) {
+#pragma unroll kSlotUnroll
+      for (int s = 0; s < nRanks; ++s) {
         const size_t slotIdx = idx + static_cast<size_t>(s) * countPerRank;
         *reinterpret_cast<uint4*>(&ipcbuffs[selfRank][slotIdx]) = reinterpret_cast<const uint4*>(&src[slotIdx])[0];
       }
     }
-    barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
+    barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, NRANKS>(barrierAborted, nRanks);
   } else {
-    barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
+    barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, NRANKS>(barrierAborted, nRanks);
   }
 
-  reduceScatter<T, NRANKS, hasAcc>(ipcbuffs, ipcbuffs[selfRank], acc, selfRank, NRANKS, idxStart, idxEnd, idxStride, 1);
+  reduceScatter<T, NRANKS, hasAcc>(ipcbuffs, ipcbuffs[selfRank], acc, selfRank, nRanks, idxStart, idxEnd, idxStride, 1);
 
-  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
+  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, NRANKS>(barrierAborted, nRanks);
 
-  allGather<T, NRANKS>(ipcbuffs, recvbuff, selfRank, NRANKS, idxStart, idxEnd, idxStride, true);
+  allGather<T, NRANKS>(ipcbuffs, recvbuff, selfRank, nRanks, idxStart, idxEnd, idxStride, true);
 
-  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */>(barrierAborted);
+  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */, NRANKS>(barrierAborted, nRanks);
 }
 
 } // namespace dda::common

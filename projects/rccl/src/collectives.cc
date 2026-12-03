@@ -232,8 +232,11 @@ static inline ncclResult_t ncclAlltoAllConfigImpl(const void* sendbuff, void* re
 bool rcclAllReduceShouldTakeDdaPath(const ncclComm* comm, size_t count, ncclDataType_t datatype, bool symEligible,
                                     bool query) {
   const size_t msgBytes = count * ncclTypeSize(datatype);
+  // Relaxed DDA rank floor; see rcclDdaEnabled() in rccl_common.h.
+  const int ddaMinRanks = ncclDdaNranksRelaxEnabled() ? 2 : kDdaIpcNranks;
   const bool result = !symEligible &&
-                      rcclDdaEnabled(comm, msgBytes, rcclDdaEntryThreshold(comm, ncclFuncAllReduce));
+                      rcclDdaEnabled(comm, msgBytes, rcclDdaEntryThreshold(comm, ncclFuncAllReduce),
+                                     /*query=*/false, /*prefix=*/nullptr, ddaMinRanks);
   if (!result && !query) {
     if (symEligible)
       INFO(NCCL_TUNING, "AR DDA disqualified: symk eligible");

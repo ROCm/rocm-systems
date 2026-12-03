@@ -11058,6 +11058,7 @@ struct Tr_AllGatherInfo {
   int localCollNetCount;
   int isAllNvlink;
   bool nicFused;
+  bool ddaNranksRelax;
   int minCTAs;
   int maxCTAs;
   int symAgHierMaxBlocks;
@@ -11763,6 +11764,242 @@ TEST_F(InitMicrotest, InitTransportsRank_RomeConsensusFails_PropagatesThatCode) 
   const auto gathers = Tr_InstallGathers(c);
   EXPECT_EQ(ncclInvalidArgument, initTransportsRank(c.get(), nullptr, c.timers()));
   EXPECT_EQ(0, g_ncclTopoPostsetCalls);
+}
+
+namespace {
+// Production comm init always has a non-null bootstrap by the time
+// initTransportsRank() runs, and the relaxed-ranks gate requires one, so tests
+// that expect the check to run have to install one or the gate is untested.
+char g_trDdaBootstrapTag;
+void Tr_EnableDdaIpcGate(TransportsRankComm& c) { c.get()->bootstrap = &g_trDdaBootstrapTag; }
+}  // namespace
+
+// RCCL_DDA_NRANKS_RELAX per-rank agreement check, right after the Rome one above
+// in init.cc. Unlike Rome's, it is gated to the communicators that can reach
+// ncclDdaIpcCommInit(): the job gate (!parent && !isGrow) plus the
+// rank-independent eligibility rule (single node, one process per GPU, no
+// MNNVL, gfx942/gfx950), and nRanks in [2, kDdaNranks). A split/grow child,
+// another arch, or a count outside that range cannot have ranks diverge on the
+// DDA IPC decision, so a per-rank mismatch there must not fail init.
+TEST_F(InitMicrotest, InitTransportsRank_DdaNranksRelaxConsensusCheck_SeesThisRanksValue) {
+  // g_ncclDdaNranksRelaxEnabled defaults to false (ResetNcclStubs), so it alone
+  // would leave "the real read ran and returned false" indistinguishable from
+  // "init.cc:2625 was skipped and the recorder's own false default was never
+  // overwritten." Set it true so the marshalled value can only match if the
+  // real call happened.
+  g_ncclDdaNranksRelaxEnabled = true;
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);
+  const auto gathers = Tr_InstallGathers(c);
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(1, g_ncclCheckDdaNranksRelaxConsensusCalls);
+  EXPECT_EQ(4, g_ncclDdaNranksRelaxConsensusNranks);
+  EXPECT_TRUE(g_ncclDdaNranksRelaxConsensusValue0);
+  EXPECT_FALSE(g_ncclDdaNranksRelaxConsensusHost0.empty());
+}
+
+TEST_F(InitMicrotest, InitTransportsRank_DdaNranksRelaxConsensusCheck_SeesRanksDefaultValue) {
+  // Positive twin of the above: the default-false reading also has to reach the
+  // check, not just the overridden-true one, or the two tests together still
+  // would not distinguish "reads the real value" from "always reports true."
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);
+  const auto gathers = Tr_InstallGathers(c);
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(1, g_ncclCheckDdaNranksRelaxConsensusCalls);
+  EXPECT_FALSE(g_ncclDdaNranksRelaxConsensusValue0);
+}
+
+// The two above only see rank 0's answer from a rank-0 comm, so a lambda that
+// indexed allGather3Data by the self rank instead of its argument would still
+// pass them. Here every peer gathers a distinct relax value and hostname, self
+// is not rank 0, and the check must be handed each peer's own row in order.
+TEST_F(InitMicrotest, InitTransportsRank_DdaNranksRelaxConsensusCheck_SeesEachPeersRow) {
+  constexpr int kSelf = 1;
+  g_ncclDdaNranksRelaxEnabled = true;  // self's own row, left as the real read wrote it
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/kSelf);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r == kSelf) return;
+    row.ddaNranksRelax = r == 3;  // ranks 0 and 2 disagree with self, rank 3 agrees
+    std::snprintf(row.hostname, sizeof(row.hostname), "dda-peer-%d", r);
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  ASSERT_EQ(1, g_ncclCheckDdaNranksRelaxConsensusCalls);
+  EXPECT_EQ(4, g_ncclDdaNranksRelaxConsensusNranks);
+  EXPECT_EQ((std::vector<bool>{false, true, false, true}), g_ncclDdaNranksRelaxConsensusValues);
+  ASSERT_EQ(4u, g_ncclDdaNranksRelaxConsensusHosts.size());
+  EXPECT_EQ("dda-peer-0", g_ncclDdaNranksRelaxConsensusHosts[0]);
+  EXPECT_EQ("dda-peer-2", g_ncclDdaNranksRelaxConsensusHosts[2]);
+  EXPECT_EQ("dda-peer-3", g_ncclDdaNranksRelaxConsensusHosts[3]);
+  // Self's slot carries the real getHostName() result, which the test cannot
+  // predict; it only has to be its own, not a copy of some peer's.
+  EXPECT_FALSE(g_ncclDdaNranksRelaxConsensusHosts[kSelf].empty());
+  EXPECT_NE(0u, g_ncclDdaNranksRelaxConsensusHosts[kSelf].rfind("dda-peer-", 0));
+}
+
+// nRanks == kDdaNranks (8): ncclDdaIpcNranksSupported() returns true regardless
+// of RCCL_DDA_NRANKS_RELAX, so a mismatched env var here cannot cause ranks to
+// disagree on the DDA IPC decision -- the gate this test pins exists so
+// comm init is not failed over a variable that could not have mattered.
+TEST_F(InitMicrotest, InitTransportsRank_FullClique_SkipsTheDdaConsensusCheck) {
+  TransportsRankComm c(/*nRanks=*/8, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);  // otherwise the bootstrap term alone would skip the check
+  g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r != 0) row.ddaNranksRelax = true;  // the mismatch this comm is allowed to carry
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
+}
+
+// Multi-node: DDA IPC never activates when nNodes != 1 (checked again wherever
+// it is consulted), so RCCL_DDA_NRANKS_RELAX agreement is likewise irrelevant
+// here regardless of nRanks.
+TEST_F(InitMicrotest, InitTransportsRank_MultiNode_SkipsTheDdaConsensusCheck) {
+  TransportsRankComm c(/*nRanks=*/3, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);  // otherwise the bootstrap term alone would skip the check
+  g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;
+  std::vector<PeerSpec> specs(3);
+  specs[2].node = 1;  // two ranks on one host, one on another
+  const auto gathers = Tr_InstallGathers(c, specs, [](int r, Tr_AllGatherInfo& row) {
+    if (r != 0) row.ddaNranksRelax = true;  // the mismatch this comm is allowed to carry
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
+}
+
+// The root case the check exists for: a 4-rank gfx942/gfx950 communicator whose
+// ranks disagree on RCCL_DDA_NRANKS_RELAX. The ranks that read 1 would enter
+// ncclDdaIpcCommInit() and wait for the ones that read 0, so init must run the
+// check and fail on every rank instead.
+TEST_F(InitMicrotest, InitTransportsRank_RootCommWithMismatchedRelax_FailsInit) {
+  for (const char* arch : {"gfx942", "gfx950"}) {
+    SCOPED_TRACE(arch);
+    TransportsRankComm c(/*nRanks=*/4, /*rank=*/0, arch);
+    Tr_ReachAllGather3(c, "gfx900");
+    Tr_EnableDdaIpcGate(c);
+    g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;  // what the real check returns on a mismatch
+    const int callsBefore = g_ncclCheckDdaNranksRelaxConsensusCalls;
+    const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+      if (r != 0) row.ddaNranksRelax = true;  // disagrees with this rank's default false
+    });
+    EXPECT_EQ(ncclInvalidUsage, initTransportsRank(c.get(), nullptr, c.timers()));
+    EXPECT_EQ(callsBefore + 1, g_ncclCheckDdaNranksRelaxConsensusCalls);
+    EXPECT_EQ((std::vector<bool>{false, true, true, true}), g_ncclDdaNranksRelaxConsensusValues);
+    EXPECT_EQ(0, g_ncclTopoPostsetCalls);
+  }
+}
+
+// A split child never runs ncclDdaIpcCommInit() (!job->parent && !job->isGrow),
+// so a mismatched knob cannot make its ranks hang and must not fail its init.
+TEST_F(InitMicrotest, InitTransportsRank_SplitChild_SkipsTheDdaConsensusCheck) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);  // a split child gets its bootstrap from the parent
+  auto parent = MakeParentComm(/*nRanks=*/8, /*rank=*/0);
+  g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r != 0) row.ddaNranksRelax = true;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), parent.get(), c.timers()));
+  EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
+}
+
+// An existing rank of ncclCommGrow keeps its old comm as job->parent and also
+// gets job->isGrow=1, so either `parent == nullptr` or `!isGrow` alone would
+// skip the check here. This scene therefore pins only the combined job gate;
+// the joining-rank scene below isolates the `!isGrow` term.
+TEST_F(InitMicrotest, InitTransportsRank_GrowExistingRank_SkipsTheDdaConsensusCheck) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);
+  c.get()->isGrow = true;
+  auto parent = MakeParentComm(/*nRanks=*/8, /*rank=*/0);
+  g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r != 0) row.ddaNranksRelax = true;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), parent.get(), c.timers()));
+  EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
+}
+
+// A rank that joins ncclCommGrow (it was not in the old comm) has job->parent
+// == NULL and job->isGrow == 1 (init.cc:5633,5644). This scene is otherwise
+// eligible, so only the `!isGrow` term keeps it out of the check. Delete that
+// term from ddaIpcCommInitApplies() and this test fails on the call count,
+// while the existing-rank scene above still passes on its non-null parent.
+TEST_F(InitMicrotest, InitTransportsRank_GrowJoiningRank_SkipsTheDdaConsensusCheck) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);
+  c.get()->isGrow = true;
+  g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r != 0) row.ddaNranksRelax = true;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), /*parent=*/nullptr, c.timers()));
+  EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
+}
+
+// Other arches never select the DDA IPC path, so the knob cannot affect them.
+// Each scene is otherwise fully eligible -- single node, own process per GPU, a
+// non-null bootstrap -- so the arch term is the only one that can skip this.
+TEST_F(InitMicrotest, InitTransportsRank_NonDdaArch_SkipsTheDdaConsensusCheck) {
+  for (const char* arch : {"gfx90a", "gfx1250"}) {
+    SCOPED_TRACE(arch);
+    TransportsRankComm c(/*nRanks=*/4, /*rank=*/0, arch);
+    Tr_ReachAllGather3(c, "gfx900");
+    Tr_EnableDdaIpcGate(c);
+    g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;
+    const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+      if (r != 0) row.ddaNranksRelax = true;
+    });
+    EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+    EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
+  }
+}
+
+// MNNVL comms take the fabric/VMM path instead of the IPC path, so the knob
+// cannot change their DDA decision. The comm is otherwise eligible: gfx942,
+// single node, one process per GPU, non-null bootstrap.
+TEST_F(InitMicrotest, InitTransportsRank_Mnnvl_SkipsTheDdaConsensusCheck) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);
+  c.get()->MNNVL = 1;
+  g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r != 0) row.ddaNranksRelax = true;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
+}
+
+// A process that manages more than one local GPU is refused by
+// ddaIpcCommEligible() too, so the knob cannot change its DDA IPC decision.
+// The gate derives direct mode from the peer table -- comm->directMode is not
+// assigned until after ncclTopoPostset() -- and this is what pins that path:
+// the peer at rank 1 shares our hostHash and pidHash.
+TEST_F(InitMicrotest, InitTransportsRank_DirectMode_SkipsTheDdaConsensusCheck) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);
+  auto peer1 = std::make_unique<ncclComm>();
+  std::vector<PeerSpec> specs(4);
+  specs[1].proc = 0;
+  specs[1].comm = peer1.get();
+  g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;
+  const auto gathers = Tr_InstallGathers(c, specs, [](int r, Tr_AllGatherInfo& row) {
+    if (r != 0) row.ddaNranksRelax = true;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
 }
 
 TEST_F(InitMicrotest, InitTransportsRank_HierAllGatherSizingMismatch_FailsOnlyWhereHierAllGatherCanRun) {

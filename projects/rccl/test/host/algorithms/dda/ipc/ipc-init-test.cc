@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -65,6 +66,7 @@ namespace {
 constexpr int kNRanks = nccl_dda_detail::kDdaNranks;
 constexpr int kRank = 1;
 constexpr int kCuCount = 40;
+constexpr size_t kGathersPerInit = 3;  // two readiness checks, then the final level agreement
 void* const kBootstrap = reinterpret_cast<void*>(0xB007);
 char kGfx950[] = "gfx950";
 
@@ -102,7 +104,11 @@ class IpcInitMicrotest : public ::testing::Test {
       return hipSuccess;
     };
     g_hipGetLastError = [] { return hipSuccess; };
-    // Every peer publishes this rank's flag unless peerReady_ overrides one.
+    // Every peer publishes this rank's level unless a test scripts that peer's
+    // readiness for a specific agreement. Init agrees three times (scratch
+    // handles, barrier setup, final outcome); only the last carries the
+    // epoch-cell tier, but a peer can already be at level 0 during either of
+    // the first two.
     g_bootstrapAllGather = [this](void* state, void* allData, int size) {
       EXPECT_EQ(kBootstrap, state);
       EXPECT_EQ(static_cast<int>(sizeof(int)), size);
@@ -111,7 +117,8 @@ class IpcInitMicrotest : public ::testing::Test {
       for (int r = 0; r < kNRanks; ++r) {
         if (r != kRank) slots[r] = slots[kRank];
       }
-      if (peerReady_ >= 0) slots[kRank + 1] = peerReady_;
+      const size_t gather = published_.size();
+      if (gather <= kGathersPerInit && peerReady_[gather - 1] >= 0) slots[kRank + 1] = peerReady_[gather - 1];
       return gatherResult_;
     };
 
@@ -160,7 +167,9 @@ class IpcInitMicrotest : public ::testing::Test {
   }
 
   bool failEpochAlloc_ = false;
-  int peerReady_ = -1;  // < 0: peers mirror this rank
+  // Readiness rank kRank+1 reports at each agreement, in order; < 0 leaves the
+  // peer mirroring this rank. Index kGathersPerInit-1 is the epoch-cell tier.
+  std::array<int, kGathersPerInit> peerReady_ = {-1, -1, -1};
   ncclResult_t gatherResult_ = ncclSuccess;
   std::vector<int> published_;
   std::vector<void*> epochAllocs_;
@@ -172,7 +181,7 @@ class IpcInitMicrotest : public ::testing::Test {
 TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_KeepsEpochCells) {
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
-  EXPECT_EQ(std::vector<int>{2}, published_);
+  EXPECT_EQ((std::vector<int>{1, 1, 2}), published_);
   EXPECT_NE(nullptr, comm_->ddaIpcMemHandler);
   ASSERT_EQ(1u, epochAllocs_.size());
   EXPECT_EQ(epochAllocs_[0], comm_->ddaLLEpochDev);
@@ -184,28 +193,53 @@ TEST_F(IpcInitMicrotest, CommInit_LocalEpochAllocFails_PublishesItAndDropsOnlyTh
 
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
-  EXPECT_EQ(std::vector<int>{1}, published_);
+  EXPECT_EQ((std::vector<int>{1, 1, 1}), published_);
   ExpectDdaWithoutEpochCells();
 }
 
 // The rank-uniform part: this rank's cells were allocated, but a peer's were not.
 TEST_F(IpcInitMicrotest, CommInit_PeerEpochAllocFails_FreesLocalCells) {
-  peerReady_ = 1;
+  peerReady_[kGathersPerInit - 1] = 1;
 
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
-  EXPECT_EQ(std::vector<int>{2}, published_);
+  EXPECT_EQ((std::vector<int>{1, 1, 2}), published_);
   ASSERT_EQ(1u, epochAllocs_.size());
   EXPECT_EQ(0u, live_.count(epochAllocs_[0]));
   ExpectDdaWithoutEpochCells();
 }
 
 TEST_F(IpcInitMicrotest, CommInit_PeerBarrierFails_SkipsDdaIpc) {
-  peerReady_ = 0;
+  peerReady_[kGathersPerInit - 1] = 0;
 
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
-  EXPECT_EQ(std::vector<int>{2}, published_);
+  EXPECT_EQ((std::vector<int>{1, 1, 2}), published_);
+  ExpectNoDda();
+  EXPECT_TRUE(live_.empty());
+}
+
+// The two cases above only put a level-0 peer in the final agreement, leaving
+// the first two unanimous. Each agreement is its own decision point, so a
+// level-0 peer in the very first one must stop init before exchangeMemPtrs().
+TEST_F(IpcInitMicrotest, CommInit_PeerNotReadyAtFirstReadiness_SkipsDdaIpc) {
+  peerReady_[0] = 0;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ((std::vector<int>{1}), published_);
+  ExpectNoDda();
+  EXPECT_TRUE(live_.empty());
+}
+
+// Same for the second agreement: by then the IPC memory handles have been
+// exchanged, so the fallback has to unwind a fully opened handler and scratch.
+TEST_F(IpcInitMicrotest, CommInit_PeerNotReadyAtSecondReadiness_SkipsDdaIpc) {
+  peerReady_[1] = 0;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ((std::vector<int>{1, 1}), published_);
   ExpectNoDda();
   EXPECT_TRUE(live_.empty());
 }
@@ -215,15 +249,17 @@ TEST_F(IpcInitMicrotest, CommInit_LocalBarrierFails_StillJoinsTheReadyGather) {
 
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
-  EXPECT_EQ(std::vector<int>{0}, published_);
+  EXPECT_EQ((std::vector<int>{1, 1, 0}), published_);
   EXPECT_TRUE(epochAllocs_.empty());
   ExpectNoDda();
 }
 
-TEST_F(IpcInitMicrotest, CommInit_ReadyGatherFails_SkipsDdaIpc) {
+// A failed all-gather is not an agreed verdict (peers may have seen it succeed), so comm init fails instead of
+// claiming a clean fall-back to the ring path.
+TEST_F(IpcInitMicrotest, CommInit_ReadyGatherFails_FailsCommInitAndFreesEverything) {
   gatherResult_ = ncclRemoteError;
 
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(ncclRemoteError, ncclDdaIpcCommInit(comm_.get()));
 
   ExpectNoDda();
   EXPECT_TRUE(live_.empty());
