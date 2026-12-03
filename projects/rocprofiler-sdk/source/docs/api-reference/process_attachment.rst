@@ -47,20 +47,30 @@ A process only accepts an attachment if ``rocprofiler-register`` loaded the atta
 Attachment capability and startup profiling can coexist. Enabling attachment
 initializes the attachment listener even when the process exposes
 ``rocprofiler_configure`` or already has an active startup or anytime client.
-On the first attachment, the requested tool is registered as an additional
+On the first attachment, each requested tool is registered as an additional
 client using anytime initialization. Detach and reattach affect only that
-attachment client.
+retained attachment-client group.
 
 ``ROCPROFILER_REGISTER_FORCE_LOAD`` continues to control startup SDK loading;
 it does not enable or disable the attachment listener. The current
-implementation reuses the tool configured by the first attachment. This is a
-temporary implementation detail, not a client-lifecycle guarantee. Attaching a
-different tool, changing the enabled service set, or attaching a tool DSO that
-is already active as a non-attachment client is not currently supported. A
+implementation reuses the colon-delimited tool list configured by the first
+attachment. This is a temporary implementation detail, not a client-lifecycle
+guarantee. Attaching a different tool list, changing the enabled service set,
+or attaching a tool DSO that is already active as a non-attachment client is
+not currently supported. A
 request that changes the enabled service set fails the attachment request
 without terminating the target process. Environment changes from a failed
 attachment request are rolled back so the retained configuration can be used
 again.
+
+Repeated attachment is currently supported only for regular dispatch ATT.
+Repeated ATT no-intercept, consecutive-kernel, and selected-region sessions are
+unsupported because those modes retain or destroy process-lifetime state that
+cannot yet be reset at an attachment-session boundary.
+
+Queues created through ``hsa_amd_queue_create`` retain the runtime's descriptor
+validation and placement semantics but are not currently intercepted for
+attachment. Work submitted only through those queues is therefore not profiled.
 
 Injected environment lifetime
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
