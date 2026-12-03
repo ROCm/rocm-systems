@@ -91,6 +91,7 @@ GPU_SMOKE_TESTS = (
     "tests/test_group_window.py",
     "tests/test_window_flags.py",
     "tests/test_coll_config.py",
+    "tests/test_comm_config.py",
 )
 
 
