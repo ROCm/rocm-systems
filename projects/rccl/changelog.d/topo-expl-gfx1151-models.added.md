@@ -1,0 +1,1 @@
+* topo_expl models for a one-GPU gfx1151 (Strix Halo) node with an AMD Pensando AI NIC (`topo_1p_1151_ainic.xml`) or a Mellanox ConnectX-6 Dx (`topo_1p_1151_mlx.xml`). Both are written from the public specifications until a topology dump of a gfx1151 node is available. Inserting them before the gfx1170 models moves the gfx1170 and gfx1201 model IDs up by two.

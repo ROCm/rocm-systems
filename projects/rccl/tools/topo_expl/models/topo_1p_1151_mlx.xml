@@ -1,0 +1,24 @@
+<!--
+ - Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ - See LICENSE.txt for license information
+ -
+ - 1x gfx1151 integrated GPU (Strix Halo APU, Radeon 8060S, PCI device 0x1586)
+ - with one Mellanox ConnectX-6 Dx 100 GbE RoCE NIC. Hypothetical: the same
+ - node as topo_1p_1151_ainic.xml with the AI NIC swapped for a ConnectX-6 Dx;
+ - replace it with a NCCL_TOPO_DUMP_FILE dump of a gfx1151 node. The NIC
+ - negotiates PCIe 4.0 x4 behind a root port, so it is PHB away from the GPU.
+ -->
+<system version="2">
+  <cpu numaid="0" affinity="ffffffff" arch="x86_64" vendor="AuthenticAMD" familyid="26" modelid="112">
+    <pci busid="0000:c5:00.0" class="0x038000" vendor="0x1002" device="0x1586" subsystem_vendor="0x1002" subsystem_device="0x1586" link_speed="16.0 GT/s PCIe" link_width="16">
+      <gpu dev="0" sm="40" gcn="gfx1151" arch="38911" integrated="1" rank="0" gdr="1" mlopart="-1"/>
+    </pci>
+    <pci busid="0000:00:02.1" class="0x060400" link_speed="16.0 GT/s PCIe" link_width="4">
+      <pci busid="0000:01:00.0" class="0x020000" vendor="0x15b3" device="0x101d" subsystem_vendor="0x15b3" subsystem_device="0x0016" link_speed="16.0 GT/s PCIe" link_width="4">
+        <nic>
+          <net name="mlx5_0" dev="0" latency="0" speed="100000" port="1" guid="0x0002c90300000001" maxconn="131072" gdr="1" net="1"/>
+        </nic>
+      </pci>
+    </pci>
+  </cpu>
+</system>
