@@ -9165,8 +9165,10 @@ ncclComm* MakeBcLLCeilingComm(const rcclArchThresholds* table, int nRanks, int n
   comm->nRanks = nRanks;
   comm->nChannels = nChannels;
   comm->topo->type |= RCCL_TOPO_XGMI_ALL;
-  for (ncclPeerInfo& peer : g_bcLLPeers) {
-    peer.mloPart = NCCL_TOPO_UNDEF;
+  for (int rank = 0; rank < kBcLLMaxPeers; ++rank) {
+    g_bcLLPeers[rank].mloPart = NCCL_TOPO_UNDEF;
+    g_bcLLPeers[rank].hostHash = 1;
+    g_bcLLPeers[rank].busId = rank + 1;
   }
   comm->peerInfo = g_bcLLPeers;
   return comm;
@@ -9276,7 +9278,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
         const rcclArchThresholds table = MakeBcLLCeilingTable();
         ncclComm* comm = MakeBcLLCeilingComm(&table, 1, 8);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "1 rank";
-        comm->nRanks = 16;
+        comm->nRanks = 4;
         comm->nNodes = 2;
         EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "2 nodes";
         DeleteCommWithArch(comm);
@@ -9395,7 +9397,12 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
             EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
             comm->isMultiRankGpu = true;
             EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
+            comm->isMultiRankGpu = false;
+            g_bcLLPeers[ranks - 1].busId = g_bcLLPeers[ranks - 2].busId;
+            EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
             EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_LL));
+            g_bcLLPeers[ranks - 1].hostHash = 2;
+            EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
             DeleteCommWithArch(comm);
           }
         }

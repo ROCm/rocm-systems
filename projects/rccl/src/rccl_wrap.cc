@@ -262,6 +262,18 @@ static bool rcclCommHasPartitionRank(const struct ncclComm* comm) {
   return false;
 }
 
+static bool rcclCommHasSharedGpuRank(const struct ncclComm* comm) {
+  for (int rank = 1; rank < comm->nRanks; ++rank) {
+    for (int peer = 0; peer < rank; ++peer) {
+      if (comm->peerInfo[rank].hostHash == comm->peerInfo[peer].hostHash &&
+          comm->peerInfo[rank].busId == comm->peerInfo[peer].busId) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Single-node Broadcast Ring LL ceiling in total bytes (rcclArchThresholds::bcSingleNodeRingLL*); 0 = tuning model.
 // min(base x nChannels^(p / 2) x (nRanks - 1)^(q / 2), cap). Every input is uniform across ranks, so every rank
 // computes the same ceiling.
@@ -272,7 +284,7 @@ static size_t rcclBcSingleNodeRingLLMaxBytes(const struct ncclComm* comm) {
   if (t == nullptr || comm->nRanks < 2) {
     return 0;
   }
-  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || comm->isMultiRankGpu ||
+  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || comm->isMultiRankGpu || rcclCommHasSharedGpuRank(comm) ||
       !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
       ncclParamP2pDisable() || rcclCommHasPartitionRank(comm)) {
     return 0;
