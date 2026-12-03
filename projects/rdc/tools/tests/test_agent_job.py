@@ -281,6 +281,41 @@ def test_each_new_test_runs_on_its_own(tmp_path, monkeypatch):
     assert "FieldValues.A" in res["alone"]["log"] and "FieldValues.B" in res["alone"]["log"]
 
 
+def test_the_unit_tests_are_not_built_without_their_test_file(tmp_path):
+    from conftest import REPO
+
+    cmake = tmp_path / runner.UNIT_TEST_CMAKE
+    cmake.parent.mkdir(parents=True)
+    cmake.write_text("add_executable(rdc_field_values_tests ${SRC_DIR}/other.cc)\n")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    ok, log = runner.Runner(REPO, REPO, scratch)._build_unit_tests(tmp_path)
+    assert not ok and "lists no sources for rdc_field_values_tests" in log
+
+
+def test_shifted_runs_stop_after_one_times_out(tmp_path, monkeypatch):
+    from conftest import REPO
+
+    calls = []
+    monkeypatch.setattr(runner.Runner, "_build_unit_tests", lambda self, rdc: (True, ""))
+
+    def fake_exec(self, argv, cwd, timeout=None, env=None, cap=0):
+        shift = (env or {}).get("DMESYNC_FAKE_SHIFT")
+        calls.append(shift)
+        return 0, "", shift == "X"
+
+    monkeypatch.setattr(runner.Runner, "exec", fake_exec)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    res = runner.Runner(REPO, REPO, scratch).unit_tests(
+        also_filter=["FieldValues.A"],
+        shift={"FieldValues.A": ["X"]},
+        more_shifts=[{"FieldValues.A": ["Y"]}],
+    )
+    assert res["shifted"]["timed_out"] and res["more_shifted"] == []
+    assert "Y" not in calls
+
+
 def test_each_new_test_runs_with_only_its_readings_shifted(tmp_path, monkeypatch):
     from conftest import REPO
 
@@ -494,7 +529,9 @@ def test_a_symbol_named_like_an_option_does_not_change_the_others(tmp_path):
     assert out == {"_ZN1a1bEv": "a::b()", "-p": "-p"}
 
 
-@pytest.mark.skipif(shutil.which("c++filt") is None, reason="needs c++filt")
+@pytest.mark.skipif(
+    shutil.which("c++filt", path="/usr/bin:/bin") is None, reason="needs c++filt in /usr/bin"
+)
 def test_a_symbol_named_like_a_response_file_is_not_read_as_one(tmp_path):
     import subprocess
 
@@ -645,7 +682,7 @@ def test_unit_test_sources_reads_only_the_forms_it_knows(tmp_path):
     from conftest import REPO
 
     real = runner.unit_test_sources(REPO / c.RDC)
-    assert real[0] == "tests/unit/test_field_values.cc"
+    assert "tests/unit/test_field_values.cc" in real
     assert "rdc_libs/rdc/src/RdcMetricFetcherImpl.cc" in real
     cmake = tmp_path / runner.UNIT_TEST_CMAKE
     cmake.parent.mkdir(parents=True)
@@ -666,6 +703,7 @@ def test_unit_test_sources_reads_only_the_forms_it_knows(tmp_path):
         "${SRC_DIR}/../a.cc",
         "${PROJECT_SOURCE_DIR}//a.cc",
         "${PROJECT_SOURCE_DIR}/-a.cc",
+        "${PROJECT_SOURCE_DIR}/@a.cc",
         "a.cc",
         "$<TARGET_OBJECTS:x>",
     ):

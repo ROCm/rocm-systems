@@ -36,7 +36,7 @@ TRIPWIRE = frozenset(
     mkdtemp filesystem FilePath StreamingListener SocketWriter log_call write_log_locked
     load_config_locked parse_rules parse_shifted env_u32 env_int g_log system_clock gettimeofday
     clock_gettime bit_cast add_pointer add_pointer_t __restrict __restrict__ typedef decltype union
-    typeof template new delete
+    typeof template new delete bitand and
     localtime gmtime getpid getppid getuid geteuid gethostname uname""".split()
 )
 CXX_KEYWORDS = frozenset(
@@ -54,10 +54,12 @@ ARITHMETIC_TYPES = frozenset(
     """bool char short int long float double signed unsigned const volatile std size_t ssize_t
     ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t""".split()
 )
-# Keywords a '(' follows as part of the statement, not as a cast or a call's arguments.
+# Keywords a '(' follows as part of the statement, or of a type (void(X&) in std::function,
+# a declarator, a functional cast to an arithmetic type): not as a cast.
 PAREN_KEYWORDS = frozenset(
     "if while for switch catch sizeof alignof alignas typeid noexcept decltype static_assert "
-    "operator requires".split()
+    "operator requires void bool char char8_t char16_t char32_t wchar_t short int long signed "
+    "unsigned float double auto".split()
 )
 CONDITION_KEYWORDS = frozenset("if while for switch".split())
 POINTER_TYPEDEFS = frozenset(
@@ -67,7 +69,7 @@ POINTER_TYPEDEFS = frozenset(
 )
 # Member typedefs that name a pointer type (std::string::pointer, std::decay<char*>::type).
 MEMBER_POINTER_TYPEDEFS = frozenset(
-    "type pointer const_pointer void_pointer const_void_pointer".split()
+    "type pointer const_pointer void_pointer const_void_pointer iterator const_iterator".split()
 )
 SAFE_FAKE_CALLS = frozenset(
     "enter enter_global done V lookup_proc lookup_socket poison sentinel fill_sentinel counter_ms now_ms".split()
@@ -577,7 +579,7 @@ def fake_v_members(member: str) -> set[str]:
     """The struct members a fake member sets from fake_values.inc (x . m [ i ] = V ( ... ) ;)."""
     code = cxx.strip_comments(member)
     sets = re.findall(r"(?:\.|->) (\w+) (?:\[ [^\]]* \] )*= ([^;]*);", code)
-    return {m for m, rhs in sets if re.search(r"\bV \(", rhs)}
+    return {m for m, rhs in sets if re.search(r"\bV \( k\w", rhs)}
 
 
 def fake_v_readings(member: str) -> dict[str, set[str]]:
@@ -2471,7 +2473,12 @@ def g10_tests(ctx: Ctx) -> Result:
         passed = set(re.findall(r"^\[       OK \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
         failed = set(re.findall(r"^\[  FAILED  \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
         for t in step:
-            if t in passed:
+            if t in passed and not counts[t]:
+                r.errors.append(
+                    f"{t} still passes when the fake's {', '.join(step[t])} readings change: a "
+                    "test that names a reading must compare a value with it"
+                )
+            elif t in passed:
                 r.errors.append(
                     f"{t} still passes when the fake's {', '.join(step[t])} readings change, so "
                     "it does not check the value (compare the value with what the reading "
