@@ -30,8 +30,8 @@ from rj_arith_headers import public_headers
 CONVERSION_SUFFIX = {
     'rdna3': '',
     'rdna4': '_gfx12',
-    'cdna1': '_gfx10',
-    'cdna2': '_gfx10',
+    'cdna1': '_gfx9',
+    'cdna2': '_gfx9',
     'cdna3': '_gfx942',
     'cdna4': '_gfx950',
     'cdna5': '_gfx1250',

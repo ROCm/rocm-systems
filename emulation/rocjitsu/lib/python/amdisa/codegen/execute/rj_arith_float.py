@@ -97,12 +97,13 @@ NORMALIZED_NAMES = {
 # Architecture suffix of the shared conversion entry points. RDNA3 owns the unsuffixed
 # entries, RDNA4 the _gfx12 entries, and CDNA3/CDNA4 the MI300X/MI350X-calibrated _gfx942
 # and _gfx950 entries; all four accept bit-exact semantics. Older CDNA, RDNA1/2/3.5, and
-# gfx1250 call loose-only _gfx10 and _gfx1250 entries until their captures are reviewed.
+# gfx1250 call loose-only _gfx9 (CDNA1/2), _gfx10, and _gfx1250 entries until captures
+# are reviewed. CDNA policy stays isolated when the RDNA entries are qualified.
 CONVERSION_ARCH_SUFFIX = {
     'rdna3': '',
     'rdna4': '_gfx12',
-    'cdna1': '_gfx10',
-    'cdna2': '_gfx10',
+    'cdna1': '_gfx9',
+    'cdna2': '_gfx9',
     'cdna3': '_gfx942',
     'cdna4': '_gfx950',
     'cdna5': '_gfx1250',
