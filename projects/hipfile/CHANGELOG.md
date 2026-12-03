@@ -51,6 +51,7 @@
 * The `aiscp` example now exits with a failure status when it can't truncate the destination to the source's size. Previously, it reported the error but exited successfully, leaving the destination padded past the end of the copied data. Overriding `AISCP_CHUNK_SIZE` at compile time with a plain integer, such as `-DAISCP_CHUNK_SIZE=1048576`, now compiles; previously, the value needed a `UL` suffix.
 * `hipFileHandleRegister()` now returns `hipFileInvalidFileType` for a file descriptor that isn't a regular file or a block device, and does so before reopening it. Previously, it reopened any file descriptor, so registering a named pipe (FIFO) that had no writer hung forever, registering a character device ran the device's open handler, and registering a socket returned `hipFileInternalError`. Some character devices, such as `/dev/null`, could be registered before and now can't.
 * `ais-stats -p` now rejects a PID that isn't a positive decimal integer, with an error that names it. Previously, it ignored trailing characters, so `-p 1234junk` attached to process 1234, and it read text that wasn't a number as 0, which failed with "Failed to create context for target process.".
+* When two threads call `hipFileDriverClose()` at the same time to close the driver's last reference, one of them now returns `hipFileDriverNotInitialized`. Previously, both could return `hipFileSuccess`, and if another thread opened the driver in the meantime, the second close dropped that thread's reference and deregistered its files and buffers.
 
 ### Removed
 

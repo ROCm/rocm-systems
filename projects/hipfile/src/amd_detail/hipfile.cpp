@@ -329,13 +329,11 @@ hipFileError_t
 hipFileDriverClose()
 try {
     hipFileInit();
-    if (Context<DriverState>::get()->getRefCount() > 0) {
-        Context<DriverState>::get()->decrRefCount();
-        return {hipFileSuccess, hipSuccess};
-    }
-    else {
-        return {hipFileDriverNotInitialized, hipSuccess};
-    }
+    Context<DriverState>::get()->decrRefCount();
+    return {hipFileSuccess, hipSuccess};
+}
+catch (const DriverNotInitialized &) {
+    return {hipFileDriverNotInitialized, hipSuccess};
 }
 catch (...) {
     return handle_exception();
