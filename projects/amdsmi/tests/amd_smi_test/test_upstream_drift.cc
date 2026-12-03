@@ -219,7 +219,7 @@ FetchResult Fetch(const UpstreamSource& source) {
   }
   FetchResult fallback = FetchUrl(source.fallback_url);
   if (fallback.unable_reason.empty()) {
-    fallback.upstream_commit = "unknown (the primary source was not reachable)";
+    fallback.upstream_commit = "unknown (primary source failed: " + result.unable_reason + ")";
   } else {
     fallback.unable_reason = std::string(source.url) + ": " + result.unable_reason + "; " +
                              source.fallback_url + ": " + fallback.unable_reason;
