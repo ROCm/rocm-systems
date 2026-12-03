@@ -65,8 +65,10 @@ packed FP16 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slot
 share RDNA3's unsuffixed exact entry points (mode 2). Comparison, conversion,
 VINTERP, mixed/native-half/packed FMA, DOT, and SALU qualification are a separate
 change; this reroute alone does not qualify every RDNA3.5 FP instruction.
-Compatibility FP32 and VOPD arithmetic retains the gfx1150 status wrappers,
-including DX10_CLAMP suppression. Mode 2 uses the shared numeric path. This
+Compatibility ordinary FP32 ADD/SUB/SUBREV/MUL/FMA and VOPD ADD/SUB/SUBREV/MUL/
+FMAC/FMAAK/FMAMK retain the gfx1150 status wrappers, including DX10_CLAMP
+suppression. Ordinary FMAC/literal FMA and VOPD DX9 MUL keep their shared numeric
+routes; the legacy gfx1150 DX9 wrapper changes numerics without adding status. Mode 2 uses the shared numeric path. This
 assumes gfx1150/gfx1151 match gfx1100; replay against gfx1100 captures does not
 constitute native RDNA3.5 hardware qualification. The old emitters' 42 unreachable RDNA3.5 SDWA branches disappear
 as a consequence of selecting the shared emitters; no separate SDWA cleanup is

@@ -39,7 +39,6 @@ def gen_vopd_execution(
             'v_dual_add_f32',
             'v_dual_sub_f32',
             'v_dual_subrev_f32',
-            'v_dual_mul_dx9_zero_f32',
         }
         api = 'rj_arith_' + name
         if arch == 'cdna5' and (not integer or cnd):
@@ -55,7 +54,7 @@ def gen_vopd_execution(
                 f'amdgpu::arith::{"float16_f64_flags" if wide else "float32_flags"}'
                 f'(wf, flags, {str(arch in ("rdna3", "rdna3_5")).lower()})'
             )
-            if not inherited_arithmetic or name == 'v_dual_mul_dx9_zero_f32':
+            if not inherited_arithmetic:
                 expression += ' & ~RJ_ARITH_FP_DX10_CLAMP_OFF'
             lines.append(f'  flags = {expression};')
         if dot:
