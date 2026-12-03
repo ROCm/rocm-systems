@@ -114,3 +114,34 @@ rocprofiler_add_unit_test(
     LABELS "unittests"
     ENVIRONMENT "${rocprofiler-sdk-lib-tests-env}"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
+# -------------------------------------------------------------------------------------- #
+#
+# External code object notification unit tests (includes C99 ABI layout check)
+#
+# -------------------------------------------------------------------------------------- #
+
+set(code_object_notify_test_sources code_object_notify_test.cpp
+                                    code_object_notify_abi_c.c)
+
+add_executable(code-object-notify-test)
+target_sources(code-object-notify-test PRIVATE ${code_object_notify_test_sources})
+target_link_libraries(
+    code-object-notify-test
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-static-library
+            rocprofiler-sdk::rocprofiler-sdk-common-library
+            rocprofiler-sdk::rocprofiler-sdk-amd-comgr
+            rocprofiler-sdk::rocprofiler-sdk-hsa-runtime
+            rocprofiler-sdk::rocprofiler-sdk-drm
+            GTest::gtest
+            GTest::gtest_main)
+
+rocprofiler_add_unit_test(
+    TARGET code-object-notify-test
+    SOURCES ${code_object_notify_test_sources}
+    TEST_LIST code_object_notify_TESTS
+    TIMEOUT 45
+    LABELS "unittests"
+    ENVIRONMENT
+        "LD_LIBRARY_PATH=${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}:${CMAKE_LIBRARY_OUTPUT_DIRECTORY}:${ROCM_PATH}/lib:${ROCM_PATH}/llvm/lib:$ENV{LD_LIBRARY_PATH}"
+    FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")

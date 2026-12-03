@@ -30,6 +30,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
     `ROCPROFILER_SYNCHRONIZE_CONTEXT_NOFLUSH` is set. Expensive: call it once before reading a
     buffer, not per dispatch.
 - New status code `ROCPROFILER_STATUS_ERROR_TIMEOUT`.
+- Added experimental external code-object notification API (`rocprofiler_notify_code_object_load` and `rocprofiler_notify_code_object_unload` in `<rocprofiler-sdk/experimental/code_object_notify.h>`) so non-ROCr GPU runtimes can publish code-object loads, kernel symbols, and drive KFD-backed device thread trace without HSA initialization.
 
 **rocprofv3 (CLI):**
 
