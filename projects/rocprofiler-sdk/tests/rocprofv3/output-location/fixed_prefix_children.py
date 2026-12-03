@@ -31,7 +31,9 @@ def check_children(profiler, binary):
         pids = set()
         for path in Path(tmp).glob("*.db"):
             with sqlite3.connect(path) as db:
-                pids.update(pid for (pid,) in db.execute("select distinct pid from kernels"))
+                pids.update(
+                    pid for (pid,) in db.execute("select distinct pid from kernels")
+                )
         if len(pids) != 2:
             raise AssertionError(f"Expected kernels from both workers, found PIDs {pids}")
 
