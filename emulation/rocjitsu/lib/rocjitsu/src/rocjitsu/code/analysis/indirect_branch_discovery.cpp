@@ -5,6 +5,7 @@
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/analysis/control_flow.h"
+#include "rocjitsu/code/analysis/pc_links.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
@@ -194,6 +195,13 @@ struct PcValue {
   /// materialize an address derived from an unrelated register. Fully determined by
   /// source_getpc_offset, so carrying it splits no lattice value that was previously merged.
   uint16_t source_sreg = 0;
+  /// @brief How the chain encodes its delta, and where its literals sit relative to the getpc.
+  ///
+  /// @details Fully determined by the chain's instructions, like source_sreg, so carrying it splits
+  /// no lattice value. A high offset of zero means the high half has no literal.
+  PcLiteralForm literal_form = PcLiteralForm::None;
+  uint16_t low_literal_from_getpc = 0;
+  uint16_t high_literal_from_getpc = 0;
   uint64_t source_recovery_begin_offset = 0;
   uint64_t source_recovery_end_offset = 0;
   /// @brief False once a non-chain instruction was observed inside the recovery
@@ -219,6 +227,51 @@ struct PcValue {
 
   friend bool operator==(const PcValue &, const PcValue &) = default;
 };
+
+// The lattice copies PcValue on every transfer; the literal provenance fills padding after
+// source_sreg.
+static_assert(sizeof(PcValue) == 56);
+
+/// @brief Getpc-relative offset of a literal at text offset @p literal_offset, if it fits.
+[[nodiscard]] std::optional<uint16_t> literal_from_getpc(const PcValue &value,
+                                                         uint64_t literal_offset) {
+  if (literal_offset <= value.source_getpc_offset ||
+      literal_offset - value.source_getpc_offset > std::numeric_limits<uint16_t>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<uint16_t>(literal_offset - value.source_getpc_offset);
+}
+
+/// @brief Record the chain's first delta step. A second step leaves the form Unrecorded.
+void note_delta_literal(PcValue &value, PcLiteralForm form, uint64_t literal_offset) {
+  const std::optional<uint16_t> low = literal_from_getpc(value, literal_offset);
+  if (value.literal_form != PcLiteralForm::None || !low) {
+    value.literal_form = PcLiteralForm::Unrecorded;
+    return;
+  }
+  value.literal_form = form;
+  value.low_literal_from_getpc = *low;
+}
+
+/// @brief Record the literal that closes a split chain's high half.
+void note_high_literal(PcValue &value, uint64_t literal_offset) {
+  if (value.literal_form != PcLiteralForm::SplitAdd &&
+      value.literal_form != PcLiteralForm::SplitSub) {
+    return;
+  }
+  const std::optional<uint16_t> high = literal_from_getpc(value, literal_offset);
+  if (!high) {
+    value.literal_form = PcLiteralForm::Unrecorded;
+    return;
+  }
+  value.high_literal_from_getpc = *high;
+}
+
+/// @brief Record a delta added from other SGPRs rather than from a literal.
+void note_temp_delta(PcValue &value) {
+  value.literal_form = value.literal_form == PcLiteralForm::None ? PcLiteralForm::TempRegister
+                                                                 : PcLiteralForm::Unrecorded;
+}
 
 struct TempDeltaPattern {
   int64_t delta = 0;
@@ -1207,10 +1260,12 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
                                 literal)) {
     delta = static_cast<int64_t>(static_cast<int32_t>(literal));
     value.pending_high_operation = ScalarSop2Op::AddcU32;
+    note_delta_literal(value, PcLiteralForm::SplitAdd, inst.src_loc() + sizeof(uint32_t));
   } else if (sop2_sreg_literal_to_sreg(inst, word, literal_word, *sub_u32_opcode, pair_lo, pair_lo,
                                        literal)) {
     delta = -static_cast<int64_t>(static_cast<int32_t>(literal));
     value.pending_high_operation = ScalarSop2Op::SubbU32;
+    note_delta_literal(value, PcLiteralForm::SplitSub, inst.src_loc() + sizeof(uint32_t));
   } else {
     return false;
   }
@@ -1246,6 +1301,7 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
     if (literal == value.pending_high_literal) {
       value.source_recovery_end_offset = inst.src_loc() + static_cast<uint64_t>(inst.size());
       value.pending_high_carry = false;
+      note_high_literal(value, inst.src_loc() + sizeof(uint32_t));
       return true;
     }
   }
@@ -1304,6 +1360,12 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   }
   value.offset = static_cast<int64_t>(updated);
   value.source_recovery_end_offset = inst.src_loc() + static_cast<uint64_t>(inst.size());
+  // A 32-bit literal cannot hold every rebased delta, so only the 64-bit form is recorded.
+  if (inst.size() == sizeof(uint32_t) + sizeof(uint64_t)) {
+    note_delta_literal(value, PcLiteralForm::Lit64, inst.src_loc() + sizeof(uint32_t));
+  } else {
+    value.literal_form = PcLiteralForm::Unrecorded;
+  }
   return true;
 }
 
@@ -1687,6 +1749,7 @@ std::optional<size_t> try_apply_temp_delta_pattern(AnalysisContext &ctx, const A
       updated.offset += pattern->delta;
       updated.source_recovery_end_offset = pattern->end_offset;
       updated.contiguous = updated.contiguous && adjacent;
+      note_temp_delta(updated);
 
       for (size_t i = 0; i < pattern->instruction_count; ++i) {
         invalidate_written_sgprs(ctx, index + i, state, pair_lo);
@@ -1699,6 +1762,7 @@ std::optional<size_t> try_apply_temp_delta_pattern(AnalysisContext &ctx, const A
       updated.offset += pattern->delta;
       updated.source_recovery_end_offset = pattern->end_offset;
       updated.contiguous = updated.contiguous && adjacent;
+      note_temp_delta(updated);
 
       for (size_t i = 0; i < pattern->instruction_count; ++i) {
         invalidate_written_sgprs(ctx, index + i, state, pair_lo);
@@ -3865,6 +3929,7 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
         .offset = static_cast<int64_t>(getpc_next) + static_cast<int32_t>(literal + 4u),
         .source_getpc_offset = getpc_inst.src_loc(),
         .source_sreg = *pair_lo,
+        .literal_form = PcLiteralForm::TempRegister,
         .source_recovery_begin_offset = getpc_next,
         .source_recovery_end_offset = sub_consumer->recovery_end,
     };
