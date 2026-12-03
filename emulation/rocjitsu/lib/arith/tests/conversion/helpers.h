@@ -63,7 +63,7 @@ template <int Lanes> Registers<8, Lanes> conversion_inputs(int source_width) {
   // exceptional handling is right in one lane group pass the whole suite.
   for (int reg : {0, 2, 4}) {
     for (int lane = 0; lane < Lanes; ++lane) {
-      if (lane % 16 >= 10) {
+      if (lane >= 16 && lane % 16 >= 10) {
         continue;
       }
       int index = (lane + lane / 16 * 7 + reg * 3) % 16;

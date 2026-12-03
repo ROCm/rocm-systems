@@ -77,6 +77,22 @@ template <int Lanes> constexpr uint64_t nonuniform_exec_mask(int scenario) {
   return Lanes == 64 ? mask : mask & 0xffffffffULL;
 }
 
+// Check EXEC independently of lane isolation: masked active results must match
+// full execution, while inactive destinations retain their original bits.
+template <int Regs, int Lanes, typename Mask, typename Run>
+void expect_exec_mask(const Registers<Regs, Lanes> &input, Mask exec_mask, Run run,
+                      int destination) {
+  auto full = input;
+  auto masked = input;
+  run(full, ~Mask(0));
+  run(masked, exec_mask);
+  for (int lane = 0; lane < Lanes; ++lane) {
+    EXPECT_EQ(masked.v[destination][lane],
+              (exec_mask >> lane) & 1 ? full.v[destination][lane] : input.v[destination][lane])
+        << lane;
+  }
+}
+
 // An elementwise instruction's destination lane depends on its own source lane
 // only. Perturb one source lane at a time and require every other destination
 // lane to stay bit-identical. A backend that evaluates one lane, one 16-lane

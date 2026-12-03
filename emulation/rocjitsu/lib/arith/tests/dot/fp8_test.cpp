@@ -26,7 +26,7 @@ using namespace rocjitsu::arith::test;
 // decoded one lane and republished it across the vector
 // could pass. Perturb one source lane at a time on operands whose lanes and
 // byte slots all differ, and require every other lane to stay bit-identical.
-template <int Lanes, bool Bf8A, typename Call> void check_fp8_dot_simd(Call call) {
+template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot_simd(Call call) {
   constexpr uint32_t modifiers = RJ_ARITH_DOT_ABS_C | RJ_ARITH_DOT_NEG_C | RJ_ARITH_DOT_LO_A_HIGH |
                                  RJ_ARITH_DOT_LO_B_HIGH | RJ_ARITH_DOT_HI_A_LOW |
                                  RJ_ARITH_DOT_HI_B_LOW;
@@ -34,14 +34,23 @@ template <int Lanes, bool Bf8A, typename Call> void check_fp8_dot_simd(Call call
   int sample = 0;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      for (int step = 0; step < 3; ++step, ++sample) {
+      for (uint64_t instruction_flags : flag_cases) {
         // Skip the DPP cases: routed sources deliberately cross lanes.
-        uint64_t instruction_flags =
-            flag_cases[size_t(sample * 5) % flag_cases.size()] & 0xffffffffU;
-        Registers<4, Lanes> input = nonuniform_dot_inputs<8, Bf8A, false, Lanes>(sample);
-        auto exec_mask =
-            step == 0 ? ~WaveMask<Lanes>(0) : WaveMask<Lanes>(nonuniform_exec_mask<Lanes>(sample));
+        if (instruction_flags & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) {
+          continue;
+        }
+        ++sample;
+        Registers<4, Lanes> input = nonuniform_dot_inputs<8, Bf8A, false, Lanes, Bf8B>(sample);
+        const auto exec_mask = WaveMask<Lanes>(nonuniform_exec_mask<Lanes>(sample));
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << instruction_flags);
+        expect_exec_mask(
+            input, exec_mask,
+            [&](Registers<4, Lanes> &r, WaveMask<Lanes> mask) {
+              ASSERT_EQ(
+                  call(cpu | semantics, mask, instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2),
+                  RJ_ARITH_SUCCESS);
+            },
+            3);
         expect_lane_isolation(
             input,
             [&](Registers<4, Lanes> &r) {
@@ -57,7 +66,7 @@ template <int Lanes, bool Bf8A, typename Call> void check_fp8_dot_simd(Call call
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing for the supplied entry point.
 template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Call call) {
-  check_fp8_dot_simd<Lanes, Bf8A>(call);
+  check_fp8_dot_simd<Lanes, Bf8A, Bf8B>(call);
   // One captured rounding/invalid-product witness per format pairing (#13691).
   constexpr uint32_t a =
       Bf8A ? (Bf8B ? 0x526563b0U : 0xd2e6da86U) : (Bf8B ? 0x003040feU : 0xd1539ce7U);

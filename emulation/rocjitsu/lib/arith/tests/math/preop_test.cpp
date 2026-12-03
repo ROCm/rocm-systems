@@ -70,18 +70,19 @@ uint64_t reference(int exponent, unsigned selector, unsigned mode, unsigned gues
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases for the supplied entry
 // point.
-template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
+template <int Lanes, bool Gfx12, typename Call>
+void check_preop_inputs(Call call, bool high_banks) {
   Registers<5, Lanes> input;
   std::minstd_rand random;
-  // Derive the exponent and the selector from the lane, not from lane % 32:
-  // a Wave64 that repeated its lower half would let a backend evaluate 32
-  // lanes and copy them. Strides coprime with 2048 and 32 keep every lane's
-  // 2/pi window distinct and reach all 32 selectors.
+  // The broad sweep reaches all 32 selectors with distinct Wave64 halves.
+  // The high-bank pass preserves the original Wave32 exponents and rotates
+  // the upper half's selectors, keeping nonzero results that expose bank reuse.
   for (int lane = 0; lane < Lanes; ++lane) {
     input.v[0][lane] = random_word(random);
-    input.v[1][lane] =
-        (uint32_t((1023 + lane * 33) % 2048) << 20) | (random_word(random) & 0x800fffffU);
-    input.v[2][lane] = uint32_t((lane * 7 + 3) % 32) | 0xdeadbee0U;
+    input.v[1][lane] = (uint32_t((1023 + (high_banks ? lane % 32 : lane) * 33) % 2048) << 20) |
+                       (random_word(random) & 0x800fffffU);
+    input.v[2][lane] =
+        uint32_t(high_banks ? (lane % 32 + lane / 32) % 7 : (lane * 7 + 3) % 32) | 0xdeadbee0U;
   }
   for (auto cpu : supported_cpu_levels()) {
     for (auto semantics : semantics_modes()) {
@@ -132,6 +133,14 @@ template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
       },
       RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_HALF | RJ_ARITH_ALU_CLAMP);
 }
+
+// Keep the all-selector sweep and a nonzero high-bank pass: shared-bank bugs
+// must not hide behind zero results in the out-of-table selector cases.
+template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
+  check_preop_inputs<Lanes, Gfx12>(call, false);
+  check_preop_inputs<Lanes, Gfx12>(call, true);
+}
+
 } // namespace
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases.

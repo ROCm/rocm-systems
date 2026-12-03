@@ -257,8 +257,9 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
               // backend that narrowed one half and duplicated it is visible.
               const uint16_t identities[] = {0, 0x3c00, 0x4000, 0x4400};
               for (int lane = 0; lane < Lanes; ++lane) {
-                input.v[0][lane] = uint32_t(identities[(lane + scenario) % 4]) |
-                                   (uint32_t(identities[(lane + scenario + 1) % 4]) << 16);
+                input.v[0][lane] =
+                    uint32_t(identities[(lane + lane / 16 + scenario) % 4]) |
+                    (uint32_t(identities[(lane + lane / 16 + scenario + 1) % 4]) << 16);
               }
               mode &= ~(RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_A);
             }

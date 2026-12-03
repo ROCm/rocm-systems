@@ -52,10 +52,12 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
   int sample = 0;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      for (int step = 0; step < 3; ++step, ++sample) {
+      for (uint64_t instruction_flags : flag_cases) {
         // Skip the DPP cases: routed sources deliberately cross lanes.
-        uint64_t instruction_flags =
-            flag_cases[size_t(sample * 5) % flag_cases.size()] & 0xffffffffU;
+        if (instruction_flags & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) {
+          continue;
+        }
+        ++sample;
         Registers<4, Lanes> input = nonuniform_dot_inputs<16, Bf16, true, Lanes>(sample);
         uint64_t flags = cpu | semantics | (sample % 2 ? RJ_ARITH_FP16_OVFL : 0);
         if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
@@ -63,8 +65,17 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
         }
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << instruction_flags);
         // Irregular masks: no 16-lane group and no wave64 half repeats another.
-        auto exec_mask =
-            step == 0 ? ~WaveMask<Lanes>(0) : WaveMask<Lanes>(nonuniform_exec_mask<Lanes>(sample));
+        const auto exec_mask = WaveMask<Lanes>(nonuniform_exec_mask<Lanes>(sample));
+        expect_exec_mask(
+            input, exec_mask,
+            [&](Registers<4, Lanes> &r, WaveMask<Lanes> mask) {
+              uint32_t status = 0x80000055U;
+              ASSERT_EQ(
+                  call(flags, mask, instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
+                  RJ_ARITH_SUCCESS);
+              EXPECT_EQ(status, 0x80000055U);
+            },
+            3);
         expect_lane_isolation(
             input,
             [&](Registers<4, Lanes> &r) {

@@ -77,7 +77,8 @@ template <int Lanes, bool Bf16, bool HalfOutput> Registers<4, Lanes> dot2_inputs
 // source. SlotBits selects
 // the factor format: 8 for DOT4/DOT8 byte slots, 16 for packed DOT2 halves.
 // Register 2 is the FP32 accumulator unless HalfAccumulator packs it like a factor.
-template <int SlotBits, bool Alternate, bool HalfAccumulator, int Lanes>
+template <int SlotBits, bool Alternate, bool HalfAccumulator, int Lanes,
+          bool AlternateB = Alternate>
 Registers<4, Lanes> nonuniform_dot_inputs(int sample) {
   static_assert(SlotBits == 8 || SlotBits == 16);
   Registers<4, Lanes> input;
@@ -94,8 +95,9 @@ Registers<4, Lanes> nonuniform_dot_inputs(int sample) {
     } else if constexpr (SlotBits == 8) {
       // Four different FP8/BF8 encodings avoid repeating a single byte slot.
       for (int slot = 0; slot < 4; ++slot) {
-        uint32_t bits = Alternate ? nonuniform_special(kNonuniformBf8Specials, sample, reg + slot)
-                                  : nonuniform_special(kNonuniformFp8Specials, sample, reg + slot);
+        uint32_t bits = (reg == 1 ? AlternateB : Alternate)
+                            ? nonuniform_special(kNonuniformBf8Specials, sample, reg + slot)
+                            : nonuniform_special(kNonuniformFp8Specials, sample, reg + slot);
         word |= bits << (8 * slot);
       }
     } else {
