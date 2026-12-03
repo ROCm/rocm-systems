@@ -203,7 +203,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 581 · build snapshot" aria-label="Stars: 581">581</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 526 · build snapshot" aria-label="Forks: 526">526</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 527 · build snapshot" aria-label="Forks: 527">527</li>
       </ul>
     </div>
   </a>
@@ -256,7 +256,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 581 · build snapshot" aria-label="Stars: 581">581</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 526 · build snapshot" aria-label="Forks: 526">526</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 527 · build snapshot" aria-label="Forks: 527">527</li>
       </ul>
     </div>
   </a>
@@ -3013,6 +3013,17 @@ these bounds and fault-order rules. They are observed on gfx90a with
 <code>s_buffer_atomic_dec_x2</code>. The other operations and CDNA targets are modeled
 the same way by extrapolation, including <code>s_buffer_atomic_cmpswap_x2</code>, whose
 bound covers its 8-byte memory element although SDATA holds 16 bytes.</p>
+<p><strong>Atomicity against the host.</strong> Vector and scalar atomics on this L2 path, and
+PM4 <code>ATOMIC_MEM</code>, apply each update to the backing word as one hardware
+compare-exchange (<code>atomic_update()</code> in <code>vm/amdgpu/atomic_op.h</code>). On host-backed
+memory (KMD USERPTR, GTT and VRAM allocations) an update is therefore atomic
+against CPU atomics on the same word, not only against other simulated
+atomics. The exception is a word whose bytes map to two separate host ranges
+within one GPU page: it is updated in a local copy, atomically only with
+respect to the simulator. Translated-VM and SDMA atomics already use a
+compare-exchange loop on the backing. LDS atomics never touch host memory. An
+atomic lane whose address is not aligned to its size faults without updating
+memory; earlier lanes of a vector atomic apply.</p>
 <p><strong>Cache management instructions:</strong></p>
 <ul>
 <li><code>s_dcache_inv</code> / <code>s_dcache_inv_vol</code> — invalidate the L1 scalar cache</li>
