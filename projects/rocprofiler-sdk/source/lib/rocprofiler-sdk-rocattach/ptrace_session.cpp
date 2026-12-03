@@ -85,6 +85,13 @@ PTraceSession::PTraceSession(int _pid)
 PTraceSession::~PTraceSession() { detach(); }
 
 bool
+PTraceSession::is_finished() const
+{
+    return m_ptrace_signal_handler_state.load(std::memory_order_acquire) ==
+           PTRACE_SIGNAL_HANDLER_STATE_FINAL;
+}
+
+bool
 PTraceSession::is_supported()
 {
     // This file uses x64 assembly which is inherently platform dependent.
@@ -164,14 +171,31 @@ PTraceSession::detach()
         return ROCATTACH_STATUS_ERROR;
     }
 
+    if(is_finished())
+    {
+        auto status = stop_signal_handler();
+        m_state     = PTRACE_SESSION_STATE_DETACHED;
+        return status;
+    }
+
     if(m_state == PTRACE_SESSION_STATE_RUNNING)
     {
         // Must be stopped to use PTRACE_DETACH
-        stop();
+        auto stop_status = stop();
+        if(stop_status == ROCATTACH_STATUS_ERROR_PTRACE_PROCESS_NOT_FOUND)
+        {
+            auto handler_status = stop_signal_handler();
+            m_state             = PTRACE_SESSION_STATE_DETACHED;
+            return handler_status;
+        }
+        if(stop_status != ROCATTACH_STATUS_SUCCESS) return stop_status;
     }
 
     ROCATTACH_CALL(stop_signal_handler());
-    PTRACE_CALL(PTRACE_DETACH, 0UL, 0UL);
+    auto detach_status = ptrace_call(PTRACE_DETACH, 0UL, 0UL);
+    if(detach_status != ROCATTACH_STATUS_SUCCESS &&
+       detach_status != ROCATTACH_STATUS_ERROR_PTRACE_PROCESS_NOT_FOUND)
+        return detach_status;
     m_state = PTRACE_SESSION_STATE_DETACHED;
     ROCP_INFO << "[rocprofiler-sdk-rocattach] Detached from pid " << m_pid;
     return ROCATTACH_STATUS_SUCCESS;
@@ -226,9 +250,9 @@ PTraceSession::stop_signal_handler()
                        << status;
             return status;
         }
-        m_ptrace_signal_handler_thread.join();
         status = m_ptrace_signal_handler_error.load();
     }
+    if(m_ptrace_signal_handler_thread.joinable()) m_ptrace_signal_handler_thread.join();
     return status;
 }
 
