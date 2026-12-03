@@ -96,7 +96,7 @@ The gates run before anything is published:
 | Gate | Checks |
 |---|---|
 | G1 | Only those files changed, the change stays within the size limits, and it adds no line breaks other than `\n` (CR, form feed, U+2028 and the like), which the patch could not carry. |
-| G1b | Per-file content rules. For example, only enumerator rows inside `rdc_field_t`, and fake changes only inside `amdsmi_*` functions. No preprocessor lines, C-style casts to anything but `void` or an arithmetic type, `static_cast` to a pointer other than `void*`, functional casts to the `void*` handle types, `bit_cast`, file or process calls, state kept between calls (static locals other than `static constexpr`, `thread_local`, atomics, the fetcher's data members), code under `#ifdef ENABLE_ESMI_LIB` (the gates do not build it), or other risky tokens. Fake knobs that name files are refused. |
+| G1b | Per-file content rules. For example, only enumerator rows inside `rdc_field_t`, and fake changes only inside `amdsmi_*` functions. No preprocessor lines, C-style casts to anything but `void` or an arithmetic type, `static_cast` or `dynamic_cast` to a pointer other than `void*`, casts to the `void*` handle and function pointer types, type aliases (`typedef`, `using X =`), `decltype`, `union`, `bit_cast`, file or process calls, state kept between calls (static locals other than `static constexpr`, `thread_local`, atomics, the fetcher's data members), code under `#ifdef ENABLE_ESMI_LIB` (the gates do not build it), or other risky tokens. Fake knobs that name files are refused. |
 | G2 | The mapping keeps its style, and each reason is specific. |
 | G3 | The sync check no longer reports the handled metrics. |
 | G4 | No existing enumerator moves. New enumerators are appended and match `rdc_bootstrap.py`. |
@@ -105,7 +105,7 @@ The gates run before anything is published:
 | G7 | Each changed source file compiles (a change to `fake_values.inc` or `rdc_field.data` compiles the files that include it). New code calls nothing new beyond `amdsmi_get_*` and a short allowlist, and no function gains a reference to file, process or network calls. |
 | G8 | The CHANGELOG has one entry for the new fields. |
 | G9 | The agent's summary matches the change. |
-| G10 | The unit tests pass, each new test runs (it may not skip or disable itself) and passes on its own, and each new test fails against the unchanged fetcher and when the fake readings it names change (`DMESYNC_FAKE_SHIFT`). A new test must name the reading (`Gpu0::NAME`) when the fake sets, through `V()`, a struct member that the field's own fetcher code reads (its table row, or a `case` branch that serves no other field); otherwise a test that names no reading (a reading that grows with time, or a block shared with other fields) is listed under Needs validation. |
+| G10 | The unit tests pass, each new test runs (it may not skip or disable itself) and passes on its own, and each new test fails against the unchanged fetcher and when the fake readings it names change (`DMESYNC_FAKE_SHIFT`). A new test must name the reading (`Gpu0::NAME`) when the fake sets, through `V()`, a struct member that the field's own fetcher code reads (its table row, or a `case` branch that serves no other field); otherwise a test that names no reading (a reading that grows with time, or a block shared with other fields) is listed under Needs validation. A test counts for a field when its code (not a string or comment) names the field and one of the field's readings: those the fake reports in what the field's fetcher code reads (any reading, when G10 cannot tell which those are). |
 | G11 | Every existing field reads the same with the base fetcher and fake as with the changed ones: on 4 and 8 GPUs, 2 GPUs of 4 partitions and 1 GPU of 8; with the fetcher's getters returning "not available" values, writing nothing, or failing; and with failing GPU metrics. One entity past the last is read too, one at a time and in a bulk fetch, and the new fields are read first, so state they leave behind shows. A value that changes between two base runs (a counter) must keep one of their statuses and stay within their range. The first read of a field the fetcher reads asynchronously (PCIe throughput) may show the read still running or its result; the second read is compared. |
 
 The compile and test gates (G4, G7, G10, G11) run only after the file checks
@@ -295,9 +295,9 @@ like any other RDC change.
   TheRock CI also compiles the PR. The gates above are the boundary. They do
   not stop address arithmetic or memory bugs in new code, and the cast rules
   are lexical: a pointer can still be formed from an integer without a cast
-  the gates see (through `memcpy`, a type alias or alias template, or
-  `decltype`). Code that gets past them gets the runner: the gateway key while
-  an agent job runs there, and every other secret that runner holds.
+  the gates see (through `memcpy` or another byte copy). Code that gets past
+  them gets the runner: the gateway key while an agent job runs there, and
+  every other secret that runner holds.
 
   Held mode (the default; `RDC_DME_SYNC_AUTO_PUBLISH=true` turns it off) closes
   this: every PR then goes through a person who reads the patch first. Other

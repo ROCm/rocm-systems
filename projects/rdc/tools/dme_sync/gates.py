@@ -35,7 +35,7 @@ TRIPWIRE = frozenset(
     basic_fstream basic_filebuf filebuf wfilebuf wifstream wofstream wfstream tmpfile tmpnam mkstemp
     mkdtemp filesystem FilePath StreamingListener SocketWriter log_call write_log_locked
     load_config_locked parse_rules parse_shifted env_u32 env_int g_log system_clock gettimeofday
-    clock_gettime bit_cast add_pointer add_pointer_t __restrict __restrict__
+    clock_gettime bit_cast add_pointer add_pointer_t __restrict __restrict__ typedef decltype union
     localtime gmtime getpid getppid getuid geteuid gethostname uname""".split()
 )
 CXX_KEYWORDS = frozenset(
@@ -53,10 +53,10 @@ ARITHMETIC_TYPES = frozenset(
     """bool char short int long float double signed unsigned const volatile std size_t ssize_t
     ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t""".split()
 )
-CAST_AFTER = frozenset("return case throw co_return co_yield".split())
+CAST_AFTER = frozenset("return case throw co_return co_yield else do".split())
 POINTER_TYPEDEFS = frozenset(
     """amdsmi_processor_handle amdsmi_socket_handle amdsmi_node_handle amdsmi_cpusocket_handle
-    rdc_handle_t""".split()
+    rdc_handle_t rdc_callback_t rdc_policy_register_callback""".split()
 )
 SAFE_FAKE_CALLS = frozenset(
     "enter enter_global done V lookup_proc lookup_socket poison sentinel fill_sentinel counter_ms now_ms".split()
@@ -569,6 +569,36 @@ def fake_v_members(member: str) -> set[str]:
     return {m for m, rhs in sets if re.search(r"\bV \(", rhs)}
 
 
+def fake_v_readings(member: str) -> dict[str, set[str]]:
+    """The fake readings (NAME of V(kNAME, ...)) a fake member reports: per struct member it sets
+    from them, and under "" all of them."""
+    code = cxx.strip_comments(member)
+    out: dict[str, set[str]] = {"": set(re.findall(r"\bV \( k(\w+)", code))}
+    for m, rhs in re.findall(r"(?:\.|->) (\w+) (?:\[ [^\]]* \] )*= ([^;]*);", code):
+        names = set(re.findall(r"\bV \( k(\w+)", rhs))
+        if names:
+            out.setdefault(m, set()).update(names)
+    return out
+
+
+def field_readings(fetcher: str, fakes: list[dict[str, str]], decision: dict) -> set[str]:
+    """The fake readings the field's fetcher code can report: those of the struct members it
+    reads or, when it reads none (an output parameter), all those its amd-smi calls report.
+    Empty when the fake reports the value some other way."""
+    apis, read = field_reads(fetcher, str(decision.get("rdc_field")))
+    # The declared API too: gpu_metrics fields are read through a helper.
+    apis.add(str((decision.get("source") or {}).get("api_or_counter") or ""))
+    by_member: set[str] = set()
+    by_api: set[str] = set()
+    for api in apis:
+        for members in fakes:
+            reports = fake_v_readings(members.get(api, ""))
+            by_api |= reports[""]
+            for m in read & (set(reports) - {""}):
+                by_member |= reports[m]
+    return by_member or by_api
+
+
 def named_readings(src: str) -> set[str]:
     """The fake readings src names as Gpu0::NAME in code (not in comments or strings)."""
     code = " ".join(
@@ -826,6 +856,15 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
             field_access = member and not called
             if t.text in TRIPWIRE and not field_access:
                 errs.append(f"{where}: '{t.text}' is not allowed")
+            if t.text == "using":
+                # An alias could name a pointer type the cast rules do not know.
+                after = []
+                for _, x in _sig_from(tokens, k + 1):
+                    after.append(x)
+                    if len(after) == 2:
+                        break
+                if len(after) == 2 and after[0].kind == "id" and after[1].text == "=":
+                    errs.append(f"{where}: no type aliases (using {after[0].text} = ...)")
             if t.text in ("static_cast", "dynamic_cast"):
                 target = _cast_target(tokens, k)
                 if "*" in target and target not in (["void", "*"], ["const", "void", "*"]):
@@ -2243,13 +2282,19 @@ def g10_tests(ctx: Ctx) -> Result:
             r.errors.append(f"{t} did not run against the unchanged fetcher")
     if r.errors:
         return r
-    # The fields a test that names readings checks; the rest are judged by the no-reading rule.
+    fakes = [fake_members(ctx.text(s, c.FAKE) or "") for s in ("base", "head")]
+    fetcher = ctx.text("head", c.FETCHER) or ""
+    # The fields each test names in code (not in strings or comments).
+    names = {t: {x.text for x in cxx.tokenize(bodies[t]) if x.kind == "id"} for t in tests}
+    own = {str(d.get("rdc_field")): field_readings(fetcher, fakes, d) for d in amd}
+    # A test checks a field it names when it names one of the field's own readings (any reading,
+    # when the gates cannot find the field's); the other fields get the no-reading rule.
     checked = {
-        str(d.get("rdc_field"))
+        f
         for t in tests
         if readings[t]
-        for d in amd
-        if re.search(rf"\b{re.escape(str(d.get('rdc_field')))}\b", bodies[t])
+        for f, rs in own.items()
+        if f in names[t] and (set(readings[t]) & rs or not rs)
     }
     unchecked = [d for d in amd if str(d.get("rdc_field")) not in checked]
     # A field a test naming no reading reads keeps that test unshifted: list it for a person.
@@ -2257,10 +2302,7 @@ def g10_tests(ctx: Ctx) -> Result:
         d
         for d in amd
         if str(d.get("rdc_field")) in checked
-        and any(
-            not readings[t] and re.search(rf"\b{re.escape(str(d.get('rdc_field')))}\b", bodies[t])
-            for t in tests
-        )
+        and any(not readings[t] and str(d.get("rdc_field")) in names[t] for t in tests)
     ]
     if unshifted:
         r.notes.append(
@@ -2271,15 +2313,13 @@ def g10_tests(ctx: Ctx) -> Result:
     if unchecked:
         # A reading that grows with time (the energy counter) has no Gpu0 constant to compare;
         # one the fake reports from fake_values.inc (V()) does.
-        sides = [fake_members(ctx.text(s, c.FAKE) or "") for s in ("base", "head")]
-        fetcher = ctx.text("head", c.FETCHER) or ""
         served: set[str] = set()
         for d in unchecked:
             apis, read = field_reads(fetcher, str(d.get("rdc_field")))
             # The declared API too: gpu_metrics fields are read through a helper.
             apis.add(str((d.get("source") or {}).get("api_or_counter") or ""))
             for api in apis:
-                for members in sides:
+                for members in fakes:
                     served |= read & fake_v_members(members.get(api, ""))
         if served:
             r.errors.append(

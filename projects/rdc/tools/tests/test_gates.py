@@ -509,6 +509,78 @@ BAD = [
         "      auto h = std::bit_cast<double>(energy_accumulator);\n      (void)h;\n",
         "G1b",
     ),
+    (
+        "a type alias of a pointer",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      using P = char*;\n      long n = 4096;\n      auto p = (P)-n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "typedef",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      typedef char* P;\n      (void)sizeof(P);\n",
+        "G1b",
+    ),
+    (
+        "decltype",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      auto p = (decltype(&energy_accumulator))+0;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a union that turns an integer into a pointer",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      union {\n        uint64_t i;\n        char* p;\n      } u;\n      u.i = 4096;\n      (void)u.p;\n",
+        "G1b",
+    ),
+    (
+        "function pointer typedef cast of an offset",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      auto f = (rdc_callback_t)+energy_accumulator;\n      (void)f;\n",
+        "G1b",
+    ),
+    (
+        "a pointer cast after return",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      if (energy_accumulator == 1) return (char*)nullptr ? RDC_ST_OK : RDC_ST_OK;\n",
+        "G1b",
+    ),
+    (
+        "dynamic_cast to a pointer",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      auto* q = dynamic_cast<std::exception*>(&energy_ex);\n      (void)q;\n",
+        "G1b",
+    ),
+    (
+        "C-style cast to a reference",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 1;\n      auto& r = (char&)n;\n      (void)r;\n",
+        "G1b",
+    ),
     ("syscall", "energy", FETCHER, "after", IN_FETCHER, "      syscall(39);\n", "G1b"),
     (
         "filebuf open",
@@ -905,6 +977,14 @@ EXPECT = {
     "static_cast through void*": "no casts to pointer types other than void*",
     "functional cast to a handle typedef": "no functional casts to amdsmi_processor_handle",
     "bit_cast": "'bit_cast' is not allowed",
+    "a type alias of a pointer": "no type aliases (using P = ...)",
+    "typedef": "'typedef' is not allowed",
+    "decltype": "'decltype' is not allowed",
+    "a union that turns an integer into a pointer": "'union' is not allowed",
+    "function pointer typedef cast of an offset": "no casts to pointer or reference types",
+    "a pointer cast after return": "no casts to pointer or reference types",
+    "dynamic_cast to a pointer": "no casts to pointer types other than void*",
+    "C-style cast to a reference": "no casts to pointer or reference types",
     "syscall": "'syscall' is not allowed",
     "filebuf open": "'filebuf' is not allowed",
     "parenthesized member open": "'open' is not allowed",
@@ -1150,6 +1230,14 @@ GOOD = [
         "      } else if (gpu_index == 1) {\n        energy_accumulator = 2;\n      }\n",
     ),
     (
+        "sizeof of a pointer type",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      size_t width = sizeof(char*);\n      (void)width;\n",
+    ),
+    (
         "arithmetic C-style casts and parenthesized expressions",
         "energy",
         FETCHER,
@@ -1200,7 +1288,7 @@ def test_g1_rejects_files_outside_the_allowlist(s2_cases, tmp_path):
     ]
 
 
-@pytest.mark.parametrize("ch", ["\r", "\x0c", "\u2028"])
+@pytest.mark.parametrize("ch", list(gates.LINE_BREAKS))
 def test_g1_rejects_line_breaks_the_patch_cannot_carry(s2_cases, tmp_path, ch):
     case = s2_cases("energy")
     head = case.fresh_head(tmp_path)
@@ -1928,6 +2016,98 @@ def test_g10_judges_a_test_that_names_no_reading_on_its_own(s2_cases, tmp_path):
     ctx.runner = StubRunner(full=both, alone=both, mutant=failed, shifted=shifted)
     assert gates.validate(ctx, only=("G10",))["G10"]["ok"]
     assert ctx.results.get("needs_validation") == ["RDC_FI_GPU_ENERGY"]
+
+
+def test_g10_counts_a_field_checked_only_by_a_test_of_its_own_reading(s2_cases, tmp_path):
+    # GPU_UTIL reports the fake's GFX_ACTIVITY_PCT. A GPU_UTIL test that compares JPEG's reading
+    # fails when JPEG's reading changes, but it does not check GPU_UTIL's value.
+    case = s2_cases("jpeg")
+    head = case.fresh_head(tmp_path)
+    p = head / TEST
+    at = p.read_text().rindex("}  // namespace")
+    extra = (
+        "TEST(FieldValues, DmeSyncUtil) {\n"
+        "  with_fake({}, [](RdcMetricFetcherImpl& fetcher) {\n"
+        "    rdc_field_value value;\n"
+        "    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);\n"
+        "    EXPECT_NE(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n"
+        "  });\n}\n\n"
+    )
+    p.write_text(p.read_text()[:at] + extra + p.read_text()[at:])
+    summary = json.loads(json.dumps(case.agent))
+    summary["metrics"].append(
+        {
+            "dme": "GPU_UTIL_X",
+            "decision": "implement",
+            "rdc_field": "RDC_FI_GPU_UTIL",
+            "source": {"kind": "direct", "api_or_counter": "amdsmi_get_gpu_metrics_info"},
+        }
+    )
+    name = "FieldValues." + case.field["test_name"]
+    both = f"[       OK ] {name} (1 ms)\n[       OK ] FieldValues.DmeSyncUtil (1 ms)\n"
+    failed = f"[  FAILED  ] {name} (1 ms)\n[  FAILED  ] FieldValues.DmeSyncUtil (1 ms)\n"
+    shifted = {"passed": False, "log": failed, "timed_out": False}
+    ctx = case.ctx(head=head, summary=summary)
+    ctx.runner = StubRunner(full=both, alone=both, mutant=failed, shifted=shifted)
+    res = gates.validate(ctx, only=("G10",))
+    assert any("average_gfx_activity" in e for e in errors(res, "G10")), res["G10"]
+    # Comparing its own reading checks it.
+    edit(
+        head,
+        TEST,
+        "EXPECT_NE(value.value.l_int, Gpu0::JPEG_BUSY_PCT);",
+        "EXPECT_EQ(value.value.l_int, Gpu0::GFX_ACTIVITY_PCT);",
+    )
+    ctx = case.ctx(head=head, summary=summary)
+    ctx.runner = StubRunner(full=both, alone=both, mutant=failed, shifted=shifted)
+    res = gates.validate(ctx, only=("G10",))
+    assert res["G10"]["ok"], res["G10"]
+    assert ctx.runner.shift == {
+        name: ["JPEG_BUSY_PCT"],
+        "FieldValues.DmeSyncUtil": ["GFX_ACTIVITY_PCT"],
+    }
+    assert not ctx.results.get("needs_validation")
+
+
+def test_g10_does_not_count_a_field_named_only_in_a_string(s2_cases, tmp_path):
+    # The GPU_UTIL test names no reading. The JPEG test naming GPU_UTIL in a message only does
+    # not make it a GPU_UTIL test: G10 still asks for a comparison with the fake's reading.
+    case = s2_cases("jpeg")
+    head = case.fresh_head(tmp_path)
+    p = head / TEST
+    at = p.read_text().rindex("}  // namespace")
+    extra = (
+        "TEST(FieldValues, DmeSyncUtil) {\n"
+        "  with_fake({}, [](RdcMetricFetcherImpl& fetcher) {\n"
+        "    rdc_field_value value;\n"
+        "    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);\n"
+        "    EXPECT_GE(value.value.l_int, 0);\n"
+        "  });\n}\n\n"
+    )
+    p.write_text(p.read_text()[:at] + extra + p.read_text()[at:])
+    edit(
+        head,
+        TEST,
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        '    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT) << "not RDC_FI_GPU_UTIL";\n',
+    )
+    summary = json.loads(json.dumps(case.agent))
+    summary["metrics"].append(
+        {
+            "dme": "GPU_UTIL_X",
+            "decision": "implement",
+            "rdc_field": "RDC_FI_GPU_UTIL",
+            "source": {"kind": "direct", "api_or_counter": "amdsmi_get_gpu_metrics_info"},
+        }
+    )
+    name = "FieldValues." + case.field["test_name"]
+    both = f"[       OK ] {name} (1 ms)\n[       OK ] FieldValues.DmeSyncUtil (1 ms)\n"
+    failed = f"[  FAILED  ] {name} (1 ms)\n[  FAILED  ] FieldValues.DmeSyncUtil (1 ms)\n"
+    shifted = {"passed": False, "log": f"[  FAILED  ] {name} (1 ms)\n", "timed_out": False}
+    ctx = case.ctx(head=head, summary=summary)
+    ctx.runner = StubRunner(full=both, alone=both, mutant=failed, shifted=shifted)
+    res = gates.validate(ctx, only=("G10",))
+    assert any("average_gfx_activity" in e for e in errors(res, "G10")), res["G10"]
 
 
 def test_g10_lists_a_field_when_the_target_fake_cannot_shift(s2_cases):
