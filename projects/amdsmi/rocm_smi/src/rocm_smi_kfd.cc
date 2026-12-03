@@ -23,8 +23,10 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -403,16 +405,95 @@ static int ScanProcForKfdPids(rsmi_process_info_t* procs, uint32_t num_allocated
   return 0;
 }
 
+// A process's GPUs as GetLocalProcessGPUs() last read them, with its start
+// time, which tells a process from a later one that reuses its PID.
+struct LocalGpusEntry {
+  uint64_t start_time = 0;
+  std::chrono::steady_clock::time_point read_at;
+  std::unordered_set<uint64_t> gpus;
+};
+
+// The GPUs of this PID namespace's processes by PID. Never destroyed, like
+// AltContextIndex().
+struct LocalGpusMemo {
+  std::mutex mtx;  // Guards entries. No other lock is taken while it is held.
+  std::unordered_map<uint32_t, LocalGpusEntry> entries;
+};
+
+static LocalGpusMemo& LocalGpus() {
+  static auto& memo = *new LocalGpusMemo();
+  return memo;
+}
+
+// The start time of process `pid` (field 22 of /proc/<pid>/stat, in clock
+// ticks since boot), or nullopt where it cannot be read.
+static std::optional<uint64_t> ReadProcessStartTime(uint32_t pid) {
+  const std::string path = std::string(ProcPathRoot()) + "/" + std::to_string(pid) + "/stat";
+  std::ifstream file(path);
+  std::string stat;
+  if (!std::getline(file, stat)) {
+    return std::nullopt;
+  }
+  // The command name, field 2, is in parentheses and may hold any character,
+  // so the fields are counted from the last ')'. The start time is the 20th
+  // after it.
+  constexpr int kFieldsBeforeStartTime = 19;
+  size_t pos = stat.rfind(')');
+  for (int field = 0; pos != std::string::npos && field <= kFieldsBeforeStartTime; ++field) {
+    pos = stat.find(' ', pos + 1);
+  }
+  if (pos == std::string::npos) {
+    return std::nullopt;
+  }
+  const char* first = stat.data() + pos + 1;
+  const char* last = stat.data() + stat.size();
+  uint64_t start_time = 0;
+  const auto [ptr, ec] = std::from_chars(first, last, start_time);
+  if (ec != std::errc() || ptr == first || (ptr != last && *ptr != ' ')) {
+    return std::nullopt;
+  }
+  return start_time;
+}
+
 // The GPUs, by KFD id, that process `pid` of this PID namespace uses: those it
 // created queues on or, if none is found, those whose render node it holds
 // open. A process without /dev/kfd open, or that exits during the read, uses
 // none.
+//
+// A listing of one GPU's processes asks for each process's GPUs, so a sweep
+// over G GPUs would parse each process's maps G times. A read is therefore
+// reused for kTtl, as KfdAltContextRootDirsForPid() reuses its listing: a
+// queue a process creates meanwhile shows up to kTtl later. A process whose
+// start time cannot be read is read every time.
 static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus) {
+  constexpr std::chrono::milliseconds kTtl{500};
+  const std::optional<uint64_t> start_time = ReadProcessStartTime(pid);
+  LocalGpusMemo& memo = LocalGpus();
+  if (start_time.has_value()) {
+    std::lock_guard<std::mutex> lock(memo.mtx);
+    const auto it = memo.entries.find(pid);
+    if (it != memo.entries.end() && it->second.start_time == *start_time &&
+        std::chrono::steady_clock::now() - it->second.read_at <= kTtl) {
+      gpus->insert(it->second.gpus.begin(), it->second.gpus.end());
+      return 0;
+    }
+  }
   LocalGpuUse use;
   const int err = ReadLocalGpuUse(pid, LocalGpuRead::kQueues, &use);
   if (err == ENOENT || err == ESRCH) return 0;
   if (err != 0) return err;
-  if (use.has_kfd()) gpus->merge(use.queues.empty() ? use.held : use.queues);
+  std::unordered_set<uint64_t> used;
+  if (use.has_kfd()) used = use.queues.empty() ? use.held : use.queues;
+  gpus->insert(used.begin(), used.end());
+  if (start_time.has_value()) {
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lock(memo.mtx);
+    // Drop the reads that are too old to reuse, such as those of exited processes.
+    for (auto it = memo.entries.begin(); it != memo.entries.end();) {
+      it = now - it->second.read_at > kTtl ? memo.entries.erase(it) : std::next(it);
+    }
+    memo.entries[pid] = LocalGpusEntry{*start_time, now, std::move(used)};
+  }
   return 0;
 }
 
@@ -786,8 +867,11 @@ void SetKFDProcPathRootForTesting(const char* path) {
 
 void SetProcPathRootForTesting(const char* path) {
   g_proc_path_root_override.store(path);
-  // The namespace was read from the previous /proc.
+  // The namespace and the processes' GPUs were read from the previous /proc.
   g_pid_namespace_cache.store(0, std::memory_order_relaxed);
+  LocalGpusMemo& memo = LocalGpus();
+  std::lock_guard<std::mutex> lock(memo.mtx);
+  memo.entries.clear();
 }
 
 // Rebuilds the index from the root `names` listed at `listed_at`, unless it

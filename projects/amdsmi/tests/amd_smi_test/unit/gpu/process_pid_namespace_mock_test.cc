@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +36,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
@@ -186,17 +188,21 @@ class MockPidNamespace {
                           std::to_string(vram_kib) +
                           " KiB\ndrm-memory-gtt:\t2 MiB\ndrm-memory-cpu:\t3 KiB\n");
     }
-    std::string maps = "55d0c0000000-55d0c0001000 r-xp 00000000 08:02 131 /usr/bin/app\n";
-    if (doorbell_gpu != 0) {
-      const uint64_t offset = (uint64_t{3} << 62) | (doorbell_gpu << 46);
-      char line[128];
-      snprintf(line, sizeof(line),
-               "7f0000000000-7f0000002000 rw-s %" PRIx64 " %02x:%02x %" PRIu64 " /dev/kfd\n",
-               offset, files_.kfd.fs_major, files_.kfd.fs_minor, files_.kfd.inode);
-      maps += line;
-    }
-    proc_.WriteFile(dir + "/maps", maps);
+    proc_.WriteFile(dir + "/maps", Maps(doorbell_gpu));
     kfd_.WriteFile(dir + "/vram_" + std::to_string(kKfdGpuId), "7\n");
+  }
+
+  // Moves process `pid`'s queue doorbell to the GPU of KFD id `doorbell_gpu`.
+  void MoveQueue(uint32_t pid, uint64_t doorbell_gpu) {
+    proc_.WriteFile(std::to_string(pid) + "/maps", Maps(doorbell_gpu));
+  }
+
+  // Writes process `pid`'s /proc/<pid>/stat with the start time `start_time`,
+  // after a command name holding ") ", which the stat line does not escape.
+  void WriteStartTime(uint32_t pid, uint64_t start_time) {
+    proc_.WriteFile(std::to_string(pid) + "/stat",
+                    std::to_string(pid) + " (app) x) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 " +
+                        "1 0 " + std::to_string(start_time) + " 0 0\n");
   }
 
   // Makes <proc>/<entry> a link to `target`, in place of what is there.
@@ -206,6 +212,21 @@ class MockPidNamespace {
   }
 
  private:
+  // A process's maps, with a queue doorbell of the GPU of KFD id `doorbell_gpu`
+  // mapped from its /dev/kfd unless that id is 0.
+  std::string Maps(uint64_t doorbell_gpu) const {
+    std::string maps = "55d0c0000000-55d0c0001000 r-xp 00000000 08:02 131 /usr/bin/app\n";
+    if (doorbell_gpu != 0) {
+      const uint64_t offset = (uint64_t{3} << 62) | (doorbell_gpu << 46);
+      char line[128];
+      snprintf(line, sizeof(line),
+               "7f0000000000-7f0000002000 rw-s %" PRIx64 " %02x:%02x %" PRIu64 " /dev/kfd\n",
+               offset, files_.kfd.fs_major, files_.kfd.fs_minor, files_.kfd.inode);
+      maps += line;
+    }
+    return maps;
+  }
+
   GpuFiles files_;
   FakeSysfsTree proc_;
   FakeSysfsTree kfd_;
@@ -308,6 +329,53 @@ TEST(GpuUnit, PidNamespaceProcessGpusComeFromQueuesThenRenderNodes) {
   EXPECT_EQ(gpus_of(kNodeThere), std::vector<uint32_t>{ns.other_index()});
   EXPECT_EQ(gpus_of(kQueueHereNodeThere), this_gpu);
   EXPECT_EQ(gpus_of(kUnknownQueueNodeHere), this_gpu);
+}
+
+TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  constexpr uint32_t kPid = 4313;
+  constexpr uint32_t kNoStartTime = 4314;
+  ns.AddProcess(kPid, true, Node::kNone, kKfdGpuId);
+  ns.WriteStartTime(kPid, 1000);
+  ns.AddProcess(kNoStartTime, true, Node::kNone, kKfdGpuId);
+
+  auto gpus_of = [](uint32_t pid) {
+    std::vector<uint32_t> indices(8);
+    auto count = static_cast<uint32_t>(indices.size());
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(pid, indices.data(), &count),
+              AMDSMI_STATUS_SUCCESS)
+        << "pid " << pid;
+    indices.resize(std::min<size_t>(count, indices.size()));
+    return indices;
+  };
+  const std::vector<uint32_t> this_gpu{ns.index()};
+  const std::vector<uint32_t> other_gpu{ns.other_index()};
+  ASSERT_EQ(gpus_of(kPid), this_gpu);
+  ASSERT_EQ(gpus_of(kNoStartTime), this_gpu);
+  const auto first_read = std::chrono::steady_clock::now();
+
+  // Both queues move to the other GPU. The process with a start time keeps the
+  // GPUs read a moment ago; the one without is read again.
+  ns.MoveQueue(kPid, kOtherKfdGpuId);
+  ns.MoveQueue(kNoStartTime, kOtherKfdGpuId);
+  EXPECT_EQ(gpus_of(kPid), this_gpu) << "read again "
+                                     << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now() - first_read)
+                                            .count()
+                                     << " ms after the first read";
+  EXPECT_EQ(gpus_of(kNoStartTime), other_gpu);
+
+  // A process of a later start time, which reuses the PID, is read again.
+  ns.WriteStartTime(kPid, 2000);
+  EXPECT_EQ(gpus_of(kPid), other_gpu);
+
+  // So is the same process once the read is half a second old.
+  ns.MoveQueue(kPid, kKfdGpuId);
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  EXPECT_EQ(gpus_of(kPid), this_gpu);
 }
 
 TEST(GpuUnit, PidNamespaceProcessListsHoldTheGpuProcesses) {
