@@ -122,7 +122,6 @@ RCCL_PARAM(DdaLL128Threshold, "DDA_LL128_THRESHOLD", kDdaThresholdUnset);
 RCCL_PARAM(DdaBc, "DDA_BC", kDdaThresholdUnset);
 // Development only: lets Broadcast LL run on the single-node IPC DDA path (e.g. gfx950).
 RCCL_PARAM(DdaBcAllowIpc, "DDA_BC_ALLOW_IPC", 0);
-// Single-node Broadcast Ring LL ceiling in total bytes: -1 = arch table, 0 = tuning model, > 0 = this ceiling.
 // When set, bypass the per-arch tuning table entirely and use base-commit
 // env-var defaults for all thresholds (DDA, CE, symMaxR2).  Useful for
 // isolating arch-table effects without rebuilding.
