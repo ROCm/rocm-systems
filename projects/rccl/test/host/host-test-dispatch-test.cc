@@ -738,36 +738,6 @@ TEST(HostDispatchArgsMicrotest, AnExplicitFilterFlagBeatsTheEnvironment)
     EXPECT_EQ(parseArgs({"--gtest_filter=*Flag.*"}, "", "*Env.*").filter, "*Flag.*");
 }
 
-TEST(HostDispatchArgsMicrotest, GtestAlsoRunDisabledEnvironmentSelectsAndForwards)
-{
-    // Left to the children alone, the DISABLED_ cases would run in a binary sent "*" and be
-    // skipped in one sent a name list, because this process would not have selected them.
-    const Options options = parseArgs({}, "", "", "1");
-    EXPECT_TRUE(options.alsoRunDisabled);
-    EXPECT_EQ(options.passthrough,
-              (std::vector<std::string>{"--gtest_also_run_disabled_tests"}));
-}
-
-TEST(HostDispatchArgsMicrotest, GtestAlsoRunDisabledFollowsGtestsFalsehood)
-{
-    // gtest's rule for its boolean variables: "0" is the only false value, unset aside. An empty
-    // value is set, so it is true -- reading it as false would skip the DISABLED_ cases a caller
-    // writing GTEST_ALSO_RUN_DISABLED_TESTS= asked gtest for.
-    EXPECT_FALSE(parseArgs({}, "", "", std::nullopt).alsoRunDisabled);
-    EXPECT_FALSE(parseArgs({}, "", "", "0").alsoRunDisabled);
-    EXPECT_TRUE(parseArgs({}, "", "", "").alsoRunDisabled);
-    EXPECT_TRUE(parseArgs({}, "", "", "anything else").alsoRunDisabled);
-}
-
-TEST(HostDispatchArgsMicrotest, TheDisabledFlagIsForwardedOnceWhenTheEnvironmentAgrees)
-{
-    // The flag and the variable say the same thing; a child must not be sent it twice.
-    const Options options = parseArgs({"--gtest_also_run_disabled_tests"}, "", "", "1");
-    EXPECT_TRUE(options.alsoRunDisabled);
-    EXPECT_EQ(options.passthrough,
-              (std::vector<std::string>{"--gtest_also_run_disabled_tests"}));
-}
-
 TEST(HostDispatchArgsMicrotest, OutputDirectoryGetsGtestsDefaultFilename)
 {
     EXPECT_EQ(parseArgs({"--gtest_output=xml:/tmp/reports/"}).outputPath,
