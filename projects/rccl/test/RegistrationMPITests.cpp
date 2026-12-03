@@ -1768,8 +1768,9 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
         << "NET proxy registration did not complete on any rank of at least one node";
     if (netDone) {
         ASSERT_NE(reg->netHandleHead, nullptr);
+        // The core's own walk, committed once NET registration succeeds; the plugin's MRs are not visible here.
         ASSERT_EQ(reg->rcclNet.nSegments, kMappedSegments)
-            << "NET proxy must register one segment per mapping the range touches (3)";
+            << "core segment count committed with the NET registration must be the 3 mappings the range touches";
     }
 }
 
