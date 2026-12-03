@@ -785,7 +785,12 @@ hipFileError_t hipFileBatchIOSetUp(hipFileBatchHandle_t *batch_idp, unsigned max
  * @ingroup batch
  *
  * @param [in]     batch_idp     \batch_handle_param
- * @param [in]     nr            Number of batch IO requests to submit
+ * @param [in]     nr            Number of batch IO requests to submit. Together with the
+ *                               requests already submitted whose events have not been
+ *                               returned by hipFileBatchIOGetStatus(), this cannot exceed
+ *                               the `max_nr` passed to hipFileBatchIOSetUp(); otherwise,
+ *                               no request is submitted and the call returns
+ *                               `hipFileBatchFull`.
  * @param [in]     iocbp         An array of `nr` batch IO requests to submit to the GPU.
  *                               Data will be read into or written from the buffer specified in
  *                               each request.

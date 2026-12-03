@@ -132,6 +132,7 @@ util::Result SoC::add_xcd(amdgpu::Xcd *xcd, util::DiagnosticEmitter emit_error) 
   // standalone default store. The XCD's CUs are already attached by this point.
   [[maybe_unused]] const util::Result wired = xcd->adopt_gws_store(gws_device_);
   assert(wired.succeeded() && "XCDs must accept the SoC's GWS store before execution");
+  xcd->set_xcc_id(static_cast<uint32_t>(xcds_.size()));
   xcds_.push_back(xcd);
   return util::Result::success();
 }
@@ -291,6 +292,7 @@ util::Result SoC::configure(const Config &config, util::DiagnosticEmitter emit_e
       }
       xcd_ptr->l2_cache()->set_legacy_maintenance_vm(&gpu_vm_);
       xcd_ptr->l2_cache()->set_gpu_vm(&gpu_vm_);
+      xcd_ptr->set_xcc_id(i);
       xcds_.push_back(xcd_ptr.get());
       add_child(std::move(xcd_ptr));
     }
@@ -306,6 +308,7 @@ util::Result SoC::configure(const Config &config, util::DiagnosticEmitter emit_e
       }
       xcd_ptr->l2_cache()->set_legacy_maintenance_vm(&gpu_vm_);
       xcd_ptr->l2_cache()->set_gpu_vm(&gpu_vm_);
+      xcd_ptr->set_xcc_id(i);
       xcds_.push_back(xcd_ptr.get());
       add_child(std::move(xcd_ptr));
     }
