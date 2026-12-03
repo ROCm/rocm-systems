@@ -4114,6 +4114,74 @@
         }
       ]
     },
+    "gin_put_queue_wrap": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_GIN_PROXY_QUEUE_SIZE": "64"
+      },
+      "tests": [
+        {
+          "name": "Put_QueueWrap_TwoNode",
+          "test_filter": "GinMPIDeviceTests.Put_QueueWrap_TwoNode"
+        }
+      ]
+    },
+    "gin_put_large_tail": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "Put_LargeChunkTail_TwoNode",
+          "test_filter": "GinMPIDeviceTests.Put_LargeChunkTail_TwoNode"
+        }
+      ]
+    },
+    "gin_composite_lsa_barrier": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "RCCL_ENABLE_INTRANET": "1"
+      },
+      "tests": [
+        {
+          "name": "BarrierSession_CompositeLsaOnly",
+          "test_filter": "GinMPIDeviceTests.BarrierSession_CompositeLsaOnly"
+        }
+      ]
+    },
     "gin_device_get_flush": {
       "extends": "default",
       "is_gtest": true,
@@ -4852,6 +4920,24 @@
       "name": "GIN Device MPI - Get/Flush Visibility (1 MiB post cap)",
       "description": "GIN get/flush tests with RCCL_IB_MAX_MSG_SIZE=1 MiB",
       "config": "gin_device_get_flush_max_msg",
+      "enabled": true
+    },
+    {
+      "name": "GIN Put - Queue Wrap",
+      "description": "Check data and completion counts across a 64-entry proxy queue",
+      "config": "gin_put_queue_wrap",
+      "enabled": true
+    },
+    {
+      "name": "GIN Put - Large Chunk Tail",
+      "description": "Check one put larger than 1 GiB with an unaligned tail",
+      "config": "gin_put_large_tail",
+      "enabled": true
+    },
+    {
+      "name": "GIN Composite Barrier - LSA Only",
+      "description": "Check LSA peer visibility through the composite barrier",
+      "config": "gin_composite_lsa_barrier",
       "enabled": true
     }
   ]

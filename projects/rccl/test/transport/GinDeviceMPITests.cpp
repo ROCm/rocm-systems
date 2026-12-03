@@ -730,6 +730,8 @@ class GinMPIDeviceTests : public MPITestBase {
   void runBarrierFenceVisibility(BarrierFenceOperation operation, bool allContexts, bool defaultFence,
                                  int nodes = 1, bool coopAny = false);
   void runBarrierSessionVisibility(ncclGinConnectionType_t connectionType);
+  void runLsaBarrierVisibility(bool composite);
+  void runProxyPutBoundaries(size_t putBytes, int puts, bool wrapQueue);
 
   // Set by the GIN_PROXY_NTHREADS tests. runPutWaitRoundTrip asserts the
   // connected value after its own ncclDevCommCreate, which is the call that
@@ -2439,8 +2441,10 @@ GinSymmetricSetupStatus prepareGinSymmetricBuffers(GinSymmetricBuffers* b, ncclC
   if (st.nccl != ncclSuccess) { st.step = "ncclCommWindowRegister src"; return st; }
   st.nccl = ncclCommWindowRegister(comm, b->dDst, bytes, &b->dstWin, NCCL_WIN_COLL_SYMMETRIC);
   if (st.nccl != ncclSuccess) { st.step = "ncclCommWindowRegister dst"; return st; }
-  st.hip = hipMemcpy(b->dSrc, hostSrc, bytes, hipMemcpyHostToDevice);
-  if (st.hip != hipSuccess) { st.step = "hipMemcpy src"; return st; }
+  if (hostSrc) {
+    st.hip = hipMemcpy(b->dSrc, hostSrc, bytes, hipMemcpyHostToDevice);
+    if (st.hip != hipSuccess) { st.step = "hipMemcpy src"; return st; }
+  }
   st.hip = hipMemset(b->dDst, 0, bytes);
   if (st.hip != hipSuccess) { st.step = "hipMemset dst"; return st; }
   st.hip = hipMemset(b->dError, 0, sizeof(int));
@@ -2476,11 +2480,13 @@ void GinMPIDeviceTests::runBarrierFenceVisibility(
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2,
                                  /*require_power_of_two=*/false, nodes, nodes))
     GTEST_SKIP() << "Requires exactly 2 ranks on " << nodes << " node(s)";
-  for (auto check : {intranetReason, anvilSingleNodeReason}) {
-    local = check();
-    if (auto reason = mpiCoordinatedSkipReason(!local.empty(), local.c_str()); !reason.empty())
-      GTEST_SKIP() << reason;
-  }
+  // Placement is already collective. Avoid a node split that only Anvil ranks
+  // would enter if ranks received different backend settings.
+  local = intranetReason();
+  if (local.empty() && nodes > 1 && requestedGinType() == NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
+    local = "Anvil SDMA requires a single-node placement";
+  if (auto reason = mpiCoordinatedSkipReason(!local.empty(), local.c_str()); !reason.empty())
+    GTEST_SKIP() << reason;
 
   ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
   SKIP_IF_GIN_UNSUPPORTED();
@@ -3436,22 +3442,23 @@ TEST_F(GinMPIDeviceTests, Barrier_WorldMultiIndex) {
   MPI_Barrier(MPI_COMM_WORLD);
 }
 
-// Direct tests for ncclBarrierSession (barrier.h), separate from the alltoall
-// kernels that use it incidentally: BarrierSession_LsaOnly (LSA-only subset,
-// ncclTeamTagLsa, no GIN) and BarrierSession_Hybrid (world-team: inner LSA +
-// outer rail-GIN).
-
 // LSA-team collective for the LSA-only subset. Each round every rank stamps the
 // iteration into its slot of each peer's window, barriers, then checks all
 // peers' stamps are visible. acq_rel publishes our writes and acquires theirs;
 // a broken barrier leaves a stale slot in dErr (or deadlocks on a broken epoch).
+template <bool Composite>
 __global__ void barrierSessionLsaKernel(
     ncclWindow_t win, size_t off, int iters, int* dErr,
     struct ncclDevComm devComm) {
-  // Dedicated LSA barrier session reads comm.lsaBarrier (sized by reqs.lsaBarrierCount, no GIN); the composite
-  // ncclBarrierSession(ncclTeamTagLsa) reads the 0-sized comm.hybridLsaBarrier and overruns for LSA teams >2 ranks.
-  ncclLsaBarrierSession<ncclCoopCta> bar{
-      ncclCoopCta(), devComm, ncclTeamTagLsa(), /*index=*/blockIdx.x};
+  auto bar = [&]() {
+    if constexpr (Composite) {
+      return ncclBarrierSession<ncclCoopCta>{
+          ncclCoopCta(), ncclTeamTagLsa(), devComm, /*index=*/blockIdx.x};
+    } else {
+      return ncclLsaBarrierSession<ncclCoopCta>{
+          ncclCoopCta(), devComm, ncclTeamTagLsa(), /*index=*/blockIdx.x};
+    }
+  }();
   ncclTeam lsa = ncclTeamLsa(devComm);
   int* myBuf = static_cast<int*>(ncclGetLocalPointer(win, off));
   for (int it = 1; it <= iters; ++it) {
@@ -3474,11 +3481,12 @@ __global__ void barrierSessionLsaKernel(
   }
 }
 
-// Exercises the LSA-only subset in isolation. Needs symmetric memory and >=2
-// ranks co-located on a node; it does NOT require the GIN proxy, so it gates on
-// cuMem + a node-local size check rather than the full GIN prerequisites.
-TEST_F(GinMPIDeviceTests, BarrierSession_LsaOnly) {
-  if (auto reason = cuMemReason(); !reason.empty())
+void GinMPIDeviceTests::runLsaBarrierVisibility(bool composite) {
+  std::string local = cuMemReason();
+  if (composite && local.empty()) local = ginEnvDisabledReason();
+  if (composite && local.empty() && requestedGinType() != NCCL_NET_DEVICE_GIN_PROXY)
+    local = "Composite barrier resources require the GIN proxy backend (NCCL_GIN_TYPE=2)";
+  if (auto reason = mpiCoordinatedSkipReason(!local.empty(), local.c_str()); !reason.empty())
     GTEST_SKIP() << reason;
 
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
@@ -3489,7 +3497,13 @@ TEST_F(GinMPIDeviceTests, BarrierSession_LsaOnly) {
     GTEST_SKIP() << "Requires a uniform placement with >=" << kMinLsaRanksPerNode
                  << " ranks per node";
 
-  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  if (composite) {
+    local = intranetReason();
+    if (auto reason = mpiCoordinatedSkipReason(!local.empty(), local.c_str()); !reason.empty())
+      GTEST_SKIP() << reason;
+  }
+  ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+  if (composite) { SKIP_IF_GIN_UNSUPPORTED(); }
   ncclComm_t  comm   = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
 
@@ -3498,15 +3512,26 @@ TEST_F(GinMPIDeviceTests, BarrierSession_LsaOnly) {
   ASSERT_GE(nRanks, 2);
   ASSERT_LE(nRanks, 8);
 
-  // LSA-only path: start from the plain initializer (GIN disabled) and ask only
-  // for the inner LSA barrier pool, so ncclDevCommCreate does not activate GIN.
+  // The composite session uses hybridLsaBarrier. Its generic resource pool
+  // requires GIN setup even though this kernel uses only the LSA team.
   ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
-  reqs.lsaBarrierCount = 1;
+  if (composite) {
+    reqs = defaultGinReqs();
+    reqs.barrierCount = 1;
+  } else {
+    reqs.lsaBarrierCount = 1;
+  }
   ncclDevComm devComm{};
   ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &reqs, &devComm));
   auto devCommCleanup = makeScopeGuard([&]() {
     (void)ncclDevCommDestroy(comm, &devComm);
   });
+
+  if (auto reason = mpiCoordinatedSkipReason(devComm.lsaSize < 2, "Requires at least two LSA peers");
+      !reason.empty())
+    GTEST_SKIP() << reason;
+  ASSERT_MPI_EQ(composite ? 1 : 0, devComm.hybridLsaBarrier.nBarriers);
+  ASSERT_MPI_EQ(composite ? 0 : 1, devComm.lsaBarrier.nBarriers);
 
   // One int slot per possible LSA peer (<= nRanks). Symmetric window so peers
   // can store into our buffer via ncclGetLsaPointer.
@@ -3538,14 +3563,27 @@ TEST_F(GinMPIDeviceTests, BarrierSession_LsaOnly) {
   MPI_Barrier(MPI_COMM_WORLD);
 
   // Collective: every rank runs the same kernel on its node's LSA team.
-  barrierSessionLsaKernel<<<1, 64, 0, stream>>>(win, /*off=*/0, kIters, dErr, devComm);
-  ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+  if (composite) {
+    barrierSessionLsaKernel<true><<<1, 64, 0, stream>>>(win, /*off=*/0, kIters, dErr, devComm);
+  } else {
+    barrierSessionLsaKernel<false><<<1, 64, 0, stream>>>(win, /*off=*/0, kIters, dErr, devComm);
+  }
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/30));
 
   int hErr = 0;
   ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&hErr, dErr, sizeof(int), hipMemcpyDeviceToHost));
   ASSERT_EQ(0, hErr) << "LSA barrier failed to make a peer's write visible at iteration " << hErr;
 
   MPI_Barrier(MPI_COMM_WORLD);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierSession_LsaOnly) {
+  runLsaBarrierVisibility(/*composite=*/false);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierSession_CompositeLsaOnly) {
+  runLsaBarrierVisibility(/*composite=*/true);
 }
 
 #ifdef ENABLE_ROCSHMEM_GIN
@@ -6121,6 +6159,116 @@ TEST_F(GinMPIDeviceTests, LargeBuffer_Sweep) {
       }
     }
   }
+}
+
+// Include high offset bits so a wrong chunk offset cannot repeat the pattern.
+__device__ uint8_t proxyPutPattern(size_t offset) {
+  return static_cast<uint8_t>(1 + ((offset ^ (offset >> 8) ^ (offset >> 20)) % 251));
+}
+
+__global__ void fillProxyPutSource(uint8_t* src, size_t bytes) {
+  for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < bytes; i += gridDim.x * blockDim.x)
+    src[i] = proxyPutPattern(i);
+}
+
+__global__ void proxyPutBoundaryKernel(ncclWindow_t srcWin, ncclWindow_t dstWin,
+                                      size_t offset, size_t putBytes, int puts, ncclDevComm devComm) {
+  ncclGin gin{devComm, /*ginContext=*/0};
+  if (devComm.rank == 0) {
+    if (threadIdx.x == 0) {
+      for (int i = 0; i < puts; ++i) {
+        const size_t begin = offset + static_cast<size_t>(i) * putBytes;
+        gin.put(ncclTeamWorld(devComm), /*peer=*/1, dstWin, begin, srcWin, begin, putBytes,
+                ncclGin_SignalInc{/*signal=*/0}, ncclGin_CounterInc{/*counter=*/0});
+      }
+    }
+    gin.waitCounter(ncclCoopCta(), /*counter=*/0, puts);
+    gin.flush(ncclCoopCta());
+  } else {
+    gin.waitSignal(ncclCoopCta(), /*signal=*/0, puts);
+  }
+}
+
+__global__ void checkProxyPutResult(const uint8_t* dst, size_t bytes, size_t offset,
+                                   size_t payloadBytes, int puts, int* error, ncclDevComm devComm) {
+  ncclGin gin{devComm, /*ginContext=*/0};
+  if (blockIdx.x == 0 && threadIdx.x == 0) {
+    const uint64_t completed = devComm.rank == 0 ? gin.readCounter(0) : gin.readSignal(0);
+    if (completed != static_cast<uint64_t>(puts)) atomicCAS(error, 0, -1);
+  }
+  if (devComm.rank != 1) return;
+  for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < bytes; i += gridDim.x * blockDim.x) {
+    const uint8_t expected = i >= offset && i < offset + payloadBytes ? proxyPutPattern(i) : 0;
+    if (dst[i] != expected) atomicCAS(error, 0, static_cast<int>(i + 1));
+  }
+}
+
+void GinMPIDeviceTests::runProxyPutBoundaries(size_t putBytes, int puts, bool wrapQueue) {
+  std::string local = ginEnvDisabledReason();
+  if (local.empty()) local = cuMemReason();
+  if (local.empty() && requestedGinType() != NCCL_NET_DEVICE_GIN_PROXY)
+    local = "Requires the GIN proxy backend (NCCL_GIN_TYPE=2)";
+  const char* queueSize = std::getenv("NCCL_GIN_PROXY_QUEUE_SIZE");
+  if (local.empty() && wrapQueue && (!queueSize || std::strcmp(queueSize, "64") != 0))
+    local = "Queue wrap test requires NCCL_GIN_PROXY_QUEUE_SIZE=64 before startup";
+  if (auto reason = mpiCoordinatedSkipReason(!local.empty(), local.c_str()); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2,
+                                 /*require_power_of_two=*/false, /*min_nodes=*/2, /*max_nodes=*/2))
+    GTEST_SKIP() << "Requires one rank on each of two nodes";
+
+  ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+  constexpr size_t kGuardBytes = 64;
+  const size_t payloadBytes = putBytes * puts;
+  const size_t bytes = payloadBytes + 2 * kGuardBytes;
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  reqs.ginCounterCount = 1;
+  GinSymmetricBuffers buf;
+  // Initialize on the GPU so the >1 GiB case needs no host-sized mirror.
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, bytes, /*hostSrc=*/nullptr, reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+  ASSERT_MPI_TRUE(buf.devComm.ginConnectionCount > 0);
+  for (int i = 0; i < buf.devComm.ginConnectionCount; ++i)
+    ASSERT_MPI_EQ(NCCL_NET_DEVICE_GIN_PROXY, buf.devComm.ginNetDeviceTypes[i]);
+  if (wrapQueue) {
+    ncclGinProxyGpuCtx_t context{};
+    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&context, buf.devComm.ginHandles[0], sizeof(context), hipMemcpyDeviceToHost));
+    ASSERT_MPI_EQ(64u, context.queueSize);
+  }
+  fillProxyPutSource<<<256, 256, 0, stream>>>(static_cast<uint8_t*>(buf.dSrc), bytes);
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/30));
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  proxyPutBoundaryKernel<<<1, kGinKernelThreads, 0, stream>>>(
+      buf.srcWin, buf.dstWin, kGuardBytes, putBytes, puts, buf.devComm);
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/60));
+  MPI_Barrier(MPI_COMM_WORLD);
+  // The producer has flushed all chunks before either rank checks exact counts.
+  checkProxyPutResult<<<256, 256, 0, stream>>>(static_cast<const uint8_t*>(buf.dDst), bytes,
+      kGuardBytes, payloadBytes, puts, buf.dError, buf.devComm);
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/30));
+  int error = 0;
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&error, buf.dError, sizeof(error), hipMemcpyDeviceToHost));
+  EXPECT_EQ(0, error) << "Put mismatch: -1 means an incorrect completion count, positive values give byte offset + 1";
+  MPI_Barrier(MPI_COMM_WORLD);
+}
+
+TEST_F(GinMPIDeviceTests, Put_QueueWrap_TwoNode) {
+  // Sixteen passes through a 64-entry queue, with a distinct destination per put.
+  runProxyPutBoundaries(/*putBytes=*/64, /*puts=*/1024, /*wrapQueue=*/true);
+}
+
+TEST_F(GinMPIDeviceTests, Put_LargeChunkTail_TwoNode) {
+  // One public put becomes a 1 GiB descriptor plus a 257-byte tail. Only the
+  // final descriptor should increment the signal and local completion counter.
+  runProxyPutBoundaries(/*putBytes=*/(size_t{1} << 30) + 257, /*puts=*/1, /*wrapQueue=*/false);
 }
 
 // Negative test: with NCCL_GIN_ENABLE=0, ncclDevCommCreate must fail.
