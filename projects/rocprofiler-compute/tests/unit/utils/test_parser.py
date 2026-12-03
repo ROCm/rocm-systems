@@ -13,10 +13,7 @@ import common
 import pandas as pd
 import pytest
 
-from pc_sampling.pc_sampling_process import (
-    PcSamplingWorkload,
-    pc_sampling_process_from_sdk_json,
-)
+from pc_sampling.pc_samples import pc_samples_from_sdk_json
 from utils import schema
 from utils.parser import (
     apply_filters,
@@ -777,16 +774,15 @@ def _kernel_top_workload() -> SimpleNamespace:
 
 
 def test_load_pc_sampling_data_missing_or_empty_sources_return_empty() -> None:
-    """Absent PC sampling data and a workload without processes yield empty frames."""
+    """Absent PC samples and a workload without processes yield empty frames."""
     workload = SimpleNamespace(filter_kernel_ids=[])
-    no_processes = PcSamplingWorkload(method="stochastic", processes=[])
 
-    assert load_pc_sampling_data(workload, None).empty
-    assert load_pc_sampling_data(workload, no_processes).empty
+    assert load_pc_sampling_data(workload, None, "stochastic").empty
+    assert load_pc_sampling_data(workload, [], "stochastic").empty
 
     workload.filter_kernel_ids = [0, 1, 2]
-    assert load_pc_sampling_data(workload, None).empty
-    assert load_pc_sampling_data(workload, no_processes).empty
+    assert load_pc_sampling_data(workload, None, "stochastic").empty
+    assert load_pc_sampling_data(workload, [], "stochastic").empty
 
 
 def test_load_pc_sampling_data_out_of_bounds_kernel_warns(monkeypatch) -> None:
@@ -795,13 +791,10 @@ def test_load_pc_sampling_data_out_of_bounds_kernel_warns(monkeypatch) -> None:
         "warning"
     ]
     workload = _kernel_top_workload()
-    pc_sampling = PcSamplingWorkload(
-        method="stochastic",
-        processes=[pc_sampling_process_from_sdk_json(EMPTY_SDK_TOOL_DATA, [])],
-    )
+    pc_samples = [pc_samples_from_sdk_json(EMPTY_SDK_TOOL_DATA, [])]
 
     workload.filter_kernel_ids = [99]
-    result = load_pc_sampling_data(workload, pc_sampling)
+    result = load_pc_sampling_data(workload, pc_samples, "stochastic")
 
     mock_warning.assert_called()
     call_args_str = str(mock_warning.call_args)

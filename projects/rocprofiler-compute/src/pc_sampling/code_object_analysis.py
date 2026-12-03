@@ -42,8 +42,8 @@ class CodeObjectSymbol(NamedTuple):
 class CodeObjectDisassembly(NamedTuple):
     """A code object and every symbol disassembled from it.
 
-    load_base is where the code object was loaded. Samples hold offsets from
-    it. Code object info written before load_base was recorded has none.
+    load_base is the load address of the code object. It is None when the code
+    object info has no load_base.
     """
 
     code_object_id: int

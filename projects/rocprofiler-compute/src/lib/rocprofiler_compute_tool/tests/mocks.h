@@ -29,7 +29,6 @@ public:
     std::string_view get_kernel_filter_include_regex() override;
     std::string_view get_kernel_filter_range() override;
     std::string_view get_pc_sampling_method() override;
-    std::string_view get_pc_sampling_unit() override;
     std::string_view get_pc_sampling_interval() override;
     std::string_view get_ml_api_trace() override;
 
@@ -39,7 +38,6 @@ public:
     void set_kernel_filter_include_regex(const std::string& regex);
     void set_kernel_filter_range(const std::string& range);
     void set_pc_sampling_method(const std::string& method);
-    void set_pc_sampling_unit(const std::string& unit);
     void set_pc_sampling_interval(const std::string& interval);
     void set_ml_api_trace(const std::string& value);
 
@@ -57,7 +55,6 @@ private:
     std::string m_kernel_filter_include_regex = m_non_empty_str;
     std::string m_kernel_filter_range         = m_non_empty_str;
     std::string m_pc_sampling_method;
-    std::string m_pc_sampling_unit;
     std::string m_pc_sampling_interval;
     std::string m_ml_api_trace;
 

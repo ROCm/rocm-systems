@@ -52,16 +52,6 @@ void MockInputParameters::set_pc_sampling_method(const std::string& method)
     m_pc_sampling_method = method;
 }
 
-std::string_view MockInputParameters::get_pc_sampling_unit()
-{
-    return std::string_view{m_pc_sampling_unit};
-}
-
-void MockInputParameters::set_pc_sampling_unit(const std::string& unit)
-{
-    m_pc_sampling_unit = unit;
-}
-
 std::string_view MockInputParameters::get_pc_sampling_interval()
 {
     return std::string_view{m_pc_sampling_interval};

@@ -108,11 +108,10 @@ def get_bw_scale_and_unit(value: float) -> tuple[float, str]:
 
 @dataclass(frozen=True)
 class NativeArtifacts:
-    """The CSVs one process wrote for one counter set or for the PC sampling pass.
+    """The CSVs one process wrote in one pass.
 
-    counters is None for the PC sampling pass. pc_samples is None for a counter
-    set, and for a process whose kernels caught no samples. markers is None when
-    the process traced no ROCTX ranges.
+    counters is None in the PC sampling pass. pc_samples is None in a counter
+    pass, or when no sample was caught. markers is None without ROCTX ranges.
     """
 
     fbase: str

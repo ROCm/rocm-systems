@@ -63,8 +63,7 @@ public:
 
     virtual void flush_buffer(rocprofiler_buffer_id_t buffer_id) = 0;
 
-    /// Returns the SDK status instead of throwing: a GPU may refuse the
-    /// requested setup, and the caller reports each refusal.
+    /// Returns the SDK status and does not throw. A GPU may refuse the request.
     [[nodiscard]] virtual rocprofiler_status_t configure_pc_sampling_service(
         rocprofiler_context_id_t         context_id,
         rocprofiler_agent_id_t           agent_id,

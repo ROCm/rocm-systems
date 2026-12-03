@@ -45,8 +45,8 @@ def load_ml_api_trace_pairs(workload_dir: Path) -> List[MlApiTracePair]:
     """Load the markers and dispatches of every profiling pass.
 
     Native tool output is used when it holds markers. The rocpd conversion is
-    read otherwise. The two are never mixed. Only counter passes have
-    dispatches to join, so the PC sampling pass is left out.
+    read otherwise. The two are never mixed. The PC sampling pass has no
+    counters to join, so it is left out.
     """
     native_tool_artifacts = [
         artifact

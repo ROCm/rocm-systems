@@ -52,6 +52,7 @@ def make_code_obj_info(code_objects):
 
 
 def test_parse_captures_load_base_and_leaves_it_none_when_missing():
+    """load_base is read when present, and None when the code object has none."""
     data = make_code_obj_info([
         {**make_code_object(1, []), "load_base": 0x7F0000001000},
         make_code_object(2, []),

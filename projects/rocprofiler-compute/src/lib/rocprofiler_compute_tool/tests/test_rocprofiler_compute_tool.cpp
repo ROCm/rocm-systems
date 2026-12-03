@@ -85,7 +85,6 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_WithPcSampling_ConfiguresEveryGpuWit
                                          make_agent(11, ROCPROFILER_AGENT_TYPE_CPU, 0),
                                          make_agent(12, ROCPROFILER_AGENT_TYPE_GPU, 3)});
     m_input_parameters->set_pc_sampling_method("host_trap");
-    m_input_parameters->set_pc_sampling_unit("time");
     m_input_parameters->set_pc_sampling_interval("512");
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
 
@@ -112,11 +111,15 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_OneGpuRefusesPcSampling_KeepsTheOthe
                                          make_agent(12, ROCPROFILER_AGENT_TYPE_GPU, 3)});
     m_sdk_wrapper->set_pc_sampling_refusal(10, ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE);
     m_input_parameters->set_pc_sampling_method("stochastic");
-    m_input_parameters->set_pc_sampling_unit("cycles");
     m_input_parameters->set_pc_sampling_interval("1048576");
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
 
     EXPECT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+
+    const auto& services = m_sdk_wrapper->get_pc_sampling_service_info();
+    EXPECT_TRUE(std::any_of(services.begin(),
+                            services.end(),
+                            [](const auto& service) { return service.agent == 12; }));
 }
 
 TEST_F(TestRocprofilerComputeTool, ToolInit_NoGpuAcceptsPcSampling_ExitsWithAnError)
@@ -124,7 +127,6 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_NoGpuAcceptsPcSampling_ExitsWithAnEr
     m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2)});
     m_sdk_wrapper->set_pc_sampling_refusal(10, ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
     m_input_parameters->set_pc_sampling_method("stochastic");
-    m_input_parameters->set_pc_sampling_unit("cycles");
     m_input_parameters->set_pc_sampling_interval("1000");
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
 

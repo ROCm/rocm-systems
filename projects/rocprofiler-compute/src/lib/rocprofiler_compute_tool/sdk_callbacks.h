@@ -156,6 +156,10 @@ public:
                                           void*                                 callback_data) = 0;
 
     virtual void marker_callback(rocprofiler_callback_tracing_record_t record, void* callback_data) = 0;
+
+    virtual void pc_sampling_callback(rocprofiler_record_header_t** headers,
+                                      size_t                        num_headers,
+                                      void*                         callback_data) = 0;
 };
 
 class SdkCallbacksImpl : public SdkCallbacks
@@ -178,6 +182,10 @@ public:
                                   void*                                 callback_data) override;
 
     void marker_callback(rocprofiler_callback_tracing_record_t record, void* callback_data) override;
+
+    void pc_sampling_callback(rocprofiler_record_header_t** headers,
+                              size_t                        num_headers,
+                              void*                         callback_data) override;
 
 private:
     /// A ROCTX range between its open and its close. The message is copied at

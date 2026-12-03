@@ -8,6 +8,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -38,6 +39,21 @@ rocprofiler_record_header_t make_header(uint32_t category, uint32_t kind, void* 
     header.payload  = payload;
     return header;
 }
+
+void deliver_to_feature(rocprofiler_context_id_t /*context_id*/,
+                        rocprofiler_buffer_id_t /*buffer_id*/,
+                        rocprofiler_record_header_t** headers,
+                        size_t                        num_headers,
+                        void*                         feature,
+                        uint64_t /*drop_count*/)
+{
+    static_cast<pc_sampling_feature_t*>(feature)->on_buffer_records(headers, num_headers);
+}
+
+std::unordered_map<uint64_t, agent_record_t> two_gpus()
+{
+    return {{41, agent_record_t{2, "gfx950", ""}}, {42, agent_record_t{3, "gfx950", ""}}};
+}
 }  // namespace
 
 void TestPcSamplingFeature::SetUp()
@@ -48,7 +64,6 @@ void TestPcSamplingFeature::SetUp()
     m_writer      = std::make_shared<MockCodeObjectWriter>();
 
     m_settings.mode                  = PcSamplingMode::Stochastic;
-    m_settings.unit                  = ROCPROFILER_PC_SAMPLING_UNIT_CYCLES;
     m_settings.interval              = 1048576;
     m_settings.code_object_info_path = "code_obj_info.json";
     m_settings.source_snapshot_path  = "src";
@@ -135,35 +150,33 @@ TEST_F(TestPcSamplingFeature, DispatchWithoutSymbolRecord_Throws)
     EXPECT_EQ(m_collector->finalize_count, 0);
 }
 
-TEST_F(TestPcSamplingFeature, ConfigureAgent_RequestsTheConfiguredSetupOnTheBuffer)
+TEST_F(TestPcSamplingFeature, Configure_RequestsStochasticSamplingInCyclesOnEveryGpu)
 {
     auto feature = create_feature();
-    feature.create_buffer(rocprofiler_context_id_t{5});
 
-    EXPECT_EQ(feature.configure_agent(rocprofiler_context_id_t{5}, rocprofiler_agent_id_t{42}),
-              ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(feature.configure(rocprofiler_context_id_t{5}, two_gpus(), deliver_to_feature, &feature), 2);
 
     const auto& buffers = m_sdk_wrapper->get_create_buffer_info();
     ASSERT_EQ(buffers.size(), 1);
     EXPECT_EQ(buffers[0].policy, ROCPROFILER_BUFFER_POLICY_LOSSLESS);
     const auto& services = m_sdk_wrapper->get_pc_sampling_service_info();
-    ASSERT_EQ(services.size(), 1);
-    EXPECT_EQ(services[0].context, 5);
-    EXPECT_EQ(services[0].agent, 42);
-    EXPECT_EQ(services[0].method, ROCPROFILER_PC_SAMPLING_METHOD_STOCHASTIC);
-    EXPECT_EQ(services[0].unit, ROCPROFILER_PC_SAMPLING_UNIT_CYCLES);
-    EXPECT_EQ(services[0].interval, 1048576);
-    EXPECT_EQ(services[0].buffer, buffers[0].buffer);
+    ASSERT_EQ(services.size(), 2);
+    for (const auto& service : services)
+    {
+        EXPECT_EQ(service.context, 5);
+        EXPECT_EQ(service.method, ROCPROFILER_PC_SAMPLING_METHOD_STOCHASTIC);
+        EXPECT_EQ(service.unit, ROCPROFILER_PC_SAMPLING_UNIT_CYCLES);
+        EXPECT_EQ(service.interval, 1048576);
+        EXPECT_EQ(service.buffer, buffers[0].buffer);
+    }
 }
 
-TEST_F(TestPcSamplingFeature, RefusedAgent_ReturnsTheSdkStatus)
+TEST_F(TestPcSamplingFeature, RefusedGpu_IsNotCounted)
 {
     m_sdk_wrapper->set_pc_sampling_refusal(42, ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE);
     auto feature = create_feature();
-    feature.create_buffer(rocprofiler_context_id_t{5});
 
-    EXPECT_EQ(feature.configure_agent(rocprofiler_context_id_t{5}, rocprofiler_agent_id_t{42}),
-              ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE);
+    EXPECT_EQ(feature.configure(rocprofiler_context_id_t{5}, two_gpus(), deliver_to_feature, &feature), 1);
 }
 
 TEST_F(TestPcSamplingFeature, SamplesDeliveredOnFlush_AreWrittenToTheSamplesFile)
@@ -173,7 +186,7 @@ TEST_F(TestPcSamplingFeature, SamplesDeliveredOnFlush_AreWrittenToTheSamplesFile
     ASSERT_TRUE(std::filesystem::create_directories(directory));
     m_settings.samples_path = directory / "1234_pc_samples.csv.gz";
     auto feature            = create_feature();
-    feature.create_buffer(rocprofiler_context_id_t{5});
+    ASSERT_EQ(feature.configure(rocprofiler_context_id_t{5}, two_gpus(), deliver_to_feature, &feature), 2);
 
     auto record = make_stochastic_record(0x40);
     auto header = make_header(ROCPROFILER_BUFFER_CATEGORY_PC_SAMPLING,
@@ -216,14 +229,6 @@ TEST_F(TestPcSamplingFeature, InvalidAndOtherRecords_WriteNoSamplesFile)
     EXPECT_FALSE(std::filesystem::exists(m_settings.samples_path));
 
     std::filesystem::remove_all(directory);
-}
-
-TEST(TestPcSamplingSettings, Units_ParseToTheSdkUnits)
-{
-    EXPECT_EQ(parse_pc_sampling_unit("cycles"), ROCPROFILER_PC_SAMPLING_UNIT_CYCLES);
-    EXPECT_EQ(parse_pc_sampling_unit("time"), ROCPROFILER_PC_SAMPLING_UNIT_TIME);
-    EXPECT_EQ(parse_pc_sampling_unit("instructions"), ROCPROFILER_PC_SAMPLING_UNIT_INSTRUCTIONS);
-    EXPECT_EQ(parse_pc_sampling_unit("seconds"), ROCPROFILER_PC_SAMPLING_UNIT_NONE);
 }
 
 TEST(TestPcSamplingSettings, Interval_ParsesOnlyAWholeNumber)

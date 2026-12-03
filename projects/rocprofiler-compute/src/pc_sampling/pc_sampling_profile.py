@@ -97,20 +97,6 @@ def _merge_interval_limits(
     return limits
 
 
-def _require_native_tool_samples(output_directory: Path) -> None:
-    """Stop the profile run when no process collected a PC sample."""
-    pattern = (
-        f"{NATIVE_PC_SAMPLES_PREFIX}_{NATIVE_PC_SAMPLING_FBASE}_*"
-        f".csv{csv_compression.GZIP_SUFFIX}"
-    )
-    if any(output_directory.glob(pattern)):
-        return
-    console_error(
-        "profiling",
-        "PC sampling collected no samples. Try a smaller --pc-sampling-interval.",
-    )
-
-
 class PCSamplingProfile:
     """Standalone PC sampling profile pass.
 
@@ -150,7 +136,16 @@ class PCSamplingProfile:
         if self._native_tool_used:
             workload_dir = Path(self._args.output_directory)
             keep_native_artifacts(workload_dir, workload_dir, NATIVE_PC_SAMPLING_FBASE)
-            _require_native_tool_samples(workload_dir)
+            samples_pattern = (
+                f"{NATIVE_PC_SAMPLES_PREFIX}_{NATIVE_PC_SAMPLING_FBASE}_*"
+                f".csv{csv_compression.GZIP_SUFFIX}"
+            )
+            if not any(workload_dir.glob(samples_pattern)):
+                console_error(
+                    "profiling",
+                    "PC sampling collected no samples. "
+                    "Try a smaller --pc-sampling-interval.",
+                )
 
         console_debug(
             "profiling",
