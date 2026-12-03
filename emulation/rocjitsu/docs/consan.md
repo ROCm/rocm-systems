@@ -514,6 +514,19 @@ instructions can overwrite it.
 Barrier qualification recognizes an original LDS drain followed by a
 full-workgroup barrier: `s_barrier` on gfx942/gfx950/gfx1100, or a matching
 signal/wait pair on gfx1201/gfx1250. It requires at least two waves per workgroup.
+On gfx950 wave64, zero-offset `buffer_load_dword` and `buffer_load_dwordx4`
+with `offen lds` and a zero scalar offset record a Write for each retained
+active physical lane. Preparation requires a same-block `s_mov_b32 m0, constant`
+followed only by one or more `s_nop` instructions before the transfer. The
+NOPs provide the required M0-to-LDS-DMA wait state on gfx950. The low 18 bits of that constant
+must be width-aligned, and the fixed group allocation must cover all 64 lanes
+at that base, even when the runtime EXEC is sparse. The recorder computes
+`base + lane * width` before cell selection. A zero EXEC produces no range.
+The original issuing block must drain VM to zero before other memory,
+synchronization or control flow. Disjoint transfers may share a drain.
+The saved site facts identify the original drain PC. Cross-wave ordering
+still requires a qualified workgroup barrier and the peer completion records.
+
 Legacy barriers require an original `s_waitcnt` with a zero LGKM threshold
 immediately before `s_barrier`. Preparation rejects sequences with an intervening
 instruction, including a global store or `s_waitcnt_vscnt`, even if an earlier
@@ -563,10 +576,11 @@ For a conflicting cross-wave pair, the result is:
 access instructions. Selecting fewer sites reduces the number of access probes and
 the access recording space allocated per wave. Preparation first qualifies
 the complete original entry, including FLAT classification and barrier
-checks. It then numbers eligible native LDS and Group-FLAT instructions
-together by original `.text` byte offset, starting at zero in each selected
-entry. FLAT exclusions consume no ordinal. Each selected entry needs at
-least one eligible access before sampling.
+checks. It then numbers eligible native LDS instructions, Group-FLAT
+instructions, and direct-to-LDS loads together by original `.text` byte
+offset, starting at zero in each selected entry. FLAT exclusions consume no
+ordinal. Each selected entry needs at least one eligible access before
+sampling.
 
 The prepare CLI controls site selection with `--site-stride=N` and
 `--site-offset=R`. It selects an instruction when `ordinal % N == R`. Both
@@ -583,6 +597,12 @@ program and execute without access probes. The decision applies to every
 execution of each instruction. Changing the offset to 3 selects zero access
 sites. Prepare still inserts entry, exit and qualified barrier completion
 probes.
+
+In the gfx950 [`direct_lds_correct` fixture](../tests/patch/consan/fixtures/direct_lds.s),
+the eligible sites in order are `buffer_load_dword offen lds`,
+`buffer_load_dwordx4 offen lds`, `ds_read_b32`, and `ds_read_b128`.
+`--site-stride=4 --site-offset=1` selects only the second load, at original
+`.text` byte offset 104. Both peer reads execute without access probes.
 
 The analyzer's `entries[].site_selection` object describes the saved static
 selection for each selected entry.

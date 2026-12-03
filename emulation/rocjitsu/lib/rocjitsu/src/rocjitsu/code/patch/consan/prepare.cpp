@@ -173,6 +173,9 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
   for (const NativeLdsAccess &access : program.accesses) {
     std::vector<ProbeArgValue> args = context_args;
     args.push_back(probe_arg_imm(access.site));
+    const bool direct = access.origin == AccessOrigin::DirectToLds;
+    // Direct transfers share the ordinary callback signature. The device side
+    // replaces the MUBUF vector offset with the physical-lane displacement.
     args.push_back(probe_arg_vgpr(access.address_vgpr));
     args.push_back(probe_arg_imm(access.immediate_bytes));
     args.push_back({ProbeArgSource::AnchorExecLo});
@@ -180,7 +183,8 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
                                            : probe_arg_imm(0));
     args.push_back(probe_arg_imm(access.width));
     args.push_back(
-        probe_arg_imm(access_probe_flags(program.address_groups_per_site, program.repeated)));
+        probe_arg_imm(access_probe_flags(program.address_groups_per_site, program.repeated) |
+                      (direct ? kDirectToLdsBit : 0u)));
     const char *symbol =
         is_transpose(access.lds_ranges.shape) ? "rj_consan_transpose" : "rj_consan_access";
     if (access.scalar_base) {
@@ -270,7 +274,8 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
                               .probe_offset = mapping->instrumentation_offset,
                               .probe_size = mapping->instrumentation_size,
                               .first_slot = access.site * program.address_groups_per_site,
-                              .uniform_store_proof = access.uniform_store_proof});
+                              .uniform_store_proof = access.uniform_store_proof,
+                              .original_completion_wait = access.original_completion_wait});
   }
   for (const BarrierFacts &barrier : program.barriers) {
     const std::vector<InstrumentedSite>::const_iterator mapping =
