@@ -505,7 +505,7 @@ void RdciHealthSubSystem::health_check() const {
     if (is_json_output()) std::cout << ", ";
     const std::string error_msg = "The report holds its maximum of " +
                                   std::to_string(HEALTH_MAX_ERROR_ITEMS) +
-                                  " incidents; the checks after the last one did not run.";
+                                  " incidents; the checks after the last one, if any, did not run.";
     throw RdcException(RDC_ST_MAX_LIMIT, error_msg.c_str());
   }
 }

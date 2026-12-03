@@ -39,13 +39,14 @@ def test_health_check_reports_a_check_that_cannot_run(tools, tmp_path):
 
 
 def test_health_check_shows_the_incidents_of_a_full_report(tools, tmp_path):
-    # The PCIe checks of 64 GPUs cannot run: their incidents fill the report.
-    gpus = HEALTH_MAX_ERROR_ITEMS
-    d = Rdcd(tools, tmp_path, gpus=gpus, RDC_FAKE_FAIL="amdsmi_get_pcie_info").start()
+    # The PCIe and XGMI checks of 33 GPUs cannot run: 66 incidents, more than a report holds.
+    gpus = HEALTH_MAX_ERROR_ITEMS // 2 + 1
+    fail = "amdsmi_get_pcie_info,amdsmi_gpu_xgmi_error_status"
+    d = Rdcd(tools, tmp_path, gpus=gpus, RDC_FAKE_FAIL=fail).start()
     try:
         gid = _created_id(d.ok("group", "-c", "fake_full"))
         d.ok("group", "-g", gid, "-a", ",".join(str(g) for g in range(gpus)))
-        d.ok("health", "-g", gid, "-s", "p")
+        d.ok("health", "-g", gid, "-s", "px")
         d.arm()
         r = d.rdci("health", "-g", gid, "-c")
     finally:
@@ -53,9 +54,9 @@ def test_health_check_shows_the_incidents_of_a_full_report(tools, tmp_path):
     out = r.stdout + r.stderr
     assert r.returncode == RDC_ST_MAX_LIMIT, out
     assert "Overall Health: Warning" in out, out
-    not_run = re.findall(r"The PCIe health check did not complete \(status \d+\)\.", out)
-    assert len(not_run) == gpus, out
-    assert "the checks after the last one did not run" in out, out
+    not_run = re.findall(r"The (?:PCIe|XGMI) health check did not complete \(status \d+\)\.", out)
+    assert len(not_run) == HEALTH_MAX_ERROR_ITEMS, out
+    assert "the checks after the last one, if any, did not run" in out, out
 
 
 def test_health_clear_of_a_destroyed_group_drops_its_field_group(tools, tmp_path):

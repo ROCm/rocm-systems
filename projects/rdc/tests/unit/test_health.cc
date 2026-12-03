@@ -251,6 +251,7 @@ TEST_F(Health, ASetDuringAnotherSetKeepsItsWatch) {
     }
   };
   EXPECT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_PCIE), RDC_ST_OK);
+  ASSERT_TRUE(second.joinable());
   second.join();
   EXPECT_EQ(second_status.load(), RDC_ST_OK);
   unsigned int components = 0;
