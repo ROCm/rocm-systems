@@ -270,37 +270,85 @@ __device__ __forceinline__ void ddaDpxV2NonRootRelaySI(
 }
 
 // ---------------------------------------------------------------------------
-// Non-root gather
+// Non-root gather SU: cross-parity peers, recvbuff only (no sibRelay).
 // ---------------------------------------------------------------------------
 
-__device__ __forceinline__ void ddaDpxV2NonRootGather(
+__device__ __forceinline__ void ddaDpxV2NonRootGatherSU(
     int8_t* const* __restrict__ peerScratch,
     int8_t* __restrict__ recvbuff,
     size_t totalBytes,
     int selfRank, int selfParity, int selfCol,
-    int nRanks, int root, int nwarps,
+    int nRanks, int root, int suWarps,
     size_t chunkSlices,
     uint64_t gatherOff, size_t slotWireWords,
     int lane, int warp, bool flagLane, uint64_t flag,
     DdaKernelParams params) {
 
-  const int nGatherPeers = nRanks - 2;
+  const int crossParity = selfParity ^ 1;
+  const int nCrossPeers = v2ParityPeerCount(nRanks, root, crossParity);
+
+  const size_t peerWarp       = (size_t)blockIdx.x * (size_t)suWarps + (size_t)warp;
+  const size_t totalPeerWarps = (size_t)gridDim.x * (size_t)suWarps;
+
+  for (int pi = (int)peerWarp; pi < nCrossPeers; pi += (int)totalPeerWarps) {
+    const int r = v2ParityPeerRank(pi, crossParity, root, nRanks);
+    const int peerCol = v2PeerToCol(r, root);
+
+    const uint64_t* myGather = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) +
+                                gatherOff + (uint64_t)r * slotWireWords;
+
+    for (size_t s = (size_t)blockIdx.y; s < chunkSlices; s += (size_t)gridDim.y) {
+      const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
+      const size_t dOff    = ((size_t)peerCol * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
+      const size_t rem     = totalBytes > dOff ? totalBytes - dOff : 0;
+      const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+      uint64_t vr[kDdaLL128WordsPerThread];
+      if (!ddaLL128PollWireBatched(myGather + wireOff, vr, flag, lane, params))
+        break;
+      if (elt > 0)
+        ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, lane, flagLane);
+      ddaLL128ClearWire(const_cast<uint64_t*>(myGather) + wireOff, lane);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Non-root gather SI: same-parity peers, recvbuff + sibRelay.
+// ---------------------------------------------------------------------------
+
+__device__ __forceinline__ void ddaDpxV2NonRootGatherSI(
+    int8_t* const* __restrict__ peerScratch,
+    int8_t* __restrict__ recvbuff,
+    size_t totalBytes,
+    int selfRank, int selfParity, int selfCol,
+    int nRanks, int root,
+    int suWarpsPerBlock, int siWarpsPerBlock,
+    size_t chunkSlices,
+    uint64_t gatherOff, size_t slotWireWords,
+    int lane, int warp, bool flagLane, uint64_t flag,
+    DdaKernelParams params) {
+
+  const int siWarp = warp - suWarpsPerBlock;
   const int sibling = selfRank ^ 1;
   const bool sibIsRoot = (sibling == root);
 
-  const size_t peerWarp       = (size_t)blockIdx.x * (size_t)nwarps + (size_t)warp;
-  const size_t totalPeerWarps = (size_t)gridDim.x * (size_t)nwarps;
+  const int nSameAll = v2ParityPeerCount(nRanks, root, selfParity);
+  const int selfIdxInParity = (selfRank < root) ? selfRank / 2
+                            : (root % 2 == selfParity) ? selfRank / 2 - 1 : selfRank / 2;
+  const int nSamePeers = nSameAll - 1;
 
-  for (int pi = (int)peerWarp; pi < nGatherPeers; pi += (int)totalPeerWarps) {
-    const int adjustedPi = pi < selfCol ? pi : pi + 1;
-    const int r = v2ColToPeer(adjustedPi, root);
+  const size_t peerWarp       = (size_t)blockIdx.x * (size_t)siWarpsPerBlock + (size_t)siWarp;
+  const size_t totalPeerWarps = (size_t)gridDim.x * (size_t)siWarpsPerBlock;
+
+  for (int pi = (int)peerWarp; pi < nSamePeers; pi += (int)totalPeerWarps) {
+    const int adjustedPi = pi < selfIdxInParity ? pi : pi + 1;
+    const int r = v2ParityPeerRank(adjustedPi, selfParity, root, nRanks);
     const int peerCol = v2PeerToCol(r, root);
-    const bool isSameParity = ((r % 2) == selfParity);
 
     const uint64_t* myGather = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) +
                                 gatherOff + (uint64_t)r * slotWireWords;
     uint64_t* sibRelay = nullptr;
-    if (isSameParity && !sibIsRoot)
+    if (!sibIsRoot)
       sibRelay = reinterpret_cast<uint64_t*>(peerScratch[sibling]) + gatherOff +
                  (uint64_t)r * slotWireWords;
 
@@ -439,11 +487,20 @@ __global__ void ddaBroadcastFabricLL128DpxTwoShot(
                              lane, warp, flagLane, flag, params);
     }
 
-    ddaDpxV2NonRootGather(peerScratch, recvbuff, totalBytes,
-                          selfRank, selfParity, selfCol,
-                          nRanks, root, nwarps, chunkSlices,
-                          gatherOff, slotWireWords,
-                          lane, warp, flagLane, flag, params);
+    if (isSU) {
+      ddaDpxV2NonRootGatherSU(peerScratch, recvbuff, totalBytes,
+                              selfRank, selfParity, selfCol,
+                              nRanks, root, suWarpsPerBlock, chunkSlices,
+                              gatherOff, slotWireWords,
+                              lane, warp, flagLane, flag, params);
+    } else {
+      ddaDpxV2NonRootGatherSI(peerScratch, recvbuff, totalBytes,
+                              selfRank, selfParity, selfCol,
+                              nRanks, root,
+                              suWarpsPerBlock, siWarpsPerBlock, chunkSlices,
+                              gatherOff, slotWireWords,
+                              lane, warp, flagLane, flag, params);
+    }
 
     ddaDpxV2NonRootCompletion(peerScratch, selfRank, root,
                               bankWords, lane, warp, flagLane, flag);
