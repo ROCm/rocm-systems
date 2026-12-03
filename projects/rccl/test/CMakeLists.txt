@@ -392,8 +392,7 @@ if(BUILD_TESTS)
   target_compile_options(rccl-UnitTests PRIVATE
     -fvisibility=hidden -fvisibility-inlines-hidden)
 
-  # Working profiler plugin for ProfilerMultiPluginTests, which loads two copies of it at once.
-  # Built against the standalone headers an external plugin ships with; lands and installs beside the test.
+  # External test profiler, built from standalone plugin headers and installed beside the test.
   add_library(rccl-test-profiler-multi SHARED plugin/profiler_multi_plugin.cpp)
   target_include_directories(rccl-test-profiler-multi PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../plugins/profiler/example/nccl)

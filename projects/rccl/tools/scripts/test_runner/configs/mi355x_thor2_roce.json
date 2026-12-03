@@ -1642,9 +1642,9 @@
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
         },
         {
-          "name": "ProfilerMultiPlugin.EachListedPluginGetsItsOwnEvents",
-          "description": "Verify NCCL_PROFILER_PLUGIN loads every listed plugin and gates each one's events on its own mask",
-          "test_filter": "ProfilerMultiPlugin.EachListedPluginGetsItsOwnEvents"
+          "name": "ProfilerMultiPlugin",
+          "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events",
+          "test_filter": "ProfilerMultiPlugin.*"
         }
       ]
     },
