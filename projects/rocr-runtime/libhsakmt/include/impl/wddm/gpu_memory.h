@@ -204,6 +204,7 @@ public:
   inline bool IsShared() const { return desc_.flags.is_shared; }
   inline bool IsExternal() const { return desc_.flags.is_external; }
   inline bool IsVaAllocated() const { return desc_.flags.is_va_required; }
+  inline bool IsImportedVramVmem() const { return desc_.flags.is_imported_vram_vmem; }
   inline bool IsBlitKernelObject() const { return desc_.flags.is_blit_kernel_object; }
   inline void forceSysMem() { desc_.domain = Wkmi::kSystem; }
   inline bool HasSwizzleInfo() const { return desc_.swizzle_valid; }
