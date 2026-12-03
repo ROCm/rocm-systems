@@ -1760,6 +1760,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#launch-prefetch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Launch prefetch
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-kernarg-wrapper-contract" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2796,6 +2807,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#launch-prefetch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Launch prefetch
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-kernarg-wrapper-contract" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3318,12 +3340,16 @@ valid destination, distinct from an absent branch.</p>
 <p>Owns ELF-level mutations. All operations apply checked branch splices to private original text. The common path applies
 its validated original-text anchor edits to a local text buffer, then
 assembles the new <code>.text</code> (the already-edited original text,
-then the probe bodies, the <code>s_nop</code>-padded entry-prologue stub if there is one, and
+then the probe bodies, the <code>s_nop</code>-padded entry-prologue stub if there is one,
 every trampoline appended after the original bytes with <code>append_words()</code> /
-<code>append_nop_padding()</code>), and applies it with a single <code>replace_text()</code>. A patch
+<code>append_nop_padding()</code>, and the code-end padding from <code>append_code_end_padding()</code>),
+and applies it with a single <code>replace_text()</code>. A patch
 carrying an entry prologue first calls <code>redirect_kernel_entry()</code> to point the
 descriptor at the stub, at the descriptor's original file offset, before
-<code>replace_text()</code> shifts the entry field with everything else. After text
+<code>replace_text()</code> shifts the entry field with everything else. The redirect also
+takes the end of the code and lowers a moved entry's <code>INST_PREF_SIZE</code> (see
+<a href="#launch-prefetch">Launch prefetch</a>); DBT's descriptor commit passes the end of
+its translated <code>.text</code> and gets the same rule. After text
 replacement, it adds the <code>.rocjitsu.kernarg</code> record when entry storage is used.</p>
 <p>Resource edits use the descriptor rediscovered in that rewritten image.
 <code>patch_kernel_resources()</code> validates and updates the requested kernarg,
@@ -3558,7 +3584,7 @@ usage, allocation and spill requirements.</p>
 <li><strong>Lazy block decode:</strong> On the first stage that needs the CFG, check source-target admission and select the concrete-target decoder, or the caller architecture's decoder when no concrete target binding exists. <code>BasicBlock::build</code> populates <code>blocks_</code>, and decoded instructions populate the full-text <code>InstructionBoundaries</code> index. An unsupported architecture or recognized source mismatch surfaces as a fatal error here. The final checked batch uses this same selection.</li>
 <li><strong>Validate:</strong> <code>validate_points()</code> walks <code>points_</code>; for each, <code>find_instruction_at_offset()</code> locates the decoded <code>Instruction</code>, then <code>validate_anchor()</code> runs milestone-scoped + structural checks and produces a <code>ResolvedInstrumentationSite</code> capturing the original bytes.</li>
 <li><strong>Plan + build (preflight):</strong> For each site, <code>make_trampoline_plan(site, arch, trampoline_offset)</code> produces a canonical inline-nop plan (<code>before_items = {{ s_nop 0 }}</code>, <code>emit_original = true</code>); <code>validate_inline_nop_plan()</code> rechecks shape; <code>TrampolineBuilder::build(plan)</code> lowers it to <code>TrampolineBytes</code>. The trampoline cursor begins at <code>patcher.text_size()</code> (the first byte of the local cave) and advances by each built trampoline's size. Nothing is written to the patcher yet.</li>
-<li><strong>Assemble + replace:</strong> Once every site preflighted, collect the original-text anchor edits and apply them as one local checked transaction to the private text buffer, borrowing the source, selected decoder, full-text index, patcher, and collected kernel entries. Append probe bodies, the entry stub, and trampolines in their planned order. A KernelEntry callback changes the appended stub branch and does not produce an original-text anchor edit. A single <code>patcher.replace_text()</code> grows <code>.text</code> in place and fixes up the surrounding ELF (section/segment sizes, moved symbols, descriptor entries); Instrumentor retains responsibility for resource metadata.</li>
+<li><strong>Assemble + replace:</strong> Once every site preflighted, collect the original-text anchor edits and apply them as one local checked transaction to the private text buffer, borrowing the source, selected decoder, full-text index, patcher, and collected kernel entries. Append probe bodies, the entry stub, and trampolines in their planned order, then the code-end padding. A KernelEntry callback changes the appended stub branch and does not produce an original-text anchor edit. A single <code>patcher.replace_text()</code> grows <code>.text</code> in place and fixes up the surrounding ELF (section/segment sizes, moved symbols, descriptor entries); Instrumentor retains responsibility for resource metadata.</li>
 <li><strong>Emit:</strong> <code>patcher.emit()</code> returns the patched ELF.</li>
 </ol>
 <p>The trampolines live inside <code>.text</code>, immediately after the original kernel bytes (like what DBT currently does). Keeping a single executable <code>.text</code> section avoids loaders that only treat <code>.text</code> as executable, and keeps cave offsets expressible as <code>.text</code>-relative bytes. Because the original bytes do not move, no branch offsets in the original code are relocated — only the in-place <code>s_branch</code> at each anchor is rewritten. One site lays out as:</p>
@@ -3573,11 +3599,13 @@ usage, allocation and spill requirements.</p>
     s_nop 0                     &lt;-- inline-nop body (the probe-call variant is described below)
     &lt;relocated original word(s)&gt; &lt;-- 4, 8 or 12 bytes, same encoding as the anchor
     s_branch &lt;return&gt;           &lt;-- back to anchor_offset + original_size
+  [code-end padding]
 </code></pre></div>
+<p>The cave ends with the padding the compiler ends <code>.text</code> with (LLVM's <code>EmitCodeEnd</code>, built by <code>append_code_end_padding()</code>), because the instruction prefetcher runs ahead of the last instruction it executes. GFX10 and later pad with <code>s_code_end</code> to an instruction-cache line (64 bytes on GFX10, 128 from GFX11), then 3 more lines; gfx90a, gfx94x and gfx950 pad with <code>s_nop 0</code> to 64 bytes, then 16 more lines; gfx908 has none. A patched object grows by at most 508 bytes more on GFX11+, 252 on GFX10 and 1,084 on CDNA2-4.</p>
 <p>Branch offsets are computed in SOPP <code>simm16</code> units; the trampoline must lie within <code>±32768 * 4</code> bytes of the anchor. For unusually large kernels this would require trampoline islands, which remain future work (same constraint as DBT code caves).</p>
 <hr />
 <h2 id="instrumentation-flow-probe-call">Instrumentation Flow (probe-call)<a class="headerlink" href="#instrumentation-flow-probe-call" title="Permanent link">&para;</a></h2>
-<p>A probe-call point sets <code>probe_obj</code> + <code>probe_symbol</code>. Resolution copies the probe's self-contained body (<code>rj_nop_probe</code>: <code>s_waitcnt</code> then <code>s_setpc_b64 s[30:31]</code>) once into the cave; sites sharing a <code>(probe_obj, probe_symbol)</code> reuse that one copy. The cave is laid out as <code>[probe bodies][s_nop padding][entry stub][trampolines]</code> after the original kernel bytes; the padding and stub are present only when the kernel has an entry prologue. The forward <code>s_branch</code> at the anchor targets the trampoline (not the body); the trampoline <em>calls</em> the body via <code>s_swappc_b64</code>.</p>
+<p>A probe-call point sets <code>probe_obj</code> + <code>probe_symbol</code>. Resolution copies the probe's self-contained body (<code>rj_nop_probe</code>: <code>s_waitcnt</code> then <code>s_setpc_b64 s[30:31]</code>) once into the cave; sites sharing a <code>(probe_obj, probe_symbol)</code> reuse that one copy. The cave is laid out as <code>[probe bodies][s_nop padding][entry stub][trampolines][code-end padding]</code> after the original kernel bytes; the padding and stub are present only when the kernel has an entry prologue. The forward <code>s_branch</code> at the anchor targets the trampoline (not the body); the trampoline <em>calls</em> the body via <code>s_swappc_b64</code>.</p>
 <p>The relocated original precedes the call envelope for <code>AfterInst</code> and follows
 it for <code>BeforeInst</code>:</p>
 <div class="highlight"><pre><span></span><code>.text:
@@ -3621,6 +3649,7 @@ it for <code>BeforeInst</code>:</p>
     s_wait_alu 0xf1fc                   &lt;-- RDNA4: completed restores before guest resume
     &lt;relocated original word(s)&gt;        &lt;-- BeforeInst only: after the envelope
     s_branch &lt;return&gt;                   &lt;-- back to anchor_offset + original_size
+  [code-end padding]                    &lt;-- after the last trampoline
 </code></pre></div>
 <p>The diagram labels both placements. With <code>probe_after_original=true</code>, the
 relocated original executes at the trampoline
@@ -3708,7 +3737,10 @@ s_mov_b32 s[karg+1], s[res+3]
 <p>Both loads precede the restore because the CP delivers a pointer to the rocjitsu wrapper and the restore overwrites it, after which nothing in the wrapper is reachable. The temp pair exists because the second load cannot name the kernarg pair as both destination and address. The wait sits ahead of the <strong>restore</strong>, not merely ahead of the reads below it, because the restore writes the SBASE both loads are still in flight against.</p>
 <p>The kernarg pair is the loads' address operand while the storage pairs are their destinations, so the two ride different SMEM fields of different widths (<code>kMaxSmemSbase</code> 126, <code>kMaxSmemSdata</code> 127) and are range-checked against the field each actually occupies.</p>
 <h3 id="placement">Placement<a class="headerlink" href="#placement" title="Permanent link">&para;</a></h3>
-<p><code>Instrumentor::plan_entry_prologue</code> places the prologue in a stub in the cave, ending in an <code>s_branch</code> to the kernel's original entry, and <code>CodeObjectPatcher::redirect_kernel_entry</code> points the descriptor's <code>kernel_code_entry_byte_offset</code> at the stub. The original entry keeps its bytes, so it is an ordinary anchor and a point on it runs after the prologue. The cave becomes <code>[probe bodies][s_nop padding][entry stub][trampolines]</code>. Hardware takes the entry address shifted right by 8, so the padding (<code>padding_for_residue</code> / <code>append_nop_padding</code>, shared with DBT's launch stubs) gives the stub the original entry's 256-byte residue; <code>.text</code> grows in place, so the stub is as aligned as the entry. The padding is unreachable, since the probe bodies ahead of it end in their return. DBT's <code>append_relocated_kernel_text</code> is not reusable here: it builds a fresh <code>.text</code> around a relocated body, and DBI patches in place.</p>
+<p><code>Instrumentor::plan_entry_prologue</code> places the prologue in a stub in the cave, ending in an <code>s_branch</code> to the kernel's original entry, and <code>CodeObjectPatcher::redirect_kernel_entry</code> points the descriptor's <code>kernel_code_entry_byte_offset</code> at the stub. The original entry keeps its bytes, so it is an ordinary anchor and a point on it runs after the prologue. The cave becomes <code>[probe bodies][s_nop padding][entry stub][trampolines][code-end padding]</code>. Hardware takes the entry address shifted right by 8, so the padding (<code>padding_for_residue</code> / <code>append_nop_padding</code>, shared with DBT's launch stubs) gives the stub the original entry's 256-byte residue; <code>.text</code> grows in place, so the stub is as aligned as the entry. The padding is unreachable, since the probe bodies ahead of it end in their return. DBT's <code>append_relocated_kernel_text</code> is not reusable here: it builds a fresh <code>.text</code> around a relocated body, and DBI patches in place.</p>
+<h3 id="launch-prefetch">Launch prefetch<a class="headerlink" href="#launch-prefetch" title="Permanent link">&para;</a></h3>
+<p>On GFX11 and later a wave prefetches <code>INST_PREF_SIZE</code> 128-byte instruction-cache lines from its entry at launch. On gfx1201 hardware a prefetch past the loaded code object is a fatal page fault, although no instruction reaches those bytes. The compiler sizes the field for the original entry, so from the stub, near the end of the patched <code>.text</code>, it can reach past the object. <code>CodeObjectPatcher::redirect_kernel_entry</code> therefore lowers it to the lines from the stub's line to the end of the code, rounded up as LLVM rounds the function's own size, and never raises it. The Instrumentor passes the end of its appended code (with explicit-entry requests, the end of the last entry's cave, since later caves follow each stub), so the prefetch stops inside the code-end padding. An unmoved entry keeps the compiler's value.</p>
+<p>The clamp currently skips gfx1250: a moved gfx1250 entry keeps the compiler's value, so its launch prefetch can still run past the code. The simulator does not prefetch, so the rule is checked on the descriptor: <code>CodeObjectPatcher.RedirectKeepsTheLaunchPrefetchInsideTheCode</code> and <code>InstrumentorKernelBoundary.TheEntryStubPrefetchesOnlyThePatchedCode</code>.</p>
 <p>The prologue is <strong>not idempotent</strong>: a second run would load through the guest kernarg pointer the first run restored. Dispatch is the only way into the stub, so a loop, call, rewritten return, or indirect jump that reaches the original entry runs guest code only. The simulator does not check the entry's alignment, so the 256-byte residue is asserted statically.</p>
 <h3 id="the-kernarg-wrapper-contract">The kernarg wrapper contract<a class="headerlink" href="#the-kernarg-wrapper-contract" title="Permanent link">&para;</a></h3>
 <p>The offsets the prologue bakes in come from <code>make_kernarg_extension_layout(desc.kernarg_size, {kDbiEntryPayloadLayout})</code>: a byte-for-byte copy of the guest's kernarg image, then the guest's own kernarg pointer, then the 8-byte DBI payload. Copying the prefix is what keeps CP kernarg preloads and source kernarg offsets valid.</p>
