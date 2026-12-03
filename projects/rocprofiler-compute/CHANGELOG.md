@@ -12,6 +12,11 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
 
+* `--block` and `--list-metrics` accept metric IDs, such as `compute.salu_util`, and select the metric in each table that shows it. Numeric metric IDs still work but print a deprecation warning.
+  * `--list-metrics` shows each row's metric ID in the `Metric_ID` column and its numeric ID in `Numeric_ID`.
+
+* The analysis database gives each metric value its metric ID, in the `metric_library_id` column of the kernel and workload metric views and of `kernel_metric.csv` and `workload_metric.csv` (schema version 2.6.0).
+
 ### Changed
 
 * Analyze mode accepts numpy versions from 1.26.4 to 2.5.x. It previously required exactly 1.26.4, or 2.5.2 on Python 3.13 and newer.
@@ -28,6 +33,12 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * `--block` rejects the alias of a block that the architecture doesn't have.
 
+* With one workload, analyze shows each bandwidth in TB/s, GB/s, MB/s, KB/s, or B/s, depending on its value.
+
+* `--set` selects metric IDs, which `--list-sets` lists, and analyze then shows only the set's metrics.
+
+* The System Speed-of-Light block shows three tables on every architecture: GPU Speed-of-Light, Compute Throughput, and Memory Throughput. Its numeric metric IDs, such as `2.1.7`, now select different rows, percentages show no peak, and some rows are shown only in their own blocks.
+
 ### Removed
 
 * Removed the PC Sampling block on gfx908, which doesn't support PC sampling.
@@ -36,9 +47,13 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Removed the gfx908 `compute_thruput_flops` set, whose metrics MI100 has no counters for.
 
+* Analyze no longer shows Wavefront Occupancy and a few other rows on gfx115x, gfx1201, and gfx1250.
+
 ### Optimized
 
 * Some profiles take fewer passes on AMD Instinct MI100, MI200, MI300, and MI350 Series.
+
+* Profiling with no filter collects fewer counters on gfx1151 and gfx1250, and takes fewer passes on gfx1250.
 
 ### Resolved issues
 
@@ -60,7 +75,13 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Upcoming changes
 
+* Numeric metric IDs in `--block` will be removed in a future release. Use metric IDs instead.
+
+* The numeric `metric_id` of the analysis database will be removed in a future release. Use `metric_library_id` instead.
+
 ### Known issues
+
+* Analyze from ROCm 10.3 and earlier can't filter a workload profiled with `--set` or `--block` by this release, because the workload saves metric IDs.
 
 ## ROCm Compute Profiler 3.11.0 for ROCm 10.3.0
 
