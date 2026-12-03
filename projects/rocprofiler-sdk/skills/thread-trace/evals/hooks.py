@@ -39,7 +39,11 @@ from pathlib import Path
 
 try:
     from skillgauge import sources
-except ImportError:  # the harness before 0.2.0, when it was named skillscope
+except ModuleNotFoundError as missing:
+    # Only when skillgauge is absent: the harness before 0.2.0 was named
+    # skillscope. A skillgauge that is installed but broken raises here.
+    if missing.name != "skillgauge":
+        raise
     from skillscope import sources
 
 SKILL = Path(__file__).resolve().parents[1].name

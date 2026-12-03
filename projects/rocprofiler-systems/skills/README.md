@@ -90,8 +90,9 @@ skillscope routing --routing-room instrumenting-binaries
 skillscope routing --routing-room choosing-a-profiling-preset
 ```
 
-CI uses a pinned release, so install that one to reproduce a CI result: append
-`@v0.1.3` to the URL above, or whatever tag the `amd/skills` workflow names.
+The install above pins `v0.1.3`, the release CI uses here, so it reproduces a CI
+result. To match the `amd/skills` catalogue instead, pin whatever tag its
+workflow names.
 
 | Command | Does |
 | --- | --- |
