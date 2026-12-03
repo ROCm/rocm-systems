@@ -51,18 +51,25 @@ have no FP-status output and are excluded from these denominators.
 
 FP64 ADD/MUL/FMA, TRUNC/CEIL/RNDNE/FLOOR, FRACT, FREXP_MANT and FREXP_EXP, the FP16/FP32
 FRACT forms, the FP16/FP32/FP64 and normalized/packed/byte conversions, PACK_B32_F16 and
-VINTERP accept mode 2 on RDNA3, RDNA3.5, and RDNA4 since the gfx1100, gfx1151, and gfx1201
-captures match their single numeric model; Compatibility resolves to mode 2 for them. In
-general, all non-SALU RDNA3.5 (gfx1150/gfx1151) FP instructions—including FP16/FP32/FP64
-arithmetic, rounding, transcendentals, division helpers, packed FP16, DX9 multiply/FMA,
-MULLIT, and VOPD dual FP32 slots—share RDNA3's unsuffixed exact entry points (mode 2). The
-CDNA3 (`_gfx942`) and CDNA4
+VINTERP accept mode 2 on RDNA3 and RDNA4 since the gfx1100 and gfx1201 captures match their
+single numeric model; Compatibility resolves to mode 2 for them. The CDNA3 (`_gfx942`) and CDNA4
 (`_gfx950`) FP64 ADD/MUL/FMA/FMAC and TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT (plus CDNA4
 `FREXP_EXP_I32_F64`), conversion
 (excluding SDWA F16 prescaling), PACK_B32_F16 and unmodified CVT_PKACCUM_U8_F32 entry points
 likewise accept mode 2 and resolve Compatibility to mode 2 against MI300X and MI350X captures.
 The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`) entry points of the shared conversion, PACK and
 FP64 kernels stay loose-only until their captures are reviewed per instruction.
+
+RDNA3.5 (gfx1150/gfx1151) arithmetic, rounding, transcendentals, division helpers,
+packed FP16 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slots
+share RDNA3's unsuffixed exact entry points (mode 2). Comparison, conversion,
+VINTERP, mixed/native-half/packed FMA, DOT, and SALU qualification are a separate
+change; this reroute alone does not qualify every RDNA3.5 FP instruction.
+Vector/VOPD FP32 arithmetic therefore also adopts the shared RDNA3 status contract,
+bypassing the additional gfx1150 FP-status wrappers. Those wrappers remain in the
+library for now. The old emitters' 42 unreachable RDNA3.5 SDWA branches disappear
+as a consequence of selecting the shared emitters; no separate SDWA cleanup is
+included beyond that routing consequence.
 
 FP16 ADD/SUB/SUBREV/MUL, MULLIT and the RDNA4 V_S_EXP_F16/V_S_LOG_F16 carry their hardware
 rules (first-source NaN priority, FP16 rounding before OMOD, the RDNA3 signaling-NaN and OMOD
