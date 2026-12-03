@@ -4072,8 +4072,8 @@
     },
     "simple_pat": {
       "extends": "simple_net_base",
-      "num_nodes": 4,
-      "num_ranks": 4,
+      "num_nodes": 8,
+      "num_ranks": 8,
       "env_variables": {
         "NCCL_CUMEM_ENABLE": "0",
         "NCCL_PAT_ENABLE": "1",
