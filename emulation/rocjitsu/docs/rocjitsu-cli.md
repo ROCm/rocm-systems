@@ -88,27 +88,61 @@ receiving real GPU descriptors over a Unix socket.
 ## Command-Line Options
 
 ```
-Usage: rocjitsu --config <config.json> [--daemon|--attach] -- <app> [args...]
-       rocjitsu --config <config.json> [--node <id>] --vfio-socket <path> [--vfio-socket <path> ...]
+Usage: rocjitsu [options] -- <app> [args...]
+       rocjitsu [options] --daemon
+       rocjitsu --attach <id_or_path> [options] -- <app> [args...]
+       rocjitsu paths [--json]
+       rocjitsu [options] --vfio-socket <path> [--vfio-socket <path> ...]
 ```
 
 | Option | Description |
 |--------|-------------|
-| `--config <path>` | Path to simulation config JSON (required) |
-| `--node <id>` | Select a local node from a multi-node system manifest. Legacy `vm.gpu.num_gpus` configs need no node selector. |
+| `--config <path>` | Path to simulation config JSON. Cannot be combined with `--profile`. |
+| `--profile <name>` | Bundled profile config to run. Defaults to `mi350x` when neither `--config` nor `--profile` is supplied outside attach mode. |
+| `--node <id>` | Select a local node from a multi-node system manifest. Legacy `vm.gpu.num_gpus` configs need no node selector. Not available with `--attach` or `dbt_guest` mode. |
+| `--cpu-thread-budget <n>`, `--cpu-thread-budget=<n>` | Replace `cpu_thread_budget` for this launch only; the source JSON is left unchanged. Zero selects automatic sizing. Not available with `--attach`. Dedicated flags win over `--option`, regardless of argument order. |
+| `--wait-checking <mode>`, `--wait-checking=<mode>` | Override wait checking for this launch only. `on` enables ordinary checks, `off` disables them, and `all` also enables gfx1250 XCNT checks. The source JSON is left unchanged. Not available with `--attach`. Dedicated flags win over `--option`, regardless of argument order. |
+| `--option KEY=VALUE`, `-o KEY=VALUE` | Override a supported top-level config value for this launch. Supported keys are `cpu_thread_budget` and `wait_checking`; `--cpu-thread-budget` and `--wait-checking` take precedence. |
+| `--env KEY=VALUE` | Add or replace an environment variable for the launched app/debugger. Attach socket lookup uses these child runtime-directory overrides before validating the socket. |
+| `--clear-env-vars` | Start the launched app/debugger from a scrubbed environment that keeps only basic process/session variables needed for executable lookup, home/terminal/locale behavior, and temporary files: `PATH`, `HOME`, `TERM`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, and `TMPDIR`. Apply `--env` afterward to replace or remove values. |
+| `--workdir <dir>` | Change to an existing directory before executing the target. Relative app paths are resolved from this directory. |
+| `--gdb` | Run the launched app under `rocgdb`. Unless `--attach` is used, debugger launches implicitly start a daemon so ROCgdb and the inferior share one simulated GPU backend. |
+| `--gdb-ex <cmd>` | Add a `rocgdb` command before the program. May be repeated, implies `--gdb`, and runs ROCgdb in batch mode when commands are present. |
+| `--thread-budget-table` | Print engine and dispatch allocations without running a VM. |
 | `--daemon` | Run in daemon mode: fork a daemon process hosting the simulation engine, then launch the application with the interposer. Without `-- <app>`, runs the daemon server only. |
-| `--attach` | Attach to a running daemon. The socket path is resolved as `$ROCJITSU_RUNTIME_DIR/daemon.sock`, then `$XDG_RUNTIME_DIR/rocjitsu/daemon.sock`, falling back to `/tmp/rocjitsu-<uid>/daemon.sock`. |
+| `--attach <id_or_path>` | Attach to a running daemon. Use `default` for the current runtime directory, a daemon ID under that runtime directory, a runtime directory path, or a `daemon.sock` path. |
 | `--vfio-socket <path>` | Serve a local GPU as a PCI function over VFIO-user. Repeat once per local GPU in ordinal order for a multi-GPU node. The number of sockets must match the selected node's local GPU count, and paths must be distinct. The VMM must share guest RAM through mmap-able file descriptors. |
 | `--check-vfio-user` | Exit successfully only when this binary was built with VFIO-user support. |
-| `--help`, `-h` | Print usage and exit |
-| `--version`, `-v` | Print version, Git revision, commit date, and commit title, then exit |
-| `--` | Separator between rocjitsu options and the target application command line |
+| `--help`, `-h` | Print usage and exit. |
+| `--version`, `-v` | Print version, Git revision, commit date, and commit title, then exit. |
+| `paths [--json]` | Print config/runtime search paths, the daemon socket, and `config_handoff_path`, the process-independent fallback config handoff opened by the interposer when no invocation directory is set. A launch writes its own handoff under `$ROCJITSU_INVOCATION_DIR/config_path` inside the exec'd app. `--json` must follow `paths`, as in `rocjitsu paths --json`. |
+| `--` | Separator between rocjitsu options and the target application command line. |
+
+When `--attach` is combined with `--clear-env-vars` and no child runtime override remains, rocjitsu keeps the launcher-selected daemon by exporting the resolved invocation directory. An explicit empty `--env ROCJITSU_RUNTIME_DIR=` follows the normal child fallback through `XDG_RUNTIME_DIR` and then `/tmp/rocjitsu-<uid>`.
 
 ### Usage Examples
 
 ```bash
-# Local mode: in-process simulation
+# Local mode with a bundled profile
+rocjitsu --profile mi350x -- ./app
+
+# Local mode with an explicit config
 rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./app
+
+# Inspect runtime and config locations
+rocjitsu paths --json
+
+# Show launch-time CPU thread allocation without starting a VM
+rocjitsu --profile mi350x --cpu-thread-budget 8 --thread-budget-table
+
+# Override app environment and working directory
+rocjitsu --profile mi350x --env HIP_VISIBLE_DEVICES=0 --workdir /tmp/run -- ./app
+
+# Debug through ROCgdb; this implicitly starts a daemon unless --attach is used
+rocjitsu --profile mi350x --gdb-ex 'break add_one' --gdb-ex run -- ./app
+
+# Propagate the app's exit status from a scripted ROCgdb run
+rocjitsu --profile mi350x --gdb-ex run --gdb-ex 'quit $_exitcode' -- ./app
 
 # Daemon mode: fork daemon + launch app
 rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json -- ./app args...
@@ -116,8 +150,21 @@ rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json -- ./app args...
 # Daemon-only: run server (no app launched)
 rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json
 
-# Attach to running daemon
-rocjitsu --attach --config configs/gfx950_mi350x_kmd.json -- ./app
+# Multi-node manifest: start one daemon per local node with a distinct runtime
+ROCJITSU_RUNTIME_DIR=/tmp/rocjitsu-node-a \
+  rocjitsu --daemon --config configs/system_manifest.json --node node-a
+ROCJITSU_RUNTIME_DIR=/tmp/rocjitsu-node-b \
+  rocjitsu --daemon --config configs/system_manifest.json --node node-b
+
+# Connect a client to a specific node daemon
+rocjitsu --attach /tmp/rocjitsu-node-a -- ./rank0
+
+# Attach to the daemon in the current runtime directory
+rocjitsu --attach default -- ./app
+
+# Attach to a running daemon while validating an explicit config. The client
+# still uses the daemon's already-running machine.
+rocjitsu --attach /run/user/$UID/rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./app
 
 # Serve the gfx1250 PCI function to a VMM
 rocjitsu --config configs/gfx1250_mi455x.json \
@@ -131,6 +178,96 @@ rocjitsu --config tests/fixtures/fabric_node_projection.json --node tray7 \
 
 See [QEMU VFIO-user compute](qemu-vfio.md) for the supported guest contract and
 launcher.
+
+### Daemon lifecycle and process cleanup
+
+Daemon-only mode (`rocjitsu --daemon --config ...`) runs the daemon in the
+foreground process. It owns the simulation engine directly, handles `SIGINT` and
+`SIGTERM`, stops the daemon object, and exits. A service manager or test harness
+that starts this form should wait for that foreground process like any other
+server.
+
+Daemon launch mode (`rocjitsu --daemon --config ... -- ./app`) forks one daemon
+child, waits until the child reports that the socket is ready, and then `exec`s
+the application in the original process. If the daemon fails before it is ready,
+the launcher kills and `waitpid`s the child before returning an error. Once the
+application has been exec'd, the daemon child has `PR_SET_PDEATHSIG` set to
+`SIGTERM`, so the kernel terminates the daemon when the application process
+exits. The daemon's exit status is then collected by whichever process adopts
+it, usually PID 1 or a supervising child subreaper. A supervisor that runs
+repeated launches and adopts rocJITsu daemon children must reap them with
+`waitpid`; otherwise an exited daemon can remain visible as a zombie until that
+supervisor collects it. If the daemon exits first, daemon-client disconnect
+handling terminates the interposed client process. In either direction,
+rocJITsu does not leave a live launcher-owned daemon behind.
+
+The runtime files are separate from process lifetime. Launches that `exec` an
+application cannot run C++ cleanup after a successful `exec`, so rocJITsu writes
+per-invocation files under a reserved `invocations/<pid>` runtime directory and
+later reclaims stale invocation directories opportunistically. The reaper removes
+only numeric directories under `invocations/` whose PID no longer exists and
+does not follow symlinks; named daemon directories directly under the runtime
+root are left alone.
+
+### Attach mode and runtime state
+
+`rocjitsu --attach <id_or_path>` does not create or reconfigure a daemon. It
+starts the application with the interposer and points it at one existing daemon
+socket. `default` selects the current runtime directory, resolved from
+`ROCJITSU_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR/rocjitsu`, then
+`/tmp/rocjitsu-<uid>`. Any other identifier selects a subdirectory under that
+runtime directory. A path selects that runtime directory directly; for example,
+`--attach ./daemon.sock` selects a socket in the current directory while bare
+`--attach daemon.sock` is treated as a daemon ID. A path ending in `daemon.sock`
+selects its parent directory. Use `rocjitsu paths` or `rocjitsu paths --json` to
+inspect the default paths.
+
+`--attach --clear-env-vars` still uses the daemon socket selected by the
+launcher. If the child environment has no runtime-directory override, attach
+exports the launcher's resolved runtime directory to the interposer. An explicit
+`--env ROCJITSU_RUNTIME_DIR=` is a child override: it clears that variable for
+attach lookup, so selection falls through to the child `XDG_RUNTIME_DIR` and
+then `/tmp/rocjitsu-<uid>`.
+
+The daemon has already built its machine from the config it was started with.
+For that reason, attach rejects launch-only settings that would otherwise mutate
+the machine being built, including `--profile`, `--node`,
+`--cpu-thread-budget`, and `--wait-checking`. `--attach <target> --config <path>`
+validates the named config, but it does not write a per-PID config handoff and
+does not change the running daemon's config. The attached client gets its active
+machine state from the daemon it connects to.
+
+The only shared state selected by attach is the runtime directory and its
+well-known daemon socket. The default runtime directory is selected from
+`ROCJITSU_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR/rocjitsu`, then
+`/tmp/rocjitsu-<uid>`. `--attach` selects `default`, an ID under that default,
+or an explicit runtime/socket path. To attach a second client to a daemon
+started by `rocjitsu --daemon -- ./app`, pass the full path to that launch's
+invocation directory, for example `<runtime>/invocations/4242` for an app with
+PID 4242. A bare `--attach 4242` looks for a named daemon at
+`<runtime>/4242/daemon.sock`, and `--attach invocations/4242` resolves relative
+to the client's working directory. To run independent daemons for the same user,
+give each session its own runtime directory and pass that path to `--attach`.
+Daemon launch mode passes the exact daemon PID to the exec'd client for ptrace
+authorization. Plain attach mode cannot know a launcher-owned daemon PID, so
+after the daemon handshake it trusts the same-user socket peer in the selected
+runtime directory. A nested `rocjitsu` command still chooses its own launch
+mode: without `--attach`, it starts a new independent simulation instead of
+joining the parent daemon.
+
+A future `rocjitsu ps` command will list discoverable daemon targets; see
+ROCm/rocm-systems#16298.
+
+Batch debugger launches return ROCgdb's exit status by default. Use
+`--gdb-ex 'quit $_exitcode'` after `--gdb-ex run` when a script should receive
+the debuggee's exit status instead.
+
+Environment variables that configure the simulator daemon itself must be set on
+the `rocjitsu` process, not only with `--env`, when `--gdb` or `--gdb-ex`
+implicitly starts a daemon. For example, set `RJ_FORCE_SCALAR=1 rocjitsu
+--profile mi350x --gdb -- ./app` if the daemon must see that variable; `--env
+RJ_FORCE_SCALAR=1` reaches ROCgdb and the inferior, but not the daemon that was
+already forked.
 
 ## Architecture
 

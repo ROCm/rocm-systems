@@ -11,11 +11,24 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <type_traits>
 
 #include "algorithms/dda/dda_init_detail.h"
 #include "comm.h"
 
 namespace nccl_dda_detail {
+
+template <typename Pick>
+inline auto ddaLLPickRanksCt(int nRanks, Pick pick) {
+  switch (nRanks) {
+  case 4:
+    return pick(std::integral_constant<int, 4>{});
+  case 8:
+    return pick(std::integral_constant<int, 8>{});
+  default:
+    return pick(std::integral_constant<int, 0>{});
+  }
+}
 
 // The comm runs DDA on the single-node IPC handler (gfx942, gfx950), not on the fabric one.
 inline bool ddaLLOnIpc(const ncclComm* comm) {
