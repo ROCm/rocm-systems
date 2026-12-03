@@ -28,6 +28,7 @@
 #include "lib/rocprofiler-sdk/hsa/agent_cache.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_interposition.hpp"
+#include "lib/rocprofiler-sdk/hsa/replacement_queue.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_correlation.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_profiler.hpp"
 #include "lib/rocprofiler-sdk/kfd/signal_less.hpp"
@@ -253,32 +254,18 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
                     controller->get_ext_table(),
                     &intercept_queue);
 
-                // The classic intercept-create API has no descriptor arguments for these.
-                const auto& ext         = controller->get_ext_table();
-                auto        attr_status = HSA_STATUS_SUCCESS;
-                if(descs[desc_idx].priority != HSA_AMD_QUEUE_PRIORITY_NORMAL)
-                    attr_status = ext.hsa_amd_queue_set_priority_fn(intercept_queue,
-                                                                    descs[desc_idx].priority);
-                if(attr_status == HSA_STATUS_SUCCESS && compute_params.cu_mask_count != 0)
-                    attr_status = ext.hsa_amd_queue_cu_set_mask_fn(
-                        intercept_queue, compute_params.cu_mask_count, compute_params.cu_mask);
-
-                // REDUCED means ROCr successfully intersected the mask with HSA_CU_MASK.
-                if(attr_status != HSA_STATUS_SUCCESS &&
-                   attr_status != static_cast<hsa_status_t>(HSA_STATUS_CU_MASK_REDUCED))
+                auto attr_status = finish_replacement_queue(descs[desc_idx],
+                                                            intercept_queue,
+                                                            new_queue->ready_signal,
+                                                            new_queue->block_signal,
+                                                            controller->get_core_table(),
+                                                            controller->get_ext_table());
+                if(attr_status != HSA_STATUS_SUCCESS)
                 {
-                    // Registration normally transfers ownership of these two signals.
-                    const auto& core = controller->get_core_table();
-                    core.hsa_queue_destroy_fn(intercept_queue);
-                    core.hsa_signal_destroy_fn(new_queue->ready_signal);
-                    core.hsa_signal_destroy_fn(new_queue->block_signal);
-                    descs[desc_idx].queue = nullptr;
                     if(status == HSA_STATUS_SUCCESS) status = attr_status;
                     break;
                 }
-
-                queue                 = intercept_queue;
-                descs[desc_idx].queue = intercept_queue;
+                queue = intercept_queue;
             }
             else
             {
