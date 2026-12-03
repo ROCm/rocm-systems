@@ -33,7 +33,8 @@ SINGLE_PASS_SET = "launch_stats"
 
 # Made-up view files of one arch for the -b id tests. toy.flops is in Speed of Light
 # (2.1.1) and Roofline (4.1.1), toy.busy in Speed of Light (2.1.0) and Compute (11.1.0),
-# and row 11.2.0 shows a metric per column.
+# row 11.2.0 shows a metric per column, and table 18.2 repeats its row per channel
+# with a metric per column but none in its PCIe column.
 _TOY_HEADER = {"metric": "Metric", "avg": "Avg", "unit": "Unit"}
 TOY_VIEW_FILES = {
     Path("0200_speed_of_light.yaml"): {
@@ -74,6 +75,37 @@ TOY_VIEW_FILES = {
                     {
                         "label": "Unit 0",
                         "columns": {"avg": "toy.unit_avg", "max": "toy.unit_max"},
+                    }
+                ],
+            },
+        ],
+    },
+    Path("1800_per_channel.yaml"): {
+        "view": "Per Channel",
+        "alias": "per_channel",
+        "tables": [
+            {
+                "title": "Aggregate",
+                "header": _TOY_HEADER,
+                "metrics": [{"metric": "toy.hit"}],
+            },
+            {
+                "title": "Requests per Channel",
+                "header": {
+                    "metric": "Metric",
+                    "read": "Read",
+                    "write": "Write",
+                    "pcie": "PCIe",
+                },
+                "placeholder_range": {"::_1": "$total_l2_chan"},
+                "metrics": [
+                    {
+                        "label": "Channel ::_1",
+                        "columns": {
+                            "read": "toy.chan_rd",
+                            "write": "toy.chan_wr",
+                            "pcie": None,
+                        },
                     }
                 ],
             },

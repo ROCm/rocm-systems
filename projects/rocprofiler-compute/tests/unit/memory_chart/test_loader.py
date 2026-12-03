@@ -18,8 +18,8 @@ from memory_chart.loader import (
     Layouts,
     PanelConfigs,
     layout_files,
+    layout_view_errors,
     load_layout,
-    view_metric_ids,
 )
 from memory_chart.units import display_unit, panel_units
 
@@ -103,12 +103,9 @@ def test_every_config_arch_has_one_layout(arch):
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_layout_shows_every_panel_metric_and_no_other(path, arch):
-    shown = load_layout(path).metrics()
-    view = view_metric_ids(arch)
-    assert not shown - view, (
-        f"not in the {arch} memory chart view: {sorted(shown - view)}"
-    )
-    assert not view - shown, f"missing from {path.name}: {sorted(view - shown)}"
+    """The layout and the arch's memory chart view show the same metrics, each in one
+    row of the view."""
+    assert layout_view_errors(load_layout(path), arch) == []
 
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)

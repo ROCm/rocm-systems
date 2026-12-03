@@ -3709,15 +3709,16 @@ def test_run_analysis_stores_null_for_an_arch_without_a_layout(db_session, tmp_p
 
 
 def test_each_metric_value_gets_the_metric_library_id_of_its_column(
-    db_session, tmp_path
+    db_session, tmp_path, monkeypatch
 ):
-    # gfx942 row 18.1.0 shows l2.hit_rate. Per-channel rows 18.4.5 and 18.9.5 repeat
-    # view rows that show a metric per column; 18.9 shows none in its PCIe column.
+    """A row's values get its metric; channel 5 of a per-channel table gets the metric
+    of each column of the view row it repeats, and none in a column without one."""
+    common.use_toy_views(monkeypatch)
     expected = {
-        ("18.1.0", "Avg"): "l2.hit_rate",
-        ("18.4.5", "L2 Read"): "l2.chan_rd",
-        ("18.4.5", "L2 Write"): "l2.chan_wr",
-        ("18.9.5", "L2-Fabric Write Stall (PCIe)"): None,
+        ("18.1.0", "Avg"): "toy.hit",
+        ("18.2.5", "Read"): "toy.chan_rd",
+        ("18.2.5", "Write"): "toy.chan_wr",
+        ("18.2.5", "PCIe"): None,
     }
     workload_path = str(tmp_path)
     analyzer = make_counter_backed_database_analyzer(workload_path, [], [])
@@ -3731,7 +3732,7 @@ def test_each_metric_value_gets_the_metric_library_id_of_its_column(
                 "table_name": "L2 Cache (per Channel)",
                 "sub_table_name": "L2 Requests",
             }
-            for metric_id in ("18.1.0", "18.4.5", "18.9.5")
+            for metric_id in ("18.1.0", "18.2.5")
         ])
     }
     values = [

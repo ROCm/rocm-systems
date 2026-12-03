@@ -21,9 +21,9 @@ from membw_analysis.summary import (
     has_active_nodes,
     status_text,
 )
-from memory_chart.loader import Layouts
+from memory_chart.loader import Layouts, by_metric_id
 from memory_chart.render import format_mem_chart_heading, plot_mem_chart
-from memory_chart.units import by_metric_id, panel_units
+from memory_chart.units import panel_units
 from utils import parser, schema
 from utils.logger import console_log, console_warning
 from utils.metrics.aggregation import calc_pct_of_peak

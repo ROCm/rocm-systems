@@ -39,8 +39,9 @@
 
 ### Non-functional
 
-- Readers that don't know about the new columns and table keep working; the changes
-  only add them.
+- Readers of the database values keep working: the change only adds a table and a
+  view column. A layout reader must read format 2.0.0, in which each `metric_id` is a
+  metric library id.
 - Follow the existing conventions of the database.
 
 ## Design
@@ -52,11 +53,12 @@ the family has no layout.
 - **Metrics are found by metric library id.** Each metric in the layout has its
   metric library id, such as `l2.hit_rate`. The table `metric_value_definition` gives
   each value column of a metric definition the metric library id of the metric in it.
-  The views `kernel_metric` and `workload_metric` show that id as
+  The views `compute_kernel_metric_view` and `compute_workload_metric_view` (exported
+  as `kernel_metric.csv` and `workload_metric.csv`) show that id as
   `metric_library_id`, so a reader finds each layout metric's values and unit in the
-  same database. Authors set the ids by hand. The layout format check makes sure that
-  the memory chart view of each architecture shows every layout id, and a unit test
-  also checks that the layout shows every id of the view.
+  same database. Authors set the ids by hand. The layout format check and a unit test
+  make sure that the memory chart view of each architecture shows the same metrics as
+  the layout, each in one row of the view.
 - **Everything is stated in the file.** Each block has its `column`, its `row` (-1 above
   the grid, 0 in it, 1 below it), its `order` in a stack of row 0, and its `parent`.
   Each arrow has its `direction`. Drawing hints are also in the file: a block's `style`
@@ -105,11 +107,11 @@ the family has no layout.
   that a GPU family without a layout stores null.
 - The layout tests check every layout against the memory chart view of each of its
   architectures: the layout shows every metric library id of the view and no other,
-  and the drawing hints fit each metric's unit.
+  each view row shows one metric, and the drawing hints fit each metric's unit.
 - A unit test checks that each value in the database gets the metric library id of
   its column, in a per-channel row too.
-- On real gfx908, gfx90a, gfx942, gfx950, and gfx1151 workloads, every layout
-  `metric_id` finds its values by `metric_library_id` in the database.
+- On a real gfx950 workload, every layout `metric_id` finds its values by
+  `metric_library_id` in both metric views of the database.
 
 ## Open questions
 

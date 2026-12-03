@@ -5,7 +5,7 @@
 
 import re
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List, Tuple
 
 import pytest
 from common import ROOT
@@ -18,12 +18,12 @@ from utils.utils_common import ViewRowIndex, get_arch_panel_id_to_alias
 FILTERED_WORKLOAD = Path(ROOT) / "tests" / "workloads" / "ipblocks_SQ" / "MI200"
 
 
-def first_column_ids(output: str) -> list[str]:
-    """Return the ids in the first column of the table rows of output."""
+def first_column_ids(output: str) -> List[str]:
+    """Return the block ids in the first column of the block table of output."""
     return re.findall(r"^\| ([0-9.]+) +\|", output, flags=re.MULTILINE)
 
 
-def metric_rows(output: str) -> list[tuple[str, str]]:
+def metric_rows(output: str) -> List[Tuple[str, str]]:
     """Return the (metric ids, numeric id) of the metric table rows of output."""
     return re.findall(
         r"^\| ([a-z][a-z0-9_.]*(?:, [a-z0-9_.]+)*) +\| ([0-9.]+) +\|",
@@ -123,9 +123,14 @@ def test_list_metrics_selected_blocks(binary_handler_analyze_rocprof_compute, ca
     assert (
         "\n2. System Speed-of-Light (alias: sol)\n2.1 System Speed-of-Light\n" in output
     )
+    (sol_row,) = [
+        row_id
+        for row_id in ViewRowIndex.for_arch("gfx950").rows_of("compute.valu_flops")
+        if row_id.startswith("2.")
+    ]
     assert re.search(
-        r"\| compute\.valu_flops +\| 2\.1\.0 +\| VALU FLOPs +\| GFLOP/s +\| The total "
-        r"floating",
+        rf"\| compute\.valu_flops +\| {re.escape(sol_row)} +\| VALU FLOPs +\| "
+        r"GFLOP/s +\| The total floating",
         output,
     )
     assert "\n18.1 Aggregate Stats (All channels)\n" in output
@@ -149,6 +154,7 @@ def test_list_metrics_selects_a_metric_id_in_every_table(
     assert return_code == 0
 
     rows = ViewRowIndex.for_arch("gfx950").rows_of("compute.salu_util")
+    assert len(rows) > 1
     assert metric_rows(capsys.readouterr().out) == [
         ("compute.salu_util", row_id) for row_id in rows
     ]
