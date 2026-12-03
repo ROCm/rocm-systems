@@ -10652,7 +10652,9 @@ def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
     )
-    rdna1_body = _generated_function_body((generated / 'rdna1' / filename).read_text(), signature)
+    rdna1_body = _generated_function_body(
+        (generated / 'rdna1' / filename).read_text(), signature
+    )
     assert re.search(rf'\b{expected_stem}_w32_gfx1010\b', rdna1_body)
     assert re.search(rf'\b{expected_stem}_w64_gfx1010\b', rdna1_body)
     assert not re.search(rf'\b{expected_stem}_w32\b', rdna1_body)
