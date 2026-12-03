@@ -40,6 +40,24 @@ struct AddonComm {
   }
   ncclComm* c() { return comm.get(); }
 };
+
+ncclInfo MakeCollInfo(ncclComm* comm, hipStream_t stream) {
+  struct ncclInfo info{};
+  info.coll          = ncclFuncReduceScatter;
+  info.opName        = "ReduceScatter";
+  info.sendbuff      = nullptr;
+  info.recvbuff      = nullptr;
+  info.count         = static_cast<size_t>(comm->nRanks);
+  info.datatype      = ncclInt8;
+  info.root          = 0;
+  info.comm          = comm;
+  info.stream        = stream;
+  info.chunkSteps    = 1;
+  info.sliceSteps    = 1;
+  info.acc           = nullptr;
+  info.decisionValid = false;
+  return info;
+}
 }  // namespace
 
 TEST_F(EnqueueMicrotest, AddonLaunch_NothingTookTheEvent_EpilogueRecordsIt) {
@@ -57,7 +75,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_NothingTookTheEvent_EpilogueRecordsIt) {
     return hipSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
 
   ASSERT_EQ(1, record.calls);
   EXPECT_EQ(kAddonDoneEvent, recordedEvent);
@@ -75,7 +94,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_KernelTookTheEvent_EpilogueSkipsTheRecord) 
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
 
   hipEvent_t stopEvent = nullptr;
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     stopEvent = rcclTakeAddonStopEvent(ac.c());
     return ncclSuccess;
   }));
@@ -96,11 +116,74 @@ TEST_F(EnqueueMicrotest, AddonLaunch_LaunchFailed_RecordsNothingAndLeavesTheTag)
                           });
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
 
-  EXPECT_EQ(ncclInternalError,
-            rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclInternalError; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [] { return ncclInternalError; }));
 
   EXPECT_EQ(0, record.calls);
   EXPECT_EQ(0u, ac.c()->lastStreamTag);
+}
+
+// RCCL_ADDON_DONE_EVENT_ORDERING. The two cases below differ only in the param: a collective on a new
+// stream waits on doneEvent, offers it as the stop event, and advances lastStreamTag by default; when
+// disabled it does none of those.
+namespace {
+hipStream_t const kAddonPrevStream = reinterpret_cast<hipStream_t>(0x9E5);
+}  // namespace
+
+TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDefault_StreamSwitchWaitsAndOffersTheEvent) {
+  AddonComm ac;
+  ac.c()->lastStreamTag = ncclStreamTag(kAddonPrevStream);
+  ScopedHook notCapturing(g_cudaGetCapturingGraph,
+                          [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+                            if (graph) *graph = ncclCudaGraphNone(mode);
+                            return ncclSuccess;
+                          });
+  ScopedHook wait(g_hipStreamWaitEvent, [](hipStream_t stream, hipEvent_t event, unsigned int) {
+    EXPECT_EQ(kAddonStream, stream);
+    EXPECT_EQ(kAddonDoneEvent, event);
+    return hipSuccess;
+  });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
+
+  hipEvent_t stopEvent = nullptr;
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
+    stopEvent = rcclTakeAddonStopEvent(ac.c());
+    return ncclSuccess;
+  }));
+
+  EXPECT_EQ(1, wait.calls);
+  EXPECT_EQ(kAddonDoneEvent, stopEvent);
+  EXPECT_EQ(0, record.calls);
+  EXPECT_EQ(ncclStreamTag(kAddonStream), ac.c()->lastStreamTag);
+}
+
+TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDisabled_NeitherWaitsNorRecords) {
+  AddonComm ac;
+  ac.c()->lastStreamTag = ncclStreamTag(kAddonPrevStream);
+  SetParam("RCCL_ADDON_DONE_EVENT_ORDERING", 0);
+  ScopedHook notCapturing(g_cudaGetCapturingGraph,
+                          [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+                            if (graph) *graph = ncclCudaGraphNone(mode);
+                            return ncclSuccess;
+                          });
+  ScopedHook wait(g_hipStreamWaitEvent, [](hipStream_t, hipEvent_t, unsigned int) { return hipErrorInvalidValue; });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
+
+  hipEvent_t stopEvent = kAddonDoneEvent;  // poison
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
+    stopEvent = rcclTakeAddonStopEvent(ac.c());
+    return ncclSuccess;
+  }));
+
+  EXPECT_EQ(0, wait.calls);
+  EXPECT_EQ(nullptr, stopEvent);
+  EXPECT_EQ(0, record.calls);
+  EXPECT_EQ(nullptr, ac.c()->addonStopEvent);
+  // Tag stays on the previous stream: doneEvent was not recorded for this launch, so a later
+  // native stream-change wait must not treat this launch as the doneEvent producer.
+  EXPECT_EQ(ncclStreamTag(kAddonPrevStream), ac.c()->lastStreamTag);
 }
 
 // Begin fails, so launch() must not run. cudaDev 5 != current 3 makes the set and the restore observable.
@@ -126,7 +209,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_SetDeviceFailed_SkipsLaunchAndRestoresTheDe
   int launches = 0;
   ncclResult_t res = ncclSuccess;
   RcclUnitTesting::CaptureLog([&] {
-    res = rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+    struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+    res = rcclAddonLaunch(info, [&] {
       ++launches;
       return ncclSuccess;
     });
@@ -162,7 +246,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CaptureQueryFailed_SkipsLaunchAndRestoresTh
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
 
   int launches = 0;
-  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [&] {
               ++launches;
               return ncclSuccess;
             }));
@@ -191,10 +276,7 @@ TEST_F(EnqueueMicrotest, AddonLaunch_WithInfo_AdvancesOpCountOnSuccess) {
   ac.c()->localRankToRank = localRankToRank;
   ac.c()->opCount = 7;
 
-  struct ncclInfo info = {};
-  info.opName = "ReduceScatter";
-  info.comm = ac.c();
-  info.stream = kAddonStream;
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
   EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
   EXPECT_EQ(8u, ac.c()->opCount);
 }
@@ -211,10 +293,7 @@ TEST_F(EnqueueMicrotest, AddonLaunch_WithInfo_LaunchFailedLeavesOpCount) {
   ac.c()->localRankToRank = localRankToRank;
   ac.c()->opCount = 7;
 
-  struct ncclInfo info = {};
-  info.opName = "ReduceScatter";
-  info.comm = ac.c();
-  info.stream = kAddonStream;
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
   EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [] { return ncclInternalError; }));
   EXPECT_EQ(7u, ac.c()->opCount);
 }
@@ -295,7 +374,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedWithStreamOrdering_JoinsTheDeviceSt
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     EXPECT_EQ(nullptr, rcclTakeAddonStopEvent(ac.c()));
     calls.push_back("launch");
     return ncclSuccess;
@@ -303,6 +383,45 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedWithStreamOrdering_JoinsTheDeviceSt
 
   EXPECT_EQ((std::vector<std::string>{"acquire", "wait", "launch", "recordDone", "advance", "release"}), calls);
   EXPECT_EQ(0, advanceToEvent.calls);
+}
+
+// RCCL_ADDON_DONE_EVENT_ORDERING=0 drops only the doneEvent record; the capture chain is still joined.
+TEST_F(EnqueueMicrotest, AddonLaunch_CapturedDoneEventOrderingDisabled_JoinsTheChainWithoutRecordingDone) {
+  CapturingAddonComm ac(/*graphStreamOrdering=*/1);
+  SetParam("RCCL_ADDON_DONE_EVENT_ORDERING", 0);
+  std::vector<std::string> calls;
+  ScopedHook capturing(g_cudaGetCapturingGraph, CapturingGraph);
+  ScopedHook acquire(g_strongStreamAcquire,
+                     [&](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t* workStream) {
+                       *workStream = kAddonDeviceStream;
+                       calls.push_back("acquire");
+                       return ncclSuccess;
+                     });
+  ScopedHook waitStream(g_ncclStreamWaitStream, [&](hipStream_t, hipStream_t, hipEvent_t) {
+    calls.push_back("wait");
+    return ncclSuccess;
+  });
+  ScopedHook record(g_hipEventRecord, [&](hipEvent_t event, hipStream_t) {
+    calls.push_back(event == kAddonDoneEvent ? "recordDone" : "recordOther");
+    return hipSuccess;
+  });
+  ScopedHook advance(g_ncclStreamAdvanceToStream, [&](hipStream_t, hipStream_t) {
+    calls.push_back("advance");
+    return ncclSuccess;
+  });
+  ScopedHook release(g_strongStreamRelease, [&](struct ncclCudaGraph, struct ncclStrongStream*, bool) {
+    calls.push_back("release");
+    return ncclSuccess;
+  });
+
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
+    EXPECT_EQ(nullptr, rcclTakeAddonStopEvent(ac.c()));
+    calls.push_back("launch");
+    return ncclSuccess;
+  }));
+
+  EXPECT_EQ((std::vector<std::string>{"acquire", "wait", "launch", "advance", "release"}), calls);
 }
 
 TEST_F(EnqueueMicrotest, AddonLaunch_CapturedWithoutStreamOrdering_WaitsOnAndRecordsTheSerialEvent) {
@@ -334,7 +453,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedWithoutStreamOrdering_WaitsOnAndRec
   });
 
   for (int i = 0; i < 2; ++i) {
-    EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+    struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+    EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
   }
 
   EXPECT_EQ(0, acquire.calls);
@@ -362,7 +482,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_NotCapturing_LeavesTheDeviceStreamAlone) {
                          [](struct ncclCudaGraph, hipEvent_t, hipStream_t) { return ncclInternalError; });
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
 
   EXPECT_EQ(0, acquire.calls);
   EXPECT_EQ(0, release.calls);
@@ -383,13 +504,340 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedLaunchFailed_StillReleasesTheDevice
   ScopedHook release(g_strongStreamRelease,
                      [](struct ncclCudaGraph, struct ncclStrongStream*, bool) { return ncclSuccess; });
 
-  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclInternalError; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [] { return ncclInternalError; }));
 
   EXPECT_EQ(1, acquire.calls);
   EXPECT_EQ(1, release.calls);
   EXPECT_EQ(0, record.calls);
   EXPECT_EQ(0, advance.calls);
   EXPECT_EQ(0u, ac.c()->lastStreamTag);
+}
+
+// ===========================================================================
+// rcclAddonLaunch under NCCL_LAUNCH_ORDER_IMPLICIT=1. The bracket joins context->launchOrder through the
+// helpers ncclLaunchPrepare / ncclLaunchFinish use for native plans: the addon stream first waits on
+// launchOrder (the previous launch on this device, from any communicator), then launchOrder waits on an
+// event recorded after the addon work (Serial order; an addon launch has no launch-completion event).
+// ===========================================================================
+
+namespace {
+hipStream_t const kAddonLaunchOrderStream = reinterpret_cast<hipStream_t>(0x10D);
+hipStream_t const kAddonGraphOrigin       = reinterpret_cast<hipStream_t>(0x0F1);
+
+struct ImplicitOrderAddonComm : CapturingAddonComm {
+  std::unique_ptr<ncclCudaContext> context{new ncclCudaContext{}};
+  explicit ImplicitOrderAddonComm(int graphStreamOrdering) : CapturingAddonComm(graphStreamOrdering) {
+    comm->config.launchOrderImplicit = 1;
+    comm->context                    = context.get();
+  }
+  struct ncclStrongStream* launchOrder() { return &context->launchOrder; }
+  struct ncclStrongStream* deviceStream() { return &sharedRes->deviceStream; }
+};
+
+const char* AddonStreamName(hipStream_t s) {
+  if (s == kAddonStream) return "addon";
+  if (s == kAddonLaunchOrderStream) return "launchOrder";
+  if (s == kAddonDeviceStream) return "device";
+  if (s == kAddonGraphOrigin) return "origin";
+  return "other";
+}
+
+const char* AddonEventName(hipEvent_t e) {
+  if (e == kAddonDoneEvent) return "Done";
+  if (e == kAddonScratchEvent) return "Scratch";
+  if (e == kAddonSerialEvent) return "Serial";
+  return "Other";
+}
+}  // namespace
+
+TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_NotCapturing_JoinsTheLaunchOrderChain) {
+  ImplicitOrderAddonComm ac(/*graphStreamOrdering=*/1);
+  std::vector<std::string> calls;
+  ScopedHook notCapturing(g_cudaGetCapturingGraph, [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+    if (graph) *graph = ncclCudaGraphNone(mode);
+    return ncclSuccess;
+  });
+  ScopedHook acquire(g_strongStreamAcquire,
+                     [&](struct ncclCudaGraph, struct ncclStrongStream* ss, bool concurrent, hipStream_t* workStream) {
+                       EXPECT_EQ(ac.launchOrder(), ss);
+                       EXPECT_FALSE(concurrent);  // uncaptured launches keep host program order
+                       *workStream = kAddonLaunchOrderStream;
+                       calls.push_back("acquire:launchOrder");
+                       return ncclSuccess;
+                     });
+  ScopedHook acquired(g_ncclStrongStreamAcquiredWorkStream,
+                      [&](struct ncclCudaGraph, struct ncclStrongStream* ss, bool concurrent, hipStream_t* workStream) {
+                        EXPECT_EQ(ac.launchOrder(), ss);
+                        EXPECT_FALSE(concurrent);
+                        *workStream = kAddonLaunchOrderStream;
+                        return ncclSuccess;
+                      });
+  ScopedHook waitStream(g_ncclStreamWaitStream, [&](hipStream_t waiter, hipStream_t waited, hipEvent_t event) {
+    EXPECT_EQ(kAddonScratchEvent, event);
+    calls.push_back(std::string("wait:") + AddonStreamName(waiter) + "<-" + AddonStreamName(waited));
+    return ncclSuccess;
+  });
+  ScopedHook record(g_hipEventRecord, [&](hipEvent_t event, hipStream_t stream) {
+    calls.push_back(std::string("record") + AddonEventName(event) + ":" + AddonStreamName(stream));
+    return hipSuccess;
+  });
+  ScopedHook waitEvent(g_hipStreamWaitEvent, [&](hipStream_t stream, hipEvent_t event, unsigned int) {
+    calls.push_back(std::string("wait:") + AddonStreamName(stream) + "<-" + AddonEventName(event));
+    return hipSuccess;
+  });
+  ScopedHook release(g_strongStreamRelease, [&](struct ncclCudaGraph, struct ncclStrongStream* ss, bool concurrent) {
+    EXPECT_EQ(ac.launchOrder(), ss);
+    EXPECT_FALSE(concurrent);
+    calls.push_back("release:launchOrder");
+    return ncclSuccess;
+  });
+
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
+    calls.push_back("launch");
+    return ncclSuccess;
+  }));
+
+  EXPECT_EQ((std::vector<std::string>{"acquire:launchOrder", "wait:addon<-launchOrder", "launch", "recordDone:addon",
+                                      "recordScratch:addon", "wait:launchOrder<-Scratch", "release:launchOrder"}),
+            calls);
+  EXPECT_EQ(1, acquired.calls);
+}
+
+TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_CapturedWithStreamOrdering_JoinsBothChains) {
+  ImplicitOrderAddonComm ac(/*graphStreamOrdering=*/1);
+  std::vector<std::string> calls;
+  ScopedHook capturing(g_cudaGetCapturingGraph, CapturingGraph);
+  ScopedHook acquire(g_strongStreamAcquire,
+                     [&](struct ncclCudaGraph graph, struct ncclStrongStream* ss, bool concurrent, hipStream_t* workStream) {
+                       EXPECT_EQ(kAddonGraphId, graph.graphId);
+                       if (ss == ac.launchOrder()) {
+                         EXPECT_TRUE(concurrent);  // as ncclLaunchPrepare: captured launchOrder access is concurrent
+                         *workStream = kAddonLaunchOrderStream;
+                         calls.push_back("acquire:launchOrder");
+                       } else {
+                         EXPECT_EQ(ac.deviceStream(), ss);
+                         EXPECT_FALSE(concurrent);
+                         *workStream = kAddonDeviceStream;
+                         calls.push_back("acquire:device");
+                       }
+                       return ncclSuccess;
+                     });
+  ScopedHook acquired(g_ncclStrongStreamAcquiredWorkStream,
+                      [&](struct ncclCudaGraph graph, struct ncclStrongStream* ss, bool concurrent, hipStream_t* workStream) {
+                        EXPECT_EQ(kAddonGraphId, graph.graphId);
+                        EXPECT_EQ(ac.launchOrder(), ss);
+                        EXPECT_TRUE(concurrent);
+                        *workStream = kAddonLaunchOrderStream;
+                        return ncclSuccess;
+                      });
+  ScopedHook waitStream(g_ncclStreamWaitStream, [&](hipStream_t waiter, hipStream_t waited, hipEvent_t) {
+    calls.push_back(std::string("wait:") + AddonStreamName(waiter) + "<-" + AddonStreamName(waited));
+    return ncclSuccess;
+  });
+  ScopedHook record(g_hipEventRecord, [&](hipEvent_t event, hipStream_t stream) {
+    calls.push_back(std::string("record") + AddonEventName(event) + ":" + AddonStreamName(stream));
+    return hipSuccess;
+  });
+  ScopedHook waitEvent(g_hipStreamWaitEvent, [&](hipStream_t stream, hipEvent_t event, unsigned int) {
+    calls.push_back(std::string("wait:") + AddonStreamName(stream) + "<-" + AddonEventName(event));
+    return hipSuccess;
+  });
+  ScopedHook advance(g_ncclStreamAdvanceToStream, [&](hipStream_t stream, hipStream_t source) {
+    calls.push_back(std::string("advance:") + AddonStreamName(stream) + "<-" + AddonStreamName(source));
+    return ncclSuccess;
+  });
+  ScopedHook release(g_strongStreamRelease, [&](struct ncclCudaGraph, struct ncclStrongStream* ss, bool concurrent) {
+    if (ss == ac.launchOrder()) {
+      EXPECT_TRUE(concurrent);
+      calls.push_back("release:launchOrder");
+    } else {
+      EXPECT_EQ(ac.deviceStream(), ss);
+      calls.push_back("release:device");
+    }
+    return ncclSuccess;
+  });
+
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
+    calls.push_back("launch");
+    return ncclSuccess;
+  }));
+
+  // launchOrder is released before deviceStream, as in ncclLaunchFinish.
+  EXPECT_EQ((std::vector<std::string>{"acquire:device", "wait:addon<-device", "acquire:launchOrder",
+                                      "wait:addon<-launchOrder", "launch", "recordDone:addon",
+                                      "advance:device<-addon", "recordScratch:addon", "wait:launchOrder<-Scratch",
+                                      "release:launchOrder", "release:device"}),
+            calls);
+}
+
+TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_CapturedWithoutStreamOrdering_UsesTheGraphOrigin) {
+  ImplicitOrderAddonComm ac(/*graphStreamOrdering=*/0);
+  ScopedHook capturing(g_cudaGetCapturingGraph, [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+    if (graph) {
+      *graph         = ncclCudaGraphNone(mode);
+      graph->graphId = kAddonGraphId;
+      graph->origin  = kAddonGraphOrigin;
+    }
+    return ncclSuccess;
+  });
+  // As ncclLaunchPrepare with GRAPH_STREAM_ORDERING=0: the graph origin stands in for launchOrder.
+  ScopedHook acquire(g_strongStreamAcquire,
+                     [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t*) { return ncclInternalError; });
+  ScopedHook acquired(g_ncclStrongStreamAcquiredWorkStream,
+                      [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t*) { return ncclInternalError; });
+  ScopedHook release(g_strongStreamRelease,
+                     [](struct ncclCudaGraph, struct ncclStrongStream*, bool) { return ncclInternalError; });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
+  std::vector<std::string> waits;
+  ScopedHook wait(g_hipStreamWaitEvent, [&](hipStream_t stream, hipEvent_t event, unsigned int) {
+    waits.push_back(std::string(AddonStreamName(stream)) + "<-" + AddonEventName(event));
+    return hipSuccess;
+  });
+  ScopedHook graphRecord(g_ncclCudaGraphRecordEvent,
+                         [](struct ncclCudaGraph, hipEvent_t, hipStream_t) { return ncclSuccess; });
+  ScopedHook waitStream(g_ncclStreamWaitStream, [&](hipStream_t waiter, hipStream_t waited, hipEvent_t) {
+    waits.push_back(std::string(AddonStreamName(waiter)) + "<-" + AddonStreamName(waited));
+    return ncclSuccess;
+  });
+
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
+
+  EXPECT_EQ((std::vector<std::string>{"addon<-Serial", "addon<-origin", "origin<-Scratch"}), waits);
+  EXPECT_EQ(0, acquire.calls);
+  EXPECT_EQ(0, acquired.calls);
+  EXPECT_EQ(0, release.calls);
+}
+
+TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_LaunchFailed_StillReleasesTheLaunchOrder) {
+  ImplicitOrderAddonComm ac(/*graphStreamOrdering=*/1);
+  ScopedHook notCapturing(g_cudaGetCapturingGraph, [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+    if (graph) *graph = ncclCudaGraphNone(mode);
+    return ncclSuccess;
+  });
+  ScopedHook acquire(g_strongStreamAcquire,
+                     [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t* workStream) {
+                       *workStream = kAddonLaunchOrderStream;
+                       return ncclSuccess;
+                     });
+  ScopedHook acquired(g_ncclStrongStreamAcquiredWorkStream,
+                      [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t*) { return ncclInternalError; });
+  ScopedHook waitStream(g_ncclStreamWaitStream, [](hipStream_t, hipStream_t, hipEvent_t) { return ncclSuccess; });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
+  ScopedHook release(g_strongStreamRelease, [&](struct ncclCudaGraph, struct ncclStrongStream* ss, bool) {
+    EXPECT_EQ(ac.launchOrder(), ss);
+    return ncclSuccess;
+  });
+
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [] { return ncclInternalError; }));
+
+  EXPECT_EQ(1, acquire.calls);
+  EXPECT_EQ(1, waitStream.calls);  // only the prologue's wait; a failed launch adds no order edge
+  EXPECT_EQ(0, acquired.calls);
+  EXPECT_EQ(1, release.calls);
+}
+
+TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_PrologueWaitFailed_SkipsLaunchAndReleases) {
+  ImplicitOrderAddonComm ac(/*graphStreamOrdering=*/1);
+  ScopedHook notCapturing(g_cudaGetCapturingGraph, [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+    if (graph) *graph = ncclCudaGraphNone(mode);
+    return ncclSuccess;
+  });
+  ScopedHook acquire(g_strongStreamAcquire,
+                     [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t* workStream) {
+                       *workStream = kAddonLaunchOrderStream;
+                       return ncclSuccess;
+                     });
+  ScopedHook acquired(g_ncclStrongStreamAcquiredWorkStream,
+                      [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t*) { return ncclInternalError; });
+  ScopedHook waitStream(g_ncclStreamWaitStream, [](hipStream_t, hipStream_t, hipEvent_t) { return ncclInternalError; });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
+  ScopedHook release(g_strongStreamRelease, [&](struct ncclCudaGraph, struct ncclStrongStream* ss, bool) {
+    EXPECT_EQ(ac.launchOrder(), ss);
+    return ncclSuccess;
+  });
+
+  int launches = 0;
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [&] {
+    ++launches;
+    return ncclSuccess;
+  }));
+
+  EXPECT_EQ(0, launches);
+  EXPECT_EQ(1, acquire.calls);
+  EXPECT_EQ(1, waitStream.calls);
+  EXPECT_EQ(0, acquired.calls);
+  EXPECT_EQ(0, record.calls);
+  EXPECT_EQ(1, release.calls);
+}
+
+TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_EpilogueWaitFailed_StillReleasesTheLaunchOrder) {
+  ImplicitOrderAddonComm ac(/*graphStreamOrdering=*/1);
+  ScopedHook notCapturing(g_cudaGetCapturingGraph, [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+    if (graph) *graph = ncclCudaGraphNone(mode);
+    return ncclSuccess;
+  });
+  ScopedHook acquire(g_strongStreamAcquire,
+                     [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t* workStream) {
+                       *workStream = kAddonLaunchOrderStream;
+                       return ncclSuccess;
+                     });
+  ScopedHook acquired(g_ncclStrongStreamAcquiredWorkStream,
+                      [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t* workStream) {
+                        *workStream = kAddonLaunchOrderStream;
+                        return ncclSuccess;
+                      });
+  // The prologue's wait (addon <- launchOrder) succeeds; the epilogue's (launchOrder <- addon work) fails.
+  ScopedHook waitStream(g_ncclStreamWaitStream, [](hipStream_t, hipStream_t, hipEvent_t) { return ncclSuccess; });
+  ScopedHook waitEvent(g_hipStreamWaitEvent, [](hipStream_t stream, hipEvent_t, unsigned int) {
+    EXPECT_EQ(kAddonLaunchOrderStream, stream);
+    return hipErrorInvalidValue;
+  });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
+  ScopedHook release(g_strongStreamRelease, [&](struct ncclCudaGraph, struct ncclStrongStream* ss, bool) {
+    EXPECT_EQ(ac.launchOrder(), ss);
+    return ncclSuccess;
+  });
+
+  int launches = 0;
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_NE(ncclSuccess, rcclAddonLaunch(info, [&] {
+    ++launches;
+    return ncclSuccess;
+  }));
+
+  EXPECT_EQ(1, launches);
+  EXPECT_EQ(1, waitStream.calls);
+  EXPECT_EQ(1, waitEvent.calls);
+  EXPECT_EQ(1, acquired.calls);
+  EXPECT_EQ(1, release.calls);
+}
+
+TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrderUnset_LeavesTheLaunchOrderAlone) {
+  ImplicitOrderAddonComm ac(/*graphStreamOrdering=*/1);
+  ac.c()->config.launchOrderImplicit = NCCL_CONFIG_UNDEF_INT;  // init default when neither env nor config sets it
+  ScopedHook notCapturing(g_cudaGetCapturingGraph, [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+    if (graph) *graph = ncclCudaGraphNone(mode);
+    return ncclSuccess;
+  });
+  ScopedHook acquire(g_strongStreamAcquire,
+                     [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t*) { return ncclInternalError; });
+  ScopedHook release(g_strongStreamRelease,
+                     [](struct ncclCudaGraph, struct ncclStrongStream*, bool) { return ncclInternalError; });
+  ScopedHook waitStream(g_ncclStreamWaitStream, [](hipStream_t, hipStream_t, hipEvent_t) { return ncclInternalError; });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
+
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
+
+  EXPECT_EQ(0, acquire.calls);
+  EXPECT_EQ(0, release.calls);
+  EXPECT_EQ(0, waitStream.calls);
 }
 
 // ===========================================================================

@@ -95,6 +95,14 @@ forces the fallback to compatibility mode.
 Run ``ais-check`` to see how a given mount is classified. For more information,
 see :doc:`/how-to/checking-system-compatibility`.
 
+File types
+==========
+
+``hipFileHandleRegister()`` only registers regular files and block devices.
+For any other type of file, such as a directory, a pipe or FIFO, a socket, or
+a character device, it returns ``hipFileInvalidFileType``. For more
+information, see :doc:`/reference/hipFile-file-registration`.
+
 File descriptor limits
 ======================
 

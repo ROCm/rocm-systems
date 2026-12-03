@@ -15,8 +15,13 @@
 namespace rocjitsu::consan {
 namespace {
 
+constexpr Digest kPriorOptions = {
+    0x8e, 0x4e, 0x17, 0xc7, 0x9d, 0x00, 0x15, 0x6a, 0x93, 0x8a, 0xeb, 0xa2, 0x32, 0x06, 0x3d, 0xb0,
+    0xa7, 0x24, 0x2c, 0x81, 0x8f, 0xe1, 0x9f, 0xa8, 0x3e, 0x6c, 0x37, 0x78, 0xd4, 0x3c, 0xff, 0x17,
+};
+
 // Deliberately synthetic codec facts; these do not claim valid ELF/GPU evidence.
-ImageFacts example_image() {
+ImageFacts example_image(const Digest &options = mvp_options_digest()) {
   ImageFacts image;
   image.original = {.sha256 = digest(std::array<uint8_t, 4096>{}), .bytes = 4096};
   image.prepared = {.sha256 = digest(std::array<uint8_t, 8192>{}), .bytes = 8192};
@@ -46,7 +51,7 @@ ImageFacts example_image() {
       Manifest manifest;
       manifest.original = image.original;
       manifest.prepared = image.prepared;
-      manifest.options = mvp_options_digest();
+      manifest.options = options;
       manifest.target = image.target;
       manifest.wave_size = image.wave_size;
       manifest.code_object_abi = image.code_object_abi;
@@ -71,7 +76,8 @@ ImageFacts example_image() {
     image.entries.push_back(std::move(entry));
   }
   const std::array<EntryKey, 2> keys = {2048, 2112};
-  image.selection_profile = selection_profile_digest(keys);
+  image.selection_profile =
+      selection_profile_digest(keys, ScopeKind::NativeLdsNoSynchronization, options);
   return image;
 }
 
@@ -117,13 +123,15 @@ void rehash(std::vector<uint8_t> &bytes) {
 
 TEST(ConSanImageFacts, EncodingPreservesKnownWireIdentity) {
   // Pin the image envelope, selected manifests and native entry for the
-  // current producer contract, including its token in each nested manifest.
-  const Digest expected = {0xbb, 0xe5, 0xc6, 0x24, 0x70, 0x8c, 0xba, 0xde, 0xa9, 0xac, 0xb7,
-                           0x75, 0x88, 0xd6, 0xde, 0x57, 0xff, 0x4e, 0xee, 0xfc, 0xb9, 0x4a,
-                           0x05, 0xe9, 0x58, 0x89, 0x36, 0x30, 0x4a, 0x6a, 0xd8, 0x45};
-  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(example_image());
+  // current producer contract and a historical options profile, including
+  // its token, absent proof flags and empty boundary count in each nested LDS
+  // manifest. Derived independently with struct/hashlib.
+  const Digest expected = {0x6b, 0x0e, 0xf7, 0x76, 0x34, 0xbb, 0xc2, 0x26, 0x72, 0xbb, 0x75,
+                           0xce, 0xc1, 0x21, 0x9e, 0x5b, 0x0f, 0xeb, 0x4f, 0x44, 0xda, 0xe6,
+                           0xfd, 0xf4, 0x83, 0xb8, 0xde, 0x6f, 0x52, 0x30, 0xb0, 0xef};
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(example_image(kPriorOptions));
   ASSERT_TRUE(encoded.succeeded());
-  EXPECT_EQ(encoded.value().size(), 1331u);
+  EXPECT_EQ(encoded.value().size(), 1411u);
   EXPECT_EQ(digest(encoded.value()), expected);
 }
 
@@ -181,6 +189,355 @@ TEST(ConSanImageFacts, NativeOwnershipRoundTripsAcrossAnotherEntry) {
   const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value(), error.emitter());
   ASSERT_TRUE(decoded.succeeded()) << error.message();
   EXPECT_EQ(decoded.value(), image);
+}
+
+TEST(ConSanImageFacts, NativeNoProbesCertificateRoundTripsWithoutClaimingSelectedExecution) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &native = image.entries.back();
+  NoProbesNeededProof proof = {.instruction_count = 1, .code_bytes = 4};
+  proof.code_sha256[0] = 1;
+  native.no_probes_needed = proof;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), image);
+  EXPECT_EQ(decoded.value().entries.back().disposition, EntryDisposition::Native);
+  EXPECT_FALSE(decoded.value().entries.back().selected.has_value());
+  ContractLimits limits;
+  limits.metadata_bytes = encoded.value().size();
+  EXPECT_TRUE(encode_image_facts(image, {}, limits).succeeded());
+  --limits.metadata_bytes;
+  EXPECT_TRUE(encode_image_facts(image, {}, limits).failed());
+
+  // Recompute the framing checksum after lying about the certified decoded
+  // instruction count. A valid envelope cannot make impossible proof facts valid.
+  std::vector<uint8_t> forged = encoded.value();
+  const size_t native_start = forged.size() - (128 + native.binding.name.size() + 24 + 56);
+  const size_t proof_start = native_start + 16;
+  ASSERT_EQ(wire::read_u32(forged, native_start + 12), 1u);
+  ASSERT_EQ(wire::read_u64(forged, proof_start + 8), 1u);
+  ASSERT_TRUE(wire::write_u64(forged, proof_start + 8, 2));
+  rehash(forged);
+  util::StringDiagnostic error;
+  EXPECT_TRUE(decode_image_facts(forged, error.emitter()).failed());
+  EXPECT_EQ(error.message(), "invalid no-probes-needed certificate");
+}
+
+TEST(ConSanImageFacts, NoProbesCertificateRequiresCompleteBoundedLdsNativeEvidence) {
+  ImageFacts baseline = example_image();
+  NoProbesNeededProof proof = {.instruction_count = 1, .code_bytes = 4};
+  proof.code_sha256[0] = 1;
+  baseline.entries.back().no_probes_needed = proof;
+  ASSERT_TRUE(validate_image_facts(baseline).succeeded());
+  for (uint32_t kind = 0; kind < 7; ++kind) {
+    ImageFacts image = baseline;
+    NoProbesNeededProof &changed = *image.entries.back().no_probes_needed;
+    if (kind == 0)
+      changed.version = 2;
+    else if (kind == 1)
+      changed.scope = ScopeKind::ExecutionTrace;
+    else if (kind == 2)
+      changed.instruction_count = 0;
+    else if (kind == 3)
+      changed.instruction_count = 2;
+    else if (kind == 4)
+      changed.code_bytes = 8;
+    else if (kind == 5)
+      changed.code_bytes = 0;
+    else
+      changed.code_sha256 = {};
+    EXPECT_TRUE(validate_image_facts(image).failed()) << kind;
+  }
+  ImageFacts selected = example_image();
+  selected.entries.front().no_probes_needed = proof;
+  EXPECT_TRUE(validate_image_facts(selected).failed());
+}
+
+TEST(ConSanImageFacts, DecoderRejectsUnknownProofPresenceInsteadOfGuessingNativeCoverage) {
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(example_image());
+  ASSERT_TRUE(encoded.succeeded());
+  std::vector<uint8_t> bytes = encoded.value();
+  wire::write_u32(bytes, 64 + 144 + 8 + 4, 2);
+  rehash(bytes);
+  util::StringDiagnostic error;
+  EXPECT_TRUE(decode_image_facts(bytes, error.emitter()).failed());
+  EXPECT_EQ(error.message(), "invalid or truncated image entry certificate flag");
+}
+
+TEST(ConSanImageFacts, NativeKernargAlignmentPreservesSmallPowersOfTwo) {
+  for (const uint32_t alignment : {1u, 2u, 4u}) {
+    SCOPED_TRACE(alignment);
+    ImageFacts image = example_image();
+    image.entries.back().binding.kernarg_alignment = alignment;
+    util::StringDiagnostic error;
+    EXPECT_TRUE(validate_image_facts(image, error.emitter()).succeeded()) << error.message();
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
+    EXPECT_TRUE(encoded.succeeded()) << error.message();
+    if (encoded.failed())
+      continue;
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value(), error.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error.message();
+    EXPECT_EQ(decoded.value(), image);
+    const FailureOr<std::vector<uint8_t>> reencoded = encode_image_facts(decoded.value());
+    ASSERT_TRUE(reencoded.succeeded());
+    EXPECT_EQ(reencoded.value(), encoded.value());
+  }
+}
+
+TEST(ConSanImageFacts, NativeZeroKernargAndVgprUsageRoundTrip) {
+  for (const TargetProfile &target : kNativeLdsTargets) {
+    SCOPED_TRACE(target.name);
+    for (const std::array<uint32_t, 2> resources :
+         {std::array<uint32_t, 2>{0, 8}, {16, 0}, {0, 0}}) {
+      SCOPED_TRACE(resources[0]);
+      SCOPED_TRACE(resources[1]);
+      ImageFacts image =
+          qualified_image(target, target.default_wave_size, ScopeKind::NativeLdsNoSynchronization);
+      ImageEntryFacts &native = image.entries.back();
+      native.binding.original_kernarg_bytes = resources[0];
+      native.original_vgprs = resources[1];
+      native.binding.prepared_vgprs = resources[1];
+      util::StringDiagnostic diagnostic;
+      const FailureOr<std::vector<uint8_t>> encoded =
+          encode_image_facts(image, diagnostic.emitter());
+      ASSERT_TRUE(encoded.succeeded()) << diagnostic.message();
+      const FailureOr<ImageFacts> decoded =
+          decode_image_facts(encoded.value(), diagnostic.emitter());
+      ASSERT_TRUE(decoded.succeeded()) << diagnostic.message();
+      EXPECT_EQ(decoded.value(), image);
+      const FailureOr<std::vector<uint8_t>> reencoded = encode_image_facts(decoded.value());
+      ASSERT_TRUE(reencoded.succeeded());
+      EXPECT_EQ(reencoded.value(), encoded.value());
+    }
+  }
+}
+
+TEST(ConSanImageFacts, SelectedEntriesRetainNonemptyKernargRequirement) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &selected = image.entries.front();
+  selected.binding.original_kernarg_bytes = 0;
+  selected.selected->entry = selected.binding;
+  EXPECT_TRUE(validate_manifest(*selected.selected).failed());
+  EXPECT_TRUE(validate_image_facts(image).failed());
+  EXPECT_TRUE(encode_image_facts(image).failed());
+}
+
+TEST(ConSanImageFacts, SelectedEntriesRetainNonzeroOriginalVgprRequirement) {
+  for (const uint32_t prepared_vgprs : {0u, 8u}) {
+    SCOPED_TRACE(prepared_vgprs);
+    ImageFacts image = example_image();
+    ImageEntryFacts &selected = image.entries.front();
+    selected.original_vgprs = 0;
+    selected.binding.prepared_vgprs = prepared_vgprs;
+    selected.selected->entry = selected.binding;
+    EXPECT_EQ(validate_manifest(*selected.selected).succeeded(), prepared_vgprs != 0);
+    EXPECT_TRUE(validate_image_facts(image).failed());
+    EXPECT_TRUE(encode_image_facts(image).failed());
+  }
+}
+
+TEST(ConSanImageFacts, NativeZeroVgprUsageCannotChangeDuringPreparation) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &native = image.entries.back();
+  native.original_vgprs = 0;
+  native.binding.prepared_vgprs = 0;
+  ASSERT_TRUE(validate_image_facts(image).succeeded());
+  native.binding.prepared_vgprs = 1;
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(validate_image_facts(image, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "native entry changes ABI or resources");
+}
+
+TEST(ConSanImageFacts, NativeZeroSgprUsageRoundTrips) {
+  for (const TargetProfile &target : kNativeLdsTargets) {
+    SCOPED_TRACE(target.name);
+    for (const uint32_t wave_size : {32u, 64u}) {
+      if (!supports_wave(target, wave_size)) {
+        continue;
+      }
+      SCOPED_TRACE(wave_size);
+      for (const bool empty_abi : {false, true}) {
+        SCOPED_TRACE(empty_abi);
+        ImageFacts image =
+            qualified_image(target, wave_size, ScopeKind::NativeLdsNoSynchronization);
+        ImageEntryFacts &native = image.entries.back();
+        native.original_sgprs = 0;
+        native.binding.prepared_sgprs = 0;
+        if (empty_abi) {
+          native.binding.original_kernarg_bytes = 0;
+          native.original_vgprs = 0;
+          native.binding.prepared_vgprs = 0;
+        }
+        util::StringDiagnostic diagnostic;
+        const FailureOr<std::vector<uint8_t>> encoded =
+            encode_image_facts(image, diagnostic.emitter());
+        ASSERT_TRUE(encoded.succeeded()) << diagnostic.message();
+        const FailureOr<ImageFacts> decoded =
+            decode_image_facts(encoded.value(), diagnostic.emitter());
+        ASSERT_TRUE(decoded.succeeded()) << diagnostic.message();
+        EXPECT_EQ(decoded.value(), image);
+        const FailureOr<std::vector<uint8_t>> reencoded = encode_image_facts(decoded.value());
+        ASSERT_TRUE(reencoded.succeeded());
+        EXPECT_EQ(reencoded.value(), encoded.value());
+      }
+    }
+  }
+}
+
+TEST(ConSanImageFacts, SelectedEntriesRetainNonzeroOriginalSgprRequirement) {
+  for (const uint32_t prepared_sgprs : {0u, 16u}) {
+    SCOPED_TRACE(prepared_sgprs);
+    ImageFacts image = example_image();
+    ImageEntryFacts &selected = image.entries.front();
+    selected.original_sgprs = 0;
+    selected.binding.prepared_sgprs = prepared_sgprs;
+    selected.selected->entry = selected.binding;
+    EXPECT_EQ(validate_manifest(*selected.selected).succeeded(), prepared_sgprs != 0);
+    EXPECT_TRUE(validate_image_facts(image).failed());
+    EXPECT_TRUE(encode_image_facts(image).failed());
+  }
+}
+
+TEST(ConSanImageFacts, NativeZeroSgprUsageCannotChangeDuringPreparation) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &native = image.entries.back();
+  native.original_sgprs = 0;
+  native.binding.prepared_sgprs = 0;
+  ASSERT_TRUE(validate_image_facts(image).succeeded());
+  native.binding.prepared_sgprs = 1;
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(validate_image_facts(image, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "native entry changes ABI or resources");
+}
+
+TEST(ConSanImageFacts, NativeSgprCountsRetainMaximum) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &native = image.entries.back();
+  native.original_sgprs = 106;
+  native.binding.prepared_sgprs = 106;
+  ASSERT_TRUE(validate_image_facts(image).succeeded());
+  native.original_sgprs = 107;
+  native.binding.prepared_sgprs = 107;
+  EXPECT_TRUE(validate_image_facts(image).failed());
+  EXPECT_TRUE(encode_image_facts(image).failed());
+}
+
+TEST(ConSanImageFacts, NativeVgprsPreserveTheGfx1250AddressableRange) {
+  for (const uint32_t vgprs : {384u, 1024u}) {
+    SCOPED_TRACE(vgprs);
+    ImageFacts image = example_image();
+    ImageEntryFacts &native = image.entries.back();
+    native.original_vgprs = vgprs;
+    native.binding.prepared_vgprs = vgprs;
+    util::StringDiagnostic diagnostic;
+    ASSERT_TRUE(validate_image_facts(image, diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, diagnostic.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << diagnostic.message();
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value(), diagnostic.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(decoded.value(), image);
+    const FailureOr<std::vector<uint8_t>> reencoded = encode_image_facts(decoded.value());
+    ASSERT_TRUE(reencoded.succeeded());
+    EXPECT_EQ(reencoded.value(), encoded.value());
+  }
+}
+
+TEST(ConSanImageFacts, NativeVgprsRejectCountsAboveTheTargetRange) {
+  for (const TargetProfile &target : kNativeLdsTargets) {
+    SCOPED_TRACE(target.name);
+    ImageFacts image =
+        qualified_image(target, target.default_wave_size, ScopeKind::NativeLdsNoSynchronization);
+    ImageEntryFacts &native = image.entries.back();
+    const uint32_t vgprs = target.id == 1250                      ? 1025
+                           : target.id == 942 || target.id == 950 ? 513
+                                                                  : 257;
+    native.original_vgprs = vgprs;
+    native.binding.prepared_vgprs = vgprs;
+    EXPECT_TRUE(validate_image_facts(image).failed());
+    EXPECT_TRUE(encode_image_facts(image).failed());
+  }
+}
+
+TEST(ConSanImageFacts, SelectedVgprsRetainTheInstrumentationLimit) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &selected = image.entries.front();
+  selected.original_vgprs = 256;
+  selected.binding.prepared_vgprs = 256;
+  selected.selected->entry = selected.binding;
+  ASSERT_TRUE(validate_manifest(*selected.selected).succeeded());
+  ASSERT_TRUE(validate_image_facts(image).succeeded());
+  selected.original_vgprs = 257;
+  selected.binding.prepared_vgprs = 257;
+  selected.selected->entry = selected.binding;
+  EXPECT_TRUE(validate_manifest(*selected.selected).failed());
+  EXPECT_TRUE(validate_image_facts(image).failed());
+  EXPECT_TRUE(encode_image_facts(image).failed());
+}
+
+TEST(ConSanImageFacts, NativeCdnaVgprsPreserveTheUnifiedAllocationRange) {
+  for (const char *name : {"gfx942", "gfx950"}) {
+    SCOPED_TRACE(name);
+    const TargetProfile &target = *target_profile(name);
+    for (const uint32_t vgprs : {384u, 512u}) {
+      SCOPED_TRACE(vgprs);
+      ImageFacts image = qualified_image(target, 64, ScopeKind::NativeLdsNoSynchronization);
+      ImageEntryFacts &native = image.entries.back();
+      native.original_vgprs = vgprs;
+      native.binding.prepared_vgprs = vgprs;
+      util::StringDiagnostic diagnostic;
+      ASSERT_TRUE(validate_image_facts(image, diagnostic.emitter()).succeeded())
+          << diagnostic.message();
+      const FailureOr<std::vector<uint8_t>> encoded =
+          encode_image_facts(image, diagnostic.emitter());
+      ASSERT_TRUE(encoded.succeeded()) << diagnostic.message();
+      const FailureOr<ImageFacts> decoded =
+          decode_image_facts(encoded.value(), diagnostic.emitter());
+      ASSERT_TRUE(decoded.succeeded()) << diagnostic.message();
+      EXPECT_EQ(decoded.value(), image);
+    }
+  }
+}
+
+TEST(ConSanImageFacts, NativeVgprsCannotGrowWithinTheTargetRange) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &native = image.entries.back();
+  native.original_vgprs = 384;
+  native.binding.prepared_vgprs = 400;
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(validate_image_facts(image, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "native entry changes ABI or resources");
+  EXPECT_TRUE(encode_image_facts(image).failed());
+}
+
+TEST(ConSanImageFacts, RejectsZeroAndNonPowerOfTwoKernargAlignment) {
+  for (const uint32_t alignment : {0u, 3u}) {
+    SCOPED_TRACE(alignment);
+    for (const size_t index : {size_t{0}, size_t{2}}) {
+      SCOPED_TRACE(index);
+      ImageFacts image = example_image();
+      ImageEntryFacts &entry = image.entries[index];
+      entry.binding.kernarg_alignment = alignment;
+      if (entry.selected)
+        entry.selected->entry = entry.binding;
+      EXPECT_TRUE(validate_image_facts(image).failed());
+      EXPECT_TRUE(encode_image_facts(image).failed());
+    }
+  }
+}
+
+TEST(ConSanImageFacts, SelectedKernargAlignmentRetainsMinimumEight) {
+  for (const uint32_t alignment : {1u, 2u, 4u}) {
+    SCOPED_TRACE(alignment);
+    ImageFacts image = example_image();
+    ImageEntryFacts &selected = image.entries.front();
+    selected.binding.kernarg_alignment = alignment;
+    selected.selected->entry = selected.binding;
+    EXPECT_TRUE(validate_manifest(*selected.selected).failed());
+    EXPECT_TRUE(validate_image_facts(image).failed());
+    EXPECT_TRUE(encode_image_facts(image).failed());
+  }
 }
 
 TEST(ConSanImageFacts, SuccessfulValidationEmitsNoDiagnostic) {
@@ -337,6 +694,51 @@ TEST(ConSanImageFacts, BoundedAggregateMetadataAndSiteCounts) {
   EXPECT_TRUE(decode_image_facts(encoded.value(), error.emitter(), limits).failed());
 }
 
+TEST(ConSanImageFacts, PolicyAndFlatOmissionsRoundTripWithAggregateBoundsAndEntryOwnership) {
+  const std::array<uint8_t, 4096> original{};
+  const std::array<uint8_t, 8192> prepared{};
+  const std::array<EntryKey, 2> keys{2048, 2112};
+  for (const FlatPolicy policy : {FlatPolicy::Likely, FlatPolicy::Strict}) {
+    auto facts = example_image(mvp_options_digest(policy));
+    Manifest &a = *facts.entries[0].selected;
+    Manifest &b = *facts.entries[1].selected;
+    a.sites[0].origin = AccessOrigin::GroupFlat;
+    a.sites[0].original_size = a.sites[0].prepared_guest_size = 12;
+    if (policy == FlatPolicy::Likely)
+      a.sites[0].assumption = FlatAssumption::SelectedSharedHigh;
+    b.flat_exclusions = {{320, 12, FlatExclusionReason::Unresolved}};
+    if (policy == FlatPolicy::Strict)
+      b.flat_exclusions[0] = {320, 12, FlatExclusionReason::Strict,
+                              FlatAssumption::SelectedSharedHigh};
+    const auto bytes = encode_image_facts(facts);
+    ASSERT_TRUE(bytes.succeeded());
+    ContractLimits limits;
+    limits.metadata_bytes = bytes.value().size();
+    limits.sites = 3;
+    const auto saved = decode_image_facts(bytes.value(), {}, limits);
+    ASSERT_TRUE(saved.succeeded());
+    EXPECT_EQ(saved.value(), facts);
+    EXPECT_TRUE(
+        match_image_facts(saved.value(), original, prepared, facts.selection_profile, {}, limits)
+            .succeeded());
+    auto opposite = policy == FlatPolicy::Likely ? FlatPolicy::Strict : FlatPolicy::Likely;
+    auto wrong = selection_profile_digest(keys, a.scope, mvp_options_digest(opposite));
+    EXPECT_TRUE(match_image_facts(saved.value(), original, prepared, wrong).failed());
+    limits.sites = 2;
+    EXPECT_TRUE(encode_image_facts(facts, {}, limits).failed());
+    EXPECT_TRUE(decode_image_facts(bytes.value(), {}, limits).failed());
+    limits.sites = 3;
+    --limits.metadata_bytes;
+    EXPECT_TRUE(encode_image_facts(facts, {}, limits).failed());
+    b.flat_exclusions.front().original_offset = a.sites[0].original_offset;
+    EXPECT_TRUE(validate_manifest(b).succeeded());
+    EXPECT_TRUE(validate_image_facts(facts).failed());
+    b.flat_exclusions.front().original_offset =
+        facts.entries[2].native_code.front().original_offset;
+    EXPECT_TRUE(validate_image_facts(facts).failed());
+  }
+}
+
 TEST(ConSanImageFacts, DecoderRejectsTruncationCorruptionAndOversizedEntryClaims) {
   const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(example_image());
   ASSERT_TRUE(encoded.succeeded());
@@ -356,6 +758,15 @@ TEST(ConSanImageFacts, DecoderRejectsTruncationCorruptionAndOversizedEntryClaims
   bytes[8] ^= 1;
   EXPECT_TRUE(decode_image_facts(bytes, error.emitter()).failed());
   EXPECT_EQ(error.message(), "producer contract mismatch");
+}
+
+TEST(ConSanImageFacts, ReadEarlierWidthProfileWithoutAdmittingNewSitesUnderItsIdentity) {
+  ImageFacts image = example_image(kPriorOptions);
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image);
+  ASSERT_TRUE(encoded.succeeded());
+  EXPECT_TRUE(decode_image_facts(encoded.value()).succeeded());
+  image.entries.front().selected->sites.front().width = 12;
+  EXPECT_TRUE(validate_image_facts(image).failed());
 }
 
 TEST(ConSanImageFacts, ExpectedProfileIsIndependentOfInternallyValidFacts) {
@@ -380,7 +791,7 @@ TEST(ConSanImageFacts, EveryQScopeWidthAndTargetWaveRoundTripsWorkgroupAndBarrie
       for (const ScopeKind scope :
            {ScopeKind::NativeLdsNoSynchronization, ScopeKind::NativeLdsWorkgroupBarrier,
             ScopeKind::NativeLdsWorkgroupBarrierLoop}) {
-        for (const uint32_t width : {2u, 4u, 8u, 16u}) {
+        for (const uint32_t width : {1u, 2u, 4u, 8u, 12u, 16u}) {
           SCOPED_TRACE(target.id);
           SCOPED_TRACE(wave_size);
           SCOPED_TRACE(static_cast<uint32_t>(scope));
@@ -468,6 +879,148 @@ TEST(ConSanImageFacts, SelectedEntriesCannotShareOriginalOrPreparedBarrierObserv
     ASSERT_TRUE(validate_manifest(*image.entries[1].selected).succeeded());
     EXPECT_TRUE(validate_image_facts(image).failed());
   }
+}
+
+TEST(ConSanImageFacts, RequiredShapesPreserveQScopesSourcesAndMultiWorkgroupRows) {
+  for (const TargetProfile &target : kNativeLdsTargets)
+    for (const uint32_t wave_size : {32u, 64u}) {
+      if (!supports_wave(target, wave_size))
+        continue;
+      for (const ScopeKind scope :
+           {ScopeKind::NativeLdsNoSynchronization, ScopeKind::NativeLdsWorkgroupBarrier,
+            ScopeKind::NativeLdsWorkgroupBarrierLoop}) {
+        SCOPED_TRACE(target.id);
+        SCOPED_TRACE(wave_size);
+        SCOPED_TRACE(static_cast<uint32_t>(scope));
+        ImageFacts image = qualified_image(target, wave_size, scope, 16);
+        const uint32_t threads = 2 * wave_size;
+        for (ImageEntryFacts &entry : image.entries) {
+          entry.binding.required_workgroup_size = {threads, 1, 1};
+          if (entry.selected)
+            entry.selected->entry = entry.binding;
+        }
+        util::StringDiagnostic error;
+        const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
+        ASSERT_TRUE(encoded.succeeded()) << error.message();
+        const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value(), error.emitter());
+        ASSERT_TRUE(decoded.succeeded()) << error.message();
+        EXPECT_EQ(decoded.value(), image);
+        ContractLimits limits;
+        limits.metadata_bytes = encoded.value().size();
+        EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).succeeded())
+            << error.message();
+        --limits.metadata_bytes;
+        EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).failed());
+        EXPECT_EQ(error.message(), "native code ranges exceed metadata budget");
+        for (const ImageEntryFacts &entry : decoded.value().entries) {
+          if (!entry.selected)
+            continue;
+          const FailureOr<LaunchLayout> layout = plan_launch(
+              *entry.selected, {{4 * threads, 1, 1}, {threads, 1, 1}}, 256, 0, error.emitter());
+          ASSERT_TRUE(layout.succeeded()) << error.message();
+          EXPECT_EQ(layout.value().workgroup_count, 4u);
+          EXPECT_EQ(layout.value().wave_count, 8u);
+          EXPECT_EQ(layout.value().row_stride,
+                    report_row_bytes(1, scope != ScopeKind::NativeLdsNoSynchronization));
+          EXPECT_TRUE(plan_launch(*entry.selected, {{4 * wave_size, 1, 1}, {wave_size, 1, 1}}, 256,
+                                  0, error.emitter())
+                          .failed());
+          EXPECT_NE(error.message().find("required workgroup shape"), std::string::npos);
+        }
+      }
+    }
+}
+
+TEST(ConSanImageFacts, NativePrivateSegmentsArePreservedWhileSelectedPrivateSegmentsReject) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &native = image.entries.back();
+  native.binding.original_private_bytes = 68;
+  native.binding.prepared_private_bytes = 68;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), image);
+  ++native.binding.prepared_private_bytes;
+  EXPECT_TRUE(validate_image_facts(image).failed());
+  image = example_image();
+  image.entries.front().binding.original_private_bytes = 68;
+  image.entries.front().binding.prepared_private_bytes = 68;
+  image.entries.front().selected->entry = image.entries.front().binding;
+  EXPECT_TRUE(validate_image_facts(image).failed());
+}
+
+TEST(ConSanImageFacts, TraceScopeKeepsBoundaryBudgetAndSelectionSeparateFromQLds) {
+  ImageFacts image = example_image();
+  for (ImageEntryFacts &entry : image.entries) {
+    if (!entry.selected) {
+      continue;
+    }
+    entry.binding.workgroup_id_scalar = kWorkgroupIdTtmp9Selector;
+    entry.binding.original_group_bytes = entry.binding.prepared_group_bytes = 0;
+    Manifest &manifest = *entry.selected;
+    manifest.entry = entry.binding;
+    manifest.scope = ScopeKind::ExecutionTrace;
+    manifest.options = profile_options_digest(manifest.scope);
+    manifest.sites.clear();
+    const uint64_t probe = 2048 + 256 * ((entry.key - 2048) / 64);
+    manifest.boundaries = {{.kind = BoundaryKind::Entry,
+                            .original_offset = entry.binding.original_entry_offset,
+                            .prepared_guest_offset = entry.binding.prepared_entry_offset,
+                            .prepared_guest_size = 0,
+                            .probe_offset = probe,
+                            .probe_size = 16},
+                           {.kind = BoundaryKind::Exit,
+                            .original_offset = entry.binding.original_entry_offset + 64,
+                            .prepared_guest_offset = probe + 64,
+                            .prepared_guest_size = 4,
+                            .probe_offset = probe + 32,
+                            .probe_size = 16}};
+  }
+  const std::array<EntryKey, 2> keys = {2048, 2112};
+  image.selection_profile = selection_profile_digest(keys, ScopeKind::ExecutionTrace);
+  EXPECT_NE(image.selection_profile,
+            selection_profile_digest(keys, ScopeKind::NativeLdsWorkgroupBarrier));
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), image);
+  ImageFacts with_lds_certificate = image;
+  NoProbesNeededProof proof = {.instruction_count = 1, .code_bytes = 4};
+  proof.code_sha256[0] = 1;
+  with_lds_certificate.entries.back().no_probes_needed = proof;
+  util::StringDiagnostic profile_error;
+  EXPECT_TRUE(validate_image_facts(with_lds_certificate, profile_error.emitter()).failed());
+  EXPECT_EQ(profile_error.message(),
+            "LDS no-probes-needed certificate cannot qualify execution trace");
+  ContractLimits limits;
+  limits.metadata_bytes = encoded.value().size();
+  EXPECT_TRUE(encode_image_facts(image, {}, limits).succeeded());
+  --limits.metadata_bytes;
+  util::StringDiagnostic error;
+  EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).failed());
+  EXPECT_EQ(error.message(), "native code ranges exceed metadata budget");
+  limits = {};
+  limits.sites = 3;
+  EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).failed());
+  EXPECT_EQ(error.message(), "aggregate image facts exceed budget");
+  ImageFacts mixed = image;
+  mixed.entries[1] = example_image().entries[1];
+  ASSERT_TRUE(validate_manifest(*mixed.entries[1].selected).succeeded());
+  EXPECT_TRUE(validate_image_facts(mixed, error.emitter()).failed());
+  EXPECT_EQ(error.message(), "selected entries must share one options profile");
+  // A selected entry cannot reuse another entry's original or prepared boundary.
+  ImageFacts aliased = image;
+  aliased.entries[1].selected->boundaries.back().original_offset =
+      aliased.entries[0].selected->boundaries.back().original_offset;
+  ASSERT_TRUE(validate_manifest(*aliased.entries[1].selected).succeeded());
+  EXPECT_TRUE(validate_image_facts(aliased).failed());
+  aliased = image;
+  aliased.entries[1].selected->boundaries.front().probe_offset =
+      aliased.entries[0].selected->boundaries.front().probe_offset;
+  ASSERT_TRUE(validate_manifest(*aliased.entries[1].selected).succeeded());
+  EXPECT_TRUE(validate_image_facts(aliased).failed());
 }
 
 } // namespace
