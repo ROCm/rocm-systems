@@ -167,7 +167,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   const size_t epochLen = nccl_dda_detail::ddaLLEpochCount(
     kDdaNranks, nccl_dda_detail::ddaFabricMaxNBlocksForScratch(comm->cuCount, nullptr));
   uint32_t* epochDev = nullptr;
-  const bool epochOk = zeroed && barrierState != nullptr &&
+  const bool wantLL = rcclDdaIpcLLWanted(comm);
+  const bool epochOk = wantLL && zeroed && barrierState != nullptr &&
                        cudaOk(cudaMalloc(&epochDev, epochLen * sizeof(uint32_t)), "LL epoch alloc") &&
                        cudaOk(cudaMemsetAsync(epochDev, 0, epochLen * sizeof(uint32_t), zeroStream), "LL epoch memset");
   if (zeroStream != nullptr) {
@@ -230,7 +231,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     ATTN("DDA IPC setup failed on a rank; skipping the DDA IPC path");
     return ncclSuccess;
   }
-  if (ready == 1) {
+  if (ready == 1 && wantLL) {
     ATTN("LL epoch cells unavailable on a rank; DDA IPC LL tiers (Broadcast and the LL one-shots) disabled");
   }
 
@@ -347,8 +348,7 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
     delete comm->ddaIpcMemHandler;
     comm->ddaIpcMemHandler = nullptr;
   }
-  const size_t regionBytes = dda::common::kDdaIpcLLRegionBytes + comm->ddaIpcDenseLLBytes;
-  freeDdaIpcScratch(comm, comm->ddaScratch, comm->ddaScratchBytes + regionBytes);
+  freeDdaIpcScratch(comm, comm->ddaScratch, DDA_IPC_BUFFER_SIZE);
   comm->ddaScratch = nullptr;
   comm->ddaScratchBytes = 0;
   comm->ddaIpcDenseLLBytes = 0;
