@@ -11,6 +11,7 @@
 #include "dot/helpers.h"
 #include "rj_arith/detail/rj_arith_dot.h"
 #include <bit>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <stdint.h>
@@ -47,7 +48,7 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
   constexpr uint32_t modifiers = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
                                  RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
                                  RJ_ARITH_ALU_HIGH_C | RJ_ARITH_ALU_HIGH_D;
-  const auto flag_cases = dot_instruction_flag_cases(modifiers);
+  const std::vector<uint64_t> flag_cases = dot_instruction_flag_cases(modifiers);
   int sample = 0;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
@@ -55,7 +56,7 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
         // Skip the DPP cases: routed sources deliberately cross lanes.
         uint64_t instruction_flags =
             flag_cases[size_t(sample * 5) % flag_cases.size()] & 0xffffffffU;
-        auto input = nonuniform_dot_inputs<16, Bf16, true, Lanes>(sample);
+        Registers<4, Lanes> input = nonuniform_dot_inputs<16, Bf16, true, Lanes>(sample);
         uint64_t flags = cpu | semantics | (sample % 2 ? RJ_ARITH_FP16_OVFL : 0);
         if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
           continue; // Reports FP status, which these entry points do not offer.

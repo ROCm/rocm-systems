@@ -10,6 +10,7 @@
 #include "dot/helpers.h"
 #include "rj_arith/detail/rj_arith_dot.h"
 #include <bit>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <random>
@@ -29,7 +30,7 @@ template <int Lanes, bool Bf8A, typename Call> void check_fp8_dot_simd(Call call
   constexpr uint32_t modifiers = RJ_ARITH_DOT_ABS_C | RJ_ARITH_DOT_NEG_C | RJ_ARITH_DOT_LO_A_HIGH |
                                  RJ_ARITH_DOT_LO_B_HIGH | RJ_ARITH_DOT_HI_A_LOW |
                                  RJ_ARITH_DOT_HI_B_LOW;
-  const auto flag_cases = dot_instruction_flag_cases(modifiers);
+  const std::vector<uint64_t> flag_cases = dot_instruction_flag_cases(modifiers);
   int sample = 0;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
@@ -37,7 +38,7 @@ template <int Lanes, bool Bf8A, typename Call> void check_fp8_dot_simd(Call call
         // Skip the DPP cases: routed sources deliberately cross lanes.
         uint64_t instruction_flags =
             flag_cases[size_t(sample * 5) % flag_cases.size()] & 0xffffffffU;
-        auto input = nonuniform_dot_inputs<8, Bf8A, false, Lanes>(sample);
+        Registers<4, Lanes> input = nonuniform_dot_inputs<8, Bf8A, false, Lanes>(sample);
         auto exec_mask =
             step == 0 ? ~WaveMask<Lanes>(0) : WaveMask<Lanes>(nonuniform_exec_mask<Lanes>(sample));
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << instruction_flags);
