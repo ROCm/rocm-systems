@@ -151,9 +151,11 @@ static inline DpxLaunchGeom ddaBroadcastFabricLL128DpxGeom(ncclComm* comm, size_
   if (pct < 1) pct = 1;
   if (pct > 99) pct = 99;
 
-  const int nSameParityPeers = (nNonRoot + 1) / 2;
+  // v2: non-root warp split based on same-parity peer count
+  const int nSameParityPeers = comm->nRanks / 2 - 1;
 
   DpxWsGeom ws = ddaDpxWsGeom(nwarps, wpp, pct, nSameParityPeers, budget);
+  // v2: force gridDim.x = nPeers for SPX-style root scatter
   dim3 grid((unsigned)ws.gridWidth, (unsigned)ws.bpp);
   dim3 block(threads);
   return {grid, block, ws};

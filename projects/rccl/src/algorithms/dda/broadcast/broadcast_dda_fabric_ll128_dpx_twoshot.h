@@ -1,18 +1,14 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * DPX-aware LL128 two-shot broadcast kernel for the DDA fabric path
- * (gfx1250 partition mode, hasMloPart == true, scaleInSize == 2).
+ * DPX-aware LL128 two-shot broadcast kernel v2 for the DDA fabric path
+ * (gfx1250 partition mode).
  *
- * Warp-specialized design: within each block, warps are split into a
- * scale-up group (round-robin across same-parity peers) and a scale-in
- * group (targeting the in-package sibling).  Two tunables control the
- * split: warpsPerPeer (SU warps per target) and scaleInPct (% of warps
- * doing SI).  Grid width is decoupled from peer count and derived from
- * the tunables + CU budget.
- *
- * See dpx_twoshot_warp_specialized_design.md + Addendum A for the full
- * design specification.
+ * Root: warp-specialized scatter (50/50 SU/SI), direct to all peers.
+ *       SU warps → same-parity peers, SI warps → opposite-parity peers.
+ *       No staging, no forwarding. rootSib is a regular non-root.
+ * Non-root: parity-aware allgather with configurable SU/SI split.
+ *           SU fan-out to same-parity + rootSib, SI relay to sibling.
  *
  * See LICENSE.txt for license information.
  ************************************************************************/
@@ -33,20 +29,14 @@
 
 namespace dda::common {
 
-static __device__ int g_dpx_rootSI_slices;
-static __device__ int g_dpx_rootSibSU_slices;
-static __device__ int g_dpx_rootSibSU_peers;
-
-
 // ---------------------------------------------------------------------------
-// Geometry helpers (DPX variant — N-2 chunks, excluding both co-roots)
+// Geometry: N-1 chunking (same as SPX)
 // ---------------------------------------------------------------------------
 
 constexpr size_t ddaLL128BcDpxChunkSlices(size_t totalSlices, int nRanks) {
-  const int nNonRoot = nRanks - 2;
-  if (nNonRoot < 1) return totalSlices;
-  size_t cs = (totalSlices + (size_t)nNonRoot - 1) / (size_t)nNonRoot;
-  return cs < 1 ? 1 : cs;
+  const int nPeers = nRanks - 1;
+  if (nPeers < 1) return totalSlices;
+  return (totalSlices + (size_t)nPeers - 1) / (size_t)nPeers;
 }
 
 constexpr size_t ddaLL128BcDpxSlotSlices(size_t bankSize, int nRanks, size_t totalSlices) {
@@ -55,17 +45,9 @@ constexpr size_t ddaLL128BcDpxSlotSlices(size_t bankSize, int nRanks, size_t tot
   return (bankSlices / (size_t)(nRanks + 1) >= cs) ? cs : 0;
 }
 
-// ---------------------------------------------------------------------------
-// Host-side geometry derivation (called from the .cu launcher)
-// ---------------------------------------------------------------------------
-
+// Host-side geometry for non-root warp specialization
 struct DpxWsGeom {
-  int suWarps;        // scale-up warps per block
-  int siWarps;        // scale-in warps per block
-  int peersPerBlock;  // same-parity peers served by SU warps per block
-  int warpsPerPeer;   // effective SU warps assigned to each peer
-  int gridWidth;      // gridDim.x
-  int bpp;            // gridDim.y (blocks per peer-set, for CU filling)
+  int suWarps, siWarps, peersPerBlock, warpsPerPeer, gridWidth, bpp;
 };
 
 inline DpxWsGeom ddaDpxWsGeom(int nwarps, int warpsPerPeer, int scaleInPct,
@@ -81,580 +63,290 @@ inline DpxWsGeom ddaDpxWsGeom(int nwarps, int warpsPerPeer, int scaleInPct,
   int suWarps = ppb * wpp;
   int siWarps = nwarps - suWarps;
   if (siWarps < 1) { siWarps = 1; suWarps = nwarps - 1; ppb = nSameParityPeers > 0 ? nSameParityPeers : 1; wpp = suWarps / ppb; if (wpp < 1) wpp = 1; suWarps = ppb * wpp; siWarps = nwarps - suWarps; }
-
   int gw = (nSameParityPeers + ppb - 1) / ppb;
   if (gw < 1) gw = 1;
   int bpp = budget / gw;
   if (bpp < 1) bpp = 1;
-
   return {suWarps, siWarps, ppb, wpp, gw, bpp};
 }
 
 // ---------------------------------------------------------------------------
-// Parity helpers
+// Peer mapping (skip only root, same as SPX)
 // ---------------------------------------------------------------------------
 
-// Map a 0-based index within a parity group back to a non-root rank.
-// Parity-p ranks form the sequence p, p+2, p+4, ... and the co-root of
-// that parity sits at position minCoRoot/2 in the sequence.  Skip it.
-__device__ __forceinline__ int dpxParityPeerRank(int idx, int parity, int minCoRoot, int /*nRanks*/) {
-  const int skipIdx = minCoRoot / 2;
+__device__ __forceinline__ int v2PeerToCol(int rank, int root) {
+  return rank < root ? rank : rank - 1;
+}
+__device__ __forceinline__ int v2ColToPeer(int col, int root) {
+  return col < root ? col : col + 1;
+}
+__device__ __forceinline__ int v2ParityPeerCount(int nRanks, int root, int parity) {
+  return (parity == root % 2) ? nRanks / 2 - 1 : nRanks / 2;
+}
+__device__ __forceinline__ int v2ParityPeerRank(int idx, int parity, int root, int /*nRanks*/) {
+  if (parity != root % 2) return parity + 2 * idx;
+  const int skipIdx = root / 2;
   return parity + 2 * (idx < skipIdx ? idx : idx + 1);
 }
 
-// Count non-root ranks of given parity.
-// Co-roots are always an adjacent even-odd pair, so removing them takes
-// exactly one from each parity group: result is nRanks/2 - 1 for either parity.
-__device__ __forceinline__ int dpxParityPeerCount(int /*parity*/, int /*minCoRoot*/, int nRanks) {
-  return nRanks / 2 - 1;
-}
-
-// Map a non-root rank to its column index (0-based, skipping both co-roots).
-__device__ __forceinline__ int dpxRankToCol(int rank, int minCoRoot) {
-  return rank < minCoRoot ? rank : rank - 2;
-}
-
 // ---------------------------------------------------------------------------
-// Shared derived state passed to extracted per-role device functions.
+// Root scatter by parity: direct to peers of given parity. No staging.
+// Called once by SU warps (same-parity) and once by SI warps (opposite-parity).
 // ---------------------------------------------------------------------------
 
-struct DpxKernelState {
-  int rootSib;
-  int minCoRoot;
-  int warp;
-  int lane;
-  bool flagLane;
-  uint64_t flag;
-  uint64_t bankWords;
-  uint64_t gatherOff;
-  size_t slotWireWords;
-};
-
-// ---------------------------------------------------------------------------
-// Root scale-up: scatter to same-parity non-root peers + stage to rootSib.
-// ---------------------------------------------------------------------------
-
-__device__ __forceinline__ void ddaDpxRootScatterSU(
+__device__ __forceinline__ void ddaV2RootScatterByParity(
     int8_t* const* __restrict__ peerScratch,
     int8_t* __restrict__ recvbuff,
     const int8_t* __restrict__ sendbuff,
     size_t totalBytes,
     int nRanks, int root,
     size_t chunkSlices,
-    int warpsPerPeer,
-    int peersPerBlock,
-    const DpxKernelState& st) {
+    uint64_t bankWords,
+    int parity, int nParityPeers,
+    int localWarp, int warpsInGroup,
+    int lane, bool flagLane, uint64_t flag) {
 
-  const int suParity = root % 2;
-  const int suWarp     = st.warp;
-  const int peerIdx    = suWarp / warpsPerPeer;
-  const int warpInPeer = suWarp % warpsPerPeer;
+  int wpp = warpsInGroup / nParityPeers;
+  if (wpp < 1) wpp = 1;
+  int ppb = warpsInGroup / wpp;
+  if (ppb > nParityPeers) ppb = nParityPeers;
+  if (ppb < 1) ppb = 1;
+  wpp = warpsInGroup / ppb;
 
-  const int globalPeerIdx = (int)blockIdx.x * peersPerBlock + peerIdx;
-  const int nSuPeers = dpxParityPeerCount(suParity, st.minCoRoot, nRanks);
-  if (globalPeerIdx >= nSuPeers) return;
+  const int peerIdx    = localWarp / wpp;
+  const int warpInPeer = localWarp % wpp;
+  const int globalPeerIdx = (int)blockIdx.x * ppb + peerIdx;
+  if (globalPeerIdx >= nParityPeers) return;
 
-  const int peer     = dpxParityPeerRank(globalPeerIdx, suParity, st.minCoRoot, nRanks);
-  const int chunkIdx = dpxRankToCol(peer, st.minCoRoot);
+  const int peer = v2ParityPeerRank(globalPeerIdx, parity, root, nRanks);
+  const int col  = v2PeerToCol(peer, root);
+  uint64_t* scatterDst = reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords;
 
-  // DBG-STEP1: per-block geometry
-  //if (st.lane == 0 && blockIdx.y == 0)
-  //  printf("SU blk=...");
+  const size_t gwarp   = (size_t)blockIdx.y * (size_t)wpp + (size_t)warpInPeer;
+  const size_t wstride = (size_t)gridDim.y * (size_t)wpp;
 
-  uint64_t* scatterDst = reinterpret_cast<uint64_t*>(peerScratch[peer]) + st.bankWords;
-  // rootSibGather removed — Phase 1c deferred to separate loop after scatter
-
-  //if (st.lane == 0 && blockIdx.y == 0 && st.warp == 0)
-  //  printf("ROOT_SU_STAGE_ADDR ...");
-
-  const size_t gwarp_su   = (size_t)blockIdx.y * (size_t)warpsPerPeer + (size_t)warpInPeer;
-  const size_t wstride_su = (size_t)gridDim.y * (size_t)warpsPerPeer;
-
-  for (size_t s = gwarp_su; s < chunkSlices; s += wstride_su) {
-    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * st.lane;
-    const size_t dOff    = ((size_t)chunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
+  for (size_t s = gwarp; s < chunkSlices; s += wstride) {
+    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
+    const size_t dOff    = ((size_t)col * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
     const size_t rem     = totalBytes > dOff ? totalBytes - dOff : 0;
     const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice
                              ? (int)rem : kDdaLL128DataBytesPerSlice;
-    // DBG-STEP1: first-slice detail
-    //if (st.lane == 0 && blockIdx.y == 0 && s == gwarp_su)
-    //  printf("SU warp-id=...");
     uint64_t regs[kDdaLL128WordsPerThread];
     if (elt > 0)
-      ddaLL128LoadRegsBatched<int8_t>(regs, sendbuff + dOff, elt, st.lane, st.flagLane);
+      ddaLL128LoadRegsBatched<int8_t>(regs, sendbuff + dOff, elt, lane, flagLane);
     else
       for (int u = 0; u < kDdaLL128WordsPerThread; ++u) regs[u] = 0;
-    ddaLL128StoreWire(scatterDst + wireOff, regs, st.flag, st.flagLane);
-    // Phase 1c StoreWire to rootSibGather removed — deferred to after scatter
+    ddaLL128StoreWire(scatterDst + wireOff, regs, flag, flagLane);
     if (elt > 0 && sendbuff != reinterpret_cast<const int8_t*>(recvbuff))
-      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, regs, elt, st.lane, st.flagLane);
+      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, regs, elt, lane, flagLane);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Root scatter: stage rootSib-parity chunks to sibling co-root (flat grid stride).
+// Root completion poll
 // ---------------------------------------------------------------------------
 
-__device__ __forceinline__ void ddaDpxRootStageToSib(
+__device__ __forceinline__ void ddaV2RootCompletionPoll(
     int8_t* const* __restrict__ peerScratch,
-    int8_t* __restrict__ recvbuff,
-    const int8_t* __restrict__ sendbuff,
-    size_t totalBytes,
-    int nRanks, int root,
-    size_t chunkSlices,
-    int suWarpsPerBlock,
-    int siWarpsPerBlock,
-    const DpxKernelState& st) {
-
-  const int siParity = (root % 2) ^ 1;
-  const int nSiPeers = dpxParityPeerCount(siParity, st.minCoRoot, nRanks);
-  const int siWarp = st.warp - suWarpsPerBlock;
-
-  const int totalSiInRow = (int)gridDim.x * siWarpsPerBlock;
-  int siWarpsPerPeer = totalSiInRow > nSiPeers ? totalSiInRow / nSiPeers : 1;
-  if (siWarpsPerPeer > siWarpsPerBlock) siWarpsPerPeer = siWarpsPerBlock;
-  const int siPeersPerBlock = siWarpsPerBlock / siWarpsPerPeer;
-  const int peerIdx    = siWarp / siWarpsPerPeer;
-  const int warpInPeer = siWarp % siWarpsPerPeer;
-  const int totalSiPeersPerRow = (int)gridDim.x * siPeersPerBlock;
-
-  // DBG-STEP2: SI entry print
-  //if (st.lane == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-  //  printf("SI_ENTER ...");
-
-  for (int pi = (int)blockIdx.x * siPeersPerBlock + peerIdx;
-       pi < nSiPeers; pi += totalSiPeersPerRow) {
-    const int peer = dpxParityPeerRank(pi, siParity, st.minCoRoot, nRanks);
-    const int chunkIdx = dpxRankToCol(peer, st.minCoRoot);
-    // DBG-STEP2: per-block geometry (SI)
-    //if (st.lane == 0 && blockIdx.y == 0)
-    //  printf("SI blk=...");
-
-    uint64_t* stagingDst =
-      reinterpret_cast<uint64_t*>(peerScratch[st.rootSib]) + st.gatherOff +
-      (uint64_t)peer * st.slotWireWords;
-
-    //if (st.lane == 0 && blockIdx.y == 0 && st.warp == suWarpsPerBlock)
-    //  printf("ROOT_SI_STAGE_ADDR ...");
-
-    const size_t gwarp_si   = (size_t)blockIdx.y * (size_t)siWarpsPerPeer + (size_t)warpInPeer;
-    const size_t wstride_si = (size_t)gridDim.y * (size_t)siWarpsPerPeer;
-    for (size_t s = gwarp_si; s < chunkSlices; s += wstride_si) {
-      const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * st.lane;
-      const size_t dOff    = ((size_t)chunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
-      const size_t rem     = totalBytes > dOff ? totalBytes - dOff : 0;
-      const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice
-                               ? (int)rem : kDdaLL128DataBytesPerSlice;
-      uint64_t regs[kDdaLL128WordsPerThread];
-      if (elt > 0)
-        ddaLL128LoadRegsBatched<int8_t>(regs, sendbuff + dOff, elt, st.lane, st.flagLane);
-      else
-        for (int u = 0; u < kDdaLL128WordsPerThread; ++u) regs[u] = 0;
-      ddaLL128StoreWire(stagingDst + wireOff, regs, st.flag, st.flagLane);
-      //if (st.lane == 0) atomicAdd(&g_dpx_rootSI_slices, 1);
-      // DBG-STEP2: first-slice detail per warp
-      //if (st.lane == 0 && blockIdx.y == 0 && s == gwarp_si) { ... }
-      if (elt > 0 && sendbuff != reinterpret_cast<const int8_t*>(recvbuff))
-        ddaLL128StoreRegs<int8_t>(recvbuff + dOff, regs, elt, st.lane, st.flagLane);
-    }
-  }
-  //{ int _siT = suWarpsPerBlock * 32; if (...) printf("SI_DONE\n"); }
-}
-
-// ---------------------------------------------------------------------------
-// Root deferred Phase 1c: send even-parity data to rootSib gather (all warps).
-// Called after scatter to avoid the double-write in the SU scatter loop.
-// Uses ALL root warps since root is otherwise idle at this point.
-// ---------------------------------------------------------------------------
-
-__device__ __forceinline__ void ddaDpxRootDeferredPhase1c(
-    int8_t* const* __restrict__ peerScratch,
-    const int8_t* __restrict__ sendbuff,
-    size_t totalBytes,
-    int nRanks, int root,
-    size_t chunkSlices,
-    const DpxKernelState& st) {
-
-  const int suParity = root % 2;
-  const int nSuPeers = dpxParityPeerCount(suParity, st.minCoRoot, nRanks);
-  const int nwarps = (int)(blockDim.x / kDdaLL128Warp);
-  const int flatBlockId = (int)(blockIdx.x * gridDim.y + blockIdx.y);
-  const int totalBlk = (int)(gridDim.x * gridDim.y);
-
-  // Flat grid stride across all warps and blocks, iterating over
-  // (peer, slice) pairs for all same-parity non-root peers.
-  const size_t totalWork = (size_t)nSuPeers * chunkSlices;
-  const size_t gwarp = (size_t)flatBlockId * (size_t)nwarps + (size_t)st.warp;
-  const size_t wstride = (size_t)totalBlk * (size_t)nwarps;
-
-  for (size_t wi = gwarp; wi < totalWork; wi += wstride) {
-    const int pi = (int)(wi / chunkSlices);
-    const size_t s = wi % chunkSlices;
-
-    const int peer = dpxParityPeerRank(pi, suParity, st.minCoRoot, nRanks);
-    const int chunkIdx = dpxRankToCol(peer, st.minCoRoot);
-
-    uint64_t* rootSibGather =
-      reinterpret_cast<uint64_t*>(peerScratch[st.rootSib]) + st.gatherOff +
-      (uint64_t)peer * st.slotWireWords;
-
-    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * st.lane;
-    const size_t dOff = ((size_t)chunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = totalBytes > dOff ? totalBytes - dOff : 0;
-    const int elt = rem < (size_t)kDdaLL128DataBytesPerSlice
-                      ? (int)rem : kDdaLL128DataBytesPerSlice;
-    uint64_t regs[kDdaLL128WordsPerThread];
-    if (elt > 0)
-      ddaLL128LoadRegsBatched<int8_t>(regs, sendbuff + dOff, elt, st.lane, st.flagLane);
-    else
-      for (int u = 0; u < kDdaLL128WordsPerThread; ++u) regs[u] = 0;
-    ddaLL128StoreWire(rootSibGather + wireOff, regs, st.flag, st.flagLane);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Co-root completion poll: one padding slice per non-root (flat stride).
-// ---------------------------------------------------------------------------
-
-__device__ __forceinline__ void ddaDpxCoRootCompletionPoll(
-    int8_t* const* __restrict__ peerScratch,
-    int selfRank, int nNonRoot, int minCoRoot,
-    int nwarps,
-    size_t chunkSlices,
-    DdaKernelParams params,
-    const DpxKernelState& st) {
+    int selfRank, int nPeers, int nwarps,
+    uint64_t bankWords,
+    int lane, int warp, uint64_t flag,
+    DdaKernelParams params) {
 
   const int flatBlockId = (int)(blockIdx.x * gridDim.y + blockIdx.y);
   const int totalBlk    = (int)(gridDim.x * gridDim.y);
-  const size_t gwarp_c   = (size_t)flatBlockId * (size_t)nwarps + (size_t)st.warp;
+  const size_t gwarp_c   = (size_t)flatBlockId * (size_t)nwarps + (size_t)warp;
   const size_t wstride_c = (size_t)totalBlk * (size_t)nwarps;
 
-  //if (st.lane == 0 && blockIdx.x == 0 && blockIdx.y == 0 && st.warp < 2)
-  //  printf("COMP_POLL_ENTER ...");
-
-  for (size_t pi = gwarp_c; pi < (size_t)nNonRoot; pi += wstride_c) {
-    const int peer = (int)pi < minCoRoot ? (int)pi : (int)pi + 2;
-    const int peerCol = dpxRankToCol(peer, minCoRoot);
-    // Poll co-root's own scatter slot (indexed by non-root column) for padding.
-    // Scatter slot is unused by the DPX staging path, avoiding race with ClearWire.
+  for (size_t pi = gwarp_c; pi < (size_t)nPeers; pi += wstride_c) {
     const uint64_t* myScatterComp =
-      reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + st.bankWords +
-      (uint64_t)peerCol * (uint64_t)kDdaLL128WireWordsPerSlice;
+      reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords +
+      (uint64_t)pi * (uint64_t)kDdaLL128WireWordsPerSlice;
     uint64_t vr[kDdaLL128WordsPerThread];
-    if (ddaLL128PollWireBatched(myScatterComp + 2 * st.lane, vr, st.flag, st.lane, params))
-      ddaLL128ClearWire(const_cast<uint64_t*>(myScatterComp) + 2 * st.lane, st.lane);
+    if (ddaLL128PollWireBatched(myScatterComp + 2 * lane, vr, flag, lane, params))
+      ddaLL128ClearWire(const_cast<uint64_t*>(myScatterComp) + 2 * lane, lane);
   }
 }
 
 // ---------------------------------------------------------------------------
-// RootSib scale-up: cut-through forward staged chunks to same-parity peers.
+// Non-root SU fan-out: same-parity peers + rootSib (if cross-parity)
 // ---------------------------------------------------------------------------
 
-__device__ __forceinline__ void ddaDpxRootSibForwardSU(
-    int8_t* const* __restrict__ peerScratch,
-    int8_t* __restrict__ recvbuff,
-    size_t totalBytes,
-    int selfRank, int nRanks, int rootSibParity,
-    size_t chunkSlices,
-    int warpsPerPeer,
-    int peersPerBlock,
-    DdaKernelParams params,
-    const DpxKernelState& st) {
-
-  const int suWarp     = st.warp;
-  const int peerIdx    = suWarp / warpsPerPeer;
-  const int warpInPeer = suWarp % warpsPerPeer;
-
-  const int globalPeerIdx = (int)blockIdx.x * peersPerBlock + peerIdx;
-  const int nSuPeers = dpxParityPeerCount(rootSibParity, st.minCoRoot, nRanks);
-  if (globalPeerIdx >= nSuPeers) return;
-
-  const int peer = dpxParityPeerRank(globalPeerIdx, rootSibParity, st.minCoRoot, nRanks);
-  const int chunkIdx = dpxRankToCol(peer, st.minCoRoot);
-
-  const uint64_t* stagingSrc =
-    reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + st.gatherOff +
-    (uint64_t)peer * st.slotWireWords;
-  uint64_t* scatterDst = reinterpret_cast<uint64_t*>(peerScratch[peer]) + st.bankWords;
-  // DBG-STEP3: SibSU entry
-  //if (st.lane == 0 && ...) printf("SibSU_ENTER ...");
-
-  const size_t gwarp_su   = (size_t)blockIdx.y * (size_t)warpsPerPeer + (size_t)warpInPeer;
-  const size_t wstride_su = (size_t)gridDim.y * (size_t)warpsPerPeer;
-
-  for (size_t s = gwarp_su; s < chunkSlices; s += wstride_su) {
-    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * st.lane;
-    uint64_t vr[kDdaLL128WordsPerThread];
-    if (!ddaLL128PollWireBatched(stagingSrc + wireOff, vr, st.flag, st.lane, params))
-      break;
-    //if (st.lane == 0) atomicAdd(&g_dpx_rootSibSU_slices, 1);
-    // DBG-STEP3: first polled slice per warp
-    //if (st.lane == 0 && ...) { ... SibSU ... }
-    ddaLL128StoreWire(scatterDst + wireOff, vr, st.flag, st.flagLane);
-    ddaLL128ClearWire(const_cast<uint64_t*>(stagingSrc) + wireOff, st.lane);
-
-    const size_t dOff = ((size_t)chunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem  = totalBytes > dOff ? totalBytes - dOff : 0;
-    const int    elt  = rem < (size_t)kDdaLL128DataBytesPerSlice
-                          ? (int)rem : kDdaLL128DataBytesPerSlice;
-    if (elt > 0)
-      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// RootSib scale-in: receive root-parity chunks from root's SU staging.
-// ---------------------------------------------------------------------------
-
-__device__ __forceinline__ void ddaDpxRootSibReceiveFromRoot(
-    int8_t* const* __restrict__ peerScratch,
-    int8_t* __restrict__ recvbuff,
-    size_t totalBytes,
-    int selfRank, int nRanks, int root,
-    size_t chunkSlices,
-    int suWarpsPerBlock,
-    int siWarpsPerBlock,
-    DdaKernelParams params,
-    const DpxKernelState& st) {
-
-  const int rootParity = root % 2;
-  const int nRootPeers = dpxParityPeerCount(rootParity, st.minCoRoot, nRanks);
-  const int siWarp = st.warp - suWarpsPerBlock;
-
-  const int totalSiInRow = (int)gridDim.x * siWarpsPerBlock;
-  int siWarpsPerPeer = totalSiInRow > nRootPeers ? totalSiInRow / nRootPeers : 1;
-  if (siWarpsPerPeer > siWarpsPerBlock) siWarpsPerPeer = siWarpsPerBlock;
-  const int siPeersPerBlock = siWarpsPerBlock / siWarpsPerPeer;
-  const int peerIdx    = siWarp / siWarpsPerPeer;
-  const int warpInPeer = siWarp % siWarpsPerPeer;
-  const int totalSiPeersPerRow = (int)gridDim.x * siPeersPerBlock;
-
-  for (int pi = (int)blockIdx.x * siPeersPerBlock + peerIdx;
-       pi < nRootPeers; pi += totalSiPeersPerRow) {
-    const int peer = dpxParityPeerRank(pi, rootParity, st.minCoRoot, nRanks);
-    const int chunkIdx = dpxRankToCol(peer, st.minCoRoot);
-    const uint64_t* stagingSrc =
-      reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + st.gatherOff +
-      (uint64_t)peer * st.slotWireWords;
-
-    //if (st.lane == 0 && ...) printf("SibSI_ENTER ...");
-    const size_t gwarp_si   = (size_t)blockIdx.y * (size_t)siWarpsPerPeer + (size_t)warpInPeer;
-    const size_t wstride_si = (size_t)gridDim.y * (size_t)siWarpsPerPeer;
-    for (size_t s = gwarp_si; s < chunkSlices; s += wstride_si) {
-      const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * st.lane;
-      const size_t dOff    = ((size_t)chunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
-      const size_t rem     = totalBytes > dOff ? totalBytes - dOff : 0;
-      const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice
-                               ? (int)rem : kDdaLL128DataBytesPerSlice;
-      uint64_t vr[kDdaLL128WordsPerThread];
-      if (!ddaLL128PollWireBatched(stagingSrc + wireOff, vr, st.flag, st.lane, params))
-        break;
-      //if (st.lane == 0 && ...) { ... SibSI ... }
-      if (elt > 0)
-        ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
-      ddaLL128ClearWire(const_cast<uint64_t*>(stagingSrc) + wireOff, st.lane);
-    }
-  }
-  //{ int _siT = ...; if (...) printf("SibSI_DONE\n"); }
-}
-
-// ---------------------------------------------------------------------------
-// Non-root scale-up: fan out own chunk to same-parity peers + sibling.
-// ---------------------------------------------------------------------------
-
-__device__ __forceinline__ void ddaDpxNonRootFanOutSU(
+__device__ __forceinline__ void ddaDpxV2NonRootFanOutSU(
     int8_t* const* __restrict__ peerScratch,
     int8_t* __restrict__ recvbuff,
     size_t totalBytes,
     const uint64_t* __restrict__ myScatter,
-    int selfRank, int sibling, int selfChunkIdx, int selfParity,
-    int nRanks,
+    int selfRank, int selfCol, int selfParity,
+    int nRanks, int root, int rootSib,
     size_t chunkSlices,
-    int warpsPerPeer,
-    int peersPerBlock,
-    DdaKernelParams params,
-    const DpxKernelState& st) {
+    uint64_t gatherOff, size_t slotWireWords,
+    int warpsPerPeer, int peersPerBlock,
+    int lane, int warp, bool flagLane, uint64_t flag,
+    DdaKernelParams params) {
 
-  const int suWarp     = st.warp;
-  const int peerIdx    = suWarp / warpsPerPeer;
-  const int warpInPeer = suWarp % warpsPerPeer;
-
+  const int peerIdx    = warp / warpsPerPeer;
+  const int warpInPeer = warp % warpsPerPeer;
   const int globalPeerIdx = (int)blockIdx.x * peersPerBlock + peerIdx;
-  const int suTargetCount = nRanks / 2 - 2;
 
-  //if (suTargetCount == 0 && ...) printf("NR_SU_FANOUT ...");
+  const int sameParityExclSelf = v2ParityPeerCount(nRanks, root, selfParity) - 1;
+  const bool addRootSib = (selfParity != rootSib % 2);
+  const int suTargetCount = sameParityExclSelf + (addRootSib ? 1 : 0);
   if (globalPeerIdx >= suTargetCount) return;
 
-  const int selfIdxInParity = selfRank < st.minCoRoot ? selfRank / 2
-                                                       : selfRank / 2 - 1;
-  const int adjustedIdx = globalPeerIdx < selfIdxInParity
-                            ? globalPeerIdx : globalPeerIdx + 1;
-  const int tgtRank = dpxParityPeerRank(adjustedIdx, selfParity, st.minCoRoot, nRanks);
+  int tgtRank;
+  if (addRootSib && globalPeerIdx >= sameParityExclSelf) {
+    tgtRank = rootSib;
+  } else {
+    const int selfIdxInParity = (selfRank < root) ? selfRank / 2
+                              : (root % 2 == selfParity) ? selfRank / 2 - 1 : selfRank / 2;
+    const int adjustedIdx = globalPeerIdx < selfIdxInParity ? globalPeerIdx : globalPeerIdx + 1;
+    tgtRank = v2ParityPeerRank(adjustedIdx, selfParity, root, nRanks);
+  }
 
-  uint64_t* tgtGather =
-    reinterpret_cast<uint64_t*>(peerScratch[tgtRank]) + st.gatherOff +
-    (uint64_t)selfRank * st.slotWireWords;
-  uint64_t* sibGather =
-    reinterpret_cast<uint64_t*>(peerScratch[sibling]) + st.gatherOff +
-    (uint64_t)selfRank * st.slotWireWords;
+  uint64_t* tgtGather = reinterpret_cast<uint64_t*>(peerScratch[tgtRank]) + gatherOff +
+                         (uint64_t)selfRank * slotWireWords;
+  const int sibling = selfRank ^ 1;
+  uint64_t* sibGather = reinterpret_cast<uint64_t*>(peerScratch[sibling]) + gatherOff +
+                         (uint64_t)selfRank * slotWireWords;
 
-  const size_t gwarp_su   = (size_t)blockIdx.y * (size_t)warpsPerPeer + (size_t)warpInPeer;
-  const size_t wstride_su = (size_t)gridDim.y * (size_t)warpsPerPeer;
+  const size_t gwarp   = (size_t)blockIdx.y * (size_t)warpsPerPeer + (size_t)warpInPeer;
+  const size_t wstride = (size_t)gridDim.y * (size_t)warpsPerPeer;
 
-  for (size_t s = gwarp_su; s < chunkSlices; s += wstride_su) {
-    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * st.lane;
+  for (size_t s = gwarp; s < chunkSlices; s += wstride) {
+    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
     uint64_t vr[kDdaLL128WordsPerThread];
-    if (!ddaLL128PollWireBatched(myScatter + wireOff, vr, st.flag, st.lane, params))
+    if (!ddaLL128PollWireBatched(myScatter + wireOff, vr, flag, lane, params))
       break;
-    ddaLL128StoreWire(tgtGather + wireOff, vr, st.flag, st.flagLane);
-    ddaLL128StoreWire(sibGather + wireOff, vr, st.flag, st.flagLane);
-
-    const size_t dOff = ((size_t)selfChunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
+    ddaLL128StoreWire(tgtGather + wireOff, vr, flag, flagLane);
+    ddaLL128StoreWire(sibGather + wireOff, vr, flag, flagLane);
+    const size_t dOff = ((size_t)selfCol * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
     const size_t rem  = totalBytes > dOff ? totalBytes - dOff : 0;
-    const int    elt  = rem < (size_t)kDdaLL128DataBytesPerSlice
-                          ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int    elt  = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
     if (elt > 0)
-      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
+      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, lane, flagLane);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Non-root scale-in: relay own chunk to in-package sibling.
+// Non-root SI relay: own chunk to sibling
 // ---------------------------------------------------------------------------
 
-__device__ __forceinline__ void ddaDpxNonRootRelaySI(
+__device__ __forceinline__ void ddaDpxV2NonRootRelaySI(
     int8_t* const* __restrict__ peerScratch,
     int8_t* __restrict__ recvbuff,
     size_t totalBytes,
     const uint64_t* __restrict__ myScatter,
-    int selfRank, int sibling, int selfChunkIdx,
+    int selfRank, int selfCol, int root,
     size_t chunkSlices,
-    int suWarpsPerBlock,
-    int siWarpsPerBlock,
-    DdaKernelParams params,
-    const DpxKernelState& st) {
+    uint64_t gatherOff, size_t slotWireWords,
+    int suWarpsPerBlock, int siWarpsPerBlock,
+    int lane, int warp, bool flagLane, uint64_t flag,
+    DdaKernelParams params) {
 
-  const int siWarp = st.warp - suWarpsPerBlock;
+  const int siWarp  = warp - suWarpsPerBlock;
+  const int sibling = selfRank ^ 1;
+  const bool sibIsRoot = (sibling == root);
 
-  uint64_t* sibGather =
-    reinterpret_cast<uint64_t*>(peerScratch[sibling]) + st.gatherOff +
-    (uint64_t)selfRank * st.slotWireWords;
+  uint64_t* sibGather = reinterpret_cast<uint64_t*>(peerScratch[sibling]) + gatherOff +
+                         (uint64_t)selfRank * slotWireWords;
 
-  const size_t gwarp_si   = (size_t)blockIdx.y * (size_t)siWarpsPerBlock + (size_t)siWarp;
-  const size_t wstride_si = (size_t)gridDim.y * (size_t)siWarpsPerBlock;
+  const size_t gwarp   = (size_t)blockIdx.y * (size_t)siWarpsPerBlock + (size_t)siWarp;
+  const size_t wstride = (size_t)gridDim.y * (size_t)siWarpsPerBlock;
 
-  int _nrSiOk = 0;
-  for (size_t s = gwarp_si; s < chunkSlices; s += wstride_si) {
-    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * st.lane;
+  for (size_t s = gwarp; s < chunkSlices; s += wstride) {
+    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
     uint64_t vr[kDdaLL128WordsPerThread];
-    if (!ddaLL128PollWireBatched(myScatter + wireOff, vr, st.flag, st.lane, params))
+    if (!ddaLL128PollWireBatched(myScatter + wireOff, vr, flag, lane, params))
       break;
-    if (st.lane == 0) ++_nrSiOk;
-    ddaLL128StoreWire(sibGather + wireOff, vr, st.flag, st.flagLane);
-
-    const size_t dOff = ((size_t)selfChunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
+    if (!sibIsRoot)
+      ddaLL128StoreWire(sibGather + wireOff, vr, flag, flagLane);
+    const size_t dOff = ((size_t)selfCol * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
     const size_t rem  = totalBytes > dOff ? totalBytes - dOff : 0;
-    const int    elt  = rem < (size_t)kDdaLL128DataBytesPerSlice
-                          ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int    elt  = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
     if (elt > 0)
-      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
+      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, lane, flagLane);
   }
-  //if (st.lane == 0 && ...) printf("NR_SI_RELAY ...");
 }
 
 // ---------------------------------------------------------------------------
-// Non-root gather: poll gather slots from all peers, write recvbuff,
-// relay same-parity data to sibling. Peers via x-dim, slices via y-dim.
+// Non-root gather
 // ---------------------------------------------------------------------------
 
-__device__ __forceinline__ void ddaDpxNonRootGather(
+__device__ __forceinline__ void ddaDpxV2NonRootGather(
     int8_t* const* __restrict__ peerScratch,
     int8_t* __restrict__ recvbuff,
     size_t totalBytes,
-    int selfRank, int sibling, int selfParity, int selfChunkIdx,
-    int nRanks, int nwarps,
+    int selfRank, int selfParity, int selfCol,
+    int nRanks, int root, int nwarps,
     size_t chunkSlices,
-    DdaKernelParams params,
-    const DpxKernelState& st) {
+    uint64_t gatherOff, size_t slotWireWords,
+    int lane, int warp, bool flagLane, uint64_t flag,
+    DdaKernelParams params) {
 
-  const int nGatherPeers = nRanks - 2 - 1;
-  const size_t peerWarp       = (size_t)blockIdx.x * (size_t)nwarps + (size_t)st.warp;
+  const int nGatherPeers = nRanks - 2;
+  const int sibling = selfRank ^ 1;
+  const bool sibIsRoot = (sibling == root);
+
+  const size_t peerWarp       = (size_t)blockIdx.x * (size_t)nwarps + (size_t)warp;
   const size_t totalPeerWarps = (size_t)gridDim.x * (size_t)nwarps;
 
   for (int pi = (int)peerWarp; pi < nGatherPeers; pi += (int)totalPeerWarps) {
-    const int adjustedPi = pi < selfChunkIdx ? pi : pi + 1;
-    const int r = adjustedPi < st.minCoRoot ? adjustedPi : adjustedPi + 2;
-
-    const int peerChunkIdx = dpxRankToCol(r, st.minCoRoot);
+    const int adjustedPi = pi < selfCol ? pi : pi + 1;
+    const int r = v2ColToPeer(adjustedPi, root);
+    const int peerCol = v2PeerToCol(r, root);
     const bool isSameParity = ((r % 2) == selfParity);
 
-    const uint64_t* myGather =
-      reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + st.gatherOff +
-      (uint64_t)r * st.slotWireWords;
-
+    const uint64_t* myGather = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) +
+                                gatherOff + (uint64_t)r * slotWireWords;
     uint64_t* sibRelay = nullptr;
-    if (isSameParity) {
-      sibRelay = reinterpret_cast<uint64_t*>(peerScratch[sibling]) + st.gatherOff +
-                 (uint64_t)r * st.slotWireWords;
-    }
+    if (isSameParity && !sibIsRoot)
+      sibRelay = reinterpret_cast<uint64_t*>(peerScratch[sibling]) + gatherOff +
+                 (uint64_t)r * slotWireWords;
 
-    int _gaOk = 0;
     for (size_t s = (size_t)blockIdx.y; s < chunkSlices; s += (size_t)gridDim.y) {
-      const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * st.lane;
-      const size_t dOff    = ((size_t)peerChunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
+      const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
+      const size_t dOff    = ((size_t)peerCol * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
       const size_t rem     = totalBytes > dOff ? totalBytes - dOff : 0;
-      const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice
-                               ? (int)rem : kDdaLL128DataBytesPerSlice;
+      const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
       uint64_t vr[kDdaLL128WordsPerThread];
-      if (!ddaLL128PollWireBatched(myGather + wireOff, vr, st.flag, st.lane, params))
+      if (!ddaLL128PollWireBatched(myGather + wireOff, vr, flag, lane, params))
         break;
-      if (st.lane == 0) ++_gaOk;
       if (elt > 0)
-        ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
+        ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, lane, flagLane);
       if (sibRelay)
-        ddaLL128StoreWire(sibRelay + wireOff, vr, st.flag, st.flagLane);
-      ddaLL128ClearWire(const_cast<uint64_t*>(myGather) + wireOff, st.lane);
+        ddaLL128StoreWire(sibRelay + wireOff, vr, flag, flagLane);
+      ddaLL128ClearWire(const_cast<uint64_t*>(myGather) + wireOff, lane);
     }
-    //if (st.lane == 0 && ...) printf("NR_GATHER ...");
   }
 }
 
 // ---------------------------------------------------------------------------
-// Non-root completion: send one padding slice to each co-root.
+// Non-root completion
 // ---------------------------------------------------------------------------
 
-__device__ __forceinline__ void ddaDpxNonRootCompletion(
+__device__ __forceinline__ void ddaDpxV2NonRootCompletion(
     int8_t* const* __restrict__ peerScratch,
     int selfRank, int root,
-    const DpxKernelState& st) {
+    uint64_t bankWords,
+    int lane, int warp, bool flagLane, uint64_t flag) {
 
   const int flatBlockId = (int)(blockIdx.x * gridDim.y + blockIdx.y);
   const int nwarps = (int)(blockDim.x / kDdaLL128Warp);
-  const size_t gwarp_p = (size_t)flatBlockId * (size_t)nwarps + (size_t)st.warp;
-  if (gwarp_p != 0) return;
+  if ((size_t)flatBlockId * nwarps + warp != 0) return;
 
   uint64_t padding[kDdaLL128WordsPerThread];
   for (int u = 0; u < kDdaLL128WordsPerThread; ++u) padding[u] = 0;
 
-  // Write completion padding to co-roots' SCATTER slots (indexed by own column).
-  // Scatter slots on co-root scratch are unused by the DPX staging path,
-  // so there is no race with the ClearWire in ForwardSU/ReceiveFromRoot.
-  const int selfCol = dpxRankToCol(selfRank, st.minCoRoot);
-  uint64_t* rootScatter =
-    reinterpret_cast<uint64_t*>(peerScratch[root]) + st.bankWords +
-    (uint64_t)selfCol * (uint64_t)kDdaLL128WireWordsPerSlice;
-  ddaLL128StoreWire(rootScatter + 2 * st.lane, padding, st.flag, st.flagLane);
-
-  uint64_t* sibScatter =
-    reinterpret_cast<uint64_t*>(peerScratch[st.rootSib]) + st.bankWords +
-    (uint64_t)selfCol * (uint64_t)kDdaLL128WireWordsPerSlice;
-  ddaLL128StoreWire(sibScatter + 2 * st.lane, padding, st.flag, st.flagLane);
+  const int selfCol = v2PeerToCol(selfRank, root);
+  uint64_t* rootScatter = reinterpret_cast<uint64_t*>(peerScratch[root]) + bankWords +
+                           (uint64_t)selfCol * (uint64_t)kDdaLL128WireWordsPerSlice;
+  ddaLL128StoreWire(rootScatter + 2 * lane, padding, flag, flagLane);
 }
 
 // ---------------------------------------------------------------------------
 // Kernel
 // ---------------------------------------------------------------------------
-
 
 template <int NRANKS_CT>
 __launch_bounds__(512)
@@ -675,160 +367,87 @@ __global__ void ddaBroadcastFabricLL128DpxTwoShot(
     int siWarpsPerBlock,
     int peersPerBlock) {
 
-  const int nRanks   = NRANKS_CT ? NRANKS_CT : nRanksRt;
-  const int nNonRoot = nRanks - 2;
+  const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
+  const int nPeers = nRanks - 1;
+  const bool isRoot = (selfRank == root);
 
-  // Co-root identities
-  const int rootLocal = root % 2;
-  const int rootSib   = root - rootLocal + (1 - rootLocal);
-  const int minCoRoot = root < rootSib ? root : rootSib;
-
-  const bool isRoot    = (selfRank == root);
-  const bool isRootSib = (selfRank == rootSib);
-  const bool isCoRoot  = isRoot || isRootSib;
-
-  // Thread/warp layout
   const int tid      = threadIdx.x;
-  const int nthreads = blockDim.x;
   const int lane     = tid % kDdaLL128Warp;
   const int warp     = tid / kDdaLL128Warp;
-  const int nwarps   = nthreads / kDdaLL128Warp;
+  const int nwarps   = (int)(blockDim.x / kDdaLL128Warp);
   const bool flagLane = ddaLL128IsFlagLane(lane);
 
   const int flatBlockId = (int)(blockIdx.x * gridDim.y + blockIdx.y);
   const int totalBlk    = (int)(gridDim.x * gridDim.y);
-
   const uint32_t flag32 = ddaGetLLEpochInc(epochDev, flatBlockId, 1);
   const uint64_t flag   = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
 
-  // Scratch bank
   const uint64_t bankWords   = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
   const size_t slotWireWords = chunkSlices * (size_t)kDdaLL128WireWordsPerSlice;
   const uint64_t gatherOff   = bankWords + slotWireWords;
 
-  // Warp specialization: determine if this warp is scale-up or scale-in
-  const bool isSU = (warp < suWarpsPerBlock);
-
-  const DpxKernelState st = {rootSib, minCoRoot, warp, lane, flagLane,
-                             flag, bankWords, gatherOff, slotWireWords};
-
-  // Reset debug counters (disabled)
-  //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0) { g_dpx_root*_slices = 0; }
-  //__syncthreads();
-
-  // Parity groups
-  const int selfParity  = selfRank % 2;
-  const int sibParity   = selfParity ^ 1;
-  const int sibling     = selfRank ^ 1; // in-package sibling
-
-    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0) 
-    //  printf("E[%d]cs=%d f=%u g=%d,%d\n", selfRank, (int)chunkSlices, flag32, (int)gridDim.x, (int)gridDim.y);
-
-  //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-  //  printf("DP[%d] role=%s cs=%zu nNR=%d grid=%d,%d nwarps=%d\n",
-  //         selfRank, isRoot?"ROOT":isRootSib?"SIB":"NR",
-  //         (size_t)chunkSlices, nNonRoot, (int)gridDim.x, (int)gridDim.y, nwarps);
-
-  // =========================================================================
-  // ROOT path
-  // =========================================================================
   if (isRoot) {
-    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0) {
-    //  const float* sb = reinterpret_cast<const float*>(sendbuff);
-    //  printf("ROOT_SRC ...");
-    //}
-    const int suParity = root % 2;      // root's same-parity peers
-    const int siParity = suParity ^ 1;  // rootSib's parity peers (staged via SI)
+    // =================================================================
+    // ROOT: 50/50 warp-specialized scatter, direct to all peers.
+    // =================================================================
+    const int rootSuWarps = nwarps / 2;
+    const int rootSiWarps = nwarps - rootSuWarps;
+    const int suParity = root % 2;
+    const int siParity = suParity ^ 1;
+    const int nSuPeers = v2ParityPeerCount(nRanks, root, suParity);
+    const int nSiPeers = v2ParityPeerCount(nRanks, root, siParity);
 
-    if (isSU) {
-      ddaDpxRootScatterSU(peerScratch, recvbuff, sendbuff, totalBytes,
-                          nRanks, root, chunkSlices, warpsPerPeer, peersPerBlock, st);
+    if (warp < rootSuWarps) {
+      ddaV2RootScatterByParity(peerScratch, recvbuff, sendbuff, totalBytes,
+                               nRanks, root, chunkSlices, bankWords,
+                               suParity, nSuPeers, warp, rootSuWarps,
+                               lane, flagLane, flag);
     } else {
-      ddaDpxRootStageToSib(peerScratch, recvbuff, sendbuff, totalBytes,
-                        nRanks, root, chunkSlices, suWarpsPerBlock, siWarpsPerBlock, st);
+      ddaV2RootScatterByParity(peerScratch, recvbuff, sendbuff, totalBytes,
+                               nRanks, root, chunkSlices, bankWords,
+                               siParity, nSiPeers, warp - rootSuWarps, rootSiWarps,
+                               lane, flagLane, flag);
     }
 
-    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-    //  printf("DP[%d] scatter_done, entering deferred_p1c\n", selfRank);
-    // Deferred Phase 1c
-    ddaDpxRootDeferredPhase1c(peerScratch, sendbuff, totalBytes,
-                              nRanks, root, chunkSlices, st);
+    ddaV2RootCompletionPoll(peerScratch, selfRank, nPeers, nwarps,
+                            bankWords, lane, warp, flag, params);
 
-    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-    //  printf("DP[%d] p1c_done, entering compPoll\n", selfRank);
-    ddaDpxCoRootCompletionPoll(peerScratch, selfRank, nNonRoot, minCoRoot,
-                              nwarps, chunkSlices, params, st);
-    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-    //  printf("DP[%d] ROOT_DONE\n", selfRank);
-  }
+  } else {
+    // =================================================================
+    // NON-ROOT (including rootSib): parity-aware allgather.
+    // =================================================================
+    const int selfCol    = v2PeerToCol(selfRank, root);
+    const int selfParity = selfRank % 2;
+    const int rootSib    = root ^ 1;
+    const bool isSU      = (warp < suWarpsPerBlock);
 
-  // =========================================================================
-  // ROOTSIB path
-  // =========================================================================
-  else if (isRootSib) {
-    const int suParity = rootSib % 2;
-
-    if (isSU) {
-      ddaDpxRootSibForwardSU(peerScratch, recvbuff, totalBytes,
-                             selfRank, nRanks, suParity, chunkSlices,
-                             warpsPerPeer, peersPerBlock, params, st);
-    } else {
-      ddaDpxRootSibReceiveFromRoot(peerScratch, recvbuff, totalBytes,
-                                   selfRank, nRanks, root, chunkSlices,
-                                   suWarpsPerBlock, siWarpsPerBlock, params, st);
-    }
-
-    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-    //  printf("DP[%d] SIB scatter_done, entering compPoll\n", selfRank);
-    ddaDpxCoRootCompletionPoll(peerScratch, selfRank, nNonRoot, minCoRoot,
-                              nwarps, chunkSlices, params, st);
-    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-    //  printf("DP[%d] SIB_DONE\n", selfRank);
-
-  }
-
-  // =========================================================================
-  // NON-ROOT path
-  // =========================================================================
-  else {
-    const int selfChunkIdx = dpxRankToCol(selfRank, minCoRoot);
-
-    // --- Phase 1: Scatter receive ---
-    // Poll own scatter slot for the full chunk (written by one co-root).
     const uint64_t* myScatter =
       reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords;
 
-    // --- Phase 2: Fan-out with warp specialization ---
-    // SU warps: send own chunk to same-parity non-root peers' gather slots.
-    // SI warps: send own chunk to in-package sibling's gather slot.
-    //
-    // Both warp groups read from the scatter slot (wire format, no re-encode).
-
     if (isSU) {
-      ddaDpxNonRootFanOutSU(peerScratch, recvbuff, totalBytes, myScatter,
-                            selfRank, sibling, selfChunkIdx, selfParity,
-                            nRanks, chunkSlices, warpsPerPeer, peersPerBlock,
-                            params, st);
+      ddaDpxV2NonRootFanOutSU(peerScratch, recvbuff, totalBytes, myScatter,
+                              selfRank, selfCol, selfParity,
+                              nRanks, root, rootSib, chunkSlices,
+                              gatherOff, slotWireWords,
+                              warpsPerPeer, peersPerBlock,
+                              lane, warp, flagLane, flag, params);
     } else {
-      ddaDpxNonRootRelaySI(peerScratch, recvbuff, totalBytes, myScatter,
-                           selfRank, sibling, selfChunkIdx, chunkSlices,
-                           suWarpsPerBlock, siWarpsPerBlock, params, st);
+      ddaDpxV2NonRootRelaySI(peerScratch, recvbuff, totalBytes, myScatter,
+                             selfRank, selfCol, root, chunkSlices,
+                             gatherOff, slotWireWords,
+                             suWarpsPerBlock, siWarpsPerBlock,
+                             lane, warp, flagLane, flag, params);
     }
 
-    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-    //  printf("DP[%d] NR fanout_done\n", selfRank);
-    ddaDpxNonRootGather(peerScratch, recvbuff, totalBytes,
-                        selfRank, sibling, selfParity, selfChunkIdx,
-                        nRanks, nwarps, chunkSlices, params, st);
+    ddaDpxV2NonRootGather(peerScratch, recvbuff, totalBytes,
+                          selfRank, selfParity, selfCol,
+                          nRanks, root, nwarps, chunkSlices,
+                          gatherOff, slotWireWords,
+                          lane, warp, flagLane, flag, params);
 
-      //if (...) printf("N[%d]ga\n");
-    ddaDpxNonRootCompletion(peerScratch, selfRank, root, st);
-    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-    //  printf("DP[%d] NR_DONE\n", selfRank);
+    ddaDpxV2NonRootCompletion(peerScratch, selfRank, root,
+                              bankWords, lane, warp, flagLane, flag);
   }
-
-  //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
-  //  printf("DP[%d] FINAL\n", selfRank);
 
 #if (defined(__gfx1250__) || defined(__gfx1250_strict__))
   asm volatile("s_wait_storecnt 0x0" ::: "memory");
@@ -836,6 +455,5 @@ __global__ void ddaBroadcastFabricLL128DpxTwoShot(
   __syncthreads();
   ddaSetLLEpoch(epochDev, epochLen, flatBlockId, totalBlk, flag32);
 }
-
 
 } // namespace dda::common
