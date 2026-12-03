@@ -463,9 +463,13 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
           const uint8_t *guest =
               original.data() + original_image.value().text.sh_offset + site.original_offset;
           std::memcpy(&issue, guest, sizeof(issue));
-          const auto expected = dense_tensor_issue(site.origin, issue.vaddr0, issue.vaddr1);
+          const auto expected =
+              tensor_issue(site.origin, issue.vaddr0, issue.vaddr1, issue.vaddr2, issue.vaddr3);
           const uint8_t *relocated =
               prepared.data() + prepared_image.value().text.sh_offset + site.prepared_guest_offset;
+          if (!valid_tensor_groups(issue.vaddr0, issue.vaddr1, issue.vaddr2, issue.vaddr3,
+                                   entry.original_sgprs))
+            return diagnostic.emit() << "tensor issue uses invalid descriptor register groups";
           if (std::memcmp(expected.data(), guest, sizeof(issue)) != 0 ||
               std::memcmp(guest, relocated, sizeof(issue)) != 0)
             return diagnostic.emit()

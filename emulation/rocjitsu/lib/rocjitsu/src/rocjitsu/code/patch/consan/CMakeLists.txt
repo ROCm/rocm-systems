@@ -51,6 +51,7 @@ foreach(
         DEPENDS ${ROCJITSU_SRC_DIR}/rocjitsu/code/consan/contract.h
         ${CMAKE_CURRENT_SOURCE_DIR}/probes.h
         ${CMAKE_CURRENT_SOURCE_DIR}/wave_state.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/tensor_layout.h
     )
     list(
         APPEND _probe_images
