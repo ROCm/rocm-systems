@@ -63,18 +63,11 @@ void report_plugin_failure(const amdgpu::Wavefront &wf, const char *detail) {
 util::FailureOr<InstructionSnapshot> capture_instruction(uint64_t pc, const Instruction &inst,
                                                          const amdgpu::Wavefront &wf) {
   static_assert(InstructionSnapshot::kMaxWords == amdgpu::DecodedInstructionCache::kNumWords);
-  if (!inst.raw_encoding() || inst.size() <= 0 || inst.size() % sizeof(uint32_t) != 0 ||
-      static_cast<size_t>(inst.size()) > InstructionSnapshot::kMaxWords * sizeof(uint32_t)) {
-    report_plugin_failure(wf, "race detector instruction has no valid encoding");
-    return util::Result::failure();
+  if (auto snapshot = InstructionSnapshot::capture(pc, inst)) {
+    return *snapshot;
   }
-  // Some synchronization operations lack the BARRIER flag.
-  const bool preserve_in_trace = inst.is_waitcnt() || inst.has_embedded_memory_wait() ||
-                                 inst.is_barrier() ||
-                                 inst.mnemonic().find("barrier") != std::string_view::npos ||
-                                 inst.mnemonic().starts_with("ds_gws_") || inst.writes_pc();
-  return InstructionSnapshot{pc, std::span(inst.raw_encoding(), inst.size() / sizeof(uint32_t)),
-                             preserve_in_trace, inst.mnemonic() == "s_nop"};
+  report_plugin_failure(wf, "race detector instruction has no valid encoding");
+  return util::Result::failure();
 }
 
 // Before-execute records the instruction before its register or memory hooks.

@@ -80,7 +80,6 @@ struct ShaderApertures {
 /// @brief Reporting policy for pending memory-result register accesses.
 enum class MemoryWaitDiagnostics { Off, Warn };
 
-class CommandProcessor;
 class AsyncInstructionWindow;
 class MmaAdmissionCache;
 struct AsyncInstructionWindowStorage;
@@ -600,8 +599,61 @@ public:
   }
   bool debug_active() const { return debug_active_.load(std::memory_order_relaxed); }
 
-  /// @brief Set the command processor for WG completion notification.
-  void set_command_processor(CommandProcessor *cp) { cp_ = cp; }
+  /// One workgroup whose last wave retired on this CU.
+  struct RetiredWorkgroup {
+    uint32_t dispatch_id;
+    uint32_t workgroup_id;
+  };
+  using RetirementHandler = std::function<void(std::span<const RetiredWorkgroup>)>;
+  /// Bind before execution. Retirement is delivered after releasing the wave-state lock.
+  void set_retirement_handler(RetirementHandler handler) { retire_ = std::move(handler); }
+  /// The queue scheduler either drives CUs from a worker pool or retries on this event.
+  void set_dispatch_driver(bool workers, simdojo::Event &retry) {
+    dispatch_worker_owned_ = workers;
+    capacity_event_ = workers ? nullptr : &retry;
+    set_pool_driven(workers);
+  }
+
+  struct QueueFaultSink {
+    std::function<void(uint32_t, uint32_t, std::string)> execution_failure;
+    std::function<void(uint32_t, uint32_t, uint64_t, std::optional<VmAccessOutcome>)>
+        dispatch_failure;
+    std::function<bool(uint32_t, uint32_t, uint64_t, bool)> deliver_exception;
+  };
+  /// The waves of a completed round.
+  struct BarrierCompletion {
+    /// Every member the round notified.
+    std::vector<Wavefront *> members;
+    /// The members whose completion bit the round set, so their next wait is
+    /// for this round. A member whose bit was still set by an earlier round
+    /// keeps that round (CDNA5 ISA 5.6.1).
+    std::vector<Wavefront *> armed;
+    /// The members released from a pending s_barrier_wait.
+    std::vector<Wavefront *> woken;
+  };
+  /// The round `generation` of the barrier with `completion_bit`.
+  static BarrierRound barrier_round(uint8_t completion_bit, uint32_t named_barrier_id,
+                                    uint64_t generation);
+  /// Set the completion bit of every member of the workgroup's barrier and
+  /// release the members waiting on it. Plugins are not notified.
+  BarrierCompletion complete_barrier(uint32_t dispatch_id, uint32_t wg_id, uint8_t completion_bit,
+                                     uint64_t generation, uint32_t named_barrier_id = 0);
+  /// Report a completed round: onAmdgpuBarrierResolved() for its members and
+  /// onAmdgpuBarrierRoundCompleted() for its armed members under one plugin
+  /// lock, then onAmdgpuBarrierWaitPassed() for each woken member.
+  static void notify_barrier_complete(ExecutionPluginGroup &plugins, BarrierCompletion &completion,
+                                      const BarrierRound &round);
+
+  struct ClusterOperations {
+    std::function<bool(Wavefront &, int32_t)> signal;
+    std::function<uint32_t(const Wavefront &, int32_t, uint32_t)> state;
+    std::function<bool(const Wavefront &, int32_t)> valid;
+    std::function<std::vector<ClusterLdsTarget>(uint32_t, uint32_t, uint32_t)> lds_targets;
+  };
+  void set_queue_fault_sink(const QueueFaultSink *sink) { queue_fault_sink_ = sink; }
+  void set_cluster_operations(const ClusterOperations *cluster) { cluster_ = cluster; }
+  const ClusterOperations *cluster_operations() const { return cluster_; }
+  void set_xcc_id(std::optional<uint32_t> id) { physical_xcc_id_ = id; }
 
   /// @brief Set the device VM service shared by legacy and PCI/VFIO queues.
   void set_gpu_vm(GpuVm *gpu_vm) {
@@ -635,9 +687,6 @@ public:
   set_prepared_atomic_boundary_handler(GlobalMemPipeline::PreparedAtomicBoundaryHandler handler) {
     global_mem_pipeline_.set_prepared_atomic_boundary_handler(std::move(handler));
   }
-
-  /// @brief Return the command processor that owns this CU's dispatch stream.
-  CommandProcessor *command_processor() { return cp_; }
 
   /// @brief Override the cluster LDS multicast backend.
   ///
@@ -839,7 +888,7 @@ public:
   /// @brief Return this CU's physical shader-engine index.
   uint32_t shader_engine_id() const { return shader_engine_id_; }
 
-  /// @brief Return the physical XCC rank, or nullopt without an assigned CP topology.
+  /// @brief Return the physical XCC rank assigned by the device topology.
   std::optional<uint32_t> xcc_id() const;
 
   /// @brief Return the shader engine CU count, or zero when unknown.
@@ -1623,6 +1672,13 @@ public:
   /// leave the wavefront active; GWS rejection cancels its dispatch.
   util::Result execute_instruction(Instruction *inst, Wavefront &wf,
                                    std::string *failure_detail = nullptr) {
+    WaveStateGuard guard(*this);
+    return execute_instruction_locked(inst, wf, failure_detail);
+  }
+
+private:
+  util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
+                                          std::string *failure_detail) {
     assert(inst->execute && "instruction execution backend is not linked");
     wf.begin_instruction_execution();
     const bool drop_set_vgpr_msb = wf.consume_setreg_vgpr_msb_hazard();
@@ -1678,7 +1734,7 @@ protected:
                              bool retain_failure_for_debugger = true,
                              QueueExceptionDeliveryPolicy delivery_policy =
                                  QueueExceptionDeliveryPolicy::WaitForAcknowledgment) {
-    if (!cp_ || status == 0) {
+    if ((!queue_fault_sink_ && !queue_exception_handler_) || status == 0) {
       return false;
     }
     pending_queue_exceptions_.push_back({queue_id, process_id, status, wave,
@@ -1770,6 +1826,7 @@ protected:
   /// @param wf The issuing wavefront.
   VmAccessOutcome route_memory_inst(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                     uint64_t deferred_gds_sources = 0);
+  void bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst, Wavefront &wf);
   void track_memory_wait(Instruction &inst, Wavefront &wf, uint64_t *deferred_gds_sources);
   void lock_gds_sources(const Instruction &inst, Wavefront &wf, uint64_t sequence);
 
@@ -1872,14 +1929,14 @@ protected:
       // Inspect while locked. A later producer holds its own outer guard and
       // will flush its notifications; an ordinary instruction has none to send.
       const bool needs_flush =
-          outermost && (cu_.has_pending_cp_notifications() || notification_flush_hook);
+          outermost && (cu_.has_pending_execution_notifications() || notification_flush_hook);
       lock_.unlock();
       if (outermost) {
         if (notification_flush_hook) {
           notification_flush_hook();
         }
         if (needs_flush) {
-          cu_.flush_cp_notifications();
+          cu_.flush_execution_notifications();
         }
       }
     }
@@ -1891,11 +1948,11 @@ protected:
 
   /// @brief Send command-processor notifications queued under the wave-state lock.
   /// @warning Must be called with that lock released; it takes hw_queue_mutex_.
-  void flush_cp_notifications();
+  void flush_execution_notifications();
 
   /// @brief Whether command-processor notifications are pending.
   /// @details Inspected under @ref wave_state_mutex_.
-  bool has_pending_cp_notifications() const {
+  bool has_pending_execution_notifications() const {
     return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
            !pending_wg_completions_.empty() || pending_capacity_change_ ||
            !pending_execution_failures_.empty();
@@ -1942,8 +1999,8 @@ protected:
   /// belongs to whichever thread currently owns it.
   unsigned wave_state_depth_ = 0;
   /// @brief Workgroups that finished while the wave-state lock was held.
-  /// @details Drained by @ref flush_cp_notifications once the lock is dropped.
-  std::vector<std::pair<uint32_t, uint32_t>> pending_wg_completions_;
+  /// @details Drained by @ref flush_execution_notifications once the lock is dropped.
+  std::vector<RetiredWorkgroup> pending_wg_completions_;
   bool pending_capacity_change_ = false;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;
@@ -2022,7 +2079,12 @@ protected:
   AluExceptionHandler alu_exception_handler_;
   WaveReservationHandler wave_reservation_handler_;
   std::atomic<bool> debug_active_{false};
-  CommandProcessor *cp_ = nullptr;
+  RetirementHandler retire_;
+  simdojo::Event *capacity_event_ = nullptr;
+  bool dispatch_worker_owned_ = false;
+  const QueueFaultSink *queue_fault_sink_ = nullptr;
+  const ClusterOperations *cluster_ = nullptr;
+  std::optional<uint32_t> physical_xcc_id_;
   GpuVm *gpu_vm_ = nullptr;
 
   /// @brief Instruction-fetch access retained for one run of issue: a CU's
@@ -2080,29 +2142,6 @@ protected:
     std::array<BarrierCounter, kMaxNamedBarriers + 1> named{};
     std::array<BarrierCounter, 2> workgroup{};
   };
-  /// The waves of a completed round.
-  struct BarrierCompletion {
-    /// Every member the round notified.
-    std::vector<Wavefront *> members;
-    /// The members whose completion bit the round set, so their next wait is
-    /// for this round. A member whose bit was still set by an earlier round
-    /// keeps that round (CDNA5 ISA 5.6.1).
-    std::vector<Wavefront *> armed;
-    /// The members released from a pending s_barrier_wait.
-    std::vector<Wavefront *> woken;
-  };
-  /// The round `generation` of the barrier with `completion_bit`.
-  static BarrierRound barrier_round(uint8_t completion_bit, uint32_t named_barrier_id,
-                                    uint64_t generation);
-  /// Set the completion bit of every member of the workgroup's barrier and
-  /// release the members waiting on it. Plugins are not notified.
-  BarrierCompletion complete_barrier(uint32_t dispatch_id, uint32_t wg_id, uint8_t completion_bit,
-                                     uint64_t generation, uint32_t named_barrier_id = 0);
-  /// Report a completed round: onAmdgpuBarrierResolved() for its members and
-  /// onAmdgpuBarrierRoundCompleted() for its armed members under one plugin
-  /// lock, then onAmdgpuBarrierWaitPassed() for each woken member.
-  static void notify_barrier_complete(ExecutionPluginGroup &plugins, BarrierCompletion &completion,
-                                      const BarrierRound &round);
   /// Complete the current round of `barrier`, advance its generation and
   /// report the round.
   void finish_barrier_round(BarrierCounter &barrier, uint32_t dispatch_id, uint32_t wg_id,
@@ -2214,7 +2253,6 @@ protected:
     gws_progress_processes_.clear();
   }
 
-  friend class CommandProcessor;
   friend class InstructionComputeUnitView;
   friend class GwsDevice; // Shared GWS store polls only this CU's waiters.
   friend class ::rocjitsu::test::ComputeUnitTestAccess;

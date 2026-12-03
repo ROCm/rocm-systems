@@ -53,11 +53,10 @@ if(BUILD_TESTS)
             "${PROJECT_SOURCE_DIR}/test/test_makefile_depflags.py"
   )
 
-  # The kernel-count leak guards and the __hip_atomic_* poison probe
-  # (src/include/test_poison_hip_atomics.py) are intentionally NOT registered as
-  # ctest cases here: nothing in RCCL CI runs `ctest`, so an add_test() would
-  # never gate. They run in CI via the CPU-only host-test pipeline instead --
-  # see test/host/run_host_tests.sh (the `guards` phase, folded into `run`).
+  # The other CPU-only guards are intentionally NOT registered as ctest cases
+  # here: nothing in RCCL CI runs `ctest`, so an add_test() would never gate.
+  # They run in CI via the CPU-only host-test pipeline instead -- see the
+  # `guards` phase of test/host/run_host_tests.sh (folded into `run`).
 
   # CPU-only net_telemetry unit test: net_telemetry.cc depends only on libc and
   # pthread, so this compiles it directly with its own harness (no GPU, no gtest,
@@ -298,6 +297,7 @@ if(BUILD_TESTS)
     GatherTests.cpp
     GraphCaptureStreamOrderingTests.cpp
     GroupCallTests.cpp
+    LaunchCompletionEventTests.cpp
     NonBlockingTests.cpp
     RasClientHelpersTests.cpp
     RasDiagnosticsTests.cpp

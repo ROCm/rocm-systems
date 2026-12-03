@@ -2136,6 +2136,32 @@ TEST(ConfigLoaderTest, LaterShaderEngineMismatchInvalidatesAllShaderArrayWidths)
   }
 }
 
+TEST(ConfigLoaderTest, ShaderEngineRootAssignsDistinctCuLocations) {
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(R"({
+    "num_threads": 1,
+    "vm": {"arch": "cdna3", "gpu": {"device": {
+      "gfx_target_version": 90402, "num_sdma_engines": 0,
+      "num_cu_per_sh": 2, "num_shader_arrays_per_engine": 1
+    }}},
+    "topology": {"root": {"name": "se", "type": "shader_engine", "children": [
+      {"name": "vram", "type": "gpu_memory"},
+      {"name": "cp", "type": "command_processor"},
+      {"name": "cu[0:2]", "type": "compute_unit"}
+    ]}, "links": []}
+  })",
+                                                  loaded));
+  auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(loaded.build_result.root->find_child("cp"));
+  ASSERT_NE(cp, nullptr);
+  ASSERT_EQ(cp->compute_units().size(), 2u);
+  for (uint32_t i = 0; i < 2; ++i) {
+    auto *cu = cp->compute_units()[i];
+    EXPECT_EQ(cu->shader_engine_id(), 0u);
+    EXPECT_EQ(cu->shader_array_cu_id(), i);
+    EXPECT_EQ(cu->scratch_scoreboard_base(), i * cu->scratch_slots_per_cu());
+  }
+}
+
 TEST(ConfigLoaderTest, DirectCuShaderArrayGeometryRequiresMatchingCount) {
   for (uint32_t num_cus : {4u, 3u}) {
     SCOPED_TRACE(num_cus);
