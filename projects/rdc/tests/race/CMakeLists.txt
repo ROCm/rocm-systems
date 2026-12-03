@@ -65,3 +65,16 @@ target_sources(
         ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcCacheManagerImpl.cc
         ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLogger.cc
 )
+
+# RdcConfigSettingsImpl starts its monitoring thread with the first setting and
+# joins it only when it is destroyed, while sets and clears of several groups
+# come from several threads. Compiles the config settings and the logger with
+# fakes for what they call; CMake compiles a source that another block lists
+# too only once.
+target_sources(
+    rdc_race_tests
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_config_race.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcConfigSettingsImpl.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLogger.cc
+)
