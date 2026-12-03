@@ -2484,6 +2484,7 @@ const TopoModelCpu kTopoModelCpus[] = {
   {"topo_16p_gio-1s-1rp-cascade.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN34, true},
   {"topo_8p_950.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN5, false},
   {"topo_8p_950_pcie.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN5, false},
+  {"topo_8p_1201_pcie.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN34, true},
   {"topo_8p_942.xml", NCCL_TOPO_CPU_VENDOR_INTEL, NCCL_TOPO_UNDEF, false},
   {"topo_4p1h.xml", NCCL_TOPO_CPU_VENDOR_INTEL, NCCL_TOPO_UNDEF, false},
 };

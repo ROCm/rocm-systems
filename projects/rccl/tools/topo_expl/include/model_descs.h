@@ -98,6 +98,8 @@ inline NodeModelDesc model_descs[] = {
   // GFX 1170
   {"topo_1p_1170.xml",                   " 1gfx1170 PCIe    1NIC 1AMD   A"},
   {"topo_1p_1170_ainic.xml",             " 1gfx1170 PCIe    1NIC 1AMD   B"},
+  // GFX 1201
+  {"topo_8p_1201_pcie.xml",              " 8gfx1201 PCIe    2NIC 2AMD   A"},
 };
 
 inline const int num_models = sizeof(model_descs) / sizeof(*model_descs);
