@@ -85,8 +85,8 @@ is_initializing_attachment_client();
 bool
 uses_rocattach_hsa_interception();
 
-// Load and initialize the currently retained runtime-attachment client. Client
-// loading is separate from session start so infrastructure, client, and session
+// Load and initialize the retained runtime-attachment client group. Client
+// loading is separate from session start so infrastructure, clients, and session
 // lifecycles can evolve independently; reuse across reattach is temporary.
 rocprofiler_status_t
 load_attachment_tool(const char*);

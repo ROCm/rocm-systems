@@ -49,6 +49,10 @@ using queue_collection_t = std::unordered_map<hsa_queue_t*, queue_entry_t>;
 
 struct queue_registration_t
 {
+    // Serializes CREATE/DESTROY delivery with callback registration replay. Callbacks run while
+    // this mutex is held, but may take mutex below through set_write_interceptor; always acquire
+    // callback_mutex before mutex when both are needed.
+    std::mutex callback_mutex;
     // guards access to both queues and cb_list
     std::mutex                    mutex;
     queue_collection_t            queues;
@@ -138,7 +142,8 @@ write_interceptor(const void*                             packets,
 hsa_status_t
 finalize_intercept_queue(hsa_agent_t agent, hsa_queue_t* new_queue)
 {
-    auto* registration = CHECK_NOTNULL(get_queue_registration());
+    auto* registration  = CHECK_NOTNULL(get_queue_registration());
+    auto  callback_lock = std::unique_lock<std::mutex>{registration->callback_mutex};
 
     ROCP_ATTACH_HSA_TABLE_CALL(
         FATAL, registration->hsa_amd_profiling_set_profiler_enabled_fn(new_queue, true))
@@ -246,8 +251,9 @@ destroy_queue(hsa_queue_t* hsa_queue)
     auto* registration = get_queue_registration();
     if(registration)
     {
-        auto node     = queue_collection_t::node_type{};
-        auto snapshot = std::vector<queue_cb_entry_t>{};
+        auto callback_lock = std::unique_lock<std::mutex>{registration->callback_mutex};
+        auto node          = queue_collection_t::node_type{};
+        auto snapshot      = std::vector<queue_cb_entry_t>{};
         {
             std::lock_guard lg(registration->mutex);
             node = registration->queues.extract(hsa_queue);
@@ -317,8 +323,9 @@ add_queue_cb(rocprofiler_attach_queue_cb_t cb, void* data)
     {
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
-    auto* registration = CHECK_NOTNULL(get_queue_registration());
-    auto  snapshot     = std::vector<std::pair<hsa_queue_t*, hsa_agent_t>>{};
+    auto* registration  = CHECK_NOTNULL(get_queue_registration());
+    auto  callback_lock = std::unique_lock<std::mutex>{registration->callback_mutex};
+    auto  snapshot      = std::vector<std::pair<hsa_queue_t*, hsa_agent_t>>{};
     {
         auto lg        = std::lock_guard{registration->mutex};
         auto duplicate = std::find_if(
@@ -346,9 +353,10 @@ remove_queue_cb(rocprofiler_attach_queue_cb_t cb)
     {
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
-    auto* registration = CHECK_NOTNULL(get_queue_registration());
-    auto  lg           = std::lock_guard{registration->mutex};
-    auto  pred         = [cb](const queue_cb_entry_t& e) { return e.cb == cb; };
+    auto* registration  = CHECK_NOTNULL(get_queue_registration());
+    auto  callback_lock = std::unique_lock<std::mutex>{registration->callback_mutex};
+    auto  lg            = std::lock_guard{registration->mutex};
+    auto  pred          = [cb](const queue_cb_entry_t& e) { return e.cb == cb; };
     registration->cb_list.erase(
         std::remove_if(registration->cb_list.begin(), registration->cb_list.end(), pred),
         registration->cb_list.end());

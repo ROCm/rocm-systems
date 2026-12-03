@@ -1221,9 +1221,9 @@ initialize_attachment_hsa_interception(const loaded_library& attach_library,
         << ". Startup profiling remains available.";
     if(status != 0) return ROCP_REG_SUCCESS;
 
-    // Publish rocattach only after its HSA hooks are active. A startup SDK
-    // initialized by an ambient configure symbol then captures those hooks as
-    // the stable layer below its wrappers.
+    // Publish rocattach only after its HSA hooks are active. A startup SDK,
+    // including one selected by an ambient configure symbol, then captures those
+    // hooks as the stable layer below its wrappers when the HSA table follows.
     auto startup_scan = rocp_reg_scan_for_tools();
     propagate_attachment_registration(startup_scan);
     return ROCP_REG_SUCCESS;

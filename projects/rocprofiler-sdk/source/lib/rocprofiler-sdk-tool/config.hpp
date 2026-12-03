@@ -36,9 +36,11 @@
 
 #include <fmt/format.h>
 
+#include <queue>
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -92,6 +94,12 @@ struct config : output_config
 
         template <typename ArchiveT>
         void save(ArchiveT& ar) const;
+
+        friend bool operator==(const CollectionPeriod& lhs, const CollectionPeriod& rhs)
+        {
+            return std::tie(lhs.delay, lhs.duration, lhs.repeat) ==
+                   std::tie(rhs.delay, rhs.duration, rhs.repeat);
+        }
     };
 
     enum class benchmark
@@ -232,6 +240,10 @@ config::get_attach_invariants() const
                            selected_regions_ref_count,
                            memory_copy_trace,
                            memory_allocation_trace,
+                           kfd_page_migration_trace,
+                           kfd_page_mapping_trace,
+                           kfd_queue_trace,
+                           kfd_dropped_events_trace,
                            scratch_memory_trace,
                            counter_collection,
                            hip_runtime_api_trace,
@@ -240,6 +252,7 @@ config::get_attach_invariants() const
                            rocdecode_api_trace,
                            rocjpeg_api_trace,
                            ompt_trace,
+                           ompt_trace_operations,
                            advanced_thread_trace,
                            att_no_intercept,
                            att_serialize_all,
@@ -249,17 +262,31 @@ config::get_attach_invariants() const
                            att_param_buffer_size,
                            att_param_simd_select,
                            att_param_target_cu,
+                           att_param_target_only,
                            att_library_path,
+                           att_gpu_index,
                            att_param_perfcounters,
                            att_param_perf_ctrl,
+                           att_consecutive_kernels,
                            pc_sampling_method,
                            pc_sampling_unit,
+                           pc_sampling_interval,
                            kernel_filter_include,
                            kernel_filter_exclude,
                            kernel_filter_range,
                            extra_counters_contents,
+                           counters,
                            counter_groups_random_seed,
                            counter_groups_interval,
+                           spm_counters,
+                           spm_sample_interval,
+                           spm_sample_interval_unit,
+                           kernel_replay,
+                           collection_periods,
+                           enable_signal_handlers,
+                           enable_process_sync,
+                           list_metrics,
+                           list_metrics_output_file,
                            benchmark_mode,
                            spm_counter_collection,
                            rocshmem_api_trace,
