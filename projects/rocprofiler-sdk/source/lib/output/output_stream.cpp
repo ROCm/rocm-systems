@@ -30,7 +30,6 @@
 #include <memory>
 #include <stdexcept>
 #include <string_view>
-#include <unordered_set>
 
 namespace rocprofiler
 {
@@ -40,8 +39,17 @@ namespace fs = common::filesystem;
 
 namespace
 {
-const auto stdout_names = std::unordered_set<std::string_view>{"stdout", "STDOUT"};
-const auto stderr_names = std::unordered_set<std::string_view>{"stderr", "STDERR"};
+constexpr bool
+is_stdout(std::string_view name)
+{
+    return name == "stdout" || name == "STDOUT";
+}
+
+constexpr bool
+is_stderr(std::string_view name)
+{
+    return name == "stderr" || name == "STDERR";
+}
 
 // the file name and every directory that has to exist to write it. The prefix
 // may contain a subdirectory, so that is not always the output path itself
@@ -83,7 +91,7 @@ invalid_directory(const resolved_output& resolved)
 bool
 is_standard_stream(std::string_view name)
 {
-    return name.empty() || stdout_names.count(name) > 0 || stderr_names.count(name) > 0;
+    return name.empty() || is_stdout(name) || is_stderr(name);
 }
 
 std::optional<std::string>
@@ -119,9 +127,9 @@ get_output_stream(const output_config& cfg,
 {
     auto cfg_output_path = tool::format_path(cfg.output_path);
 
-    if(stdout_names.count(cfg_output_path) > 0 || stdout_names.count(fname) > 0)
+    if(is_stdout(cfg_output_path) || is_stdout(fname))
         return {&std::cout, [](auto*&) {}};
-    else if(stderr_names.count(cfg_output_path) > 0 || stderr_names.count(fname) > 0)
+    else if(is_stderr(cfg_output_path) || is_stderr(fname))
         return {&std::cout, [](auto*&) {}};
     else if(cfg_output_path.empty() || fname.empty())
         return {&std::clog, [](auto*&) {}};
