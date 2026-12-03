@@ -684,6 +684,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#lds-capture-in-applications" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LDS capture in applications
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#execution-trace-for-application-transport" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1988,6 +1999,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#lds-capture-in-applications" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LDS capture in applications
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#execution-trace-for-application-transport" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2429,13 +2451,17 @@ are omitted from the selected-execution capture and require separate application
 accounting. No cross-dispatch LDS candidate is formed.</p>
 <p>The runtime neither compiles nor diagnoses races. Its transport completion does
 not synchronize guest LDS accesses.</p>
-<p>Applications integrating the plugin must check completion values and finish
-status. The plugin tracks signals successfully created through the hooked
+<p>In either mode, applications must check completion values and finish status.
+The plugin tracks signals successfully created through the hooked
 <code>hsa_signal_create</code> or, when provided by the runtime, <code>hsa_amd_signal_create</code>
-after plugin installation. Dispatch completions must be fresh, dedicated signals
-initialized to <code>1</code>. Signals created before installation, imported from another
-process, or obtained through other APIs or by bypassing the hooks are untracked.
-They cannot be used as dispatch completions and receive no failure notification.</p>
+after plugin installation. Signals created before installation, imported from
+another process, or obtained through other APIs or by bypassing the hooks are
+untracked and receive no failure notification.</p>
+<p>In controlled mode, every dispatch completion must be a fresh, dedicated tracked
+signal initialized to <code>1</code>. In application mode, the original dispatch completion
+must be null. The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/patch/consan/consan_multi_entry_runner.cpp">multi-entry runner</a>
+leaves that field null, puts its own tracked signal on a following barrier on
+the same queue, and waits for the barrier signal.</p>
 <p>When the plugin rejects a dispatch before submission, it records failure and
 stores <code>-1</code> to its tracked application completion signal, unless pending work
 already owns that signal. Rejected batches also notify tracked AND/OR barrier
@@ -2451,15 +2477,15 @@ not mean that the kernel ran. Accept only exactly <code>0</code> as normal compl
 check it before reading kernel output. A timeout or any other completion value
 is an execution failure.
 The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/patch/consan/consan_hsa_runner.cpp">example runner</a> enforces these checks.</p>
-<p>Keep resources alive until their ownership handoffs have drained. The runner
-uses a successful <code>rj_consan_drain()</code> before releasing each completed dispatch's
-signal. Call <code>rj_consan_finish()</code> while HSA and the remaining dispatch resources
-are still alive, and check for return <code>0</code> before tearing them down or calling
-<code>hsa_shut_down</code>. A nonzero finish status means the capture was not successfully
-saved, even if earlier kernels completed normally. The plugin
-refuses HSA shutdown until finish reaches its terminal state. Shutdown acceptance
-does not establish capture success; the application must retain the finish
-status. A failed finish does not promise recovery from work still in flight.
+<p>Keep resources alive until their ownership handoffs have drained. The controlled
+runner uses a successful <code>rj_consan_drain()</code> before releasing each completed
+dispatch's signal. Call <code>rj_consan_finish()</code> while HSA and the remaining dispatch
+resources are still alive, and check for return <code>0</code> before tearing them down or
+calling <code>hsa_shut_down</code>. A nonzero finish status means the capture was not saved
+successfully, even if earlier kernels completed normally. In controlled mode the
+plugin refuses HSA shutdown until finish reaches its terminal state. The
+application must retain the finish status to determine capture success. A failed
+finish does not promise recovery from work still in flight.
 Unexpected C++ exceptions terminate the process and do not promise recovery,
 cleanup or completion of outstanding work.</p>
 <h4 id="application-infrastructure-profile">Application infrastructure profile<a class="headerlink" href="#application-infrastructure-profile" title="Permanent link">&para;</a></h4>
@@ -2518,6 +2544,29 @@ hooks. Deletion is deferred through an enclosing shutdown call. Both Linux plugi
 variants use <code>NODELETE</code> to keep hook code mapped when ROCR closes the tool inside
 that call; Runtime resources are still released, but the DSO mapping remains for
 the process lifetime.</p>
+<h4 id="lds-capture-in-applications">LDS capture in applications<a class="headerlink" href="#lds-capture-in-applications" title="Permanent link">&para;</a></h4>
+<p>The application adapter accepts qualified LDS artifacts as well as execution
+trace artifacts. The analysis scope describes the GPU observations; the
+execution mode separately records how the runtime completes and captures them.
+Application LDS captures therefore record system-visible completion without
+claiming application-signal forwarding, a single queue, nonoverlap, or disabled
+profiling. The original dispatch completion must still be null.</p>
+<p>LDS qualification and launch limits remain in force. Each selected dispatch
+requires complete one-dimensional workgroups, at most sixteen workgroups,
+supported kernargs, and enough runtime-owned report storage. Extended-format-3
+selected dispatches require unit cluster sizes. Rejected geometry or allocation
+failure does not submit a partially bound dispatch or publish a successful
+capture.</p>
+<p>The observer owns each completed report snapshot before report storage can be
+reused. Pending executions retain independent reports and copied arguments;
+the collector preserves submission order even when completion arrives out of
+order. LDS diagnosis remains local to each execution and workgroup. These host
+transport mechanisms do not add guest LDS synchronization.</p>
+<p><code>ConSanMultiEntrySim.ApplicationLds</code> and <code>.ApplicationLdsBarrier</code> execute the
+original A/B/C/A fixture and its numerical oracle through this application
+adapter, then analyze a closed LDS capture again without its original and
+prepared input paths. They exercise simulated GPU probes and establish no
+physical-GPU coverage.</p>
 <h4 id="execution-trace-for-application-transport">Execution trace for application transport<a class="headerlink" href="#execution-trace-for-application-transport" title="Permanent link">&para;</a></h4>
 <p>Use an explicit profile to instrument entry and terminal boundaries without
 performing LDS analysis:</p>
@@ -2598,11 +2647,9 @@ header cannot relabel forwarded evidence as private visibility or the reverse.
 The LDS and execution-trace analyzers select their checks from the saved scope;
 queue restrictions and host signal forwarding do not establish guest LDS
 ordering. LDS barrier ordering still requires the GPU barrier observations.</p>
-<p>This format separation does not itself enable a new runtime path. The current
-application adapter continues to admit selected execution-trace entries only;
-selected LDS application admission is a separate runtime capability. The shared
-capture codecs and analyzers can represent and validate either transport for a
-qualified scope without falsely claiming conditions enforced by the other mode.</p>
+<p>The application adapter admits selected entries with qualified LDS or execution
+trace facts. The shared capture codecs and analyzers validate the declared
+execution conditions and apply the checks for the saved analysis scope.</p>
 <p>The producer contract changed with this interpretation. Regenerate prepared
 artifacts and captures together; older producer contracts are rejected rather
 than guessed or silently upgraded.</p>
