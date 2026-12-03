@@ -6,11 +6,13 @@
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/code/analysis/waitcheck/target.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/sgpr_layout.h"
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -159,7 +161,8 @@ public:
     uint16_t fifo;
     VmemWriteback writeback;
   };
-  explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow) : pending_(shadow) {
+  explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave = nullptr)
+      : pending_(shadow), wave_(wave) {
     last_order_.fill(kUnordered);
   }
   class Event {
@@ -184,6 +187,7 @@ public:
     VmemWriteback writeback = VmemWriteback::Ordinary;
     bool gds_source_lock = false;
     bool export_source = false; // EXP reads its original VGPR and EXEC values at completion.
+    std::optional<InstructionSnapshot> instruction = std::nullopt;
     bool holds_source() const {
       return gds_source_lock || export_source || counter == WaitCounterKind::X;
     }
@@ -207,6 +211,9 @@ public:
     RegisterRef reg;
     bool write;
     uint32_t required_wait;
+    uint64_t lanes;
+    uint8_t bytes;
+    std::optional<InstructionSnapshot> consumer_instruction;
   };
   using Reporter = void (*)(void *, const Hazard &);
 
@@ -221,7 +228,11 @@ public:
   /// may issue before cancelling that instruction with this snapshot.
   IssueSnapshot issue_snapshot() const { return issued_; }
   bool cancel_last_issue(uint64_t pc, const IssueSnapshot &before);
-  void before(const Instruction &inst, rocjitsu::IsaFamily arch);
+  /// Apply counter capacity for the given EXEC mask and any explicit instruction waits.
+  void before(const Instruction &inst, rocjitsu::IsaFamily arch, uint64_t exec = ~uint64_t{0});
+  /// Whether an instruction issued with EXEC zero can count toward this classified counter.
+  static bool counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                    WaitCounterKind counter);
   /// Return whether address preparation can change which lanes supply VDATA.
   static bool needs_prepared_payload_lanes(const Instruction &inst, rocjitsu::IsaFamily arch);
   void check_instruction(const Instruction &inst, Wavefront &wf);
@@ -263,7 +274,7 @@ public:
   void add(Event event, bool ordered_native_result = false);
   /// Capture older overwrite thresholds before the conditional result occupies a counter position.
   std::unique_ptr<DeferredWrite> defer_write(RegisterRef reg) const;
-  void complete_deferred_write(DeferredWrite &write, uint64_t lanes);
+  void complete_deferred_write(DeferredWrite &write, uint64_t lanes, const Wavefront &wave);
   void wait(WaitCounterKind counter, uint32_t threshold);
   void wait(const WaitFields &fields);
   uint64_t outstanding(WaitCounterKind counter) const {
@@ -281,7 +292,12 @@ public:
     access_pending(pending_.canonical(reg), lanes, bytes, write, ordered_write_order);
   }
 
-  void bind(uint64_t pc, void *context, Reporter reporter) {
+  const std::optional<InstructionSnapshot> &bound_instruction() const { return instruction_; }
+
+  /// With an observer, retain ordinary dependencies until the modeled wait or completion.
+  void bind(uint64_t pc, void *context, Reporter reporter, const Instruction *observed = nullptr) {
+    observing_ = observed != nullptr;
+    instruction_ = observed ? InstructionSnapshot::capture(pc, *observed) : std::nullopt;
     pc_ = pc;
     context_ = context;
     reporter_ = reporter;
@@ -303,6 +319,7 @@ private:
                      WriteOrder ordered_write_order, const DeferredWrite *deferred);
   void rebuild_mask();
   void clear_destination(const Event &event);
+  void record_event(Event event, bool ordered_native_result);
   void check_image_atomic_payload(const Instruction &inst, const Operand &payload,
                                   const Wavefront &wf, uint64_t lanes);
   void retire_completed();
@@ -342,6 +359,7 @@ private:
   // not make their shared register byte independently clearable.
   bool may_overlap_ = false;
   MemoryWaitShadow &pending_;
+  const Wavefront *wave_;
   // Reuse classification storage for consecutive pending-result and counter-capacity checks.
   std::vector<waitcheck_detail::ClassifiedEvent> classification_scratch_;
   std::vector<Event> events_;
@@ -357,6 +375,8 @@ private:
   uint64_t pc_ = 0;
   void *context_ = nullptr;
   Reporter reporter_ = nullptr;
+  bool observing_ = false;
+  std::optional<InstructionSnapshot> instruction_;
 };
 
 } // namespace amdgpu

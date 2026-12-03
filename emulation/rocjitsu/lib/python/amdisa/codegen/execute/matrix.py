@@ -469,7 +469,11 @@ def gen_mfma(ctx: ExecuteContext) -> str:
                 L.append('  const uint64_t a_lanes = ~uint64_t{0};')
                 L.append('  const uint64_t b_lanes = ~uint64_t{0};')
             else:
-                a_block = f', {M}' if arch == 'cdna2' else ''
+                a_block = (
+                    f', {M}'
+                    if arch == 'cdna2' or (arch in ('cdna3', 'cdna4') and B > 1)
+                    else ''
+                )
                 L.append(
                     '  const uint64_t a_lanes = inst_.cbsz == 0 ? ~uint64_t{0} : amdgpu::mfma_permuted_lane_mask([&](uint32_t lane) {'
                 )
@@ -550,7 +554,11 @@ def gen_mfma(ctx: ExecuteContext) -> str:
                 f'    return (inst_.cbsz <= 4 && (1u << inst_.cbsz) > {64 // M}u) ? (lane % 16u) : amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid, {M}); }});'
             )
         else:
-            a_block = f', {M}' if arch == 'cdna2' else ''
+            a_block = (
+                f', {M}'
+                if arch == 'cdna2' or (arch in ('cdna3', 'cdna4') and B > 1)
+                else ''
+            )
             L.append(
                 f'    return amdgpu::permute_a_lane(lane, inst_.cbsz, inst_.abid{a_block}); }});'
             )
@@ -721,10 +729,10 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             '      !src2_off ? std::optional<uint64_t>(const_acc) : std::nullopt);'
         )
     elif result_type == 'F64':
-        L.append('  throw util::UnimplementedInst(mnemonic());')
+        L.append(unimplemented)
     elif result_type == 'I32':
         if uses_rdna_wmma_arithmetic:
-            L.append('  throw util::UnimplementedInst(mnemonic());')
+            L.append(unimplemented)
             return '\n'.join(L)
 
         if uses_arith_sparse_integer:
@@ -788,8 +796,8 @@ def gen_mfma(ctx: ExecuteContext) -> str:
 
         if uses_gfx11_wmma_layout:
             # Supported replicated-halfwave forms return through gen_dense_wmma.
-            L.append('  throw util::UnimplementedInst(mnemonic());')
+            L.append(unimplemented)
             return '\n'.join(L)
-        L.append('  throw util::UnimplementedInst(mnemonic());')
+        L.append(unimplemented)
 
     return '\n'.join(L)

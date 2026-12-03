@@ -96,6 +96,8 @@ Register counts and kernarg size in the prepared descriptor and AMDHSA note
 are updated together by the shared code-object editor. Missing fields or integer
 encodings too narrow for the requested sizes reject preparation before artifact
 publication. ConSan keeps its own target, argument, and launch admission checks.
+Unselected native entries can retain zero-byte kernarg segments and zero SGPR/VGPR
+counts; selected entries still require the resources needed for instrumentation.
 
 The compiled probes use [`DeviceWaveState`](../lib/rocjitsu/src/rocjitsu/code/patch/consan/wave_state.h)
 for counters owned by each wave. State persists in runtime-owned memory across
@@ -117,6 +119,17 @@ ABI and prepared resource plan. Known unselected entries retain their original
 packet, resources and completion signal and are native/uncovered. Unknown kernel
 objects are rejected. One module, a controlled queue, nonoverlap and dedicated
 completion signals remain required, including for native siblings.
+For a bound symbol, the kernarg alignment query reports the maximum of the
+original metadata alignment and ROCr's alignment, matching packet admission.
+
+Dispatches must also match an entry's nonzero `.reqd_workgroup_size`
+exactly in all three dimensions. For example, when `mk_a` requires
+`64x1x1`, a complete `32x1x1` workgroup is rejected even though it fits the
+flat workgroup size limit.
+
+Native siblings using a dynamic callstack can remain in the prepared image, but
+the controlled runtime rejects their dispatches because it supports only the
+static private-segment size.
 Admission recognizes a native completion already visible to the application even
 if the observer has not yet processed it. The observer retains its signal lease
 until its wait returns, so callers still drain before releasing that signal.
@@ -167,6 +180,68 @@ does not establish capture success; the application must retain the finish
 status. A failed finish does not promise recovery from work still in flight.
 Unexpected C++ exceptions terminate the process and do not promise recovery,
 cleanup or completion of outstanding work.
+
+#### Native application infrastructure profile
+
+`RJ_CONSAN_APPLICATION_PROFILE=1` enables the bounded application adapter.
+`RJ_CONSAN_NATIVE_IMAGES` is a colon-separated list of exact original code-object
+files whose entries remain native and uncovered. The runtime verifies their
+complete ELF/metadata inventory and matches both bytes and digest before loading
+them. These images do not require a prepared artifact. An optional selected
+artifact still requires `RJ_CONSAN_ARTIFACT_DIR` and
+`RJ_CONSAN_SELECTION_PROFILE`, together with `RJ_CONSAN_CAPTURE_PATH` for its
+capture. Native-only execution does not require a capture path; native execution
+cannot substitute for a selected artifact's capture.
+
+This adapter imposes no additional limit on the number of live system-memory
+compute queues; queue creation remains subject to ROCR and system resources.
+Queues created through `hsa_amd_queue_create` before image loading are supported.
+Queue priority and CU mask are retained. Freeze resolves every entry before
+publishing bindings, and kernel objects must be distinct across the admitted
+modules. Native ABI checks permit compiler hidden arguments, constant pointers,
+nonzero private segments, and descriptor register allocations larger than their
+metadata requirement.
+Selected-entry qualification retains its stricter register and ISA requirements.
+
+The native packet profile accepts individual standard dispatches and AMD extended
+format 3 dispatches with original completion signal zero. Hardware workgroup
+limits and required workgroup shapes are checked; the metadata flat bound is
+retained as inventory rather than imposing the selected detector's launch bound
+on native packets. Only the null completion field changes, to a fresh runtime-owned
+signal. Header fences, dependency signal, arguments, resources, cluster geometry
+and performance hints are preserved. No barrier or dependency edge is added.
+The private completion publication has a cost; exact timing equivalence is not
+claimed. Nonzero native dispatch completions and extended format 4 are unsupported.
+
+Multiple launches may remain pending. The observer retires each private signal
+only after observing exactly zero, without reading, resetting or forwarding an
+application signal. Original barriers pass through while admission is healthy;
+queue profiling calls use the original API. Queue and executable destruction wait
+for their own launches. Drain waits for the submitted prefix even if a later
+launch completes first.
+Coalesced batches apply the execution budget to dispatches individually, so a
+trailing barrier does not consume an execution slot. If a dispatch exceeds that
+budget, following tracked barrier completions receive failure notification while
+pending dispatch ownership is retained.
+
+Native-only finish drains and joins the observer without creating a selected
+capture. Success means native infrastructure completion, with no ConSan probe or
+LDS-analysis coverage. A configured selected artifact that never starts capture
+fails finish. In application mode, shutdown automatically finishes before releasing
+the final tracked HSA reference. An intermediate `hsa_shut_down` leaves admission
+open for clients that still hold a reference. Tracking starts with the installing
+`hsa_init` reference and counts successful initialization and shutdown calls
+through the installed API table; cached calls that bypass its hooks are outside
+this contract. Explicit finish remains available for retaining its status.
+An application must treat tool-install failure as failure: ROCR may continue
+running the original program after rejecting a tool.
+
+Runtime ownership ends at `OnUnload`, rather than at C++ static destruction, so
+earlier-registered HIP exit handlers can still destroy executables through the
+hooks. Deletion is deferred through an enclosing shutdown call. Both Linux plugin
+variants use `NODELETE` to keep hook code mapped when ROCR closes the tool inside
+that call; Runtime resources are still released, but the DSO mapping remains for
+the process lifetime.
 
 ### Offline diagnosis
 
@@ -642,10 +717,11 @@ Use repeated `--entry` options to select entries in one whole image:
 
 A/B share one prepared ELF and one image table; an unselected C retains its native
 ABI/resources. Keep the printed selection profile with the exact original and
-prepared identities in the launch configuration. The HSA runtime's argument
-alignment query is distinct from the AMDHSA metadata requirement: the pinned
-ROCR code-object-v5 loader reports 16-byte alignment even for metadata alignment
-8. Replacement preserves the HSA query rather than projecting the metadata value.
+prepared identities in the launch configuration. A bound symbol's kernarg
+alignment query reports `max(original metadata alignment, ROCr alignment)`,
+matching packet admission. Metadata alignment 8 with ROCr alignment 16 reports 16;
+metadata alignment 32 with ROCr alignment 16 reports 32. Use the bound symbol's
+reported alignment when reserving kernarg slots.
 
 The registered `ConSanMultiEntrySim.SelectedAB` integration control runs the
 [whole A/B/C assembly fixture](../tests/patch/consan/fixtures/multi_entry.s) with

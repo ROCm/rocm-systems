@@ -1075,7 +1075,11 @@ def gen_float_unary64_exponent(ctx: ExecuteContext) -> str | None:
         + ('_gfx12' if arch in ('rdna4', 'cdna5') else '')
     )
     # Reusing the model does not establish empirical qualification on new targets.
-    lines = (unqualified_model_guard()) if inherited_exponent else []
+    lines = (
+        cdna4_qualification_guard()
+        if arch == 'cdna4' and inherited_exponent
+        else (unqualified_model_guard() if inherited_exponent else [])
+    )
     modifiers = '0'
     if is_vop3:
         lines += [
@@ -2014,20 +2018,11 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u);',
     ]
     if arch == 'cdna4':
-        # MI350X captures establish 0x3f0 -> preserved and 0x300 -> flushed on
-        # subnormal FP8/BF8 outputs; reject strict execution when the two
-        # output-denormal fields disagree pending a split-field capture.
+        # MI350X split-MODE captures (w3c_asym_denorm_mxfp.bin, 0x200..0x2f0 and
+        # 0x000/0x030/0x0c0/0x0f0) establish that FP8/BF8 narrowing follows
+        # MODE.FP_DENORM_16_64[1] (MODE[7]) exclusively and ignores FP_DENORM_32.
         lines += [
-            '  if (wf.exec() && (wf.fp_denorm_mode_f32() & 2) != (wf.fp_denorm_mode_f16_f64() & 2)) {',
-            '    const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;',
-            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
-            '      wf.report_instruction_execution_error(',
-            '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
-            '      return;',
-            '    }',
-            '  }',
-            '  if (!(wf.fp_denorm_mode_f32() & 2)) { flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; }',
+            '  if (!(wf.fp_denorm_mode_f16_f64() & 2)) { flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; }',
         ]
     if half:
         lines.remove('  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;')
@@ -2703,8 +2698,12 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
         unqualified_half_guard()
         if arch in OLDER_NATIVE_FMA
         else (
-            cdna4_qualification_guard(e32_routed=not is_vop3)
-            if arch == 'cdna4' and mnemonic in ('V_FMA_F32', 'V_FMAC_F32')
+            cdna4_qualification_guard(
+                e32_routed=not is_vop3
+                and mnemonic not in ('V_FMAMK_F32', 'V_FMAAK_F32')
+            )
+            if arch == 'cdna4'
+            and mnemonic in ('V_FMA_F32', 'V_FMAC_F32', 'V_FMAMK_F32', 'V_FMAAK_F32')
             else cdna_qualification_guard(arch)
         )
     )
@@ -2914,7 +2913,9 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
         narrow.append(
             f'(amdgpu::pk16_src_needs_narrowing({selector}, {operand}.size_bits()) ? {1 << index}u : 0u)'
         )
-        if accumulate:
+        # GFX10 PK_FMAC consumes the packed inline word as encoded. Its upper
+        # half is zero for FP16 inline constants and positive integer selectors.
+        if accumulate and arch not in ('rdna1', 'rdna2'):
             replicate.append(
                 f'(amdgpu::dot2_src_needs_half_replication({selector}) ? {1 << index}u : 0u)'
             )
@@ -3440,15 +3441,15 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
         )
         if arch == 'cdna2':
             api += '_gfx90a'
-        elif arch == 'cdna4' and not literal_mad:
+        elif arch == 'cdna4':
             api += '_gfx950'
     modifiers = '0'
     older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5')
     if arch == 'cdna4':
         lines = (
             cdna_qualification_guard(arch)
-            if literal_mad or literal_fma
-            else cdna4_qualification_guard(e32_routed=not is_vop3)
+            if literal_fma
+            else cdna4_qualification_guard(e32_routed=not is_vop3 and not literal_mad)
         )
     else:
         lines = inherited_half_qualification_guard(arch) if not legacy_mad else []

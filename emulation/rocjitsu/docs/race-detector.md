@@ -261,6 +261,28 @@ races. Some examples:
    the same address without an intervening `s_barrier`. The read may see stale
    data because the write may not have completed from the reader's perspective.
 
+## LDS write-after-write reporting
+
+LDS write-after-write checking is off by default because the current check
+does not compare stored values. It reports unordered overlapping writes even
+when both write identical bytes, so their order does not change the value
+left in LDS. We intend to add value-aware filtering for this case in a
+follow-up.
+
+When enabled, an instruction that writes bytes also written by an unordered
+memory instruction is reported at the later write, even if no later
+instruction reads those bytes. The check uses the existing LDS ordering,
+wait and barrier rules, including the exemption for matching LDS atomics.
+Enable LDS write-after-write checking with:
+
+```json
+{ "require_all_plugins": true, "plugins": { "race": { "lds_waw": true } } }
+```
+
+LDS read-after-write and write-after-read checks and register race checks
+remain enabled regardless of this option. The detector continues tracking
+LDS writes for those checks.
+
 ## What this plugin detects
 
 - **VGPR races**: a vector register is read or overwritten by an instruction
@@ -305,8 +327,8 @@ races. Some examples:
   the same wave that touch the same LDS byte, in either order, until
   `s_wait_tensorcnt` or a full `tensorcnt` retires the earlier one. Two stores
   of the same tile only read it, which is safe; two loads over the same bytes
-  are an LDS write/write conflict, which the detector does not check (see
-  Limitations). Each instruction is registered when it issues, as other memory
+  are an LDS write/write conflict, reported under the same rule when `lds_waw`
+  is enabled. Each instruction is registered when it issues, as other memory
   instructions are, so an instruction that moves no data still occupies its
   `tensorcnt` slot, and a transfer that waits for memory is pending from the
   moment it issues.
@@ -348,6 +370,22 @@ the affected bytes, and LDS races are tracked per byte.
 
 ## How it works
 
+### Workgroup lifetime
+
+Participating waves share ownership of their workgroup's race detector. Each
+wave's plugin state holds an aliasing pointer to its detector-owned history.
+Halting or cancelling a wave releases that pointer and its instruction trace,
+but surviving peers keep all histories, including those of ended waves.
+Ending a wave does not establish LDS ordering with its peers.
+
+The last wave to halt or be cancelled releases the detector. Cleanup does not
+depend on successful workgroup completion, so setup rollback and dispatch
+cancellation release it as well. Destroying resident wave slots also releases
+their ownership. Kernel names and recorded report summaries have a separate
+plugin lifetime and remain available after a detector is released.
+
+### Event lifetime
+
 Every in-flight memory operation has an **event** that goes through the
 following lifecycle:
 
@@ -365,7 +403,9 @@ following lifecycle:
    store still conflicts with a later, overlapping transfer in the other
    direction from the same wave (see Tensor DMA races above). An active async
    store's LDS source likewise conflicts with any later, overlapping LDS write
-   from the same wave (see Async copy races above).
+   from the same wave (see Async copy races above). With `lds_waw` enabled,
+   the detector also reports two tensor loads or two async loads from the same
+   wave that write overlapping LDS bytes while the first load is pending.
 1. **WAVE_COMPLETE** — waits have satisfied every counter obligation for the
    event. This means the event is no longer in flight from the perspective of
    the wave that issued the operation, but is still in flight from the
@@ -523,12 +563,13 @@ clock as barriers:
   arriving wave has read. For the same wave, a DS store needs no wait before the
   wave's `ds_atomic_barrier_arrive_rtn_b64`, which stays in order with it, and
   a `s_wait_dscnt` before its `ds_atomic_async_barrier_arrive_b64` or before a
-  tensor transfer that arrives at the cell. A tensor transfer's arrival lasts
-  as long as the transfer: a plain store to the cell after the transfer issues
-  races with the arrival until the transfer is ordered before the store, by the
-  transfer's wave waiting on TENSORcnt and, for another wave, a barrier, or by
-  the storing wave reading the cell once the phase completes. The arrival
-  shares the transfer's one TENSORcnt slot.
+  tensor transfer that arrives at the cell. An async load to the cell stays in
+  order with the same wave's `ds_atomic_async_barrier_arrive_b64` (11.2.2).
+  A tensor transfer's arrival lasts as long as the transfer: a plain store to
+  the cell after the transfer issues races with the arrival until the transfer
+  is ordered before the store, by the transfer's wave waiting on TENSORcnt and,
+  for another wave, a barrier, or by the storing wave reading the cell once the
+  phase completes. The arrival shares the transfer's one TENSORcnt slot.
 
 ```asm
 ; wave 0                                 ; wave 1
@@ -547,32 +588,23 @@ stays in flight, and then in its wave's history, checked and skipped as
 ordered for the waves that acquired the handoff, until its wave completes it
 and every other live wave has acquired that completion.
 
-On RDNA and CDNA5 every issued generic `FLAT_*` instruction occupies a
-vector-memory and an LDS counter position, including when EXEC is empty. On
-RDNA1 through RDNA3.5 a nonempty FLAT access whose resolved requests all use
-VMEM needs only the relevant VMEM wait for data completion. LDS requests or
-unresolved addresses require both domains for the whole result. RDNA4 and CDNA5
-track the returned lanes by their address domain.
-For CDNA1–4 the simulator models counter participation and
-result readiness by address domain. The CDNA3 and CDNA4 ISA guides, section
-10.2, describe joint VM and LGKM completion. CDNA hardware qualification is
-still needed to establish when one wait suffices. The conservative wait on
-gfx950 is `s_waitcnt vmcnt(0) lgkmcnt(0)`. LDS byte conflicts between waves
-also require workgroup synchronization.
+Issued generic FLAT occupies both the vector-memory and LDS counters.
+The race detector tracks each returned lane on the counter for its
+resolved route. In a mixed access, the VMEM wait releases the VMEM and
+scratch results and the LDS wait releases the LDS results. For a routed
+store, the LDS counter tracks its LDS byte accesses. LDS byte conflicts
+between waves also require workgroup synchronization. Empty-EXEC generic
+FLAT on CDNA1–4 remains unqualified.
 
 Routing preserves the decoded completion ordering for each issued counter.
 Generated VMEM/FLAT stores and atomics do not carry an EXP completion
 obligation. CDNA4 FLAT completion stays unordered in the model.
 
-On targets with conditional counter participation, functional counter acquisition
-and both runtime checkers use the selected domains. FLAT capacity constraints are
-applied after addresses are resolved.
-Before reading the address operands, neither domain is guaranteed to need a
-counter slot. A full LDS counter followed by a global-only FLAT therefore cannot
-prove an older LDS result complete.
+Functional counter acquisition and both runtime checkers account for the two
+positions even when all requests use one domain. Both capacity constraints
+apply before the address is read.
 
-Global and scratch lanes share the VMEM domain. On targets with independent
-completion, each lane only waits for the pipeline that returned its result.
+Global and scratch lanes share the VMEM domain.
 Functional execution completes retryable global/scratch work before accessing LDS.
 LDS validation and interval registration are bounded by the CU backing capacity.
 For RDNA4 FLAT LDS, they also stop at the captured workgroup allocation end,
@@ -680,12 +712,19 @@ That is safe even if the instruction was skipped: those counters were then zero,
 so the earlier operations on them had completed. Its other counters are left
 out: `ds_atomic_async_barrier_arrive_b64` is an LDS instruction that counts on
 ASYNCcnt, so with EXEC zero it may be skipped while async loads are pending, and
-it proves none of them complete. An ordinary buffer access whose lanes are all cleared while
-EXEC is active keeps no slot. A VBUFFER instruction whose resource descriptor
-TYPE is not a buffer is ignored (CDNA5 ISA 9.6), so it applies no backpressure
-and keeps no slot, whether EXEC is active or zero. If hardware still counted it,
-leaving it out only keeps older operations pending longer. `global_inv` counts on
-LOADcnt, and `global_wb` and `global_wbinv` on STOREcnt (CDNA5 ISA 5.7.1.2), and
+it proves none of them complete.
+
+An ordinary buffer load with a non-buffer resource TYPE returns no data
+(CDNA5 ISA 9.6), but applies LOADcnt backpressure and retains its ordered slot.
+For example, an ordinary load followed by a TYPE-mismatched buffer load and
+`s_wait_loadcnt 1` makes the first load ready. The second load leaves its
+VGPR destination unchanged and creates no register dependency. Other
+TYPE-mismatched VBUFFER operations retain the plugin's conservative omission
+policy pending validation of their counter behavior; that policy can produce
+false positives. No hardware validation of the TYPE-mismatch accounting is
+claimed here.
+
+`global_inv` counts on LOADcnt, and `global_wb` and `global_wbinv` on STOREcnt (CDNA5 ISA 5.7.1.2), and
 none of them is skipped for EXEC zero (CDNA5 ISA 3.2.2.1), so each applies
 backpressure on its counter when it issues. Each then keeps its slot, recorded
 as an event with no registers, in order with the VMEM operations on its
@@ -721,9 +760,10 @@ The plugin keeps track, for all registers and LDS memory bytes, of which memory
 operations are in flight. When an instruction in the emulator accesses an LDS
 byte, there is a check to see what memory events are still in flight that
 read/write that byte, from the perspective of the accessing thread. In this way,
-RAW (read-after-write) and WAR (write-after-read) hazards can be detected.
-For VGPRs and scalar registers, the detector also flags WAW when an instruction
-write can be clobbered by a pending asynchronous load. The detector also reports
+RAW (read-after-write), WAR (write-after-read) and WAW (write-after-write)
+hazards can be detected. For VGPRs and scalar registers, the detector also flags
+WAW when an instruction write can be clobbered by a pending asynchronous load.
+The detector also reports
 WAW between scalar loads targeting the same SGPR or TTMP.
 
 On architectures where scalar-memory and data-share operations use a combined
@@ -861,9 +901,16 @@ To run the HIP cases locally, follow the corpus's
 [race-suite instructions](https://github.com/ROCm/rocjitsu-test-corpus#rocjitsu-race-detector-integration)
 and point the wrapper at the rocjitsu build being tested. Set
 `ROCJITSU_RACE_CONFIG` to `tests/race-detector/race_test_gfx942_config.json` for gfx942,
-`tests/race-detector/race_test_config.json` for gfx950, `configs/gfx1151.json` for
+`tests/race-detector/race_test_config.json` for gfx950, `configs/gfx1151_8060s.json` for
 gfx1151 or `configs/gfx1250_mi455x.json` for gfx1250, using absolute paths from
-this source tree. The original
+this source tree. For a manual gfx1151 run, point the corpus command at the 8060S
+config in your rocm-systems checkout.
+
+```bash
+export ROCJITSU_RACE_CONFIG="$ROCM_SYSTEMS/emulation/rocjitsu/configs/gfx1151_8060s.json"
+```
+
+The original
 `RaceTest.<target>_<name>` selectors remain available through the corpus's
 `--case` option. Shared atomic and FLAT-to-LDS cases use
 `RaceTest.vmem_<target>_<name>`, for example
@@ -885,7 +932,16 @@ this source tree. The original
 - **Limited WAW detection**: VGPR WAW covers instruction writes and
   asynchronous memory writes that overlap a pending load. Scalar-register WAW
   covers instruction writes and scalar loads that overlap pending scalar-memory
-  destinations. LDS WAW is not currently reported.
+  destinations. When enabled, LDS WAW is reported under the rules for LDS
+  reads. Across waves, a wait followed by a workgroup barrier can order the
+  two writes. On gfx1250, acquiring the earlier write through an LDS barrier
+  cell also orders them. Within a wave, the earlier LDS access must complete
+  or share an ordering class with the later write. Completion-counter
+  ordering alone does not establish that order: gfx1250 async loads can write
+  LDS out of order even though they decrement `asynccnt` in order (CDNA5 ISA
+  10.8). Overlapping lanes within a single instruction are not checked against
+  each other. See LDS write-after-write reporting above for the reporting
+  policy and the `lds_waw` option.
 
 - **Embedded waits**: the race detector applies the VINTERP EXPCNT threshold before
   checking its VGPR sources on GFX11, GFX11.5 and GFX12. A threshold of 7 leaves
