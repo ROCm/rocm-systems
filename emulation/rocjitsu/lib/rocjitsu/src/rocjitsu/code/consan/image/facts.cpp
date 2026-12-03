@@ -335,6 +335,8 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
     }
   }
   const std::optional<ScopeKind> scope = selected_scope(image);
+  if (scope == ScopeKind::DevicePublication && image.entries.size() != 1)
+    return diagnostic.emit() << "device publication requires a single image entry";
   if (!scope) {
     return diagnostic.emit() << "selected entries must share one qualified scope";
   }

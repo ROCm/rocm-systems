@@ -333,7 +333,7 @@ A prepared image's selected entries share one qualified scope; native entries
 have no analysis facts. Mixed selected LDS/trace scopes and mixed barrier/loop
 scopes are rejected before publication. The shared contract retains LDS scopes
 1 (no synchronization), 2 (workgroup barrier), and 3 (bounded barrier loop), with
-execution trace assigned scope 4. Readers interpret each scope's row fields
+execution trace assigned scope 4 and device publication assigned scope 5. Readers interpret each scope's row fields
 independently; trace counters are never barrier completion evidence.
 
 ## Available analysis
@@ -369,6 +369,17 @@ This observation contributes no ordering edge. Other atomic and barrier forms
 require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
+
+On gfx1250 wave32, the device-publication profile admits one returning
+`global_atomic_add_u32` of one at device scope in the entry block, within
+the original release writeback, LDS drain, return-ready wait and acquire
+invalidate sequence. A single 64-thread workgroup runs in one dispatch. Each
+wave has one outcome slot independent of LDS sampling. Replay reports the
+lane-zero address, old and new value, wave-local sequence and possible global
+store sites. A missing, malformed or repeated observation leaves a coverage
+gap. A conflict across the atomic's position remains ordering-unresolved.
+Conflicts on the same side retain the usual verdict. The capture does not
+establish host or foreign writer exclusion.
 
 Entries in one image must have disjoint, closed scopes and the same target/wave
 mode. Shared code, cross-entry control flow, calls and unknown ownership reject

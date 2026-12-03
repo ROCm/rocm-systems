@@ -160,11 +160,32 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
     return;
   }
   const uint32_t final_phase = *wire::read_u32(row, wire::kRowFinalPhase);
+  if (facts.publication) {
+    const auto record = row.last(kPublicationBytes);
+    const auto address = *wire::read_u64(record, wire::kPublicationAddress);
+    const auto old = *wire::read_u32(record, wire::kPublicationOld);
+    const auto next = *wire::read_u32(record, wire::kPublicationNew);
+    const auto sequence = *wire::read_u32(record, wire::kPublicationSequence);
+    if (all_zero(record)) {
+      issue(result, wave, UINT32_MAX, "missing_publication_outcome", workgroup, false);
+    } else if (wire::read_u32(record, wire::kPublicationCommit) == wire::kPublicationOverflow) {
+      issue(result, wave, UINT32_MAX, "publication_occurrence_overflow", workgroup, false);
+    } else if (wire::read_u32(record, wire::kPublicationCommit) != wire::kPublicationRecorded ||
+               wire::read_u32(record, wire::kPublicationMask) != 1 || !address || address % 4 ||
+               wire::read_u32(record, wire::kPublicationOccurrence) != 1 || next != old + 1 ||
+               sequence > final) {
+      issue(result, wave, UINT32_MAX, "invalid_publication_outcome", workgroup);
+    } else {
+      result.publication_outcomes.push_back(
+          {wave, facts.publication->atomic_offset, address, old, next, sequence});
+    }
+  }
   if (!facts.workgroup_selection.selects(execution.serial, workgroup)) {
     // Entry and exit still publish actual wave identities. No access or
     // completion may advance counters or occupy a slot in this workgroup.
     if (tensor_status || loss || final || final_phase || sync_loss || address_loss || exhausted ||
-        !all_zero(row.subspan(kRowHeaderBytes)))
+        !all_zero(row.subspan(kRowHeaderBytes, row.size() - kRowHeaderBytes -
+                                                   (facts.publication ? kPublicationBytes : 0))))
       issue(result, wave, UINT32_MAX, "unexpected_unselected_workgroup_evidence", workgroup);
     return;
   }
@@ -513,7 +534,7 @@ public:
   auto operator<=>(const Position &) const = default;
 };
 
-Position position(const Observation &observation, ScopeKind scope,
+Position position(const Observation &observation, const Manifest &facts,
                   std::span<const WaveEvidence> evidence, uint32_t complete_witnesses,
                   bool complete_exit) {
   Position result;
@@ -523,7 +544,14 @@ Position position(const Observation &observation, ScopeKind scope,
   // Qualification rules out synchronization throughout this scope. Once the
   // endpoint is valid, no other wave's exit or journal is needed to prove that
   // it is unordered with another valid endpoint in the same workgroup.
-  if (scope == ScopeKind::NativeLdsNoSynchronization) {
+  if (facts.publication) {
+    // All edges in this profile go forward. A single publication can only order
+    // opposite sides of the RMW. Same-side pairs still have a closed interval.
+    result.interval_complete = true;
+    result.phase = observation.participant.original_offset > facts.publication->atomic_offset;
+    return result;
+  }
+  if (facts.scope == ScopeKind::NativeLdsNoSynchronization) {
     result.interval_complete = true;
     return result;
   }
@@ -586,12 +614,13 @@ std::vector<LdsRaceFinding> &examples_for(LdsRaceExecutionResult &result, LdsRac
   return result.cross_wave_examples;
 }
 
-void compare(const std::vector<const Observation *> &first,
-             const std::vector<const Observation *> &second, uint32_t examples, ScopeKind scope,
-             std::span<const WaveEvidence> evidence, uint32_t complete_witnesses,
-             bool complete_exit, LdsRaceExecutionResult &result) {
+// Return whether an otherwise valid pair straddles the qualified publication.
+bool compare(const std::vector<const Observation *> &first,
+             const std::vector<const Observation *> &second, uint32_t examples,
+             const Manifest &facts, std::span<const WaveEvidence> evidence,
+             uint32_t complete_witnesses, bool complete_exit, LdsRaceExecutionResult &result) {
   if (first.empty() || second.empty()) {
-    return;
+    return false;
   }
   // The caller has selected conflicting ranges and distinct waves. Equal
   // Positions then have identical ordering against another group, so products
@@ -604,17 +633,18 @@ void compare(const std::vector<const Observation *> &first,
   std::map<Position, OrderingGroup> first_groups, second_groups;
   for (const Observation *observation : first) {
     OrderingGroup &group =
-        first_groups[position(*observation, scope, evidence, complete_witnesses, complete_exit)];
+        first_groups[position(*observation, facts, evidence, complete_witnesses, complete_exit)];
     ++group.count;
     group.lanes += observation->lanes();
   }
   for (size_t index = 0; index < second.size(); ++index) {
     OrderingGroup &group =
-        second_groups[position(*second[index], scope, evidence, complete_witnesses, complete_exit)];
+        second_groups[position(*second[index], facts, evidence, complete_witnesses, complete_exit)];
     ++group.count;
     group.lanes += second[index]->lanes();
     group.indices.push_back(index);
   }
+  bool publication_gap = false;
   for (const auto &[left, left_group] : first_groups) {
     for (const auto &[right, right_group] : second_groups) {
       const uint64_t pairs = left_group.count * right_group.count;
@@ -627,6 +657,8 @@ void compare(const std::vector<const Observation *> &first,
         result.cross_wave_lane_pairs += left_group.lanes * right_group.lanes;
         break;
       case LdsRaceOrdering::Unresolved:
+        if (facts.publication && left.interval_complete && right.interval_complete)
+          publication_gap = true;
         result.ordering_unresolved_pairs += pairs;
         result.coverage_complete = false;
         result.ordering_uncertain = true;
@@ -642,7 +674,7 @@ void compare(const std::vector<const Observation *> &first,
       break;
     }
     const Position left_position =
-        position(*left, scope, evidence, complete_witnesses, complete_exit);
+        position(*left, facts, evidence, complete_witnesses, complete_exit);
     std::map<Position, size_t> cursors;
     for (;;) {
       size_t next = second.size();
@@ -665,6 +697,7 @@ void compare(const std::vector<const Observation *> &first,
       ++cursors[selected];
     }
   }
+  return publication_gap;
 }
 
 } // namespace
@@ -680,6 +713,8 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
                                    .collision_examples = {},
                                    .ordered_examples = {},
                                    .unresolved_examples = {}};
+  if (facts.publication)
+    result.possible_token_stores = facts.publication->possible_stores;
   if (facts.scope == ScopeKind::ExecutionTrace) {
     issue(result, UINT32_MAX, UINT32_MAX, "LDS analysis requires LDS scope");
     return result;
@@ -754,6 +789,7 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
       }
     }
   }
+  bool publication_gap = false;
   // LDS identities and certificates are local to each workgroup.
   for (uint32_t workgroup : result.selected_workgroups) {
     const RangeBuckets &ranges = domains[workgroup];
@@ -787,8 +823,8 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
     }
     const auto compare_waves = [&](const Bucket::Wave &left, const Bucket::Wave &right) {
       const auto pairs = [&](const auto &first, const auto &second) {
-        compare(first, second, examples, facts.scope, domain_completions, complete_witnesses,
-                complete_exit, result);
+        publication_gap |= compare(first, second, examples, facts, domain_completions,
+                                   complete_witnesses, complete_exit, result);
       };
       pairs(left.writes, right.writes);
       pairs(left.writes, right.reads);
@@ -830,6 +866,8 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
       active.push_back({range.first + range.second, &bucket});
     }
   }
+  if (publication_gap)
+    issue(result, UINT32_MAX, UINT32_MAX, "device_publication_ordering_unresolved", 0, false);
   return result;
 }
 

@@ -330,6 +330,30 @@ rj_consan_transpose(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workg
                       mask_low, mask_high, width, access_flags);
 }
 
+#if defined(__gfx1250__) && CONSAN_PROBE_WAVE_SIZE == 32
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_publication(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
+                      u32 address_lo, u32 address_hi, u32 old, u32 guest_exec) {
+  GlobalWords output = row(context(low, high), uniform(first_workitem) / 32, stride, workgroup);
+  GlobalWords record = output + (uniform(stride) - rocjitsu::consan::kPublicationBytes) / 4;
+  if (lane_id() == 0) {
+    if (record[wire::kPublicationCommit / 4]) {
+      publish(record, wire::kPublicationOverflow);
+    } else {
+      record[wire::kPublicationMask / 4] = guest_exec;
+      record[wire::kPublicationAddress / 4] = address_lo;
+      record[wire::kPublicationAddress / 4 + 1] = address_hi;
+      record[wire::kPublicationOld / 4] = old;
+      record[wire::kPublicationNew / 4] = old + 1;
+      record[wire::kPublicationSequence / 4] = output[wire::kRowFinalSequence / 4];
+      record[wire::kPublicationOccurrence / 4] = 1;
+      publish(record, wire::kPublicationRecorded);
+    }
+  }
+}
+__device__ auto rj_consan_publication_keepalive = &rj_consan_publication;
+#endif
+
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_barrier(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 group,
                   u32 journal_offset, u32 group_count) {

@@ -70,6 +70,9 @@ struct InputProgram {
   FlatPolicy flat_policy = FlatPolicy::Likely;
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
+  std::optional<PublicationFacts> publication = {};
+  uint8_t publication_address = 0;
+  uint8_t publication_result = 0;
   bool repeated = false;
   bool has_local_helper = false;
 };

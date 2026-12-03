@@ -47,7 +47,8 @@ Result validate_execution(const Manifest &manifest, const CapturedExecution &exe
     return diagnostic.emit() << "capture argument budget exceeded";
   }
   if (execution.entry_key != manifest.entry.original_descriptor_offset || execution.serial == 0 ||
-      execution.storage_slot == 0 || execution.storage_generation == 0 ||
+      (manifest.publication && execution.serial != 1) || execution.storage_slot == 0 ||
+      execution.storage_generation == 0 ||
       execution.completion != completion_evidence(manifest.scope) ||
       execution.arguments.size() != manifest.entry.original_kernarg_bytes ||
       execution.report.size() != layout.value().report_bytes ||
@@ -161,7 +162,8 @@ uint32_t capture_execution_conditions(const ImageFacts &image) {
     return 0;
   if (*scope == ScopeKind::ExecutionTrace)
     return kApplicationTraceExecutionConditions;
-  return *scope == ScopeKind::NativeLdsNoSynchronization ||
+  return *scope == ScopeKind::DevicePublication ||
+                 *scope == ScopeKind::NativeLdsNoSynchronization ||
                  *scope == ScopeKind::NativeLdsWorkgroupBarrier ||
                  *scope == ScopeKind::NativeLdsWorkgroupBarrierLoop
              ? kSupportedExecutionConditions
