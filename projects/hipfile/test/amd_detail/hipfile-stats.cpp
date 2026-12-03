@@ -9,6 +9,7 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <new>
 
 using namespace hipFile;
 using ::testing::StrictMock;
@@ -69,6 +70,14 @@ TEST_F(HipFileStatsApi, ConnectToTargetProcessFailure)
               hipFileStatsTargetProcessNotAccessible);
 }
 
+TEST_F(HipFileStatsApi, ConnectToTargetProcessException)
+{
+    StrictMock<MStatsClient> client{};
+    EXPECT_CALL(client, connectServer).WillOnce(testing::Throw(std::bad_alloc{}));
+    EXPECT_EQ(hipFileStatsConnectToTargetProcess(to_stats_context(&client)),
+              hipFileStatsTargetProcessNotAccessible);
+}
+
 TEST_F(HipFileStatsApi, ConnectToTargetProcessSuccess)
 {
     StrictMock<MStatsClient> client{};
@@ -85,6 +94,14 @@ TEST_F(HipFileStatsApi, PollTargetProcessFailure)
 {
     StrictMock<MStatsClient> client{};
     EXPECT_CALL(client, pollProcess).WillOnce(testing::Return(false));
+    EXPECT_EQ(hipFileStatsPollTargetProcess(to_stats_context(&client), false),
+              hipFileStatsTargetProcessNotAccessible);
+}
+
+TEST_F(HipFileStatsApi, PollTargetProcessException)
+{
+    StrictMock<MStatsClient> client{};
+    EXPECT_CALL(client, pollProcess).WillOnce(testing::Throw(std::bad_alloc{}));
     EXPECT_EQ(hipFileStatsPollTargetProcess(to_stats_context(&client), false),
               hipFileStatsTargetProcessNotAccessible);
 }
@@ -114,6 +131,13 @@ TEST_F(HipFileStatsApi, GenerateReportFailure)
 {
     StrictMock<MStatsClient> client{};
     EXPECT_CALL(client, generateReport).WillOnce(testing::Return(false));
+    EXPECT_EQ(hipFileStatsGenerateReport(to_stats_context(&client), 1), hipFileStatsReportGenerationFailed);
+}
+
+TEST_F(HipFileStatsApi, GenerateReportException)
+{
+    StrictMock<MStatsClient> client{};
+    EXPECT_CALL(client, generateReport).WillOnce(testing::Throw(std::bad_alloc{}));
     EXPECT_EQ(hipFileStatsGenerateReport(to_stats_context(&client), 1), hipFileStatsReportGenerationFailed);
 }
 
