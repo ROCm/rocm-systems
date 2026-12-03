@@ -398,6 +398,7 @@ class AnalysisDriver(Driver):
                     repeated and not complete
                 )
                 assert analyzed['synchronization_loss'] == 0
+                assert analyzed['integrity_events'] == 0
                 assert analyzed['coverage_complete'] is complete
                 assert (
                     analyzed['ordered_pairs']
