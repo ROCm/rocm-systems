@@ -731,48 +731,6 @@ void AqlQueue::FreeQueueMemory() {
   ring_buf_metadata_alloc_bytes_ = 0;
 }
 
-void AqlQueue::CloseRingBufferFD(const char* ring_buf_shm_path, int fd) const {
-#ifdef __linux__
-#if !defined(HAVE_MEMFD_CREATE)
-  shm_unlink(ring_buf_shm_path);
-#endif
-  close(fd);
-#else
-  assert(false && "Function only needed on Linux.");
-#endif
-}
-
-int AqlQueue::CreateRingBufferFD(const char* ring_buf_shm_path,
-                                 uint32_t ring_buf_phys_size_bytes) const {
-#if defined(__linux__) || defined(__FreeBSD__)
-  int fd;
-
-  fd = memfd_create(ring_buf_shm_path, 0);
-
-  if (fd != -1) {
-    if (ftruncate(fd, ring_buf_phys_size_bytes) == 0) {
-      return fd;
-    }
-    close(fd);
-    return -1;
-  }
-
-  fd = shm_open(ring_buf_shm_path, O_CREAT | O_RDWR | O_EXCL, S_IRUSR | S_IWUSR);
-
-  if (fd == -1) return -1;
-
-  if (posix_fallocate(fd, 0, ring_buf_phys_size_bytes) != 0) {
-    CloseRingBufferFD(ring_buf_shm_path, fd);
-    return -1;
-  }
-
-  return fd;
-#else
-  assert(false && "Function only needed on Linux and FreeBSD.");
-  return -1;
-#endif
-}
-
 void AqlQueue::Suspend() {
   suspended_ = true;
   auto err =

@@ -1256,7 +1256,6 @@ hsa_status_t hsa_signal_group_create(uint32_t num_signals, const hsa_signal_t* s
   for (uint i = 0; i < num_signals; i++) IS_VALID(core::Signal::Convert(signals[i]));
   for (uint i = 0; i < num_consumers; i++) IS_VALID(core::Agent::Convert(consumers[i]));
   core::SignalGroup* group = new core::SignalGroup(num_signals, signals);
-  CHECK_ALLOC(group);
   if (!group->IsValid()) {
     delete group;
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
