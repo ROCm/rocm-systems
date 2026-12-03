@@ -494,7 +494,7 @@ test_categories:
     env_variables:
       - "NCCL_DEBUG=INFO"
   standard_env_multi_segment_register:
-    description: "IB-MSEG multi-segment registration with NCCL_MULTI_SEGMENT_REGISTER=1 pinned, whatever the build default. UT_NET_IB_MSEG_REQUIRE_DMABUF=1 turns a missing IB-MSEG net, DMA-BUF or VMM into a failure instead of a skip."
+    description: "IB-MSEG multi-segment registration with NCCL_MULTI_SEGMENT_REGISTER=1 pinned, whatever the build default. UT_NET_IB_MSEG_REQUIRE_DMABUF=1 turns a missing IB-MSEG net, DMA-BUF or VMM into a failure instead of a skip. NCCL_NET=IB keeps AINIC on the IB slot, since unset resolves to IB-CAST there."
     test_patterns:
       - "NetIbMultiSegmentMPITest.*"
     exclude_windows: *mpi_exclude_windows
@@ -503,6 +503,7 @@ test_categories:
       - "NCCL_DEBUG=INFO"
       - "NCCL_MULTI_SEGMENT_REGISTER=1"
       - "UT_NET_IB_MSEG_REQUIRE_DMABUF=1"
+      - "NCCL_NET=IB"
   standard_env_multi_segment_register_off:
     description: "IB-MSEG (NCCL_NET=IB-MSEG) with NCCL_MULTI_SEGMENT_REGISTER=0 pinned: the receiver keeps the legacy CTS, declines a multi-segment registration and the caller stages."
     test_patterns:

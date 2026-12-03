@@ -681,6 +681,7 @@ static std::function<hipError_t(hipMemAllocationProp*, hipMemGenericAllocationHa
     };
 }
 
+#if NCCL_CUMEM_HOST_GATE
 // Host VMM: the allocation reports a POSIX fd as its only shareable type, whatever the comm's type.
 static std::function<hipError_t(hipMemAllocationProp*, hipMemGenericAllocationHandle_t)> PosixOnlyProps() {
     return [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) -> hipError_t {
@@ -692,6 +693,7 @@ static std::function<hipError_t(hipMemAllocationProp*, hipMemGenericAllocationHa
         return hipSuccess;
     };
 }
+#endif
 
 class FreshRegistrationMicrotest : public P2pMicrotest {
 protected:
@@ -3054,6 +3056,7 @@ struct CrossProcessCuMemArm {
                                                                           RetainSentinelHandle()};
 };
 
+#if NCCL_CUMEM_HOST_GATE
 // A buffer whose allocation is POSIX fd only (host VMM) under a non-POSIX comm type is shared as an fd:
 // exported as POSIX, queried once, and sent to the proxy with handleType POSIX and the imported fd.
 TEST_F(FreshRegistrationMicrotest, CuMemNonPosixCommPosixOnlyBuffer_SharesTheBufferAsAnFd)
@@ -3103,6 +3106,7 @@ TEST_F(FreshRegistrationMicrotest, CuMemNonPosixCommPosixOnlyBuffer_SharesTheBuf
     EXPECT_EQ(::close(exportedFd), -1);
     EXPECT_EQ(errno, EBADF);
 }
+#endif
 
 // A POSIX fd cannot reach a peer on another host: the buffer stays unregistered for that peer, with no export,
 // no proxy call, the handle released and no error.
@@ -6671,6 +6675,7 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_MixedSegmentTypes_ExportsEachWithItsTypeAn
     std::free(ipcInfos);
 }
 
+#if NCCL_CUMEM_HOST_GATE
 // A POSIX-fd-only segment for a peer on another host leaves the whole buffer unregistered for that peer:
 // no error, no infos, nothing exported or queried, and every retained handle released.
 TEST_F(P2pMultiSegmentMicrotest, Walk_PosixSegmentPeerOnAnotherHost_SkipsWithoutExport)
@@ -6696,6 +6701,7 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixSegmentPeerOnAnotherHost_SkipsWithout
     EXPECT_EQ(seg.retainCalls, 1);   // the walk stops at the first segment
     EXPECT_EQ(seg.releaseCalls, seg.retainCalls);
 }
+#endif
 
 // A failed properties query skips registration for this peer with no error and clears HIP's last error,
 // releasing every retained handle.
