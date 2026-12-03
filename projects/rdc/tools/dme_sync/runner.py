@@ -29,6 +29,22 @@ GTEST_LIBS = ["-lgtest_main", "-lgtest", "-lpthread", "-lcap"]
 OUT_CAP = 256 * 1024
 PROBE_CAP = 8 * 1024 * 1024  # G11 prints a line per field, GPU and path
 SYMBOL_CAP = 64 * 1024 * 1024  # readelf -rW of the fake is several MB
+UNIT_TEST_CMAKE = "tests/unit/CMakeLists.txt"
+
+
+def unit_test_sources(rdc: Path) -> list[str]:
+    """The sources of the target's rdc_field_values_tests in tests/unit/CMakeLists.txt, relative
+    to projects/rdc, or [] if they are not listed the way this reads them."""
+    text = (rdc / UNIT_TEST_CMAKE).read_text(encoding="utf-8")
+    m = re.search(r"add_executable\(\s*rdc_field_values_tests\s+([^)]*)\)", text)
+    prefixes = {"${SRC_DIR}/": "tests/unit/", "${PROJECT_SOURCE_DIR}/": ""}
+    out = []
+    for word in m.group(1).split() if m else []:
+        prefix = next((p for p in prefixes if word.startswith(p)), None)
+        if prefix is None or not word.endswith(".cc") or ".." in word:
+            return []
+        out.append(prefixes[prefix] + word[len(prefix) :])
+    return out
 
 
 def added_ranges(base: str, head: str) -> list[tuple[int, int]]:
@@ -339,6 +355,10 @@ class Runner:
             self._done(d)
 
     def _build_unit_tests(self, rdc: Path) -> tuple[bool, str]:
+        # The sources CMake builds the test from: they change with the target.
+        sources = unit_test_sources(rdc)
+        if "tests/unit/test_field_values.cc" not in sources:
+            return False, f"{UNIT_TEST_CMAKE} lists no sources for rdc_field_values_tests"
         steps = [
             ["mkdir", "-p", "gate_bin"],
             [
@@ -373,14 +393,7 @@ class Runner:
                 "-Itests",
                 "-Itests/fake_amdsmi",
                 "-I../amdsmi/include",
-                "tests/unit/test_field_values.cc",
-                "rdc_libs/rdc/src/RdcMetricFetcherImpl.cc",
-                "rdc_libs/rdc/src/RdcPartitionImpl.cc",
-                "rdc_libs/rdc/src/RdcSmiDiagnosticImpl.cc",
-                "rdc_libs/rdc/src/RdcSmiLib.cc",
-                "rdc_libs/rdc/src/RdcTelemetryModule.cc",
-                "rdc_libs/rdc/src/SmiUtils.cc",
-                "common/rdc_capabilities.cc",
+                *sources,
                 "-o",
                 "gate_bin/rdc_field_values_tests",
                 "-Lgate_bin",

@@ -1498,7 +1498,8 @@ def test_g11_lets_an_asynchronous_first_read_finish_at_any_time():
         }
 
     # RDC reads PCIe throughput asynchronously: its first read may or may not be done.
-    queued, done = ("P0", "RDC_FI_PCIE_RX", 2, "0"), ("P0", "RDC_FI_PCIE_RX", 0, "2000")
+    queued = ("P0", "RDC_FI_PCIE_RX", int(gates.QUEUED_STATUS), "0")
+    done = ("P0", "RDC_FI_PCIE_RX", 0, "2000")
     later = ("P1", "RDC_FI_PCIE_RX", 0, "2000")
     asynchronous = frozenset({"RDC_FI_PCIE_RX"})
     for base, head in ((done, queued), (queued, done)):
@@ -1513,11 +1514,13 @@ def test_g11_lets_an_asynchronous_first_read_finish_at_any_time():
     assert gates._probe_diffs(runs, asynchronous)[0] == [("P0", "RDC_FI_PCIE_RX", "0")]
     runs = run(log(done, later), log(done, later), log(done, ("P1", "RDC_FI_PCIE_RX", 0, "42")))
     assert gates._probe_diffs(runs, asynchronous)[0] == [("P1", "RDC_FI_PCIE_RX", "0")]
-    # A first read that failed with another status is not one still running.
-    failed = ("P0", "RDC_FI_PCIE_RX", 5, "0")
-    for base in (done, queued):
-        runs = run(log(base, later), log(base, later), log(failed, later))
-        assert gates._probe_diffs(runs, asynchronous)[0] == [("P0", "RDC_FI_PCIE_RX", "0")]
+    # A first read that failed with another status is not one still running: an AMD SMI
+    # error (RDC_ST_SMI_ERROR, 2) or a missing GPU (RDC_ST_NOT_FOUND, 6).
+    for status in (2, 6):
+        failed = ("P0", "RDC_FI_PCIE_RX", status, "0")
+        for base in (done, queued):
+            runs = run(log(base, later), log(base, later), log(failed, later))
+            assert gates._probe_diffs(runs, asynchronous)[0] == [("P0", "RDC_FI_PCIE_RX", "0")]
 
 
 def test_async_fields_are_the_pcie_throughput_fields():

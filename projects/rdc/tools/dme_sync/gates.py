@@ -2474,7 +2474,9 @@ def read_changed(before: tuple, before2: tuple | None, after: tuple | None) -> b
     return False
 
 
-QUEUED_STATUS = "2"  # AMDSMI_STATUS_NOT_SUPPORTED
+# The status a queued asynchronous read leaves: read_smi_field_ starts the value as
+# AMDSMI_STATUS_NOT_SUPPORTED, and fetch_smi_field converts it on return (Smi2RdcError).
+QUEUED_STATUS = "1"  # RDC_ST_NOT_SUPPORTED
 
 
 def async_fields(fetcher: str) -> frozenset[str]:
@@ -2514,7 +2516,8 @@ def _probe_diffs(res: dict, asynchronous: frozenset[str] = frozenset()) -> tuple
         if later is None or later == first or rows["base2"].get(key) != first:
             return False
         # The change's first read is the base's first read or, warmed up earlier, its own later one.
-        return rows["head"].get(key) in (first, rows["head"].get(later_key))
+        head_first = rows["head"].get(key)
+        return head_first is not None and head_first in (first, rows["head"].get(later_key))
 
     def in_progress_or_done(key: tuple) -> bool:
         # An asynchronous field's first read queues the read: whether it has finished by the
@@ -2528,8 +2531,8 @@ def _probe_diffs(res: dict, asynchronous: frozenset[str] = frozenset()) -> tuple
             first, last = rows[side].get(key), rows[side].get(later)
             if first is None or last is None:
                 return False
-            # Still running: the read was queued, so the value keeps the status fetch_smi_field
-            # starts it with (AMDSMI_STATUS_NOT_SUPPORTED), and nothing else is accepted.
+            # Still running: the read was queued, so the value leaves with the status of a read
+            # that filled nothing (QUEUED_STATUS), and nothing else is accepted.
             if first != last and (first[:3] == last[:3] or first[1] != QUEUED_STATUS):
                 return False
         return True
