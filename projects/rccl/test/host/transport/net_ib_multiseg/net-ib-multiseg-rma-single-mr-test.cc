@@ -17,7 +17,9 @@
 #include <functional>
 
 #include "ScopedHook.h"
+#include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
+#include "fakes/rocmwrap_fakes.h"
 #include "gin/gin_host.h"
 #include "net_ib_multiseg/common_mseg.h"
 #include "net_ib_multiseg/gin_mseg.h"
@@ -124,8 +126,6 @@ class NetIbMsegRmaSingleMrMicrotest : public ::testing::Test {
   ibv_mr mr_{};
   IbMsegMrHandle ibHandle_{};
 };
-
-bool FdOpen(int fd) { return fcntl(fd, F_GETFD) != -1; }
 
 // Expects one registration of data by VA with fd -1, as the fork does when it cannot or may not export.
 void ExpectRegistersByVaWithFdMinusOne(void* data, IbMsegMrHandle* ibHandle) {
@@ -284,5 +284,42 @@ TEST_F(NetIbMsegRmaSingleMrMicrotest, RegMrSym_ExportFailsWithoutCuMem_Registers
   EXPECT_TRUE(exported);
   Dereg(handle);
 }
+
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+// When ROCr cannot export, a cuMem buffer exports the page-aligned range through cuMem and registers that fd at
+// offset 0, whatever offset the failed export left behind.
+TEST_F(NetIbMsegRmaSingleMrMicrotest, RegMrSym_ExportFailsWithCuMem_RegistersTheCuMemFdAtOffsetZeroAndClosesIt) {
+  void* data = reinterpret_cast<void*>(16 * kPage + 0x10);
+  g_gdrSupport = [] { return ncclSystemError; };
+  g_exportDmaBuf = [](const void*, size_t, int*, uint64_t* offset) {
+    *offset = 0x5000;
+    return HSA_STATUS_ERROR;
+  };
+  ScopedHook<int()> cuMemEnable(g_cuMemEnable, [] { return 1; });
+  ScopedHook restoreExport(g_hipMemGetHandleForAddressRange, g_hipMemGetHandleForAddressRange);
+  CuMemExportRecorder exports;
+  exports.Install();
+  int registeredFd = -1;
+  g_regMrDmaBuf = [&](void*, void* addr, size_t, int, uint64_t offset, int fd, uint64_t, void** mhandle) {
+    EXPECT_EQ(addr, data);
+    EXPECT_EQ(offset, 0u);
+    registeredFd = fd;
+    *mhandle = &ibHandle_;
+    return ncclSuccess;
+  };
+  IbMsegRmaIbProxyMrHandle* handle = nullptr;
+
+  ASSERT_EQ(RegMrSym(data, 2 * kPage, NCCL_PTR_CUDA, &handle), ncclSuccess);
+  ASSERT_EQ(exports.size(), 1u);
+  EXPECT_EQ(exports[0].ptr, reinterpret_cast<void*>(16 * kPage));
+  EXPECT_EQ(exports[0].size, 3 * kPage);
+  EXPECT_EQ(exports[0].flags, 0u);
+  EXPECT_EQ(exports[0].type, static_cast<int>(hipMemRangeHandleTypeDmaBufFd));
+  EXPECT_EQ(registeredFd, exports[0].fd);
+  EXPECT_FALSE(FdOpen(exports[0].fd)) << "the cuMem fd must be closed after registration";
+  Dereg(handle);
+  exports.CloseOpen();
+}
+#endif
 
 }  // namespace
