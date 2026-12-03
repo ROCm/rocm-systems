@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 #include "comm.h"
+#include "ScopedHook.h"
 #include "fakes/os_fakes.h"
 #include "fakes/ras_diagnostics_test_support.h"
 #include "ras/diagnostics_checks_common.h"
@@ -209,19 +211,27 @@ TEST(RasDiagnosticsNetMicrotest, Prepare_ExpandsMergedDevicesIntoUniqueMembers) 
   }
 }
 
-// NCCL 2.32.6 (53f436bb6d39): the speed stays the plugin's. On HW multiplane NICs the sysfs "rate" reports one plane.
-TEST(RasDiagnosticsNetMicrotest, ReadPortAttrs_KeepsPluginSpeedOverSysfsRate) {
-  char root[] = "/tmp/rccl-ras-net-XXXXXX";
-  ASSERT_NE(nullptr, mkdtemp(root));
-  const std::string ports = std::string(root) + "/mlx5_0/ports";
-  ASSERT_EQ(0, mkdir((std::string(root) + "/mlx5_0").c_str(), 0700));
+class RasDiagnosticsNetSysfsMicrotest : public ::testing::Test {
+ protected:
+  void SetUp() override { ASSERT_NE(nullptr, mkdtemp(root_)); }
+  void TearDown() override {
+    std::error_code error;
+    std::filesystem::remove_all(root_, error);
+    EXPECT_FALSE(error) << error.message();
+  }
+  char root_[64] = "/tmp/rccl-ras-net-XXXXXX";
+};
+
+// On multiplane NICs, sysfs reports one plane's rate, not the plugin's aggregate speed.
+TEST_F(RasDiagnosticsNetSysfsMicrotest, ReadPortAttrs_KeepsPluginSpeedOverSysfsRate) {
+  const std::string ports = std::string(root_) + "/mlx5_0/ports";
+  ASSERT_EQ(0, mkdir((std::string(root_) + "/mlx5_0").c_str(), 0700));
   ASSERT_EQ(0, mkdir(ports.c_str(), 0700));
   ASSERT_EQ(0, mkdir((ports + "/1").c_str(), 0700));
   FILE* state = fopen((ports + "/1/state").c_str(), "w");  // rasDiagnosticsNetHasOnePort() probes it with access()
   ASSERT_NE(nullptr, state);
   fclose(state);
-  const auto savedSysfs = g_ncclOsTopoGetStrFromSys;
-  g_ncclOsTopoGetStrFromSys = [](const char*, const char* file, char* value, int maxLen) {
+  ScopedHook sysfs(g_ncclOsTopoGetStrFromSys, [](const char*, const char* file, char* value, int maxLen) {
     const char* answer = strcmp(file, "link_layer") == 0   ? "InfiniBand"
                          : strcmp(file, "state") == 0      ? "4: ACTIVE"
                          : strcmp(file, "phys_state") == 0 ? "5: LinkUp"
@@ -229,18 +239,12 @@ TEST(RasDiagnosticsNetMicrotest, ReadPortAttrs_KeepsPluginSpeedOverSysfsRate) {
                                                            : "";
     snprintf(value, maxLen, "%s", answer);
     return ncclSuccess;
-  };
+  });
 
   struct rasDiagnosticsNetDeviceData netData {};
   snprintf(netData.name, sizeof(netData.name), "mlx5_0");
   netData.speed = 400000;
-  rasDiagnosticsNetReadPortAttrs(&netData, root);
-  g_ncclOsTopoGetStrFromSys = savedSysfs;
-  unlink((ports + "/1/state").c_str());
-  rmdir((ports + "/1").c_str());
-  rmdir(ports.c_str());
-  rmdir((std::string(root) + "/mlx5_0").c_str());
-  rmdir(root);
+  rasDiagnosticsNetReadPortAttrs(&netData, root_);
 
   EXPECT_EQ(1, netData.port);
   EXPECT_EQ(RAS_DIAG_NET_LINK_INFINIBAND, netData.linkLayer);
@@ -248,18 +252,19 @@ TEST(RasDiagnosticsNetMicrotest, ReadPortAttrs_KeepsPluginSpeedOverSysfsRate) {
   EXPECT_EQ(400000, netData.speed) << "the sysfs rate replaced the plugin's port speed";
 }
 
-// Two nodes, one rank each, both reporting a healthy mlx5_0; mlx5_1 is healthy too, on one node or on both.
-std::vector<std::string> SummarizeTwoNodes(bool secondDeviceOnBothNodes) {
+// Two nodes, one rank each; optionally omit the second NIC or change its node's first NIC speed.
+std::vector<std::string> SummarizeTwoNodes(bool secondDeviceOnBothNodes, int secondNodeSpeed = 400000,
+                                         int devicesPerNode = 2) {
   std::vector<std::pair<rasDiagnosticsRankHeader, rasDiagnosticsNetDeviceData>> records;
   for (int rank = 0; rank < 2; rank++) {
-    for (int dev = 0; dev < (rank == 0 || secondDeviceOnBothNodes ? 2 : 1); dev++) {
+    for (int dev = 0; dev < (rank == 0 || secondDeviceOnBothNodes ? devicesPerNode : 1); dev++) {
       rasDiagnosticsRankHeader header{};
       header.commId.commHash = 0x4000;
       header.commRank = rank;
       header.commNRanks = 2;
       rasDiagnosticsNetDeviceData netData{};
       netData.hostHash = 0x100 + rank;
-      netData.speed = 400000;
+      netData.speed = rank == 1 && dev == 0 ? secondNodeSpeed : 400000;
       netData.port = 1;
       netData.linkLayer = RAS_DIAG_NET_LINK_INFINIBAND;
       netData.portState = 4;
@@ -276,7 +281,7 @@ std::vector<std::string> SummarizeTwoNodes(bool secondDeviceOnBothNodes) {
   return state.lines;
 }
 
-// NCCL 2.32.6 (6db1ae38879e): healthy NICs go to NCCL_DEBUG_SUBSYS=DIAG; the report holds one summary line.
+// Healthy NICs go to NCCL_DEBUG_SUBSYS=DIAG; the report holds one summary line.
 TEST(RasDiagnosticsNetMicrotest, Summarize_HealthyNicsYieldOneSummaryLine) {
   const std::vector<std::string> lines = SummarizeTwoNodes(/*secondDeviceOnBothNodes=*/true);
   ASSERT_EQ(1u, lines.size()) << (lines.empty() ? "" : lines[0]);
@@ -289,6 +294,16 @@ TEST(RasDiagnosticsNetMicrotest, Summarize_ReportsOnlyFailingNics) {
   ASSERT_EQ(1u, lines.size()) << (lines.empty() ? "" : lines[0]);
   EXPECT_EQ(0u, lines[0].find("[INFO] Net device mlx5_1:1: ")) << lines[0];
   EXPECT_NE(std::string::npos, lines[0].find("reported on only 1 of 2 nodes")) << lines[0];
+}
+
+TEST(RasDiagnosticsNetMicrotest, Summarize_SpeedMismatchYieldsOnlyMismatchLine) {
+  const std::vector<std::string> lines = SummarizeTwoNodes(true, 200000, 1);
+  ASSERT_EQ(1u, lines.size());
+  EXPECT_EQ(0u, lines[0].find("[INFO] Net device mlx5_0:1: ")) << lines[0];
+  EXPECT_NE(std::string::npos, lines[0].find("rank(s) {1} differ from rank 0")) << lines[0];
+  EXPECT_NE(std::string::npos, lines[0].find("speed=400000 Mbps")) << lines[0];
+  EXPECT_EQ(std::string::npos, lines[0].find("[OK]"));
+  EXPECT_EQ(std::string::npos, lines[0].find("mlx5_1"));
 }
 
 }  // namespace
