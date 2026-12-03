@@ -3264,8 +3264,10 @@ hipError_t hipDeviceGraphMemTrim(int device) {
   for (auto* ge : retained_graph_execs) {
     ge->release();
   }
+  trim_lock.unlock();
 
-  // Phase 5: Free pool memory.
+  // Phase 5: Drain deferred graph exec releases and free pool memory.
+  g_devices[device]->DrainDeferredReleases();
   pool->TrimTo(0);
 
   HIP_RETURN(hipSuccess);

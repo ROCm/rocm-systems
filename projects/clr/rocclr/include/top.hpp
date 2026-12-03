@@ -173,6 +173,19 @@ class ReferenceCountedObject {
 
   uint retain();
   uint release();
+
+  //! Decrement the reference count unless this is the last reference.
+  //! Returns true if decremented, false if the caller holds the last reference (count stays 1).
+  bool releaseIfNotLast() {
+    uint count = referenceCount_.load(std::memory_order_acquire);
+    while (count > 1) {
+      if (referenceCount_.compare_exchange_weak(count, count - 1, std::memory_order_acq_rel,
+                                                std::memory_order_acquire)) {
+        return true;
+      }
+    }
+    return false;
+  }
 };
 
 /*@}*/  // namespace amd
