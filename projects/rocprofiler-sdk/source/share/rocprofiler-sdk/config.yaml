@@ -2297,7 +2297,8 @@ rocprofiler-sdk:
             - gfx950
           expression: reduce(accumulate(SQ_LEVEL_WAVES, LOW_RES),sum)/reduce(SQ_BUSY_CU_CYCLES,sum)
     - name: MeanOccupancyPerCU
-      description: Mean occupancy per compute unit.
+      description: Mean occupancy per compute unit. On gfx1250, if any WGP's SQ_WAVE_CYCLES counter 
+        saturates, the reported occupancy is a lower bound.
       properties: []
       definitions:
         - architectures:
@@ -2331,7 +2332,8 @@ rocprofiler-sdk:
           expression: reduce(accumulate(SQ_LEVEL_WAVES, 
             HIGH_RES),sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM
     - name: OccupancyPercent
-      description: GPU Occupancy as % of maximum.
+      description: GPU Occupancy as % of maximum. On gfx1250, if any WGP's SQ_WAVE_CYCLES counter 
+        saturates, the reported occupancy is a lower bound.
       properties: []
       definitions:
         - architectures:
