@@ -12,6 +12,7 @@
 #include "../dbi_test_util.h"
 #include "dbi_sim.h"
 #include "global_memory_builders.h"
+#include "scalar_builders.h"
 
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
@@ -583,6 +584,123 @@ TEST_P(DbiReplacementSim, AddingALaterObserverInvalidatesCachedLiveness) {
   std::vector<uint32_t> missing_restore = patched;
   ASSERT_NO_FATAL_FAILURE(without_site_v1_restore(missing_restore, *early_site, scratch));
   ASSERT_NO_FATAL_FAILURE(expect_memory(missing_restore, scratch, kProbeClobber, 1));
+}
+
+// A kernel that jumps back to byte 0 runs a BeforeInst probe there on each pass,
+// and a KernelEntry probe once, from the stub dispatch enters.
+TEST_P(DbiReplacementSim, ProbeAtTheEntryRunsPerPassButKernelEntryRunsOnce) {
+  const ReplacementSimTarget &target = GetParam();
+  const rocjitsu::IsaFamily arch = target.arch;
+  // s6 counts passes. The first pass takes the getpc jump back to byte 0; the
+  // second skips to s_endpgm. The jump's high half is a literal, as LLVM emits it.
+  const util::FailureOr<uint32_t> count_pass = build_s_add_u32(6, 6, 129, arch);
+  const util::FailureOr<uint32_t> second_pass = build_s_cmp_lg_u32(6, 130, arch);
+  const util::FailureOr<uint32_t> skip_jump = test::build_s_cbranch_scc(false, 6, arch);
+  const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, arch);
+  const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, 255, arch);
+  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, 255, arch);
+  const util::FailureOr<uint32_t> jump = build_s_setpc_b64(4, arch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(arch);
+  ASSERT_TRUE(count_pass.succeeded() && second_pass.succeeded() && skip_jump.succeeded() &&
+              getpc.succeeded() && low.succeeded() && high.succeeded() && jump.succeeded() &&
+              end.succeeded());
+  // getpc at byte 12 returns 16.
+  const std::vector<uint32_t> words = {count_pass.value(), second_pass.value(),
+                                       skip_jump.value(),  getpc.value(),
+                                       low.value(),        static_cast<uint32_t>(-16),
+                                       high.value(),       0xffffffffu,
+                                       jump.value(),       end.value()};
+  test::DbiSim baseline;
+  ASSERT_NO_FATAL_FAILURE(baseline.initialize(target.sim_arch, target.wave_size));
+  if (target.wave_size == 32) {
+    baseline.set_wave32_dispatch();
+  }
+  const std::optional<uint64_t> passes =
+      baseline.run_and_read_sgpr64(words, kInitialPrivateBytes, 6);
+  ASSERT_TRUE(passes.has_value()) << "guest did not halt";
+  ASSERT_EQ(static_cast<uint32_t>(*passes), 2u);
+
+  // The probe adds one to a dword at kOutputAddress. Every lane writes the same
+  // sum, so one wave counts one per run.
+  const util::FailureOr<uint32_t> address_low = build_s_mov_b32(2, 255, arch);
+  const util::FailureOr<uint32_t> address_high = build_s_mov_b32(3, 128, arch);
+  const util::FailureOr<uint32_t> zero_offset =
+      build_v_mov_b32_src(1, scalar_positive_inline_u32(0), arch);
+  const util::FailureOr<std::vector<uint32_t>> load =
+      test::build_global_load_dword(2, 1, 2, 0, arch);
+  const util::FailureOr<std::vector<uint32_t>> store =
+      test::build_global_store_dword(2, 1, 2, 0, arch);
+  const util::FailureOr<uint32_t> ret = build_s_setpc_b64(30, arch);
+  ASSERT_TRUE(address_low.succeeded() && address_high.succeeded() && zero_offset.succeeded() &&
+              load.succeeded() && store.succeeded() && ret.succeeded());
+  uint32_t wait_load = 0;
+  uint32_t wait_store = 0;
+  uint32_t increment = 0;
+  switch (arch) {
+  case rocjitsu::IsaFamily::Cdna3:
+    wait_load = cdna3::build_sopp(cdna3::kSWaitcntSopp, {.simm16 = 0})[0];
+    wait_store = wait_load;
+    increment = cdna3::build_vop2(cdna3::kVAddU32Vop2, {.src0 = 129, .vsrc1 = 2, .vdst = 2})[0];
+    break;
+  case rocjitsu::IsaFamily::Cdna4:
+    wait_load = cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = 0})[0];
+    wait_store = wait_load;
+    increment = cdna4::build_vop2(cdna4::kVAddU32Vop2, {.src0 = 129, .vsrc1 = 2, .vdst = 2})[0];
+    break;
+  case rocjitsu::IsaFamily::Rdna4:
+    wait_load = rdna4::build_sopp(rdna4::kSWaitLoadcntSopp, {.simm16 = 0})[0];
+    wait_store = rdna4::build_sopp(rdna4::kSWaitStorecntSopp, {.simm16 = 0})[0];
+    increment = rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = 129, .vsrc1 = 2, .vdst = 2})[0];
+    break;
+  default:
+    FAIL() << "no probe encoding for this target";
+  }
+  std::vector<uint32_t> probe_words = {address_low.value(), static_cast<uint32_t>(kOutputAddress),
+                                       address_high.value(), zero_offset.value()};
+  probe_words.insert(probe_words.end(), load.value().begin(), load.value().end());
+  probe_words.insert(probe_words.end(), {wait_load, increment});
+  probe_words.insert(probe_words.end(), store.value().begin(), store.value().end());
+  probe_words.insert(probe_words.end(), {wait_store, ret.value()});
+  const std::vector<uint8_t> probe_image =
+      test::make_amdgpu_probe_elf("replacement_probe", probe_words, target.machine);
+  const AmdGpuCodeObject probe(probe_image.data(), probe_image.size());
+  ASSERT_TRUE(probe.is_valid());
+
+  std::vector<uint8_t> image;
+  ASSERT_NO_FATAL_FAILURE(make_image(words, image));
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  for (const auto &[kind, runs] : {std::pair{InstrumentationKind::BeforeInst, 2u},
+                                   std::pair{InstrumentationKind::KernelEntry, 1u}}) {
+    SCOPED_TRACE(static_cast<int>(kind));
+    Instrumentor instrumentor(source, arch);
+    InstrumentationPoint point = probe_at(0, probe);
+    point.kind = kind;
+    instrumentor.add_point(std::move(point));
+    const InstrumentedCodeObject result = instrumentor.patch();
+    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+    const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
+    ASSERT_TRUE(patched.is_valid());
+    const std::optional<uint64_t> entry = test::patched_entry_text_offset(patched);
+    ASSERT_TRUE(entry.has_value());
+
+    test::DbiSim simulator;
+    ASSERT_NO_FATAL_FAILURE(simulator.initialize(target.sim_arch, target.wave_size));
+    simulator.set_entry_offset(*entry);
+    if (target.wave_size == 32) {
+      simulator.set_wave32_dispatch();
+    }
+    const uint32_t zero = 0;
+    simulator.write_memory(kOutputAddress,
+                           {reinterpret_cast<const uint8_t *>(&zero), sizeof(zero)});
+    const std::optional<std::vector<uint8_t>> counter = simulator.run_and_read_memory(
+        test::section_words(patched, ".text"), test::patched_private_segment_size(patched),
+        kOutputAddress, sizeof(uint32_t));
+    ASSERT_TRUE(counter.has_value()) << "patched kernel did not halt";
+    uint32_t observed = 0;
+    std::memcpy(&observed, counter->data(), sizeof(observed));
+    EXPECT_EQ(observed, runs);
+  }
 }
 
 class DbiVskipReplacementSim : public DbiReplacementSim {};
