@@ -17,6 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -90,6 +91,9 @@ struct ResolvedConfig {
   /// @brief The widest the first GPU can dispatch: one submitting thread, and
   /// one worker for each compute unit beyond the first in every XCD.
   uint32_t dispatch_capacity = 0;
+  /// @brief The most compute units any one command processor of the first GPU
+  /// has, which is the widest a single batch can run.
+  uint32_t widest_command_processor = 0;
 };
 
 /// @brief Load @p config_text the way a server would and report what it resolves to.
@@ -112,12 +116,17 @@ struct ResolvedConfig {
   }
   resolved.dispatch = loaded.value().execution_threads.dispatch;
   std::size_t capacity = 1;
-  soc->for_each_cp([&capacity](const rocjitsu::amdgpu::CommandProcessor *command_processor) {
-    if (!command_processor->compute_units().empty()) {
-      capacity += command_processor->compute_units().size() - 1;
-    }
-  });
+  std::size_t widest = 0;
+  soc->for_each_cp(
+      [&capacity, &widest](const rocjitsu::amdgpu::CommandProcessor *command_processor) {
+        const std::size_t compute_units = command_processor->compute_units().size();
+        if (compute_units != 0) {
+          capacity += compute_units - 1;
+        }
+        widest = std::max(widest, compute_units);
+      });
   resolved.dispatch_capacity = static_cast<uint32_t>(capacity);
+  resolved.widest_command_processor = static_cast<uint32_t>(widest);
   return testing::AssertionSuccess();
 }
 
@@ -307,7 +316,8 @@ constexpr uint32_t kGroupedFunctions = 4;
 
 // A lone function is the configuration the dispatch workers were measured in,
 // with guest memory copied through mapped windows rather than through the
-// transport, so it gets the width launch mode would give the same config.
+// transport, so up to its widest command processor it gets the width launch
+// mode would give the same config.
 TEST(VfioServerDispatch, ALoneFunctionDispatchesAsWideAsItsConfigAsks) {
   constexpr uint32_t kRequested = 4;
   std::string config;
@@ -315,7 +325,7 @@ TEST(VfioServerDispatch, ALoneFunctionDispatchesAsWideAsItsConfigAsks) {
   ResolvedConfig resolved;
   ASSERT_TRUE(resolve(config, resolved));
   ASSERT_EQ(resolved.dispatch, std::vector<uint32_t>{kRequested});
-  ASSERT_GT(resolved.dispatch_capacity, kRequested) << "the request must not be capped here";
+  ASSERT_GT(resolved.widest_command_processor, kRequested) << "the request must not be capped here";
 
   ReportingServer server;
   ASSERT_TRUE(server.start(config, 1));
@@ -323,23 +333,52 @@ TEST(VfioServerDispatch, ALoneFunctionDispatchesAsWideAsItsConfigAsks) {
   EXPECT_TRUE(server.stop());
 }
 
-// A SoC cannot use more dispatch threads than one submitter and a worker for
-// each further compute unit of every XCD, so a request beyond that is cut down
-// to it rather than honoured with workers that could never be given work.
-TEST(VfioServerDispatch, ALoneFunctionIsCappedByItsComputeUnits) {
+// A server runs every command processor in one engine partition, one batch at
+// a time, and a batch runs the compute units of a single command processor. A
+// request beyond the widest of them is cut down to it rather than honoured with
+// workers that could never be given work.
+TEST(VfioServerDispatch, ALoneFunctionIsCappedByItsWidestCommandProcessor) {
   constexpr uint32_t kRequested = 100'000;
   std::string config;
   ASSERT_TRUE(config_asking_for(single_function_config(), kRequested, config));
   ResolvedConfig resolved;
   ASSERT_TRUE(resolve(config, resolved));
-  const uint32_t capacity = resolved.dispatch_capacity;
-  ASSERT_GT(capacity, 1u) << "a machine with nothing to parallelise cannot show a cap";
-  ASSERT_LT(capacity, kRequested) << "the request must exceed what the machine can use";
+  const uint32_t widest = resolved.widest_command_processor;
+  ASSERT_GT(widest, 1u) << "a machine with nothing to parallelise cannot show a cap";
+  ASSERT_LT(widest, resolved.dispatch_capacity)
+      << "with one command processor the cap is the one every SoC already applies";
 
   ReportingServer server;
   ASSERT_TRUE(server.start(config, 1));
-  EXPECT_EQ(server.widths(), std::vector<uint32_t>{capacity})
+  EXPECT_EQ(server.widths(), std::vector<uint32_t>{widest})
       << "asked for " << kRequested << " dispatch threads";
+  EXPECT_TRUE(server.stop());
+}
+
+// One thread more than the widest command processor is still far fewer than the
+// SoC has compute units, so the loader resolves it as asked and only the
+// server's own cap can cut it.
+TEST(VfioServerDispatch, ALoneFunctionIsCappedJustPastItsWidestCommandProcessor) {
+  std::string unrequested;
+  ASSERT_TRUE(config_asking_for(single_function_config(), 1, unrequested));
+  ResolvedConfig shape;
+  ASSERT_TRUE(resolve(unrequested, shape));
+  const uint32_t widest = shape.widest_command_processor;
+  ASSERT_GT(widest, 1u) << "a machine with nothing to parallelise cannot show a cap";
+  const uint32_t requested = widest + 1;
+  ASSERT_LE(requested, shape.dispatch_capacity)
+      << "with one command processor the cap is the one every SoC already applies";
+
+  std::string config;
+  ASSERT_TRUE(config_asking_for(single_function_config(), requested, config));
+  ResolvedConfig resolved;
+  ASSERT_TRUE(resolve(config, resolved));
+  ASSERT_EQ(resolved.dispatch, std::vector<uint32_t>{requested});
+
+  ReportingServer server;
+  ASSERT_TRUE(server.start(config, 1));
+  EXPECT_EQ(server.widths(), std::vector<uint32_t>{widest})
+      << "asked for " << requested << " dispatch threads";
   EXPECT_TRUE(server.stop());
 }
 

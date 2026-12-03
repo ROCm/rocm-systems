@@ -416,7 +416,9 @@ if(ROCJITSU_ENABLE_VFIO)
     # of its benchmark kernels. The script compiles those kernels from OpenCL
     # C when it runs, so the test exists only when the clang of the selected
     # ROCM_PATH builds them for gfx1250. A missing or older toolchain disables
-    # the test; it never fails the configuration.
+    # the test; it never fails the configuration. That skip is a convenience
+    # for local builds: CI requires the test by name in the lanes that enable
+    # VFIO, so there a kernel that stops building fails the lane.
     rj_find_rocm_program(RJ_VFIO_BENCH_CLANG clang)
     set(_rj_vfio_bench_script "${CMAKE_SOURCE_DIR}/scripts/bench-vfio-user.py")
     set(_rj_vfio_bench_toolchain FALSE)
@@ -929,6 +931,7 @@ if(ROCJITSU_ENABLE_VFIO)
         PRIVATE
             vmm/bus_plan_test.cpp
             vmm/guest_region_map_test.cpp
+            vmm/vfio_device_host_gate_test.cpp
             vmm/vfio_server_dispatch_test.cpp
     )
     target_link_libraries(

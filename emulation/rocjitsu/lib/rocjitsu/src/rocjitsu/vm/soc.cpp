@@ -317,10 +317,22 @@ void SoC::set_dispatch_threads(uint32_t threads) {
   apply_dispatch_threads();
 }
 
+uint32_t SoC::max_cp_dispatch_width() const {
+  size_t widest = 1;
+  for (const auto *xcd : xcds_) {
+    if (const auto *cp = xcd->command_processor()) {
+      widest = std::max(widest, cp->compute_units().size());
+    }
+  }
+  return static_cast<uint32_t>(widest);
+}
+
 void SoC::apply_dispatch_threads() {
   // Each XCD caller uses at most CUs-1 workers. Concurrent callers share the
   // SoC pool, so its capacity is not limited to the largest individual XCD.
-  // Fewer engine partitions can leave some of this maximum capacity unused.
+  // Fewer engine partitions can leave some of this maximum capacity unused; a
+  // caller that runs a single partition lowers its request to
+  // max_cp_dispatch_width().
   size_t capacity = 1;
   for_each_cp([&capacity](auto *cp) {
     if (!cp->compute_units().empty()) {

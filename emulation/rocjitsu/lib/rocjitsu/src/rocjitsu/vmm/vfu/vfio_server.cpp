@@ -329,8 +329,19 @@ int run_vfio_server_impl(const std::string &config_path,
   // Only a lone function is given it: a group copies guest memory through the
   // serialized transport, and dispatch workers queueing for memory access
   // measured several times slower than serial dispatch.
+  //
+  // The one engine partition below runs the command processors in turn, and a
+  // submission blocks until its batch completes, so no two batches overlap. A
+  // pool wider than the widest command processor would hold workers no batch
+  // could reach.
   if (socket_paths.size() == 1) {
     loaded.apply_cpu_dispatch_threads();
+    if (SoC *lone_soc = loaded.soc(); lone_soc != nullptr) {
+      const uint32_t widest_cp = lone_soc->max_cp_dispatch_width();
+      if (lone_soc->dispatch_threads() > widest_cp) {
+        lone_soc->set_dispatch_threads(widest_cp);
+      }
+    }
   } else if (loaded.cpu_dispatch_threads > 1) {
     util::Logger::warn(std::format(
         "vfu: serving {} functions with serial dispatch; {} asked for {} dispatch threads",

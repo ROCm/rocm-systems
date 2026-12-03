@@ -162,7 +162,10 @@ capped automatically at 32, by affinity/budget and by XCD count.
 The VFIO-user server (`--vfio-socket`) keeps every local GPU in one engine
 partition, so it runs one engine thread whatever `num_threads` resolves to. A
 server presenting one function applies the resolved `cpu_dispatch_threads` to
-its GPU, as launch mode does. A server presenting several functions leaves
+its GPU, lowered to the compute-unit count of its widest command processor: the
+one engine partition runs one command processor's batch at a time, so a wider
+pool would hold workers no batch could reach. The width can therefore be below
+what launch mode or the thread budget table shows for the same config. A server presenting several functions leaves
 every GPU at serial dispatch whatever the config resolves to, and logs a
 warning when the config sets a width above one. Functions served as a group
 copy guest memory through the serialized transport rather than through mapped

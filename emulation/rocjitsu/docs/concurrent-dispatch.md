@@ -43,7 +43,8 @@ target table sets the allocation ceiling. `cpu_thread_budget` overrides the
 budget; explicit knob settings take priority.
 
 A VFIO-user server always runs one engine thread. It applies the resolved
-dispatch width only when it presents a single function; presenting several, it
+dispatch width only when it presents a single function, and then no wider than
+its widest command processor; presenting several, it
 keeps every GPU at D=1 whatever the table or an explicit `cpu_dispatch_threads`
 selects. See [Simulation threading](configuration.md#simulation-threading).
 

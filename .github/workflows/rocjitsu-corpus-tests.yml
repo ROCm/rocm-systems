@@ -503,6 +503,15 @@ jobs:
             -R 'FaultDropBarrier' --no-tests=error --output-on-failure -j
           ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
             -R 'FaultMutationCli|FaultLdsCli|CdnaLdsCli' --no-tests=error --output-on-failure -j
+          # The vfio-user benchmark check registers only when the SDK clang
+          # builds its kernels, so a kernel that stops building would remove
+          # the test instead of failing it. Require it by name in the lanes
+          # that enable VFIO. It has to run: a list-only selection exits zero
+          # even when it is empty.
+          if [[ "${{ matrix.name }}" == release || "${{ matrix.name }}" == tsan ]]; then
+            ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
+              -R '^RocjitsuVfioUserBenchVerify$' --no-tests=error --output-on-failure
+          fi
 
           echo "${ROCJITSU_BUILD_DIR}/tools/rocjitsu" >> "${GITHUB_PATH}"
           echo "CXXFLAGS=" >> "${GITHUB_ENV}"

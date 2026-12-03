@@ -7,11 +7,13 @@
 
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -412,6 +414,76 @@ TEST(VramStoreAccess, MapsTheApertureOnlyWhereTheHostCanAndTheCallerAsks) {
   rocjitsu::VramStore file_only("file-only-vram", kMemoryBytes, kApertureBytes, Access::FileOnly);
   ASSERT_TRUE(file_only.usable());
   EXPECT_FALSE(file_only.maps_aperture());
+}
+
+/// @brief How many bytes of @p vram the kernel has allocated pages for.
+::testing::AssertionResult allocated_bytes(const rocjitsu::VramStore &vram, uint64_t &bytes) {
+  struct stat info {};
+  if (::fstat(vram.fd(), &info) != 0) {
+    return ::testing::AssertionFailure() << "cannot stat the store: " << std::strerror(errno);
+  }
+  bytes = static_cast<uint64_t>(info.st_blocks) * 512;
+  return ::testing::AssertionSuccess();
+}
+
+/// @brief Read one byte of every page in a range, expecting the zeroes of
+///        memory nothing has written.
+::testing::AssertionResult read_every_page(const rocjitsu::VramStore &vram, uint64_t begin,
+                                           uint64_t end) {
+  const uint64_t page_bytes = static_cast<uint64_t>(::sysconf(_SC_PAGESIZE));
+  for (uint64_t at = begin; at < end; at += page_bytes) {
+    std::array<std::byte, 1> byte{std::byte{0xff}};
+    if (!vram.read_all(byte, at)) {
+      return ::testing::AssertionFailure() << std::format("cannot read byte {:#x}", at);
+    }
+    if (byte[0] != std::byte{0}) {
+      return ::testing::AssertionFailure() << std::format("byte {:#x} is not zero", at);
+    }
+  }
+  return ::testing::AssertionSuccess();
+}
+
+// Memory starts as a hole, and what a read does to a hole depends on how the
+// read reaches it. By file offset it copies zeroes and allocates nothing. Through
+// the mapping it is a page fault, and a fault on a hole in shared memory
+// allocates the page: there is no shared zero page to read instead. So a store
+// that maps its aperture grows by every aperture page that is read, and by
+// nothing past the aperture.
+//
+// A kernel may back shared memory with huge pages, and one read then allocates
+// more than one page. The aperture is a whole number of them so that nothing
+// past it is allocated even then, and what a mapped read allocates is given a
+// lower bound only.
+TEST(VramStoreAllocation, ReadsAllocateOnlyThroughTheMappedAperture) {
+  using Access = rocjitsu::VramStore::Access;
+  constexpr uint64_t kSparseMemoryBytes = 8ULL << 20;
+  constexpr uint64_t kSparseApertureBytes = 4ULL << 20;
+
+  rocjitsu::VramStore file_only("file-only-vram", kSparseMemoryBytes, kSparseApertureBytes,
+                                Access::FileOnly);
+  ASSERT_TRUE(file_only.usable());
+  uint64_t allocated = 0;
+  ASSERT_TRUE(allocated_bytes(file_only, allocated));
+  EXPECT_EQ(allocated, 0u) << "a fresh store";
+  ASSERT_TRUE(read_every_page(file_only, 0, kSparseMemoryBytes));
+  ASSERT_TRUE(allocated_bytes(file_only, allocated));
+  EXPECT_EQ(allocated, 0u) << "after reading all of memory by file offset";
+
+  if (!rocjitsu::VramStore::kCanMapAperture) {
+    GTEST_SKIP() << "this host cannot map the aperture";
+  }
+  rocjitsu::VramStore mapped("mapped-vram", kSparseMemoryBytes, kSparseApertureBytes,
+                             Access::MappedAperture);
+  ASSERT_TRUE(mapped.usable());
+  ASSERT_TRUE(mapped.maps_aperture());
+  ASSERT_TRUE(allocated_bytes(mapped, allocated));
+  EXPECT_EQ(allocated, 0u) << "a fresh store";
+  ASSERT_TRUE(read_every_page(mapped, kSparseApertureBytes, kSparseMemoryBytes));
+  ASSERT_TRUE(allocated_bytes(mapped, allocated));
+  EXPECT_EQ(allocated, 0u) << "after reading everything past the aperture";
+  ASSERT_TRUE(read_every_page(mapped, 0, kSparseApertureBytes));
+  ASSERT_TRUE(allocated_bytes(mapped, allocated));
+  EXPECT_GE(allocated, kSparseApertureBytes) << "after reading the aperture through the mapping";
 }
 
 TEST(VramStoreUnusable, RefusesEveryPlainAccess) {

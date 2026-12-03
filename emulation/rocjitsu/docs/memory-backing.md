@@ -69,6 +69,20 @@ The PCI model's `VramStore` still uses its own memfd, reached through its mapped
 aperture and with `pread`/`pwrite` past it, and is outside this KFD backing
 support for file limits.
 
+That memfd starts sparse, and how long a page stays unallocated depends on how
+it is reached. A page inside the mapped aperture is allocated on its first touch
+by either side, read or write: a fault on a hole in shared memory allocates a
+zero page, whether it is taken through rocjitsu's mapping or the VMM's. A page
+past the aperture is reached by file offset and is allocated only when written,
+and so is every page of a store that maps nothing, which is what a host other
+than x86-64 gets. The worst case is therefore `vram_aperture_bytes` of shared
+memory for each GPU: 256 MiB by default, and 1 GiB in the scale-up configs, so
+4 GiB for a four-GPU node. It is charged to shmem (`Shmem` in `/proc/meminfo`) and to
+the memory cgroup, and shows as `RssShmem` in whichever process touched the
+page. The size of `/dev/shm` does not bound it. Where
+`/sys/kernel/mm/transparent_hugepage/shmem_enabled` allows huge pages, one
+access can populate 2 MiB.
+
 The mapped aperture is shared with the VMM, as is the guest RAM that a
 VFIO-user device maps. Dispatch threads and guest processors access those
 bytes concurrently, with no common lock and at widths of their own choosing, so

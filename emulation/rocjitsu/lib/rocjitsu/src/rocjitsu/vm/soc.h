@@ -312,6 +312,13 @@ public:
   void set_dispatch_threads(uint32_t threads);
   /// @returns The effective functional dispatch width after mode and CU-capacity clamps.
   uint32_t dispatch_threads() const { return dispatch_threads_; }
+  /// @brief The widest dispatch a single command processor can use.
+  ///
+  /// @details A submission runs one command processor's compute units, so this
+  /// is the most threads the pool can employ while submissions never overlap,
+  /// as when one engine partition runs every command processor in turn.
+  /// @returns The largest compute-unit count of any XCD, and at least one.
+  uint32_t max_cp_dispatch_width() const;
 
   const std::vector<amdgpu::ComputeUnitCore *> &all_cus();
 

@@ -32,7 +32,8 @@
 /// otherwise serialize them. A separate reader/writer gate keeps a window
 /// mapped until every such copy has left it. A function bound to target grants
 /// does not do this: its addresses may name a peer's BAR, which only the grant
-/// table can tell from guest RAM.
+/// table can tell from guest RAM. With no such copy to wait for, it does not
+/// take the gate either.
 ///
 /// Ordinary guest RAM is reachable only when the client shared it mmap-ably. A
 /// window that must instead be fetched by sending the client a command is refused,
@@ -67,7 +68,7 @@
 #include "rocjitsu/vmm/vfu/guest_region_map.h"
 #include "simdojo/components/pci_bar_address_decoder.h"
 #include "simdojo/components/pci_device.h"
-#include "util/distributed_shared_mutex.h"
+#include "util/observable_shared_mutex.h"
 
 #include <atomic>
 #include <cstddef>
@@ -89,6 +90,10 @@ namespace rocjitsu {
 class VfioTargetGrants;
 class VfioQuiesceWake;
 class PeerMemoryFabric;
+
+namespace test {
+class VfioDeviceHostTestAccess;
+}
 
 /// @brief Serves one @ref simdojo::PciDevice to a VMM over a vfio-user socket.
 class VfioDeviceHost final : public simdojo::IrqSink,
@@ -144,7 +149,9 @@ public:
   [[nodiscard]] ClientSnapshot client_snapshot() const;
 
   /// Bind this function to the server-local peer BAR address domain before
-  /// build. A standalone host has no peer BAR mappings.
+  /// build. A standalone host has no peer BAR mappings. The binding is refused
+  /// once the host is built and is never undone, so a bound host stays bound
+  /// for as long as it can hold a guest memory window.
   [[nodiscard]] bool enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
                                           uint32_t gpu_id = 0, PeerMemoryFabric *fabric = nullptr);
 
@@ -247,6 +254,8 @@ public:
   /// A window recorded with a host address is one that @ref read_outcome and
   /// @ref write_outcome may copy directly, without entering the library, until
   /// @ref forget_guest_region, a client disconnect, or @ref detach withdraws it.
+  /// A host bound to target grants makes no such copies, so there the address
+  /// is dropped, as if nullptr.
   [[nodiscard]] bool record_guest_region(const simdojo::DmaRegion &region,
                                          std::byte *host_address = nullptr,
                                          uint64_t covered_length = GuestRegionMap::kWholeWindow);
@@ -261,7 +270,9 @@ public:
   /// @param[in] region The window being withdrawn.
   /// @details Returns only once no copy is still using the window's mapping,
   /// because the library unmaps it as soon as the callback that calls this
-  /// returns.
+  /// returns. Only a standalone host has such copies to wait for. On a host
+  /// bound to target grants every user of the mapping holds @ref vfu_mutex_,
+  /// which the caller of this also holds.
   void forget_guest_region(const simdojo::DmaRegion &region);
 
   [[nodiscard]] bool trigger(uint32_t vector) override;
@@ -281,6 +292,8 @@ public:
                                                                          uint64_t desired) override;
 
 private:
+  friend class test::VfioDeviceHostTestAccess;
+
   simdojo::DmaAccessOutcome copy_guest_memory(uint64_t guest_phys, void *data, std::size_t length,
                                               bool to_guest);
   /// @brief Copy a span lying inside one mmap-backed window without entering
@@ -294,6 +307,16 @@ private:
   /// @brief Forget every window, waiting out copies still inside one. The
   ///        caller holds @ref state_mutex_.
   void clear_guest_regions_locked();
+  /// @brief Shut out the copies that bypass libvfio-user, where there are any.
+  ///        The caller holds @ref state_mutex_.
+  /// @returns Exclusive ownership of @ref mapped_gate_ on a standalone host,
+  ///          and nothing on a host bound to target grants.
+  /// @details Keyed on the binding rather than on @ref mapped_fast_path_. The
+  /// binding is settled before the host is built, so before any window exists,
+  /// whereas the flag turns true only as build() ends; a standalone host that
+  /// is still being built therefore takes the gate, which costs a little and
+  /// excludes nothing.
+  [[nodiscard]] std::optional<util::ObservableSharedMutex::ExclusiveGuard> exclude_mapped_copies();
   [[nodiscard]] simdojo::DmaAccessOutcome atomic_destination(uint64_t guest_phys, uint32_t width,
                                                              bool to_guest) const;
   [[nodiscard]] bool
@@ -312,8 +335,10 @@ private:
   std::recursive_mutex vfu_mutex_;
 
   /// @brief Guards connection, reset, and guest-region state shared with callbacks.
-  /// @details @ref guest_regions_ is changed only with both this and @ref
-  /// mapped_gate_ held, so holding either one is enough to read it.
+  /// @details On a standalone host @ref guest_regions_ is changed only with
+  /// both this and @ref mapped_gate_ held, so holding either one is enough to
+  /// read it. On a host bound to target grants it is changed with this alone,
+  /// and nothing there reads it holding only the gate.
   mutable std::mutex state_mutex_;
 
   /// @brief The single outstanding request, and the lock guarding it.
@@ -387,12 +412,22 @@ private:
   /// state_mutex_ and never waits on anything, so the serving thread can take
   /// the exclusive side while holding both. Lock order is @ref vfu_mutex_, @ref
   /// state_mutex_, then this.
-  mutable util::DistributedSharedMutex mapped_gate_;
+  ///
+  /// A host bound to target grants never takes it. No copy bypasses the
+  /// library there, so there is no shared holder to wait for, and the exclusive
+  /// side locks every reader shard: a guest whose IOMMU shares memory page by
+  /// page would pay that for each of its windows, twice.
+  mutable util::ObservableSharedMutex mapped_gate_;
   /// @brief Whether ordinary copies may bypass libvfio-user.
   ///
   /// @details Decided once in build(). False when this function belongs to a
   /// target-grant group: an address there may name a peer BAR, a failed peer
   /// range, or a quiescing owner, and only the grant table can tell.
+  ///
+  /// A change to @ref guest_regions_ may skip @ref mapped_gate_ exactly where
+  /// this can never become true. Anything that lets it become true on a host
+  /// bound to target grants must make @ref exclude_mapped_copies take the gate
+  /// there again.
   std::atomic<bool> mapped_fast_path_{false};
   bool warned_unreachable_region_ = false;
   uint64_t declined_regions_ = 0;

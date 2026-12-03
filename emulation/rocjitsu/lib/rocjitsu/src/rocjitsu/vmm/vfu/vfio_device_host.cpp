@@ -427,6 +427,9 @@ VfioDeviceHost::ClientSnapshot VfioDeviceHost::client_snapshot() const {
 
 bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
                                           uint32_t gpu_id, PeerMemoryFabric *fabric) {
+  // build() creates the context under this lock, so holding it makes the
+  // refusal below and build()'s reading of the binding see each other.
+  const std::lock_guard vfu_lock(vfu_mutex_);
   const std::lock_guard lock(state_mutex_);
   if (ctx_ != nullptr || target_grants_ != nullptr || quiesce_wake_->fd() < 0 ||
       !grants.bind(ordinal, *this, gpu_id)) {
@@ -916,6 +919,10 @@ bool VfioDeviceHost::build() {
   // sound only because this host registers no migration callbacks, and the
   // library offers DMA logging only to a context that has them. Registering
   // them must turn this off, or route writes through the library again.
+  //
+  // The binding is read under the lock that guards it. It cannot change from
+  // here on, because enable_target_grants() refuses a host that has a context.
+  const std::lock_guard state_lock(state_mutex_);
   mapped_fast_path_.store(target_grants_ == nullptr, std::memory_order_release);
   return true;
 }
@@ -1156,12 +1163,13 @@ void VfioDeviceHost::note_unreachable_region(const simdojo::DmaRegion &region) {
 bool VfioDeviceHost::record_guest_region(const simdojo::DmaRegion &region, std::byte *host_address,
                                          uint64_t covered_length) {
   const std::lock_guard lock(state_mutex_);
-  // Copies that bypass the library read this record holding only the gate, so
-  // every change to it is made with the gate held exclusively.
-  const std::lock_guard gate(mapped_gate_);
+  const auto gate = exclude_mapped_copies();
   // An address recorded with no client attached would outlive the check that a
-  // copy finding it relies on, so such a window stays on the library path.
-  return guest_regions_.insert(region, attached_ ? host_address : nullptr, covered_length);
+  // copy finding it relies on, so such a window stays on the library path. So
+  // does every window of a host bound to target grants: nothing there waits
+  // for a copy to leave a window, so nothing may find an address to copy to.
+  const bool bypassable = attached_ && target_grants_ == nullptr;
+  return guest_regions_.insert(region, bypassable ? host_address : nullptr, covered_length);
 }
 
 void VfioDeviceHost::forget_guest_region(const simdojo::DmaRegion &region) {
@@ -1170,18 +1178,28 @@ void VfioDeviceHost::forget_guest_region(const simdojo::DmaRegion &region) {
   // This is what stands in for vfu_mutex_ on the mapped path: the library
   // unmaps the window as soon as the unregister callback that called this
   // returns.
-  const std::lock_guard gate(mapped_gate_);
+  const auto gate = exclude_mapped_copies();
   guest_regions_.erase(region);
 }
 
 void VfioDeviceHost::clear_guest_regions_locked() {
-  const std::lock_guard gate(mapped_gate_);
+  const auto gate = exclude_mapped_copies();
   guest_regions_.clear();
+}
+
+std::optional<util::ObservableSharedMutex::ExclusiveGuard> VfioDeviceHost::exclude_mapped_copies() {
+  // The exclusive side locks every reader shard. A host bound to target grants
+  // has no reader to shut out: guest memory is reached there only under
+  // vfu_mutex_, which the callbacks that withdraw a window also hold.
+  if (target_grants_ != nullptr) {
+    return std::nullopt;
+  }
+  return std::optional<util::ObservableSharedMutex::ExclusiveGuard>(std::in_place, mapped_gate_);
 }
 
 bool VfioDeviceHost::copy_mapped_window(uint64_t guest_phys, void *data, std::size_t length,
                                         bool to_guest) const {
-  const std::shared_lock gate(mapped_gate_);
+  const std::shared_lock gate = mapped_gate_.lock_shared();
   // A span that leaves its window, or an access the window does not grant, is
   // not refused here: the library path decides it.
   std::byte *const host = guest_regions_.host_span(

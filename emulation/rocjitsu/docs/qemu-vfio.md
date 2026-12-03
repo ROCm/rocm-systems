@@ -376,7 +376,8 @@ python3 scripts/run-vfio-guest.py \
 ```
 
 The server runs one engine thread. Presenting one function, as here, it gives
-the GPU the CPU dispatch width the config resolves to, as launch mode does. Set
+the GPU the CPU dispatch width the config resolves to, up to the compute-unit
+count of its widest command processor. Set
 `cpu_dispatch_threads: 1` in the config for serial dispatch. A server
 presenting several functions dispatches serially on every GPU whatever the
 config asks for. See

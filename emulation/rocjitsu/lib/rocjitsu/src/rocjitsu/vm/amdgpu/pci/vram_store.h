@@ -11,11 +11,20 @@
 /// the register model being split into per-IP-block units does not have to carry
 /// memory ownership along with it.
 ///
-/// The whole of memory is backed, sparsely; only the aperture is mapped. The
-/// driver reaches past the aperture through the indirect window, which is why
-/// the file is larger than the mapping and why reads and writes here take a
-/// file offset. A range inside the aperture is served from the mapping; only a
-/// range that reaches past it needs file I/O.
+/// The whole of memory is backed, sparsely at first; only the aperture is
+/// mapped. The driver reaches past the aperture through the indirect window,
+/// which is why the file is larger than the mapping and why reads and writes
+/// here take a file offset. A range inside the aperture is served from the
+/// mapping; only a range that reaches past it needs file I/O.
+///
+/// How long a page stays a hole depends on how it is reached. A page inside
+/// the mapped aperture is allocated on its first touch by either side, read or
+/// write, through this process's mapping or a VMM's mapping of the descriptor:
+/// a fault on a hole in shared memory allocates a zero page, and there is no
+/// shared zero page to read instead. A page reached by file offset, which is
+/// every page past the aperture and every page of a store that maps nothing,
+/// is allocated only when it is written; reading a hole there copies zeroes.
+/// At worst the whole aperture becomes resident shared memory.
 ///
 /// The mapping needs util/shared_memory.h, which is implemented for x86-64
 /// only. Every other host, and a caller that asks for it, gets a store with no
@@ -59,7 +68,9 @@ struct VramAtomicLoadResult {
 /// util::load_once() and util::store_once(), and atomic_load(), atomic_store()
 /// and compare_exchange() use the single-word operations. A plain read or
 /// write that lies wholly inside the aperture takes no lock, so concurrent
-/// dispatch threads do not serialize on it. Every access to the aperture is
+/// dispatch threads do not serialize on it. Such a read is a memory access
+/// rather than a file read, so it allocates the page it lands on if nothing
+/// has touched that page before. Every access to the aperture is
 /// therefore an aligned atomic access of at most eight bytes, which gives
 /// callers this much and no more:
 ///
