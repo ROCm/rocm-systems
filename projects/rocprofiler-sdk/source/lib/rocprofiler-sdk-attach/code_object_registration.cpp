@@ -52,6 +52,9 @@ struct code_object_cb_entry_t
 
 struct code_object_registration_t
 {
+    // Serializes CREATE/DESTROY delivery with callback registration replay. Callbacks run while
+    // this mutex is held and may take mutex below through lookup_memory_codeobj_data.
+    std::mutex callback_mutex;
     // gates access to code_objects, cb_list, and memory_codeobj_cache
     std::mutex                          mutex;
     code_object_collection_t            code_objects;
@@ -149,7 +152,8 @@ executable_freeze(hsa_executable_t executable, const char* options)
     cache_memory_codeobjs(executable);
 
     ROCP_TRACE << "adding code_object " << executable.handle;
-    auto snapshot = std::vector<code_object_cb_entry_t>{};
+    auto callback_lock = std::unique_lock<std::mutex>{registration->callback_mutex};
+    auto snapshot      = std::vector<code_object_cb_entry_t>{};
     {
         std::lock_guard lg(registration->mutex);
         registration->code_objects.emplace_back(executable);
@@ -168,7 +172,8 @@ executable_freeze(hsa_executable_t executable, const char* options)
 hsa_status_t
 executable_destroy(hsa_executable_t executable)
 {
-    auto* registration = CHECK_NOTNULL(get_code_object_registration());
+    auto* registration  = CHECK_NOTNULL(get_code_object_registration());
+    auto  callback_lock = std::unique_lock<std::mutex>{registration->callback_mutex};
     ROCP_TRACE << "removing code_object " << executable.handle;
 
     // Collect the loaded_code_object handles whose cached bytes belong to this
@@ -248,8 +253,9 @@ add_code_object_cb(rocprofiler_attach_code_object_cb_t cb, void* data)
     {
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
-    auto* registration = CHECK_NOTNULL(get_code_object_registration());
-    auto  snapshot     = code_object_collection_t{};
+    auto* registration  = CHECK_NOTNULL(get_code_object_registration());
+    auto  callback_lock = std::unique_lock<std::mutex>{registration->callback_mutex};
+    auto  snapshot      = code_object_collection_t{};
     {
         auto lg        = std::lock_guard{registration->mutex};
         auto duplicate = std::find_if(
@@ -274,9 +280,10 @@ remove_code_object_cb(rocprofiler_attach_code_object_cb_t cb)
     {
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
-    auto* registration = CHECK_NOTNULL(get_code_object_registration());
-    auto  lg           = std::lock_guard{registration->mutex};
-    auto  pred         = [cb](const code_object_cb_entry_t& e) { return e.cb == cb; };
+    auto* registration  = CHECK_NOTNULL(get_code_object_registration());
+    auto  callback_lock = std::unique_lock<std::mutex>{registration->callback_mutex};
+    auto  lg            = std::lock_guard{registration->mutex};
+    auto  pred          = [cb](const code_object_cb_entry_t& e) { return e.cb == cb; };
     registration->cb_list.erase(
         std::remove_if(registration->cb_list.begin(), registration->cb_list.end(), pred),
         registration->cb_list.end());
