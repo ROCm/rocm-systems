@@ -3806,11 +3806,22 @@ __global__ void barrierSessionVisibilityKernel(
   if (threadIdx.x == 0) {
     gin.put(ncclTeamWorld(devComm), peer, dstWin, /*dstOffset=*/0,
             srcWin, /*srcOffset=*/0, bytes);
+    // The peer signal cannot order a put to our own rank.
+    gin.put(ncclTeamWorld(devComm), devComm.rank, dstWin, /*dstOffset=*/bytes,
+            srcWin, /*srcOffset=*/0, bytes);
   }
   ncclBarrierSession<ncclCoopCta> barrier{ncclCoopCta(), TeamTag{}, gin, /*index=*/0};
   barrier.sync(ncclCoopCta(), cuda::memory_order_acq_rel, ncclGinFenceLevel::Put);
   for (size_t i = threadIdx.x; i < bytes; i += blockDim.x) {
     if (dst[i] != barrierFencePattern(source, i)) atomicCAS(error, 0, static_cast<int>(i + 1));
+    if (dst[bytes + i] != barrierFencePattern(devComm.rank, i))
+      atomicCAS(error, 0, static_cast<int>(bytes + i + 1));
+  }
+  // A Put fence includes the self slot. Check it so fast self-puts cannot
+  // hide a missing fence in the rail-only session.
+  if (threadIdx.x == 0 && !barrier.innerLsaBar.present) {
+    const auto& railBar = barrier.ginBarrier();
+    if (gin.readSignal(railBar.signal + railBar.team.rank, 32) != 1) atomicCAS(error, 0, -1);
   }
 }
 
@@ -3835,13 +3846,13 @@ void GinMPIDeviceTests::runBarrierSessionVisibility(ncclGinConnectionType_t conn
     GTEST_SKIP() << "Requires a uniform rank placement";
 
   ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
-  SKIP_IF_GIN_UNSUPPORTED();
+  SKIP_IF_GIN_REQUIRES(connectionType);
   ncclComm_t comm = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
   int rank = -1;
   ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(comm, &rank));
   constexpr size_t kBytes = 4096;
-  std::vector<uint8_t> hostSrc(kBytes);
+  std::vector<uint8_t> hostSrc(2 * kBytes);
   for (size_t i = 0; i < kBytes; ++i) hostSrc[i] = barrierFencePattern(rank, i);
 
   ncclDevCommRequirements reqs = defaultGinReqs();
@@ -3849,7 +3860,7 @@ void GinMPIDeviceTests::runBarrierSessionVisibility(ncclGinConnectionType_t conn
   reqs.ginConnectionType = connectionType;
   reqs.ginCustomStride = customStride ? 2 : 0;
   GinSymmetricBuffers buf;
-  auto setup = prepareGinSymmetricBuffers(&buf, comm, kBytes, hostSrc.data(), reqs);
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, 2 * kBytes, hostSrc.data(), reqs);
   ASSERT_GIN_SYMMETRIC_SETUP(setup);
   ASSERT_MPI_EQ(nRanks, buf.devComm.nRanks);
   ASSERT_MPI_EQ(ranksPerNode, buf.devComm.lsaSize);
@@ -3874,7 +3885,7 @@ void GinMPIDeviceTests::runBarrierSessionVisibility(ncclGinConnectionType_t conn
   ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/30));
   int error = 0;
   ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&error, buf.dError, sizeof(error), hipMemcpyDeviceToHost));
-  EXPECT_EQ(0, error) << "Barrier visibility mismatch at byte " << (error == 0 ? 0 : error - 1);
+  EXPECT_EQ(0, error) << "Barrier mismatch: -1 means a missing self signal, positive values give byte offset + 1";
   MPI_Barrier(MPI_COMM_WORLD);
 }
 

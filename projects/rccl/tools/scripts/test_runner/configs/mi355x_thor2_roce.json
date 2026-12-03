@@ -5568,7 +5568,7 @@
         {
           "name": "GIN_DeviceMPI_AllTests",
           "description": "GIN proxy device-side MPI tests over IB across two nodes (includes Recycle_* and GinProxyNthreadsSplitTests)",
-          "test_filter": "GinMPIDeviceTests.*:GinProxyNthreadsSplitTests.*-GinMPIDeviceTests.Signal_ExplicitWeak:GinMPIDeviceTests.Signal_ExplicitStrong:GinMPIDeviceTests.GinContextCount_ReportsRoundedUp",
+          "test_filter": "GinMPIDeviceTests.*:GinProxyNthreadsSplitTests.*-GinMPIDeviceTests.Signal_ExplicitWeak:GinMPIDeviceTests.Signal_ExplicitStrong:GinMPIDeviceTests.GinContextCount_ReportsRoundedUp:GinMPIDeviceTests.Put_LargeChunkTail_TwoNode",
           "timeout": 600
         },
         {
