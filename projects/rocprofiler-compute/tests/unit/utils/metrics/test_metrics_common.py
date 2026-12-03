@@ -28,12 +28,23 @@ class TestValuDualIssueDetector:
         console_warning_mock.assert_not_called()
 
     def test_check_skips_when_peak_not_positive(self):
-        """A non-positive peak is treated as missing and never warns."""
+        """A non-positive or missing row peak never warns."""
         detector = ValuDualIssueDetector(gpu_arch="gfx942", raw_pmc_df=pd.DataFrame())
         with patch("utils.metrics.common.console_warning") as console_warning_mock:
-            detector.check("VALU Utilization", value=10.0, peak=0.0)
-            detector.check("VALU Utilization", value=10.0, peak=-1.0)
+            detector.check("VALU FLOPs (F64)", value=10.0, peak=0.0)
+            detector.check("VALU FLOPs (F64)", value=10.0, peak=-1.0)
+            detector.check("VALU FLOPs (F64)", value=10.0, peak="N/A")
         console_warning_mock.assert_not_called()
+
+    def test_valu_utilization_peak_is_100_whatever_the_row_shows(self):
+        """Percentage rows show no peak, so VALU Utilization checks against 100."""
+        detector = ValuDualIssueDetector(gpu_arch="gfx942", raw_pmc_df=pd.DataFrame())
+        with patch("utils.metrics.common.console_warning") as console_warning_mock:
+            detector.check("VALU Utilization", value=150.0, peak=None)
+        assert (
+            "VALU Utilization can go up to 200%"
+            in (console_warning_mock.call_args.args[0])
+        )
 
     def test_check_emits_valu_utilization_warning_above_peak(self):
         """VALU Utilization above peak emits the dual-issue warning on any arch."""

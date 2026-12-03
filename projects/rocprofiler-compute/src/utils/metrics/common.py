@@ -4,7 +4,7 @@
 """Shared metric-evaluation helpers used by evaluation_pipeline and analysis_db."""
 
 import builtins
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 import pandas as pd
 
@@ -36,7 +36,13 @@ class ValuDualIssueDetector:
       message with hardware confirmation.
     """
 
-    candidate_metrics = {"VALU Utilization", "VALU FLOPs (F64)"}
+    # Each candidate metric's fixed peak, or None to read its row's peak. VALU
+    # Utilization is a percentage of busy cycles, so its peak is 100 whatever its
+    # table shows.
+    candidate_metrics: Dict[str, Optional[float]] = {
+        "VALU Utilization": 100.0,
+        "VALU FLOPs (F64)": None,
+    }
     faq_url = (
         "https://rocm.docs.amd.com/projects/"
         "rocprofiler-compute/en/latest/reference/"
@@ -51,13 +57,17 @@ class ValuDualIssueDetector:
             and float(raw_pmc_df["SQ_ACTIVE_INST_VALU2"].sum()) > 0
         )
 
-    def check(self, metric_name: str, value: float, peak: float) -> None:
-        """Emit dual-issue warning above peak; counter-issue warning above 2x peak."""
+    def check(self, metric_name: str, value: object, peak: object) -> None:
+        """Emit dual-issue warning above peak; counter-issue warning above 2x peak.
+        value and peak are table cells; a missing or non-numeric one skips the
+        check."""
         if metric_name not in self.candidate_metrics:
             return
-        if not (peak > 0 and value > peak):
+        number = safe_float(value)
+        ceiling = self.candidate_metrics[metric_name] or safe_float(peak)
+        if number is None or ceiling is None or not (0 < ceiling < number):
             return
-        if value > 2 * peak:
+        if number > 2 * ceiling:
             console_warning(self._build_counter_issue_warning(metric_name))
         else:
             console_warning(self._build_warning(metric_name))
@@ -90,3 +100,23 @@ class ValuDualIssueDetector:
         if self._dual_issue_confirmed:
             msg += " (Dual-issue activity detected via SQ_ACTIVE_INST_VALU2 counter)"
         return msg
+
+
+def dual_issue_candidates(
+    dfs: Dict[int, pd.DataFrame], dfs_type: Dict[int, str]
+) -> Iterator[Tuple[Any, pd.Series, str]]:
+    """Yield (row index, row, peak column) for each row of the metric tables that
+    shows a ValuDualIssueDetector candidate metric next to a peak column."""
+    for df_id, df in dfs.items():
+        if dfs_type.get(df_id) != "metric_table":
+            continue
+        if "Metric" not in df.columns or "Value" not in df.columns:
+            continue
+        peak_col = next(
+            (col for col in ("Peak (Empirical)", "Peak") if col in df.columns), None
+        )
+        if peak_col is None:
+            continue
+        for index, row in df.iterrows():
+            if row.get("Metric", "") in ValuDualIssueDetector.candidate_metrics:
+                yield index, row, peak_col
