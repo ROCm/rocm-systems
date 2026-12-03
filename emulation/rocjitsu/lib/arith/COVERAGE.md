@@ -578,4 +578,3 @@ threshold (`2^-14 - 2^-26` in RNE, `2^-14 - 2^-25` in RTP); `V_INTERP_MOV_F32`
 performs a raw bitwise copy in exact modes. Unqualified `_gfx10`
 `V_INTERP_P1_F32`/`V_INTERP_P2_F32` (used by `rdna1`) remain loose-only pending
 RDNA1 unfused-model qualification.
-
