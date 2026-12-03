@@ -1,8 +1,8 @@
 # Shared Utilities
 
 The `util` library provides low-level building blocks shared across
-rocjitsu and simdojo. It is header-only: the CMake target is an
-INTERFACE library that contributes an include path and nothing to link.
+rocjitsu and simdojo. The header-only `util` CMake target supplies public headers
+and their thread dependency, including the statistics registry and JSONL exporter.
 
 ## Headers
 
@@ -48,10 +48,12 @@ INTERFACE library that contributes an include path and nothing to link.
 
 ### Statistics
 
-`statistics.h` supplies owner-local accumulators in the standalone `stats`
-namespace. The namespace describes the package; its headers belong to the
-`util` target. The accumulators have no simulator, clock, or output
-dependencies. Callers must synchronize shared updates and snapshots.
+`statistics.h` supplies owner-local accumulators and a reusable statistics
+registry in the standalone `stats` namespace. The namespace describes the
+package; its header-only implementation belongs to the `util` target.
+Neither API depends on the simulator, ISA, configuration loader, or plugin
+system. The accumulators have no clock or output dependency; callers must
+synchronize their shared updates and snapshots.
 
 | Type | Description |
 |------|-------------|
@@ -77,6 +79,49 @@ means at least one bucket counter exceeded `UINT64_MAX` and saturated; a sample
 in the unbounded bucket does not indicate overflow. The summary separately
 reports count overflow through `SampleSummarySnapshot::count_overflowed`.
 
+The registry and JSONL exporter are also defined inline in `statistics.h`;
+consumers need no compiled statistics library. Shared handles use
+`util::IntrusiveSharedPtr` with atomic `util::RefCounted` storage. Access the
+owned object through `handle->value`. `CounterHandle`, `SampledValueHandle`,
+`HistogramHandle`, and `SampleSummaryHandle` retain each concrete metric type;
+the registry stores a variant of those handles and reuses matching registrations
+without base/derived pointer conversions. `ScopeHandle` and `SessionHandle`
+use the same ownership policy. Configuration is copied into immutable shared
+storage. Handles can outlive their scopes and sessions, and reference counting
+remains atomic when handles are copied or released by different threads.
+
+| Type | Description |
+|------|-------------|
+| `stats::RegisteredCounter`, `stats::RegisteredSampledValue` | Registered atomic values with owned descriptors and stable shared handles. |
+| `stats::RegisteredSampleSummary`, `stats::RegisteredHistogram` | Registered distributions protected by a metric-local mutex. Recording does not allocate. |
+| `stats::Scope` | Named collection of metrics with copied attributes, metric selection, and descriptor-conflict detection. |
+| `stats::Session` | Registry and output owner. Creates an exclusive JSONL file and exports a final snapshot after producers stop. |
+| `stats::Config` | Metric selection, output directory and format, schema identifier, and default measurement domain. |
+
+Generic scopes use caller-supplied keys and display names. Applications can add
+JSON metadata to scope, run, and session-end records through metadata writers;
+the writers append comma-prefixed JSON members and must not reenter the
+registry. `stats::json_string()` escapes string values. Scope writers own
+their captures for the scope lifetime. The session adds no background thread;
+call `finish(complete)` only after producers are quiescent. Registration conflicts
+make the exported snapshot incomplete even when the caller passes `true`.
+
+`stats::RegisteredSampledValue` exports `unavailable` until its first `set()` or
+`add()`. An owner that knows a queue starts empty should call `set(0)` when
+registering its current value; an unobserved queue must remain distinguishable
+from an empty one.
+Register these observations with `stats::Scope::sampled_value()`. The exported
+metric kind is `gauge`, the standard telemetry term for an instantaneous value.
+
+Rocjitsu's adapter in `rocjitsu/stats/statistics.h` supplies GPU identities,
+component/dispatch selection, the dispatch scope limit, build provenance, reset
+metadata, and VM completion policy. Those concepts are not part of the generic
+utility API.
+
+The default `util.statistics.v1` JSONL output is accepted by
+`scripts/rocjitsu-stats.py` for SQLite and CSV conversion. The rocjitsu adapter
+adds its own metadata under the also-supported `rocjitsu.statistics.v1` schema.
+
 ### Miscellaneous
 
 | File | Description |
@@ -93,5 +138,5 @@ All headers are under `lib/util/include/util/` and can be included as:
 #include "util/bit.h"
 ```
 
-`util` is header-only: consumers link the `util` INTERFACE target in CMake,
-which contributes the include path and nothing else.
+Consumers link the `util` interface target in CMake to obtain its include path
+and thread dependency. It does not link rocjitsu core libraries.

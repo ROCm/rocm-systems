@@ -6,6 +6,7 @@
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/code/analysis/waitcheck/target.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/sgpr_layout.h"
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 
@@ -186,6 +187,7 @@ public:
     VmemWriteback writeback = VmemWriteback::Ordinary;
     bool gds_source_lock = false;
     bool export_source = false; // EXP reads its original VGPR and EXEC values at completion.
+    std::optional<InstructionSnapshot> instruction = std::nullopt;
     bool holds_source() const {
       return gds_source_lock || export_source || counter == WaitCounterKind::X;
     }
@@ -209,6 +211,9 @@ public:
     RegisterRef reg;
     bool write;
     uint32_t required_wait;
+    uint64_t lanes;
+    uint8_t bytes;
+    std::optional<InstructionSnapshot> consumer_instruction;
   };
   using Reporter = void (*)(void *, const Hazard &);
 
@@ -269,7 +274,7 @@ public:
   void add(Event event, bool ordered_native_result = false);
   /// Capture older overwrite thresholds before the conditional result occupies a counter position.
   std::unique_ptr<DeferredWrite> defer_write(RegisterRef reg) const;
-  void complete_deferred_write(DeferredWrite &write, uint64_t lanes);
+  void complete_deferred_write(DeferredWrite &write, uint64_t lanes, const Wavefront &wave);
   void wait(WaitCounterKind counter, uint32_t threshold);
   void wait(const WaitFields &fields);
   uint64_t outstanding(WaitCounterKind counter) const {
@@ -287,7 +292,12 @@ public:
     access_pending(pending_.canonical(reg), lanes, bytes, write, ordered_write_order);
   }
 
-  void bind(uint64_t pc, void *context, Reporter reporter) {
+  const std::optional<InstructionSnapshot> &bound_instruction() const { return instruction_; }
+
+  /// With an observer, retain ordinary dependencies until the modeled wait or completion.
+  void bind(uint64_t pc, void *context, Reporter reporter, const Instruction *observed = nullptr) {
+    observing_ = observed != nullptr;
+    instruction_ = observed ? InstructionSnapshot::capture(pc, *observed) : std::nullopt;
     pc_ = pc;
     context_ = context;
     reporter_ = reporter;
@@ -365,6 +375,8 @@ private:
   uint64_t pc_ = 0;
   void *context_ = nullptr;
   Reporter reporter_ = nullptr;
+  bool observing_ = false;
+  std::optional<InstructionSnapshot> instruction_;
 };
 
 } // namespace amdgpu

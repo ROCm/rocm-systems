@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "rocjitsu/stats/cache_statistics.h"
 #include "rocjitsu/vm/amdgpu/device_cache_line.h"
 
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
@@ -127,6 +128,9 @@ public:
   /// @details This is separate from the maintenance VM so direct functional
   /// accesses and out-of-band maintenance remain independently configurable.
   void set_gpu_vm(GpuVm *gpu_vm) { gpu_vm_ = gpu_vm; }
+
+  /// Bind optional statistics before execution or while all users are quiescent.
+  void set_statistics(const stats::ScopeHandle &scope) { statistics_.bind(scope); }
 
   /// @brief Rebind this cache to a device-local coherence domain before use.
   /// @details A null domain fails without changing registration.
@@ -721,6 +725,7 @@ private:
 
   // Accounting has no cache/coherence role and never shares a dirty-state line.
   std::array<DiagnosticCounters, kDiagnosticShards> diagnostics_{};
+  CacheStatistics statistics_;
 };
 
 } // namespace amdgpu
