@@ -271,6 +271,11 @@ bool rcclCollectiveMustUseEnqueuePath(ncclComm* comm) {
   return false;
 }
 
+bool rcclCollectiveEnqueueWillPlan(ncclComm* comm) {
+  return comm != nullptr && rcclCollectiveMustUseEnqueuePath(comm) &&
+         !ncclCommIsSuspended(comm) && !__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE);
+}
+
 bool rcclAlltoAllShouldTakeDdaPath(const ncclComm* comm, size_t totalBytes, bool ceAlltoAllAllowed) {
   // AlltoAll has no symmetric kernel, so DDA must yield here or registered-window
   // CE never dispatches. Full contract is on the declaration in rccl_common.h.

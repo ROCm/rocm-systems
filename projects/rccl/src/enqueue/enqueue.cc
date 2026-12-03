@@ -5140,7 +5140,7 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
         // windows (ceAvailable && ((CTAPolicy & ZERO) || force)) and forced CE on
         // unregistered buffers (ceAllReduceFits), each with !hasSysmemSegment -- so
         // decision.algo == RCCL_CE_REGISTERED <=> the CE branches below would fire.
-        if (info->decision.algo == RCCL_CE_REGISTERED) {
+        if (rcclEnqueueUsesCe(info->coll, info->decision.algo)) {
           INFO(NCCL_INIT, "Taking CE collective path for %s",
                info->coll == ncclFuncAllReduce ? "AllReduce" : "ReduceScatter");
           NCCLCHECK(ceCollTaskAppend(comm, info, sendWin, recvWin, /*ddaRecvBase=*/nullptr, /*ddaPeerBases=*/nullptr,
@@ -5151,7 +5151,7 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
         // hierCeAvailable is AllGather/AlltoAll/AlltoAllv-only (ncclHierCeAvailable rejects
         // AllReduce / ReduceScatter), so it never affects this branch.
       } else if ((allGatherDecided || alltoAllDecided) &&
-                 (info->decision.algo == RCCL_CE_REGISTERED || info->decision.algo == RCCL_CE_SCRATCH)) {
+                 rcclEnqueueUsesCe(info->coll, info->decision.algo)) {
         // AllGather / AlltoAll CE was chosen once by rcclSelect*(); honor it so
         // decision and dispatch agree. Non-CE (Direct) falls through to the
         // shared funnel below.

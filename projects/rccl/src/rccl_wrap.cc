@@ -771,6 +771,12 @@ ncclResult_t rcclHierarchicalAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, ui
   return ncclSuccess;
 }
 
+static void rcclAlltoAllFallback(struct ncclComm* comm, struct rcclCollDecision* decision) {
+  decision->algo = RCCL_DIRECT_ALLTOALL;
+  decision->protocol = NCCL_PROTO_SIMPLE;
+  decision->nMaxChannels = comm->p2pnChannels;
+}
+
 ncclResult_t rcclGetAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                              int collNetSupport, int nvlsSupport, int numPipeOps, int* algo, int* protocol,
                              int* maxChannels) {
@@ -792,9 +798,11 @@ ncclResult_t rcclGetAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t co
   // Send/Recv over the p2p channels, so report that shape. The backend-aware
   // answer (DDA / CE / pivot for these operands) comes from rcclGetCollImplInfo().
   if (coll == ncclFuncAlltoAll) {
-    *algo = rcclAddonAlgos_t::RCCL_DIRECT_ALLTOALL;
-    *protocol = NCCL_PROTO_SIMPLE;
-    *maxChannels = comm->p2pnChannels;
+    struct rcclCollDecision decision{};
+    rcclAlltoAllFallback(comm, &decision);
+    *algo = decision.algo;
+    *protocol = decision.protocol;
+    *maxChannels = decision.nMaxChannels;
     return ncclSuccess;
   }
   struct ncclTaskColl task = {};
@@ -816,20 +824,6 @@ ncclResult_t rcclGetAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t co
 static ncclResult_t rcclRingFallback(struct ncclComm* comm, const void* sendbuff, void* recvbuff, ncclFunc_t func,
                                      size_t count, ncclDataType_t datatype, bool query,
                                      struct rcclCollDecision* decision, uint32_t* threadsPerBlock);
-
-// Decisions that still run when collectives.cc diverts a call to ncclEnqueueCheck.
-static bool rcclEnqueueRunsDecision(int algo) {
-  if (algo < NCCL_NUM_ALGORITHMS || rcclEnqueueSetupNeedsSwitch(algo)) return true;
-  switch (algo) {
-  case RCCL_SYMMETRIC:
-  case RCCL_SYMMETRIC_TDM:
-  case RCCL_CE_REGISTERED:
-  case RCCL_CE_SCRATCH:
-    return true;
-  default:
-    return false;
-  }
-}
 
 ncclResult_t rcclGetCollImplInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                                  ncclRedOp_t op, const void* sendbuff, void* recvbuff, int graphCapturing, int* algo,
@@ -859,15 +853,10 @@ ncclResult_t rcclGetCollImplInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_
       NCCLCHECK(rcclSelectAlltoAll(comm, sendbuff, recvbuff, (size_t)count, dataType, /*stream=*/nullptr,
                                    /*query=*/true, /*graphCapturingHint=*/capturing, &decision));
     }
-    // Check mode plans the plain kernel for backends ncclEnqueueCheck ignores; suspended/revoked comms never plan.
-    const bool divertPlans = comm->checkMode != ncclCheckModeDefault &&
-                             !__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE) && !ncclCommIsSuspended(comm);
-    if (divertPlans && !rcclEnqueueRunsDecision(decision.algo)) {
+    if (rcclCollectiveEnqueueWillPlan(comm) && !rcclEnqueueRunsDecision(coll, decision.algo)) {
       if (coll == ncclFuncAlltoAll) {
         // taskAppend() splits AlltoAll into per-peer Send/Recv over the p2p channels.
-        decision.algo = rcclAddonAlgos_t::RCCL_DIRECT_ALLTOALL;
-        decision.protocol = NCCL_PROTO_SIMPLE;
-        decision.nMaxChannels = comm->p2pnChannels;
+        rcclAlltoAllFallback(comm, &decision);
       } else {
         NCCLCHECK(rcclRingFallback(comm, sendbuff, recvbuff, coll, (size_t)count, dataType, /*query=*/true,
                                    &decision, /*threadsPerBlock=*/nullptr));
@@ -879,9 +868,9 @@ ncclResult_t rcclGetCollImplInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_
     return ncclSuccess;
   }
 
-  // Broadcast: report DDA when picked, else the generic query below. Check-mode, suspended and
-  // revoked comms always enqueue, so they skip the selector like ncclBroadcast_impl does.
-  if (coll == ncclFuncBroadcast && !rcclCollectiveMustUseEnqueuePath(comm)) {
+  // Broadcast uses the same planning gate as the other collectives. Suspended
+  // and revoked communicators never plan, so they keep the selector's answer.
+  if (coll == ncclFuncBroadcast && !rcclCollectiveEnqueueWillPlan(comm)) {
     struct rcclCollDecision decision;
     NCCLCHECK(rcclSelectBroadcast(comm, (size_t)count, dataType, /*root=*/0, /*query=*/true, &decision));
     if (decision.algo >= NCCL_NUM_ALGORITHMS) {
@@ -3059,9 +3048,7 @@ ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, voi
   // Direct, so it is named that way rather than Ring. The ring/tree tuning model
   // has no AllToAll entry, so querying it would only invent an algorithm this
   // collective never runs.
-  decision->algo = RCCL_DIRECT_ALLTOALL;
-  decision->protocol = NCCL_PROTO_SIMPLE;
-  decision->nMaxChannels = comm->p2pnChannels;
+  rcclAlltoAllFallback(comm, decision);
   return rcclSelectDone("A2A", query, decision);
 }
 

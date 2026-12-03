@@ -330,6 +330,8 @@ bool rcclAlltoAllShouldTakeDdaPath(const struct ncclComm* comm, size_t totalByte
 // True when DDA / CE 2-shot / GIN-SDMA early-returns must yield to ncclEnqueueCheck
 // so NCCL_CHECK_MODE pointer checks and the suspend guard still run.
 bool rcclCollectiveMustUseEnqueuePath(struct ncclComm* comm);
+// True when the divert reaches planning rather than rejecting a suspended or revoked communicator.
+bool rcclCollectiveEnqueueWillPlan(struct ncclComm* comm);
 // Direct AllGather sets useDirect, and AlltoAll pivot/GDA enqueue a different
 // ncclInfo, before calling ncclEnqueueCheck. Diverting those drops the algorithm,
 // so they skip the divert. Every other selected path either already enqueues that
@@ -346,6 +348,17 @@ inline bool rcclEnqueueSetupNeedsSwitch(int algo) {
   default:
     return false;
   }
+}
+// CE scratch is consumed by taskAppend only for AllGather and AlltoAll.
+inline bool rcclEnqueueUsesCe(ncclFunc_t coll, int algo) {
+  return algo == RCCL_CE_REGISTERED ||
+         (algo == RCCL_CE_SCRATCH && (coll == ncclFuncAllGather || coll == ncclFuncAlltoAll));
+}
+
+// Decisions preserved when a collective is diverted to ncclEnqueueCheck.
+inline bool rcclEnqueueRunsDecision(ncclFunc_t coll, int algo) {
+  return algo < NCCL_NUM_ALGORITHMS || rcclEnqueueSetupNeedsSwitch(algo) ||
+         algo == RCCL_SYMMETRIC || algo == RCCL_SYMMETRIC_TDM || rcclEnqueueUsesCe(coll, algo);
 }
 // Suspend is in effect, or still queued, and no resume is pending. Shared by
 // the enqueue reject and the collective divert. mem_manager.cc's double-Suspend
