@@ -385,10 +385,13 @@ std::string_view attributeValue(std::string_view xml, std::string_view attribute
 }
 
 // Prefix every <testsuite name=...> and <testcase classname=...> in *xml* with *qualifier*.
+// CDATA sections (a failure's text) are copied as they are.
 std::string applyQualifier(std::string_view xml, std::string_view qualifier)
 {
     constexpr std::string_view kSuiteAttribute = "<testsuite name=\"";
     constexpr std::string_view kClassAttribute = "classname=\"";
+    constexpr std::string_view kCdataStart = "<![CDATA[";
+    constexpr std::string_view kCdataEnd = "]]>";
 
     const std::string insert = fmt::format("{}/", qualifier);
     std::string out;
@@ -397,7 +400,16 @@ std::string applyQualifier(std::string_view xml, std::string_view qualifier)
     while (pos < xml.size()) {
         const size_t suite = xml.find(kSuiteAttribute, pos);
         const size_t klass = xml.find(kClassAttribute, pos);
+        const size_t cdata = xml.find(kCdataStart, pos);
         const size_t hit = std::min(suite, klass);
+        if (cdata < hit) {
+            const size_t end = xml.find(kCdataEnd, cdata + kCdataStart.size());
+            const size_t after =
+                end == std::string_view::npos ? xml.size() : end + kCdataEnd.size();
+            out.append(xml.substr(pos, after - pos));
+            pos = after;
+            continue;
+        }
         if (hit == std::string_view::npos) {
             out.append(xml.substr(pos));
             break;

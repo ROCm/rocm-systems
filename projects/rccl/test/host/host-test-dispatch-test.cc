@@ -419,6 +419,42 @@ TEST(HostDispatchXmlMicrotest, CaseNameIsNotQualified)
     EXPECT_NE(qualified.find("name=\"Case\""), std::string::npos);
 }
 
+TEST(HostDispatchXmlMicrotest, TextInsideCdataIsNotQualified)
+{
+    // A failure message is the test's own text, written verbatim into CDATA; one that quotes
+    // gtest XML must come out as the test wrote it. Attribute values cannot hold the markers:
+    // gtest escapes their quotes.
+    const std::string body = "expected <testsuite name=\"X\"> with classname=\"Y\"";
+    const std::string qualified = applyQualifier(
+        "<testsuite name=\"Suite\"><testcase name=\"Case\" classname=\"Suite\">"
+        "<failure message=\"m\"><![CDATA[" + body + "]]></failure>"
+        "</testcase></testsuite>",
+        "Micro");
+    EXPECT_NE(qualified.find("<testsuite name=\"Micro/Suite\""), std::string::npos) << qualified;
+    EXPECT_NE(qualified.find("classname=\"Micro/Suite\""), std::string::npos) << qualified;
+    EXPECT_NE(qualified.find("<![CDATA[" + body + "]]>"), std::string::npos) << qualified;
+}
+
+TEST(HostDispatchXmlMicrotest, AttributesAfterACdataSectionAreStillQualified)
+{
+    const std::string qualified = applyQualifier(
+        "<testcase name=\"A\" classname=\"Suite\"><failure><![CDATA[classname=\"Z\"]]>"
+        "</failure></testcase><testcase name=\"B\" classname=\"Suite\"/>",
+        "Micro");
+    EXPECT_EQ(qualified,
+              "<testcase name=\"A\" classname=\"Micro/Suite\"><failure>"
+              "<![CDATA[classname=\"Z\"]]></failure></testcase>"
+              "<testcase name=\"B\" classname=\"Micro/Suite\"/>");
+}
+
+TEST(HostDispatchXmlMicrotest, AnUnterminatedCdataSectionIsCopiedVerbatim)
+{
+    // Only a truncated report has one; nothing after it is markup, so nothing is rewritten.
+    const std::string xml = "<testcase classname=\"S\"><failure><![CDATA[classname=\"Z\"";
+    EXPECT_EQ(applyQualifier(xml, "Micro"),
+              "<testcase classname=\"Micro/S\"><failure><![CDATA[classname=\"Z\"");
+}
+
 // ── parseChildReport ────────────────────────────────────────────────
 
 // A minimal but structurally faithful child report.
