@@ -78,24 +78,28 @@ if(NOT GPU_TARGETS)
     OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_STRIP_TRAILING_WHITESPACE)
 
-  if(AMDGPU_ARCH_ERROR)
+  # A successful run may still write to stderr, so only the exit code decides.
+  set(AMDGPU_ARCH_LIST "")
+  if(AMDGPU_ARCH_RESULT EQUAL 0)
+    string(REPLACE "\n" ";" AMDGPU_ARCH_LIST "${AMDGPU_ARCH_OUTPUT}")
+    # rocm_agent_enumerator adds gfx000 entry
+    list(REMOVE_ITEM AMDGPU_ARCH_LIST "gfx000")
+  endif()
+
+  if(AMDGPU_ARCH_LIST)
+    set(GPU_TARGETS ${AMDGPU_ARCH_LIST} CACHE STRING "AMD GPU targets to compile for")
+  else()
     message(AUTHOR_WARNING
         " GPU_TARGETS was not set, and system GPU detection was unsuccsessful.\n \n"
-        " The amdgpu-arch tool failed:\n"
-        " Error: '${AMDGPU_ARCH_ERROR}'\n"
-        " Output: '${AMDGPU_ARCH_OUTPUT}'\n \n"
+        " The ${AMDGPU_ARCH} tool returned no usable GPU:\n"
+        " Exit code: '${AMDGPU_ARCH_RESULT}'\n"
+        " Output: '${AMDGPU_ARCH_OUTPUT}'\n"
+        " Error: '${AMDGPU_ARCH_ERROR}'\n \n"
 
         " As a result, --offload-arch will not be set for subsequent\n"
         " compilations, and the default architecture\n"
         " (gfx906 for dynamic build / gfx942 for static build) will be used\n"
         " for compiling device code in C++ language mode\n")
-  else()
-    # rocm_agent_enumerator adds gfx000 entry
-    string(REPLACE "gfx000\n" "" AMDGPU_ARCH_OUTPUT "${AMDGPU_ARCH_OUTPUT}")
-    if (NOT AMDGPU_ARCH_OUTPUT STREQUAL "")
-      string(REPLACE "\n" ";" AMDGPU_ARCH_OUTPUT ${AMDGPU_ARCH_OUTPUT})
-      set(GPU_TARGETS ${AMDGPU_ARCH_OUTPUT} CACHE STRING "AMD GPU targets to compile for")
-    endif()
   endif()
 endif()
 
