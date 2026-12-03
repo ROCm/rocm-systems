@@ -11557,6 +11557,25 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_GlobalCapBelowTwoPhaseMinimumDisable
   });
 }
 
+TEST(WrapMicrotestIsolated, SelectBroadcast_DisabledLLDoesNotMoveTheTwoPhaseWindow) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_DisabledLLDoesNotMoveTheTwoPhaseWindow", []() {
+    Bc2PhaseHooks hooks;
+    g_loadParam = [base = Bc2PhaseParams(-1, -1)](const char* env, int64_t def) -> int64_t {
+      if (std::strcmp(env, "RCCL_DDA_LL") == 0) return 0;
+      if (std::strcmp(env, "RCCL_DDA_LL_THRESHOLD") == 0) return kMiB;
+      return base(env, def);
+    };
+    for (const char* arch : {"gfx942", "gfx950"}) {
+      ncclComm* comm = MakeIpcBroadcastComm(arch);
+      EXPECT_EQ(kAlgoBcIpc, BroadcastAlgo(comm, 512 * kKiB));
+      EXPECT_EQ(kAlgoBcIpc, BroadcastAlgo(comm, kMiB));
+      EXPECT_EQ(NCCL_ALGO_RING, BroadcastAlgo(comm, 128 * kKiB));
+      comm->ddaIpcMemHandler = nullptr;
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
 TEST(WrapMicrotestIsolated, SelectBroadcast_ExplicitLLThresholdPrecedesTwoPhase) {
   RUN_ISOLATED_TEST("Wrap_SelectBroadcast_ExplicitLLThresholdPrecedesTwoPhase", []() {
     Bc2PhaseHooks hooks;
