@@ -227,3 +227,20 @@ TEST(RegisterVCndmaskB16W64, Arithmetic) {
       RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B |
           RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D);
 }
+
+TEST(RegisterVCndmaskB32W32, InPlaceAllOnes) {
+  const uint64_t max_cpu = rj_arith_init_cpu_flags() & RJ_ARITH_CPU_MASK;
+  for (uint64_t cpu = RJ_ARITH_CPU_BASELINE; cpu <= max_cpu; ++cpu) {
+    EXPECT_EQ(rj_arith_v_cndmask_b32_inplace_ones_w32(cpu, 0, nullptr), RJ_ARITH_SUCCESS);
+    for (uint32_t mask : {0xffffffffu, 0x80001001u, 0x55555555u}) {
+      uint32_t result[32];
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        result[lane] = 0x06a131e9u * lane;
+      }
+      ASSERT_EQ(rj_arith_v_cndmask_b32_inplace_ones_w32(cpu, mask, result), RJ_ARITH_SUCCESS);
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        EXPECT_EQ(result[lane], (mask >> lane & 1) ? UINT32_MAX : 0x06a131e9u * lane);
+      }
+    }
+  }
+}
