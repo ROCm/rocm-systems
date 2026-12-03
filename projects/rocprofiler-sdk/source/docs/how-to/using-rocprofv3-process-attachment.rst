@@ -253,6 +253,10 @@ Here are some important points to be noted while using dynamic process attachmen
 
 - The target process must be running and actively using GPU resources for meaningful profiling data.
 
+- Repeated attachment is supported only for regular dispatch ATT. Repeated ATT no-intercept, consecutive-kernel, and selected-region sessions are currently unsupported because their state cannot be reset safely between sessions.
+
+- Queues created through ``hsa_amd_queue_create`` are not currently intercepted for process attachment. Their application behavior is preserved, but GPU work submitted only through those queues is not profiled.
+
 - The profiler collects data for the entire remaining lifetime of the process or until the configured collection period expires. To learn how to configure the collection period, see :ref:`duration-specific`.
 
 - When attaching to a process tree, if attachment to an individual child process fails (for example, because it exited between enumeration and attach), the error is logged and attachment continues with the remaining processes.
