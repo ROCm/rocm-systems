@@ -64,6 +64,17 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `RDC_FI_GPU_MEMORY_CUR_BANDWIDTH` is N/A instead of 0 when the GPU reports no memory activity.
 
+- With `RDC_BULK_FETCH_ENABLED=true`, a failed read of one GPU's metrics no longer stops the bulk fetch of every GPU until RDC restarts; the fields of that GPU are read one by one for that update. A partition's `RDC_FI_GPU_CLOCK` and `RDC_FI_GPU_UTIL` are no longer the whole GPU's when the bulk fetch is enabled.
+
+- When a GPU's partition count cannot be read, so that the GPU counts as one partition, the partitions past the first are N/A for every field, as they were for `RDC_FI_GPU_CLOCK`. Their memory and activity fields reported values.
+  - With `RDC_BULK_FETCH_ENABLED=true`, the bulk fetch still reads their temperatures and power, as it does for every partition.
+
+- `RDC_FI_PCIE_TX` and `RDC_FI_PCIE_RX` are read again a second after a failed read, instead of staying N/A for 30 seconds.
+
+- `rdc_instance_profile_get()` sets the profile's `resource_type` to the resource asked for. It left whatever the caller's structure held.
+
+- RDC's log reports a field that fails to read with its AMD SMI status, and with the RDC status converted once, as `rdc.h` now documents for `rdc_field_value.status`. Some lines printed an RDC status as an AMD SMI one, or a status converted twice.
+
 - `rdci group -l` lists 64 groups, the most RDC holds; it reported `The max limit reached`.
 
 - `rdc_job_get_stats()` and `rdc_policy_get()` with `rdcd` no longer report more GPUs, processes, or policies than the `rdcd` reply carries, or read past the entries it carries.
@@ -88,6 +99,14 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - The node topology check of `rdci diag` reports the link weight between each pair of GPUs in the group. It reported each GPU's weight to itself.
 
 - Opening or stopping an RDC handle no longer crashes the process when another handle is in use, and concurrent `rdc_connect()` calls no longer fail at random.
+
+- An idle `rdcd`, or RDC in embedded mode, no longer checks for field updates every millisecond.
+
+- `rdc_shutdown()` before `rdc_stop_embedded()` no longer crashes the process.
+
+- `rdc_start_embedded()` and `rdc_connect()` return `RDC_ST_FAIL_LOAD_MODULE` when `librdc.so` or `librdc_client.so` comes from another RDC build and needs a function that is missing, instead of stopping the process when it first calls that function.
+
+- `rdcd` and RDC in embedded mode no longer crash when several clients or threads ask for background field updates at the same time, or start the first diagnostics at the same time.
 
 - Certificates signed with the RDC certificate authority setup in `authentication/openssl.cnf` can no longer sign other certificates. A certificate request could ask to become a signing certificate, and its holder could then create client and server certificates that `rdcd` and `rdci` trust.
   - If you signed requests that other people created, check the certificates in the `newcerts` directory of your CA for `CA:TRUE`. If you find one, create a new root certificate and reissue all certificates.
@@ -132,6 +151,15 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdcd` exits with an error when it cannot listen on its port, for example when another process uses the port, and the message asks whether `rdcd` is already running. It printed "Server listening" and then crashed.
 
 - `rdc_stop_embedded()` after `rdc_config_set()` no longer aborts with "terminate called without an active exception".
+
+- `rdci config --set` no longer reports success when the setting is rejected.
+  - An empty group, an unknown setting type, a power limit too large to apply and a clock limit of 0 or above 4294967295 MHz are rejected, and when one GPU of the group rejects a setting, the GPUs that already took it get their previous setting back. A clock limit that is put back keeps the group's limit of the other clock, and a GPU that rejects a clock limit goes back to the automatic performance level when the group has no clock limit.
+
+- `rdci config --clear` no longer stops at the first GPU it cannot reset. It resets the other GPUs of the group and reports the failure, and now also puts a GPU whose clock limit was its top frequency back to the automatic performance level.
+
+- `rdcd` now restores a configured clock limit that a GPU lost even when it cannot read that GPU's power cap.
+
+- `rdcd` no longer stops unexpectedly when configuration settings are set and cleared at the same time.
 
 - `rdcd` names the owner of a lock file that it cannot open, instead of reporting "Numerical result out of range". It no longer reports "Bad file descriptor" for a lock file that does not exist, and prints the path of a lock file that it cannot read.
 

@@ -409,6 +409,28 @@ install(
     COMPONENT ${TESTS_COMPONENT}
 )
 
+# rdc_config_tests: rdc_config_set(), rdc_config_get(), rdc_config_clear() and
+# the thread that re-applies the settings. It compiles RdcConfigSettingsImpl.cc
+# instead of linking librdc, so it needs no GPU; librdc_bootstrap provides the
+# logger.
+add_executable(
+    rdc_config_tests
+    ${SRC_DIR}/test_config.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcConfigSettingsImpl.cc
+)
+target_include_directories(
+    rdc_config_tests
+    PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${AMD_SMI_INCLUDE_DIR}
+)
+target_link_libraries(rdc_config_tests PRIVATE rdc_bootstrap GTest::gtest_main pthread)
+set_target_properties(rdc_config_tests PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib")
+add_test(NAME rdc_config_tests COMMAND rdc_config_tests)
+install(
+    TARGETS rdc_config_tests
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+    COMPONENT ${TESTS_COMPONENT}
+)
+
 # rdc_cache_bounds_tests: the retention limits of cached samples. It compiles
 # RdcCacheManagerImpl.cc instead of linking librdc, so it needs no GPU;
 # librdc_bootstrap provides the logger.
@@ -509,13 +531,18 @@ if(BUILD_PROFILER)
 endif()
 
 # rdc_field_values_tests: the field values RdcMetricFetcherImpl reads from the fake
-# AMD SMI (tests/fake_amdsmi). Compiles RdcMetricFetcherImpl.cc and the files it
-# needs from librdc, and links the fake, which provides every amdsmi call, instead
-# of amd_smi, so it needs neither librdc nor a GPU.
+# AMD SMI (tests/fake_amdsmi) and their statuses, the event counters RdcSmiLib starts,
+# the records RdcTelemetryModule makes and RdcPartitionImpl's instance profiles.
+# Compiles those files and the ones they need from librdc, and links the fake, which
+# provides every amdsmi call, instead of amd_smi, so it needs neither librdc nor a GPU.
 add_executable(
     rdc_field_values_tests
     ${SRC_DIR}/test_field_values.cc
     ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcMetricFetcherImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcPartitionImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcSmiDiagnosticImpl.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcSmiLib.cc
+    ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcTelemetryModule.cc
     ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/SmiUtils.cc
     ${PROJECT_SOURCE_DIR}/common/rdc_capabilities.cc
 )
