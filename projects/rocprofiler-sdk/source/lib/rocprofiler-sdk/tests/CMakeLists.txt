@@ -28,6 +28,7 @@ set(rocprofiler_lib_sources
     parse_gfx_target_version_test.cpp
     cu_bitmap_test.cpp
     buffer.cpp
+    code_object_vgpr_count.cpp
     contexts.cpp
     enum_string.cpp
     hsa.cpp
