@@ -722,6 +722,8 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
   //         (size_t)chunkSlices, nNonRoot, (int)gridDim.x, (int)gridDim.y, nwarps);
 
 
+  //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
+  //  printf("V1[%d]%s\n", selfRank, isRoot?"R":isRootSib?"S":"N");
   // =========================================================================
   // ROOT path
   // =========================================================================
@@ -744,18 +746,16 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("DP[%d] scatter_done, entering deferred_p1c\n", selfRank);
     // Deferred Phase 1c
-    if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     ddaDpxRootDeferredPhase1c(peerScratch, sendbuff, totalBytes,
                               nRanks, root, chunkSlices, st);
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__))
-    asm volatile("s_wait_storecnt 0x0" ::: "memory");
-#endif
 #if (defined(__gfx1250__) || defined(__gfx1250_strict__))
     asm volatile("s_wait_storecnt 0x0" ::: "memory");
 #endif
 
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("DP[%d] p1c_done, entering compPoll\n", selfRank);
+    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
+    //  printf("V1[%d]Rpoll\n", selfRank);
     ddaDpxCoRootCompletionPoll(peerScratch, selfRank, nNonRoot, minCoRoot,
                               nwarps, chunkSlices, params, st);
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
@@ -780,6 +780,8 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
 
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("DP[%d] SIB scatter_done, entering compPoll\n", selfRank);
+    //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
+    //  printf("V1[%d]Sdone\n", selfRank);
     // rootSib completion poll removed — rootSib finishes naturally
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("DP[%d] SIB_DONE\n", selfRank);
@@ -820,13 +822,14 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
                         selfRank, sibling, selfParity, selfChunkIdx,
                         nRanks, nwarps, chunkSlices, params, st);
 
-    //  printf("DP[%d] NR_DONE\n", selfRank);
+    ddaDpxNonRootCompletion(peerScratch, selfRank, root, st);
   }
 
   //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
   //  printf("DP[%d] FINAL\n", selfRank);
 
-  if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
+  //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
+  //  printf("V1[%d]F\n", selfRank);
 #if (defined(__gfx1250__) || defined(__gfx1250_strict__))
   asm volatile("s_wait_storecnt 0x0" ::: "memory");
 #endif
