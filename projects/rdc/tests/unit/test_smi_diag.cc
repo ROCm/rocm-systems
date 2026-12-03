@@ -751,6 +751,35 @@ TEST(SmiDiagParameters, SixtyFourGpusFitWhole) {
   for (uint32_t i = 0; i < 64; ++i) EXPECT_EQ(r->gpu_results[i].gpu_index, i);
 }
 
+TEST(SmiDiagParameters, ALongInfoTextIsCutAfterAWholeSentence) {
+  // A group holds at most 64 GPUs, whose text fits (above). A caller that passes more, here
+  // RDC_MAX_NUM_DEVICES GPUs with one crossed limit each, needs 4113 bytes: 127 sentences
+  // fit, but the 127th not with " (1 more not shown)" after it, so it goes too.
+  reset_fake(RDC_MAX_NUM_DEVICES);
+  for (int i = 0; i < RDC_MAX_NUM_DEVICES; ++i) {
+    set_temp(i, AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CURRENT, value(101));
+  }
+  auto r = parameters(first_gpus(RDC_MAX_NUM_DEVICES));
+  std::string want;
+  for (int i = 0; i < RDC_MAX_NUM_DEVICES - 2; ++i) {
+    want += (i == 0 ? "GPU " : " GPU ") + std::to_string(i) + ": 1 of " +
+            std::to_string(kLimitsPerHealthyGpu) + " limits crossed.";
+  }
+  want += " (2 more not shown)";
+  const std::string s = info(*r);
+  EXPECT_EQ(more_not_shown(s), 2) << s.substr(s.size() > 80 ? s.size() - 80 : 0);
+  EXPECT_EQ(s, want);
+  EXPECT_LE(s.size(), static_cast<size_t>(MAX_DIAG_MSG_LENGTH - 1));
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_WARN);
+  ASSERT_EQ(r->per_gpu_result_count, static_cast<uint32_t>(RDC_MAX_NUM_DEVICES));
+  for (uint32_t i = 0; i < RDC_MAX_NUM_DEVICES; ++i) {
+    EXPECT_EQ(r->gpu_results[i].gpu_index, i);
+    EXPECT_EQ(text(r->gpu_results[i].gpu_result.msg),
+              "Edge temperature 101 is at or above its maximum 100.")
+        << "GPU " << i;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Compute processes
 // ---------------------------------------------------------------------------

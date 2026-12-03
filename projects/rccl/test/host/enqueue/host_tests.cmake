@@ -71,7 +71,20 @@ set(_enq_sources
   ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/misc/argcheck.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc)
+# enqueue-test.cc includes every enqueue-test.d/*.inc, in name order, through this generated list.
+# CONFIGURE_DEPENDS re-runs the glob at build time, so adding a file needs no edit here.
+# configure_file() rewrites the list only when it changes, so unrelated reconfigures do not rebuild.
+file(GLOB _enq_cases CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/enqueue-test.d/*.inc")
+list(SORT _enq_cases)
+set(_enq_cases_text "")
+foreach(_enq_case IN LISTS _enq_cases)
+  string(APPEND _enq_cases_text "#include \"${_enq_case}\"\n")
+endforeach()
+set(_enq_cases_inc "${CMAKE_CURRENT_BINARY_DIR}/enqueue-test-cases.inc")
+file(WRITE "${_enq_cases_inc}.in" "${_enq_cases_text}")
+configure_file("${_enq_cases_inc}.in" "${_enq_cases_inc}" COPYONLY)
 set(_enq_defs
+  ENQUEUE_TEST_CASES_INC="${_enq_cases_inc}"
   RCCL_TEST_ENQUEUE_HOOKS
   # Per-symbol omissions from the shared nccl_stubs.cc; enqueue.cc itself
   # supplies both, so neither needs a replacement definition.
@@ -105,6 +118,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueMgmtTaskEnq mgmt-task-en
   SOURCES
     fakes/group_fakes.cc
     fakes/nccl_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/utils_fakes.cc)
 
 # TaskPrepScene.h resets every fake it drives, so each task_prep/ and task_sched/ binary links them all.
@@ -124,6 +138,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskPrep task_prep/task-
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
@@ -157,6 +172,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskPrepTaskClassify tas
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
@@ -184,6 +200,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskPrepTaskPretuning ta
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
@@ -211,6 +228,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskPrepTaskPosttuning t
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
@@ -241,6 +259,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskSched task_sched/tas
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc

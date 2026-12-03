@@ -43,18 +43,18 @@ Before writing new infrastructure, check these existing libraries:
   See the Code style section for the two `stderr` carve-outs.
 - **Bit manipulation** — `util/bit.h` and `util/bitfield.h` cover
   masks, extraction, insertion, and typed bitfield access.
-- **Data types** — `util/data_types.h` provides FP16/BF16/FP8/BF8/FP4/FP6
-  conversions. Extend it rather than adding ad-hoc converters.
-- **SIMD** — `util/simd.h` wraps `<experimental/simd>` with scalar
-  fallback. Add new SIMD primitives here, not inline in ISA execute bodies.
+- **Data types** — `util/data_types.h` provides FP16/BF16 storage conversions.
+  Instruction conversions belong in `lib/arith/`; independent test models for
+  FP8/BF8/FP4/FP6 belong in `tests/float_format_reference.h`.
+- **Register transport** — `util/simd.h` provides native-width raw lane blocks
+  and masked stores. ALU/matrix SIMD backends belong to `lib/arith/`; texture
+  sampling and memory-atomic semantics stay in rocjitsu.
 - **Intrusive list** — `util/intrusive_list.h` for linked data structures
   that need O(1) insert/erase without heap allocation per node.
 - **Arena allocator** — `util/arena_alloc.h` for fixed-size block pools.
 - **Expected failures** — Return `Result` or `FailureOr<T>` and accept a
   `DiagnosticEmitter` when the caller needs a reason. Its sink is non-owning
   and must not outlive its callable.
-- **Exceptions** — `util/except.h` for unrecoverable initialization,
-  configuration, and execution failures.
 - **Register sets** — `isa/register_set.h` for ISA-independent register
   file modeling (SGPR/VGPR/AccVGPR bitsets).
 - **Spill manager** — `code/patch/spill_manager.h` for scratch layout
@@ -93,14 +93,12 @@ Before writing new infrastructure, check these existing libraries:
   survive a log-groups-OFF build, and its signal-backtrace path must stay
   async-signal-safe (`rj_hsa_dbt_hooks.cpp` uses raw `::write`).
 - **Errors.** Expected failures such as a rejected instruction encoding return
-  `Result` or `FailureOr<T>` and optionally emit a diagnostic. Do not introduce
-  new exception use unless an existing code path requires it. Exceptions are
-  reserved for unrecoverable initialization, configuration, or execution
-  failures. The project plans to disable exceptions entirely in the future.
-  Do not throw exceptions in simulation hot paths (event handlers, instruction
-  execution, cache lookups). Do not add `try`/`catch` blocks unless you are at a
-  boundary that must translate an error (e.g., the C API layer). There is no
-  general exception safety guarantee unless explicitly documented.
+  `Result` or `FailureOr<T>` and optionally emit a diagnostic. C++ exceptions are
+  disabled in supported Linux builds. Use checked native APIs for expected
+  operating-system failures. Blocking operations that support native thread
+  exit register explicit pthread cleanup for their locks and owned state.
+  Diagnostic sinks and runtime callbacks must not throw. Preserve ownership,
+  cleanup, and the original failure when propagating results across threads.
 
 ## ISA codegen workflow
 
