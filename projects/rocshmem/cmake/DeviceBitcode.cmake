@@ -78,6 +78,20 @@ endif()
 set(BITCODE_GPU_ARCHS_FULL "${_BITCODE_FULL_LIST}" CACHE STRING
   "Full GPU arch strings with feature suffixes for device bitcode (e.g. gfx950:sramecc+:xnack-)")
 
+# Resolves a bare arch (gfx950) to its feature-suffixed form from
+# BITCODE_GPU_ARCHS_FULL (gfx950:sramecc+:xnack-), or to itself if none matches.
+function(rocshmem_bitcode_full_arch gpu_arch out_var)
+  set(_full "${gpu_arch}")
+  foreach(_candidate ${BITCODE_GPU_ARCHS_FULL})
+    string(REGEX REPLACE ":.*" "" _candidate_base "${_candidate}")
+    if("${_candidate_base}" STREQUAL "${gpu_arch}")
+      set(_full "${_candidate}")
+      break()
+    endif()
+  endforeach()
+  set(${out_var} "${_full}" PARENT_SCOPE)
+endfunction()
+
 # -fvisibility=default ensures extern "C" device API symbols remain
 # externally visible after llvm-link and clang backend compilation.
 # -fgpu-rdc mirrors the flag used to build librocshmem.a in src/CMakeLists.txt.
@@ -122,6 +136,10 @@ if(MPI_CXX_FOUND)
     list(APPEND BITCODE_COMPILE_FLAGS_BASE -I${mpi_include_dir})
   endforeach()
 endif()
+
+# Include paths alone, for other device-only compiles (e.g. test mocks).
+set(BITCODE_INCLUDE_FLAGS ${BITCODE_COMPILE_FLAGS_BASE})
+list(FILTER BITCODE_INCLUDE_FLAGS INCLUDE REGEX "^-I")
 
 # Core device sources (backend_bc.cpp is host-only; backend_bc_device.cpp provides
 # the device-side create_ctx/destroy_ctx dispatchers)
