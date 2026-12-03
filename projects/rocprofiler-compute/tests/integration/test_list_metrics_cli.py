@@ -120,9 +120,7 @@ def test_list_metrics_selected_blocks(binary_handler_analyze_rocprof_compute, ca
     assert return_code == 0
 
     output = capsys.readouterr().out
-    assert (
-        "\n2. System Speed-of-Light (alias: sol)\n2.1 System Speed-of-Light\n" in output
-    )
+    assert "\n2. System Speed-of-Light (alias: sol)\n2.1 GPU Speed-of-Light\n" in output
     (sol_row,) = [
         row_id
         for row_id in ViewRowIndex.for_arch("gfx950").rows_of("compute.valu_flops")
