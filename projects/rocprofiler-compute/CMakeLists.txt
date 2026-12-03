@@ -664,6 +664,14 @@ add_test(
 )
 
 add_test(
+    NAME test_ml_api_tracing_call_tree_walk
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_call_tree_walk.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/analyze/test_call_tree_walk.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
     NAME test_ml_api_tracing_output
     COMMAND
         ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_ml_api_tracing_output.xml
@@ -1382,6 +1390,7 @@ if(${ENABLE_COVERAGE})
         test_ml_api_tracing_trace_csv
         test_ml_api_tracing_pass_matching
         test_ml_api_tracing_call_tree
+        test_ml_api_tracing_call_tree_walk
         test_ml_api_tracing_output
         test_ml_api_tracing_selection
         test_ml_api_tracing_orchestrator

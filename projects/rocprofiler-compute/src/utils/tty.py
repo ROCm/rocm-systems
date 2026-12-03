@@ -5,7 +5,7 @@ import argparse
 import copy
 import textwrap
 from io import StringIO
-from typing import Any, Container, Dict, List, Optional, TextIO
+from typing import Any, Container, Dict, Iterable, List, Optional, TextIO
 
 import pandas as pd
 from rich.console import Console as RichConsole
@@ -180,10 +180,9 @@ def has_time_data(df: pd.DataFrame) -> bool:
     )
 
 
-def saved_report_text(runs: Dict[str, Any], path_attribute: str, report: str) -> str:
-    """Lines naming where analyze saved a report, read from the given attribute
-    of each run; empty when it saved none."""
-    paths = (getattr(workload, path_attribute, None) for workload in runs.values())
+def saved_report_text(paths: Iterable[Optional[str]], report: str) -> str:
+    """Lines naming where analyze saved a report, one per saved path; empty when
+    it saved none."""
     return "".join(
         f"\nInteractive {report} saved to {path}\n" for path in paths if path
     )
@@ -191,7 +190,9 @@ def saved_report_text(runs: Dict[str, Any], path_attribute: str, report: str) ->
 
 def _print_roofline_html_path(runs: dict[str, Any], output: Optional[TextIO]) -> None:
     """Print where analyze saved the interactive roofline HTML, if it did."""
-    text = saved_report_text(runs, "roofline_html_path", "roofline plot")
+    text = saved_report_text(
+        (workload.roofline_html_path for workload in runs.values()), "roofline plot"
+    )
     if text:
         print(text, file=output)
 
@@ -764,7 +765,8 @@ def show_all(
                     chart_width=_max_line_width(chart_output),
                 )
             panel_content += saved_report_text(
-                runs, "mem_chart_html_path", "memory chart"
+                (workload.mem_chart_html_path for workload in runs.values()),
+                "memory chart",
             )
 
         # Roofline printing is handled separately above in show_roofline.

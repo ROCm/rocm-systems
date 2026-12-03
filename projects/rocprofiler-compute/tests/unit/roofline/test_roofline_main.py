@@ -48,6 +48,7 @@ def make_roofline(**run_parameters: object) -> Roofline:
     parameters: Dict[str, object] = {
         "workload_dir": "",
         "device_id": 0,
+        "kernel_ids": [],
         "is_standalone": True,
     }
     parameters.update(run_parameters)

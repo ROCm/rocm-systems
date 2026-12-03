@@ -158,8 +158,11 @@ To print the block as tables instead of the diagram, use ``--debug-table-view``
 **Memory chart HTML:**
 
 When ``analyze`` shows the memory chart, it also writes the chart as a
-self-contained HTML page next to the workload, and prints the page's path below the
-chart, as in the preceding output. The page needs no network access. It shows:
+self-contained HTML page in the workload directory, and prints the page's path below
+the chart, as in the preceding output. It writes the page whenever the terminal draws
+the chart: for a single workload, on an architecture with a memory chart layout,
+without ``--debug-table-view``. The page replaces an earlier page of the same name.
+It needs no network access, and shows:
 
 * The chart for all kernels together, the same chart the terminal shows.
 * A kernel list. Click a kernel to show the chart ``analyze -k <id>`` shows for it;
@@ -172,8 +175,9 @@ profiled with ``--experimental --membw-analysis`` and the analysis includes bloc
 
 Hold Ctrl (Command on a Mac) and scroll to zoom, drag to pan, and double-click or
 use **Fit chart** to fit the chart in the window. **Export PNG** saves the chart as an
-image, and **Dark mode** switches the colors. With ``-k``, the file name ends with the
-kernel ids, as the roofline plot's does, for example ``mem_chart_gpu-0_0.html``.
+image, and **Dark mode** switches to a dark background with light text. With ``-k``,
+the file name ends with the kernel ids, as the roofline plot's does: ``-k 4 7 8``
+writes ``mem_chart_gpu-0_4_7_8.html``.
 
 **Empirical hierarchical roofline:**
 

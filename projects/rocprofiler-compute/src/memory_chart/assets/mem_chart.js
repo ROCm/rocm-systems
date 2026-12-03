@@ -293,18 +293,11 @@
     scheduleLayout();
   }
 
+  // The view lists the legend entries the terminal chart shows
   function showLegend() {
-    var used = {};
-    layout.blocks.forEach(function (block) {
-      (block.content || []).forEach(function (item) { used[item.category] = true; });
-    });
-    layout.arrows.forEach(function (arrow) { used[arrow.category] = true; });
-    used.stall = Object.keys(view.stalls).some(function (id) {
-      return view.stalls[id].length > 0;
-    });
     legend.replaceChildren();
     model.legend.forEach(function (entry) {
-      if (used[entry.category]) {
+      if (view.legend.indexOf(entry.category) >= 0) {
         legend.appendChild(element("span", "mem-cat-" + entry.category, entry.label));
       }
     });
