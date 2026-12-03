@@ -13,20 +13,22 @@ Look into `scripts/functional_tests/GDB_README` about an alternative technique t
 GPU debug info level
 --------------------
 
-rocSHMEM is built with `-fgpu-rdc`, so every executable links the device code of the whole library once per GPU target. Full device debug info (variable locations and types) roughly triples that device code and can push executables past the 2 GiB that x86-64 relocations can address (`relocation R_X86_64_PC32 out of range` at link time).
+rocSHMEM is built with `-fgpu-rdc`, so every executable links the device code of the whole library once per GPU target. Full device debug info (variable locations and types) roughly triples that device code and can push executables past the 2 GiB that x86-64 relocations can address (`relocation R_X86_64_PC32 out of range` at link time). This affects sanitizer builds with debug info for many GPU targets, such as TheRock's asan-debug, host-asan-debug and tsan presets.
 
 The `ROCSHMEM_DEVICE_DEBUG_INFO` option controls the *device* (GPU) debug info level whenever debug info is enabled; host debug info is never changed:
 
 | Value | Device debug info |
 |---|---|
-| `AUTO` (default) | `FULL` for `CMAKE_BUILD_TYPE=Debug`, `LINES` for any other build type |
+| `AUTO` (default) | `LINES` for sanitizer builds (ASAN or TSAN, any build type), `FULL` otherwise |
 | `FULL` | Whatever the build flags request (e.g. full `-g`) |
 | `LINES` | Line tables only (`-gline-tables-only`): file:line, function names and inlined frames |
 | `NONE` | No device debug info (`-g0`) |
 
-Debug info counts as enabled when `CMAKE_CXX_FLAGS`/`CMAKE_CXX_FLAGS_<BUILD_TYPE>` contain a debug flag (for example `RelWithDebInfo`, or `-g1` injected by a super-project) or when `ASAN=ON`. A build without debug info is not changed.
+A build counts as a sanitizer build when `ASAN=ON`, or when `CMAKE_CXX_FLAGS`/`CMAKE_CXX_FLAGS_<BUILD_TYPE>` contain a `-fsanitize=` flag naming `address` or `thread`. This is how super-projects such as TheRock enable sanitizers (`-fsanitize=address`, `-Xarch_host -fsanitize=address`, `-fsanitize=thread`) while leaving rocSHMEM's `ASAN` option `OFF`.
 
-Line tables are enough for device stack traces (including device ASAN reports), profiler source mapping, and `rocgdb` breakpoints, stepping and backtraces. To inspect device local variables and structures in `rocgdb`, build with `-DCMAKE_BUILD_TYPE=Debug` or pass `-DROCSHMEM_DEVICE_DEBUG_INFO=FULL`.
+Debug info counts as enabled when those flags contain a debug flag (for example `RelWithDebInfo`, or `-g1` injected by a super-project) or when `ASAN=ON`. A build without debug info is not changed.
+
+Line tables are enough for device stack traces (including device ASAN reports), profiler source mapping, and `rocgdb` breakpoints, stepping and backtraces. To inspect device local variables and structures in `rocgdb` in a sanitizer build, pass `-DROCSHMEM_DEVICE_DEBUG_INFO=FULL`; builds without a sanitizer keep full device debug info by default.
 
 How to use the address sanitizer (ASAN)
 ---------------------------------------
