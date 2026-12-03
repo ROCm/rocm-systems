@@ -19479,6 +19479,8 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
   }
 }
 
+// Cancellation witnesses from fixtures/float_dot/gfx1100_cases.h distinguish exact
+// numerics from Loose. RDNA3.5 uses the assumed RDNA3 model, not native captures.
 TEST(ArithBridgeTest, Gfx1150DotAcceptsStrictNumeric) {
   struct Case {
     std::array<uint32_t, 2> words;
@@ -19487,10 +19489,10 @@ TEST(ArithBridgeTest, Gfx1150DotAcceptsStrictNumeric) {
   const std::array<Case, 5> cases = {{
       {rdna3_5::build_vop3p(rdna3_5::kVDot2F32F16Vop3p,
                             {.vdst = 4, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3}),
-       0x3c003c00U, 0x3c003c00U, 0x3f800000U, 0x12345678U, 0x40400000U},
+       0x3c003c00U, 0x3c003c00U, 0xc0000000U, 0x12345678U, 0x34000000U},
       {rdna3_5::build_vop3p(rdna3_5::kVDot2F32Bf16Vop3p,
                             {.vdst = 4, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3}),
-       0x3f803f80U, 0x3f803f80U, 0x3f800000U, 0x12345678U, 0x40400000U},
+       0x3f803f80U, 0x3f803f80U, 0xc0000000U, 0x12345678U, 0x34000000U},
       {rdna3_5::build_vop3(rdna3_5::kVDot2F16F16Vop3,
                            {.vdst = 4, .src0 = 256, .src1 = 257, .src2 = 258}),
        0x3c003c00U, 0x3c003c00U, 0x00003c00U, 0x12345678U, 0x12344200U},
@@ -19502,8 +19504,8 @@ TEST(ArithBridgeTest, Gfx1150DotAcceptsStrictNumeric) {
        0x3c003c00U,
        0x3c003c00U,
        0U,
-       0x3f800000U,
-       0x40400000U},
+       0xc0000000U,
+       0x34000000U},
   }};
   for (uint32_t lanes : {32U, 64U}) {
     BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, lanes,

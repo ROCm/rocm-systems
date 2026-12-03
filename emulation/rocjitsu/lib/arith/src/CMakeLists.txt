@@ -40,6 +40,7 @@ add_library(
     compare/class.cpp
     compare/constant_compare.cpp
     compare/float_compare.cpp
+    compare/float_compare_gfx1150.cpp
     compare/float_compare_gfx908.cpp
     compare/float_compare_gfx10.cpp
     compare/float_compare_half_gfx10.cpp

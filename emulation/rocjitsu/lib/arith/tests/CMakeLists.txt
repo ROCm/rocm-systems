@@ -319,6 +319,7 @@ foreach(
         float_native_gfx10
         float_half_gfx10
         float_ordered
+        float_gfx1150
         float_unordered
 )
     set(target "rj_arith_compare_${family}_test")

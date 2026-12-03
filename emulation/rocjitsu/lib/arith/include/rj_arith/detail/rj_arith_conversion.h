@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+// RDNA3.5 conversion and packing callers use the unsuffixed RDNA3 entry points.
+// The gfx1100 numeric model is assumed for gfx1150/gfx1151; native captures are absent.
+
 // IWYU pragma: private, include "rj_arith/rj_arith.h"
 
 #ifndef RJ_ARITH_CONVERSION_H_
@@ -89,7 +92,7 @@ int rj_arith_v_pack_b32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *excp_flag_user);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 packing model; strict exact
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the RDNA3 packing model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_pack_b32_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
@@ -200,7 +203,7 @@ int rj_arith_v_cvt_pk_u8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c, uint32_t *excp_flag_user);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the RDNA3 numeric model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_u8_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
@@ -483,7 +486,7 @@ int rj_arith_v_cvt_norm_u16_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 packed normalized model;
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the RDNA3 packed normalized model;
 // strict exact stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
@@ -560,7 +563,7 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               uint32_t *excp_flag_user);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the RDNA3 numeric model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
@@ -626,7 +629,7 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               uint32_t *excp_flag_user);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the RDNA3 numeric model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
@@ -810,7 +813,7 @@ int rj_arith_v_cvt_pk_u8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c, uint32_t *excp_flag_user);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the RDNA3 numeric model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_u8_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
@@ -1274,7 +1277,7 @@ int rj_arith_v_cvt_f32_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, uint32_t *excp_flag_user);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 FP64 conversion model; strict
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the RDNA3 FP64 conversion model; strict
 // exact stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_f64_i32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a);
@@ -1566,7 +1569,7 @@ int rj_arith_v_cvt_floor_i32_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 FP32/integer conversion model;
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the RDNA3 FP32/integer conversion model;
 // strict exact stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_f32_i32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a);
@@ -2008,7 +2011,7 @@ int rj_arith_v_cvt_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, uint32_t *trapsts);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3/gfx942 FP16 conversion
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the RDNA3/gfx942 FP16 conversion
 // models; strict exact stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_f16_i16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
@@ -2075,7 +2078,7 @@ int rj_arith_v_cvt_norm_u16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a);
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the zero-extending unary normalized
+// Older CDNA (gfx908/gfx90a) and RDNA1/2 inherit the zero-extending unary normalized
 // model (the VM masks destination bytes on RDNA); strict exact stays unsupported pending
 // per-architecture captures.
 int rj_arith_v_cvt_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,

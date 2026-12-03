@@ -198,10 +198,13 @@ numeric-only; explicit reporting qualification is unchanged. Gfx1010/gfx1030
 FP16/FP32/FP64 comparisons classify their Compatibility CLAMP signaling
 inside rj-arith. The VM owns VCC/EXEC publication and trap delivery.
 
-Gfx1150 floating relational predicates share the unsuffixed RDNA 3 scalar/AVX2/
-AVX-512 comparison kernels on both waves, accepting strict bit-exact numeric mode
-(mode 2) on the basis of ISA identity with gfx1100 captures. Strict FP-status
-mode (mode 3) remains unsupported.
+Gfx1150 floating relational predicates retain their `_gfx1150` wrappers.
+Compatibility reports DX10_CLAMP-gated INVALID and reads constant-predicate inputs
+when needed for that status. DPP masks constrain operand reads and scoreboard
+dependencies. Mode 2 forwards to the shared RDNA3 scalar/AVX2/AVX-512 comparator
+without status reporting. RDNA3 equivalence is assumed for gfx1150/gfx1151;
+validation against gfx1100 captures is not native RDNA3.5 qualification.
+Strict FP-status mode (mode 3) remains unsupported.
 
 ## Scalar floating point
 
@@ -382,7 +385,8 @@ Gfx1010/gfx1030 FP16 relational comparisons now use the same shared CLAMP-only
 Compatibility status composition as native precisions, on both wave sizes.
 The VM preserves ignored VOP3 OPSEL and normalized SDWA source halves. F/T
 predicates, including CMPX F/T, accept strict FP-status mode; other predicates
-reject it. Gfx1150 shares the unsuffixed RDNA 3 comparison contract.
+reject it. Gfx1150 retains its Compatibility signaling wrapper around the
+unsuffixed RDNA3 numeric comparator, as described above.
 
 ## Older Radeon FP64 arithmetic
 

@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Gfx1150 floating comparisons share RDNA 3's exact unsuffixed comparators,
-// including constant predicates, selected FP16 halves, sparse EXEC and CMPX.
+// Gfx1150 floating comparisons retain DX10_CLAMP-gated INVALID, including
+// constant predicates, selected FP16 halves, sparse EXEC and CMPX's EXEC result.
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
@@ -97,7 +97,9 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
                 EXPECT_EQ(wave->exec(), opcode == f.cmpx ? expected : exec_mask);
                 EXPECT_EQ(wave->vcc(), full_exec_mask);
                 EXPECT_TRUE(wave->read_scc());
-                EXPECT_EQ(wave->trapsts(), 0x100U);
+                const bool invalid = semantics == amdgpu::ArithmeticSemantics::Compatibility &&
+                                     !dx10 && ((exec_mask & 1) || (clamp && (exec_mask & 2)));
+                EXPECT_EQ(wave->trapsts(), invalid ? 0x101U : 0x100U);
               }
             }
           }
