@@ -8,6 +8,7 @@ import pytest
 
 from memory_chart.loader import Layouts, PanelConfigs
 from memory_chart.mem_chart_html import MODEL_ID, chart_view, mem_chart_document
+from memory_chart.render import LEGEND_ENTRIES
 from memory_chart.units import panel_units
 
 MEMORY_CHART_ARCHS = common.memory_chart_archs()
@@ -15,7 +16,8 @@ MEMORY_CHART_ARCHS = common.memory_chart_archs()
 
 @pytest.mark.parametrize("arch", MEMORY_CHART_ARCHS)
 def test_page_shows_what_the_terminal_chart_shows(arch):
-    """Every value and stall on the page reads as in the terminal chart."""
+    """Every value, stall and legend entry on the page reads as in the terminal
+    chart."""
     values = common.memory_chart_values(arch)
     layout = Layouts.for_arch(arch)
     level = next((b.stall_level for b in layout.blocks() if b.stall_level), None)
@@ -31,6 +33,9 @@ def test_page_shows_what_the_terminal_chart_shows(arch):
     assert len(stalls) == (1 if level else 0)
     for stall in stalls:
         assert f"[!] {stall['label']} {stall['text']}" in terminal
+    legend = terminal.splitlines()[-1]
+    shown = [key for _, label, key in LEGEND_ENTRIES if label in legend]
+    assert view["legend"] == shown
 
 
 def test_page_shows_guidance_or_the_status_line_as_the_terminal_does():

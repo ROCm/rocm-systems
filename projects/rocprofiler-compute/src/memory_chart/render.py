@@ -513,16 +513,21 @@ class MemChart:
         if self.layout.below is not None:
             sections += ["", self._attached(self.layout.below, above=False)]
 
-        categories = {a.category for a in self.layout.arrows}
-        categories |= {item.category for b in self.layout.blocks() for item in b.items}
-        sections += [
-            "",
-            _legend(
-                include_atomic="atomic" in categories,
-                include_stall="stall" in categories or any(self.stalls.values()),
-            ),
-        ]
+        categories = legend_categories(self.layout, any(self.stalls.values()))
+        sections += ["", _legend(categories)]
         return Group(*sections)
+
+
+def legend_categories(layout: Layout, has_stalls: bool) -> List[str]:
+    """Legend entries a chart shows, by category: Atomic only when the layout has
+    atomic traffic, and Stall only when it has stall items or a stall is active."""
+    categories = {a.category for a in layout.arrows}
+    categories |= {item.category for b in layout.blocks() for item in b.items}
+    shown = {
+        "atomic": "atomic" in categories,
+        "stall": "stall" in categories or has_stalls,
+    }
+    return [key for _, _, key in LEGEND_ENTRIES if shown.get(key, True)]
 
 
 # ---------------------------------------------------------------------------
@@ -534,16 +539,11 @@ def _colored(text: str, color: str) -> str:
     return f"[{color}]{text}[/{color}]"
 
 
-def _legend(*, include_atomic: bool, include_stall: bool) -> str:
-    skip = {
-        k
-        for k, keep in (("atomic", include_atomic), ("stall", include_stall))
-        if not keep
-    }
+def _legend(categories: List[str]) -> str:
     items = [
         f"{_colored(symbol, COLORS[key])} {label}"
         for symbol, label, key in LEGEND_ENTRIES
-        if key not in skip
+        if key in categories
     ]
     return f"[dim]Legend:[/dim] {'  '.join(items)}"
 
