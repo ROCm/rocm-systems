@@ -86,7 +86,9 @@ even when its ABI cannot be instrumented. Fixed LDS allocation alone is not a
 proof: FLAT accesses can address LDS, and incomplete control flow, calls,
 indirect transfers, or unclassified memory operations prevent certification.
 Barriers alone do not require LDS probes. Execution tracing always requires
-boundary probes and does not use this LDS-specific exemption.
+boundary probes and does not use this LDS-specific exemption. Applicability
+and qualification share one parsed image across requested entries. The
+aggregate image-copy budget applies to the entries passed to lowering.
 
 Entries have three preparation dispositions: `instrumented`,
 `no_probes_needed`, and `blocked`. A blocked entry remains native and

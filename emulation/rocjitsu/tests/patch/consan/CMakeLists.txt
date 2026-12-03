@@ -228,6 +228,14 @@ if(TARGET consan_original_fixtures)
             ${RJ_CONSAN_TEST_ARTIFACT_ROOT}
     )
     add_test(
+        NAME ConSanPrepareCli.DebugDataDoesNotCountPerRequestedEntry
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/prepare_cli_debug_budget_test.py
+            $<TARGET_FILE:rj_consan_prepare> ${AMDCXX}
+            ${ROCM_PATH}/lib/llvm/bin/ld.lld ${RJ_CONSAN_TEST_ARTIFACT_ROOT}
+    )
+    add_test(
         NAME ConSanPrepareCli.RejectNonExecutableOriginalBeforePublication
         COMMAND
             ${Python3_EXECUTABLE} -B

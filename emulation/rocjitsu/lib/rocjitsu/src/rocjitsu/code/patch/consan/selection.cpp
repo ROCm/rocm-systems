@@ -171,12 +171,6 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
       automatic_entries.push_back(entry.binding.name);
     entries = automatic_entries;
   }
-  if (original.size() > limits.image_bytes / entries.size()) {
-    error = {.code = InputErrorCode::ResourceLimit,
-             .text_offset = {},
-             .message = "selected input copies exceed bounded image analysis budget"};
-    return Result::failure();
-  }
   for (const std::string_view entry : entries) {
     if (std::ranges::find(inventory.value().entries, entry, [](const ImageEntryFacts &facts) {
           return facts.binding.name;
@@ -195,43 +189,47 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
                               .entries = {},
                               .artifact = std::nullopt};
   std::vector<std::string_view> selected;
-  for (const std::string_view name : entries) {
-    const std::vector<ImageEntryFacts>::const_iterator binding =
-        std::ranges::find(inventory.value().entries, name,
-                          [](const ImageEntryFacts &facts) { return facts.binding.name; });
-    EntryPreparation entry = {
-        .entry = std::string(name), .key = binding->key, .instrumented = false, .reason = {}};
-    if (scope != ScopeKind::ExecutionTrace) {
-      const FailureOr<std::optional<NoProbesNeededProof>> applicability =
-          inspect_no_lds_memory(original, target, binding->key, error);
-      if (applicability.failed())
-        return Result::failure();
-      if (applicability.value()) {
-        entry.no_probes_needed = applicability.value();
-        entry.stage = PreparationStage::Applicability;
-        entry.reason.message = "closed reachable code has no LDS memory accesses";
-        util::Logger::consan("no LDS probes needed for entry ", name);
-        result.entries.push_back(std::move(entry));
-        continue;
-      }
+  {
+    const FailureOr<InputImage> input = InputImage::parse(original, target, error, limits);
+    if (input.failed()) {
+      return Result::failure();
     }
-    InputError reason;
-    const FailureOr<InputProgram> program =
-        build_image_entry_program(original, target, name, reason, {}, flat_policy, scope);
-    if (program.failed()) {
-      if (!unsupported_entry(reason.code)) {
-        error = std::move(reason);
-        return Result::failure();
+    for (const std::string_view name : entries) {
+      const std::vector<ImageEntryFacts>::const_iterator binding =
+          std::ranges::find(inventory.value().entries, name,
+                            [](const ImageEntryFacts &facts) { return facts.binding.name; });
+      EntryPreparation entry = {
+          .entry = std::string(name), .key = binding->key, .instrumented = false, .reason = {}};
+      if (scope != ScopeKind::ExecutionTrace) {
+        const FailureOr<std::optional<NoProbesNeededProof>> applicability =
+            input.value().inspect_no_lds_memory(binding->key, error);
+        if (applicability.failed())
+          return Result::failure();
+        if (applicability.value()) {
+          entry.no_probes_needed = applicability.value();
+          entry.stage = PreparationStage::Applicability;
+          entry.reason.message = "closed reachable code has no LDS memory accesses";
+          util::Logger::consan("no LDS probes needed for entry ", name);
+          result.entries.push_back(std::move(entry));
+          continue;
+        }
       }
-      entry.reason = std::move(reason);
-      util::Logger::consan("retaining native entry ", name, ": ", entry.reason.message);
-    } else {
-      entry.instrumented = true;
-      entry.stage = PreparationStage::Lowering;
-      selected.push_back(name);
-      util::Logger::consan("qualified entry ", name);
+      InputError reason;
+      if (input.value().qualify_entry(name, reason, flat_policy, scope).failed()) {
+        if (!unsupported_entry(reason.code)) {
+          error = std::move(reason);
+          return Result::failure();
+        }
+        entry.reason = std::move(reason);
+        util::Logger::consan("retaining native entry ", name, ": ", entry.reason.message);
+      } else {
+        entry.instrumented = true;
+        entry.stage = PreparationStage::Lowering;
+        selected.push_back(name);
+        util::Logger::consan("qualified entry ", name);
+      }
+      result.entries.push_back(std::move(entry));
     }
-    result.entries.push_back(std::move(entry));
   }
   if (!selected.empty()) {
     FailureOr<PreparedImageArtifact> artifact = prepare_image(
