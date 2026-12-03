@@ -1307,6 +1307,18 @@ intended for debugging and development purposes.
     * - **Environment variable**
       - **Values**
 
+    * - | ``RCCL_CHEAP_POST_SEND_FENCE_OFF``
+        | Controls the cheaper post-send fence in Simple kernels. It requires
+          cache-bypassing memory operations. Builds without 128-bit global
+          memory builtins restrict it to unregistered collectives. Set before
+          process startup.
+      - | ``0``: Architecture default; enabled on gfx942 and gfx1250,
+          disabled on gfx950 (default).
+        | ``1``: Use the full system fence.
+        | ``2``: Enable the cheaper fence when the build supports the required
+          cache-bypassing operations.
+        | LL128 uses this setting only on gfx1250.
+
     * - | ``CUDA_LAUNCH_BLOCKING``
         | Controls CUDA kernel launch blocking behavior.
       - | ``0``: Non-blocking launches
