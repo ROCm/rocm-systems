@@ -59,6 +59,7 @@ on:
       - 'projects/rdc/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc'
       - 'projects/rdc/python_binding/rdc_bootstrap.py'
       - 'projects/rdc/tests/fake_amdsmi/**'
+      - 'projects/rdc/tests/unit/CMakeLists.txt'
       - 'projects/rdc/tests/unit/test_field_values.cc'
       - 'projects/rdc/tests/ci/fake_gpu_golden.py'
       - 'projects/rdc/tests/ci/test_fake_gpu_not_available.py'

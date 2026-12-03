@@ -1761,6 +1761,9 @@ def test_g11_skips_only_a_first_read_that_warms_up_the_same_way_in_both_base_run
     head[0] = ("P0", "RDC_FI_A", 0, "7")
     changed, _ = gates._probe_diffs(run(log(*warm, *grow1), log(*warm, *grow2), log(*head)))
     assert changed == [("P0", "RDC_FI_A", "0"), ("P0", "RDC_FI_B", "0")]
+    # So does a first read the change did not print, with its later read missing too.
+    changed, _ = gates._probe_diffs(run(log(*warm, *grow1), log(*warm, *grow2), log(*head[2:])))
+    assert ("P0", "RDC_FI_A", "0") in changed
 
 
 def test_g11_lets_an_asynchronous_first_read_finish_at_any_time():
@@ -1794,8 +1797,8 @@ def test_g11_lets_an_asynchronous_first_read_finish_at_any_time():
     runs = run(log(done, later), log(done, later), log(done, ("P1", "RDC_FI_PCIE_RX", 0, "42")))
     assert gates._probe_diffs(runs, asynchronous)[0] == [("P1", "RDC_FI_PCIE_RX", "0")]
     # A first read that failed with another status is not one still running: an AMD SMI
-    # error (RDC_ST_SMI_ERROR, 2) or a missing GPU (RDC_ST_NOT_FOUND, 6).
-    for status in (2, 6):
+    # error (RDC_ST_UNKNOWN_ERROR, printed as -1) or a missing GPU (RDC_ST_NOT_FOUND, 6).
+    for status in (-1, 6):
         failed = ("P0", "RDC_FI_PCIE_RX", status, "0")
         for base in (done, queued):
             runs = run(log(base, later), log(base, later), log(failed, later))
