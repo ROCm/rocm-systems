@@ -143,6 +143,37 @@ make_buffer_resource(const void* base, uint32_t num_bytes) {
   return rsrc;
 }
 
+// Single 128-bit system-scope global access; __scoped_atomic_* has no 16-byte
+// form. av_* is also in upstream LLVM, global_* is AMD-only.
+#if defined(__HIP_DEVICE_COMPILE__) &&                                              \
+    ((__has_builtin(__builtin_amdgcn_av_load_b128) &&                               \
+      __has_builtin(__builtin_amdgcn_av_store_b128)) ||                             \
+     (__has_builtin(__builtin_amdgcn_global_load_b128) &&                           \
+      __has_builtin(__builtin_amdgcn_global_store_b128)))
+#define ROCSHMEM_HAS_B128_SYS 1
+
+using u32x4_t = uint32_t __attribute__((ext_vector_type(4)));
+using global_u32x4_t = __attribute__((address_space(1))) u32x4_t;
+
+__device__ __forceinline__ u32x4_t load_b128_sys(const void* src) {
+#if __has_builtin(__builtin_amdgcn_av_load_b128)
+  return __builtin_amdgcn_av_load_b128((global_u32x4_t*)src, __MEMORY_SCOPE_SYSTEM);
+#else
+  return __builtin_amdgcn_global_load_b128((global_u32x4_t*)src, "");
+#endif
+}
+
+__device__ __forceinline__ void store_b128_sys(void* dst, u32x4_t val) {
+#if __has_builtin(__builtin_amdgcn_av_store_b128)
+  __builtin_amdgcn_av_store_b128((global_u32x4_t*)dst, val, __MEMORY_SCOPE_SYSTEM);
+#else
+  __builtin_amdgcn_global_store_b128((global_u32x4_t*)dst, val, "");
+#endif
+}
+#else
+#define ROCSHMEM_HAS_B128_SYS 0
+#endif
+
 // Byte-layout helper for decomposing/composing a 16-byte value into two
 // 64-bit halves (see AsmAccess below).
 struct Uint128Halves {
@@ -164,17 +195,21 @@ struct AsmAccess {
                 "AsmAccess only supports 1/2/4/8/16-byte types");
   using type = T;
 
-  // No native 128-bit atomic exists, so a 16-byte T is split into two
-  // 64-bit atomic halves.
+  // Without ROCSHMEM_HAS_B128_SYS, a 16-byte T is split into two 64-bit atomics.
   static __device__ __forceinline__ type load(void* src) {
     if constexpr (LoadPolicy == CachePolicy::Standard) {
       return *reinterpret_cast<type*>(src);
+#if ROCSHMEM_HAS_B128_SYS
+    } else if constexpr (sizeof(T) == 16) {
+      return __builtin_bit_cast(type, load_b128_sys(src));
+#else
     } else if constexpr (sizeof(T) == 16) {
       auto* halves = reinterpret_cast<uint64_t*>(src);
       Uint128Halves h{
           atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves),
           atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves + 1)};
       return __builtin_bit_cast(type, h);
+#endif
     } else {
       return atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(
           reinterpret_cast<const type*>(src));
@@ -184,11 +219,16 @@ struct AsmAccess {
   static __device__ __forceinline__ void store(void* dst, type val) {
     if constexpr (StorePolicy == CachePolicy::Standard) {
       *reinterpret_cast<type*>(dst) = val;
+#if ROCSHMEM_HAS_B128_SYS
+    } else if constexpr (sizeof(T) == 16) {
+      store_b128_sys(dst, __builtin_bit_cast(u32x4_t, val));
+#else
     } else if constexpr (sizeof(T) == 16) {
       Uint128Halves h = __builtin_bit_cast(Uint128Halves, val);
       auto* halves = reinterpret_cast<uint64_t*>(dst);
       atomic::store_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves, h.lo);
       atomic::store_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves + 1, h.hi);
+#endif
     } else {
       atomic::store_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(
           reinterpret_cast<type*>(dst), val);
