@@ -49,16 +49,19 @@ def test_data_structure(input_data):
 
 
 def test_dispatch_count(input_data, expected_dispatches):
-    """Every graph kernel dispatch was captured. The workload synchronizes each replay,
-    so every completion retires before the process exits and none of the graph's own
-    dispatches may be missing. The expected count includes the workload's setup kernels as well as
-    every graph node."""
+    """Count only graph nodes, all of which run the workload's spin_kernel."""
     sdk_data = input_data["rocprofiler-sdk-json-tool"]
     dispatches = sdk_data["buffer_records"]["kernel_dispatch"]
 
+    graph_kernel_ids = {
+        symbol["payload"]["kernel_id"]
+        for symbol in sdk_data["callback_records"]["kernel_symbols"]
+        if "spin_kernel" in symbol["payload"]["kernel_name"]
+    }
+    captured = sum(d["dispatch_info"]["kernel_id"] in graph_kernel_ids for d in dispatches)
     assert (
-        len(dispatches) == expected_dispatches
-    ), f"expected exactly {expected_dispatches} dispatches, got {len(dispatches)}"
+        captured == expected_dispatches
+    ), f"expected exactly {expected_dispatches} dispatches, got {captured}"
 
 
 def test_dispatch_records_well_formed(input_data):

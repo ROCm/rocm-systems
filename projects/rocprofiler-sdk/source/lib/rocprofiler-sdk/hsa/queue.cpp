@@ -206,15 +206,13 @@ get_dispatch_time_impl(hsa_agent_t                        _agent,
                        hsa_signal_t                       _signal,
                        hsa_amd_profiling_dispatch_time_t* _time)
 {
-    // Cached timing is invalid after profiler finalization and must not fall through to stale data.
-    if(registration::get_fini_status() > 0) return HSA_STATUS_ERROR_NOT_INITIALIZED;
-
-    if(auto* _map = get_dispatch_time_map(); _map && _time)
+    auto* _map = registration::get_fini_status() > 0 ? nullptr : get_dispatch_time_map();
+    if(_map && _time)
     {
         auto _status = std::optional<hsa_status_t>{};
         _map->rlock([&](const dispatch_time_map_t& _data) {
             auto itr = _data.find(_signal.handle);
-            if(itr == _data.end()) return;
+            if(itr == _data.end() || itr->second.agent.handle != _agent.handle) return;
 
             const auto& _entry = itr->second;
             if(_entry.pending_signal.handle != 0)
