@@ -449,6 +449,7 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_OrdinaryPlanIsBudgetedInWorkgroups) {
   scene.ExpectWarpSpeedMode(false);
   // 224 wave-channels are 56 workgroups: the three per-task caps do not add up to 168.
   EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(18, scene.tasks[0].channelHi);
   EXPECT_EQ(55, scene.tasks[2].channelHi);
   for (ncclTaskColl const& task : scene.tasks) EXPECT_EQ(56, task.nMaxChannels);
 }
@@ -478,6 +479,7 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_MixedPlanCountsWarpSpeedCapsInWorkgrou
   scene.ExpectWarpSpeedMode(false);
   // 128 wave-channels are 32 workgroups: the caps add up to 96, above the 56 the pool allows.
   EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(18, scene.tasks[0].channelHi);
   EXPECT_EQ(55, scene.tasks[2].channelHi);
 }
 
@@ -489,6 +491,7 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_OrdinaryPlanKeepsLargestTaskCap) {
   EXPECT_EQ(3, scene.ScheduleAndFinish());
   scene.ExpectWarpSpeedMode(false);
   EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(31, scene.tasks[0].channelHi);
   EXPECT_EQ(95, scene.tasks[2].channelHi);
 }
 
