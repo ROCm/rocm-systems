@@ -17,9 +17,8 @@
 #include <hip_test_common.hh>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -158,41 +157,6 @@ void runLifecycle(Lifecycle mode, size_t cycles, bool verify = true) {
   }
 }
 
-#if defined(_WIN32) && HT_AMD
-// Loads the COMGR DLL named by HIP_TEST_COMGR_PATH, then runs the lifecycle. HIP loads COMGR itself
-// during initialization, so when the variable names the DLL HIP already uses (the usual layout),
-// this equals the plain case. COMGR-before-HIP load order needs a binary that delay-loads HIP.
-void runWithComgr(Lifecycle mode) {
-  const char* path = std::getenv("HIP_TEST_COMGR_PATH");
-  if (path == nullptr) HIP_SKIP_TEST("Set HIP_TEST_COMGR_PATH to an absolute amd_comgr.dll path.");
-  REQUIRE(std::strlen(path) > 3);
-  REQUIRE(((path[1] == ':' && (path[2] == '\\' || path[2] == '/')) ||
-           (path[0] == '\\' && path[1] == '\\')));
-  const char* name = path + std::strlen(path);
-  while (name > path && name[-1] != '\\' && name[-1] != '/') --name;
-  const bool alreadyLoaded = GetModuleHandleA(name) != nullptr;
-
-  struct Module {
-    HMODULE handle;
-    ~Module() {
-      if (handle != nullptr) CHECK(FreeLibrary(handle) != 0);
-    }
-  } module{LoadLibraryExA(path, nullptr,
-                          LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)};
-  INFO("COMGR path: " << path << "; loader error: " << GetLastError());
-  REQUIRE(module.handle != nullptr);
-  using GetVersion = void (*)(size_t*, size_t*);
-  auto getVersion =
-      reinterpret_cast<GetVersion>(GetProcAddress(module.handle, "amd_comgr_get_version"));
-  REQUIRE(getVersion != nullptr);
-  size_t major = 0, minor = 0;
-  getVersion(&major, &minor);
-  std::cout << "hipMemLifecycle: COMGR " << path << " version " << major << "." << minor
-            << (alreadyLoaded ? ", already loaded before this test" : ", loaded by this test")
-            << std::endl;
-  runLifecycle(mode, kCycles);
-}
-#endif
 }  // namespace
 
 /**
@@ -200,6 +164,8 @@ void runWithComgr(Lifecycle mode) {
  * ------------------------
  *    - 40 cycles of: reserve 16 GiB, create/map/set-access 32 x 16 MiB, write and verify a
  *      pattern, unmap, release, free the range. Crashes on affected runtimes.
+ *    - HIP loads COMGR itself during initialization, so COMGR is resident in every run and no
+ *      separate COMGR variant is needed.
  * ------------------------
  *    - unit/virtualMemoryManagement/hipMemLifecycle.cc
  * Test requirements
@@ -264,26 +230,6 @@ HIP_TEST_CASE(Unit_hipMemLifecycle_CumulativeAddressSpace) {
   runLifecycle(Lifecycle::Full, kCumulativeCycles, false);
   CTX_DESTROY();
 }
-
-#if defined(_WIN32) && HT_AMD
-/**
- * Test Description
- * ------------------------
- *    - The Full, ReserveOnly and ReuseReservation cases with the COMGR DLL named by
- *      HIP_TEST_COMGR_PATH loaded first. Skipped if the variable is not set.
- * ------------------------
- *    - unit/virtualMemoryManagement/hipMemLifecycle.cc
- * Test requirements
- * ------------------------
- *    - Device supports virtual memory management
- *    - HIP_VERSION >= 7.0
- */
-HIP_TEST_CASE(Unit_hipMemLifecycle_Full_Comgr) { runWithComgr(Lifecycle::Full); }
-HIP_TEST_CASE(Unit_hipMemLifecycle_ReserveOnly_Comgr) { runWithComgr(Lifecycle::ReserveOnly); }
-HIP_TEST_CASE(Unit_hipMemLifecycle_ReuseReservation_Comgr) {
-  runWithComgr(Lifecycle::ReuseReservation);
-}
-#endif
 
 /**
  * End doxygen group hipMemLifecycle.
