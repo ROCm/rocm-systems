@@ -86,6 +86,17 @@ protected:
     wire::write_u32(report, row(wave) + wire::kRowFinalSequence, std::max(final, sequence));
   }
 
+  void set_publication_sites() {
+    auto &facts = test::manifest(capture_.header);
+    facts.target = 1250;
+    facts.scope = ScopeKind::DevicePublication;
+    facts.entry.workgroup_id_scalar = kWorkgroupIdTtmp9Selector;
+    facts.publication = PublicationFacts{.atomic_offset = 52};
+    facts.sites[1].original_offset = 96;
+    capture_.executions.clear();
+    append_execution();
+  }
+
   void set_transpose_site(uint32_t target) {
     Manifest &facts = test::manifest(capture_.header);
     facts.target = target;
@@ -306,6 +317,68 @@ protected:
   util::StringDiagnostic error_;
   uint32_t stride_ = 0;
 };
+
+TEST_F(ConSanAnalysis, PublicationUncertaintyRequiresAnOverlappingPairAcrossTheAtomic) {
+  set_publication_sites();
+  access(0, 0, 1);
+  access(1, 0, 1);
+  access(1, 1, 2, 4);
+  auto &report = capture_.executions.front().report;
+  for (uint32_t wave = 0; wave < 2; ++wave) {
+    const size_t event = row(wave) + stride_ - kPublicationBytes;
+    wire::write_u32(report, event + wire::kPublicationCommit, wire::kPublicationRecorded);
+    wire::write_u32(report, event + wire::kPublicationMask, 1);
+    wire::write_u64(report, event + wire::kPublicationAddress, 0x1000);
+    wire::write_u32(report, event + wire::kPublicationOld, wave);
+    wire::write_u32(report, event + wire::kPublicationNew, wave + 1);
+    wire::write_u32(report, event + wire::kPublicationSequence, 1);
+    wire::write_u32(report, event + wire::kPublicationOccurrence, 1);
+  }
+  const auto independent = analyze();
+  ASSERT_TRUE(independent.succeeded()) << error_.message();
+  const auto &execution = independent.value().executions.front();
+  EXPECT_EQ(execution.publication_outcomes.size(), 2u);
+  EXPECT_EQ(execution.cross_wave_pairs, 1u);
+  EXPECT_EQ(execution.ordering_unresolved_pairs, 0u);
+  EXPECT_TRUE(execution.issues.empty());
+  EXPECT_FALSE(execution.ordering_uncertain);
+  EXPECT_TRUE(execution.coverage_complete);
+
+  // Move only the post-atomic read onto the peer's preceding write.
+  access(1, 1, 2, 0);
+  const auto overlapping = analyze();
+  ASSERT_TRUE(overlapping.succeeded()) << error_.message();
+  const auto &dependent = overlapping.value().executions.front();
+  EXPECT_EQ(dependent.cross_wave_pairs, 1u);
+  EXPECT_EQ(dependent.ordering_unresolved_pairs, 1u);
+  ASSERT_EQ(dependent.issues.size(), 1u);
+  EXPECT_EQ(dependent.issues.front().reason, "device_publication_ordering_unresolved");
+  EXPECT_TRUE(dependent.ordering_uncertain);
+  EXPECT_FALSE(dependent.coverage_complete);
+}
+
+TEST_F(ConSanAnalysis, LostPublicationKeepsIndependentFindingsAndRejectsInvalidOutcomes) {
+  set_publication_sites();
+  auto &facts = test::manifest(capture_.header);
+  access(0, 0, 1);
+  access(1, 0, 1);
+  access(1, 1, 2);
+  EXPECT_TRUE(plan_launch(facts, {{128, 1, 1}, {64, 1, 1}}, 128, 0).failed());
+  auto &report = capture_.executions.front().report;
+  const size_t event = row(0) + stride_ - kPublicationBytes;
+  for (uint32_t commit : {0u, wire::kPublicationOverflow, wire::kPublicationRecorded}) {
+    wire::write_u32(report, event + wire::kPublicationCommit, commit);
+    const auto analyzed = analyze();
+    ASSERT_TRUE(analyzed.succeeded()) << error_.message();
+    const auto &execution = analyzed.value().executions.front();
+    EXPECT_TRUE(execution.publication_outcomes.empty());
+    EXPECT_EQ(execution.cross_wave_pairs, 1u);
+    EXPECT_EQ(execution.ordering_unresolved_pairs, 1u);
+    EXPECT_EQ(execution.ordered_pairs, 0u);
+    EXPECT_EQ(execution.integrity_events, commit == wire::kPublicationRecorded ? 1u : 0u);
+    EXPECT_FALSE(execution.coverage_complete);
+  }
+}
 
 TEST_F(ConSanAnalysis, ARecordForAnExcludedCellCannotSupplyARaceEndpoint) {
   test::manifest(capture_.header).cell_selection = {.stride = 2, .offset = 1};
