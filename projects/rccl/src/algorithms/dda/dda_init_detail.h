@@ -81,14 +81,16 @@ inline size_t ddaFabricScratchSizing(int nRanks, int64_t overrideBytes, int64_t 
   return bytes;
 }
 
-// IPC scratch top down: LL region, staging banks 1 and 0 when banked, then the Simple / CE payload (ddaScratchBytes).
+// IPC scratch top down: LL region when ready, staging banks 1 and 0 when banked, then the Simple / CE payload.
 constexpr size_t kDdaIpcStagingBankBytes = size_t{8} << 20;  // larger in-kernel staging runs unbanked
+static_assert(kDdaIpcStagingBankBytes == dda::common::kDdaIpcLLRegionBytes,
+              "reclaiming the LL region must shift the staging-bank pair by exactly one candidate");
 static_assert(DDA_IPC_BUFFER_SIZE > dda::common::kDdaIpcLLRegionBytes + 2 * kDdaIpcStagingBankBytes,
               "the staging banks must leave IPC payload scratch");
 
-// Device peer table entries: scratch bases, LL region bases (ddaLLRegion), staging bank 0 bases, then bank 1 bases.
+// Device peer table entries: scratch bases, LL region bases, then three candidate bank bases at 232, 240 and 248 MiB.
 constexpr int kDdaIpcStagingBankPeerIndex = 2 * kDdaNranks;
-constexpr int kDdaIpcPeerTableEntries = 4 * kDdaNranks;
+constexpr int kDdaIpcPeerTableEntries = 5 * kDdaNranks;
 
 // Per-comm IPC barrier state stored in ncclComm::ddaIpcBarrierState.
 struct DdaIpcBarrierState {
@@ -104,12 +106,13 @@ inline bool ddaIpcBankedScratchWanted(int64_t param, bool archDefault) {
   return param == -1 ? archDefault : param != 0;
 }
 
-// Simple / CE payload bytes of an allocBytes IPC scratch: below the LL region, and below the staging banks when banked.
-inline size_t ddaIpcPayloadBytes(size_t allocBytes, bool banked) {
-  return allocBytes - dda::common::kDdaIpcLLRegionBytes - (banked ? 2 * kDdaIpcStagingBankBytes : 0);
+// Simple / CE payload bytes: reserve only agreed LL and staging-bank regions.
+inline size_t ddaIpcPayloadBytes(size_t allocBytes, bool banked, bool llReady = true) {
+  return allocBytes - (llReady ? dda::common::kDdaIpcLLRegionBytes : 0) -
+         (banked ? 2 * kDdaIpcStagingBankBytes : 0);
 }
 
-// Where staging bank 0 or 1 starts in an allocBytes IPC scratch, right below the LL region.
+// Candidate bank bases: use candidates 0 and 1 with LL, or 1 and 2 without LL.
 inline size_t ddaIpcStagingBankOffset(size_t allocBytes, int bank) {
   return ddaIpcPayloadBytes(allocBytes, /*banked=*/true) + static_cast<size_t>(bank) * kDdaIpcStagingBankBytes;
 }

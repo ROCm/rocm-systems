@@ -554,8 +554,8 @@ TEST_F(DdaIpcMPI_IndexData, LLIgnoresStaleSimpleScratch) {
     const nccl_dda_detail::DdaIpcBarrierState* state = comm->ddaIpcBarrierState;
     std::vector<const char*> stagingBases{base};
     if (state->stagingBankPeerPtrsDev != nullptr) {
-      stagingBases = {base + nccl_dda_detail::ddaIpcStagingBankOffset(state->scratchAllocBytes, 0),
-                      base + nccl_dda_detail::ddaIpcStagingBankOffset(state->scratchAllocBytes, 1)};
+      stagingBases = {base + comm->ddaScratchBytes,
+                      base + comm->ddaScratchBytes + state->stagingBankBytes};
     }
     std::vector<uint32_t> staged(kArCount);  // every word the call staged
     size_t firstOff = 0;
