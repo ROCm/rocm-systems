@@ -70,6 +70,67 @@ class Signal;
 typedef void (*HsaEventCallback)(hsa_status_t status, hsa_queue_t* source,
                                  void* data);
 
+// Internal, non-ABI representation of a batch copy operation. Mirrors
+// hsa_amd_memory_copy_op_t field-for-field except num_entries is widened to
+// size_t, so this is the single shape DmaCopyBatch and its fan-out helpers
+// operate on regardless of whether the caller came through the v1
+// (hsa_amd_memory_copy_op_t) or v2 (hsa_amd_memory_copy_op_v2_t) public entry
+// point. Never exposed across the ABI boundary.
+struct AmdMemoryCopyOpInternal {
+  uint16_t type;
+  uint16_t traffic_class;
+  size_t num_entries;
+  hsa_signal_t completion_signal;
+  union {
+    void* src;
+    void** src_list;
+    hsa_amd_memory_copy_rect_ptr_t* rect_src;
+  };
+  union {
+    hsa_agent_t src_agent;
+    hsa_agent_t* src_agent_list;
+  };
+  union {
+    hsa_agent_t dst_agent;
+    hsa_agent_t* dst_agent_list;
+  };
+  union {
+    void* dst;
+    void** dst_list;
+    hsa_amd_memory_copy_rect_ptr_t* rect_dst;
+  };
+  union {
+    struct {
+      size_t size;
+      size_t unused_size;
+    };
+    struct {
+      size_t src_size;
+      size_t dst_size;
+    };
+    struct {
+      size_t* size_list;
+      size_t reserved0;
+    };
+    hsa_dim3_t* range_list;
+  };
+  struct {
+    uint16_t function;
+    uint16_t scope;
+    uint32_t reserved;
+    void* addr;
+    uint64_t value;
+    uint64_t mask;
+  } wait;
+  struct {
+    uint16_t operation;
+    uint16_t scope;
+    uint32_t reserved;
+    void* addr;
+    uint64_t data;
+  } signal;
+};
+
 // Agent is intended to be an pure interface class and may be wrapped or
 // replaced by tools libraries. All funtions other than Convert, node_id,
 // device_type, and public_handle must be virtual.
@@ -216,13 +277,15 @@ class Agent : public Checked<0xF6BC25EB17E6F917> {
 
   // @brief Submit a batch of DMA copy operations.
   //
-  // @details Takes hsa_amd_memory_copy_op_t directly from the public API.
-  // The implementation resolves agents, signals, and preferred SDMA engines
-  // internally using DmaPreferredEngine(). Operations sharing the
-  // same copy_agent are grouped by the caller. Future optimizations can
-  // group items by engine to reduce redundant packets.
+  // @details Takes the internal op representation shared by the v1 and v2
+  // public entry points (hsa_amd_memory_copy_op_t and
+  // hsa_amd_memory_copy_op_v2_t). The implementation resolves agents,
+  // signals, and preferred SDMA engines internally using
+  // DmaPreferredEngine(). Operations sharing the same copy_agent are grouped
+  // by the caller. Future optimizations can group items by engine to reduce
+  // redundant packets.
   //
-  // @param [in] ops Array of copy operations (public API structs).
+  // @param [in] ops Array of copy operations (internal representation).
   // @param [in] num_ops Number of operations in the array.
   // @param [in] dep_signals Array of signal dependencies shared by all ops.
   //
@@ -231,7 +294,7 @@ class Agent : public Checked<0xF6BC25EB17E6F917> {
   //
   // @retval HSA_STATUS_SUCCESS All copies submitted successfully.
   virtual hsa_status_t DmaCopyBatch(
-      const hsa_amd_memory_copy_op_t* ops,
+      const AmdMemoryCopyOpInternal* ops,
       uint32_t num_ops,
       std::vector<core::Signal*>& dep_signals) {
     return HSA_STATUS_ERROR;

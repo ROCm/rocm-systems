@@ -44,6 +44,7 @@
 #define HSA_RUNTIME_CORE_INC_AMD_BLIT_KERNEL_H_
 
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -154,8 +155,11 @@ class BlitKernel : public core::Blit {
   /// not any one engine's packet limit, because both routings split a request
   /// larger than their packets or dispatches can describe rather than failing
   /// it. The accepted range is therefore a property of the agent, not of
-  /// whichever engine happens to service the copy.
-  static constexpr uint32_t kMaxBroadcastDestinations = HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES;
+  /// whichever engine happens to service the copy. Pinned to the v1
+  /// num_entries field's own width, since that is still the binding limit
+  /// MaxBroadcastDestinations() advertises (see amd_gpu_agent.cpp).
+  static constexpr uint32_t kMaxBroadcastDestinations =
+      std::numeric_limits<decltype(hsa_amd_memory_copy_op_t::num_entries)>::max();
 
   /// Destinations one broadcast dispatch drives, and so the capacity of one
   /// slot of the destination-list ring. The shader keys its destination off

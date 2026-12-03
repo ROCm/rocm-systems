@@ -182,6 +182,12 @@ BroadcastCopy:
     compute_pgm_rsrc2_tgid_x_en = 1
     enable_sgpr_kernarg_segment_ptr = 1
 
+    // GFX12.5 wants the first VMEM at a kernel entry unclaused. The sibling
+    // blit shaders carry the same entry nop for this target.
+    .if (.amdgcn.gfx_generation_number == 12 && .amdgcn.gfx_generation_minor == 5)
+      v_nop
+    .endif
+
     // Load kernel arguments
     // s[4:5] = src_addr, s[6:7] = dst_list_addr, s[8:9] = {num_destinations, copy_size}.
     // The grid is sized by the host from those two counts, so the shader derives
@@ -198,10 +204,10 @@ BroadcastCopy:
 
     // Get workgroup ID (destination index)
     // Workgroup-ID source per architecture (must match the other blit shaders):
-    //   GFX12:  ttmp9 holds workgroup_id_x
+    //   GFX12+: ttmp9 holds workgroup_id_x
     //   others: s2, the architected tgid_x SGPR enabled by
     //           compute_pgm_rsrc2_tgid_x_en above
-    .if (.amdgcn.gfx_generation_number == 12)
+    .if (.amdgcn.gfx_generation_number >= 12)
       v_mov_b32         v0, ttmp9
     .else
       v_mov_b32         v0, s2

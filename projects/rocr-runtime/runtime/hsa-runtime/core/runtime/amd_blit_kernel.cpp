@@ -57,14 +57,8 @@ namespace rocr {
 namespace AMD {
 
 static constexpr const char kBlitKernelSource_[] = R"(
-  // Compatibility function for GFXIP 7.
-
   function s_load_dword_offset(byte_offset)
-    if kGFXIPVersion == 7
-      return byte_offset / 4
-    else
-      return byte_offset
-    end
+    return byte_offset
   end
 
   // Memory copy for all cases except:
@@ -1202,11 +1196,7 @@ hsa_status_t BlitKernel::SubmitBroadcastCopyCommand(const void* src, void* const
     if (dst_list[i] == NULL) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
-  // Rejected rather than completed as a no-op, so that this agrees with the
-  // SDMA broadcast, which refuses a zero-sized transfer. Serving it here would
-  // make the same request succeed or fail according to the engine selected.
-  // The public entry point rejects it before reaching any engine; this keeps
-  // the two paths consistent for an internal caller as well.
+  // Refused, as the SDMA broadcast and multicast packets refuse a zero-sized transfer.
   if (size == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   void* payload_ring = NULL;

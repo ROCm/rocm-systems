@@ -710,6 +710,17 @@ HSA_API_INFO_DEFINITION_V(ROCPROFILER_HSA_TABLE_ID_AmdExt,
                           hsa_amd_signal_batch_destroy_fn,
                           batch)
 #        endif
+#        if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+HSA_API_INFO_DEFINITION_V(ROCPROFILER_HSA_TABLE_ID_AmdExt,
+                          ROCPROFILER_HSA_AMD_EXT_API_ID_hsa_amd_memory_async_batch_copy_v2,
+                          hsa_amd_memory_async_batch_copy_v2,
+                          hsa_amd_memory_async_batch_copy_v2_fn,
+                          copy_ops,
+                          num_copy_ops,
+                          num_dep_signals,
+                          dep_signals,
+                          fail_index)
+#        endif
 #    endif
 
 #elif defined(ROCPROFILER_LIB_ROCPROFILER_HSA_ASYNC_COPY_CPP_IMPL) &&                              \

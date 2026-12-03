@@ -25,7 +25,7 @@
 //
 // Register allocation:
 //   s[0:1]  = kernarg_segment_ptr
-//   s2      = workgroup_id in (tgid_x SGPR; GFX12 sources it from ttmp9),
+//   s2      = workgroup_id in (tgid_x SGPR; GFX12+ sources it from ttmp9),
 //             then workgroup_id * 64
 //   s3      = saved EXEC (GFX10+) / s[2:3] saved EXEC (GFX9)
 //   s[4:5]  = addr_a
@@ -223,10 +223,10 @@ SwapCopy:
 
     // Compute global thread ID = workgroup_id * 64 + local_id
     // Workgroup-ID source per architecture (must match the other blit shaders):
-    //   GFX12:  ttmp9 holds workgroup_id_x
+    //   GFX12+: ttmp9 holds workgroup_id_x
     //   others: s2, the architected tgid_x SGPR enabled by
     //           compute_pgm_rsrc2_tgid_x_en above
-    .if (.amdgcn.gfx_generation_number == 12)
+    .if (.amdgcn.gfx_generation_number >= 12)
       s_lshl_b32        s2, ttmp9, 0x6      // s2 = workgroup_id * 64
     .else
       s_lshl_b32        s2, s2, 0x6         // s2 = workgroup_id * 64

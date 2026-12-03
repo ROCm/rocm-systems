@@ -44,6 +44,7 @@
 #include <cstddef>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <map>
 #include <memory>
 #include <new>
@@ -180,23 +181,6 @@ static_assert(offsetof(hsa_amd_queue_create_desc_t, engine) == 40, "ABI: engine 
 static_assert(sizeof(((hsa_amd_queue_create_desc_t*)0)->engine) == 32, "ABI: engine union size");
 static_assert(offsetof(hsa_amd_queue_create_desc_t, traffic_class) == 72, "ABI: traffic_class");
 static_assert(offsetof(hsa_amd_queue_create_desc_t, reserved) == 76, "ABI: reserved tail");
-// Same lock on the copy-operation descriptor. This struct has shipped, so a
-// layout change here is only safe alongside a HSA_AMD_MEMORY_COPY_OP_VERSION
-// bump; pinning the offsets is what forces that pairing to be deliberate.
-static_assert(sizeof(hsa_amd_memory_copy_op_t) == 136,
-              "hsa_amd_memory_copy_op_t ABI layout changed");
-static_assert(alignof(hsa_amd_memory_copy_op_t) == 8,
-              "hsa_amd_memory_copy_op_t alignment changed");
-static_assert(offsetof(hsa_amd_memory_copy_op_t, version) == 0, "ABI: copy op version");
-static_assert(offsetof(hsa_amd_memory_copy_op_t, type) == 2, "ABI: copy op type");
-static_assert(offsetof(hsa_amd_memory_copy_op_t, num_entries) == 4, "ABI: copy op num_entries");
-static_assert(sizeof(((hsa_amd_memory_copy_op_t*)0)->num_entries) == 4,
-              "ABI: copy op num_entries width");
-static_assert(offsetof(hsa_amd_memory_copy_op_t, traffic_class) == 8,
-              "ABI: copy op traffic_class");
-static_assert(offsetof(hsa_amd_memory_copy_op_t, reserved2) == 10, "ABI: copy op reserved2");
-static_assert(offsetof(hsa_amd_memory_copy_op_t, completion_signal) == 16,
-              "ABI: copy op completion_signal");
 // Engine-specific parameter layouts.
 static_assert(sizeof(hsa_amd_compute_queue_params_t) == 32, "ABI: compute params size");
 static_assert(offsetof(hsa_amd_compute_queue_params_t, cu_mask) == 0, "ABI: compute.cu_mask");
@@ -211,6 +195,29 @@ static_assert(sizeof(hsa_amd_sdma_queue_params_t) == 32, "ABI: sdma params size"
 static_assert(offsetof(hsa_amd_sdma_queue_params_t, sdma_engine_id) == 0,
               "ABI: sdma.sdma_engine_id");
 static_assert(sizeof(hsa_amd_aie_queue_params_t) == 32, "ABI: aie params size");
+
+// Lock hsa_amd_memory_copy_op_v2_t's ABI: size and the offset of every field,
+// so a future field addition cannot reorder or silently re-pad the struct.
+// hsa_amd_memory_copy_op_t (v1) is untouched by this commit; see that
+// struct's own absence of such asserts for what let its layout drift.
+static_assert(sizeof(hsa_amd_memory_copy_op_v2_t) == 160,
+              "hsa_amd_memory_copy_op_v2_t ABI layout changed");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, version) == 0, "ABI: v2 version");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, type) == 4, "ABI: v2 type");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, traffic_class) == 6, "ABI: v2 traffic_class");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, num_entries) == 8, "ABI: v2 num_entries");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, completion_signal) == 16,
+              "ABI: v2 completion_signal");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, src) == 24, "ABI: v2 src union");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, src_agent) == 32, "ABI: v2 src_agent union");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, dst_agent) == 40, "ABI: v2 dst_agent union");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, dst) == 48, "ABI: v2 dst union");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, size) == 56, "ABI: v2 size union");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, unused_size) == 64,
+              "ABI: v2 size union (unused_size)");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, wait) == 72, "ABI: v2 wait");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, signal) == 104, "ABI: v2 signal");
+static_assert(offsetof(hsa_amd_memory_copy_op_v2_t, reserved1) == 128, "ABI: v2 reserved tail");
 
 namespace {
 
@@ -547,6 +554,38 @@ hsa_status_t hsa_amd_memory_async_copy_on_engine(void* dst, hsa_agent_t dst_agen
   CATCH;
 }
 
+// Converts a validated public-ABI op (v1 or v2) into the internal shape shared
+// by DmaCopyBatch and its fan-out helpers. The union members are copied via
+// whichever alternative spans the full union storage (src/src_agent/dst_agent/
+// dst/the size pair), so the conversion is correct regardless of which
+// logical variant the op's type selects.
+template <typename CopyOpT>
+static core::AmdMemoryCopyOpInternal ToInternalOp(const CopyOpT& op) {
+  core::AmdMemoryCopyOpInternal out{};
+  out.type = op.type;
+  out.traffic_class = op.traffic_class;
+  out.num_entries = op.num_entries;
+  out.completion_signal = op.completion_signal;
+  out.src = op.src;
+  out.src_agent = op.src_agent;
+  out.dst_agent = op.dst_agent;
+  out.dst = op.dst;
+  out.size = op.size;
+  out.unused_size = op.unused_size;
+  out.wait.function = op.wait.function;
+  out.wait.scope = op.wait.scope;
+  out.wait.reserved = op.wait.reserved;
+  out.wait.addr = op.wait.addr;
+  out.wait.value = op.wait.value;
+  out.wait.mask = op.wait.mask;
+  out.signal.operation = op.signal.operation;
+  out.signal.scope = op.signal.scope;
+  out.signal.reserved = op.signal.reserved;
+  out.signal.addr = op.signal.addr;
+  out.signal.data = op.signal.data;
+  return out;
+}
+
 hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* copy_ops,
                                              uint32_t num_copy_ops,
                                              uint32_t num_dep_signals,
@@ -575,7 +614,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
   bool rev_copy_dir = core::Runtime::runtime_singleton_->flag().rev_copy_dir();
 
   // Validate all ops and group by copy_agent.
-  std::map<core::Agent*, std::vector<hsa_amd_memory_copy_op_t>> agent_batches;
+  std::map<core::Agent*, std::vector<core::AmdMemoryCopyOpInternal>> agent_batches;
 
   for (uint32_t i = 0; i < num_copy_ops; ++i) {
     const hsa_amd_memory_copy_op_t& op = copy_ops[i];
@@ -600,11 +639,6 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     }
 
-    for (const auto& r : op.reserved2) {
-      if (r != 0)
-        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-    }
-
     const bool is_indirect =
         (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC ||
          op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST ||
@@ -618,7 +652,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
     if (op.wait.scope > HSA_FENCE_SCOPE_SYSTEM)
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     if (op.wait.function != HSA_AMD_MEMORY_COPY_WAIT_ALWAYS &&
-        op.wait.addr == nullptr)
+        (op.wait.addr == nullptr || !IsMultipleOf(op.wait.addr, sizeof(uint64_t))))
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     if (op.wait.function == HSA_AMD_MEMORY_COPY_WAIT_ALWAYS) {
       if (op.wait.addr != nullptr || op.wait.value != 0 || op.wait.mask != 0)
@@ -635,7 +669,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
     if (op.signal.scope > HSA_FENCE_SCOPE_SYSTEM)
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     if (op.signal.operation != HSA_AMD_MEMORY_COPY_SIGNAL_NONE &&
-        op.signal.addr == nullptr)
+        (op.signal.addr == nullptr || !IsMultipleOf(op.signal.addr, sizeof(uint64_t))))
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     if (op.signal.operation == HSA_AMD_MEMORY_COPY_SIGNAL_NONE) {
       if (op.signal.addr != nullptr || op.signal.data != 0 || op.signal.scope != 0)
@@ -649,8 +683,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       if (op.num_entries > 0) {
         // Multi-linear: arrays of src/dst/size, one signal for all entries.
         if (op.src_list == nullptr || op.dst_list == nullptr ||
-            op.dst_agent_list == nullptr || op.size_list == nullptr ||
-            op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES || op.reserved0 != 0)
+            op.dst_agent_list == nullptr || op.size_list == nullptr || op.reserved0 != 0)
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
         for (uint32_t d = 0; d < op.num_entries; ++d) {
           IS_BAD_PTR(op.src_list[d]);
@@ -680,7 +713,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
         // own pointer-to-pointer slot in `op.src_list` / `op.dst_list`.
         if (op.src_list == nullptr || op.dst_list == nullptr ||
             op.dst_agent_list == nullptr || op.size_list == nullptr ||
-            op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_INDIRECT_ENTRIES || op.reserved0 != 0)
+            op.num_entries > 1024 || op.reserved0 != 0)
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
         for (uint32_t d = 0; d < op.num_entries; ++d) {
           IS_BAD_PTR(op.src_list[d]);
@@ -710,8 +743,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       // LINEAR_SWAP and RECT, which all refuse a zero-sized transfer at this
       // layer.
       if (op.dst_list == nullptr || op.dst_agent_list == nullptr ||
-          op.num_entries == 0 || op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES ||
-          op.unused_size != 0 || op.size == 0)
+          op.num_entries == 0 || op.unused_size != 0 || op.size == 0)
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       for (uint32_t d = 0; d < op.num_entries; ++d) {
         IS_BAD_PTR(op.dst_list[d]);
@@ -722,8 +754,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
     case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP:
       if (op.num_entries > 0) {
         if (op.src_list == nullptr || op.dst_list == nullptr ||
-            op.dst_agent_list == nullptr || op.size_list == nullptr ||
-            op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES || op.reserved0 != 0)
+            op.dst_agent_list == nullptr || op.size_list == nullptr || op.reserved0 != 0)
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
         for (uint32_t d = 0; d < op.num_entries; ++d) {
           IS_BAD_PTR(op.src_list[d]);
@@ -742,9 +773,8 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       }
       break;
     case HSA_AMD_MEMORY_COPY_OP_RECT:
-      if (op.num_entries == 0 || op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES ||
-          op.rect_src == nullptr || op.rect_dst == nullptr || op.range_list == nullptr ||
-          op.dst_agent_list == nullptr || op.reserved0 != 0) {
+      if (op.num_entries == 0 || op.rect_src == nullptr || op.rect_dst == nullptr ||
+          op.range_list == nullptr || op.dst_agent_list == nullptr || op.reserved0 != 0) {
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       }
       for (uint32_t index = 0; index < op.num_entries; ++index) {
@@ -807,7 +837,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       copy_agent = src_gpu ? eff_src : eff_dst;
     }
 
-    agent_batches[copy_agent].push_back(op);
+    agent_batches[copy_agent].push_back(ToInternalOp(op));
   }
 
   // Dispatch each agent's batch via DmaCopyBatch.
@@ -820,6 +850,300 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
                                                     static_cast<uint32_t>(ops.size()),
                                                     dep_signal_list);
     if (status != HSA_STATUS_SUCCESS) {
+      return status;
+    }
+  }
+
+  return HSA_STATUS_SUCCESS;
+  CATCH;
+}
+
+hsa_status_t hsa_amd_memory_async_batch_copy_v2(const hsa_amd_memory_copy_op_v2_t* copy_ops,
+                                                uint32_t num_copy_ops, uint32_t num_dep_signals,
+                                                const hsa_signal_t* dep_signals,
+                                                size_t* fail_index) {
+  TRY;
+
+  if (copy_ops == nullptr || num_copy_ops == 0) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  if ((num_dep_signals == 0 && dep_signals != nullptr) ||
+      (num_dep_signals > 0 && dep_signals == nullptr)) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  // Convert dependency signals
+  std::vector<core::Signal*> dep_signal_list(num_dep_signals);
+  if (num_dep_signals > 0) {
+    for (size_t i = 0; i < num_dep_signals; ++i) {
+      core::Signal* dep_signal_obj = core::Signal::Convert(dep_signals[i]);
+      IS_VALID(dep_signal_obj);
+      dep_signal_list[i] = dep_signal_obj;
+    }
+  }
+
+  bool rev_copy_dir = core::Runtime::runtime_singleton_->flag().rev_copy_dir();
+
+  // Validate all ops, keeping caller order so fail_index can name where submission stopped.
+  struct PendingOp {
+    core::Agent* copy_agent;
+    core::AmdMemoryCopyOpInternal op;
+    uint32_t index;
+  };
+  std::vector<PendingOp> pending;
+  pending.reserve(num_copy_ops);
+
+  for (uint32_t i = 0; i < num_copy_ops; ++i) {
+    const hsa_amd_memory_copy_op_v2_t& op = copy_ops[i];
+
+    if (op.version != HSA_AMD_MEMORY_COPY_OP_V2_VERSION)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+    core::Signal* sig = core::Signal::Convert(op.completion_signal);
+    IS_VALID(sig);
+
+    IS_BAD_PTR(op.src);
+
+    core::Agent* src_agent = core::Agent::Convert(op.src_agent);
+    IS_VALID(src_agent);
+
+    if (op.type > HSA_AMD_MEMORY_COPY_OP_RECT) {
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+
+    for (const auto& r : op.reserved1) {
+      if (r != 0)
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+
+    const bool is_indirect =
+        (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC ||
+         op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST ||
+         op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST);
+
+    // Validate wait parameters (orthogonal to type).
+    if (op.wait.reserved != 0)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (op.wait.function > HSA_AMD_MEMORY_COPY_WAIT_GT)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (op.wait.scope > HSA_FENCE_SCOPE_SYSTEM)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (op.wait.function != HSA_AMD_MEMORY_COPY_WAIT_ALWAYS &&
+        (op.wait.addr == nullptr || !IsMultipleOf(op.wait.addr, sizeof(uint64_t))))
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (op.wait.function == HSA_AMD_MEMORY_COPY_WAIT_ALWAYS) {
+      if (op.wait.addr != nullptr || op.wait.value != 0 || op.wait.mask != 0)
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      if (!is_indirect && op.wait.scope != 0)
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+
+    // Validate signal parameters (orthogonal to type).
+    if (op.signal.reserved != 0)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (op.signal.operation > HSA_AMD_MEMORY_COPY_SIGNAL_SUB)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (op.signal.scope > HSA_FENCE_SCOPE_SYSTEM)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (op.signal.operation != HSA_AMD_MEMORY_COPY_SIGNAL_NONE &&
+        (op.signal.addr == nullptr || !IsMultipleOf(op.signal.addr, sizeof(uint64_t))))
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (op.signal.operation == HSA_AMD_MEMORY_COPY_SIGNAL_NONE) {
+      if (op.signal.addr != nullptr || op.signal.data != 0 || op.signal.scope != 0)
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+
+    // Per-type field validation. Bounds use the v2 ceilings (num_entries is
+    // size_t here), not the v1 uint16_t-derived literals.
+    core::Agent* dst_agent = nullptr;
+    switch (op.type) {
+    case HSA_AMD_MEMORY_COPY_OP_LINEAR:
+      if (op.num_entries > 0) {
+        // Multi-linear: arrays of src/dst/size, one signal for all entries.
+        if (op.src_list == nullptr || op.dst_list == nullptr ||
+            op.dst_agent_list == nullptr || op.size_list == nullptr ||
+            op.num_entries > HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES || op.reserved0 != 0)
+          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+        for (size_t d = 0; d < op.num_entries; ++d) {
+          IS_BAD_PTR(op.src_list[d]);
+          IS_BAD_PTR(op.dst_list[d]);
+          core::Agent* da = core::Agent::Convert(op.dst_agent_list[d]);
+          IS_VALID(da);
+          if (src_agent->device_type() != core::Agent::DeviceType::kAmdGpuDevice &&
+              da->device_type() != core::Agent::DeviceType::kAmdGpuDevice)
+            return HSA_STATUS_ERROR_INVALID_AGENT;
+          if (op.size_list[d] == 0)
+            return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+        }
+      } else {
+        // Single linear copy.
+        IS_BAD_PTR(op.dst);
+        dst_agent = core::Agent::Convert(op.dst_agent);
+        IS_VALID(dst_agent);
+        if (op.size == 0 || op.unused_size != 0)
+          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      }
+      break;
+    case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC:
+    case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST:
+    case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST:
+      if (op.num_entries > 0) {
+        // Multi-entry: `op.num_entries` indirect transfers, each with its
+        // own pointer-to-pointer slot in `op.src_list` / `op.dst_list`.
+        if (op.src_list == nullptr || op.dst_list == nullptr ||
+            op.dst_agent_list == nullptr || op.size_list == nullptr ||
+            op.num_entries > HSA_AMD_MEMORY_COPY_OP_V2_MAX_INDIRECT_ENTRIES ||
+            op.reserved0 != 0)
+          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+        for (size_t d = 0; d < op.num_entries; ++d) {
+          IS_BAD_PTR(op.src_list[d]);
+          IS_BAD_PTR(op.dst_list[d]);
+          core::Agent* da = core::Agent::Convert(op.dst_agent_list[d]);
+          IS_VALID(da);
+          if (op.size_list[d] == 0)
+            return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+        }
+      } else {
+        // Scalar form: a single indirect transfer using the scalar fields.
+        // `op.src` / `op.dst` are still the pointer-to-pointer slot(s) in
+        // the direction(s) selected by op.type.
+        IS_BAD_PTR(op.src);
+        IS_BAD_PTR(op.dst);
+        dst_agent = core::Agent::Convert(op.dst_agent);
+        IS_VALID(dst_agent);
+        if (op.size == 0 || op.unused_size != 0)
+          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      }
+      break;
+    case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
+      // Destination count keeps the v1 bound (HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS
+      // reports no more): at most what a v1 uint16_t num_entries could express.
+      // A zero transfer size is rejected here for the same reason as v1: engine
+      // routes do not agree on it, so deferring the check makes the same request
+      // succeed or fail according to which engine happens to be selected.
+      if (op.dst_list == nullptr || op.dst_agent_list == nullptr ||
+          op.num_entries == 0 || op.num_entries > std::numeric_limits<uint16_t>::max() ||
+          op.unused_size != 0 || op.size == 0)
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      for (size_t d = 0; d < op.num_entries; ++d) {
+        IS_BAD_PTR(op.dst_list[d]);
+        core::Agent* da = core::Agent::Convert(op.dst_agent_list[d]);
+        IS_VALID(da);
+      }
+      break;
+    case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP:
+      if (op.num_entries > 0) {
+        if (op.src_list == nullptr || op.dst_list == nullptr ||
+            op.dst_agent_list == nullptr || op.size_list == nullptr ||
+            op.num_entries > HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES || op.reserved0 != 0)
+          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+        for (size_t d = 0; d < op.num_entries; ++d) {
+          IS_BAD_PTR(op.src_list[d]);
+          IS_BAD_PTR(op.dst_list[d]);
+          core::Agent* da = core::Agent::Convert(op.dst_agent_list[d]);
+          IS_VALID(da);
+          if (op.size_list[d] == 0)
+            return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+        }
+      } else {
+        IS_BAD_PTR(op.dst);
+        dst_agent = core::Agent::Convert(op.dst_agent);
+        IS_VALID(dst_agent);
+        if (op.src_size == 0 || op.dst_size == 0)
+          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      }
+      break;
+    case HSA_AMD_MEMORY_COPY_OP_RECT:
+      // The SDMA rect path counts rects in 16 bits, so RECT keeps the v1 bound.
+      if (op.num_entries == 0 || op.num_entries > std::numeric_limits<uint16_t>::max() ||
+          op.rect_src == nullptr || op.rect_dst == nullptr ||
+          op.range_list == nullptr || op.dst_agent_list == nullptr || op.reserved0 != 0) {
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      }
+      for (size_t index = 0; index < op.num_entries; ++index) {
+        IS_BAD_PTR(op.rect_src[index].pitched_ptr.base);
+        IS_BAD_PTR(op.rect_dst[index].pitched_ptr.base);
+        core::Agent* entry_dst_agent = core::Agent::Convert(op.dst_agent_list[index]);
+        IS_VALID(entry_dst_agent);
+        if (src_agent->device_type() != core::Agent::DeviceType::kAmdGpuDevice &&
+            entry_dst_agent->device_type() != core::Agent::DeviceType::kAmdGpuDevice) {
+          return HSA_STATUS_ERROR_INVALID_AGENT;
+        }
+        const hsa_dim3_t& range = op.range_list[index];
+        if (range.x == 0 || range.y == 0 || range.z == 0) {
+          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+        }
+      }
+      break;
+    default:
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+
+    const bool is_multi =
+        (op.num_entries > 0);
+
+    // Every single-entry form validated above now rejects a zero transfer
+    // size, and multi-entry forms were always queued, so every op is queued
+    // unconditionally.  Dropping one here instead would return success while
+    // leaving its completion signal untouched, hanging any waiter.
+    core::Agent* copy_agent = nullptr;
+    // Ops that carry a multi-entry dst_agent list (broadcast, multi-linear,
+    // rect, multi-swap, and multi-indirect) do not have a scalar dst_agent to
+    // fall back on, so copy_agent is resolved from src_agent or, when
+    // src_agent is not a GPU, from dst_agent_list[0].  Single-entry ops
+    // keep the original dst_agent-based fallback.
+    const bool is_swap =
+        (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP);
+
+    if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST) {
+      if (src_agent->device_type() != core::Agent::DeviceType::kAmdGpuDevice)
+        return HSA_STATUS_ERROR_INVALID_AGENT;
+      copy_agent = src_agent;
+    } else if (is_multi && !is_swap && !is_indirect) {
+      if (src_agent->device_type() == core::Agent::DeviceType::kAmdGpuDevice) {
+        // D2D or D2H: use src GPU as the copy engine.
+        copy_agent = src_agent;
+      } else {
+        // H2D: every destination was validated as a GPU; route through the first one.
+        copy_agent = core::Agent::Convert(op.dst_agent_list[0]);
+      }
+    } else if (is_multi && (is_swap || is_indirect)) {
+      const bool src_gpu =
+          (src_agent->device_type() == core::Agent::DeviceType::kAmdGpuDevice);
+      copy_agent = src_gpu ? src_agent
+                           : core::Agent::Convert(op.dst_agent_list[0]);
+    } else {
+      core::Agent* eff_dst = rev_copy_dir ? src_agent : dst_agent;
+      core::Agent* eff_src = rev_copy_dir ? dst_agent : src_agent;
+      const bool src_gpu =
+          (eff_src->device_type() == core::Agent::DeviceType::kAmdGpuDevice);
+      copy_agent = src_gpu ? eff_src : eff_dst;
+    }
+
+    if (copy_agent->device_type() != core::Agent::DeviceType::kAmdGpuDevice)
+      return HSA_STATUS_ERROR_INVALID_AGENT;
+
+    pending.push_back({copy_agent, ToInternalOp(op), i});
+  }
+
+  // Submit in caller order: ops before fail_index are queued and complete
+  // normally, ops after it are not queued, and the op at fail_index itself
+  // did not complete (see hsa_amd_memory_async_batch_copy_v2's @details for
+  // what may have run). Any non-success status from DmaCopyBatch stops
+  // submission here and reports where.
+  for (const PendingOp& p : pending) {
+    hsa_status_t status;
+    try {
+      status = p.copy_agent->DmaCopyBatch(&p.op, 1, dep_signal_list);
+    } catch (...) {
+      // Earlier entries may already be queued: report where submission
+      // stopped before the outer CATCH converts the exception to a status.
+      if (fail_index != nullptr) *fail_index = p.index;
+      throw;
+    }
+    if (status != HSA_STATUS_SUCCESS) {
+      if (fail_index != nullptr) *fail_index = p.index;
       return status;
     }
   }

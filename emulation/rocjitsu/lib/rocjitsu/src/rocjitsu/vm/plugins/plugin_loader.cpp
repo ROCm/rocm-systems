@@ -35,8 +35,14 @@ using plugin_detail::resolve_config;
 /// Library handles are kept for the lifetime of the process: plugin objects
 /// (and their vtables/code) live inside these libraries.
 std::vector<util::LibraryHandle> &open_handles() {
+#if defined(RJ_DISABLE_INTERPOSER)
   static std::vector<util::LibraryHandle> handles;
   return handles;
+#else
+  // Runtime finalizers can retain plugin objects beyond DSO finalization.
+  static auto *handles = new std::vector<util::LibraryHandle>();
+  return *handles;
+#endif
 }
 
 bool map_has_key(const flexbuffers::Reference &root, std::string_view key) {
@@ -333,7 +339,7 @@ PluginLoader::configure_plugin_group(const std::string &config_json, const std::
   }
   const size_t requested_plugins = requested.value();
   auto group = std::make_shared<ExecutionPluginGroup>(parse_sink_config(root));
-  group->defer_file_sinks();
+  group->defer_sinks();
   const int loaded_plugins = load_from_config(config_json, *group, plugin_dir);
   if (require_all_plugins && static_cast<size_t>(loaded_plugins) != requested_plugins) {
     return emit_error.emit() << "required plugin loading failed: loaded " << loaded_plugins

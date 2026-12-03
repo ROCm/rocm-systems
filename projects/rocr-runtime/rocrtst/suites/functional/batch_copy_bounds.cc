@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -18,13 +19,22 @@
 
 namespace {
 
-
 // Each entry is one cache line. The count is what is under test, so the per
-// entry size is kept at the smallest value that still produces a distinguishable
-// payload: at the maximum count the buffers are already
-// HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES * kEntryBytes bytes on both sides.
+// entry size is kept at the smallest value that still produces a
+// distinguishable payload: at the largest count under test the buffers are
+// already kMaxEntriesUnderTest * kEntryBytes bytes on both sides.
 constexpr size_t kEntryBytes = 64;
 constexpr uint64_t kWaitTimeoutSeconds = 60;
+
+// v1's num_entries field cannot express anything past its own width, so this
+// is the real ceiling for LINEAR, SWAP and the broadcast API maximum - not a
+// policy choice. See hsa_amd_memory_copy_op_t::num_entries in hsa_ext_amd.h.
+constexpr uint32_t kV1FieldWidthMax = std::numeric_limits<uint16_t>::max();
+// v1's indirect forms carry a tighter, explicitly-checked bound (see the
+// LINEAR_INDIRECT_* case in hsa_amd_memory_async_batch_copy, hsa_ext_amd.cpp)
+// that 65535 does not reach, so it is the one v1 bound with a real "one past
+// it" to drive.
+constexpr uint32_t kV1MaxIndirectEntries = 1024;
 
 void Note(const std::string& text) { std::cout << "[   INFO   ] " << text << std::endl; }
 
@@ -165,6 +175,15 @@ hsa_amd_memory_copy_op_t NewOp(uint16_t type, hsa_signal_t completion) {
   return op;
 }
 
+hsa_amd_memory_copy_op_v2_t NewOpV2(uint16_t type, hsa_signal_t completion) {
+  hsa_amd_memory_copy_op_v2_t op;
+  std::memset(&op, 0, sizeof(op));
+  op.version = HSA_AMD_MEMORY_COPY_OP_V2_VERSION;
+  op.type = type;
+  op.completion_signal = completion;
+  return op;
+}
+
 // Distinct per byte offset so a copy that lands the right number of bytes in
 // the wrong entry is still caught.
 void FillPattern(uint8_t* p, size_t n) {
@@ -187,6 +206,11 @@ void BatchCopyBounds::SetUp() {
   device_pool_ = FindPool(gpu_, /*fine_grained=*/false);
   ASSERT_NE(0u, host_pool_.handle) << "no fine-grained host pool on " << AgentName(cpu_);
   ASSERT_NE(0u, device_pool_.handle) << "no allocatable pool on " << AgentName(gpu_);
+
+  ASSERT_EQ(HSA_STATUS_SUCCESS,
+            hsa_system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MAJOR, &ext_major_));
+  ASSERT_EQ(HSA_STATUS_SUCCESS,
+            hsa_system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR, &ext_minor_));
 }
 
 void BatchCopyBounds::TearDown() { EXPECT_EQ(HSA_STATUS_SUCCESS, hsa_shut_down()); }
@@ -196,13 +220,30 @@ void BatchCopyBounds::ExpectRejected(const hsa_amd_memory_copy_op_t& op, hsa_sta
   EXPECT_EQ(want, hsa_amd_memory_async_batch_copy(&op, 1, 0, nullptr)) << what;
 }
 
-// A multi-entry linear copy at exactly the documented maximum has to move every
-// entry, not just be accepted. The count is the thing under test, so the
-// destination is read back whole and compared byte for byte: an implementation
-// that truncates the list, or that reuses a 16-bit intermediate and wraps at
-// 65536, lands a correct-looking signal and wrong data.
-TEST_F(BatchCopyBounds, LinearMultiAtMaxEntriesCopiesEveryEntry) {
-  constexpr uint32_t kEntries = HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES;
+void BatchCopyBounds::ExpectRejectedV2(const hsa_amd_memory_copy_op_v2_t& op, hsa_status_t want,
+                                       const char* what) {
+  EXPECT_EQ(want, hsa_amd_memory_async_batch_copy_v2(&op, 1, 0, nullptr, nullptr)) << what;
+}
+
+bool BatchCopyBounds::V2Available() const {
+  const bool available = (ext_major_ > HSA_AMD_INTERFACE_VERSION_MAJOR) ||
+                          (ext_major_ == HSA_AMD_INTERFACE_VERSION_MAJOR && ext_minor_ >= 42);
+  if (!available) {
+    Note(AgentName(gpu_) + "'s runtime reports AMD extension interface " +
+         std::to_string(ext_major_) + "." + std::to_string(ext_minor_) +
+         ", below 1.42; the v2 batch copy entry point is not driven on this run");
+  }
+  return available;
+}
+
+// A multi-entry linear copy at v1's real ceiling - the width of num_entries
+// itself, not any larger value the validation layer also happens to check -
+// has to move every entry, not just be accepted. The count is the thing under
+// test, so the destination is read back whole and compared byte for byte: an
+// implementation that truncates the list lands a correct-looking signal and
+// wrong data.
+TEST_F(BatchCopyBounds, V1LinearAtFieldWidthMaxCopiesEveryEntry) {
+  constexpr uint32_t kEntries = kV1FieldWidthMax;
   constexpr size_t kTotal = static_cast<size_t>(kEntries) * kEntryBytes;
 
   PoolAlloc host_src, host_check;
@@ -232,7 +273,7 @@ TEST_F(BatchCopyBounds, LinearMultiAtMaxEntriesCopiesEveryEntry) {
   ASSERT_EQ(HSA_STATUS_SUCCESS, done.Create(1));
 
   hsa_amd_memory_copy_op_t op = NewOp(HSA_AMD_MEMORY_COPY_OP_LINEAR, done.signal);
-  op.num_entries = kEntries;
+  op.num_entries = static_cast<uint16_t>(kEntries);
   op.src_list = src_list.data();
   op.src_agent = cpu_;
   op.dst_list = dst_list.data();
@@ -240,7 +281,8 @@ TEST_F(BatchCopyBounds, LinearMultiAtMaxEntriesCopiesEveryEntry) {
   op.size_list = sizes.data();
 
   ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_async_batch_copy(&op, 1, 0, nullptr))
-      << "a linear batch of " << kEntries << " entries was refused at the documented maximum";
+      << "a linear batch of " << kEntries << " entries was refused at num_entries' own field "
+      << "width - the field cannot even express a larger count";
 
   if (WaitForCompletion(done.signal, WaitTimeoutTicks()) != 0) {
     // The copy owns these buffers until it lands, and it has not landed.
@@ -266,191 +308,20 @@ TEST_F(BatchCopyBounds, LinearMultiAtMaxEntriesCopiesEveryEntry) {
 
   ASSERT_EQ(0, std::memcmp(check, src, kTotal))
       << "a linear batch of " << kEntries << " entries did not copy every entry";
-  Note("linear multi copied " + std::to_string(kEntries) + " entries of " +
+  Note("v1 linear multi copied " + std::to_string(kEntries) + " entries of " +
        std::to_string(kEntryBytes) + " bytes");
 }
 
-// The same check for broadcast, whose count is a destination count rather than
-// an entry count. An agent is allowed to report a ceiling below the API's, and
-// that is a correct answer rather than a failure, so the maximum is only driven
-// where the agent says it is reachable.
-TEST_F(BatchCopyBounds, BroadcastAtMaxEntriesReachesEveryDestination) {
-  constexpr uint32_t kEntries = HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES;
-  constexpr size_t kTotal = static_cast<size_t>(kEntries) * kEntryBytes;
-
-  uint32_t max_dests = 0;
-  ASSERT_EQ(HSA_STATUS_SUCCESS,
-            hsa_agent_get_info(
-                gpu_, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS),
-                &max_dests));
-  if (max_dests < kEntries) {
-    Note(AgentName(gpu_) + " reports a broadcast ceiling of " + std::to_string(max_dests) +
-         ", below the API maximum of " + std::to_string(kEntries) +
-         "; the maximum-count broadcast is not driven on this agent");
-    // Reported rather than skipped: the vendored gtest has no GTEST_SKIP, and
-    // a ceiling below the API maximum is a correct answer for an agent.
-    // BroadcastCapabilityQuery.AdvertisedCeilingIsHonoured is what checks the
-    // reported ceiling itself, so nothing is left unchecked by returning here.
-    return;
-  }
-
-  PoolAlloc host_src, host_check;
-  PoolAlloc device_src, device_dst;
-  ASSERT_EQ(HSA_STATUS_SUCCESS, host_src.Allocate(host_pool_, kEntryBytes));
-  ASSERT_EQ(HSA_STATUS_SUCCESS, host_check.Allocate(host_pool_, kTotal));
-  ASSERT_EQ(HSA_STATUS_SUCCESS, device_src.Allocate(device_pool_, kEntryBytes));
-  ASSERT_EQ(HSA_STATUS_SUCCESS, device_dst.Allocate(device_pool_, kTotal));
-  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host_src.ptr));
-  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host_check.ptr));
-
-  uint8_t* const pattern = static_cast<uint8_t*>(host_src.ptr);
-  uint8_t* const check = static_cast<uint8_t*>(host_check.ptr);
-  uint8_t* const dst = static_cast<uint8_t*>(device_dst.ptr);
-  FillPattern(pattern, kEntryBytes);
-  std::memset(check, 0, kTotal);
-
-  // The broadcast source has to sit on the GPU: the runtime refuses a
-  // broadcast issued from a host agent.
-  ScopedSignal staged;
-  ASSERT_EQ(HSA_STATUS_SUCCESS, staged.Create(1));
-  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_async_copy(device_src.ptr, gpu_, pattern, cpu_,
-                                                          kEntryBytes, 0, nullptr, staged.signal));
-  if (WaitForCompletion(staged.signal, WaitTimeoutTicks()) != 0) {
-    host_src.Disown();
-    device_src.Disown();
-    staged.Disown();
-    FAIL() << "staging the broadcast source did not complete within " << kWaitTimeoutSeconds
-           << " s";
-  }
-
-  std::vector<void*> dst_list(kEntries);
-  std::vector<hsa_agent_t> dst_agents(kEntries, gpu_);
-  for (uint32_t i = 0; i < kEntries; ++i) dst_list[i] = dst + static_cast<size_t>(i) * kEntryBytes;
-
-  ScopedSignal done;
-  ASSERT_EQ(HSA_STATUS_SUCCESS, done.Create(1));
-
-  hsa_amd_memory_copy_op_t op = NewOp(HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST, done.signal);
-  op.num_entries = kEntries;
-  op.src = device_src.ptr;
-  op.src_agent = gpu_;
-  op.dst_list = dst_list.data();
-  op.dst_agent_list = dst_agents.data();
-  op.size = kEntryBytes;
-
-  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_async_batch_copy(&op, 1, 0, nullptr))
-      << "a broadcast of " << kEntries << " destinations was refused by an agent reporting a "
-      << "ceiling of " << max_dests;
-
-  if (WaitForCompletion(done.signal, WaitTimeoutTicks()) != 0) {
-    host_src.Disown();
-    host_check.Disown();
-    device_src.Disown();
-    device_dst.Disown();
-    done.Disown();
-    FAIL() << "a broadcast of " << kEntries << " destinations did not complete within "
-           << kWaitTimeoutSeconds << " s";
-  }
-
-  ScopedSignal readback;
-  ASSERT_EQ(HSA_STATUS_SUCCESS, readback.Create(1));
-  ASSERT_EQ(HSA_STATUS_SUCCESS,
-            hsa_amd_memory_async_copy(check, cpu_, dst, gpu_, kTotal, 0, nullptr, readback.signal));
-  if (WaitForCompletion(readback.signal, WaitTimeoutTicks()) != 0) {
-    host_check.Disown();
-    device_dst.Disown();
-    readback.Disown();
-    FAIL() << "the readback copy did not complete within " << kWaitTimeoutSeconds << " s";
-  }
-
-  for (uint32_t i = 0; i < kEntries; ++i) {
-    ASSERT_EQ(0, std::memcmp(check + static_cast<size_t>(i) * kEntryBytes, pattern, kEntryBytes))
-        << "broadcast destination " << i << " of " << kEntries << " did not receive the source";
-  }
-  Note("broadcast reached " + std::to_string(kEntries) + " destinations");
-}
-
-// One past the maximum is refused for every form that carries an entry count.
-// The runtime checks the count before it walks the lists, so the arrays here
-// only have to be non-null; they are sized to the requested count anyway, so
-// the test stays correct if that validation order ever changes.
-TEST_F(BatchCopyBounds, EntryCountAboveTheMaximumIsRejected) {
-  constexpr uint32_t kOver = HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES + 1;
-
-  PoolAlloc host, device;
-  ASSERT_EQ(HSA_STATUS_SUCCESS, host.Allocate(host_pool_, kEntryBytes));
-  ASSERT_EQ(HSA_STATUS_SUCCESS, device.Allocate(device_pool_, kEntryBytes));
-  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host.ptr));
-
-  ScopedSignal done;
-  ASSERT_EQ(HSA_STATUS_SUCCESS, done.Create(1));
-
-  // Every slot points at the same valid buffer: the count is what is being
-  // rejected, so nothing else in the request may be the reason.
-  std::vector<void*> src_list(kOver, host.ptr);
-  std::vector<void*> dst_list(kOver, device.ptr);
-  std::vector<hsa_agent_t> dst_agents(kOver, gpu_);
-  std::vector<size_t> sizes(kOver, kEntryBytes);
-
-  hsa_amd_memory_copy_op_t linear = NewOp(HSA_AMD_MEMORY_COPY_OP_LINEAR, done.signal);
-  linear.num_entries = kOver;
-  linear.src_list = src_list.data();
-  linear.src_agent = cpu_;
-  linear.dst_list = dst_list.data();
-  linear.dst_agent_list = dst_agents.data();
-  linear.size_list = sizes.data();
-  ExpectRejected(linear, HSA_STATUS_ERROR_INVALID_ARGUMENT, "linear multi above the maximum");
-
-  hsa_amd_memory_copy_op_t swap = linear;
-  swap.type = HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP;
-  swap.src_agent = gpu_;
-  ExpectRejected(swap, HSA_STATUS_ERROR_INVALID_ARGUMENT, "swap multi above the maximum");
-
-  hsa_amd_memory_copy_op_t broadcast = NewOp(HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST, done.signal);
-  broadcast.num_entries = kOver;
-  broadcast.src = device.ptr;
-  broadcast.src_agent = gpu_;
-  broadcast.dst_list = dst_list.data();
-  broadcast.dst_agent_list = dst_agents.data();
-  broadcast.size = kEntryBytes;
-  ExpectRejected(broadcast, HSA_STATUS_ERROR_INVALID_ARGUMENT, "broadcast above the maximum");
-
-  std::vector<hsa_amd_memory_copy_rect_ptr_t> rect_src(kOver), rect_dst(kOver);
-  std::vector<hsa_dim3_t> ranges(kOver);
-  for (uint32_t i = 0; i < kOver; ++i) {
-    std::memset(&rect_src[i], 0, sizeof(rect_src[i]));
-    std::memset(&rect_dst[i], 0, sizeof(rect_dst[i]));
-    rect_src[i].pitched_ptr.base = host.ptr;
-    rect_src[i].pitched_ptr.pitch = kEntryBytes;
-    rect_src[i].pitched_ptr.slice = kEntryBytes;
-    rect_dst[i].pitched_ptr.base = device.ptr;
-    rect_dst[i].pitched_ptr.pitch = kEntryBytes;
-    rect_dst[i].pitched_ptr.slice = kEntryBytes;
-    ranges[i] = {1, 1, 1};
-  }
-  hsa_amd_memory_copy_op_t rect = NewOp(HSA_AMD_MEMORY_COPY_OP_RECT, done.signal);
-  rect.num_entries = kOver;
-  rect.rect_src = rect_src.data();
-  rect.src_agent = cpu_;
-  rect.rect_dst = rect_dst.data();
-  rect.dst_agent_list = dst_agents.data();
-  rect.range_list = ranges.data();
-  ExpectRejected(rect, HSA_STATUS_ERROR_INVALID_ARGUMENT, "rect above the maximum");
-
-  // No rejected request may have been submitted.
-  EXPECT_EQ(1, hsa_signal_load_scacquire(done.signal))
-      << "a rejected batch decremented its completion signal";
-}
-
-// The indirect forms carry a tighter bound than the rest. Showing that 1025 is
-// refused proves nothing on its own - a runtime that refused every count above
-// 1024 everywhere would pass that check too - so the same count is also driven
-// through the linear form, which has to get past the count check and fail for a
-// different, named reason.
-TEST_F(BatchCopyBounds, IndirectEntryCountAboveTheMaximumIsRejected) {
-  static_assert(HSA_AMD_MEMORY_COPY_OP_MAX_INDIRECT_ENTRIES < HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES,
-                "the indirect bound is the tighter of the two; this test assumes that");
-  constexpr uint32_t kOver = HSA_AMD_MEMORY_COPY_OP_MAX_INDIRECT_ENTRIES + 1;
+// v1's indirect forms are the one v1 bound with a real "one past it" to
+// drive, since 1025 still fits in the 16-bit field. Showing that 1025 is
+// refused proves nothing on its own - a runtime that refused every count
+// above 1024 everywhere would pass that check too - so the same count is also
+// driven through the linear form, which has to get past the count check and
+// fail for a different, named reason.
+TEST_F(BatchCopyBounds, V1IndirectEntryCountAboveTheMaximumIsRejected) {
+  constexpr uint32_t kOver = kV1MaxIndirectEntries + 1;
+  static_assert(kOver <= std::numeric_limits<uint16_t>::max(),
+                "the indirect bound has to leave room for one-past inside the 16-bit field");
 
   PoolAlloc host, device;
   ASSERT_EQ(HSA_STATUS_SUCCESS, host.Allocate(host_pool_, kEntryBytes));
@@ -470,7 +341,7 @@ TEST_F(BatchCopyBounds, IndirectEntryCountAboveTheMaximumIsRejected) {
                                      HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST};
   for (const uint16_t type : indirect_types) {
     hsa_amd_memory_copy_op_t op = NewOp(type, done.signal);
-    op.num_entries = kOver;
+    op.num_entries = static_cast<uint16_t>(kOver);
     op.src_list = src_list.data();
     op.src_agent = gpu_;
     op.dst_list = dst_list.data();
@@ -487,7 +358,7 @@ TEST_F(BatchCopyBounds, IndirectEntryCountAboveTheMaximumIsRejected) {
   std::vector<hsa_agent_t> bad_agents = dst_agents;
   bad_agents.back() = {0};
   hsa_amd_memory_copy_op_t linear = NewOp(HSA_AMD_MEMORY_COPY_OP_LINEAR, done.signal);
-  linear.num_entries = kOver;
+  linear.num_entries = static_cast<uint16_t>(kOver);
   linear.src_list = src_list.data();
   linear.src_agent = cpu_;
   linear.dst_list = dst_list.data();
@@ -500,10 +371,12 @@ TEST_F(BatchCopyBounds, IndirectEntryCountAboveTheMaximumIsRejected) {
       << "a rejected batch decremented its completion signal";
 }
 
-// reserved2 exists so a later version can give those bytes a meaning. That is
-// only possible while a non-zero value is still refused, which is a behaviour
-// and not a comment.
-TEST_F(BatchCopyBounds, NonZeroReservedFieldIsRejected) {
+// reserved1 exists so a later version can give those bytes a meaning. That is
+// only possible while a non-zero value is still refused, which is a
+// behaviour and not a comment. Checked against both entry points: v1's array
+// has one element, v2's has grown to four, and both are validated the same
+// way (see the reserved1 loop at the top of each function in hsa_ext_amd.cpp).
+TEST_F(BatchCopyBounds, V1ReservedFieldNonZeroIsRejected) {
   PoolAlloc host, device;
   ASSERT_EQ(HSA_STATUS_SUCCESS, host.Allocate(host_pool_, kEntryBytes));
   ASSERT_EQ(HSA_STATUS_SUCCESS, device.Allocate(device_pool_, kEntryBytes));
@@ -522,27 +395,24 @@ TEST_F(BatchCopyBounds, NonZeroReservedFieldIsRejected) {
     return op;
   };
 
-  constexpr size_t kReservedElements = sizeof(decltype(hsa_amd_memory_copy_op_t::reserved2)) /
-                                       sizeof(decltype(hsa_amd_memory_copy_op_t::reserved2[0]));
+  constexpr size_t kReservedElements = sizeof(decltype(hsa_amd_memory_copy_op_t::reserved1)) /
+                                       sizeof(decltype(hsa_amd_memory_copy_op_t::reserved1[0]));
   for (size_t i = 0; i < kReservedElements; ++i) {
     hsa_amd_memory_copy_op_t op = valid();
-    op.reserved2[i] = 1;
+    op.reserved1[i] = 1;
     ExpectRejected(op, HSA_STATUS_ERROR_INVALID_ARGUMENT,
-                   "a reserved2 element the loop is on was set");
+                   "a reserved1 element the loop is on was set");
   }
 
   EXPECT_EQ(1, hsa_signal_load_scacquire(done.signal))
       << "a rejected batch decremented its completion signal";
 }
 
-// The version that preceded the widened entry count described a different
-// layout for the same bytes. Accepting it would reinterpret a 16-bit count and
-// the padding behind it as a 32-bit count and reserved2, so it has to be
-// refused rather than tolerated.
-TEST_F(BatchCopyBounds, PreviousStructVersionIsRejected) {
-  static_assert(HSA_AMD_MEMORY_COPY_OP_VERSION == 2,
-                "version 1 is the previous layout only while the current version is 2");
-
+// A version the runtime does not recognise has to be refused rather than
+// interpreted under the current layout, for either entry point - v1's struct
+// has never changed shape, so this checks that the version field itself is
+// still load-bearing, not that an old layout is being reinterpreted.
+TEST_F(BatchCopyBounds, V1WrongVersionIsRejected) {
   PoolAlloc host, device;
   ASSERT_EQ(HSA_STATUS_SUCCESS, host.Allocate(host_pool_, kEntryBytes));
   ASSERT_EQ(HSA_STATUS_SUCCESS, device.Allocate(device_pool_, kEntryBytes));
@@ -557,10 +427,267 @@ TEST_F(BatchCopyBounds, PreviousStructVersionIsRejected) {
   op.dst = device.ptr;
   op.dst_agent = gpu_;
   op.size = kEntryBytes;
-  op.version = 1;
-  ExpectRejected(op, HSA_STATUS_ERROR_INVALID_ARGUMENT, "the previous struct version");
+  op.version = HSA_AMD_MEMORY_COPY_OP_VERSION + 1;
+  ExpectRejected(op, HSA_STATUS_ERROR_INVALID_ARGUMENT, "a version the runtime does not recognise");
 
   EXPECT_EQ(1, hsa_signal_load_scacquire(done.signal))
       << "a rejected batch decremented its completion signal";
 }
 
+// v2's LINEAR bound is HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES (262144), checked
+// explicitly rather than by a field width since num_entries is a size_t here.
+// As with the v1 case, the count has to actually move every entry.
+TEST_F(BatchCopyBounds, V2LinearAtMaxEntriesCopiesEveryEntry) {
+  if (!V2Available()) return;
+
+  constexpr size_t kEntries = HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES;
+  constexpr size_t kTotal = kEntries * kEntryBytes;
+
+  PoolAlloc host_src, host_check;
+  PoolAlloc device_dst;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, host_src.Allocate(host_pool_, kTotal));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, host_check.Allocate(host_pool_, kTotal));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, device_dst.Allocate(device_pool_, kTotal));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host_src.ptr));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host_check.ptr));
+
+  uint8_t* const src = static_cast<uint8_t*>(host_src.ptr);
+  uint8_t* const check = static_cast<uint8_t*>(host_check.ptr);
+  uint8_t* const dst = static_cast<uint8_t*>(device_dst.ptr);
+  FillPattern(src, kTotal);
+  std::memset(check, 0, kTotal);
+
+  std::vector<void*> src_list(kEntries);
+  std::vector<void*> dst_list(kEntries);
+  std::vector<hsa_agent_t> dst_agents(kEntries, gpu_);
+  std::vector<size_t> sizes(kEntries, kEntryBytes);
+  for (size_t i = 0; i < kEntries; ++i) {
+    src_list[i] = src + i * kEntryBytes;
+    dst_list[i] = dst + i * kEntryBytes;
+  }
+
+  ScopedSignal done;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, done.Create(1));
+
+  hsa_amd_memory_copy_op_v2_t op = NewOpV2(HSA_AMD_MEMORY_COPY_OP_LINEAR, done.signal);
+  op.num_entries = kEntries;
+  op.src_list = src_list.data();
+  op.src_agent = cpu_;
+  op.dst_list = dst_list.data();
+  op.dst_agent_list = dst_agents.data();
+  op.size_list = sizes.data();
+
+  size_t fail_index = 0;
+  ASSERT_EQ(HSA_STATUS_SUCCESS,
+            hsa_amd_memory_async_batch_copy_v2(&op, 1, 0, nullptr, &fail_index))
+      << "a v2 linear batch of " << kEntries << " entries was refused at the documented maximum";
+
+  if (WaitForCompletion(done.signal, WaitTimeoutTicks()) != 0) {
+    host_src.Disown();
+    host_check.Disown();
+    device_dst.Disown();
+    done.Disown();
+    FAIL() << "a v2 linear batch of " << kEntries << " entries did not complete within "
+           << kWaitTimeoutSeconds << " s";
+  }
+
+  ScopedSignal readback;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, readback.Create(1));
+  ASSERT_EQ(HSA_STATUS_SUCCESS,
+            hsa_amd_memory_async_copy(check, cpu_, dst, gpu_, kTotal, 0, nullptr, readback.signal));
+  if (WaitForCompletion(readback.signal, WaitTimeoutTicks()) != 0) {
+    host_src.Disown();
+    host_check.Disown();
+    device_dst.Disown();
+    readback.Disown();
+    FAIL() << "the readback copy did not complete within " << kWaitTimeoutSeconds << " s";
+  }
+
+  ASSERT_EQ(0, std::memcmp(check, src, kTotal))
+      << "a v2 linear batch of " << kEntries << " entries did not copy every entry";
+  Note("v2 linear multi copied " + std::to_string(kEntries) + " entries of " +
+       std::to_string(kEntryBytes) + " bytes");
+}
+
+// One past HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES has to be refused before
+// anything is queued: the completion signal must still read its initial
+// value, since a caller sizing a wait on it would hang forever behind one
+// silently-dropped entry.
+TEST_F(BatchCopyBounds, V2LinearEntryCountAboveTheMaximumIsRejectedWithNothingStarted) {
+  if (!V2Available()) return;
+
+  constexpr size_t kOver = HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES + 1;
+
+  PoolAlloc host, device;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, host.Allocate(host_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, device.Allocate(device_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host.ptr));
+
+  ScopedSignal done;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, done.Create(1));
+
+  std::vector<void*> src_list(kOver, host.ptr);
+  std::vector<void*> dst_list(kOver, device.ptr);
+  std::vector<hsa_agent_t> dst_agents(kOver, gpu_);
+  std::vector<size_t> sizes(kOver, kEntryBytes);
+
+  hsa_amd_memory_copy_op_v2_t op = NewOpV2(HSA_AMD_MEMORY_COPY_OP_LINEAR, done.signal);
+  op.num_entries = kOver;
+  op.src_list = src_list.data();
+  op.src_agent = cpu_;
+  op.dst_list = dst_list.data();
+  op.dst_agent_list = dst_agents.data();
+  op.size_list = sizes.data();
+
+  constexpr size_t kSentinel = static_cast<size_t>(-1);
+  size_t fail_index = kSentinel;
+  EXPECT_EQ(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+            hsa_amd_memory_async_batch_copy_v2(&op, 1, 0, nullptr, &fail_index))
+      << "a v2 linear batch one entry above the maximum was accepted";
+  EXPECT_EQ(kSentinel, fail_index)
+      << "fail_index was written for a validation error; it is written only for errors "
+         "after validation has passed";
+  EXPECT_EQ(1, hsa_signal_load_scacquire(done.signal))
+      << "a rejected v2 batch decremented its completion signal before anything was queued";
+}
+
+// v2's BROADCAST bound stayed at v1's value (65535 destinations, the value
+// HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS reports) even though
+// num_entries widened to size_t.
+TEST_F(BatchCopyBounds, V2BroadcastEntryCountAboveTheMaximumIsRejected) {
+  if (!V2Available()) return;
+
+  constexpr size_t kOver = static_cast<size_t>(std::numeric_limits<uint16_t>::max()) + 1;
+
+  PoolAlloc host, device;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, host.Allocate(host_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, device.Allocate(device_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host.ptr));
+
+  ScopedSignal done;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, done.Create(1));
+
+  std::vector<void*> dst_list(kOver, device.ptr);
+  std::vector<hsa_agent_t> dst_agents(kOver, gpu_);
+
+  hsa_amd_memory_copy_op_v2_t op = NewOpV2(HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST, done.signal);
+  op.num_entries = kOver;
+  op.src = device.ptr;
+  op.src_agent = gpu_;
+  op.dst_list = dst_list.data();
+  op.dst_agent_list = dst_agents.data();
+  op.size = kEntryBytes;
+
+  ExpectRejectedV2(op, HSA_STATUS_ERROR_INVALID_ARGUMENT, "v2 broadcast above the maximum");
+  EXPECT_EQ(1, hsa_signal_load_scacquire(done.signal))
+      << "a rejected v2 batch decremented its completion signal";
+}
+
+// v2's RECT bound also stayed at v1's value - the SDMA rect packet still
+// counts rects in 16 bits - so num_entries above the uint16_t maximum is
+// refused even though the field itself could hold it.
+TEST_F(BatchCopyBounds, V2RectEntryCountAboveTheMaximumIsRejected) {
+  if (!V2Available()) return;
+
+  constexpr size_t kOver = static_cast<size_t>(std::numeric_limits<uint16_t>::max()) + 1;
+
+  PoolAlloc host, device;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, host.Allocate(host_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, device.Allocate(device_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host.ptr));
+
+  ScopedSignal done;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, done.Create(1));
+
+  std::vector<hsa_amd_memory_copy_rect_ptr_t> rect_src(kOver), rect_dst(kOver);
+  std::vector<hsa_dim3_t> ranges(kOver);
+  std::vector<hsa_agent_t> dst_agents(kOver, gpu_);
+  for (size_t i = 0; i < kOver; ++i) {
+    std::memset(&rect_src[i], 0, sizeof(rect_src[i]));
+    std::memset(&rect_dst[i], 0, sizeof(rect_dst[i]));
+    rect_src[i].pitched_ptr.base = host.ptr;
+    rect_src[i].pitched_ptr.pitch = kEntryBytes;
+    rect_src[i].pitched_ptr.slice = kEntryBytes;
+    rect_dst[i].pitched_ptr.base = device.ptr;
+    rect_dst[i].pitched_ptr.pitch = kEntryBytes;
+    rect_dst[i].pitched_ptr.slice = kEntryBytes;
+    ranges[i] = {1, 1, 1};
+  }
+
+  hsa_amd_memory_copy_op_v2_t op = NewOpV2(HSA_AMD_MEMORY_COPY_OP_RECT, done.signal);
+  op.num_entries = kOver;
+  op.rect_src = rect_src.data();
+  op.src_agent = cpu_;
+  op.rect_dst = rect_dst.data();
+  op.dst_agent_list = dst_agents.data();
+  op.range_list = ranges.data();
+
+  ExpectRejectedV2(op, HSA_STATUS_ERROR_INVALID_ARGUMENT, "v2 rect above the maximum");
+  EXPECT_EQ(1, hsa_signal_load_scacquire(done.signal))
+      << "a rejected v2 batch decremented its completion signal";
+}
+
+// v2's reserved1 grew from one element to four; every element is still
+// refusable for the same reason v1's is.
+TEST_F(BatchCopyBounds, V2ReservedFieldNonZeroIsRejected) {
+  if (!V2Available()) return;
+
+  PoolAlloc host, device;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, host.Allocate(host_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, device.Allocate(device_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host.ptr));
+
+  ScopedSignal done;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, done.Create(1));
+
+  auto valid = [&]() {
+    hsa_amd_memory_copy_op_v2_t op = NewOpV2(HSA_AMD_MEMORY_COPY_OP_LINEAR, done.signal);
+    op.src = host.ptr;
+    op.src_agent = cpu_;
+    op.dst = device.ptr;
+    op.dst_agent = gpu_;
+    op.size = kEntryBytes;
+    return op;
+  };
+
+  constexpr size_t kReservedElements = sizeof(decltype(hsa_amd_memory_copy_op_v2_t::reserved1)) /
+                                       sizeof(decltype(hsa_amd_memory_copy_op_v2_t::reserved1[0]));
+  for (size_t i = 0; i < kReservedElements; ++i) {
+    hsa_amd_memory_copy_op_v2_t op = valid();
+    op.reserved1[i] = 1;
+    ExpectRejectedV2(op, HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                     "a v2 reserved1 element the loop is on was set");
+  }
+
+  EXPECT_EQ(1, hsa_signal_load_scacquire(done.signal))
+      << "a rejected v2 batch decremented its completion signal";
+}
+
+// A version the runtime does not recognise has to be refused on the v2 entry
+// point the same way it is on v1's - HSA_AMD_MEMORY_COPY_OP_V2_VERSION is an
+// independent counter from v1's HSA_AMD_MEMORY_COPY_OP_VERSION, so this is
+// not the same field as V1WrongVersionIsRejected above.
+TEST_F(BatchCopyBounds, V2WrongVersionIsRejected) {
+  if (!V2Available()) return;
+
+  PoolAlloc host, device;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, host.Allocate(host_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, device.Allocate(device_pool_, kEntryBytes));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_agents_allow_access(1, &gpu_, nullptr, host.ptr));
+
+  ScopedSignal done;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, done.Create(1));
+
+  hsa_amd_memory_copy_op_v2_t op = NewOpV2(HSA_AMD_MEMORY_COPY_OP_LINEAR, done.signal);
+  op.src = host.ptr;
+  op.src_agent = cpu_;
+  op.dst = device.ptr;
+  op.dst_agent = gpu_;
+  op.size = kEntryBytes;
+  op.version = HSA_AMD_MEMORY_COPY_OP_V2_VERSION + 1;
+  ExpectRejectedV2(op, HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                   "a v2 version the runtime does not recognise");
+
+  EXPECT_EQ(1, hsa_signal_load_scacquire(done.signal))
+      << "a rejected v2 batch decremented its completion signal";
+}

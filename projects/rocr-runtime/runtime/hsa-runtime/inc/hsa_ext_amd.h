@@ -101,9 +101,10 @@
  *          deprecation period.
  * - 1.40 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS
  * - 1.41 - hsa_amd_signal_batch_create: HSA_AMD_SIGNAL_UNCACHED
- * - 1.42 - hsa_amd_memory_copy_op_t: num_entries widened to uint32_t and the padding
- *          after traffic_class made explicit as reserved2, changing the size of the
- *          struct. HSA_AMD_MEMORY_COPY_OP_VERSION is raised to 2 accordingly.
+ * - 1.42 - hsa_amd_memory_async_batch_copy_v2: hsa_amd_memory_copy_op_v2_t widens
+ *          num_entries to size_t without breaking hsa_amd_memory_copy_op_t's ABI,
+ *          and adds a fail_index out-param reporting where a submission that
+ *          exceeds the SDMA ring's single-submission capacity would stop.
  */
 #define HSA_AMD_INTERFACE_VERSION_MAJOR 1
 #define HSA_AMD_INTERFACE_VERSION_MINOR 42
@@ -1093,10 +1094,9 @@ typedef enum hsa_amd_agent_info_s {
    * a given copy depends on the transfer size and on how many destinations
    * the packet can describe, and is not observable here - a request larger
    * than one routing can take is served by the other rather than rejected.
-   * The reported count therefore holds at every transfer size, and on any
-   * agent able to service a broadcast at all it is the largest value this API
-   * accepts in ::hsa_amd_memory_copy_op_t::num_entries. That field is wider
-   * than the accepted maximum, so its width is not the bound.
+   * The reported count therefore holds at every transfer size, and is the
+   * limit of ::hsa_amd_memory_copy_op_t::num_entries itself on any agent able
+   * to service a broadcast at all.
    * The type of this attribute is uint32_t.
    */
   HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS = 0xA12A
@@ -2499,28 +2499,7 @@ typedef enum {
  * Callers must set the @c version field to this value.  The runtime rejects
  * operations whose version it does not recognise.
  */
-#define HSA_AMD_MEMORY_COPY_OP_VERSION 2
-
-/**
- * @brief Extension minor version that introduced @c HSA_AMD_MEMORY_COPY_OP_VERSION.
- *
- * A runtime reporting a lower @c HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR only accepts the
- * previous descriptor layout, so a caller built against this header must compare the
- * reported minor against this value before submitting a batch copy.
- */
-#define HSA_AMD_MEMORY_COPY_OP_VERSION_EXT_MINOR 42
-
-/**
- * @brief Largest value accepted in @c hsa_amd_memory_copy_op_t::num_entries for
- * the LINEAR, LINEAR_SWAP, BROADCAST and RECT forms.
- */
-#define HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES 65536
-
-/**
- * @brief Largest value accepted in @c hsa_amd_memory_copy_op_t::num_entries for
- * the LINEAR_INDIRECT_* forms.
- */
-#define HSA_AMD_MEMORY_COPY_OP_MAX_INDIRECT_ENTRIES 1024
+#define HSA_AMD_MEMORY_COPY_OP_VERSION 1
 
 /*
 [Provisional API]
@@ -2590,7 +2569,7 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   dst_list         -- caller-owned array of num_entries destination pointers
  *   dst_agent_list   -- caller-owned array of num_entries destination agents
  *   size_list        -- caller-owned array of num_entries copy sizes in bytes
- *   num_entries         -- number of entries (>= 1, <= 65536)
+ *   num_entries         -- number of entries (>= 1, <= 65535)
  *
  * LINEAR_BROADCAST (single source -> multiple destinations):
  *   src, src_agent    -- source pointer and agent (must be GPU)
@@ -2598,7 +2577,7 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   dst_agent_list    -- caller-owned array of num_entries destination agents
  *   size              -- copy size in bytes (same for every destination), must be
  *                        non-zero
- *   num_entries          -- number of entries in dst_list / dst_agent_list (>= 1, <= 65536)
+ *   num_entries          -- number of entries in dst_list / dst_agent_list (>= 1, <= 65535)
  *
  * LINEAR_SWAP (exchange contents of two buffers, multi-entry when num_entries > 0):
  *   src_list         -- caller-owned array of num_entries source pointers
@@ -2606,7 +2585,7 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   dst_list         -- caller-owned array of num_entries destination pointers
  *   dst_agent_list   -- caller-owned array of num_entries destination agents
  *   size_list        -- caller-owned array of num_entries swap sizes in bytes
- *   num_entries      -- number of entries (>= 1, <= 65536)
+ *   num_entries      -- number of entries (>= 1, <= 65535)
  *
  * LINEAR_SWAP (single, when num_entries == 0):
  *   src, src_agent  -- first buffer pointer and agent (modified in place)
@@ -2647,8 +2626,7 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   src_agent       -- common source agent (GPU or CPU); if CPU, all dst_agent_list entries must be GPU
  *   dst_agent_list  -- caller-owned array of num_entries destination agents
  *   reserved0       -- must be 0
- *   num_entries     -- number of boxes (>= 1, <= HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES);
- *                      every range component must be >= 1
+ *   num_entries     -- number of boxes (>= 1); every range component must be >= 1
  *
  * Future-proofing unions (reserved, must not be used):
  *   src_agent_list           -- reserved for future gather operations
@@ -2657,9 +2635,8 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
 typedef struct hsa_amd_memory_copy_op_s {
   uint16_t version;                       /**< Struct version. Must be HSA_AMD_MEMORY_COPY_OP_VERSION. */
   uint16_t type;                          /**< Operation type (hsa_amd_memory_copy_op_type_t) */
-  uint32_t num_entries;                   /**< Number of entries for multi-entry forms (LINEAR / SWAP / INDIRECT_*: 0 = scalar form; BROADCAST: always >= 1) */
+  uint16_t num_entries;                    /**< Number of entries for multi-entry forms (LINEAR / SWAP / INDIRECT_*: 0 = scalar form; BROADCAST: always >= 1) */
   uint16_t traffic_class;                 /**< QoS traffic class. 0 = default/unspecified. */
-  uint16_t reserved2[3];                  /**< Reserved for future use. Must be zero. */
   hsa_signal_t completion_signal;         /**< Completion signal for this operation */
   union {
     void* src;                            /**< Source pointer (or void** for INDIRECT_SRC/SRCDST) */
@@ -2750,6 +2727,158 @@ hsa_status_t HSA_API
                               uint32_t num_copy_ops,
                               uint32_t num_dep_signals,
                               const hsa_signal_t* dep_signals);
+
+/**
+ * @brief Version of the hsa_amd_memory_copy_op_v2_t structure.
+ *
+ * This is the version of the *contents* of the v2 structure, independent of
+ * the fact that the structure itself is "v2" relative to
+ * hsa_amd_memory_copy_op_t. Callers must set @c version to this value.
+ */
+#define HSA_AMD_MEMORY_COPY_OP_V2_VERSION 1
+
+/**
+ * @brief Upper bound on hsa_amd_memory_copy_op_v2_t::num_entries for every
+ * operation type except the LINEAR_INDIRECT_* family, LINEAR_BROADCAST and
+ * RECT, which keep their v1 bounds of 65535 destinations and 65535 rects.
+ */
+#define HSA_AMD_MEMORY_COPY_OP_V2_MAX_ENTRIES 262144
+
+/**
+ * @brief Upper bound on hsa_amd_memory_copy_op_v2_t::num_entries for the
+ * LINEAR_INDIRECT_* operation types. Unchanged from v1.
+ */
+#define HSA_AMD_MEMORY_COPY_OP_V2_MAX_INDIRECT_ENTRIES 1024
+
+/**
+ * @brief Describes a single copy operation within a v2 batch.
+ *
+ * Field-for-field equivalent to ::hsa_amd_memory_copy_op_t (same type values,
+ * same per-type field usage - see that struct's documentation), except
+ * @c num_entries is widened to @c size_t so a submission is not capped by a
+ * 16-bit field width. The runtime's SDMA ring still bounds how many entries
+ * fit in one submission; ::hsa_amd_memory_async_batch_copy_v2 reports that
+ * separately via @p fail_index rather than through this struct.
+ *
+ * The @c version field must be set to @c HSA_AMD_MEMORY_COPY_OP_V2_VERSION.
+ */
+typedef struct hsa_amd_memory_copy_op_v2_s {
+  uint32_t version;                       /**< Struct version. Must be HSA_AMD_MEMORY_COPY_OP_V2_VERSION. */
+  uint16_t type;                          /**< Operation type (hsa_amd_memory_copy_op_type_t) */
+  uint16_t traffic_class;                 /**< QoS traffic class. 0 = default/unspecified. */
+  size_t num_entries;                     /**< Number of entries for multi-entry forms. Widened from v1's uint16_t. */
+  hsa_signal_t completion_signal;         /**< Completion signal for this operation */
+  union {
+    void* src;                            /**< Source pointer (or void** for INDIRECT_SRC/SRCDST) */
+    void** src_list;                      /**< LINEAR multi: caller-owned array of num_entries source pointers */
+    hsa_amd_memory_copy_rect_ptr_t* rect_src; /**< RECT: caller-owned array of num_entries sources */
+  };
+  union {
+    hsa_agent_t src_agent;                /**< Source agent */
+    hsa_agent_t* src_agent_list;          /**< Reserved for future use */
+  };
+  union {
+    hsa_agent_t dst_agent;                /**< Destination agent (single-dst types) */
+    hsa_agent_t* dst_agent_list;          /**< LINEAR multi / BROADCAST: caller-owned array of num_entries destination agents */
+  };
+  union {
+    void* dst;                            /**< Destination pointer (or void** for INDIRECT_DST/SRCDST) */
+    void** dst_list;                      /**< LINEAR multi / BROADCAST: caller-owned array of num_entries destination pointers */
+    hsa_amd_memory_copy_rect_ptr_t* rect_dst; /**< RECT: caller-owned array of num_entries destinations */
+  };
+  union {
+    struct {
+      size_t size;                        /**< Copy size in bytes (LINEAR single / BROADCAST / INDIRECT) */
+      size_t unused_size;                 /**< Must be 0 for non-SWAP types; unused for LINEAR multi */
+    };
+    struct {
+      size_t src_size;                    /**< SWAP: source region size in bytes */
+      size_t dst_size;                    /**< SWAP: destination region size in bytes */
+    };
+    struct {
+      size_t* size_list;                  /**< LINEAR multi: caller-owned array of num_entries copy sizes */
+      size_t reserved0;                   /**< Must be 0 for LINEAR multi and RECT */
+    };
+    hsa_dim3_t* range_list;               /**< RECT: caller-owned array of num_entries ranges */
+  };
+  /** Wait-before-copy. Set to {0} to disable. */
+  struct {
+    uint16_t function;                    /**< Comparison (hsa_amd_memory_copy_wait_function_t) */
+    uint16_t scope;                       /**< Scope (hsa_fence_scope_t) */
+    uint32_t reserved;                    /**< Must be 0 */
+    void*    addr;                        /**< Address to poll (NULL = no wait) */
+    uint64_t value;                       /**< Reference value for wait comparison */
+    uint64_t mask;                        /**< AND mask applied before comparison */
+  } wait;                                 /**< Wait-before-copy descriptor */
+  /** Signal-after-copy (raw GPU-side atomic, separate from completion_signal). Set to {0} to disable. */
+  struct {
+    uint16_t operation;                   /**< Signal op (hsa_amd_memory_copy_signal_op_t) */
+    uint16_t scope;                       /**< Scope for signal write (hsa_fence_scope_t) */
+    uint32_t reserved;                    /**< Must be 0 */
+    void*    addr;                        /**< Target address for atomic (NULL = no signal) */
+    uint64_t data;                        /**< Data value for the atomic operation */
+  } signal;                               /**< Signal-after-copy descriptor */
+  uint64_t reserved1[4];                  /**< Reserved for future growth. Must be zero. */
+} hsa_amd_memory_copy_op_v2_t;
+
+/**
+ * @brief Submits a batch of asynchronous memory copy operations (v2).
+ *
+ * @details Same semantics as ::hsa_amd_memory_async_batch_copy, operating on
+ * ::hsa_amd_memory_copy_op_v2_t so @c num_entries is not limited to 65535.
+ *
+ * The runtime's SDMA ring can still only carry so much command data in a
+ * single submission, and this call does not chunk a request across multiple
+ * ring submissions. All @p copy_ops entries are validated first; nothing is
+ * queued if validation fails. Entries are then submitted in array order. If
+ * submitting an entry returns an error, this function returns that same
+ * error and, if @p fail_index is not NULL, writes that entry's index. Entries
+ * before @p fail_index are queued and complete normally. Entries after it are
+ * not queued. The entry at @p fail_index did not complete: some of its
+ * copies may already have run (for example, an op whose work was split
+ * across engines can have one engine's share queued before a later engine's
+ * share fails), so its completion_signal therefore no longer reaches 0 and
+ * must not be waited on. To resubmit, pass the entries from @p fail_index
+ * onward in a new call whose entries all share a new completion_signal
+ * initialized to (num_copy_ops - *fail_index). @p fail_index is left
+ * untouched on success and on any error detected during validation, in
+ * which case nothing is queued.
+ *
+ * @param[in] copy_ops Array of copy operation descriptors.
+ *
+ * @param[in] num_copy_ops Number of copy operations in the array.
+ *
+ * @param[in] num_dep_signals Number of dependent signals.
+ *
+ * @param[in] dep_signals Array of dependent signals that all copy operations
+ * must wait on before starting.
+ *
+ * @param[out] fail_index May be NULL. On any error returned while submitting
+ * an already-validated entry, set to the index within @p copy_ops of that
+ * entry. Untouched on success and on a validation error.
+ *
+ * @retval ::HSA_STATUS_SUCCESS The batch copy was submitted successfully.
+ *
+ * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT copy_ops is NULL, num_copy_ops
+ * is 0, any src/dst pointers are NULL, an op's num_entries exceeds the bound
+ * for its type, or completion_signal is invalid: nothing is queued, and
+ * @p fail_index is untouched. Also returned, with @p fail_index set, for an
+ * entry whose agent cannot service its op type at submission time, for
+ * example an indirect or rect op routed to an agent with SDMA disabled, a
+ * broadcast op routed to an agent with SDMA disabled and no broadcast shader
+ * for its ISA, or a swap op on an agent with neither an SDMA swap packet nor
+ * a swap shader for its ISA.
+ *
+ * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES An already-validated entry
+ * could not be queued, for example because its num_entries exceeds what the
+ * SDMA ring can carry in one submission. See @p fail_index.
+ */
+hsa_status_t HSA_API
+    hsa_amd_memory_async_batch_copy_v2(const hsa_amd_memory_copy_op_v2_t* copy_ops,
+                              uint32_t num_copy_ops,
+                              uint32_t num_dep_signals,
+                              const hsa_signal_t* dep_signals,
+                              size_t* fail_index);
 
 /**
  * @brief Reports the availability of SDMA copy engines.
