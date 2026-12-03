@@ -3075,19 +3075,27 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
         while (comm->p2pSchedule[sendRound].sendRank != peer) sendRound++;
         while (comm->p2pSchedule[recvRound].recvRank != peer) recvRound++;
         int p2pBatchEnable = rcclEffectiveP2pBatchEnable(comm);
-        uint8_t sendBase = ncclP2pChannelBaseForRound(comm, sendRound, p2pBatchEnable);
-        uint8_t recvBase = ncclP2pChannelBaseForRound(comm, recvRound, p2pBatchEnable);
-        for (int c = 0; c < comm->p2pnChannelsPerPeer; c++) {
-          int channelId;
-          channelId = ncclP2pChannelForPart(comm->p2pnChannels, sendBase, c, comm->p2pnChannelsPerPeer, comm->nNodes,
-                                            comm->p2pChannelShiftSize);
-          if (comm->channels[channelId].peers[peer]->send[1].connected == 0) {
-            comm->connectSend[peer].masks[channelId / 64] |= (1UL << (channelId % 64));
-          }
-          channelId = ncclP2pChannelForPart(comm->p2pnChannels, recvBase, c, comm->p2pnChannelsPerPeer, comm->nNodes,
-                                            comm->p2pChannelShiftSize);
-          if (comm->channels[channelId].peers[peer]->recv[1].connected == 0) {
-            comm->connectRecv[peer].masks[channelId / 64] |= (1UL << (channelId % 64));
+        // gather and send/recv use a scaled base and the unhalved part count on a halved single-node
+        // comm, alltoall and scatter an unscaled base and the stride (see rcclP2pWorkBase). Init does
+        // not know which one will run, so connect both blocks.
+        int gatherScale = rcclP2pBaseScale(comm, ncclFuncGather);
+        for (int s = 0; s < (gatherScale > 1 ? 2 : 1); s++) {
+          int scale = s == 0 ? gatherScale : 1;
+          int nParts = s == 0 ? rcclP2pPartCount(comm, ncclFuncGather) : comm->p2pnChannelsPerPeer;
+          uint8_t sendBase = rcclP2pScaledRoundBase(comm, sendRound, p2pBatchEnable, scale);
+          uint8_t recvBase = rcclP2pScaledRoundBase(comm, recvRound, p2pBatchEnable, scale);
+          for (int c = 0; c < nParts; c++) {
+            int channelId;
+            channelId = ncclP2pChannelForPart(comm->p2pnChannels, sendBase, c, comm->p2pnChannelsPerPeer, comm->nNodes,
+                                              comm->p2pChannelShiftSize);
+            if (comm->channels[channelId].peers[peer]->send[1].connected == 0) {
+              comm->connectSend[peer].masks[channelId / 64] |= (1UL << (channelId % 64));
+            }
+            channelId = ncclP2pChannelForPart(comm->p2pnChannels, recvBase, c, comm->p2pnChannelsPerPeer, comm->nNodes,
+                                              comm->p2pChannelShiftSize);
+            if (comm->channels[channelId].peers[peer]->recv[1].connected == 0) {
+              comm->connectRecv[peer].masks[channelId / 64] |= (1UL << (channelId % 64));
+            }
           }
         }
       }

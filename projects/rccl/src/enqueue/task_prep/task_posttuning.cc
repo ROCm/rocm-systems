@@ -103,12 +103,14 @@ static ncclResult_t postTuneSymFreeTuningInfoRaw(struct ncclComm* comm, struct n
   return ncclSuccess;
 }
 
-static ncclResult_t postTuneP2pChannelBase(struct ncclComm* comm, int peer, bool isSendNotRecv, uint8_t* baseOut) {
+// scale is rcclP2pBaseScale of the collective: 1 except single-node gather and send/recv.
+static ncclResult_t postTuneP2pChannelBase(struct ncclComm* comm, int peer, bool isSendNotRecv, int scale,
+                                           uint8_t* baseOut) {
   int round = 0;
   while (peer != (isSendNotRecv ? comm->p2pSchedule[round].sendRank : comm->p2pSchedule[round].recvRank)) {
     round += 1;
   }
-  *baseOut = ncclP2pChannelBaseForRound(comm, round, rcclEffectiveP2pBatchEnable(comm));
+  *baseOut = rcclP2pScaledRoundBase(comm, round, rcclEffectiveP2pBatchEnable(comm), scale);
   return ncclSuccess;
 }
 
@@ -125,13 +127,19 @@ static ncclResult_t postTuneP2pRecordPreconnect(struct ncclComm* comm, int peer,
                  (connIndex == NCCL_CONN_IDX_P2P_CE ? planner->peers[peer].recvCeSeen : planner->peers[peer].recvSeen);
   if (seen) return ncclSuccess;
 
-  NCCLCHECK(postTuneP2pChannelBase(comm, peer, isSendNotRecv, &base));
-
   // Mark channels that need pre-connect. planner->peers[peer].send/recvSeen is
   // private to each comm, so we need to set it anyway. Leave it clear when only
   // some parts are connected, so a later task to this peer still connects the rest.
+  // A halved single-node comm is never marked: gather and alltoall connect different blocks.
+  // A CE connector has one block, so it can be marked.
   int nParts = rcclP2pTaskParts(comm, collAPI, peer);
-  if (nParts == comm->p2pnChannelsPerPeer || connIndex == NCCL_CONN_IDX_P2P_CE) seen = true;
+  if ((nParts == comm->p2pnChannelsPerPeer && !rcclP2pHalvedSingleNode(comm)) ||
+      connIndex == NCCL_CONN_IDX_P2P_CE) {
+    seen = true;
+  }
+  // This collective's own block: the work places each direction from its own collective's scale
+  // (see rcclP2pWorkBase), so no other block is needed.
+  NCCLCHECK(postTuneP2pChannelBase(comm, peer, isSendNotRecv, rcclP2pBaseScale(comm, collAPI), &base));
   for (int c = 0; c < nParts; c++) {
     int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, c, comm->p2pnChannelsPerPeer, comm->nNodes,
                                           comm->p2pChannelShiftSize);
@@ -224,7 +232,7 @@ static ncclResult_t postTuneP2pRegisterBuffer(struct ncclComm* comm, struct nccl
   if (rcclP2pTaskUsesCe(comm, task->collAPI, peer)) return ncclSuccess;
   if (!task->allowUB || task->bytes == 0 || task->buff == nullptr || peer == comm->rank) return ncclSuccess;
 
-  NCCLCHECK(postTuneP2pChannelBase(comm, peer, isSendNotRecv, &base));
+  NCCLCHECK(postTuneP2pChannelBase(comm, peer, isSendNotRecv, rcclP2pBaseScale(comm, task->collAPI), &base));
 
   int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, 0, comm->p2pnChannelsPerPeer, comm->nNodes,
                                         comm->p2pChannelShiftSize);
@@ -238,7 +246,7 @@ static ncclResult_t postTuneP2pRegisterBuffer(struct ncclComm* comm, struct nccl
   if (network) {
     bool pxnUsed = !ncclPxnDisable(comm) && comm->isAllNvlink && comm->maxLocalRanks > 1;
     if (proxySameProcess && !pxnUsed && (conn->conn.flags & NCCL_DIRECT_NIC)) {
-      for (int part = 0; part < comm->p2pnChannelsPerPeer; part++) {
+      for (int part = 0; part < rcclP2pPartCount(comm, task->collAPI); part++) {
         int partChannelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,
                                                   comm->nNodes, comm->p2pChannelShiftSize);
         struct ncclConnector* partConn = isSendNotRecv ? &comm->channels[partChannelId].peers[peer]->send[connIndex] :
