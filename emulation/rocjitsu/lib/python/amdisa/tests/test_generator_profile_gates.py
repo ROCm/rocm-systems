@@ -3875,9 +3875,7 @@ def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_f16_opsel(
                 operation = (
                     class_name.removeprefix('VS').removesuffix('F16Vop3').lower()
                 )
-                suffix = (
-                    '_gfx1250' if generated_root == gfx1250_generated_root else ''
-                )
+                suffix = '_gfx1250' if generated_root == gfx1250_generated_root else ''
                 assert_routes_symbol(body, f'rj_arith_v_s_{operation}_f16{suffix}')
                 assert 'amdgpu::arith::execute_pseudo_scalar(' in body
                 assert 'src0, true);' in body
