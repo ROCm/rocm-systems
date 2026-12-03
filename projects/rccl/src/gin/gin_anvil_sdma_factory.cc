@@ -61,8 +61,11 @@ static uint64_t ginAnvilRemotePeerKey(int myDev, const gin_anvil_sdma_peer_t& p)
 
 // Remote-GPU placements (ginAnvilPlanRemoteQueues) per local GPU. Like the queues they name, they
 // outlive the communicator that made them.
-static std::mutex remoteShareMutex;
 static std::unordered_map<int, std::unordered_map<uint64_t, uint64_t>> remoteShareByDev;
+// Held by a create from its placement snapshot through its commit, so overlapping creates cannot plan
+// from the same snapshot and drop each other's placements. AnvilLib's queue tables have no lock of
+// their own either. Taken after the allgather, which needs every rank of this process to progress.
+static std::mutex createMutex;
 
 extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, uint64_t my_host_id,
                                      int remote_hosts_ok,
@@ -109,6 +112,7 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     remotePeers += remote ? 1 : 0;
   }
 
+  std::lock_guard<std::mutex> createLock(createMutex);
   if (!sdma_anvil::initEndpoint()) {
     WARN("GIN anvil-sdma: Anvil SDMA init failed");
     return -1;
@@ -128,10 +132,7 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
         remoteGpus.push_back(remoteKeys[static_cast<size_t>(i)]);
       }
     }
-    {
-      std::lock_guard<std::mutex> lock(remoteShareMutex);
-      shareOf = remoteShareByDev[myDev];
-    }
+    shareOf = remoteShareByDev[myDev];
     for (auto it = shareOf.begin(); it != shareOf.end();) {
       it = sdma_anvil::anvil.getRemotePeerQueue(it->second, 0) != nullptr ? std::next(it) : shareOf.erase(it);
     }
@@ -247,10 +248,7 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
   impl->deviceHandles_d = dev_row;
   impl->sdmaDirty_d = dirty;
 
-  if (remotePeers > 0) {
-    std::lock_guard<std::mutex> lock(remoteShareMutex);
-    remoteShareByDev[myDev] = std::move(shareOf);
-  }
+  if (remotePeers > 0) remoteShareByDev[myDev] = std::move(shareOf);
 
   *out_handle = impl;
   *out_gpu_handles = dev_row;

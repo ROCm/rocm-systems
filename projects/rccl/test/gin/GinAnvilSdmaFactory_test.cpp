@@ -20,10 +20,17 @@
 #include <hip/hip_runtime.h>
 #include <hsa/hsa_ext_amd.h>
 
+#include <dlfcn.h>
+
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 // Stubs: gin_anvil_sdma_factory.cc uses WARN() which references these.
@@ -39,6 +46,23 @@ void ncclDebugLog(ncclDebugLogLevel, unsigned long, const char*, int, const char
 int ncclCuMemRuntimeSupported() { return 0; }
 
 using RcclUnitTesting::ScopedEnv;
+
+namespace {
+
+// Once armed, the next hipGetDeviceCount runs g_onDeviceCount. With Anvil already initialized, the
+// only such call in gin_anvil_sdma_create sits between its placement snapshot and its plan.
+std::atomic<bool> g_onDeviceCountArmed{false};
+std::function<void()> g_onDeviceCount;
+
+}  // namespace
+
+extern "C" hipError_t hipGetDeviceCount(int* count) {
+  using Fn = hipError_t (*)(int*);
+  static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipGetDeviceCount"));
+  const hipError_t err = real(count);
+  if (g_onDeviceCountArmed.exchange(false)) g_onDeviceCount();
+  return err;
+}
 
 namespace {
 
@@ -840,6 +864,84 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemoteGpusShareQueuesPastTheEngineCount) 
     destroyOut(&later);
   }
   destroyOut(&out);
+  sdma_anvil::anvil.disconnect();
+}
+
+namespace {
+
+// Rank i (other than the caller) reports table[i], like mockAllgatherPeerTable, for creates that
+// run at the same time and so cannot share g_peerTable.
+struct PeerTableCtx {
+  std::vector<PeerSpec> table;
+};
+int mockAllgatherPeerTableCtx(void* ctx, void* buf, size_t) {
+  const std::vector<PeerSpec>& table = static_cast<const PeerTableCtx*>(ctx)->table;
+  const int nRanks = static_cast<int>(table.size());
+  auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
+  const gin_anvil_sdma_peer_t* self = ownRecord(peers, nRanks);
+  const uint64_t host = self ? self->host_id : 0;
+  for (int i = 0; i < nRanks; ++i) {
+    const PeerSpec& s = table[static_cast<size_t>(i)];
+    if (peers[i].device_id < 0) peers[i] = gin_anvil_sdma_peer_t{s.device, 0, host + s.hostOffset};
+  }
+  return 0;
+}
+
+int createFromTable(const PeerTableCtx& ctx, CreateOut* out) {
+  return gin_anvil_sdma_create(static_cast<int>(ctx.table.size()), 0, 0, kHostA, /*remote_hosts_ok=*/1,
+                               mockAllgatherPeerTableCtx, const_cast<PeerTableCtx*>(&ctx), 1, &out->handle,
+                               &out->gpu_handles, &out->sdma_dirty);
+}
+
+// A table of this GPU plus one remote GPU per engine on host offset hostOffset.
+PeerTableCtx remoteGpuPerEngine(int engines, uint64_t hostOffset) {
+  PeerTableCtx ctx;
+  ctx.table.assign(1, PeerSpec{0, 0});
+  for (int d = 0; d < engines; ++d) ctx.table.push_back(PeerSpec{d, hostOffset});
+  return ctx;
+}
+
+}  // namespace
+
+// Two creates on this GPU overlap: the second starts while the first is between its placement
+// snapshot and its commit. The second must still plan around the first's remote GPUs, and both
+// placements must survive, or a later communicator gives those GPUs queues past the engine count.
+TEST_F(GinAnvilSdmaFactoryTest, Create_OverlappingCreatesKeepEachOthersPlacements) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  const int engines = static_cast<int>(sdma_anvil::anvil.sdmaEngineCount());
+  if (engines < 2) GTEST_SKIP() << "SDMA engine count unknown or too small to share (" << engines << ")";
+  sdma_anvil::anvil.disconnect();
+
+  const PeerTableCtx first = remoteGpuPerEngine(engines, 0x60);
+  const PeerTableCtx second = remoteGpuPerEngine(engines, 0x70);
+  CreateOut outFirst{}, outSecond{};
+  std::future<int> secondDone;
+  g_onDeviceCount = [&]() {
+    secondDone = std::async(std::launch::async, [&]() { return createFromTable(second, &outSecond); });
+    // Long enough for the second create to finish if nothing holds it back.
+    secondDone.wait_for(std::chrono::seconds(1));
+  };
+  g_onDeviceCountArmed = true;
+  ASSERT_EQ(createFromTable(first, &outFirst), 0);
+  EXPECT_FALSE(g_onDeviceCountArmed.load()) << "the first create never reached its plan";
+  ASSERT_TRUE(secondDone.valid());
+  ASSERT_EQ(secondDone.get(), 0);
+  g_onDeviceCount = nullptr;
+
+  // The self queue and one set per engine left; the second create's GPUs share those sets.
+  EXPECT_EQ(sdma_anvil::anvil.queuesUsed(), static_cast<uint32_t>(engines));
+
+  PeerTableCtx both = first;
+  both.table.insert(both.table.end(), second.table.begin() + 1, second.table.end());
+  CreateOut later{};
+  ASSERT_EQ(createFromTable(both, &later), 0);
+  EXPECT_EQ(sdma_anvil::anvil.queuesUsed(), static_cast<uint32_t>(engines)) << "a placement was lost";
+
+  destroyOut(&later);
+  destroyOut(&outSecond);
+  destroyOut(&outFirst);
   sdma_anvil::anvil.disconnect();
 }
 
