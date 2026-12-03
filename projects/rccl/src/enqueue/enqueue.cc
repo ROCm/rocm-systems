@@ -1049,7 +1049,7 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
     int chanLimit = nMaxChannels[kind]; // one past the last channel this collective may use
 #ifdef ENABLE_WARP_SPEED
     // WarpSpeed loads one batch chain from the lead channel per physical block.
-    // Multi-collective plans must reuse the same channel range so every channel
+    // Without windows, multi-collective plans must reuse the same channel range so every channel
     // queues all colls (AG#1 then AG#2 via nextJump), not sequential channel slices.
     // Pack each coll from its own trafficBytes across the full channel set. The
     // plan-wide trafficBytes[kind] sum would keep each coll on nChannels/K even
