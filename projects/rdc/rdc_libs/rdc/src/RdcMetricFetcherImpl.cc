@@ -79,9 +79,9 @@ static bool smi_not_available(T v) {
   return v == std::numeric_limits<T>::max();
 }
 
-// smi_not_available() for a uint32_t field amd-smi copies from a uint16_t gpu_metrics field:
-// such a field can hold the uint16_t maximum, as older amd-smi did for power. Only for values
-// that stay far below 65535: percentages, W, MHz, counts.
+// smi_not_available() for a uint32_t field amd-smi copies from a uint16_t value, such as a
+// gpu_metrics field or the OAM ID: such a field can hold the uint16_t maximum, as older amd-smi
+// did for power. Only for values that stay far below 65535: percentages, W, MHz, counts, IDs.
 static bool smi_not_available_from_u16(uint32_t v) {
   return smi_not_available(v) || v == std::numeric_limits<uint16_t>::max();
 }
@@ -1193,8 +1193,9 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
         break;
       }
       if (field_id == RDC_FI_OAM_ID) {
-        // 0xFFFF means not supported for OAM ID
-        if (asic_info.oam_id == 0xFFFF) {
+        // amd-smi reports a GPU without an OAM ID, such as a partition other than the first of
+        // its GPU, as UINT32_MAX; older amd-smi, whose oam_id was a uint16_t, as 0xFFFF.
+        if (smi_not_available_from_u16(asic_info.oam_id)) {
           value->status = AMDSMI_STATUS_NOT_SUPPORTED;
         } else {
           value->value.l_int = asic_info.oam_id;

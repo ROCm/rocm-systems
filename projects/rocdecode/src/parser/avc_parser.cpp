@@ -3475,6 +3475,8 @@ ParserResult AvcVideoParser::FlushDpb() {
         dpb_buffer_.field_pic_list[i * 2 + 1].use_status = kNotUsed;
         decode_buffer_pool_[dpb_buffer_.frame_buffer_list[i].dec_buf_idx].use_status = kNotUsed;
     }
+    // All frame buffers were released, so the occupancy count has to follow.
+    dpb_buffer_.dpb_fullness = 0;
     return PARSER_OK;
 }
 

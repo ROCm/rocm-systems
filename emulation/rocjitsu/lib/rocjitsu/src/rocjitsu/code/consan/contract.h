@@ -27,7 +27,7 @@ using Digest = std::array<uint8_t, 32>;
 // and internal API changes alone do not require a new token; no negotiation is
 // performed between producers and consumers.
 inline constexpr std::array<uint8_t, 16> kProducerContract = {
-    0x87, 0x9c, 0x0d, 0x68, 0xbe, 0xde, 0x4a, 0x5b, 0x84, 0x05, 0x9a, 0xbf, 0x2d, 0x66, 0xac, 0x37};
+    0xb0, 0xc9, 0x94, 0xf8, 0xa2, 0xa9, 0x40, 0x91, 0xb7, 0xb0, 0x1c, 0xa0, 0xc6, 0x9f, 0x79, 0xf7};
 // Canonical hash input for the manifest's options identity. Changing any byte
 // changes the identity required by artifact and capture admission.
 inline constexpr std::string_view kMvpOptions =
