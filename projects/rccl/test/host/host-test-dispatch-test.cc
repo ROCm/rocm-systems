@@ -954,6 +954,16 @@ void addManifest(const ScopedDir &dir, const std::vector<std::string> &binaries)
     addFile(dir, "micro/host_test_binaries.txt", contents);
 }
 
+// The lines *manifest* refused, in order.
+std::vector<std::string> rejectedLines(const Manifest &manifest)
+{
+    std::vector<std::string> lines;
+    for (const RejectedLine &rejected : manifest.rejected) {
+        lines.push_back(rejected.line);
+    }
+    return lines;
+}
+
 }  // namespace
 
 TEST(HostDispatchManifestMicrotest, OnlyTheBinariesThisBuildProducedAreFronted)
@@ -966,7 +976,7 @@ TEST(HostDispatchManifestMicrotest, OnlyTheBinariesThisBuildProducedAreFronted)
     addFile(tree, "micro/rccl-UnitTestsMicroStale");
     addManifest(tree, {"rccl-UnitTestsMicroCrypt"});
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
+    EXPECT_EQ(readManifest(binaryDirectory(tree.path())).binaries,
               std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
 }
 
@@ -979,7 +989,7 @@ TEST(HostDispatchManifestMicrotest, ABinaryNamedOutsideTheConventionIsStillFront
     const ScopedDir tree("rccl-dispatch-test");
     addManifest(tree, {"rccl-UnitTestsMicroCrypt", "rccl-HostTestsCrypt"});
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
+    EXPECT_EQ(readManifest(binaryDirectory(tree.path())).binaries,
               (std::vector<std::string>{"rccl-UnitTestsMicroCrypt", "rccl-HostTestsCrypt"}));
 }
 
@@ -1006,7 +1016,9 @@ TEST(HostDispatchManifestMicrotest, NoManifestFrontsNothing)
     const ScopedDir tree("rccl-dispatch-test");
     addFile(tree, "micro/rccl-UnitTestsMicroCrypt");
 
-    EXPECT_TRUE(manifestBinaries(binaryDirectory(tree.path())).empty());
+    const Manifest manifest = readManifest(binaryDirectory(tree.path()));
+    EXPECT_TRUE(manifest.binaries.empty());
+    EXPECT_TRUE(manifest.rejected.empty());
 }
 
 TEST(HostDispatchManifestMicrotest, ManifestLinesSurviveBeingCopiedThroughWindows)
@@ -1017,7 +1029,7 @@ TEST(HostDispatchManifestMicrotest, ManifestLinesSurviveBeingCopiedThroughWindow
     addFile(tree, "micro/host_test_binaries.txt",
             "rccl-UnitTestsMicroCrypt\r\n\r\nrccl-UnitTestsMicroInit  \r\n");
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
+    EXPECT_EQ(readManifest(binaryDirectory(tree.path())).binaries,
               (std::vector<std::string>{"rccl-UnitTestsMicroCrypt", "rccl-UnitTestsMicroInit"}));
 }
 
@@ -1030,8 +1042,9 @@ TEST(HostDispatchManifestMicrotest, AManifestEntryThatIsAPathIsRefused)
     addFile(tree, "micro/host_test_binaries.txt",
             "../../../bin/rm\n/bin/rm\nrccl-UnitTestsMicroCrypt\n");
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
-              std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
+    const Manifest manifest = readManifest(binaryDirectory(tree.path()));
+    EXPECT_EQ(manifest.binaries, std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
+    EXPECT_EQ(rejectedLines(manifest), (std::vector<std::string>{"../../../bin/rm", "/bin/rm"}));
 }
 
 TEST(HostDispatchManifestMicrotest, AnEntryThatIsThisExecutableIsRefused)
@@ -1047,8 +1060,10 @@ TEST(HostDispatchManifestMicrotest, AnEntryThatIsThisExecutableIsRefused)
     ASSERT_FALSE(ec) << ec.message();
     addManifest(tree, {"rccl-UnitTestsHostAllRenamed", "rccl-UnitTestsMicroCrypt"});
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
-              std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
+    const Manifest manifest = readManifest(binaryDirectory(tree.path()));
+    EXPECT_EQ(manifest.binaries, std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
+    EXPECT_EQ(rejectedLines(manifest),
+              std::vector<std::string>{"rccl-UnitTestsHostAllRenamed"});
 }
 
 TEST(HostDispatchManifestMicrotest, ANameTheManifestRepeatsIsFrontedOnce)
@@ -1060,8 +1075,10 @@ TEST(HostDispatchManifestMicrotest, ANameTheManifestRepeatsIsFrontedOnce)
     addManifest(tree, {"rccl-UnitTestsMicroCrypt", "rccl-UnitTestsMicroInit",
                        "rccl-UnitTestsMicroCrypt"});
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
+    const Manifest manifest = readManifest(binaryDirectory(tree.path()));
+    EXPECT_EQ(manifest.binaries,
               (std::vector<std::string>{"rccl-UnitTestsMicroCrypt", "rccl-UnitTestsMicroInit"}));
+    EXPECT_EQ(rejectedLines(manifest), std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
 }
 
 // ── the listing each binary is asked for ───────────────────────────

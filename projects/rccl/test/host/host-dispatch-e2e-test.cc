@@ -707,6 +707,29 @@ TEST(HostDispatchEndToEnd, AManifestNamingABinaryThatIsNotThereFailsTheRun)
     EXPECT_TRUE(contains(run.report, "could not list its tests"));
 }
 
+TEST(HostDispatchEndToEnd, ARefusedManifestLineFailsTheRunAndTheListing)
+{
+    // A refused line may have been meant as a binary, whose cases would then be missing from a
+    // run that still passed. It is named in the report, and fails both the run and the listing.
+    FixtureTree tree;
+    RCCL_REQUIRE_TREE(tree, kFirstBinary);
+    std::ofstream(fs::path(tree.micro()) / "host_test_binaries.txt")
+        << kFirstBinary << "\n" << kFirstBinary << "\n";
+
+    const DispatchRun run = runFrontDoor(
+        tree,
+        {"--gtest_output=xml:" + tree.reportPath(), "--gtest_filter=*/FixtureSuite.Passes"},
+        baseEnvironment(tree));
+
+    EXPECT_EQ(run.status, 1) << run.console;
+    EXPECT_TRUE(contains(run.report, "name=\"Passes\" status=\"run\""));
+    EXPECT_TRUE(contains(run.report, std::string(kFirstQualifier) + "/HostTestDispatch"));
+    EXPECT_TRUE(contains(run.report, "was refused: already named"));
+
+    const DispatchRun listing = runFrontDoor(tree, {"--gtest_list_tests"}, baseEnvironment(tree));
+    EXPECT_EQ(listing.status, 1) << listing.console;
+}
+
 TEST(HostDispatchEndToEnd, AReportAboutALogPathFullOfXmlStaysReadable)
 {
     // The log directory is the caller's to name, and the dispatcher writes that path into the

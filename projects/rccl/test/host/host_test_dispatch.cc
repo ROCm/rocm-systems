@@ -605,8 +605,8 @@ bool isHelpFlag(std::string_view arg)
 struct Options {
     bool help = false;
     bool listTests = false;
-    bool alsoRunDisabled = false;  // set by applyDisabledFlags(), not by parseArgs()
-    std::vector<std::string> disabledFlags;  // every --gtest_also_run_disabled_tests[=...]
+    bool alsoRunDisabled = false;
+    std::vector<std::string> disabledFlags;
     std::string filter = "*";
     std::string outputPath;  // empty: no report
     ReportFormat outputFormat = ReportFormat::Xml;
@@ -710,19 +710,36 @@ std::string selfDirectory(const char *argv0)
     return parent.empty() ? std::string(".") : parent.string();
 }
 
-// The binaries named by *directory*'s manifest, in order; empty when there is no manifest.
-std::vector<std::string> manifestBinaries(const std::string &directory)
+// A manifest line that was not fronted, and why.
+struct RejectedLine {
+    std::string line;
+    std::string reason;
+};
+
+// What *directory*'s manifest names: the binaries to front, in order, and the lines refused.
+// Both empty when there is no manifest.
+struct Manifest {
+    std::vector<std::string> binaries;
+    std::vector<RejectedLine> rejected;
+};
+
+Manifest readManifest(const std::string &directory)
 {
-    std::ifstream manifest((fs::path(directory) / kBinaryManifest).string());
-    if (!manifest) {
+    std::ifstream file((fs::path(directory) / kBinaryManifest).string());
+    if (!file) {
         return {};
     }
     std::error_code selfEc;
     const fs::path self = fs::weakly_canonical(selfPath(), selfEc);
 
-    std::vector<std::string> names;
+    Manifest manifest;
+    const auto reject = [&manifest](const std::string &line, std::string reason) {
+        fmt::print(stderr, "host-test-dispatch: refusing \"{}\" in {}: {}\n", line,
+                   kBinaryManifest, reason);
+        manifest.rejected.push_back({line, std::move(reason)});
+    };
     std::string line;
-    while (std::getline(manifest, line)) {
+    while (std::getline(file, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
             line.pop_back();
         }
@@ -730,28 +747,25 @@ std::vector<std::string> manifestBinaries(const std::string &directory)
             continue;
         }
         if (fs::path(line).filename() != fs::path(line)) {
-            fmt::print(stderr, "host-test-dispatch: ignoring \"{}\" in {}: a binary name, not a"
-                               " path, is expected on each line\n",
-                       line, kBinaryManifest);
+            reject(line, "a binary name, not a path, is expected on each line");
             continue;
         }
         std::error_code ec;
         const fs::path resolved = fs::weakly_canonical(fs::path(directory) / line, ec);
         if (!selfEc && !ec && resolved == self) {
-            fmt::print(stderr, "host-test-dispatch: ignoring \"{}\" in {}: it resolves to this"
-                               " executable, which would run the front door inside itself\n",
-                       line, kBinaryManifest);
+            reject(line, "it resolves to this executable, which would run the front door inside"
+                         " itself");
             continue;
         }
-        if (std::find(names.begin(), names.end(), line) != names.end()) {
-            fmt::print(stderr, "host-test-dispatch: ignoring \"{}\" in {}: already named, and a"
-                               " second child of that name would overwrite the first's report\n",
-                       line, kBinaryManifest);
+        if (std::find(manifest.binaries.begin(), manifest.binaries.end(), line) !=
+            manifest.binaries.end()) {
+            reject(line, "already named, and a second child of that name would overwrite the"
+                         " first's report");
             continue;
         }
-        names.push_back(line);
+        manifest.binaries.push_back(line);
     }
-    return names;
+    return manifest;
 }
 
 std::string binaryDirectory(const std::string &selfDir)
@@ -1963,7 +1977,7 @@ int main(int argc, char **argv)
     if (options.help) {
         fmt::print("{} runs the host-only test binaries beside it, as one gtest suite.\n",
                    fs::path(argv[0]).filename().string());
-        for (const std::string &binary : manifestBinaries(directory)) {
+        for (const std::string &binary : readManifest(directory).binaries) {
             fmt::print("  {}\n", binary);
         }
         fmt::print("\nCase names are qualified with the owning binary, e.g. MicroInit/Suite.Case,"
@@ -1982,12 +1996,18 @@ int main(int argc, char **argv)
     ::testing::GTEST_FLAG(output) = "";
     applyDisabledFlags(argv[0], &options);
 
-    const std::vector<std::string> binaries = manifestBinaries(directory);
-    if (binaries.empty()) {
+    const Manifest manifest = readManifest(directory);
+    const std::vector<std::string> &binaries = manifest.binaries;
+    if (binaries.empty() && manifest.rejected.empty()) {
         fmt::print(stderr,
                    "host-test-dispatch: no {} in {} -- the build writes it beside the binaries"
                    " it produced, so re-run cmake, or write the file yourself with one binary"
                    " name per line.\n",
+                   kBinaryManifest, directory);
+        return 1;
+    }
+    if (binaries.empty()) {
+        fmt::print(stderr, "host-test-dispatch: {} in {} names no binary it can front\n",
                    kBinaryManifest, directory);
         return 1;
     }
@@ -2015,7 +2035,10 @@ int main(int argc, char **argv)
         ::testing::GTEST_FLAG(list_tests) = true;
         const int status = RUN_ALL_TESTS();
         // An incomplete listing fails.
-        return enumeration.unlistable.empty() && enumeration.unlisted.empty() ? status : 1;
+        return enumeration.unlistable.empty() && enumeration.unlisted.empty() &&
+                       manifest.rejected.empty()
+                   ? status
+                   : 1;
     }
 
     // Not an error, as in gtest; usually an unqualified pattern.
@@ -2051,6 +2074,14 @@ int main(int argc, char **argv)
     std::vector<std::string> ran;
     int failures = 0;
 
+    // A refused line may have been meant as a binary, whose cases would then be missing.
+    for (const RejectedLine &rejected : manifest.rejected) {
+        fragments.push_back(crashFragment(
+            qualifierFor(rejected.line),
+            fmt::format("{} line \"{}\" was refused: {}", kBinaryManifest, rejected.line,
+                        rejected.reason)));
+        ++failures;
+    }
     for (const std::string &binary : enumeration.unlistable) {
         fragments.push_back(crashFragment(qualifierFor(binary),
                                           "binary could not list its tests -- it is missing, or "
