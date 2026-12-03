@@ -38,6 +38,14 @@ static const uint32_t kNumWorkItems = 64;
 // Timeout for waiting on trap (milliseconds)
 static const uint64_t kTrapTimeoutMs = 5000;
 
+// GPU memory fault event state. The runtime reports at most one such event per process, and the
+// handler cannot be removed, so this is process-wide rather than per test object.
+static std::atomic<bool> g_vm_fault_event_seen{false};
+static std::atomic<uint64_t> g_vm_fault_event_agent{0};
+// Set once a fault was seen only through the system event: the KFD lacks exception debugging,
+// so no per-queue fault status exists and no further fault can be observed in this process.
+static std::atomic<bool> g_vm_fault_event_only{false};
+
 // Queue error callback function
 static void TrapErrorCallback(hsa_status_t status, hsa_queue_t* source, void* data) {
   TrapTestData* test_data = reinterpret_cast<TrapTestData*>(data);
@@ -63,6 +71,22 @@ static void TrapErrorCallback(hsa_status_t status, hsa_queue_t* source, void* da
       }
     }
   }
+}
+
+hsa_status_t TrapHandlerTest::SystemEventCallback(const hsa_amd_event_t* event, void* /*data*/) {
+  // Leave other events to the runtime's default action.
+  if (event->event_type != HSA_AMD_GPU_MEMORY_FAULT_EVENT) return HSA_STATUS_ERROR;
+  g_vm_fault_event_agent.store(event->memory_fault.agent.handle, std::memory_order_relaxed);
+  g_vm_fault_event_seen.store(true, std::memory_order_release);
+  return HSA_STATUS_SUCCESS;
+}
+
+bool TrapHandlerTest::RegisterFaultEventHandler() {
+  // Without a handler the runtime aborts on the fault. Handlers cannot be removed, so the
+  // registration lasts until hsa_shut_down in Close().
+  hsa_status_t err = hsa_amd_register_system_event_handler(SystemEventCallback, nullptr);
+  EXPECT_EQ(HSA_STATUS_SUCCESS, err);
+  return err == HSA_STATUS_SUCCESS;
 }
 
 TrapHandlerTest::TrapHandlerTest() : TestBase() {
@@ -278,6 +302,16 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
     return false;  // Kernel loading failure is a test failure
   }
 
+  if (zero_private_segment_ && private_segment_size() == 0) {
+    hsa_memory_free(kern_args);
+    if (ptr_buffer) hsa_memory_free(ptr_buffer);
+    hsa_memory_free(out_buffer);
+    hsa_queue_destroy(queue);
+    std::cout << "SKIPPED (kernel declares no private segment)" << std::endl;
+    gpu_skipped_ = true;
+    return true;
+  }
+
   // Create completion signal
   err = hsa_signal_create(1, 0, NULL, &signal);
   if (err != HSA_STATUS_SUCCESS) {
@@ -300,8 +334,11 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
   aql.grid_size_x = kNumWorkItems;
   aql.grid_size_y = 1;
   aql.grid_size_z = 1;
-  aql.private_segment_size = 0;
-  aql.group_segment_size = 0;
+  // Scratch size must match what the loaded kernel actually declares;
+  // some trap tests (e.g. memory/aperture violation) need private segment
+  // space, and a 0 here hides the real HandleInsufficientScratch path.
+  aql.private_segment_size = zero_private_segment_ ? 0 : private_segment_size();
+  aql.group_segment_size = group_segment_size();
   aql.kernel_object = kernel_object();
   aql.kernarg_address = kern_args;
   aql.completion_signal = signal;
@@ -336,7 +373,22 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
   if (wait_for_trap) {
     // Poll for trap callback with timeout
     auto start = std::chrono::steady_clock::now();
+    bool fault_event = false;
     while (!test_data.trap_triggered.load(std::memory_order_acquire)) {
+      // A memory fault is not reported through the queue error callback. The queue state is set
+      // only when the KFD supports exception debugging; it can trail the system event, so the
+      // event alone is not trusted until the wait times out.
+      fault_event = fault_event ||
+                    (g_vm_fault_event_seen.load(std::memory_order_acquire) &&
+                     g_vm_fault_event_agent.load(std::memory_order_relaxed) == gpuAgent.handle);
+      bool vm_faulted = false;
+      hsa_amd_queue_get_info(queue, HSA_AMD_QUEUE_INFO_VM_FAULT_STATUS, &vm_faulted);
+      if (vm_faulted) {
+        test_data.received_status.store(static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_FAULT),
+                                        std::memory_order_release);
+        test_data.trap_triggered.store(true, std::memory_order_release);
+        break;
+      }
       auto now = std::chrono::steady_clock::now();
       auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count();
       if (elapsed > kTrapTimeoutMs) {
@@ -344,6 +396,14 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
       }
       // Brief sleep to avoid busy-waiting
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    if (!test_data.trap_triggered.load(std::memory_order_acquire) && fault_event) {
+      // The fault was reported only through the system event: no per-queue fault status here.
+      g_vm_fault_event_only.store(true, std::memory_order_relaxed);
+      test_data.received_status.store(static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_FAULT),
+                                      std::memory_order_release);
+      test_data.trap_triggered.store(true, std::memory_order_release);
     }
 
     // If trap callback not received, wait briefly for kernel completion to avoid
@@ -439,16 +499,26 @@ void TrapHandlerTest::RunTestOnAllGPUs(const char* kernel_name, hsa_status_t exp
   for (size_t i = 0; i < gpus.size(); ++i) {
     char gpu_name[64] = {0};
     hsa_agent_get_info(gpus[i], HSA_AGENT_INFO_NAME, gpu_name);
-    // gfx110X does not service s_trap 2 (abort), so the callback never fires.
+    // KFD creates queues with trap handler entry disabled on GC 11.0.0-11.0.3. The agent
+    // name cannot tell GC 11.0.4 (also gfx1103) apart, so it is skipped as well.
     if (skip_gfx110x && std::string(gpu_name).compare(0, 6, "gfx110") == 0) {
       std::cout << "  Testing " << kernel_name << " on " << gpu_name << "... SKIPPED (gfx110X)"
                 << std::endl;
       continue;
     }
+    if (g_vm_fault_event_only.load(std::memory_order_relaxed)) {
+      std::cout << "  Testing " << kernel_name << " on " << gpu_name
+                << "... SKIPPED (no per-queue fault status, and the one fault event of this "
+                   "process was already used)"
+                << std::endl;
+      continue;
+    }
 
-    ++gpus_tested;
+    gpu_skipped_ = false;
     bool passed =
         RunTrapTest(cpus[0], gpus[i], kernel_name, expected_status, pass_null_ptr, divisor_value);
+    if (gpu_skipped_) continue;
+    ++gpus_tested;
     if (passed) {
       tests_passed_++;
     } else {
@@ -460,11 +530,10 @@ void TrapHandlerTest::RunTestOnAllGPUs(const char* kernel_name, hsa_status_t exp
   // counted as a pass. The bundled gtest predates GTEST_SKIP(), so this uses the
   // same SkippedTestTracker summary mechanism as the core dump tests; gtest
   // itself still reports the test as passed.
-  if (skip_gfx110x && gpus_tested == 0) {
+  if (gpus_tested == 0) {
     const ::testing::TestInfo* info = ::testing::UnitTest::GetInstance()->current_test_info();
     std::string testName = std::string(info->test_case_name()) + "." + info->name();
-    std::string reason =
-        std::string(kernel_name) + " is not supported on any present GPU (gfx110X)";
+    std::string reason = std::string(kernel_name) + " is not supported on any present GPU";
     std::cout << "[ SKIPPED ] " << reason << std::endl;
     rocrtst::SkippedTestTracker::getInstance().recordSkip(testName, reason);
     return;
@@ -493,9 +562,10 @@ void TrapHandlerTest::TestTrapGeneric() {
 
 void TrapHandlerTest::TestTrapMemoryViolation() {
   std::cout << "\n--- Test: Memory Violation (NULL dereference) ---" << std::endl;
+  if (!RegisterFaultEventHandler()) return;
   RunTestOnAllGPUs("trap_memory_violation",
                    static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_FAULT),
-                   true /* pass_null_ptr */);
+                   true /* pass_null_ptr */, 1 /* divisor_value */, true /* skip_gfx110x */);
 }
 
 void TrapHandlerTest::TestTrapIllegalInstruction() {
@@ -514,8 +584,21 @@ void TrapHandlerTest::TestTrapMathException() {
 
 void TrapHandlerTest::TestTrapApertureViolation() {
   std::cout << "\n--- Test: Aperture Violation ---" << std::endl;
+  // The violation may also be reported as a GPU memory fault, which aborts without a handler.
+  if (!RegisterFaultEventHandler()) return;
   RunTestOnAllGPUs("trap_aperture_violation",
-                   static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION));
+                   static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION),
+                   false /* pass_null_ptr */, 1 /* divisor_value */, true /* skip_gfx110x */);
+}
+
+void TrapHandlerTest::TestScratchUndeclared() {
+  std::cout << "\n--- Test: Scratch Undeclared (private_segment_size = 0) ---" << std::endl;
+  // The kernel needs private segment space but the packet declares none, so no queued packet
+  // matches the insufficient-scratch event. Valid pointers keep the kernel from faulting.
+  zero_private_segment_ = true;
+  RunTestOnAllGPUs("trap_memory_violation", HSA_STATUS_ERROR_INVALID_PACKET_FORMAT,
+                   false /* pass_null_ptr */);
+  zero_private_segment_ = false;
 }
 
 void TrapHandlerTest::TestNoTrap() {
