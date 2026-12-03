@@ -19,12 +19,14 @@ from group_flat_width_oracle import (
 from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
-    REPEATED_RECORDING_CASES,
+    REPEATED_RECORDING_SECOND_LANES,
     SITE_SELECTION,
     WORKGROUP_SELECTION,
     build_root,
     identity,
     parse_target_arguments,
+    recording_group_count,
+    recording_peer_offset,
     uniform_store_masks,
     uniform_store_width,
 )
@@ -198,13 +200,15 @@ class AnalysisDriver(Driver):
         assert not (self.directory / 'original.hsaco').exists()
         case = self.args.case
         quota = self.args.address_groups_per_site or 4
-        repeated_recording = case in REPEATED_RECORDING_CASES
-        recording_drops = repeated_recording and (
-            case != 'recording_distinct_lanes' or quota < 2
-        )
-        recording_exhaustion = quota < 5 and case in (
+        second_lane = REPEATED_RECORDING_SECOND_LANES.get(case)
+        repeated_recording = second_lane is not None
+        second_write_retained = repeated_recording and 0 < second_lane < quota
+        recording_drops = repeated_recording and not second_write_retained
+        group_count = recording_group_count(case, self.args.wave_size)
+        recording_exhaustion = quota < group_count and case in (
             'recording_fourth_address',
             'recording_fifth_address',
+            'recording_full_wave',
             'recording_groups_disjoint',
         )
         recording_loss = recording_exhaustion or recording_drops
@@ -213,9 +217,12 @@ class AnalysisDriver(Driver):
             if case == 'grouped_race'
             else (
                 1
-                if (case == 'recording_fifth_address' and quota >= 5)
+                if (
+                    case in ('recording_fifth_address', 'recording_full_wave')
+                    and not recording_exhaustion
+                )
                 or (case == 'recording_fourth_address' and quota >= 4)
-                or (case == 'recording_distinct_lanes' and quota >= 2)
+                or second_write_retained
                 or case
                 in (
                     'race',
@@ -417,7 +424,9 @@ class AnalysisDriver(Driver):
                 assert result['entries'][0]['address_groups_per_site'] == quota
                 complete = not recording_loss
                 expected_records = (
-                    (3 if complete else 2) if repeated_recording else min(5, quota) + 1
+                    (3 if complete else 2)
+                    if repeated_recording
+                    else min(group_count, quota) + 1
                 )
                 assert analyzed['valid_observations'] == expected_records
                 assert analyzed['address_group_exhaustion'] == int(recording_exhaustion)
@@ -436,11 +445,15 @@ class AnalysisDriver(Driver):
                     assert finding['ordering'] == 'unordered'
                     assert finding['first']['access'] == 'write'
                     assert finding['second']['access'] == 'read'
+                    peer = recording_peer_offset(case, self.args.wave_size)
                     assert (
                         finding['first']['offset']
                         == finding['second']['offset']
-                        == (12 if case == 'recording_fourth_address' else 16)
+                        == peer
                     )
+                    writer_lane = second_lane if repeated_recording else peer // 4
+                    assert finding['first']['mask'] == 1 << writer_lane
+                    assert finding['second']['mask'] == 1
                     assert (
                         finding['first']['phase']
                         == finding['second']['phase']

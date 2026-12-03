@@ -1938,6 +1938,33 @@ TEST_F(ConSanAnalysis, ProfileWithoutProofCannotSuppressEvenWithEqualObservedAdd
   EXPECT_EQ(result.value().suppressed_collision_groups, 0u);
 }
 
+TEST_F(ConSanAnalysis, DamagedUpperSlotPreventsUniformStoreSuppressionAtWave64Quota) {
+  Manifest &facts = test::manifest(capture_.header);
+  facts.target = 942;
+  facts.wave_size = 64;
+  facts.address_groups_per_site = 64;
+  facts.sites[1].first_slot = 64;
+  facts.sites[0].uniform_store_proof = UniformStoreProof::BlockLocalBroadcast;
+  capture_.executions.clear();
+  append_execution();
+
+  access(0, 0, 1, 0, 3);
+  const AnalysisOptions options = {.suppress_uniform_store_collisions = true};
+  const FailureOr<LdsRaceResult> clean = analyze(options);
+  ASSERT_TRUE(clean.succeeded()) << error_.message();
+  EXPECT_EQ(clean.value().suppressed_collision_groups, 1u);
+
+  // Damage at slot 32 must be counted independently of the valid slot 0.
+  access(0, 0, 1, 4, uint64_t{1} << 32, 32);
+  wire::write_u32(capture_.executions[0].report, record(0, 0, 32) + wire::kRecordFlags, 0);
+  const FailureOr<LdsRaceResult> damaged = analyze(options);
+  ASSERT_TRUE(damaged.succeeded()) << error_.message();
+  ASSERT_EQ(damaged.value().executions.size(), 1u);
+  EXPECT_EQ(damaged.value().executions[0].rejected_records, 1u);
+  EXPECT_EQ(damaged.value().collision_groups, 1u);
+  EXPECT_EQ(damaged.value().suppressed_collision_groups, 0u);
+}
+
 TEST_F(ConSanAnalysis, DamagedAcyclicStoreReservationKeepsCollisionAndCrossWaveWrite) {
   Manifest &facts = test::manifest(capture_.header);
   facts.target = 1250;

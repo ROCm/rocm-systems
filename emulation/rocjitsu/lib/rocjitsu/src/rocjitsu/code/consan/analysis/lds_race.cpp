@@ -44,7 +44,7 @@ struct Observation {
 struct SiteGroup {
   std::vector<Observation> records;
   uint32_t sequence = 0;
-  uint32_t occupied_slots = 0;
+  uint64_t occupied_slots = 0;
   uint64_t mask = 0;
   std::optional<uint64_t> transpose_exec;
   std::optional<uint64_t> selected_requests;
@@ -262,7 +262,7 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       // A damaged occupied slot still precludes proving a single group. In a
       // loop only a committed identity can assign the damage to one occurrence.
       SiteGroup &group = groups[{site.id, repeated ? sequence : 0}];
-      group.occupied_slots |= 1u << address_group;
+      group.occupied_slots |= uint64_t{1} << address_group;
       if (repeated && !identified)
         sites_with_unattributed_records.insert(site.id);
       if (!identified || width != site.width || mask == 0 || (mask & ~request_mask) != 0 ||
