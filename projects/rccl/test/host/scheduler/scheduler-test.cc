@@ -674,6 +674,27 @@ TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesFirstPeer_Return
   EXPECT_EQ(recordedNWorkBytes, static_cast<ssize_t>(sizeof(ncclDevWorkBcast)));
 }
 
+TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesSecondPeer_SchedulesFirstAndReturnsSuccess) {
+  ScheduleBcastTasksToPlan_Scene scene(/*numPeers=*/2);
+  scene.comm->planner.nTasksBcast = 2;
+  ncclTaskBcast task0{};
+  ncclTaskBcast task1{};
+  scene.peers[0].bcastQueue.head = &task0;
+  scene.peers[1].bcastQueue.head = &task1;
+
+  int budgetCalls = 0;
+  ScopedHook budgetHook(g_testBudget, [&](struct ncclKernelPlanBudget*, int, ssize_t) { return budgetCalls++ == 0; });
+  auto algoInfoHook = ScheduleBcastTasksToPlan_StubAlgoInfoAndFuncId(NCCL_PROTO_SIMPLE, /*nMaxChannels=*/0);
+
+  // One bcast is already in the batch, so the denied one waits for the next plan.
+  EXPECT_EQ(ncclScheduleBcastTasksToPlan(scene.comm.get(), scene.plan.get(), nullptr), ncclSuccess);
+  EXPECT_EQ(budgetCalls, 2);
+  EXPECT_EQ(scene.plan->nTasksBcast, 1);
+  EXPECT_EQ(scene.comm->planner.nTasksBcast, 1);
+  EXPECT_EQ(scene.peers[0].bcastQueue.head, nullptr);
+  EXPECT_EQ(scene.peers[1].bcastQueue.head, &task1);
+}
+
 // nChannels=1/numPeers<=64 (every test above) cannot distinguish the real formula from either
 // dropping the nChannels factor or replacing DIVUP with a raw count: all three collapse to the
 // same value there. 65 peers past a 2-channel scene forces 3 distinct wrong answers apart from
