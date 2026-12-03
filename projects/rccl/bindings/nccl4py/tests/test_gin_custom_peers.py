@@ -17,6 +17,7 @@ import __future__
 import ast
 import enum
 import os
+from types import SimpleNamespace
 import unittest
 
 _CORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "nccl", "core")
@@ -54,6 +55,7 @@ class _Array(list):
         self.dtype = dtype
         self.ndim = 2 if any(isinstance(x, (list, tuple)) for x in data) else 1
         self.size = len(data)
+        self.ctypes = SimpleNamespace(data=0x12345678)
 
 
 class _Np:
@@ -89,17 +91,48 @@ class GinCustomArrayTests(unittest.TestCase):
         self.assertIsNone(default.value.value)
 
     def test_create_dev_comm_sets_custom_array(self):
-        fn = _node(_parse("communicator.py"), ast.FunctionDef, "create_dev_comm")
-        guarded = [n for n in ast.walk(fn) if isinstance(n, ast.If) and any(
-            isinstance(a, ast.Attribute) and a.attr == "CUSTOM_ARRAY" for a in ast.walk(n.test))]
-        self.assertTrue(guarded, "create_dev_comm does not handle CUSTOM_ARRAY")
-        body = guarded[0].body
-        calls = {c.func.id for n in body for c in ast.walk(n)
-                 if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
-        self.assertIn("_materialize_gin_custom_peers", calls)
-        targets = {t.attr for n in body if isinstance(n, ast.Assign) for t in n.targets
-                   if isinstance(t, ast.Attribute)}
-        self.assertLessEqual({"gin_custom_array", "gin_custom_array_count"}, targets)
+        for peers, pointer, count in (((5, 1, 3), 0x12345678, 3), (None, 0, 0), ([], 0, 0)):
+            with self.subTest(peers=peers):
+                self._check_create_dev_comm("CUSTOM_ARRAY", peers, pointer, count)
+
+    def test_create_dev_comm_other_connection_leaves_custom_array_unchanged(self):
+        self._check_create_dev_comm("CUSTOM_STRIDE", [[0, 1]], 71, 9)
+
+    def test_create_dev_comm_rejects_multidimensional_custom_array(self):
+        with self.assertRaisesRegex(ValueError, "one-dimensional"):
+            self._check_create_dev_comm("CUSTOM_ARRAY", [[0, 1]], 0, 0)
+
+    def _check_create_dev_comm(self, connection, peers, pointer, count):
+        connection_type = _load(_node(_parse("typing.py"), ast.ClassDef, "NcclGinConnectionType"),
+                                {"IntEnum": enum.IntEnum})
+        materialize = _load(_node(_parse("communicator.py"), ast.FunctionDef,
+                                  "_materialize_gin_custom_peers"), {"_np": _Np})
+        lowpp = SimpleNamespace(gin_custom_array=71, gin_custom_array_count=9)
+        requirements = SimpleNamespace(
+            gin_connection_type=connection_type[connection], gin_custom_peers=peers,
+            teams=None, resources=None, _to_lowpp=lambda: lowpp,
+        )
+        communicator = SimpleNamespace(_comm=object(), _resources=[], _check_valid=lambda name: None)
+        calls = []
+        resource = object()
+
+        def allocate(comm, reqs, multimem, handles):
+            self.assertIs(comm, communicator._comm)
+            self.assertIs(reqs, lowpp)
+            self.assertEqual((reqs.gin_custom_array, reqs.gin_custom_array_count), (pointer, count))
+            self.assertIsNone(multimem)
+            self.assertIsNone(handles)
+            calls.append(reqs)
+            return resource
+
+        create = _load(_node(_parse("communicator.py"), ast.FunctionDef, "create_dev_comm"), {
+            "NcclGinConnectionType": connection_type,
+            "_materialize_gin_custom_peers": materialize,
+            "DevCommResource": allocate,
+        })
+        self.assertIs(create(communicator, requirements), resource)
+        self.assertEqual(calls, [lowpp])
+        self.assertEqual(communicator._resources, [resource])
 
 
 class ControlGinCustomStrideTests(unittest.TestCase):

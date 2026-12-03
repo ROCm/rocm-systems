@@ -36,7 +36,7 @@ It exercises:
 | `test_version_and_codegen.py` | `nccl.__version__` is the installed distribution's version (`0+unknown` without one), and the generated `next` fields of `DevResourceRequirements`, `TeamRequirements` and `ConfigExt` link struct objects |
 | `test_comm_properties_facade.py` | NCCL 2.31 communicator properties, config fields and GIN enum values reach the low-level structs (stand-in library) |
 | `test_nvls_host_mode_config.py` | `NCCLConfig.nvls_host_mode` and `NcclNvlsHostMode` reach the low-level `ncclConfig_t` struct unchanged (no library call) |
-| `test_gin_custom_peers.py` | `nccl.core` GIN custom peer array (`CUSTOM_ARRAY`, `gin_custom_peers`) wiring |
+| `test_gin_custom_peers.py` | Source-level `nccl.core` GIN peer pointer/count mapping and connection selection, using fake NumPy arrays and a fake resource allocator; does not inspect the installed wheel |
 | `test_shim_surface.py` | HIP `cuda.core` shim (optional; self-skips without visible GPUs) |
 | `test_window_flags.py` | Python GIN_ONLY flag reaches RCCL window registration (1 GPU; isolated subprocesses) |
 | `test_coll_config.py` | All eight collectives select their config binding and pass algorithm settings to RCCL (1 GPU) |
