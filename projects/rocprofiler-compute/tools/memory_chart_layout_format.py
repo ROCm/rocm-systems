@@ -35,8 +35,8 @@ from memory_chart.loader import (
     LayoutError,
     layout_files,
     layout_from_json,
+    layout_view_errors,
     load_layout,
-    view_metric_ids,
 )
 
 
@@ -89,20 +89,17 @@ def _arrows(arrows: list[dict[str, Any]]) -> list[str]:
 
 
 def layout_errors(path: Path) -> List[str]:
-    """Return the errors of a layout file: why the loader rejects it, or each of its
-    archs whose memory chart view does not show every metric of the layout."""
+    """Return the errors of a layout file: why the loader rejects it, or how each of
+    its archs' memory chart view disagrees with it (layout_view_errors())."""
     try:
         layout = load_layout(path)
     except LayoutError as error:
         return [str(error)]
-    errors = []
-    for arch in layout.archs:
-        unshown = sorted(layout.metrics() - view_metric_ids(arch))
-        if unshown:
-            errors.append(
-                f"{path.name}: the {arch} memory chart view does not show {unshown}"
-            )
-    return errors
+    return [
+        f"{path.name}: {error}"
+        for arch in layout.archs
+        for error in layout_view_errors(layout, arch)
+    ]
 
 
 def format_layout(data: dict[str, Any]) -> str:
