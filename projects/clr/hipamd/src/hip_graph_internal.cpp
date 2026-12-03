@@ -3518,19 +3518,14 @@ hipError_t Graph::RunOneNode(Node node) {
       // assumption does not hold.  Always treat them as cross-stream deps.
       if (depNode->stream_id_ != node->stream_id_ ||
           depNode->GetType() == hipGraphNodeTypeGraph) {
-        // Keep one wait node per stream: the latest launch, since the stream runs in order.
-        // Every dependency edge holds one reference on the dependency's commands (retained
-        // in the edge loop below when the dependency was launched). Only the kept node is
-        // released after this node is enqueued, so the edge reference of a dependency that
-        // is dropped here must be released now, or its commands are never destroyed. This
-        // drops only the edge's reference: the queue holds its own until the command completes.
-        // Example: C (stream 1) depends on A (stream 0, launch 0) and B (stream 0, launch 1).
-        // C waits only on B; A's reference for the A->C edge is released here.
+        // Wait only on the latest launch per stream, since the stream runs in order. Each edge
+        // holds a reference on its dependency's commands, so release the one of the dependency
+        // dropped here (the queue keeps its own). E.g. C depends on A and B, both on stream 0
+        // with B launched later: C waits on B and releases A's reference for the A->C edge.
         Node& kept = wait_order_[depNode->stream_id_];
         if (kept == nullptr) {
           kept = depNode;
         } else {
-          // The older of the two is covered by the newer one on the same stream.
           Node dropped = depNode;
           if (kept->launch_id_ < depNode->launch_id_) {
             dropped = kept;
@@ -3633,14 +3628,9 @@ hipError_t Graph::RunOneNode(Node node) {
   if (node->GetEdges().size() == 0) {
     // Add a leaf node into the list for a wait.
     // Always use the last node, since it's the latest for the particular queue.
-    // RunNodes() releases only the leaf stored last on each stream, so release the extra
-    // leaf reference of an earlier leaf on this stream before it is overwritten; the new
-    // leaf runs after it on the same stream, so waiting on the new leaf still covers it.
-    // The queue holds its own reference until the earlier leaf's commands complete.
-    // Example: leaves L1 then L2 on stream 0; L1's reference is released here, L2's later.
-    // A non-null slot is always a leaf of the current launch whose extra reference is still
-    // held: RunNodes() clears leafs_ before it runs any node and empties each slot when it
-    // releases that leaf, and each graph (a child graph included) has its own leafs_.
+    // RunNodes() releases only the last leaf per stream, so release the extra reference of
+    // the leaf replaced here. leafs_ holds only leaves of this launch: RunNodes() clears it
+    // before running the nodes and empties each slot once it releases that leaf.
     if (leafs_[node->stream_id_] != nullptr) {
       for (auto command : leafs_[node->stream_id_]->GetCommands()) {
         command->release();
@@ -3724,9 +3714,7 @@ hipError_t Graph::RunNodes(int32_t base_stream, const std::vector<hip::Stream*>*
           command->release();
         }
       }
-      // This leaf's extra reference is now released here or, through wait_list, below. Empty
-      // the slot, so that leafs_ holds no leaf whose reference was already released and
-      // RunOneNode() never releases it again, even if the clear at the start of RunNodes() moves.
+      // Released here or after the end marker below; empty the slot so it is not released twice.
       leafs_[i] = nullptr;
     }
   }
