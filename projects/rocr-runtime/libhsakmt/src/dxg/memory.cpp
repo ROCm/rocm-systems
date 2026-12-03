@@ -258,13 +258,9 @@ HSAKMT_STATUS hsaKmtAllocMemoryAlignInternal(HSAuint32 PreferredNode,
   if (!MemFlags.ui32.CoarseGrain)
     create_info.mem_flags = Wkmi::kFineGrain;
 
-  /* Every vmem handle is forced to kLocal below, so mark them all Lockable to keep CpuMap()
-     working. VidMm only grants CPU access to GART: a Lockable heap order containing FB fails
-     the create outright, even with GART listed as a fallback. The descriptors passed to
-     hsa_amd_vmem_set_access are not visible this early, so host access cannot be detected
-     per-handle -- the cost is that vmem device memory lives in GART rather than FB. */
+  /* VidMm refuses a Lockable FB allocation, so this forces the handle to GART: never add it. */
 #if defined(__linux__)  // WSL only: native Windows builds these same sources.
-  if (MemFlags.ui32.NoAddress)
+  if (MemFlags.ui32.NoAddress && MemFlags.ui32.HostAccess)
     create_info.mem_flags |= Wkmi::kHostAccess;
 #endif
 
@@ -1464,9 +1460,12 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
   if (!TargetVa || !Size)
     return HSAKMT_STATUS_INVALID_PARAMETER;
 
-  // No CPU view for this handle: say so rather than grant something undeliverable, which
-  // would surface as a SIGSEGV on first touch. kLocal also excludes IPC imports.
-  if (gpu_mem->IsSysMemFd() || !gpu_mem->IsLocal() || !gpu_mem->IsHostAccessible())
+  // No CPU view here, and granting one anyway would SIGSEGV on first touch.
+  if (gpu_mem->IsSysMemFd() || !gpu_mem->IsLocal())
+    return HSAKMT_STATUS_NOT_SUPPORTED;
+
+  // An import carries none of the creator's mem_flags; let D3DKMTLock2 below answer instead.
+  if (!gpu_mem->IsImportedVramVmem() && !gpu_mem->IsHostAccessible())
     return HSAKMT_STATUS_NOT_SUPPORTED;
 
   switch (gpu_mem->CpuMapToVa(TargetVa, static_cast<size_t>(Size))) {
