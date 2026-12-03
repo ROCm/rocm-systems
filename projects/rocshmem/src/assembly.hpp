@@ -144,7 +144,9 @@ make_buffer_resource(const void* base, uint32_t num_bytes) {
 }
 
 // Single 128-bit system-scope global access; __scoped_atomic_* has no 16-byte
-// form. av_* is also in upstream LLVM, global_* is AMD-only.
+// form. av_* is also in upstream LLVM, global_* is AMD-only. These are plain
+// (non-atomic) intrinsics to LLVM, so the empty asm keeps them from being
+// hoisted, merged or dropped (e.g. in a polling loop).
 #if defined(__HIP_DEVICE_COMPILE__) &&                                              \
     ((__has_builtin(__builtin_amdgcn_av_load_b128) &&                               \
       __has_builtin(__builtin_amdgcn_av_store_b128)) ||                             \
@@ -156,6 +158,7 @@ using u32x4_t = uint32_t __attribute__((ext_vector_type(4)));
 using global_u32x4_t = __attribute__((address_space(1))) u32x4_t;
 
 __device__ __forceinline__ u32x4_t load_b128_sys(const void* src) {
+  asm volatile("" ::: "memory");
 #if __has_builtin(__builtin_amdgcn_av_load_b128)
   return __builtin_amdgcn_av_load_b128((global_u32x4_t*)src, __MEMORY_SCOPE_SYSTEM);
 #else
@@ -169,6 +172,7 @@ __device__ __forceinline__ void store_b128_sys(void* dst, u32x4_t val) {
 #else
   __builtin_amdgcn_global_store_b128((global_u32x4_t*)dst, val, "");
 #endif
+  asm volatile("" ::: "memory");
 }
 #else
 #define ROCSHMEM_HAS_B128_SYS 0
