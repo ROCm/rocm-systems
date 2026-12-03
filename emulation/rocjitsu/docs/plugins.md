@@ -17,6 +17,23 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 The race detector plugin contains both the core detection algorithm
 (`race_detector/core/`) and the rocjitsu adapter (`race_detector/plugin.h`).
 
+### Observing register wait hazards
+
+An execution plugin can also implement `AmdgpuRegisterHazardObserver`. Set
+top-level `wait_checking` to `"on"` when loading such a plugin. The VM checks
+that every compute unit enables ordinary wait diagnostics and disables XCNT
+replay diagnostics before installing the group.
+
+For each subscribed wave, `onAmdgpuRegisterHazard` receives the producing and
+consuming PCs, overlapping registers, lane and byte masks, access direction,
+counter and required wait threshold. It identifies a pending memory result or
+a source held by GDS or export. Instruction snapshots own the available
+encodings. Conditional image feedback is reported when the pipeline knows
+which lanes wrote the result, using the original instruction PC. An outstanding
+dependency can produce findings at successive accesses until retired, including
+after the core reaches its stderr warning limit. The bundled race plugin
+continues to use its existing register and LDS checks.
+
 ### Throughput Plugin
 
 The throughput plugin counts one instruction whenever a wavefront reaches the
@@ -485,7 +502,8 @@ requests retain their VMEM counter in this field. For the full set of issued
 counters, use `onAmdgpuMemoryAccessRouted(access, inst, wf)`. For generic FLAT,
 `inst.data_as<VectorMemState>()->routed_issue_info->counter_obligations()` includes
 both VMEM and LDS on RDNA1–4 and CDNA5, even for uniform or empty requests.
-On CDNA1–4 each domain takes a position only when a lane requests it.
+On CDNA1–4 both obligations are present when EXEC is nonzero. With empty
+EXEC the simulator currently models no FLAT issue on these targets.
 
 When at least one FLAT lane requests memory and all requests use the shared
 aperture, routing selects the LDS pipeline and sets
