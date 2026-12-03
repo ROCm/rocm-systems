@@ -17,6 +17,7 @@ from utils.html_report.report_shell import (
     read_asset,
     report_file_name,
     truncate_kernel_name,
+    write_report,
 )
 
 _ASSETS = Path(report_shell.__file__).parent / "assets"
@@ -96,6 +97,19 @@ def test_shared_assets_have_no_plotly_dependency() -> None:
 def test_report_file_name_ends_with_the_kernel_filter_sorted_as_text() -> None:
     assert report_file_name("empirRoof", 0, []) == "empirRoof_gpu-0.html"
     assert report_file_name("empirRoof", 0, [3, 10, 2]) == "empirRoof_gpu-0_10_2_3.html"
+
+
+def test_write_report_warns_instead_of_failing(tmp_path: Path, caplog) -> None:
+    """A report that can't be written must not stop the terminal report."""
+    missing_dir = tmp_path / "missing"
+
+    path = write_report(
+        str(missing_dir), "page", device_id=0, kernel_ids=[], document="doc"
+    )
+
+    assert path is None
+    assert not missing_dir.exists()
+    assert f"Could not write {missing_dir / 'page_gpu-0.html'}" in caplog.text
 
 
 def test_truncate_kernel_name_caps_pathologically_long_names() -> None:
