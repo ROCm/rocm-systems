@@ -11,6 +11,7 @@
 // Validation tests (null args, bad ranks) run on any machine; queue creation
 // tests skip via GTEST_SKIP when probe() fails (no GPU or SDMA unavailable).
 
+#include "gin/gin_anvil_queue_plan.h"
 #include "gin/gin_anvil_sdma_factory.h"
 #include "sdma/anvil.hpp"
 
@@ -187,6 +188,13 @@ bool hasXgmiPeerAccess(int peer) {
   const hipError_t linkStatus = hipExtGetLinkTypeAndHopCount(0, peer, &linkType, &hopCount);
   EXPECT_EQ(linkStatus, hipSuccess);
   return linkStatus == hipSuccess && linkType == HSA_AMD_LINK_INFO_TYPE_XGMI;
+}
+
+// Whether this GPU's SDMA engines fit two remote queue sets beside the self queue. With fewer, two
+// remote GPUs correctly share one set (see Create_RemoteGpusShareQueuesPastTheEngineCount).
+bool twoRemoteQueueSetsFit() {
+  return ginAnvilRemoteQueueSets(/*localQueueSets=*/1, /*remoteGpus=*/2, /*numChannels=*/1,
+                                 sdma_anvil::anvil.sdmaEngineCount()) >= 2;
 }
 
 class GinAnvilSdmaFactoryTest : public ::testing::Test {
@@ -413,6 +421,7 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeersOnDifferentHostsWithTheSameOrd
   if (gin_anvil_sdma_probe() <= 0) {
     GTEST_SKIP() << "Anvil SDMA probe failed";
   }
+  if (!twoRemoteQueueSetsFit()) GTEST_SKIP() << "too few SDMA engines for two remote queue sets";
   g_peerTable = {{0, 0}, {1, 0x20}, {1, 0x21}};
 
   CreateOut out{};
@@ -429,6 +438,7 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeersOnTheSameHostWithDifferentOrdi
   if (gin_anvil_sdma_probe() <= 0) {
     GTEST_SKIP() << "Anvil SDMA probe failed";
   }
+  if (!twoRemoteQueueSetsFit()) GTEST_SKIP() << "too few SDMA engines for two remote queue sets";
   g_peerTable = {{0, 0}, {0, 0x40}, {1, 0x40}};
 
   CreateOut out{};
