@@ -165,7 +165,7 @@ protected:
         MPI_Barrier(MPI_COMM_WORLD);
     }
 
-    // Common same-offset form used by the original test matrix.
+    // Same offset on both sides.
     void SendRecvChunk(ConnectionPair& pair, const MultiSegmentVmmBuffer* buf, size_t off, size_t size, int tag,
                        uint8_t seed) {
         SendRecvChunkAtOffsets(pair, buf, off, off, size, tag, seed);

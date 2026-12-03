@@ -6825,6 +6825,8 @@
       "num_gpus": 2,
       "timeout": 600,
       "env_variables": {
+        "NCCL_NET": "IB",
+        "RCCL_TEST_NET_MSEG_REQUIRE": "1",
         "NCCL_WIN_ENABLE": "1",
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_ELASTIC_BUFFER_REGISTER": "1",
