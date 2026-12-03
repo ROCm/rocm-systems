@@ -58,6 +58,7 @@
 extern "C" {
 ssize_t micro_write(int, const void*, size_t);
 ssize_t micro_read(int, void*, size_t);
+off_t micro_lseek(int, off_t, int);
 int micro_close(int);
 int micro_socket(int, int, int);
 int micro_connect(int, const struct sockaddr*, socklen_t);
@@ -118,6 +119,7 @@ sighandler_t micro_signal(int, sighandler_t);
 
 #define write micro_write
 #define read micro_read
+#define lseek micro_lseek
 #define close micro_close
 #define socket micro_socket
 #define connect micro_connect
@@ -125,8 +127,9 @@ sighandler_t micro_signal(int, sighandler_t);
 #define listen micro_listen
 #define accept micro_accept
 #define fcntl micro_fcntl
-#define recv micro_recv
-#define send micro_send
+// Function-like so a struct member named send/recv (ncclProxyArgs::send, ncclConnector's recv, ...) is left alone.
+#define recv(...) micro_recv(__VA_ARGS__)
+#define send(...) micro_send(__VA_ARGS__)
 #define setsockopt micro_setsockopt
 #define getaddrinfo micro_getaddrinfo
 #define freeaddrinfo micro_freeaddrinfo

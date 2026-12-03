@@ -108,6 +108,9 @@ try {
 catch (const FileAlreadyRegistered &) {
     return {hipFileHandleAlreadyRegistered, hipSuccess};
 }
+catch (const InvalidFileType &) {
+    return {hipFileInvalidFileType, hipSuccess};
+}
 catch (...) {
     return handle_exception();
 }
@@ -166,7 +169,7 @@ try {
 }
 catch (const DriverNotInitialized &) {
     // Mimic cuFile and return hipFileDriverClosing instead
-    // of hipFileDrivernotInitialized
+    // of hipFileDriverNotInitialized
     return {hipFileDriverClosing, hipSuccess};
 }
 catch (const BufferNotRegistered &) {

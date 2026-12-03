@@ -6,6 +6,9 @@
 
 #pragma once
 
+#include "rocjitsu/stats/cache_statistics.h"
+#include "rocjitsu/vm/amdgpu/device_cache_line.h"
+
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
@@ -87,7 +90,7 @@ class PreparedCanonicalWriteback;
 /// reconciliation mutex. See L2MaintenanceMutex for admission and publication.
 class L2Cache : public simdojo::Component {
 public:
-  static constexpr uint32_t LINE_SIZE_BITS = 7;
+  static constexpr uint32_t LINE_SIZE_BITS = kDeviceCacheLineBits;
   static constexpr uint32_t NUM_SETS = 2048;
   static constexpr uint32_t ASSOCIATIVITY = 16;
 
@@ -125,6 +128,9 @@ public:
   /// @details This is separate from the maintenance VM so direct functional
   /// accesses and out-of-band maintenance remain independently configurable.
   void set_gpu_vm(GpuVm *gpu_vm) { gpu_vm_ = gpu_vm; }
+
+  /// Bind optional statistics before execution or while all users are quiescent.
+  void set_statistics(const stats::ScopeHandle &scope) { statistics_.bind(scope); }
 
   /// @brief Rebind this cache to a device-local coherence domain before use.
   /// @details A null domain fails without changing registration.
@@ -183,8 +189,8 @@ public:
                                           uint64_t admission_generation, uint64_t cache_identity);
 
   /// Optionally fill one L2 line fragment from a canonical peer read.
-  /// The caller must hold exact ingress, current-VM, and canonical-line
-  /// freshness authority through this call. The span must be nonempty and
+  /// The caller holds ingress, the current VM namespace and the requester
+  /// cache fill guard through this call. The span must be nonempty and
   /// contained in one line. A dirty-line refusal leaves tags and replacement
   /// order unchanged; normal epoch reconciliation may discard stale lines.
   /// This method never publishes a dirty victim or sends backing traffic.
@@ -254,8 +260,10 @@ public:
   ///
   /// @param addr The memory address of the atomic target.
   /// @param size Access size in bytes (4 or 8).
-  /// @param fn Callback: fn(line_data_ptr, line_offset). Must read the
-  ///           old value, compute the new value, and write it in place.
+  /// @param fn Callback: fn(line_data_ptr, line_offset). Must apply its
+  ///           update in place as one hardware atomic (atomic_update()): the
+  ///           target may be a host page that host threads update with their
+  ///           own atomics, outside every simulator lock.
   template <typename F>
   [[nodiscard]] VmAccessOutcome atomic_rmw(uint64_t addr, uint32_t size, F &&fn,
                                            uint32_t vmid = 0) {
@@ -497,10 +505,10 @@ private:
   friend class L1VectorCache;
   VmAccessOutcome fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                              const VmLocalGrantView *local);
-  VmAccessOutcome write_from_l1(const GpuVmAccess &counted, uint64_t addr, const uint8_t *src,
+  VmAccessOutcome write_from_l1(const VmLocalGrantView &counted, uint64_t addr, const uint8_t *src,
                                 uint32_t size, Mtype mtype, uint32_t vmid);
   VmAccessOutcome write_impl(uint64_t addr, const uint8_t *src, uint32_t size, Mtype mtype,
-                             uint32_t vmid, const GpuVmAccess *counted);
+                             uint32_t vmid, const VmLocalGrantView *counted);
   friend class L2CacheTestAccess;
   friend class KfdPreparedProviderTestAccess;
 
@@ -511,10 +519,17 @@ private:
   [[nodiscard]] VmAccessOutcome
   atomic_rmw_preflighted(uint64_t addr, uint32_t size, F &&fn, uint32_t vmid,
                          const std::optional<GpuVmAccess> &vm_access) {
+    // GpuVmAccess refuses a misaligned operand at a nonzero VMID. VMID 0 reaches
+    // physical memory directly, so refuse it here, per lane, the same way.
+    if (vmid == 0 && addr % size != 0) {
+      return VmAccessOutcome::Malformed;
+    }
     if (backing_memory_) {
       diagnostics(addr).backing_reads.fetch_add(1, std::memory_order_relaxed);
       diagnostics(addr).backing_writes.fetch_add(1, std::memory_order_relaxed);
       if (vmid == 0) {
+        if ((addr & (size - 1)) != 0)
+          return VmAccessOutcome::Malformed;
         const bool modified =
             backing_memory_->atomic_modify(addr, size, [&](uint8_t *target) { fn(target, 0); });
         return modified ? VmAccessOutcome::Complete : VmAccessOutcome::Malformed;
@@ -649,7 +664,7 @@ private:
                                                       const PreparedCanonicalWriteback &prepared);
   void invalidate_external_line_locked(uint64_t line_addr, uint32_t vmid);
   VmAccessOutcome send_backing(uint64_t addr, uint8_t *data, uint32_t size, simdojo::MessageOp op,
-                               uint32_t vmid = 0);
+                               uint32_t vmid = 0, const GpuVmAccess *borrowed = nullptr);
   VmAccessOutcome send_atomic_backing(uint64_t addr, uint32_t size,
                                       const simdojo::MemoryAtomicMutation &mutation,
                                       uint32_t vmid = 0);
@@ -693,6 +708,7 @@ private:
 
   // Accounting has no cache/coherence role and never shares a dirty-state line.
   std::array<DiagnosticCounters, kDiagnosticShards> diagnostics_{};
+  CacheStatistics statistics_;
 };
 
 } // namespace amdgpu

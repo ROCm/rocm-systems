@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/code/consan/analysis/analyze.h"
+#include "rocjitsu/code/consan/analysis/execution_trace.h"
 #include "util/diagnostic.h"
 
 #include <charconv>
@@ -22,11 +23,14 @@ int main(int argc, char **argv) {
   AnalysisOptions options;
   if (argc < 2) {
     std::cerr
-        << "Usage: rj_consan_analyze CAPTURE [--examples 0.." << kMaxFindingExamples << "]\n"
+        << "Usage: rj_consan_analyze CAPTURE [--examples 0.." << kMaxFindingExamples
+        << "] [--suppress-uniform-store-collisions]\n"
         << "  --examples LIMIT: retain at most LIMIT finding examples per check per execution\n"
         << "  (default " << options.examples << ", maximum " << kMaxFindingExamples
         << "; 0 hides finding examples).\n"
-        << "  Counts, coverage and integrity diagnostics are unchanged by this limit.\n";
+        << "  Counts, coverage and integrity diagnostics are unchanged by this limit.\n"
+        << "  --suppress-uniform-store-collisions: suppress proved uniform store "
+           "self-collisions.\n";
     return kExitInputError;
   }
   for (int index = 2; index < argc; ++index) {
@@ -39,6 +43,8 @@ int main(int argc, char **argv) {
           options.examples > kMaxFindingExamples) {
         return kExitInputError;
       }
+    } else if (option == "--suppress-uniform-store-collisions") {
+      options.suppress_uniform_store_collisions = true;
     } else {
       return kExitInputError;
     }
@@ -61,6 +67,19 @@ int main(int argc, char **argv) {
   if (capture.failed()) {
     std::cerr << "capture input error: " << diagnostic.message() << '\n';
     return kExitInputError;
+  }
+  if (selected_scope(capture.value().header.image) == ScopeKind::ExecutionTrace) {
+    const rocjitsu::FailureOr<ExecutionTraceResult> trace =
+        analyze_execution_trace_capture(capture.value(), diagnostic.emitter());
+    if (trace.failed()) {
+      std::cerr << "analysis input error: " << diagnostic.message() << '\n';
+      return kExitInputError;
+    }
+    std::cout << render_execution_trace(trace.value());
+    std::cout.flush();
+    if (!std::cout)
+      return kExitOutputFailure;
+    return trace.value().transport_complete ? kExitNoObservedFindings : kExitFindings;
   }
   const rocjitsu::FailureOr<LdsRaceResult> result =
       analyze_capture(capture.value(), options, diagnostic.emitter());

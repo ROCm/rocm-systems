@@ -115,7 +115,7 @@ function(rj_configure_target target)
 
     # Configuration fixture path.
     if(ARG_CONFIG_DIRS)
-        rj_add_test_path(${target} CONFIG_DIR "${CMAKE_SOURCE_DIR}/configs")
+        rj_add_test_path(${target} CONFIG_DIR "${PROJECT_SOURCE_DIR}/configs")
     endif()
 
     # Schema dependency.

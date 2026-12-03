@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "aql_packet.h"
 #include "group_flat_oracle.h"
 #include "native_d16_oracle.h"
 #include "rocjitsu/code/consan/target.h"
@@ -26,6 +27,8 @@
 #include <vector>
 
 namespace {
+
+namespace aql = rocjitsu::consan::test;
 
 struct Agents {
   hsa_agent_t cpu{}, gpu{};
@@ -106,7 +109,8 @@ int run(int argc, char **argv) {
            "[--baseline] "
            "[--bad-geometry] [--profiling] [--reuse-signal] [--target GPU] [--wave-size N] "
            "[--threads N] [--test-statistics] [--batch-barrier-and|--batch-barrier-or] "
-           "[--separate-barrier] [--high-lane] [--workgroups N] [--amd-signals]\n"
+           "[--separate-barrier] [--high-lane] [--workgroups N] [--amd-signals] "
+           "[--dynamic-group-bytes N]\n"
            "MODE: grouped, grouped_sync, defined, synchronized, mixed, wide_u8, wide_i8, "
            "wide_b8_peer, wide_d16_u8, wide_d16_i8, wide_d16_u16, wide_d16_peer, wide_u16, "
            "wide_i16, "
@@ -141,6 +145,7 @@ int run(int argc, char **argv) {
     }
   }
   const uint32_t flat_width = mode == "flat_b64_values" ? 8 : mode == "flat_b128_values" ? 16 : 0;
+  const bool uniform_subword = mode.starts_with("uniform_b8_") || mode.starts_with("uniform_b16_");
   const bool flat_half = mode == "flat_half_values";
   const bool atomic_cas = mode == "atomic_cas_count";
   const bool atomic_wide = mode == "atomic_u64_count" || mode == "atomic_f64_count";
@@ -158,12 +163,14 @@ int run(int argc, char **argv) {
                               : mode == "wide_b96"                                             ? 12
                               : mode == "wide_b128"                                            ? 16
                                                                                                : 0;
-  if (!flat_width && !flat_half && !atomic_wide && !atomic_cas && !defined && !synchronized &&
-      !grouped && wide_width == 0 && !d16 && !transpose_bits && mode != "observe") {
+  if (!uniform_subword && !flat_width && !flat_half && !atomic_wide && !atomic_cas && !defined &&
+      !synchronized && !grouped && wide_width == 0 && !d16 && !transpose_bits &&
+      mode != "observe") {
     return 3;
   }
   std::string_view target = "gfx1100";
   uint32_t threads = 64, wave_size = 32, workgroups = 1;
+  uint32_t dynamic_group_bytes = 0;
   bool baseline = false, bad_geometry = false, profiling = false, reuse_signal = false;
   bool test_statistics = false, separate_barrier = false, high_lane = false, amd_signals = false;
   uint16_t barrier_type = 0;
@@ -190,12 +197,14 @@ int run(int argc, char **argv) {
       separate_barrier = true;
     } else if (option == "--target" && index + 1 < argc) {
       target = argv[++index];
-    } else if ((option == "--threads" || option == "--wave-size" || option == "--workgroups") &&
+    } else if ((option == "--threads" || option == "--wave-size" || option == "--workgroups" ||
+                option == "--dynamic-group-bytes") &&
                index + 1 < argc) {
       const char *value = argv[++index];
-      uint32_t &number = option == "--threads"     ? threads
-                         : option == "--wave-size" ? wave_size
-                                                   : workgroups;
+      uint32_t &number = option == "--threads"      ? threads
+                         : option == "--wave-size"  ? wave_size
+                         : option == "--workgroups" ? workgroups
+                                                    : dynamic_group_bytes;
       const std::from_chars_result conversion =
           std::from_chars(value, value + std::strlen(value), number);
       if (conversion.ec != std::errc{} || *conversion.ptr != '\0') {
@@ -207,17 +216,18 @@ int run(int argc, char **argv) {
   }
   const rocjitsu::consan::TargetProfile *profile = rocjitsu::consan::target_profile(target);
   if (profile == nullptr || !rocjitsu::consan::supports_wave(*profile, wave_size) || threads == 0 ||
-      threads > 1024 || workgroups == 0 || workgroups > 32) {
+      threads > 1024 || workgroups == 0 || workgroups > 32 || dynamic_group_bytes > 65536) {
     return 3;
   }
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
   const uint32_t output_words =
-      transpose_bits ? 4u * threads * workgroups
-      : flat_width   ? (2 * flat_width / 4) * wave_count * workgroups
-      : flat_half    ? 6u * wave_count * workgroups
-                     : std::max(((wide_width || d16 || atomic_cas) ? 4u : (atomic_wide ? 2u : 1u)) *
-                                    wave_count * workgroups,
-                                2u);
+      uniform_subword  ? 4u
+      : transpose_bits ? 4u * threads * workgroups
+      : flat_width     ? (2 * flat_width / 4) * wave_count * workgroups
+      : flat_half      ? 6u * wave_count * workgroups
+                  : std::max(((wide_width || d16 || atomic_cas) ? 4u : (atomic_wide ? 2u : 1u)) *
+                                 wave_count * workgroups,
+                             2u);
   const size_t output_bytes = output_words * sizeof(uint32_t);
   if (baseline && (bad_geometry || profiling || reuse_signal || test_statistics || barrier_type)) {
     return 3;
@@ -317,7 +327,7 @@ int run(int argc, char **argv) {
        !require(hsa_executable_symbol_get_info(
                     symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_GROUP_SEGMENT_SIZE, &group_bytes),
                 "LDS extent") ||
-       kernarg_bytes != 16 || kernel == 0)) {
+       kernarg_bytes != 16 || kernel == 0 || group_bytes > 65536 - dynamic_group_bytes)) {
     result = 20;
   }
   const hsa_amd_memory_pool_t pool = fine_pool(hardware.cpu);
@@ -387,13 +397,13 @@ int run(int argc, char **argv) {
     const uint64_t write_index = hsa_queue_add_write_index_relaxed(queue, packet_count);
     auto *packet = static_cast<hsa_kernel_dispatch_packet_t *>(queue->base_address) +
                    (write_index & (queue->size - 1));
-    std::memset(packet, 0, sizeof(*packet));
+    aql::clear_packet_body(*packet);
     packet->setup = 1;
     packet->workgroup_size_x = static_cast<uint16_t>(threads);
     packet->workgroup_size_y = packet->workgroup_size_z = 1;
     packet->grid_size_x = threads * workgroups + uint32_t{bad_geometry};
     packet->grid_size_y = packet->grid_size_z = 1;
-    packet->group_segment_size = group_bytes;
+    packet->group_segment_size = group_bytes + dynamic_group_bytes;
     packet->kernel_object = kernel;
     packet->kernarg_address = arguments;
     packet->completion_signal = signal;
@@ -404,20 +414,21 @@ int run(int argc, char **argv) {
     if (barrier_type) {
       auto *barrier = reinterpret_cast<hsa_barrier_and_packet_t *>(queue->base_address) +
                       ((write_index + 1) & (queue->size - 1));
-      std::memset(barrier, 0, sizeof(*barrier));
+      aql::clear_packet_body(*barrier);
       barrier->dep_signal[0] = signal;
       barrier->completion_signal = barrier_signal;
-      barrier->header =
-          separate_barrier
-              ? uint16_t{HSA_PACKET_TYPE_INVALID}
-              : barrier_type | (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
-                    (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+      if (!separate_barrier) {
+        const uint16_t barrier_header =
+            barrier_type | (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+            (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+        aql::publish_packet_header(barrier->header, barrier_header);
+      }
     }
     // Host wall time includes simulator/driver work and completion forwarding;
     // it is not a profiling timestamp from the GPU.
     const auto dispatch_started = std::chrono::steady_clock::now();
     // Keep the second header invalid for the separate-callback control.
-    __atomic_store_n(reinterpret_cast<uint16_t *>(packet), header, __ATOMIC_RELEASE);
+    aql::publish_packet_header(packet->header, header);
     hsa_signal_store_screlease(queue->doorbell_signal,
                                separate_barrier ? write_index : write_index + packet_count - 1);
     if (separate_barrier) {
@@ -430,7 +441,7 @@ int run(int argc, char **argv) {
       const uint16_t barrier_header =
           barrier_type | (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
           (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-      __atomic_store_n(&barrier->header, barrier_header, __ATOMIC_RELEASE);
+      aql::publish_packet_header(barrier->header, barrier_header);
       hsa_signal_store_screlease(queue->doorbell_signal, write_index + 1);
     }
     if (barrier_type) {
@@ -467,6 +478,13 @@ int run(int argc, char **argv) {
     std::memcpy(last_output.data(), output, output_bytes);
     std::cout << "launch=" << index + 1 << " input=" << input << " output=" << last_output[0] << ','
               << last_output[1] << '\n';
+    if (uniform_subword) {
+      const std::array<uint32_t, 4> expected =
+          rocjitsu::consan::test::uniform_subword_output(mode, target);
+      if (!std::equal(expected.begin(), expected.end(), last_output.begin())) {
+        result = 23;
+      }
+    }
     if (defined) {
       for (uint32_t wave = 0; wave < wave_count; ++wave) {
         const uint32_t expected = mode == "atomic_f32_count"
@@ -652,13 +670,4 @@ int run(int argc, char **argv) {
 
 } // namespace
 
-int main(int argc, char **argv) {
-  try {
-    return run(argc, argv);
-  } catch (const std::exception &error) {
-    std::cerr << "HSA runner tool failure: " << error.what() << '\n';
-    // An exception is not completion; process teardown reclaims its HSA
-    // resources rather than freeing allocations a GPU may still be using.
-    ::_exit(3);
-  }
-}
+int main(int argc, char **argv) { return run(argc, argv); }

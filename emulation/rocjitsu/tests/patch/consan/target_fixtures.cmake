@@ -2,6 +2,35 @@
 # SPDX-License-Identifier: MIT
 
 set(_target_fixtures)
+set(_recording_cases
+    recording_distinct_lanes
+    recording_repeated_disjoint
+    recording_repeated_same_lane
+    recording_fourth_address
+    recording_fifth_address
+    recording_groups_disjoint
+)
+set(_uniform_store_cases
+    uniform_store_read
+    uniform_store_write
+    uniform_store_varying
+)
+foreach(_bits IN ITEMS 8 16)
+    foreach(_half IN ITEMS low high)
+        list(
+            APPEND _uniform_store_cases
+            uniform_b${_bits}_${_half}_read
+            uniform_b${_bits}_${_half}_varying
+        )
+    endforeach()
+endforeach()
+foreach(_bits IN ITEMS 64 96 128)
+    list(
+        APPEND _uniform_store_cases
+        uniform_b${_bits}_read
+        uniform_b${_bits}_varying
+    )
+endforeach()
 foreach(
     _gpu
     IN
@@ -83,13 +112,18 @@ foreach(
                 14
                 unknown-environment
                 distant-entry
+                site-stores
                 dense-sites
                 ${_names}
                 ${_barrier_cases}
+                ${_recording_cases}
+                ${_uniform_store_cases}
         )
             set(_case_number ${_case})
             set(_layout_options)
-            set(_metadata_target "amdgcn-amd-amdhsa--${_gpu}")
+            set(_source fixtures/native_lds.s)
+            set(_includes)
+            set(_metadata_option)
             set(_fixture_name native-${_case})
             set(_group_options -DCONSAN_GROUP_BYTES=128)
             list(FIND _names ${_case} _named_index)
@@ -106,11 +140,52 @@ foreach(
             endif()
             if(_case STREQUAL "unknown-environment")
                 set(_case_number 1)
-                set(_metadata_target "amdgcn-amd-amdhsa-unknown-${_gpu}")
+                set(_metadata_option
+                    -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
+                )
             endif()
-            if(_case STREQUAL "distant-entry")
+            if(_case IN_LIST _recording_cases)
+                set(_case_number 1)
+                set(_fixture_name ${_case})
+                if(_case MATCHES "^recording_(distinct_lanes|repeated_)")
+                    set(_layout_options -DCONSAN_RECORD_REPEATED=1)
+                else()
+                    set(_layout_options -DCONSAN_RECORD_GROUPS=1)
+                endif()
+                if(_case STREQUAL "recording_repeated_same_lane")
+                    list(APPEND _layout_options -DCONSAN_RECORD_SAME_LANE=1)
+                elseif(_case STREQUAL "recording_fifth_address")
+                    list(APPEND _layout_options -DCONSAN_RECORD_FIFTH=1)
+                endif()
+                if(_case MATCHES "_disjoint$")
+                    list(APPEND _layout_options -DCONSAN_RECORD_DISJOINT=1)
+                endif()
+            elseif(_case MATCHES "^uniform_")
+                set(_case_number 1)
+                set(_fixture_name ${_case})
+                set(_layout_options -DCONSAN_UNIFORM_STORE=1)
+                if(_case MATCHES "^uniform_b([0-9]+)_")
+                    set(_source fixtures/uniform_multiword.s)
+                    set(_includes fixtures/lds_fixture_macros.s)
+                    set(_layout_options -DCONSAN_WIDTH=${CMAKE_MATCH_1})
+                    if(_case MATCHES "^uniform_b(8|16)_")
+                        set(_source fixtures/uniform_subword.s)
+                        if(_case MATCHES "_high_")
+                            list(APPEND _layout_options -DCONSAN_STORE_HIGH=1)
+                        endif()
+                    endif()
+                endif()
+                if(_case MATCHES "_varying$")
+                    list(APPEND _layout_options -DCONSAN_VARYING_VALUE=1)
+                elseif(_case STREQUAL "uniform_store_write")
+                    list(APPEND _layout_options -DCONSAN_PEER_WRITE=1)
+                endif()
+            elseif(_case STREQUAL "distant-entry")
                 set(_case_number 2)
                 set(_layout_options -DCONSAN_PREFIX_NOPS=33000)
+            elseif(_case STREQUAL "site-stores")
+                set(_case_number 2)
+                set(_layout_options -DCONSAN_SITE_STORES=1)
             elseif(_case STREQUAL "dense-sites")
                 set(_case_number 2)
                 set(_layout_options -DCONSAN_LDS_ACCESS_PAIRS=256)
@@ -130,13 +205,12 @@ foreach(
                     assembler-with-cpp -P -target amdgcn-amd-amdhsa
                     -mcpu=${_gpu} -mcode-object-version=5 ${_wave_size_options}
                     -DCONSAN_TARGET="amdgcn-amd-amdhsa--${_gpu}"
-                    -DCONSAN_METADATA_TARGET="${_metadata_target}"
-                    -DCONSAN_WAVE_SIZE=${_wave_size} -DCONSAN_LEGACY=${_legacy}
-                    -DCONSAN_GFX12=${_gfx12} -DCONSAN_CASE=${_case_number}
-                    ${_group_options} ${_layout_options} -c
-                    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_lds.s -o
-                    ${_object}
-                DEPENDS fixtures/native_lds.s ${AMDCXX}
+                    ${_metadata_option} -DCONSAN_WAVE_SIZE=${_wave_size}
+                    -DCONSAN_LEGACY=${_legacy} -DCONSAN_GFX12=${_gfx12}
+                    -DCONSAN_CASE=${_case_number} ${_group_options}
+                    ${_layout_options} -c ${CMAKE_CURRENT_SOURCE_DIR}/${_source}
+                    -o ${_object}
+                DEPENDS ${_source} ${_includes} ${AMDCXX}
                 VERBATIM
             )
             add_custom_command(
@@ -159,7 +233,7 @@ foreach(
                     --offload-arch=${_gpu} --rocm-path=${ROCM_PATH}
                     --cuda-device-only -O2 -mcode-object-version=5 -mllvm
                     -amdgpu-enable-vopd=0 ${_wave_size_options}
-                    -DCONSAN_CASE=${_case}
+                    -DCONSAN_CASE=${_case} -fno-exceptions
                     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_lds.hip -o
                     ${_bundle}
                 DEPENDS fixtures/native_lds.hip ${AMDCXX}
@@ -328,6 +402,45 @@ foreach(
                 endif()
             endforeach()
         endif()
+        foreach(_name IN ITEMS flat-store-overlap flat-store-helper)
+            list(APPEND _flat_options_${_name} -DFLAT_COLLIDING_WRITERS=1)
+        endforeach()
+        set(_multi_entry_variants)
+        if(_legacy)
+            set(_multi_entry_variants 0 1 2 3)
+        elseif(
+            (_gpu STREQUAL "gfx1100" OR _gpu STREQUAL "gfx1201")
+            AND _wave_size EQUAL 64
+        )
+            set(_multi_entry_variants 3)
+        endif()
+        foreach(_native_agpr IN LISTS _multi_entry_variants)
+            set(_bundle ${_directory}/cdna-multi-${_native_agpr}.bundle)
+            set(_image ${_directory}/cdna-multi-${_native_agpr}.hsaco)
+            add_custom_command(
+                OUTPUT ${_bundle}
+                COMMAND
+                    ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x hip
+                    --offload-arch=${_gpu} --rocm-path=${ROCM_PATH}
+                    --cuda-device-only -O2 -mcode-object-version=5 -mllvm
+                    -amdgpu-enable-vopd=0 ${_wave_size_options}
+                    -DCONSAN_NATIVE_AGPR=${_native_agpr}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cdna_multi_entry.hip -o
+                    ${_bundle}
+                DEPENDS fixtures/cdna_multi_entry.hip ${AMDCXX}
+                VERBATIM
+            )
+            add_custom_command(
+                OUTPUT ${_image}
+                COMMAND
+                    ${ROCM_PATH}/lib/llvm/bin/clang-offload-bundler --type=o
+                    --unbundle --targets=hipv4-amdgcn-amd-amdhsa--${_gpu}
+                    --input=${_bundle} --output=${_image}
+                DEPENDS ${_bundle}
+                VERBATIM
+            )
+            list(APPEND _target_fixtures ${_image})
+        endforeach()
         set(_atomic_specs)
         set(_atomic_forms u32 u64 f32 cas)
         if(_legacy OR _gpu STREQUAL "gfx1250")

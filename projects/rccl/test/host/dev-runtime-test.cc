@@ -457,6 +457,16 @@ TEST_F(DevrInitOnceTest, AlreadyInitialised_ReturnsWithoutTouchingState) {
   EXPECT_EQ(comm->devrState.lsaDomainRankList, nullptr);
 }
 
+// Both counted/uncounted UC LE slots must start invalid, or the counted one looks already created.
+TEST_F(DevrInitOnceTest, BothCftLeSlotsStartInvalid) {
+  comm->symmetricSupport = 1;
+  comm->devrState.le[0].baseId = comm->devrState.le[1].baseId = 12345;  // stale, must be overwritten
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.le[0].baseId, NCCL_LE_ID_INVALID);
+  EXPECT_EQ(comm->devrState.le[1].baseId, NCCL_LE_ID_INVALID);
+}
+
 // Branch: symmetric path with WIN_STRIDE unset (-1). bigSize comes from the
 // largest peer's memory, rounded up to a 4GB multiple.
 TEST_F(DevrInitOnceTest, SymmetricDefaultStride_SizesFromLargestPeer) {
@@ -1447,6 +1457,72 @@ TEST_F(SymMemoryMapLsaTest, AlreadyReserved_SkipsReservation) {
   EXPECT_EQ(comm->devrState.lsaFlatBase, existing);
 }
 
+// A GIN-only window skips the LSA exchange: nothing is exported, gathered or
+// awaited, and only our own slot is mapped, from the local handle.
+TEST_F(SymMemoryMapLsaTest, GinOnlyWindow_MapsOnlyOwnSlotWithoutExchange) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  mem.bigOffset = 0x1000;
+  comm->devrState.lsaDomainSelf = 1;
+  comm->devrState.lsaFlatBase = reinterpret_cast<void*>(0x300000);
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+                   [](hipMemAllocationProp*, hipMemGenericAllocationHandle_t) { return hipSuccess; });
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
+                    [](void*, int*, int, int, void*, int) { return ncclSuccess; });
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+  void* mappedAt = nullptr;
+  size_t mappedSize = 0;
+  hipMemGenericAllocationHandle_t mappedHandle = nullptr;
+  ScopedHook map(g_hipMemMap,
+                 [&](void* ptr, size_t size, size_t, hipMemGenericAllocationHandle_t handle, unsigned long long) {
+                   mappedAt = ptr;
+                   mappedSize = size;
+                   mappedHandle = handle;
+                   return hipSuccess;
+                 });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(props.calls, 0);
+  EXPECT_EQ(gather.calls, 0);
+  EXPECT_EQ(barrier.calls, 0);
+  EXPECT_EQ(map.calls, 1);
+  EXPECT_EQ(mappedAt, reinterpret_cast<void*>(0x300000 + comm->devrState.bigSize + mem.bigOffset));
+  EXPECT_EQ(mappedSize, segmentSizes[0]);
+  EXPECT_EQ(mappedHandle, memHandles[0]);
+}
+
+// symMemoryUnmapLsaTeam: a GIN-only window mapped only our own slot, so only that slot
+// is unmapped; an LSA window unmaps every rank's slot. Run with self=1 so the two
+// branches touch different slots.
+TEST_F(SymMemoryMapLsaTest, UnmapLsaTeam_GinOnlyWindow_UnmapsOnlyOwnSlot) {
+  for (const bool ginOnly : {true, false}) {
+    SCOPED_TRACE(ginOnly ? "GIN-only window" : "LSA window");
+    mem.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    mem.bigOffset = 0x1000;
+    comm->devrState.lsaDomainSelf = 1;
+    comm->devrState.lsaFlatBase = reinterpret_cast<void*>(0x300000);
+    const uintptr_t base = 0x300000 + mem.bigOffset;
+    const size_t bigSize = comm->devrState.bigSize;
+    ScopedHook range(g_hipMemGetAddressRange, [&](hipDeviceptr_t* pbase, size_t* psize, hipDeviceptr_t dptr) {
+      *pbase = dptr;
+      *psize = segmentSizes[0];
+      return hipSuccess;
+    });
+    std::vector<uintptr_t> unmapped;
+    ScopedHook unmap(g_hipMemUnmap, [&](void* ptr, size_t size) {
+      EXPECT_EQ(size, segmentSizes[0]);
+      unmapped.push_back(reinterpret_cast<uintptr_t>(ptr));
+      return hipSuccess;
+    });
+
+    symMemoryUnmapLsaTeam(comm, &mem);
+    if (ginOnly) {
+      EXPECT_EQ(unmapped, std::vector<uintptr_t>({base + 1 * bigSize}));
+    } else {
+      EXPECT_EQ(unmapped, std::vector<uintptr_t>({base, base + 1 * bigSize}));
+    }
+  }
+}
+
 // The message array is sized from the widest rank, so a peer with more segments
 // than us still has room. Two ranks x 2 segments each = 4 messages.
 TEST_F(SymMemoryMapLsaTest, SizesMessagesFromWidestRank) {
@@ -1753,12 +1829,29 @@ protected:
   // 2.31 added the CFT leader-election arms (cftUc / cftMc) and an optional
   // needBarrier out-param. Both CFT arms delegate to symTeamObtainUcLe /
   // symTeamObtainMcLe, which need the CFT device APIs this binary does not
-  // provide, so this suite drives the non-CFT path only: both flags stay
-  // false, which is also how every non-CFT production call site invokes it.
-  // 2.32 added the CFT `counted` flag ahead of them; it is likewise false.
+  // provide, so Obtain() drives the non-CFT path only: both flags stay false,
+  // which is also how every non-CFT production call site invokes it. 2.32 added
+  // the CFT `counted` flag ahead of them; it is likewise false. The counted-slot
+  // selection is covered through ObtainCft(), with the LE creation hooked.
   static ncclResult_t Obtain(ncclComm* comm, ncclTeam team, bool multimem, ncclDevrTeam** out) {
     return symTeamObtain(comm, team, multimem, /*counted=*/false, /*cftUc=*/false, /*cftMc=*/false, out,
                          /*needBarrier=*/nullptr);
+  }
+
+  static ncclResult_t ObtainCft(ncclComm* comm, ncclTeam team, bool counted, bool cftUc, bool cftMc,
+                                ncclDevrTeam** out) {
+    return symTeamObtain(comm, team, /*multimem=*/false, counted, cftUc, cftMc, out, /*needBarrier=*/nullptr);
+  }
+
+  // Create the team, then pre-set its LE slots as if earlier registrations had made them.
+  ncclDevrTeam* TeamWithLeSlots(ncclCftLeId uc0, ncclCftLeId uc1, ncclCftLeId mc0, ncclCftLeId mc1) {
+    ncclDevrTeam* t = nullptr;
+    EXPECT_EQ(Obtain(comm, MakeTeam(2, 0, 1), /*multimem=*/false, &t), ncclSuccess);
+    t->ucLeId[0] = uc0;
+    t->ucLeId[1] = uc1;
+    t->mcLeId[0] = mc0;
+    t->mcLeId[1] = mc1;
+    return t;
   }
 };
 
@@ -1777,6 +1870,81 @@ TEST_F(SymTeamObtainTest, EmptyList_CreatesAndLinksTeam) {
   EXPECT_EQ(out->worldRankList[0], 2);
   EXPECT_EQ(out->worldRankList[1], 4);
   EXPECT_EQ(out->worldRankList[2], 6);
+}
+
+// Counted CFT keeps one UC and one MC logical-endpoint slot per counted bit. A new team
+// must start with both slots of both kinds invalid.
+TEST_F(SymTeamObtainTest, NewTeam_AllFourCftLeSlotsStartInvalid) {
+  ncclDevrTeam* t = nullptr;
+  ASSERT_EQ(Obtain(comm, MakeTeam(2, 0, 1), /*multimem=*/false, &t), ncclSuccess);
+  EXPECT_EQ(t->ucLeId[0], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->ucLeId[1], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->mcLeId[0], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->mcLeId[1], NCCL_LE_ID_INVALID);
+}
+
+// Branch: the team exists and has only the uncounted UC slot. A counted request must
+// look at the counted slot, find it invalid, and create it with counted == true.
+TEST_F(SymTeamObtainTest, CountedUcRequest_UncountedSlotOnly_ObtainsTheCountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(/*uc0=*/10, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_TRUE(counted);
+    return ncclSuccess;
+  });
+  ScopedHook mc(g_devrSymTeamObtainMcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool) {
+    ADD_FAILURE() << "MC LE was not requested";
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/true, /*cftMc=*/false, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 1);
+}
+
+// Branch: the mirror case. Only the counted UC slot exists, so an uncounted request
+// still has to create the uncounted one.
+TEST_F(SymTeamObtainTest, UncountedUcRequest_CountedSlotOnly_ObtainsTheUncountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, /*uc1=*/20, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_FALSE(counted);
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/false, /*cftUc=*/true, /*cftMc=*/false, &out),
+            ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 1);
+}
+
+// Branch: the requested slot is already valid, so the team is returned as is. The other
+// slot being invalid must not trigger a creation.
+TEST_F(SymTeamObtainTest, CountedUcRequest_CountedSlotPresent_CreatesNothing) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, /*uc1=*/20, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool) {
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/true, /*cftMc=*/false, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 0);
+}
+
+// Same selection for the MC slot: only the uncounted one exists, a counted MC request
+// creates the counted one.
+TEST_F(SymTeamObtainTest, CountedMcRequest_UncountedSlotOnly_ObtainsTheCountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID, /*mc0=*/30, NCCL_LE_ID_INVALID);
+  ScopedHook mc(g_devrSymTeamObtainMcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_TRUE(counted);
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/false, /*cftMc=*/true, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(mc.calls, 1);
 }
 
 // Branch: a team with the same shape is already present, so it is returned as
@@ -1955,6 +2123,31 @@ TEST_F(SymTeamDestroyAllTest, MixedList_FreesEveryTeamWithoutDriverCalls) {
 
 
 // ---------------------------------------------------------------------------
+// ncclDevrWinRegEnabled is what every per-capability gate asks; the CFT and
+// ncclPutSignal suites fake it, so the real mapping is pinned here. GIN_ONLY keeps
+// only GIN, whatever it is combined with; any other flags keep every capability.
+
+TEST(DevrWinRegEnabledTest, GinOnly_EnablesOnlyGin) {
+  const struct {
+    ncclDevrRegisterCapability capability;
+    const char* name;
+  } caps[] = {{ncclDevrRegisterGin, "Gin"},
+              {ncclDevrRegisterLsa, "Lsa"},
+              {ncclDevrRegisterCft, "Cft"},
+              {ncclDevrRegisterRma, "Rma"}};
+  for (const int winFlags : {NCCL_WIN_DEFAULT, NCCL_WIN_COLL_SYMMETRIC, NCCL_WIN_CFT_COUNTED, NCCL_WIN_GIN_ONLY,
+                             NCCL_WIN_GIN_ONLY | NCCL_WIN_CFT_COUNTED}) {
+    const bool ginOnly = (winFlags & NCCL_WIN_GIN_ONLY) != 0;
+    for (const auto& cap : caps) {
+      const bool expected = !ginOnly || cap.capability == ncclDevrRegisterGin;
+      EXPECT_EQ(ncclDevrWinRegEnabled(winFlags, cap.capability), expected)
+          << "winFlags=0x" << std::hex << winFlags << " capability=" << cap.name;
+    }
+  }
+}
+
+
+// ---------------------------------------------------------------------------
 // symMemoryRegisterGin publishes memory to the GIN layer. It splits on whether
 // any rank contributed a CPU-backed segment: without one the whole allocation
 // registers as a single device window; with one it takes the elastic path,
@@ -2059,6 +2252,18 @@ TEST_F(SymMemoryRegisterGinTest, MultiSegmentDeviceWindow_RejectedBeforeRegister
 
   mem.winFlags = 0;
   mem.maxGlobalNumSegments = 1;
+  EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
+  EXPECT_EQ(reg.calls, 1);
+}
+
+// A GIN-only window is still registered with GIN.
+TEST_F(SymMemoryRegisterGinTest, GinOnlyWindow_RegistersWithGin) {
+  ScopedHook reg(g_devrGinRegister,
+                 [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool, int) {
+                   return ncclSuccess;
+                 });
+
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
   EXPECT_EQ(symMemoryRegisterGin(comm, &mem), ncclSuccess);
   EXPECT_EQ(reg.calls, 1);
 }
@@ -2456,6 +2661,34 @@ TEST_F(SymMemoryRegisterRmaTest, MultiSegment_ConnectsWithoutRegistering) {
   EXPECT_EQ(reg.calls, 0);
 }
 
+// Branch: a GIN-only window is not registered for RMA, so the proxy is neither
+// connected nor handed the memory.
+TEST_F(SymMemoryRegisterRmaTest, GinOnlyWindow_SkipsConnectAndRegister) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(connect.calls, 0);
+  EXPECT_EQ(reg.calls, 0);
+}
+
+// symMemoryUnregister: a GIN-only window took no RMA MR, so even with the proxy up
+// and a non-null rmaHostWins[0] it releases nothing; an ordinary window releases it.
+TEST_F(SymMemoryRegisterRmaTest, Unregister_GinOnlyWindow_SkipsRmaDeregister) {
+  comm->devrState.rmaProxyEnabled = true;
+  for (const bool ginOnly : {true, false}) {
+    SCOPED_TRACE(ginOnly ? "GIN-only window" : "ordinary window");
+    mem.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    mem.rmaHostWins[0] = reinterpret_cast<void*>(0x1);
+    ScopedHook rmaDereg(g_devrRmaProxyDeregister, [](ncclComm*, void*[]) { return ncclSuccess; });
+
+    symMemoryUnregister(comm, &mem);
+    EXPECT_EQ(rmaDereg.calls, ginOnly ? 0 : 1);
+  }
+  mem.rmaHostWins[0] = nullptr;
+}
+
 // Branch: the proxy is unreachable, so nothing is registered against it.
 TEST_F(SymMemoryRegisterRmaTest, ConnectFails_ReturnsErrorWithoutRegistering) {
   ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSystemError; });
@@ -2504,9 +2737,9 @@ protected:
   // hook to populate what the function then reads back. 2.31 appended
   // hostCftMode and 2.32 added registerMask and candidateRegistryId, all of
   // which every rank must agree on (or, for the registry id, which only gates
-  // reuse). They are filled with what this rank itself reports: a
-  // value-initialised comm's hostCftMode, winFlags=0's register mask, and "no
-  // existing registration".
+  // reuse). GatherReporting fills them with this comm's hostCftMode, the
+  // register mask of each rank's winFlags (0 unless the test gives them), and
+  // "no existing registration".
   struct GatheredSegmentInfo {
     int numSegments;
     bool hasSysmemSegment;
@@ -2543,16 +2776,18 @@ protected:
     ResetDevRuntimeMicroFakes();
   }
 
-  ncclResult_t Obtain(int numSegments = 1, size_t size = 4096, bool hasSysmem = false) {
+  ncclResult_t Obtain(int numSegments = 1, size_t size = 4096, bool hasSysmem = false, int winFlags = 0) {
     return symMemoryObtain(comm, memHandles.data(), numSegments, reinterpret_cast<void*>(0x100000), size,
-                           /*winFlags=*/0, &obtained, hasSysmem);
+                           winFlags, &obtained, hasSysmem);
   }
 
   // Publish per-rank info back through the all-gather, as peers would. The
   // buffer is sized by comm->nRanks, so clamp: a table longer than the comm
   // overflows it and corrupts the heap for whatever runs next.
-  std::function<ncclResult_t(void*, void*, int)> GatherReporting(std::vector<SegmentInfo> perRank) {
-    return [this, perRank](void*, void* buf, int size) {
+  // winFlagsPerRank gives each rank's window flags (default 0 for every rank).
+  std::function<ncclResult_t(void*, void*, int)> GatherReporting(std::vector<SegmentInfo> perRank,
+                                                                 std::vector<int> winFlagsPerRank = {}) {
+    return [this, perRank, winFlagsPerRank](void*, void* buf, int size) {
       EXPECT_EQ(size, static_cast<int>(sizeof(GatheredSegmentInfo))) << "SegmentInfo mirror drifted from dev_runtime.cc";
       auto* info = static_cast<GatheredSegmentInfo*>(buf);
       const int n = std::min(static_cast<int>(perRank.size()), comm->nRanks);
@@ -2560,9 +2795,10 @@ protected:
       // fields are published for every rank, since any disagreement is fatal.
       for (int r = 0; r < comm->nRanks; r++) {
         const SegmentInfo mine = r < n ? perRank[r] : SegmentInfo{};
+        const int winFlags = r < static_cast<int>(winFlagsPerRank.size()) ? winFlagsPerRank[r] : 0;
         info[r] = GatheredSegmentInfo{mine.numSegments, mine.hasSysmemSegment,
-                                      ncclDevrRegisterMaskFromWinFlags(/*winFlags=*/0), mine.totalSize,
-                                      /*hostCftMode=*/0, /*candidateRegistryId=*/UINT64_MAX};
+                                      ncclDevrRegisterMaskFromWinFlags(winFlags), mine.totalSize,
+                                      comm->config.hostCftMode, /*candidateRegistryId=*/UINT64_MAX};
       }
       return ncclSuccess;
     };
@@ -2617,6 +2853,32 @@ TEST_F(SymMemoryObtainSetupTest, AsymmetricPeerSizes_TrackMinAndMax) {
   win.memory = obtained;
   win.size = 16384;
   EXPECT_EQ(ncclDevrWindowLsaMinSize(&win), 4096u);
+}
+
+// Branch: ranks disagree on the window's register mask. A GIN-only rank would skip the
+// LSA all-gather and barrier its peers enter and hang them, so every rank must refuse
+// before allocating or mapping anything, whichever side is GIN-only.
+TEST_F(SymMemoryObtainSetupTest, MismatchedGinOnlyWinFlags_RejectedBeforeAllocating) {
+  for (const bool selfGinOnly : {true, false}) {
+    SCOPED_TRACE(selfGinOnly ? "self GIN-only, peer default" : "self default, peer GIN-only");
+    const int selfFlags = selfGinOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    const int peerFlags = selfGinOnly ? NCCL_WIN_DEFAULT : NCCL_WIN_GIN_ONLY;
+    ScopedHook gather(g_devrBootstrapAllGather,
+                      GatherReporting({{1, false, 4096}, {1, false, 4096}}, {selfFlags, peerFlags}));
+    ScopedHook alloc(g_devrSpaceAlloc, [](ncclSpace*, int64_t, int64_t, int, int64_t* out) {
+      *out = 0;
+      return ncclSuccess;
+    });
+    ScopedHook lsaGather(g_devrBootstrapIntraNodeAllGather,
+                         [](void*, int*, int, int, void*, int) { return ncclSuccess; });
+
+    EXPECT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/false, selfFlags), ncclInvalidUsage);
+    EXPECT_EQ(gather.calls, 1);
+    EXPECT_EQ(alloc.calls, 0);
+    EXPECT_EQ(lsaGather.calls, 0);
+    EXPECT_EQ(obtained, nullptr);
+    EXPECT_EQ(comm->devrState.memHead, nullptr);
+  }
 }
 
 // Branch: the space allocation fails, so nothing is mapped or linked.
@@ -2777,6 +3039,73 @@ TEST_F(SymMemoryObtainRegisterTest, LinksOntoMemHeadAndReportsOut) {
   // memHead must keep pointing at `obtained` so TearDown destroys that object;
   // a missing entry is left alone, not dereferenced.
   obtained->next = nullptr;
+}
+
+
+// ---------------------------------------------------------------------------
+// symMemoryObtain, CFT: with GPU CFT support, a window registered for CFT looks up
+// the CFT teams and binds to each team's logical endpoints (the UC one once, every
+// MC one). A GIN-only window is not registered for CFT, so it does neither, also
+// when NCCL_WIN_CFT_COUNTED asks for the counted endpoints. hostCftMode is Disable
+// so team creation is skipped and the lookups and binds are all that is observable.
+
+class SymMemoryObtainCftTest : public SymMemoryObtainSetupTest {
+protected:
+  std::vector<unsigned char> teamStorage;
+
+  void SetUp() override {
+    DevRuntimeMicroTest::SetUp();
+    SymMemoryObtainSetupTest::SetUp();
+    comm->gpuCftSupport = 1;
+    comm->config.hostCftMode = ncclHostCftDisable;
+    // One team with live UC and MC endpoints in both the plain and counted slots.
+    teamStorage.assign(sizeof(ncclDevrTeam) + sizeof(int), 0);
+    auto* t = reinterpret_cast<ncclDevrTeam*>(teamStorage.data());
+    t->team.nRanks = 1;
+    t->team.stride = 1;
+    for (int counted : {0, 1}) {
+      t->ucLeId[counted] = 0x10 + counted;
+      t->mcLeId[counted] = 0x20 + counted;
+    }
+    comm->devrState.teamHead = t;
+  }
+
+  void TearDown() override {
+    comm->devrState.teamHead = nullptr;  // borrowed storage, not malloc'd
+    SymMemoryObtainSetupTest::TearDown();
+  }
+};
+
+TEST_F(SymMemoryObtainCftTest, GinOnlyWindow_SkipsCftTeamsAndEndpointBinds) {
+  for (const int winFlags : {NCCL_WIN_DEFAULT, NCCL_WIN_CFT_COUNTED, NCCL_WIN_GIN_ONLY,
+                             NCCL_WIN_GIN_ONLY | NCCL_WIN_CFT_COUNTED}) {
+    SCOPED_TRACE(::testing::Message() << "winFlags=0x" << std::hex << winFlags);
+    const bool ginOnly = (winFlags & NCCL_WIN_GIN_ONLY) != 0;
+    const int counted = (winFlags & NCCL_WIN_CFT_COUNTED) ? 1 : 0;
+    ScopedHook gather(g_devrBootstrapAllGather,
+                      GatherReporting({{1, false, 4096}, {1, false, 4096}}, {winFlags, winFlags}));
+    ScopedHook ucTeam(g_ncclTeamCft, [](ncclComm_t, ncclCftTeamMode_t) { return ncclTeam_t{}; });
+    ScopedHook mcTeam(g_ncclTeamCftMultimem, [](ncclComm_t) { return ncclTeam_t{}; });
+    std::vector<ncclCftLeId> bound;
+    ScopedHook bind(g_devrSymBindTeamLe, [&](ncclComm*, ncclDevrMemory*, ncclCftLeId le) {
+      bound.push_back(le);
+      return ncclSuccess;
+    });
+
+    ASSERT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/false, winFlags), ncclSuccess);
+    if (ginOnly) {
+      EXPECT_EQ(ucTeam.calls, 0);
+      EXPECT_EQ(mcTeam.calls, 0);
+      EXPECT_TRUE(bound.empty());
+    } else {
+      EXPECT_EQ(ucTeam.calls, 1);
+      EXPECT_EQ(mcTeam.calls, 1);
+      EXPECT_EQ(bound, std::vector<ncclCftLeId>({static_cast<ncclCftLeId>(0x10 + counted),
+                                                 static_cast<ncclCftLeId>(0x20 + counted)}));
+    }
+    symMemoryDestroy(comm, obtained);
+    obtained = nullptr;
+  }
 }
 
 
@@ -2969,6 +3298,37 @@ TEST_F(SymMemoryObtainTest, DestroyFreesMemory) {
 
   symMemoryDestroy(comm, mem);
 
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// A counted CFT window is capped at 256GB. Anything larger is rejected before
+// any memory object is created or linked.
+TEST_F(SymMemoryObtainTest, CountedWindowOver256GB_ReturnsInvalidUsageWithoutLinking) {
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  void* userAddr = reinterpret_cast<void*>(0x100000);
+
+  struct ncclDevrMemory* mem = nullptr;
+  EXPECT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, (256ULL << 30) + 4096,
+                            NCCL_WIN_CFT_COUNTED, &mem),
+            ncclInvalidUsage);
+  EXPECT_EQ(mem, nullptr);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// The cap is strictly greater-than: a counted window of exactly 256GB passes the size
+// check and is obtained like any other.
+TEST_F(SymMemoryObtainTest, CountedWindowAt256GB_IsAccepted) {
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  void* userAddr = reinterpret_cast<void*>(0x100000);
+
+  struct ncclDevrMemory* mem = nullptr;
+  ASSERT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, 256ULL << 30, NCCL_WIN_CFT_COUNTED, &mem),
+            ncclSuccess);
+  ASSERT_NE(mem, nullptr);
+  EXPECT_EQ(comm->devrState.memHead, mem);
+  EXPECT_EQ(mem->winFlags, NCCL_WIN_CFT_COUNTED);
+
+  symMemoryDestroy(comm, mem);
   EXPECT_EQ(comm->devrState.memHead, nullptr);
 }
 
@@ -5360,6 +5720,36 @@ TEST_F(DevrWindowRegisterInGroupSymTest, MisalignedWindow_ReturnsInvalidArgument
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
 }
 
+// Branch: COUNTED without comm counted-CFT support is rejected before ncclCommRegister.
+TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithoutCommSupport_ReturnsInvalidArgumentBeforeRegistering) {
+  ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
+  ScopedHook reg(g_devrNcclCommRegister, [](const ncclComm_t, void*, size_t, void**) { return ncclSuccess; });
+  ScopedHook dereg(g_devrNcclCommDeregister, [](const ncclComm_t, void*) { return ncclSuccess; });
+  comm->gpuCftCountedSupport = 0;
+
+  ncclWindow_t out = nullptr;
+  EXPECT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, NCCL_WIN_CFT_COUNTED, &out), ncclInvalidArgument);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_EQ(range.calls, 0) << "rejected before the allocation is even resolved";
+  EXPECT_EQ(reg.calls, 0) << "rejected before ncclCommRegister";
+  EXPECT_EQ(dereg.calls, 0) << "nothing was registered, so nothing is deregistered";
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+  EXPECT_EQ(comm->devrState.winSortedCount, 0);
+}
+
+// Counterpart: with counted support the same flag gets past the guard and the
+// window is created carrying the flag. gpuCftSupport stays 0, so no LE is built.
+TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithCommSupport_RegistersAndRecordsFlag) {
+  ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
+  comm->gpuCftCountedSupport = 1;
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, NCCL_WIN_CFT_COUNTED, &out), ncclSuccess);
+  EXPECT_NE(out, nullptr);
+  ASSERT_EQ(comm->devrState.winSortedCount, 1);
+  EXPECT_EQ(comm->devrState.winSorted[0].win->winFlags, NCCL_WIN_CFT_COUNTED);
+}
+
 // CPU-backed segments need the elastic-buffer param. Compiled only inside
 // NCCL_CUMEM_HOST_VERSION_SUPPORTED so the reject is that gate, not an
 // unsupported location type.
@@ -6141,6 +6531,53 @@ TEST_F(DevicePointerAccessorTest, MultimemWithNvls_OffsetsFromMulticastBase) {
   EXPECT_EQ(out, reinterpret_cast<void*>(0x700000 + win.bigOffset + 0x40));
 }
 
+// Branch: a GIN-only window has no LSA mapping, so the LSA accessor refuses it,
+// for our own rank too.
+TEST_F(DevicePointerAccessorTest, LsaPointerGinOnlyWindow_ReturnsInvalidUsage) {
+  win.winFlags = NCCL_WIN_GIN_ONLY;
+  for (int lsaRank : {0, 1}) {
+    void* out = reinterpret_cast<void*>(0xdead);  // sentinel: the refusal must not write it
+    EXPECT_EQ(ncclGetLsaDevicePointer(Handle(), 0x40, lsaRank, &out), ncclInvalidUsage) << "lsaRank=" << lsaRank;
+    EXPECT_EQ(out, reinterpret_cast<void*>(0xdead));
+  }
+}
+
+// Branch: with the flat-VA peer-delta table, the peer accessor checks the window's
+// own LSA registration before reading the table. A GIN-only window is refused
+// without a lookup; an ordinary one reads the table (here: peer not LSA-reachable).
+TEST_F(DevicePointerAccessorTest, PeerPointerGinOnlyWindow_ReturnsInvalidUsage) {
+  int deltaTableDev = 0;
+  int deltas[4] = {NCCL_LSA_PEER_DELTA4G_INVALID, NCCL_LSA_PEER_DELTA4G_INVALID, NCCL_LSA_PEER_DELTA4G_INVALID,
+                   NCCL_LSA_PEER_DELTA4G_INVALID};
+  comm->devrState.lsaPeerDelta4GDev = &deltaTableDev;
+  ScopedHook toHost(g_devrShadowPoolToHost, [&](ncclShadowPool*, void* dev, void** host) {
+    EXPECT_EQ(dev, &deltaTableDev);
+    *host = deltas;
+    return ncclSuccess;
+  });
+  for (const bool ginOnly : {true, false}) {
+    SCOPED_TRACE(ginOnly ? "GIN-only window" : "ordinary window");
+    win.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    void* out = reinterpret_cast<void*>(0xdead);
+    EXPECT_EQ(ncclGetPeerDevicePointer(Handle(), 0x40, /*peer=*/1, &out), ginOnly ? ncclInvalidUsage : ncclSuccess);
+    EXPECT_EQ(out, ginOnly ? reinterpret_cast<void*>(0xdead) : nullptr);
+  }
+  EXPECT_EQ(toHost.calls, 1);
+  comm->devrState.lsaPeerDelta4GDev = nullptr;
+}
+
+// Branch: a GIN-only window has no LSA mapping, so the multimem accessor refuses it.
+// NVLS is on so the refusal must come from the window flags, which are checked first.
+TEST_F(DevicePointerAccessorTest, MultimemGinOnlyWindow_ReturnsInvalidUsage) {
+  comm->nvlsSupport = 1;
+  win.winFlags = NCCL_WIN_GIN_ONLY;
+  ncclMultimemHandle mm{};
+  mm.mcBasePtr = reinterpret_cast<void*>(0x700000);
+  void* out = reinterpret_cast<void*>(0xdead);  // sentinel: the refusal must not write it
+  EXPECT_EQ(ncclGetMultimemDevicePointer(Handle(), 0x40, mm, &out), ncclInvalidUsage);
+  EXPECT_EQ(out, reinterpret_cast<void*>(0xdead));
+}
+
 
 // ---------------------------------------------------------------------------
 // ncclGinResourcesRequested answers whether a requirements set asks for any GIN
@@ -6397,6 +6834,25 @@ TEST_F(CommWindowRegisterImplTest, HostRmaOnly_QueuesTask) {
 TEST_F(CommWindowRegisterImplTest, FirstWindow_QueuesRmaCeInit) {
   ASSERT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, 0), ncclSuccess);
   EXPECT_FALSE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
+}
+
+// Branch: a GIN-only window is not registered for RMA, so its registration is
+// queued but the RMA CE init is not.
+TEST_F(CommWindowRegisterImplTest, GinOnlyWindow_SkipsRmaCeInit) {
+  ASSERT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, NCCL_WIN_GIN_ONLY), ncclSuccess);
+  EXPECT_FALSE(ncclIntruQueueEmpty(&comm->devrState.regTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
+}
+
+// Branch: a symmetric collective window needs every capability, so asking for it
+// together with GIN_ONLY is refused before anything is queued.
+TEST_F(CommWindowRegisterImplTest, CollSymmetricWithGinOnly_ReturnsInvalidArgument) {
+  out = reinterpret_cast<ncclWindow_vidmem*>(0xdead);  // sentinel: cleared on entry, before the refusal
+  EXPECT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, NCCL_WIN_COLL_SYMMETRIC | NCCL_WIN_GIN_ONLY),
+            ncclInvalidArgument);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->devrState.regTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
 }
 
 // Branch: already initialised, so no second init is queued.
@@ -6940,6 +7396,16 @@ TEST_F(DevrGetLsaTeamPtrMCTest, NoNvlsSupport_ReturnsInvalidUsage) {
   comm->nvlsSupport = 0;
   void* out = nullptr;
   EXPECT_EQ(ncclDevrGetLsaTeamPtrMC(comm, &win, 0, team, &out), ncclInvalidUsage);
+}
+
+// Branch: a GIN-only window has no LSA mapping, so even a bound team with NVLS
+// gives it no multicast address.
+TEST_F(DevrGetLsaTeamPtrMCTest, GinOnlyWindow_ReturnsInvalidUsage) {
+  ncclTeam team = SeedBoundTeam(2, 0, 1);
+  win.winFlags = NCCL_WIN_GIN_ONLY;
+  void* out = reinterpret_cast<void*>(0xdead);  // sentinel: the refusal must not write it
+  EXPECT_EQ(ncclDevrGetLsaTeamPtrMC(comm, &win, 0x40, team, &out), ncclInvalidUsage);
+  EXPECT_EQ(out, reinterpret_cast<void*>(0xdead));
 }
 
 // Branch: null arguments are caught before anything is read.

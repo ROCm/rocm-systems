@@ -9,6 +9,7 @@
 #include "hipfile.h"
 #include "mountinfo.h"
 
+#include <cstdint>
 #include <linux/stat.h>
 #include <memory>
 #include <optional>
@@ -40,6 +41,13 @@ struct FileOperationsOutstanding : public std::runtime_error {
     }
 };
 
+/// @brief File is neither a regular file nor a block device
+struct InvalidFileType : public std::runtime_error {
+    InvalidFileType() : std::runtime_error("File is not a regular file or block device")
+    {
+    }
+};
+
 class UnregisteredFile {
 public:
     /// @brief Construct an unregistered file
@@ -48,6 +56,8 @@ public:
     /// is collected from the system.
     ///
     /// @param fd A valid file descriptor
+    /// @throws InvalidFileType if fd isn't a regular file or a block device,
+    ///         or if statx(2) doesn't report its type
     UnregisteredFile(int fd);
 
     /// @brief The file descriptor provided by the client
@@ -135,13 +145,11 @@ public:
     /// if direct I/O is not supported
     virtual uint32_t dioOffsetAlign() const noexcept override;
 
-    /// @brief Whether this file is a block device. If statx did not return type information, this will return
-    /// false.
+    /// @brief Whether this file is a block device
     /// @return True if the file is a block device, false otherwise
     virtual bool isBlockDevice() const noexcept override;
 
-    /// @brief Whether this file is a regular file. If statx did not return type information, this will return
-    /// false.
+    /// @brief Whether this file is a regular file
     /// @return True if the file is a regular file, false otherwise
     virtual bool isRegularFile() const noexcept override;
 
