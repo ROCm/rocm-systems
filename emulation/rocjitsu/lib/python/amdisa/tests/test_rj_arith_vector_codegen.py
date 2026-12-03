@@ -73,6 +73,20 @@ def test_binary_bindings_have_both_wave_apis_and_clamp(arch, name):
     )
 
 
+@pytest.mark.parametrize(
+    'arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4', 'cdna5', 'cdna3', 'cdna4']
+)
+def test_wave32_vop3_operand_specializations(arch):
+    add = gen_vector32(context(arch, 'V_ADD_LSHL_U32', ['d'], ['a', 'b', 's'], True))
+    select = gen_vector32(context(arch, 'V_CNDMASK_B32', ['d'], ['a', 'b', 's'], True))
+    wave32 = arch.startswith('rdna') or arch == 'cdna5'
+    assert ('try_add_shift2(wf, d, a, b)' in add) == wave32
+    assert ('try_cndmask_inplace_ones(wf, d, b, condition_mask)' in select) == wave32
+    assert select.count('read_wave_mask_scalar(s, wf)') == 1
+    assert 'rj_arith_v_add_lshl_u32_w64' in add
+    assert 'rj_arith_v_cndmask_b32_w64' in select
+
+
 def test_unmigrated_routing_and_operand_shapes_keep_existing_path():
     for arch in ('rdna1', 'rdna2', 'rdna3_5', 'cdna1', 'cdna2'):
         assert (
@@ -943,10 +957,11 @@ def test_older_word_routing_reuses_apis_without_enabling_neighboring_arithmetic(
         'V_MED3_U16',
     ],
 )
-def test_gfx1030_native_half_selection_keeps_opsel(name):
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
+def test_gfx10_native_half_selection_keeps_opsel(arch, name):
     from amdisa.codegen.execute.rj_arith_vector import gen_integer16
 
-    ctx = context('rdna2', name, ['d'], ['a', 'b', 'c'], is_vop3=True)
+    ctx = context(arch, name, ['d'], ['a', 'b', 'c'], is_vop3=True)
     ctx.uses_vop3_half_selectors = True
     body = gen_integer16(ctx)
     assert 'RJ_ARITH_ALU_HIGH_D' in body
@@ -955,10 +970,11 @@ def test_gfx1030_native_half_selection_keeps_opsel(name):
 
 
 @pytest.mark.parametrize('name', ['V_ADD_NC_U16', 'V_SUB_NC_U16', 'V_MUL_LO_U16'])
-def test_gfx1030_native_binary_uses_decoder_half_policy(name):
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
+def test_gfx10_native_binary_uses_decoder_half_policy(arch, name):
     from amdisa.codegen.execute.rj_arith_vector import gen_integer16
 
-    ctx = context('rdna2', name, ['d'], ['a', 'b'], is_vop3=True)
+    ctx = context(arch, name, ['d'], ['a', 'b'], is_vop3=True)
     ctx.uses_vop3_half_selectors = True
     body = gen_integer16(ctx)
     assert all(f'RJ_ARITH_ALU_HIGH_{letter}' in body for letter in 'ABD')

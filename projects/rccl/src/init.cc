@@ -178,7 +178,7 @@ static bool ginGateAllows(uint64_t ginTypeBitMask, const struct ncclComm* comm) 
 }
 
 // GIN connection type once ncclGinSetDefaultBackend has run. That can drop every active backend
-// (Anvil SDMA alone on a multi-host communicator), and FULL or RAIL with none left would make
+// (Anvil SDMA alone on a multi-host communicator outside a vmm fabric pod), and FULL or RAIL with none left would make
 // query and connect report a backend that is gone.
 static ncclGinConnectionType_t ginConnectionType(const struct ncclComm* comm, bool globalCrossNicSupport) {
   if (!comm->ginState.supported) return NCCL_GIN_CONNECTION_NONE;
@@ -270,7 +270,7 @@ RCCL_PARAM(TdmLl128Enable, "TDM_LL128_ENABLE", 0);
 #endif
 
 /**
- * Used on gfx1151 (StrixHalo) to set the nChannels for ncclTopoPreset before determining number of nodes.
+ * Used on gfx1151 (StrixHalo) and gfx117x to set the nChannels for ncclTopoPreset before determining number of nodes.
  */
 RCCL_PARAM(InitChannels, "INIT_CHANNELS", -1);
 
@@ -1978,6 +1978,10 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int nc;
     int romeTopoModelIdx;
     int treeCompact;
+    // CE ReduceScatter per-chunk mode and resolved staging-slot count. Ranks that
+    // disagree size peer windows differently and can SDMA past them.
+    int ceReducePerChunk;
+    int ceReduceNumStagingSlots;
     bool blocking;
     bool pivotA2AEnabled;
     bool ll128Enabled;
@@ -1985,6 +1989,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int p2pnChannelsPerPeer;
     int p2pMaxPeers;
     float minNetBw;
+    int maxDevsPerNic;
     int localNetDeviceCount;
     int localNetCountByBw;
     float localNetBw;
@@ -2295,7 +2300,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   NCCLCHECKGOTO(ncclTopoPrintGraph(comm->topo, ringGraph), ret, fail);
 
   {
-    const bool isGfx1151 = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1151");
+    const bool isGfx_115x_117x = rcclIsGfx1151Gfx117x(comm->topo->nodes[GPU].nodes[0].gpu.gcn);
     const bool isGfx_110x_120x = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx110") ||
                                  IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx120");
     const bool p2pDisabled = ncclParamP2pDisable();
@@ -2305,9 +2310,9 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
      */
     const bool intraGraphGen = rcclParamIntraGraphGen() || (p2pDisabled && isGfx_110x_120x);
 
-    if (isGfx1151 || intraGraphGen) {
+    if (isGfx_115x_117x || intraGraphGen) {
       /**
-       * GFX1151 (1 GPU/node): Uses Walecki + Greedy construction to generate 'nChannels'
+       * GFX1151 and GFX117x (1 GPU/node): Uses Walecki + Greedy construction to generate 'nChannels'
        * edge-balanced Hamiltonian rings. For N nodes, N/2 perfect rings are guaranteed;
        * additional channels are balanced via greedy heuristics to saturate Fat-Tree/Clos fabrics.
        * Note: nNodes is only known AFTER bootstrapAllGather (Postset), but nChannels
@@ -2322,7 +2327,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
        */
       int initChannels = (int)rcclParamInitChannels();
       int defaultNumChannels =
-        isGfx1151 ? 6 /* 2 X (comm->nNodes - 1) */ : ((isGfx_110x_120x && p2pDisabled) ? 56 : ringGraph->nChannels);
+        isGfx_115x_117x ? 6 /* 2 X (comm->nNodes - 1) */
+                        : ((isGfx_110x_120x && p2pDisabled) ? 56 : ringGraph->nChannels);
       int numChannels = initChannels > 0 ? initChannels : defaultNumChannels;
       ringGraph->minChannels = 1;
       ringGraph->maxChannels = std::min(MAXCHANNELS / 2, numChannels);
@@ -2556,6 +2562,11 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     NCCLCHECKGOTO(comm->ncclNet->devices(&localNetDeviceCount), ret, fail);
     NCCLCHECKGOTO(ncclTopoRankToIndex(comm->topo, comm->rank, &gpu, false), ret, fail);
     NCCLCHECKGOTO(ncclTopoGetLocalNetCountByBw(comm->topo, gpu, &localNetCountByBw, &localNetBw), ret, fail);
+    for (int n = 0; n < comm->topo->nodes[NET].count; n++) {
+      ncclNetProperties_t props;
+      NCCLCHECKGOTO(comm->ncclNet->getProperties(comm->topo->nodes[NET].nodes[n].net.dev, &props), ret, fail);
+      allGather3Data[rank].maxDevsPerNic = std::max(allGather3Data[rank].maxDevsPerNic, props.vProps.ndevs);
+    }
   }
   if (collNetSupport(comm)) {
     NCCLCHECKGOTO(collNetDevices(comm, &localCollNetCount), ret, fail);
@@ -2578,6 +2589,16 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   allGather3Data[rank].cpuVendor = comm->cpuVendor;
   allGather3Data[rank].romeTopoModelIdx = comm->topo->romeTopoModelIdx;
   allGather3Data[rank].treeCompact = ncclParamTreeCompact() ? 1 : 0;
+  {
+    // The layout ncclCeInit would pick if this comm resolves to one node; the
+    // comparison below runs only once comm->nNodes is known. With CE ReduceScatter
+    // off the per-chunk knobs do not reach the layout.
+    const bool ceRsEnabled = rcclParamCeReduceScatter() != 0;
+    allGather3Data[rank].ceReducePerChunk =
+        ncclCeReduceScatterPerChunkEnabled(ceRsEnabled, (int)rcclParamCeReducePerChunk()) ? 1 : 0;
+    allGather3Data[rank].ceReduceNumStagingSlots = (int)ncclCeReduceScatterNumStagingSlots(
+        ceRsEnabled, (int)rcclParamCeReducePerChunk(), rcclParamCeReducePerChunkSlots());
+  }
   allGather3Data[rank].blocking = comm->config.blocking;
   (void)getHostName(allGather3Data[rank].hostname, sizeof(allGather3Data[rank].hostname), '\0');
   allGather3Data[rank].p2pnChannelsPerPeer = comm->p2pnChannelsPerPeer;
@@ -2688,6 +2709,26 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     comm->minNetCount = std::min(comm->minNetCount, allGather3Data[r].localNetCountByBw);
     comm->minLocalNetBw = std::min(comm->minLocalNetBw, allGather3Data[r].localNetBw);
   }
+
+  // RCCL_CE_REDUCE_PER_CHUNK / RCCL_CE_REDUCE_PER_CHUNK_SLOTS size each rank's CE
+  // staging and signal windows whenever ncclCeInit sees comm->nNodes == 1, which
+  // MNNVL also reports for multi-host gfx1250. Ranks that disagree write past
+  // peers' windows. Gate on the same comm->nNodes so the check and the sizing agree.
+  if (comm->nNodes == 1) {
+    for (int r = 0; r < nranks; r++) {
+      if (allGather3Data[r].ceReducePerChunk != allGather3Data[rank].ceReducePerChunk ||
+          allGather3Data[r].ceReduceNumStagingSlots != allGather3Data[rank].ceReduceNumStagingSlots) {
+        WARN("RCCL_CE_REDUCE_PER_CHUNK/SLOTS mismatch: rank %d (%s) has perChunk=%d slots=%d, "
+             "rank %d (%s) has perChunk=%d slots=%d; all ranks must set the same values",
+             rank, allGather3Data[rank].hostname, allGather3Data[rank].ceReducePerChunk,
+             allGather3Data[rank].ceReduceNumStagingSlots, r, allGather3Data[r].hostname,
+             allGather3Data[r].ceReducePerChunk, allGather3Data[r].ceReduceNumStagingSlots);
+        ret = ncclInvalidUsage;
+        goto fail;
+      }
+    }
+  }
+
   if (rank == 0) {
     INFO(NCCL_INIT, "Local Net device counts across ranks: min %d max %d", minLocalNetCount, maxLocalNetCount);
     INFO(NCCL_INIT, "Local CollNet device counts across ranks: min %d max %d", minLocalCollNetCount,
@@ -2804,6 +2845,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
 
   nChannelsOrig = comm->nChannels;
   comm->minNetBw = allGather3Data[rank].minNetBw;
+  comm->maxDevsPerNic = allGather3Data[rank].maxDevsPerNic;
   NCCLCHECKGOTO(ncclCalloc(&allTopoRanks, comm->nRanks), ret, fail);
   int nc;
   nc = allGather3Data[0].nc;
@@ -2826,6 +2868,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, allGather3Data[i].p2pnChannelsPerPeer);
     comm->p2pMaxPeers = std::max(comm->p2pMaxPeers, allGather3Data[i].p2pMaxPeers);
     comm->minNetBw = std::min(comm->minNetBw, allGather3Data[i].minNetBw);
+    comm->maxDevsPerNic = std::max(comm->maxDevsPerNic, allGather3Data[i].maxDevsPerNic);
   }
   if (graphs[NCCL_ALGO_COLLNET_CHAIN]->nChannels == 0) comm->config.collnetEnable = 0;
   if (graphs[NCCL_ALGO_NVLS]->nChannels == 0) comm->nvlsSupport = comm->nvlsChannels = 0;
@@ -4647,6 +4690,17 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
     if ((ret = ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream)) != ncclSuccess) {
       INFO(NCCL_DESTROY, "commDestroySync: comm 0x%" PRIx64 " rank %d sync deviceStream error %d", comm->commHash,
            comm->rank, ret);
+    }
+    // hostStream/deviceStream do not cover addon work on the user stream. With
+    // RCCL_ADDON_DONE_EVENT_ORDERING=1, doneEvent (synced in DDA IPC teardown) does.
+    // With =0 that record is skipped, so destroy/abort need a device-wide sync here.
+    if (rcclParamAddonDoneEventOrdering() == 0) {
+      cudaError_t syncErr = hipDeviceSynchronize();
+      if (syncErr != cudaSuccess) {
+        INFO(NCCL_DESTROY, "commDestroySync: comm 0x%" PRIx64 " rank %d device sync error %s", comm->commHash,
+             comm->rank, cudaGetErrorString(syncErr));
+        if (ret == ncclSuccess) ret = ncclUnhandledCudaError;
+      }
     }
 
     int aborting = COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire) != 0;
