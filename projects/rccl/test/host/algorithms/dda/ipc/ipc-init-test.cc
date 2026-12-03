@@ -70,7 +70,9 @@ std::pair<std::unique_ptr<IpcGpuBarrierResources>, IpcGpuBarrier> IpcGpuBarrier:
                                                                                               DdaKernelParams) {
   ++g_ipcBarrierInits;
   if (g_ipcBarrierFails) return {nullptr, IpcGpuBarrier{}};
-  return {std::make_unique<IpcGpuBarrierResources>(), IpcGpuBarrier{}};
+  auto resources = std::make_unique<IpcGpuBarrierResources>();
+  resources->initialized = true;
+  return {std::move(resources), IpcGpuBarrier{}};
 }
 }  // namespace dda::common
 
@@ -123,11 +125,11 @@ class IpcInitMicrotest : public ::testing::Test {
       }
       return hipSuccess;
     };
-    g_hipMemcpy = [this](void* dst, const void* src, size_t n, hipMemcpyKind kind) {
+    g_hipMemcpy = [this](void* dst, const void* src, size_t bytes, hipMemcpyKind kind) {
       if (kind == failCopyKind_) {
         return hipErrorInvalidValue;
       }
-      std::memcpy(dst, src, n);
+      std::memcpy(dst, src, bytes);
       return hipSuccess;
     };
     g_hipGetLastError = [] { return hipSuccess; };
@@ -161,13 +163,14 @@ class IpcInitMicrotest : public ::testing::Test {
       EXPECT_EQ(kBootstrap, state);
       EXPECT_EQ(static_cast<int>(sizeof(int)), size);
       auto* slots = static_cast<int*>(allData);
-      published_.push_back(slots[kRank]);
+      const bool readyGather = published_.empty();
+      (readyGather ? published_ : closedPublished_).push_back(slots[kRank]);
       steps_.push_back({Step::Gather, nullptr, 0, nullptr, 0});
       for (int r = 0; r < kNRanks; ++r) {
         if (r != kRank) slots[r] = slots[kRank];
       }
-      if (peerReady_ >= 0) slots[kRank + 1] = peerReady_;
-      return gatherResult_;
+      if (readyGather && peerReady_ >= 0) slots[kRank + 1] = peerReady_;
+      return readyGather ? gatherResult_ : closeGatherResult_;
     };
 
     peerInfo_.resize(kNRanks);
@@ -210,6 +213,7 @@ class IpcInitMicrotest : public ::testing::Test {
   }
 
   void ExpectNoDda() const {
+    EXPECT_EQ(std::vector<int>{1}, closedPublished_);
     EXPECT_EQ(nullptr, comm_->ddaIpcMemHandler);
     EXPECT_EQ(nullptr, comm_->ddaScratch);
     EXPECT_EQ(nullptr, comm_->ddaPeerPtrsDev);
@@ -241,7 +245,9 @@ class IpcInitMicrotest : public ::testing::Test {
   std::vector<InitStep> steps_;
   int peerReady_ = -1;  // < 0: peers mirror this rank
   ncclResult_t gatherResult_ = ncclSuccess;
+  ncclResult_t closeGatherResult_ = ncclSuccess;
   std::vector<int> published_;
+  std::vector<int> closedPublished_;
   std::vector<void*> epochAllocs_;
   std::set<void*> live_;
   std::vector<ncclPeerInfo> peerInfo_;
@@ -309,8 +315,9 @@ TEST_F(IpcInitMicrotest, CommInit_ZeroStreamCreateFails_PublishesItAndSkipsDdaIp
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
   EXPECT_EQ(std::vector<int>{0}, published_);
-  ASSERT_EQ(1u, steps_.size());
+  ASSERT_EQ(2u, steps_.size());
   EXPECT_EQ(Step::Gather, steps_[0].step);
+  EXPECT_EQ(Step::Gather, steps_[1].step);
   ExpectNoDda();
 }
 
@@ -453,13 +460,30 @@ TEST_F(IpcInitMicrotest, CommInit_LocalBarrierFails_StillJoinsTheReadyGather) {
   ExpectNoDda();
 }
 
-TEST_F(IpcInitMicrotest, CommInit_ReadyGatherFails_SkipsDdaIpc) {
+TEST_F(IpcInitMicrotest, CommInit_ReadyGatherFails_ClosesImportsAndReportsSystemError) {
   gatherResult_ = ncclRemoteError;
 
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(ncclSystemError, ncclDdaIpcCommInit(comm_.get()));
 
   ExpectNoDda();
   EXPECT_TRUE(live_.empty());
 }
 
+TEST_F(IpcInitMicrotest, CommInit_CloseGatherFails_RetainsExportAndReportsSystemError) {
+  streamCreateResult_ = hipErrorOutOfMemory;
+  closeGatherResult_ = ncclRemoteError;
+
+  EXPECT_EQ(ncclSystemError, ncclDdaIpcCommInit(comm_.get()));
+
+  ExpectNoDda();
+  EXPECT_EQ(1u, live_.size());
+  for (void* allocation : live_) {
+    std::free(allocation);
+  }
+  live_.clear();
+}
+
 }  // namespace
+
+// ipc_init.cu references this via RCCL_PARAM_DECLARE; this binary does not link enqueue.cc.
+int64_t rcclParamAddonDoneEventOrdering() { return 1; }

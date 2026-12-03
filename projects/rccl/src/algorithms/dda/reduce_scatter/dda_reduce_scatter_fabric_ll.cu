@@ -112,29 +112,13 @@ static ncclResult_t ncclReduceScatterDdaFabricLLTyped(const void* sendbuff, void
   // (reduce_scatter_dda_fabric_ll.h).
   const bool inPlace = static_cast<const char*>(sendbuff) + (size_t)comm->rank * bytes == recvbuff;
   // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback.
-  switch (nRanks) {
-  case 4:
+  nccl_dda_detail::ddaLLPickRanksCt(nRanks, [&](auto ranks) {
     if (inPlace) {
-      launch(dda::common::ddaReduceScatterFabricLL<T, 4, true>);
+      launch(dda::common::ddaReduceScatterFabricLL<T, decltype(ranks)::value, true>);
     } else {
-      launch(dda::common::ddaReduceScatterFabricLL<T, 4>);
+      launch(dda::common::ddaReduceScatterFabricLL<T, decltype(ranks)::value>);
     }
-    break;
-  case 8:
-    if (inPlace) {
-      launch(dda::common::ddaReduceScatterFabricLL<T, 8, true>);
-    } else {
-      launch(dda::common::ddaReduceScatterFabricLL<T, 8>);
-    }
-    break;
-  default:
-    if (inPlace) {
-      launch(dda::common::ddaReduceScatterFabricLL<T, 0, true>);
-    } else {
-      launch(dda::common::ddaReduceScatterFabricLL<T, 0>);
-    }
-    break;
-  }
+  });
 
   CUDACHECK(cudaGetLastError());
 
