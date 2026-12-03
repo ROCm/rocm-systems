@@ -2225,8 +2225,9 @@ void ComputeUnitCore::lock_gds_sources(const Instruction &inst, Wavefront &wf, u
 
 void ComputeUnitCore::bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst,
                                        Wavefront &wf) {
-  scoreboard.bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait,
-                  plugin_group_->observes_register_hazards(wf) ? &inst : nullptr);
+  const bool observe =
+      plugin_group_->observes_register_hazards() && plugin_group_->observes_register_hazards(wf);
+  scoreboard.bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait, observe ? &inst : nullptr);
 }
 
 void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf) {
