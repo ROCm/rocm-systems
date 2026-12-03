@@ -83,6 +83,7 @@ struct tracked_payload
         return *this;
     }
     tracked_payload(const tracked_payload&) = delete;
+
     tracked_payload& operator=(const tracked_payload&) = delete;
     ~tracked_payload()
     {
@@ -204,48 +205,49 @@ TEST(DispatchHub, resolution_rule)
         EXPECT_TRUE(end_start(hub, K, /*start=*/199, 300).has_value()) << "inside predecessor";
         EXPECT_TRUE(end_start(hub, K, /*start=*/201, 300).has_value()) << "inside successor";
     }
-    {// unknown-START needs sole candidate && first_owner && !superseded.
-     {auto hub = hub_t{};
-    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100)));  // first_owner, not superseded
-    EXPECT_TRUE(end_nostart(hub, K, 300).has_value()) << "sole first-owner accepts";
-}
-{  // superseded -> drop
-    auto hub = hub_t{};
-    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, kWindowOpen, true, /*superseded=*/true)));
-    EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
-}
-{  // not first_owner (predecessor existed, since pruned) -> drop
-    auto hub = hub_t{};
-    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, kWindowOpen, /*first=*/false)));
-    EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
-}
-{  // two candidates -> drop
-    auto hub = hub_t{};
-    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
-    ASSERT_TRUE(register_win(hub, K, mk_window(5, 200), /*corr_id=*/2));
-    EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
-}
-{  // a stale EOP (its own START was lost, it predates this window) must NOT
-   // consume the newer entry: reject BEFORE take, leaving it PENDING for its own.
-    auto hub = hub_t{};
-    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100)));
-    EXPECT_FALSE(end_nostart(hub, K, 50).has_value()) << "EOP before t_open rejected";
-    EXPECT_FALSE(end_nostart(hub, K, 100).has_value()) << "EOP at t_open rejected";
-    EXPECT_EQ(hub.pending_count(), 1u) << "a rejected EOP consumes nothing";
-    EXPECT_TRUE(end_nostart(hub, K, 300).has_value()) << "its own later EOP still resolves";
-}
-}
-{  // a contained START with end < start is dropped (free sanity check).
-    auto hub = hub_t{};
-    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
-    EXPECT_FALSE(end_start(hub, K, /*start=*/150, /*end=*/140).has_value());
-}
-{  // An EOP with no candidate at all is rejected, never cached.
-    auto hub = hub_t{};
-    EXPECT_FALSE(end_start(hub, K, 150, 200).has_value());
-    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
-    EXPECT_TRUE(end_start(hub, K, 150, 200).has_value()) << "fresh record, not a cached stale";
-}
+    // unknown-START needs sole candidate && first_owner && !superseded.
+    {
+        auto hub = hub_t{};
+        ASSERT_TRUE(register_win(hub, K, mk_window(5, 100)));  // first_owner, not superseded
+        EXPECT_TRUE(end_nostart(hub, K, 300).has_value()) << "sole first-owner accepts";
+    }
+    {  // superseded -> drop
+        auto hub = hub_t{};
+        ASSERT_TRUE(
+            register_win(hub, K, mk_window(5, 100, kWindowOpen, true, /*superseded=*/true)));
+        EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
+    }
+    {  // not first_owner (predecessor existed, since pruned) -> drop
+        auto hub = hub_t{};
+        ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, kWindowOpen, /*first=*/false)));
+        EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
+    }
+    {  // two candidates -> drop
+        auto hub = hub_t{};
+        ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
+        ASSERT_TRUE(register_win(hub, K, mk_window(5, 200), /*corr_id=*/2));
+        EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
+    }
+    {  // a stale EOP (its own START was lost, it predates this window) must NOT
+       // consume the newer entry: reject BEFORE take, leaving it PENDING for its own.
+        auto hub = hub_t{};
+        ASSERT_TRUE(register_win(hub, K, mk_window(5, 100)));
+        EXPECT_FALSE(end_nostart(hub, K, 50).has_value()) << "EOP before t_open rejected";
+        EXPECT_FALSE(end_nostart(hub, K, 100).has_value()) << "EOP at t_open rejected";
+        EXPECT_EQ(hub.pending_count(), 1u) << "a rejected EOP consumes nothing";
+        EXPECT_TRUE(end_nostart(hub, K, 300).has_value()) << "its own later EOP still resolves";
+    }
+    {  // a contained START with end < start is dropped (free sanity check).
+        auto hub = hub_t{};
+        ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
+        EXPECT_FALSE(end_start(hub, K, /*start=*/150, /*end=*/140).has_value());
+    }
+    {  // An EOP with no candidate at all is rejected, never cached.
+        auto hub = hub_t{};
+        EXPECT_FALSE(end_start(hub, K, 150, 200).has_value());
+        ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
+        EXPECT_TRUE(end_start(hub, K, 150, 200).has_value()) << "fresh record, not a cached stale";
+    }
 }
 
 // admissibility -- across a closed window yes, onto an open one no, onto

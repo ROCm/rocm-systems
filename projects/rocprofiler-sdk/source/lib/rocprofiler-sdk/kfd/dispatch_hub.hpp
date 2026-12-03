@@ -173,6 +173,7 @@ public:
     ~DispatchHub() = default;
 
     DispatchHub(const DispatchHub&) = delete;
+
     DispatchHub& operator=(const DispatchHub&) = delete;
 
     // --- enqueue side -----------------------------------------------------
