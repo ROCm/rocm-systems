@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+#pragma once
+
 #include <algorithm>
 #include <cstdint>
 #include <limits>

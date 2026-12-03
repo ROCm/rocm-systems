@@ -33,6 +33,8 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed HEVC streams that signal hypothetical reference decoder parameters in the video parameter set failing to decode at all. The first set of these parameters carries the common information even though the flag selecting it is not coded, and the parser was reading it as absent, so the rest of the video parameter set was parsed from the wrong bit position and the parameter set was rejected. Streams carrying these parameters only in the sequence parameter set, which is what most encoders emit, were never affected.
 * Fixed HEVC picture parameter sets being validated against the most recently parsed sequence parameter set instead of the one they reference. The slice header now derives its coding tree block geometry from the active sequence parameter set.
 * Fixed a rejected H.264 sequence parameter set discarding the valid one already stored under the same id, which stopped the stream decoding until a later sequence parameter set arrived.
+* Fixed AVC streams losing every picture after a memory management control operation 5, an end of stream, a sequence re-activation or a decoded picture buffer resize. Emptying the decoded picture buffer left its occupancy count unchanged, so once the count reached the buffer's size no later picture could be bumped out of it.
+* Fixed the VP9 loop filter level table being rebuilt based on `loop_filter_delta_update` instead of `loop_filter_delta_enabled`, so a frame that disables the deltas could pass the previous frame's levels to the decoder.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 
