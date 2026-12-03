@@ -10,11 +10,14 @@
 #include "library/pmc/common/types.hpp"
 #include "logger/debug.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <vector>
 
+#include <fmt/format.h>
 #include <fmt/ranges.h>
 
 namespace rocprofsys::pmc::collectors::nic
@@ -71,7 +74,15 @@ struct nic_traits
     template <typename Cache>
     static void init_pmc_metadata(const device_ptr_t& device)
     {
-        Cache::initialize_pmc_metadata(device->get_index(), device->get_product_name());
+        const auto registered = find_registered_agent(*device);
+        if(!registered)
+        {
+            throw std::logic_error(
+                fmt::format("NIC device [{}] ({}) has no registered agent",
+                            device->get_index(), device->get_name()));
+        }
+        Cache::initialize_pmc_metadata(registered->device_type_index,
+                                       device->get_product_name());
     }
 
     [[nodiscard]] static metrics_t get_metrics(
@@ -181,26 +192,53 @@ struct nic_traits
 
     static void register_nic_agents(const std::vector<device_entry>& entries)
     {
-        size_t nic_index = 0;
+        auto& manager = get_agent_manager_instance();
         for(const auto& entry : entries)
         {
-            const size_t device_index = entry.device->get_index();
-            agent        cur_agent{ agent_type::nic,
-                             0,
-                             device_index,
-                             static_cast<std::uint32_t>(nic_index),
-                             static_cast<std::int32_t>(nic_index),
-                             static_cast<std::int32_t>(nic_index),
-                             entry.device->get_product_name(),
-                             entry.device->get_vendor_name(),
-                             "AI NIC",
-                             "AI NIC",
-                             0,
-                                    {} };
+            const auto& device = *entry.device;
+            if(const auto registered = find_registered_agent(device))
+            {
+                LOG_DEBUG("NIC device [{}] ({}) keeps agent {}", device.get_index(),
+                          device.get_name(), registered->device_type_index);
+                continue;
+            }
 
-            get_agent_manager_instance().insert_agent(cur_agent);
-            nic_index++;
+            // The NIC type index this agent receives from insert_agent().
+            const auto node_id = static_cast<std::uint32_t>(
+                manager.get_agents_by_type(agent_type::nic).size());
+            const auto logical_id = static_cast<std::int32_t>(node_id);
+            const auto address    = device.get_pci_address();
+            agent      nic_agent{ .type                 = agent_type::nic,
+                                  .device_id            = device.get_index(),
+                                  .node_id              = node_id,
+                                  .logical_node_id      = logical_id,
+                                  .logical_node_type_id = logical_id,
+                                  .name                 = device.get_product_name(),
+                                  .model_name           = device.get_product_name(),
+                                  .vendor_name          = device.get_vendor_name(),
+                                  .product_name         = device.get_product_name(),
+                                  .location_id          = address.location_id,
+                                  .domain               = address.domain };
+            manager.insert_agent(nic_agent);
         }
+    }
+
+private:
+    // Each PMC re-setup, which follows any fork, enumerates the same NICs again. A NIC
+    // keeps its agent when both its AMD SMI index and its PCI address match: the index
+    // alone would name another NIC if AMD SMI enumerated differently.
+    [[nodiscard]] static std::shared_ptr<const agent> find_registered_agent(
+        const device_t& device)
+    {
+        const auto address = device.get_pci_address();
+        const auto agents =
+            get_agent_manager_instance().get_agents_by_type(agent_type::nic);
+        const auto found = std::ranges::find_if(agents, [&](const auto& candidate) {
+            return candidate->device_id == device.get_index() &&
+                   candidate->domain == address.domain &&
+                   candidate->location_id == address.location_id;
+        });
+        return found == agents.end() ? nullptr : *found;
     }
 };
 

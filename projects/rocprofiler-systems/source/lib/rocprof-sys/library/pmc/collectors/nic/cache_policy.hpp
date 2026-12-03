@@ -67,10 +67,10 @@ struct cache_policy
     /**
      * @brief Initialize per-device PMC metadata for NIC RDMA metrics.
      *
-     * @param nic_id NIC device identifier
+     * @param agent_type_index Type index of the NIC's agent (agent::device_type_index)
      * @param nic_name NIC device name (e.g., "enp226s0")
      */
-    static void initialize_pmc_metadata(size_t                              nic_id,
+    static void initialize_pmc_metadata(size_t agent_type_index,
                                         [[maybe_unused]] const std::string& nic_name)
     {
         constexpr size_t      k_event_code       = 0;
@@ -85,7 +85,7 @@ struct cache_policy
                                      const char* description, const char* units) {
             trace_cache::get_metadata_registry().add_pmc_info(
                 { .type             = agent_type::nic,
-                  .agent_type_index = nic_id,
+                  .agent_type_index = agent_type_index,
                   .target_arch      = k_target_arch,
                   .event_code       = k_event_code,
                   .instance_id      = k_instance_id,

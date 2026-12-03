@@ -27,6 +27,15 @@ struct port_info
 };
 
 /**
+ * @brief PCI address of a NIC, encoded as agent::domain and agent::location_id are.
+ */
+struct pci_address
+{
+    std::uint32_t domain      = 0;
+    std::uint32_t location_id = 0;  ///< common::pci_location_id(bus, device, function)
+};
+
+/**
  * @brief NIC RDMA device info.
  */
 struct rdma_info
