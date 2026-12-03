@@ -15,6 +15,7 @@
 #include "rccl_common.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <memory>
 #include <sched.h>
 #include <string>
@@ -284,6 +285,73 @@ TEST_F(RevokeMPITest, Collective_Revoke_Shrink_Collective)
     }
 
     MPI_Barrier(MPI_COMM_WORLD);
+}
+
+// An unmatched receive must stop after revoke, while the completed direction keeps its data.
+TEST_F(RevokeMPITest, IncompleteP2P_Revoke_Destroy)
+{
+    SKIP_UNLESS_MPI_PREREQS(2, 2, false, 1, 1);
+
+    // These cached startup settings keep the exchange on the Simple GPU kernel.
+    for(const char* name : {"NCCL_P2P_USE_CUDA_MEMCPY", "NCCL_P2P_LL_THRESHOLD", "NCCL_ALLOC_P2P_NET_LL_BUFFERS"})
+    {
+        const char* value = std::getenv(name);
+        if(!mpiAllRanks(value && std::string(value) == "0"))
+            GTEST_SKIP() << "Run with " << name << "=0";
+    }
+
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+    ncclComm_t  comm   = getActiveCommunicator();
+    hipStream_t stream = getActiveStream();
+    const int   rank   = MPIEnvironment::world_rank;
+    constexpr size_t kCount = 16 * 1024 * 1024;
+
+    void* send_buf = nullptr;
+    void* recv_buf = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&send_buf, kCount * sizeof(float)));
+    DeviceBufferAutoGuard send_guard(send_buf);
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recv_buf, kCount * sizeof(float)));
+    DeviceBufferAutoGuard recv_guard(recv_buf);
+    ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<float>(
+        send_buf, kCount, [=](size_t i) { return float(1 + rank + i % 251); }));
+
+    // Connect both directions before leaving one unmatched, so group-end cannot wait for setup.
+    ASSERT_MPI_EQ(ncclSuccess, ncclGroupStart());
+    ncclResult_t send_result = ncclSend(send_buf, kCount, ncclFloat, 1 - rank, comm, stream);
+    ncclResult_t recv_result = ncclRecv(recv_buf, kCount, ncclFloat, 1 - rank, comm, stream);
+    ncclResult_t group_result = ncclGroupEnd();
+    ASSERT_MPI_EQ(ncclSuccess, send_result);
+    ASSERT_MPI_EQ(ncclSuccess, recv_result);
+    ASSERT_MPI_EQ(ncclSuccess, group_result);
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+    ASSERT_MPI_EQ(true, verifyBufferData<float>(
+        recv_buf, kCount, [=](size_t i) { return float(2 - rank + i % 251); }, 0, 0.0));
+    ASSERT_MPI_EQ(hipSuccess, hipMemset(recv_buf, 0xFF, kCount * sizeof(float)));
+
+    // Rank 0 has send and receive sub-blocks. Rank 1 deliberately omits the reverse send.
+    ASSERT_MPI_EQ(ncclSuccess, ncclGroupStart());
+    send_result = rank == 0 ? ncclSend(send_buf, kCount, ncclFloat, 1, comm, stream) : ncclSuccess;
+    recv_result = ncclRecv(recv_buf, kCount, ncclFloat, 1 - rank, comm, stream);
+    group_result = ncclGroupEnd();
+    ASSERT_MPI_EQ(ncclSuccess, send_result);
+    ASSERT_MPI_EQ(ncclSuccess, recv_result);
+    ASSERT_MPI_EQ(ncclSuccess, group_result);
+
+    const hipError_t completed = rank == 1 ? hipStreamSynchronize(stream) : hipSuccess;
+    ASSERT_MPI_EQ(hipSuccess, completed);
+    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
+    if(rank == 0)
+        EXPECT_EQ(hipErrorNotReady, hipStreamQuery(stream));
+
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommRevoke(comm, NCCL_REVOKE_DEFAULT));
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+    const bool correct = rank == 0 || verifyBufferData<float>(
+        recv_buf, kCount, [](size_t i) { return float(1 + i % 251); }, 0, 0.0);
+    ASSERT_MPI_EQ(true, correct);
+
+    const ncclResult_t destroyed = ncclCommDestroy(comm);
+    test_comm_ = nullptr;
+    ASSERT_MPI_EQ(ncclSuccess, destroyed);
 }
 
 /**
