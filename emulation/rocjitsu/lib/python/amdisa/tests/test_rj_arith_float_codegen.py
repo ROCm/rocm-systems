@@ -3733,9 +3733,19 @@ def test_older_packed_rtz_routes_existing_kernels_and_sdwa(arch):
         body = gen_packed_conversion(
             context(arch, 'V_CVT_PKRTZ_F16_F32', ['dst'], ['a', 'b'], is_vop3=vop3)
         )
-        assert_routes_symbol(
-            body, 'rj_arith_v_cvt_pk_rtz_f16_f32_w64' + CONVERSION_SUFFIX[arch]
+        # Check the ordinary call itself: the SDWA call can carry a different
+        # suffix, so searching the whole body does not establish either route.
+        ordinary = re.search(r'execute_float_pack\(wf, ([^;]+);', body)
+        assert ordinary is not None
+        assert_routes_to(
+            ordinary.group(1), 'rj_arith_v_cvt_pk_rtz_f16_f32', CONVERSION_SUFFIX[arch]
         )
+        sdwa = re.search(r'execute_packed_rtz_sdwa\(\*this, wf, ([^;]+);', body)
+        if arch in ('rdna1', 'rdna2') and not vop3:
+            assert sdwa is not None
+            assert_routes_to(sdwa.group(1), 'rj_arith_v_cvt_pk_rtz_f16_f32')
+        else:
+            assert sdwa is None
         assert 'RJ_ARITH_FP16_OVFL' in body
         assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
         assert 'RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS' in body
