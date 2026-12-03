@@ -3087,7 +3087,14 @@ def test_host_model_float_dot_bindings(arch):
                     )
                 assert 'const unsigned replicate_sources = 0;' in body
                 if accumulate:
-                    assert 'const unsigned narrow_sources = 0;' in body
+                    if arch == 'rdna2':
+                        assert (
+                            'pk16_src_needs_narrowing(inst_.src0, a.size_bits())'
+                            in body
+                        )
+                        assert 'pk16_src_needs_narrowing(inst_.src1' not in body
+                    else:
+                        assert 'const unsigned narrow_sources = 0;' in body
                     assert 'const uint64_t modifiers = 0;' in body
                     assert ', d, ' in body
                 else:

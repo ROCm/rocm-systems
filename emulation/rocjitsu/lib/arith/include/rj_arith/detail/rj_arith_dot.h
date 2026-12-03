@@ -113,6 +113,8 @@ int rj_arith_v_dot2_f32_bf16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // a0 > b0 > a1 > b1 > c (widening/quieting payloads) ahead of 0*Inf and Inf-Inf (0xffc00000),
 // independent of guest MODE and CLAMP. Mode 3 returns UNSUPPORTED_FP_STATUS. Loose retains
 // the pair-sum-then-C host model. Supports DPP8/DPP16 on A and all DOT2 sign/half modifiers.
+// The decoded gfx1030 DOT2C caller narrows an inline FP32 SRC0 into the low FP16 half
+// (high half zero); integer constants, literals and SGPR values reach this API as packed bits.
 int rj_arith_v_dot2_f32_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,

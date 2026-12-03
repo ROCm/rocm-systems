@@ -259,6 +259,54 @@ TEST(Dot2F32Bf16W32Gfx12, LooseNativeFlushing) {
   }
 }
 
+// RX 6800 XT captures: rdna-full-silicon-audit-1203/out3_gfx1030.txt, 3B.
+// The 2^-28 residual distinguishes compensated accumulation from a rounded
+// FP64 pair sum. Rotate it among different lanes and include sparse masks.
+TEST(Dot2F32F16Gfx1030, CapturedCancellationResidualAndMasks) {
+  const Dot2Case cases[] = {
+      {0x04007400u, 0x04007400u, 0xcd800000u, 0x31800000u},
+      {0x3c003c00u, 0x3c003c00u, 0xc0000000u, 0x00000000u},
+      {0x00010001u, 0x3c003c00u, 0x00000000u, 0x34000000u},
+      {0xa62c848cu, 0xd59063afu, 0x8090c2a7u, 0x4004f509u}, // retained sticky-bit witness
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : hardware_semantics()) {
+      for (int rotation = 0; rotation < 4; ++rotation) {
+        for (uint64_t mask : {UINT64_MAX, UINT64_C(0x8000000180018001)}) {
+          for (int lanes : {32, 64}) {
+            const uint64_t exec = mask & (lanes == 32 ? UINT64_C(0xffffffff) : UINT64_MAX);
+            for (bool accumulate : {false, true}) {
+              uint32_t a[64], b[64], c[64], d[64];
+              for (int lane = 0; lane < 64; ++lane) {
+                const Dot2Case &tc = cases[(rotation + lane + lane / 16) % 4];
+                a[lane] = tc.a;
+                b[lane] = tc.b;
+                c[lane] = tc.c;
+                d[lane] = accumulate ? tc.c : 0xdeadbeefu;
+              }
+              const uint32_t *ap = a, *bp = b, *cp = accumulate ? d : c;
+              uint32_t *dp = d;
+              uint32_t status = 0x55;
+              const uint32_t result =
+                  lanes == 32 ? rj_arith_v_dot2_f32_f16_w32_gfx1030(cpu | semantics, uint32_t(exec),
+                                                                    0, &dp, &ap, &bp, &cp, &status)
+                              : rj_arith_v_dot2_f32_f16_w64_gfx1030(cpu | semantics, exec, 0, &dp,
+                                                                    &ap, &bp, &cp, &status);
+              ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+              EXPECT_EQ(status, 0x55u);
+              for (int lane = 0; lane < 64; ++lane) {
+                const Dot2Case &tc = cases[(rotation + lane + lane / 16) % 4];
+                EXPECT_EQ(d[lane],
+                          (exec >> lane) & 1 ? tc.expected : (accumulate ? tc.c : 0xdeadbeefu));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 // Check DOT2 arithmetic, modifiers, aliases, and semantics support.
