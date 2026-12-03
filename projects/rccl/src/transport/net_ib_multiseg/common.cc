@@ -251,7 +251,7 @@ void* IbMsegAsyncThreadMain(void* args) {
 }
 
 ncclNet_t ncclNetIbMseg = {
-  "IB-MSEG",
+  "IB-MSEG", // RCCL: its own name, so NCCL_NET=IB-MSEG selects it and logs tell it apart from IB.
   IbMsegInit,
   IbMsegDevices,
   IbMsegGetProperties,

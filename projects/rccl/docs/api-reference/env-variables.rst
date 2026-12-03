@@ -600,8 +600,10 @@ The network and topology environment variables for RCCL are collected
 in the following table. The ``IB-MSEG`` network plugin, a copy of the ``IB``
 transport, reads the same ``NCCL_IB_*`` and ``RCCL_IB_*`` variables as ``IB``.
 ``NCCL_MULTI_SEGMENT_REGISTER=1`` puts ``IB-MSEG`` only in the internal ``IB``
-slot: IB-CAST (``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` or AINIC
-autodetection) and an external plugin that loads take priority over it.
+slot. IB-CAST (``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` or AINIC
+autodetection) keeps the internal slot unless ``NCCL_NET_PLUGIN`` names an
+external plugin, and an external plugin that loads is tried before the
+internal slot.
 
 .. list-table::
     :header-rows: 1

@@ -4,9 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Seams for the src/transport/net_ib_multiseg entry points that src/init.cc and src/transport/net.cc use: the
-// plugin object they compare against, the P2P QP policy and the GDR flush flag. Targets that compile the real
-// fork leave this file out.
+// Seams for the net_ib_multiseg entry points src/init.cc and src/transport/net.cc use (plugin object, P2P QP
+// policy, GDR flush flag). Targets that compile the real fork leave this file out.
 
 #ifndef RCCL_TEST_HOST_FAKES_NET_IB_MULTISEG_FAKES_H_
 #define RCCL_TEST_HOST_FAKES_NET_IB_MULTISEG_FAKES_H_

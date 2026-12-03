@@ -17,7 +17,7 @@
 static int IbMsegGdrModuleLoaded = 0; // 1 = true, 0 = false
 // Set when a platform-specific override (e.g. Hyper-V below) forces GDR off despite a present peermem client.
 static int IbMsegGdrBlocklisted = 0; // 1 = true, 0 = false
-// Set by RCCL_FORCE_ENABLE_GDRDMA=1, which skips the registration probe.
+// RCCL: set by RCCL_FORCE_ENABLE_GDRDMA=1, which skips the registration probe.
 static int IbMsegGdrForced = 0; // 1 = true, 0 = false
 
 // Introduce RCCL_FORCE_ENABLE_GDRDMA to force load GPU-NIC RDMA module
@@ -59,7 +59,7 @@ static void ibGdrSupportInitOnce() {
 #endif
 }
 
-// Returns ncclSuccess if a device-0 probe confirms GPU registration; a peer memory client counts only if it cannot run.
+// RCCL: ncclSuccess if a device-0 probe confirms GPU registration; a loaded peermem client counts unless the probe fails.
 ncclResult_t IbMsegGdrSupport() {
   static std::once_flag once;
   std::call_once(once, ibGdrSupportInitOnce);

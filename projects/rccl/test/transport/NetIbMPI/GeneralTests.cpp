@@ -50,7 +50,7 @@ TEST(NetPluginSelection, LibraryMapperBacksThePluginChoice) {
 }
 
 TEST(NetPluginSelection, UnsetFollowsAinicDefault) {
-    ncclNet_t* expected = rcclUseAinic() ? &netIbCast : IbSlotNetPlugin();
+    ncclNet_t* expected = rcclUseAinic() ? &netIbCast : (ncclParamMultiSegmentRegister() ? &ncclNetIbMseg : &ncclNetIb);
     EXPECT_EQ(ResolveNetPlugin(nullptr), expected);
 }
 

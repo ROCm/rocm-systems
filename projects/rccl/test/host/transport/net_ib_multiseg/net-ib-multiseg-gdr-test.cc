@@ -4,9 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Host-only microtests for src/transport/net_ib_multiseg/gdr.cc (NET_IB_MSEG_GDR_CC_PATH): IB-MSEG's GDR
-// decision, which probes device 0 even with a peer memory client loaded. The answer is latched by std::call_once,
-// so each case runs in its own process.
+// Host-only microtests for IB-MSEG's GDR decision in net_ib_multiseg/gdr.cc, which probes device 0 even with a
+// peer memory client loaded. The answer is latched by std::call_once, so each case runs in its own process.
 
 #include <gtest/gtest.h>
 

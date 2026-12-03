@@ -4,9 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Host-only microtests for the fork-only single-MR registration in src/transport/net_ib_multiseg/gin.cc
-// (NET_IB_MSEG_GIN_CC_PATH). Only the RMA symmetric registration path is linked; the rest of gin.cc is
-// discarded by --gc-sections, so this binary compiles with -fdata-sections.
+// Host-only microtests for the fork-only single-MR registration in net_ib_multiseg/gin.cc. Only that RMA path is
+// linked; the rest of gin.cc is discarded by --gc-sections, so this binary compiles with -fdata-sections.
 
 #include <gtest/gtest.h>
 
