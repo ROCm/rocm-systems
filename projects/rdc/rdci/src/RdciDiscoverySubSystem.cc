@@ -211,6 +211,57 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
     }
   }
 
+  // RDC lists GPU indexes GPU by GPU, a GPU's partitions in a row, including those AMD SMI
+  // cannot identify (count 0 here). This rdcd counts each partition 1, so give each partition
+  // the count of its GPU, read from the GPU's first partition instance; `gpu` is the GPU's place
+  // in AMD SMI's list of sockets, taken to follow the order of the GPU indexes. An older rdcd
+  // gives each partition its GPU's count already, and a GPU that cannot be partitioned
+  // (UINT16_MAX) is listed once. A GPU that AMD SMI cannot identify at all has no count to read.
+  // If its GPU indexes are at i, the walk passes them. If the read fails at an identified GPU
+  // index i, `gpu` is such a GPU whose indexes were passed already, so the walk tries the next
+  // GPU at the same i. When the GPUs are in different modes or one cannot be partitioned, a GPU
+  // index can still end with a wrong count if AMD SMI cannot identify a GPU at all, or if two
+  // GPUs next to each other are each listed once with the same count. `gpu < count` only bounds
+  // the loop: there are never more GPUs than GPU indexes.
+  for (uint32_t i = 0, gpu = 0; i < count && gpu < count; gpu++) {
+    const uint16_t own = num_partitions[i];
+    uint32_t indexes = 1;  // the GPU indexes this step passes
+    if (own > 1 && own != UINT16_MAX) {
+      // A GPU listed once, or an older rdcd's partitions of one GPU
+      while (indexes < own && i + indexes < count &&
+             (num_partitions[i + indexes] == own || !available[i + indexes])) {
+        indexes++;
+      }
+    } else if (own <= 1) {
+      rdc_entity_info_t first_instance = {};
+      first_instance.device_index = gpu;
+      first_instance.instance_index = 0;
+      first_instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+      first_instance.device_type = RDC_DEVICE_TYPE_GPU;
+      uint16_t gpu_count = 0;
+      const rdc_status_t status = rdc_get_num_partition(
+          rdc_handle_, rdc_get_entity_index_from_info(first_instance), &gpu_count);
+      if (status == RDC_ST_OK && gpu_count > 1 && gpu_count != UINT16_MAX) {
+        // Its partitions: the GPU indexes that count 1 or cannot be read, up to its count (at
+        // least index i)
+        indexes = 0;
+        while (indexes < gpu_count && i + indexes < count && num_partitions[i + indexes] <= 1) {
+          if (available[i + indexes]) {
+            num_partitions[i + indexes] = gpu_count;
+          }
+          indexes++;
+        }
+      } else if (!available[i]) {
+        while (i + indexes < count && !available[i + indexes]) {
+          indexes++;
+        }
+      } else if (status != RDC_ST_OK) {
+        continue;  // read the next GPU for index i
+      }
+    }
+    i += indexes;
+  }
+
   // Print header.
   if (!is_json_output()) {
     std::cout << count << " GPUs found." << std::endl;
