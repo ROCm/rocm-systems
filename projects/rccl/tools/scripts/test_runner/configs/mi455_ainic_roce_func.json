@@ -6758,14 +6758,15 @@
     "net_ib_rma_multisegment": {
       "extends": "net_ib_base",
       "timeout": 300,
-      "description": "Multi-segment DMA-BUF RMA registration (AIRUNTIME-2351), 1 rank per node on 2 nodes. NCCL_CUMEM_ENABLE gates segment enumeration, and each test checks that every rank's registered handle reports more than one segment; without that the tests would skip instead of exercising the per-segment path, so RCCL_TEST_RMA_MSEG_REQUIRE turns that skip into a failure. RCCL_MPI_LOG_ALL_RANKS keeps per-rank logs, since otherwise output from ranks other than 0 is discarded.",
+      "description": "Multi-segment DMA-BUF RMA registration (AIRUNTIME-2351), 1 rank per node on 2 nodes. NCCL_CUMEM_ENABLE gates segment enumeration, and each test checks that every rank's registered handle reports more than one segment; without that the tests would skip instead of exercising the per-segment path, so RCCL_TEST_RMA_MSEG_REQUIRE turns that skip into a failure. RCCL_MPI_LOG_ALL_RANKS keeps per-rank logs, since otherwise output from ranks other than 0 is discarded. NCCL_GDR_FLUSH_DISABLE=0 overrides net_ib_base so the IFlush tests get a flush request.",
       "env_variables": {
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_NET": "ib",
         "NCCL_CUMEM_ENABLE": "1",
         "NCCL_DEBUG_SUBSYS": "ALL",
         "RCCL_MPI_LOG_ALL_RANKS": "1",
-        "RCCL_TEST_RMA_MSEG_REQUIRE": "1"
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "NCCL_GDR_FLUSH_DISABLE": "0"
       },
       "tests": [
         {
