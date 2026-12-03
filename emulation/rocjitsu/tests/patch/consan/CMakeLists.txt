@@ -647,9 +647,11 @@ if(TARGET consan_hsa_runner)
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                         cell_transpose_loss ${_wave_size} production analysis
                     )
-                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
-                        cell_transpose_loss ${_wave_size} production8 analysis
-                    )
+                    foreach(_quota IN ITEMS 8 16 32)
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                            cell_transpose_loss ${_wave_size} production${_quota} analysis
+                        )
+                    endforeach()
                 endif()
                 if(_gpu STREQUAL "gfx1250")
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
@@ -731,6 +733,11 @@ if(TARGET consan_hsa_runner)
                 consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                     recording_fifth_address ${_threads} production${_wave_size} analysis
                 )
+                if(_gpu STREQUAL "gfx942")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        recording_full_wave ${_threads} production64 analysis
+                    )
+                endif()
                 foreach(
                     _fixture
                     IN

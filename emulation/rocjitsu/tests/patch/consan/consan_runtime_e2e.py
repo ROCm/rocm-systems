@@ -24,11 +24,27 @@ ROW_ENTERED = 1
 ROW_EXITED = 2
 ROW_EXHAUSTED = 4
 
-REPEATED_RECORDING_CASES = (
-    'recording_distinct_lanes',
-    'recording_repeated_disjoint',
-    'recording_repeated_same_lane',
-)
+REPEATED_RECORDING_SECOND_LANES = {
+    'recording_distinct_lanes': 1,
+    'recording_repeated_lane_four': 4,
+    'recording_repeated_disjoint': 0,
+    'recording_repeated_same_lane': 0,
+}
+
+
+def recording_group_count(case, wave_size):
+    return wave_size if case == 'recording_full_wave' else 5
+
+
+def recording_peer_offset(case, wave_size):
+    if case == 'recording_full_wave':
+        return 4 * (wave_size - 1)
+    return {
+        'recording_fourth_address': 12,
+        'recording_groups_disjoint': 20,
+        'recording_repeated_disjoint': 32,
+    }.get(case, 16)
+
 
 SITE_SELECTION = {
     'site_dense': (1, 0),
@@ -75,10 +91,12 @@ CASES = (
     'alias',
     'immediate',
     'recording_distinct_lanes',
+    'recording_repeated_lane_four',
     'recording_repeated_disjoint',
     'recording_groups_disjoint',
     'recording_fourth_address',
     'recording_fifth_address',
+    'recording_full_wave',
     'recording_repeated_same_lane',
     'four_ranges',
     'exhausted',
@@ -998,34 +1016,27 @@ class Driver:
             (execution,) = decoded['executions']
             writer, reader = execution['rows']
             quota = self.args.address_groups_per_site or 4
-            repeated = fixture in REPEATED_RECORDING_CASES
-            complete = (
-                fixture == 'recording_distinct_lanes' and quota >= 2
-                if repeated
-                else quota >= 5
-            )
+            second_lane = REPEATED_RECORDING_SECOND_LANES.get(fixture)
+            repeated = second_lane is not None
+            group_count = recording_group_count(fixture, self.args.wave_size)
+            complete = 0 < second_lane < quota if repeated else quota >= group_count
             assert execution['address_groups_per_site'] == quota
             assert execution['report_bytes'] == 64 + 2 * (
                 64 + 2 * quota * 64 + 512 * repeated
             )
             assert [row['wave'] for row in (writer, reader)] == [0, 1]
             assert [row['loss'] for row in (writer, reader)] == [int(not complete), 0]
-            if fixture == 'recording_repeated_disjoint':
-                expected = [(0, 0, 1, 0, 1), (1, 32, 1, 1, 1)]
-            elif repeated and not complete:
-                expected = [(0, 0, 1, 0, 1), (1, 16, 1, 1, 1)]
-            elif repeated:
-                expected = [(0, 0, 1, 0, 1), (0, 16, 2, 1, 2), (1, 16, 1, 1, 1)]
+            if repeated:
+                expected = [(0, 0, 1, 0, 1)]
+                if complete:
+                    expected.append((0, 16, 1 << second_lane, 1, 2))
             else:
-                peer = {
-                    'recording_fourth_address': 12,
-                    'recording_fifth_address': 16,
-                    'recording_groups_disjoint': 20,
-                }[fixture]
                 expected = [
-                    (0, 4 * lane, 1 << lane, 0, 1) for lane in range(min(5, quota))
+                    (0, 4 * lane, 1 << lane, 0, 1)
+                    for lane in range(min(group_count, quota))
                 ]
-                expected.append((1, peer, 1, 0, 1))
+            peer = recording_peer_offset(fixture, self.args.wave_size)
+            expected.append((1, peer, 1, int(repeated), 1))
             assert len(reader['records']) == 1
             assert all(
                 record['width'] == 4
