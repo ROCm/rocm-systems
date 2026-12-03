@@ -78,6 +78,21 @@ class TestStatic(TestCliBase):
         self.assert_gpu_ids([row["gpu"] for row in csv_rows], "amd-smi static --csv")
         self._assert_numa_rows(json_entries, csv_rows)
 
+    def test_vram_bandwidth_csv(self):
+        json_entries = self.run_json("amd-smi static --vram --gpu all --json")["gpu_data"]
+        csv_rows = self.run_csv("amd-smi static --vram --gpu all --csv")
+        self.assert_gpu_ids([entry["gpu"] for entry in json_entries], "VRAM JSON")
+        self.assert_gpu_ids([row["gpu"] for row in csv_rows], "VRAM CSV")
+        self.assertEqual(len(json_entries), len(self.list_data))
+        self.assertEqual(len(csv_rows), len(self.list_data))
+        json_by_gpu = {int(entry["gpu"]): entry for entry in json_entries}
+        for row in csv_rows:
+            gpu = int(row["gpu"])
+            bandwidth = json_by_gpu[gpu]["vram"]["max_bandwidth"]
+            if isinstance(bandwidth, dict):
+                bandwidth = bandwidth["value"]
+            self.assertEqual(row["max_bandwidth"], str(bandwidth), f"GPU {gpu} VRAM bandwidth")
+
     def test_csv_file(self):
         """`amd-smi static --csv --file` writes the same parseable table as stdout."""
         self.common.print_func_name("")
