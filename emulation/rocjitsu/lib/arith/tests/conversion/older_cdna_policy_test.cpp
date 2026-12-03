@@ -707,4 +707,33 @@ TEST(OlderCdnaConversionPolicy, v_cvt_pk_rtz_f16_f32_w64_gfx9) {
       },
       true);
 }
+
+template <typename Call>
+void check_invalid_modifier_before_status(Call call, uint64_t active_mask) {
+  uint32_t input[64] = {};
+  uint32_t output[64];
+  const uint32_t *a[] = {input};
+  uint32_t *d[] = {output};
+  for (uint64_t mask : {uint64_t(0), active_mask}) {
+    std::fill_n(output, 64, 0x12345678U);
+    uint32_t status = 0x2468;
+    EXPECT_EQ(
+        call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, mask, RJ_ARITH_CVT_SDWA, d, a, a, &status),
+        RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(status, 0x2468U);
+    for (uint32_t value : output) {
+      EXPECT_EQ(value, 0x12345678U);
+    }
+  }
+}
+
+TEST(OlderCdnaConversionPolicy, InvalidPackedRtzModifierBeforeStatusW32) {
+  check_invalid_modifier_before_status(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx9, 0x80000001U);
+}
+
+TEST(OlderCdnaConversionPolicy, InvalidPackedRtzModifierBeforeStatusW64) {
+  check_invalid_modifier_before_status(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx9,
+                                       0x8000000180000001ULL);
+}
+
 } // namespace
