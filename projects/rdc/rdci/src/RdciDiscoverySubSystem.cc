@@ -217,13 +217,15 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
   // in AMD SMI's list of sockets, taken to follow the order of the GPU indexes. An older rdcd
   // gives each partition its GPU's count already, and a GPU that cannot be partitioned
   // (UINT16_MAX) is listed once. A GPU that AMD SMI cannot identify at all has no count to read.
-  // If its GPU indexes are at i, the walk passes them. If the read fails at an identified GPU
-  // index i, `gpu` is such a GPU whose indexes were passed already, so the walk tries the next
-  // GPU at the same i. When the GPUs are in different modes or one cannot be partitioned, a GPU
-  // index can still end with a wrong count if AMD SMI cannot identify a GPU at all, or if two
-  // GPUs next to each other are each listed once with the same count. `gpu < count` only bounds
-  // the loop: there are never more GPUs than GPU indexes.
-  for (uint32_t i = 0, gpu = 0; i < count && gpu < count; gpu++) {
+  // If its GPU indexes are at i, the walk passes them. If, at an identified GPU index i, the read
+  // finds no identified GPU on socket `gpu` (its GPU was passed already, AMD SMI cannot identify
+  // it, or RDC leaves the socket out of its list), the walk tries the next socket at the same i.
+  // When the GPUs are in different modes or one cannot be partitioned, a GPU index can still end
+  // with a wrong count if AMD SMI cannot identify a GPU at all, or if two GPUs next to each other
+  // are each listed once with the same count. `gpu < RDC_MAX_NUM_DEVICES` only bounds the loop:
+  // AMD SMI numbers the GPU sockets before its CPU sockets, and a system with that many GPU
+  // sockets is not expected.
+  for (uint32_t i = 0, gpu = 0; i < count && gpu < RDC_MAX_NUM_DEVICES; gpu++) {
     const uint16_t own = num_partitions[i];
     uint32_t indexes = 1;  // the GPU indexes this step passes
     if (own > 1 && own != UINT16_MAX) {
@@ -255,8 +257,8 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
         while (i + indexes < count && !available[i + indexes]) {
           indexes++;
         }
-      } else if (status != RDC_ST_OK) {
-        continue;  // read the next GPU for index i
+      } else if (status == RDC_ST_NOT_FOUND) {
+        continue;  // read the next socket for index i
       }
     }
     i += indexes;
