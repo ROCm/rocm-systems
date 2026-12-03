@@ -369,6 +369,10 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
             EXPECT_EQ(d[lane], 0xcafebabeu);
           } else if ((lane % 5) == 0 || lane == 31 || lane == 63) {
             EXPECT_EQ(d[lane], tc.expected) << "lane=" << lane << " cpu=" << cpu;
+          } else {
+            // Lane 32 is active and ordinary: 1.25 * 0.5 + 2 = 2.625.
+            ASSERT_EQ(lane, 32);
+            EXPECT_EQ(d[lane], tc.mode & RJ_ARITH_ALU_CLAMP ? 0x3f800000u : 0x40280000u);
           }
         }
         std::fill_n(d, 32, 0xdeadbeefu);
