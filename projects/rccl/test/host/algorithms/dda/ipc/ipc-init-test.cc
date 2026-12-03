@@ -91,8 +91,8 @@ void* const kBootstrap = reinterpret_cast<void*>(0xB007);
 char kGfx950[] = "gfx950";
 hipStream_t const kZeroStream = reinterpret_cast<hipStream_t>(0x5);
 
-// Device peer table: the scratch bases, the LL region bases, then the bank 0 and bank 1 bases.
-constexpr size_t kPeerTableBytes = 4 * kNRanks * sizeof(void*);
+// Device peer table: scratch and LL bases, then three candidate bank bases.
+constexpr size_t kPeerTableBytes = nccl_dda_detail::kDdaIpcPeerTableEntries * sizeof(void*);
 const size_t kEpochBytes =
     nccl_dda_detail::ddaLLEpochCount(kNRanks, nccl_dda_detail::ddaFabricMaxNBlocksForScratch(kCuCount, nullptr)) *
     sizeof(uint32_t);
@@ -230,7 +230,9 @@ class IpcInitMicrotest : public ::testing::Test {
     EXPECT_NE(nullptr, comm_->ddaScratch);
     EXPECT_EQ(nullptr, comm_->ddaLLEpochDev);
     EXPECT_EQ(0, comm_->ddaLLEpochLen);
-    EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE), comm_->ddaScratchBytes);
+    const bool banked = comm_->ddaIpcBarrierState != nullptr &&
+                        comm_->ddaIpcBarrierState->stagingBankPeerPtrsDev != nullptr;
+    EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE) - (banked ? 16 * kMiB : 0), comm_->ddaScratchBytes);
   }
 
   void ExpectNoDda(bool cleanupExpected = true) const {
@@ -244,31 +246,38 @@ class IpcInitMicrotest : public ::testing::Test {
     EXPECT_EQ(0, comm_->ddaLLEpochLen);
   }
 
-  // Banked scratch is on and agreed. Top down: LL region at 248M, bank 1 at 240M, bank 0 at 232M, payload below.
-  void ExpectBankedLayout() const {
+  // Banks occupy the last 16 MiB without LL, or the 16 MiB immediately below the active LL region.
+  void ExpectBankedLayout(bool llReady = true) const {
     const DdaIpcBarrierState* state = comm_->ddaIpcBarrierState;
     ASSERT_NE(nullptr, state);
-    EXPECT_EQ(232 * kMiB, comm_->ddaScratchBytes);
+    const size_t payloadBytes = (llReady ? 232 : 240) * kMiB;
+    EXPECT_EQ(payloadBytes, comm_->ddaScratchBytes);
     EXPECT_EQ(256 * kMiB, state->scratchAllocBytes);
     EXPECT_EQ(8 * kMiB, state->stagingBankBytes);
     void* const* table = static_cast<void* const*>(comm_->ddaPeerPtrsDev);
-    ASSERT_EQ(static_cast<const void*>(table + 2 * kNRanks), state->stagingBankPeerPtrsDev);
+    ASSERT_EQ(static_cast<const void*>(table + (llReady ? 2 : 3) * kNRanks), state->stagingBankPeerPtrsDev);
     void* const* banks = static_cast<void* const*>(state->stagingBankPeerPtrsDev);
     for (int r = 0; r < kNRanks; ++r) {
       char* base = static_cast<char*>(r == kRank ? comm_->ddaScratch : FakePeerBase(r));
-      EXPECT_EQ(base + 232 * kMiB, banks[r]) << "bank 0, rank " << r;
-      EXPECT_EQ(base + 240 * kMiB, banks[kNRanks + r]) << "bank 1, rank " << r;
+      EXPECT_EQ(base + payloadBytes, banks[r]) << "bank 0, rank " << r;
+      EXPECT_EQ(base + payloadBytes + 8 * kMiB, banks[kNRanks + r]) << "bank 1, rank " << r;
       EXPECT_EQ(base + 248 * kMiB, table[kNRanks + r]) << "LL region, rank " << r;
+      EXPECT_EQ(base + 232 * kMiB, table[2 * kNRanks + r]);
+      EXPECT_EQ(base + 240 * kMiB, table[3 * kNRanks + r]);
+      EXPECT_EQ(base + 248 * kMiB, table[4 * kNRanks + r]);
     }
+    EXPECT_EQ((llReady ? 248 : 256) * kMiB, payloadBytes + 2 * state->stagingBankBytes);
+    EXPECT_EQ(1u, published_.size());
+    EXPECT_TRUE(closedPublished_.empty());
   }
 
-  // DDA IPC is on without banks: the payload reaches the LL region.
-  void ExpectUnbanked() const {
+  // Unbanked payload reaches the active LL region, or the allocation end when LL is unavailable.
+  void ExpectUnbanked(bool llReady = true) const {
     const DdaIpcBarrierState* state = comm_->ddaIpcBarrierState;
     ASSERT_NE(nullptr, state);
     EXPECT_EQ(nullptr, state->stagingBankPeerPtrsDev);
     EXPECT_EQ(0u, state->stagingBankBytes);
-    EXPECT_EQ(248 * kMiB, comm_->ddaScratchBytes);
+    EXPECT_EQ((llReady ? 248 : 256) * kMiB, comm_->ddaScratchBytes);
   }
 
   enum class Step { Memset, Sync, Gather };
@@ -565,22 +574,24 @@ TEST_F(IpcInitMicrotest, CommInit_EnvOff_OverridesTheArchTable) {
 TEST_F(IpcInitMicrotest, CommInit_DdaDisabled_DoesNotReserveDefaultBanks) {
   comm_->archThresholds = &kBankedArch;
   g_rcclParamDdaEnable = 0;
+  ScopedHook wanted(g_rcclDdaIpcLLWanted, [](const ncclComm*) { return false; });
 
   ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
-  EXPECT_EQ(std::vector<int>{2}, published_);
-  ExpectUnbanked();
+  EXPECT_EQ(std::vector<int>{1}, published_);
+  ExpectUnbanked(false);
 }
 
 TEST_F(IpcInitMicrotest, CommInit_DdaDisabled_OverridesForcedBanks) {
   comm_->archThresholds = &kUnbankedArch;
   g_rcclParamDdaEnable = 0;
   g_loadParam = ParamOverride({{"RCCL_DDA_IPC_BANKED_SCRATCH", 1}});
+  ScopedHook wanted(g_rcclDdaIpcLLWanted, [](const ncclComm*) { return false; });
 
   ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
-  EXPECT_EQ(std::vector<int>{2}, published_);
-  ExpectUnbanked();
+  EXPECT_EQ(std::vector<int>{1}, published_);
+  ExpectUnbanked(false);
 }
 
 // How an A/B turns it on where the table leaves it off (gfx942).
@@ -603,6 +614,57 @@ TEST_F(IpcInitMicrotest, CommInit_PeerWithoutBanks_RunsUnbanked) {
 
   EXPECT_EQ(std::vector<int>{nccl_dda_detail::ddaIpcReadyWord(2, true)}, published_);
   ExpectUnbanked();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_BankedWithoutLocalEpochs_ReclaimsLLRegion) {
+  comm_->archThresholds = &kBankedArch;
+  failEpochAlloc_ = true;
+  const uint64_t before = allocTracker[comm_->cudaDev].totalAllocSize;
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{nccl_dda_detail::ddaIpcReadyWord(1, true)}, published_);
+  ExpectDdaWithoutEpochCells();
+  ExpectBankedLayout(false);
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommFini(comm_.get()));
+  EXPECT_EQ(before, allocTracker[comm_->cudaDev].totalAllocSize);
+  EXPECT_TRUE(live_.empty());
+}
+
+TEST_F(IpcInitMicrotest, CommInit_BankedWithLLDisabled_DoesNotAllocateEpochs) {
+  comm_->archThresholds = &kBankedArch;
+  ScopedHook wanted(g_rcclDdaIpcLLWanted, [](const ncclComm*) { return false; });
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{nccl_dda_detail::ddaIpcReadyWord(1, true)}, published_);
+  EXPECT_TRUE(epochAllocs_.empty());
+  ExpectDdaWithoutEpochCells();
+  ExpectBankedLayout(false);
+}
+
+TEST_F(IpcInitMicrotest, CommInit_BankedWithPeerWithoutEpochs_ReclaimsLLRegion) {
+  comm_->archThresholds = &kBankedArch;
+  peerReady_ = nccl_dda_detail::ddaIpcReadyWord(1, true);
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{nccl_dda_detail::ddaIpcReadyWord(2, true)}, published_);
+  ASSERT_EQ(1u, epochAllocs_.size());
+  EXPECT_EQ(0u, live_.count(epochAllocs_.front()));
+  ExpectDdaWithoutEpochCells();
+  ExpectBankedLayout(false);
+}
+
+TEST_F(IpcInitMicrotest, CommInit_PeerWithoutEpochsOrBanks_ReclaimsBothRegions) {
+  comm_->archThresholds = &kBankedArch;
+  peerReady_ = nccl_dda_detail::ddaIpcReadyWord(1, false);
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{nccl_dda_detail::ddaIpcReadyWord(2, true)}, published_);
+  ExpectDdaWithoutEpochCells();
+  ExpectUnbanked(false);
 }
 
 TEST_F(IpcInitMicrotest, CommInit_BankedWithFailedPeerBarrier_SkipsDdaIpc) {
@@ -677,6 +739,13 @@ TEST(DdaIpcBankedScratchMicrotest, PayloadBanksAndLLRegionTileTheScratch) {
   EXPECT_EQ(240 * kMiB, nccl_dda_detail::ddaIpcStagingBankOffset(scratch, 1));
   EXPECT_EQ(scratch - dda::common::kDdaIpcLLRegionBytes,
             nccl_dda_detail::ddaIpcStagingBankOffset(scratch, 1) + nccl_dda_detail::kDdaIpcStagingBankBytes);
+  EXPECT_EQ(256 * kMiB, nccl_dda_detail::ddaIpcPayloadBytes(scratch, false, false));
+  EXPECT_EQ(240 * kMiB, nccl_dda_detail::ddaIpcPayloadBytes(scratch, true, false));
+  EXPECT_EQ(248 * kMiB, nccl_dda_detail::ddaIpcStagingBankOffset(scratch, 2));
+  EXPECT_EQ(nccl_dda_detail::ddaIpcPayloadBytes(scratch, true, false),
+            nccl_dda_detail::ddaIpcStagingBankOffset(scratch, 1));
+  EXPECT_EQ(scratch, nccl_dda_detail::ddaIpcStagingBankOffset(scratch, 2) +
+                       nccl_dda_detail::kDdaIpcStagingBankBytes);
 }
 
 // The architecture tables' full-message caps fit the payload and their AllGather shards fit one bank.

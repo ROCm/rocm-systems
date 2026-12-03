@@ -123,7 +123,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     return true;
   };
 
-  // Device peer table, kDdaNranks entries each: scratch bases, LL region bases (ddaLLRegion), staging banks 0 and 1.
+  // Device peer table: scratch bases, LL bases, then three bank candidates so the ready vote needs no new upload.
   void* peerDev = nullptr;
   void* h_ptrs[nccl_dda_detail::kDdaIpcPeerTableEntries] = {};
   bool tableOk = localOk && cudaOk(cudaMalloc(&peerDev, sizeof(h_ptrs)), "cudaMalloc(peer table)");
@@ -133,7 +133,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
       tableOk = false;
     } else {
       h_ptrs[kDdaNranks + i] = static_cast<char*>(h_ptrs[i]) + (bytes - dda::common::kDdaIpcLLRegionBytes);
-      for (int bank = 0; bank < 2; ++bank) {
+      for (int bank = 0; bank < 3; ++bank) {
         h_ptrs[nccl_dda_detail::kDdaIpcStagingBankPeerIndex + bank * kDdaNranks + i] =
           static_cast<char*>(h_ptrs[i]) + nccl_dda_detail::ddaIpcStagingBankOffset(bytes, bank);
       }
@@ -248,13 +248,15 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 
   barrierState->scratchAllocBytes = bytes;
   void** const peerTable = static_cast<void**>(peerDev);
-  barrierState->stagingBankPeerPtrsDev = banked ? peerTable + nccl_dda_detail::kDdaIpcStagingBankPeerIndex : nullptr;
+  const bool llReady = ready >= 2;
+  const int bankPeerIndex = nccl_dda_detail::kDdaIpcStagingBankPeerIndex + (llReady ? 0 : kDdaNranks);
+  barrierState->stagingBankPeerPtrsDev = banked ? peerTable + bankPeerIndex : nullptr;
   barrierState->stagingBankBytes = banked ? nccl_dda_detail::kDdaIpcStagingBankBytes : 0;
 
   comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
   // Simple staging and CE copies stop below the staging banks and the LL region (ddaIpcPayloadBytes).
-  comm->ddaScratchBytes = nccl_dda_detail::ddaIpcPayloadBytes(bytes, banked);
+  comm->ddaScratchBytes = nccl_dda_detail::ddaIpcPayloadBytes(bytes, banked, llReady);
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
   comm->ddaLLEpochDev = epochDev;
@@ -347,7 +349,7 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
   ncclResult_t closeResult = ncclSuccess;
   NCCLCHECKIGNORE(ncclDdaIpcCommClosePeerMappings(comm), closeResult);
 
-  size_t scratchAllocBytes = comm->ddaScratchBytes + dda::common::kDdaIpcLLRegionBytes;
+  size_t scratchAllocBytes = DDA_IPC_BUFFER_SIZE;
   if (comm->ddaIpcBarrierState != nullptr) {
     if (comm->ddaIpcBarrierState->scratchAllocBytes != 0) {
       scratchAllocBytes = comm->ddaIpcBarrierState->scratchAllocBytes;
