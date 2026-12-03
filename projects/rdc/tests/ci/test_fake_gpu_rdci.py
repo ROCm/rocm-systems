@@ -519,6 +519,18 @@ def test_rdcd_refuses_names_with_control_characters(rdcd):
     assert r.returncode == RDC_ST_OK, _text(r)
 
 
+def test_rdcd_cuts_a_long_name_between_characters(rdcd):
+    # RDC keeps 255 bytes of a name; byte 255 here is the second of a two-byte character, so
+    # the kept name ends before that character and stays valid UTF-8, which the replies need.
+    name = b"a" * 254 + "\u00e9".encode() + b"b"
+    assert _rdci(rdcd, "group", "-c", name).returncode == RDC_ST_OK
+    assert _rdci(rdcd, "fieldgroup", "-c", name, "-f", "100").returncode == RDC_ST_OK
+    for command in ("group", "fieldgroup"):
+        r = _rdci(rdcd, command, "-l")
+        assert r.returncode == RDC_ST_OK, _text(r)
+        assert b"a" * 254 in r.stdout and b"\xc3" not in r.stdout, _text(r)
+
+
 # ---------------------------------------------------------------------------
 # rdci escapes control characters in text from rdcd
 # ---------------------------------------------------------------------------
