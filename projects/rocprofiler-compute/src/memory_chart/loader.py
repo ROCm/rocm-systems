@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, NoReturn, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, NoReturn, Optional, Tuple, TypeVar
 
 import config
 from membw_analysis.models import BOTTLENECK_LEVELS
@@ -23,9 +23,12 @@ from utils.utils_common import (
     MEMORY_CHART_PANEL_ID,
     ViewRowIndex,
     canonical_config_arch,
+    format_block_id,
 )
 
 LAYOUTS_DIR = config.rocprof_compute_home / "memory_chart" / "layouts"
+# A value or unit of one memory chart row
+RowValue = TypeVar("RowValue")
 
 
 class LayoutError(Exception):
@@ -203,10 +206,45 @@ def load_layout(path: Path) -> Layout:
     return layout_from_json(path, data)
 
 
-def view_metric_ids(arch: str) -> Set[str]:
-    """Return the metric library ids that arch's memory chart view shows."""
-    block = str(MEMORY_CHART_PANEL_ID // 100)
-    return set(ViewRowIndex.for_arch(arch).metric_ids_under(block))
+def by_metric_id(by_row_id: Mapping[str, RowValue], arch: str) -> Dict[str, RowValue]:
+    """Return memory chart entries by numeric row id, such as "3.1.0", keyed by the
+    metric library id that each row of arch's views shows instead.
+
+    layout_view_errors() checks that each memory chart row shows one metric, once.
+    """
+    view_rows = ViewRowIndex.for_arch(arch)
+    return {
+        metric_id: entry
+        for row_id, entry in by_row_id.items()
+        for metric_id in view_rows.metric_ids_of(row_id)
+    }
+
+
+def layout_view_errors(layout: Layout, arch: str) -> List[str]:
+    """Return how arch's memory chart view and layout disagree: a metric only one of
+    them shows, a view row that does not show exactly one metric, or a metric that two
+    rows show. The chart reads each value by the metric of its row (by_metric_id())."""
+    view_rows = ViewRowIndex.for_arch(arch)
+    errors = []
+    row_of_metric: Dict[str, str] = {}
+    for row_id in view_rows.rows_under(format_block_id(MEMORY_CHART_PANEL_ID)):
+        metric_ids = view_rows.metric_ids_of(row_id)
+        if len(metric_ids) != 1:
+            errors.append(f"{arch} memory chart row {row_id} shows {metric_ids}")
+        for metric_id in metric_ids:
+            if metric_id in row_of_metric:
+                errors.append(
+                    f"the {arch} memory chart view shows {metric_id} in rows "
+                    f"{row_of_metric[metric_id]} and {row_id}"
+                )
+            row_of_metric[metric_id] = row_id
+    unshown = sorted(layout.metrics() - set(row_of_metric))
+    if unshown:
+        errors.append(f"the {arch} memory chart view does not show {unshown}")
+    missing = sorted(set(row_of_metric) - layout.metrics())
+    if missing:
+        errors.append(f"the layout does not show these {arch} view metrics: {missing}")
+    return errors
 
 
 def layout_from_json(path: Path, data: dict[str, Any]) -> Layout:

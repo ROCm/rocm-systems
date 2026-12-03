@@ -587,27 +587,32 @@ def selects_roofline(filter_blocks: Optional[List[str]], arch: Optional[str]) ->
 def names_roofline_block(filter_blocks: List[str], arch: str) -> bool:
     """Return True if a -b token is the roofline block, one of its tables, or its
     alias, rather than a metric that a roofline row shows."""
-    roofline_block = str(ROOFLINE_PANEL_ID // 100)
+    roofline_block = format_block_id(ROOFLINE_PANEL_ID)
     alias_panels = ViewRowIndex.for_arch(arch).alias_panels
     return any(
         alias_panels.get(token) == roofline_block
         or (
             METRIC_ID_RE.match(token) is not None
             and token.count(".") < 2
-            and int(token.split(".")[0]) == ROOFLINE_PANEL_ID // 100
+            and _normalized_numeric_id(token).split(".")[0] == roofline_block
         )
         for token in map(str, filter_blocks)
+    )
+
+
+def reached_panel_ids(filter_blocks: List[str], arch: str) -> Set[int]:
+    """Return the panel ids that -b tokens reach on arch, counting a typed row id as
+    the metric ids profile saves for it."""
+    return convert_filter_blocks_to_panel_ids(
+        row_ids_as_metric_ids(filter_blocks, arch), arch
     )
 
 
 def selects_only_membw_analysis(token: str, arch: str) -> bool:
     """Return True if a -b token selects only Memory Bandwidth Analysis (block 30)
     rows on arch: the block, a table or row of it, its alias, or a metric no other
-    panel shows. A typed row id counts as the metric ids profile saves for it."""
-    panels = convert_filter_blocks_to_panel_ids(
-        row_ids_as_metric_ids([token], arch), arch
-    )
-    return panels == {MEMBW_ANALYSIS_PANEL_ID}
+    panel shows."""
+    return reached_panel_ids([token], arch) == {MEMBW_ANALYSIS_PANEL_ID}
 
 
 def is_only_pc_sampling(filter_blocks: List[str]) -> bool:
@@ -734,6 +739,11 @@ def panel_id_of(table_id: int) -> int:
     return table_id // 100 * 100
 
 
+def format_block_id(config_id: int) -> str:
+    """Return the block id of a panel or table config id, e.g. "18" for 1800 or 1802."""
+    return str(config_id // 100)
+
+
 def format_table_id(config_id: int) -> str:
     """Return the "block.table" id of a table config id, e.g. 1802 -> "18.2"."""
     return f"{config_id // 100}.{config_id % 100}"
@@ -819,11 +829,11 @@ def format_metric_tables(
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
     block_aliases: Dict[str, str],
-    row_metric_ids: Callable[[str], List[str]],
+    metric_ids_of_row: Callable[[str], List[str]],
     terminal_width: int,
 ) -> str:
     """Format a heading per listed block and a table per listed table. Each row shows
-    its metric ids (row_metric_ids) next to its numeric id."""
+    its metric ids (metric_ids_of_row) next to its numeric id."""
     lines: List[str] = []
     for block_id in [metric_id for metric_id in listed_ids if "." not in metric_id]:
         heading = f"{block_id}. {metric_details[block_id][0]}"
@@ -831,7 +841,7 @@ def format_metric_tables(
             heading += f" (alias: {block_aliases[block_id]})"
         block_tables = [
             _format_listed_table(
-                table_id, metric_details, listed_ids, row_metric_ids, terminal_width
+                table_id, metric_details, listed_ids, metric_ids_of_row, terminal_width
             )
             for table_id in listed_ids
             if table_id.count(".") == 1 and table_id.split(".")[0] == block_id
@@ -852,7 +862,9 @@ def convert_filter_blocks_to_panel_ids(
 
     Numeric ids ("2", "11.1") select their panel, also when the views leave their row
     out, so workloads saved by older versions keep their panels. Metric library ids
-    select the panels that show the metric; other tokens are arch's panel aliases.
+    select the panels that show the metric, and an id no view shows selects none:
+    callers check typed ids first (reject_unknown_metric_ids()). Other tokens are
+    arch's panel aliases.
     """
     filter_blocks = list(map(str, filter_blocks))
     if arch:
@@ -963,7 +975,7 @@ def view_panel_id(file_name: str) -> int:
 def panel_aliases(views: Dict[int, Dict[str, Any]]) -> Dict[str, str]:
     """Return panel number -> -b alias, "" for none, of an arch's views."""
     return {
-        str(panel_id // 100): view.get("alias") or ""
+        format_block_id(panel_id): view.get("alias") or ""
         for panel_id, view in views.items()
     }
 
@@ -1032,21 +1044,21 @@ class ViewRowIndex:
             for table_id, table in iter_metric_tables(views)
         }
         self._numeric_ids = {
-            *(str(panel_id // 100) for panel_id in views),
+            *(format_block_id(panel_id) for panel_id in views),
             *tables,
             *self._ids_by_row,
         }
         # Column title -> metric id of each row that shows a metric per column
         self._column_ids_by_row = {
-            row_id: _column_metric_ids(tables[_row_table_id(row_id)], row)
+            row_id: _column_metric_ids(tables[table_id_of_row(row_id)], row)
             for row_id, row in iter_view_rows(views)
             if "columns" in row
         }
         # Table id -> its row, for each table that analyze repeats per channel
         self._repeated_rows = {
-            _row_table_id(row_id): row_id
+            table_id_of_row(row_id): row_id
             for row_id in self._ids_by_row
-            if PLACEHOLDER_RANGE_KEY in tables[_row_table_id(row_id)]
+            if PLACEHOLDER_RANGE_KEY in tables[table_id_of_row(row_id)]
         }
         self.panel_aliases = panel_aliases(views)
         self.alias_panels = {
@@ -1070,17 +1082,25 @@ class ViewRowIndex:
         """Return the metric library ids a row shows; [] for an unknown row."""
         return list(self._ids_by_row.get(_normalized_numeric_id(row_id), ()))
 
+    def rows_under(self, numeric_id: str) -> List[str]:
+        """Return the numeric ids of the rows of a block, table or row id, in view
+        order."""
+        numeric_id = _normalized_numeric_id(numeric_id)
+        prefix = numeric_id + "."
+        return [
+            row_id
+            for row_id in self._ids_by_row
+            if row_id == numeric_id or row_id.startswith(prefix)
+        ]
+
     def metric_ids_under(self, numeric_id: str) -> List[str]:
         """Return the metric library ids of the rows of a block, table or row id, once
         each, in view order."""
-        numeric_id = _normalized_numeric_id(numeric_id)
-        prefix = numeric_id + "."
         return list(
             dict.fromkeys(
                 metric_id
-                for row_id, metric_ids in self._ids_by_row.items()
-                if row_id == numeric_id or row_id.startswith(prefix)
-                for metric_id in metric_ids
+                for row_id in self.rows_under(numeric_id)
+                for metric_id in self._ids_by_row[row_id]
             )
         )
 
@@ -1097,7 +1117,7 @@ class ViewRowIndex:
         one view row it repeats.
         """
         row_id = _normalized_numeric_id(row_id)
-        row_id = self._repeated_rows.get(_row_table_id(row_id), row_id)
+        row_id = self._repeated_rows.get(table_id_of_row(row_id), row_id)
         if row_id in self._column_ids_by_row:
             return self._column_ids_by_row[row_id].get(value_name)
         metric_ids = self._ids_by_row.get(row_id)
@@ -1109,8 +1129,8 @@ def _normalized_numeric_id(numeric_id: str) -> str:
     return ".".join(str(int(part)) for part in numeric_id.split("."))
 
 
-def _row_table_id(row_id: str) -> str:
-    """Return the table id of a row id, e.g. "18.4" for "18.4.5"."""
+def table_id_of_row(row_id: str) -> str:
+    """Return the table id of a numeric row id, e.g. "18.4" for "18.4.5"."""
     return row_id.rpartition(".")[0]
 
 
@@ -1616,7 +1636,7 @@ def _format_listed_table(
     table_id: str,
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
-    row_metric_ids: Callable[[str], List[str]],
+    metric_ids_of_row: Callable[[str], List[str]],
     terminal_width: int,
 ) -> str:
     """Format one table with its heading, or "" if it lists no metrics."""
@@ -1625,11 +1645,11 @@ def _format_listed_table(
         dict(
             zip(
                 columns,
-                [", ".join(row_metric_ids(row_id)), row_id, *metric_details[row_id]],
+                [", ".join(metric_ids_of_row(row_id)), row_id, *metric_details[row_id]],
             )
         )
         for row_id in listed_ids
-        if row_id.count(".") == 2 and row_id.rsplit(".", 1)[0] == table_id
+        if row_id.count(".") == 2 and table_id_of_row(row_id) == table_id
     ]
     if not rows:
         return ""

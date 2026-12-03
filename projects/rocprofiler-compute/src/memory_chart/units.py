@@ -11,9 +11,10 @@ on a chart has a unit with no rule here.
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, Literal, Mapping, Optional, TypeVar, Union
+from typing import Any, Dict, Literal, Optional, TypeVar, Union
 
-from utils.utils_common import ViewRowIndex, metric_ids_by_name
+from memory_chart.loader import by_metric_id
+from utils.utils_common import metric_ids_by_name
 
 UnitKind = Literal["percent", "bandwidth", "count", "value"]
 RowValue = TypeVar("RowValue")
@@ -74,20 +75,6 @@ def panel_units(panel_config: Dict[str, Any], arch: str) -> Dict[str, str]:
         if table["metric"][name].get("unit")
     }
     return by_metric_id(units_by_row, arch)
-
-
-def by_metric_id(by_row_id: Mapping[str, RowValue], arch: str) -> Dict[str, RowValue]:
-    """Return memory chart entries by numeric row id, such as "3.1.0", keyed by the
-    metric library id that each row of arch's views shows instead.
-
-    Each row of a memory chart view shows one metric.
-    """
-    view_rows = ViewRowIndex.for_arch(arch)
-    return {
-        metric_id: entry
-        for row_id, entry in by_row_id.items()
-        for metric_id in view_rows.metric_ids_of(row_id)
-    }
 
 
 def numeric(value: Union[int, float, str, None]) -> Optional[float]:

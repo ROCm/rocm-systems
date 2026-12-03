@@ -45,6 +45,7 @@ from utils.utils_common import (
     ViewRowIndex,
     add_counter_extra_config_input_yaml,
     create_temp_rocprofiler_metrics_path,
+    format_block_id,
     is_only_pc_sampling,
     is_tcc_channel_counter,
     reject_unknown_metric_ids,
@@ -365,7 +366,7 @@ class OmniSoC_Base:
         skipped = (
             None
             if self.get_args().membw_analysis
-            else str(MEMBW_ANALYSIS_PANEL_ID // 100)
+            else format_block_id(MEMBW_ANALYSIS_PANEL_ID)
         )
         metric_ids = [
             metric_id
@@ -508,7 +509,7 @@ class OmniSoC_Base:
         console_debug("profiling", f"perform SoC post processing for {self.__arch}")
         # Roofline can be skipped via the deprecated --no-roof
         # Roofline not supported on MI 100
-        # If -b or --set selected blocks, roofline (block 4) must be one of them
+        # -b must reach the roofline panel, and --set never runs it
         if (
             self.get_args().no_roof
             or self.__arch not in BENCHMARKING_SUPPORTED

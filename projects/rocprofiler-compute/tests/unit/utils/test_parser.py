@@ -7,7 +7,7 @@ utils_common.expand_placeholder_ranges."""
 
 from collections import OrderedDict
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, List
 
 import common
 import pandas as pd
@@ -27,6 +27,7 @@ from utils.specs import MachineSpecsCDNA
 from utils.utils_common import (
     ViewRowIndex,
     convert_filter_blocks_to_panel_ids,
+    convert_metric_id_to_panel_info,
     expand_placeholder_ranges,
 )
 
@@ -72,12 +73,9 @@ def _make_arch_config(panels: list[tuple[int, dict[str, Any]]]) -> schema.ArchCo
     return ac
 
 
-def _tables_of_rows(row_ids: list[str]) -> list[int]:
+def _tables_of_rows(row_ids: List[str]) -> List[int]:
     """Return the table config ids of numeric row ids, e.g. [202] for ["2.2.7"]."""
-    return sorted({
-        int(row_id.split(".")[0]) * 100 + int(row_id.split(".")[1])
-        for row_id in row_ids
-    })
+    return sorted({convert_metric_id_to_panel_info(row_id)[1] for row_id in row_ids})
 
 
 def _sys_info() -> dict[str, Any]:
