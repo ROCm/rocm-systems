@@ -202,13 +202,20 @@ class AnalysisDriver(Driver):
         assert not (self.directory / 'original.hsaco').exists()
         case = self.args.case
         if case in PUBLICATION_CASES:
-            command = [self.args.analyze, capture]
-            first = self.run('analyze', command)
-            assert first == self.run('analyze-replay', command)
-            (execution,) = json.loads(first)['executions']
             sampled_out = case == 'publication_sampled_out'
-            assert execution['cross_wave_pairs'] == execution['ordered_pairs'] == 0
-            assert execution['ordering_unresolved_pairs'] == (0 if sampled_out else 1)
+            wrong_token = case == 'publication_wrong_token'
+            weakened = case == 'publication_no_release' or wrong_token
+            command = [self.args.analyze, capture, '--fail-on-findings']
+            first = self.run('analyze', command, expected=int(weakened))
+            assert first == self.run('analyze-replay', command, expected=int(weakened))
+            (execution,) = json.loads(first)['executions']
+            assert (
+                execution['publication_modifiers_closed']
+                and execution['publication_isolated']
+            )
+            assert execution['cross_wave_pairs'] == int(weakened)
+            assert execution['ordered_pairs'] == int(case == 'publication')
+            assert execution['ordering_unresolved_pairs'] == 0
             assert len(execution['possible_token_stores']) == 4
             if sampled_out:
                 assert execution['workgroup_selection'] == {
@@ -234,6 +241,16 @@ class AnalysisDriver(Driver):
                 )
                 for event in outcomes
             } == expected_by_wave
+            assert sorted((e['old'], e['new']) for e in outcomes) == [(0, 1), (1, 2)]
+            assert outcomes[1]['address'] == outcomes[0]['address'] + (
+                4 if wrong_token else 0
+            )
+            assert all(
+                e['order']
+                == ('acquire' if case == 'publication_no_release' else 'acq_rel')
+                for e in outcomes
+            )
+            assert {e['wave'] for e in outcomes} == {0, 1}
             return
         quota = self.args.address_groups_per_site or 4
         second_lane = REPEATED_RECORDING_SECOND_LANES.get(case)

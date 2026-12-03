@@ -64,7 +64,12 @@ WORKGROUP_SELECTION = {
     'grouped_sample_empty': (4, 1),
 }
 
-PUBLICATION_CASES = ('publication', 'publication_sampled_out')
+PUBLICATION_CASES = (
+    'publication',
+    'publication_no_release',
+    'publication_wrong_token',
+    'publication_sampled_out',
+)
 
 # Materialize every tile in issue order before selecting an element and iteration.
 # Each entry is an LDS byte offset, or None for a masked scatter source.
@@ -539,7 +544,7 @@ class Driver:
         )
         mode = 'synchronized' if synchronized else ('defined' if defined else 'observe')
         wide = fixture_name.startswith('wide_')
-        if fixture_name == 'publication' or fixture_name.startswith(
+        if fixture_name.startswith('publication') or fixture_name.startswith(
             ('transpose_', 'tensor_')
         ):
             mode = fixture_name
@@ -600,7 +605,7 @@ class Driver:
         # target cannot pass that control without a matching device.
         if (
             fixture_name in SITE_SELECTION
-            or fixture_name == 'publication'
+            or fixture_name.startswith('publication')
             or synchronized
             or wide
             or fixture_name.startswith(
@@ -706,6 +711,44 @@ class Driver:
             self.inputs[name] = identity(artifact / name)
             if args.case in ('preset_higher', 'preset_high_empty'):
                 assert (artifact / name).read_bytes() == (explicit / name).read_bytes()
+        if fixture_name.startswith('publication'):
+            guest = original.read_bytes()
+            prepared = (artifact / 'prepared.hsaco').read_bytes()
+            atomic = struct.pack('<III', 0xEE0D407C, 0x02180005, 2)
+            assert guest.count(atomic) == prepared.count(atomic) == 1
+            pc, final = guest.index(atomic), prepared.index(atomic)
+            nop, load, store, ds, xcnt = (
+                0xBF800000,
+                0xBFC00000,
+                0xBFC10000,
+                0xBFC60000,
+                0xBFC50000,
+            )
+            wb = [0xEE0B007C, 0x00080000, 0]
+            weak = fixture_name == 'publication_no_release'
+            prefix = struct.pack(
+                '<9I',
+                load,
+                store,
+                *([nop] * 3 if weak else wb),
+                store,
+                load,
+                nop if weak else ds,
+                xcnt,
+            )
+            assert guest[pc - 36 : pc] == prepared[final - 36 : final] == prefix
+            acquire = struct.pack('<5I', 0xEE0AC07C, 0x00080000, 0, load, ds)
+            assert (
+                guest[pc + 16 : pc + 36] == prepared[final + 16 : final + 36] == acquire
+            )
+            branch, opcode = struct.unpack_from('<hH', prepared, final + 12)
+            assert opcode == 0xBFA0
+            target = final + 16 + branch * 4
+            assert (
+                prepared[target : target + 4]
+                == guest[pc + 12 : pc + 16]
+                == struct.pack('<I', load)
+            )
         if fixture_name.startswith(('async_to_lds_', 'async_from_lds_')):
             guest_image = original.read_bytes()
             prepared_image = (artifact / 'prepared.hsaco').read_bytes()
@@ -1332,7 +1375,7 @@ class Driver:
         ] == expected_peer
 
     def assert_observations(self, decoded, fixture):
-        if fixture == 'publication':
+        if fixture.startswith('publication'):
             if self.args.launcher:
                 for label in ('original-baseline', 'application'):
                     path = self.directory / label / 'instruction-mix.log'
@@ -1361,7 +1404,7 @@ class Driver:
                 assert row['publication'] == [
                     0x43535041,
                     1,
-                    address,
+                    address + (4 * wave if fixture == 'publication_wrong_token' else 0),
                     old,
                     old + 1,
                     0 if sampled_out else 1,

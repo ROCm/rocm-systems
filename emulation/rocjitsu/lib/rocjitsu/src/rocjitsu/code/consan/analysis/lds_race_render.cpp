@@ -311,8 +311,11 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     }
     out << "],\"cross_wave_examples\":";
     write_examples(out, execution.cross_wave_examples);
-    if (!execution.publication_outcomes.empty() || !execution.possible_token_stores.empty()) {
-      out << ",\"possible_token_stores\":[";
+    if (result.scope == ScopeKind::DevicePublication) {
+      out << ",\"publication_isolated\":" << (execution.publication_isolated ? "true" : "false")
+          << ",\"publication_modifiers_closed\":"
+          << (execution.publication_modifiers_closed ? "true" : "false")
+          << ",\"possible_token_stores\":[";
       for (size_t i = 0; i < execution.possible_token_stores.size(); ++i)
         out << (i ? "," : "") << execution.possible_token_stores[i];
       out << "],\"publication_outcomes\":[";
@@ -322,8 +325,9 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
             << ",\"lane\":0,\"occurrence\":1,\"site\":" << event.site
             << ",\"address\":" << event.address << ",\"width\":4,\"old\":" << event.old_value
             << ",\"new\":" << event.new_value
-            << ",\"preceding_sequence\":" << event.preceding_sequence
-            << ",\"order\":\"acq_rel\",\"scope\":\"device\"}";
+            << ",\"preceding_sequence\":" << event.preceding_sequence << ",\"order\":\""
+            << (execution.publication_release ? "acq_rel" : "acquire")
+            << "\",\"scope\":\"device\"}";
       }
       out << ']';
     }

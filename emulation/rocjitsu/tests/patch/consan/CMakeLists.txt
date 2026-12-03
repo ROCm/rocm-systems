@@ -882,9 +882,16 @@ if(TARGET consan_hsa_runner)
                     endforeach()
                 endif()
                 if(_gpu STREQUAL "gfx1250")
-                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
-                        publication 64 production analysis
+                    foreach(
+                        _scenario
+                        publication
+                        publication_no_release
+                        publication_wrong_token
                     )
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                            ${_scenario} 64 production analysis
+                        )
+                    endforeach()
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                         publication_sampled_out 64 production analysis
                     )

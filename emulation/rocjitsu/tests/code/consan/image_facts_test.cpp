@@ -703,22 +703,27 @@ TEST(ConSanImageFacts, PublicationBytesParticipateInTheInclusiveAggregateMetadat
       PublicationFacts{.atomic_offset = 100, .possible_stores = {144, 160, 172, 220}};
   image.selection_profile = image_selection_profile_digest(image);
 
-  util::StringDiagnostic error;
-  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
-  ASSERT_TRUE(encoded.succeeded()) << error.message();
-  ContractLimits limits = {.metadata_bytes = encoded.value().size()};
-  EXPECT_TRUE(validate_image_facts(image, error.emitter(), limits).succeeded()) << error.message();
-  EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).succeeded()) << error.message();
-  const FailureOr<ImageFacts> decoded =
-      decode_image_facts(encoded.value(), error.emitter(), limits);
-  ASSERT_TRUE(decoded.succeeded()) << error.message();
-  EXPECT_EQ(decoded.value(), image);
+  for (uint32_t version : {0u, 1u}) {
+    SCOPED_TRACE(version);
+    manifest.publication->version = version;
+    util::StringDiagnostic error;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << error.message();
+    ContractLimits limits = {.metadata_bytes = encoded.value().size()};
+    EXPECT_TRUE(validate_image_facts(image, error.emitter(), limits).succeeded())
+        << error.message();
+    EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).succeeded()) << error.message();
+    const FailureOr<ImageFacts> decoded =
+        decode_image_facts(encoded.value(), error.emitter(), limits);
+    ASSERT_TRUE(decoded.succeeded()) << error.message();
+    EXPECT_EQ(decoded.value(), image);
 
-  --limits.metadata_bytes;
-  EXPECT_TRUE(validate_image_facts(image, error.emitter(), limits).failed());
-  EXPECT_EQ(error.message(), "aggregate image facts exceed budget");
-  EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).failed());
-  EXPECT_TRUE(decode_image_facts(encoded.value(), error.emitter(), limits).failed());
+    --limits.metadata_bytes;
+    EXPECT_TRUE(validate_image_facts(image, error.emitter(), limits).failed());
+    EXPECT_EQ(error.message(), "aggregate image facts exceed budget");
+    EXPECT_TRUE(encode_image_facts(image, error.emitter(), limits).failed());
+    EXPECT_TRUE(decode_image_facts(encoded.value(), error.emitter(), limits).failed());
+  }
 }
 
 TEST(ConSanImageFacts, TransferWaitBytesParticipateInTheAggregateMetadataBudget) {
