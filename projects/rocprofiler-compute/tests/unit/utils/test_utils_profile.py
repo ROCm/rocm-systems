@@ -1122,6 +1122,7 @@ def test_keep_native_artifacts_keeps_the_markers_file(tmp_path):
 
 
 def test_keep_native_artifacts_keeps_the_pc_samples_file(tmp_path):
+    """The PC samples file is moved and gets the pass name."""
     (tmp_path / "1234_pc_samples.csv.gz").write_bytes(b"")
 
     utils_profile.keep_native_artifacts(tmp_path, tmp_path, "pc_sampling")

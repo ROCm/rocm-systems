@@ -120,6 +120,23 @@ void marker_callback(rocprofiler_callback_tracing_record_t record,
     }
 }
 
+void pc_sampling_callback(rocprofiler_context_id_t /*context_id*/,
+                          rocprofiler_buffer_id_t /*buffer_id*/,
+                          rocprofiler_record_header_t** headers,
+                          size_t                        num_headers,
+                          void*                         callback_data,
+                          uint64_t /*drop_count*/)
+{
+    try
+    {
+        g_sdk_callbacks->pc_sampling_callback(headers, num_headers, callback_data);
+    }
+    catch (...)
+    {
+        std::cerr << "[rocprofiler-compute] Failed to record PC samples\n";
+    }
+}
+
 rocprofiler_status_t collect_gpu_agents(rocprofiler_agent_version_t /*version*/,
                                         const void** agents,
                                         size_t       num_agents,
@@ -176,42 +193,6 @@ void on_hsa_runtime_loaded(rocprofiler_intercept_table_t /*type*/,
     g_sdk_wrapper->start_context(get_client_ctx());
 }
 
-void configure_pc_sampling(pc_sampling_feature_t& pc_sampling)
-{
-    size_t configured_gpus = 0;
-    try
-    {
-        std::unordered_map<uint64_t, agent_record_t> gpu_agents;
-        g_sdk_wrapper->query_available_agents(collect_gpu_agents, &gpu_agents);
-        pc_sampling.create_buffer(get_client_ctx());
-        for (const auto& [handle, agent] : gpu_agents)
-        {
-            const auto status = pc_sampling.configure_agent(get_client_ctx(),
-                                                            rocprofiler_agent_id_t{handle});
-            if (status == ROCPROFILER_STATUS_SUCCESS)
-            {
-                ++configured_gpus;
-                continue;
-            }
-            std::cerr << "[rocprofiler-compute] WARNING: PC sampling is off on GPU node "
-                      << agent.node_id << " (" << agent.name
-                      << "): " << rocprofiler_get_status_string(status) << '\n';
-        }
-    }
-    catch (const std::exception& error)
-    {
-        std::cerr << "[rocprofiler-compute] " << error.what() << '\n';
-    }
-
-    if (configured_gpus > 0)
-        return;
-
-    // Fail before the application runs instead of after a run without samples.
-    std::cerr << "[rocprofiler-compute] ERROR: No GPU accepts the requested PC sampling method, "
-                 "unit and interval\n";
-    std::exit(EXIT_FAILURE);
-}
-
 int tool_init(rocprofiler_client_finalize_t, void* user_data)
 {
     assert(user_data);
@@ -262,7 +243,32 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
     }
 
     if (tool_data_ptr->get()->pc_sampling->enabled())
-        configure_pc_sampling(*tool_data_ptr->get()->pc_sampling);
+    {
+        std::unordered_map<uint64_t, agent_record_t> gpu_agents;
+        size_t                                       configured_gpus = 0;
+        try
+        {
+            g_sdk_wrapper->query_available_agents(collect_gpu_agents, &gpu_agents);
+            configured_gpus = tool_data_ptr->get()->pc_sampling->configure(get_client_ctx(),
+                                                                           gpu_agents,
+                                                                           pc_sampling_callback,
+                                                                           user_data);
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << "[rocprofiler-compute] " << error.what() << '\n';
+        }
+
+        std::clog << "[rocprofiler-compute] PC sampling is on for " << configured_gpus << " of "
+                  << gpu_agents.size() << " GPUs\n";
+        // Stop before the application runs, since a run without samples is wasted.
+        if (configured_gpus == 0)
+        {
+            std::cerr << "[rocprofiler-compute] ERROR: No GPU accepts the requested PC sampling "
+                         "method and interval\n";
+            std::exit(EXIT_FAILURE);
+        }
+    }
     return 0;
 }
 
@@ -317,7 +323,6 @@ std::unique_ptr<tool_data_t> create_tool_data(rocprofiler_client_id_t* /*id*/)
     {
         pc_sampling_settings_t settings;
         settings.mode = parse_pc_sampling_mode(std::string{pc_sampling_method});
-        settings.unit = parse_pc_sampling_unit(g_input_parameters->get_pc_sampling_unit());
         settings.interval = parse_pc_sampling_interval(g_input_parameters->get_pc_sampling_interval());
         settings.samples_path = generate_output_filename(output_path, kPcSamplesFileSuffix);
         settings.code_object_info_path = generate_output_filename(output_path, "_code_obj_info.json");

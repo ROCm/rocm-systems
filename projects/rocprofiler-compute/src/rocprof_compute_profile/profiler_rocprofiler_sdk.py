@@ -185,7 +185,6 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
         options.update({
             "ROCPROF_OUTPUT_PATH": args.output_directory,
             "ROCPROFILER_PC_SAMPLING_BETA_ENABLED": "1",
-            "ROCPROF_PC_SAMPLING_UNIT": pc_sampling_unit(method),
             "ROCPROF_PC_SAMPLING_INTERVAL": str(args.pc_sampling_interval),
             "ROCPROF_PC_SAMPLING_METHOD": method,
         })
@@ -195,12 +194,6 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
                 options["LD_PRELOAD"] = _ld_preload_value(
                     args, native_tool_path, include_sdk_tool=False
                 )
-            for sdk_tool_only in (
-                "ROCPROF_COUNTER_COLLECTION",
-                "ROCPROF_KERNEL_TRACE",
-                "ROCPROF_OUTPUT_FORMAT",
-            ):
-                options.pop(sdk_tool_only, None)
             return options
 
         options.update({
@@ -210,6 +203,7 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
             "ROCPROF_OUTPUT_FORMAT": "json",
             # %pid% is expanded by rocprofiler-sdk, not by rocprof-compute.
             "ROCPROF_OUTPUT_FILE_NAME": "%pid%_ps_file",
+            "ROCPROF_PC_SAMPLING_UNIT": pc_sampling_unit(method),
         })
         return options
 

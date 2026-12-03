@@ -1,11 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""PC sampling analysis utilities.
-
-Helpers that aggregate the samples of a PcSamplingProcess into instruction
-lines.
-"""
+"""Aggregate PC samples into instruction lines."""
 
 from collections import Counter
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
@@ -13,7 +9,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 import numpy as np
 import pandas as pd
 
-from pc_sampling.pc_sampling_process import PcSamplingProcess
+from pc_sampling.pc_samples import PcSamples
 from utils.logger import console_warning
 
 PC_SAMPLING_NOT_ISSUE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
@@ -88,9 +84,9 @@ def aggregate_pc_sample_records(
     sys_info: dict[str, Any],
 ) -> pd.DataFrame:
     """Group normalized records into per-group counts, stall reasons, inst types."""
-    # kernel_id is constant within a group; carry the first when it is not a
+    # All samples in a group share one kernel_id. Keep it when it is not a
     # group key.
-    carried = [column for column in ("kernel_id",) if column not in group_by]
+    carried = [] if "kernel_id" in group_by else ["kernel_id"]
     if records_df.empty:
         return pd.DataFrame(
             columns=[
@@ -170,13 +166,13 @@ def aggregate_pc_sample_records(
 
 def enrich_with_metadata(
     aggregated_df: pd.DataFrame,
-    process: PcSamplingProcess,
+    pc_samples: PcSamples,
     attach: set[str],
 ) -> pd.DataFrame:
-    """Attach the columns named in *attach*, looked up in *process*."""
+    """Add the columns named in attach, looked up in pc_samples."""
     df = aggregated_df.copy()
     sampled_instructions = [
-        process.instructions.get((code_object_id, code_object_offset), (None, None))
+        pc_samples.instructions.get((code_object_id, code_object_offset), (None, None))
         for code_object_id, code_object_offset in zip(
             df["code_object_id"], df["code_object_offset"]
         )
@@ -185,15 +181,15 @@ def enrich_with_metadata(
     if "instruction" in attach:
         df["instruction"] = [instruction for instruction, _ in sampled_instructions]
     if "source_line" in attach:
-        # Keep the raw comment; "N/A" (not "") when empty or unknown so the
-        # caller trims real strings and display code keeps the column.
+        # A missing source line becomes "N/A", not "". The caller then trims
+        # only real text, and the display keeps the column.
         df["source_line"] = [
             source if source else SOURCE_LINE_MISSING
             for _, source in sampled_instructions
         ]
     if "kernel_name" in attach:
         kernel_id_to_name = dict(
-            zip(process.kernels["kernel_id"], process.kernels["kernel_name"])
+            zip(pc_samples.kernels["kernel_id"], pc_samples.kernels["kernel_name"])
         )
         # .get (not .map) so an unmapped kernel_id yields None, not NaN.
         df["kernel_name"] = df["kernel_id"].apply(kernel_id_to_name.get)
@@ -202,23 +198,22 @@ def enrich_with_metadata(
 
 
 def load_aggregated_pc_sampling(
-    process: PcSamplingProcess,
+    pc_samples: PcSamples,
     sys_info: dict[str, Any],
 ) -> list[CodeObjectRecord]:
-    """Build the normalized code-object tree the analysis DB inserts.
+    """Build the code object records that the analysis database inserts.
 
-    Runs aggregate -> enrich, grouping samples by
-    (code_object_id, offset, kernel_id) so each line is attributed to the kernel
-    its dispatch ran, then adds the load_base of each code object.
+    Samples are grouped by code object, offset and kernel, so each instruction
+    line belongs to the kernel of its dispatch.
     """
     aggregated_df = aggregate_pc_sample_records(
-        process.samples,
+        pc_samples.samples,
         group_by=["code_object_id", "code_object_offset", "kernel_id"],
         sys_info=sys_info,
     )
     aggregated_df = enrich_with_metadata(
         aggregated_df,
-        process,
+        pc_samples,
         attach={"instruction", "source_line", "kernel_name"},
     )
 
@@ -227,7 +222,7 @@ def load_aggregated_pc_sampling(
         records.append(
             CodeObjectRecord(
                 code_object_id=int(code_object_id),
-                load_base=process.load_bases.get(code_object_id),
+                load_base=pc_samples.load_bases.get(code_object_id),
                 instruction_lines=[
                     _to_instruction_line_record(row) for row in group.itertuples()
                 ],

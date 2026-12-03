@@ -215,7 +215,7 @@ def _duplicate_rocm_install_message(output: str) -> Optional[str]:
 def keep_native_artifacts(source_dir: Path, workload_dir: Path, fbase: str) -> None:
     """Move the native tool's per-pid CSVs from source_dir into workload_dir.
 
-    The counter set or pass is in the name because each one is its own run,
+    The pass name goes in each file name, because every pass is its own run
     with its own processes and dispatch ids.
     """
     for prefix, suffix in (

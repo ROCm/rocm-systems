@@ -54,8 +54,7 @@ NATIVE_KERNEL_SYMBOLS_PREFIX = "kernel_symbols"
 NATIVE_AGENTS_PREFIX = "agents"
 NATIVE_MARKERS_PREFIX = "markers"
 NATIVE_PC_SAMPLES_PREFIX = "pc_samples"
-# Names the native tool's artifacts from the PC sampling pass, as the counter set
-# names those from a counter pass.
+# Pass name in the file names of the PC sampling pass
 NATIVE_PC_SAMPLING_FBASE = "pc_sampling"
 # Panel id of block 30, Memory Bandwidth Analysis
 MEMBW_ANALYSIS_PANEL_ID: int = 3000

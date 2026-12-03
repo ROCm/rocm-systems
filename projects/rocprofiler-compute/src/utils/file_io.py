@@ -197,8 +197,8 @@ def load_kernel_short_names(
     """Map a workload's kernel names to the short names profiling captured."""
     symbol_frames = _read_kernel_symbol_csvs(workload_path)
 
-    # A PC-sampling-only run has no counter pass to write the CSV from, so
-    # take the names the PC sampling pass captured instead.
+    # A PC-sampling-only run without the native tool writes no symbol CSV, so
+    # take the short names from its PC samples.
     if not symbol_frames:
         return pc_sampling_short_names
 

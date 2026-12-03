@@ -1,12 +1,11 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Load the PC sampling data of a workload into one shape for both producers.
+"""Load the PC samples of a workload in one shape for both producers.
 
 The native tool writes CSV files and a code object info JSON for each process.
 Without the native tool, the rocprofiler-sdk tool writes one results JSON for
-each process. Analysis reads PcSamplingProcess records and never needs to know
-which producer wrote them.
+each process. Analysis reads PcSamples and never needs to know the producer.
 """
 
 from dataclasses import dataclass
@@ -21,11 +20,7 @@ from pc_sampling.code_object_analysis import (
 )
 from utils.file_io import load_pc_sampling_results, read_profiling_csv
 from utils.logger import console_warning
-from utils.utils_analysis import (
-    NativeArtifacts,
-    find_native_artifacts,
-    number_gpus_by_node,
-)
+from utils.utils_analysis import find_native_artifacts, number_gpus_by_node
 from utils.utils_common import NATIVE_PC_SAMPLING_FBASE
 
 SAMPLE_COLUMNS = [
@@ -39,6 +34,27 @@ SAMPLE_COLUMNS = [
     "stall_reason",
     "inst_type",
 ]
+
+NATIVE_TOOL_SAMPLE_COLUMNS = [
+    "dispatch_id",
+    "code_object_id",
+    "code_object_offset",
+    "exec_mask",
+    "wave_issued",
+    "inst_type",
+    "stall_reason",
+    "wave_count",
+]
+
+# A host trap sample leaves the stochastic columns empty, so they need types
+# that hold a missing value. exec_mask uses all 64 bits.
+NATIVE_TOOL_SAMPLE_DTYPES = {
+    "exec_mask": "UInt64",
+    "wave_issued": "Int64",
+    "wave_count": "Float64",
+    "inst_type": "string",
+    "stall_reason": "string",
+}
 
 DISPATCH_COLUMNS = [
     "dispatch_id",
@@ -65,26 +81,16 @@ DISPATCH_TRACE_COLUMNS = [
     "GPU_ID",
 ]
 
-# A host trap sample leaves the stochastic columns empty, so they need types
-# that hold a missing value. exec_mask uses every bit of 64.
-_NATIVE_TOOL_SAMPLE_DTYPES = {
-    "exec_mask": "UInt64",
-    "wave_issued": "Int64",
-    "wave_count": "Float64",
-    "inst_type": "string",
-    "stall_reason": "string",
-}
-
 _ROCPROFILER_AGENT_TYPE_GPU = 2
 
 
 @dataclass(frozen=True)
-class PcSamplingProcess:
-    """The PC sampling data of one profiled process.
+class PcSamples:
+    """The PC samples of one process and the tables that label them.
 
-    samples holds one row per sample, with the kernel_id of its dispatch.
+    samples has one row per sample, with the kernel_id of its dispatch.
     instructions maps (code_object_id, code_object_offset) to the instruction
-    text and its source comment.
+    text and its source line.
     """
 
     pid: int
@@ -96,21 +102,11 @@ class PcSamplingProcess:
     disassemblies: List[CodeObjectDisassembly]
 
 
-@dataclass(frozen=True)
-class PcSamplingWorkload:
-    """The PC sampling method of a workload, and the data of each process."""
+def load_pc_samples(workload_path: str) -> List[PcSamples]:
+    """Load the PC samples of every process in a workload.
 
-    method: Optional[str]
-    processes: List[PcSamplingProcess]
-
-
-def load_pc_sampling_workload(
-    workload_path: str, method: Optional[str]
-) -> PcSamplingWorkload:
-    """Load the PC sampling data of every process in a workload.
-
-    The files of the native tool are read when it wrote samples, and the SDK
-    JSON otherwise. The two producers are never mixed.
+    The files of the native tool are read when they hold samples. Otherwise the
+    rocprofiler-sdk tool JSON is read. The two producers are never mixed.
     """
     disassemblies = load_code_object_disassemblies(workload_path)
     artifacts = [
@@ -118,78 +114,99 @@ def load_pc_sampling_workload(
         for artifact in find_native_artifacts(Path(workload_path))
         if artifact.fbase == NATIVE_PC_SAMPLING_FBASE
     ]
-    if any(artifact.pc_samples is not None for artifact in artifacts):
-        processes = _load_native_tool_processes(artifacts, disassemblies)
-    else:
-        processes = [
-            pc_sampling_process_from_sdk_json(
+    if not any(artifact.pc_samples is not None for artifact in artifacts):
+        return [
+            pc_samples_from_sdk_json(
                 tool_data, disassemblies.get(int(tool_data["metadata"]["pid"]), [])
             )
             for tool_data in load_pc_sampling_results(workload_path)
         ]
-    return PcSamplingWorkload(method=method, processes=processes)
+
+    # Number the GPUs over the agents of every process, so a GPU keeps one id.
+    gpu_by_node = number_gpus_by_node(
+        pd.concat(
+            [read_profiling_csv(artifact.agents) for artifact in artifacts],
+            ignore_index=True,
+        )
+    )
+    pc_samples = []
+    for artifact in artifacts:
+        # A process whose kernels caught no samples writes no samples file.
+        samples = (
+            read_profiling_csv(artifact.pc_samples, dtype=NATIVE_TOOL_SAMPLE_DTYPES)
+            if artifact.pc_samples is not None
+            else pd.DataFrame(columns=NATIVE_TOOL_SAMPLE_COLUMNS)
+        )
+        pc_samples.append(
+            pc_samples_from_native_tool(
+                artifact.pid,
+                samples,
+                read_profiling_csv(artifact.dispatch),
+                read_profiling_csv(artifact.kernel_symbols),
+                gpu_by_node,
+                disassemblies.get(artifact.pid, []),
+            )
+        )
+    return pc_samples
 
 
-def pc_sampling_process_from_native_tool(
-    artifact: NativeArtifacts,
+def pc_samples_from_native_tool(
+    pid: int,
+    samples: pd.DataFrame,
+    dispatches: pd.DataFrame,
+    kernels: pd.DataFrame,
     gpu_by_node: Dict[int, int],
     disassemblies: List[CodeObjectDisassembly],
-) -> PcSamplingProcess:
-    """Build one process from the files the native tool wrote for it.
-
-    Dispatches are put in launch order and get GPU ids from 0. A process whose
-    kernels caught no samples has no samples file.
-    """
-    dispatches = read_profiling_csv(artifact.dispatch)[DISPATCH_COLUMNS]
-    # Rows arrive in completion order; the SDK numbers dispatches at launch.
+) -> PcSamples:
+    """Build the PC samples of one process from the tables of the native tool."""
+    # The native tool writes dispatches as they complete. Sort them into launch
+    # order, which is the order of their ids.
     dispatches = (
-        dispatches
+        dispatches[DISPATCH_COLUMNS]
         .assign(gpu_id=dispatches["gpu_id"].map(gpu_by_node))
         .sort_values("dispatch_id", kind="stable")
         .reset_index(drop=True)
     )
-    samples = (
-        read_native_tool_samples(artifact.pc_samples, dispatches)
-        if artifact.pc_samples is not None
-        else pd.DataFrame(columns=SAMPLE_COLUMNS)
+    kernel_by_dispatch = dict(zip(dispatches["dispatch_id"], dispatches["kernel_id"]))
+    samples = samples.rename(columns={"wave_count": "wave_cnt"})
+    samples["kernel_id"] = (
+        samples["dispatch_id"].map(kernel_by_dispatch).astype("Int64")
     )
-    return PcSamplingProcess(
-        pid=artifact.pid,
-        samples=samples,
+    # A stall reason is valid only for a wave that did not issue.
+    issued = samples["wave_issued"].eq(1).fillna(False).astype(bool)
+    samples["stall_reason"] = samples["stall_reason"].mask(issued)
+    # A sample holds an offset from the load address of its code object. The
+    # disassembly holds load addresses.
+    instructions = {
+        (
+            disassembly.code_object_id,
+            instruction.virtual_address - disassembly.load_base,
+        ): (instruction.instruction, instruction.source)
+        for disassembly in disassemblies
+        if disassembly.load_base is not None
+        for symbol in disassembly.symbols
+        for instruction in symbol.instructions
+    }
+    return PcSamples(
+        pid=pid,
+        samples=samples[SAMPLE_COLUMNS],
         dispatches=dispatches,
-        kernels=read_profiling_csv(artifact.kernel_symbols)[KERNEL_COLUMNS],
+        kernels=kernels[KERNEL_COLUMNS],
         load_bases={
             disassembly.code_object_id: disassembly.load_base
             for disassembly in disassemblies
         },
-        instructions=_instructions_from_disassemblies(disassemblies),
+        instructions=instructions,
         disassemblies=disassemblies,
     )
 
 
-def read_native_tool_samples(
-    samples_path: Path, dispatches: pd.DataFrame
-) -> pd.DataFrame:
-    """Read the samples of one process and give each the kernel of its dispatch."""
-    samples = read_profiling_csv(samples_path, dtype=_NATIVE_TOOL_SAMPLE_DTYPES).rename(
-        columns={"wave_count": "wave_cnt"}
-    )
-    kernel_by_dispatch = dict(zip(dispatches["dispatch_id"], dispatches["kernel_id"]))
-    samples["kernel_id"] = (
-        samples["dispatch_id"].map(kernel_by_dispatch).astype("Int64")
-    )
-    # The stall reason means something only for a wave that did not issue.
-    issued = samples["wave_issued"].eq(1).fillna(False).astype(bool)
-    samples["stall_reason"] = samples["stall_reason"].mask(issued)
-    return samples[SAMPLE_COLUMNS]
-
-
-def pc_sampling_process_from_sdk_json(
+def pc_samples_from_sdk_json(
     tool_data: Dict[str, Any], disassemblies: List[CodeObjectDisassembly]
-) -> PcSamplingProcess:
-    """Build one process from a parsed rocprofiler-sdk tool results record."""
+) -> PcSamples:
+    """Build the PC samples of one process from a rocprofiler-sdk tool record."""
     records = load_pc_sample_records(tool_data)
-    return PcSamplingProcess(
+    return PcSamples(
         pid=int(tool_data["metadata"]["pid"]),
         samples=records[SAMPLE_COLUMNS],
         dispatches=_sdk_json_dispatches(tool_data),
@@ -206,14 +223,13 @@ def pc_sampling_process_from_sdk_json(
 def load_pc_sample_records(tool_data: Dict[str, Any]) -> pd.DataFrame:
     """Flatten the PC sample arrays of the SDK JSON into one row per sample.
 
-    inst_index indexes the instruction and comment strings of the same record.
+    inst_index points into the instruction and comment strings of the record.
     """
     buffer_records = tool_data["buffer_records"]
     samples = (
         buffer_records["pc_sample_stochastic"] + buffer_records["pc_sample_host_trap"]
     )
-    # kernel_id via dispatch correlation so kernels sharing a code object are
-    # attributed correctly.
+    # Take kernel_id from the dispatch, since kernels can share a code object.
     dispatch_to_kernel_id = {
         dispatch["dispatch_info"]["dispatch_id"]: dispatch["dispatch_info"]["kernel_id"]
         for dispatch in buffer_records["kernel_dispatch"]
@@ -239,7 +255,7 @@ def load_pc_sample_records(tool_data: Dict[str, Any]) -> pd.DataFrame:
             "wave_issued": record.get("wave_issued"),
             "exec_mask": record.get("exec_mask"),
             "wave_cnt": record.get("wave_cnt"),
-            # The SDK stall reason is only valid when the wave did not issue.
+            # A stall reason is valid only for a wave that did not issue.
             "stall_reason": (
                 None
                 if record.get("wave_issued")
@@ -249,13 +265,11 @@ def load_pc_sample_records(tool_data: Dict[str, Any]) -> pd.DataFrame:
         })
 
     df = pd.DataFrame(rows, columns=["inst_index", *SAMPLE_COLUMNS])
-    # A column holding both integers and missing values is inferred as float64,
-    # which cannot hold a 64-bit mask exactly. UInt64 keeps every bit.
+    # A column of integers and missing values becomes float64, which cannot
+    # hold a 64-bit mask exactly. UInt64 keeps every bit.
     df["exec_mask"] = pd.array([row["exec_mask"] for row in rows], dtype="UInt64")
-    # When wave_cnt is always None, pandas leaves the column as object dtype,
-    # and np.minimum on an object-dtype NaN silently replaces it with the
-    # scalar bound (100.0) instead of preserving NaN. Float64 keeps the type
-    # nullable and lets the ufunc propagate it correctly.
+    # Float64 keeps a missing wave_cnt missing. With object dtype, np.minimum
+    # replaces it with the bound of 100.
     df["wave_cnt"] = df["wave_cnt"].astype("Float64")
     return df
 
@@ -263,14 +277,7 @@ def load_pc_sample_records(tool_data: Dict[str, Any]) -> pd.DataFrame:
 def build_agent_to_gpu_map_from_json(
     agents: List[Dict[str, Any]],
 ) -> Dict[int, int]:
-    """
-    Map agent ``id.handle`` values to 0-indexed GPU IDs.
-
-    GPU agents are identified by the rocprofiler-sdk agent ``type`` enum
-    value 2 in the ``agents`` array of ``<pid>_ps_file_results.json``.  They
-    are sorted by ``node_id`` so that the first GPU agent maps to GPU 0,
-    the second to GPU 1, etc.
-    """
+    """Map the agent handles of the SDK JSON to GPU ids from 0, in node order."""
     gpu_agents = sorted(
         (agent for agent in agents if agent.get("type") == _ROCPROFILER_AGENT_TYPE_GPU),
         key=lambda agent: agent["node_id"],
@@ -279,59 +286,20 @@ def build_agent_to_gpu_map_from_json(
 
 
 def process_pc_sampling_kernel_traces(
-    processes: List[PcSamplingProcess],
+    pc_samples: List[PcSamples],
 ) -> pd.DataFrame:
     """Build one dispatch trace of every process, for a run without counters."""
-    if not processes:
+    if not pc_samples:
         console_warning("PC sampling results not found. Cannot build dispatch data.")
         return pd.DataFrame(columns=DISPATCH_TRACE_COLUMNS)
 
     combined_trace = pd.concat(
-        [_dispatch_trace(process) for process in processes], ignore_index=True
-    )
-    return _renumber_dispatch_ids_across_processes(combined_trace)
-
-
-def _load_native_tool_processes(
-    artifacts: List[NativeArtifacts],
-    disassemblies: Dict[int, List[CodeObjectDisassembly]],
-) -> List[PcSamplingProcess]:
-    """Build every process of the PC sampling pass from the native tool's files.
-
-    GPU ids number the node ids of every process, so a GPU keeps its id across
-    processes.
-    """
-    agents = pd.concat(
-        [read_profiling_csv(artifact.agents) for artifact in artifacts],
+        [_dispatch_trace(process_samples) for process_samples in pc_samples],
         ignore_index=True,
     )
-    gpu_by_node = number_gpus_by_node(agents)
-    return [
-        pc_sampling_process_from_native_tool(
-            artifact, gpu_by_node, disassemblies.get(artifact.pid, [])
-        )
-        for artifact in artifacts
-    ]
-
-
-def _instructions_from_disassemblies(
-    disassemblies: List[CodeObjectDisassembly],
-) -> Dict[Tuple[int, int], Tuple[Optional[str], Optional[str]]]:
-    """Map each disassembled instruction to its text and source comment.
-
-    Samples hold offsets from the load base, and the disassembly holds runtime
-    addresses, so a code object without a load base cannot be matched.
-    """
-    return {
-        (
-            disassembly.code_object_id,
-            instruction.virtual_address - disassembly.load_base,
-        ): (instruction.instruction, instruction.source)
-        for disassembly in disassemblies
-        if disassembly.load_base is not None
-        for symbol in disassembly.symbols
-        for instruction in symbol.instructions
-    }
+    # Dispatch ids restart in every process. Number them over all processes.
+    combined_trace["Dispatch_Id"] = range(1, len(combined_trace) + 1)
+    return combined_trace
 
 
 def _sdk_json_instructions(
@@ -373,7 +341,7 @@ def _sdk_json_dispatches(tool_data: Dict[str, Any]) -> pd.DataFrame:
 
 
 def _sdk_json_kernels(tool_data: Dict[str, Any]) -> pd.DataFrame:
-    """Read the kernel symbols of the SDK JSON in the native tool's columns."""
+    """Read the kernel symbols of the SDK JSON in the columns of the native tool."""
     return pd.DataFrame(
         [
             {
@@ -389,16 +357,18 @@ def _sdk_json_kernels(tool_data: Dict[str, Any]) -> pd.DataFrame:
     )
 
 
-def _dispatch_trace(process: PcSamplingProcess) -> pd.DataFrame:
-    """Build the dispatch trace rows of one process."""
+def _dispatch_trace(process_samples: PcSamples) -> pd.DataFrame:
+    """Build the dispatch trace of one process."""
     kernel_names = dict(
-        zip(process.kernels["kernel_id"], process.kernels["kernel_name"])
+        zip(
+            process_samples.kernels["kernel_id"], process_samples.kernels["kernel_name"]
+        )
     )
-    dispatches = process.dispatches
+    dispatches = process_samples.dispatches
     return pd.DataFrame(
         {
             "Dispatch_Id": dispatches["dispatch_id"],
-            "PID": process.pid,
+            "PID": process_samples.pid,
             "Kernel_Name": [
                 kernel_names.get(kernel_id) for kernel_id in dispatches["kernel_id"]
             ],
@@ -408,21 +378,3 @@ def _dispatch_trace(process: PcSamplingProcess) -> pd.DataFrame:
         },
         columns=DISPATCH_TRACE_COLUMNS,
     )
-
-
-def _renumber_dispatch_ids_across_processes(
-    combined_trace: pd.DataFrame,
-) -> pd.DataFrame:
-    """Replace process-local dispatch ids with ids unique across processes.
-
-    ``dispatch_info.dispatch_id`` restarts in every process, so a multi-process
-    workload repeats the same id once per process. Counter profiling already
-    folds ``PID`` into ``Dispatch_ID`` via ``utils_profile``'s
-    ``GroupIdAssigner``, so both analyze paths agree on what a dispatch id means.
-    """
-    if combined_trace.empty:
-        return combined_trace
-
-    renumbered_trace = combined_trace.copy()
-    renumbered_trace["Dispatch_Id"] = range(1, len(renumbered_trace) + 1)
-    return renumbered_trace

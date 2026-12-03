@@ -6,7 +6,6 @@
 #include "gsl_assert.h"
 #include "sdk_callbacks.h"
 
-#include <algorithm>
 #include <exception>
 #include <iostream>
 #include <string>
@@ -15,7 +14,6 @@ using namespace rocprofiler_compute_tool;
 
 namespace
 {
-// Not tuned.
 constexpr size_t kBufferBytes          = 64 * 1024;
 constexpr size_t kBufferWatermarkBytes = 60 * 1024;
 
@@ -31,6 +29,20 @@ rocprofiler_pc_sampling_method_t sdk_method(PcSamplingMode mode)
         break;
     }
     return ROCPROFILER_PC_SAMPLING_METHOD_NONE;
+}
+
+rocprofiler_pc_sampling_unit_t sdk_unit(PcSamplingMode mode)
+{
+    switch (mode)
+    {
+    case PcSamplingMode::Stochastic:
+        return ROCPROFILER_PC_SAMPLING_UNIT_CYCLES;
+    case PcSamplingMode::HostTrap:
+        return ROCPROFILER_PC_SAMPLING_UNIT_TIME;
+    case PcSamplingMode::Disabled:
+        break;
+    }
+    return ROCPROFILER_PC_SAMPLING_UNIT_NONE;
 }
 
 pc_sample_record_t to_sample_record(const rocprofiler_pc_sampling_record_host_trap_v0_t& record)
@@ -81,17 +93,6 @@ PcSamplingMode rocprofiler_compute_tool::parse_pc_sampling_mode(const std::strin
     return PcSamplingMode::Disabled;
 }
 
-rocprofiler_pc_sampling_unit_t rocprofiler_compute_tool::parse_pc_sampling_unit(std::string_view unit)
-{
-    if (unit == "instructions")
-        return ROCPROFILER_PC_SAMPLING_UNIT_INSTRUCTIONS;
-    if (unit == "cycles")
-        return ROCPROFILER_PC_SAMPLING_UNIT_CYCLES;
-    if (unit == "time")
-        return ROCPROFILER_PC_SAMPLING_UNIT_TIME;
-    return ROCPROFILER_PC_SAMPLING_UNIT_NONE;
-}
-
 uint64_t rocprofiler_compute_tool::parse_pc_sampling_interval(std::string_view interval)
 {
     try
@@ -131,29 +132,39 @@ pc_sampling_feature_t::pc_sampling_feature_t(pc_sampling_settings_t       settin
     Expects(m_sdk_wrapper);
 }
 
-void pc_sampling_feature_t::create_buffer(rocprofiler_context_id_t context_id)
+size_t pc_sampling_feature_t::configure(rocprofiler_context_id_t context_id,
+                                        const std::unordered_map<uint64_t, agent_record_t>& gpu_agents,
+                                        rocprofiler_buffer_tracing_cb_t buffer_callback,
+                                        void*                           callback_data)
 {
     rocprofiler_buffer_id_t buffer{};
     m_sdk_wrapper->create_buffer(context_id,
                                  kBufferBytes,
                                  kBufferWatermarkBytes,
                                  ROCPROFILER_BUFFER_POLICY_LOSSLESS,
-                                 &pc_sampling_feature_t::buffer_callback,
-                                 this,
+                                 buffer_callback,
+                                 callback_data,
                                  &buffer);
     m_buffer = buffer;
-}
 
-rocprofiler_status_t pc_sampling_feature_t::configure_agent(rocprofiler_context_id_t context_id,
-                                                            rocprofiler_agent_id_t   agent_id)
-{
-    Expects(m_buffer.has_value());
-    return m_sdk_wrapper->configure_pc_sampling_service(context_id,
-                                                        agent_id,
-                                                        sdk_method(m_settings.mode),
-                                                        m_settings.unit,
-                                                        m_settings.interval,
-                                                        *m_buffer);
+    size_t configured_gpus = 0;
+    for (const auto& [handle, agent] : gpu_agents)
+    {
+        const auto status = m_sdk_wrapper->configure_pc_sampling_service(context_id,
+                                                                         rocprofiler_agent_id_t{handle},
+                                                                         sdk_method(m_settings.mode),
+                                                                         sdk_unit(m_settings.mode),
+                                                                         m_settings.interval,
+                                                                         buffer);
+        if (status == ROCPROFILER_STATUS_SUCCESS)
+        {
+            ++configured_gpus;
+            continue;
+        }
+        std::cerr << "[rocprofiler-compute] WARNING: PC sampling is off on GPU node " << agent.node_id
+                  << " (" << agent.name << "): " << rocprofiler_get_status_string(status) << '\n';
+    }
+    return configured_gpus;
 }
 
 void pc_sampling_feature_t::on_code_object_load(const rocprofiler_callback_tracing_code_object_load_data_t& info)
@@ -171,7 +182,7 @@ void pc_sampling_feature_t::on_buffer_records(rocprofiler_record_header_t** head
         if (header->category != ROCPROFILER_BUFFER_CATEGORY_PC_SAMPLING)
             continue;
 
-        // Invalid samples hold no PC to place.
+        // An invalid sample has no PC, so it is skipped.
         if (header->kind == ROCPROFILER_PC_SAMPLING_RECORD_HOST_TRAP_V0_SAMPLE)
             samples.push_back(to_sample_record(
                 *static_cast<const rocprofiler_pc_sampling_record_host_trap_v0_t*>(header->payload)));
@@ -182,23 +193,6 @@ void pc_sampling_feature_t::on_buffer_records(rocprofiler_record_header_t** head
 
     std::lock_guard<std::mutex> lock(m_samples_mutex);
     m_samples.insert(m_samples.end(), samples.begin(), samples.end());
-}
-
-void pc_sampling_feature_t::buffer_callback(rocprofiler_context_id_t /*context_id*/,
-                                            rocprofiler_buffer_id_t /*buffer_id*/,
-                                            rocprofiler_record_header_t** headers,
-                                            size_t                        num_headers,
-                                            void*                         data,
-                                            uint64_t /*drop_count*/)
-{
-    try
-    {
-        static_cast<pc_sampling_feature_t*>(data)->on_buffer_records(headers, num_headers);
-    }
-    catch (...)
-    {
-        std::cerr << "[rocprofiler-compute] Failed to record PC samples\n";
-    }
 }
 
 void pc_sampling_feature_t::write(tool_data_t& tool_data)
@@ -220,7 +214,7 @@ std::vector<pc_sample_record_t> pc_sampling_feature_t::take_samples()
         }
         catch (const std::exception& error)
         {
-            // Keep the samples that already arrived.
+            // The samples that arrived before the failure are still written.
             std::cerr << "[rocprofiler-compute] " << error.what() << std::endl;
         }
     }

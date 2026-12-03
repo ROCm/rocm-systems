@@ -11,6 +11,7 @@ star-imported, so the two helper sets stay distinguishable at the call site.
 
 import importlib.util
 import inspect
+import json
 import os
 import re
 import shutil
@@ -109,6 +110,87 @@ def setup_workload_dir(input_dir, suffix="_tmp", clean_existing=True, param_id=N
 
     shutil.copytree(input_dir, output_dir)
     return output_dir
+
+
+def write_native_tool_files_from_sdk_json(workload_dir: str) -> None:
+    """Replace the rocprofiler-sdk tool JSON of a PC sampling workload with the
+    files the native tool writes for the same samples."""
+    workload_path = Path(workload_dir)
+    for results_path in workload_path.glob("*_ps_file_results.json"):
+        results = json.loads(results_path.read_text(encoding="utf-8"))
+        tool_data = results["rocprofiler-sdk-tool"][0]
+        pid = tool_data["metadata"]["pid"]
+        buffer_records = tool_data["buffer_records"]
+        node_by_handle = {
+            agent["id"]["handle"]: agent["node_id"] for agent in tool_data["agents"]
+        }
+        samples = [
+            sample["record"]
+            for sample in buffer_records["pc_sample_stochastic"]
+            + buffer_records["pc_sample_host_trap"]
+        ]
+        tables = {
+            "pc_samples": pd.DataFrame([
+                {
+                    "dispatch_id": record["dispatch_id"],
+                    "code_object_id": record["pc"]["code_object_id"],
+                    "code_object_offset": record["pc"]["code_object_offset"],
+                    "exec_mask": record["exec_mask"],
+                    "wave_issued": record.get("wave_issued"),
+                    "inst_type": record.get("inst_type"),
+                    "stall_reason": record.get("snapshot", {}).get("stall_reason"),
+                    "wave_count": record.get("wave_cnt"),
+                }
+                for record in samples
+            ]),
+            "dispatch": pd.DataFrame([
+                {
+                    "dispatch_id": dispatch["dispatch_info"]["dispatch_id"],
+                    "kernel_id": dispatch["dispatch_info"]["kernel_id"],
+                    "gpu_id": node_by_handle[
+                        dispatch["dispatch_info"]["agent_id"]["handle"]
+                    ],
+                    "start_timestamp": dispatch["start_timestamp"],
+                    "end_timestamp": dispatch["end_timestamp"],
+                }
+                for dispatch in buffer_records["kernel_dispatch"]
+            ]),
+            "kernel_symbols": pd.DataFrame([
+                {
+                    "kernel_id": symbol["kernel_id"],
+                    "kernel_name": symbol["formatted_kernel_name"],
+                    "kernel_short_name": symbol["truncated_kernel_name"],
+                    "code_object_id": symbol["code_object_id"],
+                    "mangled_name": symbol["kernel_name"].removesuffix(".kd"),
+                }
+                for symbol in tool_data["kernel_symbols"]
+            ]),
+            # Type 2 is a GPU agent.
+            "agents": pd.DataFrame([
+                {
+                    "node_id": agent["node_id"],
+                    "name": agent["name"],
+                    "product_name": agent["product_name"],
+                }
+                for agent in tool_data["agents"]
+                if agent["type"] == 2
+            ]),
+        }
+        for kind, table in tables.items():
+            table.to_csv(
+                workload_path / f"{kind}_pc_sampling_{pid}.csv.gz", index=False
+            )
+
+        code_obj_info_path = workload_path / f"{pid}_code_obj_info.json"
+        code_obj_info = json.loads(code_obj_info_path.read_text(encoding="utf-8"))
+        load_bases = {
+            code_object["code_object_id"]: code_object["load_base"]
+            for code_object in tool_data["code_objects"]
+        }
+        for code_object in code_obj_info["code_objects"]:
+            code_object["load_base"] = load_bases[code_object["id"]]
+        code_obj_info_path.write_text(json.dumps(code_obj_info), encoding="utf-8")
+        results_path.unlink()
 
 
 def read_counter_results(workload_dir):

@@ -112,43 +112,6 @@ def touch_native_process(workload_dir, fbase, pid, kinds):
         (workload_dir / f"{kind}_{fbase}_{pid}.csv.gz").touch()
 
 
-# =============================================================================
-# TESTS FOR EMPTY WORKLOAD
-#
-# Normal Functionality:
-#
-# Valid CSV files with data
-# Mixed valid and invalid data
-# Large datasets
-# Unicode content handling
-# Edge Cases:
-#
-# Empty CSV files
-# CSV with only headers
-# Files with all NaN values that become empty after dropna()
-# Malformed CSV files
-# Missing result artifact
-# Nonexistent directories
-# Error Conditions:
-#
-# File permission errors
-# CSV reading errors
-# Directory access issues
-# String Formatting and Dependencies:
-#
-# Console error message formatting
-# Path handling (string vs Path)
-# Pandas dependency verification
-# Return value consistency
-# Special Scenarios:
-#
-# Special characters in paths
-# Unicode content in CSV files
-# Large datasets with performance implications
-# Different input path types
-# =============================================================================
-
-
 def test_validate_workload_valid_data_file(tmp_path):
     """
     Test validate_workload with a valid result artifact containing data.
@@ -2243,6 +2206,7 @@ def test_find_native_artifacts_skips_an_incomplete_set(tmp_path):
 def test_find_native_artifacts_finds_the_pc_sampling_pass_without_counters(
     tmp_path,
 ):
+    """The PC sampling pass has no counters file, and its samples file is found."""
     touch_native_process(
         tmp_path,
         "pc_sampling",

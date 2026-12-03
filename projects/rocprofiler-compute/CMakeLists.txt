@@ -1040,11 +1040,10 @@ add_test(
 )
 
 add_test(
-    NAME test_pc_sampling_process
+    NAME test_pc_samples
     COMMAND
-        ${PYTHON_TEST_COMMAND} -m pytest -s --junitxml=tests/test_pc_sampling_process.xml
-        ${COV_OPTION} tests/unit/pc_sampling/test_pc_sampling_process.py
-        ${WORKING_DIR_OPTION}
+        ${PYTHON_TEST_COMMAND} -m pytest -s --junitxml=tests/test_pc_samples.xml
+        ${COV_OPTION} tests/unit/pc_sampling/test_pc_samples.py ${WORKING_DIR_OPTION}
 )
 
 add_test(
@@ -1418,7 +1417,7 @@ if(${ENABLE_COVERAGE})
         test_code_object_analysis
         test_source_snapshot_analysis
         test_pc_sampling_analysis
-        test_pc_sampling_process
+        test_pc_samples
         test_pc_sampling_analyze_cli
         test_pc_sampling_profile
         test_per_kernel_isa_export

@@ -10,6 +10,8 @@
 
 #include <rocprofiler-sdk/rocprofiler.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -17,28 +19,27 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace rocprofiler_compute_tool
 {
+struct agent_record_t;
+
 PcSamplingMode parse_pc_sampling_mode(const std::string& mode);
 
-/// ROCPROFILER_PC_SAMPLING_UNIT_NONE for an unknown unit, which the SDK refuses.
-rocprofiler_pc_sampling_unit_t parse_pc_sampling_unit(std::string_view unit);
-
-/// 0 for an interval that is not a number, which the SDK refuses.
+/// Returns 0 when the interval is not a whole number. The SDK refuses 0.
 uint64_t parse_pc_sampling_interval(std::string_view interval);
 
-/// The sampling the environment requests, and where its artifacts go.
+/// The requested PC sampling and the paths of its output files.
 struct pc_sampling_settings_t
 {
-    PcSamplingMode                 mode     = PcSamplingMode::Disabled;
-    rocprofiler_pc_sampling_unit_t unit     = ROCPROFILER_PC_SAMPLING_UNIT_NONE;
-    uint64_t                       interval = 0;
-    std::filesystem::path          samples_path;
-    std::filesystem::path          code_object_info_path;
-    std::filesystem::path          source_snapshot_path;
+    PcSamplingMode        mode     = PcSamplingMode::Disabled;
+    uint64_t              interval = 0;
+    std::filesystem::path samples_path;
+    std::filesystem::path code_object_info_path;
+    std::filesystem::path source_snapshot_path;
 };
 
 class pc_sampling_feature_t : public OutputWriter
@@ -70,34 +71,26 @@ public:
         return m_settings.source_snapshot_path;
     }
 
-    /// Creates the buffer the SDK fills with samples. Call once, from tool_init.
-    void create_buffer(rocprofiler_context_id_t context_id);
-
-    /// Turns sampling on for one GPU. Returns the SDK status, since a GPU may
-    /// refuse the requested method, unit or interval.
-    [[nodiscard]] rocprofiler_status_t configure_agent(rocprofiler_context_id_t context_id,
-                                                       rocprofiler_agent_id_t   agent_id);
+    /// Creates the sample buffer and turns on PC sampling for each GPU. Prints
+    /// a warning for each GPU that refuses.
+    /// @return The number of GPUs that accept.
+    [[nodiscard]] size_t configure(rocprofiler_context_id_t                            context_id,
+                                   const std::unordered_map<uint64_t, agent_record_t>& gpu_agents,
+                                   rocprofiler_buffer_tracing_cb_t buffer_callback,
+                                   void*                           callback_data);
 
     void on_code_object_load(const rocprofiler_callback_tracing_code_object_load_data_t& info);
 
     /// Keeps the PC samples among the records. Safe to call from any thread.
     void on_buffer_records(rocprofiler_record_header_t** headers, size_t num_headers);
 
-    /// Flushes the buffer and writes the samples, then writes the code object
-    /// info of dispatched kernels and the source snapshot. Disabled PC sampling
-    /// writes nothing.
+    /// Writes the samples, then the code object info of dispatched kernels and
+    /// the source snapshot. Disabled PC sampling writes nothing.
     void write(tool_data_t& tool_data) override;
 
     std::string_view name() const override { return "pc_sampling"; }
 
 private:
-    static void buffer_callback(rocprofiler_context_id_t      context_id,
-                                rocprofiler_buffer_id_t       buffer_id,
-                                rocprofiler_record_header_t** headers,
-                                size_t                        num_headers,
-                                void*                         data,
-                                uint64_t                      drop_count);
-
     std::vector<pc_sample_record_t> take_samples();
     void finalize(const std::set<std::pair<uint64_t, std::string>>& dispatched_symbols);
 
