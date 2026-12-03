@@ -135,6 +135,7 @@ message(STATUS "Device Linker: GPU targets = ${GPU_TARGETS}")
 # ---------------------------------------------------------------------------
 # Optimization flags (passed to both compile and link modes of the driver)
 # ---------------------------------------------------------------------------
+set(DL_RELEASE_OPT_FLAGS -O3)
 if(ENABLE_FULL_COVERAGE)
   # Drop DWARF (-g0) even under --debug. LLVM source-based coverage lives in
   # __llvm_covfun/__llvm_covmap + __llvm_prf_*, not DWARF, so llvm-cov needs
@@ -145,7 +146,7 @@ if(ENABLE_FULL_COVERAGE)
 elseif(CMAKE_BUILD_TYPE MATCHES "Debug")
   set(DL_OPT_FLAGS -O1 -g)
 else()
-  set(DL_OPT_FLAGS -O3)
+  set(DL_OPT_FLAGS ${DL_RELEASE_OPT_FLAGS})
 endif()
 
 # ---------------------------------------------------------------------------
@@ -680,6 +681,33 @@ add_custom_command(
 # ===========================================================================
 set(DEVICE_LINKER_OBJECTS ${COMMON_FAT_OBJ})
 
+# dl_fat_object_flags(<out_var> [RELEASE] [DEFINES ...])
+# The fat-object compile flags between `-x hip --offload-arch=...` and the per-object ones, for dl_add_fat_object and
+# fat_object_flags.txt. RELEASE: -O3 and no coverage instrumentation, which would add counter updates to every loop.
+function(dl_fat_object_flags OUT_VAR)
+  cmake_parse_arguments(FF "RELEASE" "" "DEFINES" ${ARGN})
+  set(_opt ${DL_OPT_FLAGS})
+  set(_inherited ${DL_INHERITED_FLAGS})
+  set(_coverage ${DL_DEVICE_COVERAGE_FLAGS})
+  if(FF_RELEASE)
+    set(_opt ${DL_RELEASE_OPT_FLAGS})
+    list(FILTER _inherited EXCLUDE REGEX "^-f(profile-instr-generate|profile-generate|coverage-mapping)(=.*)?$")
+    set(_coverage "")
+  endif()
+  set(${OUT_VAR}
+    ${DL_HIP_COMPILER_FLAGS}
+    -DRCCL_DEVICE_LINKER
+    ${FF_DEFINES}
+    ${_link_def_flags}
+    ${_host_inc_flags}
+    ${_opt}
+    ${_inherited}
+    ${_coverage}
+    -std=c++17
+    -fPIC
+    PARENT_SCOPE)
+endfunction()
+
 # dl_add_fat_object(<name> <source> [SUPPRESS_WARNINGS] [DEPFILE_TRACKING]
 #                   [DEFINES ...] [EXTRA_FLAGS ...] [EXTRA_DEPENDS ...])
 # Builds ${DEVICE_BUILD_DIR}/<name>.o and appends it to DEVICE_LINKER_OBJECTS.
@@ -691,6 +719,7 @@ function(dl_add_fat_object NAME SRC)
   endif()
   set(_obj "${DEVICE_BUILD_DIR}/${NAME}.o")
   list(TRANSFORM FO_DEFINES PREPEND "-D")
+  dl_fat_object_flags(_common DEFINES ${FO_DEFINES})
   set(_flags "")
   set(_depfile "")
   if(FO_SUPPRESS_WARNINGS)
@@ -706,16 +735,7 @@ function(dl_add_fat_object NAME SRC)
     OUTPUT  ${_obj}
     COMMAND ${DL_CLANG}
       -x hip ${DL_OFFLOAD_ARCH_FLAGS}
-      ${DL_HIP_COMPILER_FLAGS}
-      -DRCCL_DEVICE_LINKER
-      ${FO_DEFINES}
-      ${_link_def_flags}
-      ${_host_inc_flags}
-      ${DL_OPT_FLAGS}
-      ${DL_INHERITED_FLAGS}
-      ${DL_DEVICE_COVERAGE_FLAGS}
-      -std=c++17
-      -fPIC
+      ${_common}
       ${_flags}
       ${FO_EXTRA_FLAGS}
       -c -o ${_obj}
@@ -727,6 +747,22 @@ function(dl_add_fat_object NAME SRC)
   )
   set(DEVICE_LINKER_OBJECTS ${DEVICE_LINKER_OBJECTS} ${_obj} PARENT_SCOPE)
 endfunction()
+
+# For test/isa_counts/isa_counts.py, which adds -x hip, the arch, --offload-device-only, -S and the files:
+# fat_object_flags.txt holds the flags above with RELEASE, one per line, and fat_object_toolchain.txt the compiler
+# and ROCm they were configured for. file(GENERATE) expands generator expressions as add_custom_command does.
+dl_fat_object_flags(_fo_flags RELEASE)
+string(REPLACE ";" "\n" _fo_flags "${_fo_flags}")
+file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/fat_object_flags.txt" CONTENT "${_fo_flags}\n")
+set(_fo_rocm_version "")
+if(DEFINED ROCM_VERSION)
+  set(_fo_rocm_version "${ROCM_MAJOR_VERSION}.${ROCM_MINOR_VERSION}.${ROCM_PATCH_VERSION}")
+endif()
+file(WRITE "${DEVICE_BUILD_DIR}/fat_object_toolchain.txt"
+  "compiler=${DL_CLANG}\n"
+  "rocm_path=${ROCM_PATH}\n"
+  "rocm_core_path=${ROCMCORE_PATH}\n"
+  "rocm_version=${_fo_rocm_version}\n")
 
 dl_add_fat_object(onerank ${HIPIFY_DIR}/src/device/onerank.cu.cpp)
 dl_add_fat_object(collectives ${HIPIFY_DIR}/src/collectives.cc DEPFILE_TRACKING)
