@@ -2646,6 +2646,18 @@ receiving real GPU descriptors over a Unix socket.</p>
 <td>Select a local node from a multi-node system manifest. Legacy <code>vm.gpu.num_gpus</code> configs need no node selector. Not available with <code>--attach</code> or <code>dbt_guest</code> mode.</td>
 </tr>
 <tr>
+<td><code>--exec-mode &lt;mode&gt;</code></td>
+<td>Override top-level <code>exec_mode</code> for this launch. Supported values are <code>functional</code> and <code>clocked</code>. Not available with <code>--attach</code> or <code>dbt_guest</code> mode.</td>
+</tr>
+<tr>
+<td><code>--gpus-per-node &lt;n&gt;</code></td>
+<td>Set <code>vm.gpu.num_gpus</code> for legacy configs. With a system manifest, the selected node must already have this GPU count. Not available with <code>--attach</code> or <code>dbt_guest</code> mode.</td>
+</tr>
+<tr>
+<td><code>--plugin &lt;name&gt;</code></td>
+<td>Require an execution plugin for this launch, using built-in defaults when the config has no entry for the plugin. Repeatable. Not available with <code>--attach</code>, <code>--vfio-socket</code>, or <code>dbt_guest</code> mode.</td>
+</tr>
+<tr>
 <td><code>--cpu-thread-budget &lt;n&gt;</code>, <code>--cpu-thread-budget=&lt;n&gt;</code></td>
 <td>Replace <code>cpu_thread_budget</code> for this launch only; the source JSON is left unchanged. Zero selects automatic sizing. Not available with <code>--attach</code>. Dedicated flags win over <code>--option</code>, regardless of argument order.</td>
 </tr>
@@ -2816,11 +2828,11 @@ attach lookup, so selection falls through to the child <code>XDG_RUNTIME_DIR</co
 then <code>/tmp/rocjitsu-&lt;uid&gt;</code>.</p>
 <p>The daemon has already built its machine from the config it was started with.
 For that reason, attach rejects launch-only settings that would otherwise mutate
-the machine being built, including <code>--profile</code>, <code>--node</code>,
-<code>--cpu-thread-budget</code>, and <code>--wait-checking</code>. <code>--attach &lt;target&gt; --config &lt;path&gt;</code>
-validates the named config, but it does not write a per-PID config handoff and
-does not change the running daemon's config. The attached client gets its active
-machine state from the daemon it connects to.</p>
+the machine being built, including <code>--profile</code>, <code>--node</code>, <code>--exec-mode</code>,
+<code>--gpus-per-node</code>, <code>--plugin</code>, <code>--cpu-thread-budget</code>, and <code>--wait-checking</code>.
+<code>--attach &lt;target&gt; --config &lt;path&gt;</code> validates the named config, but it does not
+write a per-PID config handoff and does not change the running daemon's config.
+The attached client gets its active machine state from the daemon it connects to.</p>
 <p>The only shared state selected by attach is the runtime directory and its
 well-known daemon socket. The default runtime directory is selected from
 <code>ROCJITSU_RUNTIME_DIR</code>, then <code>$XDG_RUNTIME_DIR/rocjitsu</code>, then
