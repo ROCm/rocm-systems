@@ -117,7 +117,8 @@ exist for sanitizers, clang-tidy, and documentation generation. Inspect
      - Enables the ``doc`` target when ``ON``. Requires Doxygen in your environment.
    * - ``HIPFILE_USE_CODE_COVERAGE``
      - ``OFF``
-     - Adds LLVM coverage instrumentation for Clang builds.
+     - Adds LLVM coverage instrumentation. Requires Clang as the C++
+       compiler; configuring with any other compiler fails.
    * - ``BUILD_TESTING``
      - ``ON`` unless you pass ``-DBUILD_TESTING=OFF``
      - Controls whether the hipFile test binaries are built.

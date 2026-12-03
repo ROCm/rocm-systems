@@ -122,16 +122,16 @@ public:
     return addressing.contains(bc_ ? x / 4 : x, bc_ ? y / 4 : y, z);
   }
 
-  uint64_t offset(const ImageAddressing &addressing, unsigned x, unsigned y, unsigned z,
-                  unsigned lane, unsigned tap = 0, unsigned sample = 0) {
+  uint64_t address(const ImageAddressing &addressing, unsigned x, unsigned y, unsigned z,
+                   unsigned lane, unsigned tap = 0, unsigned sample = 0) {
     if (!bc_) {
-      return addressing.byte_offset(x, y, z, sample);
+      return addressing.byte_address(base_, x, y, z, sample);
     }
     if (bc_->texels.size() <= tap) {
       bc_->texels.resize(tap + 1);
     }
     bc_->texels[tap][lane] = (x % 4) + (y % 4) * 4;
-    return addressing.byte_offset(x / 4, y / 4, z);
+    return addressing.byte_address(base_, x / 4, y / 4, z);
   }
 
   const ImageAddressing *get(uint32_t level) {
@@ -562,7 +562,7 @@ inline util::Result prepare_image_access(Wavefront &wf, VectorMemState &state,
         }
         auto &tap = state.image_sample->taps[i];
         tap.addresses[lane] = addr_calc::buffer_virtual_address(
-            resource.base + addressing->byte_offset(x, y, slice, sample + i));
+            addressing->byte_address(resource.base, x, y, slice, sample + i));
         tap.lane_mask |= uint64_t{1} << lane;
         state.lane_mask |= uint64_t{1} << lane;
       }
@@ -575,8 +575,7 @@ inline util::Result prepare_image_access(Wavefront &wf, VectorMemState &state,
         if (!addresses.contains(*addressing, x + pixel, y, slice)) {
           continue;
         }
-        const uint64_t base =
-            resource.base + addresses.offset(*addressing, x + pixel, y, slice, lane, pixel);
+        const uint64_t base = addresses.address(*addressing, x + pixel, y, slice, lane, pixel);
         for (unsigned word = 0; word < taps_per_pixel; ++word) {
           const unsigned index = pixel * taps_per_pixel + word;
           if (!(fields.dmask & (local_mask << (index * transfer.slots_per_texel)))) {
@@ -589,8 +588,8 @@ inline util::Result prepare_image_access(Wavefront &wf, VectorMemState &state,
         }
       }
     } else {
-      const uint64_t offset = addresses.offset(*addressing, x, y, slice, lane, 0, sample);
-      state.per_lane_addr[lane] = addr_calc::buffer_virtual_address(resource.base + offset);
+      const uint64_t address = addresses.address(*addressing, x, y, slice, lane, 0, sample);
+      state.per_lane_addr[lane] = addr_calc::buffer_virtual_address(address);
       state.lane_mask |= uint64_t{1} << lane;
     }
   }

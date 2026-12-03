@@ -16,8 +16,8 @@
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/prepared_canonical_writeback.h"
 #include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
-#include "rocjitsu/vm/fabric_backing.h"
 #include "rocjitsu/vm/soc.h"
+#include "simdojo/components/retained_memory_range.h"
 #include "simdojo/sim/exec_mode.h"
 #include "util/diagnostic.h"
 
@@ -234,7 +234,7 @@ public:
   }
 };
 
-class PreparedBackingOwner final : public FabricBacking::Owner {
+class PreparedBackingOwner final : public simdojo::BackingRangeAccess {
 public:
   static constexpr uint64_t kBaseOffset = 0x2000;
   static constexpr uint64_t kBackingId = 57;
@@ -282,15 +282,15 @@ public:
 
   static PreparedCanonicalWriteback make(
       uint64_t address, size_t extent, uint32_t vmid, uint64_t cache_identity, uint64_t generation,
-      FabricBacking backing,
+      simdojo::RetainedMemoryRange backing,
       std::shared_ptr<VmTransferEffectGate> gate = std::make_shared<VmTransferEffectGate>(),
       std::function<void()> release = [] {}, std::span<std::byte> direct_bytes = {}) {
     std::vector<PreparedCanonicalWriteback::Entry> entries;
     entries.emplace_back(
         address, extent, vmid,
         VmCacheNamespace{.address_space = {.slot = 1, .generation = 1}, .translation_epoch = 1},
-        cache_identity, generation, backing.backing_id(), backing.offset(), std::move(backing),
-        direct_bytes);
+        cache_identity, generation, backing.backing_id(), backing.backing_offset(),
+        std::move(backing), direct_bytes);
     return PreparedCanonicalWriteback(std::move(entries), MemoryIngressPermit(std::move(release)),
                                       std::move(gate));
   }
@@ -2027,7 +2027,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedSingleL2RunCommitsBeforeLeaseEpochs)
         EXPECT_EQ(line_size, L2Cache::LINE_SIZE);
         return PreparedCanonicalWritebackTestAccess::make(
             kAddress, dirty.size(), kVmid, kIdentity, kGeneration,
-            rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()));
+            simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size()));
       }));
   ASSERT_EQ(leases.size(), 1u);
   EXPECT_EQ(resolver_calls, 1u);
@@ -2074,7 +2074,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedCompleteGrantWithWrongIdentityIsTerm
           ++resolver_calls;
           return PreparedCanonicalWritebackTestAccess::make(
               address, line_size, kVmid, kIdentity + 1, kGeneration,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, line_size));
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, line_size));
         });
   });
   EXPECT_EQ(resolver_calls, 1u);
@@ -2189,7 +2189,7 @@ TEST(DeviceCacheCoherenceTest, CheckedGroupPreparedFailurePreservesDirtyState) {
     const auto resolve = [&](uint32_t, uint32_t, uint64_t address, size_t size) {
       return PreparedCanonicalWritebackTestAccess::make(
           address, size, kVmid, 101, failure == 0 ? 24 : 23,
-          rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, size), gate);
+          simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, size), gate);
     };
     EXPECT_TRUE(DeviceCacheCoherence::acquire_cache_maintenance_group(
                     domains, DeviceCacheOperation::WritebackInvalidate, resolve, emit_error)
@@ -2200,7 +2200,7 @@ TEST(DeviceCacheCoherenceTest, CheckedGroupPreparedFailurePreservesDirtyState) {
   const auto unavailable = [&](uint32_t, uint32_t, uint64_t address, size_t size) {
     return PreparedCanonicalWritebackTestAccess::make(
         address, size, kVmid, 101, 23,
-        rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, size), nullptr);
+        simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, size), nullptr);
   };
   const std::string terminal_diagnostic(diagnostic.message());
   auto retry = DeviceCacheCoherence::acquire_cache_maintenance_group(
@@ -2219,7 +2219,8 @@ TEST(DeviceCacheCoherenceTest, CheckedGroupPreparedFailurePreservesDirtyState) {
     L2CacheTestAccess::replace_prepared_dirty_line_bytes(l2, kAddress, changed, kVmid);
     return PreparedCanonicalWritebackTestAccess::make(
         address, size, kVmid, 101, 23,
-        rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, size), changing_gate);
+        simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, size),
+        changing_gate);
   };
   auto changed = DeviceCacheCoherence::acquire_cache_maintenance_group(
       domains, DeviceCacheOperation::WritebackInvalidate, changed_snapshot, emit_error);
@@ -2238,7 +2239,7 @@ TEST(DeviceCacheCoherenceTest, CheckedGroupPreparedFailurePreservesDirtyState) {
   const auto resolve = [&](uint32_t, uint32_t, uint64_t address, size_t size) {
     return PreparedCanonicalWritebackTestAccess::make(
         address, size, kVmid, 101, 23,
-        rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, size), gate);
+        simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, size), gate);
   };
   auto leases = DeviceCacheCoherence::acquire_cache_maintenance_group(
       domains, DeviceCacheOperation::WritebackInvalidate, resolve, emit_error);
@@ -2288,7 +2289,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRevokedGateRetainsDirtyL2Run) {
         [&](uint32_t, uint32_t, uint64_t, size_t) {
           return PreparedCanonicalWritebackTestAccess::make(
               kAddress, dirty.size(), kVmid, kIdentity, kGeneration,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()),
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size()),
               gate);
         });
   });
@@ -2326,7 +2327,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedFailedBackingRetainsDirtyL2Run) {
   const auto resolve = [&](uint32_t, uint32_t, uint64_t, size_t) {
     return PreparedCanonicalWritebackTestAccess::make(
         kAddress, dirty.size(), kVmid, kIdentity, kGeneration,
-        rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()));
+        simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size()));
   };
   expect_terminal_maintenance_failure([&] {
     return DeviceCacheCoherence::acquire_cache_maintenance_group(
@@ -2379,7 +2380,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedDirectViewCommitsTwoDisjointL2Runs) 
         EXPECT_EQ(line_size, L2Cache::LINE_SIZE);
         return PreparedCanonicalWritebackTestAccess::make(
             kAddress, dirty.size(), kVmid, 101, 23,
-            rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()),
+            simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size()),
             std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [] {},
             std::span<std::byte>(owner->bytes_).first(dirty.size()));
       }));
@@ -2430,7 +2431,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedFallibleOwnerRejectsTwoRunsBeforeAny
           ++resolver_calls;
           return PreparedCanonicalWritebackTestAccess::make(
               kAddress, dirty.size(), kVmid, 101, 23,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()));
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size()));
         });
     EXPECT_TRUE(leases.failed());
   }
@@ -2491,8 +2492,8 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedTwoLinesAcrossDomainsRetainEveryPerm
         const size_t backing_offset = first ? 0 : L2Cache::LINE_SIZE;
         return PreparedCanonicalWritebackTestAccess::make(
             address, line_size, kVmid, first ? 101 : 102, first ? 23 : 24,
-            rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset + backing_offset,
-                                    line_size),
+            simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset + backing_offset,
+                                         line_size),
             std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(),
             [&] {
               ++permit_releases;
@@ -2557,7 +2558,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedSameLineMemorySidePrecedesL2Overlay)
         EXPECT_EQ(line_size, L2Cache::LINE_SIZE);
         return PreparedCanonicalWritebackTestAccess::make(
             kAddress, line_size, kVmid, 101, 23,
-            rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, line_size),
+            simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, line_size),
             std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [] {},
             std::span<std::byte>(owner->bytes_).first(line_size));
       }));
@@ -2619,7 +2620,7 @@ void check_group_prepared_rejects_distinct_va_canonical_overlap(bool separate_do
             EXPECT_EQ(vmid, kVmid);
             return PreparedCanonicalWritebackTestAccess::make(
                 address, line_size, kVmid, first ? 101 : 102, first ? 23 : 24,
-                rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, line_size),
+                simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, line_size),
                 std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [] {},
                 std::span<std::byte>(owner->bytes_).first(line_size));
           });
@@ -2640,6 +2641,69 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRejectsDistinctVaCanonicalOverlapInO
 
 TEST(DeviceCacheCoherenceTest, GroupPreparedRejectsDistinctVaCanonicalOverlapAcrossDomains) {
   check_group_prepared_rejects_distinct_va_canonical_overlap(true);
+}
+
+TEST(DeviceCacheCoherenceTest, PendingPeerFillBelongsToOneRequesterRead) {
+  using rocjitsu::amdgpu::DeviceCacheCoherence;
+  using rocjitsu::amdgpu::DeviceCacheOperation;
+  auto requester = std::make_shared<DeviceCacheCoherence>();
+  DeviceCacheCoherence other;
+  constexpr uint64_t backing_id = 7;
+  constexpr uint64_t offset = L2Cache::LINE_SIZE - 4;
+  constexpr size_t bytes = 4;
+
+  auto leases = complete_maintenance(DeviceCacheCoherence::acquire_cache_maintenance_group(
+      std::array{requester}, DeviceCacheOperation::Invalidate));
+  ASSERT_EQ(leases.size(), 1u);
+  EXPECT_FALSE(other.register_peer_fill(leases, backing_id, offset, bytes));
+  EXPECT_FALSE(requester->register_peer_fill(leases, backing_id, offset, bytes + 1));
+  auto fill = requester->register_peer_fill(leases, backing_id, offset, bytes);
+  ASSERT_TRUE(fill);
+  auto sibling = requester->register_peer_fill(leases, backing_id, offset, bytes);
+  ASSERT_TRUE(sibling);
+  leases.clear();
+
+  EXPECT_FALSE(other.try_begin_peer_fill(*fill, backing_id, offset, bytes));
+  EXPECT_FALSE(requester->try_begin_peer_fill(*fill, backing_id + 1, offset, bytes));
+  EXPECT_FALSE(requester->try_begin_peer_fill(*fill, backing_id, offset - 1, bytes));
+  EXPECT_FALSE(requester->try_begin_peer_fill(*fill, backing_id, offset, bytes - 1));
+  EXPECT_TRUE(requester->try_begin_peer_fill(*fill, backing_id, offset, bytes));
+  EXPECT_FALSE(requester->try_begin_peer_fill(*fill, backing_id, offset, bytes));
+
+  {
+    auto maintenance = requester->acquire_cache_maintenance(DeviceCacheOperation::Invalidate);
+    ASSERT_TRUE(maintenance.succeeded());
+  }
+  EXPECT_FALSE(requester->try_begin_peer_fill(*sibling, backing_id, offset, bytes));
+}
+
+TEST(DeviceCacheCoherenceTest, PeerAliasMaintenanceInvalidatesTheSampledBackingLine) {
+  using namespace rocjitsu::amdgpu;
+  auto requester = std::make_shared<DeviceCacheCoherence>();
+  auto owner = std::make_shared<DeviceCacheCoherence>();
+  const std::array domains{DeviceCacheDomain{requester, 11}, DeviceCacheDomain{owner, 12}};
+  const std::array aliases{
+      DeviceCacheAliasScope{domains[1], 73, 0x1000, L2Cache::LINE_SIZE, 23, 101, 7, 0}};
+  auto leases = complete_maintenance(DeviceCacheCoherence::acquire_cache_maintenance_group(
+      std::array{requester}, DeviceCacheOperation::Invalidate));
+  ASSERT_EQ(leases.size(), 1u);
+  auto same_line = requester->register_peer_fill(leases, 7, 12, 4);
+  auto next_line = requester->register_peer_fill(leases, 7, L2Cache::LINE_SIZE, 4);
+  auto other_backing = requester->register_peer_fill(leases, 8, 12, 4);
+  ASSERT_TRUE(same_line && next_line && other_backing);
+  leases.clear();
+
+  auto selected = complete_maintenance(DeviceCacheCoherence::acquire_scoped_alias_maintenance_group(
+      domains, aliases, [](uint32_t, uint32_t, uint64_t, size_t) {
+        ADD_FAILURE() << "empty caches have no dirty lines to resolve";
+        return PreparedCanonicalWritebackTestAccess::rejected();
+      }));
+  ASSERT_EQ(selected.size(), 2u);
+  selected.clear();
+
+  EXPECT_FALSE(requester->try_begin_peer_fill(*same_line, 7, 12, 4));
+  EXPECT_TRUE(requester->try_begin_peer_fill(*next_line, 7, L2Cache::LINE_SIZE, 4));
+  EXPECT_TRUE(requester->try_begin_peer_fill(*other_backing, 8, 12, 4));
 }
 
 TEST(DeviceCacheCoherenceTest, ScopedInvalidatesSelectedCleanLineWithoutEpoch) {
@@ -3189,7 +3253,7 @@ TEST(DeviceCacheCoherenceTest, ScopedWritebackPreservesOtherDirtyMemorySideDomai
         const size_t offset = selected ? 0 : L2Cache::LINE_SIZE;
         return PreparedCanonicalWritebackTestAccess::make(
             address, size, kVmid, selected ? 101 : 102, selected ? 23 : 24,
-            rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset + offset, size),
+            simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset + offset, size),
             std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [&] { ++permit_releases; });
       }));
   ASSERT_EQ(leases.size(), 2u);
@@ -3251,7 +3315,7 @@ TEST(DeviceCacheCoherenceTest, ScopedRefusesUnresolvedOrphanDirtyWitnessBeforeWr
           EXPECT_EQ(address, kSelectedAddress);
           return PreparedCanonicalWritebackTestAccess::make(
               address, size, kVmid, 101, 23,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, size),
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, size),
               std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [] {},
               std::span<std::byte>(owner->bytes_).first(size));
         });
@@ -3304,7 +3368,7 @@ TEST(DeviceCacheCoherenceTest, ScopedRejectsOverlappingUnselectedDirtyAlias) {
           const bool selected = address == kSelectedAddress;
           return PreparedCanonicalWritebackTestAccess::make(
               address, size, kVmid, selected ? 101 : 102, selected ? 23 : 24,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, size),
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, size),
               std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [] {},
               std::span<std::byte>(owner->bytes_).first(size));
         });
@@ -3482,7 +3546,7 @@ TEST(DeviceCacheCoherenceTest, ScopedWitnessChecksSelectedBackingAndScopeConflic
           [&](uint32_t, uint32_t, uint64_t address, size_t size) {
             return PreparedCanonicalWritebackTestAccess::make(
                 address, size, kVmid, 101, 23,
-                rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, size),
+                simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, size),
                 std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [] {},
                 std::span<std::byte>(owner->bytes_).first(size));
           },
@@ -3510,7 +3574,7 @@ TEST(DeviceCacheCoherenceTest, ScopedWitnessChecksSelectedBackingAndScopeConflic
         [&](uint32_t, uint32_t, uint64_t address, size_t size) {
           return PreparedCanonicalWritebackTestAccess::make(
               address, size, kVmid, 101, 23,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, size),
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, size),
               std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [] {},
               std::span<std::byte>(owner->bytes_).first(size));
         },
@@ -3526,7 +3590,7 @@ TEST(DeviceCacheCoherenceTest, ScopedWitnessChecksSelectedBackingAndScopeConflic
       [&](uint32_t, uint32_t, uint64_t address, size_t size) {
         return PreparedCanonicalWritebackTestAccess::make(
             address, size, kVmid, 101, 23,
-            rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, size),
+            simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, size),
             std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [] {},
             std::span<std::byte>(owner->bytes_).first(size));
       },
@@ -3588,8 +3652,8 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRevokedSecondGateRetainsDirtyBatch) 
     const size_t backing_offset = first ? 0 : L2Cache::LINE_SIZE;
     return PreparedCanonicalWritebackTestAccess::make(
         address, line_size, kVmid, first ? 101 : 102, first ? 23 : 24,
-        rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset + backing_offset,
-                                line_size),
+        simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset + backing_offset,
+                                     line_size),
         first ? first_gate : second_gate, [] {},
         std::span<std::byte>(owner->bytes_).subspan(backing_offset, line_size));
   };
@@ -3620,8 +3684,8 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRevokedSecondGateRetainsDirtyBatch) 
               const size_t backing_offset = first ? 0 : L2Cache::LINE_SIZE;
               return PreparedCanonicalWritebackTestAccess::make(
                   address, line_size, kVmid, first ? 101 : 102, first ? 23 : 24,
-                  rocjitsu::FabricBacking(
-                      owner, 1, PreparedBackingOwner::kBaseOffset + backing_offset, line_size),
+                  simdojo::RetainedMemoryRange(
+                      owner, PreparedBackingOwner::kBaseOffset + backing_offset, line_size),
                   std::make_shared<VmTransferEffectGate>(), [] {},
                   std::span<std::byte>(owner->bytes_).subspan(backing_offset, line_size));
             }));
@@ -3673,7 +3737,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRejectsMixedVmidZeroWriterBeforeAnyW
           ++resolver_calls;
           return PreparedCanonicalWritebackTestAccess::make(
               kAddress, dirty.size(), kVmid, 101, 23,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()));
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size()));
         });
     ASSERT_TRUE(leases.succeeded());
     EXPECT_EQ(leases.value().outcome, rocjitsu::amdgpu::CacheMaintenanceOutcome::Retry);
@@ -3723,8 +3787,8 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRejectsReboundDirtyTagDuringResolver
                                                         kNewIdentity, kGeneration);
           return PreparedCanonicalWritebackTestAccess::make(
               kAddress, old_dirty.size(), kVmid, kOldIdentity, kGeneration,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset,
-                                      old_dirty.size()));
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset,
+                                           old_dirty.size()));
         });
     ASSERT_TRUE(leases.succeeded());
     EXPECT_EQ(leases.value().outcome, rocjitsu::amdgpu::CacheMaintenanceOutcome::Retry);
@@ -3743,8 +3807,8 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRejectsReboundDirtyTagDuringResolver
             [&](uint32_t, uint32_t, uint64_t, size_t) {
               return PreparedCanonicalWritebackTestAccess::make(
                   kAddress, old_dirty.size(), kVmid, kNewIdentity, kGeneration,
-                  rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset,
-                                          old_dirty.size()));
+                  simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset,
+                                               old_dirty.size()));
             }));
   }
   EXPECT_EQ(owner->write_attempts, 1u);
@@ -3803,8 +3867,8 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRejectsOtherLineByteChangeDuringBatc
           const size_t backing_offset = first ? 0 : L2Cache::LINE_SIZE;
           return PreparedCanonicalWritebackTestAccess::make(
               address, line_size, kVmid, first ? 101 : 102, first ? 23 : 24,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset + backing_offset,
-                                      line_size),
+              simdojo::RetainedMemoryRange(
+                  owner, PreparedBackingOwner::kBaseOffset + backing_offset, line_size),
               std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [] {},
               std::span<std::byte>(owner->bytes_).subspan(backing_offset, line_size));
         });
@@ -3868,7 +3932,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedVmRebindDuringResolverRevokesTwoRunB
           }
           return PreparedCanonicalWritebackTestAccess::make(
               kAddress, line_size, kVmid, old_access->cache_identity(), 23,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, line_size),
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, line_size),
               old_access->retain_effect_gate(), [] {},
               std::span<std::byte>(owner->bytes_).first(line_size));
         });
@@ -3922,7 +3986,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRejectsEpochChangeDuringResolver) {
               L2CacheTestAccess::dirty_byte_without_epoch_reconciliation(l2, kAddress, kVmid, 8));
           return PreparedCanonicalWritebackTestAccess::make(
               kAddress, dirty.size(), kVmid, kIdentity, kGeneration,
-              rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()));
+              simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size()));
         });
     ASSERT_TRUE(leases.succeeded());
     EXPECT_EQ(leases.value().outcome, rocjitsu::amdgpu::CacheMaintenanceOutcome::Retry);
@@ -3965,7 +4029,7 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedPermitOutlivesAllDomainLeases) {
       [&](uint32_t, uint32_t, uint64_t, size_t) {
         return PreparedCanonicalWritebackTestAccess::make(
             kAddress, dirty.size(), kVmid, 101, 23,
-            rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()),
+            simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size()),
             std::make_shared<rocjitsu::amdgpu::VmTransferEffectGate>(), [&] {
               ++permit_releases;
               cache_locks_released_on_permit =
@@ -4977,6 +5041,43 @@ TEST_F(VectorRamBatchTest, SwizzledMasksDuplicatesAndBoundariesMatchOrdinaryStor
   }
 }
 
+TEST_F(VectorRamBatchTest, AliasedReaderObservesWholeVectorStoresWithinABatch) {
+  constexpr uint64_t kAlias = kBase + 8192;
+  constexpr uint32_t kRounds = 4096;
+  backing_.fill(0);
+  map(Owner::Application, Mtype::RW);
+  process_.map_pages(kAlias, backing_.data(), backing_.size(), Mtype::UC, Owner::Application);
+  const auto reader = vm_.snapshot(address_space_);
+  ASSERT_TRUE(reader);
+
+  std::barrier start(2);
+  std::thread producer([&] {
+    const rocjitsu::amdgpu::GpuVmAccessBatchGuard batch;
+    const uint64_t addrs[] = {kBase};
+    std::array<uint32_t, 4> words;
+    start.arrive_and_wait();
+    for (uint32_t i = 1; i <= kRounds; ++i) {
+      words.fill(i);
+      ASSERT_EQ(vector_.store(addrs, /*lane_mask=*/1, sizeof(uint32_t), words.size(),
+                              reinterpret_cast<const uint8_t *>(words.data()), Mtype::RW,
+                              /*non_temporal=*/false, /*wf_size=*/1, kVmid),
+                Outcome::Complete);
+    }
+  });
+  start.arrive_and_wait();
+  std::array<uint32_t, 4> observed{};
+  for (uint32_t i = 0; i < kRounds; ++i) {
+    if (reader->read(kAlias, std::as_writable_bytes(std::span(observed))) != Outcome::Complete ||
+        !std::ranges::all_of(observed, [&](uint32_t value) { return value == observed.front(); })) {
+      ADD_FAILURE() << "incomplete or torn vector store";
+      break;
+    }
+  }
+  producer.join();
+  ASSERT_EQ(reader->read(kAlias, std::as_writable_bytes(std::span(observed))), Outcome::Complete);
+  EXPECT_TRUE(std::ranges::all_of(observed, [](uint32_t value) { return value == kRounds; }));
+}
+
 TEST_F(VectorRamBatchTest, DirectBatchKeepsDuplicateOrderCountersAndAliasVisibility) {
   for (const Mtype policy : {Mtype::UC, Mtype::CC, Mtype::RW}) {
     map(Owner::DriverSealedRam, Mtype::RW);
@@ -5794,6 +5895,55 @@ TEST_F(LegacySubPageCacheTest, ScalarAccessCachesOnlyAccessibleBytesOfIncomplete
   EXPECT_EQ(backing_, before_invalid_store);
 }
 
+TEST_F(L1CacheMtypeTest, WideScalarLoadFillsMissingWordsUnderLocalGrant) {
+  using namespace rocjitsu::amdgpu;
+  std::array<uint32_t, 16> expected{};
+  for (uint32_t i = 0; i < expected.size(); ++i) {
+    expected[i] = 100 + i;
+  }
+  std::memcpy(first_page_.data(), expected.data(), sizeof(expected));
+  process_.map_pages(kBase, first_page_.data(), first_page_.size(), Mtype::RW);
+  address_space_ = legacy_vm_.register_address_space(
+      kVmid, {.page_table = &process_.page_table_,
+              .page_table_mutex = &process_.page_table_mutex_,
+              .page_table_generation = process_.page_table_generation(),
+              .request_mutex = process_.page_table_request_mutex(),
+              .mutation_epoch = process_.page_table_mutation_epoch(),
+              .page_table_cache_state = process_.page_table_cache_state(),
+              .local_grant_epoch = std::make_shared<std::atomic<uint64_t>>(1),
+              .local_grant = [](uint64_t, size_t) {
+                return VmLocalGrant{kBase, kBase + GpuMemory::PAGE_SIZE, 1};
+              }});
+  ASSERT_TRUE(address_space_);
+  auto access = gpu_vm_.snapshot_vmid(kVmid);
+  ASSERT_TRUE(access);
+  ASSERT_TRUE(access->local_grant_view(kBase, L1ScalarCache::CacheStore::LINE_SIZE));
+  l2_.set_backing_memory(&memory_);
+  l2_.set_gpu_vm(&gpu_vm_);
+  L1ScalarCache l1(&l2_);
+  l1.set_gpu_vm(&gpu_vm_);
+
+  // The write-through store makes only the first dword valid in scalar L1.
+  expected.front() = kFirstReplacement;
+  ASSERT_EQ(l1.store(kBase, 1, expected.data(), kVmid), VmAccessOutcome::Complete);
+  std::array<uint32_t, 16> observed{};
+  ASSERT_EQ(l1.load(kBase, observed.size(), observed.data(), kVmid), VmAccessOutcome::Complete);
+  ASSERT_EQ(observed, expected);
+
+  auto newer = expected;
+  newer.fill(kSecondReplacement);
+  ASSERT_EQ(l2_.write(kBase, reinterpret_cast<const uint8_t *>(newer.data()), sizeof(newer),
+                      Mtype::RW, kVmid),
+            VmAccessOutcome::Complete);
+  observed.fill(0);
+  ASSERT_EQ(l1.load(kBase, observed.size(), observed.data(), kVmid), VmAccessOutcome::Complete);
+  EXPECT_EQ(observed, expected);
+  ASSERT_EQ(l1.load(kBase, observed.size(), observed.data(), kVmid, /*allow_private_batch=*/false,
+                    Mtype::RW, /*force_l1_bypass=*/true),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(observed, newer);
+}
+
 TEST_F(L1CacheMtypeTest, ScalarLoadKeepsPageSpecificMtypeAcrossBoundary) {
   write_words(kFirst, kSecond);
   map_pages(Mtype::RW, Mtype::UC);
@@ -6096,6 +6246,40 @@ TEST_F(L1CacheMtypeTest, ScalarStoreKeepsPageSpecificMtypeAcrossBoundary) {
 
   EXPECT_EQ(read_words(), kValues);
   EXPECT_EQ(l2_.backing_read_transactions(), 0u);
+}
+
+TEST_F(L1CacheMtypeTest, VectorStoresRefreshTheBackingAfterVmidReuseInOneBatch) {
+  using Outcome = rocjitsu::amdgpu::VmAccessOutcome;
+  map_pages(Mtype::RW, Mtype::RW);
+  L1VectorCache l1(&l2_);
+  l1.set_gpu_vm(&gpu_vm_);
+  const uint64_t addrs[] = {kBase};
+  std::array<uint8_t, 16> data;
+  const auto store = [&] {
+    return l1.store(addrs, /*lane_mask=*/1, sizeof(uint32_t), /*num_elems=*/4, data.data(),
+                    Mtype::RW, /*non_temporal=*/false, /*wf_size=*/1, kVmid);
+  };
+
+  std::array<uint8_t, GpuMemory::PAGE_SIZE> replacement_page{};
+  rocjitsu::KfdProcess replacement(kVmid);
+  replacement.map_pages(kBase, replacement_page.data(), replacement_page.size(), Mtype::RW);
+  rocjitsu::amdgpu::GpuVmAccessBatchGuard batch;
+  data.fill(0x55);
+  ASSERT_EQ(store(), Outcome::Complete);
+  ASSERT_TRUE(std::ranges::equal(std::span(first_page_).first(data.size()), data));
+  const std::array<uint8_t, GpuMemory::PAGE_SIZE> original = first_page_;
+  ASSERT_TRUE(legacy_vm_.unregister_vmid(kVmid));
+  data.fill(0xaa);
+  EXPECT_EQ(store(), Outcome::Faulted);
+  address_space_ = legacy_vm_.register_address_space(
+      kVmid, &replacement.page_table_, &replacement.page_table_mutex_,
+      replacement.page_table_generation(), replacement.page_table_request_mutex());
+  ASSERT_TRUE(address_space_);
+  ASSERT_EQ(store(), Outcome::Complete);
+  EXPECT_EQ(first_page_, original);
+  EXPECT_TRUE(std::ranges::equal(std::span(replacement_page).first(data.size()), data));
+  EXPECT_EQ(replacement_page[data.size()], 0);
+  EXPECT_TRUE(legacy_vm_.unregister_vmid(kVmid));
 }
 
 TEST_F(L1CacheMtypeTest, VectorStoreKeepsPageSpecificMtypeAcrossBoundary) {
@@ -8217,7 +8401,7 @@ TEST(L2CacheTest, PreparedCanonicalPrewritePublishesOnlyCommittedDirtySiblings) 
 
   auto owner = std::make_shared<PreparedBackingOwner>();
   owner->fail_on_attempt = 2;
-  rocjitsu::FabricBacking backing(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size());
+  simdojo::RetainedMemoryRange backing(owner, PreparedBackingOwner::kBaseOffset, dirty.size());
   const auto prepared = PreparedCanonicalWritebackTestAccess::make(kAddress, dirty.size(), kVmid,
                                                                    kIdentity, kGeneration, backing);
   ASSERT_TRUE(prepared);
@@ -8254,7 +8438,7 @@ TEST(L2CacheTest, MovedFromPreparedCanonicalWritebackCannotAuthorizeEmptyRange) 
   auto owner = std::make_shared<PreparedBackingOwner>();
   PreparedCanonicalWriteback prepared = PreparedCanonicalWritebackTestAccess::make(
       kAddress, L2Cache::LINE_SIZE, kVmid, 101, 23,
-      rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, L2Cache::LINE_SIZE));
+      simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, L2Cache::LINE_SIZE));
   ASSERT_TRUE(prepared);
   PreparedCanonicalWriteback retained = std::move(prepared);
   EXPECT_EQ(prepared.outcome(), VmAccessOutcome::Unavailable);
@@ -8287,7 +8471,7 @@ TEST(L2CacheTest, PreparedCanonicalPrewriteRefusedGateAndReusedVmidRetainDirtyBy
   auto old_gate = std::make_shared<VmTransferEffectGate>();
   const auto old_prepared = PreparedCanonicalWritebackTestAccess::make(
       kAddress, dirty.size(), kVmid, kIdentity, kGeneration,
-      rocjitsu::FabricBacking(old_owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()),
+      simdojo::RetainedMemoryRange(old_owner, PreparedBackingOwner::kBaseOffset, dirty.size()),
       old_gate);
   ASSERT_TRUE(old_prepared);
   old_gate->revoke();
@@ -8299,7 +8483,7 @@ TEST(L2CacheTest, PreparedCanonicalPrewriteRefusedGateAndReusedVmidRetainDirtyBy
   auto new_owner = std::make_shared<PreparedBackingOwner>();
   const auto new_prepared = PreparedCanonicalWritebackTestAccess::make(
       kAddress, dirty.size(), kVmid, kIdentity + 1, kGeneration,
-      rocjitsu::FabricBacking(new_owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()));
+      simdojo::RetainedMemoryRange(new_owner, PreparedBackingOwner::kBaseOffset, dirty.size()));
   ASSERT_TRUE(new_prepared);
   EXPECT_EQ(l2.flush_range_before_external_write(kAddress + 32, 4, kVmid, new_prepared),
             VmAccessOutcome::Unavailable);
@@ -8326,7 +8510,7 @@ TEST(MemorySideCacheTest, PreparedCanonicalPrewriteRequiresWholeLineAndRetries) 
   auto owner = std::make_shared<PreparedBackingOwner>();
   const auto partial = PreparedCanonicalWritebackTestAccess::make(
       kAddress, dirty.size() / 2, kVmid, kIdentity, kGeneration,
-      rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size() / 2));
+      simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size() / 2));
   ASSERT_TRUE(partial);
   EXPECT_EQ(cache.flush_range(kAddress + 32, 4, kVmid, partial), VmAccessOutcome::Unavailable);
   EXPECT_EQ(owner->write_attempts, 0u);
@@ -8334,7 +8518,7 @@ TEST(MemorySideCacheTest, PreparedCanonicalPrewriteRequiresWholeLineAndRetries) 
 
   const auto complete = PreparedCanonicalWritebackTestAccess::make(
       kAddress, dirty.size(), kVmid, kIdentity, kGeneration,
-      rocjitsu::FabricBacking(owner, 1, PreparedBackingOwner::kBaseOffset, dirty.size()));
+      simdojo::RetainedMemoryRange(owner, PreparedBackingOwner::kBaseOffset, dirty.size()));
   ASSERT_TRUE(complete);
   MemorySideCacheTestAccess::set_byte_valid(cache, kAddress, kVmid, 16, false);
   EXPECT_EQ(cache.flush_range(kAddress + 32, 4, kVmid, complete), VmAccessOutcome::Unavailable);

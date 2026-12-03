@@ -5608,10 +5608,14 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
           drm_file, *static_cast<drm_syncobj_transfer *>(arg)));
     }
     if (type == kDrmIoctlType && nr == kDrmIoctlNrVersion && arg) {
+      // Simulated GEM provides the zero-filled VRAM guaranteed by DRM 3.59.
+      constexpr int kSimulatedDrmVersionMajor = 3;
+      constexpr int kSimulatedDrmVersionMinor = 59;
+      constexpr int kSimulatedDrmVersionPatchlevel = 0;
       auto *ver = static_cast<drm_version *>(arg);
-      ver->version_major = 3;
-      ver->version_minor = 57;
-      ver->version_patchlevel = 0;
+      ver->version_major = kSimulatedDrmVersionMajor;
+      ver->version_minor = kSimulatedDrmVersionMinor;
+      ver->version_patchlevel = kSimulatedDrmVersionPatchlevel;
       static constexpr const char drv_name[] = "amdgpu";
       constexpr size_t kNameStrLen = sizeof(drv_name) - 1;
       // Mirror the kernel's drm_version contract: copy at most the caller's

@@ -10,7 +10,7 @@ without a GPU or a profile.
 from collections import defaultdict
 from dataclasses import dataclass
 from io import StringIO
-from typing import Any, Optional, Union
+from typing import Any, List, Optional, Union
 
 from rich.console import Console, Group, RenderableType
 from rich.panel import Panel
@@ -569,14 +569,14 @@ class _StallRow:
 
 def _stall_rows(
     membw: Optional[MemBwAnalysisResult], level: Optional[str]
-) -> list[_StallRow]:
-    """Active leaf bottlenecks of membw at *level*, in tree order."""
+) -> List[_StallRow]:
+    """Active leaf bottlenecks of membw at the given level, in tree order."""
     if membw is None or level is None:
         return []
-    return [
-        _StallRow(
-            f"[!] {node.label}", node.supporting[0].value if node.supporting else None
-        )
-        for node in active_leaves(membw.nodes)
-        if node.level == level
-    ]
+    rows = []
+    for node in active_leaves(membw.nodes):
+        if node.level != level:
+            continue
+        value = node.supporting[0].value if node.supporting else None
+        rows.append(_StallRow(f"[!] {node.label}", value))
+    return rows
