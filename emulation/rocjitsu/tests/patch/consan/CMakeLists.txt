@@ -635,7 +635,11 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
-                foreach(_scenario IN LISTS _uniform_store_cases)
+                foreach(
+                    _scenario
+                    IN
+                    LISTS _recording_cases _uniform_store_cases
+                )
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                         ${_scenario} ${_threads} production analysis
                     )

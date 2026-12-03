@@ -138,6 +138,29 @@ protected:
     return analyze_capture(decoded.value(), options, error_.emitter());
   }
 
+  void expect_bounded_recording_loss(uint32_t observations, uint32_t address_group_exhaustion,
+                                     uint32_t dropped_representatives) {
+    const FailureOr<LdsRaceResult> result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    EXPECT_FALSE(result.value().coverage_complete);
+    EXPECT_NE(render_analysis(result.value()).find("\"verdict\":\"no_observed_findings\""),
+              std::string::npos);
+    ASSERT_EQ(result.value().executions.size(), 1u);
+    const LdsRaceExecutionResult &execution = result.value().executions.front();
+    EXPECT_FALSE(execution.coverage_complete);
+    EXPECT_EQ(execution.valid_observations, observations);
+    EXPECT_EQ(execution.cross_wave_pairs, 0u);
+    EXPECT_EQ(execution.ordered_pairs, 0u);
+    EXPECT_EQ(execution.ordering_unresolved_pairs, 0u);
+    EXPECT_EQ(execution.collision_groups, 0u);
+    EXPECT_EQ(execution.lost_occurrences, 1u);
+    EXPECT_EQ(execution.address_group_exhaustion, address_group_exhaustion);
+    EXPECT_EQ(execution.dropped_representatives, dropped_representatives);
+    EXPECT_EQ(execution.rejected_records, 0u);
+    EXPECT_EQ(execution.integrity_events, 0u);
+    EXPECT_EQ(execution.synchronization_loss, 0u);
+  }
+
   void many_sites(uint32_t count) {
     Manifest &facts = test::manifest(capture_.header);
     facts.sites.clear();
@@ -2042,6 +2065,52 @@ TEST_F(ConSanAnalysis, ReservationLossRetainsValidFindingsButMakesCoverageIncomp
   EXPECT_EQ(result.value().cross_wave_pairs, 1u);
   EXPECT_EQ(result.value().executions.front().lost_occurrences, 1u);
   EXPECT_EQ(result.value().executions.front().valid_observations, 5u);
+}
+
+TEST_F(ConSanAnalysis, FifthWriterAddressIsMissingFromTheRetainedPairs) {
+  test::manifest(capture_.header).target = 1250;
+  capture_.executions.clear();
+  append_execution();
+  // Lane 4 wrote the reader's offset 16 after lanes 0-3 exhausted the four groups.
+  for (uint32_t group = 0; group < 4; ++group) {
+    access(0, 0, 1, 4 * group, 1u << group, group);
+  }
+  access(1, 1, 1, 16);
+  std::vector<uint8_t> &report = capture_.executions.front().report;
+  wire::write_u32(report, row(0) + wire::kRowLoss, 1);
+  wire::write_u32(report, row(0) + wire::kRowStatus,
+                  wire::kRowEntered | wire::kRowExited | wire::kRowExhausted);
+  expect_bounded_recording_loss(/*observations=*/5, /*address_group_exhaustion=*/1,
+                                /*dropped_representatives=*/0);
+}
+
+TEST_F(ConSanAnalysis, SecondWriteInTheSameLaneBankIsMissingFromTheRetainedPairs) {
+  // Both sites precede the barrier. Wave 0 wrote offsets 0 then 16 on
+  // successive trips with lane 0, so only its first write occupies the bank.
+  many_barrier_sites(2, 2);
+  Manifest &facts = test::manifest(capture_.header);
+  facts.scope = ScopeKind::NativeLdsWorkgroupBarrierLoop;
+  facts.sites[1].access = AccessKind::Read;
+  access(0, 0, 1, 0);
+  access(1, 1, 1, 16);
+  std::vector<uint8_t> &report = capture_.executions.front().report;
+  wire::write_u32(report, record(1, 1) + wire::kRecordPhase, 1);
+  wire::write_u32(report, row(0) + wire::kRowLoss, 1);
+  wire::write_u32(report, row(0) + wire::kRowStatus,
+                  wire::kRowEntered | wire::kRowExited | wire::kRowExhausted);
+  wire::write_u32(report, row(0) + wire::kRowFinalSequence, 2);
+  // The writer attempted one store each trip. The reader loaded only on trip two.
+  for (uint32_t wave : {0u, 1u}) {
+    wire::write_u32(report, row(wave) + wire::kRowFinalPhase, 2);
+    wire::write_u32(report, completion(wave) + wire::kSyncSequence, wave == 0 ? 1 : 0);
+    std::copy_n(report.begin() + completion(wave), kSyncRecordBytes,
+                report.begin() + completion(wave, 1));
+    wire::write_u32(report, completion(wave, 1) + wire::kSyncOccurrence, 2);
+    wire::write_u32(report, completion(wave, 1) + wire::kSyncPhase, 2);
+    wire::write_u32(report, completion(wave, 1) + wire::kSyncSequence, wave == 0 ? 2 : 1);
+  }
+  expect_bounded_recording_loss(/*observations=*/2, /*address_group_exhaustion=*/0,
+                                /*dropped_representatives=*/1);
 }
 
 TEST_F(ConSanAnalysis, UnalignedOperandsNeedAlignmentModeEvidenceAndCannotProduceACleanVerdict) {
