@@ -1,7 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Load memory chart layouts and check them against the format rules in README.md.
+"""Load memory chart layouts and check them against the format rules in README.md,
+and read the chart's values from its evaluated panel tables.
 
 A layout states where every block goes and how every part is drawn, so loading only
 checks the file and groups its blocks for the renderer. A layout file names each
@@ -13,7 +14,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, NoReturn, Optional, Tuple
+from typing import Any, Dict, Iterable, NoReturn, Optional, Tuple
 
 import config
 from membw_analysis.models import BOTTLENECK_LEVELS
@@ -179,6 +180,24 @@ def layout_data(gpu_arch: Optional[str]) -> Optional[Dict[str, Any]]:
     layout_json = json.loads(layout.path.read_text(encoding="utf-8"))
     layout_json["version"] = LAYOUT_VERSION
     return layout_json
+
+
+def mem_chart_values(dfs: Dict[int, Any], table_ids: Iterable[int]) -> Dict[str, Any]:
+    """Metric library id -> value of the given memory chart tables, from dfs, the
+    evaluated pandas tables by table id.
+
+    Values are as evaluated: the chart rounds each one once, for display.
+    """
+    values: Dict[str, Any] = {}
+    for table_id in table_ids:
+        table_df = dfs[table_id]
+        if (
+            not table_df.empty
+            and "Metric_ID" in table_df.columns
+            and "Value" in table_df.columns
+        ):
+            values.update(zip(table_df["Metric_ID"], table_df["Value"]))
+    return values
 
 
 def layout_files() -> list[Path]:

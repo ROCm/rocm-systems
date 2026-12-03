@@ -12,6 +12,7 @@ from membw_analysis.engine import (
     run_membw_analysis,
 )
 from membw_analysis.models import MEMBW_TABLE_IDS
+from memory_chart.loader import mem_chart_values
 from memory_chart.mem_chart_html import chart_view, mem_chart_document
 from memory_chart.units import panel_units
 from ml_api_tracing.analyze.orchestrator import (
@@ -214,7 +215,7 @@ class cli_analysis(OmniAnalyze_Base):
             table_ids = tty.mem_chart_tables(
                 args, self._runs, panel_id, panel, self._profiling_config
             )
-            values = tty.mem_chart_values(workload.dfs, table_ids)
+            values = mem_chart_values(workload.dfs, table_ids)
             if values:
                 return _MemChart(panel_id, panel, table_ids, values)
         return None
@@ -274,7 +275,7 @@ class cli_analysis(OmniAnalyze_Base):
                 name,
                 chart_view(
                     gpu_arch,
-                    tty.mem_chart_values(tables, mem_chart.table_ids),
+                    mem_chart_values(tables, mem_chart.table_ids),
                     units,
                     evaluate_membw_dfs(tables, spec, gpu_arch) if spec else None,
                 ),
