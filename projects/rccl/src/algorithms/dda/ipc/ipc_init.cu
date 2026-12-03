@@ -162,7 +162,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   const size_t epochLen = nccl_dda_detail::ddaLLEpochCount(
     kDdaNranks, nccl_dda_detail::ddaFabricMaxNBlocksForScratch(comm->cuCount, nullptr));
   uint32_t* epochDev = nullptr;
-  const bool epochOk = zeroed && barrierState != nullptr &&
+  const bool wantLL = rcclDdaIpcLLWanted(comm);
+  const bool epochOk = wantLL && zeroed && barrierState != nullptr &&
                        cudaOk(cudaMalloc(&epochDev, epochLen * sizeof(uint32_t)), "LL epoch alloc") &&
                        cudaOk(cudaMemsetAsync(epochDev, 0, epochLen * sizeof(uint32_t), zeroStream), "LL epoch memset");
   if (zeroStream != nullptr) {
@@ -221,14 +222,14 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     ATTN("DDA IPC setup failed on a rank; skipping the DDA IPC path");
     return ncclSuccess;
   }
-  if (ready == 1) {
+  if (ready == 1 && wantLL) {
     ATTN("LL epoch cells unavailable on a rank; DDA Broadcast LL disabled");
   }
 
   comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
   // The LL region above this stays free of Simple staging (dda::common::kDdaIpcLLRegionBytes).
-  comm->ddaScratchBytes = bytes - dda::common::kDdaIpcLLRegionBytes;
+  comm->ddaScratchBytes = bytes - (ready >= 2 ? dda::common::kDdaIpcLLRegionBytes : 0);
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
   comm->ddaLLEpochDev = epochDev;
@@ -336,7 +337,7 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
     delete comm->ddaIpcMemHandler;
     comm->ddaIpcMemHandler = nullptr;
   }
-  freeDdaIpcScratch(comm, comm->ddaScratch, comm->ddaScratchBytes + dda::common::kDdaIpcLLRegionBytes);
+  freeDdaIpcScratch(comm, comm->ddaScratch, DDA_IPC_BUFFER_SIZE);
   comm->ddaScratch = nullptr;
   comm->ddaScratchBytes = 0;
   return ncclSuccess;

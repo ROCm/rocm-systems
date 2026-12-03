@@ -1465,6 +1465,10 @@ inline void rcclDdaBcIpcWindowTab(const rcclArchThresholds* table, size_t* minBy
   *maxBytes = table != nullptr ? table->ddaBcIpcMaxBytes : 0;
   ddaThresholdFromEnv(rcclParamDdaBcIpcMinBytes(), minBytes);
   ddaThresholdFromEnv(rcclParamDdaBcIpcMaxBytes(), maxBytes);
+  size_t llCap = 0;
+  if (ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &llCap) && llCap > 0 && llCap >= *minBytes) {
+    *minBytes = llCap + 1;
+  }
   size_t simpleCap = 0;
   if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &simpleCap)) {
     *maxBytes = simpleCap < *minBytes ? 0 : std::min(*maxBytes, simpleCap);
@@ -2706,6 +2710,15 @@ static bool rcclDdaBcEnabled(const rcclArchThresholds* table, int nRanks) {
          (ddaTierCapFromTable(table, table->ddaLLMax, table->ddaLLMaxPerRank, ncclFuncBroadcast, nRanks) != 0 ||
           ddaTierCapFromTable(table, table->ddaLL128Max, table->ddaLL128MaxPerRank, ncclFuncBroadcast, nRanks) != 0 ||
           table->ddaBcIpcMaxBytes != 0);
+}
+
+bool rcclDdaIpcLLWanted(const ncclComm* comm) {
+  if (comm == nullptr || !rcclParamDdaEnable() || !rcclParamDdaLL() || rcclNcclAlgoEnvIsSet()) {
+    return false;
+  }
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  return rcclDdaBcEnabled(table, comm->nRanks) &&
+         rcclDdaLLThresholdTab(table, ncclFuncBroadcast, comm->nRanks) >= 16;
 }
 
 ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,

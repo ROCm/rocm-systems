@@ -11395,6 +11395,8 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950AndGfx942TablesHandIpcLLToTwoP
 
       g_loadParam = BroadcastDdaParams(-1, -1, /*ddaEnable=*/1, /*ddaBc=*/0);
       EXPECT_EQ(NCCL_ALGO_RING, BroadcastAlgo(comm, 2048));
+      EXPECT_EQ(NCCL_ALGO_RING, BroadcastAlgo(comm, kCap));
+      EXPECT_EQ(NCCL_ALGO_RING, BroadcastAlgo(comm, comm->archThresholds->ddaBcIpcMaxBytes));
       comm->ddaIpcMemHandler = nullptr;
       DeleteCommWithArch(comm);
     }
@@ -11552,6 +11554,86 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_GlobalCapBelowTwoPhaseMinimumDisable
       comm->ddaIpcMemHandler = nullptr;
       DeleteCommWithArch(comm);
     }
+  });
+}
+
+TEST(WrapMicrotestIsolated, SelectBroadcast_ExplicitLLThresholdPrecedesTwoPhase) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_ExplicitLLThresholdPrecedesTwoPhase", []() {
+    Bc2PhaseHooks hooks;
+    for (const char* arch : {"gfx942", "gfx950"}) {
+      ncclComm* comm = MakeIpcBroadcastComm(arch);
+      for (int64_t llCap : {int64_t(0), int64_t(128 * kKiB), int64_t(256 * kKiB), int64_t(kMiB),
+                           int64_t(16 * kMiB), INT64_MAX}) {
+        g_loadParam = [base = Bc2PhaseParams(-1, -1), llCap](const char* env, int64_t def) -> int64_t {
+          return std::strcmp(env, "RCCL_DDA_LL_THRESHOLD") == 0 ? llCap : base(env, def);
+        };
+        size_t minimum = 0;
+        size_t maximum = 0;
+        rcclDdaBcIpcWindow(comm, &minimum, &maximum);
+        EXPECT_EQ(std::max(comm->archThresholds->ddaBcIpcMinBytes, static_cast<size_t>(llCap) + 1), minimum);
+        EXPECT_EQ(comm->archThresholds->ddaBcIpcMaxBytes, maximum);
+        for (size_t bytes : {size_t(128 * kKiB), size_t(256 * kKiB), size_t(512 * kKiB), size_t(kMiB),
+                             size_t(kMiB + kDdaBcIpcGranuleBytes), maximum}) {
+          const int expected = bytes <= static_cast<size_t>(llCap) ? kAlgoBcLL
+                               : bytes >= minimum && bytes <= maximum ? kAlgoBcIpc : NCCL_ALGO_RING;
+          EXPECT_EQ(expected, BroadcastAlgo(comm, bytes)) << arch << " cap " << llCap << " bytes " << bytes;
+        }
+      }
+      comm->ddaIpcMemHandler = nullptr;
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_BroadcastPolicyBeforeHandlerSetup) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_BroadcastPolicyBeforeHandlerSetup", []() {
+    EXPECT_FALSE(rcclDdaIpcLLWanted(nullptr));
+    for (const char* arch : {"gfx942", "gfx950"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeBroadcastComm(arch);
+      comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+      ASSERT_EQ(nullptr, comm->ddaIpcMemHandler);
+      g_loadParam = BroadcastDdaParams(-1, -1, 1, -1);
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(-1, -1, 1, 0);
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(-1, -1, 0, 1);
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(0, -1, 1, 1);
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(15, -1, 1, 1);
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(16, -1, 1, 1);
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      const auto defaults = BroadcastDdaParams(-1, -1, 1, 1);
+      g_loadParam = [defaults](const char* name, int64_t value) {
+        return std::strcmp(name, "RCCL_DDA_LL") == 0 ? int64_t{0} : defaults(name, value);
+      };
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_NoTableNeedsBroadcastOptIn) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_NoTableNeedsBroadcastOptIn", []() {
+    ncclComm* comm = MakeBroadcastComm("gfx942");
+    g_loadParam = BroadcastDdaParams(-1, -1, 1, -1);
+    EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+    g_loadParam = BroadcastDdaParams(-1, -1, 1, 1);
+    EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+    DeleteCommWithArch(comm);
+  });
+}
+
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_AlgoOverrideDisablesReservation) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_AlgoOverrideDisablesReservation", []() {
+    SetMicroEnv("NCCL_ALGO", "Ring");
+    g_loadParam = BroadcastDdaParams(-1, -1, 1, 1);
+    ncclComm* comm = MakeBroadcastComm("gfx942");
+    comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx942", RCCL_TUNING_PARTITION_SPX);
+    EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+    DeleteCommWithArch(comm);
   });
 }
 
