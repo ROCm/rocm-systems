@@ -2333,6 +2333,11 @@
           "name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled",
           "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM",
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
+        },
+        {
+          "name": "IbTypedParam",
+          "description": "Verify net_ib typed parameters accept named values and reject out-of-range inputs",
+          "test_filter": "IbTypedParam.*"
         }
       ]
     },

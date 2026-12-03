@@ -9,16 +9,13 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 #include "common/ProcessIsolatedTestRunner.hpp"
 
 namespace RcclUnitTesting
 {
-  // NCCL_IB_* connection settings (src/transport/net_ib/connect.cc) are registered typed
-  // params: AUTO and its legacy -1 alias are named values beside a bounded range, integers
-  // outside the range or the destination type are rejected (the value falls back to the
-  // default instead of being accepted or wrapped), and booleans take TRUE/FALSE spellings.
-  // Driven through the exported ncclParam* API, so no IB device or GPU is needed.
+  // net_ib's typed settings are tested through the exported param API without an IB device or GPU.
   namespace
   {
     // Returns the ncclParamDumpAll() entry for `key` (header and "Current value" line), or "".
@@ -74,6 +71,14 @@ namespace RcclUnitTesting
         std::string fifo = DumpEntry("NCCL_IB_FIFO_TC");
         EXPECT_NE(fifo.find("set_by=Default"), std::string::npos) << fifo;
 
+        for (const char* name : {"NCCL_IB_SL", "NCCL_IB_TC"}) {
+          ASSERT_EQ(ncclParamBind(&h, name), ncclSuccess) << name;
+          ASSERT_EQ(ncclParamGetI32(h, &i32), ncclSuccess) << name;
+          EXPECT_EQ(i32, -1) << name;
+          const std::string entry = DumpEntry(name);
+          EXPECT_NE(entry.find("Current value=AUTO set_by=Default"), std::string::npos) << entry;
+        }
+
         ASSERT_EQ(ncclParamBind(&h, "NCCL_IB_RETRY_CNT"), ncclSuccess);
         ASSERT_EQ(ncclParamGetU8(h, &u8), ncclSuccess);
         EXPECT_EQ(u8, 7u) << "retry count 8 is above 7 -> default";
@@ -94,14 +99,43 @@ namespace RcclUnitTesting
         EXPECT_TRUE(b) << "boolean spelling TRUE is accepted";
       },
       {{"NCCL_IB_FIFO_TC", "256"},
+       {"NCCL_IB_SL", "16"},
+       {"NCCL_IB_TC", "256"},
        {"NCCL_IB_RETRY_CNT", "8"},
        {"NCCL_IB_TIMEOUT", "300"},
        {"NCCL_IB_QPS_PER_CONNECTION", "0"},
        {"NCCL_IB_USE_INLINE", "TRUE"}});
   }
 
-  // Control: a typed param that predates this change binds and reads its env value the
-  // same way, so a failure above is the IB settings, not the param API or the harness.
+  TEST(IbTypedParam, BooleanSettingsAcceptNamedValues)
+  {
+    RUN_ISOLATED_TEST_WITH_ENV(
+      "IbTypedParam.BooleanSettingsAcceptNamedValues",
+      []() {
+        const std::pair<const char*, bool> settings[] = {
+          {"NCCL_IB_ECE_ENABLE", false},
+          {"NCCL_GDR_FLUSH_DISABLE", true},
+          {"NCCL_IB_WARN_RAIL_LOCAL", true}};
+        for (const auto& setting : settings) {
+          SCOPED_TRACE(setting.first);
+          ncclParamHandle_t handle = nullptr;
+          bool value = !setting.second;
+          int length = 0;
+          ASSERT_EQ(ncclParamBind(&handle, setting.first), ncclSuccess);
+          ASSERT_EQ(ncclParamGet(handle, &value, sizeof(value), &length), ncclSuccess);
+          EXPECT_EQ(length, static_cast<int>(sizeof(value)));
+          EXPECT_EQ(value, setting.second);
+          const std::string entry = DumpEntry(setting.first);
+          EXPECT_NE(entry.find("set_by=EnvPlugin"), std::string::npos) << entry;
+        }
+      },
+      {{"NCCL_IB_ECE_ENABLE", "FALSE"},
+       {"NCCL_GDR_FLUSH_DISABLE", "TRUE"},
+       {"NCCL_IB_WARN_RAIL_LOCAL", "TRUE"},
+       {"NCCL_PARAM_DUMP_ALL", "TRUE"}});
+  }
+
+  // Control: a preexisting typed param uses the same API and harness.
   TEST(IbTypedParam, ControlPreexistingTypedParamBinds)
   {
     RUN_ISOLATED_TEST_WITH_ENV(
