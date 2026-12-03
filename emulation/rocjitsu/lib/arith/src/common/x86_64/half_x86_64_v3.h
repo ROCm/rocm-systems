@@ -105,4 +105,18 @@ __m256i half_narrow(__m256 value, bool saturate, unsigned rounding = 0) {
   return result;
 }
 
+// Keep finite FP32 FMA overflow distinguishable from an infinite input when
+// narrowing with FP16 saturation or toward-zero rounding.
+inline __m256 half_finite_fma_overflow(__m256 value, __m256 a, __m256 b, __m256 c) {
+  const auto magnitude = _mm256_set1_epi32(INT32_MAX);
+  const auto abs = [&](auto x) { return _mm256_and_si256(_mm256_castps_si256(x), magnitude); };
+  const auto inf = _mm256_set1_epi32(0x7f800000);
+  const auto largest = _mm256_max_epi32(abs(a), _mm256_max_epi32(abs(b), abs(c)));
+  const auto overflow =
+      _mm256_and_si256(_mm256_cmpeq_epi32(abs(value), inf), _mm256_cmpgt_epi32(inf, largest));
+  const auto limited = _mm256_or_si256(_mm256_set1_epi32(0x7f7fffff),
+                                       _mm256_andnot_si256(magnitude, _mm256_castps_si256(value)));
+  return _mm256_blendv_ps(value, _mm256_castsi256_ps(limited), _mm256_castsi256_ps(overflow));
+}
+
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

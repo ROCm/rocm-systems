@@ -83,7 +83,9 @@ TEST_P(PackedFmacConstantTest, PackedFmacDistinguishesInlineAndLiteralPairs) {
         std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
         ASSERT_NE(inst, nullptr);
         ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-        const auto expected = selector == 244 ? pack16(0x4000, 0x4000) : pack16(0x4000, 0x3c00);
+        const bool gfx10 = arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2;
+        const auto inline_pair = pack16(0x4000, gfx10 ? 0 : 0x4000);
+        const auto expected = selector == 244 ? inline_pair : pack16(0x4000, 0x3c00);
         EXPECT_EQ(cu->read_vgpr(vb + 2, 0), expected);
         EXPECT_EQ(cu->read_vgpr(vb + 2, 2), expected);
         EXPECT_EQ(cu->read_vgpr(vb + 2, 1), 0xdeadbeefu);

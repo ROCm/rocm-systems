@@ -21,7 +21,7 @@
 namespace {
 
 constexpr int kRanks = 8;
-constexpr int kOperationCount = 6;
+constexpr int kOperationCount = 7;
 constexpr int kSequenceRounds = 2;
 constexpr int kCallsPerSequence = kOperationCount * kSequenceRounds + 1;
 constexpr int kExecutions = 8;
@@ -205,6 +205,8 @@ std::array<Operation, kOperationCount> allocateOperations(bool inPlace) {
      {ncclFuncAllGather, 16384, 16384, 131072, 131072, nullptr, nullptr, nullptr, nullptr, "AG-64KiB-per-rank"},
      {ncclFuncReduceScatter, 8192, 65536, 8192, 65536, nullptr, nullptr, nullptr, nullptr, "RS-32KiB-recv-per-rank"},
      {ncclFuncAlltoAll, 1024, 8192, 8192, 8192, nullptr, nullptr, nullptr, nullptr, "A2A-4KiB-per-peer"},
+     {ncclFuncAllReduce, 524288, 524288, 524288, 524288, nullptr, nullptr, nullptr, nullptr,
+      "AR-kernel-copy-tree-2MiB-unbanked"},
      {ncclFuncAllReduce, 2097152, 2097152, 2097152, 2097152, nullptr, nullptr, nullptr, nullptr,
       "AR-tree-8MiB-unbanked"},
      {ncclFuncAllReduce, 4194304, 4194304, 4194304, 4194304, nullptr, nullptr, nullptr, nullptr, "AR-16MiB-above-bank"}}
@@ -234,7 +236,7 @@ void checkRoutes(const std::array<Operation, kOperationCount>& operations, ncclC
     BANKED_NCCL_REQUIRE(rcclGetCollImplInfo(communicator, operation.function, operation.count, ncclFloat32, ncclSum,
                                             operation.send, operation.receive, capturing, &algorithm, &protocol,
                                             &channels));
-    if (index < 5 && (algorithm != RCCL_DDA_IPC || protocol != NCCL_PROTO_SIMPLE)) {
+    if (index < 6 && (algorithm != RCCL_DDA_IPC || protocol != NCCL_PROTO_SIMPLE)) {
       std::fprintf(stderr,
                    "ROUTE rank=%d op=%s inplace=%d capture=%d actualAlgo=%d actualProto=%d channels=%d expectedAlgo=%d "
                    "expectedProto=%d\n",
@@ -376,7 +378,8 @@ void runMixedProduction(bool capturing) {
   BANKED_HIP_REQUIRE(hipStreamDestroy(stream));
   if (worldRank == 0)
     std::printf("PASS mixed production libRCCL: banking=%d calls_per_rank=%zu; actual IPC Simple selectors; per-call "
-                "bank counter; four banked operations plus unbanked tree and above-bank call; both placements; "
+                "bank counter; four banked operations plus both unbanked tree modes and an above-bank call; "
+                "both placements; "
                 "changing inputs; rotating delayed ranks; guards. Float32.\n",
                 banked, calls);
 }

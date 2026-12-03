@@ -64,11 +64,12 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
   int nRanks, int nBlocks, int selfRank, void* bootstrap, DdaKernelParams params) {
   assert(nRanks == NRANKS);
   auto selfAlloc = DeviceMailbox::mallocAndInit(nRanks, nBlocks);
-  auto& selfMboxBuf = selfAlloc.first;
   auto& selfMbox = selfAlloc.second;
-  auto memHandler = std::make_unique<ncclIpcMemHandler>(bootstrap, selfRank, nRanks);
-
-  // A failed mailbox still joins the exchange, so peers do not wait in it.
+  auto resources = std::make_unique<IpcGpuBarrierResources>();
+  resources->selfMailboxBuf = std::move(selfAlloc.first);
+  resources->ipcMemHandler = std::make_unique<ncclIpcMemHandler>(bootstrap, selfRank, nRanks);
+  auto& selfMboxBuf = resources->selfMailboxBuf;
+  auto& memHandler = resources->ipcMemHandler;
   ncclResult_t result = memHandler->addSelfDeviceMemPtr(selfMboxBuf ? selfMboxBuf->get() : nullptr);
   const ncclResult_t exchangeResult = memHandler->exchangeMemPtrs();
   if (result == ncclSuccess || result == ncclInProgress) {
@@ -78,7 +79,7 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
     if (ncclDebugNoWarn == 0) {
       INFO(NCCL_ALL, "%s:%d -> %d", __FILE__, __LINE__, result);
     }
-    return {nullptr, IpcGpuBarrier{}};
+    return {std::move(resources), IpcGpuBarrier{}};
   }
 
   std::array<DeviceMailbox, NRANKS> allMailboxes;
@@ -93,7 +94,7 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
         if (ncclDebugNoWarn == 0) {
           INFO(NCCL_ALL, "%s:%d -> %d", __FILE__, __LINE__, result);
         }
-        return {nullptr, IpcGpuBarrier{}};
+        return {std::move(resources), IpcGpuBarrier{}};
       }
       allMailboxes[i] = DeviceMailbox(nRanks, nBlocks, peerPtr);
     }
@@ -104,15 +105,13 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
   auto ctlBuf = std::make_unique<DeviceBuffer>(kIpcStagingBankCtlBytes);
   if (ctlBuf->get() == nullptr || cudaMemset(ctlBuf->get(), 0, kIpcStagingBankCtlBytes) != cudaSuccess) {
     WARN("IpcGpuBarrier::mallocAndInit: staging bank control words allocation or zero fill failed");
-    return {nullptr, IpcGpuBarrier{}};
+    return {std::move(resources), IpcGpuBarrier{}};
   }
 
   IpcGpuBarrier barrier(nRanks, nBlocks, selfRank, allMailboxes, params, static_cast<FlagType*>(ctlBuf->get()));
 
-  auto resources = std::make_unique<IpcGpuBarrierResources>();
-  resources->ipcMemHandler = std::move(memHandler);
-  resources->selfMailboxBuf = std::move(selfMboxBuf);
   resources->stagingBankCtlBuf = std::move(ctlBuf);
+  resources->initialized = true;
   return {std::move(resources), barrier};
 }
 

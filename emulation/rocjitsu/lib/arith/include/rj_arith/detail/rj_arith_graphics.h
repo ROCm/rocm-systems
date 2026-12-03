@@ -6,6 +6,7 @@
 #ifndef RJ_ARITH_GRAPHICS_H_
 #define RJ_ARITH_GRAPHICS_H_
 
+#include "image_footprint.h"
 #include "rj_arith_common.h"
 
 #include <stdint.h>
@@ -14,18 +15,145 @@
 extern "C" {
 #endif
 
+// Resolved numeric sampler controls for IMAGE_GET_LOD. Memory addressing,
+// descriptor decoding, unbound-resource handling and destination DMASK belong
+// to the caller. Mip bounds are view-relative; resident_min_lod is absolute.
+typedef struct rj_arith_image_lod_controls {
+  uint32_t extents[3], dimensions, max_anisotropy;
+  double bias, min_lod, max_lod, resident_min_lod;
+  uint32_t first_level, last_level, mip_filter, perf_mip, perf_mod;
+} rj_arith_image_lod_controls;
+
+// Return selected-mip and raw footprint LOD in two VGPRs. QUAD_INPUTS has
+// one already-captured derivative pair per four lanes, including inactive
+// helper-lane contributions. Each active quad produces one shared result.
+// The caller captures source VGPRs before the call, permitting source/destination
+// VGPR overlap. Decoded input/control records must not overlap D.
+// Extents must be positive; dimensions=1..3, anisotropy=0 (isotropic) or a
+// power of two <=16, first_level<=last_level, mip_filter=0..2. Other control
+// fields have their decoded ISA ranges. No guest FP controls/status apply.
+// Compatibility/Loose inherit rocjitsu's model; strict empirical modes reject.
+int rj_arith_image_get_lod_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                               uint32_t *const *d, const rj_arith_image_gradients *quad_inputs,
+                               const rj_arith_image_lod_controls *controls);
+int rj_arith_image_get_lod_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                               uint32_t *const *d, const rj_arith_image_gradients *quad_inputs,
+                               const rj_arith_image_lod_controls *controls);
+int rj_arith_image_get_lod_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d,
+                                     const rj_arith_image_gradients *quad_inputs,
+                                     const rj_arith_image_lod_controls *controls);
+int rj_arith_image_get_lod_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d,
+                                     const rj_arith_image_gradients *quad_inputs,
+                                     const rj_arith_image_lod_controls *controls);
+
+// Prefetched ray/node operands for IMAGE_BVH_INTERSECT_RAY. Node types are
+// tags 0..3 (triangles), 4 (FP16 boxes), 5 (FP32 boxes), 6/7 (not intersected).
+// Direction and inverse are separate ISA operands; do not recompute either.
+typedef struct rj_arith_bvh_ray {
+  float origin[3], direction[3], inverse[3];
+  float extent;
+  uint32_t flags, node_type;
+} rj_arith_bvh_ray;
+
+typedef struct rj_arith_bvh_controls {
+  uint32_t grow, sort, sort_enabled, barycentrics, pointer_flags;
+} rj_arith_bvh_controls;
+
+// Compute IMAGE_BVH/IMAGE_BVH64 intersection arithmetic from already fetched nodes.
+// Pointer-width differences are resolved during fetching, outside this function.
+// NODES holds one NODE_STRIDE-byte record per lane (at least 64 bytes, or 128
+// for Box32). Unsupported node tags return invalid words. FETCH_MASK identifies successful fetches;
+// other active lanes return four invalid words. EXEC selects destination writes. D uses four VGPRs
+// and may overlap inputs; all operands are captured before writes. Controls are the decoded
+// resource fields; grow is 0..255, sort is 0..3 and other fields are 0/1. Compatibility/Loose
+// inherit rocjitsu's gfx11 model. Strict empirical modes are unsupported; guest FP controls do not
+// apply and no FP status is reported.
+int rj_arith_image_bvh_intersect_ray_w32(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const void *nodes, uint32_t node_stride,
+                                         uint32_t fetch_mask, const rj_arith_bvh_ray *rays,
+                                         const rj_arith_bvh_controls *controls);
+int rj_arith_image_bvh_intersect_ray_w64(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const void *nodes, uint32_t node_stride,
+                                         uint64_t fetch_mask, const rj_arith_bvh_ray *rays,
+                                         const rj_arith_bvh_controls *controls);
+
+// gfx10 interpolation after LDS fetching: A contains the selected coefficient,
+// B the coordinate, and C the origin/previous accumulator. Each is one VGPR.
+// MOV consumes only A. P1LL/P1LV decode FP16 A/C, P2_F16 decodes FP16 A and
+// writes a selected FP16 half. All other inputs/results are FP32. HIGH_A/D
+// select the shared FP16 source half and destination half respectively.
+// ABS/NEG_B modify coordinates; ABS/NEG_C apply only to explicit P1LV/P2_F16
+// addends and are ignored by the other stages. OMOD/CLAMP follow the instruction.
+// Guest rounding and flushing use destination precision, except FP32 input
+// flushing and the independent FP16 input override. P2_F16 ignores OMOD.
+// Compatibility/Loose retain the inherited model; strict empirical modes are
+// unsupported. No FP status is produced. Inactive lanes and the unselected
+// destination half are preserved; inputs may overlap destinations.
+int rj_arith_v_interp_mov_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c);
+int rj_arith_v_interp_mov_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c);
+int rj_arith_v_interp_p1_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c);
+int rj_arith_v_interp_p1_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c);
+int rj_arith_v_interp_p2_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c);
+int rj_arith_v_interp_p2_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c);
+int rj_arith_v_interp_p1ll_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c);
+int rj_arith_v_interp_p1ll_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c);
+int rj_arith_v_interp_p1lv_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c);
+int rj_arith_v_interp_p1lv_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c);
+int rj_arith_v_interp_p2_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c);
+int rj_arith_v_interp_p2_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c);
+
 // Quad-local interpolation. For lane L and Q=L&~3, P10 computes
 // fma(A[Q+1],B[L],C[Q]); P2 computes fma(A[Q+2],B[L],C[L]). Source lanes are
 // read even if inactive in EXEC. Each operand uses one VGPR; whole VGPRs may
 // alias. Supports NEG_A/B/C, CLAMP, with no ABS or OMOD.
-// Compatibility resolves to bit-exact semantics and reports no FP status. Every
-// semantics shares one dispatch: without a guest rounding or denormal control the specialized
-// kernels run and hand back only the lanes the guest model must produce, so Loose, Compatibility
-// and bit-exact return the same bits at the same cost. All semantics require the
-// default host FP environment (nearest-even rounding, denormals enabled); host exception flags may
-// change. A selected NaN keeps its sign and payload. IEEE_MODE quiets FP32 results; DX10_CLAMP_OFF
-// preserves NaNs under CLAMP. For RDNA4, set IEEE_MODE and leave DX10_CLAMP_OFF clear. Guest
-// rounding and precision-specific input/output denormal controls are honored. WAIT_EXP belongs to
+// Compatibility resolves to bit-exact semantics and reports no FP status.
+// Loose uses native arithmetic, including NaN handling and intermediate rounding;
+// Compatibility and bit-exact modes retain the inherited guest arithmetic model.
+// All semantics assume default host FP controls; ordinary host exception flags may change.
+// In exact modes a selected NaN retains its sign/payload and IEEE_MODE quiets it.
+// DX10_CLAMP_OFF preserves NaNs under CLAMP. For RDNA4, set IEEE_MODE and leave
+// DX10_CLAMP_OFF clear. Guest rounding and precision-specific denormal controls
+// apply; Loose may differ in intermediate rounding. WAIT_EXP belongs to
 // the scheduler and is not an arithmetic modifier. Both architectures specify that interpolation
 // reports no GPU exceptions.
 int rj_arith_v_interp_p10_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -48,7 +176,8 @@ int rj_arith_v_interp_p2_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 // A is FP16, B is FP32. P10 reads FP16 C and writes FP32 D; P2 reads FP32 C
 // and writes FP16 D, preserving the other destination half. Supports NEG_A/B/C,
 // CLAMP and HIGH_A; also HIGH_C for P10 or HIGH_D for P2. No ABS/OMOD.
-// RTZ forms override guest rounding toward zero; other forms use guest rounding.
+// RTZ P2 narrows toward zero; Loose may use a nearest-even FP32 intermediate.
+// Exact/Compatibility RTZ arithmetic overrides guest rounding toward zero.
 // Guest denormal controls apply to both forms. RJ_ARITH_FP16_OVFL
 // saturates finite P2 overflow; RTZ P2 already saturates finite overflow.
 // Input infinities remain infinite unless clamped. Semantics, including the

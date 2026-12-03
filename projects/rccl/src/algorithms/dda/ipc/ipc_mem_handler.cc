@@ -52,7 +52,6 @@ ncclResult_t ncclIpcMemHandler::exchangeMemPtrs() {
   if (exchanged_) {
     return ncclSuccess;
   }
-  // A local failure still joins the allgather with an all-zero handle, so peers neither wait nor open it.
   const int handleBytes = static_cast<int>(sizeof(cudaIpcMemHandle_t));
   std::vector<cudaIpcMemHandle_t> ipcHandles(static_cast<size_t>(nranks_));
   ncclResult_t localResult = ncclSuccess;
