@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <initializer_list>
@@ -243,6 +244,7 @@ protected:
 
     void runGroupedChannelBoundaryTest(ncclFunc_t func)
     {
+        ASSERT_MPI_TRUE(func == ncclFuncAllGather || func == ncclFuncReduceScatter);
         SKIP_UNLESS_MPI_PREREQS(8, 8, false, 1, 1);
 
         // RCCL caches this setting, so the runner sets it before starting each process.
@@ -254,26 +256,57 @@ protected:
             GTEST_SKIP() << noCtas;
         }
 
-        const bool  allGather = func == ncclFuncAllGather;
-        const char* funcName  = allGather ? "AllGather" : "ReduceScatter";
-        const char* kernel    = allGather ? "AllGather_ST" : "ReduceScatter_LD";
+        constexpr int nRanks = 8;
+        const int rank = MPIEnvironment::world_rank;
+        auto value = [](int peer, size_t op, size_t index) {
+            return static_cast<float>(1 + peer * 512 + op * 128 + index % kAgStPatternPeriod);
+        };
+        const char* funcName;
+        const char* kernel;
+        size_t sendMultiplier, recvMultiplier;
+        std::function<ncclResult_t(const void*, void*, size_t)> issue;
+        std::function<float(size_t, size_t, size_t)> expectedValue;
+        if(func == ncclFuncAllGather)
+        {
+            funcName = "AllGather";
+            kernel = "AllGather_ST";
+            sendMultiplier = 1;
+            recvMultiplier = nRanks;
+            issue = [this](const void* send, void* recv, size_t count) {
+                return ncclAllGather(send, recv, count, ncclFloat,
+                                     getActiveCommunicator(), getActiveStream());
+            };
+            expectedValue = [value](size_t op, size_t count, size_t i) {
+                return value(static_cast<int>(i / count), op, i % count);
+            };
+        }
+        else
+        {
+            funcName = "ReduceScatter";
+            kernel = "ReduceScatter_LD";
+            sendMultiplier = nRanks;
+            recvMultiplier = 1;
+            issue = [this](const void* send, void* recv, size_t count) {
+                return ncclReduceScatter(send, recv, count, ncclFloat, ncclSum,
+                                         getActiveCommunicator(), getActiveStream());
+            };
+            expectedValue = [value, rank](size_t op, size_t count, size_t i) {
+                return nRanks * value(0, op, rank * count + i)
+                       + 512.0f * nRanks * (nRanks - 1) / 2;
+            };
+        }
         MPIHelpers::MpiEnvUnsetGuard algoGuard("NCCL_ALGO");
         MPIHelpers::MpiEnvUnsetGuard protoGuard("NCCL_PROTO");
         MPIHelpers::MpiEnvGuard kernelGuard("NCCL_SYM_KERNEL", kernel);
         MPIHelpers::MpiEnvGuard debugGuard("NCCL_DEBUG", "INFO");
         MPIHelpers::MpiEnvGuard subsysGuard("NCCL_DEBUG_SUBSYS", "TUNING");
-        const int rank = MPIEnvironment::world_rank;
         MPIHelpers::TestLogAssertionContext logs(MPIHelpers::makeNcclDebugFileAssertionOptions(rank));
         ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
 
-        constexpr int    nRanks       = 8;
         constexpr size_t elemsPerCell = 1024 / sizeof(float);
         // Four channels split 13,440 cells at exact and partial task boundaries.
         // The last pair shares a size bin, preserving its order through task sorting.
         const std::array<size_t, 2> cellCounts[] = {{6720, 6720}, {2240, 11200}, {7000, 6440}};
-        auto value = [](int peer, size_t op, size_t index) {
-            return static_cast<float>(1 + peer * 512 + op * 128 + index % kAgStPatternPeriod);
-        };
 
         for(const auto& cells : cellCounts)
         {
@@ -282,8 +315,8 @@ protected:
             std::array<SymBuf, 2> recvBufs;
             for(size_t op = 0; op < counts.size(); ++op)
             {
-                const size_t sendCount = counts[op] * (allGather ? 1 : nRanks);
-                const size_t recvCount = counts[op] * (allGather ? nRanks : 1);
+                const size_t sendCount = counts[op] * sendMultiplier;
+                const size_t recvCount = counts[op] * recvMultiplier;
                 const std::string noSym = allocSymBufsSkipReason(
                     {{sendCount * sizeof(float), &sendBufs[op]}, {recvCount * sizeof(float), &recvBufs[op]}});
                 if(!noSym.empty())
@@ -301,11 +334,7 @@ protected:
             std::array<ncclResult_t, 2> results;
             for(size_t op = 0; op < counts.size(); ++op)
             {
-                results[op] = allGather
-                    ? ncclAllGather(sendBufs[op].ptr, recvBufs[op].ptr, counts[op], ncclFloat,
-                                    getActiveCommunicator(), getActiveStream())
-                    : ncclReduceScatter(sendBufs[op].ptr, recvBufs[op].ptr, counts[op], ncclFloat, ncclSum,
-                                        getActiveCommunicator(), getActiveStream());
+                results[op] = issue(sendBufs[op].ptr, recvBufs[op].ptr, counts[op]);
             }
             // Close the group before checking individual calls so no assertion leaves it open.
             const ncclResult_t groupResult = ncclGroupEnd();
@@ -346,19 +375,12 @@ protected:
             for(size_t op = 0; op < counts.size(); ++op)
             {
                 const size_t count = counts[op];
-                const size_t recvCount = count * (allGather ? nRanks : 1);
+                const size_t recvCount = count * recvMultiplier;
                 size_t errIdx{};
                 float expVal{}, actVal{};
                 const bool ok = verifyBufferData<float>(
                     recvBufs[op].ptr, recvCount,
-                    [=](size_t i) {
-                        if(allGather)
-                        {
-                            return value(static_cast<int>(i / count), op, i % count);
-                        }
-                        return nRanks * value(0, op, rank * count + i)
-                               + 512.0f * nRanks * (nRanks - 1) / 2;
-                    },
+                    [=](size_t i) { return expectedValue(op, count, i); },
                     0, 0, &errIdx, &expVal, &actVal);
                 if(!ok)
                 {
