@@ -26,6 +26,8 @@
 #include <unordered_map>
 #include <vector>
 
+struct kfd_hsa_memory_exception_data;
+
 namespace rocjitsu {
 
 /// @brief A GPU memory violation, as the driver reports it to the runtime.
@@ -42,8 +44,13 @@ struct MemoryFault {
   bool not_present = true; ///< Address has no mapping, or none the GPU may use.
   bool read_only = false;  ///< Write to a mapping that permits only reads.
   /// Neither bit set reports a refusal whose cause could not be established.
-  /// `imprecise` stays clear regardless: the faulting address is exact.
+  /// The faulting address is exact unless the fault was forwarded by a debugger
+  /// that had already discarded it, as KFD reports a NULL vm_fault_exc_data.
+  bool imprecise = false;
 };
+
+/// @brief The payload KFD reports for @p fault in a memory event or exception query.
+kfd_hsa_memory_exception_data to_kfd_memory_exception_data(const MemoryFault &fault);
 
 /// @brief KFD event subsystem state.
 ///

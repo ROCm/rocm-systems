@@ -139,6 +139,16 @@ void EventState::notify_idle() {
   }
 }
 
+kfd_hsa_memory_exception_data to_kfd_memory_exception_data(const MemoryFault &fault) {
+  kfd_hsa_memory_exception_data exception{};
+  exception.va = fault.va;
+  exception.gpu_id = fault.gpu_id;
+  exception.failure.NotPresent = fault.not_present ? 1u : 0u;
+  exception.failure.ReadOnly = fault.read_only ? 1u : 0u;
+  exception.failure.imprecise = fault.imprecise ? 1u : 0u;
+  return exception;
+}
+
 bool EventState::signal_memory_fault(const MemoryFault &fault) {
   std::lock_guard<std::mutex> lock(mutex_);
   bool delivered = false;
@@ -470,12 +480,7 @@ int EventState::wait_events(void *arg, uint32_t process_id) {
       if (ev.event_type == KFD_IOC_EVENT_MEMORY) {
         // The union member the runtime reads for this event type. Report the
         // address that faulted so the failure names its own cause.
-        auto &exception = ev_data[i].memory_exception_data;
-        exception = {};
-        exception.va = ev.fault.va;
-        exception.gpu_id = ev.fault.gpu_id;
-        exception.failure.NotPresent = ev.fault.not_present ? 1u : 0u;
-        exception.failure.ReadOnly = ev.fault.read_only ? 1u : 0u;
+        ev_data[i].memory_exception_data = to_kfd_memory_exception_data(ev.fault);
       }
     }
   }
