@@ -492,6 +492,34 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_OrdinaryPlanKeepsLargestTaskCap) {
   EXPECT_EQ(95, scene.tasks[2].channelHi);
 }
 
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_WarpSpeedPlanKeepsWaveChannelPool) {
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/1024, /*historicalMultistream=*/true);
+  SetWaveChannelPool(scene, {224, 224, 224});
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(true);
+  for (ncclTaskColl const& task : scene.tasks) {
+    EXPECT_EQ(0, task.channelLo);
+    EXPECT_EQ(223, task.channelHi);
+  }
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_IsolatedTaskKeepsItsCap) {
+  WarpSpeedScheduleScene scene({true}, {NCCL_ALGO_RING}, /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetWaveChannelPool(scene, {224});
+  scene.tasks[0].aggIsolate = true;
+  // Keep the plan ordinary although its only task is tuned for WarpSpeed.
+  g_rcclWarpSpeedSupportedPrefix = [](struct ncclComm*, struct ncclKernelPlan*, struct ncclTaskColl*, int) {
+    return false;
+  };
+
+  EXPECT_EQ(1, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(false);
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(223, scene.tasks[0].channelHi);
+}
+
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_TreeAndBelowThresholdTasksStayOrdinary) {
   WarpSpeedScheduleScene scene({false, false, false, false},
                                {NCCL_ALGO_TREE, NCCL_ALGO_RING, NCCL_ALGO_TREE, NCCL_ALGO_RING},
