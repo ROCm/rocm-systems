@@ -3,9 +3,9 @@
 
 #pragma once
 
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/dim3d.h"
-#include "rocjitsu/vm/plugins/race_detector/core/instruction_snapshot.h"
 #include <algorithm>
 #include <compare>
 #include <cstdint>
@@ -129,8 +129,9 @@ struct WaitCounterUpdate {
 /// or more counters; counters absent from this list retain their prior state.
 struct PendingWaitCount {
   void add(amdgpu::WaitCounterType type, int threshold) {
-    if (threshold >= 0)
+    if (threshold >= 0) {
       updates.push_back({type, threshold});
+    }
   }
 
   [[nodiscard]] bool empty() const { return updates.empty(); }

@@ -38,7 +38,8 @@ a value shown for the wrong GPU or the wrong field fails the comparison.
 | `RDC_FAKE_CPER_LENGTH=n` | each record of `RDC_FAKE_CPER_COUNT` claims a length of `n` bytes (0 to 1048576) instead of its size, 128 bytes |
 | `RDC_FAKE_CPER_BYTES=n` | `amdsmi_get_gpu_cper_entries` reports `n` bytes of data (0 to 1048576) instead of the bytes it wrote, so that headers can point past the data |
 | `RDC_FAKE_CPER_AFID=n` | `amdsmi_get_afids_from_cper` reports AF ID `n` (0 to 1073741824) for each record (default none). As amd-smi, it fails a record whose length is under 128 bytes or over the buffer size it is given |
-| `RDC_FAKE_EVENTS=event@gpu,...[,count=n]` | `amdsmi_get_gpu_event_notification` delivers each of these events once, as many per call as the caller has room for (`event` 0 to 15, of which RDC knows 1 to 13; `gpu` a processor index or `x` for a handle the fake never handed out); with `count`, the first call that delivers reports `n` events (0 to 65536) instead of the number it wrote. As from amd-smi, a call without room for an event gets `AMDSMI_STATUS_INVAL` |
+| `RDC_FAKE_EVENTS=event@gpu,...[,count=n]` | `amdsmi_get_gpu_event_notification` delivers each of these events once, in order, as many per call as the caller has room for (`event` 0 to 15, of which RDC knows 1 to 13; `gpu` a processor index or `x` for a handle the fake never handed out); with `count`, the first call that delivers reports `n` events (0 to 65536) instead of the number it wrote. As from amd-smi, a call without room for an event gets `AMDSMI_STATUS_INVAL`. Process start and end events (12 and 13) carry amd-smi's message `PID: <1000 + gpu>  task: fake` (999 for `x`), the others `fake event <event>` |
+| `RDC_FAKE_EVENT_MASKS=1` | the event calls keep an event file per processor, as amd-smi does: `amdsmi_init_gpu_event_notification` opens it with no events enabled (an open file stays as it is), `amdsmi_set_gpu_event_notification_mask` replaces its mask (`AMDSMI_STATUS_NOT_INIT` when it is not open) and `amdsmi_stop_gpu_event_notification` closes it (a stop that a rule fails changes nothing); the last `amdsmi_shut_down` closes every file. An `EVENTS` event of a processor is then delivered only once that processor's file is open and its mask has the event's bit, as the driver sends only enabled events; until then it waits, without holding back the others. Events of `x` do not wait |
 | `RDC_FAKE_NUM_FREQ=n` | every clock frequency table has `n` levels (0 to 33) and no current level (`current` is `UINT32_MAX`, as amd-smi reports when the driver marks no level current) |
 | `RDC_FAKE_PROCS=n` | `n` compute processes (0 to 1024), pid `1000 + i` on the one GPU `i % RDC_FAKE_GPUS` (a GPU index, not a partition). As with amd-smi, a list too small for every process gets `AMDSMI_STATUS_INSUFFICIENT_SIZE` and process IDs only, and `amdsmi_get_gpu_compute_process_gpus` with a NULL list gets `AMDSMI_STATUS_INVAL` |
 | `RDC_FAKE_PROCS_GROW=1` | one more process on every `amdsmi_get_gpu_compute_process_info` call, as when processes start between the count call and the fill call; `amdsmi_get_gpu_compute_process_gpus` knows the processes of the last list (the first `RDC_FAKE_PROCS` before any list call) |
@@ -60,9 +61,9 @@ over.
 
 A malformed rule (`FAIL`, `FAIL_ONCE`, `UNFILLED`, `DELAY_MS`, `SENTINEL`), a
 rule whose `@gpu` is not a simulated processor, a malformed or out-of-range
-value of `CPER_COUNT`, `CPER_LENGTH`, `CPER_BYTES`, `CPER_AFID`, `EVENTS`, `NUM_FREQ`,
-`PROCS`, `PROCS_GROW`, `COUNTER_RESET`, `VERSION_BUILD_NULL`, `LONG_STRINGS`,
-`GFXCLK_HOLES` or `GFXCLKS`,
+value of `CPER_COUNT`, `CPER_LENGTH`, `CPER_BYTES`, `CPER_AFID`, `EVENTS`,
+`EVENT_MASKS`, `NUM_FREQ`, `PROCS`, `PROCS_GROW`, `COUNTER_RESET`,
+`VERSION_BUILD_NULL`, `LONG_STRINGS`, `GFXCLK_HOLES` or `GFXCLKS`,
 `COUNTER_RESET` without `ARM` and a `LOG` file that cannot be opened abort the
 process, so a typo in a value cannot turn into a test that passes without its
 fault. A rule for an API that nothing calls still never fires. `GPUS`,
