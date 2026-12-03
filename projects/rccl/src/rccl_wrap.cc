@@ -2702,6 +2702,15 @@ static bool rcclDdaBcEnabled(const rcclArchThresholds* table, int nRanks) {
           table->ddaBcIpcMaxBytes != 0);
 }
 
+bool rcclDdaIpcLLWanted(const ncclComm* comm) {
+  if (comm == nullptr || !rcclParamDdaEnable() || !rcclParamDdaLL() || rcclNcclAlgoEnvIsSet()) {
+    return false;
+  }
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  return rcclDdaBcEnabled(table, comm->nRanks) &&
+         rcclDdaLLThresholdTab(table, ncclFuncBroadcast, comm->nRanks) >= 16;
+}
+
 ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,
                                  struct rcclCollDecision* decision) {
   if (comm == nullptr) return ncclInvalidArgument;
