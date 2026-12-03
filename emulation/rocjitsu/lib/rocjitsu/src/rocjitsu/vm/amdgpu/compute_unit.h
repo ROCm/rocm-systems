@@ -1672,6 +1672,13 @@ public:
   /// leave the wavefront active; GWS rejection cancels its dispatch.
   util::Result execute_instruction(Instruction *inst, Wavefront &wf,
                                    std::string *failure_detail = nullptr) {
+    WaveStateGuard guard(*this);
+    return execute_instruction_locked(inst, wf, failure_detail);
+  }
+
+private:
+  util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
+                                          std::string *failure_detail) {
     assert(inst->execute && "instruction execution backend is not linked");
     wf.begin_instruction_execution();
     const bool drop_set_vgpr_msb = wf.consume_setreg_vgpr_msb_hazard();

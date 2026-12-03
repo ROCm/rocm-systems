@@ -1130,7 +1130,7 @@ void set_cu_locations(simdojo::CompositeComponent *root, uint32_t cus_per_shader
   // scoreboard slot, so a flat CU ordinal is not enough.
   for (auto *comp : all) {
     auto *group = dynamic_cast<simdojo::CompositeComponent *>(comp);
-    if (!group || dynamic_cast<amdgpu::ShaderEngine *>(group)) {
+    if (!group || (group != root && dynamic_cast<amdgpu::ShaderEngine *>(group))) {
       continue;
     }
     for_each_compute_unit(
@@ -1177,10 +1177,9 @@ void wire_spi_to_cp(simdojo::CompositeComponent *root) {
     if (!par) {
       continue;
     }
-    std::vector<simdojo::Component *> sub;
-    par->collect_components(sub);
-    for (auto *s : sub) {
-      if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(s)) {
+    // Match CU registration and leave nested XCDs to their own processors.
+    for (const auto &child : par->children()) {
+      if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(child.get())) {
         cp->add_spi(&se->spi());
       }
     }

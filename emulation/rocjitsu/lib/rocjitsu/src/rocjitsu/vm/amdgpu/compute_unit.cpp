@@ -1054,7 +1054,7 @@ void ComputeUnitCore::fail_gws_wait(Wavefront &wf, const char *reason) {
                           /*retain_failure_for_debugger=*/false,
                           QueueExceptionDeliveryPolicy::PublishAndCancel);
   }
-  if (queue_fault_sink_ && engine()) {
+  if (queue_fault_sink_) {
     pending_execution_failures_.push_back({wf.queue_id(), wf.process_id(), std::string(reason)});
   }
   const InstructionExecutionError prior_error = wf.instruction_execution_error();
@@ -3726,7 +3726,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
 
   const uint32_t executing_process = active->process_id();
   const util::Result execution_result =
-      execute_instruction(inst, *active, &execution_failure_detail_);
+      execute_instruction_locked(inst, *active, &execution_failure_detail_);
   if (execution_result.succeeded() && check_prepared_memory) {
     if (wait_state) {
       wait_state->check_instruction(*inst, *active);

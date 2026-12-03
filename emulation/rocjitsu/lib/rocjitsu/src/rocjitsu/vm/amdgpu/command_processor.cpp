@@ -1118,8 +1118,11 @@ void CommandProcessor::bind_retirement(ComputeUnitCore &cu) {
 
 void CommandProcessor::add_spi(ShaderProcessorInput *spi) {
   spis_.push_back(spi);
-  for (auto *cu : spi->compute_units())
-    bind_retirement(*cu);
+  for (auto *cu : spi->compute_units()) {
+    if (std::ranges::find(cus_, cu) != cus_.end()) {
+      bind_retirement(*cu);
+    }
+  }
 }
 
 void CommandProcessor::set_xcd_topology(uint32_t rank, std::vector<CommandProcessor *> peers) {
