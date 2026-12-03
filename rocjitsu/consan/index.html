@@ -202,7 +202,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 580 · build snapshot" aria-label="Stars: 580">580</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 581 · build snapshot" aria-label="Stars: 581">581</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 526 · build snapshot" aria-label="Forks: 526">526</li>
       </ul>
     </div>
@@ -255,7 +255,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 580 · build snapshot" aria-label="Stars: 580">580</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 581 · build snapshot" aria-label="Stars: 581">581</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 526 · build snapshot" aria-label="Forks: 526">526</li>
       </ul>
     </div>
@@ -2142,7 +2142,9 @@ supported target/wave mode and lowers calls through the shared DBI framework.
 Register counts and kernarg size in the prepared descriptor and AMDHSA note
 are updated together by the shared code-object editor. Missing fields or integer
 encodings too narrow for the requested sizes reject preparation before artifact
-publication. ConSan keeps its own target, argument, and launch admission checks.</p>
+publication. ConSan keeps its own target, argument, and launch admission checks.
+Unselected native entries can retain zero-byte kernarg segments and zero SGPR/VGPR
+counts; selected entries still require the resources needed for instrumentation.</p>
 <p>The compiled probes use <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/code/patch/consan/wave_state.h"><code>DeviceWaveState</code></a>
 for counters owned by each wave. State persists in runtime-owned memory across
 probe calls until dispatch completion, so repeated execution does not depend on
@@ -2160,6 +2162,15 @@ ABI and prepared resource plan. Known unselected entries retain their original
 packet, resources and completion signal and are native/uncovered. Unknown kernel
 objects are rejected. One module, a controlled queue, nonoverlap and dedicated
 completion signals remain required, including for native siblings.
+For a bound symbol, the kernarg alignment query reports the maximum of the
+original metadata alignment and ROCr's alignment, matching packet admission.</p>
+<p>Dispatches must also match an entry's nonzero <code>.reqd_workgroup_size</code>
+exactly in all three dimensions. For example, when <code>mk_a</code> requires
+<code>64x1x1</code>, a complete <code>32x1x1</code> workgroup is rejected even though it fits the
+flat workgroup size limit.</p>
+<p>Native siblings using a dynamic callstack can remain in the prepared image, but
+the controlled runtime rejects their dispatches because it supports only the
+static private-segment size.
 Admission recognizes a native completion already visible to the application even
 if the observer has not yet processed it. The observer retains its signal lease
 until its wait returns, so callers still drain before releasing that signal.</p>
@@ -2639,10 +2650,11 @@ original spelling.</p>
 </code></pre></div>
 <p>A/B share one prepared ELF and one image table; an unselected C retains its native
 ABI/resources. Keep the printed selection profile with the exact original and
-prepared identities in the launch configuration. The HSA runtime's argument
-alignment query is distinct from the AMDHSA metadata requirement: the pinned
-ROCR code-object-v5 loader reports 16-byte alignment even for metadata alignment
-8. Replacement preserves the HSA query rather than projecting the metadata value.</p>
+prepared identities in the launch configuration. A bound symbol's kernarg
+alignment query reports <code>max(original metadata alignment, ROCr alignment)</code>,
+matching packet admission. Metadata alignment 8 with ROCr alignment 16 reports 16;
+metadata alignment 32 with ROCr alignment 16 reports 32. Use the bound symbol's
+reported alignment when reserving kernarg slots.</p>
 <p>The registered <code>ConSanMultiEntrySim.SelectedAB</code> integration control runs the
 <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/patch/consan/fixtures/multi_entry.s">whole A/B/C assembly fixture</a> with
 one real load, A→B→C→A dispatches, different A/B argument/resource demands,
