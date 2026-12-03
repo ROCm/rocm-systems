@@ -540,7 +540,7 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
   char* allHandles = NULL;
 
   // Get the min local net count from all ranks
-  NCCLCHECKGOTO(ncclBootstrapAgreeMin(comm, &rmaCommCount), ret, fail);
+  NCCLCHECKGOTO(ncclBootstrapAllReduceMin(comm, &rmaCommCount), ret, fail);
 
   if (rmaCommCount == 0) {
     WARN("Rma connect : min local net count is zero");

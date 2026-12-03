@@ -44,21 +44,9 @@ static inline ncclResult_t ncclBootstrapAgree(struct ncclComm* comm, T const& lo
   return ret;
 }
 
-// AND-reduces one int flag per rank. *allOk is written only on ncclSuccess.
-static inline ncclResult_t ncclBootstrapAgreeAll(struct ncclComm* comm, int localOk, int* allOk) {
-  int agreed = 1;
-  ncclResult_t ret = ncclBootstrapAgree(comm, localOk ? 1 : 0, [&agreed](int const* votes, int n) {
-    for (int i = 0; i < n; i++) {
-      if (!votes[i]) agreed = 0;
-    }
-  });
-  if (ret != ncclSuccess) return ret;
-  if (allOk) *allOk = agreed;
-  return ncclSuccess;
-}
-
 // Min-reduces one int per rank into *value. *value is written only on ncclSuccess.
-static inline ncclResult_t ncclBootstrapAgreeMin(struct ncclComm* comm, int* value) {
+// On 0/1 flags this is an AND: *value ends as 1 only if every rank passed 1.
+static inline ncclResult_t ncclBootstrapAllReduceMin(struct ncclComm* comm, int* value) {
   int agreed = *value;
   ncclResult_t ret = ncclBootstrapAgree(comm, *value, [&agreed](int const* values, int n) {
     for (int i = 0; i < n; i++) {

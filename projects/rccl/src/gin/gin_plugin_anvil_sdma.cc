@@ -116,8 +116,8 @@ static void ginAnvilFabricRefDropLocked(GinAnvilFabricKey const& key) {
 // ncclBootstrapAgree: GIN rail teams can have cctx->nranks != comm->nRanks,
 // and bootstrapAllGather always indexes by comm->rank.
 static ncclResult_t ginAnvilAllgatherOk(struct ncclComm* comm, int localOk) {
-  int allOk = 1;
-  NCCLCHECK(ncclBootstrapAgreeAll(comm, localOk, &allOk));
+  int allOk = localOk ? 1 : 0;
+  NCCLCHECK(ncclBootstrapAllReduceMin(comm, &allOk));
   return allOk ? ncclSuccess : ncclSystemError;
 }
 
@@ -481,8 +481,8 @@ static ncclResult_t ginAnvilConnect(void* ctx, void* handles[], int nranks, int 
   // collective it would otherwise skip. A rank that is not capable (topology,
   // cuMem) or did not opt in votes no and keeps all of them on LSA.
   const int localFabricMem = ginAnvilUseFabricMem(cctx->comm) ? 1 : 0;
-  int allFabricMem = 0;
-  if (ncclBootstrapAgreeAll(cctx->comm, localFabricMem, &allFabricMem) != ncclSuccess) {
+  int allFabricMem = localFabricMem;
+  if (ncclBootstrapAllReduceMin(cctx->comm, &allFabricMem) != ncclSuccess) {
     WARN("GIN anvil-sdma: fabric registration vote failed");
     delete cctx;
     return ncclSystemError;

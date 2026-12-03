@@ -33,7 +33,7 @@ ncclResult_t ncclTopoReconcileGrowChannels(struct ncclComm* comm, int* value) {
   (void)value;
   return ncclSuccess;
 #else
-  return ncclBootstrapAgreeMin(comm, value);
+  return ncclBootstrapAllReduceMin(comm, value);
 #endif
 }
 
