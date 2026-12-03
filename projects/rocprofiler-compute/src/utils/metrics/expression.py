@@ -164,8 +164,9 @@ def transform_expression(
     return True
 
 
-# Eval strings of the valid equations translated so far. Analyze translates the
-# same formulas for every kernel and pass table, so each is parsed only once.
+# Eval strings of the valid equations translated so far; invalid ones are not
+# stored, so they warn on every call. Analyze translates the same formulas for
+# every kernel and pass table, so each is parsed only once.
 _EVAL_STRINGS: Dict[str, str] = {}
 
 
