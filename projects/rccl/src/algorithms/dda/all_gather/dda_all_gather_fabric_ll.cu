@@ -51,7 +51,7 @@ static inline int ddaLLAgBlocksPerPeer(size_t perRankBytes) {
 }
 
 // Single source of the launch geometry: grid.x = peer (nRanks), grid.y = the
-// per-peer packet split; 256 threads/block.
+// per-peer packet split; 256 threads/block on fabric, 512 on IPC.
 static inline std::pair<dim3, dim3> ddaAllGatherFabricLLGeom(ncclComm* comm, size_t perRankBytes) {
   if (nccl_dda_detail::ddaLLOnIpc(comm)) {
     const unsigned threads = dda::common::kDdaSimpleThreads;

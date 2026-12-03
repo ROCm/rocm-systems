@@ -227,7 +227,7 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_IpcNeedsTheLLRegionAndTheWideWind
     EXPECT_EQ(c, mock_.get());
     EXPECT_EQ(func, ncclFuncAllGather);
     seenTotal = totalBytes;
-    return totalBytes >= (64u << 10) && totalBytes <= (2u << 20) ? 16 : 0;
+    return totalBytes >= (64u << 10) && totalBytes <= (4u << 20) ? 16 : 0;
   };
   EXPECT_TRUE(Eligible((64u << 10) / 32));
   EXPECT_EQ(seenTotal, 64u << 10);
@@ -244,7 +244,7 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_IpcNeedsTheLLRegionAndTheWideWind
     comm().nNodes = missing == 2 ? 2 : comm().nNodes;
     comm().ddaIpcMemHandler = missing == 3 ? nullptr : comm().ddaIpcMemHandler;
     comm().ddaLLEpochLen = missing == 4 ? 0 : comm().ddaLLEpochLen;
-    EXPECT_FALSE(Eligible((64u << 10) / 32)) << "missing " << missing;
+    EXPECT_FALSE(Eligible((64u << 10) / (sizeof(float) * comm().nRanks))) << "missing " << missing;
   }
 }
 

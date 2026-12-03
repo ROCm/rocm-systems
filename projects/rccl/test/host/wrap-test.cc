@@ -13202,7 +13202,7 @@ TEST(WrapMicrotestIsolated, SelectAllGather_IpcLLInItsWindowIpcSimpleAroundIt) {
       // RCCL_DDA_THRESHOLD=0 drops IPC Simple; the entry gate still admits the window.
       g_loadParam = IpcLLParams(-1, -1, -1, /*vmmThreshold=*/0);
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(2048).algo) << "RCCL_DDA_THRESHOLD=0";
-      EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_IPC, select(1024).algo) << "RCCL_DDA_THRESHOLD=0";
+      EXPECT_EQ(NCCL_ALGO_RING, select(1024).algo) << "RCCL_DDA_THRESHOLD=0";
       DeleteCommWithArch(comm);
     }
   });
