@@ -5,6 +5,8 @@
 
 # case: original fixture, cell stride, cell offset
 CELL_CASES = {
+    'preset_higher': ('recording_fourth_address', 4, 3),
+    'preset_high_empty': ('recording_fourth_address', 16, 0),
     'cell_fifth': ('recording_fifth_address', 8, 4),
     'cell_even': ('recording_fourth_address', 2, 0),
     'cell_odd': ('recording_fourth_address', 2, 1),
@@ -23,6 +25,7 @@ CELL_CASES = {
 
 def expected_pairs(case):
     return {
+        'preset_higher': 1,
         'cell_fifth': 1,
         'cell_odd': 1,
         'cell_overlap': 1,
@@ -38,6 +41,8 @@ def check_cell_records(case, execution, wave_size):
     high = 1 << (wave_size - 1)
     selected_transpose = sum(1 << lane for lane in range(2, wave_size, 4))
     expected = {
+        'preset_higher': [[(0, 12, 8)], [(1, 12, 1)]],
+        'preset_high_empty': [[], []],
         'cell_fifth': [[(0, 16, 16)], [(1, 16, 1)]],
         'cell_even': [[(0, 0, 1), (0, 8, 4), (0, 16, 16)], []],
         'cell_odd': [[(0, 4, 2), (0, 12, 8)], [(1, 12, 1)]],
@@ -111,6 +116,14 @@ def check_cell_analysis(case, result, raw):
         assert analyzed['lds_extent_bytes'] == 132
         assert analyzed['addressable_cells_per_workgroup'] == 33
         assert analyzed['selected_addressable_cells_per_workgroup'] == 17
+    if case in ('preset_higher', 'preset_high_empty'):
+        groups = [0] if case == 'preset_higher' else []
+        assert analyzed['workgroup_selection'] == {
+            'stride': 1 if groups else 16,
+            'offset': 0,
+            'selected_x': groups,
+            'observed_x': groups,
+        }
     cells = range((analyzed['lds_extent_bytes'] + 3) // 4)
     assert analyzed['addressable_cells_per_workgroup'] == len(cells)
     assert analyzed['selected_addressable_cells_per_workgroup'] == len(
