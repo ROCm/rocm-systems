@@ -103,9 +103,9 @@ def build_dfs(
         arch_configs.saved_panel_ids = convert_filter_blocks_to_panel_ids(
             shown_blocks, arch
         )
-    if not filter_metrics and any(METRIC_LIBRARY_ID_RE.match(t) for t in shown_blocks):
-        # Saved metric ids (--set, or -b with metric ids) filter rows, as -b does.
-        filter_metrics = shown_blocks
+        if any(METRIC_LIBRARY_ID_RE.match(t) for t in shown_blocks):
+            # Saved metric ids (--set, or -b with metric ids) filter rows, as -b does.
+            filter_metrics = shown_blocks
     if filter_metrics and arch:
         filter_metrics = expand_metric_ids(filter_metrics, arch)
     if filter_metrics:
