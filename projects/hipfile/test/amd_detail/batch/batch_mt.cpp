@@ -17,6 +17,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -24,7 +25,6 @@
 #include <random>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -146,7 +146,7 @@ main()
         threads[i] = thread{thread_function, i, ref(bcm)};
     }
 
-    sleep(RUNTIME_S);
+    this_thread::sleep_for(chrono::seconds{RUNTIME_S});
     run_flag = false;
 
     for (size_t i{0}; i < N_THREADS; i++) {
