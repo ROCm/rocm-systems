@@ -857,6 +857,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Multiple disjoint entries">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#toy-llama-prefill-integration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Toy Llama prefill integration
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2111,6 +2128,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Multiple disjoint entries">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#toy-llama-prefill-integration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Toy Llama prefill integration
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3009,6 +3043,46 @@ entry provenance if a fabricated key selects another entry with an identical
 layout; correct attribution depends on the runtime's validated kernel-object
 binding. Checksums preserve recorded bytes, without providing a security
 attestation of guest identity.</p>
+<h3 id="toy-llama-prefill-integration">Toy Llama prefill integration<a class="headerlink" href="#toy-llama-prefill-integration" title="Permanent link">&para;</a></h3>
+<p>The Release CI lane runs one bounded toy Llama TP1 prefill through the
+production ConSan plugin. It reuses the three-layer model, fixed weights,
+tokens, and numerical oracle from
+<a href="https://github.com/iree-org/iree-test-suites/tree/08a7187a92d6496e50c7f2f7fb0251711990ed09/sharktank_models/llama3.1"><code>iree-test-suites</code> at <code>08a7187a</code></a>.
+The model inputs stay upstream; they are not generated or downloaded while the
+application is running.</p>
+<p>The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/patch/consan/consan_iree_prefill_e2e.py">integration driver</a> compiles
+the model once and uses ROCr's existing <code>LOADER_OPTIONS_APPEND=-dump-code</code>
+option during the original baseline to save its model and native helper code
+objects in a private directory. It prepares two executed model entries and
+runs the same prefill with <code>HSA_TOOLS_LIB</code> and the ConSan application
+environment. It checks the original numerical oracle, complete logits,
+selected entry/exit observations, and the closed capture. A fresh analyzer
+process must produce the same result after this test's original inputs and
+prepared artifact become unavailable. This is offline capture replay, not
+re-execution of captured kernels.</p>
+<p>The test requires 9 selected executions producing 99 entry/exit rows, with
+the whole model inventory retaining 2 selected and 53 native-uncovered entries.
+Its trace result explicitly
+says <code>lds_analysis: not_performed</code>; it does not establish full-model LDS race
+analysis or physical-GPU coverage.</p>
+<p>The test uses the checkout's own build and pinned ROCm SDK, Python 3.12, and a
+separate environment with IREE compiler/runtime <code>3.13.0rc20261006</code>, NumPy, and
+pytest. The exact wheel pins and hashes are in the
+<a href="https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml">CI workflow</a>. It runs once
+as a separate Release step rather than being repeated by full CTest and
+required-ConSan selection. Each application uses four simulator CPU threads
+in CI, with a 60-second deadline shared by the compile and execution stages.
+Setup/download time is separate
+from application execution time.</p>
+<p>After building the ConSan tools and test dependencies, run from the repository
+root with the pinned upstream checkout available:</p>
+<div class="highlight"><pre><span></span><code>/path/to/prefill-venv/bin/python<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>emulation/rocjitsu/tests/patch/consan/consan_iree_prefill_e2e.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--source<span class="w"> </span>emulation/rocjitsu<span class="w"> </span>--build<span class="w"> </span>emulation/rocjitsu/build<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--suite<span class="w"> </span>/path/to/iree-test-suites/sharktank_models/llama3.1<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--root<span class="w"> </span>emulation/rocjitsu/build/Testing/ConSanPrefill<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--cpu-thread-budget<span class="w"> </span><span class="m">4</span><span class="w"> </span>--timeout<span class="w"> </span><span class="m">60</span>
+</code></pre></div>
 <h2 id="extending-consan">Extending ConSan<a class="headerlink" href="#extending-consan" title="Permanent link">&para;</a></h2>
 <p>Preparation uses the shared <code>Instrumentor</code> and <code>TrampolineBuilder</code> with
 separately compiled, reusable HIP probe functions.</p>
