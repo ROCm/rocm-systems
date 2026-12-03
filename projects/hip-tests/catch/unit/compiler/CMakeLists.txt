@@ -114,6 +114,7 @@ if(HIP_PLATFORM MATCHES "amd")
     hipSpirvTest.cc
     ../../hipTestMain/hip_test_context.cc
     ../../hipTestMain/main.cc
+    ../../hipTestMain/hip_test_isolation.cc
     ../../hipTestMain/hip_test_level.cc)
   set_source_files_properties(${SPIRV_TEST_SRC} PROPERTIES LANGUAGE HIP)
   add_executable(hipSpirvTest EXCLUDE_FROM_ALL ${SPIRV_TEST_SRC})

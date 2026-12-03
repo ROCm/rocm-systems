@@ -694,7 +694,7 @@ HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_Negative_Parameters) {
  *    - Host specific (LINUX)
  *    - HIP_VERSION >= 6.2
  */
-HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_ChldUseHdl) {
+HIP_ISOLATED_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_ChldUseHdl) {
   constexpr int N = DATA_SIZE;
   size_t buffer_size = N * sizeof(int);
   int fd[2], fdSig[2];
@@ -830,7 +830,7 @@ HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_ChldUseHdl) {
  *    - Host specific (LINUX)
  *    - HIP_VERSION >= 6.2
  */
-HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_ParntChldUseHdl) {
+HIP_ISOLATED_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_ParntChldUseHdl) {
   constexpr int N = DATA_SIZE;
   size_t buffer_size = N * sizeof(int);
   int fd[2], fdSig[2];
@@ -989,7 +989,7 @@ HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_ParntChldUseHdl) {
  *    - Host specific (LINUX)
  *    - HIP_VERSION >= 6.2
  */
-HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_GrndChldUseHdl) {
+HIP_ISOLATED_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_GrndChldUseHdl) {
   constexpr int N = DATA_SIZE;
   size_t buffer_size = N * sizeof(int);
   int fd[2], fdSig[2], fdpid[2];
@@ -1200,7 +1200,7 @@ HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_Capture) {
  *    - Host specific (LINUX)
  *    - HIP_VERSION >= 7.1
  */
-HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_CloseFdBeforeMapAndBatchCopy) {
+HIP_ISOLATED_TEST_CASE(Unit_hipMemImportFromShareableHandle_MulProc_CloseFdBeforeMapAndBatchCopy) {
   constexpr unsigned char kPattern = 0x5A;
   constexpr int kSlices = 4;
   int fd[2], fdSig[2];

@@ -34,7 +34,7 @@
  *  - Host specific (LINUX)
  *  - HIP_VERSION >= 5.2
  */
-HIP_TEST_CASE(Unit_hipIpcCloseMemHandle_Positive_Reference_Counting) {
+HIP_ISOLATED_TEST_CASE(Unit_hipIpcCloseMemHandle_Positive_Reference_Counting) {
   int fd[2];
   REQUIRE(pipe(fd) == 0);
 

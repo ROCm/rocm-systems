@@ -12,7 +12,8 @@ set(MAIN_SRC
     hip_test_features.cc
     hip_test_params.cc
     hip_test_level.cc
-    hip_test_listener.cc)
+    hip_test_listener.cc
+    hip_test_isolation.cc)
 add_library(Main_Object EXCLUDE_FROM_ALL OBJECT ${MAIN_SRC})
 set_source_files_properties(${MAIN_SRC} PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
 if(ENABLE_SPIRV)

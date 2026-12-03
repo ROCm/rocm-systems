@@ -1308,256 +1308,256 @@ static bool NoGpuTst_Common(bool (*test_fn)()) {
 }
 
 // Tests
-HIP_TEST_CASE(Unit_NoGpuTst_hipGetDeviceCount) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipGetDeviceCount) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipGetDeviceCount));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipSetDevice) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipSetDevice)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipSetDevice) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipSetDevice)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGetAttribute) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGetAttribute) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetAttribute));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGetP2PAttribute) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGetP2PAttribute) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetP2PAttribute));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGetPCIBusId) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGetPCIBusId) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetPCIBusId));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGetByPCIBusId) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGetByPCIBusId) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetByPCIBusId));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceTotalMem) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceTotalMem) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceTotalMem));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipFuncSetSharedMemConfig) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipFuncSetSharedMemConfig) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipFuncSetSharedMemConfig));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipStreamCreate) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamCreate)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipStreamCreate) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamCreate)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipStreamCreateWithPriority) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipStreamCreateWithPriority) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamCreateWithPriority));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipStreamSynchronize) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipStreamSynchronize) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamSynchronize));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipStreamGetFlags) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipStreamGetFlags) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamGetFlags));
 }
 #if HT_AMD
-HIP_TEST_CASE(Unit_NoGpuTst_hipExtStreamCreateWithCUMask) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipExtStreamCreateWithCUMask) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipExtStreamCreateWithCUMask));
 }
 #endif
-HIP_TEST_CASE(Unit_NoGpuTst_hipStreamAddCallback) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipStreamAddCallback) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamAddCallback));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipEventCreateWithFlags) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipEventCreateWithFlags) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipEventCreateWithFlags));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceSynchronize) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceSynchronize) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceSynchronize));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipGetDevice) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipGetDevice)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipGetDevice) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipGetDevice)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGetCacheConfig) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGetCacheConfig) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetCacheConfig));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGetSharedMemConfig) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGetSharedMemConfig) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetSharedMemConfig));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceSetSharedMemConfig) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceSetSharedMemConfig) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceSetSharedMemConfig));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipPointerGetAttributes) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipPointerGetAttributes) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipPointerGetAttributes));
 }
 #if HT_AMD
-HIP_TEST_CASE(Unit_NoGpuTst_hipExtMallocWithFlags) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipExtMallocWithFlags) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipExtMallocWithFlags));
 }
 #endif
-HIP_TEST_CASE(Unit_NoGpuTst_hipMallocManaged) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMallocManaged)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMallocManaged) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMallocManaged)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipHostFree) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipHostFree)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipHostFree) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipHostFree)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipMemcpyWithStream) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMemcpyWithStream) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipMemcpyWithStream));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipMallocArray) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMallocArray)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMallocArray) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMallocArray)); }
 #if HT_AMD
-HIP_TEST_CASE(Unit_NoGpuTst_hipMallocMipmappedArray) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMallocMipmappedArray) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipMallocMipmappedArray));
 }
 #endif
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceEnablePeerAccess) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceEnablePeerAccess) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceEnablePeerAccess));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipHostMalloc) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipHostMalloc)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipHostMalloc) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipHostMalloc)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipMalloc) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMalloc)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMalloc) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMalloc)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipHostRegister) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipHostRegister)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipHostRegister) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipHostRegister)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipMemcpy) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMemcpy)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMemcpy) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMemcpy)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipMemAllocPitch) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMemAllocPitch)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMemAllocPitch) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMemAllocPitch)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipMemGetInfo) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMemGetInfo)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMemGetInfo) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMemGetInfo)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipMalloc3DArray) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMalloc3DArray)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMalloc3DArray) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMalloc3DArray)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceCanAccessPeer) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceCanAccessPeer) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceCanAccessPeer));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceDisablePeerAccess) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceDisablePeerAccess) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceDisablePeerAccess));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGet) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGet)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGet) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGet)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceComputeCapability) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceComputeCapability) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceComputeCapability));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGetName) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetName)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGetName) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetName)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipGetDeviceProperties) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipGetDeviceProperties) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipGetDeviceProperties));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipChooseDevice) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipChooseDevice)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipChooseDevice) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipChooseDevice)); }
 
 #if HT_AMD
-HIP_TEST_CASE(Unit_NoGpuTst_hipExtGetLinkTypeAndHopCount) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipExtGetLinkTypeAndHopCount) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipExtGetLinkTypeAndHopCount));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipExtStreamGetCUMask) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipExtStreamGetCUMask) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipExtStreamGetCUMask));
 }
 #endif
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipFuncSetAttribute) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipFuncSetAttribute) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipFuncSetAttribute));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipFuncSetCacheConfig) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipFuncSetCacheConfig) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipFuncSetCacheConfig));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipStreamCreateWithFlags) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipStreamCreateWithFlags) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamCreateWithFlags));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGetStreamPriorityRange) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGetStreamPriorityRange) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetStreamPriorityRange));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipEventCreate) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipEventCreate)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipEventCreate) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipEventCreate)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipStreamGetPriority) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipStreamGetPriority) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamGetPriority));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceReset) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceReset)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceReset) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceReset)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceSetCacheConfig) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceSetCacheConfig) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceSetCacheConfig));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipDeviceGetLimit) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipDeviceGetLimit) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipDeviceGetLimit));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipGetDeviceFlags) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipGetDeviceFlags) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipGetDeviceFlags));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipSetDeviceFlags) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipSetDeviceFlags) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipSetDeviceFlags));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipModuleLoad) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipModuleLoad)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipModuleLoad) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipModuleLoad)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipFuncGetAttributes) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipFuncGetAttributes) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipFuncGetAttributes));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipModuleLoadData) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipModuleLoadData) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipModuleLoadData));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipModuleLoadDataEx) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipModuleLoadDataEx) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipModuleLoadDataEx));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipLaunchCooperativeKernel) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipLaunchCooperativeKernel) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipLaunchCooperativeKernel));
 }
 
 #if HT_AMD
-HIP_TEST_CASE(Unit_NoGpuTst_hipLaunchCooperativeKernelMultiDevice) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipLaunchCooperativeKernelMultiDevice) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipLaunchCooperativeKernelMultiDevice));
 }
-HIP_TEST_CASE(Unit_NoGpuTst_hipExtLaunchMultiKernelMultiDevice) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipExtLaunchMultiKernelMultiDevice) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipExtLaunchMultiKernelMultiDevice));
 }
 #endif
-HIP_TEST_CASE(Unit_NoGpuTst_hipOccupancyMaxActiveBlocksPerMultiprocessor) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipOccupancyMaxActiveBlocksPerMultiprocessor) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipOccupancyMaxActiveBlocksPerMultiprocessor));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipOccupancyMaxActiveBlocksPerMultiprocessorFlags) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipOccupancyMaxActiveBlocksPerMultiprocessorFlags) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipOccupancyMaxActiveBlocksPerMultiprocessorFlags));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipOccupancyMaxPotentialBlockSize) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipOccupancyMaxPotentialBlockSize) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipOccupancyMaxPotentialBlockSize));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hiprtcVersion) { REQUIRE(NoGpuTst_Common(NoGpuTst_hiprtcVersion)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hiprtcVersion) { REQUIRE(NoGpuTst_Common(NoGpuTst_hiprtcVersion)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hiprtcCreateProgram_DestroyProg) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hiprtcCreateProgram_DestroyProg) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hiprtcCreateProgram_DestroyProg));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hiprtcAddNameExpression) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hiprtcAddNameExpression) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hiprtcAddNameExpression));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipMallocPitch) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMallocPitch)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMallocPitch) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMallocPitch)); }
 
 #if HT_AMD
-HIP_TEST_CASE(Unit_NoGpuTst_hipMipmappedArrayCreate) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMipmappedArrayCreate) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipMipmappedArrayCreate));
 }
 #endif
-HIP_TEST_CASE(Unit_NoGpuTst_hipMalloc3D) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMalloc3D)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipMalloc3D) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipMalloc3D)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipGraphCreate) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipGraphCreate)); }
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipGraphCreate) { REQUIRE(NoGpuTst_Common(NoGpuTst_hipGraphCreate)); }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipStreamBeginCapture) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipStreamBeginCapture) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamBeginCapture));
 }
 
-HIP_TEST_CASE(Unit_NoGpuTst_hipStreamIsCapturing) {
+HIP_ISOLATED_TEST_CASE(Unit_NoGpuTst_hipStreamIsCapturing) {
   REQUIRE(NoGpuTst_Common(NoGpuTst_hipStreamIsCapturing));
 }
 #endif  // #ifdef __linux__

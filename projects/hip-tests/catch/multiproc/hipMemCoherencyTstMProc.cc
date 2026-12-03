@@ -185,7 +185,7 @@ HIP_TEST_CASE(Unit_mmap_CoherentTstWthAdvise) {
    accessible when HIP_HOST_COHERENT is set to 0*/
 // The following test is AMD specific test hence skipping for Nvidia
 #if HT_AMD
-HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg1) {
+HIP_ISOLATED_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg1) {
   if ((setenv("HIP_HOST_COHERENT", "0", 1)) != 0) {
     WARN("Unable to turn on HIP_HOST_COHERENT, hence terminating the Test case!");
     REQUIRE(false);
@@ -225,7 +225,7 @@ HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg1) {
    accessible when HIP_HOST_COHERENT is set to 0*/
 // The following test is AMD specific test hence skipping for Nvidia
 #if HT_AMD
-HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg2) {
+HIP_ISOLATED_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg2) {
   if ((setenv("HIP_HOST_COHERENT", "0", 1)) != 0) {
     WARN("Unable to turn on HIP_HOST_COHERENT, hence terminating the Test case!");
     REQUIRE(false);
@@ -265,7 +265,7 @@ HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg2) {
    accessible when HIP_HOST_COHERENT is set to 0*/
 // The following test is AMD specific test hence skipping for Nvidia
 #if HT_AMD
-HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg3) {
+HIP_ISOLATED_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg3) {
   if ((setenv("HIP_HOST_COHERENT", "0", 1)) != 0) {
     WARN("Unable to turn on HIP_HOST_COHERENT, hence terminating the Test case!");
     REQUIRE(false);
@@ -305,7 +305,7 @@ HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg3) {
    accessible when HIP_HOST_COHERENT is set to 0*/
 // The following test is AMD specific test hence skipping for Nvidia
 #if HT_AMD
-HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg4) {
+HIP_ISOLATED_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg4) {
   if ((setenv("HIP_HOST_COHERENT", "0", 1)) != 0) {
     WARN("Unable to turn on HIP_HOST_COHERENT, hence terminating the Test case!");
     REQUIRE(false);
@@ -346,7 +346,7 @@ HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv0Flg4) {
    fine grain behavior when HIP_HOST_COHERENT is set to 1*/
 // The following test is AMD specific test hence skipping for Nvidia
 #if HT_AMD
-HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv1) {
+HIP_ISOLATED_TEST_CASE(Unit_hipHostMalloc_WthEnv1) {
   if ((setenv("HIP_HOST_COHERENT", "1", 1)) != 0) {
     WARN("Unable to turn on HIP_HOST_COHERENT, hence terminating the Test case!");
     REQUIRE(false);
@@ -375,7 +375,7 @@ HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv1) {
    fine grain behavior when HIP_HOST_COHERENT is set to 1*/
 // The following test is AMD specific test hence skipping for Nvidia
 #if HT_AMD
-HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv1Flg1) {
+HIP_ISOLATED_TEST_CASE(Unit_hipHostMalloc_WthEnv1Flg1) {
   if ((setenv("HIP_HOST_COHERENT", "1", 1)) != 0) {
     WARN("Unable to turn on HIP_HOST_COHERENT, hence terminating the Test case!");
     REQUIRE(false);
@@ -403,7 +403,7 @@ HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv1Flg1) {
    fine grain behavior when HIP_HOST_COHERENT is set to 1*/
 // The following test is AMD specific test hence skipping for Nvidia
 #if HT_AMD
-HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv1Flg2) {
+HIP_ISOLATED_TEST_CASE(Unit_hipHostMalloc_WthEnv1Flg2) {
   if ((setenv("HIP_HOST_COHERENT", "1", 1)) != 0) {
     WARN("Unable to turn on HIP_HOST_COHERENT, hence terminating the Test case!");
     REQUIRE(false);
@@ -431,7 +431,7 @@ HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv1Flg2) {
    fine grain behavior when HIP_HOST_COHERENT is set to 1*/
 // The following test is AMD specific test hence skipping for Nvidia
 #if HT_AMD
-HIP_TEST_CASE(Unit_hipHostMalloc_WthEnv1Flg3) {
+HIP_ISOLATED_TEST_CASE(Unit_hipHostMalloc_WthEnv1Flg3) {
   if ((setenv("HIP_HOST_COHERENT", "1", 1)) != 0) {
     WARN("Unable to turn on HIP_HOST_COHERENT, hence terminating the Test case!");
     REQUIRE(false);

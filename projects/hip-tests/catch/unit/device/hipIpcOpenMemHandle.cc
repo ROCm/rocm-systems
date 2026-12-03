@@ -61,7 +61,7 @@ HIP_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Creating_Process) {
  *  - Host specific (LINUX)
  *  - HIP_VERSION >= 5.2
  */
-HIP_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Two_Contexts_Same_Device) {
+HIP_ISOLATED_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Two_Contexts_Same_Device) {
   int fd[2];
   REQUIRE(pipe(fd) == 0);
 

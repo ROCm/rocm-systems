@@ -7,6 +7,7 @@
 #pragma once
 #pragma clang diagnostic ignored "-Wsign-compare"
 #include "hip_test_context.hh"
+#include "hip_test_isolation.hh"
 
 #include <catch2/catch_all.hpp>
 #include <atomic>
@@ -36,6 +37,15 @@
 #define HIP_TEST_CASE(name) TEST_CASE(#name, "")
 #define HIP_TEMPLATE_TEST_CASE(name, ...) TEMPLATE_TEST_CASE(#name, "", __VA_ARGS__)
 #endif
+
+#define HIP_ISOLATED_BODY_IMPL(id) hip_isolated_body_##id
+#define HIP_ISOLATED_BODY(id) HIP_ISOLATED_BODY_IMPL(id)
+#define HIP_ISOLATED_TEST_CASE_IMPL(name, tags, id)                                                 \
+  static void HIP_ISOLATED_BODY(id)();                                                              \
+  TEST_CASE(name, tags) { HipTest::Isolation::invoke(name, &HIP_ISOLATED_BODY(id)); }                   \
+  static void HIP_ISOLATED_BODY(id)()
+#define HIP_ISOLATED_TEST_CASE(name)                                                               \
+  HIP_ISOLATED_TEST_CASE_IMPL(#name, GET_TAGS(name) "[hip-isolated]", __COUNTER__)
 
 /**
  * @brief Check if running at quick level (level_0).
