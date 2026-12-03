@@ -4,6 +4,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ## HIP 7.19.0 for ROCm 10.4.0
 
+### Added
+
+* Added the environment variable `HIP_HOST_REGISTER_LAZY_MAP` (default `0`). When set to `1`, `hipHostRegister` without `hipHostRegisterPortable` maps the range only on the current device and maps other devices on their first HIP API use, so registering a large range no longer gets slower with each extra visible GPU. A kernel on another device that dereferences the registered host pointer before any HIP API call has used the range on that device faults.
+
 ### Changed
 
 * `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.

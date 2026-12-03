@@ -192,7 +192,8 @@ release(bool, GPU_FORCE_QUEUE_PROFILING, false,                               \
         "Force command queue profiling by default")                           \
 release(bool, HIP_HOST_REGISTER_LAZY_MAP, false,                               \
         "hipHostRegister without hipHostRegisterPortable maps only the current "\
-        "device; other devices are mapped on their first HIP API use")        \
+        "device; other devices are mapped on their first HIP API use. A kernel "\
+        "on another device that uses the host pointer before then may fault")  \
 release(bool, HIP_MEM_POOL_SUPPORT, true,                                     \
         "Enables memory pool support in HIP")                                 \
 release(bool, HIP_MEM_POOL_USE_VM, true,                                      \
