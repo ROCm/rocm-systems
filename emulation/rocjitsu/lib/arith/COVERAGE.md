@@ -569,3 +569,9 @@ flags and rejecting uncaptured `MODE.IEEE=0`, input-only or output-only denormal
 flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
 strict mode 2 (falling back to Loose in allow-Loose). Mode 3 returns
 `UNSUPPORTED_FP_STATUS` on the DOT2 and mixed FMA entry points.
+
+RX 6800 XT DOT2/DOT2C captures in `rdna-full-silicon-audit-1203/out3_gfx1030.txt`
+confirm the `2^28 + 2^-28 - 2^28 -> 2^-28` residual. The decoded RDNA2 DOT2C
+adapter narrows inline FP32 SRC0 constants into the low FP16 half (zero high
+half); inline integers, literals, and SGPR packed words retain their bit pattern.
+These are gfx1030 observations, not a shared architecture-wide DOT2 policy.

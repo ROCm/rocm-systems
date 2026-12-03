@@ -19670,6 +19670,73 @@ TEST(ArithBridgeTest, Rdna2Dot2F32F16BitExact) {
   EXPECT_EQ(cdna3_fix.cu->read_vgpr(cdna3_fix.base() + 2, 0), 0xdeadbeefU);
 }
 
+// RX 6800 XT probe3A (rdna-full-silicon-audit-1203): only inline FP constants
+// are narrowed into the low half. Integer constants, literals and SGPRs stay packed.
+TEST(ArithBridgeTest, Rdna2Dot2cInlineOperandHardwareCaptures) {
+  struct Case {
+    uint16_t selector;
+    uint32_t packed;
+    uint32_t expected[3];
+  };
+  const Case cases[] = {
+      {240, 0, {0x3f000000u, 0, 0x3f000000u}},
+      {242, 0, {0x3f800000u, 0, 0x3f800000u}},
+      {243, 0, {0xbf800000u, 0, 0xbf800000u}},
+      {244, 0, {0x40000000u, 0, 0x40000000u}},
+      {246, 0, {0x40800000u, 0, 0x40800000u}},
+      {248, 0, {0x3e230000u, 0, 0x3e230000u}},
+      {129, 0, {0x33800000u, 0, 0x33800000u}},
+      {130, 0, {0x34000000u, 0, 0x34000000u}},
+      {193, 0, {0xffffe000u, 0xffffe000u, 0xffffe000u}},
+      {255, 0x3c003c00u, {0x3f800000u, 0x3f800000u, 0x40400000u}},
+      {255, 0x40003c00u, {0x3f800000u, 0x40000000u, 0x40a00000u}},
+      {0, 0x40003c00u, {0x3f800000u, 0x40000000u, 0x40a00000u}},
+  };
+  const uint32_t packed_b[] = {0x00003c00u, 0x3c000000u, 0x40003c00u};
+  for (bool scalar : {false, true}) {
+    struct RestoreScalar {
+      bool previous = util::force_scalar();
+      ~RestoreScalar() { util::set_force_scalar_for_testing(previous); }
+    } restore;
+    util::set_force_scalar_for_testing(scalar);
+    for (uint32_t lanes : {32u, 64u}) {
+      for (auto sem :
+           {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactEmpiricalNoFpStatus}) {
+        for (uint64_t mask : {UINT64_MAX, UINT64_C(0x8000000180000007)}) {
+          for (const Case &tc : cases) {
+            BridgeFixture f(rocjitsu::IsaFamily::Rdna2, lanes, {sem});
+            ASSERT_NE(f.wave, nullptr);
+            const uint64_t exec = mask & (lanes == 32 ? UINT64_C(0xffffffff) : UINT64_MAX);
+            f.wave->set_exec(exec);
+            f.wave->set_mode_raw(0x2f0u);
+            f.wave->set_trapsts(0x20u);
+            f.cu->write_sgpr(f.wave->sgpr_alloc().base, tc.packed);
+            for (uint32_t lane = 0; lane < lanes; ++lane) {
+              f.cu->write_vgpr(f.base() + 1, lane, packed_b[lane % 3]);
+              f.cu->write_vgpr(f.base() + 2, lane, exec & (UINT64_C(1) << lane) ? 0 : 0xdeadbeefu);
+            }
+            const auto enc = rdna2::build_vop2(rdna2::kVDot2cF32F16Vop2,
+                                               {.src0 = tc.selector, .vsrc1 = 1, .vdst = 2});
+            std::vector<uint32_t> words(enc.begin(), enc.end());
+            if (tc.selector == 255) {
+              words.push_back(tc.packed);
+            }
+            auto inst = f.decoder->decode_window(words);
+            ASSERT_TRUE(inst.succeeded());
+            ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+            for (uint32_t lane = 0; lane < lanes; ++lane) {
+              EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, lane),
+                        exec & (UINT64_C(1) << lane) ? tc.expected[lane % 3] : 0xdeadbeefu)
+                  << tc.selector << "/lane=" << lane;
+            }
+            EXPECT_EQ(f.wave->trapsts(), 0x20u);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Gfx1150HalfArithmeticInheritedPolicy) {
   struct Case {
     uint16_t opcode, a, b, expected;

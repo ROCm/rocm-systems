@@ -3143,7 +3143,9 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
                 f'((inst_.neg_hi & {1 << index}) ? RJ_ARITH_DOT_NEG_HI_{source} : 0u)',
             ]
     narrow, replicate = [], []
-    for index in range(0 if dotc else 1 if accumulate else 2):
+    # RX 6800 XT DOT2C narrows an inline FP32 SRC0 into the low FP16 half.
+    # Keep older CDNA operand handling unchanged; its inline policy is separate.
+    for index in range(0 if dotc and arch != 'rdna2' else 1 if accumulate else 2):
         selector = f'inst_.src{index}'
         if bf16 and not host_model:
             broadcast = f'amdgpu::dot2_src_needs_half_replication({selector})'
