@@ -2925,14 +2925,14 @@
       "tests": [
         {
           "name": "BroadcastLl128Window_3Ranks",
-          "description": "With NCCL_PROTO and NCCL_ALGO unset, the tuning model picks Ring LL128 for a Broadcast in the gfx942 LL128 window and the data is right; 3 ranks, the low end of the window's rank range",
+          "description": "Check the Simple-to-LL128 override at the gfx942 window's exact byte boundaries, preserve model choices outside it, and verify Broadcast data at all four sizes; 3 ranks",
           "test_filter": "BroadcastLl128WindowMPITest.*",
           "num_ranks": 3,
           "num_gpus": 3
         },
         {
           "name": "BroadcastLl128Window_8Ranks",
-          "description": "With NCCL_PROTO and NCCL_ALGO unset, the tuning model picks Ring LL128 for a Broadcast in the gfx942 LL128 window and the data is right; 8 ranks, the high end of the window's rank range",
+          "description": "Check the Simple-to-LL128 override at the gfx942 window's exact byte boundaries, preserve model choices outside it, and verify Broadcast data at all four sizes; 8 ranks",
           "test_filter": "BroadcastLl128WindowMPITest.*",
           "num_ranks": 8,
           "num_gpus": 8
@@ -4270,7 +4270,7 @@
     },
     {
       "name": "Broadcast LL128 Window (gfx942, 3 and 8 ranks, single-node)",
-      "description": "Single-node gfx942 Broadcast takes Ring LL128 in its window when no protocol is forced; NCCL_PROTO is cached per process, so it runs alone with NCCL_PROTO and NCCL_ALGO unset and DDA off",
+      "description": "Check gfx942 Broadcast's automatic LL128 override and data at both byte boundaries and just outside; run alone with NCCL_PROTO and NCCL_ALGO unset and DDA off",
       "config": "bc_ll128_window_gfx942",
       "enabled": true
     },

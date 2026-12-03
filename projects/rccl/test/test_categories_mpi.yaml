@@ -321,7 +321,7 @@ test_categories:
       - "RCCL_SYM_K_MAX_BYTES=0"
       - "RCCL_TDM_LL128_ENABLE=0"
   quick_env_bc_ll128_window:
-    description: "Single-node gfx942 Broadcast with no NCCL_PROTO: the tuning model offers Ring LL128 and a candidate size selects it, with right data. NCCL_PROTO is cached for the process lifetime, so this runs in its own process. Runner configs cover three and eight ranks. The test skips off gfx942, on more than one node, outside 3 to 8 ranks, without all-pairs XGMI and where the topology model already enables LL128; DDA is off so Ring runs Broadcast."
+    description: "Single-node gfx942 Broadcast: verify the automatic Simple-to-LL128 override at both window edges and no forced LL128 just outside, then check data at all four byte sizes under normal selection. The model may independently choose LL128 outside the window. Runs alone with protocol and algorithm overrides unset and DDA off; runner configs use three and eight distinct unpartitioned GPUs on all-pairs XGMI with P2P on."
     test_patterns:
       - "BroadcastLl128WindowMPITest.*"
     exclude_windows: *mpi_exclude_windows

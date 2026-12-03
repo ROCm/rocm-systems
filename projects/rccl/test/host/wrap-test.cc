@@ -9730,9 +9730,14 @@ TEST(WrapMicrotestIsolated, LL128EnabledByDefault_SharedGpuRanksKeepTheModel) {
       EXPECT_TRUE(LL128Offered(comm));
       comm->isMultiRankGpu = true;
       EXPECT_FALSE(LL128Offered(comm));
+      comm->isMultiRankGpu = false;
+      g_bcLLPeers[ranks - 1].busId = g_bcLLPeers[ranks - 2].busId;
+      EXPECT_FALSE(LL128Offered(comm));
       EXPECT_EQ(0u, rcclBcSingleNodeRingLLMaxBytes(comm));
       EXPECT_EQ(0u, rcclBcSingleNodeRingLL128MaxBytes(comm));
       EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 16 * kMiB, NCCL_PROTO_SIMPLE));
+      g_bcLLPeers[ranks - 1].hostHash = 2;
+      EXPECT_TRUE(LL128Offered(comm));
       DeleteCommWithArch(comm);
     }
   });

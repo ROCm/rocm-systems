@@ -34,6 +34,8 @@
 #include <hip/hip_runtime.h>
 
 #include <chrono>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -397,79 +399,121 @@ TEST_F(LlStepBarrierMPITest, SendRecvToSelfMatchesPerIterationInput)
 class BroadcastLl128WindowMPITest : public LlStepBarrierMPITest
 {};
 
-// One gfx942 node of 3 to 8 GPUs on all-pairs XGMI, P2P on, LL128 off in the topology model: with no NCCL_PROTO,
-// some Ring Broadcast size selects LL128, with right data. There only the tuning model's Broadcast offer enables LL128.
-TEST_F(BroadcastLl128WindowMPITest, ModelSelectsRingLl128OnGfx942)
+TEST_F(BroadcastLl128WindowMPITest, WindowBoundariesPreserveSelectionAndData)
 {
     SKIP_UNLESS_MPI_PREREQS(kMinProcessesForMPI);
     if(!mpiAllRanks(std::getenv("NCCL_PROTO") == nullptr && std::getenv("NCCL_ALGO") == nullptr
+                    && std::getenv("RCCL_BC_SINGLE_NODE_RING_LL128_MAX_BYTES") == nullptr
                     && !MPIHelpers::mpiNcclProtoWasSet()))
     {
-        GTEST_SKIP() << "Needs the tuning model's choice: NCCL_PROTO and NCCL_ALGO unset, and not set earlier in this "
-                     << "process";
+        GTEST_SKIP() << "Needs NCCL_PROTO, NCCL_ALGO and RCCL_BC_SINGLE_NODE_RING_LL128_MAX_BYTES unset, "
+                     << "with NCCL_PROTO not set earlier in this process";
     }
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
     ncclComm_t           comm = getActiveCommunicator();
     const ncclTopoGraph& ring = comm->graphs[NCCL_ALGO_RING];
     hipDeviceProp_t      prop{};
-    // gcnArchName reads like "gfx942:sramecc+:xnack-".
     const bool gfx942 = hipGetDeviceProperties(&prop, comm->cudaDev) == hipSuccess
                         && std::strncmp(prop.gcnArchName, "gfx942", 6) == 0;
-    // mloPart is undefined only on an unpartitioned GPU (init.cc), partition 0 included.
-    bool wholeGpus = true;
-    for(int i = 0; i < comm->nRanks; ++i)
+    bool wholeGpus = !comm->isMultiRankGpu;
+    for(int rank = 0; rank < comm->nRanks; ++rank)
     {
-        wholeGpus = wholeGpus && comm->peerInfo[i].mloPart == NCCL_TOPO_UNDEF;
+        wholeGpus = wholeGpus && comm->peerInfo[rank].mloPart == NCCL_TOPO_UNDEF;
+        for(int peer = 0; peer < rank; ++peer)
+        {
+            wholeGpus = wholeGpus && (comm->peerInfo[rank].hostHash != comm->peerInfo[peer].hostHash
+                                     || comm->peerInfo[rank].busId != comm->peerInfo[peer].busId);
+        }
     }
     const char* p2pDisable = std::getenv("NCCL_P2P_DISABLE");
     const bool  p2pOn      = p2pDisable == nullptr || std::atoi(p2pDisable) == 0;
     if(!mpiAllRanks(gfx942 && comm->nNodes == 1 && comm->nRanks >= 3 && comm->nRanks <= 8 && wholeGpus && p2pOn
-                    && !comm->topo->ll128Enabled && (comm->topo->type & RCCL_TOPO_XGMI_ALL) != 0
+                    && (comm->topo->type & RCCL_TOPO_XGMI_ALL) != 0
                     && ring.typeInter <= PATH_PXB && ring.typeIntra <= PATH_NVL))
     {
-        GTEST_SKIP() << "Needs one gfx942 node of 3 to 8 unpartitioned GPUs on all-pairs XGMI, P2P on, with LL128 off";
+        GTEST_SKIP() << "Needs one gfx942 node of 3 to 8 distinct unpartitioned GPUs on all-pairs XGMI, P2P on";
     }
-    constexpr size_t kMaxCount = size_t{16} << 20;
-    void*            buf       = nullptr;
-    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&buf, kMaxCount * sizeof(float)));
-    auto   buf_guard = makeDeviceBufferAutoGuard(buf);
-    size_t count     = 0;
-    bool   ringRuns  = false;
-    for(size_t c = size_t{16} << 10; c <= kMaxCount && count == 0; c *= 2)
-    {
-        int        algo = -1, protocol = -1, maxChannels = -1;
-        const bool ok   = rcclGetCollImplInfo(comm, ncclFuncBroadcast, c, ncclFloat32, ncclSum, buf, buf,
-                                            /*graphCapturing=*/0, &algo, &protocol, &maxChannels)
-                        == ncclSuccess;
-        ringRuns = ringRuns || mpiAllRanks(ok && algo == NCCL_ALGO_RING);
-        count    = mpiAllRanks(ok && algo == NCCL_ALGO_RING && protocol == NCCL_PROTO_LL128) ? c : 0;
-    }
-    if(!ringRuns)
-    {
-        GTEST_SKIP() << "Another algorithm runs Broadcast here";
-    }
-    ASSERT_MPI_TRUE(count != 0);
-
-    const int          root = comm->nRanks - 1;
-    std::vector<float> host(count);
-    for(size_t i = 0; i < count; ++i)
-    {
-        host[i] = comm->rank == root ? inputValue(root, 0, i) : -1.0f;
-    }
-    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(buf, host.data(), count * sizeof(float), hipMemcpyHostToDevice));
-    ASSERT_MPI_TRUE(
-        finish(ncclBroadcast(buf, buf, count, ncclFloat32, root, comm, getActiveStream()) == ncclSuccess));
-    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(host.data(), buf, count * sizeof(float), hipMemcpyDeviceToHost));
-    size_t wrong = 0;
-    for(size_t i = 0; i < count; ++i)
-    {
-        if(host[i] != inputValue(root, 0, i))
+    ASSERT_MPI_TRUE(comm->archThresholds != nullptr);
+    const auto halfPower = [](int value, unsigned int halves) {
+        double result = 1.0;
+        for(unsigned int power = 0; power < halves / 2; ++power)
         {
-            ++wrong;
+            result *= value;
         }
+        return halves % 2 == 0 ? result : result * std::sqrt(static_cast<double>(value));
+    };
+    const rcclArchThresholds& thresholds = *comm->archThresholds;
+    const double llFormula = static_cast<double>(thresholds.bcSingleNodeRingLLBaseBytes)
+                             * halfPower(comm->nChannels, thresholds.bcSingleNodeRingLLChannelPowHalves)
+                             * halfPower(comm->nRanks - 1, thresholds.bcSingleNodeRingLLHopPowHalves);
+    const double ll128Formula = static_cast<double>(thresholds.bcSingleNodeRingLL128BaseBytes)
+                                * halfPower(comm->nChannels, thresholds.bcSingleNodeRingLL128ChannelPowHalves)
+                                * halfPower(comm->nRanks - 2, thresholds.bcSingleNodeRingLL128RelayPowHalves);
+    const size_t llCeiling = static_cast<size_t>(std::min(llFormula, static_cast<double>(thresholds.bcSingleNodeRingLLCapBytes)));
+    const size_t ceiling = static_cast<size_t>(std::min(ll128Formula, static_cast<double>(thresholds.bcSingleNodeRingLL128CapBytes)));
+    const size_t fullGrid = static_cast<size_t>(comm->nChannels) * comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE]
+                            * comm->threadThresholds[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE];
+    const size_t start = std::max(llCeiling + 1, fullGrid);
+    ASSERT_MPI_TRUE(start > 0 && start <= ceiling && ceiling <= (size_t{64} << 20));
+    const unsigned long long localBounds[] = {start, ceiling};
+    unsigned long long rootBounds[] = {start, ceiling};
+    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Bcast(rootBounds, 2, MPI_UNSIGNED_LONG_LONG, 0, MPI_COMM_WORLD));
+    ASSERT_MPI_TRUE(localBounds[0] == rootBounds[0] && localBounds[1] == rootBounds[1]);
+    RecordProperty("window_start_bytes", std::to_string(start));
+    RecordProperty("window_ceiling_bytes", std::to_string(ceiling));
+    RecordProperty("communicator_channels", comm->nChannels);
+    RecordProperty("topology_ll128_enabled", comm->topo->ll128Enabled);
+
+    void* buffer = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&buffer, ceiling + 1));
+    auto bufferGuard = makeDeviceBufferAutoGuard(buffer);
+    const int root = comm->nRanks - 1;
+    for(size_t bytes : {start - 1, start, ceiling, ceiling + 1})
+    {
+        SCOPED_TRACE(bytes);
+        ncclTaskColl task{};
+        task.func = ncclFuncBroadcast;
+        task.datatype = ncclUint8;
+        task.algorithm = NCCL_ALGO_RING;
+        task.protocol = NCCL_PROTO_SIMPLE;
+        rcclUpdateCollectiveProtocol(comm, bytes, &task, nullptr);
+        ASSERT_MPI_EQ(NCCL_PROTO_SIMPLE, task.protocol);
+        float offered[NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS]{};
+        rcclUpdateCollectiveProtocol(comm, bytes, &task, offered);
+        const int expected = bytes >= start && bytes <= ceiling ? NCCL_PROTO_LL128
+                             : bytes > 0 && bytes <= llCeiling ? NCCL_PROTO_LL : NCCL_PROTO_SIMPLE;
+        ASSERT_MPI_EQ(expected, task.protocol);
+        task.protocol = NCCL_PROTO_LL128;
+        rcclUpdateCollectiveProtocol(comm, bytes, &task, offered);
+        ASSERT_MPI_EQ(NCCL_PROTO_LL128, task.protocol);
+
+        int algorithm = -1, protocol = -1, maxChannels = -1;
+        ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncBroadcast, bytes, ncclUint8, ncclSum,
+                                                      buffer, buffer, 0, &algorithm, &protocol, &maxChannels));
+        RecordProperty("model_algorithm_at_" + std::to_string(bytes), algorithm);
+        RecordProperty("model_protocol_at_" + std::to_string(bytes), protocol);
+        const auto expectedValue = [root, bytes](size_t index) {
+            return static_cast<uint8_t>((index % 251 + root * 17 + bytes % 251) % 251);
+        };
+        std::vector<uint8_t> host(bytes, uint8_t{255});
+        if(comm->rank == root)
+        {
+            for(size_t index = 0; index < bytes; ++index)
+            {
+                host[index] = expectedValue(index);
+            }
+        }
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(buffer, host.data(), bytes, hipMemcpyHostToDevice));
+        ASSERT_MPI_TRUE(finish(ncclBroadcast(buffer, buffer, bytes, ncclUint8, root, comm, getActiveStream()) == ncclSuccess));
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(host.data(), buffer, bytes, hipMemcpyDeviceToHost));
+        size_t wrong = 0;
+        for(size_t index = 0; index < bytes; ++index)
+        {
+            wrong += host[index] != expectedValue(index);
+        }
+        EXPECT_EQ(size_t{0}, wrong) << bytes << " bytes from root " << root;
+        ASSERT_MPI_TRUE(wrong == 0);
     }
-    EXPECT_EQ(size_t{0}, wrong) << count << " floats from root " << root;
-    ASSERT_MPI_TRUE(wrong == 0);
 }
 
 #endif // MPI_TESTS_ENABLED
