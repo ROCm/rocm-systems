@@ -1463,6 +1463,10 @@ inline void rcclDdaBcIpcWindowTab(const rcclArchThresholds* table, size_t* minBy
   *maxBytes = table != nullptr ? table->ddaBcIpcMaxBytes : 0;
   ddaThresholdFromEnv(rcclParamDdaBcIpcMinBytes(), minBytes);
   ddaThresholdFromEnv(rcclParamDdaBcIpcMaxBytes(), maxBytes);
+  size_t llCap = 0;
+  if (ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &llCap) && llCap > 0 && llCap >= *minBytes) {
+    *minBytes = llCap + 1;
+  }
   size_t simpleCap = 0;
   if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &simpleCap)) {
     *maxBytes = simpleCap < *minBytes ? 0 : std::min(*maxBytes, simpleCap);
