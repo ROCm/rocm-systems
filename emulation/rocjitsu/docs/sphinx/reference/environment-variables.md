@@ -15,15 +15,27 @@ For plugin configuration details, see
 [Execution plugin system](../conceptual/execution-plugins.md). For command-line
 options that interact with these variables, see [rocjitsu CLI reference](rocjitsu-cli.md).
 
-## Plugin log groups
+## Diagnostic logging
+
+### `RJ_LOG`
+
+Sets the runtime severity level for rocjitsu diagnostic output.
+
+| | |
+|---|---|
+| **Default** | `warn` (unset) |
+| **Allowed values** | `quiet`, `error`, `warn`, `info`, `debug` (case-insensitive). `1` selects `warn`. |
+| **Effect** | Messages less severe than the selected level are suppressed. Log group output (see `RJ_LOG_GROUPS`) requires `info` or higher. `debug` output is only available in Debug builds. Plugins are loaded through JSON configuration, not through this variable. |
 
 ### `RJ_LOG_GROUPS`
 
-```{note}
-The default value, allowed values, and precise effect of `RJ_LOG_GROUPS`
-are not yet documented. Documenting this variable requires inspection of
-the plugin logging implementation.
-```
+Selects which trace log groups print at runtime.
+
+| | |
+|---|---|
+| **Default** | All groups compiled in (unset) |
+| **Allowed values** | `OFF`, `ALL`, a comma-separated list of `VM`, `CP`, `DBT_HOOKS`, `PLUGINS`, `DRIVER` (case-insensitive), or a numeric bitmask such as `0x3` |
+| **Effect** | Enables the listed groups when `RJ_LOG` is `info` or higher. A group prints only if it was also compiled in with the CMake option `-DRJ_LOG_GROUPS=...` (default `OFF`, which compiles every group out). |
 
 ## Execution mode
 
