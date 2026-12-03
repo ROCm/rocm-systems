@@ -618,6 +618,10 @@
         var index = keys.size ? Array.from(keys)[0] : null;
         view = index === null ? model.views.aggregate : kernels[index].view;
         selection.textContent = index === null ? allKernels : kernels[index].label;
+        // A stall's guidance link names a block of the previous view
+        if (location.hash) {
+          history.replaceState(null, "", location.pathname + location.search);
+        }
         showView();
       },
     }).setCountText("(" + kernels.length + ")");
