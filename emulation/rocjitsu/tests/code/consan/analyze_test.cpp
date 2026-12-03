@@ -138,6 +138,29 @@ protected:
     return analyze_capture(decoded.value(), options, error_.emitter());
   }
 
+  void expect_bounded_recording_loss(uint32_t observations, uint32_t address_group_exhaustion,
+                                     uint32_t dropped_representatives) {
+    const FailureOr<LdsRaceResult> result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    EXPECT_FALSE(result.value().coverage_complete);
+    EXPECT_NE(render_analysis(result.value()).find("\"verdict\":\"no_observed_findings\""),
+              std::string::npos);
+    ASSERT_EQ(result.value().executions.size(), 1u);
+    const LdsRaceExecutionResult &execution = result.value().executions.front();
+    EXPECT_FALSE(execution.coverage_complete);
+    EXPECT_EQ(execution.valid_observations, observations);
+    EXPECT_EQ(execution.cross_wave_pairs, 0u);
+    EXPECT_EQ(execution.ordered_pairs, 0u);
+    EXPECT_EQ(execution.ordering_unresolved_pairs, 0u);
+    EXPECT_EQ(execution.collision_groups, 0u);
+    EXPECT_EQ(execution.lost_occurrences, 1u);
+    EXPECT_EQ(execution.address_group_exhaustion, address_group_exhaustion);
+    EXPECT_EQ(execution.dropped_representatives, dropped_representatives);
+    EXPECT_EQ(execution.rejected_records, 0u);
+    EXPECT_EQ(execution.integrity_events, 0u);
+    EXPECT_EQ(execution.synchronization_loss, 0u);
+  }
+
   void many_sites(uint32_t count) {
     Manifest &facts = test::manifest(capture_.header);
     facts.sites.clear();
@@ -277,6 +300,39 @@ protected:
   util::StringDiagnostic error_;
   uint32_t stride_ = 0;
 };
+
+TEST_F(ConSanAnalysis, ARecordForAnExcludedCellCannotSupplyARaceEndpoint) {
+  test::manifest(capture_.header).cell_selection = {.stride = 2, .offset = 1};
+  access(0, 0, 1, 0);
+  access(1, 1, 1, 4);
+  const FailureOr<LdsRaceResult> result = analyze();
+  ASSERT_TRUE(result.succeeded()) << error_.message();
+  const LdsRaceExecutionResult &execution = result.value().executions.front();
+  EXPECT_EQ(execution.valid_observations, 1u);
+  EXPECT_EQ(execution.rejected_records, 1u);
+  EXPECT_EQ(execution.cross_wave_pairs, 0u);
+  EXPECT_EQ(execution.lost_occurrences, 0u);
+  EXPECT_TRUE(std::ranges::any_of(execution.issues, [](const LdsRaceIntegrityIssue &issue) {
+    return issue.reason == "record_for_unselected_cell";
+  }));
+}
+
+TEST_F(ConSanAnalysis, SampledTransposeNeedsEveryRetainedSelectedRequestLane) {
+  set_transpose_site(1250);
+  test::manifest(capture_.header).cell_selection = {.stride = 2, .offset = 0};
+  append_execution();
+  transpose_access(1, UINT32_MAX);
+  wire::write_u64(capture_.executions.front().report,
+                  record(0, 1) + wire::kRecordSelectedRequestMask, 3);
+  const FailureOr<LdsRaceResult> result = analyze();
+  ASSERT_TRUE(result.succeeded()) << error_.message();
+  const LdsRaceExecutionResult &execution = result.value().executions.front();
+  EXPECT_EQ(execution.valid_observations, 0u);
+  EXPECT_EQ(execution.rejected_records, 1u);
+  EXPECT_TRUE(std::ranges::any_of(execution.issues, [](const LdsRaceIntegrityIssue &issue) {
+    return issue.reason == "incomplete_transpose_request_mask";
+  }));
+}
 
 TEST_F(ConSanAnalysis, DecoderControlUnequalLoopFinalPhasesCannotConfirmAnUnorderedPair) {
   access(0, 0, 1);
@@ -1065,6 +1121,64 @@ TEST_F(ConSanAnalysis, DecoderControlWrongWorkgroupRowIdentityDiscardsOnlyItsAcc
   EXPECT_EQ(result.value().executions[0].valid_observations, 7u);
   EXPECT_EQ(result.value().cross_wave_pairs, 3u);
   EXPECT_FALSE(result.value().coverage_complete);
+}
+
+TEST_F(ConSanAnalysis, DecoderControlExcludedWorkgroupEvidencePreservesSelectedWorkgroup) {
+  workgroups(2);
+  // Serial 1 with stride 2 and offset 0 selects X=1 (rows 3 through 5).
+  test::manifest(capture_.header).workgroup_selection = {.stride = 2, .offset = 0};
+  workgroup_barriers();
+  std::vector<uint8_t> &report = capture_.executions.front().report;
+  for (uint32_t wave = 0; wave < 3; ++wave) {
+    wire::write_u32(report, row(wave) + wire::kRowFinalPhase, 0);
+    std::fill_n(report.begin() + completion(wave), kSyncRecordBytes, 0);
+  }
+  access(3, 0, 1);
+  access(4, 1, 1);
+  const std::vector<uint8_t> clean = report;
+
+  enum class Evidence { None, Access, Barrier, Loss };
+  for (const Evidence evidence :
+       {Evidence::None, Evidence::Access, Evidence::Barrier, Evidence::Loss}) {
+    SCOPED_TRACE(static_cast<uint32_t>(evidence));
+    report = clean;
+    switch (evidence) {
+    case Evidence::None:
+      break;
+    case Evidence::Access:
+      access(0, 0, 1);
+      break;
+    case Evidence::Barrier:
+      std::copy_n(clean.begin() + completion(3), kSyncRecordBytes, report.begin() + completion(0));
+      break;
+    case Evidence::Loss:
+      wire::write_u32(report, row(0) + wire::kRowFinalSequence, 1);
+      wire::write_u32(report, row(0) + wire::kRowLoss, 1);
+      wire::write_u32(report, row(0) + wire::kRowStatus,
+                      wire::kRowEntered | wire::kRowExited | wire::kRowExhausted);
+      break;
+    }
+    const FailureOr<LdsRaceResult> result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    const LdsRaceExecutionResult &execution = result.value().executions.front();
+    EXPECT_FALSE(execution.coverage_complete);
+    EXPECT_EQ(execution.selected_workgroups, std::vector<uint32_t>{1});
+    EXPECT_EQ(execution.observed_workgroups, std::vector<uint32_t>{1});
+    EXPECT_EQ(execution.valid_observations, 2u);
+    EXPECT_EQ(execution.ordered_pairs, 1u);
+    EXPECT_EQ(execution.cross_wave_pairs, 0u);
+    EXPECT_EQ(execution.required_barrier_waves, 3u);
+    EXPECT_EQ(execution.completed_barrier_waves, 3u);
+    EXPECT_EQ(execution.lost_occurrences, 0u);
+    EXPECT_EQ(execution.synchronization_loss, 0u);
+    EXPECT_EQ(execution.integrity_events, evidence == Evidence::None ? 0u : 1u);
+    if (evidence != Evidence::None) {
+      ASSERT_EQ(execution.issues.size(), 1u);
+      EXPECT_EQ(execution.issues.front().reason, "unexpected_unselected_workgroup_evidence");
+      EXPECT_EQ(execution.issues.front().wave, 0u);
+      EXPECT_EQ(execution.issues.front().workgroup, 0u);
+    }
+  }
 }
 
 TEST_F(ConSanAnalysis, MultiWorkgroupReusedStorageNeverJoinsDifferentDispatches) {
@@ -2042,6 +2156,52 @@ TEST_F(ConSanAnalysis, ReservationLossRetainsValidFindingsButMakesCoverageIncomp
   EXPECT_EQ(result.value().cross_wave_pairs, 1u);
   EXPECT_EQ(result.value().executions.front().lost_occurrences, 1u);
   EXPECT_EQ(result.value().executions.front().valid_observations, 5u);
+}
+
+TEST_F(ConSanAnalysis, FifthWriterAddressIsMissingFromTheRetainedPairs) {
+  test::manifest(capture_.header).target = 1250;
+  capture_.executions.clear();
+  append_execution();
+  // Lane 4 wrote the reader's offset 16 after lanes 0-3 exhausted the four groups.
+  for (uint32_t group = 0; group < 4; ++group) {
+    access(0, 0, 1, 4 * group, 1u << group, group);
+  }
+  access(1, 1, 1, 16);
+  std::vector<uint8_t> &report = capture_.executions.front().report;
+  wire::write_u32(report, row(0) + wire::kRowLoss, 1);
+  wire::write_u32(report, row(0) + wire::kRowStatus,
+                  wire::kRowEntered | wire::kRowExited | wire::kRowExhausted);
+  expect_bounded_recording_loss(/*observations=*/5, /*address_group_exhaustion=*/1,
+                                /*dropped_representatives=*/0);
+}
+
+TEST_F(ConSanAnalysis, SecondWriteInTheSameLaneBankIsMissingFromTheRetainedPairs) {
+  // Both sites precede the barrier. Wave 0 wrote offsets 0 then 16 on
+  // successive trips with lane 0, so only its first write occupies the bank.
+  many_barrier_sites(2, 2);
+  Manifest &facts = test::manifest(capture_.header);
+  facts.scope = ScopeKind::NativeLdsWorkgroupBarrierLoop;
+  facts.sites[1].access = AccessKind::Read;
+  access(0, 0, 1, 0);
+  access(1, 1, 1, 16);
+  std::vector<uint8_t> &report = capture_.executions.front().report;
+  wire::write_u32(report, record(1, 1) + wire::kRecordPhase, 1);
+  wire::write_u32(report, row(0) + wire::kRowLoss, 1);
+  wire::write_u32(report, row(0) + wire::kRowStatus,
+                  wire::kRowEntered | wire::kRowExited | wire::kRowExhausted);
+  wire::write_u32(report, row(0) + wire::kRowFinalSequence, 2);
+  // The writer attempted one store each trip. The reader loaded only on trip two.
+  for (uint32_t wave : {0u, 1u}) {
+    wire::write_u32(report, row(wave) + wire::kRowFinalPhase, 2);
+    wire::write_u32(report, completion(wave) + wire::kSyncSequence, wave == 0 ? 1 : 0);
+    std::copy_n(report.begin() + completion(wave), kSyncRecordBytes,
+                report.begin() + completion(wave, 1));
+    wire::write_u32(report, completion(wave, 1) + wire::kSyncOccurrence, 2);
+    wire::write_u32(report, completion(wave, 1) + wire::kSyncPhase, 2);
+    wire::write_u32(report, completion(wave, 1) + wire::kSyncSequence, wave == 0 ? 2 : 1);
+  }
+  expect_bounded_recording_loss(/*observations=*/2, /*address_group_exhaustion=*/0,
+                                /*dropped_representatives=*/1);
 }
 
 TEST_F(ConSanAnalysis, UnalignedOperandsNeedAlignmentModeEvidenceAndCannotProduceACleanVerdict) {

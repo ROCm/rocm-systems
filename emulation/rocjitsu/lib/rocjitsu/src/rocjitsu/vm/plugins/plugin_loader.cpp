@@ -339,7 +339,7 @@ PluginLoader::configure_plugin_group(const std::string &config_json, const std::
   }
   const size_t requested_plugins = requested.value();
   auto group = std::make_shared<ExecutionPluginGroup>(parse_sink_config(root));
-  group->defer_file_sinks();
+  group->defer_sinks();
   const int loaded_plugins = load_from_config(config_json, *group, plugin_dir);
   if (require_all_plugins && static_cast<size_t>(loaded_plugins) != requested_plugins) {
     return emit_error.emit() << "required plugin loading failed: loaded " << loaded_plugins
