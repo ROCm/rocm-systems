@@ -2499,9 +2499,7 @@ static ncclResult_t addPersistentPlanRef(struct ncclComm* comm, struct ncclCudaG
 
 NCCL_PARAM(GraphStreamOrdering, "GRAPH_STREAM_ORDERING", NCCL_CONFIG_UNDEF_INT);
 RCCL_PARAM(AddonDoneEventOrdering, "ADDON_DONE_EVENT_ORDERING", 1);
-// Fusing doneEvent into the kernel dispatch (stopEvent) deadlocks under rocprofiler-sdk inline queue interposition
-// (e.g. torch.profiler with CUDA activities): the event rides on a dispatch completion signal that the profiler
-// releases from a small CPU thread pool. Default off: record doneEvent with a separate hipEventRecord.
+// Default off: a fused stopEvent can deadlock under rocprofiler-sdk inline queue interposition.
 RCCL_PARAM(FusedDoneEvent, "FUSED_DONE_EVENT", 0);
 
 namespace {
