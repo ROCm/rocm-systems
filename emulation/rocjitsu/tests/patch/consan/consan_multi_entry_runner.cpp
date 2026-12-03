@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "aql_packet.h"
+
 #include "rocjitsu/code/consan/target.h"
 #include "rocjitsu/hooks/consan/api.h"
 #include "rocjitsu/hooks/consan/testing.h"
@@ -23,6 +25,8 @@
 #include <vector>
 
 namespace {
+
+namespace aql = rocjitsu::consan::test;
 
 struct Agents {
   hsa_agent_t cpu = {};
@@ -332,7 +336,7 @@ int run(int argc, char **argv) {
     const uint64_t write_index = hsa_queue_add_write_index_relaxed(queue, 1);
     auto *packet = static_cast<hsa_kernel_dispatch_packet_t *>(queue->base_address) +
                    (write_index & (queue->size - 1));
-    std::memset(packet, 0, sizeof(*packet));
+    aql::clear_packet_body(*packet);
     packet->setup = 1;
     packet->workgroup_size_x = 64;
     packet->grid_size_x = 64 * workgroups;
@@ -360,10 +364,10 @@ int run(int argc, char **argv) {
       extended.kernel_object = packet->kernel_object;
       extended.kernarg_address = packet->kernarg_address;
       extended.completion_signal = packet->completion_signal;
-      std::memcpy(packet, &extended, sizeof(extended));
+      aql::copy_packet_body(*packet, extended);
       header = (header & ~uint16_t{0xff}) | HSA_PACKET_TYPE_VENDOR_SPECIFIC;
     }
-    __atomic_store_n(&packet->header, header, __ATOMIC_RELEASE);
+    aql::publish_packet_header(packet->header, header);
     uint64_t published_index = write_index;
     if (trace) {
       // The fixture application waits through its own following barrier. ConSan
@@ -371,10 +375,10 @@ int run(int argc, char **argv) {
       published_index = hsa_queue_add_write_index_relaxed(queue, 1);
       auto *barrier = static_cast<hsa_barrier_and_packet_t *>(queue->base_address) +
                       (published_index & (queue->size - 1));
-      std::memset(barrier, 0, sizeof(*barrier));
+      aql::clear_packet_body(*barrier);
       barrier->completion_signal = signal;
       const uint16_t barrier_header = (header & ~uint16_t{0xff}) | HSA_PACKET_TYPE_BARRIER_AND;
-      __atomic_store_n(&barrier->header, barrier_header, __ATOMIC_RELEASE);
+      aql::publish_packet_header(barrier->header, barrier_header);
     }
     hsa_signal_store_screlease(queue->doorbell_signal, published_index);
     hsa_signal_value_t value = native_application ? 0 : 1;
