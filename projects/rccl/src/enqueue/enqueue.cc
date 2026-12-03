@@ -1023,10 +1023,8 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
     rcclWarpSpeedSupported(comm, plan, ncclIntruQueueHead(&planner->collTaskQueue), planCollCount);
   bool const warpSpeedPlan = plan->warpSpeedPlan;
 
-  // A plan that is not wave-per-channel launches one workgroup per channel, so budget it in
-  // workgroups: the wave-channel pool divided by the multiplier, or the largest per-task cap if
-  // that is higher. A task tuned for WarpSpeed counts wave-channels in nMaxChannels.
-  // A per-call-configured collective keeps its explicit caps.
+  // A non-wave plan launches one workgroup per channel, so budget it in workgroups, not wave-channels.
+  // useWarpSpeed tasks count wave-channels in nMaxChannels; aggIsolate plans keep their explicit caps.
   int const wsMult = comm->warpSpeedChannelMultiplier;
   struct ncclTaskColl* wsTask = ncclIntruQueueHead(&planner->collTaskQueue);
   if (wsMult > 1 && comm->topo->warpSpeedEnabled && !warpSpeedPlan && planCollCount > 0 && !wsTask->aggIsolate) {
