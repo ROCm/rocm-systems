@@ -7858,18 +7858,21 @@ TEST_F(P2pProxyCeMicrotestIsolated, SendProxyFree_MemcpyResources_TearsDownCeSta
         ncclProxyConnection conn{};
         conn.needsProxyProgress = 1;   // set by the CE arm of send proxySetup
         ncclProxyState      state{};
-        const hipStream_t ownedStream = reinterpret_cast<hipStream_t>(0x66);
+        // This connection is the last user of the proxy thread's shared CE
+        // stream, so freeing it drops the refcount to zero and destroys it.
+        const hipStream_t sharedStream = reinterpret_cast<hipStream_t>(0x66);
+        state.p2pCeStream    = sharedStream;
+        state.p2pCeStreamRefs = 1;
         int streamDestroys = 0;
         ScopedHook streamDestroy(g_hipStreamDestroy, [&](hipStream_t stream) {
             ++streamDestroys;
-            EXPECT_EQ(stream, ownedStream);
+            EXPECT_EQ(stream, sharedStream);
             return hipSuccess;
         });
         auto* info = static_cast<p2pShmProxyInfo*>(
             std::calloc(1, sizeof(p2pShmProxyInfo)));
         info->ceRecvMem = nullptr;   // ncclCudaHostFree(nullptr) is a no-op
-        info->stream = ownedStream;
-        info->ownsStream = true;
+        info->stream = sharedStream;
         // Sentinel device buffer so the ncclCudaFree release is observable in
         // g_freeCalls (the shutdown guard short-circuits before HIP but the
         // recording shim still logs the pointer).
@@ -7919,8 +7922,8 @@ TEST_F(P2pProxyCeMicrotestIsolated, ProxyConnect_StreamCreateFails_Propagates)
     });
 }
 
-// On architectures that share the CE copy stream, every connection of a proxy uses one non-blocking
-// stream, created by the first connect and destroyed with the last connection.
+// Every connection of a proxy uses one non-blocking CE copy stream, created by the first connect and
+// destroyed with the last connection, whatever the architecture (AICOMRCCL-4050).
 TEST_F(P2pProxyCeMicrotestIsolated, ProxyConnect_SharedStream_LivesUntilTheLastConnectionIsFreed)
 {
     RUN_ISOLATED_TEST("P2p_ProxyConnect_SharedStream_LivesUntilTheLastConnectionIsFreed", []() {
@@ -7944,8 +7947,8 @@ TEST_F(P2pProxyCeMicrotestIsolated, ProxyConnect_SharedStream_LivesUntilTheLastC
             return hipSuccess;
         });
 
+        // cudaArch stays unset: no architecture opts in, so a reintroduced arch or family gate fails here.
         ncclProxyState state{};
-        state.cudaArch = 1250;
         ncclProxyConnection conns[2]{};
         char fifoStorage = 0;
         char* fifo = &fifoStorage;
