@@ -4021,6 +4021,16 @@ hipError_t hipEventSynchronize(hipEvent_t event);
  * recorded on one or both events (that is, hipEventQuery() would return #hipErrorNotReady on at
  * least one of the events), then #hipErrorNotReady is returned.
  *
+ * @note On the AMD ROCm backend, event timestamps are obtained from GPU
+ * hardware profiling counters via the HSA runtime
+ * (@c hsa_amd_profiling_get_dispatch_time). As a result, the elapsed time
+ * reported by @ref hipEventElapsedTime reflects the actual GPU execution
+ * interval between the two recorded events, regardless of when
+ * @ref hipEventSynchronize or @ref hipEventElapsedTime is called on the host.
+ * Delaying synchronization until after GPU execution has completed does not
+ * increase the reported elapsed time. For more detailed per-dispatch kernel
+ * timing analysis, consider using rocprofv3 kernel traces.
+ *
  * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventDestroy, hipEventRecord,
  * hipEventSynchronize
  */
@@ -5755,8 +5765,10 @@ hipError_t hipMemcpyFromSymbolAsync(void* dst, const void* symbol, size_t sizeBy
  * src/dest as the peerDevice argument. If enabling device peer access is not done, the memory copy
  * will still work, but will perform the copy using a staging buffer on the host.
  *
- *  @note If host or dst are not pinned, the memory copy will be performed synchronously. For
- * best performance, use hipHostMalloc to allocate host memory that is transferred asynchronously.
+ *  @note For transfers between device memory and pageable (not pinned) host memory, the function
+ * might be synchronous with respect to the host. If pageable memory must first be staged to pinned
+ * memory, the runtime may synchronize with the stream and stage the copy into pinned memory. For
+ * asynchronous transfers, use hipHostMalloc to allocate the host memory.
  *
  *  @param[out] dst Data being copy to
  *  @param[in]  src Data being copy from

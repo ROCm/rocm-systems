@@ -70,9 +70,8 @@ INSTANTIATE_TEST_SUITE_P(AllArchitectures, ReadlaneSelectorTest,
 TEST_P(ReadlaneSelectorTest, ReadlaneMasksInline64AndLiteralIndices) {
   wf->set_exec(0); // READLANE ignores EXEC, even for inactive source lanes.
   for (uint32_t selector : {192u, 255u}) {
-    if (selector == 255 && GetParam() != rocjitsu::IsaFamily::Rdna3 &&
-        GetParam() != rocjitsu::IsaFamily::Rdna4) {
-      continue; // Literal lane indices are only qualified on these two targets.
+    if (selector == 255 && (gfx9() || GetParam() == rocjitsu::IsaFamily::Cdna5)) {
+      continue; // Only RDNA profiles accept a literal lane selector.
     }
     // v_readlane_b32 s4, v0, 64 / literal 95, followed by s_endpgm.
     std::array<uint32_t, 4> words{gfx9() ? 0xd2890004u : 0xd7600004u, 256u | (selector << 9), 95,
@@ -94,6 +93,33 @@ TEST_P(ReadlaneSelectorTest, ReadlaneMasksInline64AndLiteralIndices) {
     ASSERT_NE(inst, nullptr);
     ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
     EXPECT_EQ(cu->read_sgpr(wf->sgpr_alloc().base + 4), 0xa5000005u);
+  }
+}
+
+class Gfx10ReadlaneTest : public ReadlaneSelectorTest {};
+INSTANTIATE_TEST_SUITE_P(Gfx10, Gfx10ReadlaneTest,
+                         ::testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2));
+
+TEST_P(Gfx10ReadlaneTest, LiteralLaneIndexUsesTheWaveWidth) {
+  for (uint32_t width : {32u, 64u}) {
+    SCOPED_TRACE(width);
+    wf->halt();
+    wf = cu->dispatch_wf(0, 0, 106, 16, width);
+    ASSERT_NE(wf, nullptr);
+    for (uint32_t lane = 0; lane < width; ++lane) {
+      cu->write_vgpr(wf->vgpr_alloc().base, lane, lane);
+    }
+    wf->set_exec(0);
+    // RADV uses literal 65 in subgroup broadcasts. Literal 97 distinguishes
+    // the five-bit wave32 lane index from the six-bit wave64 lane index.
+    for (uint32_t literal : {65u, 97u}) {
+      const std::array<uint32_t, 3> words{0xd7600004u, 0x0001ff00u, literal};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      EXPECT_EQ(inst->size(), 12u);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_sgpr(wf->sgpr_alloc().base + 4), literal % width);
+    }
   }
 }
 
@@ -190,6 +216,30 @@ TEST_P(ReadlaneSelectorTest, WritelaneUsesVccSourceAndLaneIndexWithEmptyExec) {
     EXPECT_EQ(wf->vcc(), src == 106 ? index : index << 32);
     EXPECT_EQ(wf->exec(), 0u);
   }
+}
+
+class RdnaWritelaneTest : public ReadlaneSelectorTest {};
+INSTANTIATE_TEST_SUITE_P(LiteralLane, RdnaWritelaneTest,
+                         ::testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                           rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                                           rocjitsu::IsaFamily::Rdna4));
+
+TEST_P(RdnaWritelaneTest, MasksLiteralLaneIndexWithEmptyExec) {
+  wf->set_exec(0);
+  cu->write_sgpr(wf->sgpr_alloc().base + 4, 42);
+  // v_writelane_b32 v0, s4, literal 95.
+  constexpr std::array<uint32_t, 3> words{0xd7610000u, 4u | (255u << 9), 95u};
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+  ASSERT_NE(inst, nullptr);
+  EXPECT_EQ(inst->size(), 12u);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+  const uint32_t selected_lane = words.back() & (wf->wf_size() - 1);
+  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+    EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base, lane),
+              lane == selected_lane ? 42u : 0xa5000000u + lane)
+        << "lane " << lane;
+  }
+  EXPECT_EQ(wf->exec(), 0u);
 }
 
 TEST_P(ReadlaneSelectorTest, LaneReadsRejectUnqualifiedScalarDestinations) {

@@ -148,6 +148,25 @@ protected:
   }
 };
 
+TEST(ImageResourcePitchTest, Gfx103UsesNativeRowsUnlessLinearPitchIsProgrammed) {
+  // A 65-texel R32 row spans two 256-byte units with the native pitch.
+  std::array<uint32_t, 8> words{};
+  words[2] = (65u - 1) >> 2;
+  words[3] = amdgpu::kImage2d << 28;
+  for (uint32_t pitch : {0u, 191u}) {
+    words[4] = pitch;
+    const auto resource = amdgpu::decode_image_resource(words, IsaFamily::Rdna2);
+    auto addressing =
+        amdgpu::ImageAddressing::prepare(amdgpu::default_image_address_config(IsaFamily::Rdna2),
+                                         {.width = resource.width,
+                                          .height = 2,
+                                          .pitch = resource.layout_pitch(IsaFamily::Rdna2, false),
+                                          .element_bytes = 4});
+    ASSERT_TRUE(addressing);
+    EXPECT_EQ(addressing->byte_offset(0, 1, 0), pitch ? 768u : 512u);
+  }
+}
+
 TEST_P(ImageResourceTest, DimensionsLayersMipViewsAndOutOfRangeLod) {
   // Expected values match descriptor-only HIP probes on gfx1100 and gfx1201.
   for (uint32_t type = amdgpu::kImage1d; type <= amdgpu::kImage2dMsaaArray; ++type) {
