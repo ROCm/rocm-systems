@@ -239,8 +239,8 @@ static void releaseGpuProgressCounterMonitorDestroyRef(struct ncclGpuProgressCou
     INFO(NCCL_RAS, "NCCL progress counter monitor: cudaSetDevice(%d) during destroy failed (%s)", g->cudaDev,
          cudaGetErrorString(setErr));
   }
-  if (g->copyDone != nullptr) cudaEventDestroy(g->copyDone);
-  if (g->sideStream != nullptr) cudaStreamDestroy(g->sideStream);
+  if (g->copyDone != nullptr) CUDACHECKIGNORE(cudaEventDestroy(g->copyDone));
+  if (g->sideStream != nullptr) CUDACHECKIGNORE(cudaStreamDestroy(g->sideStream));
   restoreCudaDevice(g, savedDev, restore);
   delete g;
 }
@@ -308,8 +308,8 @@ static ncclResult_t createGpuProgressCounterMonitor(int cudaDev, struct ncclGpuP
   return ncclSuccess;
 
 fail:
-  if (g->copyDone != nullptr) cudaEventDestroy(g->copyDone);
-  if (g->sideStream != nullptr) cudaStreamDestroy(g->sideStream);
+  if (g->copyDone != nullptr) CUDACHECKIGNORE(cudaEventDestroy(g->copyDone));
+  if (g->sideStream != nullptr) CUDACHECKIGNORE(cudaStreamDestroy(g->sideStream));
   restoreCudaDevice(g, savedDev, restore);
   delete g;
   return ret;

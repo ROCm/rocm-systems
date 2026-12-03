@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <limits>
 #include <stddef.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -872,11 +873,9 @@ __hidden ncclResult_t acclPluginStartEvent(void* context, void** eHandle,
     }
 
     struct acclCollInfo* coll = (struct acclCollInfo*)eDescr->parentObj;
+    static_assert(std::numeric_limits<decltype(eDescr->kernelCh.channelId)>::max() < ACCL_MAX_CHANNELS,
+                  "kernelCh must be indexable by every channelId value");
     uint8_t chId = eDescr->kernelCh.channelId;
-    if (chId >= ACCL_MAX_CHANNELS) {
-      *eHandle = NULL;
-      return ncclSuccess;
-    }
 
     pthread_mutex_lock(&coll->mutex);
     struct acclKernelChInfo* kch = &coll->kernelCh[chId];

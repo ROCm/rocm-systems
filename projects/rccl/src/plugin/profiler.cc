@@ -290,7 +290,7 @@ static void profilerClockCalibInit(struct ncclProfilerClockCalib* c) {
     return;
   }
   if (cudaMallocHost((void**)&c->pinned, sizeof(*c->pinned)) != cudaSuccess) {
-    cudaStreamDestroy(c->stream);
+    CUDACHECKIGNORE(cudaStreamDestroy(c->stream));
     c->stream = nullptr;
     c->pinned = nullptr;
     return;
@@ -300,11 +300,11 @@ static void profilerClockCalibInit(struct ncclProfilerClockCalib* c) {
 
 static void profilerClockCalibFree(struct ncclProfilerClockCalib* c) {
   if (c->pinned) {
-    cudaFreeHost(c->pinned);
+    CUDACHECKIGNORE(cudaFreeHost(c->pinned));
     c->pinned = nullptr;
   }
   if (c->stream) {
-    cudaStreamDestroy(c->stream);
+    CUDACHECKIGNORE(cudaStreamDestroy(c->stream));
     c->stream = nullptr;
   }
   c->ready = false;
