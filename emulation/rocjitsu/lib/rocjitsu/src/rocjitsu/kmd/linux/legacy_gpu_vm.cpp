@@ -795,7 +795,16 @@ public:
     return {0, 0};
   }
 
-  void report_fault(uint64_t address) const { address_space_->report_vm_fault(vmid_, address); }
+  /// @brief Report a VM-layer refusal of @p access at @p address.
+  /// @details A write or atomic the VM refused on a page it could have read was
+  /// refused on protection, as an issued store would report it.
+  void report_fault(uint64_t address, VmAccessKind access) const {
+    const bool modifies = access == VmAccessKind::Write || access == VmAccessKind::Atomic;
+    const MemoryFaultCause cause = modifies && address_space_->has_host_backing(address, vmid_, 1)
+                                       ? MemoryFaultCause::ReadOnly
+                                       : MemoryFaultCause::NotPresent;
+    address_space_->report_vm_fault(vmid_, address, cause);
+  }
   void set_client_pid(pid_t client_pid) {
     address_space_->set_process_client_pid(vmid_, client_pid);
   }
@@ -890,7 +899,8 @@ AddressSpaceHandle LegacyGpuVmAdapter::register_address_space(
   }
   const AddressSpaceHandle handle = gpu_vm_->register_address_space(
       vmid, binding, binding,
-      [binding](uint64_t address, VmAccessKind) { binding->report_fault(address); }, true);
+      [binding](uint64_t address, VmAccessKind access) { binding->report_fault(address, access); },
+      true);
   if (!handle) {
     return {};
   }

@@ -4027,16 +4027,16 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   // atomic that starts near the end of a mapped page run off it unnoticed, so
   // each actual byte range is validated.
   const uint32_t dbg_vmid = active->process_id();
+  const VmAccessKind dbg_access = dbg_is_atomic  ? VmAccessKind::Atomic
+                                  : dbg_is_write ? VmAccessKind::Write
+                                                 : VmAccessKind::Read;
   auto access_faults = [&](const DebugMemoryRange &range) {
     const uint64_t addr = range.address;
     if (range.shared) {
       return false;
     }
     if (vm_address_space) {
-      const VmAccessKind access = dbg_is_atomic  ? VmAccessKind::Atomic
-                                  : dbg_is_write ? VmAccessKind::Write
-                                                 : VmAccessKind::Read;
-      return vm_access->query_access(addr, range.bytes, access) == VmAccessOutcome::Faulted;
+      return vm_access->query_access(addr, range.bytes, dbg_access) == VmAccessOutcome::Faulted;
     }
     return dbg_vmid != 0;
   };
@@ -4076,6 +4076,14 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
       if ((it == first_fault || access_faults(*it)) &&
           memory_violation_handler_(*active, it->address, dbg_is_write, issue_pc)) {
         fault_claimed = true;
+        // The claim replaces the access, so report the VM fault that access
+        // would have raised: to a subscribed debugger, which forwards it with
+        // the wave's memory violation, or else straight to the runtime. The
+        // data-fault path reports before offering the fault. A mapping that
+        // lands between the query and this probe leaves the claim unreported.
+        if (vm_address_space) {
+          (void)vm_access->probe(it->address, it->bytes, dbg_access);
+        }
         break;
       }
     }

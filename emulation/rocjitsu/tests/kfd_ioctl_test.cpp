@@ -29544,19 +29544,17 @@ rocjitsu::amdgpu::Wavefront *fault_a_wave_on_an_unmapped_pc(rocjitsu::SoC *soc,
 // retires -- which is what makes it able to tell a stop that was rolled back
 // from one that was never attempted. gfx9 encodings, so CDNA fixtures only.
 // @p single_step steps the load under the debugger's single-step mode.
-rocjitsu::amdgpu::Wavefront *
-fault_a_wave_on_a_scalar_load(rocjitsu::SoC *soc, rocjitsu::SimulatedKfd *driver,
-                              uint64_t kernel_pc, uint32_t queue_id,
-                              rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr, uint64_t data_va = 0,
-                              bool single_step = false) {
+// @p smem is the first SMEM dword, with s[0:1] as sbase and s0 as sdata.
+rocjitsu::amdgpu::Wavefront *fault_a_wave_on_a_scalar_access(
+    rocjitsu::SoC *soc, rocjitsu::SimulatedKfd *driver, uint64_t kernel_pc, uint32_t queue_id,
+    rocjitsu::amdgpu::ComputeUnitCore *cu, uint64_t data_va, bool single_step, uint32_t smem) {
   const uint32_t pid = driver->local_process_id();
   const std::optional<rocjitsu::amdgpu::GpuVmAccess> memory = soc->gpu_vm().snapshot_vmid(pid);
   if (!memory) {
     return nullptr;
   }
-  (void)memory->atomic_store(kernel_pc, sizeof(uint32_t),
-                             0xC0020000u);                         // s_load_dword s0, s[0:1], 0x0
-  (void)memory->atomic_store(kernel_pc + 4, sizeof(uint32_t), 0u); // ... its immediate offset
+  (void)memory->atomic_store(kernel_pc, sizeof(uint32_t), smem);
+  (void)memory->atomic_store(kernel_pc + 4, sizeof(uint32_t), 0u);          // Its immediate offset.
   (void)memory->atomic_store(kernel_pc + 8, sizeof(uint32_t), 0xBF800000u); // s_nop 0
 
   soc->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
@@ -29579,6 +29577,15 @@ fault_a_wave_on_a_scalar_load(rocjitsu::SoC *soc, rocjitsu::SimulatedKfd *driver
   wave->set_debug_single_step(single_step);
   cu->step();
   return wave;
+}
+
+rocjitsu::amdgpu::Wavefront *
+fault_a_wave_on_a_scalar_load(rocjitsu::SoC *soc, rocjitsu::SimulatedKfd *driver,
+                              uint64_t kernel_pc, uint32_t queue_id,
+                              rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr, uint64_t data_va = 0,
+                              bool single_step = false) {
+  return fault_a_wave_on_a_scalar_access(soc, driver, kernel_pc, queue_id, cu, data_va, single_step,
+                                         0xC0020000u); // s_load_dword s0, s[0:1], 0x0
 }
 
 enum class PendingMemorySaveMode { Runtime, AttachedResolved, DebuggerReplay };
@@ -31762,6 +31769,870 @@ TEST_F(KfdDebugStopTest, SuspendWaitsForAnInFlightStopPublication) {
   EXPECT_EQ(wave->pc, kKernel + 64);
 }
 
+// The debugged queue of KfdDebugStopTest, plus an address the GPU VM cannot
+// translate and the KFD memory event ROCr parks its VM fault handler on.
+class KfdDebugFaultTest : public KfdDebugStopTest {
+protected:
+  static constexpr uint64_t kStatus = 0x600a00000ULL;
+  static constexpr uint32_t kStatusEventId = 83;
+  static constexpr uint64_t kDeviceMemViol = KFD_EC_MASK(EC_DEVICE_MEMORY_VIOLATION);
+  // Page zero, which passthrough rejects without touching host memory, so the
+  // fault never reaches the host fault guard. 0x40 and 0x140 are distinct faults.
+  static constexpr uint64_t kFaultVa = 0x40;
+  static constexpr uint32_t kScalarStore = 0xC0420000u;  // s_store_dword s0, s[0:1], 0x0
+  static constexpr uint32_t kScalarAtomic = 0xC20A0000u; // s_atomic_add s0, s[0:1], 0x0
+  static constexpr auto kDeliveryTimeout = std::chrono::seconds(5);
+
+  void SetUp() override {
+    KfdDebugStopTest::SetUp();
+    if (HasFatalFailure()) {
+      return;
+    }
+    process_->map_pages(kStatus, status_.data(), status_.size());
+    // ROCr's exception-status VA and event id, so queue faults have a runtime owner.
+    std::memcpy(cwsr_.data() + 24, &kStatus, sizeof(kStatus));
+    std::memcpy(cwsr_.data() + 32, &kStatusEventId, sizeof(kStatusEventId));
+    // End the program after the fault helpers' s_nop, so a wave a detach lets
+    // go retires instead of running off the code page into a fault of its own.
+    constexpr uint32_t kEndProgram = 0xBF810000u; // s_endpgm
+    std::memcpy(code_.data() + 12, &kEndProgram, sizeof(kEndProgram));
+  }
+
+  void TearDown() override {
+    if (driver_) {
+      driver_->set_device_fault_delivery_hook_for_testing({});
+    }
+    if (read_only_protected_) {
+      ::mprotect(read_only_.data(), read_only_.size(), PROT_READ | PROT_WRITE);
+    }
+    KfdDebugStopTest::TearDown();
+  }
+
+  /// A readable page the GPU may not write, at its host address under passthrough.
+  uint64_t read_only_va() {
+    if (!read_only_protected_) {
+      EXPECT_EQ(::mprotect(read_only_.data(), read_only_.size(), PROT_READ), 0) << strerror(errno);
+      read_only_protected_ = true;
+    }
+    return reinterpret_cast<uint64_t>(read_only_.data());
+  }
+
+  void disable_debugger() {
+    kfd_ioctl_dbg_trap_args disable{};
+    disable.pid = static_cast<uint32_t>(getpid());
+    disable.op = KFD_IOC_DBG_TRAP_DISABLE;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &disable), 0);
+  }
+
+  /// Waits for the session reaper to release a session counted from @p before.
+  void wait_for_reaper(uint64_t before) {
+    for (int attempt = 0;
+         attempt < 500 && driver_->debugger_sessions_reaped_for_testing() == before; ++attempt) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_GT(driver_->debugger_sessions_reaped_for_testing(), before)
+        << "the reaper never released the session";
+  }
+
+  /// Detach as the debugger does, or as its death does through the reaper.
+  void detach(bool debugger_dies) {
+    if (!debugger_dies) {
+      ASSERT_NO_FATAL_FAILURE(disable_debugger());
+      return;
+    }
+    const uint64_t before = driver_->debugger_sessions_reaped_for_testing();
+    driver_->expire_debugger_for_testing(getpid());
+    ASSERT_NO_FATAL_FAILURE(wait_for_reaper(before));
+  }
+
+  /// Waits for every VM fault queued so far to be routed, without routing any.
+  void settle_device_faults() {
+    ASSERT_TRUE(driver_->wait_for_device_faults_delivered_for_testing(kDeliveryTimeout))
+        << "a queued VM fault was never delivered";
+  }
+
+  /// Auto-reset, so each wait consumes one signal and a second one is told apart.
+  uint32_t create_memory_event() {
+    kfd_ioctl_create_event_args event{};
+    event.event_type = KFD_IOC_EVENT_MEMORY;
+    event.auto_reset = 1;
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_EVENT, &event), 0);
+    return event.event_id;
+  }
+
+  /// WAIT_EVENTS that consumes the memory event if it fires within @p timeout_ms.
+  std::optional<kfd_hsa_memory_exception_data> wait_memory_event(uint32_t event_id,
+                                                                 uint32_t timeout_ms = 5000) {
+    kfd_event_data data{};
+    data.event_id = event_id;
+    kfd_ioctl_wait_events_args wait{};
+    wait.events_ptr = reinterpret_cast<uint64_t>(&data);
+    wait.num_events = 1;
+    wait.wait_for_all = 1;
+    wait.timeout = timeout_ms;
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+    if (wait.wait_result != KFD_IOC_WAIT_RESULT_COMPLETE) {
+      return std::nullopt;
+    }
+    return data.memory_exception_data;
+  }
+
+  /// Non-blocking WAIT_EVENTS that consumes the memory event if it fired.
+  std::optional<kfd_hsa_memory_exception_data> take_memory_event(uint32_t event_id) {
+    return wait_memory_event(event_id, /*timeout_ms=*/0);
+  }
+
+  /// What a GPU access to an untranslatable address reports through the VM.
+  /// Once a debug session has existed, the device-fault worker routes it.
+  void raise_vm_fault(uint64_t va) {
+    const auto access = soc_->gpu_vm().snapshot_vmid(driver_->local_process_id());
+    ASSERT_TRUE(access);
+    uint32_t ignored = 0;
+    ASSERT_EQ(access->read(va, std::as_writable_bytes(std::span(&ignored, 1))),
+              rocjitsu::amdgpu::VmAccessOutcome::Faulted);
+  }
+
+  int query_debug_event(kfd_ioctl_dbg_trap_query_debug_event_args &out, uint64_t clear_mask) {
+    kfd_ioctl_dbg_trap_args query{};
+    query.pid = static_cast<uint32_t>(getpid());
+    query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+    query.query_debug_event.exception_mask = clear_mask;
+    const int rc = driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query);
+    out = query.query_debug_event;
+    return rc;
+  }
+
+  int query_device_fault(kfd_hsa_memory_exception_data *data, uint32_t &size, bool clear,
+                         uint32_t gpu_id = kGpuId) {
+    kfd_ioctl_dbg_trap_args query{};
+    query.pid = static_cast<uint32_t>(getpid());
+    query.op = KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO;
+    query.query_exception_info.exception_code = EC_DEVICE_MEMORY_VIOLATION;
+    query.query_exception_info.source_id = gpu_id;
+    query.query_exception_info.clear_exception = clear ? 1 : 0;
+    query.query_exception_info.info_ptr = reinterpret_cast<uint64_t>(data);
+    query.query_exception_info.info_size = size;
+    const int rc = driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query);
+    size = query.query_exception_info.info_size;
+    return rc;
+  }
+
+  int send_runtime_event(uint64_t exception_mask, uint32_t queue_id = 0, uint32_t gpu_id = kGpuId) {
+    kfd_ioctl_dbg_trap_args forward{};
+    forward.pid = static_cast<uint32_t>(getpid());
+    forward.op = KFD_IOC_DBG_TRAP_SEND_RUNTIME_EVENT;
+    forward.send_runtime_event.gpu_id = gpu_id;
+    forward.send_runtime_event.queue_id = queue_id;
+    forward.send_runtime_event.exception_mask = exception_mask;
+    return driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &forward);
+  }
+
+  /// ROCr's view of the queue's exception status word.
+  uint64_t runtime_status() const {
+    uint64_t status = 0;
+    std::memcpy(&status, status_.data(), sizeof(status));
+    return status;
+  }
+
+  /// Faults a wave at kFaultVa, subscribed to both memory violations, and
+  /// detaches from inside the queue stop's notification write, which runs under
+  /// the publication lock. The device fault was routed, and its notification
+  /// written, before that lock was taken; that write never runs the write hook,
+  /// which only stop publication and the notification retries driven by a
+  /// debugger or the reaper install. The detach erases the session and then
+  /// waits for the publication, which fails, so the stop rolls back to the
+  /// runtime. Returns the wave, or null after a failure.
+  rocjitsu::amdgpu::Wavefront *fault_a_wave_while_detaching(bool debugger_dies) {
+    const uint32_t pid = driver_->local_process_id();
+    driver_->set_interrupt_callback_for_testing([this, pid](uint32_t, uint32_t event_id) {
+      if (event_id != kStatusEventId) {
+        return;
+      }
+      runtime_status_seen_ |= vm_read64(kStatus, pid);
+      // ROCr's acknowledgement.
+      (void)vm_write64(kStatus, 0, pid);
+    });
+    const auto stepping_thread = std::this_thread::get_id();
+    std::promise<void> detach_waiting;
+    std::atomic<bool> detach_waiting_set = false;
+    driver_->set_cwsr_publication_wait_hook_for_testing([&] {
+      if (!detach_waiting_set.exchange(true)) {
+        detach_waiting.set_value();
+      }
+    });
+    const uint64_t reaped = driver_->debugger_sessions_reaped_for_testing();
+    bool started = false;
+    int stepping_writes = 0;
+    std::future<int> disable;
+    driver_->set_debug_notification_write_hook_for_testing([&] {
+      if (std::this_thread::get_id() != stepping_thread) {
+        return;
+      }
+      if (++stepping_writes != 1) {
+        return;
+      }
+      started = true;
+      if (debugger_dies) {
+        driver_->expire_debugger_for_testing(getpid());
+      } else {
+        disable = std::async(std::launch::async, [&] {
+          kfd_ioctl_dbg_trap_args args{};
+          args.pid = static_cast<uint32_t>(getpid());
+          args.op = KFD_IOC_DBG_TRAP_DISABLE;
+          return driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &args);
+        });
+      }
+      EXPECT_EQ(detach_waiting.get_future().wait_for(kDeliveryTimeout), std::future_status::ready)
+          << "the detach did not reach the publication lock";
+    });
+    auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                               all_cus().front(), kFaultVa);
+    driver_->set_debug_notification_write_hook_for_testing({});
+    EXPECT_TRUE(started) << "the stop never reached the debugger";
+    // Only the queue stop's write ran the hook on this thread, so the detach
+    // started inside the publication.
+    EXPECT_EQ(stepping_writes, 1);
+    if (debugger_dies) {
+      EXPECT_NO_FATAL_FAILURE(wait_for_reaper(reaped));
+    } else if (disable.valid()) {
+      EXPECT_EQ(disable.get(), 0);
+    }
+    // The DISABLE has returned, or the reaper has counted the release, so
+    // neither detach path can still run the wait hook.
+    driver_->set_cwsr_publication_wait_hook_for_testing({});
+    return started ? wave : nullptr;
+  }
+
+  alignas(4096) std::array<uint8_t, 4096> status_{};
+  alignas(4096) std::array<uint8_t, 4096> read_only_{};
+  bool read_only_protected_ = false;
+  std::atomic<uint64_t> runtime_status_seen_ = 0;
+};
+
+// Like kfd_set_dbg_ev_from_interrupt(): a subscribed debugger owns the VM fault
+// until it forwards it. The memory event wakes ROCr's VM fault handler, which
+// ends the process, so it must not fire while the debugger inspects waves.
+TEST_F(KfdDebugFaultTest, DeviceMemoryViolationIsHeldForASubscribedDebugger) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa));
+  EXPECT_GE(read_notifications(), 1u);
+  ASSERT_NO_FATAL_FAILURE(settle_device_faults());
+  EXPECT_FALSE(take_memory_event(event));
+
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  ASSERT_EQ(query_debug_event(raised, /*clear_mask=*/0), 0);
+  EXPECT_EQ(raised.queue_id, 0u);
+  EXPECT_EQ(raised.gpu_id, kGpuId);
+  EXPECT_EQ(raised.exception_mask & kDeviceMemViol, kDeviceMemViol);
+
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  ASSERT_EQ(query_device_fault(&data, size, /*clear=*/false), 0);
+  EXPECT_EQ(size, sizeof(data));
+  EXPECT_EQ(data.va, kFaultVa);
+  EXPECT_EQ(data.gpu_id, kGpuId);
+  EXPECT_EQ(data.failure.NotPresent, 1u);
+  EXPECT_FALSE(take_memory_event(event));
+
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->va, kFaultVa);
+  EXPECT_EQ(forwarded->gpu_id, kGpuId);
+}
+
+// Debugging is on but not subscribed: kfd_dbg_ev_raise() still latches the
+// status and data, and the runtime is signalled at once.
+TEST_F(KfdDebugFaultTest, UnsubscribedDeviceMemoryViolationSignalsTheRuntimeAtOnce) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa));
+  const auto signalled = wait_memory_event(event);
+  ASSERT_TRUE(signalled);
+  EXPECT_EQ(signalled->va, kFaultVa);
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  EXPECT_EQ(query_debug_event(raised, 0), -EAGAIN);
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  EXPECT_EQ(query_device_fault(&data, size, false), 0);
+  EXPECT_EQ(data.va, kFaultVa);
+}
+
+// Before any session the runtime is signalled synchronously. After the last
+// detach the worker routes the fault, and nothing on this thread helps it, so
+// a lost wakeup shows up as a missing event.
+TEST_F(KfdDebugFaultTest, DeviceMemoryViolationReachesTheRuntimeBeforeAndAfterADebugger) {
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa));
+  auto signalled = take_memory_event(event);
+  ASSERT_TRUE(signalled);
+  EXPECT_EQ(signalled->va, kFaultVa);
+
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(disable_debugger());
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa + 0x100));
+  signalled = wait_memory_event(event);
+  ASSERT_TRUE(signalled) << "the fault after the last detach never reached the runtime";
+  EXPECT_EQ(signalled->va, kFaultVa + 0x100);
+}
+
+// The worker waits on the lock the fault is queued under, so no wakeup is lost
+// between its check of the queue and its wait. Each fault must arrive on its own.
+TEST_F(KfdDebugFaultTest, FaultsAfterTheLastDetachAlwaysReachTheRuntime) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(disable_debugger());
+  const uint32_t event = create_memory_event();
+  for (uint64_t i = 0; i < 200; ++i) {
+    const uint64_t va = kFaultVa + i * 8;
+    ASSERT_NO_FATAL_FAILURE(raise_vm_fault(va));
+    const auto signalled = wait_memory_event(event);
+    ASSERT_TRUE(signalled) << "fault " << i << " never reached the runtime";
+    ASSERT_EQ(signalled->va, va);
+  }
+}
+
+// A QUERY_DEBUG_EVENT clear removes only the status bit; the held data is
+// still what SEND_RUNTIME_EVENT forwards, as with KFD's vm_fault_exc_data.
+TEST_F(KfdDebugFaultTest, ClearedDeviceEventStillForwardsTheFaultData) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa));
+  EXPECT_GE(read_notifications(), 1u);
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  ASSERT_EQ(query_debug_event(raised, kDeviceMemViol), 0);
+  EXPECT_EQ(query_debug_event(raised, kDeviceMemViol), -EAGAIN);
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  EXPECT_EQ(query_device_fault(&data, size, false), -ENODATA);
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->va, kFaultVa);
+}
+
+// QUERY_EXCEPTION_INFO follows kfd_dbg_trap_query_exception_info(): the first
+// fault is kept, a clear frees it, and a forward without it is imprecise.
+TEST_F(KfdDebugFaultTest, QueryExceptionInfoClearConsumesTheFirstFault) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa));
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa + 0x100));
+  ASSERT_NO_FATAL_FAILURE(settle_device_faults());
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = 0;
+  ASSERT_EQ(query_device_fault(&data, size, false), 0);
+  EXPECT_EQ(size, sizeof(data));
+  size = sizeof(data);
+  EXPECT_EQ(query_device_fault(nullptr, size, true), -EINVAL);
+  EXPECT_EQ(query_device_fault(&data, size, false, /*gpu_id=*/0xdead), -EINVAL);
+  ASSERT_EQ(query_device_fault(&data, size, /*clear=*/true), 0);
+  EXPECT_EQ(data.va, kFaultVa);
+  size = sizeof(data);
+  EXPECT_EQ(query_device_fault(&data, size, true), -ENODATA);
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->gpu_id, kGpuId);
+  EXPECT_EQ(forwarded->va, 0u);
+  EXPECT_EQ(forwarded->failure.imprecise, 1u);
+  EXPECT_EQ(forwarded->failure.NotPresent, 0u);
+}
+
+// kfd_dbg_send_exception_to_runtime() fails with -ENODEV only for a GPU the
+// target has no device for. rocdbgapi treats any error but -ESRCH as fatal.
+TEST_F(KfdDebugFaultTest, ForwardingADeviceFaultForAnUnknownGpuReturnsENODEV) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  EXPECT_EQ(send_runtime_event(kDeviceMemViol, /*queue_id=*/0, /*gpu_id=*/0xdead), -ENODEV);
+}
+
+// With a debugger attached the CU checks an access before issuing it and the
+// claim replaces it, so nothing used to report the VM fault and ROCr waited
+// for it forever. The claim must report the fault the access would have.
+TEST_F(KfdDebugFaultTest, DebuggerClaimedWaveFaultReportsTheVmFault) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol | kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                             all_cus().front(), kFaultVa);
+  ASSERT_NE(wave, nullptr);
+  EXPECT_TRUE(wave->debug_stopped());
+  ASSERT_NO_FATAL_FAILURE(settle_device_faults());
+  EXPECT_FALSE(take_memory_event(event));
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  ASSERT_EQ(query_device_fault(&data, size, false), 0);
+  EXPECT_EQ(data.va, kFaultVa);
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->va, kFaultVa);
+}
+
+// The access check is CU-wide, so a process with no debug session can have its
+// fault claimed for the runtime on a CU another process is debugged on. That
+// claim also replaces the access and must still raise the memory event.
+TEST_F(KfdDebugFaultTest, RuntimeClaimedWaveFaultOnADebugActiveCuReportsTheVmFault) {
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  auto *cu = all_cus().front();
+  cu->set_debug_active(true);
+  auto *wave =
+      fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cu, kFaultVa);
+  cu->set_debug_active(false);
+  ASSERT_NE(wave, nullptr);
+  const auto signalled = wait_memory_event(event);
+  ASSERT_TRUE(signalled);
+  EXPECT_EQ(signalled->va, kFaultVa);
+}
+
+// The claim reports the VM fault before the stop is published, so a debugger
+// that takes the stop already has the device fault rocdbgapi pairs with it,
+// and the two belong to the same session.
+TEST_F(KfdDebugFaultTest, DebuggerThatTookTheStopSeesTheDeviceFaultFirst) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol | kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                             all_cus().front(), kFaultVa);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(wave->debug_stopped());
+  // No wait for the worker: the device fault was routed before the stop.
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  ASSERT_EQ(query_device_fault(&data, size, false), 0);
+  EXPECT_EQ(data.va, kFaultVa);
+  EXPECT_GE(read_notifications(), 1u);
+  bool saw_device = false;
+  bool saw_queue = false;
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  for (int i = 0; i < 8 && query_debug_event(raised, kQueueMemViol | kDeviceMemViol) == 0; ++i) {
+    if ((raised.exception_mask & kDeviceMemViol) != 0) {
+      EXPECT_EQ(raised.queue_id, 0u);
+      EXPECT_EQ(raised.gpu_id, kGpuId);
+      saw_device = true;
+    }
+    saw_queue |= (raised.exception_mask & kQueueMemViol) != 0;
+  }
+  EXPECT_TRUE(saw_device) << "the debugger drained its events without the device fault";
+  EXPECT_TRUE(saw_queue);
+}
+
+// Each detach rule, through DBG_TRAP_DISABLE and through the session reaper
+// after the debugger dies. Both run release_debuggee_state().
+class KfdDebugFaultDetachTest : public KfdDebugFaultTest,
+                                public ::testing::WithParamInterface<bool> {
+protected:
+  bool debugger_dies() const { return GetParam(); }
+};
+
+// The debugger took the stop and the device fault with it, then let the
+// process go without forwarding either. KFD drops both on disable. A memory
+// event now would make ROCr end a process the debugger released.
+TEST_P(KfdDebugFaultDetachTest, DetachAfterTakingAWaveFaultDropsTheDeviceFault) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol | kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                             all_cus().front(), kFaultVa);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(wave->debug_stopped());
+  EXPECT_GE(read_notifications(), 1u);
+  // Drain the events, as rocdbgapi does once it sees the stop.
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  int drained = 0;
+  while (drained < 8 && query_debug_event(raised, kQueueMemViol | kDeviceMemViol) == 0) {
+    ++drained;
+  }
+  EXPECT_GE(drained, 2) << "the stop and the device fault were not both reported";
+  ASSERT_NO_FATAL_FAILURE(detach(debugger_dies()));
+  ASSERT_NO_FATAL_FAILURE(settle_device_faults());
+  EXPECT_FALSE(take_memory_event(event)) << "the runtime got a fault the debugger had taken";
+  EXPECT_EQ(runtime_status() & kQueueMemViol, 0u);
+}
+
+// The debugger took the stop and the device fault, and the wave went on
+// without either being forwarded. A later exception of the same wave that the
+// runtime owns is not the memory violation's rollback, so a detach must still
+// drop the held fault. Marking the wave's later fatal exception directly stands
+// in for resuming it and raising one.
+TEST_P(KfdDebugFaultDetachTest, DetachAfterALaterExceptionStillDropsATakenDeviceFault) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol | kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  auto *cu = all_cus().front();
+  auto *wave =
+      fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cu, kFaultVa);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(wave->debug_stopped());
+  EXPECT_GE(read_notifications(), 1u);
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  ASSERT_EQ(query_device_fault(&data, size, /*clear=*/false), 0);
+  cu->with_wave_state_locked([&] { wave->set_fatal_exception_pending(true); });
+  ASSERT_NO_FATAL_FAILURE(detach(debugger_dies()));
+  ASSERT_NO_FATAL_FAILURE(settle_device_faults());
+  EXPECT_FALSE(take_memory_event(event))
+      << "a later exception handed the runtime a fault the debugger had taken";
+}
+
+// The stop is rolled back to the runtime because the debugger left while it
+// was being published, so ROCr gets the queue's memory violation. Its queue
+// handler leaves memory faults to the VM fault handler, which only the memory
+// event wakes, so the device fault the debugger held must go to the runtime
+// too, with its address, or the process hangs.
+TEST_P(KfdDebugFaultDetachTest,
+       DetachDuringMemoryViolationPublicationHandsTheDeviceFaultToTheRuntime) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol | kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  auto *wave = fault_a_wave_while_detaching(debugger_dies());
+  ASSERT_NE(wave, nullptr);
+  const auto signalled = wait_memory_event(event);
+  ASSERT_TRUE(signalled) << "the runtime got the queue fault without its memory event";
+  EXPECT_EQ(signalled->va, kFaultVa);
+  EXPECT_EQ(signalled->failure.imprecise, 0u);
+  EXPECT_NE(runtime_status_seen_.load() & kQueueMemViol, 0u);
+  EXPECT_TRUE(wave->debug_stopped()) << "the detach released the faulting wave";
+  EXPECT_TRUE(wave->fatal_exception_pending());
+  EXPECT_FALSE(take_memory_event(event)) << "the memory event fired twice";
+}
+
+// A debugger subscribed to the device fault but not to the wave's memory
+// violation: the wave's stop goes to the runtime, which owns the queue's 0x10,
+// while the device fault is held for the debugger. ROCr's queue handler leaves
+// that fault to the VM fault handler, so the detach must hand the held device
+// fault over, or the runtime waits for a memory event that never comes.
+TEST_P(KfdDebugFaultDetachTest, DetachHandsOverADeviceFaultWhoseWaveTheRuntimeOwns) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  const uint32_t pid = driver_->local_process_id();
+  driver_->set_interrupt_callback_for_testing([this, pid](uint32_t, uint32_t event_id) {
+    if (event_id != kStatusEventId) {
+      return;
+    }
+    runtime_status_seen_ |= vm_read64(kStatus, pid);
+    // ROCr's acknowledgement.
+    (void)vm_write64(kStatus, 0, pid);
+  });
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                             all_cus().front(), kFaultVa);
+  ASSERT_NE(wave, nullptr);
+  EXPECT_GE(read_notifications(), 1u);
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  ASSERT_EQ(query_device_fault(&data, size, /*clear=*/false), 0);
+  ASSERT_NO_FATAL_FAILURE(settle_device_faults());
+  EXPECT_FALSE(take_memory_event(event)) << "the device fault was not held for the debugger";
+  EXPECT_NE(runtime_status_seen_.load() & kQueueMemViol, 0u)
+      << "the wave's memory violation did not reach the runtime";
+  ASSERT_NO_FATAL_FAILURE(detach(debugger_dies()));
+  const auto signalled = wait_memory_event(event);
+  ASSERT_TRUE(signalled) << "the runtime owns the wave's fault but never got its memory event";
+  EXPECT_EQ(signalled->va, kFaultVa);
+  EXPECT_EQ(signalled->failure.imprecise, 0u);
+  EXPECT_FALSE(take_memory_event(event)) << "the memory event fired twice";
+}
+
+// A forwarded fault is the runtime's. A detach has nothing more to signal.
+TEST_P(KfdDebugFaultDetachTest, DetachAfterForwardingADeviceFaultDoesNotSignalTwice) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa));
+  EXPECT_GE(read_notifications(), 1u);
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->va, kFaultVa);
+  ASSERT_NO_FATAL_FAILURE(detach(debugger_dies()));
+  ASSERT_NO_FATAL_FAILURE(settle_device_faults());
+  EXPECT_FALSE(take_memory_event(event));
+}
+
+// A fault from no wave (CP, DMA, or here a direct VM access) that the debugger
+// held is dropped on detach, as KFD drops it. rocdbgapi forwards such a fault
+// as soon as it sees one, since no wave stop is there to pair it with.
+TEST_P(KfdDebugFaultDetachTest, DetachDropsANonWaveDeviceFaultTheDebuggerHeld) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa));
+  EXPECT_GE(read_notifications(), 1u);
+  ASSERT_NO_FATAL_FAILURE(detach(debugger_dies()));
+  ASSERT_NO_FATAL_FAILURE(settle_device_faults());
+  EXPECT_FALSE(take_memory_event(event));
+}
+
+// The wave's memory violation and its device fault belong to the session the
+// wave faulted under. Here that session ends as the stop starts publication,
+// which sends the device fault to the runtime, and a new debugger attaches
+// before the stop reaches it. The new debugger never saw the fault, so it must
+// not get the stop either: the runtime gets both, and the wave stays stopped
+// through the next detach rather than running on past the load it never made.
+TEST_P(KfdDebugFaultDetachTest, ReattachDuringMemoryViolationPublicationLeavesBothWithTheRuntime) {
+  constexpr uint64_t kBothViolations = kQueueMemViol | kDeviceMemViol;
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kBothViolations));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  const uint32_t pid = driver_->local_process_id();
+  driver_->set_interrupt_callback_for_testing([this, pid](uint32_t, uint32_t event_id) {
+    if (event_id != kStatusEventId) {
+      return;
+    }
+    runtime_status_seen_ |= vm_read64(kStatus, pid);
+    // ROCr's acknowledgement.
+    (void)vm_write64(kStatus, 0, pid);
+  });
+  // On the stepping thread, after the claim and before the device fault is
+  // routed or the stop is reported.
+  bool reattached = false;
+  driver_->set_debug_stop_publication_hook_for_testing([&] {
+    ASSERT_NO_FATAL_FAILURE(detach(debugger_dies()));
+    ASSERT_NO_FATAL_FAILURE(enable_debugger(kBothViolations));
+    reattached = true;
+  });
+  auto *cu = all_cus().front();
+  auto *wave =
+      fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cu, kFaultVa);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(reattached) << "the stop never reached publication";
+  const auto signalled = wait_memory_event(event);
+  ASSERT_TRUE(signalled) << "the device fault reached neither the runtime nor a debugger";
+  EXPECT_EQ(signalled->va, kFaultVa);
+  EXPECT_EQ(signalled->failure.imprecise, 0u);
+  EXPECT_NE(runtime_status_seen_.load() & kQueueMemViol, 0u)
+      << "the runtime got the device fault without the wave's memory violation";
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  for (int i = 0;
+       i < 8 && query_debug_event(raised, kBothViolations | KFD_EC_MASK(EC_QUEUE_NEW)) == 0; ++i) {
+    EXPECT_EQ(raised.exception_mask & kBothViolations, 0u)
+        << "the new debugger got a violation raised before it attached";
+  }
+  EXPECT_TRUE(wave->debug_stopped()) << "the faulting wave was released";
+  EXPECT_TRUE(wave->fatal_exception_pending());
+  ASSERT_NO_FATAL_FAILURE(disable_debugger());
+  const uint64_t fault_pc = wave->pc;
+  cu->step();
+  cu->step();
+  EXPECT_EQ(wave->pc, fault_pc) << "the second detach let the wave run past the fault";
+  EXPECT_FALSE(take_memory_event(event)) << "the memory event fired twice";
+}
+
+INSTANTIATE_TEST_SUITE_P(DisableAndDebuggerDeath, KfdDebugFaultDetachTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
+                           return info.param ? std::string("DebuggerDeath")
+                                             : std::string("Disable");
+                         });
+
+// A fault belongs to the session current when it was raised. Here a new
+// session replaces the old one while the worker holds the fault, standing in
+// for DISABLE and ENABLE: in this single-process fixture a DISABLE drains the
+// queue under the delivery lock, and the ENABLE waits behind it on the
+// process's ioctl lock, so the window only opens from inside the delivery.
+TEST_F(KfdDebugFaultTest, ReattachDoesNotInheritAPendingDeviceFault) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  const int replacement = make_debug_fd();
+  ASSERT_GE(replacement, 0);
+  std::atomic<int> replaced = -1;
+  driver_->set_device_fault_delivery_hook_for_testing([&] {
+    replaced = driver_->replace_debug_session_for_testing(getpid(), replacement, kDeviceMemViol);
+  });
+  ASSERT_NO_FATAL_FAILURE(raise_vm_fault(kFaultVa));
+  const auto signalled = wait_memory_event(event);
+  ASSERT_TRUE(signalled) << "a fault raised before the new session reached nobody";
+  EXPECT_EQ(signalled->va, kFaultVa);
+  EXPECT_EQ(replaced.load(), 0);
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  EXPECT_EQ(query_debug_event(raised, 0), -EAGAIN) << "the new session inherited the fault";
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  EXPECT_EQ(query_device_fault(&data, size, false), -ENODATA);
+}
+
+// rocdbgapi subscribes to device faults for the whole process but drops device
+// events from a GPU that does not advertise trap debugging, and the simulator
+// withholds that bit from GPUs whose CWSR layout it does not model (gfx90a).
+// A fault there must reach the runtime at once, or ROCr waits for a memory
+// event the debugger never forwards. A fault on the debugged GPU is still held.
+TEST_F(KfdDebugFaultTest, DeviceFaultOnAGpuWithoutTrapDebugSupportGoesToTheRuntime) {
+  constexpr uint32_t kUnsupportedGpuId = kGpuId + 1;
+  rocjitsu::config::LoadedConfig cdna2;
+  ASSERT_TRUE(rocjitsu::test::load_valid_config(CDNA2_CONFIG_PATH, cdna2));
+  auto cdna2_root = cdna2.take_root();
+  auto *unsupported_soc = dynamic_cast<rocjitsu::SoC *>(cdna2_root.get());
+  ASSERT_NE(unsupported_soc, nullptr);
+  auto supported_soc = load_standalone_soc(CONFIG_PATH);
+  ASSERT_NE(supported_soc, nullptr);
+  rocjitsu::SimulatedKfd driver({supported_soc.get(), unsupported_soc},
+                                {kGpuId, kUnsupportedGpuId});
+  std::vector<rocjitsu::config::KfdDeviceConfig> devices{loaded_.device, cdna2.device};
+  devices[1].gpu_id = kUnsupportedGpuId;
+  devices[1].location_id = devices[0].location_id + 1;
+  devices[1].drm_render_minor = devices[0].drm_render_minor + 1;
+  ASSERT_TRUE(driver.setup_topology(devices, soc_->num_xcds()));
+  ASSERT_GE(driver.open(), 0);
+  const uint32_t pid = driver.local_process_id();
+
+  const int notifier = make_debug_fd();
+  ASSERT_GE(notifier, 0);
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = kDeviceMemViol;
+  ASSERT_EQ(driver.ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  // What rocdbgapi keys supports_debugging() on.
+  std::array<kfd_dbg_device_info_entry, 2> entries{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT;
+  snapshot.device_snapshot.num_devices = entries.size();
+  snapshot.device_snapshot.entry_size = sizeof(kfd_dbg_device_info_entry);
+  snapshot.device_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(entries.data());
+  ASSERT_EQ(driver.ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  ASSERT_EQ(snapshot.device_snapshot.num_devices, entries.size());
+  EXPECT_NE(entries[0].capability & HSA_CAP_TRAP_DEBUG_SUPPORT, 0u);
+  EXPECT_EQ(entries[1].capability & HSA_CAP_TRAP_DEBUG_SUPPORT, 0u);
+
+  kfd_ioctl_create_event_args create_event{};
+  create_event.event_type = KFD_IOC_EVENT_MEMORY;
+  create_event.auto_reset = 1;
+  ASSERT_EQ(driver.ioctl(AMDKFD_IOC_CREATE_EVENT, &create_event), 0);
+  const auto wait_for_memory_event =
+      [&](uint32_t timeout_ms) -> std::optional<kfd_hsa_memory_exception_data> {
+    kfd_event_data data{};
+    data.event_id = create_event.event_id;
+    kfd_ioctl_wait_events_args wait{};
+    wait.events_ptr = reinterpret_cast<uint64_t>(&data);
+    wait.num_events = 1;
+    wait.wait_for_all = 1;
+    wait.timeout = timeout_ms;
+    EXPECT_EQ(driver.ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+    if (wait.wait_result != KFD_IOC_WAIT_RESULT_COMPLETE) {
+      return std::nullopt;
+    }
+    return data.memory_exception_data;
+  };
+  const auto query_device_event = [&](kfd_ioctl_dbg_trap_query_debug_event_args &out) {
+    kfd_ioctl_dbg_trap_args query{};
+    query.pid = static_cast<uint32_t>(getpid());
+    query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+    query.query_debug_event.exception_mask = kDeviceMemViol;
+    const int rc = driver.ioctl(AMDKFD_IOC_DBG_TRAP, &query);
+    out = query.query_debug_event;
+    return rc;
+  };
+  const auto fault_on = [pid](rocjitsu::SoC &soc, uint64_t va) {
+    const auto access = soc.gpu_vm().snapshot_vmid(pid);
+    ASSERT_TRUE(access);
+    uint32_t ignored = 0;
+    ASSERT_EQ(access->read(va, std::as_writable_bytes(std::span(&ignored, 1))),
+              rocjitsu::amdgpu::VmAccessOutcome::Faulted);
+  };
+
+  ASSERT_NO_FATAL_FAILURE(fault_on(*unsupported_soc, kFaultVa));
+  const auto signalled = wait_for_memory_event(/*timeout_ms=*/5000);
+  ASSERT_TRUE(signalled) << "the runtime never got a fault the debugger cannot forward";
+  EXPECT_EQ(signalled->va, kFaultVa);
+  EXPECT_EQ(signalled->gpu_id, kUnsupportedGpuId);
+  kfd_ioctl_dbg_trap_query_debug_event_args raised{};
+  EXPECT_EQ(query_device_event(raised), -EAGAIN) << "the debugger was told of a fault it drops";
+
+  ASSERT_NO_FATAL_FAILURE(fault_on(*supported_soc, kFaultVa + 0x100));
+  ASSERT_TRUE(driver.wait_for_device_faults_delivered_for_testing(kDeliveryTimeout));
+  EXPECT_FALSE(wait_for_memory_event(/*timeout_ms=*/0)) << "the debugged GPU's fault was not held";
+  ASSERT_EQ(query_device_event(raised), 0);
+  EXPECT_EQ(raised.gpu_id, kGpuId);
+  EXPECT_EQ(raised.exception_mask & kDeviceMemViol, kDeviceMemViol);
+  driver.close();
+}
+
+// A claimed store or atomic to a readable page the GPU may not write is
+// refused on protection. It must report ReadOnly, as the issued store does
+// without a debugger, or ROCr reports a missing page instead.
+TEST_F(KfdDebugFaultTest, ClaimedStoreToAReadOnlyPageReportsReadOnlyAndForwardsBothExceptions) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol | kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  const uint64_t va = read_only_va();
+  auto *wave =
+      fault_a_wave_on_a_scalar_access(soc_, driver_, kKernel, create_.queue_id, all_cus().front(),
+                                      va, /*single_step=*/false, kScalarStore);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(wave->debug_stopped());
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  ASSERT_EQ(query_device_fault(&data, size, false), 0);
+  EXPECT_EQ(data.va, va);
+  EXPECT_EQ(data.failure.ReadOnly, 1u);
+  EXPECT_EQ(data.failure.NotPresent, 0u);
+
+  // rocdbgapi resumes a wave stopped on a memory violation with both bits.
+  // The device bit signals the memory event; only the queue bit reaches the
+  // queue's status word.
+  ASSERT_EQ(send_runtime_event(kDeviceMemViol | kQueueMemViol, create_.queue_id), 0);
+  const auto forwarded = take_memory_event(event);
+  ASSERT_TRUE(forwarded);
+  EXPECT_EQ(forwarded->va, va);
+  EXPECT_EQ(forwarded->failure.ReadOnly, 1u);
+  EXPECT_EQ(forwarded->failure.NotPresent, 0u);
+  EXPECT_EQ(runtime_status(), kQueueMemViol);
+}
+
+TEST_F(KfdDebugFaultTest, ClaimedAtomicToAReadOnlyPageReportsReadOnly) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol | kDeviceMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint64_t va = read_only_va();
+  auto *wave =
+      fault_a_wave_on_a_scalar_access(soc_, driver_, kKernel, create_.queue_id, all_cus().front(),
+                                      va, /*single_step=*/false, kScalarAtomic);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(wave->debug_stopped());
+  kfd_hsa_memory_exception_data data{};
+  uint32_t size = sizeof(data);
+  ASSERT_EQ(query_device_fault(&data, size, false), 0);
+  EXPECT_EQ(data.va, va);
+  EXPECT_EQ(data.failure.ReadOnly, 1u);
+  EXPECT_EQ(data.failure.NotPresent, 0u);
+}
+
+// The VM's fault report keeps the access kind: a write or atomic refused on a
+// readable page is ReadOnly, and anything else is NotPresent.
+TEST_F(KfdDebugFaultTest, ProbedWriteToAReadOnlyPageReportsReadOnly) {
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  const uint32_t event = create_memory_event();
+  const uint64_t va = read_only_va();
+  const auto access = soc_->gpu_vm().snapshot_vmid(driver_->local_process_id());
+  ASSERT_TRUE(access);
+  using rocjitsu::amdgpu::VmAccessKind;
+  using rocjitsu::amdgpu::VmAccessOutcome;
+  for (const VmAccessKind kind : {VmAccessKind::Write, VmAccessKind::Atomic}) {
+    ASSERT_EQ(access->probe(va, sizeof(uint32_t), kind), VmAccessOutcome::Faulted);
+    const auto signalled = wait_memory_event(event);
+    ASSERT_TRUE(signalled);
+    EXPECT_EQ(signalled->va, va);
+    EXPECT_EQ(signalled->failure.ReadOnly, 1u);
+    EXPECT_EQ(signalled->failure.NotPresent, 0u);
+  }
+  ASSERT_EQ(access->probe(kFaultVa, sizeof(uint32_t), VmAccessKind::Write),
+            VmAccessOutcome::Faulted);
+  const auto unmapped = wait_memory_event(event);
+  ASSERT_TRUE(unmapped);
+  EXPECT_EQ(unmapped->va, kFaultVa);
+  EXPECT_EQ(unmapped->failure.ReadOnly, 0u);
+  EXPECT_EQ(unmapped->failure.NotPresent, 1u);
+}
+
 // Between MSG_INTERRUPT and s_rfe, ROCr runs with the handler's EXEC while
 // the debugger inspects the interrupted EXEC through CWSR. A debugger edit
 // takes effect when the handler returns. An unchanged CWSR preserves its live EXEC.
@@ -32935,6 +33806,59 @@ TEST_F(KfdIoctlTest, DbgTrapSessionSurvivesTargetKfdConnectionClose) {
   op.pid = static_cast<uint32_t>(child);
   op.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
   EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &op), 0);
+
+  kfd_ioctl_dbg_trap_args dis{};
+  dis.pid = static_cast<uint32_t>(child);
+  dis.op = KFD_IOC_DBG_TRAP_DISABLE;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &dis), 0);
+  EXPECT_EQ(ptrace(PTRACE_DETACH, child, nullptr, nullptr), 0);
+  daemon.close(debugger);
+}
+
+// A daemon session can outlive the inferior's KFD connection. Forwarding a
+// device fault then fails like forwarding a queue exception: rocdbgapi reads
+// -ESRCH as an exited process, but any other error as a fatal one.
+TEST_F(KfdIoctlTest, DbgTrapSendRuntimeEventAfterTargetKfdCloseReturnsESRCH) {
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+  }
+  ChildProcessGuard child_guard(child);
+
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  uint32_t debugger = daemon.open_process(getpid());
+  uint32_t inferior = daemon.open_process(child);
+  ASSERT_NE(debugger, 0u);
+  ASSERT_NE(inferior, 0u);
+
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0) << strerror(errno);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+
+  int dbg_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(dbg_fd, 0);
+  kfd_ioctl_dbg_trap_args en{};
+  en.pid = static_cast<uint32_t>(child);
+  en.op = KFD_IOC_DBG_TRAP_ENABLE;
+  en.enable.dbg_fd = static_cast<uint32_t>(dbg_fd);
+  ASSERT_EQ(daemon_debug_enable(daemon, debugger, en), 0);
+
+  ASSERT_EQ(daemon.close(inferior), 0);
+  constexpr uint64_t kDeviceMemViol = KFD_EC_MASK(EC_DEVICE_MEMORY_VIOLATION);
+  constexpr uint64_t kQueueMemViol = KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+  for (const uint64_t mask : {kQueueMemViol, kDeviceMemViol, kDeviceMemViol | kQueueMemViol}) {
+    kfd_ioctl_dbg_trap_args forward{};
+    forward.pid = static_cast<uint32_t>(child);
+    forward.op = KFD_IOC_DBG_TRAP_SEND_RUNTIME_EVENT;
+    // This bare daemon keeps the constructor's default gpu_id.
+    forward.send_runtime_event.gpu_id = 0;
+    forward.send_runtime_event.queue_id = 1;
+    forward.send_runtime_event.exception_mask = mask;
+    EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &forward), -ESRCH) << "mask " << mask;
+  }
 
   kfd_ioctl_dbg_trap_args dis{};
   dis.pid = static_cast<uint32_t>(child);

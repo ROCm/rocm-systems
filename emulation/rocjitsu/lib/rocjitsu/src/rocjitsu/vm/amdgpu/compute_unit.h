@@ -136,6 +136,9 @@ struct PendingDebugStop {
   bool retain_on_rejection = false;
   /// Debug-stop fields to restore when no debugger accepts the stop.
   Wavefront::DebugStopState saved;
+  /// The frontend's token for the debug session the stop was claimed for, or
+  /// 0. Publication reports the stop to that session only.
+  uint64_t debug_session = 0;
   /// The claim kept a single-step wave from reporting its completed step. A
   /// rollback reports it then, as it was reported when the stop was rejected inline.
   bool step_completion_suppressed = false;
@@ -633,6 +636,11 @@ public:
     std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
     if (stop.claimed_by_same_dispatch()) {
       stop.wave->end_debug_stop_publication();
+      // The debugger owns this memory violation now, and the VM fault with it;
+      // a later stop of the wave must not hand that fault to the runtime.
+      if (stop.kind == PendingDebugStop::Kind::MemoryViolation) {
+        stop.wave->set_memory_violation_claimed(false);
+      }
     }
   }
 

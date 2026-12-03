@@ -27,6 +27,7 @@ RJ_DIAGNOSTIC_POP
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -383,6 +384,27 @@ public:
   /// and subscription races through the production retry helper.
   void raise_process_debug_event_for_testing(pid_t target_pid, uint64_t exception_mask) {
     raise_process_debug_event(target_pid, exception_mask, /*invoke_result_hook=*/true);
+  }
+
+  /// @brief Wait until every VM fault queued before the call has been routed.
+  /// @details Only waits. Delivery stays with the device-fault worker, a detach
+  /// or a stop publication, so a lost wakeup surfaces as a timeout here instead
+  /// of being hidden by a delivery on the caller's thread.
+  /// @returns False if @p timeout expired first.
+  bool wait_for_device_faults_delivered_for_testing(std::chrono::milliseconds timeout);
+  /// @brief Run @p hook once inside the next device-fault delivery, after it
+  /// has taken the queued faults and before it routes any of them.
+  /// @details Runs on the delivering thread under the delivery lock, with no
+  /// other driver lock held.
+  void set_device_fault_delivery_hook_for_testing(std::function<void()> hook);
+  /// @brief Make the session reaper treat @p target_pid's debugger as exited.
+  /// @details One-shot. The reaper then releases the session exactly as it
+  /// does for a debugger process that died.
+  void expire_debugger_for_testing(pid_t target_pid);
+  /// @brief Sessions the reaper has released for an exited debugger, counted
+  /// once their release and device-fault drain have finished.
+  uint64_t debugger_sessions_reaped_for_testing() const {
+    return debugger_sessions_reaped_for_testing_.load(std::memory_order_acquire);
   }
 
   /// @brief Release the local process's parked event waiters so a blocking
@@ -1104,6 +1126,18 @@ private:
   int runtime_enable_ioctl(KfdProcess &proc, void *arg);
   int debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_mem_fd, int target_proc_fd);
   void reap_exited_debug_sessions(std::stop_token stop);
+  /// @brief Delivers VM faults queued by report_memory_fault() as they arrive.
+  void run_device_fault_worker(std::stop_token stop);
+  /// @brief Insert a session and mirror its generation for report_memory_fault().
+  /// @details Every change to debug_sessions_ goes through these helpers, under
+  /// debug_sessions_mutex_, so the mirror never names a session that is gone.
+  std::unordered_map<pid_t, KfdProcess::DebugSession>::iterator
+  add_debug_session(pid_t target_pid, KfdProcess::DebugSession &&session);
+  std::unordered_map<pid_t, KfdProcess::DebugSession>::iterator
+  erase_debug_session(std::unordered_map<pid_t, KfdProcess::DebugSession>::iterator session);
+  void erase_debug_session(pid_t target_pid);
+  /// @brief Record @p generation as @p target_pid's current session, or none if 0.
+  void mirror_debug_session_generation(pid_t target_pid, uint64_t generation);
   int debug_device_snapshot(kfd_ioctl_dbg_trap_device_snapshot_args &args);
   int debug_queue_snapshot(KfdProcess *target, kfd_ioctl_dbg_trap_queue_snapshot_args &args);
   int debug_query_event(pid_t target_pid, KfdProcess *target_proc,
@@ -1111,8 +1145,30 @@ private:
                         kfd_ioctl_dbg_trap_query_debug_event_args &args);
   int debug_query_exception_info(pid_t target_pid,
                                  kfd_ioctl_dbg_trap_query_exception_info_args &args);
+  int debug_query_device_exception_info(pid_t target_pid,
+                                        kfd_ioctl_dbg_trap_query_exception_info_args &args);
   void raise_process_debug_event(pid_t target_pid, uint64_t exception_mask,
                                  bool invoke_result_hook = false);
+  /// @brief Latch a device exception for an attached debugger, like kfd_dbg_ev_raise().
+  /// @param session_generation The session that was current when the exception
+  ///        was raised. A session that has since ended, or been replaced, gets
+  ///        nothing, as KFD drains a disabled target's interrupts to the runtime.
+  /// @param fault Data for EC_DEVICE_MEMORY_VIOLATION. Only the first is kept
+  ///        until the debugger clears it, as KFD keeps vm_fault_exc_data.
+  /// @returns True if a subscribed debugger was notified and now owns delivery
+  ///          of the exception to the runtime. Never for a GPU that does not
+  ///          advertise trap debugging, whose events rocdbgapi drops.
+  bool raise_device_debug_event(pid_t target_pid, uint64_t session_generation, uint32_t gpu_id,
+                                uint64_t exception_mask, const MemoryFault *fault = nullptr);
+  /// @brief Signal the runtime's KFD_IOC_EVENT_MEMORY events with @p fault.
+  void signal_runtime_memory_fault(KfdProcess &proc, const MemoryFault &fault);
+  /// @brief Route VM faults queued by report_memory_fault() while a debug
+  /// session may exist: to the subscribed session that was current when each
+  /// was raised, otherwise to the runtime.
+  /// @details Called with no CU, VM or debug-session lock held. A caller may
+  /// hold queue_context_mutex_ and cwsr_publication_mutex_: delivery takes
+  /// neither, and a full debugger notifier fails after a bounded wait.
+  void deliver_pending_device_faults();
   /// @brief Report an EC_PROCESS_RUNTIME transition to the attached debugger.
   /// @param enabling True to block for the debugger's ack under the liveness
   ///        deadline. A disable transition is reported and returns immediately:
@@ -1140,10 +1196,13 @@ private:
 
   bool on_wave_single_step_complete(amdgpu::Wavefront &wf);
   void apply_debug_event_publication_hook_for_testing(const std::shared_ptr<KfdProcess> &proc);
+  /// @param expected_session_generation The session a claimed stop belongs to,
+  ///        or 0 for whichever is current. Any other session is treated as none.
   [[nodiscard]] bool notify_debug_event(const std::shared_ptr<KfdProcess> &proc, uint32_t queue_id,
                                         uint64_t exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP),
                                         bool retain_on_rejection = true,
-                                        bool reserve_runtime_on_rejection = false);
+                                        bool reserve_runtime_on_rejection = false,
+                                        uint64_t expected_session_generation = 0);
   /// @brief Transfer a wave exception to the runtime after releasing its CU lock.
   /// @details An unusable debugger image upgrades WaitForAcknowledgment to
   /// PublishOrFail: ROCr acknowledges only its first fatal report per queue,
@@ -1167,11 +1226,13 @@ private:
   /// can still mean that CWSR serialization succeeded and, when retention is
   /// enabled, that exception status was latched. The caller must undo the stop
   /// it claimed because no debugger was woken to resume it.
+  /// @param expected_session_generation See notify_debug_event().
   [[nodiscard]] bool report_wave_stopped(const std::shared_ptr<KfdProcess> &proc, uint32_t queue_id,
                                          uint32_t gpu_id, uint64_t ctx_base, uint32_t ctx_size,
                                          uint64_t exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP),
                                          bool retain_on_rejection = true,
-                                         bool *runtime_failure_debuggable = nullptr);
+                                         bool *runtime_failure_debuggable = nullptr,
+                                         uint64_t expected_session_generation = 0);
   /// @brief Publish a stop a CU queued under its wave-state lock
   /// (ComputeUnitCore::DebugStopHandler).
   /// @details Runs with no wave-state lock held, so serializing the queue can
@@ -1194,9 +1255,17 @@ private:
   /// last step of reporting a stop -- by the time it can refuse, the wave is
   /// halted and the compute unit has been told the faulting access was handled.
   /// Asking first lets the handler decline the stop instead, which is a path
-  /// every call site already supports.
+  /// every call site already supports. Shares its answer with
+  /// gpu_advertises_trap_debug_support().
   /// @param gpu_id KFD GPU id of the queue whose wave would stop.
   bool debug_stop_publishable(uint32_t gpu_id);
+  /// @brief Whether @p gpu_id can be debugged: its CWSR layout is modelled and
+  /// it advertises HSA_CAP_TRAP_DEBUG_SUPPORT, as sysfs and GET_DEVICE_SNAPSHOT
+  /// report it.
+  /// @details The one boundary for both wave-stop publication and holding a
+  /// device fault. rocdbgapi drops device events from a GPU without the bit,
+  /// so such a GPU's exceptions must never wait for a debugger to forward them.
+  bool gpu_advertises_trap_debug_support(uint32_t gpu_id) const;
   int resume_debug_queues(KfdProcess *proc, uint32_t *queue_ids, uint32_t num_queues);
   void apply_cwsr_to_wave(amdgpu::Wavefront &wf, const kmd::CwsrWaveState &state,
                           rocjitsu::IsaFamily arch);
@@ -1322,6 +1391,10 @@ private:
   ///   queue_context_mutex_ < cwsr_publication_mutex_ < {alloc_mutex_, hw_queue_mutex_,
   ///                            wave_state_mutex_, debug_sessions_mutex_}
   ///                                (CWSR image ownership; never under wave_state_mutex_)
+  ///   cwsr_publication_mutex_ < device_fault_delivery_mutex_ < debug_sessions_mutex_
+  ///                                (VM faults delivered before a stop is published)
+  ///   debug_sessions_mutex_ < debug_session_generations_mutex_ (leaf)
+  ///   pending_device_faults_mutex_ (leaf; taken under the VM's lock)
   ///   op_mutex_ < alloc_mutex_ < {ipc_mutex_, page_table_request_mutex_, owned_fds_mutex_}
   ///   page_table_request_mutex_ < page_table_mutex_
   ///   page_table_request_mutex_ < vmid_mutex_       (GpuMemory binding validation)
@@ -1389,20 +1462,60 @@ private:
   mutable std::mutex debug_sessions_mutex_;
   std::unordered_map<pid_t, KfdProcess::DebugSession> debug_sessions_;
   uint64_t next_debug_session_generation_ = 1;
+  /// Targets whose debugger the reaper treats as exited; see expire_debugger_for_testing().
+  std::unordered_set<pid_t> debuggers_expired_for_testing_;
+  std::atomic<uint64_t> debugger_sessions_reaped_for_testing_{0};
   DebugIdentityValidationHook debug_identity_validation_hook_;
   std::optional<uint64_t> debug_event_claim_mask_for_testing_;
   bool debug_event_claim_detach_for_testing_ = false;
+  /// Each debug session's generation, keyed like debug_sessions_. Read by
+  /// report_memory_fault(), which runs under the VM's lock and so cannot take
+  /// debug_sessions_mutex_. Leaf lock.
+  std::mutex debug_session_generations_mutex_;
+  std::unordered_map<pid_t, uint64_t> debug_session_generations_;
+  /// A VM fault waiting for the device-fault worker; see report_memory_fault().
+  struct PendingDeviceFault {
+    std::weak_ptr<KfdProcess> process;
+    uint32_t gpu_id = 0;
+    /// The target's debug session when the fault was raised, or 0 for none.
+    uint64_t session_generation = 0;
+    MemoryFault fault;
+  };
+  /// Set once any debug session is enabled; VM faults are then delivered by
+  /// the device-fault worker instead of from under the VM's lock.
+  std::atomic<bool> debug_sessions_seen_{false};
+  /// Serializes the worker with the deliveries made by a detach and by a stop
+  /// publication, so a caller that returns has seen earlier faults routed.
+  std::mutex device_fault_delivery_mutex_;
+  /// Leaf lock: taken under the VM's lock when a fault is reported.
+  std::mutex pending_device_faults_mutex_;
+  std::vector<PendingDeviceFault> pending_device_faults_;
+  uint64_t device_faults_enqueued_ = 0;
+  uint64_t device_faults_delivered_ = 0;
+  /// Wakes the worker; notified under pending_device_faults_mutex_.
+  std::condition_variable_any device_faults_cv_;
+  /// Signals device_faults_delivered_ changes to the test seam.
+  std::condition_variable device_faults_delivered_cv_;
+  std::function<void()> device_fault_delivery_hook_for_testing_;
   std::condition_variable_any debug_sessions_cv_;
   std::jthread debug_session_reaper_;
 
   /// @brief Pending non-queue debug exceptions per target and source.
   /// @details Queue exceptions live in QueueSnapshotInfo::exception_status,
   /// matching KFD's single authoritative status word. This table retains
-  /// process and device exceptions for KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT.
+  /// process (key 0) and device (key gpu_id) exception status for
+  /// KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT.
   struct DebugProcessException {
     uint32_t gpu_id = 0;
     uint64_t mask = 0;
     std::vector<uint64_t> events;
+    /// Held EC_DEVICE_MEMORY_VIOLATION data, kept like KFD's vm_fault_exc_data
+    /// until QUERY_EXCEPTION_INFO clears it. A QUERY_DEBUG_EVENT clear removes
+    /// only the status bit, so SEND_RUNTIME_EVENT can still forward the fault.
+    std::optional<MemoryFault> memory_fault;
+    /// The runtime's memory event for this device is held back for a
+    /// subscribed debugger that has not forwarded it yet.
+    bool held_from_runtime = false;
   };
   /// Installed on every CU; publishes debugger stops after the wave-state lock drops.
   const amdgpu::ComputeUnitCore::DebugStopHandler debug_stop_handler_{
@@ -1419,6 +1532,10 @@ private:
   mutable std::mutex debug_process_events_mutex_;
   std::unordered_map<pid_t, std::unordered_map<uint32_t, DebugProcessException>>
       debug_process_events_;
+  /// Declared after the queue it waits on and the tables it routes into. It
+  /// routes nothing until a fault is queued, which needs a constructed driver.
+  /// The destructor joins it before closing processes.
+  std::jthread device_fault_worker_;
 
   mutable std::mutex runtime_handshake_mutex_;
   std::condition_variable runtime_handshake_cv_;
