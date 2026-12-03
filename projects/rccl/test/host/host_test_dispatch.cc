@@ -605,7 +605,8 @@ bool isHelpFlag(std::string_view arg)
 struct Options {
     bool help = false;
     bool listTests = false;
-    bool alsoRunDisabled = false;
+    bool alsoRunDisabled = false;  // set by applyDisabledFlags(), not by parseArgs()
+    std::vector<std::string> disabledFlags;  // every --gtest_also_run_disabled_tests[=...]
     std::string filter = "*";
     std::string outputPath;  // empty: no report
     ReportFormat outputFormat = ReportFormat::Xml;
@@ -632,18 +633,13 @@ void applyOutputSpec(std::string_view value, Options *options)
     options->outputPath = path;
 }
 
-// gtest's rule for a boolean GTEST_ variable: set and not "0".
-bool environmentFlagIsSet(std::optional<std::string_view> value)
-{
-    return value && *value != "0";
-}
+constexpr std::string_view kDisabledFlag = "--gtest_also_run_disabled_tests";
 
-// *args* (argv[1:]) parsed into Options, with *outputEnv*, *filterEnv* and *disabledEnv* standing
-// for GTEST_OUTPUT, GTEST_FILTER and GTEST_ALSO_RUN_DISABLED_TESTS. Anything not acted on is
-// forwarded to the children verbatim.
+// *args* (argv[1:]) parsed into Options, with *outputEnv* and *filterEnv* standing for
+// GTEST_OUTPUT and GTEST_FILTER. --gtest_also_run_disabled_tests is only collected, for
+// applyDisabledFlags(). Anything not acted on is forwarded to the children verbatim.
 Options parseArgs(const std::vector<std::string> &args, std::string_view outputEnv = "",
-                  std::string_view filterEnv = "",
-                  std::optional<std::string_view> disabledEnv = std::nullopt)
+                  std::string_view filterEnv = "")
 {
     constexpr std::string_view kFilterFlag = "--gtest_filter=";
     constexpr std::string_view kOutputFlag = "--gtest_output=";
@@ -655,20 +651,14 @@ Options parseArgs(const std::vector<std::string> &args, std::string_view outputE
     if (!filterEnv.empty()) {
         options.filter = std::string(filterEnv);   // an explicit flag below overrides this
     }
-    if (environmentFlagIsSet(disabledEnv)) {
-        options.alsoRunDisabled = true;
-        options.passthrough.emplace_back("--gtest_also_run_disabled_tests");
-    }
     for (const std::string &arg : args) {
         if (isHelpFlag(arg)) {
             options.help = true;
         } else if (arg == "--gtest_list_tests") {
             options.listTests = true;
-        } else if (arg == "--gtest_also_run_disabled_tests") {
-            if (!options.alsoRunDisabled) {
-                options.passthrough.push_back(arg);
-            }
-            options.alsoRunDisabled = true;
+        } else if (arg == kDisabledFlag ||
+                   (startsWith(arg, kDisabledFlag) && arg[kDisabledFlag.size()] == '=')) {
+            options.disabledFlags.push_back(arg);
         } else if (startsWith(arg, kFilterFlag)) {
             options.filter = arg.substr(kFilterFlag.size());
         } else if (startsWith(arg, kOutputFlag)) {
@@ -678,6 +668,27 @@ Options parseArgs(const std::vector<std::string> &args, std::string_view outputE
         }
     }
     return options;
+}
+
+// Init gtest with *options*' --gtest_also_run_disabled_tests flags and nothing else of the
+// caller's, so gtest itself reads them over GTEST_ALSO_RUN_DISABLED_TESTS, by its own rules, and
+// the children are sent the outcome once, as the bare flag.
+void applyDisabledFlags(const char *argv0, Options *options)
+{
+    std::vector<std::string> owned = {argv0 == nullptr ? "" : argv0};
+    owned.insert(owned.end(), options->disabledFlags.begin(), options->disabledFlags.end());
+    std::vector<char *> gtestArgv;
+    for (std::string &argument : owned) {
+        gtestArgv.push_back(argument.data());
+    }
+    gtestArgv.push_back(nullptr);
+    int gtestArgc = static_cast<int>(owned.size());
+    ::testing::InitGoogleTest(&gtestArgc, gtestArgv.data());
+
+    options->alsoRunDisabled = ::testing::GTEST_FLAG(also_run_disabled_tests);
+    if (options->alsoRunDisabled) {
+        options->passthrough.emplace_back(kDisabledFlag);
+    }
 }
 
 // ── process and filesystem plumbing ─────────────────────────────────
@@ -1943,12 +1954,8 @@ int main(int argc, char **argv)
     const std::vector<std::string> args(argv + 1, argv + argc);
     const char *outputEnv = std::getenv("GTEST_OUTPUT");
     const char *filterEnv = std::getenv("GTEST_FILTER");
-    const char *disabledEnv = std::getenv("GTEST_ALSO_RUN_DISABLED_TESTS");
-    const Options options =
-        parseArgs(args, outputEnv == nullptr ? "" : outputEnv,
-                  filterEnv == nullptr ? "" : filterEnv,
-                  disabledEnv == nullptr ? std::nullopt
-                                         : std::optional<std::string_view>(disabledEnv));
+    Options options = parseArgs(args, outputEnv == nullptr ? "" : outputEnv,
+                                filterEnv == nullptr ? "" : filterEnv);
     warnAboutUnknownGtestVariables(gtestVariablesToStrip());
 
     const std::string directory = binaryDirectory(selfDirectory(argv[0]));
@@ -1970,12 +1977,10 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    // Init gtest without the caller's flags or GTEST_OUTPUT, which belong to the children and the
-    // merged report; resolveFilter() would otherwise write a report of its own.
+    // Init gtest without the caller's other flags or GTEST_OUTPUT, which belong to the children and
+    // the merged report; resolveFilter() would otherwise write a report of its own.
     ::testing::GTEST_FLAG(output) = "";
-    int gtest_argc = 1;
-    char *gtest_argv[] = {argv[0], nullptr};
-    ::testing::InitGoogleTest(&gtest_argc, gtest_argv);
+    applyDisabledFlags(argv[0], &options);
 
     const std::vector<std::string> binaries = manifestBinaries(directory);
     if (binaries.empty()) {

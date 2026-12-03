@@ -497,6 +497,36 @@ TEST(HostDispatchEndToEnd, TheDisabledFlagIsForwardedOnceWhenTheVariableAgrees)
     expectDisabledCasesRun({"--gtest_also_run_disabled_tests"}, "1", true);
 }
 
+TEST(HostDispatchEndToEnd, TheDisabledFlagsValueFollowsGtestsRule)
+{
+    // gtest's rule for the value of a boolean flag: false if it starts with 0, f or F.
+    for (const char *arg : {"--gtest_also_run_disabled_tests=1",
+                            "--gtest_also_run_disabled_tests=true",
+                            "--gtest_also_run_disabled_tests="}) {
+        SCOPED_TRACE(arg);
+        expectDisabledCasesRun({arg}, std::nullopt, true);
+    }
+    for (const char *arg : {"--gtest_also_run_disabled_tests=0",
+                            "--gtest_also_run_disabled_tests=false",
+                            "--gtest_also_run_disabled_tests=F"}) {
+        SCOPED_TRACE(arg);
+        expectDisabledCasesRun({arg}, std::nullopt, false);
+    }
+}
+
+TEST(HostDispatchEndToEnd, AFalseDisabledFlagBeatsTheVariable)
+{
+    expectDisabledCasesRun({"--gtest_also_run_disabled_tests=0"}, "1", false);
+}
+
+TEST(HostDispatchEndToEnd, TheLastDisabledFlagWins)
+{
+    expectDisabledCasesRun({"--gtest_also_run_disabled_tests", "--gtest_also_run_disabled_tests=0"},
+                           std::nullopt, false);
+    expectDisabledCasesRun({"--gtest_also_run_disabled_tests=0", "--gtest_also_run_disabled_tests"},
+                           std::nullopt, true);
+}
+
 TEST(HostDispatchEndToEnd, ARepeatedDisabledFlagIsForwardedOnce)
 {
     expectDisabledCasesRun({"--gtest_also_run_disabled_tests", "--gtest_also_run_disabled_tests"},

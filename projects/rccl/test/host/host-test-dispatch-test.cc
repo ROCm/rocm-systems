@@ -753,14 +753,24 @@ TEST(HostDispatchArgsMicrotest, UnrecognisedFlagsAreForwardedToTheChildren)
               (std::vector<std::string>{"--gtest_shuffle", "--gtest_repeat=3", "--verbose"}));
 }
 
-TEST(HostDispatchArgsMicrotest, AlsoRunDisabledIsBothActedOnAndForwarded)
+TEST(HostDispatchArgsMicrotest, AlsoRunDisabledFlagsAreCollectedForGtestNotForwarded)
 {
-    // The only flag that is both: the children need it to run their DISABLED_ cases, and the
-    // dispatcher needs it or gtest would not select those cases for dispatch at all, leaving the
-    // caller's flag silently ineffective.
-    const Options options = parseArgs({"--gtest_also_run_disabled_tests"});
-    EXPECT_TRUE(options.alsoRunDisabled);
-    EXPECT_EQ(options.passthrough, (std::vector<std::string>{"--gtest_also_run_disabled_tests"}));
+    // gtest reads them (applyDisabledFlags), and the children are sent its verdict instead: an
+    // =1 or =0 forwarded verbatim would have the children decide differently from the selection.
+    const std::vector<std::string> flags = {"--gtest_also_run_disabled_tests",
+                                            "--gtest_also_run_disabled_tests=0"};
+    const Options options = parseArgs(flags);
+    EXPECT_EQ(options.disabledFlags, flags);
+    EXPECT_TRUE(options.passthrough.empty());
+}
+
+TEST(HostDispatchArgsMicrotest, ALookalikeOfTheDisabledFlagIsForwarded)
+{
+    // Not gtest's flag, and gtest would take an unknown --gtest_ flag for --help.
+    const Options options = parseArgs({"--gtest_also_run_disabled_testsX"});
+    EXPECT_TRUE(options.disabledFlags.empty());
+    EXPECT_EQ(options.passthrough,
+              (std::vector<std::string>{"--gtest_also_run_disabled_testsX"}));
 }
 
 TEST(HostDispatchArgsMicrotest, ListTestsIsActedOnNotForwarded)
