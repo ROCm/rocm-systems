@@ -104,7 +104,7 @@ uint32_t nextLLFlag(uint32_t epoch) {
 bool bcDdaIpcExpected(const ncclComm* comm) {
   const char* bc = std::getenv("RCCL_DDA_BC");
   const std::string arch = comm->archName != nullptr ? comm->archName : "";
-  return (arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0) &&
+  return !ddaRoutingOverridden(comm) && (arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0) &&
          comm->ddaLLEpochDev != nullptr && (bc == nullptr || std::string(bc) != "0") &&
          std::getenv("RCCL_DDA_LL") == nullptr && std::getenv("RCCL_DDA_LL_THRESHOLD") == nullptr;
 }

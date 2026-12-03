@@ -316,8 +316,8 @@ constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
 // it, floored to 128B so LL128 lines in bank 1 stay 128B-aligned. Every LL/LL128
 // tier that derives its slot stride from the bank rather than a fixed constant
 // puts bank 1 at the same byte offset, which is what stops one tier landing on
-// flag words another is still polling. Exception: IPC Broadcast LL keeps its banks
-// in the kDdaIpcLLRegionBytes region past ddaScratchBytes, which no other tier uses.
+// flag words another is still polling. IPC Broadcast LL uses separate banks;
+// see kDdaIpcLLRegionBytes below.
 constexpr size_t ddaBankSize(size_t bytes) {
   return (bytes / 2) / 128 * 128;
 }
