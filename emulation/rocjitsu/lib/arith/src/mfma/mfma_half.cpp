@@ -87,7 +87,8 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16 && (Batch == 1 || M == 4)) {
-    constexpr int ABlockLanes = Model == MfmaF32Model::Gfx90a ? M : 0;
+    constexpr int ABlockLanes =
+        Model == MfmaF32Model::Gfx90a || (Model == MfmaF32Model::Default && Batch > 1) ? M : 0;
     const bool native_policy =
         Model == MfmaF32Model::Default ||
         (implementation_flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY;
@@ -479,7 +480,8 @@ int rj_arith_v_mfma_f32_32x32x4_2b_f16_w64_gfx908(uint64_t flags, uint64_t instr
                                                   uint32_t *const *d, const uint32_t *const *a,
                                                   const uint32_t *const *b,
                                                   const uint32_t *const *c) {
-  return mfma<32, 4, 2, false>(flags, instruction_flags, d, a, b, c);
+  return mfma<32, 4, 2, false, false, rocjitsu::arith::MfmaF32Model::Gfx908>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx908 FP16 with its inherited approximate arithmetic policy.
@@ -487,7 +489,8 @@ int rj_arith_v_mfma_f32_16x16x4_4b_f16_w64_gfx908(uint64_t flags, uint64_t instr
                                                   uint32_t *const *d, const uint32_t *const *a,
                                                   const uint32_t *const *b,
                                                   const uint32_t *const *c) {
-  return mfma<16, 4, 4, false>(flags, instruction_flags, d, a, b, c);
+  return mfma<16, 4, 4, false, false, rocjitsu::arith::MfmaF32Model::Gfx908>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx908 FP16 with its inherited approximate arithmetic policy.
@@ -495,7 +498,8 @@ int rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx908(uint64_t flags, uint64_t instru
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
                                                  const uint32_t *const *c) {
-  return mfma<4, 4, 16, false>(flags, instruction_flags, d, a, b, c);
+  return mfma<4, 4, 16, false, false, rocjitsu::arith::MfmaF32Model::Gfx908>(
+      flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx908 FP16 with its inherited approximate arithmetic policy.

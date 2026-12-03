@@ -48,7 +48,43 @@
 namespace rocjitsu {
 namespace amdgpu {
 
+void MemoryPipeline::set_statistics(const stats::ScopeHandle &scope, std::string_view pipeline) {
+  assert(statistics_operations_.empty() && empty());
+  statistics_.bind(scope, pipeline);
+  if (statistics_.track_lifecycle())
+    statistics_operations_.reserve(1);
+}
+
+void MemoryPipeline::begin_statistics(Instruction *inst, const Wavefront &wf) {
+  if (!statistics_.track_lifecycle())
+    return;
+  statistics_operations_.push_back({inst, &wf, wf.dispatch_generation()});
+  statistics_.accept();
+}
+
+void MemoryPipeline::finish_statistics(Instruction *inst,
+                                       MemoryPipelineStatistics::Terminal terminal) {
+  if (!statistics_.track_lifecycle())
+    return;
+  const auto operation =
+      std::ranges::find(statistics_operations_, inst, &StatisticsOperation::inst);
+  // Cancellation can settle deferred writeback before its callback arrives.
+  if (operation == statistics_operations_.end())
+    return;
+  *operation = statistics_operations_.back();
+  statistics_operations_.pop_back();
+  statistics_.finish(terminal);
+}
+
+void MemoryPipeline::finish_statistics() {
+  for ([[maybe_unused]] const auto &operation : statistics_operations_)
+    statistics_.finish(MemoryPipelineStatistics::Terminal::Cancelled);
+  statistics_operations_.clear();
+  statistics_.retry_depth(0);
+}
+
 MemoryPipeline::~MemoryPipeline() {
+  finish_statistics();
   while (!issued_.empty()) {
     delete issued_.front().inst;
     issued_.pop();
@@ -136,6 +172,7 @@ VmAccessOutcome MemoryPipeline::complete_entry(PipelineEntry entry,
   writeback_owner.release();
   inst.reset(entry.inst);
   if (completion == MemoryAccessCompletion::Failed) {
+    finish_statistics(entry.inst, MemoryPipelineStatistics::Terminal::Failed);
     [[maybe_unused]] const bool cancelled = cancel_wait_check_issue(entry);
     assert(cancelled && "Rejected writeback has no matching wait-check producer");
     // Failure cleanup must not resume a waiter or retire an ENDING wave.
@@ -157,9 +194,12 @@ VmAccessOutcome MemoryPipeline::complete_entry(PipelineEntry entry,
 
 VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                            bool retain_unavailable, bool routing_observed) {
+  begin_statistics(inst.get(), wf);
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
   const VmAccessOutcome access = initiate_access(*inst, wf);
+  if (access == VmAccessOutcome::Unavailable)
+    statistics_.unavailable();
   if (access == VmAccessOutcome::Unavailable && retain_unavailable) {
     issued_.push({.inst = inst.release(),
                   .wf = &wf,
@@ -167,11 +207,16 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
                   .wave_generation = wf.dispatch_generation(),
                   .issue_pc = wf.pc,
                   .routing_observed = routing_observed});
+    statistics_.retry_depth(issued_.size());
     wf.set_state(WfState::VM_RETRY);
     wf.cu().request_functional_yield();
     return VmAccessOutcome::Complete;
   }
   if (access != VmAccessOutcome::Complete) {
+    finish_statistics(inst.get(),
+                      access == VmAccessOutcome::Unavailable && !wf.instruction_execution_failed()
+                          ? MemoryPipelineStatistics::Terminal::Cancelled
+                          : MemoryPipelineStatistics::Terminal::Failed);
     if (access != VmAccessOutcome::Unavailable || wf.instruction_execution_failed()) {
       // An immediate fault can be retained by the same exception owner as a
       // retry fault. Discard its diagnostic producer before losing the instruction.
@@ -217,6 +262,8 @@ VmAccessOutcome MemoryPipeline::issue_deferred(std::unique_ptr<Instruction> &ins
 }
 
 void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
+  begin_statistics(inst, wf);
+  statistics_.unavailable();
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
   issued_.push({.inst = inst,
@@ -224,6 +271,7 @@ void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
                 .counters = counters,
                 .wave_generation = wf.dispatch_generation(),
                 .issue_pc = wf.pc});
+  statistics_.retry_depth(issued_.size());
   wf.set_state(WfState::VM_RETRY);
   wf.cu().request_functional_yield();
 }
@@ -276,11 +324,13 @@ bool MemoryPipeline::rewind_unavailable_load(Wavefront &wf) {
       issued_.push(entry);
       continue;
     }
+    finish_statistics(entry.inst, MemoryPipelineStatistics::Terminal::Cancelled);
     wf.pc = entry.issue_pc;
     release_wait_counters(wf, entry.counters);
     delete entry.inst;
     wf.set_state(WfState::RUNNING);
   }
+  statistics_.retry_depth(issued_.size());
   return true;
 }
 
@@ -332,6 +382,12 @@ bool MemoryPipeline::cancel_wait_check_issue(const PipelineEntry &entry) {
 }
 
 void MemoryPipeline::cancel(Wavefront &wf) {
+  std::erase_if(statistics_operations_, [&](const StatisticsOperation &operation) {
+    if (operation.wf != &wf || operation.wave_generation != wf.dispatch_generation())
+      return false;
+    statistics_.finish(MemoryPipelineStatistics::Terminal::Cancelled);
+    return true;
+  });
   std::queue<PipelineEntry> retained;
   while (!issued_.empty()) {
     PipelineEntry entry = issued_.front();
@@ -343,6 +399,7 @@ void MemoryPipeline::cancel(Wavefront &wf) {
     retained.push(entry);
   }
   issued_.swap(retained);
+  statistics_.retry_depth(issued_.size());
 }
 
 void MemoryPipeline::tick() { retry_entries(true, 0, 0); }
@@ -356,17 +413,23 @@ void MemoryPipeline::retry_entries(bool all_queues, uint32_t process_id, uint32_
   for (std::size_t index = 0; index < pending && !issued_.empty(); ++index) {
     PipelineEntry entry = issued_.front();
     issued_.pop();
+    statistics_.retry_depth(issued_.size());
     if (!all_queues && (entry.wf->process_id() != process_id || entry.wf->queue_id() != queue_id)) {
       issued_.push(entry);
+      statistics_.retry_depth(issued_.size());
       continue;
     }
     if (entry.wf->dispatch_generation() != entry.wave_generation) {
+      finish_statistics(entry.inst, MemoryPipelineStatistics::Terminal::Cancelled);
       delete entry.inst;
       continue;
     }
+    statistics_.retry();
     const VmAccessOutcome access = initiate_access(*entry.inst, *entry.wf);
     if (access == VmAccessOutcome::Unavailable) {
+      statistics_.unavailable();
       issued_.push(entry);
+      statistics_.retry_depth(issued_.size());
       if (all_queues) {
         entry.wf->cu().request_functional_yield();
       }
@@ -384,6 +447,7 @@ void MemoryPipeline::retry_entries(bool all_queues, uint32_t process_id, uint32_
       continue;
     }
 
+    finish_statistics(entry.inst, MemoryPipelineStatistics::Terminal::Failed);
     // The retained instruction no longer owns a retry or a diagnostic producer.
     // An exception owner may keep this wave for replay; settle both before the
     // callback can suspend it, enter a trap handler, or cancel its dispatch.
@@ -688,8 +752,9 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
   // Resolve the register and the preservation policy once per wave.
   const bool full_wave = (d.wf_size == 32 && result_lanes == UINT32_MAX) ||
                          (d.wf_size == 64 && result_lanes == UINT64_MAX);
-  if (!is_atomic && full_wave && d.elem_size == sizeof(uint16_t) && d.num_elems == 1 &&
-      !d.sign_extend && writes_dword(0) && d.wf_size <= cu.vgpr_storage_lane_count()) {
+  if (!wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) && !is_atomic && full_wave &&
+      d.elem_size == sizeof(uint16_t) && d.num_elems == 1 && !d.sign_extend && writes_dword(0) &&
+      d.wf_size <= cu.vgpr_storage_lane_count()) {
     auto *dst = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(d.dst_reg_base));
     const uint32_t shift = d.d16_hi ? 16 : 0;
     const uint32_t preserve = (d.d16_hi || d.d16_lo) && !cu.sram_ecc() ? ~(0xffffu << shift) : 0u;
@@ -706,7 +771,8 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
   // writes. Ownership is validated above for ordinary loads and per DWORD for
   // blocks, so this path can use one raw pointer per written register. Memory completion is VM
   // bookkeeping and deliberately has no instruction-side observation to preserve.
-  if (!is_atomic && d.elem_size == sizeof(uint32_t) && !d.sign_extend && !d.d16_hi && !d.d16_lo) {
+  if (!wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) && !is_atomic &&
+      d.elem_size == sizeof(uint32_t) && !d.sign_extend && !d.d16_hi && !d.d16_lo) {
     for (uint32_t i = 0; i < vgpr_count; ++i) {
       if (!writes_dword(i)) {
         continue;
@@ -2156,8 +2222,11 @@ VmAccessOutcome GlobalMemPipeline::initiate_access(Instruction &inst, Wavefront 
   if (outcome == VmAccessOutcome::Complete && d.has_feedback_result()) {
     if (d.feedback_wait) {
       wf.ensure_memory_wait_scoreboard().complete_deferred_write(*d.feedback_wait,
-                                                                 d.feedback_write_lanes());
+                                                                 d.feedback_write_lanes(), wf);
       d.feedback_wait.reset();
+      if (wf.instruction_execution_failed()) {
+        return VmAccessOutcome::Malformed;
+      }
     }
     wf.raw_cu().plugin_group().onAmdgpuImageFeedbackQualified(inst, wf);
     if (wf.instruction_execution_failed()) {
@@ -2859,7 +2928,8 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
     // Both destination ranges were validated before the first writeback.
     // As in the ordinary dword-load path, VM completion does not emit an
     // instruction-side register observation. Resolve storage once per register.
-    if (d.atomic_op == AtomicOp::NONE && !d.lds_stack_inputs && d.num_elems == 1 &&
+    if (!wf.overlaps_shared_vgprs(d.ds2_dst_reg_base, vgpr_count) &&
+        d.atomic_op == AtomicOp::NONE && !d.lds_stack_inputs && d.num_elems == 1 &&
         (d.elem_size == 4 || d.elem_size == 8) && vgpr_count == d.elem_size / 4 &&
         d.wf_size <= cu.vgpr_storage_lane_count()) {
       const uint64_t wave_mask = d.wf_size == 64 ? ~uint64_t{0} : (uint64_t{1} << d.wf_size) - 1;
@@ -2915,6 +2985,13 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
     });
   }
   return completion;
+}
+
+void TensorDmaPipeline::record_initial_outcome(Instruction &inst, const Wavefront &wf,
+                                               MemoryPipelineStatistics::Terminal terminal) {
+  assert(terminal != MemoryPipelineStatistics::Terminal::Cancelled);
+  begin_statistics(&inst, wf);
+  finish_statistics(&inst, terminal);
 }
 
 VmAccessOutcome TensorDmaPipeline::initiate_access(Instruction &inst, Wavefront &wf) {

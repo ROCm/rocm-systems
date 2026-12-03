@@ -6163,6 +6163,48 @@ TEST(ExecMaskTest, RdnaGeneratedVcmpxWave32PreservesExecHi) {
   wave32_generated_vcmpx_preserves_exec_hi<Gfx1250DppTraits>();
 }
 
+TEST(DppPermuteTest, Rdna1AndRdna2QuadComparesMatchHardware) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    for (uint32_t width : {32u, 64u}) {
+      SCOPED_TRACE(::testing::Message() << arch << " wave" << width);
+      amdgpu::GpuMemory memory("memory");
+      amdgpu::L2Cache l2("l2");
+      amdgpu::ComputeUnitCore::Config config{};
+      config.arch = arch;
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 128;
+      config.vgprs_per_wf = 32;
+      config.lds_size_kb = 64;
+      auto cu = amdgpu::ComputeUnitCore::create("cu", config, &memory, &l2);
+      ASSERT_NE(cu, nullptr);
+      auto *wave = cu->dispatch_wf(0, 0, 32, 8, width);
+      ASSERT_NE(wave, nullptr);
+      const auto base = wave->vgpr_alloc().base;
+      for (unsigned lane = 0; lane < width; ++lane) {
+        cu->write_vgpr(base, lane, lane);
+        cu->write_vgpr(base + 1, lane, lane ^ (lane >> 5));
+        // Different high words detect a compare that accidentally consumes all 32 bits.
+        cu->write_vgpr(base + 3, lane, 0x10000u | lane);
+        cu->write_vgpr(base + 5, lane, 0x20000u | (lane & ~3u) | (lane >> 5));
+      }
+      auto decoder = Decoder::create(arch);
+      auto check = [&](std::array<uint32_t, 2> words, uint64_t expected) {
+        EXPECT_TRUE(decoder->decode_window(std::span(words).first(1)).failed());
+        auto inst = decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        wave->set_vcc_raw(0xa5a55a5a5a5aa5a5ULL);
+        ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        EXPECT_EQ(wave->vcc_mask(), expected & util::mask<uint64_t>(width));
+      };
+      check({0x7d0a02fa, 0xff0c0000}, 0xddddddddeeeeeeeeULL); // i32, quad_perm:[0,0,0,0]
+      check({0x7d1a0afa, 0xff0c1b03}, 0xbbbbbbbb77777777ULL); // i16, quad_perm:[3,2,1,0]
+      // A row shift and a DPP8 marker are outside the qualified forms.
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02fau, 0xff0d0100u}).failed());
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02e9u, 0xff0c0000u}).failed());
+    }
+  }
+}
+
 TEST(DppPermuteTest, Rdna1VopcDppRejectsUnsupported) {
   unsupported_rdna_vopc_dpp_rejects<Rdna1DppTraits>();
 }

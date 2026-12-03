@@ -41,6 +41,8 @@ uint32_t workgroup_id_scalar(const InputProgram &program) {
 }
 
 ScopeKind program_scope(const InputProgram &program) {
+  if (program.scope == ScopeKind::ExecutionTrace)
+    return ScopeKind::ExecutionTrace;
   return program.barriers.empty() ? ScopeKind::NativeLdsNoSynchronization
                                   : (program.repeated ? ScopeKind::NativeLdsWorkgroupBarrierLoop
                                                       : ScopeKind::NativeLdsWorkgroupBarrier);
@@ -68,12 +70,12 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
   const KernelDescriptorInfo &kernel = *found;
   manifest.original = program.identity;
   manifest.prepared = {digest(image), image.size()};
-  manifest.options = mvp_options_digest(program.flat_policy);
+  manifest.scope = program_scope(program);
+  manifest.options = profile_options_digest(manifest.scope, program.flat_policy);
   manifest.flat_exclusions = program.flat_exclusions;
   manifest.target = program.target->id;
   manifest.wave_size = program.wave_size;
   manifest.code_object_abi = 5;
-  manifest.scope = program_scope(program);
   manifest.original_text_bytes = program.text_bytes;
   manifest.prepared_text_bytes = section.size();
   manifest.entry = {.name = program.kernel.kernel_name,
@@ -82,13 +84,14 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
                     .original_entry_offset = program.kernel.entry_text_offset,
                     .prepared_entry_offset = kernel.entry_text_offset,
                     .original_kernarg_bytes = program.kernel.descriptor.kernarg_size,
-                    .kernarg_alignment = 8,
+                    .kernarg_alignment = program.kernarg_alignment,
                     .original_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
                     .prepared_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
                     .prepared_sgprs = sgprs,
                     .prepared_vgprs = vgprs,
                     .maximum_workgroup_size = program.maximum_workgroup_size,
-                    .workgroup_id_scalar = workgroup_id_scalar(program)};
+                    .workgroup_id_scalar = workgroup_id_scalar(program),
+                    .required_workgroup_size = program.required_workgroup_size};
   util::StringDiagnostic diagnostic;
   if (validate_manifest(manifest, diagnostic.emitter()).failed()) {
     return reject(error, "invalid lowered facts: " + diagnostic.message());
@@ -112,6 +115,7 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
       {.source = ProbeArgSource::EntryVgprLane0, .register_index = 0},
       probe_arg_imm(stride),
       workgroup_arg};
+  const bool trace = program.scope == ScopeKind::ExecutionTrace;
   auto add = [&](uint64_t offset, InstrumentationKind kind, const char *symbol,
                  std::vector<ProbeArgValue> args) {
     InstrumentationPoint point;
@@ -126,8 +130,8 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
     point.force_full_exec = true;
     instrumentor.add_point(point);
   };
-  add(program.kernel.entry_text_offset, InstrumentationKind::KernelEntry, "rj_consan_entry",
-      context_args);
+  add(program.kernel.entry_text_offset, InstrumentationKind::KernelEntry,
+      trace ? "rj_consan_trace_entry" : "rj_consan_entry", context_args);
   for (const NativeLdsAccess &access : program.accesses) {
     std::vector<ProbeArgValue> args = context_args;
     args.push_back(probe_arg_imm(access.site));
@@ -158,12 +162,38 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
         std::move(args));
   }
   for (const uint64_t offset : program.exit_offsets) {
-    add(offset, InstrumentationKind::KernelExit, "rj_consan_exit", context_args);
+    add(offset, InstrumentationKind::KernelExit, trace ? "rj_consan_trace_exit" : "rj_consan_exit",
+        context_args);
   }
 }
 
 Result append_program_facts(const InputProgram &program, const std::vector<InstrumentedSite> &sites,
                             Manifest &manifest, InputError &error) {
+  if (program.scope == ScopeKind::ExecutionTrace) {
+    const auto add_boundary = [&](InstrumentationKind kind, uint64_t offset) -> bool {
+      const std::vector<InstrumentedSite>::const_iterator site =
+          std::ranges::find_if(sites, [&](const InstrumentedSite &candidate) {
+            return candidate.kind == kind && candidate.original_offset == offset;
+          });
+      if (site == sites.end())
+        return false;
+      manifest.boundaries.push_back({.kind = kind == InstrumentationKind::KernelEntry
+                                                 ? BoundaryKind::Entry
+                                                 : BoundaryKind::Exit,
+                                     .original_offset = offset,
+                                     .prepared_guest_offset = site->guest_offset,
+                                     .prepared_guest_size = site->guest_size,
+                                     .probe_offset = site->instrumentation_offset,
+                                     .probe_size = site->instrumentation_size});
+      return true;
+    };
+    if (!add_boundary(InstrumentationKind::KernelEntry, program.kernel.entry_text_offset))
+      return reject(error, "SBI omitted the entry-owned trace boundary");
+    for (const uint64_t offset : program.exit_offsets)
+      if (!add_boundary(InstrumentationKind::KernelExit, offset))
+        return reject(error, "SBI omitted an entry-owned trace exit");
+    return Result::success();
+  }
   for (const NativeLdsAccess &access : program.accesses) {
     const std::vector<InstrumentedSite>::const_iterator mapping =
         std::ranges::find_if(sites, [&](const auto &site) {
@@ -290,6 +320,25 @@ Result validate_image_entry_cfg(const InputProgram &program, const Manifest &man
       return reject(error, "final CFG has an invalid successor or implicit terminator");
     }
   }
+  if (program.scope == ScopeKind::ExecutionTrace) {
+    if (manifest.boundaries.size() != program.exit_offsets.size() + 1)
+      return reject(error, "trace boundary attribution differs from original exits");
+    for (size_t index = 1; index < manifest.boundaries.size(); ++index) {
+      const BoundaryFacts &boundary = manifest.boundaries[index];
+      if (boundary.original_offset != program.exit_offsets[index - 1] ||
+          boundary.prepared_guest_size != sizeof(uint32_t) ||
+          boundary.prepared_guest_offset >= prepared_text.size() ||
+          prepared_text.size() - boundary.prepared_guest_offset < sizeof(uint32_t))
+        return reject(error, "trace exit mapping differs from original program");
+      uint32_t terminal = 0;
+      std::memcpy(&terminal, prepared_text.data() + boundary.prepared_guest_offset,
+                  sizeof(terminal));
+      const DecodeResult decoded = decoder->decode_window(std::span(&terminal, 1));
+      if (!decoded.succeeded() || decoded.value()->mnemonic() != "s_endpgm")
+        return reject(error, "trace mapped exit is not the original kernel terminator");
+    }
+    return Result::success();
+  }
   return validate_lds_race_accesses(program, manifest, scope, prepared_text, error);
 }
 
@@ -316,7 +365,8 @@ FailureOr<PreparedImageArtifact> finalize_image(PreparedImageArtifact artifact,
 FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
                                              const TargetProfile &target,
                                              std::span<const std::string_view> entries,
-                                             InputError &error, FlatPolicy flat_policy) {
+                                             InputError &error, FlatPolicy flat_policy,
+                                             ScopeKind requested_scope) {
   const InputLimits limits;
   // Each selected program owns a copy of the image. Divide to bound their total
   // bytes without overflowing a size * count product; the empty check must stay
@@ -340,8 +390,8 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
                .message = "duplicate selected entry name"};
       return Result::failure();
     }
-    FailureOr<InputProgram> program =
-        build_image_entry_program(original, target, name, error, limits, flat_policy);
+    FailureOr<InputProgram> program = build_image_entry_program(
+        original, target, name, error, limits, flat_policy, requested_scope);
     if (program.failed()) {
       return Result::failure();
     }
@@ -403,7 +453,9 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
   Instrumentor instrumentor(object, first.target->arch, options);
   for (const InputProgram &program : programs) {
     const FailureOr<uint32_t> stride =
-        lds_race_row_stride(program.accesses.size(), error, !program.barriers.empty());
+        program.scope == ScopeKind::ExecutionTrace
+            ? FailureOr<uint32_t>(kRowHeaderBytes)
+            : lds_race_row_stride(program.accesses.size(), error, !program.barriers.empty());
     if (stride.failed()) {
       return Result::failure();
     }
@@ -449,9 +501,14 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
                .message = "entry name is not valid UTF-8 for JSON output"};
       return Result::failure();
     }
+    const std::vector<InputProgram>::const_iterator selected =
+        std::ranges::find_if(programs, [&](const InputProgram &program) {
+          return program.kernel.descriptor_file_offset == kernel.descriptor_file_offset;
+        });
     std::string metadata_error;
-    const FailureOr<MetadataResources> metadata =
-        inspect_metadata(original, kernel, &metadata_error);
+    const FailureOr<MetadataResources> metadata = inspect_metadata(
+        original, kernel, &metadata_error,
+        selected == programs.end() ? MetadataPolicy::Native : MetadataPolicy::Selected);
     if (metadata.failed()) {
       return reject(error, metadata_error);
     }
@@ -464,10 +521,6 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
     row.key = kernel.descriptor_file_offset;
     row.original_sgprs = metadata.value().sgprs;
     row.original_vgprs = metadata.value().vgprs;
-    const std::vector<InputProgram>::const_iterator selected =
-        std::ranges::find_if(programs, [&](const InputProgram &program) {
-          return program.kernel.descriptor_file_offset == row.key;
-        });
     if (selected != programs.end()) {
       row.disposition = EntryDisposition::Selected;
       const std::vector<InstrumentedEntry>::const_iterator mapping = std::ranges::find(
@@ -497,13 +550,16 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
                      .original_entry_offset = kernel.entry_text_offset,
                      .prepared_entry_offset = final_kernel->entry_text_offset,
                      .original_kernarg_bytes = kernel.descriptor.kernarg_size,
-                     .kernarg_alignment = 8,
+                     .kernarg_alignment = metadata.value().kernarg_alignment,
                      .original_group_bytes = kernel.descriptor.group_segment_fixed_size,
                      .prepared_group_bytes = final_kernel->descriptor.group_segment_fixed_size,
+                     .original_private_bytes = kernel.descriptor.private_segment_fixed_size,
+                     .prepared_private_bytes = final_kernel->descriptor.private_segment_fixed_size,
                      .prepared_sgprs = metadata.value().sgprs,
                      .prepared_vgprs = metadata.value().vgprs,
                      .maximum_workgroup_size = metadata.value().maximum_workgroup_size,
-                     .workgroup_id_scalar = workgroup_id_scalar(kernel, *first.target)};
+                     .workgroup_id_scalar = workgroup_id_scalar(kernel, *first.target),
+                     .required_workgroup_size = metadata.value().required_workgroup_size};
       std::unique_ptr<Decoder> decoder =
           Decoder::create(default_isa_target_registry(), first.target->public_id);
       if (decoder == nullptr) {
@@ -538,7 +594,7 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
   std::ranges::sort(facts.entries, {}, &ImageEntryFacts::key);
   std::ranges::sort(selected_keys);
   facts.selection_profile =
-      selection_profile_digest(selected_keys, scope, mvp_options_digest(flat_policy));
+      selection_profile_digest(selected_keys, scope, profile_options_digest(scope, flat_policy));
   return finalize_image(std::move(artifact), original, programs, error);
 }
 
@@ -651,14 +707,15 @@ FailureOr<PreparedArtifact> prepare(std::span<const uint8_t> original, const Tar
 FailureOr<PreparedImageArtifact> prepare_image(std::span<const uint8_t> original,
                                                const TargetProfile &target,
                                                std::span<const std::string_view> entries,
-                                               InputError &error, FlatPolicy flat_policy) {
+                                               InputError &error, FlatPolicy flat_policy,
+                                               ScopeKind scope) {
   FailureOr<PreparedImageArtifact> artifact =
-      lower_image(original, target, entries, error, flat_policy);
+      lower_image(original, target, entries, error, flat_policy, scope);
   if (artifact.failed()) {
     return Result::failure();
   }
   const FailureOr<PreparedImageArtifact> canonical =
-      lower_image(original, target, entries, error, flat_policy);
+      lower_image(original, target, entries, error, flat_policy, scope);
   if (canonical.failed()) {
     return Result::failure();
   }
