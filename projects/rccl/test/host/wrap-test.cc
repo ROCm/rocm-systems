@@ -13274,12 +13274,18 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_ReduceScatterDelegatesToSelectReduce
       });
 }
 
-TEST(WrapMicrotestIsolated, GetCollImplInfo_SymmetricWindowWithSysmemReportsKernelFallback) {
+// A sysmem segment gates only the CE arms, so a symmetric AllReduce query reports the symk pick with or without one.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_SymmetricWindowWithSysmemReportsSymmetric) {
   RUN_ISOLATED_TEST(
-      "Wrap_GetCollImplInfo_SymmetricWindowWithSysmemReportsKernelFallback",
+      "Wrap_GetCollImplInfo_SymmetricWindowWithSysmemReportsSymmetric",
       []() {
         ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
                                                                   size_t, const void*, void*, bool) { return true; });
+        ScopedHook symkAvailable(g_symkAvailable,
+                                 [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+        ScopedHook tuningCompute(g_tuningCompute,
+                                 SelectSymkTuning(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST,
+                                                  /*maxChannels=*/6));
         ScopedHook getAlgo(g_getAlgoInfo, [](struct ncclComm*, struct ncclTaskColl* task, int, int, int,
                                               ncclSimInfo_t*) {
           task->algorithm = NCCL_ALGO_TREE;
@@ -13287,21 +13293,21 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_SymmetricWindowWithSysmemReportsKern
           task->nMaxChannels = 7;
           return ncclSuccess;
         });
-        ncclComm* comm = MakeSelectComm();
         const void* send = reinterpret_cast<void*>(0x1000);
         void* recv = reinterpret_cast<void*>(0x2000);
-        TestDevrWindows windows(comm, send, /*sendHasSysmem=*/true, recv, /*recvHasSysmem=*/false);
-
-        for (ncclFunc_t coll : {ncclFuncAllReduce, ncclFuncAllGather, ncclFuncReduceScatter}) {
+        for (bool sendHasSysmem : {true, false}) {
+          ncclComm* comm = MakeSelectComm();
+          comm->symmetricSupport = 1;
+          TestDevrWindows windows(comm, send, sendHasSysmem, recv, /*recvHasSysmem=*/false);
           int algo = -1, protocol = -1, maxChannels = -1;
-          EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, coll, 8, ncclFloat32, ncclSum, send, recv,
+          EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, 8, ncclFloat32, ncclSum, send, recv,
                                                      /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
-          EXPECT_EQ(NCCL_ALGO_TREE, algo);
-          EXPECT_EQ(NCCL_PROTO_LL, protocol);
-          EXPECT_EQ(7, maxChannels);
+          EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, algo) << "sendHasSysmem=" << sendHasSysmem;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol) << "sendHasSysmem=" << sendHasSysmem;
+          EXPECT_EQ(6, maxChannels) << "sendHasSysmem=" << sendHasSysmem;
+          DeleteCommWithArch(comm);
         }
-        EXPECT_EQ(getAlgo.calls, 3);
-        DeleteCommWithArch(comm);
+        EXPECT_EQ(getAlgo.calls, 0);
       });
 }
 
