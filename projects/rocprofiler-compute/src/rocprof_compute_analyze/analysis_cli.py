@@ -163,9 +163,9 @@ class cli_analysis(OmniAnalyze_Base):
             workload.mem_chart_html_path = write_report(
                 workload_path,
                 "mem_chart",
-                _REPORT_DEVICE_ID,
-                args.gpu_kernel,
-                mem_chart_document(gpu_arch, heading, panel, aggregate),
+                device_id=_REPORT_DEVICE_ID,
+                kernel_ids=workload.filter_kernel_ids,
+                document=mem_chart_document(gpu_arch, heading, panel, aggregate),
             )
 
     @demarcate
@@ -214,6 +214,7 @@ class cli_analysis(OmniAnalyze_Base):
                             run_parameters={
                                 "workload_dir": workload_path,
                                 "device_id": _REPORT_DEVICE_ID,
+                                "kernel_ids": workload.filter_kernel_ids,
                                 "gpu_arch": gpu_arch,
                                 "iteration_multiplexing": self._profiling_config.get(
                                     "iteration_multiplexing"

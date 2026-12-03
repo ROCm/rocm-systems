@@ -507,6 +507,25 @@ TEST_F(CostModelMicrotest, InitDisablesLl128ByDefaultButHonoursAnExplicitRequest
   EXPECT_EQ(1, comm_->tuningContext.enabled[ll128][ncclFuncAllReduce]);
 }
 
+TEST_F(CostModelMicrotest, Ll128ReachesPxnButNotPhbAtAnyDriverVersionOnAmd) {
+  // gfx1250 (compCap 125) matches RUBIN_AND_LATER(); on AMD, LL128 reach is PXN at any minDriverVersion.
+  const int ll128 = NCCL_ALGO_RING * NCCL_NUM_PROTOCOLS + NCCL_PROTO_LL128;
+  ASSERT_NE(0, modelMap[ll128].enabled[ncclFuncAllReduce]) << "Ring/LL128 AllReduce must start enabled";
+  for (int compCap : {94, 125}) {
+    for (int driverVersion : {0, 13029, 13030}) {
+      for (int typeInter : {PATH_PXN, PATH_PHB}) {
+        comm_ = MakeComm();
+        comm_->minCompCap = comm_->maxCompCap = compCap;
+        comm_->minDriverVersion = driverVersion;
+        SetGraphPaths(comm_.get(), typeInter, PATH_NVB);
+        ASSERT_EQ(ncclSuccess, ncclTuningCostModelInit(comm_.get()));
+        EXPECT_EQ(typeInter == PATH_PXN ? 1 : 0, comm_->tuningContext.enabled[ll128][ncclFuncAllReduce])
+            << "compCap " << compCap << " driver " << driverVersion << " typeInter " << typeInter;
+      }
+    }
+  }
+}
+
 TEST_F(CostModelMicrotest, AlgoEnvNarrowsSelectionToTheNamedAlgorithm) {
   SetMicroEnv("NCCL_ALGO", "ring");
   ASSERT_EQ(ncclSuccess, ncclTuningCostModelInit(comm_.get()));

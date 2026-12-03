@@ -15,6 +15,7 @@
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "scoped_fp_environment.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
@@ -307,20 +308,12 @@ void check_representative_mods(const Case &c, uint64_t exec) {
 }
 
 TEST(Vop3TernaryFpSimdCorrectness, FullExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     check_representative_mods(c, /*exec=*/~0ULL);
   }
 }
 
 TEST(Vop3TernaryFpSimdCorrectness, PartialExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     check_case(c, /*abs=*/0, /*neg=*/0, /*omod=*/0, /*clamp=*/0, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
   }
@@ -427,44 +420,43 @@ std::vector<F16OutputCase> f16_output_cases() {
                      0,
                      3,
                      0x7c00});
-    // MAD_F16 currently ignores MODE input/output denormal controls and
-    // non-nearest rounding. These cases expose that separate semantic gap
-    // while requiring the scalar and SIMD paths to retain the same contract.
-    cases.push_back({std::string("Gfx950") + name + "CurrentFlushInputModeKeepsSubnormal",
+    // MI350X (gfx950) MAD_F16 and MAD_LEGACY_F16 force input and output subnormal
+    // flushing at both multiply and add steps while honoring guest directed rounding.
+    cases.push_back({std::string("Gfx950") + name + "FlushInputModeZeroesSubnormal",
                      rocjitsu::IsaFamily::Cdna4,
                      opcode,
                      {0x0001, 0x3c00, 0},
                      0x00,
                      0,
-                     0x0001});
-    cases.push_back({std::string("Gfx950") + name + "KeepsSubnormalInput",
+                     0x0000});
+    cases.push_back({std::string("Gfx950") + name + "KeepInputModeStillFlushesSubnormal",
                      rocjitsu::IsaFamily::Cdna4,
                      opcode,
                      {0x0001, 0x3c00, 0},
                      0xc0,
                      0,
-                     0x0001});
-    cases.push_back({std::string("Gfx950") + name + "CurrentFlushOutputModeKeepsTinyResult",
+                     0x0000});
+    cases.push_back({std::string("Gfx950") + name + "FlushOutputModeZeroesTinyResult",
                      rocjitsu::IsaFamily::Cdna4,
                      opcode,
                      {0x0400, 0x3800, 0},
                      0x40,
                      0,
-                     0x0200});
-    cases.push_back({std::string("Gfx950") + name + "KeepsTinyOutput",
+                     0x0000});
+    cases.push_back({std::string("Gfx950") + name + "KeepOutputModeStillFlushesTinyResult",
                      rocjitsu::IsaFamily::Cdna4,
                      opcode,
                      {0x0400, 0x3800, 0},
                      0xc0,
                      0,
-                     0x0200});
-    cases.push_back({std::string("Gfx950") + name + "CurrentRoundUpContract",
+                     0x0000});
+    cases.push_back({std::string("Gfx950") + name + "HonorsRoundUpMode",
                      rocjitsu::IsaFamily::Cdna4,
                      opcode,
                      {0x3c00, 0x3c00, 0x1000},
                      0xc4,
                      0,
-                     0x3c00});
+                     0x3c01});
   }
   const auto add_selections = [&](const char *target, rocjitsu::IsaFamily arch, auto operations) {
     for (const auto &[name, opcode] : operations) {
@@ -557,12 +549,8 @@ std::array<uint32_t, 2> f16_output_words(const F16OutputCase &test, uint8_t opse
 class Vop3F16TernaryOutputOrderTest : public testing::TestWithParam<F16OutputCase> {};
 
 TEST_P(Vop3F16TernaryOutputOrderTest, MatchesScalarOutputContractWithSimdEnabledAndForcedScalar) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   ForceScalarGuard guard;
-  amdgpu::fp_mode::detail::ScopedFenv environment(0);
+  rocjitsu::ScopedDefaultFpEnvironment environment;
   const auto &test = GetParam();
   // The RDNA2 MIN3/MAX3/MED3 cases here use the generic low-half executor.
   const uint8_t selection_count = test.arch == rocjitsu::IsaFamily::Rdna2 ? 1 : 2;
@@ -606,7 +594,8 @@ TEST_P(Vop3F16TernaryOutputOrderTest, MatchesScalarOutputContractWithSimdEnabled
                        (test.arch == rocjitsu::IsaFamily::Cdna4 &&
                         (test.opcode == cdna4::kVMin3F16Vop3 ||
                          test.opcode == cdna4::kVMax3F16Vop3 ||
-                         test.opcode == cdna4::kVMed3F16Vop3))) {
+                         test.opcode == cdna4::kVMed3F16Vop3 ||
+                         test.opcode == cdna4::kVMadF16Vop3))) {
               EXPECT_EQ(actual >> 16, DST_SENTINEL32 >> 16);
             }
           }

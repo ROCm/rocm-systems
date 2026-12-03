@@ -21,6 +21,7 @@ constexpr uint64_t PROCMAP_QUERY_VMA_WRITABLE = 2;
 #endif
 
 namespace rocjitsu::amdgpu {
+
 bool LegacyAddressSpace::local_ingress_mapped(
     std::span<const MemoryIngressSpan> spans, uint64_t begin, uint64_t end, uint32_t vmid,
     const std::shared_ptr<util::DistributedSharedMutex> &expected,

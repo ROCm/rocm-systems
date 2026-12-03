@@ -317,7 +317,8 @@ VmAccessAdmission L1VectorCache::admit_access(uint64_t addr, uint32_t size, uint
 
 VmAccessOutcome L1VectorCache::ensure_line(uint64_t addr, uint32_t vmid,
                                            uint64_t admission_generation, bool fetch_on_miss,
-                                           const VmLocalGrantView *local, EnsuredLine *ensured) {
+                                           const VmLocalGrantView *local,
+                                           CacheStore::Allocation *ensured) {
   const uint64_t line_addr = CacheStore::line_address(addr);
   const uint64_t cache_identity = local ? local->identity() : current_cache_identity(vmid);
   const auto still_admitted = [&] {
@@ -328,19 +329,19 @@ VmAccessOutcome L1VectorCache::ensure_line(uint64_t addr, uint32_t vmid,
     return current && current.cacheable && current.generation == admission_generation &&
            current_cache_identity(vmid) == cache_identity;
   };
-  simdojo::CacheTag *resident = nullptr;
-  if (cache_.lookup(addr, &resident, vmid)) {
-    if (resident->admission_generation != admission_generation ||
-        resident->cache_identity != cache_identity) {
-      assert(!resident->dirty && "L1 V$ is write-through; lines should never be dirty");
+  CacheStore::Allocation resident = cache_.lookup_with_data(addr, vmid);
+  if (resident.tag) {
+    if (resident.tag->admission_generation != admission_generation ||
+        resident.tag->cache_identity != cache_identity) {
+      assert(!resident.tag->dirty && "L1 V$ is write-through; lines should never be dirty");
       cache_.invalidate(addr, vmid);
-      resident = nullptr;
+      resident = {};
     }
   }
-  if (resident != nullptr) {
-    if (!fetch_on_miss || CacheStore::bytes_valid(*resident, 0, LINE_SIZE)) {
+  if (resident.tag != nullptr) {
+    if (!fetch_on_miss || CacheStore::bytes_valid(*resident.tag, 0, LINE_SIZE)) {
       if (ensured) {
-        ensured->tag = resident;
+        *ensured = resident;
       }
       return VmAccessOutcome::Complete;
     }
@@ -356,7 +357,7 @@ VmAccessOutcome L1VectorCache::ensure_line(uint64_t addr, uint32_t vmid,
     }
     cache_.fill_missing_bytes(addr, line_buf, vmid);
     if (ensured) {
-      ensured->tag = resident;
+      *ensured = resident;
     }
     return VmAccessOutcome::Complete;
   }
@@ -372,7 +373,7 @@ VmAccessOutcome L1VectorCache::ensure_line(uint64_t addr, uint32_t vmid,
   if (!fetch_on_miss) {
     CacheStore::clear_valid_bytes(*allocation.tag);
     if (ensured) {
-      ensured->tag = allocation.tag;
+      *ensured = allocation;
     }
     return VmAccessOutcome::Complete;
   }
@@ -387,7 +388,7 @@ VmAccessOutcome L1VectorCache::ensure_line(uint64_t addr, uint32_t vmid,
     return VmAccessOutcome::Unavailable;
   }
   if (ensured) {
-    *ensured = {.tag = allocation.tag, .data = allocation.data};
+    *ensured = allocation;
   }
   return VmAccessOutcome::Complete;
 }
@@ -441,18 +442,6 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
     }
   });
 
-  // A line ensure_line() just allocated and filled is read through the data
-  // pointer its allocation returned. read_line() would scan the set again for
-  // the same bytes; neither form changes the replacement order.
-  const auto copy_ensured = [&](const EnsuredLine &line, uint64_t ea, uint8_t *out,
-                                uint32_t line_offset, uint32_t count) {
-    if (line.data != nullptr) {
-      std::memcpy(out, line.data + line_offset, count);
-    } else {
-      cache_.read_line(ea, out, line_offset, count, vmid);
-    }
-  };
-
   // A resident read within one line needs one current allocation generation.
   // The request's VM snapshot also supplies the cache identity and page MTYPE.
   const uint32_t offset = CacheStore::line_offset(addr);
@@ -475,12 +464,12 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
         // revalidates the grant and VM identity after reading from L2.
         if (grant->covers(line_addr, LINE_SIZE) &&
             l2_->can_fetch_range(line_addr, LINE_SIZE, vmid)) {
-          EnsuredLine ensured;
+          CacheStore::Allocation ensured;
           const auto outcome = ensure_line(addr, vmid, grant->generation(), true, grant, &ensured);
           if (outcome != VmAccessOutcome::Complete) {
             return outcome;
           }
-          copy_ensured(ensured, addr, dst, offset, size);
+          std::memcpy(dst, ensured.data + offset, size);
           return VmAccessOutcome::Complete;
         }
       }
@@ -558,13 +547,13 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
       continue;
     }
 
-    EnsuredLine ensured;
+    CacheStore::Allocation ensured;
     const VmAccessOutcome outcome =
         ensure_line(ea, vmid, chunk_admission.generation, true, nullptr, &ensured);
     if (outcome != VmAccessOutcome::Complete) {
       return outcome;
     }
-    copy_ensured(ensured, ea, dst + copied, line_offset, chunk);
+    std::memcpy(dst + copied, ensured.data + line_offset, chunk);
     copied += chunk;
   }
   return VmAccessOutcome::Complete;
@@ -573,8 +562,10 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
 VmAccessOutcome L1VectorCache::write_bytes(uint64_t addr, const uint8_t *src, uint32_t size,
                                            bool non_temporal, uint32_t vmid,
                                            RequestMtypeResolver &mtypes) {
-  const auto *access = mtypes.access();
-  const VmAccessAdmission admission = admit_access(addr, size, vmid, VmAccessKind::Write);
+  const GpuVmAccess *access = GpuVmAccessBatchGuard::active() ? mtypes.access() : nullptr;
+  const VmAccessAdmission admission = access && access->is_current()
+                                          ? access->admit_access(addr, size, VmAccessKind::Write)
+                                          : admit_access(addr, size, vmid, VmAccessKind::Write);
   if (!admission) {
     return admission.outcome;
   }
@@ -606,17 +597,17 @@ VmAccessOutcome L1VectorCache::write_bytes(uint64_t addr, const uint8_t *src, ui
     // One isolated grant covers both the chunk and its cache line. The
     // architecture's write was counted above. A failed optional lookup still
     // uses the original fault reporting and partial-line policy.
-    const auto local =
-        access ? access->local_admission(CacheStore::line_address(ea), LINE_SIZE) : std::nullopt;
+    const uint64_t line_addr = CacheStore::line_address(ea);
+    const VmLocalGrantView *local = mtypes.local_grant(line_addr, LINE_SIZE);
     const VmAccessAdmission chunk_admission =
-        local ? *local : admit_access(ea, chunk, vmid, VmAccessKind::Write);
+        local ? VmAccessAdmission{.generation = local->generation()}
+              : admit_access(ea, chunk, vmid, VmAccessKind::Write);
     if (!chunk_admission) {
       return chunk_admission.outcome;
     }
     const VmAccessAdmission line_admission =
-        local ? *local
-              : admit_access(CacheStore::line_address(ea), LINE_SIZE, vmid, VmAccessKind::Write,
-                             false);
+        local ? chunk_admission
+              : admit_access(line_addr, LINE_SIZE, vmid, VmAccessKind::Write, false);
     const bool cache_line = line_admission && line_admission.cacheable &&
                             line_admission.generation == chunk_admission.generation;
 
@@ -640,9 +631,9 @@ VmAccessOutcome L1VectorCache::write_bytes(uint64_t addr, const uint8_t *src, ui
       continue;
     }
 
-    EnsuredLine ensured;
+    CacheStore::Allocation ensured;
     const VmAccessOutcome fill_outcome = ensure_line(ea, vmid, chunk_admission.generation,
-                                                     /*fetch_on_miss=*/false, nullptr, &ensured);
+                                                     /*fetch_on_miss=*/false, local, &ensured);
     if (fill_outcome != VmAccessOutcome::Complete) {
       return fill_outcome;
     }
@@ -652,7 +643,7 @@ VmAccessOutcome L1VectorCache::write_bytes(uint64_t addr, const uint8_t *src, ui
     // granularity via L2::write(), rather than full-line replacement via
     // writeback_line() during L1 eviction/flush.
     const VmAccessOutcome write_outcome =
-        local ? l2_->write_from_l1(*access, ea, src + copied, chunk, chunk_mtype, vmid)
+        local ? l2_->write_from_l1(*local, ea, src + copied, chunk, chunk_mtype, vmid)
               : l2_->write(ea, src + copied, chunk, chunk_mtype, vmid);
     if (write_outcome != VmAccessOutcome::Complete) {
       return write_outcome;
@@ -663,20 +654,19 @@ VmAccessOutcome L1VectorCache::write_bytes(uint64_t addr, const uint8_t *src, ui
     // line's tag and still MRU. Looking it up again would return it.
     simdojo::CacheTag *const tag = ensured.tag;
     assert(tag != nullptr && "ensure_line must guarantee hit");
-    const auto refreshed =
-        local ? access->local_admission(CacheStore::line_address(ea), LINE_SIZE) : std::nullopt;
-    const VmAccessAdmission current = refreshed
-                                          ? *refreshed
-                                          : admit_access(CacheStore::line_address(ea), LINE_SIZE,
-                                                         vmid, VmAccessKind::Write, false);
+    const VmLocalGrantView *refreshed = local ? mtypes.local_grant(line_addr, LINE_SIZE) : nullptr;
+    const VmAccessAdmission current =
+        refreshed ? VmAccessAdmission{.generation = refreshed->generation()}
+                  : admit_access(line_addr, LINE_SIZE, vmid, VmAccessKind::Write, false);
     if (!current || !current.cacheable || current.generation != chunk_admission.generation ||
-        tag->cache_identity != current_cache_identity(vmid)) {
+        tag->cache_identity !=
+            (access && refreshed ? refreshed->identity() : current_cache_identity(vmid))) {
       cache_.invalidate(ea, vmid);
       copied += chunk;
       continue;
     }
 
-    cache_.write_line(ea, src + copied, line_offset, chunk, vmid);
+    CacheStore::write_line(ensured, src + copied, line_offset, chunk);
 
     // L1 line stays clean since L2 has the authoritative copy.
     tag->coherence = (chunk_mtype == Mtype::CC) ? simdojo::CoherenceState::SHARED

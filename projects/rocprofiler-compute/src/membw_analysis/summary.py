@@ -1,7 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Terminal-independent summaries of memory bandwidth analysis results."""
+"""Terminal-independent summaries of memory bandwidth analysis results, and the
+tree queries they share with the engine and the memory chart."""
 
 from typing import Iterator, List, Optional, Tuple
 
@@ -12,7 +13,7 @@ ACTIVE_FALLBACK_TEXT = (
 )
 
 
-def has_active_nodes(nodes: tuple[BottleneckNode, ...]) -> bool:
+def has_active_nodes(nodes: Tuple[BottleneckNode, ...]) -> bool:
     """Return whether any node in the tree is active."""
     for node in nodes:
         if node.state == "active" or has_active_nodes(node.children):

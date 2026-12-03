@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 
 from membw_analysis.models import BottleneckNode, MemBwAnalysisResult
+from utils import schema
 from utils.tty import (
     _render_membw_guidance,
     convert_time_columns,
@@ -491,7 +492,7 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
         }
     )
     runs = {
-        "fixture": SimpleNamespace(
+        "fixture": schema.Workload(
             dfs={301: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx1250"}]),
         )
@@ -636,7 +637,7 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
         }
     )
     runs = {
-        "fixture": SimpleNamespace(
+        "fixture": schema.Workload(
             dfs={301: df},
             sys_info=pd.DataFrame([{"gpu_arch": gpu_arch}]),
         )

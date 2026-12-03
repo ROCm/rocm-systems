@@ -33,7 +33,7 @@ extern "C" {
 //  DOXYGEN SETUP
 // ***********************************************************************
 
-// Without the `file`/`defgroup` directives, Doxgyen will not emit
+// Without the `file`/`defgroup` directives, Doxygen will not emit
 // documentation for anything aside from structs in a C header.
 //
 // *ALL* Doxygen comment blocks should have an `ingroup` directive so they
@@ -127,7 +127,7 @@ typedef SSIZE_T ssize_t;
  * @brief hipFile function return codes
  * @ingroup error
  *
- * An error code of -1 indicates a that a C or POSIX error has occurred and
+ * An error code of -1 indicates that a C or POSIX error has occurred and
  * errno is likely to have been set.
  *
  * @note HIPFILE_BASE_ERR + 21 and 32 are intentionally omitted.
@@ -136,7 +136,7 @@ typedef enum hipFileOpError {
     hipFileSuccess                 = 0,                     //!< hipFile operation completed successfully
     hipFileDriverNotInitialized    = HIPFILE_BASE_ERR + 1,  //!< GPU IO driver is not loaded
     hipFileDriverInvalidProps      = HIPFILE_BASE_ERR + 2,  //!< Invalid GPU IO driver property provided
-    hipFileDriverUnsupportedLimit  = HIPFILE_BASE_ERR + 3,  //!< GPU IO Driver property value is unsupported
+    hipFileDriverUnsupportedLimit  = HIPFILE_BASE_ERR + 3,  //!< GPU IO driver property value is unsupported
     hipFileDriverVersionMismatch   = HIPFILE_BASE_ERR + 4,  //!< hipFile version does not match GPU IO driver version
     hipFileDriverVersionReadError  = HIPFILE_BASE_ERR + 5,  //!< Unable to read the GPU IO driver version
     hipFileDriverClosing           = HIPFILE_BASE_ERR + 6,  //!< GPU IO driver is closing and not accepting new requests
@@ -166,10 +166,10 @@ typedef enum hipFileOpError {
     hipFileInternalError           = HIPFILE_BASE_ERR + 30, //!< Internal GPU IO library error
     hipFileGetNewFDFailed          = HIPFILE_BASE_ERR + 31, //!< Unable to obtain a new file descriptor
     /* Value 5032 intentionally unused */
-    hipFileDriverSetupError        = HIPFILE_BASE_ERR + 33, //!< GPU IO Driver initialization error
+    hipFileDriverSetupError        = HIPFILE_BASE_ERR + 33, //!< GPU IO driver initialization error
     hipFileIODisabled              = HIPFILE_BASE_ERR + 34, //!< GPU IO config file prohibits GPU IO on specified file
     hipFileBatchSubmitFailed       = HIPFILE_BASE_ERR + 35, //!< Failed to submit request for batch operation
-    hipFileGPUMemoryPinningFailed  = HIPFILE_BASE_ERR + 36, //!< Failed to allocated pinned device memory
+    hipFileGPUMemoryPinningFailed  = HIPFILE_BASE_ERR + 36, //!< Failed to allocate pinned device memory
     hipFileBatchFull               = HIPFILE_BASE_ERR + 37, //!< Batch operation queue is full
     hipFileAsyncNotSupported       = HIPFILE_BASE_ERR + 38, //!< hipFile async IO is not supported
     hipFileIOMaxError              = HIPFILE_BASE_ERR + 39, //!< Internal flag to mark largest hipFile error code
@@ -191,9 +191,9 @@ const char *hipFileGetOpErrorString(hipFileOpError_t status);
 // In C++17 and C23 and up, we can make that emit a warning.
 #if (defined(__cplusplus) && __cplusplus >= 201703L) ||                                                      \
     (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
-#define __HIPFILE_NODISCARD [[nodiscard]]
+#define HIPFILE_NODISCARD [[nodiscard]]
 #else
-#define __HIPFILE_NODISCARD
+#define HIPFILE_NODISCARD
 #endif
 
 /*!
@@ -203,7 +203,7 @@ const char *hipFileGetOpErrorString(hipFileOpError_t status);
  * @note This struct has the `[[nodiscard]]` attribute in C++ >= 17 and
  *       C >= 23 so unhandled return values will generate warnings
  */
-typedef struct __HIPFILE_NODISCARD hipFileError {
+typedef struct HIPFILE_NODISCARD hipFileError {
     hipFileOpError_t err;         //!< Errors related to hipFile or the GPU IO driver
     hipError_t       hip_drv_err; //!< Errors related to the GPU driver
 } hipFileError_t;
@@ -404,7 +404,7 @@ typedef struct hipFileFSOps {
      */
     int (*getRDMADeviceList)(void *handle, struct sockaddr **hostaddrs);
     /*!
-     * Get the assigned priority of a RDMA device. If -1, there is no preference.
+     * Get the assigned priority of an RDMA device. If -1, there is no preference.
      */
     int (*getRDMADevicePriority)(void *handle, char *, size_t, hoff_t, struct sockaddr *hostaddr);
     /*!
@@ -457,6 +457,10 @@ typedef void *hipFileHandle_t;
  * @note If the library has not already been initialized, the first call to
  *       `hipFileHandleRegister()` will initialize the library and increment
  *       the reference count.
+ *
+ * @note The file must be a regular file or a block device. Any other type of
+ *       file, such as a directory, pipe, socket, or character device, is
+ *       rejected with `hipFileInvalidFileType`.
  *
  * @param [out] fh    \hipfile_handle_param
  * @param [in]  descr Parameters for opening the file
@@ -515,7 +519,7 @@ hipFileError_t hipFileBufDeregister(const void *buffer_base);
  * @param [in] buffer_base   \buffer_base_param
  * @param [in] size          Number of bytes that should be read
  * @param [in] file_offset   Offset into the file that should be read from
- * @param [in] buffer_offset Offset of the GPU buffer that that the data should be written to
+ * @param [in] buffer_offset Offset of the GPU buffer that the data should be written to
  *
  * \max_io_size_note
  *
@@ -771,7 +775,7 @@ hipFileError_t hipFileBatchIOSetUp(hipFileBatchHandle_t *batch_idp, unsigned max
  * @param [in]     iocbp         An array of `nr` batch IO requests to submit to the GPU.
  *                               Data will be read into or written from the buffer specified in
  *                               each request.
- * @param [in]     flags Control Flags for the batch IO. Currently unused.
+ * @param [in]     flags Control flags for the batch IO. Currently unused.
  *
  * @return \hipfile_error_return
  */
@@ -787,7 +791,7 @@ hipFileError_t hipFileBatchIOSubmit(hipFileBatchHandle_t batch_idp, unsigned nr,
  * @param [in] min_nr Minimum number of batch operation statuses that should be returned.
  *                    If `timeout` is exceeded, fewer statuses may be returned.
  * @param [in,out] nr Maximum number of batch operation statuses that can be returned.
- *                    This is parameter is modified to return the number of statuses returned in `iocbp`.
+ *                    This parameter is modified to return the number of statuses returned in `iocbp`.
  *
  * @param [out] iocbp An array containing up to `nr` statuses from the overall batch operation
  * @param [in] timeout Maximum amount of time this function should poll for status updates
@@ -854,7 +858,7 @@ void hipFileBatchIODestroy(hipFileBatchHandle_t batch_idp);
  * @param [in]  buffer_base     \buffer_base_param
  * @param [in]  size_p          Number of bytes that should be read
  * @param [in]  file_offset_p   Offset into the file that should be read from
- * @param [in]  buffer_offset_p Offset of the GPU buffer that that the data should be written to
+ * @param [in]  buffer_offset_p Offset of the GPU buffer that the data should be written to
  * @param [out] bytes_read_p    Number of bytes read
  * @param [in]  stream          \hipstream_param. \hipstream_if_null.
  *
@@ -889,7 +893,7 @@ hipFileError_t hipFileReadAsync(hipFileHandle_t fh, void *buffer_base, size_t *s
  * @param [in]  buffer_base     \buffer_base_param
  * @param [in]  size_p          Number of bytes that should be written
  * @param [in]  file_offset_p   Offset into the file that should be written to
- * @param [in]  buffer_offset_p Offset of the GPU buffer that that the data should be read from
+ * @param [in]  buffer_offset_p Offset of the GPU buffer that the data should be read from
  * @param [out] bytes_written_p Number of bytes written
  * @param [in]  stream          \hipstream_param. \hipstream_if_null.
  *
@@ -1335,7 +1339,7 @@ HIPFILE_API
 hipFileError_t hipFileGetStatsL3(hipFileStatsLevel3_t *stats);
 
 // Not a part of the public API
-#undef __HIPFILE_NODISCARD
+#undef HIPFILE_NODISCARD
 
 #ifdef __cplusplus
 }

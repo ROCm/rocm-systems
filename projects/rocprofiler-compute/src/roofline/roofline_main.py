@@ -637,7 +637,8 @@ class Roofline:
         flops_dt_list: str,
     ) -> Optional[str]:
         """Write one precision-selectable Plotly HTML document to disk and
-        return its path, or None when there is nothing to plot."""
+        return its path, or None when there is nothing to plot or it can't be
+        written."""
         figure, view_model = self._combined_html_figure(ops_figure, flops_figure)
         if figure is not None:
             document = build_interactive_document(
@@ -648,9 +649,9 @@ class Roofline:
             return write_report(
                 self.__run_parameters["workload_dir"],
                 "empirRoof",
-                self.__run_parameters["device_id"],
-                getattr(self.__args, "gpu_kernel", None),
-                document,
+                device_id=self.__run_parameters["device_id"],
+                kernel_ids=self.__run_parameters["kernel_ids"],
+                document=document,
             )
         return None
 

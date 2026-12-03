@@ -577,8 +577,8 @@ class _StallRow:
 
 def _stall_rows(
     membw: Optional[MemBwAnalysisResult], level: Optional[str]
-) -> list[_StallRow]:
-    """Active leaf bottlenecks of membw at *level*, in tree order."""
+) -> List[_StallRow]:
+    """Active leaf bottlenecks of membw at the given level, in tree order."""
     return [
         _StallRow(f"[!] {node.label}", value) for node, value in stalls_at(membw, level)
     ]
