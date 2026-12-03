@@ -81,11 +81,19 @@ os.makedirs(LOGDIR, exist_ok=True)
 # NCCLError depending on which RCCL symbols are present in the loaded librccl.so.
 CPU_SMOKE_TESTS = (
     "tests/test_rocm_extensions.py",
+    "tests/test_version_and_codegen.py",
     "tests/test_comm_properties_facade.py",
+    "tests/test_nvls_host_mode_config.py",
 )
 
 # Optional GPU-backed modules; each self-skips without enough HIP devices.
-GPU_SMOKE_TESTS = ("tests/test_shim_surface.py", "tests/test_group_window.py")
+GPU_SMOKE_TESTS = (
+    "tests/test_shim_surface.py",
+    "tests/test_group_window.py",
+    "tests/test_window_flags.py",
+    "tests/test_coll_config.py",
+    "tests/test_comm_config.py",
+)
 
 
 def _librccl_candidates():
