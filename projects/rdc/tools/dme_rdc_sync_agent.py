@@ -396,7 +396,7 @@ def cmd_assert_pr(args) -> int:
     if issue:
         publish.gh_post(
             f"repos/{repo}/issues/{issue['number']}/comments",
-            {"body": f"Draft PR #{args.number} proposes a change for the metrics it lists."},
+            {"body": f"Draft PR #{args.number} proposes a change for the drift set it lists."},
         )
     reviewers = [r for r in env.get("REVIEWERS", "").replace(",", " ").split() if r]
     if reviewers:

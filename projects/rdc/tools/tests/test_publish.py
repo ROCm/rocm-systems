@@ -510,6 +510,15 @@ def test_carried_markers_keep_their_windows_and_a_bounded_count():
     many = "\n".join(mark([f"GPU_{i:03d}"], "gates_failed", 1) for i in range(60))
     kept = [m["drift"] for m in c.parse_markers(publish.carry_markers(many, body))[1:]]
     assert kept == [c.drift16([f"GPU_{i:03d}"]) for i in range(publish.MAX_CARRIED)]
+    # Three runs in a row: each issue body keeps the earlier sets' markers, newest first.
+    first = publish.carry_markers(None, "a\n" + mark(["GPU_A"], "gates_failed", 2) + "\n")
+    second = publish.carry_markers(first, "b\n" + mark(["GPU_B"], "gates_failed", 1) + "\n")
+    third = publish.carry_markers(second, "c\n" + mark(["GPU_C"], "held", 0) + "\n")
+    assert [m["drift"] for m in c.parse_markers(third)] == [
+        c.drift16(["GPU_C"]),
+        c.drift16(["GPU_B"]),
+        c.drift16(["GPU_A"]),
+    ]
 
 
 def test_upsert_keeps_the_markers_of_other_live_sets(fake_gh):
@@ -661,7 +670,7 @@ def test_assert_pr_labels_the_pr_and_tells_the_tracking_issue(
         [f"repos/{REPO}/issues/5/labels", {"labels": ["rdc", plan.LABEL]}],
         [
             f"repos/{REPO}/issues/7/comments",
-            {"body": "Draft PR #5 proposes a change for the metrics it lists."},
+            {"body": "Draft PR #5 proposes a change for the drift set it lists."},
         ],
         [f"repos/{REPO}/pulls/5/requested_reviewers", {"reviewers": ["alice", "bob"]}],
     ]
