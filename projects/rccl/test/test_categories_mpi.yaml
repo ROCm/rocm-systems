@@ -477,6 +477,8 @@ test_categories:
       - "DdaFabricBarrierStress.*"
       - "DdaMPI_AllGather.*"
       - "DdaIpcMPI_IndexData.*"
+      - "DdaIpcMPI_WideLL.*"
+      - "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllGather"
       - "DdaMPI_CollOpCount.*"
     exclude_windows: *mpi_exclude_windows
     labels: &mpi_standard_labels

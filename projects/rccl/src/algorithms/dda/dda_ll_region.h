@@ -72,6 +72,16 @@ inline unsigned ddaIpcLLBlocks(const ncclComm* comm, size_t unitBytes, unsigned 
   return (unsigned)std::max<size_t>(std::min(need, budget), 1);
 }
 
+// Rows per peer column of an IPC LL block-per-peer launch, capped by wideBlocks, kDdaLLAgMaxBlocksPerPeer and the
+// epoch cells; at least 1.
+inline unsigned ddaIpcLLPeerRows(const ncclComm* comm, size_t unitBytes, unsigned threads, uint32_t wideBlocks) {
+  const size_t cols = (size_t)std::max(comm->nRanks, 1);
+  const size_t cells = (size_t)std::max(comm->ddaLLEpochLen, 1);
+  const size_t wanted = ((unitBytes >> 3) + threads - 1) / threads;
+  const size_t rows = std::min({wanted, (size_t)wideBlocks / cols, (size_t)kDdaLLAgMaxBlocksPerPeer, cells / cols});
+  return (unsigned)std::max<size_t>(rows, 1);
+}
+
 } // namespace nccl_dda_detail
 
 #endif // DDA_LL_REGION_H_
