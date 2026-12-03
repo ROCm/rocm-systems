@@ -632,19 +632,18 @@ void RaceDetector::reportUnorderedOverlaps(bool pendingWrites, int addr, WaveId 
                                            int nBytes, bool isWrite,
                                            MemoryOrderClass currentMemoryOrder,
                                            uint8_t atomicBytes) const {
-  anyCheckedLdsEvent(wave, pendingWrites, currentMemoryOrder, addr, addr + nBytes, atomicBytes,
-                     [&](EventId eventId) {
-                       if (const auto byte =
-                               events_.ldsIntervals(eventId).firstOverlap(addr, addr + nBytes);
-                           byte && !handedOffTo(wave, eventId)) {
-                         raceHandler(
-                             withCrossedBarrier({RaceViolation::Space::LDS, *byte, wave.value, lane,
-                                                 isWrite, workgroupId, eventId},
-                                                wave, eventId));
-                       }
-                       // Report every conflicting event.
-                       return false;
-                     });
+  anyCheckedLdsEvent(
+      wave, pendingWrites, currentMemoryOrder, addr, addr + nBytes, atomicBytes,
+      [&](EventId eventId) {
+        if (const auto byte = events_.ldsIntervals(eventId).firstOverlap(addr, addr + nBytes);
+            byte && !handedOffTo(wave, eventId)) {
+          raceHandler(withCrossedBarrier(
+              {RaceViolation::Space::LDS, *byte, wave.value, lane, isWrite, workgroupId, eventId},
+              wave, eventId));
+        }
+        // Report every conflicting event.
+        return false;
+      });
 }
 
 bool RaceDetector::mayConflict(const IntervalSet &accessed, WaveId wave, bool isWrite,
