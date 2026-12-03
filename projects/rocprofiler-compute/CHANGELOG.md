@@ -12,7 +12,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
 
-* `rocprof-compute analyze` writes the memory chart as an HTML page next to the workload, for example `mem_chart_gpu-0.html`.
+* `rocprof-compute analyze` writes the memory chart as an HTML page in the workload directory (`-p`), for example `mem_chart_gpu-0.html`.
   * It shows the same values as the terminal chart.
   * Click a stall to see its memory bandwidth guidance.
 
