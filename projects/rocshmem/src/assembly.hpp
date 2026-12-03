@@ -154,10 +154,8 @@ struct Uint128Halves {
 // or an IPC/RDMA-mapped remote of it); Standard instead falls back to a
 // plain load/store. T selects both the access width and the value type;
 // only 1/2/4/8/16-byte T are supported. The SystemScope path goes through
-// atomic::load_global/store_global (atomic.hpp) at relaxed/system scope.
-// gfx90a/GFX11 are a KNOWN GAP: the atomic builtins only ever emit the "glc"
-// cache bit there, never "glc slc", so SystemScope doesn't bypass L2 on those
-// two targets.
+// atomic::load_global/store_global (atomic.hpp) at relaxed/system scope;
+// cross-agent visibility comes from system-scope fences (e.g. buffer_wbl2/invl2).
 template <typename T, CachePolicy LoadPolicy = CachePolicy::Standard,
           CachePolicy StorePolicy = LoadPolicy>
 struct AsmAccess {
