@@ -147,6 +147,10 @@ global_sync_samples()
 bool
 zero_counter_in_auto_mode(const std::vector<rocprofiler_counter_record_t>& records)
 {
+    // KFD profiler interface v2+ keeps the perfmon clock on while profiling, so a zero
+    // counter there is a real failure even at AUTO
+    if(counters::perfmon_clock_supported()) return false;
+
     // negative and NaN values are failures, not the AUTO zero-counter condition
     for(const auto& record : records)
     {
