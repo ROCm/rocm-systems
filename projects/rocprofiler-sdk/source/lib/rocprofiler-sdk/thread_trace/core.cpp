@@ -23,12 +23,10 @@
 // Implements the core coordination logic for thread trace start/stop, buffer
 // iteration, and integration with the public API surface.
 #include "lib/rocprofiler-sdk/thread_trace/core.hpp"
-#include "lib/rocprofiler-sdk/kfd/resource.hpp"
+#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/threading.hpp"
 
 #include "lib/common/container/stable_vector.hpp"
-#include "lib/common/environment.hpp"
-#include "lib/common/filesystem.hpp"
 #include "lib/common/utility.hpp"
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/buffer.hpp"
@@ -39,10 +37,6 @@
 #include "lib/rocprofiler-sdk/internal_threading.hpp"
 #include "lib/rocprofiler-sdk/kernel_replay/local_context.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
-
-#ifndef _WIN32
-#    include "lib/rocprofiler-sdk/platform/wsl/agent.hpp"
-#endif
 
 #include <rocprofiler-sdk/fwd.h>
 #include <rocprofiler-sdk/hsa.h>
@@ -168,41 +162,19 @@ ThreadTracerAgent::initialize_resources()
     ROCP_TRACE << "Constructing ATT instance for agent " << agent_id.handle;
     const auto* agent  = CHECK_NOTNULL(rocprofiler::agent::get_agent(agent_id));
     num_shader_engines = agent->num_shader_banks;
-    params.shader_engine_mask &= (uint64_t{1} << num_shader_engines) - 1;
+    params.shader_engine_mask =
+        clamp_shader_engine_mask(params.shader_engine_mask, num_shader_engines);
 
-    const bool   multi_buffer = params.num_buffers > 1;
-    const size_t staging_n    = multi_buffer ? params.num_buffers : 0;
+    // All contexts targeting an agent retain the same resource handle. It owns the
+    // memory backend, submission queue, staging allocations, and GPU output slots for
+    // their full lifetime; only the packets below are context-specific.
+    auto new_resources = acquire_shared_trace_resources(agent_id);
 
-    std::shared_ptr<kfd_memory_pool_t> memory;
-#ifndef _WIN32
-    if(!common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false))
-    {
-        const auto& gpu = *CHECK_NOTNULL(agent::get_agent(agent_id));
-        if(kfd_copy_queue_t::is_supported(gpu.gfx_target_version) &&
-           common::filesystem::exists("/dev/kfd"))
-        {
-            memory = kfd_memory_pool_t::create(gpu);
-            if(!memory) throw std::runtime_error{"Could not create KFD thread-trace memory pool"};
-        }
-        else if(!platform::wsl::is_available())
-        {
-            static auto once = std::once_flag{};
-            std::call_once(once, []() {
-                ROCP_CI_LOG(WARNING)
-                    << "Direct KFD thread trace is unavailable or unsupported for this "
-                       "GPU; using the ROCr/HSA thread-trace backend";
-            });
-        }
-    }
-#endif
-
-    auto new_queue = make_att_queue(agent_id, params.buffer_size, staging_n, memory);
-    if(!new_queue) throw std::runtime_error{"Could not create thread-trace queue"};
-    auto new_factory = std::make_unique<aql::ThreadTraceAQLPacketFactory>(
-        agent_id, params, memory, new_queue->kfd_copy_queue);
+    auto new_factory =
+        std::make_unique<aql::ThreadTraceAQLPacketFactory>(agent_id, params, new_resources);
     auto new_control_packet = new_factory->construct_control_packet();
 
-    queue          = std::move(new_queue);
+    resources      = std::move(new_resources);
     factory        = std::move(new_factory);
     control_packet = std::move(new_control_packet);
 }
@@ -223,9 +195,6 @@ ThreadTracerAgent::~ThreadTracerAgent()
             iterate_data();
         }
     }
-    // Packet/marker destructors share the pool. Close the engines while all
-    // command, signal and trace allocations are still owned.
-    if(queue && queue->kfd_copy_queue) queue->kfd_copy_queue->close();
 }
 
 /**
@@ -249,8 +218,31 @@ std::unique_ptr<hsa::TraceControlAQLPacket>
 ThreadTracerAgent::get_start_packet()
 {
     auto lock = std::unique_lock{trace_resources_mut};
-    if(!control_packet) return nullptr;
-    return get_control(true);
+    if(!control_packet || !resources) return nullptr;
+    if(!att_queue_enabled(resources->queue()))
+    {
+        LOG_FIRST_N(WARNING, 1)
+            << "Skipping dispatch ATT packet because the shared ATT queue is disabled on agent "
+            << agent_id.handle;
+        return nullptr;
+    }
+    // Dispatch slots only exclude device traces. Contexts take turns on the shared output
+    // slots through serialization: a traced dispatch is always serialized, and the next
+    // serialized dispatch on the agent is released only after the completion hooks,
+    // including post_kernel_call(), have run for this one (see AsyncSignalHandler in
+    // hsa/queue.cpp, which runs the hooks before kernel_completion_signal()).
+    auto slot_guard = resources->try_acquire_dispatch_slot();
+    if(!slot_guard)
+    {
+        LOG_FIRST_N(WARNING, 1)
+            << "Skipping dispatch ATT packet while device trace is active on agent "
+            << agent_id.handle;
+        return nullptr;
+    }
+    auto pkt = get_control(true);
+    if(!pkt) return nullptr;
+    pkt->SetDispatchSlot(std::move(slot_guard));
+    return pkt;
 }
 
 void
@@ -293,7 +285,7 @@ ThreadTracerAgent::load_codeobj(code_object_id_t id, uint64_t addr, uint64_t siz
 {
     auto lk = std::unique_lock{trace_resources_mut};
 
-    if(!queue)
+    if(!resources)
     {
         try
         {
@@ -325,7 +317,7 @@ ThreadTracerAgent::load_codeobj(code_object_id_t id, uint64_t addr, uint64_t siz
     }
 
     auto packet = factory->construct_load_marker_packet(id, addr, size);
-    auto sig    = att_queue_submit(*queue, &packet->packet, true);
+    auto sig    = att_queue_submit(resources->queue(), &packet->packet, true);
     if(sig) signal_wait(*sig);
 }
 
@@ -337,10 +329,10 @@ ThreadTracerAgent::unload_codeobj(code_object_id_t id)
     if(!control_packet || !control_packet->remove_codeobj(id)) return;
     // Tear down metadata when code objects disappear to avoid dangling
     // references in the trace stream.
-    if(!queue || active_traces.load() < 1) return;
+    if(!resources || active_traces.load() < 1) return;
 
     auto packet = factory->construct_unload_marker_packet(id);
-    auto sig    = att_queue_submit(*queue, &packet->packet, true);
+    auto sig    = att_queue_submit(resources->queue(), &packet->packet, true);
     if(sig) signal_wait(*sig);
 }
 
@@ -349,7 +341,7 @@ ThreadTracerAgent::start_thread_trace(std::shared_ptr<std::atomic<int>> _flag)
 {
     auto lock   = std::unique_lock{trace_resources_mut};
     worker_flag = std::move(_flag);
-    if(!queue) return nullptr;
+    if(!resources) return nullptr;
     return start_thread_trace_locked();
 }
 
@@ -357,7 +349,8 @@ signal_ptr_t
 ThreadTracerAgent::start_thread_trace_locked()
 {
     ROCP_TRACE << "Starting thread trace for agent " << agent_id.handle;
-    if(!att_queue_enabled(*queue))
+    auto& queue = resources->queue();
+    if(!att_queue_enabled(queue))
     {
         ROCP_WARNING << "Cannot restart thread trace after GPU buffer overflow for agent "
                      << agent_id.handle;
@@ -367,7 +360,7 @@ ThreadTracerAgent::start_thread_trace_locked()
     std::vector<std::unique_ptr<hsa::SQTTBufferingPackets>> buffer_packets;
     if(params.num_buffers > 1)
     {
-        producer_signal = make_signal(*queue);
+        producer_signal = make_signal(queue);
         if(!producer_signal) return nullptr;
         for(uint64_t i = 0; (params.shader_engine_mask >> i) != 0; i++)
         {
@@ -383,8 +376,8 @@ ThreadTracerAgent::start_thread_trace_locked()
     // Warm up the copy backend before tracing starts.
     if(params.num_buffers > 1)
     {
-        auto& buffer = queue->cpu_buffers;
-        if(!att_queue_copy(*queue, buffer.at(0), buffer.at(1), MIN_BUFFER_SIZE))
+        auto& buffer = queue.cpu_buffers;
+        if(!att_queue_copy(queue, buffer.at(0), buffer.at(1), MIN_BUFFER_SIZE))
         {
             active_traces.fetch_sub(1);
             return nullptr;
@@ -392,7 +385,7 @@ ThreadTracerAgent::start_thread_trace_locked()
     }
 
     // Submit without waiting so all agents can be started in parallel.
-    auto start_signal = att_queue_submit_signal_last(*queue, control_packet_copy->before_krn_pkt);
+    auto start_signal = att_queue_submit_signal_last(queue, control_packet_copy->before_krn_pkt);
     if(!start_signal)
     {
         active_traces.fetch_sub(1);
@@ -405,12 +398,12 @@ ThreadTracerAgent::start_thread_trace_locked()
         // producer thread continues the sequence from 1.
 
         auto worker_data         = std::make_shared<triple_buffer_shared_data_t>();
-        worker_data->queue       = queue.get();  // non-owning; ThreadTracerAgent owns queue
+        worker_data->resources   = resources;
         worker_data->num_buffers = params.num_buffers;
 
         // Wire each slot to its CPU staging buffer. Slots default to FREE.
         for(size_t i = 0; i < worker_data->num_buffers; i++)
-            worker_data->buffers[i].memory = worker_data->queue->cpu_buffers.at(i);
+            worker_data->buffers[i].memory = queue.cpu_buffers.at(i);
 
         auto producer_data             = triple_buffer_producer_data_t{};
         producer_data.producer_running = worker_flag;
@@ -421,14 +414,15 @@ ThreadTracerAgent::start_thread_trace_locked()
         // gfx9 restarts the trace after a GPU buffer overflow.
         producer_data.restart_on_gpu_full =
             CHECK_NOTNULL(agent::get_agent(agent_id))->gfx_target_version < 100000;
-        producer_data.buffer_packets = std::move(buffer_packets);
-        producer_data.restart_trace  = [this](auto& snapshot) {
+        producer_data.active_buffer_size = params.buffer_size;
+        producer_data.buffer_packets     = std::move(buffer_packets);
+        producer_data.restart_trace      = [this](auto& snapshot) {
             auto snapshot_lock = std::unique_lock{trace_resources_mut};
             // Keep marker allocations alive in the producer until the next completed stop.
             snapshot = get_control();
             snapshot->populate_before();
             snapshot->populate_after();
-            return att_queue_submit_packets(*queue, snapshot->before_krn_pkt);
+            return att_queue_submit_packets(resources->queue(), snapshot->before_krn_pkt);
         };
 
         // Other call sites (kfd, internal_threading) wrap each std::thread
@@ -492,8 +486,37 @@ ThreadTracerAgent::stop_thread_trace()
         // Submit without waiting; DeviceThreadTracer::stop_context fans out
         // submissions across agents and waits on every signal in parallel
         // before calling iterate_data.
-        return att_queue_submit_signal_last(*queue, control_packet->after_krn_pkt);
+        return att_queue_submit_signal_last(resources->queue(), control_packet->after_krn_pkt);
     }
+}
+
+namespace
+{
+template <typename MutexT, typename ParamsMapT>
+rocprofiler_status_t
+add_agent_locked(MutexT&                     mut,
+                 ParamsMapT&                 params,
+                 rocprofiler_agent_id_t      agent_id,
+                 thread_trace_parameter_pack pack)
+{
+    auto lk     = std::unique_lock{mut};
+    auto status = register_shared_trace_requirements(
+        agent_id, pack.buffer_size, pack.num_buffers, pack.shader_engine_mask);
+    if(status == ROCPROFILER_STATUS_SUCCESS) params[agent_id] = std::move(pack);
+    return status;
+}
+}  // namespace
+
+rocprofiler_status_t
+DispatchThreadTracer::add_agent(rocprofiler_agent_id_t agent, thread_trace_parameter_pack pack)
+{
+    return add_agent_locked(agents_map_mut, params, agent, std::move(pack));
+}
+
+rocprofiler_status_t
+DeviceThreadTracer::add_agent(rocprofiler_agent_id_t id, thread_trace_parameter_pack pack)
+{
+    return add_agent_locked(agent_mut, params, id, std::move(pack));
 }
 
 // Single buffering: inject the stop packets directly and return.
@@ -543,8 +566,8 @@ DispatchThreadTracer::resource_deinit()
 
     ROCP_TRACE << "Clearing agents";
     // Destroy the agents only after releasing agents_map_mut: a completion can be waiting for it
-    // in post_kernel_call on ROCr's async signal handler thread, and on the HSA backend an
-    // agent's destructor calls hsa_queue_destroy(), which waits on that same thread.
+    // in post_kernel_call on ROCr's async signal handler thread, and on the HSA backend
+    // a shared resource owner may call hsa_queue_destroy(), which waits on that same thread.
     auto retired = decltype(agents){};
     {
         auto lk = std::unique_lock{agents_map_mut};
@@ -729,8 +752,66 @@ void
 DeviceThreadTracer::resource_deinit()
 {
     ROCP_TRACE << "Clearing agents";
-    std::unique_lock<std::mutex> lk(agent_mut);
-    agents.clear();
+    // Declare guards first so retired_agents finish stopping/draining before guards release.
+    auto retired_guards = decltype(device_guards){};
+    auto retired_agents = decltype(agents){};
+    {
+        auto lk = std::unique_lock{agent_mut};
+        retired_agents.swap(agents);
+        retired_guards.swap(device_guards);
+    }
+}
+
+bool
+DeviceThreadTracer::intersects(const DispatchThreadTracer& rhs) const
+{
+    const auto rhs_agents = rhs.configured_agents();
+    auto       lock       = std::lock_guard{agent_mut};
+    for(const auto& id : rhs_agents)
+        if(params.count(id) > 0) return true;
+    return false;
+}
+
+bool
+DeviceThreadTracer::intersects(const DeviceThreadTracer& rhs) const
+{
+    if(this == &rhs)
+    {
+        auto lock = std::lock_guard{agent_mut};
+        return !params.empty();
+    }
+    auto lock = std::scoped_lock{agent_mut, rhs.agent_mut};
+    for(const auto& [id, _] : params)
+        if(rhs.params.count(id) > 0) return true;
+    return false;
+}
+
+rocprofiler_status_t
+DeviceThreadTracer::try_claim_agents()
+{
+    auto lk = std::unique_lock{agent_mut};
+    if(!device_guards.empty()) return ROCPROFILER_STATUS_SUCCESS;
+
+    // Claims cover the configured agents, so they also hold for a start that is deferred
+    // until HSA initialization.
+    auto claimed_guards = std::vector<device_trace_guard_t>{};
+    claimed_guards.reserve(params.size());
+    for(const auto& [id, _] : params)
+    {
+        auto guard = try_begin_shared_device_trace(id);
+        if(!guard) return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
+        claimed_guards.push_back(std::move(guard));
+    }
+    device_guards = std::move(claimed_guards);
+    return ROCPROFILER_STATUS_SUCCESS;
+}
+
+void
+DeviceThreadTracer::release_claimed_agents()
+{
+    auto lk = std::unique_lock{agent_mut};
+    // A running trace keeps its claim until stop_context() drains it.
+    if(worker_flag->load() != WORKER_FLAG_RUNNING) device_guards.clear();
 }
 
 void
@@ -773,7 +854,11 @@ DeviceThreadTracer::stop_context()
 {
     auto lock = std::unique_lock{agent_mut};
 
-    if(agents.empty()) return;
+    if(agents.empty())
+    {
+        device_guards.clear();
+        return;
+    }
 
     ROCP_INFO << "Stopping device thread trace context";
 
@@ -792,6 +877,8 @@ DeviceThreadTracer::stop_context()
 
     for(auto& [_, tracer] : agents)
         tracer->iterate_data();
+
+    device_guards.clear();
 }
 
 void
@@ -841,6 +928,9 @@ finalize()
         if(ctx->device_thread_trace) ctx->device_thread_trace->resource_deinit();
         if(ctx->dispatch_thread_trace) ctx->dispatch_thread_trace->resource_deinit();
     }
+
+    // Packets retain their resource owners beyond tracer teardown.
+    free_shared_trace_resources();
 
     code_object::finalize();
 }

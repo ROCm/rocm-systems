@@ -27,6 +27,7 @@
 #include "lib/rocprofiler-sdk/spm/decode.hpp"
 #include "lib/rocprofiler-sdk/spm/interface.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/dl.hpp"
+#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
 
 #include <fmt/format.h>
 #include <cstddef>
@@ -155,30 +156,25 @@ TraceMemoryPool::Alloc(void** ptr, size_t size, desc_t flags, void* data)
     if(!data) return HSA_STATUS_ERROR;
     auto& pool = *reinterpret_cast<TraceMemoryPool*>(data);
 
-    if(pool.kfd_memory)
+    if(!flags.host_access)
     {
-        *ptr = pool.kfd_memory->allocate(
-            size,
-            flags.host_access ? kfd::kfd_memory_kind_t::host : kfd::kfd_memory_kind_t::device);
+        // Device (SQTT output) buffer: borrowed from the per-agent resource handle,
+        // which owns the backing allocation for both the KFD and ROCr backends.
+        *ptr = pool.allocate_output(size);
+        return (*ptr != nullptr) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+
+    if(const auto& kfd_memory = pool.resources->kfd_memory())
+    {
+        *ptr = kfd_memory->allocate(size, kfd::kfd_memory_kind_t::host);
         return (*ptr || size == 0) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     }
 
     if(!pool.allocate_fn || !pool.free_fn || !pool.allow_access_fn) return HSA_STATUS_ERROR;
 
-    auto status = HSA_STATUS_ERROR;
-    if(flags.host_access)
-    {
-        status = pool.allocate_fn(pool.cpu_pool_, size, hsa_amd_memory_pool_executable_flag, ptr);
-        if(status == HSA_STATUS_SUCCESS)
-            status = pool.allow_access_fn(1, &pool.gpu_agent, nullptr, *ptr);
-    }
-    else
-    {
-        status = pool.allocate_fn(
-            pool.gpu_pool_, size + 0x2000, hsa_amd_memory_pool_executable_flag, ptr);
-        // NOLINTNEXTLINE(performance-no-int-to-ptr)
-        *ptr = reinterpret_cast<void*>((reinterpret_cast<uintptr_t>(*ptr) + 0xFFF) & ~0xFFFul);
-    }
+    auto status = pool.allocate_fn(pool.cpu_pool_, size, hsa_amd_memory_pool_executable_flag, ptr);
+    if(status == HSA_STATUS_SUCCESS)
+        status = pool.allow_access_fn(1, &pool.gpu_agent, nullptr, *ptr);
     return status;
 }
 
@@ -188,10 +184,22 @@ TraceMemoryPool::Free(void* ptr, void* data)
     assert(data);
     auto& pool = *reinterpret_cast<TraceMemoryPool*>(data);
 
-    if(pool.kfd_memory)
-        pool.kfd_memory->deallocate(ptr);
-    else if(pool.free_fn)
+    // Output buffers are borrowed from the retained per-agent resource handle.
+    // AQLProfile still invokes this callback for them, so skip the per-packet free.
+    if(pool.resources->owns_output_buffer(ptr)) return;
+
+    if(const auto& kfd_memory = pool.resources->kfd_memory())
+        kfd_memory->deallocate(ptr);
+    else if(pool.free_fn && thread_trace::can_release_hsa_resources())
         pool.free_fn(ptr);
+}
+
+void*
+TraceMemoryPool::allocate_output(size_t requested_size)
+{
+    auto* resources_ptr = CHECK_NOTNULL(resources.get());
+    auto  allocator     = thread_trace::rocr_output_allocator_t{gpu_pool_, allocate_fn, free_fn};
+    return resources_ptr->acquire_output_buffer(allocator, output_buffer_index++, requested_size);
 }
 
 hsa_status_t
@@ -202,12 +210,12 @@ TraceMemoryPool::Copy(void* dst, const void* src, size_t size, void* data)
 
     if(size == 0) return HSA_STATUS_SUCCESS;
     if(!dst || !src) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-    if(pool.kfd_memory)
+    if(const auto& kfd_memory = pool.resources->kfd_memory())
     {
-        if(pool.kfd_memory->is_device_pointer(src))
+        if(kfd_memory->is_device_pointer(src))
         {
-            if(!pool.kfd_copy_queue || !pool.kfd_copy_queue->copy(dst, src, size))
-                return HSA_STATUS_ERROR;
+            const auto& copy_queue = pool.resources->kfd_copy_queue();
+            if(!copy_queue || !copy_queue->copy(dst, src, size)) return HSA_STATUS_ERROR;
         }
         else
             std::memcpy(dst, src, size);
