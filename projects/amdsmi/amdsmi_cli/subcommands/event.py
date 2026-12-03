@@ -8,6 +8,32 @@ import threading
 
 from amdsmi import amdsmi_exception, amdsmi_interface
 
+# Labels whose value is free text, which can hold any spaces. The library always puts it last.
+_FREE_TEXT_LABELS = ("task name", "task", "reset cause")
+_FIELD_SEPARATOR = "  "
+_LABEL_SEPARATOR = ": "
+
+
+def _parse_event_message(message):
+    """Split "label: value  label: value" into a dict.
+
+    Free text can hold the field separator, so a free-text field takes the rest of the message as it is.
+    """
+    if not isinstance(message, str):
+        raise TypeError(f"unexpected event message: {message!r}")
+    fields = {}
+    while message:
+        for label in _FREE_TEXT_LABELS:
+            prefix = label + _LABEL_SEPARATOR
+            if message.startswith(prefix):
+                fields[label] = message[len(prefix) :]
+                return fields
+        item, _, message = message.partition(_FIELD_SEPARATOR)
+        label, separator, value = item.partition(_LABEL_SEPARATOR)
+        if separator:
+            fields[label] = value
+    return fields
+
 
 class EventCommands:
     def event(self, args, gpu=None):
@@ -129,15 +155,7 @@ class EventCommands:
                     values_dict["timestamp"] = event["timestamp"]
                     values_dict["event"] = event["event"]
                     # parse message as it's own dictionary
-                    message_list = event["message"].split("  ")
-                    message_dict = {}
-                    for item in message_list:
-                        if item == "":
-                            continue
-                        item_list = item.split(": ", 1)
-                        if len(item_list) == 2:
-                            message_dict[item_list[0]] = item_list[1]
-                    values_dict["message"] = message_dict
+                    values_dict["message"] = _parse_event_message(event["message"])
                     commands.logger.store_event_output(event["processor_handle"], values_dict)
                     commands.logger.print_event_output()
                 except Exception as e:

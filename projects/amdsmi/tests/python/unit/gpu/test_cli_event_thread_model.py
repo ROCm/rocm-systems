@@ -38,7 +38,14 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from common.common import cli_search_order, fake_module, find_cli_dir, load_cli_module, stub_modules
+from common.common import (
+    Common,
+    cli_search_order,
+    fake_module,
+    find_cli_dir,
+    load_cli_module,
+    stub_modules,
+)
 
 _CLI_DIR = find_cli_dir(*cli_search_order(os.path.dirname(os.path.abspath(__file__))))
 EVENT_PATH = os.path.join(_CLI_DIR, "subcommands", "event.py") if _CLI_DIR else None
@@ -281,6 +288,55 @@ class TestEventThreadMessageParsing(unittest.TestCase):
         self.assertEqual(values["event"], "VMFAULT")
         self.assertEqual(values["message"], {"process_id": "1234", "client_id": "UTCL2"})
         self.assertEqual(commands.logger.print_calls, 1)
+
+    def _parsed_message(self, message):
+        commands = self._make_commands()
+        batch = [
+            {
+                "timestamp": 1,
+                "processor_handle": "handle-0",
+                "event": "PROCESS_START",
+                "message": message,
+            }
+        ]
+
+        class _Listener:
+            def read(self, timeout):
+                commands.stop = True
+                return batch
+
+            def stop(self):
+                pass
+
+        commands._event_thread(commands, [_Listener()])
+        return commands.logger.calls[0][1]["message"]
+
+    def test_spaces_inside_a_value_stay_in_the_value(self):
+        Common.for_unit_tests().print_func_name("")
+        cases = {
+            "PID: 6699  task name: myapp": {"PID": "6699", "task name": "myapp"},
+            "PID: 6699  task name: ": {"PID": "6699", "task name": ""},
+            "PID: 6699  task name:  lead": {"PID": "6699", "task name": " lead"},
+            "PID: 6699  task name:   lead": {"PID": "6699", "task name": "  lead"},
+            "PID: 6699  task name: my  app": {"PID": "6699", "task name": "my  app"},
+            "PID: 6699  task name: a  b: c": {"PID": "6699", "task name": "a  b: c"},
+            "PID: 6699  task name: foo  ": {"PID": "6699", "task name": "foo  "},
+            "PID: 12345  task: Web Content": {"PID": "12345", "task": "Web Content"},
+            "reset sequence number: 2  reset cause: ": {
+                "reset sequence number": "2",
+                "reset cause": "",
+            },
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(self._parsed_message(message), expected)
+
+    def test_free_text_labels_are_the_ones_the_library_reports(self):
+        # Keep in step with KFD_EVENT_FMT__FreeTextLabelsAreTheOnesTheCliKnows in kfd_event_formats_test.cc.
+        Common.for_unit_tests().print_func_name("")
+        self.assertEqual(
+            set(self.event_module._FREE_TEXT_LABELS), {"task name", "task", "reset cause"}
+        )
 
     def test_no_data_status_is_silently_ignored(self):
         commands = self._make_commands()
