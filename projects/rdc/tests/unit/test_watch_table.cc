@@ -274,6 +274,21 @@ TEST_F(WatchTable, EventListenersOfADestroyedGroupGo) {
   EXPECT_EQ(events_->removed, std::vector<RdcFieldKey>{RdcFieldKey(1, RDC_EVNT_NOTIF_VMFAULT)});
 }
 
+TEST_F(WatchTable, ProcessEventListenersOfAJobOfADestroyedGroupGo) {
+  const rdc_gpu_group_t gone = group("gone", {1});
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gone, job, 1, gauges_), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone), RDC_ST_OK);
+
+  update_all();
+  const std::vector<RdcFieldKey> process_events = {RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_START),
+                                                   RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_END)};
+  EXPECT_EQ(events_->removed, process_events);
+  // The job still stops, and its stop does not remove them again.
+  EXPECT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+  EXPECT_EQ(events_->removed, process_events);
+}
+
 TEST_F(WatchTable, UnwatchLeavesTheFrequencyOfTheRemainingWatch) {
   const rdc_gpu_group_t hourly = group("hourly", {0});
   const rdc_gpu_group_t always = group("always", {0});
