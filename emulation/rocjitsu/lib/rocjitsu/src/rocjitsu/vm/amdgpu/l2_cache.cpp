@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/prepared_canonical_writeback.h"
+#include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
 #include "rocjitsu/vm/amdgpu/translated_local_cache_policy.h"
 #include "util/except.h"
 #include "util/log.h"
@@ -1053,7 +1054,7 @@ bool L2Cache::try_read_scalar_ram(uint64_t addr, uint32_t *dst, uint32_t num_dwo
       return false;
     }
     auto maintenance_lock = acquire_cache_access();
-    std::lock_guard set_lock(set_mutex(addr));
+    std::shared_lock set_lock(set_mutex(addr));
     // Resident lines retain the existing flush/fault path. A miss neither
     // updates replacement state nor publishes or invalidates cached bytes.
     if (cache_.peek(addr, vmid)) {
@@ -1068,6 +1069,44 @@ bool L2Cache::try_read_scalar_ram(uint64_t addr, uint32_t *dst, uint32_t num_dwo
     }
     return copied;
   });
+}
+
+std::pair<uint32_t, VmAccessOutcome>
+L2Cache::read_local_uc_words(uint64_t addr, std::span<uint32_t> dst, uint32_t vmid,
+                             RequestMtypeResolver &mtypes, uint64_t generation) {
+  if (!backing_memory_ || !gpu_vm_ || vmid == 0 || (addr & 3) || dst.empty() ||
+      dst.size() > (LINE_SIZE - CacheStore::line_offset(addr)) / sizeof(uint32_t)) {
+    return {0, VmAccessOutcome::Complete};
+  }
+  const VmLocalGrantView *grant = mtypes.local_grant(addr, dst.size_bytes());
+  if (!grant || grant->generation() != generation ||
+      grant->identity() != current_cache_identity(vmid)) {
+    return {0, VmAccessOutcome::Complete};
+  }
+  auto maintenance_lock = acquire_cache_access();
+  std::shared_lock set_lock(set_mutex(addr));
+  if (cache_.peek(addr, vmid)) {
+    return {0, VmAccessOutcome::Complete};
+  }
+  uint32_t i = 0;
+  for (; i < dst.size(); ++i) {
+    const uint64_t ea = addr + i * sizeof(uint32_t);
+    if ((i != 0 && mtypes.at(ea) != Mtype::UC) || !grant->covers(ea, sizeof(uint32_t))) {
+      break;
+    }
+    // The grant admits every subspan. Keep the original guarded VM read,
+    // including its fault reporting and transaction boundaries.
+    uint32_t word{};
+    statistics_.request(sizeof(word));
+    statistics_.bypass();
+    diagnostics(ea).backing_reads.fetch_add(1, std::memory_order_relaxed);
+    const auto outcome = mtypes.access()->read(ea, std::as_writable_bytes(std::span(&word, 1)));
+    if (outcome != VmAccessOutcome::Complete) {
+      return {i + 1, outcome};
+    }
+    dst[i] = word;
+  }
+  return {i, VmAccessOutcome::Complete};
 }
 
 bool L2Cache::copy_resident_line(uint64_t addr, std::span<uint8_t> dst, uint32_t vmid) {
@@ -1108,13 +1147,26 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
       }
 
       statistics_.bypass();
-      std::lock_guard set_lock(set_mutex(ea));
-      const VmAccessOutcome flush_outcome = flush_line_locked(ea, vmid);
-      if (flush_outcome != VmAccessOutcome::Complete) {
-        return flush_outcome;
-      }
-      const VmAccessOutcome read_outcome =
-          send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid);
+      const VmAccessOutcome read_outcome = [&] {
+        auto &mutex = set_mutex(ea);
+        if (backing_memory_) {
+          // Waves frequently read the same uncached kernel arguments. A miss
+          // does not update replacement state. Exclude writers and line fills
+          // through the backing read, but let other misses proceed.
+          std::shared_lock read_lock(mutex);
+          if (!cache_.peek(ea, vmid)) {
+            return send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid);
+          }
+        }
+        // A resident line needs exclusive access. Look it up again after
+        // switching locks because the previous tag may have been replaced.
+        std::lock_guard set_lock(mutex);
+        const VmAccessOutcome flushed = flush_line_locked(ea, vmid);
+        if (flushed != VmAccessOutcome::Complete) {
+          return flushed;
+        }
+        return send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid);
+      }();
       if (read_outcome != VmAccessOutcome::Complete) {
         return read_outcome;
       }

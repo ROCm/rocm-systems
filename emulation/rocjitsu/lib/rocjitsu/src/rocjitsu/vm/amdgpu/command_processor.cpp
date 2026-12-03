@@ -53,6 +53,32 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
               },
       }),
       exec_mode_(exec_mode) {
+  queue_fault_sink_ = {[this](uint32_t queue_id, uint32_t process_id, std::string reason) {
+                         notify_execution_failure(queue_id, process_id, std::move(reason));
+                       },
+                       [this](uint32_t queue_id, uint32_t process_id, uint64_t dispatch_id,
+                              std::optional<VmAccessOutcome> outcome) {
+                         if (outcome)
+                           notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, *outcome);
+                         else
+                           notify_dispatch_failure(queue_id, process_id, dispatch_id);
+                       },
+                       [this](uint32_t queue_id, uint32_t process_id, uint64_t status, bool wait) {
+                         return signal_queue_exception(queue_id, process_id, status, false) &&
+                                publish_queue_exception(queue_id, process_id, status, wait);
+                       }};
+  cluster_operations_ = {
+      [this](Wavefront &wf, int32_t barrier_id) { return cluster_barrier_signal(wf, barrier_id); },
+      [this](const Wavefront &wf, int32_t barrier_id, uint32_t blocks) {
+        return cluster_barrier_state(wf, barrier_id, blocks);
+      },
+      [this](const Wavefront &wf, int32_t barrier_id) {
+        return cluster_barrier_valid(wf, barrier_id);
+      },
+      [this](uint32_t dispatch_id, uint32_t workgroup_id, uint32_t mask) {
+        return cluster_lds_targets(dispatch_id, workgroup_id, mask);
+      }};
+
   // Bind the doorbell handler at construction, not in startup(): register_queue()
   // may start the doorbell poll thread (which fires doorbell_event_ via
   // schedule_event_now) as soon as a host-accessible queue is registered, which can
@@ -549,7 +575,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
 
   if (was_pool_driven == pool_driven) {
     for (auto *cu : cus_) {
-      cu->set_pool_driven(pool_driven);
+      cu->set_dispatch_driver(pool_driven, doorbell_event_);
     }
     return;
   }
@@ -563,7 +589,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
     pooled_due_ticks_.clear();
     for (auto *cu : cus_) {
       const simdojo::Tick serial_due = cu->suspend_scheduled_work();
-      cu->set_pool_driven(true);
+      cu->set_dispatch_driver(true, doorbell_event_);
       if (cu->has_runnable_wfs()) {
         simdojo::Tick tick = serial_due == simdojo::TICK_MAX ? now + 1 : serial_due;
         if (tick < now) {
@@ -581,7 +607,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
 
   cancel_dispatch_continuation();
   for (auto *cu : cus_) {
-    cu->set_pool_driven(false);
+    cu->set_dispatch_driver(false, doorbell_event_);
     if (!cu->has_active_wfs()) {
       continue;
     }
@@ -1079,12 +1105,39 @@ void CommandProcessor::shutdown() {
   completion_.reset();
 }
 
+void CommandProcessor::bind_retirement(ComputeUnitCore &cu) {
+  ShaderProcessorInput *issuer = nullptr;
+  for (auto *spi : spis_) {
+    if (std::ranges::find(spi->compute_units(), &cu) != spi->compute_units().end()) {
+      issuer = spi;
+      break;
+    }
+  }
+  cu.set_retirement_handler(
+      [this, issuer](std::span<const ComputeUnitCore::RetiredWorkgroup> retired) {
+        for (const auto &[dispatch, group] : retired)
+          notify_wg_complete(dispatch, group, issuer);
+      });
+}
+
+void CommandProcessor::add_spi(ShaderProcessorInput *spi) {
+  spis_.push_back(spi);
+  for (auto *cu : spi->compute_units()) {
+    if (std::ranges::find(cus_, cu) != cus_.end()) {
+      bind_retirement(*cu);
+    }
+  }
+}
+
 void CommandProcessor::set_xcd_topology(uint32_t rank, std::vector<CommandProcessor *> peers) {
   assert(!peers.empty() && "XCD topology must contain at least this CP");
   assert(peers.size() <= MAX_NUM_XCC && "XCD topology exceeds the queue ABI capacity");
   assert(rank < peers.size() && "XCD rank must index its own SoC's CP list");
   assert(peers[rank] == this && "XCD rank must be this CP's own position");
   xcd_rank_ = rank;
+  for (auto *cu : cus_) {
+    cu->set_xcc_id(rank);
+  }
   // Fan-out and scratch address the same physical XCD topology. Keeping a
   // frontend-owned scratch identity lets PCI/MES queues leave every CP at XCC
   // zero, so corresponding wave slots on different XCDs alias one another.
@@ -2329,10 +2382,13 @@ bool CommandProcessor::barrier_satisfied(const ComputeQueueRecord &qs, size_t id
 void CommandProcessor::drain_pending_wg_completions() {
   for (const auto completion : pending_wg_completions_) {
     plugin_group_->onAmdgpuWorkgroupCompleted(completion.dispatch_id, completion.wg_id);
-    for (auto *spi : spis_) {
-      if (spi->release_wgp_workgroup(completion.dispatch_id, completion.wg_id)) {
-        break;
-      }
+    if (completion.issuer) {
+      completion.issuer->release_wgp_workgroup(completion.dispatch_id, completion.wg_id);
+    } else {
+      // Explicit notifications from legacy callers do not identify an allocator.
+      for (auto *spi : spis_)
+        if (spi->release_wgp_workgroup(completion.dispatch_id, completion.wg_id))
+          break;
     }
     mark_cluster_workgroup_complete(completion.dispatch_id, completion.wg_id);
     if (completion_) {
@@ -2987,11 +3043,12 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
 // Completion notification from CU
 // ---------------------------------------------------------------------------
 
-void CommandProcessor::notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id) {
+void CommandProcessor::notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id,
+                                          ShaderProcessorInput *issuer) {
   util::Logger::cp(
       [&](auto &os) { os << std::format("WG_COMPLETE d={} wg={}", dispatch_id, wg_id); });
   std::lock_guard<std::recursive_mutex> lock(hw_queue_mutex_);
-  pending_wg_completions_.push_back({dispatch_id, wg_id});
+  pending_wg_completions_.push_back({issuer, dispatch_id, wg_id});
   if (dispatch_threads_ <= 1) {
     drain_pending_wg_completions();
     // Without worker fan-out, completion arrives on the CP's engine thread, so

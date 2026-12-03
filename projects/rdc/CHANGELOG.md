@@ -166,6 +166,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdcd` no longer crashes during `rdci diag`, and later diagnostic runs and profiler fields keep working. Repeated `rdci diag` runs also no longer use up GPU memory in `rdcd`.
   - After the first `rdci diag`, `rdcd` keeps the ROCm runtime loaded until it stops, as it already does after the first profiler field read, so changing the GPU partition mode needs `rdcd` stopped. `rdci diag` requests that check the same GPU take turns on its compute queue; requests for different GPUs run at the same time.
 
+- A GPU that cannot count `RDC_FI_PROF_SIMD_UTILIZATION`, such as an AMD Instinct MI450 series GPU, no longer samples its other profiler fields for 500 ms when that field is watched. They use the 100 ms window, as when it is not watched, so raw counts such as `RDC_FI_PROF_ACTIVE_CYCLES` and `RDC_FI_PROF_ELAPSED_CYCLES` of such a GPU cover 100 ms instead of 500 ms.
+
 - The node topology diagnostic names the GPUs of each pair by index.
 
 - The GPU parameters diagnostic reports each GPU's messages under that GPU and compares the critical voltage limits.

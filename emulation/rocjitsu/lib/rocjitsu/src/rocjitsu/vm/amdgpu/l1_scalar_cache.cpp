@@ -491,7 +491,29 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
   }
   synchronize_epoch();
   RequestMtypeResolver mtypes(gpu_vm_, vmid, mtype_cache_, instruction_mtype);
-  for (uint32_t i = 0; i < num_dwords; ++i) {
+  // Resolve the first word exactly once, even if a wide load takes the
+  // ordinary path. A translator need not return cacheable policy.
+  const Mtype initial = mtypes.at(addr);
+  uint32_t first = 0;
+  if (initial == Mtype::UC && allow_private_batch && num_dwords >= 2 && num_dwords <= 16 &&
+      (addr & 3) == 0 && num_dwords * 4 <= CacheStore::LINE_SIZE - CacheStore::line_offset(addr)) {
+    flush_line(addr, vmid);
+    if (mtypes.cached_private_uc_hint(addr)) {
+      if (l2_->try_read_scalar_ram(addr, dst, num_dwords, vmid)) {
+        statistics_.bypass(num_dwords);
+        return VmAccessOutcome::Complete;
+      }
+    } else if (admission.generation) {
+      const auto [attempted, outcome] =
+          l2_->read_local_uc_words(addr, {dst, num_dwords}, vmid, mtypes, admission.generation);
+      statistics_.bypass(attempted);
+      if (outcome != VmAccessOutcome::Complete) {
+        return outcome;
+      }
+      first = attempted;
+    }
+  }
+  for (uint32_t i = first; i < num_dwords; ++i) {
     uint64_t ea = addr + i * 4;
     uint8_t buf[4]{};
     uint32_t copied = 0;
@@ -501,17 +523,10 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
       const uint32_t chunk =
           std::min<uint32_t>(sizeof(buf) - copied, CacheStore::LINE_SIZE - line_offset);
 
-      const Mtype mtype = mtypes.at(chunk_addr);
+      const Mtype mtype = chunk_addr == addr ? initial : mtypes.at(chunk_addr);
 
       if (mtype == Mtype::UC) {
         flush_line(chunk_addr, vmid);
-        if (allow_private_batch && i == 0 && copied == 0 && num_dwords >= 2 && num_dwords <= 16 &&
-            (addr & 3) == 0 && num_dwords * 4 <= CacheStore::LINE_SIZE - line_offset &&
-            mtypes.cached_private_uc_hint(addr) &&
-            l2_->try_read_scalar_ram(addr, dst, num_dwords, vmid)) {
-          statistics_.bypass(num_dwords);
-          return VmAccessOutcome::Complete;
-        }
         statistics_.bypass();
         const VmAccessOutcome outcome = l2_->read(chunk_addr, buf + copied, chunk, Mtype::UC, vmid);
         if (outcome != VmAccessOutcome::Complete) {

@@ -39,6 +39,7 @@ THE SOFTWARE.
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -62,8 +63,13 @@ struct FakeGpu {
   const char* name;
   uint32_t simd_per_cu;
   std::map<std::string, double> counters;
+  bool unlisted = false;       // listing its counters fails
+  bool lists_nothing = false;  // listing its counters gives an empty list
 };
 std::vector<FakeGpu> g_gpus;
+
+// How often the counters of a GPU were listed.
+size_t g_counter_lists = 0;
 
 // The counters and window of the last sample.
 std::vector<std::string> g_sampled;
@@ -146,6 +152,13 @@ std::vector<rocprofiler_agent_v0_t> CounterSampler::get_available_agents() {
 
 std::unordered_map<std::string, rocprofiler_counter_id_t> CounterSampler::get_supported_counters(
     rocprofiler_agent_id_t agent) {
+  ++g_counter_lists;
+  if (g_gpus[gpu_of(agent.handle)].unlisted) {
+    throw std::runtime_error("fake: cannot list the counters");
+  }
+  if (g_gpus[gpu_of(agent.handle)].lists_nothing) {
+    return {};
+  }
   std::unordered_map<std::string, rocprofiler_counter_id_t> supported;
   for (const auto& [name, value] : g_gpus[gpu_of(agent.handle)].counters) {
     supported[name] = rocprofiler_counter_id_t{supported.size() + 1};
@@ -219,6 +232,7 @@ class RocpFieldsTest : public ::testing::Test {
  protected:
   void SetUp() override {
     g_gpus = {{"gfx942", 4, {}}, {"gfx90a", 4, {}}};
+    g_counter_lists = 0;
     g_sampled.clear();
     g_duration_us = 0;
     g_sample_takes_the_window = false;
@@ -301,6 +315,67 @@ TEST_F(RocpFieldsTest, FlopsPercentsDoNotDependOnTheSampleWindow) {
   EXPECT_DOUBLE_EQ(with_simd[0].value, 0.75);
   EXPECT_DOUBLE_EQ(reads[1].value, 1.0e9 / 100.0);
   EXPECT_DOUBLE_EQ(with_simd[1].value, 1.0e9 / 500.0);
+}
+
+// A GPU that cannot count SIMD_UTILIZATION, such as an MI450 series GPU (gfx1250), samples a
+// batch that asks for it in the 100 ms window: the 500 ms window is for SIMD_UTILIZATION. The
+// counters of each GPU are listed once.
+TEST_F(RocpFieldsTest, OnlyAGpuThatCountsSimdUtilizationTakesItsWindow) {
+  constexpr uint32_t kMi450 = 2;  // the GPU added below
+  g_gpus[kMi300].counters = {{"GRBM_GUI_ACTIVE", 3.0e8}, {"SIMD_UTILIZATION", 0.5}};
+  g_gpus.push_back({"gfx1250", 4, {{"GRBM_GUI_ACTIVE", 3.0e8}}});
+  const std::vector<rdc_field_t> batch = {RDC_FI_PROF_ACTIVE_CYCLES, RDC_FI_PROF_SIMD_UTILIZATION};
+
+  const auto counted = bulk(kMi300, batch);
+  EXPECT_EQ(g_duration_us, 500000u);
+  const size_t lists = g_counter_lists;
+  const auto not_counted = bulk(kMi450, batch);
+  EXPECT_EQ(g_duration_us, 100000u);
+  EXPECT_EQ(g_counter_lists, lists + 1);
+  const auto counted_again = bulk(kMi300, batch);
+  EXPECT_EQ(g_duration_us, 500000u);
+  const auto not_counted_again = bulk(kMi450, batch);
+  EXPECT_EQ(g_duration_us, 100000u);
+  EXPECT_EQ(g_counter_lists, lists + 1);
+
+  for (const auto& reads : {counted, counted_again}) {
+    EXPECT_EQ(reads[0].field_status, RDC_ST_OK);
+    EXPECT_DOUBLE_EQ(reads[0].value, 3.0e8);
+    EXPECT_EQ(reads[1].field_status, RDC_ST_OK);
+    EXPECT_DOUBLE_EQ(reads[1].value, 0.5);
+  }
+  for (const auto& reads : {not_counted, not_counted_again}) {
+    EXPECT_EQ(reads[0].field_status, RDC_ST_OK);
+    EXPECT_DOUBLE_EQ(reads[0].value, 3.0e8);
+    EXPECT_NE(reads[1].field_status, RDC_ST_OK);
+  }
+}
+
+// When the counters of a GPU cannot be listed (the listing fails, or lists nothing), a batch with
+// SIMD_UTILIZATION keeps the 500 ms window, and the next batch asks for the list again.
+TEST_F(RocpFieldsTest, AGpuWhoseCountersCannotBeListedKeepsTheSimdWindow) {
+  constexpr uint32_t kListsNothing = 2;  // the GPU added below
+  g_gpus[kMi200].counters = {{"GRBM_GUI_ACTIVE", 3.0e8}};
+  g_gpus[kMi200].unlisted = true;
+  g_gpus.push_back({"gfx942", 4, {{"GRBM_GUI_ACTIVE", 3.0e8}}});
+  g_gpus[kListsNothing].lists_nothing = true;
+  const std::vector<rdc_field_t> batch = {RDC_FI_PROF_ACTIVE_CYCLES, RDC_FI_PROF_SIMD_UTILIZATION};
+
+  for (const uint32_t gpu : {kMi200, kListsNothing}) {
+    SCOPED_TRACE("GPU " + std::to_string(gpu));
+    const Read first = bulk(gpu, batch)[0];
+    EXPECT_EQ(g_duration_us, 500000u);
+    const size_t lists = g_counter_lists;
+    const Read second = bulk(gpu, batch)[0];
+    EXPECT_EQ(g_duration_us, 500000u);
+    EXPECT_EQ(g_counter_lists, lists + 1);
+
+    for (const auto& read : {first, second}) {
+      EXPECT_EQ(read.status, RDC_ST_OK);
+      EXPECT_EQ(read.field_status, RDC_ST_OK);
+      EXPECT_DOUBLE_EQ(read.value, 3.0e8);
+    }
+  }
 }
 
 // An MI200 series GPU peaks at 1024 fp16 ops per CU per cycle.
