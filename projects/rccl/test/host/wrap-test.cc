@@ -11198,6 +11198,7 @@ auto BroadcastDdaParams(int64_t llMax, int64_t ll128Max, int64_t ddaEnable = 1, 
   return [=](const char* env, int64_t def) -> int64_t {
     if (std::strcmp(env, "RCCL_DDA_THRESHOLD") == 0) return vmmMax < 0 ? def : vmmMax;
     if (std::strcmp(env, "RCCL_DDA_LL_THRESHOLD") == 0) return llMax;
+    if (std::strcmp(env, "RCCL_DDA_IPC_LL_THRESHOLD") == 0) return int64_t{0};
     if (std::strcmp(env, "RCCL_DDA_LL128_THRESHOLD") == 0) return ll128Max;
     if (std::strcmp(env, "RCCL_DDA_ENABLE") == 0) return ddaEnable;
     if (std::strcmp(env, "RCCL_DDA_BC") == 0) return ddaBc < 0 ? def : ddaBc;
@@ -11368,6 +11369,148 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950AndGfx942TablesRunIpcLLTo256Ki
       EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, 2048, ncclInt8, 0, false, &d));
       EXPECT_EQ(NCCL_ALGO_RING, d.algo);
       comm->ddaIpcMemHandler = nullptr;
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_BroadcastPolicyBeforeHandlerSetup) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_BroadcastPolicyBeforeHandlerSetup", []() {
+    EXPECT_FALSE(rcclDdaIpcLLWanted(nullptr));
+    for (const char* arch : {"gfx942", "gfx950"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeBroadcastComm(arch);
+      comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+      ASSERT_EQ(nullptr, comm->ddaIpcMemHandler);
+      g_loadParam = BroadcastDdaParams(-1, -1, 1, -1);
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(-1, -1, 1, 0);
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(-1, -1, 0, 1);
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(0, -1, 1, 1);
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(15, -1, 1, 1);
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      g_loadParam = BroadcastDdaParams(16, -1, 1, 1);
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      const auto defaults = BroadcastDdaParams(-1, -1, 1, 1);
+      g_loadParam = [defaults](const char* name, int64_t value) {
+        return std::strcmp(name, "RCCL_DDA_LL") == 0 ? int64_t{0} : defaults(name, value);
+      };
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_NoTableNeedsBroadcastOptIn) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_NoTableNeedsBroadcastOptIn", []() {
+    ncclComm* comm = MakeBroadcastComm("gfx942");
+    g_loadParam = BroadcastDdaParams(-1, -1, 1, -1);
+    EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+    g_loadParam = BroadcastDdaParams(-1, -1, 1, 1);
+    EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+    DeleteCommWithArch(comm);
+  });
+}
+
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_AlgoOverrideDisablesReservation) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_AlgoOverrideDisablesReservation", []() {
+    SetMicroEnv("NCCL_ALGO", "Ring");
+    g_loadParam = BroadcastDdaParams(-1, -1, 1, 1);
+    ncclComm* comm = MakeBroadcastComm("gfx942");
+    comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx942", RCCL_TUNING_PARTITION_SPX);
+    EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+    DeleteCommWithArch(comm);
+  });
+}
+
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_CollectiveCapsRemainIndependentOfBroadcast) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_CollectiveCapsRemainIndependentOfBroadcast", []() {
+    for (const char* arch : {"gfx942", "gfx950"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeBroadcastComm(arch);
+      rcclArchThresholds table = *real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+      for (auto& window : table.ddaIpcLLWide) window.blocks = 0;
+      comm->archThresholds = &table;
+      int64_t ipcCap = -1;
+      int64_t genericCap = -1;
+      int64_t oneShot = 1 << 20;
+      g_loadParam = [&](const char* name, int64_t value) {
+        if (std::strcmp(name, "RCCL_DDA_BC") == 0) return int64_t{0};
+        if (std::strcmp(name, "RCCL_DDA_IPC_LL_THRESHOLD") == 0) return ipcCap;
+        if (std::strcmp(name, "RCCL_DDA_LL_THRESHOLD") == 0) return genericCap;
+        if (std::strcmp(name, "RCCL_DDA_LL_ONESHOT_THRESHOLD") == 0) return oneShot;
+        return value;
+      };
+      ASSERT_EQ(nullptr, comm->ddaIpcMemHandler);
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      table.ddaLLMax[ncclFuncAllReduce] = 0;
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      table.ddaLLMax[ncclFuncReduceScatter] = 0;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      table.ddaLLMax[ncclFuncAllReduce] = 16;
+      oneShot = 15;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      oneShot = 16;
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      ipcCap = 0;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      genericCap = 0;
+      ipcCap = 16;
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      oneShot = 0;
+      ipcCap = 127;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      ipcCap = 128;
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_WideWindowsIndependentOfOtherCollectives) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_WideWindowsIndependentOfOtherCollectives", []() {
+    for (const auto& entry : {std::make_pair("gfx942", ncclFuncAllGather),
+                              std::make_pair("gfx950", ncclFuncAllGather),
+                              std::make_pair("gfx942", ncclFuncReduceScatter),
+                              std::make_pair("gfx950", ncclFuncReduceScatter)}) {
+      const char* arch = entry.first;
+      const ncclFunc_t collective = entry.second;
+      SCOPED_TRACE(arch);
+      SCOPED_TRACE(collective);
+      ncclComm* comm = MakeBroadcastComm(arch);
+      rcclArchThresholds table = *real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+      table.ddaLLMax[ncclFuncAllReduce] = 0;
+      table.ddaLLMax[ncclFuncReduceScatter] = 0;
+      const auto enabledWindow = table.ddaIpcLLWide[collective];
+      for (auto& window : table.ddaIpcLLWide) window.blocks = 0;
+      table.ddaIpcLLWide[collective] = enabledWindow;
+      comm->archThresholds = &table;
+      int64_t genericCap = -1;
+      int64_t ipcCap = -1;
+      g_loadParam = [&](const char* name, int64_t value) {
+        if (std::strcmp(name, "RCCL_DDA_BC") == 0) return int64_t{0};
+        if (std::strcmp(name, "RCCL_DDA_LL_THRESHOLD") == 0) return genericCap;
+        if (std::strcmp(name, "RCCL_DDA_IPC_LL_THRESHOLD") == 0) return ipcCap;
+        return value;
+      };
+      ASSERT_EQ(nullptr, comm->ddaIpcMemHandler);
+      ASSERT_GT(enabledWindow.blocks, 0u);
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      table.ddaIpcLLWide[collective].maxBytes = enabledWindow.minBytes - 1;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      table.ddaIpcLLWide[collective] = enabledWindow;
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      genericCap = 15;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      genericCap = -1;
+      ipcCap = 0;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      ipcCap = -1;
+      table.ddaIpcLLWide[collective].blocks = 0;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
       DeleteCommWithArch(comm);
     }
   });
