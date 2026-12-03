@@ -97,6 +97,12 @@ target_link_libraries(
     rocattach-c-attachment-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
                                         rocprofiler-sdk::tests-build-flags)
 
+add_library(rocattach-declined-intercept-tool SHARED)
+target_sources(rocattach-declined-intercept-tool PRIVATE declined_intercept_tool.c)
+target_link_libraries(
+    rocattach-declined-intercept-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
+                                              rocprofiler-sdk::tests-build-flags)
+
 add_library(rocattach-record-startup-tool SHARED)
 target_sources(rocattach-record-startup-tool PRIVATE record_coexistence_tool.cpp)
 target_link_libraries(
@@ -159,6 +165,13 @@ target_link_libraries(
     rocattach-register-library-alias-test
     PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
             rocprofiler-sdk::tests-build-flags)
+
+add_executable(rocattach-tool-attach-error-test)
+target_sources(rocattach-tool-attach-error-test PRIVATE tool_attach_error_test.cpp)
+target_link_libraries(
+    rocattach-tool-attach-error-test
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+            rocprofiler-sdk::tests-build-flags ${CMAKE_DL_LIBS})
 
 if(TARGET rocprofiler-sdk::rocprofiler-sdk-build-flags
    AND TARGET rocprofiler-sdk::rocprofiler-sdk-common-library)
@@ -399,16 +412,54 @@ rocprofiler_add_integration_execute_test(
     COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/reconfiguration_rejection_test.py --rocattach
-        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --target
-        $<TARGET_FILE:attachment-test> --tool $<TARGET_FILE:rocprofiler-sdk-tool>
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --kernels
+        $<TARGET_FILE:python-hip-kernels> --tool $<TARGET_FILE:rocprofiler-sdk-tool>
         --output-dir ${CMAKE_CURRENT_BINARY_DIR}/reconfiguration-rejection
     DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library rocprofiler-sdk-tool
-            attachment-test
+            python-hip-kernels
     TIMEOUT 120
     LABELS "attachment"
     ENVIRONMENT "${rocattach-test-env}"
     DISABLED ${IS_DISABLED}
     PASS_REGULAR_EXPRESSION "Attachment reconfiguration rejection test PASSED"
+    SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected|No HIP devices found"
+    FAIL_REGULAR_EXPRESSION "FATAL|Segmentation fault|Subprocess aborted")
+
+rocprofiler_add_integration_execute_test(
+    rocattach-async-detach-output-test-execute
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/reconfiguration_rejection_test.py --scenario
+        async-detach --rocattach
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --kernels
+        $<TARGET_FILE:python-hip-kernels> --tool $<TARGET_FILE:rocprofiler-sdk-tool>
+        --output-dir ${CMAKE_CURRENT_BINARY_DIR}/async-detach-output
+    DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library rocprofiler-sdk-tool
+            python-hip-kernels
+    TIMEOUT 120
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    DISABLED ${IS_DISABLED}
+    PASS_REGULAR_EXPRESSION "Attachment asynchronous detach output test PASSED"
+    SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected|No HIP devices found"
+    FAIL_REGULAR_EXPRESSION "FATAL|Segmentation fault|Subprocess aborted")
+
+rocprofiler_add_integration_execute_test(
+    rocattach-active-exit-output-test-execute
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/reconfiguration_rejection_test.py --scenario
+        exit-attached --rocattach
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --kernels
+        $<TARGET_FILE:python-hip-kernels> --tool $<TARGET_FILE:rocprofiler-sdk-tool>
+        --output-dir ${CMAKE_CURRENT_BINARY_DIR}/active-exit-output
+    DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library rocprofiler-sdk-tool
+            python-hip-kernels
+    TIMEOUT 120
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    DISABLED ${IS_DISABLED}
+    PASS_REGULAR_EXPRESSION "Attachment active-exit output test PASSED"
     SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected|No HIP devices found"
     FAIL_REGULAR_EXPRESSION "FATAL|Segmentation fault|Subprocess aborted")
 
@@ -501,7 +552,7 @@ if(rocprofiler-register_FOUND AND rocprofiler-register_HAS_ANYTIME_ATTACHMENT)
     rocprofiler_add_integration_execute_test(
         rocattach-direct-callbackless-lifecycle-test-execute
         TARGET rocattach-direct-attachment-lifecycle-test
-        ARGS $<TARGET_FILE:rocattach-callbackless-lifecycle-tool>
+        ARGS --expect-callbackless $<TARGET_FILE:rocattach-callbackless-lifecycle-tool>
         DEPENDS rocattach-direct-attachment-lifecycle-test
                 rocattach-callbackless-lifecycle-tool
         TIMEOUT 15
@@ -538,6 +589,19 @@ if(rocprofiler-register_FOUND AND rocprofiler-register_HAS_ANYTIME_ATTACHMENT)
         FAIL_REGULAR_EXPRESSION
             "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Direct attachment lifecycle test FAILED|Attachment lifecycle test FAILED"
         )
+
+    rocprofiler_add_integration_execute_test(
+        rocattach-direct-declined-intercept-retention-test-execute
+        TARGET rocattach-direct-attachment-lifecycle-test
+        ARGS --expect-declined-retained $<TARGET_FILE:rocattach-declined-intercept-tool>
+        DEPENDS rocattach-direct-attachment-lifecycle-test
+                rocattach-declined-intercept-tool
+        TIMEOUT 15
+        LABELS "attachment"
+        ENVIRONMENT "${rocattach-test-env}"
+        PASS_REGULAR_EXPRESSION "Declined attachment client test PASSED"
+        FAIL_REGULAR_EXPRESSION
+            "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Direct attachment lifecycle test FAILED")
 
     rocprofiler_add_integration_execute_test(
         rocattach-implicit-configure-test-execute
@@ -716,6 +780,19 @@ rocprofiler_add_integration_execute_test(
     PRELOAD "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}"
     PASS_REGULAR_EXPRESSION "Tool library path must not be empty"
     FAIL_REGULAR_EXPRESSION "Expected ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT")
+
+rocprofiler_add_integration_execute_test(
+    rocattach-tool-attach-error-test-execute
+    TARGET rocattach-tool-attach-error-test
+    ARGS $<TARGET_FILE:rocprofiler-sdk-tool>
+    DEPENDS rocprofiler-sdk-tool
+    TIMEOUT 15
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    PASS_REGULAR_EXPRESSION
+        "Tool attach error test PASSED: invalid context rejected without aborting"
+    FAIL_REGULAR_EXPRESSION
+        "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Tool attach error test FAILED")
 
 # Utilize rocattach to verify signals are correctly forwarded to a target application
 # during attachment

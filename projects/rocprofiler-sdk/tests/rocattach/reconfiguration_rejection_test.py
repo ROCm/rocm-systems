@@ -24,6 +24,8 @@
 
 import argparse
 import ctypes
+import hashlib
+import json
 import os
 from pathlib import Path
 import signal
@@ -32,6 +34,34 @@ import sys
 import time
 
 TIMEOUT_SECONDS = 30
+NUM_STREAMS = 2
+ITERATIONS_PER_PHASE = 3
+
+
+def _wait_for(path, process=None):
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        if process is not None and process.poll() is not None:
+            raise RuntimeError(
+                f"phased workload exited with status {process.returncode} "
+                f"before creating {path}"
+            )
+        time.sleep(0.05)
+    raise RuntimeError(f"timed out waiting for {path}")
+
+
+def _run_phase(kernels):
+    if kernels.hip_kernels_create_streams(NUM_STREAMS) != 0:
+        raise RuntimeError("hip_kernels_create_streams failed")
+    for _ in range(ITERATIONS_PER_PHASE):
+        for stream in range(NUM_STREAMS):
+            if kernels.hip_kernels_launch(stream) != 0:
+                raise RuntimeError(f"hip_kernels_launch({stream}) failed")
+    if kernels.hip_kernels_synchronize() != 0:
+        raise RuntimeError("hip_kernels_synchronize failed")
+    kernels.hip_kernels_destroy_streams()
 
 
 def _wait_for_attach_thread(process):
@@ -61,42 +91,157 @@ def _load_rocattach(path):
     return library
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--rocattach", required=True)
-    parser.add_argument("--target", required=True)
-    parser.add_argument("--tool", required=True)
-    parser.add_argument("--output-dir", required=True)
-    args = parser.parse_args()
+def _output_files(output_dir):
+    return {path for path in output_dir.glob("*_results.json") if path.is_file()}
 
-    output_dir = Path(args.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+
+def _validate_output(path, target_pid):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    payload = data.get("rocprofiler-sdk-tool")
+    entries = payload if isinstance(payload, list) else [payload]
+    entry = next(
+        (
+            item
+            for item in entries
+            if isinstance(item, dict)
+            and item.get("metadata", {}).get("pid") == target_pid
+        ),
+        None,
+    )
+    if entry is None:
+        raise RuntimeError(f"{path} has no metadata for target PID {target_pid}")
+    records = entry.get("buffer_records", {}).get("kernel_dispatch", [])
+    if not records:
+        raise RuntimeError(f"{path} contains no kernel dispatch records")
+    return len(records)
+
+
+def _wait_for_output(output_dir, previous, target_pid):
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    last_error = None
+    while time.monotonic() < deadline:
+        created = _output_files(output_dir) - previous
+        if len(created) > 1:
+            raise RuntimeError(f"attachment created multiple output files: {created}")
+        if created:
+            path = next(iter(created))
+            try:
+                return path, _validate_output(path, target_pid)
+            except (OSError, json.JSONDecodeError, RuntimeError) as error:
+                last_error = error
+        time.sleep(0.05)
+    if last_error is not None:
+        raise RuntimeError(f"attachment output did not become valid: {last_error}")
+    raise RuntimeError("timed out waiting for attachment output")
+
+
+def _fingerprint(path):
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_size, hashlib.sha256(path.read_bytes()).digest()
+
+
+def _configure_profile(args, output_dir, output_name, synchronous):
+    os.environ["ROCPROF_ATTACH_TOOL_LIBRARY"] = args.tool
+    os.environ["ROCPROF_KERNEL_TRACE"] = "1"
+    os.environ.pop("ROCPROF_HIP_RUNTIME_API_TRACE", None)
+    os.environ["ROCPROF_OUTPUT_PATH"] = str(output_dir)
+    os.environ["ROCPROF_OUTPUT_FILE_NAME"] = output_name
+    os.environ["ROCPROF_OUTPUT_FORMAT"] = "json"
+    if synchronous:
+        os.environ["ROCPROF_ATTACH_OUTPUT_GENERATION_SYNC"] = "1"
+    else:
+        os.environ.pop("ROCPROF_ATTACH_OUTPUT_GENERATION_SYNC", None)
+
+
+def _child(args):
+    sync_dir = Path(args.sync_dir)
+    kernels = ctypes.CDLL(args.kernels, mode=ctypes.RTLD_GLOBAL)
+    _run_phase(kernels)
+    (sync_dir / "phase-1.done").touch()
+
+    phase = 2
+    while True:
+        run_path = sync_dir / f"phase-{phase}.run"
+        stop_path = sync_dir / "stop"
+        deadline = time.monotonic() + TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            if stop_path.exists():
+                return 0
+            if run_path.exists():
+                _run_phase(kernels)
+                (sync_dir / f"phase-{phase}.done").touch()
+                phase += 1
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError(f"timed out waiting to run workload phase {phase}")
+
+
+def _launch_target(args, output_dir):
+    sync_dir = output_dir / "sync"
+    sync_dir.mkdir(parents=True, exist_ok=True)
+    for path in sync_dir.iterdir():
+        if path.is_file():
+            path.unlink()
 
     child_env = os.environ.copy()
     child_env["ROCP_TOOL_ATTACH"] = "1"
     child_env.pop("ROCPROF_KERNEL_TRACE", None)
     child_env.pop("ROCPROF_HIP_RUNTIME_API_TRACE", None)
-    target = subprocess.Popen([args.target, "1", "1"], env=child_env)
+    command = [
+        sys.executable,
+        __file__,
+        "--child",
+        "--kernels",
+        args.kernels,
+        "--sync-dir",
+        str(sync_dir),
+    ]
+    return subprocess.Popen(command, env=child_env), sync_dir
+
+
+def _run_target_phase(target, sync_dir, phase):
+    (sync_dir / f"phase-{phase}.run").touch()
+    _wait_for(sync_dir / f"phase-{phase}.done", target)
+
+
+def _stop_target(target, sync_dir):
+    if target.poll() is not None:
+        return
+    (sync_dir / "stop").touch()
+    try:
+        target.wait(timeout=TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        target.send_signal(signal.SIGINT)
+        try:
+            target.wait(timeout=TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            target.kill()
+            target.wait()
+
+
+def _run_reconfiguration(args, output_dir, rocattach):
+    target, sync_dir = _launch_target(args, output_dir)
 
     try:
+        _wait_for(sync_dir / "phase-1.done", target)
         _wait_for_attach_thread(target)
 
-        os.environ["ROCPROF_ATTACH_TOOL_LIBRARY"] = args.tool
-        os.environ["ROCPROF_KERNEL_TRACE"] = "1"
-        os.environ.pop("ROCPROF_HIP_RUNTIME_API_TRACE", None)
-        os.environ["ROCPROF_OUTPUT_PATH"] = str(output_dir)
-        os.environ["ROCPROF_OUTPUT_FILE_NAME"] = "initial"
-        os.environ["ROCPROF_OUTPUT_FORMAT"] = "json"
-        os.environ["ROCPROF_ATTACH_OUTPUT_GENERATION_SYNC"] = "1"
-
-        rocattach = _load_rocattach(args.rocattach)
+        _configure_profile(args, output_dir, "initial", True)
+        initial_files = _output_files(output_dir)
         if rocattach.rocattach_attach(target.pid) != 0:
             raise RuntimeError("initial attachment failed")
-        time.sleep(0.2)
+        _run_target_phase(target, sync_dir, 2)
         if rocattach.rocattach_detach(target.pid) != 0:
             raise RuntimeError("initial detachment failed")
+        initial_path, initial_records = _wait_for_output(
+            output_dir, initial_files, target.pid
+        )
+        initial_fingerprint = _fingerprint(initial_path)
 
         os.environ["ROCPROF_HIP_RUNTIME_API_TRACE"] = "1"
+        os.environ["ROCPROF_OUTPUT_FILE_NAME"] = "rejected"
+        before_rejection = _output_files(output_dir)
         if rocattach.rocattach_attach(target.pid) == 0:
             raise RuntimeError("changed attachment configuration unexpectedly succeeded")
 
@@ -106,31 +251,134 @@ def main():
                 f"changed attachment configuration terminated target with "
                 f"status {target.returncode}"
             )
+        if (
+            _output_files(output_dir) != before_rejection
+            or _fingerprint(initial_path) != initial_fingerprint
+        ):
+            raise RuntimeError("rejected attachment created or modified output")
 
         os.environ.pop("ROCPROF_HIP_RUNTIME_API_TRACE", None)
         os.environ["ROCPROF_OUTPUT_FILE_NAME"] = "recovered"
+        before_recovery = _output_files(output_dir)
         if rocattach.rocattach_attach(target.pid) != 0:
             raise RuntimeError("same-configuration reattachment failed after rejection")
-        time.sleep(0.2)
+        _run_target_phase(target, sync_dir, 3)
         if rocattach.rocattach_detach(target.pid) != 0:
             raise RuntimeError("same-configuration detachment failed after rejection")
+        recovered_path, recovered_records = _wait_for_output(
+            output_dir, before_recovery, target.pid
+        )
+        if (
+            recovered_path == initial_path
+            or _fingerprint(initial_path) != initial_fingerprint
+        ):
+            raise RuntimeError("recovery overwrote the initial session output")
 
-        target.send_signal(signal.SIGINT)
-        if target.wait(timeout=TIMEOUT_SECONDS) != 0:
+        _stop_target(target, sync_dir)
+        if target.returncode != 0:
             raise RuntimeError(
                 f"target failed after rejected configuration with status "
                 f"{target.returncode}"
             )
-        print("Attachment reconfiguration rejection test PASSED")
+        print(
+            "Attachment reconfiguration rejection test PASSED: "
+            f"initial={initial_records}, recovered={recovered_records}"
+        )
         return 0
     finally:
-        if target.poll() is None:
-            target.send_signal(signal.SIGINT)
-            try:
-                target.wait(timeout=TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                target.kill()
-                target.wait()
+        _stop_target(target, sync_dir)
+
+
+def _run_async_detach(args, output_dir, rocattach):
+    target, sync_dir = _launch_target(args, output_dir)
+    try:
+        _wait_for(sync_dir / "phase-1.done", target)
+        _wait_for_attach_thread(target)
+        _configure_profile(args, output_dir, "async_detach", False)
+        previous = _output_files(output_dir)
+        if rocattach.rocattach_attach(target.pid) != 0:
+            raise RuntimeError("asynchronous-output attachment failed")
+        _run_target_phase(target, sync_dir, 2)
+        if rocattach.rocattach_detach(target.pid) != 0:
+            raise RuntimeError("asynchronous-output detachment failed")
+
+        output_path, record_count = _wait_for_output(output_dir, previous, target.pid)
+        output_fingerprint = _fingerprint(output_path)
+        _stop_target(target, sync_dir)
+        if target.returncode != 0:
+            raise RuntimeError("target failed after asynchronous detach")
+        if (
+            _output_files(output_dir) != {output_path}
+            or _fingerprint(output_path) != output_fingerprint
+        ):
+            raise RuntimeError("finalization duplicated or modified asynchronous output")
+
+        print(
+            "Attachment asynchronous detach output test PASSED: "
+            f"records={record_count}"
+        )
+        return 0
+    finally:
+        _stop_target(target, sync_dir)
+
+
+def _run_exit_attached(args, output_dir, rocattach):
+    target, sync_dir = _launch_target(args, output_dir)
+    try:
+        _wait_for(sync_dir / "phase-1.done", target)
+        _wait_for_attach_thread(target)
+        _configure_profile(args, output_dir, "active_exit", False)
+        previous = _output_files(output_dir)
+        if rocattach.rocattach_attach(target.pid) != 0:
+            raise RuntimeError("active-exit attachment failed")
+        _run_target_phase(target, sync_dir, 2)
+
+        _stop_target(target, sync_dir)
+        if target.returncode != 0:
+            raise RuntimeError("target failed while exiting with an active attachment")
+        _, record_count = _wait_for_output(output_dir, previous, target.pid)
+
+        print("Attachment active-exit output test PASSED: " f"records={record_count}")
+        return 0
+    finally:
+        _stop_target(target, sync_dir)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--child", action="store_true")
+    parser.add_argument("--rocattach")
+    parser.add_argument("--kernels")
+    parser.add_argument("--tool")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--sync-dir")
+    parser.add_argument(
+        "--scenario",
+        choices=("reconfiguration", "async-detach", "exit-attached"),
+        default="reconfiguration",
+    )
+    args = parser.parse_args()
+
+    if args.child:
+        if not args.kernels or not args.sync_dir:
+            parser.error("--child requires --kernels and --sync-dir")
+        return _child(args)
+
+    for name in ("rocattach", "kernels", "tool", "output_dir"):
+        if not getattr(args, name):
+            parser.error(f"--{name.replace('_', '-')} is required")
+
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for path in _output_files(output_dir):
+        path.unlink()
+
+    rocattach = _load_rocattach(args.rocattach)
+    if args.scenario == "async-detach":
+        return _run_async_detach(args, output_dir, rocattach)
+    if args.scenario == "exit-attached":
+        return _run_exit_attached(args, output_dir, rocattach)
+    return _run_reconfiguration(args, output_dir, rocattach)
 
 
 if __name__ == "__main__":
