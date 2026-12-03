@@ -3805,12 +3805,15 @@ TEST(GpuVmPipeline, LegacyAtomicBatchPreservesLaneResultsOnRetry) {
       const auto epoch = coherence->current_epoch();
       const uint64_t reads = context.cu->l2()->backing_read_transactions();
       const uint64_t writes = context.cu->l2()->backing_write_transactions();
+      const uint64_t atomics = context.cu->l2()->backing_atomic_transactions();
+      const uint64_t fills = context.cu->l2()->backing_fill_transactions();
       amdgpu::GlobalMemPipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
       EXPECT_EQ(pipeline.issue_deferred(new TestMemoryInstruction(std::move(state)), *context.wf),
                 amdgpu::VmAccessOutcome::Complete);
       if (mask && retry) {
         ASSERT_EQ(context.wf->state(), amdgpu::WfState::VM_RETRY);
         EXPECT_EQ(context.cu->l2()->backing_read_transactions() - reads, 2u);
+        EXPECT_EQ(context.cu->l2()->backing_atomic_transactions() - atomics, 2u);
         EXPECT_EQ(context.cu->l2()->backing_write_transactions() - writes, 2u);
         EXPECT_EQ(context.external->load<uint32_t>(kAddress), kInitial + kSource[0]);
         // Retire the first attempt's snapshot after lane 0 has committed. The
@@ -3833,6 +3836,9 @@ TEST(GpuVmPipeline, LegacyAtomicBatchPreservesLaneResultsOnRetry) {
       const uint32_t attempts = mask ? (retry ? 4u : 3u) : 0u;
       EXPECT_EQ(context.external->atomic_modify_calls, attempts);
       EXPECT_EQ(context.cu->l2()->backing_read_transactions() - reads, attempts);
+      // Atomic attempts, including the lane that got Unavailable, and never fills.
+      EXPECT_EQ(context.cu->l2()->backing_atomic_transactions() - atomics, attempts);
+      EXPECT_EQ(context.cu->l2()->backing_fill_transactions(), fills);
       EXPECT_EQ(context.cu->l2()->backing_write_transactions() - writes, attempts);
     }
   }

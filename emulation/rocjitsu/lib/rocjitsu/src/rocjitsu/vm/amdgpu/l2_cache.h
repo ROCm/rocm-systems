@@ -155,11 +155,14 @@ public:
   uint64_t backing_fill_transactions() const {
     return diagnostic_total(&DiagnosticCounters::backing_fills);
   }
-  /// Reads that bypass the L2: UC accesses and uncacheable or unadmitted lines.
+  /// Reads that bypass the L2: UC accesses and uncacheable or unadmitted lines. Counts attempts:
+  /// send_backing() counts before its transfer, so a retried read counts again
+  /// (try_read_scalar_ram() counts only a completed copy).
   uint64_t backing_uncached_read_transactions() const {
     return diagnostic_total(&DiagnosticCounters::backing_uncached_reads);
   }
-  /// Atomic read-modify-writes performed at the backing memory.
+  /// Atomic read-modify-writes attempted at the backing memory, per operation or lane. A lane
+  /// that gets Unavailable and is retried counts again.
   uint64_t backing_atomic_transactions() const {
     return diagnostic_total(&DiagnosticCounters::backing_atomics);
   }
