@@ -342,14 +342,14 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupedCollectivesGetWorkgroupWindows)
   EXPECT_EQ(3, scene.ScheduleAndFinish());
   scene.ExpectWarpSpeedMode(true);
 
-  // Disjoint ranges, each starting on a workgroup boundary right after the previous one's pad.
-  int end = 0;
-  for (ncclTaskColl const& task : scene.tasks) {
-    EXPECT_EQ(end, task.channelLo);
-    EXPECT_GE(task.channelHi, task.channelLo);
-    end = (task.channelHi / 4 + 1) * 4;
+  // Traffic-sized windows of 11, 15 and 30 workgroups; the last collective leaves one pad channel.
+  int const lo[] = {0, 44, 104};
+  int const hi[] = {43, 103, 222};
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(lo[i], scene.tasks[i].channelLo);
+    EXPECT_EQ(hi[i], scene.tasks[i].channelHi);
   }
-  EXPECT_EQ(224, end);
+  int const end = 224;
   // Hole-free mask over the padded ranges, one work batch per masked channel.
   for (int c = 0; c < MAXCHANNELS; ++c) {
     EXPECT_EQ(c < end, ((scene.bp.p()->channelMask.masks[c / 64] >> (c % 64)) & 1) != 0) << c;
