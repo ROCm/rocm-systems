@@ -25,6 +25,15 @@ Do not substitute one metric for another. For example, lazy allocation may
 improve process wall time and RSS without changing instruction-handler
 throughput.
 
+A PCI GPU model that maps its video memory aperture allocates an aperture page
+on the first touch by either side, read or write, so a read sweep of untouched
+video memory shows up as minor faults and as shared resident memory
+(`RssShmem`), up to the aperture size; see
+[memory backing](memory-backing.md). A store that maps nothing, which is all a
+host other than x86-64 has, reads a hole without allocating it. Peak RSS and
+fault counts are therefore not like-for-like between a build that maps the
+aperture and one that does not, or between x86-64 and another host.
+
 ### Instruction execution failures
 
 With tests enabled, `ExecutionDispatchBenchmark` measures the CU execution API
@@ -480,11 +489,15 @@ python3 scripts/bench-vfio-user.py \
 ```
 
 Each `--variant` starts its own server; the first one is the baseline of the
-`vs first` column. Besides `bin=`, a variant can set `config=`,
+`vs first` column. When the first variant does not complete its throughput
+measurements, the column shows `-` for every other variant; none of them takes its place.
+Besides `bin=`, a variant can set `config=`,
 `cfg=dotted.path=JSON` (applied to a copy of the config, for example
 `cfg=cpu_dispatch_threads=1`), `env=NAME=VALUE`, `arg=FLAG`, `cpus=LIST`
 (affinity through `taskset`) and `target=GPU`. Without `--variant` the script
 runs `build/tools/rocjitsu/rocjitsu` from the source tree.
+`--count-syscalls` preloads a counter into each server, in front of any
+`LD_PRELOAD` the variant or the caller's environment already sets.
 
 The script compares kernel output with models it carries, at two points:
 
@@ -509,7 +522,11 @@ status 0 otherwise:
   seconds while a reply was due; the limit is the same whether the client
   sleeps or spins for the reply. The MES
   did not complete a command within 10 seconds, or a dispatch did not complete
-  within `--timeout`.
+  within `--timeout`. A dispatch of the interrupt-driven latency series
+  completed, but the interrupt for it did not arrive within `--timeout`. The
+  video memory BAR is smaller than the 16 MiB + 256 KiB the script places its
+  tables and input buffer in, which with a power-of-two
+  `vm.gpu.pci.vram_aperture_bytes` means an aperture below 32 MiB.
 - The server ended badly once the variant was done with it. The script closes
   its connection and sends SIGTERM, and expects exit status 0. A non-zero
   status, death by a signal the script did not send, and a server that is
@@ -594,6 +611,14 @@ pair first to find the noise floor, repeat the invocation with the variant
 order swapped, and report medians over several invocations. On a shared host,
 [reserve CPUs](#reserve-cpus-with-systemd) and pin each server with `cpus=`;
 the client spins on one more CPU while it waits for a dispatch.
+
+The polled and posted-doorbell latencies end when the client, spinning, sees
+the dispatch's completion signal cleared. The interrupt-driven one (`via IRQ`)
+ends when the client, asleep on the MSI-X eventfd, has been woken and has
+found the interrupt ring entry of that dispatch: each packet's signal carries
+its own event id, and the device copies it into the entry. A wake-up that
+brings no such entry belongs to another dispatch and is not counted, so the
+figure includes the device's interrupt delivery and the client's wake-up.
 
 Two CTest entries cover the script. `VfioUserBenchUnitTest` tests it against
 fakes and needs no server. `RocjitsuVfioUserBenchVerify` runs `--verify-only`

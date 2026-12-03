@@ -105,6 +105,12 @@ FRAME_PAGE_TABLE_ROOT, FRAME_DOORBELL, FRAME_MQD_ADDRESS = 2, 18, 20
 FRAME_WRITE_POINTER_ADDRESS, FRAME_QUEUE_TYPE, FRAME_STATUS_ADDRESS = 22, 28, 38
 MQD_RING_BASE_LO, MQD_RING_BASE_HI, MQD_DOORBELL = 136, 137, 143
 
+# Interrupt ring entry: the PASID is in the low half of dword 3, and dword 4
+# is the event id of the signal that completed.
+IH_ENTRY = struct.Struct("<8I")
+IH_ENTRY_PASID, IH_ENTRY_EVENT_ID = 3, 4
+IH_CLIENT_GFX, IH_SOURCE_SIGNAL = 20, 181
+
 PROCESS_BYTES = 3 << 20
 VRAM_BYTES = BENCH.VRAM_DATA + BENCH.MEM_WORDS * 4
 
@@ -275,6 +281,7 @@ class FakeDevice:
         self.doorbells: list[tuple[int, int, bool]] = []
         self.mes_frames: list[bytes] = []
         self.largest_trapped_vram_write = 0
+        self.ih_write_pointer = 0
 
     def close(self) -> None:
         if self.guest is not None:
@@ -354,6 +361,50 @@ class FakeDevice:
             raise TranslationFault(f"{address:#x} does not map guest RAM")
         return self.bus_to_guest_offset((entry & PTE_ADDRESS_MASK) | (address % PAGE))
 
+    def deliver_interrupt(
+        self,
+        event_id: int,
+        pasid: int = BENCH.PASID,
+        entry: bool = True,
+        vector: bool = True,
+    ) -> None:
+        """Report a completion as the device does.
+
+        It adds an entry to the interrupt ring the client programmed,
+        publishes the write pointer where the client asked for it and then
+        raises the vector. `entry` and `vector` leave one of the two out.
+        """
+        assert self.guest is not None
+        registers = self.registers
+        if entry:
+            ring = joined_address(
+                registers[BENCH.IH_BASE_HI], registers[BENCH.IH_BASE], 8
+            )
+            published = joined_address(
+                registers[BENCH.IH_WPTR_ADDR_HI], registers[BENCH.IH_WPTR_ADDR_LO]
+            )
+            # The control register holds the ring size as a power of two dwords.
+            ring_bytes = 4 << ((registers[BENCH.IH_CONTROL] >> 1) & 0x1F)
+            words = [0] * 8
+            words[0] = IH_CLIENT_GFX | (IH_SOURCE_SIGNAL << 8)
+            words[IH_ENTRY_PASID] = pasid
+            words[IH_ENTRY_EVENT_ID] = event_id
+            IH_ENTRY.pack_into(
+                self.guest,
+                self.bus_to_guest_offset(ring) + self.ih_write_pointer,
+                *words,
+            )
+            self.ih_write_pointer = (self.ih_write_pointer + IH_ENTRY.size) % ring_bytes
+            struct.pack_into(
+                "<I",
+                self.guest,
+                self.bus_to_guest_offset(published),
+                self.ih_write_pointer,
+            )
+        if vector:
+            for _, trigger in self.irqs:
+                os.eventfd_write(trigger, 1)
+
     def queue_registration(self) -> QueueRegistration:
         frame = self.mes_frames[-1]
         return QueueRegistration(
@@ -394,9 +445,12 @@ class ExecutingDevice(FakeDevice):
 
     It reaches each packet through the MQD and the process page tables, reads
     the kernarg the client wrote and writes each work item's result through the
-    output pointer, then clears the completion signal. A kernel is recognised
-    by the code entry offset in the descriptor the packet points at. `spoil`
-    lets a test change a result, or withhold it by returning None.
+    output pointer, then clears the completion signal and reports the
+    completion with an interrupt that carries the signal's event id. A kernel
+    is recognised by the code entry offset in the descriptor the packet points
+    at. `spoil` lets a test change a result, or withhold it by returning None.
+    `interrupt` holds what deliver_interrupt() is given besides the event id,
+    and `event_ids` every event id the device was handed.
 
     The results are those of the script's own kernel models, so tests built on
     this check how the script drives and reads a device, not the models.
@@ -412,6 +466,8 @@ class ExecutingDevice(FakeDevice):
         super().__init__(mappable_vram)
         self.code_entries = code_entries
         self.completes_dispatches = True
+        self.interrupt: dict[str, object] = {}
+        self.event_ids: list[int] = []
         self.completed = 0
         self.dispatches: list[Dispatch] = []
         self.spoil: Callable[[str, int, float], float | None] | None = None
@@ -479,8 +535,9 @@ class ExecutingDevice(FakeDevice):
             signal_offset = self.process_to_guest_offset(root, packet.completion_signal)
             struct.pack_into("<q", self.guest, signal_offset + BENCH.SIGNAL_VALUE, 0)
             self.completed += 1
-        for _, trigger in self.irqs:
-            os.eventfd_write(trigger, 1)
+            event_id = read_u32(self.guest, signal_offset + BENCH.SIGNAL_EVENT_ID)
+            self.event_ids.append(event_id)
+            self.deliver_interrupt(event_id, **self.interrupt)
 
     def _execute(self, root: int, packet: DispatchPacket) -> None:
         assert self.guest is not None
@@ -2112,6 +2169,25 @@ class DeviceDispatchTest(DeviceTestCase):
         signals = {self.packet(slot).completion_signal for slot in slots}
         self.assertEqual(len(signals), 3)
 
+    def test_each_packet_signal_carries_its_own_event_id_and_no_mailbox(self) -> None:
+        kernel = self.code.kernels["noop"]
+        # More packets than the queue holds, so that slots are reused.
+        count = BENCH.AQL_PACKETS + 3
+        event_ids = []
+
+        for _ in range(count):
+            slot = self.device.enqueue(kernel, BENCH.WORKGROUP, b"")
+            signal = self.guest_offset(self.packet(slot).completion_signal)
+            # amd_signal_t: kind, value, event mailbox pointer, event id.
+            _, value, mailbox, event_id = struct.unpack_from(
+                "<qqQI", self.fake.guest, signal
+            )
+            self.assertEqual((value, mailbox), (1, 0))
+            event_ids.append(event_id)
+
+        self.assertNotIn(0, event_ids)
+        self.assertEqual(len(set(event_ids)), count)
+
     def test_posted_doorbells_are_sent_without_waiting_for_a_reply(self) -> None:
         self.device.posted_doorbells = True
         self.device.enqueue(self.code.kernels["noop"], BENCH.WORKGROUP, b"")
@@ -2429,6 +2505,151 @@ class ExecutingDeviceTestCase(unittest.TestCase):
         return self.bench.verify(self.GRID, self.ITERATIONS)
 
 
+class InterruptWaitTest(ExecutingDeviceTestCase):
+    """The interrupt-driven wait, on a device that reports completions as the model does."""
+
+    def noop(self) -> tuple[BENCH.Kernel, bytes]:
+        return self.code.kernels["noop"], self.bench.args(0)
+
+    def run_with_interrupt(self, timeout: float = 0.05) -> float:
+        kernel, arguments = self.noop()
+        return self.device.run(
+            kernel, BENCH.WORKGROUP, arguments, timeout, self.server, irq=True
+        )
+
+    def pending_notifications(self) -> int:
+        try:
+            return os.eventfd_read(self.device.irq)
+        except BlockingIOError:
+            return 0
+
+    def test_every_sample_consumes_the_interrupt_of_its_own_dispatch(self) -> None:
+        summary = self.bench.dispatch_latency(5, irq=True)
+
+        self.assertEqual(set(summary), {"median_us", "p99_us", "min_us"})
+        self.assertEqual(len(self.fake.dispatches), 5)
+        self.assertEqual(len(set(self.fake.event_ids)), 5)
+        self.assertNotIn(0, self.fake.event_ids)
+        self.assertEqual(self.pending_notifications(), 0)
+
+    def test_completion_without_a_vector_fails_the_series(self) -> None:
+        # The signal is cleared and the ring entry written, but nothing is raised.
+        self.fake.interrupt = {"vector": False}
+        self.bench.timeout = 0.05
+        start = time.monotonic()
+
+        with self.assertRaisesRegex(
+            BENCH.HarnessError,
+            "completed but no completion interrupt for it arrived in 0.05s; "
+            "see server.log",
+        ):
+            self.bench.dispatch_latency(3, irq=True)
+
+        self.assertEqual(len(self.fake.dispatches), 1)
+        self.assertLess(time.monotonic() - start, 5.0)
+
+    def test_interrupts_left_by_polled_dispatches_are_not_taken_for_this_one(
+        self,
+    ) -> None:
+        self.bench.dispatch_latency(3)
+        self.fake.interrupt = {"entry": False, "vector": False}
+
+        with self.assertRaisesRegex(
+            BENCH.HarnessError, "no completion interrupt for it arrived"
+        ):
+            self.run_with_interrupt()
+
+        # The wait woke on what the polled dispatches left and found nothing in it.
+        self.assertEqual(self.pending_notifications(), 0)
+
+    def test_vector_without_a_matching_ring_entry_is_not_accepted(self) -> None:
+        for interrupt in ({"entry": False}, {"pasid": BENCH.PASID + 1}):
+            with self.subTest(interrupt=interrupt):
+                self.fake.interrupt = interrupt
+
+                with self.assertRaisesRegex(
+                    BENCH.HarnessError, "no completion interrupt for it arrived"
+                ):
+                    self.run_with_interrupt()
+
+    def test_interrupt_of_an_earlier_dispatch_does_not_complete_the_wait(self) -> None:
+        self.fake.completes_dispatches = False
+        kernel, arguments = self.noop()
+        slot = self.device.enqueue(kernel, BENCH.WORKGROUP, arguments)
+        self.device.kick()
+        signal = self.device.signal_off + slot * BENCH.SIGNAL_BYTES
+        event_id = self.device.get(signal + BENCH.SIGNAL_EVENT_ID, "<I")
+
+        def complete_with_the_interrupt_of_another_dispatch() -> None:
+            self.device.put(signal + BENCH.SIGNAL_VALUE, "<q", 0)
+            self.fake.deliver_interrupt(event_id + 1)
+
+        steps = [
+            complete_with_the_interrupt_of_another_dispatch,
+            lambda: self.fake.deliver_interrupt(event_id),
+        ]
+        select = BENCH.select.select
+        sleeps = []
+
+        def device_acts_then_select(*arguments: object) -> object:
+            sleeps.append(arguments)
+            if steps:
+                steps.pop(0)()
+            return select(*arguments)
+
+        with mock.patch.object(
+            BENCH.select, "select", side_effect=device_acts_then_select
+        ):
+            self.device.wait(slot, 1.0, self.server, irq=True)
+
+        self.assertEqual(len(sleeps), 2)
+        self.assertEqual(self.pending_notifications(), 0)
+
+    def test_ring_that_wrapped_under_polled_dispatches_is_still_followed(self) -> None:
+        entries = BENCH.IH_RING_BYTES // BENCH.IH_ENTRY_BYTES
+        self.bench.dispatch_latency(entries + 5)
+
+        self.bench.dispatch_latency(3, irq=True)
+
+        self.assertEqual(self.fake.ih_write_pointer, 8 * BENCH.IH_ENTRY_BYTES)
+        self.assertEqual(self.device.ih_rptr, self.fake.ih_write_pointer)
+        self.assertEqual(self.pending_notifications(), 0)
+
+    def test_interrupt_in_the_last_ring_slot_is_found_after_a_full_lap(self) -> None:
+        # The polled dispatches leave the device one entry short of a full lap,
+        # so the timed dispatch's entry fills the last slot and the published
+        # write pointer returns to where an unsynchronised reader still stands.
+        entries = BENCH.IH_RING_BYTES // BENCH.IH_ENTRY_BYTES
+        self.bench.dispatch_latency(entries - 1)
+
+        self.bench.dispatch_latency(1, irq=True)
+
+        self.assertEqual(self.fake.ih_write_pointer, 0)
+        self.assertEqual(self.device.ih_rptr, 0)
+        self.assertEqual(self.pending_notifications(), 0)
+
+    def test_overflow_flag_on_the_published_write_pointer_is_not_an_offset(
+        self,
+    ) -> None:
+        self.device.put(BENCH.SYS_IH_WPTR, "<I", 3 * BENCH.IH_ENTRY_BYTES | 1)
+        self.assertEqual(self.device._ih_write_pointer(), 3 * BENCH.IH_ENTRY_BYTES)
+        self.device.put(BENCH.SYS_IH_WPTR, "<I", 0)
+        deliver = self.fake.deliver_interrupt
+
+        def deliver_and_flag_overflow(*arguments: object, **options: object) -> None:
+            deliver(*arguments, **options, vector=False)
+            published = self.device.get(BENCH.SYS_IH_WPTR, "<I")
+            self.device.put(BENCH.SYS_IH_WPTR, "<I", published | 1)
+            deliver(0, entry=False)
+
+        with mock.patch.object(
+            self.fake, "deliver_interrupt", side_effect=deliver_and_flag_overflow
+        ):
+            self.bench.dispatch_latency(2, irq=True)
+
+        self.assertEqual(self.device.ih_rptr, 2 * BENCH.IH_ENTRY_BYTES)
+
+
 class VerifyTest(ExecutingDeviceTestCase):
     def test_every_kernel_of_a_correct_device_is_ok(self) -> None:
         verdicts = self.verify()
@@ -2704,6 +2925,65 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.config.read_text(), original)
         self.assertEqual(server.log, self.workdir / "sized.log")
 
+    def preload_given_to_the_server(
+        self, text: str, shim: str
+    ) -> tuple[str | None, bool]:
+        """LD_PRELOAD the server is started with, and whether it is told to count.
+
+        The list is recorded and then withheld, so nothing is preloaded here.
+        """
+        seen = []
+        popen = subprocess.Popen
+
+        def recording_popen(*arguments: object, **options: object) -> subprocess.Popen:
+            env = dict(options.pop("env"))
+            seen.append(
+                (env.pop("LD_PRELOAD", None), "RJ_BENCH_SYSCALL_COUNTERS" in env)
+            )
+            return popen(*arguments, env=env, **options)
+
+        with mock.patch.object(BENCH.subprocess, "Popen", side_effect=recording_popen):
+            server = BENCH.Server(self.variant(text), self.workdir, shim)
+        self.addCleanup(server.stop)
+        (started,) = seen
+        return started
+
+    def test_counter_shim_is_put_in_front_of_each_variants_own_preloads(self) -> None:
+        for name, library in (("a", "/x/liba.so"), ("b", "/x/libb.so")):
+            with self.subTest(variant=name):
+                preload = self.preload_given_to_the_server(
+                    f"{name}:env=LD_PRELOAD={library}", "/x/shim.so"
+                )
+
+                self.assertEqual(preload, (f"/x/shim.so:{library}", True))
+
+    def test_counter_shim_keeps_a_preload_inherited_from_the_caller(self) -> None:
+        with mock.patch.dict(os.environ, {"LD_PRELOAD": "/x/inherited.so"}):
+            preload = self.preload_given_to_the_server("plain", "/x/shim.so")
+
+        self.assertEqual(preload, ("/x/shim.so:/x/inherited.so", True))
+
+    def test_preload_list_may_be_separated_by_spaces_or_colons(self) -> None:
+        preload = self.preload_given_to_the_server(
+            "mixed:env=LD_PRELOAD=/x/a.so /x/b.so::/x/c.so", "/x/shim.so"
+        )
+
+        self.assertEqual(preload, ("/x/shim.so:/x/a.so:/x/b.so:/x/c.so", True))
+
+    def test_counter_shim_alone_is_the_whole_preload_list(self) -> None:
+        with mock.patch.dict(os.environ):
+            os.environ.pop("LD_PRELOAD", None)
+            preload = self.preload_given_to_the_server("plain", "/x/shim.so")
+
+        self.assertEqual(preload, ("/x/shim.so", True))
+
+    def test_preloads_are_left_alone_when_nothing_is_counted(self) -> None:
+        preload = self.preload_given_to_the_server(
+            "own:env=LD_PRELOAD=/x/a.so /x/b.so", ""
+        )
+
+        self.assertEqual(preload, ("/x/a.so /x/b.so", False))
+
     def test_server_that_exits_without_signalling_readiness_is_an_error(self) -> None:
         with self.assertRaisesRegex(BENCH.HarnessError, "did not become ready"):
             BENCH.Server(self.variant("silent", ready="0"), self.workdir)
@@ -2849,6 +3129,14 @@ class ServerTest(unittest.TestCase):
 
         with self.assertRaisesRegex(BENCH.HarnessError, "base.json is not valid JSON"):
             BENCH.Server(self.variant("broken:cfg=vm.gpu.count=4"), self.workdir)
+
+        self.assertFalse(self.record.exists())
+
+    def test_config_that_is_not_text_is_reported_by_name(self) -> None:
+        self.config.write_bytes(b'{"name": "\xff\xfe"}')
+
+        with self.assertRaisesRegex(BENCH.HarnessError, "base.json is not valid JSON"):
+            BENCH.Server(self.variant("binary:cfg=vm.gpu.count=4"), self.workdir)
 
         self.assertFalse(self.record.exists())
 
@@ -3005,6 +3293,53 @@ class PrintReportTest(unittest.TestCase):
         )
         self.assertEqual(len(tables["Transport"]), 2)
         self.assertEqual(len(tables["Throughput (best of repeats)"]), 2)
+
+    def test_failed_first_variant_leaves_the_ratio_unavailable(self) -> None:
+        failed = {
+            "variant": "base",
+            "target": "gfx1250",
+            "wave_lanes": 32,
+            "error": "server did not become ready",
+        }
+        results = [failed, variant_result("a", 2e6), variant_result("b", 4e6)]
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            BENCH.print_report(results)
+        tables = self.report(results)
+
+        header, a, b = tables["Throughput (best of repeats)"]
+        ratio = header.index("vs first")
+        # No later variant becomes the denominator.
+        self.assertEqual((a[0], a[ratio]), ("a", "-"))
+        self.assertEqual((b[0], b[ratio]), ("b", "-"))
+        self.assertEqual(b[header.index("M lane-iters/s")], "4.00")
+        self.assertEqual(tables["Verify"][1][0], "base")
+        self.assertEqual(tables["Verify"][1][-1], "server did not become ready")
+        self.assertEqual([row[0] for row in tables["Transport"][1:]], ["a", "b"])
+        _, _, throughput = output.getvalue().partition("## Throughput")
+        self.assertIn(
+            "`vs first` is unavailable: base has no throughput measurement.",
+            throughput.splitlines(),
+        )
+
+    def test_ratio_is_explained_only_when_it_is_unavailable(self) -> None:
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            BENCH.print_report([variant_result("base", 1e6), variant_result("a", 2e6)])
+
+        self.assertNotIn("unavailable", output.getvalue())
+
+    def test_kernel_the_first_variant_did_not_time_has_no_ratio(self) -> None:
+        other = variant_result("other", 2e6)
+        other["throughput"].append({**other["throughput"][0], "grid": 4096})
+
+        tables = self.report([variant_result("base", 1e6), other])
+
+        header, _, same, extra = tables["Throughput (best of repeats)"]
+        ratio = header.index("vs first")
+        self.assertEqual((same[ratio], extra[ratio]), ("2.00x", "-"))
 
     def test_verify_only_run_prints_just_the_verify_table(self) -> None:
         verified = {
@@ -3350,6 +3685,74 @@ class RunVariantTest(RunVariantTestCase):
 
         self.assertTrue(self.servers[0].stopped)
         self.assertTrue(self.fake.closed)
+
+
+class MissingInterruptTest(RunVariantTestCase):
+    def test_server_that_raises_no_completion_interrupt_fails_the_variant(self) -> None:
+        self.options.verify_only = False
+        self.options.timeout = 0.05
+        self.fake.interrupt = {"vector": False}
+
+        result = self.run_variant()
+
+        self.assertIn("no completion interrupt for it arrived", result["error"])
+        self.assertIn("noop_dispatch", result)
+        self.assertNotIn("noop_dispatch_irq", result)
+        self.assertNotIn("throughput", result)
+        self.assertTrue(self.servers[0].stopped)
+
+
+class SmallApertureTest(RunVariantTestCase):
+    def shrink_vram_bar(self, size: int) -> None:
+        small = mmap.mmap(-1, size)
+        self.addCleanup(small.close)
+        self.fake.vram.close()
+        self.fake.vram = small
+        self.patch(
+            self.fake,
+            "REGION_BYTES",
+            {**ExecutingDevice.REGION_BYTES, BENCH.BAR_VRAM: size},
+        )
+
+    def test_bar_too_small_for_the_benchmark_fails_only_the_variant(self) -> None:
+        needed = BENCH.VRAM_DATA + BENCH.MEM_WORDS * 4
+        # 16 MiB ends where the input buffer starts; 64 KiB ends below the
+        # page tables.
+        for size, mappable in (
+            (BENCH.VRAM_DATA, True),
+            (64 << 10, True),
+            (needed - 1, True),
+            (BENCH.VRAM_DATA, False),
+        ):
+            with self.subTest(size=size, mappable=mappable):
+                self.shrink_vram_bar(size)
+                self.fake.mappable_vram = mappable
+
+                result = self.run_variant()
+
+                self.assertEqual(
+                    result["error"],
+                    f"the video memory BAR is {size} bytes and the benchmark needs "
+                    f"{needed}; raise vm.gpu.pci.vram_aperture_bytes",
+                )
+                self.assertEqual(result["bar_bytes"][BENCH.BAR_VRAM], size)
+                self.assertNotIn("verify", result)
+                self.assertEqual(result["server_exit"], 0)
+                self.assertTrue(self.servers[-1].stopped)
+                # Nothing was written to the device.
+                self.assertEqual(self.fake.registers, {})
+                self.assertEqual(self.fake.largest_trapped_vram_write, 0)
+
+    def test_bar_that_just_holds_the_input_buffer_is_enough(self) -> None:
+        self.assertEqual(
+            ExecutingDevice.REGION_BYTES[BENCH.BAR_VRAM],
+            BENCH.VRAM_DATA + BENCH.MEM_WORDS * 4,
+        )
+
+        result = self.run_variant()
+
+        self.assertNotIn("error", result)
+        self.assertEqual(set(result["verify"].values()), {"ok"})
 
 
 class FinalStatusTest(RunVariantTestCase):

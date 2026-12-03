@@ -115,6 +115,9 @@ IH_CONTROL, IH_BASE, IH_BASE_HI, IH_WPTR_ADDR_HI, IH_WPTR_ADDR_LO = (
     0x4498,
 )
 IH_RING_ENABLE, IH_INTERRUPT_ENABLE, IH_BUS_ADDRESS = 1 << 0, 1 << 17, 2 << 28
+IH_RING_SIZE_LOG2 = 10  # in dwords
+IH_RING_BYTES = 4 << IH_RING_SIZE_LOG2
+IH_ENTRY_BYTES = 32
 
 MES_DOORBELL = 0x60
 MES_FRAME_DWORDS = 64
@@ -131,7 +134,7 @@ MQD_AQL = 0x0800_0000
 # amd_queue_t / amd_signal_t / kernel_descriptor_t offsets (hsa headers).
 Q_BASE_ADDRESS, Q_SIZE, Q_WRITE_ID, Q_READ_ID = 8, 24, 56, 128
 Q_READ_ID_OFFSET_FIELD, Q_PROPERTIES = 136, 180
-SIGNAL_BYTES, SIGNAL_VALUE = 64, 8
+SIGNAL_BYTES, SIGNAL_VALUE, SIGNAL_EVENT_ID = 64, 8, 24
 KD_GROUP_SEGMENT, KD_PRIVATE_SEGMENT, KD_KERNARG_SIZE = 0, 4, 8
 KD_CODE_PROPERTIES, KD_ENABLE_WAVEFRONT_SIZE32 = 56, 1 << 10
 
@@ -584,6 +587,7 @@ class Device:
         self.posted_doorbells = False
         self.mes_wptr = 0
         self.write_id = 0
+        self.ih_rptr = 0
         self.irq = -1
         self.vram: mmap.mmap | None = None
         self.fd = os.memfd_create("rj-bench-guest-ram", os.MFD_CLOEXEC)
@@ -661,7 +665,10 @@ class Device:
         self.reg_write_at(IH_WPTR_ADDR_HI, (wptr >> 32) & 0xFFFF)
         self.reg_write_at(
             IH_CONTROL,
-            (10 << 1) | IH_RING_ENABLE | IH_INTERRUPT_ENABLE | IH_BUS_ADDRESS,
+            (IH_RING_SIZE_LOG2 << 1)
+            | IH_RING_ENABLE
+            | IH_INTERRUPT_ENABLE
+            | IH_BUS_ADDRESS,
         )
 
     def _program_gart_and_mes(self) -> None:
@@ -785,6 +792,10 @@ class Device:
         signal_off = self.signal_off + slot * SIGNAL_BYTES
         self.mem[signal_off : signal_off + SIGNAL_BYTES] = bytes(SIGNAL_BYTES)
         self.put(signal_off + SIGNAL_VALUE, "<q", 1)
+        # The device copies the event id into the interrupt ring entry it
+        # writes for this packet, which is what ties an interrupt to it. The
+        # id is never zero and does not repeat within the ring.
+        self.put(signal_off + SIGNAL_EVENT_ID, "<I", self.write_id % U32 + 1)
         kd = self.code_off + kernel.kd_offset
         header = 2 | (1 << 8) | (2 << 9) | (2 << 11)
         packet = struct.pack(
@@ -808,21 +819,51 @@ class Device:
             BAR_DOORBELL, AQL_DOORBELL, value, posted=self.posted_doorbells
         )
 
+    def _ih_write_pointer(self) -> int:
+        """Ring offset of the entry the device writes next, as it last published it."""
+        # The published value also carries an overflow flag in its low bits.
+        return self.get(SYS_IH_WPTR, "<I") & (IH_RING_BYTES - IH_ENTRY_BYTES)
+
+    def _take_interrupt(self, event_id: int) -> bool:
+        """Read the interrupt ring up to the published write pointer.
+
+        Returns whether one of the entries is the completion of the dispatch
+        whose signal carries `event_id`.
+        """
+        write_pointer, found = self._ih_write_pointer(), False
+        while self.ih_rptr != write_pointer:
+            words = struct.unpack_from("<8I", self.mem, SYS_IH_RING + self.ih_rptr)
+            self.ih_rptr = (self.ih_rptr + IH_ENTRY_BYTES) % IH_RING_BYTES
+            found |= words[3] & 0xFFFF == PASID and words[4] == event_id
+        return found
+
     def wait(
         self, slot: int, timeout: float, server: "Server", irq: bool = False
     ) -> None:
-        value = self.signal_off + slot * SIGNAL_BYTES + SIGNAL_VALUE
+        signal_off = self.signal_off + slot * SIGNAL_BYTES
+        value = signal_off + SIGNAL_VALUE
         unpack, mem = struct.unpack_from, self.mem
         deadline = time.monotonic() + timeout
-        while irq and unpack("<q", mem, value)[0] != 0:
-            # Interrupts that complete nothing must not extend the wait.
+        event_id = unpack("<I", mem, signal_off + SIGNAL_EVENT_ID)[0]
+        # The device clears the signal before it raises the vector, and every
+        # dispatch raises one whether or not anything waits for it. Only the
+        # ring entry for this dispatch shows that its interrupt arrived.
+        while irq:
+            # Interrupts for other dispatches must not extend the wait.
             if time.monotonic() > deadline:
+                if unpack("<q", mem, value)[0] == 0:
+                    raise HarnessError(
+                        "dispatch completed but no completion interrupt for it "
+                        f"arrived in {timeout:g}s; see {server.log}"
+                    )
                 raise HarnessError(
                     f"dispatch did not complete in {timeout:g}s; see {server.log}"
                 )
             # Sleep until the device raises its vector, as a driver would.
             if select.select([self.irq], [], [], min(1.0, timeout))[0]:
                 os.eventfd_read(self.irq)
+                if self._take_interrupt(event_id):
+                    break
             elif server.process.poll() is not None:
                 raise HarnessError(f"no completion interrupt arrived; see {server.log}")
         spins = 0
@@ -848,6 +889,10 @@ class Device:
         irq: bool = False,
     ) -> float:
         slot = self.enqueue(kernel, grid, args)
+        if irq:
+            # Nothing reads the ring between interrupt-driven dispatches, and
+            # it wraps: start from what the device has published so far.
+            self.ih_rptr = self._ih_write_pointer()
         start = time.perf_counter_ns()
         self.kick()
         self.wait(slot, timeout, server, irq)
@@ -1002,7 +1047,8 @@ def override_config(path: str, overrides: dict[str, object]) -> dict:
     """The JSON config at `path` with each dotted-path override applied."""
     try:
         document = json.loads(Path(path).read_text())
-    except json.JSONDecodeError as error:
+    except ValueError as error:
+        # Text that is not UTF-8 fails before the JSON parser sees it.
         raise HarnessError(f"{path} is not valid JSON: {error}") from error
     if not isinstance(document, dict):
         raise HarnessError(f"{path} does not hold a JSON object")
@@ -1053,7 +1099,13 @@ class Server:
             counters.write_bytes(bytes(PAGE))
             with open(counters, "r+b") as file:
                 self.counters = mmap.mmap(file.fileno(), PAGE)
-            env |= {"LD_PRELOAD": shim, "RJ_BENCH_SYSCALL_COUNTERS": str(counters)}
+            # ld.so takes a list separated by colons or spaces. The shim goes
+            # first so that it counts whatever the other libraries define.
+            preload = [shim, *env.get("LD_PRELOAD", "").replace(":", " ").split()]
+            env |= {
+                "LD_PRELOAD": ":".join(preload),
+                "RJ_BENCH_SYSCALL_COUNTERS": str(counters),
+            }
         config = variant.config
         if variant.cfg:
             document = override_config(config, variant.cfg)
@@ -1606,10 +1658,18 @@ def run_variant(
             bar: client.region_size(bar)
             for bar in (BAR_VRAM, BAR_DOORBELL, BAR_REGISTERS)
         }
+        result["bar_bytes"] = bars
+        # The input buffer is the highest thing the client places in VRAM; the
+        # page tables sit below it.
+        needed = VRAM_DATA + MEM_WORDS * 4
+        if bars[BAR_VRAM] < needed:
+            raise HarnessError(
+                f"the video memory BAR is {bars[BAR_VRAM]} bytes and the benchmark "
+                f"needs {needed}; raise vm.gpu.pci.vram_aperture_bytes"
+            )
         device = Device(client, options.memory_mib << 20)
         device.load(code)
         bench = Bench(device, server, code, options.timeout)
-        result["bar_bytes"] = bars
         result["verify"] = bench.verify()
         if not options.verify_only:
             result["mmio_read"] = bench.mmio_latency(options.latency_samples)
@@ -1668,6 +1728,7 @@ def print_report(results: list[dict]) -> None:
             + " | ".join(verify.get(name, "-") for name in BENCHMARKS)
             + f" | {result.get('error') or result.get('server_fault', '')} |"
         )
+    first = results[0]
     results = [result for result in results if "throughput" in result]
     if not results:
         return
@@ -1704,6 +1765,12 @@ def print_report(results: list[dict]) -> None:
             + " |"
         )
     print("\n## Throughput (best of repeats)\n")
+    if "throughput" not in first:
+        # No other variant stands in for the one the ratios were asked against.
+        print(
+            f"`vs first` is unavailable: {first['variant']} has no throughput "
+            "measurement.\n"
+        )
     print(
         "| variant | target | kernel | grid | iters | seconds | M lane-iters/s | loop insts | "
         "M wave-insts/s | vs first | server cores | sys time | runq wait | vol cs/s | "
@@ -1712,21 +1779,19 @@ def print_report(results: list[dict]) -> None:
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     baseline = {
         (timing["kernel"], timing["grid"]): timing["lane_iters_per_s"]
-        for timing in results[0]["throughput"]
+        for timing in first.get("throughput", [])
     }
     for result in results:
         for timing in result["throughput"]:
-            ratio = (
-                timing["lane_iters_per_s"]
-                / baseline[(timing["kernel"], timing["grid"])]
-            )
+            rate = baseline.get((timing["kernel"], timing["grid"]))
+            ratio = "-" if rate is None else f"{timing['lane_iters_per_s'] / rate:.2f}x"
             print(
                 f"| {result['variant']} | {result['target']} | "
                 f"{timing['kernel']} | {timing['grid']} | {timing['iters']} | "
                 f"{timing['best_s']:.3f} | "
                 f"{timing['lane_iters_per_s'] / 1e6:.2f} | "
                 f"{timing['loop_insts']} | "
-                f"{timing['wave_insts_per_s'] / 1e6:.2f} | {ratio:.2f}x | "
+                f"{timing['wave_insts_per_s'] / 1e6:.2f} | {ratio} | "
                 f"{timing['server_cores']:.2f} | "
                 f"{timing['server_sys_share']:.0%} | "
                 f"{timing['runq_wait_share']:.0%} | "
