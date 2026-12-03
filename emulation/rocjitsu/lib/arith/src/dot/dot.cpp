@@ -197,7 +197,22 @@ int dot_gfx1030(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, 
     return RJ_ARITH_SUCCESS;
   }
 
-  if (!rocjitsu::arith::is_exact(flags)) {
+  if (rocjitsu::arith::is_exact(flags)) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      rocjitsu::arith::dot2_gfx1030_exact_x86_64_v4(exec_mask, uint32_t(instruction_flags), d[0],
+                                                    a[0], b[0], c[0]);
+      return RJ_ARITH_SUCCESS;
+    }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      rocjitsu::arith::dot2_gfx1030_exact_x86_64_v3(exec_mask, uint32_t(instruction_flags), d[0],
+                                                    a[0], b[0], c[0]);
+      return RJ_ARITH_SUCCESS;
+    }
+#endif
+  } else {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
       rocjitsu::arith::cdna_dot2_x86_64_v4(false, exec_mask, uint32_t(instruction_flags), d[0],

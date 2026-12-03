@@ -267,7 +267,7 @@ status (infinite-precision single-rounded IEEE-754 RNE with full sticky bit,
 FP16 subnormals preserved, subnormal FP32 `C` flushed to zero, exact zero `+0.0`,
 NaN priority `a0 > b0 > a1 > b1 > c` widening/quieting payloads ahead of `0*Inf`
 and `Inf - Inf` -> `0xffc00000`, independent of guest `MODE` and `CLAMP`, across
-scalar; dedicated SIMD is a stacked follow-up); mode 3 returns `UNSUPPORTED_FP_STATUS`. gfx1150
+scalar, AVX2 and AVX-512-v4); mode 3 returns `UNSUPPORTED_FP_STATUS`. gfx1150
 uses the distinct model described below.
 The superseded HostF32 packed-dot and accumulating emitters have no remaining
 production users and are removed.
