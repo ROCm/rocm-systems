@@ -61,7 +61,7 @@ TEST_F(UBR_MultiSegment, Generic)
 
     MSEG_REGISTER(regHandle, buf.vaBase, buf.totalSize);
 
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
 
     ncclResult_t result = ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream());
     ASSERT_MPI_EQ(ncclSuccess, result);
@@ -100,19 +100,8 @@ TEST_F(UBR_MultiSegment, Generic)
     }
 }
 
-/**
- * @brief BEFORE control for the registration-reuse regression.
- *
- * The original test repeated an identical AllReduce while the CE fast path was
- * enabled. Forced CE handles the registered buffer directly, so neither call
- * enters the IPC/NET transport registration cache. This control intentionally
- * recreates that setup and passes only when no transport registration or reuse
- * lookup is logged.
- *
- * Run this test in its own process with RCCL_CE_ALLREDUCE=1,
- * RCCL_FORCE_CE_ALLREDUCE=1, and NCCL_CTA_POLICY=2. The corresponding AFTER
- * test is Generic_Reuse, run with RCCL_CE_ALLREDUCE=0.
- */
+// BEFORE control for Generic_Reuse: forced CE bypasses the transport registration cache.
+// Run alone with RCCL_CE_ALLREDUCE=1, RCCL_FORCE_CE_ALLREDUCE=1 and NCCL_CTA_POLICY=2.
 TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
 {
     if (!validateTestPrerequisites(/*min_processes=*/2)) {
@@ -154,7 +143,7 @@ TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
 
     int rank = commRank();
     int nRanks = commSize();
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
 
     int ceAlgo = -1;
     const bool ceSelected = anyCeAllReduceSelected(sendBuf, recvBuf, count, &ceAlgo);
@@ -246,7 +235,7 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
     int rank = commRank();
     int nRanks = commSize();
     const size_t count = halfSize / sizeof(T);
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
 
     ASSERT_MPI_EQ(
         ncclSuccess,
@@ -335,7 +324,7 @@ TEST_F(UBR_MultiSegment, Generic_Reuse)
      int rank = commRank();
      int nRanks = commSize();
  
-     initSendBuffer<T>(sendBuf, count, rank);
+     ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
  
      ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count,getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream()));
      ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
@@ -673,7 +662,7 @@ TEST_F(UBR_MultiSegment, GenericGraph)
     });
     ASSERT_MPI_NE(wide, nullptr);
 
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
 
     hipGraph_t     graph     = nullptr;
     hipGraphExec_t graphExec = nullptr;
@@ -753,7 +742,7 @@ TEST_F(UBR_MultiSegment, MultiSegmentRegisterOff_SliceSkipsNet)
 
     MSEG_REGISTER(regHandle, buf.vaBase, buf.totalSize);
 
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
                                              getActiveCommunicator(), getActiveStream()));
     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
@@ -815,7 +804,7 @@ TEST_F(UBR_MultiSegment, MultiSegmentRegisterOff_GraphSliceSkipsNet)
     });
     ASSERT_MPI_NE(wide, nullptr);
 
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
 
     hipGraph_t     graph     = nullptr;
     hipGraphExec_t graphExec = nullptr;

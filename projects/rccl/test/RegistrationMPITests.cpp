@@ -63,7 +63,7 @@ TEST_F(UBR_AllReduce, OutOfPlace_MultiNode)
     ASSERT_MPI_NE(sendInfo.handle, nullptr);
     ASSERT_MPI_NE(recvInfo.handle, nullptr);
 
-    initSendBuffer<T>(sendInfo.buffer, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendInfo.buffer, count, rank));
 
     ncclResult_t result = ncclAllReduce(sendInfo.buffer, recvInfo.buffer, count,
                                          getNcclDataType<T>(), ncclSum,
@@ -104,7 +104,7 @@ TEST_F(UBR_AllGather, OutOfPlace_MultiNode)
     ASSERT_MPI_NE(sendInfo.handle, nullptr);
     ASSERT_MPI_NE(recvInfo.handle, nullptr);
 
-    initSendBuffer<T>(sendInfo.buffer, countPerRank, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendInfo.buffer, countPerRank, rank));
 
     ncclResult_t result = ncclAllGather(sendInfo.buffer, recvInfo.buffer, countPerRank,
                                          getNcclDataType<T>(),
@@ -202,7 +202,7 @@ TEST_F(GdrFlush_CuMem, AllGatherUnregistered_MultiNode)
             if (recvBuf) (void)freeDeviceBuffer(recvBuf);
         });
 
-        initSendBuffer<T>(sendBuf, countPerRank, rank);
+        ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, countPerRank, rank));
 
         ncclResult_t result = ncclAllGather(sendBuf, recvBuf, countPerRank,
                                             getNcclDataType<T>(),
@@ -296,7 +296,7 @@ protected:
             recvRegGuard = makeRegHandleGuard(recvH, getActiveCommunicator());
         }
 
-        initSendBuffer<T>(sendBuf, countPerRank, rank);
+        ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, countPerRank, rank));
         ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, recvBytes));
 
         ASSERT_MPI_EQ(ncclSuccess,
@@ -346,7 +346,7 @@ TEST_F(UBR_DirectAllGather, UbrSizeSweep)
 
     for (size_t count : sweepCountsPerRank()) {
         SCOPED_TRACE("countPerRank=" + std::to_string(count));
-        runAllGatherOnce(count, /*registered=*/true);
+        ASSERT_MPI_HELPER(runAllGatherOnce(count, /*registered=*/true));
     }
 
     expectDirectAllGatherRegistered("UbrSizeSweep", /*expectNetReg=*/false);
@@ -362,7 +362,7 @@ TEST_F(UBR_DirectAllGather, UbrSizeSweep_MultiNode)
 
     for (size_t count : sweepCountsPerRank()) {
         SCOPED_TRACE("countPerRank=" + std::to_string(count));
-        runAllGatherOnce(count, /*registered=*/true);
+        ASSERT_MPI_HELPER(runAllGatherOnce(count, /*registered=*/true));
     }
 
     expectDirectAllGatherRegistered("UbrSizeSweep_MultiNode", /*expectNetReg=*/true);
@@ -381,10 +381,10 @@ TEST_F(UBR_DirectAllGather, BaselineVsUbrEquivalence)
     const size_t countPerRank = RegTestConfig::MEDIUM_COUNT;
 
     // BEFORE: unregistered (baseline path).
-    runAllGatherOnce(countPerRank, /*registered=*/false);
+    ASSERT_MPI_HELPER(runAllGatherOnce(countPerRank, /*registered=*/false));
 
     // AFTER: registered (UBR path).
-    runAllGatherOnce(countPerRank, /*registered=*/true);
+    ASSERT_MPI_HELPER(runAllGatherOnce(countPerRank, /*registered=*/true));
 
     expectDirectAllGatherRegistered("BaselineVsUbrEquivalence", /*expectNetReg=*/false);
 }
@@ -419,7 +419,7 @@ TEST_F(UBR_ReduceScatter, OutOfPlace_MultiNode)
     ASSERT_MPI_NE(sendInfo.handle, nullptr);
     ASSERT_MPI_NE(recvInfo.handle, nullptr);
 
-    initSendBuffer<T>(sendInfo.buffer, countPerRank * nRanks, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendInfo.buffer, countPerRank * nRanks, rank));
 
     ncclResult_t result = ncclReduceScatter(sendInfo.buffer, recvInfo.buffer, countPerRank,
                                              getNcclDataType<T>(), ncclSum,
@@ -561,7 +561,7 @@ TEST_F(UBR_SendRecv, RingPattern_MultiNode)
     int sendPeer = (rank + 1) % nRanks;
     int recvPeer = (rank - 1 + nRanks) % nRanks;
 
-    initSendBuffer<T>(sendInfo.buffer, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendInfo.buffer, count, rank));
 
     ASSERT_MPI_EQ(ncclSuccess, ncclGroupStart());
     ncclResult_t sendResult = ncclSend(sendInfo.buffer, count, getNcclDataType<T>(),
@@ -574,9 +574,8 @@ TEST_F(UBR_SendRecv, RingPattern_MultiNode)
     ASSERT_EQ(ncclSuccess, recvResult);
     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
 
-    T expected = static_cast<T>(static_cast<float>(recvPeer + 1));
     bool verified = verifyBufferData<T>(recvInfo.buffer, count,
-        [expected](size_t) { return expected; });
+        [recvPeer](size_t i) { return static_cast<T>(fillValue(recvPeer, i)); });
     ASSERT_TRUE(verified);
 }
 
@@ -1350,7 +1349,7 @@ TEST_F(GraphCapture_AllReduce, MultiNode)
         if (recvBuf) (void)freeDeviceBuffer(recvBuf);
     });
 
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
 
     hipGraph_t graph = nullptr;
     hipGraphExec_t graphExec = nullptr;
@@ -1516,12 +1515,7 @@ protected:
         ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&recvBuf, recvBytes));
         auto recvBufGuard = makeHipMemBufferAutoGuard(recvBuf);
 
-        ASSERT_MPI_EQ(
-            hipSuccess,
-            initializeBufferWithPattern<T>(
-                sendBuf,
-                sendCount,
-                [rank](size_t) { return static_cast<T>(static_cast<float>(rank + 1)); }));
+        ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, sendCount, rank));
 
         hipGraph_t graph = nullptr;
         hipGraphExec_t graphExec = nullptr;
@@ -1627,12 +1621,8 @@ protected:
                 expectSymmetric = false;
                 break;
             case Collective::AllGather:
-                // The multi-node AllGather kernel requires LSA store multimem.
-                expectSymmetric = symmetricRuntimeAvailable && ginKernelsEnabled &&
-                                  comm->symkState.hasLsaMultimem;
-                break;
             case Collective::ReduceScatter:
-                // RailA2A_LsaLD does not require LSA multimem.
+                // RailRing_LsaST and RailA2A_LsaLD do not require LSA multimem.
                 expectSymmetric = symmetricRuntimeAvailable && ginKernelsEnabled;
                 break;
             }

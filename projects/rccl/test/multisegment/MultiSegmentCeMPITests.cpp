@@ -30,7 +30,7 @@ TEST_F(UBR_MultiSegment, CE_RecvOffset)
     ASSERT_MPI_TRUE(ceAllReduceSelected(sendBuf, recvBuf, count));
     ASSERT_MPI_HELPER(expectCeRecvRangeInWindow(recvBuf, totalBytes, /*contained=*/true));
 
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
         sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
         getActiveCommunicator(), getActiveStream()));
@@ -58,7 +58,7 @@ TEST_F(UBR_MultiSegment, CE_RecvOffset_BeforeLegacyCorruptsResult)
 
     ASSERT_MPI_TRUE(ceAllReduceSelected(sendBuf, recvBuf, count));
 
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
     ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, totalBytes));
 
     ASSERT_MPI_EQ(ncclSuccess, ncclCeFaultSet(
