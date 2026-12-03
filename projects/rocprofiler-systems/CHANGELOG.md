@@ -38,6 +38,13 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Removed
 
+- The bundled copy of the Dyninst runtime library, `librocprof-sys-rt.so`. The build now
+  uses the `libdyninstAPI_RT` library that is built from the Dyninst sources and installs
+  it in `lib/rocprofiler-systems`, with the other Dyninst libraries, and links it as
+  `lib/libdyninstAPI_RT.so`. `librocprof-sys-rt.so` is no longer installed. Binaries
+  rewritten by earlier releases must be rewritten again with `rocprof-sys-instrument -o`
+  after upgrading. They also depend on the fully versioned `librocprof-sys-dl.so.<version>`,
+  so they already stopped loading when the version changed.
 - The `--profile-diff` option of `rocprof-sys-run` and `rocprof-sys-sample`. It compared
   timemory profiles against a previous run, and the `wall_clock` profile is no longer
   produced by timemory. Passing `--profile-diff` is now an unknown-argument error.
@@ -53,6 +60,14 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed runtime instrumentation with `rocprof-sys-instrument` failing with
+  `FatalError :: 68 :: create process failed bootstrap` when the Dyninst runtime library
+  was not in the installation. This happened with the Python wheel, which only contained a
+  versioned copy of the library. `rocprof-sys-instrument` now finds `libdyninstAPI_RT` in
+  `lib/rocprofiler-systems`, including a versioned file such as
+  `libdyninstAPI_RT.so.13.0`, and tells Dyninst which file to load. The bundled Dyninst
+  source is updated to include [ROCm/dyninst#34](https://github.com/ROCm/dyninst/pull/34),
+  which makes Dyninst honor `DYNINSTAPI_RT_LIB`.
 - Sampled PAPI hardware-counter tracks use the short description instead of the raw event symbol.
 - Fixed overflow sampling on hardware events, including the default
   `perf::PERF_COUNT_HW_CACHE_REFERENCES`, failing at startup with
