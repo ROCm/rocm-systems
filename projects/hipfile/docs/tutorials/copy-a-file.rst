@@ -69,7 +69,7 @@ writes.
    .. code-block:: cpp
 
       #ifndef AISCP_CHUNK_SIZE
-      #define AISCP_CHUNK_SIZE 0x7ffff000LU
+      #define AISCP_CHUNK_SIZE 0x7ffff000
       #endif
 
    You can override the macro at compile time if smaller chunks help limit GPU buffer size.
@@ -84,7 +84,7 @@ writes.
       open_file(const char *path, int flags, mode_t mode, int *fd, hipFileHandle_t *handle)
       {
           hipFileError_t hipfile_err;
-          hipFileDescr_t descr;
+          hipFileDescr_t descr{};
 
           *fd = open(path, flags | O_DIRECT, mode);
           if (-1 == *fd) {
@@ -146,10 +146,10 @@ writes.
 
    .. code-block:: cpp
 
-      buffer_size = align_up(std::min(file_size, AISCP_CHUNK_SIZE), block_size);
+      buffer_size = align_up(std::min<size_t>(file_size, AISCP_CHUNK_SIZE), block_size);
       hip_err     = hipMalloc(&devbuf, buffer_size);
       if (hipSuccess != hip_err) {
-          fprintf(stderr, "Could not allocate device buffer (%d)", hip_err);
+          fprintf(stderr, "Could not allocate device buffer (%d)\n", hip_err);
           goto close_src;
       }
 
@@ -224,13 +224,14 @@ writes.
 
 #. **Truncate to the exact size**
 
-   ``O_DIRECT`` forces block-aligned transfer sizes. The last write can overshoot the true file size. ``ftruncate()`` trims the destination to match the source.
+   ``O_DIRECT`` forces block-aligned transfer sizes. The last write can overshoot the true file size. ``ftruncate()`` trims the destination to match the source. If it fails, the destination is longer than the source, so the program reports failure.
 
    .. code-block:: cpp
 
       if (-1 == ftruncate(dst_fd, static_cast<off_t>(file_size))) {
           fprintf(stderr, "Could not truncate %s (%zu) (%s)\n", dst_path, file_size,
                   strerror(errno));
+          goto free_devbuf;
       }
 
 #. **Clean up resources**

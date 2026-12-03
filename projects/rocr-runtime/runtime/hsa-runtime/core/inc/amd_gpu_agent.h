@@ -45,11 +45,13 @@
 #ifndef HSA_RUNTIME_CORE_INC_AMD_GPU_AGENT_H_
 #define HSA_RUNTIME_CORE_INC_AMD_GPU_AGENT_H_
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <deque>
 #include <list>
 #include <map>
 
@@ -752,11 +754,12 @@ class GpuAgent : public GpuAgentInt {
   // @brief Mutex to protect access to ::t1_.
   std::mutex t1_lock_;
 
-  // @brief Mutex to protect access to blit objects.
-  std::mutex blit_lock_;
-
   // @brief Mutex to protect sdma gang submissions.
   std::mutex sdma_gang_lock_;
+
+  // @brief Internal batch wait/signal chain signals, last one is the SDMA retire fence.
+  std::mutex ws_retire_lock_;
+  std::deque<std::array<core::Signal*, 3>> ws_retire_;
 
   // @brief GPU tick on initialization.  Set once at construction and never
   // modified afterwards, so lock-free reads (e.g. in RawTsValid) are safe.
@@ -870,6 +873,14 @@ class GpuAgent : public GpuAgentInt {
   // caller must hold scratch_lock_.
   void ReleaseScratch(void* base, size_t size, bool large);
 
+  // Whether blit creation would place this agent's copies on an SDMA engine.
+  // Extracted from the blit-creation lambda so a capability query can answer
+  // the same question without instantiating a blit.
+  bool PrefersSdmaBlit() const;
+
+  // Destination ceiling reported by HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS.
+  uint32_t MaxBroadcastDestinations() const;
+
   // Broadcast copy: copies op.src to each destination in op.dst_list.
   // Uses HW broadcast for transfers < 1 MB when supported; otherwise falls
   // back to prologue/body/epilogue fan-out across available SDMA engines.
@@ -883,6 +894,13 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t DmaCopyMulti(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);
+
+  // Frees batch wait/signal chains whose retire fence has fired, or all of them.
+  void RetireWaitSignalChains(bool all);
+
+  // Validates engine_offset for this copy and redirects same-GPU copies to the shader blit.
+  hsa_status_t ResolveDmaEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                bool force_copy_on_sdma, int* engine_offset);
 
   // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  Selects
   // the blit shader based on op type: plain LINEAR uses the BlitDevToDev linear
@@ -967,12 +985,6 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief Protects aql_queues_ from concurrent modification/iteration.
   mutable std::mutex aql_queues_lock_;
-
-  // Sets and Tracks pending SDMA status check or request counts
-  void SetCopyRequestRefCount(bool set);
-  void SetCopyStatusCheckRefCount(bool set);
-  std::atomic<int> pending_copy_req_ref_;
-  std::atomic<int> pending_copy_stat_check_ref_;
 
   // Tracks what SDMA blits have been used since initialization.
   std::atomic<uint32_t> sdma_blit_used_mask_;

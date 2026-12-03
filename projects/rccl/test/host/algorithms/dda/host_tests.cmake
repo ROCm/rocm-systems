@@ -48,8 +48,7 @@ macro(rccl_add_dda_micro_binary _name _test)
     OBJECT_PREFIX rccl-dda-obj
     # alltoall_dda_fabric_tdm.h includes "tdm/tdmCopy.h".
     COMMON_INCLUDES ${RCCL_HOST_HIPIFY_DIR}/src/device
-    COMMON_DEFS ${_MICRO_DDA_DEFS}
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_dda.yaml")
+    COMMON_DEFS ${_MICRO_DDA_DEFS})
   if(_radmb_KERNELS)
     target_compile_options(${_name} PRIVATE
       "SHELL:-Xclang -fcuda-include-gpubinary -Xclang ${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary")
@@ -94,9 +93,7 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabricLl128 all_reduce/
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceIpc all_reduce/dda-all-reduce-ipc-test.cc
   KERNELS
-  SOURCES
-    fakes/hip_fakes.cc
-    fakes/nccl_fakes.cc)
+  SOURCES ${_MICRO_DDA_COLL_SOURCES})
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAlltoallFabric alltoall/dda-alltoall-fabric-test.cc
   KERNELS

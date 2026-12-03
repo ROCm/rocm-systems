@@ -704,6 +704,7 @@ struct Info : public amd::EmbeddedObject {
   bool aqlBarrierValue_;
 
   bool pcie_atomics_;  //!< Pcie atomics support flag
+  bool pcie_atomics64_;  //!< 64-bit Pcie atomics support flag
 
   bool virtualMemoryManagement_;       //!< Virtual memory management support
   size_t virtualMemAllocGranularityMinimum_;  //!< minimum virtual memory allocation size/addr granularity
@@ -774,7 +775,9 @@ class Settings {
       uint groupMemCarveout_ : 1;             //!< Group memory carveout functionality
       uint sdma_indirect_supported_ : 1;     //!< SDMA linear indirect copy (gfx1250+)
       uint aql_device_ring_buf_ : 1;          //!< Place the AQL queue ring buffer in device memory
-      uint reserved_ : 7;
+      uint sdma_wait_signal_supported_ : 1;   //!< SDMA memory wait/signal in batch copies
+      uint sdma_poll64_supported_ : 1;        //!< SDMA 64-bit masked memory poll (gfx1250+)
+      uint reserved_ : 5;
     };
     uint value_;
   };
@@ -888,6 +891,18 @@ class Memory {
 
   //! Read the size
   size_t size() const { return size_; }
+
+  //! Gets the size and alignment this device requires for an image's own memory, before any
+  //! padding the runtime adds. Returns false if none were recorded, e.g. for buffers, and for views
+  //! and interop images, which don't own their memory.
+  bool getImageMemoryRequirements(size_t* size, size_t* alignment) const {
+    if (imageMemReqSize_ == 0) {
+      return false;
+    }
+    *size = imageMemReqSize_;
+    *alignment = imageMemReqAlignment_;
+    return true;
+  }
 
   //! Gets the owner Memory instance
   amd::Memory* owner() const { return owner_; }
@@ -1067,7 +1082,17 @@ class Memory {
 
   size_t size_;  //!< Memory size
 
+  //! Records the values returned by getImageMemoryRequirements(). Called by the device backend
+  //! when an image allocates its own memory.
+  void setImageMemoryRequirements(size_t size, size_t alignment) {
+    imageMemReqSize_ = size;
+    imageMemReqAlignment_ = alignment;
+  }
+
  private:
+  size_t imageMemReqSize_ = 0;       //!< Size this device requires for an image's memory
+  size_t imageMemReqAlignment_ = 0;  //!< Alignment this device requires for an image's memory
+
   //! Disable default copy constructor
   Memory& operator=(const Memory&) = delete;
 
@@ -1786,7 +1811,8 @@ class Device : public RuntimeObject {
     kLinkLinkType = 0,
     kLinkHopCount,
     kLinkDistance,
-    kLinkAtomicSupport
+    kLinkAtomicSupport,
+    kLinkAtomic64Support
   } LinkAttribute;
 
   typedef enum MemorySegment {
@@ -2514,6 +2540,9 @@ class Device : public RuntimeObject {
   virtual bool findLinkInfo(const amd::Device& other_device, std::vector<LinkAttrType>* link_attr) {
     return false;
   }
+
+  //! True unless the memory is owned by another device whose link lacks 64-bit atomics
+  virtual bool HasAtomics64Link(amd::Memory& memory) { return true; }
 
   //! Returns the queues that have at least one submitted command
   std::vector<amd::CommandQueue*> getActiveQueues();
