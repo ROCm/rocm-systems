@@ -629,6 +629,14 @@ The fixed integer formula lets replay recompute and verify the same mask
 across processes and builds. A change to the mapping must preserve the
 ability to replay captures written with the current rule.
 
+To sample a particular workgroup on the first recorded dispatch, compute
+its residue using serial 1 and pass that value as the offset. For example,
+with stride 2048 and at least two workgroups, offset 0 selects X=1 on that
+dispatch. A valid offset can be unreachable: offset 2 selects no workgroup
+for serials 1 through 1024 (the capture limit) and X coordinates 0 through
+15 (the grid limit). A fresh capture starts again at serial 1, so rerunning
+the same capture repeats the selection for the same dispatches and grids.
+
 The host computes the mask once per launch. Access and barrier probes read
 their workgroup's bit before updating records. All workgroups execute the
 original accesses and barriers, and entry and exit still identify every wave.

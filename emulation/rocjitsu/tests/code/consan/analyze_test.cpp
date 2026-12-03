@@ -1090,6 +1090,64 @@ TEST_F(ConSanAnalysis, DecoderControlWrongWorkgroupRowIdentityDiscardsOnlyItsAcc
   EXPECT_FALSE(result.value().coverage_complete);
 }
 
+TEST_F(ConSanAnalysis, DecoderControlExcludedWorkgroupEvidencePreservesSelectedWorkgroup) {
+  workgroups(2);
+  // Serial 1 with stride 2 and offset 0 selects X=1 (rows 3 through 5).
+  test::manifest(capture_.header).workgroup_selection = {.stride = 2, .offset = 0};
+  workgroup_barriers();
+  std::vector<uint8_t> &report = capture_.executions.front().report;
+  for (uint32_t wave = 0; wave < 3; ++wave) {
+    wire::write_u32(report, row(wave) + wire::kRowFinalPhase, 0);
+    std::fill_n(report.begin() + completion(wave), kSyncRecordBytes, 0);
+  }
+  access(3, 0, 1);
+  access(4, 1, 1);
+  const std::vector<uint8_t> clean = report;
+
+  enum class Evidence { None, Access, Barrier, Loss };
+  for (const Evidence evidence :
+       {Evidence::None, Evidence::Access, Evidence::Barrier, Evidence::Loss}) {
+    SCOPED_TRACE(static_cast<uint32_t>(evidence));
+    report = clean;
+    switch (evidence) {
+    case Evidence::None:
+      break;
+    case Evidence::Access:
+      access(0, 0, 1);
+      break;
+    case Evidence::Barrier:
+      std::copy_n(clean.begin() + completion(3), kSyncRecordBytes, report.begin() + completion(0));
+      break;
+    case Evidence::Loss:
+      wire::write_u32(report, row(0) + wire::kRowFinalSequence, 1);
+      wire::write_u32(report, row(0) + wire::kRowLoss, 1);
+      wire::write_u32(report, row(0) + wire::kRowStatus,
+                      wire::kRowEntered | wire::kRowExited | wire::kRowExhausted);
+      break;
+    }
+    const FailureOr<LdsRaceResult> result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    const LdsRaceExecutionResult &execution = result.value().executions.front();
+    EXPECT_FALSE(execution.coverage_complete);
+    EXPECT_EQ(execution.selected_workgroups, std::vector<uint32_t>{1});
+    EXPECT_EQ(execution.observed_workgroups, std::vector<uint32_t>{1});
+    EXPECT_EQ(execution.valid_observations, 2u);
+    EXPECT_EQ(execution.ordered_pairs, 1u);
+    EXPECT_EQ(execution.cross_wave_pairs, 0u);
+    EXPECT_EQ(execution.required_barrier_waves, 3u);
+    EXPECT_EQ(execution.completed_barrier_waves, 3u);
+    EXPECT_EQ(execution.lost_occurrences, 0u);
+    EXPECT_EQ(execution.synchronization_loss, 0u);
+    EXPECT_EQ(execution.integrity_events, evidence == Evidence::None ? 0u : 1u);
+    if (evidence != Evidence::None) {
+      ASSERT_EQ(execution.issues.size(), 1u);
+      EXPECT_EQ(execution.issues.front().reason, "unexpected_unselected_workgroup_evidence");
+      EXPECT_EQ(execution.issues.front().wave, 0u);
+      EXPECT_EQ(execution.issues.front().workgroup, 0u);
+    }
+  }
+}
+
 TEST_F(ConSanAnalysis, MultiWorkgroupReusedStorageNeverJoinsDifferentDispatches) {
   workgroups();
   append_execution({{260, 1, 1}, {65, 1, 1}});
