@@ -8,7 +8,7 @@
 RDC components
 ***************
 
-RDC consists of four main components: the RDC (API) library, the RDC daemon (``rdcd``), the RDC command-line tool (``rdci``), and the AMDSMI library. The following figure illustrates these components and the surrounding architecture they interact with.
+RDC consists of three main components: the RDC (API) library, the RDC daemon (``rdcd``), and the RDC command-line tool (``rdci``). These components, and the external libraries they depend on, such as the AMDSMI library, are illustrated in the following figure.
 
 .. figure:: ../data/install_components.png
 
@@ -32,4 +32,4 @@ A command-line tool to invoke all the features of the RDC tool. This CLI can be 
 AMDSMI library
 --------------
 
-A stateless system management library that provides low-level interfaces to access GPU and CPU information.
+AMDSMI is a separate, stateless system management library that provides low-level interfaces to access GPU and CPU information. RDC isn't the source of this library; the RDC (API) library depends on AMDSMI for this low-level access. For more information, see `AMD SMI <https://rocm.docs.amd.com/projects/amdsmi/en/latest/>`_.
