@@ -172,6 +172,9 @@ It needs no network access, and shows:
 * The memory bandwidth stalls and guidance. Click a stall to go to its guidance.
 * The metric name and description of a value, when you hover over it.
 
+``analyze`` evaluates every kernel's tables for the kernel list, so it takes longer
+on workloads with many kernels.
+
 The page shows stalls and guidance when the terminal does: when the workload was
 profiled with ``--experimental --membw-analysis`` and the analysis includes block 30.
 
