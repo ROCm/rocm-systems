@@ -879,18 +879,12 @@ EvaluateAST::evaluate(
             // retain identity fields of the multi-record side.
             for(auto& val : *r2)
             {
-                auto res         = op(*r1->begin(), val);
-                res.id           = val.id;
-                res.dispatch_id  = val.dispatch_id;
-                val              = res;
+                auto res        = op(*r1->begin(), val);
+                res.id          = val.id;
+                res.dispatch_id = val.dispatch_id;
+                val             = res;
             }
             return r2;
-        }
-
-        if(r1->size() < r2->size())
-        {
-            throw std::runtime_error(
-                fmt::format("Mismatched Sizes {}, {}", r1->size(), r2->size()));
         }
 
         if(r2->size() == 1)

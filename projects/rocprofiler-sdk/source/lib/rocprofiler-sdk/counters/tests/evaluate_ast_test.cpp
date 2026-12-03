@@ -1596,24 +1596,27 @@ TEST(evaluate_ast, evaluate_broadcast_scalar_left_operand_order)
 
     struct check_t
     {
-        std::string                        name;
-        std::function<double(double)>      fn;
+        std::string                   name;
+        std::function<double(double)> fn;
     };
-    std::vector<check_t> checks = {{"SUB_LEFT", op_sub},
-                                   {"DIV_LEFT", op_div},
-                                   {"SUB_RIGHT", sub_r},
-                                   {"DIV_RIGHT", div_r}};
+    std::vector<check_t> checks = {
+        {"SUB_LEFT", op_sub}, {"DIV_LEFT", op_div}, {"SUB_RIGHT", sub_r}, {"DIV_RIGHT", div_r}};
 
     for(const auto& c : checks)
     {
-        std::unordered_map<uint64_t, std::vector<rocprofiler_record_counter_t>> decode = {
+        std::unordered_map<uint64_t, std::vector<rocprofiler_counter_record_t>> decode = {
             {metrics.at("VOORHEES").id(), samples}};
-        std::vector<std::unique_ptr<std::vector<rocprofiler_record_counter_t>>> cache;
+        std::vector<std::unique_ptr<std::vector<rocprofiler_counter_record_t>>> cache;
         asts.at(c.name).expand_derived(asts);
         auto* ret = asts.at(c.name).evaluate(decode, cache);
         ASSERT_TRUE(ret) << c.name;
         ASSERT_EQ(ret->size(), values.size()) << c.name;
         for(size_t i = 0; i < values.size(); i++)
+        {
             EXPECT_DOUBLE_EQ(ret->at(i).counter_value, c.fn(values[i])) << c.name << " " << i;
+            // each result keeps the instance (dimension) id of its sample, also when the
+            // scalar is on the left
+            EXPECT_EQ(ret->at(i).id, samples[i].id) << c.name << " " << i;
+        }
     }
 }
