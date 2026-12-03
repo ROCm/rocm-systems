@@ -70,14 +70,13 @@ static inline uintptr_t ncclStreamTag(cudaStream_t s) { return (uintptr_t)s + 1;
 // Addon backends launch onto the user's stream themselves instead of going through doLaunches, which is what
 // makes comm->cudaDev current and installs the cross-stream dependency. Bracket such a launch with these.
 //
-// The prologue also offers comm->doneEvent on the communicator, for the launch's last kernel to carry as its
-// stopEvent via rcclTakeAddonStopEvent() instead of paying for a standalone record. A launch that never takes
-// it, because its last stream operation is not a kernel or because it returned early, gets the record from the
-// epilogue.
+// With RCCL_FUSED_DONE_EVENT=1 outside capture, the prologue offers comm->doneEvent for the launch's last kernel
+// to carry as its stopEvent via rcclTakeAddonStopEvent(). With done-event ordering enabled, the epilogue records
+// the event when fusion is off or the launch did not take the offer.
 struct rcclAddonLaunchState {
   int savedDev;
   // Whether the prologue offered the stop event, which is what lets the epilogue tell a taken event from one
-  // that was never on offer. False while capturing, where a fused stop event is not bound.
+  // that was never on offer. False while capturing or when RCCL_FUSED_DONE_EVENT=0.
   bool eventOffered;
   // RCCL_ADDON_DONE_EVENT_ORDERING. When false the launch neither waits on nor records doneEvent, and
   // does not advance lastStreamTag, leaving cross-stream ordering of the collective to the application.

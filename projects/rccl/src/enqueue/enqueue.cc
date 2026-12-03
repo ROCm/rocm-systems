@@ -3038,7 +3038,8 @@ ncclResult_t ncclLaunchKernel(struct ncclComm* comm, struct ncclKernelPlan* plan
     latency_profiler::collTraceRecordStartEvent(comm, launchStream, event.get());
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     // Sizes are work-items (grid*block), not blocks. With RCCL_FUSED_DONE_EVENT=1, doneEvent is passed as stopEvent
-    // and fuses the record into the dispatch; otherwise it is recorded separately. Graph capture never binds a fused stopEvent.
+    // and fuses the record into the dispatch; otherwise it is recorded separately.
+    // Graph capture never binds a fused stopEvent.
     const bool fuseDoneEvent = rcclParamFusedDoneEvent() != 0;
     CUDACHECKGOTO(hipExtModuleLaunchKernel(fn, grid.x * block.x, grid.y * block.y, grid.z * block.z, block.x, block.y,
                                            block.z, smem, launchStream, nullptr, extra, /*startEvent=*/nullptr,

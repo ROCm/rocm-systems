@@ -1369,14 +1369,17 @@ application adds explicit synchronization between streams.
         | ``1``: Enabled. Operations execute in host launch order.
 
     * - | ``RCCL_FUSED_DONE_EVENT``
-        | Controls how the communicator's done event is recorded after a kernel
-          launch on the eager single-stream path. When enabled, the event is
-          passed as the ``stopEvent`` of ``hipExtModuleLaunchKernel``, which
-          saves one GPU command per launch. When disabled, it is recorded with a
-          separate ``hipEventRecord``. The fused form can deadlock the next
-          collective on another stream when rocprofiler-sdk inline queue
-          interposition is active, for example ``torch.profiler`` with CUDA
-          activities.
+        | Controls whether the communicator's done event can be fused into a
+          kernel launch on the eager single-stream path or on addon collectives
+          launched through ``rcclAddonLaunch``. When enabled, RCCL passes the
+          event as the ``stopEvent`` of ``hipExtModuleLaunchKernel`` or offers
+          it to an addon backend through ``rcclTakeAddonStopEvent``, saving one
+          GPU command when fused. An addon launch that does not take the event
+          records it separately. When disabled, the eager path and addon
+          collectives with done event ordering enabled use a separate
+          ``hipEventRecord``. The fused form can deadlock the next collective
+          on another stream when rocprofiler-sdk inline queue interposition
+          is active, for example ``torch.profiler`` with CUDA activities.
       - | ``0``: Disabled (default).
         | ``1``: Enabled.
 
