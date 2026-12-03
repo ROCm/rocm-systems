@@ -200,18 +200,16 @@ def test_the_pr_trigger_covers_what_the_agent_edits_and_the_gates_build():
     import fnmatch
 
     from dme_sync import common as c
-    from dme_sync import gates
+    from dme_sync import gates, runner
 
     paths = ON["pull_request"]["paths"]
     needed = set(c.ALLOWED) - {c.CHANGELOG}
     needed |= set(gates.G7_TUS.values()) | {c.AMDSMI_HEADER, c.GOLDEN}
+    # What G10 and G11 build the unit tests from, and the file that lists it.
+    sources = runner.unit_test_sources(REPO / c.RDC)
+    assert sources
+    needed |= {f"{c.RDC}/{s}" for s in sources} | {f"{c.RDC}/{runner.UNIT_TEST_CMAKE}"}
     needed |= {
-        f"{c.RDC}/rdc_libs/rdc/src/RdcPartitionImpl.cc",
-        f"{c.RDC}/rdc_libs/rdc/src/RdcSmiDiagnosticImpl.cc",
-        f"{c.RDC}/rdc_libs/rdc/src/RdcSmiLib.cc",
-        f"{c.RDC}/rdc_libs/rdc/src/RdcTelemetryModule.cc",
-        f"{c.RDC}/rdc_libs/rdc/src/SmiUtils.cc",
-        f"{c.RDC}/common/rdc_capabilities.cc",
         f"{c.RDC}/rdc_libs/bootstrap/src/RdcBootStrap.cc",
         f"{c.RDC}/.clang-format",
         f"{c.RDC}/pyproject.toml",

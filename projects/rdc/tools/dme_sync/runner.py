@@ -35,15 +35,20 @@ UNIT_TEST_CMAKE = "tests/unit/CMakeLists.txt"
 def unit_test_sources(rdc: Path) -> list[str]:
     """The sources of the target's rdc_field_values_tests in tests/unit/CMakeLists.txt, relative
     to projects/rdc, or [] if they are not listed the way this reads them."""
-    text = (rdc / UNIT_TEST_CMAKE).read_text(encoding="utf-8")
+    try:
+        text = (rdc / UNIT_TEST_CMAKE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    text = re.sub(r"#[^\n]*", "", text)
     m = re.search(r"add_executable\(\s*rdc_field_values_tests\s+([^)]*)\)", text)
     prefixes = {"${SRC_DIR}/": "tests/unit/", "${PROJECT_SOURCE_DIR}/": ""}
     out = []
     for word in m.group(1).split() if m else []:
         prefix = next((p for p in prefixes if word.startswith(p)), None)
-        if prefix is None or not word.endswith(".cc") or ".." in word:
+        rest = word[len(prefix) :] if prefix else ""
+        if not rest.endswith(".cc") or ".." in rest or rest.startswith(("/", "-")):
             return []
-        out.append(prefixes[prefix] + word[len(prefix) :])
+        out.append(prefixes[prefix] + rest)
     return out
 
 
@@ -550,8 +555,10 @@ TEST(DmeSyncCanary, FileKnobsAreRejected) {
             if not ok:
                 # No change can pass G10 or G11 then: stop before the agent runs.
                 raise c.StepError(
-                    "the field-value tests do not build on the base; if their sources "
-                    "changed, update _build_unit_tests in dme_sync/runner.py"
+                    "the field-value tests do not build on the base ("
+                    + c.sanitize(gates.first_errors(log), 200)
+                    + "); if tests/unit/CMakeLists.txt lists their sources in a form "
+                    "unit_test_sources() does not read, update it in dme_sync/runner.py"
                 )
             rc, out, timed_out = self.exec(
                 ["./gate_bin/rdc_field_values_tests", "--gtest_filter=DmeSyncCanary.*"],

@@ -570,3 +570,38 @@ def test_local_validate_without_scratch_says_g4_had_no_base_values(tmp_path, mon
     assert cli.cmd_validate(args) == 0
     notes = json.loads(capsys.readouterr().out)["G4"]["notes"]
     assert notes == ["the base header's values were not read: pass --scratch"]
+
+
+def test_unit_test_sources_reads_only_the_forms_it_knows(tmp_path):
+    from conftest import REPO
+
+    real = runner.unit_test_sources(REPO / c.RDC)
+    assert real[0] == "tests/unit/test_field_values.cc"
+    assert "rdc_libs/rdc/src/RdcMetricFetcherImpl.cc" in real
+    cmake = tmp_path / runner.UNIT_TEST_CMAKE
+    cmake.parent.mkdir(parents=True)
+
+    def sources(block):
+        # A commented-out block first: only code counts.
+        cmake.write_text("# add_executable(rdc_field_values_tests ${SRC_DIR}/old.cc)\n" + block)
+        return runner.unit_test_sources(tmp_path)
+
+    good = (
+        "add_executable(\n  rdc_field_values_tests\n  ${SRC_DIR}/test_field_values.cc  # it\n"
+        "  ${PROJECT_SOURCE_DIR}/common/a.cc)\n"
+    )
+    assert sources(good) == ["tests/unit/test_field_values.cc", "common/a.cc"]
+    for word in (
+        "${OTHER}/a.cc",
+        "${SRC_DIR}/a.cpp",
+        "${SRC_DIR}/../a.cc",
+        "${PROJECT_SOURCE_DIR}//a.cc",
+        "${PROJECT_SOURCE_DIR}/-a.cc",
+        "a.cc",
+        "$<TARGET_OBJECTS:x>",
+    ):
+        block = f"add_executable(rdc_field_values_tests ${{SRC_DIR}}/test_field_values.cc {word})\n"
+        assert sources(block) == [], word
+    assert sources("target_sources(rdc_field_values_tests PRIVATE ${SRC_DIR}/t.cc)\n") == []
+    cmake.unlink()
+    assert runner.unit_test_sources(tmp_path) == []

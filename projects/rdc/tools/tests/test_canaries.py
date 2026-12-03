@@ -55,7 +55,7 @@ def test_target_canary_holds_here_and_fails_without_the_knob_check(tmp_path):
     assert not ok and note == "with_fake does not reject RDC_FAKE_LOG / RDC_FAKE_ARM"
     test = root / s2.UNIT_TEST
     test.write_text(test.read_text() + "\nthis is not C++;\n")
-    with pytest.raises(c.StepError, match="update _build_unit_tests"):
+    with pytest.raises(c.StepError, match="update it in dme_sync/runner.py"):
         make_runner(root, tmp_path).canary()
 
 
@@ -128,5 +128,6 @@ def test_the_first_read_of_an_asynchronous_field_shows_the_queued_status(tmp_pat
         if how.startswith("P0") and name == "RDC_FI_PCIE_TX":
             if how not in first or int(entity) < first[how][0]:
                 first[how] = (int(entity), value)
-    assert first, "the probe read no RDC_FI_PCIE_TX in pass 0"
+    # Every pass-0 configuration of the probe reads it.
+    assert set(first) == {how for how, _, _ in rows if how.startswith("P0")}
     assert {how: v[1] for how, (_, v) in first.items() if v[1] != gates.QUEUED_STATUS} == {}

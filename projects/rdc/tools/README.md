@@ -279,10 +279,15 @@ like any other RDC change.
   stores it.
 - **Changing the app:** update `BOT` in `dme_sync/plan.py`, or the skip rules
   no longer see the bot's PRs.
-- **Changing the unit-test build** (a new source file for
-  `tests/unit/test_field_values.cc`): update `_build_unit_tests` in
-  `dme_sync/runner.py`, or every run stops with `sandbox_error` ("the
-  field-value tests do not build on the base").
+- **Changing the unit-test build:** the gates build `rdc_field_values_tests`
+  from the sources `tests/unit/CMakeLists.txt` lists. If the list uses a form
+  `unit_test_sources` in `dme_sync/runner.py` does not read (it reads
+  `${SRC_DIR}/` and `${PROJECT_SOURCE_DIR}/` `.cc` words), update it, or
+  every run stops with `sandbox_error` ("the field-value tests do not build
+  on the base"). In `tests/unit/test_field_values.cc`, a test that arms the
+  fake's rules through a file (`RDC_FAKE_ARM`) uses `with_armed_fake`:
+  `with_fake` must keep refusing the file knobs (`RDC_FAKE_ARM`,
+  `RDC_FAKE_LOG`), because the agent's tests may call it.
 - **Runner offline:** the agent job waits in the queue, and later runs for
   the same target wait behind it (up to a day, then GitHub cancels it). A
   newer run can replace a pending one; the next scheduled run picks the drift
