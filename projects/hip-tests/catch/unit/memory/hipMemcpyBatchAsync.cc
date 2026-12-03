@@ -467,8 +467,9 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_H2D_Functional) {
 /**
  * Test Description
  * ------------------------
- * - Verifies that pageable H2D source access is complete before
- * hipMemcpyBatchAsync returns when srcAccessOrder is DuringApiCall.
+ * - Verifies that pageable and pinned H2D source access is complete before
+ * hipMemcpyBatchAsync returns when srcAccessOrder is DuringApiCall. A kernel
+ * holds the stream until the host changes the source.
  * Test source
  * ------------------------
  * - catch/unit/memory/hipMemcpyBatchAsync.cc
@@ -476,26 +477,34 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_H2D_Functional) {
  * ------------------------
  *  - HIP_VERSION >= 7.1
  */
-HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_H2D_Pageable_DuringApiCall_SourceAccess) {
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_H2D_DuringApiCall_SourceAccess) {
+  const LinearAllocs host_alloc_type = GENERATE(LinearAllocs::malloc, LinearAllocs::hipHostMalloc);
   constexpr size_t copy_count = 8;
-  constexpr size_t copy_size = kLargeCopySize;
+  constexpr size_t copy_size = kSmallCopySize;
   constexpr int kOriginalValue = 17;
   constexpr int kAlteredValue = 23;
   BatchConfig config{copy_count, copy_size};
   StreamGuard stream_guard(Streams::created);
-  std::vector<LinearAllocGuard<int>> src = AllocateBatchBuffers(LinearAllocs::malloc, config);
+  std::vector<LinearAllocGuard<int>> src = AllocateBatchBuffers(host_alloc_type, config);
   std::vector<LinearAllocGuard<int>> dst = AllocateBatchBuffers(LinearAllocs::hipMalloc, config);
   std::vector<void*> src_ptrs = MakeBatchPtrs(src);
   std::vector<void*> dst_ptrs = MakeBatchPtrs(dst);
   std::vector<size_t> sizes(config.copy_count, config.copy_size);
   size_t attrs_idxs[1] = {0};
   hipMemcpyAttributes attr{hipMemcpySrcAccessOrderDuringApiCall, {}, {}, hipMemcpyFlagDefault};
+  LinearAllocGuard<int> release(LinearAllocs::hipHostMalloc, sizeof(int));
+  *release.ptr() = 0;
 
   FillHostBuffers(src, copy_size, kOriginalValue);
 
-  HIP_CHECK(hipMemcpyBatchAsync(dst_ptrs.data(), src_ptrs.data(), sizes.data(), copy_count, &attr,
-                                attrs_idxs, 1, nullptr, stream_guard.stream()));
+  WaitForHostRelease<<<1, 1, 0, stream_guard.stream()>>>(release.ptr());
+  HIP_CHECK(hipGetLastError());
+  const hipError_t batch_status =
+      hipMemcpyBatchAsync(dst_ptrs.data(), src_ptrs.data(), sizes.data(), copy_count, &attr,
+                          attrs_idxs, 1, nullptr, stream_guard.stream());
   FillHostBuffers(src, copy_size, kAlteredValue);
+  __atomic_store_n(release.ptr(), 1, __ATOMIC_RELEASE);
+  HIP_CHECK(batch_status);
   HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
   VerifyDeviceBuffers(dst_ptrs, copy_size, kOriginalValue);
   VerifyHostBuffers(src, copy_size, kAlteredValue);

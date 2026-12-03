@@ -935,9 +935,9 @@ memory:
   Unit_hipMemcpyBatchAsync_H2D_Functional:
     <<: *level_default
     tags: [transfer, P1]
-  Unit_hipMemcpyBatchAsync_H2D_Pageable_DuringApiCall_SourceAccess:
+  Unit_hipMemcpyBatchAsync_H2D_DuringApiCall_SourceAccess:
     <<: *level_default
-    tags: [transfer]
+    tags: [transfer, stream]
   Unit_hipMemcpyBatchAsync_H2D_Pageable_Stream_SourceAccess:
     <<: *level_default
     tags: [transfer, stream]

@@ -3242,6 +3242,9 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   size_t attrIdx = 0;
 
   for (size_t i = 0; i < count; ++i) {
+    const unsigned int copyFlags = getBatchCopyFlags(attrs, attrsIdxs, numAttrs, i, attrIdx);
+    amd::CopyMetadata metadata = buildCopyMetadataFromAttrs(attrs, attrsIdxs, numAttrs, i, isAsync);
+
     hip::MemcpyType type;
     if (srcMemories[i] == nullptr && dstMemories[i] == nullptr) {
       type = hipHostToHost;
@@ -3249,11 +3252,17 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
       type = (getMemoryType(dstMemories[i]) == hipMemoryTypeHost) ? hipHostToHost : hipWriteBuffer;
     } else if (dstMemories[i] == nullptr) {
       type = (getMemoryType(srcMemories[i]) == hipMemoryTypeHost) ? hipHostToHost : hipReadBuffer;
+    } else if (metadata.srcAccessOrder_ == amd::CopyMetadata::kSrcAccessOrderDuringApiCall &&
+               (copyFlags & kExtOpFlagMask) == 0 &&
+               getMemoryType(srcMemories[i]) == hipMemoryTypeHost &&
+               getMemoryType(dstMemories[i]) == hipMemoryTypeDevice) {
+      // DuringApiCall forbids source reads after return. The write path stages the host
+      // source before the API returns, while a buffer copy reads it when the stream runs.
+      type = hipWriteBuffer;
     } else {
       type = ihipGetMemcpyType(srcMemories[i], dstMemories[i], hipMemcpyDefault);
     }
 
-    const unsigned int copyFlags = getBatchCopyFlags(attrs, attrsIdxs, numAttrs, i, attrIdx);
     if (copyFlags & kExtOpFlagMask) {
       switch (type) {
         case hipCopyBuffer:
@@ -3290,8 +3299,6 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
         return fail(i, hipErrorInvalidValue);
       }
     }
-
-    amd::CopyMetadata metadata = buildCopyMetadataFromAttrs(attrs, attrsIdxs, numAttrs, i, isAsync);
 
     // Validated up front; non-zero only for swap entries.
     const size_t sizeB = (sizesDst != nullptr) ? sizesDst[i] : 0;
