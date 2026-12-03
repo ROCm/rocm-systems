@@ -16,6 +16,7 @@
 #include "MultiSegmentTestSupport.hpp"
 #include "MultiSegmentVmmHelpers.hpp"
 #include "transport/net_ib_multiseg/ib_multiseg_mseg.h"
+#include "transport/net_ib_multiseg/seg_rma_mseg.h"
 #include "rccl_common.h"
 
 #include <algorithm>
@@ -162,7 +163,7 @@ protected:
     {
         for (void* mh : registeredMhandles_)
         {
-            if (rcclRmaIbProxyMrSegmentCount(mh) > 1) return true;
+            if (rcclRmaMrSegmentCount(mh) > 1) return true;
         }
         return false;
     }
@@ -951,7 +952,7 @@ TEST_F(RmaMultiSegmentMPITest, MultiSegmentRegisterOff_KeepsSingleRegistration)
         EXPECT_NE(mh, nullptr) << "a successful single registration must return an MR handle";
     else
         EXPECT_EQ(mh, nullptr) << "a failed single registration must not return an MR handle, got " << r;
-    const bool local = rcclRmaIbProxyMrSegmentCount(mh) > 1;
+    const bool local = rcclRmaMrSegmentCount(mh) > 1;
     EXPECT_FALSE(MPIHelpers::anyRankTrue(local))
         << "NCCL_MULTI_SEGMENT_REGISTER=0 still took the per-segment RMA path";
 }
@@ -987,8 +988,8 @@ TEST_F(RmaMultiSegmentMPITest, RegisterAsymmetricSegmentCountRejected)
     {
         if (!MultiSegmentPathAvailable())
             GTEST_SKIP() << "multi-segment path not exercised on this host";
-        // Skip only if every rank succeeded (identical enumeration). any-rank skip hid unilateral success.
-        if (MPIHelpers::allRanksTrue(r == ncclSuccess))
+        // Skip only if every rank succeeded with the same count on its handle; differing counts must have failed.
+        if (MPIHelpers::allRanksTrue(r == ncclSuccess) && MPIHelpers::allRanksEqual(rcclRmaMrSegmentCount(mh)))
         {
             GTEST_SKIP() << "ranks enumerated identical segment counts; no asymmetry";
         }
