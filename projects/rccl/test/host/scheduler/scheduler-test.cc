@@ -648,7 +648,7 @@ TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_AllPeersEmpty_SkipsEachAndRe
   EXPECT_EQ(g_testBudgetCalls, 0);  // never reached: every peer was skipped
 }
 
-TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesFirstPeer_ReturnsErrorInsteadOfSuccess) {
+TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesFirstPeer_ReturnsInvalidUsage) {
   ScheduleBcastTasksToPlan_Scene scene(/*numPeers=*/1);
   ncclTaskBcast task{};
   task.count = 100;
