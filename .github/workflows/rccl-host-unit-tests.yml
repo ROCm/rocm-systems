@@ -73,7 +73,7 @@ jobs:
       # host-test CMake (HOST_TEST_CCACHE). The cache dir lives in the workspace
       # so actions/cache can reach it from inside the container.
       CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_COMPILERCHECK: '%compiler% -v'
+      CCACHE_COMPILERCHECK: '/opt/rocm/bin/hipcc --version'
       CCACHE_COMPRESS: '1'
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 2G
