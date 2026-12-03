@@ -190,7 +190,7 @@ if(TARGET consan_original_fixtures)
         COMMAND ${CMAKE_COMMAND} -E rm -rf ${_artifact}
         COMMAND
             $<TARGET_FILE:rj_consan_prepare> ${_fixture_dir}/race.hsaco gfx1100
-            lds_producer_consumer ${_artifact}
+            lds_producer_consumer ${_artifact} --sampling-preset=max
         DEPENDS rj_consan_prepare ${_fixture_dir}/race.hsaco
         VERBATIM
     )
@@ -220,7 +220,7 @@ if(TARGET consan_original_fixtures)
             COMMAND ${CMAKE_COMMAND} -E rm -rf ${_scope_artifact}
             COMMAND
                 $<TARGET_FILE:rj_consan_prepare> ${_scope_image} gfx1100
-                lds_producer_consumer ${_scope_artifact}
+                lds_producer_consumer ${_scope_artifact} --sampling-preset=max
             DEPENDS rj_consan_prepare ${_scope_image}
             VERBATIM
         )
@@ -241,6 +241,7 @@ if(TARGET consan_original_fixtures)
         COMMAND
             $<TARGET_FILE:rj_consan_prepare> ${_fixture_dir}/multi-entry.hsaco
             gfx1250 ${_multi_artifact} --entry mk_a --entry mk_b
+            --sampling-preset=max
         DEPENDS rj_consan_prepare ${_fixture_dir}/multi-entry.hsaco
         VERBATIM
     )
@@ -260,7 +261,7 @@ if(TARGET consan_original_fixtures)
         COMMAND
             $<TARGET_FILE:rj_consan_prepare>
             ${_fixture_dir}/multi-entry-abi.hsaco gfx1250
-            ${_native_shape_artifact} --entry mk_b
+            ${_native_shape_artifact} --entry mk_b --sampling-preset=max
         DEPENDS rj_consan_prepare ${_fixture_dir}/multi-entry-abi.hsaco
         VERBATIM
     )
@@ -290,6 +291,7 @@ if(TARGET consan_original_fixtures)
                 $<TARGET_FILE:rj_consan_prepare>
                 ${_fixture_dir}/multi-entry-alignment.hsaco gfx1250
                 ${_alignment_artifact} --entry ${_alignment_entry}
+                --sampling-preset=max
             DEPENDS
                 rj_consan_prepare
                 ${_fixture_dir}/multi-entry-alignment.hsaco
@@ -600,7 +602,16 @@ if(TARGET consan_hsa_runner)
                 )
             endforeach()
             if(RJ_BUILD_CONSAN_ANALYZER)
-                foreach(_case IN ITEMS cell_fifth cell_even cell_odd)
+                foreach(
+                    _case
+                    IN
+                    ITEMS
+                        cell_fifth
+                        cell_even
+                        cell_odd
+                        preset_higher
+                        preset_high_empty
+                )
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                         ${_case} ${_threads} production analysis
                     )
