@@ -3807,10 +3807,12 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
 
   std::vector<CheckedTextEdit> edits;
   std::vector<KernargExtensionMetadata> extensions;
+  // Every kernel's code is followed by the later kernels' caves, so the code
+  // ends where the last cave does, before the code-end padding.
   for (EntryPatchPlan &plan : plans) {
-    if (plan.prologue &&
-        !patcher.redirect_kernel_entry(plan.kernel.descriptor_file_offset,
-                                       plan.kernel.entry_text_offset, plan.prologue->stub_offset)) {
+    if (plan.prologue && !patcher.redirect_kernel_entry(
+                             plan.kernel.descriptor_file_offset, plan.kernel.entry_text_offset,
+                             plan.prologue->stub_offset, cursor, arch_)) {
       result.errors.emplace_back("failed to redirect a selected kernel entry");
       return result;
     }
@@ -3904,6 +3906,13 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     for (const AppliedSite &site : plan.applied) {
       append_words(new_text, site.bytes.trampoline_words);
     }
+  }
+  assert(new_text.size() == cursor && "the caves are assembled as they were laid out");
+  // As in patch_with_debug_summaries(): the instruction prefetcher runs ahead
+  // of the last trampoline, so the caves end with the compiler's padding.
+  if (append_code_end_padding(new_text, arch_).failed()) {
+    result.errors.emplace_back("cannot encode code-end padding");
+    return result;
   }
   if (!patcher.replace_text(new_text)) {
     result.errors.emplace_back("failed to replace whole-image instrumented text");
@@ -4730,10 +4739,11 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
 
   // Redirect at the original descriptor offset; replace_text then shifts the
   // entry field with everything else. Resource sizes are committed together
-  // with their metadata after text replacement.
-  if (entry_patch &&
-      !patcher.redirect_kernel_entry(kernels.front().descriptor_file_offset,
-                                     kernels.front().entry_text_offset, entry_patch->stub_offset)) {
+  // with their metadata after text replacement. The code ends where the cave
+  // cursor stopped, before the code-end padding.
+  if (entry_patch && !patcher.redirect_kernel_entry(kernels.front().descriptor_file_offset,
+                                                    kernels.front().entry_text_offset,
+                                                    entry_patch->stub_offset, cave_cursor, arch_)) {
     result.errors.emplace_back("failed to redirect the kernel entry to the entry-prologue stub");
     return result;
   }
@@ -4815,19 +4825,25 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   }
   // Append in the laid-out order: probe bodies first (one per distinct probe),
   // then the padding and the entry stub, then the per-site trampolines.
+  auto record_append_error = [&](std::string_view message) { result.errors.emplace_back(message); };
+  const util::DiagnosticEmitter append_error(record_append_error);
   for (const ProbeCallable &probe : resolved.probes) {
     append_words(new_text, probe.body_words);
   }
   if (entry_patch) {
-    auto record_error = [&](std::string_view message) { result.errors.emplace_back(message); };
-    const util::DiagnosticEmitter error(record_error);
-    if (append_nop_padding(new_text, entry_patch->padding_bytes, arch_, &error).failed()) {
+    if (append_nop_padding(new_text, entry_patch->padding_bytes, arch_, &append_error).failed()) {
       return result;
     }
     append_words(new_text, entry_patch->words);
   }
   for (const auto &a : applied) {
     append_words(new_text, a.bytes.trampoline_words);
+  }
+  assert(new_text.size() == cave_cursor && "the cave is assembled as it was laid out");
+  // The cave follows the original code's end padding, so it ends with the same:
+  // the instruction prefetcher runs ahead of the last trampoline.
+  if (append_code_end_padding(new_text, arch_, &append_error).failed()) {
+    return result;
   }
   if (!patcher.replace_text(new_text)) {
     result.errors.emplace_back("failed to replace .text with the instrumented code");

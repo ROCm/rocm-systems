@@ -2448,6 +2448,11 @@ class Rdna1Profile(_AmdgpuProfileBase):
 
     models_nop_issue_delay = True
 
+    @property
+    def extra_lane_selector_intervals(self) -> tuple[tuple[int, int], ...]:
+        # RADV emits a trailing literal for GFX10 subgroup broadcast indices.
+        return ((192, 192), (255, 255))
+
     def mimg_r128_resource(self, name: str) -> bool:
         return name not in MIMG_BVH_INSTRUCTIONS
 
@@ -3368,7 +3373,7 @@ class Cdna5Profile(Rdna4Profile):
 
     @property
     def extra_lane_selector_intervals(self) -> tuple[tuple[int, int], ...]:
-        # Literal lane indices are only qualified on RDNA3 and RDNA4.
+        # Literal lane indices are only qualified on RDNA targets.
         return ((192, 192),)
 
     @property
