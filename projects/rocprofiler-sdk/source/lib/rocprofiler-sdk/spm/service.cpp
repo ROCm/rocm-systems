@@ -320,6 +320,7 @@ query_cb(const aqlprofile_spm_available_configuration_t* config,
                 cfg.interval.min_interval = config[itr].interval.min_interval;
                 cfg.interval.max_interval = config[itr].interval.max_interval;
                 break;
+            case ROCPROFILER_SPM_PARAMETER_TYPE_EMIT_WAIT_BEFORE_STOP: continue;
             case ROCPROFILER_SPM_PARAMETER_TYPE_NONE:
             case ROCPROFILER_SPM_PARAMETER_TYPE_LAST: continue;
         }
