@@ -6,15 +6,15 @@
 
 #ifdef MPI_TESTS_ENABLED
 
+#include <algorithm>
+#include <cstdlib>
+#include <string>
+
 #include "DeviceBufferHelpers.hpp"
 #include "MPIHelpers.hpp"
 #include "MPITestBase.hpp"
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
-
-#include <algorithm>
-#include <cstdlib>
-#include <string>
 
 using namespace RCCLTestGuards;
 using namespace RCCLTestHelpers;
@@ -22,11 +22,12 @@ using namespace RCCLTestHelpers;
 namespace {
 
 float inputValue(int rank, size_t index, int call) {
-  return 1.0f + static_cast<float>((3 * rank + (index + 5 * call) % 13) % 7);
+  // Rotate the unique maximum through all ranks, including both nodes.
+  return 1.0f + static_cast<float>((rank + index + 5 * call) % MPIEnvironment::world_size);
 }
 
 float biasValue(int rank, size_t index, int call) {
-  return static_cast<float>(2 * static_cast<int>((rank + index + 3 * call) % 11) - 4);
+  return static_cast<float>(3 * static_cast<int>((rank + index + 3 * call) % 11) - 4);
 }
 
 float expectedValue(int rank, size_t index, int call, ncclRedOp_t op) {
@@ -101,14 +102,14 @@ protected:
         0, 0.0, &badIndex, &expected, &actual);
       EXPECT_TRUE(correct) << "Rank " << rank << ", index " << badIndex << ": expected "
                            << static_cast<float>(expected) << ", got " << static_cast<float>(actual);
-      ASSERT_MPI_EQ(true, correct);
+      ASSERT_MPI_TRUE(correct);
 
       const std::string log = rank == 0 ? logs.readNcclDebugLog() : "";
       const std::string dispatch = "AllReduce: " + std::to_string(count * sizeof(T)) +
                                    " Bytes -> Algo TREE proto SIMPLE ";
       const bool selected = rank != 0 || log.find(dispatch) != std::string::npos;
       EXPECT_TRUE(selected) << "Missing dispatch: " << dispatch << '\n' << log;
-      ASSERT_MPI_EQ(true, selected);
+      ASSERT_MPI_TRUE(selected);
       ++call;
     }
   }
