@@ -121,6 +121,20 @@ class Summary(unittest.TestCase):
         self.assertEqual(result["precisions"], [{"precision": "BF16", "ratio": "1.0004",
                                                  "baseline": "1743.0", "candidate": "1743.7"}])
 
+    def test_a_median_scored_leg_reads_its_medians(self):
+        def row(mean, values):
+            return {"metric_value": mean, "tflops_avg": None, "status": "pass",
+                    "iteration_values": values, **tm.iteration_stats(values)}
+        comparisons = tm.pair_by_precision(
+            [{"precision": "FP8", **row(2725.4, [2750.0] * 10)}],
+            [{"precision": "FP8", **row(2580.3, [2755.0] * 7 + [2000.0] * 3)}])
+        text = tm.generate_summary_report(
+            "llama-3.1-70b-training", "2N/16GPU", 0, "[FP8] No regression", "c", "ruby",
+            comparisons=comparisons)
+        (point,) = rh.parse_summary(text)["precisions"]
+        self.assertEqual((point["baseline"], point["candidate"]), ("2750.0", "2755.0"))
+        self.assertEqual(point["ratio"], "1.0018")
+
     def test_a_table_row_per_leg_and_precision_a_missing_leg_included(self):
         legs = [{"baseline": "release:10.1.0", "label": "release-10.1.0"},
                 {"baseline": "release:7.13.0", "label": "release-7.13.0"}]

@@ -84,13 +84,10 @@ _TFLOPS_METRICS = {"TFLOPS_per_gpu_avg"}
 REGRESSION_THRESHOLD_TRAINING = 0.03  # 3%
 REGRESSION_THRESHOLD_INFERENCE = 0.05  # 5%
 
-# Training is scored on the median of its per-iteration throughput, not on
-# Megatron's running mean: a few iterations stalled by seconds move the mean
-# by several percent while every other iteration runs at full speed (FP8
-# 70B, run 45125244674: mean -5.3%, median +0.2%, same RCCL in both phases).
-# A slowdown that hits every iteration moves the median as much as the mean.
-# Fewer measured iterations than this and the median is no better than the
-# mean; the row is scored on the mean instead.
+# Training is scored on the median of per-iteration throughput: a few iterations
+# stalled by seconds move Megatron's running mean by several percent, while a
+# slowdown of every iteration moves both. Below this many iterations the row is
+# scored on the mean.
 MIN_GATE_ITERATIONS = 5
 # An iteration this much slower than the phase's fast end counts as stalled.
 STALL_FACTOR = 1.03
@@ -2435,7 +2432,8 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _ITER_RE = re.compile(
     r"iteration\s+(?P<iter>\d+)/\s*(?P<total>\d+)"
     r".*throughput per GPU \(TFLOP/s/GPU\):\s*[\d.]+/(?P<tflops_avg>[\d.]+)"
-    r".*tokens per GPU \(tokens/s/GPU\):\s*[\d.]+/(?P<tps_avg>[\d.]+)"
+    # Each pair is the iteration's own value, then the running mean.
+    r".*tokens per GPU \(tokens/s/GPU\):\s*(?P<tps>[\d.]+)/(?P<tps_avg>[\d.]+)"
 )
 _RUN_HEADER_RE = re.compile(r"Running:\s+(.+)\s+-\s+(\w+)\s+-\s+(\w+)\s*$")
 
@@ -2502,13 +2500,6 @@ def parse_live_log_metrics(work_dir: Path) -> list[dict]:
     return runs
 
 
-# The first number of each pair is the iteration's own, the second the mean.
-_ITER_TPS_RE = re.compile(
-    r"iteration\s+\d+/\s*\d+"
-    r".*tokens per GPU \(tokens/s/GPU\):\s*(?P<tps>[\d.]+)/[\d.]+"
-)
-
-
 def parse_iteration_throughput(run_dir: Path) -> dict[str, list[float]]:
     """Per-iteration tokens/s/GPU of each precision, from the phase's node logs.
 
@@ -2529,7 +2520,7 @@ def parse_iteration_throughput(run_dir: Path) -> dict[str, list[float]]:
                     precision = hdr.group(2)
                     found[precision] = []
                     continue
-                m = _ITER_TPS_RE.search(line)
+                m = _ITER_RE.search(line)
                 if m and precision:
                     val = float(m.group("tps"))
                     if _usable_metric(val):
@@ -2967,7 +2958,8 @@ def _format_phase(row: dict | None) -> str:
     suffix = f" ({tflops:.1f} TFLOP/s/GPU)" if tflops else ""
     median = row.get("median")
     if median:
-        return (f"median {median:.1f}, mean {val:.1f}{suffix}, "
+        # The number leads: rccl_history.py's VALUE_RE takes the first token.
+        return (f"{median:.1f} median, mean {val:.1f}{suffix}, "
                 f"{row['stalled']}/{row['iterations']} iterations stalled "
                 f"[{row['status']}]")
     return f"{val:.1f}{suffix} [{row['status']}]"

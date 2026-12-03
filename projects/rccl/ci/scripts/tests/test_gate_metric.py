@@ -1,10 +1,9 @@
 """Tests for scoring training on the median of per-iteration throughput.
 
-Run 45125244674 compared two builds of the same librccl: FP8 70B scored
--5.3% on Megatron's running mean while its iteration median was +0.2%,
-because 18 of 48 candidate iterations stalled by 2-5 s. These tests pin the
-pieces that make the median the gate: per-precision parsing of the node logs,
-the same statistic on both sides, and the mean kept for comparison.
+A few iterations stalled by seconds move Megatron's running mean by several
+percent; the median does not move. These tests pin the pieces that make the
+median the gate: per-precision parsing of the node logs, the same statistic on
+both sides, and the mean kept for comparison.
 
 Run from projects/rccl/ci/scripts:  python3 -m unittest discover -s tests
 """
@@ -80,6 +79,11 @@ class IterationParsing(unittest.TestCase):
         self.assertEqual(stats["stalled"], 3)
         self.assertEqual(tm.iteration_stats(STEADY)["stalled"], 0)
 
+    def test_stalled_starts_just_past_the_stall_factor(self):
+        fast = 2750.0
+        values = [fast] * 8 + [fast / 1.029, fast / 1.031]
+        self.assertEqual(tm.iteration_stats(values)["stalled"], 1)
+
     def test_collect_attaches_the_iterations_to_the_structured_row(self):
         self.write("job_node_1.out", node_log([("FP8", STALLED)]))
         (self.run_dir / "perf_entry_super.json").write_text(json.dumps([
@@ -101,6 +105,16 @@ class IterationParsing(unittest.TestCase):
         (row,) = tm.collect_phase_results(self.run_dir, "tokens_per_second_per_gpu")
         self.assertNotIn("median", row)
 
+    def test_exactly_the_minimum_of_iterations_gets_a_median(self):
+        self.write("job_node_1.out", node_log([("FP8", STEADY[: tm.MIN_GATE_ITERATIONS])]))
+        (self.run_dir / "perf_entry_super.json").write_text(json.dumps([
+            {"metric": "tok_per_s_per_gpu_avg", "performance": "2750.0",
+             "training_precision": "FP8", "status": "SUCCESS"},
+        ]))
+        (row,) = tm.collect_phase_results(self.run_dir, "tokens_per_second_per_gpu")
+        self.assertEqual(row["iterations"], tm.MIN_GATE_ITERATIONS)
+        self.assertEqual(row["median"], 2750.0)
+
 
 def phase_row(mean, values=None):
     row = {"precision": "FP8", "metric_value": mean, "status": "pass", "tflops_avg": None}
@@ -118,9 +132,9 @@ class GateOnMedian(unittest.TestCase):
         self.assertEqual(c["metric"], "median")
         self.assertAlmostEqual(c["ratio"], 1.0)
         self.assertAlmostEqual(c["ratio_avg"], 2580.3 / 2725.4)
-        reg, msg = tm.check_ab_regression(*c["gate_values"], "training", metric=c["metric"])
-        self.assertFalse(reg)
-        self.assertIn("(median)", msg)
+        msgs, failed = tm.score_comparisons([c], "training")
+        self.assertFalse(failed)
+        self.assertIn("(median)", msgs[0])
         # The mean alone would have failed this pair.
         self.assertTrue(tm.check_ab_regression(2725.4, 2580.3, "training")[0])
 
@@ -128,7 +142,9 @@ class GateOnMedian(unittest.TestCase):
         base = phase_row(2750.0, STEADY)
         cand = phase_row(2612.5, [v * 0.95 for v in STEADY])
         (c,) = tm.pair_by_precision([base], [cand])
-        self.assertTrue(tm.check_ab_regression(*c["gate_values"], "training")[0])
+        msgs, failed = tm.score_comparisons([c], "training")
+        self.assertTrue(failed)
+        self.assertIn("REGRESSION DETECTED", msgs[0])
 
     def test_one_side_without_iterations_scores_both_on_the_mean(self):
         (c,) = tm.pair_by_precision([phase_row(2725.4)], [phase_row(2580.3, STEADY)])
@@ -143,7 +159,7 @@ class GateOnMedian(unittest.TestCase):
             "llama-3.1-70b-training", "2N", 0, "[FP8] No regression", "", "ruby",
             comparisons=comparisons)
         self.assertIn("of the iteration medians; of the means 0.9468 (-5.3%)", report)
-        self.assertIn("median 2750.0, mean 2580.3, 3/10 iterations stalled", report)
+        self.assertIn("2750.0 median, mean 2580.3, 3/10 iterations stalled", report)
 
 
 if __name__ == "__main__":
