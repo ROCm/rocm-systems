@@ -311,7 +311,10 @@ class TestBuildDfs:
                 profiling_config=config,
                 arch="gfx942",
             )
-        assert [len(saved.dfs[table]) for table in (201, 1102)] == [1, 1]
+        tables = _tables_of_rows(
+            ViewRowIndex.for_arch("gfx942").rows_of("compute.salu_util")
+        )
+        assert [len(saved.dfs[table]) for table in tables] == [1] * len(tables)
         assert {table: df.to_dict() for table, df in saved.dfs.items()} == {
             table: df.to_dict() for table, df in typed.dfs.items()
         }
