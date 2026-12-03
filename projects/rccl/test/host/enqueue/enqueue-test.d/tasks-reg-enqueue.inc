@@ -400,6 +400,18 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupOneBatchOverBudgetGetsWindows) {
   EXPECT_EQ(224, scene.bp.p()->nWorkBatches);
 }
 
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_OtherWorkgroupSizeGetsNoWindows) {
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
+  scene.tasks[0].nWarps = 3; // not the four waves per workgroup the windows are aligned on
+
+  // Packed over the whole pool, only the first collective fits the budget.
+  EXPECT_EQ(1, scene.ScheduleAndFinish());
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(213, scene.tasks[0].channelHi);
+}
+
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_HistoricalOrdinaryMultistreamStillEmitsThreePlusOne) {
   WarpSpeedScheduleScene scene({false, false, false, false},
                                {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
