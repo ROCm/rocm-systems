@@ -1451,7 +1451,19 @@ TEST(Gfx1250ExecutionTest, ClusterLdsFallbackSkipsSelfWhenMaskExcludesSource) {
   ASSERT_TRUE(static_cast<bool>(deferred_engine.completion));
   EXPECT_TRUE(deferred_engine.txn.targets.empty());
 
+  cu->begin_workgroup(17, 3, 1);
+  unsigned retirements = 0;
+  cu->set_retirement_handler([&](auto groups) {
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front().dispatch_id, 17u);
+    EXPECT_EQ(groups.front().workgroup_id, 3u);
+    ++retirements;
+  });
+  wf->end();
+  EXPECT_EQ(wf->state(), amdgpu::WfState::ENDING);
+  EXPECT_EQ(retirements, 0u);
   deferred_engine.completion();
+  EXPECT_EQ(retirements, 1u);
   EXPECT_EQ(wf->wait_counters().asynccnt, 0u);
   cu->set_cluster_lds_multicast_engine(nullptr);
 }
