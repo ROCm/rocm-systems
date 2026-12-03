@@ -27,8 +27,12 @@ THE SOFTWARE.
 // app would. For each displayed frame, rocDecGetVideoFrame is called from that thread; the first
 // displayed frame is fetched first from a new thread (whose current device is 0), so that thread
 // imports the surface itself. Every call must return planes on device N and leave the calling
-// thread on device 0. rocDecReconfigureDecoder and rocDecDestroyDecoder, which free the interop
-// memory, must succeed and leave device 0 current too.
+// thread on device 0.
+//
+// rocDecReconfigureDecoder and rocDecDestroyDecoder free the interop memory, so each runs with
+// imported frames: the clip is decoded, the decoder reconfigured, the clip decoded again and the
+// decoder destroyed. Both must succeed, leave device 0 current and release every plane returned
+// before them; they report success even when a free fails, so the planes are checked directly.
 //
 // It needs at least two GPUs; with fewer it prints a skip message and exits with 77. -d selects
 // the decoder's device, so -d 0 runs the sequence on a single GPU (without a device switch).
@@ -36,6 +40,7 @@ THE SOFTWARE.
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <set>
 #include <string>
 #include <thread>
 #include <hip/hip_runtime.h>
@@ -53,6 +58,7 @@ struct TestState {
     rocDecDecoderHandle decoder = nullptr;
     RocDecoderCreateInfo create_info = {};
     int frames = 0;
+    std::set<void *> planes;                 // planes returned since the last free; must be released by it
     int checks = 0;
     int failures = 0;
 };
@@ -91,7 +97,24 @@ void GetFrameAndCheck(TestState &t, int pic_idx, const std::string &caller) {
             Check(t, attributes.device == t.device_id, caller + ": plane " + std::to_string(i) + " is on device " +
                   std::to_string(attributes.device) + ", not the decoder's device " + std::to_string(t.device_id));
         }
+        t.planes.insert(planes[i]);
     }
+}
+
+// Checks that every plane returned since the last free has been released by `freed_by`. HIP
+// reports a freed pointer as unregistered memory.
+void CheckPlanesFreed(TestState &t, const std::string &freed_by) {
+    Check(t, !t.planes.empty(), freed_by + ": no imported planes to free");
+    int still_allocated = 0;
+    for (void *plane : t.planes) {
+        hipPointerAttribute_t attributes = {};
+        if (hipPointerGetAttributes(&attributes, plane) == hipSuccess && attributes.type != hipMemoryTypeUnregistered) {
+            still_allocated++;
+        }
+    }
+    Check(t, still_allocated == 0, freed_by + " left " + std::to_string(still_allocated) + " of " +
+          std::to_string(t.planes.size()) + " planes allocated");
+    t.planes.clear();
 }
 
 int ROCDECAPI HandleSequence(void *user_data, RocdecVideoFormat *format) {
@@ -143,6 +166,52 @@ int ROCDECAPI HandleDisplay(void *user_data, RocdecParserDispInfo *disp_info) {
     GetFrameAndCheck(t, disp_info->picture_index, "app thread, frame " + std::to_string(t.frames));
     t.frames++;
     return 1;
+}
+
+// Decodes the whole stream with a new parser; the decoder is created on the first sequence and
+// reused after that. Returns the number of frames displayed.
+int DecodeStream(TestState &t, const std::string &input_path, rocDecVideoCodec codec) {
+    int frames_before = t.frames;
+    RocdecBitstreamReader reader = nullptr;
+    if (rocDecCreateBitstreamReader(&reader, input_path.c_str()) != ROCDEC_SUCCESS) {
+        Check(t, false, "rocDecCreateBitstreamReader failed");
+        return 0;
+    }
+    RocdecParserParams parser_params = {};
+    parser_params.codec_type = codec;
+    parser_params.max_num_decode_surfaces = 1;
+    parser_params.max_display_delay = 1;
+    parser_params.user_data = &t;
+    parser_params.pfn_sequence_callback = HandleSequence;
+    parser_params.pfn_decode_picture = HandleDecode;
+    parser_params.pfn_display_picture = HandleDisplay;
+    RocdecVideoParser parser = nullptr;
+    if (rocDecCreateVideoParser(&parser, &parser_params) != ROCDEC_SUCCESS) {
+        Check(t, false, "rocDecCreateVideoParser failed");
+        rocDecDestroyBitstreamReader(reader);
+        return 0;
+    }
+    uint8_t *data = nullptr;
+    int size = 0;
+    int64_t pts = 0;
+    do {
+        if (rocDecGetBitstreamPicData(reader, &data, &size, &pts) != ROCDEC_SUCCESS) {
+            Check(t, false, "rocDecGetBitstreamPicData failed");
+            break;
+        }
+        RocdecSourceDataPacket packet = {};
+        packet.payload = data;
+        packet.payload_size = static_cast<uint32_t>(size);
+        packet.flags = ROCDEC_PKT_TIMESTAMP | (size == 0 ? ROCDEC_PKT_ENDOFSTREAM : 0);
+        packet.pts = pts;
+        if (rocDecParseVideoData(parser, &packet) != ROCDEC_SUCCESS) {
+            Check(t, false, "rocDecParseVideoData failed");
+            break;
+        }
+    } while (size);
+    rocDecDestroyVideoParser(parser);
+    rocDecDestroyBitstreamReader(reader);
+    return t.frames - frames_before;
 }
 
 void ShowHelpAndExit(const char *program) {
@@ -211,49 +280,17 @@ int main(int argc, char **argv) {
         rocDecDestroyBitstreamReader(reader);
         return 77;
     }
+    rocDecDestroyBitstreamReader(reader);  // used only to find the codec; each pass opens its own
     // rocDecGetDecoderCaps can switch the current device too; start from the app's device.
     if (hipSetDevice(kAppDevice) != hipSuccess) {
         std::cerr << "Error: hipSetDevice(" << kAppDevice << ") failed" << std::endl;
         return 1;
     }
 
-    RocdecParserParams parser_params = {};
-    parser_params.codec_type = codec;
-    parser_params.max_num_decode_surfaces = 1;
-    parser_params.max_display_delay = 1;
-    parser_params.user_data = &t;
-    parser_params.pfn_sequence_callback = HandleSequence;
-    parser_params.pfn_decode_picture = HandleDecode;
-    parser_params.pfn_display_picture = HandleDisplay;
-    RocdecVideoParser parser = nullptr;
-    if (rocDecCreateVideoParser(&parser, &parser_params) != ROCDEC_SUCCESS) {
-        std::cerr << "Error: rocDecCreateVideoParser failed" << std::endl;
-        return 1;
-    }
-    uint8_t *data = nullptr;
-    int size = 0;
-    int64_t pts = 0;
-    do {
-        if (rocDecGetBitstreamPicData(reader, &data, &size, &pts) != ROCDEC_SUCCESS) {
-            Check(t, false, "rocDecGetBitstreamPicData failed");
-            break;
-        }
-        RocdecSourceDataPacket packet = {};
-        packet.payload = data;
-        packet.payload_size = static_cast<uint32_t>(size);
-        packet.flags = ROCDEC_PKT_TIMESTAMP | (size == 0 ? ROCDEC_PKT_ENDOFSTREAM : 0);
-        packet.pts = pts;
-        if (rocDecParseVideoData(parser, &packet) != ROCDEC_SUCCESS) {
-            Check(t, false, "rocDecParseVideoData failed");
-            break;
-        }
-    } while (size);
-    rocDecDestroyVideoParser(parser);
-    rocDecDestroyBitstreamReader(reader);
-    Check(t, t.decoder != nullptr && t.frames > kWorkerThreadFrame, "decoded " + std::to_string(t.frames) + " frames");
-
+    // Pass 1: decode, then reconfigure with the same parameters, which frees all imported frames.
+    int pass1_frames = DecodeStream(t, input_path, codec);
+    Check(t, t.decoder != nullptr && pass1_frames > 0, "first pass displayed " + std::to_string(pass1_frames) + " frames");
     if (t.decoder) {
-        // Reconfigure with the same parameters: it frees all the interop memory imported above.
         RocdecReconfigureDecoderInfo reconfig = {};
         reconfig.width = t.create_info.width;
         reconfig.height = t.create_info.height;
@@ -268,10 +305,16 @@ int main(int argc, char **argv) {
         rocDecStatus status = rocDecReconfigureDecoder(t.decoder, &reconfig);
         Check(t, status == ROCDEC_SUCCESS, std::string("rocDecReconfigureDecoder returned ") + rocDecGetErrorName(status));
         Check(t, CurrentDevice() == kAppDevice, "rocDecReconfigureDecoder changed the current device to " + std::to_string(CurrentDevice()));
+        CheckPlanesFreed(t, "rocDecReconfigureDecoder");
 
+        // Pass 2: decode again into the reconfigured decoder, so it is destroyed with imported
+        // frames and its destructor frees them.
+        int pass2_frames = DecodeStream(t, input_path, codec);
+        Check(t, pass2_frames > 0, "second pass displayed " + std::to_string(pass2_frames) + " frames");
         status = rocDecDestroyDecoder(t.decoder);
         Check(t, status == ROCDEC_SUCCESS, std::string("rocDecDestroyDecoder returned ") + rocDecGetErrorName(status));
         Check(t, CurrentDevice() == kAppDevice, "rocDecDestroyDecoder changed the current device to " + std::to_string(CurrentDevice()));
+        CheckPlanesFreed(t, "rocDecDestroyDecoder");
     }
 
     std::cout << "info: decoder on device " << t.device_id << ", app on device " << kAppDevice << ": " << t.frames
