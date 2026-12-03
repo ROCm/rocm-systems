@@ -168,30 +168,3 @@ void init_constant_memory(void) {
 }
 
 }  // namespace rocshmem
-
-/**
- * @brief Exported C function for GIN QP factory to initialize __constant__ constmem.
- *
- * Lives in librocshmem.a so HIP_SYMBOL(constmem) resolves via device linking.
- * Callable from librccl.so via -rdynamic symbol export.
- *
- * @param[in] provider GDA provider enumerator from rocshmem::gda::provider / rocshmem::GDAProvider.
- * @param[in] rank Rank of this PE.
- */
-extern "C" void rocshmem_gin_init_constmem(int provider, int rank) {
-  using namespace rocshmem;
-
-  // Initialize constmem.gda_provider for QP device dispatch
-  GDAProvider gda_prov = static_cast<GDAProvider>(provider);
-  constmem_t* cm_addr{nullptr};
-  if (hipGetSymbolAddress(reinterpret_cast<void**>(&cm_addr),
-                          HIP_SYMBOL(constmem)) == hipSuccess) {
-    CHECK_HIP(hipMemcpy(&cm_addr->gda_provider, &gda_prov, sizeof(gda_prov), hipMemcpyDefault));
-  }
-
-  log_pe_number = rank;
-  logd_constants host_logd = rocshmem::make_logd_constants(rank);
-  if (cm_addr != nullptr) {
-    CHECK_HIP(hipMemcpy(&cm_addr->logd, &host_logd, sizeof(host_logd), hipMemcpyDefault));
-  }
-}
