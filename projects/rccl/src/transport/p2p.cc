@@ -333,42 +333,6 @@ ncclResult_t ncclP2pFreeShareableBuffer(ncclIpcDesc* ipcDesc) {
   return ncclSuccess;
 }
 
-// Legacy-IPC export of a buffer allocated like p2pAllocateShareableBuffer's. hipIpcGetMemHandle fails for this
-// memory under HSA_ENABLE_IPC_MODE_LEGACY=1 when the kernel driver has no legacy KFD IPC ioctls (only
-// amdgpu-dkms has them). If the probe buffer can't be allocated, P2P keeps its previous behavior.
-static bool rcclProbeP2pBufferExport() {
-  void* ptr = nullptr;
-#if defined(HIP_UNCACHED_MEMORY)
-  if (hipExtMallocWithFlags(&ptr, CUDA_IPC_MIN, hipDeviceMallocUncached) != hipSuccess) {
-#else
-  if (hipExtMallocWithFlags(&ptr, CUDA_IPC_MIN, hipDeviceMallocFinegrained) != hipSuccess) {
-#endif
-    (void)hipGetLastError();
-    return true;
-  }
-  hipIpcMemHandle_t handle;
-  hipError_t res = hipIpcGetMemHandle(&handle, ptr);
-  if (res != hipSuccess) {
-    (void)hipGetLastError();
-    INFO(NCCL_INIT | NCCL_P2P, "hipIpcGetMemHandle failed on a P2P buffer (%s): no P2P between processes",
-         hipGetErrorString(res));
-  }
-  (void)hipFree(ptr);
-  return res == hipSuccess;
-}
-
-bool rcclCanExportP2pBuffer() {
-#if defined(NCCL_OS_WINDOWS)
-  return true;
-#else
-  // With cuMem, only the copy-engine path exports with legacy IPC (forceLegacyIpc).
-  if (ncclCuMemEnable() && !ncclP2pUsesMemcpy()) return true;
-  // The IPC mode is per process.
-  static const bool canExport = rcclProbeP2pBufferExport();
-  return canExport;
-#endif
-}
-
 static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, size_t size, ncclIpcDesc* ipcDesc,
                                              void** devMemPtr, void* ownerPtr, ncclMemType_t memType,
                                              bool forceLegacyIpc) {
@@ -1407,10 +1371,7 @@ static ncclResult_t ipcRegisterBuffer(ncclComm* comm, const void* userbuff, size
               (void)cudaGetLastError();
               // if cuMem* export fails, retry legacy export
               if (comm->directMode || !ncclParamLegacyCudaRegister()) goto fail;
-              if (cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr) != cudaSuccess) {
-                (void)cudaGetLastError();
-                goto fail;
-              }
+              CUDACHECKGOTO(cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr), ret, fail);
               ipcInfo->legacyIpcCap = true;
               if (isLegacyIpc) *isLegacyIpc = true;
             } else {
@@ -1443,11 +1404,7 @@ static ncclResult_t ipcRegisterBuffer(ncclComm* comm, const void* userbuff, size
         } else if (legacyIpcCap) {
           // legacy export
           if (comm->directMode || !ncclParamLegacyCudaRegister()) goto fail;
-          // The export fails in some IPC modes (see rcclCanExportP2pBuffer); leave the buffer unregistered.
-          if (cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr) != cudaSuccess) {
-            (void)cudaGetLastError();
-            goto fail;
-          }
+          CUDACHECKGOTO(cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr), ret, fail);
           ipcInfo->legacyIpcCap = true;
           if (isLegacyIpc) *isLegacyIpc = true;
         } else {

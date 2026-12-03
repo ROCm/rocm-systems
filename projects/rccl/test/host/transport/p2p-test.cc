@@ -1632,8 +1632,7 @@ TEST_F(FreshRegistrationMicrotest, ProxyConnectFailurePropagates)
 }
 
 // Fresh-registration variant: hipMemGetAddressRange succeeds but
-// hipIpcGetMemHandle fails in the legacy-IPC arm (it does under
-// HSA_ENABLE_IPC_MODE_LEGACY=1 without amdgpu-dkms). Drives the failure arm
+// hipIpcGetMemHandle fails in the legacy-IPC arm. Drives the CUDACHECKGOTO
 // at the `hipIpcGetMemHandle(&ipcInfo.ipcDesc.devIpc, baseAddr)` call
 // site (legacy-export arm -- the cuMem* arm is the alternative under
 // ROCm 7+ when ncclCuMemEnable() returns non-zero, which our fake holds
@@ -1651,13 +1650,13 @@ TEST_F(FreshRegistrationMicrotest, ProxyConnectFailurePropagates)
 // with newInfo still NULL.
 //
 // Plan item A4. Drives the failure arm of the legacy-export
-// hipIpcGetMemHandle in the `else if (legacyIpcCap)` branch, which leaves
-// the buffer unregistered instead of failing the collective. The hookable g_loadParam seam forces
+// CUDACHECKGOTO(hipIpcGetMemHandle) in the `else if (legacyIpcCap)`
+// branch. The hookable g_loadParam seam forces
 // ncclParamLegacyCudaRegister() to return 1, which is the precondition
 // for control reaching the legacy-export arm at all (the param
 // defaults to 0, which routes instead through the trailing
 // `// nothing works, just return` goto fail).
-TEST_F(FreshRegistrationMicrotest, LegacyIpcGetMemHandleFailureLeavesBufferUnregistered)
+TEST_F(FreshRegistrationMicrotest, LegacyIpcGetMemHandleFailurePropagates)
 {
     // Pre-mark gproxyConn initialized so the (covered-elsewhere)
     // proxyConnect call is skipped -- shaves a hook off this test.
@@ -1705,8 +1704,8 @@ TEST_F(FreshRegistrationMicrotest, LegacyIpcGetMemHandleFailureLeavesBufferUnreg
     EXPECT_EQ(ipcGet.calls, 1);
     EXPECT_EQ(proxy.calls,  0);
 
-    // Not registered, so the collective falls back to its copy path.
-    EXPECT_EQ(r, ncclSuccess);
+    // CUDACHECKGOTO maps non-hipSuccess to ncclUnhandledCudaError.
+    EXPECT_EQ(r, ncclUnhandledCudaError);
     out.ExpectZeroed();
     EXPECT_EQ(regRecord.ipcInfos[kPeerLocalRank], nullptr);
     EXPECT_FALSE(regRecord.state & IPC_REG_COMPLETE);
@@ -1850,7 +1849,7 @@ TEST_F(P2pMicrotest, IpcRegisterBuffer_FreshRegistrationFailureClearsOutputs)
 // unhit.
 //
 // Plan item A4 follow-up (961-sub-branch). Complementary to
-// LegacyIpcGetMemHandleFailureLeavesBufferUnregistered: that one fails at the
+// LegacyIpcGetMemHandleFailurePropagates: that one fails at the
 // hipIpcGetMemHandle call site itself; this one fails one line earlier,
 // at the directMode guard.
 TEST_F(FreshRegistrationMicrotest, DirectModeShortCircuitsLegacyExport)
@@ -8204,56 +8203,4 @@ TEST_F(P2pProxyCeMicrotestIsolated, ProxyProgress_SimpleProtocol_CopiesAndComple
         // the transfer, regardless of which primitive performs it.
         EXPECT_EQ(0, std::memcmp(recvFifo.data() + kCeStep, payload, kPayloadBytes));
     });
-}
-
-// rcclProbeP2pBufferExport: decides, per process, whether P2P buffers can be
-// exported to another process. Under HSA_ENABLE_IPC_MODE_LEGACY=1 without
-// amdgpu-dkms, hipIpcGetMemHandle fails on them.
-TEST_F(P2pMicrotest, ProbeP2pBufferExport_ExportFailsReportsNoExportAndFreesTheBuffer)
-{
-    alignas(64) static char probeBuf[64];
-    ScopedHook alloc(g_hipExtMallocWithFlags, [](void** ptr, std::size_t size, unsigned) -> hipError_t {
-        EXPECT_EQ(size, CUDA_IPC_MIN);
-        *ptr = probeBuf;
-        return hipSuccess;
-    });
-    ScopedHook ipcGet(g_hipIpcGetMemHandle, [](hipIpcMemHandle_t*, void* devPtr) -> hipError_t {
-        EXPECT_EQ(devPtr, static_cast<void*>(probeBuf));
-        return hipErrorInvalidValue;
-    });
-    void* freed = nullptr;
-    ScopedHook free(g_hipFree, [&](void* ptr) -> hipError_t {
-        freed = ptr;
-        return hipSuccess;
-    });
-
-    EXPECT_FALSE(rcclProbeP2pBufferExport());
-    EXPECT_EQ(ipcGet.calls, 1);
-    EXPECT_EQ(freed, static_cast<void*>(probeBuf));
-}
-
-TEST_F(P2pMicrotest, ProbeP2pBufferExport_ExportSucceedsReportsExport)
-{
-    alignas(64) static char probeBuf[64];
-    ScopedHook alloc(g_hipExtMallocWithFlags, [](void** ptr, std::size_t, unsigned) -> hipError_t {
-        *ptr = probeBuf;
-        return hipSuccess;
-    });
-    ScopedHook ipcGet(g_hipIpcGetMemHandle, [](hipIpcMemHandle_t*, void*) -> hipError_t { return hipSuccess; });
-    ScopedHook free(g_hipFree, [](void*) -> hipError_t { return hipSuccess; });
-
-    EXPECT_TRUE(rcclProbeP2pBufferExport());
-    EXPECT_EQ(free.calls, 1);
-}
-
-TEST_F(P2pMicrotest, ProbeP2pBufferExport_AllocFailureKeepsP2p)
-{
-    ScopedHook alloc(g_hipExtMallocWithFlags,
-                     [](void**, std::size_t, unsigned) -> hipError_t { return hipErrorOutOfMemory; });
-    ScopedHook ipcGet(g_hipIpcGetMemHandle, [](hipIpcMemHandle_t*, void*) -> hipError_t {
-        ADD_FAILURE() << "nothing to export when the probe buffer was not allocated";
-        return hipSuccess;
-    });
-
-    EXPECT_TRUE(rcclProbeP2pBufferExport());
 }

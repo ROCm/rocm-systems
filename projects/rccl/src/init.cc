@@ -13,7 +13,6 @@
 #include "gdrwrap.h"
 #include "bootstrap.h"
 #include "transport.h"
-#include "p2p.h"
 #include "group.h"
 #include "net.h"
 #include "coll_net.h"
@@ -1516,7 +1515,6 @@ static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, u
     info->gdrSupport = 0;
   }
   comm->hasFineGrain = info->hasFineGrain;
-  info->hasIpcExport = rcclCanExportP2pBuffer();
 
   NCCLCHECK(ncclGpuCftSupport(comm, &info->gpuCftSupport, &info->gpuCftMulticastSupport, &info->gpuCftCountedSupport));
   info->comm = comm;
@@ -2034,17 +2032,6 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   rcclFillSharedParentInfo(comm->peerInfo + rank, parent);
   NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, comm->peerInfo, sizeof(struct ncclPeerInfo)), ret, fail);
   COMPILER_ATOMIC_STORE(&comm->peerInfoValid, true, std::memory_order_release);
-  comm->p2pExportBlocked = false;
-  for (int i = 0; i < nranks && !comm->p2pExportBlocked; i++) {
-    if (comm->peerInfo[i].hasIpcExport) continue;
-    for (int j = 0; j < nranks; j++) {
-      if (comm->peerInfo[j].hostHash == comm->peerInfo[i].hostHash &&
-          comm->peerInfo[j].pidHash != comm->peerInfo[i].pidHash) {
-        comm->p2pExportBlocked = true;
-        break;
-      }
-    }
-  }
 
   comm->cuMemSupport = 1;
   comm->cuMemGdrSupport = 1;
@@ -2309,7 +2296,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     const bool isGfx1151 = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1151");
     const bool isGfx_110x_120x = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx110") ||
                                  IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx120");
-    const bool p2pDisabled = ncclParamP2pDisable() || comm->p2pExportBlocked;
+    const bool p2pDisabled = ncclParamP2pDisable();
     /**
      * Identical with ncclTopoPreset() in connect.cc
      * We prefer intraGraphGen = true in case of p2pDisabled && isGfx_110x_120x for better performance
