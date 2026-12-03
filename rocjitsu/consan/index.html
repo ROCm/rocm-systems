@@ -750,6 +750,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#static-site-sampling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Static site sampling
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#bounded-recording-and-coverage" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1982,6 +1993,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#static-site-sampling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Static site sampling
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#bounded-recording-and-coverage" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2181,16 +2203,16 @@ instrumented kernel runs through the simulator.</p>
 </code></pre></div>
 <h3 id="offline-preparation">Offline preparation<a class="headerlink" href="#offline-preparation" title="Permanent link">&para;</a></h3>
 <p>The compiler inventories the exact original image, qualifies each selected entry,
-and plans its probes, bootstrap and resources. One transactional rewrite produces
-a coherent replacement that preserves unselected native entries. Its
-artifact directory contains:</p>
+applies <a href="#static-site-sampling">site selection</a>, and plans probes, bootstrap and
+resources. One transactional rewrite produces a coherent replacement that
+preserves unselected native entries. Its artifact directory contains:</p>
 <ul>
 <li><code>prepared.hsaco</code>: the instrumented code object.</li>
 <li><code>facts.bin</code>: exact image and selection identities, an owning entry table with
   selected/native dispositions and ABI/resources, and each selected entry's
-  instruction facts including observation read/write kind and width. Native rows
-  retain their reachable code ranges for byte preservation checks; entry-address
-  order does not determine ownership of intervening instructions.</li>
+  site selection and instruction facts, including observation kind and width.
+  Native rows retain their reachable code ranges for byte preservation checks;
+  entry-address order does not determine ownership of intervening instructions.</li>
 <li><code>ready</code>: a marker published after the artifact files close successfully.</li>
 </ul>
 <p>The preparation tool embeds probe bodies compiled at build time for each
@@ -2506,12 +2528,37 @@ uses those PCs to assign each access to its barrier phase. For example, a
 helper load that executes before a caller barrier must have a lower PC than
 the barrier completion. A helper store that executes before a caller LDS read
 must likewise have a lower PC than that read.</p>
-<p>Append <code>--flat-policy=strict</code> to the prepare command to observe proven sites
-only. Known global/private accesses and unresolved pointers are excluded under
-both policies. Saved analysis reports the policy, original site offsets,
-conditional premises and exclusion reasons. An unresolved or policy-excluded
-site leaves coverage incomplete. Preparing an entry requires at least one
-observed site. Barrier ordering still requires independent completion evidence.</p>
+<p>Append <code>--flat-policy=strict</code> to the prepare command to admit only proven
+Group-FLAT sites. A <strong>FLAT exclusion</strong> keeps a FLAT instruction in the guest
+program while omitting it from the LDS observation set during qualification.
+This lets ConSan observe other eligible accesses in the same entry. The
+analyzer reports the original offset and the reason in <code>flat_exclusions</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Reason</th>
+<th>Why qualification excluded the site</th>
+<th>Effect on LDS coverage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>non_group</code></td>
+<td>The address is known to be outside LDS, for example global or private memory.</td>
+<td>No reduction from this site.</td>
+</tr>
+<tr>
+<td><code>unresolved</code></td>
+<td>The address could be in LDS, but neither policy can classify it as an LDS access.</td>
+<td>Incomplete.</td>
+</tr>
+<tr>
+<td><code>strict_excludes_likely</code></td>
+<td>The default <code>likely</code> policy would admit the site under a saved premise, but <code>strict</code> requires proof.</td>
+<td>Incomplete.</td>
+</tr>
+</tbody>
+</table>
 <p>Two-address native LDS loads and stores support 32- and 64-bit elements.
 One guest instruction produces one occurrence and shares the four sampled
 address groups across both elements. Each group records the pre-instruction
@@ -2630,6 +2677,42 @@ positions must agree with both the qualified program and retained completions.</
 <li><strong>Unresolved:</strong> missing or contradictory evidence prevents either conclusion.
   A contradictory access position cannot be certified using another boundary.</li>
 </ul>
+<h3 id="static-site-sampling">Static site sampling<a class="headerlink" href="#static-site-sampling" title="Permanent link">&para;</a></h3>
+<p><strong>Site selection</strong> is the LDS profile's prepare-time sampling of original
+access instructions. Selecting fewer sites reduces the number of access probes and
+the access recording space allocated per wave. Preparation first qualifies
+the complete original entry, including FLAT classification and barrier
+checks. It then numbers eligible native LDS and Group-FLAT instructions
+together by original <code>.text</code> byte offset, starting at zero in each selected
+entry. FLAT exclusions consume no ordinal. Each selected entry needs at
+least one eligible access before sampling.</p>
+<p>The prepare CLI controls site selection with <code>--site-stride=N</code> and
+<code>--site-offset=R</code>. It selects an instruction when <code>ordinal % N == R</code>. Both
+values are unsigned 32-bit integers with <code>N &gt; 0</code> and <code>0 &lt;= R &lt; N</code>. The offset
+<code>R</code> is a remainder in the ordinal sequence. Every selected entry in the
+image uses the same settings. The defaults <code>(1, 0)</code> select every eligible
+site and preserve the existing dense artifact encoding and selection profile.</p>
+<p>For example, with three eligible sites, <code>--site-stride=4 --site-offset=1</code>
+selects only ordinal 1. That instruction gets a probe and becomes site ID 0
+in the recording layout. The other two instructions remain in the guest
+program and execute without access probes. The decision applies to every
+execution of each instruction. Changing the offset to 3 selects zero access
+sites. Prepare still inserts entry, exit and qualified barrier completion
+probes.</p>
+<p>The analyzer's <code>entries[].site_selection</code> object describes the saved static
+selection for each selected entry.</p>
+<ul>
+<li><code>stride</code> and <code>offset</code> are the effective prepare settings.</li>
+<li><code>eligible_sites</code> is the count before sampling.</li>
+<li><code>selected_offsets</code> lists original <code>.text</code> byte offsets with access probes.</li>
+<li><code>excluded_offsets</code> lists original <code>.text</code> byte offsets that passed
+  qualification but were skipped by the sampling rule.</li>
+</ul>
+<p>For a captured execution of an entry with any sampled-out sites,
+<code>coverage_complete</code> is false even when recording loss is zero. Sampling
+exclusions describe which eligible instructions received no access probe.
+Recording loss describes observations or barrier completions that probes
+could not retain at runtime.</p>
 <h3 id="bounded-recording-and-coverage">Bounded recording and coverage<a class="headerlink" href="#bounded-recording-and-coverage" title="Permanent link">&para;</a></h3>
 <p>Recording retains representatives within fixed storage. In repeated profiles,
 each wave and site has four immutable access banks. An address group selects
@@ -2769,6 +2852,8 @@ the launcher passes the plugin settings to the runner.</p>
 <span class="nb">export</span><span class="w"> </span><span class="nv">RJ_CONSAN_SELECTION_PROFILE</span><span class="o">=</span><span class="k">$(</span><span class="nb">printf</span><span class="w"> </span><span class="s1">'%s\n'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$consan_preparation</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>sed<span class="w"> </span>-n<span class="w"> </span><span class="s1">'s/^selection_profile=//p'</span><span class="k">)</span>
 </code></pre></div>
+<p>For a sampled run, add the <a href="#static-site-sampling">site selection controls</a>
+to the prepare command and use the <code>selection_profile</code> it prints.</p>
 <p>The artifact destination must be new. The runtime verifies that this artifact
 matches the exact original image and the independently configured selection
 profile. <code>RJ_CONSAN_SELECTION_PROFILE</code> must be the 64 hexadecimal digits printed
