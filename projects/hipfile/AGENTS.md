@@ -172,7 +172,9 @@ Notes:
   ([hipfile-ci-system.yml](../../.github/workflows/hipfile-ci-system.yml))
   on several kinds of storage, along with
   [`util/ci-aiscp-test.sh`](util/ci-aiscp-test.sh), which copies files with
-  the `aiscp` example on both I/O paths.
+  the `aiscp` example on both I/O paths. To save runner time, they run only
+  in the `amdclang++` C++20 builds; the `clang++`, `g++`, and C++23 builds
+  run just the unit tests.
 - **Every change to library behavior needs tests**
   ([STYLEGUIDE.md](STYLEGUIDE.md)): new functionality gets tests, including
   its error paths, and a bug fix gets a test that fails before the fix and
@@ -435,7 +437,13 @@ for, so security takes priority over speed and convenience.
 - **Fix security scan findings.** CodeQL
   ([hipfile-codeql.yml](../../.github/workflows/hipfile-codeql.yml), plus
   the monorepo's own CodeQL for Python and Actions) runs on PRs, and its
-  findings get fixed, not dismissed.
+  findings get fixed, not dismissed. The exception is findings caused by how
+  a test framework works, such as the unused static functions that
+  GoogleTest's `INSTANTIATE_TEST_SUITE_P` defines.
+  [`util/codeql-filter-sarif.py`](util/codeql-filter-sarif.py) removes them,
+  one query in one directory at a time, before CI uploads the results. Add
+  an entry there, with the reason, only for a finding that can't be fixed in
+  the code.
 
 ## Data path performance
 

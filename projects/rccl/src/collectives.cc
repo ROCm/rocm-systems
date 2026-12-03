@@ -480,7 +480,7 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
       return ncclAllGatherDdaIpc(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
   case RCCL_HIERARCHICAL_ALLGATHER:
-    return rcclAddonLaunch(info, [&] {
+    return rcclAddonLaunch<false>(info, [&] {
       return ncclHierarchicalAllGather_Impl(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
 #if defined(ENABLE_ROCSHMEM_GIN)
@@ -860,7 +860,7 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
     // No CollApi parent: this path returns before ncclEnqueueCheck, so the
     // thread-local handle still names a previous collective.
     NCCLCHECK(ncclProfilerStartCeCollEvent(comm, &ceArgs, stream));
-    ncclResult_t ceRet = rcclAddonLaunch(info, [&] {
+    ncclResult_t ceRet = rcclAddonLaunch<false>(info, [&] {
       return ncclCeAllReduce(comm, sendbuff, recvbuff, count, datatype, op, stream, nullptr, &ceArgs);
     });
     ncclProfilerStopCeCollEvent(comm, &ceArgs, stream);
@@ -973,8 +973,12 @@ ncclResult_t ncclBroadcast_impl(const void* sendbuff, void* recvbuff, size_t cou
   }
   struct rcclCollDecision decision;
   NCCLCHECK(rcclSelectBroadcast(comm, count, datatype, root, /*query=*/false, &decision));
-  // Non-DDA decisions enqueue unchanged (info.decision stays unset).
+  info.decision = decision;
+  info.decisionValid = true;
+
+  // Non-DDA decisions enqueue unchanged (info.decisionValid = false, so info.decision is ignored).
   if (decision.algo < NCCL_NUM_ALGORITHMS) {
+    info.decisionValid = false;
     return ncclEnqueueCheck(&info);
   }
 
@@ -998,6 +1002,8 @@ ncclResult_t ncclBroadcast_impl(const void* sendbuff, void* recvbuff, size_t cou
       return ncclBroadcastDdaFabricLL128(sendbuff, recvbuff, count, datatype, root, comm, stream);
     });
   default:
+    // See above, 'if (decision.algo < NCCL_NUM_ALGORITHMS)'
+    info.decisionValid = false;
     return ncclEnqueueCheck(&info);
   }
 }
@@ -1199,11 +1205,21 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
                                  nullptr};
   NCCLCHECK(ncclEnqueueCheck(&infoIntraRS));
 
-  // Step 3: Inter-node ReduceScatter  intraOut -> recvbuff.
+  // Step 3: Inter-node ReduceScatter intraOut -> recvbuff, the last GPU work. Its kernel carries the parent's
+  // doneEvent as stop event. The parent's stream-change wait covers interComm, which only runs inside hierarchical
+  // collectives, so interComm->doneEvent is recorded once, on first use, not per call. A non-blocking inter comm
+  // keeps its own doneEvent: NCCL_COMM_BLOCKING=0 is reapplied to the split child, so its first launch can run on
+  // the group thread and race a swap, and that launch can return ncclInProgress.
   size_t interMsgSize = recvcount * typeSize * (size_t)nNodes;
+  const hipEvent_t parentStop = interComm->config.blocking ? comm->addonStopEvent : nullptr;
+  const hipEvent_t interDone = interComm->doneEvent;
+  const bool primeInterDone = parentStop != nullptr && interComm->lastStreamTag == 0;
+  if (parentStop != nullptr) interComm->doneEvent = parentStop;
+
+  ncclResult_t interRes;
   if (rcclUseReduceScatterDirect(interComm, interMsgSize)) {
-    NCCLCHECK(rcclDirectReduceScatter(intraOut, recvbuff, recvcount, datatype, op, interComm, stream,
-                                      REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS));
+    interRes = rcclDirectReduceScatter(intraOut, recvbuff, recvcount, datatype, op, interComm, stream,
+                                       REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS);
   } else {
     struct ncclInfo infoInterRS = {ncclFuncReduceScatter,
                                    "HierarchicalReduceScatter-Inter",
@@ -1218,8 +1234,24 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
                                    REDUCESCATTER_CHUNKSTEPS,
                                    REDUCESCATTER_SLICESTEPS,
                                    nullptr};
-    NCCLCHECK(ncclEnqueueCheck(&infoInterRS));
+    interRes = ncclEnqueueCheck(&infoInterRS);
   }
+
+  if (parentStop != nullptr) interComm->doneEvent = interDone;
+  // ncclInProgress is the non-blocking group's "launched" result, not a failure. NCCLCHECK ignores
+  // it, and the AllGather path then returns success so the epilogue records the parent doneEvent.
+  // A non-blocking inter comm never takes that event, so returning ncclInProgress here would make
+  // the epilogue skip the record.
+  if (interRes != ncclSuccess && interRes != ncclInProgress) {
+    // The launch may already have published lastStreamTag. Leave a recorded
+    // inter event behind so a later stream change does not wait on one that
+    // was never recorded. The parent stop event stays offered; the epilogue
+    // records it only when this call returns success.
+    if (primeInterDone) (void)hipEventRecord(interDone, stream);
+    return interRes;
+  }
+  if (primeInterDone) CUDACHECK(hipEventRecord(interDone, stream));
+  if (parentStop != nullptr) (void)rcclTakeAddonStopEvent(comm);
 
   return ncclSuccess;
 }
@@ -1306,7 +1338,7 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
     // No CollApi parent: this path returns before ncclEnqueueCheck, so the
     // thread-local handle still names a previous collective.
     NCCLCHECK(ncclProfilerStartCeCollEvent(comm, &ceArgs, stream));
-    ncclResult_t ceRet = rcclAddonLaunch(comm, stream, [&] {
+    ncclResult_t ceRet = rcclAddonLaunch<false>(info, [&] {
       return ncclCeReduceScatter(comm, sendbuff, recvbuff, recvcount, datatype, op, stream, nullptr, &ceArgs);
     });
     ncclProfilerStopCeCollEvent(comm, &ceArgs, stream);
@@ -1337,7 +1369,7 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
       return ncclReduceScatterDdaIpc(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
   case RCCL_HIERARCHICAL_REDUCESCATTER:
-    return rcclAddonLaunch(info, [&] {
+    return rcclAddonLaunch<false>(info, [&] {
       return ncclHierarchicalReduceScatter_Impl(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
   case RCCL_DIRECT_REDUCESCATTER:

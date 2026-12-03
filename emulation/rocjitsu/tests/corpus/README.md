@@ -151,19 +151,21 @@ by the corpus SDK nightly.
 `rocblas_sgemm::square_64x64` is excluded because the pinned ROCm SDK kernel
 reads a scalar-memory result after a nonzero KMCNT wait.
 
-## Vulkan compute and buffer CTS
+## Vulkan compute, texel-buffer, and storage-image CTS
 
 The release configuration runs the corpus's opt-in `vulkan` suite separately on
-`gfx1100` (RDNA3) and `gfx1201` (RDNA4). It installs Mesa RADV and libdrm in
-the job container and builds an unmodified pinned headless Vulkan CTS. CI selects 735
-compute and 2,543 texel-buffer cases, leaving twelve expensive
-maximum-workgroup/LDS stress cases available for local runs. Both targets run
+`gfx1100` (RDNA3), `gfx1151` (RDNA3.5, Strix Halo), and `gfx1201` (RDNA4).
+It installs Mesa RADV and libdrm in the job container and downloads the pinned
+headless Vulkan CTS. Each CI lane runs the base selection of 735 compute and
+2,543 texel-buffer cases plus its qualified selection of additional compute and
+storage-image cases. Twelve maximum-workgroup/LDS stress cases remain
+available for local runs. All three targets run
 in the main corpus workflow's release configuration, after the HIP, DBT, and
 file-limit corpus steps. Vulkan setup and execution use their own prerequisite
 checks, so a Vulkan setup failure cannot suppress that earlier coverage and
 Vulkan can still run after a HIP, DBT, or file-limit test failure. Any CI
-coverage including the stress cases must use a separate workflow. Graphics and
-image sampling are out of scope. Exact hardware-baseline unsupported cases are
+coverage including the stress cases must use a separate workflow. Graphics draws
+and display are out of scope. Exact hardware-baseline unsupported cases are
 reported as skips; unexpected unsupported results and incomplete logs fail.
 Four cases that initialize images through graphics commands are excluded from
 the original compute selection and recorded in `corpus/vulkan/excluded-graphics.txt`.
@@ -191,7 +193,7 @@ The RocJITsu build should use `CMAKE_BUILD_TYPE=Release`. An explicit
 `rocjitsu` on `PATH`, then under `emulation/rocjitsu/build`. Set
 `ROCJITSU_SOURCE_DIR` to override the source directory used for target configs.
 Use `--case ci` to reproduce the release workflow, omit `--case smoke` for
-all 3,290 cases, or use
+the full target inventory, or use
 `--case stress` for just the twelve expensive cases. Replace `all` with one
 target to narrow the run. The wrapper bounds pytest to sixteen workers by default
 and divides `VULKAN_CTS_CPU_BUDGET` among them through RocJITsu's

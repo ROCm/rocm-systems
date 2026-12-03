@@ -71,12 +71,10 @@ public:
   /// a returned permit keeps admitted ingress live until the effect ends.
   using IngressHandler = std::function<MemoryIngressAdmission(uint32_t, const GpuVmAccess &,
                                                               std::span<const MemoryIngressSpan>)>;
-  /// Optional cache-only translated System read. A null completion probes
-  /// resident bytes; a completion carries returned bytes' stamp and origin.
-  /// The handler must independently prove current alias, translation, and
-  /// writer authority before returning a hit or installing a line.
+  /// A null fill probes resident peer bytes. A returned fill offers sampled
+  /// bytes for installation after the requester revalidates its mapping.
   using PeerCacheReadHandler = std::function<bool(uint32_t, const GpuVmAccess &, uint64_t,
-                                                  std::span<std::byte>, const VmCompletedRead *)>;
+                                                  std::span<std::byte>, const PendingCacheFill *)>;
   static constexpr std::size_t MAX_WAIT_COUNTER_TOKENS =
       MemoryIssueInfo::MAX_COUNTER_OBLIGATIONS * MemoryCounterObligation::MAX_COUNTER_INCREMENT;
 
@@ -177,8 +175,9 @@ protected:
     }
     const auto *state = inst->data();
     if (state && (state->tag() == GLOBAL_MEM || state->tag() == LOCAL_MEM) &&
-        inst->data_as<VectorMemState>()->address_range_violation_lanes)
+        inst->data_as<VectorMemState>()->address_range_violation_lanes) {
       wf.record_rdna2_memory_violation();
+    }
     release_wait_counters(wf, counters);
     // Releasing the final counter can retire an ENDING wave. A replacement
     // dispatch must not receive the completed instruction's ownership.
@@ -187,10 +186,12 @@ protected:
       return;
     }
     if (state && (state->tag() == GLOBAL_MEM || state->tag() == LOCAL_MEM) &&
-        inst->data_as<VectorMemState>()->flat_memory_violation)
+        inst->data_as<VectorMemState>()->flat_memory_violation) {
       wf.complete_flat_memory_violation();
-    if (wf.state() == WfState::VM_RETRY)
+    }
+    if (wf.state() == WfState::VM_RETRY) {
       wf.set_state(WfState::RUNNING);
+    }
   }
 
   [[nodiscard]] MemoryIngressAdmission
@@ -246,7 +247,7 @@ public:
     local_range_handler_ = std::move(handler);
   }
   using PreparedAtomicBoundaryHandler =
-      std::function<std::optional<DeviceCacheMaintenanceLease>(uint32_t vmid)>;
+      std::function<util::FailureOr<std::optional<CacheMaintenanceResult>>(uint32_t vmid)>;
 
   GlobalMemPipeline(L1VectorCache *l1, L2Cache *l2)
       : MemoryPipeline(WaitCounterType::VMCNT), l1_(l1), l2_(l2) {}
