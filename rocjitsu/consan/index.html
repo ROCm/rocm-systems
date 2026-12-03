@@ -700,6 +700,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#execution-evidence-and-analysis-scope" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Execution evidence and analysis scope
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#offline-diagnosis" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1993,6 +2004,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#execution-evidence-and-analysis-scope" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Execution evidence and analysis scope
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#offline-diagnosis" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2383,9 +2405,10 @@ and closes the capture.</p>
 <p>A module binds every image entry after successful freeze. The actual kernel object
 selects an entry binding; selected dispatches use that entry's original argument
 ABI and prepared resource plan. Known unselected entries retain their original
-packet, resources and completion signal and are native/uncovered. Unknown kernel
-objects are rejected. One module, a controlled queue, nonoverlap and dedicated
-completion signals remain required, including for native siblings.
+packet, resources and completion signal and run natively. Unknown kernel objects
+are rejected. In controlled execution mode, one module, a controlled queue,
+nonoverlap and dedicated completion signals remain required, including for
+native siblings.
 For a bound symbol, the kernarg alignment query reports the maximum of the
 original metadata alignment and ROCr's alignment, matching packet admission.</p>
 <p>Dispatches must also match an entry's nonzero <code>.reqd_workgroup_size</code>
@@ -2561,17 +2584,40 @@ native mixing, then replay in a fresh process after removing test artifacts.
 Their application's following completion barrier is part of the fixture; the
 ConSan interceptor adds none. These controls exercise simulator execution,
 including TTMP workgroup attribution, and do not establish physical-GPU coverage.</p>
+<h3 id="execution-evidence-and-analysis-scope">Execution evidence and analysis scope<a class="headerlink" href="#execution-evidence-and-analysis-scope" title="Permanent link">&para;</a></h3>
+<p>The capture producer declares its actual execution mode independently of the
+selected analysis scope. Controlled execution records the enforced single-queue,
+nonoverlap, profiling-disabled and system fine-grained conditions. It also records
+completion, visibility and successful forwarding to the original application
+signal. Application execution records system fine-grained transport and private
+completion visibility; its original null signal is not forwarded. Both modes
+require an independent owning snapshot before report storage can be reused.</p>
+<p>Readers accept only these two complete execution-condition combinations. Every
+execution's completion evidence must match its containing header: changing a
+header cannot relabel forwarded evidence as private visibility or the reverse.
+The LDS and execution-trace analyzers select their checks from the saved scope;
+queue restrictions and host signal forwarding do not establish guest LDS
+ordering. LDS barrier ordering still requires the GPU barrier observations.</p>
+<p>This format separation does not itself enable a new runtime path. The current
+application adapter continues to admit selected execution-trace entries only;
+selected LDS application admission is a separate runtime capability. The shared
+capture codecs and analyzers can represent and validate either transport for a
+qualified scope without falsely claiming conditions enforced by the other mode.</p>
+<p>The producer contract changed with this interpretation. Regenerate prepared
+artifacts and captures together; older producer contracts are rejected rather
+than guessed or silently upgraded.</p>
 <h3 id="offline-diagnosis">Offline diagnosis<a class="headerlink" href="#offline-diagnosis" title="Permanent link">&para;</a></h3>
 <p>The analyzer validates the closed capture, joins GPU observations to static
 instruction facts, runs the checks, and emits JSON findings and coverage. The
 capture owns the evidence needed for replay; analysis needs neither the
 original code-object files nor live HSA state.</p>
-<p>A prepared image's selected entries share one qualified scope; native entries
-have no analysis facts. Mixed selected LDS/trace scopes and mixed barrier/loop
-scopes are rejected before publication. The shared contract retains LDS scopes
-1 (no synchronization), 2 (workgroup barrier), and 3 (bounded barrier loop), with
-execution trace assigned scope 4. Readers interpret each scope's row fields
-independently; trace counters are never barrier completion evidence.</p>
+<p>A prepared image's selected entries share one qualified scope. A native entry
+can carry an LDS absence certificate in its image facts. Preparation rejects
+mixed selected LDS/trace scopes and mixed barrier/loop scopes. The shared
+contract retains LDS scopes 1 (no synchronization), 2 (workgroup barrier), and
+3 (bounded barrier loop), with execution trace assigned scope 4. Readers
+interpret each scope's row fields independently. Trace counters do not record
+barrier completions.</p>
 <h2 id="available-analysis">Available analysis<a class="headerlink" href="#available-analysis" title="Permanent link">&para;</a></h2>
 <p><code>LdsRaceDetection</code> is the only implemented analysis. It checks ordinary native LDS
 reads/writes, admitted Group-FLAT loads/stores, and admitted relaxed LDS atomics
@@ -3042,7 +3088,8 @@ collisions. Shared-aperture proofs, selected-high or helper assumptions, and
 gfx1250 scalar-base addressing qualify the LDS range. Uniform-store suppression
 would additionally require the full effective address and selected payload
 for that form.
-Earlier captures without proofs keep their original findings under either policy.</p>
+Captures without uniform-store proofs keep their original findings under either
+policy.</p>
 <p>JSON records the effective option in <code>suppress_uniform_store_collisions</code> and
 identifies each proved original site under its entry's <code>uniform_store_proofs</code>.
 <code>raw_collision_groups</code>, <code>suppressed_collision_groups</code>, and <code>collision_groups</code>
@@ -3052,9 +3099,12 @@ still supplies a write observation for cross-wave read/write and write/write
 checks.</p>
 <p>The analyzer keeps ordered, confirmed unordered, and unresolved pairs separate.
 Only confirmed conflicts contribute to the findings exit status; incomplete
-coverage alone does not. Always inspect <code>coverage_complete</code> alongside findings.
-Zero findings with missing evidence does not establish that unobserved accesses
-were safe.</p>
+coverage alone does not. <code>coverage_complete</code> describes the captured selected
+executions. <code>provided_entry_coverage_complete</code> additionally requires an observed
+execution for every selected entry and a valid LDS no-probes certificate for
+every native entry in the supplied image. An unrequested or blocked native entry
+leaves this wider coverage incomplete. Zero findings with missing evidence does
+not establish that unobserved accesses were safe.</p>
 <h2 id="how-to-use">How to use<a class="headerlink" href="#how-to-use" title="Permanent link">&para;</a></h2>
 <p>This example runs a <strong>gfx1250 wave32</strong> assembly fixture with 64 threads in one
 workgroup through the rocjitsu simulator; no physical gfx1250 GPU is required.
@@ -3183,7 +3233,22 @@ coverage. Zero findings, even with <code>coverage_complete: true</code>, does no
 that the application is race-free or that another run has the same result.
 Always inspect coverage independently of the verdict and exit code.</p>
 <p>The closed capture can be analyzed again without images or application state.
-Other normal nonzero analyzer statuses indicate input/output failures. See the
+For LDS captures, <code>lds_analysis</code> is <code>performed</code> only when at least one selected
+execution was analyzed; an empty execution list reports <code>not_performed</code> and
+incomplete coverage. An executed dispatch with no committed LDS observations
+still counts as analysis performed. Neither status changes the findings exit
+code.</p>
+<p>A native <code>no_probes_needed</code> entry carries a versioned LDS certificate in its
+owning image facts. The original image SHA256 and entry key bind its identity;
+its instruction count, reachable code extent, and canonical original-code
+SHA256 describe the compiler's absence proof. Admission with the original image
+checks that digest against the recorded native ranges. Offline replay validates
+the certificate's shape and owning image/entry metadata without requiring the
+original HSACO. As with other compiler facts, this is trusted producer evidence,
+not an independent security attestation of an arbitrary binary. It does not
+create an execution or an LDS verdict. An image containing only such entries
+remains native-only and publishes no capture.</p>
+<p>Other normal nonzero analyzer statuses indicate input/output failures. See the
 <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tools/rj_consan_analyze.cpp">analyzer CLI</a> and
 <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/code/consan/analysis/lds_race.h">analysis results</a>
 for option, status, and result details.</p>
