@@ -317,6 +317,11 @@ protected:
   // AllReduce with no synchronous copy in between, syncs once and checks all. lateRank waits before it enqueues.
   void runAlltoAllOnce(const std::vector<size_t>& perPeerBytes, bool inPlace, int lateRank) {
     ncclComm* comm = getActiveCommunicator();
+    const std::string skip = mpiCoordinatedSkipReason(comm->archThresholds == nullptr,
+                                                      "AlltoAll default-cap check requires the architecture table");
+    if (!skip.empty()) {
+      GTEST_SKIP() << skip;
+    }
     size_t ddaMax = rcclDdaVmmThreshold(comm, ncclFuncAlltoAll);
     const bool zeroCta = (comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO) != 0;
     if (zeroCta && comm->archThresholds->ddaA2aIpcZeroCtaMaxBytes != 0) {
