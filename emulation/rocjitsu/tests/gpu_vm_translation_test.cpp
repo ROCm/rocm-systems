@@ -2770,7 +2770,7 @@ TEST(GpuVmTranslation, LegacyControlledLocalWriteUsesOwnedBoundedTransfer) {
   class OwnedWriteTransfer final : public VmDeferredTransfer {
   public:
     explicit OwnedWriteTransfer(std::shared_ptr<OwnedWrite> write) : write_(std::move(write)) {}
-    void submit() override { ++write_->submissions; }
+    void submit(CacheAllocation) override { ++write_->submissions; }
     VmAccessOutcome poll(std::span<std::byte>) override {
       return write_->complete ? VmAccessOutcome::Complete : VmAccessOutcome::Unavailable;
     }

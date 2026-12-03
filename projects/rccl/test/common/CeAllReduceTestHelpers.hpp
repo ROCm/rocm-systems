@@ -66,6 +66,9 @@ struct CeAllReduceMockComm
         comm.devrState.bigSize = 1;
         comm.devrState.lsaTeamSize = comm.nRanks;
         comm.devrState.lsaTeamSelf = comm.rank;
+        // The mock has no bootstrap or CFT state: keep ncclSymkInitOnce from building a real
+        // dev comm when the selector probes symk (it divides by cftMcSize, then barriers).
+        comm.symkState.initialized = true;
         comm.ceColl.ceArMaxBytes  = kCeArMaxMsgBytesDefault;
     }
 
