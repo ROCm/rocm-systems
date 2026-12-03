@@ -10,9 +10,10 @@
  * fakes/nccl_fakes.h.
  *
  * Distinct from fakes/dev_runtime_fakes.{h,cc}, which fakes two dev_runtime.cc
- * predicates for binaries that do NOT compile that file. This one belongs to
- * rccl-UnitTestsMicro, which compiles dev_runtime.cc itself (dev-runtime-test.cc);
- * the two must never be linked into the same binary.
+ * predicates for binaries that do NOT compile that file. This one fakes the
+ * externals dev_runtime.cc reaches, for binaries that compile it (e.g.
+ * rccl-UnitTestsMicroDevRuntime); the two must never be linked into the same
+ * binary.
  *
  * Each hook defaults to the success behaviour the rest of the suite relies on.
  * A test that needs a call to fail installs its own via ScopedHook
@@ -67,6 +68,8 @@ extern std::function<ncclResult_t(struct ncclComm*, void*[NCCL_GIN_MAX_CONNECTIO
                                   uint32_t const[NCCL_GIN_MAX_ACTIVE_BACKENDS])>
     g_devrGinDeregister;
 
+extern std::function<ncclResult_t(struct ncclComm*, struct ncclDevComm const*)> g_devrGinDevCommFree;
+
 extern std::function<ncclResult_t(struct ncclSpace*, int64_t, int64_t, int, int64_t*)> g_devrSpaceAlloc;
 extern std::function<ncclResult_t(struct ncclSpace*, int64_t, int64_t)> g_devrSpaceFree;
 extern std::function<ncclResult_t(struct ncclDevrMemory*, int)> g_devrPopulateSegmentSizes;
@@ -91,6 +94,17 @@ extern std::function<ncclResult_t(void*, size_t, struct ncclComm*, bool, int)> g
 // dev_runtime_micro_fakes.cc. (The CFT team accessors it also added are in
 // fakes/nccl_device_core_fakes.h with the rest of the ncclTeam* family.)
 extern std::function<ncclResult_t(struct ncclComm*, int* /*cftSize*/, int* /*cftMcSize*/)> g_devrComputeCftSizes;
+// symBindTeamLe (real in cft_dev_runtime.cc); defaults to success.
+extern std::function<ncclResult_t(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId)> g_devrSymBindTeamLe;
+
+// symTeamObtainUcLe / symTeamObtainMcLe create the CFT logical endpoints for a team. The last
+// argument is `counted`, which picks the counted or uncounted slot. Defaults succeed without
+// touching the team; hook them to observe which slot symTeamObtain asks for.
+using DevrSymTeamObtainLeFn = std::function<ncclResult_t(struct ncclComm*, struct ncclDevrTeam*,
+                                                         struct ncclDevrState*, bool* /*needBarrier*/,
+                                                         bool /*counted*/)>;
+extern DevrSymTeamObtainLeFn g_devrSymTeamObtainUcLe;
+extern DevrSymTeamObtainLeFn g_devrSymTeamObtainMcLe;
 
 extern std::function<ncclResult_t(struct ncclComm*)> g_devrRmaProxyConnectOnce;
 extern std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS])>
