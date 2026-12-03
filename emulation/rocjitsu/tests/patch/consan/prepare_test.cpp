@@ -881,6 +881,60 @@ TEST_F(ConSanPrepareImage, ZeroAllocationCannotHideFlatMemory) {
   EXPECT_NE(render_preparation_report(prepared.value()).find("\"blocked\":1"), std::string::npos);
 }
 
+TEST_F(ConSanPrepareImage, GlobalLdsTransfersPreventAbsenceProof) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-scalar.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  const AmdGpuCodeObject object(original.data(), original.size());
+  ASSERT_TRUE(object.is_valid());
+  ASSERT_EQ(object.text_sections().size(), 1u);
+  const Section &text = *object.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(original, text.sectionOffset(), text.size());
+  const std::vector<KernelDescriptorInfo>::const_iterator scalar =
+      std::ranges::find(kernels, std::string("mk_c"), &KernelDescriptorInfo::kernel_name);
+  ASSERT_NE(scalar, kernels.end());
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<std::optional<NoProbesNeededProof>> baseline =
+      inspect_no_lds_memory(original, target, scalar->descriptor_file_offset, error_);
+  ASSERT_TRUE(baseline.succeeded()) << error_.message;
+  ASSERT_TRUE(baseline.value());
+
+  struct Transfer {
+    std::string_view mnemonic;
+    std::array<uint32_t, 3> words;
+    bool to_lds;
+  };
+  constexpr Transfer transfers[] = {
+      {.mnemonic = "global_load_async_to_lds_b32", .words = {0xee180000, 0, 0x800}, .to_lds = true},
+      {.mnemonic = "global_store_async_from_lds_b32",
+       .words = {0xee190000, 0, 0},
+       .to_lds = false}};
+  const std::unique_ptr<Decoder> decoder =
+      Decoder::create(default_isa_target_registry(), target.public_id);
+  ASSERT_NE(decoder, nullptr);
+  for (const Transfer &transfer : transfers) {
+    SCOPED_TRACE(transfer.mnemonic);
+    const DecodeResult decoded = decoder->decode_window(transfer.words);
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value()->mnemonic(), transfer.mnemonic);
+    EXPECT_EQ(decoded.value()->amdgpu_memory_addressing(), amdgpu::MemoryAddressing::Global);
+    EXPECT_EQ(decoded.value()->transfers_to_lds(), transfer.to_lds);
+    EXPECT_EQ(decoded.value()->transfers_from_lds(), !transfer.to_lds);
+
+    // Replace the scalar load and first wait while keeping the original exit.
+    ASSERT_LE(scalar->entry_text_offset + sizeof(transfer.words), text.size());
+    std::vector<uint8_t> changed = original;
+    std::memcpy(changed.data() + text.sectionOffset() + scalar->entry_text_offset,
+                transfer.words.data(), sizeof(transfer.words));
+    const FailureOr<std::optional<NoProbesNeededProof>> proof =
+        inspect_no_lds_memory(changed, target, scalar->descriptor_file_offset, error_);
+    ASSERT_TRUE(proof.succeeded()) << error_.message;
+    EXPECT_FALSE(proof.value());
+  }
+}
+
 TEST_F(ConSanPrepareImage, TrueLdsAccessWithUnsupportedPrivateOrPreloadAbiRemainsBlocked) {
   const AmdGpuCodeObject object(original_.data(), original_.size());
   const Section &text = *object.text_sections().front();
