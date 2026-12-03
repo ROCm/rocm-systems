@@ -388,6 +388,7 @@ constexpr size_t  kDdaVmmBaseDefault  = 134217728;  // 128 MiB
 // defaults (kDdaLLBaseDefault / kDdaLL128BaseDefault / kDdaVmmBaseDefault),
 // which apply to every collective the way the old global env vars did. A table
 // entry of 0 still disables that collective. A NULL `comm` uses the defaults.
+bool rcclDdaIpcLLWanted(const ncclComm* comm);
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func);
 size_t rcclDdaLL128Threshold(const ncclComm* comm, ncclFunc_t func);
 size_t rcclDdaVmmThreshold(const ncclComm* comm, ncclFunc_t func);

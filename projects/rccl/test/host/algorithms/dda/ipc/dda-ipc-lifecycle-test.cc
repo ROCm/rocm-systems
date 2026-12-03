@@ -602,7 +602,8 @@ TEST_F(DdaIpcLifecycleMicrotest, DisabledDdaKeepsScratchForCeScratchCollectives)
   for (int rank = 0; rank < kRanks; ++rank) {
     ASSERT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
     EXPECT_NE(nullptr, comms_[rank]->ddaScratch) << "rank " << rank;
-    EXPECT_GT(comms_[rank]->ddaScratchBytes, 0u) << "rank " << rank;
+    EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE), comms_[rank]->ddaScratchBytes) << "rank " << rank;
+    EXPECT_EQ(nullptr, comms_[rank]->ddaLLEpochDev) << "rank " << rank;
     EXPECT_NE(nullptr, comms_[rank]->ddaPeerPtrsHost) << "rank " << rank;
     EXPECT_NE(nullptr, comms_[rank]->ddaIpcMemHandler) << "rank " << rank;
   }
@@ -618,6 +619,8 @@ TEST_F(DdaIpcLifecycleMicrotest, DisabledDdaKeepsScratchForCeScratchCollectives)
   for (int rank = 0; rank < kRanks; ++rank) {
     EXPECT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
     EXPECT_EQ(ncclSuccess, finiResults_[rank]) << "rank " << rank;
+    EXPECT_EQ(0u, allocTracker[rank].totalAlloc) << "rank " << rank;
+    EXPECT_EQ(0u, allocTracker[rank].totalAllocSize) << "rank " << rank;
   }
 }
 
@@ -819,6 +822,10 @@ TEST(DdaIpcMemHandlerMicrotest, PartialOpenFailureClosesMappingsOpenedBeforeTheF
 
 int64_t rcclParamDdaEnable() {
   return g_ddaEnable;
+}
+
+bool rcclDdaIpcLLWanted(const ncclComm*) {
+  return g_ddaEnable != 0;
 }
 
 int64_t rcclParamAddonDoneEventOrdering() {
