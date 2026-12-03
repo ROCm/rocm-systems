@@ -1705,7 +1705,9 @@ threshold table introduced for gfx1250.
           below this size use the LL protocol; larger messages move to LL128 or VMM.
           When ``-1`` (default), resolved from ``ddaLLMax`` in the arch table.
           On gfx950 and gfx942 it also moves the DDA Broadcast LL ceiling, which
-          stays bounded by the LL bank of the IPC scratch.
+          stays bounded by the LL bank of the IPC scratch. A positive explicit
+          value keeps the two-phase Broadcast window above that value; messages
+          that exceed the LL scratch capacity still fall back to Ring.
       - | ``-1``: Resolved from the per-arch table at runtime (default).
         | ``0``: Disable the DDA LL tier.
         | ``N`` (bytes): Use ``N`` as the LL tier ceiling, overriding the table.
@@ -1818,9 +1820,11 @@ threshold table introduced for gfx1250.
           the LL ceiling and the ring above it. When ``-1`` (default), resolved from
           ``ddaBcIpcMinBytes`` in the arch table: 256 KiB on gfx950 and gfx942.
           ``RCCL_DDA_BC`` still gates it. A ``MIN`` above ``MAX`` turns it off.
+          A positive explicit ``RCCL_DDA_LL_THRESHOLD`` raises the effective lower
+          edge above that LL ceiling, even when ``MIN`` is set explicitly.
       - | ``-1``: Resolved from the per-arch table at runtime (default).
-        | ``0``: Start the window at the smallest eligible size (128 bytes), ahead of DDA LL
-          even where DDA LL is faster.
+        | ``0``: Start the window at the smallest eligible size (128 bytes), ahead of the
+          default DDA LL tier even where DDA LL is faster.
         | ``N`` (bytes): Use ``N`` as the lower edge of the window, overriding the table.
 
     * - | ``RCCL_DDA_BC_IPC_MAX_BYTES``
