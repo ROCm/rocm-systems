@@ -164,6 +164,10 @@ ncclResult_t ncclNetCheckDeviceVersion(struct ncclComm* comm, ncclNet_t* net, in
   case NCCL_NET_DEVICE_HOST:
     break;
   case NCCL_NET_DEVICE_UNPACK:
+#if defined(__HIP_PLATFORM_AMD__)
+    WARN("NCCL_NET_DEVICE_UNPACK is not supported on AMD GPUs, not using plugin %s", net->name);
+    return ncclInternalError;
+#else
     if (props.netDeviceVersion == NCCL_NET_DEVICE_UNPACK_VERSION) {
       INFO(NCCL_INIT, "Using NCCL_NET_DEVICE_UNPACK net plugin version %d", props.netDeviceVersion);
       return ncclSuccess;
@@ -172,6 +176,7 @@ ncclResult_t ncclNetCheckDeviceVersion(struct ncclComm* comm, ncclNet_t* net, in
            props.netDeviceVersion, NCCL_NET_DEVICE_UNPACK_VERSION);
       return ncclInternalError;
     }
+#endif
   default:
     WARN("Unknown device code index %d", type);
     return ncclInternalError;
@@ -358,12 +363,13 @@ static void initPluginLibsOnceFunc() {
   pluginCount = pluginCounter;
 }
 
-static ncclResult_t ncclNetPluginFinalize(struct ncclComm* comm, int pluginIndex) {
+static ncclResult_t ncclNetPluginFinalize(struct ncclComm* comm, int pluginIndex, bool isAssigned) {
   NCCLCHECK(netPluginLibs[pluginIndex].ncclNet->finalize(comm->netContext));
   if (netPluginLibs[pluginIndex].ncclCollNet &&
       netPluginLibs[pluginIndex].ncclCollNetPluginState == ncclNetPluginStateEnabled)
     NCCLCHECK(netPluginLibs[pluginIndex].ncclCollNet->finalize(comm->collNetContext));
-  netPluginLibs[pluginIndex].ncclNetPluginRefCount--;
+  // Rejected plugins initialized a context but never took a communicator reference.
+  if (isAssigned) netPluginLibs[pluginIndex].ncclNetPluginRefCount--;
 #if defined(NCCL_OS_LINUX)
   if (pluginIndex < (pluginCount - NCCL_NET_NUM_INTERNAL_PLUGINS)) {
     NCCLCHECK(ncclNetPluginUnload(&netPluginLibs[pluginIndex]));
@@ -401,7 +407,7 @@ ncclResult_t ncclNetInit(struct ncclComm* comm) {
           ncclNetPluginInitialized = true;
           break;
         } else {
-          ncclNetPluginFinalize(comm, pluginIndex);
+          NCCLCHECK(ncclNetPluginFinalize(comm, pluginIndex, false));
         }
       }
     }
@@ -433,7 +439,7 @@ ncclResult_t ncclNetInitFromParent(struct ncclComm* comm, struct ncclComm* paren
 ncclResult_t ncclNetFinalize(struct ncclComm* comm) {
   int pluginIndex = comm->netPluginIndex;
   std::lock_guard<std::mutex> lock(netPluginMutex);
-  NCCLCHECK(ncclNetPluginFinalize(comm, pluginIndex));
+  NCCLCHECK(ncclNetPluginFinalize(comm, pluginIndex, true));
   return ncclSuccess;
 }
 

@@ -13,7 +13,9 @@
 #include "op128.h"
 #include "reduce_kernel.h"
 #include "device_table.h"
+#if !defined(__HIP_PLATFORM_AMD__)
 #include "network/unpack/unpack_defs.h"
+#endif
 #define NCCL_MAX_DEV_ARITY (NCCL_MAX_TREE_ARITY - 1)  // Using balanced tree instead of split tree
 
 #define __syncwarp()
@@ -58,9 +60,11 @@ struct ncclShmemGroup {
   void* dsts[NCCL_MAX_ARITY + 1];
   void* acc;
   uint64_t barrier;
+#if !defined(__HIP_PLATFORM_AMD__)
   union {
     unpackGroupShmem unpack;
   } devicePlugin;
+#endif
   int32_t dstSizes[NCCL_MAX_ARITY + 1];
   uint64_t redOpArgs;
 };
@@ -90,9 +94,11 @@ struct ncclShmemData {
 
   alignas(16) char workStorage[ncclMaxDevWorkBatchBytes()];
 
+#if !defined(__HIP_PLATFORM_AMD__)
   alignas(16) union {
     unpackShmem unpack;
   } devicePlugin;
+#endif
 #ifdef ENABLE_FAULT_INJECTION
   uint64_t faults;
 #endif
