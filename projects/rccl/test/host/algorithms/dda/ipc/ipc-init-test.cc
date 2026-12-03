@@ -446,3 +446,6 @@ TEST_F(IpcInitMicrotest, CommInit_HostPeerTableCopyFails_PublishesItAndSkipsDdaI
 }
 
 }  // namespace
+
+// ipc_init.cu references this via RCCL_PARAM_DECLARE; this binary does not link enqueue.cc.
+int64_t rcclParamAddonDoneEventOrdering() { return 1; }

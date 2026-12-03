@@ -20,7 +20,7 @@ extern "C" {
 // Guest rounding and input/output denormal controls are honored. IEEE is accepted but has
 // no arithmetic effect; CLAMP maps NaNs and negative zero to +0. FP16_OVFL is ignored.
 // MIN/MAX_NUM prefer a number over a NaN, canonicalize two NaNs, and choose -0/+0 for zero ties.
-// Compatibility preserves the inherited model through Loose. Mode 1 may fall back to Loose;
+// Compatibility preserves the inherited arithmetic and NaN policy. Mode 1 may fall back to Loose;
 // strict mode 2 is unsupported and mode 3 returns UNSUPPORTED_FP_STATUS. FP status is unused
 // in supported modes. Host FP controls must have their default values and are never changed.
 int rj_arith_v_pk_add_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -65,9 +65,11 @@ int rj_arith_v_mad_legacy_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // gfx1250 mixed BF16/FP32 FMA: one VGPR per operand, Wave32. MIX_BF16_A/B/C
 // select BF16 in the half selected by ALU_HIGH_A/B/C; other sources are FP32.
 // Supports source ABS/NEG and CLAMP. MIXLO/MIXHI preserve the other D half.
-// Loose, allow-Loose and Compatibility retain the inherited host-FMA model for
-// FP32 output, and compensated FP64 arithmetic with guest BF16 rounding for
-// BF16 output. Strict exact modes are unsupported; FP status is unchanged.
+// Compatibility retains host FMA for FP32 output and compensated FP64 arithmetic
+// with guest BF16 rounding for BF16 output. Loose and allow-Loose may instead
+// round through FP32 before nearest-even BF16 narrowing, ignoring guest ROUND.
+// Strict exact modes are unsupported;
+// FP status is unchanged.
 // Denormal, IEEE and FP16_OVFL controls are accepted and ignored. FP32 output
 // ignores guest rounding. CLAMP maps NaNs to zero.
 int rj_arith_v_fma_mix_f32_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -100,6 +102,19 @@ int rj_arith_v_mul_legacy_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts);
 
+// MI350X (gfx950) legacy multiply: calibrated against MI350X captures in Compatibility
+// and mode 2 (preserving selected input sNaNs when IEEE is clear; DPP remains
+// Loose/Compatibility-only).
+int rj_arith_v_mul_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         uint32_t *trapsts);
+
+int rj_arith_v_mul_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         uint32_t *trapsts);
+
 int rj_arith_v_mul_dx9_zero_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
@@ -110,8 +125,9 @@ int rj_arith_v_mul_dx9_zero_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             uint32_t *excp_flag_user);
 
-// Fused division post-scaling: compute A*B+C and apply a power-of-two scale
-// before the single guest rounding (RJ_ARITH_FP_ROUND_MASK). A set lane bit in condition (the
+// Fused division post-scaling: exact and Compatibility arithmetic scale A*B+C
+// before guest rounding (RJ_ARITH_FP_ROUND_MASK). Loose may round the FMA before
+// scaling, including intermediate overflow or underflow. A set bit in condition (the
 // implicit wave32 VCC input) selects +64/+128 when C's modified encoded exponent
 // exceeds its bias, and -64/-128 otherwise, for FP32/FP64 respectively.
 // Supports all source ABS/NEG, OMOD and CLAMP, loose and empirical exact semantics.
@@ -124,8 +140,8 @@ int rj_arith_v_mul_dx9_zero_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // with output flushing or directed rounding. Loose semantics leave FP status unchanged.
 // Active OMOD rounds at normal precision before
 // flushing tiny results to +0, then applies the output scale and clamp.
-// RDNA3 accepts DX10_CLAMP_OFF to preserve NaNs under CLAMP. RDNA3 propagates
-// selected signaling NaNs with IEEE clear and quiets them with IEEE set.
+// RDNA3 accepts DX10_CLAMP_OFF to preserve NaNs under CLAMP. Exact/Compatibility
+// propagate selected signaling NaNs with IEEE clear and quiet them with IEEE set.
 // The _gfx12 variants retain their existing quieting behavior.
 // FP64 operands use low/high VGPR pairs, with D1 winning when D0/D1 alias.
 // Supports every EXEC mask and whole-register alias; zero effective EXEC permits
@@ -335,7 +351,8 @@ int rj_arith_v_div_fixup_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
-// CDNA DIV_FIXUP: gfx942 also serves gfx950; gfx1250 is Wave32-only.
+// CDNA DIV_FIXUP for gfx942 and older CDNA, plus Wave32-only gfx1250; gfx950 uses
+// dedicated _gfx950 entry points below.
 // Compatibility inherits rocjitsu numeric behavior and, for F32/F64, accumulates
 // legacy FP causes before CLAMP. F16 and Loose leave status unused. Strict
 // empirical modes are unsupported. Source/half selection and OMOD/CLAMP controls
@@ -395,6 +412,43 @@ int rj_arith_v_div_fixup_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c, uint32_t *fp_status);
 
+// MI350X (gfx950) DIV_FIXUP: mode 2 and Compatibility match MI350X captures, preserving
+// selected sNaNs when IEEE is clear and saturating provisional FP16 overflow under FP16_OVFL.
+// F32/F64 Compatibility retains the inherited CDNA legacy TRAPSTS classifier before CLAMP;
+// explicit mode 3 returns UNSUPPORTED_FP_STATUS. Effective OMOD scaling rejects mode 2.
+int rj_arith_v_div_fixup_legacy_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_div_fixup_legacy_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_div_fixup_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_div_fixup_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_div_fixup_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_div_fixup_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_div_fixup_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_div_fixup_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+
 // Shared ordinary FP16/FP32 FMA controls (all wave sizes).
 // ABS/NEG, OMOD, CLAMP and DPP8/DPP16 are supported; FP16 also supports half selection.
 // The common input/output denormal controls are accepted; mixed-format FP16
@@ -404,7 +458,7 @@ int rj_arith_v_div_fixup_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
 // gfx11 additionally accepts DX10_CLAMP_OFF. FP16 accepts FP16_OVFL: finite overflow
 // saturates to the signed maximum finite value before and after OMOD; true infinities
 // are preserved. FP16_OVFL has no effect on FP32.
-// Compatibility selects mode 2 for FP16/FP32 FMA variants; FP64 uses Loose.
+// Compatibility selects mode 2 for these FP16/FP32 FMA variants.
 // gfx12 accepts IEEE_MODE without changing NaN quieting or OMOD gating.
 // gfx11 disables OMOD when IEEE_MODE is set or output denormals are preserved.
 
@@ -415,8 +469,8 @@ int rj_arith_v_div_fixup_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
 // modifiers and RJ_ARITH_FP16_OVFL. Preserves the other D half and inactive lanes.
 // Arithmetic rounds to FP16 before OMOD; active OMOD flushes tiny arithmetic
 // results to +0 and newly tiny scaled results to signed zero. CLAMP is last.
-// Exact empirical semantics follow rocjitsu's guest-rounding model,
-// including NaN payload priority.
+// Exact and Compatibility follow rocjitsu's guest-rounding model and NaN
+// payload priority; Loose may use host nearest rounding regardless of guest ROUND.
 // FMA/FMAC/FMAMK/FMAAK without _gfx12 model RDNA3; _gfx12 variants model RDNA4.
 // Both accept guest rounding, input/output-denormal flushing and IEEE mode. RDNA3 gates
 // OMOD on flushed outputs and IEEE being clear, and its exact path preserves
@@ -625,12 +679,12 @@ int rj_arith_v_fmaak_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 // Packed FP16 FMA (RDNA3 without _gfx12; RDNA4 with _gfx12): two independent fused results per
 // lane. All RJ_ARITH_PK_* flags below are supported. With no flags, corresponding input halves are
 // multiplied and added. Each result rounds to FP16; CLAMP applies last. Supports RJ_ARITH_FP16_OVFL
-// and empirical exact semantics with guest rounding, input/output flushing and IEEE mode. Directed
-// rounding uses the scalar integer-intermediate path. RDNA3 supports RJ_ARITH_FP_DX10_CLAMP_OFF;
-// that mode also uses the scalar path to preserve NaNs under CLAMP. RDNA3 preserves selected
-// signaling NaNs with IEEE mode off; RDNA4 quiets them. Both halves use the original inputs,
-// including when D aliases A/B/C. RDNA3 FP status reporting is unsupported;
-// RDNA4 reporting requires nearest-even rounding and preserved denormals.
+// and empirical exact semantics with guest rounding, input/output flushing and IEEE mode.
+// Loose may ignore guest ROUND; exact directed rounding uses the integer-intermediate path. RDNA3
+// supports RJ_ARITH_FP_DX10_CLAMP_OFF; that mode also uses the scalar path to preserve NaNs under
+// CLAMP. RDNA3 preserves selected signaling NaNs with IEEE mode off; RDNA4 quiets them. Both halves
+// use the original inputs, including when D aliases A/B/C. RDNA3 FP status reporting is
+// unsupported; RDNA4 reporting requires nearest-even rounding and preserved denormals.
 int rj_arith_v_pk_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
@@ -720,6 +774,44 @@ int rj_arith_v_pk_fmac_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts);
 int rj_arith_v_pk_fmac_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *trapsts);
+
+// MI350X (gfx950) half MAD/MAC and packed FP16 FMA/FMAC, calibrated against MI350X captures.
+// MAD/MAC evaluate two separately rounded FP16 steps with mandatory input/output subnormal
+// flushing at both steps, IEEE-gated sNaN preservation, guest rounding, FP16_OVFL, and
+// MODE-gated OMOD/CLAMP on the final step. Supports Loose, allow-Loose, Compatibility, and
+// mode 2 (SDWA on PK_FMAC remains Loose/Compatibility-only); mode 3 returns UNSUPPORTED_FP_STATUS.
+int rj_arith_v_mad_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *trapsts);
+int rj_arith_v_mad_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c,
+                                  uint32_t *trapsts);
+int rj_arith_v_mad_legacy_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_legacy_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_pk_fma_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     uint32_t *trapsts);
+int rj_arith_v_pk_fma_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     uint32_t *trapsts);
+int rj_arith_v_pk_fmac_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *trapsts);
+int rj_arith_v_pk_fmac_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts);
@@ -985,19 +1077,20 @@ int rj_arith_v_mul_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
 // FP64 arithmetic: two VGPRs per operand, holding each lane's low/high words.
-// Supports ALU ABS/NEG on present sources, OMOD and CLAMP. One numeric model serves
-// Loose and bit-exact semantics: the gfx1201 and gfx1100 captures match it, so the
-// RDNA3 and _gfx12 entry points accept mode 2 and resolve Compatibility to mode 2.
+// Supports ALU ABS/NEG on present sources, OMOD and CLAMP. The exact arithmetic
+// matches gfx1201 and gfx1100 captures: RDNA3 and _gfx12 accept mode 2 and resolve
+// Compatibility to mode 2.
 // Mode 3 returns UNSUPPORTED_FP_STATUS. The _gfx10 FMA entry (RDNA2) is loose-only.
-// Guest RJ_ARITH_FP_ROUND_* controls finite arithmetic and output scaling
-// without changing host floating-point controls.
+// Exact and Compatibility honor guest RJ_ARITH_FP_ROUND_* for finite arithmetic
+// and output scaling without changing host controls. Loose may use host nearest rounding.
 // Host nearest-even rounding and enabled denormals are required. Whole VGPR
 // aliases may cross operand halves; sources are read before destination writes.
 // ADD/MUL/FMA use APIs without _gfx12 for RDNA3 and _gfx12 variants for RDNA4.
 // RDNA3 ignores OMOD when output denormals are preserved or RJ_ARITH_FP_IEEE_MODE is
 // set; RDNA4 applies it regardless. These three families accept guest input/output
-// denormal flushing, also in Wave64. NaN results take the first NaN source in
-// operand order, quieted; RDNA3 keeps signaling NaNs with IEEE clear.
+// denormal flushing, also in Wave64. Exact and Compatibility take NaNs in source
+// order, quieted; RDNA3 keeps signaling NaNs with IEEE clear. Loose may use native
+// NaN selection/quieting and invalid-product precedence, differing across CPU paths.
 // Output flushing and OMOD test tininess after rounding: a MUL or FMA result that
 // reaches minimum normal only through subnormal rounding is still flushed.
 // CLAMP maps NaNs to +0; RDNA3 preserves NaNs with RJ_ARITH_FP_DX10_CLAMP_OFF.
@@ -1982,9 +2075,9 @@ int rj_arith_v_mad_mixhi_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c, uint32_t *trapsts);
 
-// Mixed MAD on gfx942/gfx950. Each operand occupies one VGPR, selected per
-// source as FP32 or FP16. Retains an FP32 fused intermediate before optional
-// guest-rounded half narrowing; CLAMP precedes narrowing. Denormal controls and
+// Mixed MAD on gfx942 (gfx950 callers should use *_gfx950 below). Each operand occupies
+// one VGPR, selected per source as FP32 or FP16. Retains an FP32 fused intermediate before
+// optional guest-rounded half narrowing; CLAMP precedes narrowing. Denormal controls and
 // FP32 guest rounding are unused. Low/high outputs preserve the other half.
 // Compatibility retains the fused result even where legacy SIMD split the product and sum.
 // Loose, allow-Loose and Compatibility share this approximation;
@@ -2013,6 +2106,39 @@ int rj_arith_v_mad_mixhi_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *trapsts);
+
+// MI350X (gfx950) V_MAD_MIX_* / V_FMA_MIX_* matches single-rounded fused mixed FMA across
+// guest rounding, symmetric input/output and F16/F32 denormal flushing (all preserved or all
+// flushed), DX10_CLAMP_OFF and FP16_OVFL under IEEE=1. Compatibility and Loose retain the fast
+// FP32-intermediate SIMD approximation; qualified exact modes without FP status use the
+// single-rounded exact model, while uncaptured IEEE=0, input-only or output-only denormal
+// flushing, or split F16/F32 input-denormal flags return UNSUPPORTED_SEMANTICS in strict mode 2
+// and fall back to Loose in allow-Loose. Mode 3 returns UNSUPPORTED_FP_STATUS and DPP flags are
+// rejected.
+int rj_arith_v_mad_mix_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mix_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixlo_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixlo_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixhi_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixhi_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
 
 // Packed FP32 FMA uses two VGPRs per operand and independent whole-word selectors.
 // RJ_ARITH_PK_* flags select/negate each FP32 result's inputs and optionally clamp.
@@ -2054,6 +2180,29 @@ int rj_arith_v_pk_mul_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user);
 
+// MI350X (gfx950) packed FP32 FMA/ADD/MUL: calibrated against MI350X captures in
+// Compatibility and mode 2, honoring MODE.IEEE sNaN preservation on all three operations.
+int rj_arith_v_pk_fma_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     uint32_t *trapsts);
+int rj_arith_v_pk_fma_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     uint32_t *trapsts);
+int rj_arith_v_pk_add_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_add_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_mul_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_mul_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+
 // gfx1250 packed BF16: two halfword results per VGPR, packed source selectors,
 // NEG and CLAMP. Nearest-even arithmetic preserves denormals; FP16_OVFL saturates
 // finite-input overflow. Guest rounding/denormal controls are ignored. Supports
@@ -2080,7 +2229,7 @@ int rj_arith_v_pk_min_num_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_pk_max_num_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *excp_flag_user);
-// DIV_SCALE for gfx942/gfx950, older CDNA/RDNA and gfx1250 Wave32.
+// DIV_SCALE for gfx942, older CDNA/RDNA and gfx1250 Wave32.
 // A equals B or C after NEG.
 // OMOD/CLAMP are ignored; selected NaNs are quieted. Condition contains active bits only.
 // Loose/allow-Loose/Compatibility use the inherited model; strict CDNA modes are unsupported.
@@ -2104,10 +2253,29 @@ int rj_arith_v_div_scale_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                         uint64_t *condition, const uint32_t *const *a,
                                         const uint32_t *const *b, const uint32_t *const *c);
 
+// MI350X (gfx950) DIV_SCALE matches the non-gradual scale-down window and preserves source
+// signaling NaNs regardless of MODE.IEEE. Uncaptured OMOD/CLAMP controls are ignored in
+// Compatibility/Loose/mode 1 and rejected in strict modes 2 and 3.
+int rj_arith_v_div_scale_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint32_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c);
+int rj_arith_v_div_scale_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint64_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c);
+int rj_arith_v_div_scale_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint32_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c);
+int rj_arith_v_div_scale_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint64_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c);
+
 // Inherited CDNA/older RDNA fused multiply-add with conditional division scaling.
-// gfx950 shares gfx942; gfx1250 is Wave32. Compatibility retains inherited guest rounding,
-// gradual core rounding before OMOD, and NaN quieting. FP status is unused; strict modes
-// unsupported.
+// gfx942 and gfx1250 (Wave32) retain inherited gradual core rounding before OMOD and NaN
+// quieting; gfx950 uses dedicated MI350X-calibrated entry points below.
 int rj_arith_v_div_fmas_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -2144,6 +2312,30 @@ int rj_arith_v_div_fmas_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         const uint32_t *const *c, uint32_t condition,
                                         uint32_t *fp_status);
 
+// MI350X (gfx950) DIV_FMAS: mode 2 and Compatibility match MI350X captures across VCC=0/1,
+// preserving subnormal inputs and IEEE-gated signaling NaNs. Effective OMOD scaling rejects
+// mode 2; explicit mode 3 returns UNSUPPORTED_FP_STATUS.
+int rj_arith_v_div_fmas_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c, uint32_t condition,
+                                       uint32_t *trapsts);
+int rj_arith_v_div_fmas_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c, uint64_t condition,
+                                       uint32_t *trapsts);
+int rj_arith_v_div_fmas_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c, uint32_t condition,
+                                       uint32_t *trapsts);
+int rj_arith_v_div_fmas_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c, uint64_t condition,
+                                       uint32_t *trapsts);
+
 // CDNA FP64 FMA variants: every vector operand occupies two VGPRs (low/high).
 // FMAC reads D as the accumulator and accepts A/B ABS/NEG, OMOD and CLAMP.
 // FMAMK computes A*literal+B; FMAAK computes A*B+literal. Literals are raw FP64
@@ -2172,7 +2364,8 @@ int rj_arith_v_fmaak_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint64_t literal, uint32_t *state);
 
-// CDNA FP64 arithmetic retains inherited quieting. MUL uses exponent-step OMOD;
+// CDNA FP64 Compatibility retains inherited quieting; Loose may use native NaNs.
+// MUL uses exponent-step OMOD;
 // FMA/FMAC flush the rounded core, round OMOD, then canonicalize tiny scaled results.
 // gfx942 and gfx950 support empirical exact without FP status; gfx1250 remains Loose-only.
 int rj_arith_v_mul_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -2219,10 +2412,11 @@ int rj_arith_v_fma_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,
                                    [[maybe_unused]] uint32_t *excp_flag_user);
-// CDNA reciprocal/root arithmetic inherits Rocjitsu's host-double model; strict
-// empirical semantics are unsupported. gfx942 also serves gfx950. All honor guest
+// CDNA reciprocal/root arithmetic for gfx942 and Wave32-only gfx1250 inherits
+// Rocjitsu's host-double model; strict empirical semantics are unsupported (gfx950
+// uses dedicated _gfx950 entry points below). All honor guest
 // input flushing; RCP also honors output flushing. Root cores preserve output denormals.
-// NaNs retain sign/payload: gfx942/gfx950 preserve signaling inputs with IEEE clear;
+// NaNs retain sign/payload: gfx942 preserves signaling inputs with IEEE clear;
 // IEEE set and gfx1250 quiet them. Output modifiers apply afterward.
 // MODE still controls OMOD gating. Active OMOD
 // scales in the default host rounding mode, then flushes subnormal/zero results to +0.
@@ -2248,6 +2442,22 @@ int rj_arith_v_sqrt_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t 
 int rj_arith_v_sqrt_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     uint32_t *excp_flag_user);
+
+// MI350X (gfx950) FP64 RCP/RSQ/SQRT match the hardware ~29-bit TRANS-unit table model in
+// mode 2 and Compatibility (including negative-input -qNaN 0xfff8000000000000 and IEEE-gated
+// sNaN quieting). Effective OMOD scaling rejects mode 2; mode 3 returns UNSUPPORTED_FP_STATUS.
+int rj_arith_v_rcp_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_rcp_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_rsq_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_rsq_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_sqrt_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_sqrt_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 
 // CDNA FP64 ADD retains MUL's exponent-step OMOD and inherited NaN quieting.
 // gfx942 and gfx950 support empirical exact without FP status; gfx1250 remains Loose-only.
@@ -2700,6 +2910,47 @@ int rj_arith_v_pk_add_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts);
 
+// MI350X (gfx950) ordinary and packed FP16 binary arithmetic: unbounded-exponent tininess,
+// IEEE-gated sNaN preservation, and negative quiet NaN (0xfe00) on fresh invalid operations,
+// calibrated against MI350X captures in Compatibility and mode 2 (DPP and uncaptured SDWA
+// remain Loose/Compatibility-only; mode 3 returns UNSUPPORTED_FP_STATUS).
+int rj_arith_v_add_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_add_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_sub_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_sub_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_subrev_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_subrev_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_add_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_add_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_mul_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_mul_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+
 // gfx1250 F16 ADD/SUB/SUBREV share the gfx12 numeric model; strict exact is unsupported
 // pending gfx1250 captures. Compatibility keeps the inherited hardware rules.
 int rj_arith_v_add_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -2859,6 +3110,27 @@ int rj_arith_v_ldexp_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);
 int rj_arith_v_ldexp_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);
+
+// MI350X (gfx950) LDEXP: preserves sNaN inputs when IEEE is clear, calibrated against
+// MI350X captures in Compatibility and mode 2 (DPP remains Loose/Compatibility-only).
+int rj_arith_v_ldexp_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);
+int rj_arith_v_ldexp_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);
+int rj_arith_v_ldexp_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);
+int rj_arith_v_ldexp_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);
+int rj_arith_v_ldexp_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);
+int rj_arith_v_ldexp_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);
 

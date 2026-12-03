@@ -17,7 +17,6 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <stdexcept>
 #include <utility>
 
 using namespace std;
@@ -259,10 +258,13 @@ DriverState::decrRefCount()
 {
     unique_lock<shared_mutex> ulock{state_mutex};
 
-    // Decrement the reference count
-    if (ref_count > 0) {
-        ref_count--;
+    // Check and decrement under the same lock, so that concurrent callers
+    // can't both see a count of one and both decrement it
+    if (ref_count == 0) {
+        throw DriverNotInitialized();
     }
+
+    ref_count--;
 
     // Clear the maps if the reference count just hit zero
     if (ref_count == 0) {
@@ -277,11 +279,6 @@ DriverState::decrRefCount()
                 // Ignore exceptions during teardown
             }
         }
-    }
-
-    // Negative reference count, should never get here
-    if (ref_count < 0) {
-        throw std::runtime_error("negative state reference count");
     }
 }
 

@@ -24,6 +24,19 @@ struct NativeCodeRange {
   bool operator==(const NativeCodeRange &) const = default;
 };
 
+/// @brief Producer certificate that the complete native body has no LDS accesses.
+/// @details The owning image SHA and entry key bind the certificate. The digest
+/// covers each original native range's offset, byte count, and unchanged bytes;
+/// offline readers validate the certificate, not an external code-object path.
+struct NoProbesNeededProof {
+  uint32_t version = 1;
+  ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
+  uint64_t instruction_count = 0;
+  uint64_t code_bytes = 0;
+  Digest code_sha256{};
+  bool operator==(const NoProbesNeededProof &) const = default;
+};
+
 class ImageEntryFacts {
 public:
   EntryKey key = 0;
@@ -35,6 +48,7 @@ public:
   std::optional<Manifest> selected;
   // Native ownership follows reachable blocks, independently of entry order.
   std::vector<NativeCodeRange> native_code = {};
+  std::optional<NoProbesNeededProof> no_probes_needed = {};
   bool operator==(const ImageEntryFacts &) const = default;
 };
 
@@ -60,8 +74,12 @@ public:
 /// @details Input keys must be strictly ascending; validation enforces this.
 [[nodiscard]] Digest
 selection_profile_digest(std::span<const EntryKey> selected_keys,
-                         ScopeKind scope = ScopeKind::NativeLdsNoSynchronization,
-                         const Digest &options = mvp_options_digest());
+                         ScopeKind scope = ScopeKind::NativeLdsNoSynchronization);
+[[nodiscard]] Digest selection_profile_digest(std::span<const EntryKey> selected_keys,
+                                              ScopeKind scope, const Digest &options,
+                                              SiteSelection sites = {},
+                                              WorkgroupSelection workgroups = {},
+                                              CellSelection cells = {});
 
 /// @brief Return the common selected scope; mixed or missing scopes are invalid.
 [[nodiscard]] std::optional<ScopeKind> selected_scope(const ImageFacts &image);

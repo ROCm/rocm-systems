@@ -12,8 +12,11 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <iomanip>
+#include <memory>
+#include <ostream>
 #include <poll.h>
-#include <sstream>
+#include <string>
+#include <syslog.h>
 #include <unistd.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
@@ -244,17 +247,36 @@ StatsClient::connectServer()
     return true;
 }
 
+namespace {
+    // Unmaps a Stats mapping. A failure is logged, not thrown, since a deleter
+    // can't throw.
+    struct StatsUnmapper {
+        void operator()(Stats *stats) const noexcept
+        {
+            try {
+                Context<Sys>::get()->munmap(stats, sizeof(Stats));
+            }
+            catch (...) {
+                Context<Sys>::get()->syslog(LOG_ERR, "Error unmapping the stats shared memory.");
+            }
+        }
+    };
+}
+
 bool
 StatsClient::generateReport(std::ostream &stream) const
 {
     if (m_sfd.get() == -1) {
         return false;
     }
-    void *shm = mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, m_sfd.get(), 0);
-    if (shm == reinterpret_cast<void *>(-1)) {
-        return false;
-    }
-    Stats *stats = reinterpret_cast<Stats *>(shm);
+    return generateReportFromFd(stream, m_sfd.get());
+}
+
+bool
+StatsClient::generateReportFromFd(std::ostream &stream, int statsFd)
+{
+    void *shm = Context<Sys>::get()->mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, statsFd, 0);
+    std::unique_ptr<Stats, StatsUnmapper> stats{reinterpret_cast<Stats *>(shm)};
     if (stats == nullptr) {
         return false;
     }
@@ -262,13 +284,14 @@ StatsClient::generateReport(std::ostream &stream) const
            << "\nHipFile Stats Level: " << static_cast<uint64_t>(stats->getLevel()) << '\n';
     switch (stats->getVersion()) {
         case 1:
-            generateReportV1(stream, stats);
+            generateReportV1(stream, stats.get());
             break;
         default:
             break;
     }
-    munmap(stats, sizeof(Stats));
-    return true;
+    // A stream catches errors from its buffer, such as std::bad_alloc, and
+    // sets badbit rather than throwing, so check it here.
+    return !stream.fail();
 }
 
 namespace reportUtil {
@@ -331,18 +354,21 @@ generateReportHistogramV1(
     stream << std::left << std::setw(fw) << "IO Size (KiB)";
     for (const auto &backend : backends) {
         for (const auto &ioType : ioTypes) {
-            std::stringstream header{};
-            header << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType) << ' ' << op;
-            stream << std::right << std::setw(w) << header.str();
+            std::string header{reportUtil::toString(backend)};
+            header += ' ';
+            header += reportUtil::toString(ioType);
+            header += ' ';
+            header += op;
+            stream << std::right << std::setw(w) << header;
         }
     }
     stream << '\n';
     for (size_t i{}; i < StatsHistogram::MaxBuckets; ++i) {
         auto [lower, upper] = StatsHistogram::bucketRange(i);
-        std::stringstream rowName{};
-        rowName << (lower >> 10) << '-'
-                << (i == StatsHistogram::MaxBuckets - 1 ? "..." : std::to_string(upper >> 10));
-        stream << std::left << std::setw(fw) << rowName.str();
+        std::string rowName{std::to_string(lower >> 10)};
+        rowName += '-';
+        rowName += i == StatsHistogram::MaxBuckets - 1 ? "..." : std::to_string(upper >> 10);
+        stream << std::left << std::setw(fw) << rowName;
         for (const auto &backend : backends) {
             for (const auto &ioType : ioTypes) {
                 if (const auto *perGpuStats{stats->getPerGpuStats(gpuId, backend)}) {
