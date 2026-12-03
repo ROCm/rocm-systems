@@ -506,7 +506,7 @@ def test_carried_markers_keep_their_windows_and_a_bounded_count():
     )
     kept = [m["drift"] for m in c.parse_markers(publish.carry_markers(old, body))[1:]]
     assert kept == [c.drift16(["GPU_A"]), c.drift16(["GPU_C"])]
-    # The first ones are the newest: each body has its own marker first.
+    # The first ones kept are the newest: a body's own marker comes before the ones it carries.
     many = "\n".join(mark([f"GPU_{i:03d}"], "gates_failed", 1) for i in range(60))
     kept = [m["drift"] for m in c.parse_markers(publish.carry_markers(many, body))[1:]]
     assert kept == [c.drift16([f"GPU_{i:03d}"]) for i in range(publish.MAX_CARRIED)]
