@@ -1321,31 +1321,6 @@ void adjust_kernel_descriptor_entry_offsets_in_moved_sections(
 
 } // namespace
 
-std::optional<AllocatedDataSectionAddress>
-resolve_allocated_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr) {
-  const auto section = std::ranges::find_if(sections, [&](const Elf64_Shdr &candidate) {
-    return (candidate.sh_flags & SHF_ALLOC) != 0 && (candidate.sh_flags & SHF_EXECINSTR) == 0 &&
-           candidate.sh_size != 0 && vaddr >= candidate.sh_addr &&
-           vaddr - candidate.sh_addr <= candidate.sh_size;
-  });
-  if (section == sections.end()) {
-    return std::nullopt;
-  }
-  return AllocatedDataSectionAddress{
-      .section_index = static_cast<size_t>(section - sections.begin()),
-      .section_offset = vaddr - section->sh_addr,
-  };
-}
-
-std::optional<AllocatedDataSectionAddress>
-resolve_pc_relative_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr,
-                                         uint64_t text_vaddr, uint64_t text_size) {
-  if (vaddr >= text_vaddr && vaddr - text_vaddr < text_size) {
-    return std::nullopt;
-  }
-  return resolve_allocated_data_section_address(sections, vaddr);
-}
-
 CodeObjectPatcher::CodeObjectPatcher(const AmdGpuCodeObject &obj)
     : image_(obj.image_data(), obj.image_data() + obj.image_size()), text_offset_(0), text_size_(0),
       text_vaddr_(0), text_tail_size_(0) {

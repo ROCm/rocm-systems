@@ -679,6 +679,43 @@ classify_text_symbol_relocation(RocrRelocationSectionMode mode, uint64_t relocat
   return false;
 }
 
+/// @brief Section-relative location of an address in allocated non-executable storage.
+struct AllocatedDataSectionAddress {
+  size_t section_index = 0;
+  uint64_t section_offset = 0;
+};
+
+/// @brief Resolve a data address, including a nonempty section's one-past-end value.
+///
+/// @details Returns the first allocated, non-executable, nonempty section that contains @p vaddr or
+/// ends there. Empty sections do not own an endpoint. If two sections meet at @p vaddr, callers
+/// must not rely on which one is returned.
+[[nodiscard]] inline std::optional<AllocatedDataSectionAddress>
+resolve_allocated_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr) {
+  const auto section = std::ranges::find_if(sections, [&](const Elf64_Shdr &candidate) {
+    return (candidate.sh_flags & SHF_ALLOC) != 0 && (candidate.sh_flags & SHF_EXECINSTR) == 0 &&
+           candidate.sh_size != 0 && vaddr >= candidate.sh_addr &&
+           vaddr - candidate.sh_addr <= candidate.sh_size;
+  });
+  if (section == sections.end()) {
+    return std::nullopt;
+  }
+  return AllocatedDataSectionAddress{
+      .section_index = static_cast<size_t>(section - sections.begin()),
+      .section_offset = vaddr - section->sh_addr,
+  };
+}
+
+/// @brief Resolve a PC-relative data target without reclassifying an address inside source text.
+[[nodiscard]] inline std::optional<AllocatedDataSectionAddress>
+resolve_pc_relative_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr,
+                                         uint64_t text_vaddr, uint64_t text_size) {
+  if (vaddr >= text_vaddr && vaddr - text_vaddr < text_size) {
+    return std::nullopt;
+  }
+  return resolve_allocated_data_section_address(sections, vaddr);
+}
+
 } // namespace rocjitsu
 
 #endif // ROCJITSU_CODE_AMDGPU_ELF_H_
