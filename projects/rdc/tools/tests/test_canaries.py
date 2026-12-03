@@ -93,12 +93,40 @@ def test_the_g7_units_compile_here(tmp_path):
 
 
 def test_a_queued_read_keeps_the_status_g11_expects():
-    # fetch_smi_field starts every value as NOT_SUPPORTED, and a queued asynchronous read leaves
-    # it: G11 takes that status (QUEUED_STATUS) as a first read still running.
+    # read_smi_field_ starts every value as AMDSMI_STATUS_NOT_SUPPORTED and a queued asynchronous
+    # read leaves it; fetch_smi_field converts it on return to RDC_ST_NOT_SUPPORTED, the status
+    # G11 takes as a first read still running (QUEUED_STATUS).
     fetcher = (REPO / c.FETCHER).read_text()
-    body = fetcher[fetcher.index("rdc_status_t RdcMetricFetcherImpl::fetch_smi_field") :]
+    outer = fetcher[fetcher.index("rdc_status_t RdcMetricFetcherImpl::fetch_smi_field(") :]
+    read_at = outer.index("rdc_status_t RdcMetricFetcherImpl::read_smi_field_(")
+    assert (
+        "value->status = Smi2RdcError(static_cast<amdsmi_status_t>(value->status));"
+        in outer[:read_at]
+    )
+    body = outer[read_at:]
     body = body[: body.index("fetch_gpu_field_(")]  # where the asynchronous reads are dispatched
     assert "value->status = AMDSMI_STATUS_NOT_SUPPORTED;" in body
-    header = (REPO / "projects/amdsmi/include/amd_smi/amdsmi.h").read_text()
-    m = re.search(r"\bAMDSMI_STATUS_NOT_SUPPORTED\s*=\s*(\d+)", header)
-    assert m and m.group(1) == gates.QUEUED_STATUS
+    smi_utils = (REPO / c.RDC / "rdc_libs/rdc/src/SmiUtils.cc").read_text()
+    assert re.search(r"case AMDSMI_STATUS_NOT_SUPPORTED:\s*return RDC_ST_NOT_SUPPORTED;", smi_utils)
+    header = (REPO / c.HEADER).read_text()
+    statuses = header[header.index("typedef enum {") : header.index("} rdc_status_t;")]
+    assert re.search(r"RDC_ST_OK = 0,[^\n]*\n\s*RDC_ST_NOT_SUPPORTED,", statuses)
+    assert gates.QUEUED_STATUS == "1"
+
+
+@needs_build
+def test_the_first_read_of_an_asynchronous_field_shows_the_queued_status(tmp_path):
+    # In each probe configuration the first PCIe throughput read finds nothing cached, so it
+    # queues the read: its pass-0 row must show QUEUED_STATUS, or G11 compares such reads.
+    root = tree_copy(tmp_path)
+    names = [n for n, _ in gates.enum_entries((root / c.HEADER).read_text())]
+    res = make_runner(root, tmp_path).field_probe(gates.probe_test(names))
+    assert res["built"], res.get("log", "")[-2000:]
+    rows = gates.probe_rows(res["base1"]["log"])
+    first: dict[str, tuple[int, tuple]] = {}
+    for (how, name, entity), value in rows.items():
+        if how.startswith("P0") and name == "RDC_FI_PCIE_TX":
+            if how not in first or int(entity) < first[how][0]:
+                first[how] = (int(entity), value)
+    assert first, "the probe read no RDC_FI_PCIE_TX in pass 0"
+    assert {how: v[1] for how, (_, v) in first.items() if v[1] != gates.QUEUED_STATUS} == {}
