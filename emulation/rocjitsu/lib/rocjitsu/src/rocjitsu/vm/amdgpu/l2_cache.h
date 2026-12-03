@@ -41,6 +41,7 @@ namespace rocjitsu {
 namespace amdgpu {
 
 class PreparedCanonicalWriteback;
+class RequestMtypeResolver;
 
 /// @brief L2 cache component shared per Accelerator Complex Die (XCD).
 ///
@@ -75,12 +76,15 @@ class PreparedCanonicalWriteback;
 ///
 /// @par Thread safety
 /// Public cache operations are thread-safe.
-/// Normal line accesses take shared maintenance admission before a per-set
-/// mutex; whole-cache maintenance takes admission exclusively. Independent sets
-/// proceed concurrently while admission is open. A writer that closes the gate
-/// blocks new accesses to every set while existing accesses finish. Device
-/// atomics and domain-wide maintenance exclude every L2 in the coherence domain.
-/// Operations on a set are atomic, but multi-line requests are not snapshots.
+/// Normal line accesses take shared maintenance admission before locking a set.
+/// Independent sets proceed concurrently. Direct uncached reads that miss can
+/// share a set until their backing transactions finish. Fills, writebacks and
+/// other mutations take the set exclusively. A wide scalar load can issue
+/// several separate backing transactions under one shared set lock.
+///
+/// Whole-cache maintenance takes admission exclusively and drains all sets.
+/// Device atomics and domain-wide maintenance exclude every L2 in the coherence
+/// domain. Multi-line requests can observe changes between transactions.
 ///
 /// Current-epoch accesses skip reconciliation. Stale accesses release shared
 /// admission before taking the per-L2 reconciliation mutex, then reacquire
@@ -500,7 +504,16 @@ public:
 
 private:
   friend class DeviceCacheCoherence;
+  friend class L1ScalarCache;
   friend class L1VectorCache;
+
+  /// Read a prefix of same-line UC words while one local grant covers them.
+  /// Return the number of backing transactions attempted, including a faulting
+  /// word. On success the caller resumes the ordinary load at the first unread word.
+  [[nodiscard]] std::pair<uint32_t, VmAccessOutcome>
+  read_local_uc_words(uint64_t addr, std::span<uint32_t> dst, uint32_t vmid,
+                      RequestMtypeResolver &mtypes, uint64_t generation);
+
   VmAccessOutcome fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                              const VmLocalGrantView *local);
   VmAccessOutcome write_from_l1(const VmLocalGrantView &counted, uint64_t addr, const uint8_t *src,
@@ -547,15 +560,50 @@ private:
 
   static constexpr uint64_t MAX_INVALIDATE_RANGE_SET_LOCKS = 64;
 
-  // Different sets can be accessed concurrently without sharing a host cache line.
+  // Readers hold admission just long enough to register. A writer holds it
+  // while draining readers and modifying the set, so later readers cannot
+  // keep the count above zero. Peer probes must be able to give up immediately.
   struct alignas(64) SetMutex {
-    std::mutex mutex;
+    void lock_shared() {
+      std::lock_guard lock(admission);
+      readers.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void unlock_shared() {
+      // Order the last decrement before the library's waiter check, as in
+      // L2MaintenanceMutex (GCC PR127757).
+      if (readers.fetch_sub(1, std::memory_order_seq_cst) == 1) {
+        readers.notify_one();
+      }
+    }
+
+    void lock() {
+      admission.lock();
+      for (unsigned active = readers.load(std::memory_order_acquire); active != 0;
+           active = readers.load(std::memory_order_acquire)) {
+        readers.wait(active, std::memory_order_acquire);
+      }
+    }
+
+    bool try_lock() {
+      if (!admission.try_lock()) {
+        return false;
+      }
+      if (readers.load(std::memory_order_acquire) == 0) {
+        return true;
+      }
+      admission.unlock();
+      return false;
+    }
+
+    void unlock() { admission.unlock(); }
+
+    std::mutex admission;
+    std::atomic<unsigned> readers{0};
   };
   using SetMutexes = std::array<SetMutex, NUM_SETS>;
 
-  std::mutex &set_mutex(uint64_t addr) const {
-    return set_mutexes_[CacheStore::set_index(addr)].mutex;
-  }
+  SetMutex &set_mutex(uint64_t addr) const { return set_mutexes_[CacheStore::set_index(addr)]; }
 
   class SetRangeLocks {
   public:
@@ -573,7 +621,7 @@ private:
 
       std::ranges::sort(sets_.begin(), sets_.begin() + count_);
       for (size_t i = 0; i < count_; ++i) {
-        mutexes_[sets_[i]].mutex.lock();
+        mutexes_[sets_[i]].lock();
         ++locked_;
       }
     }
@@ -587,7 +635,7 @@ private:
     void unlock_all() {
       while (locked_ > 0) {
         --locked_;
-        mutexes_[sets_[locked_]].mutex.unlock();
+        mutexes_[sets_[locked_]].unlock();
       }
     }
 
