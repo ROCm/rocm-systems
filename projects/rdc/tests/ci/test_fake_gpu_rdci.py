@@ -223,7 +223,9 @@ def test_policy_clear_of_a_group_with_one_condition(rdcd):
     gid = _all_gpus_group(rdcd, "pol")
     rdcd.ok("policy", "-g", gid, "-T", "95")
     assert f"Policy is cleared on GPU group {gid}" in rdcd.ok("policy", "-g", gid, "--clear")
-    assert "Temperature Limit" not in rdcd.ok("policy", "-g", gid, "--get")
+    r = rdcd.rdci("policy", "-g", gid, "--get")
+    assert r.returncode == RDC_ST_NOT_FOUND, r.stdout + r.stderr
+    assert f"No policy is set on GPU group {gid}" in r.stdout, r.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -566,6 +568,31 @@ def test_rdcd_refuses_names_with_control_characters(rdcd):
     assert not [name for name in CONTROL_NAMES if name in listed], listed
     r = _rdci(rdcd, "group", "-c", "calf\u00e9".encode())
     assert r.returncode == RDC_ST_OK, _text(r)
+
+
+# RDC keeps 255 bytes of a name. A longer name ends before the character that byte 255 is in,
+# so it stays valid UTF-8, which the replies need.
+@pytest.mark.parametrize(
+    "name, kept",
+    [
+        # Byte 255 is the second byte of a two-byte character.
+        (b"a" * 254 + "\u00e9".encode() + b"b", b"a" * 254),
+        # Bytes 254 and 255 are the second and third bytes of a four-byte character.
+        (b"c" * 253 + "\U0001d11e".encode() + b"b", b"c" * 253),
+        # 255 bytes that end with a two-byte character are kept whole.
+        (b"d" * 253 + "\u00e9".encode(), b"d" * 253 + "\u00e9".encode()),
+    ],
+)
+def test_rdcd_cuts_a_long_name_between_characters(rdcd, name, kept):
+    assert _rdci(rdcd, "group", "-c", name).returncode == RDC_ST_OK
+    assert _rdci(rdcd, "fieldgroup", "-c", name, "-f", "100").returncode == RDC_ST_OK
+    for command in ("group", "fieldgroup"):
+        r = _rdci(rdcd, command, "-l")
+        assert r.returncode == RDC_ST_OK, _text(r)
+        # The kept name, whole, and no part of the character after it, raw or escaped as \xHH.
+        assert kept in r.stdout and b"\\x" not in r.stdout, _text(r)
+        if kept != name:
+            assert kept + name[len(kept) : len(kept) + 1] not in r.stdout, _text(r)
 
 
 # ---------------------------------------------------------------------------

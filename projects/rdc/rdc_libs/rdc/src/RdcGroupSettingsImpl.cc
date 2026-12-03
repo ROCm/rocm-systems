@@ -33,6 +33,23 @@ THE SOFTWARE.
 namespace amd {
 namespace rdc {
 
+// Copies a name into a char array of RDC_MAX_STR_LENGTH bytes, zero-filled after it. A longer
+// name is cut before the character that the cut would split, so that a valid UTF-8 name stays
+// valid.
+static void copy_name(char (&to)[RDC_MAX_STR_LENGTH], const char* name) {
+  memset(to, 0, sizeof(to));
+  size_t length = strnlen(name, RDC_MAX_STR_LENGTH);
+  if (length == RDC_MAX_STR_LENGTH) {
+    length = RDC_MAX_STR_LENGTH - 1;
+    // name[length] is the first byte left out: back up over a split character's
+    // continuation bytes (10xxxxxx) to its first byte.
+    while (length > 0 && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80) {
+      --length;
+    }
+  }
+  memcpy(to, name, length);
+}
+
 RdcGroupSettingsImpl::RdcGroupSettingsImpl(const RdcPartitionPtr& partition)
     : partition_(partition) {
   // Add the default job stats fields
@@ -62,7 +79,7 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_gpu_create(const char* group_name,
   }
   RDC_LOG(RDC_DEBUG, "Create group " << group_name);
   rdc_group_info_t ginfo;
-  strncpy_with_null(ginfo.group_name, group_name, RDC_MAX_STR_LENGTH);
+  copy_name(ginfo.group_name, group_name);
   ginfo.count = 0;
 
   std::lock_guard<std::mutex> guard(group_mutex_);
@@ -208,7 +225,7 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_field_create(uint32_t num_field_ids
   RDC_LOG(RDC_DEBUG, "Create field group " << field_group_name);
   rdc_field_group_info_t finfo;
   finfo.count = num_field_ids;
-  strncpy_with_null(finfo.group_name, field_group_name, RDC_MAX_STR_LENGTH);
+  copy_name(finfo.group_name, field_group_name);
   if (num_field_ids <= RDC_MAX_FIELD_IDS_PER_FIELD_GROUP) {
     for (uint32_t i = 0; i < num_field_ids; i++) {
       finfo.field_ids[i] = field_ids[i];

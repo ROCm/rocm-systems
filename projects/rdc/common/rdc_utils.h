@@ -63,7 +63,9 @@ struct GpuPartition {
 // partitioned. An index whose count n is above 1 starts a socket that takes the indexes after
 // it while they report the same n, up to n of them, the k-th being partition k; any other
 // index is a socket of its own. A socket that lists fewer indexes than its count, followed by
-// a socket with the same count, reads as one socket.
+// a socket with the same count, reads as one socket. The socket numbers are AMD SMI's, which
+// partition IDs (gS.P) use: AMD SMI lists the GPUs' sockets first, in this order, and any CPU
+// sockets after them.
 std::vector<GpuPartition> GpuPartitions(const std::vector<uint16_t>& counts);
 
 }  // namespace rdc

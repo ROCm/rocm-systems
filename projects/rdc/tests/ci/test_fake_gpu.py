@@ -48,6 +48,7 @@ FAKE_NAME = "librdc_fake_amdsmi.so"
 NUM_GPUS = 4
 DMON_FIELDS = [100, 101, 200, 201, 300, 500, 501, 502, 504]
 RDC_EVNT_NOTIF_VMFAULT = 2000
+RDC_ST_NOT_FOUND = 6  # rdc.h
 # The lock files of a root rdcd and of any other rdcd; see _rdcd_lock_problem().
 RDCD_LOCKS = ("/var/run/rdcd.lock", "/tmp/rdcd.lock")
 
@@ -456,7 +457,9 @@ def test_policy_lifecycle(rdcd):
     out = rdcd.ok("policy", "-g", gid, "--get")
     assert re.search(r"Temperature Limit\s*\|\s*95\s*\|\s*Notify", out), out
     rdcd.ok("policy", "-g", gid, "--clear")
-    assert "Temperature Limit" not in rdcd.ok("policy", "-g", gid, "--get")
+    r = rdcd.rdci("policy", "-g", gid, "--get")
+    assert r.returncode == RDC_ST_NOT_FOUND, r.stdout + r.stderr
+    assert f"No policy is set on GPU group {gid}" in r.stdout, r.stdout
 
 
 # ---------------------------------------------------------------------------
