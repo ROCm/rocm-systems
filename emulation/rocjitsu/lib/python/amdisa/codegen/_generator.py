@@ -8222,19 +8222,21 @@ class CodeGenerator:
             if inst.name in ('BUFFER_GL0_INV', 'BUFFER_GL1_INV', 'S_GL1_INV'):
                 return '  wf.cu().l1_vector().invalidate_all();'
             if inst.name == 'GLOBAL_INV':
-                # RDNA4 Table 16 makes CU a no-op. SE and DEV invalidate
-                # the CU cache. Only SYS reaches L2.
+                # RDNA4 Table 16 and CDNA5 Table 13 leave the caches alone
+                # at CU and WGP scope respectively.
+                invalidate_l1 = (
+                    '  if (inst_.scope == 0) return;\n'
+                    '  wf.cu().l1_vector().invalidate_all();\n'
+                )
                 if self.isa_spec.arch_name.lower() == 'rdna4':
-                    return (
-                        '  if (inst_.scope == 0) return;\n'
-                        '  wf.cu().l1_vector().invalidate_all();\n'
+                    return invalidate_l1 + (
                         '  if (inst_.scope != 3) return;\n'
                         '  if (auto *l2 = wf.cu().l2())\n'
                         '    l2->flush_all();'
                     )
-                # On CDNA5, DEV also reaches L2 when the device has peer L2s.
-                return (
-                    '  wf.cu().l1_vector().invalidate_all();\n'
+                # CDNA5 hardware keeps L2 coherent across XCDs. Our separate
+                # L2s can cache stale peer data, so keep the DEV flush there.
+                return invalidate_l1 + (
                     '  if (inst_.scope < 2) return;\n'
                     '  if (auto *l2 = wf.cu().l2())\n'
                     '    l2->invalidate_for_scope(inst_.scope == 3);'

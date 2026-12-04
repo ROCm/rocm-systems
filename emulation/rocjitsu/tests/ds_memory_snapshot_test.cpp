@@ -742,15 +742,14 @@ TEST(DsMemorySnapshot, Rdna3CacheInvalidatesKeepL2) {
   }
 }
 
-// RDNA4 Table 16 leaves both caches alone at CU scope and reaches L2 only
-// at SYS scope. CDNA5 also reaches a per-XCD L2 at DEV scope.
+// RDNA4 Table 16 and CDNA5 Table 13 leave both caches alone at scope 0.
+// Modeled CDNA5 XCDs can retain stale peer data in their separate L2s.
 TEST(DsMemorySnapshot, Gfx12GlobalInvalidateScopesMatchL2Topology) {
   const auto check = [](rocjitsu::IsaFamily arch, auto load, auto invalidate) {
     for (bool multiple_l2 : {false, true}) {
-      // Reloaded values in CU, SE, DEV, SYS order.
-      const auto expected = arch == rocjitsu::IsaFamily::Rdna4
-                                ? std::array{41u, 42u, 42u, 43u}
-                                : std::array{42u, 42u, multiple_l2 ? 43u : 42u, 43u};
+      // Reloaded values in CU/WGP, SE, DEV, SYS order.
+      const bool dev_flushes_l2 = arch == rocjitsu::IsaFamily::Cdna5 && multiple_l2;
+      const std::array expected{41u, 42u, dev_flushes_l2 ? 43u : 42u, 43u};
       for (uint8_t scope = 0; scope < expected.size(); ++scope) {
         SCOPED_TRACE(::testing::Message() << "arch=" << int(arch) << " multiple_l2=" << multiple_l2
                                           << " scope=" << int(scope));
