@@ -4189,6 +4189,168 @@
         }
       ]
     },
+    "gin_barrier_fence_two_nodes": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "BarrierFence_PutMakesInboundPutVisible_TwoNode",
+          "test_filter": "GinMPIDeviceTests.BarrierFence_PutMakesInboundPutVisible_TwoNode"
+        },
+        {
+          "name": "BarrierFence_PutIncludesSelfPut_TwoNode",
+          "test_filter": "GinMPIDeviceTests.BarrierFence_PutIncludesSelfPut_TwoNode"
+        },
+        {
+          "name": "BarrierFence_GetMakesLocalGetVisible_TwoNode",
+          "test_filter": "GinMPIDeviceTests.BarrierFence_GetMakesLocalGetVisible_TwoNode"
+        },
+        {
+          "name": "BarrierFence_DefaultIncludesGet_TwoNode",
+          "test_filter": "GinMPIDeviceTests.BarrierFence_DefaultIncludesGet_TwoNode"
+        },
+        {
+          "name": "BarrierFence_DefaultIncludesPut_TwoNode",
+          "test_filter": "GinMPIDeviceTests.BarrierFence_DefaultIncludesPut_TwoNode"
+        },
+        {
+          "name": "BarrierFence_AllContextsPut_TwoNode",
+          "test_filter": "GinMPIDeviceTests.BarrierFence_AllContextsPut_TwoNode"
+        },
+        {
+          "name": "BarrierFence_AllContextsGet_TwoNode",
+          "test_filter": "GinMPIDeviceTests.BarrierFence_AllContextsGet_TwoNode"
+        }
+      ]
+    },
+    "gin_barrier_session_2x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 2,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "BarrierSession_RailPutVisibility",
+          "test_filter": "GinMPIDeviceTests.BarrierSession_RailPutVisibility"
+        },
+        {
+          "name": "BarrierSession_DensePutVisibility",
+          "test_filter": "GinMPIDeviceTests.BarrierSession_DensePutVisibility"
+        }
+      ]
+    },
+    "gin_barrier_session_2x4": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 2,
+      "num_gpus": 4,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "BarrierSession_CustomStridePutVisibility",
+          "test_filter": "GinMPIDeviceTests.BarrierSession_CustomStridePutVisibility"
+        }
+      ]
+    },
+    "gin_put_queue_wrap": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_GIN_PROXY_QUEUE_SIZE": "64"
+      },
+      "tests": [
+        {
+          "name": "Put_QueueWrap_TwoNode",
+          "test_filter": "GinMPIDeviceTests.Put_QueueWrap_TwoNode"
+        }
+      ]
+    },
+    "gin_put_large_tail": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "Put_LargeChunkTail_TwoNode",
+          "test_filter": "GinMPIDeviceTests.Put_LargeChunkTail_TwoNode"
+        }
+      ]
+    },
+    "gin_composite_lsa_barrier": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "RCCL_ENABLE_INTRANET": "1"
+      },
+      "tests": [
+        {
+          "name": "BarrierSession_CompositeLsaOnly",
+          "test_filter": "GinMPIDeviceTests.BarrierSession_CompositeLsaOnly"
+        }
+      ]
+    },
     "gin_device_get_flush": {
       "extends": "default",
       "is_gtest": true,
@@ -4960,9 +5122,45 @@
       "enabled": true
     },
     {
+      "name": "GIN Barrier Fence - Two Nodes",
+      "description": "Check GPU data visibility after GIN Put and Get fences across two nodes",
+      "config": "gin_barrier_fence_two_nodes",
+      "enabled": true
+    },
+    {
+      "name": "GIN Barrier Session - Two Ranks Per Node",
+      "description": "Check rail-only and dense composite barriers with a Put fence",
+      "config": "gin_barrier_session_2x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN Barrier Session - Four Ranks Per Node",
+      "description": "Check a composite barrier with GIN stride two and four local ranks",
+      "config": "gin_barrier_session_2x4",
+      "enabled": true
+    },
+    {
       "name": "GIN Device MPI - Get/Flush Visibility (1 MiB post cap)",
       "description": "GIN get/flush tests with RCCL_IB_MAX_MSG_SIZE=1 MiB",
       "config": "gin_device_get_flush_max_msg",
+      "enabled": true
+    },
+    {
+      "name": "GIN Put - Queue Wrap",
+      "description": "Check data and completion counts across a 64-entry proxy queue",
+      "config": "gin_put_queue_wrap",
+      "enabled": true
+    },
+    {
+      "name": "GIN Put - Large Chunk Tail",
+      "description": "Check one put larger than 1 GiB with an unaligned tail",
+      "config": "gin_put_large_tail",
+      "enabled": true
+    },
+    {
+      "name": "GIN Composite Barrier - LSA Only",
+      "description": "Check LSA peer visibility through the composite barrier",
+      "config": "gin_composite_lsa_barrier",
       "enabled": true
     }
   ]
