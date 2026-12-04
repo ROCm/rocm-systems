@@ -1697,11 +1697,15 @@ bool CodeObjectPatcher::replace_text(
   };
   std::vector<ResolvedDataRelocation> resolved_data_relocations;
   resolved_data_relocations.reserve(data_relocations.size());
+  const auto fits_in_text = [&](uint64_t offset, uint64_t size) {
+    return offset <= new_text.size() && size <= new_text.size() - offset;
+  };
   for (const PcRelativeDataRelocation &relocation : data_relocations) {
-    if (relocation.target_getpc_offset > new_text.size() ||
-        sizeof(uint32_t) > new_text.size() - relocation.target_getpc_offset ||
-        relocation.target_literal_offset > new_text.size() ||
-        sizeof(uint64_t) > new_text.size() - relocation.target_literal_offset) {
+    const bool split = relocation.target_high_literal_offset.has_value();
+    if (!fits_in_text(relocation.target_getpc_offset, sizeof(uint32_t)) ||
+        !fits_in_text(relocation.target_literal_offset,
+                      split ? sizeof(uint32_t) : sizeof(uint64_t)) ||
+        (split && !fits_in_text(*relocation.target_high_literal_offset, sizeof(uint32_t)))) {
       return false;
     }
     const auto target =
@@ -1842,8 +1846,15 @@ bool CodeObjectPatcher::replace_text(
     const uint64_t getpc_result =
         text_header.sh_addr + resolved.relocation.target_getpc_offset + sizeof(uint32_t);
     const uint64_t delta = target_vaddr - getpc_result;
-    std::memcpy(image_.data() + text_offset_ + resolved.relocation.target_literal_offset, &delta,
-                sizeof(delta));
+    uint8_t *const text = image_.data() + text_offset_;
+    if (const std::optional<uint64_t> high = resolved.relocation.target_high_literal_offset) {
+      const auto low_half = static_cast<uint32_t>(delta);
+      const auto high_half = static_cast<uint32_t>(delta >> 32);
+      std::memcpy(text + resolved.relocation.target_literal_offset, &low_half, sizeof(low_half));
+      std::memcpy(text + *high, &high_half, sizeof(high_half));
+      continue;
+    }
+    std::memcpy(text + resolved.relocation.target_literal_offset, &delta, sizeof(delta));
   }
 
   // A code target needs no section lookup: both ends are offsets in the text just written, so the

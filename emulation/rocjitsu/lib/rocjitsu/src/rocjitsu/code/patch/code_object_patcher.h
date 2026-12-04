@@ -32,11 +32,16 @@ struct TextOffsetRelocation {
   uint64_t target_offset = 0;
 };
 
-/// @brief One relocated literal64 PC builder whose target is outside `.text`.
+/// @brief One relocated PC builder whose target is outside `.text`.
+///
+/// @details The literal at @c target_literal_offset receives the new 64-bit delta from the getpc to
+/// the target. A split add/addc builder instead names the literal of its high half as well: the
+/// low literal receives the delta's low 32 bits and @c target_high_literal_offset its high 32 bits.
 struct PcRelativeDataRelocation {
   uint64_t target_getpc_offset = 0;
   uint64_t target_literal_offset = 0;
   uint64_t source_target_vaddr = 0;
+  std::optional<uint64_t> target_high_literal_offset;
 };
 
 /// @brief One relocated literal64 PC builder whose target is inside `.text`.

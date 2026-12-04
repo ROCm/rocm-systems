@@ -525,8 +525,10 @@ TEST(RelocationFunctionTable, PatcherRetargetsRelativeTextAddends) {
       TextOffsetRelocation{.source_offset = 12, .target_offset = 20},
   };
   constexpr std::array<PcRelativeDataRelocation, 1> data_mappings = {
-      PcRelativeDataRelocation{
-          .target_getpc_offset = 0, .target_literal_offset = 8, .source_target_vaddr = 0x3000},
+      PcRelativeDataRelocation{.target_getpc_offset = 0,
+                               .target_literal_offset = 8,
+                               .source_target_vaddr = 0x3000,
+                               .target_high_literal_offset = std::nullopt},
   };
   const auto bytes = std::span<const uint8_t>(
       reinterpret_cast<const uint8_t *>(expanded_text.data()), sizeof(expanded_text));
@@ -550,6 +552,64 @@ TEST(RelocationFunctionTable, PatcherRetargetsRelativeTextAddends) {
   std::memcpy(&relocated_got_delta, patched.data() + patcher.text_offset() + 8,
               sizeof(relocated_got_delta));
   EXPECT_EQ(relocated_got_delta, 0x2004u);
+}
+
+TEST(RelocationFunctionTable, PatcherRebasesSplitDataLiterals) {
+  const auto image = make_relocation_function_table_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  CodeObjectPatcher patcher(object);
+
+  // Growing .text by 8 bytes moves .data.rel.ro [0x2000, 0x2018) and .got [0x3000, 0x3008) up by 8.
+  const std::array<uint32_t, 6> expanded_text = {0xbf800000u, 0xbf800000u, 0xbf800000u,
+                                                 0xbf800000u, 0xbf800000u, 0xbf800000u};
+  // The .got start, from a getpc at 0; and one past the end of .data.rel.ro, from a getpc at 12
+  // whose low literal is the last word of the text.
+  const std::array<PcRelativeDataRelocation, 2> data_mappings = {
+      PcRelativeDataRelocation{.target_getpc_offset = 0,
+                               .target_literal_offset = 4,
+                               .source_target_vaddr = 0x3000,
+                               .target_high_literal_offset = 8},
+      PcRelativeDataRelocation{.target_getpc_offset = 12,
+                               .target_literal_offset = 20,
+                               .source_target_vaddr = 0x2018,
+                               .target_high_literal_offset = 16},
+  };
+  const auto bytes = std::span<const uint8_t>(
+      reinterpret_cast<const uint8_t *>(expanded_text.data()), sizeof(expanded_text));
+  ASSERT_TRUE(patcher.replace_text(bytes, {}, data_mappings));
+
+  const auto patched = patcher.emit();
+  std::array<uint32_t, 6> words{};
+  std::memcpy(words.data(), patched.data() + patcher.text_offset(), sizeof(words));
+  EXPECT_EQ(words[1], 0x3008u - 0x1004u);
+  EXPECT_EQ(words[2], 0u);
+  EXPECT_EQ(words[5], 0x2020u - 0x1010u);
+  EXPECT_EQ(words[4], 0u);
+  EXPECT_EQ(words[0], 0xbf800000u);
+  EXPECT_EQ(words[3], 0xbf800000u);
+}
+
+TEST(RelocationFunctionTable, PatcherRejectsSplitDataLiteralOutsideText) {
+  const auto image = make_relocation_function_table_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  const std::array<uint32_t, 6> expanded_text = {0xbf800000u, 0xbf800000u, 0xbf800000u,
+                                                 0xbf800000u, 0xbf800000u, 0xbf800000u};
+  const auto bytes = std::span<const uint8_t>(
+      reinterpret_cast<const uint8_t *>(expanded_text.data()), sizeof(expanded_text));
+  // A high literal that starts past the last whole word, or at the end of the text.
+  for (const uint64_t high : {uint64_t{22}, uint64_t{24}}) {
+    SCOPED_TRACE(high);
+    CodeObjectPatcher patcher(object);
+    const std::array<PcRelativeDataRelocation, 1> data_mappings = {
+        PcRelativeDataRelocation{.target_getpc_offset = 0,
+                                 .target_literal_offset = 4,
+                                 .source_target_vaddr = 0x3000,
+                                 .target_high_literal_offset = high},
+    };
+    EXPECT_FALSE(patcher.replace_text(bytes, {}, data_mappings));
+  }
 }
 
 TEST(RelocationFunctionTable, PatcherRejectsRelativeTextAddendWithoutExactOffsetMap) {
