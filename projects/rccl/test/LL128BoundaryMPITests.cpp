@@ -16,7 +16,8 @@
 class LL128BoundaryMPITest : public MPITestBase
 {
 protected:
-    void run(bool reduceScatter)
+    template <typename Value>
+    void run(bool reduceScatter, ncclDataType_t datatype)
     {
         if(!validateTestPrerequisites(2, 8, false, 1, 1))
         {
@@ -35,11 +36,11 @@ protected:
         int rank = -1, ranks = 0;
         ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(comm, &rank));
         ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(comm, &ranks));
-        constexpr float sentinel = -16384.0f;
+        constexpr Value sentinel = -16384.0f;
         const std::array<size_t, 6> counts{1, 3, 31, 65, 4099, 65537};
         const std::array<size_t, 4> offsets{0, 1, 2, 3};
         auto pattern = [](int source, int call, size_t offset) {
-            return static_cast<float>(1000 * source + 13 * call + offset % 251);
+            return static_cast<Value>(1000 * source + 13 * call + offset % 251);
         };
         for(size_t count : counts)
         {
@@ -49,21 +50,21 @@ protected:
                 const size_t receiveCount = reduceScatter ? count : count * ranks;
                 const size_t sendOffset = 4 + (offset + rank) % 4;
                 const size_t receiveOffset = 4 + (3 * offset + rank) % 4;
-                std::vector<float> input(sendCount + 16, sentinel);
-                std::vector<float> output(receiveCount + 16, sentinel);
-                float* deviceInput = nullptr;
-                float* deviceOutput = nullptr;
+                std::vector<Value> input(sendCount + 16, sentinel);
+                std::vector<Value> output(receiveCount + 16, sentinel);
+                Value* deviceInput = nullptr;
+                Value* deviceOutput = nullptr;
                 auto cleanup = RCCLTestGuards::makeScopeGuard([&]() {
                     if(deviceOutput) EXPECT_EQ(hipSuccess, hipFree(deviceOutput));
                     if(deviceInput) EXPECT_EQ(hipSuccess, hipFree(deviceInput));
                 });
-                ASSERT_MPI_EQ(hipSuccess, hipMalloc(&deviceInput, input.size() * sizeof(float)));
-                ASSERT_MPI_EQ(hipSuccess, hipMalloc(&deviceOutput, output.size() * sizeof(float)));
-                float* send = deviceInput + sendOffset;
-                float* receive = deviceOutput + receiveOffset;
+                ASSERT_MPI_EQ(hipSuccess, hipMalloc(&deviceInput, input.size() * sizeof(Value)));
+                ASSERT_MPI_EQ(hipSuccess, hipMalloc(&deviceOutput, output.size() * sizeof(Value)));
+                Value* send = deviceInput + sendOffset;
+                Value* receive = deviceOutput + receiveOffset;
                 int selectedAlgorithm = -1, selectedProtocol = -1, channels = 0;
                 ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm,
-                    reduceScatter ? ncclFuncReduceScatter : ncclFuncAllGather, count, ncclFloat32, ncclSum,
+                    reduceScatter ? ncclFuncReduceScatter : ncclFuncAllGather, count, datatype, ncclSum,
                     send, receive, 0, &selectedAlgorithm, &selectedProtocol, &channels));
                 ASSERT_MPI_EQ(NCCL_ALGO_RING, selectedAlgorithm);
                 ASSERT_MPI_EQ(NCCL_PROTO_LL128, selectedProtocol);
@@ -77,22 +78,22 @@ protected:
                         input[sendOffset + index] = pattern(rank, call, index);
                     }
                     std::fill(output.begin(), output.end(), sentinel);
-                    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(deviceInput, input.data(), input.size() * sizeof(float),
+                    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(deviceInput, input.data(), input.size() * sizeof(Value),
                                                        hipMemcpyHostToDevice));
-                    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(deviceOutput, output.data(), output.size() * sizeof(float),
+                    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(deviceOutput, output.data(), output.size() * sizeof(Value),
                                                        hipMemcpyHostToDevice));
                     const ncclResult_t result = reduceScatter
-                        ? ncclReduceScatter(send, receive, count, ncclFloat32, ncclSum, comm, stream)
-                        : ncclAllGather(send, receive, count, ncclFloat32, comm, stream);
+                        ? ncclReduceScatter(send, receive, count, datatype, ncclSum, comm, stream)
+                        : ncclAllGather(send, receive, count, datatype, comm, stream);
                     ASSERT_MPI_EQ(ncclSuccess, result);
                     ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
                     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
-                    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(output.data(), deviceOutput, output.size() * sizeof(float),
+                    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(output.data(), deviceOutput, output.size() * sizeof(Value),
                                                        hipMemcpyDeviceToHost));
                     size_t firstMismatch = output.size();
                     for(size_t index = 0; index < output.size(); ++index)
                     {
-                        float expected = sentinel;
+                        Value expected = sentinel;
                         if(index >= receiveOffset && index - receiveOffset < receiveCount)
                         {
                             const size_t element = index - receiveOffset;
@@ -118,8 +119,8 @@ protected:
                         }
                     }
                     ASSERT_MPI_EQ(output.size(), firstMismatch);
-                    std::vector<float> inputAfter(input.size());
-                    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(inputAfter.data(), deviceInput, inputAfter.size() * sizeof(float),
+                    std::vector<Value> inputAfter(input.size());
+                    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(inputAfter.data(), deviceInput, inputAfter.size() * sizeof(Value),
                                                        hipMemcpyDeviceToHost));
                     ASSERT_MPI_TRUE(inputAfter == input);
                 }
@@ -130,12 +131,17 @@ protected:
 
 TEST_F(LL128BoundaryMPITest, AllGatherUnalignedOffsets)
 {
-    run(false);
+    run<float>(false, ncclFloat32);
 }
 
 TEST_F(LL128BoundaryMPITest, ReduceScatterMisalignedChunks)
 {
-    run(true);
+    run<float>(true, ncclFloat32);
+}
+
+TEST_F(LL128BoundaryMPITest, ReduceScatterMisalignedDoubleChunks)
+{
+    run<double>(true, ncclFloat64);
 }
 
 #endif

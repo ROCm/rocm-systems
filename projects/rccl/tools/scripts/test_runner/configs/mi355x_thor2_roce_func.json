@@ -101,6 +101,28 @@
           "num_ranks": 8,
           "num_gpus": 8,
           "test_filter": "LL128BoundaryMPITest.ReduceScatterMisalignedChunks"
+        },
+        {
+          "name": "LL128_ReduceScatter_DoubleChunks_2Ranks",
+          "test_filter": "LL128BoundaryMPITest.ReduceScatterMisalignedDoubleChunks"
+        },
+        {
+          "name": "LL128_ReduceScatter_DoubleChunks_3Ranks",
+          "num_ranks": 3,
+          "num_gpus": 3,
+          "test_filter": "LL128BoundaryMPITest.ReduceScatterMisalignedDoubleChunks"
+        },
+        {
+          "name": "LL128_ReduceScatter_DoubleChunks_4Ranks",
+          "num_ranks": 4,
+          "num_gpus": 4,
+          "test_filter": "LL128BoundaryMPITest.ReduceScatterMisalignedDoubleChunks"
+        },
+        {
+          "name": "LL128_ReduceScatter_DoubleChunks_8Ranks",
+          "num_ranks": 8,
+          "num_gpus": 8,
+          "test_filter": "LL128BoundaryMPITest.ReduceScatterMisalignedDoubleChunks"
         }
       ]
     },
