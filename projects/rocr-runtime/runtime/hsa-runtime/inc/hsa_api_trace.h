@@ -142,6 +142,23 @@ struct ApiTableVersion {
   uint32_t reserved;
 };
 
+// The record is callback-scoped; uri is the loader-owned l_name and persists until unload.
+struct hsa_tools_code_object_load_t {
+  const void* key;
+  uint64_t executable;
+  uint64_t load_base;
+  uint64_t load_size;
+  int64_t load_delta;
+  const void* elf;
+  uint64_t elf_size;
+  uint32_t gpu_id;
+  uint16_t context;
+  uint16_t rewritten;
+  int file_fd;
+  // Four bytes of alignment padding precede uri on 64-bit targets.
+  const char* uri;
+};
+
 struct ToolsApiTable {
   ApiTableVersion version;
 
@@ -151,6 +168,9 @@ struct ToolsApiTable {
   hsa_amd_tool_event hsa_amd_tool_scratch_event_free_end_fn;
   hsa_amd_tool_event hsa_amd_tool_scratch_event_async_reclaim_start_fn;
   hsa_amd_tool_event hsa_amd_tool_scratch_event_async_reclaim_end_fn;
+
+  void (*code_object_load_fn)(const hsa_tools_code_object_load_t*);
+  void (*code_object_unload_fn)(const void* key);
 };
 
 // Table to export HSA Finalizer Extension Apis

@@ -271,6 +271,9 @@ class Flag {
     var = os::GetEnvVar("HSA_LOADER_ENABLE_MMAP_URI");
     loader_enable_mmap_uri_ = (var == "1") ? true : false;
 
+    var = os::GetEnvVar("HSA_CODE_OBJECT_REGISTRY");
+    code_object_registry_ = var != "0";
+
     var = os::GetEnvVar("HSA_FORCE_SDMA_SIZE");
     force_sdma_size_ = var.empty() ? 1024 * 1024 : atoi(var.c_str());
 
@@ -510,6 +513,8 @@ class Flag {
 
   bool loader_enable_mmap_uri() const { return loader_enable_mmap_uri_; }
 
+  bool code_object_registry() const { return code_object_registry_; }
+
   size_t force_sdma_size() const { return force_sdma_size_; }
 
   bool check_sramecc_validity() const { return check_sramecc_validity_; }
@@ -648,6 +653,7 @@ class Flag {
   bool disable_pc_sampling_;
   bool disable_gfx12_strict_ = false;
   bool loader_enable_mmap_uri_;
+  bool code_object_registry_ = true;
   bool check_sramecc_validity_;
   bool debug_;
   bool cu_mask_skip_init_;
