@@ -215,8 +215,3 @@ extern "C" void rocshmem_gin_dereg_mr(void* mr) {
 }
 
 extern "C" int rocshmem_gin_get_provider(rocshmem_gin_qp_set_t qp_set) { return qp_set ? 0 : -1; }
-
-extern "C" void rocshmem_gin_init_constmem(int provider, int rank) {
-  (void)provider;
-  (void)rank;
-}
