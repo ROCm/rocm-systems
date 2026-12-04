@@ -475,6 +475,18 @@ endfunction()
 add_library(rocjitsu_shared SHARED)
 set_target_properties(rocjitsu_shared PROPERTIES OUTPUT_NAME rocjitsu)
 rj_configure_shared_interposer(rocjitsu_shared)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_rocjitsu_map ${CMAKE_CURRENT_SOURCE_DIR}/lib/rocjitsu/rocjitsu.map)
+    target_link_options(
+        rocjitsu_shared
+        PRIVATE "LINKER:--version-script=${_rocjitsu_map}"
+    )
+    set_property(
+        TARGET rocjitsu_shared
+        APPEND
+        PROPERTY LINK_DEPENDS ${_rocjitsu_map}
+    )
+endif()
 
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(rocjitsu_test_interposer SHARED)
