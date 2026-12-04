@@ -3,12 +3,16 @@
 
 #include "core/trace_cache/post_processor.hpp"
 
+#include "common/md5sum.hpp"
 #include "core/agent_manager.hpp"
+#include "core/config.hpp"
+#include "core/node_info.hpp"
 #include "core/output/output_summary.hpp"
 #include "core/perfetto/engine.hpp"
 #include "core/trace_cache/cacheable.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/perfetto_processor.hpp"
+#include "core/trace_cache/profiler_hub_types.hpp"
 #include "core/trace_cache/rocpd_processor.hpp"
 #include "core/trace_cache/sample_processor.hpp"
 #include "core/trace_cache/storage_parser_alias.hpp"
@@ -19,10 +23,13 @@
 #include "logger/debug.hpp"
 
 #include <fmt/format.h>
+#include <profiler-hub/cpp/storage.hpp>
+#include <profiler-hub/cpp/writer.hpp>
 
 #include <sys/stat.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -76,6 +83,36 @@ publish_process_metadata(const std::shared_ptr<data::processor_config_t>& config
                                   .command = std::move(process_info.command) });
 }
 
+[[nodiscard]] std::string
+generate_rocpd_output_path(pid_t pid)
+{
+    return get_database_absolute_path("rocpd", std::to_string(pid));
+}
+
+[[nodiscard]] std::unique_ptr<::profiler_hub::writer_t>
+make_rocpd_writer(const std::string& db_output_path, pid_t pid, pid_t ppid)
+{
+    auto const uuid =
+        common::md5sum{ node_info::get_instance().id, pid, ppid }.hexdigest();
+
+    // Remove any existing database file so the writer starts from a clean
+    // in-memory state. This handles multiple rocprofsys_init/finalize cycles
+    // in the same process (e.g. with ROCPROFSYS_USE_PID=OFF) where successive
+    // sessions would otherwise find the file left by the previous session and
+    // fail with "Database already initialized!".
+    if(std::filesystem::exists(db_output_path))
+    {
+        LOG_WARNING("rocpd output file already exists and will be overwritten: {}. "
+                    "Previous profiling data in that file will be lost. "
+                    "Set ROCPROFSYS_USE_PID=ON to give each session a unique path.",
+                    db_output_path);
+        std::filesystem::remove(db_output_path);
+    }
+
+    return std::make_unique<::profiler_hub::writer_t>(
+        std::make_unique<::profiler_hub::storage_t>(db_output_path, uuid));
+}
+
 [[nodiscard]] data::processor_storage_t
 configure_processors(
     const std::shared_ptr<sample_processor_t>&                          _coordinator,
@@ -87,9 +124,12 @@ configure_processors(
     data::processor_storage_t storage;
     if(_formats.is_rocpd_enabled())
     {
-        storage.rocpd_processor = std::make_shared<rocpd_processor_t>(
+        auto db_output_path = generate_rocpd_output_path(_config->_pid);
+        auto writer = make_rocpd_writer(db_output_path, _config->_pid, _config->_ppid);
+        storage.rocpd_processor = std::make_shared<
+            rocpd_processor_t<::profiler_hub::writer_t, profiler_hub_types>>(
             _config->_metadata_registry, _config->_agent_manager, _config->_pid,
-            _config->_ppid);
+            std::move(db_output_path), std::move(writer));
         _coordinator->add_handler(storage.rocpd_processor);
     }
     if(_formats.is_perfetto_enabled() && _engine.has_value() && _tracks.has_value())

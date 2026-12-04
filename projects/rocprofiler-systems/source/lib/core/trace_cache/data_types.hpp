@@ -9,6 +9,11 @@
 #include <sys/types.h>
 #include <vector>
 
+namespace profiler_hub
+{
+struct writer_t;
+}
+
 namespace rocprofsys
 {
 class agent_manager;
@@ -17,7 +22,9 @@ class agent_manager;
 namespace rocprofsys::trace_cache
 {
 class metadata_registry;
+template <typename Writer, typename Types>
 class rocpd_processor_t;
+struct profiler_hub_types;
 class perfetto_processor_t;
 class unified_memory_processor_t;
 }  // namespace rocprofsys::trace_cache
@@ -86,7 +93,8 @@ struct processor_config_t
 
 struct processor_storage_t
 {
-    std::shared_ptr<rocpd_processor_t>          rocpd_processor;
+    std::shared_ptr<rocpd_processor_t<::profiler_hub::writer_t, profiler_hub_types>>
+                                                rocpd_processor;
     std::shared_ptr<perfetto_processor_t>       perfetto_processor;
     std::shared_ptr<unified_memory_processor_t> unified_memory_processor;
 };
