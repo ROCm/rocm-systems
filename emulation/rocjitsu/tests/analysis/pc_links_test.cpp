@@ -334,6 +334,23 @@ TEST(PcLinkDiscovery, RecordsGfx1250Lit64ChainThroughALaneStash) {
   EXPECT_FALSE(links[0].literals.high_offset.has_value());
 }
 
+TEST(PcLinkDiscovery, RecordsAGfx1250ChainToDataBeforeText) {
+  // __constant__ data in .rodata sits below .text, so the lit64 delta is negative.
+  const util::FailureOr<uint32_t> end = build_s_endpgm(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_TRUE(end.succeeded());
+  const DiscoveryRun run = discover(rocjitsu::IsaFamily::Cdna5,
+                                    {0xBE804700u,                           // s_get_pc_i64 s[0:1]
+                                     0xA980FE00u, 0xffffff00u, 0xffffffffu, // s_add_nc_u64 -0x100
+                                     0xBE840000u,                           // s_mov_b32 s4, s0
+                                     end.value()});
+  const std::span<const PcLink> links = run.links.links_for(0);
+  ASSERT_EQ(links.size(), 1u);
+  EXPECT_TRUE(links[0].resolved);
+  EXPECT_EQ(links[0].target_text_offset, 4 - 0x100);
+  EXPECT_EQ(links[0].literals.form, PcLiteralForm::Lit64);
+  EXPECT_EQ(links[0].literals.low_offset, 0x08u);
+}
+
 TEST(PcLinkDiscovery, RecordsEachLiteralForm) {
   struct Case {
     const char *name;

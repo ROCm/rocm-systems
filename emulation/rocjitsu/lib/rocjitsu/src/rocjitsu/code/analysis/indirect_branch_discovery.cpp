@@ -1392,13 +1392,9 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
     literal = text_word_at(text, inst.src_loc() + sizeof(uint32_t));
   }
 
-  // s_add_nc_u64 performs modulo-2^64 arithmetic. A valid local text target is
-  // representable as a non-negative int64 offset after the modulo addition.
-  const uint64_t updated = static_cast<uint64_t>(value.offset) + literal;
-  if (updated > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-    return false;
-  }
-  value.offset = static_cast<int64_t>(updated);
+  // s_add_nc_u64 wraps modulo 2^64; the result is a signed text offset, negative for a target
+  // before .text such as .rodata.
+  value.offset = static_cast<int64_t>(static_cast<uint64_t>(value.offset) + literal);
   value.source_recovery_end_offset = inst.src_loc() + static_cast<uint64_t>(inst.size());
   // A 32-bit literal cannot hold every rebased delta, so only the 64-bit form is recorded.
   if (inst.size() == sizeof(uint32_t) + sizeof(uint64_t)) {
