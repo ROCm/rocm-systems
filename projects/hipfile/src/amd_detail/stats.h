@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <numeric>
@@ -462,7 +463,8 @@ public:
         m_aligned &= dio_offset_align && !(size & (dio_offset_align - 1));
 
         const uint32_t dio_mem_align{file->dioMemAlign()};
-        const auto     mem_addr{reinterpret_cast<intptr_t>(buffer->getBuffer()) + buffer_offset};
+        const auto     mem_addr{reinterpret_cast<uintptr_t>(buffer->getBuffer()) +
+                            static_cast<uintptr_t>(buffer_offset)};
         m_aligned &= dio_mem_align && !(mem_addr & (dio_mem_align - 1));
     }
     ~StatsIoTracker();

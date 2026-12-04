@@ -77,14 +77,18 @@ The three-stage split has three purposes:
 
 ### Offline preparation
 
-`rj_consan_prepare` classifies requested entries independently. For the LDS
+`rj_consan_prepare` classifies requested entries independently. With no `--entry`
+options it inventories and attempts every entry in the original image. Repeated
+`--entry` options restrict preparation to that explicit subset. For the LDS
 profile, it first decodes the complete reachable code and checks its memory
 semantics. An entry proven to have no LDS memory accesses needs no probes,
 even when its ABI cannot be instrumented. Fixed LDS allocation alone is not a
 proof: FLAT accesses can address LDS, and incomplete control flow, calls,
 indirect transfers, or unclassified memory operations prevent certification.
 Barriers alone do not require LDS probes. Execution tracing always requires
-boundary probes and does not use this LDS-specific exemption.
+boundary probes and does not use this LDS-specific exemption. Applicability
+and qualification share one parsed image across requested entries. The
+aggregate image-copy budget applies to the entries passed to lowering.
 
 Entries have three preparation dispositions: `instrumented`,
 `no_probes_needed`, and `blocked`. A blocked entry remains native and
@@ -120,13 +124,25 @@ requirement; a blocked entry fails preparation before publishing an artifact.
 The strict C++ `prepare_image()` API retains its existing behavior;
 `prepare_image_best_effort()` returns the owning coverage report and optional
 artifact. Binary rewriting and preservation validation use the same strict
-implementation for all entries that pass qualification.
+implementation for all entries that pass qualification. If the combined set
+exceeds the typed hardware branch-reach limit, best-effort preparation retries
+entries in requested order, retaining the most recent fully validated artifact
+and leaving an incompatible candidate native with its owning limit reason.
+This is a compilation capacity decision; arbitrary rewrite, preservation, and
+identity failures still fail the whole preparation. The strict API never retries
+or publishes a partial selection.
 
 Coverage degradation emits one warning summary, including with the default
 log-groups-OFF build. Per-entry qualification details use the compile-time
 `CONSAN` log group (`-DRJ_LOG_GROUPS=CONSAN`); the structured report is always
 written regardless of logging configuration. Intentionally unrequested entries
 do not count as skipped and do not generate degradation warnings.
+
+An image can contain multiple qualified LDS scopes: each entry retains its own
+no-synchronization, workgroup-barrier, or barrier-loop facts. Its selection
+identity includes the per-entry scopes. Analysis renders an explicit
+`native_lds_single_range_mixed_scopes` scope for these images. Mixing execution-trace and LDS
+entries in one selected image remains invalid.
 
 The compiler inventories the exact original image, qualifies each selected entry,
 applies [site selection](#static-site-sampling), and plans probes, bootstrap and
@@ -144,11 +160,13 @@ preserves unselected native entries. Its artifact directory contains:
 The preparation tool embeds probe bodies compiled at build time for each
 supported target/wave mode and lowers calls through the shared DBI framework.
 Register counts and kernarg size in the prepared descriptor and AMDHSA note
-are updated together by the shared code-object editor. Missing fields or integer
-encodings too narrow for the requested sizes reject preparation before artifact
-publication. ConSan keeps its own target, argument, and launch admission checks.
-Unselected native entries can retain zero-byte kernarg segments and zero SGPR/VGPR
-counts; selected entries still require the resources needed for instrumentation.
+are updated together by the shared code-object editor. Integer encodings may
+widen into the existing AMDGPU note alignment padding without moving ELF
+sections or load addresses. Missing fields or insufficient padding reject
+preparation before artifact publication. ConSan keeps its own target, argument,
+and launch admission checks. Unselected native entries can retain zero-byte
+kernarg segments and zero SGPR/VGPR counts. Selected entries still require the
+resources needed for instrumentation.
 
 The compiled probes use [`DeviceWaveState`](../lib/rocjitsu/src/rocjitsu/code/patch/consan/wave_state.h)
 for counters owned by each wave. State persists in runtime-owned memory across
@@ -439,13 +457,14 @@ instruction facts, runs the checks, and emits JSON findings and coverage. The
 capture owns the evidence needed for replay; analysis needs neither the
 original code-object files nor live HSA state.
 
-A prepared image's selected entries share one qualified scope. A native entry
-can carry an LDS absence certificate in its image facts. Preparation rejects
-mixed selected LDS/trace scopes and mixed barrier/loop scopes. The shared
-contract retains LDS scopes 1 (no synchronization), 2 (workgroup barrier), and
-3 (bounded barrier loop), with execution trace assigned scope 4. Readers
-interpret each scope's row fields independently. Trace counters do not record
-barrier completions.
+Each selected entry retains its qualified scope. A native entry can carry an
+LDS absence certificate in its image facts. Selected LDS entries may use
+different no-synchronization, barrier, and barrier-loop scopes in one image.
+Mixing selected LDS and execution trace scopes is rejected before publication.
+The shared contract retains LDS scopes 1 (no synchronization), 2 (workgroup
+barrier), and 3 (bounded barrier loop), with execution trace assigned scope 4.
+Readers interpret each scope's row fields independently. Trace counters do not
+record barrier completions.
 
 ## Available analysis
 
@@ -644,18 +663,40 @@ instructions can overwrite it.
 Barrier qualification recognizes an original LDS drain followed by a
 full-workgroup barrier: `s_barrier` on gfx942/gfx950/gfx1100, or a matching
 signal/wait pair on gfx1201/gfx1250. It requires at least two waves per workgroup.
-Legacy barriers require an original `s_waitcnt` with a zero LGKM threshold
-immediately before `s_barrier`. Preparation rejects sequences with an intervening
-instruction, including a global store or `s_waitcnt_vscnt`, even if an earlier
-wait drained LDS.
-Split-barrier drains may use `s_wait_dscnt` or a combined load/DS or store/DS
-wait, provided the DS threshold is zero. The additional load/store threshold
-may be nonzero.
+Original CFG dataflow must prove no outstanding LDS at each barrier signal.
+Native LDS accesses and admitted FLAT instructions set the pending state.
+An original zero LDS wait clears it. Predecessors join with OR, including loop
+backedges and local helper calls and returns, so all incoming paths must clear
+their pending LDS accesses. Facts distinguish an adjacent zero wait from a
+`NoOutstandingLds` proof; the latter stores zero in the unused drain offset.
+Legacy waits need a zero LGKM threshold. Split-barrier drains may use
+`s_wait_dscnt` or a combined load/DS or store/DS wait with a zero DS threshold;
+the additional load/store threshold may be nonzero. Intervening instructions
+are allowed before the signal if they introduce no later LDS. Signal and wait
+still share one block without intervening memory or barrier operations. Probe
+envelope drains never participate in this proof.
 In acyclic flow, every path to an exit must pass through each barrier group.
 A barrier loop may instead use one basic block with a conditional self-backedge
 and a forward exit, with all barrier groups inside that block. A preheader may
 bypass the loop for zero iterations. These restrictions give every completed
 iteration the same static barrier order without assuming uniform trip counts.
+
+The gfx1250 application subset also admits the specific dense F16 WMMA,
+integer VOP3/VOPD address arithmetic, and ordinary buffer load/store forms used
+by the pinned prefill matmul. VOPD admission checks both slots. The only admitted
+mode write sets `MODE.REPLAY_MODE` to one; it leaves VGPR bank selection unchanged.
+The only hardware-status read selects stable cluster geometry, excluding mutable
+in-flight counters. LDS-transfer buffer forms remain unsupported.
+
+ConSan opts into shared CDNA5 callable spacing: eight full-mask `v_nop`
+instructions precede every envelope VGPR access, including backups and argument
+copies. This conservatively covers the supported WMMA/TRANS hazard table;
+unknown matrix families and packed-permute adjacency remain rejected. Copied
+probe bodies still cannot contain matrix/TRANS producers. Memory waits alone
+would not establish this register spacing. A terminal `MSG_DEALLOC_VGPRS` and
+immediately adjacent `s_endpgm` are replayed together after the exit callback,
+while the original register allocation remains available. Branches into the
+second instruction are rejected by checked editing.
 
 A static LDS instruction can execute many times. Within a wave, its site and
 dynamic access sequence identify one execution; all address groups from that
@@ -1158,29 +1199,43 @@ application is running.
 The [integration driver](../tests/patch/consan/consan_iree_prefill_e2e.py) compiles
 the model once and uses ROCr's existing `LOADER_OPTIONS_APPEND=-dump-code`
 option during the original baseline to save its model and native helper code
-objects in a private directory. It prepares two executed model entries and
-runs the same prefill with `HSA_TOOLS_LIB` and the ConSan application
-environment. It checks the original numerical oracle, complete logits,
-selected entry/exit observations, and the closed capture. A fresh analyzer
-process must produce the same result after this test's original inputs and
-prepared artifact become unavailable. This is offline capture replay, not
-re-execution of captured kernels.
+objects in a private shared fixture. CI then runs two separately reported tests:
+execution trace for the original two entries, and LDS analysis for
+`prefill_bs1$async_dispatch_3_matmul_Dx128x256_f16xf16xf32`. Both tests reuse the
+same compiled VMFB and numerical baseline, validate the fixture's owning build,
+tool hashes and input hashes, and check complete logits and capture finalization.
+Each test copies original inputs into its own private case directory. Its fresh
+analyzer replay hides only that case's inputs and prepared artifact, preserving
+the shared fixture and sibling test. The LDS CI step depends on successful setup,
+so it still runs when the trace test fails.
 
-The test requires 9 selected executions producing 99 entry/exit rows, with
-the whole model inventory retaining 2 selected and 53 native-uncovered entries.
-Its trace result explicitly
-says `lds_analysis: not_performed`; it does not establish full-model LDS race
-analysis or physical-GPU coverage.
+The trace requires 9 selected executions producing 99 entry/exit rows, with
+2 selected and 53 native-uncovered entries. Its result retains
+`lds_analysis: not_performed`. The additional LDS result must report
+`lds_analysis: performed`, six selected matmul executions with valid
+observations and barrier-ordered pairs in each, application completion evidence,
+and no rejected records or integrity events. The 54 other model entries remain
+native-uncovered in this LDS run. The LDS case uses `--sampling-preset=max` to
+include every admitted workgroup and starting cell within recorder limits.
+Each execution retains 4,608 observations (72 physical dual-range sites, four
+base groups and eight waves) and reports 576 address-group losses. Those losses
+keep `coverage_complete` false. The checks establish analysis of the selected
+observations on the simulator.
 
 The test uses the checkout's own build and pinned ROCm SDK, Python 3.12, and a
 separate environment with IREE compiler/runtime `3.13.0rc20261006`, NumPy, and
 pytest. The exact wheel pins and hashes are in the
-[CI workflow](https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml). It runs once
-as a separate Release step rather than being repeated by full CTest and
-required-ConSan selection. Each application uses four simulator CPU threads
-in CI, with a 60-second deadline shared by the compile and execution stages.
-Setup/download time is separate
-from application execution time.
+[CI workflow](https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml). The shared
+setup and two tests run as separate Release steps rather than being repeated by
+full CTest and required-ConSan selection. Each application uses four simulator
+CPU threads. A 60-second command budget covers compilation, baseline, and both
+cases. Setup records elapsed command time. The first case reserves half the
+remaining time for its sibling, and the second may reclaim unused time.
+Command deadlines round down to milliseconds and include TERM grace. Each case
+saves its actual elapsed command time and success or failure independently.
+When the first case overruns during shutdown or supervisor cleanup, its charge
+is capped at its allocation so the second can still run. Fixture consumers
+must run sequentially. Environment installation/download time is separate.
 
 After building the ConSan tools and test dependencies, run from the repository
 root with the pinned upstream checkout available:
@@ -1193,6 +1248,16 @@ root with the pinned upstream checkout available:
   --root emulation/rocjitsu/build/Testing/ConSanPrefill \
   --cpu-thread-budget 4 --timeout 60
 ```
+
+The default `--case all` performs setup once, attempts both cases even if the
+first fails, writes each case's `result.json`, then reports the combined result.
+For independent invocations, use `--case setup --fixture /new/private/fixture`,
+then `--case trace --fixture /new/private/fixture` and
+`--case lds --fixture /new/private/fixture` with the same source/build, thread and
+budget arguments. Setup publishes `fixture.json` only after compilation and the
+baseline pass. Trace and LDS keep separate `commands.json`, captures, prepared
+artifacts, replay results, and failure diagnostics under `trace/` and `lds/`.
+Neither case silently treats missing or failed setup as a passing test.
 
 ## Extending ConSan
 

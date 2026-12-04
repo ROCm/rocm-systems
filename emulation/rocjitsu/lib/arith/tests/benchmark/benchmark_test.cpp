@@ -263,16 +263,16 @@ TEST(BenchmarkCsv, SemanticsCpuRowsAndBaselines) {
     const auto semantics = observed_flags & RJ_ARITH_SEMANTICS_MASK;
     if (row.semantics == "loose") {
       EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_LOOSE);
-    } else if (row.semantics == "bit_exact_empirical") {
-      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+    } else if (row.semantics == "bit_exact_strict_with_fp_status") {
+      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
     } else {
-      ASSERT_EQ(row.semantics, "bit_exact_empirical_no_fp_status");
-      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+      ASSERT_EQ(row.semantics, "bit_exact_strict");
+      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
     }
   }
   std::vector<Benchmark> rows;
   int baseline = 100;
-  for (const char *semantics : {"loose", "bit_exact_empirical"}) {
+  for (const char *semantics : {"loose", "bit_exact_strict_with_fp_status"}) {
     for (const char *non_finite : {"", "one NaN lane"}) {
       for (const char *variant : {"", "OMOD x2"}) {
         Benchmark row;

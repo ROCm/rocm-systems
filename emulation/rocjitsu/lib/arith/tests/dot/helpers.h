@@ -118,10 +118,10 @@ void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, u
         Mask exec_mask = exec_mask_for_case<Lanes>(scenario < 5 ? scenario : scenario % 2 ? 0 : 3);
         uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_ARITH_FP16_OVFL : 0) |
                          (scenario % 3 ? guest_flags : 0);
-        int error = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL && HasStatus
+        int error = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && HasStatus
                         ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                    : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL ||
-                            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+                    : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
                         ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                         : RJ_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
@@ -129,9 +129,10 @@ void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, u
           auto r = input;
           // Keep a sentinel in unused FP-status storage to detect unintended updates.
           uint32_t status = 0x80000055U;
-          uint32_t *status_ptr = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL || scenario % 2
-                                     ? &status
-                                     : nullptr;
+          uint32_t *status_ptr =
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+                  ? &status
+                  : nullptr;
           ASSERT_EQ((invoke_dot<Accumulate, HasStatus>(
                         call, flags, exec_mask, instruction_flags,
                         exec_mask ? r.v + aliasing_offset : nullptr, exec_mask ? r.v : nullptr,
