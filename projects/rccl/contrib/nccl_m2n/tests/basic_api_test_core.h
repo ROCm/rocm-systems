@@ -90,6 +90,8 @@ struct TestEnv {
 
   void (*barrier)(TestEnv* env);
   int (*allreduceMinInt)(TestEnv* env, int local);
+  /* Kills the test job. Used when a queued DIRECT kernel would hang the harness. */
+  void (*abortJob)(TestEnv* env);
   bool (*isRank0Printer)(TestEnv* env);
   void* ctx;
 };
@@ -1406,6 +1408,14 @@ static inline CaseResult checkPipeHostRmaSupport(TestEnv* env) {
   return makePass();
 }
 
+/* DIRECT waits in a world GIN barrier and PIPE waits on a peer signal, so a
+ * rank that already queued either cannot return into the harness stream sync. */
+static bool testLaunchLeavesPeersWaiting() {
+  const char* copyAlgorithm = getenv("NCCL_RESHARD_COPY_ALGORITHM");
+  if (copyAlgorithm == nullptr) return false;
+  return strcasecmp(copyAlgorithm, "DIRECT") == 0 || strcasecmp(copyAlgorithm, "PIPE") == 0;
+}
+
 static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   const bool asyncOrdering = tc.bAsyncOrdering && env->alternateStream != nullptr;
   /* ----- 1. feasibility check (single source of truth, see
@@ -1585,6 +1595,8 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   cudaGraph_t graph = nullptr;
   ncclResult_t r = ncclSuccess;
   bool serialValidationPassed = true;
+  /* True while this rank has a DIRECT or PIPE kernel queued and not yet synchronized. */
+  bool unsyncedPeerLaunch = false;
   if (tc.bGraphCapture) {
     if (tc.bGraphCapturePrewarmed) {
       r = reshard(env->stream);
@@ -1614,22 +1626,29 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
     for (int call = 0; call < 3; call++) {
       cudaStream_t callStream = (call % 2 == 0) ? env->stream : env->alternateStream;
       r = reshard(callStream);
+      if (r == ncclSuccess && testLaunchLeavesPeersWaiting()) unsyncedPeerLaunch = true;
+      /* Agree before the next barrier. A rank that failed call 0 used to break
+       * after one barrier while the others entered the second and hung. */
+      const int localCallOk = (r == ncclSuccess) ? 1 : 0;
+      if (env->allreduceMinInt(env, localCallOk) == 0) {
+        r = ncclSystemError;
+        break;
+      }
       if (call + 1 < 3) {
         env->barrier(env);
-      }
-      if (r != ncclSuccess) {
-        break;
       }
     }
   } else if (tc.serialRepeats > 1) {
     for (int call = 0; call < tc.serialRepeats; call++) {
       r = reshard(env->stream);
+      if (r == ncclSuccess && testLaunchLeavesPeersWaiting()) unsyncedPeerLaunch = true;
       const int localCallOk = (r == ncclSuccess) ? 1 : 0;
       if (env->allreduceMinInt(env, localCallOk) == 0) {
         r = ncclSystemError;
         break;
       }
       TEST_CUDACHECK(cudaStreamSynchronize(env->stream));
+      unsyncedPeerLaunch = false;
       env->barrier(env);
       const int localDataOk = validateDest() ? 1 : 0;
       if (env->allreduceMinInt(env, localDataOk) == 0) {
@@ -1655,13 +1674,27 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
 #endif
   } else {
     r = reshard(env->stream);
+    if (r == ncclSuccess && testLaunchLeavesPeersWaiting()) unsyncedPeerLaunch = true;
   }
 
-  if (r != ncclSuccess) {
+  /* A reshard error can be rank-local: agree on it before returning, or the ranks that
+   * succeeded wait in the barrier/allreduce below while the failed ones move on. */
+  const int localCallOk = (r == ncclSuccess) ? 1 : 0;
+  if (env->allreduceMinInt(env, localCallOk) == 0) {
+    /* 0 means this rank still has a DIRECT or PIPE kernel queued. The min is 0 when
+     * any rank does, and returning lets the harness hang in cudaStreamSynchronize. */
+    const int noneQueued = env->allreduceMinInt(env, unsyncedPeerLaunch ? 0 : 1);
+    if (noneQueued == 0) {
+      fprintf(stderr,
+              "rank %d: reshard failed after a kernel was queued; aborting so peers are not left waiting\n",
+              env->rank);
+      if (env->abortJob != nullptr) env->abortJob(env);
+      abort();
+    }
     if (window != nullptr) {
       TEST_NCCL_COMM_CHECK(env->comm, ncclCommWindowDeregister(env->comm, window));
     }
-    return makeFail("reshard call returned error");
+    return makeFail((r != ncclSuccess) ? "reshard call returned error" : "reshard call failed on another rank");
   }
 
   if (testUsesNonBlockingComm()) {

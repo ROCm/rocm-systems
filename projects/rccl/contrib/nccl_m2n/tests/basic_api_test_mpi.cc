@@ -73,6 +73,12 @@ static void mpiBarrier(TestEnv* env) {
   MPICHECK(MPI_Barrier(testMpiWorld()));
 }
 
+static void mpiAbortJob(TestEnv* env) {
+  (void)env;
+  MPI_Abort(testMpiWorld(), 1);
+  abort();
+}
+
 static int mpiAllreduceMinInt(TestEnv* env, int local) {
   (void)env;
   int g = local;
@@ -661,6 +667,7 @@ TEST_P(BasicApiMpiTest, Reshard) {
   env.verbose = gCli.verbose;
   env.barrier = mpiBarrier;
   env.allreduceMinInt = mpiAllreduceMinInt;
+  env.abortJob = mpiAbortJob;
   env.isRank0Printer = mpiIsRank0Printer;
   env.ctx = nullptr;
 
