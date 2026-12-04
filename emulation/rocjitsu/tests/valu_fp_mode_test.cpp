@@ -38,6 +38,10 @@
 #include <utility>
 #include <vector>
 
+#if RJ_HOST_ARCH_X86
+#include <xmmintrin.h>
+#endif
+
 namespace {
 using namespace rocjitsu;
 

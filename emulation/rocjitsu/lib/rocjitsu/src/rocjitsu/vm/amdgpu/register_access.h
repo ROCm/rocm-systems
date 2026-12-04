@@ -33,7 +33,7 @@
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "simdojo/components/vector_reg.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <algorithm>
 #include <array>
@@ -82,7 +82,7 @@ enum class ScalarPairMode { Preserve, Replicate32 };
 /// - Use read_chunk() / write_chunk() for logical operand lane chunks.
 /// - Use read_operand() for SIMD logical source operand views.
 /// - Use write_operand() for SIMD destination views whose old value is not read.
-/// - Use readwrite_operand() when a SIMD destination is also an input.
+/// - Acquire separate source and destination views for read-modify-write operations.
 /// - Use read_vgpr_region() when a helper already has physical VGPR indices.
 /// - Use write_vgpr_region() for physical writes that do not read old values.
 /// - Use readwrite_vgpr_region() for physical read-modify-write operations.
@@ -191,18 +191,15 @@ public:
              RegisterAccess::byte_bit_mask(byte_mask_);
     }
 
-    template <typename T>
-    [[nodiscard]] util::RegisterBlock<T> load_native(uint32_t lane_base) const {
-      static_assert(sizeof(T) == sizeof(uint32_t), "load_native expects 32-bit lanes");
+    // Stage a whole lane window; scalar fallback values are read once at acquisition.
+    void copy_to(uint32_t *values, uint32_t lane_base, uint32_t count) const {
       assert((storage_ || scalar_fallback_) && "OperandReadView has no source");
-      if (byte_mask_ == rocjitsu::ExecutionPlugin::kFullByteMask) {
-        return storage_ ? storage_.template simd_load<T>(lane_base)
-                        : util::broadcast<T>(scalar_fallback());
+      const uint32_t bits = RegisterAccess::byte_bit_mask(byte_mask_);
+      if (storage_) {
+        storage_.copy_to(values, lane_base, count, bits);
+      } else {
+        std::fill_n(values, count, scalar_fallback() & bits);
       }
-      auto bits = storage_ ? storage_.template simd_load<uint32_t>(lane_base)
-                           : util::broadcast<uint32_t>(scalar_fallback());
-      bits &= util::broadcast<uint32_t>(RegisterAccess::byte_bit_mask(byte_mask_));
-      return std::bit_cast<util::RegisterBlock<T>>(bits);
     }
 
   private:
@@ -231,36 +228,23 @@ public:
 
     [[nodiscard]] bool has_storage() const { return static_cast<bool>(storage_); }
 
-    template <typename T>
-    Result store_native(uint32_t lane_base, util::RegisterBlock<T> value,
-                        uint64_t lane_mask) const {
-      static_assert(sizeof(T) == sizeof(uint32_t), "store_native expects 32-bit lanes");
+    // Validate the complete publication once, before modifying any lane.
+    Result copy_from(uint32_t lane_base, const uint32_t *values, uint32_t count,
+                     uint64_t lane_mask) const {
       assert(op_ && wf_ && "OperandWriteView is empty");
       if (wf_->instruction_execution_failed()) {
         return Result::failure();
       }
-      constexpr std::size_t W = util::register_block_lanes_v<T>;
-      FailureOr<uint64_t> checked_mask = RegisterAccess::checked_store_lane_mask(
-          *wf_, permitted_write_lane_mask_, lane_base, W, lane_mask, static_cast<bool>(storage_));
-      if (checked_mask.failed()) {
+      auto checked =
+          RegisterAccess::checked_store_lane_mask(*wf_, permitted_write_lane_mask_, lane_base,
+                                                  count, lane_mask, static_cast<bool>(storage_));
+      if (checked.failed()) {
         return Result::failure();
       }
-      lane_mask = checked_mask.value();
+      lane_mask = checked.value();
       if (storage_) {
-        if (byte_mask_ == rocjitsu::ExecutionPlugin::kFullByteMask) {
-          storage_.template simd_store<T>(lane_base, value, lane_mask);
-          return Result::success();
-        }
-        alignas(util::RegisterBlock<T>) uint32_t values[W];
-        util::blit_to_buffer<T>(values, value);
-        const uint32_t bit_mask = RegisterAccess::byte_bit_mask(byte_mask_);
-        for (std::size_t lane = 0; lane < W; ++lane) {
-          if ((lane_mask & (uint64_t{1} << lane)) == 0) {
-            continue;
-          }
-          const auto index = lane_base + static_cast<uint32_t>(lane);
-          storage_.set_lane(index, (storage_[index] & ~bit_mask) | (values[lane] & bit_mask));
-        }
+        storage_.store_chunk(lane_base, count, values, lane_mask,
+                             RegisterAccess::byte_bit_mask(byte_mask_));
         return Result::success();
       }
       if (denied_) {
@@ -269,9 +253,7 @@ public:
       if (byte_mask_ != rocjitsu::ExecutionPlugin::kFullByteMask) {
         return RegisterAccess::reject(*wf_, "partial-byte OperandWriteView requires VGPR storage");
       }
-      alignas(util::RegisterBlock<T>) uint32_t buf[W];
-      util::blit_to_buffer<T>(buf, value);
-      op_->write_lane_chunk(*wf_, lane_base, static_cast<uint32_t>(W), buf, lane_mask);
+      op_->write_lane_chunk(*wf_, lane_base, count, values, lane_mask);
       return Result::success();
     }
 
@@ -289,247 +271,6 @@ public:
     VgprStorage storage_{};
     uint64_t permitted_write_lane_mask_ = 0;
     uint8_t byte_mask_ = rocjitsu::ExecutionPlugin::kFullByteMask;
-    bool denied_ = false;
-  };
-
-  class OperandWrite64View {
-  public:
-    OperandWrite64View() = delete;
-
-    [[nodiscard]] bool has_storage() const { return static_cast<bool>(storage_.lo); }
-
-    template <typename T>
-    Result store_native(uint32_t lane_base, util::RegisterBlock<T> value,
-                        uint64_t lane_mask) const {
-      static_assert(sizeof(T) == sizeof(uint64_t), "store_native expects 64-bit lanes");
-      assert(op_ && wf_ && "OperandWrite64View is empty");
-      if (wf_->instruction_execution_failed()) {
-        return Result::failure();
-      }
-      constexpr std::size_t W = util::register_block_lanes64;
-      FailureOr<uint64_t> checked_mask =
-          RegisterAccess::checked_store_lane_mask(*wf_, permitted_write_lane_mask_, lane_base, W,
-                                                  lane_mask, static_cast<bool>(storage_.lo));
-      if (checked_mask.failed()) {
-        return Result::failure();
-      }
-      lane_mask = checked_mask.value();
-      if (storage_.lo) {
-        storage_.lo.template simd_store64<T>(storage_.hi, lane_base, value, lane_mask);
-        return Result::success();
-      }
-      if (denied_) {
-        return Result::success();
-      }
-      alignas(util::RegisterBlock<T>) uint64_t buf[W];
-      util::RegisterBlock<uint64_t> bits = [&] {
-        if constexpr (std::is_same_v<T, uint64_t>) {
-          return value;
-        } else {
-          return std::bit_cast<util::RegisterBlock<uint64_t>>(value);
-        }
-      }();
-      bits.copy_to(buf);
-      for (std::size_t i = 0; i < W; ++i) {
-        if (lane_mask & (1ULL << i)) {
-          op_->write_lane64(*wf_, lane_base + static_cast<uint32_t>(i), buf[i]);
-        }
-      }
-      return Result::success();
-    }
-
-  private:
-    friend class RegisterAccess;
-
-    OperandWrite64View(const Operand &op, Wavefront &wf, VgprStoragePair64 storage,
-                       uint64_t permitted_write_lane_mask, bool denied)
-        : op_(&op), wf_(&wf), storage_(storage),
-          permitted_write_lane_mask_(permitted_write_lane_mask), denied_(denied) {}
-
-    const Operand *op_ = nullptr;
-    Wavefront *wf_ = nullptr;
-    VgprStoragePair64 storage_{};
-    uint64_t permitted_write_lane_mask_ = 0;
-    bool denied_ = false;
-  };
-
-  class OperandReadWriteView {
-  public:
-    OperandReadWriteView() = delete;
-
-    [[nodiscard]] bool has_storage() const { return static_cast<bool>(storage_); }
-
-    template <typename T>
-    [[nodiscard]] util::RegisterBlock<T> load_native(uint32_t lane_base) const {
-      static_assert(sizeof(T) == sizeof(uint32_t), "load_native expects 32-bit lanes");
-      assert(op_ && wf_ && "OperandReadWriteView is empty");
-      if (read_byte_mask_ == rocjitsu::ExecutionPlugin::kFullByteMask) {
-        return storage_ ? storage_.template simd_load<T>(lane_base)
-                        : util::broadcast<T>(scalar_fallback());
-      }
-      auto bits = storage_ ? storage_.template simd_load<uint32_t>(lane_base)
-                           : util::broadcast<uint32_t>(scalar_fallback());
-      bits &= util::broadcast<uint32_t>(RegisterAccess::byte_bit_mask(read_byte_mask_));
-      return std::bit_cast<util::RegisterBlock<T>>(bits);
-    }
-
-    template <typename T>
-    Result store_native(uint32_t lane_base, util::RegisterBlock<T> value,
-                        uint64_t lane_mask) const {
-      static_assert(sizeof(T) == sizeof(uint32_t), "store_native expects 32-bit lanes");
-      assert(op_ && wf_ && "OperandReadWriteView is empty");
-      if (wf_->instruction_execution_failed()) {
-        return Result::failure();
-      }
-      constexpr std::size_t W = util::register_block_lanes_v<T>;
-      FailureOr<uint64_t> checked_mask = RegisterAccess::checked_store_lane_mask(
-          *wf_, permitted_write_lane_mask_, lane_base, W, lane_mask, static_cast<bool>(storage_));
-      if (checked_mask.failed()) {
-        return Result::failure();
-      }
-      lane_mask = checked_mask.value();
-      if (storage_) {
-        if (byte_mask_ == rocjitsu::ExecutionPlugin::kFullByteMask) {
-          storage_.template simd_store<T>(lane_base, value, lane_mask);
-          return Result::success();
-        }
-        alignas(util::RegisterBlock<T>) uint32_t values[W];
-        util::blit_to_buffer<T>(values, value);
-        const uint32_t bit_mask = RegisterAccess::byte_bit_mask(byte_mask_);
-        for (std::size_t lane = 0; lane < W; ++lane) {
-          if ((lane_mask & (uint64_t{1} << lane)) == 0) {
-            continue;
-          }
-          const auto index = lane_base + static_cast<uint32_t>(lane);
-          storage_.set_lane(index, (storage_[index] & ~bit_mask) | (values[lane] & bit_mask));
-        }
-        return Result::success();
-      }
-      if (denied_) {
-        return Result::success();
-      }
-      if (byte_mask_ != rocjitsu::ExecutionPlugin::kFullByteMask) {
-        return RegisterAccess::reject(*wf_,
-                                      "partial-byte OperandReadWriteView requires VGPR storage");
-      }
-      alignas(util::RegisterBlock<T>) uint32_t buf[W];
-      util::blit_to_buffer<T>(buf, value);
-      op_->write_lane_chunk(*wf_, lane_base, static_cast<uint32_t>(W), buf, lane_mask);
-      return Result::success();
-    }
-
-  private:
-    friend class RegisterAccess;
-
-    OperandReadWriteView(const Operand &op, Wavefront &wf, VgprStorage storage,
-                         uint64_t permitted_write_lane_mask, uint8_t read_byte_mask,
-                         uint8_t write_byte_mask, bool denied)
-        : op_(&op), wf_(&wf), storage_(storage),
-          permitted_write_lane_mask_(permitted_write_lane_mask), read_byte_mask_(read_byte_mask),
-          byte_mask_(write_byte_mask), denied_(denied) {
-      if (!storage_) {
-        scalar_fallback_.emplace(denied ? 0u : op.read_lane(wf, 0));
-      }
-    }
-
-    uint32_t scalar_fallback() const {
-      return RegisterAccess::require_scalar_fallback(scalar_fallback_);
-    }
-
-    const Operand *op_ = nullptr;
-    Wavefront *wf_ = nullptr;
-    VgprStorage storage_{};
-    std::optional<uint32_t> scalar_fallback_;
-    uint64_t permitted_write_lane_mask_ = 0;
-    uint8_t read_byte_mask_ = rocjitsu::ExecutionPlugin::kFullByteMask;
-    uint8_t byte_mask_ = rocjitsu::ExecutionPlugin::kFullByteMask;
-    bool denied_ = false;
-  };
-
-  class OperandReadWrite64View {
-  public:
-    OperandReadWrite64View() = delete;
-
-    [[nodiscard]] bool has_storage() const { return static_cast<bool>(storage_.lo); }
-
-    template <typename T>
-    [[nodiscard]] util::RegisterBlock<T> load_native(uint32_t lane_base) const {
-      static_assert(sizeof(T) == sizeof(uint64_t), "load_native expects 64-bit lanes");
-      assert(op_ && wf_ && "OperandReadWrite64View is empty");
-      auto value = storage_.lo ? storage_.lo.template simd_load64<T>(storage_.hi, lane_base)
-                               : util::broadcast64<T>(scalar_fallback());
-      if (read_byte_mask_ == rocjitsu::ExecutionPlugin::kFullByteMask) {
-        return value;
-      }
-      auto bits = std::bit_cast<util::RegisterBlock<uint64_t>>(value);
-      uint64_t dword_mask = RegisterAccess::byte_bit_mask(read_byte_mask_);
-      bits &= util::broadcast64<uint64_t>(dword_mask | (dword_mask << 32));
-      return std::bit_cast<util::RegisterBlock<T>>(bits);
-    }
-
-    template <typename T>
-    Result store_native(uint32_t lane_base, util::RegisterBlock<T> value,
-                        uint64_t lane_mask) const {
-      static_assert(sizeof(T) == sizeof(uint64_t), "store_native expects 64-bit lanes");
-      assert(op_ && wf_ && "OperandReadWrite64View is empty");
-      if (wf_->instruction_execution_failed()) {
-        return Result::failure();
-      }
-      constexpr std::size_t W = util::register_block_lanes64;
-      FailureOr<uint64_t> checked_mask =
-          RegisterAccess::checked_store_lane_mask(*wf_, permitted_write_lane_mask_, lane_base, W,
-                                                  lane_mask, static_cast<bool>(storage_.lo));
-      if (checked_mask.failed()) {
-        return Result::failure();
-      }
-      lane_mask = checked_mask.value();
-      if (storage_.lo) {
-        storage_.lo.template simd_store64<T>(storage_.hi, lane_base, value, lane_mask);
-        return Result::success();
-      }
-      if (denied_) {
-        return Result::success();
-      }
-      alignas(util::RegisterBlock<T>) uint64_t buf[W];
-      util::RegisterBlock<uint64_t> bits = [&] {
-        if constexpr (std::is_same_v<T, uint64_t>) {
-          return value;
-        } else {
-          return std::bit_cast<util::RegisterBlock<uint64_t>>(value);
-        }
-      }();
-      bits.copy_to(buf);
-      for (std::size_t i = 0; i < W; ++i) {
-        if (lane_mask & (1ULL << i)) {
-          op_->write_lane64(*wf_, lane_base + static_cast<uint32_t>(i), buf[i]);
-        }
-      }
-      return Result::success();
-    }
-
-  private:
-    friend class RegisterAccess;
-
-    OperandReadWrite64View(const Operand &op, Wavefront &wf, VgprStoragePair64 storage,
-                           uint64_t permitted_write_lane_mask, uint8_t read_byte_mask, bool denied)
-        : op_(&op), wf_(&wf), storage_(storage),
-          permitted_write_lane_mask_(permitted_write_lane_mask), read_byte_mask_(read_byte_mask),
-          denied_(denied) {
-      if (!storage_.lo) {
-        scalar_fallback_.emplace(denied ? 0u : op.read_lane64(wf, 0));
-      }
-    }
-
-    uint64_t scalar_fallback() const {
-      return RegisterAccess::require_scalar_fallback(scalar_fallback_);
-    }
-
-    const Operand *op_ = nullptr;
-    Wavefront *wf_ = nullptr;
-    VgprStoragePair64 storage_{};
-    std::optional<uint64_t> scalar_fallback_;
-    uint64_t permitted_write_lane_mask_ = 0;
-    uint8_t read_byte_mask_ = rocjitsu::ExecutionPlugin::kFullByteMask;
     bool denied_ = false;
   };
 
@@ -551,19 +292,17 @@ public:
       return value & (dword_mask | (dword_mask << 32));
     }
 
-    template <typename T>
-    [[nodiscard]] util::RegisterBlock<T> load_native(uint32_t lane_base) const {
-      static_assert(sizeof(T) == sizeof(uint64_t), "load_native expects 64-bit lanes");
-      assert((storage_.lo || scalar_fallback_) && "OperandRead64View has no source");
-      auto value = storage_.lo ? storage_.lo.template simd_load64<T>(storage_.hi, lane_base)
-                               : util::broadcast64<T>(scalar_fallback());
-      if (byte_mask_ == rocjitsu::ExecutionPlugin::kFullByteMask) {
-        return value;
+    // Preserve the two-VGPR layout expected by arithmetic; no pack/split round trip.
+    void copy_words_to(uint32_t *low, uint32_t *high, uint32_t lane_base, uint32_t count) const {
+      const uint32_t bits = RegisterAccess::byte_bit_mask(byte_mask_);
+      if (storage_.lo) {
+        storage_.lo.copy_to(low, lane_base, count, bits);
+        storage_.hi.copy_to(high, lane_base, count, bits);
+      } else {
+        const uint64_t value = scalar_fallback();
+        std::fill_n(low, count, uint32_t(value) & bits);
+        std::fill_n(high, count, uint32_t(value >> 32) & bits);
       }
-      auto bits = std::bit_cast<util::RegisterBlock<uint64_t>>(value);
-      uint64_t dword_mask = RegisterAccess::byte_bit_mask(byte_mask_);
-      bits &= util::broadcast64<uint64_t>(dword_mask | (dword_mask << 32));
-      return std::bit_cast<util::RegisterBlock<T>>(bits);
     }
 
   private:
@@ -586,103 +325,37 @@ public:
     uint8_t byte_mask_ = rocjitsu::ExecutionPlugin::kFullByteMask;
   };
 
-  class OperandReadPair32View {
-  public:
-    OperandReadPair32View() = delete;
-
-    [[nodiscard]] bool has_storage() const { return static_cast<bool>(storage_.lo); }
-
-    template <typename T>
-    [[nodiscard]] util::RegisterBlock<T> load_lo_native(uint32_t lane_base) const {
-      static_assert(sizeof(T) == sizeof(uint32_t), "load_lo_native expects 32-bit lanes");
-      assert((storage_.lo || scalar_fallback_) && "OperandReadPair32View has no source");
-      auto value = storage_.lo ? storage_.lo.template simd_load<T>(lane_base)
-                               : util::broadcast<T>(scalar_fallback(/*high=*/false));
-      if (byte_mask_ == rocjitsu::ExecutionPlugin::kFullByteMask) {
-        return value;
-      }
-      auto bits = std::bit_cast<util::RegisterBlock<uint32_t>>(value);
-      bits &= util::broadcast<uint32_t>(RegisterAccess::byte_bit_mask(byte_mask_));
-      return std::bit_cast<util::RegisterBlock<T>>(bits);
-    }
-
-    template <typename T>
-    [[nodiscard]] util::RegisterBlock<T> load_hi_native(uint32_t lane_base) const {
-      static_assert(sizeof(T) == sizeof(uint32_t), "load_hi_native expects 32-bit lanes");
-      assert((storage_.hi || scalar_fallback_) && "OperandReadPair32View has no source");
-      auto value = storage_.hi ? storage_.hi.template simd_load<T>(lane_base)
-                               : util::broadcast<T>(scalar_fallback(/*high=*/true));
-      if (byte_mask_ == rocjitsu::ExecutionPlugin::kFullByteMask) {
-        return value;
-      }
-      auto bits = std::bit_cast<util::RegisterBlock<uint32_t>>(value);
-      bits &= util::broadcast<uint32_t>(RegisterAccess::byte_bit_mask(byte_mask_));
-      return std::bit_cast<util::RegisterBlock<T>>(bits);
-    }
-
-  private:
-    friend class RegisterAccess;
-
-    OperandReadPair32View(const Operand &op, const Wavefront &wf, ConstVgprStoragePair64 storage,
-                          uint8_t byte_mask, bool denied, ScalarPairMode scalar_mode)
-        : storage_(storage), byte_mask_(byte_mask) {
-      if (!storage_.lo) {
-        scalar_fallback_.emplace(denied ? OperandPair32{}
-                                        : RegisterAccess(wf).read_lane_pair32(op, 0, scalar_mode));
-      }
-    }
-
-    uint32_t scalar_fallback(bool high) const {
-      const OperandPair32 pair = RegisterAccess::require_scalar_fallback(scalar_fallback_);
-      return high ? pair.hi : pair.lo;
-    }
-
-    ConstVgprStoragePair64 storage_{};
-    std::optional<OperandPair32> scalar_fallback_;
-    uint8_t byte_mask_ = rocjitsu::ExecutionPlugin::kFullByteMask;
-  };
-
   class OperandWritePair32View {
   public:
     OperandWritePair32View() = delete;
 
     [[nodiscard]] bool has_storage() const { return static_cast<bool>(storage_.lo); }
 
-    template <typename T>
-    Result store_native_pair(uint32_t lane_base, util::RegisterBlock<T> lo,
-                             util::RegisterBlock<T> hi, uint64_t lane_mask) const {
-      static_assert(sizeof(T) == sizeof(uint32_t), "store_native_pair expects 32-bit lanes");
+    // Publish two prepared word arrays in low/high order, with one permission check.
+    Result copy_from(uint32_t lane_base, const uint32_t *low, const uint32_t *high, uint32_t count,
+                     uint64_t lane_mask) const {
       assert(op_ && wf_ && "OperandWritePair32View is empty");
       if (wf_->instruction_execution_failed()) {
         return Result::failure();
       }
-      constexpr std::size_t W = util::register_block_lanes_v<T>;
-      FailureOr<uint64_t> checked_mask =
-          RegisterAccess::checked_store_lane_mask(*wf_, permitted_write_lane_mask_, lane_base, W,
-                                                  lane_mask, static_cast<bool>(storage_.lo));
-      if (checked_mask.failed()) {
+      auto checked =
+          RegisterAccess::checked_store_lane_mask(*wf_, permitted_write_lane_mask_, lane_base,
+                                                  count, lane_mask, static_cast<bool>(storage_.lo));
+      if (checked.failed()) {
         return Result::failure();
       }
-      lane_mask = checked_mask.value();
+      lane_mask = checked.value();
       if (storage_.lo) {
-        storage_.lo.template simd_store<T>(lane_base, lo, lane_mask);
-        storage_.hi.template simd_store<T>(lane_base, hi, lane_mask);
+        storage_.lo.store_chunk(lane_base, count, low, lane_mask);
+        storage_.hi.store_chunk(lane_base, count, high, lane_mask);
         return Result::success();
       }
       if (denied_) {
         return Result::success();
       }
-      alignas(util::RegisterBlock<T>) uint32_t lo_buf[W];
-      alignas(util::RegisterBlock<T>) uint32_t hi_buf[W];
-      util::blit_to_buffer<T>(lo_buf, lo);
-      util::blit_to_buffer<T>(hi_buf, hi);
-      for (std::size_t i = 0; i < W; ++i) {
-        if ((lane_mask & (1ULL << i)) == 0) {
-          continue;
-        }
-        const uint64_t value =
-            static_cast<uint64_t>(lo_buf[i]) | (static_cast<uint64_t>(hi_buf[i]) << 32);
-        op_->write_lane64(*wf_, lane_base + static_cast<uint32_t>(i), value);
+      for (; lane_mask; lane_mask &= lane_mask - 1) {
+        const unsigned i = std::countr_zero(lane_mask);
+        op_->write_lane64(*wf_, lane_base + i, uint64_t(low[i]) | (uint64_t(high[i]) << 32));
       }
       return Result::success();
     }
@@ -1597,38 +1270,6 @@ public:
     return OperandRead64View(op, wf, storage, byte_mask, base && !valid);
   }
 
-  [[nodiscard]] OperandReadPair32View read_operand_pair32(const Operand &op, uint64_t lane_mask,
-                                                          uint8_t byte_mask = 0xF) const {
-    return read_operand_pair32(op, lane_mask, ScalarPairMode::Preserve, byte_mask);
-  }
-
-  [[nodiscard]] OperandReadPair32View read_operand_pair32(const Operand &op, uint64_t lane_mask,
-                                                          ScalarPairMode scalar_mode,
-                                                          uint8_t byte_mask = 0xF) const {
-    const Wavefront &wf = wavefront();
-    auto base = op.simd_vgpr_base(wf);
-    if (base) {
-      if (auto mapped = remapped_valu_source(op, *base, 2)) {
-        return OperandReadPair32View(op, wf,
-                                     {fallback_storage(mapped->lo, lane_mask, byte_mask),
-                                      fallback_storage(mapped->hi, lane_mask, byte_mask)},
-                                     byte_mask, false, scalar_mode);
-      }
-    }
-    const bool valid = !base || cu_->valid_operand_vgpr_range(wf, *base, 2);
-    if (!valid && uses_vgpr0_fallback()) {
-      return OperandReadPair32View(op, wf,
-                                   {fallback_storage(*base, lane_mask, byte_mask),
-                                    fallback_storage(*base + 1, lane_mask, byte_mask)},
-                                   byte_mask, false, scalar_mode);
-    }
-    ConstVgprStoragePair64 storage = valid ? op.simd_vgpr_storage64(wf) : ConstVgprStoragePair64{};
-    if (storage.lo) {
-      op.simd_notify_read64(wf, lane_mask, byte_mask);
-    }
-    return OperandReadPair32View(op, wf, storage, byte_mask, base && !valid, scalar_mode);
-  }
-
   [[nodiscard]] OperandWriteView
   write_operand(const Operand &op, uint64_t lane_mask,
                 uint8_t byte_mask = rocjitsu::ExecutionPlugin::kFullByteMask) const {
@@ -1645,20 +1286,6 @@ public:
     return OperandWriteView(op, wf, storage, permitted_write_lane_mask, byte_mask, base && !valid);
   }
 
-  [[nodiscard]] OperandWrite64View write_operand64(const Operand &op, uint64_t lane_mask) const {
-    Wavefront &wf = mutable_wavefront();
-    auto base = op.simd_vgpr_base_mut(wf);
-    const bool valid = !base || mutable_cu().valid_operand_vgpr_range(wf, *base, 2);
-    VgprStoragePair64 storage = valid ? op.simd_vgpr_storage64_mut(wf) : VgprStoragePair64{};
-    const uint64_t permitted_write_lane_mask =
-        storage.lo ? lane_mask & wf.vgpr_write_mask() : lane_mask;
-    if (storage.lo) {
-      op.simd_notify_write64_mut(wf, permitted_write_lane_mask,
-                                 rocjitsu::ExecutionPlugin::kFullByteMask);
-    }
-    return OperandWrite64View(op, wf, storage, permitted_write_lane_mask, base && !valid);
-  }
-
   [[nodiscard]] OperandWritePair32View write_operand_pair32(const Operand &op,
                                                             uint64_t lane_mask) const {
     Wavefront &wf = mutable_wavefront();
@@ -1672,45 +1299,6 @@ public:
                                  rocjitsu::ExecutionPlugin::kFullByteMask);
     }
     return OperandWritePair32View(op, wf, storage, permitted_write_lane_mask, base && !valid);
-  }
-
-  [[nodiscard]] OperandReadWriteView
-  readwrite_operand(const Operand &op, uint64_t lane_mask, uint8_t byte_mask = 0xF,
-                    uint8_t write_byte_mask = rocjitsu::ExecutionPlugin::kFullByteMask) const {
-    Wavefront &wf = mutable_wavefront();
-    write_byte_mask &= operand_write_byte_mask(op);
-    auto base = op.simd_vgpr_base_mut(wf);
-    const bool valid = !base || mutable_cu().valid_operand_vgpr_range(wf, *base, 1);
-    VgprStorage storage = valid ? op.simd_vgpr_storage_mut(wf) : VgprStorage{};
-    if (!storage && valid && write_byte_mask != rocjitsu::ExecutionPlugin::kFullByteMask) {
-      (void)reject(wf, "partial-byte OperandReadWriteView requires VGPR storage");
-      return OperandReadWriteView(op, wf, {}, lane_mask, byte_mask, write_byte_mask, true);
-    }
-    const uint64_t permitted_write_lane_mask =
-        storage ? lane_mask & wf.vgpr_write_mask() : lane_mask;
-    if (storage) {
-      op.simd_notify_read_mut(wf, lane_mask, byte_mask);
-      op.simd_notify_write_mut(wf, permitted_write_lane_mask, write_byte_mask);
-    }
-    return OperandReadWriteView(op, wf, storage, permitted_write_lane_mask, byte_mask,
-                                write_byte_mask, base && !valid);
-  }
-
-  [[nodiscard]] OperandReadWrite64View readwrite_operand64(const Operand &op, uint64_t lane_mask,
-                                                           uint8_t byte_mask = 0xF) const {
-    Wavefront &wf = mutable_wavefront();
-    auto base = op.simd_vgpr_base_mut(wf);
-    const bool valid = !base || mutable_cu().valid_operand_vgpr_range(wf, *base, 2);
-    VgprStoragePair64 storage = valid ? op.simd_vgpr_storage64_mut(wf) : VgprStoragePair64{};
-    const uint64_t permitted_write_lane_mask =
-        storage.lo ? lane_mask & wf.vgpr_write_mask() : lane_mask;
-    if (storage.lo) {
-      op.simd_notify_read64_mut(wf, lane_mask, byte_mask);
-      op.simd_notify_write64_mut(wf, permitted_write_lane_mask,
-                                 rocjitsu::ExecutionPlugin::kFullByteMask);
-    }
-    return OperandReadWrite64View(op, wf, storage, permitted_write_lane_mask, byte_mask,
-                                  base && !valid);
   }
 
   /// Report the architectural spelling of a gfx942 scalar alias. The race

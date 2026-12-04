@@ -3,7 +3,14 @@
 
 # Separate target-specific kernels from the baseline C dispatcher.
 include(rj_configure_target)
-add_library(rj_array STATIC src/stride.cpp src/stride_baseline.cpp)
+add_library(
+    rj_array
+    STATIC
+    src/stride.cpp
+    src/stride_baseline.cpp
+    src/transport.cpp
+    src/transport_baseline.cpp
+)
 target_include_directories(rj_array PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(rj_array PUBLIC rj_cpu)
 rj_configure_target(rj_array WARNINGS)
@@ -23,9 +30,15 @@ if(
         )
         if(RJ_ARRAY_COMPILER_${tier})
             string(TOUPPER "${tier}" tier_upper)
-            target_sources(rj_array PRIVATE src/stride_x86_64_${tier}.cpp)
+            target_sources(
+                rj_array
+                PRIVATE
+                    src/stride_x86_64_${tier}.cpp
+                    src/transport_x86_64_${tier}.cpp
+            )
             set_source_files_properties(
                 src/stride_x86_64_${tier}.cpp
+                src/transport_x86_64_${tier}.cpp
                 PROPERTIES COMPILE_OPTIONS "-march=x86-64-${tier}"
             )
             target_compile_definitions(

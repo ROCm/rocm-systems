@@ -13,12 +13,12 @@ namespace {
 volatile uint64_t checksum;
 
 // Calibrate once, then retain the median of five equally sized measurements.
-double latency(uint64_t cpu, const uint64_t *values, int count, double min_ms) {
+template <typename Function> double latency(Function function, double min_ms) {
   auto run = [&](int iterations) {
     uint64_t sum = 0;
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < iterations; ++i) {
-      sum += rj_array_strided_prefix_u64(cpu, values, count, 4);
+      sum += function();
     }
     const auto elapsed = std::chrono::steady_clock::now() - start;
     checksum = sum;
@@ -34,6 +34,45 @@ double latency(uint64_t cpu, const uint64_t *values, int count, double min_ms) {
   }
   std::sort(samples, samples + 5);
   return samples[2];
+}
+// Include dispatch and argument setup in timings of whole-array transport.
+void transport(uint64_t cpu, int count, double min_ms) {
+  alignas(64) uint32_t source_storage[66]{}, output_storage[66]{};
+  for (int i = 0; i < 66; ++i) {
+    source_storage[i] = i * 0x1020305U;
+  }
+  for (int offset : {0, 1}) {
+    auto *source = source_storage + offset;
+    auto *output = output_storage + offset;
+    for (uint32_t bits : {UINT32_MAX, 0x00ff00ffU}) {
+      const double copy = latency(
+          [&] {
+            rj_array_copy_u32(cpu, output, source, count, bits);
+            return output[0];
+          },
+          min_ms);
+      std::printf("copy-u32,%s,%d,%s/%s,%.1f\n", rj_cpu_name(cpu), count,
+                  offset ? "natural" : "aligned", bits == UINT32_MAX ? "all-bits" : "selected-bits",
+                  copy);
+      if (count > 64) {
+        continue;
+      }
+      const uint64_t full = count == 64 ? UINT64_MAX : (uint64_t{1} << count) - 1;
+      const uint64_t masks[]{full, full & 0x5555555555555555ULL, uint64_t{1} << (count - 1), 0};
+      const char *names[]{"full", "alternating", "last", "none"};
+      for (int m = 0; m < 4; ++m) {
+        const double masked = latency(
+            [&] {
+              rj_array_copy_masked_u32(cpu, output, source, count, masks[m], bits);
+              return output[0];
+            },
+            min_ms);
+        std::printf("masked-copy-u32,%s,%d,%s/%s/%s,%.1f\n", rj_cpu_name(cpu), count,
+                    offset ? "natural" : "aligned",
+                    bits == UINT32_MAX ? "all-bits" : "selected-bits", names[m], masked);
+      }
+    }
+  }
 }
 } // namespace
 
@@ -52,12 +91,13 @@ int main(int argc, char **argv) {
     }
   }
   const uint64_t host = rj_cpu_init_flags() & RJ_CPU_LEVEL_MASK;
-  std::puts("Operation,CPU,Count,Mismatch,ns/call");
+  std::puts("Operation,CPU,Count,Variant,ns/call");
   for (uint64_t cpu : {RJ_CPU_BASELINE, RJ_CPU_X86_64_V3, RJ_CPU_X86_64_V4, RJ_CPU_X86_64_ZEN4}) {
     if (cpu > host) {
       break;
     }
     for (int count : {4, 8, 16, 32, 63, 64}) {
+      transport(cpu, count, min_ms);
       for (int mismatch : {-1, 0, count / 2, count - 1}) {
         uint64_t values[65];
         for (int i = 0; i < 65; ++i) {
@@ -66,8 +106,9 @@ int main(int argc, char **argv) {
         if (mismatch >= 0) {
           ++values[mismatch];
         }
-        std::printf("stride,%s,%d,%d,%.1f\n", rj_cpu_name(cpu), count, mismatch,
-                    latency(cpu, values, count, min_ms));
+        std::printf(
+            "stride,%s,%d,%d,%.1f\n", rj_cpu_name(cpu), count, mismatch,
+            latency([&] { return rj_array_strided_prefix_u64(cpu, values, count, 4); }, min_ms));
       }
     }
   }

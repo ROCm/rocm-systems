@@ -118,7 +118,7 @@
 #include "util/bit.h"
 #include "util/except.h"
 #include "util/host_target.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>

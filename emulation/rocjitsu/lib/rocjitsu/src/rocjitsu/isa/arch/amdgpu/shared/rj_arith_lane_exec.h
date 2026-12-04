@@ -10,7 +10,7 @@
 #include "rocjitsu/isa/operand.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <algorithm>
 #include <array>
@@ -164,16 +164,12 @@ inline void execute_swap(Wavefront &wave, uint64_t flags, const Operand &destina
   }
   auto output_d = registers.write_operand(destination, exec_mask, bytes);
   auto output_a = registers.write_operand(source, exec_mask, bytes);
-  RJ_REGISTER_NO_UNROLL
-  for (unsigned lane = 0; lane < wave.wf_size(); lane += util::register_block_lanes_v<uint32_t>) {
-    if (output_d.store_native(lane, util::load<uint32_t>(d_values.data() + lane), exec_mask >> lane)
-            .failed()) {
-      return;
-    }
-    if (output_a.store_native(lane, util::load<uint32_t>(a_values.data() + lane), exec_mask >> lane)
-            .failed()) {
-      return;
-    }
+
+  if (output_d.copy_from(0, d_values.data(), wave.wf_size(), exec_mask).failed()) {
+    return;
+  }
+  if (output_a.copy_from(0, a_values.data(), wave.wf_size(), exec_mask).failed()) {
+    return;
   }
 }
 
@@ -497,12 +493,8 @@ inline void execute_packed_permutation(Wavefront &wave, Wave32 wave32, Wave64 wa
   for (int word = 0; word < Bits / 2; ++word) {
     output.encoding_value_ = destination.encoding_value_ + word;
     auto view = registers.write_operand(output, exec_mask);
-    RJ_REGISTER_NO_UNROLL
-    for (unsigned lane = 0; lane < wave.wf_size(); lane += util::register_block_lanes_v<uint32_t>) {
-      if (view.store_native(lane, util::load<uint32_t>(d[word] + lane), exec_mask >> lane)
-              .failed()) {
-        return;
-      }
+    if (view.copy_from(0, d[word], wave.wf_size(), exec_mask).failed()) {
+      return;
     }
   }
 }

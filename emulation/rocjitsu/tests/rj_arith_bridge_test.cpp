@@ -107,7 +107,7 @@
 
 #include "float_format_reference.h"
 #include "unary_binding.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/execution_backend.h"

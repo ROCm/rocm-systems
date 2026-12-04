@@ -3,28 +3,20 @@
 
 # Explicitly test each supported implementation, not only the production choice.
 include(GoogleTest)
-add_executable(rj_array_stride_test stride_test.cpp)
-target_link_libraries(rj_array_stride_test PRIVATE rj_array GTest::gtest_main)
-target_compile_definitions(
-    rj_array_stride_test
-    PRIVATE
-        "$<FILTER:$<TARGET_PROPERTY:rj_array,COMPILE_DEFINITIONS>,INCLUDE,^RJ_ARRAY_HAVE_>"
-)
-rj_configure_target(rj_array_stride_test WARNINGS)
-rj_add_gtest_tests(rj_array_stride_test TEST_PREFIX "rj_array.")
-if(RJ_INSTALL_TESTS)
-    file(
-        APPEND "${RJ_INSTALL_CTEST_FILE}"
-        "include(\"rj_array_stride_test.cmake\")\n"
-    )
-endif()
+# Each suite exercises every runnable tier. Linker wrappers additionally witness
+# which compiled backend the dispatcher actually called.
 if(
     CMAKE_SYSTEM_NAME STREQUAL Linux
     AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
 )
     # --wrap observes unresolved calls. Keep a test-only copy of the dispatcher
     # opaque to LTO on both sides of that boundary.
-    add_library(rj_array_test_dispatch OBJECT ../src/stride.cpp)
+    add_library(
+        rj_array_test_dispatch
+        OBJECT
+        ../src/stride.cpp
+        ../src/transport.cpp
+    )
     target_link_libraries(rj_array_test_dispatch PRIVATE rj_array)
     target_compile_definitions(
         rj_array_test_dispatch
@@ -34,24 +26,57 @@ if(
         rj_array_test_dispatch
         PRIVATE "$<TARGET_PROPERTY:rj_array,COMPILE_OPTIONS>" -fno-lto
     )
-    target_link_libraries(rj_array_stride_test PRIVATE rj_array_test_dispatch)
-    target_compile_definitions(
-        rj_array_stride_test
-        PRIVATE RJ_ARRAY_TEST_WRAP=1
-    )
-    target_link_options(
-        rj_array_stride_test
-        PRIVATE -Wl,--wrap=rj_array_stride_baseline
-    )
-    foreach(tier IN ITEMS v3 v4)
-        if(RJ_ARRAY_COMPILER_${tier})
-            target_link_options(
-                rj_array_stride_test
-                PRIVATE -Wl,--wrap=rj_array_stride_x86_64_${tier}
-            )
-        endif()
-    endforeach()
 endif()
+
+function(rj_array_test name)
+    set(target rj_array_${name}_test)
+    add_executable(${target} ${name}_test.cpp)
+    target_link_libraries(${target} PRIVATE rj_array GTest::gtest_main)
+    if(TARGET rj_array_test_dispatch)
+        target_link_libraries(${target} PRIVATE rj_array_test_dispatch)
+    endif()
+    target_compile_definitions(
+        ${target}
+        PRIVATE
+            "$<FILTER:$<TARGET_PROPERTY:rj_array,COMPILE_DEFINITIONS>,INCLUDE,^RJ_ARRAY_HAVE_>"
+    )
+    rj_configure_target(${target} WARNINGS)
+    rj_add_gtest_tests(${target} TEST_PREFIX "rj_array.")
+    if(RJ_INSTALL_TESTS)
+        file(APPEND "${RJ_INSTALL_CTEST_FILE}" "include(\"${target}.cmake\")\n")
+    endif()
+endfunction()
+
+function(rj_array_wrap suite operation)
+    if(
+        CMAKE_SYSTEM_NAME STREQUAL Linux
+        AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+    )
+        set(target rj_array_${suite}_test)
+        target_compile_definitions(${target} PRIVATE RJ_ARRAY_TEST_WRAP=1)
+        foreach(tier IN LISTS ARGN)
+            if(tier STREQUAL baseline)
+                set(suffix baseline)
+            elseif(RJ_ARRAY_COMPILER_${tier})
+                string(TOLOWER "${tier}" tier_name)
+                set(suffix x86_64_${tier_name})
+            else()
+                continue()
+            endif()
+            target_link_options(
+                ${target}
+                PRIVATE -Wl,--wrap=rj_array_${operation}_${suffix}
+            )
+        endforeach()
+    endif()
+endfunction()
+
+rj_array_test(stride)
+rj_array_wrap(stride stride baseline v3 v4)
+rj_array_test(transport)
+rj_array_wrap(transport copy_u32 baseline v3 v4)
+rj_array_wrap(transport copy_masked_u32 baseline v3 v4)
+
 include(rj_public_header_checks)
 rj_public_header_checks(rj_array_header rj_array/rj_array.h rj_array)
 
