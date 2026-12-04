@@ -2645,6 +2645,36 @@ void GpuAgent::GetInfoMemoryProperties(uint8_t value[8]) const {
       setFlag(HSA_AMD_MEMORY_PROPERTY_AGENT_IS_APU);
 }
 
+void GpuAgent::GetInfoMemoryCopyProperties(uint8_t value[8]) const {
+  auto setFlag = [&](uint32_t bit) {
+    assert(bit < 8 * 8 && "Flag value exceeds input parameter size");
+
+    uint index = bit / 8;
+    uint subBit = bit % 8;
+    ((uint8_t*)value)[index] |= 1 << subBit;
+  };
+
+  // None of these operation types has a shader-blit equivalent, so all need SDMA.
+  if (!PrefersSdmaBlit()) return;
+
+  const int32_t major = supported_isas()[0]->GetMajorVersion();
+  const int32_t minor = supported_isas()[0]->GetMinorVersion();
+
+  // DmaCopyRect rejects ISAs older than gfx9.
+  if (major >= 9) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_RECT);
+
+  // gfx125+ fan-out refuses copies without 64-bit platform atomics (DmaCopyFanOutOp).
+  // Read the CPU link the SDMA blit reads so the query agrees.
+  const bool gfx125plus = BlitSdmaBase::IsaSupportsIndirectCopy(major, minor);
+  const core::Runtime::LinkInfo link = core::Runtime::runtime_singleton_->GetLinkInfo(
+      node_id(), core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
+  const bool fanout_atomics = !gfx125plus || link.info.atomic_support_64bit;
+
+  if (BlitSdmaBase::IsaSupportsSwap(major, minor) && fanout_atomics)
+    setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_SWAP);
+  if (gfx125plus && fanout_atomics) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_INDIRECT);
+}
+
 void GpuAgent::GetAqlInfoProperties(uint8_t value[8]) const {
   auto setFlag = [&](uint32_t bit) {
     assert(bit < 8 * 8 && "Flag value exceeds input parameter size");
@@ -3009,6 +3039,10 @@ hsa_status_t GpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
     case HSA_AMD_AGENT_INFO_MEMORY_PROPERTIES:
       memset(value, 0, sizeof(uint8_t) * 8);
       GetInfoMemoryProperties((uint8_t*)value);
+      break;
+    case HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES:
+      memset(value, 0, sizeof(uint8_t) * 8);
+      GetInfoMemoryCopyProperties((uint8_t*)value);
       break;
     case HSA_AMD_AGENT_INFO_AQL_EXTENSIONS:
       memset(value, 0, sizeof(uint8_t) * 8);

@@ -101,9 +101,10 @@
  *          deprecation period.
  * - 1.40 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS
  * - 1.41 - hsa_amd_signal_batch_create: HSA_AMD_SIGNAL_UNCACHED
+ * - 1.42 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES
  */
 #define HSA_AMD_INTERFACE_VERSION_MAJOR 1
-#define HSA_AMD_INTERFACE_VERSION_MINOR 41
+#define HSA_AMD_INTERFACE_VERSION_MINOR 42
 
 #ifdef __cplusplus
 extern "C" {
@@ -1095,7 +1096,29 @@ typedef enum hsa_amd_agent_info_s {
    * to service a broadcast at all.
    * The type of this attribute is uint32_t.
    */
-  HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS = 0xA12A
+  HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS = 0xA12A,
+  /**
+   * Bit-mask of the optional copy operation types that
+   * ::hsa_amd_memory_async_batch_copy can execute with this agent as the copy
+   * engine. A bit is set if the operation type is supported. User may use the
+   * hsa_flag_isset64 macro to verify whether a flag is set. The position of an
+   * operation type is the value of its ::hsa_amd_agent_memory_copy_properties_t
+   * enumerator, a bit index, not a mask.
+   * A bit is clear when the hardware lacks the copy packet, and for every
+   * bit when the runtime does not copy with SDMA on this agent
+   * (HSA_ENABLE_SDMA=0, or an agent with the full profile). A set bit means the
+   * operation is supported, not that an SDMA queue is available at the time of
+   * the call. ::HSA_AMD_MEMORY_COPY_OP_LINEAR is always supported and
+   * ::HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST is supported on every GPU agent
+   * that copies with SDMA, so neither is reported. On gfx125+, SWAP and INDIRECT
+   * are reported only when the CPU link has 64-bit platform atomics, because the
+   * copy fan-out refuses those operations without them; without them the copy
+   * fan-out also refuses multi-entry LINEAR and LINEAR_BROADCAST, so the
+   * ::HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST support above does not hold for
+   * every size or destination count. CPU agents report 0.
+   * The type of this attribute is uint8_t[8].
+   */
+  HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES = 0xA12B
 } hsa_amd_agent_info_t;
 
 /**
@@ -1104,6 +1127,25 @@ typedef enum hsa_amd_agent_info_s {
 typedef enum hsa_amd_agent_memory_properties_s {
   HSA_AMD_MEMORY_PROPERTY_AGENT_IS_APU = (1 << 0),
 } hsa_amd_agent_memory_properties_t;
+
+/**
+ * @brief Agent memory copy properties attributes
+ *
+ * Each enumerator's value is the index of its bit in
+ * ::HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES, not a mask: test it with
+ * hsa_flag_isset64(value, HSA_AMD_MEMORY_COPY_PROPERTY_*).
+ */
+typedef enum hsa_amd_agent_memory_copy_properties_s {
+  /** ::HSA_AMD_MEMORY_COPY_OP_RECT is supported. */
+  HSA_AMD_MEMORY_COPY_PROPERTY_RECT = 0,
+  /** ::HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP is supported. */
+  HSA_AMD_MEMORY_COPY_PROPERTY_SWAP = 1,
+  /**
+   * ::HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC, _DST and _SRCDST are
+   * supported.
+   */
+  HSA_AMD_MEMORY_COPY_PROPERTY_INDIRECT = 2,
+} hsa_amd_agent_memory_copy_properties_t;
 
 /**
  * @brief Agent AQL info properties attributes
