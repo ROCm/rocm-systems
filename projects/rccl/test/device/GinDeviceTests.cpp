@@ -2690,4 +2690,146 @@ TEST_F(GinDeviceTest, WorldBarrierPutFence_AutoFlushCooperativeTimeout) {
   EXPECT_EQ(result.selfSignal, 2u);
 }
 
+#if !NCCL_GIN_ROCSHMEM_GDA_ENABLE && !NCCL_GIN_ANVIL_SDMA_ENABLE
+__global__ void kernelGinPhaseState(ncclDevComm comm, bool allContexts, int rounds,
+                                    ncclResult_t* results, uint64_t* snapshots) {
+  ncclGinBarrierHandle handle{};
+  handle.signal0 = 1;
+  ncclGinBarrierSession<ncclCoopCta> session(ncclCoopCta{}, ncclGin{comm, 0},
+                                           ncclTeamWorld(comm), handle, 0);
+  session.fenceAllContexts = allContexts;
+  for (int round = 0; round < rounds; ++round) {
+    results[round * blockDim.x + threadIdx.x] = session.template syncPhase<true>(
+        cuda::memory_order_acq_rel, ncclGinFenceLevel::None, kProxyShortTimeoutCycles);
+    __syncthreads();
+    if (threadIdx.x == 0) {
+      for (int context = 0; context < comm.ginContextCount; ++context) {
+        for (int slot = 0; slot < 2; ++slot) {
+          snapshots[(round * comm.ginContextCount + context) * 2 + slot] =
+              comm.ginSignalShadows[context * comm.ginSignalCount + 1 + slot];
+        }
+      }
+    }
+    __syncthreads();
+  }
+}
+#endif
+
+static void checkGinPhaseState(bool allContexts, bool timeout, int initialPhase) {
+#if NCCL_GIN_ROCSHMEM_GDA_ENABLE || NCCL_GIN_ANVIL_SDMA_ENABLE
+  GTEST_SKIP() << kRocshmemGinSkip;
+#else
+  constexpr int ranks = 2;
+  constexpr int threads = 64;
+  constexpr int signalCount = 4;
+  constexpr int queueSize = 16;
+  constexpr uint64_t guard = 0x12345678abcdef09ULL;
+  constexpr uint64_t phaseBit = uint64_t{1} << 63;
+  const int contexts = allContexts ? 2 : 1;
+  const int rounds = timeout ? 1 : 4;
+  SCOPED_TRACE(::testing::Message() << "contexts=" << contexts << " timeout=" << timeout
+                                  << " initialPhase=" << initialPhase);
+  DeviceBuffer<ncclGinProxyGfd_t> queues(contexts * ranks * queueSize);
+  DeviceBuffer<uint32_t> pis(contexts * ranks * kPisPerRank), cis(contexts * ranks);
+  DeviceBuffer<uint64_t> signals(contexts * signalCount + 2), offsets(contexts * signalCount);
+  DeviceBuffer<uint64_t> shadows(contexts * signalCount + 2), snapshots(rounds * contexts * 2);
+  DeviceBuffer<ncclGinProxyGpuCtx_t> deviceContexts(contexts);
+  DeviceBuffer<ncclResult_t> results(rounds * threads);
+  queues.zero();
+  pis.zero();
+  cis.zero();
+  offsets.zero();
+  snapshots.zero();
+  results.copyFrom(std::vector<ncclResult_t>(rounds * threads, ncclInProgress));
+  std::vector<uint64_t> initialSignals(signals.count, guard);
+  std::vector<uint64_t> expectedShadows(shadows.count, guard);
+  std::vector<ncclGinProxyGpuCtx_t> hostContexts(contexts);
+  for (int context = 0; context < contexts; ++context) {
+    const uint32_t seed = context == 0 ? 0xfffffffeu : 7u;
+    const int base = 1 + context * signalCount;
+    initialSignals[base + 1] = initialSignals[base + 2] = timeout ? seed : uint32_t(seed + 2);
+    expectedShadows[base + 1] = (initialPhase ? phaseBit : 0) | seed;
+    expectedShadows[base + 2] = seed;
+    auto& proxy = hostContexts[context];
+    proxy.nranks = ranks;
+    proxy.queueSize = queueSize;
+    proxy.queues = queues.ptr + context * ranks * queueSize;
+    proxy.pis = pis.ptr + context * ranks * kPisPerRank;
+    proxy.cis = cis.ptr + context * ranks;
+    proxy.signals = signals.ptr + base;
+    proxy.signalOffsets = offsets.ptr + context * signalCount;
+  }
+  signals.copyFrom(initialSignals);
+  shadows.copyFrom(expectedShadows);
+  deviceContexts.copyFrom(hostContexts);
+  ncclDevComm comm{};
+  comm.nRanks = comm.lsaSize = ranks;
+  comm.nRanks_rcp32 = comm.lsaSize_rcp32 = nccl::utility::idivRcp32(ranks);
+  comm.ginConnectionCount = comm.ginConnectionStride = comm.ginContextStride = 1;
+  comm.ginContextCount = contexts;
+  comm.ginNetDeviceTypes[0] = NCCL_NET_DEVICE_GIN_PROXY;
+  comm.ginHandles[0] = deviceContexts.ptr;
+  comm.ginSignalCount = signalCount;
+  comm.ginSignalShadows = shadows.ptr + 1;
+  comm.ginStrongLegacySignals = true;
+  kernelGinPhaseState<<<1, threads>>>(comm, allContexts, rounds, results.ptr, snapshots.ptr);
+  ASSERT_EQ(hipSuccess, hipGetLastError());
+  ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+  const auto actualResults = results.copyTo();
+  const auto actualSnapshots = snapshots.copyTo();
+  for (int round = 0; round < rounds; ++round) {
+    for (int thread = 0; thread < threads; ++thread) {
+      EXPECT_EQ(timeout && thread < contexts ? ncclTimeout : ncclSuccess,
+                actualResults[round * threads + thread]);
+    }
+    for (int context = 0; context < contexts; ++context) {
+      const int base = 1 + context * signalCount;
+      if (!timeout) {
+        const int phase = (initialPhase + round) % 2;
+        const uint32_t next = uint32_t(expectedShadows[base + 1 + phase]) + 1;
+        if (phase == 0) {
+          expectedShadows[base + 1] = phaseBit | next;
+        } else {
+          expectedShadows[base + 2] = next;
+          expectedShadows[base + 1] &= ~phaseBit;
+        }
+      }
+      for (int slot = 0; slot < 2; ++slot) {
+        EXPECT_EQ(expectedShadows[base + 1 + slot],
+                  actualSnapshots[(round * contexts + context) * 2 + slot]);
+      }
+    }
+  }
+  EXPECT_EQ(expectedShadows, shadows.copyTo());
+  EXPECT_EQ(initialSignals, signals.copyTo());
+  const auto producerIndices = pisSection(pis.copyTo(), ranks, ncclGinProxyGpuPeerQueuePi);
+  const auto actualQueues = queues.copyTo();
+  for (int context = 0; context < contexts; ++context) {
+    EXPECT_EQ(0u, producerIndices[context * ranks]);
+    EXPECT_EQ(static_cast<uint32_t>(rounds), producerIndices[context * ranks + 1]);
+    for (int round = 0; round < rounds; ++round) {
+      const auto& descriptor = actualQueues[(context * ranks + 1) * queueSize + round];
+      EXPECT_EQ(static_cast<uint32_t>(1 + (initialPhase + round) % 2),
+                descriptor.qword[ncclGinProxyGfdCompletion].completion.signalId);
+    }
+  }
+#endif
+}
+
+TEST_F(GinDeviceTest, PhaseBarrier_AlternatesAndWraps) {
+  for (const bool allContexts : {false, true}) {
+    for (const int phase : {0, 1}) {
+      ASSERT_NO_FATAL_FAILURE(checkGinPhaseState(allContexts, false, phase));
+    }
+  }
+}
+
+TEST_F(GinDeviceTest, PhaseBarrier_TimeoutPreservesState) {
+  for (const bool allContexts : {false, true}) {
+    for (const int phase : {0, 1}) {
+      ASSERT_NO_FATAL_FAILURE(checkGinPhaseState(allContexts, true, phase));
+    }
+  }
+}
+
 } // namespace RcclUnitTesting

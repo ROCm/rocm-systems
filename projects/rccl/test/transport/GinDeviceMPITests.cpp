@@ -13,9 +13,9 @@
 // SplitShare_SecondDevCommPut cover the multi-thread lifecycle; they skip on
 // Anvil/rocSHMEM GDA where host progress threads are never spawned.
 
+#include "DevrWindowTestHelpers.hpp"
 #include "MPIHelpers.hpp"
 #include "MPITestBase.hpp"
-#include "DevrWindowTestHelpers.hpp"
 #include "MultiSegmentTestSupport.hpp"
 #include "ResourceGuards.hpp"
 #include "SymmetricMemPrereq.hpp"
@@ -9261,18 +9261,22 @@ __global__ void mixedSegmentCountsKernel(ncclDevComm devComm, uint64_t* counts) 
 class GinMixedSegmentMPITests : public GinMPIDeviceTests {
  protected:
   void runPut(bool mixedWindow, bool startsInHost, bool putFence = false) {
-    if (auto reason = proxyNthreadsSkipReason(); !reason.empty())
+    if (auto reason = proxyNthreadsSkipReason(); !reason.empty()) {
       GTEST_SKIP() << reason;
-    if (!validateTestPrerequisites(2, 8, true, 2, 2))
+    }
+    if (!validateTestPrerequisites(2, 8, true, 2, 2)) {
       GTEST_SKIP() << "Requires two nodes with uniform rank placement";
+    }
     int ranksPerNode = 0;
-    if (!uniformNodeLocalRanks(&ranksPerNode))
+    if (!uniformNodeLocalRanks(&ranksPerNode)) {
       GTEST_SKIP() << "Requires uniform rank placement";
+    }
     const RCCLTestHelpers::MsegPrereq prerequisite{"RCCL_TEST_NET_MSEG_REQUIRE"};
     const bool enabled = MPIHelpers::getEnvParam<int>("NCCL_MULTI_SEGMENT_REGISTER", 0) == 1 &&
         (!mixedWindow || MPIHelpers::getEnvParam<int>("NCCL_ELASTIC_BUFFER_REGISTER", 0) == 1);
-    if (prerequisite.Skip(!enabled, "Requires multi-segment and, for mixed windows, elastic registration"))
+    if (prerequisite.Skip(!enabled, "Requires multi-segment and, for mixed windows, elastic registration")) {
       GTEST_SKIP() << "Registration options are disabled";
+    }
 #if !NCCL_CUMEM_HOST_GATE
     if (mixedWindow) {
       prerequisite.FailIfRequired("Host VMM is unavailable in this build");
@@ -9280,6 +9284,7 @@ class GinMixedSegmentMPITests : public GinMPIDeviceTests {
     }
 #endif
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+    SKIP_IF_GIN_UNSUPPORTED();
     ncclComm_t comm = getActiveCommunicator();
     hipStream_t stream = getActiveStream();
     int rank = -1;
@@ -9299,8 +9304,9 @@ class GinMixedSegmentMPITests : public GinMPIDeviceTests {
                               : buffers.AllocUniform(1, granule);
     auto* destination = mixedWindow ? buffers.AllocDeepEpElastic(2 * granule, granule)
                                    : buffers.AllocUniform(1, granule);
-    if (prerequisite.Skip(source == nullptr || destination == nullptr, "VMM allocation failed"))
+    if (prerequisite.Skip(source == nullptr || destination == nullptr, "VMM allocation failed")) {
       GTEST_SKIP() << "VMM allocation failed";
+    }
     if (mixedWindow) {
       ASSERT_MPI_EQ(granule, source->segSizes[0]);
       ASSERT_MPI_EQ(2 * granule, destination->segSizes[0]);
@@ -9353,16 +9359,18 @@ class GinMixedSegmentMPITests : public GinMPIDeviceTests {
       ASSERT_MPI_TRUE(sourceOffset + bytes <= source->totalSize);
       ASSERT_MPI_TRUE(destinationOffset + bytes <= destination->totalSize);
       std::vector<uint8_t> input(source->totalSize);
-      for (size_t offset = 0; offset < input.size(); ++offset)
+      for (size_t offset = 0; offset < input.size(); ++offset) {
         input[offset] = RCCLTestHelpers::SegPatternByte(rank + 17 * iteration, offset);
+      }
       ASSERT_MPI_EQ(hipSuccess, hipMemcpy(source->ptr, input.data(), input.size(), hipMemcpyHostToDevice));
       ASSERT_MPI_EQ(hipSuccess, hipMemset(destination->ptr, RCCLTestHelpers::kSegPatternSentinel,
                                        destination->totalSize));
+      std::vector<uint8_t> expectedData(destination->totalSize, RCCLTestHelpers::kSegPatternSentinel);
+      for (size_t offset = 0; offset < bytes; ++offset) {
+        expectedData[destinationOffset + offset] =
+            RCCLTestHelpers::SegPatternByte(peer + 17 * iteration, sourceOffset + offset);
+      }
       if (putFence) {
-        std::vector<uint8_t> expectedData(destination->totalSize, RCCLTestHelpers::kSegPatternSentinel);
-        for (size_t offset = 0; offset < bytes; ++offset)
-          expectedData[destinationOffset + offset] =
-              RCCLTestHelpers::SegPatternByte(peer + 17 * iteration, sourceOffset + offset);
         ASSERT_MPI_EQ(hipSuccess, hipMemcpy(deviceExpected, expectedData.data(), expectedData.size(),
                                           hipMemcpyHostToDevice));
       }
@@ -9392,12 +9400,11 @@ class GinMixedSegmentMPITests : public GinMPIDeviceTests {
       ASSERT_MPI_EQ(hipSuccess, hipMemcpy(output.data(), destination->ptr, output.size(), hipMemcpyDeviceToHost));
       size_t mismatches = 0;
       for (size_t offset = 0; offset < output.size(); ++offset) {
-        const uint8_t expected = offset >= destinationOffset && offset - destinationOffset < bytes
-            ? RCCLTestHelpers::SegPatternByte(peer + 17 * iteration, sourceOffset + offset - destinationOffset)
-            : RCCLTestHelpers::kSegPatternSentinel;
-        if (output[offset] != expected && mismatches++ == 0)
+        const uint8_t expected = expectedData[offset];
+        if (output[offset] != expected && mismatches++ == 0) {
           ADD_FAILURE() << "rank=" << rank << " offset=" << offset << " expected=" << int(expected)
                         << " observed=" << int(output[offset]);
+        }
       }
       ASSERT_MPI_EQ(size_t{0}, mismatches);
     }
