@@ -339,6 +339,25 @@ fail:
   goto exit;
 }
 
+// Drops a half-built handshake so the next Connect or Accept starts from scratch. stage->sock must already
+// be released, as Accept owns that socket outside the staged comm.
+static void ncclNetSocketResetStage(struct ncclNetSocketCommStage* stage) {
+  struct ncclNetSocketComm* comm = stage->comm;
+  if (comm) {
+    // Connect opens its sockets inside the comm, so a socket here can still be mid-handshake.
+    // ncclSocketClose ignores the slots that never got a descriptor.
+    (void)ncclSocketClose(&comm->ctrlSock);
+    for (int i = 0; i < comm->nSocks; i++) {
+      (void)ncclSocketClose(&comm->socks[i]);
+    }
+    delete comm;
+  }
+  stage->state = ncclNetSocketCommStateStart;
+  stage->iteration = 0;
+  stage->sock = NULL;
+  stage->comm = NULL;
+}
+
 #define SOCKET_CTRL_SIZE (sizeof(int))
 static_assert(SOCKET_CTRL_SIZE == sizeof(int), "SOCKET_CTRL_SIZE must match the int size header copied with memcpy");
 ncclResult_t ncclNetSocketConnect(void* ctx, int dev, void* opaqueHandle, void** sendComm,
@@ -347,6 +366,7 @@ ncclResult_t ncclNetSocketConnect(void* ctx, int dev, void* opaqueHandle, void**
     return ncclInternalError;
   }
 
+  ncclResult_t ret = ncclSuccess;
   int ready;
   struct ncclNetSocketHandle* handle = (struct ncclNetSocketHandle*)opaqueHandle;
   struct ncclNetSocketCommStage* stage = &handle->stage;
@@ -363,48 +383,41 @@ ncclResult_t ncclNetSocketConnect(void* ctx, int dev, void* opaqueHandle, void**
   comm->nSocks = handle->nSocks;
   comm->nThreads = handle->nThreads;
   comm->dev = dev;
-  CUDACHECK(cudaGetDevice(&comm->cudaDev));
+  CUDACHECKGOTO(cudaGetDevice(&comm->cudaDev), ret, fail);
   for (; i < comm->nSocks + 1; i++) {
     sock = (i == comm->nSocks) ? &comm->ctrlSock : comm->socks + i;
-    NCCLCHECK(ncclSocketInit(sock, &handle->connectAddr, handle->magic, ncclSocketTypeNetSocket, NULL, 1));
+    NCCLCHECKGOTO(ncclSocketInit(sock, &handle->connectAddr, handle->magic, ncclSocketTypeNetSocket, NULL, 1), ret,
+                  fail);
 
     stage->sock = sock;
     stage->state = ncclNetSocketCommStateConnect;
     stage->iteration = i;
-    NCCLCHECK(ncclSocketConnect(sock));
+    NCCLCHECKGOTO(ncclSocketConnect(sock), ret, fail);
 
   socket_connect_check:
-    NCCLCHECK(ncclSocketReady(sock, &ready));
+    NCCLCHECKGOTO(ncclSocketReady(sock, &ready), ret, fail);
     if (!ready) return ncclSuccess;
     stage->state = ncclNetSocketCommStateSend;
 
   socket_send:
     int done = 0;
-    NCCLCHECK(ncclSocketProgress(NCCL_SOCKET_SEND, sock, &i, sizeof(uint8_t), &done));
+    NCCLCHECKGOTO(ncclSocketProgress(NCCL_SOCKET_SEND, sock, &i, sizeof(uint8_t), &done), ret, fail);
     if (done == 0) return ncclSuccess;
   }
-  NCCLCHECK(ncclCalloc(&comm->inlineData, MAX_REQUESTS * (SOCKET_CTRL_SIZE + ncclParamSocketInlineSize())));
+  NCCLCHECKGOTO(ncclCalloc(&comm->inlineData, MAX_REQUESTS * (SOCKET_CTRL_SIZE + ncclParamSocketInlineSize())), ret,
+                fail);
   *sendComm = comm;
-  return ncclSuccess;
-}
-
-// Drops a half-built handshake so the next Accept starts from scratch. stage->sock must already be released.
-static void ncclNetSocketResetStage(struct ncclNetSocketCommStage* stage) {
-  struct ncclNetSocketComm* comm = stage->comm;
-  if (comm) {
-    if (comm->ctrlSock.state == ncclSocketStateReady) (void)ncclSocketClose(&comm->ctrlSock);
-    for (int i = 0; i < comm->nSocks; i++) {
-      if (comm->socks[i].state == ncclSocketStateReady) (void)ncclSocketClose(&comm->socks[i]);
-    }
-    delete comm;
-  }
-  stage->state = ncclNetSocketCommStateStart;
-  stage->iteration = 0;
-  stage->sock = NULL;
+  /* the comm belongs to the caller now, so the reset below must not close it */
   stage->comm = NULL;
+exit:
+  ncclNetSocketResetStage(stage);
+  return ret;
+fail:
+  goto exit;
 }
 
 ncclResult_t ncclNetSocketAccept(void* listenComm, void** recvComm, ncclNetDeviceHandle_t** /*recvDevComm*/) {
+  ncclResult_t ret = ncclSuccess;
   struct ncclNetSocketListenComm* lComm = (struct ncclNetSocketListenComm*)listenComm;
   struct ncclNetSocketCommStage* stage = &lComm->stage;
   struct ncclNetSocketComm* rComm = stage->comm;
@@ -421,25 +434,25 @@ ncclResult_t ncclNetSocketAccept(void* listenComm, void** recvComm, ncclNetDevic
   rComm->nSocks = lComm->nSocks;
   rComm->nThreads = lComm->nThreads;
   rComm->dev = lComm->dev;
-  CUDACHECK(cudaGetDevice(&rComm->cudaDev));
+  CUDACHECKGOTO(cudaGetDevice(&rComm->cudaDev), ret, fail);
   for (; i < rComm->nSocks + 1; i++) {
     uint8_t sendSockIdx;
 
-    NCCLCHECK(ncclCalloc(&sock, 1));
-    NCCLCHECK(ncclSocketInit(sock));
+    NCCLCHECKGOTO(ncclCalloc(&sock, 1), ret, fail);
+    NCCLCHECKGOTO(ncclSocketInit(sock), ret, fail);
     stage->sock = sock;
     stage->state = ncclNetSocketCommStateAccept;
     stage->iteration = i;
-    NCCLCHECK(ncclSocketAccept(sock, &lComm->sock));
+    NCCLCHECKGOTO(ncclSocketAccept(sock, &lComm->sock), ret, fail);
 
   socket_accept_check:
-    NCCLCHECK(ncclSocketReady(sock, &ready));
+    NCCLCHECKGOTO(ncclSocketReady(sock, &ready), ret, fail);
     if (!ready) return ncclSuccess;
 
     stage->state = ncclNetSocketCommStateRecv;
   socket_recv:
     int done = 0;
-    NCCLCHECK(ncclSocketProgress(NCCL_SOCKET_RECV, sock, &sendSockIdx, sizeof(uint8_t), &done));
+    NCCLCHECKGOTO(ncclSocketProgress(NCCL_SOCKET_RECV, sock, &sendSockIdx, sizeof(uint8_t), &done), ret, fail);
     if (done == 0) return ncclSuccess;
 
     struct ncclSocket* slot = NULL;
@@ -447,21 +460,31 @@ ncclResult_t ncclNetSocketAccept(void* listenComm, void** recvComm, ncclNetDevic
     else if (sendSockIdx < rComm->nSocks) slot = &rComm->socks[sendSockIdx];
     if (slot == NULL || slot->state == ncclSocketStateReady) {
       WARN("NET/Socket : peer sent invalid or duplicate socket index %d (nSocks %d)", sendSockIdx, rComm->nSocks);
-      (void)ncclSocketClose(sock);
-      free(sock);
-      ncclNetSocketResetStage(stage);
-      return ncclInternalError;
+      ret = ncclInternalError;
+      goto fail;
     }
     ncclSocketMove(slot, sock);
     free(sock);
+    // the next iteration allocates its own socket, and a failure before that must not free this one twice
+    sock = NULL;
   }
-  NCCLCHECK(ncclCalloc(&rComm->inlineData, MAX_REQUESTS * (SOCKET_CTRL_SIZE + ncclParamSocketInlineSize())));
+  NCCLCHECKGOTO(ncclCalloc(&rComm->inlineData, MAX_REQUESTS * (SOCKET_CTRL_SIZE + ncclParamSocketInlineSize())), ret,
+                fail);
   *recvComm = rComm;
 
-  /* reset lComm state */
+  /* the comm belongs to the caller now, so the reset below must not close it */
   stage->comm = NULL;
+exit:
+  /* reset lComm state */
   ncclNetSocketResetStage(stage);
-  return ncclSuccess;
+  return ret;
+fail:
+  // the socket being handshaked is not in the staged comm yet, so the reset cannot reach it
+  if (sock) {
+    (void)ncclSocketClose(sock);
+    free(sock);
+  }
+  goto exit;
 }
 
 ncclResult_t ncclNetSocketGetRequest(struct ncclNetSocketComm* comm, int op, void* data, int size,
@@ -686,6 +709,12 @@ ncclResult_t ncclNetSocketCloseListen(void* opaqueComm) {
   struct ncclNetSocketListenComm* comm = (struct ncclNetSocketListenComm*)opaqueComm;
   if (comm) {
     int ready;
+    // an unfinished Accept still owns the socket it was handshaking and the comm it was filling
+    if (comm->stage.sock) {
+      (void)ncclSocketClose(comm->stage.sock);
+      free(comm->stage.sock);
+    }
+    ncclNetSocketResetStage(&comm->stage);
     NCCLCHECK(ncclSocketReady(&comm->sock, &ready));
     if (ready) NCCLCHECK(ncclSocketClose(&comm->sock));
     free(comm);
