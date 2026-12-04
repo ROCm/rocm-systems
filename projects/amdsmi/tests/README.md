@@ -195,6 +195,7 @@ tests/
  pre-commit ──► check_test_conventions.py   (layout + naming gate)
             ├─► abi_check_test.py           (when tests/abi_check/ changes)
             ├─► abi_gate_test.py            (when abi_gate* or abi/ changes)
+            ├─► tests/amdsmi_build unit tests (when amdsmi_build/ changes)
             └─► clang-format, ruff-format, gersemi, codespell
 
  CI (.github/workflows/)

@@ -14,7 +14,7 @@ results are written to --test-results-dir with well-known filenames for CI uploa
 
 Prerequisites
 =============
-* Python 3.8+
+* Python 3.7+
 * CMake >= 3.16
 * A C/C++ toolchain (gcc/g++ or clang)
 * Root / sudo privileges (package install touches /opt/rocm)
@@ -82,6 +82,13 @@ individual stages.  For example, to re-run only the tests against an existing
 build directory:
 
     sudo python3 run_amdsmi_build.py --skip-build
+
+Verification
+============
+--verify-mode picks how the install is verified: "full" (`amd-smi version` and
+amdsmi_init(), which need the amdgpu driver), "no-gpu" (checks that need no driver)
+or "auto" (default: full when an AMD GPU is on the PCI bus, otherwise no-gpu).
+CI passes "full" so a runner that loses its GPU fails instead of passing as no-gpu.
 
 Output
 ======
@@ -195,7 +202,7 @@ import sysconfig
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, List, NoReturn, Optional, Tuple
 
 DEFAULT_LOG_DIR = Path("logs") / "amdsmi"
 
@@ -247,15 +254,24 @@ def run_command(
         try:
             for fh in handles:
                 fh.write(f"{prefix}\n")
-            proc = subprocess.Popen(
-                cmd_list,
-                cwd=str(cwd) if cwd else None,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
+            try:
+                proc = subprocess.Popen(
+                    cmd_list,
+                    cwd=str(cwd) if cwd else None,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+            except OSError as exc:
+                # The command could not be started (for example, not installed): 127 is
+                # the shell's exit code for that, so it reads like any failed command.
+                message = f"could not run {cmd_list[0]}: {exc}\n"
+                sys.stdout.write(message)
+                for fh in handles:
+                    fh.write(message)
+                raise CommandError(name, cmd_list, 127, log_path) from exc
             # proc.stdout is guaranteed non-None because stdout=PIPE above.
             for line in proc.stdout:
                 sys.stdout.write(line)
@@ -821,13 +837,10 @@ def host_has_amd_gpu(pci_dir: Optional[Path] = None) -> bool:
         return False
     for dev in devices:
         try:
-            vendor = int((dev / "vendor").read_text().strip(), 16)
-            base_class = int((dev / "class").read_text().strip(), 16) >> 16
-            driver = (
-                os.path.basename(os.readlink(dev / "driver"))
-                if (dev / "driver").is_symlink()
-                else ""
-            )
+            vendor = int((dev / "vendor").read_text(encoding="ascii").strip(), 16)
+            # sysfs "class" is the 24-bit code 0xBBSSPP: base class, subclass, interface.
+            base_class = int((dev / "class").read_text(encoding="ascii").strip(), 16) >> 16
+            driver = Path(os.readlink(dev / "driver")).name if (dev / "driver").is_symlink() else ""
         except (OSError, ValueError):
             continue
         if vendor == AMD_VENDOR_ID and base_class in GPU_PCI_BASE_CLASSES:
@@ -843,23 +856,34 @@ def resolve_verify_mode(mode: str) -> str:
     return "full" if host_has_amd_gpu() else "no-gpu"
 
 
-def _fail_stage(name: str, cmd: List[str], message: str, log_dir: Path) -> None:
+def _fail_stage(name: str, cmd: List[str], message: str, log_dir: Path) -> NoReturn:
     """Raise a CommandError for a check that is not a command, with a log of why."""
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / f"{_timestamp()}-{name}.log"
-    log_path.write_text(message + "\n", encoding="utf-8")
+    # Append: run_command() may have written this log in the same second.
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(message + "\n")
     raise CommandError(name, cmd, 1, log_path)
 
 
 def verify_library_deps(cfg: "RunnerConfig", rocm_binary: Path) -> None:
     """Fail if libamd_smi.so is missing or has a dependency the loader cannot find."""
-    lib_dir = rocm_binary.parent.parent / "lib"
-    libs = sorted(lib_dir.glob("libamd_smi.so*"))
-    cmd = ["ldd", str(lib_dir / "libamd_smi.so")]
-    if not libs:
-        _fail_stage("verify-lib-deps", cmd, f"no libamd_smi.so under {lib_dir}", cfg.log_dir)
-    lib = lib_dir / "libamd_smi.so"
-    cmd = ["ldd", str(lib if lib.exists() else libs[0])]
+    # CMAKE_INSTALL_LIBDIR is lib on Debian and lib64 on RPM distros.
+    root = rocm_binary.parent.parent
+    lib_dirs = [root / "lib", root / "lib64"]
+    for lib_dir in lib_dirs:
+        libs = sorted(lib_dir.glob("libamd_smi.so*"))
+        if libs:
+            lib = lib_dir / "libamd_smi.so"
+            cmd = ["ldd", str(lib if lib.exists() else libs[0])]
+            break
+    else:
+        _fail_stage(
+            "verify-lib-deps",
+            ["ldd", str(root / "lib" / "libamd_smi.so")],
+            "no libamd_smi.so under " + " or ".join(str(d) for d in lib_dirs),
+            cfg.log_dir,
+        )
     log_path = run_command(cmd, name="verify-lib-deps", retries=1, log_dir=cfg.log_dir)
     missing = [ln.strip() for ln in read_log(log_path).splitlines() if "not found" in ln]
     if missing:
@@ -868,7 +892,8 @@ def verify_library_deps(cfg: "RunnerConfig", rocm_binary: Path) -> None:
         )
 
 
-def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
+def install_package(cfg: "RunnerConfig", package_path: Path) -> str:
+    """Install the package and verify it. Returns the verification mode that ran."""
     print(f"Installing package {package_path}")
     if cfg.package_manager == "apt":
         if cfg.refresh_apt:
@@ -979,28 +1004,32 @@ def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
         "print('init/shutdown ok')"
     )
     mode = resolve_verify_mode(cfg.verify_mode)
+    verify_commands: List[Tuple[str, List[str]]]
+    print(f"Verification mode: {mode} (requested: {cfg.verify_mode})")
     if mode == "full":
-        print(f"Verification mode: full ({cfg.verify_mode}): the driver and a GPU are checked")
-        verify_commands = [[str(rocm_binary), "version"], [system_python, "-c", import_smoke]]
+        # `amd-smi version` and amdsmi_init() need the amdgpu driver, so a host with a GPU
+        # and no working driver fails here.
+        verify_commands = [
+            ("verify-1", [str(rocm_binary), "version"]),
+            ("verify-2", [system_python, "-c", import_smoke]),
+        ]
     else:
-        # No AMD GPU (or asked for): `amd-smi version` and amdsmi_init() need the driver,
-        # so check what does not. The library loads, the CLI starts and the module imports
-        # under the interpreter the CLI uses. The GPU test jobs run the full verification.
-        print(
-            f"Verification mode: no-gpu ({cfg.verify_mode}): skipping the checks that need the driver"
-        )
+        # No AMD GPU (or asked for): check what needs no driver. The library loads, the CLI
+        # starts and the module imports under the interpreter the CLI uses. Hosts with a
+        # GPU get the full verification.
         verify_library_deps(cfg, rocm_binary)
         import_only = "import amdsmi; print('amdsmi from:', amdsmi.__file__)"
-        verify_commands = [[str(rocm_binary), "--help"], [system_python, "-c", import_only]]
-    for idx, verify_cmd in enumerate(verify_commands, start=1):
+        verify_commands = [
+            ("verify-cli-help", [str(rocm_binary), "--help"]),
+            ("verify-import", [system_python, "-c", import_only]),
+        ]
+    for name, verify_cmd in verify_commands:
         try:
-            name = (
-                f"verify-{idx}" if mode == "full" else ("verify-cli-help", "verify-import")[idx - 1]
-            )
             run_command(verify_cmd, name=name, retries=1, log_dir=cfg.log_dir)
         except CommandError as exc:
             print(f"Verification command failed: {exc}")
             raise
+    return mode
 
 
 # ---------------------------------------------------------------------------
@@ -1254,13 +1283,6 @@ def parse_args() -> RunnerConfig:
         "need the amdgpu driver. no-gpu: checks that need no driver (library dependencies, "
         "CLI starts, module imports). auto (default): full when an AMD GPU is on the PCI bus, "
         "otherwise no-gpu.",
-    )
-    parser.add_argument(
-        "--skip-verify",
-        dest="verify_mode",
-        action="store_const",
-        const="no-gpu",
-        help="Same as --verify-mode no-gpu",
     )
     parser.add_argument(
         "--upgrade-from",
@@ -1592,7 +1614,7 @@ def main() -> None:
     # 5. Install
     if not cfg.skip_install:
         try:
-            install_package(cfg, artifact)
+            verify_mode = install_package(cfg, artifact)
         except CommandError as exc:
             _write_result(
                 cfg.test_results_dir,
@@ -1602,7 +1624,9 @@ def main() -> None:
             )
             report_and_raise("INSTALL", exc)
         _write_result(
-            cfg.test_results_dir, "install_result.txt", f"INSTALL PASSED\nPackage: {artifact}"
+            cfg.test_results_dir,
+            "install_result.txt",
+            f"INSTALL PASSED\nPackage: {artifact}\nVerification: {verify_mode}",
         )
 
     # 6. Verify wheel in site-packages

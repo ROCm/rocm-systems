@@ -139,10 +139,13 @@ jobs:
           set -euo pipefail
           # The script autodetects package manager, format, and distro
           # quirks (RHEL10/AlmaLinux8 QA_RPATHS, AzureLinux3
-          # more_itertools, etc.) from /etc/os-release.
+          # more_itertools, etc.) from /etc/os-release. Every runner here has a
+          # GPU, so verify in full: a runner that loses its GPU fails instead of
+          # passing as no-gpu.
           python3 "${{ env.PROJECT_DIR }}/tests/amdsmi_build/run_amdsmi_build.py" \
             --project-dir "${{ env.PROJECT_DIR }}" \
             --os-label "${{ matrix.os }}" \
+            --verify-mode full \
             --test-results-dir "/tmp/test-results-${{ matrix.os }}"
 
       # The previous step exits non-zero if any build/install/wheel-verify
