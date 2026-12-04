@@ -4184,8 +4184,9 @@ def test_older_mad_bindings_keep_each_form_and_wave(arch, count):
             body = source[m.end() : end - 1]
             body = re.sub(r'\s+', ' ', body)
             api = 'rj_arith_v_mad' + ('_legacy' if 'Legacy' in m[1] else '') + '_f32'
+            suffix = '_gfx1010' if arch == 'rdna1' else ''
             for wave in (32, 64):
-                assert f'{api}_w{wave},' in body, m[1]
+                assert re.search(rf'\b{api}_w{wave}{suffix}\b', body), m[1]
             assert 'execute_float_fma32<false>(' in body
             assert 'try_execute_' not in body
             if 'Madmk' in m[1]:
@@ -4400,7 +4401,7 @@ def test_older_fp32_fma_and_mad_reject_active_unqualified_strict_modes(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float_mad32
 
     cases = [(gen_float_fma32, 'V_FMA_F32')]
-    if arch != 'rdna2':
+    if arch in ('cdna1', 'cdna2'):
         cases.append((gen_float_mad32, 'V_MAD_F32'))
     for generate, name in cases:
         body = generate(
@@ -4410,6 +4411,43 @@ def test_older_fp32_fma_and_mad_reject_active_unqualified_strict_modes(arch):
         assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
         assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)' in body
         assert 'UnsupportedOperandValue' in body
+
+
+@pytest.mark.parametrize(
+    'name,vop3,expected_stem',
+    [
+        ('V_MAC_F32', False, 'rj_arith_v_mad_f32'),
+        ('V_MAC_F32', True, 'rj_arith_v_mad_f32'),
+        ('V_MAC_LEGACY_F32', False, 'rj_arith_v_mad_legacy_f32'),
+        ('V_MAC_LEGACY_F32', True, 'rj_arith_v_mad_legacy_f32'),
+        ('V_MAD_F32', True, 'rj_arith_v_mad_f32'),
+        ('V_MAD_LEGACY_F32', True, 'rj_arith_v_mad_legacy_f32'),
+        ('V_MADAK_F32', False, 'rj_arith_v_mad_f32'),
+        ('V_MADMK_F32', False, 'rj_arith_v_mad_f32'),
+    ],
+)
+def test_rdna1_fp32_mac_mad_routes_to_gfx1010_without_unqualified_guard(
+    name, vop3, expected_stem
+):
+    import re
+    from amdisa.codegen.execute.rj_arith_float import gen_float_mad32
+
+    src = ['src0', 'src1', 'src2'] if vop3 else ['src0', 'vsrc1']
+    body = gen_float_mad32(context('rdna1', name, ['vdst'], src, is_vop3=vop3))
+    assert body is not None
+    assert re.search(rf'\b{expected_stem}_w32_gfx1010\b', body)
+    assert re.search(rf'\b{expected_stem}_w64_gfx1010\b', body)
+    assert not re.search(rf'\b{expected_stem}_w32\b', body)
+    assert not re.search(rf'\b{expected_stem}_w64\b', body)
+    assert 'UnsupportedOperandValue' not in body
+
+    for cdna in ('cdna1', 'cdna2'):
+        cdna_body = gen_float_mad32(context(cdna, name, ['vdst'], src, is_vop3=vop3))
+        assert cdna_body is not None
+        assert re.search(rf'\b{expected_stem}_w32\b', cdna_body)
+        assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
+        assert '_gfx1010' not in cdna_body
+        assert 'UnsupportedOperandValue' in cdna_body
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])

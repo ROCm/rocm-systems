@@ -611,3 +611,31 @@ before operand staging or writes: the inherited status classifiers do not yet
 match captured subnormal, signaling-NaN, inexact, and modifier-suppression behavior.
 Empty EXEC remains a no-op. Compatibility and Loose retain their current policy.
 This restriction does not change the shared library APIs used by other targets.
+
+## RDNA1 (`gfx1010`) FP32 MAC/MAD
+
+RDNA1 (`gfx1010`) separately rounded FP32 MAC/MAD (`V_MAC_F32`,
+`V_MAC_LEGACY_F32`, `V_MAD_F32`, `V_MAD_LEGACY_F32`, `V_MADAK_F32`,
+`V_MADMK_F32`) route to `rj_arith_v_mad_{f32,legacy_f32}_w{32,64}_gfx1010`,
+calibrated against RX 5700 XT (`gfx1010`) IEEE=1, IEEE=0, and SDWA captures
+across scalar, AVX2, and AVX-512-v4. Both Compatibility and mode 2
+(`BIT_EXACT_STRICT`) enforce unconditional input, intermediate
+product, and output denormal flushing with unbounded-exponent tininess
+(`0x3f7fffff * 0x00800000 -> +0.0` across all rounding and denormal modes),
+guest FP32 directed rounding, legacy `0 * Inf = +0` / `0 * NaN = +0` after
+input flush, IEEE=0 signaling-NaN pass-through vs IEEE=1 quieting, IEEE=0
+active `OMOD` regardless of guest `MODE.FP_DENORM_F32`, and `CLAMP` /
+`DX10_CLAMP_OFF`. Mode 3 returns `UNSUPPORTED_FP_STATUS`, Loose retains the
+existing approximate path, and CDNA1/CDNA2 unsuffixed MAD entries remain
+unqualified for strict modes.
+
+The 2026-12-03 RX 5700 XT probe (`probe4_rdna1_mad_interp.hip`, Probe 4A)
+additionally distinguishes final-add flushing (`00800000 * 3f800000 + 80800001`
+produces negative zero) and product rounding before the tininess decision
+(`3f7ffffe * 00800001` produces `00800000` under RNE/RU and zero under RD/RTZ).
+These witnesses run in Compatibility and mode 2 on both wave sizes and CPU paths.
+
+Follow-up: Loose still suppresses OMOD when guest output denormals are preserved,
+even with IEEE clear. For example, `0.5 * 1 + 0` with `mul:2` returns `0.5`
+in Loose, while the hardware and qualified model return `1.0`. This pre-existing
+Loose discrepancy is retained here for a separate numerical correction.

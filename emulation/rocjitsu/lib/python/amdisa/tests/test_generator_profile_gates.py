@@ -10570,3 +10570,62 @@ def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(arch, fmt, m):
         enc_field_names={'acc_cd'},
     )
     assert f'permute_a_lane(lane, inst_.cbsz, inst_.abid, {m})' in body
+
+
+@pytest.mark.parametrize(
+    'filename,signature,expected_stem',
+    [
+        ('vop2_exec.cpp', 'void VMacF32Vop2::execute_impl(', 'rj_arith_v_mad_f32'),
+        (
+            'vop2_exec.cpp',
+            'void VMacF32Vop2::execute_modifier_impl(',
+            'rj_arith_v_mad_f32',
+        ),
+        (
+            'vop2_exec.cpp',
+            'void VMacLegacyF32Vop2::execute_impl(',
+            'rj_arith_v_mad_legacy_f32',
+        ),
+        ('vop2_exec.cpp', 'void VMadakF32Vop2::execute_impl(', 'rj_arith_v_mad_f32'),
+        ('vop2_exec.cpp', 'void VMadmkF32Vop2::execute_impl(', 'rj_arith_v_mad_f32'),
+        ('vop3_exec.cpp', 'void VMacF32Vop3::execute_impl(', 'rj_arith_v_mad_f32'),
+        (
+            'vop3_exec.cpp',
+            'void VMacLegacyF32Vop3::execute_impl(',
+            'rj_arith_v_mad_legacy_f32',
+        ),
+        ('vop3_exec.cpp', 'void VMadF32Vop3::execute_impl(', 'rj_arith_v_mad_f32'),
+        (
+            'vop3_exec.cpp',
+            'void VMadLegacyF32Vop3::execute_impl(',
+            'rj_arith_v_mad_legacy_f32',
+        ),
+    ],
+)
+def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
+    filename, signature, expected_stem
+):
+    import re
+
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+    )
+    rdna1_body = _generated_function_body(
+        (generated / 'rdna1' / filename).read_text(), signature
+    )
+    assert re.search(rf'\b{expected_stem}_w32_gfx1010\b', rdna1_body)
+    assert re.search(rf'\b{expected_stem}_w64_gfx1010\b', rdna1_body)
+    assert not re.search(rf'\b{expected_stem}_w32\b', rdna1_body)
+    assert not re.search(rf'\b{expected_stem}_w64\b', rdna1_body)
+    assert 'UnsupportedOperandValue' not in rdna1_body
+
+    if 'VMacLegacyF32' not in signature:
+        for cdna in ('cdna1', 'cdna2'):
+            cdna_body = _generated_function_body(
+                (generated / cdna / filename).read_text(), signature
+            )
+            assert re.search(rf'\b{expected_stem}_w32\b', cdna_body)
+            assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
+            assert '_gfx1010' not in cdna_body
+            assert 'UnsupportedOperandValue' in cdna_body
