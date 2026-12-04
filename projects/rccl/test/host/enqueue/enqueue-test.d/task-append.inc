@@ -754,3 +754,14 @@ TEST_F(EnqueueMicrotest, PlannerSetCapturingGraph_StreamsFromDifferentGraphs_Are
   EXPECT_EQ(2, sc.cc.get()->planner.numStreams);
   EXPECT_FALSE(ncclCudaGraphValid(sc.cc.get()->planner.capturingGraph));
 }
+
+// p2pTaskAppend: a widened direct task preconnects the per-peer and the widened tile.
+TEST_F(EnqueueMicrotest, P2pTaskAppend_WidenedDirectTaskPreconnectsBothTiles) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+  sc.usePerChannelConnectors();
+
+  ASSERT_EQ(ncclSuccess, sc.append(ncclFuncSend, WidenedP2pScene::kSendRank, size_t(1) << 30));
+  EXPECT_EQ(0b11, sc.plannerPeers[WidenedP2pScene::kSendRank].sendSeen);
+  int maskIndex = WidenedP2pScene::kSendRank + CHANNEL_MASK_OFFSET(WidenedP2pScene::kRanks, 1);
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, countOneBits(sc.connectSend[maskIndex]));
+}

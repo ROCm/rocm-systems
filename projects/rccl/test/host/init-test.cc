@@ -3125,6 +3125,13 @@ TEST_F(InitMicrotest, P2pProgressCount_ThreeOrMoreNodes_CountsEachWorkOnceOnPart
   EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(4, 32, 32, /*ppp=*/4, /*shiftSize=*/2));
 }
 
+TEST_F(InitMicrotest, P2pProgressCount_WidenedStride_CountsEachWorkOnceOnPartZero) {
+  // A widened direct work maps its parts with its own stride (ncclP2pWorkChannelStride) on host and device, and
+  // a 256-channel pool is decoded from nP2pChannels == 0, so count it with that stride over the whole pool.
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/1, /*nRanks=*/4, /*nChannels=*/256,
+                                                                  /*ppp=*/128));
+}
+
 // --- collNetSupport (coll_net.h:87), reached at init.cc:1614/1868 ---
 TEST_F(InitMicrotest, CollNetSupport_NoCollNetPlugin_ReturnsZero) {
   auto comm = std::make_unique<ncclComm>();

@@ -987,6 +987,36 @@ in the following table.
         | requests a larger standard step. ``NCCL_CHUNK_SIZE`` is also clamped
         | to the selected CE connector step.
 
+    * - | ``RCCL_P2P_DIRECT_MAX_CHANNELS``
+        | Lets large direct ``ncclSend`` / ``ncclRecv`` / ``ncclSendRecv``
+        | transfers to peers on the same node or in the same MNNVL clique use
+        | a wider P2P channel tile. Each transfer uses either the normal
+        | per-peer channel split or the whole wider tile, depending on its
+        | size. P2P-backed collectives such as ``ncclAlltoAll``, scatter, and
+        | gather, and peers reached over the network, keep the per-peer split.
+        | ``ncclAlltoAllv`` issues grouped ``ncclSend`` / ``ncclRecv`` on its
+        | default path, so its large per-peer transfers widen like them.
+        | The wider tile is capped by the P2P pool, the kernel-argument
+        | budget, and the validated maximum of 128 channels.
+        | This option is useful for large pairwise transfers when the
+        | communicator contains more ranks than the operation uses.
+        | It does not widen the Copy Engine path selected by
+        | ``NCCL_P2P_USE_CUDA_MEMCPY=1``.
+        | Set the same value on every rank: both ends of a transfer derive
+        | its channels from it, and a mismatch hangs without an error.
+        | Direct operations to a local peer pre-connect both the per-peer
+        | and the wider tile, whatever the message size, which costs
+        | connection buffers per peer.
+        | A group that sends to and receives from many peers at once, as
+        | PyTorch ``all_to_all`` does, can need more work batches than the
+        | default kernel arguments hold, so later rounds then run in another
+        | kernel launch. It helps most when few pairs of ranks are active.
+        | The effective width is logged at ``INFO`` level (``NCCL_DEBUG_SUBSYS=P2P``).
+      - | ``0`` (default): use the communicator's per-peer channel count.
+        | Positive integer: maximum channels for direct P2P operations;
+        | values above 128 are capped to 128, and other values are rounded
+        | down to a power of two (for example, 100 becomes 64).
+
     * - | ``NCCL_RINGS``
         | Defines custom ring topology.
       - | Ring topology specification string

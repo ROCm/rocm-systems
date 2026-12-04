@@ -388,9 +388,7 @@ struct RunWorkBatch<ncclFuncAllGatherV, T, RedOp, NCCL_ALGO_RING, Proto>;
 // registered collectives. Bcast work carries no profiling bit.
 __device__ __forceinline__ bool profilerEnabled(int workItemIdx) {
   char* work = ncclShmem.workStorage + workItemIdx * ncclShmem.workSize;
-  if (ncclShmem.workType == ncclDevWorkTypeP2p) return ((struct ncclDevWorkP2p*)work)->profilerEnabled;
-  if (ncclShmem.workType == ncclDevWorkTypeBcast) return false;
-  return ((struct ncclDevWorkColl*)work)->profilerEnabled;
+  return ncclDevWorkProfilerEnabled(ncclShmem.workType, work);
 }
 
 // Specialized here for non-P2p (Coll and CollReg)
@@ -461,9 +459,11 @@ __device__ __forceinline__ uint32_t progressCounterScanBatch() {
     // P2P completion is owned by the channel running part 0, with the same mapping arguments as sendrecv.h.
     for (int w = 0; w < ncclShmem.nWorks; w++) {
       struct ncclDevWorkP2p* work = (struct ncclDevWorkP2p*)(ncclShmem.workStorage + w * ncclShmem.workSize);
-      if (ncclP2pChannelRunsFirstPart(work->nP2pChannels, work->channelBase, ncclShmem.channelId,
-                                      ncclShmem.comm.p2pnChannelsPerPeer, ncclShmem.comm.nNodes,
-                                      ncclShmem.comm.p2pChannelShiftSize)) {
+      int nP2pChannels = work->nP2pChannels == 0 ? ncclDevWorkP2pMaxChannels : work->nP2pChannels;
+      int channelStride =
+        ncclP2pWorkChannelStride(ncclShmem.comm.p2pnChannelsPerPeer, work->nSendChannels, work->nRecvChannels);
+      if (ncclP2pChannelRunsFirstPart(nP2pChannels, work->channelBase, ncclShmem.channelId, channelStride,
+                                      ncclShmem.comm.nNodes, ncclShmem.comm.p2pChannelShiftSize)) {
         count++;
       }
     }
@@ -719,9 +719,11 @@ __device__ __forceinline__ void ncclKernelMain(struct ncclDevKernelArgs const* a
   }
   // profiler(FINI) runs on thread 0 only: wait for every thread to leave the work body before
   // timestamping the last batch's completion and publishing its progress counters.
-  // Kernel-arg flags gate the shmem profilerEnabled() read so disabled runs skip it.
+  // Kernel-arg flags gate the work-storage scan so disabled runs skip it. Check every
+  // work because batch sharing can put an unprofiled work before a profiled one.
   if (progressOn ||
-      ((args->devFlags & RCCL_DEV_FLAG_PROFILER) && ncclShmem.nWorks > 0 && profilerEnabled(0)))
+      ((args->devFlags & RCCL_DEV_FLAG_PROFILER) &&
+       ncclDevWorkBatchHasProfiler(ncclShmem.workType, ncclShmem.workStorage, ncclShmem.workSize, ncclShmem.nWorks)))
     __syncthreads();
   profiler(FINI);
 }
