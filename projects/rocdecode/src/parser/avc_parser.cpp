@@ -637,7 +637,8 @@ ParserResult AvcVideoParser::SendPicForDecode() {
     for (i = 0; i < AVC_MAX_DPB_FRAMES; i++) {
         if (p_slice_header->field_pic_flag == 0) { // frame picture
             AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-            if (p_ref_pic->is_reference != kUnusedForReference) {
+            // The decoder builds its reference lists from this array, so leave out a pair the frame cannot use.
+            if (p_ref_pic->is_reference != kUnusedForReference && IsRefFrame(i, p_ref_pic->is_reference)) {
                 p_pic_param->ref_frames[buf_index].pic_idx = p_ref_pic->dec_buf_idx;
                 if ( p_ref_pic->is_reference == kUsedForLongTerm) {
                     p_pic_param->ref_frames[buf_index].frame_idx = p_ref_pic->long_term_pic_num;
@@ -3337,14 +3338,17 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                     }
                 }
                 if (min_index < dpb_buffer_.dpb_size) {
-                    dpb_buffer_.frame_buffer_list[min_index].is_reference = kUnusedForReference;
-                    dpb_buffer_.field_pic_list[min_index * 2].is_reference = kUnusedForReference;
-                    dpb_buffer_.field_pic_list[min_index * 2 + 1].is_reference = kUnusedForReference;
+                    // 8.2.5.3 unmarks short term references, so a long term field of the same pair stays.
+                    for (int f = min_index * 2; f <= min_index * 2 + 1; f++) {
+                        if (dpb_buffer_.field_pic_list[f].is_reference == kUsedForShortTerm) {
+                            dpb_buffer_.field_pic_list[f].is_reference = kUnusedForReference;
+                        }
+                    }
+                    UpdateRefPairMarking(min_index);
                 } else {
                     ErrorLog(g_rocdec_logger, "Could not find any short term ref picture.");
                     return PARSER_FAIL;
                 }
-                dpb_buffer_.num_short_term--;
             }
         }
     }
@@ -3483,21 +3487,9 @@ ParserResult AvcVideoParser::InsertCurrPicIntoDpb() {
                     dpb_buffer_.num_pics_needed_for_output++;
                 }
                 dpb_buffer_.dpb_fullness++;
-                // 8.2.5.1: a complementary field pair is "used for reference" if either
-                // of its fields is used for reference. Derive the combined status from both fields so
-                // the frame-level flag and the counters stay in sync; otherwise a pair
-                // whose first field is non-reference and second field is a reference would
-                // bump the counter without ever marking a frame buffer, and the sliding
-                // window process (8.2.5.3, which scans frame-level flags) could later fail
-                // to find a picture to remove.
-                uint32_t first_field_ref = dpb_buffer_.field_pic_list[i * 2].is_reference;
-                if (first_field_ref == kUsedForLongTerm || curr_pic_.is_reference == kUsedForLongTerm) {
-                    dpb_buffer_.frame_buffer_list[i].is_reference = kUsedForLongTerm;
-                    dpb_buffer_.num_long_term++;
-                } else if (first_field_ref == kUsedForShortTerm || curr_pic_.is_reference == kUsedForShortTerm) {
-                    dpb_buffer_.frame_buffer_list[i].is_reference = kUsedForShortTerm;
-                    dpb_buffer_.num_short_term++;
-                }
+                // The pair is not counted in num_short_term or num_long_term before this point.
+                dpb_buffer_.frame_buffer_list[i].is_reference = kUnusedForReference;
+                UpdateRefPairMarking(i);
             }
         }
 
