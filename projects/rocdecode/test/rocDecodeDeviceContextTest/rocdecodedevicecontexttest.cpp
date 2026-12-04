@@ -29,9 +29,13 @@ THE SOFTWARE.
 // imports the surface itself. Every call must return imported planes and leave the calling
 // thread on device 0.
 //
-// The planes' device is not checked: hipPointerGetAttributes reports device 0 for memory mapped
-// with hipExternalMemoryGetMappedBuffer whatever device it was mapped on, because CLR does not
-// record that device. Check it here once TheRock ships a CLR with that fixed.
+// The planes can't show which device imported them: hipPointerGetAttributes reports device 0 for
+// memory mapped with hipExternalMemoryGetMappedBuffer whatever device mapped it, because CLR does
+// not record that device. So on Linux the test defines the four HIP calls librocdecode imports and
+// frees the interop memory with, and each checks that the decoder's device is current before
+// forwarding to HIP (see the end of this file). Without a DeviceGuard these calls run on device 0
+// and fail the check. Windows can't redirect a DLL's imports this way, so there the test only
+// checks that the calls succeed, leave device 0 current and free the planes.
 //
 // rocDecReconfigureDecoder and rocDecDestroyDecoder free the interop memory, so each runs with
 // imported frames: the clip is decoded, the decoder reconfigured, the clip decoded again and the
@@ -43,6 +47,9 @@ THE SOFTWARE.
 
 #include <cstdlib>
 #include <cstring>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 #include <iostream>
 #include <set>
 #include <string>
@@ -65,7 +72,12 @@ struct TestState {
     std::set<void *> planes;                 // planes returned since the last free; must be released by it
     int checks = 0;
     int failures = 0;
+    // librocdecode's HIP calls seen by the wrappers at the end of this file (Linux only)
+    int import_calls = 0;                    // hipImportExternalMemory + hipExternalMemoryGetMappedBuffer
+    int free_calls = 0;                      // hipFree + hipDestroyExternalMemory
 };
+
+TestState *g_state = nullptr;                // read by the HIP wrappers
 
 void Check(TestState &t, bool ok, const std::string &what) {
     t.checks++;
@@ -81,8 +93,8 @@ int CurrentDevice() {
     return device;
 }
 
-// Calls rocDecGetVideoFrame and checks the planes are on the decoder's device and that the
-// calling thread's current device is unchanged.
+// Calls rocDecGetVideoFrame and checks it returns HIP memory and leaves the calling thread's
+// current device unchanged.
 void GetFrameAndCheck(TestState &t, int pic_idx, const std::string &caller) {
     int before = CurrentDevice();
     void *planes[3] = {};
@@ -116,6 +128,27 @@ void CheckPlanesFreed(TestState &t, const std::string &freed_by) {
     Check(t, still_allocated == 0, freed_by + " left " + std::to_string(still_allocated) + " of " +
           std::to_string(t.planes.size()) + " planes allocated");
     t.planes.clear();
+}
+
+#ifndef _WIN32
+// Records a HIP call librocdecode made while the decoder exists and checks that it ran on the
+// decoder's device.
+void CheckLibraryHipCall(const char *api, int TestState::*calls) {
+    TestState *t = g_state;
+    if (!t || !t->decoder) return;
+    (t->*calls)++;
+    int device = CurrentDevice();
+    Check(*t, device == t->device_id, std::string(api) + " ran on device " + std::to_string(device) +
+          ", not the decoder's device " + std::to_string(t->device_id));
+}
+#endif
+
+// Checks the wrappers saw librocdecode's HIP calls since `before`, so that a build where they are
+// not reached fails rather than skipping the device checks.
+void CheckLibraryHipCallsSeen(TestState &t, int TestState::*calls, int before, const std::string &what) {
+#ifndef _WIN32
+    Check(t, t.*calls > before, what + ": the HIP wrappers saw no calls from librocdecode");
+#endif
 }
 
 int ROCDECAPI HandleSequence(void *user_data, RocdecVideoFormat *format) {
@@ -240,6 +273,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     TestState t;
+    g_state = &t;
     if (device_arg < 0) {
         if (num_devices < 2) {
             std::cout << "info: Fewer than two GPUs, device context test skipped!" << std::endl;
@@ -291,6 +325,7 @@ int main(int argc, char **argv) {
     // Pass 1: decode, then reconfigure with the same parameters, which frees all imported frames.
     int pass1_frames = DecodeStream(t, input_path, codec);
     Check(t, t.decoder != nullptr && pass1_frames > 0, "first pass displayed " + std::to_string(pass1_frames) + " frames");
+    CheckLibraryHipCallsSeen(t, &TestState::import_calls, 0, "rocDecGetVideoFrame");
     if (t.decoder) {
         RocdecReconfigureDecoderInfo reconfig = {};
         reconfig.width = t.create_info.width;
@@ -303,23 +338,72 @@ int main(int argc, char **argv) {
         reconfig.display_rect.top = t.create_info.display_rect.top;
         reconfig.display_rect.right = t.create_info.display_rect.right;
         reconfig.display_rect.bottom = t.create_info.display_rect.bottom;
+        int free_calls = t.free_calls;
         rocDecStatus status = rocDecReconfigureDecoder(t.decoder, &reconfig);
         Check(t, status == ROCDEC_SUCCESS, std::string("rocDecReconfigureDecoder returned ") + rocDecGetErrorName(status));
         Check(t, CurrentDevice() == kAppDevice, "rocDecReconfigureDecoder changed the current device to " + std::to_string(CurrentDevice()));
         CheckPlanesFreed(t, "rocDecReconfigureDecoder");
+        CheckLibraryHipCallsSeen(t, &TestState::free_calls, free_calls, "rocDecReconfigureDecoder");
 
         // Pass 2: decode again into the reconfigured decoder, so it is destroyed with imported
         // frames and its destructor frees them.
         int pass2_frames = DecodeStream(t, input_path, codec);
         Check(t, pass2_frames > 0, "second pass displayed " + std::to_string(pass2_frames) + " frames");
+        free_calls = t.free_calls;
         status = rocDecDestroyDecoder(t.decoder);
         Check(t, status == ROCDEC_SUCCESS, std::string("rocDecDestroyDecoder returned ") + rocDecGetErrorName(status));
         Check(t, CurrentDevice() == kAppDevice, "rocDecDestroyDecoder changed the current device to " + std::to_string(CurrentDevice()));
         CheckPlanesFreed(t, "rocDecDestroyDecoder");
+        CheckLibraryHipCallsSeen(t, &TestState::free_calls, free_calls, "rocDecDestroyDecoder");
+        t.decoder = nullptr;
     }
 
     std::cout << "info: decoder on device " << t.device_id << ", app on device " << kAppDevice << ": " << t.frames
-              << " frames, " << t.checks << " checks, " << t.failures << " failed" << std::endl;
+              << " frames, " << t.import_calls << " HIP imports and " << t.free_calls << " HIP frees checked, "
+              << t.checks << " checks, " << t.failures << " failed" << std::endl;
     std::cout << (t.failures ? "FAILED" : "PASSED") << std::endl;
     return t.failures ? 1 : 0;
 }
+
+#ifndef _WIN32
+// librocdecode imports and frees the interop memory with these HIP calls. The test exports its own
+// definitions (ENABLE_EXPORTS in CMakeLists.txt), which the dynamic linker binds librocdecode's
+// calls to ahead of libamdhip64's. Each checks the current device and forwards to HIP.
+namespace {
+
+template <typename Fn>
+Fn RealHipCall(const char *name) {
+    Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, name));
+    if (!fn) {
+        std::cerr << "Error: cannot find " << name << " in HIP: " << dlerror() << std::endl;
+        abort();
+    }
+    return fn;
+}
+
+}  // namespace
+
+extern "C" hipError_t hipImportExternalMemory(hipExternalMemory_t *ext_mem, const hipExternalMemoryHandleDesc *desc) {
+    static auto real = RealHipCall<hipError_t (*)(hipExternalMemory_t *, const hipExternalMemoryHandleDesc *)>("hipImportExternalMemory");
+    CheckLibraryHipCall("hipImportExternalMemory", &TestState::import_calls);
+    return real(ext_mem, desc);
+}
+
+extern "C" hipError_t hipExternalMemoryGetMappedBuffer(void **dev_ptr, hipExternalMemory_t ext_mem, const hipExternalMemoryBufferDesc *desc) {
+    static auto real = RealHipCall<hipError_t (*)(void **, hipExternalMemory_t, const hipExternalMemoryBufferDesc *)>("hipExternalMemoryGetMappedBuffer");
+    CheckLibraryHipCall("hipExternalMemoryGetMappedBuffer", &TestState::import_calls);
+    return real(dev_ptr, ext_mem, desc);
+}
+
+extern "C" hipError_t hipFree(void *ptr) {
+    static auto real = RealHipCall<hipError_t (*)(void *)>("hipFree");
+    CheckLibraryHipCall("hipFree", &TestState::free_calls);
+    return real(ptr);
+}
+
+extern "C" hipError_t hipDestroyExternalMemory(hipExternalMemory_t ext_mem) {
+    static auto real = RealHipCall<hipError_t (*)(hipExternalMemory_t)>("hipDestroyExternalMemory");
+    CheckLibraryHipCall("hipDestroyExternalMemory", &TestState::free_calls);
+    return real(ext_mem);
+}
+#endif

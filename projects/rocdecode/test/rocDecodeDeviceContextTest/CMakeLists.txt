@@ -80,6 +80,12 @@ if(HIP_FOUND AND rocdecode_FOUND)
     add_executable(${PROJECT_NAME} rocdecodedevicecontexttest.cpp)
     target_compile_options(${PROJECT_NAME} PRIVATE ${ROCDECODE_SAMPLE_COMPILE_OPTIONS})
     target_link_libraries(${PROJECT_NAME} ${LINK_LIBRARY_LIST})
+    if(NOT WIN32)
+        # The test defines the HIP calls librocdecode imports and frees frames with, to check the
+        # current device in each; exporting them makes librocdecode's calls bind to them.
+        set_target_properties(${PROJECT_NAME} PROPERTIES ENABLE_EXPORTS ON)
+        target_link_libraries(${PROJECT_NAME} ${CMAKE_DL_LIBS})
+    endif()
 else()
     message("-- ERROR!: ${PROJECT_NAME} excluded! unmet dependencies")
     if (NOT HIP_FOUND)
