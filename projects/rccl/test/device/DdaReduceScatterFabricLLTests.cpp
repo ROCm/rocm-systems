@@ -625,6 +625,19 @@ TEST_F(DdaReduceScatterFabricSpreadLL, MatchesShardKernelBitwiseOnSpreadRanks) {
   ASSERT_NO_FATAL_FAILURE(spreadCase<float>(31, kLaunchGrid));
 }
 
+TEST_F(DdaReduceScatterFabricSpreadLL, MatchesShardKernelBitwiseOnSmallRankCounts) {
+  for (const int ranks : {2, 3}) {
+    ASSERT_NO_FATAL_FAILURE(useRanks(ranks));
+    for (const int self : {0, ranks - 1}) {
+      for (const unsigned grid : {kOneBlock, kThreeBlocks}) {
+        ASSERT_NO_FATAL_FAILURE(spreadCase<float>(self, grid));
+        ASSERT_NO_FATAL_FAILURE(spreadCase<bf16>(self, grid));
+        ASSERT_NO_FATAL_FAILURE(spreadCase<half>(self, grid));
+      }
+    }
+  }
+}
+
 // Two peers publish once the kernel polls and the other three later, so every block re-reads until all are fresh.
 TEST_F(DdaReduceScatterFabricSpreadLL, WaitsForLateLines) {
   ASSERT_NO_FATAL_FAILURE(reference<float>(kSelf, 1));
