@@ -222,6 +222,10 @@ class MockPidNamespace {
     Restrict(std::to_string(pid) + "/maps", 0);
   }
 
+  // Makes process `pid`'s fd directory one that such a caller cannot open, as
+  // /proc does for another user's process.
+  void DenyFdDirectory(uint32_t pid) { Restrict(std::to_string(pid) + "/fd", 0); }
+
   // Gives process `pid` an fd whose link a caller without CAP_DAC_OVERRIDE can
   // read but whose stat fails with EACCES, as for a file of a FUSE file system
   // that the caller may not use.
@@ -597,6 +601,37 @@ TEST(GpuUnit, PidNamespaceCallsReportAProcessWhoseFdsTheCallerMayNotRead) {
     return AMDSMI_STATUS_SUCCESS;
   };
   EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_lists), AMDSMI_STATUS_SUCCESS);
+}
+
+TEST(GpuUnit, PidNamespaceProcessGpusReadForOneCallerAreNotReusedForOneWhoMayNotRead) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  constexpr uint32_t kLinksDenied = 4317;
+  constexpr uint32_t kDirectoryDenied = 4318;
+  for (const uint32_t pid : {kLinksDenied, kDirectoryDenied}) {
+    ns.AddProcess(pid, true, Node::kNone, kKfdGpuId);
+    ns.WriteStartTime(pid, 1000);
+    std::vector<uint32_t> indices(8);
+    auto count = static_cast<uint32_t>(indices.size());
+    ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(pid, indices.data(), &count),
+              AMDSMI_STATUS_SUCCESS);
+    ASSERT_EQ(count, 1U);
+  }
+  // Within the time a read is reused for, as a forked child that drops root
+  // would, a caller who may not read the processes asks for their GPUs again.
+  ns.DenyFdLinks(kLinksDenied);
+  ns.DenyFdDirectory(kDirectoryDenied);
+  auto read_gpus = [&] {
+    for (const uint32_t pid : {kLinksDenied, kDirectoryDenied}) {
+      uint32_t count = 0;
+      EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(pid, nullptr, &count), AMDSMI_STATUS_NO_PERM)
+          << "pid " << pid;
+    }
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_gpus), AMDSMI_STATUS_SUCCESS);
 }
 
 // Makes statx() fail with `err` in this process from now on, as a container's

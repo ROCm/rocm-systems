@@ -483,6 +483,21 @@ static std::optional<uint64_t> ReadProcessStartTime(uint32_t pid) {
   return start_time;
 }
 
+// Whether the caller may open process `pid`'s fd directory and its maps, as
+// ReadLocalGpuUse() must to read which GPUs it uses. Its fds are read under
+// the same ptrace access check as its maps.
+static bool MayReadLocalGpuUse(uint32_t pid) {
+  const std::string proc_path = std::string(ProcPathRoot()) + "/" + std::to_string(pid);
+  const int proc_fd = open(proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (proc_fd < 0) {
+    return false;
+  }
+  const bool may_read =
+      OpenDirAt(proc_fd, "fd") != nullptr && OpenFileAt(proc_fd, "maps") != nullptr;
+  close(proc_fd);
+  return may_read;
+}
+
 // The GPUs, by KFD id, that process `pid` of this PID namespace uses: those it
 // created queues on or, if none is found, those whose render node it holds
 // open. A process without /dev/kfd open, or that exits during the read, uses
@@ -492,17 +507,25 @@ static std::optional<uint64_t> ReadProcessStartTime(uint32_t pid) {
 // over G GPUs would parse each process's maps G times. A read is therefore
 // reused for kTtl, as KfdAltContextRootDirsForPid() reuses its listing: a
 // queue a process creates meanwhile shows up to kTtl later. A process whose
-// start time cannot be read is read every time.
+// start time cannot be read is read every time. A read is only reused for a
+// caller who may make it, unlike a forked child that has dropped root since
+// its parent's read.
 static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus) {
   constexpr std::chrono::milliseconds kTtl{500};
   const std::optional<uint64_t> start_time = ReadProcessStartTime(pid);
   LocalGpusMemo& memo = LocalGpus();
   if (start_time.has_value()) {
-    std::lock_guard<std::mutex> lock(memo.mtx);
-    const auto it = memo.entries.find(pid);
-    if (it != memo.entries.end() && it->second.start_time == *start_time &&
-        std::chrono::steady_clock::now() - it->second.read_at <= kTtl) {
-      gpus->insert(it->second.gpus.begin(), it->second.gpus.end());
+    std::optional<std::unordered_set<uint64_t>> reused;
+    {
+      std::lock_guard<std::mutex> lock(memo.mtx);
+      const auto it = memo.entries.find(pid);
+      if (it != memo.entries.end() && it->second.start_time == *start_time &&
+          std::chrono::steady_clock::now() - it->second.read_at <= kTtl) {
+        reused = it->second.gpus;
+      }
+    }
+    if (reused.has_value() && MayReadLocalGpuUse(pid)) {
+      gpus->insert(reused->begin(), reused->end());
       return 0;
     }
   }
