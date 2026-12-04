@@ -202,7 +202,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 580 · build snapshot" aria-label="Stars: 580">580</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 581 · build snapshot" aria-label="Stars: 581">581</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
       </ul>
     </div>
@@ -255,7 +255,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 580 · build snapshot" aria-label="Stars: 580">580</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 581 · build snapshot" aria-label="Stars: 581">581</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
       </ul>
     </div>
@@ -2432,24 +2432,18 @@ following lifecycle:</p>
    from the same wave (see Async copy races above). With <code>lds_waw</code> enabled,
    the detector also reports two tensor loads or two async loads from the same
    wave that write overlapping LDS bytes while the first load is pending.</li>
-<li><strong>WAVE_COMPLETE</strong> — waits have satisfied every counter obligation for the
-   event. This means the event is no longer in flight from the perspective of
-   the wave that issued the operation, but is still in flight from the
-   perspective of other waves in the same workgroup.</li>
-<li><strong>RETIRED</strong> — every other live wave of the workgroup has passed a barrier
-   that orders the event, or read an LDS barrier cell the event was released
-   into (see Barriers and LDS barrier cells below). The event is fully retired and,
-   from the perspective of all threads in all wavefronts, the operation is
-   complete. A wave whose workgroup has no other live wave, because it is the
-   only wave or the others have ended, has no other wave to race with, so its
-   LDS events are retired as soon as they are wave-complete, without a
-   barrier. They then leave the LDS lists that race checks scan, so
-   those checks do not slow down as completed events add up in long
-   single-wave kernels. Retired events stay in the event registry until it
-   trims them, and it trims only from the oldest event: an older event that is
-   still pending, such as a global load waiting on <code>loadcnt</code>, keeps every
-   later retired event in the registry.</li>
+<li><strong>WAVE_COMPLETE</strong> — all counter obligations have been satisfied. The owning
+   wave can reuse the result. The detector keeps the LDS bytes or attached
+   source reads so that it can check unsynchronized accesses from peer waves.</li>
+<li><strong>RETIRED</strong> — neither counter tracking nor peer-wave checks need the event.
+   Wave-local events and transfers without LDS evidence retire on their last
+   counter completion. Completed LDS evidence retires once every other live
+   wave has acquired it through a barrier or an LDS barrier cell. A workgroup
+   with one remaining wave can retire it immediately.</li>
 </ol>
+<p>The registry periodically compacts a completed prefix. It drops retired records
+and moves surviving peer evidence to a sparse table under its original event
+ID. An older active event can delay compaction.</p>
 <h3 id="barriers">Barriers<a class="headerlink" href="#barriers" title="Permanent link">&para;</a></h3>
 <p>On gfx1250 a barrier is split into <code>s_barrier_signal</code>, which does not block and
 waits for no memory counter, and <code>s_barrier_wait</code>, which blocks until the
