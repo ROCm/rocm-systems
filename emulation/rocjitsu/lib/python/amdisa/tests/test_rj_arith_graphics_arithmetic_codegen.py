@@ -34,7 +34,7 @@ def context(arch, name, dst, src, *, is_vop3=False, enc_name=""):
 @pytest.mark.parametrize(
     'arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4', 'cdna5']
 )
-def test_mullit_loose_policy_and_modifiers(arch):
+def test_mullit_policy_and_modifiers(arch):
     assert 'V_MULLIT_F32' in FLOAT_NAMES
     body = gen_mullit(
         context(arch, 'V_MULLIT_F32', ['d'], ['a', 'b', 'c'], is_vop3=True)
