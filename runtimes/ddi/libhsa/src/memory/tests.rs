@@ -8,6 +8,44 @@ use super::*;
 use crate::platform::{AisOperation, ais_transfer};
 
 #[test]
+fn uncached_signal_batches_preserve_placement_and_flush_policy() {
+    assert_eq!(
+        SignalBatchPool::System.allocation(AMD_SIGNAL_UNCACHED),
+        (0, MemoryKind::System, false)
+    );
+    for extended in [false, true] {
+        let pool = SignalBatchPool::Device {
+            index: 2,
+            extended,
+            flush: true,
+        };
+        let (index, kind, flush) = pool.allocation(AMD_SIGNAL_UNCACHED | AMD_SIGNAL_AMD_GPU_ONLY);
+        assert_eq!(index, 2);
+        assert!(flush);
+        assert_eq!(
+            kind,
+            MemoryKind::DeviceLocal {
+                host_visible: true,
+                coherent: true,
+                extended_coherent: false,
+                uncached: true,
+                contiguous: false,
+            }
+        );
+        assert_eq!(
+            pool.allocation(0).1,
+            MemoryKind::DeviceLocal {
+                host_visible: true,
+                coherent: extended,
+                extended_coherent: extended,
+                uncached: false,
+                contiguous: false,
+            }
+        );
+    }
+}
+
+#[test]
 /// Verifies that execute access permission matches the native bitmask.
 fn execute_access_permission_matches_the_native_bitmask() {
     assert_eq!(ACCESS_PERMISSION_EX, DeviceAccess::EXECUTE.bits());

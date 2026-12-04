@@ -809,6 +809,21 @@ unsafe fn resolve_rect_batch(
     ))
 }
 
+/// Linear broadcast fans out through SDMA. Its destination count is limited
+/// by the descriptor's 16-bit entry count whenever the source supports SDMA.
+pub(crate) fn broadcast_limit(runtime: &HsaSession, index: usize) -> u32 {
+    if runtime.config.sdma_enabled
+        && runtime.agents.gpus[index]
+            .device
+            .gpu()
+            .is_ok_and(|gpu| gpu.supports_linear_copy())
+    {
+        u32::from(u16::MAX)
+    } else {
+        0
+    }
+}
+
 #[allow(unsafe_code)]
 /// Prepares batch copy before publication or execution.
 pub(crate) unsafe fn prepare_batch_copy(
@@ -851,8 +866,14 @@ pub(crate) unsafe fn prepare_batch_copy(
         {
             return Err(INVALID_ARGUMENT);
         }
-        if op.operation == 1 && runtime.agents.gpu_index(op.source_agent).is_none() {
-            return Err(INVALID_AGENT);
+        if op.operation == 1 {
+            let index = runtime
+                .agents
+                .gpu_index(op.source_agent)
+                .ok_or(INVALID_AGENT)?;
+            if broadcast_limit(runtime, index) == 0 {
+                return Err(INVALID_ARGUMENT);
+            }
         }
         // SAFETY: Each operation selects the documented scalar or array union
         // members. All array values are copied before the caller returns.

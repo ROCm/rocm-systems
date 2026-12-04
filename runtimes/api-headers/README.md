@@ -40,8 +40,10 @@ path, which points to the shared `uapi/linux/drm` location.
 It is copied verbatim from the Linux revision above; refresh it from that
 upstream file so the per-queue reset and CAP2 definitions remain in sync.
 
-The HSA headers and Rust `ddi/libhsa` provider expose AMD extension revision
-1.39, including rectangular batches and managed SVM pointer classification.
+The HSA headers and [Rust HSA provider](../ddi/libhsa/README.md) expose AMD
+extension revision 1.41, including rectangular batches, managed SVM pointer
+classification, the `HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS` query and
+the `HSA_AMD_SIGNAL_UNCACHED` flag for device-pool signal batches.
 The loader 1.04 table includes caller-owned executable destinations, and the
 image table includes sampler v3. Builds inside this repository check the HSA
 mirrors against their primary files.
