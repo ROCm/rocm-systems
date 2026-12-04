@@ -8221,10 +8221,18 @@ class CodeGenerator:
             # instruction reaches L2 (BUFFER_GL2_INV / BUFFER_WBL2 do).
             if inst.name in ('BUFFER_GL0_INV', 'BUFFER_GL1_INV', 'S_GL1_INV'):
                 return '  wf.cu().l1_vector().invalidate_all();'
-            # SCOPE (0=CU, 1=SE, 2=DEV, 3=SYS) bounds the invalidated levels;
-            # L2 is only below device scope, and invalidate_for_scope skips
-            # device scope when every CU shares a single L2.
             if inst.name == 'GLOBAL_INV':
+                # RDNA4 Table 16 makes CU a no-op. SE and DEV invalidate
+                # the CU cache. Only SYS reaches L2.
+                if self.isa_spec.arch_name.lower() == 'rdna4':
+                    return (
+                        '  if (inst_.scope == 0) return;\n'
+                        '  wf.cu().l1_vector().invalidate_all();\n'
+                        '  if (inst_.scope != 3) return;\n'
+                        '  if (auto *l2 = wf.cu().l2())\n'
+                        '    l2->flush_all();'
+                    )
+                # On CDNA5, DEV also reaches L2 when the device has peer L2s.
                 return (
                     '  wf.cu().l1_vector().invalidate_all();\n'
                     '  if (inst_.scope < 2) return;\n'

@@ -463,7 +463,7 @@ public:
   /// correct for a global flush. Retained only for call-site signature symmetry.
   VmAccessOutcome flush_all(uint32_t vmid = 0);
 
-  /// @brief GFX12 GLOBAL_INV at device (false) or system (true) scope.
+  /// @brief CDNA5 GLOBAL_INV at device (false) or system (true) scope.
   /// @details A device-scope acquire leaves an L2 shared by every CU alone;
   /// otherwise the whole L2 is written back and discarded.
   VmAccessOutcome invalidate_for_scope(bool system_scope);

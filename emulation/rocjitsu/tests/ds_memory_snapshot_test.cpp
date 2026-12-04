@@ -712,7 +712,15 @@ uint32_t reload_after_invalidate(rocjitsu::IsaFamily arch, bool multiple_l2, Loa
   if (const auto words = invalidate_words()) {
     EXPECT_NE(fx.issue_encoded(*words), nullptr);
   }
-  return load();
+  const uint32_t value = load();
+  if (value == 41u) {
+    // An L1 hit would hide an unintended L2 invalidation at CU scope.
+    uint32_t cached = 0;
+    EXPECT_EQ(fx.l2.read(address, reinterpret_cast<uint8_t *>(&cached), sizeof(cached), Mtype::RW),
+              VmAccessOutcome::Complete);
+    EXPECT_EQ(cached, l2_value);
+  }
+  return value;
 }
 
 TEST(DsMemorySnapshot, Rdna3CacheInvalidatesKeepL2) {
@@ -734,18 +742,21 @@ TEST(DsMemorySnapshot, Rdna3CacheInvalidatesKeepL2) {
   }
 }
 
-// GFX12 GLOBAL_INV: SCOPE_CU and SCOPE_SE leave L2 alone; SCOPE_DEV discards a
-// per-XCD L2 only when a peer L2 exists; SCOPE_SYS always discards it.
+// RDNA4 Table 16 leaves both caches alone at CU scope and reaches L2 only
+// at SYS scope. CDNA5 also reaches a per-XCD L2 at DEV scope.
 TEST(DsMemorySnapshot, Gfx12GlobalInvalidateScopesMatchL2Topology) {
   const auto check = [](rocjitsu::IsaFamily arch, auto load, auto invalidate) {
     for (bool multiple_l2 : {false, true}) {
-      for (uint8_t scope = 0; scope < 4; ++scope) {
-        SCOPED_TRACE(::testing::Message()
-                     << "multiple_l2=" << multiple_l2 << " scope=" << int(scope));
-        const uint32_t expected = scope == 3 || (scope == 2 && multiple_l2) ? 43u : 42u;
+      // Reloaded values in CU, SE, DEV, SYS order.
+      const auto expected = arch == rocjitsu::IsaFamily::Rdna4
+                                ? std::array{41u, 42u, 42u, 43u}
+                                : std::array{42u, 42u, multiple_l2 ? 43u : 42u, 43u};
+      for (uint8_t scope = 0; scope < expected.size(); ++scope) {
+        SCOPED_TRACE(::testing::Message() << "arch=" << int(arch) << " multiple_l2=" << multiple_l2
+                                          << " scope=" << int(scope));
         EXPECT_EQ(reload_after_invalidate(arch, multiple_l2, load,
                                           [&] { return std::optional{invalidate(scope)}; }),
-                  expected);
+                  expected[scope]);
       }
     }
   };
