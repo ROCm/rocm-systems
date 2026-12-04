@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "common/ErrCode.hpp"
+#include "common/IsolatedChildSkip.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "p2p.h"  // ncclIpcRegInfo, for the segment count of a buffer's IPC import
 // p2p.h pulls in RCCL's internal NCCLCHECK, which `return`s; the void tests here use the
@@ -29,6 +30,7 @@
 #undef NCCLCHECK
 #include "StandaloneUtils.hpp"
 #include "register.h"
+#include "nccl_device/host.h"  // ncclGetLsaDevicePointer, ncclGetPeerDevicePointer
 
 namespace RcclUnitTesting
 {
@@ -748,6 +750,71 @@ static void testWindowRegisterSingleRankNonSymTeardown() {
     NCCLCHECK(ncclCommDestroy(comm));
 }
 
+// Names the file a skipping child of Register.WindowRegisterGinOnly writes its reason to.
+static constexpr const char* kGinOnlySkipFileEnv = "RCCL_UT_GIN_ONLY_SKIP_FILE";
+
+/**
+ * @brief With ginOnly, NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC, and a GIN-only window next to an
+ *        ordinary one refuses LSA and peer pointer queries. Without it (the control), the second window is ordinary
+ *        and answers them.
+ */
+static void testWindowRegisterGinOnly(bool ginOnly) {
+    // A skip in this isolated child scores as a pass, so hand it to the parent instead.
+    if (!hasGpuAvailable()) {
+        SkipOrHandToParent(kGinOnlySkipFileEnv, "This test requires at least 1 GPU device.");
+        return;
+    }
+    // Registering hangs on GPUs without VMM (see testWindowRegisterSingleRankNonSymTeardown).
+    if (!deviceSupportsCuMemVmm(0)) {
+        SkipOrHandToParent(kGinOnlySkipFileEnv, "Window registration requires cuMem VMM support; skipping on this GPU.");
+        return;
+    }
+
+    HIPCALL(hipSetDevice(0));
+
+    ncclComm_t comm;
+    ASSERT_EQ(ncclSuccess, initSingleRankComm(&comm));
+
+    const size_t bufferSize = NCCL_WIN_REQUIRED_ALIGNMENT;
+    void* bufs[2] = {nullptr, nullptr};
+    ncclWindow_t wins[2] = {nullptr, nullptr};
+    for (void*& buf : bufs) {
+        ASSERT_EQ(ncclSuccess, ncclMemAlloc(&buf, bufferSize));
+    }
+
+    if (ginOnly) {
+        EXPECT_EQ(ncclInvalidArgument, ncclCommWindowRegister(comm, bufs[1], bufferSize, &wins[1],
+                                                              NCCL_WIN_COLL_SYMMETRIC | NCCL_WIN_GIN_ONLY));
+        ASSERT_EQ(nullptr, wins[1]);
+    }
+
+    ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, bufs[0], bufferSize, &wins[0], NCCL_WIN_COLL_SYMMETRIC));
+    // NCCL_WIN_ENABLE=0, or a comm without symmetric or host-RMA support, declines registration: success with no
+    // window. That is not what this test checks, so skip rather than fail.
+    if (wins[0] == nullptr) {
+        for (void* buf : bufs) NCCLCHECK(ncclMemFree(buf));
+        NCCLCHECK(ncclCommDestroy(comm));
+        SkipOrHandToParent(kGinOnlySkipFileEnv, "Window registration declined (NCCL_WIN_ENABLE=0 or no symmetric "
+                                                "window support); skipping.");
+        return;
+    }
+    ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, bufs[1], bufferSize, &wins[1],
+                                                  ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT));
+    ASSERT_NE(nullptr, wins[1]);
+
+    void* ptr = nullptr;
+    ASSERT_EQ(ncclSuccess, ncclGetLsaDevicePointer(wins[0], 0, /*lsaRank=*/0, &ptr));
+    const ncclResult_t expected = ginOnly ? ncclInvalidUsage : ncclSuccess;
+    EXPECT_EQ(expected, ncclGetLsaDevicePointer(wins[1], 0, /*lsaRank=*/0, &ptr));
+    EXPECT_EQ(expected, ncclGetPeerDevicePointer(wins[1], 0, /*peer=*/0, &ptr));
+
+    for (int i = 0; i < 2; i++) {
+        EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, wins[i]));
+        NCCLCHECK(ncclMemFree(bufs[i]));
+    }
+    NCCLCHECK(ncclCommDestroy(comm));
+}
+
 //==============================================================================
 // Test configuration helpers
 //==============================================================================
@@ -831,6 +898,27 @@ TEST(Register, P2pIpcSegmentReuse)
     };
     RUN_ISOLATED_TESTS(config("P2pIpcSegmentReuse_MultiSegment", 2),
                        config("P2pIpcSegmentReuse_SingleSegment", 1));
+}
+
+/**
+ * @brief NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC and its windows refuse LSA and peer pointer
+ *        queries; the control registers without the flag
+ */
+TEST(Register, WindowRegisterGinOnly)
+{
+    const std::string skipFile = "/tmp/rccl_ut_gin_only_skip_" + std::to_string(getpid());
+    std::remove(skipFile.c_str());
+    auto config = [&skipFile](const char* name, bool ginOnly) {
+        return ProcessIsolatedTestRunner::TestConfig(name, [ginOnly]() { testWindowRegisterGinOnly(ginOnly); })
+            .setVariable("NCCL_CUMEM_ENABLE", "1")
+            .setVariable(kGinOnlySkipFileEnv, skipFile);
+    };
+    RUN_ISOLATED_TESTS(config("WindowRegisterGinOnly", true),
+                       config("WindowRegisterAllCapabilities", false));
+    const std::string reason = TakeHandedSkip(skipFile);
+    if (!reason.empty()) {
+        GTEST_SKIP() << reason;
+    }
 }
 
 } // namespace RcclUnitTesting

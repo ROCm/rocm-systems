@@ -67,12 +67,56 @@ VirtualMachine::VirtualMachine(std::vector<std::unique_ptr<SoC>> socs,
 }
 
 VirtualMachine::~VirtualMachine() {
+  for (SoC *soc : socs_) {
+    soc->mark_statistics_incomplete_if_pending();
+  }
   // Drain frontend-owned processes, queues, and debugger state before the core
   // queue services close their registries and detach command processors.
   driver_.reset();
   for (SoC *soc : socs_) {
     soc->release_vm_resources();
   }
+  finish_statistics();
+}
+
+void VirtualMachine::finish_statistics() {
+  if (statistics_ && !statistics_finished_) {
+    statistics_finished_ = true;
+    for (uint32_t index = 0; index < socs_.size(); ++index) {
+      for (amdgpu::Xcd *xcd : socs_[index]->xcds()) {
+        amdgpu::L2Cache *cache = xcd->l2_cache();
+        if (!cache)
+          continue;
+        auto scope = statistics_->value.scope(cache->full_path(), index);
+        if (!scope)
+          continue;
+        if (auto counter = scope->value.counter(
+                "cache.backing_read_attempts", "operations",
+                "Existing L2 backing-read transaction attempts, including failed attempts"))
+          counter->value.add(cache->backing_read_transactions());
+        if (auto counter = scope->value.counter(
+                "cache.backing_write_attempts", "operations",
+                "Existing L2 backing-write transaction attempts, including failed attempts"))
+          counter->value.add(cache->backing_write_transactions());
+      }
+    }
+    statistics_->value.finish();
+  }
+}
+
+util::Result VirtualMachine::initialize_statistics(const StatisticsConfig &config, std::string node,
+                                                   simdojo::ExecMode mode,
+                                                   util::DiagnosticEmitter emit_error) {
+  auto session = StatisticsSession::create(
+      config, std::move(node), mode == simdojo::ExecMode::FUNCTIONAL ? "functional" : "clocked",
+      emit_error);
+  if (session.failed())
+    return util::Result::failure();
+  statistics_ = std::move(session).value();
+  statistics_finished_ = false;
+  for (uint32_t index = 0; index < socs_.size(); ++index)
+    socs_[index]->set_statistics(statistics_, index);
+  return util::Result::success();
 }
 
 util::Result VirtualMachine::install_peer_routes(config::SystemPeerRouteProjection routes,

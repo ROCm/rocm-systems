@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/stats/compute_statistics.h"
 #include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
 #include "rocjitsu/vm/amdgpu/decoded_instruction_cache.h"
@@ -79,7 +80,6 @@ struct ShaderApertures {
 /// @brief Reporting policy for pending memory-result register accesses.
 enum class MemoryWaitDiagnostics { Off, Warn };
 
-class CommandProcessor;
 class AsyncInstructionWindow;
 class MmaAdmissionCache;
 struct AsyncInstructionWindowStorage;
@@ -599,8 +599,61 @@ public:
   }
   bool debug_active() const { return debug_active_.load(std::memory_order_relaxed); }
 
-  /// @brief Set the command processor for WG completion notification.
-  void set_command_processor(CommandProcessor *cp) { cp_ = cp; }
+  /// One workgroup whose last wave retired on this CU.
+  struct RetiredWorkgroup {
+    uint32_t dispatch_id;
+    uint32_t workgroup_id;
+  };
+  using RetirementHandler = std::function<void(std::span<const RetiredWorkgroup>)>;
+  /// Bind before execution. Retirement is delivered after releasing the wave-state lock.
+  void set_retirement_handler(RetirementHandler handler) { retire_ = std::move(handler); }
+  /// The queue scheduler either drives CUs from a worker pool or retries on this event.
+  void set_dispatch_driver(bool workers, simdojo::Event &retry) {
+    dispatch_worker_owned_ = workers;
+    capacity_event_ = workers ? nullptr : &retry;
+    set_pool_driven(workers);
+  }
+
+  struct QueueFaultSink {
+    std::function<void(uint32_t, uint32_t, std::string)> execution_failure;
+    std::function<void(uint32_t, uint32_t, uint64_t, std::optional<VmAccessOutcome>)>
+        dispatch_failure;
+    std::function<bool(uint32_t, uint32_t, uint64_t, bool)> deliver_exception;
+  };
+  /// The waves of a completed round.
+  struct BarrierCompletion {
+    /// Every member the round notified.
+    std::vector<Wavefront *> members;
+    /// The members whose completion bit the round set, so their next wait is
+    /// for this round. A member whose bit was still set by an earlier round
+    /// keeps that round (CDNA5 ISA 5.6.1).
+    std::vector<Wavefront *> armed;
+    /// The members released from a pending s_barrier_wait.
+    std::vector<Wavefront *> woken;
+  };
+  /// The round `generation` of the barrier with `completion_bit`.
+  static BarrierRound barrier_round(uint8_t completion_bit, uint32_t named_barrier_id,
+                                    uint64_t generation);
+  /// Set the completion bit of every member of the workgroup's barrier and
+  /// release the members waiting on it. Plugins are not notified.
+  BarrierCompletion complete_barrier(uint32_t dispatch_id, uint32_t wg_id, uint8_t completion_bit,
+                                     uint64_t generation, uint32_t named_barrier_id = 0);
+  /// Report a completed round: onAmdgpuBarrierResolved() for its members and
+  /// onAmdgpuBarrierRoundCompleted() for its armed members under one plugin
+  /// lock, then onAmdgpuBarrierWaitPassed() for each woken member.
+  static void notify_barrier_complete(ExecutionPluginGroup &plugins, BarrierCompletion &completion,
+                                      const BarrierRound &round);
+
+  struct ClusterOperations {
+    std::function<bool(Wavefront &, int32_t)> signal;
+    std::function<uint32_t(const Wavefront &, int32_t, uint32_t)> state;
+    std::function<bool(const Wavefront &, int32_t)> valid;
+    std::function<std::vector<ClusterLdsTarget>(uint32_t, uint32_t, uint32_t)> lds_targets;
+  };
+  void set_queue_fault_sink(const QueueFaultSink *sink) { queue_fault_sink_ = sink; }
+  void set_cluster_operations(const ClusterOperations *cluster) { cluster_ = cluster; }
+  const ClusterOperations *cluster_operations() const { return cluster_; }
+  void set_xcc_id(std::optional<uint32_t> id) { physical_xcc_id_ = id; }
 
   /// @brief Set the device VM service shared by legacy and PCI/VFIO queues.
   void set_gpu_vm(GpuVm *gpu_vm) {
@@ -634,9 +687,6 @@ public:
   set_prepared_atomic_boundary_handler(GlobalMemPipeline::PreparedAtomicBoundaryHandler handler) {
     global_mem_pipeline_.set_prepared_atomic_boundary_handler(std::move(handler));
   }
-
-  /// @brief Return the command processor that owns this CU's dispatch stream.
-  CommandProcessor *command_processor() { return cp_; }
 
   /// @brief Override the cluster LDS multicast backend.
   ///
@@ -752,6 +802,11 @@ public:
   /// No normal wave/workgroup completion or plugin-completion callback is fired.
   void abort_dispatch(uint32_t dispatch_id);
 
+  /// @brief Bind statistics before execution begins with no owned memory instructions.
+  void set_statistics(const stats::ScopeHandle &scope);
+  /// @brief Settle memory instruction accounting after all producers are quiescent.
+  void finish_statistics();
+
   /// @brief Set the execution plugin group (shared ownership).
   /// @details Replacement refreshes resident waves' hot-hook subscriptions but
   /// does not replay dispatch callbacks or migrate or clear wave-local plugin
@@ -833,7 +888,7 @@ public:
   /// @brief Return this CU's physical shader-engine index.
   uint32_t shader_engine_id() const { return shader_engine_id_; }
 
-  /// @brief Return the physical XCC rank, or nullopt without an assigned CP topology.
+  /// @brief Return the physical XCC rank assigned by the device topology.
   std::optional<uint32_t> xcc_id() const;
 
   /// @brief Return the shader engine CU count, or zero when unknown.
@@ -1157,10 +1212,12 @@ public:
         [&] { return defer_queue_exception(nullptr, queue_id, process_id, status); });
   }
 
-  bool has_active_wfs_for_process(uint32_t process_id) const {
+  bool has_active_wfs_for_process(uint32_t process_id,
+                                  std::optional<uint32_t> queue_id = std::nullopt) const {
     std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
     for (const auto &w : wfs_) {
-      if (w && !w->is_halted() && w->process_id() == process_id) {
+      if (w && !w->is_halted() && w->process_id() == process_id &&
+          (!queue_id || w->queue_id() == *queue_id)) {
         return true;
       }
     }
@@ -1533,6 +1590,10 @@ public:
 
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
+  VgprStorage writable_vgpr_storage(const Wavefront &wf, uint32_t reg) {
+    return {reinterpret_cast<uint32_t *>(raw_vgpr_data(reg)), vgpr_storage_lane_count_,
+            wf.shared_vgprs().contains(reg)};
+  }
 
   /// @brief Raw typed view of a single VGPR as the file's @c simdojo::VectorReg.
   /// @details The abstract CU exposes the VGPR file only as a byte pointer
@@ -1611,6 +1672,13 @@ public:
   /// leave the wavefront active; GWS rejection cancels its dispatch.
   util::Result execute_instruction(Instruction *inst, Wavefront &wf,
                                    std::string *failure_detail = nullptr) {
+    WaveStateGuard guard(*this);
+    return execute_instruction_locked(inst, wf, failure_detail);
+  }
+
+private:
+  util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
+                                          std::string *failure_detail) {
     assert(inst->execute && "instruction execution backend is not linked");
     wf.begin_instruction_execution();
     const bool drop_set_vgpr_msb = wf.consume_setreg_vgpr_msb_hazard();
@@ -1666,7 +1734,7 @@ protected:
                              bool retain_failure_for_debugger = true,
                              QueueExceptionDeliveryPolicy delivery_policy =
                                  QueueExceptionDeliveryPolicy::WaitForAcknowledgment) {
-    if (!cp_ || status == 0) {
+    if ((!queue_fault_sink_ && !queue_exception_handler_) || status == 0) {
       return false;
     }
     pending_queue_exceptions_.push_back({queue_id, process_id, status, wave,
@@ -1758,6 +1826,7 @@ protected:
   /// @param wf The issuing wavefront.
   VmAccessOutcome route_memory_inst(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                     uint64_t deferred_gds_sources = 0);
+  void bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst, Wavefront &wf);
   void track_memory_wait(Instruction &inst, Wavefront &wf, uint64_t *deferred_gds_sources);
   void lock_gds_sources(const Instruction &inst, Wavefront &wf, uint64_t sequence);
 
@@ -1860,14 +1929,14 @@ protected:
       // Inspect while locked. A later producer holds its own outer guard and
       // will flush its notifications; an ordinary instruction has none to send.
       const bool needs_flush =
-          outermost && (cu_.has_pending_cp_notifications() || notification_flush_hook);
+          outermost && (cu_.has_pending_execution_notifications() || notification_flush_hook);
       lock_.unlock();
       if (outermost) {
         if (notification_flush_hook) {
           notification_flush_hook();
         }
         if (needs_flush) {
-          cu_.flush_cp_notifications();
+          cu_.flush_execution_notifications();
         }
       }
     }
@@ -1879,11 +1948,11 @@ protected:
 
   /// @brief Send command-processor notifications queued under the wave-state lock.
   /// @warning Must be called with that lock released; it takes hw_queue_mutex_.
-  void flush_cp_notifications();
+  void flush_execution_notifications();
 
   /// @brief Whether command-processor notifications are pending.
   /// @details Inspected under @ref wave_state_mutex_.
-  bool has_pending_cp_notifications() const {
+  bool has_pending_execution_notifications() const {
     return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
            !pending_wg_completions_.empty() || pending_capacity_change_ ||
            !pending_execution_failures_.empty();
@@ -1930,8 +1999,8 @@ protected:
   /// belongs to whichever thread currently owns it.
   unsigned wave_state_depth_ = 0;
   /// @brief Workgroups that finished while the wave-state lock was held.
-  /// @details Drained by @ref flush_cp_notifications once the lock is dropped.
-  std::vector<std::pair<uint32_t, uint32_t>> pending_wg_completions_;
+  /// @details Drained by @ref flush_execution_notifications once the lock is dropped.
+  std::vector<RetiredWorkgroup> pending_wg_completions_;
   bool pending_capacity_change_ = false;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;
@@ -1978,6 +2047,7 @@ protected:
   ClusterLdsMulticastEngine *cluster_lds_multicast_engine_ = &default_cluster_lds_multicast_engine_;
   uint32_t next_lds_alloc_ = 0; ///< Next free LDS offset for per-WG allocation.
   std::unordered_set<uint64_t> lds_pinned_clusters_;
+  ComputeStatistics statistics_;
   ScalarMemPipeline scalar_mem_pipeline_;
   GlobalMemPipeline global_mem_pipeline_;
   LocalMemPipeline local_mem_pipeline_;
@@ -2009,7 +2079,12 @@ protected:
   AluExceptionHandler alu_exception_handler_;
   WaveReservationHandler wave_reservation_handler_;
   std::atomic<bool> debug_active_{false};
-  CommandProcessor *cp_ = nullptr;
+  RetirementHandler retire_;
+  simdojo::Event *capacity_event_ = nullptr;
+  bool dispatch_worker_owned_ = false;
+  const QueueFaultSink *queue_fault_sink_ = nullptr;
+  const ClusterOperations *cluster_ = nullptr;
+  std::optional<uint32_t> physical_xcc_id_;
   GpuVm *gpu_vm_ = nullptr;
 
   /// @brief Instruction-fetch access retained for one run of issue: a CU's
@@ -2067,29 +2142,6 @@ protected:
     std::array<BarrierCounter, kMaxNamedBarriers + 1> named{};
     std::array<BarrierCounter, 2> workgroup{};
   };
-  /// The waves of a completed round.
-  struct BarrierCompletion {
-    /// Every member the round notified.
-    std::vector<Wavefront *> members;
-    /// The members whose completion bit the round set, so their next wait is
-    /// for this round. A member whose bit was still set by an earlier round
-    /// keeps that round (CDNA5 ISA 5.6.1).
-    std::vector<Wavefront *> armed;
-    /// The members released from a pending s_barrier_wait.
-    std::vector<Wavefront *> woken;
-  };
-  /// The round `generation` of the barrier with `completion_bit`.
-  static BarrierRound barrier_round(uint8_t completion_bit, uint32_t named_barrier_id,
-                                    uint64_t generation);
-  /// Set the completion bit of every member of the workgroup's barrier and
-  /// release the members waiting on it. Plugins are not notified.
-  BarrierCompletion complete_barrier(uint32_t dispatch_id, uint32_t wg_id, uint8_t completion_bit,
-                                     uint64_t generation, uint32_t named_barrier_id = 0);
-  /// Report a completed round: onAmdgpuBarrierResolved() for its members and
-  /// onAmdgpuBarrierRoundCompleted() for its armed members under one plugin
-  /// lock, then onAmdgpuBarrierWaitPassed() for each woken member.
-  static void notify_barrier_complete(ExecutionPluginGroup &plugins, BarrierCompletion &completion,
-                                      const BarrierRound &round);
   /// Complete the current round of `barrier`, advance its generation and
   /// report the round.
   void finish_barrier_round(BarrierCounter &barrier, uint32_t dispatch_id, uint32_t wg_id,
@@ -2201,7 +2253,6 @@ protected:
     gws_progress_processes_.clear();
   }
 
-  friend class CommandProcessor;
   friend class InstructionComputeUnitView;
   friend class GwsDevice; // Shared GWS store polls only this CU's waiters.
   friend class ::rocjitsu::test::ComputeUnitTestAccess;
@@ -2565,8 +2616,18 @@ public:
 
   /// @brief Write a value to the VGPR file.
   void write_vgpr(uint32_t reg_idx, uint32_t lane, uint32_t val) override {
-    if (reg_idx < vgpr_file_.total_regs() && lane < Isa::WF_SIZE_MAX) {
-      vgpr_file_[reg_idx][lane] = val;
+    if (reg_idx >= vgpr_file_.total_regs() || lane >= Isa::WF_SIZE_MAX) {
+      return;
+    }
+    auto &reg = vgpr_file_[reg_idx];
+    reg[lane] = val;
+    if constexpr (Isa::WF_SIZE_MAX == 64) {
+      if (this->arch() == IsaFamily::Rdna1 || this->arch() == IsaFamily::Rdna2) {
+        const Wavefront *wf = vgpr_owner(reg_idx);
+        if (wf && wf->shared_vgprs().contains(reg_idx)) {
+          reg[lane ^ 32] = val;
+        }
+      }
     }
   }
 

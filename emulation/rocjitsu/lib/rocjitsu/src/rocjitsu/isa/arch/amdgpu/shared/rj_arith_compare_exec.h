@@ -87,6 +87,13 @@ using FloatCompare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *,
                                        const uint32_t *const *, const uint32_t *const *,
                                        uint32_t *);
 
+// Gfx950 constant predicates (F/TRU) read operands when reporting TRAPSTS with DX10_CLAMP == 0.
+inline bool gfx950_constant_compare_reads_inputs(uint64_t flags, bool dx10_clamp) {
+  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  return !dx10_clamp && (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY ||
+                         semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+}
+
 // Report fresh causes separately from sticky state so repeated exceptions still
 // reach trap delivery. A rejected call commits neither its mask nor its causes.
 // Gfx12 observes full EXEC for its signaling policy; older targets may limit

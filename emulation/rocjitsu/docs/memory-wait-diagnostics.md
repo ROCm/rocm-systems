@@ -103,7 +103,8 @@ even when its eagerly computed value disables all vector lanes.
 The shared target model handles CDNA1 through CDNA5 and RDNA1 through RDNA4, including
 RDNA3.5. Each ordered completion class retains the suffix requested by a wait.
 Scalar memory results require a zero wait. A mixed counter can prove an ordered
-result ready only using younger operations in that same completion class. The
+result ready only using younger operations in that same completion class. On gfx1250,
+`global_inv` shares the ordinary load completion order, including with EXEC zero. The
 [counter coverage document](memory-wait-counter-coverage.md) details producer families, multi-counter operations,
 instruction units, and exceptions.
 
@@ -116,6 +117,13 @@ Counter-only operations count, but unordered younger operations
 cannot establish FIFO completion of an older result. RDNA1 and RDNA2 GDS returns form
 their own ordered LGKM class. Scalar-memory results, GDS results on other
 targets, and legacy CDNA FLAT results require a zero wait.
+
+A gfx1250 buffer load with a mismatched resource TYPE returns no data, but
+retains its ordered LOADcnt position for admission and partial waits. Its
+destination remains unchanged and acquires no new register dependency.
+EXEC-zero vector issues retain the counter positions guaranteed on gfx1250 and
+RDNA. CDNA1–4 also retain ordinary VMEM and LDS positions behind pending
+operations; an empty EXEC mask alone does not remove those positions.
 
 Completion dependencies survive ordinary branches and CU scheduling; branches
 implicitly drain XCNT. State is reset when a wave slot is freed and is not serialized
