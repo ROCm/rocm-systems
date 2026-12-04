@@ -781,14 +781,8 @@ def _load_generator() -> ModuleType:
 def _ms_bitfield_layout_problems(fields) -> list:
     """Bit-fields that MSVC rules (_layout_ = 'ms', used from Python 3.14) place differently.
 
-    Before 3.14, Python lets a bit-field join the open storage unit whenever it
-    fits, widening the unit for a wider type, as the C layout clang2py describes
-    does. MSVC rules start a new unit when the type size changes or a bit-field
-    does not fit, and pad each unit to its full size. The check accepts what the
-    generator produces: bit-fields of the unit's own size fill each unit exactly,
-    and no wider bit-field follows that would fit in a widened unit. It is
-    stricter than needed and reads only the declarations, so the answer is the
-    same on every Python version.
+    Accepts only units filled exactly by bit-fields of their own size, as the generator writes them,
+    and reads only the declarations, so the answer is the same on every Python version.
     """
     problems = []
     unit_bits = used = 0

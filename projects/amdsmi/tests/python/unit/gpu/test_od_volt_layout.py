@@ -4,9 +4,7 @@
 
 """Overdrive voltage/frequency decoding (hardware-free).
 
-The library fills the public amdsmi_od_volt_freq_data_t and
-amdsmi_freq_volt_region_t layouts, so the stubs here write the wrapper's own
-classes for those structs.
+The library fills the public structs, so the stubs write the wrapper's own classes for them.
 """
 
 import ctypes

@@ -1,9 +1,8 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// The overdrive getters copy rocm_smi's structs into the public ones a field at a time: rocm_smi's
-// ranges have no reserved words, so its structs are smaller than the public ones. A fake
-// pp_od_clk_voltage drives the real public API here, so no GPU is needed.
+// rocm_smi's overdrive structs lack the public ranges' reserved words, so the getters copy them a
+// field at a time. A fake pp_od_clk_voltage drives the public API here, so no GPU is needed.
 
 #include <gtest/gtest.h>
 
@@ -54,9 +53,8 @@ constexpr char kNavi1xOdClkVoltage[] =
     "VDDC_CURVE_SCLK[2]:     800Mhz       2150Mhz\n"
     "VDDC_CURVE_VOLT[2]:     750mV        1200mV\n";
 
-// A GPU whose only sysfs file is pp_od_clk_voltage, or that has no overdrive at all when given
-// nullptr, registered with RocmSMI and AMDSmiSystem for the life of the object so the public API
-// can reach it.
+// A GPU whose only sysfs file is pp_od_clk_voltage (no file for nullptr), registered with RocmSMI
+// and AMDSmiSystem for the life of the object so the public API can reach it.
 class FakeOverDriveGpu {
  public:
   explicit FakeOverDriveGpu(const char* od_clk_voltage)

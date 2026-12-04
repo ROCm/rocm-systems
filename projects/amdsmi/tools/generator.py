@@ -119,12 +119,8 @@ def insert_layout_ms(full_path_file_name):
 
 
 def unify_bitfield_padding(full_path_file_name):
-    # clang2py types each PADDING bit-field by its own width (c_uint8 for up to
-    # 8 bits) instead of by the storage unit it completes. Python 3.14+ lays out
-    # _layout_ = 'ms' structs with MSVC rules, where a bit-field of a different
-    # size starts a new unit, so such structs grow and later fields move. Give
-    # each padding bit-field the type of the unit it completes. Sizes come from
-    # ctypes, so aliases such as c_ubyte and c_ushort are handled too.
+    # clang2py types a PADDING bit-field by its own width, and Python 3.14+ starts a new storage
+    # unit for each bit-field of a different size under 'ms', so give padding its unit's type.
     bitfield = re.compile(r"^(\s*)\('(\w+)', ctypes\.(c_\w+), (\d+)\),\s*$")
     owner = re.compile(r"^(?:class (\w+)\(|(\w+)\._fields_ = )")
     lines = []
