@@ -483,6 +483,35 @@ bool SdmaQueueScheduler::contains(Handle handle) const {
   return static_cast<bool>(find_locked(handle));
 }
 
+bool SdmaQueueScheduler::has_pending_statistics_work(std::optional<uint32_t> process_id,
+                                                     std::optional<uint32_t> queue_id) const {
+  std::lock_guard lock(mutex_);
+  return std::ranges::any_of(slots_, [&](const Slot &slot) {
+    const std::shared_ptr<QueueRecord> &queue = slot.queue;
+    if (!queue || (process_id && queue->process_id_ != *process_id) ||
+        (queue_id && queue->queue_id_ != *queue_id)) {
+      return false;
+    }
+    // The worker accesses the consumer outside mutex_. Its active flag must
+    // short-circuit the consumer reads below until that service turn finishes.
+    if (queue->service_active_ || queue->terminal_ || queue->retry_pending_) {
+      return true;
+    }
+    uint64_t producer = queue->producer_cursor_;
+    if (queue->host_accessible_) {
+      if (uint64_t *doorbell = host_doorbell_word(queue->doorbell_base_, queue->doorbell_offset_)) {
+        const uint64_t announced =
+            std::atomic_ref<uint64_t>(*doorbell).load(std::memory_order_acquire);
+        if (announced != std::numeric_limits<uint64_t>::max()) {
+          producer = std::max(producer, announced);
+        }
+      }
+    }
+    return queue->ring_consumer_.in_flight() || queue->ring_consumer_.publication_pending() ||
+           producer > queue->ring_consumer_.cursor();
+  });
+}
+
 SdmaPacketDialect SdmaQueueScheduler::packet_dialect() const {
   std::lock_guard lock(mutex_);
   return dialect_;

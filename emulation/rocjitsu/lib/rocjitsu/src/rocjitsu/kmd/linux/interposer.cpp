@@ -296,13 +296,18 @@ std::optional<int> open_proc_maps_snapshot(const char *path, int flags) {
   return snapshot;
 }
 
-/// @brief Connect to the daemon for this invocation's per-PID runtime directory.
-/// @details Connects to <runtime_dir>/daemon.sock. Only when that per-PID
-/// directory does not exist (attach / daemon-only clients that share the
-/// well-known location) does it fall back to rpc_default_socket_path(). The
-/// fallback is gated on dir-absence rather than connect-failure so a daemon-mode
-/// app is never silently cross-connected to an unrelated daemon at the shared
-/// well-known socket if its own daemon's socket is transiently unavailable.
+bool require_selected_daemon() {
+  const char *require_selected = getenv(rocjitsu::kRpcRequireSelectedDaemonEnv);
+  return require_selected && *require_selected && std::string_view(require_selected) != "0";
+}
+
+/// @brief Connect to the daemon for this invocation's resolved runtime directory.
+/// @details Connects to <runtime_dir>/daemon.sock. Only when that directory does
+/// not exist (legacy attach / daemon-only clients that share the well-known
+/// location) does it fall back to rpc_default_socket_path(). The fallback is
+/// gated on dir-absence rather than connect-failure so a daemon-mode app is
+/// never silently cross-connected to an unrelated daemon at the shared well-known
+/// socket if its own daemon's socket is transiently unavailable.
 int connect_to_daemon(const std::string &runtime_dir) {
   int sock = try_connect(runtime_dir + "/daemon.sock");
   if (sock >= 0) {
@@ -323,7 +328,7 @@ int connect_to_daemon(const std::string &runtime_dir) {
   // cross-connected to an unrelated daemon at the shared socket.
   const bool dir_absent = rocjitsu::libc_passthrough().access(runtime_dir.c_str(), F_OK) != 0 &&
                           (errno == ENOENT || errno == ENOTDIR);
-  if (dir_absent) {
+  if (dir_absent && !require_selected_daemon()) {
     return try_connect(rocjitsu::rpc_default_socket_path());
   }
   errno = connect_errno;
@@ -539,8 +544,11 @@ public:
     // Prefer the dir the launcher exported before execvp: every descendant
     // (including grandchildren spawned through wrappers like ctest, whose PID
     // differs from the launcher's) inherits the exact directory holding
-    // config_path/daemon.sock. Fall back to this process's PID-scoped default for
-    // attach mode, where no launcher set the variable.
+    // config_path/daemon.sock. Attach mode uses the same variable to name the
+    // selected daemon runtime directory and sets ROCJITSU_REQUIRE_SELECTED_DAEMON
+    // so that selection cannot fall back to the default daemon after validation.
+    // Fall back to this process's PID-scoped default only when no launcher set the
+    // variable.
     // Assigned before resolve() (which flips real().ready() true, the gate every
     // interposed entry point checks) so no reader can observe an empty value.
     // Treat an unset OR empty $ROCJITSU_INVOCATION_DIR as "no launcher dir": an
@@ -749,7 +757,8 @@ public:
   /// @details As an LD_PRELOAD library, librocjitsu.so can be finalized before HIP
   /// and ROCR. If they still hold app-facing KFD descriptors, this request stays
   /// pending and the VM is kept alive; their later close paths complete it. If the
-  /// simulator is already idle, this tears the VM down now.
+  /// simulator is already idle, this tears the VM down now unless statistics
+  /// export still needs the exit status from finish_local_statistics().
   void request_local_vm_shutdown() {
     retry_failed_local_vms();
     // Declared before the lock so it is destroyed AFTER the lock is dropped; see
@@ -760,6 +769,40 @@ public:
       shutdown_requested_ = true;
       doomed = shutdown_local_vm_if_idle_locked();
     }
+  }
+
+  /// @brief Finish local statistics after the application and runtime finalizers.
+  /// @details Runtime finalizers can submit a final barrier, so the early DSO
+  /// shutdown request must leave the engine running while client references
+  /// remain. This process-exit callback runs after those finalizers, closes any
+  /// leaked clients, and joins every statistics producer before exporting.
+  void finish_local_statistics(int exit_status) {
+    // The main thread's fallback TLS caches may already have been destroyed.
+    const rocjitsu::amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
+    const SimulatedKfd::ScopedIngressCache ingress_cache;
+    const rocjitsu::amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
+    std::shared_ptr<rj_vm_t> vm;
+    std::optional<pthread_t> thread;
+    {
+      std::lock_guard lock(init_mutex_);
+      if (!local_vm_ || !local_vm_->vm->statistics())
+        return;
+      shutdown_requested_ = true;
+      vm = local_vm_;
+      thread = std::exchange(local_vm_thread_, std::nullopt);
+    }
+    if (exit_status != 0)
+      vm->vm->statistics()->value.mark_incomplete();
+    rocjitsu::request_vm_shutdown(vm.get(), "local process shutdown");
+    if (thread)
+      pthread_join(*thread, nullptr);
+    if (rj_vm_close_all_devices(vm.get()) != ROCJITSU_STATUS_SUCCESS)
+      vm->vm->statistics()->value.mark_incomplete();
+    for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
+      vm->vm->soc(gpu)->mark_statistics_incomplete_if_pending();
+      vm->vm->soc(gpu)->release_vm_resources();
+    }
+    vm->vm->finish_statistics();
   }
 
   /// @brief Create-if-needed and open the local backend as ONE atomic operation.
@@ -2617,7 +2660,7 @@ public:
           }
           assert_not_engine_thread();
           if (local_vm_thread_) {
-            rj_vm_request_exit(vm, "interposer VM destruction");
+            rocjitsu::request_vm_shutdown(vm, "interposer VM destruction");
             pthread_join(*local_vm_thread_, nullptr);
             local_vm_thread_.reset();
           }
@@ -4209,7 +4252,9 @@ private:
 
   /// @brief Tear the local backend down iff a shutdown was requested and no
   /// app-facing KFD reference remains. Caller holds init_mutex_.
-  /// @details Two steps, both under init_mutex_, and that is the whole algorithm:
+  /// @details Statistics-enabled VMs remain owned until the late process-exit
+  /// callback can record the actual exit status. Other backends use two steps,
+  /// both under init_mutex_:
   ///
   ///   1. If not idle, return. The DSO finalizer reaches here while HIP/ROCr may
   ///      still hold KFD descriptors; their later closes call back in through
@@ -4230,6 +4275,12 @@ private:
       return doomed;
     }
     if (!local_driver_is_idle_locked()) {
+      return doomed;
+    }
+    // Closing the last device descriptor does not establish successful process
+    // completion. Keep both owners until finish_local_statistics sees the exit
+    // status; returning close_status alone would wait for a still-owned VM.
+    if (local_vm_ && local_vm_->vm->statistics()) {
       return doomed;
     }
 
@@ -4274,7 +4325,7 @@ private:
   /// without joining a thread that no longer exists there.
   std::optional<pthread_t> local_vm_thread_;
   /// @brief Set once the interposer DSO finalizer has requested process-exit
-  /// shutdown; the VM is torn down as soon as it is also idle.
+  /// shutdown; idle teardown waits for the exit status when statistics are enabled.
   bool shutdown_requested_ = false;
   /// @brief Reference count the published driver had before any application
   /// reference existed. Written by publish_local_driver_locked(), read by
@@ -4541,15 +4592,43 @@ private:
 };
 
 // Storage for the singleton is explicitly shut down (rj_interposer_shutdown →
-// request_local_vm_shutdown, which stops and joins the engine once idle) but never
-// destructed. Aligned raw storage keeps interposed libc entry points from reaching
-// a destroyed context during late process teardown, while the phase-aware shutdown
-// still gives the local VM engine thread a bounded, joined lifetime.
+// request_local_vm_shutdown, or finish_local_statistics when export needs the exit
+// status) but never destructed. Aligned raw storage keeps interposed libc entry
+// points from reaching a destroyed context during late process teardown, while
+// shutdown still gives the local VM engine thread a bounded, joined lifetime.
 alignas(16) uint8_t InterposerContext::storage_[sizeof(InterposerContext)];
 InterposerContext &InterposerContext::ctx =
     *reinterpret_cast<InterposerContext *>(InterposerContext::storage_);
 
-__attribute__((constructor)) static void init_interposer() { InterposerContext::init(); }
+__attribute__((constructor)) static void init_interposer() {
+  InterposerContext::init();
+  // The interposer installs process-lifetime callbacks, including signal handlers
+  // and on_exit, which cannot follow a client's dlclose. Retain their code and
+  // state even when a C API client loads the default library with RTLD_LOCAL.
+  // Unloadable embedding builds omit this interposer entirely.
+  Dl_info self{};
+  if (!::dladdr(reinterpret_cast<void *>(&init_interposer), &self)) {
+    util::Logger::warn("cannot locate the interposer for process-exit finalization");
+    return;
+  }
+  void *pinned = ::dlopen(self.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+  if (!pinned) {
+    util::Logger::warn("cannot retain the interposer for process-exit finalization");
+    return;
+  }
+  ::dlclose(pinned);
+  // Startup-loaded DSO constructors run before glibc registers rtld_fini.
+  // on_exit has no DSO association, unlike atexit/__cxa_atexit, so this callback
+  // survives our early DSO finalizer and, for preloaded execution, runs after
+  // HIP/ROCr finalization.
+  if (::on_exit(
+          [](int status, void *) {
+            if (InterposerContext::ctx.owned_by_current_process())
+              InterposerContext::ctx.finish_local_statistics(status);
+          },
+          nullptr) != 0)
+    util::Logger::warn("cannot register local statistics process-exit finalizer");
+}
 
 } // namespace
 
@@ -5228,6 +5307,12 @@ RJ_INTERPOSER_EXPORT int open(const char *path, int flags, ...) {
     // return -1 or a reused non-KFD descriptor.
     if (auto remote = InterposerContext::ctx.get_or_create_remote()) {
       return remote.fd;
+    }
+    if (require_selected_daemon()) {
+      if (errno == 0) {
+        errno = ENODEV;
+      }
+      return -1;
     }
 
     // ONE combined operation under init_mutex_: creating the backend and taking the
