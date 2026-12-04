@@ -34,6 +34,7 @@
 
 #ifdef MPI_TESTS_ENABLED
 
+#include "DdaFabricMPITestFixture.hpp"
 #include "DdaMPITestHelpers.hpp"
 #include "DeviceBufferHelpers.hpp"
 #include "MPIHelpers.hpp"
@@ -90,6 +91,8 @@ constexpr char kAllToAllPullNeedle[] =
     "DDA fabric AllToAll: launching kernel";
 constexpr char kAllToAllPeerPushNeedle[] =
     "DDA fabric AllToAll: launching peer-major push kernel";
+constexpr char kAllToAllPushNeedle[] =
+    "DDA fabric AllToAll: launching push kernel";
 constexpr char kAllToAllTdmPushNeedle[] =
     "DDA fabric AllToAll: launching TDM push kernel";
 constexpr char kAllToAllPeerTdmPushNeedle[] =
@@ -129,8 +132,8 @@ protected:
 
         if(!validateTestPrerequisites(kMinProcessesForMPI))
             GTEST_SKIP() << "Need at least 2 MPI ranks";
-        if(!DdaMPITestHelpers::isGfx1250Device())
-            GTEST_SKIP() << "DDA fabric SIMPLE requires gfx1250";
+        DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(
+            !DdaMPITestHelpers::isGfx1250Device(), "DDA fabric SIMPLE requires gfx1250"));
         if(rcclParamDdaLL128() != 0)
             GTEST_SKIP() << "RCCL_DDA_LL128 was cached as enabled before this fixture; "
                             "launch with RCCL_DDA_LL128=0 to exercise SIMPLE";
@@ -144,8 +147,7 @@ protected:
         bool localSkip = (getActiveCommunicator()->ddaFabricBarrierState == nullptr);
         std::string skipReason =
             mpiCoordinatedSkipReason(localSkip, "DDA fabric path did not initialize");
-        if(!skipReason.empty())
-            GTEST_SKIP() << skipReason;
+        DDA_FABRIC_SKIP_OR_FAIL(skipReason);
     }
 
     void TearDown() override
@@ -502,6 +504,32 @@ protected:
 
 class DdaFabricSimple : public DdaFabricSimpleMPITest
 {};
+
+class DdaFabricAllPeerBlockCap : public DdaFabricSimpleMPITest
+{
+protected:
+    const char* maxBlocksOverride() const override
+    {
+        return "1";
+    }
+};
+
+TEST_F(DdaFabricAllPeerBlockCap, AllToAllVectorPush)
+{
+    DDA_FABRIC_SKIP_OR_FAIL(allToAllSkipReason(1, 1, 0));
+    ASSERT_MPI_EQ(1, getActiveCommunicator()->ddaFabricMaxBlocks);
+    ASSERT_MPI_TRUE(getActiveCommunicator()->ddaFabricMaxBlocks < nRanks_);
+    runAllToAll(kRepeatedIterations, simpleAllToAllCount(), kAllToAllPushNeedle);
+    expectLog("using the all-peer push");
+}
+
+TEST_F(DdaFabricAllPeerBlockCap, AllToAllTdmPush)
+{
+    DDA_FABRIC_SKIP_OR_FAIL(allToAllSkipReason(1, 1, 1));
+    ASSERT_MPI_EQ(1, getActiveCommunicator()->ddaFabricMaxBlocks);
+    ASSERT_MPI_TRUE(getActiveCommunicator()->ddaFabricMaxBlocks < nRanks_);
+    runAllToAll(kRepeatedIterations, simpleAllToAllCount() - 4, kAllToAllTdmPushNeedle);
+}
 
 class DdaFabricBlockCap : public DdaFabricSimpleMPITest
 {

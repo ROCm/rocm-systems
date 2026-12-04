@@ -474,6 +474,7 @@ test_categories:
       - "DdaAlltoAllPeerColumnsMPI.*"
       - "DdaAlltoAllLLBankMPI.*"
       - "DdaFabricBlockCap.*"
+      - "DdaFabricAllPeerBlockCap.*"
       - "DdaFabricBarrierStress.*"
       - "DdaMPI_AllGather.*"
       - "DdaIpcMPI_IndexData.*"
