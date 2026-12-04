@@ -35,8 +35,9 @@ static_assert(sizeof(ncclGinAnvilSdmaRequest) <= sizeof(ncclGinRequest_t),
 
 // The request has room for one queue target, so a request spanning several channels waits on their live targets.
 static constexpr uint64_t kSdmaLiveTarget = ~0ULL;
-// Request peer for "every pooled queue" (splitPoolActive), always with kSdmaLiveTarget.
-static constexpr int kSdmaPoolPeer = -1;
+// Request target for a peer split to (splitPeerMarked): the live targets of its own queues and of the
+// pooled queues its pieces go on (splitHandle).
+static constexpr uint64_t kSdmaSplitTarget = ~0ULL - 1;
 
 NCCL_DEVICE_INLINE bool anvilCtxValid(ncclGinAnvilSdmaGPUContext* rsCtx) {
   return rsCtx != nullptr && loadConst(&rsCtx->layoutMagic) == NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
@@ -152,8 +153,9 @@ NCCL_DEVICE_INLINE ::sdma_anvil::SdmaQueueDeviceHandle* queueHandle(ncclGinAnvil
   return loadConst(handles + peer * numCh + effCh);
 }
 
-// While puts are split (ranks share queues and splitMinBytes != 0), a put to one peer can sit on any
-// pooled queue, so once one has been split (splitPeerMarked) every "queues to this peer" drain covers the pool.
+// While puts are split (ranks share queues and splitMinBytes != 0), a put to one peer can also sit on
+// the pooled queues its pieces go on (splitHandle), so once one has been split (splitPeerMarked)
+// every "queues to this peer" drain covers those too.
 NCCL_DEVICE_INLINE bool splitPoolActive(ncclGinAnvilSdmaGPUContext* rsCtx) {
   return loadConst(&rsCtx->splitSegments) > 1 && loadConst(&rsCtx->splitMinBytes) != 0 &&
          loadConst(&rsCtx->splitSlots) != nullptr && loadConst(&rsCtx->splitPeers) != nullptr &&
@@ -186,12 +188,23 @@ NCCL_DEVICE_INLINE ::sdma_anvil::SdmaQueueDeviceHandle* poolHandle(ncclGinAnvilS
   return loadConst(handles + slot);
 }
 
-NCCL_DEVICE_INLINE void quietPool(ncclGinAnvilSdmaGPUContext* rsCtx) {
-  const int nq = loadConst(&rsCtx->splitQueueCount);
-#pragma unroll 1
-  for (int j = 0; j < nq; ++j) {
-    if (auto* h = poolHandle(rsCtx, j)) ::sdma_anvil::quiet(*h);
+// The pooled queue piece `part` of every split put from this rank to `peer` goes on, from any thread.
+NCCL_DEVICE_INLINE ::sdma_anvil::SdmaQueueDeviceHandle* splitHandle(ncclGinAnvilSdmaGPUContext* rsCtx, int peer,
+                                                                    int part, int* slotOut = nullptr) {
+  const int j = gin_sdma::ginSplitQueueIndex(peer, loadConst(&rsCtx->rank), loadConst(&rsCtx->nRanks),
+                                             loadConst(&rsCtx->splitQueueCount), part);
+  return poolHandle(rsCtx, j, slotOut);
+}
+
+// The peer's own queues are drained separately, so a split queue that is one of them is skipped.
+NCCL_DEVICE_INLINE bool isPeerQueue(ncclGinAnvilSdmaGPUContext* rsCtx, int peer,
+                                    const ::sdma_anvil::SdmaQueueDeviceHandle* h) {
+  auto** handles = (::sdma_anvil::SdmaQueueDeviceHandle**)loadConst(&rsCtx->queueHandles);
+  const int numCh = loadConst(&rsCtx->numChannels);
+  for (int ch = 0; ch < numCh; ++ch) {
+    if (loadConst(handles + peer * numCh + ch) == h) return true;
   }
+  return false;
 }
 
 // The SDMA linear-copy count field is 30 bits (max 1 GiB), and a single fused copy+signal >=256 MiB
@@ -230,9 +243,7 @@ NCCL_DEVICE_INLINE void splitPut(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, ch
 #pragma unroll 1
     for (int round = 0; round < rounds; ++round) {
       int slot = 0;
-      auto* h = (round == myRound && piece.bytes != 0) ?
-                  poolHandle(rsCtx, gin_sdma::ginSplitQueueIndex(peer, rank, nRanks, nq, part), &slot) :
-                  nullptr;
+      auto* h = (round == myRound && piece.bytes != 0) ? splitHandle(rsCtx, peer, part, &slot) : nullptr;
       if (h != nullptr) {
         putSegmented(h, dst + piece.offset, src + piece.offset, piece.bytes);
         markSdmaDirty(rsCtx, slot, /*numCh=*/1, /*effCh=*/0);
@@ -244,7 +255,7 @@ NCCL_DEVICE_INLINE void splitPut(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, ch
   }
   if (tail != 0) {
     int slot = 0;
-    auto* h = poolHandle(rsCtx, gin_sdma::ginSplitQueueIndex(peer, rank, nRanks, nq, 0), &slot);
+    auto* h = splitHandle(rsCtx, peer, 0, &slot);
     if (h != nullptr) {
       const size_t off = opening.offset + opening.bytes - tail;
       putSegmented(h, dst + off, src + off, tail);
@@ -256,8 +267,7 @@ NCCL_DEVICE_INLINE void splitPut(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, ch
 #pragma unroll 1
   for (int part = 0; part < parts; ++part) {
     if (gin_sdma::ginSplitPartAt(bytes, parts, part).bytes == 0) continue;
-    auto* h = poolHandle(rsCtx, gin_sdma::ginSplitQueueIndex(peer, rank, nRanks, nq, part));
-    if (h != nullptr) ::sdma_anvil::quiet(*h);
+    if (auto* h = splitHandle(rsCtx, peer, part)) ::sdma_anvil::quiet(*h);
   }
 }
 
@@ -307,12 +317,8 @@ NCCL_DEVICE_INLINE bool skipFenceBeforeSignal(bool needSdmaQuiet, bool hasSignal
 // reports no strong-signal support, so fenceFlush (quietOwnedSdmaDirtyBits,
 // then coop.sync()) plus a weak signal is the equivalent the barrier contract
 // requires. Once a put to the peer has been split (splitPeerMarked) the queues
-// to it are the whole pool.
+// to it also include the pooled queues its pieces go on, but no other pooled queue.
 NCCL_DEVICE_INLINE void quietPeerQueues(ncclGinAnvilSdmaGPUContext* rsCtx, int peer) {
-  if (splitPoolActive(rsCtx) && splitPeerMarked(rsCtx, peer)) {
-    quietPool(rsCtx);
-    return;
-  }
   auto** handles = (::sdma_anvil::SdmaQueueDeviceHandle**)loadConst(&rsCtx->queueHandles);
   if (handles == nullptr) return;
   int numCh = loadConst(&rsCtx->numChannels);
@@ -320,6 +326,13 @@ NCCL_DEVICE_INLINE void quietPeerQueues(ncclGinAnvilSdmaGPUContext* rsCtx, int p
   for (int ch = 0; ch < numCh; ++ch) {
     auto* h = loadConst(handles + peer * numCh + ch);
     if (h != nullptr) ::sdma_anvil::quiet(*h);
+  }
+  if (!splitPoolActive(rsCtx) || !splitPeerMarked(rsCtx, peer)) return;
+  const int parts = loadConst(&rsCtx->splitSegments);
+#pragma unroll 1
+  for (int part = 0; part < parts; ++part) {
+    auto* h = splitHandle(rsCtx, peer, part);
+    if (h != nullptr && !isPeerQueue(rsCtx, peer, h)) ::sdma_anvil::quiet(*h);
   }
 }
 
@@ -463,14 +476,16 @@ NCCL_DEVICE_INLINE ncclResult_t drainChannels(ncclGinAnvilSdmaGPUContext* rsCtx,
   return ncclSuccess;
 }
 
+// The peer's own queues on every channel, then the pooled queues its split pieces go on.
 template <bool HasTimeout>
-NCCL_DEVICE_INLINE ncclResult_t drainPool(ncclGinAnvilSdmaGPUContext* rsCtx, uint32_t* abortFlag, uint64_t startCycle,
-                                          uint64_t timeoutCycles) {
-  if (!splitPoolActive(rsCtx)) return ncclSuccess;
-  const int nq = loadConst(&rsCtx->splitQueueCount);
-  for (int j = 0; j < nq; ++j) {
-    auto* handle = poolHandle(rsCtx, j);
-    if (handle == nullptr) continue;
+NCCL_DEVICE_INLINE ncclResult_t drainSplitPeer(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, uint32_t* abortFlag,
+                                               uint64_t startCycle, uint64_t timeoutCycles) {
+  ncclResult_t ret = drainChannels<HasTimeout>(rsCtx, peer, ~0u, abortFlag, startCycle, timeoutCycles);
+  if (ret != ncclSuccess || !splitPoolActive(rsCtx)) return ret;
+  const int parts = loadConst(&rsCtx->splitSegments);
+  for (int part = 0; part < parts; ++part) {
+    auto* handle = splitHandle(rsCtx, peer, part);
+    if (handle == nullptr || isPeerQueue(rsCtx, peer, handle)) continue;
     ncclResult_t ret =
       waitFlushed<HasTimeout>(handle, ::sdma_anvil::quietTarget(*handle), abortFlag, startCycle, timeoutCycles);
     if (ret != ncclSuccess) return ret;
@@ -486,8 +501,8 @@ NCCL_DEVICE_INLINE ncclResult_t waitRequest(ncclGinCtx ctx, ncclGinRequest_t& re
   ncclResult_t ret = ncclSuccess;
   if (req.channelMask != 0 && anvilCtxValid(rsCtx)) {
     uint64_t startCycle = HasTimeout ? clock64() : 0;
-    if (req.peer == kSdmaPoolPeer) {
-      ret = drainPool<HasTimeout>(rsCtx, abortFlag, startCycle, timeoutCycles);
+    if (req.target == kSdmaSplitTarget) {
+      ret = drainSplitPeer<HasTimeout>(rsCtx, req.peer, abortFlag, startCycle, timeoutCycles);
     } else if (req.target == kSdmaLiveTarget) {
       ret = drainChannels<HasTimeout>(rsCtx, req.peer, req.channelMask, abortFlag, startCycle, timeoutCycles);
     } else if (auto* handle = channelHandle(rsCtx, req.peer, __builtin_ctz(req.channelMask))) {
@@ -583,8 +598,8 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
           // A fused signal rides the last copy of one queue, so a fused put stays whole.
           const int splitParts = sdmaFusedSignal ? 1 : splitSegmentsFor(rsCtx, bytes);
           if (splitParts > 1) {
-            // A strong signal drains the whole pool below (quietPeerQueues), so only a weak
-            // signal or a counter needs this call's own queues drained here.
+            // A strong signal drains every queue to the peer below (quietPeerQueues), these pieces'
+            // included, so only a weak signal or a counter needs them drained here.
             splitPut(rsCtx, peer, static_cast<char*>(dstAddr), static_cast<char*>(srcAddr), bytes, splitParts,
                      (hasSignal || hasCounter) && !strongSignal);
           } else {
@@ -885,9 +900,8 @@ struct ncclGinApi_FlushAsync<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
       // A split put to this peer marked the pooled queues it used, not the peer's bit.
       if (nccl::gin::anvil::detail::splitPoolActive(rsCtx) && nccl::gin::anvil::detail::splitPeerMarked(rsCtx, peer)) {
         if (dirty != 0) {
-          request->peer = nccl::gin::anvil::detail::kSdmaPoolPeer;
           request->channelMask = 1;
-          request->target = kSdmaLiveTarget;
+          request->target = nccl::gin::anvil::detail::kSdmaSplitTarget;
         }
         return;
       }

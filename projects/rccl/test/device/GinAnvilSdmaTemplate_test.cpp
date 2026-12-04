@@ -2230,6 +2230,15 @@ struct SplitEnv {
     slots.copyFrom(std::vector<int>{0, 2, 3});
   }
 
+  // Two pieces per split put, so a peer's pieces use two of the three queues, as they use 3 of 12 on
+  // 4P16G: peer 2's go on queues 11 and 12, and peer 3's on 12 and 10. Slot 3 moves to queue 11, so
+  // peer 3's own queue is not one of its pieces'.
+  void useTwoSegments() {
+    row.copyFrom(std::vector<sdma_anvil::SdmaQueueDeviceHandle*>{q.ptr, q.ptr + 1, q.ptr + 2, q.ptr + 1});
+    host.ctx.splitSegments = 2;
+    h.upload(host);
+  }
+
   unsigned long long polls(int index) {
     sdma_anvil::SdmaQueueDeviceHandle handle{};
     HIP_EXPECT(hipMemcpy(&handle, q.ptr + index, sizeof(handle), hipMemcpyDeviceToHost));
@@ -2368,23 +2377,24 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitCounterDrainsItsQueuesFirst) {
   EXPECT_EQ(readThreadfenceCount(), 1ULL);
 }
 
-// A strong signal orders every earlier put to the peer, which may sit on any pooled queue, so it
-// drains the whole pool once instead of the pieces' queues.
-TEST_F(GinAnvilSdmaTemplateTest, Put_SplitStrongSignalDrainsThePool) {
+// A strong signal orders every earlier put to the peer, split or not, so it drains the peer's own
+// queue (10) and then its pieces' queues once each, instead of only this put's.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitStrongSignalDrainsThePeersQueues) {
   SplitEnv env;
   const sdma_anvil::SdmaStubLog log = recordSplitPut(env, 3, kSplitBytes, SplitSignal::kStrong);
   ASSERT_EQ(log.count, 6U);
+  const int tags[3] = {10, 12, 11};
   for (unsigned i = 0; i < 3; ++i) {
     EXPECT_EQ(log.calls[3 + i].op, sdma_anvil::kSdmaStubQuiet) << i;
-    EXPECT_EQ(log.calls[3 + i].tag, 10 + static_cast<int>(i)) << i;
+    EXPECT_EQ(log.calls[3 + i].tag, tags[i]) << i;
   }
   EXPECT_EQ(env.signals.copyTo()[0], 1ULL);
 }
 
-// The pool drain waits on every queue, including other peers' copies, so a strong signal takes it
-// only once a put to that peer has been split. Before that, and for peers never split to, it drains
-// the peer's own queue as on a layout that does not share queues.
-TEST_F(GinAnvilSdmaTemplateTest, Put_StrongSignalDrainsThePoolOnlyAfterASplitToThePeer) {
+// The pieces' queues carry other peers' copies too, so a strong signal waits on them only once a
+// put to that peer has been split. Before that, and for peers never split to, it drains the peer's
+// own queue as on a layout that does not share queues.
+TEST_F(GinAnvilSdmaTemplateTest, Put_StrongSignalDrainsTheSplitQueuesOnlyAfterASplitToThePeer) {
   SplitEnv env;
   sdma_anvil::SdmaStubLog log = recordSplitPut(env, 3, kPiece, SplitSignal::kStrong);
   ASSERT_EQ(log.count, 2U) << "before any split";
@@ -2398,9 +2408,10 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_StrongSignalDrainsThePoolOnlyAfterASplitToT
 
   log = recordSplitPut(env, 3, kPiece, SplitSignal::kStrong);
   ASSERT_EQ(log.count, 4U) << "after a split to peer 3";
+  const int tags[3] = {10, 12, 11};
   for (unsigned i = 1; i < 4; ++i) {
     EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubQuiet) << i;
-    EXPECT_EQ(log.calls[i].tag, 9 + static_cast<int>(i)) << i;
+    EXPECT_EQ(log.calls[i].tag, tags[i - 1]) << i;
   }
 
   log = recordSplitPut(env, 2, kPiece, SplitSignal::kStrong);
@@ -2408,6 +2419,31 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_StrongSignalDrainsThePoolOnlyAfterASplitToT
   EXPECT_EQ(log.calls[1].op, sdma_anvil::kSdmaStubQuiet);
   EXPECT_EQ(log.calls[1].tag, 12) << "peer 2's own queue";
   EXPECT_EQ(env.signals.copyTo()[0], 3ULL);
+}
+
+// With two pieces per put, a strong signal to a peer split to leaves alone the queue its pieces
+// never use: peer 2 drains its own queue (12, also a piece's) and 11, not 10. Peer 3's own queue
+// (11) is not a piece's, and is drained too.
+TEST_F(GinAnvilSdmaTemplateTest, Put_StrongSignalToASplitPeerSkipsQueuesItsPiecesDoNotUse) {
+  const struct {
+    int peer;
+    std::vector<int> quiets;
+  } cases[] = {{2, {12, 11}}, {3, {11, 12, 10}}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(::testing::Message() << "peer " << c.peer);
+    SplitEnv env;
+    env.useTwoSegments();
+    env.splitPeers.upload(1ULL << c.peer);
+    const sdma_anvil::SdmaStubLog log = recordSplitPut(env, c.peer, kPiece, SplitSignal::kStrong);
+    ASSERT_EQ(log.count, 1 + c.quiets.size());
+    EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubPut);
+    EXPECT_EQ(log.calls[0].tag, c.quiets[0]) << "the peer's own queue";
+    for (unsigned i = 0; i < c.quiets.size(); ++i) {
+      EXPECT_EQ(log.calls[1 + i].op, sdma_anvil::kSdmaStubQuiet) << i;
+      EXPECT_EQ(log.calls[1 + i].tag, c.quiets[i]) << i;
+    }
+    EXPECT_EQ(env.signals.copyTo()[0], 1ULL);
+  }
 }
 
 // Under splitMinBytes, or with splitting off (0), a put stays whole on the peer's own queue and
@@ -2536,9 +2572,10 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitStaggeredPiecesReassembleThePut) {
   }
 }
 
-// Once a put to the peer has been split, FlushAsync asks Wait to drain every pooled queue (each once,
-// though two slots share queue 10), since the split put marked the pool's bits, not the peer's.
-TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPoolRequestDrainsEveryPooledQueue) {
+// Once a put to the peer has been split, FlushAsync asks Wait to drain the peer's own queue and its
+// pieces' queues, here all three, each once though peer 3's own queue 10 is also a piece's. The split
+// put marked those queues' bits, not the peer's.
+TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPeerRequestDrainsThePeersQueues) {
   SplitEnv env;
   env.splitPeers.upload(1ULL << 3);
   DeviceBuffer<ncclGinRequest_t> d_req(1);
@@ -2551,12 +2588,36 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPoolRequestDrainsEveryPooledQue
   kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
   syncAndCheck();
   const ncclGinAnvilSdmaRequest req = readRequest(d_req);
-  EXPECT_EQ(req.peer, nccl::gin::anvil::detail::kSdmaPoolPeer);
+  EXPECT_EQ(req.peer, 3);
   EXPECT_NE(req.channelMask, 0u);
-  EXPECT_EQ(req.target, nccl::gin::anvil::detail::kSdmaLiveTarget);
+  EXPECT_EQ(req.target, nccl::gin::anvil::detail::kSdmaSplitTarget);
   kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
   syncAndCheck();
   for (int i = 0; i < 3; ++i) EXPECT_EQ(env.polls(i), 1ULL) << "queue " << 10 + i;
+}
+
+// With two pieces per put, Wait leaves alone the queue a split peer's pieces never use: peer 2
+// waits on 12 (its own) and 11, peer 3 on 11 (its own, not a piece's), 12 and 10.
+TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPeerSkipsQueuesItsPiecesDoNotUse) {
+  const struct {
+    int peer;
+    unsigned long long polls[3];
+  } cases[] = {{2, {0, 1, 1}}, {3, {1, 1, 1}}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(::testing::Message() << "peer " << c.peer);
+    SplitEnv env;
+    env.useTwoSegments();
+    env.splitPeers.upload(1ULL << c.peer);
+    env.dirty.upload(1ULL << 0);
+    DeviceBuffer<ncclGinRequest_t> d_req(1);
+    d_req.zero();
+    kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, c.peer);
+    syncAndCheck();
+    EXPECT_EQ(readRequest(d_req).target, nccl::gin::anvil::detail::kSdmaSplitTarget);
+    kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
+    syncAndCheck();
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(env.polls(i), c.polls[i]) << "queue " << 10 + i;
+  }
 }
 
 // A peer never split to keeps the per-peer request: its own dirty bit, its own queue. Peer 3 (slot 3)
@@ -2585,7 +2646,7 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_UnsplitPeerWaitsOnItsOwnQueue) {
 }
 
 // A rank without a queue moves the pool off the identity (ginAnvilPlanSplitPut). Pieces post to
-// handles[slot] and mark bit slot, and each pool drain reaches every queue through its slot.
+// handles[slot] and mark bit slot, and each drain reaches the pieces' queues through their slots.
 TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsAndDrainsThroughEachQueuesSlot) {
   for (const SplitSignal signal : {SplitSignal::kNone, SplitSignal::kStrong}) {
     SCOPED_TRACE(::testing::Message() << (signal == SplitSignal::kStrong ? "strong signal" : "no signal"));
@@ -2597,9 +2658,10 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsAndDrainsThroughEachQueuesSlot) {
     const int tags[3] = {12, 10, 11};
     for (unsigned i = 0; i < 3; ++i) expectPiece(log, i, env, tags[i]);
     EXPECT_EQ(env.dirty.download(), 0b1101ULL);
+    // Peer 3's own queue (slot 3, queue 12) first, then its pieces' other two.
     for (unsigned i = 3; i < log.count; ++i) {
       EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubQuiet) << i;
-      EXPECT_EQ(log.calls[i].tag, 10 + static_cast<int>(i - 3)) << i;
+      EXPECT_EQ(log.calls[i].tag, tags[i - 3]) << i;
     }
   }
 
@@ -2611,7 +2673,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsAndDrainsThroughEachQueuesSlot) {
   d_req.zero();
   kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/2);
   syncAndCheck();
-  EXPECT_EQ(readRequest(d_req).peer, nccl::gin::anvil::detail::kSdmaPoolPeer);
+  EXPECT_EQ(readRequest(d_req).target, nccl::gin::anvil::detail::kSdmaSplitTarget);
   kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
   syncAndCheck();
   for (int i = 0; i < 3; ++i) EXPECT_EQ(env.polls(i), 1ULL) << "queue " << 10 + i;
