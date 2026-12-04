@@ -83,7 +83,7 @@ export NCCL_NET=OdinLink_TB5
 | `ODL_TB5_PROFILE` | off | Print periodic TX/RX timing counters |
 | `ODL_TB5_PROFILE_INTERVAL` | `1024` | Ops between profile prints |
 
-Shared-memory stats are published at `/run/odl_tb5/rccl_stats` for the OdinLink daemon.
+Shared-memory stats are published at `/run/odl_tb5/rccl_stats` for the OdinLink daemon. Every plugin process on the host adds to the same counters, and `active` is the number of attached processes. The file must be a regular file owned by the user running the job; otherwise the plugin runs without stats.
 
 ## License
 

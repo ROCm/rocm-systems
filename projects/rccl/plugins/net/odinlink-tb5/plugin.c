@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <time.h>
 #include <pthread.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -316,38 +317,62 @@ static void prof_print_if_needed(const char *reason)
 				     prof_load_u64(&g_prof_rx.test_pending)));
 }
 
+/* Attaches this process to the host-wide stats file that the OdinLink daemon reads. Every plugin process on the host
+ * shares it, so the file is never truncated and is initialised only while its magic is unset, under an exclusive
+ * lock; active counts the attached processes. The open does not follow a symlink, and the file must be a regular,
+ * singly linked file owned by this user, so a directory writable by someone else cannot redirect it. */
+static struct odl_rccl_stats *stats_attach(const char *dir, const char *path, int *fd_out)
+{
+	struct odl_rccl_stats *stats;
+	struct stat st;
+	int fd;
+
+	mkdir(dir, 0755);
+	fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return NULL;
+	if (flock(fd, LOCK_EX) != 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+	    st.st_uid != geteuid() ||
+	    ((size_t)st.st_size < sizeof(*stats) && ftruncate(fd, sizeof(*stats)) != 0)) {
+		close(fd);
+		return NULL;
+	}
+	stats = mmap(NULL, sizeof(*stats), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (stats == MAP_FAILED) {
+		close(fd);
+		return NULL;
+	}
+	if (stats->magic != ODL_RCCL_STATS_MAGIC || stats->version != ODL_RCCL_STATS_VERSION) {
+		memset(stats, 0, sizeof(*stats));
+		stats->version = ODL_RCCL_STATS_VERSION;
+		stats->start_time_ns = mono_ns();
+		__atomic_store_n(&stats->magic, ODL_RCCL_STATS_MAGIC, __ATOMIC_RELEASE);
+	}
+	__atomic_add_fetch(&stats->active, 1, __ATOMIC_RELEASE);
+	flock(fd, LOCK_UN);
+	*fd_out = fd;
+	return stats;
+}
+
+static void stats_detach(struct odl_rccl_stats *stats, int fd)
+{
+	__atomic_sub_fetch(&stats->active, 1, __ATOMIC_RELEASE);
+	munmap(stats, sizeof(*stats));
+	close(fd);
+}
+
 static void stats_init(void)
 {
-	mkdir(ODL_RCCL_STATS_DIR, 0755);
-	g_stats_fd = open(ODL_RCCL_STATS_PATH, O_RDWR | O_CREAT | O_TRUNC, 0644);
-	if (g_stats_fd < 0)
-		return;
-	if (ftruncate(g_stats_fd, sizeof(*g_stats)) < 0) {
-		close(g_stats_fd);
-		g_stats_fd = -1;
-		return;
-	}
-	g_stats = mmap(NULL, sizeof(*g_stats), PROT_READ | PROT_WRITE,
-				MAP_SHARED, g_stats_fd, 0);
-	if (g_stats == MAP_FAILED) {
-		g_stats = NULL;
-		close(g_stats_fd);
-		g_stats_fd = -1;
-		return;
-	}
-	memset(g_stats, 0, sizeof(*g_stats));
-	g_stats->magic = ODL_RCCL_STATS_MAGIC;
-	g_stats->version = ODL_RCCL_STATS_VERSION;
-	g_stats->start_time_ns = mono_ns();
-	__atomic_store_n(&g_stats->active, 1, __ATOMIC_RELEASE);
+	g_stats = stats_attach(ODL_RCCL_STATS_DIR, ODL_RCCL_STATS_PATH, &g_stats_fd);
 }
 
 static void stats_cleanup(void)
 {
 	if (g_stats) {
-		__atomic_store_n(&g_stats->active, 0, __ATOMIC_RELEASE);		munmap(g_stats, sizeof(*g_stats));		g_stats = NULL;	}
-	if (g_stats_fd >= 0) {
-		close(g_stats_fd);		g_stats_fd = -1;	}
+		stats_detach(g_stats, g_stats_fd);
+		g_stats = NULL;
+		g_stats_fd = -1;
+	}
 }
 
 static void stats_tx(int n)
