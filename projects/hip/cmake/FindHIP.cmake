@@ -212,3 +212,6 @@ endmacro()
 macro(HIP_INCLUDE_DIRECTORIES)
     include_directories(${ARGN})
 endmacro()
+
+# CI experiment (no functional change): touch a fan-out project so the
+# multi-arch run resolves changed_projects to projects/hip.
