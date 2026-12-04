@@ -84,7 +84,9 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
   // directory was listed are gone.
   int read_err = 0;
   while (const dirent* dir = readdir(d.get())) {
-    if (dir->d_name[0] == '.') continue;
+    if (dir->d_name[0] == '.') {
+      continue;
+    }
     const amd::smi::UniqueFile fdinfo = amd::smi::OpenFileAt(dirfd(d.get()), dir->d_name);
     if (!fdinfo) {
       const int err = errno;
@@ -108,12 +110,24 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
         has_client = true;
         continue;
       }
-      if (sscanf(l, "pasid: %" SCNu64, &pasid) == 1) continue;
-      if (smi_amdgpu_parse_drm_memory(l, "drm-memory-vram:", &vram)) continue;
-      if (smi_amdgpu_parse_drm_memory(l, "drm-memory-gtt:", &gtt)) continue;
-      if (smi_amdgpu_parse_drm_memory(l, "drm-memory-cpu:", &cpu)) continue;
-      if (sscanf(l, "drm-engine-gfx: %" SCNu64, &gfx) == 1) continue;
-      if (sscanf(l, "drm-engine-enc: %" SCNu64, &enc) == 1) continue;
+      if (sscanf(l, "pasid: %" SCNu64, &pasid) == 1) {
+        continue;
+      }
+      if (smi_amdgpu_parse_drm_memory(l, "drm-memory-vram:", &vram)) {
+        continue;
+      }
+      if (smi_amdgpu_parse_drm_memory(l, "drm-memory-gtt:", &gtt)) {
+        continue;
+      }
+      if (smi_amdgpu_parse_drm_memory(l, "drm-memory-cpu:", &cpu)) {
+        continue;
+      }
+      if (sscanf(l, "drm-engine-gfx: %" SCNu64, &gfx) == 1) {
+        continue;
+      }
+      if (sscanf(l, "drm-engine-enc: %" SCNu64, &enc) == 1) {
+        continue;
+      }
     }
     // getline() returns -1 for a failed read as for the end of the file.
     const int err = ferror(fdinfo.get()) ? (errno != 0 ? errno : EIO) : 0;
@@ -154,7 +168,9 @@ auto smi_amdgpu_fdinfo_shows_gpu(long pid, std::string_view bdf) -> amdsmi_statu
   char* l = nullptr;
   size_t l_size = 0;
   for (const dirent* dir = readdir(d.get()); !is_shown && dir != nullptr; dir = readdir(d.get())) {
-    if (dir->d_name[0] == '.') continue;
+    if (dir->d_name[0] == '.') {
+      continue;
+    }
     const amd::smi::UniqueFile fdinfo = amd::smi::OpenFileAt(dirfd(d.get()), dir->d_name);
     if (!fdinfo) {
       const int err = errno;

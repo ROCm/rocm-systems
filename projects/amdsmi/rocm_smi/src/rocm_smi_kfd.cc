@@ -113,8 +113,12 @@ static GpuCharMajors ReadGpuCharMajors() {
     if (!(fields >> major_num >> name)) {
       continue;
     }
-    if (name == "kfd") majors.kfd = major_num;
-    if (name == "drm") majors.drm = major_num;
+    if (name == "kfd") {
+      majors.kfd = major_num;
+    }
+    if (name == "drm") {
+      majors.drm = major_num;
+    }
   }
   if (majors.kfd == 0 || majors.drm == 0) {
     std::ostringstream ss;
@@ -154,7 +158,9 @@ std::optional<MapsLine> ParseMapsLine(std::string_view line) {
     }
     size_t end = line.find(stop, pos);
     if (end == std::string_view::npos) {
-      if (stop != ' ') return false;
+      if (stop != ' ') {
+        return false;
+      }
       end = line.size();
     }
     const char* last = line.data() + end;
@@ -219,7 +225,9 @@ static int ReadLocalQueueGpus(int proc_fd, const std::vector<FileId>& kfd_files,
   ssize_t len = 0;
   while ((len = getline(&line, &line_size, maps.get())) > 0) {
     std::string_view maps_line(line, static_cast<size_t>(len));
-    if (maps_line.back() == '\n') maps_line.remove_suffix(1);
+    if (maps_line.back() == '\n') {
+      maps_line.remove_suffix(1);
+    }
     const std::optional<MapsLine> mapping = ParseMapsLine(maps_line);
     if (!mapping || std::find(kfd_files.begin(), kfd_files.end(),
                               FileId{mapping->dev_major, mapping->dev_minor, mapping->inode}) ==
@@ -328,7 +336,9 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   std::unordered_set<uint32_t> drm_minors;
   int stat_err = 0;
   while (const dirent* entry = readdir(fd_dir.get())) {
-    if (entry->d_name[0] == '.') continue;
+    if (entry->d_name[0] == '.') {
+      continue;
+    }
     FdTarget target;
     const int err = StatFdTarget(dirfd(fd_dir.get()), entry->d_name, &target);
     if (err != 0) {
@@ -668,7 +678,9 @@ static int ReadKfdProcessFile(const std::string& path, std::string* value) {
       cause = n == 0 ? "empty value" : "value too long";
     } else {
       value->assign(buf, static_cast<size_t>(n));
-      if (value->back() == '\n') value->pop_back();
+      if (value->back() == '\n') {
+        value->pop_back();
+      }
     }
     close(fd);
   }
@@ -953,7 +965,9 @@ static void UpdateAltContextIndexLocked(const std::vector<std::string>& names,
   index->dirs.clear();
   for (const std::string& name : names) {
     // Match exactly "pid:<owner>-id:<n>" and bucket the full path by <owner>.
-    if (strncmp(name.c_str(), "pid:", 4) != 0) continue;
+    if (strncmp(name.c_str(), "pid:", 4) != 0) {
+      continue;
+    }
     char* end = nullptr;
     long owner = strtol(name.c_str() + 4, &end, 10);
     if (end == name.c_str() + 4) continue;       // no digits after "pid:"
