@@ -5,7 +5,7 @@
  * plugin.c is compiled into this file so its static functions can be driven directly, over an in-memory
  * odl_tb5_stream_* layer below. A stream_send queues one message for the destination stream and a stream_recv returns
  * one whole message, as the driver does. Covers the wire framing, flow control, worker shutdown, receives that outlast
- * the report interval, listen with an unusable port, the boolean env vars and the shared stats file.
+ * the report interval, listen with an unusable port, the boolean env vars, the shared stats file and its exit handler.
  */
 #include <odl_tb5/odl_tb5_rccl_stats.h>
 /* Keep the plugin's process-wide init off the real /run/odl_tb5. */
@@ -45,6 +45,9 @@ static struct fake_msg *g_queue_head[256], *g_queue_tail[256];
 static int g_next_stream = 1;
 static struct odl_tb5_handle g_fake_handles[ODL_MAX_DEVICES];
 static bool g_open_fails[ODL_MAX_DEVICES];
+static bool g_link_down[ODL_MAX_DEVICES];
+static int g_wait_peer_calls[ODL_MAX_DEVICES];
+static bool g_wait_peer_fails[ODL_MAX_DEVICES];
 static int g_wait_rx_calls;
 
 int odl_tb5_open(odl_tb5_t *handle, int index)
@@ -63,16 +66,18 @@ void odl_tb5_close(odl_tb5_t handle)
 
 int odl_tb5_get_link_info(odl_tb5_t handle, struct odl_tb5_link_info *info)
 {
-	(void)handle;
-	(void)info;
-	return -ENOTSUP;
+	info->state = g_link_down[handle->index] ? ODL_TB5_STATE_HANDSHAKE : ODL_TB5_STATE_READY;
+	return 0;
 }
 
+/* The driver's wait_peer polls a link that is not READY for up to timeout_ms; counting calls is enough here. */
 int odl_tb5_wait_peer(odl_tb5_t handle, int timeout_ms)
 {
-	(void)handle;
 	(void)timeout_ms;
-	return 0;
+	g_wait_peer_calls[handle->index]++;
+	if (g_wait_peer_fails[handle->index])
+		return -EIO;
+	return g_link_down[handle->index] ? -ETIMEDOUT : 0;
 }
 
 int odl_tb5_stream_open(odl_tb5_t handle, uint8_t filter_id, uint8_t *stream_id_out)
@@ -441,7 +446,8 @@ static void set_ports(int n)
 	g_num_devices = n;
 }
 
-/* A port that cannot be opened is skipped; listen fails only when none works. */
+/* A port that cannot be opened, or whose link is no longer READY, is skipped; listen fails only when none works. A
+ * port that is not READY is skipped before device_acquire, which would wait for its peer holding g_port_lock. */
 static void test_listen_skips_unusable_port(void)
 {
 	uint8_t handle_buf[NCCL_NET_HANDLE_MAXSIZE];
@@ -457,6 +463,26 @@ static void test_listen_skips_unusable_port(void)
 	CHECK(wire->ports[0].peer_tag == uuid_tag(g_ports[0].peer_uuid));
 	CHECK(wire->ports[1].peer_tag == uuid_tag(g_ports[2].peer_uuid));
 	odl_closeListen(l);
+	g_open_fails[1] = false;
+
+	g_link_down[2] = true;
+	memset(g_wait_peer_calls, 0, sizeof(g_wait_peer_calls));
+	l = NULL;
+	CHECK(odl_listen(0, handle_buf, &l) == ncclSuccess);
+	CHECK(wire->nports == 2);
+	CHECK(wire->ports[1].peer_tag == uuid_tag(g_ports[1].peer_uuid));
+	CHECK(g_wait_peer_calls[2] == 0);
+	odl_closeListen(l);
+	g_link_down[2] = false;
+
+	/* READY, but device_acquire fails on it. */
+	g_wait_peer_fails[0] = true;
+	l = NULL;
+	CHECK(odl_listen(0, handle_buf, &l) == ncclSuccess);
+	CHECK(wire->nports == 2);
+	CHECK(wire->ports[0].peer_tag == uuid_tag(g_ports[1].peer_uuid));
+	odl_closeListen(l);
+	g_wait_peer_fails[0] = false;
 
 	g_open_fails[0] = g_open_fails[1] = g_open_fails[2] = true;
 	l = NULL;
@@ -513,10 +539,14 @@ static void test_stats_shared_between_processes(void)
 		CHECK(b->tx_bytes == 12345);
 		CHECK(a->active == 2);
 		CHECK(stat(path, &st) == 0 && (size_t)st.st_size == sizeof(*a));
-		stats_detach(b, fb);
+		/* What the exit handler leaves for a second process: out of active, the page still mapped. */
+		__atomic_sub_fetch(&b->active, 1, __ATOMIC_RELEASE);
+		munmap(b, sizeof(*b));
+		close(fb);
 	}
 	CHECK(a->active == 1);
-	stats_detach(a, fa);
+	munmap(a, sizeof(*a));
+	close(fa);
 
 	/* A symlink in place of the file is refused, and its target is left alone. */
 	snprintf(link_path, sizeof(link_path), "%s/link", dir);
@@ -527,6 +557,38 @@ static void test_stats_shared_between_processes(void)
 	unlink(link_path);
 	unlink(path);
 	rmdir(dir);
+}
+
+/* The exit handler takes the process out of active once and leaves the page mapped, so a worker or inline send that
+ * finishes a transfer during exit() can still update the counters. */
+static void test_stats_survive_exit_handler(void)
+{
+	char dir[] = "/tmp/odl_tb5_stats_XXXXXX";
+	char path[128];
+	struct odl_rccl_stats *saved = g_stats;
+	int saved_fd = g_stats_fd;
+
+	CHECK(mkdtemp(dir) != NULL);
+	snprintf(path, sizeof(path), "%s/rccl_stats", dir);
+	g_stats = stats_attach(dir, path, &g_stats_fd);
+	CHECK(g_stats != NULL);
+	if (g_stats) {
+		struct odl_rccl_stats *s = g_stats;
+
+		stats_cleanup();
+		CHECK(g_stats == s);
+		CHECK(s->active == 0);
+		stats_tx(5);
+		stats_rx(7);
+		CHECK(s->tx_bytes == 5 && s->rx_bytes == 7);
+		stats_cleanup();
+		CHECK(s->active == 0);
+		munmap(s, sizeof(*s));
+	}
+	unlink(path);
+	rmdir(dir);
+	g_stats = saved;
+	g_stats_fd = saved_fd;
 }
 
 int main(void)
@@ -544,6 +606,7 @@ int main(void)
 	test_listen_skips_unusable_port();
 	test_bool_env_vars();
 	test_stats_shared_between_processes();
+	test_stats_survive_exit_handler();
 	if (g_failures)
 		fprintf(stderr, "%d check(s) failed\n", g_failures);
 	else

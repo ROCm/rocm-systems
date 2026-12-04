@@ -356,23 +356,18 @@ static struct odl_rccl_stats *stats_attach(const char *dir, const char *path, in
 	return stats;
 }
 
-static void stats_detach(struct odl_rccl_stats *stats, int fd)
-{
-	__atomic_sub_fetch(&stats->active, 1, __ATOMIC_RELEASE);
-	munmap(stats, sizeof(*stats));
-	close(fd);
-}
-
 static void stats_init(void)
 {
 	g_stats = stats_attach(ODL_RCCL_STATS_DIR, ODL_RCCL_STATS_PATH, &g_stats_fd);
 }
 
+/* Runs at exit. Comm workers and the proxy thread's inline send can still update the counters during exit(), so this
+ * only takes the process out of active and leaves the page mapped and g_stats set; the kernel unmaps it at exit. */
 static void stats_cleanup(void)
 {
-	if (g_stats) {
-		stats_detach(g_stats, g_stats_fd);
-		g_stats = NULL;
+	if (g_stats && g_stats_fd >= 0) {
+		__atomic_sub_fetch(&g_stats->active, 1, __ATOMIC_RELEASE);
+		close(g_stats_fd);
 		g_stats_fd = -1;
 	}
 }
@@ -525,6 +520,22 @@ static void device_release(int dev_id)
 	if (dev_id >= 0 && dev_id < g_num_devices) {
 		p = &g_ports[dev_id];		if (p->refs > 0)			p->refs--;		if (p->refs == 0 && p->handle) {			odl_tb5_close(p->handle);			p->handle = NULL;		}	}
 	pthread_mutex_unlock(&g_port_lock);
+}
+
+/* Whether a port's link is READY now. device_acquire waits up to ODL_WAIT_PEER_MS for the peer of a link that is not,
+ * holding g_port_lock, so listen checks first and skips a port whose link went down after discovery. */
+static bool port_ready(int port_dev)
+{
+	struct odl_tb5_link_info info;
+	odl_tb5_t handle;
+	int rc;
+
+	if (odl_tb5_open(&handle, g_ports[port_dev].dev_index) < 0)
+		return false;
+	memset(&info, 0, sizeof(info));
+	rc = odl_tb5_get_link_info(handle, &info);
+	odl_tb5_close(handle);
+	return rc == 0 && info.state == ODL_TB5_STATE_READY;
 }
 
 static int forced_device_from_env(int requested_dev, bool *forced)
@@ -1182,9 +1193,9 @@ static ncclResult_t odl_listen(int dev, void *opaqueHandle, void **listenComm)
 	pthread_mutex_init(&l->mu, NULL);
 	l->accepted_port = -1;
 
-	/* Virtual mode listens on every READY port, up to ODL_HANDLE_MAX_PORTS. A port that cannot be opened (its link went
-	 * down after discovery keeps its table entry) is skipped, and listen fails only when no port works. A forced or
-	 * per-port device listens on that one port. */
+	/* Virtual mode listens on every READY port, up to ODL_HANDLE_MAX_PORTS. A port whose link is not READY now or that
+	 * cannot be opened (a link that went down after discovery keeps its table entry) is skipped, and listen fails only
+	 * when no port works. A forced or per-port device listens on that one port. */
 	bool all_ports = g_virtual_single_dev && dev == 0 && !getenv(ODL_FORCE_DEV_ENV);
 
 	if (all_ports) {
@@ -1212,6 +1223,10 @@ static ncclResult_t odl_listen(int dev, void *opaqueHandle, void **listenComm)
 		int port_dev = all_ports ? i : selected_dev;
 		int n = l->nports;
 
+		if (all_ports && !port_ready(port_dev)) {
+			TRACE("listen: skip port=%d: link not READY", port_dev);
+			continue;
+		}
 		if (device_acquire(port_dev, &handle) < 0) {
 			TRACE("listen: skip port=%d: device_acquire failed", port_dev);
 			continue;
