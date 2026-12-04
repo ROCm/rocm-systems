@@ -431,7 +431,7 @@ impl Fixture {
                                         | uapi::UNCACHED
                                         | uapi::NO_SUBSTITUTE
                                 }
-                                (2 | 4, RingBacking::Local) => {
+                                (0..=2 | 4, RingBacking::Local) => {
                                     uapi::VRAM
                                         | uapi::PUBLIC
                                         | uapi::WRITABLE
@@ -801,7 +801,9 @@ impl Fixture {
             | QueueParameters::SdmaByEngine {
                 ring_memory: QueueRingMemory::HostVisibleLocal,
                 ..
-            } => RingBacking::Local,
+            }
+            | QueueParameters::Pm4Local
+            | QueueParameters::SdmaLocal => RingBacking::Local,
             QueueParameters::Aql { .. } if lifetime == DriverContextLifetime::Process => {
                 RingBacking::Userptr
             }
@@ -816,9 +818,11 @@ impl Fixture {
                 producer_mode: QueueProducerMode::Multiple,
                 ..
             } => Some(0),
-            QueueParameters::Pm4 | QueueParameters::Sdma | QueueParameters::SdmaByEngine { .. } => {
-                None
-            }
+            QueueParameters::Pm4
+            | QueueParameters::Pm4Local
+            | QueueParameters::Sdma
+            | QueueParameters::SdmaLocal
+            | QueueParameters::SdmaByEngine { .. } => None,
         };
         state.expected_priority = match desc.priority {
             QueuePriority::Low => 0,
@@ -1008,6 +1012,20 @@ fn all_formats_and_priorities_reach_native_queue_creation() {
             true,
         ),
         (
+            QueueParameters::Pm4Local,
+            QueuePriority::Normal,
+            4,
+            QueueAccessWidth::Bits64,
+            true,
+        ),
+        (
+            QueueParameters::SdmaLocal,
+            QueuePriority::Normal,
+            1,
+            QueueAccessWidth::Bits64,
+            false,
+        ),
+        (
             aql(QueueProducerMode::Single),
             QueuePriority::Low,
             64,
@@ -1043,7 +1061,9 @@ fn all_formats_and_priorities_reach_native_queue_creation() {
             false,
         ),
     ] {
-        if matches!(parameters, QueueParameters::Pm4) && !supports_pm4(&native_node()) {
+        if matches!(parameters, QueueParameters::Pm4 | QueueParameters::Pm4Local)
+            && !supports_pm4(&native_node())
+        {
             continue;
         }
         let fixture = Fixture::new(true);

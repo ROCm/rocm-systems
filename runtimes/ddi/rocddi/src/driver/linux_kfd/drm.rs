@@ -54,6 +54,7 @@ const AMDGPU_GEM_USERPTR_REGISTER: u32 = 1 << 3;
 const AMDGPU_GEM_OP_GET_GEM_CREATE_INFO: u32 = 0;
 const AMDGPU_INFO_DEV_INFO: u32 = 0x16;
 const AMDGPU_INFO_HW_IP_INFO: u32 = 0x02;
+const AMDGPU_INFO_TIMESTAMP: u32 = 0x05;
 const AMDGPU_INFO_GPUVM_FAULT: u32 = 0x23;
 const AMDGPU_VM_OP_GL2_PERSISTING_L2_CACHE: u32 = 3;
 pub(super) const GEM_DOMAIN_GTT: u64 = 1 << 1;
@@ -276,6 +277,54 @@ pub(super) fn device_info_prefix(file: &File) -> io::Result<DeviceInfoPrefix> {
     Ok(info)
 }
 
+/// Prefix of DRM device information through the function mode in `ids_flags`.
+#[repr(C)]
+#[derive(Default)]
+struct DeviceModeInfo {
+    prefix: DeviceInfoPrefix,
+    clocks_and_geometry: [u64; 13],
+    ids_flags: u64,
+}
+
+pub(super) fn has_hdp_remap(file: &File, device_id: u32) -> io::Result<bool> {
+    let mut info = DeviceModeInfo {
+        // A truncated response must not be mistaken for a physical function.
+        ids_flags: u64::MAX,
+        ..DeviceModeInfo::default()
+    };
+    let mut query = AmdgpuInfoQuery {
+        return_pointer: (&raw mut info) as u64,
+        return_size: u32::try_from(std::mem::size_of::<DeviceModeInfo>())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?,
+        query: AMDGPU_INFO_DEV_INFO,
+        ..AmdgpuInfoQuery::default()
+    };
+    call(file, AMDGPU_INFO, &mut query)?;
+    if info.prefix.device_id != device_id {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    // AMDGPU_IDS_FLAGS_MODE_PF and MODE_PT can expose the remap. MODE_VF
+    // and unknown modes remain unavailable even with a full-size BAR.
+    Ok(matches!((info.ids_flags & 0x300) >> 8, 0 | 2))
+}
+
+/// Completes a posted write on GPUs whose HDP register cannot be read.
+pub(super) fn timestamp_posting_read(file: &File) -> io::Result<()> {
+    let mut timestamp = 0_u64;
+    let mut query = AmdgpuInfoQuery {
+        return_pointer: (&raw mut timestamp) as u64,
+        return_size: 8,
+        query: AMDGPU_INFO_TIMESTAMP,
+        ..AmdgpuInfoQuery::default()
+    };
+    loop {
+        match call(file, AMDGPU_INFO, &mut query) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+            result => return result,
+        }
+    }
+}
+
 /// Original GEM creation parameters reported by DRM.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -465,6 +514,8 @@ union CommandWait {
 pub(super) enum TestCall {
     QuerySdmaRings(Result<u32, i32>),
     QueryVmFault(Result<u32, i32>),
+    QueryDeviceMode(Result<(u32, u64), i32>),
+    ReadTimestamp(Result<(), i32>),
     SetPersistingL2CacheSize(u32, Result<(), i32>),
     CreateSyncobj(u32),
     DestroySyncobj,
@@ -615,6 +666,35 @@ fn scripted_call<T: 'static>(request: u64, body: &mut T) -> Option<io::Result<()
                     let fault = unsafe { &mut *(query.return_pointer as *mut GpuVmFault) };
                     fault.status = status;
                 })
+            }
+            (AMDGPU_INFO, TestCall::QueryDeviceMode(reply)) => {
+                let query = body
+                    .downcast_ref::<AmdgpuInfoQuery>()
+                    .expect("DRM info query body");
+                assert_eq!(query.query, AMDGPU_INFO_DEV_INFO);
+                assert_eq!(query.payload, [0; 4]);
+                assert_eq!(
+                    query.return_size as usize,
+                    std::mem::size_of::<DeviceModeInfo>()
+                );
+                reply
+                    .map_err(io::Error::from_raw_os_error)
+                    .map(|(device, flags)| {
+                        // SAFETY: has_hdp_remap lends its output until this call returns.
+                        let info = unsafe { &mut *(query.return_pointer as *mut DeviceModeInfo) };
+                        info.prefix.device_id = device;
+                        info.ids_flags = flags;
+                    })
+            }
+            (AMDGPU_INFO, TestCall::ReadTimestamp(reply)) => {
+                let query = body
+                    .downcast_ref::<AmdgpuInfoQuery>()
+                    .expect("DRM timestamp query");
+                assert_eq!(query.query, AMDGPU_INFO_TIMESTAMP);
+                assert_eq!(query.payload, [0; 4]);
+                assert_eq!(query.return_size, 8);
+                assert_ne!(query.return_pointer, 0);
+                reply.map_err(io::Error::from_raw_os_error)
             }
             (AMDGPU_VM, TestCall::SetPersistingL2CacheSize(expected, reply)) => {
                 scripted_vm_control(body, expected, reply)
@@ -1183,6 +1263,8 @@ const _: () = {
     assert!(std::mem::size_of::<GpuVmFault>() == 16);
     assert!(std::mem::offset_of!(GpuVmFault, status) == 8);
     assert!(std::mem::size_of::<DeviceInfoPrefix>() == 32);
+    assert!(std::mem::size_of::<DeviceModeInfo>() == 144);
+    assert!(std::mem::offset_of!(DeviceModeInfo, ids_flags) == 136);
     assert!(std::mem::offset_of!(DeviceInfoPrefix, gpu_counter_frequency_khz) == 28);
     assert!(std::mem::size_of::<HwIpInfo>() == 40);
     assert!(std::mem::offset_of!(HwIpInfo, available_rings) == 24);

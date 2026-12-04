@@ -990,7 +990,9 @@ impl Request {
             ));
         }
         let (queue_type, aql, pm4) = match desc.parameters {
-            QueueParameters::Pm4 => (0, None, Some(validate_pm4(native, desc, ring_size)?)),
+            QueueParameters::Pm4 | QueueParameters::Pm4Local => {
+                (0, None, Some(validate_pm4(native, desc, ring_size)?))
+            }
             QueueParameters::Aql { .. } if supports_aql(native) => {
                 (2, Some(validate_aql(properties, desc)?), None)
             }
@@ -1000,7 +1002,7 @@ impl Request {
                     "native AQL context is not qualified",
                 ));
             }
-            QueueParameters::Sdma => {
+            QueueParameters::Sdma | QueueParameters::SdmaLocal => {
                 validate_sdma(properties, desc)?;
                 (1, None, None)
             }
@@ -1033,6 +1035,9 @@ impl Request {
             QueueParameters::Aql { ring_memory, .. }
             | QueueParameters::SdmaByEngine { ring_memory, .. } => ring_memory,
             QueueParameters::Pm4 | QueueParameters::Sdma => QueueRingMemory::System,
+            QueueParameters::Pm4Local | QueueParameters::SdmaLocal => {
+                QueueRingMemory::HostVisibleLocal
+            }
         };
         if ring_memory == QueueRingMemory::HostVisibleLocal
             && native.public_memory_bytes < u64::from(ring_size).div_ceil(page) * page

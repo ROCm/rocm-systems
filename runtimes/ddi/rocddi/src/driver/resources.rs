@@ -32,6 +32,7 @@ use crate::Error;
 #[cfg(test)]
 use crate::ErrorKind;
 use crate::device::Device;
+use crate::device::gpu::HostPublisher;
 use crate::device::gpu::kernel_queue::{
     DriverKernelQueue, KernelCommand, KernelQueueFormat, KernelQueueStatus, KernelQueueWait,
 };
@@ -267,6 +268,19 @@ pub(crate) enum AllocationState {
 }
 
 impl AllocationState {
+    pub(crate) fn publish_host_writes(&self, kernel_call: bool) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(allocation) => {
+                allocation.driver_state().publish_host_writes(kernel_call)
+            }
+            #[cfg(test)]
+            Self::Test(_) => unsupported_memory(),
+        }
+    }
+
     pub(crate) fn admit(&self) -> Result<crate::session::SessionOperation, Error> {
         match self {
             #[cfg(not(target_os = "linux"))]
@@ -733,6 +747,18 @@ impl GpuDriverRef<'_> {
             )),
             #[cfg(test)]
             Self::Test { .. } => Err(super::instance::unsupported_test_gpu()),
+        }
+    }
+
+    pub(crate) fn open_host_publisher(&self) -> Result<Option<HostPublisher>, Error> {
+        let _operation = self.admit()?;
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd { driver, state } => state.open_host_publisher(driver),
+            #[cfg(test)]
+            Self::Test { .. } => Ok(None),
         }
     }
 }
