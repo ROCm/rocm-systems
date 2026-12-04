@@ -12,6 +12,7 @@
 #include "math/trig_model.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -82,14 +83,14 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::half_trig_x86_64_v4(Cosine, flags | (Rdna3 ? 0 : RJ_ARITH_FP_IEEE_MODE),
                                          exec_mask, uint32_t(mode), d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::half_trig_x86_64_v3(Cosine, flags | (Rdna3 ? 0 : RJ_ARITH_FP_IEEE_MODE),
                                          exec_mask, uint32_t(mode), d[0], a[0]);
     return RJ_ARITH_SUCCESS;

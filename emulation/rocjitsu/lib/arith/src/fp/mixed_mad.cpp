@@ -9,6 +9,7 @@
 #include "fp/mixed_fma_scalar.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 // Preserve the inherited FP32 intermediate and apply CLAMP before half narrowing.
@@ -68,14 +69,14 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   for (int offset = 0; offset < int(sizeof(Mask) * 8); offset += 32) {
     const uint32_t active = uint32_t(exec_mask >> offset);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       mixed_mad_x86_64_v4(Destination, flags, active, uint32_t(mode), d[0] + offset, a[0] + offset,
                           b[0] + offset, c[0] + offset);
       continue;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       mixed_mad_x86_64_v3(Destination, flags, active, uint32_t(mode), d[0] + offset, a[0] + offset,
                           b[0] + offset, c[0] + offset);
       continue;

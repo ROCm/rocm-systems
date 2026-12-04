@@ -9,6 +9,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -299,7 +300,7 @@ TEST(DenseIntegerMatrix, MfmaGfx950PerPassSaturationWideShapes) {
     }
     const uint64_t base_flags =
         RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
-    ASSERT_EQ(fn(RJ_ARITH_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, ref_c.data()),
+    ASSERT_EQ(fn(RJ_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, ref_c.data()),
               RJ_ARITH_SUCCESS);
     for (uint64_t cpu : supported_cpu_levels()) {
       std::array<std::array<uint32_t, 64>, OutputRegs> out;

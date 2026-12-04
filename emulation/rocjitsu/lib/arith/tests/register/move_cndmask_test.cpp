@@ -5,6 +5,7 @@
 
 #include "register/helpers.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 // Check register routing and preservation of unselected destination data.
 TEST(RegisterVMovB32W32, Arithmetic) {
@@ -229,8 +230,8 @@ TEST(RegisterVCndmaskB16W64, Arithmetic) {
 }
 
 TEST(RegisterVCndmaskB32W32, InPlaceAllOnes) {
-  const uint64_t max_cpu = rj_arith_init_cpu_flags() & RJ_ARITH_CPU_MASK;
-  for (uint64_t cpu = RJ_ARITH_CPU_BASELINE; cpu <= max_cpu; ++cpu) {
+  const uint64_t max_cpu = rj_cpu_init_flags() & RJ_CPU_LEVEL_MASK;
+  for (uint64_t cpu = RJ_CPU_BASELINE; cpu <= max_cpu; ++cpu) {
     EXPECT_EQ(rj_arith_v_cndmask_b32_inplace_ones_w32(cpu, 0, nullptr), RJ_ARITH_SUCCESS);
     for (uint32_t mask : {0xffffffffu, 0x80001001u, 0x55555555u}) {
       uint32_t result[32];

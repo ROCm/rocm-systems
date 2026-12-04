@@ -921,6 +921,29 @@ TEST_F(CollectivesMicrotest, MustUseEnqueuePath_NullCommCheckModeOrSuspend) {
   EXPECT_TRUE(rcclCollectiveMustUseEnqueuePath(comm_.get()));
 }
 
+TEST_F(CollectivesMicrotest, EnqueueWillPlan_RequiresCheckModeAndActiveComm) {
+  EXPECT_FALSE(rcclCollectiveEnqueueWillPlan(nullptr));
+  EXPECT_FALSE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+  comm_->checkMode = ncclCheckModeDebugLocal;
+  EXPECT_TRUE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+  comm_->revokedFlag = 1;
+  EXPECT_FALSE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+  comm_->revokedFlag = 0;
+  ncclMemManager manager{};
+  manager.released = 1;
+  comm_->memManager = &manager;
+  EXPECT_FALSE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+  manager.released = 0;
+  EXPECT_TRUE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+}
+
+TEST_F(CollectivesMicrotest, EnqueueRunsDecision_CeScratchIsCollectiveSpecific) {
+  EXPECT_TRUE(rcclEnqueueRunsDecision(ncclFuncAllGather, RCCL_CE_SCRATCH));
+  EXPECT_TRUE(rcclEnqueueRunsDecision(ncclFuncAlltoAll, RCCL_CE_SCRATCH));
+  EXPECT_FALSE(rcclEnqueueRunsDecision(ncclFuncAllReduce, RCCL_CE_SCRATCH));
+  EXPECT_FALSE(rcclEnqueueRunsDecision(ncclFuncReduceScatter, RCCL_CE_SCRATCH));
+}
+
 TEST_F(CollectivesMicrotest, EnqueueSetupNeedsSwitch_OnlyForAlgosThatRewriteTheInfo) {
 #ifdef ENABLE_ROCSHMEM
   constexpr bool kGdaRewrites = true;

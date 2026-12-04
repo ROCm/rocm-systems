@@ -27,7 +27,7 @@ def context(arch, name, dst, src, is_vop3, result_writer=None):
     )
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
+@pytest.mark.parametrize('arch', ['rdna3', 'rdna3_5', 'rdna4'])
 @pytest.mark.parametrize('name', sorted(DIVISION_NAMES))
 def test_division_operands_and_guest_policy(arch, name):
     scale = '_SCALE_' in name
@@ -62,7 +62,9 @@ def test_division_operands_and_guest_policy(arch, name):
     assert gen_division(context(arch, name, dst, ['a', 'b', 'c'], False)) is None
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'])
+@pytest.mark.parametrize(
+    'arch', ['rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5']
+)
 def test_generated_division_handlers_use_rj_arith(arch):
     root = (
         Path(__file__).resolve().parents[3]
@@ -172,7 +174,7 @@ def test_legacy_half_fixup_uses_cdna_policy(arch):
     )
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize('name', sorted(DIVISION_NAMES))
 def test_older_division_reuses_the_inherited_model(arch, name):
     scale = '_SCALE_' in name

@@ -12,6 +12,7 @@
 #include "dot/dot2_cases.h"
 #include "dot/helpers.h"
 #include "rj_arith/detail/rj_arith_dot.h"
+#include "rj_cpu/rj_cpu.h"
 #include <bit>
 
 #include <gtest/gtest.h>
@@ -251,7 +252,7 @@ TEST(Dot2F32Bf16W32Gfx12, LooseNativeFlushing) {
                                                    r.v, r.v + 1, r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-      const bool native = (cpu & RJ_ARITH_CPU_MASK) >= RJ_ARITH_CPU_X86_64_ZEN4;
+      const bool native = (cpu & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_ZEN4;
 #else
       const bool native = false;
 #endif

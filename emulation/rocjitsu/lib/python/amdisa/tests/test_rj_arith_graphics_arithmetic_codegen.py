@@ -57,12 +57,13 @@ def test_mullit_loose_policy_and_modifiers(arch):
     suffix = {
         'rdna1': '_gfx10',
         'rdna2': '_gfx10',
-        'rdna3_5': '_gfx1150',
+        'rdna3_5': '',
         'rdna3': '',
         'rdna4': '_gfx12',
         'cdna5': '_gfx1250',
     }[arch]
     assert_routes_symbol(body, f'rj_arith_v_mullit_f32_w32{suffix}')
+    assert_routes_symbol(body, f'rj_arith_v_mullit_f32_w64{suffix}')
     assert routes_symbol(body, 'rj_arith_v_mullit_f32_w32_gfx12') == (arch == 'rdna4')
     assert routes_symbol(body, 'rj_arith_v_mullit_f32_w32_gfx1250') == (arch == 'cdna5')
     assert (
@@ -79,10 +80,8 @@ def test_interp_operand_controls_and_policy(arch, name):
     body = gen_interp(
         context(arch, name, ['d'], ['a', 'b', 'c'], enc_name='ENC_VINTERP')
     )
-    if arch == 'rdna3_5':
-        assert 'amdgpu::arith::gfx115_interp<' in body and ', uint64_t>' in body
-    else:
-        assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
+    assert_routes_to(body, 'rj_arith_' + name.lower(), '')
+    assert 'gfx115_interp' not in body
     assert 'arithmetic_flags()' in body
     assert 'reports_state' not in body
     assert 'wait_exp' not in body
@@ -204,7 +203,8 @@ def test_older_graphics_routes_and_preserves_interpolation_dispatch(arch):
                     assert 'amdgpu::execute_gfx10_interp<' in body
                 elif arch == 'rdna3_5':
                     assert 'amdgpu::arith::execute_interp<' in body
-                    assert 'gfx115_interp<' in body
+                    assert 'rj_arith_v_interp_' in body
+                    assert 'gfx115_interp' not in body
                 else:
                     assert (
                         'no-op in compute simulation' in body

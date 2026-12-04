@@ -39,8 +39,8 @@ the same assumption.
 
 The caller explicitly selects the CPU feature level through each entry point's
 `flags` argument, enabling internal SIMD paths such as AVX-512. Instruction calls
-never detect CPU features. Only the convenience function
-`rj_arith_init_cpu_flags()` performs detection; callers can cache its result.
+never detect CPU features. The shared [`lib/cpu/`](../lib/cpu/) convenience function
+`rj_cpu_init_flags()` performs detection; callers can cache its result.
 
 ## Public API
 
@@ -265,8 +265,8 @@ trade-off applies within a path, for example when unrolling a loop.
 
 #### CPU paths
 
-`RJ_ARITH_CPU_*` paths implement equivalent behavior. Always keep
-`RJ_ARITH_CPU_BASELINE` as a simple reference for even the oldest supported
+`RJ_CPU_*` paths implement equivalent behavior. Always keep
+`RJ_CPU_BASELINE` as a simple reference for even the oldest supported
 CPUs. Its speed is secondary, and it never needs extra complexity for speed.
 
 Benchmark each additional path against the implementation dispatch would select
@@ -292,12 +292,12 @@ discussion.
   in real workloads. For rarely performance-critical operations such as sine
   and cosine, use at least 2x.
 
-`RJ_ARITH_CPU_X86_64_V3` is the effective baseline for many older CPUs. With
+`RJ_CPU_X86_64_V3` is the effective baseline for many older CPUs. With
 no feature level between V3 and baseline x86-64, V3 should readily clear the
 usual thresholds.
 
-`RJ_ARITH_CPU_X86_64_V4` plays a narrower role between V3 and
-`RJ_ARITH_CPU_X86_64_ZEN4`. Use V4 when it lets older CPUs run the same
+`RJ_CPU_X86_64_V4` plays a narrower role between V3 and
+`RJ_CPU_X86_64_ZEN4`. Use V4 when it lets older CPUs run the same
 AVX-512 code. Require Zen 4 features when they help. Keeping both paths for
 the same instruction and semantics should be rare and warrants discussion.
 
