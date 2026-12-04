@@ -30,6 +30,7 @@ class ScheduledRunsTest(unittest.TestCase):
         self.assertIn("crusoe-rccl-perf-nightly", jobs)
         self.assertIn("crusoe-rccl-unit-nightly", jobs)
         self.assertIn("crusoe-rccl-gin-unit-nightly", jobs)
+        self.assertIn("crusoe-vllm-nightly", jobs)
         self.assertNotIn("ruby64-rccl-perf-weekly", jobs)
 
     def test_weekly_emits_only_weekly_jobs(self):
@@ -44,6 +45,7 @@ class ScheduledRunsTest(unittest.TestCase):
                 "tensorwave-rccl-perf-weekly",
                 "crusoe-rccl-perf-weekly",
                 "ruby64-rccl-tls-weekly",
+                "ruby64-vllm-muse-rccl",
             },
         )
 
@@ -114,6 +116,39 @@ class ScheduledRunnerPairingTest(unittest.TestCase):
             self.assertEqual(entry["group"], f"rccl-coco-{mode}-{cluster}-{kind}")
             self.assertEqual(entry["timeout"], timeout)
             self.assertTrue(entry["shared_scratch"].startswith("/"), entry["job"])
+
+    def test_crusoe_serving_nightlies_carry_group_and_timeout(self):
+        expected = {
+            "crusoe-vllm-nightly": ("rccl-coco-nightly-crusoe-vllm", 720),
+        }
+        serving = {
+            job
+            for mode, job, cluster, kind, _timeout in matrix.SCHEDULED_CATALOGUE
+            if (mode, cluster) == ("nightly", "crusoe")
+            and kind in {"vllm", "vllm-pd", "sglang"}
+        }
+        legs = {
+            entry["job"]: (entry["group"], entry["timeout"])
+            for entry in self._emitted("nightly")
+            if entry["job"] in serving
+        }
+        self.assertEqual(legs, expected)
+
+    def test_ruby_serving_weeklies_carry_group_and_timeout(self):
+        expected = {
+            "ruby64-vllm-muse-rccl": ("rccl-coco-weekly-ruby-vllm", 360),
+        }
+        serving = {
+            job
+            for mode, job, cluster, kind, _timeout in matrix.SCHEDULED_CATALOGUE
+            if (mode, cluster) == ("weekly", "ruby") and kind in {"vllm", "sglang"}
+        }
+        legs = {
+            entry["job"]: (entry["group"], entry["timeout"])
+            for entry in self._emitted("weekly")
+            if entry["job"] in serving
+        }
+        self.assertEqual(legs, expected)
 
 
 class PrClustersTest(unittest.TestCase):
