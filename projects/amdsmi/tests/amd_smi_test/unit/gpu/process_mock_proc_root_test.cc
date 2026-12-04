@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 // Reads processes from a mock /proc and a mock KFD process root, so the
-// fdinfo-based numbers are checked without a GPU or another process. In CI
-// containers without the host PID namespace, a real process's fdinfo cannot be
-// read, so the functional tests skip that comparison there.
+// fdinfo-based numbers are checked without a GPU or another process.
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -994,6 +993,34 @@ TEST(GpuUnit, ProcessListSkipsAKfdDirectoryNamedByANumberTooLargeForAPid) {
   ASSERT_EQ(amdsmi_get_gpu_process_list(gpu.handle(), &num_processes, list), AMDSMI_STATUS_SUCCESS);
   ASSERT_EQ(num_processes, 1U);
   EXPECT_EQ(list[0].pid, kPid);
+}
+
+// Without a KFD process, a listing reads no memory sizes, so an idle poll stays
+// as cheap as the listing.
+TEST(GpuUnit, ProcessListWithoutKfdProcessesReadsNoMemorySizes) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  roots.topology().WriteFile("0/mem_banks/0/properties",
+                             "heap_type 1\nsize_in_bytes 14040223744\n");
+  TestGpu gpu;
+  gpu.WriteSysfsFile("device/mem_info_vram_total", "536870912\n");
+  ScopedKfdNode kfd_node(kKfdGpuId, gpu.index());
+  amd::smi::testing::ScopedFileWatch watch(roots.topology().root() + "/0/mem_banks/0/properties",
+                                           IN_OPEN);
+  if (!watch.IsAvailable()) GTEST_SKIP() << "inotify cannot watch the mock KFD topology";
+  WaitOutProcessListCache();
+  uint32_t num_processes = 4;
+  amdsmi_proc_info_t list[4] = {};
+  ASSERT_EQ(amdsmi_get_gpu_process_list(gpu.handle(), &num_processes, list), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_processes, 0U);
+  EXPECT_EQ(watch.OpenCount(), 0U);
+  // With a process, the listing reads them, as the watch sees.
+  AddKfdProcessOnTestGpu(&roots, 4277);
+  WaitOutProcessListCache();
+  num_processes = 4;
+  ASSERT_EQ(amdsmi_get_gpu_process_list(gpu.handle(), &num_processes, list), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_processes, 1U);
+  EXPECT_GT(watch.OpenCount(), 0U);
 }
 
 TEST(GpuUnit, ProcessGpusCountsTheGpusOfAProcessWithoutAList) {

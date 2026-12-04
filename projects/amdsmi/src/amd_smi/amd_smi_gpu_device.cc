@@ -226,6 +226,14 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
     return list_status;
   }
   cache_ptr->num_kfd_processes = static_cast<uint32_t>(procs.size());
+  // Without a KFD process there is nothing to place on this GPU, so an idle
+  // poll reads no more than the listing.
+  if (procs.empty()) {
+    cache_ptr->list.clear();
+    cache_ptr->updated = std::chrono::steady_clock::now();
+    cache_ptr->is_valid = true;
+    return AMDSMI_STATUS_SUCCESS;
+  }
 
   /**
    *  Check that you have devices that are able to be monitored, ie excluding CPUs
