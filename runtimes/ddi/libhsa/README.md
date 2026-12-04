@@ -4,7 +4,7 @@
 # libhsa
 
 libhsa implements the HSA C ABI over [rocddi](../rocddi/README.md). It reports
-HSA runtime version 1.21 and AMD extension version 1.39. The frontend
+HSA runtime version 1.21 and AMD extension version 1.41. The frontend
 does not yet provide complete ROCr compatibility. The
 [HSA headers](../../api-headers/include/hsa/) define the public ABI; an
 exported entry point does not imply that every request is supported.
@@ -132,6 +132,11 @@ initialization error rather than an assumed mode.
 
 - CPU and GPU agents, memory regions and pools, virtual memory, SVM, IPC,
   signals, AQL and SDMA queues, and synchronous and asynchronous copies.
+  `HSA_AMD_SIGNAL_UNCACHED` bypasses GPU caches for device-pool signal
+  batches. System pools ignore the flag. Query
+  `HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS` on the source GPU for
+  its configured SDMA limit. Zero means broadcast is unavailable. A nonzero
+  limit does not reserve DMA resources.
 - Modern code-object loading on gfx908, gfx90a, gfx942, gfx950, selected
   gfx10.1/gfx10.3/gfx11.0/gfx11.5 targets, gfx1200, gfx1201, and gfx1250.
   Admission requires a matching loader, AQL/scratch implementation, and

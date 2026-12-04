@@ -98,6 +98,15 @@ int main(void) {
     struct cpu_info cpu = {0};
     REQUIRE(hsa_iterate_agents(find_cpu_pool, &cpu) == HSA_STATUS_SUCCESS);
     REQUIRE(cpu.pool.handle != 0);
+    uint16_t minor = 0;
+    REQUIRE(hsa_system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR, &minor) ==
+            HSA_STATUS_SUCCESS);
+    REQUIRE(minor == HSA_AMD_INTERFACE_VERSION_MINOR);
+    uint32_t limit = UINT32_MAX;
+    REQUIRE(hsa_agent_get_info(
+                cpu.agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS,
+                &limit) == HSA_STATUS_SUCCESS);
+    REQUIRE(limit == 0);
     REQUIRE(check_group(cpu.agent) == 0);
     uint32_t hops = UINT32_MAX;
     REQUIRE(hsa_amd_agent_memory_pool_get_info(
@@ -113,8 +122,9 @@ int main(void) {
     REQUIRE(canary.numa_distance == UINT32_MAX);
     const hsa_signal_value_t initial[] = {3, -4, 9};
     hsa_amd_signal_batch_t batch;
-    REQUIRE(hsa_amd_signal_batch_create(3, initial, 0, NULL, 0, cpu.pool, &batch,
-                                       signals) == HSA_STATUS_SUCCESS);
+    /* System pools ignore the device-only cache policy. */
+    REQUIRE(hsa_amd_signal_batch_create(3, initial, 0, NULL, HSA_AMD_SIGNAL_UNCACHED,
+                                       cpu.pool, &batch, signals) == HSA_STATUS_SUCCESS);
     REQUIRE(hsa_signal_destroy(signals[1]) == HSA_STATUS_SUCCESS);
     REQUIRE(hsa_amd_signal_batch_destroy(batch) == HSA_STATUS_SUCCESS);
     REQUIRE(hsa_signal_load_scacquire(signals[0]) == initial[0]);

@@ -183,6 +183,30 @@ pub(crate) enum SignalBatchPool {
     },
 }
 
+impl SignalBatchPool {
+    /// Selects the owner, native cache policy, and host flush requirement.
+    pub(crate) fn allocation(self, attributes: u64) -> (usize, MemoryKind, bool) {
+        match self {
+            Self::System => (0, MemoryKind::System, false),
+            Self::Device {
+                index,
+                extended,
+                flush,
+            } => {
+                let uncached = attributes & AMD_SIGNAL_UNCACHED != 0;
+                let kind = MemoryKind::DeviceLocal {
+                    host_visible: true,
+                    coherent: extended || uncached,
+                    extended_coherent: extended && !uncached,
+                    uncached,
+                    contiguous: false,
+                };
+                (index, kind, flush)
+            }
+        }
+    }
+}
+
 /// Selects a host or device pool for allocating signal batches.
 pub(crate) fn signal_batch_pool(
     runtime: &HsaSession,

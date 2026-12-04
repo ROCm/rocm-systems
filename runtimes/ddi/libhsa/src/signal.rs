@@ -648,6 +648,7 @@ impl HsaSession {
         interrupt: bool,
         pool: SignalBatchPool,
         consumers: &[HsaAgent],
+        attributes: u64,
     ) -> Result<(HsaAmdSignalBatch, Vec<HsaSignal>), Status> {
         let bytes = values
             .len()
@@ -658,24 +659,7 @@ impl HsaSession {
             .checked_add(page - 1)
             .map(|size| size & !(page - 1))
             .ok_or(OUT_OF_RESOURCES)?;
-        let (owner_index, kind, flush) = match pool {
-            SignalBatchPool::System => (0, MemoryKind::System, false),
-            SignalBatchPool::Device {
-                index,
-                extended,
-                flush,
-            } => (
-                index,
-                MemoryKind::DeviceLocal {
-                    host_visible: true,
-                    coherent: extended,
-                    extended_coherent: extended,
-                    uncached: false,
-                    contiguous: false,
-                },
-                flush,
-            ),
-        };
+        let (owner_index, kind, flush) = pool.allocation(attributes);
         if flush {
             flush_batches()
                 .try_reserve(1)
