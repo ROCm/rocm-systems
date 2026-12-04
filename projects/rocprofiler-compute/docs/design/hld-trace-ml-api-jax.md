@@ -261,8 +261,10 @@ Limitations:
 - XLA GPU autotuning can launch extra candidate kernels on the first
   compile, then later runs use the chosen kernel. Multi-pass analyze
   requires the same kernel-name set on each matched marker, so those
-  extra first-pass kernels cause a pass-marker mismatch. Non-deterministic
-  workloads can disagree the same way.
+  extra first-pass kernels cause a pass-marker mismatch and abort
+  analyze. Non-deterministic workloads can disagree the same way.
+  User-controlled options are disable autotuning, warm the compile
+  cache before profiling, or skip the first N passes.
 - Ahead-of-time (AOT) compilation is `jit(f).lower(...).compile()`. The
   result is not a `PjitFunction`. Such calls are not wrapped.
 - Host-callback APIs and HIP-graph replay are not wrapped.
