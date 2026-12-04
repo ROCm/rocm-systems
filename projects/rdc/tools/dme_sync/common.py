@@ -261,6 +261,17 @@ def read_text(path: Path, limit: int = MAX_FILE_BYTES) -> str:
     return path.read_text(encoding="utf-8")
 
 
+# Who each bot PR asks for a review when RDC_DME_SYNC_REVIEWERS is unset or empty.
+DEFAULT_REVIEWERS = ("adam360x", "dmitrii-galantsev")
+
+
+def reviewers(value: str | None) -> list[str]:
+    """RDC_DME_SYNC_REVIEWERS split on commas and spaces, at most 5 users; unset or empty gives
+    DEFAULT_REVIEWERS."""
+    names = (value or "").replace(",", " ").split()
+    return (names or list(DEFAULT_REVIEWERS))[:5]
+
+
 def auto_publish(value: str | None) -> bool:
     """RDC_DME_SYNC_AUTO_PUBLISH: unset or "true" opens PRs; "false", or any other value, holds
     them."""
