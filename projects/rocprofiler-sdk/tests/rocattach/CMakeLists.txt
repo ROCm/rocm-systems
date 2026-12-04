@@ -60,6 +60,25 @@ target_link_libraries(
     rocattach-attachment-lifecycle-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
                                                 rocprofiler-sdk::tests-build-flags)
 
+add_library(rocattach-record-startup-tool SHARED)
+target_sources(rocattach-record-startup-tool PRIVATE record_coexistence_tool.cpp)
+target_link_libraries(
+    rocattach-record-startup-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+                                          rocprofiler-sdk::tests-build-flags)
+
+add_library(rocattach-record-attachment-tool SHARED)
+target_sources(rocattach-record-attachment-tool PRIVATE record_coexistence_tool.cpp)
+target_link_libraries(
+    rocattach-record-attachment-tool
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+            rocprofiler-sdk::tests-build-flags)
+
+add_library(rocattach-anytime-replay-tool SHARED)
+target_sources(rocattach-anytime-replay-tool PRIVATE anytime_replay_tool.cpp)
+target_link_libraries(
+    rocattach-anytime-replay-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
+                                          rocprofiler-sdk::tests-build-flags)
+
 add_library(rocattach-startup-lifecycle-tool SHARED)
 target_sources(rocattach-startup-lifecycle-tool PRIVATE attachment_lifecycle_tool.cpp)
 target_compile_definitions(rocattach-startup-lifecycle-tool
@@ -283,10 +302,67 @@ rocprofiler_add_integration_execute_test(
     FAIL_REGULAR_EXPRESSION
         "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Attachment lifecycle test FAILED")
 
+# These tests require the matching rocprofiler-register anytime-attachment implementation.
+# Standalone SDK builds skip them when using an older installed register package.
+if(rocprofiler-register_FOUND AND rocprofiler-register_HAS_ANYTIME_ATTACHMENT)
+    set(rocattach-hsa-test-env
+        "ROCP_TOOL_ATTACH=1"
+        "ROCPROFILER_REGISTER_LOG_LEVEL=warning"
+        "ROCPROFILER_LOG_LEVEL=warning"
+        "ROCATTACH_LOG_LEVEL=warning"
+        "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:rocprofiler-sdk::rocprofiler-sdk-shared-library>:$ENV{LD_LIBRARY_PATH}"
+        )
+
+    rocprofiler_add_integration_execute_test(
+        rocattach-hsa-handoff-test-execute
+        COMMAND
+            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/record_coexistence_test.py
+            --hsa-handoff --rocattach
+            $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library>
+            --kernels $<TARGET_FILE:python-hip-kernels> --startup-tool
+            $<TARGET_FILE:rocattach-record-startup-tool> --attachment-tool
+            $<TARGET_FILE:rocattach-record-attachment-tool> --sync-dir
+            ${CMAKE_CURRENT_BINARY_DIR}/hsa-handoff
+        DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library
+                python-hip-kernels rocattach-record-startup-tool
+                rocattach-record-attachment-tool
+        TIMEOUT 120
+        LABELS "attachment"
+        ENVIRONMENT "${rocattach-hsa-test-env}"
+        DISABLED ${IS_DISABLED}
+        PASS_REGULAR_EXPRESSION "Attachment record coexistence test PASSED"
+        SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+        FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
+endif()
+
 # Verify a framework-owned rocprofiler_configure client can initialize normally while the
 # attachment listener remains available. Standalone SDK builds skip this cross-component
 # test when using an older rocprofiler-register package.
 if(rocprofiler-register_FOUND AND rocprofiler-register_HAS_ANYTIME_ATTACHMENT)
+    rocprofiler_add_integration_execute_test(
+        rocattach-hsa-replay-test-execute
+        COMMAND
+            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/record_coexistence_test.py
+            --runtime-replay --rocattach
+            $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --sdk
+            $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-shared-library> --kernels
+            $<TARGET_FILE:python-hip-kernels> --startup-tool
+            $<TARGET_FILE:rocattach-record-startup-tool> --attachment-tool
+            $<TARGET_FILE:rocattach-record-attachment-tool> --replay-tool
+            $<TARGET_FILE:rocattach-anytime-replay-tool> --sync-dir
+            ${CMAKE_CURRENT_BINARY_DIR}/hsa-replay
+        DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library
+                python-hip-kernels rocattach-record-startup-tool
+                rocattach-record-attachment-tool rocattach-anytime-replay-tool
+        TIMEOUT 120
+        LABELS "attachment"
+        ENVIRONMENT "${rocattach-hsa-test-env}"
+        DISABLED ${IS_DISABLED}
+        PASS_REGULAR_EXPRESSION "Attachment record coexistence test PASSED"
+        SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+        FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
     rocprofiler_add_integration_execute_test(
         rocattach-direct-attachment-lifecycle-test-execute
         TARGET rocattach-direct-attachment-lifecycle-test
