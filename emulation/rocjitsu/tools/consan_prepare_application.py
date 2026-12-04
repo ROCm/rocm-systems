@@ -134,6 +134,8 @@ def prepare_application(args):
         ]
         if args.require_all:
             command.append('--require-all')
+        if args.sampling_preset is not None:
+            command.append(f'--sampling-preset={args.sampling_preset}')
         run('prepare-' + digest, command)
         report = validate_preparation_report(
             json.loads((artifact / 'preparation.json').read_text())
@@ -213,6 +215,11 @@ def main():
     )
     parser.add_argument('--profile', choices=('lds', 'execution-trace'), default='lds')
     parser.add_argument('--require-all', action='store_true')
+    parser.add_argument(
+        '--sampling-preset',
+        metavar='NAME',
+        help='LDS sampling preset passed to rj_consan_prepare for each image',
+    )
     parser.add_argument('--timeout', type=int, default=60)
     args = parser.parse_args()
     require(args.timeout > 0, 'timeout must be positive')

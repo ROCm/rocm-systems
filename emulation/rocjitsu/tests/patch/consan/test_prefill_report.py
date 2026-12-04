@@ -5,6 +5,7 @@
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -655,7 +656,7 @@ class PrefillReport(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                env={'PATH': ''},
+                env=os.environ | {'PATH': ''},
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
             generated = json.loads((directory / 'coverage-report.json').read_text())
@@ -678,7 +679,7 @@ class PrefillReport(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                env={'PATH': ''},
+                env=os.environ | {'PATH': ''},
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
             generated = json.loads((directory / 'coverage-report.json').read_text())

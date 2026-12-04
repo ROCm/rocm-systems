@@ -156,6 +156,12 @@ that a future process might generate. Explicit `--entry` selection remains
 available on the single-image compiler CLI. `--require-all` accepts proven `no_probes_needed` entries and makes any blocked
 entry fail preparation before a launch catalog is published.
 
+For the LDS profile, the coordinator forwards `--sampling-preset=NAME` to
+`rj_consan_prepare` for each image. The compiler validates the preset name and
+applies its [default sampling preset](#sampling-presets) when the option is
+omitted. Use `--sampling-preset=max` to sample every admitted workgroup and
+starting cell within the recorder limits.
+
 `launch-environment.json` contains `RJ_CONSAN_APPLICATION_PROFILE=1` and
 `RJ_CONSAN_APPLICATION_CATALOG=<absolute application.bin path>`. Add these two
 variables to the application's environment alongside `HSA_TOOLS_LIB`. Catalog
@@ -1308,8 +1314,9 @@ base groups and eight waves) and reports 576 address-group losses. Those losses
 keep `coverage_complete` false. The checks establish analysis of the selected
 observations on the simulator.
 
-The LDS test also runs an all-image subcase through the coordinator without an
-entry selection. It attempts all 55 model kernels and all 13 helper-image entries,
+The LDS test also runs an all-image subcase through the coordinator with
+`--sampling-preset=max` so its oracle covers every admitted workgroup and
+starting cell. It attempts all 55 model kernels and all 13 helper-image entries,
 classifies 1 entry as instrumented, 60 as `no_probes_needed`, and 7 as
 blocked, and executes the resulting
 selected/native catalog against the same VMFB and numerical baseline. The

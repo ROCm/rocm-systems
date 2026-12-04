@@ -503,6 +503,7 @@ class PrefillEvidence(unittest.TestCase):
                     return 'selection_profile=' + identity
                 if stage == 'prepare-all-images':
                     self.assertNotIn('--entry', argv)
+                    self.assertIn('--sampling-preset=max', argv)
                     artifacts = commands.directory / 'all-images'
                     (artifacts / 'images').mkdir(parents=True)
                     (artifacts / 'application.bin').write_bytes(b'catalog')

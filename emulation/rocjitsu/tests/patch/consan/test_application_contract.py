@@ -214,6 +214,7 @@ class ApplicationContract(unittest.TestCase):
                 target='gfx1250',
                 profile='lds',
                 require_all=False,
+                sampling_preset=None,
                 timeout=60,
             )
             with mock.patch.object(

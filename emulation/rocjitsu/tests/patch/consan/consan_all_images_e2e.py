@@ -103,6 +103,8 @@ def main():
     ]
     assert baseline[-1]['loads'] == 2 and baseline[-1]['completed'] == 8, baseline
     output = directory / 'application'
+    # Both analysis oracles require observations from every admitted workgroup and cell.
+    preparation_options = ('--require-all', '--sampling-preset=max')
     execute(
         'prepare',
         [
@@ -115,7 +117,7 @@ def main():
             inputs,
             '--output',
             output,
-            '--require-all',
+            *preparation_options,
         ],
     )
     index_path = output / 'application.json'
@@ -205,7 +207,7 @@ def main():
             'gfx1250',
             '--output',
             bounded,
-            '--require-all',
+            *preparation_options,
         ],
     )
     native_active = (

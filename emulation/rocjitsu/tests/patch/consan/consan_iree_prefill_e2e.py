@@ -714,6 +714,7 @@ def run_all_images(args, commands, tools, inputs):
             inputs / 'images',
             '--output',
             application_artifacts,
+            '--sampling-preset=max',
             '--timeout',
             max(1, math.ceil(commands.deadline - time.monotonic())),
         ],
