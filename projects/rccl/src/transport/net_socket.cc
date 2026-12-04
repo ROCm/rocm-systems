@@ -339,8 +339,9 @@ fail:
   goto exit;
 }
 
-// Drops a half-built handshake so the next Connect or Accept starts from scratch. stage->sock must already
-// be released, as Accept owns that socket outside the staged comm.
+// Closes and deletes the staged comm and resets the stage, so the next Connect or Accept starts from
+// scratch. A comm handed to the caller must be cleared from the stage first, and an Accept's
+// stage->sock, which lives outside the comm, must already be released.
 static void ncclNetSocketResetStage(struct ncclNetSocketCommStage* stage) {
   struct ncclNetSocketComm* comm = stage->comm;
   if (comm) {
@@ -407,7 +408,6 @@ ncclResult_t ncclNetSocketConnect(void* ctx, int dev, void* opaqueHandle, void**
   NCCLCHECKGOTO(ncclCalloc(&comm->inlineData, MAX_REQUESTS * (SOCKET_CTRL_SIZE + ncclParamSocketInlineSize())), ret,
                 fail);
   *sendComm = comm;
-  /* the comm belongs to the caller now, so the reset below must not close it */
   stage->comm = NULL;
 exit:
   ncclNetSocketResetStage(stage);
@@ -465,21 +465,16 @@ ncclResult_t ncclNetSocketAccept(void* listenComm, void** recvComm, ncclNetDevic
     }
     ncclSocketMove(slot, sock);
     free(sock);
-    // the next iteration allocates its own socket, and a failure before that must not free this one twice
-    sock = NULL;
+    sock = NULL; // a later failure must not free the moved socket again
   }
   NCCLCHECKGOTO(ncclCalloc(&rComm->inlineData, MAX_REQUESTS * (SOCKET_CTRL_SIZE + ncclParamSocketInlineSize())), ret,
                 fail);
   *recvComm = rComm;
-
-  /* the comm belongs to the caller now, so the reset below must not close it */
   stage->comm = NULL;
 exit:
-  /* reset lComm state */
   ncclNetSocketResetStage(stage);
   return ret;
 fail:
-  // the socket being handshaked is not in the staged comm yet, so the reset cannot reach it
   if (sock) {
     (void)ncclSocketClose(sock);
     free(sock);
@@ -709,7 +704,7 @@ ncclResult_t ncclNetSocketCloseListen(void* opaqueComm) {
   struct ncclNetSocketListenComm* comm = (struct ncclNetSocketListenComm*)opaqueComm;
   if (comm) {
     int ready;
-    // an unfinished Accept still owns the socket it was handshaking and the comm it was filling
+    // an unfinished Accept still owns its socket and staged comm
     if (comm->stage.sock) {
       (void)ncclSocketClose(comm->stage.sock);
       free(comm->stage.sock);
