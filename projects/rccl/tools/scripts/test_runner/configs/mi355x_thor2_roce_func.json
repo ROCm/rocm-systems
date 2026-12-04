@@ -63,6 +63,11 @@
           "name": "RcclEp_CreateRejectsOutOfRangeArguments",
           "description": "Reject invalid rccl_ep create arguments and accept valid single-rank and minimum shapes",
           "test_filter": "RcclEpDispatchCombineTest.CreateRejectsOutOfRangeArguments"
+        },
+        {
+          "name": "RcclEp_DispatchOutputsMatchHostRouting",
+          "description": "bf16 and fp8 dispatch of 4096x7168 tokens per rank: received rows, rebased top-k, weights, source index and fp8 scales match host routing, payload tags land on the right row, rows past nRecv untouched",
+          "test_filter": "RcclEpDispatchCombineTest.DispatchOutputsMatchHostRouting"
         }
       ]
     },
@@ -4113,7 +4118,7 @@
   "test_suites": [
     {
       "name": "RCCL EP Create Argument Checks",
-      "description": "Eight-rank single-node rccl_ep argument validation with bounded initialization",
+      "description": "Eight-rank single-node rccl_ep argument validation with bounded initialization, and dispatch outputs checked against host routing",
       "config": "rccl_ep_argument_checks",
       "enabled": true
     },
