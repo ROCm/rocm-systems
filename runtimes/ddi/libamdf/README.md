@@ -66,7 +66,8 @@ A separately linked static archive has its own copy of that state.
   supports them. SYSTEM can target multiple devices at one shared GPU address.
   LOCAL peer access requires a supported route. Memory queries describe host
   mapping properties, device access flags and 32- and 64-bit atomic operations.
-  Scopes can report capacity and sample available bytes.
+  Scopes can report capacity and sample available bytes. On Linux, CPU-only
+  allocations can request placement on a NUMA node.
 - Host address reservations with explicit backing replacement and detach.
   Device reservations and queue-ordered updates are unsupported.
 - DMA-BUF export from supported GPU SYSTEM profiles and conditional same-device

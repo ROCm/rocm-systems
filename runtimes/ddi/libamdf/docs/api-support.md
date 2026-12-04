@@ -57,6 +57,8 @@ atomics, buffered file I/O and page-pinned file I/O. An access can require
 where supported. The provider checks host/device address equality before
 publishing an attachment that requires it.
 
+On Linux, CPU-only CREATE profiles can advertise HOST_NUMA placement.
+Construction binds and populates the pages before publishing the handle.
 KFD host mappings report the permissions of the underlying view. Movable
 local backing can migrate between write-combined VRAM and cached GTT.
 Its host properties make no permanent caching guarantee. Invalidate uses
