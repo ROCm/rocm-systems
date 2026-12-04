@@ -30,7 +30,9 @@ Pre-built simulator configs are in `configs/`:
 
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
 
-Existing HIP test builds can retain the old paths in `CMakeCache.txt`. When reconfiguring, pass `-U RJ_HIP_TEST_CONFIG` if that entry points to the retired single-GPU config, and `-U RJ_HIP_TEST_2GPU_CONFIG` if it points to the retired two-GPU config. CMake restores the corresponding MI350X default for each entry you unset. Keep any custom paths you still use.
+Existing HIP test builds can retain the retired single-GPU path in `CMakeCache.txt`.
+Reconfigure with `-U RJ_HIP_TEST_CONFIG` to restore the MI350X default if that
+entry points to a retired file.
 
 `system.coherence_domains` describes GPU membership for inventory and
 validation. Changing that grouping does not grant peer-memory access or change
@@ -541,12 +543,9 @@ describe a physical tray, switch, bandwidth, timing, or peer-memory
 coherence. KFD peer discovery stays off until the routed data and coherence
 paths qualify separately.
 
-When the selected ROCm compiler parses `gfx1250`, its HIP runtime advertises
-that target, and its RCCL library exists, the build also produces
-`tests/hip_rccl_gfx1250_test`. This is a compilation gate for the numerically
-checked CDNA5 rank workload; its runtime payload and data checks need separate
-qualification. The registered daemon RCCL CTests still use the `gfx950`
-binary and configuration.
+The corpus builds `hip_rccl_gfx1250_test` for the CDNA5 workload and
+`hip_rccl_gfx950_test` for its two-GPU daemon cases. See the
+[system CTS build and run instructions](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
 
 ## GWS wait budget
 

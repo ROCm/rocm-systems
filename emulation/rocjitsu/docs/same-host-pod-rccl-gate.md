@@ -50,12 +50,13 @@ fallback does not satisfy this requirement.
 
 ## Run this gate
 
-The commands below use paths relative to `emulation/rocjitsu` in the
-`rocm-systems` checkout. The controllers locate their helper scripts beside
-their entry points. Use a fresh, short
+Run from `emulation/rocjitsu` with `CORPUS` set to the rocjitsu-test-corpus
+checkout. The [system CTS build instructions](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md)
+install the simulator under `$PREFIX` and build the ranks under `$BUILD/rccl`.
+The controllers live in `$CORPUS/corpus/system-cts/launchers`. Use a fresh, short
 `--output` path under `/tmp` because the daemon socket paths live below it.
 Use `configs/gfx1250_mi455x_kmd_4node_2gpu_if.json` with
-`scripts/run-rccl-pod-vfio.py` and `scripts/run-rccl-pod-emulated.py`. The
+`rccl_pod_vfio.py` and `run-rccl-pod-emulated.py`. The
 current controllers require exactly four nodes with two GPUs each, even though
 the gate's topology contract allows at least two GPUs per node. They reject a
 larger shape rather than selecting a subset. The corpus Release checks select
@@ -66,10 +67,10 @@ locally. Build the QEMU and driver base and the two workload images with the
 The emulated KFD controller accepts the current binaries directly.
 
 ```sh
-python3 scripts/run-rccl-pod-emulated.py \
-  --rocjitsu build-vfio/tools/rocjitsu/rocjitsu \
+python3 "$CORPUS/corpus/system-cts/launchers/run-rccl-pod-emulated.py" \
+  --rocjitsu "$PREFIX/bin/rocjitsu" \
   --config configs/gfx1250_mi455x_kmd_4node_2gpu_if.json \
-  --rank-binary build-vfio/tests/hip_rccl_gfx1250_test \
+  --rank-binary "$BUILD/rccl/hip_rccl_gfx1250_test" \
   --output /tmp/rocjitsu-pod-emulated --timeout 600
 ```
 
@@ -106,8 +107,8 @@ launcher and helpers, including the shared verification module, separately
 because the VFIO `result.json` does not include them:
 
 ```sh
-sha256sum scripts/run-rccl-pod-vfio.py scripts/rccl_pod_vfio.py \
-  scripts/run-vfio-guest.py \
+sha256sum "$CORPUS/corpus/system-cts/launchers/rccl_pod_vfio.py" \
+  "$PREFIX/bin/run-vfio-guest.py" \
   > /tmp/rocjitsu-pod-evidence/vfio-scripts.sha256
 ```
 
