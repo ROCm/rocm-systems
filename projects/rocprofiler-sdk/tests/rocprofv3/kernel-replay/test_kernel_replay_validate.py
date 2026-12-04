@@ -255,18 +255,25 @@ def test_unreported_candidate_is_skipped_everywhere():
     for archs in AGENT_SETS:
         data = make_json(archs, grid(ABSENT), unreported=(TARGET,))
         assert constant(data) == "skip", archs
-        assert outcome(validate().test_expected_counters_present, data, None, COMMON) == "pass"
+        assert (
+            outcome(validate().test_expected_counters_present, data, None, COMMON)
+            == "pass"
+        )
         assert outcome(validate().test_some_common_counter_usable, data, COMMON) == "pass"
 
 
 def test_unreported_non_common_counter_still_required():
     data = make_json(("gfx1201",), grid(NONZERO), unreported=("GRBM_COUNT",))
-    assert outcome(validate().test_expected_counters_present, data, None, COMMON) == "fail"
+    assert (
+        outcome(validate().test_expected_counters_present, data, None, COMMON) == "fail"
+    )
 
 
 def test_reported_common_counter_still_required():
     data = make_json(("gfx1201",), grid(ABSENT))
-    assert outcome(validate().test_expected_counters_present, data, None, COMMON) == "fail"
+    assert (
+        outcome(validate().test_expected_counters_present, data, None, COMMON) == "fail"
+    )
 
 
 def test_custom_expected_counters():
