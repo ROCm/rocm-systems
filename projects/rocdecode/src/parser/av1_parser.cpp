@@ -1416,6 +1416,7 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
     }
 
     header_bytes = ((offset + 7) >> 3);
+    CHECK_ALLOWED_MAX("Tile group header bytes", header_bytes, tg_size);
     p_tg_buf += header_bytes;
     tg_size -= header_bytes;
     for (int tile_num = p_tile_group->tg_start; tile_num <= p_tile_group->tg_end; tile_num++) {
@@ -1431,8 +1432,9 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
             p_tile_group->tile_data_info[tile_num].tile_offset = p_tg_buf - p_tile_group->buffer_ptr;
         } else {
             uint32_t tile_size_bytes = p_frame_header->tile_info.tile_size_bytes_minus_1 + 1;
+            CHECK_ALLOWED_MAX("Tile size bytes", tile_size_bytes, tg_size);
             uint32_t tile_size = ReadLeBytes(p_tg_buf, tile_size_bytes) + 1;
-            CHECK_ALLOWED_MAX("Tile size", tile_size, tg_size);
+            CHECK_ALLOWED_MAX("Tile size", tile_size, tg_size - tile_size_bytes);
             p_tile_group->tile_data_info[tile_num].tile_size = tile_size;
             p_tile_group->tile_data_info[tile_num].tile_offset = p_tg_buf + tile_size_bytes - p_tile_group->buffer_ptr;
             tg_size -= tile_size + tile_size_bytes;
