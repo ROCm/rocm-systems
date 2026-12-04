@@ -26,6 +26,11 @@ constexpr int RCCL_DIRECT_A2A_MAX_RANKS = 4;
 // eligibility fixture from this so documented maxima match production scratch.
 size_t rcclDirectA2aAllReduceScratchBytes(int nRanks);
 
+// Element count and offset of two-shot shard `chunk` of a `count`-element
+// message. The first count % nRanks shards hold one extra element.
+size_t rcclDirectA2aChunkCount(size_t count, int nRanks, int chunk);
+size_t rcclDirectA2aChunkOffset(size_t count, int nRanks, int chunk);
+
 // Initialize the per-communicator receive staging buffer when the strictly
 // gated gfx1151 direct-A2A path is enabled.
 ncclResult_t rcclDirectA2aAllReduceCommInit(struct ncclComm* comm);

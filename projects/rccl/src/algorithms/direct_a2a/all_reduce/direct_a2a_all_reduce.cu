@@ -99,15 +99,6 @@ ncclResult_t launchDirectA2aSumByType(void* scratch, const void* self, int selfR
   }
 }
 
-size_t directA2aChunkCount(size_t count, int nRanks, int chunk) {
-  return count / (size_t)nRanks + ((size_t)chunk < count % (size_t)nRanks ? 1 : 0);
-}
-
-size_t directA2aChunkOffset(size_t count, int nRanks, int chunk) {
-  const size_t base = count / (size_t)nRanks;
-  return (size_t)chunk * base + std::min<size_t>((size_t)chunk, count % (size_t)nRanks);
-}
-
 ncclResult_t directA2aOneShot(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
                               ncclComm* comm, cudaStream_t stream) {
   const size_t bytes = count * ncclTypeSize(datatype);
@@ -138,8 +129,8 @@ ncclResult_t directA2aOneShot(const void* sendbuff, void* recvbuff, size_t count
 ncclResult_t directA2aTwoShot(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
                               ncclComm* comm, cudaStream_t stream) {
   const size_t typeSize = ncclTypeSize(datatype);
-  const size_t ownedCount = directA2aChunkCount(count, comm->nRanks, comm->rank);
-  const size_t ownedOffset = directA2aChunkOffset(count, comm->nRanks, comm->rank);
+  const size_t ownedCount = rcclDirectA2aChunkCount(count, comm->nRanks, comm->rank);
+  const size_t ownedOffset = rcclDirectA2aChunkOffset(count, comm->nRanks, comm->rank);
   const size_t ownedBytes = ownedCount * typeSize;
   char* scratch = static_cast<char*>(comm->directA2aScratch);
   void* reducedShard = scratch + (size_t)comm->nRanks * ownedBytes;
@@ -157,8 +148,8 @@ ncclResult_t directA2aTwoShot(const void* sendbuff, void* recvbuff, size_t count
   if (ret == ncclSuccess) {
     for (int peer = 0; peer < comm->nRanks && ret == ncclSuccess; ++peer) {
       if (peer == comm->rank) continue;
-      const size_t peerCount = directA2aChunkCount(count, comm->nRanks, peer);
-      const size_t peerOffset = directA2aChunkOffset(count, comm->nRanks, peer);
+      const size_t peerCount = rcclDirectA2aChunkCount(count, comm->nRanks, peer);
+      const size_t peerOffset = rcclDirectA2aChunkOffset(count, comm->nRanks, peer);
       ret = ncclSend(sendBytes + peerOffset * typeSize, peerCount, datatype, peer, comm, stream);
       if (ret == ncclSuccess) {
         ret = ncclRecv(scratch + (size_t)peer * ownedBytes, ownedCount, datatype, peer, comm, stream);
@@ -178,8 +169,8 @@ ncclResult_t directA2aTwoShot(const void* sendbuff, void* recvbuff, size_t count
   if (ret == ncclSuccess) {
     for (int peer = 0; peer < comm->nRanks && ret == ncclSuccess; ++peer) {
       if (peer == comm->rank) continue;
-      const size_t peerCount = directA2aChunkCount(count, comm->nRanks, peer);
-      const size_t peerOffset = directA2aChunkOffset(count, comm->nRanks, peer);
+      const size_t peerCount = rcclDirectA2aChunkCount(count, comm->nRanks, peer);
+      const size_t peerOffset = rcclDirectA2aChunkOffset(count, comm->nRanks, peer);
       ret = ncclSend(reducedShard, ownedCount, datatype, peer, comm, stream);
       if (ret == ncclSuccess) {
         ret = ncclRecv(static_cast<char*>(recvbuff) + peerOffset * typeSize, peerCount, datatype, peer, comm, stream);
@@ -197,6 +188,15 @@ ncclResult_t directA2aTwoShot(const void* sendbuff, void* recvbuff, size_t count
 }
 
 } // namespace
+
+size_t rcclDirectA2aChunkCount(size_t count, int nRanks, int chunk) {
+  return count / (size_t)nRanks + ((size_t)chunk < count % (size_t)nRanks ? 1 : 0);
+}
+
+size_t rcclDirectA2aChunkOffset(size_t count, int nRanks, int chunk) {
+  const size_t base = count / (size_t)nRanks;
+  return (size_t)chunk * base + std::min<size_t>((size_t)chunk, count % (size_t)nRanks);
+}
 
 size_t rcclDirectA2aAllReduceScratchBytes(int nRanks) {
   if (nRanks <= 0) return 0;
