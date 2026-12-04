@@ -2033,9 +2033,8 @@ RCCL_PARAM(DirectA2aGraph, "DIRECT_A2A_GRAPH", 0);
 // Single source of truth for AllReduce implementation selection. See the header
 // comment on rcclSelectAllReduce(). The priority chain and every gate below are a
 // faithful consolidation of what was previously split between ncclAllReduce_impl()
-// (GIN-SDMA / symmetric / CE 2-shot / DDA) and taskAppend() (CE registered / kernel);
-// DIRECT_A2A is new in this change. The outcome for any given pre-existing
-// operands is identical.
+// (GIN-SDMA / symmetric / CE 2-shot / DDA) and taskAppend() (CE registered / kernel); the
+// outcome for any given operands is identical.
 ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                  ncclDataType_t datatype, ncclRedOp_t op, cudaStream_t stream, bool query,
                                  bool graphCapturingHint, struct rcclCollDecision* decision) {
@@ -2126,13 +2125,8 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     if (!query && symkRequested && symSuppressedByMax)
       INFO(NCCL_TUNING, "AR symk disqualified: msgBytes=%zu > symMaxR2=%zu", msgBytes, symMaxR2);
 
-    // gfx1151 full-mesh NET fast path, new in this change (no pre-refactor
-    // equivalent). Gated on: not symmetric, not graph-captured (unless
-    // RCCL_DIRECT_A2A_GRAPH=1), not implicit launch order, not inside a group,
-    // plus the standalone eligibility check (arch/ranks/op/scratch). Its
-    // multi-node, one-GPU-per-node gate is disjoint from CE (nNodes == 1) and
-    // DDA (single node or gfx1250), so it returns directly instead of joining
-    // the candidate search below.
+    // gfx1151 one-GPU-per-node NET path. Its topology gate is disjoint from CE (nNodes == 1) and DDA, so it
+    // returns directly instead of joining the candidate search below.
     if (!symEligible && (!ceCapturing || rcclParamDirectA2aGraph()) && comm->config.launchOrderImplicit != 1 &&
         ncclGroupDepth == 0 && rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
       decision->algo = RCCL_DIRECT_A2A;
