@@ -100,7 +100,7 @@ impl KfdPcSampling {
             ..uapi::PcSampleArgs::default()
         };
         if let Err(source) = vm.kfd().pc_sample(&mut args, &mut info) {
-            if args.trace_id != 0 {
+            if args.trace_id != 0 && source.raw_os_error() != Some(errno::EFAULT) {
                 let mut cleanup = uapi::PcSampleArgs {
                     operation: uapi::PC_SAMPLE_DESTROY,
                     gpu_id,
@@ -112,7 +112,7 @@ impl KfdPcSampling {
                 }
             } else if matches!(source.raw_os_error(), Some(errno::EINTR | errno::EFAULT)) {
                 // The kernel may have registered a trace without returning
-                // its ID. Retain the owning connection until process exit.
+                // a complete ID. Retain the owning connection until process exit.
                 std::mem::forget(vm);
             }
             return Err(if source.raw_os_error() == Some(errno::EEXIST) {
