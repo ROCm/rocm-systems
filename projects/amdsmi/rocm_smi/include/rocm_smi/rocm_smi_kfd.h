@@ -13,7 +13,6 @@
 #include <unordered_set>
 #include <vector>
 
-#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi.h"
 #include "rocm_smi/rocm_smi_device.h"
 #include "rocm_smi/rocm_smi_io_link.h"
@@ -119,16 +118,21 @@ int KfdVramIsInGtt(uint32_t dv_ind, bool* is_in_gtt);
 // The directory of KFD's per-process directories, /sys/class/kfd/kfd/proc.
 const char* KFDProcPathRoot();
 
-// Test-only hook to point KFDProcPathRoot() at a mock tree, whose directories
-// are named by this process's PIDs; nullptr restores the real one. `path` is
-// not copied: it and the tree must outlive the hook.
-AMDSMI_TEST_HOOK void SetKFDProcPathRootForTesting(const char* path);
+// Test-only hook to point KFDProcPathRoot() at a mock tree; nullptr restores
+// the real one. Its directories are read as named by this process's PIDs where
+// SetProcPathRootForTesting()'s tree names the initial PID namespace. `path` is
+// not copied: it and the tree must outlive the hook. Hidden, as amd_smi's
+// AMDSMI_TEST_HOOK hides its hooks, so that no shared library exports it.
+__attribute__((visibility("hidden"))) void SetKFDProcPathRootForTesting(const char* path);
 
 // Test-only hook to read processes from a mock /proc tree (its devices file,
-// self/ns/pid and each <pid>/fd, <pid>/maps); nullptr restores /proc. Without a
-// self/ns/pid that names the initial PID namespace, the tree is read as from
-// another one. `path` is not copied: it and the tree must outlive the hook.
-AMDSMI_TEST_HOOK void SetProcPathRootForTesting(const char* path);
+// self/ns/pid and each <pid>/fd, <pid>/maps and <pid>/stat); nullptr restores
+// /proc. Without a self/ns/pid that names the initial PID namespace, the tree
+// is read as from another one. amd_smi reads /proc through a hook of its own,
+// test_hooks::SetProcRoot(), which a mock sets to the same tree. `path` is not
+// copied: it and the tree must outlive the hook. Hidden, like
+// SetKFDProcPathRootForTesting().
+__attribute__((visibility("hidden"))) void SetProcPathRootForTesting(const char* path);
 
 // Whether this process runs in a PID namespace other than the initial one, by
 // whose PIDs KFD names its process directories, as <proc root>/self/ns/pid says;

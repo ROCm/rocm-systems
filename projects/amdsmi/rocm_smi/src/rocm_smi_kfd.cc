@@ -109,40 +109,92 @@ struct GpuCharMajors {
   uint32_t drm = 0;
 };
 
+namespace {
+
+// Reads a file line by line, as getline() does, into a buffer it frees.
+class LineReader {
+ public:
+  explicit LineReader(FILE* file) : file_(file) {}
+  ~LineReader() { free(line_); }
+  LineReader(const LineReader&) = delete;
+  LineReader& operator=(const LineReader&) = delete;
+
+  // The next line, without its newline, valid until the next call; nullopt at
+  // the end of the file or where a read fails (see Error()).
+  std::optional<std::string_view> Next() {
+    errno = 0;  // So that a read error that sets none is not taken for an earlier one.
+    const ssize_t len = getline(&line_, &size_, file_);
+    const int read_errno = errno;
+    // getline() returns -1 where a read fails, which sets the error indicator,
+    // or where it runs out of memory, which sets neither. A line that a failed
+    // read cut short is not returned.
+    if (len < 0 || ferror(file_)) {
+      error_ = (ferror(file_) || !feof(file_)) ? (read_errno != 0 ? read_errno : EIO) : 0;
+      return std::nullopt;
+    }
+    std::string_view line(line_, static_cast<size_t>(len));
+    if (!line.empty() && line.back() == '\n') {
+      line.remove_suffix(1);
+    }
+    return line;
+  }
+
+  // 0, or the errno of the read that ended the lines.
+  int Error() const { return error_; }
+
+ private:
+  FILE* file_;
+  char* line_ = nullptr;
+  size_t size_ = 0;
+  int error_ = 0;
+};
+
+}  // namespace
+
+// Logs the error `err` of a failed open or read of /proc/devices, once for
+// each run of the same error: every call reads the file again, so a lasting
+// error is logged once, and a passing one, such as EMFILE, hides no other.
+// 0, for a read that succeeds, ends the run.
+static void LogProcDevicesError(int err) {
+  static std::atomic<int> logged_err{0};
+  if (logged_err.exchange(err) != err && err != 0) {
+    std::ostringstream ss;
+    ss << __PRETTY_FUNCTION__ << " | cannot read /proc/devices: " << std::strerror(err);
+    LOG_ERROR(ss);
+  }
+}
+
 // Reads the majors of /dev/kfd and of the DRM nodes from /proc/devices into
 // `majors`. Returns 0, ENOENT if KFD is not loaded (no kfd line), ENOTSUP if
 // there is no /proc/devices, as where /proc is mounted with subset=pid, or the
-// errno of opening or reading it.
+// errno of opening or reading it; an ENOENT from the read gives ENOTSUP too.
 static int ReadGpuCharMajors(GpuCharMajors* majors) {
   const std::string path = std::string(ProcPathRoot()) + "/devices";
   const UniqueFile devices = OpenFileAt(AT_FDCWD, path.c_str());
   if (!devices) {
     const int err = errno;
-    // Logged once, as every later call reads it again.
-    static std::atomic<bool> is_logged{false};
-    if (!is_logged.exchange(true)) {
-      std::ostringstream ss;
-      ss << __PRETTY_FUNCTION__ << " | cannot read /proc/devices: " << std::strerror(err);
-      LOG_ERROR(ss);
-    }
+    LogProcDevicesError(err);
     // ENOENT would tell callers that KFD is not loaded.
     return err == ENOENT ? ENOTSUP : err;
   }
   GpuCharMajors found;
-  char* line = nullptr;
-  size_t line_size = 0;
-  errno = 0;  // So that a read error that sets none is not taken for an earlier one.
-  while (getline(&line, &line_size, devices.get()) > 0) {
+  LineReader lines(devices.get());
+  while (const std::optional<std::string_view> line = lines.Next()) {
     // Character devices come first; block devices reuse their numbers.
-    if (std::string_view(line).rfind("Block devices:", 0) == 0) {
+    if (line->rfind("Block devices:", 0) == 0) {
       break;
     }
-    std::istringstream fields(line);
+    // "<major> <name>", the major right-aligned in three columns.
+    std::string_view fields = *line;
+    fields.remove_prefix(std::min(fields.find_first_not_of(' '), fields.size()));
+    const size_t space = fields.find(' ');
+    const char* const major_end = fields.data() + std::min(space, fields.size());
     uint32_t major_num = 0;
-    std::string name;
-    if (!(fields >> major_num >> name)) {
+    const auto [parsed_end, parse_err] = std::from_chars(fields.data(), major_end, major_num);
+    if (space == std::string_view::npos || parse_err != std::errc() || parsed_end != major_end) {
       continue;
     }
+    const std::string_view name = fields.substr(space + 1);
     if (name == "kfd") {
       found.kfd = major_num;
     }
@@ -150,11 +202,11 @@ static int ReadGpuCharMajors(GpuCharMajors* majors) {
       found.drm = major_num;
     }
   }
-  const int read_err = ferror(devices.get()) ? (errno != 0 ? errno : EIO) : 0;
-  free(line);
-  if (read_err != 0) {
-    return read_err;
+  if (const int err = lines.Error(); err != 0) {
+    LogProcDevicesError(err);
+    return err == ENOENT ? ENOTSUP : err;
   }
+  LogProcDevicesError(0);
   *majors = found;
   return found.kfd != 0 ? 0 : ENOENT;
 }
@@ -239,17 +291,10 @@ static int ReadLocalQueueGpus(int proc_fd, const std::vector<FileId>& kfd_files,
       known.insert(dev->kfd_gpu_id());
     }
   }
-  static std::atomic<bool> unknown_logged{false};
-  char* line = nullptr;
-  size_t line_size = 0;
-  ssize_t len = 0;
-  errno = 0;  // So that a read error that sets none is not taken for an earlier one.
-  while ((len = getline(&line, &line_size, maps.get())) > 0) {
-    std::string_view maps_line(line, static_cast<size_t>(len));
-    if (maps_line.back() == '\n') {
-      maps_line.remove_suffix(1);
-    }
-    const std::optional<MapsLine> mapping = ParseMapsLine(maps_line);
+  static std::atomic<bool> is_unknown_logged{false};
+  LineReader lines(maps.get());
+  while (const std::optional<std::string_view> maps_line = lines.Next()) {
+    const std::optional<MapsLine> mapping = ParseMapsLine(*maps_line);
     if (!mapping || std::find(kfd_files.begin(), kfd_files.end(),
                               FileId{mapping->dev_major, mapping->dev_minor, mapping->inode}) ==
                         kfd_files.end()) {
@@ -261,18 +306,16 @@ static int ReadLocalQueueGpus(int proc_fd, const std::vector<FileId>& kfd_files,
     }
     if (known.count(gpu_id) != 0) {
       gpus->insert(gpu_id);
-    } else if (!unknown_logged.exchange(true)) {
+    } else if (!is_unknown_logged.exchange(true)) {
       std::ostringstream ss;
       ss << __PRETTY_FUNCTION__ << " | KFD GPU id " << gpu_id << " of a queue doorbell mapping "
          << "names no GPU here: KFD's mmap offset layout may have changed";
       LOG_DEBUG(ss);
     }
   }
-  // getline() also returns -1 on a read error, which ferror() tells apart, with
-  // the read's errno, such as ESRCH for a process reaped meanwhile.
-  const int err = ferror(maps.get()) ? (errno != 0 ? errno : EIO) : 0;
-  free(line);
-  return err;
+  // A read that fails gives its errno, such as ESRCH for a process reaped
+  // meanwhile.
+  return lines.Error();
 }
 
 // What process `pid` of this PID namespace shows of its GPU use in its own
@@ -305,7 +348,7 @@ static bool StatxRefused(int err) { return err == EPERM || err == ENOSYS || err 
 // points to, by device number, whatever its name in the process's mount
 // namespace. Returns 0 or errno. AT_STATX_DONT_SYNC keeps a network or FUSE
 // file system that an fd points into from blocking the read. Where statx() is
-// refused, fstatat() reads the same numbers.
+// refused, fstatat() reads the same numbers, without that protection.
 static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
   struct statx stx{};
   if (statx(fd_dir_fd, name, AT_STATX_DONT_SYNC, STATX_TYPE | STATX_INO, &stx) == 0) {
@@ -330,8 +373,19 @@ static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
 // ptrace access check, before the file is stat'ed, so where it fails the
 // caller may not read any of the process's fds.
 static bool MayReadFdLink(int fd_dir_fd, const char* name) {
-  char target[1];
+  char target[1];  // Only whether readlinkat() fails matters, not the link.
   return readlinkat(fd_dir_fd, name, target, sizeof(target)) >= 0 || errno != EACCES;
+}
+
+// The errno of a failed read of the entries of a directory in /proc: ENOTSUP
+// where a seccomp profile refuses the read, with EPERM or ENOSYS, as where it
+// refuses both stat calls.
+static int DirReadErrno(int err) { return (err == EPERM || err == ENOSYS) ? ENOTSUP : err; }
+
+// Opens the directory `path` to read files through; negative, with errno
+// set, where it cannot be opened.
+static UniqueFd OpenDirFd(const std::string& path) {
+  return UniqueFd(open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
 }
 
 // Reads as much of `use` for process `pid` as `what` asks, through one open
@@ -339,23 +393,21 @@ static bool MayReadFdLink(int fd_dir_fd, const char* name) {
 // process, and tells /dev/kfd and the DRM nodes apart by `majors`. Returns 0,
 // or the errno of the reads: ENOENT or ESRCH once the process has exited,
 // EACCES when the caller may not read its open files, ENOTSUP when both
-// statx() and fstatat() are refused to the caller, or that of a read of its fd
-// directory that fails otherwise.
+// statx() and fstatat() or the read of its fd directory are refused to the
+// caller, or that of a read of its fd directory that fails otherwise.
 static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuCharMajors& majors,
                                      LocalGpuUse* use) {
   // A /proc mounted with hidepid=noaccess denies another user's process with
   // EPERM, where the ptrace access check gives EACCES.
   const auto access_errno = [](int err) { return err == EPERM ? EACCES : err; };
   const std::string proc_path = std::string(ProcPathRoot()) + "/" + std::to_string(pid);
-  const int proc_fd = open(proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (proc_fd < 0) {
+  const UniqueFd proc_fd = OpenDirFd(proc_path);
+  if (!proc_fd) {
     return access_errno(errno);
   }
-  UniqueDir fd_dir = OpenDirAt(proc_fd, "fd");
+  UniqueDir fd_dir = OpenDirAt(proc_fd.get(), "fd");
   if (!fd_dir) {
-    const int err = errno;
-    close(proc_fd);
-    return access_errno(err);
+    return access_errno(errno);
   }
   std::unordered_set<uint32_t> drm_minors;
   int stat_err = 0;
@@ -419,8 +471,7 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
   }
   fd_dir.reset();
   if (stat_err == 0) {
-    // A seccomp profile refuses the read with EPERM or ENOSYS.
-    stat_err = list_err == EPERM || list_err == ENOSYS ? ENOTSUP : list_err;
+    stat_err = DirReadErrno(list_err);
   }
   // Where no fd could be read and both calls refused one, they may be refused
   // to this caller, as by a container's seccomp profile that predates statx()
@@ -443,7 +494,6 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
     }
   }
   if (stat_err != 0) {
-    close(proc_fd);
     return stat_err;
   }
   if (unstatable != 0) {
@@ -453,10 +503,10 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
        << "), taken as not /dev/kfd";
     LOG_DEBUG(ss);
   }
-  const int err = use->has_kfd() && what == LocalGpuRead::kQueues
-                      ? access_errno(ReadLocalQueueGpus(proc_fd, use->kfd_files, &use->queues))
-                      : 0;
-  close(proc_fd);
+  const int err =
+      use->has_kfd() && what == LocalGpuRead::kQueues
+          ? access_errno(ReadLocalQueueGpus(proc_fd.get(), use->kfd_files, &use->queues))
+          : 0;
   if (what != LocalGpuRead::kKfd) {
     for (const auto& dev : RocmSMI::getInstance().devices()) {
       // A device whose render node is unknown has minor 0, which is card0's.
@@ -501,11 +551,8 @@ static int ScanProcForKfdPids(rsmi_process_info_t* procs, uint32_t num_allocated
   }
 
   // ENOENT would tell callers that KFD is not loaded, where /proc is gone,
-  // unmounted since /proc/devices was read. A seccomp profile refuses the read
-  // of directory entries with EPERM or ENOSYS: both are ENOTSUP.
-  const auto list_errno = [](int err) {
-    return err == ENOENT || err == ENOSYS || err == EPERM ? ENOTSUP : err;
-  };
+  // unmounted since /proc/devices was read.
+  const auto list_errno = [](int err) { return err == ENOENT ? ENOTSUP : DirReadErrno(err); };
   const UniqueDir proc_dir(opendir(ProcPathRoot()));
   if (!proc_dir) {
     return list_errno(errno);
@@ -577,23 +624,23 @@ static LocalGpusMemo& LocalGpus() {
 static std::optional<uint64_t> ReadProcessStartTime(uint32_t pid) {
   const std::string path = std::string(ProcPathRoot()) + "/" + std::to_string(pid) + "/stat";
   std::ifstream file(path);
-  std::string stat;
-  if (!std::getline(file, stat)) {
+  std::string line;
+  if (!std::getline(file, line)) {
     return std::nullopt;
   }
   // The command name, field 2, is in parentheses and may hold any character,
   // so the fields are counted from the last ')'. The start time is the 20th
   // after it.
   constexpr int kFieldsBeforeStartTime = 19;
-  size_t pos = stat.rfind(')');
+  size_t pos = line.rfind(')');
   for (int field = 0; pos != std::string::npos && field <= kFieldsBeforeStartTime; ++field) {
-    pos = stat.find(' ', pos + 1);
+    pos = line.find(' ', pos + 1);
   }
   if (pos == std::string::npos) {
     return std::nullopt;
   }
-  const char* first = stat.data() + pos + 1;
-  const char* last = stat.data() + stat.size();
+  const char* first = line.data() + pos + 1;
+  const char* last = line.data() + line.size();
   uint64_t start_time = 0;
   const auto [ptr, ec] = std::from_chars(first, last, start_time);
   if (ec != std::errc() || ptr == first || (ptr != last && *ptr != ' ')) {
@@ -607,14 +654,9 @@ static std::optional<uint64_t> ReadProcessStartTime(uint32_t pid) {
 // the same ptrace access check as its maps.
 static bool MayReadLocalGpuUse(uint32_t pid) {
   const std::string proc_path = std::string(ProcPathRoot()) + "/" + std::to_string(pid);
-  const int proc_fd = open(proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (proc_fd < 0) {
-    return false;
-  }
-  const bool may_read =
-      OpenDirAt(proc_fd, "fd") != nullptr && OpenFileAt(proc_fd, "maps") != nullptr;
-  close(proc_fd);
-  return may_read;
+  const UniqueFd proc_fd = OpenDirFd(proc_path);
+  return proc_fd && OpenDirAt(proc_fd.get(), "fd") != nullptr &&
+         OpenFileAt(proc_fd.get(), "maps") != nullptr;
 }
 
 // The GPUs, by KFD id, that process `pid` of this PID namespace uses: those it
@@ -761,25 +803,32 @@ static uint64_t AddCapped(uint64_t a, uint64_t b) {
 // it is missing, or was removed after the lookup (ENODEV from open or read).
 static bool SysfsEntryGone(int err) { return err == ENOENT || err == ENODEV; }
 
+// Opens `path` to read, again while open() is interrupted by a signal. Where
+// it fails, the fd is not valid and errno says why.
+static UniqueFd OpenToRead(const std::string& path) {
+  int fd = -1;
+  do {
+    fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  } while (fd < 0 && errno == EINTR);
+  return UniqueFd(fd);
+}
+
 // Reads a KFD process file, which holds one number. Unlike ReadSysfsStr(), it
 // returns the errno of a failed open() or read(), so a file removed with its
 // exiting process (ENOENT, ENODEV) can be told from a running process's read
 // error. An empty value, or one too long for any number, is ENXIO.
 static int ReadKfdProcessFile(const std::string& path, std::string* value) {
   value->clear();
-  int fd = -1;
-  do {
-    fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  } while (fd < 0 && errno == EINTR);
-  int err = fd < 0 ? errno : 0;
+  const UniqueFd fd = OpenToRead(path);
+  int err = fd ? 0 : errno;
   const char* cause = nullptr;
-  if (fd >= 0) {
+  if (fd) {
     // sysfs returns the whole value in the first read; a 64-bit number and its
     // newline take 21 bytes.
     char buf[64];
     ssize_t n = 0;
     do {
-      n = read(fd, buf, sizeof(buf));
+      n = read(fd.get(), buf, sizeof(buf));
     } while (n < 0 && errno == EINTR);
     if (n < 0) {
       err = errno;
@@ -792,7 +841,6 @@ static int ReadKfdProcessFile(const std::string& path, std::string* value) {
         value->pop_back();
       }
     }
-    close(fd);
   }
   if (err != 0 && !SysfsEntryGone(err)) {
     std::ostringstream ss;
@@ -1080,8 +1128,12 @@ static void UpdateAltContextIndexLocked(const std::vector<std::string>& names,
     }
     char* end = nullptr;
     long owner = strtol(name.c_str() + 4, &end, 10);
-    if (end == name.c_str() + 4) continue;       // no digits after "pid:"
-    if (strncmp(end, "-id:", 4) != 0) continue;  // require "pid:<owner>-id:"
+    if (end == name.c_str() + 4) {  // no digits after "pid:"
+      continue;
+    }
+    if (strncmp(end, "-id:", 4) != 0) {  // require "pid:<owner>-id:"
+      continue;
+    }
     index->dirs[owner].push_back(std::string(KFDProcPathRoot()) + "/" + name);
   }
   index->listed_at = listed_at;
@@ -1297,26 +1349,26 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
   // Helper lambda to read GPU IDs from queues in a given base path
   auto read_gpus_from_queues = [&](const std::string& base_path) -> int {
     std::string queues_dir = base_path + "/queues";
-    auto queues_dir_hd = opendir(queues_dir.c_str());
+    const UniqueDir queues_dir_hd(opendir(queues_dir.c_str()));
 
-    if (queues_dir_hd == nullptr) {
+    if (!queues_dir_hd) {
       // A context without queues has no queues directory, nor has a process
       // that exited.
       const int open_err = errno;
       return SysfsEntryGone(open_err) ? 0 : open_err;
     }
 
-    auto q_dentry = readdir(queues_dir_hd);
+    auto q_dentry = readdir(queues_dir_hd.get());
     std::string tmp;
 
     while (q_dentry != nullptr) {
       if (q_dentry->d_name[0] == '.') {
-        q_dentry = readdir(queues_dir_hd);
+        q_dentry = readdir(queues_dir_hd.get());
         continue;
       }
 
       if (!is_number(q_dentry->d_name)) {
-        q_dentry = readdir(queues_dir_hd);
+        q_dentry = readdir(queues_dir_hd.get());
         continue;
       }
 
@@ -1325,26 +1377,23 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
       // A queue destroyed during the scan is missing, or fails with ENODEV.
       int read_err = ReadKfdProcessFile(q_gpu_id_str, &tmp);
       if (SysfsEntryGone(read_err)) {
-        q_dentry = readdir(queues_dir_hd);
+        q_dentry = readdir(queues_dir_hd.get());
         continue;
       }
       if (read_err != 0) {
-        closedir(queues_dir_hd);
         return read_err;
       }
 
       uint64_t val = 0;
       if (!ParseU64(tmp, &val)) {
         std::cerr << "Error; read invalid data: " << tmp << " from " << q_gpu_id_str << std::endl;
-        closedir(queues_dir_hd);
         return ENXIO;  // Return "no such device" if we read an invalid gpu id
       }
       gpu_set->insert(val);
 
-      q_dentry = readdir(queues_dir_hd);
+      q_dentry = readdir(queues_dir_hd.get());
     }
 
-    closedir(queues_dir_hd);
     return 0;
   };
 
@@ -1391,13 +1440,13 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
   // /dev/kfd creates them for the whole topology, so they exist (as zero) for
   // every GPU and would attribute an idle process to all of them.
   {
-    DIR* pd = opendir(proc_path.c_str());
-    if (pd == nullptr && !SysfsEntryGone(errno)) {
+    const UniqueDir pd(opendir(proc_path.c_str()));
+    if (!pd && !SysfsEntryGone(errno)) {
       return errno;
     }
     if (pd) {
       struct dirent* de;
-      while ((de = readdir(pd))) {
+      while ((de = readdir(pd.get()))) {
         if (strncmp(de->d_name, kKFDVramPrefix, strlen(kKFDVramPrefix)) != 0) continue;
         std::string gpu_id_str = de->d_name + strlen(kKFDVramPrefix);
         if (gpu_id_str.empty() || !is_number(gpu_id_str)) continue;
@@ -1409,19 +1458,16 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
           continue;
         }
         if (read_err != 0) {
-          closedir(pd);
           return read_err;
         }
         uint64_t bytes = 0;
         if (!ParseU64(vram_bytes, &bytes)) {
-          closedir(pd);
           return ENXIO;
         }
         if (bytes > 0) {
           gpu_set->insert(strtoull(gpu_id_str.c_str(), nullptr, 10));
         }
       }
-      closedir(pd);
     }
   }
 
@@ -1509,17 +1555,19 @@ int KfdVramIsInGtt(uint32_t dv_ind, bool* is_in_gtt) {
         return err;
       }
       const uint64_t gpu = bdfid_without_partition_id(bdfid);
-      const auto first = std::find_if(devices.begin(), devices.end(), [&](const auto& device) {
+      // The total of the first device of the same GPU that has one.
+      bool is_total_found = false;
+      for (const auto& device : devices) {
         uint64_t total = 0;
-        if (device->bdfid() == kUnknownBdfid ||
-            bdfid_without_partition_id(device->bdfid()) != gpu ||
-            device->readDevInfo(kDevMemTotVRAM, &total) != 0) {
-          return false;
+        if (device->bdfid() != kUnknownBdfid &&
+            bdfid_without_partition_id(device->bdfid()) == gpu &&
+            device->readDevInfo(kDevMemTotVRAM, &total) == 0) {
+          vram = total;
+          is_total_found = true;
+          break;
         }
-        vram = total;
-        return true;
-      });
-      if (first == devices.end()) {
+      }
+      if (!is_total_found) {
         if (err != ENOENT) {
           return err;
         }

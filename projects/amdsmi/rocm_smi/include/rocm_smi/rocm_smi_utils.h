@@ -6,6 +6,7 @@
 
 #include <dirent.h>
 #include <pthread.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -630,6 +631,25 @@ struct DirCloser {
 };
 using UniqueFile = std::unique_ptr<FILE, FileCloser>;
 using UniqueDir = std::unique_ptr<DIR, DirCloser>;
+
+// An fd that is closed at the end of its scope; it holds none if negative.
+class UniqueFd {
+ public:
+  explicit UniqueFd(int fd) : fd_(fd) {}
+  ~UniqueFd() {
+    if (fd_ >= 0) {
+      close(fd_);
+    }
+  }
+  UniqueFd(const UniqueFd&) = delete;
+  UniqueFd& operator=(const UniqueFd&) = delete;
+
+  explicit operator bool() const { return fd_ >= 0; }
+  int get() const { return fd_; }
+
+ private:
+  int fd_;
+};
 
 // Opens the file `name` of the open directory `dir_fd` to read, through that
 // directory rather than by a path, so that a /proc/<pid> whose PID is reused
