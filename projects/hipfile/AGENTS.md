@@ -574,22 +574,27 @@ warnings have their own suppression mechanism, described under
   sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
   with `amdclang++`.
-- **Advisory: valgrind-clean.** Valgrind's memcheck finds reads of
-  uninitialized memory, which the sanitizers don't look for. Run it on the
-  unit tests in a GCC build without the sanitizers (valgrind can't run a
-  program built with them), and check that a change adds no reports:
+- **Valgrind-clean.** Valgrind's memcheck finds reads of uninitialized
+  memory, which the sanitizers don't look for. Run it on the unit tests in a
+  GCC build without the sanitizers (valgrind can't run a program built with
+  them); it must report nothing:
 
   ```bash
   ctest --test-dir <gcc-build-dir> -L unit -T memcheck --output-on-failure \
+    --parallel "$(nproc)" \
     --overwrite "MemoryCheckCommand=$(command -v valgrind)" \
     --overwrite "MemoryCheckCommandOptions=--leak-check=full --track-origins=yes --num-callers=40 --error-exitcode=1"
   ```
 
-  The reports go to `Testing/Temporary/MemoryChecker.*.log` in the build
+  It's slow, since every test loads the HIP runtime under valgrind. The
+  reports go to `Testing/Temporary/MemoryChecker.*.log` in the build
   directory, not to ctest's output. Don't run valgrind on an optimized Clang
   build: with `-ftrivial-auto-var-init=pattern`, Clang at `-O1` and above can
   emit x87 instructions that valgrind emulates with too few bits, which
-  produces bogus results. Nothing in CI runs valgrind.
+  produces bogus results. CI:
+  [hipfile-valgrind.yml](../../.github/workflows/hipfile-valgrind.yml),
+  with `g++` in a `RelWithDebInfo` build. It runs nightly, not on pull
+  requests, so check a change yourself before handing it back.
 - **Lifetime safety, when a change could leave something dangling.** Clang's
   `-Wlifetime-safety` looks for use-after-free, use-after-scope, and
   dangling references, but reports too many false positives to leave on.

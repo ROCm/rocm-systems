@@ -48,7 +48,8 @@ jobs:
     # nightly images are refreshed by hipfile-image-update-nightly.yml (daily and
     # on Dockerfile-change merge) instead. Keep this matrix in sync with
     # hipfile-ci-toplevel.yml's SUPPORTED_PLATFORMS/ROCM_VERSIONS/MATRIX_EXCLUDE
-    # (and MATRIX_INCLUDE if used) for the non-nightly rows.
+    # (and MATRIX_INCLUDE if used) for the non-nightly rows, and the image
+    # version in hipfile-valgrind.yml with the Ubuntu row.
     strategy:
       matrix:
         supported_platforms:
