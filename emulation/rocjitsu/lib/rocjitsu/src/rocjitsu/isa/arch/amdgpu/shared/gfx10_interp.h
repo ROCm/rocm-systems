@@ -149,6 +149,7 @@ template <Gfx10Interp Op, typename Inst> void execute_gfx10_interp(Inst &inst, W
   }
   const uint32_t *a = coefficients, *b = coordinates, *c = addends;
   uint32_t *d = result;
+  const bool rdna2 = wf.cu().arch() == rocjitsu::IsaFamily::Rdna2;
   const auto invoke = [&]<int Lanes>() {
     if constexpr (Op == Gfx10Interp::Mov) {
       if constexpr (Lanes == 32) {
@@ -160,16 +161,24 @@ template <Gfx10Interp Op, typename Inst> void execute_gfx10_interp(Inst &inst, W
     }
     if constexpr (Op == Gfx10Interp::P1) {
       if constexpr (Lanes == 32) {
-        return rj_arith_v_interp_p1_f32_w32_gfx10(flags, uint32_t(wf.exec()), mode, &d, &a, &b, &c);
+        auto call =
+            rdna2 ? rj_arith_v_interp_p1_f32_w32_gfx1030 : rj_arith_v_interp_p1_f32_w32_gfx10;
+        return call(flags, uint32_t(wf.exec()), mode, &d, &a, &b, &c);
       } else {
-        return rj_arith_v_interp_p1_f32_w64_gfx10(flags, wf.exec(), mode, &d, &a, &b, &c);
+        auto call =
+            rdna2 ? rj_arith_v_interp_p1_f32_w64_gfx1030 : rj_arith_v_interp_p1_f32_w64_gfx10;
+        return call(flags, wf.exec(), mode, &d, &a, &b, &c);
       }
     }
     if constexpr (Op == Gfx10Interp::P2) {
       if constexpr (Lanes == 32) {
-        return rj_arith_v_interp_p2_f32_w32_gfx10(flags, uint32_t(wf.exec()), mode, &d, &a, &b, &c);
+        auto call =
+            rdna2 ? rj_arith_v_interp_p2_f32_w32_gfx1030 : rj_arith_v_interp_p2_f32_w32_gfx10;
+        return call(flags, uint32_t(wf.exec()), mode, &d, &a, &b, &c);
       } else {
-        return rj_arith_v_interp_p2_f32_w64_gfx10(flags, wf.exec(), mode, &d, &a, &b, &c);
+        auto call =
+            rdna2 ? rj_arith_v_interp_p2_f32_w64_gfx1030 : rj_arith_v_interp_p2_f32_w64_gfx10;
+        return call(flags, wf.exec(), mode, &d, &a, &b, &c);
       }
     }
     if constexpr (Op == Gfx10Interp::P1LL) {

@@ -639,3 +639,30 @@ Follow-up: Loose still suppresses OMOD when guest output denormals are preserved
 even with IEEE clear. For example, `0.5 * 1 + 0` with `mul:2` returns `0.5`
 in Loose, while the hardware and qualified model return `1.0`. This pre-existing
 Loose discrepancy is retained here for a separate numerical correction.
+
+## RDNA2 (gfx1030) and shared gfx10 VINTRP interpolation
+
+RDNA2 (`gfx1030`, RX 6800 XT) `V_INTERP_P1_F32`/`V_INTERP_P2_F32` (`_gfx1030`)
+and the shared `gfx10` stages `V_INTERP_MOV_F32`, `V_INTERP_P1LL_F16`,
+`V_INTERP_P1LV_F16`, and `V_INTERP_P2_F16` (`_gfx10`, bit-identical across
+RX 5700 XT `gfx1010` and RX 6800 XT `gfx1030`) are calibrated against hardware
+the expanded `interp2.hip` captures retained in
+`interp-gfx10-probe/hw-gfx1010.bin` and
+`hw-gfx1030.bin`, with their `.in` operand files: 16 opcode/modifier variants,
+256 iterations of 32 lanes, and 20 `HW_REG_MODE` configurations (`0x300`,
+`0x301`, `0x302`, `0x303`, `0x330`, `0x331`, `0x332`, `0x333`, `0x3c0`,
+`0x3c1`, `0x3c2`, `0x3c3`, `0x3f0`, `0x3f1`, `0x3f2`, `0x3f3`, `0x1f0`,
+`0x2f0`, `0x0f0`, `0x000`), totaling 2,621,440 result words per GPU. These
+numerical captures are separate from the later FP-status probes. The earlier
+`interp.hip` probe used five MODE settings (`0xf0`, `0x00`, `0xf3`, `0x3c`,
+`0x30`); the counts above refer to the expanded corpus.
+
+Compatibility resolves to mode 2
+(`RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT`), mode 2 succeeds across
+scalar, AVX2 (`V3`), and AVX-512 (`V4`), and mode 3 returns
+`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` (no FP status output). `V_INTERP_P2_F16`
+uses mixed-FMA `A > B > C` NaN priority and the FP16 output denormal flush
+threshold (`2^-14 - 2^-26` in RNE, `2^-14 - 2^-25` in RTP); `V_INTERP_MOV_F32`
+performs a raw bitwise copy in every semantics mode. Unqualified `_gfx10`
+`V_INTERP_P1_F32`/`V_INTERP_P2_F32` (used by `rdna1`) remain loose-only pending
+RDNA1 unfused-model qualification.
