@@ -1368,6 +1368,32 @@ TEST_F(HierCollLaunchMicrotest, AlltoAllv_SparseRows_EveryRankKeepsTheGatheredCo
   EXPECT_EQ(AllContexts(kProvisionedCtx), contexts) << "capped at the remote rank count, not the node count";
 }
 
+TEST_F(HierCollLaunchMicrotest, AlltoAllv_FourChunkPeers_EachPeersChunksSpreadAcrossEveryContext) {
+  const int kNodes = 2;
+  const int kLocalRanks = 4;
+  const int kRanks = kNodes * kLocalRanks;
+  // Fake windows: only addresses are logged, so no peer buffer of this size is allocated.
+  sizes_ = GatherSizes(SizeMatrix(kRanks, std::vector<size_t>(kRanks, 4 * HIER_COLL_MAX_CHUNK_SIZE)));
+
+  const std::vector<RankRail> rails = Run(ncclFuncAlltoAllv, kNodes, kLocalRanks, 0, /*persistent=*/false);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  for (int rank = 0; rank < kRanks; ++rank) {
+    SCOPED_TRACE("rank " + std::to_string(rank));
+    std::map<int, std::set<int>> peerContexts;
+    for (const Put& put : rails[rank].puts) {
+      EXPECT_EQ(HIER_COLL_MAX_CHUNK_SIZE, put.bytes);
+      peerContexts[put.peer].insert(put.ctx);
+    }
+    EXPECT_EQ(static_cast<size_t>(4 * kLocalRanks), rails[rank].puts.size()) << "four chunks per remote peer";
+    ASSERT_EQ(static_cast<size_t>(kLocalRanks), peerContexts.size());
+    for (const auto& [peer, contexts] : peerContexts) {
+      EXPECT_EQ(AllContexts(kProvisionedCtx), contexts) << "peer " << peer;
+    }
+    ExpectWaitMemOps(rails[rank], /*persistent=*/false);
+  }
+}
+
 TEST_F(HierCollLaunchMicrotest, AlltoAllv_Persistent_KeepsOneContextAndStartsTheWaitBeforeItsDone) {
   const int kNodes = 2;
   const int kLocalRanks = 4;  // four remote peers would spread over every context without the capture gate
