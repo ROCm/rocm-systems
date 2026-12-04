@@ -1,0 +1,19 @@
+diff --git a/hw/vfio-user/pci.c b/hw/vfio-user/pci.c
+--- a/hw/vfio-user/pci.c
++++ b/hw/vfio-user/pci.c
+@@ -12,0 +13 @@
++#include "qemu/bswap.h"
+@@ -31,3 +32,2 @@
+- * The server maintains the device's pending interrupts,
+- * via its MSIX table and PBA, so we treat these accesses
+- * like PCI config space and forward them.
++ * A masked interrupt can be pending at the server or in the local MSI-X
++ * core when its eventfd was signalled. Expose both sources to the guest.
+@@ -39,0 +40 @@
++    uint64_t pba_size = memory_region_size(&vdev->pdev.msix_pba_mmio);
+@@ -42 +42,0 @@
+-    /* server copy is what matters */
+@@ -43,0 +44,3 @@
++    if (addr < pba_size && size <= pba_size - addr) {
++        data |= ldn_le_p(vdev->pdev.msix_pba + addr, size);
++    }
