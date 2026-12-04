@@ -65,6 +65,7 @@
 * `hipFileHandleRegister()` now returns `hipFileInvalidFileOpenFlag` for a file that's open with `O_APPEND`, whatever its access mode, as cuFile does. Previously, it registered the file, and because Linux writes to an `O_APPEND` file at its end, `hipFileWrite()` and the asynchronous and batch writes could silently write their data at the end of the file instead of at the offset requested. Open the file without `O_APPEND`, and to append, write at an offset equal to the file's size. Setting `O_APPEND` on the file descriptor after registering the file, such as with `fcntl(F_SETFL)`, is an error that hipFile doesn't detect; deregister the file first.
 * `ais-stats -p` now rejects a PID that isn't a positive decimal integer, with an error that names it. Previously, it ignored trailing characters, so `-p 1234junk` attached to process 1234, and it read text that wasn't a number as 0, which failed with "Failed to create context for target process.".
 * When two threads call `hipFileDriverClose()` at the same time to close the driver's last reference, one of them now returns `hipFileDriverNotInitialized`. Previously, both could return `hipFileSuccess`, and if another thread opened the driver in the meantime, the second close dropped that thread's reference and deregistered its files and buffers.
+* `hipFileGetOpErrorString()` no longer has undefined behavior when given a status that isn't one of the `hipFileOpError_t` values. It returns "Unknown hipFile error" for any such status.
 
 ### Removed
 

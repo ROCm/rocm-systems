@@ -48,6 +48,7 @@
 #include <sys/types.h>
 #include <syslog.h>
 #include <system_error>
+#include <type_traits>
 #include <vector>
 
 namespace hipFile {
@@ -850,6 +851,34 @@ TEST_P(HipFileIoBackendSelectionParam, HipFileIoIssuesIoToHighestScoringBackend)
 
 INSTANTIATE_TEST_SUITE_P(HipFileIoBackendSelection, HipFileIoBackendSelectionParam,
                          ::testing::Values(IoType::Read, IoType::Write));
+
+// ***********************************************************************
+//  hipFileGetOpErrorString tests
+// ***********************************************************************
+
+TEST(HipFileGetOpErrorString, KnownStatusesHaveTheirOwnStrings)
+{
+    EXPECT_STREQ(hipFileGetOpErrorString(hipFileSuccess), "hipFile success");
+    EXPECT_STREQ(hipFileGetOpErrorString(hipFileInvalidValue), "One or more arguments have an invalid value");
+    EXPECT_STREQ(hipFileGetOpErrorString(hipFileAsyncNotSupported), "hipFile async IO is not supported");
+}
+
+// Values between the smallest and largest enumerators are inside the enum's
+// range of values, so C++ can convert them to the enum. Values outside the
+// range are tested in api_trace.cpp, without converting them.
+TEST(HipFileGetOpErrorString, StatusesBetweenEnumeratorsAreUnknown)
+{
+    using status_int_t = std::underlying_type_t<hipFileOpError_t>;
+
+    const std::array<status_int_t, 2> statuses{
+        static_cast<status_int_t>(hipFileSuccess) + 1,
+        static_cast<status_int_t>(HIPFILE_BASE_ERR) - 1,
+    };
+    for (const auto status : statuses) {
+        EXPECT_STREQ(hipFileGetOpErrorString(invalidEnum<hipFileOpError_t>(status)), "Unknown hipFile error")
+            << "status " << status;
+    }
+}
 
 // ***********************************************************************
 //  hipFileGetStatsL1 tests
