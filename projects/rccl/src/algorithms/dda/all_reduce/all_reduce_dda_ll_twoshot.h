@@ -157,8 +157,10 @@ __launch_bounds__(1024)
 
   // Phase 3: poll my slots for the other ranks, read data and write to output.
   myBase = reinterpret_cast<LLPacket16*>(peerScratch[selfRank]) + bankOffsetPkts_next;
+  // Unrolling needs a compile-time rank count; the runtime-rank instantiation (NRANKS_CT == 0) keeps the loop rolled.
+  constexpr int kUnrollRanks = NRANKS_CT ? NRANKS_CT : 1;
   for (size_t pk = gtid; pk < nPk_rank; pk += stride) {
-    #pragma unroll
+    #pragma unroll kUnrollRanks
     for (int r = 1; r < nRanks; ++r) {
       const int peer = (selfRank + r) % nRanks;
       uint32_t *peer_out = reinterpret_cast<uint32_t*>(recvbuff) + peer * nPk_rank * 2;

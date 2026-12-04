@@ -208,7 +208,8 @@ static __device__ void reduceDeep(ncclSymkArgsHandler const& handler, int tn, in
 #endif
       {
         // Load data for next iteration.
-        NVCC_PRAGMA_UNROLL_AUTO
+        // No unroll pragma: for the 16-pack (Deep) instantiations the compiler declines the full unroll on cost,
+        // so the request could not be honored; codegen is identical without it.
         for (int u = 0; u < UnrollPacks; u++) {
           acc0[u] = inpPeer(rank)[u * WARP_SIZE];
         }

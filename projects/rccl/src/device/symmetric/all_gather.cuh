@@ -124,7 +124,8 @@ static __device__ void bcastDeep(ncclSymkArgsHandler const& handler, int tn, int
       } else
 #endif
       {
-        NVCC_PRAGMA_UNROLL_AUTO
+        // No unroll pragma: for the 16-pack (Deep) instantiations the compiler declines the full unroll on cost,
+        // so the request could not be honored; codegen is identical without it.
         for (int u = 0; u < UnrollPacks; u++) {
           tmp[u] = inpPacks[u * WARP_SIZE];
         }

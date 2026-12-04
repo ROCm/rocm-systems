@@ -322,7 +322,8 @@ NCCL_DEVICE_INLINE void ncclLLA2ASession<Coop>::endEpoch(Coop) {
     this->coop.sync();
     uint4* buf = (uint4*)ncclGetResourceBufferLocalPointer(this->comm, this->handle.bufHandle);
     buf += this->slotsOffset;
-    NVCC_PRAGMA_UNROLL(4)
+    // The stride is the runtime group size, so the trip count is unknown and the loop cannot be unrolled.
+    // This only runs on the rare epoch wrap, so it is not performance critical.
     for (int i = this->coop.thread_rank(); i < this->handle.nSlots; i += this->coop.size()) {
 #if defined(__HIP_PLATFORM_AMD__)
       amdLLA2aStoreLine(reinterpret_cast<uint32_t*>(buf + i), 0, 0, 0, 0);
