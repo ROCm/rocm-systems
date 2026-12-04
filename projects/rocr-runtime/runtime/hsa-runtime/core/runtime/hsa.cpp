@@ -2260,6 +2260,11 @@ hsa_status_t hsa_status_string(hsa_status_t status, const char** status_string) 
           "exceed hardware limits for this agent (e.g. register usage, work-group dimensions, "
           "or other dispatch constraints)";
       break;
+    case HSA_STATUS_ERROR_NOT_SUPPORTED:
+      *status_string =
+          "HSA_STATUS_ERROR_NOT_SUPPORTED: The requested function is not supported by the "
+          "runtime.";
+      break;
     default:
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
