@@ -876,11 +876,7 @@ TEST(GpuUnit, ProcessListOfAGpuIsNeverServedFromAnotherGpusCache) {
   const uint32_t first_pid = listed_pid(first.handle());
   const uint32_t second_pid = listed_pid(second.handle());
   const uint32_t first_pid_again = listed_pid(first.handle());
-  // Every call listed KFD's processes anew: they came further apart than the
-  // cache period, or it is 0, so no list could come from a cache.
-  if (g_listings == 3) {
-    GTEST_SKIP() << "No list was served from a cache";
-  }
+  // Whether or not a call was served from a cache, each GPU's list is its own.
   EXPECT_EQ(first_pid, kOnFirst);
   EXPECT_EQ(second_pid, kOnSecond);
   EXPECT_EQ(first_pid_again, kOnFirst);
@@ -971,6 +967,72 @@ TEST(GpuUnit, ProcessListByPidNamesAProcessWhicheverGpuComesFirst) {
         << "first GPU " << (handles[0] == first.handle() ? "without" : "with") << " the name";
     EXPECT_STREQ(by_pid[0].container_name, "web01");
   }
+}
+
+TEST(GpuUnit, ProcessGpusCountsTheGpusOfAProcessWithoutAList) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  constexpr uint32_t kPid = 4263;
+  AddKfdProcessOnTestGpu(&roots, kPid);
+  TestGpu gpu;
+  ScopedKfdNode kfd_node(kKfdGpuId, gpu.index());
+  // The count call, with no list, reports the one GPU the process uses.
+  uint32_t count = 0;
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &count), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(count, 1U);
+  // A list of that size gets the GPU's index.
+  uint32_t index = std::numeric_limits<uint32_t>::max();
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, &index, &count), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(count, 1U);
+  EXPECT_EQ(index, gpu.index());
+  // A process that does not run uses no GPU.
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid + 1, nullptr, &count), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(count, 0U);
+}
+
+TEST(GpuUnit, ProcessListsOfTwoGpusReadAtOnceHoldEachGpusOwnUsage) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  // One process on both GPUs, through a queue on each, with a DRM client on
+  // each that holds a different amount of VRAM.
+  constexpr uint32_t kPid = 4264;
+  roots.kfd().WriteFile("4264/queues/0/gpuid", std::to_string(kKfdGpuId) + "\n");
+  roots.kfd().WriteFile("4264/queues/1/gpuid", std::to_string(kOtherKfdGpuId) + "\n");
+  AddKfdFilesForEveryGpu(&roots.kfd(), "4264");
+  AddProcess(&roots.proc(), kPid, kBdfText);
+  roots.proc().WriteFile(
+      "4264/fdinfo/4", std::string("pos:\t0\ndrm-driver:\tamdgpu\ndrm-client-id:\t8\ndrm-pdev:\t") +
+                           kOtherBdfText + "\ndrm-memory-vram:\t3072 KiB\n");
+  TestGpu first;
+  TestGpu second("card10", OtherTestBdf(), kOtherKfdGpuId);
+  ScopedKfdNode first_node(kKfdGpuId, first.index());
+  ScopedKfdNode second_node(kOtherKfdGpuId, second.index());
+  ScopedKfdProcessLister lister(CountListing);
+  WaitOutProcessListCache();
+  g_listings = 0;
+
+  // Each thread lists its GPU for a while: the cache period is 1 ms by
+  // default, so most of its calls read the processes anew, at the same time as
+  // the other thread does for the other GPU.
+  std::atomic<int> wrong_lists{0};
+  auto list_gpu = [&wrong_lists](amdsmi_processor_handle handle, uint64_t vram) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    while (std::chrono::steady_clock::now() < end) {
+      uint32_t num_processes = 4;
+      amdsmi_proc_info_t list[4] = {};
+      if (amdsmi_get_gpu_process_list(handle, &num_processes, list) != AMDSMI_STATUS_SUCCESS ||
+          num_processes != 1 || list[0].pid != kPid || list[0].memory_usage.vram_mem != vram) {
+        ++wrong_lists;
+      }
+    }
+  };
+  std::thread first_thread(list_gpu, first.handle(), kVram);
+  std::thread second_thread(list_gpu, second.handle(), 3 * kVram);
+  first_thread.join();
+  second_thread.join();
+  EXPECT_EQ(wrong_lists.load(), 0);
+  // The processes were read anew many times, not served from a cache.
+  EXPECT_GE(g_listings.load(), 20);
 }
 
 // Fails every listing: the first with EIO, the others because the caller may
