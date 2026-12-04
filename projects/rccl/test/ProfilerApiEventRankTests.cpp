@@ -13,7 +13,12 @@
 #include <hip/hip_runtime.h>
 
 #include <atomic>
+#include <cstdio>
+#include <functional>
+#include <string>
+#include <unordered_map>
 
+#include "common/IsolatedChildSkip.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "nccl_common.h"
 #include "nccl_profiler.h"
@@ -60,90 +65,130 @@ extern "C" __attribute__((visibility("default"))) ncclProfiler_v7_t ncclProfiler
     [](void* context) { delete static_cast<int*>(context); return ncclSuccess; }};
 
 namespace RcclUnitTesting {
+namespace {
+
+constexpr int kRanks = 2;
+constexpr char kSkipFileEnv[] = "RCCL_UT_PROFILER_EVENTS_SKIP_FILE";
+
+struct CollectiveResources {
+  ncclComm_t comms[kRanks] = {};
+  hipStream_t streams[kRanks] = {};
+  float* buffers[kRanks] = {};
+  bool completed = false;
+
+  void Initialize(size_t count) {
+    ASSERT_EQ(ncclCommInitAll(comms, kRanks, nullptr), ncclSuccess);
+    for (int rank = 0; rank < kRanks; ++rank) {
+      ASSERT_EQ(hipSetDevice(rank), hipSuccess);
+      ASSERT_EQ(hipStreamCreate(&streams[rank]), hipSuccess);
+      ASSERT_EQ(hipMalloc(&buffers[rank], count * sizeof(float)), hipSuccess);
+      ASSERT_EQ(hipMemset(buffers[rank], 0, count * sizeof(float)), hipSuccess);
+    }
+  }
+
+  void Synchronize() {
+    for (int rank = 0; rank < kRanks; ++rank) {
+      ASSERT_EQ(hipSetDevice(rank), hipSuccess);
+      ASSERT_EQ(hipStreamSynchronize(streams[rank]), hipSuccess);
+    }
+  }
+
+  void AllReduce(size_t count) {
+    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+    for (int rank = 0; rank < kRanks; ++rank) {
+      EXPECT_EQ(ncclAllReduce(buffers[rank], buffers[rank], count, ncclFloat, ncclSum,
+                             comms[rank], streams[rank]), ncclSuccess);
+    }
+    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+    ASSERT_FALSE(::testing::Test::HasFailure());
+    ASSERT_NO_FATAL_FAILURE(Synchronize());
+  }
+
+  ~CollectiveResources() {
+    for (int rank = 0; rank < kRanks; ++rank) {
+      EXPECT_EQ(hipSetDevice(rank), hipSuccess);
+      if (comms[rank]) {
+        EXPECT_EQ(completed ? ncclCommDestroy(comms[rank]) : ncclCommAbort(comms[rank]), ncclSuccess);
+      }
+      if (streams[rank]) EXPECT_EQ(hipStreamDestroy(streams[rank]), hipSuccess);
+      if (buffers[rank]) EXPECT_EQ(hipFree(buffers[rank]), hipSuccess);
+    }
+  }
+};
+
+void RunIsolated(const std::string& name, const std::function<void()>& body,
+                 std::unordered_map<std::string, std::string> environment = {}) {
+  const std::string skipFile = "/tmp/rccl_ut_profiler_events_skip_" + std::to_string(getpid());
+  std::remove(skipFile.c_str());
+  environment[kSkipFileEnv] = skipFile;
+  environment["NCCL_PROFILER_PLUGIN"] = "STATIC_PLUGIN";
+  RUN_ISOLATED_TEST_WITH_ENV(name, [body]() {
+    int devices = 0;
+    if (hipGetDeviceCount(&devices) != hipSuccess || devices < kRanks) {
+      SkipOrHandToParent(kSkipFileEnv, "requires at least 2 GPUs");
+      return;
+    }
+    body();
+  }, environment);
+  const std::string reason = TakeHandedSkip(skipFile);
+  if (!reason.empty()) GTEST_SKIP() << reason;
+}
+
+}
 
 // Isolated because the profiler plugin is loaded once per process, at the first communicator.
 TEST(ProfilerApiEventRank, ApiEventsCarryCommRank) {
-  RUN_ISOLATED_TEST_WITH_ENV("ProfilerApiEventRank.ApiEventsCarryCommRank", []() {
-    // Here rather than in the TEST body: the re-exec'd child runs that body too, and a skip there reads as a pass.
-    if (int n = 0; hipGetDeviceCount(&n) != hipSuccess || n < 2) GTEST_SKIP() << "requires at least 2 GPUs";
-    constexpr int kRanks = 2;
+  RunIsolated("ProfilerApiEventRank.ApiEventsCarryCommRank", []() {
     constexpr size_t kCount = 1024;
-    ncclComm_t comms[kRanks];
-    hipStream_t streams[kRanks];
-    float* bufs[kRanks];
-    ASSERT_EQ(ncclCommInitAll(comms, kRanks, nullptr), ncclSuccess);
-    for (int r = 0; r < kRanks; ++r) {
-      ASSERT_EQ(hipSetDevice(r), hipSuccess);
-      ASSERT_EQ(hipStreamCreate(&streams[r]), hipSuccess);
-      ASSERT_EQ(hipMalloc(&bufs[r], 3 * kCount * sizeof(float)), hipSuccess);
-      ASSERT_EQ(hipMemset(bufs[r], 0, 3 * kCount * sizeof(float)), hipSuccess);
-    }
-    // Highest rank first, so the outermost group API event is opened on rank 1's communicator.
-    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
-    for (int r = kRanks - 1; r >= 0; --r) {
-      const int peer = kRanks - 1 - r;
-      ASSERT_EQ(ncclAllReduce(bufs[r], bufs[r], kCount, ncclFloat, ncclSum, comms[r], streams[r]), ncclSuccess);
-      ASSERT_EQ(ncclSend(bufs[r] + kCount, kCount, ncclFloat, peer, comms[r], streams[r]), ncclSuccess);
-      ASSERT_EQ(ncclRecv(bufs[r] + 2 * kCount, kCount, ncclFloat, peer, comms[r], streams[r]), ncclSuccess);
-    }
-    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
-    // Both streams first: rank 1's kernels can still reach rank 0's buffer after rank 0's stream is done.
-    for (int r = 0; r < kRanks; ++r) {
-      ASSERT_EQ(hipStreamSynchronize(streams[r]), hipSuccess);
-    }
-    for (int r = 0; r < kRanks; ++r) {
-      ASSERT_EQ(ncclCommDestroy(comms[r]), ncclSuccess);
-      ASSERT_EQ(hipStreamDestroy(streams[r]), hipSuccess);
-      ASSERT_EQ(hipFree(bufs[r]), hipSuccess);
+    {
+      CollectiveResources resources;
+      ASSERT_NO_FATAL_FAILURE(resources.Initialize(3 * kCount));
+      // Highest rank first, so the outermost group API event is opened on rank 1's communicator.
+      ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+      for (int rank = kRanks - 1; rank >= 0; --rank) {
+        const int peer = kRanks - 1 - rank;
+        EXPECT_EQ(ncclAllReduce(resources.buffers[rank], resources.buffers[rank], kCount, ncclFloat, ncclSum,
+                               resources.comms[rank], resources.streams[rank]), ncclSuccess);
+        EXPECT_EQ(ncclSend(resources.buffers[rank] + kCount, kCount, ncclFloat, peer,
+                          resources.comms[rank], resources.streams[rank]), ncclSuccess);
+        EXPECT_EQ(ncclRecv(resources.buffers[rank] + 2 * kCount, kCount, ncclFloat, peer,
+                          resources.comms[rank], resources.streams[rank]), ncclSuccess);
+      }
+      ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+      ASSERT_FALSE(::testing::Test::HasFailure());
+      // Both streams first: rank 1's kernels can still reach rank 0's buffer after rank 0's stream is done.
+      ASSERT_NO_FATAL_FAILURE(resources.Synchronize());
+      resources.completed = true;
     }
 
     // Without this the rank check below would also pass for events that never arrived.
     ASSERT_EQ(seenOnNonZeroRank.load(), kApiEvents) << "API event types seen from rank 1 (bitmask)";
     EXPECT_EQ(wrongRank.load(), 0u) << "API event types reported with the wrong rank (bitmask)";
-  }, {{"NCCL_PROFILER_PLUGIN", "STATIC_PLUGIN"}});
+  });
 }
 
 // NetPlugin alone must not start ProxyOp/ProxyStep events; asking for ProxyOp afterwards proves the
 // collective did run through the net proxy, so the first check is not vacuous.
 TEST(ProfilerNetPluginEvents, NetPluginMaskStartsNoProxyEvents) {
-  RUN_ISOLATED_TEST_WITH_ENV("ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents", []() {
-    if (int n = 0; hipGetDeviceCount(&n) != hipSuccess || n < 2) GTEST_SKIP() << "requires at least 2 GPUs";
-    constexpr int kRanks = 2;
+  RunIsolated("ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents", []() {
     constexpr size_t kCount = 1 << 20;
     initMask = ncclProfileNetPlugin;
-    ncclComm_t comms[kRanks];
-    hipStream_t streams[kRanks];
-    float* bufs[kRanks];
-    ASSERT_EQ(ncclCommInitAll(comms, kRanks, nullptr), ncclSuccess);
-    ASSERT_NE(maskPtr.load(), nullptr) << "RCCL did not load the in-binary profiler";
-    for (int r = 0; r < kRanks; ++r) {
-      ASSERT_EQ(hipSetDevice(r), hipSuccess);
-      ASSERT_EQ(hipStreamCreate(&streams[r]), hipSuccess);
-      ASSERT_EQ(hipMalloc(&bufs[r], kCount * sizeof(float)), hipSuccess);
-      ASSERT_EQ(hipMemset(bufs[r], 0, kCount * sizeof(float)), hipSuccess);
+    uint64_t netOnly = 0;
+    {
+      CollectiveResources resources;
+      ASSERT_NO_FATAL_FAILURE(resources.Initialize(kCount));
+      ASSERT_NE(maskPtr.load(), nullptr) << "RCCL did not load the in-binary profiler";
+      ASSERT_NO_FATAL_FAILURE(resources.AllReduce(kCount));
+      netOnly = proxyEvents.load();
+      // RCCL reads the mask through this pointer on every operation.
+      __atomic_store_n(maskPtr.load(), ncclProfileNetPlugin | ncclProfileProxyOp, __ATOMIC_RELAXED);
+      ASSERT_NO_FATAL_FAILURE(resources.AllReduce(kCount));
+      resources.completed = true;
     }
-    auto allReduce = [&]() {
-      ASSERT_EQ(ncclGroupStart(), ncclSuccess);
-      for (int r = 0; r < kRanks; ++r) {
-        ASSERT_EQ(ncclAllReduce(bufs[r], bufs[r], kCount, ncclFloat, ncclSum, comms[r], streams[r]), ncclSuccess);
-      }
-      ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
-      for (int r = 0; r < kRanks; ++r) ASSERT_EQ(hipStreamSynchronize(streams[r]), hipSuccess);
-    };
-    allReduce();
-    const uint64_t netOnly = proxyEvents.load();
-    // RCCL reads the mask through this pointer on every operation.
-    __atomic_store_n(maskPtr.load(), ncclProfileNetPlugin | ncclProfileProxyOp, __ATOMIC_RELAXED);
-    allReduce();
     const uint64_t withProxyOp = proxyEvents.load() - netOnly;
-    for (int r = 0; r < kRanks; ++r) {
-      ASSERT_EQ(ncclCommDestroy(comms[r]), ncclSuccess);
-      ASSERT_EQ(hipStreamDestroy(streams[r]), hipSuccess);
-      ASSERT_EQ(hipFree(bufs[r]), hipSuccess);
-    }
     ASSERT_GT(withProxyOp, 0u) << "no ProxyOp events: the allreduce did not use the net transport";
     EXPECT_EQ(netOnly, 0u) << "ProxyOp/ProxyStep events started for a NetPlugin-only mask";
-  }, {{"NCCL_PROFILER_PLUGIN", "STATIC_PLUGIN"}, {"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}});
+  }, {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}});
 }
 
 } // namespace RcclUnitTesting
