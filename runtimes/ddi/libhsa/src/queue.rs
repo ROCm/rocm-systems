@@ -32,6 +32,7 @@ use rocddi::device::gpu::queue::{
 use rocddi::memory::device::{Allocation, DeviceAccess, MemoryKind};
 use rocddi::topology::GpuInfo;
 
+use crate::admission::InFlightTracker;
 use crate::callback_arg::CallbackArg;
 use crate::events::{CallbackScope, VM_FAULT_CONDVAR};
 use crate::ffi::*;
@@ -239,8 +240,10 @@ pub(crate) struct Queue {
     pub(crate) cooperative_refs: u32,
     /// Queue ring placement requested at creation.
     ring_memory: QueueRingMemory,
-    /// Native execution has been stopped successfully.
+    /// Inactivation has been requested, excluding further acquisitions.
     pub(crate) inactivated: bool,
+    /// A terminal event forbids new borrowers. Native retirement is still required.
+    terminal_error: bool,
     /// Current compute-unit mask for scratch sizing and updates.
     pub(crate) cu_mask: Vec<u32>,
     /// Caller callback for queue errors.
@@ -262,6 +265,15 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
+    /// Whether a counted or cooperative acquisition may borrow this queue.
+    pub(crate) fn shareable(&self) -> bool {
+        !self.terminal_error
+            && !self.inactivated
+            && !self.teardown_started
+            && self.event_alive.load(Ordering::Acquire)
+            && self.native.execution_status().is_ok()
+    }
+
     /// Borrows fatal queue state and scratch while the registry excludes teardown.
     pub(crate) fn core_snapshot(
         &mut self,
@@ -462,11 +474,28 @@ pub(crate) struct CountedQueue {
     pub(crate) hardware_queue: usize,
     /// Agent and priority identifying the pool entry.
     pub(crate) pool_key: (u64, u32),
+    /// Error handler and lifetime of this logical handle's registration.
+    callback: Option<CountedCallback>,
+}
+
+/// A pooled hardware queue can outlive every client that registered a handler.
+struct CountedCallback {
+    /// Handler supplied for this acquisition.
+    function: unsafe extern "C" fn(Status, *mut HsaQueue, *mut c_void),
+    /// Application storage borrowed until counted queue release returns.
+    data: CallbackArg,
+    /// Error deliveries admitted before the logical handle leaves the registry.
+    inflight: Arc<InFlightTracker>,
 }
 
 impl CountedQueue {
-    /// Wraps a borrowed counted hardware queue with its pool key.
-    pub(crate) unsafe fn new(hardware_queue: usize, pool_key: (u64, u32)) -> Self {
+    /// Wraps a hardware queue and registers the handler for one acquisition.
+    pub(crate) unsafe fn new(
+        hardware_queue: usize,
+        pool_key: (u64, u32),
+        callback: QueueErrorCallback,
+        data: CallbackArg,
+    ) -> Self {
         // SAFETY: The caller retains the native queue and its initialized
         // public header for the complete lifetime of this logical handle.
         let source = unsafe { &*(hardware_queue as *const HsaQueue) };
@@ -496,12 +525,26 @@ impl CountedQueue {
             public,
             hardware_queue,
             pool_key,
+            callback: callback.map(|function| CountedCallback {
+                function,
+                data,
+                inflight: Arc::new(InFlightTracker::new()),
+            }),
         }
     }
 
     /// Returns the stable address of the public HSA queue record.
     pub(crate) fn public_pointer(&mut self) -> *mut HsaQueue {
         self.public.header.as_mut_ptr().cast()
+    }
+
+    /// Keeps the public header and client data live through detached delivery.
+    /// Called outside the registry lock after removing the logical handle.
+    pub(crate) fn release(self) {
+        if let Some(callback) = &self.callback {
+            callback.inflight.close();
+            callback.inflight.wait_idle();
+        }
     }
 }
 
@@ -867,8 +910,12 @@ pub(crate) fn queue_known(state: &QueueState, queue: *const HsaQueue) -> bool {
 }
 
 /// Selects the least-used live hardware queue in a counted pool.
-pub(crate) fn least_used_counted_queue(pool: &[CountedHardwareQueue]) -> Option<usize> {
+pub(crate) fn least_used_counted_queue(
+    pool: &[CountedHardwareQueue],
+    shareable: impl Fn(usize) -> bool,
+) -> Option<usize> {
     pool.iter()
+        .filter(|entry| shareable(entry.queue))
         .min_by_key(|entry| entry.use_count)
         .map(|entry| entry.queue)
 }
