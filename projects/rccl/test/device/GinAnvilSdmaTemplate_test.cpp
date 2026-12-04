@@ -2239,6 +2239,14 @@ struct SplitEnv {
     h.upload(host);
   }
 
+  void setQueue(int index, uint64_t writeIndex, uint64_t readLag) {
+    sdma_anvil::SdmaQueueDeviceHandle handle{};
+    handle.tag = 10 + index;
+    handle.writeIndex = writeIndex;
+    handle.readLag = readLag;
+    HIP_CHECK(hipMemcpy(q.ptr + index, &handle, sizeof(handle), hipMemcpyHostToDevice));
+  }
+
   unsigned long long polls(int index) {
     sdma_anvil::SdmaQueueDeviceHandle handle{};
     HIP_EXPECT(hipMemcpy(&handle, q.ptr + index, sizeof(handle), hipMemcpyDeviceToHost));
@@ -2446,6 +2454,35 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_StrongSignalToASplitPeerSkipsQueuesItsPiece
   }
 }
 
+// A split put with two pieces on three queues, as on 4P16G (3 of 12), lands only on queues its
+// strong signal drains. Pieces of two and one pages; peer 3's opening piece leaves a one-page tail
+// on its queue (12).
+TEST_F(GinAnvilSdmaTemplateTest, Put_TwoPieceSplitLandsOnlyOnQueuesItsStrongSignalDrains) {
+  const struct {
+    int peer;
+    std::vector<int> puts;
+    std::vector<int> quiets;
+  } cases[] = {{2, {11, 12}, {12, 11}}, {3, {12, 10, 12}, {11, 12, 10}}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(::testing::Message() << "peer " << c.peer);
+    SplitEnv env;
+    env.useTwoSegments();
+    const sdma_anvil::SdmaStubLog log = recordSplitPut(env, c.peer, kSplitBytes, SplitSignal::kStrong);
+    ASSERT_EQ(log.count, c.puts.size() + c.quiets.size());
+    for (unsigned i = 0; i < c.puts.size(); ++i) {
+      EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubPut) << i;
+      EXPECT_EQ(log.calls[i].tag, c.puts[i]) << i;
+      EXPECT_NE(std::find(c.quiets.begin(), c.quiets.end(), c.puts[i]), c.quiets.end()) << "piece " << i;
+    }
+    for (unsigned i = 0; i < c.quiets.size(); ++i) {
+      EXPECT_EQ(log.calls[c.puts.size() + i].op, sdma_anvil::kSdmaStubQuiet) << i;
+      EXPECT_EQ(log.calls[c.puts.size() + i].tag, c.quiets[i]) << i;
+    }
+    EXPECT_EQ(env.splitPeers.download(), 1ULL << c.peer);
+    EXPECT_EQ(env.signals.copyTo()[0], 1ULL);
+  }
+}
+
 // Under splitMinBytes, or with splitting off (0), a put stays whole on the peer's own queue and
 // marks the peer's bit; slot 3 uses queue 10.
 TEST_F(GinAnvilSdmaTemplateTest, Put_SplitOnlyFromSplitMinBytes) {
@@ -2589,8 +2626,7 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPeerRequestDrainsThePeersQueues
   syncAndCheck();
   const ncclGinAnvilSdmaRequest req = readRequest(d_req);
   EXPECT_EQ(req.peer, 3);
-  EXPECT_NE(req.channelMask, 0u);
-  EXPECT_EQ(req.target, nccl::gin::anvil::detail::kSdmaSplitTarget);
+  EXPECT_NE(req.channelMask & nccl::gin::anvil::detail::kSdmaSplitRequest, 0u);
   kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
   syncAndCheck();
   for (int i = 0; i < 3; ++i) EXPECT_EQ(env.polls(i), 1ULL) << "queue " << 10 + i;
@@ -2613,11 +2649,46 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPeerSkipsQueuesItsPiecesDoNotUs
     d_req.zero();
     kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, c.peer);
     syncAndCheck();
-    EXPECT_EQ(readRequest(d_req).target, nccl::gin::anvil::detail::kSdmaSplitTarget);
+    EXPECT_NE(readRequest(d_req).channelMask & nccl::gin::anvil::detail::kSdmaSplitRequest, 0u);
     kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
     syncAndCheck();
     for (int i = 0; i < 3; ++i) EXPECT_EQ(env.polls(i), c.polls[i]) << "queue " << 10 + i;
   }
+}
+
+// Wait for a split peer covers only work posted before FlushAsync, on each of its queues, as for a
+// peer that is not split (WaitTimeout_CoversOnlyWorkBeforeFlushAsync). Peer 3 uses queues 10 (its own),
+// 12 and 11; queue 12's write index is past 16 bits, the part the request keeps.
+TEST_F(GinAnvilSdmaTemplateTest, WaitTimeout_SplitPeerCoversOnlyWorkBeforeFlushAsync) {
+  const uint64_t before[3] = {5, 7, 0x10003};
+  SplitEnv env;
+  env.splitPeers.upload(1ULL << 3);
+  env.dirty.upload(1ULL << 0);
+  for (int i = 0; i < 3; ++i) env.setQueue(i, before[i], 0);
+  DeviceBuffer<ncclGinRequest_t> d_req(1);
+  d_req.zero();
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  syncAndCheck();
+  DeviceBuffer<ncclResult_t> d_result(1);
+  auto waitWithLag = [&](int laggingQueue, uint64_t laggingAhead, uint64_t laggingLag) {
+    for (int i = 0; i < 3; ++i) {
+      if (i == laggingQueue) env.setQueue(i, before[i] + laggingAhead, laggingLag);
+      else env.setQueue(i, before[i] + 4, 4);
+    }
+    d_result.upload(ncclInternalError);
+    kernelWaitTimeout<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr, kShortBudget, d_result.ptr);
+    syncAndCheck();
+    return d_result.download();
+  };
+
+  // Four more entries posted on every queue after FlushAsync; each has read up to its index at FlushAsync.
+  EXPECT_EQ(waitWithLag(-1, 0, 0), ncclSuccess);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(waitWithLag(i, 4, 5), ncclTimeout) << "queue " << 10 + i << " one short of FlushAsync";
+  }
+  // Past 2^16 more entries the request can no longer tell its index apart from a later one, so Wait may
+  // also wait for later work, but never returns before the index at FlushAsync.
+  EXPECT_EQ(waitWithLag(1, 0x10004, 0x10005), ncclTimeout);
 }
 
 // A peer never split to keeps the per-peer request: its own dirty bit, its own queue. Peer 3 (slot 3)
@@ -2673,7 +2744,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsAndDrainsThroughEachQueuesSlot) {
   d_req.zero();
   kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/2);
   syncAndCheck();
-  EXPECT_EQ(readRequest(d_req).target, nccl::gin::anvil::detail::kSdmaSplitTarget);
+  EXPECT_NE(readRequest(d_req).channelMask & nccl::gin::anvil::detail::kSdmaSplitRequest, 0u);
   kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
   syncAndCheck();
   for (int i = 0; i < 3; ++i) EXPECT_EQ(env.polls(i), 1ULL) << "queue " << 10 + i;

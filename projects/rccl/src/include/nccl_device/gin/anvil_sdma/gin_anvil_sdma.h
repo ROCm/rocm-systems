@@ -35,9 +35,15 @@ static_assert(sizeof(ncclGinAnvilSdmaRequest) <= sizeof(ncclGinRequest_t),
 
 // The request has room for one queue target, so a request spanning several channels waits on their live targets.
 static constexpr uint64_t kSdmaLiveTarget = ~0ULL;
-// Request target for a peer split to (splitPeerMarked): the live targets of its own queues and of the
-// pooled queues its pieces go on (splitHandle).
-static constexpr uint64_t kSdmaSplitTarget = ~0ULL - 1;
+// Request for a peer split to (splitPeerMarked), whose puts can be on its own queue (splitting needs one
+// channel) and its pieces' queues (splitHandle). The request has no room for a 64-bit target per queue,
+// so it keeps the low kSdmaSnapBits of each write index at FlushAsync (snapTarget): the own queue's in
+// channelMask beside this flag, piece p's in target bits [kSdmaSnapBits * p, kSdmaSnapBits * (p + 1)).
+// Channel masks never reach this bit (at most 8 channels).
+static constexpr uint32_t kSdmaSplitRequest = 1u << 31;
+static constexpr int kSdmaSnapBits = 16;
+static constexpr uint64_t kSdmaSnapMask = (1ULL << kSdmaSnapBits) - 1;
+static constexpr int kSdmaSnapParts = 64 / kSdmaSnapBits;
 
 NCCL_DEVICE_INLINE bool anvilCtxValid(ncclGinAnvilSdmaGPUContext* rsCtx) {
   return rsCtx != nullptr && loadConst(&rsCtx->layoutMagic) == NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
@@ -476,18 +482,46 @@ NCCL_DEVICE_INLINE ncclResult_t drainChannels(ncclGinAnvilSdmaGPUContext* rsCtx,
   return ncclSuccess;
 }
 
-// The peer's own queues on every channel, then the pooled queues its split pieces go on.
+// The latest write index at or below the queue's current one whose low bits match snap. It is never
+// before the index snap was taken from, so no earlier put is missed, and never past what was posted.
+// A queue that moved 2^kSdmaSnapBits or more since the snapshot also waits for some later work.
+NCCL_DEVICE_INLINE uint64_t snapTarget(uint64_t live, uint64_t snap) {
+  return live - ((live - snap) & kSdmaSnapMask);
+}
+
+NCCL_DEVICE_INLINE uint64_t snapOf(::sdma_anvil::SdmaQueueDeviceHandle* h) {
+  return h == nullptr ? 0 : ::sdma_anvil::quietTarget(*h) & kSdmaSnapMask;
+}
+
+NCCL_DEVICE_INLINE void recordSplitRequest(ncclGinAnvilSdmaGPUContext* rsCtx, int peer,
+                                           ncclGinAnvilSdmaRequest* request) {
+  request->channelMask = kSdmaSplitRequest | static_cast<uint32_t>(snapOf(channelHandle(rsCtx, peer, 0)));
+  uint64_t snaps = 0;
+  const int segments = loadConst(&rsCtx->splitSegments);
+  const int parts = segments < kSdmaSnapParts ? segments : kSdmaSnapParts;
+  for (int part = 0; part < parts; ++part) snaps |= snapOf(splitHandle(rsCtx, peer, part)) << (kSdmaSnapBits * part);
+  request->target = snaps;
+}
+
+// The peer's own queue, then the pooled queues its split pieces go on, each to the write index
+// recordSplitRequest saw (pieces past kSdmaSnapParts to the live one).
 template <bool HasTimeout>
-NCCL_DEVICE_INLINE ncclResult_t drainSplitPeer(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, uint32_t* abortFlag,
-                                               uint64_t startCycle, uint64_t timeoutCycles) {
-  ncclResult_t ret = drainChannels<HasTimeout>(rsCtx, peer, ~0u, abortFlag, startCycle, timeoutCycles);
-  if (ret != ncclSuccess || !splitPoolActive(rsCtx)) return ret;
+NCCL_DEVICE_INLINE ncclResult_t drainSplitPeer(ncclGinAnvilSdmaGPUContext* rsCtx, const ncclGinAnvilSdmaRequest& req,
+                                               uint32_t* abortFlag, uint64_t startCycle, uint64_t timeoutCycles) {
+  if (auto* own = channelHandle(rsCtx, req.peer, 0)) {
+    const uint64_t target = snapTarget(::sdma_anvil::quietTarget(*own), req.channelMask & kSdmaSnapMask);
+    ncclResult_t ret = waitFlushed<HasTimeout>(own, target, abortFlag, startCycle, timeoutCycles);
+    if (ret != ncclSuccess) return ret;
+  }
+  if (!splitPoolActive(rsCtx)) return ncclSuccess;
   const int parts = loadConst(&rsCtx->splitSegments);
   for (int part = 0; part < parts; ++part) {
-    auto* handle = splitHandle(rsCtx, peer, part);
-    if (handle == nullptr || isPeerQueue(rsCtx, peer, handle)) continue;
-    ncclResult_t ret =
-      waitFlushed<HasTimeout>(handle, ::sdma_anvil::quietTarget(*handle), abortFlag, startCycle, timeoutCycles);
+    auto* handle = splitHandle(rsCtx, req.peer, part);
+    if (handle == nullptr || isPeerQueue(rsCtx, req.peer, handle)) continue;
+    const uint64_t live = ::sdma_anvil::quietTarget(*handle);
+    const uint64_t target =
+      part < kSdmaSnapParts ? snapTarget(live, (req.target >> (kSdmaSnapBits * part)) & kSdmaSnapMask) : live;
+    ncclResult_t ret = waitFlushed<HasTimeout>(handle, target, abortFlag, startCycle, timeoutCycles);
     if (ret != ncclSuccess) return ret;
   }
   return ncclSuccess;
@@ -501,8 +535,8 @@ NCCL_DEVICE_INLINE ncclResult_t waitRequest(ncclGinCtx ctx, ncclGinRequest_t& re
   ncclResult_t ret = ncclSuccess;
   if (req.channelMask != 0 && anvilCtxValid(rsCtx)) {
     uint64_t startCycle = HasTimeout ? clock64() : 0;
-    if (req.target == kSdmaSplitTarget) {
-      ret = drainSplitPeer<HasTimeout>(rsCtx, req.peer, abortFlag, startCycle, timeoutCycles);
+    if (req.channelMask & kSdmaSplitRequest) {
+      ret = drainSplitPeer<HasTimeout>(rsCtx, req, abortFlag, startCycle, timeoutCycles);
     } else if (req.target == kSdmaLiveTarget) {
       ret = drainChannels<HasTimeout>(rsCtx, req.peer, req.channelMask, abortFlag, startCycle, timeoutCycles);
     } else if (auto* handle = channelHandle(rsCtx, req.peer, __builtin_ctz(req.channelMask))) {
@@ -899,10 +933,7 @@ struct ncclGinApi_FlushAsync<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
                             : __scoped_atomic_load_n(dirtyPtr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
       // A split put to this peer marked the pooled queues it used, not the peer's bit.
       if (nccl::gin::anvil::detail::splitPoolActive(rsCtx) && nccl::gin::anvil::detail::splitPeerMarked(rsCtx, peer)) {
-        if (dirty != 0) {
-          request->channelMask = 1;
-          request->target = nccl::gin::anvil::detail::kSdmaSplitTarget;
-        }
+        if (dirty != 0) nccl::gin::anvil::detail::recordSplitRequest(rsCtx, peer, request);
         return;
       }
       uint32_t mask = nccl::gin::anvil::detail::dirtyChannelMask(dirty, peer, loadConst(&rsCtx->numChannels));
