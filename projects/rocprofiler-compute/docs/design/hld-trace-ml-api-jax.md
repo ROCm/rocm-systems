@@ -100,6 +100,8 @@
 - The known JAX compute pathways this implementation plans to cover are
   compiled calls (`jit`, `pmap`, `shard_map`) and Primitive dispatch.
   `jax.numpy` is not a launch path of its own.
+  If a wrap cannot be installed, warn and skip that wrap; the others still
+  install.
 - `jax.jit` wraps how the compiled function is called, not `jax.jit` itself:
   - `jax.jit(fn)` returns a callable. It does not run `fn`.
   - On JAX 0.11.0 every such callable has the same type,
