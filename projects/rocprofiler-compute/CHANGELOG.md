@@ -7,8 +7,6 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Added
 
-* Added `device_memory_data` to the analysis database for device-memory arithmetic intensity. It has the same values as the existing `hbm_cache_data` column and covers both HBM and VRAM.
-
 * Added LDS arithmetic intensity points to the gfx1250 roofline.
 
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
@@ -27,6 +25,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
   * Counts show what they count, such as instr or req.
   * Only percentages use the Util, Hit and Stall colors, and each shows a bar.
   * The Compute Unit box shows AGPRs on GPUs that have them.
+
+* Renamed `hbm_cache_data` to `device_memory_data` in the `compute_kernel_roofline_data` table of the analysis database. The column holds the arithmetic intensity at HBM or VRAM.
 
 ### Removed
 
@@ -54,8 +54,6 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Fixed ML API trace analysis stopping with a `RecursionError` on models with deeply nested operator calls.
 
 ### Upcoming changes
-
-* The analysis database column `hbm_cache_data` will be removed after consumers adopt `device_memory_data`. Use `device_memory_data` for new queries.
 
 ### Known issues
 
