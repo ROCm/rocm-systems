@@ -157,6 +157,11 @@ To compare many kernels, write the
 [analysis database](../../docs/how-to/analyze/cli.rst) with
 `--output-format db` and query it with SQL.
 
+In ROCm 10.4, schema 2.5.1 adds `device_memory_data` to
+`compute_kernel_roofline_data`. It stores arithmetic intensity at HBM or VRAM.
+Use this column for new queries. It has the same values as the existing
+`hbm_cache_data` column. ROCm 10.3 and earlier databases use `hbm_cache_data` only.
+
 ## 4. When roofline data is missing
 
 | Cause | What to do |
