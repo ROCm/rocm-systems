@@ -1498,14 +1498,16 @@ hsaKmtMemoryCpuMap(
   Drivers that cannot map at a caller-chosen address (WDDM/DXG, where Lock2 maps
   where the kernel picks) relocate internally and keep owning the vacated address.
 
-  Returns HSAKMT_STATUS_NOT_SUPPORTED if the handle has no CPU-mappable view, or
-  if it already has one at another VA -- only one view per handle is supported.
+  The two refusals are distinct. NOT_IMPLEMENTED: no relocation needed, map the
+  device file yourself. NOT_SUPPORTED: this handle has no CPU view, or already
+  has one elsewhere -- only one view per handle is supported.
 */
 HSAKMT_STATUS
 HSAKMTAPI
 hsaKmtMemoryCpuMapToVa(
     HsaMemoryObjectHandle Handle,
     void* TargetVa,
+    HSAuint64 Offset,
     HSAuint64 Size
 );
 
@@ -1518,6 +1520,7 @@ HSAKMTAPI
 hsaKmtMemoryCpuUnmapFromVa(
     HsaMemoryObjectHandle Handle,
     void* TargetVa,
+    HSAuint64 Offset,
     HSAuint64 Size
 );
 
