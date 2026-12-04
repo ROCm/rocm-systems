@@ -149,6 +149,40 @@ with gzip.open(sys.argv[1], "wb") as output:
     output.write(sys.stdin.buffer.read())
 ]=]
 )
+set(_inherited_wrapper_script "${_inherited_dir}/gzip_wrapper.py")
+file(
+    WRITE "${_inherited_wrapper_script}"
+    [=[
+import os
+import sys
+
+line = bytearray()
+while not line.endswith(b"\n"):
+    chunk = os.read(0, 1)
+    if not chunk:
+        break
+    line.extend(chunk)
+name = line.decode("utf-8").strip()
+if not name:
+    sys.exit(70)
+
+child = os.fork()
+if child == 0:
+    os.setsid()
+    output = os.path.join(os.environ["RJ_GZIP_DIR"], f"{name}.gz")
+    os.execvpe(
+        os.environ["PYTHON_EXECUTABLE"],
+        [
+            os.environ["PYTHON_EXECUTABLE"],
+            os.environ["RJ_GZIP_WORKER"],
+            output,
+        ],
+        os.environ,
+    )
+
+os._exit(0)
+]=]
+)
 set(_inherited_driver_script "${_inherited_dir}/driver.py")
 file(
     WRITE "${_inherited_driver_script}"
@@ -166,8 +200,7 @@ if child == 0:
         os.environ["PYTHON_EXECUTABLE"],
         [
             os.environ["PYTHON_EXECUTABLE"],
-            os.environ["RJ_GZIP_WORKER"],
-            os.environ["RJ_GZIP_OUTPUT"],
+            os.environ["RJ_GZIP_WRAPPER"],
         ],
         os.environ,
     )
@@ -184,17 +217,18 @@ os.execvpe(
         "--num-nodes",
         "1",
         os.environ["RJ_NPROC_FLAG"],
-        "2",
+        "1",
         "--",
-        "/bin/echo",
-        "data",
+        "/bin/sh",
+        "-c",
+        'printf "run\ndata\n"; sleep .4',
     ],
     os.environ,
 )
 ]=]
 )
 
-set(_inherited_output "${_inherited_dir}/out.gz")
+set(_inherited_output "${_inherited_dir}/run.gz")
 execute_process(
     COMMAND
         "${CMAKE_COMMAND}" -E env
@@ -202,7 +236,8 @@ execute_process(
         "PYTHON_EXECUTABLE=${PYTHON_EXECUTABLE}"
         "RJ_EXECUTABLE=${TEST_EXECUTABLE}" "RJ_NPROC_FLAG=${TEST_NPROC_FLAG}"
         "RJ_GZIP_WORKER=${_inherited_worker_script}"
-        "RJ_GZIP_OUTPUT=${_inherited_output}" "${PYTHON_EXECUTABLE}"
+        "RJ_GZIP_WRAPPER=${_inherited_wrapper_script}"
+        "RJ_GZIP_DIR=${_inherited_dir}" "${PYTHON_EXECUTABLE}"
         "${_inherited_driver_script}"
     RESULT_VARIABLE _inherited_result
     OUTPUT_VARIABLE _inherited_stdout
@@ -240,9 +275,9 @@ if(NOT _inherited_gzip_result EQUAL 0)
         "inherited stdout worker did not write a gzip stream\nstderr:\n${_inherited_gzip_stderr}"
     )
 endif()
-if(NOT _inherited_gzip_stdout STREQUAL "data\ndata\n")
+if(NOT _inherited_gzip_stdout STREQUAL "data\n")
     message(
         FATAL_ERROR
-        "inherited stdout worker wrote '${_inherited_gzip_stdout}', expected two rank lines"
+        "inherited stdout worker wrote '${_inherited_gzip_stdout}', expected data line"
     )
 endif()
