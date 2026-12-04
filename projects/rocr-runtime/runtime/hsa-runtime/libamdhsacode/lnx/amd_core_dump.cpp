@@ -526,13 +526,21 @@ struct NoteSegmentBuilder : public SegmentBuilder {
     noteHeaderBuilder.Write<char[8]> ("AMDGPU\0");
 
     /* Note core extended info for standalone GPU core file parsing.  */
+    Elf64_Half e_machine = 0;
+    std::ifstream exe("/proc/self/exe", std::ios::binary);
+    if (!exe.seekg(offsetof(Elf64_Ehdr, e_machine)) ||
+        !exe.read(reinterpret_cast<char*>(&e_machine), sizeof(e_machine))) {
+      perror("Failed to read host ELF machine");
+      return HSA_STATUS_ERROR;
+    }
     PackageBuilder extInfoNoteBuilder;
     extInfoNoteBuilder.Write<uint32_t>(7);                     /* namesz */
-    extInfoNoteBuilder.Write<uint32_t>(2 * sizeof(uint32_t));  /* descsz */
+    extInfoNoteBuilder.Write<uint32_t>(3 * sizeof(uint32_t));  /* descsz */
     extInfoNoteBuilder.Write<uint32_t>(NT_AMDGPU_CORE_EXT_INFO);
     extInfoNoteBuilder.Write<char[8]>("AMDGPU\0");
     extInfoNoteBuilder.Write<uint32_t>(1);                     /* version */
     extInfoNoteBuilder.Write<uint32_t>(getpid());              /* pid */
+    extInfoNoteBuilder.Write<uint32_t>(e_machine);             /* host e_machine */
 
     raw_.resize(noteHeaderBuilder.Size() + note_package_builder_.Size()
                 + extInfoNoteBuilder.Size());
@@ -836,12 +844,7 @@ hsa_status_t write_core_dump_to_fd(int fd, const SegmentsInfo& segments,
   ehdr.e_ident[EI_OSABI] = ELF::ELFOSABI_AMDGPU_HSA;
   ehdr.e_ident[EI_ABIVERSION] = 0;
   ehdr.e_type = ET_CORE;
-  std::ifstream exe("/proc/self/exe", std::ios::binary);
-  if (!exe.seekg(offsetof(Elf64_Ehdr, e_machine)) ||
-      !exe.read(reinterpret_cast<char*>(&ehdr.e_machine), sizeof(ehdr.e_machine))) {
-    perror("Failed to read host ELF machine");
-    return HSA_STATUS_ERROR;
-  }
+  ehdr.e_machine = ELF::EM_AMDGPU;
   ehdr.e_version = EV_CURRENT;
   ehdr.e_entry = 0;
   ehdr.e_phoff = sizeof(Elf64_Ehdr);
