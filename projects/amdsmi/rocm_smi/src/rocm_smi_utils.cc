@@ -8,6 +8,7 @@
 
 #include <dirent.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <glob.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -1358,6 +1359,34 @@ uint64_t bdfid_from_domain(uint64_t bdfid, uint64_t domain) {
   (bdfid) &= 0xFFFFFFFF;                 // keep bottom 32 bits of pci_id
   bdfid |= (domain & 0xFFFFFFFF) << 32;  // Add domain to top of pci_id
   return bdfid;
+}
+
+UniqueFile OpenFileAt(int dir_fd, const char* name) {
+  const int fd = openat(dir_fd, name, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    return nullptr;
+  }
+  FILE* file = fdopen(fd, "r");
+  if (file == nullptr) {
+    const int err = errno;
+    close(fd);
+    errno = err;
+  }
+  return UniqueFile(file);
+}
+
+UniqueDir OpenDirAt(int dir_fd, const char* name) {
+  const int fd = openat(dir_fd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) {
+    return nullptr;
+  }
+  DIR* dir = fdopendir(fd);
+  if (dir == nullptr) {
+    const int err = errno;
+    close(fd);
+    errno = err;
+  }
+  return UniqueDir(dir);
 }
 
 uint64_t bdfid_without_partition_id(uint64_t bdfid) {

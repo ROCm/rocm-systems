@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -106,14 +107,14 @@ bool KfdProcessExitedDuringRead(uint32_t pid, int err);
 // pid with every KFD statistic not available: all-ones in each field.
 rsmi_process_info_t MakeUnavailableProcessInfo(uint32_t pid);
 
-// Sets `in_gtt` to whether amdgpu places the memory that KFD allocates as VRAM
+// Sets `is_in_gtt` to whether amdgpu places the memory that KFD allocates as VRAM
 // on rocm_smi device `dv_ind` in GTT, as it does on an APU with less VRAM than
 // GTT: KFD then offers more local memory than the GPU has VRAM. The VRAM total
 // is the device's mem_info_vram_total; for a partition whose node has none, that
 // of the first partition of its GPU that has one; and 0 where no partition has
 // one, as amdgpu then manages no VRAM (an MI300A in native mode). Returns 0, or
-// errno when KFD's size or a VRAM total cannot be read, leaving `in_gtt` false.
-int KfdVramIsInGtt(uint32_t dv_ind, bool* in_gtt);
+// errno when KFD's size or a VRAM total cannot be read, leaving `is_in_gtt` false.
+int KfdVramIsInGtt(uint32_t dv_ind, bool* is_in_gtt);
 
 // The directory of KFD's per-process directories, /sys/class/kfd/kfd/proc.
 const char* KFDProcPathRoot();
@@ -159,8 +160,8 @@ struct MapsLine {
   uint64_t inode = 0;
 };
 
-// Parses a /proc/<pid>/maps line into `out`; false if it is not one.
-bool ParseMapsLine(std::string_view line, MapsLine* out);
+// Parses a /proc/<pid>/maps line; nullopt if it is not one.
+std::optional<MapsLine> ParseMapsLine(std::string_view line);
 
 // The KFD id of the GPU whose queue doorbells KFD maps at mmap offset `offset`,
 // or 0 if the offset maps something else.

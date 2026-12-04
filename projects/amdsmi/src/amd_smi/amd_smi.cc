@@ -5055,7 +5055,9 @@ amdsmi_status_t amdsmi_get_gpu_compute_process_gpus(uint32_t pid, uint32_t* dv_i
                                                     uint32_t* num_devices) {
   AMDSMI_CHECK_INIT();
 
-  if (num_devices == nullptr) return AMDSMI_STATUS_INVAL;
+  if (num_devices == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
 #ifdef ENABLE_WSL_BACKEND
   if (amd::smi::WSLGPUBackend::IsActive()) return AMDSMI_STATUS_NOT_SUPPORTED;
 #endif
@@ -6342,7 +6344,7 @@ amdsmi_status_t amdsmi_get_gpu_process_list_by_pid(amdsmi_processor_handle* proc
   // read.
   std::map<uint32_t, amdsmi_proc_info_by_pid_t> pid_map;
   auto first_error = AMDSMI_STATUS_SUCCESS;
-  bool any_read = false;
+  bool was_any_read = false;
   for (uint32_t i = 0; i < num_processors; i++) {
     amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
     if (get_gpu_device_from_handle(processor_handles[i], &gpu_device) != AMDSMI_STATUS_SUCCESS) {
@@ -6360,12 +6362,12 @@ amdsmi_status_t amdsmi_get_gpu_process_list_by_pid(amdsmi_processor_handle* proc
       }
       continue;
     }
-    any_read = true;
+    was_any_read = true;
     for (const auto& [pid, proc_info] : compute_process_list) {
       merge_proc_into_pid_map(pid_map, gpu_device->get_gpu_id(), proc_info);
     }
   }
-  if (!any_read && first_error != AMDSMI_STATUS_SUCCESS) {
+  if (!was_any_read && first_error != AMDSMI_STATUS_SUCCESS) {
     return first_error;
   }
 

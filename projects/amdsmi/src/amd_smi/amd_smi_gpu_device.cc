@@ -169,7 +169,7 @@ namespace {
 struct ComputeProcessCache {
   std::mutex mtx;
   // All guarded by mtx.
-  bool valid = false;
+  bool is_valid = false;
   std::chrono::steady_clock::time_point updated;
   uint32_t num_kfd_processes = 0;  // Sizes the next listing of KFD processes.
   GPUComputeProcessList_t list;
@@ -211,7 +211,7 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
   // Held through the refresh, so a call that waits here while another call
   // refreshes this GPU's list gets that list instead of reading it again.
   std::lock_guard<std::mutex> lock(cache_ptr->mtx);
-  if (cache_ptr->valid &&
+  if (cache_ptr->is_valid &&
       std::chrono::steady_clock::now() - cache_ptr->updated <= kComputeProcessCacheDuration) {
     compute_process_list = cache_ptr->list;
     return AMDSMI_STATUS_SUCCESS;
@@ -258,8 +258,8 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
           "fall back to full KFD topology discovery.";
     LOG_WARN(ss);
   }
-  bool kfd_vram_in_gtt = false;
-  if (const int err = KfdVramIsInGtt(gpu_id_, &kfd_vram_in_gtt); err != 0) {
+  bool is_kfd_vram_in_gtt = false;
+  if (const int err = KfdVramIsInGtt(gpu_id_, &is_kfd_vram_in_gtt); err != 0) {
     std::ostringstream ss;
     ss << __PRETTY_FUNCTION__ << " | GPU " << gpu_id_
        << ": cannot tell whether KFD's VRAM is in GTT, so it counts as VRAM: "
@@ -283,8 +283,8 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
     // KFD's VRAM in GTT, VRAM's elsewhere. An unknown KFD size (all-ones) is
     // skipped.
     if (rsmi_proc_info.vram_usage != UINT64_MAX) {
-      uint64_t& size = kfd_vram_in_gtt ? amdsmi_proc_info.memory_usage.gtt_mem
-                                       : amdsmi_proc_info.memory_usage.vram_mem;
+      uint64_t& size = is_kfd_vram_in_gtt ? amdsmi_proc_info.memory_usage.gtt_mem
+                                          : amdsmi_proc_info.memory_usage.vram_mem;
       size = std::max(size, rsmi_proc_info.vram_usage);
     }
 
@@ -402,7 +402,7 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
   }
   cache_ptr->list = compute_process_list;
   cache_ptr->updated = std::chrono::steady_clock::now();
-  cache_ptr->valid = true;
+  cache_ptr->is_valid = true;
 
   return AMDSMI_STATUS_SUCCESS;
 }

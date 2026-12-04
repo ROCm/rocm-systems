@@ -29,12 +29,16 @@
 
 auto smi_amdgpu_parse_drm_memory(std::string_view line, std::string_view key, uint64_t* bytes)
     -> bool {
-  if (line.substr(0, key.size()) != key) return false;
+  if (line.substr(0, key.size()) != key) {
+    return false;
+  }
   const std::string_view text = trim(line.substr(key.size()));
   // The value ends at the first blank; the unit, if any, follows it.
   const size_t value_end = std::min(text.size(), text.find_first_of(" \t"));
   const auto value = parse_number_from_string<uint64_t>(text.substr(0, value_end));
-  if (!value) return false;
+  if (!value) {
+    return false;
+  }
   const std::string_view unit = trim(text.substr(value_end));
   constexpr std::pair<std::string_view, uint64_t> kUnits[] = {
       {"", 1}, {"KiB", uint64_t{1} << 10}, {"MiB", uint64_t{1} << 20}};
@@ -49,7 +53,9 @@ auto smi_amdgpu_parse_drm_memory(std::string_view line, std::string_view key, ui
 
 // The status for an errno that keeps a process's fdinfo from being read.
 static amdsmi_status_t FdinfoReadStatus(int err) {
-  if (err == EACCES || err == EPERM) return AMDSMI_STATUS_NO_PERM;
+  if (err == EACCES || err == EPERM) {
+    return AMDSMI_STATUS_NO_PERM;
+  }
   return amd::smi::rsmi_to_amdsmi_status(amd::smi::ErrnoToRsmiStatus(err));
 }
 
@@ -59,8 +65,8 @@ static bool FdinfoGone(int err) { return err == ENOENT || err == ESRCH; }
 
 auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view bdf,
                                amdsmi_proc_info_t* info) -> amdsmi_status_t {
-  DIR* d = opendir(fdinfo_dir.c_str());
-  if (d == nullptr) {
+  const amd::smi::UniqueDir d(opendir(fdinfo_dir.c_str()));
+  if (!d) {
     const int err = errno;
     return FdinfoGone(err) ? AMDSMI_STATUS_NOT_FOUND : FdinfoReadStatus(err);
   }
@@ -74,16 +80,14 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
   // so it fails them. Files of fds closed, or of a process that exited, since the
   // directory was listed are gone.
   int read_err = 0;
-  while (const dirent* dir = readdir(d)) {
+  while (const dirent* dir = readdir(d.get())) {
     if (dir->d_name[0] == '.') continue;
-    // Opened through the directory already open, not by its path again, so a
-    // PID reused during the scan cannot switch these reads to another process.
-    const int fd = openat(dirfd(d), dir->d_name, O_RDONLY | O_CLOEXEC);
-    FILE* fdinfo = fd < 0 ? nullptr : fdopen(fd, "r");
-    if (fdinfo == nullptr) {
+    const amd::smi::UniqueFile fdinfo = amd::smi::OpenFileAt(dirfd(d.get()), dir->d_name);
+    if (!fdinfo) {
       const int err = errno;
-      if (fd >= 0) close(fd);
-      if (read_err == 0 && !FdinfoGone(err)) read_err = err;
+      if (read_err == 0 && !FdinfoGone(err)) {
+        read_err = err;
+      }
       continue;
     }
     char fd_bdf_str[13] = "";
@@ -91,7 +95,7 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
     uint64_t client = 0, pasid = 0, vram = 0, gtt = 0, cpu = 0, gfx = 0, enc = 0;
     char* l = nullptr;
     size_t l_size = 0;
-    while (::getline(&l, &l_size, fdinfo) > 0) {
+    while (::getline(&l, &l_size, fdinfo.get()) > 0) {
       if (sscanf(l, "drm-pdev: %12s", fd_bdf_str) == 1) continue;
       if (sscanf(l, "drm-client-id: %" SCNu64, &client) == 1) {
         has_client = true;
@@ -105,14 +109,17 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
       if (sscanf(l, "drm-engine-enc: %" SCNu64, &enc) == 1) continue;
     }
     // getline() returns -1 for a failed read as for the end of the file.
-    const int err = ferror(fdinfo) ? (errno != 0 ? errno : EIO) : 0;
+    const int err = ferror(fdinfo.get()) ? (errno != 0 ? errno : EIO) : 0;
     free(l);
-    fclose(fdinfo);
     if (err != 0) {
-      if (read_err == 0 && !FdinfoGone(err)) read_err = err;
+      if (read_err == 0 && !FdinfoGone(err)) {
+        read_err = err;
+      }
       continue;
     }
-    if (bdf != fd_bdf_str) continue;
+    if (bdf != fd_bdf_str) {
+      continue;
+    }
     if (has_client ? !clients.insert(client).second : pasid != 0 && !pasids.insert(pasid).second) {
       continue;
     }
@@ -122,52 +129,52 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
     info->engine_usage.gfx += gfx;
     info->engine_usage.enc += enc;
   }
-  closedir(d);
   return read_err == 0 ? AMDSMI_STATUS_SUCCESS : FdinfoReadStatus(read_err);
 }
 
 auto smi_amdgpu_fdinfo_shows_gpu(long pid, std::string_view bdf) -> amdsmi_status_t {
   const std::string fdinfo_dir =
       amd::smi::test_hooks::ProcRoot() + "/" + std::to_string(pid) + "/fdinfo";
-  DIR* d = opendir(fdinfo_dir.c_str());
-  if (d == nullptr) {
+  const amd::smi::UniqueDir d(opendir(fdinfo_dir.c_str()));
+  if (!d) {
     const int err = errno;
     return FdinfoGone(err) ? AMDSMI_STATUS_NOT_FOUND : FdinfoReadStatus(err);
   }
   constexpr std::string_view kPdevKey = "drm-pdev:";
-  bool shown = false;
+  bool is_shown = false;
   // A file that could not be read may have shown this GPU. Files of fds closed,
   // or of a process that exited, since the directory was listed are gone.
   int read_err = 0;
   char* l = nullptr;
   size_t l_size = 0;
-  for (const dirent* dir = readdir(d); !shown && dir != nullptr; dir = readdir(d)) {
+  for (const dirent* dir = readdir(d.get()); !is_shown && dir != nullptr; dir = readdir(d.get())) {
     if (dir->d_name[0] == '.') continue;
-    // Opened through the open directory, as smi_amdgpu_sum_drm_fdinfo() does.
-    const int fd = openat(dirfd(d), dir->d_name, O_RDONLY | O_CLOEXEC);
-    FILE* fdinfo = fd < 0 ? nullptr : fdopen(fd, "r");
-    if (fdinfo == nullptr) {
+    const amd::smi::UniqueFile fdinfo = amd::smi::OpenFileAt(dirfd(d.get()), dir->d_name);
+    if (!fdinfo) {
       const int err = errno;
-      if (fd >= 0) close(fd);
-      if (read_err == 0 && !FdinfoGone(err)) read_err = err;
+      if (read_err == 0 && !FdinfoGone(err)) {
+        read_err = err;
+      }
       continue;
     }
     ssize_t len = 0;
-    while (!shown && (len = ::getline(&l, &l_size, fdinfo)) > 0) {
+    while (!is_shown && (len = ::getline(&l, &l_size, fdinfo.get())) > 0) {
       const std::string_view line(l, static_cast<size_t>(len));
-      shown =
+      is_shown =
           line.substr(0, kPdevKey.size()) == kPdevKey && trim(line.substr(kPdevKey.size())) == bdf;
     }
     // getline() returns -1 for a failed read as for the end of the file.
-    if (!shown && ferror(fdinfo)) {
+    if (!is_shown && ferror(fdinfo.get())) {
       const int err = errno != 0 ? errno : EIO;
-      if (read_err == 0 && !FdinfoGone(err)) read_err = err;
+      if (read_err == 0 && !FdinfoGone(err)) {
+        read_err = err;
+      }
     }
-    fclose(fdinfo);
   }
   free(l);
-  closedir(d);
-  if (shown) return AMDSMI_STATUS_SUCCESS;
+  if (is_shown) {
+    return AMDSMI_STATUS_SUCCESS;
+  }
   return read_err == 0 ? AMDSMI_STATUS_NOT_FOUND : FdinfoReadStatus(read_err);
 }
 

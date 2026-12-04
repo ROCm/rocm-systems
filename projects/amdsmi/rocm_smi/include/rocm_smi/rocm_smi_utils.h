@@ -4,15 +4,18 @@
 #ifndef INCLUDE_ROCM_SMI_ROCM_SMI_UTILS_H_
 #define INCLUDE_ROCM_SMI_ROCM_SMI_UTILS_H_
 
+#include <dirent.h>
 #include <pthread.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <iomanip>
 #include <iosfwd>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <ostream>
 #include <queue>
 #include <sstream>
@@ -617,6 +620,25 @@ uint64_t bdfid_from_domain(uint64_t bdfid, uint64_t domain);
 // partition of a GPU. The partition ID is in bits 31:28 or, with some drivers,
 // in the PCI function, bits 2:0 (see rsmi_dev_pci_id_get()).
 uint64_t bdfid_without_partition_id(uint64_t bdfid);
+
+// A FILE or a DIR that is closed at the end of its scope.
+struct FileCloser {
+  void operator()(FILE* file) const { fclose(file); }
+};
+struct DirCloser {
+  void operator()(DIR* dir) const { closedir(dir); }
+};
+using UniqueFile = std::unique_ptr<FILE, FileCloser>;
+using UniqueDir = std::unique_ptr<DIR, DirCloser>;
+
+// Opens the file `name` of the open directory `dir_fd` to read, through that
+// directory rather than by a path, so that a /proc/<pid> whose PID is reused
+// meanwhile cannot switch the read to another process. Null, with errno set,
+// if it cannot be opened.
+UniqueFile OpenFileAt(int dir_fd, const char* name);
+
+// The same for the directory `name` of the open directory `dir_fd`.
+UniqueDir OpenDirAt(int dir_fd, const char* name);
 
 // Sleep for the given number of whole seconds, retrying on signal interruption
 // (EINTR) so the full duration is always served.

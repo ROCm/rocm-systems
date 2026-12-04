@@ -66,7 +66,7 @@ static const char* ProcPathRoot() {
 static const char* kKFDVramPrefix = "vram_";
 
 // The PID namespace read last, kept per PID: a child forked after
-// unshare(CLONE_NEWPID) is in a new one. (pid << 1) | namespaced; 0 when unset.
+// unshare(CLONE_NEWPID) is in a new one. (pid << 1) | is_namespaced; 0 when unset.
 static std::atomic<uint64_t> g_pid_namespace_cache{0};
 
 bool IsKfdPidNamespaced() {
@@ -75,22 +75,24 @@ bool IsKfdPidNamespaced() {
   constexpr size_t kInitLen = sizeof(kInitPidNamespace) - 1;
   const auto self = static_cast<uint64_t>(getpid());
   const uint64_t entry = g_pid_namespace_cache.load(std::memory_order_relaxed);
-  if ((entry >> 1) == self) return (entry & 1) != 0;
+  if ((entry >> 1) == self) {
+    return (entry & 1) != 0;
+  }
 
   // One byte more than the initial namespace's name, to tell a longer name apart.
   char pid_ns[kInitLen + 1] = {};
   const std::string link = std::string(ProcPathRoot()) + "/self/ns/pid";
   const ssize_t len = readlink(link.c_str(), pid_ns, sizeof(pid_ns));
-  const bool namespaced =
+  const bool is_namespaced =
       len != static_cast<ssize_t>(kInitLen) || memcmp(pid_ns, kInitPidNamespace, kInitLen) != 0;
-  if (namespaced) {
+  if (is_namespaced) {
     std::ostringstream ss;
     ss << __PRETTY_FUNCTION__ << " | Not in the initial PID namespace: GPU processes are read "
        << "from /proc, without their KFD statistics";
     LOG_INFO(ss);
   }
-  g_pid_namespace_cache.store((self << 1) | (namespaced ? 1 : 0), std::memory_order_relaxed);
-  return namespaced;
+  g_pid_namespace_cache.store((self << 1) | (is_namespaced ? 1 : 0), std::memory_order_relaxed);
+  return is_namespaced;
 }
 
 // The character device majors of /dev/kfd and of DRM nodes, as /proc/devices
@@ -108,7 +110,9 @@ static GpuCharMajors ReadGpuCharMajors() {
     std::istringstream fields(line);
     uint32_t major_num = 0;
     std::string name;
-    if (!(fields >> major_num >> name)) continue;
+    if (!(fields >> major_num >> name)) {
+      continue;
+    }
     if (name == "kfd") majors.kfd = major_num;
     if (name == "drm") majors.drm = major_num;
   }
@@ -124,24 +128,30 @@ static GpuCharMajors ReadGpuCharMajors() {
 // Read once: amdgpu registers both majors when it loads and keeps them. A mock
 // /proc is read every time, since tests change it.
 static GpuCharMajors GetGpuCharMajors() {
-  if (g_proc_path_root_override.load() != nullptr) return ReadGpuCharMajors();
+  if (g_proc_path_root_override.load() != nullptr) {
+    return ReadGpuCharMajors();
+  }
   static const GpuCharMajors majors = ReadGpuCharMajors();
   return majors;
 }
 
-bool ParseMapsLine(std::string_view line, MapsLine* out) {
+std::optional<MapsLine> ParseMapsLine(std::string_view line) {
   // "<start>-<end> <perms> <offset> <major>:<minor> <inode>[ <path>]": skip
   // two fields, then read the numbers, all hexadecimal but the inode.
   size_t pos = 0;
   for (int field = 0; field < 2; ++field) {
     pos = line.find(' ', pos);
-    if (pos == std::string_view::npos) return false;
+    if (pos == std::string_view::npos) {
+      return std::nullopt;
+    }
     ++pos;
   }
   // Reads the number at pos up to `stop`, or up to the end of the line if
   // `stop` is a space, and moves pos past `stop`.
   auto read_number = [&line, &pos](char stop, int base, auto* value) {
-    if (pos > line.size()) return false;
+    if (pos > line.size()) {
+      return false;
+    }
     size_t end = line.find(stop, pos);
     if (end == std::string_view::npos) {
       if (stop != ' ') return false;
@@ -152,8 +162,12 @@ bool ParseMapsLine(std::string_view line, MapsLine* out) {
     pos = end + 1;
     return ec == std::errc() && ptr == last;
   };
-  return read_number(' ', 16, &out->offset) && read_number(':', 16, &out->dev_major) &&
-         read_number(' ', 16, &out->dev_minor) && read_number(' ', 10, &out->inode);
+  MapsLine out;
+  if (!read_number(' ', 16, &out.offset) || !read_number(':', 16, &out.dev_major) ||
+      !read_number(' ', 16, &out.dev_minor) || !read_number(' ', 10, &out.inode)) {
+    return std::nullopt;
+  }
+  return out;
 }
 
 uint64_t KfdDoorbellGpuId(uint64_t offset) {
@@ -164,7 +178,9 @@ uint64_t KfdDoorbellGpuId(uint64_t offset) {
   constexpr uint64_t kTypeDoorbell = 3;
   constexpr int kGpuIdShift = 46;
   constexpr uint64_t kGpuIdMask = 0xffff;
-  if ((offset >> kTypeShift) != kTypeDoorbell) return 0;
+  if ((offset >> kTypeShift) != kTypeDoorbell) {
+    return 0;
+  }
   return (offset >> kGpuIdShift) & kGpuIdMask;
 }
 
@@ -185,35 +201,35 @@ struct FileId {
 // namespace. Returns 0 or errno.
 static int ReadLocalQueueGpus(int proc_fd, const std::vector<FileId>& kfd_files,
                               std::unordered_set<uint64_t>* gpus) {
-  const int maps_fd = openat(proc_fd, "maps", O_RDONLY | O_CLOEXEC);
-  if (maps_fd < 0) return errno;
-  FILE* maps = fdopen(maps_fd, "r");
-  if (maps == nullptr) {
-    const int err = errno;
-    close(maps_fd);
-    return err;
+  const UniqueFile maps = OpenFileAt(proc_fd, "maps");
+  if (!maps) {
+    return errno;
   }
   // KFD's offset layout is internal to the kernel: an id that names no GPU here
   // means it changed, and never places a process. 0 names no GPU.
   std::unordered_set<uint64_t> known;
   for (const auto& dev : RocmSMI::getInstance().devices()) {
-    if (dev->kfd_gpu_id() != 0) known.insert(dev->kfd_gpu_id());
+    if (dev->kfd_gpu_id() != 0) {
+      known.insert(dev->kfd_gpu_id());
+    }
   }
   static std::atomic<bool> unknown_logged{false};
   char* line = nullptr;
   size_t line_size = 0;
   ssize_t len = 0;
-  while ((len = getline(&line, &line_size, maps)) > 0) {
+  while ((len = getline(&line, &line_size, maps.get())) > 0) {
     std::string_view maps_line(line, static_cast<size_t>(len));
     if (maps_line.back() == '\n') maps_line.remove_suffix(1);
-    MapsLine mapping;
-    if (!ParseMapsLine(maps_line, &mapping) ||
-        std::find(kfd_files.begin(), kfd_files.end(),
-                  FileId{mapping.dev_major, mapping.dev_minor, mapping.inode}) == kfd_files.end()) {
+    const std::optional<MapsLine> mapping = ParseMapsLine(maps_line);
+    if (!mapping || std::find(kfd_files.begin(), kfd_files.end(),
+                              FileId{mapping->dev_major, mapping->dev_minor, mapping->inode}) ==
+                        kfd_files.end()) {
       continue;
     }
-    const uint64_t gpu_id = KfdDoorbellGpuId(mapping.offset);
-    if (gpu_id == 0) continue;
+    const uint64_t gpu_id = KfdDoorbellGpuId(mapping->offset);
+    if (gpu_id == 0) {
+      continue;
+    }
     if (known.count(gpu_id) != 0) {
       gpus->insert(gpu_id);
     } else if (!unknown_logged.exchange(true)) {
@@ -224,9 +240,8 @@ static int ReadLocalQueueGpus(int proc_fd, const std::vector<FileId>& kfd_files,
     }
   }
   // getline() also returns -1 on a read error, which ferror() tells apart.
-  const int err = ferror(maps) ? EIO : 0;
+  const int err = ferror(maps.get()) ? EIO : 0;
   free(line);
-  fclose(maps);
   return err;
 }
 
@@ -292,21 +307,21 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   const GpuCharMajors majors = GetGpuCharMajors();
   const std::string proc_path = std::string(ProcPathRoot()) + "/" + std::to_string(pid);
   const int proc_fd = open(proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (proc_fd < 0) return access_errno(errno);
-  const int fd_dir_fd = openat(proc_fd, "fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  DIR* fd_dir = fd_dir_fd < 0 ? nullptr : fdopendir(fd_dir_fd);
-  if (fd_dir == nullptr) {
+  if (proc_fd < 0) {
+    return access_errno(errno);
+  }
+  UniqueDir fd_dir = OpenDirAt(proc_fd, "fd");
+  if (!fd_dir) {
     const int err = errno;
-    if (fd_dir_fd >= 0) close(fd_dir_fd);
     close(proc_fd);
     return access_errno(err);
   }
   std::unordered_set<uint32_t> drm_minors;
   int stat_err = 0;
-  while (const dirent* entry = readdir(fd_dir)) {
+  while (const dirent* entry = readdir(fd_dir.get())) {
     if (entry->d_name[0] == '.') continue;
     FdTarget target;
-    const int err = StatFdTarget(dirfd(fd_dir), entry->d_name, &target);
+    const int err = StatFdTarget(dirfd(fd_dir.get()), entry->d_name, &target);
     if (err != 0) {
       // Where neither call may read an fd, none of the process's fds can be
       // told apart, so the read fails rather than find no /dev/kfd. Otherwise
@@ -318,19 +333,23 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
       }
       continue;
     }
-    if (!target.is_char_device) continue;
+    if (!target.is_char_device) {
+      continue;
+    }
     if (majors.kfd != 0 && target.rdev_major == majors.kfd) {
       // More fds for the same file add nothing to match maps against.
       if (std::find(use->kfd_files.begin(), use->kfd_files.end(), target.file) ==
           use->kfd_files.end()) {
         use->kfd_files.push_back(target.file);
       }
-      if (what == LocalGpuRead::kKfd) break;
+      if (what == LocalGpuRead::kKfd) {
+        break;
+      }
     } else if (majors.drm != 0 && target.rdev_major == majors.drm) {
       drm_minors.insert(target.rdev_minor);
     }
   }
-  closedir(fd_dir);
+  fd_dir.reset();
   if (stat_err != 0) {
     close(proc_fd);
     std::ostringstream ss;
@@ -364,11 +383,11 @@ static int ScanProcForKfdPids(rsmi_process_info_t* procs, uint32_t num_allocated
                               uint32_t* num_found) {
   *num_found = 0;
 
-  DIR* proc_dir = opendir(ProcPathRoot());
+  const UniqueDir proc_dir(opendir(ProcPathRoot()));
   if (!proc_dir) return errno;
 
   uint32_t unreadable = 0;
-  while (const dirent* dentry = readdir(proc_dir)) {
+  while (const dirent* dentry = readdir(proc_dir.get())) {
     const std::string pid_str(dentry->d_name);
     if (!is_number(pid_str)) continue;
 
@@ -378,10 +397,11 @@ static int ScanProcForKfdPids(rsmi_process_info_t* procs, uint32_t num_allocated
     if (err == EACCES) {
       ++unreadable;
     } else if (err != 0 && err != ENOENT && err != ESRCH) {
-      closedir(proc_dir);
       return err;
     }
-    if (!use.has_kfd()) continue;
+    if (!use.has_kfd()) {
+      continue;
+    }
     if (procs && *num_found < num_allocated) {
       procs[*num_found] = {};
       procs[*num_found].process_id = pid;
@@ -389,7 +409,6 @@ static int ScanProcForKfdPids(rsmi_process_info_t* procs, uint32_t num_allocated
     ++(*num_found);
   }
 
-  closedir(proc_dir);
   if (unreadable != 0) {
     std::ostringstream ss;
     ss << __PRETTY_FUNCTION__ << " | Left out " << unreadable
@@ -474,10 +493,16 @@ static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus)
   }
   LocalGpuUse use;
   const int err = ReadLocalGpuUse(pid, LocalGpuRead::kQueues, &use);
-  if (err == ENOENT || err == ESRCH) return 0;
-  if (err != 0) return err;
+  if (err == ENOENT || err == ESRCH) {
+    return 0;
+  }
+  if (err != 0) {
+    return err;
+  }
   std::unordered_set<uint64_t> used;
-  if (use.has_kfd()) used = use.queues.empty() ? use.held : use.queues;
+  if (use.has_kfd()) {
+    used = use.queues.empty() ? use.held : use.queues;
+  }
   gpus->insert(used.begin(), used.end());
   if (start_time.has_value()) {
     const auto now = std::chrono::steady_clock::now();
@@ -548,12 +573,12 @@ static bool is_number(const std::string& s) {
 // Parses a sysfs value that is_number() accepts. Returns false for anything
 // else, including a value too large for 64 bits.
 static bool ParseU64(const std::string& s, uint64_t* val) {
-  if (!is_number(s)) return false;
-  errno = 0;
-  const uint64_t parsed = strtoull(s.c_str(), nullptr, 10);
-  if (errno == ERANGE) return false;
-  *val = parsed;
-  return true;
+  if (!is_number(s)) {
+    return false;
+  }
+  const char* last = s.data() + s.size();
+  const auto [ptr, ec] = std::from_chars(s.data(), last, *val);
+  return ec == std::errc() && ptr == last;
 }
 
 // a + b, capped one below UINT64_MAX, which callers read as "unknown".
@@ -819,16 +844,15 @@ static int ListKfdProcRoot(std::vector<std::string>* names) {
   names->clear();
   std::unordered_set<std::string> seen;
   for (int scan = 0; scan < kKfdProcRootScans; ++scan) {
-    DIR* proc_dir = opendir(KFDProcPathRoot());
-    if (proc_dir == nullptr) {
+    const UniqueDir proc_dir(opendir(KFDProcPathRoot()));
+    if (!proc_dir) {
       return scan == 0 ? errno : 0;
     }
-    while (const dirent* dentry = readdir(proc_dir)) {
+    while (const dirent* dentry = readdir(proc_dir.get())) {
       if (dentry->d_name[0] != '.' && seen.insert(dentry->d_name).second) {
         names->emplace_back(dentry->d_name);
       }
     }
-    closedir(proc_dir);
   }
   return 0;
 }
@@ -840,7 +864,7 @@ struct KfdAltContextIndex {
   std::mutex mtx;  // Guards the rest. No other lock is taken while it is held.
   std::unordered_map<long, std::vector<std::string>> dirs;
   std::chrono::steady_clock::time_point listed_at{};
-  bool valid = false;
+  bool is_valid = false;
 };
 
 // Never destroyed: a thread can still be reading processes while static
@@ -856,7 +880,7 @@ void SetKFDProcPathRootForTesting(const char* path) {
   g_kfd_proc_path_root_override = path;
   // The index lists the previous root's directories.
   index.dirs.clear();
-  index.valid = false;
+  index.is_valid = false;
 }
 
 void SetProcPathRootForTesting(const char* path) {
@@ -873,7 +897,9 @@ void SetProcPathRootForTesting(const char* path) {
 static void UpdateAltContextIndexLocked(const std::vector<std::string>& names,
                                         std::chrono::steady_clock::time_point listed_at,
                                         KfdAltContextIndex* index) {
-  if (index->valid && listed_at <= index->listed_at) return;
+  if (index->is_valid && listed_at <= index->listed_at) {
+    return;
+  }
   index->dirs.clear();
   for (const std::string& name : names) {
     // Match exactly "pid:<owner>-id:<n>" and bucket the full path by <owner>.
@@ -885,7 +911,7 @@ static void UpdateAltContextIndexLocked(const std::vector<std::string>& names,
     index->dirs[owner].push_back(std::string(KFDProcPathRoot()) + "/" + name);
   }
   index->listed_at = listed_at;
-  index->valid = true;
+  index->is_valid = true;
 }
 
 static void UpdateAltContextIndex(const std::vector<std::string>& names,
@@ -972,16 +998,20 @@ static std::vector<std::string> KfdAltContextRootDirsForPid(long pid) {
   KfdAltContextIndex& index = AltContextIndex();
   std::lock_guard<std::mutex> lock(index.mtx);
   const auto now = std::chrono::steady_clock::now();
-  if (!index.valid || (now - index.listed_at) > kTtl) {
+  if (!index.is_valid || (now - index.listed_at) > kTtl) {
     // A root that cannot be listed has no alternate-context dirs to report.
     // The failed listing is not stored, where it would turn away a successful
     // one that started earlier.
     std::vector<std::string> names;
-    if (ListKfdProcRoot(&names) != 0) return {};
+    if (ListKfdProcRoot(&names) != 0) {
+      return {};
+    }
     UpdateAltContextIndexLocked(names, now, &index);
   }
   auto it = index.dirs.find(pid);
-  if (it == index.dirs.end()) return {};
+  if (it == index.dirs.end()) {
+    return {};
+  }
   return it->second;
 }
 
@@ -995,8 +1025,12 @@ int GetKfdGpuIdsForPid(long pid, std::unordered_set<uint64_t>* out) {
   if (IsKfdPidNamespaced()) {
     LocalGpuUse use;
     const int err = ReadLocalGpuUse(static_cast<uint32_t>(pid), LocalGpuRead::kHeld, &use);
-    if (err == ENOENT || err == ESRCH || (err == 0 && !use.has_kfd())) return ESRCH;
-    if (err != 0) return err;
+    if (err == ENOENT || err == ESRCH || (err == 0 && !use.has_kfd())) {
+      return ESRCH;
+    }
+    if (err != 0) {
+      return err;
+    }
     *out = std::move(use.held);
     return 0;
   }
@@ -1194,7 +1228,9 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
         std::string vram_bytes;
         const int read_err =
             ReadKfdProcessFile(std::string(proc_path) + "/" + de->d_name, &vram_bytes);
-        if (SysfsEntryGone(read_err)) continue;
+        if (SysfsEntryGone(read_err)) {
+          continue;
+        }
         if (read_err != 0) {
           closedir(pd);
           return read_err;
@@ -1269,15 +1305,21 @@ rsmi_process_info_t MakeUnavailableProcessInfo(uint32_t pid) {
                              KFD_STATS_INVALID};
 }
 
-int KfdVramIsInGtt(uint32_t dv_ind, bool* in_gtt) {
-  *in_gtt = false;
+int KfdVramIsInGtt(uint32_t dv_ind, bool* is_in_gtt) {
+  *is_in_gtt = false;
   RocmSMI& smi = RocmSMI::getInstance();
   const auto& devices = smi.devices();
-  if (dv_ind >= devices.size()) return EINVAL;
+  if (dv_ind >= devices.size()) {
+    return EINVAL;
+  }
   const auto node = smi.kfd_node_map().find(devices[dv_ind]->kfd_gpu_id());
-  if (node == smi.kfd_node_map().end()) return ENOENT;
+  if (node == smi.kfd_node_map().end()) {
+    return ENOENT;
+  }
   uint64_t kfd_memory = 0;
-  if (const int err = node->second->get_total_memory(&kfd_memory); err != 0) return err;
+  if (const int err = node->second->get_total_memory(&kfd_memory); err != 0) {
+    return err;
+  }
 
   uint64_t vram = 0;
   try {
@@ -1286,7 +1328,9 @@ int KfdVramIsInGtt(uint32_t dv_ind, bool* in_gtt) {
       // A device of an unknown BDF id cannot be matched to its GPU's partitions.
       constexpr uint64_t kUnknownBdfid = std::numeric_limits<uint64_t>::max();
       const uint64_t bdfid = devices[dv_ind]->bdfid();
-      if (bdfid == kUnknownBdfid) return err;
+      if (bdfid == kUnknownBdfid) {
+        return err;
+      }
       const uint64_t gpu = bdfid_without_partition_id(bdfid);
       const auto first = std::find_if(devices.begin(), devices.end(), [&](const auto& device) {
         uint64_t total = 0;
@@ -1299,7 +1343,9 @@ int KfdVramIsInGtt(uint32_t dv_ind, bool* in_gtt) {
         return true;
       });
       if (first == devices.end()) {
-        if (err != ENOENT) return err;
+        if (err != ENOENT) {
+          return err;
+        }
         vram = 0;
       }
     }
@@ -1310,7 +1356,7 @@ int KfdVramIsInGtt(uint32_t dv_ind, bool* in_gtt) {
     LOG_ERROR(ss);
     return ENXIO;
   }
-  *in_gtt = kfd_memory > vram;
+  *is_in_gtt = kfd_memory > vram;
   return 0;
 }
 
@@ -1331,8 +1377,12 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
   if (IsKfdPidNamespaced()) {
     LocalGpuUse use;
     const int use_err = ReadLocalGpuUse(pid, LocalGpuRead::kKfd, &use);
-    if (use_err == ENOENT || use_err == ESRCH || (use_err == 0 && !use.has_kfd())) return ESRCH;
-    if (use_err != 0) return use_err;
+    if (use_err == ENOENT || use_err == ESRCH || (use_err == 0 && !use.has_kfd())) {
+      return ESRCH;
+    }
+    if (use_err != 0) {
+      return use_err;
+    }
     *proc = MakeUnavailableProcessInfo(pid);
     return 0;
   }
@@ -1346,7 +1396,7 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
   // Default to invalid to display N/A if cu_occupancy file is unavailable
   proc->cu_occupancy = KFD_STATS_INVALID;
   proc->evicted_time = 0;
-  bool primary_file_missing = false;
+  bool was_primary_file_missing = false;
 
   // Collect all paths to read metrics from: primary process + secondary contexts
   std::vector<std::string> metric_paths;
@@ -1383,8 +1433,10 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
 
       err = ReadKfdProcessFile(vram_str_path, &tmp);
       auto sysfs_data_errcode = CheckValidProcessInfoData(tmp, err);
-      if (!is_primary && sysfs_data_errcode == ENODEV) continue;
-      primary_file_missing |= is_primary && sysfs_data_errcode == ENOENT;
+      if (!is_primary && sysfs_data_errcode == ENODEV) {
+        continue;
+      }
+      was_primary_file_missing |= is_primary && sysfs_data_errcode == ENOENT;
 
       // Report all errors, except ENOENT (2), which should be ignored
       // and the proc->vram_usage should be unmodified
@@ -1404,8 +1456,10 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
 
       err = ReadKfdProcessFile(sdma_str_path, &tmp);
       sysfs_data_errcode = CheckValidProcessInfoData(tmp, err);
-      if (!is_primary && sysfs_data_errcode == ENODEV) continue;
-      primary_file_missing |= is_primary && sysfs_data_errcode == ENOENT;
+      if (!is_primary && sysfs_data_errcode == ENODEV) {
+        continue;
+      }
+      was_primary_file_missing |= is_primary && sysfs_data_errcode == ENOENT;
 
       if (!(sysfs_data_errcode == 0 || sysfs_data_errcode == ENOENT)) {
         return sysfs_data_errcode;
@@ -1423,9 +1477,11 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
           metric_base_path + "/stats_" + std::to_string(gpu_id) + "/cu_occupancy";
 
       err = GetProcessKFDStats(cu_occupancy_path, kfd_stat);
-      primary_file_missing |= is_primary && err == ENOENT;
+      was_primary_file_missing |= is_primary && err == ENOENT;
       if (err != 0 && err != ENOENT) {
-        if (!is_primary && err == ENODEV) continue;
+        if (!is_primary && err == ENODEV) {
+          continue;
+        }
         return err;
       } else {
         // Aggregate cu_occupancy (use max value as it represents peak usage)
@@ -1439,9 +1495,11 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
           metric_base_path + "/stats_" + std::to_string(gpu_id) + "/evicted_ms";
 
       err = GetProcessKFDStats(evicted_time_path, kfd_stat);
-      primary_file_missing |= is_primary && err == ENOENT;
+      was_primary_file_missing |= is_primary && err == ENOENT;
       if (err != 0 && err != ENOENT) {
-        if (!is_primary && err == ENODEV) continue;
+        if (!is_primary && err == ENODEV) {
+          continue;
+        }
         return err;
       } else {
         // Aggregate evicted_time (sum all evicted times)
@@ -1459,7 +1517,7 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
   // A file of the process's own directory can be missing because its GPU's KFD
   // has no such statistic, or because the process exited during the read, when
   // KFD removes the whole directory. Only the second leaves no directory.
-  if (primary_file_missing && !FileExists(proc_str_path.c_str())) {
+  if (was_primary_file_missing && !FileExists(proc_str_path.c_str())) {
     return ESRCH;
   }
   return 0;
