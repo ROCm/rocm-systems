@@ -25,9 +25,6 @@ extern int64_t ncclParamIbDataDirect();
 
 NCCL_PARAM(RmaProxyDumpSignal, "RMA_PROXY_DUMP_SIGNAL", -1);
 NCCL_PARAM(RmaProxyQueueSize, "RMA_PROXY_QUEUE_SIZE", -1);
-// [RCCL] Off by default: cpuAccessSignals/flush buffers may be host memory whose
-// dmabuf export fails (INVALID_AGENT) on ROCm; opt in via NCCL_RMA_USE_DMABUF=1.
-RCCL_PARAM(RmaProxyUseDMABUF, "RMA_USE_DMABUF", 0);
 
 // world / rail-peer indexing conversion
 ncclResult_t ncclRmaProxyWorldToPeer(const struct ncclRmaProxyCtx* ctx, int worldRank, int* peer) {
@@ -80,7 +77,8 @@ void ncclDumpRmaProxyState(int signal);
 // ---- Internal helpers ----
 
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
-static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool forceNonDataDirect = false) {
+static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, uint64_t* offset, bool forceNonDataDirect = false) {
+  *offset = 0;
   if (ncclParamDmaBufEnable() == 0) return ncclInvalidUsage;
 
 #if CUDA_VERSION >= 11070
@@ -106,13 +104,12 @@ static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool forceNo
 #else
 // [RCCL] AMD/ROCm DMA-BUF export path. The trailing bool selects a sym-buffer
 // (cuMem) export when the cumem gate is enabled; otherwise fall back to the
-// ROCr portable dmabuf export.
-static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool sym_buffer = false) {
-  if (ncclParamDmaBufEnable() == 0) return ncclInvalidUsage;
+// ROCr portable dmabuf export. *offset is where addr sits inside the exported dmabuf.
+static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, uint64_t* offset, bool sym_buffer = false) {
+  *offset = 0;
 #if HIP_VERSION >= 70000000
   static size_t hostPageSize = ncclOsGetPageSize();
   size_t alignedSize = length;
-  uint64_t offset;
   ncclResult_t ret = ncclSuccess;
   ALIGN_SIZE(alignedSize, hostPageSize);
 #if NCCL_CUMEM_DMABUF_EXPORT_GATE
@@ -122,7 +119,7 @@ static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool sym_buf
   } else
 #endif
   {
-    HSACHECKGOTO(hsa_amd_portable_export_dmabuf((const void*)addr, alignedSize, fd, &offset), ret, fail);
+    HSACHECKGOTO(hsa_amd_portable_export_dmabuf((const void*)addr, alignedSize, fd, offset), ret, fail);
   }
   return ret;
 fail:
@@ -135,18 +132,23 @@ fail:
 // Check if the RMA plugin supports DMA-BUF, if so we can try to get the DMA-BUF handle from CUDA,
 // if that fails we fallback to non-DMA-BUF
 static ncclResult_t ncclRmaProxyRegMrSym(ncclRma_t* rmaComm, void* rmaCollComm, ncclNetProperties_t props, void* addr,
-                                         size_t size, int type, int mr_flags, void** mhandle, bool sym_buffer = false) {
+                                         size_t size, int type, int mr_flags, void** mhandle, bool dmaBufSupport,
+                                         bool sym_buffer = false) {
   if (type == NCCL_PTR_HOST) {
     NCCLCHECK(rmaComm->regMrSym(rmaCollComm, addr, size, type, mr_flags, mhandle));
   } else if (type == NCCL_PTR_CUDA) {
     ncclResult_t dmabufResult = ncclInvalidUsage;
-    if (ncclParamDmaBufEnable() && (props.ptrSupport & NCCL_PTR_DMABUF)) {
+    bool peermemAvailable = (props.ptrSupport & NCCL_PTR_CUDA) != 0;
+    bool dmabufAvailable = (props.ptrSupport & NCCL_PTR_DMABUF) != 0 && dmaBufSupport;
+    if (rcclGdrUseDmaBuf(peermemAvailable, dmabufAvailable, rcclParamForceEnableDMABUF() != 0,
+                        ncclCuMemEnable() != 0)) {
       int dmabufFd = -1;
+      uint64_t dmabufOffset = 0;
       // [RCCL] sym_buffer selects the cuMem (VMM) dmabuf export used for symmetric
       // windows; plain (hipExtMalloc) allocations use the ROCr portable export.
-      dmabufResult = getDmaBufFd(addr, size, &dmabufFd, sym_buffer);
+      dmabufResult = getDmaBufFd(addr, size, &dmabufFd, &dmabufOffset, sym_buffer);
       if (dmabufResult == ncclSuccess) {
-        NCCLCHECK(rmaComm->regMrSymDmaBuf(rmaCollComm, addr, size, type, 0, dmabufFd, mr_flags, mhandle));
+        NCCLCHECK(rmaComm->regMrSymDmaBuf(rmaCollComm, addr, size, type, dmabufOffset, dmabufFd, mr_flags, mhandle));
         close(dmabufFd);
       }
     }
@@ -173,11 +175,6 @@ static ncclResult_t ncclRmaProxyCtxAlloc(struct ncclComm* comm, ncclRma_t* rmaCo
   // Enforcing strong ordering on the signals mr is vital to ensure ordering between puts and signals.
   size_t signalSlots = (size_t)comm->nRanks * comm->config.numRmaSig;
   size_t signalsBufSize = signalSlots * sizeof(uint64_t);
-  // [RCCL] Optionally strip DMA-BUF: signals may back onto memory whose dmabuf export fails on ROCm.
-  ncclNetProperties_t props_tmp = rmaProxyCtx->props;
-  if (rcclParamRmaProxyUseDMABUF() == 0) {
-    props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-  }
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
   NCCLCHECK(ncclCuMemAlloc((void**)&rmaProxyCtx->signalsDev, &rmaProxyCtx->signalsCumemhandle, CU_MEM_HANDLE_TYPE_NONE,
                            signalsBufSize, comm->memManager));
@@ -185,9 +182,10 @@ static ncclResult_t ncclRmaProxyCtxAlloc(struct ncclComm* comm, ncclRma_t* rmaCo
   CUDACHECK(hipExtMallocWithFlags((void**)&rmaProxyCtx->signalsDev, signalsBufSize, hipDeviceMallocUncached));
 #endif
   CUDACHECK(cudaMemset(rmaProxyCtx->signalsDev, 0, signalsBufSize));
-  NCCLCHECK(ncclRmaProxyRegMrSym(rmaComm, rmaProxyCtx->rmaCollComm, props_tmp, rmaProxyCtx->signalsDev, signalsBufSize,
-                                 NCCL_PTR_CUDA, NCCL_NET_MR_FLAG_FORCE_SO | NCCL_NET_MR_FLAG_SIGNAL_NEVER_RESET,
-                                 &rmaProxyCtx->signalsMhandle));
+  NCCLCHECK(ncclRmaProxyRegMrSym(rmaComm, rmaProxyCtx->rmaCollComm, rmaProxyCtx->props, rmaProxyCtx->signalsDev,
+                                 signalsBufSize, NCCL_PTR_CUDA,
+                                 NCCL_NET_MR_FLAG_FORCE_SO | NCCL_NET_MR_FLAG_SIGNAL_NEVER_RESET,
+                                 &rmaProxyCtx->signalsMhandle, comm->dmaBufSupport));
   // Allocate the host buffer to track the expected values of the signals
   NCCLCHECK(ncclCalloc(&rmaProxyCtx->signalsHost, signalsBufSize));
   // Allocate the sequence numbers for the per-rank network function descriptors
@@ -244,19 +242,16 @@ static ncclResult_t ncclRmaProxyCtxAllocGraph(struct ncclComm* comm, ncclRma_t* 
   // The clean up in case of failure will be done by the ncclRmaProxyDestroyContext function invoked by the caller.
   size_t signalSlots = (size_t)comm->nRanks * comm->config.numRmaSig;
   size_t signalsBufSize = signalSlots * sizeof(uint64_t);
-  // [RCCL] Strip DMA-BUF like ncclRmaProxyCtxAlloc: cpuAccessSignals may be
-  // host memory (GDRCopy off), whose dmabuf export fails (INVALID_AGENT).
-  ncclNetProperties_t props_tmp = rmaProxyCtx->props;
-  if (rcclParamRmaProxyUseDMABUF() == 0) {
-    props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-  }
   // Allocate the CPU-accessible signal for graph capture and then register the memory region with the RMA plugin.
   NCCLCHECK(allocMemCPUAccessible(&rmaProxyCtx->cpuAccessSignals, &rmaProxyCtx->cpuAccessSignalsDev, signalSlots, 0,
                                   &rmaProxyCtx->cpuAccessSignalsGdrHandle, comm->memManager));
   int cpuAccessSignalsType = (rmaProxyCtx->cpuAccessSignalsGdrHandle != NULL) ? NCCL_PTR_CUDA : NCCL_PTR_HOST;
-  NCCLCHECK(ncclRmaProxyRegMrSym(rmaComm, rmaProxyCtx->rmaCollComm, props_tmp, rmaProxyCtx->cpuAccessSignalsDev,
-                                 signalsBufSize, cpuAccessSignalsType, NCCL_NET_MR_FLAG_FORCE_SO,
-                                 &rmaProxyCtx->cpuAccessSignalsMhandle));
+  // [RCCL] GDRCopy-backed signals are VMM under cuMem, which the ROCr dmabuf export rejects.
+  bool cpuAccessSignalsIsVmm = rmaProxyCtx->cpuAccessSignalsGdrHandle != NULL && ncclCuMemEnable();
+  NCCLCHECK(ncclRmaProxyRegMrSym(rmaComm, rmaProxyCtx->rmaCollComm, rmaProxyCtx->props,
+                                 rmaProxyCtx->cpuAccessSignalsDev, signalsBufSize, cpuAccessSignalsType,
+                                 NCCL_NET_MR_FLAG_FORCE_SO, &rmaProxyCtx->cpuAccessSignalsMhandle,
+                                 comm->dmaBufSupport, cpuAccessSignalsIsVmm));
   // Allocate the host buffer to track the expected values of the signals
   NCCLCHECK(ncclCalloc(&rmaProxyCtx->cpuAccessSignalsHost, signalsBufSize));
 
@@ -271,7 +266,7 @@ static ncclResult_t ncclRmaProxyCtxAllocGraph(struct ncclComm* comm, ncclRma_t* 
   CUDACHECK(cudaMemset(rmaProxyCtx->flushBufDev, 0, flushBufSize));
   NCCLCHECK(ncclRmaProxyRegMrSym(rmaComm, rmaProxyCtx->rmaCollComm, rmaProxyCtx->props, rmaProxyCtx->flushBufDev,
                                  flushBufSize, NCCL_PTR_CUDA, NCCL_NET_MR_FLAG_FORCE_SO,
-                                 &rmaProxyCtx->flushBufMhandle));
+                                 &rmaProxyCtx->flushBufMhandle, comm->dmaBufSupport));
   // Allocate and initialize persistent descriptor queue
   rmaProxyCtx->persistentQueues =
     ncclMemoryStackAlloc<struct ncclIntruQueue<struct ncclRmaProxyDesc, &ncclRmaProxyDesc::next>>(&comm->memPermanent,
@@ -427,18 +422,8 @@ ncclResult_t ncclRmaProxyRegister(struct ncclComm* comm, void* address, size_t s
     // [RCCL] Symmetric windows are cuMem/VMM allocations; export their dmabuf via
     // cuMemGetHandleForAddressRange (sym_buffer=true) instead of the ROCr export,
     // which fails with INVALID_ALLOCATION on VMM memory.
-    ncclNetProperties_t props_tmp = rmaProxyState->props[n];
-#if NCCL_CUMEM_DMABUF_EXPORT_GATE
-    if (!ncclCuMemEnable()) {
-      props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-    }
-#else
-    if (rcclParamRmaProxyUseDMABUF() == 0) {
-      props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-    }
-#endif
-    NCCLCHECK(ncclRmaProxyRegMrSym(rmaProxyState->ncclRma, rmaProxyState->rmaComms[n], props_tmp, address, size,
-                                   NCCL_PTR_CUDA, 0, &rmaHostWins[n], true));
+    NCCLCHECK(ncclRmaProxyRegMrSym(rmaProxyState->ncclRma, rmaProxyState->rmaComms[n], rmaProxyState->props[n],
+                                   address, size, NCCL_PTR_CUDA, 0, &rmaHostWins[n], comm->dmaBufSupport, true));
     if (rmaHostWins[n] == NULL) {
       WARN("rank %d - RMA Symmetric register failed: buff %p, size %ld", comm->rank, address, size);
       return ncclSystemError;
