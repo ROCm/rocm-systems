@@ -387,8 +387,9 @@ static void rasDiagnosticsXidScanKmsgLine(const char* line, const struct rasDiag
   if (scan->kmsgRecordsLost) {
     // The lost records precede this one, so they could be inside the window only if this one is past its start.
     scan->kmsgRecordsLost = false;
-    if (window->kmsgStartSeqValid ? seq > window->kmsgStartSeq : timestampUsec >= window->monotonicStartUsec)
+    if (window->kmsgStartSeqValid ? seq > window->kmsgStartSeq : timestampUsec >= window->monotonicStartUsec) {
       scan->truncated = true;
+    }
   }
   if (inWindow && rasDiagnosticsXidParseLine(message, &event)) rasDiagnosticsXidAddEvent(scan, &event);
 }

@@ -637,9 +637,7 @@ TEST_F(RasDiagnosticsXidSummarizeMicrotest, ReporterFailureIsReturned) {
   EXPECT_EQ(ncclRemoteError, Summarize());
 }
 
-// Models /dev/kmsg: one record per read(), sequence numbers that grow by one, the oldest records overwritten when the
-// buffer fills, and a read position per descriptor that read() moves to the oldest record with EPIPE once the
-// records at the position are gone.
+// Models /dev/kmsg: one record per read(), a position per fd, and EPIPE when overwrites pass that position.
 class FakeKmsg {
  public:
   static constexpr int kFirstFd = 200;
@@ -1113,10 +1111,14 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgOverrunOfAlreadyScannedRecordsIsNo
   kmsg.Log(11000000, kXid13);  // seq 10
   ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
   kmsg.Log(21000000, kXid31);  // seq 11
+  bool overwritten = false;
   kmsg.beforeRead = [&](int fd, uint64_t position) {
-    if (fd == FakeKmsg::kFirstFd + 2 && position == 2) kmsg.OverwriteThrough(5);
+    if (fd != FakeKmsg::kFirstFd + 2 || position != 2 || overwritten) return;
+    overwritten = true;
+    kmsg.OverwriteThrough(5);
   };
   ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1));
+  EXPECT_TRUE(overwritten);
   EXPECT_EQ(31u, Record(1).event.value.code);
 }
 
@@ -1164,10 +1166,14 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgTimeWindowOverrunBeforeTheWindowIs
   for (int i = 1; i <= 3; i++) kmsg.Log(i * 1000000, kFiller);  // seq 0-2
   kmsg.Log(11000000, kFiller);                                // seq 3
   kmsg.Log(15000000, kXid31);                                 // seq 4
+  bool overwritten = false;
   kmsg.beforeRead = [&](int, uint64_t position) {
-    if (position == 1) kmsg.OverwriteThrough(1);
+    if (position != 1 || overwritten) return;
+    overwritten = true;
+    kmsg.OverwriteThrough(1);
   };
   ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  EXPECT_TRUE(overwritten);
   EXPECT_EQ(31u, Record(1).event.value.code);
 }
 
@@ -1176,11 +1182,36 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgTimeWindowOverrunInsideTheWindowIs
   for (int i = 1; i <= 3; i++) kmsg.Log(i * 1000000, kFiller);  // seq 0-2
   kmsg.Log(11000000, kXid13);                                 // seq 3, lost below
   kmsg.Log(15000000, kXid31);                                 // seq 4
+  bool overwritten = false;
   kmsg.beforeRead = [&](int, uint64_t position) {
-    if (position == 1) kmsg.OverwriteThrough(3);
+    if (position != 1 || overwritten) return;
+    overwritten = true;
+    kmsg.OverwriteThrough(3);
   };
   ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1, true));
+  EXPECT_TRUE(overwritten);
   EXPECT_EQ(31u, Record(1).event.value.code);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgInitDescriptorOverrunCapFallsBackToTheTimeWindowAsTruncated) {
+  FakeKmsg kmsg;
+  Reinit(10);
+  kmsg.Log(15000000, kXid31);
+  auto fakeRead = g_read;
+  int initReads = 0;
+  ScopedHook read(g_read, [&](int fd, void* buffer, size_t bytes) -> ssize_t {
+    if (fd != FakeKmsg::kFirstFd) return fakeRead(fd, buffer, bytes);
+    initReads++;
+    errno = EPIPE;
+    return -1;
+  });
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1, true));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(17, initReads);  // The first read and 16 retries.
+  EXPECT_EQ(FakeKmsg::kFirstFd, kmsg.closed.front());
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgFdOpen);
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgSeqValid);
+  EXPECT_EQ(kmsg.NextSeq(), rasDiagnosticsXidCursor.kmsgSeq);
 }
 
 TEST_F(RasDiagnosticsXidCollectMicrotest, ReinitializationReplacesTheInitDescriptor) {
