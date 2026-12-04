@@ -545,7 +545,9 @@ NCCL_DEVICE_INLINE void ncclGin_BackendMask<beMask>::put(
         while (remaining > 0) {
           struct ncclSegmentWindow const& dstSegmentWindow = dstWin->ginMultiSegmentWins[dstSeg];
           struct ncclSegmentWindow const& srcSegmentWindow = srcWin->ginMultiSegmentWins[srcSeg];
-          if (!doneSysmemFence && srcSegmentWindow.memType == CU_MEM_LOCATION_TYPE_HOST_NUMA) {
+          // Compare as int: below ROCm 7.12 HOST_NUMA can be hip_compat.h's 3, which stock hipMemLocationType lacks.
+          if (!doneSysmemFence &&
+              static_cast<int>(srcSegmentWindow.memType) == static_cast<int>(CU_MEM_LOCATION_TYPE_HOST_NUMA)) {
             // for safety, escalate to system regardless of what the user requested
             localRequiredRelease = cuda::thread_scope_system;
             doneSysmemFence = true;

@@ -1831,6 +1831,8 @@ NCCL_MULTI_SEGMENT_REGISTER
 
 Register one DMA-BUF memory region per physical segment. When this is off, a buffer that spans several physical segments is not registered per segment.
 
+Per-segment NET and RMA/GIN registration also needs ``NCCL_DMABUF_ENABLE`` and a plugin that registers per segment. Without them, NET stages a multi-segment buffer through the internal buffers and RMA/GIN registration skips it.
+
 NET registration counts segments over the whole registered buffer. With this variable set to 0, a collective on any part of a buffer whose registration spans several segments skips NET registration and stages through the internal buffers.
 
 Value accepted

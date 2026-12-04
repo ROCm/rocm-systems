@@ -140,8 +140,10 @@ jobs:
       env:
         DEBIAN_FRONTEND: noninteractive
       # --env-file /etc/podinfo/gha-gpu-isolation-settings - Required for GPU isolation on OSSCI MIXXX runners
+      # CSP needs explicit devices: --privileged exposes unassigned KFD topology.
+      # Keep attachment (SYS_PTRACE) and device-counter locking (PERFMON) available.
       options:
-        --privileged
+        ${{ needs.ci_config.outputs.gfx94x_runner == 'linux-gfx942-1gpu-ccs-csp-ossci-rocm' && '--device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined' || '--privileged' }}
         --env-file /etc/podinfo/gha-gpu-isolation-settings
     env:
       GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
@@ -366,8 +368,10 @@ jobs:
         username: ${{ secrets.ROCPROFILER_AZURE_CI_USER }}
         password: ${{ secrets.ROCPROFILER_AZURE_CI_PASS }}
       # --env-file /etc/podinfo/gha-gpu-isolation-settings - Required for GPU isolation on OSSCI MIXXX runners
+      # Use isolated devices on CSP; preserve other runners (including Navi 4/SLES).
+      # Keep attachment (SYS_PTRACE) and device-counter locking (PERFMON) available.
       options:
-        --privileged
+        ${{ matrix.system.runner == 'linux-gfx942-1gpu-ccs-csp-ossci-rocm' && '--device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined' || '--privileged' }}
         --env-file /etc/podinfo/gha-gpu-isolation-settings
     env:
       GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
@@ -553,6 +557,7 @@ jobs:
       env:
         DEBIAN_FRONTEND: noninteractive
       # --env-file /etc/podinfo/gha-gpu-isolation-settings - Required for GPU isolation on OSSCI MIXXX runners
+      # This separate sandbox runner needs privileged access for vm.mmap_rnd_bits below.
       options:
         --privileged
         --cap-add SYS_PTRACE
