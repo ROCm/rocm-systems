@@ -46,6 +46,7 @@
 #include <assert.h>
 
 #if defined(__linux__)
+#include <fcntl.h>
 #include <link.h>
 #include <linux/limits.h>
 #include <sys/mman.h>
@@ -403,6 +404,9 @@ namespace loader {
 
 /// @brief Default destructor.
 CodeObjectReaderImpl::~CodeObjectReaderImpl() {
+#if defined(__linux__)
+  if (code_object_file_descriptor >= 0) (void)close(code_object_file_descriptor);
+#endif
   if (is_mmap) {
 #if !defined(_WIN32) && !defined(_WIN64)
     uintptr_t address = reinterpret_cast<uintptr_t>(code_object_memory);
@@ -422,7 +426,7 @@ hsa_status_t CodeObjectReaderImpl::SetFile(
     size_t _code_object_size) {
   assert(!code_object_memory && "Code object reader wrapper is already set");
 
-#if !defined(_WIN32) && !defined(_WIN64)
+#if defined(__linux__)
   if (_code_object_file_descriptor == -1) {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
@@ -445,6 +449,11 @@ hsa_status_t CodeObjectReaderImpl::SetFile(
                       _code_object_file_descriptor, adjusted_offset);
   if (memory == (void *) -1) {
     return HSA_STATUS_ERROR_INVALID_FILE;
+  }
+  code_object_file_descriptor = fcntl(_code_object_file_descriptor, F_DUPFD_CLOEXEC, 0);
+  if (code_object_file_descriptor == -1) {
+    munmap(memory, adjusted_size);
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   code_object_memory = reinterpret_cast<unsigned char*>(memory) +
                         (_code_object_offset & ~PAGE_SIZE_MASK);
@@ -504,7 +513,7 @@ hsa_status_t CodeObjectReaderImpl::SetFile(
 
   uri = GetUriFromFile(_code_object_file_descriptor, _code_object_offset,
                        _code_object_size, is_complete_file, code_object_memory);
-#endif  // !defined(_WIN32) && !defined(_WIN64)
+#endif  // defined(__linux__)
 
   return HSA_STATUS_SUCCESS;
 }

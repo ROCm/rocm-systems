@@ -356,7 +356,8 @@ hsa_status_t hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
 
     hsa_code_object_t code_object = {reinterpret_cast<uint64_t>(reader->GetCodeObjectMemory())};
     return exec->LoadCodeObject(agent, code_object, reader->GetCodeObjectSize(), options,
-                                reader->GetUri(), loaded_code_object, address, size);
+                                reader->GetUri(), loaded_code_object, address, size,
+                                reader->GetFileDescriptor());
   } catch (...) {
     return AMD::handleException();
   }

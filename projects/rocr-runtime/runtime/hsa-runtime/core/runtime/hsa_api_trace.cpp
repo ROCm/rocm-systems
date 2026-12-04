@@ -44,6 +44,7 @@
 #include "core/inc/runtime.h"
 #include "core/inc/hsa_ext_amd_impl.h"
 #include "core/inc/hsa_table_interface.h"
+#include "core/tools/code_object/code_object.hpp"
 
 #include <iostream>
 
@@ -91,9 +92,14 @@ void HsaApiTable::Init() {
   constexpr size_t expected_amd_ext_table_size = 792;
   constexpr size_t expected_image_ext_table_size = 136;
   constexpr size_t expected_finalizer_ext_table_size = 64;
-  constexpr size_t expected_tools_table_size = 64;
+  constexpr size_t expected_tools_table_size = 80;
   constexpr size_t expected_pc_sampling_ext_table_size = 72;
 
+  static_assert(sizeof(hsa_tools_code_object_load_t) == 80, "unexpected code object load ABI");
+  static_assert(offsetof(hsa_tools_code_object_load_t, file_fd) == 64,
+                "unexpected code object load ABI");
+  static_assert(offsetof(hsa_tools_code_object_load_t, uri) == 72,
+                "unexpected code object load ABI");
   static_assert(sizeof(CoreApiTable) == expected_core_api_table_size,
                 "HSA core API table size changed, bump HSA_CORE_API_TABLE_STEP_VERSION and set "
                 "expected_core_api_table_size to the new size of the struct");
@@ -514,6 +520,7 @@ void HsaApiTable::UpdateTools() {
   tools_api.hsa_amd_tool_scratch_event_free_end_fn = nullptr;
   tools_api.hsa_amd_tool_scratch_event_async_reclaim_start_fn = nullptr;
   tools_api.hsa_amd_tool_scratch_event_async_reclaim_end_fn = nullptr;
+  tools::InstallCodeObjectTool(&tools_api);
 }
 
 void LoadInitialHsaApiTable() {

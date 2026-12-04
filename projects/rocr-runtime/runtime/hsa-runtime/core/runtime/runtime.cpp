@@ -61,6 +61,7 @@
 #endif
 
 #include "core/inc/runtime.h"
+#include "core/tools/code_object/code_object.hpp"
 #include "core/inc/hsa_table_interface.h"
 #include "core/util/timer.h"
 
@@ -2850,6 +2851,7 @@ hsa_status_t Runtime::Load() {
   }
 
   flag_.Refresh();
+  tools::InitializeCodeObjectPublisher();
 
   if (flag_.device_mem_no_host_access()) {
     log_warning_n(1,
@@ -2976,6 +2978,7 @@ void Runtime::Unload() {
     aqlprofile_lib_ = nullptr;
   }
 
+  tools::ShutdownCodeObjectPublisher();  // Archive and server survive HSA re-initialization.
   amd::hsa::loader::Loader::Destroy(loader_.get());
   loader_.reset();
 

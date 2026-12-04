@@ -64,6 +64,8 @@
 #include "core/inc/amd_aie_elf.h"
 #include "core/inc/amd_aie_section.h"
 #include "core/inc/runtime.h"
+#include "core/inc/amd_gpu_agent.h"
+#include "core/inc/hsa_api_trace_int.h"
 #include "core/inc/amd_elf_image.hpp"
 #include "core/inc/amd_hsa_code.hpp"
 #include "core/inc/isa.h"
@@ -432,6 +434,7 @@ void AmdHsaCodeLoader::DestroyExecutable(Executable *executable) {
   _loader_debug_state();
   atomic::Fence(std::memory_order_acq_rel);
   for (const auto &lco : reinterpret_cast<ExecutableImpl*>(executable)->loaded_code_objects) {
+    if (auto* fn = core::hsa_api_table().tools_api.code_object_unload_fn) fn(lco.get());
     RemoveCodeObjectInfoFromDebugMap(&(lco->r_debug_info));
   }
   atomic::Store(&_amdgpu_r_debug.r_state, r_debug::RT_CONSISTENT, std::memory_order_release);
@@ -1463,14 +1466,14 @@ hsa_status_t ExecutableImpl::LoadCodeObject(
   hsa_loaded_code_object_t *loaded_code_object)
 {
   return LoadCodeObject(agent, code_object, 0, options, uri, loaded_code_object,
-                        /*load_address=*/nullptr, /*load_limit=*/0);
+                        /*load_address=*/nullptr, /*load_limit=*/0, /*file_fd=*/-1);
 }
 
 hsa_status_t ExecutableImpl::LoadCodeObject(hsa_agent_t agent, hsa_code_object_t code_object,
                                             size_t code_object_size, const char* options,
                                             const std::string& uri,
                                             hsa_loaded_code_object_t* loaded_code_object,
-                                            void* load_address, size_t load_limit) {
+                                            void* load_address, size_t load_limit, int file_fd) {
   WriterLockGuard<ReaderWriterLock> writer_lock(rw_lock_);
   if (HSA_EXECUTABLE_STATE_FROZEN == state_) {
     logger_ << "LoaderError: executable is already frozen\n";
@@ -1677,6 +1680,26 @@ hsa_status_t ExecutableImpl::LoadCodeObject(hsa_agent_t agent, hsa_code_object_t
   loaded_code_objects.back()->r_debug_info.l_name = strdup(uri.c_str());
   loaded_code_objects.back()->r_debug_info.l_prev = nullptr;
   loaded_code_objects.back()->r_debug_info.l_next = nullptr;
+
+  auto* lco = loaded_code_objects.back().get();
+  auto* core_agent = core::Agent::Convert(agent);
+  if (core_agent != nullptr &&
+      core_agent->device_type() == core::Agent::DeviceType::kAmdGpuDevice) {
+    hsa_tools_code_object_load_t record = {};
+    record.key = lco;
+    record.executable = lco->getExecutable().handle;
+    record.load_base = lco->getLoadBase();
+    record.load_size = lco->getLoadSize();
+    record.load_delta = lco->getDelta();
+    record.elf = lco->ElfData();
+    record.elf_size = lco->ElfSize();
+    record.gpu_id = static_cast<uint32_t>(static_cast<AMD::GpuAgent*>(core_agent)->KfdGpuID());
+    record.context = 0;
+    record.rewritten = 0;
+    record.file_fd = file_fd;
+    record.uri = lco->r_debug_info.l_name;
+    if (auto* fn = core::hsa_api_table().tools_api.code_object_load_fn) fn(&record);
+  }
 
   if (nullptr != loaded_code_object) { *loaded_code_object = LoadedCodeObject::Handle(loaded_code_objects.back().get()); }
   return HSA_STATUS_SUCCESS;

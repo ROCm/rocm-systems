@@ -263,6 +263,7 @@ set ( SRCS core/driver/driver.cpp
            core/runtime/amd_cpu_agent.cpp
            core/runtime/amd_gpu_agent.cpp
            core/runtime/amd_hsa_loader.cpp
+           core/tools/code_object/code_object.cpp
            core/runtime/amd_aql_queue.cpp
            core/runtime/amd_sdma_queue.cpp
            core/runtime/amd_loader_context.cpp
@@ -310,6 +311,14 @@ else()
   set(SRC_OS core/util/win/os_win.cpp
 	     core/runtime/thunk_loader_win.cpp
 	     libamdhsacode/win32/amd_core_dump.cpp)
+endif()
+
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(ROCM_CODEOBJ_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../shared/rocm-codeobj/include")
+  list(APPEND SRCS core/tools/code_object/memfd_publisher.cpp
+                   core/tools/code_object/memfd_server.cpp
+                   core/tools/code_object/xxh64.cpp)
+  target_include_directories(${CORE_RUNTIME_TARGET} PRIVATE ${ROCM_CODEOBJ_INCLUDE_DIR})
 endif()
 
 if ( BUILD_THUNK_VIRTIO )
@@ -555,4 +564,10 @@ if( NOT ${BUILD_SHARED_LIBS} )
       DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${CORE_RUNTIME_NAME}
       COMPONENT dev)
   endif()
+endif()
+
+option(ROCR_BUILD_CODE_OBJECT_TESTS "Build built-in code-object tool tests" OFF)
+if(ROCR_BUILD_CODE_OBJECT_TESTS)
+  enable_testing()
+  add_subdirectory(core/tools/code_object/tests)
 endif()
