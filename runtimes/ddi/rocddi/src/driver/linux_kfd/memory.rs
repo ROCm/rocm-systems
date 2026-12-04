@@ -968,6 +968,8 @@ pub(super) enum BufferKind {
         contiguous: bool,
     },
     Gtt,
+    /// Coherent GPU mapping with no CPU view or public alias.
+    PrivateGtt,
     Mmio,
     OwnedUserptr {
         cache: HostMappingPolicy,
@@ -1227,7 +1229,10 @@ impl KfdAllocation {
         let owned_userptr = matches!(kind, BufferKind::OwnedUserptr { .. });
         let owns_payload = matches!(
             kind,
-            BufferKind::Vram { .. } | BufferKind::Gtt | BufferKind::OwnedUserptr { .. }
+            BufferKind::Vram { .. }
+                | BufferKind::Gtt
+                | BufferKind::PrivateGtt
+                | BufferKind::OwnedUserptr { .. }
         );
         let reservation = if owned_userptr {
             os_memory::Reservation::new_shared_host(native_size, alignment, bounds)
@@ -1297,6 +1302,7 @@ impl KfdAllocation {
                     BufferKind::Gtt => {
                         uapi::GTT | uapi::COHERENT | uapi::UNCACHED | uapi::NO_SUBSTITUTE
                     }
+                    BufferKind::PrivateGtt => uapi::GTT | uapi::COHERENT,
                     BufferKind::Mmio => uapi::MMIO_REMAP | uapi::COHERENT,
                     BufferKind::OwnedUserptr { cache } => {
                         uapi::USERPTR | uapi::NO_SUBSTITUTE | host_cache_flags(cache)
@@ -2088,24 +2094,16 @@ impl KfdAllocation {
         Ok(())
     }
 
-    /// Returns the queue's mapped index words while this allocation stays live.
+    /// Returns a mapped control word while this queue allocation stays live.
     /// The queue selects the loads and sampling needed by its transport.
-    pub(super) fn queue_indices(
-        &self,
-        read_offset: usize,
-        write_offset: usize,
-    ) -> Result<(&AtomicU64, &AtomicU64), Error> {
+    pub(super) fn queue_word(&self, offset: usize) -> Result<&AtomicU64, Error> {
         let reservation = self
             .reservation
             .as_ref()
             .ok_or_else(|| error(ErrorKind::Internal, "queue pointer mapping is missing"))?;
-        let read = reservation
-            .atomic_u64_at(read_offset)
-            .map_err(|e| native_error("queue index read", e))?;
-        let write = reservation
-            .atomic_u64_at(write_offset)
-            .map_err(|e| native_error("queue index read", e))?;
-        Ok((read, write))
+        reservation
+            .atomic_u64_at(offset)
+            .map_err(|e| native_error("queue control read", e))
     }
 
     /// Queue construction initializes only owned CPU-visible backing, before
