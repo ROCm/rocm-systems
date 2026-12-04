@@ -25,10 +25,10 @@ This following code snippet launches a simple read-only kernel.
      }
    }
 
-This happens twice -- once as a warm-up and once for analysis. Note that the
+This happens twice, once as a warm-up and once for analysis. Note that the
 buffer ``x`` is initialized to all zeros via a call to ``hipMemcpy`` on the
 host before the kernel is ever launched. Therefore, the following conditional
-is identically false -- and thus we expect no writes.
+is identically false, and thus we expect no writes.
 
 .. code-block:: cpp
 
@@ -92,7 +92,7 @@ In our first experiment, we consider the simplest possible case, a
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.07 │  0.07 │  0.07 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -134,7 +134,7 @@ In addition, we see a small amount of :ref:`uncached <memory-type>` reads
   (**17.5.4**), for example, reading from CPU DRAM
 
 The above list is not exhaustive, nor are all of these guaranteed to be
-"uncached" – the exact implementation depends on the accelerator and
+"uncached"; the exact implementation depends on the accelerator and
 ROCm versions used. These read requests could be interrogated further in
 the :ref:`Scalar L1 Data Cache <desc-sl1d>` and
 :ref:`Instruction Cache <desc-l1i>` metric sections.
@@ -193,7 +193,7 @@ accelerator. Our code uses the ``hipExtMallocWithFlag`` API with the
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.07 │  0.07 │  0.07 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -275,7 +275,7 @@ substantial change in the L2-Fabric metrics:
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │ 17.85 │ 17.85 │ 17.85 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │ 17.85 │ 17.85 │ 17.85 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -312,7 +312,7 @@ In addition, observe that:
 
 - we see that almost all of these requests are considered “remote”
   (**17.2.2**, **17.5.4**) are being routed to another
-  accelerator, or the CPU — in this case HIP Device 1 — and,
+  accelerator, or the CPU (in this case HIP Device 1), and,
 
 - we see a significantly larger percentage of AMD Infinity Fabric Read Stalls
   (**17.4.1**) as compared to the HBM Read Stalls in the
@@ -322,7 +322,7 @@ These stalls correspond to reads that are going out over the AMD
 Infinity Fabric connection to another MI250 accelerator. In
 addition, because these are crossing between accelerators, we expect
 significantly lower achievable bandwidths as compared to the local
-accelerator’s HBM – this is reflected (indirectly) in the magnitude of
+accelerator’s HBM. This is reflected (indirectly) in the magnitude of
 the stall metric (**17.4.1**). Finally, we note that if our system contained
 only PCIe connected accelerators, these observations will differ.
 
@@ -367,7 +367,7 @@ fine-grained memory using the ``hipHostMalloc`` API:
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │ 91.29 │ 91.29 │ 91.29 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -444,7 +444,7 @@ allocation as coarse-grained:
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │ 91.27 │ 91.27 │ 91.27 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -514,7 +514,7 @@ operations to fine-grained memory allocated on the host:
    ╞═════════╪════════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.3  │ Write - PCIe Stall             │ PCIe Stall             │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.4  │ Write - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.4  │ Write - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.5  │ Write - HBM Stall              │ HBM Stall              │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
@@ -606,7 +606,7 @@ operations to the CPU’s DRAM.
    ╞═════════╪════════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.3  │ Write - PCIe Stall             │ PCIe Stall             │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.4  │ Write - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.4  │ Write - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.5  │ Write - HBM Stall              │ HBM Stall              │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤

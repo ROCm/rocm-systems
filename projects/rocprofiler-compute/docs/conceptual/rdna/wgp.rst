@@ -102,7 +102,7 @@ Wave instruction mix
 
 .. note::
 
-   The **Instructions - Dual VALU (VOPD)** row counts ``SQ_INSTS_DUAL_VALU_WAVE32`` —
+   The **Instructions - Dual VALU (VOPD)** row counts ``SQ_INSTS_DUAL_VALU_WAVE32``,
    the number of VOPD-encoded wave32 instructions issued per normalization unit.
    Each unit corresponds to one dual-issue VALU slot consumed; kernels that use VOPD
    heavily typically show a large value relative to the **Instructions - VALU** row.

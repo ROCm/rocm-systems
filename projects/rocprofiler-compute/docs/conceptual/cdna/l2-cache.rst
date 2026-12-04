@@ -84,7 +84,7 @@ L2 cache accesses
 =================
 
 This section details the incoming requests to the L2 cache from the
-:doc:`vL1D <vector-l1-cache>` and other clients -- for instance, the
+:doc:`vL1D <vector-l1-cache>` and other clients, for instance, the
 :ref:`sL1D <desc-sL1D>` and :ref:`L1I <desc-l1i>` caches.
 
 .. tab-set::
@@ -250,8 +250,8 @@ transaction breakdown table:
 .. note::
 
    On CDNA4 architecture-based MI350 Series GPUs, the per-destination bandwidth metrics in
-   the table above ("Read/Write/Atomic Bandwidth - HBM, - Infinity Fabric™, and
-   - PCIe") are measured at the L2-Fabric interface and attribute traffic to a
+   the table above ("Read/Write/Atomic Bandwidth - HBM, - Infinity Fabric, and
+   - PCIe®") are measured at the L2-Fabric interface and attribute traffic to a
    destination by request type, not by where the request was ultimately serviced. A
    request attributed to HBM may instead be served by the last level cache; a request
    attributed to Infinity Fabric may be served by the remote GPU's last level

@@ -24,7 +24,7 @@ When ROCm Compute Profiler detects values exceeding their theoretical peaks, it 
 How do compute and memory partition modes affect metrics?
 =========================================================
 
-On AMD Instinct MI300 and MI350 series GPUs, the active partition modes change
+On AMD Instinct™ MI300 and MI350 series GPUs, the active partition modes change
 how counters are normalized and how percent-of-peak metrics are calculated. See
 :doc:`/conceptual/cdna/compute-memory-partition`.
 
@@ -103,8 +103,8 @@ Why are ``TCP_REQ`` and other PMC counters zero?
 On some RDNA GPUs, the default ``AUTO`` performance level can gate the
 perfmon clock. While that clock is gated, the hardware never increments
 the affected performance counters, so values such as ``TCP_REQ``,
-``TCP_REQ_READ``, ``TCP_REQ_WRITE``, and ``TCP_REQ_MISS`` -- and the GL0
-request metrics derived from them -- report zero even when the kernel
+``TCP_REQ_READ``, ``TCP_REQ_WRITE``, and ``TCP_REQ_MISS`` (and the GL0
+request metrics derived from them) report zero even when the kernel
 issues global memory traffic.
 
 This is a hardware power-gating behavior rather than a counter-collection

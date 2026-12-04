@@ -1,5 +1,5 @@
 .. meta::
-   :description: ROCm Compute Profiler performance model — RDNA references
+   :description: ROCm Compute Profiler performance model: RDNA references
    :keywords: ROCm Compute Profiler, RDNA, HIP, documentation
 
 ==========

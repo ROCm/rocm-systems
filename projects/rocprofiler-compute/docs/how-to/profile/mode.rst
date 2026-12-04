@@ -213,7 +213,7 @@ At the end of profiling, you can find all resulting ``csv`` files in a
 :ref:`SoC <def-soc>`-specific target directory; for
 example:
 
-* "MI300A" or "MI300X" for the AMD Instinct MI300 Series GPUs
+* "MI300A" or "MI300X" for the AMD Instinct™ MI300 Series GPUs
 * "MI200" for the AMD Instinct MI200 Series GPUs
 * "MI100" for the AMD Instinct MI100 Series GPUs
 
