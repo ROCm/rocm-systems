@@ -163,6 +163,13 @@ and internalizes the entire public API. Add -D__clang_llvm_bitcode_lib__ to the 
      * linking librccl_device.bc into the device-side image. */
     #define NCCL_IR_EXPORT extern "C" __device__
   #endif
+
+/* NCCL_IR_EXPORT minus used/retain: these take a struct BY VALUE,
+ * which AMDGPU codegen cannot lower, so they must stay collectable. */
+#ifndef NCCL_IR_DEMOTED
+#define NCCL_IR_DEMOTED extern "C" __device__
+#endif
+
 #endif
 
 /* [RCCL] NCCL_IR_EXTERN_C used to come from nccl_device/utility.h; upstream
@@ -228,6 +235,27 @@ NCCL_IR_EXPORT void* ncclGetPeerPointerTeam(
 struct ncclLsaBarrierSession_C {
   ncclLsaBarrierSession<ncclCoopAny> bar;
 };
+
+/* ---- pointer-taking shims (_P) ----
+ *
+ * The by-value ncclCoopAny parameter on the barrier family cannot cross a
+ * scalar FFI. These take it by pointer instead; semantics are identical.
+ * Mirrors upstream NVIDIA/nccl 4682d4f2, which makes the same change by
+ * introducing ncclIrCoop const*.
+ */
+NCCL_IR_EXPORT void ncclLsaBarrierSessionInit_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop,
+                                                const ncclDevComm* comm,
+                                                int teamRank, int teamNRanks, int teamStride,
+                                                ncclLsaBarrierHandle handle,
+                                                uint32_t index);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionArrive_P(ncclLsaBarrierSession_C* session,
+                                                  const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionWait_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionSync_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT size_t ncclLsaBarrierSession_C_sizeof();
 
 /* Coop initialization and utility */
 NCCL_IR_EXPORT void ncclCoopAnyInitThread(ncclCoopAny* coop);
@@ -306,7 +334,7 @@ NCCL_IR_EXTERN_C __device__
 void ncclLsaBarrierSessionDestroy(ncclLsaBarrierSession_C* session);
 
 /* GIN Barrier Session APIs */
-NCCL_IR_EXPORT void ncclGinBarrierSessionInit(
+NCCL_IR_DEMOTED void ncclGinBarrierSessionInit(
     ncclGinBarrierSession_C* session,
     ncclCoopAny coop,
     ncclGin_C const* net,
@@ -314,7 +342,7 @@ NCCL_IR_EXPORT void ncclGinBarrierSessionInit(
     ncclGinBarrierHandle handle,
     uint32_t index);
 
-NCCL_IR_EXPORT void ncclGinBarrierSessionSync(
+NCCL_IR_DEMOTED void ncclGinBarrierSessionSync(
     ncclGinBarrierSession_C* session,
     ncclCoopAny coop,
     cuda::memory_order order,
@@ -325,7 +353,7 @@ NCCL_IR_EXTERN_C __device__
 void ncclGinBarrierSessionDestroy(ncclGinBarrierSession_C* session);
 
 /* Composite (LSA + GIN) Barrier Session APIs */
-NCCL_IR_EXPORT void ncclBarrierSessionInit(
+NCCL_IR_DEMOTED void ncclBarrierSessionInit(
     ncclBarrierSession_C* session,
     ncclCoopAny coop,
     ncclTeam innerTeam,
@@ -337,7 +365,7 @@ NCCL_IR_EXPORT void ncclBarrierSessionInit(
     bool multimem = false,
     ncclMultimemHandle const innerMmHandle = {});
 
-NCCL_IR_EXPORT void ncclBarrierSessionSync(
+NCCL_IR_DEMOTED void ncclBarrierSessionSync(
     ncclBarrierSession_C* session,
     ncclCoopAny coop,
     cuda::memory_order order,

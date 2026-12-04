@@ -249,10 +249,61 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclLsaBarrierSessionWait
     ncclLsaBarrierSessionSync
     # [C] GIN + composite barrier session
-    ncclGinBarrierSessionInit
-    ncclGinBarrierSessionSync
-    ncclBarrierSessionInit
-    ncclBarrierSessionSync
+    ncclDevComm_Rank
+    ncclDevComm_NRanks
+    ncclDevComm_LsaRank
+    ncclDevComm_LsaSize
+    ncclLsaBarrierSessionInit_P
+    ncclLsaBarrierSessionArrive_P
+    ncclLsaBarrierSessionWait_P
+    ncclLsaBarrierSessionSync_P
+    ncclLsaBarrierSession_C_sizeof
+    ncclDevComm_LsaBarrier_P
+    ncclLsaBarrierHandle_sizeof
+    ncclLsaBarrierSessionInitH_P
+    ncclDevComm_LsaMultimem_P
+    ncclGetMultimemPointer_P
+    ncclGetLsaMultimemPointer_X
+    ncclGetResourceBufferLocalPointer_X
+    ncclGetResourceBufferLsaPointer_X
+    ncclGetResourceBufferPeerPointer_X
+    ncclGetResourceBufferMultimemPointer_X
+    ncclGetResourceBufferLsaMultimemPointer_X
+    ncclGin_C_sizeof
+    ncclGin_BackendMaskAll
+    ncclGin_C_initRSM_P
+    ncclGin_C_connectionId_P
+    ncclGin_C_contextId_P
+    ncclGin_C_ginHandle_P
+    ncclGin_C_signalShadows_P
+    ncclGin_C_init_P
+    ncclGinReadSignal_P
+    ncclGinReadCounter_P
+    ncclGinResetSignal_P
+    ncclGinResetCounter_P
+    ncclGinFlush_P
+    ncclGinWaitSignal_P
+    ncclGinWaitCounter_P
+    ncclGinGetSignalShadowPtr_P
+  ncclGinPutValue_P
+  ncclGinPut_P
+  ncclGinSignal_P
+  ncclDevComm_WorldTeam_NRanks_P
+  ncclDevComm_WorldTeam_Rank_P
+  ncclDevComm_WorldTeam_Stride_P
+  ncclGinBarrierSession_C_sizeof
+  ncclBarrierSession_C_sizeof
+  ncclGinBarrierSessionInit_P
+  ncclGinBarrierSessionSync_P
+  ncclBarrierSessionInit_P
+  ncclBarrierSessionSync_P
+  ncclDevComm_WorldGinBarrier_P
+  ncclDevComm_RailGinBarrier_P
+  ncclDevComm_HybridRailGinBarrier_P
+  ncclDevComm_HybridLsaBarrier_P
+    ncclLsaBarrierSessionDestroy
+    ncclGinBarrierSessionDestroy
+    ncclBarrierSessionDestroy
 )
 # [D] ReduceCopy: one thunk per op and type, matching NCCL_IR_TYPES /
 # NCCL_IR_MULTIMEM_TYPES in src/util.h.
