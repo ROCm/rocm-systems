@@ -19,8 +19,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * `rocprof-compute analyze` writes the memory chart as an HTML page in the workload directory (`-p`), for example `mem_chart_gpu-0.html`.
   * It shows the same values as the terminal chart.
   * Click a stall to see its memory bandwidth guidance.
-
-* The HTML memory chart lists the kernels with their `-k` ids; click one to show its chart.
+  * It lists the kernels with their `-k` ids; click one to show its chart.
 
 ### Changed
 
