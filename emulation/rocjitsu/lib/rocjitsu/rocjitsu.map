@@ -1,0 +1,11 @@
+# These simulator accessors are also compiled into the unit-test executable,
+# which exports the delegate counter to its test module. Keep them local to
+# the installed library while preserving the C ABI, libc hooks and typeinfo.
+{
+  local:
+    extern "C++" {
+      "rocjitsu::ScopedOperandDelegate::active_count()";
+      rocjitsu::amdgpu::ComputeUnitCore::observe_scalar_register_*;
+      rocjitsu::amdgpu::ComputeUnitCore::observe_vgpr_*;
+    };
+};

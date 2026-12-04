@@ -3813,29 +3813,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             race
     )
 
-    # Keep inline register accessors in a separate DSO without linking core
-    # objects into it, so missing exports cannot be hidden by static linkage.
-    add_library(register_observer_probe MODULE register_observer_probe.cpp)
-    target_link_libraries(
-        register_observer_probe
-        PRIVATE util simdojo_headers rj_arith_headers
-    )
-    rj_configure_target(register_observer_probe LIB)
-
-    add_executable(register_observer_abi_test register_observer_abi_test.cpp)
-    target_link_libraries(register_observer_abi_test PRIVATE ${CMAKE_DL_LIBS})
-    rj_configure_target(register_observer_abi_test TEST)
-    add_dependencies(
-        register_observer_abi_test
-        register_observer_probe
-        rocjitsu_shared
-    )
-    add_test(
-        NAME ExecutionPluginAbi.RegisterAccessModuleLoads
-        COMMAND
-            register_observer_abi_test $<TARGET_FILE:rocjitsu_shared>
-            $<TARGET_FILE:register_observer_probe>
-    )
+    if(CMAKE_NM)
+        add_test(
+            NAME RocjitsuLibraryAbi.PrivateRegisterAccessors
+            COMMAND
+                ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+                -DLIBRARY=$<TARGET_FILE:rocjitsu_shared> -P
+                ${CMAKE_CURRENT_SOURCE_DIR}/check_private_register_exports.cmake
+        )
+    endif()
 
     # Compile as C and link only the shared library's public ABI.
     add_executable(code_target_c_api_test code/target_api_c_test.c)
