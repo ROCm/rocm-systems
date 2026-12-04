@@ -17,6 +17,8 @@
 #include "library/pmc/collectors/gpu/types.hpp"
 #include "library/pmc/collectors/gpu_perf_counter/sample.hpp"
 #include "library/pmc/collectors/gpu_perf_counter/types.hpp"
+#include "library/pmc/collectors/hipfile/sample.hpp"
+#include "library/pmc/collectors/hipfile/types.hpp"
 #include "library/pmc/collectors/nic/sample.hpp"
 #include "library/pmc/collectors/nic/types.hpp"
 #include "library/thread_info.hpp"
@@ -995,6 +997,96 @@ TEST_F(rocpd_processor_test_interface, kfd_sample_inserts_region_and_pmc)
                           Field(&pmc_event_record::track,
                                 AllOf(Field(&track_key::name, "KFD Events [GPU 0]"),
                                       Field(&track_key::thread_id, k_thread_id))))));
+}
+
+TEST_F(rocpd_processor_test_interface, gpu_xcp_engines_are_named_by_xcp_and_engine_index)
+{
+    prepare({ rocpd_processor_harness::gpu_agent() }, [](metadata_registry& metadata) {
+        seed_process_pmc(metadata, agent_type::gpu, "device_vcn_activity_0_1", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_vcn_activity_2_3", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_jpeg_activity_1_0", "GPU");
+    });
+
+    namespace gpu_collector = rocprofsys::pmc::collectors::gpu;
+    gpu_collector::enabled_metrics enabled{};
+    enabled.bits.vcn_busy  = 1;
+    enabled.bits.jpeg_busy = 1;
+    gpu_collector::metrics metrics{};
+    for(auto& xcp : metrics.xcp_stats)
+    {
+        xcp.vcn_busy.fill(gpu_collector::METRIC_VALUE_NOT_SUPPORTED_16);
+        xcp.jpeg_busy.fill(gpu_collector::METRIC_VALUE_NOT_SUPPORTED_16);
+    }
+    metrics.xcp_stats[0].vcn_busy[1]  = 60;
+    metrics.xcp_stats[2].vcn_busy[3]  = 80;
+    metrics.xcp_stats[1].jpeg_busy[0] = 42;
+    processor().handle(gpu_pmc_sample{ enabled, 0, 0, metrics });
+
+    EXPECT_THAT(
+        writer().pmc_events(),
+        ElementsAre(pmc_event_is({ "device_vcn_activity_0_1", k_gpu_key }, 60.0),
+                    pmc_event_is({ "device_vcn_activity_2_3", k_gpu_key }, 80.0),
+                    pmc_event_is({ "device_jpeg_activity_1_0", k_gpu_key }, 42.0)));
+}
+
+TEST_F(rocpd_processor_test_interface, gpu_device_level_engines_have_no_xcp_in_name)
+{
+    prepare({ rocpd_processor_harness::gpu_agent() }, [](metadata_registry& metadata) {
+        seed_process_pmc(metadata, agent_type::gpu, "device_vcn_activity_0", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_vcn_activity_1", "GPU");
+    });
+
+    namespace gpu_collector = rocprofsys::pmc::collectors::gpu;
+    gpu_collector::enabled_metrics enabled{};
+    enabled.bits.vcn_activity = 1;
+    gpu_collector::metrics metrics{};
+    metrics.vcn_activity.fill(gpu_collector::METRIC_VALUE_NOT_SUPPORTED_16);
+    metrics.vcn_activity[0] = 75;
+    metrics.vcn_activity[1] = 85;
+    processor().handle(gpu_pmc_sample{ enabled, 0, 0, metrics });
+
+    EXPECT_THAT(writer().pmc_events(),
+                ElementsAre(pmc_event_is({ "device_vcn_activity_0", k_gpu_key }, 75.0),
+                            pmc_event_is({ "device_vcn_activity_1", k_gpu_key }, 85.0)));
+}
+
+TEST_F(rocpd_processor_test_interface, hipfile_sample_inserts_enabled_metrics_only)
+{
+    static constexpr std::uint64_t k_read_bytes     = 4096;
+    static constexpr double        k_read_bandwidth = 2.5e6;
+    static constexpr std::uint64_t k_timestamp      = 15000;
+    prepare({ rocpd_processor_harness::gpu_agent() }, [](metadata_registry& metadata) {
+        seed_process_pmc(metadata, agent_type::gpu, "device_storage_read_bytes", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_storage_read_bandwidth",
+                         "GPU");
+        seed_process_track(metadata, "GPU [0] Storage Read Bytes (S)");
+        seed_process_track(metadata, "GPU [0] Storage Read Bandwidth (S)");
+    });
+
+    namespace hipfile_collector = rocprofsys::pmc::collectors::hipfile;
+    hipfile_collector::enabled_metrics enabled{};
+    enabled.bits.read_bytes     = 1;
+    enabled.bits.read_bandwidth = 1;
+    hipfile_collector::metrics metrics{};
+    metrics.read_bytes     = k_read_bytes;
+    metrics.read_bandwidth = k_read_bandwidth;
+    metrics.write_bytes    = 1;  // metric not enabled: must not be inserted
+    processor().handle(
+        rocprofsys::trace_cache::hipfile_pmc_sample{ enabled, 0, k_timestamp, metrics });
+
+    const auto on_track = [](const char* name) {
+        return Field(&pmc_event_record::track, Field(&track_key::name, name));
+    };
+    EXPECT_THAT(
+        writer().pmc_events(),
+        ElementsAre(AllOf(pmc_event_is({ "device_storage_read_bytes", k_gpu_key },
+                                       static_cast<double>(k_read_bytes)),
+                          on_track("GPU [0] Storage Read Bytes (S)"),
+                          Field(&pmc_event_record::timestamp, k_timestamp),
+                          Field(&pmc_event_record::category, "hipfile")),
+                    AllOf(pmc_event_is({ "device_storage_read_bandwidth", k_gpu_key },
+                                       k_read_bandwidth),
+                          on_track("GPU [0] Storage Read Bandwidth (S)"))));
 }
 
 // ---- whole run ----------------------------------------------------------------------
