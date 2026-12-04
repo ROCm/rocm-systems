@@ -522,6 +522,14 @@ if (NOT BUILD_TESTS_ONLY)
   endif()
   set(ROCSHMEM_VENDOR_STRING "rocSHMEM_v${VERSION_STRING}_${ROCSHMEM_BACKEND}")
 
+  # A TheRock build is relocated after install, so the configure-time prefix
+  # (a CI staging directory) would be misleading.
+  if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(ROCSHMEM_INSTALL_PREFIX_STR "relocatable")
+  else()
+    set(ROCSHMEM_INSTALL_PREFIX_STR "${CMAKE_INSTALL_PREFIX}")
+  endif()
+
   configure_file(cmake/rocshmem_config.h.in include/rocshmem/rocshmem_config.h)
 
   # Embed rocshmem_config.h as a C++17 raw string literal so build_info.cpp
@@ -627,10 +635,8 @@ if (NOT BUILD_TESTS_ONLY)
 
   if (BUILD_TOOLS)
     add_subdirectory(tools)
-    rocm_install(
-      PROGRAMS "${CMAKE_BINARY_DIR}/tools/rocshmem_info"
-      DESTINATION ${CMAKE_INSTALL_BINDIR}
-    )
+    # Install the target (not the built file) so the build RUNPATH is rewritten.
+    rocm_install(TARGETS rocshmem_info)
   endif()
 
   rocm_package_add_dependencies(
@@ -641,9 +647,6 @@ if (NOT BUILD_TESTS_ONLY)
   )
 
   set(_rocshmem_export_deps)
-  if(USE_SDMA AND TARGET hsakmt::hsakmt)
-    list(APPEND _rocshmem_export_deps PACKAGE hsakmt)
-  endif()
   if(USE_ROCPROFILER_REGISTER AND TARGET rocprofiler-register::rocprofiler-register)
     list(APPEND _rocshmem_export_deps PACKAGE rocprofiler-register)
   endif()
@@ -677,6 +680,10 @@ if (NOT BUILD_TESTS_ONLY)
     unset(_numa_lib)
     unset(_numa_inc)
     set(_rocshmem_numa_include "${CMAKE_CURRENT_BINARY_DIR}/rocshmem-numa-targets.cmake")
+  endif()
+
+  if(USE_SDMA AND TARGET hsakmt::hsakmt)
+    list(APPEND _rocshmem_export_deps PACKAGE hsakmt)
   endif()
 
   set(_rocshmem_include_arg)

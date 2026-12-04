@@ -119,7 +119,63 @@ CONSAN_KERNEL:
   v_mov_b32 v2, s4
   v_mov_b32 v5, 0
 
-#if (CONSAN_CASE >= 25 && CONSAN_CASE <= 35) || CONSAN_CASE == 38 || (CONSAN_CASE >= 40 && CONSAN_CASE <= 42)
+#if defined(CONSAN_RECORD_REPEATED) || defined(CONSAN_RECORD_GROUPS)
+  // Give each wave a deterministic output independent of the unordered LDS load.
+  v_lshrrev_b32 v4, WAVE_SHIFT, v0
+  v_lshlrev_b32 v5, 2, v4
+  VECTOR_ADD v2, s4, v4
+  v_and_b32 v3, (CONSAN_WAVE_SIZE-1), v0
+  v_cmp_eq_u32 MASK_VCC, 0, v3
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  GLOBAL_STORE v5, v2, s[6:7]
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+#ifdef CONSAN_RECORD_REPEATED
+  s_mov_b32 s10, 2
+  v_mov_b32 v7, 0
+  // On the first trip no work-item matches the reader selector.
+  v_mov_b32 v6, (2*CONSAN_WAVE_SIZE)
+.Lrecord_trip:
+  v_cmp_eq_u32 MASK_VCC, v7, v0
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  DS_STORE v1, v2
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  v_cmp_eq_u32 MASK_VCC, v6, v0
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+#ifdef CONSAN_RECORD_DISJOINT
+  DS_LOAD v3, v1 offset:32
+#else
+  DS_LOAD v3, v1
+#endif
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  consan_barrier
+#ifndef CONSAN_RECORD_DISJOINT
+  VECTOR_ADD v1, 16, v1
+#ifndef CONSAN_RECORD_SAME_LANE
+  VECTOR_ADD v7, 1, v7
+#endif
+#endif
+  VECTOR_ADD v6, -CONSAN_WAVE_SIZE, v6
+  s_sub_u32 s10, s10, 1
+  s_cmp_eq_u32 s10, 0
+  s_cbranch_scc0 .Lrecord_trip
+#else
+  v_lshlrev_b32 v1, 2, v0
+  v_cmp_gt_u32 MASK_VCC, 5, v0
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  DS_STORE v1, v2
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  v_cmp_eq_u32 MASK_VCC, CONSAN_WAVE_SIZE, v0
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+#ifdef CONSAN_RECORD_DISJOINT
+  v_mov_b32 v1, 20
+#elif defined(CONSAN_RECORD_FIFTH)
+  v_mov_b32 v1, 16
+#else
+  v_mov_b32 v1, 12
+#endif
+  DS_LOAD v3, v1
+#endif
+#elif (CONSAN_CASE >= 25 && CONSAN_CASE <= 35) || CONSAN_CASE == 38 || (CONSAN_CASE >= 40 && CONSAN_CASE <= 42)
 #if CONSAN_CASE == 25
   s_mov_b32 s10, 0
 #elif CONSAN_CASE == 26
@@ -246,6 +302,24 @@ CONSAN_KERNEL:
   v_and_b32 v4, (CONSAN_WAVE_SIZE-1), v0
   v_cmp_eq_u32 MASK_VCC, 0, v4
   MASK_AND_SAVE MASK_SAVE, MASK_VCC
+#ifdef CONSAN_SITE_STORES
+  // Each wave reads back the word written by its own distinct original store.
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  v_cmp_eq_u32 MASK_VCC, 0, v0
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  DS_STORE v1, v2
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  v_cmp_eq_u32 MASK_VCC, CONSAN_WAVE_SIZE, v0
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  DS_STORE v1, v2
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  v_cmp_eq_u32 MASK_VCC, 0, v4
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  consan_wait_all
+  DS_LOAD v3, v1
+  consan_wait_all
+  GLOBAL_STORE v5, v3, s[6:7]
+#else
   // Unroll accesses to exercise branch reach with dense instrumentation.
   // Each pair contributes two distinct static LDS sites.
   .rept CONSAN_LDS_ACCESS_PAIRS
@@ -261,6 +335,7 @@ CONSAN_KERNEL:
   GLOBAL_STORE v5, v3, s[6:7]
 #endif
   .endr
+#endif
 #elif CONSAN_CASE == 36 || CONSAN_CASE == 37
   // Initialize the shared word before racing a delayed producer against the
   // consumer. The first barrier makes the old value deterministic in both
@@ -291,6 +366,44 @@ CONSAN_KERNEL:
   DS_LOAD v3, v1
   consan_wait_all
   GLOBAL_STORE v5, v3, s[6:7]
+#elif defined(CONSAN_UNIFORM_STORE)
+#if CONSAN_WAVE_SIZE == 64
+  // Only work-items 62 and 63 map to indices zero and one.
+  VECTOR_ADD v4, -62, v0
+#define WRITER_INDEX v4
+#define PEER_WORKITEM 127
+#else
+#define WRITER_INDEX v0
+#define PEER_WORKITEM CONSAN_WAVE_SIZE
+#endif
+  v_cmp_gt_u32 MASK_VCC, 2, WRITER_INDEX
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  v_mov_b32 v1, 0
+#if defined(CONSAN_VARYING_VALUE)
+  VECTOR_ADD v2, 7, WRITER_INDEX
+#else
+  v_mov_b32 v2, 7
+#endif
+  DS_STORE v1, v2
+  // The two writer lanes publish their own data without reading the racy LDS word.
+  v_lshlrev_b32 v5, 2, WRITER_INDEX
+#if defined(CONSAN_VARYING_VALUE)
+  v_mov_b32 v6, v2
+#else
+  VECTOR_ADD v6, v2, WRITER_INDEX
+#endif
+  GLOBAL_STORE v5, v6, s[6:7]
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  v_cmp_eq_u32 MASK_VCC, PEER_WORKITEM, v0
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+#if defined(CONSAN_PEER_WRITE)
+  DS_STORE v1, v2
+#else
+  DS_LOAD v3, v1
+  consan_wait_lds
+  // The peer may read before or after the write. Keep final guest state defined.
+  v_mov_b32 v3, 0
+#endif
 #elif CONSAN_CASE == 4 || CONSAN_CASE == 5
 #if CONSAN_CASE == 4
   v_cmp_gt_u32 MASK_VCC, 2, v0

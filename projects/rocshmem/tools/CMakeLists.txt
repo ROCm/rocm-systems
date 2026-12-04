@@ -32,3 +32,12 @@ target_link_libraries(rocshmem_info
 )
 
 _rocshmem_set_native_link_jobs(rocshmem_info)
+
+if(NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+  # This is a non-relocatable build: point at the rocm_sysdeps of the ROCm
+  # numa dependencies used for the build.
+  if(ROCM_PATH)
+    set_property(TARGET rocshmem_info APPEND PROPERTY
+      INSTALL_RPATH "${ROCM_PATH}/lib/rocm_sysdeps/lib")
+  endif()
+endif()
