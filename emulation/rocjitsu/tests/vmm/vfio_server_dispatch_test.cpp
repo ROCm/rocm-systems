@@ -239,7 +239,9 @@ public:
         std::chrono::steady_clock::now() + kServerDeadline;
     widths_.assign(function_count, 0);
     const bool reported =
-        read_exactly(dispatch_read_, std::as_writable_bytes(std::span(widths_)), deadline);
+        read_exactly(dispatch_read_, std::as_writable_bytes(std::span(widths_)), deadline) &&
+        read_exactly(dispatch_read_, std::as_writable_bytes(std::span(&workers_started_, 1)),
+                     deadline);
     std::array<std::byte, 1> ready{};
     const bool listening = reported && read_exactly(ready_pipe[0], ready, deadline) &&
                            std::to_integer<uint8_t>(ready[0]) == 1;
@@ -257,6 +259,10 @@ public:
 
   /// @brief The dispatch width the server reported for each function, in order.
   [[nodiscard]] const std::vector<uint32_t> &widths() const { return widths_; }
+
+  /// @brief How many dispatch workers the server had started by the time it
+  /// reported, counting any it started and then discarded.
+  [[nodiscard]] uint32_t workers_started() const { return workers_started_; }
 
   /// @brief Ask the server to stop, and expect it to leave in good order
   /// having reported nothing beyond one width for each function.
@@ -290,7 +296,7 @@ public:
     }
     std::array<std::byte, 1> surplus{};
     if (read_exactly(dispatch_read_, surplus, deadline)) {
-      return testing::AssertionFailure() << "the server reported more widths than functions";
+      return testing::AssertionFailure() << "the server reported more than it was asked to";
     }
     return testing::AssertionSuccess();
   }
@@ -308,6 +314,7 @@ private:
   pid_t child_ = -1;
   int dispatch_read_ = -1;
   std::vector<uint32_t> widths_;
+  uint32_t workers_started_ = 0;
 };
 
 constexpr uint32_t kGroupedFunctions = 4;
@@ -330,6 +337,7 @@ TEST(VfioServerDispatch, ALoneFunctionDispatchesAsWideAsItsConfigAsks) {
   ReportingServer server;
   ASSERT_TRUE(server.start(config, 1));
   EXPECT_EQ(server.widths(), std::vector<uint32_t>{kRequested});
+  EXPECT_EQ(server.workers_started(), kRequested - 1);
   EXPECT_TRUE(server.stop());
 }
 
@@ -352,6 +360,8 @@ TEST(VfioServerDispatch, ALoneFunctionIsCappedByItsWidestCommandProcessor) {
   ASSERT_TRUE(server.start(config, 1));
   EXPECT_EQ(server.widths(), std::vector<uint32_t>{widest})
       << "asked for " << kRequested << " dispatch threads";
+  EXPECT_EQ(server.workers_started(), widest - 1)
+      << "a wider pool was built on the way to the capped one";
   EXPECT_TRUE(server.stop());
 }
 
@@ -379,6 +389,8 @@ TEST(VfioServerDispatch, ALoneFunctionIsCappedJustPastItsWidestCommandProcessor)
   ASSERT_TRUE(server.start(config, 1));
   EXPECT_EQ(server.widths(), std::vector<uint32_t>{widest})
       << "asked for " << requested << " dispatch threads";
+  EXPECT_EQ(server.workers_started(), widest - 1)
+      << "a wider pool was built on the way to the capped one";
   EXPECT_TRUE(server.stop());
 }
 
@@ -392,6 +404,7 @@ TEST(VfioServerDispatch, ALoneFunctionAskingForOneThreadStaysSerial) {
   ReportingServer server;
   ASSERT_TRUE(server.start(config, 1));
   EXPECT_EQ(server.widths(), std::vector<uint32_t>{1});
+  EXPECT_EQ(server.workers_started(), 0u);
   EXPECT_TRUE(server.stop());
 }
 
@@ -413,5 +426,6 @@ TEST(VfioServerDispatch, GroupedFunctionsStaySerialWhateverTheirConfigAsks) {
   ReportingServer server;
   ASSERT_TRUE(server.start(config, kGroupedFunctions));
   EXPECT_EQ(server.widths(), std::vector<uint32_t>(kGroupedFunctions, 1));
+  EXPECT_EQ(server.workers_started(), 0u);
   EXPECT_TRUE(server.stop());
 }

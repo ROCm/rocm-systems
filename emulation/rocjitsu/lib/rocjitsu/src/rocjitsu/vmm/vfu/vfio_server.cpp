@@ -248,30 +248,33 @@ private:
   bool started_ = false;
 };
 
-/// @brief Write the dispatch width of each served GPU to @p fd, in ordinal order.
-/// @details One native-endian uint32_t per GPU. The widths are read back from
+/// @brief Write the dispatch width of each served GPU to @p fd, in ordinal
+///        order, then how many dispatch workers this server has started.
+/// @details One native-endian uint32_t each. The widths are read back from
 /// the assembled machine rather than taken from the config, so what is reported
-/// is what the serving SoCs hold and not what they were meant to be given.
+/// is what the serving SoCs hold and not what they were meant to be given. The
+/// worker count includes workers of pools built and discarded on the way.
+/// @param[in] workers_before The process's worker count when the server began.
 /// @param[in] fd Descriptor to write to; it stays the caller's to close.
 /// @param[in] machine The assembled local node.
 /// @param[in] gpu_count How many local GPUs the node serves.
-/// @returns Whether every width was written whole.
-bool report_dispatch_widths(int fd, const VirtualMachine &machine, std::size_t gpu_count) {
-  for (std::size_t gpu_index = 0; gpu_index < gpu_count; ++gpu_index) {
-    const SoC *served_soc = machine.soc(static_cast<uint32_t>(gpu_index));
-    if (served_soc == nullptr) {
-      return false;
-    }
-    const uint32_t width = served_soc->dispatch_threads();
+/// @returns Whether every word was written whole.
+bool report_dispatch_widths(int fd, const VirtualMachine &machine, std::size_t gpu_count,
+                            uint64_t workers_before) {
+  const auto report = [fd](uint32_t word) {
     ssize_t written = 0;
     do {
-      written = write(fd, &width, sizeof(width));
+      written = write(fd, &word, sizeof(word));
     } while (written < 0 && errno == EINTR);
-    if (written != static_cast<ssize_t>(sizeof(width))) {
+    return written == static_cast<ssize_t>(sizeof(word));
+  };
+  for (std::size_t gpu_index = 0; gpu_index < gpu_count; ++gpu_index) {
+    const SoC *served_soc = machine.soc(static_cast<uint32_t>(gpu_index));
+    if (served_soc == nullptr || !report(served_soc->dispatch_threads())) {
       return false;
     }
   }
-  return true;
+  return report(static_cast<uint32_t>(amdgpu::CpuDispatchPool::workers_started() - workers_before));
 }
 
 int run_vfio_server_impl(const std::string &config_path,
@@ -280,6 +283,8 @@ int run_vfio_server_impl(const std::string &config_path,
                          std::optional<std::size_t> serving_thread_failure_after = std::nullopt,
                          int dispatch_report_fd_for_test = -1) {
   ReadinessPipe readiness(ready_fd);
+  // A test forks this server from a process that may have run pools already.
+  const uint64_t workers_before = amdgpu::CpuDispatchPool::workers_started();
   if (trace_effects && socket_paths.size() < 2) {
     util::Logger::warn("vfu: the fabric effect trace requires multiple VFIO functions");
     return 1;
@@ -333,15 +338,13 @@ int run_vfio_server_impl(const std::string &config_path,
   // The one engine partition below runs the command processors in turn, and a
   // submission blocks until its batch completes, so no two batches overlap. A
   // pool wider than the widest command processor would hold workers no batch
-  // could reach.
+  // could reach. The limit is set before the width is applied, so that the
+  // wider pool is never built.
   if (socket_paths.size() == 1) {
-    loaded.apply_cpu_dispatch_threads();
     if (SoC *lone_soc = loaded.soc(); lone_soc != nullptr) {
-      const uint32_t widest_cp = lone_soc->max_cp_dispatch_width();
-      if (lone_soc->dispatch_threads() > widest_cp) {
-        lone_soc->set_dispatch_threads(widest_cp);
-      }
+      lone_soc->limit_dispatch_threads(lone_soc->max_cp_dispatch_width());
     }
+    loaded.apply_cpu_dispatch_threads();
   } else if (loaded.cpu_dispatch_threads > 1) {
     util::Logger::warn(std::format(
         "vfu: serving {} functions with serial dispatch; {} asked for {} dispatch threads",
@@ -563,7 +566,8 @@ int run_vfio_server_impl(const std::string &config_path,
     }
   }
   if (status == 0 && dispatch_report_fd_for_test >= 0 &&
-      !report_dispatch_widths(dispatch_report_fd_for_test, *machine_ptr, socket_paths.size())) {
+      !report_dispatch_widths(dispatch_report_fd_for_test, *machine_ptr, socket_paths.size(),
+                              workers_before)) {
     util::Logger::warn("vfu: cannot report the dispatch widths");
     status = 1;
   }

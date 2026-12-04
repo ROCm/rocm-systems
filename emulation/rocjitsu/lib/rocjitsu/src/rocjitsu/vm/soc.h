@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -319,6 +320,12 @@ public:
   /// as when one engine partition runs every command processor in turn.
   /// @returns The largest compute-unit count of any XCD, and at least one.
   uint32_t max_cp_dispatch_width() const;
+  /// @brief Bound the dispatch width whatever is requested, now or later.
+  ///
+  /// @details Set before the width is requested, it keeps a pool wider than
+  /// @p ceiling from ever being built. A pool already wider is rebuilt.
+  /// @param[in] ceiling The most threads the pool may employ; at least one.
+  void limit_dispatch_threads(uint32_t ceiling);
 
   const std::vector<amdgpu::ComputeUnitCore *> &all_cus();
 
@@ -359,6 +366,7 @@ private:
   std::unique_ptr<amdgpu::HbmController> hbm_standalone_; ///< Used when num_iods == 0.
   std::unique_ptr<amdgpu::CpuDispatchPool> dispatch_pool_;
   uint32_t requested_dispatch_threads_ = 1;
+  uint32_t dispatch_thread_limit_ = std::numeric_limits<uint32_t>::max();
   uint32_t dispatch_threads_ = 1;
   std::shared_ptr<ExecutionPluginGroup> plugin_group_;
   std::vector<amdgpu::ComputeUnitCore *> all_cus_cache_;

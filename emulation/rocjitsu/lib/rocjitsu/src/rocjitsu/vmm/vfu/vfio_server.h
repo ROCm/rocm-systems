@@ -98,8 +98,9 @@ int run_vfio_server_with_serving_thread_failure_for_test(
 /// starts, and cannot be seen from outside the process. Before readiness is
 /// published this writes one native-endian uint32_t per local GPU to
 /// @p dispatch_fd, in local GPU ordinal order: the effective CPU dispatch width
-/// of the SoC behind that function. A server that fails to start writes fewer,
-/// or none.
+/// of the SoC behind that function. One more follows: how many dispatch
+/// workers this server has started, counting those of any pool built and then
+/// discarded. A server that fails to start writes fewer, or none.
 int run_vfio_server_reporting_dispatch_for_test(const std::string &config_path,
                                                 const std::vector<std::string> &socket_paths,
                                                 int ready_fd, int dispatch_fd);
