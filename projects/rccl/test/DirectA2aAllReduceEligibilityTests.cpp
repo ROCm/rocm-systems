@@ -6,25 +6,23 @@
 
 #include "comm.h"
 #include "algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h"
+#include "common/ProcessIsolatedTestRunner.hpp"
 #include "gtest/gtest.h"
 
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace RcclUnitTesting {
 
-class DirectA2aAllReduceEligibilityTest : public ::testing::Test {
-protected:
-  DirectA2aAllReduceEligibilityTest() {
-    // Eligibility asserts against compile-time maxima. Clear the runtime
-    // overrides before the first RCCL_PARAM read so an exported
-    // RCCL_DIRECT_A2A_MAX_BYTES (or its neighbours) cannot shrink the fixture.
-    unsetenv("RCCL_DIRECT_A2A_ENABLE");
-    unsetenv("RCCL_DIRECT_A2A_ONESHOT_THRESHOLD");
-    unsetenv("RCCL_DIRECT_A2A_MAX_BYTES");
-    reset();
-  }
-
+// An eligible gfx1151 full-mesh comm with the scratch CommInit would allocate, once reset() has run. reset() reads
+// the DIRECT_A2A params, so the environment has to be final before the first call.
+struct DirectA2aTestComm {
   void reset() {
     std::memset(static_cast<void*>(&comm_), 0, sizeof(comm_));
     std::strcpy(archName_, "gfx1151");
@@ -47,6 +45,38 @@ protected:
   char archName_[16]{};
   char bootstrapPlaceholder_{};
 };
+
+class DirectA2aAllReduceEligibilityTest : public ::testing::Test, protected DirectA2aTestComm {
+protected:
+  DirectA2aAllReduceEligibilityTest() {
+    // Eligibility asserts against compile-time maxima. Clear the runtime
+    // overrides before the first RCCL_PARAM read so an exported
+    // RCCL_DIRECT_A2A_MAX_BYTES (or its neighbours) cannot shrink the fixture.
+    unsetenv("RCCL_DIRECT_A2A_ENABLE");
+    unsetenv("RCCL_DIRECT_A2A_ONESHOT_THRESHOLD");
+    unsetenv("RCCL_DIRECT_A2A_MAX_BYTES");
+    reset();
+  }
+};
+
+namespace {
+
+// RCCL_PARAM reads each variable once per process, so a case that sets one runs in its own process. Variables a
+// case does not set are cleared, so an exported override cannot leak into it. A test registers all of its cases,
+// then runs them with one executeAllTests() call.
+void registerDirectA2aEnvCase(const std::string& name, const std::unordered_map<std::string, std::string>& env,
+                              std::function<void()> body) {
+  auto cfg = ProcessIsolatedTestRunner::TestConfig(name, std::move(body))
+               .withEnvironment(env)
+               .withTimeout(std::chrono::seconds(30))
+               .withNumGpus(0);
+  for (const char* var : {"RCCL_DIRECT_A2A_ENABLE", "RCCL_DIRECT_A2A_ONESHOT_THRESHOLD", "RCCL_DIRECT_A2A_MAX_BYTES"}) {
+    if (env.find(var) == env.end()) cfg.clearVariable(var);
+  }
+  ProcessIsolatedTestRunner::registerTest(cfg);
+}
+
+} // namespace
 
 TEST_F(DirectA2aAllReduceEligibilityTest, EligibleSupportedTypes) {
   EXPECT_TRUE(rcclDirectA2aAllReduceEligible(&comm_, 256, ncclFloat16, ncclSum));
@@ -77,14 +107,95 @@ TEST_F(DirectA2aAllReduceEligibilityTest, SupportsOneShotAndUnevenTwoShotCounts)
   EXPECT_TRUE(rcclDirectA2aAllReduceEligible(&comm_, oneShotCount + 1, ncclFloat32, ncclSum));
 }
 
-TEST_F(DirectA2aAllReduceEligibilityTest, TwoRanksUseOneShotThroughMax) {
-  setRanks(2);
-  const size_t count = RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES / sizeof(float);
-  comm_.directA2aScratchBytes = (size_t)comm_.nRanks * count * sizeof(float) - 1;
-  EXPECT_FALSE(rcclDirectA2aAllReduceEligible(&comm_, count, ncclFloat32, ncclSum));
+// With the threshold below the two-rank maximum, only the two-rank branch of the one-shot threshold keeps a
+// maximum-size call on one-shot, whose scratch need (a full copy per rank) is what the boundary checks.
+TEST(DirectA2aAllReduceEligibility, TwoRanksUseOneShotThroughMax) {
+  registerDirectA2aEnvCase("TwoRanksUseOneShotThroughMax", {{"RCCL_DIRECT_A2A_ONESHOT_THRESHOLD", "4096"}}, [] {
+    DirectA2aTestComm c;
+    c.reset();
+    c.setRanks(2);
+    const size_t count = RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES / sizeof(float);
+    c.comm_.directA2aScratchBytes = (size_t)c.comm_.nRanks * count * sizeof(float) - 1;
+    EXPECT_FALSE(rcclDirectA2aAllReduceEligible(&c.comm_, count, ncclFloat32, ncclSum));
 
-  comm_.directA2aScratchBytes++;
-  EXPECT_TRUE(rcclDirectA2aAllReduceEligible(&comm_, count, ncclFloat32, ncclSum));
+    c.comm_.directA2aScratchBytes++;
+    EXPECT_TRUE(rcclDirectA2aAllReduceEligible(&c.comm_, count, ncclFloat32, ncclSum));
+  });
+  EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests());
+}
+
+TEST(DirectA2aAllReduceEligibility, ZeroMaxBytesDisables) {
+  registerDirectA2aEnvCase("ZeroMaxBytesDisables", {{"RCCL_DIRECT_A2A_MAX_BYTES", "0"}}, [] {
+    DirectA2aTestComm c;
+    c.reset();
+    for (int nRanks = RCCL_DIRECT_A2A_MIN_RANKS; nRanks <= RCCL_DIRECT_A2A_MAX_RANKS; ++nRanks) {
+      c.setRanks(nRanks);
+      // Scratch large enough for any path, so only the maximum can reject.
+      c.comm_.directA2aScratchBytes = SIZE_MAX;
+      EXPECT_FALSE(rcclDirectA2aAllReduceEligible(&c.comm_, 1, ncclFloat32, ncclSum)) << "nRanks=" << nRanks;
+    }
+  });
+  EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests());
+}
+
+TEST(DirectA2aAllReduceEligibility, MaxBytesOverrideIsCappedAt32MiB) {
+  constexpr size_t kCapBytes = 32ULL << 20;
+  registerDirectA2aEnvCase("MaxBytesOverrideIsCappedAt32MiB",
+                           {{"RCCL_DIRECT_A2A_MAX_BYTES", std::to_string(2 * kCapBytes)}}, [] {
+    DirectA2aTestComm c;
+    c.reset();
+    // The override applies at every rank count, and CommInit sizes scratch for the capped maximum.
+    for (int nRanks = RCCL_DIRECT_A2A_MIN_RANKS; nRanks <= RCCL_DIRECT_A2A_MAX_RANKS; ++nRanks) {
+      c.setRanks(nRanks);
+      EXPECT_TRUE(rcclDirectA2aAllReduceEligible(&c.comm_, kCapBytes / sizeof(float), ncclFloat32, ncclSum))
+        << "nRanks=" << nRanks;
+      EXPECT_FALSE(rcclDirectA2aAllReduceEligible(&c.comm_, kCapBytes / sizeof(float) + 1, ncclFloat32, ncclSum))
+        << "nRanks=" << nRanks;
+    }
+  });
+  EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests());
+}
+
+// A threshold of 0 or below sends every 3-4 rank call to two-shot. Scratch that fits two-shot but not one-shot
+// tells the two apart.
+TEST(DirectA2aAllReduceEligibility, NonPositiveOneShotThresholdSelectsTwoShot) {
+  for (const char* threshold : {"0", "-1"}) {
+    registerDirectA2aEnvCase(std::string("NonPositiveOneShotThreshold_") + threshold,
+                             {{"RCCL_DIRECT_A2A_ONESHOT_THRESHOLD", threshold}}, [] {
+      DirectA2aTestComm c;
+      c.reset();
+      for (int nRanks : {3, 4}) {
+        c.setRanks(nRanks);
+        const size_t count = 256 * (size_t)nRanks;
+        const size_t twoShotBytes = ((size_t)nRanks + 1) * (count / (size_t)nRanks) * sizeof(float);
+        ASSERT_LT(twoShotBytes, (size_t)nRanks * count * sizeof(float));
+        c.comm_.directA2aScratchBytes = twoShotBytes;
+        EXPECT_TRUE(rcclDirectA2aAllReduceEligible(&c.comm_, count, ncclFloat32, ncclSum)) << "nRanks=" << nRanks;
+      }
+    });
+  }
+  EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests());
+}
+
+// Every element of an uneven two-shot split belongs to exactly one shard, and shards are contiguous in rank order.
+TEST_F(DirectA2aAllReduceEligibilityTest, TwoShotChunksCoverEveryElementOnce) {
+  for (int nRanks : {3, 4}) {
+    for (size_t count : {(size_t)16385, (size_t)16384, (size_t)nRanks - 1}) {
+      SCOPED_TRACE("nRanks=" + std::to_string(nRanks) + " count=" + std::to_string(count));
+      std::vector<int> owners(count, 0);
+      size_t next = 0;
+      for (int chunk = 0; chunk < nRanks; ++chunk) {
+        const size_t chunkCount = rcclDirectA2aChunkCount(count, nRanks, chunk);
+        const size_t chunkOffset = rcclDirectA2aChunkOffset(count, nRanks, chunk);
+        EXPECT_EQ(next, chunkOffset);
+        EXPECT_LE(chunkCount, (count + (size_t)nRanks - 1) / (size_t)nRanks);
+        for (size_t i = chunkOffset; i < chunkOffset + chunkCount && i < count; ++i) owners[i]++;
+        next = chunkOffset + chunkCount;
+      }
+      EXPECT_EQ(count, next);
+      for (size_t i = 0; i < count; ++i) ASSERT_EQ(1, owners[i]) << "element " << i;
+    }
+  }
 }
 
 TEST_F(DirectA2aAllReduceEligibilityTest, RejectsNullCommAndMissingResources) {
