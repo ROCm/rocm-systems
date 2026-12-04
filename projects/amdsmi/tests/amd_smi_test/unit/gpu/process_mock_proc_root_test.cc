@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -138,6 +139,10 @@ class TestGpu {
   // Writes `content` to the file at `path` in the GPU's sysfs directory.
   void WriteSysfsFile(const std::string& path, const std::string& content) {
     sysfs_.WriteFile(card_ + "/" + path, content);
+  }
+  // The file at `path` in the GPU's sysfs directory.
+  std::string SysfsPath(const std::string& path) const {
+    return sysfs_.root() + "/" + card_ + "/" + path;
   }
 
  private:
@@ -741,7 +746,8 @@ class ExitDuringKfdRead {
   }
   ~ExitDuringKfdRead() {
     if (remover_.joinable()) remover_.join();
-    std::filesystem::remove_all(removed_);
+    std::error_code err;
+    std::filesystem::remove_all(removed_, err);
   }
 
   ExitDuringKfdRead(const ExitDuringKfdRead&) = delete;
@@ -750,7 +756,7 @@ class ExitDuringKfdRead {
   // Whether a read opened the FIFO, and so ran into the exit.
   bool ReadRanIntoTheExit() {
     if (remover_.joinable()) remover_.join();
-    return opened_;
+    return ran_into_exit_;
   }
 
  private:
@@ -764,8 +770,10 @@ class ExitDuringKfdRead {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (fd < 0) return;
-    opened_ = true;
-    std::filesystem::rename(dir_, removed_);
+    // Not the throwing overload: an exception on this thread ends the tests.
+    std::error_code err;
+    std::filesystem::rename(dir_, removed_, err);
+    ran_into_exit_ = !err;
     constexpr char kValue[] = "5\n";
     const ssize_t written = write(fd, kValue, sizeof(kValue) - 1);
     static_cast<void>(written);
@@ -775,7 +783,7 @@ class ExitDuringKfdRead {
   std::string dir_;
   std::string removed_;
   std::string fifo_;
-  bool opened_ = false;  // Written by remover_ before it ends.
+  bool ran_into_exit_ = false;  // Written by remover_ before it ends.
   std::thread remover_;
 };
 
@@ -854,6 +862,31 @@ class ScopedProcessListCacheMs {
 int CountListing(rsmi_process_info_t* procs, uint32_t num_allocated, uint32_t* num_found) {
   ++g_listings;
   return amd::smi::GetProcessInfo(procs, num_allocated, num_found);
+}
+
+// The listings in progress, and the most there were at once.
+std::atomic<int> g_listings_in_flight{0};
+std::atomic<int> g_most_listings_in_flight{0};
+
+// Lists KFD processes as CountListing() does. Until two listings have been in
+// progress at once, each waits in here up to 200 ms for another to start, so
+// that a test can tell whether the lists of two GPUs are read at the same time.
+int CountListingWithAnother(rsmi_process_info_t* procs, uint32_t num_allocated,
+                            uint32_t* num_found) {
+  ++g_listings;
+  const int in_flight = ++g_listings_in_flight;
+  for (int most = g_most_listings_in_flight.load(); in_flight > most;) {
+    if (g_most_listings_in_flight.compare_exchange_weak(most, in_flight)) {
+      break;
+    }
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+  while (g_most_listings_in_flight.load() < 2 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  const int err = amd::smi::GetProcessInfo(procs, num_allocated, num_found);
+  --g_listings_in_flight;
+  return err;
 }
 
 TEST(GpuUnit, ProcessListOfAGpuIsNeverServedFromAnotherGpusCache) {
@@ -1022,20 +1055,26 @@ TEST(GpuUnit, ProcessListWithoutKfdProcessesReadsNoMemorySizes) {
   ScopedKfdNode kfd_node(kKfdGpuId, gpu.index());
   amd::smi::testing::ScopedFileWatch watch(roots.topology().root() + "/0/mem_banks/0/properties",
                                            IN_OPEN);
-  if (!watch.IsAvailable()) GTEST_SKIP() << "inotify cannot watch the mock KFD topology";
+  amd::smi::testing::ScopedFileWatch vram_watch(gpu.SysfsPath("device/mem_info_vram_total"),
+                                                IN_OPEN);
+  if (!watch.IsAvailable() || !vram_watch.IsAvailable()) {
+    GTEST_SKIP() << "inotify cannot watch the mock KFD topology and sysfs";
+  }
   WaitOutProcessListCache();
   uint32_t num_processes = 4;
   amdsmi_proc_info_t list[4] = {};
   ASSERT_EQ(amdsmi_get_gpu_process_list(gpu.handle(), &num_processes, list), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(num_processes, 0U);
   EXPECT_EQ(watch.OpenCount(), 0U);
-  // With a process, the listing reads them, as the watch sees.
+  EXPECT_EQ(vram_watch.OpenCount(), 0U);
+  // With a process, the listing reads them, as the watches see.
   AddKfdProcessOnTestGpu(&roots, 4277);
   WaitOutProcessListCache();
   num_processes = 4;
   ASSERT_EQ(amdsmi_get_gpu_process_list(gpu.handle(), &num_processes, list), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(num_processes, 1U);
   EXPECT_GT(watch.OpenCount(), 0U);
+  EXPECT_GT(vram_watch.OpenCount(), 0U);
 }
 
 TEST(GpuUnit, ProcessGpusCountsTheGpusOfAProcessWithoutAList) {
@@ -1076,18 +1115,27 @@ TEST(GpuUnit, ProcessListsOfTwoGpusReadAtOnceHoldEachGpusOwnUsage) {
   TestGpu second("card10", OtherTestBdf(), kOtherKfdGpuId);
   ScopedKfdNode first_node(kKfdGpuId, first.index());
   ScopedKfdNode second_node(kOtherKfdGpuId, second.index());
-  ScopedKfdProcessLister lister(CountListing);
+  ScopedKfdProcessLister lister(CountListingWithAnother);
   // No list is reused, so that every call reads the processes anew.
   ScopedProcessListCacheMs cache_period(0);
   g_listings = 0;
+  g_listings_in_flight = 0;
+  g_most_listings_in_flight = 0;
 
-  // Each thread lists its GPU until the processes have been read anew many
-  // times, at the same time as the other thread does for the other GPU.
-  constexpr int kListings = 20;
+  // Once both have started, each thread lists its GPU kCallsEach times, each
+  // time from a new listing, while the other does so for the other GPU.
+  constexpr int kCallsEach = 10;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   std::atomic<int> wrong_lists{0};
-  auto list_gpu = [&wrong_lists, deadline](amdsmi_processor_handle handle, uint64_t vram) {
-    while (g_listings.load() < kListings && std::chrono::steady_clock::now() < deadline) {
+  std::atomic<int> started{0};
+  auto list_gpu = [&wrong_lists, &started, deadline](amdsmi_processor_handle handle, uint64_t vram,
+                                                     int* calls) {
+    ++started;
+    while (started.load() < 2) {
+      std::this_thread::yield();
+    }
+    while (*calls < kCallsEach && std::chrono::steady_clock::now() < deadline) {
+      ++*calls;
       uint32_t num_processes = 4;
       amdsmi_proc_info_t list[4] = {};
       if (amdsmi_get_gpu_process_list(handle, &num_processes, list) != AMDSMI_STATUS_SUCCESS ||
@@ -1096,12 +1144,18 @@ TEST(GpuUnit, ProcessListsOfTwoGpusReadAtOnceHoldEachGpusOwnUsage) {
       }
     }
   };
-  std::thread first_thread(list_gpu, first.handle(), kVram);
-  std::thread second_thread(list_gpu, second.handle(), 3 * kVram);
+  int first_calls = 0;
+  int second_calls = 0;
+  std::thread first_thread(list_gpu, first.handle(), kVram, &first_calls);
+  std::thread second_thread(list_gpu, second.handle(), 3 * kVram, &second_calls);
   first_thread.join();
   second_thread.join();
   EXPECT_EQ(wrong_lists.load(), 0);
-  EXPECT_GE(g_listings.load(), kListings);
+  EXPECT_EQ(first_calls, kCallsEach);
+  EXPECT_EQ(second_calls, kCallsEach);
+  EXPECT_GE(g_listings.load(), 2 * kCallsEach);
+  // The two GPUs' lists were read at the same time, not one after the other.
+  EXPECT_EQ(g_most_listings_in_flight.load(), 2);
 }
 
 // Fails every listing: the first with EIO, the others because the caller may

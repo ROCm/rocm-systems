@@ -619,6 +619,15 @@ static LocalGpusMemo& LocalGpus() {
   return memo;
 }
 
+// How long a read of a process's GPUs is reused by default, in milliseconds;
+// SetLocalGpusReuseMsForTesting() changes it.
+constexpr int64_t kLocalGpusReuseMs = 500;
+static std::atomic<int64_t> g_local_gpus_reuse_ms{kLocalGpusReuseMs};
+
+void SetLocalGpusReuseMsForTesting(int64_t ms) {
+  g_local_gpus_reuse_ms.store(ms < 0 ? kLocalGpusReuseMs : ms, std::memory_order_relaxed);
+}
+
 // The start time of process `pid` (field 22 of /proc/<pid>/stat, in clock
 // ticks since boot), or nullopt where it cannot be read.
 static std::optional<uint64_t> ReadProcessStartTime(uint32_t pid) {
@@ -666,13 +675,14 @@ static bool MayReadLocalGpuUse(uint32_t pid) {
 //
 // A listing of one GPU's processes asks for each process's GPUs, so a sweep
 // over G GPUs would parse each process's maps G times. A read is therefore
-// reused for kTtl, as KfdAltContextRootDirsForPid() reuses its listing: a
-// queue a process creates meanwhile shows up to kTtl later. A process whose
-// start time cannot be read is read every time. A read is only reused for a
-// caller who may make it, unlike a forked child that has dropped root since
-// its parent's read.
+// reused for half a second (kLocalGpusReuseMs), as KfdAltContextRootDirsForPid()
+// reuses its listing: a queue a process creates meanwhile shows up that much
+// later. A process whose start time cannot be read is read every time. A read
+// is only reused for a caller who may make it, unlike a forked child that has
+// dropped root since its parent's read.
 static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus) {
-  constexpr std::chrono::milliseconds kTtl{500};
+  const std::chrono::milliseconds reuse_period{
+      g_local_gpus_reuse_ms.load(std::memory_order_relaxed)};
   const std::optional<uint64_t> start_time = ReadProcessStartTime(pid);
   LocalGpusMemo& memo = LocalGpus();
   if (start_time.has_value()) {
@@ -681,7 +691,7 @@ static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus)
       std::lock_guard<std::mutex> lock(memo.mtx);
       const auto it = memo.entries.find(pid);
       if (it != memo.entries.end() && it->second.start_time == *start_time &&
-          std::chrono::steady_clock::now() - it->second.read_at <= kTtl) {
+          std::chrono::steady_clock::now() - it->second.read_at <= reuse_period) {
         reused = it->second.gpus;
       }
     }
@@ -709,7 +719,7 @@ static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus)
     std::lock_guard<std::mutex> lock(memo.mtx);
     // Drop the reads that are too old to reuse, such as those of exited processes.
     for (auto it = memo.entries.begin(); it != memo.entries.end();) {
-      it = now - it->second.read_at > kTtl ? memo.entries.erase(it) : std::next(it);
+      it = now - it->second.read_at > reuse_period ? memo.entries.erase(it) : std::next(it);
     }
     memo.entries[pid] = LocalGpusEntry{*start_time, now, std::move(used)};
   }

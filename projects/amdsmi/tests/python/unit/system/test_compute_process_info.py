@@ -17,17 +17,19 @@ _PACKAGE_DIR = Path(__file__).resolve().parents[4] / "py-interface"
 
 
 def _load_package():
-    """The in-tree py-interface, which carries the local changes, or else the
-    installed amdsmi package, as in the installed test tree CI runs, which has no
-    py-interface; None when neither imports, or when the wrapper cannot load
-    libamd_smi (OSError)."""
+    """Returns the package under test and "", or None and why it does not
+    import, such as when the wrapper cannot load libamd_smi (OSError). The
+    package is the in-tree py-interface, which carries the local changes, or,
+    where there is none, as in the installed test tree CI runs, the installed
+    amdsmi package."""
     if not _PACKAGE_DIR.is_dir():
         try:
             from amdsmi import amdsmi_interface, amdsmi_wrapper
-        except (ImportError, OSError):
-            return None
-        return types.SimpleNamespace(
-            amdsmi_interface=amdsmi_interface, amdsmi_wrapper=amdsmi_wrapper
+        except (ImportError, OSError) as error:
+            return None, f"the installed amdsmi does not import: {error}"
+        return (
+            types.SimpleNamespace(amdsmi_interface=amdsmi_interface, amdsmi_wrapper=amdsmi_wrapper),
+            "",
         )
     package = types.ModuleType("amdsmi_compute_process_info_under_test")
     package.__path__ = [str(_PACKAGE_DIR)]
@@ -35,13 +37,13 @@ def _load_package():
     try:
         package.amdsmi_wrapper = importlib.import_module(f"{package.__name__}.amdsmi_wrapper")
         package.amdsmi_interface = importlib.import_module(f"{package.__name__}.amdsmi_interface")
-    except (ImportError, OSError):
+    except (ImportError, OSError) as error:
         del sys.modules[package.__name__]
-        return None
-    return package
+        return None, f"{_PACKAGE_DIR} does not import: {error}"
+    return package, ""
 
 
-amdsmi = _load_package()
+amdsmi, _LOAD_ERROR = _load_package()
 
 
 class _Library:
@@ -70,7 +72,7 @@ class TestComputeProcessInfo(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         if amdsmi is None:
-            raise unittest.SkipTest(f"amdsmi not found at {_PACKAGE_DIR} nor installed")
+            raise unittest.SkipTest(_LOAD_ERROR)
 
     def _read(self, library):
         with mock.patch.object(
@@ -122,7 +124,7 @@ class TestComputeProcessGpus(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         if amdsmi is None:
-            raise unittest.SkipTest(f"amdsmi not found at {_PACKAGE_DIR} nor installed")
+            raise unittest.SkipTest(_LOAD_ERROR)
 
     def _read(self, library):
         with mock.patch.object(

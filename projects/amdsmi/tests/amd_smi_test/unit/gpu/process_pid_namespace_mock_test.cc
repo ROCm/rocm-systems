@@ -32,6 +32,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -39,6 +40,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
@@ -203,7 +205,8 @@ class MockPidNamespace {
   // Lists /dev/kfd under major `major` in /proc/devices, as after amdgpu
   // reloads and registers it anew; not at all if `major` is 0.
   // The lines are as the kernel writes them ("%3d %s"), among others that are
-  // not kfd or drm: a name that starts with kfd, and a block device named kfd.
+  // not kfd or drm: names that start with kfd and drm, and a block device named
+  // kfd.
   void WriteDevicesWithKfdMajor(uint32_t major) {
     auto line = [](uint32_t number, const char* name) {
       char text[64];
@@ -214,13 +217,16 @@ class MockPidNamespace {
     if (major != 0) {
       devices += line(major, "kfd");
     }
-    devices += line(files_.render_node.major, "drm") + line(kLookalikeMajor, "kfdx") +
-               "\nBlock devices:\n" + line(7, "loop") + line(kBlockKfdMajor, "kfd");
+    devices += line(files_.render_node.major, "drm") + line(kDrmLookalikeMajor, "drm_dp_aux") +
+               line(kLookalikeMajor, "kfdx") + "\nBlock devices:\n" + line(7, "loop") +
+               line(kBlockKfdMajor, "kfd");
     proc_.WriteFile("devices", devices);
   }
 
-  // The majors of the device named kfdx and of the block device named kfd.
+  // The majors of the devices named kfdx and drm_dp_aux, and of the block
+  // device named kfd.
   static constexpr uint32_t kLookalikeMajor = 509;
+  static constexpr uint32_t kDrmLookalikeMajor = 507;
   static constexpr uint32_t kBlockKfdMajor = 508;
 
   // Makes process `pid` open /dev/kfd, as the ROCm runtime does when it starts.
@@ -351,6 +357,21 @@ constexpr uint32_t kUnknownQueue = 4304;  // a queue on a GPU that is not here
 constexpr uint32_t kKfdOnly = 4305;       // /dev/kfd and nothing else
 constexpr uint32_t kNoKfd = 4306;         // the GPU's render node, but not /dev/kfd
 
+// Reuses a process's GPUs, once read, for `ms` milliseconds while in scope.
+class ScopedLocalGpusReuseMs {
+ public:
+  explicit ScopedLocalGpusReuseMs(int64_t ms) { amd::smi::SetLocalGpusReuseMsForTesting(ms); }
+  ~ScopedLocalGpusReuseMs() { amd::smi::SetLocalGpusReuseMsForTesting(-1); }
+
+  ScopedLocalGpusReuseMs(const ScopedLocalGpusReuseMs&) = delete;
+  ScopedLocalGpusReuseMs& operator=(const ScopedLocalGpusReuseMs&) = delete;
+};
+
+// Longer than the half second for which the library reuses a read by default.
+constexpr std::chrono::milliseconds kPastReuse{600};
+// Two calls this close come well within that half second.
+constexpr std::chrono::milliseconds kCloseCalls{250};
+
 void AddProcesses(MockPidNamespace* ns) {
   ns->AddProcess(kQueueAndNode, true, Node::kThisGpu, kKfdGpuId, 1024);
   ns->AddProcess(kNodeOnly, true, Node::kThisGpu, 0, 2048);
@@ -466,35 +487,43 @@ TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
   };
   const std::vector<uint32_t> this_gpu{ns.index()};
   const std::vector<uint32_t> other_gpu{ns.other_index()};
-  ASSERT_EQ(gpus_of(kPid), this_gpu);
-  ASSERT_EQ(gpus_of(kNoStartTime), this_gpu);
-  const auto first_read = std::chrono::steady_clock::now();
+  {
+    // Reads are reused for a minute here, so that no runner is too slow to
+    // see a read reused.
+    ScopedLocalGpusReuseMs reuse_period(60000);
+    ASSERT_EQ(gpus_of(kPid), this_gpu);
+    ASSERT_EQ(gpus_of(kNoStartTime), this_gpu);
 
-  // Both queues move to the other GPU. The process with a start time keeps the
-  // GPUs read a moment ago; the one without is read again.
-  ns.MoveQueue(kPid, kOtherKfdGpuId);
-  ns.MoveQueue(kNoStartTime, kOtherKfdGpuId);
-  const std::vector<uint32_t> reread = gpus_of(kPid);
-  const auto reread_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now() - first_read)
-                             .count();
-  EXPECT_EQ(gpus_of(kNoStartTime), other_gpu);
-  // A read is reused for half a second; a runner that took most of that to
-  // get here cannot tell reuse from a new read.
-  if (reread_ms > 400) {
-    GTEST_SKIP() << "The process was read again " << reread_ms
-                 << " ms after the first read, too late to see the read reused";
+    // Both queues move to the other GPU. The process with a start time keeps
+    // the GPUs read a moment ago; the one without is read again.
+    ns.MoveQueue(kPid, kOtherKfdGpuId);
+    ns.MoveQueue(kNoStartTime, kOtherKfdGpuId);
+    EXPECT_EQ(gpus_of(kPid), this_gpu);
+    EXPECT_EQ(gpus_of(kNoStartTime), other_gpu);
+
+    // A process of a later start time, which reuses the PID, is read again.
+    ns.WriteStartTime(kPid, 2000);
+    EXPECT_EQ(gpus_of(kPid), other_gpu);
   }
-  EXPECT_EQ(reread, this_gpu);
-
-  // A process of a later start time, which reuses the PID, is read again.
-  ns.WriteStartTime(kPid, 2000);
-  EXPECT_EQ(gpus_of(kPid), other_gpu);
-
-  // So is the same process once the read is half a second old.
-  ns.MoveQueue(kPid, kKfdGpuId);
-  std::this_thread::sleep_for(std::chrono::milliseconds(600));
-  EXPECT_EQ(gpus_of(kPid), this_gpu);
+  // By default a read is reused for half a second. The test checks that
+  // loosely: 0.6 s after the last read, the process is read again, and of two
+  // reads in a row within a quarter of a second, the second keeps the GPUs of
+  // the first. Tried until two reads come within a quarter of a second, so that
+  // a slow runner does not fail it.
+  bool were_reads_close = false;
+  for (int attempt = 0; attempt < 5 && !were_reads_close; ++attempt) {
+    ns.MoveQueue(kPid, kKfdGpuId);
+    std::this_thread::sleep_for(kPastReuse);
+    const auto first_read = std::chrono::steady_clock::now();
+    EXPECT_EQ(gpus_of(kPid), this_gpu);
+    ns.MoveQueue(kPid, kOtherKfdGpuId);
+    const std::vector<uint32_t> second_gpus = gpus_of(kPid);
+    if (std::chrono::steady_clock::now() - first_read < kCloseCalls) {
+      were_reads_close = true;
+      EXPECT_EQ(second_gpus, this_gpu);
+    }
+  }
+  EXPECT_TRUE(were_reads_close) << "No two reads came within a quarter of a second";
 }
 
 TEST(GpuUnit, PidNamespaceProcessGpusOfAProcessWithoutDevKfdAreReadAgain) {
@@ -505,7 +534,9 @@ TEST(GpuUnit, PidNamespaceProcessGpusOfAProcessWithoutDevKfdAreReadAgain) {
   constexpr uint32_t kPid = 4319;
   ns.AddProcess(kPid, false, Node::kThisGpu, 0);
   ns.WriteStartTime(kPid, 1000);
-  const auto first_read = std::chrono::steady_clock::now();
+  // Reads are reused for a minute here, so that only the process's lack of
+  // /dev/kfd can make the second call read it again.
+  ScopedLocalGpusReuseMs reuse_period(60000);
   uint32_t count = 0;
   ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &count), AMDSMI_STATUS_SUCCESS);
   ASSERT_EQ(count, 0U);
@@ -513,15 +544,7 @@ TEST(GpuUnit, PidNamespaceProcessGpusOfAProcessWithoutDevKfdAreReadAgain) {
   // node it holds, rather than reuse the read without /dev/kfd.
   ns.OpenKfd(kPid);
   ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &count), AMDSMI_STATUS_SUCCESS);
-  const auto reread_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now() - first_read)
-                             .count();
   EXPECT_EQ(count, 1U);
-  // Past the half second a read is reused for, it is read again either way.
-  if (reread_ms > 400) {
-    GTEST_SKIP() << "The process was read again " << reread_ms
-                 << " ms after the first read, too late to tell";
-  }
 }
 
 TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesOnceKfdIsLoaded) {
@@ -567,30 +590,31 @@ TEST(GpuUnit, PidNamespaceListsReadTheKfdMajorAgainForEachListing) {
   ns.WriteDevicesWithKfdMajor(kReloadedKfdMajor);
   ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(num_items, 0U);
-  // A lookup after that listing uses the major it read.
+  // A lookup after it finds that the process holds no /dev/kfd either.
   uint32_t gpu_count = 0;
   ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(gpu_count, 0U);
 }
 
-TEST(GpuUnit, PidNamespaceLookupsReadTheKfdMajorAgainOnceHalfASecondOld) {
+TEST(GpuUnit, PidNamespaceLookupsReadTheKfdMajorAgainEachTime) {
   const auto files = FindGpuFiles();
   if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
+  // Each lookup reads the process again, rather than reuse a read of it.
+  ScopedLocalGpusReuseMs reuse_period(0);
   uint32_t gpu_count = 0;
   ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(gpu_count, 1U);
   // amdgpu reloads under another kfd major, and no listing reads /proc/devices
-  // again. Once the majors that lookup read are half a second old, a lookup
-  // reads them again, and finds that the process holds no /dev/kfd.
+  // again. The next lookup of the same process reads it again, so it finds that
+  // the process, which has a queue on the GPU, holds no /dev/kfd.
   constexpr uint32_t kReloadedKfdMajor = 511;
   ASSERT_NE(files->kfd.major, kReloadedKfdMajor);
   ns.WriteDevicesWithKfdMajor(kReloadedKfdMajor);
-  std::this_thread::sleep_for(std::chrono::milliseconds(600));
   ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(gpu_count, 0U);
@@ -681,11 +705,25 @@ TEST(GpuUnit, PidNamespaceCallsFailWhereTheCallerMayNotReadProcDevices) {
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
-  // While the caller may read /proc/devices, the calls find the processes.
-  auto count_processes = [] {
+  // No lookup reuses a read made while the caller could read /proc/devices.
+  ScopedLocalGpusReuseMs reuse_period(0);
+  // While the caller may read it, the calls find the processes.
+  auto count_processes = [&] {
     uint32_t num_items = 0;
     EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
     EXPECT_EQ(num_items, 5U);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_processes, 3U);
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(gpu_count, 1U);
+    amdsmi_process_info_t info{};
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kQueueAndNode, &info),
+              AMDSMI_STATUS_SUCCESS);
     return AMDSMI_STATUS_SUCCESS;
   };
   ASSERT_EQ(amd::smi::testing::RunAsUnprivilegedUser(count_processes), AMDSMI_STATUS_SUCCESS);
@@ -720,10 +758,15 @@ TEST(GpuUnit, PidNamespaceListsFailWhereTheCallerMayNotListProc) {
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
   // While the caller may list /proc, the lists find the processes.
-  auto count_processes = [] {
+  auto count_processes = [&] {
     uint32_t num_items = 0;
     EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
     EXPECT_EQ(num_items, 5U);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_processes, 3U);
     return AMDSMI_STATUS_SUCCESS;
   };
   ASSERT_EQ(amd::smi::testing::RunAsUnprivilegedUser(count_processes), AMDSMI_STATUS_SUCCESS);
@@ -899,9 +942,9 @@ TEST(GpuUnit, PidNamespaceCallsReportAProcessWhoseFdsTheCallerMayNotRead) {
   constexpr uint32_t kFdsDenied = 4315;
   constexpr uint32_t kOneFdDenied = 4316;
   ns.AddProcess(kFdsDenied, true, Node::kThisGpu, kKfdGpuId);
-  ns.DenyFdLinks(kFdsDenied);
+  ASSERT_NO_FATAL_FAILURE(ns.DenyFdLinks(kFdsDenied));
   ns.AddProcess(kOneFdDenied, true, Node::kNone, kKfdGpuId);
-  ns.AddUnstatableFd(kOneFdDenied);
+  ASSERT_NO_FATAL_FAILURE(ns.AddUnstatableFd(kOneFdDenied));
   WaitOutProcessListCache();
 
   // Root, whose CAP_DAC_OVERRIDE ignores the modes, reads as user nobody.
@@ -942,6 +985,9 @@ TEST(GpuUnit, PidNamespaceProcessGpusReadForOneCallerAreNotReusedForOneWhoMayNot
   MockPidNamespace ns(*files);
   constexpr uint32_t kLinksDenied = 4317;
   constexpr uint32_t kDirectoryDenied = 4318;
+  // Reads are reused for a minute here, so that every call below would reuse
+  // the first reads if it were allowed to.
+  ScopedLocalGpusReuseMs reuse_period(60000);
   for (const uint32_t pid : {kLinksDenied, kDirectoryDenied}) {
     ns.AddProcess(pid, true, Node::kNone, kKfdGpuId);
     ns.WriteStartTime(pid, 1000);
@@ -951,10 +997,10 @@ TEST(GpuUnit, PidNamespaceProcessGpusReadForOneCallerAreNotReusedForOneWhoMayNot
               AMDSMI_STATUS_SUCCESS);
     ASSERT_EQ(count, 1U);
   }
-  // Within the time a read is reused for, as a forked child that drops root
-  // would, a caller who may not read the processes asks for their GPUs again.
-  ns.DenyFdLinks(kLinksDenied);
-  ns.DenyFdDirectory(kDirectoryDenied);
+  // As a forked child that drops root would, a caller who may not read the
+  // processes asks for their GPUs again.
+  ASSERT_NO_FATAL_FAILURE(ns.DenyFdLinks(kLinksDenied));
+  ASSERT_NO_FATAL_FAILURE(ns.DenyFdDirectory(kDirectoryDenied));
   auto read_gpus = [&] {
     for (const uint32_t pid : {kLinksDenied, kDirectoryDenied}) {
       uint32_t count = 0;
@@ -1023,29 +1069,49 @@ bool RefuseStatCalls(int err, Refused refused) {
   return SetSeccompFilter(filter, std::size(filter));
 }
 
+// Makes the calls numbered `nrs` fail with `err` in this process from now on;
+// other calls are allowed. Returns false where a seccomp filter cannot be set.
+template <size_t N>
+bool RefuseCalls(const uint32_t (&nrs)[N], int err) {
+  // With n = N calls: instruction 1 goes to 3 + n, which allows, for another
+  // architecture; 3 + i, the check of the i-th call, goes to 4 + n, which
+  // refuses, when the number is that call's, and to the next one otherwise.
+  static_assert(N <= 254, "A jump skips at most 255 instructions; the first skips N + 1");
+  const auto n = static_cast<uint8_t>(N);
+  std::vector<sock_filter> filter = {
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, static_cast<uint8_t>(n + 1), kAuditArch},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
+  };
+  uint8_t i = 0;
+  for (const uint32_t nr : nrs) {
+    filter.push_back({BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint8_t>(n - i), 0, nr});
+    ++i;
+  }
+  filter.push_back({BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW});
+  filter.push_back(
+      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)});
+  return SetSeccompFilter(filter.data(), filter.size());
+}
+
 // Makes getdents64(), through which readdir() reads a directory, fail with
 // `err` in this process from now on. Returns false where a seccomp filter
 // cannot be set.
 bool RefuseDirectoryReads(int err) {
-  // glibc before 2.30 reads directories with getdents() where it has one.
+  // glibc before 2.30 reads directories with getdents() where it has one;
+  // where there is none (as on aarch64), the list names getdents64() twice,
+  // which is harmless.
 #ifdef __NR_getdents
   constexpr uint32_t kGetdentsNr = __NR_getdents;
 #else
   constexpr uint32_t kGetdentsNr = __NR_getdents64;
 #endif
-  // Instruction 1 goes to 6 for another architecture, 3 to 5 for getdents64(),
-  // and 4 to 6 for any call but getdents().
-  sock_filter filter[] = {
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 4, kAuditArch},
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 1, 0, __NR_getdents64},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 1, kGetdentsNr},
-      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)},
-      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
-  };
-  return SetSeccompFilter(filter, std::size(filter));
+  return RefuseCalls({__NR_getdents64, kGetdentsNr}, err);
 }
+
+// Refuses read() with `err` to this process, as a read of a file's contents
+// that fails; other calls are allowed.
+bool RefuseReads(int err) { return RefuseCalls({__NR_read}, err); }
 
 // Runs `fn` in a forked child once `refuse_calls` has set a seccomp filter
 // there, and returns its status: AMDSMI_STATUS_NOT_SUPPORTED where the filter
@@ -1301,15 +1367,103 @@ TEST(GpuUnit, PidNamespaceCallsReportAFailedReadOfADirectoryInProc) {
     EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kQueueAndNode, &info), expected);
     return AMDSMI_STATUS_SUCCESS;
   };
+  // EIO gives UNEXPECTED_SIZE, as ErrnoToRsmiStatus() maps it.
+  bool is_first = true;
   for (const auto& [err, expected] : {std::pair{EPERM, AMDSMI_STATUS_NOT_SUPPORTED},
                                       std::pair{ENOSYS, AMDSMI_STATUS_NOT_SUPPORTED},
                                       std::pair{EIO, AMDSMI_STATUS_UNEXPECTED_SIZE}}) {
     const amdsmi_status_t status = RunWithCallsRefused(
         [err = err] { return RefuseDirectoryReads(err); },
         [&read_lists, err = err, expected = expected] { return read_lists(err, expected); });
-    if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+    // Where the first filter cannot be set, before any call is checked, none
+    // can; a later one that cannot fails the test.
+    if (is_first && status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
+    is_first = false;
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Directory reads refused with " << strerror(err);
   }
+}
+
+TEST(GpuUnit, PidNamespaceCallsFailWhereReadingProcDevicesGivesEnoent) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  uint32_t num_items = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 5U);
+  WaitOutProcessListCache();
+
+  // The read of /proc/devices fails with ENOENT, which procfs does not give.
+  // The lists and a lookup report NOT_SUPPORTED, as for no /proc/devices,
+  // rather than find no process or no GPU, as if KFD were not loaded. Every
+  // read() of the child fails: a lookup's read of the process's stat then only
+  // leaves its start time unknown, so the error is that of /proc/devices.
+  auto read_processes = [&] {
+    uint32_t listed = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &listed), AMDSMI_STATUS_NOT_SUPPORTED);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_NOT_SUPPORTED);
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+              AMDSMI_STATUS_NOT_SUPPORTED);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  const amdsmi_status_t status =
+      RunWithCallsRefused([] { return RefuseReads(ENOENT); }, read_processes);
+  if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+  EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
+}
+
+// The number of fds this process has open, the one that lists them included.
+size_t OpenFdCount() {
+  return static_cast<size_t>(std::distance(std::filesystem::directory_iterator("/proc/self/fd"),
+                                           std::filesystem::directory_iterator{}));
+}
+
+TEST(GpuUnit, PidNamespaceCallsCloseTheFilesTheyOpen) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  // A listing reads every process. kQueueAndNode's GPUs are read once and then
+  // reused, for a minute here, kNodeOnly's, which has no start time, are read
+  // each time, and kBrokenMaps's read fails.
+  ScopedLocalGpusReuseMs reuse_period(60000);
+  ns.WriteStartTime(kQueueAndNode, 1000);
+  constexpr uint32_t kBrokenMaps = 4321;
+  ns.AddProcess(kBrokenMaps, true, Node::kNone, kKfdGpuId);
+  ns.BreakMaps(kBrokenMaps);
+  auto call = [] {
+    uint32_t listed = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &listed), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(listed, 6U);
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(gpu_count, 1U);
+    gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kNodeOnly, nullptr, &gpu_count),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(gpu_count, 1U);
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kBrokenMaps, nullptr, &gpu_count),
+              AMDSMI_STATUS_FILE_ERROR);
+  };
+  // The first calls may open files that stay open, such as a log, and the
+  // second is the first to reuse kQueueAndNode's read.
+  call();
+  call();
+  const size_t fds = OpenFdCount();
+  constexpr int kRounds = 20;
+  for (int i = 0; i < kRounds; ++i) {
+    call();
+  }
+  EXPECT_EQ(OpenFdCount(), fds);
 }
 
 TEST(GpuUnit, PidNamespaceOfTheInitialInodeIsTheHosts) {

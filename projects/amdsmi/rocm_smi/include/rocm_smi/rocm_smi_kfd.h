@@ -134,6 +134,11 @@ __attribute__((visibility("hidden"))) void SetKFDProcPathRootForTesting(const ch
 // SetKFDProcPathRootForTesting().
 __attribute__((visibility("hidden"))) void SetProcPathRootForTesting(const char* path);
 
+// Test-only hook to set for how many milliseconds GetProcessGPUs() reuses the
+// GPUs of a process of another PID namespace once read: 500 by default, which a
+// negative `ms` restores. Hidden, like SetKFDProcPathRootForTesting().
+__attribute__((visibility("hidden"))) void SetLocalGpusReuseMsForTesting(int64_t ms);
+
 // Whether this process runs in a PID namespace other than the initial one, by
 // whose PIDs KFD names its process directories, as <proc root>/self/ns/pid says;
 // read once per process. In another, as in a container that does not share the
