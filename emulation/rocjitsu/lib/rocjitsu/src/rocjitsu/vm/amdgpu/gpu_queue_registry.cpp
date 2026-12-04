@@ -265,9 +265,10 @@ QueueCloseResult GpuQueueRegistry::unregister_queue(QueueHandle handle, QueueClo
     condition_.wait(lock, [&queue]() { return queue->active_operations == 0; });
   }
 
+  QueuePreemptionState preemption;
   const QueuePrepareCloseStatus prepared =
       mode == QueueCloseMode::ForceCancel ? QueuePrepareCloseStatus::Ready
-      : mode == QueueCloseMode::Preempt   ? queue->binding->prepare_preempt_close()
+      : mode == QueueCloseMode::Preempt   ? queue->binding->prepare_preempt_close(preemption)
                                           : queue->binding->prepare_close();
   if (prepared != QueuePrepareCloseStatus::Ready) {
     std::lock_guard lock(mutex_);
@@ -292,7 +293,7 @@ QueueCloseResult GpuQueueRegistry::unregister_queue(QueueHandle handle, QueueClo
     free_slots_.push_back(handle.slot);
   }
   close(std::move(queue));
-  return {.found = true, .status = QueueCloseStatus::Closed};
+  return {.found = true, .status = QueueCloseStatus::Closed, .preemption = preemption};
 }
 
 void GpuQueueRegistry::close_all() { close_all(true); }
