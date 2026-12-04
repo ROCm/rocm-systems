@@ -210,9 +210,8 @@ public:
     }
   }
 
-  // Entry handshake with a set of nPeers ranks, peerOf(i) for i < nPeers, closed under the relation (each of them
-  // handshakes with this rank too): posts epoch to every one of them, then waits for each to post at least epoch.
-  // Peers are spread over the threads and every post precedes every wait, so the handshakes cannot deadlock.
+  // Entry handshake with nPeers ranks, peerOf(i) for i < nPeers, each of which handshakes with this rank too: posts
+  // epoch to all of them, then waits for all. Every post precedes every wait, so it cannot deadlock.
   template <typename PeerOf>
   __device__ __forceinline__ void epochSignalWaitPeers(int nPeers, PeerOf peerOf, FlagType epoch) {
     for (int i = threadIdx.x; i < nPeers; i += blockDim.x) {
@@ -261,9 +260,8 @@ public:
     __scoped_atomic_store_n(peerFlags_[to] + getEpochFlagIdx(selfRank_, blockIdx.x), epoch + 2 + piece,
                             __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
   }
-  // epochWaitPiece for one wave: lane 0 polls the slot and the wave goes on alone, so the other waves of the block
-  // need not take part. Every lane of the wave must call it. The system acquire is on the lane that observed the
-  // flag; the wavefront fence publishes that observation to the other lanes before they load the data.
+  // epochWaitPiece for one wave: lane 0 polls and the wave goes on alone. Every lane must call it; the wavefront
+  // fences publish lane 0's acquire to the other lanes.
   __device__ __forceinline__ void epochWaitPieceWave(const FlagType* ready, FlagType epoch, unsigned piece) const {
     if (threadIdx.x % warpSize == 0) {
       const FlagType want = epoch + 2 + piece;
@@ -290,12 +288,9 @@ public:
     __syncthreads();
   }
 
-  // Release flags, for kernels that reuse a scratch region within a launch: a reader posts epoch + round once its
+  // Release flags, for kernels that reuse a scratch region within a launch: a reader posts epoch + round when its
   // block is done reading round `round`, and a writer waits for that before overwriting the region. They have their
-  // own slots, so they never mix with the piece posts to the same rank. Values grow within a launch, and the next
-  // launch's epoch is above them as long as the launch has fewer rounds than pieces plus two.
-  //
-  // Every wave drains its loads and stores, then the block posts epoch + round to peerOf(i), i < nPeers.
+  // own slots, apart from the piece posts, and stay below the next launch's epoch while rounds < pieces + 2.
   template <typename PeerOf>
   __device__ __forceinline__ void epochPostReleased(int nPeers, PeerOf peerOf, FlagType epoch, unsigned round) {
     orderDestWrites();

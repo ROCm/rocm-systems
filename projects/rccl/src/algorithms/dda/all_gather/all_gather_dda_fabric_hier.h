@@ -1,37 +1,18 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * Hierarchical DDA all-gather for the fabric/VMM path, after the symmetric
- * hierarchical AllGather (agHierPush in src/device/symmetric/all_gather.cuh).
+ * Hierarchical DDA all-gather for the fabric/VMM path, after agHierPush
+ * (src/device/symmetric/all_gather.cuh).
  *
- * The ranks form nGroups groups of scaleIn consecutive ranks, one group per
- * physical device (the two partitions of a GPU in DPX). A rank's rail is the
- * ranks with its partition index on every device; its siblings are the other
- * ranks of its own device. Each rank pushes its own chunk directly to every
- * other rank on its rail (one hop, not a ring) and to its siblings. A chunk
- * that arrives on the rail is remote-written by the receiver to its siblings'
- * scratch (scale-in), so it crosses into each device once.
+ * The ranks form nGroups devices of scaleIn consecutive ranks. A rank's rail is the ranks with its partition
+ * index on every device; its siblings are the other ranks of its device. Each rank pushes its chunk to every
+ * rail peer and to its siblings, and forwards each rail chunk it receives to its siblings, so a chunk crosses
+ * into each device once. Group-0 blocks copy the own chunk; a group-g block splits into pusher warps (to the
+ * rail peer g devices ahead) and forwarder warps (from the rail peer g devices behind).
  *
- * As in agHierPush, the blocks are dealt out as units. A group-0 unit copies
- * the own chunk to recvbuff and the siblings with the whole block. A group-g
- * unit splits its block in halves: the pusher warps push the own chunk to the
- * rail peer g devices ahead, while the forwarder warps wait for the chunk of
- * the rail peer g devices behind, copy it to recvbuff and remote-write it to the
- * siblings' scratch, then tell the siblings it is there.
- *
- * User buffers are not registered, so no peer touches recvbuff: every remote
- * write lands in the receiver's scratch at the slot of the chunk's owner, and
- * the receiver copies it from there into recvbuff. Own chunks pushed by a
- * sibling, and rail chunks a sibling received and forwarded, are both drained
- * from this rank's scratch. That drain runs while the next chunk is in flight:
- * a group-0 block drains between issuing a chunk's stores and waiting for
- * them, and the forwarders drain before waiting for the next rail chunk.
- *
- * A receive larger than the scratch goes through it in rounds, each a window of
- * every rank's slot, alternating between the two halves of the scratch. A rank
- * overwrites a peer's half only once every rank that reads it has released the
- * round that used it two rounds before, so one round's sends overlap the
- * previous round's drain.
+ * User buffers are not registered, so every remote write lands in the receiver's scratch at the owner's slot
+ * and the receiver copies it to recvbuff. A receive larger than the scratch runs in rounds that alternate
+ * between its two halves.
  *
  * See LICENSE.txt for license information.
  ************************************************************************/
@@ -112,31 +93,22 @@ __device__ __forceinline__ void ddaAgHierScatter(const uint4* src, size_t lo, si
   }
 }
 
-// count is the per-rank chunk in elements, a multiple of 16 B. A rank's chunk goes in rounds of windowLines 16 B
-// lines (the last may be shorter). Round r uses scratch bank r % 2, nRanks slots of windowLines lines each written by
-// one rank: a rank pushes its own slot to every rail peer and every sibling. A rail slot it receives is remote-written
-// on to its siblings, into their slot of the same owner. The rank's own slot is never written. With a single round
-// only bank 0 is used, so the host may pass windowLines = count lines whenever nRanks slots of it fit the scratch, and half the scratch per slot set
-// otherwise.
+// count is the per-rank chunk in elements, a multiple of 16 B. It goes in rounds of windowLines 16 B lines; round r
+// uses scratch bank r % 2, which holds one windowLines slot per rank. A rank writes its own slot to every rail peer
+// and sibling and forwards each rail slot it receives to its siblings; its own slot is never written. A single round
+// uses bank 0 only, so windowLines may be the whole chunk when nRanks slots of it fit the scratch.
 //
 // Units and chunks depend only on windowLines, the grid and maxChunkLines, so block b of every rank runs the same
-// units in the same order in every round, and the flags pair blocks of equal index. A unit's window is cut into
-// chunks of at most maxChunkLines lines; the block's chunk i is chunk i * nUnitBlocks + groupBlock, clipped to the
-// round. Block b of a rank therefore reads only scratch lines that block b of other ranks write, so bank reuse is per
-// block. A rank's scratch is read by the rank and by its siblings, so the ranks reading what a rank writes (its rail
-// peers and their siblings, and its own siblings) are every other rank: after round r a block posts release r to
-// every other rank, and before round r it waits for release r - 2 from every other rank. Flag values run on across
-// the block's units and rounds (seq), so the posts one block makes to one rank only grow:
-//   group 0:  the block copies its chunk i to recvbuff and the siblings and posts seq + i to each sibling;
-//   group g:  the pushers write chunk i to rail peer g ahead and post seq + i to it; the forwarders wait for seq + i
-//             from rail peer g behind, copy the chunk to recvbuff and to each sibling's scratch, and post seq + i to
-//             each sibling.
-// The group-0 block drains the siblings' pushed chunk i - 1 from this rank's scratch after issuing chunk i's stores
-// and before posting chunk i; the forwarders drain the siblings' forwarded rail chunk i - 1, from this rank's scratch,
-// before waiting for rail chunk i. A flag slot has one writer: pushers post only to rail peers, the rest only to siblings.
-// A post of chunk i waits only on a sibling post of chunk i - 1 (group 0) or on the rail pusher's post of chunk i
-// (forwarders), a forwarder's drain of chunk i - 1 waits on the sibling's post of that same chunk, and a release wait
-// of round r only on rounds up to r - 2. Each of those is an earlier post, so the waits cannot form a cycle.
+// units in the same order and the flags pair blocks of equal index; bank reuse is therefore per block. Every other
+// rank reads what a rank writes, so after round r a block posts release r to every other rank, and before round r
+// it waits for release r - 2 from each. Piece flag values run on across units and rounds (seq), and each flag slot
+// has one writer:
+//   group 0:  chunk i is copied to recvbuff and the siblings, then seq + i is posted to each sibling;
+//   group g:  pushers write chunk i to the rail peer g ahead and post seq + i to it; forwarders wait for seq + i
+//             from the rail peer g behind, copy the chunk to recvbuff and the siblings, and post seq + i to each
+//             sibling.
+// The drain of the siblings' chunk i - 1 from this rank's scratch overlaps chunk i's transfer. Every wait is on
+// an earlier post, so the waits cannot form a cycle.
 template <typename T>
 __launch_bounds__(512)
   // recvbuff and sendbuff are not __restrict__: an in-place call passes sendbuff == recvbuff + selfRank * count.
@@ -300,7 +272,8 @@ __launch_bounds__(512)
             }
           }
           if (i < n) {
-            // Orders every warp's stores before thread 0's system-scope release fence and flag stores.
+            // Every wave drains its own remote stores before the block sync, so thread 0's flag post follows them all.
+            barrier.drainWaveWrites();
             __syncthreads();
             if (t == 0) {
               cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_system);

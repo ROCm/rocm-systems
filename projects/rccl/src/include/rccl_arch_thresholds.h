@@ -193,10 +193,9 @@ struct rcclArchThresholds {
   int ddaRsLLLargeCommMinRanks;
   size_t ddaRsLLLargeCommMaxBytes;
 
-  // AllGather only: inclusive total-byte window of the hierarchical DDA fabric AllGather (alltoall across the rail,
-  // broadcast to the sibling partitions of each device). It runs ahead of the other DDA tiers, on unregistered
-  // buffers of comms whose ranks group into two or more devices. A max of 0 turns it off. A message whose receive
-  // does not fit the fabric scratch goes through it in rounds, half of the scratch per round.
+  // AllGather only: inclusive total-byte window of the hierarchical DDA fabric AllGather, which runs ahead of the
+  // other DDA tiers on unregistered buffers of comms with two or more devices. A max of 0 turns it off. A receive
+  // larger than the fabric scratch goes through it in rounds.
   size_t ddaAgHierMinBytes;
   size_t ddaAgHierMaxBytes;
   // Fabric scratch the hierarchical AllGather asks for; the scratch is sized to cover it.
