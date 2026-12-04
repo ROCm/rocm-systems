@@ -52,7 +52,7 @@ def _fields(cls_name):
 
 def _materialize(peers):
     materialize = _load(_node(_parse("communicator.py"), ast.FunctionDef,
-                             "_materialize_gin_custom_peers"), {"_np": np})
+                              "_materialize_gin_custom_peers"), {"_np": np})
     return materialize(peers)
 
 
