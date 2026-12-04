@@ -2527,6 +2527,23 @@ fail:
   goto exit;
 }
 
+// [RCCL] On gfx1250 (MI45x) a NIC can only DMA the memory of the GPU in its own PCI domain. A NIC
+// in another domain does not fail cleanly: the transfer stalls the root complex and hard-hangs the
+// host (ROCM-34699, PLAT-219049).
+RCCL_PARAM(AllowCrossDomainNic, "ALLOW_CROSS_DOMAIN_NIC", 0);
+
+// Partitions overlay their index on the id; the PCI function is the physical device.
+static int64_t rcclTopoGpuBusId(const struct ncclTopoNode* gpu) {
+  const struct ncclTopoNode* phys = gpu->gpu.parent ? gpu->gpu.parent : gpu;
+  return NCCL_TOPO_ID_LOCAL_ID(phys->id) & ~NCCL_TOPO_MLOPART_MASK;
+}
+
+static bool rcclTopoSameDomainOrUnknown(const struct ncclTopoNode* gpu, const struct ncclTopoNode* net) {
+  int64_t gpuBusId = rcclTopoGpuBusId(gpu);
+  return gpuBusId == 0 || net->net.busId == 0 ||
+         NCCL_BUSID_DOMAIN(gpuBusId) == NCCL_BUSID_DOMAIN(net->net.busId);
+}
+
 ncclResult_t ncclTopoGetLocal(struct ncclTopoSystem* system, int type, int index, int resultType,
                               int locals[NCCL_TOPO_MAX_NODES], int* localCount, int* pathType) {
   int minType = PATH_DIS;
@@ -2537,7 +2554,42 @@ ncclResult_t ncclTopoGetLocal(struct ncclTopoSystem* system, int type, int index
     *localCount = 0;
     return ncclSuccess;
   }
+  // [RCCL] On gfx1250, ncclTopoGetLocal ranks by bandwidth before path type, so a faster
+  // cross-domain GIN/RMA NIC would outrank a same-domain NIC and then be refused. Filter by PCI
+  // domain before ranking when at least one same-domain (or unknown-busId) candidate exists; if
+  // none exists, fall through so rcclTopoCheckNicDomain logs the mismatch and zeroes the count.
+  bool filterDomain = false;
+  if (!rcclParamAllowCrossDomainNic()) {
+    if (type == GPU && (resultType == GIN || resultType == RMA)) {
+      const struct ncclTopoNode* gpu = system->nodes[GPU].nodes + index;
+      if (IsArchMatch(gpu->gpu.gcn, "gfx1250")) {
+        for (int i = 0; i < system->nodes[resultType].count; i++) {
+          if (paths[i].bw > 0 && rcclTopoSameDomainOrUnknown(gpu, system->nodes[resultType].nodes + i)) {
+            filterDomain = true;
+            break;
+          }
+        }
+      }
+    } else if ((type == GIN || type == RMA) && resultType == GPU) {
+      const struct ncclTopoNode* net = system->nodes[type].nodes + index;
+      if (system->nodes[GPU].count > 0 && IsArchMatch(system->nodes[GPU].nodes[0].gpu.gcn, "gfx1250")) {
+        for (int i = 0; i < system->nodes[GPU].count; i++) {
+          if (paths[i].bw > 0 && rcclTopoSameDomainOrUnknown(system->nodes[GPU].nodes + i, net)) {
+            filterDomain = true;
+            break;
+          }
+        }
+      }
+    }
+  }
   for (int i = 0; i < system->nodes[resultType].count; i++) {
+    if (filterDomain) {
+      const struct ncclTopoNode* gpu = (type == GPU) ? (system->nodes[GPU].nodes + index)
+                                                     : (system->nodes[GPU].nodes + i);
+      const struct ncclTopoNode* net = (type == GPU) ? (system->nodes[resultType].nodes + i)
+                                                     : (system->nodes[type].nodes + index);
+      if (!rcclTopoSameDomainOrUnknown(gpu, net)) continue;
+    }
     if (paths[i].bw > maxBw || (paths[i].bw == maxBw && paths[i].type < minType)) {
       maxBw = paths[i].bw;
       minType = paths[i].type;
@@ -2745,31 +2797,19 @@ ncclResult_t ncclTopoGetLocalGinDev(struct ncclTopoSystem* system, int rank, int
   return ncclTopoGetLocalNetType(system, GIN, rank, channelId, id, dev);
 }
 
-// On gfx1250 (MI45x) a NIC can only DMA the memory of the GPU in its own PCI domain. A NIC in
-// another domain does not fail cleanly: the transfer stalls the root complex and hard-hangs the
-// host (ROCM-34699, PLAT-219049). The topology still rates such a NIC as close as the right one
-// when both hang off the host bridge, so refuse it here with a readable error instead.
-RCCL_PARAM(AllowCrossDomainNic, "ALLOW_CROSS_DOMAIN_NIC", 0);
-
 static ncclResult_t rcclTopoCheckNicDomain(struct ncclTopoSystem* system, int type, int rank, int dev) {
   if (rcclParamAllowCrossDomainNic()) return ncclSuccess;
   int g;
   NCCLCHECK(ncclTopoRankToIndex(system, rank, &g, /*showWarn=*/true));
   struct ncclTopoNode* gpu = system->nodes[GPU].nodes + g;
   if (!IsArchMatch(gpu->gpu.gcn, "gfx1250")) return ncclSuccess;
-  struct ncclTopoNode* net = NULL;
-  for (int n = 0; n < system->nodes[type].count; n++) {
-    if (system->nodes[type].nodes[n].net.dev == dev &&
-        NCCL_TOPO_ID_SYSTEM_ID(system->nodes[type].nodes[n].id) == NCCL_TOPO_ID_SYSTEM_ID(gpu->id)) {
-      net = system->nodes[type].nodes + n;
-      break;
-    }
+  int netIdx;
+  if (ncclTopoIdToIndex(system, type, NCCL_TOPO_ID(NCCL_TOPO_ID_SYSTEM_ID(gpu->id), dev), &netIdx) != ncclSuccess) {
+    return ncclSuccess;
   }
-  if (net == NULL || net->net.busId == 0) return ncclSuccess;
-  // Partitions overlay their index on the id; the PCI function is the physical device.
-  struct ncclTopoNode* phys = gpu->gpu.parent ? gpu->gpu.parent : gpu;
-  int64_t gpuBusId = NCCL_TOPO_ID_LOCAL_ID(phys->id) & ~NCCL_TOPO_MLOPART_MASK;
-  if (gpuBusId == 0 || NCCL_BUSID_DOMAIN(gpuBusId) == NCCL_BUSID_DOMAIN(net->net.busId)) return ncclSuccess;
+  struct ncclTopoNode* net = system->nodes[type].nodes + netIdx;
+  if (rcclTopoSameDomainOrUnknown(gpu, net)) return ncclSuccess;
+  int64_t gpuBusId = rcclTopoGpuBusId(gpu);
   char gpuBus[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE], nicBus[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
   NCCLCHECK(int64ToBusId(gpuBusId, gpuBus));
   NCCLCHECK(int64ToBusId(net->net.busId, nicBus));
@@ -2780,23 +2820,27 @@ static ncclResult_t rcclTopoCheckNicDomain(struct ncclTopoSystem* system, int ty
   return ncclInvalidUsage;
 }
 
-ncclResult_t ncclTopoGetLocalGinDevs(struct ncclComm* comm, int* localGinDevs, int* localGinCount) {
+static ncclResult_t rcclTopoGetLocalNetTypeDevs(struct ncclComm* comm, int type, int* localDevs, int* localCount) {
   for (int c = 0; c < NCCL_TOPO_MAX_NODES; c++) {
-    NCCLCHECK(ncclTopoGetLocalGinDev(comm->topo, comm->rank, c, NULL, localGinDevs + c));
-    if (c > 0 && localGinDevs[c] == localGinDevs[0]) {
-      *localGinCount = c;
+    NCCLCHECK(ncclTopoGetLocalNetType(comm->topo, type, comm->rank, c, NULL, localDevs + c));
+    if (c > 0 && localDevs[c] == localDevs[0]) {
+      *localCount = c;
       break;
     }
   }
-  for (int c = 0; c < *localGinCount; c++) {
-    ncclResult_t result = rcclTopoCheckNicDomain(comm->topo, GIN, comm->rank, localGinDevs[c]);
+  for (int c = 0; c < *localCount; c++) {
+    ncclResult_t result = rcclTopoCheckNicDomain(comm->topo, type, comm->rank, localDevs[c]);
     if (result == ncclInvalidUsage) {
-      *localGinCount = 0; // Let every rank reject the domain mismatch after the count allgather.
+      *localCount = 0; // Let every rank reject the domain mismatch after the count allgather.
       break;
     }
     NCCLCHECK(result);
   }
   return ncclSuccess;
+}
+
+ncclResult_t ncclTopoGetLocalGinDevs(struct ncclComm* comm, int* localGinDevs, int* localGinCount) {
+  return rcclTopoGetLocalNetTypeDevs(comm, GIN, localGinDevs, localGinCount);
 }
 
 ncclResult_t ncclTopoGetLocalRmaDev(struct ncclTopoSystem* system, int rank, int channelId, int64_t* id, int* dev) {
@@ -2804,22 +2848,7 @@ ncclResult_t ncclTopoGetLocalRmaDev(struct ncclTopoSystem* system, int rank, int
 }
 
 ncclResult_t ncclTopoGetLocalRmaDevs(struct ncclComm* comm, int* localRmaDevs, int* localRmaCount) {
-  for (int c = 0; c < NCCL_TOPO_MAX_NODES; c++) {
-    NCCLCHECK(ncclTopoGetLocalRmaDev(comm->topo, comm->rank, c, NULL, localRmaDevs + c));
-    if (c > 0 && localRmaDevs[c] == localRmaDevs[0]) {
-      *localRmaCount = c;
-      break;
-    }
-  }
-  for (int c = 0; c < *localRmaCount; c++) {
-    ncclResult_t result = rcclTopoCheckNicDomain(comm->topo, RMA, comm->rank, localRmaDevs[c]);
-    if (result == ncclInvalidUsage) {
-      *localRmaCount = 0; // Let every rank reject the domain mismatch after the count allgather.
-      break;
-    }
-    NCCLCHECK(result);
-  }
-  return ncclSuccess;
+  return rcclTopoGetLocalNetTypeDevs(comm, RMA, localRmaDevs, localRmaCount);
 }
 
 ncclResult_t ncclTopoGetLocalGpu(struct ncclTopoSystem* system, int64_t netId, int* gpuIndex) {

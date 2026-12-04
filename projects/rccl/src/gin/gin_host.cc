@@ -248,7 +248,7 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
       backend->ginCommCount = ginState->proxyNthreads;
       INFO(NCCL_INIT, "GIN: increased ginCommCount to %d to match GIN_PROXY_NTHREADS", backend->ginCommCount);
     }
-    // A cross-domain NIC invalidates the whole local selection. Keep its zero count even when
+    // [RCCL] A cross-domain NIC invalidates the whole local selection. Keep its zero count even when
     // connection or proxy-thread overrides request more, so all ranks see it in the allgather.
     if (nLocalGinDevs == 0) backend->ginCommCount = 0;
 
@@ -258,7 +258,10 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
       backend->ginCommCount = std::min(backend->ginCommCount, ginCommCountHandles[r]);
     }
     if (backend->ginCommCount == 0) {
-      WARN("GIN connect: a rank has no usable NIC (check PCI domains and NCCL_GIN_NCONNECTIONS)");
+      // [RCCL] All ranks agree after the allgather that a rank has no usable NIC; disable GIN
+      // globally so callers like ncclSymkInitOnce can fall back to non-GIN for NET-only jobs.
+      WARN("GIN connect: a rank has no usable NIC (check PCI domains and NCCL_GIN_NCONNECTIONS); disabling GIN");
+      comm->globalGinSupport = NCCL_GIN_CONNECTION_NONE;
       ret = ncclInvalidUsage;
       goto fail;
     }

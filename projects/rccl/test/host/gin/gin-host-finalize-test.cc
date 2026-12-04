@@ -59,6 +59,7 @@ static int64_t g_loadParam(const char*, int64_t deftVal) { return deftVal; }
 static int g_localGinDevCount = 2;
 static int g_allGatherNRanks = 1;
 static int g_peerGinCommCount = 2;
+static int g_lastSentGinCommCount = -1;
 
 int64_t ncclParamGinType() { return NCCL_GIN_TYPE_NONE; }
 
@@ -74,6 +75,7 @@ ncclResult_t bootstrapAllGather(void*, void* allData, int size) {
   g_allGatherCalls++;
   if (size == static_cast<int>(sizeof(int))) {
     int* counts = static_cast<int*>(allData);
+    g_lastSentGinCommCount = counts[0];
     for (int r = 1; r < g_allGatherNRanks; r++) counts[r] = g_peerGinCommCount;
   }
   return ncclSuccess;
@@ -117,6 +119,7 @@ class GinHostFinalizeTest : public ::testing::Test {
     g_allGatherCalls = 0;
     g_allGatherNRanks = 1;
     g_peerGinCommCount = 2;
+    g_lastSentGinCommCount = -1;
     // Both are already value-initialized (make_unique, and `ncclComm comm_{}`);
     // do not memset either. ginState embeds std::thread / mutex / atomic, and
     // ncclComm embeds ncclRmaState, which holds a thread, mutex and condvar.
@@ -432,8 +435,10 @@ TEST_F(GinHostSplitShareTest, Anvil_PeerWithNoUsableNicRejectsAfterAllGather) {
 
   EXPECT_EQ(ncclGinConnectOnce(child_.get()), ncclInvalidUsage);
   EXPECT_EQ(g_allGatherCalls, 1);
+  EXPECT_EQ(g_lastSentGinCommCount, 2);
   EXPECT_EQ(fake_.listenCalls, 0);
   EXPECT_FALSE(childGinState()->connected);
+  EXPECT_EQ(child_->globalGinSupport, NCCL_GIN_CONNECTION_NONE);
   expectOwnerConnectionsUntouched();
 }
 
@@ -444,8 +449,10 @@ TEST_F(GinHostSplitShareTest, Anvil_LocalWithNoUsableNicRejectsAfterAllGather) {
 
   EXPECT_EQ(ncclGinConnectOnce(child_.get()), ncclInvalidUsage);
   EXPECT_EQ(g_allGatherCalls, 1);
+  EXPECT_EQ(g_lastSentGinCommCount, 0);
   EXPECT_EQ(fake_.listenCalls, 0);
   EXPECT_FALSE(childGinState()->connected);
+  EXPECT_EQ(child_->globalGinSupport, NCCL_GIN_CONNECTION_NONE);
   expectOwnerConnectionsUntouched();
 }
 

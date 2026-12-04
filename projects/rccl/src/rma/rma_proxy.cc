@@ -550,6 +550,7 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
   allCommCounts = NULL;
 
   if (rmaCommCount == 0) {
+    // [RCCL] All ranks see 0 after the count allgather when any rank's NIC is cross-domain on gfx1250.
     WARN("RMA connect: a rank selected a NIC outside its GPU's PCI domain");
     ret = ncclInvalidUsage;
     goto fail;
