@@ -339,9 +339,9 @@ static bool MayReadFdLink(int fd_dir_fd, const char* name) {
 // Reads as much of `use` for process `pid` as `what` asks, through one open
 // /proc/<pid>, so that a PID reused meanwhile fails rather than reads another
 // process. Returns 0, or the errno of the reads: ENOENT or ESRCH once the
-// process has exited or if KFD is not loaded, ENOTSUP if /proc/devices cannot
-// be read, EACCES when the caller may not read its open files, and that of the
-// stat of its fds when both statx() and fstatat() are refused.
+// process has exited or if KFD is not loaded, EACCES when the caller may not
+// read its open files, and ENOTSUP when /proc/devices cannot be read or both
+// statx() and fstatat() are refused to the caller.
 static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   // A /proc mounted with hidepid=noaccess denies another user's process with
   // EPERM, where the ptrace access check gives EACCES.
@@ -363,6 +363,12 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   }
   std::unordered_set<uint32_t> drm_minors;
   int stat_err = 0;
+  // An fd that both statx() and fstatat() refused, and whether any was read.
+  int refused_err = 0;
+  bool was_any_fd_read = false;
+  // The fds whose stat failed other than because they were closed meanwhile.
+  uint32_t unstatable = 0;
+  int unstatable_err = 0;
   while (const dirent* entry = readdir(fd_dir.get())) {
     if (entry->d_name[0] == '.') {
       continue;
@@ -370,19 +376,25 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
     FdTarget target;
     const int err = StatFdTarget(dirfd(fd_dir.get()), entry->d_name, &target);
     if (err != 0) {
-      // Where neither call may read an fd, or the caller may not read which
-      // file it is, none of the process's fds can be told apart, so the read
+      // Where the caller may not read which file an fd is either, it may read
+      // none of the process's fds (/proc's ptrace access check), so the read
       // fails rather than find no /dev/kfd. Otherwise the fd was closed
-      // meanwhile (ENOENT), or it points to a file that is not a device node,
-      // whose stat can fail, such as with EACCES on a FUSE file system the
-      // caller may not use: a device node's does not.
-      if (StatxRefused(err) ||
-          (err == EACCES && !MayReadFdLink(dirfd(fd_dir.get()), entry->d_name))) {
-        stat_err = err;
+      // meanwhile (ENOENT), or the stat of its file failed, such as with EACCES
+      // on a FUSE file system the caller may not use: a device node's does not.
+      if (err == EACCES && !MayReadFdLink(dirfd(fd_dir.get()), entry->d_name)) {
+        stat_err = EACCES;
         break;
+      }
+      if (StatxRefused(err)) {
+        refused_err = err;
+      }
+      if (err != ENOENT) {
+        ++unstatable;
+        unstatable_err = err;
       }
       continue;
     }
+    was_any_fd_read = true;
     if (!target.is_char_device) {
       continue;
     }
@@ -400,16 +412,36 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
     }
   }
   fd_dir.reset();
+  // Where no fd could be read and both calls refused one, they may be refused
+  // to this caller, as by a container's seccomp profile that predates statx()
+  // and also denies fstatat(), or by the files' own file system. A stat of /proc
+  // tells the two apart. If it is refused too, no fd of any process can be told
+  // apart, so the read fails rather than find no /dev/kfd; logged once, since
+  // every process is read the same way. Otherwise the process has no /dev/kfd
+  // open: a device node's file system does not refuse its stat.
+  if (stat_err == 0 && !was_any_fd_read && refused_err != 0) {
+    FdTarget proc_target;
+    if (StatxRefused(StatFdTarget(AT_FDCWD, ProcPathRoot(), &proc_target))) {
+      static std::atomic<bool> is_logged{false};
+      if (!is_logged.exchange(true)) {
+        std::ostringstream ss;
+        ss << __PRETTY_FUNCTION__ << " | pid " << pid
+           << ": cannot read which files its fds are: " << std::strerror(refused_err);
+        LOG_ERROR(ss);
+      }
+      stat_err = ENOTSUP;
+    }
+  }
   if (stat_err != 0) {
     close(proc_fd);
-    // A process the caller may not read, such as another user's, is no fault.
-    if (stat_err != EACCES) {
-      std::ostringstream ss;
-      ss << __PRETTY_FUNCTION__ << " | pid " << pid
-         << ": cannot read which files its fds are: " << std::strerror(stat_err);
-      LOG_ERROR(ss);
-    }
     return stat_err;
+  }
+  if (unstatable != 0) {
+    std::ostringstream ss;
+    ss << __PRETTY_FUNCTION__ << " | pid " << pid << ": " << unstatable
+       << " fds whose file cannot be stat'ed (" << std::strerror(unstatable_err)
+       << "), taken as not /dev/kfd";
+    LOG_DEBUG(ss);
   }
   const int err = use->has_kfd() && what == LocalGpuRead::kQueues
                       ? access_errno(ReadLocalQueueGpus(proc_fd, use->kfd_files, &use->queues))

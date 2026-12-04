@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -671,10 +672,20 @@ TEST(GpuUnit, PidNamespaceProcessGpusReadForOneCallerAreNotReusedForOneWhoMayNot
   EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_gpus), AMDSMI_STATUS_SUCCESS);
 }
 
+// The stat calls that RefuseStatCalls() refuses.
+enum class Refused {
+  kStatx,                 // statx()
+  kStatxAndFstatat,       // statx() and fstatat() of a path
+  kStatxAndFstatatOfFds,  // both, but only through a directory fd, as the
+                          // library stats a process's fds: not /proc itself
+};
+
 // Makes statx() fail with `err` in this process from now on, as a container's
 // seccomp profile that predates statx() does (EPERM), or a kernel without it
-// (ENOSYS). Returns false where a seccomp filter cannot be set.
-bool RefuseStatx(int err) {
+// (ENOSYS), and fstatat() of a path too as `refused` says. fstat() is spared:
+// opendir() makes it, through the same call as fstatat() since glibc 2.33.
+// Returns false where a seccomp filter cannot be set.
+bool RefuseStatCalls(int err, Refused refused) {
 #if defined(__x86_64__)
   constexpr uint32_t kArch = AUDIT_ARCH_X86_64;
 #elif defined(__aarch64__)
@@ -683,13 +694,26 @@ bool RefuseStatx(int err) {
   constexpr uint32_t kArch = 0;
 #endif
   if (kArch == 0) return false;
-  // Allow every call but statx() of this architecture.
+  // Allow every call of this architecture but statx() and, unless its flags
+  // (the low word of its fourth argument) hold AT_EMPTY_PATH, as fstat()'s do,
+  // fstatat(); with kStatxAndFstatatOfFds, allow those too where the directory
+  // (the low word of the first argument) is AT_FDCWD. Where fstatat() is
+  // allowed, its number is statx()'s, which never gets that far. A jump skips
+  // as many instructions as it says: instruction 1 goes to 10 for another
+  // architecture, 3 to 7 for statx(), 4 to 10 for any other call, 6 to 10 for
+  // an fstat(), and 8 to 9 + cwd_allow_jump for a path from AT_FDCWD.
+  const uint32_t fstatat_nr = refused == Refused::kStatx ? __NR_statx : __NR_newfstatat;
+  const uint8_t cwd_allow_jump = refused == Refused::kStatxAndFstatatOfFds ? 1 : 0;
   sock_filter filter[] = {
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 1, 0, kArch},
-      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 8, kArch},
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 1, __NR_statx},
+      {BPF_JMP | BPF_JEQ | BPF_K, 3, 0, __NR_statx},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 5, fstatat_nr},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args) + 3 * sizeof(uint64_t)},
+      {BPF_JMP | BPF_JSET | BPF_K, 3, 0, AT_EMPTY_PATH},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args)},
+      {BPF_JMP | BPF_JEQ | BPF_K, cwd_allow_jump, 0, static_cast<uint32_t>(AT_FDCWD)},
       {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)},
       {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
   };
@@ -698,11 +722,12 @@ bool RefuseStatx(int err) {
          prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
 }
 
-// Runs `fn` in a forked child in which statx() fails with `err`, and returns its
-// status: AMDSMI_STATUS_NOT_SUPPORTED where the filter cannot be set, and
-// AMDSMI_STATUS_UNKNOWN_ERROR for a failure that `fn` records, which only the
-// child's stderr shows.
-amdsmi_status_t RunWithStatxRefused(int err, const std::function<amdsmi_status_t()>& fn) {
+// Runs `fn` in a forked child in which RefuseStatCalls(err, refused) has
+// taken effect, and returns its status: AMDSMI_STATUS_NOT_SUPPORTED where the
+// filter cannot be set, and AMDSMI_STATUS_UNKNOWN_ERROR for a failure that `fn`
+// records or an exception it throws, which only the child's stderr shows.
+amdsmi_status_t RunWithStatCallsRefused(int err, Refused refused,
+                                        const std::function<amdsmi_status_t()>& fn) {
   int fds[2];
   if (pipe(fds) != 0) {
     ADD_FAILURE() << "pipe() failed: " << strerror(errno);
@@ -717,9 +742,17 @@ amdsmi_status_t RunWithStatxRefused(int err, const std::function<amdsmi_status_t
   }
   if (child == 0) {
     close(fds[0]);
+    // A child that hangs ends, rather than the test program waiting for it.
+    alarm(60);
     amdsmi_status_t status = AMDSMI_STATUS_NOT_SUPPORTED;
-    if (RefuseStatx(err)) {
-      status = fn();
+    if (RefuseStatCalls(err, refused)) {
+      // An exception must not unwind into the rest of the test program here.
+      try {
+        status = fn();
+      } catch (const std::exception& e) {
+        std::cerr << "Exception in the child: " << e.what() << std::endl;
+        status = AMDSMI_STATUS_UNKNOWN_ERROR;
+      }
       if (::testing::Test::HasFailure()) status = AMDSMI_STATUS_UNKNOWN_ERROR;
     }
     const ssize_t written = write(fds[1], &status, sizeof(status));
@@ -771,9 +804,101 @@ TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesWhereStatxIsRefused) {
   // EPERM, as a seccomp profile refuses it; ENOSYS, as a kernel without it,
   // which glibc's fallback turns into EINVAL for the library's flags.
   for (const int err : {EPERM, ENOSYS}) {
-    const amdsmi_status_t status = RunWithStatxRefused(err, [&] { return read_lists(err); });
+    const amdsmi_status_t status =
+        RunWithStatCallsRefused(err, Refused::kStatx, [&] { return read_lists(err); });
     if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "statx() refused with " << strerror(err);
+  }
+}
+
+TEST(GpuUnit, PidNamespaceCallsFailWhereStatxAndFstatatAreRefused) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  WaitOutProcessListCache();
+
+  // With both statx() and fstatat() refused, no fd of any process can be told
+  // apart, so the calls fail rather than find no process on a GPU.
+  auto read_lists = [&](int err) {
+    // fstatat() of a path is refused too; fstat(), which opendir() makes, is
+    // not.
+    struct stat st{};
+    const int path_rc = fstatat(AT_FDCWD, "/dev/null", &st, 0);
+    const int path_errno = errno;
+    EXPECT_EQ(path_rc, -1);
+    EXPECT_EQ(path_errno, err);
+    const int null_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    EXPECT_EQ(fstat(null_fd, &st), 0);
+    close(null_fd);
+    uint32_t num_items = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items),
+              AMDSMI_STATUS_NOT_SUPPORTED);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_NOT_SUPPORTED);
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+              AMDSMI_STATUS_NOT_SUPPORTED);
+    amdsmi_process_info_t info{};
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kQueueAndNode, &info),
+              AMDSMI_STATUS_NOT_SUPPORTED);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  for (const int err : {EPERM, ENOSYS}) {
+    const amdsmi_status_t status =
+        RunWithStatCallsRefused(err, Refused::kStatxAndFstatat, [&] { return read_lists(err); });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Both calls refused with " << strerror(err);
+  }
+}
+
+TEST(GpuUnit, PidNamespaceListsSkipFdsWhoseFilesAloneRefuseTheStatCalls) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  WaitOutProcessListCache();
+
+  // Both calls are refused for the processes' fds but not for /proc, as by a
+  // file system that refuses them for its own files. The library takes such an
+  // fd for one that is not /dev/kfd, whose file system does not refuse them, so
+  // here no process uses a GPU, rather than the calls fail.
+  auto read_lists = [&](int err) {
+    // Refused through a directory fd, not from the working directory.
+    struct stat st{};
+    EXPECT_EQ(stat("/dev/null", &st), 0);
+    const int dev_fd = open("/dev", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const int fd_rc = fstatat(dev_fd, "null", &st, 0);
+    const int fd_errno = errno;
+    EXPECT_EQ(fd_rc, -1);
+    EXPECT_EQ(fd_errno, err);
+    close(dev_fd);
+    uint32_t num_items = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_items, 0U);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_processes, 0U);
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(gpu_count, 0U);
+    amdsmi_process_info_t info{};
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kQueueAndNode, &info),
+              AMDSMI_STATUS_NOT_FOUND);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  for (const int err : {EPERM, ENOSYS}) {
+    const amdsmi_status_t status = RunWithStatCallsRefused(err, Refused::kStatxAndFstatatOfFds,
+                                                           [&] { return read_lists(err); });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Both calls refused with " << strerror(err);
   }
 }
 
