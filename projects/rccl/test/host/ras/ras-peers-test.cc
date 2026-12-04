@@ -897,7 +897,9 @@ TEST_F(RasPeersMicrotest, HandlePeersUpdateFromNewlyDeadSenderDoesNotTouchItsFre
       }
     }
   };
-  // Hashes that differ from ours send the handler down its echo path.
+  // A deadPeersHash different from ours makes the handler merge the incoming dead peers (marking
+  // the sender dead); with the differing peersHash, the pre-fix code would then echo our state
+  // back on the freed conn.
   auto msg = MakePeersUpdate({}, {sender}, 1234, 5678);
   const rasConnection* freedConn = conn;
 
