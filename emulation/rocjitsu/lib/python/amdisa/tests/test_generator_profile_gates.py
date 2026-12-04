@@ -161,22 +161,6 @@ def _matrix_profile_for_arch(
 
 
 @pytest.fixture
-def rocjitsu_source_root() -> Path:
-    return Path(__file__).resolve().parents[4]
-
-
-@pytest.fixture
-def runtime_api_headers_include_root(rocjitsu_source_root: Path) -> Path:
-    source = Path(
-        os.environ.get(
-            'RJ_RUNTIME_API_HEADERS_SOURCE_DIR',
-            rocjitsu_source_root / '..' / '..' / 'runtimes' / 'api-headers',
-        )
-    )
-    return source.resolve() / 'include'
-
-
-@pytest.fixture
 def amdgpu_root(rocjitsu_source_root: Path) -> Path:
     return (
         rocjitsu_source_root
@@ -757,17 +741,9 @@ def test_generated_execution_helper_includes_are_scoped(
 
 
 def test_gfx1250_model_include_graph_does_not_reach_vm(
-    rocjitsu_source_root: Path,
+    rocjitsu_include_roots,
     gfx1250_generated_root: Path,
 ):
-    include_roots = (
-        rocjitsu_source_root / 'lib' / 'arith' / 'include',
-        rocjitsu_source_root / 'lib' / 'rocjitsu' / 'src',
-        rocjitsu_source_root / 'lib' / 'rocjitsu' / 'include',
-        rocjitsu_source_root / 'lib' / 'util' / 'include',
-        rocjitsu_source_root / 'lib' / 'simdojo' / 'include',
-        rocjitsu_source_root / 'lib' / 'arith' / 'include',
-    )
     model_sources = [
         path
         for path in sorted(gfx1250_generated_root.glob('*.cpp'))
@@ -795,7 +771,7 @@ def test_gfx1250_model_include_graph_does_not_reach_vm(
             resolved = next(
                 (
                     root / include
-                    for root in include_roots
+                    for root in rocjitsu_include_roots
                     if (root / include).is_file()
                 ),
                 None,
@@ -3492,8 +3468,10 @@ def test_cdna_generated_vop3_b16_i16_u16_paths_use_selected_halves(
 def test_older_f32_to_f64_conversion_uses_arithmetic(arch, amdgpu_generated_root: Path):
     text = (amdgpu_generated_root / arch / 'vop3_exec.cpp').read_text()
     body = text.split('void VCvtF64F32Vop3::execute_impl', 1)[1].split('\n}', 1)[0]
-    suffix = '_gfx9' if arch in ('cdna1', 'cdna2') else '_gfx10'
-    assert re.search(rf'\brj_arith_v_cvt_f64_f32_w64{suffix}\b', body)
+    suffix = (
+        '' if arch == 'rdna3_5' else '_gfx9' if arch in ('cdna1', 'cdna2') else '_gfx10'
+    )
+    assert re.search(r'\brj_arith_v_cvt_f64_f32_w64' + suffix + r'\b', body)
     assert 'execute_float_conversion' in body
     for field in ('inst_.abs', 'inst_.neg', 'inst_.omod', 'inst_.clamp'):
         assert field in body
@@ -4001,8 +3979,7 @@ def test_local_true16_vop3_probe_uses_scoped_dpp_binding(tmp_path):
 def test_single_isa_cdna1_sources_preprocess_with_source_includes(
     tmp_path,
     monkeypatch,
-    rocjitsu_source_root: Path,
-    runtime_api_headers_include_root: Path,
+    rocjitsu_include_roots,
 ):
     compiler = shutil.which('c++')
     if compiler is None:
@@ -4031,20 +4008,11 @@ def test_single_isa_cdna1_sources_preprocess_with_source_includes(
         assert source.count(simd_glue_include) == 1
         assert 'shared/execute_shared.h' not in source
 
-    include_roots = (
-        rocjitsu_source_root / 'lib' / 'arith' / 'include',
-        rocjitsu_source_root / 'lib' / 'rocjitsu' / 'src',
-        rocjitsu_source_root / 'lib' / 'rocjitsu' / 'include',
-        runtime_api_headers_include_root,
-        rocjitsu_source_root / 'lib' / 'util' / 'include',
-        rocjitsu_source_root / 'lib' / 'simdojo' / 'include',
-        rocjitsu_source_root / 'lib' / 'arith' / 'include',
-    )
     subprocess.run(
         [
             compiler,
             '-E',
-            *(flag for root in include_roots for flag in ('-I', str(root))),
+            *(flag for root in rocjitsu_include_roots for flag in ('-I', str(root))),
             str(generated_root / 'cdna1' / 'vop3p_exec.cpp'),
             '-o',
             os.devnull,
@@ -4056,7 +4024,7 @@ def test_single_isa_cdna1_sources_preprocess_with_source_includes(
 
 
 def test_standard_profile_addition_compiles_against_stock_operation_catalog(
-    tmp_path, rocjitsu_source_root: Path, runtime_api_headers_include_root: Path
+    tmp_path, rocjitsu_include_roots
 ):
     compiler = shutil.which('clang++') or shutil.which('c++')
     if compiler is None:
@@ -4087,20 +4055,12 @@ def test_standard_profile_addition_compiles_against_stock_operation_catalog(
     )
     assert 'set_amdgpu_operation(amdgpu::Operation::Unknown);' in body
     assert 'set_amdgpu_operation(amdgpu::Operation::V_MOV_B32);' in source.read_text()
-    include_roots = (
-        rocjitsu_source_root / 'lib' / 'rocjitsu' / 'src',
-        rocjitsu_source_root / 'lib' / 'rocjitsu' / 'include',
-        runtime_api_headers_include_root,
-        rocjitsu_source_root / 'lib' / 'arith' / 'include',
-        rocjitsu_source_root / 'lib' / 'util' / 'include',
-        rocjitsu_source_root / 'lib' / 'simdojo' / 'include',
-    )
     result = subprocess.run(
         [
             compiler,
             '-std=c++20',
             '-fsyntax-only',
-            *(flag for root in include_roots for flag in ('-I', str(root))),
+            *(flag for root in rocjitsu_include_roots for flag in ('-I', str(root))),
             str(source),
         ],
         capture_output=True,
@@ -4111,7 +4071,7 @@ def test_standard_profile_addition_compiles_against_stock_operation_catalog(
 
 
 def test_custom_identity_preprocesses_with_profile_handwritten_includes(
-    tmp_path, rocjitsu_source_root: Path, runtime_api_headers_include_root: Path
+    tmp_path, rocjitsu_include_roots
 ):
     compiler = shutil.which('c++')
     if compiler is None:
@@ -4135,16 +4095,6 @@ def test_custom_identity_preprocesses_with_profile_handwritten_includes(
     assert '#include "rocjitsu/isa/arch/amdgpu/cdna5/mma_exec.h"' in vop3p_source
     assert '#include "rocjitsu/isa/arch/amdgpu/cdna5/addr_calc.h"' in vglobal_source
 
-    include_roots = (
-        rocjitsu_source_root / 'lib' / 'arith' / 'include',
-        rocjitsu_source_root / 'lib' / 'rocjitsu' / 'src',
-        rocjitsu_source_root / 'lib' / 'rocjitsu' / 'include',
-        rocjitsu_source_root / 'lib' / 'arith' / 'include',
-        runtime_api_headers_include_root,
-        rocjitsu_source_root / 'lib' / 'arith' / 'include',
-        rocjitsu_source_root / 'lib' / 'util' / 'include',
-        rocjitsu_source_root / 'lib' / 'simdojo' / 'include',
-    )
     for source_path in (
         generated_root / 'vop3p_exec.cpp',
         generated_root / 'vglobal_exec.cpp',
@@ -4153,7 +4103,11 @@ def test_custom_identity_preprocesses_with_profile_handwritten_includes(
             [
                 compiler,
                 '-E',
-                *(flag for root in include_roots for flag in ('-I', str(root))),
+                *(
+                    flag
+                    for root in rocjitsu_include_roots
+                    for flag in ('-I', str(root))
+                ),
                 str(source_path),
                 '-o',
                 os.devnull,
@@ -10440,8 +10394,10 @@ def test_older_f32_mfma_library_controls(arch, target, m, k, batch):
 def test_older_half_narrowing_uses_arithmetic(arch, amdgpu_generated_root: Path):
     text = (amdgpu_generated_root / arch / 'vop1_exec.cpp').read_text()
     body = text.split('void VCvtF16F32Vop1::execute_impl', 1)[1].split('\n}', 1)[0]
-    suffix = '_gfx9' if arch in ('cdna1', 'cdna2') else '_gfx10'
-    assert re.search(rf'\brj_arith_v_cvt_f16_f32_w64{suffix}\b', body)
+    suffix = (
+        '' if arch == 'rdna3_5' else '_gfx9' if arch in ('cdna1', 'cdna2') else '_gfx10'
+    )
+    assert re.search(r'\brj_arith_v_cvt_f16_f32_w64' + suffix + r'\b', body)
     assert 'RJ_ARITH_FP16_OVFL' in body
     assert 'execute_v_cvt_f16_f32' not in body
 
@@ -10614,3 +10570,62 @@ def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(arch, fmt, m):
         enc_field_names={'acc_cd'},
     )
     assert f'permute_a_lane(lane, inst_.cbsz, inst_.abid, {m})' in body
+
+
+@pytest.mark.parametrize(
+    'filename,signature,expected_stem',
+    [
+        ('vop2_exec.cpp', 'void VMacF32Vop2::execute_impl(', 'rj_arith_v_mad_f32'),
+        (
+            'vop2_exec.cpp',
+            'void VMacF32Vop2::execute_modifier_impl(',
+            'rj_arith_v_mad_f32',
+        ),
+        (
+            'vop2_exec.cpp',
+            'void VMacLegacyF32Vop2::execute_impl(',
+            'rj_arith_v_mad_legacy_f32',
+        ),
+        ('vop2_exec.cpp', 'void VMadakF32Vop2::execute_impl(', 'rj_arith_v_mad_f32'),
+        ('vop2_exec.cpp', 'void VMadmkF32Vop2::execute_impl(', 'rj_arith_v_mad_f32'),
+        ('vop3_exec.cpp', 'void VMacF32Vop3::execute_impl(', 'rj_arith_v_mad_f32'),
+        (
+            'vop3_exec.cpp',
+            'void VMacLegacyF32Vop3::execute_impl(',
+            'rj_arith_v_mad_legacy_f32',
+        ),
+        ('vop3_exec.cpp', 'void VMadF32Vop3::execute_impl(', 'rj_arith_v_mad_f32'),
+        (
+            'vop3_exec.cpp',
+            'void VMadLegacyF32Vop3::execute_impl(',
+            'rj_arith_v_mad_legacy_f32',
+        ),
+    ],
+)
+def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
+    filename, signature, expected_stem
+):
+    import re
+
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+    )
+    rdna1_body = _generated_function_body(
+        (generated / 'rdna1' / filename).read_text(), signature
+    )
+    assert re.search(rf'\b{expected_stem}_w32_gfx1010\b', rdna1_body)
+    assert re.search(rf'\b{expected_stem}_w64_gfx1010\b', rdna1_body)
+    assert not re.search(rf'\b{expected_stem}_w32\b', rdna1_body)
+    assert not re.search(rf'\b{expected_stem}_w64\b', rdna1_body)
+    assert 'UnsupportedOperandValue' not in rdna1_body
+
+    if 'VMacLegacyF32' not in signature:
+        for cdna in ('cdna1', 'cdna2'):
+            cdna_body = _generated_function_body(
+                (generated / cdna / filename).read_text(), signature
+            )
+            assert re.search(rf'\b{expected_stem}_w32\b', cdna_body)
+            assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
+            assert '_gfx1010' not in cdna_body
+            assert 'UnsupportedOperandValue' in cdna_body

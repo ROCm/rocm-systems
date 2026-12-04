@@ -11,6 +11,7 @@
 #include "graphics/rounding.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_graphics.h"
+#include "rj_cpu/rj_cpu.h"
 
 namespace {
 using namespace rocjitsu::arith;
@@ -104,7 +105,7 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
     // Share native nearest-even FMA; directed guest rounding retains the imported model.
     const bool native = loose && !(flags & RJ_ARITH_FP_ROUND_MASK);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (!prepared && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (!prepared && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       for (int base = 0; base < Lanes; base += 32) {
         if (native) {
           mixed_fma_loose_x86_64_v4(half_out ? MixedFma::Low : MixedFma::Float, true,
@@ -122,7 +123,7 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (!prepared && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (!prepared && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       for (int base = 0; base < Lanes; base += 32) {
         if (native) {
           if constexpr (half_out) {

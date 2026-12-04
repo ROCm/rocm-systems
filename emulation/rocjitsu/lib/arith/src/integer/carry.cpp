@@ -8,6 +8,7 @@
 #include "common/validation.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_integer.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -45,13 +46,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d, u
                               Op == rocjitsu::arith::CarryOp::Subrev ? &source : b, input_carry);
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     *carry = rocjitsu::arith::carry_x86_64_v4<Op, WithCarry>(exec_mask, mode, d, a, b, input_carry);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     *carry = rocjitsu::arith::carry_x86_64_v3<Op, WithCarry>(exec_mask, mode, d, a, b, input_carry);
     return RJ_ARITH_SUCCESS;
   }

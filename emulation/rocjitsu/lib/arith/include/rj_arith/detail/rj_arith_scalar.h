@@ -1243,9 +1243,9 @@ int rj_arith_v_s_sqrt_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, ui
 
 // gfx1150 scalar FP inherits the existing Rocjitsu software model. Guest IEEE controls
 // NaN quieting where applicable; narrowing always quiets. MIN/MAX use legacy selection.
-// Compatibility accumulates FP status, Loose/bit_exact_best_effort may omit it. bit_exact_strict
-// and bit_exact_strict_with_fp_status are not qualified. Arithmetic/conversions accept guest
-// rounding where their destination rounds; all forms accept guest denormal controls. FP16 overflow
+// Compatibility accumulates FP status, Loose/allow-Loose may omit it. Bit-exact numeric mode 2
+// is supported; strict FP-status mode 3 is refused. Arithmetic/conversions accept guest rounding
+// where their destination rounds; all forms accept guest denormal controls. FP16 overflow
 // saturation follows MODE.
 int rj_arith_s_add_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b, uint32_t *fp_status);

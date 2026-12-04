@@ -5,6 +5,7 @@
 #include "integer/packed_u64.h"
 #include "integer/packed_u64_impl.h"
 #include "rj_arith/detail/rj_arith_integer.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Validate all instruction flags before accessing operands; all semantics share integer arithmetic.
 template <rocjitsu::arith::PackedU64 Op>
@@ -24,13 +25,13 @@ int evaluate(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const 
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     packed_u64_x86_64_v4<Op>(exec_mask, uint32_t(mode), d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     packed_u64_x86_64_v3<Op>(exec_mask, uint32_t(mode), d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }

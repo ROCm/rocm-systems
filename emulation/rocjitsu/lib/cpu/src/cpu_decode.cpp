@@ -4,12 +4,12 @@
 // Mapping captured CPUID and XCR0 state to supported x86-64 CPU levels.
 // Keeps this shared policy independent of instruction-specific register layouts.
 
-#include "common/cpu_decode.h"
-#include "rj_arith/detail/rj_arith_common.h"
+#include "cpu_decode.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
-namespace rocjitsu::arith {
+namespace rocjitsu::cpu {
 
 // Returns the highest CPU level supported by the supplied CPUID and XCR0 state.
 uint64_t decode_cpu(const CpuState &s) {
@@ -30,7 +30,7 @@ uint64_t decode_cpu(const CpuState &s) {
   if ((s.leaf1_ecx & v3_leaf1_ecx) != v3_leaf1_ecx ||
       (s.leaf7_ebx & v3_leaf7_ebx) != v3_leaf7_ebx || (s.ext1_ecx & v3_ext1_ecx) != v3_ext1_ecx ||
       (s.xcr0 & v3_xcr0) != v3_xcr0) {
-    return RJ_ARITH_CPU_BASELINE;
+    return RJ_CPU_BASELINE;
   }
 
   // CPUID(7, 0).EBX additions for x86-64-v4:
@@ -42,26 +42,26 @@ uint64_t decode_cpu(const CpuState &s) {
   constexpr uint64_t v4_xcr0 = 0xe6;
 
   if ((s.leaf7_ebx & v4_leaf7_ebx) != v4_leaf7_ebx || (s.xcr0 & v4_xcr0) != v4_xcr0) {
-    return RJ_ARITH_CPU_X86_64_V3;
+    return RJ_CPU_X86_64_V3;
   }
 
-  // CPUID(7, 0).EBX addition for rj-arith's Zen4 tier: AVX512IFMA (21).
+  // CPUID(7, 0).EBX addition for the Zen4 tier: AVX512IFMA (21).
   constexpr uint32_t zen4_leaf7_ebx = 0x00200000;
 
-  // CPUID(7, 0).ECX additions for rj-arith's Zen4 tier:
+  // CPUID(7, 0).ECX additions for the Zen4 tier:
   // AVX512VBMI (1), AVX512VBMI2 (6), GFNI (8), VAES (9), VPCLMULQDQ (10),
   // AVX512VNNI (11), AVX512BITALG (12), AVX512VPOPCNTDQ (14).
   constexpr uint32_t zen4_leaf7_ecx = 0x00005f42;
 
-  // CPUID(7, 1).EAX addition for rj-arith's Zen4 tier: AVX512BF16 (5).
+  // CPUID(7, 1).EAX addition for the Zen4 tier: AVX512BF16 (5).
   constexpr uint32_t zen4_leaf71_eax = 0x00000020;
 
   if ((s.leaf7_ebx & zen4_leaf7_ebx) != zen4_leaf7_ebx ||
       (s.leaf7_ecx & zen4_leaf7_ecx) != zen4_leaf7_ecx ||
       (s.leaf71_eax & zen4_leaf71_eax) != zen4_leaf71_eax) {
-    return RJ_ARITH_CPU_X86_64_V4;
+    return RJ_CPU_X86_64_V4;
   }
-  return RJ_ARITH_CPU_X86_64_ZEN4;
+  return RJ_CPU_X86_64_ZEN4;
 }
 
-} // namespace rocjitsu::arith
+} // namespace rocjitsu::cpu

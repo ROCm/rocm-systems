@@ -4114,9 +4114,20 @@ static ncclResult_t envConfigOverride(ncclComm_t comm) {
   return ret;
 }
 
+// [RCCL] The graph-mixing fallback, shared by ncclParseCommConfig and copyCommConfig so the two cannot drift apart.
+static void rcclGraphMixingFallback(ncclComm_t comm) {
+  if (comm->config.graphStreamOrdering == 0 && comm->config.graphUsageMode == 2) {
+    INFO(NCCL_INIT, "graphStreamOrdering=0 with graphUsageMode=2 (graph mixing) is not supported; "
+                    "falling back to graphStreamOrdering=1 for this communicator");
+    comm->config.graphStreamOrdering = 1;
+  }
+}
+
 static ncclResult_t copyCommConfig(ncclComm_t childComm, ncclComm_t parnet) {
   memcpy(&childComm->config, &parnet->config, sizeof(ncclConfig_t));
   NCCLCHECK(envConfigOverride(childComm));
+  // [RCCL] envConfigOverride can turn graphStreamOrdering back to 0, so apply ncclParseCommConfig's fallback too.
+  rcclGraphMixingFallback(childComm);
   return ncclSuccess;
 }
 
@@ -4395,11 +4406,7 @@ ncclResult_t ncclParseCommConfig(ncclComm_t comm, ncclConfig_t* config) {
   }
 
   // Warn and fall back when graphStreamOrdering=0 is combined with graphUsageMode=2 (unsupported).
-  if (comm->config.graphStreamOrdering == 0 && comm->config.graphUsageMode == 2) {
-    INFO(NCCL_INIT, "graphStreamOrdering=0 with graphUsageMode=2 (graph mixing) is not supported; "
-                    "falling back to graphStreamOrdering=1 for this communicator");
-    comm->config.graphStreamOrdering = 1;
-  }
+  rcclGraphMixingFallback(comm); // [RCCL]
 
 exit:
   return ret;
