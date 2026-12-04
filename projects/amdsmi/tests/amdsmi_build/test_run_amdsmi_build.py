@@ -23,9 +23,7 @@ from pathlib import Path
 
 def _load_module():
     here = Path(__file__).resolve().parent
-    spec = importlib.util.spec_from_file_location(
-        "run_amdsmi_build", here / "run_amdsmi_build.py"
-    )
+    spec = importlib.util.spec_from_file_location("run_amdsmi_build", here / "run_amdsmi_build.py")
     mod = importlib.util.module_from_spec(spec)
     # Register before exec: @dataclass resolves its module via sys.modules on
     # Python 3.12+, so a module loaded outside sys.modules fails to import.
@@ -230,7 +228,9 @@ class SummarizeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             results = Path(td)
             (results / "test_nic_vpd_suite.log").write_text("20 tests run, 0 failed\n")
-            (results / "test_nic_stats_suite.log").write_text("175 tests run, 1 failed\nExit code: 1\n")
+            (results / "test_nic_stats_suite.log").write_text(
+                "175 tests run, 1 failed\nExit code: 1\n"
+            )
             summary = results / "summary.md"
             n = rab.summarize_results(results, "TestOS", summary)
             text = summary.read_text()
@@ -347,8 +347,33 @@ class SummarizeTests(unittest.TestCase):
         self.assertIn("[  FAILED  ] Suite.Test0", excerpt)
         self.assertIn("detail line 5", excerpt)
 
-    def test_excerpt_with_no_context_arguments_is_unchanged(self):
-        self.assertEqual(rab._excerpt("a\nb\nc"), "```\na\nb\nc\n```")
+    def test_a_spent_budget_trims_the_far_context_of_every_failure(self):
+        log = "".join(
+            "".join(f"detail {i}.{k} " + "x" * 300 + "\n" for k in range(6))
+            + f"[  FAILED  ] Suite.Test{i}\n"
+            for i in range(100)
+        )
+        excerpt = rab._excerpt(log, re.compile(r"\[  FAILED  \]"), before=6)
+        # The line next to the failure is kept for the first failures, the farthest is not.
+        self.assertIn("detail 0.5 ", excerpt)
+        self.assertIn("detail 10.5 ", excerpt)
+        self.assertNotIn("detail 0.0 ", excerpt)
+
+    def test_the_number_of_failing_lines_shown_is_capped(self):
+        log = "".join(f"[  FAILED  ] Suite.Test{i}\n" for i in range(500))
+        excerpt = rab._excerpt(log, re.compile(r"\[  FAILED  \]"))
+        self.assertLessEqual(
+            excerpt.count("[  FAILED  ]"), rab.SUMMARY_MAX_MATCHES + rab.SUMMARY_TAIL_LINES
+        )
+        self.assertIn("lines not shown", excerpt)
+
+    def test_a_pattern_with_no_context_shows_only_the_matching_line(self):
+        log = "".join(f"noise {i}\n" for i in range(100)) + "FAIL: x\n"
+        log += "".join(f"after {i}\n" for i in range(100))
+        excerpt = rab._excerpt(log, re.compile("FAIL:"), before=0, after=0)
+        self.assertIn("FAIL: x", excerpt)
+        self.assertNotIn("noise 99", excerpt)
+        self.assertNotIn("after 0\n", excerpt)
 
 
 if __name__ == "__main__":

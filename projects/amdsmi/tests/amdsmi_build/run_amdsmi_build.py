@@ -943,12 +943,7 @@ def verify_wheel_site_packages(cfg: "RunnerConfig") -> None:
         # instead. The runner is a disposable container, so overriding PEP 668
         # is safe here.
         install_cmd.append("--break-system-packages")
-    run_command(
-        install_cmd,
-        name="pip-install-wheel",
-        retries=1,
-        log_dir=cfg.log_dir,
-    )
+    run_command(install_cmd, name="pip-install-wheel", retries=1, log_dir=cfg.log_dir)
 
     run_command(
         ["python3", "-m", "pip", "show", "amdsmi"],
@@ -1251,15 +1246,9 @@ SUMMARY_MAX_CHARS = 20000
 
 
 def _excerpt(text: str, pattern=None, head: int = 0, before: int = 0, after: int = 0) -> str:
-    """Short, fenced view of a log: the first *head* lines, up to
-    SUMMARY_MAX_MATCHES lines matching *pattern* (the failing tests) with
-    *before* and *after* lines of context around each, and the last
-    SUMMARY_TAIL_LINES lines. The context carries where and why a test failed
-    (a gtest assertion prints above its FAILED line, a unittest traceback below
-    its FAIL line). Context is added only while the excerpt stays within
-    SUMMARY_MAX_CHARS, so a log full of failures still fits: a whole log can pass
-    GitHub's 1024k step summary limit, which drops the summary of every stage
-    after it. The full logs stay in the uploaded test-results artifact.
+    """Short, fenced view of a log, with context around the matching lines, nearest first.
+
+    A whole log can pass GitHub's 1024k step summary limit, which drops the summary.
     """
     lines = text.splitlines()
 
@@ -1275,15 +1264,26 @@ def _excerpt(text: str, pattern=None, head: int = 0, before: int = 0, after: int
             if i not in keep:
                 keep.add(i)
                 used += len(clip(lines[i])) + 1
-        for i in matches:
-            for j in range(max(0, i - before), min(len(lines), i + after + 1)):
-                if j in keep:
-                    continue
-                cost = len(clip(lines[j])) + 1
-                if used + cost > SUMMARY_MAX_CHARS:
+        # Nearest context of every match first, so a spent budget trims the far lines.
+        within_budget = True
+        for distance in range(1, max(before, after) + 1):
+            for i in matches:
+                for j, wanted in (
+                    (i - distance, distance <= before),
+                    (i + distance, distance <= after),
+                ):
+                    if not wanted or not 0 <= j < len(lines) or j in keep:
+                        continue
+                    cost = len(clip(lines[j])) + 1
+                    if used + cost > SUMMARY_MAX_CHARS:
+                        within_budget = False
+                        break
+                    keep.add(j)
+                    used += cost
+                if not within_budget:
                     break
-                keep.add(j)
-                used += cost
+            if not within_budget:
+                break
     out: List[str] = []
     last = -1
     for i in sorted(keep):
