@@ -1574,7 +1574,11 @@ TEST(evaluate_ast, evaluate_broadcast_scalar_left_operand_order)
     ASSERT_EQ(samples.size(), 8);
     const std::vector<double> values = {2, 4, 5, 8, 10, 16, 20, 32};
     for(size_t i = 0; i < samples.size(); i++)
+    {
         samples[i].counter_value = values[i];
+        // distinct, non-zero dispatch ids so a result that lost its sample's id is detected
+        samples[i].dispatch_id = 1000 + i;
+    }
 
     std::unordered_map<std::string, EvaluateAST> asts;
     for(const auto& [name, metric] : metrics)
@@ -1614,9 +1618,10 @@ TEST(evaluate_ast, evaluate_broadcast_scalar_left_operand_order)
         for(size_t i = 0; i < values.size(); i++)
         {
             EXPECT_DOUBLE_EQ(ret->at(i).counter_value, c.fn(values[i])) << c.name << " " << i;
-            // each result keeps the instance (dimension) id of its sample, also when the
-            // scalar is on the left
+            // each result keeps the instance (dimension) id and the dispatch id of its sample,
+            // also when the scalar is on the left
             EXPECT_EQ(ret->at(i).id, samples[i].id) << c.name << " " << i;
+            EXPECT_EQ(ret->at(i).dispatch_id, samples[i].dispatch_id) << c.name << " " << i;
         }
     }
 }
