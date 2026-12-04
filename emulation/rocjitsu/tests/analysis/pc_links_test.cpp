@@ -1,11 +1,16 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "dbi/global_memory_builders.h"
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/analysis/indirect_branch_discovery.h"
 #include "rocjitsu/code/analysis/pc_links.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
+#include "rocjitsu/code/builders/smem_builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 
@@ -151,6 +156,8 @@ constexpr rocjitsu::IsaFamily kGfx9 = rocjitsu::IsaFamily::Cdna4;
 constexpr uint16_t kLiteral = 255;
 constexpr uint16_t kInline0 = 128;
 constexpr uint16_t kInline4 = 132;
+constexpr uint16_t kInlineMinus1 = 193;
+constexpr uint16_t kM0 = 124;
 
 [[nodiscard]] uint32_t sop1(uint16_t op, uint16_t sdst, uint16_t ssrc0) {
   return cdna3::build_sop1(
@@ -360,6 +367,110 @@ TEST(PcLinkDiscovery, RecordsEachLiteralForm) {
     ASSERT_TRUE(link.has_value());
     EXPECT_TRUE(link->resolved);
     EXPECT_EQ(link->literals.form, test_case.form);
+  }
+}
+
+TEST(PcLinkDiscovery, RecordsADataChainLoadedThroughItsOwnPair) {
+  // LLVM's GOT and global loads overwrite the pair they read from; the chain has no other use.
+  const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(4, 4, 0, kGfx9);
+  ASSERT_TRUE(load.succeeded());
+  const DiscoveryRun run =
+      discover(kGfx9, {getpc(4), add_u32(4, kLiteral), 0x0ffc, addc_u32(5, kLiteral), 0,
+                       load.value()[0], load.value()[1], endpgm()});
+  EXPECT_TRUE(run.fixups.empty());
+  const std::span<const PcLink> links = run.links.links_for(0);
+  ASSERT_EQ(links.size(), 1u);
+  EXPECT_TRUE(links[0].resolved);
+  EXPECT_EQ(links[0].target_text_offset, 0x1000);
+  EXPECT_EQ(links[0].literals, split_add(0x08, 0x10));
+}
+
+TEST(PcLinkDiscovery, RecordsASextChainThroughAnAluWaitAndGlobalSaddr) {
+  constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Rdna4;
+  const util::FailureOr<uint32_t> get = build_s_getpc_b64(4, kArch);
+  const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, kLiteral, kArch);
+  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, kLiteral, kArch);
+  const util::FailureOr<std::vector<uint32_t>> load =
+      test::build_global_load_dword(0, 1, 4, 0, kArch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
+  ASSERT_TRUE(get.succeeded() && low.succeeded() && high.succeeded() && load.succeeded() &&
+              end.succeeded());
+  std::vector<uint32_t> words = {
+      get.value(),                                                            // 0x00
+      rdna4::build_sop1(rdna4::kSSextI32I16Sop1, {.ssrc0 = 5, .sdst = 5})[0], // 0x04
+      low.value(),                                                            // 0x08
+      0x0ffc,                                                                 // 0x0c
+      rdna4::build_sopp(rdna4::kSWaitAluSopp, {.simm16 = 0xfffe})[0],         // 0x10
+      high.value(),                                                           // 0x14
+      0,                                                                      // 0x18
+  };
+  words.insert(words.end(), load.value().begin(), load.value().end()); // 0x1c
+  words.push_back(end.value());
+  const DiscoveryRun run = discover(kArch, words);
+  const std::span<const PcLink> links = run.links.links_for(0);
+  ASSERT_EQ(links.size(), 1u);
+  EXPECT_TRUE(links[0].resolved);
+  EXPECT_EQ(links[0].target_text_offset, 0x1000);
+  EXPECT_EQ(links[0].literals, split_add(0x0c, 0x18));
+}
+
+TEST(PcLinkDiscovery, RecordsTheValueAtADirectCall) {
+  const util::FailureOr<uint32_t> call = build_s_call_b64(30, 1, kGfx9);
+  ASSERT_TRUE(call.succeeded());
+  const DiscoveryRun run = discover(kGfx9, {getpc(4), call.value(), endpgm(), setpc(30)});
+  const std::span<const PcLink> links = run.links.links_for(0);
+  ASSERT_EQ(links.size(), 1u);
+  EXPECT_EQ(links[0].target_text_offset, 0x4);
+  EXPECT_EQ(links[0].literals.form, PcLiteralForm::None);
+}
+
+TEST(PcLinkDiscovery, RecordsPairsThatModeledChainStepsKill) {
+  // The temporary delta for s[4:5] is built in s12, the low half of the other tracked pair.
+  const DiscoveryRun temporary =
+      discover(kGfx9, {getpc(12), getpc(4), sop2(2, 12, kLiteral, kInline4), 0x10, add_u32(4, 12),
+                       addc_u32(5, kInline0), endpgm()});
+  const std::span<const PcLink> overwritten = temporary.links.links_for(0);
+  ASSERT_EQ(overwritten.size(), 1u);
+  EXPECT_TRUE(overwritten[0].resolved);
+  EXPECT_EQ(overwritten[0].target_text_offset, 0x4);
+
+  // The low add on s[8:9] writes SCC before s[4:5] takes its carry.
+  const DiscoveryRun carry =
+      discover(kGfx9, {getpc(4), getpc(8), add_u32(4, kLiteral), 0x10, add_u32(8, kLiteral), 0x20,
+                       addc_u32(9, kLiteral), 0, endpgm()});
+  const std::span<const PcLink> partial = carry.links.links_for(0);
+  ASSERT_EQ(partial.size(), 1u);
+  EXPECT_FALSE(partial[0].resolved);
+}
+
+TEST(PcLinkDiscovery, RecordsAnM0RelativeReadOfAPair) {
+  // s_movrels_b64 s[8:9], s[0:1] with M0 = 4 copies the raw PC before the delta is added.
+  const DiscoveryRun run =
+      discover(kGfx9, {sop1(cdna3::kSMovB32Sop1, kM0, kInline4), getpc(4),
+                       sop1(cdna3::kSMovrelsB64Sop1, 8, 0), add_u32(4, kLiteral), 0x10,
+                       addc_u32(5, kLiteral), 0, endpgm()});
+  EXPECT_TRUE(find_link(run.links, 4, 0x8).has_value());
+  EXPECT_TRUE(find_link(run.links, 4, 0x18).has_value());
+}
+
+TEST(PcLinkDiscovery, ChainsTheLatticeCannotFinishAreUnresolved) {
+  // An inline -1 high half, and a +2 GiB delta whose high literal is not the low half's sign.
+  for (const bool inline_high : {true, false}) {
+    SCOPED_TRACE(inline_high);
+    const std::vector<uint32_t> words =
+        inline_high ? std::vector<uint32_t>{nop(),      nop(),
+                                            getpc(4),   add_u32(4, kLiteral),
+                                            0xfffffff4, addc_u32(5, kInlineMinus1),
+                                            setpc(4)}
+                    : std::vector<uint32_t>{nop(),      nop(),
+                                            getpc(4),   add_u32(4, kLiteral),
+                                            0x80000000, addc_u32(5, kLiteral),
+                                            0,          setpc(4)};
+    const DiscoveryRun run = discover(kGfx9, words);
+    EXPECT_TRUE(run.fixups.empty());
+    const std::span<const PcLink> links = run.links.links_for(0x08);
+    ASSERT_EQ(links.size(), 1u);
+    EXPECT_FALSE(links[0].resolved);
   }
 }
 

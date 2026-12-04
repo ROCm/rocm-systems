@@ -431,9 +431,10 @@ struct AnalysisContext {
   // of the setpc/swappc operands recorded here.
   std::bitset<REGISTER_SET_MAX_SGPRS> consumer_pairs;
 
-  // PC links, when the caller asked for them. They accumulate over rounds, like the fixups they
-  // describe.
+  // PC links, when the caller asked for them. Links observed at a setpc or swappc accumulate over
+  // rounds, like the fixups they describe; the others describe the current round's blocks.
   std::vector<PcLink> *consumer_links = nullptr;
+  std::vector<PcLink> *block_links = nullptr;
 };
 
 /// @brief Record that a getpc chain's pair was observed holding @p value.
@@ -626,6 +627,10 @@ private:
 /// the analysis from re-walking large regions once for every s_getpc seed.
 class BlockState {
 public:
+  /// @brief Where invalidate_written_sgprs() records the value of each pair it kills.
+  void set_link_sink(std::vector<PcLink> *links) { links_ = links; }
+  [[nodiscard]] std::vector<PcLink> *link_sink() const { return links_; }
+
   void set_builder(uint16_t pair_lo, PcValue value) {
     if (pair_lo >= kMaxTrackedSgprPair) {
       return;
@@ -725,6 +730,7 @@ private:
 
   std::array<std::optional<PcValue>, REGISTER_SET_MAX_SGPRS> builders_;
   std::vector<uint16_t> active_pairs_;
+  std::vector<PcLink> *links_ = nullptr;
   static_assert(REGISTER_SET_MAX_SGPRS <= 128, "dirty set uses two 64-bit words");
   uint64_t dirty_lo_ = 0;
   uint64_t dirty_hi_ = 0;
@@ -1002,6 +1008,16 @@ void invalidate_written_sgprs(AnalysisContext &ctx, size_t index, BlockState &st
   // processed normally.
   ensure_written_sgprs(ctx, index);
   const InstructionFacts &facts = ctx.facts[index];
+  if (state.link_sink() != nullptr) {
+    for (uint16_t pair_lo : state.active_pairs()) {
+      const PcValue *value = state.builder(pair_lo);
+      if (value != nullptr && (!protected_pair || pair_lo != *protected_pair) &&
+          (facts.written_sgprs.test(pair_lo) || facts.written_sgprs.test(pair_lo + 1) ||
+           (facts.writes_scc && value->pending_high_carry))) {
+        note_link(state.link_sink(), *value);
+      }
+    }
+  }
   facts.written_sgprs.for_each([&](uint16_t sgpr) { state.invalidate_half(sgpr, protected_pair); });
   if (facts.writes_scc) {
     const std::vector<uint16_t> pairs = state.active_pairs();
@@ -2052,6 +2068,37 @@ void emit_fixups_for_values(const AnalysisContext &ctx, size_t inst_index, uint1
   }
 }
 
+/// @brief Record the value of each tracked pair an instruction the lattice does not model reads.
+///
+/// @details FLAT and GLOBAL `saddr` appear only in implicit_uses(). An M0-relative source can name
+/// any SGPR, so it reads every tracked pair.
+void note_unmodeled_reads(const AnalysisContext &ctx, size_t index, const BlockState &state) {
+  const Instruction &inst = *ctx.insts[index];
+  const bool reads_any_sgpr = (inst.flags() & RELATIVE_SGPR_SOURCE) != 0;
+  RegisterSet implicit_reads;
+  inst.implicit_uses(implicit_reads);
+  for (uint16_t pair_lo : state.active_pairs()) {
+    const PcValue *value = state.builder(pair_lo);
+    if (value == nullptr) {
+      continue;
+    }
+    bool reads =
+        reads_any_sgpr || implicit_reads.intersects(RegisterRef{RegClass::SGPR, pair_lo, 2});
+    for (int i = 0; i < inst.num_src_operands() && !reads; ++i) {
+      const Operand *operand = inst.src_operand(i);
+      const std::optional<RegisterRef> ref =
+          operand != nullptr && inst.tracks_explicit_source(static_cast<uint8_t>(i))
+              ? operand->to_register_ref()
+              : std::nullopt;
+      reads = ref && ref->cls == RegClass::SGPR && ref->index <= pair_lo + 1 &&
+              ref->index + ref->width > pair_lo;
+    }
+    if (reads) {
+      note_link(ctx.block_links, *value);
+    }
+  }
+}
+
 void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBlock> &blocks,
                 std::vector<PendingConsumer> &pending_consumers,
                 std::vector<IndirectCallFixup> &recovered, FixupIndex &recovered_index,
@@ -2065,6 +2112,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
   // through an unmodeled in-block write.
   AnalysisBlock &block = blocks[block_index];
   BlockState state;
+  state.set_link_sink(ctx.block_links);
 
   // Publish every still-live builder's current value. Called only where the
   // tracked pairs are about to stop being tracked, so the published value is
@@ -2084,6 +2132,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
   const auto note_live_pc_builders = [&] {
     for (uint16_t pair_lo : state.active_pairs()) {
       if (const PcValue *value = state.builder(pair_lo)) {
+        note_link(ctx.block_links, *value);
         publish_or_poison(pair_lo, *value);
       }
     }
@@ -2109,6 +2158,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
       // to a VGPR lane, rebuild -- would leave a poisoned record behind for the first pointer and
       // defeat any whole-scope or whole-object claim that every code address is relocated.
       if (const PcValue *replaced = state.builder(pair_lo)) {
+        note_link(ctx.block_links, *replaced);
         publish_or_poison(pair_lo, *replaced);
       }
       seed_pc_builder(pc_builders, inst.src_loc(), pair_lo);
@@ -2199,6 +2249,9 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
     // tracked pair kills that pair; every write to an otherwise-pristine pair
     // marks it dirty so a later consumer cannot incorrectly fall back to
     // predecessor facts.
+    if (ctx.block_links != nullptr) {
+      note_unmodeled_reads(ctx, index, state);
+    }
     invalidate_written_sgprs(ctx, index, state);
   }
 
@@ -3999,8 +4052,10 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
   FixupIndex recovered_index;
   AnalysisContext ctx = build_context(insts, text, arch, target);
   std::vector<PcLink> consumer_links;
+  std::vector<PcLink> block_links;
   if (links != nullptr) {
     ctx.consumer_links = &consumer_links;
+    ctx.block_links = &block_links;
   }
   std::vector<uint64_t> sorted_extra_leaders(extra_leaders.begin(), extra_leaders.end());
   std::ranges::sort(sorted_extra_leaders);
@@ -4022,6 +4077,8 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
 
   PcAddressBuilderMap round_builders;
   for (size_t iteration = 0; iteration < kMaxIndirectDiscoveryIterations; ++iteration) {
+    // Like the builders, block links describe the final round's CFG only.
+    block_links.clear();
     add_recovered_leaders(leaders, recovered);
 
     std::vector<AnalysisBlock> blocks = build_analysis_blocks(ctx, leaders);
@@ -4096,7 +4153,8 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
     std::ranges::sort(*pc_builders, {}, &PcAddressBuilder::source_getpc_offset);
   }
   if (links != nullptr) {
-    *links = PcLinkTable(std::move(consumer_links));
+    block_links.insert(block_links.end(), consumer_links.begin(), consumer_links.end());
+    *links = PcLinkTable(std::move(block_links));
   }
 
   std::ranges::sort(recovered, {}, &IndirectCallFixup::source_call_offset);
@@ -4148,6 +4206,19 @@ std::vector<IndirectCallFixup> discover_indirect_branch_edges(
         analysis_root_offsets, target, nullptr);
     assert(unfiltered.empty() && "indirect-recovery prefilter skipped a fixup-producing consumer");
 #endif
+    // The section's getpcs still have uses. Run the pass for its links alone; it recovers no fixup
+    // here, and pc_builders stays empty as above.
+    const bool has_getpc =
+        links != nullptr && std::ranges::any_of(insts, [](const Instruction *inst) {
+          const amdgpu::Operation operation = inst->amdgpu_operation();
+          return operation == amdgpu::Operation::S_GETPC_B64 ||
+                 operation == amdgpu::Operation::S_GET_PC_I64;
+        });
+    if (has_getpc) {
+      (void)discover_indirect_branch_edges_unfiltered(insts, text, arch, extra_leaders,
+                                                      entry_policy, nullptr, extra_split_points,
+                                                      analysis_root_offsets, target, links);
+    }
     return {};
   }
 
