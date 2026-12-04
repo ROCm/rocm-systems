@@ -90,6 +90,12 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   could lower the state (for example from `Finalized` back to `Active`). The transition is
   now an atomic compare-and-swap. `push()` also no longer changes the state when recording
   the previous state in the history throws (for example `std::bad_alloc`).
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` silently replacing options given together
+  with `--preset` (for example `-C/--cpu-events`, `--cpu`, `-E`, `--flat-profile`, and
+  `--output-format`) with the preset's values. Options now override the preset wherever
+  `--preset` appears on the command line.
+- Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
+  already set in the calling environment.
 
 ## ROCm Systems Profiler 1.10.0 for ROCm 10.2 (unreleased)
 
