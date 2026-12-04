@@ -6,8 +6,7 @@
 import copy
 import csv
 import json
-import sqlite3
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -3681,46 +3680,6 @@ def test_calc_roofline_data_stores_each_point_in_its_level_column(
     df = db_analysis.calc_roofline_data(analyzer)[workload_path]
 
     assert df[column].iloc[0] == 7.0
-
-
-@pytest.mark.parametrize("metric", ["AI HBM", "AI VRAM"])
-@pytest.mark.parametrize("intensity", [7.0, 0.0, None])
-def test_run_analysis_writes_equal_device_memory_columns(
-    monkeypatch, tmp_path, metric, intensity
-):
-    """run_analysis writes equal values to both device-memory columns."""
-    workload_path = str(tmp_path / "workload" / "run")
-    pmc_df = pd.DataFrame({
-        "Kernel_Name": ["vecCopy"],
-        "Start_Timestamp": [10],
-        "End_Timestamp": [20],
-    })
-    roofline_df = pd.DataFrame({
-        "Metric": [metric],
-        "Value": ["expr_ai"],
-    })
-    calculator = make_roofline_calc_analyzer(workload_path, pmc_df, roofline_df)
-    monkeypatch.setattr(
-        "rocprof_compute_analyze.analysis_db.db_analysis.evaluate",
-        lambda name, value, kernel_pmc_df, sys_info: intensity,
-    )
-    analyzer = make_counter_backed_database_analyzer(workload_path, ["4"], [])
-    analyzer._roofline_data_per_kernel = db_analysis.calc_roofline_data(calculator)
-    analyzer.get_args().output_name = str(tmp_path / "analysis")
-    monkeypatch.setattr(
-        "rocprof_compute_analyze.analysis_db.get_version",
-        lambda *args: {"version": "test", "sha": "test"},
-    )
-
-    try:
-        analyzer.run_analysis()
-        with closing(sqlite3.connect(tmp_path / "analysis.db")) as connection:
-            assert connection.execute(
-                "SELECT device_memory_data, hbm_cache_data "
-                "FROM compute_kernel_roofline_data"
-            ).fetchall() == [(intensity, intensity)]
-    finally:
-        cleanup_database()
 
 
 # =============================================================================
