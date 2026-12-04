@@ -1215,27 +1215,6 @@ bool refresh_adopted_process_grid_child(AdoptedProcessGridChild &child) {
   return true;
 }
 
-std::vector<pid_t> collect_direct_children(pid_t parent_pid) {
-  std::vector<pid_t> children;
-  std::error_code ec;
-  const std::filesystem::directory_options options =
-      std::filesystem::directory_options::skip_permission_denied;
-  std::filesystem::directory_iterator it("/proc", options, ec);
-  if (ec)
-    return children;
-
-  const std::filesystem::directory_iterator end;
-  for (; it != end; it.increment(ec)) {
-    if (ec)
-      return children;
-
-    const std::optional<ProcStat> stat = read_proc_stat(*it);
-    if (stat && stat->ppid == parent_pid)
-      children.push_back(stat->pid);
-  }
-  return children;
-}
-
 bool process_grid_has_live_work(const std::vector<ProcessGridRank> &ranks,
                                 const std::vector<AdoptedProcessGridChild> &adopted_children) {
   return std::ranges::any_of(ranks,
@@ -1251,6 +1230,12 @@ void signal_process_grid_rank(ProcessGridRank &rank, int signal) {
     return;
   if (kill(-rank.pgid, signal) != 0 && errno == ESRCH)
     rank.group_present = false;
+}
+
+void forward_process_grid_signal(std::vector<ProcessGridRank> &ranks, int signal) {
+  refresh_process_grid_groups(ranks);
+  for (ProcessGridRank &rank : ranks)
+    signal_process_grid_rank(rank, signal);
 }
 
 void begin_process_grid_rank_cleanup_at(ProcessGridRank &rank, int signal,
@@ -1346,8 +1331,7 @@ ProcessGridRank *find_adopted_process_grid_child_owner(std::vector<ProcessGridRa
 }
 
 void adopt_process_grid_children(const std::vector<ProcessGridRank> &ranks,
-                                 std::vector<AdoptedProcessGridChild> &adopted_children,
-                                 const std::vector<pid_t> &excluded_children) {
+                                 std::vector<AdoptedProcessGridChild> &adopted_children) {
   std::error_code ec;
   const std::filesystem::directory_options options =
       std::filesystem::directory_options::skip_permission_denied;
@@ -1363,8 +1347,6 @@ void adopt_process_grid_children(const std::vector<ProcessGridRank> &ranks,
 
     const std::optional<ProcStat> stat = read_proc_stat(*it);
     if (!stat || stat->ppid != launcher_pid)
-      continue;
-    if (std::ranges::find(excluded_children, stat->pid) != excluded_children.end())
       continue;
     if (std::ranges::any_of(ranks, [&](const ProcessGridRank &rank) {
           return rank.leader_running && rank.pid == stat->pid;
@@ -1497,9 +1479,8 @@ bool reap_process_grid_children(std::vector<ProcessGridRank> &ranks,
   }
 }
 
-int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &shutdown_signals,
-                          const std::vector<pid_t> &excluded_children, int initial_exit_code = 0,
-                          int initial_shutdown_signal = 0) {
+int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &control_signals,
+                          int initial_exit_code = 0, int initial_shutdown_signal = 0) {
   int exit_code = initial_exit_code;
   bool terminating = false;
   int termination_signal = SIGTERM;
@@ -1523,7 +1504,7 @@ int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &sh
       begin_termination(SIGTERM);
 
     start_finished_rank_cleanup(ranks);
-    adopt_process_grid_children(ranks, adopted_children, excluded_children);
+    adopt_process_grid_children(ranks, adopted_children);
     start_adopted_process_grid_child_cleanup(ranks, adopted_children, terminating,
                                              termination_signal, termination_started_at);
     refresh_process_grid_groups(ranks);
@@ -1533,8 +1514,12 @@ int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &sh
       break;
 
     const timespec timeout{.tv_sec = 0, .tv_nsec = kProcessGridPollTimeoutMs * 1'000'000L};
-    const int signal = sigtimedwait(&shutdown_signals, nullptr, &timeout);
+    const int signal = sigtimedwait(&control_signals, nullptr, &timeout);
     if (signal == SIGCHLD) {
+      continue;
+    }
+    if (signal == SIGUSR1 || signal == SIGUSR2) {
+      forward_process_grid_signal(ranks, signal);
       continue;
     }
     if (signal == SIGINT || signal == SIGTERM) {
@@ -1574,6 +1559,147 @@ bool configure_process_grid_stdin(bool inherit_stdin) {
   return true;
 }
 
+sigset_t process_grid_control_signals() {
+  sigset_t control_signals;
+  sigemptyset(&control_signals);
+  sigaddset(&control_signals, SIGINT);
+  sigaddset(&control_signals, SIGTERM);
+  sigaddset(&control_signals, SIGUSR1);
+  sigaddset(&control_signals, SIGUSR2);
+  sigaddset(&control_signals, SIGCHLD);
+  return control_signals;
+}
+
+int run_process_grid_supervisor(char *const app_argv[],
+                                rocjitsu::launcher::LaunchEnvironment &environment,
+                                const ProcessGrid &grid, uint16_t head_port,
+                                const sigset_t &rank_signal_mask,
+                                const struct sigaction &rank_sigchld_action) {
+  int previous_subreaper = 0;
+  bool changed_subreaper = false;
+  if (prctl(PR_GET_CHILD_SUBREAPER, &previous_subreaper) != 0) {
+    std::cerr << std::format("rocjitsu: prctl(PR_GET_CHILD_SUBREAPER) failed: {}\n",
+                             strerror(errno));
+    return 1;
+  }
+  if (previous_subreaper == 0) {
+    if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0) {
+      std::cerr << std::format("rocjitsu: prctl(PR_SET_CHILD_SUBREAPER) failed: {}\n",
+                               strerror(errno));
+      return 1;
+    }
+    changed_subreaper = true;
+  }
+
+  sigset_t control_signals = process_grid_control_signals();
+
+  sigset_t supervisor_previous_signals;
+  if (sigprocmask(SIG_BLOCK, &control_signals, &supervisor_previous_signals) != 0) {
+    std::cerr << std::format("rocjitsu: failed to block process-grid signals: {}\n",
+                             strerror(errno));
+    if (changed_subreaper)
+      prctl(PR_SET_CHILD_SUBREAPER, 0);
+    return 1;
+  }
+
+  auto restore_launcher_state = [&]() {
+    sigprocmask(SIG_SETMASK, &supervisor_previous_signals, nullptr);
+    if (changed_subreaper)
+      prctl(PR_SET_CHILD_SUBREAPER, 0);
+  };
+
+  const pid_t launcher_pid = getpid();
+  const bool inherit_stdin = grid.world_size() == 1 && !isatty(STDIN_FILENO);
+  std::vector<ProcessGridRank> children;
+  std::vector<AdoptedProcessGridChild> adopted_children;
+  children.reserve(grid.world_size());
+  for (uint32_t node_rank = 0; node_rank < grid.num_nodes; ++node_rank) {
+    for (uint32_t local_rank = 0; local_rank < grid.nproc_per_node; ++local_rank) {
+      apply_process_grid_environment(environment, grid, node_rank, local_rank, head_port);
+      pid_t child = fork();
+      if (child < 0) {
+        std::cerr << std::format("rocjitsu: fork failed: {}\n", strerror(errno));
+        const int exit_code =
+            wait_for_process_grid(std::move(children), control_signals, 1, SIGTERM);
+        restore_launcher_state();
+        return exit_code;
+      }
+      if (child == 0) {
+        sigaction(SIGCHLD, &rank_sigchld_action, nullptr);
+        if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0) {
+          std::cerr << std::format("rocjitsu: prctl(PR_SET_PDEATHSIG) failed: {}\n",
+                                   strerror(errno));
+          _exit(127);
+        }
+        if (getppid() != launcher_pid)
+          _exit(128 + SIGTERM);
+        if (setpgid(0, 0) != 0) {
+          std::cerr << std::format("rocjitsu: setpgid failed: {}\n", strerror(errno));
+          _exit(127);
+        }
+        sigprocmask(SIG_SETMASK, &rank_signal_mask, nullptr);
+        if (!configure_process_grid_stdin(inherit_stdin))
+          _exit(127);
+        rocjitsu::launcher::execvp_with_environment(app_argv[0], app_argv, environment);
+        std::cerr << std::format("rocjitsu: execvp failed: {}\n", strerror(errno));
+        _exit(127);
+      }
+      const int setpgid_result = setpgid(child, child);
+      if (setpgid_result != 0 && errno != EACCES && errno != ESRCH) {
+        std::cerr << std::format("rocjitsu: setpgid failed: {}\n", strerror(errno));
+        kill(child, SIGTERM);
+        children.push_back(
+            ProcessGridRank{.pid = child,
+                            .pgid = child,
+                            .global_rank = node_rank * grid.nproc_per_node + local_rank});
+        const int exit_code =
+            wait_for_process_grid(std::move(children), control_signals, 1, SIGTERM);
+        restore_launcher_state();
+        return exit_code;
+      }
+      children.push_back(
+          ProcessGridRank{.pid = child,
+                          .pgid = child,
+                          .global_rank = node_rank * grid.nproc_per_node + local_rank});
+
+      const timespec no_wait{.tv_sec = 0, .tv_nsec = 0};
+      const int pending_signal = sigtimedwait(&control_signals, nullptr, &no_wait);
+      if (pending_signal == SIGCHLD) {
+        int exit_code = 0;
+        if (reap_process_grid_children(children, adopted_children, exit_code)) {
+          exit_code =
+              wait_for_process_grid(std::move(children), control_signals, exit_code, SIGTERM);
+          restore_launcher_state();
+          return exit_code;
+        }
+        start_finished_rank_cleanup(children);
+        refresh_process_grid_groups(children);
+        continue;
+      }
+      if (pending_signal == SIGUSR1 || pending_signal == SIGUSR2) {
+        forward_process_grid_signal(children, pending_signal);
+        continue;
+      }
+      if (pending_signal == SIGINT || pending_signal == SIGTERM) {
+        const int exit_code = wait_for_process_grid(std::move(children), control_signals,
+                                                    128 + pending_signal, pending_signal);
+        restore_launcher_state();
+        return exit_code;
+      }
+      if (pending_signal < 0 && errno != EAGAIN && errno != EINTR) {
+        std::cerr << std::format("rocjitsu: sigtimedwait failed: {}\n", strerror(errno));
+        const int exit_code =
+            wait_for_process_grid(std::move(children), control_signals, 1, SIGTERM);
+        restore_launcher_state();
+        return exit_code;
+      }
+    }
+  }
+  const int exit_code = wait_for_process_grid(std::move(children), control_signals);
+  restore_launcher_state();
+  return exit_code;
+}
+
 int launch_process_grid(char *const app_argv[], rocjitsu::launcher::LaunchEnvironment &environment,
                         const ProcessGrid &grid, uint16_t head_port) {
   struct sigaction previous_sigchld {};
@@ -1596,38 +1722,11 @@ int launch_process_grid(char *const app_argv[], rocjitsu::launcher::LaunchEnviro
     }
   }
 
-  int previous_subreaper = 0;
-  bool changed_subreaper = false;
-  if (prctl(PR_GET_CHILD_SUBREAPER, &previous_subreaper) != 0) {
-    std::cerr << std::format("rocjitsu: prctl(PR_GET_CHILD_SUBREAPER) failed: {}\n",
-                             strerror(errno));
-    if (reset_sigchld)
-      sigaction(SIGCHLD, &previous_sigchld, nullptr);
-    return 1;
-  }
-  if (previous_subreaper == 0) {
-    if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0) {
-      std::cerr << std::format("rocjitsu: prctl(PR_SET_CHILD_SUBREAPER) failed: {}\n",
-                               strerror(errno));
-      if (reset_sigchld)
-        sigaction(SIGCHLD, &previous_sigchld, nullptr);
-      return 1;
-    }
-    changed_subreaper = true;
-  }
-
-  sigset_t shutdown_signals;
-  sigemptyset(&shutdown_signals);
-  sigaddset(&shutdown_signals, SIGINT);
-  sigaddset(&shutdown_signals, SIGTERM);
-  sigaddset(&shutdown_signals, SIGCHLD);
-
+  sigset_t control_signals = process_grid_control_signals();
   sigset_t previous_signals;
-  if (sigprocmask(SIG_BLOCK, &shutdown_signals, &previous_signals) != 0) {
+  if (sigprocmask(SIG_BLOCK, &control_signals, &previous_signals) != 0) {
     std::cerr << std::format("rocjitsu: failed to block process-grid signals: {}\n",
                              strerror(errno));
-    if (changed_subreaper)
-      prctl(PR_SET_CHILD_SUBREAPER, 0);
     if (reset_sigchld)
       sigaction(SIGCHLD, &previous_sigchld, nullptr);
     return 1;
@@ -1635,99 +1734,65 @@ int launch_process_grid(char *const app_argv[], rocjitsu::launcher::LaunchEnviro
 
   auto restore_launcher_state = [&]() {
     sigprocmask(SIG_SETMASK, &previous_signals, nullptr);
-    if (changed_subreaper)
-      prctl(PR_SET_CHILD_SUBREAPER, 0);
     if (reset_sigchld)
       sigaction(SIGCHLD, &previous_sigchld, nullptr);
   };
 
   const pid_t launcher_pid = getpid();
-  const std::vector<pid_t> inherited_children = collect_direct_children(launcher_pid);
-  const bool inherit_stdin = grid.world_size() == 1 && !isatty(STDIN_FILENO);
-  std::vector<ProcessGridRank> children;
-  std::vector<AdoptedProcessGridChild> adopted_children;
-  children.reserve(grid.world_size());
-  for (uint32_t node_rank = 0; node_rank < grid.num_nodes; ++node_rank) {
-    for (uint32_t local_rank = 0; local_rank < grid.nproc_per_node; ++local_rank) {
-      apply_process_grid_environment(environment, grid, node_rank, local_rank, head_port);
-      pid_t child = fork();
-      if (child < 0) {
-        std::cerr << std::format("rocjitsu: fork failed: {}\n", strerror(errno));
-        const int exit_code = wait_for_process_grid(std::move(children), shutdown_signals,
-                                                    inherited_children, 1, SIGTERM);
-        restore_launcher_state();
-        return exit_code;
-      }
-      if (child == 0) {
-        sigaction(SIGCHLD, &previous_sigchld, nullptr);
-        if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0) {
-          std::cerr << std::format("rocjitsu: prctl(PR_SET_PDEATHSIG) failed: {}\n",
-                                   strerror(errno));
-          _exit(127);
-        }
-        if (getppid() != launcher_pid)
-          _exit(128 + SIGTERM);
-        if (setpgid(0, 0) != 0) {
-          std::cerr << std::format("rocjitsu: setpgid failed: {}\n", strerror(errno));
-          _exit(127);
-        }
-        sigprocmask(SIG_SETMASK, &previous_signals, nullptr);
-        if (!configure_process_grid_stdin(inherit_stdin))
-          _exit(127);
-        rocjitsu::launcher::execvp_with_environment(app_argv[0], app_argv, environment);
-        std::cerr << std::format("rocjitsu: execvp failed: {}\n", strerror(errno));
-        _exit(127);
-      }
-      const int setpgid_result = setpgid(child, child);
-      if (setpgid_result != 0 && errno != EACCES && errno != ESRCH) {
-        std::cerr << std::format("rocjitsu: setpgid failed: {}\n", strerror(errno));
-        kill(child, SIGTERM);
-        children.push_back(
-            ProcessGridRank{.pid = child,
-                            .pgid = child,
-                            .global_rank = node_rank * grid.nproc_per_node + local_rank});
-        const int exit_code = wait_for_process_grid(std::move(children), shutdown_signals,
-                                                    inherited_children, 1, SIGTERM);
-        restore_launcher_state();
-        return exit_code;
-      }
-      children.push_back(
-          ProcessGridRank{.pid = child,
-                          .pgid = child,
-                          .global_rank = node_rank * grid.nproc_per_node + local_rank});
+  // Keep the subreaper in a fresh child so children inherited across exec remain
+  // outside process-grid cleanup.
+  const pid_t supervisor = fork();
+  if (supervisor < 0) {
+    std::cerr << std::format("rocjitsu: fork failed: {}\n", strerror(errno));
+    restore_launcher_state();
+    return 1;
+  }
 
-      const timespec no_wait{.tv_sec = 0, .tv_nsec = 0};
-      const int pending_signal = sigtimedwait(&shutdown_signals, nullptr, &no_wait);
-      if (pending_signal == SIGCHLD) {
-        int exit_code = 0;
-        if (reap_process_grid_children(children, adopted_children, exit_code)) {
-          exit_code = wait_for_process_grid(std::move(children), shutdown_signals,
-                                            inherited_children, exit_code, SIGTERM);
-          restore_launcher_state();
-          return exit_code;
-        }
-        start_finished_rank_cleanup(children);
-        refresh_process_grid_groups(children);
+  if (supervisor == 0) {
+    if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0) {
+      std::cerr << std::format("rocjitsu: prctl(PR_SET_PDEATHSIG) failed: {}\n", strerror(errno));
+      _exit(127);
+    }
+    if (getppid() != launcher_pid)
+      _exit(128 + SIGTERM);
+    const int exit_code = run_process_grid_supervisor(app_argv, environment, grid, head_port,
+                                                      previous_signals, previous_sigchld);
+    _exit(exit_code);
+  }
+
+  int exit_code = 1;
+  for (;;) {
+    int status = 0;
+    const pid_t done = waitpid(supervisor, &status, WNOHANG);
+    if (done == supervisor) {
+      exit_code = child_status_to_exit_code(status);
+      break;
+    }
+    if (done < 0) {
+      if (errno == EINTR)
         continue;
+      std::cerr << std::format("rocjitsu: waitpid failed: {}\n", strerror(errno));
+      break;
+    }
+
+    const timespec timeout{.tv_sec = 0, .tv_nsec = kProcessGridPollTimeoutMs * 1'000'000L};
+    const int signal = sigtimedwait(&control_signals, nullptr, &timeout);
+    if (signal == SIGCHLD)
+      continue;
+    if (signal == SIGINT || signal == SIGTERM || signal == SIGUSR1 || signal == SIGUSR2) {
+      if (kill(supervisor, signal) != 0 && errno != ESRCH) {
+        std::cerr << std::format("rocjitsu: failed to signal process-grid supervisor: {}\n",
+                                 strerror(errno));
+        kill(supervisor, SIGTERM);
       }
-      if (pending_signal == SIGINT || pending_signal == SIGTERM) {
-        const int exit_code =
-            wait_for_process_grid(std::move(children), shutdown_signals, inherited_children,
-                                  128 + pending_signal, pending_signal);
-        restore_launcher_state();
-        return exit_code;
-      }
-      if (pending_signal < 0 && errno != EAGAIN && errno != EINTR) {
-        std::cerr << std::format("rocjitsu: sigtimedwait failed: {}\n", strerror(errno));
-        const int exit_code = wait_for_process_grid(std::move(children), shutdown_signals,
-                                                    inherited_children, 1, SIGTERM);
-        restore_launcher_state();
-        return exit_code;
-      }
+      continue;
+    }
+    if (signal < 0 && errno != EAGAIN && errno != EINTR) {
+      std::cerr << std::format("rocjitsu: sigtimedwait failed: {}\n", strerror(errno));
+      kill(supervisor, SIGTERM);
     }
   }
-  const int exit_code =
-      wait_for_process_grid(std::move(children), shutdown_signals, inherited_children);
+
   restore_launcher_state();
   return exit_code;
 }

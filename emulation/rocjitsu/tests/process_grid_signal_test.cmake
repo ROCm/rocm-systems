@@ -354,6 +354,159 @@ if(NOT "${_subreaper_result}" STREQUAL "0")
     )
 endif()
 
+set(_notify_dir "${TEST_OUTPUT_DIR}/notify")
+file(MAKE_DIRECTORY "${_notify_dir}")
+set(_notify_rank_script "${_notify_dir}/rank.py")
+file(
+    WRITE "${_notify_rank_script}"
+    [=[
+import os
+import signal
+import sys
+import time
+
+out = os.environ["RJ_GRID_OUT"]
+rank = os.environ["RANK"]
+received = set()
+
+
+def record(name, value):
+    with open(os.path.join(out, name), "w", encoding="utf-8") as handle:
+        handle.write(f"{value}\n")
+
+
+def handle_notification(signum, _frame):
+    received.add(signum)
+    name = "usr1" if signum == signal.SIGUSR1 else "usr2"
+    with open(os.path.join(out, f"{name}-{rank}"), "a", encoding="utf-8") as handle:
+        handle.write(f"{signum}\n")
+
+
+signal.signal(signal.SIGUSR1, handle_notification)
+signal.signal(signal.SIGUSR2, handle_notification)
+record(f"notify-ready-{rank}", os.getpid())
+
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline:
+    if signal.SIGUSR1 in received and signal.SIGUSR2 in received:
+        record(f"notify-done-{rank}", os.getpid())
+        sys.exit(0)
+    time.sleep(0.05)
+
+record(f"notify-timeout-{rank}", os.getpid())
+sys.exit(72)
+]=]
+)
+
+set(_notify_driver "${_notify_dir}/driver.py")
+file(
+    WRITE "${_notify_driver}"
+    [=[
+import os
+import signal
+import subprocess
+import sys
+import time
+
+out = os.environ["RJ_GRID_OUT"]
+runtime = os.environ["ROCJITSU_RUNTIME_DIR"]
+
+
+def wait_for(name):
+    path = os.path.join(out, name)
+    for _ in range(100):
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+launcher_out = open(os.path.join(out, "notify-launcher.out"), "w", encoding="utf-8")
+launcher_err = open(os.path.join(out, "notify-launcher.err"), "w", encoding="utf-8")
+cmd = [
+    os.environ["RJ_EXECUTABLE"],
+    "--profile",
+    "mi350x",
+    "--num-nodes",
+    "1",
+    "--nproc-per-node",
+    "2",
+    "--env",
+    f"RJ_GRID_OUT={out}",
+    "--",
+    os.environ["PYTHON_EXECUTABLE"],
+    os.environ["RJ_RANK_SCRIPT"],
+]
+proc = subprocess.Popen(
+    cmd,
+    stdout=launcher_out,
+    stderr=launcher_err,
+    env={**os.environ, "ROCJITSU_RUNTIME_DIR": runtime},
+)
+
+try:
+    if not wait_for("notify-ready-0") or not wait_for("notify-ready-1"):
+        print("notification ranks did not install handlers", file=sys.stderr)
+        sys.exit(20)
+
+    os.kill(proc.pid, signal.SIGUSR1)
+    time.sleep(0.2)
+    os.kill(proc.pid, signal.SIGUSR2)
+    try:
+        status = proc.wait(timeout=12)
+    except subprocess.TimeoutExpired:
+        print("launcher did not finish after forwarded notifications", file=sys.stderr)
+        proc.kill()
+        proc.wait(timeout=5)
+        sys.exit(21)
+
+    if status != 0:
+        print(f"launcher exited with {status}, expected 0", file=sys.stderr)
+        sys.exit(22)
+
+    missing = []
+    for rank in (0, 1):
+        for name in ("usr1", "usr2", "notify-done"):
+            path = os.path.join(out, f"{name}-{rank}")
+            if not os.path.exists(path) or os.path.getsize(path) == 0:
+                missing.append(f"{name}-{rank}")
+    if missing:
+        print(f"missing notification records: {missing}", file=sys.stderr)
+        sys.exit(23)
+finally:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    launcher_out.close()
+    launcher_err.close()
+]=]
+)
+
+execute_process(
+    COMMAND
+        "${CMAKE_COMMAND}" -E env
+        "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/notify"
+        "RJ_EXECUTABLE=${TEST_EXECUTABLE}" "RJ_GRID_OUT=${_notify_dir}"
+        "RJ_RANK_SCRIPT=${_notify_rank_script}"
+        "PYTHON_EXECUTABLE=${PYTHON_EXECUTABLE}" "${PYTHON_EXECUTABLE}"
+        "${_notify_driver}"
+    RESULT_VARIABLE _notify_result
+    OUTPUT_VARIABLE _notify_stdout
+    ERROR_VARIABLE _notify_stderr
+    TIMEOUT 25
+)
+
+if(NOT "${_notify_result}" STREQUAL "0")
+    message(
+        FATAL_ERROR
+        "process-grid notification signal test failed with ${_notify_result}\nstdout:\n${_notify_stdout}\nstderr:\n${_notify_stderr}"
+    )
+endif()
+
 set(_late_detach_dir "${TEST_OUTPUT_DIR}/late-detach")
 file(MAKE_DIRECTORY "${_late_detach_dir}")
 set(_late_detach_rank_script "${_late_detach_dir}/rank.py")
@@ -375,29 +528,36 @@ def record(name, value):
 
 
 if rank == "0":
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     parent = os.getpid()
     child = os.fork()
     if child == 0:
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        record("late-worker", os.getpid())
-        while os.getppid() == parent:
-            time.sleep(0.05)
-        record("late-adopted", os.getppid())
-        for _ in range(100):
-            if os.path.exists(os.path.join(out, "late-detach-now")):
-                break
-            time.sleep(0.05)
-        else:
-            record("late-no-detach", os.getppid())
-            sys.exit(71)
-        os.setsid()
-        record("late-detached", os.getpgrp())
-        while True:
-            time.sleep(1)
+        worker_parent = os.getpid()
+        worker = os.fork()
+        if worker == 0:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            record("late-worker", os.getpid())
+            while os.getppid() == worker_parent:
+                time.sleep(0.05)
+            record("late-adopted", os.getppid())
+            for _ in range(100):
+                if os.path.exists(os.path.join(out, "late-detach-now")):
+                    break
+                time.sleep(0.05)
+            else:
+                record("late-no-detach", os.getppid())
+                sys.exit(71)
+            os.setsid()
+            record("late-detached", os.getpgrp())
+            while True:
+                time.sleep(1)
+        os._exit(0)
 
     record("late-rank-0", parent)
-    sys.exit(0)
+    while True:
+        time.sleep(1)
 
 record("late-rank-1", os.getpid())
 while True:
@@ -459,12 +619,16 @@ proc = subprocess.Popen(
     env={**os.environ, "ROCJITSU_RUNTIME_DIR": runtime},
 )
 
+rank0_pid = None
+rank1_pid = None
 worker_pid = None
 try:
-    if not wait_for("late-worker") or not wait_for("late-adopted") or not wait_for("late-rank-1"):
+    if not wait_for("late-worker") or not wait_for("late-adopted") or not wait_for("late-rank-0") or not wait_for("late-rank-1"):
         print("late-detach worker was not adopted before cancellation", file=sys.stderr)
         sys.exit(10)
 
+    rank0_pid = read_pid(os.path.join(out, "late-rank-0"))
+    rank1_pid = read_pid(os.path.join(out, "late-rank-1"))
     worker_pid = read_pid(os.path.join(out, "late-worker"))
     time.sleep(0.5)
     open(os.path.join(out, "late-detach-now"), "w", encoding="utf-8").close()
@@ -503,11 +667,12 @@ finally:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
-    if worker_pid is not None:
-        try:
-            os.kill(worker_pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    for pid in (worker_pid, rank0_pid, rank1_pid):
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     launcher_out.close()
     launcher_err.close()
 ]=]
