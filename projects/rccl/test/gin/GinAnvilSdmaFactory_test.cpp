@@ -11,6 +11,7 @@
 // Validation tests (null args, bad ranks) run on any machine; queue creation
 // tests skip via GTEST_SKIP when probe() fails (no GPU or SDMA unavailable).
 
+#include "gin/gin_anvil_queue_plan.h"
 #include "gin/gin_anvil_sdma_factory.h"
 #include "sdma/anvil.hpp"
 
@@ -20,9 +21,17 @@
 #include <hip/hip_runtime.h>
 #include <hsa/hsa_ext_amd.h>
 
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 // Stubs: gin_anvil_sdma_factory.cc uses WARN() which references these.
@@ -41,35 +50,102 @@ using RcclUnitTesting::ScopedEnv;
 
 namespace {
 
+// Once armed, the next hipGetDeviceCount runs g_onDeviceCount. With Anvil already initialized, the
+// only such call in gin_anvil_sdma_create sits between its placement snapshot and its plan.
+std::atomic<bool> g_onDeviceCountArmed{false};
+std::function<void()> g_onDeviceCount;
+
+}  // namespace
+
+extern "C" hipError_t hipGetDeviceCount(int* count) {
+  using Fn = hipError_t (*)(int*);
+  static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipGetDeviceCount"));
+  const hipError_t err = real(count);
+  if (g_onDeviceCountArmed.exchange(false)) g_onDeviceCount();
+  return err;
+}
+
+namespace {
+
 int mockAllgatherFail(void*, void*, size_t) { return -1; }
 
 // Mock allgather callbacks receive nRanks via the context pointer (cast to
-// intptr_t). bytes_per_rank is the per-rank element size (sizeof(int)),
-// not the total buffer size — nRanks cannot be derived from it.
+// intptr_t). bytes_per_rank is the per-rank element size
+// (sizeof(gin_anvil_sdma_peer_t)), not the total buffer size — nRanks cannot be
+// derived from it.
+
+constexpr uint64_t kHostA = 0xA0A0;
+
+// The record the factory filled in before calling allgather.
+const gin_anvil_sdma_peer_t* ownRecord(const gin_anvil_sdma_peer_t* peers, int nRanks) {
+  for (int i = 0; i < nRanks; ++i) {
+    if (peers[i].device_id >= 0) return &peers[i];
+  }
+  return nullptr;
+}
 
 int mockAllgatherLeaveInvalidPeer(void* ctx, void* buf, size_t) {
   const int nRanks = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
-  auto* devs = static_cast<int*>(buf);
+  auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
   for (int i = 0; i < nRanks; ++i) {
-    if (i == 1) devs[i] = -1;
+    if (i == 1) peers[i].device_id = -1;
   }
   return 0;
 }
 
 int mockAllgatherFillDevices(void* ctx, void* buf, size_t) {
   const int nRanks = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
-  auto* devs = static_cast<int*>(buf);
+  auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
+  const gin_anvil_sdma_peer_t* self = ownRecord(peers, nRanks);
+  const uint64_t host = self ? self->host_id : 0;
   for (int i = 0; i < nRanks; ++i) {
-    if (devs[i] < 0) devs[i] = i;
+    if (peers[i].device_id < 0) peers[i] = gin_anvil_sdma_peer_t{i, 0, host};
+  }
+  return 0;
+}
+
+// Every other rank sits on another host and reports g_remoteDevice, an ordinal on
+// its own host that need not exist here.
+int g_remoteDevice = 0;
+int mockAllgatherRemoteHost(void* ctx, void* buf, size_t) {
+  const int nRanks = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
+  auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
+  const gin_anvil_sdma_peer_t* self = ownRecord(peers, nRanks);
+  const uint64_t host = self ? self->host_id : 0;
+  for (int i = 0; i < nRanks; ++i) {
+    if (peers[i].device_id < 0) peers[i] = gin_anvil_sdma_peer_t{g_remoteDevice, 0, host + 1};
+  }
+  return 0;
+}
+
+// Rank i (other than the caller) reports g_peerTable[i]: an ordinal and an offset added to the
+// caller's host id, so an offset of 0 is a peer on this host.
+struct PeerSpec {
+  int device;
+  uint64_t hostOffset;
+};
+std::vector<PeerSpec> g_peerTable;
+int mockAllgatherPeerTable(void* ctx, void* buf, size_t) {
+  const int nRanks = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
+  auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
+  const gin_anvil_sdma_peer_t* self = ownRecord(peers, nRanks);
+  const uint64_t host = self ? self->host_id : 0;
+  for (int i = 0; i < nRanks; ++i) {
+    if (peers[i].device_id < 0) {
+      const PeerSpec& s = g_peerTable[static_cast<size_t>(i)];
+      peers[i] = gin_anvil_sdma_peer_t{s.device, 0, host + s.hostOffset};
+    }
   }
   return 0;
 }
 
 int mockAllgatherDevice0AtRank1(void* ctx, void* buf, size_t) {
   const int nRanks = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
-  auto* devices = static_cast<int*>(buf);
+  auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
+  const gin_anvil_sdma_peer_t* self = ownRecord(peers, nRanks);
+  const uint64_t host = self ? self->host_id : 0;
   for (int rank = 0; rank < nRanks; ++rank) {
-    if (devices[rank] < 0) devices[rank] = rank == 0 ? 1 : rank;
+    if (peers[rank].device_id < 0) peers[rank] = gin_anvil_sdma_peer_t{rank == 0 ? 1 : rank, 0, host};
   }
   return 0;
 }
@@ -83,9 +159,9 @@ struct CreateOut {
 void* mockCtx(int nRanks) { return reinterpret_cast<void*>(static_cast<intptr_t>(nRanks)); }
 
 int tryCreate(int nRanks, int myRank, int deviceId, int (*allgather)(void*, void*, size_t),
-              int num_channels, CreateOut* out) {
-  return gin_anvil_sdma_create(nRanks, myRank, deviceId, allgather, mockCtx(nRanks), num_channels,
-                               &out->handle, &out->gpu_handles, &out->sdma_dirty);
+              int num_channels, CreateOut* out, int remoteHostsOk = 0) {
+  return gin_anvil_sdma_create(nRanks, myRank, deviceId, kHostA, remoteHostsOk, allgather, mockCtx(nRanks),
+                               num_channels, &out->handle, &out->gpu_handles, &out->sdma_dirty);
 }
 
 void destroyOut(CreateOut* out) {
@@ -114,6 +190,13 @@ bool hasXgmiPeerAccess(int peer) {
   return linkStatus == hipSuccess && linkType == HSA_AMD_LINK_INFO_TYPE_XGMI;
 }
 
+// Whether this GPU's SDMA engines fit two remote queue sets beside the self queue. With fewer, two
+// remote GPUs correctly share one set (see Create_RemoteGpusShareQueuesPastTheEngineCount).
+bool twoRemoteQueueSetsFit() {
+  return ginAnvilRemoteQueueSets(/*localQueueSets=*/1, /*remoteGpus=*/2, /*numChannels=*/1,
+                                 sdma_anvil::anvil.sdmaEngineCount()) >= 2;
+}
+
 class GinAnvilSdmaFactoryTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -122,6 +205,10 @@ class GinAnvilSdmaFactoryTest : public ::testing::Test {
     if (err == hipErrorNoDevice || ndev < 1) return;
     ASSERT_EQ(err, hipSuccess);
     ASSERT_EQ(hipSetDevice(0), hipSuccess);
+    // Queues outlive each case in the process-global singleton. Past the engine count remote GPUs
+    // share queues, so on a GPU with few engines (6 per MI450 DPX partition) queues left by earlier
+    // cases would decide whether a new remote GPU gets a queue of its own.
+    sdma_anvil::anvil.disconnect();
   }
 };
 
@@ -140,16 +227,16 @@ TEST_F(GinAnvilSdmaFactoryTest, Probe_ReturnsZeroOrOne) {
 // F2: null / invalid output and rank arguments.
 TEST_F(GinAnvilSdmaFactoryTest, Create_NullOutParams) {
   CreateOut out{};
-  EXPECT_EQ(gin_anvil_sdma_create(1, 0, 0, mockAllgatherFillDevices, mockCtx(1), 1,
+  EXPECT_EQ(gin_anvil_sdma_create(1, 0, 0, kHostA, 0, mockAllgatherFillDevices, mockCtx(1), 1,
                                   nullptr, &out.gpu_handles, &out.sdma_dirty),
             -1);
-  EXPECT_EQ(gin_anvil_sdma_create(1, 0, 0, mockAllgatherFillDevices, mockCtx(1), 1, &out.handle,
+  EXPECT_EQ(gin_anvil_sdma_create(1, 0, 0, kHostA, 0, mockAllgatherFillDevices, mockCtx(1), 1, &out.handle,
                                   nullptr, &out.sdma_dirty),
             -1);
-  EXPECT_EQ(gin_anvil_sdma_create(1, 0, 0, mockAllgatherFillDevices, mockCtx(1), 1, &out.handle,
+  EXPECT_EQ(gin_anvil_sdma_create(1, 0, 0, kHostA, 0, mockAllgatherFillDevices, mockCtx(1), 1, &out.handle,
                                   &out.gpu_handles, nullptr),
             -1);
-  EXPECT_EQ(gin_anvil_sdma_create(1, 0, 0, nullptr, mockCtx(1), 1, &out.handle, &out.gpu_handles,
+  EXPECT_EQ(gin_anvil_sdma_create(1, 0, 0, kHostA, 0, nullptr, mockCtx(1), 1, &out.handle, &out.gpu_handles,
                                   &out.sdma_dirty),
             -1);
 }
@@ -276,6 +363,202 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_MultiChannel) {
   destroyOut(&out);
 }
 
+namespace {
+std::vector<void*> queueHandles(const CreateOut& out, int nRanks) {
+  std::vector<void*> handles(static_cast<size_t>(nRanks), nullptr);
+  EXPECT_EQ(hipMemcpy(handles.data(), out.gpu_handles, handles.size() * sizeof(void*), hipMemcpyDeviceToHost),
+            hipSuccess);
+  return handles;
+}
+}  // namespace
+
+// In an MI450 fabric pod, a peer on another host reports an ordinal from its own
+// host, which may not exist here or may equal this rank's own. Either way it gets
+// a queue of its own: a queue is an in-order ring, and sharing this rank's would
+// serialize its copies behind the self copies.
+TEST_F(GinAnvilSdmaFactoryTest, Create_RemoteHostPeerGetsItsOwnQueue) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  int ndev = 0;
+  ASSERT_EQ(hipGetDeviceCount(&ndev), hipSuccess);
+  for (int ordinal : {0, ndev + 1}) {
+    SCOPED_TRACE("remote ordinal " + std::to_string(ordinal));
+    g_remoteDevice = ordinal;
+    CreateOut out{};
+    ASSERT_EQ(tryCreate(2, 0, 0, mockAllgatherRemoteHost, 1, &out, /*remoteHostsOk=*/1), 0);
+    EXPECT_EQ(gin_anvil_sdma_get_n_ranks(out.handle), 2);
+    const std::vector<void*> h = queueHandles(out, 2);
+    EXPECT_NE(h[0], nullptr);
+    EXPECT_NE(h[1], nullptr);
+    EXPECT_NE(h[1], h[0]);
+    destroyOut(&out);
+  }
+}
+
+// The 2P8G case: a peer on this host and a peer on another host with the same
+// ordinal must not share a queue.
+TEST_F(GinAnvilSdmaFactoryTest, Create_LocalAndRemotePeerWithTheSameOrdinalGetSeparateQueues) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  int ndev = 0;
+  ASSERT_EQ(hipGetDeviceCount(&ndev), hipSuccess);
+  if (ndev < 2) GTEST_SKIP() << "needs a second local GPU for the same-host peer";
+  g_peerTable = {{0, 0}, {1, 0}, {1, 0x10}};
+
+  CreateOut out{};
+  ASSERT_EQ(tryCreate(3, 0, 0, mockAllgatherPeerTable, 1, &out, /*remoteHostsOk=*/1), 0);
+  const std::vector<void*> h = queueHandles(out, 3);
+  EXPECT_NE(h[1], nullptr);
+  EXPECT_NE(h[2], nullptr);
+  EXPECT_NE(h[2], h[1]);
+  EXPECT_NE(h[2], h[0]);
+  destroyOut(&out);
+}
+
+TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeersOnDifferentHostsWithTheSameOrdinalGetSeparateQueues) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  if (!twoRemoteQueueSetsFit()) GTEST_SKIP() << "too few SDMA engines for two remote queue sets";
+  g_peerTable = {{0, 0}, {1, 0x20}, {1, 0x21}};
+
+  CreateOut out{};
+  ASSERT_EQ(tryCreate(3, 0, 0, mockAllgatherPeerTable, 1, &out, /*remoteHostsOk=*/1), 0);
+  const std::vector<void*> h = queueHandles(out, 3);
+  EXPECT_NE(h[1], nullptr);
+  EXPECT_NE(h[2], nullptr);
+  EXPECT_NE(h[2], h[1]);
+  destroyOut(&out);
+}
+
+// Two GPUs on the same remote host: the key must name the GPU as well as the host.
+TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeersOnTheSameHostWithDifferentOrdinalsGetSeparateQueues) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  if (!twoRemoteQueueSetsFit()) GTEST_SKIP() << "too few SDMA engines for two remote queue sets";
+  g_peerTable = {{0, 0}, {0, 0x40}, {1, 0x40}};
+
+  CreateOut out{};
+  ASSERT_EQ(tryCreate(3, 0, 0, mockAllgatherPeerTable, 1, &out, /*remoteHostsOk=*/1), 0);
+  const std::vector<void*> h = queueHandles(out, 3);
+  EXPECT_NE(h[1], nullptr);
+  EXPECT_NE(h[2], nullptr);
+  EXPECT_NE(h[2], h[1]);
+  destroyOut(&out);
+}
+
+// Queues live in the process-global Anvil singleton and a later communicator
+// reuses them, so a second create must not take more queues for the same peer.
+TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueReusedByLaterCreate) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  g_peerTable = {{0, 0}, {3, 0x30}};
+
+  const uint32_t before = sdma_anvil::anvil.queuesUsed();
+  CreateOut first{};
+  ASSERT_EQ(tryCreate(2, 0, 0, mockAllgatherPeerTable, 1, &first, /*remoteHostsOk=*/1), 0);
+  const uint32_t afterFirst = sdma_anvil::anvil.queuesUsed();
+  EXPECT_GT(afterFirst, before);
+  CreateOut second{};
+  ASSERT_EQ(tryCreate(2, 0, 0, mockAllgatherPeerTable, 1, &second, /*remoteHostsOk=*/1), 0);
+  EXPECT_EQ(sdma_anvil::anvil.queuesUsed(), afterFirst);
+  EXPECT_EQ(queueHandles(second, 2)[1], queueHandles(first, 2)[1]);
+  destroyOut(&first);
+  destroyOut(&second);
+}
+
+// A process driving two local GPUs in a pod: each reaches the same remote GPU
+// through a queue on its own SDMA engines, so the second must not reuse the first's.
+TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueIsPerLocalDevice) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  int ndev = 0;
+  ASSERT_EQ(hipGetDeviceCount(&ndev), hipSuccess);
+  if (ndev < 2) GTEST_SKIP() << "needs two local GPUs";
+  g_peerTable = {{0, 0}, {3, 0x50}};
+
+  CreateOut onDev0{};
+  ASSERT_EQ(tryCreate(2, 0, 0, mockAllgatherPeerTable, 1, &onDev0, /*remoteHostsOk=*/1), 0);
+  const uint32_t afterDev0 = sdma_anvil::anvil.queuesUsed();
+  CreateOut onDev1{};
+  ASSERT_EQ(tryCreate(2, 0, 1, mockAllgatherPeerTable, 1, &onDev1, /*remoteHostsOk=*/1), 0);
+  EXPECT_GT(sdma_anvil::anvil.queuesUsed(), afterDev0);
+  const void* remoteFromDev1 = queueHandles(onDev1, 2)[1];
+  EXPECT_NE(remoteFromDev1, nullptr);
+  EXPECT_NE(remoteFromDev1, queueHandles(onDev0, 2)[1]);
+  destroyOut(&onDev0);
+  destroyOut(&onDev1);
+}
+
+// rocSHMEM's anvil_engine_map_gtest pins the engine-choice helpers; these pin
+// that connect and connectRemotePeer feed them this process's live queue load. Earlier cases leave
+// queues on the singleton, so the expected engine is computed from the load seen
+// just before each connect rather than assumed.
+TEST(AnvilEngineChoice, RemotePeerQueueGoesOnTheLeastLoadedUsableEngine) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  auto& anvil = sdma_anvil::anvil;
+  const uint64_t keys[] = {0xE5C0000000000001ull, 0xE5C0000000000002ull};
+  // The second connect's expected engine includes the first's queue in its load.
+  for (uint64_t key : keys) {
+    ASSERT_EQ(anvil.getRemotePeerQueue(key, 0), nullptr);
+    const int expected = sdma_anvil::leastLoadedUsableEngine(anvil.queuesPerEngine());
+    ASSERT_TRUE(anvil.connectRemotePeer(/*srcDeviceId=*/0, key, /*numChannels=*/1));
+    const sdma_anvil::SdmaQueue* q = anvil.getRemotePeerQueue(key, 0);
+    ASSERT_NE(q, nullptr);
+    EXPECT_EQ(q->engineId() % 2, 0u);
+    EXPECT_EQ(static_cast<int>(q->engineId()), expected);
+  }
+  for (uint64_t key : keys) anvil.disconnectRemotePeer(key);
+}
+
+TEST(AnvilEngineChoice, LocalPeerQueuesGoOnTheLeastLoadedPreferredEngine) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  int ndev = 0;
+  ASSERT_EQ(hipGetDeviceCount(&ndev), hipSuccess);
+  auto& anvil = sdma_anvil::anvil;
+  if (ndev < 3) GTEST_SKIP() << "needs two local GPUs besides device 0";
+  const std::vector<int> dsts = {1, 2};
+  for (int d : dsts) {
+    anvil.disconnectDevice(d);
+    ASSERT_EQ(anvil.getSdmaQueue(0, d, 0), nullptr);
+  }
+
+  int checked = 0;
+  for (int d : dsts) {
+    SCOPED_TRACE("0 -> " + std::to_string(d));
+    const std::vector<uint32_t> load = anvil.queuesPerEngine();
+    sdma_anvil::EnablePeerAccess(0, d);
+    ASSERT_TRUE(anvil.connect(0, d, /*numChannels=*/1));
+    const sdma_anvil::SdmaQueue* q = anvil.getSdmaQueue(0, d, 0);
+    ASSERT_NE(q, nullptr);
+    const sdma_anvil::EngineSelection& sel = q->selection();
+    if (!sel.usedPreferred) continue;  // HSA gave no mask; the OAM map chose
+    EXPECT_EQ(static_cast<int>(q->engineId()), sdma_anvil::leastLoadedPreferredEngine(sel.preferredMask, load))
+        << "mask=0x" << std::hex << sel.preferredMask;
+    ++checked;
+  }
+  for (int d : dsts) anvil.disconnectDevice(d);
+  if (checked == 0) GTEST_SKIP() << "HSA reported no preferred engine for these pairs";
+}
+
+// Outside a fabric pod (MI300, MI350, or MI450 without one) SDMA cannot reach
+// another host, so a remote peer fails creation rather than aliasing a local GPU.
+TEST_F(GinAnvilSdmaFactoryTest, Create_RemoteHostPeerRejectedOutsidePod) {
+  g_remoteDevice = 0;
+  CreateOut out{};
+  EXPECT_EQ(tryCreate(2, 0, 0, mockAllgatherRemoteHost, 1, &out, /*remoteHostsOk=*/0), -1);
+  EXPECT_EQ(out.handle, nullptr);
+}
+
 // F10b: multi-rank create. The device table is pe-major (local_pe * numChannels + c) and
 // peers sharing a device share one queue (the connect loop skips an existing queue).
 TEST_F(GinAnvilSdmaFactoryTest, Create_MultiRankTable_SameDevice) {
@@ -285,9 +568,11 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_MultiRankTable_SameDevice) {
 
   auto allOnDevice0 = [](void* ctx, void* buf, size_t) -> int {
     const int nRanks = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
-    auto* devs = static_cast<int*>(buf);
+    auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
+    const gin_anvil_sdma_peer_t* self = ownRecord(peers, nRanks);
+    const uint64_t host = self ? self->host_id : 0;
     for (int i = 0; i < nRanks; ++i) {
-      if (devs[i] < 0) devs[i] = 0;
+      if (peers[i].device_id < 0) peers[i] = gin_anvil_sdma_peer_t{0, 0, host};
     }
     return 0;
   };
@@ -527,4 +812,179 @@ TEST_F(GinAnvilSdmaFactoryTest, SpreadChannels_EnvAtoi) {
     EXPECT_EQ(gin_anvil_sdma_get_channel_stride(out.handle), 0);
     destroyOut(&out);
   }
+}
+
+// The 4P16G case on one GPU: one remote GPU per SDMA engine plus the self queue would put two busy
+// fabric queues on one engine, which runs far slower than one queue carrying both peers. The remote
+// GPUs then spread over the engines left after the self queue. Later communicators over the same
+// GPUs, in another rank order or one GPU at a time, take no more queues. Starts and ends with no queues,
+// because earlier cases leave remote queues on the process-global singleton and those count
+// against the engines too.
+TEST_F(GinAnvilSdmaFactoryTest, Create_RemoteGpusShareQueuesPastTheEngineCount) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  const int engines = static_cast<int>(sdma_anvil::anvil.sdmaEngineCount());
+  if (engines < 2) GTEST_SKIP() << "SDMA engine count unknown or too small to share (" << engines << ")";
+  sdma_anvil::anvil.disconnect();
+
+  const int nRanks = engines + 1;
+  g_peerTable.assign(static_cast<size_t>(nRanks), PeerSpec{0, 0});
+  for (int i = 1; i < nRanks; ++i) g_peerTable[static_cast<size_t>(i)] = PeerSpec{i - 1, 0x60};
+
+  CreateOut out{};
+  ASSERT_EQ(tryCreate(nRanks, 0, 0, mockAllgatherPeerTable, 1, &out, /*remoteHostsOk=*/1), 0);
+  const uint32_t queuesAfterFirst = sdma_anvil::anvil.queuesUsed();
+  const std::vector<void*> h = queueHandles(out, nRanks);
+  std::vector<void*> remote;
+  for (int i = 1; i < nRanks; ++i) {
+    ASSERT_NE(h[static_cast<size_t>(i)], nullptr) << "rank " << i;
+    EXPECT_NE(h[static_cast<size_t>(i)], h[0]) << "rank " << i;
+    if (std::find(remote.begin(), remote.end(), h[static_cast<size_t>(i)]) == remote.end()) {
+      remote.push_back(h[static_cast<size_t>(i)]);
+    }
+  }
+  EXPECT_EQ(static_cast<int>(remote.size()), engines - 1);
+
+  // The same remote GPUs in reverse rank order, then each GPU on the shared queue alone. Planned
+  // afresh, a lone GPU would get a set of its own; only the recorded placement keeps the one that
+  // does not own the queue on it.
+  std::vector<PeerSpec> reversed = g_peerTable;
+  std::reverse(reversed.begin() + 1, reversed.end());
+  std::vector<std::vector<PeerSpec>> tables = {reversed};
+  for (int i = 1; i < nRanks; ++i) {
+    if (std::count(h.begin() + 1, h.end(), h[static_cast<size_t>(i)]) > 1) {
+      tables.push_back({g_peerTable[0], g_peerTable[static_cast<size_t>(i)]});
+    }
+  }
+  ASSERT_EQ(tables.size(), 3u) << "expected exactly two remote GPUs on one queue";
+  for (const std::vector<PeerSpec>& table : tables) {
+    SCOPED_TRACE(table.size() == reversed.size() ? std::string("reversed")
+                                                 : "alone: device " + std::to_string(table[1].device));
+    g_peerTable = table;
+    const int n = static_cast<int>(table.size());
+    CreateOut later{};
+    ASSERT_EQ(tryCreate(n, 0, 0, mockAllgatherPeerTable, 1, &later, /*remoteHostsOk=*/1), 0);
+    EXPECT_EQ(sdma_anvil::anvil.queuesUsed(), queuesAfterFirst);
+    const std::vector<void*> lh = queueHandles(later, n);
+    for (int i = 1; i < n; ++i) {
+      const int firstRank = table[static_cast<size_t>(i)].device + 1;
+      EXPECT_EQ(lh[static_cast<size_t>(i)], h[static_cast<size_t>(firstRank)]) << "rank " << i;
+    }
+    destroyOut(&later);
+  }
+  destroyOut(&out);
+  sdma_anvil::anvil.disconnect();
+}
+
+namespace {
+
+// Rank i (other than the caller) reports table[i], like mockAllgatherPeerTable, for creates that
+// run at the same time and so cannot share g_peerTable.
+struct PeerTableCtx {
+  std::vector<PeerSpec> table;
+};
+int mockAllgatherPeerTableCtx(void* ctx, void* buf, size_t) {
+  const std::vector<PeerSpec>& table = static_cast<const PeerTableCtx*>(ctx)->table;
+  const int nRanks = static_cast<int>(table.size());
+  auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
+  const gin_anvil_sdma_peer_t* self = ownRecord(peers, nRanks);
+  const uint64_t host = self ? self->host_id : 0;
+  for (int i = 0; i < nRanks; ++i) {
+    const PeerSpec& s = table[static_cast<size_t>(i)];
+    if (peers[i].device_id < 0) peers[i] = gin_anvil_sdma_peer_t{s.device, 0, host + s.hostOffset};
+  }
+  return 0;
+}
+
+int createFromTable(const PeerTableCtx& ctx, CreateOut* out) {
+  return gin_anvil_sdma_create(static_cast<int>(ctx.table.size()), 0, 0, kHostA, /*remote_hosts_ok=*/1,
+                               mockAllgatherPeerTableCtx, const_cast<PeerTableCtx*>(&ctx), 1, &out->handle,
+                               &out->gpu_handles, &out->sdma_dirty);
+}
+
+// A table of this GPU plus one remote GPU per engine on host offset hostOffset.
+PeerTableCtx remoteGpuPerEngine(int engines, uint64_t hostOffset) {
+  PeerTableCtx ctx;
+  ctx.table.assign(1, PeerSpec{0, 0});
+  for (int d = 0; d < engines; ++d) ctx.table.push_back(PeerSpec{d, hostOffset});
+  return ctx;
+}
+
+}  // namespace
+
+// Two creates on this GPU overlap: the second starts while the first is between its placement
+// snapshot and its commit. The second must still plan around the first's remote GPUs, and both
+// placements must survive, or a later communicator gives those GPUs queues past the engine count.
+TEST_F(GinAnvilSdmaFactoryTest, Create_OverlappingCreatesKeepEachOthersPlacements) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  const int engines = static_cast<int>(sdma_anvil::anvil.sdmaEngineCount());
+  if (engines < 2) GTEST_SKIP() << "SDMA engine count unknown or too small to share (" << engines << ")";
+  sdma_anvil::anvil.disconnect();
+
+  const PeerTableCtx first = remoteGpuPerEngine(engines, 0x60);
+  const PeerTableCtx second = remoteGpuPerEngine(engines, 0x70);
+  CreateOut outFirst{}, outSecond{};
+  std::future<int> secondDone;
+  g_onDeviceCount = [&]() {
+    secondDone = std::async(std::launch::async, [&]() { return createFromTable(second, &outSecond); });
+    // Long enough for the second create to finish if nothing holds it back.
+    secondDone.wait_for(std::chrono::seconds(1));
+  };
+  g_onDeviceCountArmed = true;
+  ASSERT_EQ(createFromTable(first, &outFirst), 0);
+  EXPECT_FALSE(g_onDeviceCountArmed.load()) << "the first create never reached its plan";
+  ASSERT_TRUE(secondDone.valid());
+  ASSERT_EQ(secondDone.get(), 0);
+  g_onDeviceCount = nullptr;
+
+  // The self queue and one set per engine left; the second create's GPUs share those sets.
+  EXPECT_EQ(sdma_anvil::anvil.queuesUsed(), static_cast<uint32_t>(engines));
+
+  PeerTableCtx both = first;
+  both.table.insert(both.table.end(), second.table.begin() + 1, second.table.end());
+  CreateOut later{};
+  ASSERT_EQ(createFromTable(both, &later), 0);
+  EXPECT_EQ(sdma_anvil::anvil.queuesUsed(), static_cast<uint32_t>(engines)) << "a placement was lost";
+
+  destroyOut(&later);
+  destroyOut(&outSecond);
+  destroyOut(&outFirst);
+  sdma_anvil::anvil.disconnect();
+}
+
+// A queue an earlier communicator holds to another local GPU takes an engine as well, so a
+// communicator with one local GPU and a remote GPU per engine leaves room for two fewer sets.
+TEST_F(GinAnvilSdmaFactoryTest, Create_LocalQueuesHeldForOtherCommunicatorsCountAgainstTheEngines) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  int ndev = 0;
+  ASSERT_EQ(hipGetDeviceCount(&ndev), hipSuccess);
+  if (ndev < 2) GTEST_SKIP() << "needs a second local GPU for the earlier communicator";
+  const int engines = static_cast<int>(sdma_anvil::anvil.sdmaEngineCount());
+  if (engines < 3) GTEST_SKIP() << "SDMA engine count unknown or too small to share (" << engines << ")";
+  sdma_anvil::anvil.disconnect();
+
+  g_peerTable = {{0, 0}, {1, 0}};
+  CreateOut local{};
+  ASSERT_EQ(tryCreate(2, 0, 0, mockAllgatherPeerTable, 1, &local, /*remoteHostsOk=*/1), 0);
+
+  const int nRanks = engines + 1;
+  g_peerTable.assign(static_cast<size_t>(nRanks), PeerSpec{0, 0});
+  for (int i = 1; i < nRanks; ++i) g_peerTable[static_cast<size_t>(i)] = PeerSpec{i - 1, 0x60};
+  CreateOut out{};
+  ASSERT_EQ(tryCreate(nRanks, 0, 0, mockAllgatherPeerTable, 1, &out, /*remoteHostsOk=*/1), 0);
+  const std::vector<void*> h = queueHandles(out, nRanks);
+  std::vector<void*> remote(h.begin() + 1, h.end());
+  std::sort(remote.begin(), remote.end());
+  remote.erase(std::unique(remote.begin(), remote.end()), remote.end());
+  EXPECT_EQ(static_cast<int>(remote.size()), engines - 2);
+  EXPECT_EQ(sdma_anvil::anvil.queuesUsed(), static_cast<uint32_t>(engines));
+
+  destroyOut(&out);
+  destroyOut(&local);
+  sdma_anvil::anvil.disconnect();
 }

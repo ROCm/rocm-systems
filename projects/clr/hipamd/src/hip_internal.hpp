@@ -9,6 +9,7 @@
 
 #include "vdi_common.hpp"
 #include "hip_prof_api.h"
+#include "hip_error_internal.hpp"
 #include "trace_helper.h"
 #include "rocclr/utils/debug.hpp"
 #include "hip_graph_capture.hpp"
@@ -99,8 +100,6 @@ typedef struct ihipIpcEventHandle_st {
 
 static_assert(sizeof(ihipIpcEventHandle_t) <= sizeof(hipIpcEventHandle_t),
               "ihipIpcEventHandle_t exceeds hipIpcEventHandle_t storage");
-
-const char* ihipGetErrorName(hipError_t hip_error);
 
 } // namespace hip
 
@@ -208,8 +207,8 @@ HIP_PUBLIC_API void __hipOnError(const void *err_info);
     } err_info = {                                                                                 \
       1,                                                                                           \
       hip::tls.last_command_error_,                                                                \
-      hipGetErrorName(hip::tls.last_command_error_),                                               \
-      hipGetErrorString(hip::tls.last_command_error_)                                              \
+      hip::ihipGetErrorName(hip::tls.last_command_error_),                                         \
+      hip::ihipGetErrorString(hip::tls.last_command_error_)                                        \
     };                                                                                             \
     /* The debugger may place a breakpoint at __hipOnError to catch failed API calls. */           \
     __hipOnError((void *) &err_info);                                                              \

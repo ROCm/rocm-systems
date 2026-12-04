@@ -95,8 +95,9 @@ struct Fixture {
     cfg.vgprs_per_wf = VGPRS_PER_WF;
     cfg.lds_size_kb = 64;
     rocjitsu::test::initialize_compute_unit(cu, "cu_vopc_simd", cfg, &gpu_mem, &l2);
-    if (!cu)
+    if (!cu) {
       return;
+    }
     decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
     wf = cu->dispatch_wf(0, 0, SGPRS_PER_WF, VGPRS_PER_WF);
   }
@@ -147,17 +148,21 @@ struct VopcCase {
 std::vector<VopcCase> all_cases() {
   std::vector<VopcCase> cs;
   for (auto [base, k] : std::initializer_list<std::pair<uint32_t, Kind>>{
-           {32u, Kind::F16}, {64u, Kind::F32}, {96u, Kind::F64}})
-    for (uint32_t off = 0; off < 16; ++off)
+           {32u, Kind::F16}, {64u, Kind::F32}, {96u, Kind::F64}}) {
+    for (uint32_t off = 0; off < 16; ++off) {
       cs.push_back({base + off, k});
+    }
+  }
   for (auto [base, k] : std::initializer_list<std::pair<uint32_t, Kind>>{{160u, Kind::INT32},
                                                                          {168u, Kind::INT32},
                                                                          {192u, Kind::INT32},
                                                                          {200u, Kind::INT32},
                                                                          {224u, Kind::INT64},
-                                                                         {232u, Kind::INT64}})
-    for (uint32_t off = 0; off < 8; ++off)
+                                                                         {232u, Kind::INT64}}) {
+    for (uint32_t off = 0; off < 8; ++off) {
       cs.push_back({base + off, k});
+    }
+  }
   return cs;
 }
 
@@ -179,8 +184,9 @@ void check_all(uint64_t exec) {
   auto run_mode = [&](bool force_scalar, const VopcCase &c, uint64_t vcc_in) -> uint64_t {
     util::set_force_scalar_for_testing(force_scalar);
     Fixture fx;
-    if (::testing::Test::HasFatalFailure())
+    if (::testing::Test::HasFatalFailure()) {
       return {};
+    }
     EXPECT_NE(fx.cu, nullptr);
     EXPECT_NE(fx.wf, nullptr);
     // 64-bit operands span a VGPR pair: vsrc1 = v2:v3, else vsrc1 = v1.
@@ -212,21 +218,11 @@ void check_all(uint64_t exec) {
   }
 }
 
-TEST(VopcSimdCorrectness, FullExecMask) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
-  check_all(/*exec=*/~0ULL);
-}
+TEST(VopcSimdCorrectness, FullExecMask) { check_all(/*exec=*/~0ULL); }
 
 TEST(VopcSimdCorrectness, PartialExecMask) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
-  // Alternating/sparse pattern crossing the SIMD chunk boundaries (16-wide for
-  // 32-bit lanes, 8-wide for 64-bit).
+  // Mixed active/inactive lanes across SIMD chunks: AVX2 processes 8 32-bit or
+  // 4 64-bit lanes; AVX-512 processes 16 or 8, respectively.
   check_all(/*exec=*/0xA5A5'F0F0'1234'8001ULL);
 }
 
