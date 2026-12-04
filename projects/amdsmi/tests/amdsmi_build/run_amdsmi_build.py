@@ -88,7 +88,8 @@ Verification
 --verify-mode picks how the install is verified: "full" (`amd-smi version` and
 amdsmi_init(), which need the amdgpu driver), "no-gpu" (checks that need no driver)
 or "auto" (default: full when an AMD GPU is on the PCI bus, otherwise no-gpu).
-CI passes "full" so a runner that loses its GPU fails instead of passing as no-gpu.
+CI passes "full" so a runner that loses its GPU fails instead of passing as no-gpu,
+and then runs "--verify-only --verify-mode no-gpu" so the no-gpu checks run there too.
 
 Output
 ======
@@ -892,6 +893,90 @@ def verify_library_deps(cfg: "RunnerConfig", rocm_binary: Path) -> None:
         )
 
 
+def verify_install(cfg: "RunnerConfig", rocm_binary: Path, mode: str) -> str:
+    """Verify the installed package in *mode* ('full' or 'no-gpu'). Returns the mode."""
+    # Verify the install: CLI version + Python import/init/shutdown under the
+    # interpreter the module was actually installed for. The system package
+    # installs amdsmi/ into a specific interpreter's site-packages, so verify
+    # against THAT interpreter, not a bare /usr/bin/python3: this harness itself
+    # repoints /usr/bin/python3 via `alternatives` when it has to bootstrap a
+    # newer python on an old base image (e.g. el8's 3.6), so /usr/bin/python3 at
+    # verify time may be a different minor than the one the module landed under.
+    # Derive the interpreter from the installed CLI's shebang so the check
+    # mirrors what a real user's `amd-smi` invocation resolves to. Fall back to
+    # /usr/bin/python3 (then plain python3) if the shebang can't be read.
+    verify_python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
+    try:
+        cli_target = rocm_binary.resolve() if rocm_binary.exists() else None
+        if cli_target and cli_target.exists():
+            first_line = cli_target.read_text(errors="replace").splitlines()[:1]
+            if first_line and first_line[0].startswith("#!"):
+                tokens = first_line[0][2:].strip().split()
+                interp = tokens[0] if tokens else ""
+                # "#!/usr/bin/env python3" names the interpreter in the second
+                # token; the first is env itself.
+                if os.path.basename(interp) == "env" and len(tokens) > 1:
+                    interp = tokens[1]
+                resolved = interp if Path(interp).exists() else shutil.which(interp)
+                if resolved:
+                    verify_python = resolved
+    except (OSError, IndexError):
+        pass
+    print(f"Verifying import under interpreter: {verify_python}")
+    system_python = verify_python
+    import_smoke = (
+        "import amdsmi; "
+        "print('amdsmi from:', amdsmi.__file__); "
+        "amdsmi.amdsmi_init(); "
+        "amdsmi.amdsmi_shut_down(); "
+        "print('init/shutdown ok')"
+    )
+    verify_commands: List[Tuple[str, List[str]]]
+    print(f"Verification mode: {mode} (requested: {cfg.verify_mode})")
+    if mode == "full":
+        # `amd-smi version` and amdsmi_init() need the amdgpu driver, so a host with a GPU
+        # and no working driver fails here.
+        verify_commands = [
+            ("verify-1", [str(rocm_binary), "version"]),
+            ("verify-2", [system_python, "-c", import_smoke]),
+        ]
+    else:
+        # No AMD GPU (or asked for): check what needs no driver. The library loads, the CLI
+        # starts and the module imports under the interpreter the CLI uses. Hosts with a
+        # GPU get the full verification.
+        verify_library_deps(cfg, rocm_binary)
+        import_only = "import amdsmi; print('amdsmi from:', amdsmi.__file__)"
+        verify_commands = [
+            ("verify-cli-help", [str(rocm_binary), "--help"]),
+            ("verify-import", [system_python, "-c", import_only]),
+        ]
+    for name, verify_cmd in verify_commands:
+        try:
+            run_command(verify_cmd, name=name, retries=1, log_dir=cfg.log_dir)
+        except CommandError as exc:
+            print(f"Verification command failed: {exc}")
+            raise
+    return mode
+
+
+def verify_only(cfg: "RunnerConfig") -> None:
+    """Verify the package that is already installed, and record the result for the summary."""
+    mode = resolve_verify_mode(cfg.verify_mode)
+    label = mode.upper()
+    result = f"verify_{mode.replace('-', '_')}_result.txt"
+    try:
+        verify_install(cfg, Path("/opt/rocm/bin/amd-smi"), mode)
+    except CommandError as exc:
+        _write_result(
+            cfg.test_results_dir,
+            result,
+            f"VERIFY {label} FAILED: {exc.name} exited {exc.code}\n\n"
+            f"Log ({exc.log_path}):\n{read_log(exc.log_path)}",
+        )
+        report_and_raise("VERIFY", exc)
+    _write_result(cfg.test_results_dir, result, f"VERIFY {label} PASSED")
+
+
 def install_package(cfg: "RunnerConfig", package_path: Path) -> str:
     """Install the package and verify it. Returns the verification mode that ran."""
     print(f"Installing package {package_path}")
@@ -967,69 +1052,7 @@ def install_package(cfg: "RunnerConfig", package_path: Path) -> str:
         symlink_path.symlink_to(rocm_binary)
         print(f"Linked {symlink_path} -> {rocm_binary}")
 
-    # Verify installation: CLI version + Python import/init/shutdown under the
-    # interpreter the module was actually installed for. The system package
-    # installs amdsmi/ into a specific interpreter's site-packages, so verify
-    # against THAT interpreter, not a bare /usr/bin/python3: this harness itself
-    # repoints /usr/bin/python3 via `alternatives` when it has to bootstrap a
-    # newer python on an old base image (e.g. el8's 3.6), so /usr/bin/python3 at
-    # verify time may be a different minor than the one the module landed under.
-    # Derive the interpreter from the installed CLI's shebang so the check
-    # mirrors what a real user's `amd-smi` invocation resolves to. Fall back to
-    # /usr/bin/python3 (then plain python3) if the shebang can't be read.
-    verify_python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
-    try:
-        cli_target = rocm_binary.resolve() if rocm_binary.exists() else None
-        if cli_target and cli_target.exists():
-            first_line = cli_target.read_text(errors="replace").splitlines()[:1]
-            if first_line and first_line[0].startswith("#!"):
-                tokens = first_line[0][2:].strip().split()
-                interp = tokens[0] if tokens else ""
-                # "#!/usr/bin/env python3" names the interpreter in the second
-                # token; the first is env itself.
-                if os.path.basename(interp) == "env" and len(tokens) > 1:
-                    interp = tokens[1]
-                resolved = interp if Path(interp).exists() else shutil.which(interp)
-                if resolved:
-                    verify_python = resolved
-    except (OSError, IndexError):
-        pass
-    print(f"Verifying import under interpreter: {verify_python}")
-    system_python = verify_python
-    import_smoke = (
-        "import amdsmi; "
-        "print('amdsmi from:', amdsmi.__file__); "
-        "amdsmi.amdsmi_init(); "
-        "amdsmi.amdsmi_shut_down(); "
-        "print('init/shutdown ok')"
-    )
-    mode = resolve_verify_mode(cfg.verify_mode)
-    verify_commands: List[Tuple[str, List[str]]]
-    print(f"Verification mode: {mode} (requested: {cfg.verify_mode})")
-    if mode == "full":
-        # `amd-smi version` and amdsmi_init() need the amdgpu driver, so a host with a GPU
-        # and no working driver fails here.
-        verify_commands = [
-            ("verify-1", [str(rocm_binary), "version"]),
-            ("verify-2", [system_python, "-c", import_smoke]),
-        ]
-    else:
-        # No AMD GPU (or asked for): check what needs no driver. The library loads, the CLI
-        # starts and the module imports under the interpreter the CLI uses. Hosts with a
-        # GPU get the full verification.
-        verify_library_deps(cfg, rocm_binary)
-        import_only = "import amdsmi; print('amdsmi from:', amdsmi.__file__)"
-        verify_commands = [
-            ("verify-cli-help", [str(rocm_binary), "--help"]),
-            ("verify-import", [system_python, "-c", import_only]),
-        ]
-    for name, verify_cmd in verify_commands:
-        try:
-            run_command(verify_cmd, name=name, retries=1, log_dir=cfg.log_dir)
-        except CommandError as exc:
-            print(f"Verification command failed: {exc}")
-            raise
-    return mode
+    return verify_install(cfg, rocm_binary, resolve_verify_mode(cfg.verify_mode))
 
 
 # ---------------------------------------------------------------------------
@@ -1228,6 +1251,7 @@ class RunnerConfig:
     qa_rpaths: bool
     skip_build: bool
     skip_install: bool
+    verify_only: bool
     verify_mode: str
     upgrade_from: "Optional[Path]"
     python_interpreters: "Optional[str]"
@@ -1275,6 +1299,12 @@ def parse_args() -> RunnerConfig:
         "--skip-build", action="store_true", help="Skip build step (use existing build dir)"
     )
     parser.add_argument("--skip-install", action="store_true", help="Skip package installation")
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Only verify the package that is already installed, in the --verify-mode, and "
+        "skip the build and every other stage",
+    )
     parser.add_argument(
         "--verify-mode",
         choices=["auto", "full", "no-gpu"],
@@ -1340,6 +1370,7 @@ def parse_args() -> RunnerConfig:
         qa_rpaths=args.qa_rpaths or profile.get("qa_rpaths", False),
         skip_build=args.skip_build,
         skip_install=args.skip_install,
+        verify_only=args.verify_only,
         verify_mode=args.verify_mode,
         upgrade_from=args.upgrade_from,
         python_interpreters=args.python_interpreters,
@@ -1527,6 +1558,10 @@ def main() -> None:
     print(f"Test results will be saved under: {cfg.test_results_dir}")
     print(f"Package manager: {cfg.package_manager} (format {cfg.package_format})")
     print(f"OS label: {cfg.os_label}")
+
+    if cfg.verify_only:
+        verify_only(cfg)
+        return
 
     # 1. Install more_itertools if requested (e.g. AzureLinux3)
     if cfg.install_more_itertools:

@@ -38,6 +38,7 @@ sudo python3 projects/amdsmi/tests/amdsmi_build/run_amdsmi_build.py \
 | `--no-autodetect` | Disable `/etc/os-release` parsing |
 | `--skip-build` | Reuse existing `build/` directory |
 | `--skip-install` | Build + package only |
+| `--verify-only` | Only verify the package that is already installed, in the `--verify-mode`; skips the build and every other stage. The result goes to `verify_<mode>_result.txt` |
 | `--verify-mode auto\|full\|no-gpu` | How to verify the install: `full` runs `amd-smi version` and `amdsmi_init()` (needs the driver), `no-gpu` runs the checks that need none, `auto` (default) picks `full` when an AMD GPU is on the PCI bus. The mode that ran is written to `install_result.txt`. CI passes `full` |
 | `--build-type Release\|Debug` | CMake build type |
 | `--jobs N` | Parallel build jobs |

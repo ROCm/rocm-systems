@@ -283,6 +283,10 @@ class VerifyModeTests(unittest.TestCase):
         self.assertEqual(self._parse("--verify-mode", "full").verify_mode, "full")
         self.assertEqual(self._parse("--verify-mode", "no-gpu").verify_mode, "no-gpu")
 
+    def test_verify_only_defaults_to_off(self):
+        self.assertFalse(self._parse().verify_only)
+        self.assertTrue(self._parse("--verify-only").verify_only)
+
     def test_the_old_skip_verify_flag_is_gone(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
             self._parse("--skip-verify")
@@ -530,6 +534,60 @@ class RunCommandTests(unittest.TestCase):
             text = ctx.exception.log_path.read_text()
             self.assertIn("resolved libs", text)
             self.assertIn("missing dependencies:", text)
+
+
+class VerifyOnlyTests(unittest.TestCase):
+    def _cfg(self, root, mode):
+        return SimpleNamespace(
+            verify_mode=mode, log_dir=root / "logs", test_results_dir=root / "results"
+        )
+
+    def test_a_passing_verification_is_recorded_under_its_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with mock.patch.object(rab, "verify_install", return_value="no-gpu") as verify:
+                rab.verify_only(self._cfg(root, "no-gpu"))
+            self.assertEqual(verify.call_args.args[2], "no-gpu")
+            result = root / "results" / "verify_no_gpu_result.txt"
+            self.assertEqual(result.read_text().strip(), "VERIFY NO-GPU PASSED")
+            self.assertEqual(rab.summarize_results(root / "results", "TestOS", None), 0)
+
+    def test_a_failing_verification_is_recorded_and_fails_the_summary(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log = root / "x.log"
+            log.write_text("libgone.so.1 => not found\n")
+            error = rab.CommandError("verify-lib-deps", ["ldd"], 1, log)
+            with mock.patch.object(rab, "verify_install", side_effect=error), redirect_stdout(
+                io.StringIO()
+            ), self.assertRaises(rab.CommandError):
+                rab.verify_only(self._cfg(root, "no-gpu"))
+            result = (root / "results" / "verify_no_gpu_result.txt").read_text()
+            self.assertIn("VERIFY NO-GPU FAILED: verify-lib-deps", result)
+            self.assertIn("libgone.so.1", result)
+            self.assertEqual(rab.summarize_results(root / "results", "TestOS", None), 1)
+
+    def test_verify_only_skips_the_build_and_install_stages(self):
+        cfg = SimpleNamespace(
+            verify_only=True,
+            project_dir=Path("p"),
+            log_dir=Path("l"),
+            test_results_dir=Path("r"),
+            package_manager="apt",
+            package_format="deb",
+            os_label="x",
+        )
+        with mock.patch.object(rab, "parse_args", return_value=cfg), mock.patch.object(
+            rab, "verify_only"
+        ) as verify, mock.patch.object(rab, "build_amdsmi") as build, mock.patch.object(
+            rab, "install_package"
+        ) as install, mock.patch.object(sys, "argv", ["run_amdsmi_build.py"]), redirect_stdout(
+            io.StringIO()
+        ):
+            rab.main()
+        verify.assert_called_once_with(cfg)
+        build.assert_not_called()
+        install.assert_not_called()
 
 
 if __name__ == "__main__":
