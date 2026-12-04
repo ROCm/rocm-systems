@@ -14,6 +14,7 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -200,7 +201,9 @@ protected:
     version_major = version_minor = 0;
     ncclCudaLaunchBlocking = false;
     ncclCuMemSupported = 0;
-    ncclCumemHostEnable = -1;
+#if NCCL_CUMEM_HOST_GATE
+    std::fill(std::begin(rcclCuMemHostProbeCache), std::end(rcclCuMemHostProbeCache), 0);
+#endif
     initResult = ncclSuccess;
     pfn_hsa_amd_portable_export_dmabuf = nullptr;
   }
@@ -220,6 +223,16 @@ protected:
       return hipSuccess;
     };
   }
+
+#if NCCL_CUMEM_HOST_GATE
+  static void SetHostNumaId(int value) {
+    g_hipDeviceGetAttribute = [value](int* pi, hipDeviceAttribute_t attr, int) {
+      if (attr != hipDeviceAttributeHostNumaId) return hipErrorInvalidValue;
+      *pi = value;
+      return hipSuccess;
+    };
+  }
+#endif
 
   static void SetVmmAttribute(int value) {
     g_hipDeviceGetAttribute = [value](int* pi, hipDeviceAttribute_t attr, int) {
@@ -657,28 +670,63 @@ TEST_F(RocmwrapMicrotest, CuMemEnable_OutsideTheCompileTimeWindowIsAlwaysZero) {
 }
 #endif
 
-#if !NCCL_CUMEM_HOST_VERSION_SUPPORTED(HIP_VERSION)
-TEST_F(RocmwrapMicrotest, CuMemHostEnable_OutsideTheCompileTimeWindowCachesZero) {
+#if !NCCL_CUMEM_HOST_GATE
+TEST_F(RocmwrapMicrotest, CuMemHostEnable_GateOffReportsDisabledWithoutProbing) {
+  g_params["CUMEM_HOST_ENABLE"] = 1;
   EXPECT_EQ(ncclCuMemHostEnable(), 0);
-  EXPECT_EQ(ncclCumemHostEnable, 0);
+  EXPECT_TRUE(defaultVmm_.calls.empty());
 }
-#endif
-
-// A cached answer is returned as-is, without re-deciding.
+#else
+// A cached answer for the current device is returned as-is, without probing again.
 TEST_F(RocmwrapMicrotest, CuMemHostEnable_ReturnsTheCachedValue) {
-  ncclCumemHostEnable = 1;
+  rcclCuMemHostProbeCache[0] = 2;
   EXPECT_EQ(ncclCuMemHostEnable(), 1);
+  rcclCuMemHostProbeCache[0] = 1;
+  EXPECT_EQ(ncclCuMemHostEnable(), 0);
+  EXPECT_TRUE(defaultVmm_.calls.empty());
 }
 
-#if NCCL_CUMEM_HOST_GATE
+// Each device probes its own host NUMA node and keeps its own answer: a node that rejects host VMM turns host
+// cuMem off for its device only.
+TEST_F(RocmwrapMicrotest, CuMemHostEnable_ProbesAndCachesPerDevice) {
+  g_params["CUMEM_HOST_ENABLE"] = 1;
+  int currentDev = 0;
+  g_hipGetDevice = [&](int* d) {
+    *d = currentDev;
+    return hipSuccess;
+  };
+  g_hipDeviceGetAttribute = [&](int* pi, hipDeviceAttribute_t attr, int dev) {
+    if (attr != hipDeviceAttributeHostNumaId) return hipErrorInvalidValue;
+    *pi = dev;  // device n sits on node n
+    return hipSuccess;
+  };
+  std::vector<int> probedNodes;
+  auto create = g_hipMemCreate;
+  g_hipMemCreate = [&](hipMemGenericAllocationHandle_t* h, size_t size, const hipMemAllocationProp* prop,
+                       unsigned long long flags) {
+    probedNodes.push_back(prop->location.id);
+    return prop->location.id == 1 ? hipErrorOutOfMemory : create(h, size, prop, flags);
+  };
+  EXPECT_EQ(ncclCuMemHostEnable(), 1);
+  currentDev = 1;
+  EXPECT_EQ(ncclCuMemHostEnable(), 0) << "device 1's node rejected host VMM";
+  currentDev = 0;
+  EXPECT_EQ(ncclCuMemHostEnable(), 1) << "device 1's answer leaked into device 0";
+  currentDev = 1;
+  EXPECT_EQ(ncclCuMemHostEnable(), 0);
+  EXPECT_EQ(probedNodes, (std::vector<int>{0, 1})) << "each device probes once, on its own node";
+}
+
 // The host probe's hipMemCreate is expected to fail where containers block get_mempolicy. The fallback
 // must not leave that failure as the thread's HIP last error for the application to read later.
 TEST_F(RocmwrapMicrotest, CuMemHostEnable_FailedHostProbeFallsBackAndClearsTheLastError) {
   g_params["CUMEM_HOST_ENABLE"] = 1;
+  SetHostNumaId(-1);
   StickyHipLastError lastError;
   g_hipMemCreate = [&](hipMemGenericAllocationHandle_t*, size_t, const hipMemAllocationProp* prop,
                        unsigned long long) {
-    EXPECT_EQ(prop->location.type, hipMemLocationTypeHost);
+    EXPECT_EQ(prop->location.type, hipMemLocationTypeHostNuma);
+    EXPECT_EQ(prop->location.id, 0) << "no host NUMA node falls back to node 0";
     return lastError.Fail(hipErrorNotSupported);
   };
   EXPECT_EQ(ncclCuMemHostEnable(), 0);
@@ -688,8 +736,102 @@ TEST_F(RocmwrapMicrotest, CuMemHostEnable_FailedHostProbeFallsBackAndClearsTheLa
 
 TEST_F(RocmwrapMicrotest, CuMemHostEnable_WorkingHostProbeEnablesAndReleasesTheHandle) {
   g_params["CUMEM_HOST_ENABLE"] = 1;
+  g_hipGetDevice = [](int* d) {
+    *d = 3;
+    return hipSuccess;
+  };
+  int queriedDevice = -1;
+  g_hipDeviceGetAttribute = [&](int* pi, hipDeviceAttribute_t attr, int dev) {
+    if (attr != hipDeviceAttributeHostNumaId) return hipErrorInvalidValue;
+    queriedDevice = dev;
+    *pi = 1;
+    return hipSuccess;
+  };
+  int probedNode = -1;
+  auto create = g_hipMemCreate;
+  g_hipMemCreate = [&](hipMemGenericAllocationHandle_t* h, size_t size, const hipMemAllocationProp* prop,
+                       unsigned long long flags) {
+    EXPECT_EQ(prop->location.type, hipMemLocationTypeHostNuma);
+    EXPECT_EQ(prop->type, kVmmType) << "the probe must request the type ncclCuMemHostAlloc allocates";
+    EXPECT_EQ(rcclCuMemHostProbeCache[3], 0) << "host cuMem was published before the probe finished";
+    probedNode = prop->location.id;
+    return create(h, size, prop, flags);
+  };
   EXPECT_EQ(ncclCuMemHostEnable(), 1);
-  EXPECT_EQ(defaultVmm_.calls, (std::vector<std::string>{"granularity", "create", "release"}));
+  EXPECT_EQ(queriedDevice, 3) << "the node must come from the current device";
+  EXPECT_EQ(probedNode, 1);
+  EXPECT_EQ(defaultVmm_.calls, (std::vector<std::string>{"granularity", "create", "reserve", "map", "setAccess",
+                                                         "setAccess", "unmap", "addressFree", "release"}));
+  EXPECT_EQ(defaultVmm_.accessDesc.location.type, hipMemLocationTypeHostNuma);
+  EXPECT_EQ(defaultVmm_.accessDesc.location.id, 1) << "CPU access must be granted on the probed node";
+}
+
+// A runtime that accepts the create but rejects the mapping or either access grant turns host cuMem off, and the
+// probe undoes only the steps that completed.
+TEST_F(RocmwrapMicrotest, CuMemHostEnable_RejectedMappingOrAccessReportsDisabled) {
+  g_params["CUMEM_HOST_ENABLE"] = 1;
+  SetHostNumaId(1);
+  const std::vector<std::pair<std::string, std::vector<std::string>>> cases = {
+      {"reserve", {"granularity", "create", "reserve", "release"}},
+      {"map", {"granularity", "create", "reserve", "map", "addressFree", "release"}},
+      {"setAccess", {"granularity", "create", "reserve", "map", "setAccess", "unmap", "addressFree", "release"}},
+      {"hostAccess",
+       {"granularity", "create", "reserve", "map", "setAccess", "setAccess", "unmap", "addressFree", "release"}},
+      {"unmap",
+       {"granularity", "create", "reserve", "map", "setAccess", "setAccess", "unmap", "addressFree", "release"}},
+      {"addressFree",
+       {"granularity", "create", "reserve", "map", "setAccess", "setAccess", "unmap", "addressFree", "release"}},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.first);
+    std::fill(std::begin(rcclCuMemHostProbeCache), std::end(rcclCuMemHostProbeCache), 0);
+    StickyHipLastError lastError;
+    defaultVmm_.calls.clear();
+    defaultVmm_.lastError = &lastError;
+    defaultVmm_.failAt = c.first == "hostAccess" ? "" : c.first;
+    if (c.first == "hostAccess") {
+      g_hipMemSetAccess = [&](void*, size_t, const hipMemAccessDesc* desc, size_t) {
+        defaultVmm_.calls.push_back("setAccess");
+        return desc->location.type == hipMemLocationTypeHostNuma ? lastError.Fail(hipErrorInvalidValue) : hipSuccess;
+      };
+    }
+    EXPECT_EQ(ncclCuMemHostEnable(), 0);
+    EXPECT_EQ(defaultVmm_.calls, c.second);
+    EXPECT_EQ(lastError.pending, hipSuccess);
+    defaultVmm_.lastError = nullptr;
+    InstallVmm(defaultVmm_);
+  }
+}
+
+// A failed host NUMA id query turns host cuMem off for good, before any allocation is tried.
+TEST_F(RocmwrapMicrotest, CuMemHostEnable_HostNumaQueryFailureReportsDisabled) {
+  g_params["CUMEM_HOST_ENABLE"] = 1;
+  StickyHipLastError lastError;
+  g_hipDeviceGetAttribute = [&](int*, hipDeviceAttribute_t, int) { return lastError.Fail(hipErrorInvalidDevice); };
+  EXPECT_EQ(ncclCuMemHostEnable(), 0);
+  EXPECT_EQ(rcclCuMemHostProbeCache[0], 1);
+  EXPECT_EQ(ncclCuMemHostEnable(), 0) << "a later call must not see host cuMem enabled";
+  EXPECT_EQ(lastError.pending, hipSuccess);
+  EXPECT_TRUE(defaultVmm_.calls.empty());
+}
+
+// A runtime that declares HostNuma but rejects it gets host cuMem off; no Host retry, no WARN.
+TEST_F(RocmwrapMicrotest, CuMemHostEnable_RejectedHostNumaReportsDisabled) {
+  g_params["CUMEM_HOST_ENABLE"] = 1;
+  SetHostNumaId(1);
+  StickyHipLastError lastError;
+  std::vector<std::pair<hipMemLocationType, int>> probed;
+  g_hipMemGetAllocationGranularity = [&](size_t*, const hipMemAllocationProp* prop,
+                                         hipMemAllocationGranularity_flags) {
+    probed.push_back({prop->location.type, prop->location.id});
+    return lastError.Fail(hipErrorInvalidValue);
+  };
+  EXPECT_EQ(ncclCuMemHostEnable(), 0);
+  EXPECT_EQ(ncclCuMemHostEnable(), 0);
+  EXPECT_EQ(probed, (std::vector<std::pair<hipMemLocationType, int>>{{hipMemLocationTypeHostNuma, 1}}));
+  EXPECT_EQ(lastError.pending, hipSuccess) << "the rejected probe left a HIP last error behind";
+  EXPECT_FALSE(Logged(NCCL_LOG_WARN, ""));
+  EXPECT_TRUE(Logged(NCCL_LOG_INFO, "cuMem host allocations do not appear to be working"));
 }
 #endif
 

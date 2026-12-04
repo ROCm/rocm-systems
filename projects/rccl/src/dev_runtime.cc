@@ -44,13 +44,14 @@ NCCL_PARAM(DevApiJit, "DEV_API_JIT", 0);
 // registration honors the same opt-out (see ncclCommWindowRegister_impl).
 extern int64_t ncclParamWinEnable();
 
-// Elastic buffers use host-NUMA VMM on CUDA. HIP has no host-NUMA member, so AMD
-// host segments are hipMemLocationTypeHost (alloc.h). Each platform treats only
-// its own host location type as CPU-backed sysmem.
+// Elastic buffers use host-NUMA VMM. On AMD an imported HostNuma handle can read back as Host.
 static inline bool ncclSymIsHostSegment(CUmemLocationType type) {
 #if defined(__HIP_PLATFORM_AMD__)
 #if NCCL_CUMEM_HOST_GATE
-  if (type == hipMemLocationTypeHost) return true;
+  if (type == hipMemLocationTypeHostNuma || type == hipMemLocationTypeHost ||
+      type == hipMemLocationTypeHostNumaCurrent) {
+    return true;
+  }
 #endif
 #else
   if (type == CU_MEM_LOCATION_TYPE_HOST_NUMA) return true;
@@ -2236,7 +2237,8 @@ ncclResult_t ncclDevrWindowRegisterInGroup(struct ncclComm* comm, void* userPtr,
     if (!ncclSymIsHostSegment(prop.location.type) && prop.location.type != CU_MEM_LOCATION_TYPE_DEVICE) {
       WARN(
         "Segment %d has unsupported location type %d. Symmetric memory currently only supports "
-        "host (CU_MEM_LOCATION_TYPE_HOST_NUMA, or CU_MEM_LOCATION_TYPE_HOST on AMD) and CU_MEM_LOCATION_TYPE_DEVICE.",
+        "CU_MEM_LOCATION_TYPE_DEVICE and, where host cuMem is built in, CU_MEM_LOCATION_TYPE_HOST_NUMA "
+        "(also HOST and HOST_NUMA_CURRENT on AMD).",
         segment, (int)prop.location.type);
       ret = ncclInvalidArgument;
       goto fail_locReg_memHandle;

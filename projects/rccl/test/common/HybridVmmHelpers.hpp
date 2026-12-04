@@ -55,7 +55,8 @@ struct HybridVmmBuffer
 inline bool ProbeImportedHostCpuAccess(int dev)
 {
     bool supported = false;
-    hipMemAllocationProp prop = RCCLTestHelpers::MakeVmmProp(hipMemLocationTypeHost, 0, /*gpuDirectRdma=*/false);
+    hipMemAllocationProp prop = RCCLTestHelpers::MakeVmmProp(
+        RCCLTestHelpers::kVmmHostLoc, RCCLTestHelpers::HostNumaIdOf(dev), /*gpuDirectRdma=*/false);
     size_t granularity = 0;
     if (hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum) != hipSuccess ||
         granularity == 0)
@@ -74,7 +75,7 @@ inline bool ProbeImportedHostCpuAccess(int dev)
     {
         RCCLTestHelpers::MultiSegmentVmmBuffer mapped;
         supported = RCCLTestHelpers::AllocSegmentedVmm(
-            dev, {{bytes, hipMemLocationTypeHost, imported}}, &mapped, 0, /*requireHostAccess=*/true);
+            dev, {{bytes, RCCLTestHelpers::kVmmHostLoc, imported}}, &mapped, 0, /*requireHostAccess=*/true);
         RCCLTestHelpers::FreeMultiSegmentVmm(mapped);
     }
     else if (imported != 0)
@@ -169,7 +170,8 @@ inline bool AllocHybridVmm(int dev, size_t gpuBytes, size_t localCpuBytes,
 
     hipMemAllocationProp gpuProp =
         RCCLTestHelpers::MakeVmmProp(hipMemLocationTypeDevice, dev, /*gpuDirectRdma=*/true);
-    hipMemAllocationProp cpuProp = RCCLTestHelpers::MakeVmmProp(hipMemLocationTypeHost, 0, /*gpuDirectRdma=*/false);
+    hipMemAllocationProp cpuProp = RCCLTestHelpers::MakeVmmProp(
+        RCCLTestHelpers::kVmmHostLoc, RCCLTestHelpers::HostNumaIdOf(dev), /*gpuDirectRdma=*/false);
 
     hipMemGenericAllocationHandle_t localCpuHandle = 0;
     int exportFd = -1;
@@ -289,7 +291,7 @@ inline bool AllocHybridVmm(int dev, size_t gpuBytes, size_t localCpuBytes,
             localOk = false;
             break;
         }
-        specs.push_back({static_cast<size_t>(cpuBytes[static_cast<size_t>(i)]), hipMemLocationTypeHost, handle});
+        specs.push_back({static_cast<size_t>(cpuBytes[static_cast<size_t>(i)]), RCCLTestHelpers::kVmmHostLoc, handle});
         if (isLocal) localCpuHandle = 0; // ownership transferred to specs
         tmp.segFds.push_back(isLocal ? -1 : dup(fd));
     }

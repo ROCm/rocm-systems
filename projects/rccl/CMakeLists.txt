@@ -516,12 +516,15 @@ check_cxx_source_compiles("
   }
 " HIP_VMM_UNCACHED_MEMORY_AVAILABLE)
 
-### Check for host VMM location types (hipMemLocationTypeHost). Stock ROCm 7.0.2
-### shares the 7.0.2.x backport's HIP_VERSION but does not declare them.
+### Check for host VMM location types (hipMemLocationTypeHostNuma for allocation, plus Host and
+### HostNumaCurrent that the host classifiers accept). Stock ROCm 7.0.2 shares the 7.0.2.x backport's
+### HIP_VERSION but does not declare them.
 check_cxx_source_compiles("
   #include <hip/hip_runtime_api.h>
   int main() {
-    hipMemLocationType t = hipMemLocationTypeHost;
+    hipMemLocationType t = hipMemLocationTypeHostNuma;
+    t = hipMemLocationTypeHost;
+    t = hipMemLocationTypeHostNumaCurrent;
     (void)t;
     return 0;
   }

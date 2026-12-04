@@ -338,14 +338,13 @@ TEST_F(UBR_MultiSegment, Generic_Reuse)
  }
 
 /**
- * @brief DeepEP ElasticSymmetricMemory constructor pattern
- *        (DeepEP/csrc/kernels/backend/symmetric.hpp and nccl.cu).
+ * @brief Elastic buffer registration pattern.
  *
- * DeepEP reserves one 2 MiB-aligned VA range, maps an independently-sized GPU
+ * Reserves one 2 MiB-aligned VA range, maps an independently-sized GPU
  * allocation at the front and CPU allocation at the back, registers the full
  * range with NCCL_WIN_STRICT_ORDERING, then resolves its local LSA pointer.
  * Unlike Symmetric_Elastic_Lsa, this intentionally uses two non-uniform
- * segments and the same window flags/API sequence as DeepEP.
+ * segments and the window flags/API sequence an elastic-buffer application uses.
  */
 TEST_F(UBR_MultiSegment, DeepEP_ElasticWindowRegistration)
 {
@@ -363,7 +362,7 @@ TEST_F(UBR_MultiSegment, DeepEP_ElasticWindowRegistration)
     int dev = 0;
     ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
 
-    // Mirrors DeepEP's [[[workspace] GPU buffer] CPU storage] geometry. The
+    // Mirrors a [[[workspace] GPU buffer] CPU storage] elastic geometry. The
     // unequal lengths ensure this is not reduced to the uniform test pattern.
     constexpr size_t kGpuBytes = 6 * 1024 * 1024;
     constexpr size_t kCpuBytes = 2 * 1024 * 1024;
@@ -403,12 +402,12 @@ TEST_F(UBR_MultiSegment, DeepEP_ElasticWindowRegistration)
     REGLogChecker checker = getLogChecker();
     TEST_INFO("DeepEP_ElasticWindowRegistration: %s (log size: %zu bytes, numSegments 2 logged: %d)",
               checker.getSummary().c_str(), checker.getContentLength(), checker.hasNumSegments(2));
-    // DeepEP [GPU][CPU] elastic window: two segments, the second CPU-backed.
+    // [GPU][CPU] elastic window: two segments, the second CPU-backed.
     ASSERT_MPI_HELPER(expectWindowSegments(buf.vaBase, 2, /*hasSysmem=*/true));
 }
 
 /**
- * @brief DeepEP HybridElasticSymmetricMemory positive registration path.
+ * @brief Hybrid elastic buffer positive registration path.
  *
  * Reproduces [GPU][CPU local-rank 0]...[CPU local-rank 3] on each rank. Every
  * local process imports the same ordered CPU handles before registering the
@@ -471,7 +470,7 @@ TEST_F(UBR_MultiSegment, HandleType_MixedDeviceWindow)
                              fabricSeg(kHandleTypeSegBytes), posixSeg(kHandleTypeSegBytes)});
 }
 
-// DeepEP-style elastic window under MNNVL: FABRIC GPU segments followed by a POSIX-fd CPU segment.
+// Elastic window under MNNVL: FABRIC GPU segments followed by a POSIX-fd CPU segment.
 TEST_F(UBR_MultiSegment, HandleType_FabricDeviceHostWindow)
 {
     runHandleTypeWindowCase({fabricSeg(kHandleTypeSegBytes), fabricSeg(kHandleTypeSegBytes),
@@ -527,7 +526,7 @@ TEST_F(UBR_MultiSegment, Symmetric_Elastic_Gating)
     auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
     {
         const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-            "Host VMM (hipMemCreate with hipMemLocationTypeHost) not supported on this runtime");
+            "Host VMM (hipMemCreate with hipMemLocationTypeHostNuma) not supported on this runtime");
         if (!why.empty()) GTEST_SKIP() << why;
     }
 
@@ -583,7 +582,7 @@ TEST_F(UBR_MultiSegment, Symmetric_Elastic_RmaRegistration)
     auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
     {
         const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-            "Host VMM (hipMemCreate with hipMemLocationTypeHost) not supported on this runtime");
+            "Host VMM (hipMemCreate with hipMemLocationTypeHostNuma) not supported on this runtime");
         if (!why.empty()) GTEST_SKIP() << why;
     }
 

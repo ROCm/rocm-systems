@@ -110,8 +110,24 @@ ncclResult_t FakeCudaMemcpy(T* dst, T* src, size_t nelem) {
   return ncclSuccess;
 }
 
+// src/misc/rocmwrap.cc owns it; allocMemCPUAccessible takes the host cuMem arm while it reports 1.
+int g_ginCuMemHostEnable = 0;
+int ncclCuMemHostEnable() { return g_ginCuMemHostEnable; }
+
+ncclResult_t FakeCuMemHostAlloc(void** ptr, hipMemGenericAllocationHandle_t*, size_t size) {
+  if (!g_mem.Record("cuMemHost", size)) return ncclUnhandledCudaError;
+  *ptr = g_mem.Alloc("cuMemHost", size);
+  std::memset(*ptr, 0xff, size);
+  return ncclSuccess;
+}
+
+ncclResult_t FakeCuMemHostFree(void* ptr) { return g_mem.Free(ptr, {"cuMemHost"}); }
+
 // Before gdrwrap.h, so the real allocMemCPUAccessible/freeMemCPUAccessible templates reach these seams.
 #define ncclCuMemAlloc FakeCuMemAlloc
+#undef ncclCuMemHostAlloc
+#define ncclCuMemHostAlloc FakeCuMemHostAlloc
+#define ncclCuMemHostFree FakeCuMemHostFree
 #undef ncclCudaCalloc
 #define ncclCudaCalloc(ptr, nelem, ...) FakeCudaCalloc(ptr, nelem)
 #define ncclCudaFree FakeCudaFree
@@ -243,6 +259,7 @@ class GinHostProxyMicrotest : public ::testing::Test {
     FakeRmaVtable::setCurrent(&rma_);
     g_mem.Reset();
     ncclGdrCopy = nullptr;
+    g_ginCuMemHostEnable = 0;
     comm_->rmaState.rmaProxyState.ncclRma = &rma_.vtable;
     comm_->rmaState.rmaProxyState.rmaVersion = 16;
     ASSERT_EQ(ncclSuccess, ncclGinProxyInit(comm_.get()));
@@ -251,6 +268,7 @@ class GinHostProxyMicrotest : public ::testing::Test {
   void TearDown() override {
     g_mem.Reset();
     ncclGdrCopy = nullptr;
+    g_ginCuMemHostEnable = 0;
     FakeRmaVtable::setCurrent(nullptr);
   }
 
@@ -409,6 +427,90 @@ TEST_F(GinHostProxyRegMrMicrotest, Host_RegistersPlainWithoutDmaBuf) {
   EXPECT_EQ(mhandle_, ginHandle_);
   EXPECT_TRUE(exportSizes_.empty());
 }
+
+#if NCCL_CUMEM_HOST_GATE && NCCL_CUMEM_DMABUF_EXPORT_GATE
+// Host cuMem has no pages ibv_reg_mr can pin, so a host registration of it goes through its DMA-BUF fd.
+class GinHostProxyHostCuMemRegMrMicrotest : public GinHostProxyRegMrMicrotest {
+ protected:
+  int retains_ = 0;
+  int releases_ = 0;
+  ScopedHook<hipError_t(hipMemGenericAllocationHandle_t*, void*)> retain_{
+      g_hipMemRetainAllocationHandle, [this](hipMemGenericAllocationHandle_t* handle, void* addr) {
+        if (addr != buf_) return hipErrorInvalidValue;
+        retains_++;
+        *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x77);
+        return hipSuccess;
+      }};
+  ScopedHook<hipError_t(hipMemGenericAllocationHandle_t)> release_{g_hipMemRelease,
+                                                                   [this](hipMemGenericAllocationHandle_t) {
+                                                                     releases_++;
+                                                                     return hipSuccess;
+                                                                   }};
+  void SetUp() override {
+    GinHostProxyRegMrMicrotest::SetUp();
+    g_ginCuMemHostEnable = 1;
+  }
+};
+
+TEST_F(GinHostProxyHostCuMemRegMrMicrotest, Host_HostCuMemRegistersThroughItsDmaBufAndClosesIt) {
+  ASSERT_EQ(ncclSuccess, Reg(NCCL_PTR_HOST));
+  EXPECT_EQ(1, retains_);
+  EXPECT_EQ(retains_, releases_);
+  ASSERT_EQ(1u, exportedFds_.size());
+  EXPECT_EQ(std::vector<size_t>{(size_t)sysconf(_SC_PAGESIZE)}, exportSizes_);  // page-aligned length
+  ASSERT_EQ(1u, rma_.regs.size());
+  EXPECT_EQ(exportedFds_[0], rma_.regs[0].fd);
+  EXPECT_EQ(NCCL_PTR_HOST, rma_.regs[0].type);
+  EXPECT_EQ(7u, rma_.regs[0].mrFlags);
+  EXPECT_EQ(mhandle_, ginHandle_);
+  EXPECT_FALSE(FdIsOpen(exportedFds_[0]));
+}
+
+// Host memory that is not a cuMem allocation (the hipHostMalloc fallback) keeps ibv_reg_mr without an export.
+TEST_F(GinHostProxyHostCuMemRegMrMicrotest, Host_NonCuMemHostMemoryRegistersPlain) {
+  char other[64] = {};
+  ASSERT_EQ(ncclSuccess, ncclGinProxy.regMrSym(collComm_, other, sizeof(other), NCCL_PTR_HOST, 7, &mhandle_,
+                                               &ginHandle_));
+  EXPECT_TRUE(exportSizes_.empty());
+  ASSERT_EQ(1u, rma_.regs.size());
+  EXPECT_EQ(-1, rma_.regs[0].fd);
+}
+
+// A plugin that refuses the DMA-BUF registration fails it without a plain retry, and the fd is still closed.
+TEST_F(GinHostProxyHostCuMemRegMrMicrotest, Host_RefusedDmaBufRegistrationIsReturnedAndClosesTheFd) {
+  rma_.regMrSymDmaBufResults.push_back(ncclSystemError);
+  EXPECT_EQ(ncclSystemError, Reg(NCCL_PTR_HOST));
+  ASSERT_EQ(1u, exportedFds_.size());
+  EXPECT_FALSE(FdIsOpen(exportedFds_[0]));
+  for (const auto& r : rma_.regs) EXPECT_TRUE(r.dmaBuf) << "retried through plain ibv_reg_mr";
+}
+
+// ibv_reg_mr would fail on host cuMem with EFAULT, so a failed export fails the registration instead.
+TEST_F(GinHostProxyHostCuMemRegMrMicrotest, Host_FailedExportFailsTheRegistration) {
+  exportResults_.push_back(hipErrorNotSupported);
+  EXPECT_EQ(ncclSystemError, Reg(NCCL_PTR_HOST));
+  EXPECT_EQ(1u, exportSizes_.size());
+  EXPECT_TRUE(exportedFds_.empty());
+  EXPECT_TRUE(rma_.regs.empty());
+}
+
+// Host cuMem without DMA-BUF (disabled, or a plugin without it) fails the registration; with host cuMem off the
+// buffer can't be host cuMem, so it registers plain.
+TEST_F(GinHostProxyHostCuMemRegMrMicrotest, Host_HostCuMemWithoutDmaBufFailsAndHostCuMemOffRegistersPlain) {
+  dmaBufEnable_ = 0;
+  EXPECT_EQ(ncclSystemError, Reg(NCCL_PTR_HOST));
+  dmaBufEnable_ = 1;
+  rma_.ptrSupport = NCCL_PTR_HOST | NCCL_PTR_CUDA;
+  ASSERT_EQ(ncclSuccess, Reconnect());
+  EXPECT_EQ(ncclSystemError, Reg(NCCL_PTR_HOST));
+  EXPECT_TRUE(rma_.regs.empty());
+  g_ginCuMemHostEnable = 0;
+  ASSERT_EQ(ncclSuccess, Reg(NCCL_PTR_HOST));
+  EXPECT_TRUE(exportSizes_.empty());
+  ASSERT_EQ(1u, rma_.regs.size());
+  EXPECT_EQ(-1, rma_.regs[0].fd);
+}
+#endif
 
 // getDmaBufFd's export arm compiles only where rocmwrap.h's NCCL_CUMEM_DMABUF_EXPORT_GATE is on: the CMake
 // symbol probe agrees and HIP is >= 7.12.60540 or in the 7.0.2.x backport window. Elsewhere it always refuses.
@@ -707,27 +809,94 @@ TEST_F(GinHostProxyContextMicrotest, Create_PublishesOneGpuContextPerContext) {
 
 TEST_F(GinHostProxyContextMicrotest, Create_AllocatesEachBufferWhereTheGpuAndProxyCanReachIt) {
   ASSERT_EQ(ncclSuccess, Create(Config(3, /*nContexts=*/1)));
-  ASSERT_EQ(9u, g_mem.calls.size());
+  ASSERT_EQ(10u, g_mem.calls.size());
   EXPECT_EQ("hostMalloc", g_mem.calls[0].kind);  // counters
   EXPECT_EQ(4 * sizeof(uint64_t), g_mem.calls[0].bytes);
   EXPECT_EQ("cuMem", g_mem.calls[1].kind);  // signals
   EXPECT_EQ(3 * sizeof(uint64_t), g_mem.calls[1].bytes);
   EXPECT_EQ("cudaCalloc", g_mem.calls[2].kind);  // signal offsets
   EXPECT_EQ(3 * sizeof(uint64_t), g_mem.calls[2].bytes);
+  EXPECT_EQ("hostMalloc", g_mem.calls[3].kind);  // inline staging, registered with the NIC
+  EXPECT_EQ(32 * 2 * sizeof(uint64_t), g_mem.calls[3].bytes);
   // pis: a producer index and a cached copy of the ci per rank.
-  EXPECT_EQ("cudaCalloc", g_mem.calls[3].kind);
-  EXPECT_EQ(ncclGinProxyGpuPeerQueueIndexCount * 2 * sizeof(uint32_t), g_mem.calls[3].bytes);
+  EXPECT_EQ("cudaCalloc", g_mem.calls[4].kind);
+  EXPECT_EQ(ncclGinProxyGpuPeerQueueIndexCount * 2 * sizeof(uint32_t), g_mem.calls[4].bytes);
   // lastIssuedGet, lastVisibleGet: one uint32 per rank each.
-  for (int i = 4; i < 6; i++) {
+  for (int i = 5; i < 7; i++) {
     EXPECT_EQ("cudaCalloc", g_mem.calls[i].kind) << i;
     EXPECT_EQ(2 * sizeof(uint32_t), g_mem.calls[i].bytes) << i;
   }
-  EXPECT_EQ("hostMalloc", g_mem.calls[6].kind);  // queues
-  EXPECT_EQ(32 * 2 * sizeof(ncclGinProxyGfd_t), g_mem.calls[6].bytes);
-  EXPECT_EQ("hostMalloc", g_mem.calls[7].kind);  // cis
-  EXPECT_EQ(2 * sizeof(uint32_t), g_mem.calls[7].bytes);
-  EXPECT_EQ("cudaCalloc", g_mem.calls[8].kind);  // the GPU-context array
-  EXPECT_EQ(NCCL_GIN_PROXY_GPU_CONTEXT_MAX_SIZE, g_mem.calls[8].bytes);
+  EXPECT_EQ("hostMalloc", g_mem.calls[7].kind);  // queues
+  EXPECT_EQ(32 * 2 * sizeof(ncclGinProxyGfd_t), g_mem.calls[7].bytes);
+  EXPECT_EQ("hostMalloc", g_mem.calls[8].kind);  // cis
+  EXPECT_EQ(2 * sizeof(uint32_t), g_mem.calls[8].bytes);
+  EXPECT_EQ("cudaCalloc", g_mem.calls[9].kind);  // the GPU-context array
+  EXPECT_EQ(NCCL_GIN_PROXY_GPU_CONTEXT_MAX_SIZE, g_mem.calls[9].bytes);
+}
+
+// With host cuMem on, the CPU-accessible buffers are host cuMem except what GDRCopy takes (counters, CIs) and,
+// without DMA-BUF, the inline staging the NIC registers, which falls back to hipHostMalloc.
+TEST_F(GinHostProxyContextMicrotest, Create_HostCuMemBacksTheCpuAccessibleBuffers) {
+  ScopedHook<hipError_t(hipMemGenericAllocationHandle_t*, void*)> retain{
+      g_hipMemRetainAllocationHandle, [](hipMemGenericAllocationHandle_t* handle, void* addr) {
+        auto it = g_mem.live.find(addr);
+        if (it == g_mem.live.end() || it->second != "cuMemHost") return hipErrorInvalidValue;
+        *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x77);
+        return hipSuccess;
+      }};
+  ScopedHook<hipError_t(hipMemGenericAllocationHandle_t)> release{
+      g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; }};
+  g_ginCuMemHostEnable = 1;
+  ASSERT_EQ(ncclSuccess, Create(Config(3, /*nContexts=*/1)));
+  EXPECT_EQ("cuMemHost", g_mem.live.at(Ctx()->counters));
+  EXPECT_EQ("hostMalloc", g_mem.live.at(Ctx()->hostGpuCtx[0].inlineData));
+  EXPECT_EQ("cuMemHost", g_mem.live.at(Ctx()->hostGpuCtx[0].queues));
+  EXPECT_EQ("cuMemHost", g_mem.live.at(Ctx()->hostGpuCtx[0].cis));
+  EXPECT_EQ(0u, Ctx()->hostGpuCtx[0].cis[0]);  // zeroed over the fake's 0xff fill
+  Destroy();
+  EXPECT_TRUE(g_mem.live.empty());
+
+  ncclGdrCopy = kGdrEnabled;
+  ASSERT_EQ(ncclSuccess, Create(Config(3, /*nContexts=*/1)));
+  EXPECT_EQ("cudaCalloc", g_mem.live.at(Ctx()->counters));
+  EXPECT_EQ("hostMalloc", g_mem.live.at(Ctx()->hostGpuCtx[0].inlineData));
+  EXPECT_EQ("cuMemHost", g_mem.live.at(Ctx()->hostGpuCtx[0].queues));
+  Destroy();
+  EXPECT_TRUE(g_mem.live.empty());
+
+#if NCCL_CUMEM_HOST_GATE && NCCL_CUMEM_DMABUF_EXPORT_GATE
+  // With DMA-BUF the inline staging is host cuMem too, registered through its fd.
+  ncclGdrCopy = nullptr;
+  dmaBufEnable_ = 1;
+  rma_.ptrSupport |= NCCL_PTR_DMABUF;
+  ASSERT_EQ(ncclSuccess, Reconnect());
+  rma_.regs.clear();
+  ASSERT_EQ(ncclSuccess, Create(Config(3, /*nContexts=*/1)));
+  EXPECT_EQ("cuMemHost", g_mem.live.at(Ctx()->hostGpuCtx[0].inlineData));
+  EXPECT_EQ(0u, Ctx()->hostGpuCtx[0].inlineData[0]);
+  bool inlineRegisteredByFd = false;
+  for (const auto& r : rma_.regs) {
+    if (r.addr == Ctx()->hostGpuCtx[0].inlineData) inlineRegisteredByFd = r.fd >= 0 && r.type == NCCL_PTR_HOST;
+  }
+  EXPECT_TRUE(inlineRegisteredByFd);
+  Destroy();
+  EXPECT_TRUE(g_mem.live.empty());
+
+  // A NIC that refuses the DMA-BUF registration moves the inline staging to hipHostMalloc and ibv_reg_mr.
+  rma_.regs.clear();
+  rma_.regMrSymDmaBufResults = {ncclSuccess, ncclSystemError};  // the GPU signals register first
+  ASSERT_EQ(ncclSuccess, Create(Config(3, /*nContexts=*/1)));
+  EXPECT_TRUE(rma_.regMrSymDmaBufResults.empty()) << "premise: the inline staging tried DMA-BUF first";
+  EXPECT_EQ("hostMalloc", g_mem.live.at(Ctx()->hostGpuCtx[0].inlineData));
+  EXPECT_EQ("cuMemHost", g_mem.live.at(Ctx()->hostGpuCtx[0].queues));
+  bool inlineRegisteredPlain = false;
+  for (const auto& r : rma_.regs) {
+    if (r.addr == Ctx()->hostGpuCtx[0].inlineData) inlineRegisteredPlain = r.fd < 0 && r.type == NCCL_PTR_HOST;
+  }
+  EXPECT_TRUE(inlineRegisteredPlain);
+  Destroy();
+  EXPECT_TRUE(g_mem.live.empty());
+#endif
 }
 
 // With GDRCopy, allocMemCPUAccessible puts counters and CIs in device memory; only the queues are forced to host.
@@ -1383,9 +1552,9 @@ TEST_F(GinHostProxyProgressMicrotest, CompactGfd_IsConsumedWithoutTheUnusedTail)
 // The GPU keeps a cached copy of each peer's ci beside its producer index, in the same device allocation.
 TEST_F(GinHostProxyContextMicrotest, Create_PisHoldsAProducerIndexAndACachedCiPerRank) {
   ASSERT_EQ(ncclSuccess, Create(Config(3, /*nContexts=*/1)));
-  ASSERT_LT(3u, g_mem.calls.size());
-  EXPECT_EQ("cudaCalloc", g_mem.calls[3].kind);  // pis, after counters, signals and signal offsets
-  EXPECT_EQ(2 * 2 * sizeof(uint32_t), g_mem.calls[3].bytes) << "two indices for each of the two ranks";
+  ASSERT_LT(4u, g_mem.calls.size());
+  EXPECT_EQ("cudaCalloc", g_mem.calls[4].kind);  // pis, after counters, signals, signal offsets and inline staging
+  EXPECT_EQ(2 * 2 * sizeof(uint32_t), g_mem.calls[4].bytes) << "two indices for each of the two ranks";
 }
 
 // Issued requests live in a pool sized by what's outstanding, not the GPU queue; each owns an inline staging slot.

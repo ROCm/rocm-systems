@@ -11,6 +11,7 @@
 #include "alloc.h"
 #include "checks.h"
 #include "gdrwrap.h"
+#include "rccl_proxy_host_mem.h"
 #include "nccl_device/gin/proxy/gin_proxy_device_host_common.h"
 #include "nccl_device/gin/gin_device_common.h"
 #include "compiler.h"
@@ -486,7 +487,8 @@ static ncclResult_t ncclGinProxyRegMrSym(void* ginCtx, void* addr, size_t size, 
                                          void** mhandle, void** ginHandle) {
   struct ncclGinProxyCollComm* cComm = (struct ncclGinProxyCollComm*)ginCtx;
   if (type == NCCL_PTR_HOST) {
-    NCCLCHECK(rmaBackend->regMrSym(cComm->collComm, addr, size, type, mrFlags, mhandle));
+    NCCLCHECK(rcclProxyRegHostMrSym(rmaBackend, cComm->collComm, cComm->props.ptrSupport, addr, size, mrFlags,
+                                    mhandle));  // RCCL
   } else if (type == NCCL_PTR_CUDA) {
     ncclResult_t dmabufResult = ncclInvalidUsage;
     if (ncclParamDmaBufEnable() && (cComm->props.ptrSupport & NCCL_PTR_DMABUF)) {
@@ -666,10 +668,17 @@ static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_t* c
       hostGpuCtx->outstandingOps[i].next = hostGpuCtx->freeOps;
       hostGpuCtx->freeOps = &hostGpuCtx->outstandingOps[i];
     }
-    NCCLCHECKGOTO(ncclCalloc(&hostGpuCtx->inlineData, outstandingOpsLength), ret, fail);
-    NCCLCHECKGOTO(ncclGinProxyRegMrSym(collComm, hostGpuCtx->inlineData, outstandingOpsLength * sizeof(uint64_t),
-                                       NCCL_PTR_HOST, 0, &hostGpuCtx->inlineDataMhandle,
-                                       &hostGpuCtx->inlineDataGinHandle),
+    // RCCL: host cuMem on the GPU's NUMA node, registered through DMA-BUF; hipHostMalloc where DMA-BUF is unavailable.
+    uint64_t* inlineDataDev;
+    NCCLCHECKGOTO(rcclProxyAllocNicHostBuf(rmaBackend, cComm->props.ptrSupport, &hostGpuCtx->inlineData,
+                                           &inlineDataDev, outstandingOpsLength, NULL, NULL, true /*forceHost*/),
+                  ret, fail);
+    NCCLCHECKGOTO(rcclProxyRegNicHostBuf(&hostGpuCtx->inlineData, &inlineDataDev, outstandingOpsLength, NULL,
+                                         [&](uint64_t* buf) {
+                                           return ncclGinProxyRegMrSym(
+                                             collComm, buf, outstandingOpsLength * sizeof(uint64_t), NCCL_PTR_HOST,
+                                             0, &hostGpuCtx->inlineDataMhandle, &hostGpuCtx->inlineDataGinHandle);
+                                         }),
                   ret, fail);
     NCCLCHECKGOTO(ncclCalloc(&hostGpuCtx->cisShadow, cComm->nRanks), ret, fail);
     NCCLCHECKGOTO(ncclCalloc(&hostGpuCtx->sis, cComm->nRanks), ret, fail);
@@ -753,7 +762,7 @@ static ncclResult_t ncclGinProxyDestroyContext(void* ginCtx) {
         if (ctx->collComm && hostGpuCtx->inlineDataMhandle) {
           rmaBackend->deregMrSym(ctx->collComm, hostGpuCtx->inlineDataMhandle);
         }
-        if (hostGpuCtx->inlineData) free(hostGpuCtx->inlineData);
+        if (hostGpuCtx->inlineData) NCCLCHECK(freeMemCPUAccessible(hostGpuCtx->inlineData, NULL, NULL));
         if (hostGpuCtx->outstandingOps) free(hostGpuCtx->outstandingOps);
         if (hostGpuCtx->queues) NCCLCHECK(freeMemCPUAccessible(hostGpuCtx->queues, NULL, NULL));
         if (hostGpuCtx->cis || hostGpuCtx->cisGdrHandle) {
