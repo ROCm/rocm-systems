@@ -3737,13 +3737,20 @@ TEST_F(P2pSetupMicrotest, RecvSetup_SameProcessPeer_SelectsDirectAndFillsConnect
     p2pTransport.recv.free(&comm_, &recv);
 }
 
-// NCCL 2.32.6: same-process P2P_DIRECT skips the legacy hipIpcGetMemHandle export; cross-process P2P_IPC keeps it.
+// NCCL 2.32.6: P2P_DIRECT skips the legacy IPC export; P2P_IPC, intermediate hops and the cuMem arm stay as they were.
 class P2pSetupLegacyIpcExportMicrotest : public P2pSetupMicrotest {
 protected:
+    void SetUp() override
+    {
+        P2pSetupMicrotest::SetUp();
+        peer_.cudaDev = 1;  // a real P2P link joins two GPUs
+    }
+
     struct SetupRun {
         int exports = 0;
         int proxySetups = 0;
-        int legacyAllocs = 0;
+        int deviceAllocs = 0;
+        int cuMemAllocs = 0;
         int sendType = -1;
         int recvType = -1;
     };
@@ -3754,17 +3761,11 @@ protected:
         bool recvSide = false;
         auto proxyConn = std::make_unique<ncclProxyConnection>();
         auto proxyState = std::make_unique<ncclProxyState>();
-        ScopedHook ipcGet(g_hipIpcGetMemHandle,
-            [&run](hipIpcMemHandle_t*, void*) -> hipError_t {
-                ++run.exports;
-                return hipSuccess;
-            });
-        auto honestCalloc = g_fakeCudaCallocAsync;
-        ScopedHook calloc(g_fakeCudaCallocAsync,
-            [&run, honestCalloc](void** ptr, std::size_t bytes, hipStream_t stream) {
-                ++run.legacyAllocs;
-                return honestCalloc(ptr, bytes, stream);
-            });
+        ScopedHook ipcGet(g_hipIpcGetMemHandle, [](hipIpcMemHandle_t*, void*) -> hipError_t { return hipSuccess; });
+        auto honestDeviceAlloc = g_fakeCudaCallocAsync;
+        ScopedHook deviceAlloc(g_fakeCudaCallocAsync, honestDeviceAlloc);
+        auto honestCuMemAlloc = g_fakeCuMemAlloc;
+        ScopedHook cuMemAlloc(g_fakeCuMemAlloc, honestCuMemAlloc);
         if (intermediateRank < 0) {
             InstallTopo(/*read=*/0);
         } else {
@@ -3772,13 +3773,12 @@ protected:
         }
         InstallXgmiLink();
         connect_.emplace(g_proxyConnect, MarkProxyConnInitialized());
-        proxy_.emplace(g_proxyCallBlocking,
+        ScopedHook proxy(g_proxyCallBlocking,
             [&](struct ncclComm*, struct ncclProxyConnector*, int type,
                 void* req, int reqSize, void* resp, int respSize) -> ncclResult_t {
                 if (type != ncclProxyMsgSetup) {
-                    return ncclSuccess;
+                    return ncclInternalError;
                 }
-                ++run.proxySetups;
                 int done = 0;
                 auto setup = recvSide ? p2pTransport.recv.proxySetup : p2pTransport.send.proxySetup;
                 return setup(proxyConn.get(), proxyState.get(), req, reqSize, resp, respSize, &done);
@@ -3800,9 +3800,12 @@ protected:
             run.recvType = static_cast<p2pResources*>(recv.transportResources)->type;
         }
 
-        p2pTransport.send.free(&comm_, &send_);
-        p2pTransport.recv.free(&comm_, &recv);
-        proxy_.reset();  // its lambda captures this frame's locals
+        EXPECT_EQ(p2pTransport.send.free(&comm_, &send_), ncclSuccess);
+        EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+        run.exports = ipcGet.calls;
+        run.proxySetups = proxy.calls;
+        run.deviceAllocs = deviceAlloc.calls;
+        run.cuMemAllocs = cuMemAlloc.calls;
         return run;
     }
 
@@ -3812,7 +3815,8 @@ protected:
         EXPECT_EQ(run.sendType, type);
         EXPECT_EQ(run.recvType, type);
         EXPECT_EQ(run.proxySetups, 2);
-        EXPECT_EQ(run.legacyAllocs, 2);
+        EXPECT_EQ(run.deviceAllocs, 2);
+        EXPECT_EQ(run.cuMemAllocs, 0);
     }
 };
 
@@ -3822,6 +3826,24 @@ TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirect_SkipsLegacyIpcExport)
     ExpectLegacySetup(run, P2P_DIRECT);
     EXPECT_EQ(run.exports, 0);
 }
+
+#if ROCM_VERSION >= 70000
+TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirectCuMem_StaysOnCuMemArm)
+{
+    // The export skip must not move direct buffers off the cuMem arm.
+    ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+    ScopedHook retain(g_hipMemRetainAllocationHandle, RetainSentinelHandle());
+    SetupRun run = SetupSendAndRecv();
+    EXPECT_EQ(run.sendType, P2P_DIRECT);
+    EXPECT_EQ(run.recvType, P2P_DIRECT);
+    EXPECT_EQ(run.proxySetups, 2);
+    EXPECT_EQ(run.deviceAllocs, 0);
+    EXPECT_EQ(run.cuMemAllocs, 2);
+    EXPECT_EQ(run.exports, 0);
+    EXPECT_EQ(retain.calls, 2);  // refcount 1 per buffer on a two-GPU link
+}
+#endif  // ROCM_VERSION >= 70000
 
 TEST_F(P2pSetupLegacyIpcExportMicrotest, CrossProcessLegacy_StillExportsLegacyIpcHandle)
 {
@@ -3834,13 +3856,7 @@ TEST_F(P2pSetupLegacyIpcExportMicrotest, CrossProcessLegacy_StillExportsLegacyIp
 TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirectDisabled_StillExportsLegacyIpcHandle)
 {
     // Same process, so only the P2P_DIRECT type (not the PID) can decide the skip.
-    ScopedHook directDisable(g_loadParam,
-        [](const char* env, int64_t def) -> int64_t {
-            if (env && std::strcmp(env, "P2P_DIRECT_DISABLE") == 0) {
-                return 1;
-            }
-            return def;
-        });
+    ScopedHook directDisable(g_loadParam, ParamOverride({{"P2P_DIRECT_DISABLE", 1}}));
     SetupRun run = SetupSendAndRecv();
     ExpectLegacySetup(run, P2P_IPC);
     EXPECT_EQ(run.exports, 2);
@@ -3848,10 +3864,16 @@ TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirectDisabled_StillExportsL
 
 TEST_F(P2pSetupLegacyIpcExportMicrotest, IntermediateHop_StillExportsLegacyIpcHandle)
 {
-    // Intermediate rank 1 owns the buffer in another process, so this rank imports it through the handle.
-    peers_[1] = myInfo_;
-    peers_[1].rank = 1;
-    peers_[1].pidHash = kPid + 1;
+    // Peer rank 2 shares this process but routes through rank 1, whose GPU belongs to another process.
+    std::array<ncclPeerInfo, 3> ranks{myInfo_, myInfo_, myInfo_};
+    ranks[1].rank = 1;
+    ranks[1].cudaDev = 1;
+    ranks[1].pidHash = kPid + 1;
+    peer_.rank = 2;
+    peer_.cudaDev = 2;
+    ranks[2] = peer_;
+    comm_.peerInfo = ranks.data();
+    comm_.nRanks = static_cast<int>(ranks.size());
     ScopedHook open(g_hipIpcOpenMemHandle,
         [this](void** ptr, hipIpcMemHandle_t, unsigned int) -> hipError_t {
             *ptr = backing_.data();
@@ -3861,6 +3883,7 @@ TEST_F(P2pSetupLegacyIpcExportMicrotest, IntermediateHop_StillExportsLegacyIpcHa
     SetupRun run = SetupSendAndRecv(/*intermediateRank=*/1);
     ExpectLegacySetup(run, P2P_INTERMEDIATE);
     EXPECT_EQ(run.exports, 2);
+    EXPECT_EQ(open.calls, 2);  // both ends import rank 1's buffers through the handle
 }
 
 TEST_F(P2pSetupMicrotest, SendSetup_ReadEnableParamOverridesTopology_ForcesReadFlag)
