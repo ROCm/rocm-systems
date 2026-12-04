@@ -1015,6 +1015,8 @@ int rj_arith_v_mul_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t in
 // regardless of guest IEEE/output-denormal mode. Both accept guest input/output
 // flushing. Loose execution retains SIMD. All modes assume the default host FP
 // environment. FP status reporting remains unsupported.
+// RJ_ARITH_ALU_SDWA selects SDWA output rounding/scaling before destination-byte
+// placement by the caller. Set it for decoded SDWA forms; ordinary forms omit it.
 int rj_arith_v_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *trapsts);

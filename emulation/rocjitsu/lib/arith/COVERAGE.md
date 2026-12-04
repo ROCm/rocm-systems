@@ -518,12 +518,12 @@ migration; gfx1150 FP32 FMA shares RDNA 3's unsuffixed exact entry point (mode 2
 
 ## Older Legacy/DX9 arithmetic
 
-Legacy FP32 MUL on gfx908/gfx90a/gfx1010/gfx1030
-shares the inherited multiply model: guest denormal preparation, positive-zero
-products and unconditional NaN quieting. Both wave APIs support Loose, allow-Loose and Compatibility, with scalar,
-AVX2 and AVX-512 paths; strict exact modes are unsupported. gfx1150 DX9 MUL and
-DX9 FMA/FMAC share RDNA 3's unsuffixed DX9 entry points (mode 2).
-Legal SDWA MUL forms retain their selected destination placement.
+Legacy FP32 MUL on gfx1010/gfx1030 uses the RDNA DX9-zero API, including its
+SDWA output scaling/clamp pass, and accepts mode 2. Legacy MUL on gfx908/gfx90a
+keeps its inherited model and qualification policy. Gfx1150 DX9 MUL uses
+the unsuffixed RDNA3 exact-capable entry (mode 2).
+The VM owns SDWA destination-byte placement. This section describes routing,
+not a new full-corpus backend qualification result.
 
 ## Older FP32 power-of-two scaling
 
@@ -689,3 +689,13 @@ qualifies product tininess after 24-bit rounding with an unbounded exponent:
 `3f7ffffe * 00800001 + 0` reaches `00800000` only in RNE/RTP. Separate product
 and final-add witnesses cover rounding and flush boundaries; CPU tests rotate
 these hardware literals across both wave halves and sparse EXEC masks.
+
+RDNA1/2 legacy MUL review witnesses (2026-12-03): Probe 1D/2D in
+`rdna-full-silicon-audit-1203` captures `0x3f401234 * 1.0` with SDWA
+CLAMP+mul2+WORD1+UNUSED_PRESERVE as `0x0000beef`; omitting either modifier
+returns `0x1234beef`. IEEE-off sNaN propagation, IEEE-on quieting, zero-times-NaN,
+and flushed multiplication tininess are literal witnesses, not model-derived
+expectations. Numeric qualification does not add mode 3 support. The shared
+DPP profile correction (Probe 2A/6A/6B, both wave sizes) makes inactive sources
+obey BOUND_CTRL on RDNA1/2; it is a common prerequisite also carried by the
+arithmetic qualification PR. Carry-output masking remains separate.

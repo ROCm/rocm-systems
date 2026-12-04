@@ -272,9 +272,7 @@ CDNA_FP64_ARITHMETIC = {'V_ADD_F64', 'V_MUL_F64', 'V_FMA_F64', 'V_LDEXP_F64'}
 OLDER_LDEXP_F32 = {'cdna1', 'cdna2', 'rdna1', 'rdna2'}
 
 # These older spellings share the inherited CDNA Legacy-MUL arithmetic model.
-OLDER_LEGACY_MULTIPLY_F32 = {
-    arch: 'V_MUL_LEGACY_F32' for arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
-}
+OLDER_LEGACY_MULTIPLY_F32 = {arch: 'V_MUL_LEGACY_F32' for arch in ('cdna1', 'cdna2')}
 DX9_FMA_F32 = {'V_FMA_DX9_ZERO_F32', 'V_FMAC_DX9_ZERO_F32'}
 
 # These profiles share ordinary binary arithmetic and the inherited MUL causes.
@@ -2531,11 +2529,13 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
     src = ctx.src_ops
     is_vop3 = ctx.is_vop3
     older_legacy_mul = mnemonic == OLDER_LEGACY_MULTIPLY_F32.get(arch)
+    gfx10_dx9_mul = arch in ('rdna1', 'rdna2') and mnemonic == 'V_MUL_LEGACY_F32'
     # gfx90a's Legacy MUL has only the VOP3 encoding.
     if older_legacy_mul and arch == 'cdna2' and not is_vop3:
         return None
     legacy_mul = (
         older_legacy_mul
+        or gfx10_dx9_mul
         or (arch in ('cdna3', 'cdna4') and mnemonic == 'V_MUL_LEGACY_F32')
         or (arch == 'cdna5' and mnemonic == 'V_MUL_DX9_ZERO_F32')
     )
@@ -2575,6 +2575,8 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         api += '_gfx908'
     if older_legacy_mul:
         api = 'rj_arith_v_mul_legacy_f32'
+    if gfx10_dx9_mul:
+        api = 'rj_arith_v_mul_dx9_zero_f32'
     if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in SELECTION_F32[arch]:
         api += '_gfx942'
     if arch == 'cdna5' and mnemonic in SELECTION_F32.get(arch, set()):
@@ -2653,7 +2655,7 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
     if (
         (arch in OLDER_BINARY_F32 or cdna_binary and arch != 'cdna5')
         and not is_vop3
-        and mnemonic in ordinary
+        and (mnemonic in ordinary or gfx10_dx9_mul)
     ):
         helper, receiver = 'execute_sdwa_binary32', '*this, wf'
     lines += [
