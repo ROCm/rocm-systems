@@ -257,6 +257,7 @@ set(SRC_FILES
   include/gin/gin_bootstrap_agree.h
   include/dv_dlopen.h
   include/gin/gin_anvil_sdma_factory.h
+  include/gin/gin_anvil_queue_plan.h
   include/git_version.h
   include/graph.h
   include/group.h
