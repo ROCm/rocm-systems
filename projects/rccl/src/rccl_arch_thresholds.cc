@@ -537,13 +537,13 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaVmmBlockBudget = 2048,
   .ddaVmmMinBlocks = 32,
   .ddaVmmMaxBlocks = 128,
-  // AllGather LL128 block size and block cap (DPX).
+  // AllGather LL128 block size (DPX). Blocks are capped only by the CU count.
   .ddaAgLL128Threads = 256,
   .ddaAgLL128ThreadsMinBytes = 4ULL*1024*1024,
   .ddaAgLL128ThreadsMaxBytes = 32ULL*1024*1024,
-  .ddaAgLL128MaxBlocks = 75,
-  .ddaAgLL128MaxBlocksMinBytes = 1ULL*1024*1024,
-  .ddaAgLL128MaxBlocksMaxBytes = 32ULL*1024*1024,
+  .ddaAgLL128MaxBlocks = 0,
+  .ddaAgLL128MaxBlocksMinBytes = 0,
+  .ddaAgLL128MaxBlocksMaxBytes = 0,
   // AllToAll LL128 block cap from 256 KiB to 16 MiB. Rounded to a multiple of the peer count:
   // 70 / 60 / 62 / 63 blocks at 8 / 16 / 32 / 64 ranks (DPX).
   .ddaA2aLL128MaxBlocks = 72,

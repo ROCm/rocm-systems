@@ -10259,7 +10259,7 @@ TEST(WrapMicrotestIsolated, DdaLLOneShotThreshold_EnvOverridesLargeComm) {
       });
 }
 
-// Only the DPX table sets the AllGather LL128 block size and block cap.
+// Only the DPX table sets the AllGather LL128 block size. Blocks follow the CU cap on every table.
 TEST(WrapMicrotestIsolated, DdaFabricAgLL128Shape_FromDpxTable) {
   RUN_ISOLATED_TEST(
       "Wrap_DdaFabricAgLL128Shape_FromDpxTable",
@@ -10273,7 +10273,7 @@ TEST(WrapMicrotestIsolated, DdaFabricAgLL128Shape_FromDpxTable) {
         for (const auto& c : threads) {
           EXPECT_EQ(c.second, rcclDdaFabricAgLL128Threads(comm, c.first)) << c.first;
         }
-        const std::pair<size_t, int> blocks[] = {{kMiB - 1, 96}, {kMiB, 75}, {32 * kMiB, 75}, {32 * kMiB + 1, 96}};
+        const std::pair<size_t, int> blocks[] = {{kMiB - 1, 96}, {kMiB, 96}, {32 * kMiB, 96}, {32 * kMiB + 1, 96}};
         for (const auto& c : blocks) {
           EXPECT_EQ(c.second, rcclDdaFabricAgLL128Blocks(comm, c.first)) << c.first;
         }

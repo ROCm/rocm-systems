@@ -1,0 +1,1 @@
+* The gfx1250 DDA LL128 `ncclAllGather` sends each slice to a group of peers per block and polls the group's copies together, sizing the groups so the grid fills the block budget, and the DPX table no longer caps its blocks. `RCCL_DDA_LL128_AG_PEERS_PER_BLOCK` caps the group size, 4 peers by default.
