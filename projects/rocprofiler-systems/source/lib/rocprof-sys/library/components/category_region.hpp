@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sys/syscall.h>
 #include <system_error>
 #include <thread>
 #include <timemory/components/gotcha/backends.hpp>
@@ -119,7 +120,7 @@ struct thread_metadata_source
     }
 
     // Like resolve_current_thread(), but for a given thread id rather than the caller's.
-    // Lets the finalizing thread resolve the owner of orphaned regions it is draining
+    // Lets the finalizing thread resolve the owner of a live thread's open regions
     std::uint64_t resolve_thread(std::thread::id tid) const
     {
         std::uint64_t thread_id = 0;
@@ -127,20 +128,33 @@ struct thread_metadata_source
         const auto& extended_info = rocprofsys::thread_info::get(tid);
         if(extended_info.has_value() && extended_info->index_data.has_value())
         {
-            constexpr size_t UNKNOWN_TIME = 0;
-            thread_id                     = extended_info->index_data->system_value;
-            rocprofsys::trace_cache::get_metadata_registry().ensure_thread(
-                thread_id, [thread_id] {
-                    return rocprofsys::trace_cache::info::thread{ .parent_process_id =
-                                                                      getppid(),
-                                                                  .process_id = getpid(),
-                                                                  .thread_id  = thread_id,
-                                                                  .start   = UNKNOWN_TIME,
-                                                                  .end     = UNKNOWN_TIME,
-                                                                  .extdata = "{}" };
-                });
+            thread_id = extended_info->index_data->system_value;
+            register_thread(thread_id);
         }
         return thread_id;
+    }
+
+    // The calling thread's OS thread id. Needs no thread_info, so it is safe to call
+    // from a thread-local destructor
+    [[nodiscard]] std::uint64_t current_system_tid() const
+    {
+        return static_cast<std::uint64_t>(syscall(SYS_gettid));
+    }
+
+    // Registers the metadata of the thread with the given OS thread id
+    void register_thread(std::uint64_t thread_id) const
+    {
+        constexpr size_t UNKNOWN_TIME = 0;
+        rocprofsys::trace_cache::get_metadata_registry().ensure_thread(
+            thread_id, [thread_id] {
+                return rocprofsys::trace_cache::info::thread{ .parent_process_id =
+                                                                  getppid(),
+                                                              .process_id = getpid(),
+                                                              .thread_id  = thread_id,
+                                                              .start      = UNKNOWN_TIME,
+                                                              .end        = UNKNOWN_TIME,
+                                                              .extdata    = "{}" };
+            });
     }
 };
 
@@ -156,11 +170,14 @@ template <typename Policy = real_region_policy>
 struct category_region
 {
     // Frames a thread still had open when it exited. They are handed to the registry so
-    // the finalization flush can still emit them
+    // the finalization flush can still emit them. The owner's OS thread id and the
+    // hand-off time are recorded while the owner is alive, because a std::thread::id can
+    // be reused by a later thread
     struct orphaned_entries
     {
-        std::thread::id                                       owner_tid = {};
-        std::map<entry_key, std::vector<pending_cache_entry>> entries   = {};
+        std::uint64_t                                         system_tid = 0;
+        timestamp_t                                           handoff_ts = 0;
+        std::map<entry_key, std::vector<pending_cache_entry>> entries    = {};
     };
 
     // Global directory of every thread's category_region instance, so finalization can
@@ -544,12 +561,13 @@ struct category_region
             }
         }
 
-        // Frames of threads that already exited
+        // Frames of threads that already exited, which end at their hand-off
         const typename Policy::region_sink_type     sink{};
         const typename Policy::thread_metadata_type thread_meta{};
         for(const auto& orphan : registry.orphaned)
         {
-            emit_incomplete(sink, thread_meta, orphan.owner_tid, orphan.entries, end_ts);
+            thread_meta.register_thread(orphan.system_tid);
+            emit_incomplete(sink, orphan.system_tid, orphan.entries, orphan.handoff_ts);
         }
         registry.orphaned.clear();
     }
@@ -568,26 +586,25 @@ private:
     orphaned_entries take_pending_entries()
     {
         std::lock_guard<std::mutex> lock{ mutex_ };
-        auto orphan = orphaned_entries{ owner_tid_, std::move(map_name_to_args) };
+        if(map_name_to_args.empty())
+        {
+            return {};
+        }
+        auto orphan = orphaned_entries{ thread_meta_.current_system_tid(), clock_.now(),
+                                        std::move(map_name_to_args) };
         map_name_to_args.clear();
         return orphan;
     }
 
     // Emits outstanding frames with the "[incomplete]" suffix, except the program-entry
-    // frame (named after the executable), which is open by design. Resolves the owner
-    // from the std::thread::id captured in cache_start() (not the current thread), so
-    // it can run on a different (finalizing) thread
+    // frame (named after the executable), which is open by design
     static void emit_incomplete(
-        const typename Policy::region_sink_type&                     sink,
-        const typename Policy::thread_metadata_type&                 thread_meta,
-        std::thread::id                                              owner_tid,
+        const typename Policy::region_sink_type& sink, std::uint64_t thread_id,
         const std::map<entry_key, std::vector<pending_cache_entry>>& entries,
         timestamp_t                                                  end_ts)
     {
         static constexpr std::string_view incomplete_suffix{ "incomplete" };
         const auto&                       exe_name = rocprofsys::config::get_exe_name();
-
-        const std::uint64_t thread_id = thread_meta.resolve_thread(owner_tid);
 
         for(const auto& [key, entry_stack] : entries)
         {
@@ -607,7 +624,8 @@ private:
     void flush_pending_incomplete(timestamp_t end_ts)
     {
         std::lock_guard<std::mutex> lock{ mutex_ };
-        emit_incomplete(sink_, thread_meta_, owner_tid_, map_name_to_args, end_ts);
+        emit_incomplete(sink_, thread_meta_.resolve_thread(owner_tid_), map_name_to_args,
+                        end_ts);
         map_name_to_args.clear();
     }
 

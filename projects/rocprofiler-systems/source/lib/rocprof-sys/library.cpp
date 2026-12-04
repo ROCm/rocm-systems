@@ -1033,9 +1033,11 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
         }
         if(state::process::get() == state::process::Active)
         {
-            // The instrumenter passes an empty name, so no region has this name and
-            // there is nothing to pop. When main() ends with a tail call, this runs from
-            // a thread-local destructor, after the thread's region cache is destroyed.
+            // Runtime instrumentation passes an empty name, so no region has this name
+            // and there is nothing to pop. A non-empty name only comes from the
+            // rocprof-sys-dl main wrapper (binary rewrite and rocprof-sys-run), which
+            // pops and finalizes right after main() returns, so that path never reaches
+            // this finalizer from a thread-local destructor.
             if(_argv0_c && *_argv0_c == '\0')
             {
                 LOG_DEBUG("Skipping rocprofsys_pop_trace: no program name was provided");

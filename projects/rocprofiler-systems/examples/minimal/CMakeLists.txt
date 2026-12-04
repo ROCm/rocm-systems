@@ -23,6 +23,14 @@ add_executable(minimal-pthreads ${CMAKE_CURRENT_SOURCE_DIR}/pthreads.cpp)
 target_link_libraries(minimal-pthreads PRIVATE Threads::Threads)
 list(APPEND MINIMAL_EXAMPLES minimal-pthreads)
 
+# Minimal orphaned-region example: a worker exits with an open host region.
+add_executable(minimal-orphaned-worker ${CMAKE_CURRENT_SOURCE_DIR}/orphaned_worker.cpp)
+target_link_libraries(
+    minimal-orphaned-worker
+    PRIVATE Threads::Threads rocprofiler-systems::rocprofiler-systems-dl-library
+)
+list(APPEND MINIMAL_EXAMPLES minimal-orphaned-worker)
+
 add_executable(minimal-sleep-interrupts ${CMAKE_CURRENT_SOURCE_DIR}/sleep_interrupts.cpp)
 list(APPEND MINIMAL_EXAMPLES minimal-sleep-interrupts)
 
