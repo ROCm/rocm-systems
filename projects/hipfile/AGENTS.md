@@ -569,7 +569,9 @@ warnings have their own suppression mechanism, described under
   time it's configured. If ThreadSanitizer aborts at startup with an
   "unexpected memory mapping" error, lower the address-space randomization
   with `sudo sysctl vm.mmap_rnd_bits=28`. The LeakSanitizer suppressions in
-  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) cover only
+  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) and the
+  ThreadSanitizer suppressions in
+  [`cmake/tsan-suppressions.supp`](cmake/tsan-suppressions.supp) cover only
   the ROCm runtime; don't add suppressions for hipFile's own code. Don't add
   sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
