@@ -3380,27 +3380,41 @@ application is running.</p>
 <p>The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/patch/consan/consan_iree_prefill_e2e.py">integration driver</a> compiles
 the model once and uses ROCr's existing <code>LOADER_OPTIONS_APPEND=-dump-code</code>
 option during the original baseline to save its model and native helper code
-objects in a private directory. It prepares two executed model entries and
-runs the same prefill with <code>HSA_TOOLS_LIB</code> and the ConSan application
-environment. It checks the original numerical oracle, complete logits,
-selected entry/exit observations, and the closed capture. A fresh analyzer
-process must produce the same result after this test's original inputs and
-prepared artifact become unavailable. This is offline capture replay, not
-re-execution of captured kernels.</p>
-<p>The test requires 9 selected executions producing 99 entry/exit rows, with
-the whole model inventory retaining 2 selected and 53 native-uncovered entries.
-Its trace result explicitly
-says <code>lds_analysis: not_performed</code>; it does not establish full-model LDS race
-analysis or physical-GPU coverage.</p>
+objects in a private shared fixture. CI then runs two separately reported tests:
+execution trace for the original two entries, and LDS analysis for
+<code>prefill_bs1$async_dispatch_3_matmul_Dx128x256_f16xf16xf32</code>. Both tests reuse the
+same compiled VMFB and numerical baseline, validate the fixture's owning build,
+tool hashes and input hashes, and check complete logits and capture finalization.
+Each test copies original inputs into its own private case directory. Its fresh
+analyzer replay hides only that case's inputs and prepared artifact, preserving
+the shared fixture and sibling test. The LDS CI step depends on successful setup,
+so it still runs when the trace test fails.</p>
+<p>The trace requires 9 selected executions producing 99 entry/exit rows, with
+2 selected and 53 native-uncovered entries. Its result retains
+<code>lds_analysis: not_performed</code>. The additional LDS result must report
+<code>lds_analysis: performed</code>, six selected matmul executions with valid
+observations and barrier-ordered pairs in each, application completion evidence,
+and no rejected records or integrity events. The 54 other model entries remain
+native-uncovered in this LDS run. The LDS case uses <code>--sampling-preset=max</code> to
+include every admitted workgroup and starting cell within recorder limits.
+Each execution retains 4,608 observations (72 physical dual-range sites, four
+base groups and eight waves) and reports 576 address-group losses. Those losses
+keep <code>coverage_complete</code> false. The checks establish analysis of the selected
+observations on the simulator.</p>
 <p>The test uses the checkout's own build and pinned ROCm SDK, Python 3.12, and a
 separate environment with IREE compiler/runtime <code>3.13.0rc20261006</code>, NumPy, and
 pytest. The exact wheel pins and hashes are in the
-<a href="https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml">CI workflow</a>. It runs once
-as a separate Release step rather than being repeated by full CTest and
-required-ConSan selection. Each application uses four simulator CPU threads
-in CI, with a 60-second deadline shared by the compile and execution stages.
-Setup/download time is separate
-from application execution time.</p>
+<a href="https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml">CI workflow</a>. The shared
+setup and two tests run as separate Release steps rather than being repeated by
+full CTest and required-ConSan selection. Each application uses four simulator
+CPU threads. A 60-second command budget covers compilation, baseline, and both
+cases. Setup records elapsed command time. The first case reserves half the
+remaining time for its sibling, and the second may reclaim unused time.
+Command deadlines round down to milliseconds and include TERM grace. Each case
+saves its actual elapsed command time and success or failure independently.
+When the first case overruns during shutdown or supervisor cleanup, its charge
+is capped at its allocation so the second can still run. Fixture consumers
+must run sequentially. Environment installation/download time is separate.</p>
 <p>After building the ConSan tools and test dependencies, run from the repository
 root with the pinned upstream checkout available:</p>
 <div class="highlight"><pre><span></span><code>/path/to/prefill-venv/bin/python<span class="w"> </span><span class="se">\</span>
@@ -3410,6 +3424,15 @@ root with the pinned upstream checkout available:</p>
 <span class="w">  </span>--root<span class="w"> </span>emulation/rocjitsu/build/Testing/ConSanPrefill<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--cpu-thread-budget<span class="w"> </span><span class="m">4</span><span class="w"> </span>--timeout<span class="w"> </span><span class="m">60</span>
 </code></pre></div>
+<p>The default <code>--case all</code> performs setup once, attempts both cases even if the
+first fails, writes each case's <code>result.json</code>, then reports the combined result.
+For independent invocations, use <code>--case setup --fixture /new/private/fixture</code>,
+then <code>--case trace --fixture /new/private/fixture</code> and
+<code>--case lds --fixture /new/private/fixture</code> with the same source/build, thread and
+budget arguments. Setup publishes <code>fixture.json</code> only after compilation and the
+baseline pass. Trace and LDS keep separate <code>commands.json</code>, captures, prepared
+artifacts, replay results, and failure diagnostics under <code>trace/</code> and <code>lds/</code>.
+Neither case silently treats missing or failed setup as a passing test.</p>
 <h2 id="extending-consan">Extending ConSan<a class="headerlink" href="#extending-consan" title="Permanent link">&para;</a></h2>
 <p>Preparation uses the shared <code>Instrumentor</code> and <code>TrampolineBuilder</code> with
 separately compiled, reusable HIP probe functions.</p>
