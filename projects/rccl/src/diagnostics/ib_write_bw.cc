@@ -51,8 +51,7 @@ NCCL_PARAM(DiagIbBwTimeout, "DIAGNOSTICS_IB_BW_TIMEOUT", 5);
 // Per-rank outlier lines printed per mode before the remainder is reported as one count.
 #define IB_BW_OUTLIER_REPORT_MAX 8
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-// [RCCL] perftest exposes ROCm GPU memory as --use_rocm. Its CUDA build lists --use_cuda instead, which needs
-// libcuda.so and fails on ROCm nodes, so that build is measured from host memory.
+// [RCCL] ROCm perftest spells it --use_rocm; a CUDA build needs libcuda.so, so that build runs from host memory.
 #define IB_BW_GPU_FLAG "--use_rocm"
 #define IB_BW_GPU_DMABUF_FLAG "--use_rocm_dmabuf"
 #define IB_BW_GPU_MEMORY "rocm"

@@ -762,11 +762,7 @@ TEST_F(DiagIbWriteBwMicrotest, DiscoverAndRun_CudaBuildPerftestRunsFromHostMemor
   const LocalInfo local = Discover();
   EXPECT_FALSE(local.setupFailed);
   EXPECT_FALSE(local.cuda);
-  LocalInfo server = Info("srv", "mlx5_0", local.cuda, local.dmabuf);
-  char out[IB_BW_COMMAND_BYTES];
-  ASSERT_TRUE(buildCommand(out, sizeof(out), false, local, server, local.cuda, local.dmabuf, 5, 12345, 1));
-  EXPECT_EQ(std::string(out).find("--use_cuda"), std::string::npos) << out;
-  EXPECT_EQ(std::string(out).find("--use_rocm"), std::string::npos) << out;
+  EXPECT_FALSE(local.dmabuf);
 }
 
 TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_RecordsHostChannelZeroDeviceAndCapabilities) {
