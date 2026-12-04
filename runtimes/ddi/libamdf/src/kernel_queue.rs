@@ -60,12 +60,7 @@ impl KernelQueue {
             // SAFETY: A registered kernel queue borrows this live device.
             unsafe { (*self.device).observe_loss(self.info.reset_epoch) };
         }
-        let terminal_status = sample.terminal.map_or(0, |kind| {
-            native(&rocddi::Error::Operation {
-                kind,
-                detail: "kernel queue terminal failure",
-            })
-        });
+        let terminal_status = sample.terminal_error().as_ref().map_or(0, native);
         amdf_kernel_queue_status_t {
             retired_submission: sample.retired_submission,
             state: match sample.terminal {
@@ -123,11 +118,9 @@ pub(crate) unsafe extern "C" fn create(
             reset_epoch: device.current_reset_epoch(),
             queue_family_ordinal: create_info.queue_family_ordinal,
             command_type: family.command_type,
-            maximum_pending_submission_count: if create_info.maximum_pending_submission_count == 0 {
-                AMDF_GPU_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT
-            } else {
-                create_info.maximum_pending_submission_count
-            },
+            // The DRM backend retains one indirect buffer until checked
+            // retirement, regardless of the caller's upper bound.
+            maximum_pending_submission_count: 1,
             maximum_command_count: 1,
             notification_types: 0,
             ..Default::default()
