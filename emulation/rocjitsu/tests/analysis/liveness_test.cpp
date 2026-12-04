@@ -3385,6 +3385,56 @@ TEST(CfgAnalysis, Gfx1250RecoversSignedDeltaTemplateWithPrefetch) {
   EXPECT_FALSE(add_consumer->static_indirect_call_fixups()[0].source_requires_xcnt_drain);
 }
 
+TEST(CfgAnalysis, Gfx1250RecoversStraightLineNegativeDeltaWithDelayAlu) {
+  constexpr uint16_t kPcSreg = 8;
+  constexpr uint16_t kTmpSreg = 12;
+  constexpr uint32_t kLiteralOperand = 255;
+  constexpr uint32_t kInlineInt0 = 128;
+  constexpr uint32_t kInlineInt4 = 132;
+  // The getpc returns 0x0c; literal + 4 = -12 jumps back to the loop head at 0.
+  constexpr uint32_t kSignedDeltaLiteral = 0xfffffff0u;
+  constexpr uint32_t kDelayAluSalu1 = 0xbf870009u; // s_delay_alu instid0(SALU_CYCLE_1)
+
+  // Tensile's gfx1250 loop close: the abs waits on the temporary through an s_delay_alu.
+  util::FailureOr<uint32_t> maybe_nop = build_s_nop(0, rocjitsu::IsaFamily::Cdna5);
+  ASSERT_TRUE(maybe_nop.succeeded());
+  util::FailureOr<uint32_t> maybe_endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_TRUE(maybe_endpgm.succeeded());
+  std::vector<uint32_t> words = {
+      maybe_nop.value(),                                             // 0x00: loop head.
+      cdna5::build_sopp(cdna5::kSCbranchScc1Sopp, {.simm16 = 8})[0], // 0x04 -> exit at 0x28.
+      cdna5::build_sop1(cdna5::kSGetPcI64Sop1,
+                        {.ssrc0 = 0, .sdst = kPcSreg})[0], // 0x08: s_get_pc_i64 s[8:9].
+      cdna5::build_sop2(cdna5::kSAddCoI32Sop2,
+                        {.ssrc0 = kLiteralOperand, .ssrc1 = kInlineInt4, .sdst = kTmpSreg})[0],
+      // 0x0c: s_add_co_i32.
+      kSignedDeltaLiteral, // 0x10: literal.
+      kDelayAluSalu1,      // 0x14.
+      cdna5::build_sop1(cdna5::kSAbsI32Sop1,
+                        {.ssrc0 = kTmpSreg, .sdst = kTmpSreg})[0], // 0x18: s_abs_i32.
+      cdna5::build_sop2(cdna5::kSSubCoU32Sop2,
+                        {.ssrc0 = kPcSreg, .ssrc1 = kTmpSreg, .sdst = kPcSreg})[0],
+      // 0x1c: s_sub_co_u32.
+      cdna5::build_sop2(cdna5::kSSubCoCiU32Sop2,
+                        {.ssrc0 = kPcSreg + 1, .ssrc1 = kInlineInt0, .sdst = kPcSreg + 1})[0],
+      // 0x20: s_sub_co_ci_u32.
+      cdna5::build_sop1(cdna5::kSSetPcI64Sop1,
+                        {.ssrc0 = kPcSreg, .sdst = 0})[0], // 0x24: s_set_pc_i64.
+      maybe_endpgm.value(),                                // 0x28: exit.
+  };
+
+  TestCodeObject co(std::move(words));
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna5);
+
+  auto *consumer = block_starting_at(blocks, 0x24);
+  ASSERT_NE(consumer, nullptr);
+  ASSERT_EQ(consumer->static_indirect_call_fixups().size(), 1u);
+  EXPECT_EQ(consumer->static_indirect_call_fixups()[0].source_target_offset, 0u);
+  EXPECT_TRUE(has_successor_start(*consumer, 0));
+}
+
 TEST(CfgAnalysis, Gfx1250RecoversSignedDeltaTemplateWithXcntWaitAndPrefetch) {
   constexpr uint16_t kPcSreg = 8;
   constexpr uint16_t kTmpSreg = 12;

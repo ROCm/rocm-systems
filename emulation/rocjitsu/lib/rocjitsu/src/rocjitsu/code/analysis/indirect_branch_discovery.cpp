@@ -1207,14 +1207,23 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
                                                                      uint16_t pair_lo) {
   // Match:
   //   s_add_i32  tmp, literal, 4
+  //   [s_delay_alu]
   //   s_abs_i32  tmp, tmp
   //   s_sub_u32  pair_lo, pair_lo, tmp
   //   s_subb_u32 pair_hi, pair_hi, 0
   //
   // This is the straight-line negative half of the signed PC-delta template.
   // The actual delta is still the signed `literal + 4`; the abs/sub pair is
-  // just the encoding sequence used when that delta is negative.
+  // just the encoding sequence used when that delta is negative. gfx1250 code
+  // places an s_delay_alu between the temporary and its abs.
   if (index + 3 > last_index) {
+    return std::nullopt;
+  }
+  size_t abs_index = index + 1;
+  if (ctx.insts[abs_index]->amdgpu_operation() == amdgpu::Operation::S_DELAY_ALU) {
+    ++abs_index;
+  }
+  if (abs_index + 2 > last_index) {
     return std::nullopt;
   }
 
@@ -1226,9 +1235,9 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   }
 
   const Instruction &temp_inst = *ctx.insts[index];
-  const Instruction &abs_inst = *ctx.insts[index + 1];
-  const Instruction &low_inst = *ctx.insts[index + 2];
-  const Instruction &high_inst = *ctx.insts[index + 3];
+  const Instruction &abs_inst = *ctx.insts[abs_index];
+  const Instruction &low_inst = *ctx.insts[abs_index + 1];
+  const Instruction &high_inst = *ctx.insts[abs_index + 2];
   const uint32_t temp_word = ctx.facts[index].word;
   const auto temp_sdst = static_cast<uint16_t>((temp_word >> 16) & 0x7fu);
   if (temp_sdst == pair_lo || temp_sdst == static_cast<uint16_t>(pair_lo + 1)) {
@@ -1245,15 +1254,15 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   if (delta > 0) {
     return std::nullopt;
   }
-  if (!sop1_same_sreg(abs_inst, ctx.facts[index + 1].word, amdgpu::Operation::S_ABS_I32,
+  if (!sop1_same_sreg(abs_inst, ctx.facts[abs_index].word, amdgpu::Operation::S_ABS_I32,
                       temp_sdst)) {
     return std::nullopt;
   }
-  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[index + 2].word, *sub_u32_opcode, pair_lo,
+  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[abs_index + 1].word, *sub_u32_opcode, pair_lo,
                                 pair_lo, temp_sdst)) {
     return std::nullopt;
   }
-  if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[index + 3].word, *subb_u32_opcode,
+  if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[abs_index + 2].word, *subb_u32_opcode,
                                      static_cast<uint16_t>(pair_lo + 1),
                                      static_cast<uint16_t>(pair_lo + 1))) {
     return std::nullopt;
@@ -1262,7 +1271,7 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   return TempDeltaPattern{
       .delta = delta,
       .end_offset = high_inst.src_loc() + static_cast<uint64_t>(high_inst.size()),
-      .instruction_count = 4,
+      .instruction_count = abs_index + 3 - index,
   };
 }
 
