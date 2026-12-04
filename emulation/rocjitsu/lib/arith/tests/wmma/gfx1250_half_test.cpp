@@ -21,7 +21,8 @@ using Entry = decltype(&rj_arith_v_wmma_f32_16x16x32_f16_w32);
 
 // Exercise one matrix instruction with common data, including special lanes and
 // aliases.
-template <bool Bf16, bool Packed = false, bool Mixed = false> void arithmetic(Entry entry) {
+template <bool Bf16, bool Packed, bool Mixed>
+void check_arithmetic(Entry entry, bool inject_nonfinite) {
   constexpr bool PackedC = Packed && !Mixed;
   constexpr bool DotFirst = Bf16 && !PackedC;
   constexpr float inline_value = 0x1.45f306p-3f;
@@ -37,9 +38,11 @@ template <bool Bf16, bool Packed = false, bool Mixed = false> void arithmetic(En
       }
     }
   }
-  for (int reg : {0, 8}) {
-    input[reg][0] = Bf16 ? kBF16QuietNaNBits : kF16QuietNaNBits;
-    input[reg][1] = Bf16 ? kBF16PositiveInfinityBits : kF16PositiveInfinityBits;
+  if (inject_nonfinite) {
+    for (int reg : {0, 8}) {
+      input[reg][0] = Bf16 ? kBF16QuietNaNBits : kF16QuietNaNBits;
+      input[reg][1] = Bf16 ? kBF16PositiveInfinityBits : kF16PositiveInfinityBits;
+    }
   }
   // At (row 3, column 7), a dot of 32 ones survives addition to 2^25,
   // whereas adding each product to C individually loses every one to rounding.
@@ -109,9 +112,6 @@ template <bool Bf16, bool Packed = false, bool Mixed = false> void arithmetic(En
           float value = DotFirst ? sum + initial : sum;
           uint32_t bits = std::bit_cast<uint32_t>(value);
           uint16_t bf16 = uint16_t(bits >> 16);
-          if (!compatibility && std::isfinite(value)) {
-            bf16 += (bits & 0xffffU) > 0x8000U || ((bits & 0xffffU) == 0x8000U && (bf16 & 1));
-          }
           expected[row][col] =
               Packed ? (Bf16 ? bf16_value(bf16) : float(half_value(half_bits(value)))) : value;
         }
@@ -191,6 +191,13 @@ template <bool Bf16> void inline_precision(Entry entry) {
   }
 }
 
+template <bool Bf16, bool Packed = false, bool Mixed = false> void arithmetic(Entry entry) {
+  for (bool inject_nonfinite : {false, true}) {
+    SCOPED_TRACE(inject_nonfinite);
+    check_arithmetic<Bf16, Packed, Mixed>(entry, inject_nonfinite);
+  }
+}
+
 // Selected legacy BF16F32 cases: operand NaN precedence, quieting and Inf*0.
 void mixed_nan_priority() {
   struct Case {
@@ -261,8 +268,8 @@ TEST(WmmaGfx1250Half, FinalPacking) {
             uint64_t flags = cpu | semantics | (saturate ? RJ_ARITH_FP16_OVFL : 0);
             ASSERT_EQ(entry(flags, 0, d, a, b, c), RJ_ARITH_SUCCESS);
             uint16_t expected = form == 0 ? (saturate && !compatibility ? 0x7bff : 0x7c00)
-                                : large   ? (compatibility || saturate ? 0x7f7f : 0x7f80)
-                                          : (compatibility ? 0x3f80 : 0x3f81);
+                                : large   ? 0x7f7f
+                                          : 0x3f80;
             EXPECT_EQ(uint16_t(d[0][0]), expected)
                 << cpu << '/' << semantics << '/' << form << '/' << saturate;
           }

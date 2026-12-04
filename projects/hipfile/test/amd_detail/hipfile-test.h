@@ -13,11 +13,17 @@
 #include "mmountinfo.h"
 #include "msys.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <optional>
+#include <span>
+#include <stdexcept>
+#include <vector>
 
 // ***********************************************************************
 //  ERRORS AND ERROR HANDLING
@@ -134,6 +140,36 @@ void expect_file_registration(hipFile::MSys &msys, hipFile::MLibMountHelper &mli
 /// Mock methods will return the specified values
 void expect_file_registration(hipFile::MSys &msys, hipFile::MLibMountHelper &mlibmounthelper,
                               struct statx stxbuf, int fcntl_flags, hipFile::MountInfo mountinfo);
+
+// ***********************************************************************
+//  I/O DATA CHECKS
+// ***********************************************************************
+
+// Checks that count bytes in buffer starting at buffer_offset match count
+// bytes in expected starting at expected_offset, and that all other bytes in
+// buffer are zero. Throws std::invalid_argument if either range doesn't fit
+// in its vector.
+inline bool
+contains_expected_data(const std::vector<uint8_t> &buffer, hoff_t buffer_offset,
+                       const std::vector<uint8_t> &expected, hoff_t expected_offset, size_t count)
+{
+    if (buffer_offset < 0 || count > buffer.size() ||
+        static_cast<size_t>(buffer_offset) > buffer.size() - count) {
+        throw std::invalid_argument("out of bounds: buffer");
+    }
+    if (expected_offset < 0 || count > expected.size() ||
+        static_cast<size_t>(expected_offset) > expected.size() - count) {
+        throw std::invalid_argument("out of bounds: expected");
+    }
+
+    const std::span<const uint8_t> all{buffer};
+    const auto                     is_zero{[](uint8_t byte) { return byte == 0; }};
+
+    return std::ranges::all_of(all.first(static_cast<size_t>(buffer_offset)), is_zero) &&
+           std::ranges::equal(all.subspan(static_cast<size_t>(buffer_offset), count),
+                              std::span{expected}.subspan(static_cast<size_t>(expected_offset), count)) &&
+           std::ranges::all_of(all.subspan(static_cast<size_t>(buffer_offset) + count), is_zero);
+}
 
 // ***********************************************************************
 //  ENUM VALUE HELPERS
