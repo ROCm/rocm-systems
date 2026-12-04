@@ -1423,6 +1423,11 @@ private:
       if (frame.at > frame.words.size()) {
         return finish(SdmaPacketExecutionOutcome::Malformed);
       }
+      // An INDIRECT fetch can span disable. Check each nested packet
+      // before interpreting command bytes from a retired binding.
+      if (!frame.root && callbacks_.ring_stop.stop_requested()) {
+        return result(SdmaPacketExecutionOutcome::Unavailable);
+      }
       if (!state_->operation) {
         const SdmaPacketExecutionOutcome decoded = decode(frame);
         if (decoded != SdmaPacketExecutionOutcome::Complete) {

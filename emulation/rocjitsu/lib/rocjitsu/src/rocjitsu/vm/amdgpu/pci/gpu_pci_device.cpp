@@ -819,6 +819,7 @@ void GpuPciDevice::drain_sdma_pci_effects() {
       last_sdma_effect_thread_ = std::this_thread::get_id();
       ++sdma_effect_count_;
     }
+    std::unique_lock dispatch_lock(state->dispatch_mutex_);
     std::shared_ptr<simdojo::PciTransportSession> session;
     uint64_t generation = 0;
     {
@@ -832,6 +833,7 @@ void GpuPciDevice::drain_sdma_pci_effects() {
     }
 
     SdmaPciEffectResult result;
+    std::function<void()> completion;
     simdojo::PciTransportSession::OperationLease lease =
         session != nullptr ? session->acquire() : simdojo::PciTransportSession::OperationLease{};
     FrontendOperationLease frontend = acquire_frontend_operation(request.reset_epoch_);
@@ -863,11 +865,13 @@ void GpuPciDevice::drain_sdma_pci_effects() {
         result.value = value;
         break;
       }
-      case SdmaPciEffectKind::WriteRegister:
-        result.outcome = write_register(request.effect_.address, request.effect_.value)
+      case SdmaPciEffectKind::WriteRegister: {
+        const std::lock_guard command_lock(register_command_mutex_);
+        result.outcome = store_register(request.effect_.address, request.effect_.value, completion)
                              ? amdgpu::VmAccessOutcome::Complete
                              : amdgpu::VmAccessOutcome::Faulted;
         break;
+      }
       case SdmaPciEffectKind::DeliverInterrupt: {
         const uint32_t process_id = request.effect_.process_id;
         const uint32_t engine_id = request.effect_.engine_id;
@@ -888,6 +892,12 @@ void GpuPciDevice::drain_sdma_pci_effects() {
       }
       }
     }
+    // A register packet can disable its own ring. Leave the dispatch
+    // section before running a completion that waits for that section.
+    dispatch_lock.unlock();
+    if (completion) {
+      completion();
+    }
     state->complete(request.effect_, result);
   }
 
@@ -904,7 +914,9 @@ void GpuPciDevice::drain_sdma_pci_effects() {
     if (progress.queue_id != (0xffff0000u | progress.engine_id)) {
       continue;
     }
-    sdma_->update_queue_progress(progress.engine_id, progress.consumer_cursor, progress.terminal);
+    const std::lock_guard command_lock(register_command_mutex_);
+    sdma_->update_queue_progress(progress.engine_id, progress.ring_generation,
+                                 progress.consumer_cursor, progress.terminal);
   }
 }
 
@@ -983,6 +995,14 @@ GpuPciDevice::make_sdma_callbacks(const amdgpu::SdmaQueueContext &context) {
   }
 
   amdgpu::SdmaPacketCallbacks callbacks;
+  if (sdma_ != nullptr && context.process_id == 0 &&
+      context.engine_id < driver_sdma_states_.size() &&
+      context.queue_id == (0xffff0000u | context.engine_id)) {
+    state->ring_stop_ = std::stop_source{};
+    state->ring_generation_ = sdma_->ring_generations()[context.engine_id];
+    callbacks.ring_stop = state->ring_stop_.get_token();
+    driver_sdma_states_[context.engine_id] = state;
+  }
   callbacks.read_register = [state](uint32_t address) {
     const SdmaPciEffectResult result =
         state->request(state, {.kind = SdmaPciEffectKind::ReadRegister, .address = address});
@@ -1013,7 +1033,12 @@ std::function<void(const amdgpu::SdmaQueueProgress &)>
 GpuPciDevice::make_sdma_progress_observer(const amdgpu::SdmaQueueContext &context) {
   // MES-created queues share this binding factory but do not have an SDMA register
   // shadow. Their consumer pointer is already published through GPU memory.
-  if (context.queue_id != (0xffff0000u | context.engine_id)) {
+  if (sdma_ == nullptr || context.process_id != 0 ||
+      context.queue_id != (0xffff0000u | context.engine_id)) {
+    return {};
+  }
+  const auto ring_generation = sdma_->bound_ring_generation(context.engine_id);
+  if (!ring_generation) {
     return {};
   }
   const std::shared_ptr<simdojo::PciTransportSession> session = transport_session();
@@ -1024,7 +1049,7 @@ GpuPciDevice::make_sdma_progress_observer(const amdgpu::SdmaQueueContext &contex
     reset_epoch = doorbell_reset_epoch_;
   }
   return [this, weak_session = std::weak_ptr<simdojo::PciTransportSession>(session), generation,
-          reset_epoch, queue_id = context.queue_id,
+          reset_epoch, ring_generation = *ring_generation, queue_id = context.queue_id,
           engine_id = context.engine_id](const amdgpu::SdmaQueueProgress &progress) {
     {
       const std::lock_guard lock(sdma_effect_mutex_);
@@ -1034,6 +1059,7 @@ GpuPciDevice::make_sdma_progress_observer(const amdgpu::SdmaQueueContext &contex
       sdma_progress_inbox_.push_back({.session = weak_session,
                                       .generation = generation,
                                       .reset_epoch = reset_epoch,
+                                      .ring_generation = ring_generation,
                                       .queue_id = queue_id,
                                       .engine_id = engine_id,
                                       .consumer_cursor = progress.consumer_cursor,
@@ -1138,18 +1164,7 @@ int64_t GpuPciDevice::access_registers(std::span<std::byte> buf, uint64_t offset
     // echoing back whatever the driver put there. A read-only register keeps
     // its value for the same reason: what it reports is a property of the
     // hardware, not state the driver owns.
-    if (modelled && !registers_.read_only(offset)) {
-      const bool stored = registers_.store(offset, written);
-      // The blocks learn what the driver said from the registers themselves,
-      // after the write has landed. Told where rather than what, because a model
-      // that was handed the value would be deciding what a field means twice --
-      // once here and once when it reads the register back.
-      if (stored) {
-        for (const OwnedBlockModel &owned : models_) {
-          owned.model_->observe_register_write(offset, *this);
-        }
-      }
-    }
+    (void)store_register(offset, written, completion);
     return 4;
   }
 
@@ -1246,8 +1261,9 @@ void GpuPciDevice::enqueue_doorbell_notification(uint64_t byte_offset, uint64_t 
     if (!doorbell_admission_open_) {
       return;
     }
-    doorbell_inbox_.emplace_back(session, session != nullptr ? session->generation() : 0,
-                                 doorbell_reset_epoch_, byte_offset, value, width);
+    doorbell_inbox_.emplace_back(
+        session, session != nullptr ? session->generation() : 0, doorbell_reset_epoch_,
+        sdma_ ? sdma_->ring_generations() : std::array<uint64_t, 2>{}, byte_offset, value, width);
     if (engine() != nullptr && !doorbell_wake_pending_) {
       doorbell_wake_pending_ = true;
       wake = true;
@@ -1301,10 +1317,23 @@ void GpuPciDevice::finish_frontend_operation() {
   }
 }
 
+DoorbellDisposition GpuPciDevice::submit_doorbell(const DoorbellNotification &notification,
+                                                  IpBlockModel &model) {
+  if (&model == sdma_) {
+    const std::lock_guard command_lock(register_command_mutex_);
+    return sdma_->submit_doorbell(notification.byte_offset_, notification.value_,
+                                  notification.width_, notification.sdma_generations_);
+  }
+  return model.observe_doorbell_write(notification.byte_offset_, notification.value_,
+                                      notification.width_, *this);
+}
+
 bool GpuPciDevice::same_doorbell_retry_target(const DoorbellRetry &retry,
                                               const DoorbellNotification &notification,
-                                              const IpBlockModel *model) {
-  return retry.model_ == model && retry.notification_.generation_ == notification.generation_ &&
+                                              const IpBlockModel *model) const {
+  return (model != sdma_ ||
+          retry.notification_.sdma_generations_ == notification.sdma_generations_) &&
+         retry.model_ == model && retry.notification_.generation_ == notification.generation_ &&
          retry.notification_.reset_epoch_ == notification.reset_epoch_ &&
          retry.notification_.byte_offset_ == notification.byte_offset_;
 }
@@ -1383,8 +1412,7 @@ void GpuPciDevice::drain_doorbell_inbox(simdojo::Tick now) {
     }
 
     for (const OwnedBlockModel &owned : models_) {
-      const DoorbellDisposition disposition = owned.model_->observe_doorbell_write(
-          notification.byte_offset_, notification.value_, notification.width_, *this);
+      const DoorbellDisposition disposition = submit_doorbell(notification, *owned.model_);
       if (disposition == DoorbellDisposition::Retry) {
         enqueue_doorbell_retry(notification, owned.model_.get(), now, 1);
       } else if (disposition != DoorbellDisposition::Ignored) {
@@ -1423,8 +1451,7 @@ void GpuPciDevice::drain_doorbell_retry_inbox(simdojo::Tick now, bool ignore_rea
       continue;
     }
 
-    const DoorbellDisposition disposition = retry.model_->observe_doorbell_write(
-        notification.byte_offset_, notification.value_, notification.width_, *this);
+    const DoorbellDisposition disposition = submit_doorbell(notification, *retry.model_);
     if (disposition == DoorbellDisposition::Retry) {
       if (now == simdojo::TICK_MAX) {
         continue;
@@ -1632,7 +1659,21 @@ bool GpuPciDevice::read_register(uint64_t byte_offset, uint32_t &value) {
 }
 
 bool GpuPciDevice::write_register(uint64_t byte_offset, uint32_t value) {
-  const std::lock_guard command_lock(register_command_mutex_);
+  std::function<void()> completion;
+  {
+    const std::lock_guard command_lock(register_command_mutex_);
+    if (!store_register(byte_offset, value, completion)) {
+      return false;
+    }
+  }
+  if (completion) {
+    completion();
+  }
+  return true;
+}
+
+bool GpuPciDevice::store_register(uint64_t byte_offset, uint32_t value,
+                                  std::function<void()> &completion) {
   if (!registers_.holds(byte_offset)) {
     return false;
   }
@@ -1643,8 +1684,45 @@ bool GpuPciDevice::write_register(uint64_t byte_offset, uint32_t value) {
     for (const OwnedBlockModel &owned : models_) {
       owned.model_->observe_register_write(byte_offset, *this);
     }
+    if (sdma_ != nullptr) {
+      const auto disabled = sdma_->observe_ring_control(byte_offset);
+      if (disabled) {
+        if (auto state = std::exchange(driver_sdma_states_[*disabled], {}).lock()) {
+          state->ring_stop_.request_stop();
+          state->cancel();
+          completion = [this, engine = *disabled, state = std::move(state)] {
+            finish_sdma_disable(engine, *state);
+          };
+        }
+      }
+    }
   }
   return true;
+}
+
+void GpuPciDevice::finish_sdma_disable(uint32_t engine, SdmaPciCallbackState &state) {
+  const FrontendOperationLease frontend = acquire_frontend_operation(state.reset_epoch_);
+  if (!frontend) {
+    // A whole-device reset took responsibility for this epoch's queues.
+    return;
+  }
+  // The worker can need the VFIO lock for its last DMA. An admitted
+  // callback can need either VFIO or the register lock. Drain both before
+  // a replacement binding can use the same backing or interrupt ring.
+  amdgpu::QueueHandle handle;
+  {
+    const std::lock_guard command_lock(register_command_mutex_);
+    if (sdma_->bound_ring_generation(engine) != state.ring_generation_) {
+      return;
+    }
+    handle = sdma_->ring_handle(engine);
+  }
+  if (handle) {
+    (void)soc_->queue_registry().unregister_queue(handle, amdgpu::QueueCloseMode::ForceCancel);
+  }
+  const std::lock_guard dispatch_lock(state.dispatch_mutex_);
+  const std::lock_guard command_lock(register_command_mutex_);
+  sdma_->finish_disable(engine, handle);
 }
 
 bool GpuPciDevice::program_shader_apertures(uint32_t vmid, uint64_t shared_base,
