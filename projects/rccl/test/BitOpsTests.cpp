@@ -8,6 +8,7 @@
 
 #include <climits>
 #include <cstdint>
+#include <limits>
 
 #include "gtest/gtest.h"
 
@@ -193,12 +194,20 @@ TYPED_TEST(BitOpsTemplateAllIntTestsFixture, BitOpsCountOneBitsSuccess) {
     this->valX_ = 3; // 0b11
     int expectedBitCount = 2; 
     EXPECT_EQ(countOneBits(this->valX_), expectedBitCount);
+    EXPECT_EQ(countOneBits(TypeParam{0}), 0);
+    EXPECT_EQ(countOneBits(std::numeric_limits<TypeParam>::max()), std::numeric_limits<TypeParam>::digits);
+    const TypeParam highest = TypeParam{1} << (std::numeric_limits<TypeParam>::digits - 1);
+    EXPECT_EQ(countOneBits(highest), 1);
 }
 
 TYPED_TEST(BitOpsTemplateAllIntTestsFixture, BitOpsFirstOneBitsSuccess) {
     this->valX_ = 3; // 0b11
     int expectedFirstOneBitIndex = 0; 
     EXPECT_EQ(firstOneBit(this->valX_), expectedFirstOneBitIndex);
+    EXPECT_EQ(firstOneBit(TypeParam{0}), -1);
+    const int highestBit = std::numeric_limits<TypeParam>::digits - 1;
+    const TypeParam highest = TypeParam{1} << highestBit;
+    EXPECT_EQ(firstOneBit(highest), highestBit);
 }
 
 TYPED_TEST(BitOpsTemplateAllIntTestsFixture, BitOpsPopFirstOneBitsSuccess) {
@@ -214,6 +223,12 @@ TYPED_TEST(BitOpsTemplateAllIntTestsFixture, log2DownSuccess) {
     EXPECT_EQ(log2Down(this->valX_), 0);
     this->valX_ = 2;
     EXPECT_EQ(log2Down(this->valX_), 1);
+    for (int bit = 1; bit < std::numeric_limits<TypeParam>::digits; ++bit) {
+        const TypeParam power = TypeParam{1} << bit;
+        EXPECT_EQ(log2Down(static_cast<TypeParam>(power - 1)), bit - 1) << "bit=" << bit;
+        EXPECT_EQ(log2Down(power), bit) << "bit=" << bit;
+        EXPECT_EQ(log2Down(static_cast<TypeParam>(power + 1)), bit) << "bit=" << bit;
+    }
 }
 
 
@@ -226,6 +241,11 @@ TYPED_TEST(BitOpsTemplateAllIntTestsFixture, log2UpSuccess) {
     EXPECT_EQ(log2Up(this->valX_), 1);
     this->valX_ = 3;
     EXPECT_EQ(log2Up(this->valX_), 2);
+    for (int bit = 1; bit < std::numeric_limits<TypeParam>::digits; ++bit) {
+        const TypeParam power = TypeParam{1} << bit;
+        EXPECT_EQ(log2Up(power), bit) << "bit=" << bit;
+        EXPECT_EQ(log2Up(static_cast<TypeParam>(power + 1)), bit + 1) << "bit=" << bit;
+    }
 }
 
 TYPED_TEST(BitOpsTemplateAllIntTestsFixture, pow2UpSuccess){
@@ -264,6 +284,9 @@ TYPED_TEST_SUITE(BitOpsTemplateUnsignedTestsFixture, BitOpsUnsignedTypes);
 TYPED_TEST(BitOpsTemplateUnsignedTestsFixture, reverseSubBitsSuccess) {
     auto ret = reverseSubBits<TypeParam, 1>(this->reverseSubBits_);
     EXPECT_EQ(ret, this->reverseSubBits_);
+    constexpr int width = std::numeric_limits<TypeParam>::digits;
+    EXPECT_EQ((reverseSubBits<TypeParam, width>(TypeParam{1})), TypeParam{1} << (width - 1));
+    EXPECT_EQ((reverseSubBits<TypeParam, width>(TypeParam{1} << (width - 1))), TypeParam{1});
     ret = reverseSubBits<TypeParam, 2>(this->reverseSubBits_);
     EXPECT_EQ(ret, 1);
     ret = reverseSubBits<TypeParam, 4>(this->reverseSubBits_);
