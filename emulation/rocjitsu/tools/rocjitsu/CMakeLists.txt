@@ -46,7 +46,7 @@ add_custom_target(
 )
 
 function(rj_configure_cli target)
-    add_executable(${target} main.cpp)
+    add_executable(${target} main.cpp process_grid.cpp)
     target_include_directories(
         ${target}
         PRIVATE ${GENERATED_DIR} ${RJ_VERSION_INCLUDE_DIR}
