@@ -58,7 +58,9 @@ def test_dispatch_count(input_data, expected_dispatches):
         for symbol in sdk_data["callback_records"]["kernel_symbols"]
         if "spin_kernel" in symbol["payload"]["kernel_name"]
     }
-    captured = sum(d["dispatch_info"]["kernel_id"] in graph_kernel_ids for d in dispatches)
+    captured = sum(
+        d["dispatch_info"]["kernel_id"] in graph_kernel_ids for d in dispatches
+    )
     assert (
         captured == expected_dispatches
     ), f"expected exactly {expected_dispatches} dispatches, got {captured}"
