@@ -22,11 +22,11 @@ file(MAKE_DIRECTORY "${TEST_OUTPUT_DIR}")
 
 set(_child_script
     [=[
-case "$RANK/$LOCAL_RANK/$ROCJITSU_NODE_RANK/$WORLD_SIZE/$MASTER_ADDR/$ROCJITSU_HEAD_ADDR/$NCCL_HOSTID" in
-    0/0/0/4/127.0.0.1/127.0.0.1/rocjitsu-rank-0) ;;
-    1/1/0/4/127.0.0.1/127.0.0.1/rocjitsu-rank-1) ;;
-    2/0/1/4/127.0.0.1/127.0.0.1/rocjitsu-rank-2) ;;
-    3/1/1/4/127.0.0.1/127.0.0.1/rocjitsu-rank-3) ;;
+case "$RANK/$LOCAL_RANK/$ROCJITSU_LOCAL_RANK/$ROCJITSU_NODE_RANK/$WORLD_SIZE/$MASTER_ADDR/$ROCJITSU_HEAD_ADDR/$NCCL_HOSTID" in
+    0/0/0/0/4/127.0.0.1/127.0.0.1/rocjitsu-rank-0) ;;
+    1/0/1/0/4/127.0.0.1/127.0.0.1/rocjitsu-rank-1) ;;
+    2/0/0/1/4/127.0.0.1/127.0.0.1/rocjitsu-rank-2) ;;
+    3/0/1/1/4/127.0.0.1/127.0.0.1/rocjitsu-rank-3) ;;
     *) exit 31 ;;
 esac
 if [ "$MASTER_PORT" != "$ROCJITSU_HEAD_PORT" ]; then
@@ -39,7 +39,7 @@ esac
 if [ "$NCCL_P2P_DISABLE/$NCCL_SHM_DISABLE/$NCCL_SOCKET_IFNAME" != "1/1/lo" ]; then
     exit 35
 fi
-printf "%s\n" "$RANK/$LOCAL_RANK/$ROCJITSU_NODE_RANK/$WORLD_SIZE/$NCCL_HOSTID" > "$RJ_GRID_OUT/rank-$RANK"
+printf "%s\n" "$RANK/$LOCAL_RANK/$ROCJITSU_LOCAL_RANK/$ROCJITSU_NODE_RANK/$WORLD_SIZE/$NCCL_HOSTID" > "$RJ_GRID_OUT/rank-$RANK"
 printf "%s\n" "$MASTER_PORT" > "$RJ_GRID_OUT/port-$RANK"
 ]=]
 )
@@ -76,13 +76,13 @@ foreach(_rank RANGE 0 3)
     file(READ "${TEST_OUTPUT_DIR}/rank-${_rank}" _content)
     string(STRIP "${_content}" _content)
     if(_rank EQUAL 0)
-        set(_expected "0/0/0/4/rocjitsu-rank-0")
+        set(_expected "0/0/0/0/4/rocjitsu-rank-0")
     elseif(_rank EQUAL 1)
-        set(_expected "1/1/0/4/rocjitsu-rank-1")
+        set(_expected "1/0/1/0/4/rocjitsu-rank-1")
     elseif(_rank EQUAL 2)
-        set(_expected "2/0/1/4/rocjitsu-rank-2")
+        set(_expected "2/0/0/1/4/rocjitsu-rank-2")
     else()
-        set(_expected "3/1/1/4/rocjitsu-rank-3")
+        set(_expected "3/0/1/1/4/rocjitsu-rank-3")
     endif()
     if(NOT _content STREQUAL _expected)
         message(

@@ -254,6 +254,275 @@ if(NOT "${_adopted_result}" STREQUAL "0")
     )
 endif()
 
+set(_pool_dir "${TEST_OUTPUT_DIR}/detached-pool")
+file(MAKE_DIRECTORY "${_pool_dir}")
+set(_pool_rank_script "${_pool_dir}/rank.py")
+file(
+    WRITE "${_pool_rank_script}"
+    [=[
+import os
+import signal
+import sys
+import time
+
+out = os.environ["RJ_GRID_OUT"]
+
+
+def write(name, value):
+    with open(os.path.join(out, name), "a", encoding="utf-8") as handle:
+        handle.write(f"{value}\n")
+
+
+def worker(index):
+    count = 0
+
+    def handle_int(_signum, _frame):
+        nonlocal count
+        count += 1
+        write(f"worker-{index}-signals", count)
+        time.sleep(1.5)
+        write(f"worker-{index}-flushed", count)
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, handle_int)
+    write(f"worker-{index}-ready", os.getpid())
+    while True:
+        time.sleep(1)
+
+
+def manager():
+    os.setsid()
+    signal.signal(signal.SIGINT, lambda _signum, _frame: sys.exit(0))
+    write("manager-ready", os.getpid())
+    for index in range(8):
+        child = os.fork()
+        if child == 0:
+            worker(index)
+            sys.exit(0)
+    while True:
+        time.sleep(1)
+
+
+signal.signal(signal.SIGINT, lambda _signum, _frame: sys.exit(0))
+child = os.fork()
+if child == 0:
+    manager()
+    sys.exit(0)
+
+write("rank-ready", os.getpid())
+while True:
+    time.sleep(1)
+]=]
+)
+
+set(_pool_driver "${_pool_dir}/driver.py")
+file(
+    WRITE "${_pool_driver}"
+    [=[
+import os
+import signal
+import subprocess
+import sys
+import time
+
+out = os.environ["RJ_GRID_OUT"]
+runtime = os.environ["ROCJITSU_RUNTIME_DIR"]
+
+
+def wait_for(name):
+    path = os.path.join(out, name)
+    for _ in range(120):
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+launcher_out = open(os.path.join(out, "pool-launcher.out"), "w", encoding="utf-8")
+launcher_err = open(os.path.join(out, "pool-launcher.err"), "w", encoding="utf-8")
+cmd = [
+    os.environ["RJ_EXECUTABLE"],
+    "--profile",
+    "mi350x",
+    "--nproc-per-node",
+    "1",
+    "--env",
+    f"RJ_GRID_OUT={out}",
+    "--",
+    os.environ["PYTHON_EXECUTABLE"],
+    os.environ["RJ_RANK_SCRIPT"],
+]
+proc = subprocess.Popen(
+    cmd,
+    stdout=launcher_out,
+    stderr=launcher_err,
+    env={**os.environ, "ROCJITSU_RUNTIME_DIR": runtime},
+)
+
+try:
+    required = ["rank-ready", "manager-ready"] + [f"worker-{i}-ready" for i in range(8)]
+    if not all(wait_for(name) for name in required):
+        print("detached pool did not become ready", file=sys.stderr)
+        sys.exit(30)
+
+    os.kill(proc.pid, signal.SIGINT)
+    try:
+        status = proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        print("launcher did not exit after pool SIGINT", file=sys.stderr)
+        proc.kill()
+        proc.wait(timeout=5)
+        sys.exit(31)
+
+    if status != -signal.SIGINT:
+        print(f"launcher exited with {status}, expected {-signal.SIGINT}", file=sys.stderr)
+        sys.exit(32)
+
+    for index in range(8):
+        signal_path = os.path.join(out, f"worker-{index}-signals")
+        flushed_path = os.path.join(out, f"worker-{index}-flushed")
+        for _ in range(40):
+            if os.path.exists(flushed_path) and os.path.getsize(flushed_path) > 0:
+                break
+            time.sleep(0.1)
+        if not os.path.exists(signal_path):
+            print(f"worker {index} did not receive SIGINT", file=sys.stderr)
+            sys.exit(33)
+        with open(signal_path, encoding="utf-8") as handle:
+            signals = [line.strip() for line in handle if line.strip()]
+        if signals != ["1"]:
+            print(f"worker {index} received SIGINT counts {signals}", file=sys.stderr)
+            sys.exit(34)
+        if not os.path.exists(flushed_path) or os.path.getsize(flushed_path) == 0:
+            print(f"worker {index} did not finish flush", file=sys.stderr)
+            sys.exit(35)
+finally:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    launcher_out.close()
+    launcher_err.close()
+]=]
+)
+
+execute_process(
+    COMMAND
+        "${CMAKE_COMMAND}" -E env
+        "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/detached-pool"
+        "RJ_EXECUTABLE=${TEST_EXECUTABLE}" "RJ_GRID_OUT=${_pool_dir}"
+        "RJ_RANK_SCRIPT=${_pool_rank_script}"
+        "PYTHON_EXECUTABLE=${PYTHON_EXECUTABLE}" "${PYTHON_EXECUTABLE}"
+        "${_pool_driver}"
+    RESULT_VARIABLE _pool_result
+    OUTPUT_VARIABLE _pool_stdout
+    ERROR_VARIABLE _pool_stderr
+    TIMEOUT 35
+)
+
+if(NOT "${_pool_result}" STREQUAL "0")
+    message(
+        FATAL_ERROR
+        "process-grid detached-pool signal test failed with ${_pool_result}\nstdout:\n${_pool_stdout}\nstderr:\n${_pool_stderr}"
+    )
+endif()
+
+set(_loop_dir "${TEST_OUTPUT_DIR}/interrupt-loop")
+file(MAKE_DIRECTORY "${_loop_dir}")
+set(_loop_script "${_loop_dir}/loop.sh")
+file(
+    WRITE "${_loop_script}"
+    [=[
+#!/usr/bin/env bash
+set -u
+for c in 1 2; do
+    echo "start-${c}"
+    "$RJ_EXECUTABLE" --profile mi350x --nproc-per-node 1 -- /bin/sh -c 'sleep 20'
+    status=$?
+    echo "after-${c}:${status}"
+done
+echo done
+]=]
+)
+
+set(_loop_driver "${_loop_dir}/driver.py")
+file(
+    WRITE "${_loop_driver}"
+    [=[
+import os
+import signal
+import subprocess
+import sys
+import time
+
+out = os.environ["RJ_GRID_OUT"]
+runtime = os.environ["ROCJITSU_RUNTIME_DIR"]
+script = os.environ["RJ_LOOP_SCRIPT"]
+
+proc = subprocess.Popen(
+    ["/usr/bin/env", "bash", script],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+    env={**os.environ, "ROCJITSU_RUNTIME_DIR": runtime},
+    preexec_fn=os.setsid,
+)
+
+first = proc.stdout.readline()
+if first != "start-1\n":
+    proc.kill()
+    proc.wait(timeout=5)
+    print(f"unexpected loop output before interrupt: {first!r}", file=sys.stderr)
+    sys.exit(40)
+
+time.sleep(0.5)
+os.killpg(proc.pid, signal.SIGINT)
+try:
+    stdout, stderr = proc.communicate(timeout=10)
+except subprocess.TimeoutExpired:
+    proc.kill()
+    stdout, stderr = proc.communicate(timeout=5)
+    print("loop continued after SIGINT", file=sys.stderr)
+    print(first + stdout, file=sys.stderr)
+    print(stderr, file=sys.stderr)
+    sys.exit(41)
+
+combined = first + stdout
+if proc.returncode != -signal.SIGINT:
+    print(f"loop exited with {proc.returncode}, expected {-signal.SIGINT}", file=sys.stderr)
+    print(combined, file=sys.stderr)
+    print(stderr, file=sys.stderr)
+    sys.exit(42)
+if "start-2" in combined or "after-1:130" in combined:
+    print("loop advanced after SIGINT", file=sys.stderr)
+    print(combined, file=sys.stderr)
+    sys.exit(43)
+]=]
+)
+
+execute_process(
+    COMMAND
+        "${CMAKE_COMMAND}" -E env
+        "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/interrupt-loop"
+        "RJ_EXECUTABLE=${TEST_EXECUTABLE}" "RJ_GRID_OUT=${_loop_dir}"
+        "RJ_LOOP_SCRIPT=${_loop_script}" "${PYTHON_EXECUTABLE}"
+        "${_loop_driver}"
+    RESULT_VARIABLE _loop_result
+    OUTPUT_VARIABLE _loop_stdout
+    ERROR_VARIABLE _loop_stderr
+    TIMEOUT 25
+)
+
+if(NOT "${_loop_result}" STREQUAL "0")
+    message(
+        FATAL_ERROR
+        "process-grid interrupt-loop test failed with ${_loop_result}\nstdout:\n${_loop_stdout}\nstderr:\n${_loop_stderr}"
+    )
+endif()
+
 set(_subreaper_dir "${TEST_OUTPUT_DIR}/subreaper")
 file(MAKE_DIRECTORY "${_subreaper_dir}")
 set(_subreaper_driver "${_subreaper_dir}/driver.py")
@@ -328,8 +597,8 @@ while True:
     if pid == 0:
         break
 
-if status != 143:
-    print(f"launcher exited with {status}, expected 143", file=sys.stderr)
+if status != -signal.SIGTERM:
+    print(f"launcher exited with {status}, expected {-signal.SIGTERM}", file=sys.stderr)
     sys.exit(11)
 ]=]
 )
@@ -645,8 +914,8 @@ try:
         proc.wait(timeout=5)
         sys.exit(12)
 
-    if status != 143:
-        print(f"launcher exited with {status}, expected 143", file=sys.stderr)
+    if status != -signal.SIGTERM:
+        print(f"launcher exited with {status}, expected {-signal.SIGTERM}", file=sys.stderr)
         sys.exit(13)
 
     if worker_pid is not None:

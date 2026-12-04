@@ -6216,6 +6216,19 @@ if(RJ_ENABLE_HIP_TESTS)
             "HipVectorAddTest.CorrectResult"
             CONFIG ${RJ_HIP_TEST_CONFIG}
         )
+        rj_add_hip_test(hip_local_rank_device_test ARCH ${RJ_HIP_TEST_ARCH})
+        rj_add_test(
+            REQUIRES_INTERPOSER
+            NAME RocjitsuProcessGridLocalRankDevice
+            COMMAND
+                ${CMAKE_COMMAND} -E env
+                ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridLocalRankDevice
+                $<TARGET_FILE:rocjitsu_bin> --profile mi350x --nproc-per-node 2
+                -- ${CMAKE_CURRENT_BINARY_DIR}/hip_local_rank_device_test
+                --gtest_filter=HipLocalRankDeviceTest.LocalRankNamesVisibleDevice
+            ENVIRONMENT ${RJ_HIP_ASAN_ENV} ${RJ_HIP_TSAN_ENV}
+            TIMEOUT 120
+        )
         if(TARGET rocjitsu_plugin_instruction-mix_so)
             add_dependencies(
                 hip_vector_add_test_target
