@@ -281,6 +281,32 @@ def test_jax_range_emits_marker_after_exception(monkeypatch):
     ]
 
 
+def test_jax_range_push_pop_balances_after_exception(monkeypatch):
+    _jax_mod, compiled_type, _primitive_type = install_jax_backend(monkeypatch)
+    seen = []
+    stack = []
+
+    def push(marker, location, backend="", args="n/a"):
+        seen.append(marker)
+        stack.append(marker)
+
+    monkeypatch.setattr(marker_ranges, "push_scope", push)
+    monkeypatch.setattr(marker_ranges, "pop_scope", stack.pop)
+
+    def failing_body(*args, **kwargs):
+        raise ValueError("jit failed")
+
+    with pytest.raises(ValueError, match="jit failed"):
+        compiled_type("failing", body=failing_body)()
+
+    def succeeding_body(*args, **kwargs):
+        return 1
+
+    assert compiled_type("succeeding", body=succeeding_body)() == 1
+    assert seen == ["jax.jit.failing", "jax.jit.succeeding"]
+    assert stack == []
+
+
 def test_jax_primitive_emits_named_marker(monkeypatch):
     _jax_mod, _compiled_type, primitive_type = install_jax_backend(monkeypatch)
     pushes = record_scopes(monkeypatch)
