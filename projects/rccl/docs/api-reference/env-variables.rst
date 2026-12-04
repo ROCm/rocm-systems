@@ -1748,6 +1748,13 @@ threshold table introduced for gfx1250.
         | ``N``: Use ``N`` threads per block, overriding the table. ``N`` must be a
           multiple of 32 from 32 to 1024. Pre-table default: ``512``.
 
+    * - | ``RCCL_DDA_LL128_AG_PEERS_PER_BLOCK``
+        | Most peers one block of the DDA LL128 ``ncclAllGather`` kernel sends to.
+          Smaller messages use fewer peers per block, so the grid fills the block
+          budget. Values outside 1 to 8 are ignored.
+      - | ``0``: At most 4 peers per block (default).
+        | ``N``: At most ``N`` peers per block, from 1 to 8.
+
     * - | ``RCCL_DDA_LL128_ASYNC_WIRE``
         | Opts in to the LDS-staged writer for the DDA LL128 two-shot ``ncclAllReduce``
           on gfx1250 communicators with one LL128 warp per wavefront (wave32). When

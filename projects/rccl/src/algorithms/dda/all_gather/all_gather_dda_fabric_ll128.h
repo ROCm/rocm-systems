@@ -2,8 +2,8 @@
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
  * LL128-protocol all-gather device kernel for the DDA fabric path (gfx1250).
- * A warp owns one 2 KiB slice: eight uint64 registers per lane. Each warp sends
- * its slices to every peer, kDdaLL128AGFanout peers at a time.
+ * A warp owns one 2 KiB slice: eight uint64 registers per lane. Each block sends
+ * its slices to a group of up to kDdaLL128AGFanout peers.
  * No GPU barrier; staging uses comm->ddaScratch reached via comm->ddaPeerPtrsDev.
  *
  * See LICENSE.txt for license information.
@@ -22,6 +22,7 @@
 
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/device/CollCommon_ll128.h"
+#include "device/uniform.h"
 
 namespace dda::common {
 
@@ -33,11 +34,43 @@ constexpr size_t ddaLL128AgSlotWords(size_t bankSize, int nRanks) {
   return ddaLL128SlotWords(bankSize, nRanks, 1);
 }
 
-// Peers a warp sends to before draining its stores. More peers take another batch.
+// Most peers one block serves. The launcher picks the group size, up to this, to fill the block budget.
 constexpr int kDdaLL128AGFanout = 8;
 
-// LL128 all-gather on a 1D grid of slices. Each warp sends its slices to every peer in fanout batches,
-// then polls, since polling inside a send batch can deadlock.
+// Peers a warp polls at once. Half of ReduceScatter's 8, since this kernel's launch bound allows twice the threads.
+constexpr int kDdaLL128AGPollBatch = 4;
+
+// Poll kN consecutive peers of a group together, recvFirst - base first, and unpack their copies of one slice.
+// Returns false on abort.
+template <int kN>
+__device__ __forceinline__ bool ddaLL128AgPollPeers(const uint64_t* gatherBase, size_t slotWords, size_t sliceWire,
+                                                    int recvFirst, int base, int nRanks, int8_t* dstBytes,
+                                                    size_t perRankBytes, size_t dataByte, int eltInSlice, int lane,
+                                                    bool flagLane, uint64_t flag, DdaKernelParams params) {
+  int peers[kN];
+  bool valid[kN];
+  const uint64_t* lines[kN];
+#pragma unroll
+  for (int k = 0; k < kN; ++k) {
+    const int q = recvFirst - (base + k);
+    peers[k] = q < 0 ? q + nRanks : q;
+    valid[k] = true;
+    lines[k] = gatherBase + (uint64_t)peers[k] * (uint64_t)slotWords + sliceWire;
+  }
+  uint64_t vr[kN][kDdaLL128WordsPerThread];
+  if (!ddaLL128WaitBatch(lines, valid, 2 * lane, flag, flagLane, params, vr)) {
+    return false;
+  }
+#pragma unroll
+  for (int k = 0; k < kN; ++k) {
+    ddaLL128StoreRegs<int8_t>(dstBytes + (size_t)peers[k] * perRankBytes + dataByte, vr[k], eltInSlice, lane,
+                              flagLane);
+  }
+  return true;
+}
+
+// LL128 all-gather. grid.x splits the slices and grid.y the peers: a block sends its slices to a group of
+// peersPerBlock peers, then polls the group that sends to this rank, so blocks at one position pair up across ranks.
 template <typename T, int NRANKS_CT>
 #if defined(USE_ROCM)
 __launch_bounds__(1024)
@@ -51,20 +84,27 @@ __launch_bounds__(1024)
                                           int epochLen, // number of cells in epochDev
                                           size_t slicesTotal, // slices this call uses
                                           size_t bankSize, // scratch bank size (from host)
+                                          int peersPerBlock, // group size, 1 to kDdaLL128AGFanout
                                           DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
   const int nPeers = nRanks - 1;
+  const int nGroups = (nPeers + peersPerBlock - 1) / peersPerBlock;
 
   const int tid = threadIdx.x;
   const int nthreads = blockDim.x;
   const int lane = tid % kDdaLL128Warp;
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+  // Wave32: a warp is one wave, so its index is wave-uniform and slice and scratch line addresses stay scalar.
+  const int warp = __builtin_amdgcn_readfirstlane(tid / kDdaLL128Warp);
+#else
   const int warp = tid / kDdaLL128Warp;
+#endif
   const int nwarps = nthreads / kDdaLL128Warp;
   const bool flagLane = ddaLL128IsFlagLane(lane);
 
-  const int flatBlockId = (int)blockIdx.x;
-  const int total = (int)gridDim.x;
+  const int flatBlockId = (int)(blockIdx.y * gridDim.x + blockIdx.x);
+  const int total = (int)(gridDim.x * gridDim.y);
   const uint32_t flag32 = ddaGetLLEpochInc(epochDev, flatBlockId, 1);
   const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
   const size_t slotWords = ddaLL128AgSlotWords(bankSize, nRanks);
@@ -72,15 +112,37 @@ __launch_bounds__(1024)
   // tier sharing this scratch and epoch counter banks at the same byte offsets.
   const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
 
-  // Slices stride by warp across the whole grid. Every warp covers all peers.
+  // Slices stride by warp across one row of the grid. Each row covers every slice for its groups.
   const size_t gwarp = (size_t)blockIdx.x * (size_t)nwarps + (size_t)warp;
   const size_t wstride = (size_t)gridDim.x * (size_t)nwarps;
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   const uint64_t selfSlot = (uint64_t)selfRank * (uint64_t)slotWords;
+  const uint64_t* gatherBase = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords;
+  int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
+  // A fixed-rank instance polls at most its peers in one batch.
+  constexpr int kPollBatch =
+    NRANKS_CT && NRANKS_CT - 1 < kDdaLL128AGPollBatch ? NRANKS_CT - 1 : kDdaLL128AGPollBatch;
 
-  // Phase 1: push each slice to every remote peer, kDdaLL128AGFanout peers per batch.
-  for (int batch = 0; batch < nPeers; batch += kDdaLL128AGFanout) {
+  // A row takes its groups in turn, sending each before polling it. Group g goes to ranks selfRank + 1 + off and is
+  // polled from ranks selfRank - 1 - off, whose group g holds this rank, so a poll never waits on a later send.
+  bool aborted = false;
+  for (int grp = (int)blockIdx.y; grp < nGroups && !aborted; grp += (int)gridDim.y) {
+    const int first = grp * peersPerBlock;
+    const int n = nPeers - first < peersPerBlock ? nPeers - first : peersPerBlock;
+    // The group's slot bases and first poll peer once per group, so no slice divides by nRanks.
+    uint64_t* scatterSlot[kDdaLL128AGFanout];
+#pragma unroll
+    for (int p = 0; p < kDdaLL128AGFanout; ++p) {
+      scatterSlot[p] = nullptr;
+      if (p < n) {
+        const int peer = (selfRank + first + p + 1) % nRanks;
+        scatterSlot[p] = wave::uniform(reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords + selfSlot);
+      }
+    }
+    const int recvFirst = (selfRank + nRanks - 1 - first) % nRanks;
+
+    // Send: load each slice once and store it to every peer of the group.
     for (size_t s = gwarp; s < slicesTotal; s += wstride) {
       const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
       const size_t rem = perRankBytes - dataByte;
@@ -90,61 +152,55 @@ __launch_bounds__(1024)
       ddaLL128LoadRegsBatched<int8_t>(regs, srcBytes + dataByte, eltInSlice, lane, flagLane);
 #pragma unroll
       for (int p = 0; p < kDdaLL128AGFanout; ++p) {
-        const int peerOff = batch + p;
-        if (peerOff < nPeers) {
-          const int peer = (selfRank + peerOff + 1) % nRanks;
-          uint64_t* scatterSlot =
-            reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords + selfSlot;
-          ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag,
+        if (p < n) {
+          ddaLL128StoreWire(scatterSlot[p] + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag,
                             flagLane);
         }
       }
     }
-    ddaLL128WaitStores();
-  }
 
-  // Local copy sendbuff -> recvbuff[selfRank].
-  {
-    v4u_gptr s4 = (v4u_gptr)sendbuff;
-    v4u_gptr d4 = (v4u_gptr)(reinterpret_cast<char*>(recvbuff) + (size_t)selfRank * perRankBytes);
-    const size_t nVec = perRankBytes >> 4; // 16B chunks
-    const size_t gtid = (size_t)flatBlockId * (size_t)nthreads + (size_t)tid;
-    const size_t stride = (size_t)total * (size_t)nthreads;
-    for (size_t i = gtid; i < nVec; i += stride) {
-      d4[i] = s4[i];
+    // Local copy sendbuff -> recvbuff[selfRank], once per block while its first group's stores land.
+    if (grp == (int)blockIdx.y) {
+      v4u_gptr s4 = (v4u_gptr)sendbuff;
+      v4u_gptr d4 = (v4u_gptr)(reinterpret_cast<char*>(recvbuff) + (size_t)selfRank * perRankBytes);
+      const size_t nVec = perRankBytes >> 4; // 16B chunks
+      const size_t gtid = (size_t)flatBlockId * (size_t)nthreads + (size_t)tid;
+      const size_t stride = (size_t)total * (size_t)nthreads;
+      for (size_t i = gtid; i < nVec; i += stride) {
+        d4[i] = s4[i];
+      }
     }
-  }
 
-  // Phase 2: poll the same slices from every peer and unpack.
-  bool aborted = false;
-  for (int batch = 0; batch < nPeers && !aborted; batch += kDdaLL128AGFanout) {
+    // Poll: the group's copies of each slice, up to kPollBatch peers at once and no more than are left, then unpack.
     for (size_t s = gwarp; s < slicesTotal && !aborted; s += wstride) {
       const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
       const size_t rem = perRankBytes - dataByte;
       const int eltInSlice =
         rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
-      // One peer at a time: the spin waits for that peer's flag.
-#pragma unroll 1
-      for (int p = 0; p < kDdaLL128AGFanout; ++p) {
-        const int peerOff = batch + p;
-        if (peerOff < nPeers) {
-          const int peer = (selfRank + peerOff + 1) % nRanks;
-          const uint64_t* gatherSlot = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords +
-                                       (uint64_t)peer * (uint64_t)slotWords;
-          int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff) + (size_t)peer * perRankBytes;
-          uint64_t vr[kDdaLL128WordsPerThread];
-          if (!ddaLL128PollWireBatched(gatherSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, vr, flag,
-                                       lane, params)) {
-            aborted = true; // not return: every thread must reach the __syncthreads below
-            break;
-          }
-          ddaLL128StoreRegs<int8_t>(dstBytes + dataByte, vr, eltInSlice, lane, flagLane);
+      const size_t sliceWire = s * (size_t)kDdaLL128WireWordsPerSlice;
+      for (int base = 0; base < n; base += kPollBatch) {
+        const int left = n - base;
+        bool landed;
+        if (left >= kPollBatch) {
+          landed = ddaLL128AgPollPeers<kPollBatch>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
+                                                   perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
+        } else if (left == 1) {
+          landed = ddaLL128AgPollPeers<1>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
+                                          perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
+        } else if (left == 2) {
+          landed = ddaLL128AgPollPeers<2>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
+                                          perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
+        } else {
+          landed = ddaLL128AgPollPeers<3>(gatherBase, slotWords, sliceWire, recvFirst, base, nRanks, dstBytes,
+                                          perRankBytes, dataByte, eltInSlice, lane, flagLane, flag, params);
+        }
+        if (!landed) {
+          aborted = true; // not return: every thread must reach ddaSetLLEpoch below
+          break;
         }
       }
     }
   }
-  ddaLL128WaitStores();
-  __syncthreads();
   ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, flag32);
 }
 

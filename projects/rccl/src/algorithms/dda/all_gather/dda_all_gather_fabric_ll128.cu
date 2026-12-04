@@ -17,14 +17,17 @@
 #include <cuda_runtime.h>
 #include <hip/hip_ext.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <utility>
 
 // Block size when neither a valid RCCL_DDA_LL128_AG_THREADS nor the arch table sets one.
 constexpr unsigned kDdaLL128AGDefaultThreads = 512;
+// Most peers per block when RCCL_DDA_LL128_AG_PEERS_PER_BLOCK sets none.
+constexpr int kDdaLL128AGDefaultPeersPerBlock = 4;
 
 RCCL_PARAM(DdaLL128AGThreads, "DDA_LL128_AG_THREADS", 0);
+RCCL_PARAM(DdaLL128AGPeersPerBlock, "DDA_LL128_AG_PEERS_PER_BLOCK", 0);
 
 namespace {
 
@@ -53,30 +56,51 @@ unsigned ddaLL128AGThreads(unsigned blockSize) {
   return blockSize;
 }
 
-// One warp per slice, capped by the block budget.
-unsigned ddaLL128AGBlocks(size_t slices, size_t warps, size_t totalBlockCap) {
-  size_t blocks = (slices + warps - 1) / warps;
-  if (blocks > totalBlockCap) {
-    blocks = totalBlockCap;
+// Most peers one block serves: a valid RCCL_DDA_LL128_AG_PEERS_PER_BLOCK, else the default.
+int ddaLL128AGMaxPeersPerBlock() {
+  const int64_t UserInput = rcclParamDdaLL128AGPeersPerBlock();
+  if (UserInput >= 1 && UserInput <= dda::common::kDdaLL128AGFanout) {
+    return (int)UserInput;
   }
-  return blocks < 1 ? 1u : (unsigned)blocks;
+  return kDdaLL128AGDefaultPeersPerBlock;
 }
 
-// Single source of the launch geometry: a 1D grid over slices. The kernel handles the peer fanout.
-static inline std::pair<dim3, dim3> ddaAllGatherFabricLL128Geom(ncclComm* comm, size_t perRankBytes) {
+struct DdaAgLL128Geom {
+  dim3 grid;
+  dim3 block;
+  int peersPerBlock;
+};
+
+// Single source of the launch geometry: grid.x splits the slices, a warp each, grid.y the peers into groups. The group
+// size minimizes the slowest warp's loads, sends and polls, and a tie goes to the larger group, which loads less.
+static inline DdaAgLL128Geom ddaAllGatherFabricLL128Geom(ncclComm* comm, size_t perRankBytes) {
   const size_t totalBytes = perRankBytes * (size_t)comm->nRanks;
   const int tuned = rcclDdaFabricAgLL128Threads(comm, totalBytes);
   const unsigned threads = ddaLL128AGThreads(tuned > 0 ? (unsigned)tuned : kDdaLL128AGDefaultThreads);
   const size_t warps = threads / (unsigned)kDdaLL128Warp;
-  int nBlocksMax = rcclDdaFabricAgLL128Blocks(comm, totalBytes);
-  if (nBlocksMax < 1) nBlocksMax = 1;
-  unsigned blocks = ddaLL128AGBlocks(ddaLL128Slices(perRankBytes), warps, (size_t)nBlocksMax);
-  // flatBlockId (blockIdx.x) must stay within the device epoch array.
-  if ((int)blocks > comm->ddaLLEpochLen) {
-    blocks = (unsigned)comm->ddaLLEpochLen;
-    if (blocks == 0) blocks = 1;
+  const size_t nPeers = comm->nRanks > 1 ? (size_t)(comm->nRanks - 1) : 1;
+  // flatBlockId must stay within the device epoch array.
+  const size_t budget =
+    (size_t)std::max(1, std::min(rcclDdaFabricAgLL128Blocks(comm, totalBytes), comm->ddaLLEpochLen));
+  const size_t slices = std::max<size_t>(1, ddaLL128Slices(perRankBytes));
+  const size_t sliceBlocks = (slices + warps - 1) / warps;
+  const size_t maxGroup = std::min(nPeers, (size_t)ddaLL128AGMaxPeersPerBlock());
+  DdaAgLL128Geom geom{dim3(1), dim3(threads), 1};
+  size_t bestWork = SIZE_MAX;
+  for (size_t group = 1; group <= maxGroup; ++group) {
+    const size_t nGroups = (nPeers + group - 1) / group;
+    const size_t gridY = std::min(nGroups, budget);
+    const size_t gridX = std::min(sliceBlocks, budget / gridY);
+    // Groups a row takes in turn, and slices a warp takes in each.
+    const size_t rounds = (nGroups + gridY - 1) / gridY;
+    const size_t perWarp = (slices + gridX * warps - 1) / (gridX * warps);
+    const size_t work = rounds * perWarp * (group + 1);
+    if (work <= bestWork) {
+      bestWork = work;
+      geom = {dim3((unsigned)gridX, (unsigned)gridY), dim3(threads), (int)group};
+    }
   }
-  return std::make_pair(dim3(blocks), dim3(threads));
+  return geom;
 }
 
 template <typename T>
@@ -89,21 +113,19 @@ static ncclResult_t ncclAllGatherDdaFabricLL128Typed(
   const size_t slices = ddaLL128Slices(perRankBytes);
   const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
 
-  auto gridBlock = ddaAllGatherFabricLL128Geom(comm, perRankBytes);
-  const dim3 grid = gridBlock.first;
-  const dim3 block = gridBlock.second;
-  const int nPeers = nRanks - 1;
-  const int fanout = dda::common::kDdaLL128AGFanout;
-  const int nBatches = nPeers > 0 ? (nPeers + fanout - 1) / fanout : 0;
+  const DdaAgLL128Geom geom = ddaAllGatherFabricLL128Geom(comm, perRankBytes);
+  const dim3 grid = geom.grid;
+  const dim3 block = geom.block;
+  const int peersPerBlock = geom.peersPerBlock;
 
   T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
 
   INFO(NCCL_COLL,
-       "DDA fabric AllGather LL128: nRanks=%d perRankBytes=%zu slices=%zu grid=%u block=%u "
-       "(warp-per-slice, fanout=%d, batches=%d, slotWords=%zu)",
-       nRanks, perRankBytes, slices, grid.x, block.x, fanout, nBatches, ddaLL128AgSlotWords(bankSize, nRanks));
+       "DDA fabric AllGather LL128: nRanks=%d perRankBytes=%zu slices=%zu grid=%ux%u block=%u "
+       "(warp-per-slice, peersPerBlock=%d, slotWords=%zu)",
+       nRanks, perRankBytes, slices, grid.x, grid.y, block.x, peersPerBlock, ddaLL128AgSlotWords(bankSize, nRanks));
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
@@ -112,17 +134,20 @@ static ncclResult_t ncclAllGatherDdaFabricLL128Typed(
   case 4:
     hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
                           stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, slices, bankSize, params);
+                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, slices, bankSize, peersPerBlock,
+                          params);
     break;
   case 8:
     hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
                           stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, slices, bankSize, params);
+                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, slices, bankSize, peersPerBlock,
+                          params);
     break;
   default:
     hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
                           stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, slices, bankSize, params);
+                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, slices, bankSize, peersPerBlock,
+                          params);
     break;
   }
 
@@ -174,7 +199,7 @@ bool ncclAllGatherDdaFabricLL128Eligible(ncclComm* comm, const void* sendbuff, v
 }
 
 uint32_t ncclAllGatherDdaFabricLL128Blocks(ncclComm* comm, size_t sendcount, ncclDataType_t datatype) {
-  const auto grid = ddaAllGatherFabricLL128Geom(comm, sendcount * ncclTypeSize(datatype)).first;
+  const dim3 grid = ddaAllGatherFabricLL128Geom(comm, sendcount * ncclTypeSize(datatype)).grid;
   return grid.x * grid.y;
 }
 

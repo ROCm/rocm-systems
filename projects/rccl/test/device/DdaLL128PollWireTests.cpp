@@ -5,7 +5,7 @@
  ************************************************************************/
 
 // Tests for ddaLL128StoreWire / ddaLL128PollWire, the wire used by every DDA LL128 receive, and for
-// ddaLL128RsWaitBatch, the batched poll of the LL128 reduce-scatter.
+// ddaLL128WaitBatch, the batched poll of the LL128 reduce-scatter and all-gather.
 // On gfx1250 the poll keeps the payload from the load that saw the flags, so these check that
 // a poll never returns payload older than its flags.
 //
@@ -20,7 +20,7 @@
 //                late entry, ignores an invalid entry that never gets the flag, and ends on abort
 //
 // Every test but CooperativeLoadOnGfx1250, WaitBatch* and *Staged* has a *Batched twin, run with the batched
-// load and poll pair the AllGather LL128 kernel uses, and the AlltoAll one with the cooperative builtins.
+// load and poll pair the AlltoAll LL128 kernel uses with the cooperative builtins.
 // The host raises the abort flag after kWatchdog, so a broken poll fails instead of hanging.
 
 #include <chrono>
@@ -33,7 +33,6 @@
 #include "../common/ResourceGuards.hpp"
 #include "DeviceTestBase.hpp"
 #include "algorithms/dda/device/CollCommon_ll128.h"
-#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll128.h"
 #include "gtest/gtest.h"
 
 namespace RcclUnitTesting {
@@ -340,7 +339,7 @@ __global__ void waitBatchLive(uint64_t* wire, int validMask, int late, uint32_t*
     __scoped_atomic_store_n(started, 1u, __ATOMIC_RELEASE, __MEMORY_SCOPE_SYSTEM);
   }
   uint64_t vr[kBatch][kDdaLL128WordsPerThread];
-  const bool ok = dda::common::ddaLL128RsWaitBatch(lines, valid, 2 * lane, kBatchFlag, flagLane, params, vr);
+  const bool ok = dda::common::ddaLL128WaitBatch(lines, valid, 2 * lane, kBatchFlag, flagLane, params, vr);
   unsigned long long mismatches = 0;
   for (int k = 0; k < kBatch; ++k) {
     if (!ok || !valid[k]) {

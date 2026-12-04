@@ -66,47 +66,6 @@ __host__ __device__ __forceinline__ constexpr int ddaLL128RsBatchPeers(int peer,
   return peer;
 }
 
-// Wait until every valid flag in the batch is current; vr then holds the landed payload. Returns false on abort.
-// Every line is read, and all the batch's loads issue before its first flag check.
-template <int kBatch>
-__device__ __forceinline__ bool ddaLL128RsWaitBatch(const uint64_t* const (&lines)[kBatch], const bool (&valid)[kBatch],
-                                                    int laneWord, uint64_t flag, bool flagLane, DdaKernelParams params,
-                                                    uint64_t (&vr)[kBatch][kDdaLL128WordsPerThread]) {
-  int spins = 0;
-  while (true) {
-#pragma unroll
-    for (int k = 0; k < kBatch; ++k) {
-#pragma unroll
-      for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) {
-        ddaLL128LoadAtomic16B(lines[k] + laneWord + u * kDdaLL128Warp, vr[k][u], vr[k][u + 1]);
-      }
-    }
-    bool stale = false;
-#pragma unroll
-    for (int k = 0; k < kBatch; ++k) {
-#pragma unroll
-      for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) {
-        stale |= valid[k] && flagLane && vr[k][u + 1] != flag;
-      }
-    }
-    if (!__any(stale)) {
-#if !RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
-#pragma unroll
-      for (int k = 0; k < kBatch; ++k) {
-#pragma unroll
-        for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) {
-          ddaLL128LoadAtomic16B(lines[k] + laneWord + u * kDdaLL128Warp, vr[k][u], vr[k][u + 1]);
-        }
-      }
-#endif
-      return true;
-    }
-    if (params.abortSpinTick(spins)) {
-      return false;
-    }
-  }
-}
-
 // LL128 reduce-scatter kernel. One warp owns one slice of a shard at a time, so
 // the launcher sizes the grid on the shard's slices, not the message's.
 //
@@ -238,7 +197,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads)
         lines[k] = gatherBase + (uint64_t)peers[k] * (uint64_t)slotWords + sliceWire;
       }
       uint64_t vr[kPollBatch][kDdaLL128WordsPerThread];
-      if (!ddaLL128RsWaitBatch(lines, valid, laneWord, flag, flagLane, params, vr)) {
+      if (!ddaLL128WaitBatch(lines, valid, laneWord, flag, flagLane, params, vr)) {
         aborted = true;
         break;
       }
