@@ -27,36 +27,26 @@ TEST(GpuUnit, AmppProfileNameSafetyEmptyIsUnsafe) {
   EXPECT_FALSE(is_safe_ampp_profile_name("", kMaxBytes));
 }
 
-TEST(GpuUnit, AmppProfileNameSafetyValidTwoByteUtf8IsSafe) {
-  EXPECT_TRUE(is_safe_ampp_profile_name("abc\xC3\xA9", kMaxBytes));  // "abcé"
+TEST(GpuUnit, AmppProfileNameSafetyDashIsSafe) {
+  EXPECT_TRUE(is_safe_ampp_profile_name("max-efficiency", kMaxBytes));
 }
 
-TEST(GpuUnit, AmppProfileNameSafetyValidThreeByteUtf8IsSafe) {
-  EXPECT_TRUE(is_safe_ampp_profile_name("\xE4\xB8\xAD", kMaxBytes));  // "中"
+TEST(GpuUnit, AmppProfileNameSafetyDigitsOnlyIsSafe) {
+  EXPECT_TRUE(is_safe_ampp_profile_name("12345", kMaxBytes));
 }
 
-TEST(GpuUnit, AmppProfileNameSafetyValidFourByteUtf8IsSafe) {
-  EXPECT_TRUE(is_safe_ampp_profile_name("\xF0\x9F\x98\x80", kMaxBytes));  // U+1F600
+TEST(GpuUnit, AmppProfileNameSafetyEmbeddedSpaceIsUnsafe) {
+  EXPECT_FALSE(is_safe_ampp_profile_name("Balanced Mode", kMaxBytes));
 }
 
-TEST(GpuUnit, AmppProfileNameSafetyOverlongTwoByteIsUnsafe) {
-  EXPECT_FALSE(is_safe_ampp_profile_name("\xC0\x80", kMaxBytes));  // overlong NUL
+TEST(GpuUnit, AmppProfileNameSafetyEmbeddedPunctuationIsUnsafe) {
+  EXPECT_FALSE(is_safe_ampp_profile_name("Custom.1", kMaxBytes));
 }
 
-TEST(GpuUnit, AmppProfileNameSafetyOverlongThreeByteIsUnsafe) {
-  EXPECT_FALSE(is_safe_ampp_profile_name("\xE0\x80\x80", kMaxBytes));
-}
-
-TEST(GpuUnit, AmppProfileNameSafetySurrogateHalfIsUnsafe) {
-  EXPECT_FALSE(is_safe_ampp_profile_name("\xED\xA0\x80", kMaxBytes));  // U+D800
-}
-
-TEST(GpuUnit, AmppProfileNameSafetyBeyondMaxCodepointIsUnsafe) {
-  EXPECT_FALSE(is_safe_ampp_profile_name("\xF5\x80\x80\x80", kMaxBytes));
-}
-
-TEST(GpuUnit, AmppProfileNameSafetyTruncatedMultibyteSequenceIsUnsafe) {
-  EXPECT_FALSE(is_safe_ampp_profile_name("ab\xC3", kMaxBytes));
+TEST(GpuUnit, AmppProfileNameSafetyMultibyteUtf8IsUnsafe) {
+  // Allowlist-only: non-ASCII is rejected outright, regardless of whether
+  // it would decode as well-formed UTF-8.
+  EXPECT_FALSE(is_safe_ampp_profile_name("abc\xC3\xA9", kMaxBytes));  // "abcé"
 }
 
 TEST(GpuUnit, AmppProfileNameSafetyStrayContinuationByteIsUnsafe) {

@@ -38,6 +38,11 @@ void WriteFile(const fs::path& path, const std::string& contents) {
   ofs << contents;
 }
 
+void WriteSymlink(const fs::path& path, const fs::path& target) {
+  fs::create_directories(path.parent_path());
+  fs::create_symlink(target, path);
+}
+
 std::string ReadFile(const fs::path& path) {
   std::ifstream ifs(path);
   std::string line;
@@ -50,6 +55,12 @@ std::string ReadFile(const fs::path& path) {
 //   profile_0/name = "Default"               (unique)
 //   profile_1/name = profile_2/name = "Custom_1" (duplicate -> fallback)
 //   profile_3/ has no "name" file             (missing -> fallback)
+//   profile_4/ is writable with only a "name" file (no field ever staged)
+//   profile_5/ is writable with a "gfxclk" that is a symlink to
+//              /proc/self/mem -- opens fine, but reads fail with -EIO for
+//              any user, including root, unlike the chmod-0/EACCES
+//              injection in ampp_uncommitted_custom_slot_faketree_test.cc,
+//              which skips under root
 // and appends a Device pointed at it to the live devices() vector, same
 // lifetime discipline as ScopedFakeAmppDevice in
 // ampp_node_scoped_field_faketree_test.cc.
@@ -61,7 +72,7 @@ class ScopedFakeAmppNameTree {
     const fs::path app_modes = root_ / "device" / "app_modes";
 
     WriteFile(app_modes / "active_profile", "0");
-    WriteFile(app_modes / "config" / "writable_profile_mask", "0xe");
+    WriteFile(app_modes / "config" / "writable_profile_mask", "0x3e");
     WriteFile(app_modes / "config" / "profile", "");
     WriteFile(app_modes / "config" / "commit", "");
 
@@ -76,6 +87,14 @@ class ScopedFakeAmppNameTree {
 
     // profile_3 has no "name" file at all, but is otherwise configured.
     WriteFile(app_modes / "profile_3" / "gfxclk", "1100 MHz");
+
+    // profile_4 is writable but has never had a recipe committed to it --
+    // only its (excluded-from-field-enumeration) "name" file exists.
+    WriteFile(app_modes / "profile_4" / "name", "Uncommitted");
+
+    // profile_5 is writable and has a field, but that field is unreadable.
+    WriteFile(app_modes / "profile_5" / "name", "Broken");
+    WriteSymlink(app_modes / "profile_5" / "gfxclk", "/proc/self/mem");
 
     auto& devices = amd::smi::RocmSMI::getInstance().devices();
     devices.push_back(std::make_shared<amd::smi::Device>(root_.string(), nullptr));
@@ -150,14 +169,38 @@ TEST(GpuUnit, AmppFakeTreeMissingRawNameFallsBackToDirectoryName) {
   EXPECT_STREQ(p3->name, "profile_3");
 }
 
-TEST(GpuUnit, AmppFakeTreeNameFileExcludedFromConfiguredDetermination) {
-  // profile_0 has both "name" and "gfxclk" -- it is configured because of
-  // gfxclk, not merely because "name" exists.
+TEST(GpuUnit, AmppFakeTreeWritableSlotWithCommittedFieldIsConfigured) {
   ScopedFakeAmppNameTree fake;
   std::vector<rsmi_ampp_profile_t> profiles = GetProfiles(fake.dv_ind());
-  const rsmi_ampp_profile_t* p0 = FindByIndex(profiles, 0);
-  ASSERT_NE(p0, nullptr);
-  EXPECT_TRUE(p0->is_configured);
+  const rsmi_ampp_profile_t* p1 = FindByIndex(profiles, 1);
+  ASSERT_NE(p1, nullptr);
+  EXPECT_TRUE(p1->is_configured);
+}
+
+TEST(GpuUnit, AmppFakeTreeWritableSlotWithOnlyNameFileIsNotConfigured) {
+  // profile_4 is writable and has a "name" file but no field files -- if
+  // "name" were not excluded from field enumeration, it alone would make
+  // this slot look configured even though no recipe was ever committed.
+  ScopedFakeAmppNameTree fake;
+  std::vector<rsmi_ampp_profile_t> profiles = GetProfiles(fake.dv_ind());
+  const rsmi_ampp_profile_t* p4 = FindByIndex(profiles, 4);
+  ASSERT_NE(p4, nullptr);
+  EXPECT_FALSE(p4->is_configured);
+
+  uint32_t num_fields = 0;
+  EXPECT_EQ(rsmi_dev_ampp_fields_get(fake.dv_ind(), "profile_4", &num_fields, nullptr),
+            RSMI_STATUS_NO_DATA);
+}
+
+TEST(GpuUnit, AmppFakeTreeWritableSlotWithUnreadableFieldIsNotConfigured) {
+  // profile_5's sole field is a symlink to /proc/self/mem -- open succeeds,
+  // read fails with -EIO for any user, the same errno an uncommitted slot's
+  // field returns.
+  ScopedFakeAmppNameTree fake;
+  std::vector<rsmi_ampp_profile_t> profiles = GetProfiles(fake.dv_ind());
+  const rsmi_ampp_profile_t* p5 = FindByIndex(profiles, 5);
+  ASSERT_NE(p5, nullptr);
+  EXPECT_FALSE(p5->is_configured);
 }
 
 TEST(GpuUnit, AmppFakeTreeNameFileExcludedFromFieldEnumeration) {

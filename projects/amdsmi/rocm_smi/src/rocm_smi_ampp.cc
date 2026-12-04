@@ -295,28 +295,17 @@ std::vector<AmppProfileInternal> enumerate_profiles(const std::string& root,
       continue;
     }
     // Pure structural enumeration (directory walk + name read) only --
-    // deliberately does not probe field content here. Resolving a
-    // profile_name to its index (activate/configure/fields_get) does not
-    // need "is this slot configured," and a single malformed/unreadable
-    // file in one profile must not break resolving any other profile's
-    // name. See rsmi_dev_ampp_profiles_get() for the only caller that
-    // needs is_configured, and probe_slot_configured() for how it gets it.
+    // deliberately does not probe field content here. See
+    // rsmi_dev_ampp_profiles_get() for the only caller that needs
+    // is_configured, and probe_slot_configured() for how it gets it. A
+    // failing "name" read of any kind degrades only this slot's display
+    // name to its directory-name fallback; "name" is cosmetic metadata, so
+    // it must not abort resolving every other profile.
     std::string raw_name;
     std::string name_line;
-    int name_errno = 0;
-    rsmi_status_t name_status =
-        read_sysfs_line(entry.path().string() + "/" + kAmppNameFile, &name_line, &name_errno);
-    if (name_status == RSMI_STATUS_SUCCESS) {
+    if (read_sysfs_line(entry.path().string() + "/" + kAmppNameFile, &name_line) ==
+        RSMI_STATUS_SUCCESS) {
       raw_name = amd::smi::trim(name_line);
-    } else if (name_status != RSMI_STATUS_NO_DATA &&
-               !amd::smi::is_ampp_uncommitted_slot_errno(name_errno)) {
-      // NO_DATA (no "name" file) is the documented missing-name fallback
-      // case. -EIO is tolerated the same way, defensively, in case an
-      // uncommitted slot's name is as unreadable as its field values are
-      // (unconfirmed, but cheap to tolerate here too). Anything else
-      // (permission, I/O error) is a hard failure.
-      *status = name_status;
-      return {};
     }
     profiles.push_back({idx, dir_name, raw_name, /*display_name=*/""});
   }
@@ -409,12 +398,18 @@ rsmi_status_t probe_slot_configured(const std::string& profile_dir,
 // against either a profile's directory name ("profile_<N>") or its resolved
 // display name (readable raw name, or the directory-name fallback), and
 // returns the matching slot index via *out_index (and, if requested, the
-// actual directory name via *out_dir_name for path construction). profile_name
-// is never concatenated onto a filesystem path -- it is only compared against
-// names already discovered by enumerate_profiles() -- so an unmatched input
-// like "../../etc" or a control directory name (e.g. "config") simply fails
-// to match and returns INVALID_ARGS without touching anything on disk beyond
-// the app_modes/ listing itself.
+// actual directory name via *out_dir_name for path construction). A
+// profile_name that does not parse as "profile_<N>" (see
+// parse_profile_index()) is never concatenated onto a filesystem path --
+// it is only compared against names already discovered by
+// enumerate_profiles() -- so an unmatched input like "../../etc" or a
+// control directory name (e.g. "config") simply fails to match and returns
+// INVALID_ARGS without touching anything on disk beyond the app_modes/
+// listing itself. A profile_name that does parse as "profile_<N>" is
+// digits-only after the fixed "profile_" prefix, so it is safe to probe
+// directly as a fast path below, skipping full enumeration; a display
+// name can never collide with that shape (resolve_ampp_profile_display_names()
+// rejects it).
 rsmi_status_t resolve_ampp_profile_dir(const std::shared_ptr<amd::smi::Device>& dev,
                                        const char* profile_name, std::string* out_root,
                                        uint32_t* out_index, std::string* out_dir_name = nullptr) {
@@ -425,6 +420,16 @@ rsmi_status_t resolve_ampp_profile_dir(const std::shared_ptr<amd::smi::Device>& 
   *out_root = dev->get_ampp_root_path();
   if (!app_modes_supported(*out_root)) {
     return RSMI_STATUS_NOT_SUPPORTED;
+  }
+
+  uint32_t literal_index = 0;
+  if (parse_profile_index(profile_name, &literal_index)) {
+    std::error_code ec;
+    if (fs::is_directory(*out_root + profile_name, ec) && !ec) {
+      *out_index = literal_index;
+      if (out_dir_name != nullptr) *out_dir_name = profile_name;
+      return RSMI_STATUS_SUCCESS;
+    }
   }
 
   rsmi_status_t enumerate_status = RSMI_STATUS_SUCCESS;
@@ -503,59 +508,12 @@ bool is_safe_ampp_profile_name(const std::string& name, size_t max_bytes) {
   if (name.empty() || name.size() >= max_bytes) {
     return false;
   }
-  size_t i = 0;
-  while (i < name.size()) {
-    unsigned char c = static_cast<unsigned char>(name[i]);
-    if (c < 0x80) {
-      // Reject ASCII control characters, including VT (0x0B) and FF
-      // (0x0C) -- Python's str.splitlines() treats these as line
-      // boundaries the same as "\n".
-      if (c < 0x20 || c == 0x7F) {
-        return false;
-      }
-      ++i;
-      continue;
+  for (char ch : name) {
+    unsigned char c = static_cast<unsigned char>(ch);
+    bool allowed = std::isalnum(c) || c == '_' || c == '-';
+    if (!allowed) {
+      return false;
     }
-
-    // Multi-byte UTF-8 lead byte: determine the expected continuation-byte
-    // count and the valid range for the first continuation byte, tightened
-    // where needed to reject overlong encodings and UTF-16 surrogate
-    // halves (never valid in UTF-8).
-    size_t continuation_count;
-    unsigned char min_second_byte = 0x80, max_second_byte = 0xBF;
-    if ((c & 0xE0) == 0xC0) {
-      if (c < 0xC2) return false;  // overlong 2-byte encoding
-      continuation_count = 1;
-    } else if ((c & 0xF0) == 0xE0) {
-      continuation_count = 2;
-      if (c == 0xE0) {
-        min_second_byte = 0xA0;  // overlong otherwise
-      } else if (c == 0xED) {
-        max_second_byte = 0x9F;  // surrogate half (U+D800-U+DFFF) otherwise
-      }
-    } else if ((c & 0xF8) == 0xF0 && c <= 0xF4) {
-      continuation_count = 3;
-      if (c == 0xF0) {
-        min_second_byte = 0x90;  // overlong otherwise
-      } else if (c == 0xF4) {
-        max_second_byte = 0x8F;  // beyond U+10FFFF otherwise
-      }
-    } else {
-      return false;  // stray continuation byte, or beyond U+10FFFF
-    }
-
-    if (i + continuation_count >= name.size()) {
-      return false;  // truncated multi-byte sequence
-    }
-    for (size_t j = 1; j <= continuation_count; ++j) {
-      unsigned char cont = static_cast<unsigned char>(name[i + j]);
-      unsigned char lo = (j == 1) ? min_second_byte : static_cast<unsigned char>(0x80);
-      unsigned char hi = (j == 1) ? max_second_byte : static_cast<unsigned char>(0xBF);
-      if (cont < lo || cont > hi) {
-        return false;
-      }
-    }
-    i += continuation_count + 1;
   }
   return true;
 }
@@ -578,8 +536,14 @@ std::vector<std::string> resolve_ampp_profile_display_names(
   display_names.reserve(directory_names.size());
   for (size_t i = 0; i < directory_names.size(); ++i) {
     const std::string& raw_name = i < raw_names.size() ? raw_names[i] : std::string();
+    // A raw name shaped like "profile_<N>" is rejected even if no such
+    // directory exists yet -- otherwise it could later collide with a
+    // real profile_<N> slot, or with resolve_ampp_profile_dir()'s own
+    // fast path for a literal directory-name lookup.
+    uint32_t unused_index = 0;
     const bool usable = !raw_name.empty() && occurrences[raw_name] == 1 &&
                         directory_name_set.count(raw_name) == 0 &&
+                        !parse_profile_index(raw_name, &unused_index) &&
                         is_safe_ampp_profile_name(raw_name, RSMI_AMPP_MAX_STRING_LENGTH);
     display_names.push_back(usable ? raw_name : directory_names[i]);
   }
@@ -649,6 +613,8 @@ rsmi_status_t rsmi_dev_ampp_profiles_get(uint32_t dv_ind, char version[RSMI_AMPP
     return RSMI_STATUS_OUT_OF_RESOURCES;
   }
 
+  const bool primary = is_primary_gpu(dv_ind);
+
   for (uint32_t i = 0; i < required; ++i) {
     rsmi_ampp_profile_t& p = profiles[i];
     memset(&p, 0, sizeof(p));
@@ -665,6 +631,13 @@ rsmi_status_t rsmi_dev_ampp_profiles_get(uint32_t dv_ind, char version[RSMI_AMPP
       std::vector<std::string> field_names =
           enumerate_field_names(root + found[i].dir_name, &field_names_status);
       if (field_names_status != RSMI_STATUS_SUCCESS) return field_names_status;
+      // Match rsmi_dev_ampp_fields_get()'s node-scope filtering so both
+      // agree on which field the probe below reads first.
+      if (!primary) {
+        field_names.erase(
+            std::remove_if(field_names.begin(), field_names.end(), amd::smi::is_node_scoped_field),
+            field_names.end());
+      }
       bool configured = false;
       rsmi_status_t probe_status =
           probe_slot_configured(root + found[i].dir_name, field_names, &configured);

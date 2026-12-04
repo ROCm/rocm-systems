@@ -828,6 +828,8 @@ Set Arguments:
                                                 enable/ramp_enable accept on/off/true/false/1/0; insertion_priority accepts a
                                                 name (OPPORTUNISTIC, GUARANTEED, DYNAMIC) or its integer value; the rest,
                                                 including ramp_max_ramp_up_rate/ramp_max_ramp_down_rate, are integers.
+                                                ramp_max_ramp_up_rate/ramp_max_ramp_down_rate are in tenths of
+                                                %PL/sec (1000 disables ramp management).
                                                 Example: enable=on power_floor=70 insertion_priority=GUARANTEED ramp_max_ramp_up_rate=5
                                                 Each key is applied in order; processing stops at the first failure.
 

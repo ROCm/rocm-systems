@@ -54,15 +54,14 @@ rsmi_status_t parse_ampp_writable_slot_mask(const std::string& trimmed_line,
 bool is_node_scoped_field(const std::string& name);
 
 // True if |name| is safe to surface verbatim as an AMPP profile's display
-// name: valid, non-overlong UTF-8, free of ASCII control characters, and
-// no more than max_bytes - 1 bytes (room for a NUL terminator) -- so it can
-// round-trip through a fixed-size char[max_bytes] buffer (snprintf())
-// without being truncated mid-codepoint, decode cleanly in Python
-// (amdsmi_interface.py's .decode("utf-8") never raises), and never contain
-// a byte str.splitlines() treats as a line boundary the way it does "\n"
-// (e.g. VT 0x0B, FF 0x0C), which would otherwise corrupt the CLI logger's
-// line-oriented rendering. Pure predicate -- no filesystem I/O -- exposed
-// the same way as parse_ampp_writable_slot_mask above so it can be
+// name: non-empty, no more than max_bytes - 1 bytes (room for a NUL
+// terminator), and every byte is an ASCII letter, digit, '_' or '-'. An
+// allowlist rather than a denylist of "unsafe" bytes -- a driver-provided
+// string reaches the CLI's line-oriented text renderer and Python's
+// .decode("utf-8"), both of which can be corrupted or misled by specific
+// Unicode line-separator/bidi-control code points, so only characters known
+// to be inert there are accepted. Pure predicate -- no filesystem I/O --
+// exposed the same way as parse_ampp_writable_slot_mask above so it can be
 // unit-tested directly with adversarial input.
 bool is_safe_ampp_profile_name(const std::string& name, size_t max_bytes);
 

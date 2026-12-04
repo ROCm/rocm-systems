@@ -1806,14 +1806,7 @@ class StaticCommands:
         if self._static_nics(args, multiple_devices, nic):
             return True  # we do not want to print cpu or gpu if user only wanted nic
 
-        if (
-            (hasattr(args, "cpu") and args.cpu)
-            or (hasattr(args, "gpu") and args.gpu)
-            or (hasattr(args, "ampp") and args.ampp)
-            or (hasattr(args, "power_stabilization") and args.power_stabilization)
-        ):
-            # --ampp and --power-stabilization are GPU-only with no NIC
-            # equivalent, same reason as cpu/gpu above.
+        if (hasattr(args, "cpu") and args.cpu) or (hasattr(args, "gpu") and args.gpu):
             args.nic = None  # we do not want to output nic at the end if user wants only cpu or gpu
 
         # Check if a CPU argument has been set

@@ -135,6 +135,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Hardened the `@<path>` file loader shared by `--ampp-configure` and `--power-stabilization-configure`**.  
   - The loader now requires a regular file (rejecting symlinks, so not `/dev/stdin`), enforces a 1 MiB cap against bytes actually read, and guards against `UnicodeDecodeError`/`RecursionError`.
 
+- **`amdsmi_get_ampp_profiles()` and `amd-smi static --ampp` now show the driver's readable profile name instead of `profile_N`**.  
+  - `amdsmi_activate_ampp_profile()`/`amdsmi_configure_ampp_profile()` (and `--ampp-activate`/`--ampp-configure`) accept either name. A missing, duplicate, or unsafe driver name falls back to `profile_N`.
+
 ### Removed
 
 - **Removed the ``FW`` block from ``amd-smi static --nic``** (breaking).  
@@ -197,11 +200,14 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi set --ampp-configure=@<path>` lowercasing its file path**.  
   - The `=` form of `--ampp-configure` incorrectly lowercased its `@<path>` value, breaking case-sensitive paths. It now preserves case, matching the space-separated form.
 
-- **Fixed `amdsmi_get_ampp_profiles()`/`amdsmi_get_ampp_fields()` reporting a writable custom AMPP profile as configured when it had never actually been committed**.  
-  - A custom slot's field files (e.g. `PPT0_LIMIT`) always exist once its profile is published, even if no recipe was ever committed to it, so `is_configured` was being derived from file presence instead of real commit state. A query against such a slot now correctly reports `is_configured == false` and returns `AMDSMI_STATUS_NO_DATA` from `amdsmi_get_ampp_fields()`, instead of `is_configured == true` with a generic file error.
+- **Fixed a writable AMPP profile reporting `is_configured == true` before any recipe was committed to it**.  
+  - `amdsmi_get_ampp_profiles()` now reports `is_configured == false`, and `amdsmi_get_ampp_fields()` returns `AMDSMI_STATUS_NO_DATA`, for an uncommitted slot instead of a generic file error.
 
-- **Fixed `amd-smi static --ampp` / `--power-stabilization` dumping every AI-NIC's full static info when no `--gpu`/`--nic` filter was given**.  
-  - These are GPU-only flags with no NIC equivalent, but every AI-NIC on the system was still listed, each showing its complete default static block instead of nothing. AI-NICs are no longer listed for these two flags.
+- **Fixed every AMPP profile reporting `is_writable == false`**.  
+  - `amdsmi_configure_ampp_profile()` and `amd-smi set --ampp-configure` always failed with `AMDSMI_STATUS_NOT_SUPPORTED` because the writable-slot mask was read under the wrong sysfs file name.
+
+- **Fixed `amd-smi static --ampp` / `--power-stabilization` listing every AI-NIC when no other filter was given**.  
+  - These are GPU-only flags with no NIC equivalent. AI-NICs are no longer listed unless `--asic`, `--bus`, `--driver`, `--numa`, `--gpu`, or `--nic` is also given.
 
 - **Setting the current memory partition now cancels a pending memory partition change**.  
   - Previously, amd-smi did not send this request to the driver, so the next driver reload still applied a different partition requested earlier. Older amdgpu drivers ignore the request because of a driver bug and still apply the partition requested earlier; update to an amdgpu driver that has the fix. If a read-only `/sys` (for example, in a container) refuses the request, amd-smi now reports an error instead of success.

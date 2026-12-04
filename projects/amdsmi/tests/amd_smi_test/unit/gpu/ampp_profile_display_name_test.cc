@@ -58,14 +58,16 @@ TEST(GpuUnit, AmppProfileDisplayNameEmptyInputReturnsEmptyOutput) {
   EXPECT_TRUE(resolve_ampp_profile_display_names({}, {}).empty());
 }
 
-TEST(GpuUnit, AmppProfileDisplayNameMatchingProfileNPatternWithNoRealCollisionIsStillUsed) {
-  // A raw name that merely looks like a profile_N directory name (e.g.
-  // "profile_9"), but does not collide with any ACTUAL directory name in
-  // this set, is still usable as a unique raw name.
+TEST(GpuUnit, AmppProfileDisplayNameMatchingProfileNPatternIsRejected) {
+  // A raw name shaped like "profile_<N>" (e.g. "profile_9") is never usable
+  // as a display name, even with no real profile_9 directory in this set --
+  // otherwise it could later collide with a real profile_9 slot, or be
+  // mistaken for one by resolve_ampp_profile_dir()'s directory-name fast
+  // path.
   std::vector<std::string> dirs{"profile_0"};
   std::vector<std::string> raw_names{"profile_9"};
   EXPECT_EQ(resolve_ampp_profile_display_names(dirs, raw_names),
-            (std::vector<std::string>{"profile_9"}));
+            (std::vector<std::string>{"profile_0"}));
 }
 
 TEST(GpuUnit, AmppProfileDisplayNameUnsafeRawNameFallsBackToDirectoryName) {
