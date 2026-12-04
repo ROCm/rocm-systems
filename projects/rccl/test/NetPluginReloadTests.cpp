@@ -47,6 +47,9 @@ namespace RcclUnitTesting {
 namespace {
 
 constexpr int kNumCommCycles = 2;
+// Must match plugin/net_reload_plugin.cpp, which exports ncclNetPlugin_v12 named "ReloadTest".
+constexpr char kReloadPluginName[] = "ReloadTest";
+constexpr int kReloadPluginNetVersion = 12;
 
 class ScopedTempFile {
  public:
@@ -114,10 +117,10 @@ void initSplitShareChild(ncclComm_t* parent, ncclComm_t* child) {
   ASSERT_EQ(ncclCommSplit(*parent, 0, 0, child, nullptr), ncclSuccess);
   ASSERT_NE(*child, nullptr);
 
-  // An external v12 plugin, so the version to inherit is not the 0 a child is
-  // calloc'd with, and a child that shares resources instead of running ncclNetInit().
-  ASSERT_STREQ((*parent)->ncclNet->name, "ReloadTest");
-  ASSERT_EQ((*parent)->ncclNetVer, 12);
+  // Preconditions: the parent runs the external v12 plugin (so the version to inherit
+  // is not 0) and the child shares its resources (so it skipped ncclNetInit()).
+  ASSERT_STREQ((*parent)->ncclNet->name, kReloadPluginName);
+  ASSERT_EQ((*parent)->ncclNetVer, kReloadPluginNetVersion);
   ASSERT_EQ((*child)->sharedRes, (*parent)->sharedRes);
 }
 
