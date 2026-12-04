@@ -771,7 +771,13 @@ ParserResult Av1VideoParser::ParseObuHeader(const uint8_t *p_stream, size_t size
             ErrorLog(g_rocdec_logger, "Syntax error: extension_header_reserved_3bits must be set to 0.");
             return PARSER_INVALID_ARG;
         }
+    } else {
+        // 6.2.1: both are inferred to be 0 when the extension header is absent.
+        obu_header_.temporal_id = 0;
+        obu_header_.spatial_id = 0;
     }
+    temporal_id_ = obu_header_.temporal_id;
+    spatial_id_ = obu_header_.spatial_id;
     return PARSER_OK;
 }
 
@@ -882,10 +888,6 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
                         return PARSER_WRONG_STATE;
                     }
                 }
-            }
-            if (p_seq_header->operating_point_idc[i] && obu_header_.obu_extension_flag != 1) {
-                ErrorLog(g_rocdec_logger, "When operating_point_idc is not 0, obu_extension_flag is required to be 1.");
-                return PARSER_WRONG_STATE;
             }
             p_seq_header->seq_level_idx[i] = Parser::ReadBits(p_stream, offset, 5);
             if (p_seq_header->seq_level_idx[i] > 7) {
