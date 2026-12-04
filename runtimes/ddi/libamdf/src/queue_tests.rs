@@ -188,6 +188,7 @@ fn fixture_queue(environment: &Environment) -> (Owned<Queue>, Arc<Fixture>) {
     let id = amdf_queue_id_t { words: [11, 13] };
     let owner = Owned::new(Queue {
         native: NativeQueue::Fixture(fixture.clone()),
+        scratch_service: None,
         host_allocator: Allocator::system(),
         device: ptr::NonNull::<Device>::dangling().as_ptr(),
         device_queues: &raw const environment.queues,

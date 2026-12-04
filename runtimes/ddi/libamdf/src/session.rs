@@ -776,7 +776,7 @@ fn gpu_family(gpu: &topology::GpuInfo, ordinal: u32) -> Result<amdf_queue_family
             1
         },
         format_features: if aql {
-            AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS
+            AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS | crate::queue::scratch_feature(gpu)
         } else if pm4 {
             AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR
                 | if gpu.target_profile.supports_pm4_dispatch_scratch()

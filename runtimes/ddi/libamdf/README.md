@@ -75,7 +75,7 @@ A separately linked static archive has its own copy of that state.
   API, distinct-GPU, and LOCAL imports are not supported.
 - PM4, AQL, and SDMA user queues where the discovered family advertises them.
   Qualified devices support host-visible local rings. AQL options include
-  fixed scratch, execution resource selection, cooperative
+  caller-serviced scratch, execution resource selection, cooperative
   dispatch and dispatch timestamps where advertised.
   Selected GFX12 targets also support PM4 and SDMA kernel queues with one
   pending submission each. Callers build packets and manage publication and

@@ -88,13 +88,20 @@ Each version includes the preceding versions' slots. GPU v6 has 19 slots.
 | First version | Slots | Current behavior and limits | Implementation |
 |---|---|---|---|
 | v1 | `endpoint_query_info`, `device_create`, `device_query_info` | Cached target geometry, GPU unique ID and execution resource geometry when available. PROCESS selects the primary KFD context. INSTANCE requires a secondary context on UAPI 1.19 or newer. Device info reports the current reset epoch. | [session.rs](../src/session.rs) |
-| v1 | `user_queue_create` | Fresh PM4, AQL or SDMA queue and doorbell. AQL supports fixed scratch, optional dispatch timestamps, and resource selection or cooperative dispatch where advertised. | [queue.rs](../src/queue.rs), [selection.rs](../src/queue/selection.rs) |
+| v1 | `user_queue_create` | Fresh PM4, AQL or SDMA queue and doorbell. AQL supports fixed or caller-serviced scratch, optional dispatch timestamps, and resource selection or cooperative dispatch where advertised. | [queue.rs](../src/queue.rs), [selection.rs](../src/queue/selection.rs) |
 | v1 | `kernel_queue_create`, `kernel_queue_submit` | Eligible GFX12 families support PM4 and SDMA through a private DRM context and completion timeline. Submit one executable, dword-aligned range from the queue's device and reset epoch. SDMA requires a 32-byte-aligned address. At capacity, submit checks progress once before returning BUSY. | [kernel_queue.rs](../src/kernel_queue.rs) |
 | v2 | `device_query_queue_clock_info`, `device_query_clock_sample` | Queue-family timestamp rate and a native GPU counter sample bracketed by host clock reads. | [gpu_clock.rs](../src/gpu_clock.rs) |
 | v3 | `event_create`, `event_query_info`, `event_signal`, `event_wait`, `event_destroy` | KFD signal events require PROCESS lifetime and a usable device mapping of the shared event page. Notifications can coalesce. Recheck completion and retain events through destruction of all queues that can notify them. | [gpu_event.rs](../src/gpu_event.rs) |
-| v4 | `user_queue_query_scratch`, `user_queue_resume_scratch`, `user_queue_trim_scratch` | Caller-serviced scratch is unsupported. These slots validate their inputs and preserve caller outputs. | [scratch.rs](../src/queue/scratch.rs) |
+| v4 | `user_queue_query_scratch`, `user_queue_resume_scratch`, `user_queue_trim_scratch` | For AQL families advertising SCRATCH_SERVICE, opt in at creation with an optional notification event. Serialize queries and resumes. A nonempty request surrenders the old backing and describes the replacement. Resume supplies it. Trim releases bound scratch on an idle queue. | [scratch.rs](../src/queue/scratch.rs) |
 | v5 | `user_queue_set_dispatch_timestamps` | Toggle timestamps on a capable AQL queue after all dispatches complete and while publication is excluded. Each timed dispatch needs its own initialized completion signal. | [queue.rs](../src/queue.rs) |
 | v6 | `user_queue_inactivate`, `kernel_queue_inactivate` | Permanent inactivation under exclusive access. User queues can stop with unconsumed work and live mappings. Kernel queues return UNSUPPORTED without mutation until every accepted submission has checked retirement. | [queue.rs](../src/queue.rs), [kernel_queue.rs](../src/kernel_queue.rs) |
+
+Finish all event users, including queue notification tails, before calling
+`event_destroy`. Once native removal starts, discard cached producer operands.
+A failed removal keeps the event and its device borrow for destruction retry.
+The native ID may already have been recycled. Queries, signals, waits and
+new scratch-service bindings on that retiring event return
+`AMDF_STATUS_CODE_FAILED_PRECONDITION`.
 
 AQL can use one or multiple producers and low, normal or high priority.
 A resource subset must use strictly increasing ordinals and cover every
@@ -117,8 +124,10 @@ The separate [observation v1 extension](../src/observation.rs) provides
 ## Ownership and cost boundaries
 
 The caller retains all borrowed parents and excludes concurrent destruction.
-Fixed AQL scratch and registered provider-owned views hold a borrow on
-their source memory. Keep command storage and indirect dependencies
+Initial AQL scratch and registered provider-owned views hold a borrow on
+their source memory. After scratch resume, the caller alone tracks the
+replacement. Keep it live until a nonempty request, successful idle trim
+or successful queue destruction. Keep command storage and indirect dependencies
 alive until work retires. The instance allocator supplies frontend records and variable-length
 metadata. Native backing remains under rocddi and platform ownership.
 
