@@ -635,23 +635,35 @@ def test_kernel_iteration_range_translated_for_both_backends(tmp_path):
 # get_pc_sampling_profiler_options(): sdk + v3 backends
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize(
-    "native_tool_path, method, expected_unit, expected_ld_preload",
+    "native_tool_path, method, expected_options",
     [
-        pytest.param(None, "host_trap", "time", ["/opt/sdk/tool.so"], id="sdk_only"),
+        pytest.param(
+            None,
+            "host_trap",
+            {
+                "LD_PRELOAD": "/opt/sdk/tool.so",
+                "ROCPROF_COUNTER_COLLECTION": "0",
+                "ROCPROF_KERNEL_TRACE": "1",
+                "ROCPROF_OUTPUT_FORMAT": "json",
+                "ROCPROF_OUTPUT_FILE_NAME": "%pid%_ps_file",
+                "ROCPROF_PC_SAMPLING_UNIT": "time",
+            },
+            id="sdk_tool",
+        ),
         pytest.param(
             "/n/native.so",
             "stochastic",
-            "cycles",
-            ["/opt/sdk/tool.so", "/n/native.so"],
-            id="native_appended",
+            {"LD_PRELOAD": "/n/native.so"},
+            id="native_tool_alone",
         ),
     ],
 )
 def test_sdk_pc_sampling_options(
-    tmp_path, native_tool_path, method, expected_unit, expected_ld_preload
+    tmp_path, monkeypatch, native_tool_path, method, expected_options
 ):
-    """sdk PC sampling options set the PC sampling env, PID-prefixed json
-    output, and append the native tool (when given) to the upstream LD_PRELOAD."""
+    """PC sampling options set the PC sampling env. Only one tool can sample a
+    GPU, so a given native tool is preloaded alone."""
+    monkeypatch.delenv("LD_PRELOAD", raising=False)
     args = _make_sanitize_args(
         ["/bin/true"],
         rocprofiler_sdk_tool_path="/opt/sdk/tool.so",
@@ -666,17 +678,11 @@ def test_sdk_pc_sampling_options(
         native_tool_path=native_tool_path
     )
 
-    assert options["ROCPROF_COUNTER_COLLECTION"] == "0"
-    assert options["ROCPROF_KERNEL_TRACE"] == "1"
-    assert options["ROCPROF_OUTPUT_FORMAT"] == "json"
     assert options["ROCPROF_OUTPUT_PATH"] == str(tmp_path)
-    assert options["ROCPROF_OUTPUT_FILE_NAME"] == "%pid%_ps_file"
     assert options["ROCPROFILER_PC_SAMPLING_BETA_ENABLED"] == "1"
     assert options["ROCPROF_PC_SAMPLING_METHOD"] == method
-    assert options["ROCPROF_PC_SAMPLING_UNIT"] == expected_unit
     assert options["ROCPROF_PC_SAMPLING_INTERVAL"] == "1000"
-    ld_preload = options["LD_PRELOAD"].split(":")
-    assert all(part in ld_preload for part in expected_ld_preload)
+    assert expected_options.items() <= options.items()
 
 
 @pytest.mark.parametrize(

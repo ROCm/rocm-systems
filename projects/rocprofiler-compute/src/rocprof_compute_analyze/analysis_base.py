@@ -8,11 +8,16 @@ import sys
 from abc import abstractmethod
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Optional, Set, TextIO
+from typing import Any, List, Optional, Set, TextIO
 
 import pandas as pd
 
 import config
+from pc_sampling.pc_samples import (
+    PcSamples,
+    load_pc_samples,
+    process_pc_sampling_kernel_traces,
+)
 from rocprof_compute_soc.soc_base import OmniSoC_Base
 from utils import file_io, parser, schema
 from utils.logger import (
@@ -108,21 +113,22 @@ class OmniAnalyze_Base:
         config = getattr(self, "_profiling_config", {})
         return is_only_pc_sampling(config.get("filter_blocks", []))
 
-    def load_pc_sampling_tool_data(self, workload_path: str) -> list[dict[str, Any]]:
-        """Return parsed PC sampling tool records, or an empty list."""
+    def load_collected_pc_samples(self, workload_path: str) -> List[PcSamples]:
+        """Return the PC samples of a workload, or none if not collected."""
         if not self.pc_sampling_collected():
             return []
-        return file_io.load_pc_sampling_results(str(workload_path))
+        return load_pc_samples(str(workload_path))
 
     def build_pc_sampling_only_workload(
         self,
         workload: schema.Workload,
         dir_path: str,
         args: argparse.Namespace,
-        tool_data: list[dict[str, Any]],
+        pc_samples: List[PcSamples],
+        pc_sampling_method: Optional[str],
     ) -> None:
         """Build dispatch scaffolding and tables for a run without counters."""
-        workload.raw_pmc = file_io.process_pc_sampling_kernel_traces(tool_data)
+        workload.raw_pmc = process_pc_sampling_kernel_traces(pc_samples)
         workload.raw_pmc = workload.raw_pmc.rename(
             columns={"Dispatch_Id": "Dispatch_ID"}
         )
@@ -136,7 +142,7 @@ class OmniAnalyze_Base:
         workload.dfs[parser.PMC_KERNEL_TOP_TABLE_ID] = kernel_top_df
         workload.dfs[parser.PMC_DISPATCH_INFO_TABLE_ID] = dispatch_info_df
         parser.load_non_mertrics_table(
-            workload, dir_path, args, pc_sampling_tool_data=tool_data
+            workload, dir_path, args, pc_samples, pc_sampling_method
         )
         parser.nullify_unevaluated_metric_values(workload)
 

@@ -21,7 +21,8 @@ num_devices = 1
 
 CG_KERNEL_NAMES = frozenset({"kernel_spmv_csr", "kernel_cg_update_reduce"})
 CODE_OBJECT_INFO_SUFFIX = "_code_obj_info.json"
-PC_SAMPLING_RESULTS_SUFFIX = "_ps_file_results.json"
+PC_SAMPLES_PREFIX = "pc_samples_pc_sampling_"
+PC_SAMPLES_SUFFIX = ".csv.gz"
 
 
 def pc_sampling_file_pids(file_names: Set[str], suffix: str) -> Set[int]:
@@ -40,9 +41,9 @@ def pc_sampling_file_pids(file_names: Set[str], suffix: str) -> Set[int]:
 
 
 def _assert_pc_sampling_files(
-    file_dict: Mapping[str, object], expected_count: int = 1
+    workload_dir: str, file_dict: Mapping[str, object], expected_count: int = 1
 ) -> None:
-    """Assert PID-prefixed PC sampling and code-object output files."""
+    """Assert the PID-prefixed samples and code-object files of the native tool."""
     file_names = set(file_dict)
     code_object_files = [
         file_name
@@ -52,22 +53,18 @@ def _assert_pc_sampling_files(
     assert len(code_object_files) == expected_count, (
         f"expected {expected_count} *{CODE_OBJECT_INFO_SUFFIX}, got {code_object_files}"
     )
-    pc_sampling_results = [
-        file_name
-        for file_name in file_names
-        if file_name.endswith(PC_SAMPLING_RESULTS_SUFFIX)
-    ]
-    assert len(pc_sampling_results) == expected_count, (
-        f"expected {expected_count} *{PC_SAMPLING_RESULTS_SUFFIX}, "
-        f"got {pc_sampling_results}"
+    sample_pids = {
+        int(path.name[len(PC_SAMPLES_PREFIX) : -len(PC_SAMPLES_SUFFIX)])
+        for path in Path(workload_dir).glob(f"{PC_SAMPLES_PREFIX}*{PC_SAMPLES_SUFFIX}")
+    }
+    assert len(sample_pids) == expected_count, (
+        f"expected {expected_count} {PC_SAMPLES_PREFIX}*, got {sample_pids}"
     )
 
-    assert pc_sampling_file_pids(
-        file_names, PC_SAMPLING_RESULTS_SUFFIX
-    ) == pc_sampling_file_pids(file_names, CODE_OBJECT_INFO_SUFFIX)
+    assert sample_pids == pc_sampling_file_pids(file_names, CODE_OBJECT_INFO_SUFFIX)
 
-    dynamic_files = {*code_object_files, *pc_sampling_results}
-    remaining = file_names - dynamic_files
+    # No results JSON: the native tool samples alone.
+    remaining = file_names - set(code_object_files)
     assert remaining == {"sysinfo.csv"}
 
 
@@ -106,7 +103,7 @@ def test_pc_sampling_host_trap(
 
     assert code == 0
     file_dict = integration_common.check_non_pmc_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict)
+    _assert_pc_sampling_files(workload_dir, file_dict)
 
     common.clean_output_dir(config["cleanup"], workload_dir)
 
@@ -146,7 +143,7 @@ def test_pc_sampling_stochastic(
 
     assert code == 0
     file_dict = integration_common.check_non_pmc_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict)
+    _assert_pc_sampling_files(workload_dir, file_dict)
 
     common.clean_output_dir(config["cleanup"], workload_dir)
 
@@ -195,7 +192,7 @@ def test_multiprocess_pc_sampling_distinct_code_objects(
 
     assert code == 0
     file_dict = integration_common.check_non_pmc_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict, expected_count=2)
+    _assert_pc_sampling_files(workload_dir, file_dict, expected_count=2)
 
     # --output-name forbids path separators, so the db lands in the cwd; run
     # from the workload dir to keep it there for clean_output_dir to remove.
@@ -380,7 +377,7 @@ def test_pc_sampling_profile_then_analyze(
 
     assert code == 0
     file_dict = integration_common.check_non_pmc_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict)
+    _assert_pc_sampling_files(workload_dir, file_dict)
 
     code = binary_handler_analyze_rocprof_compute(
         [
@@ -475,7 +472,7 @@ def test_pc_sampling_with_sol_block(
 
     assert code == 0
     file_dict = integration_common.check_csv_files(workload_dir, num_devices, 1)
-    _assert_pc_sampling_files(file_dict)
+    _assert_pc_sampling_files(workload_dir, file_dict)
 
     assert common.check_file_pattern("- '21'", f"{workload_dir}/profiling_config.yaml")
     assert common.check_file_pattern("- '2'", f"{workload_dir}/profiling_config.yaml")

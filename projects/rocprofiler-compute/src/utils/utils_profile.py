@@ -33,6 +33,7 @@ from utils.utils_common import (
     NATIVE_DISPATCH_PREFIX,
     NATIVE_KERNEL_SYMBOLS_PREFIX,
     NATIVE_MARKERS_PREFIX,
+    NATIVE_PC_SAMPLES_PREFIX,
     capture_subprocess_output,
     create_temp_rocprofiler_metrics_path,
     get_rocprof_cmd,
@@ -212,10 +213,10 @@ def _duplicate_rocm_install_message(output: str) -> Optional[str]:
 
 
 def keep_native_artifacts(source_dir: Path, workload_dir: Path, fbase: str) -> None:
-    """Move the native tool's per-pid CSVs out of source_dir, which is deleted.
+    """Move the native tool's per-pid CSVs from source_dir into workload_dir.
 
-    The counter set is in the name because each set is its own run, with its
-    own processes and dispatch ids.
+    The pass name goes in each file name, because every pass is its own run
+    with its own processes and dispatch ids.
     """
     for prefix, suffix in (
         (NATIVE_COUNTERS_PREFIX, "_native_counter_collection.csv"),
@@ -223,6 +224,7 @@ def keep_native_artifacts(source_dir: Path, workload_dir: Path, fbase: str) -> N
         (NATIVE_KERNEL_SYMBOLS_PREFIX, "_kernel_symbols.csv"),
         (NATIVE_AGENTS_PREFIX, "_agents.csv"),
         (NATIVE_MARKERS_PREFIX, "_markers.csv"),
+        (NATIVE_PC_SAMPLES_PREFIX, "_pc_samples.csv"),
     ):
         pattern = f"*{suffix}{csv_compression.GZIP_SUFFIX}"
         for source in sorted(source_dir.glob(pattern)):

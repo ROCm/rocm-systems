@@ -135,7 +135,7 @@ def operator_preprocessing(tmp_path, monkeypatch):
         lambda self: None,
     )
     monkeypatch.setattr(cli, "pc_sampling_only", lambda: False)
-    monkeypatch.setattr(cli, "load_pc_sampling_tool_data", lambda path: None)
+    monkeypatch.setattr(cli, "load_collected_pc_samples", lambda path: [])
     monkeypatch.setattr(
         "utils.file_io.create_df_pmc_with_slot_ids",
         lambda *_args, **_kwargs: (boundary.raw_pmc, boundary.slot_to_id, {}),
@@ -281,8 +281,8 @@ def test_pre_processing_membw_auto_run(membw_collected, expect_called, monkeypat
         lambda self: False,
     )
     monkeypatch.setattr(
-        "rocprof_compute_analyze.analysis_cli.cli_analysis.load_pc_sampling_tool_data",
-        lambda self, _path: None,
+        "rocprof_compute_analyze.analysis_cli.cli_analysis.load_collected_pc_samples",
+        lambda self, _path: [],
     )
     monkeypatch.setattr(
         "utils.file_io.create_df_pmc", lambda *a, **kw: (pd.DataFrame(), {})
@@ -363,8 +363,8 @@ def test_pre_processing_lists_operators_for_every_path(
         lambda self: False,
     )
     monkeypatch.setattr(
-        "rocprof_compute_analyze.analysis_cli.cli_analysis.load_pc_sampling_tool_data",
-        lambda self, _path: None,
+        "rocprof_compute_analyze.analysis_cli.cli_analysis.load_collected_pc_samples",
+        lambda self, _path: [],
     )
     monkeypatch.setattr(
         "utils.file_io.create_df_pmc", lambda *a, **kw: (pd.DataFrame(), {})
