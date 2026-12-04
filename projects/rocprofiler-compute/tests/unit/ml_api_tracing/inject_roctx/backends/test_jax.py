@@ -5,6 +5,7 @@
 
 import importlib
 import sys
+import threading
 import types
 from typing import List
 
@@ -259,6 +260,40 @@ def test_jax_inner_jit_skips_second_marker(monkeypatch):
     outer = compiled_type("train_step", body=lambda *args, **kwargs: inner())
     outer()
     assert [item["marker"] for item in pushes] == ["jax.jit.train_step"]
+
+
+def test_jax_range_open_on_one_thread_does_not_skip_another(monkeypatch):
+    _, compiled_type, _ = install_jax_backend(monkeypatch)
+    pushes = record_scopes(monkeypatch)
+    in_range = threading.Event()
+    release = threading.Event()
+    errors = []
+
+    def blocking_body(*args, **kwargs):
+        in_range.set()
+        assert release.wait(timeout=5)
+
+    def other_body(*args, **kwargs):
+        return 1
+
+    def run_blocking():
+        try:
+            compiled_type("thread_a", body=blocking_body)()
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run_blocking)
+    worker.start()
+    assert in_range.wait(timeout=5)
+    assert compiled_type("thread_b", body=other_body)() == 1
+    release.set()
+    worker.join(timeout=5)
+    assert errors == []
+    assert not worker.is_alive()
+    assert [item["marker"] for item in pushes] == [
+        "jax.jit.thread_a",
+        "jax.jit.thread_b",
+    ]
 
 
 def test_jax_range_emits_marker_after_exception(monkeypatch):
