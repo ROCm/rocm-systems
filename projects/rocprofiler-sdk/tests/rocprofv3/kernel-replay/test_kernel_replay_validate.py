@@ -5,9 +5,10 @@
 # These feed synthetic rocprofv3 JSON to the validator's test functions and check which
 # ones pass, skip or fail. They need no GPU, so they guard the rule for skipping a common
 # sanity counter on every CI target: a counter is skipped only when a replayed agent does
-# not report it, or when every replayed agent is gfx1200 or gfx1201 and the counter is
-# explicitly zero in every pass of every dispatch. The same all-zero shape on gfx1250,
-# gfx942, gfx11, or a mix with those agents must still fail.
+# not report it, or when it is explicitly zero in every pass of every dispatch and is known
+# not to increment on every replayed agent. That covers any counter on gfx1200 and gfx1201,
+# and SQ_INSTS_VALU alone on gfx1250. The same all-zero shape on gfx942, gfx11, any other
+# counter on gfx1250, or a mix with those agents must still fail.
 
 import importlib.util
 import itertools
@@ -46,6 +47,8 @@ AGENT_SETS = [
     ("gfx1200", "gfx1250"),
     ("gfx1201", "gfx1250"),
     ("gfx1201", "gfx942"),
+    ("gfx1250", "gfx942"),
+    ("gfx1250", None),
     (None,),
 ]
 
@@ -149,8 +152,15 @@ def grid(fill, dispatches=3, passes=5):
     return [[fill] * passes for _ in range(dispatches)]
 
 
-def all_navi4(archs):
-    return bool(archs) and all(arch in ("gfx1200", "gfx1201") for arch in archs)
+def zero_expected(archs, counter=TARGET):
+    """Whether the counter is known not to increment on every agent in archs."""
+
+    def exempt(arch):
+        if arch in ("gfx1200", "gfx1201"):
+            return True
+        return arch == "gfx1250" and counter == "SQ_INSTS_VALU"
+
+    return bool(archs) and all(exempt(arch) for arch in archs)
 
 
 def expected_target_outcome(archs, values, unreported=()):
@@ -158,7 +168,7 @@ def expected_target_outcome(archs, values, unreported=()):
     batches = [v for row in values for v in row]
     if TARGET in unreported:
         return "skip"
-    if all_navi4(archs) and all(v is not ABSENT and v == 0 for v in batches):
+    if zero_expected(archs) and all(v is not ABSENT and v == 0 for v in batches):
         return "skip"
     if all(v is not ABSENT and v > 0 for v in batches):
         return "pass"
@@ -167,7 +177,7 @@ def expected_target_outcome(archs, values, unreported=()):
 
 def test_exhaustive_two_by_two_batches():
     # Every assignment of {absent, zero, nonzero} to 2 dispatches x 2 passes, on every
-    # agent set: the validator must agree with the stated rule in all 81 x 10 cases.
+    # agent set: the validator must agree with the stated rule in all 81 x 12 cases.
     states = (ABSENT, ZERO, NONZERO)
     mismatches = []
     for archs in AGENT_SETS:
@@ -180,18 +190,41 @@ def test_exhaustive_two_by_two_batches():
     assert not mismatches, f"{len(mismatches)} mismatches, first: {mismatches[:3]}"
 
 
-def test_zero_everywhere_skips_only_on_navi4():
+def test_zero_everywhere_skips_only_where_expected():
     for archs in AGENT_SETS:
-        want = "skip" if all_navi4(archs) else "fail"
+        want = "skip" if zero_expected(archs) else "fail"
         got = constant(make_json(archs, grid(ZERO)))
         assert got == want, f"{archs}: all-zero {TARGET} gave {got}, want {want}"
 
 
-def test_gfx1250_all_zero_fails():
-    # ROCM-32192: an all-zero SQ_INSTS_VALU on gfx1250 is an open incident, not a skip.
+def test_gfx1250_all_zero_valu_skips():
+    # ROCM-32192: SQ_INSTS_VALU reads zero on gfx1250 without kernel replay too, so it is
+    # skipped there. The wave check and the kernel comparison still run on SQ_WAVES.
     data = make_json(("gfx1250",), grid(ZERO))
-    assert constant(data) == "fail"
-    assert outcome(validate().test_some_common_counter_usable, data, COMMON) == "pass"
+    v = validate()
+    assert constant(data) == "skip"
+    assert constant(data, "SQ_WAVES") == "pass"
+    assert outcome(v.test_some_common_counter_usable, data, COMMON) == "pass"
+    assert outcome(v.test_counters_differ_between_kernels, data, COMMON) == "pass"
+
+
+def test_gfx1250_exempts_only_valu():
+    # Unlike gfx1200 and gfx1201, gfx1250 exempts one counter. An all-zero SQ_WAVES there
+    # is a failure, with SQ_INSTS_VALU zero or not.
+    for values in (grid(ZERO), grid(NONZERO)):
+        data = make_json(("gfx1250",), values, waves=grid(ZERO))
+        assert constant(data, "SQ_WAVES") == "fail"
+
+
+def test_partial_zero_fails_on_gfx1250():
+    one_pass = grid(NONZERO)
+    one_pass[1][3] = ZERO
+    one_dispatch = grid(NONZERO)
+    one_dispatch[2] = [ZERO] * 5
+    missing_batch = grid(ZERO)
+    missing_batch[0][2] = ABSENT
+    for values in (one_pass, one_dispatch, missing_batch):
+        assert constant(make_json(("gfx1250",), values)) == "fail"
 
 
 def test_zero_in_one_pass_fails_on_gfx1201():
@@ -290,15 +323,18 @@ def test_baseline_passes_every_validator_check():
 
 
 def test_zero_everywhere_fails_on_gfx11_and_other_gfx12_names():
-    # Only gfx1200 and gfx1201 may skip an all-zero counter. gfx11 (where the old AUTO
-    # perf-level skip applied) and any other gfx12 name must still fail, alone or mixed.
+    # Only gfx1200, gfx1201 and gfx1250 may skip an all-zero SQ_INSTS_VALU. gfx11 (where
+    # the old AUTO perf-level skip applied) and any other gfx12 name must still fail, alone
+    # or mixed.
     for archs in (
         ("gfx1100",),
         ("gfx1102",),
         ("gfx1151",),
         ("gfx1202",),
+        ("gfx1251",),
         ("gfx1201", "gfx1100"),
         ("gfx1200", "gfx1151"),
+        ("gfx1250", "gfx1100"),
     ):
         assert constant(make_json(archs, grid(ZERO))) == "fail", archs
 
@@ -337,12 +373,14 @@ def test_identical_kernel_signatures_fail():
 
 
 def test_negative_reading_is_not_an_unimplemented_zero():
-    # Only explicit zeros mark a counter as unimplemented on gfx1200/gfx1201. A negative
-    # reading (for example a wrapped accumulator) is a failure, not a skip.
+    # Only explicit zeros mark a counter as unimplemented on gfx1200/gfx1201/gfx1250. A
+    # negative reading (for example a wrapped accumulator) is a failure, not a skip.
     values = grid(ZERO)
     values[1][1] = -1.0
-    assert constant(make_json(("gfx1201",), values)) == "fail"
-    assert constant(make_json(("gfx1200",), grid(-1.0))) == "fail"
+    for arch in ("gfx1201", "gfx1250"):
+        assert constant(make_json((arch,), values)) == "fail", arch
+    for arch in ("gfx1200", "gfx1250"):
+        assert constant(make_json((arch,), grid(-1.0))) == "fail", arch
 
 
 def test_duplicate_pass_record_fails_dispatch_id_check():

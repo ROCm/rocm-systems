@@ -1966,6 +1966,11 @@
           "test_filter": "Register.P2pIpcSegmentReuse"
         },
         {
+          "name": "Register.WindowRegisterGinOnly",
+          "description": "Verify NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC and a GIN-only window refuses LSA and peer pointer queries",
+          "test_filter": "Register.WindowRegisterGinOnly"
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"
@@ -2039,6 +2044,31 @@
           "name": "Standalone.SplitComms_RankCheck_Basic_Failure",
           "description": "Verify ncclCommUserRank fails with invalid communicator handle",
           "test_filter": "Standalone.SplitComms_RankCheck_Basic_Failure"
+        },
+        {
+          "name": "LaunchCompletionEvent.RecordedOnCollectiveStream",
+          "description": "LaunchCompletionEvent stays pending behind held streams, on one rank and on two ranks with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedOnCollectiveStream"
+        },
+        {
+          "name": "LaunchCompletionEvent.RecordedBeforeKernel",
+          "description": "LaunchCompletionEvent completes while the kernel waits on a held peer, with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedBeforeKernel"
+        },
+        {
+          "name": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage",
+          "description": "LaunchCompletionEvent second event in a group is rejected and the communicators stay usable",
+          "test_filter": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage"
+        },
+        {
+          "name": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent",
+          "description": "LaunchCompletionEvent is not recorded by a one-rank ncclSum copy",
+          "test_filter": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent"
+        },
+        {
+          "name": "LaunchCompletionEvent.ControlTestRecordedEvent",
+          "description": "LaunchCompletionEvent control: an event the test records after the collective stays pending",
+          "test_filter": "LaunchCompletionEvent.ControlTestRecordedEvent"
         },
         {
           "name": "Recorder.ParseBinary",
@@ -3529,6 +3559,28 @@
         }
       ]
     },
+    "ce_hier_allgather_ring": {
+      "extends": "ce_base",
+      "num_ranks": 6,
+      "num_nodes": 3,
+      "num_gpus": 2,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_HIER_CE_COLL_AG_RAIL_RING_ENABLE": "1"
+      },
+      "tests": [
+        {
+          "name": "CE_AllGather_MultiNodeHierarchicalRing",
+          "description": "Hierarchical CE AllGather with the rail ring forced on 3 nodes (2 ranks/node), where the cw and ccw halves of each round come from different origin ranks",
+          "test_filter": "CeMPI_AllGather.MultiNodeHierarchical"
+        },
+        {
+          "name": "CE_AllGather_MultiNodeHierarchicalRingChunkBoundary",
+          "description": "Hierarchical CE AllGather ring on 3 nodes at 68 MiB per rank, so each half spans several chunks",
+          "test_filter": "CeMPI_AllGather.MultiNodeHierarchicalChunkBoundary"
+        }
+      ]
+    },
     "ce_internal": {
       "extends": "ce_base",
       "num_ranks": 2,
@@ -4592,6 +4644,12 @@
       "name": "CE Tests - Hierarchical AlltoAllv (multi-node)",
       "description": "Hierarchical CE AlltoAllv on 2 nodes (2 ranks/node): MultiNodeHierarchical, ChunkBoundary, and Sparse. Skips when scale-out CE prerequisites are absent.",
       "config": "ce_hier_alltoallv",
+      "enabled": true
+    },
+    {
+      "name": "CE Tests - Hierarchical AllGather Ring (3 nodes)",
+      "description": "Hierarchical CE AllGather with the rail ring forced on 3 nodes (2 ranks/node): MultiNodeHierarchical and ChunkBoundary. Skips when scale-out CE prerequisites are absent.",
+      "config": "ce_hier_allgather_ring",
       "enabled": true
     },
     {

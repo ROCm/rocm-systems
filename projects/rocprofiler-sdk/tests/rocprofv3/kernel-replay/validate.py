@@ -528,24 +528,33 @@ def _agent_names(sdk):
     return names
 
 
-# Navi4. gfx1250 is also gfx12 and is deliberately not in this set: an all-zero
-# SQ_INSTS_VALU there is still a failure.
+# Navi4: any listed counter may never increment.
 _NAVI4_AGENTS = frozenset({"gfx1200", "gfx1201"})
 
+# gfx1250 lists SQ_INSTS_VALU, but it reads zero there in plain counter collection as well
+# as under kernel replay (ROCM-32192), so a zero says nothing about replay. Only this
+# counter is exempt: any other counter that reads zero on gfx1250 is still a failure.
+_GFX1250_ZERO_COUNTERS = frozenset({"SQ_INSTS_VALU"})
 
-def _agents_are_navi4(sdk, agent_handles):
-    """True only when every replayed agent is gfx1200 or gfx1201.
 
-    An agent missing from the agents section is not treated as Navi4, so the
-    zero-everywhere skip below cannot hide a regression when the architecture is unknown.
+def _agent_may_read_zero(arch, counter):
+    if arch in _NAVI4_AGENTS:
+        return True
+    return arch == "gfx1250" and counter in _GFX1250_ZERO_COUNTERS
+
+
+def _zero_reading_expected(sdk, agent_handles, counter):
+    """True only when the counter is known not to increment on every replayed agent.
+
+    An agent missing from the agents section is not exempt, so the zero-everywhere skip
+    below cannot hide a regression when the architecture is unknown.
     """
     if not agent_handles:
         return False
     names = _agent_names(sdk)
-    archs = [names.get(handle) for handle in agent_handles]
-    if any(name is None for name in archs):
-        return False
-    return all(name in _NAVI4_AGENTS for name in archs)
+    return all(
+        _agent_may_read_zero(names.get(handle), counter) for handle in agent_handles
+    )
 
 
 def _counter_is_zero_everywhere(table, counter):
@@ -576,21 +585,23 @@ def _unusable_common_counter_reason(sdk, table, counter):
 
     None means do not skip: the counter is kept, and the per-pass checks decide whether it
     passes. A counter that a replayed agent does not report is skipped. gfx1200 and gfx1201
-    list counters that never increment (SQ_INSTS_VALU in every performance level), so on
-    those targets a counter that is explicitly zero for every pass of every dispatch is
-    skipped as unimplemented rather than treated as a replay defect. On every other target,
-    including gfx942 and gfx1250, that same shape is a regression and fails the per-pass
-    checks. A counter zero or absent in only some passes or dispatches always fails.
+    list counters that never increment (SQ_INSTS_VALU in every performance level), and
+    gfx1250 lists SQ_INSTS_VALU, which reads zero there without kernel replay too. On those
+    targets such a counter is skipped when it is explicitly zero for every pass of every
+    dispatch, rather than treated as a replay defect. On every other target, including
+    gfx942, and for any other counter on gfx1250, that same shape is a regression and fails
+    the per-pass checks. A counter zero or absent in only some passes or dispatches always
+    fails.
     """
     missing = _agents_not_reporting(sdk, counter)
     if missing:
         return f"{counter} is not reported by replayed agent(s) {missing}"
-    if _agents_are_navi4(sdk, _replayed_agents(sdk)) and _counter_is_zero_everywhere(
-        table, counter
-    ):
+    if _zero_reading_expected(
+        sdk, _replayed_agents(sdk), counter
+    ) and _counter_is_zero_everywhere(table, counter):
         return (
-            f"{counter} reads zero for every dispatch; not implemented on this "
-            "gfx1200/gfx1201 agent"
+            f"{counter} reads zero for every dispatch; it does not increment on this "
+            "gfx1200/gfx1201/gfx1250 agent"
         )
     return None
 

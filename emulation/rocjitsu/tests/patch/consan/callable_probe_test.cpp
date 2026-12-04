@@ -34,6 +34,7 @@ TEST_P(ConSanCallableProbe, CompiledBodiesAreSelfContainedAndUseOnlyTheirArgumen
   ASSERT_TRUE(object.is_valid());
   for (const auto &[name, arguments] : {std::pair{"rj_consan_entry", uint8_t{5}},
                                         {"rj_consan_access", uint8_t{12}},
+                                        {"rj_consan_sampled_access", uint8_t{16}},
                                         {"rj_consan_exit", uint8_t{5}},
                                         {"rj_consan_barrier", uint8_t{8}}}) {
     SCOPED_TRACE(name);
@@ -68,6 +69,7 @@ TEST_P(ConSanCallableProbe, IntegerBookkeepingHasNoFloatingPointInstructions) {
   ASSERT_TRUE(decoder);
   for (const auto &[name, arguments] : {std::pair{"rj_consan_entry", uint8_t{5}},
                                         {"rj_consan_access", uint8_t{12}},
+                                        {"rj_consan_sampled_access", uint8_t{16}},
                                         {"rj_consan_exit", uint8_t{5}},
                                         {"rj_consan_barrier", uint8_t{8}}}) {
     SCOPED_TRACE(name);
