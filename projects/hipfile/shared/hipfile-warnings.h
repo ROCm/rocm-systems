@@ -36,7 +36,7 @@
  *
  * USAGE:
  *
- * The macros are used in ON/OFF pairs. (i.e. H5_WARN_FOO_(ON|OFF)). To
+ * The macros are used in ON/OFF pairs. (i.e. HIPFILE_WARN_FOO_(ON|OFF)). To
  * suppress a warning, add the OFF macro before the offending line(s) of
  * code, and to turn it back on, add the ON macro.
  *

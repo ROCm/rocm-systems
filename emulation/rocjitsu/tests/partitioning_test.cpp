@@ -430,6 +430,8 @@ TEST(ExecutionThreadBudgetTest, MetadataMatchesBuiltTopology) {
 }
 
 TEST(ExecutionThreadBudgetTest, CountsOnlySocsThatTheLoaderConstructs) {
+  // Legacy replication without vm.gpu.device is invalid; this case keeps the
+  // legacy count at one and verifies the thread budget follows the built SoC.
   const std::string json = R"({
   "cpu_thread_budget": 4,
   "thread_allocations": [
@@ -445,7 +447,7 @@ TEST(ExecutionThreadBudgetTest, CountsOnlySocsThatTheLoaderConstructs) {
   "vm": {
     "arch": "cdna3",
     "gpu": {
-      "num_gpus": 4
+      "num_gpus": 1
     }
   },
   "topology": {
