@@ -173,6 +173,7 @@ struct ComputeProcessCache {
   std::chrono::steady_clock::time_point updated;
   uint32_t num_kfd_processes = 0;  // Sizes the next listing of KFD processes.
   GPUComputeProcessList_t list;
+  bool was_vram_in_gtt_error_logged = false;  // So that it is logged once.
 };
 
 // Never destroyed: a thread can still be inside get_compute_process_list_impl()
@@ -268,7 +269,10 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
     LOG_WARN(ss);
   }
   bool is_kfd_vram_in_gtt = false;
-  if (const int err = KfdVramIsInGtt(gpu_id_, &is_kfd_vram_in_gtt); err != 0) {
+  if (const int err = KfdVramIsInGtt(gpu_id_, &is_kfd_vram_in_gtt);
+      err != 0 && !cache_ptr->was_vram_in_gtt_error_logged) {
+    // Logged once per GPU, as lists are refreshed as often as callers ask.
+    cache_ptr->was_vram_in_gtt_error_logged = true;
     std::ostringstream ss;
     ss << __PRETTY_FUNCTION__ << " | GPU " << gpu_id_
        << ": cannot tell whether KFD's VRAM is in GTT, so it counts as VRAM: "

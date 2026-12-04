@@ -1575,10 +1575,13 @@ int KfdVramIsInGtt(uint32_t dv_ind, bool* is_in_gtt) {
       }
     }
   } catch (const std::exception& e) {
-    // readDevInfo() throws on a total that is not a number.
+    // readDevInfo() throws on a total that is not a number. Logged at DEBUG,
+    // as lists are refreshed often: the caller logs the failure once per GPU,
+    // but without its cause.
     std::ostringstream ss;
-    ss << __PRETTY_FUNCTION__ << " | device " << dv_ind << ": VRAM total: " << e.what();
-    LOG_ERROR(ss);
+    ss << __PRETTY_FUNCTION__ << " | GPU " << dv_ind
+       << ": cannot read a VRAM total (mem_info_vram_total): " << e.what();
+    LOG_DEBUG(ss);
     return ENXIO;
   }
   *is_in_gtt = kfd_memory > vram;
