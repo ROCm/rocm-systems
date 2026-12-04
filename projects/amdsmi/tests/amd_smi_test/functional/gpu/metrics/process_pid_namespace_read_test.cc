@@ -196,10 +196,12 @@ struct UnprivilegedResult {
   if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(1);
   if (result.dropped_root) {
     amdsmi_process_info_t info{};
-    result.by_pid = amdsmi_get_gpu_compute_process_info_by_pid(helper, &info);
+    result.by_pid =
+        amdsmi_get_gpu_compute_process_info_by_pid(static_cast<uint32_t>(helper), &info);
     uint32_t gpu_indices[kMaxGpus] = {};
     uint32_t gpu_count = kMaxGpus;
-    result.gpus = amdsmi_get_gpu_compute_process_gpus(helper, gpu_indices, &gpu_count);
+    result.gpus =
+        amdsmi_get_gpu_compute_process_gpus(static_cast<uint32_t>(helper), gpu_indices, &gpu_count);
     amdsmi_process_info_t procs[kMaxProcs] = {};
     uint32_t num_items = kMaxProcs;
     result.list = amdsmi_get_gpu_compute_process_info(procs, &num_items);
@@ -459,29 +461,35 @@ void TestProcessPidNamespaceRead::Run(void) {
   EXPECT_TRUE(helper_listed) << "amdsmi_get_gpu_compute_process_info does not list the helper";
 
   amdsmi_process_info_t info{};
-  ASSERT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(helper, &info), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(static_cast<uint32_t>(helper), &info),
+            AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(info.process_id, static_cast<uint32_t>(helper));
   EXPECT_EQ(info.vram_usage, kNotAvailable64);
   EXPECT_EQ(info.sdma_usage, kNotAvailable64);
   EXPECT_EQ(info.cu_occupancy, kNotAvailable32);
   EXPECT_EQ(info.evicted_time, kNotAvailable32);
-  EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(bystander, &info), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(static_cast<uint32_t>(bystander), &info),
+            AMDSMI_STATUS_NOT_FOUND);
   if (check_kfd_pid) {
-    EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kfd_pid, &info), AMDSMI_STATUS_NOT_FOUND);
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(static_cast<uint32_t>(kfd_pid), &info),
+              AMDSMI_STATUS_NOT_FOUND);
   }
 
   uint32_t gpu_indices[kMaxGpus] = {};
   uint32_t gpu_count = kMaxGpus;
-  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(helper, gpu_indices, &gpu_count),
-            AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(
+      amdsmi_get_gpu_compute_process_gpus(static_cast<uint32_t>(helper), gpu_indices, &gpu_count),
+      AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(gpu_count, 1u) << "The helper uses GPU 0 only";
   gpu_count = kMaxGpus;
-  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(bystander, gpu_indices, &gpu_count),
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(static_cast<uint32_t>(bystander), gpu_indices,
+                                                &gpu_count),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(gpu_count, 0u) << "The bystander uses no GPU";
   if (check_kfd_pid) {
     gpu_count = kMaxGpus;
-    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kfd_pid, gpu_indices, &gpu_count),
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(static_cast<uint32_t>(kfd_pid), gpu_indices,
+                                                  &gpu_count),
               AMDSMI_STATUS_SUCCESS);
     EXPECT_EQ(gpu_count, 0u) << "KFD's PID for the helper names, here, a process without a GPU";
   }

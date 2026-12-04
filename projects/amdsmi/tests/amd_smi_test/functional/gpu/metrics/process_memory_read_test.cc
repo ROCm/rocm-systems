@@ -283,18 +283,21 @@ void TestProcessMemoryRead::Run(void) {
   // The helper holds VRAM on GPU 0, so it uses at least one GPU. Count its GPUs,
   // then read them. A smaller buffer is reported, and a NULL count rejected.
   uint32_t gpu_count = 0;
-  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(helper, nullptr, &gpu_count),
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(static_cast<uint32_t>(helper), nullptr, &gpu_count),
             AMDSMI_STATUS_SUCCESS);
   ASSERT_GE(gpu_count, 1u);
   std::vector<uint32_t> gpu_indices(gpu_count);
   uint32_t read_count = gpu_count;
-  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(helper, gpu_indices.data(), &read_count),
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(static_cast<uint32_t>(helper), gpu_indices.data(),
+                                                &read_count),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(read_count, gpu_count);
   uint32_t too_few = gpu_count - 1;
-  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(helper, gpu_indices.data(), &too_few),
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(static_cast<uint32_t>(helper), gpu_indices.data(),
+                                                &too_few),
             AMDSMI_STATUS_INSUFFICIENT_SIZE);
-  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(helper, gpu_indices.data(), nullptr),
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(static_cast<uint32_t>(helper), gpu_indices.data(),
+                                                nullptr),
             AMDSMI_STATUS_INVAL);
   // Without GTT or CPU memory, mem equals vram_mem whether or not it is the sum.
   if (expected.gtt + expected.cpu == 0) {

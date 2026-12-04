@@ -78,27 +78,44 @@ struct DrmMemory {
   uint64_t cpu = 0;
 };
 
+// Sets `bytes` from an fdinfo line "<key> <n>[ <unit>]" whose key is `key`, as
+// Documentation/gpu/drm-usage-stats.rst prints it: <n> bytes with no unit, or
+// <n> KiB or MiB. Other lines leave it as it is.
+inline void ReadDrmMemoryLine(const std::string& line, const char* key, uint64_t* bytes) {
+  uint64_t value = 0;
+  char unit[8] = {};
+  const int fields = sscanf(line.c_str(), "%*s %" SCNu64 " %7s", &value, unit);
+  if (line.rfind(key, 0) != 0 || fields < 1) return;
+  if (fields == 1) {
+    *bytes = value;
+  } else if (std::string(unit) == "KiB") {
+    *bytes = value * 1024;
+  } else if (std::string(unit) == "MiB") {
+    *bytes = value * 1024 * 1024;
+  }
+}
+
 // The memory that the DRM client which process `pid` opened on `render_node`
 // reports in its fdinfo; all 0 without one.
 inline DrmMemory DrmMemoryBytes(pid_t pid, const std::string& render_node) {
   const std::string dir = "/proc/" + std::to_string(pid);
   DIR* fds = opendir((dir + "/fd").c_str());
   if (fds == nullptr) return {};
-  DrmMemory kib;
+  DrmMemory bytes;
   while (const dirent* entry = readdir(fds)) {
     char target[256] = {};
     const std::string link = dir + "/fd/" + entry->d_name;
     if (readlink(link.c_str(), target, sizeof(target) - 1) <= 0 || render_node != target) continue;
     std::ifstream fdinfo(dir + "/fdinfo/" + entry->d_name);
     for (std::string line; std::getline(fdinfo, line);) {
-      sscanf(line.c_str(), "drm-memory-vram: %" SCNu64, &kib.vram);
-      sscanf(line.c_str(), "drm-memory-gtt: %" SCNu64, &kib.gtt);
-      sscanf(line.c_str(), "drm-memory-cpu: %" SCNu64, &kib.cpu);
+      ReadDrmMemoryLine(line, "drm-memory-vram:", &bytes.vram);
+      ReadDrmMemoryLine(line, "drm-memory-gtt:", &bytes.gtt);
+      ReadDrmMemoryLine(line, "drm-memory-cpu:", &bytes.cpu);
     }
     break;
   }
   closedir(fds);
-  return {kib.vram * 1024, kib.gtt * 1024, kib.cpu * 1024};
+  return bytes;
 }
 
 // Whether amdgpu places what KFD allocates as VRAM on the GPU with KFD id
