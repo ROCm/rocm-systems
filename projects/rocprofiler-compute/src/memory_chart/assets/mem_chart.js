@@ -600,7 +600,7 @@
 
   // ---- Start ---------------------------------------------------------------
 
-  // The kernel list shows one kernel's view; Show all shows all kernels together
+  // The kernel list shows one kernel's view; the Show all button shows all kernels together
   function initKernelList() {
     var kernels = model.views.kernels;
     var selection = document.getElementById("mem-chart-selection");
