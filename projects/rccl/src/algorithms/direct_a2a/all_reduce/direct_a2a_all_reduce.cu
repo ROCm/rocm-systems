@@ -9,6 +9,7 @@
 #include "algorithms/dda/device/CollCommon.h"
 #include "alloc.h"
 #include "archinfo.h"
+#include "bootstrap.h"
 #include "checks.h"
 #include "comm.h"
 #include "debug.h"
@@ -18,6 +19,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <vector>
 
 RCCL_PARAM(DirectA2aEnable, "DIRECT_A2A_ENABLE", 0);
 RCCL_PARAM(DirectA2aOneShotThreshold, "DIRECT_A2A_ONESHOT_THRESHOLD",
@@ -216,13 +218,19 @@ ncclResult_t rcclDirectA2aAllReduceCommInit(ncclComm* comm) {
   }
 
   const size_t scratchBytes = rcclDirectA2aAllReduceScratchBytes(comm->nRanks);
-  ncclResult_t res = ncclCudaMalloc(&comm->directA2aScratch, scratchBytes, comm->memManager);
-  if (res != ncclSuccess) {
-    comm->directA2aScratch = nullptr;
-    comm->directA2aScratchBytes = 0;
-    INFO(NCCL_INIT, "DIRECT_A2A standalone scratch allocation failed; falling back to standard AllReduce");
+  // A rank without scratch takes the standard AllReduce and never matches the send/recv its peers post for
+  // DIRECT_A2A, so every rank has to agree before any of them enables it.
+  void* scratch = nullptr;
+  std::vector<int> ready(comm->nRanks, 0);
+  ready[comm->rank] = ncclCudaMalloc(&scratch, scratchBytes, comm->memManager) == ncclSuccess ? 1 : 0;
+  ncclResult_t res = bootstrapAllGather(comm->bootstrap, ready.data(), sizeof(int));
+  if (res != ncclSuccess || std::find(ready.begin(), ready.end(), 0) != ready.end()) {
+    if (scratch != nullptr) (void)ncclCudaFree(scratch, comm->memManager);
+    NCCLCHECK(res);
+    INFO(NCCL_INIT, "DIRECT_A2A standalone scratch allocation failed on a rank; falling back to standard AllReduce");
     return ncclSuccess;
   }
+  comm->directA2aScratch = scratch;
   comm->directA2aScratchBytes = scratchBytes;
   INFO(NCCL_INIT, "DIRECT_A2A standalone path initialized: rank=%d/%d scratchBytes=%zu", comm->rank, comm->nRanks,
        scratchBytes);
