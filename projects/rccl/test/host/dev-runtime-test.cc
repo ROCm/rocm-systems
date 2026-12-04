@@ -626,8 +626,7 @@ TEST_F(DevrInitOnceTest, LsaDomain_LocalRanksUsesCopyOfLocalRankToRank) {
   EXPECT_EQ(devr->lsaDomainSize, 2);
 }
 
-// Interleaved nodes (rank r on node r % 2): the gcd LSA team shrinks to one rank, but the LSA domain still covers
-// every node-local peer, so the flat VA maps both local ranks and the team list is this rank's slot in the domain.
+// Interleaved nodes (rank r on node r % 2): the gcd LSA team is 1 rank, but the domain still covers both local ranks.
 TEST_F(DevrInitOnceTest, LsaDomain_InterleavedNodesDomainIsLocalRanksNotLsaTeam) {
   comm->symmetricSupport = 1;
   comm->nRanks = 4;
