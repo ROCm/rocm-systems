@@ -1,0 +1,148 @@
+#################################################################################
+# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell cop-
+# ies of the Software, and to permit persons to whom the Software is furnished
+# to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IM-
+# PLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+# FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+# COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+# IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNE-
+# CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+################################################################################
+
+import json
+import os
+import re
+import subprocess
+
+import pytest
+
+path = os.path.dirname(os.path.abspath(__file__))
+executable = path + "/../build/all_reduce_perf"
+
+ngpus = 0
+if os.environ.get('ROCR_VISIBLE_DEVICES') is not None:
+    ngpus = len(os.environ['ROCR_VISIBLE_DEVICES'].split(","))
+elif os.environ.get('HIP_VISIBLE_DEVICES') is not None:
+    ngpus = len(os.environ['HIP_VISIBLE_DEVICES'].split(","))
+else:
+    ngpus = int(subprocess.check_output("rocminfo | grep \"Device Type:.\\s*.GPU\" | wc -l", shell=True))
+layout_gpus = str(min(ngpus, 2))
+
+# -R 2 on a layout needs cuMem, which RCCL enables by itself only on gfx1250.
+layout_env = dict(os.environ, NCCL_CUMEM_ENABLE="1")
+no_host_vmm = "elastic host segments need a HIP with host VMM"
+
+
+def run(args, env=layout_env, exe=executable):
+    proc = subprocess.run([exe] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          universal_newlines=True, env=env)
+    return proc.returncode, proc.stdout
+
+
+def layout_lines(out):
+    return [l for l in out.splitlines() if l.startswith("# buffer_layout ")]
+
+
+def find_key(node, key):
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            found = find_key(child, key)
+            if found is not None:
+                return found
+    return None
+
+
+@pytest.mark.parametrize("layout, register", [
+    ("multiseg", "0"), ("multiseg", "1"), ("multiseg", "2"), ("elastic", "0"), ("elastic", "2")])
+def test_BufferLayoutRuns(layout, register):
+    args = ["-g", layout_gpus, "-b", "8", "-e", "4M", "-f", "4", "-R", register,
+            "--buffer_layout", layout, "--nsegments", "4"]
+    if layout == "elastic":
+        args += ["--host_segments", "1"]
+    rc, out = run(args)
+    if no_host_vmm in out:
+        pytest.skip("HIP without host VMM")
+    print(out)
+    assert rc == 0
+    lines = layout_lines(out)
+    # One line per sweep size: 8, 32, ... 4M, plus the power-of-two warm-up sizes.
+    assert len(lines) >= 12
+    host = "1" if layout == "elastic" else "0"
+    for l in lines:
+        assert re.search(r"gpu_segments %d host_segments %s " % (4 - int(host), host), l), l
+    # 2 MiB is the largest data-checked size; 4 MiB is a warm-up only.
+    seg, msg = [(int(m.group(1)), int(m.group(2))) for m in
+                (re.search(r"segment_bytes (\d+) .*message_bytes (\d+)", l) for l in lines)
+                if m and m.group(2) == str(2 << 20)][0]
+    assert msg > 3 * seg, "2 MiB does not reach the last segment"
+    assert "# Out of bounds values : 0 OK" in out
+
+
+# Reduce-scatter's send is larger than its recv, so the in-place pass must run on the send range.
+@pytest.mark.parametrize("register", ["0", "2"])
+def test_BufferLayoutReduceScatterInPlace(register):
+    if ngpus < 2:
+        pytest.skip("needs 2 GPUs")
+    rc, out = run(["-g", "2", "-b", "8", "-e", "1M", "-f", "4", "-c", "1", "-R", register,
+                   "--buffer_layout", "multiseg", "--nsegments", "4"],
+                  exe=path + "/../build/reduce_scatter_perf")
+    print(out)
+    assert rc == 0
+    assert "# Out of bounds values : 0 OK" in out
+
+
+def test_BufferLayoutParallelInitJson(tmp_path):
+    out_json = str(tmp_path / "layout.json")
+    rc, out = run(["-g", layout_gpus, "-p", "1", "-b", "8", "-e", "1M", "-f", "8", "-R", "2",
+                   "--buffer_layout", "multiseg", "--nsegments", "4", "-J", out_json])
+    print(out)
+    assert rc == 0
+    with open(out_json) as f:
+        doc = json.load(f)
+    assert find_key(doc, "buffer_layout") == "multiseg"
+    assert find_key(doc, "gpu_segments") == 4
+    # The per-size lines precede the result table.
+    header = out.index("#       size")
+    assert all(out.index(l) < header for l in layout_lines(out))
+
+
+# Ids avoid "host" and "fine": Jenkins deselects them with -k "not host and not fine".
+@pytest.mark.parametrize("args, message", [
+    (["--nsegments", "4"], "--nsegments and --host_segments require --buffer_layout"),
+    (["--host_segments", "1"], "--nsegments and --host_segments require --buffer_layout"),
+    (["--buffer_layout", "bogus"], "invalid --buffer_layout"),
+    (["--buffer_layout", "multiseg", "--nsegments", "1"], "--nsegments must be at least 2"),
+    (["--buffer_layout", "multiseg", "--host_segments", "1"], "--host_segments is only valid with"),
+    (["--buffer_layout", "elastic", "--nsegments", "2", "--host_segments", "2"], "elastic --host_segments must be"),
+    (["--buffer_layout", "elastic", "-R", "1"], "elastic layout does not support -R 1"),
+    (["--buffer_layout", "multiseg", "-Y", "fine"], "requires the default coarse memory type"),
+    (["--buffer_layout", "multiseg", "-E", "1"], "does not support -E"),
+], ids=["nsegments_no_layout", "hsegments_no_layout", "bogus_layout", "one_segment", "hsegments_multiseg",
+        "elastic_hsegments_count", "elastic_R1", "memtype_not_coarse", "E_flag"])
+def test_BufferLayoutRejects(args, message):
+    rc, out = run(["-g", "1", "-b", "8", "-e", "1K"] + args)
+    print(out)
+    assert rc != 0
+    assert message in out
+
+
+def test_BufferLayoutSweepBudget():
+    # The default 1 MiB step allocates about a thousand ranges for this sweep.
+    rc, out = run(["-g", "1", "-b", "1M", "-e", "1G", "--buffer_layout", "multiseg"])
+    print(out)
+    assert rc != 0
+    assert "use a larger -f or a smaller -e" in out
