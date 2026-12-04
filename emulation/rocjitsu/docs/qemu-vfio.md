@@ -6,7 +6,9 @@ The launcher can also expose multiple local gfx1250 GPUs from a matching
 configuration, including `configs/gfx1250_mi455x_kmd_4gpu.json`. QEMU owns the
 guest, while rocjitsu supplies the emulated PCI devices and GPU models.
 
-This repository provides the VFIO-user server and `scripts/run-vfio-guest.py`.
+A VFIO-enabled installation provides the `rocjitsu` server and the
+`run-vfio-guest.py` launcher in its binary directory. In a source checkout,
+the launcher lives at `scripts/run-vfio-guest.py`.
 The Release CI job uses actions from rocjitsu-test-corpus `develop` to build or
 restore patched QEMU, the guest kernel and its stock AMDGPU modules. It packs
 the HIP probe, current RCCL rank binary and pinned guest runtime libraries into
@@ -374,6 +376,13 @@ python3 scripts/run-vfio-guest.py \
   --reject-log 'sgemm-validator: FAIL' \
   --reject-log 'guest: FATAL:'
 ```
+
+To run this example without a checkout, set `PREFIX` to the absolute path of
+your VFIO-enabled installation. With the default install layout, invoke
+`"$PREFIX/bin/run-vfio-guest.py"` with `--rocjitsu "$PREFIX/bin/rocjitsu"` and
+`--config "$PREFIX/share/rocjitsu/configs/gfx1250_mi455x.json"`. Keep the other
+arguments above. The launcher resolves relative paths from the working
+directory and does not search `PATH` for the server.
 
 The server runs one engine thread. Presenting one function, as here, it gives
 the GPU the CPU dispatch width the config resolves to, up to the compute-unit
