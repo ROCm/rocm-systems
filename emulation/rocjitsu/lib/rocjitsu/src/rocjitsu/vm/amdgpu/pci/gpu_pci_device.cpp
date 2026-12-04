@@ -896,7 +896,9 @@ void GpuPciDevice::drain_sdma_pci_effects() {
     if (progress.queue_id != (0xffff0000u | progress.engine_id)) {
       continue;
     }
-    sdma_->update_queue_progress(progress.engine_id, progress.consumer_cursor, progress.terminal);
+    const std::lock_guard command_lock(register_command_mutex_);
+    sdma_->update_queue_progress(progress.engine_id, progress.ring_generation,
+                                 progress.consumer_cursor, progress.terminal);
   }
 }
 
@@ -1005,7 +1007,12 @@ std::function<void(const amdgpu::SdmaQueueProgress &)>
 GpuPciDevice::make_sdma_progress_observer(const amdgpu::SdmaQueueContext &context) {
   // MES-created queues share this binding factory but do not have an SDMA register
   // shadow. Their consumer pointer is already published through GPU memory.
-  if (context.queue_id != (0xffff0000u | context.engine_id)) {
+  if (sdma_ == nullptr || context.process_id != 0 ||
+      context.queue_id != (0xffff0000u | context.engine_id)) {
+    return {};
+  }
+  const auto ring_generation = sdma_->bound_ring_generation(context.engine_id);
+  if (!ring_generation) {
     return {};
   }
   const std::shared_ptr<simdojo::PciTransportSession> session = transport_session();
@@ -1016,7 +1023,7 @@ GpuPciDevice::make_sdma_progress_observer(const amdgpu::SdmaQueueContext &contex
     reset_epoch = doorbell_reset_epoch_;
   }
   return [this, weak_session = std::weak_ptr<simdojo::PciTransportSession>(session), generation,
-          reset_epoch, queue_id = context.queue_id,
+          reset_epoch, ring_generation = *ring_generation, queue_id = context.queue_id,
           engine_id = context.engine_id](const amdgpu::SdmaQueueProgress &progress) {
     {
       const std::lock_guard lock(sdma_effect_mutex_);
@@ -1026,6 +1033,7 @@ GpuPciDevice::make_sdma_progress_observer(const amdgpu::SdmaQueueContext &contex
       sdma_progress_inbox_.push_back({.session = weak_session,
                                       .generation = generation,
                                       .reset_epoch = reset_epoch,
+                                      .ring_generation = ring_generation,
                                       .queue_id = queue_id,
                                       .engine_id = engine_id,
                                       .consumer_cursor = progress.consumer_cursor,
@@ -1238,8 +1246,9 @@ void GpuPciDevice::enqueue_doorbell_notification(uint64_t byte_offset, uint64_t 
     if (!doorbell_admission_open_) {
       return;
     }
-    doorbell_inbox_.emplace_back(session, session != nullptr ? session->generation() : 0,
-                                 doorbell_reset_epoch_, byte_offset, value, width);
+    doorbell_inbox_.emplace_back(
+        session, session != nullptr ? session->generation() : 0, doorbell_reset_epoch_,
+        sdma_ ? sdma_->ring_generations() : std::array<uint64_t, 2>{}, byte_offset, value, width);
     if (engine() != nullptr && !doorbell_wake_pending_) {
       doorbell_wake_pending_ = true;
       wake = true;
@@ -1293,10 +1302,22 @@ void GpuPciDevice::finish_frontend_operation() {
   }
 }
 
+DoorbellDisposition GpuPciDevice::submit_doorbell(const DoorbellNotification &notification,
+                                                  IpBlockModel &model) {
+  if (&model == sdma_) {
+    return sdma_->submit_doorbell(notification.byte_offset_, notification.value_,
+                                  notification.width_, notification.sdma_generations_);
+  }
+  return model.observe_doorbell_write(notification.byte_offset_, notification.value_,
+                                      notification.width_, *this);
+}
+
 bool GpuPciDevice::same_doorbell_retry_target(const DoorbellRetry &retry,
                                               const DoorbellNotification &notification,
-                                              const IpBlockModel *model) {
-  return retry.model_ == model && retry.notification_.generation_ == notification.generation_ &&
+                                              const IpBlockModel *model) const {
+  return (model != sdma_ ||
+          retry.notification_.sdma_generations_ == notification.sdma_generations_) &&
+         retry.model_ == model && retry.notification_.generation_ == notification.generation_ &&
          retry.notification_.reset_epoch_ == notification.reset_epoch_ &&
          retry.notification_.byte_offset_ == notification.byte_offset_;
 }
@@ -1375,8 +1396,7 @@ void GpuPciDevice::drain_doorbell_inbox(simdojo::Tick now) {
     }
 
     for (const OwnedBlockModel &owned : models_) {
-      const DoorbellDisposition disposition = owned.model_->observe_doorbell_write(
-          notification.byte_offset_, notification.value_, notification.width_, *this);
+      const DoorbellDisposition disposition = submit_doorbell(notification, *owned.model_);
       if (disposition == DoorbellDisposition::Retry) {
         enqueue_doorbell_retry(notification, owned.model_.get(), now, 1);
       } else if (disposition != DoorbellDisposition::Ignored) {
@@ -1415,8 +1435,7 @@ void GpuPciDevice::drain_doorbell_retry_inbox(simdojo::Tick now, bool ignore_rea
       continue;
     }
 
-    const DoorbellDisposition disposition = retry.model_->observe_doorbell_write(
-        notification.byte_offset_, notification.value_, notification.width_, *this);
+    const DoorbellDisposition disposition = submit_doorbell(notification, *retry.model_);
     if (disposition == DoorbellDisposition::Retry) {
       if (now == simdojo::TICK_MAX) {
         continue;
