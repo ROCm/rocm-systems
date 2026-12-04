@@ -5,6 +5,7 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -259,23 +260,44 @@ static bool rasDiagnosticsAmdgpuClassifyMessage(const char* line, uint8_t* kind)
   return false;
 }
 
-// [RCCL] dev_printk() prefixes amdgpu messages with the driver name and the PCI address, for example
-// "amdgpu 0000:08:00.0: amdgpu: GPU reset begin!. Source:  1".
+// [RCCL] Returns the text after the amdgpu prefix that starts the kernel message, or nullptr. dev_printk() prints
+// "amdgpu 0000:08:00.0: " and DRM errors print "[drm:amdgpu_job_timedout [amdgpu]] ". A process name, which starts a
+// segfault line, has at most 15 characters, too few to spell either prefix.
+static const char* rasDiagnosticsAmdgpuMessageText(const char* line, struct rasDiagnosticsXidEvent* event) {
+  static const char devName[] = "xxxx:xx:xx.x";
+  const size_t devNameLen = sizeof(devName) - 1;
+
+  while (*line == ' ') line++;
+  if (strncmp(line, "amdgpu ", strlen("amdgpu ")) == 0) {
+    const char* device = line + strlen("amdgpu ");
+    for (size_t i = 0; i < devNameLen; i++) {
+      if (devName[i] == 'x' ? !isxdigit((unsigned char)device[i]) : device[i] != devName[i]) return nullptr;
+    }
+    if (strncmp(device + devNameLen, ": ", 2) != 0) return nullptr;
+    event->bdfValid = rasDiagnosticsXidParseBdf(device, device + devNameLen, &event->bdf);
+    return device + devNameLen + 2;
+  }
+  if (strncmp(line, "[drm:", strlen("[drm:")) == 0) {
+    const char* function = line + strlen("[drm:");
+    const char* functionEnd = function;
+    while (isalnum((unsigned char)*functionEnd) || *functionEnd == '_') functionEnd++;
+    if (functionEnd == function || strncmp(functionEnd, " [amdgpu]] ", strlen(" [amdgpu]] ")) != 0) return nullptr;
+    return functionEnd + strlen(" [amdgpu]] ");
+  }
+  return nullptr;
+}
+
+// [RCCL] For example "amdgpu 0000:08:00.0: amdgpu: GPU reset begin!. Source:  1".
 static bool rasDiagnosticsAmdgpuParseLine(const char* line, struct rasDiagnosticsXidEvent* event) {
+  struct rasDiagnosticsXidEvent parsed = *event;
+  const char* text = rasDiagnosticsAmdgpuMessageText(line, &parsed);
   uint8_t kind;
 
-  if (strstr(line, "amdgpu") == nullptr || !rasDiagnosticsAmdgpuClassifyMessage(line, &kind)) return false;
+  if (text == nullptr || !rasDiagnosticsAmdgpuClassifyMessage(text, &kind)) return false;
+  *event = parsed;
   event->type = RAS_DIAG_EVENT_AMDGPU;
   event->code = kind;
   event->sxidClass = RAS_DIAG_SXID_CLASS_UNKNOWN;
-  for (const char* device = strstr(line, "amdgpu "); device != nullptr; device = strstr(device + 1, "amdgpu ")) {
-    const char* begin = device + strlen("amdgpu ");
-    const char* end = strstr(begin, ": ");
-    if (end != nullptr && rasDiagnosticsXidParseBdf(begin, end, &event->bdf)) {
-      event->bdfValid = true;
-      break;
-    }
-  }
   return true;
 }
 #endif
@@ -625,6 +647,18 @@ static char* rasDiagnosticsXidFgetsUntil(FILE* file, long end, char* line, size_
   return fgets(line, readBytes, file);
 }
 
+// [RCCL] The kernel message of a regular-log line: the text after the "kernel: " tag and after the "[ 12.345678]"
+// kernel timestamp that some syslog setups keep.
+static const char* rasDiagnosticsXidLogMessage(const char* line) {
+  const char* kernel = strstr(line, "kernel: ");
+  uint64_t timestampUsec;
+  const char* message;
+
+  if (kernel == nullptr) return line;
+  kernel += strlen("kernel: ");
+  return kernel[0] == '[' && rasDiagnosticsXidDmesgTimestamp(kernel, &timestampUsec, &message) ? message : kernel;
+}
+
 static bool rasDiagnosticsXidScanLogFile(const char* path, const struct rasDiagnosticsXidWindow* window,
                                          struct rasDiagnosticsXidScan* scan) {
   FILE* file;
@@ -669,7 +703,7 @@ static bool rasDiagnosticsXidScanLogFile(const char* path, const struct rasDiagn
       continue;
     // Regular-log timestamps have one-second precision, so include the ending second rather than miss an event.
     if (eventTime < window->realtimeStartSec || eventTime > window->realtimeEndSec) continue;
-    if (rasDiagnosticsXidParseLine(line, &event)) rasDiagnosticsXidAddEvent(scan, &event);
+    if (rasDiagnosticsXidParseLine(rasDiagnosticsXidLogMessage(line), &event)) rasDiagnosticsXidAddEvent(scan, &event);
   }
   if (ferror(file)) goto fail;
   {
@@ -731,19 +765,10 @@ static rasDiagnosticsXidGuidance rasDiagnosticsSxidClassify(const struct rasDiag
                                                                  RAS_DIAG_XID_GUIDANCE_CHECK_DOCUMENTATION;
 }
 
-#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-// [RCCL] A failed reset or an uncorrectable hardware error leaves the GPU in doubt; the other faults end with the
-// affected application.
-static rasDiagnosticsXidGuidance rasDiagnosticsAmdgpuClassify(uint32_t code) {
-  if (code == RAS_DIAG_AMDGPU_GPU_RESET_FAILED || code == RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR)
-    return RAS_DIAG_XID_GUIDANCE_RESET_GPU;
-  return RAS_DIAG_XID_GUIDANCE_RESTART_APPLICATION;
-}
-#endif
-
 static rasDiagnosticsXidGuidance rasDiagnosticsEventClassify(const struct rasDiagnosticsXidEvent* event) {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  if (event->type == RAS_DIAG_EVENT_AMDGPU) return rasDiagnosticsAmdgpuClassify(event->code);
+  // [RCCL] rasDiagnosticsAmdgpuReportFinding takes the advice from the event kind.
+  if (event->type == RAS_DIAG_EVENT_AMDGPU) return RAS_DIAG_XID_GUIDANCE_CHECK_DOCUMENTATION;
 #endif
   return event->type == RAS_DIAG_EVENT_XID ? rasDiagnosticsXidClassify(event->code) : rasDiagnosticsSxidClassify(event);
 }
@@ -1172,12 +1197,13 @@ ncclResult_t rasDiagnosticsXidSummarize(const struct rasDiagnosticsContext* ctx,
       links[nLinks++] = instance->event.link;
       finding->nLinks++;
     }
-    // Within a finding, amdgpu instances are sorted by BDF, so repeated BDFs are adjacent too.
-    if (instance->event.type == RAS_DIAG_EVENT_AMDGPU && instance->event.bdfValid &&
-        (finding->nBdfs == 0 || bdfs[finding->firstBdf + finding->nBdfs - 1] != instance->event.bdf)) {
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+    // Unique amdgpu instances of a finding differ only in their BDF, and they are sorted by it.
+    if (instance->event.type == RAS_DIAG_EVENT_AMDGPU && instance->event.bdfValid) {
       bdfs[nBdfs++] = instance->event.bdf;
       finding->nBdfs++;
     }
+#endif
   }
 
   complete = nHosts > 0;
