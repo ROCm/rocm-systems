@@ -463,4 +463,60 @@ class SpawnProc {
 
   std::string getOutput() { return resultStr_; }
 };
+
+// Environment variables for runTestInEnv; a null value means the variable must be unset.
+using EnvVars = std::vector<std::pair<std::string, const char*>>;
+
+/*
+Runs the current test case with runtime flags it needs set in the environment. The HIP runtime
+reads its flags once, at startup, so a test cannot set them for itself.
+
+How to use (first thing in the test case, before any HIP call or GENERATE):
+  if (!hip::runTestInEnv({{{"DEBUG_HIP_GRAPH_DOT_PRINT", "2"}}})) return;
+
+Returns true when this process already has one of the given environments: the test goes on here.
+Otherwise reruns the test case in a child process once per environment, requires every child to
+pass (skips when they all skipped), and returns false: the caller returns at once. The test case
+name is passed on the child's command line, so it must not contain spaces.
+*/
+inline bool runTestInEnv(const std::vector<EnvVars>& envs) {
+  constexpr const char* kRerunVar = "HIP_TEST_ENV_RERUN";
+  auto matches = [](const EnvVars& env) {
+    return std::all_of(env.begin(), env.end(), [](const auto& var) {
+      const char* value = std::getenv(var.first.c_str());
+      if (var.second == nullptr) return value == nullptr;
+      return value != nullptr && std::strcmp(value, var.second) == 0;
+    });
+  };
+  if (std::any_of(envs.begin(), envs.end(), matches)) return true;
+  if (std::getenv(kRerunVar) != nullptr) {
+    FAIL("The child process does not have the environment it was started with");
+  }
+
+  const std::string name = Catch::getResultCapture().getCurrentTestName();
+  size_t skipped = 0;
+  for (const auto& env : envs) {
+    SpawnProc child(getSelfExePath());
+    std::string desc;
+    for (const auto& [key, value] : env) {
+      if (value != nullptr) {
+        child.setEnv(key, value);
+      } else {
+        child.clearEnv(key);
+      }
+      desc += " " + key + "=" + (value != nullptr ? value : "<unset>");
+    }
+    child.setEnv(kRerunVar, "1");
+    INFO("Child process environment:" << desc);
+    const int exit_code = child.run(name);
+    // Catch2 exits with 4 when every test case it ran was skipped.
+    if (exit_code == 4) {
+      ++skipped;
+      continue;
+    }
+    REQUIRE(exit_code == 0);
+  }
+  if (skipped == envs.size()) HIP_SKIP_TEST("Skipped in every child process");
+  return false;
+}
 }  // namespace hip

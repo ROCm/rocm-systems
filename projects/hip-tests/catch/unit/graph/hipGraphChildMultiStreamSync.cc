@@ -6,7 +6,8 @@
 
 /**
  * Correctness tests for multi-stream child graphs on the segmented HIP path.
- * Scheduling flags must be set before HIP init (see CMake add_test).
+ * Scheduling flags must be set before HIP init, so each test reruns itself in a
+ * child process with them set.
  *
  * Producers and selected child leaves spin on the device clock before writing.
  * A consumer that is not ordered after a delayed kernel runs while it is still
@@ -16,6 +17,7 @@
 
 #include <hip_test_common.hh>
 #include <hip_test_defgroups.hh>
+#include <hip_test_process.hh>
 #include <fstream>
 #include <regex>
 #include <set>
@@ -149,6 +151,11 @@ struct DotFileGuard {
   ~DotFileGuard() { std::remove(path.c_str()); }
 };
 
+// Round-robin segment scheduling over four graph streams
+static const hip::EnvVars kSchedulingEnv = {{"DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING", "1"},
+                                            {"DEBUG_HIP_FORCE_GRAPH_QUEUES", "4"},
+                                            {"DEBUG_HIP_GRAPH_DOT_PRINT", "2"}};
+
 /**
  * producer -> [filler x child_stream] + child_node -> consumer_a, consumer_b
  *
@@ -159,6 +166,7 @@ struct DotFileGuard {
  */
 TEST_CASE("Unit_hipGraphChildMultiStream_ParentChildBoundarySync",
           "[graph][child][multistream][level_2]") {
+  if (!hip::runTestInEnv({kSchedulingEnv})) return;
   const int child_stream = GENERATE(0, 1, 2);
   INFO("child node on parent stream " << child_stream);
   long long spin = SpinTicks();
@@ -284,6 +292,7 @@ TEST_CASE("Unit_hipGraphChildMultiStream_ParentChildBoundarySync",
  * child2 is delayed, so the sum must wait for that child to finish.
  */
 TEST_CASE("Unit_hipGraphChildMultiStream_SiblingChildren", "[graph][child][multistream][level_2]") {
+  if (!hip::runTestInEnv({kSchedulingEnv})) return;
   long long spin = SpinTicks();
   int *d_a, *d_b, *d_c, *d_sum;
   HIP_CHECK(hipMalloc(&d_a, sizeof(int)));
@@ -358,6 +367,7 @@ TEST_CASE("Unit_hipGraphChildMultiStream_SiblingChildren", "[graph][child][multi
  * delayed.
  */
 TEST_CASE("Unit_hipGraphChildMultiStream_NestedChild", "[graph][child][multistream][level_2]") {
+  if (!hip::runTestInEnv({kSchedulingEnv})) return;
   long long spin = SpinTicks();
   hipGraph_t inner, outer, parent;
   HIP_CHECK(hipGraphCreate(&inner, 0));

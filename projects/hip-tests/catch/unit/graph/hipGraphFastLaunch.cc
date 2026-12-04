@@ -13,8 +13,8 @@
  * the side streams (folded into the first dispatch where the device uses the ext dispatch packet),
  * an empty node carrying its segment's cross-stream waits, and the collapse of a graph with a
  * cross-stream edge into a node that isn't AQL-captured (the default collapse rule, C1). Each test
- * runs with DEBUG_CLR_GRAPH_FAST_LAUNCH=0 and =1 (ctest entries in CMakeLists.txt; the flags are
- * read once, at HIP init). The kernels spin for different times so that a missing wait lets a fast
+ * runs with DEBUG_CLR_GRAPH_FAST_LAUNCH=0 and =1, in a child process each (the flags are read once,
+ * at HIP init). The kernels spin for different times so that a missing wait lets a fast
  * kernel overtake a slow one, and the device and the host check counts that only add up if every
  * wait held. The segment layout is read from the dot file DEBUG_HIP_GRAPH_DOT_PRINT=2 writes at the
  * first launch.
@@ -22,6 +22,7 @@
 
 #include <hip_test_common.hh>
 #include <hip_test_defgroups.hh>
+#include <hip_test_process.hh>
 #include <utils.hh>
 #include <cstdio>
 #include <fstream>
@@ -83,6 +84,20 @@ struct DotFile {
   }
   ~DotFile() { std::remove(path.c_str()); }
 };
+
+// The environments a test runs in: `flags` with DEBUG_CLR_GRAPH_FAST_LAUNCH=0, then with =1
+std::vector<hip::EnvVars> FastLaunchEnvs(const hip::EnvVars& flags) {
+  std::vector<hip::EnvVars> envs;
+  for (const char* fast_launch : {"0", "1"}) {
+    envs.push_back(flags);
+    envs.back().emplace_back("DEBUG_CLR_GRAPH_FAST_LAUNCH", fast_launch);
+  }
+  return envs;
+}
+
+// Multi-stream: the slack rule's gate off
+const hip::EnvVars kMultiStreamFlags = {{"DEBUG_HIP_GRAPH_MIN_OVERLAP", "0"},
+                                        {"DEBUG_HIP_GRAPH_DOT_PRINT", "2"}};
 
 // Spins for `ticks` of the device's fixed-rate clock (SpinTicksPerUs()): wall_clock64() on AMD,
 // where clock64() follows the shader clock and may wrap; clock64() on NVIDIA, which has no
@@ -284,9 +299,10 @@ std::map<int, Segment> RunChains(int num_chains, int launches) {
  *  - unit/graph/hipGraphFastLaunch.cc
  * Test requirements
  * ------------------------
- *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2 (ctest)
+ *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2
  */
 TEST_CASE("Unit_hipGraph_FastLaunch_BackToBackChains", "[graph][fast_launch][level_2]") {
+  if (!hip::runTestInEnv(FastLaunchEnvs(kMultiStreamFlags))) return;
   std::map<int, Segment> segments = RunChains(3, 2000);
   INFO("segments in the dot file: " << segments.size());
   REQUIRE(Streams(segments).size() > 1);
@@ -305,9 +321,10 @@ TEST_CASE("Unit_hipGraph_FastLaunch_BackToBackChains", "[graph][fast_launch][lev
  *  - unit/graph/hipGraphFastLaunch.cc
  * Test requirements
  * ------------------------
- *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2 (ctest)
+ *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2
  */
 TEST_CASE("Unit_hipGraph_FastLaunch_SharedSideStream", "[graph][fast_launch][level_2]") {
+  if (!hip::runTestInEnv(FastLaunchEnvs(kMultiStreamFlags))) return;
   std::map<int, Segment> segments = RunChains(8, isQuickLevel() ? 100 : 1000);
   std::map<int, int> level0_per_stream;
   for (const auto& [id, seg] : segments) {
@@ -336,9 +353,10 @@ TEST_CASE("Unit_hipGraph_FastLaunch_SharedSideStream", "[graph][fast_launch][lev
  *  - unit/graph/hipGraphFastLaunch.cc
  * Test requirements
  * ------------------------
- *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2 (ctest)
+ *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2
  */
 TEST_CASE("Unit_hipGraph_FastLaunch_ConcurrentLaunchers", "[graph][fast_launch][level_2]") {
+  if (!hip::runTestInEnv(FastLaunchEnvs(kMultiStreamFlags))) return;
   constexpr int kThreads = 4;
   constexpr int kChains = 3;
   const int launches = isQuickLevel() ? 100 : 1000;
@@ -413,9 +431,10 @@ TEST_CASE("Unit_hipGraph_FastLaunch_ConcurrentLaunchers", "[graph][fast_launch][
  *  - unit/graph/hipGraphFastLaunch.cc
  * Test requirements
  * ------------------------
- *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2 (ctest)
+ *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2
  */
 TEST_CASE("Unit_hipGraph_FastLaunch_EmptyNodeJoin", "[graph][fast_launch][level_2]") {
+  if (!hip::runTestInEnv(FastLaunchEnvs(kMultiStreamFlags))) return;
   const int num_roots = GENERATE(2, 3, 4, 5, 6);
   constexpr int kLaunches = 600;
   int* count;
@@ -505,10 +524,16 @@ TEST_CASE("Unit_hipGraph_FastLaunch_EmptyNodeJoin", "[graph][fast_launch][level_
  *  - unit/graph/hipGraphFastLaunch.cc
  * Test requirements
  * ------------------------
- *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_DOT_PRINT=2 (ctest), DEBUG_HIP_GRAPH_COLLAPSE_RULE
- *    and DEBUG_HIP_GRAPH_MIN_OVERLAP unset
+ *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_DOT_PRINT=2, DEBUG_HIP_GRAPH_COLLAPSE_RULE and
+ *    DEBUG_HIP_GRAPH_MIN_OVERLAP unset
  */
 TEST_CASE("Unit_hipGraph_FastLaunch_UncapturedEdgeCollapse", "[graph][fast_launch][level_2]") {
+  // The default collapse rule decides alone
+  if (!hip::runTestInEnv(FastLaunchEnvs({{"DEBUG_HIP_GRAPH_DOT_PRINT", "2"},
+                                         {"DEBUG_HIP_GRAPH_COLLAPSE_RULE", nullptr},
+                                         {"DEBUG_HIP_GRAPH_MIN_OVERLAP", nullptr}}))) {
+    return;
+  }
   constexpr int kElems = 64;
   constexpr int kLaunches = 200;
   int* d_a;
@@ -601,9 +626,10 @@ TEST_CASE("Unit_hipGraph_FastLaunch_UncapturedEdgeCollapse", "[graph][fast_launc
  *  - unit/graph/hipGraphFastLaunch.cc
  * Test requirements
  * ------------------------
- *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2 (ctest)
+ *  - HIP_VERSION >= 7.18; DEBUG_HIP_GRAPH_MIN_OVERLAP=0 DEBUG_HIP_GRAPH_DOT_PRINT=2
  */
 TEST_CASE("Unit_hipGraph_FastLaunch_ChildGraphEdges", "[graph][fast_launch][level_2]") {
+  if (!hip::runTestInEnv(FastLaunchEnvs(kMultiStreamFlags))) return;
   enum Child { kKernels, kMemcpy, kHost };
   const Child kind = GENERATE(kKernels, kMemcpy, kHost);
   constexpr int kLaunches = 200;

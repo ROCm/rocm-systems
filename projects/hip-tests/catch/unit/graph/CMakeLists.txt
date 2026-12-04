@@ -114,104 +114,20 @@ if(HIP_PLATFORM MATCHES "amd" AND UNIX)
                hipGraphInstantiateNullStreamFence_exe)
 endif()
 
-# Collapse tests need scheduling flags set before HIP init.  They live in
-# their own binary built directly (bypassing hip_add_exe_to_target) so that
-# catch_discover_tests is NOT called — avoiding duplicate env-less entries
-# that would fail.  Env vars are wired via cmake -E env in add_test instead.
-set_source_files_properties(hipGraphCollapseSmallKernels.cc PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
-add_executable(GraphsCollapseTest EXCLUDE_FROM_ALL
-  hipGraphCollapseSmallKernels.cc
-  $<TARGET_OBJECTS:Main_Object>
-  $<TARGET_OBJECTS:KERNELS>)
-set_target_properties(GraphsCollapseTest PROPERTIES LINKER_LANGUAGE ${GPGPU_LANGUAGE})
-target_link_libraries(GraphsCollapseTest Catch2::Catch2 ${GPGPU_LINKER_LIBRARIES})
-if(UNIX)
-  target_link_libraries(GraphsCollapseTest stdc++fs -ldl pthread rt)
+# Tests of the segmented graph executor's flags, which HIP reads once at init: each test case
+# reruns itself in a child process with the flags it needs (hip::runTestInEnv). The
+# DEBUG_HIP_GRAPH_* flags are hipamd-only, and Windows uses the classic graph executor.
+if(HIP_PLATFORM MATCHES "amd" AND UNIX)
+  hip_add_exe_to_target(NAME GraphsCollapseTest
+                        TEST_SRC hipGraphCollapseSmallKernels.cc
+                        TEST_TARGET_NAME build_tests)
+  hip_add_exe_to_target(NAME GraphsFastLaunchTest
+                        TEST_SRC hipGraphFastLaunch.cc
+                        TEST_TARGET_NAME build_tests)
+  hip_add_exe_to_target(NAME GraphsChildMultiStreamTest
+                        TEST_SRC hipGraphChildMultiStreamSync.cc
+                        TEST_TARGET_NAME build_tests)
 endif()
-add_dependencies(build_tests GraphsCollapseTest)
-add_dependencies(GraphsCollapseTest hip_tests_config)
-set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS GraphsCollapseTest)
-
-add_test(NAME Unit_hipGraph_CollapseSmallKernels_SingleStream
-  COMMAND ${CMAKE_COMMAND} -E env
-    "DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=0"
-    "DEBUG_HIP_GRAPH_MIN_OVERLAP=2"
-    "DEBUG_HIP_GRAPH_DOT_PRINT=2"
-    $<TARGET_FILE:GraphsCollapseTest>
-    "Unit_hipGraph_CollapseSmallKernels_SingleStream")
-
-add_test(NAME Unit_hipGraph_CollapseSmallKernels_MultiStream_Mode2
-  COMMAND ${CMAKE_COMMAND} -E env
-    "DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=2"
-    "DEBUG_HIP_GRAPH_MIN_OVERLAP=2"
-    "DEBUG_HIP_GRAPH_DOT_PRINT=2"
-    $<TARGET_FILE:GraphsCollapseTest>
-    "Unit_hipGraph_CollapseSmallKernels_MultiStream_Mode2")
-
-# Multi-stream launch tests: each runs with DEBUG_CLR_GRAPH_FAST_LAUNCH=0 and =1, which, like the
-# graph scheduling flags, are read at HIP init. Same wiring as GraphsCollapseTest.
-set_source_files_properties(hipGraphFastLaunch.cc PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
-add_executable(GraphsFastLaunchTest EXCLUDE_FROM_ALL
-  hipGraphFastLaunch.cc
-  $<TARGET_OBJECTS:Main_Object>
-  $<TARGET_OBJECTS:KERNELS>)
-set_target_properties(GraphsFastLaunchTest PROPERTIES LINKER_LANGUAGE ${GPGPU_LANGUAGE})
-target_link_libraries(GraphsFastLaunchTest Catch2::Catch2 ${GPGPU_LINKER_LIBRARIES})
-if(UNIX)
-  target_link_libraries(GraphsFastLaunchTest stdc++fs -ldl pthread rt)
-endif()
-add_dependencies(build_tests GraphsFastLaunchTest)
-add_dependencies(GraphsFastLaunchTest hip_tests_config)
-set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS GraphsFastLaunchTest)
-
-foreach(fast_launch 0 1)
-  # Multi-stream: the slack rule's gate off
-  foreach(test BackToBackChains SharedSideStream ConcurrentLaunchers EmptyNodeJoin
-                ChildGraphEdges)
-    add_test(NAME Unit_hipGraph_FastLaunch_${test}_${fast_launch}
-      COMMAND ${CMAKE_COMMAND} -E env
-        "DEBUG_CLR_GRAPH_FAST_LAUNCH=${fast_launch}"
-        "DEBUG_HIP_GRAPH_MIN_OVERLAP=0"
-        "DEBUG_HIP_GRAPH_DOT_PRINT=2"
-        $<TARGET_FILE:GraphsFastLaunchTest>
-        "Unit_hipGraph_FastLaunch_${test}")
-  endforeach()
-  # The default collapse rule decides alone: DEBUG_HIP_GRAPH_COLLAPSE_RULE and
-  # DEBUG_HIP_GRAPH_MIN_OVERLAP unset
-  add_test(NAME Unit_hipGraph_FastLaunch_UncapturedEdgeCollapse_${fast_launch}
-    COMMAND ${CMAKE_COMMAND} -E env
-      "DEBUG_CLR_GRAPH_FAST_LAUNCH=${fast_launch}"
-      "DEBUG_HIP_GRAPH_DOT_PRINT=2"
-      $<TARGET_FILE:GraphsFastLaunchTest>
-      "Unit_hipGraph_FastLaunch_UncapturedEdgeCollapse")
-endforeach()
-
-set_source_files_properties(hipGraphChildMultiStreamSync.cc PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
-add_executable(GraphsChildMultiStreamTest EXCLUDE_FROM_ALL
-  hipGraphChildMultiStreamSync.cc
-  $<TARGET_OBJECTS:Main_Object>
-  $<TARGET_OBJECTS:KERNELS>)
-set_target_properties(GraphsChildMultiStreamTest PROPERTIES LINKER_LANGUAGE ${GPGPU_LANGUAGE})
-target_link_libraries(GraphsChildMultiStreamTest Catch2::Catch2 ${GPGPU_LINKER_LIBRARIES})
-if(UNIX)
-  target_link_libraries(GraphsChildMultiStreamTest stdc++fs -ldl pthread rt)
-endif()
-add_dependencies(build_tests GraphsChildMultiStreamTest)
-add_dependencies(GraphsChildMultiStreamTest hip_tests_config)
-set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS GraphsChildMultiStreamTest)
-
-foreach(_child_ms_case
-    Unit_hipGraphChildMultiStream_ParentChildBoundarySync
-    Unit_hipGraphChildMultiStream_SiblingChildren
-    Unit_hipGraphChildMultiStream_NestedChild)
-  add_test(NAME ${_child_ms_case}
-    COMMAND ${CMAKE_COMMAND} -E env
-      "DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=1"
-      "DEBUG_HIP_FORCE_GRAPH_QUEUES=4"
-      "DEBUG_HIP_GRAPH_DOT_PRINT=2"
-      $<TARGET_FILE:GraphsChildMultiStreamTest>
-      "${_child_ms_case}")
-endforeach()
 
 set(TEST_SRC
   hipStreamGetCaptureInfo.cc

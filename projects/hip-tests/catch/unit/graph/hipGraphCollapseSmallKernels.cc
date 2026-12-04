@@ -15,6 +15,7 @@
 
 #include <hip_test_common.hh>
 #include <hip_test_defgroups.hh>
+#include <hip_test_process.hh>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -99,21 +100,24 @@ static std::string PrepareDotFile() {
 
 // RAII guard: delete the generated dot file when the test scope exits. Runs even
 // if a REQUIRE assertion throws, so the build tree is never left with a stale dot
-// file on failure. DEBUG_HIP_GRAPH_DOT_PRINT is provided by the ctest add_test env
-// (see CMakeLists.txt), so the test itself no longer sets/clears it.
+// file on failure.
 struct DotFileGuard {
   std::string path;
   explicit DotFileGuard(const std::string& p) : path(p) {}
   ~DotFileGuard() { std::remove(path.c_str()); }
 };
 
+// Flags read once at HIP init, for the given DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING mode
+static hip::EnvVars CollapseEnv(const char* scheduling_mode) {
+  return {{"DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING", scheduling_mode},
+          {"DEBUG_HIP_GRAPH_MIN_OVERLAP", "2"},
+          {"DEBUG_HIP_GRAPH_DOT_PRINT", "2"}};
+}
+
 #if HT_AMD  // relies on DEBUG_HIP_GRAPH_* flags that are hipamd-only
 TEST_CASE("Unit_hipGraph_CollapseSmallKernels_SingleStream", "[graph][collapse][level_2]") {
-  // Requires: DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=0 DEBUG_HIP_GRAPH_MIN_OVERLAP=2
-  //           DEBUG_HIP_GRAPH_DOT_PRINT=2
-  // Flags are read once at HIP init so must be set before process launch;
-  // the ctest add_test wiring in CMakeLists.txt provides them.
   // Verifies that a fan-out graph of tiny kernels collapses to a single stream.
+  if (!hip::runTestInEnv({CollapseEnv("0")})) return;
   constexpr int kNumLeaves = 8;
 
   int* d_root;
@@ -170,11 +174,8 @@ TEST_CASE("Unit_hipGraph_CollapseSmallKernels_SingleStream", "[graph][collapse][
  */
 #if HT_AMD  // relies on DEBUG_HIP_GRAPH_* flags that are hipamd-only
 TEST_CASE("Unit_hipGraph_CollapseSmallKernels_MultiStream_Mode2", "[graph][collapse][level_2]") {
-  // Requires: DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=2 DEBUG_HIP_GRAPH_MIN_OVERLAP=2
-  //           DEBUG_HIP_GRAPH_DOT_PRINT=2
-  // Flags are read once at HIP init so must be set before process launch;
-  // the ctest add_test wiring in CMakeLists.txt provides them.
   // Verifies that mode=2 (DFS, no collapse) uses multiple streams for a fan-out graph.
+  if (!hip::runTestInEnv({CollapseEnv("2")})) return;
   constexpr int kNumLeaves = 8;
 
   int* d_root;
