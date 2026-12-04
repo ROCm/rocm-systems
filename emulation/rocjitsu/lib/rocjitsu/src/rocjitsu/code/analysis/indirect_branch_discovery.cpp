@@ -430,7 +430,31 @@ struct AnalysisContext {
   // consumer can name. Every PendingConsumer producer must originate from one
   // of the setpc/swappc operands recorded here.
   std::bitset<REGISTER_SET_MAX_SGPRS> consumer_pairs;
+
+  // PC links, when the caller asked for them. They accumulate over rounds, like the fixups they
+  // describe.
+  std::vector<PcLink> *consumer_links = nullptr;
 };
+
+/// @brief Record that a getpc chain's pair was observed holding @p value.
+void note_link(std::vector<PcLink> *sink, const PcValue &value) {
+  if (sink == nullptr) {
+    return;
+  }
+  PcLiteralOperands literals;
+  literals.form = value.literal_form;
+  if (value.literal_form == PcLiteralForm::SplitAdd ||
+      value.literal_form == PcLiteralForm::SplitSub || value.literal_form == PcLiteralForm::Lit64) {
+    literals.low_offset = value.source_getpc_offset + value.low_literal_from_getpc;
+    if (value.high_literal_from_getpc != 0) {
+      literals.high_offset = value.source_getpc_offset + value.high_literal_from_getpc;
+    }
+  }
+  sink->push_back(PcLink{.getpc_offset = value.source_getpc_offset,
+                         .target_text_offset = value.offset,
+                         .resolved = !value.pending_high_carry,
+                         .literals = literals});
+}
 
 /// @brief Per-pair summary for one analysis block.
 ///
@@ -1375,6 +1399,7 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   // A target outside this section cannot become a local BasicBlock successor.
   // The emitter must preserve that loss of target-set completeness on any
   // remaining local targets; another executable section may contain the target.
+  note_link(ctx.consumer_links, value);
   if (value.offset < 0 || static_cast<uint64_t>(value.offset) >= ctx.text.size()) {
     return std::nullopt;
   }
@@ -2972,6 +2997,7 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
     return;
   }
   const size_t initial_recovered_size = recovered.size();
+  const size_t initial_link_count = ctx.consumer_links != nullptr ? ctx.consumer_links->size() : 0;
   const std::vector<uint8_t> external_entries =
       explicit_external_entries(blocks, sorted_extra_leaders, entry_policy);
 
@@ -3796,6 +3822,9 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
       (void)scan_block(block, entry_states[block_index], true, nullptr);
       if (analysis_budget_exhausted) {
         recovered.resize(initial_recovered_size);
+        if (ctx.consumer_links != nullptr) {
+          ctx.consumer_links->resize(initial_link_count);
+        }
         return;
       }
     }
@@ -3965,10 +3994,14 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
     rocjitsu::IsaFamily arch, std::span<const uint64_t> extra_leaders,
     ExternalEntryPolicy entry_policy, std::vector<PcAddressBuilder> *pc_builders,
     std::span<const uint64_t> extra_split_points, std::span<const uint64_t> analysis_root_offsets,
-    rj_code_target_id_t target) {
+    rj_code_target_id_t target, PcLinkTable *links) {
   std::vector<IndirectCallFixup> recovered;
   FixupIndex recovered_index;
   AnalysisContext ctx = build_context(insts, text, arch, target);
+  std::vector<PcLink> consumer_links;
+  if (links != nullptr) {
+    ctx.consumer_links = &consumer_links;
+  }
   std::vector<uint64_t> sorted_extra_leaders(extra_leaders.begin(), extra_leaders.end());
   std::ranges::sort(sorted_extra_leaders);
   sorted_extra_leaders.erase(std::ranges::unique(sorted_extra_leaders).begin(),
@@ -4062,6 +4095,9 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
     }
     std::ranges::sort(*pc_builders, {}, &PcAddressBuilder::source_getpc_offset);
   }
+  if (links != nullptr) {
+    *links = PcLinkTable(std::move(consumer_links));
+  }
 
   std::ranges::sort(recovered, {}, &IndirectCallFixup::source_call_offset);
   return recovered;
@@ -4084,9 +4120,12 @@ std::vector<IndirectCallFixup> discover_indirect_branch_edges(
     rocjitsu::IsaFamily arch, std::span<const uint64_t> extra_leaders,
     ExternalEntryPolicy entry_policy, std::vector<PcAddressBuilder> *pc_builders,
     std::span<const uint64_t> extra_split_points, std::span<const uint64_t> analysis_root_offsets,
-    rj_code_target_id_t target) {
+    rj_code_target_id_t target, PcLinkTable *links) {
   if (pc_builders != nullptr) {
     pc_builders->clear();
+  }
+  if (links != nullptr) {
+    *links = {};
   }
   if (insts.empty()) {
     return {};
@@ -4106,7 +4145,7 @@ std::vector<IndirectCallFixup> discover_indirect_branch_edges(
     // recovery path for another consumer kind must extend the predicate above.
     const auto unfiltered = discover_indirect_branch_edges_unfiltered(
         insts, text, arch, extra_leaders, entry_policy, nullptr, extra_split_points,
-        analysis_root_offsets, target);
+        analysis_root_offsets, target, nullptr);
     assert(unfiltered.empty() && "indirect-recovery prefilter skipped a fixup-producing consumer");
 #endif
     return {};
@@ -4114,7 +4153,7 @@ std::vector<IndirectCallFixup> discover_indirect_branch_edges(
 
   return discover_indirect_branch_edges_unfiltered(insts, text, arch, extra_leaders, entry_policy,
                                                    pc_builders, extra_split_points,
-                                                   analysis_root_offsets, target);
+                                                   analysis_root_offsets, target, links);
 }
 
 } // namespace rocjitsu

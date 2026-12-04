@@ -16,6 +16,7 @@
 namespace rocjitsu {
 
 class Instruction;
+class PcLinkTable;
 
 /// @brief How indirect-target discovery identifies externally reachable blocks.
 enum class ExternalEntryPolicy : uint8_t {
@@ -202,6 +203,8 @@ struct PcAddressBuilder {
 ///        enable reachability. Empty preserves the existing external-entry policy.
 /// @param target Concrete GPU target whose target-specific instruction semantics
 ///        apply. Invalid selects the architecture's default concrete target.
+/// @param links Optional sink for the getpc-chain values that s_setpc and s_swappc consume (see
+///        PcLink); neither the fixups nor @p pc_builders change.
 [[nodiscard]] std::vector<IndirectCallFixup> discover_indirect_branch_edges(
     std::span<const Instruction *const> insts, std::span<const uint8_t> text,
     rocjitsu::IsaFamily arch, std::span<const uint64_t> extra_leaders = {},
@@ -209,6 +212,6 @@ struct PcAddressBuilder {
     std::vector<PcAddressBuilder> *pc_builders = nullptr,
     std::span<const uint64_t> extra_split_points = {},
     std::span<const uint64_t> analysis_root_offsets = {},
-    rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID);
+    rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID, PcLinkTable *links = nullptr);
 
 } // namespace rocjitsu
