@@ -221,6 +221,10 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   narrower all-ones copied into a wider field must stay N/A: a new field maps
   it to the wider all-ones; an existing one documents it, as the header does
   for `gfx_activity`'s `0xFFFF`.
+- **ST5 No half-written outputs** — On failure, leave out-parameters
+  untouched: compute into locals and write them only on success. Cached state
+  (per-node or per-device values filled at init) is reset when init runs again,
+  so a re-init never returns a value from the last run.
 
 ### TS — Tests that fail without the fix
 

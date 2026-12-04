@@ -15,6 +15,9 @@ You may be invoked directly by the user or handed off by the Planning agent.
 When handed off, read the `amdsmi-agent-handoff` doc (see the `amdsmi-agent-handoff` skill) for the
 branch/PR, scope, and any focus modifiers before starting. Work in the folder
 given in the handoff's `Worktree:` line, and give that folder to every subagent.
+Diff base: the handoff's base commit if given, else `origin/develop`; if
+neither exists, the commit before the task's first commit. Pass the same base to
+every subagent. Without `gh` or network access, skip CI evidence and say so.
 
 ## Scope
 

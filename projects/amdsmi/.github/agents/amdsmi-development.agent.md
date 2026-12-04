@@ -147,6 +147,26 @@ Review Agent covers it in the full workflow. Running it here would duplicate tha
 **Return format:** use the `amdsmi-agent-handoff` skill's Expected Return shape (STATUS, files
 changed, tests run, verification, blockers). It is the single return contract.
 
+## Quality Bar (every change, both modes)
+
+- **Test the changed path.** The new test must call the API or CLI entry point
+  you changed, not only a helper or a struct default. Fake sysfs/KFD/DRM input
+  with the hooks in `include/amd_smi/impl/amd_smi_test_overrides.h`
+  (`SysfsDrmRoot`, `KfdNodesPathRoot`) instead of skipping the test.
+- **Prove it fails first.** Run the new test on the base code, then with the
+  fix, and put both results in your return.
+- **Error paths:**
+  - On failure, don't partly fill out-params; write them only on success.
+  - Reset cached state on re-init.
+  - Treat driver sentinels (`0xFFFF`, `UINT*_MAX`) and wrong types as N/A.
+  - Return `NOT_SUPPORTED` (never `SUCCESS`) when a value can't be determined.
+- **Scope:**
+  - Don't edit `.claude/`, `.github/agents/` or `.github/prompts/` during a task.
+  - Leave no files outside the worktree.
+  - A change outside `projects/amdsmi` goes in its own commit and is raised as
+    a user question.
+- **Write files** with your file create/edit tools, not shell heredocs or `>` redirects.
+
 ## Skill Map
 
 | When | Skill |

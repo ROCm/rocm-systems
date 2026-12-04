@@ -25,7 +25,7 @@ The project uses **pre-commit** hooks. Style violations are **❌ BLOCKING** —
 Additional hooks: `trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-added-large-files`.
 
 Run `cd "$(git rev-parse --show-toplevel)" && pre-commit run --config projects/amdsmi/.pre-commit-config.yaml --from-ref origin/develop --to-ref HEAD`. The root config skips amdsmi.
-Hooks auto-fix files: list each file pre-commit changed as a finding and leave the fixes in place.
+Hooks auto-fix files: list each file pre-commit changed as a finding, then restore it with `git checkout -- <file>` (reviewers report; they don't edit).
 
 **Load `amdsmi-python-style-guide` skill when reviewing Python files.**
 

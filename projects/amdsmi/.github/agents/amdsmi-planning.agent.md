@@ -13,7 +13,7 @@ You lead three orchestrators — there is **no router above you**:
 
 - **Planning agent (you)** — entry point, owner, orchestrator, integrator
 - **Development agent** — implementer (with its own TDD / debug / verify subagents)
-- **Review agent** — quality gate (with its specialized review subagents)
+- **Review agent** — quality gate (with all its review subagents)
 - **Explore agent** — fast read-only investigation you dispatch to answer
   "where / how / what-calls" questions without spending your own context
 
@@ -78,7 +78,7 @@ single-purpose requests. The full Workflow is your default for any real change.
      hand-off, or the user); dispatch `Explore` for the code research. It also covers
      the rare generate-from-scratch case.
    - Produce an approved spec
-   - Dispatch yourself through `writing-plans` → bite-sized plan
+   - Run `writing-plans` yourself (or dispatch one subagent to run it) → bite-sized plan
    - Confirm plan with the user before any code work
 
 3. SETUP
@@ -97,23 +97,34 @@ single-purpose requests. The full Workflow is your default for any real change.
       agents at once
    c. For dependent tasks: dispatch sequentially, feeding each one the previous result
    d. Read the actual diffs returned by each dev subagent — do not trust the summary
-   e. After each task or task group: dispatch the Review Agent (fast mode or focused)
+   e. After each task or task group: dispatch the Review Agent (fast mode or focused).
+      Skip this for a one-task plan; step 5 is its review
    f. Integrate review findings:
         - ❌ BLOCKING → dispatch dev agent with the finding as a fix task
         - ⚠️ IMPORTANT → decide: fix now, defer, or escalate to user
         - ⚠️ "user must confirm" → always ask the user; never decide it yourself
         - 💡 / 📋 → record, usually defer
+        - A finding that cites a written rule (commit/PR conventions, style,
+          changelog) is fixed, not declined
    g. Loop until the plan is fully implemented and review is clean
 
 5. FINAL REVIEW
    - Dispatch the Review Agent in comprehensive mode (with rebuttal)
-   - Address any new findings via step 4f
+   - Address any new findings via step 4f, then re-run the Review Agent once in
+     fast mode on the fix diff. Done only when that pass has no ❌ or ⚠️
 
 6. FINISH
    - Invoke `amdsmi-restructure-commits` skill — commit cleanup + finishing flow
    - Present user with merge/PR/keep/discard options
    - Do NOT push or open a PR without explicit user approval
 ```
+
+### No user available
+
+If you're told no user is available (an unattended or scripted run), don't stop
+at the "ask/confirm the user" steps. Record each question with the answer you
+assumed under **Open questions** in the spec and in your final report, then
+continue. Still never push, open a PR, write to Jira, or change GPU state.
 
 ## When to Use Which Subagent
 

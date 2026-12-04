@@ -39,16 +39,17 @@ Rules:
 
 ## Where the Doc Goes
 
-Write to the OS temp dir, **not** the workspace. Create one file per handoff:
+Write to the OS temp dir, **not** the workspace. Create one file per handoff,
+named so parallel handoffs never collide:
 
-```bash
-HANDOFF="$(mktemp "${TMPDIR:-/tmp}/amdsmi-handoff-$(date +%Y%m%d-%H%M%S)-<to>-<task>-XXXX.md")"
-echo "$HANDOFF"
-# e.g. amdsmi-handoff-20261028-143005-dev-fan-speed-a7Qz.md
+```text
+${TMPDIR:-/tmp}/amdsmi-handoff-<YYYYMMDD-HHMMSS>-<to>-<task>.md
+# e.g. amdsmi-handoff-20261028-143005-dev-fan-speed.md
 ```
 
-`mktemp` creates the file (owner-only), so write into it (`cat > "$HANDOFF"`).
-Reuse the echoed path in later commands — `$HANDOFF` is lost in a new shell.
+Create it with your file-create tool, not `mktemp` or a shell heredoc: shell
+writes can need approval and stall an unattended run. If the name already
+exists, add `-2`, `-3`, ….
 
 Pass the path to the receiver. Workspace stays clean (no stray handoff files in git).
 
@@ -107,7 +108,7 @@ BLOCKERS (if any):
 |---------|-----|
 | Pasting the plan/diff into the handoff | Reference it by path |
 | Writing the handoff into the workspace | Write to `${TMPDIR:-/tmp}` |
-| Reusing one handoff path for parallel dispatches | Run `mktemp` once per handoff |
+| Reusing one handoff path for parallel dispatches | Give each handoff its own name (time, receiver, task) |
 | Omitting the Out-of-scope list | Always state what NOT to touch |
 | Including tokens/passwords in Artifacts | Redact; reference the secret's location instead |
 | Restating a skill's steps | List it under Suggested Skills — the receiver loads it |

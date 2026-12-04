@@ -27,9 +27,9 @@ warning is a false positive there. Doc/config-only changes auto-pass.
 
 **C++ (amdsmitst):** Run from the `build/` folder of the code under review. If it's missing (e.g. `no-build`), say tests were not run — don't report a failure. To run GTest:
 ```bash
-cd build/tests
-source ../../tests/amd_smi_test/amdsmitst.exclude
-source ../../tests/amd_smi_test/detect_asic_filter.sh
+cd build/tests/amd_smi_test
+source ../../../tests/amd_smi_test/amdsmitst.exclude
+source ../../../tests/amd_smi_test/detect_asic_filter.sh
 ./amdsmitst --gtest_filter="-${GTEST_EXCLUDE}"
 ```
 Parse output: any `[  FAILED  ]` → ❌ BLOCKING.
@@ -51,6 +51,7 @@ Project structure and test directories are in `.claude/rules/project-layout.md`.
 7. **Construct edge-case inputs yourself** — don't just check if tests exist. When you find a coverage gap, craft a concrete test input (edge-case device handle, boundary value, malformed input, empty collection) and try it. Report what you tried, the output you observed, and suggest a test to lock in the behavior.
 8. **Evaluate testability as a design property** — hard-to-test code is a design smell. When code is difficult to test (hidden dependencies, global state, monolithic functions), flag it and suggest a more testable structure (pure functions, explicit inputs, narrow interfaces).
 9. **Challenge redundant tests** — excessive or duplicated tests that test implementation details rather than behavior should be flagged for consolidation. Tests should specify behavior, not mirror the implementation.
+10. **Check the test reaches the change** — a test that never calls the changed API/CLI path (only a helper or a struct default) is ⚠️ IMPORTANT. So is a fix with no evidence the new test failed on the base code.
 
 ## CI Evidence (when available)
 

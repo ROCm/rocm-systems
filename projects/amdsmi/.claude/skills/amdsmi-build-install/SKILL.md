@@ -10,8 +10,18 @@ Builds amd-smi from source, packages it, and installs locally. Used by the revie
 ## Prerequisites
 
 - CMake, make, and a C/C++ toolchain installed
-- `sudo` access for package install
+- `sudo` access for the system package install (or use the no-sudo path below)
 - Working directory must be the amd-smi workspace root
+
+## When to Skip or Install Locally
+
+- **Python-only change** (only `amdsmi_cli/`, `py-interface/`, Python tests or
+  docs): skip the build and install, and run the Python unit tests directly.
+- **No `sudo`** (unattended run, shared host): skip Steps 1, 3 and 4. Build with
+  `-DCMAKE_INSTALL_PREFIX="$WORKSPACE/build/install"`, then `make install`. Run
+  against it with `LD_LIBRARY_PATH="$WORKSPACE/build/install/lib"`, or
+  `AMDSMI_LIB_OVERRIDE=<build>/src/libamd_smi.so` for Python. Report the
+  system install as not done; it isn't a failure.
 
 ## CI Build Matrix
 

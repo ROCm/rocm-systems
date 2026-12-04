@@ -35,7 +35,7 @@ For amd-smi work, this map almost always includes:
 | Wrapper | `py-interface/amdsmi_wrapper.py` (auto-generated — task = run `tools/update_wrapper.sh`) |
 | Python API | `py-interface/amdsmi_interface.py` |
 | CLI | `amdsmi_cli/amdsmi_commands.py`, `amdsmi_parser.py`, `amdsmi_helpers.py` |
-| Tests | `tests/amd_smi_test/`, `tests/python_unittest/` |
+| Tests | `tests/amd_smi_test/unit/`, `tests/python/unit/` |
 | Docs | `docs/`, `CHANGELOG.md` |
 | Build | `CMakeLists.txt`, `RPM/`, `DEBIAN/` |
 
@@ -71,12 +71,12 @@ Each task is a self-contained unit producing a single commit. Steps within a tas
 **Files:**
 - Create: `exact/path/to/file.cc`
 - Modify: `exact/path/to/existing.h:42-58`
-- Test: `tests/amd_smi_test/test_file.cc`
+- Test: `tests/amd_smi_test/unit/gpu/new_feature_test.cc`
 
 - [ ] **Step 1: Write the failing test**
 
 ```cpp
-TEST_F(AmdSmiTest, AmdsmiGetNewFeature) {
+TEST(GpuUnit, AmdsmiGetNewFeature) {
     amdsmi_status_t status = amdsmi_get_gpu_new_feature(handle, &out);
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
 }
@@ -86,7 +86,7 @@ TEST_F(AmdSmiTest, AmdsmiGetNewFeature) {
 
 ```bash
 cd build && make -j$(nproc) amdsmitst
-./tests/amd_smi_test/amdsmitst --gtest_filter=AmdSmiTest.AmdsmiGetNewFeature
+./tests/amd_smi_test/amdsmitst --gtest_filter=GpuUnit.AmdsmiGetNewFeature
 ```
 Expected: FAIL — symbol not defined.
 
@@ -97,7 +97,7 @@ Expected: FAIL — symbol not defined.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add include/amd_smi/amdsmi.h src/amd_smi/amd_smi.cc tests/amd_smi_test/test_file.cc
+git add include/amd_smi/amdsmi.h src/amd_smi/amd_smi.cc tests/amd_smi_test/unit/gpu/new_feature_test.cc
 git commit -s -m "feat(amdsmi): add amdsmi_get_gpu_new_feature"
 ```
 ````
