@@ -52,6 +52,7 @@ env:
   ROCJITSU_SOURCE_DIR: ${{ github.workspace }}/rocm-systems/emulation/rocjitsu
   ROCJITSU_BUILD_DIR: ${{ github.workspace }}/build
   ROCJITSU_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-test-corpus
+  ROCJITSU_VFIO_CORPUS_REF: 0472487cd8ba66208bc7375256a5ea73af4d6e0b
   ROCJITSU_VULKAN_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-vulkan-corpus
   ROCJITSU_VULKAN_CORPUS_REF: 7dac11d02cd0c97c5d676d6464509f2ae82697b6
   # The CTS sources and build recipe are unchanged by this case-list update.
@@ -235,7 +236,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: ROCm/rocjitsu-test-corpus
-          ref: develop
+          ref: ${{ env.ROCJITSU_VFIO_CORPUS_REF }}
           path: rocjitsu-vfio-corpus
           persist-credentials: false
 
@@ -529,7 +530,7 @@ jobs:
         with:
           build-dir: ${{ env.ROCJITSU_BUILD_DIR }}
 
-      - name: Test installed fault-injection CLI
+      - name: Test installed VFIO host and fault-injection CLI
         if: matrix.name == 'release'
         shell: bash
         run: |
@@ -537,6 +538,9 @@ jobs:
           cmake --install "${ROCJITSU_BUILD_DIR}" --prefix "${FI_INSTALL_PREFIX}"
           ctest --test-dir "${FI_INSTALL_PREFIX}/share/rocjitsu/tests" \
             -R 'FaultMutationCli|LdsCli' --no-tests=error --output-on-failure
+          ctest --test-dir "${FI_INSTALL_PREFIX}/share/rocjitsu/tests" \
+            -R '^Vfio(DeviceHost|DeviceHostLifecycle|QuiesceWake|TargetGrants)\.' \
+            --no-tests=error --output-on-failure
 
       # Debug retains callable inline definitions that optimized builds can hide.
       # Check both compilers without building the simulator or enabling sanitizers.
