@@ -2720,6 +2720,7 @@ add_executable(
     rocjitsu_analysis_tests
     analysis/decoder_window_test.cpp
     analysis/free_registers_test.cpp
+    analysis/pc_links_test.cpp
     analysis/reachable_cfg_test.cpp
     analysis/static_barriers_test.cpp
     code/amdgpu_code_object_test.cpp
