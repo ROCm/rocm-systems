@@ -23,13 +23,19 @@ Subcommands, each reading its inputs from the environment:
   skipped. A member who names an old sha, or a person who is not a member,
   gets a comment with the reason and the step fails. A failed read fails the
   step. The team read uses an app token (TEAM_TOKEN) that no other step sees.
-* ``report``: post the check "RCCL coco (approved)" on the sha that was
-  authorized.
+* ``start``: right after authorize, post the check "RCCL coco (approved)" on
+  that sha as in progress, with a link to the run, and show the same status in
+  the comment of the bot.
+* ``report``: finish that check with the result of the cluster jobs (or post
+  it, if ``start`` did not), and show the result in the comment of the bot.
 * ``rerun``: re-run the failed jobs of the fork's own rccl-coco-pr.yml run for
-  that sha, so its "RCCL PR gate" job reads the new check.
+  that sha, so its "RCCL PR gate" job reads the check again. It runs once at
+  the start of the approved run and once at its end.
 * ``approved``: run by that gate job, with its read-only token. It passes only
   when the sha has a successful "RCCL coco (approved)" check that the
-  GitHub Actions app created.
+  GitHub Actions app created. While that check is in progress it waits, and
+  shows a link to the run. A failed check, or no check, fails the job with the
+  reason.
 
 Only one "RCCL PR gate" exists per run attempt, so the check of the fork
 workflow has a different name. A fork can edit its own pull_request workflow
@@ -43,6 +49,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -72,6 +79,14 @@ COMMENT_PAGES = 10
 APPROVED_CHECK_NAME = "RCCL coco (approved)"
 APPROVED_CHECK_APP = "github-actions"
 GATE_WORKFLOW = "rccl-coco-pr.yml"
+
+# The gate job waits this long for an approved run that is still going. The job
+# timeout in rccl-coco-pr.yml is longer. A run that takes more is re-run by the
+# fork workflow when it ends.
+DEFAULT_WAIT_MINUTES = 300
+POLL_SECONDS = 120
+# Read errors in a row that the wait of the gate job puts up with.
+MAX_READ_ERRORS = 3
 
 GUIDE = "projects/rccl/docs/dev/coco-fork-pr-approval.md"
 
@@ -121,29 +136,36 @@ def check_conclusion(*results: str) -> str:
     return "failure"
 
 
-def find_approval(check_runs: object, sha: str) -> bool:
-    """True when *check_runs* holds the approval check, done and green, for *sha*.
+def approval_state(check_runs: object, sha: str) -> "tuple[str, dict | None]":
+    """What the approval check of *sha* says: ``(state, check)``.
 
-    The input is the "check_runs" list of the REST answer. Anything that is not
-    exactly the check of the fork workflow on this sha does not count: another
-    name, another sha, a run that has not finished, another app.
+    The input is the "check_runs" list of the REST answer. Only a check that
+    is exactly the one of the fork workflow counts: this name, this sha, this
+    app. The newest such check decides. The states are ``approved`` (done and
+    green), ``running`` (not done), ``failed`` (done, not green) and
+    ``missing`` (no such check).
     """
-    if not isinstance(check_runs, list):
-        return False
-    for run in check_runs:
-        if not isinstance(run, dict):
-            continue
-        app = run.get("app")
-        slug = app.get("slug") if isinstance(app, dict) else None
-        if (
-            run.get("name") == APPROVED_CHECK_NAME
-            and run.get("head_sha") == sha
-            and run.get("status") == "completed"
-            and run.get("conclusion") == "success"
-            and slug == APPROVED_CHECK_APP
-        ):
-            return True
-    return False
+    mine = []
+    if isinstance(check_runs, list):
+        for run in check_runs:
+            if not isinstance(run, dict):
+                continue
+            app = run.get("app")
+            slug = app.get("slug") if isinstance(app, dict) else None
+            if (
+                run.get("name") == APPROVED_CHECK_NAME
+                and run.get("head_sha") == sha
+                and slug == APPROVED_CHECK_APP
+            ):
+                mine.append(run)
+    if not mine:
+        return "missing", None
+    check = max(mine, key=lambda run: run["id"] if isinstance(run.get("id"), int) else 0)
+    if check.get("status") != "completed":
+        return "running", check
+    if check.get("conclusion") == "success":
+        return "approved", check
+    return "failed", check
 
 
 def newest_run(runs: object, sha: str) -> "dict | None":
@@ -159,6 +181,25 @@ def newest_run(runs: object, sha: str) -> "dict | None":
         and isinstance(run.get("id"), int)
     ]
     return max(mine, key=lambda run: (run.get("run_number") or 0, run["id"]), default=None)
+
+
+def start_payload(*, sha: str, details_url: str, approver: str) -> dict:
+    """The check, posted as in progress when the approved run starts."""
+    return {
+        "name": APPROVED_CHECK_NAME,
+        "head_sha": sha,
+        "status": "in_progress",
+        "details_url": details_url,
+        "output": {
+            "title": "coco is running on the clusters",
+            "summary": (
+                f"Commit: {sha}\n\n"
+                f"{approver} approved this commit. The RCCL PR gate waits for "
+                "this check. The cluster jobs are in the linked run. They can "
+                "wait in the queue of a cluster before they start."
+            ),
+        },
+    }
 
 
 def check_run_payload(
@@ -281,6 +322,64 @@ def post_request(repo: str, number: str, sha: str, request: Request = api_reques
     request("POST", f"{base}/{number}/comments", {"body": request_body(sha)})
 
 
+def check_runs_url(repo: str, sha: str) -> str:
+    """The list of approval checks of *sha*. ``filter=all``: the default hides an unfinished check."""
+    name = urllib.parse.quote(APPROVED_CHECK_NAME, safe="")
+    return (
+        f"https://api.github.com/repos/{repo}/commits/{sha}/check-runs"
+        f"?check_name={name}&filter=all&per_page=100"
+    )
+
+
+def run_url(repo: str, run_id: str) -> str:
+    return f"https://github.com/{repo}/actions/runs/{run_id}"
+
+
+def status_body(sha: str, state: str, url: str, approver: str) -> str:
+    """The comment of the bot after approval: what the run for *sha* is doing.
+
+    *state* is ``running``, ``success``, ``failure`` or ``cancelled``.
+    """
+    head = f"{REQUEST_MARKER}\nCommit: `{sha}`\n\n"
+    if state == "running":
+        return (
+            f"{head}Approved by {approver}. coco is running on the clusters: {url}\n\n"
+            "The check \"RCCL PR gate\" waits for it and turns green or red when "
+            "it ends. A cluster can queue the jobs for an hour or more before "
+            "they start. If the gate is still red after the run ends, re-run "
+            "its failed jobs. A push cancels this run and replaces this comment.\n"
+        )
+    if state == "success":
+        return (
+            f"{head}coco passed on this commit: {url}\n\n"
+            "The check \"RCCL PR gate\" turns green when it reads this result. "
+            "A push replaces this comment.\n"
+        )
+    reason = "was cancelled" if state == "cancelled" else "did not pass"
+    return (
+        f"{head}coco {reason} on this commit: {url}\n\n"
+        f"To run it again on the same commit, a member of `{TEAM_MENTION}` posts "
+        f"this line as a comment:\n\n```\n{COMMAND} {sha}\n```\n\n"
+        "A push replaces this comment.\n"
+    )
+
+
+def update_status(repo: str, number: str, sha: str, body: str, request: Request = api_request) -> bool:
+    """Replace the text of the bot comment for *sha*; return True when it was replaced.
+
+    A comment that names another commit is left alone: a push posted a newer
+    one, and a late job of an older run must not write over it.
+    """
+    base = f"https://api.github.com/repos/{repo}/issues"
+    for comment in list_pages(request, f"{base}/{number}/comments"):
+        user = (comment or {}).get("user") or {}
+        text = (comment or {}).get("body") or ""
+        if user.get("login") == BOT_LOGIN and REQUEST_MARKER in text and f"`{sha}`" in text:
+            request("PATCH", f"{base}/comments/{comment['id']}", {"body": body})
+            return True
+    return False
+
+
 def supersede(repo: str, number: str, own_run_id: str, request: Request = api_request) -> int:
     """Cancel the unfinished approved runs of this pull request for another commit.
 
@@ -391,24 +490,52 @@ def authorize(
             f"{sha[:12]}. Read the new changes, then post the line from the "
             f"newest comment of the bot. Guide: {GUIDE}"
         )
+    try:
+        checks = (request("GET", check_runs_url(repo, sha), None) or {}).get("check_runs")
+    except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
+        raise ReadError(type(exc).__name__) from exc
+    state, check = approval_state(checks, sha)
+    if state == "approved":
+        raise Rejected(
+            f"coco already passed on {sha[:12]}: {(check or {}).get('details_url')}. "
+            "Nothing to run. A push makes a new commit that needs a new line."
+        )
     return sha
 
 
-def rerun_gate(repo: str, sha: str, request: Request = api_request) -> str:
+RERUN_WAIT_TRIES = 10
+RERUN_WAIT_SECONDS = 30
+
+
+def rerun_gate(
+    repo: str,
+    sha: str,
+    request: Request = api_request,
+    sleep: "Callable[[float], None] | None" = None,
+) -> str:
     """Re-run the failed jobs of the fork's gate run; return what happened.
 
-    A missing run, a run that is still going and a refusal from GitHub are
-    reported, not raised: the check is already posted and the team member can
-    re-run the failed jobs by hand.
+    A gate run that is still going gets a few minutes to end: its gate job is
+    short when no check waits for it. A missing run, a run that is still going
+    after that and a refusal from GitHub are reported, not raised: the check
+    is already posted and the team member can re-run the failed jobs by hand.
     """
+    sleep = sleep or time.sleep
     url = (
         f"https://api.github.com/repos/{repo}/actions/workflows/{GATE_WORKFLOW}"
         f"/runs?head_sha={sha}&event=pull_request&per_page=30"
     )
-    runs = (request("GET", url, None) or {}).get("workflow_runs")
-    run = newest_run(runs, sha)
-    if run is None:
-        return "No rccl-coco-pr.yml run exists for this commit yet. It reads the check when it starts."
+    run = None
+    for attempt in range(RERUN_WAIT_TRIES):
+        runs = (request("GET", url, None) or {}).get("workflow_runs")
+        run = newest_run(runs, sha)
+        if run is None:
+            return "No rccl-coco-pr.yml run exists for this commit yet. It reads the check when it starts."
+        if run.get("status") == "completed":
+            break
+        if attempt + 1 < RERUN_WAIT_TRIES:
+            sleep(RERUN_WAIT_SECONDS)
+    assert run is not None
     if run.get("status") != "completed":
         return f"Run {run['id']} is still going. Re-run its failed jobs when it ends."
     if run.get("conclusion") != "failure":
@@ -468,7 +595,9 @@ def run_authorize() -> None:
         set_github_output({"proceed": "false"})
         print("This comment does not start a run.")
         return
-    set_github_output({"proceed": "true", "sha": sha, "number": env["PR_NUMBER"]})
+    set_github_output(
+        {"proceed": "true", "sha": sha, "number": env["PR_NUMBER"], "approver": env["SENDER"]}
+    )
     write_summary(sha)
 
 
@@ -497,30 +626,84 @@ def run_supersede() -> None:
     print(f"Cancelled {count} older run(s) of pull request {number}.")
 
 
+def parse_run_env(env: Mapping[str, str]) -> "tuple[str, str, str]":
+    """The repository, the authorized sha and the run id; ValueError when one is bad."""
+    repo = parse_repo(env.get("REPO", ""))
+    sha = parse_head_sha(env.get("HEAD_SHA", ""))
+    run_id = env.get("RUN_ID", "")
+    if not RUN_ID.fullmatch(run_id):
+        raise ValueError("The run id is not a number.")
+    return repo, sha, run_id
+
+
+def show_status(env: Mapping[str, str], repo: str, sha: str, state: str, url: str) -> None:
+    """Put the state of the run in the comment of the bot. A failure is a warning only."""
+    try:
+        number = parse_pr_number(env.get("PR_NUMBER", ""))
+        approver = parse_login(env.get("APPROVER", ""))
+        shown = update_status(
+            repo, number, sha, status_body(sha, state, url, approver), api_request
+        )
+    except (ValueError, ReadError, urllib.error.URLError, OSError) as exc:
+        print(f"::warning::Could not update the comment of the bot: {exc}")
+        return
+    if not shown:
+        print("The comment of the bot names another commit, so it was left alone.")
+
+
+def run_start() -> None:
+    env = os.environ
+    try:
+        repo, sha, run_id = parse_run_env(env)
+        approver = parse_login(env.get("APPROVER", ""))
+    except ValueError as exc:
+        print(f"::error::{exc}")
+        raise SystemExit(1) from exc
+    url = run_url(repo, run_id)
+    check = api_request(
+        "POST",
+        f"https://api.github.com/repos/{repo}/check-runs",
+        start_payload(sha=sha, details_url=url, approver=approver),
+    )
+    check_id = (check or {}).get("id")
+    if not isinstance(check_id, int):
+        print("::error::GitHub did not return the id of the check.")
+        raise SystemExit(1)
+    set_github_output({"check_id": str(check_id)})
+    print(f"Posted the check {APPROVED_CHECK_NAME!r} as in progress: {url}")
+    show_status(env, repo, sha, "running", url)
+
+
 def run_report() -> None:
     env = os.environ
     try:
-        repo = parse_repo(env.get("REPO", ""))
-        sha = parse_head_sha(env.get("HEAD_SHA", ""))
-        run_id = env.get("RUN_ID", "")
-        if not RUN_ID.fullmatch(run_id):
-            raise ValueError("The run id is not a number.")
+        repo, sha, run_id = parse_run_env(env)
+        check_id = env.get("CHECK_ID", "")
+        if check_id and not RUN_ID.fullmatch(check_id):
+            raise ValueError("The check id is not a number.")
     except ValueError as exc:
         print(f"::error::{exc}")
         raise SystemExit(1) from exc
     conclusion = check_conclusion(env.get("SETUP_RESULT", ""), env.get("RUN_RESULT", ""))
+    url = run_url(repo, run_id)
     payload = check_run_payload(
         sha=sha,
         conclusion=conclusion,
-        details_url=f"https://github.com/{repo}/actions/runs/{run_id}",
+        details_url=url,
         run_summary=(
             f"Commit: {sha}\n\n"
             f"coco ran from a {COMMAND} comment. The cluster jobs are in "
             "the linked run. The member of the team who posted it named this commit."
         ),
     )
-    api_request("POST", f"https://api.github.com/repos/{repo}/check-runs", payload)
+    if check_id:
+        # The check that `start` posted: finish it. The sha is already on it.
+        payload.pop("head_sha")
+        api_request("PATCH", f"https://api.github.com/repos/{repo}/check-runs/{check_id}", payload)
+    else:
+        api_request("POST", f"https://api.github.com/repos/{repo}/check-runs", payload)
     print(f"Posted the check {APPROVED_CHECK_NAME!r}: {conclusion}.")
+    show_status(env, repo, sha, conclusion, url)
 
 
 def run_rerun() -> None:
@@ -531,7 +714,74 @@ def run_rerun() -> None:
     except ValueError as exc:
         print(f"::error::{exc}")
         raise SystemExit(1) from exc
-    print(f"::notice::{rerun_gate(repo, sha)}")
+    result = rerun_gate(repo, sha)
+    level = "warning" if "Re-run its failed jobs" in result or "by hand" in result else "notice"
+    print(f"::{level}::{result}")
+
+
+def say_to_summary(text: str) -> None:
+    """Add a line to the job summary of the gate job."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if path:
+        with open(path, "a", encoding="utf-8") as summary:
+            summary.write(text + "\n")
+
+
+NOT_APPROVED = (
+    "coco does not run from a fork pull request by itself. A member of "
+    f"{TEAM_MENTION} starts it by posting the line from the comment of the bot "
+    "after reading the changes. This job then starts again and waits for the "
+    f"run. Guide: {GUIDE}"
+)
+
+
+def wait_for_approval(
+    fetch: "Callable[[], object]",
+    sha: str,
+    *,
+    max_wait: float,
+    interval: float = POLL_SECONDS,
+    sleep: "Callable[[float], None] | None" = None,
+    clock: "Callable[[], float] | None" = None,
+    say: "Callable[[str], None]" = print,
+) -> "tuple[str, dict | None]":
+    """Read the approval check until it is done, or *max_wait* seconds pass.
+
+    Return ``(state, check)`` as ``approval_state`` does. A run that is still
+    going when the time ends gives ``("running", check)``. More than
+    MAX_READ_ERRORS read errors in a row raise ``ReadError``.
+    """
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    started = clock()
+    errors = 0
+    shown = False
+    check: "dict | None" = None
+    while True:
+        try:
+            state, check = approval_state(fetch(), sha)
+            errors = 0
+        except ReadError as exc:
+            errors += 1
+            if errors > MAX_READ_ERRORS:
+                raise
+            say(f"::warning::Could not read the check runs ({exc}); trying again.")
+            state = "running"
+        if state != "running":
+            return state, check
+        elapsed = clock() - started
+        if elapsed >= max_wait:
+            return state, check
+        if check is not None:
+            if shown:
+                say(f"Still running after {int(elapsed // 60)} min: {check.get('details_url')}")
+            else:
+                say(
+                    f"::notice::{APPROVED_CHECK_NAME} is running: "
+                    f"{check.get('details_url')}. This job waits for it."
+                )
+                shown = True
+        sleep(interval)
 
 
 def run_approved() -> None:
@@ -539,34 +789,50 @@ def run_approved() -> None:
     try:
         repo = parse_repo(env.get("REPO", ""))
         sha = parse_head_sha(env.get("HEAD_SHA", ""))
+        wait = float(env.get("APPROVAL_WAIT_MINUTES") or DEFAULT_WAIT_MINUTES) * 60
     except ValueError as exc:
         print(f"::error::{exc}")
         raise SystemExit(1) from exc
-    name = urllib.parse.quote(APPROVED_CHECK_NAME, safe="")
-    url = f"https://api.github.com/repos/{repo}/commits/{sha}/check-runs?check_name={name}&per_page=100"
+    url = check_runs_url(repo, sha)
+
+    def fetch() -> object:
+        try:
+            return (api_request("GET", url) or {}).get("check_runs")
+        except urllib.error.HTTPError as exc:
+            raise ReadError(f"HTTP {exc.code}") from exc
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise ReadError(type(exc).__name__) from exc
+
     try:
-        runs = (api_request("GET", url) or {}).get("check_runs")
-    except urllib.error.HTTPError as exc:
-        print(f"::error::Could not read the check runs: HTTP {exc.code}; re-run this job.")
+        state, check = wait_for_approval(fetch, sha, max_wait=wait)
+    except ReadError as exc:
+        print(f"::error::Could not read the check runs: {exc}; re-run this job.")
         raise SystemExit(1) from exc
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        print(
-            f"::error::Could not read the check runs: {type(exc).__name__}; "
-            "re-run this job."
-        )
-        raise SystemExit(1) from exc
-    if find_approval(runs, sha):
+    link = (check or {}).get("details_url")
+    if state == "approved":
+        say_to_summary(f"coco passed on `{sha}`: {link}")
         print(f"{APPROVED_CHECK_NAME} passed on {sha}.")
         return
-    print(
-        "::error::coco does not run from a fork pull request by itself. A member of "
-        f"{TEAM_MENTION} starts it by posting the line from the comment of the bot "
-        f"after reading the changes. Guide: {GUIDE}"
-    )
+    if state == "running":
+        print(
+            f"::error::coco is still running after {int(wait // 60)} min: {link}. "
+            "This job restarts when that run ends. Re-run it by hand if it does not."
+        )
+    elif state == "failed":
+        verb = "was cancelled" if (check or {}).get("conclusion") == "cancelled" else "did not pass"
+        print(
+            f"::error::coco {verb} on this commit: {link}. A member of "
+            f"{TEAM_MENTION} posts the line again to run it again on the same "
+            "commit. A push needs a new line."
+        )
+    else:
+        say_to_summary("Waiting for a member of the team to approve this commit.")
+        print(f"::error::{NOT_APPROVED}")
     raise SystemExit(1)
 
 
 COMMANDS = {
+    "start": run_start,
     "rerun": run_rerun,
     "approved": run_approved,
     "authorize": run_authorize,

@@ -101,15 +101,35 @@ def good_check(**changes):
     return check
 
 
-class FindApprovalTest(unittest.TestCase):
+class ApprovalStateTest(unittest.TestCase):
+    def state(self, checks, sha=SHA):
+        return gate.approval_state(checks, sha)[0]
+
     def test_the_fork_workflow_check_counts(self):
-        self.assertTrue(gate.find_approval([good_check()], SHA))
+        self.assertEqual(self.state([good_check()]), "approved")
 
-    def test_one_good_check_among_bad_ones_counts(self):
-        bad = [good_check(conclusion="failure"), good_check(head_sha="b" * 40)]
-        self.assertTrue(gate.find_approval(bad + [good_check()], SHA))
+    def test_the_newest_check_decides(self):
+        old_green = good_check(id=1)
+        new_red = good_check(id=2, conclusion="failure")
+        new_running = good_check(id=3, status="in_progress", conclusion=None)
+        self.assertEqual(self.state([old_green, new_red]), "failed")
+        self.assertEqual(self.state([new_red, old_green]), "failed")
+        self.assertEqual(self.state([old_green, new_running]), "running")
+        self.assertEqual(self.state([new_running, good_check(id=4)]), "approved")
 
-    def test_hostile_or_wrong_checks_do_not_count(self):
+    def test_a_check_that_is_not_done_is_running(self):
+        for status in ["in_progress", "queued"]:
+            with self.subTest(status):
+                self.assertEqual(
+                    self.state([good_check(status=status, conclusion=None)]), "running"
+                )
+
+    def test_a_done_check_that_is_not_green_is_failed(self):
+        for conclusion in ["failure", "cancelled", "neutral", "skipped", "timed_out"]:
+            with self.subTest(conclusion):
+                self.assertEqual(self.state([good_check(conclusion=conclusion)]), "failed")
+
+    def test_hostile_or_wrong_checks_are_missing(self):
         cases = {
             "another app": good_check(app={"slug": "evil-app"}),
             "no app": good_check(app=None),
@@ -119,25 +139,23 @@ class FindApprovalTest(unittest.TestCase):
             "name with a space": good_check(name="RCCL coco (approved) "),
             "name in other case": good_check(name="rccl coco (approved)"),
             "stale sha": good_check(head_sha="b" * 40),
-            "in progress": good_check(status="in_progress", conclusion=None),
-            "queued": good_check(status="queued", conclusion=None),
-            "failure": good_check(conclusion="failure"),
-            "cancelled": good_check(conclusion="cancelled"),
-            "neutral": good_check(conclusion="neutral"),
-            "skipped": good_check(conclusion="skipped"),
             "not a dict": "success",
         }
         for label, check in cases.items():
             with self.subTest(label):
-                self.assertFalse(gate.find_approval([check], SHA))
+                self.assertEqual(self.state([check]), "missing")
 
-    def test_a_malformed_answer_does_not_count(self):
+    def test_a_foreign_check_cannot_hide_or_replace_the_real_one(self):
+        fake = good_check(id=99, app={"slug": "evil-app"}, conclusion="failure")
+        self.assertEqual(self.state([fake, good_check(id=1)]), "approved")
+
+    def test_a_malformed_answer_is_missing(self):
         for answer in [None, {}, "x", 5, [None], [[]]]:
             with self.subTest(answer=answer):
-                self.assertFalse(gate.find_approval(answer, SHA))
+                self.assertEqual(self.state(answer), "missing")
 
     def test_a_check_for_a_newer_sha_does_not_approve_this_one(self):
-        self.assertFalse(gate.find_approval([good_check(head_sha="c" * 40)], SHA))
+        self.assertEqual(self.state([good_check(head_sha="c" * 40)]), "missing")
 
 
 def run_entry(**changes):
@@ -157,7 +175,23 @@ class RerunTest(unittest.TestCase):
                 raise post_error
             return {"workflow_runs": runs}
 
-        return gate.rerun_gate("o/r", SHA, request), calls
+        return gate.rerun_gate("o/r", SHA, request, sleep=lambda _: None), calls
+
+    def test_a_run_that_ends_during_the_wait_is_re_run(self):
+        answers = iter([
+            [run_entry(status="in_progress", conclusion=None)],
+            [run_entry(status="in_progress", conclusion=None)],
+            [run_entry()],
+        ])
+        calls = []
+
+        def request(method, url, body):
+            calls.append(method)
+            return None if method == "POST" else {"workflow_runs": next(answers)}
+
+        message = gate.rerun_gate("o/r", SHA, request, sleep=lambda _: None)
+        self.assertIn("Re-ran", message)
+        self.assertEqual(calls, ["GET", "GET", "GET", "POST"])
 
     def test_the_newest_run_is_chosen(self):
         run = gate.newest_run([run_entry(id=1, run_number=1), run_entry(id=9, run_number=4)], SHA)
@@ -179,10 +213,10 @@ class RerunTest(unittest.TestCase):
         self.assertIn("No rccl-coco-pr.yml run", message)
         self.assertEqual([m for m, _ in calls], ["GET"])
 
-    def test_a_run_in_progress_is_left_alone(self):
+    def test_a_run_that_stays_in_progress_is_left_alone(self):
         message, calls = self.rerun([run_entry(status="in_progress", conclusion=None)])
         self.assertIn("still going", message)
-        self.assertEqual([m for m, _ in calls], ["GET"])
+        self.assertEqual([m for m, _ in calls], ["GET"] * gate.RERUN_WAIT_TRIES)
 
     def test_only_a_failed_run_is_re_run(self):
         for conclusion in ["success", "action_required", "cancelled", "skipped",
@@ -221,12 +255,55 @@ class ApprovedMainTest(unittest.TestCase):
         code, _, get = self.run_main({"check_runs": [good_check()]})
         self.assertEqual(code, 0)
         self.assertIn("check_name=RCCL%20coco%20%28approved%29", get.call_args.args[1])
+        self.assertIn("filter=all", get.call_args.args[1])
 
     def test_no_check_fails_with_the_comment_message(self):
         code, out, _ = self.run_main({"check_runs": []})
         self.assertEqual(code, 1)
         self.assertEqual(out.count("::error::"), 1)
         self.assertIn("/run-coco", out) if False else self.assertIn("posting the line", out)
+
+    def test_a_check_that_is_done_and_red_fails_with_its_link(self):
+        check = good_check(conclusion="failure", details_url="https://run/9")
+        code, out, _ = self.run_main({"check_runs": [check]})
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count("::error::"), 1)
+        self.assertIn("https://run/9", out)
+        self.assertIn("posts the line again", out)
+
+    def test_a_check_that_is_running_waits_and_then_passes(self):
+        running = good_check(status="in_progress", conclusion=None, details_url="https://run/9")
+        answers = iter([{"check_runs": [running]}, {"check_runs": [running]}, {"check_runs": [good_check()]}])
+        out = io.StringIO()
+        env = {"REPO": "o/r", "HEAD_SHA": SHA, "GH_TOKEN": "t"}
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(gate, "api_request", side_effect=lambda *a, **k: next(answers)),
+            mock.patch.object(gate.time, "sleep") as sleep,
+            contextlib.redirect_stdout(out),
+        ):
+            gate.main(["approved"])
+        self.assertEqual(sleep.call_count, 2)
+        self.assertIn("https://run/9", out.getvalue())
+        self.assertNotIn("::error::", out.getvalue())
+
+    def test_a_run_that_outlasts_the_wait_fails_with_its_link(self):
+        running = good_check(status="in_progress", conclusion=None, details_url="https://run/9")
+        ticks = iter(range(0, 100000, 4000))
+        out = io.StringIO()
+        env = {"REPO": "o/r", "HEAD_SHA": SHA, "GH_TOKEN": "t", "APPROVAL_WAIT_MINUTES": "100"}
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(gate, "api_request", return_value={"check_runs": [running]}),
+            mock.patch.object(gate.time, "sleep"),
+            mock.patch.object(gate.time, "monotonic", side_effect=lambda: next(ticks)),
+            contextlib.redirect_stdout(out),
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                gate.main(["approved"])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("still running after 100 min: https://run/9", out.getvalue())
+        self.assertEqual(out.getvalue().count("::error::"), 1)
 
     def test_a_foreign_app_check_fails_the_gate(self):
         code, _, _ = self.run_main({"check_runs": [good_check(app={"slug": "x"})]})
@@ -237,7 +314,7 @@ class ApprovedMainTest(unittest.TestCase):
         for error in errors:
             with self.subTest(error=type(error).__name__):
                 out = io.StringIO()
-                with mock.patch.object(gate, "api_request", side_effect=error):
+                with mock.patch.object(gate, "api_request", side_effect=error), mock.patch.object(gate.time, "sleep"):
                     with mock.patch.dict(os.environ, {"REPO": "o/r", "HEAD_SHA": SHA}, clear=True):
                         with contextlib.redirect_stdout(out):
                             with self.assertRaises(SystemExit) as ctx:
@@ -289,12 +366,43 @@ class AuthorizeTest(unittest.TestCase):
         result, calls, team_calls = self.run_authorize()
         self.assertEqual(result, SHA)
         self.assertEqual(
-            calls, [("GET", "https://api.github.com/repos/ROCm/rocm-systems/pulls/7")]
+            calls,
+            [
+                ("GET", "https://api.github.com/repos/ROCm/rocm-systems/pulls/7"),
+                ("GET", gate.check_runs_url("ROCm/rocm-systems", SHA)),
+            ],
         )
         self.assertEqual(
             team_calls,
             [("GET", "https://api.github.com/orgs/ROCm/teams/rccl-leads/memberships/alice")],
         )
+
+    def test_a_commit_that_already_passed_is_not_run_again(self):
+        def request(method, url, data=None):
+            if "/check-runs" in url:
+                return {"check_runs": [good_check(id=3, details_url="https://run/9")]}
+            return pull()
+
+        with self.assertRaises(gate.Rejected) as ctx:
+            gate.authorize(repo="o/r", number="1", body=f"/run-coco {SHA}", sender="lead",
+                           frozen="", request=request, team_request=lambda *a: {"state": "active"})
+        self.assertIn("already passed", str(ctx.exception))
+        self.assertIn("https://run/9", str(ctx.exception))
+
+    def test_a_commit_that_failed_may_be_run_again(self):
+        def request(method, url, data=None):
+            if "/check-runs" in url:
+                return {"check_runs": [good_check(id=3, conclusion="failure")]}
+            return pull()
+
+        self.assertEqual(
+            gate.authorize(repo="o/r", number="1", body=f"/run-coco {SHA}", sender="lead",
+                           frozen="", request=request, team_request=lambda *a: {"state": "active"}),
+            SHA,
+        )
+
+    def test_the_check_list_asks_for_every_check(self):
+        self.assertIn("filter=all", gate.check_runs_url("o/r", SHA))
 
     def test_a_non_member_is_rejected_with_the_team_name(self):
         result, _, _ = self.run_authorize(error=http_error(404))
@@ -520,6 +628,198 @@ class SupersedeTest(unittest.TestCase):
         self.assertEqual(gate.run_title("7"), "coco fork run for PR #7")
 
 
+class WaitTest(unittest.TestCase):
+    RUNNING = [good_check(status="in_progress", conclusion=None)]
+
+    def wait(self, answers, max_wait=10000):
+        feed = iter(answers)
+
+        def fetch():
+            answer = next(feed)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        ticks = iter(range(0, 10**7, 100))
+        return gate.wait_for_approval(
+            fetch, SHA, max_wait=max_wait, interval=1,
+            sleep=lambda _: None, clock=lambda: next(ticks), say=lambda _: None,
+        )
+
+    def test_a_bad_read_in_the_middle_of_a_wait_is_tried_again(self):
+        state, _ = self.wait([self.RUNNING, gate.ReadError("HTTP 502"), [good_check()]])
+        self.assertEqual(state, "approved")
+
+    def test_a_bad_read_at_the_start_is_tried_again(self):
+        state, _ = self.wait([gate.ReadError("HTTP 502"), [good_check()]])
+        self.assertEqual(state, "approved")
+
+    def test_too_many_bad_reads_in_a_row_fail(self):
+        errors = [gate.ReadError("HTTP 502")] * (gate.MAX_READ_ERRORS + 1)
+        with self.assertRaises(gate.ReadError):
+            self.wait([self.RUNNING] + errors)
+
+    def test_a_good_read_resets_the_count_of_bad_reads(self):
+        e = gate.ReadError("HTTP 502")
+        state, _ = self.wait([self.RUNNING, e, e, e, self.RUNNING, e, e, e, [good_check()]])
+        self.assertEqual(state, "approved")
+
+    def test_a_missing_check_ends_the_wait_at_once(self):
+        self.assertEqual(self.wait([[]])[0], "missing")
+
+    def test_a_run_that_outlasts_the_wait_ends_as_running(self):
+        self.assertEqual(self.wait([self.RUNNING] * 1000, max_wait=500)[0], "running")
+
+
+class StatusTest(unittest.TestCase):
+    def test_every_state_names_the_commit_the_run_and_keeps_the_marker(self):
+        for state in ["running", "success", "failure", "cancelled"]:
+            with self.subTest(state):
+                body = gate.status_body(SHA, state, "https://run/9", "lead")
+                self.assertIn(gate.REQUEST_MARKER, body)
+                self.assertIn(f"`{SHA}`", body)
+                self.assertIn("https://run/9", body)
+
+    def test_running_says_who_approved_and_what_the_gate_does(self):
+        body = gate.status_body(SHA, "running", "https://run/9", "lead")
+        self.assertIn("Approved by lead", body)
+        self.assertIn("turns green or red", body)
+        self.assertNotIn("```", body)
+
+    def test_a_bad_run_offers_the_line_again(self):
+        for state, words in [("failure", "did not pass"), ("cancelled", "was cancelled")]:
+            with self.subTest(state):
+                body = gate.status_body(SHA, state, "https://run/9", "lead")
+                self.assertIn(words, body)
+                self.assertIn(f"```\n/run-coco {SHA}\n```", body)
+                self.assertTrue(gate.parse_command(body.split("```\n")[1].split("\n```")[0]))
+
+    def test_a_good_run_does_not_ask_for_the_line(self):
+        self.assertNotIn("```", gate.status_body(SHA, "success", "https://run/9", "lead"))
+
+    def comments(self, *texts):
+        return [
+            {"id": i, "user": {"login": gate.BOT_LOGIN}, "body": text}
+            for i, text in enumerate(texts, start=1)
+        ]
+
+    def test_the_comment_of_the_bot_for_the_sha_is_replaced(self):
+        calls = []
+
+        def request(method, url, data=None):
+            calls.append((method, url, data))
+            return self.comments(gate.request_body(SHA)) if method == "GET" else None
+
+        self.assertTrue(gate.update_status("o/r", "1", SHA, "new", request))
+        self.assertEqual(
+            calls[-1],
+            ("PATCH", "https://api.github.com/repos/o/r/issues/comments/1", {"body": "new"}),
+        )
+
+    def test_a_comment_for_another_commit_is_left_alone(self):
+        calls = []
+
+        def request(method, url, data=None):
+            calls.append(method)
+            return self.comments(gate.request_body("b" * 40)) if method == "GET" else None
+
+        self.assertFalse(gate.update_status("o/r", "1", SHA, "new", request))
+        self.assertNotIn("PATCH", calls)
+
+    def test_a_person_cannot_pose_as_the_bot(self):
+        comments = [{"id": 1, "user": {"login": "evil"}, "body": gate.request_body(SHA)}]
+        calls = []
+
+        def request(method, url, data=None):
+            calls.append(method)
+            return comments if method == "GET" else None
+
+        self.assertFalse(gate.update_status("o/r", "1", SHA, "new", request))
+        self.assertNotIn("PATCH", calls)
+
+
+class StartReportTest(unittest.TestCase):
+    ENV = {"REPO": "o/r", "PR_NUMBER": "1", "HEAD_SHA": SHA, "RUN_ID": "99", "APPROVER": "lead"}
+
+    def run_main(self, command, extra=None, api=None):
+        env = {**self.ENV, **(extra or {})}
+        calls = []
+
+        def request(method, url, data=None):
+            calls.append((method, url, data))
+            if api is not None:
+                return api(method, url, data)
+            if method == "GET":
+                return [{"id": 7, "user": {"login": gate.BOT_LOGIN}, "body": gate.request_body(SHA)}]
+            return {"id": 42}
+
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(gate, "api_request", side_effect=request),
+            mock.patch.object(gate, "set_github_output") as output,
+            contextlib.redirect_stdout(out),
+        ):
+            gate.main([command])
+        return calls, output, out.getvalue()
+
+    def test_start_posts_an_in_progress_check_linked_to_the_run(self):
+        calls, output, _ = self.run_main("start")
+        method, url, payload = calls[0]
+        self.assertEqual((method, url), ("POST", "https://api.github.com/repos/o/r/check-runs"))
+        self.assertEqual(payload["status"], "in_progress")
+        self.assertNotIn("conclusion", payload)
+        self.assertEqual(payload["name"], "RCCL coco (approved)")
+        self.assertEqual(payload["head_sha"], SHA)
+        self.assertEqual(payload["details_url"], "https://github.com/o/r/actions/runs/99")
+        self.assertIn("lead approved", payload["output"]["summary"])
+        output.assert_called_once_with({"check_id": "42"})
+
+    def test_start_shows_who_approved_in_the_comment_of_the_bot(self):
+        calls, _, _ = self.run_main("start")
+        patch = [call for call in calls if call[0] == "PATCH"][0]
+        self.assertEqual(patch[1], "https://api.github.com/repos/o/r/issues/comments/7")
+        self.assertIn("Approved by lead", patch[2]["body"])
+
+    def test_start_fails_when_github_gives_no_check_id(self):
+        with self.assertRaises(SystemExit):
+            self.run_main("start", api=lambda m, u, d: None)
+
+    def test_a_comment_that_cannot_be_updated_does_not_fail_start(self):
+        def api(method, url, data):
+            if method == "POST":
+                return {"id": 42}
+            raise http_error(502)
+
+        _, output, out = self.run_main("start", api=api)
+        output.assert_called_once_with({"check_id": "42"})
+        self.assertIn("::warning::Could not update the comment", out)
+
+    def test_report_finishes_the_check_that_start_posted(self):
+        extra = {"CHECK_ID": "42", "SETUP_RESULT": "success", "RUN_RESULT": "success"}
+        calls, _, _ = self.run_main("report", extra)
+        method, url, payload = calls[0]
+        self.assertEqual((method, url), ("PATCH", "https://api.github.com/repos/o/r/check-runs/42"))
+        self.assertEqual(payload["conclusion"], "success")
+        self.assertEqual(payload["status"], "completed")
+        self.assertNotIn("head_sha", payload)
+        body = [call for call in calls if call[0] == "PATCH"][1][2]["body"]
+        self.assertIn("coco passed on this commit", body)
+
+    def test_report_posts_a_new_check_when_start_did_not(self):
+        extra = {"SETUP_RESULT": "success", "RUN_RESULT": "failure"}
+        calls, _, _ = self.run_main("report", extra)
+        self.assertEqual(calls[0][:2], ("POST", "https://api.github.com/repos/o/r/check-runs"))
+        self.assertEqual(calls[0][2]["conclusion"], "failure")
+        body = [call for call in calls if call[0] == "PATCH"][0][2]["body"]
+        self.assertIn("did not pass", body)
+
+    def test_report_refuses_a_bad_check_id(self):
+        extra = {"CHECK_ID": "1; id", "SETUP_RESULT": "success", "RUN_RESULT": "success"}
+        with self.assertRaises(SystemExit):
+            self.run_main("report", extra)
+
+
 class MainTest(unittest.TestCase):
     def test_a_bad_number_prints_one_error_and_exits_one(self):
         out = io.StringIO()
@@ -619,7 +919,9 @@ class MainTest(unittest.TestCase):
         with mock.patch.object(gate, "team_api_request", return_value={"state": "active"}):
             code, _, _, output = self.authorize_main(api)
         self.assertEqual(code, 0)
-        output.assert_called_once_with({"proceed": "true", "sha": SHA, "number": "1"})
+        output.assert_called_once_with(
+            {"proceed": "true", "sha": SHA, "number": "1", "approver": "a"}
+        )
 
     def test_the_request_command_posts_the_comment(self):
         env = {"REPO": "o/r", "PR_NUMBER": "1", "HEAD_SHA": SHA}
@@ -718,12 +1020,32 @@ class WorkflowSafetyTest(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(word, path.read_text(encoding="utf-8").lower(), path.name)
 
-    def test_the_check_job_alone_holds_checks_write(self):
-        self.assertEqual(FORK_WORKFLOW.count("checks: write"), 1)
+    def test_the_start_and_report_jobs_alone_hold_checks_write(self):
+        self.assertEqual(FORK_WORKFLOW.count("checks: write"), 2)
+        for name in ["start", "report"]:
+            job = FORK_CODE.split(f"\n  {name}:\n")[1].split("\n\n")[0]
+            self.assertIn("checks: write", job)
 
-    def test_the_rerun_and_supersede_jobs_alone_hold_actions_write(self):
-        self.assertEqual(FORK_WORKFLOW.count("actions: write"), 2)
-        for name in ["rerun", "supersede"]:
+    def test_the_gate_restarts_only_after_the_check_is_posted(self):
+        job = FORK_CODE.split("\n  wake:\n")[1].split("\n\n")[0]
+        self.assertIn("needs: [authorize, start]", job)
+        self.assertIn("needs.start.result == 'success'", job)
+        report = FORK_CODE.split("\n  report:\n")[1].split("\n  rerun:\n")[0]
+        self.assertIn("needs: [authorize, start, setup, run]", report)
+        self.assertIn("CHECK_ID: ${{ needs.start.outputs.check_id }}", report)
+
+    def test_the_gate_job_can_wait_as_long_as_the_script_does(self):
+        pr = (WORKFLOWS / "rccl-coco-pr.yml").read_text(encoding="utf-8")
+        wait = int(re.search(r"APPROVAL_WAIT_MINUTES: '(\d+)'", pr).group(1))
+        self.assertEqual(wait, gate.DEFAULT_WAIT_MINUTES)
+        job = pr.split("\n  pr-gate:\n")[1]
+        timeout = int(re.search(r"timeout-minutes: (\d+)", job).group(1))
+        self.assertGreater(timeout, wait + 10)
+        self.assertLessEqual(timeout, 360)
+
+    def test_the_start_rerun_and_supersede_jobs_alone_hold_actions_write(self):
+        self.assertEqual(FORK_WORKFLOW.count("actions: write"), 3)
+        for name in ["rerun", "supersede", "wake"]:
             job = FORK_CODE.split(f"\n  {name}:\n")[1].split("\n\n")[0]
             self.assertIn("actions: write", job)
 
@@ -750,6 +1072,11 @@ class WorkflowSafetyTest(unittest.TestCase):
         for name in ["setup", "run"]:
             job = FORK_CODE.split(f"\n  {name}:\n")[1].split("\n\n")[0]
             self.assertIn("needs.authorize.outputs.proceed == 'true'", job)
+
+    def test_no_cluster_time_is_spent_unless_the_pull_request_shows_the_run(self):
+        job = FORK_CODE.split("\n  setup:\n")[1].split("\n\n")[0]
+        self.assertIn("needs: [authorize, start]", job)
+        self.assertIn("needs.start.result == 'success'", job)
 
     def test_the_allowlist_names_the_workflow(self):
         allowlist = (
