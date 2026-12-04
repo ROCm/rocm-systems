@@ -32,14 +32,21 @@ and assembly inspection. On the local Zen4 host, roughly 1.05x is sufficient to
 justify an AVX-512 path given the priority placed on future Zen5 performance.
 Use one useful AVX-512 variant rather than duplicating V4 and Zen4 kernels.
 
+Register transport copies whole lane windows. The VM validates each window before
+publication and retains ownership of shared-register mirroring. Tiny scalar
+writes stay inline; FP64 operands retain separate low/high word arrays rather
+than packing and immediately splitting numeric values. Masked copies access only
+selected elements, including reads, so callers need no padding for inactive lanes.
+
 ## Tests and measurements
 
-`rj_array_stride_test` checks all runnable compiled backends, not only the one
-production would choose. Linker-wrapped witnesses verify that those implementations
+The stride and transport tests check all runnable compiled backends, not only
+the one production would choose. Linker-wrapped witnesses verify that those implementations
 actually execute. Bounds tests place arrays against an inaccessible page;
 standalone checks compile the public header as C++ and, when supported, C23.
 The VM's separate coalescing tests verify publication/run behavior and runtime
-selection through its scalar-override seam.
+selection through its scalar-override seam. Register-access tests cover observer
+authorization, delegated operands and ordered shared-register mirroring.
 
 `rj_array_benchmark` emits CSV for the requested host-supported CPU levels.
 Higher levels can share a lower-level specialization. Pass `--min-ms 0` for a

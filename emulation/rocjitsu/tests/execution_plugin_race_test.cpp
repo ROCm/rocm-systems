@@ -30,7 +30,7 @@
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "util/diagnostic.h"
 #include "util/result.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"

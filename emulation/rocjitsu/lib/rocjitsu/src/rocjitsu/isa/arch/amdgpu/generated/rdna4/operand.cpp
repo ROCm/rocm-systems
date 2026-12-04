@@ -1640,26 +1640,10 @@ void Operand::simd_notify_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_m
   }
 }
 
-void Operand::simd_notify_read_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                        uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_read_mut) callback =
-          execution_backend_ ? execution_backend_->simd_notify_read_mut : nullptr) {
-    (this->*callback)(wf, lane_mask, byte_mask);
-  }
-}
-
 void Operand::simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                       uint8_t byte_mask) const {
   if (decltype(ExecutionBackend::simd_notify_read64) callback =
           execution_backend_ ? execution_backend_->simd_notify_read64 : nullptr) {
-    (this->*callback)(wf, lane_mask, byte_mask);
-  }
-}
-
-void Operand::simd_notify_read64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                          uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_read64_mut) callback =
-          execution_backend_ ? execution_backend_->simd_notify_read64_mut : nullptr) {
     (this->*callback)(wf, lane_mask, byte_mask);
   }
 }
