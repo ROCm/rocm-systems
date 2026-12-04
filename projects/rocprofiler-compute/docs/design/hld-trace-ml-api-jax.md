@@ -266,7 +266,9 @@ Limitations:
   User-controlled options are disable autotuning, warm the compile
   cache before profiling, or skip the first N passes.
 - Ahead-of-time (AOT) compilation is `jit(f).lower(...).compile()`. The
-  result is not a `PjitFunction`. Such calls are not wrapped.
+  result is not a `PjitFunction`, but the call still goes through
+  `PjitFunction.__call__` with no function name, so it is wrapped as
+  `jax.jit.<unknown>`.
 - Host-callback APIs and HIP-graph replay are not wrapped.
 - Integration tests do not assert `jax.pmap` / `jax.shard_map` markers.
   Those calls launch on worker threads. Without any GPU work under the
