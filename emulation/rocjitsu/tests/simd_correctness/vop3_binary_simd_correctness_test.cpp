@@ -30,7 +30,7 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "util/host_target.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -42,6 +42,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#if RJ_HOST_ARCH_X86
+#include <xmmintrin.h>
+#endif
 
 namespace {
 

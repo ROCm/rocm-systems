@@ -31,7 +31,7 @@
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "unary_binding.h"
 #include "util/data_types.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include <array>
 #include <cmath>
 #include <gtest/gtest.h>
