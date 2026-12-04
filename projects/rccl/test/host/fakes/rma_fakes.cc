@@ -4,6 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
+#include <cstdlib>
+
 #include "nccl.h"
 #include "comm.h"        // NCCL_GIN_MAX_CONNECTIONS (via transitive gin headers)
 #include "rma/rma_ce.h"
@@ -11,8 +13,6 @@
 #include "rma/rma_proxy.h"
 
 #include "rocmwrap.h"   // ncclCuStreamBatchMemOp
-
-#include <cstdlib>
 
 #include "fail_loud.h"
 #include "rma_fakes.h"
@@ -175,6 +175,14 @@ RmaProxyLaunchLog& LaunchLog(const char* symbol) {
 
 bool IsPersistent(const struct ncclRmaProxyDesc* desc) { return desc->persistPlan != nullptr || desc->captured; }
 
+// Counts a descriptor filled from or enqueued on a context other than the one it was built on.
+void CheckBuildCtx(RmaProxyLaunchLog& log, const struct ncclRmaProxyCtx* ctx, const struct ncclRmaProxyDesc* desc) {
+  auto it = log.descCtx.find(desc);
+  if (it == log.descCtx.end() || it->second != ctx) {
+    ++log.ctxMismatches;
+  }
+}
+
 void WriteTag(hipStreamBatchMemOpParams* param, RmaProxyLaunchLog::MemOp op, uint64_t id) {
   *param = {};
   param->writeValue.operation = hipStreamMemOpWriteValue64;
@@ -185,6 +193,10 @@ void WaitTag(hipStreamBatchMemOpParams* param, RmaProxyLaunchLog::MemOp op, uint
   *param = {};
   param->waitValue.operation = hipStreamMemOpWaitValue64;
   param->waitValue.address = reinterpret_cast<hipDeviceptr_t>(RmaProxyLaunchLog::Tag(op, static_cast<int>(id)));
+}
+
+ncclResult_t RequireType(const struct ncclRmaProxyDesc* desc, ncclRmaDescType_t type) {
+  return desc->rmaDescType == type ? ncclSuccess : ncclInternalError;
 }
 
 }  // namespace
@@ -211,26 +223,33 @@ RmaProxyLaunchLog::~RmaProxyLaunchLog() {
   }
 }
 
-ncclResult_t ncclRmaProxyPutBuildOp(struct ncclComm*, struct ncclRmaProxyCtx*, int ctx, bool, struct ncclDevrWindow*,
-                                    size_t srcOff, struct ncclDevrWindow*, size_t dstOff, size_t size, int peer, int,
-                                    ncclSignalMode_t, struct ncclRmaPutSignalOp* op) {
-  LaunchLog("ncclRmaProxyPutBuildOp").puts.push_back({ctx, peer, size});
+// srcHandle stands in for the context's MR handle, so the group builder can check every op shares its context.
+ncclResult_t ncclRmaProxyPutBuildOp(struct ncclComm*, struct ncclRmaProxyCtx* rmaProxyCtx, int, bool,
+                                    struct ncclDevrWindow*, size_t srcOff, struct ncclDevrWindow*, size_t dstOff,
+                                    size_t size, int peer, int signalIdx, ncclSignalMode_t signalMode,
+                                    struct ncclRmaPutSignalOp* op) {
+  LaunchLog("ncclRmaProxyPutBuildOp").puts.push_back({rmaProxyCtx, peer, size, signalMode, signalIdx});
   op->srcOff = srcOff;
+  op->srcHandle = rmaProxyCtx;
   op->dstOff = dstOff;
   op->size = size;
   op->targetRank = peer;
   return ncclSuccess;
 }
-ncclResult_t ncclRmaProxyPutGroupBuildDesc(struct ncclComm*, struct ncclRmaProxyCtx*, struct ncclKernelPlan* plan,
-                                           int nOps, struct ncclRmaPutSignalOp** ops, int,
+ncclResult_t ncclRmaProxyPutGroupBuildDesc(struct ncclComm*, struct ncclRmaProxyCtx* rmaProxyCtx,
+                                           struct ncclKernelPlan* plan, int nOps, struct ncclRmaPutSignalOp** ops, int,
                                            struct ncclRmaProxyDesc* desc) {
   RmaProxyLaunchLog& log = LaunchLog("ncclRmaProxyPutGroupBuildDesc");
+  for (int i = 0; i < nOps; i++) {
+    log.ctxMismatches += (*ops)[i].srcHandle != rmaProxyCtx ? 1 : 0;
+  }
   desc->rmaDescType = ncclRmaDescTypePutSignalGroup;
   desc->putSignalGroup.nOps = nOps;
   desc->putSignalGroup.ops = *ops;
   *ops = nullptr;
   desc->persistPlan = plan->persistent ? plan : nullptr;
   desc->opSeq = log.putGroups++;
+  log.descCtx[desc] = rmaProxyCtx;
   return ncclSuccess;
 }
 ncclResult_t ncclRmaProxyWaitBuildDesc(struct ncclComm*, struct ncclRmaProxyCtx* rmaProxyCtx,
@@ -247,10 +266,15 @@ ncclResult_t ncclRmaProxyWaitBuildDesc(struct ncclComm*, struct ncclRmaProxyCtx*
   *signalIdxs = nullptr;
   desc->persistPlan = plan->persistent ? plan : nullptr;
   desc->opSeq = log.waits.size();
-  log.waits.push_back({rmaProxyCtx, std::vector<int>(desc->waitSignal.waitPeers, desc->waitSignal.waitPeers + npeers),
-                       std::vector<int>(desc->waitSignal.waitSignals, desc->waitSignal.waitSignals + npeers)});
+  log.descCtx[desc] = rmaProxyCtx;
+  const struct ncclRmaWaitSignalOp& w = desc->waitSignal;
+  log.waits.push_back({rmaProxyCtx, std::vector<int>(w.waitPeers, w.waitPeers + npeers),
+                       std::vector<int>(w.waitSignals, w.waitSignals + npeers),
+                       std::vector<int>(w.waitSignalIdxs, w.waitSignalIdxs + npeers)});
   return ncclSuccess;
 }
+
+// Production memop counts: a persistent wait is a start, a done and a reset; a non-persistent one is a done per peer.
 int ncclRmaProxyPutGroupStartNumOps(bool) {
   LaunchLog("ncclRmaProxyPutGroupStartNumOps");
   return 1;
@@ -258,7 +282,7 @@ int ncclRmaProxyPutGroupStartNumOps(bool) {
 ncclResult_t ncclRmaProxyPutGroupStartParams(struct ncclRmaProxyDesc* desc, hipStreamBatchMemOpParams* params) {
   LaunchLog("ncclRmaProxyPutGroupStartParams");
   WriteTag(&params[0], RmaProxyLaunchLog::MemOp::kPutStart, desc->opSeq);
-  return ncclSuccess;
+  return RequireType(desc, ncclRmaDescTypePutSignalGroup);
 }
 int ncclRmaProxyPutGroupDoneNumOps(bool persistent) {
   LaunchLog("ncclRmaProxyPutGroupDoneNumOps");
@@ -266,10 +290,11 @@ int ncclRmaProxyPutGroupDoneNumOps(bool persistent) {
 }
 ncclResult_t ncclRmaProxyPutGroupDoneParams(struct ncclRmaProxyDesc* desc, hipStreamBatchMemOpParams* params) {
   LaunchLog("ncclRmaProxyPutGroupDoneParams");
-  for (int i = 0; i < (IsPersistent(desc) ? 2 : 1); i++) {
-    WaitTag(&params[i], RmaProxyLaunchLog::MemOp::kPutDone, desc->opSeq);
+  WaitTag(&params[0], RmaProxyLaunchLog::MemOp::kPutDone, desc->opSeq);
+  if (IsPersistent(desc)) {
+    WriteTag(&params[1], RmaProxyLaunchLog::MemOp::kPutReset, desc->opSeq);
   }
-  return ncclSuccess;
+  return RequireType(desc, ncclRmaDescTypePutSignalGroup);
 }
 int ncclRmaProxyWaitStartNumOps(const struct ncclRmaProxyDesc* desc) {
   LaunchLog("ncclRmaProxyWaitStartNumOps");
@@ -280,19 +305,25 @@ ncclResult_t ncclRmaProxyWaitStartParams(struct ncclRmaProxyDesc* desc, hipStrea
   if (IsPersistent(desc)) {
     WriteTag(&params[0], RmaProxyLaunchLog::MemOp::kWaitStart, desc->opSeq);
   }
-  return ncclSuccess;
+  return RequireType(desc, ncclRmaDescTypeWaitSignal);
 }
 int ncclRmaProxyWaitDoneNumOps(const struct ncclRmaProxyDesc* desc) {
   LaunchLog("ncclRmaProxyWaitDoneNumOps");
   return IsPersistent(desc) ? 2 : desc->waitSignal.npeers;
 }
-ncclResult_t ncclRmaProxyWaitDoneParams(struct ncclRmaProxyCtx*, struct ncclRmaProxyDesc* desc,
+ncclResult_t ncclRmaProxyWaitDoneParams(struct ncclRmaProxyCtx* rmaProxyCtx, struct ncclRmaProxyDesc* desc,
                                         hipStreamBatchMemOpParams* params) {
-  LaunchLog("ncclRmaProxyWaitDoneParams");
-  for (int i = 0; i < ncclRmaProxyWaitDoneNumOps(desc); i++) {
-    WaitTag(&params[i], RmaProxyLaunchLog::MemOp::kWaitDone, desc->opSeq);
+  RmaProxyLaunchLog& log = LaunchLog("ncclRmaProxyWaitDoneParams");
+  CheckBuildCtx(log, rmaProxyCtx, desc);
+  if (IsPersistent(desc)) {
+    WaitTag(&params[0], RmaProxyLaunchLog::MemOp::kWaitDone, desc->opSeq);
+    WriteTag(&params[1], RmaProxyLaunchLog::MemOp::kWaitReset, desc->opSeq);
+  } else {
+    for (int i = 0; i < desc->waitSignal.npeers; i++) {
+      WaitTag(&params[i], RmaProxyLaunchLog::MemOp::kWaitDone, desc->opSeq);
+    }
   }
-  return ncclSuccess;
+  return RequireType(desc, ncclRmaDescTypeWaitSignal);
 }
 int ncclRmaProxyWaitNumStreamOps(const struct ncclRmaProxyDesc* desc) {
   return ncclRmaProxyWaitStartNumOps(desc) + ncclRmaProxyWaitDoneNumOps(desc);
@@ -305,8 +336,10 @@ ncclResult_t ncclRmaProxyWaitParams(struct ncclRmaProxyCtx* rmaProxyCtx, struct 
   }
   return ncclRmaProxyWaitDoneParams(rmaProxyCtx, desc, params + ncclRmaProxyWaitStartNumOps(desc));
 }
-ncclResult_t ncclRmaProxyEnqueueDesc(struct ncclRmaProxyCtx*, struct ncclRmaProxyDesc** desc) {
-  LaunchLog("ncclRmaProxyEnqueueDesc").enqueued.push_back(*desc);
+ncclResult_t ncclRmaProxyEnqueueDesc(struct ncclRmaProxyCtx* rmaProxyCtx, struct ncclRmaProxyDesc** desc) {
+  RmaProxyLaunchLog& log = LaunchLog("ncclRmaProxyEnqueueDesc");
+  CheckBuildCtx(log, rmaProxyCtx, *desc);
+  log.enqueued.push_back(*desc);
   *desc = nullptr;
   return ncclSuccess;
 }

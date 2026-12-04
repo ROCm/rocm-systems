@@ -510,6 +510,8 @@ TEST_F(CeInitMicrotest, StaleSignalBuffer_ClearsIt) {
 }
 
 constexpr size_t kMiB = 1024 * 1024;
+constexpr size_t kSmall = 64 * 1024;  // below the 4 MiB gate the hierarchical direct paths used to apply
+constexpr int kProvisionedCtx = 4;    // NCCL_NUM_RMA_INT_CTX_DEFAULT, defined in rma_proxy.cc
 constexpr uintptr_t kSendBase = 0x100000000000;
 constexpr uintptr_t kRecvBase = 0x200000000000;
 constexpr uintptr_t kPeerWindowBase = 0x300000000000;
@@ -594,10 +596,28 @@ struct RankRun {
 
 constexpr uintptr_t kCopyStreamBase = 0x6000;
 
+// g_devrGetLsaRankPtr: LSA rank r's window starts at kPeerWindowBase + r * kPeerWindowStride.
+ncclResult_t PeerWindowPtr(ncclComm* comm, ncclDevrWindow*, size_t offset, int lsaRank, void** outPtr) {
+  if (lsaRank < 0 || lsaRank >= comm->devrState.lsaTeamSize) {
+    return ncclInvalidArgument;
+  }
+  *outPtr = reinterpret_cast<void*>(kPeerWindowBase + lsaRank * kPeerWindowStride + offset);
+  return ncclSuccess;
+}
+
+void ResetCeCollFakes() {
+  ResetHipFakes();
+  ResetDevRuntimeFakes();
+  ResetNcclFakes();
+  ResetNcclStubs();
+  ResetEnvFakes();
+  ResetRmaFakes();
+}
+
 class CeAlltoAllvSyncMicrotest : public ::testing::TestWithParam<LaunchPath> {
  protected:
   void SetUp() override {
-    ResetAllFakes();
+    ResetCeCollFakes();
 #ifndef CE_BATCH_ASYNC_SUPPORTED
     if (GetParam() == LaunchPath::kBatchAsync) {
       GTEST_SKIP() << "hip_runtime_api.h has no hipMemcpyBatchAsync, so ce_coll.cc builds without the batch path";
@@ -632,13 +652,7 @@ class CeAlltoAllvSyncMicrotest : public ::testing::TestWithParam<LaunchPath> {
 #endif
     g_hipEventRecord = [](hipEvent_t, hipStream_t) { return hipSuccess; };
     g_hipStreamWaitEvent = [](hipStream_t, hipEvent_t, unsigned int) { return hipSuccess; };
-    g_devrGetLsaRankPtr = [](ncclComm* comm, ncclDevrWindow*, size_t offset, int lsaRank, void** outPtr) {
-      if (lsaRank < 0 || lsaRank >= comm->devrState.lsaTeamSize) {
-        return ncclInvalidArgument;
-      }
-      *outPtr = reinterpret_cast<void*>(kPeerWindowBase + lsaRank * kPeerWindowStride + offset);
-      return ncclSuccess;
-    };
+    g_devrGetLsaRankPtr = PeerWindowPtr;
     const bool batchAsync = GetParam() == LaunchPath::kBatchAsync;
     g_loadParam = [batchAsync](const char* env, int64_t deftVal) -> int64_t {
       if (std::strcmp(env, "RCCL_CE_BATCH_ASYNC_ENABLE") == 0) {
@@ -651,15 +665,7 @@ class CeAlltoAllvSyncMicrotest : public ::testing::TestWithParam<LaunchPath> {
     }
   }
 
-  void TearDown() override { ResetAllFakes(); }
-
-  static void ResetAllFakes() {
-    ResetHipFakes();
-    ResetDevRuntimeFakes();
-    ResetNcclFakes();
-    ResetNcclStubs();
-    ResetEnvFakes();
-  }
+  void TearDown() override { ResetCeCollFakes(); }
 
   void RecordCopy(void* dst, size_t bytes) {
     ++current_.copies;
@@ -1004,11 +1010,9 @@ INSTANTIATE_TEST_SUITE_P(LaunchPaths, CeAlltoAllvSyncMicrotest,
                                            LaunchPath::kLegacyNullStream, LaunchPath::kGraphCapture),
                          LaunchPathName);
 
-// Hierarchical CE rail context helpers (NCCL 2.32.6 multi-ctx RMA): peer cap, opt-in size gate, A2A chunk spread.
+// Hierarchical CE rail context helpers: peer cap, opt-in size gate, A2A chunk spread, ring capture and 4 MiB guards.
 class HierCollMultiCtxMicrotest : public ::testing::Test {
  protected:
-  static constexpr int kProvisionedCtx = 4;  // NCCL_NUM_RMA_INT_CTX_DEFAULT
-  static constexpr size_t kSmall = 64 * 1024;  // below the 4 MiB gate the direct paths used to apply
   ncclRmaProxyState state_{};
   std::function<int64_t(const char*, int64_t)> param_ = ParamOverride({});
   ScopedHook<int64_t(const char*, int64_t)> params_{
@@ -1022,9 +1026,11 @@ TEST_F(HierCollMultiCtxMicrotest, NumCtx_SmallTransferUsesOneContextPerRailPeerU
   EXPECT_EQ(kProvisionedCtx, ncclHierCollNumCtx(&state_, kSmall, /*nPeers=*/12));  // 4x4 AlltoAll
   EXPECT_EQ(1, ncclHierCollNumCtx(&state_, kSmall, /*nPeers=*/1));
   // NCCL_RMA_MULTI_CTX_THRESHOLD stays available as an opt-in gate.
-  param_ = ParamOverride({{"RMA_MULTI_CTX_THRESHOLD", 1024 * 1024}});
+  param_ = ParamOverride({{"RMA_MULTI_CTX_THRESHOLD", kMiB}});
   EXPECT_EQ(1, ncclHierCollNumCtx(&state_, kSmall, /*nPeers=*/12));
-  EXPECT_EQ(kProvisionedCtx, ncclHierCollNumCtx(&state_, 2 * 1024 * 1024, /*nPeers=*/12));
+  EXPECT_EQ(kProvisionedCtx, ncclHierCollNumCtx(&state_, kMiB, /*nPeers=*/12)) << "a transfer at the gate spreads";
+  param_ = ParamOverride({{"HIER_CE_COLL_NUM_CTX", 2}});
+  EXPECT_EQ(2, ncclHierCollNumCtx(&state_, kSmall, /*nPeers=*/1)) << "an explicit count wins over the peer cap";
 }
 
 TEST_F(HierCollMultiCtxMicrotest, A2aChunkCtx_ChunksOfOnePeerLandOnDistinctContexts) {
@@ -1044,35 +1050,43 @@ TEST_F(HierCollMultiCtxMicrotest, RingNumCtx_KeepsOneContextUnderCaptureAndBelow
   EXPECT_EQ(1, ncclHierCollRingNumCtx(&state_, kGate - 1, /*persistent=*/false));
   EXPECT_EQ(kProvisionedCtx, ncclHierCollRingNumCtx(&state_, kGate, /*persistent=*/false));
   EXPECT_EQ(1, ncclHierCollRingNumCtx(&state_, 64 * kMiB, /*persistent=*/true));
+  param_ = ParamOverride({{"RMA_MULTI_CTX_THRESHOLD", kMiB}});
+  EXPECT_EQ(kProvisionedCtx, ncclHierCollRingNumCtx(&state_, 2 * kMiB, /*persistent=*/false))
+      << "an opt-in threshold replaces the 4 MiB default";
   param_ = ParamOverride({{"HIER_CE_COLL_NUM_CTX", 2}});
-  EXPECT_EQ(2, ncclHierCollRingNumCtx(&state_, kSmall, /*persistent=*/true)) << "an explicit count wins over both guards";
+  EXPECT_EQ(2, ncclHierCollRingNumCtx(&state_, kSmall, /*persistent=*/true))
+      << "an explicit count wins over both guards";
 }
 
-// Hierarchical CE AllGather/AlltoAll launches, every rank of a simulated nNodes x localRanks comm in turn: the
-// internal context of each put and wait, and the order of the wait memops (rma_fakes RmaProxyLaunchLog).
+// Hierarchical CE AllGather (Direct, Ring), AlltoAll and AlltoAllv launched on every rank of a simulated comm.
 class HierCollLaunchMicrotest : public ::testing::Test {
  protected:
   using MemOp = RmaProxyLaunchLog::MemOp;
-  static constexpr int kProvisionedCtx = 4;  // NCCL_NUM_RMA_INT_CTX_DEFAULT
-  static constexpr int kUserCtx = 1;         // internal contexts follow the user-addressable ones
-  static constexpr size_t kSmall = 64 * 1024;
-  static constexpr size_t kMaxChunk = 64 * kMiB;  // HIER_COLL_MAX_CHUNK_SIZE
+  using WaitOp = std::pair<MemOp, int>;  // (memop, wait id)
+  static constexpr int kUserCtx = 1;     // internal contexts follow the user-addressable ones
 
+  struct Put {
+    int ctx;
+    int peer;
+    size_t bytes;
+    int signalIdx;
+  };
   struct Wait {
     int ctx;
     std::vector<int> peers;
     std::vector<int> signals;
+    std::vector<int> signalIdxs;
   };
   // One rank's data rail: rail-sync traffic dropped, contexts counted from the first internal one.
   struct RankRail {
-    std::vector<RmaProxyLaunchLog::Put> puts;
+    std::vector<Put> puts;  // signalling puts only
     std::vector<Wait> waits;
-    std::vector<MemOp> waitMemOps;  // in issue order
+    std::vector<WaitOp> waitMemOps;  // in issue order
   };
-  using CtxCounts = std::map<std::tuple<int, int, int>, int>;  // (sender, receiver, context) -> chunks
+  using CtxCounts = std::map<std::tuple<int, int, int, int>, int>;  // (sender, receiver, context, signal) -> chunks
 
   void SetUp() override {
-    ResetAllFakes();
+    ResetCeCollFakes();
     for (ncclRmaProxyCtx& ctx : ctxs_) {
       ctxPtrs_.push_back(&ctx);
     }
@@ -1083,6 +1097,8 @@ class HierCollLaunchMicrotest : public ::testing::Test {
             reinterpret_cast<uint64_t>(wait ? params[i].waitValue.address : params[i].writeValue.address);
         if (RmaProxyLaunchLog::IsTag(address)) {
           issued_.push_back(address);
+        } else {
+          ADD_FAILURE() << "memop " << i << " of a batch was not written by an rma_proxy_launch.cc filler";
         }
       }
       return ncclSuccess;
@@ -1093,27 +1109,13 @@ class HierCollLaunchMicrotest : public ::testing::Test {
     g_hipMemcpyAsync = [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipSuccess; };
     g_hipEventRecord = [](hipEvent_t, hipStream_t) { return hipSuccess; };
     g_hipStreamWaitEvent = [](hipStream_t, hipEvent_t, unsigned int) { return hipSuccess; };
-    g_devrGetLsaRankPtr = [](ncclComm* comm, ncclDevrWindow*, size_t offset, int lsaRank, void** outPtr) {
-      if (lsaRank < 0 || lsaRank >= comm->devrState.lsaTeamSize) {
-        return ncclInvalidArgument;
-      }
-      *outPtr = reinterpret_cast<void*>(kPeerWindowBase + lsaRank * kPeerWindowStride + offset);
-      return ncclSuccess;
-    };
+    g_devrGetLsaRankPtr = PeerWindowPtr;
+    g_loadParam = [this](const char* env, int64_t deftVal) { return param_(env, deftVal); };
   }
 
-  void TearDown() override { ResetAllFakes(); }
+  void TearDown() override { ResetCeCollFakes(); }
 
-  static void ResetAllFakes() {
-    ResetHipFakes();
-    ResetDevRuntimeFakes();
-    ResetNcclFakes();
-    ResetNcclStubs();
-    ResetEnvFakes();
-    ResetRmaFakes();
-  }
-
-  // Launches func on every rank in turn; bytes is per rank for AllGather and per peer for AlltoAll.
+  // Launches func on every rank in turn. bytes is per rank for AllGather, per peer for AlltoAll; AlltoAllv uses sizes_.
   std::vector<RankRail> Run(ncclFunc_t func, int nNodes, int localRanks, size_t bytes, bool persistent) {
     const int nRanks = nNodes * localRanks;
     std::vector<std::vector<int>> nodeMembers(nNodes, std::vector<int>(localRanks));
@@ -1163,6 +1165,7 @@ class HierCollLaunchMicrotest : public ::testing::Test {
       args.recvBuff = reinterpret_cast<uint8_t*>(kRecvBase);
       args.sendWin = &sendWin;
       args.recvWin = &recvWin;
+      args.sizes = sizes_.empty() ? nullptr : sizes_.data();
       auto plan = std::make_unique<ncclKernelPlan>();
       plan->persistent = persistent;
       plan->ceCollArgs = &args;
@@ -1171,10 +1174,12 @@ class HierCollLaunchMicrotest : public ::testing::Test {
       g_rmaProxyLaunchLog = &log;
       issued_.clear();
       const hipStream_t stream = reinterpret_cast<hipStream_t>(0x5717);
-      const ncclResult_t result = func == ncclFuncAllGather ? ncclHierCeAllGather(comm.get(), plan.get(), stream)
-                                                            : ncclHierCeAlltoAll(comm.get(), plan.get(), stream);
+      const ncclResult_t result = func == ncclFuncAllGather  ? ncclHierCeAllGather(comm.get(), plan.get(), stream)
+                                  : func == ncclFuncAlltoAll ? ncclHierCeAlltoAll(comm.get(), plan.get(), stream)
+                                                             : ncclHierCeAlltoAllv(comm.get(), plan.get(), stream);
       g_rmaProxyLaunchLog = nullptr;
       EXPECT_EQ(ncclSuccess, result) << "rank " << rank;
+      EXPECT_EQ(0, log.ctxMismatches) << "rank " << rank << ": a descriptor used off the context it was built on";
       rails.push_back(DataRail(log, nNodes - 1));
     }
     return rails;
@@ -1184,8 +1189,8 @@ class HierCollLaunchMicrotest : public ::testing::Test {
   RankRail DataRail(const RmaProxyLaunchLog& log, int nRemoteNodes) {
     RankRail rail;
     for (const RmaProxyLaunchLog::Put& put : log.puts) {
-      if (put.bytes > 0) {
-        rail.puts.push_back({put.ctx - kUserCtx, put.peer, put.bytes});
+      if (put.bytes > 0 && put.signalMode == NCCL_SIGNAL) {
+        rail.puts.push_back({CtxIndex(put.ctx), put.peer, put.bytes, put.signalIdx});
       }
     }
     if (log.waits.empty() || CtxIndex(log.waits[0].ctx) != 0 ||
@@ -1194,12 +1199,14 @@ class HierCollLaunchMicrotest : public ::testing::Test {
       return rail;
     }
     for (size_t w = 1; w < log.waits.size(); ++w) {
-      rail.waits.push_back({CtxIndex(log.waits[w].ctx), log.waits[w].peers, log.waits[w].signals});
+      const RmaProxyLaunchLog::Wait& wait = log.waits[w];
+      rail.waits.push_back({CtxIndex(wait.ctx), wait.peers, wait.signals, wait.signalIdxs});
     }
     for (uint64_t tag : issued_) {
       const MemOp op = RmaProxyLaunchLog::Op(tag);
-      if ((op == MemOp::kWaitStart || op == MemOp::kWaitDone) && RmaProxyLaunchLog::Id(tag) > 0) {
-        rail.waitMemOps.push_back(op);
+      const int id = RmaProxyLaunchLog::Id(tag);
+      if ((op == MemOp::kWaitStart || op == MemOp::kWaitDone || op == MemOp::kWaitReset) && id > 0) {
+        rail.waitMemOps.push_back({op, id});
       }
     }
     return rail;
@@ -1210,8 +1217,8 @@ class HierCollLaunchMicrotest : public ::testing::Test {
   static CtxCounts PutCounts(const std::vector<RankRail>& rails) {
     CtxCounts counts;
     for (int sender = 0; sender < static_cast<int>(rails.size()); ++sender) {
-      for (const RmaProxyLaunchLog::Put& put : rails[sender].puts) {
-        ++counts[{sender, put.peer, put.ctx}];
+      for (const Put& put : rails[sender].puts) {
+        ++counts[{sender, put.peer, put.ctx, put.signalIdx}];
       }
     }
     return counts;
@@ -1222,7 +1229,7 @@ class HierCollLaunchMicrotest : public ::testing::Test {
     for (int receiver = 0; receiver < static_cast<int>(rails.size()); ++receiver) {
       for (const Wait& wait : rails[receiver].waits) {
         for (size_t i = 0; i < wait.peers.size(); ++i) {
-          counts[{wait.peers[i], receiver, wait.ctx}] += wait.signals[i];
+          counts[{wait.peers[i], receiver, wait.ctx, wait.signalIdxs[i]}] += wait.signals[i];
         }
       }
     }
@@ -1231,7 +1238,7 @@ class HierCollLaunchMicrotest : public ::testing::Test {
 
   static std::set<int> PutContexts(const RankRail& rail) {
     std::set<int> contexts;
-    for (const RmaProxyLaunchLog::Put& put : rail.puts) {
+    for (const Put& put : rail.puts) {
       contexts.insert(put.ctx);
     }
     return contexts;
@@ -1245,56 +1252,62 @@ class HierCollLaunchMicrotest : public ::testing::Test {
     return contexts;
   }
 
-  // Each data wait issues its start memop ahead of every done memop, and persistent waits carry two dones each.
-  static void ExpectStartsBeforeDones(const RankRail& rail) {
-    size_t starts = 0;
-    size_t dones = 0;
-    size_t lateStarts = 0;
-    for (MemOp op : rail.waitMemOps) {
-      if (op == MemOp::kWaitStart) {
-        ++starts;
-        lateStarts += dones > 0 ? 1 : 0;
-      } else {
-        ++dones;
+  // Per round: every wait's start (persistent only), then each wait's own dones in build order. Data waits are id 1+.
+  static void ExpectWaitMemOps(const RankRail& rail, bool persistent, int rounds = 1) {
+    const int nWaits = static_cast<int>(rail.waits.size());
+    const int perRound = nWaits / rounds;
+    std::vector<WaitOp> expected;
+    for (int first = 1; perRound > 0 && first <= nWaits; first += perRound) {
+      for (int id = first; persistent && id < first + perRound; ++id) {
+        expected.push_back({MemOp::kWaitStart, id});
+      }
+      for (int id = first; id < first + perRound; ++id) {
+        if (persistent) {
+          expected.insert(expected.end(), {{MemOp::kWaitDone, id}, {MemOp::kWaitReset, id}});
+        } else {
+          expected.insert(expected.end(), rail.waits[id - 1].peers.size(), {MemOp::kWaitDone, id});
+        }
       }
     }
-    EXPECT_EQ(rail.waits.size(), starts);
-    EXPECT_EQ(2 * rail.waits.size(), dones);
-    EXPECT_EQ(0u, lateStarts) << "start memops issued after the first done memop";
+    EXPECT_EQ(expected, rail.waitMemOps);
   }
 
+  std::function<int64_t(const char*, int64_t)> param_ = ParamOverride({});
+  std::vector<size_t> sizes_;  // gathered AlltoAllv size matrix
   std::vector<ncclRmaProxyCtx> ctxs_ = std::vector<ncclRmaProxyCtx>(kUserCtx + kProvisionedCtx);
   std::vector<void*> ctxPtrs_;
   std::vector<uint64_t> issued_;  // RmaProxyLaunchLog tags passed to ncclCuStreamBatchMemOp, in order
 };
 
 TEST_F(HierCollLaunchMicrotest, AlltoAll_SmallTransfer_EveryReceiverWaitsOnTheContextsItsSendersPutOn) {
-  const int kNodes = 2;
-  const int kLocalRanks = 4;  // rank 0 sends to 5 in send-walk slot 1, and 5 waits for 0 in wait-walk slot 0
+  // 2x4: rank 0 sends to 5 in send slot 1, 5 waits for 0 in slot 0. 3x3: 3 local ranks per 4 contexts break slot keys.
+  for (const auto& [nodes, localRanks] : {std::pair{2, 4}, std::pair{3, 3}}) {
+    SCOPED_TRACE(std::to_string(nodes) + " nodes x " + std::to_string(localRanks));
+    const std::vector<RankRail> rails = Run(ncclFuncAlltoAll, nodes, localRanks, kSmall, /*persistent=*/false);
 
-  const std::vector<RankRail> rails = Run(ncclFuncAlltoAll, kNodes, kLocalRanks, kSmall, /*persistent=*/false);
-
-  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
-  for (size_t rank = 0; rank < rails.size(); ++rank) {
-    SCOPED_TRACE("rank " + std::to_string(rank));
-    ASSERT_EQ(static_cast<size_t>(kLocalRanks), rails[rank].puts.size()) << "one full-width put per remote peer";
-    for (const RmaProxyLaunchLog::Put& put : rails[rank].puts) {
-      EXPECT_EQ(kSmall, put.bytes);
+    EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+    for (size_t rank = 0; rank < rails.size(); ++rank) {
+      SCOPED_TRACE("rank " + std::to_string(rank));
+      ASSERT_EQ(static_cast<size_t>((nodes - 1) * localRanks), rails[rank].puts.size())
+          << "one full-width put per remote peer";
+      for (const Put& put : rails[rank].puts) {
+        EXPECT_EQ(kSmall, put.bytes);
+      }
+      EXPECT_EQ(AllContexts(kProvisionedCtx), PutContexts(rails[rank]));
+      ExpectWaitMemOps(rails[rank], /*persistent=*/false);
     }
-    EXPECT_EQ(AllContexts(kProvisionedCtx), PutContexts(rails[rank]));
-    EXPECT_EQ(std::count(rails[rank].waitMemOps.begin(), rails[rank].waitMemOps.end(), MemOp::kWaitStart), 0);
   }
 }
 
 TEST_F(HierCollLaunchMicrotest, AlltoAll_FourChunkPeers_EachPeersChunksSpreadAcrossEveryContext) {
   const std::vector<RankRail> rails =
-      Run(ncclFuncAlltoAll, /*nNodes=*/2, /*localRanks=*/4, 4 * kMaxChunk, /*persistent=*/false);
+      Run(ncclFuncAlltoAll, /*nNodes=*/2, /*localRanks=*/4, 4 * HIER_COLL_MAX_CHUNK_SIZE, /*persistent=*/false);
 
   EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
   for (size_t rank = 0; rank < rails.size(); ++rank) {
     std::map<int, std::set<int>> peerContexts;
-    for (const RmaProxyLaunchLog::Put& put : rails[rank].puts) {
-      EXPECT_EQ(kMaxChunk, put.bytes) << "rank " << rank;
+    for (const Put& put : rails[rank].puts) {
+      EXPECT_EQ(HIER_COLL_MAX_CHUNK_SIZE, put.bytes) << "rank " << rank;
       peerContexts[put.peer].insert(put.ctx);
     }
     ASSERT_EQ(4u, peerContexts.size()) << "rank " << rank;
@@ -1313,8 +1326,46 @@ TEST_F(HierCollLaunchMicrotest, AlltoAll_Persistent_KeepsEveryContextAndStartsEv
     SCOPED_TRACE("rank " + std::to_string(rank));
     EXPECT_EQ(AllContexts(kProvisionedCtx), PutContexts(rails[rank]));
     EXPECT_EQ(static_cast<size_t>(kProvisionedCtx), rails[rank].waits.size());
-    ExpectStartsBeforeDones(rails[rank]);
+    ExpectWaitMemOps(rails[rank], /*persistent=*/true);
   }
+}
+
+TEST_F(HierCollLaunchMicrotest, AlltoAllv_SparseRows_EveryRankKeepsTheGatheredContextCountAndFullWidth) {
+  const int kNodes = 3;
+  const int kLocalRanks = 3;
+  const int kRanks = kNodes * kLocalRanks;
+  // Only rank 0's row reaches the opt-in gate, so per-row context counts would differ. Each row skips one remote peer.
+  SizeMatrix send(kRanks, std::vector<size_t>(kRanks));
+  for (int src = 0; src < kRanks; ++src) {
+    for (int dst = 0; dst < kRanks; ++dst) {
+      send[src][dst] = dst == (src + 4) % kRanks ? 0 : (src == 0 ? kSmall : kSmall / 4);
+    }
+  }
+  sizes_ = GatherSizes(send);
+  param_ = ParamOverride({{"RMA_MULTI_CTX_THRESHOLD", kSmall / 2}});
+
+  const std::vector<RankRail> rails = Run(ncclFuncAlltoAllv, kNodes, kLocalRanks, 0, /*persistent=*/false);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  std::set<int> contexts;
+  for (int rank = 0; rank < kRanks; ++rank) {
+    SCOPED_TRACE("rank " + std::to_string(rank));
+    std::map<int, size_t> expected;
+    for (int peer = 0; peer < kRanks; ++peer) {
+      if (peer / kLocalRanks != rank / kLocalRanks && send[rank][peer] > 0) {
+        expected[peer] = send[rank][peer];
+      }
+    }
+    std::map<int, size_t> sent;
+    for (const Put& put : rails[rank].puts) {
+      sent[put.peer] = put.bytes;
+      contexts.insert(put.ctx);
+    }
+    EXPECT_EQ(expected.size(), rails[rank].puts.size()) << "one full-width put per remote peer";
+    EXPECT_EQ(expected, sent);
+    ExpectWaitMemOps(rails[rank], /*persistent=*/false);
+  }
+  EXPECT_EQ(AllContexts(kProvisionedCtx), contexts) << "capped at the remote rank count, not the node count";
 }
 
 TEST_F(HierCollLaunchMicrotest, AllGather_FiveNodes_RailPeersSpreadAcrossContextsAndEveryReceiverWaitsOnThem) {
@@ -1326,16 +1377,17 @@ TEST_F(HierCollLaunchMicrotest, AllGather_FiveNodes_RailPeersSpreadAcrossContext
   for (size_t rank = 0; rank < rails.size(); ++rank) {
     SCOPED_TRACE("rank " + std::to_string(rank));
     ASSERT_EQ(static_cast<size_t>(kNodes - 1), rails[rank].puts.size()) << "one full-width put per rail peer";
-    for (const RmaProxyLaunchLog::Put& put : rails[rank].puts) {
+    for (const Put& put : rails[rank].puts) {
       EXPECT_EQ(kSmall, put.bytes);
     }
     EXPECT_EQ(AllContexts(kProvisionedCtx), PutContexts(rails[rank]));
+    ExpectWaitMemOps(rails[rank], /*persistent=*/false);
   }
 }
 
 TEST_F(HierCollLaunchMicrotest, AllGather_TwoNodes_OneRailPeerKeepsItsChunksOnOneContext) {
   const std::vector<RankRail> rails =
-      Run(ncclFuncAllGather, /*nNodes=*/2, /*localRanks=*/2, 4 * kMaxChunk, /*persistent=*/false);
+      Run(ncclFuncAllGather, /*nNodes=*/2, /*localRanks=*/2, 4 * HIER_COLL_MAX_CHUNK_SIZE, /*persistent=*/false);
 
   EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
   for (size_t rank = 0; rank < rails.size(); ++rank) {
@@ -1354,7 +1406,28 @@ TEST_F(HierCollLaunchMicrotest, AllGather_Persistent_KeepsEveryContextAndStartsE
     SCOPED_TRACE("rank " + std::to_string(rank));
     EXPECT_EQ(AllContexts(kProvisionedCtx), PutContexts(rails[rank]));
     EXPECT_EQ(static_cast<size_t>(kNodes - 1), rails[rank].waits.size()) << "one wait per chunk";
-    ExpectStartsBeforeDones(rails[rank]);
+    ExpectWaitMemOps(rails[rank], /*persistent=*/true);
+  }
+}
+
+TEST_F(HierCollLaunchMicrotest, AllGatherRing_FourMiBPerRank_SpreadsUnlessPersistentAndStartsEveryRoundsWaitsFirst) {
+  const int kNodes = 3;  // two ring rounds
+  param_ = ParamOverride({{"HIER_CE_COLL_AG_RAIL_RING_ENABLE", 1}});
+
+  for (bool persistent : {false, true}) {
+    SCOPED_TRACE(persistent ? "persistent" : "non-persistent");
+    const std::vector<RankRail> rails = Run(ncclFuncAllGather, kNodes, /*localRanks=*/2, 4 * kMiB, persistent);
+
+    EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+    for (size_t rank = 0; rank < rails.size(); ++rank) {
+      SCOPED_TRACE("rank " + std::to_string(rank));
+      if (persistent) {
+        EXPECT_EQ(std::set<int>{0}, PutContexts(rails[rank])) << "the ring keeps one context under capture";
+      } else {
+        EXPECT_LT(1u, PutContexts(rails[rank]).size()) << "4 MiB per rank is the ring's multi-context gate";
+      }
+      ExpectWaitMemOps(rails[rank], persistent, /*rounds=*/kNodes - 1);
+    }
   }
 }
 

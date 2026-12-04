@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <vector>
 
 #include <hip/hip_runtime_api.h>
@@ -84,22 +85,22 @@ extern std::function<ncclResult_t(const struct ncclRmaProxyCtx* /*ctx*/, int /*w
     g_rmaProxyWorldToPeer;
 #endif
 
-// Recording stand-in for the rma_proxy_launch.cc builders and memop fillers that the hierarchical CE collectives
-// call. With g_rmaProxyLaunchLog unset every one of them fails loudly. Installed, they keep the production contract:
-// builders take the caller's arrays, ncclRmaProxyEnqueueDesc takes the descriptor, and a wait emits one start and
-// two done memops when persistent, else none and one per peer. Each memop a filler writes has Tag(op, id) as its
-// address, so a g_cuStreamBatchMemOp hook reads a batch back with IsTag(), Op() and Id().
+// Recording stand-in for the rma_proxy_launch.cc builders and memop fillers; unset, each fails loudly.
+// A filled memop's address is Tag(op, id).
 struct RmaProxyLaunchLog {
-  enum class MemOp { kPutStart, kPutDone, kWaitStart, kWaitDone };
+  enum class MemOp { kPutStart, kPutDone, kPutReset, kWaitStart, kWaitDone, kWaitReset };
   struct Put {
-    int ctx;
+    const ncclRmaProxyCtx* ctx;
     int peer;
     size_t bytes;
+    int signalMode;  // ncclSignalMode_t
+    int signalIdx;
   };
   struct Wait {
     const ncclRmaProxyCtx* ctx;
     std::vector<int> peers;
     std::vector<int> signals;
+    std::vector<int> signalIdxs;
   };
 
   RmaProxyLaunchLog() = default;
@@ -116,6 +117,8 @@ struct RmaProxyLaunchLog {
   std::vector<Wait> waits;  // ncclRmaProxyWaitBuildDesc calls; a wait descriptor's id is its index here
   int putGroups = 0;        // ncclRmaProxyPutGroupBuildDesc calls; a group descriptor's id counts from 0
   std::vector<ncclRmaProxyDesc*> enqueued;
+  std::map<const ncclRmaProxyDesc*, const ncclRmaProxyCtx*> descCtx;  // the context each descriptor was built on
+  int ctxMismatches = 0;  // ops, fills or enqueues on a context other than their descriptor's build context
 };
 extern RmaProxyLaunchLog* g_rmaProxyLaunchLog;
 
