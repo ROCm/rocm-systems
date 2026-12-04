@@ -148,7 +148,7 @@ def pct_roof(kernel: dict, point_index: int = 0) -> float:
 
 
 def test_kernel_traces_stacked_compute_peaks__limiter_names_binding_one() -> None:
-    ai_data = {"ai_hbm": [[100.0], [50000.0]], "kernelNames": ["kA"]}
+    ai_data = {"ai_hbm": [[100.0], [50000.0]], "kernelNames": ["kA"], "kernelIds": [0]}
 
     traces, _ = kernel_traces(
         make_roofline(),
@@ -162,7 +162,7 @@ def test_kernel_traces_stacked_compute_peaks__limiter_names_binding_one() -> Non
 def test_kernel_traces_exceeded_memory_roof__falls_back_to_compute_peak() -> None:
     traces, _ = kernel_traces(
         make_roofline(),
-        {"ai_hbm": [[1.0], [5000.0]], "kernelNames": ["kA"]},
+        {"ai_hbm": [[1.0], [5000.0]], "kernelNames": ["kA"], "kernelIds": [0]},
     )
 
     assert "Limited by Compute: FP32 VALU" in traces[0].hovertemplate
@@ -178,16 +178,17 @@ def test_kernel_traces_name_the_roof_that_binds() -> None:
             "ai_hbm": [[1.0], [900.0]],
             "ai_l2": [[0.0], [0.0]],
             "kernelNames": ["kA", "kB"],
+            "kernelIds": [4, 7],
         },
         sanitized_cache_hierarchy=["HBM", "L2"],
     )
-    assert [kernel["name"] for kernel in model] == ["kA"]
+    assert [(kernel["name"], kernel["label"]) for kernel in model] == [("kA", "[4] kA")]
     assert [point["peak"] for point in model[0]["points"]] == ["HBM"]
     assert "Limited by Memory: HBM" in traces[0].hovertemplate
 
     unroofed_traces, unroofed = kernel_traces(
         make_roofline(),
-        {"ai_hbm": [[1.0], [900.0]], "kernelNames": ["kA"]},
+        {"ai_hbm": [[1.0], [900.0]], "kernelNames": ["kA"], "kernelIds": [0]},
         ceiling_data={},
         compute_peaks=[],
     )
@@ -202,7 +203,7 @@ def test_kernel_traces_name_the_roof_that_binds() -> None:
 def test_kernel_traces_expose_the_limiting_peak_for_a_memory_bound_kernel() -> None:
     traces, model = kernel_traces(
         make_roofline(),
-        {"ai_hbm": [[1.0], [900.0]], "kernelNames": ["kA"]},
+        {"ai_hbm": [[1.0], [900.0]], "kernelNames": ["kA"], "kernelIds": [0]},
         sanitized_cache_hierarchy=["HBM", "L2"],
     )
 
@@ -222,6 +223,7 @@ def test_kernel_traces_expose_the_leftmost_peak_for_a_compute_bound_kernel() -> 
             "ai_hbm": [[2.0], [1000.0]],
             "ai_l2": [[0.5], [1000.0]],
             "kernelNames": ["kA"],
+            "kernelIds": [0],
         },
         sanitized_cache_hierarchy=["HBM", "L2"],
         ceiling_data={},
@@ -241,6 +243,7 @@ def test_kernel_traces_expose_the_leftmost_peak_when_the_limiter_is_unknown() ->
             "ai_hbm": [[2.0], [1000.0]],
             "ai_l2": [[0.5], [1000.0]],
             "kernelNames": ["kA"],
+            "kernelIds": [0],
         },
         sanitized_cache_hierarchy=["HBM", "L2"],
         ceiling_data={},
@@ -263,6 +266,7 @@ def test_kernel_traces_differing_bandwidths__points_share_binding_roof_pct() -> 
             "ai_hbm": [[2.0], [1000.0]],
             "ai_l2": [[0.5], [1000.0]],
             "kernelNames": ["kA"],
+            "kernelIds": [0],
         },
         sanitized_cache_hierarchy=["HBM", "L2"],
         ceiling_data=ceiling,
@@ -283,6 +287,7 @@ def test_bandwidth_hover_no_traffic_level__still_lists_at_zero() -> None:
             "ai_l2": [[0.0], [0.0]],
             "ai_lds": [[0.0], [0.0]],
             "kernelNames": ["kA"],
+            "kernelIds": [0],
         },
         sanitized_cache_hierarchy=["HBM", "L2", "LDS"],
         ceiling_data=ceiling,
@@ -305,7 +310,7 @@ def test_kernel_hover_given_a_name_under_the_length_cap__wraps_it_whole() -> Non
 
     traces, _ = kernel_traces(
         make_roofline(),
-        {"ai_hbm": [[1.0], [900.0]], "kernelNames": [name]},
+        {"ai_hbm": [[1.0], [900.0]], "kernelNames": [name], "kernelIds": [0]},
     )
 
     wrapped = wrap_hover_name(name)
@@ -324,7 +329,7 @@ def test_kernel_hover_truncates_names_beyond_two_hundred_characters() -> None:
 
     traces, _ = kernel_traces(
         make_roofline(),
-        {"ai_hbm": [[1.0], [900.0]], "kernelNames": [name]},
+        {"ai_hbm": [[1.0], [900.0]], "kernelNames": [name], "kernelIds": [0]},
     )
 
     wrapped = wrap_hover_name(truncate_kernel_name(name))
@@ -464,8 +469,13 @@ def test_kernel_under_the_frame_is_not_clamped(benchmarked_roofline) -> None:
     ai_data = {
         "ai_hbm": [[1.0, 1.0], [0.1, 500.0]],
         "kernelNames": ["sunken", "framed"],
+        "kernelIds": [0, 1],
     }
-    inside_only = {"ai_hbm": [[1.0], [500.0]], "kernelNames": ["framed"]}
+    inside_only = {
+        "ai_hbm": [[1.0], [500.0]],
+        "kernelNames": ["framed"],
+        "kernelIds": [0],
+    }
 
     _, figure, _, _ = benchmarked_roofline().construct_plotly_figures(
         ai_data, datatypes=["FP64"]
@@ -482,8 +492,8 @@ def test_kernel_under_the_frame_is_not_clamped(benchmarked_roofline) -> None:
 
 def test_kernel_data_does_not_change_machine_axis_ranges(benchmarked_roofline) -> None:
     """Slow and fast kernels on separate objects open on identical machine axes."""
-    slow = {"ai_hbm": [[0.5], [2000.0]], "kernelNames": ["slow"]}
-    fast = {"ai_hbm": [[40.0], [20000.0]], "kernelNames": ["fast"]}
+    slow = {"ai_hbm": [[0.5], [2000.0]], "kernelNames": ["slow"], "kernelIds": [0]}
+    fast = {"ai_hbm": [[40.0], [20000.0]], "kernelNames": ["fast"], "kernelIds": [0]}
 
     _, slow_figure, _, _ = benchmarked_roofline().construct_plotly_figures(
         slow, datatypes=["FP64"]
@@ -499,7 +509,7 @@ def test_combined_document_embeds_the_plotly_frame(benchmarked_roofline) -> None
     """The standalone model ships the same data-coordinate frame Plotly uses."""
     figure, document = interactive_document(
         benchmarked_roofline(),
-        {"ai_hbm": [[0.5], [2000.0]], "kernelNames": ["slow"]},
+        {"ai_hbm": [[0.5], [2000.0]], "kernelNames": ["slow"], "kernelIds": [0]},
     )
 
     embedded_frame = common.embedded_model(document, MODEL_ID)["frame"]
@@ -514,7 +524,8 @@ def test_save_html_files_returns_the_written_path(
     """The returned path is the HTML document written into the workload dir."""
     roofline = benchmarked_roofline()
     figures = roofline.construct_plotly_figures(
-        {"ai_hbm": [[0.5], [2000.0]], "kernelNames": ["slow"]}, datatypes=["FP64"]
+        {"ai_hbm": [[0.5], [2000.0]], "kernelNames": ["slow"], "kernelIds": [0]},
+        datatypes=["FP64"],
     )
 
     path = roofline.save_html_files(*figures)
@@ -547,11 +558,11 @@ def test_kernel_sets_ship_identical_embedded_frames(benchmarked_roofline) -> Non
     """Changing only kernel coordinates cannot alter the browser's reset frame."""
     _, slow_document = interactive_document(
         benchmarked_roofline(),
-        {"ai_hbm": [[0.5], [2000.0]], "kernelNames": ["slow"]},
+        {"ai_hbm": [[0.5], [2000.0]], "kernelNames": ["slow"], "kernelIds": [0]},
     )
     _, fast_document = interactive_document(
         benchmarked_roofline(),
-        {"ai_hbm": [[40.0], [20000.0]], "kernelNames": ["fast"]},
+        {"ai_hbm": [[40.0], [20000.0]], "kernelNames": ["fast"], "kernelIds": [0]},
     )
 
     assert (
@@ -591,6 +602,7 @@ def test_fallback_frame_has_truthful_subtitle(
         {
             "ai_hbm": [[1e4], [1e7]],
             "kernelNames": ["outside_default_frame"],
+            "kernelIds": [0],
         },
         datatypes=["FP64"],
     )
@@ -710,7 +722,7 @@ def test_construct_plotly_figures_defaults_to_every_supported_datatype(
     roofline = benchmarked_roofline()
 
     ops_figure, flops_figure, _, _ = roofline.construct_plotly_figures(
-        {"kernelNames": []}, datatypes=None
+        {"kernelNames": [], "kernelIds": []}, datatypes=None
     )
 
     assert ops_figure is None

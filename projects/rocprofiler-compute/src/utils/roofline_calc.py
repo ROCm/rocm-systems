@@ -74,6 +74,7 @@ class PlotPoints:
     ai_vram: list[list[float]]
     ai_lds: list[list[float]]
     kernelNames: list[str]
+    kernelIds: List[int]
     counts: list[Optional[float]]
     kernelTime: list[Optional[float]]
     kernelPctRuntime: list[Optional[float]]
@@ -92,6 +93,7 @@ class PlotPoints:
             ai_vram=[[], []],
             ai_lds=[[], []],
             kernelNames=[],
+            kernelIds=[],
             counts=[],
             kernelTime=[],
             kernelPctRuntime=[],
@@ -363,6 +365,7 @@ def _stat_or_none(row: pd.Series, column: Optional[str]) -> Optional[float]:
 def _append_kernel_point(
     plot_points: PlotPoints,
     metrics: dict[str, float],
+    kernel_id: int,
     kernel_name: str,
     stat_row: pd.Series,
     sum_column: Optional[str],
@@ -372,6 +375,7 @@ def _append_kernel_point(
         getattr(plot_points, ai_field)[0].append(metrics[ai_field])
         getattr(plot_points, ai_field)[1].append(metrics["performance"])
     plot_points.kernelNames.append(kernel_name)
+    plot_points.kernelIds.append(kernel_id)
     plot_points.counts.append(_stat_or_none(stat_row, "Count"))
     plot_points.kernelTime.append(_stat_or_none(stat_row, sum_column))
     plot_points.kernelPctRuntime.append(_stat_or_none(stat_row, "Percent"))
@@ -434,6 +438,7 @@ def calc_ai_analyze(
             _append_kernel_point(
                 plot_points,
                 metrics,
+                kernel_id,
                 kernel_name,
                 top_df.loc[kernel_id],
                 sum_column,

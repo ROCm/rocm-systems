@@ -19,6 +19,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * `rocprof-compute analyze` writes the memory chart as an HTML page in the workload directory (`-p`), for example `mem_chart_gpu-0.html`.
   * It shows the same values as the terminal chart.
   * Click a stall to see its memory bandwidth guidance.
+  * It lists the kernels with their `-k` ids; click one to show its chart.
 
 ### Changed
 
@@ -31,6 +32,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
   * Counts show what they count, such as instr or req.
   * Only percentages use the Util, Hit and Stall colors, and each shows a bar.
   * The Compute Unit box shows AGPRs on GPUs that have them.
+
+* The HTML roofline's kernel list shows each kernel's `-k` id, for example `[0] vecCopy(double*, double*, double*, int, int)`.
 
 ### Removed
 

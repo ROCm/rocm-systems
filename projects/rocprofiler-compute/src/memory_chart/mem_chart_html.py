@@ -8,11 +8,12 @@ analyze shows in the terminal.
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence
 
-from membw_analysis.models import MemBwAnalysisResult
+from membw_analysis.engine import evaluate_membw_dfs
+from membw_analysis.models import MemBwAnalysisResult, TreeSpec
 from membw_analysis.summary import stalls_at, status_line
-from memory_chart.loader import Layout, Layouts, layout_data
+from memory_chart.loader import Layout, Layouts, layout_data, mem_chart_values
 from memory_chart.render import LEGEND_ENTRIES, edge_segments, legend_categories
 from memory_chart.units import (
     PERCENT,
@@ -20,7 +21,8 @@ from memory_chart.units import (
     numeric,
     unit_of,
 )
-from utils.html_report.report_shell import build_page
+from utils.html_report.report_shell import build_page, kernel_label
+from utils.parser import KernelTables
 from utils.utils_common import build_metric_details
 
 MODEL_ID = "mem-chart-model"
@@ -72,10 +74,42 @@ def chart_view(
     }
 
 
+class KernelView(NamedTuple):
+    """The page's view of one kernel, with the -k id that selects it."""
+
+    kernel_id: int
+    name: str
+    view: Dict[str, Any]
+
+
+def kernel_views(
+    gpu_arch: str,
+    table_ids: List[int],
+    units: Mapping[str, str],
+    kernel_tables: Mapping[int, KernelTables],
+    membw_spec: Optional[TreeSpec],
+) -> List[KernelView]:
+    """The view of each kernel, in kernel_tables order, from its own tables: its
+    chart values and, with membw_spec, its own memory bandwidth analysis."""
+    views = []
+    for kernel_id, (name, tables) in kernel_tables.items():
+        membw = evaluate_membw_dfs(tables, membw_spec, gpu_arch) if membw_spec else None
+        values = mem_chart_values(tables, table_ids)
+        views.append(
+            KernelView(kernel_id, name, chart_view(gpu_arch, values, units, membw))
+        )
+    return views
+
+
 def mem_chart_document(
-    gpu_arch: str, heading: str, panel: Dict[str, Any], aggregate: Dict[str, Any]
+    gpu_arch: str,
+    heading: str,
+    panel: Dict[str, Any],
+    aggregate: Dict[str, Any],
+    kernels: Sequence[KernelView] = (),
 ) -> str:
-    """The page for the chart of an arch, showing the aggregate view.
+    """The page for the chart of an arch: the aggregate view, and a view per kernel
+    in kernel list order.
 
     Each metric on the page carries its panel config name and description.
     """
@@ -96,7 +130,18 @@ def mem_chart_document(
             {"category": category, "label": label}
             for _, label, category in LEGEND_ENTRIES
         ],
-        "views": {"aggregate": aggregate},
+        "views": {
+            "aggregate": aggregate,
+            "kernels": [
+                {
+                    "id": kernel.kernel_id,
+                    "name": kernel.name,
+                    "label": kernel_label(kernel.kernel_id, kernel.name),
+                    "view": kernel.view,
+                }
+                for kernel in kernels
+            ],
+        },
     }
     return build_page(
         _ASSETS_DIR, "mem_chart", title=heading, model_id=MODEL_ID, model=model

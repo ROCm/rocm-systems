@@ -648,6 +648,8 @@ def evaluate_kernel_tables(
             kernel_pmc_df,
             debug=False,
             pass_tables=pass_tables_on_rows(workload.pass_tables, kernel_pmc_df),
+            # The workload's evaluation already warned about missing inputs
+            warn=console_debug,
         )
         evaluated[kernel_id] = KernelTables(name, kernel_dfs)
     return evaluated
