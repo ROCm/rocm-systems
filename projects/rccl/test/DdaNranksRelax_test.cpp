@@ -18,11 +18,12 @@
 // this binary with RCCL_DDA_NRANKS_RELAX=1 pre-set (the value must be in the
 // environment before any param read) and asserts every count in
 // [2, kDdaNranks] becomes eligible while counts outside that range do not.
-// End-to-end engagement is covered too: the dda_nranks_relax_4rank suite in
-// mi355x_thor2_roce.json and mi300x_mellanox_ib.json runs the rccl-tests sweep
-// at 4 ranks with RCCL_DDA_NRANKS_RELAX=1 set in the environment. The isolated-process tests here
-// remain the tighter check -- they call the DDA entry points directly, so no
-// threshold or backend choice can route around the kernel under test.
+// End-to-end engagement is covered too: the dda_nranks_relax_4rank and
+// dda_nranks_relax_7rank suites in mi355x_thor2_roce.json and
+// mi300x_mellanox_ib.json run the rccl-tests sweep at 4 and 7 ranks with
+// RCCL_DDA_NRANKS_RELAX=1 set in the environment. The isolated-process tests
+// here remain the tighter check -- they call the DDA entry points directly, so
+// no threshold or backend choice can route around the kernel under test.
 
 #include "common/DdaIpcTestHelpers.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
@@ -152,8 +153,10 @@ TEST_F(DdaNranksRelaxTest, DispatchRejectsLowRankWhenRelaxOff)
 // param read: run in a fresh re-exec'd process with the env pre-set. This proves
 // the eligibility gate opens for every single-node count in [2, kDdaNranks] (and
 // still rejects counts outside that range) when the operator opts in. The
-// dda_nranks_relax_4rank test_runner suites exercise a single 4-rank count on
-// hardware; this test covers the whole range without needing GPUs.
+// dda_nranks_relax_4rank and dda_nranks_relax_7rank test_runner suites exercise
+// the 4- and 7-rank counts on hardware (7 is the widest runtime-kernel count;
+// 8 uses the compile-time kernel); this test covers the whole range without
+// needing GPUs.
 TEST(DdaNranksRelaxIsolatedTest, RelaxedPathAdmitsTwoThroughEightRanks)
 {
     RUN_ISOLATED_TEST_WITH_ENV(

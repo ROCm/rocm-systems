@@ -5785,6 +5785,61 @@
           "command_args": "-d float"
         }
       ]
+    },
+    "dda_nranks_relax_7rank": {
+      "extends": "perf_base",
+      "description": "End-to-end rccl-tests sweep of the four single-node DDA IPC collectives at 7 ranks with RCCL_DDA_NRANKS_RELAX=1. 7 ranks is the widest participant count served by the runtime-nRanks DDA IPC kernel; 8 ranks use the compile-time kernel. Without the knob the DDA IPC paths on gfx942/gfx950 stay gated at the full 8-rank clique, so 7 ranks never reach them. Restricted to float/bfloat16: the DDA IPC eligibility predicates admit only float32/float16/bfloat16, so an int sweep would fall back to ring and cover nothing. -c 1 makes it a correctness gate rather than a perf measurement.",
+      "num_ranks": 7,
+      "num_gpus": 7,
+      "timeout": 900,
+      "command_args": "-b 8 -e 256M -f 2 -g 1 -n 20 -w 5 -c 1",
+      "env_variables": {
+        "RCCL_DDA_NRANKS_RELAX": "1"
+      },
+      "tests": [
+        {
+          "name": "DdaRelax7Rank_AllReduce_float",
+          "description": "AllReduce over DDA IPC at 7 ranks (relaxed floor, widest runtime-nRanks case), datatype float",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
+          "command_args": "-d float"
+        },
+        {
+          "name": "DdaRelax7Rank_AllReduce_bfloat16",
+          "description": "AllReduce over DDA IPC at 7 ranks (relaxed floor, widest runtime-nRanks case), datatype bfloat16",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
+          "command_args": "-d bfloat16"
+        },
+        {
+          "name": "DdaRelax7Rank_AllReduceTree_float",
+          "description": "AllReduce over DDA IPC at 7 ranks, datatype float, sizes that are multiples of 7 elements. Above the flat/tree threshold the IPC AllReduce needs count % nRanks == 0 and otherwise falls back to ring, so the power-of-two sweep above never reaches the runtime-nRanks tree kernel at 7 ranks. -b/-e override the suite base (appended later); the top size stays under the AllReduce DDA entry threshold.",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
+          "command_args": "-d float -b 14336 -e 117440512"
+        },
+        {
+          "name": "DdaRelax7Rank_AllReduceTree_bfloat16",
+          "description": "AllReduce over DDA IPC at 7 ranks, datatype bfloat16, sizes that are multiples of 7 elements. Above the flat/tree threshold the IPC AllReduce needs count % nRanks == 0 and otherwise falls back to ring, so the power-of-two sweep above never reaches the runtime-nRanks tree kernel at 7 ranks. -b/-e override the suite base (appended later); the top size stays under the AllReduce DDA entry threshold.",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
+          "command_args": "-d bfloat16 -b 14336 -e 117440512"
+        },
+        {
+          "name": "DdaRelax7Rank_AllGather_float",
+          "description": "AllGather over DDA IPC at 7 ranks (relaxed floor, widest runtime-nRanks case), datatype float",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_gather_perf",
+          "command_args": "-d float"
+        },
+        {
+          "name": "DdaRelax7Rank_ReduceScatter_float",
+          "description": "ReduceScatter over DDA IPC at 7 ranks (relaxed floor, widest runtime-nRanks case), datatype float",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/reduce_scatter_perf",
+          "command_args": "-d float"
+        },
+        {
+          "name": "DdaRelax7Rank_AlltoAll_float",
+          "description": "AlltoAll over DDA IPC at 7 ranks (relaxed floor, widest runtime-nRanks case), datatype float",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/alltoall_perf",
+          "command_args": "-d float"
+        }
+      ]
     }
   },
   "test_suites": [
@@ -5792,6 +5847,12 @@
       "name": "DDA IPC - Relaxed 4-Rank Floor (RCCL_DDA_NRANKS_RELAX)",
       "description": "rccl-tests correctness sweep of AllReduce/AllGather/ReduceScatter/AlltoAll over the DDA IPC path at 4 ranks with the relaxed participant-count floor enabled",
       "config": "dda_nranks_relax_4rank",
+      "enabled": true
+    },
+    {
+      "name": "DDA IPC - Relaxed 7-Rank Floor (RCCL_DDA_NRANKS_RELAX)",
+      "description": "rccl-tests correctness sweep of AllReduce/AllGather/ReduceScatter/AlltoAll over the DDA IPC path at 7 ranks with the relaxed participant-count floor enabled; 7 ranks is the widest count served by the runtime-nRanks kernel, and 8 ranks use the compile-time kernel",
+      "config": "dda_nranks_relax_7rank",
       "enabled": true
     },
     {
