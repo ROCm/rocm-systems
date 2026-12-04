@@ -218,6 +218,9 @@ public:
   /// @retval false A request is already outstanding; @p work was not taken.
   [[nodiscard]] bool ask_serving_thread(std::function<void()> work);
 
+  /// Service a libvfio-user BAR callback and retain any completion until its reply.
+  int64_t access_bar(int bar, std::span<std::byte> bytes, uint64_t offset, bool write);
+
   /// @brief Record a guest memory window the client registered.
   /// @param[in] region The window, as the transport reported it.
   /// @retval true The window was not already known, so the device should be told.
@@ -293,6 +296,7 @@ private:
   /// @brief Completed client disconnects, retained across new attachments.
   uint64_t completed_disconnects_ = 0;
   std::optional<simdojo::ResetKind> pending_reset_;
+  std::function<void()> bar_completion_; // Used only by the serving thread.
   /// @brief The sinks this host offers, published to the device as one object.
   ///
   /// @details Lives here so its lifetime is the host's: the device holds a

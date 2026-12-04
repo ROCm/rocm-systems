@@ -232,7 +232,7 @@ ssize_t bar_trampoline(vfu_ctx_t *ctx, char *buf, std::size_t count, loff_t offs
                        const bool is_write) {
   const std::span bytes(reinterpret_cast<std::byte *>(buf), count);
   const int64_t serviced =
-      device_of(ctx).bar_access(Bar, bytes, static_cast<uint64_t>(offset), is_write);
+      host_of(ctx).access_bar(Bar, bytes, static_cast<uint64_t>(offset), is_write);
   if (serviced < 0) {
     errno = EINVAL;
     return -1;
@@ -634,6 +634,11 @@ void VfioDeviceHost::refresh_peer_bar_window() {
   last_published_peer_bar_ = window;
 }
 
+int64_t VfioDeviceHost::access_bar(int bar, std::span<std::byte> bytes, uint64_t offset,
+                                   bool write) {
+  return device_.begin_bar_access(bar, bytes, offset, write, bar_completion_);
+}
+
 void VfioDeviceHost::request_reset(simdojo::ResetKind kind) {
   const std::lock_guard lock(state_mutex_);
   if (!pending_reset_.has_value() || kind == simdojo::ResetKind::LostConnection) {
@@ -1001,6 +1006,11 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       }
       run_error = errno;
       refresh_peer_bar_window();
+    }
+    // BAR-triggered device reset can wait for an engine that needs vfu_mutex_
+    // for its last DMA or interrupt. Finish it outside the library callback.
+    if (auto completion = std::exchange(bar_completion_, {})) {
+      completion();
     }
     if (run_result < 0 && run_error == EBUSY && quiesce_pending_) {
       continue;

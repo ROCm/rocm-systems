@@ -38,6 +38,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -632,6 +633,17 @@ public:
   ///          was rejected, for example for an unsupported width or alignment.
   [[nodiscard]] virtual int64_t bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
                                            bool write) = 0;
+
+  /// @brief Accept a BAR access while the transport serializes its protocol.
+  /// @details A device command that waits for concurrent DMA or IRQ delivery
+  /// may post work to complete after the transport releases its protocol lock.
+  /// The transport runs it before servicing the next request. Ordinary BAR
+  /// operations complete inline.
+  virtual int64_t begin_bar_access(int bar, std::span<std::byte> buf, uint64_t offset, bool write,
+                                   std::function<void()> &completion) {
+    (void)completion;
+    return bar_access(bar, buf, offset, write);
+  }
 
   /// @brief Register a guest memory window as reachable by the device.
   /// @details Transport callbacks must not throw.
