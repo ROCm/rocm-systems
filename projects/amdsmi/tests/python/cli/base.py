@@ -1287,15 +1287,39 @@ class TestCliBase(unittest.TestCase):
                     mismatches.add(f"gpu {row['gpu']} {column}: CSV {value!r}, JSON {json_text}")
         return mismatches, compared, checked
 
-    def assert_json_csv_consistent(self, cmd, skip=()):
+    def assert_json_csv_consistent(self, cmd, skip=(), stable_columns=None):
         persistent = None
         for _ in range(2):
             data = self.run_json(f"{cmd} --json")
             json_entries = data["gpu_data"] if isinstance(data, dict) else data
             csv_rows = self.run_csv(f"{cmd} --csv")
             mismatches, compared, checked = self._csv_json_na_mismatches(
-                csv_rows, json_entries, skip
+                csv_rows, json_entries, set(skip) | set(stable_columns or {})
             )
+            by_gpu = {int(entry["gpu"]): entry for entry in json_entries}
+            for row in csv_rows:
+                entry = by_gpu.get(int(row["gpu"]))
+                if entry is None:
+                    continue
+                for column, path in (stable_columns or {}).items():
+                    self.assertIn(column, row, f"'{cmd}': missing CSV column {column}")
+                    value = entry
+                    for key in path:
+                        if value == "N/A":
+                            break
+                        self.assertIsInstance(value, dict, f"'{cmd}': invalid JSON path {path}")
+                        self.assertIn(key, value, f"'{cmd}': missing JSON path {path}")
+                        value = value[key]
+                    if isinstance(value, dict):
+                        self.assertIn("value", value, f"'{cmd}': invalid JSON value at {path}")
+                        value = value["value"]
+                    checked += 1
+                    compared += 1
+                    self.assertEqual(
+                        row[column],
+                        str(value),
+                        f"'{cmd}': gpu {row['gpu']} {column}: CSV and JSON differ",
+                    )
             persistent = mismatches if persistent is None else persistent & mismatches
             if not persistent:
                 break

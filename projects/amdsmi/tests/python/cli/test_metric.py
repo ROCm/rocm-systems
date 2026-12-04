@@ -13,11 +13,12 @@ class TestMetric(TestCliBase):
     def test_requested_metric_arguments(self) -> None:
         for option, section in (("-c", "clock"), ("-P", "pcie"), ("--voltage", "voltage")):
             with self.subTest(option=option):
-                cmd = f"amd-smi metric {option} --json"
-                rc, output, stderr = self.util.RunCmdSync(cmd)
-                self.assertEqual(rc, self.PASS, f"{cmd}: {stderr}")
-                entries = json.loads(output)["gpu_data"]
+                cmd = f"amd-smi metric {option} --gpu all"
+                entries, rows = self.assert_json_csv_consistent(cmd)
                 self.assertTrue(entries, cmd)
+                self.assert_gpu_ids([entry["gpu"] for entry in entries], f"{cmd} JSON")
+                self.assert_gpu_ids([row["gpu"] for row in rows], f"{cmd} CSV")
+                self.assertEqual(len(rows), len(entries), cmd)
                 for entry in entries:
                     self.assertIn(section, entry, cmd)
 

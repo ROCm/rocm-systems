@@ -5,6 +5,7 @@
 """CLI leaf test: firmware (and ucode) command."""
 
 import json
+from collections import Counter
 
 from common.common import amdsmi
 
@@ -12,6 +13,30 @@ from cli.base import TestCliBase
 
 
 class TestFirmware(TestCliBase):
+    def test_csv_firmware_versions(self) -> None:
+        for command in ("firmware", "ucode"):
+            with self.subTest(command=command):
+                base_cmd = f"amd-smi {command} --gpu all"
+                entries = self.run_json(f"{base_cmd} --json")
+                self.assert_gpu_ids([entry["gpu"] for entry in entries], f"{command} JSON")
+                self.assertEqual(len(entries), len(self.list_data))
+                supported = [
+                    entry for entry in entries if entry["fw_list"] != "N/A" and entry["fw_list"]
+                ]
+                if not supported:
+                    self.skipTest("No GPU firmware entries available")
+                expected = Counter(
+                    (int(entry["gpu"]), str(firmware["fw_id"]), str(firmware["fw_version"]))
+                    for entry in supported
+                    for firmware in entry["fw_list"]
+                )
+                if len(supported) != len(entries):
+                    gpu_ids = " ".join(str(entry["gpu"]) for entry in supported)
+                    base_cmd = f"amd-smi {command} --gpu {gpu_ids}"
+                rows = self.run_csv(f"{base_cmd} --csv")
+                actual = Counter((int(row["gpu"]), row["fw_id"], row["fw_version"]) for row in rows)
+                self.assertEqual(actual, expected, f"{command}: CSV firmware differs from JSON")
+
     def test_pldm_bundle(self) -> None:
         cmd = "amd-smi firmware --json"
         rc, output, stderr = self.util.RunCmdSync(cmd)

@@ -9,6 +9,7 @@ import io
 import json
 import os
 import tempfile
+from unittest import mock
 
 from cli.base import TestCliBase
 
@@ -23,16 +24,50 @@ NUMA_CSV_COLUMNS = {
 
 
 class TestStatic(TestCliBase):
+    def test_stable_csv_values(self):
+        entries = [{"gpu": 0, "vram": {"max_bandwidth": {"value": 100, "unit": "GB/s"}}}]
+        rows = [{"gpu": "0", "max_bandwidth": "200"}]
+        with mock.patch.object(self, "run_json", return_value={"gpu_data": entries}):
+            with mock.patch.object(self, "run_csv", return_value=rows):
+                with self.assertRaisesRegex(AssertionError, "max_bandwidth"):
+                    self.assert_json_csv_consistent(
+                        "amd-smi static --vram",
+                        stable_columns={"max_bandwidth": ("vram", "max_bandwidth")},
+                    )
+                rows[0]["max_bandwidth"] = "100"
+                self.assert_json_csv_consistent(
+                    "amd-smi static --vram",
+                    stable_columns={"max_bandwidth": ("vram", "max_bandwidth")},
+                )
+                del rows[0]["max_bandwidth"]
+                with self.assertRaisesRegex(AssertionError, "missing CSV column max_bandwidth"):
+                    self.assert_json_csv_consistent(
+                        "amd-smi static --vram",
+                        stable_columns={"max_bandwidth": ("vram", "max_bandwidth")},
+                    )
+                rows[0]["max_bandwidth"] = "N/A"
+                entries[0]["vram"] = "N/A"
+                self.assert_json_csv_consistent(
+                    "amd-smi static --vram",
+                    stable_columns={"max_bandwidth": ("vram", "max_bandwidth")},
+                )
+                entries[0]["vram"] = {"other": "N/A"}
+                with self.assertRaisesRegex(AssertionError, "missing JSON path"):
+                    self.assert_json_csv_consistent(
+                        "amd-smi static --vram",
+                        stable_columns={"max_bandwidth": ("vram", "max_bandwidth")},
+                    )
+
     def test_numa_json(self) -> None:
-        cmd = "amd-smi static --numa --json"
-        rc, output, stderr = self.util.RunCmdSync(cmd)
-        self.assertEqual(rc, self.PASS, f"{cmd}: {stderr}")
-        entries = json.loads(output)["gpu_data"]
+        cmd = "amd-smi static --numa --gpu all"
+        entries, rows = self.assert_json_csv_consistent(cmd, skip=NUMA_CSV_COLUMNS)
         self.assertEqual(
             {entry["gpu"] for entry in entries}, {entry["gpu"] for entry in self.list_data}
         )
+        self.assert_gpu_ids([row["gpu"] for row in rows], f"{cmd} CSV")
         for entry in entries:
             self.assertIn("numa", entry, cmd)
+        self._assert_numa_rows(entries, rows)
 
     def test_command(self):
         self.common.print_func_name("")
@@ -79,19 +114,14 @@ class TestStatic(TestCliBase):
         self._assert_numa_rows(json_entries, csv_rows)
 
     def test_vram_bandwidth_csv(self):
-        json_entries = self.run_json("amd-smi static --vram --gpu all --json")["gpu_data"]
-        csv_rows = self.run_csv("amd-smi static --vram --gpu all --csv")
+        json_entries, csv_rows = self.assert_json_csv_consistent(
+            "amd-smi static --vram --gpu all",
+            stable_columns={"max_bandwidth": ("vram", "max_bandwidth")},
+        )
         self.assert_gpu_ids([entry["gpu"] for entry in json_entries], "VRAM JSON")
         self.assert_gpu_ids([row["gpu"] for row in csv_rows], "VRAM CSV")
         self.assertEqual(len(json_entries), len(self.list_data))
         self.assertEqual(len(csv_rows), len(self.list_data))
-        json_by_gpu = {int(entry["gpu"]): entry for entry in json_entries}
-        for row in csv_rows:
-            gpu = int(row["gpu"])
-            bandwidth = json_by_gpu[gpu]["vram"]["max_bandwidth"]
-            if isinstance(bandwidth, dict):
-                bandwidth = bandwidth["value"]
-            self.assertEqual(row["max_bandwidth"], str(bandwidth), f"GPU {gpu} VRAM bandwidth")
 
     def test_csv_file(self):
         """`amd-smi static --csv --file` writes the same parseable table as stdout."""
