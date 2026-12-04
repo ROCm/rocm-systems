@@ -172,6 +172,11 @@ std::string Pattern(size_t n) {
   return bytes;
 }
 
+// An inline size whose request buffer cannot be allocated, to reach the out-of-memory arm of the
+// handshake. The libc seam does not cover ncclCalloc, which takes its malloc from a header included
+// before the seam, so the size is what makes the allocation fail.
+constexpr int64_t kUnallocatableInlineSize = int64_t{1} << 40;
+
 class NetSocketMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -899,17 +904,18 @@ class NetSocketConnectMicrotest : public NetSocketMicrotest {
   }
 
   void TearDown() override {
-    DiscardStagedComm();
+    ExpectStageReleased();
     NetSocketMicrotest::TearDown();
   }
 
-  // A completed connect hands its comm to the test; a failed one leaves it staged.
-  void DiscardStagedComm() {
-    ncclNetSocketComm* comm = handle_.stage.comm;
-    if (comm == nullptr || std::find(comms_.begin(), comms_.end(), comm) != comms_.end()) return;
-    free(comm->inlineData);
-    delete comm;
-    handle_.stage.comm = nullptr;
+  // Every Connect path that returns, including every failure, hands the comm to the caller or drops
+  // it. Nothing here frees a staged comm, so a path that stops cleaning up shows as a leak and a
+  // failed expectation rather than passing quietly.
+  void ExpectStageReleased() {
+    EXPECT_EQ(handle_.stage.state, ncclNetSocketCommStateStart);
+    EXPECT_EQ(handle_.stage.iteration, 0);
+    EXPECT_EQ(handle_.stage.sock, nullptr);
+    EXPECT_EQ(handle_.stage.comm, nullptr);
   }
 };
 
@@ -1059,7 +1065,7 @@ TEST_F(NetSocketConnectMicrotest, Connect_SocketStepFails_PropagatesError) {
     void* sendComm = this;
     EXPECT_EQ(Connect(&sendComm), ncclSystemError);
     EXPECT_EQ(sendComm, nullptr);
-    DiscardStagedComm();
+    ExpectStageReleased();
   }
   {
     MakeHandle(1, 1);
@@ -1067,24 +1073,30 @@ TEST_F(NetSocketConnectMicrotest, Connect_SocketStepFails_PropagatesError) {
     void* sendComm = this;
     EXPECT_EQ(Connect(&sendComm), ncclRemoteError);
     EXPECT_EQ(sendComm, nullptr);
-    DiscardStagedComm();
+    ExpectStageReleased();
   }
   {
     MakeHandle(1, 1);
     ScopedHook ready(g_ncclSocketReady, [](ncclSocket*, int*) { return ncclInvalidUsage; });
+    g_sock.closed.clear();  // each block below checks the sockets its own handshake opened
+    int fd = g_sock.nextFd;
     void* sendComm = this;
     EXPECT_EQ(Connect(&sendComm), ncclInvalidUsage);
     EXPECT_EQ(sendComm, nullptr);
-    DiscardStagedComm();
+    EXPECT_EQ(g_sock.closed, std::vector<int>{fd});
+    ExpectStageReleased();
   }
   {
     MakeHandle(1, 1);
+    g_sock.closed.clear();
     ScopedHook progress(g_ncclSocketProgress,
                         [](int, ncclSocket*, void*, int, int*, bool*) { return ncclInternalError; });
+    int fd = g_sock.nextFd;
     void* sendComm = this;
     EXPECT_EQ(Connect(&sendComm), ncclInternalError);
     EXPECT_EQ(sendComm, nullptr);
-    DiscardStagedComm();
+    EXPECT_EQ(g_sock.closed, std::vector<int>{fd});
+    ExpectStageReleased();
   }
 }
 
@@ -1142,6 +1154,21 @@ TEST_F(NetSocketConnectMicrotest, Connect_GetDeviceFails_ReturnsCudaErrorBeforeC
 
   EXPECT_EQ(sendComm, nullptr);
   EXPECT_EQ(init.calls, 0);
+  ExpectStageReleased();
+}
+
+// AICOMRCCL-3105
+TEST_F(NetSocketConnectMicrotest, Connect_InlineBufferAllocationFails_ClosesSocketsAndResetsStage) {
+  SetParam("SOCKET_INLINE", kUnallocatableInlineSize);
+  MakeHandle(1, 1);
+  int firstFd = g_sock.nextFd;
+  void* sendComm = this;
+
+  EXPECT_EQ(Connect(&sendComm), ncclSystemError);
+
+  EXPECT_EQ(sendComm, nullptr);
+  EXPECT_EQ(g_sock.closed, (std::vector<int>{firstFd + 1, firstFd}));
+  ExpectStageReleased();
 }
 
 class NetSocketAcceptMicrotest : public NetSocketMicrotest {
@@ -1153,11 +1180,15 @@ class NetSocketAcceptMicrotest : public NetSocketMicrotest {
     NetSocketMicrotest::TearDown();
   }
 
+  // Every Accept path that returns, including every failure, hands the comm to the caller or drops
+  // it. Nothing here frees a staged comm or socket, so a path that stops cleaning up shows as a
+  // leak and a failed expectation rather than passing quietly.
   void TearDownListenComm() {
     if (!lComm_) return;
-    free(lComm_->stage.sock);
-    if (lComm_->stage.comm) free(lComm_->stage.comm->inlineData);
-    delete lComm_->stage.comm;
+    EXPECT_EQ(lComm_->stage.state, ncclNetSocketCommStateStart);
+    EXPECT_EQ(lComm_->stage.iteration, 0);
+    EXPECT_EQ(lComm_->stage.sock, nullptr);
+    EXPECT_EQ(lComm_->stage.comm, nullptr);
     free(lComm_);
     lComm_ = nullptr;
   }
@@ -1355,6 +1386,15 @@ TEST_F(NetSocketAcceptMicrotest, Accept_DuplicateControlIndex_ClosesAllAndReturn
 TEST_F(NetSocketAcceptMicrotest, Accept_SocketStepFails_PropagatesError) {
   {
     MakeListenComm(1, 1);
+    ScopedHook init(g_ncclSocketInit, [](ncclSocket*, const ncclSocketAddress*, uint64_t, ncclSocketType,
+                                   volatile uint32_t*, int, int) { return ncclSystemError; });
+    void* recvComm = this;
+    EXPECT_EQ(Accept(&recvComm), ncclSystemError);
+    EXPECT_EQ(recvComm, nullptr);
+    TearDownListenComm();
+  }
+  {
+    MakeListenComm(1, 1);
     ScopedHook acceptHook(g_ncclSocketAccept, [](ncclSocket*, ncclSocket*, bool) { return ncclSystemError; });
     void* recvComm = this;
     EXPECT_EQ(Accept(&recvComm), ncclSystemError);
@@ -1364,18 +1404,24 @@ TEST_F(NetSocketAcceptMicrotest, Accept_SocketStepFails_PropagatesError) {
   {
     MakeListenComm(1, 1);
     ScopedHook ready(g_ncclSocketReady, [](ncclSocket*, int*) { return ncclRemoteError; });
+    g_sock.closed.clear();  // each block below checks the sockets its own handshake opened
+    int fd = g_sock.nextFd;
     void* recvComm = this;
     EXPECT_EQ(Accept(&recvComm), ncclRemoteError);
     EXPECT_EQ(recvComm, nullptr);
+    EXPECT_EQ(g_sock.closed, std::vector<int>{fd});
     TearDownListenComm();
   }
   {
     MakeListenComm(1, 1);
     ScopedHook progress(g_ncclSocketProgress,
                         [](int, ncclSocket*, void*, int, int*, bool*) { return ncclInternalError; });
+    g_sock.closed.clear();
+    int fd = g_sock.nextFd;
     void* recvComm = this;
     EXPECT_EQ(Accept(&recvComm), ncclInternalError);
     EXPECT_EQ(recvComm, nullptr);
+    EXPECT_EQ(g_sock.closed, std::vector<int>{fd});
   }
 }
 
@@ -1427,6 +1473,20 @@ TEST_F(NetSocketAcceptMicrotest, Accept_GetDeviceFails_ReturnsCudaErrorBeforeAcc
 
   EXPECT_EQ(recvComm, nullptr);
   EXPECT_EQ(acceptHook.calls, 0);
+}
+
+// AICOMRCCL-3105
+TEST_F(NetSocketAcceptMicrotest, Accept_InlineBufferAllocationFails_ClosesSocketsAndResetsStage) {
+  SetParam("SOCKET_INLINE", kUnallocatableInlineSize);
+  MakeListenComm(1, 1);
+  g_sock.acceptIndices = {0, 1};
+  int firstFd = g_sock.nextFd;
+  void* recvComm = this;
+
+  EXPECT_EQ(Accept(&recvComm), ncclSystemError);
+
+  EXPECT_EQ(recvComm, nullptr);
+  EXPECT_EQ(g_sock.closed, (std::vector<int>{firstFd + 1, firstFd}));
 }
 
 // AICOMRCCL-3105
