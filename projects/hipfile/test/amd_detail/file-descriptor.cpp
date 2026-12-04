@@ -10,7 +10,6 @@
 #include <cerrno>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include <memory>
 #include <syslog.h>
 #include <system_error>
 #include <utility>
