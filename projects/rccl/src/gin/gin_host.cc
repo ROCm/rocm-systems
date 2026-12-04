@@ -16,6 +16,7 @@
 #include "dev_runtime.h"
 #include "compiler.h"
 #include <cmath>
+#include <unistd.h>
 
 NCCL_PARAM(GinEnable, "GIN_ENABLE", 1);
 
@@ -721,16 +722,33 @@ ncclResult_t ncclGinHostFinalize(struct ncclComm* comm) {
   return ret;
 }
 
-ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
-                             void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
-                             ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
-                             uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS],
-                             int winFlags, bool multiSegment, int memType) {
+static ncclResult_t ginRegister(struct ncclComm* comm, void* address, size_t size,
+                                void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                                ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                                uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                                int winFlags, bool multiSegment, int memType, bool walkSegments) {
   struct ncclGinState* ginState = &comm->ginState;
   int mrFlags = (winFlags & NCCL_WIN_STRICT_ORDERING) ? NCCL_NET_MR_FLAG_FORCE_SO : 0;
+  // RCCL: a host segment registers with its owner's fd published by VA; an imported handle cannot export one here.
+  // The lookup returns a dup, closed on every return below.
+  uint64_t hostFdOffset = 0;
+  int hostFd = rcclHostSegmentFdLookup((uintptr_t)address, size, &hostFdOffset);
+  // RCCL: an imported host segment cannot register by VA, so a failed dup is an error rather than "no owner fd".
+  if (hostFd == RCCL_HOST_SEGMENT_FD_DUP_FAILED) return ncclSystemError;
+  struct HostFdCloser {
+    int fd;
+    ~HostFdCloser() {
+      if (fd >= 0) (void)close(fd);
+    }
+  } hostFdCloser{hostFd};
   for (int backendIdx = 0; backendIdx < ginState->numActiveBackends; backendIdx++) {
     struct ncclGinBackendState* backend = &ginState->backends[backendIdx];
     if (backend->closed) continue;
+    // RCCL: fd -1 asks the GIN proxy's per-segment RMA backend to walk the segments (see transport/rccl_mseg.h);
+    // other GIN backends keep the plain registration.
+    bool walk = walkSegments && (backend->ginType == NCCL_GIN_TYPE_PROXY);
+    int dmabufFd = walk ? -1 : hostFd;
+    uint64_t dmabufOffset = walk ? 0 : hostFdOffset;
     if (multiSegment) {
       // Multi-segment GIN registration requires DMABUF support on all GIN connections
       for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
@@ -746,8 +764,13 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
     ginWinGenerations[backendIdx] = backend->connectGeneration;
     for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
       int slot = backendIdx * NCCL_GIN_MAX_CONNECTIONS + commIdx;
-      NCCLCHECK(backend->ncclGin->regMrSym(backend->ginComms[commIdx], address, size, memType, mrFlags,
-                                           &ginHostWins[slot], &ginDevWins[slot]));
+      if ((walk || dmabufFd >= 0) && backend->ncclGin->regMrSymDmaBuf != nullptr) {
+        NCCLCHECK(backend->ncclGin->regMrSymDmaBuf(backend->ginComms[commIdx], address, size, memType, dmabufOffset,
+                                                   dmabufFd, mrFlags, &ginHostWins[slot], &ginDevWins[slot]));
+      } else {
+        NCCLCHECK(backend->ncclGin->regMrSym(backend->ginComms[commIdx], address, size, memType, mrFlags,
+                                             &ginHostWins[slot], &ginDevWins[slot]));
+      }
       if (ginHostWins[slot] == NULL) {
         WARN("rank %d - GIN Symmetric register failed: buff %p, size %ld", comm->rank, address, size);
         return ncclSystemError;
@@ -755,6 +778,24 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
     }
   }
   return ncclSuccess;
+}
+
+ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
+                             void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                             ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                             uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                             int winFlags, bool multiSegment, int memType) {
+  return ginRegister(comm, address, size, ginHostWins, ginDevWins, ginWinGenerations, winFlags, multiSegment, memType,
+                     false);
+}
+
+ncclResult_t rcclGinRegisterMultiSeg(
+  struct ncclComm* comm, void* address, size_t size,
+  void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags, int memType) {
+  return ginRegister(comm, address, size, ginHostWins, ginDevWins, ginWinGenerations, winFlags, true, memType,
+                     comm->rcclMultiSegRma);
 }
 
 ncclResult_t ncclGinDeregister(struct ncclComm* comm,

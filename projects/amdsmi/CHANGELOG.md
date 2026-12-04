@@ -82,6 +82,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Changed
 
+- **The `amdsmi` Python wheel now uses standard SPDX license metadata**.  
+  - `pip show amdsmi` reports `License-Expression: MIT`; building the wheel from source now needs setuptools 77 or later (Python 3.9 or later).
+
 - **`amd-smi` now shows the driver package build in the amdgpu version**.  
   - ``amd-smi``, ``amd-smi version`` and ``amd-smi static --driver`` show the version as ``6.19.14.31400000-2370381`` and name the package. Scripts that match the version exactly now see the ``-<build>`` suffix, and the output gains new keys: ``amdgpu_package`` in ``amd-smi version``, ``package`` in ``amd-smi static --driver`` (also a CSV column after ``os_kernel_version``, so the columns that follow it in a combined ``amd-smi static`` CSV move by one), and five fields in the ``amdgpu version`` object of ``amd-smi default --json``.
 

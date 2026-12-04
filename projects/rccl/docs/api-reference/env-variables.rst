@@ -500,7 +500,7 @@ collected in the following table.
       - | Total bytes
         | Default: ``8388608`` (8 MiB). This is also a hard upper limit, so
           larger values are clamped to it and only lower values change
-          behavior.
+          behavior. A negative value disables the direct algorithm.
         | Leave unset or set to ``8388608`` to use the default.
 
     * - | ``RCCL_HIERARCHICAL_ALLGATHER_MIN_BYTES_PER_RANK``
@@ -934,6 +934,18 @@ in the following table.
         | Values ``<= 0`` other than ``NCCL_CONFIG_UNDEF_INT`` set through
         | ``ncclConfig_t`` are rejected with ``ncclInvalidArgument`` at
         | communicator initialization.
+
+    * - | ``RCCL_P2P_SHIFT_SIZE``
+        | Controls how transfer parts are assigned to P2P channels for
+          communicators with more than two nodes. It does not affect channel
+          mapping on one or two nodes.
+      - | Integer shift (default: ``-1``, which selects bit reversal).
+        | A nonnegative shift must be less than ``log2(P2P channel count)``
+          and leave at least one distinct channel per part:
+          ``(P2P channel count >> shift) >= parts per peer``.
+        | Negative or invalid values fall back to ``-1``. For more than two
+          nodes, an in-range shift that leaves too few channels also logs
+          an informational message.
 
     * - | ``RCCL_BCM_LINKS_PATH``
         | Fallback directory for Broadcom PEX inter-switch link topology.
@@ -1815,6 +1827,14 @@ threshold table introduced for gfx1250.
       - | ``-1``: Resolved from the per-arch table at runtime (default).
         | ``0``: Use the batched kernel at every size.
         | ``N`` (bytes): Use the peer-parallel kernel up to ``N``, overriding the table.
+
+    * - | ``RCCL_DDA_AR_TREE_KERNEL_COPY_MAX_BYTES``
+        | Largest single-node DDA IPC ``ncclAllReduce`` message in bytes on the tree
+          path (above 256 KiB) whose kernel copies the send buffer into the DDA
+          scratch itself. Larger tree messages copy it before the kernel launch.
+      - | ``-1``: Resolved from the per-arch table at runtime (default; 4 MiB on gfx942 and gfx950).
+        | ``0``: Copy before the launch at every tree size.
+        | ``N`` (bytes): Copy in the kernel up to ``N``, overriding the table.
 
     * - | ``RCCL_DDA_BC_MAX_BLOCKS``
         | Lowers the per-rank block budget of the DDA Broadcast kernels. The

@@ -3,6 +3,7 @@
 
 #include "rocjitsu/vm/soc.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/stats/execution_statistics.h"
 #include "util/result.h"
 
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
@@ -49,6 +50,50 @@ SoC::SoC(std::string name, amdgpu::GpuMemory *memory, rocjitsu::IsaFamily arch)
 
 SoC::~SoC() { release_vm_resources(); }
 
+void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
+  if (session == statistics_ && gpu_index == statistics_gpu_index_)
+    return;
+  if (execution_statistics_) {
+    execution_statistics_->onShutdown();
+    [[maybe_unused]] const bool removed = plugin_group_->remove(execution_statistics_);
+    assert(removed && "the installed statistics adapter must belong to its plugin group");
+    execution_statistics_ = nullptr;
+  }
+  statistics_ = std::move(session);
+  statistics_gpu_index_ = gpu_index;
+  if (statistics_)
+    statistics_->value.register_gpu(gpu_index);
+  const auto scope = [&](std::string path) {
+    return statistics_ ? statistics_->value.scope(std::move(path), gpu_index) : nullptr;
+  };
+  for (amdgpu::Xcd *xcd : xcds_)
+    if (amdgpu::L2Cache *cache = xcd->l2_cache())
+      cache->set_statistics(scope(cache->full_path()));
+  for (amdgpu::ComputeUnitCore *cu : all_cus()) {
+    cu->set_statistics(scope(cu->full_path()));
+    cu->l1_scalar().set_statistics(scope(cu->full_path() + ".l1_scalar"));
+    cu->l1_vector().set_statistics(scope(cu->full_path() + ".l1_vector"));
+  }
+  // Republish the retained user group even when removal made statistics disabled.
+  std::shared_ptr<ExecutionPluginGroup> group = std::move(plugin_group_);
+  set_plugin_group(std::move(group));
+}
+
+void SoC::mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id,
+                                                std::optional<uint32_t> queue_id) {
+  if (!statistics_)
+    return;
+  if (sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id))
+    statistics_->value.mark_incomplete();
+  for_each_cp([&](amdgpu::CommandProcessor *cp) {
+    if (cp->has_pending_statistics_work(process_id, queue_id))
+      statistics_->value.mark_incomplete();
+  });
+  for (const amdgpu::ComputeUnitCore *cu : all_cus())
+    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs())
+      statistics_->value.mark_incomplete();
+}
+
 void SoC::release_vm_resources() {
   if (vm_resources_released_) {
     return;
@@ -62,6 +107,10 @@ void SoC::release_vm_resources() {
   queue_registry_.close_all();
   for_each_cp([](amdgpu::CommandProcessor *cp) { cp->shutdown(); });
   sdma_queue_scheduler_.shutdown();
+  for (amdgpu::ComputeUnitCore *cu : all_cus())
+    cu->finish_statistics();
+  if (execution_statistics_)
+    execution_statistics_->onShutdown();
 }
 
 util::Result SoC::add_xcd(amdgpu::Xcd *xcd, util::DiagnosticEmitter emit_error) {
@@ -83,6 +132,7 @@ util::Result SoC::add_xcd(amdgpu::Xcd *xcd, util::DiagnosticEmitter emit_error) 
   // standalone default store. The XCD's CUs are already attached by this point.
   [[maybe_unused]] const util::Result wired = xcd->adopt_gws_store(gws_device_);
   assert(wired.succeeded() && "XCDs must accept the SoC's GWS store before execution");
+  xcd->set_xcc_id(static_cast<uint32_t>(xcds_.size()));
   xcds_.push_back(xcd);
   return util::Result::success();
 }
@@ -242,6 +292,7 @@ util::Result SoC::configure(const Config &config, util::DiagnosticEmitter emit_e
       }
       xcd_ptr->l2_cache()->set_legacy_maintenance_vm(&gpu_vm_);
       xcd_ptr->l2_cache()->set_gpu_vm(&gpu_vm_);
+      xcd_ptr->set_xcc_id(i);
       xcds_.push_back(xcd_ptr.get());
       add_child(std::move(xcd_ptr));
     }
@@ -257,6 +308,7 @@ util::Result SoC::configure(const Config &config, util::DiagnosticEmitter emit_e
       }
       xcd_ptr->l2_cache()->set_legacy_maintenance_vm(&gpu_vm_);
       xcd_ptr->l2_cache()->set_gpu_vm(&gpu_vm_);
+      xcd_ptr->set_xcc_id(i);
       xcds_.push_back(xcd_ptr.get());
       add_child(std::move(xcd_ptr));
     }
@@ -306,6 +358,24 @@ std::optional<amdgpu::ComputeQueueBindingPlan> SoC::make_pm4(uint32_t /*queue_or
 }
 
 void SoC::set_plugin_group(std::shared_ptr<ExecutionPluginGroup> plugin_group) {
+  if (plugin_group && plugin_group == plugin_group_ && (!statistics_ || execution_statistics_))
+    return;
+  ExecutionStatistics *incoming_statistics = nullptr;
+  if (statistics_ && ExecutionStatistics::requested(statistics_->value)) {
+    // Admission is a pre-run operation. Never append to the shared empty singleton.
+    if (!plugin_group || plugin_group == ExecutionPluginGroup::empty_group())
+      plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    auto adapter = std::make_unique<ExecutionStatistics>(statistics_, statistics_gpu_index_);
+    incoming_statistics = adapter.get();
+    if (!plugin_group->add(std::move(adapter))) {
+      incoming_statistics = nullptr;
+      statistics_->value.mark_incomplete();
+      util::Logger::warn("statistics adapter rejected: reserved plugin name rocjitsu_statistics");
+    }
+  }
+  if (execution_statistics_)
+    execution_statistics_->onShutdown();
+  execution_statistics_ = incoming_statistics;
   plugin_group_ = plugin_group ? plugin_group : ExecutionPluginGroup::empty_group();
   for (auto *xcd : xcds_) {
     xcd->set_plugin_group(plugin_group_);
