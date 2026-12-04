@@ -326,11 +326,11 @@ protected:
 
     // The entry point a production client calls. On failure production destroys
     // the partial context itself, so ctx_ is only adopted on success.
-    ncclResult_t CreateCtx() {
+    ncclResult_t CreateCtx(int rankStride = 1) {
         void* out = nullptr;
         const int destroysBefore = rmaNet_.destroyCtxCalls;
         ncclResult_t res =
-            ncclRmaProxyCreateContext(comm_.get(), &rmaNet_.collH, /*rankStride=*/1, props_, 0, &out);
+            ncclRmaProxyCreateContext(comm_.get(), &rmaNet_.collH, rankStride, props_, 0, &out);
         if (res == ncclSuccess) {
             ctx_ = static_cast<ncclRmaProxyCtx*>(out);
             // A successful create must not have torn the context back down.
@@ -663,11 +663,7 @@ protected:
         comm_->rank                = rank;
         comm_->rmaBaseStride       = 2;
         comm_->rmaBaseStride_rcp32 = idivRcp32(2u);
-        void* out                  = nullptr;
-        ncclResult_t res =
-            ncclRmaProxyCreateContext(comm_.get(), &rmaNet_.collH, rankStride, props_, 0, &out);
-        ctx_ = static_cast<ncclRmaProxyCtx*>(out);
-        return res;
+        return CreateCtx(rankStride);
     }
 };
 
