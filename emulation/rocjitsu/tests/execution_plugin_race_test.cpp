@@ -15658,6 +15658,21 @@ TEST(RaceDetectorPluginTest, DecodedDirectLdsLoadsDetectConflictingWaveStores) {
 // the report without the line: the barrier is not what it relied on. Nothing
 // else is reported: with no conflicting access there is no race.
 
+/// Logs warnings while it lives, whatever level the environment selected, and
+/// restores that level afterwards.
+class WarnLogLevel {
+public:
+  WarnLogLevel() : previous_(util::Logger::runtime_level()) {
+    util::Logger::set_runtime_level(util::Logger::Level::WARN);
+  }
+  ~WarnLogLevel() { util::Logger::set_runtime_level(previous_); }
+  WarnLogLevel(const WarnLogLevel &) = delete;
+  WarnLogLevel &operator=(const WarnLogLevel &) = delete;
+
+private:
+  util::Logger::Level previous_;
+};
+
 /// Whether `text` contains `part`.
 bool contains(std::string_view text, std::string_view part) {
   return text.find(part) != std::string_view::npos;
@@ -16062,6 +16077,7 @@ TEST_F(BarrierRaceReportTest, RaceAfterATrapBarrierSignalNamesNoBarrier) {
 // Wave 1 passes every one of the barriers. The plugin warns about the first
 // such signal, and only the first.
 TEST_F(BarrierRaceReportTest, SignalWithoutABarrierInstructionNamesNoBarrier) {
+  const WarnLogLevel warnings_logged;
   testing::internal::CaptureStderr();
   uint64_t generation = 0;
   // Wave 0 signals the next round with whatever it issued last; wave 1
@@ -16102,6 +16118,7 @@ TEST_F(BarrierRaceReportTest, SignalWithoutABarrierInstructionNamesNoBarrier) {
 
 // A signal from a signalling instruction is not warned about.
 TEST_F(BarrierRaceReportTest, SignalFromABarrierInstructionIsNotWarnedAbout) {
+  const WarnLogLevel warnings_logged;
   testing::internal::CaptureStderr();
   ds_write_at(0, kSlot0);
   pass_barrier();
