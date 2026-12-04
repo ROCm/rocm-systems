@@ -1061,6 +1061,21 @@ struct ProcStat {
   char state = 0;
 };
 
+std::optional<ProcStat> parse_proc_stat(pid_t pid, std::string_view stat_line) {
+  const size_t command_end = stat_line.rfind(')');
+  if (command_end == std::string::npos || command_end + 4 >= stat_line.size())
+    return std::nullopt;
+
+  ProcStat stat;
+  stat.pid = pid;
+  stat.state = stat_line[command_end + 2];
+  std::istringstream fields{std::string(stat_line.substr(command_end + 4))};
+  fields >> stat.ppid >> stat.pgid;
+  if (!fields)
+    return std::nullopt;
+  return stat;
+}
+
 void report_process_grid_rank_failure(const ProcessGridRank &rank, int status) {
   if (WIFEXITED(status)) {
     std::cerr << std::format("rocjitsu: process-grid rank {} exited with status {}\n",
@@ -1085,6 +1100,15 @@ bool process_group_exists(pid_t pgid) {
   return errno != ESRCH;
 }
 
+std::optional<ProcStat> read_proc_stat(pid_t pid) {
+  std::ifstream stat_file(std::format("/proc/{}/stat", pid));
+  std::string stat_line;
+  if (!std::getline(stat_file, stat_line))
+    return std::nullopt;
+
+  return parse_proc_stat(pid, stat_line);
+}
+
 std::optional<ProcStat> read_proc_stat(const std::filesystem::directory_entry &entry) {
   const std::string name = entry.path().filename().string();
   if (name.empty() ||
@@ -1096,23 +1120,7 @@ std::optional<ProcStat> read_proc_stat(const std::filesystem::directory_entry &e
   if (ec != std::errc() || end != name.data() + name.size())
     return std::nullopt;
 
-  std::ifstream stat_file(entry.path() / "stat");
-  std::string stat_line;
-  if (!std::getline(stat_file, stat_line))
-    return std::nullopt;
-
-  const size_t command_end = stat_line.rfind(')');
-  if (command_end == std::string::npos || command_end + 4 >= stat_line.size())
-    return std::nullopt;
-
-  ProcStat stat;
-  stat.pid = pid;
-  stat.state = stat_line[command_end + 2];
-  std::istringstream fields(stat_line.substr(command_end + 4));
-  fields >> stat.ppid >> stat.pgid;
-  if (!fields)
-    return std::nullopt;
-  return stat;
+  return read_proc_stat(pid);
 }
 
 std::optional<uint32_t> parse_process_grid_rank(std::string_view text) {
@@ -1193,6 +1201,41 @@ void refresh_process_grid_groups(std::vector<ProcessGridRank> &ranks) {
   }
 }
 
+bool refresh_adopted_process_grid_child(AdoptedProcessGridChild &child) {
+  if (!child.running)
+    return false;
+
+  const std::optional<ProcStat> stat = read_proc_stat(child.pid);
+  if (!stat) {
+    child.running = false;
+    return false;
+  }
+
+  child.pgid = stat->pgid;
+  return true;
+}
+
+std::vector<pid_t> collect_direct_children(pid_t parent_pid) {
+  std::vector<pid_t> children;
+  std::error_code ec;
+  const std::filesystem::directory_options options =
+      std::filesystem::directory_options::skip_permission_denied;
+  std::filesystem::directory_iterator it("/proc", options, ec);
+  if (ec)
+    return children;
+
+  const std::filesystem::directory_iterator end;
+  for (; it != end; it.increment(ec)) {
+    if (ec)
+      return children;
+
+    const std::optional<ProcStat> stat = read_proc_stat(*it);
+    if (stat && stat->ppid == parent_pid)
+      children.push_back(stat->pid);
+  }
+  return children;
+}
+
 bool process_grid_has_live_work(const std::vector<ProcessGridRank> &ranks,
                                 const std::vector<AdoptedProcessGridChild> &adopted_children) {
   return std::ranges::any_of(ranks,
@@ -1225,6 +1268,8 @@ void begin_process_grid_rank_cleanup(ProcessGridRank &rank, int signal) {
 
 void signal_adopted_process_grid_child(AdoptedProcessGridChild &child, int signal) {
   if (!child.running)
+    return;
+  if (!refresh_adopted_process_grid_child(child))
     return;
 
   const pid_t launcher_pgid = getpgrp();
@@ -1274,6 +1319,8 @@ void begin_process_grid_termination(std::vector<ProcessGridRank> &ranks,
 
   const pid_t launcher_pgid = getpgrp();
   for (AdoptedProcessGridChild &child : adopted_children) {
+    if (!refresh_adopted_process_grid_child(child))
+      continue;
     const bool already_signaled = group_was_signaled(child.pgid);
     begin_adopted_process_grid_child_cleanup_at(child, signal, started_at, already_signaled);
     if (!already_signaled && child.pgid > 0 && child.pgid != launcher_pgid)
@@ -1299,7 +1346,8 @@ ProcessGridRank *find_adopted_process_grid_child_owner(std::vector<ProcessGridRa
 }
 
 void adopt_process_grid_children(const std::vector<ProcessGridRank> &ranks,
-                                 std::vector<AdoptedProcessGridChild> &adopted_children) {
+                                 std::vector<AdoptedProcessGridChild> &adopted_children,
+                                 const std::vector<pid_t> &excluded_children) {
   std::error_code ec;
   const std::filesystem::directory_options options =
       std::filesystem::directory_options::skip_permission_denied;
@@ -1315,6 +1363,8 @@ void adopt_process_grid_children(const std::vector<ProcessGridRank> &ranks,
 
     const std::optional<ProcStat> stat = read_proc_stat(*it);
     if (!stat || stat->ppid != launcher_pid)
+      continue;
+    if (std::ranges::find(excluded_children, stat->pid) != excluded_children.end())
       continue;
     if (std::ranges::any_of(ranks, [&](const ProcessGridRank &rank) {
           return rank.leader_running && rank.pid == stat->pid;
@@ -1346,6 +1396,8 @@ void start_adopted_process_grid_child_cleanup(
   const auto now = std::chrono::steady_clock::now();
   for (AdoptedProcessGridChild &child : adopted_children) {
     if (!child.running || child.cleanup_started)
+      continue;
+    if (!refresh_adopted_process_grid_child(child))
       continue;
 
     ProcessGridRank *owner = find_adopted_process_grid_child_owner(ranks, child);
@@ -1446,7 +1498,8 @@ bool reap_process_grid_children(std::vector<ProcessGridRank> &ranks,
 }
 
 int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &shutdown_signals,
-                          int initial_exit_code = 0, int initial_shutdown_signal = 0) {
+                          const std::vector<pid_t> &excluded_children, int initial_exit_code = 0,
+                          int initial_shutdown_signal = 0) {
   int exit_code = initial_exit_code;
   bool terminating = false;
   int termination_signal = SIGTERM;
@@ -1470,7 +1523,7 @@ int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &sh
       begin_termination(SIGTERM);
 
     start_finished_rank_cleanup(ranks);
-    adopt_process_grid_children(ranks, adopted_children);
+    adopt_process_grid_children(ranks, adopted_children, excluded_children);
     start_adopted_process_grid_child_cleanup(ranks, adopted_children, terminating,
                                              termination_signal, termination_started_at);
     refresh_process_grid_groups(ranks);
@@ -1589,6 +1642,7 @@ int launch_process_grid(char *const app_argv[], rocjitsu::launcher::LaunchEnviro
   };
 
   const pid_t launcher_pid = getpid();
+  const std::vector<pid_t> inherited_children = collect_direct_children(launcher_pid);
   const bool inherit_stdin = grid.world_size() == 1 && !isatty(STDIN_FILENO);
   std::vector<ProcessGridRank> children;
   std::vector<AdoptedProcessGridChild> adopted_children;
@@ -1599,8 +1653,8 @@ int launch_process_grid(char *const app_argv[], rocjitsu::launcher::LaunchEnviro
       pid_t child = fork();
       if (child < 0) {
         std::cerr << std::format("rocjitsu: fork failed: {}\n", strerror(errno));
-        const int exit_code =
-            wait_for_process_grid(std::move(children), shutdown_signals, 1, SIGTERM);
+        const int exit_code = wait_for_process_grid(std::move(children), shutdown_signals,
+                                                    inherited_children, 1, SIGTERM);
         restore_launcher_state();
         return exit_code;
       }
@@ -1632,8 +1686,8 @@ int launch_process_grid(char *const app_argv[], rocjitsu::launcher::LaunchEnviro
             ProcessGridRank{.pid = child,
                             .pgid = child,
                             .global_rank = node_rank * grid.nproc_per_node + local_rank});
-        const int exit_code =
-            wait_for_process_grid(std::move(children), shutdown_signals, 1, SIGTERM);
+        const int exit_code = wait_for_process_grid(std::move(children), shutdown_signals,
+                                                    inherited_children, 1, SIGTERM);
         restore_launcher_state();
         return exit_code;
       }
@@ -1647,8 +1701,8 @@ int launch_process_grid(char *const app_argv[], rocjitsu::launcher::LaunchEnviro
       if (pending_signal == SIGCHLD) {
         int exit_code = 0;
         if (reap_process_grid_children(children, adopted_children, exit_code)) {
-          exit_code =
-              wait_for_process_grid(std::move(children), shutdown_signals, exit_code, SIGTERM);
+          exit_code = wait_for_process_grid(std::move(children), shutdown_signals,
+                                            inherited_children, exit_code, SIGTERM);
           restore_launcher_state();
           return exit_code;
         }
@@ -1657,21 +1711,23 @@ int launch_process_grid(char *const app_argv[], rocjitsu::launcher::LaunchEnviro
         continue;
       }
       if (pending_signal == SIGINT || pending_signal == SIGTERM) {
-        const int exit_code = wait_for_process_grid(std::move(children), shutdown_signals,
-                                                    128 + pending_signal, pending_signal);
+        const int exit_code =
+            wait_for_process_grid(std::move(children), shutdown_signals, inherited_children,
+                                  128 + pending_signal, pending_signal);
         restore_launcher_state();
         return exit_code;
       }
       if (pending_signal < 0 && errno != EAGAIN && errno != EINTR) {
         std::cerr << std::format("rocjitsu: sigtimedwait failed: {}\n", strerror(errno));
-        const int exit_code =
-            wait_for_process_grid(std::move(children), shutdown_signals, 1, SIGTERM);
+        const int exit_code = wait_for_process_grid(std::move(children), shutdown_signals,
+                                                    inherited_children, 1, SIGTERM);
         restore_launcher_state();
         return exit_code;
       }
     }
   }
-  const int exit_code = wait_for_process_grid(std::move(children), shutdown_signals);
+  const int exit_code =
+      wait_for_process_grid(std::move(children), shutdown_signals, inherited_children);
   restore_launcher_state();
   return exit_code;
 }

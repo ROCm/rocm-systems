@@ -10,6 +10,9 @@ endif()
 if(NOT DEFINED TEST_OUTPUT_DIR)
     message(FATAL_ERROR "TEST_OUTPUT_DIR is required")
 endif()
+if(NOT DEFINED PYTHON_EXECUTABLE)
+    message(FATAL_ERROR "PYTHON_EXECUTABLE is required")
+endif()
 if(NOT DEFINED TEST_NPROC_FLAG)
     set(TEST_NPROC_FLAG "--nproc-per-node")
 endif()
@@ -130,5 +133,116 @@ if(NOT _stdin_result EQUAL 0 OR NOT _stdin_stdout STREQUAL "grid-input\n")
     message(
         FATAL_ERROR
         "one-rank process-grid stdin failed with ${_stdin_result}\nstdout:\n${_stdin_stdout}\nstderr:\n${_stdin_stderr}"
+    )
+endif()
+
+set(_inherited_dir "${TEST_OUTPUT_DIR}/inherited-child")
+file(MAKE_DIRECTORY "${_inherited_dir}")
+set(_inherited_worker_script "${_inherited_dir}/gzip_worker.py")
+file(
+    WRITE "${_inherited_worker_script}"
+    [=[
+import gzip
+import sys
+
+with gzip.open(sys.argv[1], "wb") as output:
+    output.write(sys.stdin.buffer.read())
+]=]
+)
+set(_inherited_driver_script "${_inherited_dir}/driver.py")
+file(
+    WRITE "${_inherited_driver_script}"
+    [=[
+import os
+import sys
+
+read_fd, write_fd = os.pipe()
+child = os.fork()
+if child == 0:
+    os.close(write_fd)
+    os.dup2(read_fd, 0)
+    os.close(read_fd)
+    os.execvpe(
+        os.environ["PYTHON_EXECUTABLE"],
+        [
+            os.environ["PYTHON_EXECUTABLE"],
+            os.environ["RJ_GZIP_WORKER"],
+            os.environ["RJ_GZIP_OUTPUT"],
+        ],
+        os.environ,
+    )
+
+os.close(read_fd)
+os.dup2(write_fd, 1)
+os.close(write_fd)
+os.execvpe(
+    os.environ["RJ_EXECUTABLE"],
+    [
+        os.environ["RJ_EXECUTABLE"],
+        "--profile",
+        "mi350x",
+        "--num-nodes",
+        "1",
+        os.environ["RJ_NPROC_FLAG"],
+        "2",
+        "--",
+        "/bin/echo",
+        "data",
+    ],
+    os.environ,
+)
+]=]
+)
+
+set(_inherited_output "${_inherited_dir}/out.gz")
+execute_process(
+    COMMAND
+        "${CMAKE_COMMAND}" -E env
+        "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/inherited-child"
+        "PYTHON_EXECUTABLE=${PYTHON_EXECUTABLE}"
+        "RJ_EXECUTABLE=${TEST_EXECUTABLE}" "RJ_NPROC_FLAG=${TEST_NPROC_FLAG}"
+        "RJ_GZIP_WORKER=${_inherited_worker_script}"
+        "RJ_GZIP_OUTPUT=${_inherited_output}" "${PYTHON_EXECUTABLE}"
+        "${_inherited_driver_script}"
+    RESULT_VARIABLE _inherited_result
+    OUTPUT_VARIABLE _inherited_stdout
+    ERROR_VARIABLE _inherited_stderr
+    TIMEOUT 15
+)
+if(NOT _inherited_result EQUAL 0)
+    message(
+        FATAL_ERROR
+        "process-grid inherited-child launch failed with ${_inherited_result}\nstdout:\n${_inherited_stdout}\nstderr:\n${_inherited_stderr}"
+    )
+endif()
+
+set(_inherited_gzip_result 1)
+set(_inherited_gzip_stdout "")
+set(_inherited_gzip_stderr "")
+foreach(_attempt RANGE 0 50)
+    execute_process(
+        COMMAND
+            "${PYTHON_EXECUTABLE}" -c
+            "import gzip, sys; sys.stdout.write(gzip.open(sys.argv[1], 'rb').read().decode())"
+            "${_inherited_output}"
+        RESULT_VARIABLE _inherited_gzip_result
+        OUTPUT_VARIABLE _inherited_gzip_stdout
+        ERROR_VARIABLE _inherited_gzip_stderr
+    )
+    if(_inherited_gzip_result EQUAL 0)
+        break()
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.1)
+endforeach()
+if(NOT _inherited_gzip_result EQUAL 0)
+    message(
+        FATAL_ERROR
+        "inherited stdout worker did not write a gzip stream\nstderr:\n${_inherited_gzip_stderr}"
+    )
+endif()
+if(NOT _inherited_gzip_stdout STREQUAL "data\ndata\n")
+    message(
+        FATAL_ERROR
+        "inherited stdout worker wrote '${_inherited_gzip_stdout}', expected two rank lines"
     )
 endif()
