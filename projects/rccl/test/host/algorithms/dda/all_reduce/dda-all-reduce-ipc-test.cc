@@ -499,12 +499,23 @@ TEST_F(DdaAllReduceIpcDispatchTest, LaunchErrorIsReported) {
 // ncclAllReduceDdaIpcBlocks
 // ---------------------------------------------------------------------------
 
-// The 24-block cap is spelled out rather than read from DDA_IPC_MAXBLOCKS, so a changed cap fails here.
-TEST(DdaAllReduceIpcBlocksTest, GridFollowsElementSizeAndIsCappedAt24Blocks) {
+// The 48-block cap is spelled out rather than read from DDA_IPC_AR_MAXBLOCKS, so a changed cap fails here.
+TEST(DdaAllReduceIpcBlocksTest, GridFollowsElementSizeAndIsCappedAt48Blocks) {
   EXPECT_EQ(1u, ncclAllReduceDdaIpcBlocks(nullptr, 16, ncclFloat32));
   EXPECT_EQ(2u, ncclAllReduceDdaIpcBlocks(nullptr, 4096, ncclFloat32));
   EXPECT_EQ(1u, ncclAllReduceDdaIpcBlocks(nullptr, 4096, ncclBfloat16));
-  EXPECT_EQ(24u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 20, ncclFloat32));
+  EXPECT_EQ(32u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold, ncclFloat32)) << "largest flat";
+  EXPECT_EQ(48u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 20, ncclFloat32)) << "4 MiB tree: 64 by slice, capped";
+}
+
+// The tree kernel strides one rank's count/kDdaNranks slice, so its grid is sized on the slice, not the message.
+TEST(DdaAllReduceIpcBlocksTest, TreeGridIsSizedOnThePerRankSlice) {
+  EXPECT_EQ(5u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold + 4 * kDdaNranks, ncclFloat32))
+      << "smallest tree: 32 by message";
+  EXPECT_EQ(8u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 18, ncclBfloat16)) << "512 KiB bf16";
+  EXPECT_EQ(32u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 20, ncclBfloat16)) << "2 MiB bf16";
+  EXPECT_EQ(33u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold + 4, ncclFloat32))
+      << "not divisible by the ranks: flat, sized on the whole message";
 }
 
 }  // namespace

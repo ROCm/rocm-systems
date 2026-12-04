@@ -29,6 +29,7 @@
 
 namespace {
 bool g_ipcBarrierFails = false;
+int g_ipcBarrierNBlocks = 0;
 }  // namespace
 
 // The real handler and barrier open HIP IPC handles; these hand back this rank's own pointers.
@@ -53,8 +54,9 @@ ncclResult_t ncclIpcMemHandler::getPeerDeviceMemPtr(int, void** outPeerPtr) cons
 }
 
 namespace dda::common {
-std::pair<std::unique_ptr<IpcGpuBarrierResources>, IpcGpuBarrier> IpcGpuBarrier::mallocAndInit(int, int, int, void*,
-                                                                                              DdaKernelParams) {
+std::pair<std::unique_ptr<IpcGpuBarrierResources>, IpcGpuBarrier> IpcGpuBarrier::mallocAndInit(int, int nBlocks, int,
+                                                                                              void*, DdaKernelParams) {
+  g_ipcBarrierNBlocks = nBlocks;
   if (g_ipcBarrierFails) return {nullptr, IpcGpuBarrier{}};
   return {std::make_unique<IpcGpuBarrierResources>(), IpcGpuBarrier{}};
 }
@@ -76,6 +78,7 @@ class IpcInitMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
     g_ipcBarrierFails = false;
+    g_ipcBarrierNBlocks = 0;
     g_hipDeviceCanAccessPeer = [](int* canAccess, int, int) {
       *canAccess = 1;
       return hipSuccess;
@@ -177,6 +180,12 @@ TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_KeepsEpochCells) {
   ASSERT_EQ(1u, epochAllocs_.size());
   EXPECT_EQ(epochAllocs_[0], comm_->ddaLLEpochDev);
   EXPECT_EQ(kEpochBytes / sizeof(uint32_t), static_cast<size_t>(comm_->ddaLLEpochLen));
+}
+
+// One barrier serves every IPC collective, so it is sized for AllReduce's 48-block cap, not the 24 of the others.
+TEST_F(IpcInitMicrotest, CommInit_BarrierCoversTheWidestIpcGrid) {
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(48, g_ipcBarrierNBlocks);
 }
 
 TEST_F(IpcInitMicrotest, CommInit_LocalEpochAllocFails_PublishesItAndDropsOnlyTheCells) {
