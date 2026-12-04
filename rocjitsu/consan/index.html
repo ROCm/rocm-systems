@@ -2408,11 +2408,13 @@ preserves unselected native entries. Its artifact directory contains:</p>
 <p>The preparation tool embeds probe bodies compiled at build time for each
 supported target/wave mode and lowers calls through the shared DBI framework.
 Register counts and kernarg size in the prepared descriptor and AMDHSA note
-are updated together by the shared code-object editor. Missing fields or integer
-encodings too narrow for the requested sizes reject preparation before artifact
-publication. ConSan keeps its own target, argument, and launch admission checks.
-Unselected native entries can retain zero-byte kernarg segments and zero SGPR/VGPR
-counts; selected entries still require the resources needed for instrumentation.</p>
+are updated together by the shared code-object editor. Integer encodings may
+widen into the existing AMDGPU note alignment padding without moving ELF
+sections or load addresses. Missing fields or insufficient padding reject
+preparation before artifact publication. ConSan keeps its own target, argument,
+and launch admission checks. Unselected native entries can retain zero-byte
+kernarg segments and zero SGPR/VGPR counts. Selected entries still require the
+resources needed for instrumentation.</p>
 <p>The compiled probes use <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/code/patch/consan/wave_state.h"><code>DeviceWaveState</code></a>
 for counters owned by each wave. State persists in runtime-owned memory across
 probe calls until dispatch completion, so repeated execution does not depend on
@@ -2896,18 +2898,38 @@ instructions can overwrite it.</p>
 <p>Barrier qualification recognizes an original LDS drain followed by a
 full-workgroup barrier: <code>s_barrier</code> on gfx942/gfx950/gfx1100, or a matching
 signal/wait pair on gfx1201/gfx1250. It requires at least two waves per workgroup.
-Legacy barriers require an original <code>s_waitcnt</code> with a zero LGKM threshold
-immediately before <code>s_barrier</code>. Preparation rejects sequences with an intervening
-instruction, including a global store or <code>s_waitcnt_vscnt</code>, even if an earlier
-wait drained LDS.
-Split-barrier drains may use <code>s_wait_dscnt</code> or a combined load/DS or store/DS
-wait, provided the DS threshold is zero. The additional load/store threshold
-may be nonzero.
+Original CFG dataflow must prove no outstanding LDS at each barrier signal.
+Native LDS accesses and admitted FLAT instructions set the pending state.
+An original zero LDS wait clears it. Predecessors join with OR, including loop
+backedges and local helper calls and returns, so all incoming paths must clear
+their pending LDS accesses. Facts distinguish an adjacent zero wait from a
+<code>NoOutstandingLds</code> proof; the latter stores zero in the unused drain offset.
+Legacy waits need a zero LGKM threshold. Split-barrier drains may use
+<code>s_wait_dscnt</code> or a combined load/DS or store/DS wait with a zero DS threshold;
+the additional load/store threshold may be nonzero. Intervening instructions
+are allowed before the signal if they introduce no later LDS. Signal and wait
+still share one block without intervening memory or barrier operations. Probe
+envelope drains never participate in this proof.
 In acyclic flow, every path to an exit must pass through each barrier group.
 A barrier loop may instead use one basic block with a conditional self-backedge
 and a forward exit, with all barrier groups inside that block. A preheader may
 bypass the loop for zero iterations. These restrictions give every completed
 iteration the same static barrier order without assuming uniform trip counts.</p>
+<p>The gfx1250 application subset also admits the specific dense F16 WMMA,
+integer VOP3/VOPD address arithmetic, and ordinary buffer load/store forms used
+by the pinned prefill matmul. VOPD admission checks both slots. The only admitted
+mode write sets <code>MODE.REPLAY_MODE</code> to one; it leaves VGPR bank selection unchanged.
+The only hardware-status read selects stable cluster geometry, excluding mutable
+in-flight counters. LDS-transfer buffer forms remain unsupported.</p>
+<p>ConSan opts into shared CDNA5 callable spacing: eight full-mask <code>v_nop</code>
+instructions precede every envelope VGPR access, including backups and argument
+copies. This conservatively covers the supported WMMA/TRANS hazard table;
+unknown matrix families and packed-permute adjacency remain rejected. Copied
+probe bodies still cannot contain matrix/TRANS producers. Memory waits alone
+would not establish this register spacing. A terminal <code>MSG_DEALLOC_VGPRS</code> and
+immediately adjacent <code>s_endpgm</code> are replayed together after the exit callback,
+while the original register allocation remains available. Branches into the
+second instruction are rejected by checked editing.</p>
 <p>A static LDS instruction can execute many times. Within a wave, its site and
 dynamic access sequence identify one execution; all address groups from that
 execution share the sequence. A separate phase counts completed guest barrier

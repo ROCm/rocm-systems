@@ -2974,7 +2974,7 @@ current limits.</p>
 <ul>
 <li>Multiple queued <code>InstrumentationPoint</code>s per <code>patch()</code> call are supported; sites sharing the same <code>(probe_obj, probe_symbol)</code> reuse one copied probe body, and a site whose declared argument count, argument sources, or mask policy disagrees with the first declaration of that probe is rejected. All-or-nothing: any per-site failure fails the whole patch.</li>
 <li>Single <code>.text</code> section (multi-text is fatal).</li>
-<li><code>ReplaceWithInst</code> omits one complete 4/8/12-byte source instruction and executes an independently sized replacement sequence in its trampoline, including empty deletion. <code>BeforeInst</code> relocates an ordinary anchor. Callable <code>AfterInst</code> relocates the same supported anchors and observes their resulting state; callable sites follow the <a href="#key-design-constraint">admission contract</a>. Callable <code>KernelEntry</code> runs once through the descriptor stub and composes before a before-site on the original entry. The stub returns to the original entry instruction in place. Callable <code>KernelExit</code> runs before <code>s_endpgm</code> without a return branch. Other kinds are rejected.</li>
+<li><code>ReplaceWithInst</code> omits one complete 4/8/12-byte source instruction and executes an independently sized replacement sequence in its trampoline, including empty deletion. <code>BeforeInst</code> relocates an ordinary anchor. Callable <code>AfterInst</code> relocates the same supported anchors and observes their resulting state. Callable sites follow the <a href="#key-design-constraint">admission contract</a>. Callable <code>KernelEntry</code> runs once through the descriptor stub and composes before a before-site on the original entry. The stub returns to the original entry instruction in place, so <code>KernelEntry</code> supports decoded entry instructions wider than the ordinary 4/8-byte relocation limit. Callable <code>KernelExit</code> runs before <code>s_endpgm</code> without a return branch. CDNA5 also admits an exact terminal <code>MSG_DEALLOC_VGPRS</code>/<code>s_endpgm</code> bundle, replayed contiguously after the callback. Other kinds are rejected.</li>
 <li>Replacement and observation requests share a batch. A replacement can carry its callable probe directly or coalesce one same-site callable BeforeInst. Probe analysis reflects all replacements in the batch; pristine CFG/liveness cannot be reused for the changed guest program.</li>
 <li>For observational points, <code>probe_obj</code> + <code>probe_symbol</code> are <strong>consumed</strong>: set both to request a probe-call trampoline, or leave both empty for the inline nop. Setting only one is fatal.</li>
 <li><code>filter_flags</code> is still a reserved milestone guardrail; a non-default value is fatal until it gains a real consumer. <code>force_full_exec</code> is consumed by callable points (see <a href="#mask-policy">Mask policy</a>); points without a probe reject it because they have no call envelope whose mask could be widened.</li>
@@ -3146,7 +3146,7 @@ the instruction; addressing and storage must be valid at the observation point.<
 </tr>
 <tr>
 <td>Register hazards</td>
-<td>Callable <code>AfterInst</code> is conservatively rejected throughout code objects containing MFMA/SMFMAC, or CDNA5 matrix or transcendental producers, until the required register dependency spacing can be proven.</td>
+<td>Default callable <code>AfterInst</code> rejects code objects containing MFMA/SMFMAC or CDNA5 matrix/TRANS producers. The explicit <code>Cdna5CallableSpacing::ConservativeKnownProducers</code> policy admits dense <code>v_wmma_f32_16x16x32_f16</code> and decoded TRANS producers by emitting eight full-mask <code>v_nop</code>s before every envelope VGPR access, including backups and argument copies. Other matrix families remain rejected; direct producer <code>AfterInst</code> anchors retain their stricter gate.</td>
 </tr>
 <tr>
 <td>Instruction order</td>
@@ -3176,6 +3176,17 @@ or dispatch that bypasses the call, a cycle, or a nested call prevents this
 leaf-helper proof. The separate closed-text MODE analysis can follow nested
 calls. For a helper that adjusts its caller's return PC, every caller must
 supply a continuation that the adjustment maps to a kernel entry.</p>
+<p>The CDNA5 spacing policy addresses guest producer dependencies on entry to
+an envelope. Copied probes remain free of matrix and TRANS producers, so they
+introduce no corresponding co-execution dependency on return. Ordinary register
+moves use hardware dependency resolution; scratch fills retain their explicit
+completion waits. ConSan resumes the original LDS or completing barrier anchor
+and preserves its later guest waits and arithmetic. It does not insert a callback
+at a WMMA instruction.</p>
+<p>The historical default <code>BeforeInst</code>/<code>KernelExit</code> path does not establish general
+CDNA5 matrix/TRANS spacing. Clients retaining that default must qualify their observation points
+independently. Both ConSan native-LDS and execution-trace lowering opt into the
+bounded policy on CDNA5; unknown matrix families remain compilation failures.</p>
 <p>Independent of placement, copied probes on CDNA1–4 must not enable VSKIP:
 the envelope uses vector instructions for restoration, even with <code>force_full_exec</code>.
 Copied probes also reject MFMA/SMFMAC and CDNA5 matrix/transcendental producers
