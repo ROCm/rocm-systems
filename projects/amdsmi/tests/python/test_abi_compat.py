@@ -27,6 +27,7 @@ import importlib.util
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import sysconfig
@@ -858,6 +859,34 @@ class WrapperBitfieldLayoutTest(_LibOverrideEnvMixin, unittest.TestCase):
         self.assertNotEqual(_ms_bitfield_layout_problems(mixed_padding), [])
         self.assertNotEqual(_ms_bitfield_layout_problems(widened), [])
         self.assertEqual(_ms_bitfield_layout_problems(whole_units), [])
+
+
+@unittest.skipUnless(sys.version_info >= (3, 14), "Python before 3.14 ignores _layout_")
+class WrapperDimmStructDecodeTest(_LibOverrideEnvMixin, unittest.TestCase):
+    """The DIMM structs decode byte images laid out as the C compiler lays them out."""
+
+    def _struct(self, name):
+        with _Patch(STABLE_SYMBOLS):
+            return getattr(_import_fresh_wrapper(), name)
+
+    def test_power(self):
+        power_t = self._struct("struct_amdsmi_dimm_power_t")
+        self.assertEqual(ctypes.sizeof(power_t), 6)
+        # power:15 in the first 16-bit unit, update_rate:9 in the second, dimm_addr at byte 4.
+        record = power_t.from_buffer_copy(struct.pack("<HHBx", 0x5234, 0x155, 0xAB))
+        self.assertEqual(
+            (record.power, record.update_rate, record.dimm_addr), (0x5234, 0x155, 0xAB)
+        )
+
+    def test_thermal(self):
+        thermal_t = self._struct("struct_amdsmi_dimm_thermal_t")
+        self.assertEqual(ctypes.sizeof(thermal_t), 12)
+        self.assertEqual(thermal_t.temp.offset, 8)
+        record = thermal_t.from_buffer_copy(struct.pack("<HHB3xf", 0x5A5, 0x155, 0xAB, 42.5))
+        self.assertEqual(
+            (record.sensor, record.update_rate, record.dimm_addr, record.temp),
+            (0x5A5, 0x155, 0xAB, 42.5),
+        )
 
 
 @unittest.skipUnless(GENERATOR_TOOL.is_file(), "generator.py not found (installed layout)")
