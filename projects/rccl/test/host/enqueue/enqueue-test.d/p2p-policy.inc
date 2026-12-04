@@ -9,7 +9,7 @@
 // Included into enqueue-test.cc's translation unit; see README.md.
 
 // ===========================================================================
-// rcclP2pTaskParts (enqueue.cc:1333) and rcclP2pPolicyChannels (enqueue.cc:1342)
+// rcclP2pTaskParts and rcclP2pPolicyChannels
 //
 // Multi-node AINIC Scatter and AlltoAll take the most power-of-two parts whose
 // nRanks - 1 flows fit p2pnChannels, at most p2pnChannelsPerPeer; everything else
