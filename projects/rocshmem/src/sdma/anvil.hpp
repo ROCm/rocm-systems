@@ -144,6 +144,10 @@ class AnvilLib {
   void disconnectRemotePeer(uint64_t peerKey);
   // This process's queues per engine, across both maps. Empty when the engine total is unknown.
   std::vector<uint32_t> queuesPerEngine() const;
+  // SDMA engines on the GPU, odd ones included; 0 when unknown. On MI450 the MES scheduler places
+  // queues round-robin over all of them whatever engine a queue asks for, so this, not the
+  // usable-engine count, is how many queues can each have an engine to themselves.
+  uint32_t sdmaEngineCount() const { return numSdmaEnginesTotal_; }
 
  private:
   /*

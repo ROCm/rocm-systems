@@ -27,6 +27,7 @@
 
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
@@ -38,6 +39,7 @@
 
 #if defined(USE_SDMA)
 #include "sdma/anvil.hpp"
+#include "sdma/anvil_queue_plan.hpp"
 #endif
 
 namespace rocshmem {
@@ -74,6 +76,8 @@ struct SdmaWiring {
   std::vector<SdmaPeerInfo> peers;           // by pod rank
   std::vector<int> connectedDevs;            // local devices this init connected
   std::vector<uint64_t> connectedRemotes;    // remote-peer keys this init connected
+  // Remote-peer key -> key of the remote GPU whose queues it uses (itself unless shared).
+  std::unordered_map<uint64_t, uint64_t> remoteQueueOf;
 };
 
 std::unordered_map<int, SdmaWiring>& sdmaWirings() {
@@ -133,10 +137,19 @@ __host__ void SdmaImpl::sdmaHostInit(int pe, int pod_sz, int prank,
     int numDevices = 0;
     CHECK_HIP(hipGetDeviceCount(&numDevices));
 
+    // Past one queue per engine, remote GPUs share queues instead of two busy queues sharing an
+    // engine. Layouts that fit keep a queue set per remote GPU.
+    std::vector<uint64_t> remoteKeys;
+    for (const SdmaPeerInfo& peer : wiring.peers) {
+      if (peer.hostId != myHost) remoteKeys.push_back(sdmaRemotePeerKey(peer));
+    }
+    wiring.remoteQueueOf = sdma_anvil::planRemoteQueues(
+        remoteKeys, local_size, numChannels, sdma_anvil::anvil.sdmaEngineCount());
+
     // Connect to every pod peer. A peer on this host uses the per-device queues; a peer on another
-    // host gets queues of its own and no peer access, because the destination is its fabric-mapped
-    // memory. Queues a previous init left behind are reused. A failure is not acted on here; the
-    // pod agrees on the result below.
+    // host gets queues of its own (or shares another remote GPU's, per remoteQueueOf) and no peer
+    // access, because the destination is its fabric-mapped memory. Queues a previous init left
+    // behind are reused. A failure is not acted on here; the pod agrees on the result below.
     for (int p = 0; p < shm_size && status == kSdmaReady; p++) {
       const SdmaPeerInfo& peer = wiring.peers[static_cast<size_t>(p)];
       if (peer.hostId == myHost) {
@@ -157,7 +170,7 @@ __host__ void SdmaImpl::sdmaHostInit(int pe, int pod_sz, int prank,
         }
         wiring.connectedDevs.push_back(dev);
       } else {
-        const uint64_t key = sdmaRemotePeerKey(peer);
+        const uint64_t key = wiring.remoteQueueOf.at(sdmaRemotePeerKey(peer));
         if (sdma_anvil::anvil.getRemotePeerQueue(key, numChannels - 1) != nullptr) continue;
         if (!sdma_anvil::anvil.connectRemotePeer(deviceId, key, numChannels)) {
           LOG_ERROR("SDMA: connect failed from device %d to pod rank %d on another host with %d "
@@ -169,8 +182,12 @@ __host__ void SdmaImpl::sdmaHostInit(int pe, int pod_sz, int prank,
       }
     }
     if (status == kSdmaReady && remotePeers > 0) {
-      LOG_INFO("SDMA: %d of %d pod peers are on other hosts; each gets its own SDMA queue(s)",
-               remotePeers, shm_size);
+      std::unordered_set<uint64_t> remoteSets;
+      for (const auto& q : wiring.remoteQueueOf) remoteSets.insert(q.second);
+      LOG_INFO("SDMA: %d of %d pod peers are on other hosts, on %zu remote SDMA queue set(s) "
+               "(%u engines, %d local peer(s), %d channel(s))",
+               remotePeers, shm_size, remoteSets.size(), sdma_anvil::anvil.sdmaEngineCount(),
+               local_size, numChannels);
     }
   }
 
@@ -246,7 +263,8 @@ __host__ void SdmaImpl::sdmaPublishHandles(int deviceId, bool useQueues) {
         int idx = i * numChannels + ch;
         sdma_anvil::SdmaQueue* queue =
             local ? sdma_anvil::anvil.getSdmaQueue(deviceId, peer.deviceId, ch)
-                  : sdma_anvil::anvil.getRemotePeerQueue(sdmaRemotePeerKey(peer), ch);
+                  : sdma_anvil::anvil.getRemotePeerQueue(
+                        wiring.remoteQueueOf.at(sdmaRemotePeerKey(peer)), ch);
         handles_h[idx] = queue ? queue->deviceHandle() : nullptr;
       }
     }
