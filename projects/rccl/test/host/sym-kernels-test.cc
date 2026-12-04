@@ -354,6 +354,50 @@ TEST_F(SymKernelMaskTest, NeedGinTrue_HasGinTrue_GinKernelSurvivesNonGinKernelCl
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_LL));
 }
 
+// The GIN RS kernels narrow the per-node partial to T before the avg scale (AICOMRCCL-4021), so f16/fp8 avg must
+// not reach them. Multimem on and compCap 100 make both LsaLD and LsaLDMC eligible for every type checked, so each
+// LsaLDMC assertion depends on the avg rule rather than on the LDMC gate. Sum, wide types and AllGather keep them.
+TEST_F(SymKernelMaskTest, GinReduceScatterAvgNarrowTypes_RailKernelsCleared) {
+  ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
+    ncclTeam_t t{};
+    t.nRanks = 2;
+    return t;
+  });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+  comm_->symkState.hasLsaMultimem = true;
+  comm_->compCap = 100;
+  for (ncclDataType_t ty : {ncclFloat16, ncclFloat8e4m3, ncclFloat8e5m2}) {
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, 1024);
+    EXPECT_FALSE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+    EXPECT_FALSE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC)) << ty;
+    ncclSymkKernelMask sum = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, ty, 1024);
+    EXPECT_TRUE(KernelBitSet(sum, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+    EXPECT_TRUE(KernelBitSet(sum, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC)) << ty;
+  }
+  for (ncclDataType_t ty : {ncclFloat32, ncclBfloat16}) {
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, 1024);
+    EXPECT_TRUE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+    EXPECT_TRUE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC)) << ty;
+  }
+  ncclSymkKernelMask ag = ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, ncclFloat16, 1024);
+  EXPECT_TRUE(KernelBitSet(ag, ncclSymkKernelId_AllGather_RailRing_LsaST));
+}
+
+// With one rank per LSA team the GIN RS kernel posts its input directly and accumulates in AccT, so nothing is
+// narrowed to T and f16/fp8 avg keeps the rail kernel.
+TEST_F(SymKernelMaskTest, GinReduceScatterAvgNarrowTypes_OneRankLsaTeamKeepsRailKernel) {
+  ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
+    ncclTeam_t t{};
+    t.nRanks = 1;  // one GPU per node: four LSA teams of one rank
+    return t;
+  });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+  for (ncclDataType_t ty : {ncclFloat16, ncclFloat8e4m3, ncclFloat8e5m2}) {
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, 1024);
+    EXPECT_TRUE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+  }
+}
+
 TEST_F(SymKernelMaskTest, NeedGinTrue_HasGinFalse_EverythingCleared) {
   ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
     ncclTeam_t t{};

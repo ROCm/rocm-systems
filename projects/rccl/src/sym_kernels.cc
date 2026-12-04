@@ -124,6 +124,7 @@ constexpr ncclSymkKernelMask kernelMask_Tma =
   1ull << ncclSymkKernelId_ReduceScatter_TmaLD;
 
 constexpr ncclSymkKernelMask kernelMask_DynamicSmem = (kernelMask_GinOnly & kernelMask_RS) | kernelMask_Tma;
+constexpr ncclSymkKernelMask kernelMask_ReduceScatterGin = kernelMask_GinOnly & kernelMask_RS;
 
 // Needs the LSA team to factor into equal-size packages
 constexpr ncclSymkKernelMask kernelMask_Hier = 1ull << ncclSymkKernelId_AllGather_HierLsaST |
@@ -850,6 +851,13 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
   // gfx942/gfx950 (94/95). Remove them explicitly rather than relying on the absent SYM_GENK macro.
   kmask &= ~kernelMask_Genk;
 #endif
+
+  // [RCCL] GIN RS kernels hold the per-LSA-team partial in T before avg, so f16/fp8 overflow (AICOMRCCL-4021).
+  // A one-rank LSA team posts its input directly, so nothing is narrowed there.
+  if (coll == ncclFuncReduceScatter && red == ncclDevSumPostDiv && ncclTeamLsa(comm).nRanks > 1 &&
+      (ty == ncclFloat16 || ty == ncclFloat8e4m3 || ty == ncclFloat8e5m2)) {
+    kmask &= ~kernelMask_ReduceScatterGin;
+  }
 
   bool const hasGin = ncclParamSymGinKernelsEnable() != 0 && !comm->symkState.ginBackendUnsupported &&
                       !ginWindowsUnregistered;
