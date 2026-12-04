@@ -35,9 +35,9 @@
 
 ## Requirements
 
-- Attribute kernels of a `jax.jit` / `jax.pmap` / `jax.shard_map` call to
-  that compiled function, and of an eager JAX op to the op that dispatched
-  them, with no changes to the workload source.
+- Attribute same-thread kernels of a `jax.jit` / `jax.pmap` / `jax.shard_map`
+  call to that compiled function, and of an eager JAX op to the op that
+  dispatched them, with no changes to the workload source.
 - Reuse the existing ML API trace `marker -> counter -> call-tree` pipeline.
 
 ## Considered and not chosen
