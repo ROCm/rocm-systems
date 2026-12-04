@@ -877,8 +877,7 @@ TEST_F(RasPeersMicrotest, HandlePeersUpdateEchoesLocalStateWhenHashesStillDiffer
   EXPECT_EQ(0, ncclSocketsCompare(&g_enqueuedMsgs[0].msg->peersUpdate.peers[0].addr, &self));
 }
 
-// The update names its own sender as dead. rasConnDisconnect() frees that connection and its socket, and so does
-// the fake here, so ASan reports any later use of them by the handler.
+// Sender lists itself dead; the fake frees its conn and socket like rasConnDisconnect(), so ASan flags later use.
 TEST_F(RasPeersMicrotest, HandlePeersUpdateFromNewlyDeadSenderDoesNotTouchItsFreedConnection) {
   const ncclSocketAddress self = MakeIpv4("10.0.0.1", 1);
   const ncclSocketAddress sender = MakeIpv4("10.0.0.2", 2);
