@@ -5591,21 +5591,18 @@ amdsmi_status_t amdsmi_get_gpu_od_volt_info(amdsmi_processor_handle processor_ha
 amdsmi_status_t amdsmi_get_gpu_od_volt_curve_regions(amdsmi_processor_handle processor_handle,
                                                      uint32_t* num_regions,
                                                      amdsmi_freq_volt_region_t* buffer) {
+  if (num_regions == nullptr || buffer == nullptr) {
+    // Null pointers still reach rocm_smi, so the caller gets AMDSMI_STATUS_NOT_SUPPORTED or
+    // AMDSMI_STATUS_INVAL for them.
+    return rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0, num_regions,
+                        static_cast<rsmi_freq_volt_region_t*>(nullptr));
+  }
   // A region is the range of one voltage curve point, so there are never more than the points.
   rsmi_freq_volt_region_t regions[RSMI_NUM_VOLTAGE_CURVE_POINTS]{};
-  uint32_t capacity = 0;
-  if (num_regions != nullptr) {
-    capacity = std::min<uint32_t>(*num_regions, RSMI_NUM_VOLTAGE_CURVE_POINTS);
-  }
+  const uint32_t capacity = std::min<uint32_t>(*num_regions, RSMI_NUM_VOLTAGE_CURVE_POINTS);
   uint32_t count = capacity;
-  // Null pointers still reach rocm_smi, so the caller gets AMDSMI_STATUS_NOT_SUPPORTED or
-  // AMDSMI_STATUS_INVAL for them.
-  amdsmi_status_t status = rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0,
-                                        num_regions != nullptr ? &count : nullptr,
-                                        buffer != nullptr ? regions : nullptr);
-  if (num_regions == nullptr) {
-    return status;
-  }
+  amdsmi_status_t status =
+      rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0, &count, regions);
   // Pass rocm_smi's count back only if it changed, and never more records than the buffer holds.
   if (status == AMDSMI_STATUS_SUCCESS || count != capacity) {
     *num_regions = std::min(count, capacity);

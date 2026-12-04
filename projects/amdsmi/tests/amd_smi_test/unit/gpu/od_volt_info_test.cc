@@ -195,6 +195,20 @@ TEST(GpuUnit, OdVoltCurveRegionsLeavesBufferAloneWhenNoneAreReported) {
   }
 }
 
+// When rocm_smi fails before it sets a count, the caller's count and buffer are left alone.
+TEST(GpuUnit, OdVoltCurveRegionsKeepsCountWhenRocmSmiSetsNone) {
+  // More records than rocm_smi can report, so a count clamped to its limit would show.
+  constexpr uint32_t kAsked = RSMI_NUM_VOLTAGE_CURVE_POINTS + 2;
+  FakeOverDriveGpu gpu(nullptr);
+  amdsmi_freq_volt_region_t regions[kAsked];
+  std::memset(regions, kPoison, sizeof(regions));
+  uint32_t num_regions = kAsked;
+  EXPECT_EQ(amdsmi_get_gpu_od_volt_curve_regions(gpu.handle(), &num_regions, regions),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(num_regions, kAsked);
+  ExpectPoisoned(regions, sizeof(regions));
+}
+
 // rocm_smi still checks the arguments: a null count or buffer gets AMDSMI_STATUS_INVAL with
 // overdrive and AMDSMI_STATUS_NOT_SUPPORTED without, and a count of 0 gets AMDSMI_STATUS_INVAL.
 TEST(GpuUnit, OdVoltCurveRegionsArgumentStatusComesFromRocmSmi) {
