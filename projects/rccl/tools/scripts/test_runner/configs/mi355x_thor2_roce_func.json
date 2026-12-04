@@ -4164,6 +4164,86 @@
       "env_variables": {
         "RCCL_IB_MAX_MSG_SIZE": "1048576"
       }
+    },
+    "gin_reduce_scatter": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0",
+        "NCCL_SYM_CTAS": "4",
+        "NCCL_SYM_GINBUFF_MAX_SIZE": "262144"
+      },
+      "tests": [
+        {
+          "name": "ReduceScatter_Symmetric",
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric"
+        },
+        {
+          "name": "ReduceScatter_Symmetric_Avg",
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric_Avg"
+        }
+      ]
+    },
+    "gin_reduce_scatter_2x1": {
+      "extends": "gin_reduce_scatter",
+      "num_nodes": 2,
+      "num_ranks": 2,
+      "num_gpus": 1
+    },
+    "gin_reduce_scatter_2x2": {
+      "extends": "gin_reduce_scatter",
+      "num_nodes": 2,
+      "num_ranks": 4,
+      "num_gpus": 2
+    },
+    "gin_reduce_scatter_3x1": {
+      "extends": "gin_reduce_scatter",
+      "num_nodes": 3,
+      "num_ranks": 3,
+      "num_gpus": 1
+    },
+    "gin_reduce_scatter_3x2": {
+      "extends": "gin_reduce_scatter",
+      "num_nodes": 3,
+      "num_ranks": 6,
+      "num_gpus": 2
+    },
+    "gin_reduce_scatter_4x1": {
+      "extends": "gin_reduce_scatter",
+      "num_nodes": 4,
+      "num_ranks": 4,
+      "num_gpus": 1
+    },
+    "gin_reduce_scatter_4x2": {
+      "extends": "gin_reduce_scatter",
+      "num_nodes": 4,
+      "num_ranks": 8,
+      "num_gpus": 2
+    },
+    "gin_reduce_scatter_profiler_2x2": {
+      "extends": "gin_reduce_scatter_2x2",
+      "tests": [
+        {
+          "name": "ReduceScatter_Symmetric",
+          "test_filter": "GinMPIDeviceProfiledTests.ReduceScatter_Symmetric"
+        },
+        {
+          "name": "ReduceScatter_Symmetric_Avg",
+          "test_filter": "GinMPIDeviceProfiledTests.ReduceScatter_Symmetric_Avg"
+        },
+        {
+          "name": "GinReduceScatterPhases",
+          "test_filter": "ProfilerKernelChMPITest.GinReduceScatterPhases"
+        }
+      ]
     }
   },
   "test_suites": [
@@ -4843,6 +4923,48 @@
       "name": "GIN AllGather Profiler - 2 Nodes x 2 Ranks",
       "description": "Check collective data and balanced kernel-phase records",
       "config": "gin_profiler_2x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN ReduceScatter - 2 Nodes x 1 Ranks",
+      "description": "Check five datatypes and scratch reuse across small and large calls",
+      "config": "gin_reduce_scatter_2x1",
+      "enabled": true
+    },
+    {
+      "name": "GIN ReduceScatter - 2 Nodes x 2 Ranks",
+      "description": "Check five datatypes and scratch reuse across small and large calls",
+      "config": "gin_reduce_scatter_2x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN ReduceScatter - 3 Nodes x 1 Ranks",
+      "description": "Check five datatypes and scratch reuse across small and large calls",
+      "config": "gin_reduce_scatter_3x1",
+      "enabled": true
+    },
+    {
+      "name": "GIN ReduceScatter - 3 Nodes x 2 Ranks",
+      "description": "Check five datatypes and scratch reuse across small and large calls",
+      "config": "gin_reduce_scatter_3x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN ReduceScatter - 4 Nodes x 1 Ranks",
+      "description": "Check five datatypes and scratch reuse across small and large calls",
+      "config": "gin_reduce_scatter_4x1",
+      "enabled": true
+    },
+    {
+      "name": "GIN ReduceScatter - 4 Nodes x 2 Ranks",
+      "description": "Check five datatypes and scratch reuse across small and large calls",
+      "config": "gin_reduce_scatter_4x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN ReduceScatter Profiler - 2 Nodes x 2 Ranks",
+      "description": "Check datatype results with profiling and balanced float32 phase records",
+      "config": "gin_reduce_scatter_profiler_2x2",
       "enabled": true
     }
   ]
