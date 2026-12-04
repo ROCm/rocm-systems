@@ -83,12 +83,19 @@ bool IsKfdPidNamespaced() {
   char pid_ns[kInitLen + 1] = {};
   const std::string link = std::string(ProcPathRoot()) + "/self/ns/pid";
   const ssize_t len = readlink(link.c_str(), pid_ns, sizeof(pid_ns));
+  const int link_err = len < 0 ? errno : 0;
   const bool is_namespaced =
       len != static_cast<ssize_t>(kInitLen) || memcmp(pid_ns, kInitPidNamespace, kInitLen) != 0;
   if (is_namespaced) {
     std::ostringstream ss;
-    ss << __PRETTY_FUNCTION__ << " | Not in the initial PID namespace: GPU processes are read "
-       << "from /proc, without their KFD statistics";
+    ss << __PRETTY_FUNCTION__ << " | ";
+    if (link_err != 0) {
+      ss << "Cannot read " << link << " (" << std::strerror(link_err)
+         << "), so taken as another PID namespace";
+    } else {
+      ss << "Not in the initial PID namespace";
+    }
+    ss << ": GPU processes are read from /proc, without their KFD statistics";
     LOG_INFO(ss);
   }
   g_pid_namespace_cache.store((self << 1) | (is_namespaced ? 1 : 0), std::memory_order_relaxed);
@@ -103,23 +110,33 @@ struct GpuCharMajors {
 };
 
 // Reads the majors of /dev/kfd and of the DRM nodes from /proc/devices into
-// `majors`. Returns 0, ENOENT if KFD is not loaded (no kfd line), or ENOTSUP if
-// /proc/devices cannot be read, as where /proc is mounted with subset=pid.
+// `majors`. Returns 0, ENOENT if KFD is not loaded (no kfd line), ENOTSUP if
+// there is no /proc/devices, as where /proc is mounted with subset=pid, or the
+// errno of opening or reading it.
 static int ReadGpuCharMajors(GpuCharMajors* majors) {
-  std::ifstream devices(std::string(ProcPathRoot()) + "/devices");
+  const std::string path = std::string(ProcPathRoot()) + "/devices";
+  const UniqueFile devices = OpenFileAt(AT_FDCWD, path.c_str());
   if (!devices) {
+    const int err = errno;
     // Logged once, as every later call reads it again.
     static std::atomic<bool> is_logged{false};
     if (!is_logged.exchange(true)) {
       std::ostringstream ss;
-      ss << __PRETTY_FUNCTION__ << " | cannot read /proc/devices: " << std::strerror(errno);
+      ss << __PRETTY_FUNCTION__ << " | cannot read /proc/devices: " << std::strerror(err);
       LOG_ERROR(ss);
     }
-    return ENOTSUP;
+    // ENOENT would tell callers that KFD is not loaded.
+    return err == ENOENT ? ENOTSUP : err;
   }
-  *majors = GpuCharMajors{};
-  // Character devices come first; block devices reuse their numbers.
-  for (std::string line; std::getline(devices, line) && line != "Block devices:";) {
+  GpuCharMajors found;
+  char* line = nullptr;
+  size_t line_size = 0;
+  errno = 0;  // So that a read error that sets none is not taken for an earlier one.
+  while (getline(&line, &line_size, devices.get()) > 0) {
+    // Character devices come first; block devices reuse their numbers.
+    if (std::string_view(line).rfind("Block devices:", 0) == 0) {
+      break;
+    }
     std::istringstream fields(line);
     uint32_t major_num = 0;
     std::string name;
@@ -127,40 +144,19 @@ static int ReadGpuCharMajors(GpuCharMajors* majors) {
       continue;
     }
     if (name == "kfd") {
-      majors->kfd = major_num;
+      found.kfd = major_num;
     }
     if (name == "drm") {
-      majors->drm = major_num;
+      found.drm = major_num;
     }
   }
-  return majors->kfd != 0 ? 0 : ENOENT;
-}
-
-// The majors, kept once KFD's is read: amdgpu registers both when it loads and
-// keeps them. Until then each call reads /proc/devices again, as amdgpu can load
-// after the first call. A reload of amdgpu, which can move kfd's major, is not
-// seen until the process restarts. SetProcPathRootForTesting() clears them.
-struct GpuCharMajorsCache {
-  std::mutex mtx;
-  GpuCharMajors majors;  // Guarded by mtx.
-};
-
-static GpuCharMajorsCache& CharMajors() {
-  static auto& cache = *new GpuCharMajorsCache();
-  return cache;
-}
-
-// Sets `majors` and returns 0, or returns ReadGpuCharMajors()'s error.
-static int GetGpuCharMajors(GpuCharMajors* majors) {
-  GpuCharMajorsCache& cache = CharMajors();
-  std::lock_guard<std::mutex> lock(cache.mtx);
-  if (cache.majors.kfd == 0) {
-    if (const int err = ReadGpuCharMajors(&cache.majors); err != 0) {
-      return err;
-    }
+  const int read_err = ferror(devices.get()) ? (errno != 0 ? errno : EIO) : 0;
+  free(line);
+  if (read_err != 0) {
+    return read_err;
   }
-  *majors = cache.majors;
-  return 0;
+  *majors = found;
+  return found.kfd != 0 ? 0 : ENOENT;
 }
 
 std::optional<MapsLine> ParseMapsLine(std::string_view line) {
@@ -338,18 +334,16 @@ static bool MayReadFdLink(int fd_dir_fd, const char* name) {
 
 // Reads as much of `use` for process `pid` as `what` asks, through one open
 // /proc/<pid>, so that a PID reused meanwhile fails rather than reads another
-// process. Returns 0, or the errno of the reads: ENOENT or ESRCH once the
-// process has exited or if KFD is not loaded, EACCES when the caller may not
-// read its open files, and ENOTSUP when /proc/devices cannot be read or both
-// statx() and fstatat() are refused to the caller.
-static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
+// process, and tells /dev/kfd and the DRM nodes apart by `majors`. Returns 0,
+// or the errno of the reads: ENOENT or ESRCH once the process has exited,
+// EACCES when the caller may not read its open files, ENOTSUP when both
+// statx() and fstatat() are refused to the caller, or that of a read of its fd
+// directory that fails otherwise.
+static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuCharMajors& majors,
+                                     LocalGpuUse* use) {
   // A /proc mounted with hidepid=noaccess denies another user's process with
   // EPERM, where the ptrace access check gives EACCES.
   const auto access_errno = [](int err) { return err == EPERM ? EACCES : err; };
-  GpuCharMajors majors;
-  if (const int err = GetGpuCharMajors(&majors); err != 0) {
-    return err;
-  }
   const std::string proc_path = std::string(ProcPathRoot()) + "/" + std::to_string(pid);
   const int proc_fd = open(proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (proc_fd < 0) {
@@ -369,7 +363,17 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   // The fds whose stat failed other than because they were closed meanwhile.
   uint32_t unstatable = 0;
   int unstatable_err = 0;
-  while (const dirent* entry = readdir(fd_dir.get())) {
+  // The errno of a read of the fd directory that failed: the fds after it, which
+  // may hold /dev/kfd, are not read. glibc's readdir() ends the directory where
+  // the read fails with ENOENT, as once the process has exited.
+  int list_err = 0;
+  for (;;) {
+    errno = 0;
+    const dirent* entry = readdir(fd_dir.get());
+    if (!entry) {
+      list_err = errno;
+      break;
+    }
     if (entry->d_name[0] == '.') {
       continue;
     }
@@ -412,6 +416,10 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
     }
   }
   fd_dir.reset();
+  if (stat_err == 0) {
+    // A seccomp profile refuses the read with EPERM or ENOSYS.
+    stat_err = list_err == EPERM || list_err == ENOSYS ? ENOTSUP : list_err;
+  }
   // Where no fd could be read and both calls refused one, they may be refused
   // to this caller, as by a container's seccomp profile that predates statx()
   // and also denies fstatat(), or by the files' own file system. A stat of /proc
@@ -459,26 +467,65 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   return err;
 }
 
+// ReadLocalGpuUseWithMajors() for a lookup of one process, with the majors read
+// from /proc/devices again, as a reload of amdgpu can give kfd another one. Also
+// returns ReadGpuCharMajors()'s error: ENOENT if KFD is not loaded, or that of
+// reading /proc/devices.
+static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
+  GpuCharMajors majors;
+  if (const int err = ReadGpuCharMajors(&majors); err != 0) {
+    return err;
+  }
+  return ReadLocalGpuUseWithMajors(pid, what, majors, use);
+}
+
 // The processes of this PID namespace that have /dev/kfd open, read from /proc,
 // for a PID namespace other than the initial one (see IsKfdPidNamespaced()).
 // Unlike KFD's list, it holds a child that inherited /dev/kfd through fork()
 // without opening it, which KFD does not count as a process of its own. A
-// process whose open files the caller may not read is left out.
+// process whose open files the caller may not read is left out. Where /proc is
+// unmounted during the listing, each process left reads as one that exited.
 static int ScanProcForKfdPids(rsmi_process_info_t* procs, uint32_t num_allocated,
                               uint32_t* num_found) {
   *num_found = 0;
 
+  // Read for each listing, as a reload of amdgpu can give kfd another major,
+  // and once for all its processes: where /proc/devices lists no kfd, KFD is not
+  // loaded and no process has /dev/kfd open; where it cannot be read, which
+  // device is /dev/kfd is not known.
+  GpuCharMajors majors;
+  if (const int err = ReadGpuCharMajors(&majors); err != 0) {
+    return err == ENOENT ? 0 : err;
+  }
+
+  // ENOENT would tell callers that KFD is not loaded, where /proc is gone,
+  // unmounted since /proc/devices was read. A seccomp profile refuses the read
+  // of directory entries with EPERM or ENOSYS: both are ENOTSUP.
+  const auto list_errno = [](int err) {
+    return err == ENOENT || err == ENOSYS || err == EPERM ? ENOTSUP : err;
+  };
   const UniqueDir proc_dir(opendir(ProcPathRoot()));
-  if (!proc_dir) return errno;
+  if (!proc_dir) {
+    return list_errno(errno);
+  }
 
   uint32_t unreadable = 0;
-  while (const dirent* dentry = readdir(proc_dir.get())) {
+  for (;;) {
+    errno = 0;
+    const dirent* dentry = readdir(proc_dir.get());
+    if (!dentry) {
+      // Rather than leave out the processes after a read of /proc that failed.
+      if (errno != 0) {
+        return list_errno(errno);
+      }
+      break;
+    }
     const std::string pid_str(dentry->d_name);
     if (!is_number(pid_str)) continue;
 
     const auto pid = static_cast<uint32_t>(strtoul(pid_str.c_str(), nullptr, 10));
     LocalGpuUse use;
-    const int err = ReadLocalGpuUse(pid, LocalGpuRead::kKfd, &use);
+    const int err = ReadLocalGpuUseWithMajors(pid, LocalGpuRead::kKfd, majors, &use);
     if (err == EACCES) {
       ++unreadable;
     } else if (err != 0 && err != ENOENT && err != ESRCH) {
@@ -1007,14 +1054,8 @@ void SetKFDProcPathRootForTesting(const char* path) {
 
 void SetProcPathRootForTesting(const char* path) {
   g_proc_path_root_override.store(path);
-  // The namespace, the majors and the processes' GPUs were read from the
-  // previous /proc.
+  // The namespace and the processes' GPUs were read from the previous /proc.
   g_pid_namespace_cache.store(0, std::memory_order_relaxed);
-  {
-    GpuCharMajorsCache& majors = CharMajors();
-    std::lock_guard<std::mutex> majors_lock(majors.mtx);
-    majors.majors = GpuCharMajors{};
-  }
   LocalGpusMemo& memo = LocalGpus();
   std::lock_guard<std::mutex> lock(memo.mtx);
   memo.entries.clear();

@@ -7,6 +7,7 @@
 // links to a character device of this machine, which the library's stat of
 // the fd then reports as it would through /proc/<pid>/fd.
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <linux/audit.h>
@@ -47,6 +48,7 @@
 #include "rocm_smi/rocm_smi_device.h"
 #include "rocm_smi/rocm_smi_kfd.h"
 #include "rocm_smi/rocm_smi_main.h"
+#include "rocm_smi/rocm_smi_utils.h"
 #include "test_fixture_utils.h"
 
 namespace {
@@ -195,10 +197,51 @@ class MockPidNamespace {
 
   // Writes /proc/devices, which lists /dev/kfd's major once amdgpu has loaded.
   void WriteDevices(bool is_kfd_loaded) {
-    std::string devices = "Character devices:\n";
-    if (is_kfd_loaded) devices += std::to_string(files_.kfd.major) + " kfd\n";
-    devices += std::to_string(files_.render_node.major) + " drm\n\nBlock devices:\n";
+    WriteDevicesWithKfdMajor(is_kfd_loaded ? files_.kfd.major : 0);
+  }
+
+  // Lists /dev/kfd under major `major` in /proc/devices, as after amdgpu
+  // reloads and registers it anew; not at all if `major` is 0.
+  // The lines are as the kernel writes them ("%3d %s"), among others that are
+  // not kfd or drm: a name that starts with kfd, and a block device named kfd.
+  void WriteDevicesWithKfdMajor(uint32_t major) {
+    auto line = [](uint32_t number, const char* name) {
+      char text[64];
+      snprintf(text, sizeof(text), "%3u %s\n", number, name);
+      return std::string(text);
+    };
+    std::string devices = "Character devices:\n" + line(1, "mem") + line(5, "/dev/tty");
+    if (major != 0) {
+      devices += line(major, "kfd");
+    }
+    devices += line(files_.render_node.major, "drm") + line(kLookalikeMajor, "kfdx") +
+               "\nBlock devices:\n" + line(7, "loop") + line(kBlockKfdMajor, "kfd");
     proc_.WriteFile("devices", devices);
+  }
+
+  // The majors of the device named kfdx and of the block device named kfd.
+  static constexpr uint32_t kLookalikeMajor = 509;
+  static constexpr uint32_t kBlockKfdMajor = 508;
+
+  // Removes /proc/devices, as from a /proc mounted with subset=pid.
+  void RemoveDevices() { std::filesystem::remove(proc_.root() + "/devices"); }
+
+  // Makes /proc/devices one that a caller without CAP_DAC_OVERRIDE cannot open.
+  void DenyDevices() { Restrict("devices", 0); }
+
+  // Makes /proc one that such a caller can open files in but not list.
+  void DenyProcListing() { Restrict("", 0111); }
+
+  // Makes /proc/devices a directory, which opens but fails to read (EISDIR).
+  void BreakDevices() {
+    std::filesystem::remove(proc_.root() + "/devices");
+    std::filesystem::create_directory(proc_.root() + "/devices");
+  }
+
+  // Points the library at a /proc that is not there, as where none is mounted.
+  void UnmountProc() {
+    missing_proc_ = proc_.root() + "/not-mounted";
+    amd::smi::SetProcPathRootForTesting(missing_proc_.c_str());
   }
 
   // Moves process `pid`'s queue doorbell to the GPU of KFD id `doorbell_gpu`.
@@ -283,6 +326,7 @@ class MockPidNamespace {
   ScopedOverride<std::string> amdsmi_proc_root_;
   ScopedOverride<std::string> topology_root_;
   std::vector<std::string> restricted_;
+  std::string missing_proc_;
 };
 
 // The processes of the mock namespace.
@@ -449,6 +493,202 @@ TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesOnceKfdIsLoaded) {
   EXPECT_EQ(gpu_count, 1U);
   ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(num_items, 5U);
+}
+
+TEST(GpuUnit, PidNamespaceListsReadTheKfdMajorAgainForEachListing) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  uint32_t num_items = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 5U);
+  // amdgpu reloads and registers /dev/kfd under a major that no file the
+  // processes hold has, so the next listing finds none of them.
+  constexpr uint32_t kReloadedKfdMajor = 511;
+  ASSERT_NE(files->kfd.major, kReloadedKfdMajor);
+  ASSERT_NE(files->render_node.major, kReloadedKfdMajor);
+  ASSERT_NE(files->other_render_node.major, kReloadedKfdMajor);
+  ns.WriteDevicesWithKfdMajor(kReloadedKfdMajor);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 0U);
+  // A lookup after that listing uses the major it read.
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 0U);
+}
+
+TEST(GpuUnit, PidNamespaceLookupsReadTheKfdMajorAgainOnceHalfASecondOld) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+  // amdgpu reloads under another kfd major, and no listing reads /proc/devices
+  // again. Once the majors that lookup read are half a second old, a lookup
+  // reads them again, and finds that the process holds no /dev/kfd.
+  constexpr uint32_t kReloadedKfdMajor = 511;
+  ASSERT_NE(files->kfd.major, kReloadedKfdMajor);
+  ns.WriteDevicesWithKfdMajor(kReloadedKfdMajor);
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 0U);
+}
+
+TEST(GpuUnit, PidNamespaceLookupsFailLikeTheListingOnceProcDevicesIsGone) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  uint32_t num_items = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 5U);
+  // /proc/devices goes away after a listing read it: the next listing fails, and
+  // so do the lookups after it, rather than use what the earlier read found.
+  ns.RemoveDevices();
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_NOT_SUPPORTED);
+  uint32_t gpu_count = 0;
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  amdsmi_process_info_t info{};
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kQueueAndNode, &info),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+}
+
+TEST(GpuUnit, PidNamespaceListsFailWithoutProc) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  ns.UnmountProc();
+  WaitOutProcessListCache();
+  // Rather than find no process, as where KFD is not loaded.
+  uint32_t num_items = 0;
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_NOT_SUPPORTED);
+  uint32_t num_processes = 8;
+  amdsmi_proc_info_t list[8] = {};
+  EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+}
+
+TEST(GpuUnit, PidNamespaceCallsFailWhereProcDevicesCannotBeRead) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  // The processes are there, but which device is /dev/kfd is not.
+  ns.RemoveDevices();
+  WaitOutProcessListCache();
+  uint32_t num_items = 0;
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_NOT_SUPPORTED);
+  uint32_t num_processes = 8;
+  amdsmi_proc_info_t list[8] = {};
+  EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  uint32_t gpu_count = 0;
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  amdsmi_process_info_t info{};
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kQueueAndNode, &info),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+}
+
+TEST(GpuUnit, PidNamespaceListsReportAFailedReadOfProcDevices) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  // /proc/devices opens but cannot be read: the lists report the read's error
+  // (EISDIR), rather than find no kfd line and so no process.
+  ns.BreakDevices();
+  WaitOutProcessListCache();
+  uint32_t num_items = 0;
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_FILE_ERROR);
+  uint32_t num_processes = 8;
+  amdsmi_proc_info_t list[8] = {};
+  EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+            AMDSMI_STATUS_FILE_ERROR);
+}
+
+TEST(GpuUnit, PidNamespaceCallsFailWhereTheCallerMayNotReadProcDevices) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  // While the caller may read /proc/devices, the calls find the processes.
+  auto count_processes = [] {
+    uint32_t num_items = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_items, 5U);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  ASSERT_EQ(amd::smi::testing::RunAsUnprivilegedUser(count_processes), AMDSMI_STATUS_SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(ns.DenyDevices());
+  WaitOutProcessListCache();
+
+  // The calls report that the caller may not read /proc/devices, rather than
+  // that the calls are not supported. Root, whose CAP_DAC_OVERRIDE ignores the
+  // modes, reads as user nobody.
+  auto read_lists = [&] {
+    uint32_t num_items = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_NO_PERM);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_NO_PERM);
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+              AMDSMI_STATUS_NO_PERM);
+    amdsmi_process_info_t info{};
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kQueueAndNode, &info),
+              AMDSMI_STATUS_NO_PERM);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_lists), AMDSMI_STATUS_SUCCESS);
+}
+
+TEST(GpuUnit, PidNamespaceListsFailWhereTheCallerMayNotListProc) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  // While the caller may list /proc, the lists find the processes.
+  auto count_processes = [] {
+    uint32_t num_items = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_items, 5U);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  ASSERT_EQ(amd::smi::testing::RunAsUnprivilegedUser(count_processes), AMDSMI_STATUS_SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(ns.DenyProcListing());
+  WaitOutProcessListCache();
+
+  // The caller may read /proc/devices but not list /proc: the lists report
+  // that, rather than find no process. Root, whose CAP_DAC_OVERRIDE ignores the
+  // modes, reads as user nobody.
+  auto read_lists = [&] {
+    uint32_t num_items = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_NO_PERM);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_NO_PERM);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_lists), AMDSMI_STATUS_SUCCESS);
 }
 
 TEST(GpuUnit, PidNamespaceProcessListsHoldTheGpuProcesses) {
@@ -672,6 +912,23 @@ TEST(GpuUnit, PidNamespaceProcessGpusReadForOneCallerAreNotReusedForOneWhoMayNot
   EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_gpus), AMDSMI_STATUS_SUCCESS);
 }
 
+#if defined(__x86_64__)
+constexpr uint32_t kAuditArch = AUDIT_ARCH_X86_64;
+#elif defined(__aarch64__)
+constexpr uint32_t kAuditArch = AUDIT_ARCH_AARCH64;
+#else
+constexpr uint32_t kAuditArch = 0;  // Sets no seccomp filter.
+#endif
+
+// Sets `filter`, of `size` instructions, as a seccomp filter of this process.
+// Returns false where it cannot be set.
+bool SetSeccompFilter(sock_filter* filter, size_t size) {
+  if (kAuditArch == 0) return false;
+  sock_fprog program{static_cast<unsigned short>(size), filter};
+  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
+}
+
 // The stat calls that RefuseStatCalls() refuses.
 enum class Refused {
   kStatx,                 // statx()
@@ -686,14 +943,6 @@ enum class Refused {
 // opendir() makes it, through the same call as fstatat() since glibc 2.33.
 // Returns false where a seccomp filter cannot be set.
 bool RefuseStatCalls(int err, Refused refused) {
-#if defined(__x86_64__)
-  constexpr uint32_t kArch = AUDIT_ARCH_X86_64;
-#elif defined(__aarch64__)
-  constexpr uint32_t kArch = AUDIT_ARCH_AARCH64;
-#else
-  constexpr uint32_t kArch = 0;
-#endif
-  if (kArch == 0) return false;
   // Allow every call of this architecture but statx() and, unless its flags
   // (the low word of its fourth argument) hold AT_EMPTY_PATH, as fstat()'s do,
   // fstatat(); with kStatxAndFstatatOfFds, allow those too where the directory
@@ -706,7 +955,7 @@ bool RefuseStatCalls(int err, Refused refused) {
   const uint8_t cwd_allow_jump = refused == Refused::kStatxAndFstatatOfFds ? 1 : 0;
   sock_filter filter[] = {
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 8, kArch},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 8, kAuditArch},
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
       {BPF_JMP | BPF_JEQ | BPF_K, 3, 0, __NR_statx},
       {BPF_JMP | BPF_JEQ | BPF_K, 0, 5, fstatat_nr},
@@ -717,17 +966,39 @@ bool RefuseStatCalls(int err, Refused refused) {
       {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)},
       {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
   };
-  sock_fprog program{static_cast<unsigned short>(std::size(filter)), filter};
-  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
-         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
+  return SetSeccompFilter(filter, std::size(filter));
 }
 
-// Runs `fn` in a forked child in which RefuseStatCalls(err, refused) has
-// taken effect, and returns its status: AMDSMI_STATUS_NOT_SUPPORTED where the
-// filter cannot be set, and AMDSMI_STATUS_UNKNOWN_ERROR for a failure that `fn`
+// Makes getdents64(), through which readdir() reads a directory, fail with
+// `err` in this process from now on. Returns false where a seccomp filter
+// cannot be set.
+bool RefuseDirectoryReads(int err) {
+  // glibc before 2.30 reads directories with getdents() where it has one.
+#ifdef __NR_getdents
+  constexpr uint32_t kGetdentsNr = __NR_getdents;
+#else
+  constexpr uint32_t kGetdentsNr = __NR_getdents64;
+#endif
+  // Instruction 1 goes to 6 for another architecture, 3 to 5 for getdents64(),
+  // and 4 to 6 for any call but getdents().
+  sock_filter filter[] = {
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 4, kAuditArch},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 1, 0, __NR_getdents64},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 1, kGetdentsNr},
+      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)},
+      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
+  };
+  return SetSeccompFilter(filter, std::size(filter));
+}
+
+// Runs `fn` in a forked child once `refuse_calls` has set a seccomp filter
+// there, and returns its status: AMDSMI_STATUS_NOT_SUPPORTED where the filter
+// cannot be set, and AMDSMI_STATUS_UNKNOWN_ERROR for a failure that `fn`
 // records or an exception it throws, which only the child's stderr shows.
-amdsmi_status_t RunWithStatCallsRefused(int err, Refused refused,
-                                        const std::function<amdsmi_status_t()>& fn) {
+amdsmi_status_t RunWithCallsRefused(const std::function<bool()>& refuse_calls,
+                                    const std::function<amdsmi_status_t()>& fn) {
   int fds[2];
   if (pipe(fds) != 0) {
     ADD_FAILURE() << "pipe() failed: " << strerror(errno);
@@ -745,7 +1016,7 @@ amdsmi_status_t RunWithStatCallsRefused(int err, Refused refused,
     // A child that hangs ends, rather than the test program waiting for it.
     alarm(60);
     amdsmi_status_t status = AMDSMI_STATUS_NOT_SUPPORTED;
-    if (RefuseStatCalls(err, refused)) {
+    if (refuse_calls()) {
       // An exception must not unwind into the rest of the test program here.
       try {
         status = fn();
@@ -769,6 +1040,12 @@ amdsmi_status_t RunWithStatCallsRefused(int err, Refused refused,
     return AMDSMI_STATUS_UNKNOWN_ERROR;
   }
   return status;
+}
+
+// RunWithCallsRefused() with RefuseStatCalls(err, refused).
+amdsmi_status_t RunWithStatCallsRefused(int err, Refused refused,
+                                        const std::function<amdsmi_status_t()>& fn) {
+  return RunWithCallsRefused([&] { return RefuseStatCalls(err, refused); }, fn);
 }
 
 TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesWhereStatxIsRefused) {
@@ -933,6 +1210,53 @@ std::string InitialPidNamespace() { return "pid:[" + std::to_string(0xEFFFFFFCU)
 
 // Another PID namespace's /proc/self/ns/pid.
 constexpr char kOtherPidNamespace[] = "pid:[4026532001]";
+
+TEST(GpuUnit, PidNamespaceCallsReportAFailedReadOfADirectoryInProc) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  uint32_t num_items = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 5U);
+  WaitOutProcessListCache();
+
+  // Reading directory entries fails. The lists, which read those of /proc, and
+  // the lookups, which read those of a process's fd directory, report that
+  // rather than leave out what they did not read: NOT_SUPPORTED where a seccomp
+  // profile refuses the read (EPERM or ENOSYS), and the read's own error else.
+  auto read_lists = [&](int err, amdsmi_status_t expected) {
+    const amd::smi::UniqueDir dev(opendir("/dev"));
+    EXPECT_NE(dev, nullptr);
+    if (dev) {
+      errno = 0;
+      const dirent* entry = readdir(dev.get());
+      const int readdir_errno = errno;
+      EXPECT_EQ(entry, nullptr);
+      EXPECT_EQ(readdir_errno, err);
+    }
+    uint32_t listed = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &listed), expected);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list), expected);
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count), expected);
+    amdsmi_process_info_t info{};
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kQueueAndNode, &info), expected);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  for (const auto& [err, expected] : {std::pair{EPERM, AMDSMI_STATUS_NOT_SUPPORTED},
+                                      std::pair{ENOSYS, AMDSMI_STATUS_NOT_SUPPORTED},
+                                      std::pair{EIO, AMDSMI_STATUS_UNEXPECTED_SIZE}}) {
+    const amdsmi_status_t status = RunWithCallsRefused(
+        [err = err] { return RefuseDirectoryReads(err); },
+        [&read_lists, err = err, expected = expected] { return read_lists(err, expected); });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) GTEST_SKIP() << "A seccomp filter cannot be set";
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Directory reads refused with " << strerror(err);
+  }
+}
 
 TEST(GpuUnit, PidNamespaceOfTheInitialInodeIsTheHosts) {
   MockPidNamespaceLink link(InitialPidNamespace());
