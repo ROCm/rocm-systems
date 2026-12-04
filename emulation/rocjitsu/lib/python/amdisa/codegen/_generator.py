@@ -8223,6 +8223,21 @@ class CodeGenerator:
                     '  if (auto *l2 = wf.cu().l2())\n'
                     '    l2->invalidate_buffer_scope(inst_.sc0);'
                 )
+            # GL0 is the CU vector L1 and GL1 the shader-array L1; neither
+            # instruction reaches L2 (BUFFER_GL2_INV / BUFFER_WBL2 do).
+            if inst.name in ('BUFFER_GL0_INV', 'BUFFER_GL1_INV', 'S_GL1_INV'):
+                return '  wf.cu().l1_vector().invalidate_all();'
+            if inst.name == 'GLOBAL_INV':
+                # RDNA4 Table 16 and CDNA5 Table 13 leave both caches alone
+                # at scope 0. At DEV, separate modeled L2s can retain stale
+                # peer data, so flush the reader's L2 if it has a peer.
+                return (
+                    '  if (inst_.scope == 0) return;\n'
+                    '  wf.cu().l1_vector().invalidate_all();\n'
+                    '  if (inst_.scope < 2) return;\n'
+                    '  if (auto *l2 = wf.cu().l2())\n'
+                    '    l2->invalidate_for_scope(inst_.scope == 3);'
+                )
             return (
                 '  wf.cu().l1_vector().invalidate_all();\n'
                 '  if (auto *l2 = wf.cu().l2())\n'
