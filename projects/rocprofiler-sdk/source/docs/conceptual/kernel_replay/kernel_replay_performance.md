@@ -10,42 +10,48 @@ any particular measurement.
 ## The cost model
 
 Replay expands one dispatch into a drain, a snapshot, a loop of passes, and a restore between
-passes. The snapshot is a full copy of the agent's tracked device memory into host RAM.
+passes. The snapshot is a full copy of the agent's tracked device memory, kept in device memory
+first and in pinned host memory for what does not fit
+([Memory snapshot and restore](kernel_replay_memory_snapshot.md)).
 
 ```text
 for each replayed dispatch:
       drain          every queue on the agent to idle
-      snap           whole tracked footprint, device -> pageable host RAM
+      snap           whole tracked footprint -> device arena (+ pinned host for the rest)
       for each pass:
           kernel     re-execute the dispatch
-          restore    whole footprint, host -> device   (skipped after the last pass)
-      free           release the host copy
+          restore    changed 16 KiB tiles, or everything   (skipped after the last pass)
+      keep           the arenas for the agent's next replay (SDK defaults)
 ```
 
-Three properties of that shape drive everything else:
+Four properties of that shape drive everything else:
 
-**The unit of work is the agent, not the kernel.** `snap()` walks the allocation tracker's whole
+**The unit of capture is the agent, not the kernel.** `snap()` walks the allocation tracker's whole
 inventory for the agent. It makes no attempt to determine which allocations the kernel actually
-reaches, so a kernel that writes one megabyte still costs a copy of every tracked byte the process
-has allocated on that GPU.
+reaches, so a kernel that writes one megabyte still costs a capture of every tracked byte the
+process has allocated on that GPU.
 
 **The unit of repetition is the dispatch.** `snap()` is called from the replay window in
-`hsa/queue.cpp`, once per replayed dispatch, and the returned `device_snapshot_t` is destroyed when
-that dispatch's window ends. Nothing is carried across dispatches.
+`hsa/queue.cpp`, once per replayed dispatch. The storage is carried across dispatches; the captured
+bytes are not.
 
-**The copies are full copies.** There is no dirty-page tracking; this is documented as future work in
-[Memory snapshot and restore](kernel_replay_memory_snapshot.md).
+**The capture is a full copy; a restore need not be.** The capture keeps a digest per 16 KiB tile,
+and a hashed restore copies back only the tiles the kernel changed. Small snapshots, and kernels
+that change most of what they touch, restore in full.
 
-So the bytes crossing the host link over a run are approximately:
+**Where the bytes move depends on where the snapshot fits.** A snapshot in device memory is
+captured and restored at device-memory bandwidth by copy kernels queued with the pass. The part
+that spills to pinned host memory crosses the host link.
+
+So the bytes moved over a run are approximately:
 
 ```text
-bytes ~= dispatches x tracked_footprint x passes
+bytes ~= dispatches x (tracked_footprint + (passes - 1) x changed_bytes)
 ```
 
-per dispatch: one snapshot plus `passes - 1` restores, which is `passes` copies of the footprint.
-This is the same model the existing tests encode in
-`tests/kernel-replay-perf/perf_cost_model.py`, so the model itself is not in dispute. What follows
-is about the range over which it has been exercised.
+with `changed_bytes` equal to the footprint for a full restore. The tests in
+`tests/kernel-replay-perf/perf_cost_model.py` encode the full-restore form of this model. What
+follows is about the range over which it has been exercised.
 
 ## Why the current tests cannot catch a production regression
 
@@ -90,6 +96,12 @@ comparison then pay the same fixed snapshot cost, the ratio sits near unity, and
 **per-pass** cost changes -- which is the regression the test exists to catch.
 
 ### The pass count barely moves wall time
+
+```{note}
+The figures in this subsection were measured on a Debug build with the earlier snapshot, which
+copied to pageable host memory. They have not been remeasured with the snapshot in device memory.
+Read them as the reasoning behind the P=2 baseline, not as current costs.
+```
 
 The medians above are **not monotonic**: P=2 (836 ms) measures above both P=3 (763 ms) and P=5
 (811 ms). That is not an inversion in the implementation, it is variance. Within a single
@@ -141,35 +153,26 @@ nightly `--passes 2 3 5 8` sweep or the direct snapshot/restore bandwidth measur
 These are candidates identified by reading the code. Each needs measurement before it is treated as
 a defect, and the benchmark harness described below is what would measure them.
 
-### Host staging is pageable
+### Every replayed dispatch captures the whole footprint
 
-`mem_block_t::host_copy` is a `std::vector<char>`. `hsa_memory_copy` into pageable host memory
-cannot DMA directly; the driver stages through its own pinned buffers, which costs an extra copy and
-serializes against that staging capacity.
+Restores copy only changed tiles, but the capture does not: each replayed dispatch copies every
+tracked byte again, because the SDK does not know what the application wrote since the previous
+replay. For a short kernel over a large, mostly idle footprint, the capture is the cost that
+remains. A write-set derived from kernel arguments, or a capture that reuses the previous replay's
+digests, would change that cost from "footprint" to "working set".
 
-The suggestive evidence is in the tests themselves: `snap_bandwidth.cpp` sets its floor at
-**4 GB/s** and describes it as conservative. PCIe Gen5 x16 is roughly 64 GB/s theoretical and
-around 50 GB/s achievable with pinned memory. A floor an order of magnitude below the link rate is
-what one would expect from pageable staging. Whether the achieved rate is actually near the floor or
-comfortably above it is not currently reported anywhere, because the tests assert a bound rather
-than record the value.
+### A spilled snapshot crosses the host link
 
-Allocating the staging buffer from a host memory pool would be the obvious experiment.
+The part of a snapshot that does not fit the device budget goes to pinned host memory, and its
+capture and full restores run at host-link bandwidth rather than device-memory bandwidth. An
+application that fills the device therefore pays the slow path for most of its footprint. Hashed
+restores reduce the bytes that return over the link, not the bytes captured.
 
-### The staging buffer is allocated and freed per dispatch
+### Snapshot memory competes with the application
 
-Because the snapshot is a local that dies with the dispatch, every replayed dispatch performs a
-`resize()` per tracked region and frees it again. At a gigabyte-scale footprint this is a large
-allocation churn on every dispatch: first-touch page faults on the way in, and return-to-OS on the
-way out. A per-agent staging buffer retained across dispatches, sized to the high-water footprint,
-would remove all of it.
-
-### The whole footprint is copied regardless of what the kernel writes
-
-This is the largest single lever. Real kernels typically write a small fraction of resident memory:
-an attention kernel touches activations while weights sit resident and unmodified. Dirty-page
-tracking, or even a coarse per-allocation write-set derived from kernel arguments, would change the
-cost from "footprint" to "working set" -- potentially orders of magnitude.
+With the SDK's defaults the device arena is kept between replays. An application that allocates
+device memory as it runs can then run out of it. `replay_options` lets a tool keep the snapshot in
+pinned host memory instead ({ref}`kernel-replay-snapshot-placement`); `rocprofv3` has no flag for it.
 
 ### The agent-wide drain and the exclusive writer lock serialize the GPU
 
@@ -181,34 +184,32 @@ Microbenchmarks with one stream cannot see this at all, and every existing perf 
 stream. The concurrency test at `tests/kernel-replay-concurrency/` runs two streams but asserts
 correctness, not throughput.
 
-### Host RAM high-water is never measured
+### Snapshot memory high-water is never measured
 
-The peak host memory a replayed run requires is at least the tracked device footprint. No test
-records it, so the point at which replay becomes impossible on a given host is unknown.
+The peak device and pinned host memory a replayed run requires is at least the tracked device
+footprint. No test records it, so the point at which replay is declined on a given system is
+unknown.
 
 ## Behavior across architectures
 
-Device capacity and the host link matter more than compute here, because the cost is a memory copy
-over the host link. Two consequences follow from that alone, without reference to any particular
-part:
+Device capacity, free device memory, and the host link matter more than compute here, because the
+cost is a memory copy. Two consequences follow, without reference to any particular part:
 
-- **Host capacity, not device capacity, is the hard limit.** A snapshot of a full-VRAM application
-  needs host memory equal to the device footprint. On high-capacity accelerators that exceeds the
-  host memory typically provisioned per GPU in a dense node, and on multi-device packages replaying
-  on several devices at once is bounded by host capacity before anything else.
-- **Snapshot time scales with footprint over host-link bandwidth.** Since the copy happens once per
-  replayed dispatch, a large footprint turns into seconds of added latency per dispatch.
+- **Free memory is the hard limit.** A snapshot of an application that fills the device does not
+  fit beside it, so most of it spills to pinned host memory, up to half of what the host has
+  available with the SDK's defaults. Beyond that the snapshot is declined and the dispatch runs
+  once. On multi-device packages, replaying on several devices at once draws on the same host
+  memory.
+- **Capture time scales with the footprint.** In device memory the copy runs at device-memory
+  bandwidth; the spilled part runs at host-link bandwidth. Since the capture happens once per
+  replayed dispatch, a large spilled footprint still turns into added latency per dispatch.
 
-The trend matters more than any single number. Device memory bandwidth and capacity are growing far
-faster than the host link, so the ratio between them widens with each generation. Kernel replay's
-cost is paid on the slow side of that ratio while the value it delivers scales with the fast side,
-which means **the technique gets relatively more expensive on each generation** unless the amount
-copied is decoupled from the footprint.
-
-The practical reading: kernel replay is well suited to small- and medium-footprint work, and
-application replay remains the better answer for large-footprint runs until dirty tracking exists.
-That trade-off should be measured per architecture rather than asserted, which is what the harness
-is for.
+The practical reading: kernel replay is well suited to workloads whose tracked footprint fits
+beside the application on the device, and it remains usable, at a higher cost, when part of the
+snapshot spills. Application replay remains the better answer when the snapshot does not fit at
+all, or when a very large number of dispatches over a large footprint must be replayed. That
+trade-off should be measured per architecture rather than asserted, which is what the harness is
+for.
 
 ## Applicability to real applications
 
@@ -221,8 +222,8 @@ they are worth knowing before interpreting any benchmark:
 - **Stream-ordered / caching allocators.** `hipMallocAsync` and pool allocators are not hooked by
   the memory tracker, so that memory is neither snapshotted nor restored. PyTorch's caching
   allocator is exactly this shape.
-- **Multi-GPU.** There is no multi-GPU test, and no cross-process coordination. A kernel that takes
-  part in a collective must not be replayed.
+- **Multi-process.** Different GPUs replay concurrently within one process, but there is no
+  cross-process coordination. A kernel that takes part in a collective must not be replayed.
 
 None of these are defects in the sense of a wrong answer inside the supported envelope; they are the
 boundary of that envelope. They are listed here because a benchmark run against a real framework
@@ -232,7 +233,7 @@ would otherwise produce numbers that look fine while measuring almost nothing.
 
 - Workloads that span the real range of footprint and dispatch count instead of stopping at 64 MB
   and 16 dispatches, including the shapes that break the single-stream assumption.
-- Reporting of measured values -- achieved snapshot bandwidth, bytes copied, host RAM high-water --
+- Reporting of measured values -- achieved snapshot bandwidth, bytes copied, snapshot memory high-water --
   rather than only pass/fail against a loose ceiling, so drift is visible.
 - A path to run the same workloads across accelerator generations and compare, since the conclusion
   above is architecture-dependent.
