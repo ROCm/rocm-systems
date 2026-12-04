@@ -262,8 +262,9 @@ def read_text(path: Path, limit: int = MAX_FILE_BYTES) -> str:
 
 
 def auto_publish(value: str | None) -> bool:
-    """RDC_DME_SYNC_AUTO_PUBLISH: "true" opens PRs; anything else, unset too, holds them."""
-    return (value or "").strip().lower() == "true"
+    """RDC_DME_SYNC_AUTO_PUBLISH: unset or "true" opens PRs; "false", or any other value, holds
+    them."""
+    return (value or "").strip().lower() in ("", "true")
 
 
 def load_sync_check(path: Path):
