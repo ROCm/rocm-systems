@@ -293,7 +293,7 @@ class _RoctxMappedCallable:
         object.__setattr__(self, "_marker_prefix", marker_prefix)
         object.__setattr__(self, "_roctx_wrapped", True)
 
-    def __call__(self, *args: Any, **kwargs: Any) -> object:
+    def __call__(self, /, *args: Any, **kwargs: Any) -> object:
         compiled = object.__getattribute__(self, "_compiled")
         marker_prefix = object.__getattribute__(self, "_marker_prefix")
         marker = f"{marker_prefix}.{_compiled_function_name(compiled)}"
