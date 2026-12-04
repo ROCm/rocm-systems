@@ -2658,9 +2658,10 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPeerSkipsQueuesItsPiecesDoNotUs
 
 // Wait for a split peer covers only work posted before FlushAsync, on each of its queues, as for a
 // peer that is not split (WaitTimeout_CoversOnlyWorkBeforeFlushAsync). Peer 3 uses queues 10 (its own),
-// 12 and 11; queue 12's write index is past 16 bits, the part the request keeps.
+// 12 and 11. The request keeps 16 bits of each write index: queues 10 and 11 cross 2^16 between
+// FlushAsync and Wait, and queue 12 is past it already.
 TEST_F(GinAnvilSdmaTemplateTest, WaitTimeout_SplitPeerCoversOnlyWorkBeforeFlushAsync) {
-  const uint64_t before[3] = {5, 7, 0x10003};
+  const uint64_t before[3] = {0xFFFF, 0xFFFE, 0x10003};
   SplitEnv env;
   env.splitPeers.upload(1ULL << 3);
   env.dirty.upload(1ULL << 0);
