@@ -51,11 +51,12 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot_sim
                   RJ_ARITH_SUCCESS);
             },
             3);
+        // Isolate every lane; irregular EXEC coverage is checked separately above.
         expect_lane_isolation(
             input,
             [&](Registers<4, Lanes> &r) {
-              ASSERT_EQ(call(cpu | semantics, exec_mask, instruction_flags, r.v + 3, r.v, r.v + 1,
-                             r.v + 2),
+              ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), instruction_flags, r.v + 3, r.v,
+                             r.v + 1, r.v + 2),
                         RJ_ARITH_SUCCESS);
             },
             {0, 1, 2}, /*destination=*/3, /*destination_count=*/1);

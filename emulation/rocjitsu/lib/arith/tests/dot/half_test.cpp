@@ -76,12 +76,13 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
               EXPECT_EQ(status, 0x80000055U);
             },
             3);
+        // Isolate every lane; irregular EXEC coverage is checked separately above.
         expect_lane_isolation(
             input,
             [&](Registers<4, Lanes> &r) {
               uint32_t status = 0x80000055U;
-              ASSERT_EQ(call(flags, exec_mask, instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2,
-                             &status),
+              ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), instruction_flags, r.v + 3, r.v, r.v + 1,
+                             r.v + 2, &status),
                         RJ_ARITH_SUCCESS);
             },
             {0, 1, 2}, /*destination=*/3, /*destination_count=*/1);
