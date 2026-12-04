@@ -9,6 +9,7 @@
 #include "common/validation.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_integer.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -100,7 +101,7 @@ int bit_count(uint64_t flags, rocjitsu::arith::ExecMask<Lanes> exec_mask, uint64
     bp = b[0];
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::bit_count_x86_64_v4<Op, Lanes>(exec_mask, d[0], a[0], bp);
     return RJ_ARITH_SUCCESS;
   }
@@ -108,7 +109,7 @@ int bit_count(uint64_t flags, rocjitsu::arith::ExecMask<Lanes> exec_mask, uint64
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   // Wave32 MBCNT_HI only copies B; AVX2 showed no substantial gain there.
   if constexpr (Op != rocjitsu::arith::BitCount::MaskedHigh || Lanes != 32) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::bit_count_x86_64_v3<Op, Lanes>(exec_mask, d[0], a[0], bp);
       return RJ_ARITH_SUCCESS;
     }

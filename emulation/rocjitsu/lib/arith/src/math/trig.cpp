@@ -10,6 +10,7 @@
 #include "math/trig_model.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -76,13 +77,13 @@ void evaluate_wave([[maybe_unused]] uint64_t flags, uint32_t *d, const uint32_t 
                    bool quiet_snan) {
   if constexpr (!Cosine) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::sin_exact_x86_64_v4(d, a, denorm, quiet_snan);
       return;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::sin_exact_x86_64_v3(d, a, denorm, quiet_snan);
       return;
     }
@@ -130,7 +131,7 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (!rocjitsu::arith::is_exact(flags) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::trig_loose_x86_64_v4(Cosine, flags | (Rdna3 ? 0 : RJ_ARITH_FP_IEEE_MODE),
                                           exec_mask, uint32_t(mode), d[0], a[0]);
     return RJ_ARITH_SUCCESS;
@@ -138,7 +139,7 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (!rocjitsu::arith::is_exact(flags) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::trig_x86_64_v3(Cosine, flags | (Rdna3 ? 0 : RJ_ARITH_FP_IEEE_MODE), exec_mask,
                                     uint32_t(mode), d[0], a[0]);
     return RJ_ARITH_SUCCESS;

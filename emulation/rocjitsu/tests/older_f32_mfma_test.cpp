@@ -3,6 +3,7 @@
 
 // Older floating MFMA broadcast mapping, guest/fixed denormals and accumulator banks.
 #include "rj_arith/rj_arith.h"
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -179,7 +180,7 @@ void broadcast_banks_and_denormals(int format) {
                       const bool native_bf16 =
                           format == 2 && arch == rocjitsu::IsaFamily::Cdna1 &&
                           semantics != ArithmeticSemantics::Compatibility &&
-                          (cu->arithmetic_flags() & RJ_ARITH_CPU_MASK) >= RJ_ARITH_CPU_X86_64_ZEN4;
+                          (cu->arithmetic_flags() & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_ZEN4;
                       const bool written =
                           bank == 1 && reg >= destination && reg < destination + 4U;
                       // Subnormal A times a large B makes a normal legacy product;

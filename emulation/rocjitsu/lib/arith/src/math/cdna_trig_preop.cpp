@@ -9,6 +9,7 @@
 #include "fp/float_output.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -83,14 +84,14 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
 
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     cdna_preop_x86_64_v4(Lanes, a[1], b[0], chunks, omod, rounding, mode & RJ_ARITH_ALU_CLAMP,
                          exec_mask, d);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     cdna_preop_x86_64_v3(Lanes, a[1], b[0], chunks, omod, rounding, mode & RJ_ARITH_ALU_CLAMP,
                          exec_mask, d);
     return RJ_ARITH_SUCCESS;

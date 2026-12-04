@@ -19,6 +19,7 @@
 #include "fp/minmax_impl.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -464,14 +465,14 @@ int half_binary(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, 
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (rocjitsu::arith::is_selection(Op)) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::selection_f16_x86_64_v4(Op, Packed, flags, exec_mask,
                                                uint32_t(instruction_flags), d[0], a[0], b[0]);
       return RJ_ARITH_SUCCESS;
     }
   }
   if constexpr (arithmetic) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::half_binary_x86_64_v4<Op, Packed>(flags, exec_mask,
                                                          uint32_t(instruction_flags), d[0], a[0],
                                                          b[0], exact, preserve_input_snan, output);
@@ -480,7 +481,7 @@ int half_binary(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, 
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::half_binary_x86_64_v3<Op, Packed>(
         flags, exec_mask, instruction_flags, d[0], a[0], b[0], exact, preserve_input_snan, output);
     return RJ_ARITH_SUCCESS;

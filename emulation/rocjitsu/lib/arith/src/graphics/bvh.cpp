@@ -6,6 +6,7 @@
 #include "common/validation.h"
 #include "graphics/bvh_kernel.h"
 #include "rj_arith/detail/rj_arith_graphics.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 using namespace rocjitsu::arith;
 // Validate before accessing operands and compute every result before committing D.
@@ -29,12 +30,12 @@ int execute(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *
   uint32_t result[4 * Lanes];
   auto kernel = bvh::execute;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     kernel = bvh_x86_64_v4;
   } else
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     kernel = bvh_x86_64_v3;
   }
 #endif

@@ -408,23 +408,18 @@ following lifecycle:
    from the same wave (see Async copy races above). With `lds_waw` enabled,
    the detector also reports two tensor loads or two async loads from the same
    wave that write overlapping LDS bytes while the first load is pending.
-1. **WAVE_COMPLETE** — waits have satisfied every counter obligation for the
-   event. This means the event is no longer in flight from the perspective of
-   the wave that issued the operation, but is still in flight from the
-   perspective of other waves in the same workgroup.
-1. **RETIRED** — every other live wave of the workgroup has passed a barrier
-   that orders the event, or read an LDS barrier cell the event was released
-   into (see Barriers and LDS barrier cells below). The event is fully retired and,
-   from the perspective of all threads in all wavefronts, the operation is
-   complete. A wave whose workgroup has no other live wave, because it is the
-   only wave or the others have ended, has no other wave to race with, so its
-   LDS events are retired as soon as they are wave-complete, without a
-   barrier. They then leave the LDS lists that race checks scan, so
-   those checks do not slow down as completed events add up in long
-   single-wave kernels. Retired events stay in the event registry until it
-   trims them, and it trims only from the oldest event: an older event that is
-   still pending, such as a global load waiting on `loadcnt`, keeps every
-   later retired event in the registry.
+1. **WAVE_COMPLETE** — all counter obligations have been satisfied. The owning
+   wave can reuse the result. The detector keeps the LDS bytes or attached
+   source reads so that it can check unsynchronized accesses from peer waves.
+1. **RETIRED** — neither counter tracking nor peer-wave checks need the event.
+   Wave-local events and transfers without LDS evidence retire on their last
+   counter completion. Completed LDS evidence retires once every other live
+   wave has acquired it through a barrier or an LDS barrier cell. A workgroup
+   with one remaining wave can retire it immediately.
+
+The registry periodically compacts a completed prefix. It drops retired records
+and moves surviving peer evidence to a sparse table under its original event
+ID. An older active event can delay compaction.
 
 ### Barriers
 

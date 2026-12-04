@@ -213,10 +213,7 @@ TEST(RaceDetector, MixedFlatKeepsOneCounterEntryAndAllRegisterLanes) {
     wait.add(amdgpu::WaitCounterType::LOADCNT, 1);
     wait.add(amdgpu::WaitCounterType::DSCNT, 1);
     wave.dispatch(wait);
-    // A single-wave workgroup retires a completed event with LDS bytes at once;
-    // one without LDS bytes stays wave-complete until the registry trims it.
-    EXPECT_EQ(events.status(EventId{0}),
-              lds_mask != 0 ? EventStatus::RETIRED : EventStatus::WAVE_COMPLETE);
+    EXPECT_EQ(events.status(EventId{0}), EventStatus::RETIRED);
     EXPECT_EQ(events.status(EventId{1}), EventStatus::ACTIVE);
     for (int lane : {0, 1}) {
       wave.checkVgprReadLanes(1, uint64_t{1} << lane, 0xf);
@@ -1664,7 +1661,7 @@ TEST(RaceDetector, TensorDma_WaitedTransferWithRangesWaitsForABarrier) {
   RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
-  EXPECT_FALSE(b.events().isTrimmable(EventId{0}));
+  EXPECT_EQ(b.events().status(EventId{0}), EventStatus::WAVE_COMPLETE);
   b.barrier();
   EXPECT_EQ(b.events().status(EventId{0}), EventStatus::RETIRED);
 }
@@ -1983,6 +1980,17 @@ TEST(RaceDetector, TensorDma_TransferWithoutRangesConflictsWithNothing) {
   EXPECT_FALSE(b.hasRace());
 }
 
+TEST(RaceDetector, EmptyTransfersRetireOnTheirOwnWaitWithPeerWaves) {
+  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  b.tensorLoadToLds(0, {});
+  b.tensorStoreFromLds(0, {});
+  b.waitTensorcnt(0, 1);
+  EXPECT_EQ(b.events().status(EventId{0}), EventStatus::RETIRED);
+  EXPECT_EQ(b.events().status(EventId{1}), EventStatus::ACTIVE);
+  b.waitTensorcnt(0, 0);
+  EXPECT_EQ(b.events().status(EventId{1}), EventStatus::RETIRED);
+}
+
 TEST(RaceDetector, TensorDma_RetiredTransferWithoutRangesNoLongerCounts) {
   RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
   b.tensorLoadToLds(/*wave=*/0, {});
@@ -1991,7 +1999,7 @@ TEST(RaceDetector, TensorDma_RetiredTransferWithoutRangesNoLongerCounts) {
   // barrier. Later loads alone could not show that, since they are newer.
   const EventId empty{0};
   ASSERT_EQ(b.events().totalAllocated(), 1);
-  EXPECT_TRUE(b.events().isTrimmable(empty));
+  EXPECT_EQ(b.events().status(empty), EventStatus::RETIRED);
   b.barrier();
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {{.address = 64, .bytes = 16}});
@@ -2550,9 +2558,8 @@ TEST(RaceDetector, EventRegistry_NarrowWindow) {
 // ---- EventRegistry trimming ----
 
 TEST(RaceDetector, EventRegistry_TrimWithoutBarrier) {
-  // Single wave, no LDS, no barrier. WAVE_COMPLETE non-LDS events are
-  // trimmable. Trimming is triggered automatically inside add() every
-  // kTrimAttemptInterval allocations.
+  // Single wave, no LDS, no barrier. Completed wave-local events retire. Trimming is triggered
+  // automatically inside add() every kTrimAttemptInterval allocations.
   int N = EventRegistry::kTrimAttemptInterval - 1;
   RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/2, /*sgprs=*/2);
 
@@ -4047,6 +4054,34 @@ TEST(RaceDetector, BarrierCell_TensorArrivalOfATransferWithNoLdsBytesIsHandedOff
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
   expectOneLdsRace(b, /*wave=*/1, kCell, /*isWrite=*/true);
   pollCell(b, 1);
+  b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
+  EXPECT_EQ(b.raceCount(), 1);
+}
+
+// The arrival's cell update is the only LDS evidence of a transfer that touches
+// no LDS bytes. The issuing wave's wait does not order it for other waves, so
+// it outlives registry compaction until a barrier does.
+TEST(RaceDetector, BarrierCell_WaitedTransferWithNoLdsBytesKeepsItsArrivalForPeers) {
+  RaceTestBuilder b = cellBuilder();
+  const EventId transfer{0};
+  b.tensorLoadToLds(0, {});
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+  b.waitTensorcnt(0, 0);
+  EXPECT_EQ(b.events().status(transfer), EventStatus::WAVE_COMPLETE);
+
+  for (int i = 0; i < EventRegistry::kTrimAttemptInterval; ++i) {
+    b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1);
+    b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
+  }
+  ASSERT_GT(b.events().trimmedCount(), 0);
+  ASSERT_TRUE(b.events().contains(transfer));
+
+  b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
+  expectOneLdsRace(b, /*wave=*/1, kCell, /*isWrite=*/true);
+  EXPECT_EQ(b.violations().front().conflictingEvent, transfer);
+  EXPECT_TRUE(b.violations().front().conflictsWithBarrierArrive);
+
+  b.barrier();
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
   EXPECT_EQ(b.raceCount(), 1);
 }
