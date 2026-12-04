@@ -3,7 +3,13 @@
 Documentation for rocJPEG is available at
 [https://rocm.docs.amd.com/projects/rocJPEG/en/latest/](https://rocm.docs.amd.com/projects/rocJPEG/en/latest/)
 
-## (unreleased) rocJPEG 1.14.0
+## (unreleased) rocJPEG 1.15.0
+
+### Added
+
+### Resolved issues
+
+## rocJPEG 1.14.0 for ROCm 10.3.0
 
 ### Added
 
