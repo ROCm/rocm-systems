@@ -22,6 +22,8 @@ Pre-built simulator configs are in `configs/`:
 | `gfx1250_mi455x_kmd_2node_net.json` | Schematic two-node, one-GPU-per-node RCCL NET fixture |
 | `gfx1250_mi455x_kmd_4node_2gpu_if.json` | Four-node, two-GPU-per-node mixed P2P/NET fixture; see the [same-host RCCL gate](same-host-pod-rccl-gate.md#run-this-gate) |
 | `gfx1251_synthetic.json` | Minimal synthetic gfx1251 topology for functional simulation; not a product model |
+| `gfx1010_rx5700xt.json` | Radeon RX 5700 XT (RDNA1), 40 active compute units |
+| `gfx1030_rx6800xt.json` | Radeon RX 6800 XT (RDNA2), 72 active compute units |
 | `gfx1100_w7900.json` | Single RDNA3 GPU (standalone simulation) |
 | `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU (standalone simulation) |
@@ -247,7 +249,8 @@ issuing thread. See the
 
 Desktop and MI210 presets use one engine, so their dispatch width equals the
 retained thread count. Their granules are 1, 2, 4, 8, 16 and 24 threads.
-MI210 adds a 32-thread granule. A budget of 12 selects the eight-thread row.
+MI210 and R9700 also have a 32-thread granule. A budget of 12 selects the
+eight-thread row.
 
 Print allocations for any target without constructing a simulated GPU:
 
@@ -340,8 +343,8 @@ write zero.
 CDNA3/4 `HW_ID` exposes resident WAVE_ID/SIMD_ID and backed CU_ID/SE_ID
 fields; SH_ID reads zero as specified by the ISA. CU_ID requires a known,
 single-array geometry with 1–16 CUs per shader engine. SE_ID must fit in
-three bits. `XCC_ID` reads the XCD index within its SoC after topology
-initialization and requires an index in 0–15. Other HW_ID fields remain
+three bits. SoC construction assigns each XCD its physical index.
+`XCC_ID` exposes that index for values in 0–15. Other HW_ID fields remain
 unsupported. Any HW_ID slice touching an unsupported bit rejects the entire
 read; the default 32-bit HW_ID read therefore still warns and writes zero.
 Unknown or unrepresentable identity fields likewise issue an `s_getreg_b32`
@@ -392,9 +395,9 @@ and VOP3 floating-point comparisons.
 | `semantics` | rj-arith mode | Loose fallback | FP status reporting |
 |---|---:|---|---|
 | `loose` | 0 | Loose arithmetic | No |
-| `bit_exact_empirical_allow_loose` | 1 | Allowed | No |
-| `bit_exact_empirical_no_fp_status` | 2 | Forbidden | No |
-| `bit_exact_empirical` | 3 | Forbidden | Required |
+| `bit_exact_best_effort` | 1 | Allowed | No |
+| `bit_exact_strict` | 2 | Forbidden | No |
+| `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
 | `compatibility` (temporary default) | 7 | Per instruction | Per instruction |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
@@ -410,7 +413,7 @@ override. Unknown fields within `arithmetic` are rejected; `semantics` is its
 only supported field. Unrelated objects retain their existing parsing policy.
 
 The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 7; existing configurations need no migration.
+an arithmetic policy use mode 7.
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 
@@ -518,7 +521,7 @@ shader-array-local ID from the shader-engine CU count alone. Saving such a resto
 checkpoint again preserves that unknown geometry.
 
 CDNA3/4 identity reads reuse restored resident slots and CU geometry. XCC_ID
-becomes readable after the restored SoC initializes its topology. Older
+is assigned during SoC construction on restore, before engine initialization. Older
 checkpoints without shader-array geometry keep CU_ID unsupported.
 
 ## Multi-GPU

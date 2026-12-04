@@ -56,7 +56,6 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/hwreg.h"
@@ -3162,7 +3161,7 @@ TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsIllegalScaleSelectors) {
   }
 }
 
-TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsReservedFormatsAndSourceModifiers) {
+TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsReservedFormatsAndAcceptsPrefixModifierBits) {
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
 
@@ -3178,12 +3177,20 @@ TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsReservedFormatsAndSourceModifiers) {
     }
   }
 
-  for (const auto &[word, bit] :
-       std::array<std::pair<uint32_t, uint32_t>, 4>{{{0, 8}, {0, 9}, {1, 29}, {1, 30}}}) {
-    SCOPED_TRACE(testing::Message() << "word=" << word << " bit=" << bit);
-    auto words = make_cdna4_mfma_scale_words(45, 1, vgpr_src(96), vgpr_src(97));
-    words[word] |= 1u << bit;
-    EXPECT_TRUE(decode_fails(*decoder, words.data()));
+  // On MI350X (gfx950) and in LLVM's AMDGPU disassembler, the v_mfma_ld_scale_b32 prefix word
+  // ignores VOP3P neg[2:0] (w1[31:29]) and neg_hi[2:0] (w0[10:8]) rather than faulting.
+  for (uint32_t op : {45u, 46u}) {
+    for (uint32_t neg = 0; neg < 8; ++neg) {
+      for (uint32_t neg_hi = 0; neg_hi < 8; ++neg_hi) {
+        SCOPED_TRACE(testing::Message() << "op=" << op << " neg=" << neg << " neg_hi=" << neg_hi);
+        auto words = make_cdna4_mfma_scale_words(op, 1, vgpr_src(96), vgpr_src(97));
+        words[0] |= neg_hi << 8;
+        words[1] |= neg << 29;
+        std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+        ASSERT_NE(inst, nullptr);
+        EXPECT_EQ(inst->size(), 16u);
+      }
+    }
   }
 }
 
@@ -3724,19 +3731,102 @@ TEST_F(Cdna4BlockScaleMfmaExecutionTest, E8m0FfScaleProducesNan) {
       std::isnan(std::bit_cast<float>(execute(16, true, 1, vgpr_src(kScaleA), vgpr_src(kScaleB)))));
 }
 
-TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixCModifiersApplyAbsBeforeNegate) {
-  seed_inputs(0);
-  constexpr std::array<float, 4> expected = {-3.0f, 3.0f, 3.0f, -3.0f};
-  for (uint32_t modifiers = 0; modifiers < 4; ++modifiers) {
-    seed_accumulator(std::bit_cast<uint32_t>(-3.0f), 4);
-    const uint32_t actual =
-        execute(16, true, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0, modifiers & 2u, modifiers & 1u);
-    EXPECT_EQ(actual, std::bit_cast<uint32_t>(expected[modifiers])) << "modifiers=" << modifiers;
-  }
+TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixModifierBitsAreIgnoredAcrossAllSemantics) {
+  // Physical MI350X (gfx950, w3c_asym_denorm_mxfp.bin) ignores all prefix neg[2:0] (w1[31:29])
+  // and neg_hi[2:0] (w0[10:8]) bits on v_mfma_scale_f32_{16x16x128,32x32x64}_f8f6f4 across all
+  // format pairs, scale byte selectors, and FP16_OVFL states: neither A, B, C, scale_a, nor
+  // scale_b is negated or absolute-valued.
+  for (auto semantics :
+       {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose,
+        amdgpu::ArithmeticSemantics::BitExactStrict,
+        amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    amdgpu::GpuMemory mem("cdna4_scale_prefix_mod_mem");
+    amdgpu::L2Cache cache("cdna4_scale_prefix_mod_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = rocjitsu::IsaFamily::Cdna4;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 106;
+    cfg.vgprs_per_wf = 256;
+    cfg.lds_size_kb = 64;
+    cfg.arithmetic.semantics = semantics;
 
-  EXPECT_EQ(execute(16, true, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0,
-                    /*c_abs=*/true, /*c_neg=*/false, /*-1.0f=*/243),
-            std::bit_cast<uint32_t>(1.0f));
+    auto test_cu = std::make_unique<ComputeUnit>("cdna4_scale_prefix_mod", cfg, &mem, &cache);
+    ASSERT_NE(test_cu, nullptr);
+    auto *test_wf = test_cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(test_wf, nullptr);
+    test_wf->set_exec(~uint64_t{0});
+    const uint32_t base = test_wf->vgpr_alloc().base;
+
+    for (uint32_t matrix_size : {16u, 32u}) {
+      const uint32_t op = matrix_size == 16 ? 45u : 46u;
+      const uint32_t out_regs = matrix_size == 16 ? 4u : 16u;
+      const uint32_t expected_vgpr_c =
+          std::bit_cast<uint32_t>(matrix_size == 16 ? -131.0f : -67.0f);
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          test_cu->write_vgpr(base + kSrc0 + reg, lane, 0xaaaaaaaaU); // FP4 -1.0
+          test_cu->write_vgpr(base + kSrc1 + reg, lane, 0x22222222U); // FP4 +1.0
+        }
+      }
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        test_cu->write_vgpr(base + kScaleA, lane, 0x7f7f7f7fU);
+        test_cu->write_vgpr(base + kScaleB, lane, 0x7f7f7f7fU);
+      }
+
+      for (uint32_t neg : {0u, 1u, 2u, 4u, 7u}) {
+        for (uint32_t neg_hi : {0u, 1u, 2u, 4u, 7u}) {
+          SCOPED_TRACE(testing::Message() << "sem=" << static_cast<int>(semantics) << " M="
+                                          << matrix_size << " neg=" << neg << " neg_hi=" << neg_hi);
+          for (uint32_t reg = 0; reg < out_regs; ++reg) {
+            for (uint32_t lane = 0; lane < 64; ++lane) {
+              test_cu->write_vgpr(base + kAccumulator + reg, lane, std::bit_cast<uint32_t>(-3.0f));
+              test_cu->write_vgpr(base + kDst + reg, lane, 0xdeadbeefU);
+            }
+          }
+          auto words = make_cdna4_mfma_scale_words(op, 1, vgpr_src(kScaleA), vgpr_src(kScaleB));
+          words[0] |= neg_hi << 8;
+          words[1] |= neg << 29;
+          std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+          ASSERT_NE(inst, nullptr);
+          ASSERT_TRUE(static_cast<amdgpu::ComputeUnitCore &>(*test_cu)
+                          .execute_instruction(inst.get(), *test_wf)
+                          .succeeded());
+          EXPECT_EQ(test_cu->read_vgpr(base + kDst, 0), expected_vgpr_c);
+        }
+      }
+    }
+
+    // Inline negative constant C (-1.0f = 243) with zeroed A/B also keeps its sign when
+    // prefix C-position modifier bits (w1[31] for neg[2] and w0[10] for neg_hi[2]) are set
+    // individually or together (under the former wmma_c_modifier decoding, either bit alone
+    // turned -1.0f into +1.0f).
+    for (uint32_t reg = 0; reg < 4; ++reg) {
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        test_cu->write_vgpr(base + kSrc0 + reg, lane, 0u);
+        test_cu->write_vgpr(base + kSrc1 + reg, lane, 0u);
+      }
+    }
+    for (auto [c_neg, c_neg_hi] : {std::pair{4u, 0u}, std::pair{0u, 4u}, std::pair{4u, 4u}}) {
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          test_cu->write_vgpr(base + kDst + reg, lane, 0xdeadbeefU);
+        }
+      }
+      auto inline_words =
+          make_cdna4_mfma_scale_words(45, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0, 4, 4, kDst,
+                                      vgpr_src(kSrc0), vgpr_src(kSrc1), /*-1.0f=*/243);
+      inline_words[0] |= c_neg_hi << 8;
+      inline_words[1] |= c_neg << 29;
+      std::unique_ptr<Instruction> inline_inst(decode_valid(*decoder, inline_words.data()));
+      ASSERT_NE(inline_inst, nullptr);
+      ASSERT_TRUE(static_cast<amdgpu::ComputeUnitCore &>(*test_cu)
+                      .execute_instruction(inline_inst.get(), *test_wf)
+                      .succeeded());
+      EXPECT_EQ(test_cu->read_vgpr(base + kDst, 0), std::bit_cast<uint32_t>(-1.0f))
+          << "c_neg=" << c_neg << " c_neg_hi=" << c_neg_hi;
+    }
+    test_wf->halt();
+  }
 }
 
 TEST_F(Cdna4BlockScaleMfmaExecutionTest, BareFp4FormatBitsDoNotModifyAccumulator) {
@@ -10374,7 +10464,6 @@ TEST(HwregTest, CdnaLocationReadsUseBackedTopologyFields) {
     SCOPED_TRACE(arch_case.name);
     amdgpu::GpuMemory memory("identity_mem");
     amdgpu::L2Cache l2("identity_l2");
-    amdgpu::CommandProcessor cp("identity_cp");
     amdgpu::ComputeUnitCore::Config cfg{};
     cfg.arch = arch_case.arch;
     cfg.num_wf_slots = 32;
@@ -10390,22 +10479,11 @@ TEST(HwregTest, CdnaLocationReadsUseBackedTopologyFields) {
               amdgpu::HwregAccessResult::Unsupported);
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(4, 8, 8), value),
               amdgpu::HwregAccessResult::Unsupported);
-    cu->set_command_processor(&cp);
-    // A CP without assigned topology must not imply physical XCC zero.
+    // An unassigned CU has no physical XCC ID.
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(20), value),
               amdgpu::HwregAccessResult::Unsupported);
     EXPECT_EQ(value, 0u);
-    std::vector<std::unique_ptr<amdgpu::CommandProcessor>> peer_owners;
-    std::vector<amdgpu::CommandProcessor *> peers;
-    for (uint32_t rank = 0; rank < 7; ++rank) {
-      peer_owners.push_back(
-          std::make_unique<amdgpu::CommandProcessor>("peer" + std::to_string(rank)));
-      peers.push_back(peer_owners.back().get());
-    }
-    peers.push_back(&cp);
-    cp.set_xcd_topology(7, peers);
-    // Scratch addressing may differ without changing the physical XCC identity.
-    cp.set_scratch_xcc_layout_for_test(0, 8);
+    cu->set_xcc_id(7);
     cu->set_shader_engine_location(3, 9, 10, 10);
     auto decoder = Decoder::create(cfg.arch);
     ASSERT_NE(decoder, nullptr);
@@ -10449,7 +10527,7 @@ TEST(HwregTest, CdnaLocationReadsUseBackedTopologyFields) {
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(4, 13, 3), value),
               amdgpu::HwregAccessResult::Success);
     EXPECT_EQ(value, 3u);
-    cu->set_command_processor(nullptr);
+    cu->set_xcc_id(std::nullopt);
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(20, 0, 4), value),
               amdgpu::HwregAccessResult::Unsupported);
     wf->halt();
@@ -10461,7 +10539,6 @@ TEST(HwregTest, CdnaLocationFieldLimitsRejectAliasing) {
     SCOPED_TRACE(arch);
     amdgpu::GpuMemory memory("identity_limits_mem");
     amdgpu::L2Cache l2("identity_limits_l2");
-    amdgpu::CommandProcessor cp("identity_limits_cp");
     amdgpu::ComputeUnitCore::Config config{};
     config.arch = arch;
     config.num_wf_slots = 1;
@@ -10504,25 +10581,15 @@ TEST(HwregTest, CdnaLocationFieldLimitsRejectAliasing) {
             representable ? 15 : 0);
       check(*resident, encode_hwreg(4, 4, 2), Result::Success, slot % 4);
     }
-    cu->set_command_processor(&cp);
     for (uint32_t rank : {15u, 16u}) {
       SCOPED_TRACE(rank);
-      std::vector<std::unique_ptr<amdgpu::CommandProcessor>> owners;
-      std::vector<amdgpu::CommandProcessor *> peers;
-      for (uint32_t peer = 0; peer < rank; ++peer) {
-        owners.push_back(std::make_unique<amdgpu::CommandProcessor>("peer" + std::to_string(peer)));
-        peers.push_back(owners.back().get());
-      }
-      peers.push_back(&cp);
-      cp.set_xcd_topology(rank, peers);
+      cu->set_xcc_id(rank);
       for (auto field : {encode_hwreg(20), encode_hwreg(20, 0, 4)}) {
         check(*wave, field, rank == 15 ? Result::Success : Result::Unsupported,
               rank == 15 ? 15 : 0);
       }
-      // Drop peer pointers before destroying their owners.
-      cp.set_xcd_topology(0, {&cp});
     }
-    cu->set_command_processor(nullptr);
+    cu->set_xcc_id(std::nullopt);
     wave->halt();
   }
 }

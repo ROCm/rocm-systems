@@ -7,6 +7,7 @@ add_executable(
     prepare_test.cpp
     row_layout_test.cpp
     callable_probe_test.cpp
+    application_instruction_test.cpp
 )
 target_link_libraries(
     consan_input_test
@@ -101,6 +102,7 @@ if(AMDCXX AND EXISTS "${ROCM_PATH}/lib/llvm/bin/ld.lld")
             CONSAN_MULTI_ENTRY_NATIVE_GLOBAL_FIXTURE="${_fixture_dir}/multi-entry-native-global.hsaco"
             CONSAN_MULTI_ENTRY_UNREACHABLE_PC_FIXTURE="${_fixture_dir}/multi-entry-unreachable-pc.hsaco"
             CONSAN_MULTI_ENTRY_LOCAL_HELPER_FIXTURE="${_fixture_dir}/multi-entry-local-helper.hsaco"
+            CONSAN_MULTI_ENTRY_UNSUPPORTED_FIXTURE="${_fixture_dir}/multi-entry-unsupported.hsaco"
     )
 else()
     message(
@@ -117,7 +119,8 @@ add_test(
     COMMAND
         ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/code/consan/test_configure.py --build
-        ${PROJECT_BINARY_DIR} --rocm ${ROCM_PATH}
+        ${PROJECT_BINARY_DIR} --cache "${CMAKE_BINARY_DIR}/CMakeCache.txt"
+        --rocm ${ROCM_PATH}
 )
 
 set(RJ_CONSAN_TEST_ARTIFACT_ROOT
@@ -126,6 +129,15 @@ set(RJ_CONSAN_TEST_ARTIFACT_ROOT
     "Directory for preserved ConSan integration evidence"
 )
 if(TARGET consan_original_fixtures)
+    add_test(
+        NAME ConSanPrepareCli.BestEffortCoverage
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/prepare_cli_coverage_test.py
+            $<TARGET_FILE:rj_consan_prepare>
+            ${_fixture_dir}/multi-entry-unsupported.hsaco
+            ${RJ_CONSAN_TEST_ARTIFACT_ROOT}
+    )
     add_test(
         NAME ConSanPrepareCli.RejectNonExecutableOriginalBeforePublication
         COMMAND
@@ -189,11 +201,46 @@ if(TARGET consan_original_fixtures)
         COMMAND ${CMAKE_COMMAND} -E rm -rf ${_artifact}
         COMMAND
             $<TARGET_FILE:rj_consan_prepare> ${_fixture_dir}/race.hsaco gfx1100
-            lds_producer_consumer ${_artifact}
+            lds_producer_consumer ${_artifact} --sampling-preset=max
         DEPENDS rj_consan_prepare ${_fixture_dir}/race.hsaco
         VERBATIM
     )
     add_custom_target(consan_artifact_fixture DEPENDS ${_artifact}/facts.bin)
+    set(_application_lds_artifacts)
+    foreach(_scope IN ITEMS barrier loop)
+        if(_scope STREQUAL "barrier")
+            set(_case 15)
+        else()
+            set(_case 27)
+        endif()
+        set(_application_${_scope}_artifact
+            ${CMAKE_CURRENT_BINARY_DIR}/prepared/application-${_scope}
+        )
+        set(_scope_artifact ${_application_${_scope}_artifact})
+        set(_scope_image
+            ${_fixture_dir}/targets/gfx1100/wave32/native-${_case}.hsaco
+        )
+        add_custom_command(
+            OUTPUT ${_scope_artifact}/facts.bin
+            BYPRODUCTS
+                ${_scope_artifact}/prepared.hsaco
+                ${_scope_artifact}/ready
+            COMMAND
+                ${CMAKE_COMMAND} -E make_directory
+                ${CMAKE_CURRENT_BINARY_DIR}/prepared
+            COMMAND ${CMAKE_COMMAND} -E rm -rf ${_scope_artifact}
+            COMMAND
+                $<TARGET_FILE:rj_consan_prepare> ${_scope_image} gfx1100
+                lds_producer_consumer ${_scope_artifact} --sampling-preset=max
+            DEPENDS rj_consan_prepare ${_scope_image}
+            VERBATIM
+        )
+        list(APPEND _application_lds_artifacts ${_scope_artifact}/facts.bin)
+    endforeach()
+    add_custom_target(
+        consan_application_lds_artifacts
+        DEPENDS ${_application_lds_artifacts}
+    )
     set(_multi_artifact ${CMAKE_CURRENT_BINARY_DIR}/prepared/multi-entry)
     add_custom_command(
         OUTPUT ${_multi_artifact}/facts.bin
@@ -205,12 +252,82 @@ if(TARGET consan_original_fixtures)
         COMMAND
             $<TARGET_FILE:rj_consan_prepare> ${_fixture_dir}/multi-entry.hsaco
             gfx1250 ${_multi_artifact} --entry mk_a --entry mk_b
+            --sampling-preset=max
         DEPENDS rj_consan_prepare ${_fixture_dir}/multi-entry.hsaco
         VERBATIM
     )
     add_custom_target(
         consan_multi_artifact_fixture
         DEPENDS ${_multi_artifact}/facts.bin
+    )
+    set(_native_shape_artifact
+        ${CMAKE_CURRENT_BINARY_DIR}/prepared/native-required-shape
+    )
+    add_custom_command(
+        OUTPUT ${_native_shape_artifact}/facts.bin
+        BYPRODUCTS
+            ${_native_shape_artifact}/prepared.hsaco
+            ${_native_shape_artifact}/ready
+        COMMAND ${CMAKE_COMMAND} -E rm -rf ${_native_shape_artifact}
+        COMMAND
+            $<TARGET_FILE:rj_consan_prepare>
+            ${_fixture_dir}/multi-entry-abi.hsaco gfx1250
+            ${_native_shape_artifact} --entry mk_b --sampling-preset=max
+        DEPENDS rj_consan_prepare ${_fixture_dir}/multi-entry-abi.hsaco
+        VERBATIM
+    )
+    add_custom_target(
+        consan_native_shape_artifact_fixture
+        DEPENDS ${_native_shape_artifact}/facts.bin
+    )
+    foreach(_alignment_disposition IN ITEMS selected native)
+        set(_alignment_artifact
+            ${CMAKE_CURRENT_BINARY_DIR}/prepared/kernarg-alignment-${_alignment_disposition}
+        )
+        set(_alignment_${_alignment_disposition}_artifact
+            ${_alignment_artifact}
+        )
+        if(_alignment_disposition STREQUAL "selected")
+            set(_alignment_entry mk_a)
+        else()
+            set(_alignment_entry mk_b)
+        endif()
+        add_custom_command(
+            OUTPUT ${_alignment_artifact}/facts.bin
+            BYPRODUCTS
+                ${_alignment_artifact}/prepared.hsaco
+                ${_alignment_artifact}/ready
+            COMMAND ${CMAKE_COMMAND} -E rm -rf ${_alignment_artifact}
+            COMMAND
+                $<TARGET_FILE:rj_consan_prepare>
+                ${_fixture_dir}/multi-entry-alignment.hsaco gfx1250
+                ${_alignment_artifact} --entry ${_alignment_entry}
+                --sampling-preset=max
+            DEPENDS
+                rj_consan_prepare
+                ${_fixture_dir}/multi-entry-alignment.hsaco
+            VERBATIM
+        )
+        add_custom_target(
+            consan_${_alignment_disposition}_alignment_artifact_fixture
+            DEPENDS ${_alignment_artifact}/facts.bin
+        )
+    endforeach()
+    set(_trace_artifact ${CMAKE_CURRENT_BINARY_DIR}/prepared/multi-trace)
+    add_custom_command(
+        OUTPUT ${_trace_artifact}/facts.bin
+        BYPRODUCTS ${_trace_artifact}/prepared.hsaco ${_trace_artifact}/ready
+        COMMAND ${CMAKE_COMMAND} -E rm -rf ${_trace_artifact}
+        COMMAND
+            $<TARGET_FILE:rj_consan_prepare> ${_fixture_dir}/multi-entry.hsaco
+            gfx1250 ${_trace_artifact} --profile execution-trace --entry mk_a
+            --entry mk_b
+        DEPENDS rj_consan_prepare ${_fixture_dir}/multi-entry.hsaco
+        VERBATIM
+    )
+    add_custom_target(
+        consan_trace_artifact_fixture
+        DEPENDS ${_trace_artifact}/facts.bin
     )
     add_executable(
         consan_image_test
@@ -243,12 +360,14 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
     add_executable(
         consan_hsa_plugin_test
         ${PROJECT_SOURCE_DIR}/tests/code/consan/hsa_plugin_test.cpp
+        aql_packet_test.cpp
     )
     target_link_libraries(
         consan_hsa_plugin_test
         PRIVATE
             rocjitsu_hsa_tools_headers
             rocjitsu_consan_contract
+            rocjitsu_consan_image
             GTest::gtest_main
             Threads::Threads
             ${CMAKE_DL_LIBS}
@@ -259,6 +378,11 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
         hsa_consan_testable
         consan_artifact_fixture
         consan_multi_artifact_fixture
+        consan_application_lds_artifacts
+        consan_native_shape_artifact_fixture
+        consan_selected_alignment_artifact_fixture
+        consan_native_alignment_artifact_fixture
+        consan_trace_artifact_fixture
     )
     target_compile_definitions(
         consan_hsa_plugin_test
@@ -268,6 +392,14 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
             CONSAN_ARTIFACT_FIXTURE="${_artifact}"
             CONSAN_MULTI_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry.hsaco"
             CONSAN_MULTI_ARTIFACT_FIXTURE="${_multi_artifact}"
+            CONSAN_APPLICATION_BARRIER_ARTIFACT="${_application_barrier_artifact}"
+            CONSAN_APPLICATION_LOOP_ARTIFACT="${_application_loop_artifact}"
+            CONSAN_NATIVE_SHAPE_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry-abi.hsaco"
+            CONSAN_NATIVE_SHAPE_ARTIFACT_FIXTURE="${_native_shape_artifact}"
+            CONSAN_ALIGNMENT_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry-alignment.hsaco"
+            CONSAN_SELECTED_ALIGNMENT_ARTIFACT_FIXTURE="${_alignment_selected_artifact}"
+            CONSAN_NATIVE_ALIGNMENT_ARTIFACT_FIXTURE="${_alignment_native_artifact}"
+            CONSAN_MULTI_TRACE_ARTIFACT_FIXTURE="${_trace_artifact}"
     )
     rj_add_gtest_tests(consan_hsa_plugin_test)
 endif()
@@ -482,6 +614,68 @@ if(TARGET consan_hsa_runner)
                 )
             endforeach()
             if(RJ_BUILD_CONSAN_ANALYZER)
+                foreach(
+                    _case
+                    IN
+                    ITEMS
+                        cell_fifth
+                        cell_even
+                        cell_odd
+                        preset_higher
+                        preset_high_empty
+                )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_case} ${_threads} production analysis
+                    )
+                endforeach()
+                foreach(
+                    _case
+                    IN
+                    ITEMS cell_overlap cell_dual cell_dual_both cell_loop
+                )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        ${_case} ${_threads} production analysis
+                    )
+                endforeach()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                    cell_ordered ${_threads} production analysis 2
+                )
+                if(_gpu STREQUAL "gfx950" OR _gpu STREQUAL "gfx1250")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        cell_transpose ${_threads} production analysis
+                    )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        cell_transpose_loss ${_wave_size} production analysis
+                    )
+                endif()
+                if(_gpu STREQUAL "gfx1250")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        cell_transpose_empty ${_wave_size} production analysis
+                    )
+                    foreach(_case IN ITEMS cell_flat_signed cell_flat_scalar)
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                            ${_case} ${_threads} production analysis
+                        )
+                    endforeach()
+                endif()
+                foreach(
+                    _site_case
+                    IN
+                    ITEMS site_dense site_first site_second site_none
+                )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        ${_site_case} ${_threads} production analysis
+                    )
+                endforeach()
+                if(
+                    _environment STREQUAL "Sim"
+                    AND _gpu STREQUAL "gfx1100"
+                    AND _wave_size EQUAL 32
+                )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        barrier_site_none ${_threads} production analysis
+                    )
+                endif()
                 if(_gpu STREQUAL "gfx950" OR _gpu STREQUAL "gfx1250")
                     foreach(_bits IN ITEMS 4 6 8 16)
                         foreach(
@@ -517,7 +711,11 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
-                foreach(_scenario IN LISTS _uniform_store_cases)
+                foreach(
+                    _scenario
+                    IN
+                    LISTS _recording_cases _uniform_store_cases
+                )
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                         ${_scenario} ${_threads} production analysis
                     )
@@ -632,6 +830,18 @@ if(TARGET consan_hsa_runner)
                         mixed_barrier ${_width_threads} production analysis
                     )
                 endif()
+                foreach(
+                    _case
+                    IN
+                    ITEMS
+                        grouped_sample_even
+                        grouped_sample_odd
+                        grouped_sample_empty
+                )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        ${_case} ${_threads} production analysis 2
+                    )
+                endforeach()
                 foreach(_groups IN ITEMS 1 4 16)
                     foreach(_scenario IN ITEMS grouped_barrier grouped_empty)
                         consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
@@ -723,18 +933,37 @@ endif()
 
 if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
     add_dependencies(consan_multi_entry_runner consan_multi_entry_fixture)
-    foreach(_profile IN ITEMS SelectedAB WrongProfile BarrierAB LoopAB)
-        set(_negative)
+    foreach(
+        _profile
+        IN
+        ITEMS
+            SelectedAB
+            WrongProfile
+            BarrierAB
+            LoopAB
+            NativeApplication
+            ApplicationLds
+            ApplicationLdsBarrier
+    )
+        set(_profile_options)
         set(_multi_case_image ${_fixture_dir}/multi-entry.hsaco)
         set(_multi_variant no-sync)
         if(_profile STREQUAL "WrongProfile")
-            set(_negative --wrong-profile)
+            set(_profile_options --wrong-profile)
         elseif(_profile STREQUAL "BarrierAB")
             set(_multi_case_image ${_fixture_dir}/multi-entry-barrier.hsaco)
             set(_multi_variant barrier)
         elseif(_profile STREQUAL "LoopAB")
             set(_multi_case_image ${_fixture_dir}/multi-entry-loop.hsaco)
             set(_multi_variant loop)
+        elseif(_profile STREQUAL "NativeApplication")
+            set(_profile_options --native-application)
+        elseif(_profile STREQUAL "ApplicationLds")
+            set(_profile_options --application)
+        elseif(_profile STREQUAL "ApplicationLdsBarrier")
+            set(_profile_options --application)
+            set(_multi_case_image ${_fixture_dir}/multi-entry-barrier.hsaco)
+            set(_multi_variant barrier)
         endif()
         set(_test ConSanMultiEntrySim.${_profile})
         add_test(
@@ -751,7 +980,48 @@ if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
                 --variant ${_multi_variant} --config
                 ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json --root
                 ${RJ_CONSAN_TEST_ARTIFACT_ROOT} --source ${PROJECT_SOURCE_DIR}
-                ${_negative}
+                ${_profile_options}
+        )
+        rj_test_runtime_dir_env(_runtime ${_test})
+        set_tests_properties(
+            ${_test}
+            PROPERTIES
+                TIMEOUT 240
+                LABELS "consan;simulator;required-consan"
+                ENVIRONMENT "${_runtime}"
+        )
+    endforeach()
+endif()
+
+add_test(
+    NAME ConSanPrefillHarness.Guards
+    COMMAND
+        ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_iree_prefill_e2e.py
+)
+set_tests_properties(
+    ConSanPrefillHarness.Guards
+    PROPERTIES TIMEOUT 30 LABELS "consan;required-consan"
+)
+
+if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
+    foreach(_groups IN ITEMS 1 16 512)
+        set(_test ConSanExecutionTraceSim.Groups${_groups})
+        add_test(
+            NAME ${_test}
+            COMMAND
+                ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/consan_execution_trace_e2e.py
+                --prepare $<TARGET_FILE:rj_consan_prepare> --runner
+                $<TARGET_FILE:consan_multi_entry_runner> --inspect
+                $<TARGET_FILE:consan_capture_inspect> --analyze
+                $<TARGET_FILE:rj_consan_analyze> --plugin
+                $<TARGET_FILE:hsa_consan_testable> --launcher
+                $<TARGET_FILE:rocjitsu_bin> --fixture
+                ${_fixture_dir}/multi-entry-trace-exits.hsaco --config
+                ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json --root
+                ${RJ_CONSAN_TEST_ARTIFACT_ROOT} --source ${PROJECT_SOURCE_DIR}
+                --workgroups ${_groups}
         )
         rj_test_runtime_dir_env(_runtime ${_test})
         set_tests_properties(

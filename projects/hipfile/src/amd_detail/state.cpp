@@ -13,11 +13,12 @@
 #include "file.h"
 #include "state.h"
 #include "stream.h"
+#include "sys.h"
 
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <stdexcept>
+#include <syslog.h>
 #include <utility>
 
 using namespace std;
@@ -259,10 +260,13 @@ DriverState::decrRefCount()
 {
     unique_lock<shared_mutex> ulock{state_mutex};
 
-    // Decrement the reference count
-    if (ref_count > 0) {
-        ref_count--;
+    // Check and decrement under the same lock, so that concurrent callers
+    // can't both see a count of one and both decrement it
+    if (ref_count == 0) {
+        throw DriverNotInitialized();
     }
+
+    ref_count--;
 
     // Clear the maps if the reference count just hit zero
     if (ref_count == 0) {
@@ -274,14 +278,10 @@ DriverState::decrRefCount()
                 backend->driver_state_teardown();
             }
             catch (...) {
-                // Ignore exceptions during teardown
+                // Keep going, so the other backends are torn down too
+                Context<Sys>::get()->syslog(LOG_ERR, "Unable to tear down a backend's driver state");
             }
         }
-    }
-
-    // Negative reference count, should never get here
-    if (ref_count < 0) {
-        throw std::runtime_error("negative state reference count");
     }
 }
 

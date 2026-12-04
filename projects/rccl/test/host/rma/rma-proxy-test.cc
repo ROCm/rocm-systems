@@ -42,14 +42,17 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "ScopedHook.h"
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
+#include "fakes/rccl_mseg_fakes.h"
 #include "fakes/rma_fakes.h"
 
 // rma_proxy.cc declares params of its own. Route the generated bodies through
@@ -113,7 +116,6 @@ gdr_t ncclGdrCopy = NULL;
 // not link fakes/comm_fakes.cc.
 // Must follow the include, which brings allocationTracker into scope.
 struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU] = {};
-
 namespace {
 
 // Sentinel GDRCopy handle. ncclGdrInit() on AMD returns this exact value for a
@@ -135,6 +137,10 @@ struct Registration {
     size_t   size     = 0;
     int      type     = 0;
     uint64_t mrFlags  = 0;
+    // Set only for regMrSymDmaBuf, with the fd and offset production passed.
+    bool     dmaBuf   = false;
+    int      fd       = -1;
+    uint64_t offset   = 0;
 };
 
 struct FakeRma {
@@ -216,9 +222,16 @@ private:
         return Rma(collComm)->reg(data, size, type, mrFlags, mhandle);
     }
     static ncclResult_t TrampRegMrSymDmaBuf(void* collComm, void* data, size_t size, int type,
-                                            uint64_t /*offset*/, int /*fd*/, uint64_t mrFlags,
+                                            uint64_t offset, int fd, uint64_t mrFlags,
                                             void** mhandle) {
-        return Rma(collComm)->reg(data, size, type, mrFlags, mhandle);
+        FakeRma* rma = Rma(collComm);
+        ncclResult_t res = rma->reg(data, size, type, mrFlags, mhandle);
+        if (res == ncclSuccess) {
+            rma->regs.back().dmaBuf = true;
+            rma->regs.back().fd     = fd;
+            rma->regs.back().offset = offset;
+        }
+        return res;
     }
     static ncclResult_t TrampDeregMrSym(void* collComm, void* mhandle) {
         Rma(collComm)->deregs.push_back(mhandle);
@@ -494,6 +507,165 @@ TEST_F(RmaProxyAllocGraphTest, FlushBufferStaysCudaOnBothGdrArms) {
         ASSERT_NE(nullptr, reg) << "flushBufDev was never registered, gdr=" << (void*)gdr;
         EXPECT_EQ(NCCL_PTR_CUDA, reg->type) << "gdr=" << (void*)gdr;
         EXPECT_EQ(kFlushBufSize, reg->size) << "gdr=" << (void*)gdr;
+    }
+}
+
+// allocMemCPUAccessible / freeMemCPUAccessible's host arm runs while a graph
+// capture may be active. Each hipHostMalloc and hipHostFree is bracketed by a
+// switch to relaxed capture mode and a restore of the mode the thread held on
+// entry. The thread starts in thread-local mode so a second request for
+// relaxed cannot be mistaken for that restore.
+TEST_F(RmaProxyAllocGraphTest, GdrCopyOff_RelaxesCaptureModeAroundHostAllocAndFree) {
+    ncclGdrCopy = NULL;
+    hipStreamCaptureMode threadMode = hipStreamCaptureModeThreadLocal;
+    std::vector<std::string> trace;
+
+    ScopedHook<hipError_t(hipStreamCaptureMode*)> exchange(
+        g_hipThreadExchangeStreamCaptureMode, [&](hipStreamCaptureMode* mode) {
+            trace.push_back("exchange:" + std::to_string(static_cast<int>(*mode)));
+            hipStreamCaptureMode previous = *mode;
+            *mode = threadMode;
+            threadMode = previous;
+            return hipSuccess;
+        });
+    // Shadows the fixture hook for this test. Keep hostAddrs_ in step so the
+    // registration provenance check still sees these pointers.
+    ScopedHook<hipError_t(void**, std::size_t, unsigned)> mallocTrace(
+        g_hipHostMalloc, [this, &trace](void** ptr, std::size_t size, unsigned) {
+            trace.push_back("hostMalloc");
+            void* p = std::malloc(size);
+            if (p == nullptr) return hipErrorOutOfMemory;
+            *ptr = p;
+            hostAddrs_.insert(p);
+            return hipSuccess;
+        });
+    ScopedHook<hipError_t(void*)> freeTrace(g_hipHostFree, [this, &trace](void* ptr) {
+        trace.push_back("hostFree");
+        hostAddrs_.erase(ptr);
+        std::free(ptr);
+        return hipSuccess;
+    });
+
+    ASSERT_EQ(ncclSuccess, CreateCtx());
+    DestroyCtx();
+
+    const std::string relaxed = "exchange:" + std::to_string(static_cast<int>(hipStreamCaptureModeRelaxed));
+    const std::string restored = "exchange:" + std::to_string(static_cast<int>(hipStreamCaptureModeThreadLocal));
+    ASSERT_FALSE(trace.empty());
+    ASSERT_EQ(0u, trace.size() % 3) << "a host alloc or free was not bracketed by two exchanges";
+    bool sawMalloc = false;
+    bool sawFree = false;
+    for (size_t i = 0; i < trace.size(); i += 3) {
+        EXPECT_EQ(relaxed, trace[i]) << i;
+        EXPECT_TRUE(trace[i + 1] == "hostMalloc" || trace[i + 1] == "hostFree") << trace[i + 1];
+        EXPECT_EQ(restored, trace[i + 2]) << i;
+        sawMalloc = sawMalloc || trace[i + 1] == "hostMalloc";
+        sawFree = sawFree || trace[i + 1] == "hostFree";
+    }
+    EXPECT_TRUE(sawMalloc);
+    EXPECT_TRUE(sawFree);
+    // The last restore put the thread back where the test started.
+    EXPECT_EQ(hipStreamCaptureModeThreadLocal, threadMode);
+}
+
+// ---------------------------------------------------------------------------
+// The per-peer in-flight limit is the plugin's request count after the
+// multi-segment cap for the comm's rcclMultiSegRma.
+// ---------------------------------------------------------------------------
+TEST_F(RmaProxyAllocGraphTest, MaxInflightRequestsTakesTheMultiSegmentCap) {
+    props_.maxRecvs = 4;
+    comm_->rcclMultiSegRma = true;
+    std::vector<std::pair<bool, uint32_t>> calls;
+    ScopedHook cap(g_rmaMaxInflightRequests, [&](bool multiSeg, uint32_t n) {
+        calls.emplace_back(multiSeg, n);
+        return 32u;
+    });
+    ASSERT_EQ(ncclSuccess, CreateCtx());
+    EXPECT_EQ(32u, ctx_->maxInflightRequests);
+    ASSERT_EQ(1u, calls.size());
+    EXPECT_TRUE(calls[0].first);
+    EXPECT_EQ(uint32_t{NCCL_NET_MAX_REQUESTS * 4}, calls[0].second);
+}
+
+// ---------------------------------------------------------------------------
+// The RMA_USE_DMABUF=0 default strips DMA-BUF only from a NIC that takes GPU VAs: one without NCCL_PTR_CUDA
+// registers GPU memory only through DMA-BUF. RMA_USE_DMABUF=1 keeps it everywhere.
+// ---------------------------------------------------------------------------
+TEST(RmaProxyStripDmaBufTest, DefaultStripsOnlyWhereTheNicTakesGpuVas) {
+    for (int useDmaBuf : {0, 1}) {
+        ScopedHook param(g_loadParam, ParamOverride({{"RCCL_RMA_USE_DMABUF", useDmaBuf}}));
+        for (int cuda : {0, NCCL_PTR_CUDA}) {
+            SCOPED_TRACE(testing::Message() << "RMA_USE_DMABUF=" << useDmaBuf << " cuda=" << cuda);
+            ncclNetProperties_t props{};
+            props.ptrSupport = NCCL_PTR_HOST | NCCL_PTR_DMABUF | cuda;
+            rcclRmaProxyStripDmaBuf(&props);
+            EXPECT_EQ(useDmaBuf == 0 && cuda != 0, (props.ptrSupport & NCCL_PTR_DMABUF) == 0);
+            EXPECT_EQ(NCCL_PTR_HOST | cuda, props.ptrSupport & ~NCCL_PTR_DMABUF);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window registration over one RMA comm whose backend supports DMA-BUF. With
+// DMABUF_ENABLE=1 the develop path still registers plain here: the fixture's
+// cuMem-off and RMA_USE_DMABUF=0 defaults strip its DMA-BUF bit, so it never exports.
+// ---------------------------------------------------------------------------
+class RmaProxyRegisterWindowTest : public RmaProxyAllocGraphTest {
+protected:
+    char  window_[4096] = {};
+    void* wins_[NCCL_GIN_MAX_CONNECTIONS] = {};
+    std::unique_ptr<ScopedHook<int64_t(const char*, int64_t)>> dmaBufOn_;
+
+    void SetUp() override {
+        RmaProxyAllocGraphTest::SetUp();
+        dmaBufOn_ = std::make_unique<ScopedHook<int64_t(const char*, int64_t)>>(
+            g_loadParam, ParamOverride({{"DMABUF_ENABLE", 1}}));
+        auto& state        = comm_->rmaState.rmaProxyState;
+        state.rmaCommCount = 1;
+        state.rmaComms[0]  = &rmaNet_.collH;
+        state.props[0]     = props_;
+    }
+    void TearDown() override {
+        dmaBufOn_.reset();
+        RmaProxyAllocGraphTest::TearDown();
+    }
+};
+
+// With comm->rcclMultiSegRma a multi-segment window reaches the backend as fd -1
+// (offset 0, the export flags), so a per-segment backend walks the segments itself.
+TEST_F(RmaProxyRegisterWindowTest, MultiSeg_FlagOn_PassesFdMinusOneWithoutAnExport) {
+    comm_->rcclMultiSegRma = true;
+    ASSERT_EQ(ncclSuccess, rcclRmaProxyRegisterMultiSeg(comm_.get(), window_, sizeof(window_), wins_));
+    ASSERT_EQ(1u, rmaNet_.regs.size());
+    const Registration& reg = rmaNet_.regs[0];
+    EXPECT_TRUE(reg.dmaBuf);
+    EXPECT_EQ(-1, reg.fd);
+    EXPECT_EQ(0u, reg.offset);
+    EXPECT_EQ(static_cast<void*>(window_), reg.addr);
+    EXPECT_EQ(sizeof(window_), reg.size);
+    EXPECT_EQ(NCCL_PTR_CUDA, reg.type);
+    EXPECT_NE(nullptr, wins_[0]);
+}
+
+// Without DMA-BUF on the backend the per-segment window still exports nothing: it registers plain.
+TEST_F(RmaProxyRegisterWindowTest, MultiSeg_FlagOnWithoutDmaBufSupport_RegistersPlain) {
+    comm_->rcclMultiSegRma = true;
+    comm_->rmaState.rmaProxyState.props[0].ptrSupport &= ~NCCL_PTR_DMABUF;
+    ASSERT_EQ(ncclSuccess, rcclRmaProxyRegisterMultiSeg(comm_.get(), window_, sizeof(window_), wins_));
+    ASSERT_EQ(1u, rmaNet_.regs.size());
+    EXPECT_FALSE(rmaNet_.regs[0].dmaBuf);
+    EXPECT_EQ(NCCL_PTR_CUDA, rmaNet_.regs[0].type);
+}
+
+// Flag off, or the single-segment entry with the flag on, keeps the develop registration.
+TEST_F(RmaProxyRegisterWindowTest, FlagOffOrSingleSegment_KeepsTheDevelopPath) {
+    ASSERT_EQ(ncclSuccess, rcclRmaProxyRegisterMultiSeg(comm_.get(), window_, sizeof(window_), wins_));
+    comm_->rcclMultiSegRma = true;
+    ASSERT_EQ(ncclSuccess, ncclRmaProxyRegister(comm_.get(), window_, sizeof(window_), wins_));
+    ASSERT_EQ(2u, rmaNet_.regs.size());
+    for (const Registration& reg : rmaNet_.regs) {
+        EXPECT_FALSE(reg.dmaBuf);
+        EXPECT_EQ(NCCL_PTR_CUDA, reg.type);
     }
 }
 

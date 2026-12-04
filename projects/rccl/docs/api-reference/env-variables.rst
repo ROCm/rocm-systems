@@ -500,7 +500,7 @@ collected in the following table.
       - | Total bytes
         | Default: ``8388608`` (8 MiB). This is also a hard upper limit, so
           larger values are clamped to it and only lower values change
-          behavior.
+          behavior. A negative value disables the direct algorithm.
         | Leave unset or set to ``8388608`` to use the default.
 
     * - | ``RCCL_HIERARCHICAL_ALLGATHER_MIN_BYTES_PER_RANK``
@@ -597,7 +597,13 @@ Network and topology
 ====================
 
 The network and topology environment variables for RCCL are collected
-in the following table.
+in the following table. The ``IB-MSEG`` network plugin, a copy of the ``IB``
+transport, reads the same ``NCCL_IB_*`` and ``RCCL_IB_*`` variables as ``IB``.
+``NCCL_MULTI_SEGMENT_REGISTER=1`` puts ``IB-MSEG`` only in the internal ``IB``
+slot. IB-CAST (``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` or AINIC
+autodetection) keeps the internal slot unless ``NCCL_NET_PLUGIN`` names an
+external plugin, and an external plugin that loads is tried before the
+internal slot.
 
 .. list-table::
     :header-rows: 1
@@ -620,12 +626,13 @@ in the following table.
     * - | ``NCCL_IB_QUERY_PORT_SPEED``
         | Controls whether RCCL queries the port speed with
           ``ibv_query_port_speed`` (``IBVERBS_1.16``) when it initializes
-          devices. Applies to both the ``IB`` and ``IB-CAST`` transports. If
-          the installed ``libibverbs`` does not export this function, or the
-          query fails, RCCL falls back to the port's ``active_speed_ex``
-          (for ``XDR`` or newer rates) or ``active_speed``, combined with
-          ``active_width``. Disabling it also turns off runtime speed-change
-          detection, which only the ``IB`` transport supports.
+          devices. Applies to the ``IB``, ``IB-MSEG`` and ``IB-CAST``
+          transports. If the installed ``libibverbs`` does not export this
+          function, or the query fails, RCCL falls back to the port's
+          ``active_speed_ex`` (for ``XDR`` or newer rates) or ``active_speed``,
+          combined with ``active_width``. Disabling it also turns off runtime
+          speed-change detection, which only the ``IB`` and ``IB-MSEG``
+          transports support.
       - | ``1``: Query the port speed (default).
         | ``0``: Use ``active_speed_ex``/``active_speed`` and
           ``active_width`` only.
@@ -849,6 +856,8 @@ in the following table.
           vNIC chosen by ``NCCL_IB_SUBNET_AWARE_ROUTING``), a request spans
           more than 8 QPs, or the flag memory cannot be registered. LL and
           LL128 receives never use the flag.
+        | The same applies to the ``IB-MSEG`` network plugin when
+          ``NCCL_MULTI_SEGMENT_REGISTER=1`` or ``NCCL_NET=IB-MSEG`` selects it.
         | On gfx950 with 2 to 8 nodes of 8 GPUs, a communicator using it also
           adjusts the ``ncclAllReduce`` algorithm and protocol choice from
           16 MB per node upward, and switches ``ncclReduceScatter`` from LL128
@@ -944,6 +953,18 @@ in the following table.
         | Values ``<= 0`` other than ``NCCL_CONFIG_UNDEF_INT`` set through
         | ``ncclConfig_t`` are rejected with ``ncclInvalidArgument`` at
         | communicator initialization.
+
+    * - | ``RCCL_P2P_SHIFT_SIZE``
+        | Controls how transfer parts are assigned to P2P channels for
+          communicators with more than two nodes. It does not affect channel
+          mapping on one or two nodes.
+      - | Integer shift (default: ``-1``, which selects bit reversal).
+        | A nonnegative shift must be less than ``log2(P2P channel count)``
+          and leave at least one distinct channel per part:
+          ``(P2P channel count >> shift) >= parts per peer``.
+        | Negative or invalid values fall back to ``-1``. For more than two
+          nodes, an in-range shift that leaves too few channels also logs
+          an informational message.
 
     * - | ``RCCL_BCM_LINKS_PATH``
         | Fallback directory for Broadcom PEX inter-switch link topology.
@@ -1809,8 +1830,8 @@ threshold table introduced for gfx1250.
     * - | ``RCCL_DDA_LL128_RS_THREADS``
         | Threads per block for the batched gfx1250 DDA fabric LL128
           ``ncclReduceScatter`` kernel. When ``0`` (default), resolved from
-          ``ddaRsLL128Threads`` in the arch table: the gfx1250 table uses 256
-          threads on every partition but DPX, and every other case uses 512.
+          ``ddaRsLL128Threads`` in the arch table: the gfx1250 tables use 256
+          threads, and every other case uses 512.
           Values that are not a multiple of 32 from 32 to 512 are ignored. The
           peer-parallel kernel sizes its own block, a warp per rank, up to 512
           threads.
@@ -1825,6 +1846,14 @@ threshold table introduced for gfx1250.
       - | ``-1``: Resolved from the per-arch table at runtime (default).
         | ``0``: Use the batched kernel at every size.
         | ``N`` (bytes): Use the peer-parallel kernel up to ``N``, overriding the table.
+
+    * - | ``RCCL_DDA_AR_TREE_KERNEL_COPY_MAX_BYTES``
+        | Largest single-node DDA IPC ``ncclAllReduce`` message in bytes on the tree
+          path (above 256 KiB) whose kernel copies the send buffer into the DDA
+          scratch itself. Larger tree messages copy it before the kernel launch.
+      - | ``-1``: Resolved from the per-arch table at runtime (default; 4 MiB on gfx942 and gfx950).
+        | ``0``: Copy before the launch at every tree size.
+        | ``N`` (bytes): Copy in the kernel up to ``N``, overriding the table.
 
     * - | ``RCCL_DDA_BC_MAX_BLOCKS``
         | Lowers the per-rank block budget of the DDA Broadcast kernels. The

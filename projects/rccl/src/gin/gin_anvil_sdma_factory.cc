@@ -7,10 +7,13 @@
 #ifdef ENABLE_ROCSHMEM_GIN
 
 #include "gin/gin_anvil_sdma_factory.h"
+#include "gin/gin_anvil_queue_plan.h"
 
 #include "sdma/anvil.hpp"
 #include <hip/hip_runtime.h>
 #include <cstdlib>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 #include <cstring>
 #include <algorithm>
@@ -56,6 +59,14 @@ static uint64_t ginAnvilRemotePeerKey(int myDev, const gin_anvil_sdma_peer_t& p)
          ((static_cast<uint64_t>(myDev) + 1) * 0xBF58476D1CE4E5B9ull);
 }
 
+// Remote-GPU placements (ginAnvilPlanRemoteQueues) per local GPU. Like the queues they name, they
+// outlive the communicator that made them.
+static std::unordered_map<int, std::unordered_map<uint64_t, uint64_t>> remoteShareByDev;
+// Held by a create from its placement snapshot through its commit, so overlapping creates cannot plan
+// from the same snapshot and drop each other's placements. AnvilLib's queue tables have no lock of
+// their own either. Taken after the allgather, which needs every rank of this process to progress.
+static std::mutex createMutex;
+
 extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, uint64_t my_host_id,
                                      int remote_hosts_ok,
                                      int (*allgather)(void* ctx, void* buf, size_t bytes_per_rank),
@@ -84,7 +95,8 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
 
   const int myDev = peers[static_cast<size_t>(myRank)].device_id;
 
-  // A peer on another host is keyed by host, ordinal and myDev, and gets no peer access.
+  // A peer on another host is keyed by host, ordinal and myDev, and gets no peer access. Remote GPUs
+  // share queues only once there are more queues than this GPU has SDMA engines.
   std::vector<char> sameHost(static_cast<size_t>(nRanks), 1);
   std::vector<uint64_t> remoteKeys(static_cast<size_t>(nRanks), 0);
   int remotePeers = 0;
@@ -99,14 +111,51 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     if (remote) remoteKeys[static_cast<size_t>(i)] = ginAnvilRemotePeerKey(myDev, p);
     remotePeers += remote ? 1 : 0;
   }
-  if (remotePeers > 0) {
-    INFO(NCCL_INIT, "GIN anvil-sdma: %d of %d peers are on other hosts; each gets its own SDMA queue",
-         remotePeers, nRanks);
-  }
 
+  std::lock_guard<std::mutex> createLock(createMutex);
   if (!sdma_anvil::initEndpoint()) {
     WARN("GIN anvil-sdma: Anvil SDMA init failed");
     return -1;
+  }
+
+  // Committed to remoteShareByDev only once this create succeeds.
+  std::unordered_map<uint64_t, uint64_t> shareOf;
+  if (remotePeers > 0) {
+    std::vector<int> localDevs;
+    std::vector<uint64_t> remoteGpus;
+    for (int i = 0; i < nRanks; ++i) {
+      if (sameHost[static_cast<size_t>(i)]) {
+        const int dev = peers[static_cast<size_t>(i)].device_id;
+        if (std::find(localDevs.begin(), localDevs.end(), dev) == localDevs.end()) localDevs.push_back(dev);
+      } else if (std::find(remoteGpus.begin(), remoteGpus.end(), remoteKeys[static_cast<size_t>(i)]) ==
+                 remoteGpus.end()) {
+        remoteGpus.push_back(remoteKeys[static_cast<size_t>(i)]);
+      }
+    }
+    shareOf = remoteShareByDev[myDev];
+    for (auto it = shareOf.begin(); it != shareOf.end();) {
+      it = sdma_anvil::anvil.getRemotePeerQueue(it->second, 0) != nullptr ? std::next(it) : shareOf.erase(it);
+    }
+    // Local queues an earlier create left to GPUs outside this communicator take engines too.
+    int ndev = 0;
+    if (hipGetDeviceCount(&ndev) != hipSuccess) ndev = 0;
+    std::vector<int> heldLocal = localDevs;
+    for (int dev = 0; dev < ndev; ++dev) {
+      if (std::find(heldLocal.begin(), heldLocal.end(), dev) == heldLocal.end() &&
+          sdma_anvil::anvil.getSdmaQueue(myDev, dev, 0) != nullptr)
+        heldLocal.push_back(dev);
+    }
+    const uint32_t engines = sdma_anvil::anvil.sdmaEngineCount();
+    const int sets =
+      ginAnvilPlanRemoteQueues(remoteGpus, static_cast<int>(heldLocal.size()), numChannels, engines, shareOf);
+    for (int i = 0; i < nRanks; ++i) {
+      uint64_t& key = remoteKeys[static_cast<size_t>(i)];
+      if (!sameHost[static_cast<size_t>(i)]) key = shareOf.at(key);
+    }
+    INFO(NCCL_INIT,
+         "GIN anvil-sdma: %d of %d peers are on other hosts: %zu remote GPUs on %d SDMA queue set(s), "
+         "%zu local (%zu with queues held for other communicators), %u engines",
+         remotePeers, nRanks, remoteGpus.size(), sets, localDevs.size(), heldLocal.size(), engines);
   }
 
   // Queues live in the process-global singleton, so a failed create has to give back the ones it
@@ -198,6 +247,8 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
   impl->sdmaChannelStride = ginAnvilSpreadChannelsFromEnv();
   impl->deviceHandles_d = dev_row;
   impl->sdmaDirty_d = dirty;
+
+  if (remotePeers > 0) remoteShareByDev[myDev] = std::move(shareOf);
 
   *out_handle = impl;
   *out_gpu_handles = dev_row;

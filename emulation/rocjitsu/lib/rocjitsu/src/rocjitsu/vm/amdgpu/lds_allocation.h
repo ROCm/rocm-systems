@@ -20,7 +20,7 @@ constexpr uint64_t whole_element_bytes_in_range(uint64_t address, uint64_t bytes
     return 0;
   }
   const uint64_t available = address < end ? end - address : 0;
-  return std::min(bytes, available / element_bytes * element_bytes);
+  return std::min(bytes, available) / element_bytes * element_bytes;
 }
 
 /// Workgroup byte range captured when an instruction is routed to its LDS backing.

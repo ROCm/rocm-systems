@@ -82,14 +82,16 @@ RocJpegDecoder::~RocJpegDecoder() {
 /**
  * @brief Initializes the HIP environment for the RocJpegDecoder.
  *
- * This function initializes the HIP environment for the RocJpegDecoder by setting the device, 
- * creating a HIP stream, and retrieving device properties.
+ * This function initializes the HIP environment for the RocJpegDecoder by retrieving the device properties and
+ * creating a HIP stream on the device. The device is made current only until this function returns, so the calling
+ * thread's current HIP device is left unchanged whether the initialization succeeds or fails.
  *
  * @param device_id The ID of the device to be used for decoding.
  * @return The status of the initialization process.
  *         - ROCJPEG_STATUS_SUCCESS if the initialization is successful.
  *         - ROCJPEG_STATUS_NOT_INITIALIZED if no GPU device is found.
  *         - ROCJPEG_STATUS_INVALID_PARAMETER if the requested device_id is not found.
+ *         - ROCJPEG_STATUS_EXECUTION_FAILED if device_id cannot be made current or a HIP call fails.
  */
 RocJpegStatus RocJpegDecoder::InitHIP(int device_id) {
     FunctionEntryLogWithArgs(g_rocjpeg_logger, ROCJPEG_TOSTR(device_id));
@@ -104,7 +106,14 @@ RocJpegStatus RocJpegDecoder::InitHIP(int device_id) {
         FunctionExitLog(g_rocjpeg_logger);
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
-    CHECK_HIP(hipSetDevice(device_id));
+    // hipStreamCreate creates the stream on the current device. The guard makes device_id current only until this
+    // function returns, so rocJpegCreate does not move the application's later HIP work to device_id.
+    ScopedHipDevice device_guard(device_id);
+    if (device_guard.Failed()) {
+        CriticalLog(g_rocjpeg_logger, "Failed to make device_id " + ROCJPEG_TOSTR(device_id) + " current!");
+        FunctionExitLog(g_rocjpeg_logger);
+        return ROCJPEG_STATUS_EXECUTION_FAILED;
+    }
     CHECK_HIP(hipGetDeviceProperties(&hip_dev_prop_, device_id));
     CHECK_HIP(hipStreamCreate(&hip_stream_));
     FunctionExitLog(g_rocjpeg_logger);
@@ -262,6 +271,31 @@ RocJpegStatus RocJpegDecoder::ValidateCropRectangle(const RocJpegDecodeParams &d
 }
 
 /**
+ * @brief Checks the decode parameters of one image before anything is submitted for it.
+ *
+ * Checking the output format here, rather than only when the decoded output is copied, rejects an image with an
+ * unknown output format before it is decoded, and a batch holding one before any of its images is decoded.
+ *
+ * @param decode_params The decode parameters to check.
+ * @param jpeg_stream_params The parsed JPEG stream parameters holding the image dimensions.
+ * @return ROCJPEG_STATUS_SUCCESS if the output format is a RocJpegOutputFormat value below ROCJPEG_OUTPUT_FORMAT_MAX
+ *         and the crop rectangle passes ValidateCropRectangle(), ROCJPEG_STATUS_INVALID_PARAMETER otherwise.
+ */
+RocJpegStatus RocJpegDecoder::ValidateDecodeParams(const RocJpegDecodeParams &decode_params, const JpegStreamParameters &jpeg_stream_params) {
+    // Copy the field into an integer rather than read it as a RocJpegOutputFormat: a C caller can store any 32-bit value
+    // there, and reading a value outside the range of the enumeration as the enum type is undefined in C++. Compare as
+    // unsigned, so that a negative value is rejected as well.
+    uint32_t output_format = 0;
+    static_assert(sizeof(output_format) == sizeof(decode_params.output_format), "RocJpegOutputFormat is not 32 bits wide");
+    std::memcpy(&output_format, &decode_params.output_format, sizeof(output_format));
+    if (output_format >= static_cast<uint32_t>(ROCJPEG_OUTPUT_FORMAT_MAX)) {
+        ErrorLog(g_rocjpeg_logger, "Invalid output format " + ROCJPEG_TOSTR(static_cast<int32_t>(output_format)));
+        return ROCJPEG_STATUS_INVALID_PARAMETER;
+    }
+    return ValidateCropRectangle(decode_params, jpeg_stream_params);
+}
+
+/**
  * @brief Decodes a JPEG image using the RocJpegDecoder.
  *
  * This function decodes a JPEG image from the provided JPEG stream handle and decode parameters,
@@ -289,16 +323,27 @@ RocJpegStatus RocJpegDecoder::Decode(RocJpegStreamHandle jpeg_stream_handle, con
     // SubmitDecode writes the crop rectangle into the parameters it is given, so decode a copy
     // rather than the stream handle's own parameters, as DecodeAsync and DecodeBatched do.
     JpegStreamParameters jpeg_stream_params = *rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
-    if (ValidateCropRectangle(*decode_params, jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
+    if (ValidateDecodeParams(*decode_params, jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
         FunctionExitLog(g_rocjpeg_logger);
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
 
-    VASurfaceID current_surface_id;
-    CHECK_ROCJPEG(jpeg_vaapi_decoder_.SubmitDecode(&jpeg_stream_params, current_surface_id, decode_params));
+    // Stays VA_INVALID_SURFACE until SubmitDecode assigns a surface to it.
+    VASurfaceID current_surface_id = VA_INVALID_SURFACE;
+    RocJpegStatus rocjpeg_status = jpeg_vaapi_decoder_.SubmitDecode(&jpeg_stream_params, current_surface_id, decode_params);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        // Sync and release the surface SubmitDecode acquired before it failed, which may be in flight on the
+        // hardware, so its pool entry is not leaked.
+        if (current_surface_id != VA_INVALID_SURFACE) {
+            jpeg_vaapi_decoder_.SyncSurface(current_surface_id);
+            jpeg_vaapi_decoder_.SetSurfaceAsIdle(current_surface_id);
+        }
+        FunctionExitLog(g_rocjpeg_logger);
+        return rocjpeg_status;
+    }
 
     // A single image is just a batch of one. FinalizeDecodeBatched releases the surface even if it fails.
-    RocJpegStatus rocjpeg_status = FinalizeDecodeBatched(&current_surface_id, &jpeg_stream_params, decode_params, destination, 1);
+    rocjpeg_status = FinalizeDecodeBatched(&current_surface_id, &jpeg_stream_params, decode_params, destination, 1);
     FunctionExitLog(g_rocjpeg_logger);
     return rocjpeg_status;
 }
@@ -322,7 +367,7 @@ RocJpegStatus RocJpegDecoder::DecodeAsync(RocJpegStreamHandle jpeg_stream_handle
 
     auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_stream_handle);
     const JpegStreamParameters *jpeg_stream_params = rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
-    if (ValidateCropRectangle(*decode_params, *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
+    if (ValidateDecodeParams(*decode_params, *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
         FunctionExitLog(g_rocjpeg_logger);
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
@@ -330,9 +375,17 @@ RocJpegStatus RocJpegDecoder::DecodeAsync(RocJpegStreamHandle jpeg_stream_handle
     AsyncDecodeState state;
     state.jpeg_stream_params = *jpeg_stream_params;
     state.decode_params = *decode_params;
+    // Stays VA_INVALID_SURFACE until SubmitDecode assigns a surface to it.
+    state.surface_id = VA_INVALID_SURFACE;
 
     RocJpegStatus rocjpeg_status = jpeg_vaapi_decoder_.SubmitDecode(&state.jpeg_stream_params, state.surface_id, &state.decode_params);
     if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        // Sync and release the surface SubmitDecode acquired before it failed, which may be in flight on the
+        // hardware, so its pool entry is not leaked.
+        if (state.surface_id != VA_INVALID_SURFACE) {
+            jpeg_vaapi_decoder_.SyncSurface(state.surface_id);
+            jpeg_vaapi_decoder_.SetSurfaceAsIdle(state.surface_id);
+        }
         FunctionExitLog(g_rocjpeg_logger);
         return rocjpeg_status;
     }
@@ -479,6 +532,14 @@ RocJpegStatus RocJpegDecoder::FinalizeSubBatches(const VASurfaceID *surface_ids,
                     break;
                 case ROCJPEG_OUTPUT_YUV_PLANAR:
                     CHECK_ROCJPEG(GetChromaHeight(mem.surface_format, picture_height, chroma_height));
+                    if (mem.surface_format == VA_FOURCC_NV12 || mem.surface_format == VA_FOURCC_422V) {
+                        // GetChromaHeight rounds down, to the native chroma height. The planar chroma planes also get
+                        // the last chroma row of an odd height, which only the last picture row uses, so they have
+                        // (picture_height + 1) >> 1 rows: for the whole image, the rounded up height that
+                        // rocJpegGetImageInfo reports; for a crop, the crop height halved and rounded up. For NV12,
+                        // AccumulatePlanarYUVOutputFormat leaves that row out when the two chroma pitches differ.
+                        chroma_height = (picture_height + 1) >> 1;
+                    }
                     CHECK_ROCJPEG(AccumulatePlanarYUVOutputFormat(mem, picture_width, picture_height, chroma_height, &destinations[idx], &decode_params[idx], is_roi_valid));
                     break;
                 case ROCJPEG_OUTPUT_Y:
@@ -491,7 +552,10 @@ RocJpegStatus RocJpegDecoder::FinalizeSubBatches(const VASurfaceID *surface_ids,
                     CHECK_ROCJPEG(AccumulateColorConvertToRGBPlanar(mem, picture_width, picture_height, &destinations[idx], &decode_params[idx], is_roi_valid));
                     break;
                 default:
-                    break;
+                    // The decode functions reject any other output format before submitting the image. Fail rather
+                    // than report success with nothing written; FinalizeDecodeBatched releases the surfaces.
+                    ErrorLog(g_rocjpeg_logger, "Unknown output format " + ROCJPEG_TOSTR(static_cast<int32_t>(decode_params[idx].output_format)));
+                    return ROCJPEG_STATUS_INVALID_PARAMETER;
             }
         }
 
@@ -542,8 +606,8 @@ RocJpegStatus RocJpegDecoder::DecodeBatched(RocJpegStreamHandle *jpeg_streams, i
             return ROCJPEG_STATUS_INVALID_PARAMETER;
         }
         auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_streams[i]);
-        if (ValidateCropRectangle(decode_params[i], *rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters()) != ROCJPEG_STATUS_SUCCESS) {
-            ErrorLog(g_rocjpeg_logger, "Invalid crop rectangle for the image at index " + ROCJPEG_TOSTR(i));
+        if (ValidateDecodeParams(decode_params[i], *rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters()) != ROCJPEG_STATUS_SUCCESS) {
+            ErrorLog(g_rocjpeg_logger, "Invalid decode parameters for the image at index " + ROCJPEG_TOSTR(i));
             FunctionExitLog(g_rocjpeg_logger);
             return ROCJPEG_STATUS_INVALID_PARAMETER;
         }
@@ -624,8 +688,8 @@ RocJpegStatus RocJpegDecoder::DecodeBatchedAsync(RocJpegStreamHandle *jpeg_strea
         }
         auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_streams[i]);
         const JpegStreamParameters *jpeg_stream_params = rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
-        if (ValidateCropRectangle(decode_params[i], *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
-            ErrorLog(g_rocjpeg_logger, "Invalid crop rectangle for the image at index " + ROCJPEG_TOSTR(i));
+        if (ValidateDecodeParams(decode_params[i], *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
+            ErrorLog(g_rocjpeg_logger, "Invalid decode parameters for the image at index " + ROCJPEG_TOSTR(i));
             FunctionExitLog(g_rocjpeg_logger);
             return ROCJPEG_STATUS_INVALID_PARAMETER;
         }
@@ -758,6 +822,8 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
     widths[3] = 0;
     heights[3] = 0;
 
+    // Subsampled chroma dimensions are rounded up, as ITU-T T.81 (A.1.1) defines them: with an odd width or height,
+    // the last chroma column or row covers only the last image column or row.
     switch (jpeg_stream_params->chroma_subsampling) {
         case CSS_444:
             *subsampling = ROCJPEG_CSS_444;
@@ -767,17 +833,17 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
         case CSS_440:
             *subsampling = ROCJPEG_CSS_440;
             widths[2] = widths[1] = widths[0];
-            heights[2] = heights[1] = heights[0] >> 1;
+            heights[2] = heights[1] = (heights[0] + 1) >> 1;
             break;
         case CSS_422:
             *subsampling = ROCJPEG_CSS_422;
-            widths[2] = widths[1] = widths[0] >> 1;
+            widths[2] = widths[1] = (widths[0] + 1) >> 1;
             heights[2] = heights[1] = heights[0];
             break;
         case CSS_420:
             *subsampling = ROCJPEG_CSS_420;
-            widths[2] = widths[1] = widths[0] >> 1;
-            heights[2] = heights[1] = heights[0] >> 1;
+            widths[2] = widths[1] = (widths[0] + 1) >> 1;
+            heights[2] = heights[1] = (heights[0] + 1) >> 1;
             break;
         case CSS_400:
             *subsampling = ROCJPEG_CSS_400;
@@ -786,7 +852,7 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
             break;
         case CSS_411:
             *subsampling = ROCJPEG_CSS_411;
-            widths[2] = widths[1] = widths[0] >> 2;
+            widths[2] = widths[1] = (widths[0] + 3) >> 2;
             heights[2] = heights[1] = heights[0];
             break;
         default:
@@ -933,6 +999,10 @@ RocJpegStatus RocJpegDecoder::CopyChannel(HipInteropDeviceMem& hip_interop_dev_m
  *
  * This function takes the surface format, picture height, and a reference to the chroma height.
  * It calculates the chroma height based on the surface format and assigns the result to the chroma_height parameter.
+ *
+ * For the vertically subsampled formats (NV12 and 422V) the height is rounded down, picture_height >> 1, which is the
+ * chroma height documented for ROCJPEG_OUTPUT_NATIVE: with an odd height, the last chroma row is left out, so that
+ * native chroma buffers sized by that formula are not overrun. The planar YUV output rounds it up instead.
  *
  * @param surface_format The surface format of the image.
  * @param picture_height The height of the picture.
@@ -1225,6 +1295,17 @@ RocJpegStatus RocJpegDecoder::AccumulatePlanarYUVOutputFormat(HipInteropDeviceMe
             odd_left = left & 1;
         }
     }
+    // The chroma planes of the horizontally subsampled formats (YUY2 and NV12) are (picture_width + 1) >> 1 wide: with
+    // an odd width, the last chroma column is the one only the last picture column uses. That column is written only
+    // if the destination chroma pitch has room for it, so that a destination sized with the chroma width rounded down
+    // is not overrun. Both conversions below also write channel 2 with the pitch of channel 1, so when the two chroma
+    // pitches differ, the last chroma column, and for NV12 the last chroma row of an odd height, could be written past
+    // the end of channel 2. With different chroma pitches, the chroma width and the NV12 chroma height are rounded down.
+    const bool same_chroma_pitch = destination->pitch[2] == destination->pitch[1];
+    uint32_t chroma_width = (picture_width + 1) >> 1;
+    if (!same_chroma_pitch || chroma_width > destination->pitch[1]) {
+        chroma_width = picture_width >> 1;
+    }
     if (mem.surface_format == VA_FOURCC_YUY2) {
         PackedYUYVToPlanarYUVBatchParams bp;
         bp.dst_height                  = picture_height;
@@ -1237,6 +1318,7 @@ RocJpegStatus RocJpegDecoder::AccumulatePlanarYUVOutputFormat(HipInteropDeviceMe
         bp.src_image_stride_in_bytes   = mem.pitch[0];
         bp.dst_width_in_8px_blocks     = (picture_width + 7) / 8;
         bp.dst_width                   = picture_width;
+        bp.dst_chroma_width            = chroma_width;
         if (odd_left) {
             b_yuyv_yuvp_odd_left_.Add(bp, (picture_width + 7) >> 3, picture_height);
         } else {
@@ -1246,8 +1328,8 @@ RocJpegStatus RocJpegDecoder::AccumulatePlanarYUVOutputFormat(HipInteropDeviceMe
         // Copy Luma
         CHECK_ROCJPEG(CopyChannel(mem, picture_width, picture_height, 0, destination, decode_params, is_roi_valid));
         if (mem.surface_format == VA_FOURCC_NV12) {
-            uint32_t uv_width  = picture_width  >> 1;
-            uint32_t uv_height = picture_height >> 1;
+            uint32_t uv_width  = chroma_width;
+            uint32_t uv_height = same_chroma_pitch ? chroma_height : picture_height >> 1;
             InterleavedUVToPlanarUVBatchParams bp;
             bp.dst_width                 = uv_width;
             bp.dst_height                = uv_height;

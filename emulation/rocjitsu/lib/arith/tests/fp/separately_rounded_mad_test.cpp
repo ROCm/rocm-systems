@@ -63,7 +63,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
           uint32_t state = 0x80000000;
           const int status =
               call(cpu | semantics, exec_mask, 0, r.v + aliasing_offset, &a, &b, &c, &state);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             r.expect_preserved(input, 0, 0);
           } else {

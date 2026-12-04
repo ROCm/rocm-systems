@@ -10,7 +10,10 @@ Documentation for rocJPEG is available at
 * Added the `-n` option to the `jpegDecodePerf` sample to decode the input images the given number of times, so that a run lasts long enough to measure. With `-n`, `jpegDecodePerf` can run more threads than there are images.
 * Added the `-iter` (`--num_iterations`) option to `rocjpeg_benchmark.py` to decode each image the given number of times, using the `jpegDecodePerf` `-n` option.
 * `rocjpeg_benchmark.py` and its README are installed in `share/rocjpeg/test/rocjpeg_benchmark`.
+* Added the `sample-vcn-engine-busy.py` script, installed with its README in `share/rocjpeg/test/vcn_engine_busy`. It samples the busy percentage of each VCN and JPEG engine from `amd-smi` while a decode workload runs, and writes the samples to a CSV file with a summary.
 * Support for gfx1251
+* Added the `-md5` and `-md5_check` options to the `jpegDecode`, `jpegDecodeBatched`, `jpegDecodeAsync`, and `jpegDecodeBatchedAsync` samples to generate the MD5 digest of each decoded image and compare it to a reference digest. The options need the FFmpeg development libraries when the samples are built, and the `md5.h` header that is installed with the rocJPEG tests in `share/rocjpeg/test/utils`.
+* Added the `jpeg-decode-md5-fmt-native`, `jpeg-decode-batch-md5-fmt-native`, `jpeg-decode-async-md5-fmt-native`, and `jpeg-decode-batch-async-md5-fmt-native` CTests. They decode the images in `share/rocjpeg/images` to the native output format with `rocJpegDecode`, `rocJpegDecodeBatched`, `rocJpegDecodeAsync`, and `rocJpegDecodeBatchedAsync`, and compare their MD5 digests to the reference digests installed in `share/rocjpeg/md5`. The tests run only when FFmpeg is found.
 
 ### Resolved issues
 
@@ -21,11 +24,16 @@ Documentation for rocJPEG is available at
 * Fixed wrong colors in the cropped output of 4:2:0, 4:2:2, and 4:4:0 images when the crop is done after decoding (`hw_roi_decode` is 0 in `RocJpegDecodeCaps`) and the left or top coordinate of the crop rectangle is odd. With an odd left coordinate, U and V were swapped in the native, YUV planar, RGB, and RGB planar outputs of 4:2:0 and 4:2:2 images. With an odd top coordinate, every other row of the RGB and RGB planar outputs of 4:2:0 and 4:4:0 images took its chroma from the neighboring chroma row.
 * Fixed `rocJpegDecodeBatched` and `rocJpegDecodeBatchedAsync` crashing when an element of the stream handle array is null. They now return `ROCJPEG_STATUS_INVALID_PARAMETER` without decoding any image in the batch, as `rocJpegDecode` does for a null stream handle.
 * Fixed `rocJpegGetImageInfo` reporting 4:4:0 JPEGs whose luma is sampled 2x2 (Cb and Cr 2x1) as `ROCJPEG_CSS_422`, and the decode APIs returning success for them without decoding the image, which left the output blank or holding the pixels of an image decoded earlier on the same handle. These images are now reported as `ROCJPEG_CSS_440`, and the decode APIs (`rocJpegDecode`, `rocJpegDecodeAsync`, `rocJpegDecodeBatched`, and `rocJpegDecodeBatchedAsync`) return `ROCJPEG_STATUS_JPEG_NOT_SUPPORTED` for them.
+* Fixed the YUV planar output leaving out the last chroma row or column of 4:2:0, 4:2:2, and 4:4:0 images and crops with an odd height or width. `rocJpegGetImageInfo` now reports chroma widths and heights rounded up, as the JPEG standard defines them. Size the YUV planar chroma planes with these values, or for a crop, with the crop width and height halved and rounded up where the chroma is subsampled. With an odd height, chroma planes sized with the halved height rounded down are now overrun by one row. The native output keeps its documented buffer sizes.
+* Fixed `rocJpegCreate` making `device_id` the calling thread's current HIP device, including when it failed. On systems with more than one GPU, this moved the application's later HIP work to that device. Applications that relied on this behavior must make `device_id` current themselves, for example with `hipSetDevice`, before allocating output buffers on it.
+* Fixed `rocJpegDestroy` sometimes crashing on the handle from a `rocJpegCreate` call that failed to initialize the hardware JPEG decoder.
 
 ### Changed
 
 * The decode APIs (`rocJpegDecode`, `rocJpegDecodeAsync`, `rocJpegDecodeBatched`, and `rocJpegDecodeBatchedAsync`) now return `ROCJPEG_STATUS_INVALID_PARAMETER` when the crop rectangle in `RocJpegDecodeParams` does not lie within the image.
 * `rocJpegStreamParse` now returns `ROCJPEG_STATUS_BAD_JPEG` for a JPEG whose scan header selects Huffman table 2 or 3, which baseline JPEG does not allow. Such streams were previously accepted.
+* The decode APIs (`rocJpegDecode`, `rocJpegDecodeAsync`, `rocJpegDecodeBatched`, and `rocJpegDecodeBatchedAsync`) now return `ROCJPEG_STATUS_INVALID_PARAMETER` when `output_format` in `RocJpegDecodeParams` is not a `RocJpegOutputFormat` value below `ROCJPEG_OUTPUT_FORMAT_MAX`, instead of returning success without writing the output.
+* `rocJpegStreamParse` now returns `ROCJPEG_STATUS_INVALID_PARAMETER` when `length` is greater than `UINT32_MAX`. Previously only the low 32 bits of the length were used, so a valid JPEG could fail with `ROCJPEG_STATUS_BAD_JPEG` or succeed with part of its scan missing.
 * The `jpegDecodePerf` sample accepts up to 64 decoding threads (`-t`), up from 32.
 * `rocjpeg_benchmark.py` requires the `-i` (`--images_path`) option. Its default image folder did not exist.
 
