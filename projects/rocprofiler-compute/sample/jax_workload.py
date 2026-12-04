@@ -29,7 +29,7 @@ def pmap_matmul(v):
 
 
 def shard_matmul(v):
-    return v @ v
+    return v @ v.T
 
 
 def run_workload():
