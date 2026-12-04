@@ -1880,7 +1880,7 @@
 <h1 id="building"><span class="twemoji" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m13.78 15.3 6 6 2.11-2.16-6-6zm3.72-5.2c-.39 0-.81-.05-1.14-.19L4.97 21.25l-2.11-2.11 7.41-7.4L8.5 9.96l-.72.7-1.45-1.41v2.86l-.7.7-3.52-3.56.7-.7h2.81l-1.4-1.41 3.56-3.56a2.976 2.976 0 0 1 4.22 0L9.89 5.74l1.41 1.4-.71.71 1.79 1.78 1.82-1.88c-.14-.33-.2-.75-.2-1.12a3.49 3.49 0 0 1 3.5-3.52c.59 0 1.11.14 1.58.42L16.41 6.2l1.5 1.5 2.67-2.67c.28.47.42.97.42 1.6 0 1.92-1.55 3.47-3.5 3.47"/></svg></span> Building<a class="headerlink" href="#building" title="Permanent link">&para;</a></h1>
 <h2 id="prerequisites">Prerequisites<a class="headerlink" href="#prerequisites" title="Permanent link">&para;</a></h2>
 <ul>
-<li>CMake 3.22+ (3.28+ when <code>ROCJITSU_ENABLE_VFIO=ON</code>)</li>
+<li>CMake 3.22+ (3.28+ when <code>ROCJITSU_ENABLE_VFIO=ON</code>, which also needs an x86-64 host)</li>
 <li>C++20 compiler (GCC 13+, Clang 16+)</li>
 <li>Python 3.10+ (for ISA code generation, the VFIO guest launcher, and the Python execution API)</li>
 <li><code>runtimes/api-headers</code> from the same source checkout (HSA and Linux UAPI headers)</li>
@@ -1970,7 +1970,7 @@ configuration. Keep that header tree at a matching revision.</p>
 <tr>
 <td><code>ROCJITSU_ENABLE_VFIO</code></td>
 <td><code>OFF</code></td>
-<td>Build Linux VFIO-user support; requires CMake 3.28+ and Linux 6.1+ UAPI headers</td>
+<td>Build Linux VFIO-user support; requires an x86-64 host, CMake 3.28+ and Linux 6.1+ UAPI headers</td>
 </tr>
 </tbody>
 </table>

@@ -2463,6 +2463,15 @@ cmake<span class="w"> </span>--build<span class="w"> </span>build-vfio<span clas
 <p>The build also produces the profile-specific IP-discovery generator at:</p>
 <div class="highlight"><pre><span></span><code>build-vfio/tools/rj-ip-discovery/rj-ip-discovery
 </code></pre></div>
+<p>To check the built server without a guest, let <code>scripts/bench-vfio-user.py</code>
+bring the device up as a driver would and verify the output of one short
+dispatch of each of its compute kernels:</p>
+<div class="highlight"><pre><span></span><code>python3<span class="w"> </span>scripts/bench-vfio-user.py<span class="w"> </span>--verify-only<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--rocjitsu<span class="w"> </span>build-vfio/tools/rocjitsu/rocjitsu
+</code></pre></div>
+<p>See
+<a href="../benchmarking/#benchmark-the-vfio-user-server">Benchmark the VFIO-user server</a>
+for its timed mode and the toolchain it needs.</p>
 <p>If reconfiguration reports <code>Failed to unstash changes</code>, cached dependency
 sources may contain changes from an earlier build. Leave the old dependency
 directory intact, including its <code>.git</code> directory, local edits, and stashes,
@@ -2592,6 +2601,13 @@ python3<span class="w"> </span>scripts/run-vfio-guest.py<span class="w"> </span>
 <span class="w">  </span>--reject-log<span class="w"> </span><span class="s1">'sgemm-validator: FAIL'</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--reject-log<span class="w"> </span><span class="s1">'guest: FATAL:'</span>
 </code></pre></div>
+<p>The server runs one engine thread. Presenting one function, as here, it gives
+the GPU the CPU dispatch width the config resolves to, up to the compute-unit
+count of its widest command processor. Set
+<code>cpu_dispatch_threads: 1</code> in the config for serial dispatch. A server
+presenting several functions dispatches serially on every GPU whatever the
+config asks for. See
+<a href="../configuration/#simulation-threading">Simulation threading</a>.</p>
 <p>The 1 GiB VRAM limit leaves enough guest VRAM for ROCr to provision queue
 scratch at the device's advertised occupancy. A smaller limit can be adequate
 for scratch-free kernels but may make a private-segment dispatch wait
@@ -2671,7 +2687,9 @@ server and waits for one readiness signal, then checks that every requested
 socket exists before starting QEMU. For multiple GPUs, QEMU receives one
 <code>vfio-user-pci</code> device per socket on <code>pcie.0</code> at slots <code>0x4</code>, <code>0x5</code>, and so
 on, with IDs <code>rocjitsu-gpu-0</code>, <code>rocjitsu-gpu-1</code>, and so on. The single-GPU
-QEMU device arguments remain unchanged.</p>
+QEMU device arguments remain unchanged. A server presenting more than one
+function dispatches serially on every GPU: the width <code>cpu_dispatch_threads</code> or
+<code>thread_allocations</code> resolves to is applied only to a server presenting one.</p>
 <p>The existing GEMM qualification contract covers one GPU. A multi-GPU launch
 does not by itself establish guest PCI enumeration, peer DMA, RCCL operation,
 or numerical correctness. Check the actual guest BDFs and validate the intended

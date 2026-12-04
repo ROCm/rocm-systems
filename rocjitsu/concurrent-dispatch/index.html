@@ -1890,6 +1890,11 @@ choose the largest fitting entry. Later entries break ties. It does not fill
 unused budget between entries. The default budget is CPU affinity and the
 target table sets the allocation ceiling. <code>cpu_thread_budget</code> overrides the
 budget; explicit knob settings take priority.</p>
+<p>A VFIO-user server always runs one engine thread. It applies the resolved
+dispatch width only when it presents a single function, and then no wider than
+its widest command processor; presenting several, it
+keeps every GPU at D=1 whatever the table or an explicit <code>cpu_dispatch_threads</code>
+selects. See <a href="../configuration/#simulation-threading">Simulation threading</a>.</p>
 <p>The single-GPU gfx942 and gfx950 presets use up to 48 execution threads.
 gfx1250 uses up to 64. Each uses eight engines at its highest granule. See
 <a href="../configuration/#thread-accounting-and-preferred-allocations">the allocation table</a>
