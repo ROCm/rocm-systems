@@ -323,6 +323,95 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_ThreeEligibleThenOrdinaryEmitSeparateP
   EXPECT_EQ(0, scene.RemainingTaskCount());
 }
 
+// Three ring all-gathers of different sizes on a 224-channel pool, four waves per workgroup.
+static void SetGroupedAllGathers(WarpSpeedScheduleScene& scene) {
+  ncclComm* comm = scene.bp.c();
+  comm->nChannels = 224;
+  comm->warpSpeedChannelMultiplier = 4;
+  size_t const bytes[] = {6553600, 9175040, 17530880};
+  for (int i = 0; i < 3; ++i) {
+    ncclTaskColl& task = scene.tasks[i];
+    task.func = ncclFuncAllGather;
+    task.count = bytes[i] / sizeof(float);
+    task.nMaxChannels = 224;
+    task.maxCTAs = MAXCHANNELS;
+    task.trafficBytes = bytes[i] * ncclFuncTrafficPerByte(task.func, comm->nRanks);
+  }
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupedCollectivesGetWorkgroupWindows) {
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(true);
+
+  // Traffic-sized windows of 11, 15 and 30 workgroups; the last collective leaves one pad channel.
+  int const lo[] = {0, 44, 104};
+  int const hi[] = {43, 103, 222};
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(lo[i], scene.tasks[i].channelLo);
+    EXPECT_EQ(hi[i], scene.tasks[i].channelHi);
+  }
+  int const end = 224;
+  // Hole-free mask over the padded ranges, one work batch per masked channel.
+  for (int c = 0; c < MAXCHANNELS; ++c) {
+    EXPECT_EQ(c < end, ((scene.bp.p()->channelMask.masks[c / 64] >> (c % 64)) & 1) != 0) << c;
+  }
+  EXPECT_EQ(end, scene.bp.p()->nWorkBatches);
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_WindowPadCountsAgainstBudget) {
+  // The third collective needs 119 channels plus one pad on top of 104 batches: one more than the budget.
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/223, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
+
+  EXPECT_EQ(2, scene.ScheduleAndFinish());
+  EXPECT_EQ(104, scene.bp.p()->nWorkBatches);
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupThatFitsWholePoolGetsNoWindows) {
+  // Packed over the whole pool the three collectives take 214 + 224 + 220 batches.
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/658, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(true);
+
+  // Every collective is packed from channel 0 over the whole pool.
+  int const hi[] = {213, 223, 219};
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(0, scene.tasks[i].channelLo);
+    EXPECT_EQ(hi[i], scene.tasks[i].channelHi);
+  }
+  EXPECT_EQ(658, scene.bp.p()->nWorkBatches);
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_GroupOneBatchOverBudgetGetsWindows) {
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/657, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  EXPECT_EQ(104, scene.tasks[2].channelLo);
+  EXPECT_EQ(224, scene.bp.p()->nWorkBatches);
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_OtherWorkgroupSizeGetsNoWindows) {
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetGroupedAllGathers(scene);
+  scene.tasks[0].nWarps = 3; // not the four waves per workgroup the windows are aligned on
+
+  // Packed over the whole pool, only the first collective fits the budget.
+  EXPECT_EQ(1, scene.ScheduleAndFinish());
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(213, scene.tasks[0].channelHi);
+}
+
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_HistoricalOrdinaryMultistreamStillEmitsThreePlusOne) {
   WarpSpeedScheduleScene scene({false, false, false, false},
                                {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
