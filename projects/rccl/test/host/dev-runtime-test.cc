@@ -491,6 +491,19 @@ TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
   EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // already 4GB-aligned
 }
 
+// Branch: WIN_STRIDE below -1 is non-positive too, so bigSize comes from the largest peer.
+TEST_F(DevrInitOnceTest, SymmetricNegativeStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? -2 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
+}
+
 // Branch: the granularity query fails, so CUCHECKGOTO unwinds via
 // fail_lsaRankList and the error propagates.
 TEST_F(DevrInitOnceTest, GranularityQueryFails_ReturnsError) {
