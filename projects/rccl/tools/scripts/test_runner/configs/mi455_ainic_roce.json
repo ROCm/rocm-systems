@@ -2163,6 +2163,31 @@
           "test_filter": "Standalone.SplitComms_RankCheck_Basic_Failure"
         },
         {
+          "name": "LaunchCompletionEvent.RecordedOnCollectiveStream",
+          "description": "LaunchCompletionEvent stays pending behind held streams, on one rank and on two ranks with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedOnCollectiveStream"
+        },
+        {
+          "name": "LaunchCompletionEvent.RecordedBeforeKernel",
+          "description": "LaunchCompletionEvent completes while the kernel waits on a held peer, with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedBeforeKernel"
+        },
+        {
+          "name": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage",
+          "description": "LaunchCompletionEvent second event in a group is rejected and the communicators stay usable",
+          "test_filter": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage"
+        },
+        {
+          "name": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent",
+          "description": "LaunchCompletionEvent is not recorded by a one-rank ncclSum copy",
+          "test_filter": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent"
+        },
+        {
+          "name": "LaunchCompletionEvent.ControlTestRecordedEvent",
+          "description": "LaunchCompletionEvent control: an event the test records after the collective stays pending",
+          "test_filter": "LaunchCompletionEvent.ControlTestRecordedEvent"
+        },
+        {
           "name": "Recorder.ParseBinary",
           "description": "Recorder parse binary trace",
           "test_filter": "Recorder.ParseBinary"
@@ -3082,6 +3107,32 @@
           "description": "Concurrent AlltoAll on multiple communicators with separate streams",
           "test_filter": "UBR_AllToAllStress.ConcurrentMultiComm_MultiNode",
           "timeout": 300
+        }
+      ]
+    },
+    "ubr_multisegment_hybrid_reuse_sysmem": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
+          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
         }
       ]
     },
@@ -6615,6 +6666,11 @@
           "name": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit",
           "description": "AICOMRCCL-1891 / NCCL 2.29.7: the finalize() guard must not suppress cleanup when init() succeeded and devices() failed",
           "test_filter": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit"
+        },
+        {
+          "name": "NetPluginSplitShare.ChildInheritsNetPluginVersion",
+          "description": "AICOMRCCL-3302 / NCCL 2.32.3: a child split from a splitShare=1 parent must inherit the net plugin version (ncclNetInitFromParent copies ncclNetVer)",
+          "test_filter": "NetPluginSplitShare.ChildInheritsNetPluginVersion"
         }
       ]
     },
@@ -7778,6 +7834,12 @@
       "name": "UBR Concurrent Registration Hang Tests",
       "description": "Tests demonstrating UBR concurrent registration hang with separate buffers and fix with contiguous buffers. Includes one test expected to hang (run with timeout).",
       "config": "ubr_concurrent_reg_hang",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - Hybrid Window Owner FDs",
+      "description": "Hybrid device+host symmetric window run with NCCL_SYM_REUSE_SYSMEM_HANDLES=1 so the host owner-fd export and allgather run on hardware (single node, 2 ranks)",
+      "config": "ubr_multisegment_hybrid_reuse_sysmem",
       "enabled": true
     },
     {

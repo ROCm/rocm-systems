@@ -186,6 +186,21 @@ def gen_float_compare(ctx: ExecuteContext) -> str | None:
             f'      {result_writer}, exec_mask, /*observe_full_exec=*/false);',
         ]
         return '\n'.join(lines)
+    if arch == 'cdna4':
+        api = 'rj_arith_' + mnemonic.lower().replace('_tru_', '_t_') + '_gfx950'
+        skip_inputs = (
+            '!amdgpu::arith::gfx950_constant_compare_reads_inputs('
+            'wf.cu().arithmetic_flags(), wf.dx10_clamp())'
+            if constant
+            else 'false'
+        )
+        lines += [
+            f'  amdgpu::arith::execute_float_compare<{bits}>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+            '      wf.cu().arithmetic_flags() | (wf.dx10_clamp() ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF),',
+            f'      {modifiers}, {src[0]}, {src[1]}, {skip_inputs},',
+            f'      {result_writer}, exec_mask, /*observe_full_exec=*/false);',
+        ]
+        return '\n'.join(lines)
     # CDNA retains the inherited numerical model without claiming gfx12 FP status.
     api = (
         'rj_arith_'

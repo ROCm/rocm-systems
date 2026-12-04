@@ -249,7 +249,8 @@ issuing thread. See the
 
 Desktop and MI210 presets use one engine, so their dispatch width equals the
 retained thread count. Their granules are 1, 2, 4, 8, 16 and 24 threads.
-MI210 adds a 32-thread granule. A budget of 12 selects the eight-thread row.
+MI210 and R9700 also have a 32-thread granule. A budget of 12 selects the
+eight-thread row.
 
 Print allocations for any target without constructing a simulated GPU:
 
@@ -342,8 +343,8 @@ write zero.
 CDNA3/4 `HW_ID` exposes resident WAVE_ID/SIMD_ID and backed CU_ID/SE_ID
 fields; SH_ID reads zero as specified by the ISA. CU_ID requires a known,
 single-array geometry with 1–16 CUs per shader engine. SE_ID must fit in
-three bits. `XCC_ID` reads the XCD index within its SoC after topology
-initialization and requires an index in 0–15. Other HW_ID fields remain
+three bits. SoC construction assigns each XCD its physical index.
+`XCC_ID` exposes that index for values in 0–15. Other HW_ID fields remain
 unsupported. Any HW_ID slice touching an unsupported bit rejects the entire
 read; the default 32-bit HW_ID read therefore still warns and writes zero.
 Unknown or unrepresentable identity fields likewise issue an `s_getreg_b32`
@@ -520,7 +521,7 @@ shader-array-local ID from the shader-engine CU count alone. Saving such a resto
 checkpoint again preserves that unknown geometry.
 
 CDNA3/4 identity reads reuse restored resident slots and CU geometry. XCC_ID
-becomes readable after the restored SoC initializes its topology. Older
+is assigned during SoC construction on restore, before engine initialization. Older
 checkpoints without shader-array geometry keep CU_ID unsupported.
 
 ## Multi-GPU

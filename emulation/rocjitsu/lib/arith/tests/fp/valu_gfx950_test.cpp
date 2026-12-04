@@ -56,7 +56,8 @@ TEST(ValuFpGfx950, HalfBinaryAndPackedContracts) {
           }
         }
 
-        // Plain SDWA on v_mul_f16_gfx950 is mode-2-qualified; SDWA with OMOD/CLAMP and DPP are not.
+        // Non-prescaled SDWA on v_{add,sub,subrev,mul}_f16_gfx950 is mode-2-qualified; active SDWA
+        // OMOD (IEEE=0 with FLUSH_OUTPUT_DENORMALS) and direct C-API DPP remain rejected.
         uint32_t a[64]{0x3c00U}, b[64]{0x4000U}, d[64]{0xdeadbeefU};
         const uint32_t *pa = a, *pb = b;
         uint32_t *pd = d;
@@ -72,12 +73,22 @@ TEST(ValuFpGfx950, HalfBinaryAndPackedContracts) {
                          m2, 1ULL, RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2, &pd, &pa, &pb, nullptr)
                    : rj_arith_v_mul_f16_w32_gfx950(m2, 1U, RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2,
                                                    &pd, &pa, &pb, nullptr),
-            RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+            RJ_ARITH_SUCCESS);
+        EXPECT_EQ(d[0] & 0xffffU, 0x4000U); // OMOD gated off when FLUSH_OUTPUT_DENORMALS=0
+        EXPECT_EQ(wave64
+                      ? rj_arith_v_mul_f16_w64_gfx950(m2 | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1ULL,
+                                                      RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2, &pd,
+                                                      &pa, &pb, nullptr)
+                      : rj_arith_v_mul_f16_w32_gfx950(m2 | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1U,
+                                                      RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2, &pd,
+                                                      &pa, &pb, nullptr),
+                  RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         EXPECT_EQ(
             wave64
                 ? rj_arith_v_add_f16_w64_gfx950(m2, 1ULL, RJ_ARITH_ALU_SDWA, &pd, &pa, &pb, nullptr)
                 : rj_arith_v_add_f16_w32_gfx950(m2, 1U, RJ_ARITH_ALU_SDWA, &pd, &pa, &pb, nullptr),
-            RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+            RJ_ARITH_SUCCESS);
+        EXPECT_EQ(d[0] & 0xffffU, 0x4200U);
         EXPECT_EQ(
             wave64 ? rj_arith_v_add_f16_w64_gfx950(m2, 1ULL, kDppQuadPerm, &pd, &pa, &pb, nullptr)
                    : rj_arith_v_add_f16_w32_gfx950(m2, 1U, kDppQuadPerm, &pd, &pa, &pb, nullptr),
