@@ -110,8 +110,7 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
         }
       }
     }
-    uint64_t flags =
-        RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | (uint64_t((sample / 8) % 4) << 24);
+    uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (uint64_t((sample / 8) % 4) << 24);
     if (sample & 32) {
       flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
     }
@@ -131,7 +130,8 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
       flags |= RJ_ARITH_FP_IEEE_MODE;
     }
     if (gfx12 && Kind != 0 && sample % 2) {
-      flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+      flags =
+          (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
     }
     Mask exec_mask = sample % 3 == 0 ? ~Mask(0) : Mask(0xaaaaaaaaaaaaaaaaULL);
     int aliasing_offset = sample % 4;
@@ -164,8 +164,7 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
   check_mixed_fma_simd<Kind, Lanes>(call, gfx12);
   // 2^-24 (FP16 subnormal) times 2^24 is exactly one unless FP16 input flushes.
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (bool preserve : {false, true}) {
         Registers<4, Lanes> r;
         r.v[0][0] = 0x0001;
@@ -236,7 +235,8 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
                               r.v + 2, r.v + 4, &fp_status);
             // Reporting is available only for gfx12 half-output variants,
             // which produce no causes for these inputs.
-            if ((!gfx12 || Kind == 0) && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if ((!gfx12 || Kind == 0) &&
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);

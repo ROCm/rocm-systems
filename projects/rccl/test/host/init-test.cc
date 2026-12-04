@@ -1692,6 +1692,71 @@ TEST_F(InitMicrotest, CopyCommConfig_EnvConfigOverrideFails_PropagatesErrorAfter
   EXPECT_EQ(13, child->config.maxP2pPeers);
 }
 
+// A NULL-config child (ncclCommSplit, ncclCommShrink, existing ranks of ncclCommGrow) takes
+// copyCommConfig, whose envConfigOverride puts NCCL_GRAPH_STREAM_ORDERING=0 back on top of the parent's
+// ncclParseCommConfig fallback. The unsupported pair must fall back again, and say so, instead of reaching the child.
+TEST_F(InitMicrotest, CopyCommConfig_StreamOrderingEnvZeroWithGraphMixing_FallsBackAndLogs) {
+  SetParams({{"GRAPH_STREAM_ORDERING", 0}});
+  auto parent = std::make_unique<ncclComm>();
+  auto child = std::make_unique<ncclComm>();
+  FillParentConfig(parent->config);  // graphUsageMode=2, graphStreamOrdering=1: a parent its own fallback corrected
+  FillChildConfig(child->config);
+  ScopedNetName freeNetName(child.get());
+
+  ncclResult_t res = ncclInternalError;
+  const std::string log = CaptureInfoLog([&] { res = copyCommConfig(child.get(), parent.get()); });
+
+  ASSERT_EQ(ncclSuccess, res);
+  // Anchor: the env reached the copied value, so ordering 1 below can only come from the fallback.
+  EXPECT_TRUE(LogHas(log, "Comm config graphStreamOrdering reset to NCCL_GRAPH_STREAM_ORDERING=0"))
+      << "actual log:\n" << log;
+  EXPECT_EQ(2, child->config.graphUsageMode);
+  EXPECT_EQ(1, child->config.graphStreamOrdering);
+  EXPECT_TRUE(LogHas(log, "graphStreamOrdering=0 with graphUsageMode=2")) << "actual log:\n" << log;
+}
+
+// Control for the test above: without graph mixing the same env value is supported and reaches the child as-is.
+TEST_F(InitMicrotest, CopyCommConfig_StreamOrderingEnvZeroWithoutGraphMixing_KeepsZeroAndIsSilent) {
+  SetParams({{"GRAPH_STREAM_ORDERING", 0}});
+  auto parent = std::make_unique<ncclComm>();
+  auto child = std::make_unique<ncclComm>();
+  FillParentConfig(parent->config);
+  parent->config.graphUsageMode = 1;  // graphs without mixing: supported with ordering 0, so only mode 2 may fall back
+  FillChildConfig(child->config);
+  child->config.graphUsageMode = 0;  // differs from the parent's 1, so 1 below proves the copy landed
+  ScopedNetName freeNetName(child.get());
+
+  ncclResult_t res = ncclInternalError;
+  const std::string log = CaptureInfoLog([&] { res = copyCommConfig(child.get(), parent.get()); });
+
+  ASSERT_EQ(ncclSuccess, res);
+  EXPECT_TRUE(LogHas(log, "Comm config graphStreamOrdering reset to NCCL_GRAPH_STREAM_ORDERING=0"))
+      << "actual log:\n" << log;
+  EXPECT_EQ(1, child->config.graphUsageMode);
+  EXPECT_EQ(0, child->config.graphStreamOrdering);
+  EXPECT_FALSE(LogHas(log, "graphStreamOrdering=0 with graphUsageMode=2")) << "actual log:\n" << log;
+}
+
+// Twin of ParseCommConfig_GraphMixingWithStreamOrderingOne_StaysOneAndIsSilent: with no env, a graph-mixing
+// parent's ordering 1 reaches the child as-is, and the fallback stays silent because there is nothing to fix.
+TEST_F(InitMicrotest, CopyCommConfig_GraphMixingWithStreamOrderingOne_StaysOneAndIsSilent) {
+  auto parent = std::make_unique<ncclComm>();
+  auto child = std::make_unique<ncclComm>();
+  FillParentConfig(parent->config);  // graphUsageMode=2, graphStreamOrdering=1
+  FillChildConfig(child->config);    // graphUsageMode=1, graphStreamOrdering=0, so 2 and 1 below prove the copy landed
+  ScopedNetName freeNetName(child.get());
+
+  ncclResult_t res = ncclInternalError;
+  const std::string log = CaptureInfoLog([&] { res = copyCommConfig(child.get(), parent.get()); });
+
+  ASSERT_EQ(ncclSuccess, res);
+  // Anchor: no env reset either, so ordering 1 below is the parent's value, not the env's.
+  EXPECT_FALSE(LogHas(log, "graphStreamOrdering reset to")) << "actual log:\n" << log;
+  EXPECT_EQ(2, child->config.graphUsageMode);
+  EXPECT_EQ(1, child->config.graphStreamOrdering);
+  EXPECT_FALSE(LogHas(log, "graphStreamOrdering=0 with graphUsageMode=2")) << "actual log:\n" << log;
+}
+
 TEST_F(InitMicrotest, ComputeBuffSizes_SingleNodeOwner_UsesDefaultsAndSetsShared) {
   auto comm = std::make_unique<ncclComm>();
   auto sr = std::make_unique<ncclSharedResources>();
@@ -2266,8 +2331,8 @@ hipError_t FakeDevicePropsWithArch(hipDeviceProp_t* prop, const char* arch) {
 }
 }  // namespace
 
-// A rank can use RCCL_IB_GDR_FLUSH_FLAG only on the internal IB net, with net_ib's own conditions met, on a
-// GPU whose fine-grained VRAM the proxy can write (gfx942/gfx950).
+// A rank can use RCCL_IB_GDR_FLUSH_FLAG only on the internal IB net (or IB-MSEG, below), with net_ib's own
+// conditions met, on a GPU whose fine-grained VRAM the proxy can write (gfx942/gfx950).
 TEST_F(InitMicrotest, FillInfo_IbGdrFlushFlagNeedsNetIbLocalSupportAndArch) {
   FillInfoComm c;
   auto run = [&](ncclNet_t* net, bool localSupport, const char* arch) {
@@ -2284,6 +2349,22 @@ TEST_F(InitMicrotest, FillInfo_IbGdrFlushFlagNeedsNetIbLocalSupportAndArch) {
   EXPECT_FALSE(run(&ncclNetIb, false, "gfx950")) << "net_ib rules it out (or the flag is off)";
   EXPECT_FALSE(run(&ncclNetIb, true, "gfx90a")) << "no CPU-writable fine-grained VRAM";
   EXPECT_FALSE(run(&ncclNetIb, true, "gfx1250")) << "no CPU-writable fine-grained VRAM";
+}
+
+// IB-MSEG answers for itself through its own copy of the local check; net_ib's answer does not count for it.
+TEST_F(InitMicrotest, FillInfo_IbGdrFlushFlagOnIbMsegUsesTheForksLocalSupport) {
+  FillInfoComm c;
+  c.get()->ncclNet = &ncclNetIbMseg;
+  g_hipGetDeviceProperties = [](hipDeviceProp_t* prop, int) { return FakeDevicePropsWithArch(prop, "gfx950"); };
+  for (bool ibSupport : {false, true}) {
+    for (bool msegSupport : {false, true}) {
+      g_ibGdrFlushFlagLocalSupport = ibSupport;
+      g_ibMsegGdrFlushFlagLocalSupport = msegSupport;
+      ncclPeerInfo info{};
+      EXPECT_EQ(ncclSuccess, fillInfo(c.get(), &info, 0));
+      EXPECT_EQ(msegSupport, info.ibGdrFlushFlag) << "net_ib " << ibSupport << " IB-MSEG " << msegSupport;
+    }
+  }
 }
 
 namespace {
@@ -2351,7 +2432,22 @@ TEST_F(InitMicrotest, SetIbGdrFlushFlag_MixedReportedByRankZeroAndOtherNetsUntou
   IbGdrFlushFlagComm t({false, false}, &otherNet);
   t.Run();
   EXPECT_FALSE(t.comm.get()->ibGdrFlushFlag);
-  EXPECT_TRUE(g_ibSetGdrFlushFlagCalls.empty()) << "only an ncclNetIb context holds the decision";
+  EXPECT_TRUE(g_ibSetGdrFlushFlagCalls.empty()) << "only an IB or IB-MSEG context holds the decision";
+  EXPECT_TRUE(g_ibMsegSetGdrFlushFlagCalls.empty()) << "only an IB or IB-MSEG context holds the decision";
+}
+
+// An IB-MSEG context holds the decision through the fork's setter, never net_ib's.
+TEST_F(InitMicrotest, SetIbGdrFlushFlag_IbMsegContextTakesTheDecision) {
+  for (bool capable : {true, false}) {
+    g_ibSetGdrFlushFlagCalls.clear();
+    g_ibMsegSetGdrFlushFlagCalls.clear();
+    IbGdrFlushFlagComm t({true, capable}, &ncclNetIbMseg);
+    t.Run();
+    EXPECT_EQ(capable, t.comm.get()->ibGdrFlushFlag);
+    ASSERT_EQ(1u, g_ibMsegSetGdrFlushFlagCalls.size()) << capable;
+    EXPECT_EQ(std::make_pair((void*)&t.ctx, capable ? 1 : 0), g_ibMsegSetGdrFlushFlagCalls[0]);
+    EXPECT_TRUE(g_ibSetGdrFlushFlagCalls.empty()) << capable;
+  }
 }
 
 // A net context shared with the parent keeps the parent's decision; the votes, which carry the parent's

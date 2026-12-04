@@ -59,9 +59,8 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
                       const uint32_t *const *a, const uint32_t *const *b,
                       const uint32_t *const *c) {
   const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags,
-      Gfx950 ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS : RJ_ARITH_SEMANTICS_LOOSE);
+  flags = rocjitsu::arith::resolve_compatibility(flags, Gfx950 ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                                                               : RJ_ARITH_SEMANTICS_LOOSE);
   constexpr uint64_t guest =
       rocjitsu::arith::kFmaGuestFpFlags | (OldCdna ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
   constexpr uint32_t all_modifiers =
@@ -79,8 +78,7 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
     if (rocjitsu::arith::reports_fp_status(flags)) {
       return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
-  } else if ((flags & RJ_ARITH_SEMANTICS_MASK) >=
-             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  } else if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -88,8 +86,7 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
   }
   if constexpr (!Gfx950) {
     flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) |
-            (compatibility ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                           : RJ_ARITH_SEMANTICS_LOOSE);
+            (compatibility ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE);
   }
   const bool flush_output = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   if constexpr (Op != Operation::Fma) {

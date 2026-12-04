@@ -77,14 +77,18 @@ The three-stage split has three purposes:
 
 ### Offline preparation
 
-`rj_consan_prepare` classifies requested entries independently. For the LDS
+`rj_consan_prepare` classifies requested entries independently. With no `--entry`
+options it inventories and attempts every entry in the original image. Repeated
+`--entry` options restrict preparation to that explicit subset. For the LDS
 profile, it first decodes the complete reachable code and checks its memory
 semantics. An entry proven to have no LDS memory accesses needs no probes,
 even when its ABI cannot be instrumented. Fixed LDS allocation alone is not a
 proof: FLAT accesses can address LDS, and incomplete control flow, calls,
 indirect transfers, or unclassified memory operations prevent certification.
 Barriers alone do not require LDS probes. Execution tracing always requires
-boundary probes and does not use this LDS-specific exemption.
+boundary probes and does not use this LDS-specific exemption. Applicability
+and qualification share one parsed image across requested entries. The
+aggregate image-copy budget applies to the entries passed to lowering.
 
 Entries have three preparation dispositions: `instrumented`,
 `no_probes_needed`, and `blocked`. A blocked entry remains native and
@@ -120,13 +124,25 @@ requirement; a blocked entry fails preparation before publishing an artifact.
 The strict C++ `prepare_image()` API retains its existing behavior;
 `prepare_image_best_effort()` returns the owning coverage report and optional
 artifact. Binary rewriting and preservation validation use the same strict
-implementation for all entries that pass qualification.
+implementation for all entries that pass qualification. If the combined set
+exceeds the typed hardware branch-reach limit, best-effort preparation retries
+entries in requested order, retaining the most recent fully validated artifact
+and leaving an incompatible candidate native with its owning limit reason.
+This is a compilation capacity decision; arbitrary rewrite, preservation, and
+identity failures still fail the whole preparation. The strict API never retries
+or publishes a partial selection.
 
 Coverage degradation emits one warning summary, including with the default
 log-groups-OFF build. Per-entry qualification details use the compile-time
 `CONSAN` log group (`-DRJ_LOG_GROUPS=CONSAN`); the structured report is always
 written regardless of logging configuration. Intentionally unrequested entries
 do not count as skipped and do not generate degradation warnings.
+
+An image can contain multiple qualified LDS scopes: each entry retains its own
+no-synchronization, workgroup-barrier, or barrier-loop facts. Its selection
+identity includes the per-entry scopes. Analysis renders an explicit
+`native_lds_single_range_mixed_scopes` scope for these images. Mixing execution-trace and LDS
+entries in one selected image remains invalid.
 
 The compiler inventories the exact original image, qualifies each selected entry,
 applies [site selection](#static-site-sampling), and plans probes, bootstrap and
@@ -441,13 +457,14 @@ instruction facts, runs the checks, and emits JSON findings and coverage. The
 capture owns the evidence needed for replay; analysis needs neither the
 original code-object files nor live HSA state.
 
-A prepared image's selected entries share one qualified scope. A native entry
-can carry an LDS absence certificate in its image facts. Preparation rejects
-mixed selected LDS/trace scopes and mixed barrier/loop scopes. The shared
-contract retains LDS scopes 1 (no synchronization), 2 (workgroup barrier), and
-3 (bounded barrier loop), with execution trace assigned scope 4. Readers
-interpret each scope's row fields independently. Trace counters do not record
-barrier completions.
+Each selected entry retains its qualified scope. A native entry can carry an
+LDS absence certificate in its image facts. Selected LDS entries may use
+different no-synchronization, barrier, and barrier-loop scopes in one image.
+Mixing selected LDS and execution trace scopes is rejected before publication.
+The shared contract retains LDS scopes 1 (no synchronization), 2 (workgroup
+barrier), and 3 (bounded barrier loop), with execution trace assigned scope 4.
+Readers interpret each scope's row fields independently. Trace counters do not
+record barrier completions.
 
 ## Available analysis
 
@@ -1182,29 +1199,43 @@ application is running.
 The [integration driver](../tests/patch/consan/consan_iree_prefill_e2e.py) compiles
 the model once and uses ROCr's existing `LOADER_OPTIONS_APPEND=-dump-code`
 option during the original baseline to save its model and native helper code
-objects in a private directory. It prepares two executed model entries and
-runs the same prefill with `HSA_TOOLS_LIB` and the ConSan application
-environment. It checks the original numerical oracle, complete logits,
-selected entry/exit observations, and the closed capture. A fresh analyzer
-process must produce the same result after this test's original inputs and
-prepared artifact become unavailable. This is offline capture replay, not
-re-execution of captured kernels.
+objects in a private shared fixture. CI then runs two separately reported tests:
+execution trace for the original two entries, and LDS analysis for
+`prefill_bs1$async_dispatch_3_matmul_Dx128x256_f16xf16xf32`. Both tests reuse the
+same compiled VMFB and numerical baseline, validate the fixture's owning build,
+tool hashes and input hashes, and check complete logits and capture finalization.
+Each test copies original inputs into its own private case directory. Its fresh
+analyzer replay hides only that case's inputs and prepared artifact, preserving
+the shared fixture and sibling test. The LDS CI step depends on successful setup,
+so it still runs when the trace test fails.
 
-The test requires 9 selected executions producing 99 entry/exit rows, with
-the whole model inventory retaining 2 selected and 53 native-uncovered entries.
-Its trace result explicitly
-says `lds_analysis: not_performed`; it does not establish full-model LDS race
-analysis or physical-GPU coverage.
+The trace requires 9 selected executions producing 99 entry/exit rows, with
+2 selected and 53 native-uncovered entries. Its result retains
+`lds_analysis: not_performed`. The additional LDS result must report
+`lds_analysis: performed`, six selected matmul executions with valid
+observations and barrier-ordered pairs in each, application completion evidence,
+and no rejected records or integrity events. The 54 other model entries remain
+native-uncovered in this LDS run. The LDS case uses `--sampling-preset=max` to
+include every admitted workgroup and starting cell within recorder limits.
+Each execution retains 4,608 observations (72 physical dual-range sites, four
+base groups and eight waves) and reports 576 address-group losses. Those losses
+keep `coverage_complete` false. The checks establish analysis of the selected
+observations on the simulator.
 
 The test uses the checkout's own build and pinned ROCm SDK, Python 3.12, and a
 separate environment with IREE compiler/runtime `3.13.0rc20261006`, NumPy, and
 pytest. The exact wheel pins and hashes are in the
-[CI workflow](https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml). It runs once
-as a separate Release step rather than being repeated by full CTest and
-required-ConSan selection. Each application uses four simulator CPU threads
-in CI, with a 60-second deadline shared by the compile and execution stages.
-Setup/download time is separate
-from application execution time.
+[CI workflow](https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml). The shared
+setup and two tests run as separate Release steps rather than being repeated by
+full CTest and required-ConSan selection. Each application uses four simulator
+CPU threads. A 60-second command budget covers compilation, baseline, and both
+cases. Setup records elapsed command time. The first case reserves half the
+remaining time for its sibling, and the second may reclaim unused time.
+Command deadlines round down to milliseconds and include TERM grace. Each case
+saves its actual elapsed command time and success or failure independently.
+When the first case overruns during shutdown or supervisor cleanup, its charge
+is capped at its allocation so the second can still run. Fixture consumers
+must run sequentially. Environment installation/download time is separate.
 
 After building the ConSan tools and test dependencies, run from the repository
 root with the pinned upstream checkout available:
@@ -1217,6 +1248,16 @@ root with the pinned upstream checkout available:
   --root emulation/rocjitsu/build/Testing/ConSanPrefill \
   --cpu-thread-budget 4 --timeout 60
 ```
+
+The default `--case all` performs setup once, attempts both cases even if the
+first fails, writes each case's `result.json`, then reports the combined result.
+For independent invocations, use `--case setup --fixture /new/private/fixture`,
+then `--case trace --fixture /new/private/fixture` and
+`--case lds --fixture /new/private/fixture` with the same source/build, thread and
+budget arguments. Setup publishes `fixture.json` only after compilation and the
+baseline pass. Trace and LDS keep separate `commands.json`, captures, prepared
+artifacts, replay results, and failure diagnostics under `trace/` and `lds/`.
+Neither case silently treats missing or failed setup as a passing test.
 
 ## Extending ConSan
 

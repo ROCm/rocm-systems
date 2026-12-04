@@ -37,6 +37,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed AVC streams losing every picture after a memory management control operation 5, an end of stream, a sequence re-activation or a decoded picture buffer resize. Emptying the decoded picture buffer left its occupancy count unchanged, so once the count reached the buffer's size no later picture could be bumped out of it.
 * Fixed the VP9 loop filter level table being rebuilt based on `loop_filter_delta_update` instead of `loop_filter_delta_enabled`, so a frame that disables the deltas could pass the previous frame's levels to the decoder.
 * Fixed an AV1 tile group whose coded tile size leaves no room for the tile size field itself wrapping the remaining tile group size past zero, so the remaining tile sizes and offsets were read from past the end of the OBU and passed to the decoder. The tile size field and the tile data it describes are now both required to fit in the remaining tile group bytes.
+* Fixed a failed decoder initialization for a GPU on Linux persisting for the rest of the process. Later `rocDecGetDecoderCaps` calls reported the codec as unsupported instead of returning the error, and `rocDecCreateDecoder` kept failing with `ROCDEC_NOT_SUPPORTED`, even after the cause was fixed. Each call now retries the initialization, and a failed attempt no longer leaves the GPU's render node open.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 

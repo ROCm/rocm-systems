@@ -617,8 +617,8 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
             '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
             '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
             '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
             '      wf.report_instruction_execution_error(',
             '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
             '      return;',
@@ -833,8 +833,8 @@ def gen_float_unary32_mantissa(ctx: ExecuteContext) -> str | None:
     if legacy_mant and arch == 'cdna5':
         lines += [
             '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
             '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
             '    return;',
             '  }',
@@ -913,8 +913,8 @@ def gen_float_unary32_fract(ctx: ExecuteContext) -> str | None:
     if legacy_fract and arch == 'cdna5':
         lines += [
             '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
             '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
             '    return;',
             '  }',
@@ -1134,8 +1134,8 @@ def gen_float_unary64_mantissa(ctx: ExecuteContext) -> str | None:
     if legacy_mant and arch == 'cdna5':
         lines += [
             '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
             '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
             '    return;',
             '  }',
@@ -1195,8 +1195,8 @@ def gen_float_unary64_fract(ctx: ExecuteContext) -> str | None:
     if legacy_fract and arch == 'cdna5':
         lines += [
             '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
             '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
             '    return;',
             '  }',
@@ -1460,8 +1460,8 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
             '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
             '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
             '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
             '      wf.report_instruction_execution_error(',
             '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
             '      return;',
@@ -1741,8 +1741,8 @@ def gen_float16_conversion(ctx: ExecuteContext) -> str | None:
             '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
             '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
             '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
             '      wf.report_instruction_execution_error(',
             '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
             '      return;',
@@ -2862,8 +2862,8 @@ def unqualified_half_guard() -> list[str]:
         '    return;',
         '  }',
         '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-        '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-        '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+        '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+        '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
         '    wf.report_instruction_execution_error(',
         '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
         '    return;',
@@ -3023,7 +3023,7 @@ def cdna4_qualification_guard(
             '        !(wf.fp_denorm_mode_f32() & 2))'
         )
     mode2_cond = (
-        ' ||\n      (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS &&\n'
+        ' ||\n      (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT &&\n'
         '       (' + ' ||\n        '.join(mode2_terms) + '))'
         if mode2_terms
         else ''
@@ -3033,7 +3033,7 @@ def cdna4_qualification_guard(
         '    return;',
         '  }',
         '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-        f'  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL{mode2_cond}) {{',
+        f'  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS{mode2_cond}) {{',
         '    wf.report_instruction_execution_error(',
         '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
         '    return;',
@@ -3626,8 +3626,8 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
     if older:
         lines += [
             '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+            '      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
             '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
             '    return;',
             '  }',
@@ -3699,8 +3699,8 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
                     '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
                     '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
                     '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-                    '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-                    '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+                    '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
+                    '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
                     '      wf.report_instruction_execution_error(',
                     '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
                     '      return;',

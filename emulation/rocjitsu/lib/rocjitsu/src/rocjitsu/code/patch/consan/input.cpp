@@ -579,11 +579,10 @@ Result validate_original_registers(const RegisterSet &used, uint32_t declared_vg
   return Result::success();
 }
 
-FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
-                                            const TargetProfile &target, std::string_view entry,
-                                            InputError &error, const InputLimits &limits,
-                                            FlatPolicy flat_policy, bool allow_siblings,
-                                            ScopeKind requested_scope) {
+} // namespace
+
+FailureOr<InputImage> InputImage::parse(std::span<const uint8_t> image, const TargetProfile &target,
+                                        InputError &error, const InputLimits &limits) {
   error = {};
   if (image.size() > limits.image_bytes) {
     return reject(error, InputErrorCode::ResourceLimit, "code object exceeds image budget");
@@ -593,24 +592,10 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   // A caller may supply a temporary aggregate or a non-static name view.
   // Validate all identity fields and retain the canonical table entry, never
   // the caller's storage. This is profile validation, not string resolution.
-  const TargetProfile *profile = nullptr;
-  for (const TargetProfile &candidate : kNativeLdsTargets) {
-    if (candidate == target) {
-      profile = &candidate;
-      break;
-    }
-  }
-  if (profile == nullptr) {
+  const TargetProfile *profile = target_profile(target.name);
+  if (profile == nullptr || *profile != target) {
     return reject(error, InputErrorCode::UnsupportedTarget,
                   "unsupported or inconsistent native LDS target profile");
-  }
-  const rocjitsu::IsaFamily arch = profile->arch;
-  const IsaTargetRegistry &registry = default_isa_target_registry();
-  const IsaTargetBinding *binding = registry.find_target_by_code_object_id(profile->name);
-  const IsaTargetDescriptor *provider = registry.find(profile->public_id);
-  if (!registry.ok() || binding == nullptr || provider == nullptr ||
-      binding->elf_machine != profile->elf_machine || provider->family != arch) {
-    return reject(error, InputErrorCode::UnsupportedTarget, "selected ISA provider is unavailable");
   }
   if (validate_image_header(image, *profile, error).failed()) {
     return Result::failure();
@@ -627,18 +612,44 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   if (text.size() > limits.text_bytes) {
     return reject(error, InputErrorCode::ResourceLimit, "text exceeds analysis budget");
   }
-  const std::vector<KernelDescriptorInfo> kernels =
+  std::vector<KernelDescriptorInfo> kernels =
       scan_kernel_descriptors(image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
+  const CodeObjectPatcher patcher(object);
+  const bool unsupported_relocation = patcher.has_relocations_within_text() ||
+                                      patcher.has_unsupported_relocation_to_text() ||
+                                      patcher.has_malformed_rocr_relocation_section() ||
+                                      patcher.has_rocr_rejected_none_relocation();
+  return InputImage(std::move(object), *profile, limits, std::move(kernels),
+                    unsupported_relocation);
+}
+
+std::span<const uint8_t> InputImage::bytes() const {
+  return {reinterpret_cast<const uint8_t *>(object_.image_data()), object_.image_size()};
+}
+
+FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputError &error,
+                                                  FlatPolicy flat_policy, bool allow_siblings,
+                                                  ScopeKind requested_scope) const {
+  error = {};
+  const IsaFamily arch = target_.arch;
+  const IsaTargetRegistry &registry = default_isa_target_registry();
+  const IsaTargetBinding *binding = registry.find_target_by_code_object_id(target_.name);
+  const IsaTargetDescriptor *provider = registry.find(target_.public_id);
+  if (!registry.ok() || binding == nullptr || provider == nullptr ||
+      binding->elf_machine != target_.elf_machine || provider->family != arch) {
+    return reject(error, InputErrorCode::UnsupportedTarget, "selected ISA provider is unavailable");
+  }
+  const Section &text = *object_.text_sections().front();
   const std::vector<KernelDescriptorInfo>::const_iterator selected =
-      std::ranges::find(kernels, entry, &KernelDescriptorInfo::kernel_name);
-  if (selected == kernels.end()) {
+      std::ranges::find(kernels_, entry, &KernelDescriptorInfo::kernel_name);
+  if (selected == kernels_.end()) {
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "requested kernel entry '" + std::string(entry) + "' was not found");
   }
-  if (!allow_siblings && kernels.size() != 1) {
+  if (!allow_siblings && kernels_.size() != 1) {
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "ConSan requires a single-kernel code object; found " +
-                      std::to_string(kernels.size()) + " kernels");
+                      std::to_string(kernels_.size()) + " kernels");
   }
   const KernelDescriptorInfo &kernel = *selected;
   if (requested_scope != ScopeKind::NativeLdsNoSynchronization &&
@@ -650,19 +661,19 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
                   "FLAT policy applies only to LDS preparation");
   }
   if (requested_scope == ScopeKind::ExecutionTrace &&
-      (profile->id != 1250 ||
+      (target_.id != 1250 ||
        RJ_AMDHSA_BITS_GET(kernel.descriptor.compute_pgm_rsrc2,
                           kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X) == 0)) {
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "execution trace requires gfx1250 and an original workgroup-X input");
   }
-  if (validate_entry_abi(kernel.descriptor, *profile, error).failed()) {
+  if (validate_entry_abi(kernel.descriptor, target_, error).failed()) {
     return Result::failure();
   }
   InputProgram program;
   program.flat_policy = flat_policy;
   program.kernel = kernel;
-  program.target = profile;
+  program.target = &target_;
   program.scope = requested_scope;
   program.wave_size = kernel_wavefront_size(arch, kernel.descriptor);
   if (requested_scope == ScopeKind::NativeLdsNoSynchronization &&
@@ -674,14 +685,11 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "hardware entry is not 256-byte aligned");
   }
-  CodeObjectPatcher patcher(object);
-  if (patcher.has_relocations_within_text() || patcher.has_unsupported_relocation_to_text() ||
-      patcher.has_malformed_rocr_relocation_section() ||
-      patcher.has_rocr_rejected_none_relocation()) {
+  if (unsupported_relocation_) {
     return reject(error, InputErrorCode::UnsupportedFlow, "unsupported code relocation");
   }
   std::string metadata_error;
-  const FailureOr<MetadataResources> metadata = inspect_metadata(image, kernel, &metadata_error);
+  const FailureOr<MetadataResources> metadata = inspect_metadata(bytes(), kernel, &metadata_error);
   if (metadata.failed()) {
     return reject(error, InputErrorCode::UnsupportedEntry, metadata_error);
   }
@@ -707,8 +715,8 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   program.text_bytes = text.size();
 
   // Decoders/blocks stay alive through classification and register-use planning;
-  // the returned program owns original bytes, offsets and operations only.
-  std::unique_ptr<Decoder> decoder = Decoder::create(registry, profile->public_id);
+  // the returned entry analysis retains only offsets and operations.
+  std::unique_ptr<Decoder> decoder = Decoder::create(registry, target_.public_id);
   if (decoder == nullptr) {
     return reject(error, InputErrorCode::DecodeFailure, "concrete target decoder is unavailable");
   }
@@ -716,12 +724,12 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   std::string decode_message;
   const auto sink = [&decode_message](std::string_view message) { decode_message = message; };
   const FailureOr<std::vector<std::unique_ptr<BasicBlock>>> blocks = BasicBlock::build_reachable(
-      object, *decoder, arch, entries, util::DiagnosticEmitter{util::DiagnosticSink{sink}}, {}, {},
-      {}, profile->public_id);
+      object_, *decoder, arch, entries, util::DiagnosticEmitter{util::DiagnosticSink{sink}}, {}, {},
+      {}, target_.public_id);
   if (blocks.failed()) {
     return reject(error, InputErrorCode::DecodeFailure, "invalid original CFG: " + decode_message);
   }
-  if (kernels.size() > 1) {
+  if (kernels_.size() > 1) {
     for (const std::unique_ptr<BasicBlock> &block : blocks.value()) {
       if (!block->call_edges().empty()) {
         return reject(error, InputErrorCode::UnsupportedFlow,
@@ -729,7 +737,7 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
                       block->start_offset());
       }
       for (const Instruction &instruction : block->instructions()) {
-        for (const KernelDescriptorInfo &sibling : kernels) {
+        for (const KernelDescriptorInfo &sibling : kernels_) {
           if (sibling.descriptor_file_offset != kernel.descriptor_file_offset &&
               instruction.src_loc() == sibling.entry_text_offset) {
             return reject(error, InputErrorCode::UnsupportedFlow,
@@ -741,7 +749,8 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   }
   RegisterSet used;
   LocalHelper call;
-  if (collect_original_code(blocks.value(), object, program, used, call, limits, error).failed() ||
+  if (collect_original_code(blocks.value(), object_, program, used, call, limits_, error)
+          .failed() ||
       validate_original_registers(used, metadata.value().vgprs, program, error).failed()) {
     return Result::failure();
   }
@@ -754,52 +763,47 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
       return Result::failure();
     }
   }
-  program.identity = {.sha256 = digest(image), .bytes = image.size()};
-  program.image.assign(image.begin(), image.end());
   return program;
 }
 
-} // namespace
+Result InputImage::qualify_entry(std::string_view entry, InputError &error, FlatPolicy flat_policy,
+                                 ScopeKind scope) const {
+  return analyze_entry(entry, error, flat_policy, /*allow_siblings=*/true, scope).failed()
+             ? Result::failure()
+             : Result::success();
+}
+
+FailureOr<InputProgram> InputImage::build_entry_program(std::string_view entry, InputError &error,
+                                                        FlatPolicy flat_policy, bool allow_siblings,
+                                                        ScopeKind scope) const {
+  FailureOr<InputProgram> program = analyze_entry(entry, error, flat_policy, allow_siblings, scope);
+  if (program.failed()) {
+    return Result::failure();
+  }
+  const std::span<const uint8_t> image = bytes();
+  program.value().identity = {.sha256 = digest(image), .bytes = image.size()};
+  program.value().image.assign(image.begin(), image.end());
+  return program;
+}
 
 FailureOr<std::optional<NoProbesNeededProof>>
-inspect_no_lds_memory(std::span<const uint8_t> image, const TargetProfile &target, EntryKey entry,
-                      InputError &error, const InputLimits &limits) {
+InputImage::inspect_no_lds_memory(EntryKey entry, InputError &error) const {
   error = {};
-  if (image.size() > limits.image_bytes)
-    return reject(error, InputErrorCode::ResourceLimit, "code object exceeds image budget");
-  const TargetProfile *profile = target_profile(target.name);
-  if (profile == nullptr || *profile != target)
-    return reject(error, InputErrorCode::UnsupportedTarget,
-                  "unsupported or inconsistent native LDS target profile");
-  if (validate_image_header(image, *profile, error).failed())
-    return Result::failure();
-  AmdGpuCodeObject object(image.data(), image.size());
-  if (!object.is_valid() || object.text_sections().size() != 1 ||
-      object.allocated_executable_sections().size() != 1)
-    return reject(error, InputErrorCode::InvalidImage,
-                  "expected one valid executable .text section");
-  const Section &text = *object.text_sections().front();
-  if (text.size() > limits.text_bytes)
-    return reject(error, InputErrorCode::ResourceLimit, "text exceeds analysis budget");
-  const std::vector<KernelDescriptorInfo> kernels =
-      scan_kernel_descriptors(image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
+  const Section &text = *object_.text_sections().front();
   const std::vector<KernelDescriptorInfo>::const_iterator selected =
-      std::ranges::find(kernels, entry, &KernelDescriptorInfo::descriptor_file_offset);
-  if (selected == kernels.end())
+      std::ranges::find(kernels_, entry, &KernelDescriptorInfo::descriptor_file_offset);
+  if (selected == kernels_.end())
     return reject(error, InputErrorCode::InvalidImage, "LDS applicability entry is absent");
-  CodeObjectPatcher patcher(object);
-  if (patcher.has_relocations_within_text() || patcher.has_unsupported_relocation_to_text() ||
-      patcher.has_malformed_rocr_relocation_section() ||
-      patcher.has_rocr_rejected_none_relocation())
+  if (unsupported_relocation_)
     return std::optional<NoProbesNeededProof>{};
   const IsaTargetRegistry &registry = default_isa_target_registry();
-  std::unique_ptr<Decoder> decoder = Decoder::create(registry, profile->public_id);
+  std::unique_ptr<Decoder> decoder = Decoder::create(registry, target_.public_id);
   if (decoder == nullptr)
     return reject(error, InputErrorCode::DecodeFailure, "concrete target decoder is unavailable");
   const std::array<uint64_t, 1> entries = {selected->entry_text_offset};
   util::StringDiagnostic diagnostic;
   const FailureOr<std::vector<std::unique_ptr<BasicBlock>>> blocks =
-      BasicBlock::build_reachable(object, *decoder, target.arch, entries, diagnostic.emitter());
+      BasicBlock::build_reachable(object_, *decoder, target_.arch, entries, diagnostic.emitter());
   if (blocks.failed() || blocks.value().empty())
     return reject(error, InputErrorCode::DecodeFailure,
                   "invalid original CFG for LDS applicability: " + diagnostic.message());
@@ -821,9 +825,9 @@ inspect_no_lds_memory(std::span<const uint8_t> image, const TargetProfile &targe
                     "overlapping or unbounded LDS applicability code ranges");
     previous_end = block->end_offset();
     for (const Instruction &instruction : block->instructions()) {
-      if (++proof.instruction_count > limits.instructions)
+      if (++proof.instruction_count > limits_.instructions)
         return reject(error, InputErrorCode::ResourceLimit, "instruction analysis budget exceeded");
-      for (const KernelDescriptorInfo &sibling : kernels)
+      for (const KernelDescriptorInfo &sibling : kernels_)
         if (sibling.descriptor_file_offset != entry &&
             instruction.src_loc() == sibling.entry_text_offset)
           return std::optional<NoProbesNeededProof>{};
@@ -863,7 +867,7 @@ inspect_no_lds_memory(std::span<const uint8_t> image, const TargetProfile &targe
     wire::write_u64(range, 0, block->start_offset());
     wire::write_u64(range, 8, bytes);
     hash.update(range.data(), range.size());
-    hash.update(image.data() + text.sectionOffset() + block->start_offset(), bytes);
+    hash.update(text.data() + block->start_offset(), bytes);
     proof.code_bytes += bytes;
   }
   if (proof.instruction_count == 0 || proof.code_bytes == 0)
@@ -872,12 +876,26 @@ inspect_no_lds_memory(std::span<const uint8_t> image, const TargetProfile &targe
   return std::optional<NoProbesNeededProof>{proof};
 }
 
+FailureOr<std::optional<NoProbesNeededProof>>
+inspect_no_lds_memory(std::span<const uint8_t> image, const TargetProfile &target, EntryKey entry,
+                      InputError &error, const InputLimits &limits) {
+  const FailureOr<InputImage> input = InputImage::parse(image, target, error, limits);
+  if (input.failed()) {
+    return Result::failure();
+  }
+  return input.value().inspect_no_lds_memory(entry, error);
+}
+
 FailureOr<InputProgram> build_input_program(std::span<const uint8_t> image,
                                             const TargetProfile &target, std::string_view entry,
                                             InputError &error, const InputLimits &limits,
                                             FlatPolicy flat_policy) {
-  return build_entry_program(image, target, entry, error, limits, flat_policy,
-                             /*allow_siblings=*/false, ScopeKind::NativeLdsNoSynchronization);
+  const FailureOr<InputImage> input = InputImage::parse(image, target, error, limits);
+  if (input.failed()) {
+    return Result::failure();
+  }
+  return input.value().build_entry_program(entry, error, flat_policy, /*allow_siblings=*/false,
+                                           ScopeKind::NativeLdsNoSynchronization);
 }
 
 FailureOr<InputProgram> build_image_entry_program(std::span<const uint8_t> image,
@@ -885,8 +903,12 @@ FailureOr<InputProgram> build_image_entry_program(std::span<const uint8_t> image
                                                   std::string_view entry, InputError &error,
                                                   const InputLimits &limits, FlatPolicy flat_policy,
                                                   ScopeKind scope) {
-  return build_entry_program(image, target, entry, error, limits, flat_policy,
-                             /*allow_siblings=*/true, scope);
+  const FailureOr<InputImage> input = InputImage::parse(image, target, error, limits);
+  if (input.failed()) {
+    return Result::failure();
+  }
+  return input.value().build_entry_program(entry, error, flat_policy, /*allow_siblings=*/true,
+                                           scope);
 }
 
 } // namespace rocjitsu::consan

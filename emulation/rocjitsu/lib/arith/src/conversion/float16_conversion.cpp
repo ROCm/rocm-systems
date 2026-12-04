@@ -172,11 +172,10 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
        (Op != Float16Conversion::Pack && Op != Float16Conversion::StochasticPack)) &&
       (Op != Float16Conversion::Widen || !uncaptured_sdwa_widen);
   flags = rocjitsu::arith::resolve_compatibility(
-      flags,
-      qualified ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS : RJ_ARITH_SEMANTICS_LOOSE);
+      flags, qualified ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE);
   if (!qualified) {
     if (rocjitsu::arith::is_exact(flags) &&
-        (flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+        (flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
       return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
   }
