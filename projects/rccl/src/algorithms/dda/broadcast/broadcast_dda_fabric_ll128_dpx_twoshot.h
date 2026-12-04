@@ -206,9 +206,6 @@ __device__ __forceinline__ void ddaDpxV2NonRootFanOutSU(
 
   uint64_t* tgtGather = reinterpret_cast<uint64_t*>(peerScratch[tgtRank]) + gatherOff +
                          (uint64_t)selfRank * slotWireWords;
-  const int sibling = selfRank ^ 1;
-  uint64_t* sibGather = reinterpret_cast<uint64_t*>(peerScratch[sibling]) + gatherOff +
-                         (uint64_t)selfRank * slotWireWords;
 
   const size_t gwarp   = (size_t)blockIdx.y * (size_t)warpsPerPeer + (size_t)warpInPeer;
   const size_t wstride = (size_t)gridDim.y * (size_t)warpsPerPeer;
@@ -219,7 +216,6 @@ __device__ __forceinline__ void ddaDpxV2NonRootFanOutSU(
     if (!ddaLL128PollWireBatched(myScatter + wireOff, vr, flag, lane, params))
       break;
     ddaLL128StoreWire(tgtGather + wireOff, vr, flag, flagLane);
-    ddaLL128StoreWire(sibGather + wireOff, vr, flag, flagLane);
     // Only write recvbuff for the first peer to avoid redundant writes
     if (globalPeerIdx == 0) {
       const size_t dOff = ((size_t)selfCol * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
