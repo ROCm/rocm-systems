@@ -12,7 +12,8 @@
 # - Supports prebuilt stages to skip certain build stages
 # - Better parallelization across GPU architectures
 
-# TheRock ref: pinned to ROCm/TheRock commit ca768a2d07f0166d586de37b5460edca63512b24.
+# TheRock ref: TEMPORARILY pointed at branch users/geomin12/cmake-select-tests to exercise
+# superrepo-scoped test selection. DO NOT MERGE; restore a pinned commit.
 # NOTE: update all `@<ref>` refs and `ref:` inputs together when switching
 
 # =============================================================================
@@ -101,91 +102,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  configure:
-    name: Configure Changed Projects
-    runs-on: ubuntu-24.04
-    outputs:
-      changed_projects: ${{ steps.build_stages.outputs.changed_projects }}
-      run_all_tests: ${{ steps.configure-pr.outputs.run_all_tests || steps.configure-manual.outputs.run_all_tests }}
-      # Allowlist of build stages this PR needs (fed to TheRock's build_stages).
-      build_stages: ${{ steps.build_stages.outputs.build_stages }}
-      # "none" when every changed project is Linux-only, else empty (use default).
-      windows_amdgpu_families: ${{ steps.build_stages.outputs.windows_amdgpu_families }}
-    steps:
-      - name: Checkout repository config
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          sparse-checkout: |
-            .github/repos-config.json
-            .github/scripts/compute_build_stages.py
-          sparse-checkout-cone-mode: false
-
-      - name: Checkout TheRock for configure script
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          repository: ROCm/TheRock
-          ref: ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
-          path: _therock
-          # _therock_utils + (cone-mode) root BUILD_TOPOLOGY.toml and
-          # build_tools/project_mappings.json are needed to map changed projects
-          # to build stages. Keep this ref in sync with the setup job's ref.
-          sparse-checkout: |
-            BUILD_TOPOLOGY.toml
-            build_tools/github_actions
-            build_tools/_therock_utils
-            build_tools/project_mappings.json
-            build_tools/artifact_subprojects.json
-          sparse-checkout-cone-mode: false
-
-      - name: Configure CI for pull request or push
-        id: configure-pr
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 _therock/build_tools/github_actions/configure_external_repo_ci.py \
-            --event-name "${{ github.event_name }}" \
-            --github-repo "${{ github.repository }}" \
-            --base-sha "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}" \
-            --head-sha "${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}" \
-            --config-path ".github/repos-config.json"
-
-      - name: Configure CI for manual run
-        id: configure-manual
-        if: ${{ github.event_name != 'pull_request' }}
-        run: |
-          echo "changed_projects=" >> "${GITHUB_OUTPUT}"
-          echo "run_all_tests=true" >> "${GITHUB_OUTPUT}"
-
-      # Map the changed projects to the minimal allowlist of TheRock build
-      # stages needed to build them (BUILD_TOPOLOGY.toml is the source of truth;
-      # this only reads it). Empty output = build all (fan-out / unknown project
-      # / run_all_tests CI-infra change). Also skips Windows when every changed
-      # project is disabled on Windows in the topology.
-      - name: Compute build-stage allowlist
-        id: build_stages
-        run: |
-          python3 .github/scripts/compute_build_stages.py \
-            --changed-projects "${{ steps.configure-pr.outputs.changed_projects || steps.configure-manual.outputs.changed_projects }}" \
-            --run-all-tests "${{ steps.configure-pr.outputs.run_all_tests || steps.configure-manual.outputs.run_all_tests }}" \
-            --therock-path "_therock"
+  # The configure job is gone. It ran TheRock's configure_external_repo_ci.py,
+  # which TheRock#10130 deleted: setup_multi_arch.yml now derives
+  # changed_projects from this repo's diff and .github/repos-config.json itself
+  # and exposes it as an output, so both build workflows read the scope off
+  # needs.setup.
+  #
+  # DO NOT MERGE AS IS. The build_stages allowlist that compute_build_stages.py
+  # produced went with it, so this run builds every stage instead of the per-PR
+  # minimal set. That is deliberate for a test run -- what is under test here is
+  # the test matrix, not the build -- but a real change has to rehome that
+  # computation first, since build_stages is an input to setup and so cannot
+  # read setup's changed_projects output.
 
   setup:
-    needs: configure
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@users/geomin12/cmake-select-tests # DO NOT MERGE: test-scoping branch
     with:
       build_variant: "release"
       # Limit GPU families for rocm-systems CI
       # Note: gfx125X is added for MI455 bringup with limited tests (hip-tests, rocrtst, sanity)
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94X,gfx950,gfx125X' }}
-      windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || needs.configure.outputs.windows_amdgpu_families || 'gfx110X' }}
+      windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || 'gfx110X' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
-      # Per-PR selective build: the configure job maps the changed projects to
-      # the minimal allowlist of build stages via TheRock's build topology.
-      # TheRock (ROCm/TheRock#7600) builds only these stages and skips every
-      # other stage outright (no build, no artifact copy). Empty = build all,
-      # the fail-safe for fan-out / unknown-project / CI-infra changes.
-      build_stages: ${{ needs.configure.outputs.build_stages }}
+      # Empty = build every stage. See the note above the setup job.
+      build_stages: ""
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       build_python_packages: ${{ inputs.build_python_packages || false }}
@@ -200,7 +140,7 @@ jobs:
       # and determines which stages to rebuild based on changed files
       stage_reuse_mode: reuse-stage
       repository: ROCm/TheRock
-      ref: ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+      ref: users/geomin12/cmake-select-tests # DO NOT MERGE: test-scoping branch
       # TEMPORARY: MI455 bringup - pass family_overrides to configure test runner and limited tests
       # TODO(geomin12): Remove family_overrides once MI455 is in therock-ci-config
       # NOTE: MI455 machine is down - test-runs-on set to "" until back online (was: linux-mi455-gpu-rocm)
@@ -226,13 +166,13 @@ jobs:
 
   linux_build_and_test:
     name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
-    needs: [configure, setup]
+    needs: [setup]
     if: >-
       ${{
         needs.setup.outputs.linux_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@users/geomin12/cmake-select-tests # DO NOT MERGE: test-scoping branch
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
       test_labels: ${{ needs.setup.outputs.linux_test_labels }}
@@ -241,23 +181,23 @@ jobs:
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      # Empty string when run_all_tests=true triggers full test run in downstream workflow
-      changed_projects: ${{ needs.configure.outputs.run_all_tests == 'true' && '' || needs.configure.outputs.changed_projects }}
+      # Empty string triggers a full test run in the downstream workflow.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
-      ref: ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+      ref: users/geomin12/cmake-select-tests # DO NOT MERGE: test-scoping branch
     permissions:
       contents: read
       id-token: write
 
   windows_build_and_test:
     name: Windows::${{ fromJSON(needs.setup.outputs.windows_build_config || '{}').build_variant_label || 'skip' }}
-    needs: [configure, setup]
+    needs: [setup]
     if: >-
       ${{
         needs.setup.outputs.windows_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@users/geomin12/cmake-select-tests # DO NOT MERGE: test-scoping branch
     with:
       build_config: ${{ needs.setup.outputs.windows_build_config }}
       test_labels: ${{ needs.setup.outputs.windows_test_labels }}
@@ -265,10 +205,10 @@ jobs:
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      # Empty string when run_all_tests=true triggers full test run in downstream workflow
-      changed_projects: ${{ needs.configure.outputs.run_all_tests == 'true' && '' || needs.configure.outputs.changed_projects }}
+      # Empty string triggers a full test run in the downstream workflow.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
-      ref: ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+      ref: users/geomin12/cmake-select-tests # DO NOT MERGE: test-scoping branch
     permissions:
       contents: read
       id-token: write
@@ -277,7 +217,6 @@ jobs:
     name: Multi-Arch CI Summary
     if: always()
     needs:
-      - configure
       - setup
       - linux_build_and_test
       - windows_build_and_test
@@ -287,7 +226,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: "ROCm/TheRock"
-          ref: ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+          ref: users/geomin12/cmake-select-tests # DO NOT MERGE: test-scoping branch
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
 
