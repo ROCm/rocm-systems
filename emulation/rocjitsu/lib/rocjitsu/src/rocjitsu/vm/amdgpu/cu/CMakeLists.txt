@@ -34,6 +34,21 @@ target_link_libraries(rocjitsu_cu_objects PUBLIC rj_arith)
 # Standalone drivers use the AMDGPU execution registry. Simulator images
 # supply the combined AMDGPU/RISC-V registry before resolving this archive.
 add_library(rocjitsu_cu_execution STATIC)
+# RegisterSet and inline VM state depend on the same flags as the CU objects.
+# Drivers in a parent directory do not inherit rocjitsu's directory settings.
+target_compile_features(rocjitsu_cu_execution PUBLIC cxx_std_20)
+target_compile_options(
+    rocjitsu_cu_execution
+    INTERFACE ${RJ_HOST_CPU_COMPILE_OPTION} ${RJ_SANITIZER_COMPILE_OPTIONS}
+)
+target_link_options(
+    rocjitsu_cu_execution
+    INTERFACE ${RJ_HOST_CPU_LINK_OPTION} ${RJ_SANITIZER_LINK_OPTIONS}
+)
+target_compile_definitions(
+    rocjitsu_cu_execution
+    INTERFACE ${RJ_HEADER_DEFINITIONS}
+)
 target_sources(
     rocjitsu_cu_execution
     PRIVATE

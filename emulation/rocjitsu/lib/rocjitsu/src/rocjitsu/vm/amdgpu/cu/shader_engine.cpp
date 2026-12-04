@@ -33,14 +33,17 @@ util::Result ShaderEngine::configure(const Config &config, rocjitsu::IsaFamily a
   auto cu_config = config.compute_unit;
   cu_config.arch = arch;
 
-  // Create compute units, sharing the XCD's L2 cache.
+  // An enclosing XCD can replace the engine index and GWS store before dispatch.
+  auto gws = std::make_shared<GwsDevice>();
   for (uint32_t i = 0; i < config.num_compute_units; ++i) {
     auto cu = ComputeUnitCore::create(se_name + ".cu" + std::to_string(i), cu_config, memory, l2,
                                       exec_mode, emit_error);
     if (!cu) {
       return util::Result::failure();
     }
-    cus_.push_back(static_cast<ComputeUnitCore *>(cu.get()));
+    cu->set_shader_engine_location(0, i, config.cus_per_shader_array, config.num_compute_units);
+    (void)cu->set_gws_device(gws);
+    cus_.push_back(cu.get());
     add_child(std::move(cu));
   }
   return util::Result::success();
