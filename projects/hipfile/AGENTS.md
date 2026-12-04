@@ -573,7 +573,9 @@ warnings have their own suppression mechanism, described under
   the ROCm runtime; don't add suppressions for hipFile's own code. Don't add
   sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
-  with `amdclang++`.
+  with `amdclang++`, which also runs the `batch_mt` and `state_mt` stress
+  tests under ThreadSanitizer (`state_mt` on an AIS runner, since it needs a
+  GPU).
 - **Advisory: valgrind-clean.** Valgrind's memcheck finds reads of
   uninitialized memory, which the sanitizers don't look for. Run it on the
   unit tests in a GCC build without the sanitizers (valgrind can't run a
