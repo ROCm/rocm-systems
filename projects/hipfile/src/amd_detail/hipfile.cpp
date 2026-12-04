@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "async.h"
 #include "backend.h"
 #include "backend/fallback.h"
 #include "batch/batch.h"
@@ -17,6 +18,7 @@
 #include "io.h"
 #include "state.h"
 #include "stats.h"
+#include "sys.h"
 
 #include <bit>
 #include <cerrno>
@@ -25,10 +27,12 @@
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 #include <sys/types.h>
+#include <syslog.h>
 #include <system_error>
 
 using namespace std;
@@ -42,9 +46,6 @@ static inline hipFileError_t
 handle_exception() noexcept
 try {
     throw;
-}
-catch (hipFileError_t e) {
-    return e;
 }
 catch (const Hip::RuntimeError &e) {
     return {hipFileHipDriverError, e.error};
@@ -65,7 +66,7 @@ checkNull(std::initializer_list<void *> ptrs)
 {
     for (auto ptr : ptrs) {
         if (!ptr) {
-            throw hipFileError_t{hipFileInvalidValue, hipSuccess};
+            throw std::invalid_argument("A required pointer argument is null");
         }
     }
 }
@@ -106,6 +107,9 @@ try {
 }
 catch (const FileAlreadyRegistered &) {
     return {hipFileHandleAlreadyRegistered, hipSuccess};
+}
+catch (const InvalidFileType &) {
+    return {hipFileInvalidFileType, hipSuccess};
 }
 catch (...) {
     return handle_exception();
@@ -165,7 +169,7 @@ try {
 }
 catch (const DriverNotInitialized &) {
     // Mimic cuFile and return hipFileDriverClosing instead
-    // of hipFileDrivernotInitialized
+    // of hipFileDriverNotInitialized
     return {hipFileDriverClosing, hipSuccess};
 }
 catch (const BufferNotRegistered &) {
@@ -227,9 +231,6 @@ try {
 
     return backend->io(type, std::move(file), std::move(buffer), size, file_offset, buffer_offset);
 }
-catch (hipFileError_t e) {
-    return -e.err;
-}
 catch (const Hip::RuntimeError &) {
     throw;
 }
@@ -263,8 +264,8 @@ catch (const std::invalid_argument &) {
 catch (const FileNotRegistered &) {
     return -hipFileHandleNotRegistered;
 }
-catch (const Hip::RuntimeError &e) {
-    return -e.error;
+catch (const Hip::RuntimeError &) {
+    return -hipFileHipDriverError;
 }
 catch (...) {
     return -hipFileInternalError;
@@ -325,13 +326,11 @@ hipFileError_t
 hipFileDriverClose()
 try {
     hipFileInit();
-    if (Context<DriverState>::get()->getRefCount() > 0) {
-        Context<DriverState>::get()->decrRefCount();
-        return {hipFileSuccess, hipSuccess};
-    }
-    else {
-        return {hipFileDriverNotInitialized, hipSuccess};
-    }
+    Context<DriverState>::get()->decrRefCount();
+    return {hipFileSuccess, hipSuccess};
+}
+catch (const DriverNotInitialized &) {
+    return {hipFileDriverNotInitialized, hipSuccess};
 }
 catch (...) {
     return handle_exception();
@@ -438,7 +437,14 @@ try {
     }
 
     std::shared_ptr<IBatchContext> batch_context = Context<DriverState>::get()->getBatchContext(batch_idp);
-    BatchOperations                pending_ops{};
+
+    // A batch can never hold more than its capacity, so reject an oversized
+    // submission before reading the requests or allocating space for them.
+    if (nr > batch_context->getCapacity()) {
+        return {hipFileBatchFull, hipSuccess};
+    }
+
+    BatchOperations pending_ops{};
     pending_ops.reserve(nr);
 
     for (unsigned i = 0; i < nr; i++) {
@@ -547,13 +553,16 @@ try {
     std::shared_ptr<Backend> backend{
         selectBackend(backends, file, buffer, *size_p, *file_offset_p, *buffer_offset_p)};
 
-    backend->async_io(io_type, file, buffer, size_p, file_offset_p, buffer_offset_p, bytes_transferred_p,
-                      stream);
+    enqueueAsync(std::move(backend), io_type, std::move(file), std::move(buffer), size_p, file_offset_p,
+                 buffer_offset_p, bytes_transferred_p, std::move(stream));
 
     return {hipFileSuccess, hipSuccess};
 }
-catch (hipFileError_t e) {
-    return e;
+catch (const ReservedStreamPriority &) {
+    return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};
+}
+catch (const AsyncHostBufferNotSupported &) {
+    return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};
 }
 catch (const std::invalid_argument &) {
     return {hipFileInvalidValue, hipSuccess};
@@ -761,13 +770,21 @@ hipFileGetStatsL1(hipFileStatsLevel1_t *stats)
         if (stats->write_ops.ok > 0) {
             stats->write_lat_avg_us = stats->write_lat_sum_us / stats->write_ops.ok;
         }
-        if (stats->read_lat_sum_us > 0) {
-            stats->read_bw_bytes_per_sec = static_cast<uint64_t>(
-                static_cast<double>(stats->read_bytes) * 1e6 / static_cast<double>(stats->read_lat_sum_us));
+        // Bandwidth divides by wall-clock busy time (union of overlapping IO
+        // intervals), not summed per-IO latency, so concurrent IO is not
+        // understated. Latency (above) keeps using the summed durations.
+        const BusyWindow *readBusy{s->busyByType(IoType::Read)};
+        const BusyWindow *writeBusy{s->busyByType(IoType::Write)};
+        uint64_t          nowUs{StatsIoTracker::nowUs()};
+        uint64_t          readBusyUs{readBusy ? readBusy->sample(nowUs) : 0};
+        uint64_t          writeBusyUs{writeBusy ? writeBusy->sample(nowUs) : 0};
+        if (readBusyUs > 0) {
+            stats->read_bw_bytes_per_sec = static_cast<uint64_t>(static_cast<double>(stats->read_bytes) *
+                                                                 1e6 / static_cast<double>(readBusyUs));
         }
-        if (stats->write_lat_sum_us > 0) {
-            stats->write_bw_bytes_per_sec = static_cast<uint64_t>(
-                static_cast<double>(stats->write_bytes) * 1e6 / static_cast<double>(stats->write_lat_sum_us));
+        if (writeBusyUs > 0) {
+            stats->write_bw_bytes_per_sec = static_cast<uint64_t>(static_cast<double>(stats->write_bytes) *
+                                                                  1e6 / static_cast<double>(writeBusyUs));
         }
 
         return {hipFileSuccess, hipSuccess};
@@ -814,6 +831,7 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
         uint64_t globalBufRegs{s->getBufferRegistrations().load()};
 
         uint32_t numGpus{};
+        uint64_t gpuNowUs{StatsIoTracker::nowUs()};
         for (size_t gpuId{}; gpuId < Stats::MaxGpus; ++gpuId) {
             if (!s->gpuInUse(gpuId)) {
                 continue;
@@ -827,7 +845,12 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
                 static_assert(sizeof(uuid.bytes) == HIPFILE_GPU_UUID_LEN);
                 std::memcpy(g.uuid, uuid.bytes, HIPFILE_GPU_UUID_LEN);
             }
-            catch (const Hip::RuntimeError &) {
+            catch (const Hip::RuntimeError &e) {
+                // The UUID stays zero-filled, as hipfile.h documents
+                const std::string msg = "Unable to get the UUID of GPU " + std::to_string(gpuId) +
+                                        " for its stats (HIP error " +
+                                        std::to_string(static_cast<int>(e.error)) + ")";
+                Context<Sys>::get()->syslog(LOG_WARNING, msg.c_str());
             }
 
             // Fastpath maps to nvfs; fallback maps to posix
@@ -873,13 +896,20 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
                 }
             }
 
-            if (g.read_duration_us > 0) {
+            // Per-GPU bandwidth divides by this GPU's wall-clock busy time (union
+            // over both backends), not summed per-IO latency, so concurrent IO is
+            // not understated. read_duration_us/write_duration_us keep the sums.
+            const BusyWindow *readBusy{s->busyByGpuType(gpuId, IoType::Read)};
+            const BusyWindow *writeBusy{s->busyByGpuType(gpuId, IoType::Write)};
+            uint64_t          readBusyUs{readBusy ? readBusy->sample(gpuNowUs) : 0};
+            uint64_t          writeBusyUs{writeBusy ? writeBusy->sample(gpuNowUs) : 0};
+            if (readBusyUs > 0) {
                 g.read_bw_bytes_per_sec = static_cast<uint64_t>(static_cast<double>(g.read_bytes) * 1e6 /
-                                                                static_cast<double>(g.read_duration_us));
+                                                                static_cast<double>(readBusyUs));
             }
-            if (g.write_duration_us > 0) {
+            if (writeBusyUs > 0) {
                 g.write_bw_bytes_per_sec = static_cast<uint64_t>(static_cast<double>(g.write_bytes) * 1e6 /
-                                                                 static_cast<double>(g.write_duration_us));
+                                                                 static_cast<double>(writeBusyUs));
             }
 
             // Buffer registrations are a global counter; report it on each active GPU

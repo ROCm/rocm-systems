@@ -51,7 +51,8 @@ Project structure and test directories are in `.claude/rules/project-layout.md`.
 7. **Construct edge-case inputs yourself** — don't just check if tests exist. When you find a coverage gap, craft a concrete test input (edge-case device handle, boundary value, malformed input, empty collection) and try it. Report what you tried, the output you observed, and suggest a test to lock in the behavior.
 8. **Evaluate testability as a design property** — hard-to-test code is a design smell. When code is difficult to test (hidden dependencies, global state, monolithic functions), flag it and suggest a more testable structure (pure functions, explicit inputs, narrow interfaces).
 9. **Challenge redundant tests** — excessive or duplicated tests that test implementation details rather than behavior should be flagged for consolidation. Tests should specify behavior, not mirror the implementation.
-10. **Check the test reaches the change** — a test that never calls the changed API/CLI path (only a helper or a struct default) is ⚠️ IMPORTANT. So is a fix with no evidence the new test failed on the base code.
+10. **Check that each test can fail** — a test hook or mock that forces one branch (a fake root path that also forces one mode) leaves the other branch to hardware-only tests: check that a hardware-free test reaches each new branch. A stress, churn or retry test must assert that what it provokes happened at least once (a positive control), or it passes when nothing ran.
+11. **Check the test reaches the change** — a test that never calls the changed API/CLI path (only a helper or a struct default) is ⚠️ IMPORTANT. So is a fix with no evidence the new test failed on the base code.
 
 ## CI Evidence (when available)
 
