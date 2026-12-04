@@ -246,8 +246,11 @@ Scripted DRM ioctls exercise ambiguous map, failed map wait, ambiguous unmap,
 failed unmap wait, and failed GEM close. These tests assert that the native
 reservation, backing, and GEM remain retained until cleanup is proved, and
 that retries do not replay a submitted unmap. A scripted command submission
-with an unexpected DRM sequence keeps the caller's command storage live until
-its attached timeline point signals, including through a failed destroy.
+with an unexpected DRM sequence or failed sequence copyout keeps the caller's
+command storage live until its attached timeline point signals. A wait error
+alone cannot prove retirement. A signaled timeline following a fence failure
+can authorize reuse, with the failure published before the new retirement
+frontier. The native failure remains visible to later waits and status queries.
 The Rust unit tests do not cover every native failure or allocation failure
 path. Focused Miri unit tests exercise the custom host owners and buffer,
 including panicking destructors and partial iteration, under tree borrows and
