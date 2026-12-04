@@ -227,8 +227,8 @@ static int register_buffer(struct workload *w, struct buffer *buffer,
   create.byte_length = bytes;
   create.minimum_alignment = 1;
   create.registered_host_pointer = registered;
-  create.registered_host_cacheability =
-      profile.registration.registered_host_cacheability;
+  create.registered_host_properties =
+      profile.registration.registered_host_properties;
   create.accesses = &access;
   CALL(w->api->memory_create(w->scope, &create, &buffer->memory, NULL));
 
@@ -263,7 +263,8 @@ static int register_buffer(struct workload *w, struct buffer *buffer,
   INIT(buffer->host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
   CALL(w->api->host_mapping_query_info(buffer->mapping, &buffer->host));
   REQUIRE(buffer->host.pointer == registered);
-  REQUIRE(buffer->host.cacheability == AMDF_HOST_CACHEABILITY_WRITE_BACK);
+  REQUIRE(buffer->host.properties == (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+                                      AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
   REQUIRE(buffer->host.flush.kind == AMDF_CACHE_TRANSITION_KIND_RANGE);
   REQUIRE(buffer->host.invalidate.kind == AMDF_CACHE_TRANSITION_KIND_RANGE);
   if (permissions & AMDF_MEMORY_ACCESS_READ)

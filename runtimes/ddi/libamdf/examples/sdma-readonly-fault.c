@@ -179,7 +179,8 @@ static int create_buffer(struct workload *w, struct buffer *buffer,
   CALL(w->api->memory_map(buffer->memory, &map, &buffer->mapping));
   INIT(buffer->host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
   CALL(w->api->host_mapping_query_info(buffer->mapping, &buffer->host));
-  REQUIRE(buffer->host.cacheability == AMDF_HOST_CACHEABILITY_WRITE_BACK);
+  REQUIRE(buffer->host.properties == (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+                                      AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
   CALL(w->api->memory_query_address(
       buffer->memory, 0, AMDF_MEMORY_ADDRESS_GPU, &buffer->address));
   return 0;
