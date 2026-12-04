@@ -3748,7 +3748,7 @@ protected:
         int recvType = -1;
     };
 
-    SetupRun SetupSendAndRecv()
+    SetupRun SetupSendAndRecv(int intermediateRank = -1)
     {
         SetupRun run;
         bool recvSide = false;
@@ -3765,7 +3765,11 @@ protected:
                 ++run.legacyAllocs;
                 return honestCalloc(ptr, bytes, stream);
             });
-        InstallTopo(/*read=*/0);
+        if (intermediateRank < 0) {
+            InstallTopo(/*read=*/0);
+        } else {
+            InstallTopoIntermediate(intermediateRank);
+        }
         InstallXgmiLink();
         connect_.emplace(g_proxyConnect, MarkProxyConnInitialized());
         proxy_.emplace(g_proxyCallBlocking,
@@ -3839,6 +3843,23 @@ TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirectDisabled_StillExportsL
         });
     SetupRun run = SetupSendAndRecv();
     ExpectLegacySetup(run, P2P_IPC);
+    EXPECT_EQ(run.exports, 2);
+}
+
+TEST_F(P2pSetupLegacyIpcExportMicrotest, IntermediateHop_StillExportsLegacyIpcHandle)
+{
+    // Intermediate rank 1 owns the buffer in another process, so this rank imports it through the handle.
+    peers_[1] = myInfo_;
+    peers_[1].rank = 1;
+    peers_[1].pidHash = kPid + 1;
+    ScopedHook open(g_hipIpcOpenMemHandle,
+        [this](void** ptr, hipIpcMemHandle_t, unsigned int) -> hipError_t {
+            *ptr = backing_.data();
+            return hipSuccess;
+        });
+    ScopedHook close(g_hipIpcCloseMemHandle, [](void*) -> hipError_t { return hipSuccess; });
+    SetupRun run = SetupSendAndRecv(/*intermediateRank=*/1);
+    ExpectLegacySetup(run, P2P_INTERMEDIATE);
     EXPECT_EQ(run.exports, 2);
 }
 
