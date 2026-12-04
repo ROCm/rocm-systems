@@ -30,6 +30,17 @@ if SRC not in sys.path:
 SINGLE_PASS_SET = "launch_stats"
 
 
+def embedded_model(document: str, model_id: str) -> dict:
+    """The JSON model an HTML report embeds under *model_id*."""
+    match = re.search(
+        rf'<script id="{model_id}" type="application/json">(.*?)</script>',
+        document,
+        re.DOTALL,
+    )
+    assert match is not None
+    return json.loads(match.group(1))
+
+
 def memory_chart_archs() -> list[str]:
     """Analysis-config archs that have a memory chart panel."""
     return sorted(
