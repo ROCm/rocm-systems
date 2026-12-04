@@ -127,3 +127,10 @@ Configuration::deviceStreamPoolSize() const noexcept
     }()};
     return device_stream_pool_size_env;
 }
+
+bool
+Configuration::fallbackBounceStreams() const noexcept
+{
+    static bool fallback_bounce_streams_env{Environment::fallback_bounce_streams().value_or(true)};
+    return fallback_bounce_streams_env;
+}

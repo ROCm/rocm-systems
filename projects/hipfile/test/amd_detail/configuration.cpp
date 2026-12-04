@@ -92,6 +92,12 @@ struct HipFileConfiguration : public Test {
         EXPECT_CALL(msys, getenv(StrEq(hipFile::Environment::DEVICE_STREAM_POOL_SIZE)))
             .WillOnce(Return(const_cast<char *>(hipfile_device_stream_pool_size)));
     }
+
+    void expect_configuration_fallback_bounce_streams(const char *hipfile_fallback_bounce_streams)
+    {
+        EXPECT_CALL(msys, getenv(StrEq(hipFile::Environment::FALLBACK_BOUNCE_STREAMS)))
+            .WillOnce(Return(const_cast<char *>(hipfile_fallback_bounce_streams)));
+    }
 };
 
 TEST_F(HipFileConfiguration, FastpathEnabledIfForceCompatModeEnvironmentVariableIsNotSet)
@@ -354,6 +360,30 @@ TEST_F(HipFileConfiguration, DeviceStreamPoolSizeEnvironmentVariableIsZero)
 {
     expect_configuration_device_stream_pool_size("0");
     ASSERT_EQ(4, Configuration().deviceStreamPoolSize());
+}
+
+TEST_F(HipFileConfiguration, FallbackBounceStreamsEnabledIfEnvironmentVariableIsNotSet)
+{
+    expect_configuration_fallback_bounce_streams(nullptr);
+    ASSERT_TRUE(Configuration().fallbackBounceStreams());
+}
+
+TEST_F(HipFileConfiguration, FallbackBounceStreamsEnabledIfEnvironmentVariableIsInvalid)
+{
+    expect_configuration_fallback_bounce_streams("not-a-bool");
+    ASSERT_TRUE(Configuration().fallbackBounceStreams());
+}
+
+TEST_F(HipFileConfiguration, FallbackBounceStreamsEnabledIfEnvironmentVariableIsTrue)
+{
+    expect_configuration_fallback_bounce_streams("true");
+    ASSERT_TRUE(Configuration().fallbackBounceStreams());
+}
+
+TEST_F(HipFileConfiguration, FallbackBounceStreamsDisabledIfEnvironmentVariableIsFalse)
+{
+    expect_configuration_fallback_bounce_streams("false");
+    ASSERT_FALSE(Configuration().fallbackBounceStreams());
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON

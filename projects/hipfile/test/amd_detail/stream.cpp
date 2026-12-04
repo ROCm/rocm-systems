@@ -81,6 +81,9 @@ struct HipFileStream : public ::testing::Test {
         nonnull_stream = reinterpret_cast<hipStream_t>(1);
         expectSignalMemory(mhip, &signal_storage);
         expectNoForceBlocking(msys);
+        EXPECT_CALL(mconfig, fallbackBounceStreams())
+            .Times(::testing::AnyNumber())
+            .WillRepeatedly(::testing::Return(true));
     }
     StrictMock<MConfiguration> mconfig;
     StrictMock<MHip>           mhip;
@@ -182,12 +185,14 @@ TEST_F(HipFileStream, deregister_returns_removed_stream)
 
 TEST(HipFileStreamDestructor, destructor_with_streams_in_use_logs)
 {
-    StrictMock<MHip>         mhip;
-    StrictMock<MSys>         msys;
-    uint64_t                 signal_storage{};
-    std::shared_ptr<IStream> stream;
+    StrictMock<MConfiguration> mconfig;
+    StrictMock<MHip>           mhip;
+    StrictMock<MSys>           msys;
+    uint64_t                   signal_storage{};
+    std::shared_ptr<IStream>   stream;
     expectSignalMemory(mhip, &signal_storage);
     expectNoForceBlocking(msys);
+    EXPECT_CALL(mconfig, fallbackBounceStreams()).WillRepeatedly(::testing::Return(true));
     {
         StreamMap stream_map;
         EXPECT_CALL(mhip, hipStreamGetDevice);
@@ -203,6 +208,9 @@ struct HipFileStreamExternal : public HipFileOpened {
         nonnull_stream = reinterpret_cast<hipStream_t>(1);
         expectSignalMemory(mhip, &signal_storage);
         expectNoForceBlocking(msys);
+        EXPECT_CALL(mconfig, fallbackBounceStreams())
+            .Times(::testing::AnyNumber())
+            .WillRepeatedly(::testing::Return(true));
     }
     StrictMock<MConfiguration> mconfig;
     StrictMock<MHip>           mhip;
@@ -396,6 +404,16 @@ TEST_F(HipFileStream, reserved_priority_is_not_enforced_with_one_priority_level)
     EXPECT_NE(stream_map.findStream(nonnull_stream), nullptr);
 }
 
+TEST_F(HipFileStream, reserved_priority_is_not_enforced_without_bounce_streams)
+{
+    EXPECT_CALL(mconfig, fallbackBounceStreams()).WillRepeatedly(::testing::Return(false));
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipDeviceGetStreamPriorityRange).Times(0);
+    EXPECT_CALL(mhip, hipStreamGetPriority).Times(0);
+    stream_map.registerStream(nonnull_stream, 0);
+    EXPECT_NE(stream_map.findStream(nonnull_stream), nullptr);
+}
+
 // Unregistered-stream async lookups through the real DriverState, as hipFileReadAsync/hipFileWriteAsync
 // use them.
 struct HipFileStreamImplicit : public HipFileOpened {
@@ -408,6 +426,7 @@ struct HipFileStreamImplicit : public HipFileOpened {
         ON_CALL(mhip, hipExtMallocWithFlags)
             .WillByDefault(::testing::Return(static_cast<void *>(&signal_storage)));
         ON_CALL(mconfig, host()).WillByDefault(::testing::Return(true));
+        ON_CALL(mconfig, fallbackBounceStreams()).WillByDefault(::testing::Return(true));
         expectNoForceBlocking(msys);
 
         hipFileDescr_t descr{};
