@@ -16,6 +16,7 @@
 #include "math/x86_64/bf16_math.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -120,7 +121,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   // TANH has no strict FP32 core; only Loose can use its native vector approximation.
   if (Op != Bf16MathOp::Tanh || !compatibility) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       if constexpr (Op != Bf16MathOp::Sin && Op != Bf16MathOp::Cos) {
         if (!compatibility) {
           bf16_math_loose_x86_64_v4<Op>(exec_mask, uint32_t(mode), d[0], a[0]);
@@ -131,7 +132,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       if constexpr (Op != Bf16MathOp::Sin && Op != Bf16MathOp::Cos) {
         if (!compatibility) {
           bf16_math_loose_x86_64_v3<Op>(exec_mask, uint32_t(mode), d[0], a[0]);

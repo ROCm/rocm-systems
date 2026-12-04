@@ -8,6 +8,7 @@
 #include "benchmark/sampling.h"
 #include "common/cpu.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <atomic>
 #include <chrono>
@@ -131,7 +132,7 @@ void add(std::vector<Benchmark> &cases, const char *category, const char *instru
           row.variants.push_back("accumulator reset");
         }
         row.semantics = names[mode];
-        row.cpu = rj_arith_cpu_name(cpu);
+        row.cpu = rj_cpu_name(cpu);
         uint64_t flags = modes[mode] | cpu;
         operands->reset();
         row.api_status = operands->valid ? call(*operands, flags) : RJ_ARITH_ERROR_INVALID_FLAGS;

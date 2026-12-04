@@ -83,10 +83,8 @@ def test_interp_operand_controls_and_policy(arch, name):
     body = gen_interp(
         context(arch, name, ['d'], ['a', 'b', 'c'], enc_name='ENC_VINTERP')
     )
-    if arch == 'rdna3_5':
-        assert 'amdgpu::arith::gfx115_interp<' in body and ', uint64_t>' in body
-    else:
-        assert 'rj_arith_' + name.lower() + '_w64' in body
+    assert f'rj_arith_{name.lower()}_w32, rj_arith_{name.lower()}_w64,' in body
+    assert 'gfx115_interp' not in body
     assert 'arithmetic_flags()' in body
     assert 'reports_state' not in body
     assert 'wait_exp' not in body
@@ -209,7 +207,8 @@ def test_older_graphics_routes_and_preserves_interpolation_dispatch(arch):
                     assert 'amdgpu::execute_gfx10_interp<' in body
                 elif arch == 'rdna3_5':
                     assert 'amdgpu::arith::execute_interp<' in body
-                    assert 'gfx115_interp<' in body
+                    assert 'rj_arith_v_interp_' in body
+                    assert 'gfx115_interp' not in body
                 else:
                     assert (
                         'no-op in compute simulation' in body

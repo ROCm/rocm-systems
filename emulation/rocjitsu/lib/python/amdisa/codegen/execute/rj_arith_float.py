@@ -94,13 +94,13 @@ NORMALIZED_NAMES = {
     'V_CVT_NORM_U16_F16',
 }
 
-# Architecture suffix of the shared conversion entry points. RDNA3 owns the unsuffixed
-# entries, RDNA4 the _gfx12 entries, and CDNA3/CDNA4 the MI300X/MI350X-calibrated _gfx942
-# and _gfx950 entries; all four accept bit-exact semantics. Older CDNA, RDNA1/2/3.5, and
-# gfx1250 call loose-only _gfx9 (CDNA1/2), _gfx10, and _gfx1250 entries until captures
-# are reviewed. CDNA policy stays isolated when the RDNA entries are qualified.
+# Architecture suffix of conversion entry points. RDNA3/3.5 use the qualified
+# unsuffixed entries, RDNA4 _gfx12, CDNA3 _gfx942 and CDNA4 _gfx950.
+# CDNA1/2 retain isolated loose-only _gfx9 entries; RDNA1/2 use _gfx10
+# and gfx1250 uses _gfx1250 pending qualification.
 CONVERSION_ARCH_SUFFIX = {
     'rdna3': '',
+    'rdna3_5': '',
     'rdna4': '_gfx12',
     'cdna1': '_gfx9',
     'cdna2': '_gfx9',
@@ -109,7 +109,6 @@ CONVERSION_ARCH_SUFFIX = {
     'cdna5': '_gfx1250',
     'rdna1': '_gfx10',
     'rdna2': '_gfx10',
-    'rdna3_5': '_gfx10',
 }
 
 # Architecture suffix of the FP64 FMA entry points. RDNA2 has no capture yet,
@@ -1292,7 +1291,7 @@ def gen_packed_conversion(ctx: ExecuteContext) -> str | None:
         return None
     api = 'rj_arith_' + mnemonic.lower() + CONVERSION_ARCH_SUFFIX[arch]
     older_integer_pack = (
-        arch in ('rdna1', 'rdna2', 'rdna3_5') and mnemonic != 'V_CVT_PK_RTZ_F16_F32'
+        arch in ('rdna1', 'rdna2') and mnemonic != 'V_CVT_PK_RTZ_F16_F32'
     )
     if older_integer_pack:
         # These targets share the numeric model, without its RDNA3 qualification.
@@ -2379,7 +2378,13 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         else ['  const uint64_t modifiers = 0;']
     )
     if arch in OLDER_SELECTION_ARCHS:
-        lines = inherited_half_qualification_guard(arch) + lines
+        # Leave gfx1150 FP64 ADD/MUL (_gfx950) guarded until re-routed off _gfx950.
+        guard = (
+            unqualified_half_guard()
+            if arch == 'rdna3_5' and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}
+            else inherited_half_qualification_guard(arch)
+        )
+        lines = guard + lines
     lines += [
         f'  amdgpu::arith::execute_float_binary64(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
@@ -2807,7 +2812,7 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
     enc_name = ctx.enc_name
     opsel_exprs = ctx.opsel_exprs
     hi_c_expr = ctx.op_sel_hi_2_expr
-    older_radeon = arch in ('rdna1', 'rdna2', 'rdna3_5')
+    older_radeon = arch in ('rdna1', 'rdna2')
     bf16 = arch == 'cdna5' and mnemonic in MIXED_BF16_NAMES
     legacy_mad = arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') and mnemonic in {
         'V_MAD_MIX_F32',
@@ -2818,7 +2823,7 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
         not bf16
         and not legacy_mad
         and (
-            (not older_radeon and arch not in ('rdna3', 'rdna4', 'cdna5'))
+            (not older_radeon and arch not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna5'))
             or mnemonic not in MIXED_FMA_NAMES
         )
     ):
@@ -2871,7 +2876,7 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
         '  const unsigned narrow_sources = ' + ' | '.join(narrow) + ';',
         f'  amdgpu::arith::execute_mixed_fma(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
-        f'      {dst[0]}, {", ".join(src)}, narrow_sources, {byte_mask}, {str(older_radeon or arch in ("rdna3", "cdna1", "cdna2", "cdna3", "cdna4")).lower()}, {str(older_radeon or arch == "cdna5").lower()}{", true" if arch == "cdna1" else ""});',
+        f'      {dst[0]}, {", ".join(src)}, narrow_sources, {byte_mask}, {str(older_radeon or arch in ("rdna3", "rdna3_5", "cdna1", "cdna2", "cdna3", "cdna4")).lower()}, {str(older_radeon or arch == "cdna5").lower()}{", true" if arch == "cdna1" else ""});',
     ]
     if older_radeon:
         lines = inherited_half_qualification_guard(arch) + lines
@@ -2880,7 +2885,7 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
 
 def inherited_half_qualification_guard(arch: str) -> list[str]:
     """Reject strict requests when reuse does not establish target qualification."""
-    if not arch.startswith('cdna') and arch not in ('rdna1', 'rdna2', 'rdna3_5'):
+    if not arch.startswith('cdna') and arch not in ('rdna1', 'rdna2'):
         return []
     return unqualified_half_guard()
 
@@ -2917,13 +2922,14 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     enc_name = ctx.enc_name
     opsel_exprs = ctx.opsel_exprs
     hi_c_expr = ctx.op_sel_hi_2_expr
-    older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5')
+    older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
     selection = mnemonic in PACKED_TERNARY_SELECTION
     if selection:
         if arch not in ('cdna4', 'cdna5') or (arch == 'cdna4' and '_NUM_' in mnemonic):
             return None
     elif (
-        not older and arch not in ('rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5')
+        not older
+        and arch not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5')
     ) or mnemonic not in PACKED_FMA16_NAMES:
         return None
     accumulate = mnemonic == 'V_PK_FMAC_F16'
@@ -3023,7 +3029,7 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
         f'      {wave_api(api, 32)},',
         f'      {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
-        f'      {dst[0]}, {src[0]}, {src[1]}, {addend}, {str(older or arch in ("rdna3", "cdna3", "cdna4")).lower()},',
+        f'      {dst[0]}, {src[0]}, {src[1]}, {addend}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()},',
         '      narrow_sources, replicate_sources);',
     ]
     if older:
@@ -3243,10 +3249,8 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
         )
     )
     addend = dst[0] if accumulate else src[2]
-    guard = inherited_half_qualification_guard(arch) if arch == 'rdna3_5' else []
     return '\n'.join(
-        guard
-        + [
+        [
             '  const uint64_t modifiers = '
             + (' |\n      '.join(terms) if terms else '0')
             + ';',
@@ -3303,8 +3307,6 @@ def gen_half_dot(ctx: ExecuteContext) -> str | None:
         '      wf.cu().arithmetic_flags(), modifiers,',
         f'      {dst[0]}, {", ".join(src)}, {bf16}, narrow_sources, replicate_sources);',
     ]
-    if arch == 'rdna3_5':
-        lines = inherited_half_qualification_guard(arch) + lines
     return '\n'.join(lines)
 
 
@@ -3521,7 +3523,7 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
         elif arch == 'cdna4':
             api += '_gfx950'
     modifiers = '0'
-    older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5')
+    older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
     if arch == 'cdna4':
         lines = (
             cdna_qualification_guard(arch)
