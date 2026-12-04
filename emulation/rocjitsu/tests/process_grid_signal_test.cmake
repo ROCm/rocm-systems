@@ -353,3 +353,183 @@ if(NOT "${_subreaper_result}" STREQUAL "0")
         "process-grid subreaper signal test failed with ${_subreaper_result}\nstdout:\n${_subreaper_stdout}\nstderr:\n${_subreaper_stderr}"
     )
 endif()
+
+set(_late_detach_dir "${TEST_OUTPUT_DIR}/late-detach")
+file(MAKE_DIRECTORY "${_late_detach_dir}")
+set(_late_detach_rank_script "${_late_detach_dir}/rank.py")
+file(
+    WRITE "${_late_detach_rank_script}"
+    [=[
+import os
+import signal
+import sys
+import time
+
+out = os.environ["RJ_GRID_OUT"]
+rank = os.environ["RANK"]
+
+
+def record(name, value):
+    with open(os.path.join(out, name), "w", encoding="utf-8") as handle:
+        handle.write(f"{value}\n")
+
+
+if rank == "0":
+    parent = os.getpid()
+    child = os.fork()
+    if child == 0:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        record("late-worker", os.getpid())
+        while os.getppid() == parent:
+            time.sleep(0.05)
+        record("late-adopted", os.getppid())
+        for _ in range(100):
+            if os.path.exists(os.path.join(out, "late-detach-now")):
+                break
+            time.sleep(0.05)
+        else:
+            record("late-no-detach", os.getppid())
+            sys.exit(71)
+        os.setsid()
+        record("late-detached", os.getpgrp())
+        while True:
+            time.sleep(1)
+
+    record("late-rank-0", parent)
+    sys.exit(0)
+
+record("late-rank-1", os.getpid())
+while True:
+    time.sleep(1)
+]=]
+)
+
+set(_late_detach_driver "${_late_detach_dir}/driver.py")
+file(
+    WRITE "${_late_detach_driver}"
+    [=[
+import os
+import signal
+import subprocess
+import sys
+import time
+
+out = os.environ["RJ_GRID_OUT"]
+runtime = os.environ["ROCJITSU_RUNTIME_DIR"]
+
+
+def read_pid(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return int(handle.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def wait_for(name):
+    path = os.path.join(out, name)
+    for _ in range(100):
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+launcher_out = open(os.path.join(out, "late-launcher.out"), "w", encoding="utf-8")
+launcher_err = open(os.path.join(out, "late-launcher.err"), "w", encoding="utf-8")
+cmd = [
+    os.environ["RJ_EXECUTABLE"],
+    "--profile",
+    "mi350x",
+    "--num-nodes",
+    "1",
+    "--nproc-per-node",
+    "2",
+    "--env",
+    f"RJ_GRID_OUT={out}",
+    "--",
+    os.environ["PYTHON_EXECUTABLE"],
+    os.environ["RJ_RANK_SCRIPT"],
+]
+proc = subprocess.Popen(
+    cmd,
+    stdout=launcher_out,
+    stderr=launcher_err,
+    env={**os.environ, "ROCJITSU_RUNTIME_DIR": runtime},
+)
+
+worker_pid = None
+try:
+    if not wait_for("late-worker") or not wait_for("late-adopted") or not wait_for("late-rank-1"):
+        print("late-detach worker was not adopted before cancellation", file=sys.stderr)
+        sys.exit(10)
+
+    worker_pid = read_pid(os.path.join(out, "late-worker"))
+    time.sleep(0.5)
+    open(os.path.join(out, "late-detach-now"), "w", encoding="utf-8").close()
+    if not wait_for("late-detached"):
+        print("late-detach worker did not leave its original process group", file=sys.stderr)
+        sys.exit(11)
+
+    os.kill(proc.pid, signal.SIGTERM)
+    try:
+        status = proc.wait(timeout=12)
+    except subprocess.TimeoutExpired:
+        print("launcher did not exit after adopted worker changed sessions", file=sys.stderr)
+        proc.kill()
+        proc.wait(timeout=5)
+        sys.exit(12)
+
+    if status != 143:
+        print(f"launcher exited with {status}, expected 143", file=sys.stderr)
+        sys.exit(13)
+
+    if worker_pid is not None:
+        for _ in range(50):
+            try:
+                os.kill(worker_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            print("late-detach worker survived launcher shutdown", file=sys.stderr)
+            sys.exit(14)
+finally:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    if worker_pid is not None:
+        try:
+            os.kill(worker_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    launcher_out.close()
+    launcher_err.close()
+]=]
+)
+
+execute_process(
+    COMMAND
+        "${CMAKE_COMMAND}" -E env
+        "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/late-detach"
+        "RJ_EXECUTABLE=${TEST_EXECUTABLE}" "RJ_GRID_OUT=${_late_detach_dir}"
+        "RJ_RANK_SCRIPT=${_late_detach_rank_script}"
+        "PYTHON_EXECUTABLE=${PYTHON_EXECUTABLE}" "${PYTHON_EXECUTABLE}"
+        "${_late_detach_driver}"
+    RESULT_VARIABLE _late_detach_result
+    OUTPUT_VARIABLE _late_detach_stdout
+    ERROR_VARIABLE _late_detach_stderr
+    TIMEOUT 25
+)
+
+if(NOT "${_late_detach_result}" STREQUAL "0")
+    message(
+        FATAL_ERROR
+        "process-grid late-detach signal test failed with ${_late_detach_result}\nstdout:\n${_late_detach_stdout}\nstderr:\n${_late_detach_stderr}"
+    )
+endif()

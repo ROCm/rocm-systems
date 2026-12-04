@@ -311,51 +311,55 @@ set_tests_properties(
             "--cpu-thread-budget cannot be combined with --attach"
 )
 
-add_test(
-    NAME RocjitsuProcessGrid
-    COMMAND
-        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
-        "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGrid"
-        "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGrid"
-        "-DTEST_NPROC_FLAG=--nproc-per-node" -P ${_rj_process_grid_script}
-)
-add_test(
-    NAME RocjitsuProcessGridUnderscoreAlias
-    COMMAND
-        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
-        "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridUnderscoreAlias"
-        "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridUnderscoreAlias"
-        "-DTEST_NPROC_FLAG=--nproc_per_node" -P ${_rj_process_grid_script}
-)
-add_test(
-    NAME RocjitsuProcessGridTerminatesPeersOnFailure
-    COMMAND
-        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
-        "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridTerminatesPeersOnFailure"
-        "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridTerminatesPeersOnFailure"
-        "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}" -P
-        ${_rj_process_grid_failure_script}
-)
-add_test(
-    NAME RocjitsuProcessGridTerminatesRanksOnSignal
-    COMMAND
-        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
-        "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridTerminatesRanksOnSignal"
-        "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridTerminatesRanksOnSignal"
-        "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}" -P
-        ${_rj_process_grid_signal_script}
-)
-add_test(
-    NAME RocjitsuProcessGridRunsAsPidOne
-    COMMAND
-        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
-        "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridRunsAsPidOne"
-        -P ${_rj_process_grid_pid1_script}
-)
-set_tests_properties(
-    RocjitsuProcessGridRunsAsPidOne
-    PROPERTIES SKIP_REGULAR_EXPRESSION "ROCJITSU_PROCESS_GRID_PID1_SKIP"
-)
+if(ROCJITSU_ENABLE_INTERPOSER)
+    add_test(
+        NAME RocjitsuProcessGrid
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGrid"
+            "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGrid"
+            "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}"
+            "-DTEST_NPROC_FLAG=--nproc-per-node" -P ${_rj_process_grid_script}
+    )
+    add_test(
+        NAME RocjitsuProcessGridUnderscoreAlias
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridUnderscoreAlias"
+            "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridUnderscoreAlias"
+            "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}"
+            "-DTEST_NPROC_FLAG=--nproc_per_node" -P ${_rj_process_grid_script}
+    )
+    add_test(
+        NAME RocjitsuProcessGridTerminatesPeersOnFailure
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridTerminatesPeersOnFailure"
+            "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridTerminatesPeersOnFailure"
+            "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}" -P
+            ${_rj_process_grid_failure_script}
+    )
+    add_test(
+        NAME RocjitsuProcessGridTerminatesRanksOnSignal
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridTerminatesRanksOnSignal"
+            "-DTEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-grid/RocjitsuProcessGridTerminatesRanksOnSignal"
+            "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}" -P
+            ${_rj_process_grid_signal_script}
+    )
+    add_test(
+        NAME RocjitsuProcessGridRunsAsPidOne
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridRunsAsPidOne"
+            -P ${_rj_process_grid_pid1_script}
+    )
+    set_tests_properties(
+        RocjitsuProcessGridRunsAsPidOne
+        PROPERTIES SKIP_REGULAR_EXPRESSION "ROCJITSU_PROCESS_GRID_PID1_SKIP"
+    )
+endif()
 add_test(
     NAME RocjitsuNumNodesRejectsZero
     COMMAND
@@ -420,13 +424,15 @@ add_test(
         "-DTEST_REGEX=process grid does not support config file sinks" -P
         ${_rj_cli_failure_script}
 )
-add_test(
-    NAME RocjitsuProcessGridSingleFileSinkSkipsGridGuard
-    COMMAND
-        $<TARGET_FILE:rocjitsu_bin> --config
-        ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/process_grid_file_sink_config.json
-        --nproc-per-node 1 -- /usr/bin/true
-)
+if(ROCJITSU_ENABLE_INTERPOSER)
+    add_test(
+        NAME RocjitsuProcessGridSingleFileSinkSkipsGridGuard
+        COMMAND
+            $<TARGET_FILE:rocjitsu_bin> --config
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/process_grid_file_sink_config.json
+            --nproc-per-node 1 -- /usr/bin/true
+    )
+endif()
 add_test(
     NAME RocjitsuProcessGridRejectsDbtSimulatorFileSink
     COMMAND
@@ -6741,7 +6747,7 @@ if(RJ_ENABLE_HIP_TESTS)
                         ${RJ_HIP_TSAN_INSTALL_ENV}
                 )
             endforeach()
-            if(NOT RJ_ENABLE_TSAN)
+            if(ROCJITSU_ENABLE_INTERPOSER AND NOT RJ_ENABLE_TSAN)
                 add_test(
                     NAME RocjitsuProcessGridRcclAllReduce
                     COMMAND
