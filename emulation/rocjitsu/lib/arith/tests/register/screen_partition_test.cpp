@@ -41,8 +41,8 @@ TEST(RegisterScreenPartition, Arithmetic) {
         for (uint64_t exec_mask : {0ULL, 0x80000000800000a5ULL, ~0ULL}) {
           for (int aliasing_offset : {0, 2}) {
             auto actual = input, expected = input;
-            bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+            bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             ASSERT_EQ(rj_arith_v_screen_partition_4se_b32_w64(cpu | semantics, exec_mask, 0,
                                                               actual.v + aliasing_offset, actual.v),
                       strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);

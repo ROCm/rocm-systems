@@ -25,7 +25,7 @@ namespace hipFile {
 bool
 isDefaultStream(hipStream_t hip_stream)
 {
-    return hip_stream == nullptr || hip_stream == hipStreamPerThread;
+    return hip_stream == nullptr || hip_stream == hipStreamPerThread || hip_stream == hipStreamLegacy;
 }
 
 void
@@ -46,7 +46,9 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool blocking_only
 {
     setFlags(flags);
 
-    device_id = Context<Hip>::get()->hipStreamGetDevice(hip_stream);
+    // hipStreamLegacy names the current device's null stream. hipStreamGetDevice() dereferences it.
+    device_id = hip_stream == hipStreamLegacy ? Context<Hip>::get()->hipGetDevice()
+                                              : Context<Hip>::get()->hipStreamGetDevice(hip_stream);
 
     if (isDefaultStream(hip_stream)) {
         return;

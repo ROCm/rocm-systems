@@ -1542,12 +1542,13 @@ TEST(InstrumentorPatch, PatchesEightByteAnchorEndToEnd) {
 
   // Reparse and decode out of the grown .text. The cave (tail of .text) for an
   // 8-byte anchor is [s_nop 0][orig word0][orig word1][s_branch return] = 16
-  // bytes, so .text grows from 12 to 28 bytes.
+  // bytes, ending at 28. CDNA4's code-end padding (s_nop 0 to a 64-byte line,
+  // then 1,024 bytes) follows, so .text grows from 12 to 1,088 bytes.
   AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
   ASSERT_TRUE(patched.is_valid());
   ASSERT_FALSE(patched.text_sections().empty());
   const Section *text = patched.text_sections().front();
-  ASSERT_EQ(text->size(), 28u);
+  ASSERT_EQ(text->size(), 1088u);
 
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
@@ -1799,6 +1800,11 @@ protected:
   uint64_t original_text_size() const { return num_elf_nops_ * sizeof(uint32_t); }
   // Byte size of the appended trampoline cave: 3 words per inline-nop site.
   uint64_t cave_size() const { return num_points_ * 3 * sizeof(uint32_t); }
+  // .text after patching: the cave, then CDNA4's code-end padding (s_nop 0 to a
+  // 64-byte line, then 1,024 bytes).
+  uint64_t patched_text_size() const {
+    return (original_text_size() + cave_size() + 63) / 64 * 64 + 1024;
+  }
 
   // The trampoline cave lives at the tail of .text, immediately after the
   // original bytes. Reads it back as decoded words.
@@ -1823,16 +1829,16 @@ TEST_F(InstrumentorPatchElfShape, TrampolineCaveAppendedToText) {
   Init(2, 1);
   const Section *text = find_section(".text");
   ASSERT_NE(text, nullptr);
-  EXPECT_EQ(text->size(), original_text_size() + cave_size())
-      << ".text must grow by exactly the appended trampoline cave";
+  EXPECT_EQ(text->size(), patched_text_size())
+      << ".text must grow by exactly the appended trampoline cave and its padding";
 }
 
 TEST_F(InstrumentorPatchElfShape, TrampolineCaveAppendedToTextMultiple) {
   Init(100, 50);
   const Section *text = find_section(".text");
   ASSERT_NE(text, nullptr);
-  EXPECT_EQ(text->size(), original_text_size() + cave_size())
-      << ".text must grow by exactly the appended trampoline cave";
+  EXPECT_EQ(text->size(), patched_text_size())
+      << ".text must grow by exactly the appended trampoline cave and its padding";
 }
 
 TEST_F(InstrumentorPatchElfShape, TextRemainsExecutable) {
@@ -4326,6 +4332,8 @@ TEST(InstrumentorEntryPrologue, StubAtTheEdgeOfBranchRangeIsAccepted) {
   ASSERT_TRUE(result.errors.empty())
       << (result.errors.empty() ? std::string{} : result.errors.front());
 
+  EXPECT_FALSE(result.trampoline_error);
+
   AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
   ASSERT_TRUE(patched.is_valid());
   const auto stub = test::patched_entry_text_offset(patched);
@@ -4336,6 +4344,7 @@ TEST(InstrumentorEntryPrologue, StubAtTheEdgeOfBranchRangeIsAccepted) {
 TEST(InstrumentorEntryPrologue, StubPaddedOutOfBranchRangeFailsClosed) {
   auto result = patch_kernel_of_size(130816);
   ASSERT_FALSE(result.errors.empty());
+  EXPECT_EQ(result.trampoline_error, TrampolineBuildErrorCode::UnsupportedControlTransferRange);
   EXPECT_NE(result.errors.front().find("out of branch range of the kernel entry"),
             std::string::npos)
       << result.errors.front();
@@ -6133,7 +6142,7 @@ TEST(InstrumentorKernelBoundary, EntryAndAccessAtTheSameAnchorRunInDispatchOrder
   EXPECT_EQ(target_of(0), result.sites[1].instrumentation_offset);
   EXPECT_EQ(target_of(4), result.sites[2].instrumentation_offset);
   EXPECT_EQ(words.at(result.sites[2].guest_offset / 4), endpgm.value());
-  EXPECT_EQ(result.sites[2].guest_offset / 4 + 1, words.size());
+  EXPECT_EQ(result.sites[2].guest_offset + 4, code_end_offset(words, kArch));
 
   const InstrumentedCodeObjectDebug debug = debug_instrumentor.patch_with_debug_summaries();
   ASSERT_TRUE(debug.errors.empty()) << debug.errors.front();
@@ -6335,6 +6344,62 @@ TEST(InstrumentorKernelBoundary, EntryDoesNotRelocateOrOverwriteATwelveByteInstr
   EXPECT_EQ(words.at(branch_pc / 4), branch_word.value());
 }
 
+// The entry stub sits after the probe bodies, near the end of the patched .text, so the
+// compiler's launch prefetch, sized for the original entry, would run past the code from it. The
+// patched descriptor prefetches from the stub's line to the end of the trampolines, rounded up to
+// a line, which ends inside the code-end padding.
+TEST(InstrumentorKernelBoundary, TheEntryStubPrefetchesOnlyThePatchedCode) {
+  constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Rdna4;
+  constexpr util::FailureOr<uint32_t> nop = build_s_nop(0, kArch);
+  constexpr util::FailureOr<uint32_t> endpgm = build_s_endpgm(kArch);
+  constexpr util::FailureOr<uint32_t> setpc = build_s_setpc_b64(30, kArch);
+  static_assert(nop.succeeded() && endpgm.succeeded() && setpc.succeeded());
+  // 4,100 bytes of code, for which the compiler sets ceil(4100 / 128) = 33 lines.
+  std::vector<uint32_t> kernel_words(1024, nop.value());
+  kernel_words.push_back(endpgm.value());
+  constexpr uint32_t kCompilerLines = 33;
+  std::vector<uint8_t> image = make_gfx1200_wave32_kernel_elf(kernel_words, 0);
+  {
+    const AmdGpuCodeObject source(image.data(), image.size());
+    const Section *text = source.text_sections().front();
+    const std::vector<KernelDescriptorInfo> kernels =
+        scan_kernel_descriptors(image, text->sectionOffset(), text->size());
+    ASSERT_EQ(kernels.size(), 1u);
+    amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+    RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc3,
+                       amdhsa::COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE, kCompilerLines);
+    std::memcpy(image.data() + kernels.front().descriptor_file_offset, &descriptor,
+                sizeof(descriptor));
+  }
+  const std::vector<uint8_t> body = make_gfx1200_probe_elf("boundary", {setpc.value()});
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  Instrumentor instrumentor(object, kArch);
+  InstrumentationPoint point;
+  point.kind = InstrumentationKind::KernelEntry;
+  point.probe_obj = &probe;
+  point.probe_symbol = "boundary";
+  instrumentor.add_point(point);
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+
+  const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
+  const Section *text = patched.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(result.elf_bytes, text->sectionOffset(), text->size());
+  ASSERT_EQ(kernels.size(), 1u);
+  const uint64_t entry = kernels.front().entry_text_offset;
+  const uint64_t code_end = code_end_offset(section_words(patched, ".text"), kArch);
+  ASSERT_GE(entry, kernel_words.size() * sizeof(uint32_t)) << "the entry is the stub in the cave";
+  ASSERT_LT(entry, code_end);
+  const uint64_t entry_line = (text->vaddr() + entry) / 128 * 128;
+  const uint64_t expected_lines = (text->vaddr() + code_end - entry_line + 127) / 128;
+  ASSERT_LT(expected_lines, kCompilerLines);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(kernels.front().descriptor.compute_pgm_rsrc3,
+                               amdhsa::COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE),
+            expected_lines);
+}
+
 TEST(InstrumentorResources, ScratchGrowthWithoutMetadataPublishesNothing) {
   const std::vector<uint8_t> image = make_gfx950_kernel_elf({kMovV3V2, 0xbf810000u}, 64);
   const std::vector<uint8_t> original = image;
@@ -6362,10 +6427,13 @@ TEST(InstrumentorResources, ScratchGrowthAndWrapperShareMetadataPublication) {
       SCOPED_TRACE(static_cast<int>(binding));
       SCOPED_TRACE(original_private);
       const bool narrow = original_private == 127;
-      const std::vector<uint8_t> image = test::with_resource_metadata(
-          make_kernarg_kernel_elf({kMovV3V2, 0xbf810000u}, original_private,
-                                  EF_AMDGPU_MACH_AMDGCN_GFX950, 20),
-          {{"test_kernel", 20, 32, 4, original_private}}, narrow);
+      const std::vector<uint8_t> kernel_image = make_kernarg_kernel_elf(
+          {kMovV3V2, 0xbf810000u}, original_private, EF_AMDGPU_MACH_AMDGCN_GFX950, 20);
+      const std::vector<uint8_t> image =
+          narrow ? test::with_resource_metadata_padding(
+                       kernel_image, {{"test_kernel", 20, 32, 4, original_private}}, 0)
+                 : test::with_resource_metadata(kernel_image,
+                                                {{"test_kernel", 20, 32, 4, original_private}});
       const std::vector<uint8_t> original = image;
       const std::vector<uint8_t> probe_image =
           make_gfx950_probe_elf("scratch", {kMovV2Zero, kProbeSetpcS30S31});
@@ -7260,6 +7328,73 @@ TEST(InstrumentorProbePatch, CallableSitesRejectReleasedStorageAtTheObservationP
   }
 }
 
+TEST(InstrumentorKernelBoundary, TerminalDeallocationBundlePreservesAdjacencyAndEntrySafety) {
+  constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Cdna5;
+  constexpr uint32_t kMach = EF_AMDGPU_MACH_AMDGCN_GFX1250;
+  constexpr uint32_t kNop = build_s_nop(0, kArch).value();
+  constexpr uint32_t kEnd = build_s_endpgm(kArch).value();
+  constexpr uint32_t kRelease = cdna5::build_sopp(cdna5::kSSendmsgSopp, {.simm16 = 3})[0];
+  const std::vector<uint8_t> body = make_amdgpu_probe_elf(
+      "terminal", {test::make_mov_vgpr_inline(7, 5), build_s_setpc_b64(30, kArch).value()}, kMach);
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  struct Case {
+    std::vector<uint32_t> words;
+    uint64_t anchor = 0;
+    bool admitted = false;
+    std::string_view rejection = {};
+  };
+  const std::array cases = {
+      Case{.words = {kNop, kRelease, kEnd}, .anchor = 4, .admitted = true},
+      Case{.words = {build_s_branch(0, kArch).value(), kRelease, kEnd},
+           .anchor = 4,
+           .admitted = true},
+      // A reference to the second instruction must not enter patched padding.
+      Case{.words = {cdna5::build_sopp(cdna5::kSCbranchScc1Sopp, {.simm16 = 1})[0], kRelease, kEnd},
+           .anchor = 4,
+           .rejection = "branch reference enters"},
+      Case{.words = {kNop, kRelease, kNop, kEnd},
+           .anchor = 4,
+           .rejection = "adjacent canonical s_endpgm"},
+      // An earlier release makes storage unavailable before the callback.
+      Case{.words = {kRelease, kNop, kRelease, kEnd}, .anchor = 8, .rejection = "VGPR allocation"},
+  };
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.anchor);
+    SCOPED_TRACE(test_case.words.front());
+    const std::vector<uint8_t> image = test::with_resource_metadata(
+        make_kernarg_kernel_elf(test_case.words, 0, kMach, kTestKernargSize, true, 3, 0, 1),
+        {{"test_kernel", kTestKernargSize, 32, 32, 0}});
+    const AmdGpuCodeObject object(image.data(), image.size());
+    Instrumentor instrumentor(
+        object, kArch,
+        {.preservation = GuestStatePreservation::DeclaredRegisters,
+         .register_growth = OriginalRegisterCounts{.sgprs = 32, .vgprs = 32}});
+    instrumentor.add_point({.anchor_offset = test_case.anchor,
+                            .kind = InstrumentationKind::KernelExit,
+                            .probe_obj = &probe,
+                            .probe_symbol = "terminal",
+                            .probe_args = {}});
+    const InstrumentedCodeObject result = instrumentor.patch();
+    ASSERT_EQ(result.errors.empty(), test_case.admitted)
+        << (result.errors.empty() ? "" : result.errors.front());
+    if (!test_case.admitted) {
+      EXPECT_TRUE(result.elf_bytes.empty());
+      EXPECT_TRUE(result.sites.empty());
+      EXPECT_NE(result.errors.front().find(test_case.rejection), std::string::npos)
+          << result.errors.front();
+      continue;
+    }
+    ASSERT_EQ(result.sites.size(), 1u);
+    const InstrumentedSite &site = result.sites.front();
+    EXPECT_EQ(site.original_size, 8u);
+    EXPECT_EQ(site.guest_size, 8u);
+    const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
+    const std::vector<uint32_t> words = section_words(patched, ".text");
+    EXPECT_EQ(words.at(site.guest_offset / 4), kRelease);
+    EXPECT_EQ(words.at(site.guest_offset / 4 + 1), kEnd);
+  }
+}
+
 TEST(InstrumentorProbePatch, KernelEntryUsesDispatchModeStateDespiteGuestBackedges) {
   constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Cdna4;
   constexpr uint32_t kNop = cdna4::build_sopp(cdna4::kSNopSopp)[0];
@@ -7528,6 +7663,64 @@ TEST(InstrumentorProbePatch, AfterInstRejectsMfmaAnchorsAndPendingScalarDependen
                            .probe_symbol = {},
                            .probe_args = args},
                           !producer, "MFMA");
+    }
+  }
+}
+
+TEST(InstrumentorProbePatch, OptInCdna5SpacingProtectsKnownProducersAndRejectsUnknownMatrix) {
+  constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Cdna5;
+  constexpr uint32_t kMach = EF_AMDGPU_MACH_AMDGCN_GFX1250;
+  const std::array<uint32_t, 2> dense =
+      cdna5::build_vop3p(cdna5::kVWmmaF3216x16x32F16Vop3p,
+                         {.vdst = 8, .src0 = 272, .src1 = 280, .src2 = 264, .opsel_hi = 3});
+  const std::array<uint32_t, 2> unknown =
+      cdna5::build_vop3p(cdna5::kVWmmaF3216x16x32Bf16Vop3p,
+                         {.vdst = 8, .src0 = 272, .src1 = 280, .src2 = 264, .opsel_hi = 3});
+  const uint32_t nop = build_s_nop(0, kArch).value();
+  const uint32_t end = build_s_endpgm(kArch).value();
+  const std::vector<uint8_t> body = make_amdgpu_probe_elf(
+      "spaced", {build_v_mov_b32_src(8, 256, kArch).value(), build_s_setpc_b64(30, kArch).value()},
+      kMach);
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  for (const bool supported : {false, true}) {
+    const std::array<uint32_t, 2> producer = supported ? dense : unknown;
+    for (const bool enabled : {false, true}) {
+      SCOPED_TRACE(supported);
+      SCOPED_TRACE(enabled);
+      const std::vector<uint8_t> image = test::with_resource_metadata(
+          make_amdgpu_kernel_elf({producer[0], producer[1], nop, end}, 0, 3, kMach, 3, 0, false,
+                                 false, false, false, true),
+          {{"test_kernel", 0, 32, 64, 0}});
+      const AmdGpuCodeObject object(image.data(), image.size());
+      Instrumentor instrumentor(
+          object, kArch,
+          {.preservation = GuestStatePreservation::DeclaredRegisters,
+           .register_growth = OriginalRegisterCounts{.sgprs = 32, .vgprs = 64},
+           .cdna5_spacing = enabled ? Cdna5CallableSpacing::ConservativeKnownProducers
+                                    : Cdna5CallableSpacing::Default});
+      instrumentor.add_point({.anchor_offset = 8,
+                              .kind = InstrumentationKind::AfterInst,
+                              .probe_obj = &probe,
+                              .probe_symbol = "spaced",
+                              .probe_args = {probe_arg_vgpr(8)}});
+      const InstrumentedCodeObject result = instrumentor.patch();
+      const bool admitted = enabled && supported;
+      ASSERT_EQ(result.errors.empty(), admitted)
+          << (result.errors.empty() ? "" : result.errors.front());
+      ASSERT_EQ(result.sites.size(), admitted ? 1u : 0u);
+      if (enabled && !supported) {
+        EXPECT_NE(result.errors.front().find("unknown matrix producer"), std::string::npos);
+      }
+      if (admitted) {
+        const InstrumentedSite &site = result.sites.front();
+        EXPECT_EQ(site.instrumentation_offset, site.guest_offset + 4);
+        const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
+        const std::vector<uint32_t> words = section_words(patched, ".text");
+        const std::span<const uint32_t> envelope(words.data() + site.instrumentation_offset / 4,
+                                                 site.instrumentation_size / 4);
+        const uint32_t vector_nop = cdna5::build_vop1(cdna5::kVNopVop1)[0];
+        EXPECT_EQ(std::ranges::count(envelope, vector_nop), 8);
+      }
     }
   }
 }
@@ -9283,7 +9476,15 @@ TEST(InstrumentorDisjointEntries, BothSelectedEntriesHaveIndependentBootstrapRes
   const std::vector<uint8_t> body =
       make_amdgpu_probe_elf("entry_growth_probe", {ret.value()}, EF_AMDGPU_MACH_AMDGCN_GFX1250);
   const AmdGpuCodeObject probe(body.data(), body.size());
-  const std::vector<uint8_t> image = make_disjoint_entry_growth_image();
+  std::vector<uint8_t> image = make_disjoint_entry_growth_image();
+  // More launch prefetch than the patched code has after either stub.
+  constexpr uint32_t kCompilerLines = 107;
+  for (const KernelDescriptorInfo &kernel : entry_growth_kernels(image)) {
+    amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
+    RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc3,
+                       amdhsa::COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE, kCompilerLines);
+    std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
+  }
   const std::vector<uint8_t> original = image;
   const AmdGpuCodeObject source(image.data(), image.size());
   const std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
@@ -9312,6 +9513,12 @@ TEST(InstrumentorDisjointEntries, BothSelectedEntriesHaveIndependentBootstrapRes
   EXPECT_NE(result.entries[0].prepared_entry_offset, result.entries[1].prepared_entry_offset);
   const AmdGpuCodeObject prepared(result.elf_bytes.data(), result.elf_bytes.size());
   const std::vector<uint32_t> code = section_words(prepared, ".text");
+  // Both caves end with gfx1250's code-end padding: s_code_end to a 128-byte
+  // line, then three more lines.
+  EXPECT_GE(code.size() * sizeof(uint32_t) - code_end_offset(code, kArch), 384u);
+  // The later cave follows the earlier stub, so each stub prefetches to the end of the last cave.
+  const uint64_t text_vaddr = prepared.text_sections().front()->vaddr();
+  const uint64_t code_end = text_vaddr + code_end_offset(code, kArch);
   const FailureOr<amdhsa::MetadataDocument> metadata =
       amdhsa::MetadataDocument::parse(result.elf_bytes);
   ASSERT_TRUE(metadata.succeeded());
@@ -9325,6 +9532,12 @@ TEST(InstrumentorDisjointEntries, BothSelectedEntriesHaveIndependentBootstrapRes
     EXPECT_EQ(entry.prepared_entry_offset, updated[index].entry_text_offset);
     EXPECT_EQ(entry.resources.kernarg_bytes, index == 0 ? 32u : 48u);
     EXPECT_EQ(updated[index].descriptor.kernarg_size, entry.resources.kernarg_bytes);
+    const uint64_t entry_line = (text_vaddr + entry.prepared_entry_offset) / 128 * 128;
+    const uint64_t expected_lines = (code_end - entry_line + 127) / 128;
+    ASSERT_LT(expected_lines, kCompilerLines);
+    EXPECT_EQ(RJ_AMDHSA_BITS_GET(updated[index].descriptor.compute_pgm_rsrc3,
+                                 amdhsa::COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE),
+              expected_lines);
     EXPECT_GT(entry.resources.sgprs, index == 0 ? 16u : 32u);
     EXPECT_GE(entry.resources.vgprs, index == 0 ? 8u : 24u);
     EXPECT_EQ(metadata_entries->array[index].integer_field(".sgpr_count"), entry.resources.sgprs);

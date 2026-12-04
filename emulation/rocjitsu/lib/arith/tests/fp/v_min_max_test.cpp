@@ -233,7 +233,7 @@ TEST(FpSelection, ExactDirectedBits) {
       {rj_arith_v_min_num_f32_w32, 32, 0x80000001, 0x3f800000, 0, 0, RJ_ARITH_ALU_OMOD_2}};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       for (const auto &c : cases) {
         Registers<6, 32> r;
         write_fp(r.v, 0, c.width, c.a);
@@ -387,7 +387,7 @@ template <int Bits, int Lanes, typename Call> void check_sdwa(Call call, bool ma
         const int result = call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v,
                                 actual.v + 1, &status);
         EXPECT_EQ(status, 0x100U);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           actual.expect_preserved(input, 0, 0);
           continue;
@@ -467,7 +467,7 @@ TEST(FpLegacySelection, SdwaRounding) {
           data.v[0][lane] = sample.input;
         }
         uint32_t state = 0x80000000U;
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24);
         const uint64_t mode = RJ_ARITH_ALU_SDWA | (uint64_t(sample.omod) << 6);
         const uint32_t *source = data.v[0];
@@ -508,8 +508,8 @@ TEST(FpMinMax, OutputBoundaries) {
       write_fp(r.v, 0, sample.width, sample.a);
       write_fp(r.v + 2, 0, sample.width, sample.b);
       uint32_t status = 0x1234;
-      ASSERT_EQ(sample.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 1,
-                            sample.modifiers, r.v + 4, r.v, r.v + 2, &status),
+      ASSERT_EQ(sample.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, sample.modifiers, r.v + 4,
+                            r.v, r.v + 2, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 4, 0, sample.width), sample.expected)
           << "width=" << sample.width << " cpu=" << cpu;
