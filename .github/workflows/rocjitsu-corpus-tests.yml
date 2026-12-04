@@ -52,7 +52,7 @@ env:
   ROCJITSU_SOURCE_DIR: ${{ github.workspace }}/rocm-systems/emulation/rocjitsu
   ROCJITSU_BUILD_DIR: ${{ github.workspace }}/build
   ROCJITSU_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-test-corpus
-  ROCJITSU_VFIO_CORPUS_REF: c8b1df3a25263bfbdf6aa0d2d454ab11d0567f9d
+  ROCJITSU_VFIO_CORPUS_REF: deefe752385c679b89604632fc42a5efc2926383
   ROCJITSU_VULKAN_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-vulkan-corpus
   ROCJITSU_VULKAN_CORPUS_REF: 7dac11d02cd0c97c5d676d6464509f2ae82697b6
   # The CTS sources and build recipe are unchanged by this case-list update.
@@ -330,9 +330,7 @@ jobs:
         working-directory: ${{ env.ROCJITSU_SOURCE_DIR }}
         shell: bash
         run: |
-          ROCMINFO=RocminfoTest
-          RCCL_DAEMON=RcclDaemonTest
-          EXCLUDED_TESTS="${ROCMINFO}|${RCCL_DAEMON}"
+          EXCLUDED_TESTS=RocminfoTest
           # These upstream tests from #13705 access Gfx1250Sim before calling
           # initialize(). Keep the exclusion exact until their fixture setup is
           # repaired independently of the instruction fixes in this branch.
