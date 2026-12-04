@@ -989,6 +989,18 @@ TEST_F(RmaProxyRegMrSymDmaBufTest, DmaBufOnlyProps_RegistersDmaBuf) {
     EXPECT_TRUE(reg->dmaBuf);
 }
 
+// The ROCr export returns where addr sits inside the dmabuf; registering at 0 maps the block start.
+TEST_F(RmaProxyRegMrSymDmaBufTest, DmaBuf_RegistersAtTheExportOffset) {
+    g_cuMemEnable = [] { return 0; };
+    char buf[8];
+    void* mhandle = nullptr;
+    ASSERT_EQ(ncclSuccess, Register(NCCL_PTR_DMABUF, /*dmaBufSupport=*/true, buf, sizeof(buf), &mhandle));
+    const Registration* reg = rmaNet_.find(buf);
+    ASSERT_NE(nullptr, reg);
+    ASSERT_TRUE(reg->dmaBuf);
+    EXPECT_EQ(0x40u, reg->offset);  // FakeExportDmaBuf's offset
+}
+
 TEST_F(RmaProxyRegMrSymDmaBufTest, ForceFlag_RegistersDmaBufDespitePeermem) {
     g_cuMemEnable = [] { return 0; };
     g_loadParam = [](const char* env, int64_t deftVal) -> int64_t {
