@@ -186,7 +186,11 @@ def _build_fake_modules():
     swap in per-case ``amdsmi_configure_ampp_profile``/
     ``amdsmi_get_ampp_profiles`` behavior.
     """
-    wrapper = fake_module("amdsmi.amdsmi_wrapper", AMDSMI_STATUS_NO_PERM=_STATUS_NO_PERM)
+    wrapper = fake_module(
+        "amdsmi.amdsmi_wrapper",
+        AMDSMI_STATUS_NO_PERM=_STATUS_NO_PERM,
+        AMDSMI_STATUS_INVAL=_STATUS_INVAL,
+    )
     interface = fake_module(
         "amdsmi.amdsmi_interface",
         amdsmi_wrapper=wrapper,

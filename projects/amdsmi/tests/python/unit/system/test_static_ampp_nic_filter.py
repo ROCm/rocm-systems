@@ -111,7 +111,3 @@ class TestAmppDoesNotUnconditionallyClearImplicitNic(unittest.TestCase):
         command.static(args)
         command._static_ainic.assert_not_called()
         self.assertIsNone(args.nic)
-
-
-if __name__ == "__main__":
-    unittest.main()
