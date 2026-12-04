@@ -547,7 +547,7 @@ jobs:
         with:
           build-dir: ${{ env.ROCJITSU_BUILD_DIR }}
 
-      - name: Test installed fault-injection CLI
+      - name: Test installed VFIO host and fault-injection CLI
         if: matrix.name == 'release'
         shell: bash
         run: |
@@ -555,6 +555,9 @@ jobs:
           cmake --install "${ROCJITSU_BUILD_DIR}" --prefix "${FI_INSTALL_PREFIX}"
           ctest --test-dir "${FI_INSTALL_PREFIX}/share/rocjitsu/tests" \
             -R 'FaultMutationCli|LdsCli' --no-tests=error --output-on-failure
+          ctest --test-dir "${FI_INSTALL_PREFIX}/share/rocjitsu/tests" \
+            -R '^Vfio(DeviceHost|DeviceHostLifecycle|QuiesceWake|TargetGrants)\.' \
+            --no-tests=error --output-on-failure
 
       # Debug retains callable inline definitions that optimized builds can hide.
       # Check both compilers without building the simulator or enabling sanitizers.

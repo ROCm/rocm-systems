@@ -2070,6 +2070,40 @@ if(ROCJITSU_ENABLE_VFIO)
         rocjitsu_tests
         PRIVATE rocjitsu_vmm_vfu libvfio-user::libvfio-user
     )
+
+    # Keep transport fault injection local to this component test executable.
+    add_executable(
+        vfio_host_unit_tests
+        vmm/vfio_device_host_unit_test.cpp
+        vmm/vfio_host_test_client.cpp
+    )
+    rj_configure_target(vfio_host_unit_tests TEST)
+    target_include_directories(
+        vfio_host_unit_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    target_link_libraries(
+        vfio_host_unit_tests
+        PRIVATE
+            ${RJ_OBJECT_LIBS}
+            rocjitsu_vmm_vfu
+            libvfio-user::libvfio-user
+            util
+            flatbuffers
+            Threads::Threads
+            GTest::gtest_main
+    )
+    target_link_options(
+        vfio_host_unit_tests
+        PRIVATE "LINKER:--wrap=vfu_run_ctx"
+    )
+    rj_add_gtest_tests(vfio_host_unit_tests PROPERTIES TIMEOUT 15)
+    if(RJ_INSTALL_TESTS)
+        file(
+            APPEND "${RJ_INSTALL_CTEST_FILE}"
+            "include(\"vfio_host_unit_tests.cmake\")\n"
+        )
+    endif()
 endif()
 # util/shared_memory.h is implemented for x86-64 only; elsewhere it is stubs.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
