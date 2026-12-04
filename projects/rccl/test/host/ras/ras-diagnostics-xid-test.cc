@@ -175,6 +175,8 @@ TEST(RasDiagnosticsXidMicrotest, AmdgpuFaultLinesYieldTheKindAndBdf) {
      RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
     {"amdgpu 0000:08:00.0: amdgpu: uncorrectable hardware error(ERREVENT_ATHUB_INTERRUPT) detected!",
      RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
+    {"amdgpu 0000:08:00.0: amdgpu: {12}Uncorrectable hardware error(ERREVENT_ATHUB_INTERRUPT) detected!",
+     RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
     {"amdgpu 0000:08:00.0: amdgpu: GPU reset for umc RAS poison consumption is issued!",
      RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
     {"amdgpu 0000:08:00.0: amdgpu: {7}Poison is created", RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR},
@@ -556,8 +558,8 @@ class RasDiagnosticsXidSummarizeMicrotest : public ::testing::Test {
     d.event.value.code = kind;
     d.event.value.count = count;
     d.event.value.link = -1;
-    d.event.value.bdf = bdf;
-    d.event.value.bdfValid = true;
+    d.event.value.bdf = bdf >= 0 ? bdf : 0;
+    d.event.value.bdfValid = bdf >= 0;  // -1: the line did not name the device
     records_.push_back(d);
   }
 
@@ -663,8 +665,9 @@ TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuFindingsAreGroupedPerHostAndKi
   Amdgpu(2, RAS_DIAG_AMDGPU_PAGE_FAULT, 1, 0x100);
   ASSERT_EQ(ncclSuccess, Summarize());
   ASSERT_EQ(2u, state_.lines.size());
-  EXPECT_TRUE(AnyLineContains("[INFO] amdgpu: GPU reset detected 3 times on host h1. Restart the affected"));
-  EXPECT_TRUE(AnyLineContains("amdgpu: GPU page fault detected 1 time on host h2"));
+  EXPECT_TRUE(AnyLineContains("[INFO] amdgpu: GPU reset detected 3 times on host h1 (GPUs 0000:00:10.0,0000:00:20.0). "
+                              "Restart the affected"));
+  EXPECT_TRUE(AnyLineContains("amdgpu: GPU page fault detected 1 time on host h2 (GPU 0000:00:10.0). "));
   EXPECT_FALSE(AnyLineContains("[OK]"));
 }
 
@@ -675,10 +678,29 @@ TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuFindingsCarryTheGuidanceOfThei
   Amdgpu(1, RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR, 4, 0x100);
   ASSERT_EQ(ncclSuccess, Summarize());
   ASSERT_EQ(3u, state_.lines.size());
-  EXPECT_TRUE(AnyLineContains("GPU reset failed 1 time on host h1. The GPU may stay unusable"));
-  EXPECT_TRUE(AnyLineContains("GPU ring timeout (hang) detected 1 time on host h1. Restart the affected"));
-  EXPECT_TRUE(AnyLineContains("uncorrectable hardware error reported 4 times on host h1. Check the GPU with "
-                              "amd-smi metric --ecc"));
+  EXPECT_TRUE(AnyLineContains("GPU reset failed 1 time on host h1 (GPU 0000:00:10.0). The GPU may stay unusable"));
+  EXPECT_TRUE(AnyLineContains("GPU ring timeout (hang) detected 1 time on host h1 (GPU 0000:00:10.0). Restart the "
+                              "affected"));
+  EXPECT_TRUE(AnyLineContains("uncorrectable hardware error reported 4 times on host h1 (GPU 0000:00:10.0). Check the "
+                              "GPU with amd-smi metric --ecc"));
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuFindingsListEachGpuOnceInBdfOrder) {
+  Host(1, "h1");
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 1, Bdf(0, 0x18, 0, 0));
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 2, Bdf(0, 0x08, 0, 0));
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 1, Bdf(0, 0x18, 0, 0));
+  Amdgpu(1, RAS_DIAG_AMDGPU_RING_TIMEOUT, 1, Bdf(1, 0xc1, 0, 1));
+  ASSERT_EQ(ncclSuccess, Summarize());
+  ASSERT_EQ(1u, state_.lines.size());
+  EXPECT_TRUE(AnyLineContains("on host h1 (GPUs 0000:08:00.0,0000:18:00.0,0001:c1:00.1). Restart"));
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuFindingWithoutABdfNamesNoGpu) {
+  Host(1, "h1");
+  Amdgpu(1, RAS_DIAG_AMDGPU_GPU_RESET, 1, -1);
+  ASSERT_EQ(ncclSuccess, Summarize());
+  EXPECT_TRUE(AnyLineContains("GPU reset detected 1 time on host h1. Restart the affected"));
 }
 
 TEST_F(RasDiagnosticsXidSummarizeMicrotest, AmdgpuEventsKeepTheirGuidanceOnPreAmpereHosts) {

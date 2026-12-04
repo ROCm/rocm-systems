@@ -77,11 +77,12 @@ events, which AMD GPUs never report. In RCCL it also reports the ``amdgpu``
 kernel-log messages that indicate a GPU fault since the previous scan: GPU
 resets, failed GPU resets, ring timeouts (GPU hangs), GPU page faults, and
 uncorrectable hardware errors, including RAS poison events. Each finding is
-tagged ``[INFO]`` and names the host and the number of events, for example:
+tagged ``[INFO]`` and names the host, the number of events, and the PCI
+addresses of the GPUs that reported them, for example:
 
 .. code:: none
 
-   node01:4242 NCCL DIAG [INFO] amdgpu: GPU reset detected 2 times on host node01. Restart the affected application. If resets repeat, check the GPU with amd-smi.
+   node01:4242 NCCL DIAG [INFO] amdgpu: GPU reset detected 2 times on host node01 (GPU 0000:08:00.0). Restart the affected application. If resets repeat, check the GPU with amd-smi.
 
 Messages about the RAS setup, such as ``RAS INFO`` and ``RAS WARNING`` lines,
 and running totals of errors are not reported. Without findings, the check
