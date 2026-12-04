@@ -15,19 +15,18 @@ the HIP probe, current RCCL rank binary and pinned guest runtime libraries into
 separate initramfs images. The corpus also publishes qualified guest bundles as
 workflow artifacts. For local runs, follow the
 [guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md).
-The [four-node VFIO pod controller](../scripts/run-rccl-pod-vfio.py) uses
+The [four-node VFIO pod controller](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/launchers/rccl_pod_vfio.py) uses
 `configs/gfx1250_mi455x_kmd_4node_2gpu_if.json` to launch the mixed local
 peer and inter-node NET workload described by that recipe.
 
 ## Run the system CTS
 
-The core suite covers the PCI device model, BAR planning and DMA interval
-bookkeeping. The socket client, transport lifecycle tests, guest probes and
-scale-up and scale-out workloads live in rocjitsu-test-corpus. From the
-rocjitsu source directory, fetch the corpus revision pinned by Release
-CI, then configure and run the transport checks. To reproduce a specific CI
-run, fetch and check out the commit recorded in its **Checkout VFIO system CTS**
-step before configuring.
+Rocjitsu's unit suite covers the PCI device model, BAR planning, DMA windows,
+grant lifetimes and reset ordering. The standalone corpus exercises the
+installed server over VFIO-user, runs real guest drivers, and checks RCCL
+workloads. From the rocjitsu source directory, build the simulator and run
+the public transport checks against its installation. To reproduce a CI run,
+use the corpus revision recorded by its checkout step.
 
 ```sh
 CORPUS=$(mktemp -d)
@@ -35,12 +34,14 @@ VFIO_REF=$(awk '$1 == "ROCJITSU_VFIO_CORPUS_REF:" {print $2}' ../../.github/work
 git init "$CORPUS"
 git -C "$CORPUS" fetch --depth=1 https://github.com/ROCm/rocjitsu-test-corpus.git "${VFIO_REF:?}"
 git -C "$CORPUS" checkout --detach FETCH_HEAD
-
-cmake -S . -B build-vfio -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DROCJITSU_ENABLE_VFIO=ON \
-  -DROCJITSU_SYSTEM_CTS_DIR="$CORPUS/corpus/system-cts"
+PREFIX="$PWD/build-vfio/install"
+cmake -S . -B build-vfio -G Ninja -DCMAKE_BUILD_TYPE=Release -DROCJITSU_ENABLE_VFIO=ON
 cmake --build build-vfio
-ctest --test-dir build-vfio/tests/system-cts -LE workload --no-tests=error --output-on-failure
+cmake --install build-vfio --prefix "$PREFIX"
+cmake -S "$CORPUS/corpus/system-cts" -B build-vfio/cts -G Ninja \
+  -DROCJITSU_EXECUTABLE="$PREFIX/bin/rocjitsu"
+cmake --build build-vfio/cts
+ctest --test-dir build-vfio/cts -LE workload --no-tests=error --output-on-failure
 ```
 
 The [system CTS guide](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md) describes the full corpus command,
@@ -50,11 +51,11 @@ guest artifact manifest, numerical checks and directed route evidence.
 
 Run the same GART transfer on both revisions with a Release build. It exercises
 page-table walks, BAR grant admission, and committed peer reads and writes.
-On the corpus-enabled build, count the host notifications with:
+Count host notifications in the simulator unit executable:
 
 ```sh
 strace -f -qq -yy -e trace=write -o /tmp/vfio-writes.log \
-  build-vfio/tests/system-cts/vfio_system_cts \
+  build-vfio/tests/vfio_host_unit_tests \
   --gtest_filter=VfioTargetGrants.Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks \
   --gtest_repeat=3
 rg -c 'anon_inode:\[eventfd\]' /tmp/vfio-writes.log
