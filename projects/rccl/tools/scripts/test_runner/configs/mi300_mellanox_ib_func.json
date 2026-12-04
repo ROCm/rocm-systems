@@ -207,7 +207,7 @@
       ]
     },
     "cast_multithread": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 600,
       "command_args": "--net_ib_nthreads=4",
       "env_variables": {
@@ -229,7 +229,7 @@
       ]
     },
     "fault_inject_multithread": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 600,
       "command_args": "--net_ib_nthreads=4",
       "env_variables": {
@@ -286,6 +286,11 @@
           "name": "GdrFlush_RepeatedFlushBurst",
           "description": "50-iteration GPU recv+flush burst over the dma-buf scratchpad; an intermittent QP async-fatal would surface as a non-success flush. The whole burst must stay clean.",
           "test_filter": "GdrFlushTest.RepeatedFlush_NoFaultBurst"
+        },
+        {
+          "name": "GdrFlush_ScratchpadWriteRoundTrip",
+          "description": "The chained flush must write the host sentinel into the RO=0 scratchpad and read it back. Dropping the write leaves the scratchpad zero.",
+          "test_filter": "GdrFlushTest.ScratchpadWrite_RoundTripsSentinel"
         }
       ]
     },
@@ -343,7 +348,13 @@
         }
       ]
     },
-    "gdr_flush_cumem_multinode": {
+    "net_ib_gdr_flush_cast": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GDR_FLUSH_DISABLE": "0"
+      }
+    },    "gdr_flush_cumem_multinode": {
       "extends": "default",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
@@ -609,7 +620,7 @@
         }
       ]
     },
-    "cast_base": {
+    "cast_scheduler_base": {
       "extends": "net_ib_base",
       "num_nodes": 2,
       "num_gpus": 1,
@@ -619,11 +630,33 @@
         "RCCL_IB_QP_SCHED_WEIGHT": "0",
         "RCCL_IB_QP_SCHED_UPDATE_INTERVAL": "50",
         "RCCL_IB_QP_SCHED_RESET_INTERVAL": "60000",
-        "RCCL_IB_QP_SCHED_SPLIT_DATA_MIN": "65536"
+        "RCCL_IB_QP_SCHED_SPLIT_DATA_MIN": "65536",
+        "NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME": "0"
       }
     },
+    "cast_setup": {
+      "extends": "net_ib_base",
+      "timeout": 120,
+      "env_variables": {
+        "NCCL_IB_QPS_PER_CONNECTION": "2",
+        "NCCL_IB_SPLIT_DATA_ON_QPS": "1"
+      },
+      "tests": [
+        {
+          "name": "Cast_SetupUnilateralConnectFailureReported",
+          "description": "One invalid connect-side device must fail setup on both ranks without hanging",
+          "test_filter": "NetIbMPITest.CastSetupUnilateralConnectFailureReported"
+        },
+        {
+          "name": "Cast_SetupPeerFailurePropagates",
+          "description": "A post-connect failure must reach the healthy peer through setup reduction",
+          "test_filter": "NetIbMPITest.CastSetupPeerFailurePropagates"
+        }
+      ]
+    },
+
     "cast_wrr_split": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -673,10 +706,11 @@
           "description": "regMr, regMrDmaBuf and deregMr reject a null communicator, and regMr rejects a zero size, instead of dereferencing it",
           "test_filter": "NetIbMPITest.CastRegistrationRejectsBadArguments"
         }
+
       ]
     },
     "cast_wrr_no_split": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -715,7 +749,7 @@
       ]
     },
     "cast_single_qp": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 60,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "1",
@@ -730,7 +764,7 @@
       ]
     },
     "cast_four_qp": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "4",
@@ -750,7 +784,7 @@
       ]
     },
     "cast_max_qp": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "128",
@@ -765,7 +799,7 @@
       ]
     },
     "cast_stress": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -780,7 +814,7 @@
       ]
     },
     "fault_inject_cast": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_SPLIT_DATA_ON_QPS": "1",
@@ -821,7 +855,7 @@
       ]
     },
     "resiliency_failover": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_RESILIENCY_PORT_FAILOVER": "1",
@@ -868,7 +902,7 @@
       ]
     },
     "resiliency_recovery": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_RESILIENCY_PORT_FAILOVER": "1",
@@ -933,6 +967,11 @@
           "name": "NetIB_Branch_NullCommClose",
           "description": "closeSend/closeRecv/closeListen on NULL comm returns ncclSuccess without crash",
           "test_filter": "NetIbMPITest.NullCommClose"
+        },
+        {
+          "name": "NetIB_Branch_NullCommCastDataPath",
+          "description": "IB-CAST isend/irecv/iflush reject a NULL comm instead of dereferencing it",
+          "test_filter": "NetIbMPITest.NullCommCastDataPath"
         },
         {
           "name": "NetIB_Branch_SetNetAttrNoOp",
@@ -1834,6 +1873,16 @@
           "test_filter": "Register.ProcessIsolatedRegisterTests"
         },
         {
+          "name": "Register.P2pIpcSegmentReuse",
+          "description": "Verify a reused P2P IPC registration stays in bounds when the registered buffer spans multiple cuMem segments",
+          "test_filter": "Register.P2pIpcSegmentReuse"
+        },
+        {
+          "name": "Register.WindowRegisterGinOnly",
+          "description": "Verify NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC and a GIN-only window refuses LSA and peer pointer queries",
+          "test_filter": "Register.WindowRegisterGinOnly"
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"
@@ -1907,6 +1956,31 @@
           "name": "Standalone.SplitComms_RankCheck_Basic_Failure",
           "description": "Verify ncclCommUserRank fails with invalid communicator handle",
           "test_filter": "Standalone.SplitComms_RankCheck_Basic_Failure"
+        },
+        {
+          "name": "LaunchCompletionEvent.RecordedOnCollectiveStream",
+          "description": "LaunchCompletionEvent stays pending behind held streams, on one rank and on two ranks with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedOnCollectiveStream"
+        },
+        {
+          "name": "LaunchCompletionEvent.RecordedBeforeKernel",
+          "description": "LaunchCompletionEvent completes while the kernel waits on a held peer, with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedBeforeKernel"
+        },
+        {
+          "name": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage",
+          "description": "LaunchCompletionEvent second event in a group is rejected and the communicators stay usable",
+          "test_filter": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage"
+        },
+        {
+          "name": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent",
+          "description": "LaunchCompletionEvent is not recorded by a one-rank ncclSum copy",
+          "test_filter": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent"
+        },
+        {
+          "name": "LaunchCompletionEvent.ControlTestRecordedEvent",
+          "description": "LaunchCompletionEvent control: an event the test records after the collective stays pending",
+          "test_filter": "LaunchCompletionEvent.ControlTestRecordedEvent"
         },
         {
           "name": "Recorder.ParseBinary",
@@ -2167,7 +2241,7 @@
         {
           "name": "ImplicitLaunchOrder_MultiCommunicatorChain",
           "description": "Test NCCL_LAUNCH_ORDER_IMPLICIT serialization across multiple communicators",
-          "test_filter": "ImplicitLaunchOrderMPITest.MultiCommunicatorChain"
+          "test_filter": "ImplicitLaunchOrderMPITest.MultiCommunicatorChain*"
         }
       ]
     },
@@ -3098,7 +3172,80 @@
           "name": "CE_Gather_8Ranks",
           "description": "Gather CE correctness, root=0 \u2014 default production topology (8 ranks)",
           "test_filter": "CeMPI_Gather.EightRanksRoot0"
+        },
+        {
+          "name": "CE_ReduceScatter_OutOfPlace",
+          "description": "ReduceScatter CE correctness, out-of-place (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.OutOfPlace"
+        },
+        {
+          "name": "CE_ReduceScatter_InPlaceRankVaryingAlignment",
+          "description": "ReduceScatter CE in-place with rank-varying 16B alignment (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.InPlaceRankVaryingAlignment"
+        },
+        {
+          "name": "CE_ReduceScatter_Bfloat16Average",
+          "description": "ReduceScatter CE BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16Average"
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedBfloat16Average",
+          "description": "ReduceScatter CE BF16 Avg inside ncclGroupStart/End (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedBfloat16Average"
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE multi-chunk BF16 Avg inside a group (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE finite per-chunk reducer on multi-chunk BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedTwoChunkNoReuseBfloat16Average",
+          "description": "ReduceScatter CE two-chunk no-reuse BF16 Avg inside a group, two back-to-back calls (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedTwoChunkNoReuseBfloat16Average",
+          "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_GroupedTwoChunkNoReuseBfloat16Average",
+          "description": "ReduceScatter CE finite per-chunk reducer on two-chunk BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedTwoChunkNoReuseBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_Bfloat16AverageScalarTail",
+          "description": "ReduceScatter CE BF16 Avg with a scalar tail (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16AverageScalarTail"
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_Bfloat16AverageScalarTail",
+          "description": "ReduceScatter CE BF16 Avg scalar tail with RCCL_CE_REDUCE_PER_CHUNK=1 (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16AverageScalarTail",
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_AllReduce_TwoChunkNoReuse24MiB",
+          "description": "AllReduce CE exactly two chunks per shard, two back-to-back calls (8 ranks)",
+          "test_filter": "CeMPI_AllReduce.TwoChunkNoReuse24MiB",
+          "timeout": 300
         }
+
       ]
     },
     "ce_hier_alltoallv": {
@@ -3538,7 +3685,7 @@
       "num_gpus": 1,
       "timeout": 600,
       "env_variables": {
-        "ARCH": "gfx1250"
+        "ARCH": "gfx942"
       },
       "tests": [
         {
@@ -3595,6 +3742,19 @@
           "name": "GIN_GetFlush_ConcurrentBlocks",
           "description": "8 CTAs get + flush concurrently on one GIN context",
           "test_filter": "GinMPIDeviceTests.GetFlush_ConcurrentBlocks"
+        },
+        {
+          "name": "GIN_PutBurst_LocalCounter",
+          "description": "256-put burst through the GIN proxy",
+          "test_filter": "GinMPIDeviceTests.PutBurst_LocalCounter"
+        },
+        {
+          "name": "GIN_PutBurst_LocalCounter_PollBatch1",
+          "description": "256-put burst through the GIN proxy, one GFD per peer per progress iteration",
+          "test_filter": "GinMPIDeviceTests.PutBurst_LocalCounter",
+          "env_variables": {
+            "NCCL_GIN_PROXY_POLL_BATCH": "1"
+          }
         }
       ]
     },
@@ -3693,6 +3853,12 @@
       "enabled": true
     },
     {
+      "name": "GDR Flush - Whitebox ncclIbIflush (Single-Node, 2-Rank) (IB-CAST)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst",
+      "config": "net_ib_gdr_flush_cast",
+      "enabled": true
+    },
+    {
       "name": "GDR Flush - cuMem AllGather (Multi-Node)",
       "description": "Cross-node AllGather over cuMem/DMA-BUF GDR exercising the base recv+flush path with the RO=0 scratchpad write+read fence",
       "config": "gdr_flush_cumem_multinode",
@@ -3762,6 +3928,12 @@
       "name": "NET IB - CAST WRR+Split (QPS=2, splitData=1)",
       "description": "White-box WRR scheduler tests with split-data path enabled: token counts, threshold boundary, split/WRR token accounting, sched enable/disable",
       "config": "cast_wrr_split",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - CAST Setup Failure Propagation",
+      "description": "Rank-agreed CAST setup failures must report cleanly without hanging",
+      "config": "cast_setup",
       "enabled": true
     },
     {
@@ -4216,7 +4388,7 @@
     },
     {
       "name": "GIN Device MPI - Get/Flush Visibility",
-      "description": "GIN proxy device-side get + flush / flushAsync + wait visibility over IB across two nodes",
+      "description": "GIN proxy device-side get + flush / flushAsync + wait visibility and a put burst over IB across two nodes",
       "config": "gin_device_get_flush",
       "enabled": true
     },

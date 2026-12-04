@@ -13,8 +13,11 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `sim_types.h` | Tick, ComponentID, LinkID, PortID, PartitionID, ExitReason, ExitStatus |
 | `event_queue.h` | Event, EventQueueEntry, EventQueue, CrossPartitionQueue |
 | `message.h` | MessageHeader, Message (with uintptr_t payload), MessageQueue |
-| `component.h` | Node, Component, CompositeComponent, Link, Port, QueuedLink |
-| `component.cpp` | Implementation for Component, CompositeComponent, Link |
+| `node.h` | Node identity, parent and hierarchical path |
+| `component.h` | Component and CompositeComponent own ports and child components |
+| `port.h` | Port direction, built-in protocols, typed ports and protocol compatibility |
+| `link.h` | Link and QueuedLink carry messages between ports |
+| `component.cpp` | Component ownership, port construction and link delivery |
 | `clock_domain.h` | ClockDomain (frequency, period, phase offset) |
 | `clocked.h` | `Clocked<Base>` Curiously Recurring Template Pattern (CRTP) mixin for clock-driven components |
 | `topology.h` | Topology, Partition, AdjacencyGraph, Partitioner |
@@ -27,6 +30,7 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `components/memory_interface.h` | MemoryInterface - abstract byte-addressed memory controller |
 | `components/cache.h` | `Cache<NumSets, Assoc, LineSizeBits>` - set-associative cache template |
 | `components/sparse_memory.h` | SparseMemory - page-allocated flat address space |
+| `components/retained_memory_range.h` | RetainedMemoryRange - a bounded view that keeps existing storage alive |
 | `components/register_file.h` | RegisterFile - typed register storage with read/write interface |
 | `components/vector_reg.h` | `VectorReg<N, T>` - SIMD-width vector register type |
 | *(uses `util/debug_print.h`)* | Conditional debug output (`util::debug` namespace) |
@@ -94,6 +98,13 @@ receiving is handled by calling `Port::set_handler()` to register a
 callback that the engine invokes when a message arrives. Each port has a
 direction (`PortDirection::IN` or `PortDirection::OUT`) and an optional
 protocol tag (`PortProtocol`). `send()` is only valid on `OUT` ports.
+
+Include `simdojo/sim/port.h` to define a model endpoint. For a specialized
+protocol, derive a packet from `Message`, give it a static `protocol_name`,
+and use `TypedPort<Packet, PortDirection::OUT>` and
+`TypedPort<Packet, PortDirection::IN>` at the two ends. A specialized
+output feeds an input with the same protocol name and C++ packet type.
+An `UNTYPED` port can connect to the built-in protocol families.
 
 **Links** are **unidirectional** connections between two ports with a
 propagation latency. Links have an execution mode: `CLOCKED` (default)
@@ -201,9 +212,24 @@ controllers, scratchpad memories) implement this interface. Backing stores
 number of sets, associativity, and line size. Provides `lookup()`, `fill()`,
 and `flush()`. Used as a backing store inside cache controllers.
 
-**SparseMemory** (`sparse_memory.h`) is a page-allocated flat address space
-that allocates pages on first access. Used as backing storage for memory
-controllers.
+**SparseMemory** (`sparse_memory.h`) owns the pages of a simulated address
+space. An unwritten address reads as zero. Writes and explicit reservations
+allocate 4 KiB pages. AMDGPU `GpuMemory` and RISC-V `Memory` use it for their
+modeled physical memory.
+
+**RetainedMemoryRange** (`retained_memory_range.h`) keeps a bounded range of
+existing memory alive after address translation. KFD uses `from_mapping()`
+to retain bytes in a buffer object's file mapping. VFIO uses it to retain
+bytes in a peer GPU's VRAM mapping. Copies and subviews share ownership and
+access the original bytes. `backing_offset()` measures from the start of the
+underlying storage. `subview()` takes an offset from that same origin and
+requires the child to fit inside its parent. An owner can also supply byte
+operations through `BackingRangeAccess`, as the peer-fabric coherence tests
+do for an existing `GpuMemory`.
+
+Each KFD buffer backing and PCI VRAM store owns a `BackingStoreIdentity`.
+Construction assigns it a nonzero ID. A mapping or subview copies that
+number and its backing offset so cache maintenance can recognize aliases.
 
 **RegisterFile** (`register_file.h`) provides typed register storage with
 indexed read/write access. **VectorReg** (`vector_reg.h`) models a
@@ -323,8 +349,11 @@ priority (highest priority first):
 
 1. `TIMER_CALLBACK` - scheduled timer/tick callback (used by `Clocked`)
 2. `MESSAGE_ARRIVAL` - a message arrived at a port
-3. `SIM_EXIT` - simulation exit sentinel (lowest priority, ensures all real
-   events at `max_ticks` fire before the exit)
+3. `SIM_EXIT` - lowest-priority exit sentinel scheduled at a positive
+   `max_ticks` by single-threaded `run()` or the first `step()`. Queued timers
+   and messages at that tick have priority over the exit. The
+   [partitioned engine](#multi-threaded-path) enforces the limit at its epoch
+   barrier, before processing the epoch at `max_ticks`.
 
 Events with the same timestamp are ordered by type priority, then by
 sequence number for deterministic tie-breaking.
@@ -418,8 +447,8 @@ scheduling events during `startup()`:
 - A `Clocked` component schedules clock-edge events (timing simulation).
 - A `Functional` component self-schedules a timer callback and re-enqueues
   after each `advance()` (untimed simulation within the event loop).
-- If no events are ever scheduled and no primaries are registered, the
-  simulation terminates via quiescence.
+- If no events are scheduled and no primaries are registered, the simulation
+  terminates via quiescence unless it is configured to await the first primary.
 
 ### Single-Threaded Path
 
@@ -432,10 +461,10 @@ structure. When the queue empties:
 3. Run service callbacks
 4. Drain async event buffers
 5. If new events appeared, continue processing
-6. Check termination (quiescence or all primaries done)
-7. If primaries are active, pause the pacing clock and block on `idle_cv_`
-   until an async event or shutdown arrives (with a timed wait when pacing
-   is enabled)
+6. Check the termination conditions in the [primary protocol](#primary-component-protocol)
+7. If the protocol calls for waiting, pause the pacing clock and use
+   `idle_wait_quiescent()` until an async event or shutdown arrives (with a timed
+   wait when pacing is enabled)
 8. After wake, resume the pacing clock and drain async events
 
 ### Multi-Threaded Path
@@ -454,15 +483,17 @@ Phase 4: Arrive at barrier (completion function computes new global_lbts)
 ```
 
 The **barrier completion function** runs exactly once after all threads
-arrive. It computes `global_lbts = min(local_next[i])` across all
-partitions, updates `current_time_`, runs service callbacks periodically,
-and checks termination conditions.
+arrive. It drains buffered async events before advancing simulation time.
+The new `global_lbts` is the minimum of the published partition bounds
+and the resulting event queue heads. The function then updates
+`current_time_` and checks termination conditions.
 
 The barrier provides a consistent global snapshot without per-channel null
 messages or vector clocks.
 
-**Quiescence detection** is trivial: if `global_lbts = TICK_MAX` after
-a barrier, all partitions are idle and the simulation terminates.
+**Quiescence detection**: if `global_lbts = TICK_MAX` after a barrier, all
+partitions are idle. The [primary protocol](#primary-component-protocol)
+determines whether the engine waits or stops.
 
 **Termination after primaries**: when all registered primaries have
 signaled `primary_release()`, the barrier completion function checks
@@ -470,8 +501,12 @@ signaled `primary_release()`, the barrier completion function checks
 drained) before terminating, ensuring in-flight cross-partition messages
 are fully delivered.
 
-**max_ticks**: in multi-threaded mode, checked by the barrier completion
-function when `global_lbts >= max_ticks`.
+In a finite run, once the next event reaches or exceeds `max_ticks`, the engine exits with
+`ExitCause::MAX_TICKS` at `max_ticks` without processing that epoch. If new
+async work arrived during the barrier's drain, it keeps the previous bound
+until the next epoch can account for that work. In the
+single-threaded loop, a callback at that tick can run before the limit sentinel.
+If the partitions become idle before the limit, the primary protocol applies.
 
 ### Wall-Clock Pacing
 
@@ -535,8 +570,9 @@ reporting.
 The simulation reports its termination reason through `ExitStatus`, a
 first-class value type.
 
-- `ExitReason::COMPLETED` - normal completion (all primaries done or
-  max_ticks reached)
+- `ExitReason::COMPLETED` - a successful engine stop; `ExitStatus::cause`
+  distinguishes all primaries done, ordinary quiescence, `max_ticks`, and a
+  finite-run active-primary stall
 - `ExitReason::EXIT_REQUEST` - a component called `request_exit()`
 - `ExitReason::INTERRUPTED` - external interrupt (ctrl-C, watchdog)
 
@@ -564,18 +600,27 @@ engine()->primary_release();
 engine()->primary_retain();
 ```
 
-The simulation ends gracefully when **all** registered primaries have
-called `primary_release()`. This is checked via a unified
-`check_termination()` helper alongside `max_ticks` and quiescence
-detection. The exit reason is `COMPLETED` with a descriptive message
-distinguishing the trigger.
+An unlimited simulation ends gracefully when **all** registered primaries
+have called `primary_release()`. This is checked via a unified
+`check_termination()` helper alongside `max_ticks` and quiescence detection.
+Successful exits use `ExitReason::COMPLETED`; `ExitStatus::cause` distinguishes
+primary completion, ordinary quiescence, tick exhaustion, and a finite-run
+active-primary stall without depending on the diagnostic message.
 
-Primaries also suppress quiescence termination: if any primary is registered
-but has not yet signaled OK, the engine will not exit when the event queue
-is empty. In single-threaded mode, the worker blocks on a condition variable
-until an async event or shutdown arrives. In multi-threaded mode, the
-barrier continues cycling and `check_termination()` defers exit until all
-primaries signal done AND the system is fully quiescent.
+When all partitions are idle, the engine handles primaries as follows:
+
+- With an active primary, an unlimited run waits for an async event or shutdown.
+  A finite run that becomes idle before `max_ticks` returns
+  `ExitCause::ACTIVE_PRIMARY_STALL` at the last processed tick.
+- With `await_primaries` set and no primary registered yet, both finite and
+  unlimited runs wait for an async event or shutdown. A finite run keeps its
+  tick budget while waiting.
+- With all registered primaries released, the engine returns
+  `ExitCause::ALL_PRIMARIES_COMPLETED` once pending work is drained. If no primary
+  ever registered and `await_primaries` is clear, it returns
+  `ExitCause::QUIESCENCE`.
+
+Reaching the tick limit returns `ExitCause::MAX_TICKS`.
 
 This complements `request_exit()`: primaries are the cooperative
 termination path (consensus); `request_exit()` is the unilateral force
@@ -589,11 +634,12 @@ partition's queue safely. Events are buffered in a per-partition
 event queue at the next safe point:
 
 - In `worker_loop` (single-threaded): after the queue empties
-- In `worker_loop` (multi-threaded): at Phase 1 of each barrier epoch
+- In `worker_loop` (multi-threaded): at Phase 1 of each epoch and in the barrier completion function
 - In `step()`: at the start of each call, before processing
 
-In multi-threaded mode, async event timestamps are floored at the global
-LBTS to ensure they are not placed before the already-committed safe time.
+In multi-threaded mode, async event timestamps are floored at the last
+committed simulation tick or the receiving partition's current tick,
+whichever is later. This floor still applies when all partitions are idle.
 
 `schedule_event_now()` is the preferred API for external stimulus. It
 translates the current wall time to a simulation tick (via
@@ -607,8 +653,10 @@ For GUI, debugger, or test harness use. Single-threaded only. On the first
 call, starts all components (initialization happens in `create()`). Each
 subsequent call drains async events and advances to the next event time,
 processing all events at that timestamp. Ticks without scheduled events
-are skipped. Returns true if the simulation can continue. If the queue is
-empty but primaries are registered, returns true so the caller can poll.
+are skipped. Returns true if the simulation can continue. When idle, `step()`
+uses the same primary protocol and returns true in the waiting cases so the
+caller can poll. It returns false when the engine stops. Inspect
+`last_exit().cause` to distinguish the outcomes.
 
 ---
 
@@ -661,3 +709,28 @@ destructor if the engine is still built.
 [7] G. Karypis and V. Kumar, "A Fast and High Quality Multilevel Scheme for
     Partitioning Irregular Graphs," *SIAM Journal on Scientific Computing*,
     vol. 20, no. 1, pp. 359-392, 1998.
+
+## Peer memory transfers
+
+The rocjitsu `PeerMemoryFabric` component models a routed request and reply.
+Each router uses Simdojo's typed ports for `PeerMemoryMessage`. The fabric
+chooses the route, and each link determines when the message reaches the
+next router.
+
+KFD retains bytes in a buffer object's shared file mapping. VFIO resolves a
+peer BAR grant and retains a mapping of the owning GPU's VRAM file. Both put
+the resulting `RetainedMemoryRange` and the owner GPU ID on the request.
+
+For example, two GPU virtual addresses can map the same four bytes of an
+IPC-exported buffer. Both views carry the same numeric backing ID and file
+offset. When a cacheable KFD read samples those bytes, the requester GPU's
+`DeviceCacheCoherence` registers a `PendingCacheFill` for the reply. A write
+through either alias invalidates pending fills for the same backing line.
+The load still returns its sampled bytes. A write to a different line leaves
+the fill eligible. The CU can install the bytes once, after it revalidates the
+mapping and acquires the requester cache lock. Ordinary DMA and UC VFIO reads
+return their bytes directly.
+
+A queued write also retains its original mapping. If the requester unmaps
+and reuses the address before the target admits the write, the grant and VM
+checks reject the old request.

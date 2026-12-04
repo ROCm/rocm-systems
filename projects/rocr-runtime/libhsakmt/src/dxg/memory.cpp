@@ -69,6 +69,15 @@ struct Allocation {
 
 static std::map<const void *, Allocation>* allocation_map_ = new std::map<const void *, Allocation>();
 static std::mutex* allocation_map_lock_ = new std::mutex();
+
+// A userptr map request inside an existing userptr allocation reuses that mapping and takes a
+// reference on it. Record which allocation, so the matching unmap releases exactly that one.
+struct UserptrReuse {
+  wsl::thunk::GpuMemoryHandle handle;  // allocation the reference was taken on
+  const void* cpu_key;                 // its allocation_map_ key
+};
+static std::multimap<const void *, UserptrReuse>* userptr_reuse_map_ =
+    new std::multimap<const void *, UserptrReuse>();
 static rocr::SimpleHeap<BlockAllocator>* fragment_allocator_ = new rocr::SimpleHeap<BlockAllocator>();
 
 // ================================================================================================
@@ -95,6 +104,8 @@ void clear_allocation_map(void) {
   std::lock_guard<std::mutex> lock(*allocation_map_lock_);
   delete allocation_map_;
   allocation_map_ = new std::map<const void *, Allocation>();
+  delete userptr_reuse_map_;
+  userptr_reuse_map_ = new std::multimap<const void *, UserptrReuse>();
 }
 
 // ================================================================================================
@@ -635,6 +646,14 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtExportDMABufHandle(void *MemoryAddress,
 
 static HSAKMT_STATUS map_to_nodes(wsl::thunk::GpuMemory* mem, HSAuint64 count,
                                   HSAuint32* nodes) {
+  // Peer views only support system and user memory; keep VRAM on its owner.
+  if (!mem->IsSystem() && !mem->IsUserMemory())
+    return HSAKMT_STATUS_SUCCESS;
+  wsl::thunk::GpuMemoryDescFlags flags;
+  flags.reserved = mem->Flags();
+  if (flags.is_imported_vram_vmem || flags.is_imported_vram_ipc)
+    return HSAKMT_STATUS_SUCCESS;
+
   std::vector<wsl::thunk::GpuMemory*> added;
 
   for (HSAuint64 i = 0; i < count; ++i) {
@@ -925,15 +944,23 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMapMemoryToGPUNodes(
       }
     }
 
-    // Reuse the user-pointer mapping already registered for this address.
+    // Reuse the user-pointer mapping already registered for this address. Only the host-address
+    // entry (user_data set) describes a host range; the GPU-address entry must not match here.
     auto *allocation = FindAllocation(MemoryAddress, aligned_size);
-    if (allocation != nullptr && allocation->userptr) {
+    if (allocation != nullptr && allocation->userptr && allocation->user_data != nullptr) {
       auto* mapped = wsl::thunk::GpuMemory::Convert(allocation->handle);
       *AlternateVAGPU = (uintptr_t)allocation->gpu_addr +
           ((uintptr_t)MemoryAddress - (uintptr_t)allocation->cpu_addr);
       auto status = map_to_nodes(mapped, NumberOfNodes, NodeArray);
-      if (status == HSAKMT_STATUS_SUCCESS)
+      if (status == HSAKMT_STATUS_SUCCESS) {
         mapped->IncMappingCount();
+        // The allocation's own address is a key in allocation_map_; any other address is not,
+        // so remember the owner for the matching unmap.
+        if (MemoryAddress != allocation->user_data) {
+          userptr_reuse_map_->emplace(MemoryAddress,
+                                      UserptrReuse{allocation->handle, allocation->user_data});
+        }
+      }
       return status;
     }
   }
@@ -1002,6 +1029,27 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
   wsl::thunk::GpuMemory *gpu_mem = nullptr;
   {
     std::lock_guard<std::mutex> gard(*allocation_map_lock_);
+
+    // Unmap of a request that reused an enclosing userptr allocation: drop the reference on the
+    // allocation recorded at map time. Otherwise the mapping leaks and keeps stale pinned pages.
+    auto reuse = userptr_reuse_map_->find(MemoryAddress);
+    if (reuse != userptr_reuse_map_->end()) {
+      UserptrReuse owner = reuse->second;
+      gpu_mem = wsl::thunk::GpuMemory::Convert(owner.handle);
+      if (gpu_mem->IsQueueReferenced())
+        return HSAKMT_STATUS_ERROR;
+      userptr_reuse_map_->erase(reuse);
+      if (gpu_mem->DecMappingCount() == 0) {
+        auto gpu_it = allocation_map_->find((void*)gpu_mem->GpuAddress());
+        if (gpu_it != allocation_map_->end() && gpu_it->second.handle == owner.handle)
+          allocation_map_->erase(gpu_it);
+        auto cpu_it = allocation_map_->find(owner.cpu_key);
+        if (cpu_it != allocation_map_->end() && cpu_it->second.handle == owner.handle)
+          allocation_map_->erase(cpu_it);
+        delete gpu_mem;
+      }
+      return HSAKMT_STATUS_SUCCESS;
+    }
 
     auto it = allocation_map_->find(MemoryAddress);
     if (it == allocation_map_->end()) {
@@ -1330,6 +1378,11 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryVaUnmap(HsaMemoryObjectHandle Handle,
     view = gpu_mem->ViewOn(target, false, nullptr);
     if (view == nullptr)
       return HSAKMT_STATUS_SUCCESS;
+    // Drop the peer so a later VaMap rebuilds it instead of seeing a stale address.
+    if (view->Owner() && offset == 0 && addr == view->GpuAddress() && size >= view->ClientSize()) {
+      view->Owner()->DropPeer(view);
+      return HSAKMT_STATUS_SUCCESS;
+    }
   }
 
   auto code = view->UnmapGpuVirtualAddress(static_cast<gpusize>(addr), size, offset);

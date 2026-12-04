@@ -810,10 +810,10 @@ __global__ void kernelFlushRacingCoop(TemplateHarness* h, uint64_t* dirty, int* 
     return;
   }
   secondSawDirty[0] =
-      (__hip_atomic_load(dirty, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT) & 1ULL) != 0 ? 1 : 0;
+      (__scoped_atomic_load_n(dirty, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) & 1ULL) != 0 ? 1 : 0;
   ncclGinApi_Flush<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(ginCtx, ncclCoopThread{}, false, nullptr,
                                                          cuda::memory_order_seq_cst, nullptr);
-  __hip_atomic_store(&sdma_anvil::g_sdmaStubReleaseQuiet, 1, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+  __scoped_atomic_store_n(&sdma_anvil::g_sdmaStubReleaseQuiet, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
 }
 
 static unsigned long long readInQuiet() {
@@ -1497,7 +1497,7 @@ __global__ void kernelSdmaIsOss7(int* out) {
   out[0] = SDMA_IS_OSS7;
 }
 
-// Fused SDMA signals compile only where SDMA_IS_OSS7 (gfx950); elsewhere useSdmaFusedSignal is always false.
+// Fused SDMA signals compile only where SDMA_IS_OSS7 (gfx1250); elsewhere useSdmaFusedSignal is always false.
 static bool sdmaIsOss7() {
   DeviceBuffer<int> d_oss7(1);
   d_oss7.zero();
@@ -1560,7 +1560,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentSplitsAtSegCap) {
 
 TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentFusedSignalsLastSegment) {
   if (!sdmaIsOss7()) {
-    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx950)";
+    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
   }
   checkMultiSegmentSplit(/*fused=*/true);
   // Fusion needs SignalInc and no counter: a counter or a SignalAdd keeps one segment unfused (put, then quiet).
@@ -1597,7 +1597,7 @@ TEST_F(GinAnvilSdmaTemplateTest, PutValue_SdmaPathSignalQuietsOnlyOnHit) {
 // Fused SDMA-path PutValue issues one putSignal to the remote signal and skips the fence, quiet and signalPeer.
 TEST_F(GinAnvilSdmaTemplateTest, PutValue_SdmaFusedSignalSkipsSignalPeer) {
   if (!sdmaIsOss7()) {
-    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx950)";
+    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
   }
   constexpr uint64_t kVal = 0x5A5A5A5A5A5A5A5AULL;
   SdmaSignalEnv env(/*threshold=*/0, /*mapDst=*/true, /*remoteSignalAddrs=*/true);
@@ -1893,7 +1893,7 @@ TEST_F(GinAnvilSdmaTemplateTest, ResetSignal_VaClearsWindowCell) {
 // one quiets the peer's queues and fences first, then still fuses, so the put
 // it carries is never waited on. The stub putSignal does not bump the cell, so
 // cells left at 0 show signalPeer did not run. useSdmaFusedSignal compiles to
-// false off gfx950, where these cases would pass without reaching the fused path.
+// false off gfx1250, where these cases would pass without reaching the fused path.
 static void checkFusedSignal(bool va, bool putValue, bool strong) {
   SCOPED_TRACE(::testing::Message() << "va=" << va << " putValue=" << putValue << " strong=" << strong);
   StrongSignalFixture f(0);
@@ -1934,7 +1934,7 @@ static void checkFusedSignal(bool va, bool putValue, bool strong) {
 
 TEST_F(GinAnvilSdmaTemplateTest, FusedSdmaSignal_StrongQuietsPeerQueuesFirst) {
   if (!sdmaIsOss7()) {
-    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx950)";
+    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
   }
   for (const bool va : {false, true}) {
     for (const bool putValue : {false, true}) {
@@ -1945,7 +1945,7 @@ TEST_F(GinAnvilSdmaTemplateTest, FusedSdmaSignal_StrongQuietsPeerQueuesFirst) {
 
 TEST_F(GinAnvilSdmaTemplateTest, FusedSdmaSignal_WeakIssuesOnlyPutSignal) {
   if (!sdmaIsOss7()) {
-    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx950)";
+    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
   }
   for (const bool va : {false, true}) {
     for (const bool putValue : {false, true}) {
@@ -2107,6 +2107,59 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushTimeout_PartlyDrainedPeerStaysDirty) {
   EXPECT_EQ(d_result.download(), ncclTimeout);
   EXPECT_EQ(env.dirty.download(), peer1Bits);
   EXPECT_EQ(env.polls(2), 1ULL);
+}
+
+// H38: the Anvil-SDMA backend has no SQ lock to elide, so it must IGNORE the
+// resource-sharing hint -- passing GPU / CTA / THREAD must all behave identically.
+// Mirrors H4 (IPC data-land) parametrized over the mode to prove the hint is a
+// harmless no-op on a backend that does not act on it.
+__global__ void kernelPutDataMode(TemplateHarness* h, size_t bytes, uint8_t mode) {
+  if (threadIdx.x != 0) return;
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = 2;
+  ginCtx.resourceSharingMode = mode;
+  ncclGinSignalDescriptor sig{};
+  sig.type = NCCL_GIN_SIGNAL_TYPE_NONE;
+  ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
+      ginCtx, ncclCoopThread{}, 1, true, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), 0,
+      reinterpret_cast<ncclGinWindow_t>(&h->srcMh), 0, bytes, sig, ncclGinSignalInc, 0, false, 0,
+      false, nullptr, cuda::thread_scope_system, cuda::thread_scope_system);
+}
+
+// Self-contained (does its own device sync, so it is not tied to the fixture's
+// syncAndCheck member): launch a mode-tagged put and assert the data lands.
+static auto expectSdmaModeDataLands = [](uint8_t mode) {
+  constexpr int kN = 64;
+  std::vector<uint8_t> pat(kN);
+  for (int i = 0; i < kN; ++i) pat[static_cast<size_t>(i)] = static_cast<uint8_t>(0xC0 + i);
+  DeviceBuffer<uint8_t> d_src(static_cast<size_t>(kN));
+  DeviceBuffer<uint8_t> d_dst(static_cast<size_t>(kN));
+  d_src.copyFrom(pat);
+  d_dst.zero();
+  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
+  DeviceBuffer<TemplateHarness> d_h(1);
+  TemplateHarness host{};
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 0);
+  kernelPutDataMode<<<1, 1>>>(d_h.ptr, static_cast<size_t>(kN), mode);
+  ASSERT_EQ(hipGetLastError(), hipSuccess);
+  ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+  auto got = d_dst.copyTo();
+  for (int i = 0; i < kN; ++i) EXPECT_EQ(got[static_cast<size_t>(i)], pat[static_cast<size_t>(i)]);
+};
+
+TEST_F(GinAnvilSdmaTemplateTest, Put_GpuModeIgnoredDataLands) {
+  expectSdmaModeDataLands(NCCL_GIN_RESOURCE_SHARING_GPU);
+}
+
+TEST_F(GinAnvilSdmaTemplateTest, Put_CtaModeIgnoredDataLands) {
+  expectSdmaModeDataLands(NCCL_GIN_RESOURCE_SHARING_CTA);
+}
+
+TEST_F(GinAnvilSdmaTemplateTest, Put_ThreadModeIgnoredDataLands) {
+  expectSdmaModeDataLands(NCCL_GIN_RESOURCE_SHARING_THREAD);
 }
 
 #endif  // NCCL_GIN_ANVIL_SDMA_ENABLE

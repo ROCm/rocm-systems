@@ -57,7 +57,10 @@
 #include "suites/functional/memory_atomics.h"
 #include "suites/functional/memory_allocation.h"
 #include "suites/functional/memory_fragment.h"
+#include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
+#include "suites/functional/memory_copy_engine.h"
+#include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/virtual_memory.h"
 #include "suites/functional/loader_reserved_address.h"
@@ -72,8 +75,10 @@
 #include "suites/performance/memory_async_copy_on_engine.h"
 #include "suites/performance/enqueueLatency.h"
 #include "suites/performance/agent_preload.h"
+#include "suites/performance/signal_hint_cost.h"
 #include "suites/negative/memory_allocate_negative_tests.h"
 #include "suites/negative/queue_validation.h"
+#include "suites/negative/signal_exhaustion_error_handler.h"
 #include "suites/stress/memory_concurrent_tests.h"
 #include "suites/stress/queue_write_index_concurrent_tests.h"
 #include "suites/test_common/test_case_template.h"
@@ -87,6 +92,7 @@
 #include "suites/functional/signal_concurrent.h"
 #include "suites/functional/signal_allocation_validation.h"
 #include "suites/functional/signal_wait_multi.h"
+#include "suites/functional/signal_yielding_poll.h"
 #include "suites/functional/metadata_prefetch.h"
 #include "suites/functional/aql_barrier_bit.h"
 #include "suites/functional/signal_kernel.h"
@@ -97,6 +103,7 @@
 #include "suites/functional/gpu_discovery_deprecated.h"
 #include "suites/functional/gl2_cache_test.h"
 #include "suites/functional/signal_batch_test.h"
+#include "suites/functional/signal_hints.h"
 #include "amd_smi/amdsmi.h"
 #include "common/common.h"
 #include "suites/functional/counted_queues.h"
@@ -212,6 +219,14 @@ TEST(rocrtstFunc, MemoryAllocateContiguousTest) {
   RunCustomTestEpilog(&ma);
 }
 
+TEST(rocrtstFunc, MemoryFill_Long_Dependency_Copy) {
+  MemoryFill mf;
+
+  if (!RunCustomTestProlog(&mf)) return;
+  mf.LongDependencyCopyTest();
+  RunCustomTestEpilog(&mf);
+}
+
 TEST(rocrtstFunc, MemoryFillTest) {
   MemoryFill mf;
   if (!RunCustomTestProlog(&mf)) return;
@@ -302,6 +317,41 @@ TEST(rocrtstFunc, Signal_Wait_All_Satisfying_Values) {
   RunCustomTestEpilog(&swm);
 }
 
+TEST(rocrtstFunc, Signal_Yielding_Poll_Long_Wait_Yields_Cpu) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestLongWaitYieldsCpu();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Nap_Honors_Timeout) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestNapHonorsTimeout();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Completion_During_Nap) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestCompletionDuringNap();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Active_Hint_Widens_Hot_Window) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestActiveHintWidensHotWindow();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Busy_Wait_Default_Keeps_Spinning) {
+  SignalYieldingPollTest syp(false);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestDefaultKeepsSpinning();
+  RunCustomTestEpilog(&syp);
+}
+
 /* Temporary: Disable CU Masking until it is fixed */
 TEST(rocrtstFunc, DISABLED_CU_Masking) {
   CU_Masking sd;
@@ -363,6 +413,77 @@ TEST(rocrtstFunc, Memory_Max_Mem) {
     RunCustomTestEpilog(&mt);
 }
 
+TEST(rocrtstFunc, Memory_Pointer_Info_UserData) {
+    MemoryTest mt;
+
+    if (!RunCustomTestProlog(&mt)) return;
+    mt.PointerInfoUserDataTest();
+    RunCustomTestEpilog(&mt);
+}
+
+TEST(rocrtstFunc, MemoryCopyEngine_Basic) {
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.CopyOnEngineTest();
+    RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, MemoryCopyEngine_Negative) {
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.CopyOnEngineNegativeTest();
+    RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, MemoryCopyEngine_Profiling) {
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.AsyncCopyProfilingTest();
+    RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, MemoryCopyEngine_Peer) {
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.PeerCopyTest();
+    RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.DynamicScratchGrowthTest();
+    RunCustomTestEpilog(&sm);
+}
+
+TEST(rocrtstFunc, Scratch_Full_Device_And_Small_Grid_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.ScratchFullDeviceAndSmallGridTest();
+    RunCustomTestEpilog(&sm);
+}
+
+TEST(rocrtstFunc, Scratch_Queue_Create_Hint_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.QueueCreateScratchHintTest();
+    RunCustomTestEpilog(&sm);
+}
+
+TEST(rocrtstFunc, Scratch_Multi_Queue_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.MultiQueueScratchTest();
+    RunCustomTestEpilog(&sm);
+}
+
+TEST(rocrtstFunc, Scratch_Async_Limit_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.AsyncScratchLimitTest();
+    RunCustomTestEpilog(&sm);
+}
+
 TEST(rocrtstFunc, Memory_Available) {
     if (rocrtst::SkipOnWsl("MEMORY_AVAIL uses WDDM adapter-wide dynamic accounting on WSL/DXG")) return;
     MemoryTest mt;
@@ -386,6 +507,13 @@ TEST(rocrtstFunc, Heap_Reservation) {
     if (!RunCustomTestProlog(&hr)) return;
     hr.HeapReservationSurvivesConstrainedAddressSpace();
     RunCustomTestEpilog(&hr);
+}
+
+TEST(rocrtstFunc, TimeStamp_ConvertTickToSystemDomain) {
+  TimeStamp ts;
+  if (!RunCustomTestProlog(&ts)) return;
+  ts.ConvertTickToSystemDomainTest();
+  RunCustomTestEpilog(&ts);
 }
 
 TEST(rocrtstFunc, BarrierPkt_TimeStamp) {
@@ -553,6 +681,27 @@ TEST(rocrtstFunc, Signal_Handle_Hints) {
     RunCustomTestEpilog(&batch_test);
 }
 
+TEST(rocrtstFunc, Signal_Hints_Value_Binary) {
+    SignalHintsTest hints_test;
+    if (!RunCustomTestProlog(&hints_test)) return;
+    hints_test.ValueBinary();
+    RunCustomTestEpilog(&hints_test);
+}
+
+TEST(rocrtstFunc, Signal_Hints_Timestamps) {
+    SignalHintsTest hints_test;
+    if (!RunCustomTestProlog(&hints_test)) return;
+    hints_test.Timestamps();
+    RunCustomTestEpilog(&hints_test);
+}
+
+TEST(rocrtstFunc, Signal_Hints_Interrupts) {
+    SignalHintsTest hints_test;
+    if (!RunCustomTestProlog(&hints_test)) return;
+    hints_test.Interrupts();
+    RunCustomTestEpilog(&hints_test);
+}
+
 TEST(rocrtstFunc, Memory_Atomic_Add_Test) {
     MemoryAtomic ma(ADD);
     if (!RunCustomTestProlog(&ma)) return;
@@ -642,6 +791,27 @@ TEST(rocrtstFunc, Memory_Fragment_Coherence_Test) {
     if (!RunCustomTestProlog(&mf)) return;
     mf.FragmentCoherenceTest();
     RunCustomTestEpilog(&mf);
+}
+
+TEST(rocrtstFunc, Memory_Fragment_Device_Kernarg_Test) {
+  MemoryFragment mf;
+  if (!RunCustomTestProlog(&mf)) return;
+  mf.FragmentDeviceKernargTest();
+  RunCustomTestEpilog(&mf);
+}
+
+TEST(rocrtstFunc, Device_Mem_No_Host_Access_Default_Test) {
+    DeviceMemNoHostAccess dm(false);
+    if (!RunCustomTestProlog(&dm)) return;
+    dm.CpuAccessTest();
+    RunCustomTestEpilog(&dm);
+}
+
+TEST(rocrtstFunc, Device_Mem_No_Host_Access_Enabled_Test) {
+    DeviceMemNoHostAccess dm(true);
+    if (!RunCustomTestProlog(&dm)) return;
+    dm.CpuAccessTest();
+    RunCustomTestEpilog(&dm);
 }
 
 TEST(rocrtstFunc, DISABLED_DebugBasicTests) {
@@ -739,6 +909,9 @@ TEST(rocrtstFunc, AgentPropertiesTests) {
     if (!RunCustomTestProlog(&propTest)) return;
     propTest.QueryAgentUUID();
     propTest.QueryAgentClockCounters();
+    propTest.QueryGpuShaderEngineTopology();
+    propTest.QuerySystemInfo();
+    propTest.QueryGpuAgentInfo();
     RunCustomTestEpilog(&propTest);
 }
 
@@ -992,6 +1165,20 @@ TEST(rocrtstFunc, Queue_Create_Invalid_Args_Test) {
   RunCustomTestEpilog(&qt);
 }
 
+TEST(rocrtstFunc, Queue_Create_Aql_Info_Test) {
+  QueueCreateTest qt;
+  if (!RunCustomTestProlog(&qt)) return;
+  qt.AqlQueueInfoTest();
+  RunCustomTestEpilog(&qt);
+}
+
+TEST(rocrtstFunc, Queue_Create_Aql_Priority_CuMask_Test) {
+  QueueCreateTest qt;
+  if (!RunCustomTestProlog(&qt)) return;
+  qt.AqlQueuePriorityAndCuMaskTest();
+  RunCustomTestEpilog(&qt);
+}
+
 #ifdef HSA_ENABLE_AMDCUID_SUPPORT
 TEST(rocrtstFunc, Cuid_GPU_Validation_Test) {
   CuidTest ct;
@@ -1047,6 +1234,13 @@ TEST(rocrtstNeg, DISABLED_Queue_Validation_InvalidWorkGroupSize) {
     if (!RunCustomTestProlog(&qv)) return;
     qv.QueueValidationForInvalidWorkGroupSize();
     RunCustomTestEpilog(&qv);
+}
+
+TEST(rocrtstNeg, System_Error_Handler_Signal_Exhaustion) {
+    SignalExhaustionErrorHandlerTest st;
+    if (!RunCustomTestProlog(&st)) return;
+    st.TestSystemErrorHandlerAfterSignalExhaustion();
+    RunCustomTestEpilog(&st);
 }
 
 TEST(rocrtstStress, Memory_Concurrent_Allocate_Test) {
@@ -1145,6 +1339,11 @@ TEST(rocrtstPerf, AQL_Dispatch_Time_Multi_Interrupt) {
 TEST(rocrtstPerf, Agent_Preload_Latency) {
   AgentPreloadTest apt;
   RunGenericTest(&apt);
+}
+
+TEST(rocrtstPerf, Signal_Hint_Cost) {
+  SignalHintCost hint_cost;
+  RunGenericTest(&hint_cost);
 }
 
 

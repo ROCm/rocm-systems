@@ -3,12 +3,15 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "context.h"
 #include "hipfile.h"
 #include "hipfile-test.h"
 #include "hipfile-warnings.h"
 #include "mhip.h"
 #include "mmountinfo.h"
+#include "mstate.h"
 #include "msys.h"
+#include "state.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -46,6 +49,38 @@ TEST_F(HipFileDriverAdmin, OpenClose)
     }
 
     ASSERT_EQ(hipFileUseCount(), 0);
+}
+
+// Ensure that closing the driver when it isn't open fails and leaves the
+// reference count at zero
+TEST_F(HipFileDriverAdmin, CloseWithoutOpen)
+{
+    ASSERT_EQ(hipFileUseCount(), 0);
+    ASSERT_EQ(hipFileDriverClose(), HipFileOpError(hipFileDriverNotInitialized));
+    ASSERT_EQ(hipFileUseCount(), 0);
+}
+
+// Ensure that decrementing a reference count of zero throws, rather than
+// tearing down the driver state again
+TEST_F(HipFileDriverAdmin, DecrRefCountAtZeroThrows)
+{
+    ASSERT_EQ(hipFileUseCount(), 0);
+    ASSERT_THROW(Context<DriverState>::get()->decrRefCount(), DriverNotInitialized);
+    ASSERT_EQ(hipFileUseCount(), 0);
+}
+
+// Ensure that hipFileDriverClose() checks the reference count when it
+// decrements it, not beforehand. The mock reports a count of one, as a
+// thread sees just before another thread closes the last reference, while
+// the count that it decrements is already zero.
+TEST_F(HipFileDriverAdmin, CloseChecksCountWhenDecrementing)
+{
+    StrictMock<MDriverState> mds;
+
+    EXPECT_CALL(mds, getRefCount).WillRepeatedly(Return(1));
+    EXPECT_CALL(mds, decrRefCount).WillOnce([&mds] { mds.DriverState::decrRefCount(); });
+
+    ASSERT_EQ(hipFileDriverClose(), HipFileOpError(hipFileDriverNotInitialized));
 }
 
 // Ensure hipFileHandleRegister() initializes the driver

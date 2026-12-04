@@ -118,6 +118,20 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
   // So this calculates how many blocks we can fit.
   const int aligned_input_size = amd::alignUp(inputBlockSize, wrkGrpInfo->wavefrontSize_);
   *maxBlocksPerCU = alu_limited_threads / aligned_input_size;
+  // Cap by physical wavefront-slot limit.  Compute per physical CU first
+  // (using the base simdPerCU, not the WGP-doubled value) to avoid the
+  // rounding error where floor(2N/W) > 2*floor(N/W).  Then scale to the
+  // kernel's scheduling unit (WGP or CU).
+  const uint32_t waves_per_block = aligned_input_size / wrkGrpInfo->wavefrontSize_;
+  const size_t phys_simds = device.isa().simdPerCU();  // per physical CU, not WGP-doubled
+  const size_t phys_occ = phys_simds * std::min(MaxWavesPerSimd, GprWaves);
+  int wave_slot_limit_per_cu = waves_per_block > 0
+      ? static_cast<int>(phys_occ / waves_per_block) : INT_MAX;
+  // Scale to WGP if the kernel uses WGP mode (2 physical CUs per scheduling unit)
+  if (wrkGrpInfo->isWGPMode_) {
+    wave_slot_limit_per_cu *= 2;
+  }
+  *maxBlocksPerCU = std::min(*maxBlocksPerCU, wave_slot_limit_per_cu);
   // Unless those blocks are further constrained by LDS size.
   *maxBlocksPerCU = std::min(*maxBlocksPerCU, lds_occupancy_wgs);
 
@@ -130,8 +144,20 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
 
   // Return optimal block size: min of ALU limit and requested size
   *bestBlockSize = std::min(alu_limited_threads, aligned_input_size);
-  // Calculate blocks per CU for full occupancy
-  const int bestBlocksPerCU = alu_limited_threads / (*bestBlockSize);
+  // Calculate blocks per CU for full occupancy, capped by wavefront-slot and LDS limits.
+  // Use waves derived from bestBlockSize (not aligned_input_size) so the cap
+  // matches the block size that numBlocksPerGrid is computed for.
+  int bestBlocksPerCU = alu_limited_threads / (*bestBlockSize);
+  // Same physical-CU rounding as maxBlocksPerCU to keep occupancy consistent.
+  const uint32_t best_waves =
+      (*bestBlockSize + wrkGrpInfo->wavefrontSize_ - 1) / wrkGrpInfo->wavefrontSize_;
+  if (best_waves > 0) {
+    int best_wave_limit = static_cast<int>(phys_occ / best_waves);
+    if (wrkGrpInfo->isWGPMode_) best_wave_limit *= 2;
+    if (best_wave_limit > 0) {
+      bestBlocksPerCU = std::min(bestBlocksPerCU, best_wave_limit);
+    }
+  }
   const uint32_t maxCUs = (wrkGrpInfo->isWGPMode_ != device.settings().enableWgpMode_)
       ? (wrkGrpInfo->isWGPMode_
           ? device.info().maxComputeUnits_ / 2
@@ -157,7 +183,6 @@ struct __CudaFatBinaryWrapper {
 };
 
 // Forward declarations
-hipError_t ihipMallocManaged(void** ptr, size_t size, size_t align = 0, bool use_host_ptr = 0);
 hipError_t ihipModuleLaunchKernel(hipFunction_t f, amd::LaunchParams& launch_params,
                                   hipStream_t hStream, void** kernelParams, void** extra,
                                   hipEvent_t startEvent, hipEvent_t stopEvent,
@@ -166,21 +191,6 @@ hipError_t ihipModuleLaunchKernel(hipFunction_t f, amd::LaunchParams& launch_par
                                   uint64_t prevGridSum = 0, uint64_t allGridSum = 0,
                                   uint32_t firstDevice = 0,
                                   const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr);
-
-// ================================================================================================
-static bool isCompatibleCodeObject(const std::string& codeobj_target_id, const char* device_name) {
-  // Workaround for device name mismatch.
-  // Device name may contain feature strings delimited by '+', e.g.
-  // gfx900+xnack. Currently HIP-Clang does not include feature strings
-  // in code object target id in fat binary. Therefore drop the feature
-  // strings from device name before comparing it with code object target id.
-  const char* feature_loc = std::strchr(device_name, '+');
-  if (feature_loc == nullptr) {
-    return codeobj_target_id == device_name;
-  }
-  return codeobj_target_id.compare(0, std::string::npos, device_name,
-                                    feature_loc - device_name) == 0;
-}
 
 // ================================================================================================
 void** __hipRegisterFatBinary(const void* data) {
@@ -255,7 +265,7 @@ void __hipRegisterVar(void** modules,       // The device modules containing cod
                       int global) {         // Unknown, always 0
   auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Variable,
-                                   size, 0, 0, fat_binary_modules);
+                                   size, fat_binary_modules);
   hipError_t err = PlatformState::Instance().StatCO().RegisterGlobalVar(var, var_ptr);
   guarantee((err == hipSuccess), "Cannot register Static Global Var, error:%d", err);
 }
@@ -269,7 +279,7 @@ void __hipRegisterSurface(
     int type, int ext) {
   auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Surface,
-                                   sizeof(surfaceReference), 0, 0, fat_binary_modules);
+                                   sizeof(surfaceReference), fat_binary_modules);
   hipError_t err = PlatformState::Instance().StatCO().RegisterGlobalVar(var, var_ptr);
   guarantee((err == hipSuccess), "Cannot register Static Glbal Var, err:%d", err);
 }
@@ -293,17 +303,16 @@ void __hipRegisterManagedVar(
 
   hip::Var* var_ptr = new hip::Var(std::string(name), hip::Var::DeviceVarKind::DVK_Managed, pointer,
                                    size, align, reinterpret_cast<hip::FatBinaryInfo**>(hipModule));
-  hipError_t status = PlatformState::Instance().StatCO().RegisterManagedVar(var_ptr);
-  guarantee(status == hipSuccess, "Cannot register Static Managed Var, error: %d", status);
 
   if (enable_deferred_loading) {
-    // Allocate temporary var on host and initialize
     *pointer = amd::Os::reserveMemory(0, size, align, amd::Os::MEM_PROT_RW);
+    guarantee(*pointer != nullptr, "Cannot reserve host memory for Static Managed Var");
     ::memcpy(*pointer, init_value, size);
   } else {
     HIP_INIT_VOID();
-    status = ihipMallocManaged(pointer, size, align, 0);
-    var_ptr->SetAllocFlag(true);
+    hipError_t status = ihipMallocManaged(pointer, size, align, /*use_host_ptr=*/false,
+                                         ManagedMemOwner::kModuleVariable);
+    var_ptr->SetManagedVarMapped(true);
     if (status == hipSuccess) {
       hip::Stream* stream = hip::getNullStream();
       if (stream != nullptr) {
@@ -316,6 +325,9 @@ void __hipRegisterManagedVar(
       guarantee(false, "Error during allocation of managed memory!, error: %d", status);
     }
   }
+
+  hipError_t status = PlatformState::Instance().StatCO().RegisterManagedVar(var_ptr);
+  guarantee(status == hipSuccess, "Cannot register Static Managed Var, error: %d", status);
 }
 
 // ================================================================================================
@@ -327,7 +339,7 @@ void __hipRegisterTexture(
     int type, int norm, int ext) {
   auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Texture,
-                                   sizeof(textureReference), 0, 0, fat_binary_modules);
+                                   sizeof(textureReference), fat_binary_modules);
   hipError_t err = PlatformState::Instance().StatCO().RegisterGlobalVar(var, var_ptr);
   guarantee((err == hipSuccess), "Cannot register Static Global Var, status: %d", err);
 }
@@ -512,7 +524,7 @@ hipError_t hipOccupancyAvailableDynamicSMemPerBlock(size_t* dynamicSmemSize, con
     HIP_RETURN(hipErrorInvalidHandle);
   }
 
-  hipDeviceProp_t prop = {0};
+  hipDeviceProp_t prop = {};
   HIP_RETURN_ONFAIL(ihipGetDeviceProperties(&prop, dev_id));
 
   if (blockSize > prop.maxThreadsPerMultiProcessor) {
@@ -555,7 +567,7 @@ namespace hip_impl {
 static hipError_t clusterDimensions(dim3& dimensions, const hipLaunchConfig_t& launchConfig,
                                     const device::Kernel::WorkGroupInfo& wrkGrpInfo,
                                     const amd::device::Info& deviceInfo) {
-  int numAttr = 0;
+  unsigned int numAttr = 0;
   const size_t* infoClusterSize = wrkGrpInfo.clusterSize_;
 
   dimensions = {std::numeric_limits<uint32_t>::max(), std::numeric_limits<uint32_t>::max(),
@@ -953,7 +965,6 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
                                          const hipLaunchConfig_t* config) {
   HIP_INIT_API(hipOccupancyMaxActiveClusters, numClusters, f, config);
   dim3 clusterDim;
-  dim3 gridDim;
   int totalClusterSize;
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   hipFunction_t func;
@@ -1019,16 +1030,20 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
 }
 
 // ================================================================================================
-void PlatformState::Init() {
+hipError_t PlatformState::Init() {
   std::scoped_lock lock(lock_);
   if (initialized_ || g_devices.empty()) {
-    return;
+    return hipSuccess;
   }
-  initialized_ = true;
   statCO_.ResizeForDevices(g_devices.size());
+
   amd::RuntimeTearDown::RegisterTearDownCallback("PlatformState static fatbin cleanup", [this]() {
     statCO_.RemoveAllFatBinaries();
   });
+
+  IHIP_RETURN_ONFAIL(statCO_.EnsureAllManagedVarsAreMapped());
+  initialized_ = true;
+  return hipSuccess;
 }
 
 // ================================================================================================

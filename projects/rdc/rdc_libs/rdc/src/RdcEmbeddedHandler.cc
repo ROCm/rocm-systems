@@ -21,7 +21,11 @@ THE SOFTWARE.
 */
 #include "rdc_lib/impl/RdcEmbeddedHandler.h"
 
+#include <stdio.h>
 #include <string.h>
+
+#include <algorithm>
+#include <atomic>
 
 #include "amd_smi/amdsmi.h"
 #include "common/rdc_fields_supported.h"
@@ -42,55 +46,29 @@ THE SOFTWARE.
 #include "rdc_lib/impl/RdcWatchTableImpl.h"
 #include "rdc_lib/rdc_common.h"
 
-namespace {
-// call the smi_init when load library
-// and smi_shutdown when unload the library.
-class smi_initializer {
-  smi_initializer() {
-    // Make sure smi will not be initialized multiple times
-    amdsmi_shut_down();
-    amdsmi_status_t ret = AMDSMI_STATUS_UNKNOWN_ERROR;
-    uint64_t init_flag = AMDSMI_INIT_AMD_GPUS;
-#ifdef ENABLE_ESMI_LIB
-    init_flag |= AMDSMI_INIT_AMD_CPUS;
-#endif
-    ret = amdsmi_init(init_flag);
-#ifdef ENABLE_ESMI_LIB
-    if (ret != AMDSMI_STATUS_SUCCESS) {
-      RDC_LOG(RDC_INFO, "Failed to initialize amdsmi with CPUs enabled.. Disabling CPUs.");
-      init_flag &= ~AMDSMI_INIT_AMD_CPUS;
-      ret = amdsmi_init(init_flag);
-    }
-#endif
-    if (ret != AMDSMI_STATUS_SUCCESS) {
-      RDC_LOG(RDC_ERROR, "SMI FAILED with" << ret);
-      throw amd::rdc::RdcException(RDC_ST_FAIL_LOAD_MODULE, "SMI initialize fail");
-    }
-  }
-  ~smi_initializer() { amdsmi_shut_down(); }
-
- public:
-  static smi_initializer& getInstance() {
-    static smi_initializer instance;
-    return instance;
-  }
-};
-
-static smi_initializer& in = smi_initializer::getInstance();
-}  // namespace
-
+// Called through dlsym by rdc_start_embedded(): no exception may leave it.
 amd::rdc::RdcHandler* make_handler(rdc_operation_mode_t op_mode) {
-  return new amd::rdc::RdcEmbeddedHandler(op_mode);
+  try {
+    return new amd::rdc::RdcEmbeddedHandler(op_mode);
+  } catch (const amd::rdc::RdcException& e) {
+    RDC_LOG(RDC_ERROR, "Cannot start embedded RDC: " << e.what());
+  } catch (const std::exception& e) {
+    RDC_LOG(RDC_ERROR, "Cannot start embedded RDC: " << e.what());
+  } catch (...) {
+    RDC_LOG(RDC_ERROR, "Cannot start embedded RDC: unknown exception");
+  }
+  return nullptr;
 }
 
 namespace amd {
 namespace rdc {
 
 // TODO(bill_liu): make it configurable
-const uint32_t METIC_UPDATE_FREQUENCY = 1000;  // 1000 microseconds by default
+const uint32_t METIC_UPDATE_FREQUENCY = 1000;  // shortest sleep between updates, in microseconds
 
 RdcEmbeddedHandler::RdcEmbeddedHandler(rdc_operation_mode_t mode)
-    : partition_(new RdcPartitionImpl()),
+    : smi_session_(),
+      partition_(new RdcPartitionImpl()),
       group_settings_(new RdcGroupSettingsImpl(partition_)),
       cache_mgr_(new RdcCacheManagerImpl()),
       metric_fetcher_(new RdcMetricFetcherImpl()),
@@ -117,7 +95,10 @@ rdc_status_t RdcEmbeddedHandler::rdc_job_start_stats(rdc_gpu_group_t groupId, co
   rdc_status_t status = get_gpu_gauges(&gpu_gauges);
   if (status != RDC_ST_OK) return status;
 
-  return watch_table_->rdc_job_start_stats(groupId, job_id, update_freq, gpu_gauges);
+  status = watch_table_->rdc_job_start_stats(groupId, job_id, update_freq, gpu_gauges);
+  // The job's fields can fall due before the update loop would wake up.
+  if (status == RDC_ST_OK) metrics_updater_->wake();
+  return status;
 }
 
 rdc_status_t RdcEmbeddedHandler::get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges) {
@@ -136,6 +117,9 @@ rdc_status_t RdcEmbeddedHandler::get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges) {
   for (uint32_t i = 0; i < count; i++) {
     rdc_field_value value;
     status = metric_fetcher_->fetch_smi_field(gpu_index_list[i], RDC_FI_GPU_MEMORY_TOTAL, &value);
+    if (status == RDC_ST_NOT_FOUND) {
+      continue;  // a GPU AMD SMI cannot identify has no gauges
+    }
     if (status != RDC_ST_OK) {
       RDC_LOG(RDC_ERROR, "Fail to get total memory of GPU " << gpu_index_list[i]);
       return status;
@@ -198,8 +182,19 @@ rdc_status_t RdcEmbeddedHandler::rdc_device_get_all(uint32_t gpu_index_list[RDC_
     return status;
   }
 
+  // gpu_index_list holds RDC_MAX_NUM_DEVICES entries.
+  int64_t total = std::max<int64_t>(device_count.value.l_int, 0);
+  if (total > RDC_MAX_NUM_DEVICES) {
+    static std::atomic<bool> reported{false};
+    if (!reported.exchange(true)) {
+      RDC_LOG(RDC_ERROR, "RDC lists " << RDC_MAX_NUM_DEVICES << " of the " << total
+                                      << " GPUs and GPU partitions");
+    }
+    total = RDC_MAX_NUM_DEVICES;
+  }
+
   // Assign the index to the index list
-  *count = device_count.value.l_int;
+  *count = static_cast<uint32_t>(total);
   for (uint32_t i = 0; i < *count; i++) {
     gpu_index_list[i] = i;
   }
@@ -239,7 +234,12 @@ rdc_status_t RdcEmbeddedHandler::rdc_device_get_component_version(
       return RDC_ST_SMI_ERROR;
     }
 
-    strncpy_with_null(p_rdc_compv->version, ver.build, RDC_MAX_VERSION_STR_LENGTH);
+    if (ver.build != nullptr) {
+      strncpy_with_null(p_rdc_compv->version, ver.build, RDC_MAX_VERSION_STR_LENGTH);
+    } else {  // amd-smi always gives a build string; copying from NULL would crash
+      snprintf(p_rdc_compv->version, RDC_MAX_VERSION_STR_LENGTH, "%u.%u.%u", ver.major, ver.minor,
+               ver.release);
+    }
     return RDC_ST_OK;
   } else {
     return RDC_ST_BAD_PARAMETER;
@@ -259,15 +259,16 @@ rdc_status_t RdcEmbeddedHandler::rdc_group_gpu_create(rdc_group_type_t type, con
     return status;
   }
 
-  // Add All GPUs to the group
+  // Add all GPUs to the group. A group without one of them is no group of all GPUs: on the
+  // first failure, remove the group and return that failure.
   uint32_t count = 0;
   uint32_t gpu_index_list[RDC_MAX_NUM_DEVICES];
   status = rdc_device_get_all(gpu_index_list, &count);
-  if (status != RDC_ST_OK) {
-    return status;
-  }
-  for (uint32_t i = 0; i < count; i++) {
+  for (uint32_t i = 0; status == RDC_ST_OK && i < count; i++) {
     status = rdc_group_gpu_add(*p_rdc_group_id, gpu_index_list[i]);
+  }
+  if (status != RDC_ST_OK) {
+    group_settings_->rdc_group_gpu_destroy(*p_rdc_group_id);
   }
 
   return status;
@@ -310,11 +311,12 @@ rdc_status_t RdcEmbeddedHandler::rdc_group_field_create(uint32_t num_field_ids,
     return RDC_ST_BAD_PARAMETER;
   }
 
-  // Check the field is valid or not
+  // Check the field is valid or not, as a number: a caller can pass any value
   if (num_field_ids <= RDC_MAX_FIELD_IDS_PER_FIELD_GROUP) {
     for (uint32_t i = 0; i < num_field_ids; i++) {
-      if (!is_field_valid(field_ids[i])) {
-        RDC_LOG(RDC_INFO, "Fail to create field group with unknown field id " << field_ids[i]);
+      const uint32_t id = rdc_field_id_number(field_ids[i]);
+      if (!is_field_id_valid(id)) {
+        RDC_LOG(RDC_INFO, "Fail to create field group with unknown field id " << id);
         return RDC_ST_NOT_SUPPORTED;
       }
     }
@@ -332,8 +334,8 @@ rdc_status_t RdcEmbeddedHandler::rdc_group_field_add_field(rdc_field_grp_t rdc_f
     return RDC_ST_NOT_SUPPORTED;
   }
 
-  if (!is_field_valid(field_id)) {
-    RDC_LOG(RDC_INFO, "Fail to add field with unknown field id " << field_id);
+  if (!is_field_id_valid(rdc_field_id_number(field_id))) {
+    RDC_LOG(RDC_INFO, "Fail to add field with unknown field id " << rdc_field_id_number(field_id));
     return RDC_ST_NOT_SUPPORTED;
   }
 
@@ -386,8 +388,11 @@ rdc_status_t RdcEmbeddedHandler::rdc_field_watch(rdc_gpu_group_t group_id,
                                                  rdc_field_grp_t field_group_id,
                                                  uint64_t update_freq, double max_keep_age,
                                                  uint32_t max_keep_samples) {
-  return watch_table_->rdc_field_watch(group_id, field_group_id, update_freq, max_keep_age,
-                                       max_keep_samples);
+  rdc_status_t status = watch_table_->rdc_field_watch(group_id, field_group_id, update_freq,
+                                                      max_keep_age, max_keep_samples);
+  // The new watch can fall due before the update loop would wake up.
+  if (status == RDC_ST_OK) metrics_updater_->wake();
+  return status;
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_field_get_latest_value(uint32_t gpu_index, rdc_field_t field,
@@ -395,8 +400,9 @@ rdc_status_t RdcEmbeddedHandler::rdc_field_get_latest_value(uint32_t gpu_index, 
   if (!value) {
     return RDC_ST_BAD_PARAMETER;
   }
-  if (!is_field_valid(field)) {
-    RDC_LOG(RDC_INFO, "Fail to get latest value with unknown field id " << field);
+  if (!is_field_id_valid(rdc_field_id_number(field))) {
+    RDC_LOG(RDC_INFO,
+            "Fail to get latest value with unknown field id " << rdc_field_id_number(field));
     return RDC_ST_NOT_SUPPORTED;
   }
   return cache_mgr_->rdc_field_get_latest_value(gpu_index, field, value);
@@ -409,8 +415,9 @@ rdc_status_t RdcEmbeddedHandler::rdc_field_get_value_since(uint32_t gpu_index, r
   if (!next_since_time_stamp || !value) {
     return RDC_ST_BAD_PARAMETER;
   }
-  if (!is_field_valid(field)) {
-    RDC_LOG(RDC_INFO, "Fail to get value since with unknown field id " << field);
+  if (!is_field_id_valid(rdc_field_id_number(field))) {
+    RDC_LOG(RDC_INFO,
+            "Fail to get value since with unknown field id " << rdc_field_id_number(field));
     return RDC_ST_NOT_SUPPORTED;
   }
   return cache_mgr_->rdc_field_get_value_since(gpu_index, field, since_time_stamp,
@@ -461,6 +468,12 @@ rdc_status_t RdcEmbeddedHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
 
 // Control API
 rdc_status_t RdcEmbeddedHandler::rdc_field_update_all(uint32_t wait_for_update) {
+  // One update at a time: each call first waits for the previous background update to finish
+  // (std::async starts its task before the assignment to updater_ would wait for the old one).
+  std::lock_guard<std::mutex> lock(updater_mutex_);
+  if (updater_.valid()) {
+    updater_.wait();
+  }
   if (wait_for_update == 1) {
     return watch_table_->rdc_field_update_all();
   }
@@ -514,7 +527,10 @@ rdc_status_t RdcEmbeddedHandler::rdc_health_set(rdc_gpu_group_t group_id, unsign
     return RDC_ST_BAD_PARAMETER;
   }
 
-  return watch_table_->rdc_health_set(group_id, components);
+  rdc_status_t status = watch_table_->rdc_health_set(group_id, components);
+  // The health fields can fall due before the update loop would wake up.
+  if (status == RDC_ST_OK) metrics_updater_->wake();
+  return status;
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_health_get(rdc_gpu_group_t group_id,

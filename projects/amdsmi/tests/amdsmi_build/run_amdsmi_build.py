@@ -625,6 +625,20 @@ def is_externally_managed() -> bool:
     return (Path(sysconfig.get_path("stdlib")) / "EXTERNALLY-MANAGED").exists()
 
 
+def setuptools_major() -> int:
+    """Major version of the setuptools python3 imports, or 0 if it has none."""
+    result = subprocess.run(
+        ["python3", "-c", "import setuptools; print(setuptools.__version__)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        return int(result.stdout.split(".")[0])
+    except ValueError:
+        return 0
+
+
 def upgrade_setuptools(cfg: "RunnerConfig") -> None:
     # On PEP 668 systems the pip upgrade is refused outright, and the distro
     # may preinstall neither pip nor setuptools (Debian 12/13), which the
@@ -756,25 +770,23 @@ def build_amdsmi(cfg: "RunnerConfig") -> None:
         if subdir.exists():
             shutil.rmtree(subdir)
 
-    wheel_cmd = [
-        "python3",
-        "-m",
-        "pip",
-        "wheel",
-        "--no-deps",
-        "--no-build-isolation",
-        "-w",
-        ".",
-        ".",
-    ]
-    run_command(
-        wheel_cmd,
-        name="python-wheel",
-        cwd=wheel_dir,
-        retries=cfg.retries,
-        env=env,
-        log_dir=cfg.log_dir,
-    )
+    # pyproject.toml needs setuptools >= 77 (none runs on Python 3.8). Build in
+    # isolation only when python3's copy is older: isolation breaks on images
+    # whose site-packages hold legacy namespace .pth files (RHEL 10).
+    if sys.version_info < (3, 9):
+        print("Skipping the Python wheel: building it needs Python 3.9 or later")
+    else:
+        wheel_cmd = ["python3", "-m", "pip", "wheel", "--no-deps", "-w", ".", "."]
+        if setuptools_major() >= 77:
+            wheel_cmd.insert(5, "--no-build-isolation")
+        run_command(
+            wheel_cmd,
+            name="python-wheel",
+            cwd=wheel_dir,
+            retries=cfg.retries,
+            env=env,
+            log_dir=cfg.log_dir,
+        )
 
     run_command(
         ["make", "package"],
@@ -1325,6 +1337,15 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             title = f"{py_fails} failure(s)" if py_fails else f"exit {rc}"
             failures.append(f"{name} ({count})")
             details.append(f"#### {name} \u2014 {title}\n\n" + _fenced(text))
+
+    # 4b. standalone NIC suites run next to amdsmitst; they print no FAIL: line the gtest or
+    # unittest checks above would match, so the exit code is the only signal.
+    for suite_log in sorted(results_dir.glob("test_nic_*_suite.log")):
+        text = suite_log.read_text(encoding="utf-8", errors="replace")
+        rc = _exit_code(text)
+        if rc:
+            failures.append(f"{suite_log.stem} (exit {rc})")
+            details.append(f"#### {suite_log.stem}: exit {rc}\n\n" + _fenced(text))
 
     # 5. example test results (segfault detection)
     crash_re = _re.compile(r"segfault|SIGSEGV|abort", _re.IGNORECASE)
