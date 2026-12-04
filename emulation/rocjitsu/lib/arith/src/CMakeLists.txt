@@ -31,6 +31,7 @@ add_library(
     conversion/scaled_narrow.cpp
     conversion/wide_scaled_narrow.cpp
     conversion/integer_conversion.cpp
+    conversion/older_cdna.cpp
     conversion/normalized.cpp
     conversion/pack.cpp
     conversion/nibble_pack.cpp

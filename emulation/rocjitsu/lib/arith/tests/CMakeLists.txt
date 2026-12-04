@@ -27,6 +27,7 @@ rj_arith_add_test(rj_arith_separately_rounded_mad_test fp/separately_rounded_mad
 rj_arith_add_test(rj_arith_valu_gfx950_test fp/valu_gfx950_test.cpp)
 
 rj_arith_add_test(rj_arith_packed_f64_gfx1251_test fp/packed_f64_gfx1251_test.cpp)
+rj_arith_add_test(rj_arith_older_cdna_conversion_policy_test conversion/older_cdna_policy_test.cpp)
 rj_arith_add_test(rj_arith_conversion_inherited_goldens_test conversion/inherited_goldens_test.cpp)
 
 rj_arith_add_test(rj_arith_packed_u64_gfx1251_test integer/packed_u64_gfx1251_test.cpp)
