@@ -7705,8 +7705,9 @@ TEST(InstrumentorProbePatch, OptInCdna5SpacingProtectsKnownProducersAndRejectsUn
       ASSERT_EQ(result.errors.empty(), admitted)
           << (result.errors.empty() ? "" : result.errors.front());
       ASSERT_EQ(result.sites.size(), admitted ? 1u : 0u);
-      if (enabled && !supported)
+      if (enabled && !supported) {
         EXPECT_NE(result.errors.front().find("unknown matrix producer"), std::string::npos);
+      }
       if (admitted) {
         const InstrumentedSite &site = result.sites.front();
         EXPECT_EQ(site.instrumentation_offset, site.guest_offset + 4);
