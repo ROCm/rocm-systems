@@ -265,14 +265,14 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` in the Rust API returning wrong totals**.  
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.
 
-- **Fixed power readings of exactly 255 W showing as N/A in the Python library**.  
+- **Fixed `amdsmi_get_power_info()` reporting a power of exactly 255 W as N/A in the Python library**.  
   - `amd-smi metric --power` showed `N/A` for a socket or UBB power of exactly 255 W.
 
-- **Fixed wrong overdrive clock values in the C and Python libraries**.  
-  - The memory clock range showed the fabric clock range, and the clock limits did not show the values the GPU reported.
+- **Fixed wrong overdrive clock values from `amdsmi_get_gpu_od_volt_info()`**.  
+  - The memory clock range showed the fabric clock range, and the clock limits did not show the values the GPU reported, in the C, Python and Rust libraries.
 
-- **Fixed wrong CPU DIMM readings in the Python library on Python 3.14 and later**.  
-  - The update rate, DIMM address and temperature were wrong.
+- **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
+  - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
 
 ### Upcoming Changes
 
