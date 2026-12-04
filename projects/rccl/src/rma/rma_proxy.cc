@@ -14,6 +14,7 @@
 #include "gdrwrap.h"
 #include "comm.h"
 #include "bootstrap.h"
+#include "bootstrap_agree.h"
 #include "compiler.h"
 #include "rma/rma.h"
 #include "rma/rma_proxy.h"
@@ -28,6 +29,14 @@ NCCL_PARAM(RmaProxyQueueSize, "RMA_PROXY_QUEUE_SIZE", -1);
 // [RCCL] Off by default: cpuAccessSignals/flush buffers may be host memory whose
 // dmabuf export fails (INVALID_AGENT) on ROCm; opt in via NCCL_RMA_USE_DMABUF=1.
 RCCL_PARAM(RmaProxyUseDMABUF, "RMA_USE_DMABUF", 0);
+
+// [RCCL] Applies the RMA_USE_DMABUF=0 default only where the NIC takes GPU VAs; without NCCL_PTR_CUDA
+// it registers GPU memory only through DMA-BUF.
+static void rcclRmaProxyStripDmaBuf(ncclNetProperties_t* props) {
+  if (rcclParamRmaProxyUseDMABUF() == 0 && (props->ptrSupport & NCCL_PTR_CUDA)) {
+    props->ptrSupport &= ~NCCL_PTR_DMABUF;
+  }
+}
 
 // world / rail-peer indexing conversion
 ncclResult_t ncclRmaProxyWorldToPeer(const struct ncclRmaProxyCtx* ctx, int worldRank, int* peer) {
@@ -175,9 +184,7 @@ static ncclResult_t ncclRmaProxyCtxAlloc(struct ncclComm* comm, ncclRma_t* rmaCo
   size_t signalsBufSize = signalSlots * sizeof(uint64_t);
   // [RCCL] Optionally strip DMA-BUF: signals may back onto memory whose dmabuf export fails on ROCm.
   ncclNetProperties_t props_tmp = rmaProxyCtx->props;
-  if (rcclParamRmaProxyUseDMABUF() == 0) {
-    props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-  }
+  rcclRmaProxyStripDmaBuf(&props_tmp);
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
   NCCLCHECK(ncclCuMemAlloc((void**)&rmaProxyCtx->signalsDev, &rmaProxyCtx->signalsCumemhandle, CU_MEM_HANDLE_TYPE_NONE,
                            signalsBufSize, comm->memManager));
@@ -201,7 +208,12 @@ static ncclResult_t ncclRmaProxyCtxAlloc(struct ncclComm* comm, ncclRma_t* rmaCo
   // Sanitize and set up the lock-free circular buffer queue size
   uint64_t queueSize = ncclParamRmaProxyQueueSize();
   uint32_t maxRequests = NCCL_NET_MAX_REQUESTS * rmaProxyCtx->props.maxRecvs;
-  rmaProxyCtx->maxInflightRequests = maxRequests;
+  // RCCL: a multi-segment request may post a whole round of WRs, so the backend's send queue bounds requests in flight.
+  rmaProxyCtx->maxInflightRequests = rcclRmaProxyMaxInflightRequests(comm->rcclMultiSegRma, maxRequests);
+  if (rmaProxyCtx->maxInflightRequests < maxRequests) {
+    INFO(NCCL_INIT | NCCL_NET, "RMA proxy: %u requests in flight per peer (of %u) for multi-segment RMA chains",
+         rmaProxyCtx->maxInflightRequests, maxRequests);
+  }
   if (queueSize == -1) {
     queueSize = maxRequests;
   }
@@ -247,9 +259,7 @@ static ncclResult_t ncclRmaProxyCtxAllocGraph(struct ncclComm* comm, ncclRma_t* 
   // [RCCL] Strip DMA-BUF like ncclRmaProxyCtxAlloc: cpuAccessSignals may be
   // host memory (GDRCopy off), whose dmabuf export fails (INVALID_AGENT).
   ncclNetProperties_t props_tmp = rmaProxyCtx->props;
-  if (rcclParamRmaProxyUseDMABUF() == 0) {
-    props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-  }
+  rcclRmaProxyStripDmaBuf(&props_tmp);
   // Allocate the CPU-accessible signal for graph capture and then register the memory region with the RMA plugin.
   NCCLCHECK(allocMemCPUAccessible(&rmaProxyCtx->cpuAccessSignals, &rmaProxyCtx->cpuAccessSignalsDev, signalSlots, 0,
                                   &rmaProxyCtx->cpuAccessSignalsGdrHandle, comm->memManager));
@@ -420,8 +430,17 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclRma_t* rmaComm, void* rmaProxyCtx) {
 
 // ---- Memory registration ----
 
-ncclResult_t ncclRmaProxyRegister(struct ncclComm* comm, void* address, size_t size,
-                                  void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS]) {
+// RCCL: fd -1 asks a per-segment backend to walk the window (see transport/rccl_mseg.h); no DMA-BUF uses regMrSym.
+static ncclResult_t rcclRmaProxyRegMrSymSegments(ncclRma_t* rmaComm, void* rmaCollComm, ncclNetProperties_t props,
+                                                 void* addr, size_t size, void** mhandle) {
+  if (ncclParamDmaBufEnable() && rmaComm->regMrSymDmaBuf != nullptr && (props.ptrSupport & NCCL_PTR_DMABUF)) {
+    return rmaComm->regMrSymDmaBuf(rmaCollComm, addr, size, NCCL_PTR_CUDA, 0, -1, 0, mhandle);
+  }
+  return rmaComm->regMrSym(rmaCollComm, addr, size, NCCL_PTR_CUDA, 0, mhandle);
+}
+
+static ncclResult_t rmaProxyRegister(struct ncclComm* comm, void* address, size_t size,
+                                     void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS], bool walkSegments) {
   struct ncclRmaProxyState* rmaProxyState = &comm->rmaState.rmaProxyState;
   for (int n = 0; n < rmaProxyState->rmaCommCount; n++) {
     // [RCCL] Symmetric windows are cuMem/VMM allocations; export their dmabuf via
@@ -433,18 +452,31 @@ ncclResult_t ncclRmaProxyRegister(struct ncclComm* comm, void* address, size_t s
       props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
     }
 #else
-    if (rcclParamRmaProxyUseDMABUF() == 0) {
-      props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-    }
+    rcclRmaProxyStripDmaBuf(&props_tmp);
 #endif
-    NCCLCHECK(ncclRmaProxyRegMrSym(rmaProxyState->ncclRma, rmaProxyState->rmaComms[n], props_tmp, address, size,
-                                   NCCL_PTR_CUDA, 0, &rmaHostWins[n], true));
+    if (walkSegments) {
+      NCCLCHECK(rcclRmaProxyRegMrSymSegments(rmaProxyState->ncclRma, rmaProxyState->rmaComms[n],
+                                             rmaProxyState->props[n], address, size, &rmaHostWins[n]));
+    } else {
+      NCCLCHECK(ncclRmaProxyRegMrSym(rmaProxyState->ncclRma, rmaProxyState->rmaComms[n], props_tmp, address, size,
+                                     NCCL_PTR_CUDA, 0, &rmaHostWins[n], true));
+    }
     if (rmaHostWins[n] == NULL) {
       WARN("rank %d - RMA Symmetric register failed: buff %p, size %ld", comm->rank, address, size);
       return ncclSystemError;
     }
   }
   return ncclSuccess;
+}
+
+ncclResult_t ncclRmaProxyRegister(struct ncclComm* comm, void* address, size_t size,
+                                  void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS]) {
+  return rmaProxyRegister(comm, address, size, rmaHostWins, false);
+}
+
+ncclResult_t rcclRmaProxyRegisterMultiSeg(struct ncclComm* comm, void* address, size_t size,
+                                          void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS]) {
+  return rmaProxyRegister(comm, address, size, rmaHostWins, comm->rcclMultiSegRma);
 }
 
 ncclResult_t ncclRmaProxyDeregister(struct ncclComm* comm, void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS]) {
@@ -535,19 +567,11 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
   rmaCommCount = std::min<int>(rmaProxyState->rmaCommCount, NCCL_RMA_MAX_CONNECTIONS);
   rmaCommCount = std::min<int>(rmaCommCount, ndev);
 
-  int* allCommCounts = NULL;
   void** handles = NULL;
   char* allHandles = NULL;
 
   // Get the min local net count from all ranks
-  NCCLCHECK(ncclCalloc(&allCommCounts, comm->nRanks));
-  allCommCounts[comm->rank] = rmaCommCount;
-  NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allCommCounts, sizeof(int)), ret, fail);
-  for (int i = 0; i < comm->nRanks; i++) {
-    rmaCommCount = std::min<int>(rmaCommCount, allCommCounts[i]);
-  }
-  free(allCommCounts);
-  allCommCounts = NULL;
+  NCCLCHECKGOTO(ncclBootstrapAllReduceMin(comm, &rmaCommCount), ret, fail);
 
   if (rmaCommCount == 0) {
     WARN("Rma connect : min local net count is zero");
@@ -632,7 +656,6 @@ exit:
   if (ret == ncclSuccess) rmaProxyState->connected = true;
   return ret;
 fail:
-  free(allCommCounts);
   free(allHandles);
   free(handles);
   goto exit;

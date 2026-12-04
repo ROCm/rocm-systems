@@ -197,11 +197,10 @@ TEST(Gfx10Interpolation, Arithmetic) {
           uint32_t *ref = reference, *out = output;
           std::fill_n(reference, 32, 0xdeadbeef);
           std::fill_n(output, 32, 0xdeadbeef);
-          const int expected =
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL ||
-                      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                  ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                  : RJ_ARITH_SUCCESS;
+          const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                                       semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                                   ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                                   : RJ_ARITH_SUCCESS;
           ASSERT_EQ(calls[op](flags, 0xaaaaaaaa, 0, &ref, &ap, &bp, &cp), expected);
           ASSERT_EQ(calls[op](flags | cpu, 0xaaaaaaaa, 0, &out, &ap, &bp, &cp), expected);
           // Loose may differ in intermediate rounding and NaN payloads across CPU paths.

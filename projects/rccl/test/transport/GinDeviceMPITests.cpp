@@ -8577,6 +8577,9 @@ TEST_F(GinMPIDeviceTests, Recycle_NonGinThenProxyPut) {
 
 // GIN DevComm then GIN_CONNECTION_NONE DevComm: the second gets no GIN contexts (AICOMRCCL-3230).
 TEST_F(GinMPIDeviceTests, GinThenNonGin_NonGinGetsNoGinContexts) {
+  // The GIN DevComm needs symmetric memory; without it ncclDevCommCreate fails rather than skipping.
+  if (auto reason = cuMemReason(); !reason.empty()) GTEST_SKIP() << reason;
+
   ASSERT_EQ(ncclSuccess, createTestCommunicator());
   SKIP_IF_GIN_UNSUPPORTED();
   ncclComm_t comm = getActiveCommunicator();

@@ -1743,6 +1743,11 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
   }
 }
 
+void MemoryWaitScoreboard::bind_observation(const Instruction *observed) {
+  observing_ = observed != nullptr;
+  instruction_ = observed ? InstructionSnapshot::capture(pc_, *observed) : std::nullopt;
+}
+
 void MemoryWaitScoreboard::clear() {
   instruction_.reset();
   observing_ = false;
@@ -2098,7 +2103,7 @@ void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
   record_event(event, ordered_native_result);
 }
 
-void MemoryWaitScoreboard::record_event(Event event, bool ordered_native_result) {
+void MemoryWaitScoreboard::record_event(Event &event, bool ordered_native_result) {
   event.reg = pending_.canonical(event.reg);
   stamp_order(event);
   // A newer result covering the entire old destination is the stronger
@@ -2187,20 +2192,19 @@ bool MemoryWaitScoreboard::apply_wait(WaitCounterKind counter, uint32_t threshol
   // A mixed counter still bounds every ordered class independently. It does
   // not prove readiness of an unordered result such as SMEM.
   for (auto &order : orders_) {
-    if (order.counter == counter && order.issued > threshold &&
-        order.issued - threshold > order.retired) {
-      order.retired = order.issued - threshold;
-      changed = true;
+    if (order.counter != counter) {
+      continue;
     }
+    const uint64_t class_through = order.issued > threshold ? order.issued - threshold : 0;
+    const bool advanced = class_through > order.retired;
+    if (advanced || !threshold) {
+      order.retired = class_through;
+    }
+    changed |= advanced;
   }
   if (!threshold) {
     unordered_[i] = false;
     ordering_kinds_[i] = 0;
-    for (auto &order : orders_) {
-      if (order.counter == counter) {
-        order.retired = order.issued;
-      }
-    }
   }
   if (counter == WaitCounterKind::X) {
     std::erase_if(translations_, [&](const auto &entry) { return entry.sequence <= through; });

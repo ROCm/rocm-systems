@@ -249,7 +249,8 @@ issuing thread. See the
 
 Desktop and MI210 presets use one engine, so their dispatch width equals the
 retained thread count. Their granules are 1, 2, 4, 8, 16 and 24 threads.
-MI210 adds a 32-thread granule. A budget of 12 selects the eight-thread row.
+MI210 and R9700 also have a 32-thread granule. A budget of 12 selects the
+eight-thread row.
 
 Print allocations for any target without constructing a simulated GPU:
 
@@ -394,9 +395,9 @@ and VOP3 floating-point comparisons.
 | `semantics` | rj-arith mode | Loose fallback | FP status reporting |
 |---|---:|---|---|
 | `loose` | 0 | Loose arithmetic | No |
-| `bit_exact_empirical_allow_loose` | 1 | Allowed | No |
-| `bit_exact_empirical_no_fp_status` | 2 | Forbidden | No |
-| `bit_exact_empirical` | 3 | Forbidden | Required |
+| `bit_exact_best_effort` | 1 | Allowed | No |
+| `bit_exact_strict` | 2 | Forbidden | No |
+| `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
 | `compatibility` (temporary default) | 7 | Per instruction | Per instruction |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
@@ -412,7 +413,7 @@ override. Unknown fields within `arithmetic` are rejected; `semantics` is its
 only supported field. Unrelated objects retain their existing parsing policy.
 
 The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 7; existing configurations need no migration.
+an arithmetic policy use mode 7.
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 

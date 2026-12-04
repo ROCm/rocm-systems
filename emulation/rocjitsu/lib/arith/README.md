@@ -14,7 +14,7 @@ calling CPU thread. The library includes matrix instructions, floating-point ari
 [rocjitsu/docs/arith-design.md](../../docs/arith-design.md) describes the API,
 numerical semantics, implementation principles, and testing policy.
 
-Choose fast, approximate **loose** semantics or supported **empirically bit-exact**
+Choose fast, approximate **loose** semantics or supported **bit-exact**
 semantics. Coverage varies by instruction and mode; rj-arith is not a GPU runtime or
 instruction decoder.
 
@@ -67,7 +67,7 @@ or FP status output.
 semantics selection. Cache the CPU flags when making repeated calls.
 `instruction_flags = 0` selects unmodified operands. Choose
 `RJ_ARITH_SEMANTICS_LOOSE` for approximate arithmetic or
-`RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS` to require the empirical
+`RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT` to require the
 bit-exact path. The host FP environment must be in its default state; the
 library never explicitly changes it. The function returns `RJ_ARITH_SUCCESS`
 (zero) on success and leaves outputs unchanged on error.
@@ -105,7 +105,7 @@ int main(void) {
     d[i] = d_words[i];
   }
   int error = rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
-      rj_arith_init_cpu_flags() | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL,
+      rj_arith_init_cpu_flags() | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
       0, d, a, b, c);
   if (error != RJ_ARITH_SUCCESS) {
     fprintf(stderr, "WMMA failed: %d\n", error);

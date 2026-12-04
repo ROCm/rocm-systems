@@ -11,8 +11,7 @@ namespace {
 template <int Lanes, bool Packed>
 int move(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
          const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   constexpr uint64_t known = Packed ? RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_LO_B_HIGH : 0;
   if (int error = rocjitsu::arith::validate(flags, mode & ~known)) {
     return error;
