@@ -1150,6 +1150,53 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950MultiNodeCaps) {
   }
 }
 
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950SingleNodePcieCapHonorsMin) {
+  auto pcie2Socket = [] {
+    return BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "", "gfx950")) +
+                                 Cpu(1, GpuPci(GpuBus(1), 1, 1, "", "", "gfx950"))));
+  };
+  struct Case {
+    int64_t minP2p;
+    int expected;
+  };
+  for (const Case& c : {Case{1, 4}, Case{5, 8}, Case{16, 16}}) {
+    Setup(pcie2Socket(), 2, 1, 64);
+    g_params["MIN_P2P_NCHANNELS"] = c.minP2p;
+
+    Compute();
+
+    EXPECT_EQ(c.expected, comm_->p2pnChannels) << "MIN_P2P_NCHANNELS=" << c.minP2p;
+  }
+  EXPECT_TRUE(Logged("Capping P2P channels from"));
+}
+
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950SingleNodeCapSkipsZen12OneCpuNodeAndAnyXgmi) {
+  Setup(BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "", "gfx950")) +
+                              Cpu(1, GpuPci(GpuBus(1), 1, 1, "", "", "gfx950")))),
+        2, 1, 64);
+  Compute();
+  const int capped = comm_->p2pnChannels;
+
+  Setup(BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "", "gfx950"), "", kRomeCpu) +
+                              Cpu(1, GpuPci(GpuBus(1), 1, 1, "", "", "gfx950"), "", kRomeCpu))),
+        2, 1, 64);
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, capped);  // Zen 1/2
+
+  Setup(BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "", "gfx950") +
+                                         GpuPci(GpuBus(1), 1, 1, "", "", "gfx950")))),
+        2, 1, 64);
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, capped);  // one CPU node, no SYS link
+
+  Setup(BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, Xgmi(GpuBus(1)), "", "gfx950") +
+                                         GpuPci(GpuBus(1), 1, 1, Xgmi(GpuBus(0)), "", "gfx950")) +
+                              Cpu(1, GpuPci(GpuBus(2), 2, 2, "", "", "gfx950")))),
+        3, 1, 64);
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, capped);  // partially XGMI
+}
+
 TEST_F(PathsP2pChannelsMicrotest, P2pChannels_SaturationTilesThePoolOverThePeers) {
   Setup(BuildWithPaths(XgmiSystem(4, 1, false, "gfx1250")), 4, 1, MAXCHANNELS);
 
