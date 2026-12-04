@@ -13287,20 +13287,21 @@ TEST(SdwaOutputScalingTest, FloatingConversionsUseDestinationFormat) {
     uint32_t omod = 1;
   };
   for (const Architecture &architecture : architectures) {
+    const bool rdna = architecture.arch == rocjitsu::IsaFamily::Rdna1 ||
+                      architecture.arch == rocjitsu::IsaFamily::Rdna2;
     const std::array cases{
         Case{cdna4::kVCvtF32I32Vop1, 2u, amdgpu::sdwa::DWORD, 0x40800000u},
         Case{architecture.cvt_f16_i16, 2u, amdgpu::sdwa::WORD_0, 0x4400u},
-        // Retained emulator order, not hardware: SDWA divides before rounding,
-        // so 65535 / 2 rounds to 32768. gfx1030 SDWA, like VOP3, rounds 65535
-        // to infinity first and returns 0x7c00.
-        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, 0x7800u, 3},
+        // Probe 1A, 2026-12-03, gfx1010/gfx1030: SDWA narrows before scaling.
+        // CDNA expectations preserve its inherited emulator ordering.
+        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, rdna ? 0x7c00u : 0x7800u, 3},
         Case{cdna4::kVCvtF16F32Vop1, 0x40000000u, amdgpu::sdwa::DWORD, 0x4400u},
         Case{cdna4::kVCvtF32F16Vop1, 0x4000u, amdgpu::sdwa::WORD_0, 0x40800000u},
         Case{cdna4::kVCvtF32Ubyte0Vop1, 2u, amdgpu::sdwa::DWORD, 0x40800000u},
         // Integer destinations keep their conversion controls, without floating modifiers.
         Case{cdna4::kVCvtI32F32Vop1, 0x40000000u, amdgpu::sdwa::DWORD, 2u},
-        // Divide before F16 narrowing: 131008 / 2 is the largest finite half.
-        Case{cdna4::kVCvtF16F32Vop1, 0x47ffe000u, amdgpu::sdwa::DWORD, 0x7bffu, 3},
+        // RDNA overflows to Inf before div2; retained CDNA prescaling stays finite.
+        Case{cdna4::kVCvtF16F32Vop1, 0x47ffe000u, amdgpu::sdwa::DWORD, rdna ? 0x7c00u : 0x7bffu, 3},
     };
     for (bool force_scalar : {false, true}) {
       ForceScalarGuard scalar_override(force_scalar);
