@@ -1368,6 +1368,25 @@ TEST_F(HierCollLaunchMicrotest, AlltoAllv_SparseRows_EveryRankKeepsTheGatheredCo
   EXPECT_EQ(AllContexts(kProvisionedCtx), contexts) << "capped at the remote rank count, not the node count";
 }
 
+TEST_F(HierCollLaunchMicrotest, AlltoAllv_Persistent_KeepsOneContextAndStartsTheWaitBeforeItsDone) {
+  const int kNodes = 2;
+  const int kLocalRanks = 4;  // four remote peers would spread over every context without the capture gate
+  const int kRanks = kNodes * kLocalRanks;
+  sizes_ = GatherSizes(SizeMatrix(kRanks, std::vector<size_t>(kRanks, kSmall)));
+
+  const std::vector<RankRail> rails = Run(ncclFuncAlltoAllv, kNodes, kLocalRanks, 0, /*persistent=*/true);
+
+  EXPECT_EQ(PutCounts(rails), WaitCounts(rails));
+  for (int rank = 0; rank < kRanks; ++rank) {
+    SCOPED_TRACE("rank " + std::to_string(rank));
+    EXPECT_EQ(static_cast<size_t>(kLocalRanks), rails[rank].puts.size()) << "one full-width put per remote peer";
+    // One context pins the capture gate in ce_coll.cc (its "waits serially" note is stale); lifting it updates this.
+    EXPECT_EQ(std::set<int>{0}, PutContexts(rails[rank]));
+    EXPECT_EQ(1u, rails[rank].waits.size());
+    ExpectWaitMemOps(rails[rank], /*persistent=*/true);
+  }
+}
+
 TEST_F(HierCollLaunchMicrotest, AllGather_FiveNodes_RailPeersSpreadAcrossContextsAndEveryReceiverWaitsOnThem) {
   const int kNodes = 5;
 
