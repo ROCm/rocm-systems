@@ -203,7 +203,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 580 · build snapshot" aria-label="Stars: 580">580</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 528 · build snapshot" aria-label="Forks: 528">528</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
       </ul>
     </div>
   </a>
@@ -256,7 +256,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 580 · build snapshot" aria-label="Stars: 580">580</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 528 · build snapshot" aria-label="Forks: 528">528</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
       </ul>
     </div>
   </a>
@@ -2613,19 +2613,19 @@ and VOP3 floating-point comparisons.</p>
 <td>No</td>
 </tr>
 <tr>
-<td><code>bit_exact_empirical_allow_loose</code></td>
+<td><code>bit_exact_best_effort</code></td>
 <td style="text-align: right;">1</td>
 <td>Allowed</td>
 <td>No</td>
 </tr>
 <tr>
-<td><code>bit_exact_empirical_no_fp_status</code></td>
+<td><code>bit_exact_strict</code></td>
 <td style="text-align: right;">2</td>
 <td>Forbidden</td>
 <td>No</td>
 </tr>
 <tr>
-<td><code>bit_exact_empirical</code></td>
+<td><code>bit_exact_strict_with_fp_status</code></td>
 <td style="text-align: right;">3</td>
 <td>Forbidden</td>
 <td>Required</td>
@@ -2649,7 +2649,7 @@ field uses mode 7. Without that object, CU topology <code>config</code> entries 
 override. Unknown fields within <code>arithmetic</code> are rejected; <code>semantics</code> is its
 only supported field. Unrelated objects retain their existing parsing policy.</p>
 <p>The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 7; existing configurations need no migration.
+an arithmetic policy use mode 7.
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.</p>
 <p>Modes 0–3 are totally ordered: larger values impose stricter requirements.
