@@ -63,7 +63,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
           uint32_t state = 0x80000000;
           const int status =
               call(cpu | semantics, exec_mask, 0, r.v + aliasing_offset, &a, &b, &c, &state);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             r.expect_preserved(input, 0, 0);
           } else {
@@ -261,7 +261,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
             uint32_t state = 0x80000000U;
             const int status = call(cpu | semantics | ieee_flag, exec_mask, 0,
                                     r.v + aliasing_offset, &a, &b, &c, &state);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
             } else {
@@ -286,7 +286,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
       }
     }
 
-    const uint64_t mode2 = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+    const uint64_t mode2 = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
 
     // v_madak_f32__k0 lanes 251 & 927 (c = pi = 0x40490fdb): unbounded-exponent
     // tininess flushes 0x3f7fffff * +-0x00800000 to +-0.0 in ALL 4 rounding modes
@@ -314,7 +314,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
     // Probe 4A: 24-bit unbounded-exponent rounding rescues this tiny product
     // under RNE/RU, but not RD/RTZ. Guest denormals are preserved here.
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (int rounding = 0; rounding < 4; ++rounding) {
         for (bool ieee : {false, true}) {
           auto r = input;

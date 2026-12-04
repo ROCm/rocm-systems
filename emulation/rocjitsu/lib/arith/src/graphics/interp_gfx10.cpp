@@ -17,7 +17,8 @@ using namespace rocjitsu::arith;
 enum class Stage { Mov, P1, P2, P1LL, P1LV, P2Half };
 
 // Evaluate a staged wave, preserving inactive lanes and arbitrary operand overlap.
-// Compatibility retains the imported gfx10 model; strict empirical qualification is absent.
+// Compatibility retains the imported gfx10 model; qualification for the strict bit-exact modes is
+// absent.
 template <Stage Op, int Lanes>
 int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
                 const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {

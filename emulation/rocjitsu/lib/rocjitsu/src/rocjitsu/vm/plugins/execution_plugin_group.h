@@ -12,7 +12,7 @@
 ///
 /// When a plugin is added via add(), the group constructs an internal fanout sink
 /// combining configured sinks + an optional per-plugin FileSink, and
-/// assigns it to the plugin. Loader-created groups defer file opening until
+/// assigns it to the plugin. Loader-created groups defer output to all sinks until
 /// onInit(), after the outgoing group has shut down and been destroyed.
 /// Every fanout in one group shares a sink mutex so
 /// asynchronous plugin writers cannot concurrently enter a configured sink.
@@ -98,18 +98,18 @@ public:
 
   ~ExecutionPluginGroup() = default;
 
-  /// Defer file creation until plugin admission is complete. Call before add().
-  void defer_file_sinks() { file_sinks_deferred_ = !sink_dir_.empty(); }
+  /// Defer simulation output until plugin admission is complete. Call before add().
+  void defer_sinks() { sinks_deferred_ = true; }
 
-  /// Open deferred files after outgoing group destruction, before initialization.
-  void activate_file_sinks() {
-    if (!file_sinks_deferred_) {
+  /// Attach configured sinks after outgoing group destruction, before initialization.
+  void activate_sinks() {
+    if (!sinks_deferred_) {
       return;
     }
-    file_sinks_deferred_ = false;
+    sinks_deferred_ = false;
     for (auto &entry : plugins_) {
       entry.sink = build_sink_bundle(entry.plugin->name() + ".log");
-      entry.plugin->sink_ = entry.sink.get();
+      entry.plugin->sink_ = entry.sink.get() ? entry.sink.get() : &StderrSink::instance();
     }
   }
 
@@ -117,6 +117,9 @@ public:
   bool add(OwnedPlugin p) {
     if (!p) {
       return false;
+    }
+    if (sinks_deferred_) {
+      p->sink_ = &discard_sink_;
     }
     for (const auto &existing : plugins_) {
       if (existing.plugin->name() == p->name()) {
@@ -138,7 +141,7 @@ public:
     const bool observes_tensor_dma_issue = p->observes_tensor_dma_issue();
     const bool observes_lds_barrier_arrival = p->observes_lds_barrier_arrival();
     auto *hazards = dynamic_cast<AmdgpuRegisterHazardObserver *>(p.get());
-    SinkBundle sink = build_sink_bundle(p->name() + ".log");
+    SinkBundle sink = sinks_deferred_ ? SinkBundle{} : build_sink_bundle(p->name() + ".log");
     if (auto *configured_sink = sink.get()) {
       p->sink_ = configured_sink;
     }
@@ -237,7 +240,7 @@ public:
   // completes before callbacks start, and onShutdown() starts after they stop.
   // callback_mutex_ orders simulation callbacks, not lifecycle teardown.
   void onInit() {
-    activate_file_sinks();
+    activate_sinks();
     dispatch_with_plugin_lock([&]() {
       for (auto &entry : plugins_) {
         entry.plugin->onInit();
@@ -683,7 +686,7 @@ public:
 
   bool observes_register_hazards() const { return observes_register_hazards_; }
 
-  bool observes_register_hazards(const amdgpu::Wavefront &wf) const {
+  [[gnu::cold]] RJ_NOINLINE bool observes_register_hazards(const amdgpu::Wavefront &wf) const {
     if (!observes_register_hazards_) {
       return false;
     }
@@ -949,8 +952,8 @@ private:
   /// Build a sink combining configured sinks + optional file sink.
   /// Returns an empty bundle if no sinks are configured.
   [[nodiscard]] SinkBundle build_sink_bundle(const std::string &file_name) {
-    bool has_file = !file_sinks_deferred_ && !sink_dir_.empty() && !file_name.empty();
-    if (configured_sinks_.empty() && !has_file && !file_sinks_deferred_) {
+    const bool has_file = !sink_dir_.empty() && !file_name.empty();
+    if (configured_sinks_.empty() && !has_file) {
       return {};
     }
 
@@ -982,7 +985,10 @@ private:
   std::mutex sink_mutex_;
   std::vector<std::unique_ptr<PluginSink>> configured_sinks_;
   std::string sink_dir_;
-  bool file_sinks_deferred_ = false;
+  struct DiscardSink final : PluginSink {
+    void write(std::string_view) override {}
+  } discard_sink_;
+  bool sinks_deferred_ = false;
   /// Owns the sink assigned to one plugin. The plugin is declared last and is
   /// therefore destroyed before its sink bundle.
   struct PluginEntry {

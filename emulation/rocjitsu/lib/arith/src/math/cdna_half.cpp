@@ -24,8 +24,8 @@ int inherited_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode
       return error;
     }
   }
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if constexpr (AllowSdwa) {
@@ -40,25 +40,26 @@ int inherited_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode
 template <typename Call, typename Mask>
 int gfx950_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                      const uint32_t *const *a, uint32_t *trapsts) {
-  if (mode & RJ_ARITH_ALU_SDWA) {
-    return inherited_half_math<true>(call, flags, exec_mask, mode, d, a, trapsts);
-  }
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
   const bool active_omod = (mode & RJ_ARITH_ALU_OMOD_MASK) &&
                            (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                            !(flags & RJ_ARITH_FP_IEEE_MODE);
-  if (active_omod) {
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
-      if (int error = call(flags, 0, mode, nullptr, nullptr, nullptr)) {
-        return error;
-      }
-      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-    }
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
-      flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
-    }
-  }
-  return call(flags, exec_mask, mode, d, a, trapsts);
+  return rocjitsu::arith::with_sdwa_half_finalization(
+      flags, exec_mask, mode, d, [&](uint64_t core_mode) {
+        uint64_t call_flags = flags;
+        if (active_omod) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+            if (int error = call(call_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
+              return error;
+            }
+            return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+          }
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+            call_flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
+          }
+        }
+        return call(call_flags, exec_mask, core_mode, d, a, trapsts);
+      });
 }
 
 } // namespace
