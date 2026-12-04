@@ -220,7 +220,7 @@ int run_gfx1010(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint
     }
   }
   const uint32_t *out = result;
-  const uint64_t move_flags = flags & RJ_ARITH_CPU_MASK;
+  const uint64_t move_flags = flags & RJ_CPU_LEVEL_MASK;
   if constexpr (sizeof(Mask) == 4) {
     return rj_arith_v_mov_b32_w32(move_flags, exec_mask, 0, d, &out);
   } else {

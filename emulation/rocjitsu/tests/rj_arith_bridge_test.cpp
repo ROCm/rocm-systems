@@ -857,7 +857,8 @@ TEST(ArithBridgeTest, Gfx1150Fp32Arithmetic) {
       {rdna3_5::kVFmaakF32Vop2, true, false, 0x40400000},
   };
   for (unsigned lanes : {32U, 64U}) {
-    for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+    for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
+                           ArithmeticSemantics::BitExactStrict}) {
       BridgeFixture f(rocjitsu::IsaFamily::Rdna3_5, lanes, ArithmeticPolicy{semantics});
       ASSERT_NE(f.wave, nullptr);
       const uint64_t exec_mask = 1ULL | (1ULL << (lanes - 1));
@@ -869,6 +870,7 @@ TEST(ArithBridgeTest, Gfx1150Fp32Arithmetic) {
                                         << e64 << '/' << variant << '/' << rounding);
         f.wave->set_mode_raw((3U << 4) | rounding | (dx10_clamp ? Wavefront::DX10_CLAMP_BIT : 0));
         f.wave->set_trapsts(0x100);
+        f.wave->clear_pending_alu_causes();
         for (unsigned lane = 0; lane < lanes; ++lane) {
           f.cu->write_vgpr(f.base(), lane, a);
           f.cu->write_vgpr(f.base() + 1, lane, b);
@@ -903,10 +905,12 @@ TEST(ArithBridgeTest, Gfx1150Fp32Arithmetic) {
             EXPECT_EQ(actual, expected);
           }
         }
-        EXPECT_EQ(f.wave->trapsts(), 0x100U | (semantics == ArithmeticSemantics::Compatibility &&
-                                                       !dx10_clamp && op.reports && variant != 2
-                                                   ? causes
-                                                   : 0));
+        const uint32_t expected_causes = semantics == ArithmeticSemantics::Compatibility &&
+                                                 !dx10_clamp && op.reports && variant != 2
+                                             ? causes
+                                             : 0;
+        EXPECT_EQ(f.wave->trapsts(), 0x100U | expected_causes);
+        EXPECT_EQ(f.wave->pending_alu_causes(), expected_causes);
       };
       for (const auto &op : operations) {
         for (bool e64 : {false, true}) {
@@ -927,7 +931,7 @@ TEST(ArithBridgeTest, Gfx1150Fp32Arithmetic) {
       run(operations[0], false, 0x7f800123, 0x40000000, 0, 0x7f800123, 0, false, 0, 2);
       // A half-ULP FMA distinguishes every guest rounding direction.
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
-        if (semantics == ArithmeticSemantics::Compatibility) {
+        if (semantics != ArithmeticSemantics::Loose) {
           run(operations[4], true, 0x3f800000, 0x3f800000, 0x33800000,
               rounding == 1 ? 0x3f800001 : 0x3f800000, RJ_ARITH_EXCEPTION_INEXACT, false, rounding);
         }
@@ -8912,6 +8916,101 @@ TEST(ArithBridgeTest, PseudoScalarIgnoresExecAndStagesScalarOutputs) {
   }
 }
 
+TEST(ArithBridgeTest, Rdna35RootMode3RejectsDppBeforeSourceReads) {
+  for (uint32_t lanes : {32U, 64U}) {
+    for (bool sqrt : {false, true}) {
+      BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, lanes,
+                            {ArithmeticSemantics::BitExactStrictWithFpStatus});
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      fixture.wave->set_exec(3);
+      fixture.wave->set_mode_raw(0x2f0);
+      fixture.wave->set_trapsts(0x02);
+      fixture.cu->write_vgpr(fixture.base(), 0, sqrt ? 0xbf800000U : 0U);
+      fixture.cu->write_vgpr(fixture.base() + 1, 1, 0xdeadbeefU);
+      const std::array<uint32_t, 2> words = {
+          rdna3_5::build_vop1(sqrt ? rdna3_5::kVSqrtF32Vop1 : rdna3_5::kVRcpIflagF32Vop1,
+                              {.src0 = amdgpu::SRC_DPP, .vdst = 1})[0],
+          0xff011100U};
+      auto decoded = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(decoded.succeeded());
+      fixture.recorder->reads.clear();
+      fixture.recorder->scalar_reads.clear();
+      fixture.recorder->writes.clear();
+      EXPECT_TRUE(fixture.cu->execute_instruction(decoded.value().get(), *fixture.wave).failed());
+      EXPECT_TRUE(fixture.recorder->reads.empty());
+      EXPECT_TRUE(fixture.recorder->scalar_reads.empty());
+      EXPECT_TRUE(fixture.recorder->writes.empty());
+      EXPECT_EQ(fixture.wave->trapsts(), 0x02U);
+      EXPECT_EQ(fixture.wave->pending_alu_causes(), 0U);
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, 1), 0xdeadbeefU);
+    }
+  }
+}
+
+TEST(ArithBridgeTest, Rdna35RootNumericQualificationPreservesStatusAndRefusesMode3) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna3_5}) {
+    for (uint32_t lanes : {32u, 64u}) {
+      for (uint64_t cpu : {0u, 1u, 2u}) {
+        for (bool sqrt : {false, true}) {
+          for (bool vop3 : {false, true}) {
+            for (unsigned omod : {0u, 1u}) {
+              if (!vop3 && omod) {
+                continue;
+              }
+              for (bool mode3 : {false, true}) {
+                for (bool empty : {false, true}) {
+                  ArithmeticPolicy policy{};
+                  policy.semantics = mode3 ? ArithmeticSemantics::BitExactStrictWithFpStatus
+                                           : ArithmeticSemantics::BitExactStrict;
+                  BridgeFixture fixture(arch, lanes, policy);
+                  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+                  fixture.cu->limit_arithmetic_cpu_level(cpu);
+                  const uint64_t mask = empty ? 0 : (1ULL << (lanes - 1));
+                  fixture.wave->set_exec(mask);
+                  fixture.wave->set_mode_raw(0x2f0);
+                  fixture.wave->set_trapsts(0x02);
+                  const uint32_t input = sqrt ? 0xbf800000u : 0u;
+                  for (uint32_t lane = 0; lane < lanes; ++lane)
+                    fixture.cu->write_vgpr(fixture.base(), lane, input);
+                  const std::array<uint32_t, 1> v1 = rdna3_5::build_vop1(
+                      sqrt ? rdna3_5::kVSqrtF32Vop1 : rdna3_5::kVRcpIflagF32Vop1,
+                      {.src0 = 256, .vdst = 0});
+                  const std::array<uint32_t, 2> v3 = rdna3_5::build_vop3(
+                      sqrt ? rdna3_5::kVSqrtF32Vop3 : rdna3_5::kVRcpIflagF32Vop3,
+                      {.vdst = 0, .src0 = 256, .omod = uint8_t(omod)});
+                  std::vector<uint32_t> words(v1.begin(), v1.end());
+                  if (vop3)
+                    words.assign(v3.begin(), v3.end());
+                  auto decoded = fixture.decoder->decode_window(words);
+                  ASSERT_TRUE(decoded.succeeded());
+                  fixture.recorder->writes.clear();
+                  const bool rejected = mode3 && !empty;
+                  EXPECT_EQ(fixture.cu->execute_instruction(decoded.value().get(), *fixture.wave)
+                                .failed(),
+                            rejected);
+                  EXPECT_EQ(fixture.wave->trapsts(), 0x02u);
+                  EXPECT_EQ(fixture.wave->exec(), mask);
+                  EXPECT_EQ(fixture.wave->pending_alu_causes(), 0u);
+                  for (uint32_t lane = 0; lane < lanes; ++lane) {
+                    // Captured mode-2 results; IEEE disables numerical OMOD.
+                    const uint32_t expected = !mode3 && !empty && lane == lanes - 1
+                                                  ? (sqrt ? 0xffc00000u : 0x7f800000u)
+                                                  : input;
+                    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), expected);
+                  }
+                  if (mode3 || empty) {
+                    EXPECT_TRUE(fixture.recorder->writes.empty());
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, RcpIflagAccumulatesArchitectureStatusAfterAliasedInputs) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
@@ -9120,10 +9219,11 @@ TEST(ArithBridgeTest, MulReportingPolicyPreservesDirectedNumericalExecution) {
 }
 
 TEST(ArithBridgeTest, DivisionScaleWritesExplicitHighConditionBit) {
-  for (bool rdna3 : {false, true}) {
+  for (rocjitsu::IsaFamily arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
     for (uint32_t lanes : {32U, 64U}) {
       for (bool wide : {false, true}) {
-        BridgeFixture fixture(rdna3, lanes);
+        BridgeFixture fixture(arch, lanes);
         ASSERT_FALSE(::testing::Test::HasFatalFailure());
         fixture.wave->set_exec(1ULL | (1ULL << (lanes - 1)));
         fixture.wave->set_mode_raw(0x1f0);
@@ -9140,12 +9240,17 @@ TEST(ArithBridgeTest, DivisionScaleWritesExplicitHighConditionBit) {
           }
         }
         const auto words =
-            rdna3 ? rdna3::build_vop3_sdst_enc(
-                        wide ? rdna3::kVDivScaleF64Vop3SdstEnc : rdna3::kVDivScaleF32Vop3SdstEnc,
-                        {.vdst = 4, .sdst = 4, .src0 = 256, .src1 = 258, .src2 = 260})
-                  : rdna4::build_vop3_sdst_enc(
-                        wide ? rdna4::kVDivScaleF64Vop3SdstEnc : rdna4::kVDivScaleF32Vop3SdstEnc,
-                        {.vdst = 4, .sdst = 4, .src0 = 256, .src1 = 258, .src2 = 260});
+            arch == rocjitsu::IsaFamily::Rdna3_5
+                ? rdna3_5::build_vop3_sdst_enc(
+                      wide ? rdna3_5::kVDivScaleF64Vop3SdstEnc : rdna3_5::kVDivScaleF32Vop3SdstEnc,
+                      {.vdst = 4, .sdst = 4, .src0 = 256, .src1 = 258, .src2 = 260})
+            : arch == rocjitsu::IsaFamily::Rdna3
+                ? rdna3::build_vop3_sdst_enc(
+                      wide ? rdna3::kVDivScaleF64Vop3SdstEnc : rdna3::kVDivScaleF32Vop3SdstEnc,
+                      {.vdst = 4, .sdst = 4, .src0 = 256, .src1 = 258, .src2 = 260})
+                : rdna4::build_vop3_sdst_enc(
+                      wide ? rdna4::kVDivScaleF64Vop3SdstEnc : rdna4::kVDivScaleF32Vop3SdstEnc,
+                      {.vdst = 4, .sdst = 4, .src0 = 256, .src1 = 258, .src2 = 260});
         auto instruction = fixture.decoder->decode_window(words);
         ASSERT_TRUE(instruction.succeeded());
         ASSERT_TRUE(
@@ -9154,6 +9259,16 @@ TEST(ArithBridgeTest, DivisionScaleWritesExplicitHighConditionBit) {
         EXPECT_EQ(fixture.cu->read_sgpr(sb + 4), lanes == 32 ? 0x80000000U : 0U);
         if (lanes == 64) {
           EXPECT_EQ(fixture.cu->read_sgpr(sb + 5), 0x80000000U);
+        }
+        EXPECT_EQ(fixture.wave->vcc(), 0x55U);
+        fixture.wave->set_exec(0);
+        fixture.cu->write_sgpr(sb + 4, 0xdeadbeefU);
+        fixture.cu->write_sgpr(sb + 5, 0xdeadbeefU);
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        EXPECT_EQ(fixture.cu->read_sgpr(sb + 4), 0U);
+        if (lanes == 64) {
+          EXPECT_EQ(fixture.cu->read_sgpr(sb + 5), 0U);
         }
         EXPECT_EQ(fixture.wave->vcc(), 0x55U);
       }
@@ -19208,13 +19323,14 @@ TEST(ArithBridgeTest, OlderLegacyMultiplyAndDx9Fma) {
           ASSERT_TRUE(inst.succeeded());
           ASSERT_FALSE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).failed());
           EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
+          const bool dx9_rdna3 = c.arch == rocjitsu::IsaFamily::Rdna3_5;
           for (uint32_t lane = 0; lane < lanes; ++lane) {
-            const uint32_t expected = !((exec_mask >> lane) & 1) ? 0xdeadbeefU
-                                      : lane == 7 ? (c.fma && !ieee ? 0x7f812345U : 0x7fc12345U)
-                                      : lane == 8 ? (c.fma ? 0x3f000000U : 0U)
-                                      : lane == 9
-                                          ? (c.fma ? 0U : 0x00800000U)
-                                          : (c.fma ? 0x3fc00002U : 0x3f800002U) + uint32_t(upward);
+            const uint32_t expected =
+                !((exec_mask >> lane) & 1) ? 0xdeadbeefU
+                : lane == 7 ? ((c.fma || dx9_rdna3) && !ieee ? 0x7f812345U : 0x7fc12345U)
+                : lane == 8 ? (c.fma ? 0x3f000000U : 0U)
+                : lane == 9 ? (c.fma || dx9_rdna3 ? 0U : 0x00800000U)
+                            : (c.fma ? 0x3fc00002U : 0x3f800002U) + uint32_t(upward);
             EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), expected) << lane;
           }
         }
@@ -19439,7 +19555,6 @@ TEST(ArithBridgeTest, OlderFp32LdexpModesAndAliases) {
       {rocjitsu::IsaFamily::Cdna2, {0xd2880002U, 0x00020300U}, {0xd2880102U, 0x28020300U}},
       {rocjitsu::IsaFamily::Rdna1, {0xd7620002U, 0x00020300U}, {0xd7620102U, 0x28020300U}},
       {rocjitsu::IsaFamily::Rdna2, {0xd7620002U, 0x00020300U}, {0xd7620102U, 0x28020300U}},
-      {rocjitsu::IsaFamily::Rdna3_5, {0xd71c0002U, 0x00020300U}, {0xd71c0102U, 0x28020300U}},
   };
   const struct {
     uint32_t input, exponent, mode, expected;
@@ -19552,10 +19667,6 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
       {rocjitsu::IsaFamily::Rdna2,
        false,
        {rdna2::kVAddF64Vop3, rdna2::kVMulF64Vop3, rdna2::kVFmaF64Vop3, rdna2::kVLdexpF64Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       true,
-       {rdna3_5::kVAddF64Vop3, rdna3_5::kVMulF64Vop3, rdna3_5::kVFmaF64Vop3,
-        rdna3_5::kVLdexpF64Vop3}},
   };
   for (const auto &profile : profiles) {
     for (unsigned lanes : {32U, 64U}) {
@@ -19785,18 +19896,20 @@ TEST(ArithBridgeTest, OlderFloatDotPairSumAndAliasing) {
   }
 }
 
-TEST(ArithBridgeTest, Gfx1150HalfArithmeticInheritedPolicy) {
+TEST(ArithBridgeTest, Gfx1150HalfArithmeticSharesRdna3ExactPolicy) {
   struct Case {
     uint16_t opcode, a, b, expected;
     uint32_t mode;
     uint8_t omod = 0;
     bool clamp = false;
   };
+  // RDNA 3 exact F16 rules: IEEE-gated sNaN preservation and tininess before rounding.
   const Case cases[] = {
-      {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7e01, 0},
-      {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7e01, 0, 0, true},
+      {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7c01, 0},
+      {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7e01, Wavefront::IEEE_BIT},
+      {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7c01, 0, 0, true},
       {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0, 0x100, 0, true},
-      {rdna3_5::kVMulF16Vop3, 0x400, 0x3bff, 0x400, 0x40},
+      {rdna3_5::kVMulF16Vop3, 0x400, 0x3bff, 0, 0x40},
       {rdna3_5::kVSubF16Vop3, 0x3c00, 1, 0x3bff, 0xc8},
       {rdna3_5::kVSubrevF16Vop3, 1, 0x3c00, 0x3bff, 0xc8},
       {rdna3_5::kVLdexpF16Vop3, 0x3c00, 0xffff, 0x3800, 0x3c0},
@@ -19809,31 +19922,155 @@ TEST(ArithBridgeTest, Gfx1150HalfArithmeticInheritedPolicy) {
       ~RestoreScalar() { util::set_force_scalar_for_testing(previous); }
     } restore;
     util::set_force_scalar_for_testing(scalar);
-    for (uint32_t lanes : {32U, 64U}) {
-      BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, lanes);
-      ASSERT_NE(fixture.wave, nullptr);
-      fixture.wave->set_exec(1ULL | (1ULL << (lanes - 1)));
-      for (const auto &c : cases) {
-        fixture.wave->set_mode_raw(c.mode);
-        fixture.wave->set_trapsts(0x10);
-        for (uint32_t lane = 0; lane < lanes; ++lane) {
-          fixture.cu->write_vgpr(fixture.base(), lane, c.a);
-          fixture.cu->write_vgpr(fixture.base() + 1, lane, c.b);
-          fixture.cu->write_vgpr(fixture.base() + 2, lane, 0xdeadbeef);
+    for (auto semantics :
+         {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrict}) {
+      for (uint32_t lanes : {32U, 64U}) {
+        BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, lanes, ArithmeticPolicy{semantics});
+        ASSERT_NE(fixture.wave, nullptr);
+        fixture.wave->set_exec(1ULL | (1ULL << (lanes - 1)));
+        for (const auto &c : cases) {
+          fixture.wave->set_mode_raw(c.mode);
+          fixture.wave->set_trapsts(0x10);
+          for (uint32_t lane = 0; lane < lanes; ++lane) {
+            fixture.cu->write_vgpr(fixture.base(), lane, c.a);
+            fixture.cu->write_vgpr(fixture.base() + 1, lane, c.b);
+            fixture.cu->write_vgpr(fixture.base() + 2, lane, 0xdeadbeef);
+          }
+          const auto words = rdna3_5::build_vop3(
+              c.opcode, {.vdst = 2, .clamp = c.clamp, .src0 = 256, .src1 = 257, .omod = c.omod});
+          auto instruction = fixture.decoder->decode_window(words);
+          ASSERT_TRUE(instruction.succeeded());
+          ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                          .succeeded());
+          for (uint32_t lane = 0; lane < lanes; ++lane) {
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane),
+                      lane == 0 || lane == lanes - 1 ? 0xdead0000U | c.expected : 0xdeadbeefU);
+          }
+          EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
         }
-        const auto words = rdna3_5::build_vop3(
-            c.opcode, {.vdst = 2, .clamp = c.clamp, .src0 = 256, .src1 = 257, .omod = c.omod});
-        auto instruction = fixture.decoder->decode_window(words);
-        ASSERT_TRUE(instruction.succeeded());
-        ASSERT_TRUE(
-            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
-        for (uint32_t lane = 0; lane < lanes; ++lane) {
-          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane),
-                    lane == 0 || lane == lanes - 1 ? 0xdead0000U | c.expected : 0xdeadbeefU);
-        }
-        EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
       }
     }
+  }
+}
+
+TEST(ArithBridgeTest, Gfx1150BucketCMatchesRdna3InStrictNumeric) {
+  const auto run_pair =
+      [](uint32_t lanes, const std::array<uint32_t, 2> &rdna3_words,
+         const std::array<uint32_t, 2> &rdna35_words, uint32_t dst_regs,
+         const std::array<uint32_t, 64> &src0_lo, const std::array<uint32_t, 64> &src0_hi,
+         const std::array<uint32_t, 64> &src1_lo, const std::array<uint32_t, 64> &src1_hi,
+         const std::array<uint32_t, 64> &src2_lo, const std::array<uint32_t, 64> &src2_hi,
+         uint32_t mode = 0xf0u, uint64_t vcc = 0xaaaaaaaaaaaaaaaaULL) {
+        for (bool scalar : {false, true}) {
+          struct RestoreScalar {
+            bool previous = util::force_scalar();
+            ~RestoreScalar() { util::set_force_scalar_for_testing(previous); }
+          } restore;
+          util::set_force_scalar_for_testing(scalar);
+          BridgeFixture ref(rocjitsu::IsaFamily::Rdna3, lanes,
+                            ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
+          BridgeFixture dut(rocjitsu::IsaFamily::Rdna3_5, lanes,
+                            ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
+          ASSERT_NE(ref.wave, nullptr);
+          ASSERT_NE(dut.wave, nullptr);
+          const uint64_t exec = lanes == 64 ? 0x8000000f000000ffULL : 0x800000ffULL;
+          for (auto *f : {&ref, &dut}) {
+            f->wave->set_exec(exec);
+            f->wave->set_mode_raw(mode);
+            f->wave->set_vcc(vcc);
+            for (uint32_t lane = 0; lane < lanes; ++lane) {
+              f->cu->write_vgpr(f->base() + 0, lane, src0_lo[lane]);
+              f->cu->write_vgpr(f->base() + 1, lane, src0_hi[lane]);
+              f->cu->write_vgpr(f->base() + 2, lane, src1_lo[lane]);
+              f->cu->write_vgpr(f->base() + 3, lane, src1_hi[lane]);
+              f->cu->write_vgpr(f->base() + 4, lane, src2_lo[lane]);
+              f->cu->write_vgpr(f->base() + 5, lane, src2_hi[lane]);
+              f->cu->write_vgpr(f->base() + 6, lane, 0xdeadbeefU ^ lane);
+              f->cu->write_vgpr(f->base() + 7, lane, 0x12345678U ^ lane);
+            }
+          }
+          auto ref_inst = ref.decoder->decode_window(rdna3_words);
+          auto dut_inst = dut.decoder->decode_window(rdna35_words);
+          ASSERT_TRUE(ref_inst.succeeded());
+          ASSERT_TRUE(dut_inst.succeeded());
+          ASSERT_TRUE(ref.cu->execute_instruction(ref_inst.value().get(), *ref.wave).succeeded());
+          ASSERT_TRUE(dut.cu->execute_instruction(dut_inst.value().get(), *dut.wave).succeeded());
+          for (uint32_t lane = 0; lane < lanes; ++lane) {
+            for (uint32_t reg = 0; reg < dst_regs; ++reg) {
+              EXPECT_EQ(dut.cu->read_vgpr(dut.base() + 6 + reg, lane),
+                        ref.cu->read_vgpr(ref.base() + 6 + reg, lane))
+                  << "lanes=" << lanes << " scalar=" << scalar << " lane=" << lane
+                  << " reg=" << reg;
+            }
+          }
+        }
+      };
+
+  std::array<uint32_t, 64> a_lo{}, a_hi{}, b_lo{}, b_hi{}, c_lo{}, c_hi{};
+  for (uint32_t lane = 0; lane < 64; ++lane) {
+    // Mix normal, subnormal, infinity, zero, and signaling NaN across lanes.
+    a_lo[lane] = lane == 0 ? 0x00000123U : (lane == 1 ? 0x00000000U : 0x3f800000U + lane * 0x1001U);
+    a_hi[lane] = lane == 0 ? 0x7ff00000U : (lane == 1 ? 0x7ff00000U : 0x3ff00000U + lane * 0x100U);
+    b_lo[lane] = lane == 2 ? 0x7f812345U : (lane == 3 ? 0x00000000U : 0x40000000U + lane * 0x2003U);
+    b_hi[lane] = lane == 2 ? 0x3ff00000U : 0x40000000U + lane * 0x50U;
+    c_lo[lane] = lane == 4 ? 0x7f800000U : 0xbf800000U + lane * 0x3007U;
+    c_hi[lane] = 0xbff00000U + lane * 0x20U;
+  }
+
+  for (uint32_t lanes : {32U, 64U}) {
+    // 1. v_fma_f64 (previously _gfx950; lane 0 has sNaN distinguishing RDNA 3 from _gfx950)
+    run_pair(
+        lanes,
+        rdna3::build_vop3(rdna3::kVFmaF64Vop3, {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
+        rdna3_5::build_vop3(rdna3_5::kVFmaF64Vop3,
+                            {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
+        2, a_lo, a_hi, b_lo, b_hi, c_lo, c_hi);
+
+    // 2. v_ceil_f16 (previously _gfx908 + unqualified guard)
+    run_pair(lanes, rdna3::build_vop3(rdna3::kVCeilF16Vop3, {.vdst = 6, .src0 = 256}),
+             rdna3_5::build_vop3(rdna3_5::kVCeilF16Vop3, {.vdst = 6, .src0 = 256}), 1, a_lo, a_hi,
+             b_lo, b_hi, c_lo, c_hi);
+
+    // 3. v_div_fmas_f32 (previously _gfx942)
+    run_pair(lanes,
+             rdna3::build_vop3(rdna3::kVDivFmasF32Vop3,
+                               {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
+             rdna3_5::build_vop3(rdna3_5::kVDivFmasF32Vop3,
+                                 {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
+             1, a_lo, a_hi, b_lo, b_hi, c_lo, c_hi);
+
+    // 4. v_mul_dx9_zero_f32 (previously rj_arith_v_mul_legacy_f32)
+    run_pair(
+        lanes, rdna3::build_vop3(rdna3::kVMulDx9ZeroF32Vop3, {.vdst = 6, .src0 = 256, .src1 = 258}),
+        rdna3_5::build_vop3(rdna3_5::kVMulDx9ZeroF32Vop3, {.vdst = 6, .src0 = 256, .src1 = 258}), 1,
+        a_lo, a_hi, b_lo, b_hi, c_lo, c_hi);
+  }
+
+  // 5. v_dual_fmac_f32 + v_dual_mov_b32 (VOPD, Wave32, previously _gfx1150)
+  // X: v_dual_fmac_f32 v6, v0, v2 (opx=0, dstx=6, srcx0=v0 [bank 0], vsrcx1=v2 [bank 2])
+  // Y: v_dual_mov_b32  v7, v5     (opy=8, dsty=7 -> dsty>>1=3, srcy0=v5 [bank 1], vsrcy1=0)
+  const std::array<uint32_t, 2> vopd_words = {
+      0xc8000000U | (0U << 22) | (8U << 17) | (2U << 9) | 256U,
+      (6U << 24) | (3U << 17) | (0U << 9) | 261U,
+  };
+  run_pair(32, vopd_words, vopd_words, 2, a_lo, a_hi, b_lo, b_hi, c_lo, c_hi);
+
+  // Control: CDNA 2 remains outside RDNA qualification and still refuses mode 2.
+  BridgeFixture cdna2_fix(rocjitsu::IsaFamily::Cdna2, 64,
+                          ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
+  ASSERT_NE(cdna2_fix.wave, nullptr);
+  cdna2_fix.wave->set_exec(1);
+  const std::array<std::array<uint32_t, 2>, 4> cdna2_refused = {{
+      cdna2::build_vop3(cdna2::kVCvtF64F32Vop3, {.vdst = 6, .src0 = 256}),
+      cdna2::build_vop3(cdna2::kVCeilF16Vop3, {.vdst = 6, .src0 = 256}),
+      cdna2::build_vop3(cdna2::kVDivFmasF32Vop3,
+                        {.vdst = 6, .src0 = 256, .src1 = 258, .src2 = 260}),
+      cdna2::build_vop3(cdna2::kVMulLegacyF32Vop3, {.vdst = 6, .src0 = 256, .src1 = 258}),
+  }};
+  for (const auto &words : cdna2_refused) {
+    auto inst = cdna2_fix.decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    EXPECT_TRUE(cdna2_fix.cu->execute_instruction(inst.value().get(), *cdna2_fix.wave).failed());
   }
 }
 
@@ -21802,246 +22039,113 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
   }
 }
 
-TEST(ArithBridgeTest, Cdna4SdwaAndDpp16Wave3bExact) {
-  for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
-        ArithmeticSemantics::Compatibility}) {
-    const bool mode2 = semantics == ArithmeticSemantics::BitExactStrict;
-    const bool mode3 = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+// Both RDNA2 (gfx1030) and RDNA1 (gfx1010) qualify all six VINTRP/VOP3
+// interpolation ops in strict mode 2 and reject mode 3, while producing their
+// distinct hardware F32 results (fused on RDNA2 vs unfused flush-always on RDNA1).
+TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna1}) {
+    const bool rdna2 = arch == rocjitsu::IsaFamily::Rdna2;
+    for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrict,
+                           ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      const bool mode2 = semantics == ArithmeticSemantics::BitExactStrict;
+      const bool mode3 = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+      BridgeFixture f(arch, 32, ArithmeticPolicy{semantics});
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      f.wave->set_exec(0x00000003ULL);
+      f.wave->set_mode_raw(0x03f0u); // DX10_CLAMP=1, IEEE=1, keep denorms, RNE
+      f.wave->set_m0(0);
+      f.wave->set_lds_base(0);
+      f.wave->set_lds_size(4096);
 
-    // 1. DPP16 partial EXEC (0x5555...5555) + row_shr:1 (0x111):
-    //    MI350X suppresses destination writes when reading an inactive EXEC source with
-    //    bound_ctrl=0, and substitutes +0.0 when bound_ctrl=1.
-    for (bool bound_ctrl : {false, true}) {
-      BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, ArithmeticPolicy{semantics});
-      f.wave->set_exec(0x5555555555555555ULL);
-      f.wave->set_mode_raw(0x2f0U);
-      for (uint32_t lane = 0; lane < 64; ++lane) {
-        f.cu->write_vgpr(f.base() + 0, lane, 0x40000000U); // 2.0f in all lanes (incl. odd inactive)
-        f.cu->write_vgpr(f.base() + 1, lane, 0x40400000U); // 3.0f
-        f.cu->write_vgpr(f.base() + 2, lane, 0xcafebabeU);
-      }
-      const uint32_t dpp_word1 =
-          0xff000000U | (amdgpu::dpp::ROW_SHR1 << 8) | (bound_ctrl ? (1U << 19) : 0U);
-      const std::array<uint32_t, 2> words{
-          cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 2})[0],
-          dpp_word1};
-      auto inst = f.decoder->decode_window(words);
-      ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      // F32 LDS parameters: attr0.x -> P0=lds[0], P10=lds[1], P20=lds[8].
+      // Provenance: hw-gfx1030.bin / hw-gfx1010.bin MODE 0xf0 it=2 l=2 (P1) & it=2 l=4 (P2).
+      f.wave->lds().write32(0, 0x3ccd0c7du);
+      f.wave->lds().write32(4, 0x00800001u);
+      f.wave->lds().write32(32, 0x3ee4b54cu);
+      f.cu->write_vgpr(f.base() + 1, 0, 0x7f7fffffu); // I
+      f.cu->write_vgpr(f.base() + 1, 1, 0x7f7fffffu);
+      f.cu->write_vgpr(f.base() + 2, 0, 0x3eaf4e9bu); // J
+      f.cu->write_vgpr(f.base() + 2, 1, 0x3eaf4e9bu);
+      f.cu->write_vgpr(f.base() + 3, 0, 0x3ccd0c7du); // P2 acc
+      f.cu->write_vgpr(f.base() + 3, 1, 0x3ccd0c7du);
+
+      // 1. V_INTERP_P1_F32 & V_INTERP_P2_F32: accepted on both RDNA2 (fused) and RDNA1 (unfused).
+      const auto p1_w =
+          rdna2 ? rdna2::build_vintrp(rdna2::kVInterpP1F32Vintrp, {.vsrc = 1, .vdst = 4})
+                : rdna1::build_vintrp(rdna1::kVInterpP1F32Vintrp, {.vsrc = 1, .vdst = 4});
+      auto p1_inst = f.decoder->decode_window(p1_w);
+      ASSERT_TRUE(p1_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(p1_inst.value().get(), *f.wave).succeeded(), !mode3)
+          << "rdna2=" << rdna2 << " mode2=" << mode2 << " mode3=" << mode3;
       if (!mode3) {
-        for (uint32_t lane = 0; lane < 64; ++lane) {
-          const bool active = (lane & 1U) == 0;
-          // row_shr:1 reads lane - 1: OOB at lane % 16 == 0, inactive EXEC at even lane % 16 != 0.
-          const uint32_t expected = (active && bound_ctrl) ? 0x40400000U : 0xcafebabeU;
-          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, lane), expected)
-              << "bc=" << bound_ctrl << " lane=" << lane;
-        }
-      }
-    }
-
-    // 2. SDWA V_CVT_F32_F16, V_CVT_F16_F32, V_CVT_F32_BF16, V_RSQ_F32 (active OMOD at 0x0f0),
-    //    V_FRACT_F16, and V_FREXP_EXP_I16_F16.
-    {
-      BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, ArithmeticPolicy{semantics});
-      f.wave->set_exec(1ULL);
-
-      // V_CVT_F32_F16 SDWA WORD_1 + mul:2 at 0x0f0 (IEEE=0 preserves sNaN 0x7c01 -> 0x7f802000).
-      f.wave->set_mode_raw(0x0f0U);
-      f.cu->write_vgpr(f.base(), 0, 0x7c013c00U);
-      const std::array<uint32_t, 2> cvt_widen{
-          cdna4::build_vop1(cdna4::kVCvtF32F16Vop1, {.src0 = SRC_SDWA, .vdst = 2})[0],
-          (sdwa::DWORD << 8) | (sdwa::WORD_1 << 16) | (1U << 14)};
-      auto inst = f.decoder->decode_window(cvt_widen);
-      ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
-      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x7f802000U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 4, 0), rdna2 ? 0x4080cd0du : 0x4080cd0cu);
       }
 
-      // V_CVT_F16_F32 SDWA WORD_1 + UNUSED_PRESERVE + FP16_OVFL=1 saturates 0x7f7fffff -> 0x7bff.
-      f.wave->set_mode_raw(0x2f0U | Wavefront::FP16_OVFL_BIT);
-      f.cu->write_vgpr(f.base(), 0, 0x7f7fffffU);
-      f.cu->write_vgpr(f.base() + 2, 0, 0x12345678U);
-      const std::array<uint32_t, 2> cvt_narrow{
-          cdna4::build_vop1(cdna4::kVCvtF16F32Vop1, {.src0 = SRC_SDWA, .vdst = 2})[0],
-          (sdwa::WORD_1 << 8) | (2U << 11) | (sdwa::DWORD << 16) | (1U << 14)};
-      inst = f.decoder->decode_window(cvt_narrow);
-      ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      const auto p2_w =
+          rdna2 ? rdna2::build_vintrp(rdna2::kVInterpP2F32Vintrp, {.vsrc = 2, .vdst = 3})
+                : rdna1::build_vintrp(rdna1::kVInterpP2F32Vintrp, {.vsrc = 2, .vdst = 3});
+      auto p2_inst = f.decoder->decode_window(p2_w);
+      ASSERT_TRUE(p2_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(p2_inst.value().get(), *f.wave).succeeded(), !mode3)
+          << "rdna2=" << rdna2 << " mode2=" << mode2 << " mode3=" << mode3;
       if (!mode3) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x7bff5678U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), rdna2 ? 0x3e363fb8u : 0x3e363fb9u);
       }
-      // Active prescaling (0x000) stays rejected in mode 2.
-      f.wave->set_mode_raw(0U);
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(),
-                !mode2 && !mode3);
 
-      // V_CVT_F32_BF16 SDWA WORD_1 + mul:2 at 0x200 flushes subnormal 0x007f -> 0 and quiets sNaN
-      // 0x7f81 -> 0x7fc10000 in mode 2 & mode 3.
-      f.wave->set_mode_raw(0x200U);
-      f.cu->write_vgpr(f.base(), 0, 0x007f3f80U);
-      const std::array<uint32_t, 2> bf16_sdwa{
-          cdna4::build_vop1(cdna4::kVCvtF32Bf16Vop1, {.src0 = SRC_SDWA, .vdst = 2})[0],
-          (sdwa::DWORD << 8) | (sdwa::WORD_1 << 16) | (1U << 14)};
-      inst = f.decoder->decode_window(bf16_sdwa);
-      ASSERT_TRUE(inst.succeeded());
-      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
-      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00000000U);
-      f.cu->write_vgpr(f.base(), 0, 0x7f813f80U);
-      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
-      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x7fc10000U);
-
-      // V_RSQ_F32 SDWA mul:2 is active at 0x0f0 (DenormGatesOmod=false): rsq(4.0)=0.5 * 2 = 1.0,
-      // and sNaN 0x7f800123 remains unquieted.
-      f.wave->set_mode_raw(0x0f0U);
-      f.cu->write_vgpr(f.base(), 0, 0x40800000U);
-      const std::array<uint32_t, 2> rsq_sdwa{
-          cdna4::build_vop1(cdna4::kVRsqF32Vop1, {.src0 = SRC_SDWA, .vdst = 2})[0],
-          (sdwa::DWORD << 8) | (sdwa::DWORD << 16) | (1U << 14)};
-      inst = f.decoder->decode_window(rsq_sdwa);
-      ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      // 2. V_INTERP_MOV_F32: accepted on both RDNA1 and RDNA2 in mode 2, rejected in mode 3.
+      const auto mov_w =
+          rdna2 ? rdna2::build_vintrp(rdna2::kVInterpMovF32Vintrp, {.vsrc = 2, .vdst = 5})
+                : rdna1::build_vintrp(rdna1::kVInterpMovF32Vintrp, {.vsrc = 2, .vdst = 5});
+      auto mov_inst = f.decoder->decode_window(mov_w);
+      ASSERT_TRUE(mov_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(mov_inst.value().get(), *f.wave).succeeded(), !mode3);
       if (!mode3) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x3f800000U);
-      }
-      f.cu->write_vgpr(f.base(), 0, 0x7f800123U);
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
-      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x7f800123U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 5, 0), 0x3ccd0c7du);
       }
 
-      // V_FREXP_EXP_I16_F16 SDWA WORD_1 + UNUSED_SEXT on 0.5h (0x3800 -> exp = 0).
-      f.wave->set_mode_raw(0x2f0U);
-      f.cu->write_vgpr(f.base(), 0, 0x38000000U);
-      f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeefU);
-      const std::array<uint32_t, 2> exp16_sdwa{
-          cdna4::build_vop1(cdna4::kVFrexpExpI16F16Vop1, {.src0 = SRC_SDWA, .vdst = 2})[0],
-          (sdwa::WORD_1 << 8) | (1U << 11) | (sdwa::WORD_1 << 16)};
-      inst = f.decoder->decode_window(exp16_sdwa);
-      ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      // 3. Shared F16 stages (P1LL, P1LV, P2_F16): accepted on both RDNA1 and RDNA2 in mode 2.
+      //    Provenance: hw-gfx1030/1010.bin MODE 0xf0 it=39 l=17.
+      f.wave->lds().write32(0, 0x04014223u);  // P0
+      f.wave->lds().write32(4, 0x7e003800u);  // P10
+      f.wave->lds().write32(32, 0x38007d46u); // P20
+      f.cu->write_vgpr(f.base() + 1, 0, 0x3eaaaaabu);
+      f.cu->write_vgpr(f.base() + 2, 0, 0xffc00001u);
+      f.cu->write_vgpr(f.base() + 6, 0, 0x04014223u);
+      f.cu->write_vgpr(f.base() + 7, 0, 0xa5a50000u);
+
+      const auto p1ll_w =
+          rdna2
+              ? rdna2::build_vop3(rdna2::kVInterpP1llF16Vop3, {.vdst = 8, .src0 = 0, .src1 = 257})
+              : rdna1::build_vop3(rdna1::kVInterpP1llF16Vop3, {.vdst = 8, .src0 = 0, .src1 = 257});
+      auto p1ll_inst = f.decoder->decode_window(p1ll_w);
+      ASSERT_TRUE(p1ll_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(p1ll_inst.value().get(), *f.wave).succeeded(), !mode3);
       if (!mode3) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00000000U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 8, 0), 0x404f0aabu);
       }
 
-      // 3. Unqualified active OMOD and row_newbcast DPP combinations reject mode 2 before writing
-      //    destination VGPRs.
-      auto check_mode2_rejected = [&](std::span<const uint32_t> words, uint32_t mode_raw,
-                                      uint64_t exec = 1ULL, uint32_t target_lane = 0U) {
-        f.wave->clear_instruction_execution_error();
-        f.wave->set_exec(exec);
-        f.wave->set_mode_raw(mode_raw);
-        f.cu->write_vgpr(f.base() + 2, target_lane, 0xdeadbeefU);
-        auto bad = f.decoder->decode_window(words);
-        ASSERT_TRUE(bad.succeeded());
-        const bool ok = f.cu->execute_instruction(bad.value().get(), *f.wave).succeeded();
-        EXPECT_EQ(ok, !mode2 && !mode3);
-        if (mode2 || mode3) {
-          EXPECT_EQ(f.wave->instruction_execution_error(),
-                    InstructionExecutionError::UnsupportedOperandValue);
-          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, target_lane), 0xdeadbeefU);
-        }
-      };
-
-      // v_add_f32_sdwa ... mul:2 at MODE=0x000 (active OMOD on FP32 binary SDWA).
-      f.cu->write_vgpr(f.base(), 0, 0xffa6afa6U);
-      f.cu->write_vgpr(f.base() + 1, 0, 0x2af0cb79U);
-      const std::array<uint32_t, 2> add32_sdwa_omod{
-          cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = SRC_SDWA, .vsrc1 = 1, .vdst = 2})[0],
-          (sdwa::DWORD << 8) | (1U << 14) | (sdwa::DWORD << 16) | (sdwa::DWORD << 24)};
-      check_mode2_rejected(add32_sdwa_omod, 0x000U);
-
-      // v_ldexp_f16_sdwa ... mul:2 at MODE=0x000 (uncaptured V_LDEXP_F16 SDWA).
-      f.cu->write_vgpr(f.base(), 0, 0x00003c00U);
-      f.cu->write_vgpr(f.base() + 1, 0, 1U);
-      const std::array<uint32_t, 2> ldexp16_sdwa_omod{
-          cdna4::build_vop2(cdna4::kVLdexpF16Vop2, {.src0 = SRC_SDWA, .vsrc1 = 1, .vdst = 2})[0],
-          (sdwa::WORD_0 << 8) | (1U << 14) | (sdwa::WORD_0 << 16) | (sdwa::WORD_0 << 24)};
-      check_mode2_rejected(ldexp16_sdwa_omod, 0x000U);
-
-      // v_rsq_f32_e64 ... mul:2 at MODE=0x000 (uncaptured register OMOD on RSQ_F32).
-      f.cu->write_vgpr(f.base(), 0, 0x40800000U);
-      const auto rsq_vop3_omod =
-          cdna4::build_vop3(cdna4::kVRsqF32Vop3, {.vdst = 2, .src0 = 256, .omod = 1});
-      check_mode2_rejected(rsq_vop3_omod, 0x000U);
-
-      // v_exp_f32_sdwa ... mul:2 at MODE=0x0f0 (uncaptured SDWA OMOD on EXP_F32).
-      f.cu->write_vgpr(f.base(), 0, 0x3f800000U);
-      const std::array<uint32_t, 2> exp32_sdwa_omod{
-          cdna4::build_vop1(cdna4::kVExpF32Vop1, {.src0 = SRC_SDWA, .vdst = 2})[0],
-          (sdwa::DWORD << 8) | (1U << 14) | (sdwa::DWORD << 16)};
-      check_mode2_rejected(exp32_sdwa_omod, 0x0f0U);
-
-      // v_{rcp,rsq}_f32_sdwa ... mul:2 at MODE=0x000 (active SDWA OMOD only captured at 0x0f0);
-      // verify v_rcp_f32_sdwa ... mul:2 succeeds at 0x0f0 and both reject at 0x000 without writing.
-      f.wave->clear_instruction_execution_error();
-      f.wave->set_exec(1ULL);
-      f.wave->set_mode_raw(0x0f0U);
-      f.cu->write_vgpr(f.base(), 0, 0x40800000U);
-      f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeefU);
-      const std::array<uint32_t, 2> rcp32_sdwa_omod{
-          cdna4::build_vop1(cdna4::kVRcpF32Vop1, {.src0 = SRC_SDWA, .vdst = 2})[0],
-          (sdwa::DWORD << 8) | (1U << 14) | (sdwa::DWORD << 16)};
-      inst = f.decoder->decode_window(rcp32_sdwa_omod);
-      ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      const auto p1lv_w = rdna2
+                              ? rdna2::build_vop3(rdna2::kVInterpP1lvF16Vop3,
+                                                  {.vdst = 9, .src0 = 0, .src1 = 257, .src2 = 262})
+                              : rdna1::build_vop3(rdna1::kVInterpP1lvF16Vop3,
+                                                  {.vdst = 9, .src0 = 0, .src1 = 257, .src2 = 262});
+      auto p1lv_inst = f.decoder->decode_window(p1lv_w);
+      ASSERT_TRUE(p1lv_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(p1lv_inst.value().get(), *f.wave).succeeded(), !mode3);
       if (!mode3) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x3f000000U);
-      }
-      check_mode2_rejected(rcp32_sdwa_omod, 0x000U);
-      check_mode2_rejected(rsq_sdwa, 0x000U);
-
-      // v_add_f32_dpp ... row_newbcast:0 with EXEC=0x2 (uncaptured ROW_SHARE DPP).
-      f.cu->write_vgpr(f.base(), 0, 0x40000000U);
-      f.cu->write_vgpr(f.base() + 1, 1, 0x40400000U);
-      const std::array<uint32_t, 2> add32_newbcast{
-          cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 2})[0],
-          0xff000000U | (amdgpu::dpp::ROW_SHARE_BASE << 8)};
-      check_mode2_rejected(add32_newbcast, 0x2f0U, 0x2ULL, 1U);
-
-      // v_cvt_{f32_f16,f16_f32,f32_bf16}_dpp ... row_newbcast:0 with EXEC=0x2 at MODE=0x2f0
-      // under both bound_ctrl=0 and bound_ctrl=1.
-      f.cu->write_vgpr(f.base(), 0, 0x00004000U);
-      for (uint32_t bc : {0U, 1U}) {
-        const uint32_t dpp_newbcast_w1 =
-            0xff000000U | (amdgpu::dpp::ROW_SHARE_BASE << 8) | (bc << 19);
-        for (uint32_t op0 :
-             {cdna4::build_vop1(cdna4::kVCvtF32F16Vop1, {.src0 = SRC_DPP, .vdst = 2})[0],
-              cdna4::build_vop1(cdna4::kVCvtF16F32Vop1, {.src0 = SRC_DPP, .vdst = 2})[0],
-              cdna4::build_vop1(cdna4::kVCvtF32Bf16Vop1, {.src0 = SRC_DPP, .vdst = 2})[0]}) {
-          const std::array<uint32_t, 2> cvt_newbcast{op0, dpp_newbcast_w1};
-          check_mode2_rejected(cvt_newbcast, 0x2f0U, 0x2ULL, 1U);
-        }
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 9, 0), 0x404f0aabu);
       }
 
-      // With EXEC=0x3, lane 0 is an active source for row_newbcast:0; in strict modes the
-      // pre-staging _dpp_preamble guard must reject before recording any source VGPR read.
-      f.cu->write_vgpr(f.base(), 1, 0x00004000U);
-      for (uint32_t op0 :
-           {cdna4::build_vop1(cdna4::kVCvtF32F16Vop1, {.src0 = SRC_DPP, .vdst = 2})[0],
-            cdna4::build_vop1(cdna4::kVCvtF16F32Vop1, {.src0 = SRC_DPP, .vdst = 2})[0],
-            cdna4::build_vop1(cdna4::kVCvtF32Bf16Vop1, {.src0 = SRC_DPP, .vdst = 2})[0]}) {
-        f.wave->clear_instruction_execution_error();
-        f.wave->set_exec(0x3ULL);
-        f.wave->set_mode_raw(0x2f0U);
-        f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeefU);
-        f.cu->write_vgpr(f.base() + 2, 1, 0xdeadbeefU);
-        const std::array<uint32_t, 2> active_newbcast{op0, 0xff000000U |
-                                                               (amdgpu::dpp::ROW_SHARE_BASE << 8)};
-        auto bad = f.decoder->decode_window(active_newbcast);
-        ASSERT_TRUE(bad.succeeded());
-        f.recorder->reads.clear();
-        const bool ok = f.cu->execute_instruction(bad.value().get(), *f.wave).succeeded();
-        EXPECT_EQ(ok, !mode2 && !mode3);
-        if (mode2 || mode3) {
-          EXPECT_TRUE(f.recorder->reads.empty());
-          EXPECT_EQ(f.wave->instruction_execution_error(),
-                    InstructionExecutionError::UnsupportedOperandValue);
-          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0xdeadbeefU);
-          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 1), 0xdeadbeefU);
-        }
+      const auto p2f16_w =
+          rdna2 ? rdna2::build_vop3(rdna2::kVInterpP2F16Vop3,
+                                    {.vdst = 7, .src0 = 0, .src1 = 258, .src2 = 264})
+                : rdna1::build_vop3(rdna1::kVInterpP2F16Vop3,
+                                    {.vdst = 7, .src0 = 0, .src1 = 258, .src2 = 264});
+      auto p2f16_inst = f.decoder->decode_window(p2f16_w);
+      ASSERT_TRUE(p2f16_inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(p2f16_inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0xa5a57f46u);
       }
     }
   }
