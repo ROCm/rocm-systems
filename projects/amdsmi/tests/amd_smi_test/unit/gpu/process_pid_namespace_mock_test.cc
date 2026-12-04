@@ -223,6 +223,12 @@ class MockPidNamespace {
   static constexpr uint32_t kLookalikeMajor = 509;
   static constexpr uint32_t kBlockKfdMajor = 508;
 
+  // Makes process `pid` open /dev/kfd, as the ROCm runtime does when it starts.
+  void OpenKfd(uint32_t pid) {
+    std::filesystem::create_symlink(files_.kfd.path,
+                                    proc_.root() + "/" + std::to_string(pid) + "/fd/3");
+  }
+
   // Removes /proc/devices, as from a /proc mounted with subset=pid.
   void RemoveDevices() { std::filesystem::remove(proc_.root() + "/devices"); }
 
@@ -468,6 +474,33 @@ TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
   ns.MoveQueue(kPid, kKfdGpuId);
   std::this_thread::sleep_for(std::chrono::milliseconds(600));
   EXPECT_EQ(gpus_of(kPid), this_gpu);
+}
+
+TEST(GpuUnit, PidNamespaceProcessGpusOfAProcessWithoutDevKfdAreReadAgain) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  constexpr uint32_t kPid = 4319;
+  ns.AddProcess(kPid, false, Node::kThisGpu, 0);
+  ns.WriteStartTime(kPid, 1000);
+  const auto first_read = std::chrono::steady_clock::now();
+  uint32_t count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &count), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(count, 0U);
+  // Once it opens /dev/kfd, the next call places it on the GPU whose render
+  // node it holds, rather than reuse the read without /dev/kfd.
+  ns.OpenKfd(kPid);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &count), AMDSMI_STATUS_SUCCESS);
+  const auto reread_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - first_read)
+                             .count();
+  EXPECT_EQ(count, 1U);
+  // Past the half second a read is reused for, it is read again either way.
+  if (reread_ms > 400) {
+    GTEST_SKIP() << "The process was read again " << reread_ms
+                 << " ms after the first read, too late to tell";
+  }
 }
 
 TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesOnceKfdIsLoaded) {

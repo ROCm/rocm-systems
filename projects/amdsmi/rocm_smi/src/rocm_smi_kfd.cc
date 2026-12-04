@@ -659,7 +659,8 @@ static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus)
     used = use.queues.empty() ? use.held : use.queues;
   }
   gpus->insert(used.begin(), used.end());
-  if (start_time.has_value()) {
+  // A process without /dev/kfd open is read again next time, as it may open it.
+  if (start_time.has_value() && use.has_kfd()) {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(memo.mtx);
     // Drop the reads that are too old to reuse, such as those of exited processes.
