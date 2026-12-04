@@ -143,7 +143,7 @@ jobs:
       # CSP needs explicit devices: --privileged exposes unassigned KFD topology.
       # Keep attachment (SYS_PTRACE) and device-counter locking (PERFMON) available.
       options:
-        ${{ needs.ci_config.outputs.gfx94x_runner == 'linux-gfx942-1gpu-ccs-csp-ossci-rocm' && '--device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined' || '--privileged' }}
+        --device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
     env:
       GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
@@ -371,7 +371,7 @@ jobs:
       # Use isolated devices on CSP; preserve other runners (including Navi 4/SLES).
       # Keep attachment (SYS_PTRACE) and device-counter locking (PERFMON) available.
       options:
-        ${{ matrix.system.runner == 'linux-gfx942-1gpu-ccs-csp-ossci-rocm' && '--device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined' || '--privileged' }}
+        --device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
     env:
       GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
