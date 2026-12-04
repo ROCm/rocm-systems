@@ -136,9 +136,9 @@ def unify_bitfield_padding(full_path_file_name):
                 unit_type, unit_width, used = None, 0, 0
                 lines.append(line)
                 continue
-            indent, name, ctype, bits = m.group(1, 2, 3, 4)
+            indent, name, ctype, bit_text = m.group(1, 2, 3, 4)
             width = ctypes.sizeof(storage) * 8
-            bits = int(bits)
+            bits = int(bit_text)
             if name.startswith("PADDING_") and unit_type and width != unit_width:
                 part = 0
                 while bits:
