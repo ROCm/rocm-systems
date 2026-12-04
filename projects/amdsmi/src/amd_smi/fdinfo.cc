@@ -51,6 +51,9 @@ auto smi_amdgpu_parse_drm_memory(std::string_view line, std::string_view key, ui
   return false;
 }
 
+// The key of the fdinfo line that names the PCI device of a DRM client.
+constexpr std::string_view kPdevKey = "drm-pdev:";
+
 // The status for an errno that keeps a process's fdinfo from being read.
 static amdsmi_status_t FdinfoReadStatus(int err) {
   if (err == EACCES || err == EPERM) {
@@ -90,13 +93,17 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
       }
       continue;
     }
-    char fd_bdf_str[13] = "";
+    std::string fd_bdf;
     bool has_client = false;
     uint64_t client = 0, pasid = 0, vram = 0, gtt = 0, cpu = 0, gfx = 0, enc = 0;
     char* l = nullptr;
     size_t l_size = 0;
     while (::getline(&l, &l_size, fdinfo.get()) > 0) {
-      if (sscanf(l, "drm-pdev: %12s", fd_bdf_str) == 1) continue;
+      const std::string_view line(l);
+      if (line.substr(0, kPdevKey.size()) == kPdevKey) {
+        fd_bdf = trim(line.substr(kPdevKey.size()));
+        continue;
+      }
       if (sscanf(l, "drm-client-id: %" SCNu64, &client) == 1) {
         has_client = true;
         continue;
@@ -117,7 +124,7 @@ auto smi_amdgpu_sum_drm_fdinfo(const std::string& fdinfo_dir, std::string_view b
       }
       continue;
     }
-    if (bdf != fd_bdf_str) {
+    if (fd_bdf != bdf) {
       continue;
     }
     if (has_client ? !clients.insert(client).second : pasid != 0 && !pasids.insert(pasid).second) {
@@ -140,7 +147,6 @@ auto smi_amdgpu_fdinfo_shows_gpu(long pid, std::string_view bdf) -> amdsmi_statu
     const int err = errno;
     return FdinfoGone(err) ? AMDSMI_STATUS_NOT_FOUND : FdinfoReadStatus(err);
   }
-  constexpr std::string_view kPdevKey = "drm-pdev:";
   bool is_shown = false;
   // A file that could not be read may have shown this GPU. Files of fds closed,
   // or of a process that exited, since the directory was listed are gone.

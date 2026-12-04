@@ -144,6 +144,19 @@ TEST(GpuUnit, DrmFdinfoSumSkipsOtherFiles) {
   EXPECT_EQ(uint64_t{10}, info.engine_usage.enc);
 }
 
+// A drm-pdev counts only if it is the GPU's whole address, as for
+// smi_amdgpu_fdinfo_shows_gpu(): one that only starts with it does not.
+TEST(GpuUnit, DrmFdinfoSumComparesTheWholeDrmPdev) {
+  FdinfoDir dir;
+  ASSERT_FALSE(dir.path().empty());
+  dir.Add("3", AmdgpuFdinfo(kBdf, 7, "1 MiB", "0 KiB", "0 KiB", 100, 10));
+  dir.Add("4", AmdgpuFdinfo(std::string(kBdf) + "1", 9, "999 KiB", "999 KiB", "999 KiB", 999, 999));
+  const amdsmi_proc_info_t info = Sum(dir);
+  EXPECT_EQ(uint64_t{1} << 20, info.memory_usage.vram_mem);
+  EXPECT_EQ(uint64_t{0}, info.memory_usage.gtt_mem);
+  EXPECT_EQ(uint64_t{100}, info.engine_usage.gfx);
+}
+
 // amdgpu lists a drm-engine-<ip> line only for an engine that the client has
 // used, so each fd's values start from zero.
 TEST(GpuUnit, DrmFdinfoSumStartsEachFdAtZero) {
