@@ -8,7 +8,7 @@
 Roofline
 ========
 
-Profile mode runs the roofline benchmark unless you select blocks with ``-b`` or ``--set`` that do not include block 4. Before you compare the runs, set ``STABLE_STD`` and use the same performance state for one. See :ref:`profiling power-gating requirements <profile-rdna-power-gating>`. 
+Profile mode runs the roofline benchmark unless you select blocks with ``-b`` or ``--set`` that do not include block 4. Before you compare runs, set ``STABLE_STD`` and use the same performance state for every run. See :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
 The benchmark measures the roofs in the
 performance state that is active, and ``STABLE_STD`` fixes lower clocks than
@@ -41,7 +41,7 @@ The VALU metrics work as follows:
 
 * These metrics, and the arithmetic intensity built from them, are estimates, not precision-specific FLOP counts. They are most reliable for Wave32 FP16 16x16x16 WMMA kernels.
 
-* One WMMA counter covers FP16, BF16, FP8, and BF8, and counts per vec32. The WMMA metric therefore assumes 16x16x16 FP16 inputs with FP32 accumulation, and is compared against the FP16 WMMA peak
+* One WMMA counter covers FP16, BF16, FP8, and BF8, and counts per vec32. The WMMA metric therefore assumes 16x16x16 FP16 inputs with FP32 accumulation, and is compared against the FP16 WMMA peak.
 
 GL0 bytes count 128 bytes per ``TCP_REQ`` cache-line request. This is an upper
 bound, because a request does not always use the full line, so ``AI L0`` reads

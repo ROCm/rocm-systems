@@ -82,7 +82,7 @@ subtrees:
         - file: conceptual/rdna/gl2-cache.rst
           title: GL2
         - file: conceptual/rdna/gcea.rst
-          title: Efficiency Arbiter (EA)
+          title: Graphics Core Efficiency Arbiter (GCEA)
         - file: conceptual/rdna/command-processor.rst
           title: Command Processor (CP)
         - file: conceptual/rdna/grbm.rst

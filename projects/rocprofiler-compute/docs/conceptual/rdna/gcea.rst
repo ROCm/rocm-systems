@@ -1,6 +1,6 @@
 .. meta::
    :description: ROCm Compute Profiler - RDNA3.5 (gfx115x) and RDNA4 (gfx120x) GCEA and DRAM interface metrics
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GCEA, DRAM, RDNA3.5, gfx115x, RDNA4, gfx120x 
+   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GCEA, DRAM, RDNA3.5, gfx115x, RDNA4, gfx120x
 
 .. _rdna-gcea:
 
@@ -37,7 +37,9 @@ DRAM read interface
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GCEA panel. See :doc:`memory-chart` for its L2-to-memory traffic.
+      The gfx120x configuration has no separate GCEA panel. See
+      :ref:`L2-to-memory metrics <rdna-memory-chart-l2-to-memory>` for GL2 read/write
+      request counts and bandwidth toward memory, including Infinity Cache traffic.
 
 DRAM write interface
 --------------------
@@ -55,7 +57,9 @@ DRAM write interface
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GCEA panel. See :doc:`memory-chart` for its L2-to-memory traffic.
+      The gfx120x configuration has no separate GCEA panel. See
+      :ref:`L2-to-memory metrics <rdna-memory-chart-l2-to-memory>` for GL2 read/write
+      request counts and bandwidth toward memory, including Infinity Cache traffic.
 
 System arbiter (SARB)
 ---------------------
@@ -73,7 +77,9 @@ System arbiter (SARB)
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GCEA panel. See :doc:`memory-chart` for its L2-to-memory traffic.
+      The gfx120x configuration has no separate GCEA panel. See
+      :ref:`L2-to-memory metrics <rdna-memory-chart-l2-to-memory>` for GL2 read/write
+      request counts and bandwidth toward memory, including Infinity Cache traffic.
 
 Return interface
 ----------------
@@ -91,6 +97,9 @@ Return interface
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GCEA panel. See :doc:`memory-chart` for its L2-to-memory traffic.
+      The gfx120x configuration has no separate GCEA panel. See
+      :ref:`L2-to-memory metrics <rdna-memory-chart-l2-to-memory>` for GL2 read/write
+      request counts and bandwidth toward memory, including Infinity Cache traffic.
 
-See :doc:`memory-chart` for the Memory Chart metrics at this stage.
+See :ref:`Memory chart - GCEA to system memory <rdna-memory-chart-l2-to-memory>`
+for the Memory chart metrics at this stage.

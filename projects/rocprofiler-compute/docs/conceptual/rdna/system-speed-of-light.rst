@@ -60,7 +60,7 @@ peak rates here as approximations. The ``VALU FLOPs`` row in this panel scales a
 Dual-issue VALU (VOPD)
 ----------------------
 
-RDNA3.5 add a dual-issue path to the VALU. A pair of independent
+RDNA3.5 supports a dual-issue path to the VALU. A pair of independent
 VALU operations can be encoded into a single instruction and issued together in
 the same cycle. The RDNA ISA refers to this encoding as Vector Operation - Dual (VOPD). Hardware
 accepts the pairing only when register, opcode, and operand constraints are
@@ -144,9 +144,10 @@ percentage of peak as approximations.
 Dual-issue VALU (VOPD)
 ----------------------
 
-RDNA4 keeps the dual-issue VALU path of RDNA3. A pair of independent VALU
-operations can be encoded into a single instruction and issued together in the
-same cycle. The RDNA4 ISA refers to this encoding as Vector Operation - Dual (VOPD).
+RDNA4 keeps the dual-issue VALU path used by RDNA3 and RDNA3.5. A pair of
+independent VALU operations can be encoded into a single instruction and issued
+together in the same cycle. The RDNA4 ISA refers to this encoding as Vector
+Operation - Dual (VOPD).
 Hardware accepts the pairing only when register, opcode, and operand constraints
 are satisfied, and the compiler emits VOPD when those constraints hold.
 

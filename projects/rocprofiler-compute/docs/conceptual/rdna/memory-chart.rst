@@ -10,7 +10,7 @@ Memory chart
 
 The Memory chart summarizes traffic through the RDNA memory hierarchy.
 The tables below follow the path from workgroup processors and local caches
-through GL0, GL1, and GL2 to the system memory. 
+through GL0, GL1, and GL2 to the system memory.
 
 Select the architecture tab on each table.
 
@@ -185,6 +185,8 @@ Memory chart - GL2 cache
 
       .. jinja:: rdna4-memory-chart-gl2-cache-gfx120x
          :file: _templates/metrics_table.j2
+
+.. _rdna-memory-chart-l2-to-memory:
 
 Memory chart - GCEA to system memory
 ------------------------------------

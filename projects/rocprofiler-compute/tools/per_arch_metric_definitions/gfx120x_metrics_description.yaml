@@ -112,7 +112,7 @@ Memory chart - L2 to Memory:
 Memory chart - Workgroup Processors (WGPs):
   Wavefront Occupancy:
     plain: Resident wavefronts per WGP as a percentage of the maximum wavefronts per WGP, averaged over GPU-active cycles.
-    rst: Resident :ref:`wavefronts <desc-wavefront>` per WGP, averaged over GPU-active cycles, as a percent of the maximum wavefronts per WGP.
+    rst: Resident :ref:`wavefronts <desc-wavefront>` per WGP as a percentage of the maximum wavefronts per WGP, averaged over GPU-active cycles.
     unit: Percent
   VGPRs:
     plain: Architected vector general-purpose registers allocated for the kernel. Allocation granularity can increase this above the compiler request.
@@ -124,11 +124,11 @@ Memory chart - Workgroup Processors (WGPs):
     unit: Registers
   LDS Allocation:
     plain: Bytes of LDS allocated per workgroup. Allocation granularity and dynamic per-dispatch allocations can increase this above the compile-time request.
-    rst: 'The number of bytes of LDS memory (or, shared memory) allocated per :ref:`workgroup <desc-workgroup>`. Note: This may also be larger than what was requested at compile time due to both allocation granularity and dynamic per-dispatch LDS allocations.'
+    rst: Bytes of LDS allocated per :ref:`workgroup <desc-workgroup>`. Allocation granularity and dynamic per-dispatch allocations can increase this above the compile-time request.
     unit: Bytes per Workgroup
   Scratch Allocation:
     plain: Bytes of scratch memory requested per work-item for stack memory and register spills and restores.
-    rst: The number of bytes of scratch memory requested per :ref:`work-item <desc-work-item>` for this kernel. Scratch memory is used for stack memory on the accelerator, as well as for register spills and restores.
+    rst: Bytes of scratch memory requested per :ref:`work-item <desc-work-item>` for stack memory and register spills and restores.
     unit: Bytes per Work-item
   Workgroups:
     plain: Number of workgroups in the launch for each WGP.
