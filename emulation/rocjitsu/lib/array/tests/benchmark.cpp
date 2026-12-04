@@ -74,6 +74,65 @@ void transport(uint64_t cpu, int count, double min_ms) {
     }
   }
 }
+// Measure population count including runtime selection and a non-vector-aligned tail.
+void count_bits(uint64_t cpu, int count, double min_ms) {
+  uint64_t words[129];
+  for (auto &word : words) {
+    word = 0xf0f00f0f5555aaaaULL;
+  }
+  std::printf("count,%s,%d,,%.1f\n", rj_cpu_name(cpu), count,
+              latency([&] { return rj_array_count_bits_u64(cpu, words + 1, count); }, min_ms));
+}
+// Include dispatch, unions, comparisons and conditional publication in one call.
+void liveness(uint64_t cpu, int source_count, bool changing, double min_ms) {
+  alignas(32) uint64_t in[35]{}, out[35]{}, kill[35]{}, gen[2][35]{}, source[35]{};
+  int phase = 0;
+  for (int i = 0; i < 35; ++i) {
+    source[i] = 1ULL << (i % 64);
+    kill[i] = 1ULL << ((i + 1) % 64);
+    gen[0][i] = gen[1][i] = 1ULL << ((i + 2) % 64);
+  }
+  gen[1][0] ^= 2; // Bit 1 is killed, so changing GEN changes live-in even with successors.
+  const uint64_t *sources[4] = {source, source, source, source};
+  std::printf("liveness,%s,35,%s-%d-successors,%.1f\n", rj_cpu_name(cpu),
+              changing ? "changing" : "steady", source_count,
+              latency(
+                  [&] {
+                    if (changing) {
+                      phase ^= 1;
+                    }
+                    return rj_array_update_liveness_u64(cpu, in, out, kill, gen[phase], sources,
+                                                        source_count, 35);
+                  },
+                  min_ms));
+}
+// Exercise fused scans and pressured searches, including dispatch.
+void bitsets(uint64_t cpu, double min_ms) {
+  uint64_t a[35]{}, b[35]{}, excluded[35]{};
+  for (int hit : {-1, 0, 2175}) {
+    std::fill_n(a, 35, 0);
+    std::fill_n(b, 35, 0);
+    if (hit >= 0) {
+      a[hit / 64] = b[hit / 64] = 1ULL << (hit % 64);
+    }
+    std::printf(
+        "first-intersection,%s,35,%d,%.1f\n", rj_cpu_name(cpu), hit,
+        latency([&] { return uint64_t(rj_array_first_intersection_u64(cpu, a, b, excluded, 35)); },
+                min_ms));
+    std::printf(
+        "first-difference,%s,35,%d,%.1f\n", rj_cpu_name(cpu), hit,
+        latency([&] { return uint64_t(rj_array_first_difference_u64(cpu, a, excluded, 35)); },
+                min_ms));
+  }
+  for (int busy_words : {0, 8, 16}) {
+    std::fill_n(a, 16, 0);
+    std::fill_n(a, busy_words, UINT64_MAX);
+    std::printf("free-run,%s,1024,%d-busy-words,%.1f\n", rj_cpu_name(cpu), busy_words,
+                latency([&] { return uint64_t(rj_array_find_zero_run_u64(cpu, a, 1024, 0, 2, 2)); },
+                        min_ms));
+  }
+}
+
 } // namespace
 
 // Benchmark every supported request level, keeping stdout machine-readable.
@@ -95,6 +154,15 @@ int main(int argc, char **argv) {
   for (uint64_t cpu : {RJ_CPU_BASELINE, RJ_CPU_X86_64_V3, RJ_CPU_X86_64_V4, RJ_CPU_X86_64_ZEN4}) {
     if (cpu > host) {
       break;
+    }
+    bitsets(cpu, min_ms);
+    for (int sources : {0, 1, 2, 4}) {
+      for (bool changing : {false, true}) {
+        liveness(cpu, sources, changing, min_ms);
+      }
+    }
+    for (int count : {2, 16, 32, 34, 35, 64, 127}) {
+      count_bits(cpu, count, min_ms);
     }
     for (int count : {4, 8, 16, 32, 63, 64}) {
       transport(cpu, count, min_ms);
