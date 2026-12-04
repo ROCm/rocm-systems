@@ -80,6 +80,14 @@ class FakeOverDriveGpu {
   amd::smi::testing::ScopedProcessorRegistration registration_;
 };
 
+// Fails at the first byte that no longer holds kPoison.
+void ExpectPoisoned(const void* data, size_t size) {
+  const auto* bytes = static_cast<const unsigned char*>(data);
+  for (size_t i = 0; i < size; ++i) {
+    ASSERT_EQ(bytes[i], kPoison) << "byte " << i << " was written";
+  }
+}
+
 void ExpectRange(const amdsmi_range_t& range, const rsmi_range_t& want, const char* name) {
   SCOPED_TRACE(name);
   EXPECT_EQ(range.lower_bound, want.lower_bound);
@@ -139,6 +147,27 @@ TEST(GpuUnit, OdVoltInfoReportsClockLimits) {
   EXPECT_EQ(odv.mclk_freq_limits.upper_bound, 950 * kMHz);
 }
 
+// A failed read leaves the caller's struct alone, whether the GPU has no overdrive or rocm_smi
+// cannot parse its pp_od_clk_voltage.
+TEST(GpuUnit, OdVoltInfoLeavesStructAloneOnFailure) {
+  const struct {
+    const char* name;
+    const char* od_clk_voltage;
+    amdsmi_status_t status;
+  } cases[] = {
+      {"no overdrive", nullptr, AMDSMI_STATUS_NOT_SUPPORTED},
+      {"unparsable", "no\nclock\nsections\n", AMDSMI_STATUS_UNEXPECTED_DATA},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    FakeOverDriveGpu gpu(c.od_clk_voltage);
+    amdsmi_od_volt_freq_data_t odv;
+    std::memset(&odv, kPoison, sizeof(odv));
+    EXPECT_EQ(amdsmi_get_gpu_od_volt_info(gpu.handle(), &odv), c.status);
+    ExpectPoisoned(&odv, sizeof(odv));
+  }
+}
+
 // A null pointer still reaches rocm_smi, which tells a GPU without overdrive from bad input.
 TEST(GpuUnit, OdVoltInfoNullPointerStatusDependsOnSupport) {
   {
@@ -162,11 +191,7 @@ TEST(GpuUnit, OdVoltCurveRegionsLeavesBufferAloneWhenNoneAreReported) {
     EXPECT_EQ(amdsmi_get_gpu_od_volt_curve_regions(gpu.handle(), &num_regions, regions),
               AMDSMI_STATUS_NOT_SUPPORTED);
     EXPECT_EQ(num_regions, 0u);
-
-    const auto* bytes = reinterpret_cast<const unsigned char*>(regions);
-    for (size_t i = 0; i < sizeof(regions); ++i) {
-      ASSERT_EQ(bytes[i], kPoison) << "byte " << i << " was written";
-    }
+    ExpectPoisoned(regions, sizeof(regions));
   }
 }
 
