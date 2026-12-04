@@ -8,6 +8,7 @@
 #include "benchmark/sampling.h"
 #include "benchmark/workloads.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -259,7 +260,7 @@ TEST(BenchmarkCsv, SemanticsCpuRowsAndBaselines) {
   for (const auto &row : registered) {
     ASSERT_TRUE(bool(row.sample)) << row.cpu << '/' << row.semantics;
     ASSERT_TRUE(row.sample(0).succeeded());
-    EXPECT_EQ(row.cpu, rj_arith_cpu_name(observed_flags & RJ_ARITH_CPU_MASK));
+    EXPECT_EQ(row.cpu, rj_cpu_name(observed_flags & RJ_CPU_LEVEL_MASK));
     const auto semantics = observed_flags & RJ_ARITH_SEMANTICS_MASK;
     if (row.semantics == "loose") {
       EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_LOOSE);

@@ -13,6 +13,7 @@
 #include "math/unary_impl.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -23,8 +24,8 @@ namespace {
 template <rocjitsu::arith::Unary Op> uint64_t routing_level(uint64_t flags) {
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if constexpr (Op == rocjitsu::arith::Unary::Sqrt) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
-      return RJ_ARITH_CPU_X86_64_V3;
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+      return RJ_CPU_X86_64_V3;
     }
   }
 #endif
@@ -70,7 +71,7 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if constexpr (rocjitsu::arith::half_unary_rcp_rsq_sqrt<Op>) {
     if (!(flags & RJ_ARITH_FP_ROUND_MASK) &&
-        rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+        rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::half_unary_exact_x86_64_v3<Op>(flags, exec_mask, uint32_t(mode), d[0], a[0],
                                                       !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE));
       return RJ_ARITH_SUCCESS;
@@ -83,7 +84,7 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
     if ((Op == rocjitsu::arith::Unary::FrexpMant || Op == rocjitsu::arith::Unary::Fract ||
          !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
-        rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+        rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::half_unary_exact_x86_64_v4<Op>(flags | (Rdna3 ? 0 : RJ_ARITH_FP_IEEE_MODE),
                                                       exec_mask, uint32_t(mode), d[0], a[0]);
       return RJ_ARITH_SUCCESS;
@@ -92,7 +93,7 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
     if ((Op == rocjitsu::arith::Unary::FrexpMant || Op == rocjitsu::arith::Unary::Fract ||
          !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
-        rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+        rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::half_unary_x86_64_v3<Op, true, Op == rocjitsu::arith::Unary::Fract>(
           flags | (Rdna3 ? 0 : RJ_ARITH_FP_IEEE_MODE), exec_mask, uint32_t(mode), d[0], a[0]);
       return RJ_ARITH_SUCCESS;
@@ -152,7 +153,7 @@ template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveCl
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (Op == rocjitsu::arith::Unary::Fract) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       // The exact FRACT kernel is also the cheapest Loose implementation.
       rocjitsu::arith::half_unary_exact_x86_64_v4<Op>(flags, exec_mask, uint32_t(modifiers), d[0],
                                                       a[0]);
@@ -163,7 +164,7 @@ template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveCl
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (rocjitsu::arith::half_unary_rcp_rsq_sqrt<Op> || Op == rocjitsu::arith::Unary::Exp ||
                 Op == rocjitsu::arith::Unary::Log) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::half_unary_loose_x86_64_v4<Op>(flags, exec_mask, uint32_t(modifiers), d[0],
                                                       a[0]);
       return RJ_ARITH_SUCCESS;
@@ -173,14 +174,14 @@ template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveCl
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if constexpr (Op == rocjitsu::arith::Unary::Fract) {
     if ((flags & RJ_ARITH_FP_ROUND_MASK) &&
-        rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+        rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::half_unary_x86_64_v3<Op, GuestDenormals, true>(
           flags, exec_mask, uint32_t(modifiers), d[0], a[0]);
       return RJ_ARITH_SUCCESS;
     }
   }
   if (!(flags & RJ_ARITH_FP_ROUND_MASK) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::half_unary_x86_64_v3<Op, GuestDenormals>(flags, exec_mask, modifiers, d[0],
                                                               a[0]);
     return RJ_ARITH_SUCCESS;

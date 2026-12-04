@@ -8,6 +8,7 @@
 #include "common/validation.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_graphics.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -125,14 +126,14 @@ int execute(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   const bool quiet_nan = !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
   const bool clamp_nan = !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::cube_x86_64_v4<Op>(exec_mask, mode, d[0], a[0], b[0], c[0], quiet_nan,
                                         clamp_nan, round_mode);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::cube_x86_64_v3<Op>(exec_mask, mode, d[0], a[0], b[0], c[0], quiet_nan,
                                         clamp_nan, round_mode);
     return RJ_ARITH_SUCCESS;

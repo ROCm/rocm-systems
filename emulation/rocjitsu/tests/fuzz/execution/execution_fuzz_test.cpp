@@ -4,6 +4,7 @@
 #include "execution_fuzz_core.h"
 #include "generated_kernel.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
@@ -304,9 +305,9 @@ TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTie
                                     RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
                                     RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
                                     RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
-  constexpr std::array levels = {RJ_ARITH_CPU_X86_64_ZEN4, RJ_ARITH_CPU_BASELINE,
-                                 RJ_ARITH_CPU_X86_64_V3, RJ_ARITH_CPU_X86_64_V4};
-  const uint64_t detected = rj_arith_init_cpu_flags();
+  constexpr std::array levels = {RJ_CPU_X86_64_ZEN4, RJ_CPU_BASELINE, RJ_CPU_X86_64_V3,
+                                 RJ_CPU_X86_64_V4};
+  const uint64_t detected = rj_cpu_init_flags();
   for (size_t mode = 0; mode < semantics.size(); ++mode) {
     for (size_t cpu = 0; cpu < levels.size(); ++cpu) {
       SCOPED_TRACE(mode);
@@ -322,10 +323,10 @@ TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTie
       EXPECT_EQ(stats.arithmetic_flags & RJ_ARITH_SEMANTICS_MASK, semantics[mode]);
       const uint64_t expected_cpu =
           util::force_scalar() ? 0 : rj_arith_limit_cpu_flags(detected, levels[cpu]);
-      const uint64_t actual_cpu = stats.arithmetic_flags & RJ_ARITH_CPU_MASK;
+      const uint64_t actual_cpu = stats.arithmetic_flags & RJ_CPU_LEVEL_MASK;
       EXPECT_EQ(actual_cpu, expected_cpu);
-      EXPECT_LE(actual_cpu, detected & RJ_ARITH_CPU_MASK);
-      EXPECT_EQ(stats.force_scalar, util::force_scalar() || levels[cpu] == RJ_ARITH_CPU_BASELINE);
+      EXPECT_LE(actual_cpu, detected & RJ_CPU_LEVEL_MASK);
+      EXPECT_EQ(stats.force_scalar, util::force_scalar() || levels[cpu] == RJ_CPU_BASELINE);
     }
   }
 }

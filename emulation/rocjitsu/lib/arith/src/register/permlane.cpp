@@ -9,6 +9,7 @@
 #include "register/permlane.h"
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -29,13 +30,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   }
   const uint32_t *indices = Var ? b[0] : nullptr;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::permlane_x86_64_v4<Cross, Var>(exec_mask, mode, d[0], a[0], indices, lo, hi);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::permlane_x86_64_v3<Cross, Var>(exec_mask, mode, d[0], a[0], indices, lo, hi);
     return RJ_ARITH_SUCCESS;
   }
@@ -101,13 +102,13 @@ int group_permutation(rocjitsu::arith::GroupPermutation op, uint64_t flags, uint
     width = Lanes;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::group_permutation_x86_64_v4(op, Lanes, exec_mask, d[0], a[0], selector, width);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::group_permutation_x86_64_v3(op, Lanes, exec_mask, d[0], a[0], selector, width);
     return RJ_ARITH_SUCCESS;
   }
@@ -157,13 +158,13 @@ int index_generation(uint64_t flags, uint64_t exec_mask, uint64_t controls, uint
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     permlane_index_x86_64_v4(Lanes, exec_mask, d[0], a[0], group_width);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     permlane_index_x86_64_v3(Lanes, exec_mask, d[0], a[0], group_width);
     return RJ_ARITH_SUCCESS;
   }
@@ -323,7 +324,7 @@ int rj_arith_v_permlane64_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::permlane64_x86_64_v3(exec_mask, d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
