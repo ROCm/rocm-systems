@@ -215,9 +215,12 @@ TEST(IntegralRoundingF32, Arithmetic) {
                   const rocjitsu::test::FloatingOutput output{
                       scale ? sample.omod : 0, wave->fp_round_mode_f32(), sample.clamp,
                       modern || wave->dx10_clamp()};
+                  const bool rdna12 = family.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                      family.arch == rocjitsu::IsaFamily::Rdna2;
                   const bool preserve_snan =
-                      family.arch == rocjitsu::IsaFamily::Cdna4 && !sdwa && !wave->ieee_mode() &&
-                      (raw & 0x7fffffffU) > 0x7f800000U && (!sample.clamp || !wave->dx10_clamp());
+                      ((family.arch == rocjitsu::IsaFamily::Cdna4 && !sdwa) || rdna12) &&
+                      !wave->ieee_mode() && (raw & 0x7fffffffU) > 0x7f800000U &&
+                      (!sample.clamp || !wave->dx10_clamp());
                   const uint32_t result =
                       preserve_snan
                           ? raw

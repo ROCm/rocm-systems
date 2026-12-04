@@ -379,7 +379,8 @@ int rj_arith_v_cubema_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c);
 
-// Inherited older RDNA model; qualification for the strict bit-exact modes is unavailable.
+// RDNA1/2 MULLIT accepts captured numeric mode 2; Compatibility resolves to
+// mode 2. Mode 3 remains unsupported and optional status is unchanged.
 int rj_arith_v_mullit_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,

@@ -588,9 +588,8 @@ TEST_P(OlderPackedFma, StrictQualificationAndEmptyExec) {
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
         const bool reject =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                           semantics == ArithmeticSemantics::BitExactStrict));
+            exec_mask && ((cdna && semantics == ArithmeticSemantics::BitExactStrict) ||
+                          semantics == ArithmeticSemantics::BitExactStrictWithFpStatus);
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
         EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !reject ? 0x42004200U : 0x3c003c00U);
@@ -649,17 +648,14 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
                 initial);
         }
       }
-      // Older gfx10 retains preserve_half_denormals=true; gfx1150 honors guest MODE like gfx1100.
-      const bool preserves_half_denorms = GetParam() != rocjitsu::IsaFamily::Rdna3_5;
+      // All these Radeon routes honor guest input flushing like gfx1100.
       put(0, 1);
       put(1, 0x4b800000); // 2^24 times the smallest half gives one.
       put(2, 0);
-      check({opcode, 0x0c0a0300}, preserves_half_denorms ? expected(0x3f800000, 0x3c00, 0xdeadbeef)
-                                                         : expected(0, 0, 0xdeadbeef));
-      // FP32 output honors FP32 input flushing; only gfx10 preserves FP32 inputs on half output.
+      check({opcode, 0x0c0a0300}, expected(0, 0, 0xdeadbeef));
+      // Both FP32 and FP16 outputs honor FP32 input flushing.
       put(1, 0x7e800000); // 2^126 times the smallest FP32 gives half encoding 2.
-      check({opcode, 0x040a0300},
-            preserves_half_denorms ? expected(0, 2, 0xdeadbeef) : expected(0, 0, 0xdeadbeef));
+      check({opcode, 0x040a0300}, expected(0, 0, 0xdeadbeef));
       wave_->set_mode_raw(destination ? 4 : 1); // Destination-specific upward rounding.
       put(0, 0x3f800000);
       put(1, 0x3f800000);
@@ -676,7 +672,6 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
 
 TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
-  const auto arch = GetParam();
   for (auto semantics :
        {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
         ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
@@ -694,10 +689,7 @@ TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
       const std::array<uint32_t, 2> words{0xcc200004, 0x040a0300};
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
-      const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                        (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                         semantics == ArithmeticSemantics::BitExactStrict));
+      const bool reject = exec_mask && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
@@ -908,8 +900,9 @@ TEST_P(Rdna2NumericEncoding, LegacyFmaAndSdwaRounding) {
   wave_->set_mode_raw(0);
   put(0, 0x7bff);
   put(1, 0x7bff);
-  // v_add_f16_sdwa div:2 dst_sel:WORD_0 dst_unused:UNUSED_PAD
-  check({0x640802f9, 0x0404c400}, 0x7bff);
+  // v_add_f16_sdwa div:2 dst_sel:WORD_0 dst_unused:UNUSED_PAD. The qualified RDNA1/2
+  // model rounds the overflowing sum to infinity before OMOD scales it.
+  check({0x640802f9, 0x0404c400}, 0x7c00);
 }
 
 TEST_P(Rdna2NumericEncoding, HalfOverflowFollowsGuestRoundingBeforeSaturation) {
@@ -1147,9 +1140,8 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
     put(0, 0x3c00);
     put(1, 0x3c00);
     put(2, 0x3c00);
-    const bool strict =
-        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-        (arch != rocjitsu::IsaFamily::Rdna3_5 && semantics == ArithmeticSemantics::BitExactStrict);
+    const bool strict = (cdna && semantics == ArithmeticSemantics::BitExactStrict) ||
+                        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
     for (bool suppressed : {false, true}) {
       if (cdna && suppressed) {
         continue; // These CDNA native VOP3 forms have no DPP encoding.
@@ -1272,14 +1264,15 @@ TEST_P(Gfx10HalfArithmetic, QuietingTininessAndStickyCauses) {
     wave_ = cu_->dispatch_wf(0, 0, 106, 256, width);
     ASSERT_NE(wave_, nullptr);
     wave_->set_exec(1ULL | (1ULL << (width - 1)));
-    wave_->set_mode_raw(0);
+    wave_->set_mode_raw(0); // IEEE clear: both gfx1010 and gfx1030 preserve sNaN like gfx1100.
     wave_->set_trapsts(0x100);
     put(0, 0x7c01);
     put(1, 0x3c00);
-    check({0xd5320004, 0x02020300}, 0xdead7e01);
+    check({0xd5320004, 0x02020300}, 0xdead7c01);
     EXPECT_EQ(wave_->trapsts(), 0x100u);
 
-    // The halfway product flushes to zero on the numeric fallback.
+    // The halfway product rounds to minimum normal; both gfx1010 and gfx1030 use
+    // unbounded-exponent tininess before flushing subnormal outputs.
     wave_->set_mode_raw(1u << 6); // Preserve inputs; flush subnormal outputs.
     wave_->set_trapsts(0x100);
     put(0, 0x0400);
@@ -1404,9 +1397,10 @@ TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
       std::array<uint32_t, 2> words{prefix | 0x000f0004U, 0x18020300};
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
+      const bool rdna12 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
       const bool reject =
           exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                        (GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
+                        (!rdna12 && GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
                          semantics == ArithmeticSemantics::BitExactStrict));
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
@@ -1541,9 +1535,8 @@ TEST_P(OlderHalfSelection, QualificationAndInactiveExec) {
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
         const bool rejected =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                           semantics == ArithmeticSemantics::BitExactStrict));
+            exec_mask && ((cdna && semantics == ArithmeticSemantics::BitExactStrict) ||
+                          semantics == ArithmeticSemantics::BitExactStrictWithFpStatus);
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), rejected);
         EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !rejected && !suppressed ? (cdna ? 0x3c00U : 0xdead3c00U)

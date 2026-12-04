@@ -561,7 +561,8 @@ int loose_only_binary(uint64_t flags, Mask exec_mask, uint64_t instruction_flags
   }
 }
 
-// Select gfx10 low-half arithmetic after validating the request.
+// Apply the RDNA3 exact numeric model (proven identical on gfx1010 and gfx1030 hardware).
+// Classification precedes aliased writes. Loose and mode 2 do not access the status pointer.
 template <rocjitsu::arith::Binary Op, bool Gfx1010>
 int gfx10_binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                         const uint32_t *const *a, const uint32_t *const *b, uint32_t *) {
@@ -576,9 +577,8 @@ int gfx10_binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint3
   if (reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  constexpr bool negative_invalid_qnan = false;
-  return half_binary<Op, false, true, false>(flags, exec_mask, mode, d, a, b, false,
-                                             negative_invalid_qnan, Gfx1010);
+  return half_binary<Op, false, true, true>(flags, exec_mask, mode, d, a, b,
+                                            rocjitsu::arith::is_exact(flags));
 }
 
 // Validate before writing either half of a Wave64 destination.

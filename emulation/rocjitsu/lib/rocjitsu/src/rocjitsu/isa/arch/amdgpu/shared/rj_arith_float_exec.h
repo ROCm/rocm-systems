@@ -416,7 +416,8 @@ inline void execute_float_unary32(Wavefront &wave, FloatUnary32Function wave32,
 template <typename Inst>
 inline void execute_float_round_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Function wave32,
                                      FloatUnary64Function wave64, uint64_t flags,
-                                     const Operand &destination, const Operand &source) {
+                                     const Operand &destination, const Operand &source,
+                                     bool guest_rounding = true) {
   if (!wave.exec()) {
     return;
   }
@@ -427,6 +428,9 @@ inline void execute_float_round_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Fu
     return;
   }
   flags = float32_flags(wave, flags, true);
+  if (!guest_rounding) {
+    flags &= ~RJ_ARITH_FP_ROUND_MASK;
+  }
   uint32_t result[64]{}, causes = 0;
   uint32_t *d = result;
   const uint64_t modifiers = sdwa_float_modifiers(inst);
@@ -441,6 +445,10 @@ inline void execute_float_round_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Fu
     if (exec_mask & (1ULL << lane)) {
       sdwa::write_lane(inst, wave, destination, lane, result[lane]);
     }
+  }
+  if (causes) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
   }
 }
 
@@ -1457,12 +1465,15 @@ template <typename Inst>
 inline void execute_half_unary_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Function wave32,
                                     FloatUnary64Function wave64, uint64_t flags,
                                     const Operand &destination, const Operand &source,
-                                    uint64_t extra_modifiers = 0) {
+                                    uint64_t extra_modifiers = 0, bool guest_rounding = true) {
   if (!wave.exec()) {
     return;
   }
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   flags = float16_flags(wave, flags, true);
+  if (!guest_rounding) {
+    flags &= ~RJ_ARITH_FP_ROUND_MASK;
+  }
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, source, wave.exec(), 0x3);
   if (wave.instruction_execution_failed()) {

@@ -180,10 +180,12 @@ def test_older_division_reuses_the_inherited_model(arch, name):
     scale = '_SCALE_' in name
     dst = ['d', 'condition'] if scale else ['d']
     body = gen_division(context(arch, name, dst, ['a', 'b', 'c'], True))
+    rdna12 = arch in ('rdna1', 'rdna2')
+    suffix = '' if rdna12 else '_gfx942'
     for wave in (32, 64):
-        assert f'rj_arith_{name.lower()}_w{wave}_gfx942,' in body
+        assert re.search(rf'\brj_arith_{name.lower()}_w{wave}{suffix}\b', body)
     assert 'rdna3=*/true' in body
-    assert ('preserve_inactive_condition=*/true' in body) == scale
+    assert ('preserve_inactive_condition=*/true' in body) == (scale and not rdna12)
     if name.endswith('F16'):
         assert 'low_dst_zeroes_high=*/false' in body
 

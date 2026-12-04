@@ -18,15 +18,15 @@ DIVISION_NAMES = {
 CDNA_FIXUP_NAMES = {'V_DIV_FIXUP_F16', 'V_DIV_FIXUP_F32', 'V_DIV_FIXUP_F64'}
 CDNA_FMAS_NAMES = {'V_DIV_FMAS_F32', 'V_DIV_FMAS_F64'}
 
-# All four profiles inherit the preexisting division model, not new hardware qualification.
-OLDER_DIVISION_ARCHS = ('cdna1', 'cdna2', 'rdna1', 'rdna2')
+# These profiles inherit the preexisting division model, not new hardware qualification.
+OLDER_DIVISION_ARCHS = ('cdna1', 'cdna2')
 
 
 def supports_division(arch: str, mnemonic: str) -> bool:
     if mnemonic == 'V_DIV_FIXUP_LEGACY_F16':
         return arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4')
     return (
-        arch in ('rdna3', 'rdna3_5', 'rdna4') + OLDER_DIVISION_ARCHS
+        arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4') + OLDER_DIVISION_ARCHS
         and mnemonic in DIVISION_NAMES
     ) or (
         arch in ('cdna3', 'cdna4', 'cdna5')
@@ -84,7 +84,7 @@ def gen_division(ctx: ExecuteContext) -> str | None:
                 '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
                 f'  amdgpu::arith::execute_float_ternary16(wf, {wave_api(api, 32)}, {wave_api(wide_api, 64)},',
                 '      wf.cu().arithmetic_flags(), modifiers,',
-                f'      {dst[0]}, {", ".join(src)}, /*rdna3=*/{str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()},'
+                f'      {dst[0]}, {", ".join(src)}, /*rdna3=*/{str(older or arch in ("rdna1", "rdna2", "rdna3", "rdna3_5", "cdna3", "cdna4")).lower()},'
                 f'      /*low_dst_zeroes_high=*/{str(mnemonic == "V_DIV_FIXUP_LEGACY_F16").lower()});',
             ]
         )
@@ -128,7 +128,7 @@ def gen_division(ctx: ExecuteContext) -> str | None:
             f'      wf, {wave_api(api, 32)}, {wave_api(wide_api, 64)},',
             f'      wf.cu().arithmetic_flags(), modifiers,',
             f'      {dst[0]}, {", ".join(src)},',
-            f'      /*rdna3=*/{str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}'
+            f'      /*rdna3=*/{str(older or arch in ("rdna1", "rdna2", "rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}'
             + writer
             + ');',
         ]

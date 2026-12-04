@@ -196,15 +196,87 @@ TEST(FpFmaF64W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_fma<64, 64>(rj_arith_v_fma_f64_w64, /*gfx12=*/false);
 }
 
-// RDNA2 inherits the RDNA3 model but stays loose-only pending gfx10 captures.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 FP64 FMA model across all 84 MODEs.
 TEST(FpFmaF64W32Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_fma<64, 32>(rj_arith_v_fma_f64_w32_gfx10, /*gfx12=*/false,
-                                           /*exact=*/false);
+                                           /*exact=*/true);
 }
 
 TEST(FpFmaF64W64Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_fma<64, 64>(rj_arith_v_fma_f64_w64_gfx10, /*gfx12=*/false,
-                                           /*exact=*/false);
+                                           /*exact=*/true);
+}
+
+// RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030):
+// non-uniform FP64 FMA lanes covering IEEE=0 sNaN pass-through vs IEEE=1 quieting, directed
+// rounding (RTP/RTN), and mode-3 rejection across all CPU backends.
+TEST(FpFmaF64Gfx10, CapturedHardwareExactMultiLane) {
+  using namespace rocjitsu::arith::test;
+  struct LaneCase {
+    uint64_t a, b, c;
+    uint64_t ieee0_rne;
+    uint64_t ieee1_rtp;
+    uint64_t ieee1_rtn;
+  };
+  const LaneCase lanes[4] = {
+      // sNaN in A: IEEE=0 preserves payload, IEEE=1 quiets.
+      {0x7ff0000000000001ULL, 0x3ff0000000000000ULL, 0x0ULL, 0x7ff0000000000001ULL,
+       0x7ff8000000000001ULL, 0x7ff8000000000001ULL},
+      // 1.0 * 1.0 + 2^-54: RTP rounds up to 1 + 2^-52, RTN stays at 1.0.
+      {0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3c90000000000000ULL, 0x3ff0000000000000ULL,
+       0x3ff0000000000001ULL, 0x3ff0000000000000ULL},
+      // -1.0 * 1.0 + (-2^-54): RTN rounds down to -(1 + 2^-52), RTP stays at -1.0.
+      {0xbff0000000000000ULL, 0x3ff0000000000000ULL, 0xbc90000000000000ULL, 0xbff0000000000000ULL,
+       0xbff0000000000000ULL, 0xbff0000000000001ULL},
+      // Exact cancellation: 1.5 * 2.0 + (-3.0) -> +0 in RNE/RTP, -0 in RTN.
+      {0x3ff8000000000000ULL, 0x4000000000000000ULL, 0xc008000000000000ULL, 0x0ULL, 0x0ULL,
+       0x8000000000000000ULL},
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (int wave_size : {32, 64}) {
+      Registers<8, 64> r;
+      for (int lane = 0; lane < wave_size; ++lane) {
+        const auto &c = lanes[lane % 4];
+        write_fp(r.v, lane, 64, c.a);
+        write_fp(r.v + 2, lane, 64, c.b);
+        write_fp(r.v + 4, lane, 64, c.c);
+        write_fp(r.v + 6, lane, 64, 0xdeadbeefcafebabeULL);
+      }
+      auto run = [&](uint64_t flags, auto expected_fn) {
+        Registers<8, 64> out = r;
+        uint32_t status = 0x55U;
+        const int rc =
+            wave_size == 32
+                ? rj_arith_v_fma_f64_w32_gfx10(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | flags,
+                                               UINT32_MAX, 0, out.v + 6, out.v, out.v + 2,
+                                               out.v + 4, &status)
+                : rj_arith_v_fma_f64_w64_gfx10(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | flags,
+                                               UINT64_MAX, 0, out.v + 6, out.v, out.v + 2,
+                                               out.v + 4, &status);
+        ASSERT_EQ(rc, RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x55U);
+        for (int lane = 0; lane < wave_size; ++lane) {
+          EXPECT_EQ(read_fp(out.v + 6, lane, 64), expected_fn(lanes[lane % 4]));
+        }
+        Registers<8, 64> reject = r;
+        const int rc3 =
+            wave_size == 32
+                ? rj_arith_v_fma_f64_w32_gfx10(
+                      cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | flags, UINT32_MAX,
+                      0, reject.v + 6, reject.v, reject.v + 2, reject.v + 4, &status)
+                : rj_arith_v_fma_f64_w64_gfx10(
+                      cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | flags, UINT64_MAX,
+                      0, reject.v + 6, reject.v, reject.v + 2, reject.v + 4, &status);
+        EXPECT_EQ(rc3, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        EXPECT_EQ(status, 0x55U);
+      };
+      run(0, [](const LaneCase &c) { return c.ieee0_rne; });
+      run(RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_ROUND_UP,
+          [](const LaneCase &c) { return c.ieee1_rtp; });
+      run(RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_ROUND_DOWN,
+          [](const LaneCase &c) { return c.ieee1_rtn; });
+    }
+  }
 }
 
 // gfx1201 WAVE_EXCP_FLAG_USER observations under MODE=0xf0 (RNE, preserve denormals).

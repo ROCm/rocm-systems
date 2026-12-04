@@ -304,26 +304,20 @@ int rj_arith_v_mullit_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
   return run_wave64<false>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
 }
 
-// gfx10 inherits the gfx11 MULLIT model; strict exact is unsupported pending gfx10 captures.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 MULLIT model.
 int rj_arith_v_mullit_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,
                                     uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
-  return run<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
+  return rj_arith_v_mullit_f32_w32(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
-// gfx10 inherits the gfx11 MULLIT model; strict exact is unsupported pending gfx10 captures.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 MULLIT model.
 int rj_arith_v_mullit_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,
                                     uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
-  return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
+  return rj_arith_v_mullit_f32_w64(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
 // gfx1150 inherits the gfx11 MULLIT model; strict exact is unsupported pending gfx1150 captures.

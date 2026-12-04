@@ -138,7 +138,9 @@ void check_family(rocjitsu::IsaFamily arch, const IsaExecutionBackend &backend, 
                           (exec_mask & (1ULL << lane)) ? encoded(expected, wide) : before[lane]);
               }
               if (operation == 0) {
-                const uint64_t expected = (0x55 & ~exec_mask) | exec_mask;
+                const bool rdna12 =
+                    arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+                const uint64_t expected = rdna12 ? exec_mask : ((0x55 & ~exec_mask) | exec_mask);
                 const auto sb = wave->sgpr_alloc().base;
                 EXPECT_EQ(cu->read_sgpr(sb + 4), uint32_t(expected));
                 if (lanes == 64) {

@@ -3611,7 +3611,6 @@ struct Rdna1DppTraits {
   static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna1;
   static constexpr uint16_t vopc_opcode = rdna1::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return rdna1::execution_backend(); }
-  static constexpr bool inactive_uses_bound_ctrl = false;
   using MachineInst = rdna1::MachineInst;
   using VopcMachineInst = rdna1::VopcMachineInst;
   using VopcVopSdwaSdstEncMachineInst = rdna1::VopcVopSdwaSdstEncMachineInst;
@@ -3630,7 +3629,6 @@ struct Rdna2DppTraits {
   static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna2;
   static constexpr uint16_t vopc_opcode = rdna2::kVCmpEqU32Vopc;
   static const IsaExecutionBackend &backend() { return rdna2::execution_backend(); }
-  static constexpr bool inactive_uses_bound_ctrl = false;
   using MachineInst = rdna2::MachineInst;
   using VopcMachineInst = rdna2::VopcMachineInst;
   using VopcVopSdwaSdstEncMachineInst = rdna2::VopcVopSdwaSdstEncMachineInst;
@@ -3649,7 +3647,6 @@ struct Rdna4DppTraits {
   static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4;
   static const IsaExecutionBackend &backend() { return rdna4::execution_backend(); }
   static constexpr uint32_t wf_size = 32;
-  static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = rdna4::MachineInst;
   using VopcMachineInst = rdna4::VopcMachineInst;
   using Vop1VopDpp16MachineInst = rdna4::Vop1VopDpp16MachineInst;
@@ -3683,7 +3680,6 @@ struct Rdna3DppTraits {
   static constexpr const char *name = "rdna3";
   static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna3;
   static const IsaExecutionBackend &backend() { return rdna3::execution_backend(); }
-  static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = rdna3::MachineInst;
   using VopcMachineInst = rdna3::VopcMachineInst;
   using Vop1VopDpp16MachineInst = rdna3::Vop1VopDpp16MachineInst;
@@ -3713,7 +3709,6 @@ struct Rdna3_5DppTraits {
   static constexpr const char *name = "rdna3_5";
   static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna3_5;
   static const IsaExecutionBackend &backend() { return rdna3_5::execution_backend(); }
-  static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = rdna3_5::MachineInst;
   using VopcMachineInst = rdna3_5::VopcMachineInst;
   using Vop1VopDpp16MachineInst = rdna3_5::Vop1VopDpp16MachineInst;
@@ -3744,7 +3739,6 @@ struct Gfx1250DppTraits {
   static constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna5;
   static const IsaExecutionBackend &backend() { return cdna5::execution_backend(); }
   static constexpr uint32_t wf_size = 32;
-  static constexpr bool inactive_uses_bound_ctrl = true;
   using MachineInst = cdna5::MachineInst;
   using VopcMachineInst = cdna5::VopcMachineInst;
   using Vop1VopDpp16MachineInst = cdna5::Vop1VopDpp16MachineInst;
@@ -4310,7 +4304,9 @@ template <typename Traits> void wave32_generated_vop1_dpp16_fi_zero_obeys_arch_b
   inst.execute_impl(*wf);
 
   EXPECT_EQ(cu->read_vgpr(vbase + kDst, 0), 0xDEAD0000u);
-  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), Traits::inactive_uses_bound_ctrl ? 0xDEAD0001u : 0u);
+  // Literal hardware witness: Probe 2A/6A, 2026-12-03, gfx1010/1030/1100/1201.
+  // FI=0 and BC=0 preserve the destination when the routed source is inactive.
+  EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), 0xDEAD0001u);
 }
 
 void rdna4_wave64_generated_vop1_dpp16_fetch_inactive_uses_upper_exec_bit() {

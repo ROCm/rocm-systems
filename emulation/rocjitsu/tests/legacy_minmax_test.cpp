@@ -428,7 +428,7 @@ INSTANTIATE_TEST_SUITE_P(Legacy, LegacySelectionPolicy,
 
 // Finite literals cover all newly migrated selections, both waves, aliases and
 // guest output controls; existing policy tests above cover NaN/zero precedence.
-// Reusing another target's arithmetic does not qualify strict semantics here.
+// RDNA1/2 accept numeric-only exact requests; other older profiles retain their guards.
 TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
   for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Rdna1, IsaFamily::Rdna2,
                     IsaFamily::Rdna3_5}) {
@@ -462,7 +462,7 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
       };
       const auto base = wave->vgpr_alloc().base;
       const bool reject_active =
-          semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus || !gfx11;
+          semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus || cdna;
       for (auto words :
            {std::array<uint32_t, 2>{
                 (uint32_t(cdna ? 10 : 15) << 25) | (4u << 17) | (2u << 9) | 256u, 0},
