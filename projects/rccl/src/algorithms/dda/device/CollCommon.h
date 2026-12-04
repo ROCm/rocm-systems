@@ -431,7 +431,7 @@ __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, u
   u.w[1] = a1;
   u.w[2] = a2;
   u.w[3] = a3;
-  RCCL_STORE_B128_SYS(dst, u.v);
+  RCCL_STORE_B128_SYS(dst, __builtin_bit_cast(v4u, u.w));
 #else
   __builtin_nontemporal_store(a0, (u32_gptr)dst + 0);
   __builtin_nontemporal_store(a1, (u32_gptr)dst + 1);

@@ -81,7 +81,7 @@ inline __device__ void store128Fifo(uint64_t* ptr, uint64_t v0, uint64_t v1) {
   } u;
   u.u64[0] = v0;
   u.u64[1] = v1;
-  RCCL_STORE_B128_SYS(ptr, u.v);
+  RCCL_STORE_B128_SYS(ptr, __builtin_bit_cast(v4u, u.u64));
 #else
   store128Plain(ptr, v0, v1);
 #endif

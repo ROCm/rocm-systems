@@ -468,7 +468,7 @@ __device__ void BroadcastPeerCopyStream(T* dst, const T* src, size_t count, int 
     for (size_t i = tid; i < n4; i += nthreads) {
       union { uint4 u; v4u v; } cv;
       cv.u = s4[i];
-      RCCL_STORE_B128_SYS(d4 + i, cv.v);
+      RCCL_STORE_B128_SYS(d4 + i, __builtin_bit_cast(v4u, cv.u));
     }
     return;
   }

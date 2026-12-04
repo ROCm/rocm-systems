@@ -35,7 +35,7 @@ inline __device__ void store128(uint64_t* ptr, uint64_t v0, uint64_t v1) {
   } u;
   u.u64[0] = v0;
   u.u64[1] = v1;
-  RCCL_STORE_B128_SYS(ptr, u.v);
+  RCCL_STORE_B128_SYS(ptr, __builtin_bit_cast(v4u, u.u64));
 #else
   *((u64_gptr)ptr) = v0;
   *((u64_gptr)ptr + 1) = v1;
@@ -366,7 +366,7 @@ DEFINE_ld_st__size(1, uint8_t, b8, r) DEFINE_ld_st__size(2, uint16_t, b16, h) DE
     __device__ __forceinline__ void store16global(uintptr_t addr, BytePack<16> value) {
 #if RCCL_HAVE_SYS_B128
   // System scope store that bypasses the hardware caches, should generate global_store_dwordx4 instruction with sc0 and sc1 bits set to 1 on gfx942/gfx950/gfx1250.
-  RCCL_STORE_B128_SYS(addr, value.v4u);
+  RCCL_STORE_B128_SYS(addr, __builtin_bit_cast(v4u, value.u64));
 #elif defined(__gfx950__)
   *(v4u_gptr)addr = value.v4u;
 #else

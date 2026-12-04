@@ -289,7 +289,7 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload, Metadata, Pi
     // Sibling DPX partitions share a die, so a plain store can retire into the
     // writer's cache and never reach the peer's poll. One b128 keeps data+flag
     // in a single transaction. See RCCL_LL_FIFO_SYS_SCOPE in rccl_ptr.h.
-    RCCL_STORE_B128_SYS(dst, i4.v4u);
+    RCCL_STORE_B128_SYS(dst, __builtin_bit_cast(v4u, i4));
 #else
     // Comm FIFO buffers are uncached. storeLLLine emits a plain 128-bit vector
     // store, or a system-scope release pair on gfx1200/gfx1201.

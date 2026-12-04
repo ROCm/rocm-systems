@@ -69,7 +69,7 @@ __global__ void kernelFifoLineRoundtrip(TestLLLine* line, uint32_t data, uint32_
   st.w[1] = flag;
   st.w[2] = data;
   st.w[3] = flag;
-  RCCL_STORE_B128_SYS(line, st.v);
+  RCCL_STORE_B128_SYS(line, __builtin_bit_cast(v4u, st.w));
   ld.v = RCCL_LOAD_B128_SYS(line);
   *ok = (ld.w[0] == data && ld.w[1] == flag && ld.w[2] == data && ld.w[3] == flag) ? 1 : 0;
 #else

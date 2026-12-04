@@ -170,7 +170,7 @@ __device__ __forceinline__ void ddaLL128Store16B(uint64_t* dst, uint64_t lo, uin
   u.w[0] = lo;
   u.w[1] = hi;
 #if RCCL_HAVE_SYS_B128
-  RCCL_STORE_B128_SYS(dst, u.v);
+  RCCL_STORE_B128_SYS(dst, __builtin_bit_cast(v4u, u.w));
 #else
   __builtin_nontemporal_store(u.v, (v4u_gptr)dst);
 #endif
