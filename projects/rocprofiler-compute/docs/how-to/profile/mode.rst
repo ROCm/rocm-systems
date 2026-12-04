@@ -54,6 +54,17 @@ Run ``rocprof-compute profile -h`` for more details. See
    - Some metrics may show reduced utilization compared to normal execution
      due to the lack of concurrent kernel execution.
 
+.. _profile-rdna-power-gating:
+
+.. warning::
+
+   **On RDNA3.5 and RDNA4 GPUs, profiling requires power-gating changes.**
+
+   The default ``AUTO`` performance level can gate the perfmon
+   clock. While that clock is gated, counters such as ``TCP_REQ`` report zero
+   even when the kernel issues global memory traffic. For the details and the
+   workaround, see :ref:`faq-tcp-req-zero`.
+
 .. _profile-example:
 
 Profiling example
@@ -711,6 +722,9 @@ that contains both ``roofline.csv`` and application performance counters
    CDNA4+ also supports Microscaling formats, which can be identified by the "MX" prefix in datatypes. More details and other resources about MX per CDNA architecture can be found at `AMD CDNA Architecture <https://www.amd.com/en/technologies/cdna.html>`_.
 
    The cache levels that are benchmarked are dependent on the memory hierarchy levels of the architecture. See the :ref:`CDNA Performance Model <cdna-performance-model>` or :ref:`RDNA Performance Model <rdna-performance-model>` pages to view more information about the hardware blocks and cache levels supported in each architecture.
+
+   On RDNA4 (gfx120x), the roofline plots the ``VRAM``, ``L0``, and ``LDS``
+   bandwidth roofs. RDNA architectures do not have HBM. See :ref:`rdna4-roofline`.
 
 Roofline options (profile)
 --------------------------
