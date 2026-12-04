@@ -478,6 +478,7 @@ def test_run_analysis_skips_roofline_without_a_soc(
         path=[["/w1"]], operator=None, list_operators=None, list_stats=False
     )
     cli = cli_with_two_operator_workloads(args, simple_model_forest_with_relu_and_addmm)
+    cli._arch_configs["gfx950"].panel_configs = {}
     shown = []
     monkeypatch.setattr(
         "rocprof_compute_analyze.analysis_base.OmniAnalyze_Base.run_analysis",

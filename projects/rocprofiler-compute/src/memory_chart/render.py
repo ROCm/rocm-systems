@@ -10,7 +10,7 @@ without a GPU or a profile.
 from collections import defaultdict
 from dataclasses import dataclass
 from io import StringIO
-from typing import Any, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rich.console import Console, Group, RenderableType
 from rich.panel import Panel
@@ -18,15 +18,14 @@ from rich.table import Table
 from rich.text import Text
 
 from membw_analysis.models import MemBwAnalysisResult
-from membw_analysis.summary import active_leaves
+from membw_analysis.summary import stalls_at
 from memory_chart.loader import Layout, LayoutArrow, LayoutBlock, Layouts
 from memory_chart.units import (
     PERCENT,
-    PLAIN,
     DisplayUnit,
-    display_unit,
     format_value,
     numeric,
+    unit_of,
 )
 
 COLORS = {
@@ -43,7 +42,7 @@ COLORS = {
     "neutral": "default",
 }
 
-_LEGEND_ENTRIES: tuple[tuple[str, str, str], ...] = (
+LEGEND_ENTRIES: Tuple[Tuple[str, str, str], ...] = (
     ("<----", "Read", "read"),
     ("---->", "Write", "write"),
     ("<--->", "Atomic", "atomic"),
@@ -107,6 +106,36 @@ def progress_bar(percent: Union[int, float, str, None]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def edge_segments(layout: Layout) -> List[Dict[Optional[str], List[LayoutArrow]]]:
+    """The arrows from each column to the next, grouped by the block they line up
+    with.
+
+    An arrow lines up with the end whose column has several blocks, or that is
+    nested; the key None holds the arrows centred between two single blocks. A
+    block is at least as tall as the arrows that line up with it, so each arrow
+    runs straight between its two blocks.
+    """
+    blocks = {block.id: block for block in layout.blocks()}
+    edges: List[Dict[Optional[str], List[LayoutArrow]]] = [
+        defaultdict(list) for _ in range(len(layout.columns) - 1)
+    ]
+    for arrow in layout.arrows:
+        source, target = blocks[arrow.source], blocks[arrow.target]
+        if target.row == 0:
+            edges[source.column][_anchor(layout, blocks, arrow)].append(arrow)
+    return [dict(segments) for segments in edges]
+
+
+def _anchor(
+    layout: Layout, blocks: Dict[str, LayoutBlock], arrow: LayoutArrow
+) -> Optional[str]:
+    for end in (arrow.target, arrow.source):
+        block = blocks[end]
+        if block.parent or len(layout.columns[block.column]) > 1:
+            return end
+    return None
+
+
 @dataclass(frozen=True)
 class Placement:
     """Arrow lines placed in an edge column, beside their anchor block."""
@@ -135,7 +164,7 @@ class MemChart:
         # The bordered blocks in the columns, which share one width
         self.panels = [b for b in layout.top_level_blocks() if b.style == "panel"]
         self.text_width = self._text_widths()
-        self.edges = [self._edge(i) for i in range(len(layout.columns) - 1)]
+        self.edges = edge_segments(layout)
         self._fit_scope_labels()
         self.height, self.total_height = self._heights()
         self.top = self._block_tops()
@@ -144,7 +173,7 @@ class MemChart:
     # -- metric lookups ----------------------------------------------------
 
     def _unit(self, metric: str) -> DisplayUnit:
-        return display_unit(self.units.get(metric)) or PLAIN
+        return unit_of(self.units, metric)
 
     def _shown(self, metric: str) -> str:
         return format_value(self.values.get(metric), self._unit(metric))
@@ -237,27 +266,6 @@ class MemChart:
         return lines
 
     # -- edges -------------------------------------------------------------
-
-    def _anchor(self, arrow: LayoutArrow) -> Optional[str]:
-        """Block an arrow lines up with; None to centre it in the edge.
-
-        An arrow lines up with the end whose column has several blocks, or that
-        is nested. Arrows between two single blocks are centred.
-        """
-        for end in (arrow.target, arrow.source):
-            block = self.blocks[end]
-            if block.parent or len(self.layout.columns[block.column]) > 1:
-                return end
-        return None
-
-    def _edge(self, column: int) -> dict[Optional[str], list[LayoutArrow]]:
-        """Arrows from *column* to the next, grouped by anchor block."""
-        segments: dict[Optional[str], list[LayoutArrow]] = defaultdict(list)
-        for arrow in self.layout.arrows:
-            source, target = self.blocks[arrow.source], self.blocks[arrow.target]
-            if target.row == 0 and source.column == column:
-                segments[self._anchor(arrow)].append(arrow)
-        return segments
 
     def _request_label_width(
         self, segments: dict[Optional[str], list[LayoutArrow]]
@@ -505,16 +513,21 @@ class MemChart:
         if self.layout.below is not None:
             sections += ["", self._attached(self.layout.below, above=False)]
 
-        categories = {a.category for a in self.layout.arrows}
-        categories |= {item.category for b in self.layout.blocks() for item in b.items}
-        sections += [
-            "",
-            _legend(
-                include_atomic="atomic" in categories,
-                include_stall="stall" in categories or any(self.stalls.values()),
-            ),
-        ]
+        categories = legend_categories(self.layout, any(self.stalls.values()))
+        sections += ["", _legend(categories)]
         return Group(*sections)
+
+
+def legend_categories(layout: Layout, has_stalls: bool) -> List[str]:
+    """Legend entries a chart shows, by category: Atomic only when the layout has
+    atomic traffic, and Stall only when it has stall items or a stall is active."""
+    categories = {a.category for a in layout.arrows}
+    categories |= {item.category for b in layout.blocks() for item in b.items}
+    shown = {
+        "atomic": "atomic" in categories,
+        "stall": "stall" in categories or has_stalls,
+    }
+    return [key for _, _, key in LEGEND_ENTRIES if shown.get(key, True)]
 
 
 # ---------------------------------------------------------------------------
@@ -526,16 +539,11 @@ def _colored(text: str, color: str) -> str:
     return f"[{color}]{text}[/{color}]"
 
 
-def _legend(*, include_atomic: bool, include_stall: bool) -> str:
-    skip = {
-        k
-        for k, keep in (("atomic", include_atomic), ("stall", include_stall))
-        if not keep
-    }
+def _legend(categories: List[str]) -> str:
     items = [
         f"{_colored(symbol, COLORS[key])} {label}"
-        for symbol, label, key in _LEGEND_ENTRIES
-        if key not in skip
+        for symbol, label, key in LEGEND_ENTRIES
+        if key in categories
     ]
     return f"[dim]Legend:[/dim] {'  '.join(items)}"
 
@@ -571,12 +579,6 @@ def _stall_rows(
     membw: Optional[MemBwAnalysisResult], level: Optional[str]
 ) -> List[_StallRow]:
     """Active leaf bottlenecks of membw at the given level, in tree order."""
-    if membw is None or level is None:
-        return []
-    rows = []
-    for node in active_leaves(membw.nodes):
-        if node.level != level:
-            continue
-        value = node.supporting[0].value if node.supporting else None
-        rows.append(_StallRow(f"[!] {node.label}", value))
-    return rows
+    return [
+        _StallRow(f"[!] {node.label}", value) for node, value in stalls_at(membw, level)
+    ]
