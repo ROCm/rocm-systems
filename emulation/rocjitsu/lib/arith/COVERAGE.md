@@ -56,9 +56,14 @@ single numeric model; Compatibility resolves to `bit_exact_strict` for them. The
 (`_gfx950`) FP64 ADD/MUL/FMA/FMAC and TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT (plus CDNA4
 `FREXP_EXP_I32_F64`), conversion
 (excluding SDWA F16 prescaling), PACK_B32_F16 and unmodified CVT_PKACCUM_U8_F32 entry points
-likewise accept `bit_exact_strict` and resolve Compatibility to `bit_exact_strict` against MI300X and MI350X captures.
-The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`) entry points of the shared conversion, PACK and
-FP64 kernels stay loose-only until their captures are reviewed per instruction.
+likewise accept mode 2 and resolve Compatibility to mode 2 against MI300X and MI350X captures.
+RDNA1/2 gfx10 conversion and PACK APIs accept mode 2 using the retained capture-derived
+model, including the covered FP16 and packed-RTZ SDWA conversions. The required
+PR #17411 prerequisite isolates CDNA1/2 behind gfx9 policy APIs, preserving
+their previous arithmetic and strict refusals. RDNA3.5 still shares gfx10 here
+until PR #17413 moves its conversions to the unsuffixed APIs. This is not a
+new hardware qualification of RDNA3.5. The gfx1250 conversion APIs
+and gfx10 FP64 FMA qualification remain separate changes.
 
 RDNA3.5 (gfx1150/gfx1151) arithmetic, rounding, transcendentals, division helpers,
 packed FP16 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slots
@@ -689,3 +694,10 @@ qualifies product tininess after 24-bit rounding with an unbounded exponent:
 `3f7ffffe * 00800001 + 0` reaches `00800000` only in RNE/RTP. Separate product
 and final-add witnesses cover rounding and flush boundaries; CPU tests rotate
 these hardware literals across both wave halves and sparse EXEC masks.
+
+The conversion review repair uses Probe 1A/1B/6D (2026-12-03,
+`rdna-full-silicon-audit-1203/out1_gfx1010.txt` and `out1_gfx1030.txt`):
+RDNA1/2 SDWA F16 narrowing precedes OMOD, including FP16_OVFL saturation;
+PKRTZ ignores OMOD/CLAMP. Both Wave32/Wave64 APIs are tested against literal
+narrowing results and preserve mode-2 status. CDNA1/2 callers are isolated
+through `_gfx9` before this change; their inherited prescaling remains intact.

@@ -92,8 +92,8 @@ int rj_arith_v_pack_b32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 packing model; strict exact
-// stays unsupported pending per-architecture captures.
+// RDNA1/2 packing accepts numeric mode 2; Compatibility resolves to mode 2.
+// FP-status mode 3 is unsupported. CDNA1/2 use isolated _gfx9 entry points.
 int rj_arith_v_pack_b32_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -203,8 +203,8 @@ int rj_arith_v_cvt_pk_u8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c, uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 numeric model; strict exact
-// stays unsupported pending per-architecture captures.
+// RDNA1/2 byte packing accepts numeric mode 2; Compatibility resolves to mode 2.
+// FP-status mode 3 is unsupported. CDNA1/2 use isolated _gfx9 entry points.
 int rj_arith_v_cvt_pk_u8_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -487,8 +487,9 @@ int rj_arith_v_cvt_norm_u16_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a);
 
-// RDNA1/2 inherit the RDNA3 packed normalized model;
-// strict exact stays unsupported pending per-architecture captures.
+// RDNA1/2 packed normalized conversions accept numeric mode 2; Compatibility
+// resolves to mode 2. FP-status mode 3 is unsupported. CDNA1/2 use isolated
+// _gfx9 entry points.
 int rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
@@ -524,7 +525,6 @@ int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // whole-register aliases. Loose and bit-exact numeric semantics; Compatibility
 // resolves to bit_exact_strict. CLAMP is accepted without
 // numeric effect. The FP16 RTZ form also accepts and ignores OMOD, truncates
-// Legacy CVT_SDWA below retains its separate finalization controls.
 // toward zero, saturates finite overflow and quiets NaNs while retaining payload
 // bits. Integer forms truncate and saturate to the destination range, with NaNs
 // mapping to zero. RJ_ARITH_FP16_OVFL has no effect. Results do not depend on host
@@ -535,8 +535,10 @@ int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // accept those controls without numerical effect. Guest IEEE has no effect.
 // FP status reporting (bit_exact_strict_with_fp_status) is unsupported.
 
-// Unsuffixed RTZ accepts CVT_SDWA: effective OMOD finalizes tiny/zero halves without
-// multiplying; CLAMP and guest IEEE/DX10 gates apply only to that encoding.
+// RDNA1/2 SDWA callers use the _gfx10 RTZ entry points below, which accept
+// numeric mode 2 and ignore OMOD/CLAMP (gfx1010/gfx1030 Probe 1B, 2026-12-03).
+// The unsuffixed CVT_SDWA path retains its older compatibility finalization
+// controls and rejects strict exact requests for that encoding.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -564,8 +566,9 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 numeric model; strict exact
-// stays unsupported pending per-architecture captures.
+// RDNA1/2 numeric mode 2 is qualified, including CVT_SDWA. Compatibility resolves
+// to mode 2; mode 3 is unsupported. OMOD/CLAMP are accepted without effect.
+// CDNA1/2 callers use the separately isolated _gfx9 API.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
@@ -630,8 +633,9 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 numeric model; strict exact
-// stays unsupported pending per-architecture captures.
+// RDNA1/2 numeric mode 2 is qualified, including CVT_SDWA. Compatibility resolves
+// to mode 2; mode 3 is unsupported. OMOD/CLAMP are accepted without effect.
+// CDNA1/2 callers use the separately isolated _gfx9 API.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
@@ -814,8 +818,8 @@ int rj_arith_v_cvt_pk_u8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c, uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 numeric model; strict exact
-// stays unsupported pending per-architecture captures.
+// RDNA1/2 byte packing accepts numeric mode 2; Compatibility resolves to mode 2.
+// FP-status mode 3 is unsupported. CDNA1/2 use isolated _gfx9 entry points.
 int rj_arith_v_cvt_pk_u8_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
@@ -1277,8 +1281,8 @@ int rj_arith_v_cvt_f32_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 FP64 conversion model; strict
-// exact stays unsupported pending per-architecture captures.
+// RDNA1/2 FP64 conversions accept numeric mode 2; Compatibility resolves to
+// mode 2. FP-status mode 3 is unsupported. CDNA1/2 use isolated _gfx9 entries.
 int rj_arith_v_cvt_f64_i32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_f64_i32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -1569,8 +1573,9 @@ int rj_arith_v_cvt_floor_i32_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a);
 
-// RDNA1/2 inherit the RDNA3 FP32/integer conversion model;
-// strict exact stays unsupported pending per-architecture captures.
+// RDNA1/2 FP32/integer conversions accept numeric mode 2; Compatibility
+// resolves to mode 2. FP-status mode 3 is unsupported. CDNA1/2 use isolated
+// _gfx9 entry points.
 int rj_arith_v_cvt_f32_i32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_f32_i32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -2012,8 +2017,12 @@ int rj_arith_v_cvt_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, uint32_t *trapsts);
 
-// RDNA1/2 inherit the RDNA3/gfx942 FP16 conversion
-// models; strict exact stays unsupported pending per-architecture captures.
+// RDNA1/2 FP16 conversions accept numeric mode 2, including SDWA; Compatibility
+// resolves to mode 2 and mode 3 is unsupported. FP16 narrowing precedes OMOD,
+// including FP16_OVFL saturation. Low-half destinations are zero-extended here;
+// decoded RDNA1/2 instructions preserve the unselected destination bytes.
+// RJ_ARITH_CVT_SDWA is accepted only for floating destinations. F16-to-I16/U16
+// reject it; decoded callers perform SDWA selection/placement outside those APIs.
 int rj_arith_v_cvt_f16_i16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts);
@@ -2079,9 +2088,10 @@ int rj_arith_v_cvt_norm_u16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a);
 
-// RDNA1/2 inherit the zero-extending unary normalized
-// model (the VM masks destination bytes on RDNA); strict exact stays unsupported pending
-// per-architecture captures.
+// RDNA1/2 unary normalized conversions accept numeric mode 2; Compatibility
+// resolves to mode 2. Low-half results are zero-extended here; decoded RDNA
+// instructions mask destination bytes. FP-status mode 3 is unsupported.
+// CDNA1/2 retain their separate policy through isolated _gfx9 entry points.
 int rj_arith_v_cvt_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           const uint32_t *const *a);
