@@ -221,6 +221,13 @@ TEST_F(BatchCopyFallbackContract, ReturnsBeforeHeldDependency) {
     const hsa_status_t submit = hsa_amd_memory_async_batch_copy(&op, 1, 1, &dep.signal);
     const auto t1 = std::chrono::steady_clock::now();
     const bool dep_still_held = !released.load(std::memory_order_acquire);
+    // Captured in the same window as dep_still_held: the copy is gated on the held
+    // dependency, so while it is still held the completion signal must not have
+    // moved. A regression that returned quickly but dropped dep_signals (e.g. an
+    // empty list) would complete the copy immediately and fail this - the opposite
+    // failure to the blocking one the EXPECT_LT guards.
+    const hsa_signal_value_t completion_while_held =
+        hsa_signal_load_scacquire(completion.signal);
     const auto submit_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
 
@@ -230,6 +237,11 @@ TEST_F(BatchCopyFallbackContract, ReturnsBeforeHeldDependency) {
         << " instead of returning asynchronously";
     EXPECT_TRUE(dep_still_held)
         << AgentName(gpu) << ": submit did not return until the dependency was satisfied";
+    if (dep_still_held) {
+      EXPECT_EQ(1, completion_while_held)
+          << AgentName(gpu) << ": the copy completed while its dependency was still held"
+          << " - the dependency was not honoured";
+    }
 
     satisfier.join();
 

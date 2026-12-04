@@ -2297,21 +2297,36 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
     // pre-add below, so a failure here throws - leaving out_signal untouched -
     // rather than after AddRelaxed has already inflated it.
     (void)*blit;
+    // Record the copy agent for async profiling, as the other async copy paths do
+    // (DmaCopyOnEngine / DmaCopyFanOutOp); without it hsa_amd_profiling_get_async_copy_time
+    // fails for these now-async fallback copies. The n entries share one signal, so
+    // the reported timestamps are the last entry's.
+    if (profiling_enabled())
+      out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
     const uint32_t n = (op.num_entries > 0) ? op.num_entries : 1u;
     std::vector<core::Signal*> no_gang;
+    std::vector<core::Signal*> no_deps;
     if (n > 1) out_signal.AddRelaxed(n - 1);
+    // Only the first entry carries dep_signals. The entries queue on one blit in
+    // submit order, and an AQL barrier-AND stalls the packet processor until it is
+    // satisfied, so the first entry's barrier already gates every later dispatch;
+    // replicating the dependency on each entry would add ceil(deps/5) barrier
+    // packets per entry (up to num_entries) and re-block a large held batch on
+    // ring-full for no benefit. The refcount math is unchanged - it is per-dispatch.
     for (uint32_t d = 0; d < n; ++d) {
       void* dst = (op.num_entries > 0) ? op.dst_list[d] : op.dst;
       const void* src = (op.num_entries > 0) ? op.src_list[d] : op.src;
       size_t sz = (op.num_entries > 0) ? op.size_list[d] : op.size;
-      hsa_status_t status =
-          blit->SubmitLinearCopyCommand(dst, src, sz, dep_signals, out_signal, no_gang);
+      hsa_status_t status = blit->SubmitLinearCopyCommand(
+          dst, src, sz, d == 0 ? dep_signals : no_deps, out_signal, no_gang);
       if (status != HSA_STATUS_SUCCESS) {
         // Entries 0..d-1 are in flight and will each decrement out_signal once;
         // entries d..n-1 were never submitted. Give back the refcount for the
-        // unsubmitted entries so the shared completion signal is left exactly as
-        // the caller handed it in - matching the DmaCopyBatch error contract (a
-        // failed op counts for nothing). With the (n - 1) pre-add the d in-flight
+        // unsubmitted entries so the shared completion signal eventually returns to
+        // exactly what the caller handed it in, once the d in-flight entries land -
+        // matching the DmaCopyBatch error contract (a failed op counts for nothing;
+        // unreachable today as the async blit submit cannot fail). With the
+        // (n - 1) pre-add the d in-flight
         // decrements net to (n - 1 - d), so subtract that back.
         if (n - 1 > d) out_signal.SubRelaxed(n - 1 - d);
         return status;
