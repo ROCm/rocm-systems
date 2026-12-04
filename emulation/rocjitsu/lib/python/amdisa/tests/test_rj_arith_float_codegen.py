@@ -3664,7 +3664,9 @@ def test_older_half_selection_model_and_production_routes(arch):
                 '_gfx942' if arch.startswith('cdna') else ''
             )
             assert_routes_symbol(body, api)
-            assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+            assert (
+                re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+            )
             assert 'UnsupportedOperandValue' in body
             source = (root / f'{encoding}_exec.cpp').read_text()
             class_name = 'V' + name.title() + 'F16' + encoding.title()
