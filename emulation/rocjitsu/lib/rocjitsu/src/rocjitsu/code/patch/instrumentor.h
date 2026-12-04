@@ -50,6 +50,7 @@
 #include "rocjitsu/code/analysis/instruction_boundaries.h"
 #include "rocjitsu/code/analysis/pc_links.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
+#include "rocjitsu/code/patch/patch_refusal.h"
 #include "rocjitsu/code/patch/probe_callable.h"
 #include "rocjitsu/code/patch/probe_clobber.h"
 #include "rocjitsu/code/patch/spill_manager.h"
@@ -81,7 +82,7 @@ class LivenessAnalysis;
 struct SourceTextFacts;
 
 /// @brief The getpc chains in the source .text whose value is allocated data and whose literals
-/// can be rebased.
+/// can be rebased, and the getpcs that are neither that nor code.
 struct PcDataReferences {
   struct Reference {
     uint64_t getpc_offset = 0;
@@ -89,6 +90,7 @@ struct PcDataReferences {
     uint64_t target_vaddr = 0;
   };
   std::vector<Reference> references;
+  std::vector<uint64_t> unsupported;
   /// False when the source .text does not decode end to end, so neither list is known.
   bool decoded = false;
 };
@@ -287,6 +289,8 @@ struct InstrumentedCodeObject {
   /// Present only when every accumulated error is a known guest capability rejection.
   /// Identifies the first kind; callback, ABI and preservation errors remain untyped.
   std::optional<CallableCapabilityError> callable_capability_error;
+  /// Present when patch() declines an input form it does not support; errors retains the message.
+  std::optional<PatchRefusal> refusal;
   std::vector<std::string> warnings;
   std::vector<InstrumentedSite> sites;
   /// Legacy-path resources; zero for explicit entry requests, even one selection.
@@ -580,6 +584,8 @@ public:
     /// Request-shape and option errors use errors only, as in the patch result.
     std::optional<TextEditError> edit_error;
     std::optional<CallableCapabilityError> callable_capability_error;
+    /// Present when patch() would decline the code object, as in the patch result.
+    std::optional<PatchRefusal> refusal;
   };
 
   /// @brief Look up each queued point's anchor and validate it.
@@ -691,6 +697,8 @@ private:
   [[nodiscard]] bool ensure_decoder(std::string *error_out = nullptr);
   [[nodiscard]] bool ensure_source_facts(TextEditError &error);
   [[nodiscard]] const PcDataReferences &ensure_pc_data_references();
+  // A getpc that patch() can neither rebase nor leave alone, once growth moves storage.
+  [[nodiscard]] std::optional<PatchRefusal> pc_relative_refusal();
   [[nodiscard]] bool ensure_liveness_built(uint8_t wave_size,
                                            std::span<const KernelDescriptorInfo> kernels,
                                            std::string *error_out = nullptr,

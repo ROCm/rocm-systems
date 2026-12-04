@@ -88,6 +88,7 @@ struct Instrumentor::ResolvedPoints {
   std::vector<std::string> errors;
   std::optional<TextEditError> edit_error;
   std::optional<CallableCapabilityError> callable_capability_error;
+  std::optional<PatchRefusal> refusal;
   // The object's kernel descriptors and the wave size they share. A probe-call
   // site is resolved only when there is at least one kernel and one wave size.
   std::vector<KernelDescriptorInfo> kernels;
@@ -2737,7 +2738,7 @@ const PcDataReferences &Instrumentor::ensure_pc_data_references() {
                                         text.size() / sizeof(uint32_t));
   std::vector<std::unique_ptr<Instruction>> owned;
   std::vector<const Instruction *> instructions;
-  bool reads_pc = false;
+  std::vector<uint64_t> getpcs;
   const TextAlignmentGaps alignment_gaps(obj_, arch_);
   for (size_t cursor = 0; cursor < words.size();) {
     if (is_text_padding_word(arch_, words[cursor]) ||
@@ -2753,14 +2754,16 @@ const PcDataReferences &Instrumentor::ensure_pc_data_references() {
       return *computed;
     }
     const amdgpu::Operation operation = decoded.value()->amdgpu_operation();
-    reads_pc = reads_pc || operation == amdgpu::Operation::S_GETPC_B64 ||
-               operation == amdgpu::Operation::S_GET_PC_I64;
+    if (operation == amdgpu::Operation::S_GETPC_B64 ||
+        operation == amdgpu::Operation::S_GET_PC_I64) {
+      getpcs.push_back(cursor * sizeof(uint32_t));
+    }
     cursor += static_cast<size_t>(decoded.value()->size()) / 4;
     owned.push_back(std::move(decoded).value());
     instructions.push_back(owned.back().get());
   }
   computed->decoded = true;
-  if (!reads_pc) {
+  if (getpcs.empty()) {
     return *computed;
   }
   const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj_.image_data()),
@@ -2778,24 +2781,53 @@ const PcDataReferences &Instrumentor::ensure_pc_data_references() {
       effective_target(obj_, arch_), &links);
   const CodeObjectPatcher patcher(obj_);
   const std::vector<Elf64_Shdr> sections = patcher.section_headers();
-  const std::span<const PcLink> all = links.links();
-  for (size_t index = 0; index < all.size();) {
-    const std::span<const PcLink> getpc_links = links.links_for(all[index].getpc_offset);
-    index += getpc_links.size();
+  for (const uint64_t getpc : getpcs) {
+    const std::span<const PcLink> getpc_links = links.links_for(getpc);
     const PcLinkTarget target = classify_pc_getpc(getpc_links, sections, *text_index);
-    const PcLiteralOperands &literals = getpc_links.front().literals;
+    if (target.kind == PcLinkTargetKind::Code) {
+      continue;
+    }
+    const PcLiteralOperands literals =
+        getpc_links.empty() ? PcLiteralOperands{} : getpc_links.front().literals;
     const bool rebasable =
         literals.form == PcLiteralForm::Lit64 ||
         (literals.form == PcLiteralForm::SplitAdd && literals.high_offset.has_value());
     if (target.kind != PcLinkTargetKind::Data || !rebasable) {
+      computed->unsupported.push_back(getpc);
       continue;
     }
     computed->references.push_back(
-        {.getpc_offset = getpc_links.front().getpc_offset,
+        {.getpc_offset = getpc,
          .literals = literals,
          .target_vaddr = sections[target.section_index].sh_addr + target.section_offset});
   }
   return *computed;
+}
+
+std::optional<PatchRefusal> Instrumentor::pc_relative_refusal() {
+  const PcDataReferences &found = ensure_pc_data_references();
+  if (found.decoded && found.unsupported.empty()) {
+    return std::nullopt;
+  }
+  // Invalid program headers fail text growth on their own.
+  const std::optional<TextGrowthLayout> layout = TextGrowthLayout::read(obj_);
+  if (!layout || !layout->moves(std::nullopt)) {
+    return std::nullopt;
+  }
+  if (!found.decoded) {
+    return PatchRefusal{.code = PatchRefusalCode::UnsupportedPcRelativeAddress,
+                        .offset = 0,
+                        .message = "the source .text does not decode end to end, so its "
+                                   "PC-relative addresses cannot be checked, and growing .text "
+                                   "moves the storage after it"};
+  }
+  const uint64_t offset = found.unsupported.front();
+  return PatchRefusal{.code = PatchRefusalCode::UnsupportedPcRelativeAddress,
+                      .offset = offset,
+                      .message = "the PC-relative address built at .text offset " +
+                                 std::to_string(offset) +
+                                 " is neither code nor data whose literals can be rebased, and "
+                                 "growing .text moves the storage after it"};
 }
 
 bool Instrumentor::ensure_decoder(std::string *error_out) {
@@ -3819,6 +3851,13 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
     offsets.insert(pt.anchor_offset);
   }
 
+  // Object-wide, so it only decides requests that are otherwise valid.
+  if (out.errors.empty()) {
+    if (std::optional<PatchRefusal> refusal = pc_relative_refusal()) {
+      out.errors.push_back(refusal->message);
+      out.refusal = std::move(refusal);
+    }
+  }
   if (out.errors.empty()) {
     out.sites = std::move(sites);
   } else {
@@ -3959,6 +3998,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       Instrumentor validator(
           obj_, arch_,
           {.register_growth = std::nullopt, .cdna5_spacing = requests[index].cdna5_spacing});
+      (void)ensure_pc_data_references();
+      validator.pc_data_references_ = pc_data_references_;
       validator.planning_descriptor_offset_ = requests[index].descriptor_file_offset;
       for (InstrumentationPoint &point : entry_points[index]) {
         validator.add_point(std::move(point));
@@ -3967,6 +4008,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       if (!validation.errors.empty()) {
         result.errors = std::move(validation.errors);
         result.callable_capability_error = validation.callable_capability_error;
+        result.refusal = std::move(validation.refusal);
         return result;
       }
       sites.insert(sites.end(), std::make_move_iterator(validation.sites.begin()),
@@ -4000,6 +4042,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
                           .register_growth = request.register_growth,
                           .cdna5_spacing = request.cdna5_spacing});
     planner.skip_patch_gates_ = skip_patch_gates_;
+    (void)ensure_pc_data_references();
+    planner.pc_data_references_ = pc_data_references_;
     planner.planning_descriptor_offset_ = request.descriptor_file_offset;
     planner.planning_cave_offset_ = cursor;
     planner.entry_plan_ = &plans[index];
@@ -4012,6 +4056,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       result.edit_error = std::move(planned.edit_error);
       result.trampoline_error = planned.trampoline_error;
       result.callable_capability_error = planned.callable_capability_error;
+      result.refusal = std::move(planned.refusal);
       return result;
     }
     cursor = plans[index].cave_end;
@@ -4319,6 +4364,7 @@ Instrumentor::ValidationResult Instrumentor::validate_points() {
     entry_validation_ = nullptr;
     result.errors = validation.errors;
     result.callable_capability_error = validation.callable_capability_error;
+    result.refusal = validation.refusal;
     return result;
   }
   ResolvedPoints resolved = resolve_points();
@@ -4326,6 +4372,7 @@ Instrumentor::ValidationResult Instrumentor::validate_points() {
   result.errors = std::move(resolved.errors);
   result.edit_error = std::move(resolved.edit_error);
   result.callable_capability_error = resolved.callable_capability_error;
+  result.refusal = std::move(resolved.refusal);
   result.sites = std::move(resolved.sites);
   return result;
 }
@@ -4392,6 +4439,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     result.errors = std::move(resolved.errors);
     result.edit_error = std::move(resolved.edit_error);
     result.callable_capability_error = resolved.callable_capability_error;
+    result.refusal = std::move(resolved.refusal);
     return result;
   }
 

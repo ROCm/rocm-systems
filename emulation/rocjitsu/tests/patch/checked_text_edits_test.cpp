@@ -798,7 +798,11 @@ TEST(CheckedTextEdits, RetainedPcDataReferenceRequiresStableDataAddresses) {
         if (mode == 2) {
           seed.add_point_by_offset(0);
           const Instrumentor::ValidationResult observed = seed.validate_points();
-          ASSERT_TRUE(observed.errors.empty()) << observed.errors.front();
+          // An observation rebases a reference to allocated data, and refuses one it cannot
+          // place there once growth moves storage.
+          const bool placeable = layout.section_backed && !layout.zero_fill;
+          EXPECT_EQ(observed.errors.empty(), placeable);
+          EXPECT_EQ(observed.refusal.has_value(), !placeable);
         }
         ASSERT_NE(seed.instruction_boundaries(error), nullptr) << error.message;
         FailureOr<std::unique_ptr<Instrumentor>> fork = seed.fork(error);

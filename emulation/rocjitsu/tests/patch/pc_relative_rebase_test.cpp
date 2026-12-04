@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // patch() grows .text, which moves every allocated section after it. A getpc chain that addresses
-// such data has no ELF relocation, so patch() rewrites its literals.
+// such data has no ELF relocation, so patch() rewrites its literals, and refuses a getpc it can
+// neither rewrite nor leave alone.
 
 #include "../amdgpu_elf_test_support.h"
 #include "../amdhsa_metadata_test_util.h"
@@ -13,6 +14,7 @@
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/builders/smem_builders.h"
+#include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 
 #include <gtest/gtest.h>
@@ -21,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -171,26 +174,137 @@ TEST(PcRelativeRebase, KnowsNothingAboutATextThatDoesNotDecode) {
   EXPECT_TRUE(found.references.empty());
 }
 
-TEST(PcRelativeRebase, SkipsDataChainsWithoutAHighLiteral) {
-  // The same chain with an inline-zero high half: its high half has no literal to rewrite.
+// Moves .rodata, which holds the kernel descriptor, from after .text to below it, so that growing
+// .text moves no storage. The descriptor's entry offset and symbol move with it.
+void move_rodata_below_text(std::vector<uint8_t> &image) {
+  constexpr uint64_t kShift = 2 * kLoadAlign;
+  const auto header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  std::vector<Elf64_Shdr> sections =
+      test_support::read_elf_array_for_test<Elf64_Shdr>(image, header.e_shoff, header.e_shnum);
+  Elf64_Shdr &rodata = sections[2];
+  rodata.sh_addr -= kShift;
+  test_support::write_elf_struct_for_test(image, header.e_shoff + 2 * sizeof(Elf64_Shdr), rodata);
+  const auto text_load = test_support::read_elf_struct_for_test<Elf64_Phdr>(image, header.e_phoff);
+  auto data_load = test_support::read_elf_struct_for_test<Elf64_Phdr>(
+      image, header.e_phoff + sizeof(Elf64_Phdr));
+  data_load.p_vaddr -= kShift;
+  data_load.p_paddr -= kShift;
+  // Keep the LOADs in address order, as ROCr requires.
+  test_support::write_elf_struct_for_test(image, header.e_phoff, data_load);
+  test_support::write_elf_struct_for_test(image, header.e_phoff + sizeof(Elf64_Phdr), text_load);
+  auto descriptor =
+      test_support::read_elf_struct_for_test<amdhsa::kernel_descriptor_t>(image, rodata.sh_offset);
+  descriptor.kernel_code_entry_byte_offset += kShift;
+  test_support::write_elf_struct_for_test(image, rodata.sh_offset, descriptor);
+  const uint64_t symbol_offset = sections[3].sh_offset + sizeof(Elf64_Sym);
+  auto symbol = test_support::read_elf_struct_for_test<Elf64_Sym>(image, symbol_offset);
+  symbol.st_value = rodata.sh_addr;
+  test_support::write_elf_struct_for_test(image, symbol_offset, symbol);
+}
+
+constexpr uint64_t kInlineHighLoad = 16;
+
+// getpc s[4:5]; s_add_u32 s4, lo; s_addc_u32 s5, 0; s_load_dwordx2 s[6:7], s[4:5]; s_endpgm. The
+// inline-zero high half leaves no literal to rewrite.
+[[nodiscard]] std::vector<uint8_t> make_inline_high_chain_kernel(bool rodata_below_text) {
   const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
   const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, kLiteralOperand, kArch);
   const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, 128, kArch);
   const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(6, 4, 0, kArch);
   const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
-  ASSERT_TRUE(getpc.succeeded() && low.succeeded() && high.succeeded() && load.succeeded() &&
+  EXPECT_TRUE(getpc.succeeded() && low.succeeded() && high.succeeded() && load.succeeded() &&
               end.succeeded());
   constexpr uint64_t kTextSize = 7 * sizeof(uint32_t);
   constexpr uint64_t kDelta = kTextSize + kLoadAlign - sizeof(uint32_t);
-  const std::vector<uint8_t> image = test::with_descriptor_metadata(
+  std::vector<uint8_t> image =
       test::make_amdgpu_kernel_elf({getpc.value(), low.value(), static_cast<uint32_t>(kDelta),
                                     high.value(), load.value()[0], load.value()[1], end.value()},
-                                   0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950),
+                                   0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950);
+  if (rodata_below_text) {
+    move_rodata_below_text(image);
+  }
+  return test::with_descriptor_metadata(image, kArch);
+}
+
+TEST(PcRelativeRebase, SkipsDataChainsWithoutAHighLiteral) {
+  const std::vector<uint8_t> image = make_inline_high_chain_kernel(/*rodata_below_text=*/false);
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  Instrumentor instrumentor(source, kArch);
+  const PcDataReferences &found = InstrumentorTestAccess::pc_data_references(instrumentor);
+  EXPECT_TRUE(found.references.empty());
+  EXPECT_EQ(found.unsupported, std::vector<uint64_t>{0});
+}
+
+TEST(PcRelativeRebase, RefusesAGetpcItCannotRebaseOnlyWhenStorageMoves) {
+  for (const bool rodata_below_text : {false, true}) {
+    SCOPED_TRACE(rodata_below_text);
+    const std::vector<uint8_t> image = make_inline_high_chain_kernel(rodata_below_text);
+    const AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    Instrumentor instrumentor(source, kArch);
+    instrumentor.add_point_by_offset(kInlineHighLoad);
+    const Instrumentor::ValidationResult validation = instrumentor.validate_points();
+    const InstrumentedCodeObject result = instrumentor.patch();
+    if (rodata_below_text) {
+      EXPECT_TRUE(result.errors.empty()) << result.errors.front();
+      EXPECT_FALSE(result.refusal.has_value());
+      continue;
+    }
+    ASSERT_TRUE(validation.refusal.has_value());
+    EXPECT_EQ(validation.refusal->code, PatchRefusalCode::UnsupportedPcRelativeAddress);
+    ASSERT_TRUE(result.refusal.has_value());
+    EXPECT_EQ(result.refusal->code, PatchRefusalCode::UnsupportedPcRelativeAddress);
+    EXPECT_EQ(result.refusal->offset, 0u);
+    EXPECT_EQ(result.errors, std::vector<std::string>{result.refusal->message});
+    EXPECT_TRUE(result.elf_bytes.empty());
+  }
+}
+
+TEST(PcRelativeRebase, RefusesAJumpWhoseHighHalfIsInlineMinusOne) {
+  // getpc at 4 returns 8; the add of -8 and the inline -1 high half jump back to byte 0, a form
+  // discovery does not follow.
+  const util::FailureOr<uint32_t> nop = build_s_nop(0, kArch);
+  const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
+  const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, kLiteralOperand, kArch);
+  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, 193, kArch);
+  const util::FailureOr<uint32_t> jump = build_s_setpc_b64(4, kArch);
+  ASSERT_TRUE(nop.succeeded() && getpc.succeeded() && low.succeeded() && high.succeeded() &&
+              jump.succeeded());
+  const std::vector<uint8_t> image = test::with_descriptor_metadata(
+      test::make_amdgpu_kernel_elf(
+          {nop.value(), getpc.value(), low.value(), 0xfffffff8u, high.value(), jump.value()}, 0, 3,
+          EF_AMDGPU_MACH_AMDGCN_GFX950),
       kArch);
   const AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
   Instrumentor instrumentor(source, kArch);
-  EXPECT_TRUE(InstrumentorTestAccess::pc_data_references(instrumentor).references.empty());
+  instrumentor.add_point_by_offset(0);
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.refusal.has_value());
+  EXPECT_EQ(result.refusal->offset, 4u);
+}
+
+TEST(PcRelativeRebase, ExplicitEntriesCarryTheRefusal) {
+  const std::vector<uint8_t> image = make_inline_high_chain_kernel(/*rodata_below_text=*/false);
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  const Section &text = *source.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(image, text.sectionOffset(), text.size());
+  ASSERT_EQ(kernels.size(), 1u);
+  Instrumentor instrumentor(
+      source, kArch,
+      {.register_growth = std::nullopt,
+       .entries = {{.descriptor_file_offset = kernels.front().descriptor_file_offset,
+                    .register_growth = std::nullopt}}});
+  instrumentor.add_point_by_offset(kInlineHighLoad);
+  const Instrumentor::ValidationResult validation = instrumentor.validate_points();
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(validation.refusal.has_value());
+  ASSERT_TRUE(result.refusal.has_value());
+  EXPECT_EQ(result.refusal->code, PatchRefusalCode::UnsupportedPcRelativeAddress);
+  EXPECT_TRUE(result.elf_bytes.empty());
 }
 
 struct PatchedChain {
