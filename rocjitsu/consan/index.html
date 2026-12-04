@@ -2346,14 +2346,18 @@ instrumented kernel runs through the simulator.</p>
                      Findings + coverage
 </code></pre></div>
 <h3 id="offline-preparation">Offline preparation<a class="headerlink" href="#offline-preparation" title="Permanent link">&para;</a></h3>
-<p><code>rj_consan_prepare</code> classifies requested entries independently. For the LDS
+<p><code>rj_consan_prepare</code> classifies requested entries independently. With no <code>--entry</code>
+options it inventories and attempts every entry in the original image. Repeated
+<code>--entry</code> options restrict preparation to that explicit subset. For the LDS
 profile, it first decodes the complete reachable code and checks its memory
 semantics. An entry proven to have no LDS memory accesses needs no probes,
 even when its ABI cannot be instrumented. Fixed LDS allocation alone is not a
 proof: FLAT accesses can address LDS, and incomplete control flow, calls,
 indirect transfers, or unclassified memory operations prevent certification.
 Barriers alone do not require LDS probes. Execution tracing always requires
-boundary probes and does not use this LDS-specific exemption.</p>
+boundary probes and does not use this LDS-specific exemption. Applicability
+and qualification share one parsed image across requested entries. The
+aggregate image-copy budget applies to the entries passed to lowering.</p>
 <p>Entries have three preparation dispositions: <code>instrumented</code>,
 <code>no_probes_needed</code>, and <code>blocked</code>. A blocked entry remains native and
 uncovered; other qualified entries can still be instrumented in the same
@@ -2386,12 +2390,23 @@ requirement; a blocked entry fails preparation before publishing an artifact.
 The strict C++ <code>prepare_image()</code> API retains its existing behavior;
 <code>prepare_image_best_effort()</code> returns the owning coverage report and optional
 artifact. Binary rewriting and preservation validation use the same strict
-implementation for all entries that pass qualification.</p>
+implementation for all entries that pass qualification. If the combined set
+exceeds the typed hardware branch-reach limit, best-effort preparation retries
+entries in requested order, retaining the most recent fully validated artifact
+and leaving an incompatible candidate native with its owning limit reason.
+This is a compilation capacity decision; arbitrary rewrite, preservation, and
+identity failures still fail the whole preparation. The strict API never retries
+or publishes a partial selection.</p>
 <p>Coverage degradation emits one warning summary, including with the default
 log-groups-OFF build. Per-entry qualification details use the compile-time
 <code>CONSAN</code> log group (<code>-DRJ_LOG_GROUPS=CONSAN</code>); the structured report is always
 written regardless of logging configuration. Intentionally unrequested entries
 do not count as skipped and do not generate degradation warnings.</p>
+<p>An image can contain multiple qualified LDS scopes: each entry retains its own
+no-synchronization, workgroup-barrier, or barrier-loop facts. Its selection
+identity includes the per-entry scopes. Analysis renders an explicit
+<code>native_lds_single_range_mixed_scopes</code> scope for these images. Mixing execution-trace and LDS
+entries in one selected image remains invalid.</p>
 <p>The compiler inventories the exact original image, qualifies each selected entry,
 applies <a href="#static-site-sampling">site selection</a>, and plans probes, bootstrap and
 resources. One transactional rewrite produces a coherent replacement that
@@ -2660,13 +2675,14 @@ than guessed or silently upgraded.</p>
 instruction facts, runs the checks, and emits JSON findings and coverage. The
 capture owns the evidence needed for replay; analysis needs neither the
 original code-object files nor live HSA state.</p>
-<p>A prepared image's selected entries share one qualified scope. A native entry
-can carry an LDS absence certificate in its image facts. Preparation rejects
-mixed selected LDS/trace scopes and mixed barrier/loop scopes. The shared
-contract retains LDS scopes 1 (no synchronization), 2 (workgroup barrier), and
-3 (bounded barrier loop), with execution trace assigned scope 4. Readers
-interpret each scope's row fields independently. Trace counters do not record
-barrier completions.</p>
+<p>Each selected entry retains its qualified scope. A native entry can carry an
+LDS absence certificate in its image facts. Selected LDS entries may use
+different no-synchronization, barrier, and barrier-loop scopes in one image.
+Mixing selected LDS and execution trace scopes is rejected before publication.
+The shared contract retains LDS scopes 1 (no synchronization), 2 (workgroup
+barrier), and 3 (bounded barrier loop), with execution trace assigned scope 4.
+Readers interpret each scope's row fields independently. Trace counters do not
+record barrier completions.</p>
 <h2 id="available-analysis">Available analysis<a class="headerlink" href="#available-analysis" title="Permanent link">&para;</a></h2>
 <p><code>LdsRaceDetection</code> is the only implemented analysis. It checks ordinary native LDS
 reads/writes, admitted Group-FLAT loads/stores, and admitted relaxed LDS atomics
