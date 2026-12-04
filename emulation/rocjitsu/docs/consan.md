@@ -1198,10 +1198,12 @@ The trace requires 9 selected executions producing 99 entry/exit rows, with
 `lds_analysis: performed`, six selected matmul executions with valid
 observations and barrier-ordered pairs in each, application completion evidence,
 and no rejected records or integrity events. The 54 other model entries remain
-native-uncovered in this LDS run. Each execution retains 4,608 observations
-(72 physical dual-range sites, four base groups and eight waves) and reports
-576 address-group losses. Those losses keep `coverage_complete` false. The
-checks establish analysis of the selected observations on the simulator.
+native-uncovered in this LDS run. The LDS case uses `--sampling-preset=max` to
+include every admitted workgroup and starting cell within recorder limits.
+Each execution retains 4,608 observations (72 physical dual-range sites, four
+base groups and eight waves) and reports 576 address-group losses. Those losses
+keep `coverage_complete` false. The checks establish analysis of the selected
+observations on the simulator.
 
 The test uses the checkout's own build and pinned ROCm SDK, Python 3.12, and a
 separate environment with IREE compiler/runtime `3.13.0rc20261006`, NumPy, and

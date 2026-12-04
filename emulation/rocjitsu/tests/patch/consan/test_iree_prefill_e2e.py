@@ -234,6 +234,7 @@ class PrefillEvidence(unittest.TestCase):
                 if stage == 'prepare-lds':
                     (commands.directory / 'artifact').mkdir()
                     self.assertIn('--require-all', argv)
+                    self.assertIn('--sampling-preset=max', argv)
                     return 'selection_profile=' + identity
                 if stage == 'fresh-lds-analysis-without-inputs':
                     self.assertFalse((commands.directory / 'original').exists())

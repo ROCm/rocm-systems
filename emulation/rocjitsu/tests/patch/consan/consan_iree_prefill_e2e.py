@@ -559,7 +559,7 @@ def run_case(args, tools, fixture, case):
                 '--profile',
                 profile,
                 *sum((['--entry', name] for name in selected), []),
-                *([] if trace else ['--require-all']),
+                *([] if trace else ['--require-all', '--sampling-preset=max']),
             ],
         )
         identity = selection_profile(preparation)
