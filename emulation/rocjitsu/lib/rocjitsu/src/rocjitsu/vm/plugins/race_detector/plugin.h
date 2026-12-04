@@ -8,11 +8,14 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 
 #include "rocjitsu/isa/instruction_snapshot.h"
+#include "rocjitsu/vm/plugins/kernel_dispatch_info.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
+#include "rocjitsu/vm/plugins/register_hazard_observation.h"
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -23,7 +26,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -169,6 +171,7 @@ public:
   bool observes_hot_hooks_for_wavefront(const amdgpu::Wavefront *wf) const override;
 
   void onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) override;
+  void onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) override;
 
   void onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint32_t wg_id,
                                    uint32_t physical_vgpr_count, uint32_t physical_sgpr_count,
@@ -219,9 +222,23 @@ private:
   bool initialization_failed_ = false;
   bool lds_waw_ = false;
 
-  struct KernelNames {
-    std::string name;
-    std::string symbol;
+  struct RegisterSite {
+    uint64_t producer_pc;
+    uint64_t consumer_pc;
+    RegClass reg_class;
+    uint16_t register_index;
+    bool write;
+    amdgpu::WaitCounterKind counter;
+    amdgpu::RegisterHazardObservation::Dependency dependency;
+
+    auto operator<=>(const RegisterSite &) const = default;
+  };
+
+  struct DispatchReports {
+    std::string kernel_name{kUnknownKernelIdentity};
+    std::string kernel_symbol{kUnknownKernelIdentity};
+    std::set<uint64_t> lds_pcs;
+    std::set<RegisterSite> register_sites;
   };
 
   RaceWavefrontState *get_state(const amdgpu::Wavefront &wf) {
@@ -237,17 +254,14 @@ private:
   }
   void release_wave_state(amdgpu::Wavefront &wf) { wf.clear_plugin_state(slot_index()); }
 
-  using RegisterSite =
-      std::tuple<uint32_t, uint64_t, uint64_t, RegClass, uint16_t, bool, amdgpu::WaitCounterKind,
-                 amdgpu::RegisterHazardObservation::Dependency>;
-  std::set<RegisterSite> observed_register_races_;
-  void writeReport(uint32_t dispatch, std::string_view space, bool write, int index, int wave,
-                   int lane, Dim3d workgroup, std::string_view fields, std::string_view details);
+  // The caller holds report_mutex_ while emitting a record and updating the totals.
+  void writeReport(uint32_t dispatch, const DispatchReports &reports, std::string_view space,
+                   bool write, int index, int wave, int lane, Dim3d workgroup,
+                   std::string_view fields, std::string_view details);
   mutable std::mutex report_mutex_;
+  std::unordered_map<uint32_t, DispatchReports> dispatch_reports_;
   uint64_t reports_emitted_ = 0;
   uint64_t observations_suppressed_ = 0;
-  std::set<std::pair<uint32_t, uint64_t>> observed_races_;
-  std::unordered_map<uint32_t, KernelNames> dispatch_kernel_names_;
 };
 
 } // namespace rocjitsu::plugins::race_detector

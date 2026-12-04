@@ -585,24 +585,27 @@ bool RaceDetectorPlugin::observes_hot_hooks_for_wavefront(const amdgpu::Wavefron
 
 void RaceDetectorPlugin::onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) {
   std::lock_guard<std::mutex> lock(report_mutex_);
-  KernelNames kernel_names{info.kernelNameOrUnknown(), info.kernelSymbolOrUnknown()};
-  dispatch_kernel_names_[info.dispatch_id] = kernel_names;
-  sink().write(std::format("[rocjitsu] Kernel dispatch: \"{}\" symbol=\"{}\"\n", kernel_names.name,
-                           kernel_names.symbol));
+  auto &reports = dispatch_reports_[info.dispatch_id];
+  reports.kernel_name = info.kernelNameOrUnknown();
+  reports.kernel_symbol = info.kernelSymbolOrUnknown();
+  sink().write(std::format("[rocjitsu] Kernel dispatch: \"{}\" symbol=\"{}\"\n",
+                           reports.kernel_name, reports.kernel_symbol));
 }
 
-void RaceDetectorPlugin::writeReport(uint32_t dispatch, std::string_view space, bool write,
-                                     int index, int wave, int lane, Dim3d workgroup,
-                                     std::string_view fields, std::string_view details) {
-  const auto it = dispatch_kernel_names_.find(dispatch);
-  const auto names = it == dispatch_kernel_names_.end()
-                         ? KernelNames{kUnknownKernelIdentity, kUnknownKernelIdentity}
-                         : it->second;
+void RaceDetectorPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
+  std::lock_guard lock(report_mutex_);
+  dispatch_reports_.erase(dispatch_id);
+}
+
+void RaceDetectorPlugin::writeReport(uint32_t dispatch, const DispatchReports &reports,
+                                     std::string_view space, bool write, int index, int wave,
+                                     int lane, Dim3d workgroup, std::string_view fields,
+                                     std::string_view details) {
   sink().write(std::format("RACE kernel={} symbol={} dispatch={} type={} access={} reg={} wave={} "
                            "lane={} wg={},{},{} conflict=unknown{}\n{}END_RACE\n",
-                           names.name, names.symbol, dispatch, space, write ? "write" : "read",
-                           index, wave, lane, workgroup.x, workgroup.y, workgroup.z, fields,
-                           details));
+                           reports.kernel_name, reports.kernel_symbol, dispatch, space,
+                           write ? "write" : "read", index, wave, lane, workgroup.x, workgroup.y,
+                           workgroup.z, fields, details));
   ++reports_emitted_;
 }
 
@@ -611,12 +614,16 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
   auto *state = get_state(wf);
   assert(state && state->race_state);
   const uint32_t dispatch = wf.dispatch_id();
-  const RegisterSite site{dispatch,       hazard.consumer_pc, hazard.producer_pc,
-                          hazard.reg.cls, hazard.reg.index,   hazard.write,
-                          hazard.counter, hazard.dependency};
+  const RegisterSite site{.producer_pc = hazard.producer_pc,
+                          .consumer_pc = hazard.consumer_pc,
+                          .reg_class = hazard.reg.cls,
+                          .register_index = hazard.reg.index,
+                          .write = hazard.write,
+                          .counter = hazard.counter,
+                          .dependency = hazard.dependency};
   {
     std::lock_guard lock(report_mutex_);
-    if (observed_register_races_.contains(site)) {
+    if (dispatch_reports_[dispatch].register_sites.contains(site)) {
       ++observations_suppressed_;
       return;
     }
@@ -703,11 +710,12 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
                   direction, hazard.write ? "write" : "read", hazard.consumer_pc, previous,
                   hazard.producer_pc, wave, wave, counter, hazard.required_wait, details.value());
   std::lock_guard lock(report_mutex_);
-  if (!observed_register_races_.insert(site).second) {
+  auto &reports = dispatch_reports_[dispatch];
+  if (!reports.register_sites.insert(site).second) {
     ++observations_suppressed_;
     return;
   }
-  writeReport(dispatch, space, hazard.write, hazard.reg.index, wave, lane,
+  writeReport(dispatch, reports, space, hazard.write, hazard.reg.index, wave, lane,
               Dim3d(wg[0], wg[1], wg[2]), fields, description);
 }
 
@@ -741,7 +749,7 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
 
     {
       std::lock_guard<std::mutex> lock(report_mutex_);
-      if (observed_races_.count({dispatch_id, pc})) {
+      if (dispatch_reports_[dispatch_id].lds_pcs.contains(pc)) {
         ++observations_suppressed_;
         return;
       }
@@ -785,13 +793,14 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
 
     {
       std::lock_guard<std::mutex> lock(report_mutex_);
-      bool is_new = !observed_races_.count({dispatch_id, pc}) &&
-                    !observed_races_.count({dispatch_id, conflict.instruction.pc()});
-      observed_races_.emplace(dispatch_id, pc);
+      auto &reports = dispatch_reports_[dispatch_id];
+      const uint64_t conflict_pc = conflict.instruction.pc();
+      const bool is_new = !reports.lds_pcs.contains(pc) && !reports.lds_pcs.contains(conflict_pc);
+      reports.lds_pcs.insert(pc);
       if (is_new) {
-        observed_races_.emplace(dispatch_id, conflict.instruction.pc());
-        writeReport(dispatch_id, "LDS", v.isWrite, v.index, v.wave, v.lane, v.workgroupId, {},
-                    oss.str());
+        reports.lds_pcs.insert(conflict_pc);
+        writeReport(dispatch_id, reports, "LDS", v.isWrite, v.index, v.wave, v.lane, v.workgroupId,
+                    {}, oss.str());
       } else {
         ++observations_suppressed_;
       }

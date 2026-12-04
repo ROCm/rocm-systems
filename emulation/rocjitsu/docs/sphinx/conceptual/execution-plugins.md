@@ -111,15 +111,10 @@ The race plugin reports register hazards found by the core memory-wait scoreboar
 
 The race plugin requires ordinary register wait checking on every compute unit, with XCNT replay checking disabled. Set top-level `"wait_checking": "on"` or pass `--wait-checking=on`. The loader checks the effective per-CU settings, including overrides.
 
-The detector identifies three categories of hazard:
-
--   **VGPR races**: a vector register is read before a pending global or
-    LDS load has completed.
--   **SGPR races**: a scalar register is read before a pending scalar
-    load has completed.
--   **LDS races**: an LDS byte is read or written by one wave while
-    another wave has an outstanding write to the same byte, without an
-    intervening `s_barrier`.
+The detector reports accesses to pending register results and overwrites
+of registers still held as GDS or export sources. It also reports
+conflicting accesses to the same LDS bytes when a wait or workgroup
+synchronization is missing.
 
 Detection operates at byte granularity: D16 (half-register) loads flag
 races only on the affected bytes, and LDS races are tracked per byte.
