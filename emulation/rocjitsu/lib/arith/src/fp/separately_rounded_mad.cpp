@@ -9,6 +9,7 @@
 #include "fp/fma.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -40,7 +41,7 @@ template <bool Legacy, typename Mask>
     // including negative zero, without fusing the subsequent addition of C.
     extra[lane] = (input[0][lane] ^ input[1][lane]) & 0x80000000U;
   }
-  if ((flags & (RJ_ARITH_CPU_MASK | RJ_ARITH_FP_ROUND_MASK)) == RJ_ARITH_CPU_BASELINE) {
+  if ((flags & (RJ_CPU_LEVEL_MASK | RJ_ARITH_FP_ROUND_MASK)) == RJ_CPU_BASELINE) {
     // This is the original scalar MAD arithmetic, under the contracted default
     // host rounding. Volatile keeps the product separate from the following add.
     for (int lane = 0; lane < lanes; ++lane) {
@@ -98,7 +99,7 @@ template <bool Legacy, typename Mask>
     }
   }
   const uint32_t *out = result;
-  const uint64_t move_flags = flags & RJ_ARITH_CPU_MASK;
+  const uint64_t move_flags = flags & RJ_CPU_LEVEL_MASK;
   if constexpr (sizeof(Mask) == 4) {
     return rj_arith_v_mov_b32_w32(move_flags, exec_mask, 0, d, &out);
   } else {
@@ -126,7 +127,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *co
   const uint32_t output_modifiers = uint32_t(rdna3_output_modifiers(flags, instruction_flags));
   [[maybe_unused]] constexpr int lanes = int(sizeof(Mask) * 8);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     for (int offset = 0; offset < lanes; offset += 32) {
       mad_f32_x86_64_v4(
           Legacy, flags | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
@@ -137,7 +138,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *co
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3) &&
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3) &&
       (!(flags & RJ_ARITH_FP_ROUND_MASK) || !is_exact(flags))) {
     for (int offset = 0; offset < lanes; offset += 32) {
       mad_f32_x86_64_v3(

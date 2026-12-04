@@ -12,6 +12,7 @@
 #include "compare/predicate.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_compare.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -57,14 +58,14 @@ int compare_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *
                                                   Predicate != rocjitsu::arith::CompareNotEqual) ||
                                                  rocjitsu::arith::aligned_for_512(a[0]));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (level >= RJ_ARITH_CPU_X86_64_V4) {
+  if (level >= RJ_CPU_X86_64_V4) {
     *d = rocjitsu::arith::integer_compare_x86_64_v4<Bits, Signed, Predicate>(32, mode, a, b) &
          exec_mask;
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (level >= RJ_ARITH_CPU_X86_64_V3) {
+  if (level >= RJ_CPU_X86_64_V3) {
     *d =
         rocjitsu::arith::integer_compare_x86_64_v3<Bits, Signed, Predicate>(mode, a, b) & exec_mask;
     return RJ_ARITH_SUCCESS;
@@ -125,8 +126,7 @@ int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *
     }
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (exec_mask && !(mode >> 32) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (exec_mask && !(mode >> 32) && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     uint64_t result = rocjitsu::arith::integer_compare_x86_64_v4<Bits, Signed, Predicate>(
                           64, uint32_t(mode), a, b) &
                       exec_mask;
@@ -137,8 +137,7 @@ int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   // The wave controls are already validated. Skip empty halves and reuse the first
   // half's VGPR pointers without a second public dispatch.
-  if (exec_mask && !(mode >> 32) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (exec_mask && !(mode >> 32) && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if (uint32_t(exec_mask)) {
       masks[0] = rocjitsu::arith::integer_compare_x86_64_v3<Bits, Signed, Predicate>(mode, a, b);
     }
