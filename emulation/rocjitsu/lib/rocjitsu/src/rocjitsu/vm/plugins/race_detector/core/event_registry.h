@@ -508,6 +508,13 @@ public:
 
   // -- Test helpers --
 
+  /// Fill the empty barrier table with `barriers`, which the caller keeps
+  /// distinct, without the lookup barrierIndex() does for each insertion.
+  void prefillBarriersForTest(std::span<const InstructionSnapshot> barriers) {
+    assert(barriers_.empty() && barriers.size() <= kMaxBarriers);
+    barriers_.assign(barriers.begin(), barriers.end());
+  }
+
   /// Number of events currently stored (live + not-yet-trimmed dead).
   int size() const { return static_cast<int>(entries_.size() + completed_lds_.size()); }
 
