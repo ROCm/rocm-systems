@@ -242,7 +242,7 @@ TEST_F(UBR_MultiSegment, Symmetric_LsaGin)
  *        host-backed segment.
  *
  * Builds a multi-segment symmetric window (NCCL_WIN_COLL_SYMMETRIC) whose
- * trailing segment is CPU memory (hipMemLocationTypeHost). With elastic
+ * trailing segment is CPU memory (hipMemLocationTypeHostNuma). With elastic
  * registration enabled, ncclCommWindowRegister must accept the mixed buffer,
  * the LSA team maps every segment (symMemoryMapLsaTeam logs per segment), and
  * an AllReduce over the window must produce correct results - the symmetric
@@ -287,7 +287,7 @@ TEST_F(UBR_MultiSegment, Symmetric_Elastic_Lsa)
      auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
      {
          const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-             "Host VMM (hipMemCreate with hipMemLocationTypeHost) not supported on this runtime");
+             "Host VMM (hipMemCreate with hipMemLocationTypeHostNuma) not supported on this runtime");
          if (!why.empty()) GTEST_SKIP() << why;
      }
  

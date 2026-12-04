@@ -2017,6 +2017,8 @@ The Linux dma-buf subsystem allows GPU Direct RDMA capable NICs to read and writ
 
 GIN registration of a window that contains host VMM memory requires this variable set to 1, because that memory is registered through a DMA-BUF memory region. With 0, registration fails with ``ncclInvalidUsage``.
 
+While host cuMem is on, the GIN and RMA proxy buffers that the NIC registers come from host cuMem only when this variable is 1 and the network plugin supports DMA-BUF; with 0, or when the NIC refuses the DMA-BUF registration, they use pinned host memory.
+
 Value accepted
 ^^^^^^^^^^^^^^
 0 or 1. Default value is 1 (enabled), but the feature is automatically disabled if the Linux kernel or the CUDA/NIC driver do not support it.

@@ -291,43 +291,33 @@ struct ncclSideStreamScope {
 
 #if CUDART_VERSION >= 12020 || NCCL_CUMEM_HOST_GATE
 
-static inline ncclResult_t ncclCuMemHostAlloc(void** ptr, CUmemGenericAllocationHandle* handlep, size_t size) {
+static inline ncclResult_t rcclCuMemHostAllocRelaxed(void** ptr, CUmemGenericAllocationHandle* handlep, size_t size,
+                                                     const char* file, int line, const char* callerFunc) {
   ncclResult_t result = ncclSuccess;
   size_t granularity = 0;
   CUmemAllocationProp prop = {};
   CUmemAccessDesc accessDesc = {};
   CUmemGenericAllocationHandle handle;
   int cudaDev;
-#if !defined(__HIP_PLATFORM_AMD__)
   CUdevice currentDev;
   int cpuNumaNodeId = -1;
-#else
-  int cpuNumaNodeId = 0;
-#endif
   CUmemAllocationHandleType type = ncclCuMemHandleType;
   bool handleCreated = false;
   bool addressReserved = false;
   bool mapped = false;
 
   CUDACHECK(cudaGetDevice(&cudaDev));
-#if !defined(__HIP_PLATFORM_AMD__)
   CUCHECK(cuDeviceGet(&currentDev, cudaDev));
   CUCHECK(cuDeviceGetAttribute(&cpuNumaNodeId, CU_DEVICE_ATTRIBUTE_HOST_NUMA_ID, currentDev));
   if (cpuNumaNodeId < 0) cpuNumaNodeId = 0;
-#endif
-#if defined(__HIP_PLATFORM_AMD__)
-  // CLR rejects HostNuma; only Device or Host are accepted.
-  prop.location.type = hipMemLocationTypeHost;
-  prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
-  prop.requestedHandleTypes = type; // So it can be exported
-  // HIP/CLR requires host id to be 0. cpuNumaNodeId can exceed GPU count and fail.
-  prop.location.id = 0;             // ignored on the Host path
-#else
   prop.location.type = CU_MEM_LOCATION_TYPE_HOST_NUMA;
+#if defined(HIP_VMM_UNCACHED_MEMORY)
+  prop.type = hipMemAllocationTypeUncached;  // RCCL: uncached like hipHostMallocUncached for GPU-polled host buffers
+#else
   prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+#endif
   prop.requestedHandleTypes = type; // So it can be exported
   prop.location.id = cpuNumaNodeId;
-#endif
   CUCHECK(cuMemGetAllocationGranularity(&granularity, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM));
   ALIGN_SIZE(size, granularity);
   /* Allocate the physical memory on the device */
@@ -346,20 +336,15 @@ static inline ncclResult_t ncclCuMemHostAlloc(void** ptr, CUmemGenericAllocation
   CUCHECKGOTO(cuMemSetAccess((CUdeviceptr)*ptr, size, &accessDesc, 1), result, fail);
 
   /* Now allow RW access to the newly mapped memory from the CPU */
-#if defined(__HIP_PLATFORM_AMD__)
-  // CLR rejects HostNuma here too; mirror the Host fallback used at allocation.
-  accessDesc.location.type = hipMemLocationTypeHost;
-  accessDesc.location.id = 0;
-#else
   accessDesc.location.type = CU_MEM_LOCATION_TYPE_HOST_NUMA;
   accessDesc.location.id = cpuNumaNodeId;
-#endif
   accessDesc.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
   CUCHECKGOTO(cuMemSetAccess((CUdeviceptr)*ptr, size, &accessDesc, 1), result, fail);
 
   if (handlep) *handlep = handle;
-  INFO(NCCL_ALLOC, "CUMEM Host Alloc Size %zi pointer %p handle %p numa %d dev %d granularity %ld", size, *ptr,
-       (void*)(uintptr_t)handle, cpuNumaNodeId, cudaDev, granularity);
+  INFO_LOC_FN(NCCL_ALLOC_HOST, file, line, callerFunc,
+              "CUMEM Host Alloc Size %zi pointer %p handle %p numa %d dev %d granularity %ld", size, *ptr,
+              (void*)(uintptr_t)handle, cpuNumaNodeId, cudaDev, granularity);
   return result;
 fail:
   WARN("ncclCuMemHostAlloc failed (size %zu, dev %d): cleaning up partial allocation", size, cudaDev);
@@ -369,11 +354,21 @@ fail:
   *ptr = nullptr;
   return result;
 }
+
+// RCCL: persistent RMA descriptors allocate and free host cuMem while the user stream is capturing; HIP rejects the
+// VMM calls there unless the thread is relaxed, as for hipHostMalloc in ncclCudaHostCalloc.
+static inline ncclResult_t ncclCuMemHostAllocDebug(void** ptr, CUmemGenericAllocationHandle* handlep, size_t size,
+                                                   const char* file, int line, const char* callerFunc) {
+  cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+  CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+  ncclResult_t result = rcclCuMemHostAllocRelaxed(ptr, handlep, size, file, line, callerFunc);
+  CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+  return result;
+}
 #define ncclCuMemHostAlloc(ptr, handlep, size) \
   ncclCuMemHostAllocDebug((ptr), (handlep), (size), __FILE__, __LINE__, __func__)
 
-static inline ncclResult_t ncclCuMemHostFree(void* ptr) {
-  if (ptr == NULL) return ncclSuccess;
+static inline ncclResult_t rcclCuMemHostFreeRelaxed(void* ptr) {
   ncclResult_t result = ncclSuccess;
   CUmemGenericAllocationHandle handle;
   // ROCM-2696: Proper initialization of base and size is required for cuMemGetAddressRange
@@ -387,6 +382,15 @@ static inline ncclResult_t ncclCuMemHostFree(void* ptr) {
   CUCHECK(cuMemUnmap((CUdeviceptr)ptr, size));
   CUCHECK(cuMemRelease(handle));
   CUCHECK(cuMemAddressFree((CUdeviceptr)ptr, size));
+  return result;
+}
+
+static inline ncclResult_t ncclCuMemHostFree(void* ptr) {
+  if (ptr == NULL) return ncclSuccess;
+  cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+  CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+  ncclResult_t result = rcclCuMemHostFreeRelaxed(ptr);
+  CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
   return result;
 }
 
@@ -412,6 +416,20 @@ static inline ncclResult_t ncclCuMemHostFree(void* ptr) {
 }
 
 #endif  /* CUDART_VERSION >= 12020 || NCCL_CUMEM_HOST_GATE */
+
+#if defined(__HIP_PLATFORM_AMD__)
+// RCCL: true for any cuMem mapping, GPU memory included; callers rule GPU memory out themselves. Relaxed like the
+// host cuMem free, since a failed capture can reclaim its descriptors while the stream is still capturing.
+static inline bool rcclIsCuMemPtr(void* ptr) {
+  CUmemGenericAllocationHandle handle;
+  cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+  if (CUPROBE(cudaThreadExchangeStreamCaptureMode(&mode)) != cudaSuccess) return false;
+  bool isCuMem = CUPROBE(cuMemRetainAllocationHandle(&handle, ptr)) == CUDA_SUCCESS;
+  if (isCuMem) (void)CUPROBE(cuMemRelease(handle));
+  (void)CUPROBE(cudaThreadExchangeStreamCaptureMode(&mode));
+  return isCuMem;
+}
+#endif
 
 template <typename T>
 ncclResult_t ncclCudaHostCallocDebug(T** ptr, size_t nelem, const char* filefunc, int line) {
@@ -442,7 +460,12 @@ static inline ncclResult_t ncclCudaHostFree(void* ptr) {
     INFO(NCCL_ALLOC, "ncclCudaHostFree: Skipping free (process shutdown) pointer %p", ptr);
     return ncclSuccess;
   }
-  CUDACHECK(cudaFreeHost(ptr));
+  // RCCL: HIP rejects hipHostFree while the thread's stream is capturing unless the thread is relaxed.
+  cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+  CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+  cudaError_t hostErr = cudaFreeHost(ptr);
+  CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+  CUDACHECK(hostErr);
   return ncclSuccess;
 }
 
@@ -836,9 +859,9 @@ static inline ncclResult_t rcclCuMemIsSysmemSegment(CUdeviceptr ptr, bool* isSys
   CUCHECKGOTO(cuMemGetAllocationPropertiesFromHandle(&prop, handle), result, exit);
 #if defined(__HIP_PLATFORM_AMD__)
 #if NCCL_CUMEM_HOST_GATE
-  // HIP rejects HostNuma. Host segments use hipMemLocationTypeHost on native
-  // ROCm 7.12 and the 7.0.2.x backport.
-  *isSysmem = prop.location.type == hipMemLocationTypeHost;
+  // An imported HostNuma handle can read back as Host.
+  *isSysmem = prop.location.type == hipMemLocationTypeHostNuma || prop.location.type == hipMemLocationTypeHost ||
+              prop.location.type == hipMemLocationTypeHostNumaCurrent;
 #endif
 #else
   *isSysmem = prop.location.type == CU_MEM_LOCATION_TYPE_HOST_NUMA;

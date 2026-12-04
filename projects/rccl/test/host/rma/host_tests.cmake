@@ -70,7 +70,8 @@ rccl_add_rma_micro_binary(rccl-UnitTestsMicroRmaProxy rma-proxy-test.cc
     fakes/rma_fakes.cc
     fakes/rocmwrap_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc
-  EXTRA_DEFS RCCL_RMA_FAKES_OMIT_ncclRmaProxyWorldToPeer)  # rma_proxy.cc defines it
+  EXTRA_DEFS RCCL_RMA_FAKES_OMIT_ncclRmaProxyWorldToPeer  # rma_proxy.cc defines it
+    ${_MICRO_DMABUF_EXPORT_DEF})  # standalone: the host cuMem DMA-BUF arm as rccl compiles it
 
 rccl_add_rma_micro_binary(rccl-UnitTestsMicroRmaProxyLaunch rma-proxy-launch-test.cc
   SOURCES

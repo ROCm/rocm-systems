@@ -422,11 +422,15 @@ TEST_F(RegisterSegmentWalkMicrotest, SegmentQueryFails_ReturnsCudaErrorWithoutCa
 }
 
 #if NCCL_CUMEM_HOST_GATE
+// Own host segments are HostNuma, imported ones can read back as Host, and users may pick HostNumaCurrent.
 TEST_F(RegisterSegmentWalkMicrotest, HostSegment_SkipsRegistration) {
-  segmentLocation_ = hipMemLocationTypeHost;
-  void* handle = nullptr;
-  EXPECT_EQ(ncclRegister(comm_.get(), Ptr(0x10000), kPage, false, &handle), ncclSuccess);
-  EXPECT_EQ(Population(), 0);
+  for (hipMemLocationType loc :
+       {hipMemLocationTypeHostNuma, hipMemLocationTypeHost, hipMemLocationTypeHostNumaCurrent}) {
+    segmentLocation_ = loc;
+    void* handle = nullptr;
+    EXPECT_EQ(ncclRegister(comm_.get(), Ptr(0x10000), kPage, false, &handle), ncclSuccess) << loc;
+    EXPECT_EQ(Population(), 0) << loc;
+  }
 }
 
 // Host VMM reports a device memory type; only the segment walk sees the trailing host segment.
@@ -443,7 +447,7 @@ TEST_F(RegisterSegmentWalkMicrotest, DeviceFirstBufferWithHostSegment_SkipsRegis
   });
   g_hipMemGetAllocationPropertiesFromHandle = [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t h) {
     *prop = {};
-    prop->location.type = reinterpret_cast<uintptr_t>(h) == 0x2 ? hipMemLocationTypeHost : hipMemLocationTypeDevice;
+    prop->location.type = reinterpret_cast<uintptr_t>(h) == 0x2 ? hipMemLocationTypeHostNuma : hipMemLocationTypeDevice;
     return hipSuccess;
   };
   void* handle = nullptr;
