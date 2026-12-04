@@ -61,7 +61,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       return RJ_ARITH_SUCCESS;
     }
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)

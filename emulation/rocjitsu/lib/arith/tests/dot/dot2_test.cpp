@@ -106,7 +106,7 @@ void check_exact_dot2(Call call, const Dot2Case (&cases)[16]) {
             want[lane] = expected[lane];
           }
           uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_ARITH_FP16_OVFL : 0);
-          int error = !Gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+          int error = !Gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                           ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                           : RJ_ARITH_SUCCESS;
           if constexpr (Accumulate) {
@@ -129,9 +129,10 @@ void check_exact_dot2(Call call, const Dot2Case (&cases)[16]) {
             }
           }
           uint32_t status = scenario % 2 ? 0xffffff80U : 0x80000055U, old_status = status;
-          uint32_t *status_ptr = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL || scenario % 2
-                                     ? &status
-                                     : nullptr;
+          uint32_t *status_ptr =
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+                  ? &status
+                  : nullptr;
           ASSERT_EQ((invoke_dot<Accumulate, true>(
                         call, flags, exec_mask, instruction_flags,
                         exec_mask ? r.v + aliasing_offset : nullptr, exec_mask ? r.v : nullptr,
@@ -166,7 +167,7 @@ template <int Lanes, bool Accumulate, typename Call> void check_dot2_simd(Call c
     return lo ^ (hi << 16);
   };
   auto cpus = supported_cpu_levels();
-  constexpr uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+  constexpr uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   for (int scenario = 0; scenario < 128; ++scenario) {
     Registers<4, Lanes> input;
     for (int reg = 0; reg < 4; ++reg) {

@@ -30,8 +30,8 @@ from rj_arith_headers import public_headers
 CONVERSION_SUFFIX = {
     'rdna3': '',
     'rdna4': '_gfx12',
-    'cdna1': '_gfx10',
-    'cdna2': '_gfx10',
+    'cdna1': '_gfx9',
+    'cdna2': '_gfx9',
     'cdna3': '_gfx942',
     'cdna4': '_gfx950',
     'cdna5': '_gfx1250',
@@ -1769,6 +1769,9 @@ def test_float16_conversion_architectures_and_layouts(arch):
             assert ('execute_bf16_widen_sdwa' in body) == (
                 widen and not vop3 and arch == 'cdna4'
             )
+            assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (
+                widen and not vop3 and arch == 'cdna4'
+            )
             if widen and not vop3 and arch == 'cdna4':
                 assert 'flags, d, a' in body
             assert ('execute_ternary32' in body) == packed_sr
@@ -1795,6 +1798,9 @@ def test_cdna_half_conversion_layout_and_sdwa(arch):
             assert_routes_to(body, 'rj_arith_' + name.lower(), CONVERSION_SUFFIX[arch])
             assert ('execute_conversion16_sdwa' in body) == (
                 arch != 'cdna5' and not vop3
+            )
+            assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (
+                arch == 'cdna4' and not vop3
             )
             if arch != 'cdna5' and output != 'F32':
                 assert 'RJ_ARITH_ALU_HIGH_D) ? 0xC : 0xF' in body
@@ -1915,9 +1921,14 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
                         is_vop3=encoding == 'ENC_VOP3',
                     )
                 )
-                guard = routed.index('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL')
+                guard = routed.index(
+                    'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                )
                 assert (
-                    'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in routed
+                    (
+                        re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', routed)
+                        is not None
+                    )
                 ) == (arch != 'cdna4' or encoding == 'ENC_VOP2')
                 assert (
                     guard
@@ -1940,9 +1951,9 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
         for wave in (32, 64):
             api = f'rj_arith_v_fma_f32_w{wave}' + ('_gfx12' if arch == 'cdna5' else '')
             assert api + ',' in body
-        assert ('SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
-            arch != 'cdna4' or name == 'V_FMAC_F32'
-        )
+        assert (
+            re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+        ) == (arch != 'cdna4' or name == 'V_FMAC_F32')
         source = (root / 'vop2_exec.cpp').read_text()
         method = (
             'void '
@@ -2387,8 +2398,10 @@ def test_cdna_literal_half_mad_reuses_mad_arithmetic(arch, name):
     body = gen_float_fma16(context(arch, name, ['d'], sources))
     suffix = '_gfx90a' if arch == 'cdna2' else ('_gfx950' if arch == 'cdna4' else '')
     assert f'rj_arith_v_mad_f16_w64{suffix},' in body
-    assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL' in body) == (arch == 'cdna4')
-    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' not in body
+    assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body) == (
+        arch == 'cdna4'
+    )
+    assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is None
     assert 'arithmetic_flags(), 0,' in body
     assert 'd, ' + ', '.join(sources) + ', true, true' in body
     assert gen_float_fma16(context(arch, name, ['d'], sources, is_vop3=True)) is None
@@ -2491,10 +2504,10 @@ def test_cdna_half_fma_qualification_precedes_execution(arch):
         )
         if name == 'V_PK_ADD_F16' and arch != 'cdna5':
             continue  # Its CDNA3/CDNA4 API enforces its own qualification boundary.
-        guard = body.index('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL')
-        assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
-            arch != 'cdna4'
-        )
+        guard = body.index('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS')
+        assert (
+            (re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None)
+        ) == (arch != 'cdna4')
         assert guard < body.index('amdgpu::arith::execute_')
 
 
@@ -2511,12 +2524,12 @@ def test_cdna_half_exponent_qualification(arch, vop3):
         cases.append(('V_LDEXP_F16', gen_float_binary16, ['a', 'b']))
     for name, emit, sources in cases:
         body = emit(context(arch, name, ['d'], sources, is_vop3=vop3))
-        assert body.index('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL') < body.index(
-            'amdgpu::arith::execute_'
-        )
-        assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
-            arch != 'cdna4' or not vop3
-        )
+        assert body.index(
+            'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+        ) < body.index('amdgpu::arith::execute_')
+        assert (
+            (re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None)
+        ) == (arch != 'cdna4' or not vop3)
 
 
 def test_scaled_widen_gfx950_bindings_and_gates():
@@ -2947,8 +2960,8 @@ def test_older_native_half_fma_routes_and_qualification(arch):
         for wave in (32, 64):
             assert f'rj_arith_v_fma_f16_w{wave}' in body
         assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
-        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
-        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL)' in body
+        assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)' in body
         assert ('const uint32_t opsel = 0;' in body) == (
             arch in ('rdna1', 'rdna2') and name == 'V_FMAC_F16'
         )
@@ -3157,7 +3170,7 @@ def test_gfx1150_float_dot_rejects_unqualified_strict_replay(name, half, accumul
         < body.index('UnsupportedOperandValue')
         < body.index('execute_dot2_')
     )
-    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+    assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
 
 
 @pytest.mark.parametrize('name', ['V_ADD_F64', 'V_MUL_F64', 'V_MIN_F64', 'V_MAX_F64'])
@@ -3178,7 +3191,7 @@ def test_older_half_rounding_keeps_policy_and_layout(arch, op):
     assert f'rj_arith_v_{op.lower()}_f16_w32_gfx908' in body
     assert ('RJ_ARITH_ALU_HIGH_D' in body) == (arch not in ('rdna1', 'rdna2'))
     assert body.index('if (!wf.exec())') < body.index('arithmetic_flags()')
-    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+    assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
     assert 'execute_float_unary16' in body
 
 
@@ -3211,7 +3224,7 @@ def test_gfx1250_simple_half_unary_reuses_gfx12_and_preserves_halves(op, vop3):
     )
     assert f'rj_arith_v_{op.lower()}_f16_w32_gfx12' in body
     assert body.index('if (!wf.exec())') < body.index('arithmetic_flags()')
-    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+    assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
     assert 'zero_extend_low=*/false' in body
     assert ('word_source' in body) == (not vop3)
     assert ('e32_packed_vgpr_operand' in body) == (not vop3)
@@ -3228,7 +3241,7 @@ def test_older_half_fract_uses_rounded_result_adapter(arch):
             context(arch, 'V_FRACT_F16', ['d'], ['a'], is_vop3=vop3)
         )
         assert 'rj_arith_v_fract_f16_w32_gfx908' in body
-        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+        assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
 
 
@@ -3320,10 +3333,7 @@ def test_cdna_math_preserves_destination_and_status_policy(arch, name, vop3):
         assert 'compatibility_all_exec=*/true' in body
     if arch != 'cdna5' and not vop3:
         assert 'execute_cdna_float_unary(' in body
-        assert (
-            '(inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()'
-            in body
-        ) == (arch == 'cdna4')
+        assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4')
     else:
         assert 'execute_cdna_float_unary' not in body
 
@@ -3360,10 +3370,7 @@ def test_cdna_half_math_binding(arch, name, vop3):
         else:
             assert 'sdwa_half_math_writer(*this)' in body
             assert 'sdwa_omod_' in body and 'sdwa_clamp_' in body
-            assert (
-                '(inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()'
-                in body
-            ) == (arch == 'cdna4')
+            assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4')
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
@@ -3670,9 +3677,12 @@ def test_older_half_selection_model_and_production_routes(arch):
                 '_gfx942' if arch.startswith('cdna') else ''
             )
             assert api in body
-            assert ('SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
-                arch != 'rdna3_5'
-            )
+            assert (
+                (
+                    re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
+                    is not None
+                )
+            ) == (arch != 'rdna3_5')
             assert ('UnsupportedOperandValue' in body) == (arch != 'rdna3_5')
             source = (root / f'{encoding}_exec.cpp').read_text()
             class_name = 'V' + name.title() + 'F16' + encoding.title()
@@ -3708,7 +3718,9 @@ def test_older_selection_rejects_unqualified_strict_requests(arch):
                 assert_routes_to(body, 'rj_arith_' + name.lower(), '')
                 continue
             assert body.index('!wf.exec()') < body.index('UnsupportedOperandValue')
-            assert 'SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+            assert (
+                re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+            )
             assert body.index('UnsupportedOperandValue') < body.index(
                 'amdgpu::arith::execute_'
             )
@@ -3933,10 +3945,10 @@ def test_inherited_exponents_preserve_integer_output_and_qualification(arch):
                 )
             )
             assert f'rj_arith_v_frexp_exp_i32_f{bits}_w32' in body
-            assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL' in body
-            assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
-                arch != 'cdna4' or (bits == 32 and not vop3)
-            )
+            assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
+            assert (
+                re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+            ) == (arch != 'cdna4' or (bits == 32 and not vop3))
             assert 'UnsupportedOperandValue' in body
             assert 'inst_.omod' not in body and 'inst_.clamp' not in body
             assert ('execute_exponent_sdwa' in body) == (bits == 32 and not vop3)
@@ -3987,7 +3999,10 @@ def test_inherited_mantissas_use_legacy_nan_and_guest_output_policy(arch):
             assert f'rj_arith_v_frexp_mant_f{bits}_w32{suffix}' in body
             assert ('execute_float_unary_sdwa' in body) == (bits == 32 and not vop3)
             if arch == 'cdna5':
-                assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+                assert (
+                    re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
+                    is not None
+                )
             if vop3:
                 assert 'inst_.omod' in body and 'inst_.clamp' in body
 
@@ -4023,7 +4038,10 @@ def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch)
             if bits == 32:
                 assert '/*guest_rounding=*/true' in body
             if arch == 'cdna5':
-                assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+                assert (
+                    re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
+                    is not None
+                )
             if vop3:
                 assert 'inst_.omod' in body and 'inst_.clamp' in body
 
@@ -4344,8 +4362,8 @@ def test_older_fp32_fma_and_mad_reject_active_unqualified_strict_modes(arch):
             context(arch, name, ['vdst'], ['src0', 'src1', 'src2'], is_vop3=True)
         )
         assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
-        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
-        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL)' in body
+        assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)' in body
         assert 'UnsupportedOperandValue' in body
 
 
@@ -4459,7 +4477,7 @@ def test_older_half_roots_use_fixed_rounding_and_staged_sdwa(arch, op):
         assert f'rj_arith_v_{op.lower()}_f16_w32_gfx908' in body
         assert '/*guest_rounding=*/false' in body
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
-        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+        assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
@@ -4474,7 +4492,7 @@ def test_older_half_trig_inherits_policy_and_staged_sdwa(arch, op):
         assert f'rj_arith_v_{op.lower()}_f16_w32_gfx908' in body
         assert '/*guest_rounding=*/false' in body
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
-        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+        assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
 
 
 @pytest.mark.parametrize('vop3', [False, True])
@@ -4502,7 +4520,7 @@ def test_gfx1250_half_trig_keeps_qualification_and_true16_layout(vop3, op):
 def test_rdna35_root_mode3_refuses_before_operand_staging(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
     assert_routes_to(body, 'rj_arith_' + name.lower(), '')
-    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' not in body
+    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT' not in body
     # Admission belongs to execute_impl, before modifier staging, not this inner body.
     assert 'UnsupportedOperandValue' not in body
     encoding = 'vop3' if vop3 else 'vop1'

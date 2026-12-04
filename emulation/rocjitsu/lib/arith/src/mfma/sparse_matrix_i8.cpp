@@ -15,7 +15,7 @@ template <int M, int K, bool Wmma, bool Gfx950 = false>
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *index) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
   constexpr uint64_t allowed = Wmma ? RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B |
                                           RJ_ARITH_WMMA_CLAMP | RJ_ARITH_SWMMAC_INDEX_KEY_1
                                     : 0x7fULL;

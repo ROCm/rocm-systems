@@ -33,9 +33,9 @@ varies by instruction.
 ## FP arithmetic and DOT counts
 
 These counts group the APIs called by generated handlers by library operation, combining
-Wave32/Wave64 and encoding variants. Bit-exact means mode 2 succeeds with default
+Wave32/Wave64 and encoding variants. Bit-exact means `bit_exact_strict` succeeds with default
 controls. FP status counts only APIs with a `trapsts` or `excp_flag_user` output;
-mode 3 succeeding on an API without that output is not FP-status coverage.
+`bit_exact_strict_with_fp_status` succeeding on an API without that output is not FP-status coverage.
 
 | Architecture/family | Bit-exact mnemonics | FP-status mnemonics |
 |---|---:|---:|
@@ -51,12 +51,12 @@ have no FP-status output and are excluded from these denominators.
 
 FP64 ADD/MUL/FMA, TRUNC/CEIL/RNDNE/FLOOR, FRACT, FREXP_MANT and FREXP_EXP, the FP16/FP32
 FRACT forms, the FP16/FP32/FP64 and normalized/packed/byte conversions, PACK_B32_F16 and
-VINTERP accept mode 2 on RDNA3 and RDNA4 since the gfx1100 and gfx1201 captures match their
-single numeric model; Compatibility resolves to mode 2 for them. The CDNA3 (`_gfx942`) and CDNA4
+VINTERP accept `bit_exact_strict` on RDNA3 and RDNA4 since the gfx1100 and gfx1201 captures match their
+single numeric model; Compatibility resolves to `bit_exact_strict` for them. The CDNA3 (`_gfx942`) and CDNA4
 (`_gfx950`) FP64 ADD/MUL/FMA/FMAC and TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT (plus CDNA4
 `FREXP_EXP_I32_F64`), conversion
 (excluding SDWA F16 prescaling), PACK_B32_F16 and unmodified CVT_PKACCUM_U8_F32 entry points
-likewise accept mode 2 and resolve Compatibility to mode 2 against MI300X and MI350X captures.
+likewise accept `bit_exact_strict` and resolve Compatibility to `bit_exact_strict` against MI300X and MI350X captures.
 The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`) entry points of the shared conversion, PACK and
 FP64 kernels stay loose-only until their captures are reviewed per instruction.
 
@@ -83,9 +83,9 @@ approximations and may differ from hardware on NaN selection and OMOD overflow. 
 same rules in Compatibility but stay loose-only until their captures are reviewed.
 
 For DOT, integer instructions and FP8/BF8 DOT4 have no FP-status output and are
-excluded. RDNA4 FP32-output `DOT2_F32_F16/BF16` accepts mode 3 and leaves flags
+excluded. RDNA4 FP32-output `DOT2_F32_F16/BF16` accepts `bit_exact_strict_with_fp_status` and leaves flags
 unchanged, matching its documented gfx1201 behavior; true16-output DOT2 rejects
-mode 3. The 50% figure describes these two supported contracts out of four,
+`bit_exact_strict_with_fp_status`. The 50% figure describes these two supported contracts out of four,
 not the ability to raise a flag on half of all DOT mnemonics.
 
 ## CDNA and gfx1250
@@ -98,17 +98,17 @@ Both explicit strict modes remain unqualified for these operations.
 gfx950 unscaled OCP FP8/BF8 widening (`v_cvt_{f32,pk_f32}_{fp8,bf8}_gfx950`),
 narrowing (`v_cvt_{pk,sr}_{fp8,bf8}_f32_gfx950`), and BF16/FP16 conversion
 (`v_cvt_f32_bf16_gfx950`, `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950`) entry points
-are calibrated against MI350X hardware captures and accept mode 2; gfx950
+are calibrated against MI350X hardware captures and accept `bit_exact_strict`; gfx950
 VALU FP16/FP32/FP64/packed arithmetic, rounding, exponent/mantissa, half MAD/MAC
 (including literal `FMAAK`/`FMAMK`/`MADAK`/`MADMK` and `FREXP_EXP_I32_F64`),
 and `TRIG_PREOP_F64` (`_gfx950`, plus the VOP3/register FP32/FP16 FMA/binary/
 exponent bindings on `cdna4`) are likewise calibrated against MI350X captures in
-Compatibility and mode 2 (unbounded-exponent FP16 tininess, IEEE-gated sNaN
+Compatibility and `bit_exact_strict` (unbounded-exponent FP16 tininess, IEEE-gated sNaN
 preservation, negative quiet NaN on invalid FP16 operations, two-step flushed
 half MAD/MAC, `[31:16]` preservation on `V_FMA_F16`/`V_MAD_F16` vs zero-extension
 on `V_FMA_LEGACY_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/`V_MADAK_F16`,
 and the 1184-bit `TRIG_PREOP`
-table, while keeping mode 3 and uncaptured DPP/SDWA rejected in strict modes); gfx950 signed-byte dense MFMA and
+table, while keeping `bit_exact_strict_with_fp_status` and uncaptured DPP/SDWA rejected in strict modes); gfx950 signed-byte dense MFMA and
 sparse SMFMAC entry points saturate signed accumulation per hardware pass under
 `RJ_ARITH_FP16_OVFL` and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense forms
 while unsuffixed shared forms preserve gfx942 behavior.
@@ -118,10 +118,13 @@ gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 (`v_{rcp,rsq,sqrt}_f64_gfx950`), and IEEE division helpers
 (`v_div_scale_{f32,f64}_gfx950`, `v_div_fmas_{f32,f64}_gfx950`, and
 `v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950`) are calibrated against MI350X
-hardware captures and accept mode 2 (plus mode 3 on unmodified `DIV_SCALE`,
-which has no architectural FP-status output), while uncaptured SDWA encodings,
-legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE` `OMOD`/`CLAMP`, and uncaptured
-effective `OMOD` paths remain rejected in strict mode 2.
+hardware captures and accept `bit_exact_strict` across register, non-`row_newbcast`
+`DPP16`, and non-prescaled `SDWA` encodings (plus active register `OMOD` on
+`v_{rcp,exp}_f32_gfx950`, active `SDWA` `OMOD` with preserved FP32 subnormals on `v_{rcp,rsq}_f32_gfx950`, and
+`bit_exact_strict_with_fp_status` on unmodified `DIV_SCALE`, which has no architectural FP-status output),
+while legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE` `OMOD`/`CLAMP`,
+`row_newbcast` `DPP16`, and uncaptured effective `OMOD` paths remain rejected
+in `bit_exact_strict`.
 
 ### Matrix instructions
 
@@ -136,7 +139,7 @@ default CBSZ/ABID/BLGP controls) and the twelve sparse gfx942 `V_SMFMAC_F32_*`
 forms (across all CBSZ/ABID metadata selectors) support the integer empirical
 model contributed in #14809 for both `FP16_OVFL` clear and set (flushing NaN to
 +0.0 and clamping +-Inf to +-MAX_FLOAT after each internal K-step). Exact modes
-use that model; exact-allow-Loose falls back outside its qualified controls.
+use that model; `bit_exact_best_effort` falls back outside its qualified controls.
 All-negative-zero sums (+0), negative subnormal underflow to +0, subnormal C
 preservation, XF32 NaNs with payload only in bits 12:0 (truncating to infinity),
 BF16 2^128 product overflow, and subnormal BF16 product outputs and ties are all
@@ -145,7 +148,7 @@ dense/sparse half and fixed-FP8 forms or gfx1250, whose strict modes remain
 unsupported. On gfx950, the four mixed-format MXFP matrix instructions
 (`V_MFMA_F32_{16X16X128,32X32X64}_F8F6F4` and
 `V_MFMA_SCALE_F32_{16X16X128,32X32X64}_F8F6F4`) support MI350X-calibrated
-empirical exact modes across all 25 `(FP8, BF8, FP6, BF6, FP4)` format pairs,
+`bit_exact_strict` and `bit_exact_strict_with_fp_status` across all 25 `(FP8, BF8, FP6, BF6, FP4)` format pairs,
 scale byte selectors and `FP16_OVFL` states when `NEG_C`/`ABS_C` C modifiers are
 clear (13-bit chunk alignment, 16-product passes when an 8-bit input is present
 and 32-product passes for subbyte pairs, `ce < te - 25` far-C drop, canonical
@@ -162,7 +165,7 @@ All 49 CDNA4 (`_gfx950`) `V_CVT_SCALEF32_*` instructions (short and wide `PK32`
 widening from FP8/BF8/FP6/BF6/FP4 to F32/F16/BF16, plus short and wide
 `PK`/`2XPK16`/`PK32`/`SR` narrowing to FP8/BF8/FP6/BF6/FP4) are calibrated
 against MI350X hardware captures across scalar, AVX2 and AVX-512-v4, accept
-explicit strict modes (no FP status output; Compatibility resolves to mode 2),
+explicit strict modes (no FP status output; Compatibility resolves to `bit_exact_strict`),
 and honor guest denormal flushing (`FP_FLUSH_OUTPUT_DENORMALS` on widening and
 `FP_FLUSH_INPUT_DENORMALS` on narrowing). The gfx1250 (`_gfx1250`) E8M0 scaled
 `PK8`/`PK16` entry points remain loose-only.
@@ -184,7 +187,7 @@ paths.
 Gfx1250 binary FP32 selection uses `_gfx1250` entry points to preserve its
 numeric-only Compatibility policy separately from gfx12's reporting policy.
 FP-status reporting is not implemented for these CDNA selection entry points, so
-explicit mode 3 stops execution. Mode 2 also rejects effective OMOD scaling on
+explicit `bit_exact_strict_with_fp_status` stops execution. `bit_exact_strict` also rejects effective OMOD scaling on
 gfx950 propagating FP32 ternary selection. Selected NaN inputs are also rejected
 for gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16
 MINIMUM/MAXIMUM, pending target qualification. Rejection leaves
@@ -218,12 +221,22 @@ DX10_CLAMP-gated INVALID policy (CLAMP: any NaN; otherwise signaling NaNs).
 Explicit numeric modes leave FP status unused; strict status mode is unsupported.
 No new empirical hardware qualification is claimed for this inherited model.
 
+Gfx950 (MI350X) FP16/FP32/FP64 comparisons (`V_CMP_*` and `V_CMPX_*`, including
+`F`/`TRU`, VOP3 `CLAMP`, and SDWA) are empirically calibrated across all 16
+predicates in both numeric and `TRAPSTS` reporting modes (`BitExactStrictWithFpStatus`
+and `Compatibility`). Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes
+(captured on MI350X at `MODE = 0x3f0` with `IEEE = 1`; `0x1f0` with `IEEE = 0`
+follows the same `DX10_CLAMP` gate pending a dedicated `0x1f0` capture);
+`MODE.DX10_CLAMP == 0` (`RJ_ARITH_FP_DX10_CLAMP_OFF`) accumulates `INVALID`
+(signaling NaNs, or any NaN with `CLAMP`) and `INPUT_DENORM` (unflushed finite
+subnormal pairs, suppressed when paired with `±Inf` or `NaN`).
+
 ## Scalar floating point
 
 gfx12 scalar arithmetic, comparisons, rounding and conversions use rj-arith in
 every semantics, including Compatibility. Compatibility retains the inherited
-scalar FP-status model; arithmetic and conversions still reject explicit mode 3
-where reporting is not qualified. Scalar comparisons and rounding support mode 3.
+scalar FP-status model; arithmetic and conversions still reject explicit `bit_exact_strict_with_fp_status`
+where reporting is not qualified. Scalar comparisons and rounding support `bit_exact_strict_with_fp_status`.
 The VM owns SGPR/SCC writes and trap delivery. gfx1150 and gfx1250 use the
 architecture-specific library policies documented below.
 
@@ -235,7 +248,7 @@ Compatibility and the existing scalar/AVX2/AVX-512 paths. Source/destination
 half selection, partial EXEC, guest rounding/denormals, IEEE NaN quieting and
 round-before-OMOD remain profile-specific bindings. They do not gain new
 empirical qualification or FP-status reporting; active explicit strict decoded
-requests are rejected. Loose and allow-Loose remain supported.
+requests are rejected. Loose and `bit_exact_best_effort` remain supported.
 
 Gfx90a separately rounded MAD/MAC uses its own rj-arith model, described below;
 it is not folded into native FMA. Packed/mixed half arithmetic is also migrated.
@@ -246,7 +259,7 @@ Graphics still has live legacy users; decoded division uses rj-arith.
 Ordinary/legacy MAD and literal MADMK/MADAK on gfx908 and CDNA3 reuse the rounded
 FP32-intermediate half-MAD model, including scalar/AVX2/AVX-512 dispatch,
 source/destination halves, output modifiers, FP16_OVFL, aliases and partial EXEC.
-This inherited approximation supports Compatibility/Loose/allow-Loose, not
+This inherited approximation supports Compatibility/Loose/`bit_exact_best_effort`, not
 explicit bit-exact or FP-status semantics. Gfx90a's separately rounded half
 MAD/MAC remains a different model and is not enabled through these entry points.
 
@@ -289,7 +302,7 @@ remain ignored; FP16 overflow, inline replication, modifiers, selected
 C/D halves and DPP continue through the shared adapters. This inherits the
 existing software model, not a new gfx1150 hardware qualification. Explicit
 strict decoded modes 2 and 3 reject active VOP2, VOP3 and VOP3P requests
-without changing D; Compatibility/Loose/allow-Loose support the inherited model.
+without changing D; Compatibility/Loose/`bit_exact_best_effort` support the inherited model.
 This qualification boundary does not cover VOPD: its FP16/BF16 dual DOT2ACC
 forms retain their existing execution policy and can write both destinations
 in modes 2 and 3.
@@ -320,14 +333,14 @@ All FP16/FP32/FP64 relational CMP/CMPX forms, including F/TRU, use shared
 scalar, AVX2 and AVX-512 numeric predicates. Wave64-only gfx908 APIs preserve
 Compatibility's CLAMP-only INVALID classification, including quiet NaNs and
 constant predicates. Loose and numeric-only modes leave status untouched;
-mode 3 remains unsupported. This carries the existing emulator model without
+`bit_exact_strict_with_fp_status` remains unsupported. This carries the existing emulator model without
 claiming new empirical qualification. Other older profiles migrate separately.
 ### gfx90a floating comparisons
 
 FP16/FP32/FP64 relational CMP/CMPX, including F/TRU, use the existing shared
 comparison APIs and scalar, AVX2 and AVX-512 backends. Compatibility carries
 raw ordering, guest input flushing and the existing absence of FP-status
-reporting; CLAMP does not add a classifier on this target. Mode 3 remains
+reporting; CLAMP does not add a classifier on this target. `bit_exact_strict_with_fp_status` remains
 unsupported. The VM owns explicit SGPR/VCC and EXEC commits, including both
 mask writes for CMPX. This migration does not newly qualify a numerical model.
 
@@ -359,7 +372,7 @@ SDWA arithmetic adapters are removed, while helpers with remaining users stay.
 
 Gfx908/gfx90a MIN/MAX/MIN3/MAX3/MED3 reuse the existing CDNA selection model;
 gfx1010/gfx1030/gfx1150 reuse Radeon NaN priority and median zero ordering.
-Gfx1150 also routes MINMAX/MAXMIN. Compatibility, Loose and allow-Loose use
+Gfx1150 also routes MINMAX/MAXMIN. Compatibility, Loose and `bit_exact_best_effort` use
 scalar/AVX2/AVX-512 kernels with decoded half selection, aliases and EXEC.
 SDWA retains rounded-result scaling and byte placement. These migrations add
 no target empirical qualification or FP status; strict decoded requests reject.
@@ -376,8 +389,7 @@ Ordinary selection and its FP-status/qualification behavior are unchanged.
 
 BF16-to-FP32 widening accepts `CVT_SDWA` for inherited output scaling and
 clamp, including normalization of tiny inputs before scaling. Scalar, AVX2 and
-AVX-512 share this model. Compatibility, Loose and allow-Loose support it; strict
-empirical modes reject this unqualified encoding policy. Ordinary widening
+AVX-512 share this model. Compatibility, Loose and `bit_exact_best_effort` support it; `bit_exact_strict` and `bit_exact_strict_with_fp_status` reject this unqualified encoding policy. Ordinary widening
 retains its existing qualification. The VM stages inputs and places output bytes.
 
 Unsuffixed packed RTZ conversion also accepts `CVT_SDWA`. It finalizes already-
@@ -432,7 +444,7 @@ not qualify the older targets' floating-point MFMA models.
 ## gfx90a FP64 MFMA
 
 Both gfx90a FP64 MFMA instructions use the existing two dense FP64 library
-operations, with scalar, AVX2 and AVX-512 implementations. Loose, allow-Loose
+operations, with scalar, AVX2 and AVX-512 implementations. Loose, `bit_exact_best_effort`
 and Compatibility are supported; strict bit-exact modes remain unsupported.
 The binding ignores BLGP on gfx90a instead of forwarding the newer targets'
 sign controls. EXEC and guest FP controls do not affect this inherited model.
@@ -462,8 +474,8 @@ operand reads. The whole-tile library API has no EXEC parameter.
 ## gfx908 and gfx90a FP32 matrix instructions
 
 The five FP32-input MFMA forms on each older CDNA target use rj-arith in
-Loose, allow-Loose and Compatibility semantics, with scalar, AVX2 and
-AVX-512-v4 paths. Strict empirical modes are not qualified. gfx90a retains
+Loose, `bit_exact_best_effort` and Compatibility semantics, with scalar, AVX2 and
+AVX-512-v4 paths. `bit_exact_strict` and `bit_exact_strict_with_fp_status` are not qualified. gfx90a retains
 its adjacent-block A broadcasts and independent guest input/output denormal
 controls; gfx908 retains full-wave broadcasts and preserves denormals.
 Both ignore overflow saturation. This does not qualify their FP16/BF16 or
@@ -474,7 +486,7 @@ FP64 forms, which remain separate instruction families.
 Gfx12 dual MUL Compatibility classification is library-owned and retains the
 legacy FMA-style guest-policy model, including input-denormal causes beside
 NaNs. Other dual operations retain their existing Compatibility policy. This
-ownership change does not expand strict empirical qualification.
+ownership change does not expand qualification for the strict bit-exact modes.
 
 ## Older ordinary FP32 binary arithmetic
 
@@ -541,7 +553,7 @@ and its existing strict-mode/FP-status support are unchanged.
 Older FP64 native-math migration also routes TRIG_PREOP on gfx908/gfx90a and
 gfx1010/gfx1030 through the inherited 1201-bit table and existing
 scalar/AVX2/AVX-512 implementations. Compatibility/Loose remain the supported
-semantics; strict empirical requests are not newly qualified.
+semantics; strict bit-exact requests are not newly qualified.
 
 ## gfx950 dense FP32/FP64 MFMA, FP16 DOT2, and mixed FMA
 
@@ -560,11 +572,11 @@ and `1`), prioritizes `0 * Inf` (`0xffc00000`) ahead of `NaN(C)` while quieting
 exact modes.
 FP64 MFMA exact mode uses sequential RNE fused multiply-add, ignores guest `MODE`,
 prioritizes `0 * Inf` (`0xfff8000000000000`) ahead of `NaN(C)`, and applies
-`CBSZ` (`|A|, |B|, |C|`, qualified for `cbsz <= 4` in mode 2; e.g.
+`CBSZ` (`|A|, |B|, |C|`, qualified for `cbsz <= 4` in `bit_exact_strict`; e.g.
 `v_mfma_f64_4x4x4_4b_f64` wave 1 lane 0 yields `0xc02f5485490e821b` at `cbsz=0`,
 `0x40268d6532f05171` at `cbsz=1`, and `0xc020cea71cc4b49c` at `cbsz=4`) before
 `BLGP` (`-A, -B, -C`, retained in Loose/Compatibility and rejected when nonzero
-in mode 2). Mode 3 returns `UNSUPPORTED_FP_STATUS` on FP64 MFMA because CDNA4
+in `bit_exact_strict`). `bit_exact_strict_with_fp_status` returns `UNSUPPORTED_FP_STATUS` on FP64 MFMA because CDNA4
 DGEMM arithmetic exceptions have no `TRAPSTS` output on the matrix API.
 
 MI350X `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx950`, Wave32/Wave64) retain
@@ -581,7 +593,7 @@ symmetric input/output and `F16`/`F32` denormal flushing (`wave2_3f` row 2:
 row 32: `0x7f800005 * 0x7f800000 + 0xbf2a33e3 -> 0x7fc00005`), rejecting DPP
 flags and rejecting uncaptured `MODE.IEEE=0`, input-only or output-only denormal
 flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
-strict mode 2 (falling back to Loose in allow-Loose). Mode 3 returns
+`bit_exact_strict` (falling back to Loose in `bit_exact_best_effort`). `bit_exact_strict_with_fp_status` returns
 `UNSUPPORTED_FP_STATUS` on the DOT2 and mixed FMA entry points.
 
 ### RDNA3.5 decoded RCP_IFLAG/SQRT qualification

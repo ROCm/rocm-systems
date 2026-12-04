@@ -150,8 +150,7 @@ TEST(Gfx1150Dual, ArithmeticAndPairReads) {
 // IEEE-dependent sNaN quieting; the old gfx1150 wrapper differs on both rows.
 TEST(Gfx1150Dual, Dx9SharedNumericPolicy) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
-  for (auto semantics :
-       {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactEmpiricalNoFpStatus}) {
+  for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrict}) {
     Machine m;
     ASSERT_NO_FATAL_FAILURE(m.initialize(semantics, 32));
     for (bool ieee : {false, true}) {
@@ -185,7 +184,7 @@ TEST(Gfx1150Dual, Dx9SharedNumericPolicy) {
 TEST(Gfx1150Dual, StatusWithSuppressedWrites) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
   for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
-                         ArithmeticSemantics::BitExactEmpiricalNoFpStatus}) {
+                         ArithmeticSemantics::BitExactStrict}) {
     Machine m;
     ASSERT_NO_FATAL_FAILURE(m.initialize(semantics, 32));
     for (int opcode : {0, 4}) { // FMAC and ADD share this INEXACT witness.

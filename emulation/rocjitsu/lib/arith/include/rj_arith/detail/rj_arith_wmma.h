@@ -31,20 +31,20 @@ int rj_arith_v_wmma_i32_16x16x64_iu8_w32(uint64_t flags, uint64_t controls, uint
 
 // gfx1250 FP32 16x16x4 WMMA on all 32 lanes, ignoring EXEC. A/B each use two
 // VGPRs, C/D eight; NEG_C/ABS_C modify C, while unused source modifiers are ignored.
-// Guest FP controls are ignored. Loose, allow-Loose and Compatibility are approximate;
+// Guest FP controls are ignored. Loose, bit_exact_best_effort and Compatibility are approximate;
 // strict modes return UNSUPPORTED_SEMANTICS. Inputs may overlap D.
 int rj_arith_v_wmma_f32_16x16x4_f32_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c);
 
 // gfx1250 Wave32 16x16x32 half-input WMMA with FP32 C/D: eight VGPRs per operand.
-// Supports Loose, allow-Loose and Compatibility; strict exact modes are unsupported.
-// Native BF16 pair-dot rounding/flushing is allowed in Loose. Compatibility
-// retains the legacy FMA and NaN priority where different.
-// BF16 adds C after reducing the dot; FP16 starts the reduction at C. ABS_C then
-// NEG_C modify C; A/B NEG bits are accepted but ignored, as in the legacy executor.
-// Guest FP controls are ignored. EXEC is irrelevant: all 32 lanes participate.
-// Inputs are read before ascending D stores, permitting overlap. Errors leave D unchanged.
+// Supports Loose, bit_exact_best_effort and Compatibility; bit_exact_strict and
+// bit_exact_strict_with_fp_status are unsupported. Native BF16 pair-dot rounding/flushing is
+// allowed in Loose. Compatibility retains the legacy FMA and NaN priority where different. BF16
+// adds C after reducing the dot; FP16 starts the reduction at C. ABS_C then NEG_C modify C; A/B NEG
+// bits are accepted but ignored, as in the legacy executor. Guest FP controls are ignored. EXEC is
+// irrelevant: all 32 lanes participate. Inputs are read before ascending D stores, permitting
+// overlap. Errors leave D unchanged.
 int rj_arith_v_wmma_f32_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, const uint32_t *const *c);
@@ -64,7 +64,7 @@ int rj_arith_v_wmma_f32_16x16x32_bf16_w32(uint64_t flags, uint64_t instruction_f
 // the dot before C, honors ABS_C/NEG_C and
 // retains the legacy deterministic NaN priority in Compatibility. Semantics/alias/error rules above
 // apply. For packed C forms, INLINE_C broadcasts c[0][0]: a low-half F16/BF16 encoding in
-// Loose/allow-Loose, or the inherited FP32 encoding in Compatibility.
+// Loose/bit_exact_best_effort, or the inherited FP32 encoding in Compatibility.
 constexpr uint32_t RJ_ARITH_WMMA_INLINE_C = 1U << 10;
 int rj_arith_v_wmma_f16_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
@@ -90,7 +90,7 @@ constexpr uint32_t RJ_ARITH_SWMMAC_INDEX_KEY_2 = 1U << 8;
 // of two product groups: compressed positions 0..7 then 8..15 for K=32; positions 0..7 and 16..23,
 // then 8..15 and 24..31 for K=64. Without CLAMP results wrap modulo 2^32. K=32 accepts
 // RJ_ARITH_SWMMAC_INDEX_KEY_1; K=64 consumes all 32 metadata bits and rejects it. Supports loose
-// and empirical exact semantics; host FP state is preserved. Guest rounding, denormal,
+// and bit-exact semantics; host FP state is preserved. Guest rounding, denormal,
 // IEEE and DX10 controls are rejected; RJ_ARITH_FP16_OVFL is ignored. All
 // inputs and D are read before ascending destination-register stores; last store wins aliases. EXEC
 // is ignored; every lane is read and written, and operand pointers must be valid. Errors leave
@@ -260,9 +260,10 @@ constexpr uint32_t RJ_ARITH_WMMA_ABS_C = 1U << 5;
 // NEG_LO_A/B, ABS_C then NEG_C are supported; other instruction flags are rejected.
 // Common guest rounding, denormal, IEEE, DX10 and FP16_OVFL flags are ignored.
 // Four ordered nearest-even FMA steps preserve subnormals under the default host environment.
-// Loose, allow-Loose and Compatibility share this inherited model; strict empirical modes are
-// unsupported. There is no EXEC argument: this computes the whole tile; decoded execution requires
-// Wave32 with full EXEC. Overlap is supported; errors leave D unchanged.
+// Loose, bit_exact_best_effort and Compatibility share this inherited model; bit_exact_strict and
+// bit_exact_strict_with_fp_status are unsupported. There is no EXEC argument: this computes the
+// whole tile; decoded execution requires Wave32 with full EXEC. Overlap is supported; errors leave
+// D unchanged.
 int rj_arith_v_wmma_f64_16x16x4_f64_w32(uint64_t flags, uint64_t instruction_flags,
                                         uint32_t *const *d, const uint32_t *const *a,
                                         const uint32_t *const *b, const uint32_t *const *c);
@@ -287,8 +288,8 @@ constexpr uint32_t RJ_ARITH_WMMA_CLAMP = 1U << 6;
 // These gfx11 entry points support modes 0..3 without an FP-status output.
 // Mixed-format FP16 input-denormal overrides are rejected.
 // The six source/accumulator modifiers above are supported. Common guest denormal and
-// IEEE, rounding and DX10 controls are accepted but ignored; compatibility resolves to mode 2.
-// FP16_OVFL has no effect on these FP32 results.
+// IEEE, rounding and DX10 controls are accepted but ignored; compatibility resolves to
+// bit_exact_strict. FP16_OVFL has no effect on these FP32 results.
 int rj_arith_v_wmma_f32_16x16x16_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, const uint32_t *const *c);
@@ -355,8 +356,8 @@ int rj_arith_v_wmma_i32_16x16x16_iu4_w64(uint64_t flags, uint64_t instruction_fl
 // Mixed-format FP16 input-denormal overrides are rejected.
 // Guest rounding, common denormal and IEEE controls are accepted but ignored by the fixed
 // matrix model. DX10_CLAMP_OFF is rejected on gfx12. FP16_OVFL has no effect on FP32 results.
-// Compatibility selects mode 2. There is no FP-status output: mode 3 has the same numeric contract
-// as mode 2.
+// Compatibility selects bit_exact_strict. There is no FP-status output:
+// bit_exact_strict_with_fp_status has the same numeric contract as bit_exact_strict.
 int rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
                                                uint32_t *const *d, const uint32_t *const *a,
                                                const uint32_t *const *b, const uint32_t *const *c);
@@ -488,13 +489,13 @@ int rj_arith_v_wmma_i32_16x16x32_iu4_w64_gfx12(uint64_t flags, uint64_t instruct
 
 // gfx1250 OCP FP8/BF8 Wave32 WMMA: A/B each consume K/8 VGPRs.
 // FP32 C/D consume eight VGPRs; packed FP16 C/D consume four. No EXEC or FP-status output.
-// Supports Loose, allow-Loose and Compatibility; strict exact modes are unsupported.
-// Native BF16 pair-dot rounding/flushing and NaN selection are permitted in Loose.
-// FP32 C accepts ABS then NEG. Packed C in Loose/allow-Loose also applies ABS then NEG;
-// INLINE_C uses the low-half F16 bits of c[0][0]. Compatibility ignores packed C
-// modifiers and uses the inherited full FP32 inline word instead.
-// FP16_OVFL saturates finite overflow and infinite results.
-// Guest rounding, denormal, IEEE and DX10 controls are ignored. Operand VGPRs may alias.
+// Supports Loose, bit_exact_best_effort and Compatibility; bit_exact_strict and
+// bit_exact_strict_with_fp_status are unsupported. Native BF16 pair-dot rounding/flushing and NaN
+// selection are permitted in Loose. FP32 C accepts ABS then NEG. Packed C in
+// Loose/bit_exact_best_effort also applies ABS then NEG; INLINE_C uses the low-half F16 bits of
+// c[0][0]. Compatibility ignores packed C modifiers and uses the inherited full FP32 inline word
+// instead. FP16_OVFL saturates finite overflow and infinite results. Guest rounding, denormal, IEEE
+// and DX10 controls are ignored. Operand VGPRs may alias.
 int rj_arith_v_wmma_f32_16x16x64_fp8_fp8_w32(uint64_t flags, uint64_t instruction_flags,
                                              uint32_t *const *d, const uint32_t *const *a,
                                              const uint32_t *const *b, const uint32_t *const *c);
@@ -567,8 +568,9 @@ constexpr uint64_t RJ_ARITH_WMMA_MIXED_ABS_C = 1ULL << 7;
 // 16-row A/B consume 16/12/8 VGPRs for 8/6/4-bit formats; C/D consume 8.
 // The 32-row FP4 form consumes A=16, B=8, C/D=16 VGPRs and accepts only C modifiers.
 // ABS_C precedes NEG_C. All inputs precede stores; aliases are supported.
-// Loose/allow-Loose/Compatibility retain scalar unfused and SIMD fused arithmetic;
-// strict empirical modes are unsupported. FP modes are ignored; errors leave D unchanged.
+// Loose/bit_exact_best_effort/Compatibility retain scalar unfused and SIMD fused arithmetic;
+// bit_exact_strict and bit_exact_strict_with_fp_status are unsupported. FP modes are ignored;
+// errors leave D unchanged.
 int rj_arith_v_wmma_f32_16x16x128_f8f6f4_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
                                              const uint32_t *const *c);
@@ -620,7 +622,8 @@ int rj_arith_v_wmma_scale16_f32_32x16x128_f4_w32(uint64_t flags, uint64_t contro
 // Compatibility preserves ordered FMA and NaN priority; Loose uses native NaN
 // selection without payload repair. Packed outputs round once
 // to nearest-even and honor FP16_OVFL, including infinite inputs. Other FP modes
-// are ignored; strict empirical semantics are unsupported. Aliases are supported.
+// are ignored; bit_exact_strict and bit_exact_strict_with_fp_status are unsupported. Aliases are
+// supported.
 int rj_arith_v_swmmac_f32_16x16x64_f16_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                            const uint32_t *const *a, const uint32_t *const *b,
                                            const uint32_t *const *index);

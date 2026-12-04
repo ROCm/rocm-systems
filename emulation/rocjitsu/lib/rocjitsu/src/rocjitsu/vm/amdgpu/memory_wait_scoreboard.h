@@ -296,15 +296,17 @@ public:
 
   /// With an observer, retain ordinary dependencies until the modeled wait or completion.
   void bind(uint64_t pc, void *context, Reporter reporter, const Instruction *observed = nullptr) {
-    observing_ = observed != nullptr;
-    instruction_ = observed ? InstructionSnapshot::capture(pc, *observed) : std::nullopt;
     pc_ = pc;
     context_ = context;
     reporter_ = reporter;
+    if (observed || observing_) [[unlikely]] {
+      bind_observation(observed);
+    }
   }
   const std::vector<Event> &events() const { return events_; }
 
 private:
+  [[gnu::cold]] void bind_observation(const Instruction *observed);
   static constexpr size_t kCounters = static_cast<size_t>(WaitCounterKind::Count);
   bool cancel_issue_units(uint64_t pc, const std::array<uint32_t, kCounters> &units);
   static constexpr size_t kRegisters = MemoryWaitShadow::kRegisters;
@@ -319,7 +321,7 @@ private:
                      WriteOrder ordered_write_order, const DeferredWrite *deferred);
   void rebuild_mask();
   void clear_destination(const Event &event);
-  void record_event(Event event, bool ordered_native_result);
+  void record_event(Event &event, bool ordered_native_result);
   void check_image_atomic_payload(const Instruction &inst, const Operand &payload,
                                   const Wavefront &wf, uint64_t lanes);
   void retire_completed();

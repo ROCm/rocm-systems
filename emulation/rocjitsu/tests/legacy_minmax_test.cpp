@@ -443,8 +443,8 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
   for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Rdna1, IsaFamily::Rdna2,
                     IsaFamily::Rdna3_5}) {
-    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
-                           amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactStrict,
+                           amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       amdgpu::GpuMemory memory("selection_qualification");
       amdgpu::L2Cache cache("selection_qualification");
       amdgpu::ComputeUnitCore::Config config{};
@@ -473,7 +473,7 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
       };
       const auto base = wave->vgpr_alloc().base;
       const bool reject_active =
-          semantics == amdgpu::ArithmeticSemantics::BitExactEmpirical || !gfx11;
+          semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus || !gfx11;
       for (auto words :
            {std::array<uint32_t, 2>{
                 (uint32_t(cdna ? 10 : 15) << 25) | (4u << 17) | (2u << 9) | 256u, 0},
