@@ -30,6 +30,7 @@
 
 namespace {
 bool g_ipcBarrierFails = false;
+int g_ipcBarrierNBlocks = -1;  // nBlocks of the last IpcGpuBarrier::mallocAndInit
 int g_ipcBarrierInits = 0;
 bool g_exchangeFails = false;
 int g_exchanges = 0;
@@ -61,8 +62,9 @@ ncclResult_t ncclIpcMemHandler::getPeerDeviceMemPtr(int, void** outPeerPtr) cons
 }
 
 namespace dda::common {
-std::pair<std::unique_ptr<IpcGpuBarrierResources>, IpcGpuBarrier> IpcGpuBarrier::mallocAndInit(int, int, int, void*,
-                                                                                              DdaKernelParams) {
+std::pair<std::unique_ptr<IpcGpuBarrierResources>, IpcGpuBarrier> IpcGpuBarrier::mallocAndInit(int, int nBlocks, int,
+                                                                                              void*, DdaKernelParams) {
+  g_ipcBarrierNBlocks = nBlocks;
   ++g_ipcBarrierInits;
   if (g_ipcBarrierFails) return {nullptr, IpcGpuBarrier{}};
   auto resources = std::make_unique<IpcGpuBarrierResources>();
@@ -269,6 +271,16 @@ TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_KeepsEpochCells) {
   for (int i = 0; i < comm_->ddaLLEpochLen; ++i) {
     EXPECT_EQ(0u, comm_->ddaLLEpochDev[i]) << "cell " << i;
   }
+}
+
+// The pipelined Broadcast signals on two mailbox slots per block, so the barrier is sized for that.
+TEST_F(IpcInitMicrotest, CommInit_BarrierHasTwoSlotsPerPipelinedBroadcastBlock) {
+  g_ipcBarrierNBlocks = -1;
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(nccl_dda_detail::kDdaIpcBarrierSlots, g_ipcBarrierNBlocks);
+  EXPECT_GE(g_ipcBarrierNBlocks, 2 * static_cast<int>(kDdaBcIpcPipeBlocks));
+  EXPECT_GE(g_ipcBarrierNBlocks, DDA_IPC_MAXBLOCKS);
 }
 
 // The Simple paths see the scratch below the LL region; DDA Broadcast LL banks sit in the region.

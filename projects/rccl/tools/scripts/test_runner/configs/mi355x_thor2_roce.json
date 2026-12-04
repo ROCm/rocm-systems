@@ -3624,6 +3624,11 @@
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcBroadcast"
         },
         {
+          "name": "IncompleteCollective_DdaIpcBroadcastPipe",
+          "description": "Rank 7 skips a 512 KiB Broadcast forced onto the 56-block pipelined DDA-IPC kernel; revoke must drain ranks 0-6, then the shrunken communicator must complete",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcBroadcastPipe"
+        },
+        {
           "name": "ShrinkAbort_DisablesDdaOnParent",
           "description": "NCCL_SHRINK_ABORT on an 8-rank DDA-IPC parent: the parent stops selecting DDA and the 7-rank child AllReduce succeeds",
           "test_filter": "RevokeDdaIpcMPITest.ShrinkAbort_DisablesDdaOnParent"
@@ -4208,9 +4213,9 @@
           "test_filter": "DdaIpcMPI_IndexData.ReduceScatter*"
         },
         {
-          "name": "DDA_IpcBroadcastLLIndexData_8Ranks",
-          "description": "DDA Broadcast LL one-shot over the IPC scratch at the arch table caps, and its banks are not misread from stale Simple staging; needs RCCL_DDA_LL and RCCL_DDA_LL_THRESHOLD unset",
-          "test_filter": "DdaIpcMPI_IndexData.BroadcastLL*:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
+          "name": "DDA_IpcBroadcastIndexData_8Ranks",
+          "description": "DDA IPC Broadcast with the per-arch table defaults: LL, the IPC window and its pipelined-kernel edges, checked exactly on every rank",
+          "test_filter": "DdaIpcMPI_IndexData.Broadcast*:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
         },
         {
           "name": "DDA_IpcBroadcastLL_8Ranks",
@@ -4241,7 +4246,22 @@
             "RCCL_DDA_LL_THRESHOLD": "262144",
             "RCCL_DDA_LL128_THRESHOLD": "4194304",
             "RCCL_DDA_BC_IPC_MIN_BYTES": "262272",
-            "RCCL_DDA_BC_IPC_MAX_BYTES": "8388608"
+            "RCCL_DDA_BC_IPC_MAX_BYTES": "8388608",
+            "RCCL_DDA_BC_IPC_PIPE_MIN_BYTES": "0"
+          }
+        },
+        {
+          "name": "DDA_BroadcastIpcPipe_8Ranks",
+          "description": "DDA IPC pipelined Broadcast across its window, with roots, in-place, unaligned and back-to-back calls mixed with two-phase and LL; the caps are cached per process",
+          "test_filter": "DdaMPI_BroadcastIpcPipe.*",
+          "env_variables": {
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1",
+            "RCCL_DDA_BC": "1",
+            "RCCL_DDA_LL_THRESHOLD": "262144",
+            "RCCL_DDA_LL128_THRESHOLD": "4194304",
+            "RCCL_DDA_BC_IPC_MIN_BYTES": "262272",
+            "RCCL_DDA_BC_IPC_MAX_BYTES": "67108864",
+            "RCCL_DDA_BC_IPC_PIPE_MIN_BYTES": "2097152"
           }
         }
       ]

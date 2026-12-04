@@ -713,9 +713,11 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
-  // Two-phase IPC Broadcast beats IPC LL from 256 KiB and the ring to 8 MiB; the ring catches up at 16 MiB.
+  // MI350X and MI355X, 8 ranks on one node (SPX): two-phase IPC Broadcast beats IPC LL from 256 KiB and the ring to
+  // 8 MiB, pipelined to 64 MiB.
   .ddaBcIpcMinBytes = 256ULL*1024,
-  .ddaBcIpcMaxBytes = 8ULL*1024*1024,
+  .ddaBcIpcMaxBytes = 64ULL*1024*1024,
+  .ddaBcIpcPipeMinBytes = 8ULL*1024*1024 + 128,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };

@@ -235,6 +235,8 @@ struct rcclArchThresholds {
   // so the two overlap and LL takes the sizes it declines. 0 max = off; a table that leaves these out gets 0.
   size_t ddaBcIpcMinBytes;
   size_t ddaBcIpcMaxBytes;
+  // Inside that window, the pipelined kernel takes this size and above; 0 = off.
+  size_t ddaBcIpcPipeMinBytes;
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;
