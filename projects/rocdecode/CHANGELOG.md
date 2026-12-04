@@ -9,7 +9,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 ### Resolved issues
 
 * Fixed a failed decoder initialization for a GPU on Linux persisting for the rest of the process. Later `rocDecGetDecoderCaps` calls reported the codec as unsupported instead of returning the error, and `rocDecCreateDecoder` kept failing with `ROCDEC_NOT_SUPPORTED`, even after the cause was fixed. Each call now retries the initialization, and a failed attempt no longer leaves the GPU's render node open.
-* Fixed AVC memory management control operations that unmark or convert one field of a complementary reference field pair leaving the pair's frame level reference marking out of step with the reference frame counts. A pair is now a short-term reference frame while either of its fields is short-term and a long-term one once only a long-term field is left, so the sliding window process no longer evicts a frame the stream still references. Reference picture lists for frame pictures now skip a pair whose two fields are not marked the same way, as only complete reference frames may be used.
+* Fixed the frame-level reference marking of a complementary reference field pair getting out of step with the reference frame counts when an AVC memory management control operation unmarked or converted one of its fields. A pair is now a short-term reference frame while either of its fields is short-term and a long-term one once only a long-term field is left, so the sliding window process no longer evicts a frame the stream still references. Reference picture lists for frame pictures now skip a pair whose two fields are not marked the same way, as only complete reference frames may be used.
 
 ## rocDecode 1.13.0 for ROCm 10.3.0
 
