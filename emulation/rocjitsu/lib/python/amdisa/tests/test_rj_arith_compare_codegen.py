@@ -7,7 +7,7 @@ from amdisa.codegen.execute import ExecuteContext
 from amdisa.__main__ import _PROFILES
 
 
-from rj_arith_headers import public_headers
+from rj_arith_headers import assert_routes_symbol, assert_routes_to, public_headers
 
 from pathlib import Path
 import re
@@ -206,11 +206,9 @@ def test_class_comparisons_use_one_word_class_masks_without_optional_state(name)
             )
         )
         suffix = '_gfx12' if arch == 'rdna4' else ''
-        for wave in (32, 64):
-            assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
+        assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
 
         assert f'execute_compare<{bits}, {min(bits, 32)}>' in body
-        assert f'rj_arith_{name.lower()}_w64' in body
         assert 'RJ_ARITH_ALU_ABS_A' in body and 'RJ_ARITH_ALU_NEG_A' in body
         assert 'RJ_ARITH_ALU_ABS_B' not in body and 'RJ_ARITH_ALU_NEG_B' not in body
         assert ('RJ_ARITH_ALU_HIGH_B' in body) == (bits == 16)
@@ -283,7 +281,7 @@ def test_cdna_float_compare_reuses_numeric_model_without_gfx12_status(
         if arch == 'cdna3' and generator is gen_float_compare
         else '_gfx950' if arch == 'cdna4' and generator is gen_float_compare else ''
     )
-    assert 'rj_arith_' + name.lower() + '_w64' + suffix + ',' in body
+    assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64' + suffix)
     assert '_gfx12' not in body
     assert ('write_wave_mask_scalar(dst' in body) == (arch in ('cdna3', 'cdna4'))
     assert 'commit_result' in body
