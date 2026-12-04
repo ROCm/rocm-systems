@@ -69,10 +69,11 @@ static constexpr size_t kGinPutSegBytes =
 //
 // Pure arithmetic for splitting one peer transfer into <=kGinPutSegBytes copies.
 // The Anvil-SDMA backend Put drives its ::sdma_anvil::put() loop entirely from
-// these two functions, so the same code that runs on device is what the host
-// unit test exercises. Every SDMA copy must satisfy: no segment exceeds the cap,
-// the segments tile [0,bytes) contiguously and sum back to bytes, and exactly
-// one segment is flagged final (it alone carries the caller's SignalInc).
+// ginPutLeadSegmentCount / ginPutLeadSegmentAt (below, built on these two), so
+// the same code that runs on device is what the host unit test exercises. Every
+// SDMA copy must satisfy: no segment exceeds the cap, the segments tile
+// [0,bytes) contiguously and sum back to bytes, and exactly one segment is
+// flagged final (it alone carries the caller's SignalInc).
 
 // One SDMA-copy segment of a chunked transfer.
 struct PutSegment {
@@ -106,12 +107,8 @@ GIN_SDMA_HD inline PutSegment ginPutSegmentAt(size_t bytes, size_t maxSeg, size_
 // Alignment of the bytes a put's first segment gives up (ginPutLeadBytes).
 static constexpr size_t kGinPutLeadAlignBytes = 4096;
 
-// A sender puts to each peer on that peer's own queue, and its puts in one call are usually the same
-// size, so without a shift all its queues cross segment boundaries together. Their next copies then
-// start at once, and the sender's egress dips at every crossing. A put of more than one segment to
-// the peer rel ranks ahead therefore gives up rel / nRanks of a segment, rounded down to
-// kGinPutLeadAlignBytes, from its first segment: queue rel crosses its boundaries that much early.
-// Returns 0 for a put of at most one segment, so those stay one copy.
+// Bytes a multi-segment put's first segment gives up: rel / nRanks of a segment, rounded down to
+// kGinPutLeadAlignBytes, so one sender's queues cross boundaries at different times. 0 for one segment.
 GIN_SDMA_HD inline size_t ginPutLeadBytes(size_t bytes, size_t maxSeg, int peer, int rank, int nRanks) {
   if (nRanks <= 0 || bytes <= maxSeg) return 0;
   const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;

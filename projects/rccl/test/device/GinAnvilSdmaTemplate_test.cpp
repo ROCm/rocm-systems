@@ -1515,8 +1515,10 @@ struct SegCase {
 static constexpr size_t kPutSeg = gin_sdma::kGinPutSegBytes;
 
 // Peer 1 at rel 0: every copy but the last is a full segment.
-static const std::vector<SegCase> kUnshiftedSegCases = {
-    {kPutSeg, {kPutSeg}}, {kPutSeg + 1, {kPutSeg, 1}}, {2 * kPutSeg, {kPutSeg, kPutSeg}}, {2 * kPutSeg + 1, {kPutSeg, kPutSeg, 1}}};
+static const std::vector<SegCase> kUnshiftedSegCases = {{kPutSeg, {kPutSeg}},
+                                                        {kPutSeg + 1, {kPutSeg, 1}},
+                                                        {2 * kPutSeg, {kPutSeg, kPutSeg}},
+                                                        {2 * kPutSeg + 1, {kPutSeg, kPutSeg, 1}}};
 
 // Peer 1 at rel 3 of 4 (rank 2): a put of more than one segment opens with a quarter segment.
 static const std::vector<SegCase> kRel3Of4SegCases = {{kPutSeg, {kPutSeg}},
@@ -1583,7 +1585,9 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentSplitsAtSegCap) {
 TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentFirstSegmentShrinksWithRel) {
   checkMultiSegmentSplit(/*fused=*/false, /*nRanks=*/4, /*rank=*/2, kRel3Of4SegCases);
   checkMultiSegmentSplit(/*fused=*/false, /*nRanks=*/2, /*rank=*/0,
-                         {{kPutSeg, {kPutSeg}}, {kPutSeg + 1, {kPutSeg / 2, kPutSeg / 2 + 1}}, {2 * kPutSeg, {kPutSeg / 2, kPutSeg, kPutSeg / 2}}});
+                         {{kPutSeg, {kPutSeg}},
+                          {kPutSeg + 1, {kPutSeg / 2, kPutSeg / 2 + 1}},
+                          {2 * kPutSeg, {kPutSeg / 2, kPutSeg, kPutSeg / 2}}});
 }
 
 TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentFusedSignalsLastSegment) {

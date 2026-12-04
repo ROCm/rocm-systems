@@ -9,8 +9,9 @@
 // These validate the exact loop that ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>
 // drives on device -- the header is compiled here as plain host C++
 // (GIN_SDMA_HOST_ONLY drops the __host__ __device__ attributes), and the same
-// ginPutSegmentCount / ginPutSegmentAt functions are called by the SDMA backend
-// Put, so exercising them here exercises the real segmentation code with no GPU.
+// ginPutLeadBytes / ginPutLeadSegmentCount / ginPutLeadSegmentAt functions are
+// called by the SDMA backend Put, so exercising them here exercises the real
+// segmentation code with no GPU.
 //
 // Invariants asserted for every transfer size:
 //   * no segment exceeds the 128 MiB single-copy cap (kGinPutSegBytes),
