@@ -64,19 +64,30 @@ amdsmi_bdf_t OtherTestBdf() {
   return bdf;
 }
 
-// Points the KFD process root at a mock tree for one test.
-class ScopedKfdProcRoot {
+// Points rocm_smi's KFD process root and /proc at mock trees for one test. The
+// mock /proc names the initial PID namespace, by whose PIDs the mock KFD tree's
+// directories are named, as on a host.
+class ScopedRocmSmiProcRoots {
  public:
-  explicit ScopedKfdProcRoot(const std::string& path) : path_(path) {
-    amd::smi::SetKFDProcPathRootForTesting(path_.c_str());
+  ScopedRocmSmiProcRoots(FakeSysfsTree* proc, const std::string& kfd_root)
+      : proc_root_(proc->root()), kfd_root_(kfd_root) {
+    std::filesystem::create_directories(proc_root_ + "/self/ns");
+    // PROC_PID_INIT_INO in the kernel's include/linux/proc_ns.h.
+    std::filesystem::create_symlink("pid:[4026531836]", proc_root_ + "/self/ns/pid");
+    amd::smi::SetProcPathRootForTesting(proc_root_.c_str());
+    amd::smi::SetKFDProcPathRootForTesting(kfd_root_.c_str());
   }
-  ~ScopedKfdProcRoot() { amd::smi::SetKFDProcPathRootForTesting(nullptr); }
+  ~ScopedRocmSmiProcRoots() {
+    amd::smi::SetKFDProcPathRootForTesting(nullptr);
+    amd::smi::SetProcPathRootForTesting(nullptr);
+  }
 
-  ScopedKfdProcRoot(const ScopedKfdProcRoot&) = delete;
-  ScopedKfdProcRoot& operator=(const ScopedKfdProcRoot&) = delete;
+  ScopedRocmSmiProcRoots(const ScopedRocmSmiProcRoots&) = delete;
+  ScopedRocmSmiProcRoots& operator=(const ScopedRocmSmiProcRoots&) = delete;
 
  private:
-  std::string path_;
+  std::string proc_root_;
+  std::string kfd_root_;
 };
 
 // Writes /proc/<pid> for a process with one amdgpu DRM client on the GPU at
@@ -140,12 +151,13 @@ class TestGpu {
 };
 
 // A mock /proc, KFD process root and KFD topology (no nodes unless a test adds
-// them), so that no list reads the host's.
+// them), so that no list reads the host's. The amd_smi and rocm_smi layers each
+// read /proc through their own hook; both are set to the mock.
 class MockProcessRoots {
  public:
   MockProcessRoots()
       : proc_root_(amd::smi::test_hooks::ProcRoot, amd::smi::test_hooks::SetProcRoot, proc_.root()),
-        kfd_root_(kfd_.root()),
+        rocm_smi_roots_(&proc_, kfd_.root()),
         topology_root_(amd::smi::test_hooks::KfdNodesPathRoot,
                        amd::smi::test_hooks::SetKfdNodesPathRoot, topology_.root()) {}
 
@@ -158,7 +170,7 @@ class MockProcessRoots {
   FakeSysfsTree kfd_;
   FakeSysfsTree topology_;
   ScopedOverride<std::string> proc_root_;
-  ScopedKfdProcRoot kfd_root_;
+  ScopedRocmSmiProcRoots rocm_smi_roots_;
   ScopedOverride<std::string> topology_root_;
 };
 

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi.h"
 
 /**
@@ -43,6 +44,6 @@ auto smi_amdgpu_list_kfd_processes(const SmiKfdProcessLister& list, uint32_t exp
 
 // Test-only: GPU process lists list KFD processes with `lister` instead of
 // amd::smi::GetProcessInfo(); nullptr restores it.
-void smi_amdgpu_set_kfd_process_lister_for_testing(SmiKfdProcessListerFn lister);
+AMDSMI_TEST_HOOK void smi_amdgpu_set_kfd_process_lister_for_testing(SmiKfdProcessListerFn lister);
 
 #endif  // AMD_SMI_INCLUDE_AMD_SMI_KFD_PROCESS_LIST_H_

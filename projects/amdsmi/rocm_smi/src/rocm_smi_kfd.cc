@@ -70,12 +70,6 @@ static const char* kKFDVramPrefix = "vram_";
 static std::atomic<uint64_t> g_pid_namespace_cache{0};
 
 bool IsKfdPidNamespaced() {
-  // A mock KFD tree alone (SetKFDProcPathRootForTesting()) is named by this
-  // process's PIDs. A mock /proc is read as the real one is.
-  if (g_proc_path_root_override.load() == nullptr &&
-      g_kfd_proc_path_root_override.load() != nullptr) {
-    return false;
-  }
   // The initial PID namespace has a fixed inode number (PROC_PID_INIT_INO).
   constexpr char kInitPidNamespace[] = "pid:[4026531836]";
   constexpr size_t kInitLen = sizeof(kInitPidNamespace) - 1;
