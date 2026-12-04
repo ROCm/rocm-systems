@@ -4677,8 +4677,8 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
       EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), kSentinel);
       EXPECT_EQ(wf->vcc(), 0u);
     } else {
-      // CDNA4 is Wave64-only. Verify that source suppression and legacy
-      // inactive-source reads work in upper rows with sparse EXEC/VCC masks.
+      // CDNA4 is Wave64-only. Verify OOB and inactive-source BOUND_CTRL rules
+      // plus active-source reads in upper rows.
       constexpr uint32_t kUpperRowFirstLane = 48;
       fill_vgprs(0, 0);
       wf->set_exec(1ULL << kUpperRowFirstLane);
@@ -4692,9 +4692,26 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
       cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
       cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
       wf->set_exec(1ULL << (kUpperRowFirstLane + 1));
+      wf->set_vcc(1ULL << (kUpperRowFirstLane + 1));
+      auto upper_inactive_bc0_raw = make_raw();
+      execute(upper_inactive_bc0_raw);
+      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), kSentinel);
+      EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
+
+      auto upper_inactive_bc1_raw = make_raw();
+      upper_inactive_bc1_raw.bound_ctrl = 1;
+      execute(upper_inactive_bc1_raw);
+      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 1u);
+      EXPECT_EQ(wf->vcc(), 0u);
+
+      fill_vgprs(0, 0);
+      cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
+      cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
+      wf->set_exec((1ULL << kUpperRowFirstLane) | (1ULL << (kUpperRowFirstLane + 1)));
       wf->set_vcc(0);
       auto upper_valid_raw = make_raw();
       execute(upper_valid_raw);
+      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
       EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 0u);
       EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
     }

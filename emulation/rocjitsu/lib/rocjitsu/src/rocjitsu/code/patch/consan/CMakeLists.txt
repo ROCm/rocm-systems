@@ -8,6 +8,7 @@ add_library(
     STATIC
     input.cpp
     prepare.cpp
+    selection.cpp
     lds_race.cpp
     local_helper.cpp
 )

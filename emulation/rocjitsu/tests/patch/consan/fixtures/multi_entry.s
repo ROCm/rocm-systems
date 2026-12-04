@@ -18,6 +18,9 @@
 #ifndef MK_NATIVE_GLOBAL
 #define MK_NATIVE_GLOBAL 0
 #endif
+#ifndef MK_UNSUPPORTED_C
+#define MK_UNSUPPORTED_C 0
+#endif
 #ifndef MK_UNREACHABLE_PC_READ
 #define MK_UNREACHABLE_PC_READ 0
 #endif
@@ -26,6 +29,9 @@
 #endif
 #ifndef MK_NATIVE_SCALAR
 #define MK_NATIVE_SCALAR 0
+#endif
+#ifndef MK_NATIVE_EMPTY
+#define MK_NATIVE_EMPTY 0
 #endif
 #ifndef MK_NATIVE_VGPRS
 #define MK_NATIVE_VGPRS 16
@@ -167,7 +173,12 @@ mk_b:
 .type mk_c,@function
 .p2align 8
 mk_c:
-#if MK_NATIVE_SCALAR
+#if MK_UNSUPPORTED_C
+  v_xor_b32 v12, 1, v0
+#endif
+#if MK_NATIVE_EMPTY
+  // This entry ends without reading arguments or using any registers.
+#elif MK_NATIVE_SCALAR
   s_load_b32 s4, s[0:1], 0
   wait_all
 #else
@@ -234,7 +245,16 @@ mk_c:
   descriptor mk_b, 32, 32, 24, 256
 #endif
 #if MK_ENTRY_MASK & 4
-#if MK_NATIVE_SCALAR
+#if MK_NATIVE_EMPTY
+.rodata
+.p2align 6
+.amdhsa_kernel mk_c
+  .amdhsa_next_free_vgpr 0
+  .amdhsa_next_free_sgpr 0
+  .amdhsa_wavefront_size32 1
+  .amdhsa_reserve_vcc 0
+.end_amdhsa_kernel
+#elif MK_NATIVE_SCALAR
   descriptor mk_c, 4, 16, 8, 0
 #elif MK_EXTENDED_ABI
   descriptor mk_c, 24, 24, 32, 64, 68
@@ -317,7 +337,14 @@ amdhsa.kernels:
 #if MK_ENTRY_MASK & 4
   - .name: mk_c
     .symbol: mk_c.kd
-#if MK_NATIVE_SCALAR
+#if MK_NATIVE_EMPTY
+    .kernarg_segment_size: 0
+    .kernarg_segment_align: 8
+    .group_segment_fixed_size: 0
+    .private_segment_fixed_size: 0
+    .sgpr_count: 0
+    .vgpr_count: 0
+#elif MK_NATIVE_SCALAR
     .kernarg_segment_size: 4
     .kernarg_segment_align: 4
     .group_segment_fixed_size: 0
@@ -345,6 +372,9 @@ amdhsa.kernels:
 #if MK_EXTENDED_ABI
     .reqd_workgroup_size: [32, 2, 1]
 #endif
+#if MK_NATIVE_EMPTY
+    .args: []
+#else
     .args:
 #if MK_NATIVE_SCALAR
       - .name: seed
@@ -372,6 +402,7 @@ amdhsa.kernels:
       - .size: 4
         .offset: 20
         .value_kind: hidden_block_count_x
+#endif
 #endif
 #endif
 #endif

@@ -53,6 +53,35 @@ Result reject(InputError &error, std::string message) {
   return Result::failure();
 }
 
+Result apply_selection(InputProgram &program, SiteSelection selection,
+                       WorkgroupSelection workgroups, CellSelection cells, InputError &error) {
+  if (!workgroups.valid())
+    return reject(
+        error, "workgroup stride must be a power of two in 1..16777216 with offset below stride");
+  if (!cells.valid())
+    return reject(error,
+                  "cell stride must be a power of two in 1..16777216 with offset below stride");
+  program.cell_selection = cells;
+  program.workgroup_selection = workgroups;
+  if (selection.stride == 0 || selection.offset >= selection.stride)
+    return reject(error, "site selection requires positive stride and offset below stride");
+  program.site_selection = selection;
+  if (selection == SiteSelection{})
+    return Result::success();
+  std::vector<NativeLdsAccess> selected;
+  for (NativeLdsAccess &access : program.accesses) {
+    if (access.site % selection.stride == selection.offset) {
+      access.site = static_cast<uint32_t>(selected.size());
+      selected.push_back(std::move(access));
+    } else {
+      program.excluded_sites.push_back(
+          {.original_offset = access.original_offset, .original_size = access.guest_size});
+    }
+  }
+  program.accesses = std::move(selected);
+  return Result::success();
+}
+
 Result finish_manifest(const InputProgram &program, std::span<const uint8_t> image,
                        Manifest &manifest, uint32_t sgprs, uint32_t vgprs, InputError &error) {
   AmdGpuCodeObject object(image.data(), image.size());
@@ -72,6 +101,10 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
   manifest.prepared = {digest(image), image.size()};
   manifest.scope = program_scope(program);
   manifest.options = profile_options_digest(manifest.scope, program.flat_policy);
+  manifest.cell_selection = program.cell_selection;
+  manifest.workgroup_selection = program.workgroup_selection;
+  manifest.site_selection = program.site_selection;
+  manifest.excluded_sites = program.excluded_sites;
   manifest.flat_exclusions = program.flat_exclusions;
   manifest.target = program.target->id;
   manifest.wave_size = program.wave_size;
@@ -149,6 +182,19 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
       args.push_back(probe_arg_sgpr(*access.scalar_base));
       args.push_back(probe_arg_imm(access.scaled_vector_offset ? access.width : 1u));
     }
+    if (program.cell_selection != CellSelection{}) {
+      args.push_back(probe_arg_imm(program.cell_selection.stride - 1));
+      args.push_back(probe_arg_imm(program.cell_selection.offset));
+      if (access.scalar_base) {
+        symbol = "rj_consan_sampled_flat_scalar";
+      } else if (is_transpose(access.lds_ranges.shape)) {
+        symbol = "rj_consan_sampled_transpose";
+      } else {
+        symbol = "rj_consan_sampled_access";
+        args.push_back(probe_arg_imm(access.lds_ranges.byte_offset(0, access.width)));
+        args.push_back(probe_arg_imm(access.lds_ranges.byte_offset(1, access.width)));
+      }
+    }
     add(access.original_offset, InstrumentationKind::BeforeInst, symbol, std::move(args));
   }
   // Advance phase only after the unchanged guest wait completes. Recording at
@@ -162,8 +208,14 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
         std::move(args));
   }
   for (const uint64_t offset : program.exit_offsets) {
-    add(offset, InstrumentationKind::KernelExit, trace ? "rj_consan_trace_exit" : "rj_consan_exit",
-        context_args);
+    const std::vector<InputProgram::TerminalExit>::const_iterator terminal = std::ranges::find(
+        program.terminal_exits, offset, &InputProgram::TerminalExit::original_exit);
+    if (terminal != program.terminal_exits.end()) {
+      add(terminal->deallocation, InstrumentationKind::KernelExit, "rj_consan_exit", context_args);
+    } else {
+      add(offset, InstrumentationKind::KernelExit,
+          trace ? "rj_consan_trace_exit" : "rj_consan_exit", context_args);
+    }
   }
 }
 
@@ -219,6 +271,15 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
                               .first_slot = access.site * kAddressGroupsPerSite,
                               .uniform_store_proof = access.uniform_store_proof});
   }
+  for (const InputProgram::TerminalExit &terminal : program.terminal_exits) {
+    const std::vector<InstrumentedSite>::const_iterator mapping =
+        std::ranges::find_if(sites, [&](const InstrumentedSite &site) {
+          return site.kind == InstrumentationKind::KernelExit &&
+                 site.original_offset == terminal.deallocation;
+        });
+    if (mapping == sites.end() || mapping->guest_size != 8)
+      return reject(error, "callable DBI lowering omitted a terminal exit bundle");
+  }
   for (const BarrierFacts &barrier : program.barriers) {
     const std::vector<InstrumentedSite>::const_iterator mapping =
         std::ranges::find_if(sites, [&](const auto &site) {
@@ -261,7 +322,10 @@ FailureOr<PreparedArtifact> lower(const InputProgram &program, InputError &error
   const InstrumentationOptions options{
       .kernarg_binding = DbiKernargBinding::CallerSuppliedWrapper,
       .preservation = GuestStatePreservation::DeclaredRegisters,
-      .register_growth = OriginalRegisterCounts{program.original_sgprs, program.original_vgprs}};
+      .register_growth = OriginalRegisterCounts{program.original_sgprs, program.original_vgprs},
+      .cdna5_spacing = program.target->arch == rocjitsu::IsaFamily::Cdna5
+                           ? Cdna5CallableSpacing::ConservativeKnownProducers
+                           : Cdna5CallableSpacing::Default};
   Instrumentor instrumentor(object, program.target->arch, options);
   add_program_points(instrumentor, program, probes, stride.value());
   InstrumentedCodeObject output = instrumentor.patch();
@@ -362,11 +426,19 @@ FailureOr<PreparedImageArtifact> finalize_image(PreparedImageArtifact artifact,
   return artifact;
 }
 
-FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
-                                             const TargetProfile &target,
-                                             std::span<const std::string_view> entries,
-                                             InputError &error, FlatPolicy flat_policy,
-                                             ScopeKind requested_scope) {
+FailureOr<PreparedImageArtifact>
+lower_image(std::span<const uint8_t> original, const TargetProfile &target,
+            std::span<const std::string_view> entries, InputError &error, FlatPolicy flat_policy,
+            ScopeKind requested_scope, SiteSelection site_selection, WorkgroupSelection workgroups,
+            CellSelection cells) {
+  if (requested_scope == ScopeKind::ExecutionTrace) {
+    if (site_selection != SiteSelection{})
+      return reject(error, "site selection applies only to the LDS profile");
+    if (workgroups != WorkgroupSelection{})
+      return reject(error, "workgroup selection applies only to the LDS profile");
+    if (cells != CellSelection{})
+      return reject(error, "cell selection applies only to the LDS profile");
+  }
   const InputLimits limits;
   // Each selected program owns a copy of the image. Divide to bound their total
   // bytes without overflowing a size * count product; the empty check must stay
@@ -392,7 +464,8 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
     }
     FailureOr<InputProgram> program = build_image_entry_program(
         original, target, name, error, limits, flat_policy, requested_scope);
-    if (program.failed()) {
+    if (program.failed() ||
+        apply_selection(program.value(), site_selection, workgroups, cells, error).failed()) {
       return Result::failure();
     }
     programs.push_back(std::move(program.value()));
@@ -443,8 +516,11 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
     requests.push_back({.descriptor_file_offset = program.kernel.descriptor_file_offset,
                         .kernarg_binding = DbiKernargBinding::CallerSuppliedWrapper,
                         .preservation = GuestStatePreservation::DeclaredRegisters,
-                        .register_growth = OriginalRegisterCounts{
-                            .sgprs = program.original_sgprs, .vgprs = program.original_vgprs}});
+                        .register_growth = OriginalRegisterCounts{.sgprs = program.original_sgprs,
+                                                                  .vgprs = program.original_vgprs},
+                        .cdna5_spacing = program.target->arch == rocjitsu::IsaFamily::Cdna5
+                                             ? Cdna5CallableSpacing::ConservativeKnownProducers
+                                             : Cdna5CallableSpacing::Default});
   }
   const InstrumentationOptions options = {.kernarg_binding = DbiKernargBinding::None,
                                           .preservation = GuestStatePreservation::LiveRegisters,
@@ -594,7 +670,8 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
   std::ranges::sort(facts.entries, {}, &ImageEntryFacts::key);
   std::ranges::sort(selected_keys);
   facts.selection_profile =
-      selection_profile_digest(selected_keys, scope, profile_options_digest(scope, flat_policy));
+      selection_profile_digest(selected_keys, scope, profile_options_digest(scope, flat_policy),
+                               site_selection, workgroups, cells);
   return finalize_image(std::move(artifact), original, programs, error);
 }
 
@@ -610,10 +687,13 @@ Result validate_prepared(std::span<const uint8_t> original, const PreparedArtifa
   }
   const TargetProfile *target = target_profile(artifact.manifest.target);
   const rocjitsu::IsaFamily arch = target->arch;
-  const FailureOr<InputProgram> program = build_input_program(
+  FailureOr<InputProgram> program = build_input_program(
       original, *target, artifact.manifest.entry.name, error, {},
       saved_flat_policy(artifact.manifest.options).value_or(FlatPolicy::Strict));
-  if (program.failed()) {
+  if (program.failed() || apply_selection(program.value(), artifact.manifest.site_selection,
+                                          artifact.manifest.workgroup_selection,
+                                          artifact.manifest.cell_selection, error)
+                              .failed()) {
     return Result::failure();
   }
   // Re-lowering detects inconsistencies/tampering; it cannot establish that
@@ -685,10 +765,12 @@ Result validate_prepared(std::span<const uint8_t> original, const PreparedArtifa
 
 FailureOr<PreparedArtifact> prepare(std::span<const uint8_t> original, const TargetProfile &target,
                                     std::string_view entry, InputError &error,
-                                    FlatPolicy flat_policy) {
-  const FailureOr<InputProgram> program =
+                                    FlatPolicy flat_policy, SiteSelection site_selection,
+                                    WorkgroupSelection workgroups, CellSelection cells) {
+  FailureOr<InputProgram> program =
       build_input_program(original, target, entry, error, {}, flat_policy);
-  if (program.failed()) {
+  if (program.failed() ||
+      apply_selection(program.value(), site_selection, workgroups, cells, error).failed()) {
     return Result::failure();
   }
   if (!util::is_valid_utf8(program.value().kernel.kernel_name)) {
@@ -708,14 +790,15 @@ FailureOr<PreparedImageArtifact> prepare_image(std::span<const uint8_t> original
                                                const TargetProfile &target,
                                                std::span<const std::string_view> entries,
                                                InputError &error, FlatPolicy flat_policy,
-                                               ScopeKind scope) {
-  FailureOr<PreparedImageArtifact> artifact =
-      lower_image(original, target, entries, error, flat_policy, scope);
+                                               ScopeKind scope, SiteSelection site_selection,
+                                               WorkgroupSelection workgroups, CellSelection cells) {
+  FailureOr<PreparedImageArtifact> artifact = lower_image(
+      original, target, entries, error, flat_policy, scope, site_selection, workgroups, cells);
   if (artifact.failed()) {
     return Result::failure();
   }
-  const FailureOr<PreparedImageArtifact> canonical =
-      lower_image(original, target, entries, error, flat_policy, scope);
+  const FailureOr<PreparedImageArtifact> canonical = lower_image(
+      original, target, entries, error, flat_policy, scope, site_selection, workgroups, cells);
   if (canonical.failed()) {
     return Result::failure();
   }

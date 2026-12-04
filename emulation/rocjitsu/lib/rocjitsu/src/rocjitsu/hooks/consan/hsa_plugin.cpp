@@ -954,7 +954,8 @@ private:
     }
     CaptureHeader header;
     header.image = facts;
-    header.execution_conditions = capture_execution_conditions(facts);
+    header.execution_conditions = capture_execution_conditions(
+        application_profile_ ? ExecutionMode::Application : ExecutionMode::Controlled);
     const FailureOr<std::vector<uint8_t>> encoded_facts = encode_image_facts(facts);
     if (encoded_facts.failed()) {
       fail_locked(RuntimeStatus::InvalidFacts, "cannot encode capture facts");
@@ -1186,7 +1187,9 @@ private:
     envelope.arguments.assign(wrapper.begin(),
                               wrapper.begin() + facts.entry.original_kernarg_bytes);
     launch->original = packet.completion_signal;
-    launch->lifecycle = std::make_unique<DispatchLifecycle>(binding->facts, std::move(envelope));
+    launch->lifecycle = std::make_unique<DispatchLifecycle>(
+        binding->facts, std::move(envelope),
+        application_profile_ ? ExecutionMode::Application : ExecutionMode::Controlled);
     if (launch->lifecycle->submitted() != RuntimeStatus::Success) {
       reject_packet_locked(packet, "dispatch ownership initialization failed before submission");
       return false;
@@ -1320,12 +1323,12 @@ private:
         fail_locked(RuntimeStatus::InvalidFacts, "application native packet violates original ABI");
         return;
       }
-      // Trace rows currently use TTMP9 as the global workgroup X identity.
+      // Selected rows can use TTMP9 as the global workgroup X identity.
       // Format 3 supplies a cluster coordinate there for nonunit clusters.
       if (binding->disposition == EntryDisposition::Selected && is_extended &&
           (extended.cluster_size_x != 1 || extended.cluster_size_y != 1 ||
            extended.cluster_size_z != 1)) {
-        reject_packet_locked(packet, "application execution tracing requires unit cluster sizes");
+        reject_packet_locked(packet, "application instrumentation requires unit cluster sizes");
         return;
       }
       launch->module = std::move(owner);
@@ -1336,9 +1339,8 @@ private:
           release_unsubmitted_locked(*unsubmitted);
         };
         std::unique_ptr<Launch, decltype(release)> rollback(launch.get(), release);
-        if (!binding->facts || binding->facts->scope != ScopeKind::ExecutionTrace) {
-          reject_packet_locked(packet,
-                               "application selected dispatch requires execution-trace facts");
+        if (!binding->facts) {
+          reject_packet_locked(packet, "application selected dispatch requires qualified facts");
           return;
         }
         if (!prepare_selected_locked(launch, binding, packet,
@@ -1576,11 +1578,14 @@ private:
       RuntimeStatus observed_status;
       {
         std::lock_guard lock(mutex_);
-        observed_status = launch->lifecycle->observe(true, true, [&] {
-          if (launch->original.handle != 0)
+        std::function<bool()> forward;
+        if (launch->original.handle != 0) {
+          forward = [&] {
             core_.hsa_signal_subtract_screlease_fn(launch->original, 1);
-          return true;
-        });
+            return true;
+          };
+        }
+        observed_status = launch->lifecycle->observe(true, true, forward);
         if (observed_status != RuntimeStatus::Success)
           fail_locked(observed_status, "completion forwarding failed");
         if (launch->original.handle != 0) {
