@@ -31,6 +31,7 @@ add_library(
     conversion/scaled_narrow.cpp
     conversion/wide_scaled_narrow.cpp
     conversion/integer_conversion.cpp
+    conversion/older_cdna.cpp
     conversion/normalized.cpp
     conversion/pack.cpp
     conversion/nibble_pack.cpp
@@ -40,6 +41,7 @@ add_library(
     compare/class.cpp
     compare/constant_compare.cpp
     compare/float_compare.cpp
+    compare/float_compare_gfx950.cpp
     compare/float_compare_gfx1150.cpp
     compare/float_compare_gfx908.cpp
     compare/float_compare_gfx10.cpp
