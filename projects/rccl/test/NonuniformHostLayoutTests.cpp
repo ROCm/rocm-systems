@@ -4,28 +4,28 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// NCCL 71ef2f4 ("init: fix incomplete rank reductions"): initTransportsRank's
-// AllGather1 peer loop used to break as soon as it saw hosts with different
-// rank counts, so every per-peer check after that rank was skipped. Workers
-// fake their host with NCCL_HOSTID and put two ranks on one GPU of one host;
-// init must refuse that layout whether or not the hosts are uniform.
+// NCCL 71ef2f4: ranks fake their host via NCCL_HOSTID and put two on one GPU;
+// init must refuse that even after hosts turn nonuniform.
 
 #include <gtest/gtest.h>
 #include <rccl/rccl.h>
 #include <hip/hip_runtime.h>
 
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "GpuCountProbe.hpp"
 #include "ProcessIsolatedTestRunner.hpp"
+#include "UniqueIdHex.hpp"
 
 namespace RcclUnitTesting {
 namespace {
@@ -42,7 +42,7 @@ struct Rank {
   int dev;
 };
 
-enum { kOk = 0, kFailed = 1, kSkip = 2 };
+enum { kOk = 0, kFailed = 1 };
 
 int runWorker(int rank, int numRanks, int dev, const ncclUniqueId& id, const char* log) {
   alarm(120); // the unchecked layout may hang instead of failing
@@ -63,23 +63,17 @@ int runWorker(int rank, int numRanks, int dev, const ncclUniqueId& id, const cha
 }
 
 int runCoordinator(const std::vector<Rank>& layout) {
-  int numDevices = 0;
-  if (hipGetDeviceCount(&numDevices) != hipSuccess) return kFailed;
-  if (numDevices < 3) return kSkip;
   ncclUniqueId id;
   if (ncclGetUniqueId(&id) != ncclSuccess) return kFailed;
-  std::string uid;
-  char buf[3];
-  for (size_t i = 0; i < sizeof(id); ++i) {
-    snprintf(buf, sizeof(buf), "%02x", reinterpret_cast<unsigned char*>(&id)[i]);
-    uid += buf;
-  }
+  const std::string uid = uniqueIdToHex(id);
   char dir[] = "/tmp/rccl_nuhl_XXXXXX";
   if (mkdtemp(dir) == nullptr) return kFailed;
 
   const int numRanks = static_cast<int>(layout.size());
+  std::vector<pid_t> children(numRanks, -1);
   for (int rank = 0; rank < numRanks; ++rank) {
-    if (fork() != 0) continue;
+    children[rank] = fork();
+    if (children[rank] != 0) continue;
     const std::string log = std::string(dir) + "/rank" + std::to_string(rank) + ".log";
     setenv("NCCL_HOSTID", layout[rank].host, 1);
     setenv("NCCL_DEBUG", "WARN", 1);
@@ -102,19 +96,30 @@ int runCoordinator(const std::vector<Rank>& layout) {
   int rc = kOk;
   for (int i = 0; i < numRanks; ++i) {
     int status = 0;
-    if (wait(&status) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != kOk) rc = kFailed;
+    const pid_t done = wait(&status);
+    for (pid_t& child : children) {
+      if (child == done) child = -1;
+    }
+    if (done > 0 && WIFEXITED(status) && WEXITSTATUS(status) == kOk) continue;
+    // One rank is out; the rest would sit in bootstrap until alarm() fires.
+    rc = kFailed;
+    for (pid_t child : children) {
+      if (child > 0) kill(child, SIGKILL);
+    }
   }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
   return rc;
 }
 
 void runLayout(const std::vector<Rank>& layout) {
+  if (gpuCountViaFreshImage() < 3) GTEST_SKIP() << "needs at least 3 GPUs";
   const pid_t coord = fork();
   if (coord == 0) _exit(runCoordinator(layout));
   ASSERT_GT(coord, 0);
   int status = 0;
   ASSERT_EQ(waitpid(coord, &status, 0), coord);
   ASSERT_TRUE(WIFEXITED(status)) << "coordinator terminated abnormally";
-  if (WEXITSTATUS(status) == kSkip) GTEST_SKIP() << "needs at least 3 GPUs";
   EXPECT_EQ(WEXITSTATUS(status), kOk) << "a rank did not refuse the duplicate GPU; see stderr";
 }
 
@@ -124,12 +129,7 @@ TEST(NonuniformHostLayoutWorker, Run) {
   const char* rankEnv = getenv(kEnvRank);
   if (rankEnv == nullptr) GTEST_SKIP() << "worker entry point, driven by NonuniformHostLayout.*";
   ncclUniqueId id;
-  const std::string uid = getenv(kEnvUid);
-  ASSERT_EQ(uid.size(), sizeof(id) * 2);
-  for (size_t i = 0; i < sizeof(id); ++i) {
-    reinterpret_cast<unsigned char*>(&id)[i] =
-      static_cast<unsigned char>(strtoul(uid.substr(i * 2, 2).c_str(), nullptr, 16));
-  }
+  ASSERT_TRUE(uniqueIdFromHex(getenv(kEnvUid), id));
   ProcessIsolatedTestRunner::exitChild(
     runWorker(atoi(rankEnv), atoi(getenv(kEnvNumRanks)), atoi(getenv(kEnvDev)), id, getenv(kEnvLog)));
 }
