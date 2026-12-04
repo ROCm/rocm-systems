@@ -1131,9 +1131,9 @@ completion_monitor_loop(completion_monitor& mon)
 uint64_t
 wait_for_inflight_drain(completion_monitor& mon, const uint64_t timeout_ns)
 {
-    const auto start        = std::chrono::steady_clock::now();
-    auto       next_warning = start + drain_warn_interval;
-    const auto timeout = std::chrono::steady_clock::now() + std::chrono::nanoseconds{timeout_ns};
+    const auto start           = std::chrono::steady_clock::now();
+    auto       next_warning    = start + drain_warn_interval;
+    const auto timeout         = common::get_wait_deadline(timeout_ns);
     const auto timeout_enabled = timeout_ns > 0;
 
     while(mon.inflight.load(std::memory_order_acquire) > 0)

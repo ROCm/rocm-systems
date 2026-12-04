@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "lib/common/utility.hpp"
 #include "lib/rocprofiler-sdk/counters/sample_processing.hpp"
 #include "lib/rocprofiler-sdk/internal_threading.hpp"
 
@@ -97,9 +98,8 @@ public:
         auto         lk              = std::unique_lock{mut};
         const size_t target          = write_ptr.load(std::memory_order_acquire);
         const auto   timeout_enabled = timeout_ns > 0;
-        const auto   timeout =
-            std::chrono::steady_clock::now() + std::chrono::nanoseconds{timeout_ns};
-        const auto predicate = [&] {
+        const auto   timeout         = common::get_wait_deadline(timeout_ns);
+        const auto   predicate       = [&] {
             return consumed_ptr.load(std::memory_order_acquire) >= target ||
                    !valid.load(std::memory_order_acquire);
         };

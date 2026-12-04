@@ -228,10 +228,9 @@ rocprofiler_synchronize_context(const rocprofiler_context_id_t                  
        !rocprofiler::context::get_registered_context(context))
         return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
 
-    // A struct larger than this build knows about describes fields it cannot write.
-    if(options != nullptr && options->size > sizeof(rocprofiler_synchronize_context_options_t))
+    if(options != nullptr && options->size != sizeof(rocprofiler_synchronize_context_options_t))
         return ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI;
-    if(result != nullptr && result->size > sizeof(rocprofiler_synchronize_context_result_t))
+    if(result != nullptr && result->size != sizeof(rocprofiler_synchronize_context_result_t))
         return ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI;
 
     // Cleared up front so the runtime-written fields are readable on every status returned

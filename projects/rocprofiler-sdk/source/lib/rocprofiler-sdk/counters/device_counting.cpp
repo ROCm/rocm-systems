@@ -244,7 +244,7 @@ wait_for_sample_handler(rocprofiler::counters::agent_callback_data& callback_dat
                         const uint64_t                              timeout_ns = 0)
 {
     const auto timeout_enabled = timeout_ns > 0;
-    const auto timeout = std::chrono::steady_clock::now() + std::chrono::nanoseconds{timeout_ns};
+    const auto timeout         = common::get_wait_deadline(timeout_ns);
     while(callback_data.sample_in_flight.load(std::memory_order_acquire))
     {
         if(timeout_enabled && std::chrono::steady_clock::now() > timeout)

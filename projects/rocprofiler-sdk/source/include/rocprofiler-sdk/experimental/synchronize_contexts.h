@@ -50,7 +50,7 @@ typedef enum rocprofiler_synchronize_context_flags_t
  */
 typedef struct rocprofiler_synchronize_context_options_t
 {
-    uint64_t size;   ///< must be set by user
+    uint64_t size;   ///< must be set by user to sizeof(this struct)
     uint64_t flags;  ///< bitset of rocprofiler_synchronize_context_flags_t
     /// Bounds each wait the call makes, not the call as a whole, so the total may exceed it.
     /// Zero leaves each wait to its own internal budget, which for some is finite, so it is not
@@ -63,7 +63,7 @@ typedef struct rocprofiler_synchronize_context_options_t
  */
 typedef struct rocprofiler_synchronize_context_result_t
 {
-    uint64_t size;                 ///< must be set by user
+    uint64_t size;                 ///< must be set by user to sizeof(this struct)
     uint64_t num_records;          ///< estimated number of records outstanding before call
     uint64_t num_timeout_records;  ///< estimated number of records remaining after timeout
 } rocprofiler_synchronize_context_result_t;
@@ -100,7 +100,8 @@ typedef struct rocprofiler_synchronize_context_result_t
  * @param [out] result Filled with the outcome of the synchronization attempt. May be NULL unless
  * ::ROCPROFILER_SYNCHRONIZE_CONTEXT_NOHANG is set. Its counts are zeroed before any work is
  * done, so they are readable on every status except
- * ::ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND, which returns before touching it.
+ * ::ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND and
+ * ::ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI, which both return before touching it.
  * @return ::rocprofiler_status_t
  * @retval ::ROCPROFILER_STATUS_SUCCESS Record writing is caught up for the covered kinds, or
  * nothing was waited for because ::ROCPROFILER_SYNCHRONIZE_CONTEXT_NOHANG was set or
@@ -108,8 +109,9 @@ typedef struct rocprofiler_synchronize_context_result_t
  * @retval ::ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND @p context does not exist
  * @retval ::ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT @p result is NULL while
  * ::ROCPROFILER_SYNCHRONIZE_CONTEXT_NOHANG is set, which would leave nothing to return
- * @retval ::ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI The @c size of @p options or @p result is
- * larger than the struct this build of rocprofiler-sdk knows how to write
+ * @retval ::ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI The @c size of @p options or @p result does
+ * not equal the size of that struct in this build of rocprofiler-sdk, so its layout cannot be
+ * read or written safely
  * @retval ::ROCPROFILER_STATUS_ERROR_TIMEOUT The operation timed out before all records were
  * written. Nothing was discarded, @p result reports the estimated shortfall, and the call may be
  * retried.
