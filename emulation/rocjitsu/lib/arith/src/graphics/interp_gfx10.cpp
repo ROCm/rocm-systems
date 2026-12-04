@@ -24,7 +24,7 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
                 const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   bool loose = false;
   if constexpr (Qualified) {
-    flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+    flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
     if (int error = validate_semantics(flags)) {
       return error;
     }

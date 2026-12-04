@@ -39,7 +39,7 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodWithIeeeClear) {
                {RJ_ARITH_ALU_OMOD_HALF, {0x7e000000, 0x3f000000, 0, 0x3eaaaaaa}}};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (uint32_t m : {0xf0u, 0x00u, 0xffu, 0x50u, 0xa0u}) {
         for (const auto &sample : cases) {
           for (bool wide : {false, true}) {
@@ -79,7 +79,7 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodIgnoredWithIeeeSet) {
   const uint32_t expected[] = {0x7e800000, 0x3f800000, 0x80000000, 0x3f2aaaaa};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (uint32_t m : {0xf0u, 0x00u, 0xffu, 0x50u, 0xa0u}) {
         for (uint64_t omod : {uint64_t(RJ_ARITH_ALU_OMOD_2), uint64_t(RJ_ARITH_ALU_OMOD_4),
                               uint64_t(RJ_ARITH_ALU_OMOD_HALF)}) {

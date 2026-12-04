@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/prepared_canonical_writeback.h"
+#include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
 #include "rocjitsu/vm/amdgpu/translated_local_cache_policy.h"
 #include "util/except.h"
 #include "util/log.h"
@@ -50,8 +51,7 @@ util::Result L2Cache::set_coherence_domain(std::shared_ptr<DeviceCacheCoherence>
   coherence_->unregister_l2_cache(this);
   {
     std::unique_lock maintenance_lock(maintenance_mutex_);
-    cache_.invalidate_all();
-    clear_all_dirty_bytes();
+    discard_all_lines_locked();
   }
   coherence_ = std::move(coherence);
   coherence_epoch_ = coherence_->current_epoch();
@@ -117,9 +117,14 @@ void L2Cache::synchronize_epoch_locked() {
   if (coherence_epoch_ == current_epoch) {
     return;
   }
-  cache_.invalidate_all();
-  clear_all_dirty_bytes();
+  discard_all_lines_locked();
   coherence_epoch_ = current_epoch;
+}
+
+void L2Cache::discard_all_lines_locked() {
+  cache_.invalidate_all();
+  may_have_shared_lines_.store(false, std::memory_order_relaxed);
+  clear_all_dirty_bytes();
 }
 
 void L2Cache::mark_dirty_bytes(uint64_t line_addr, uint32_t offset, uint32_t size, uint32_t vmid) {
@@ -1053,7 +1058,7 @@ bool L2Cache::try_read_scalar_ram(uint64_t addr, uint32_t *dst, uint32_t num_dwo
       return false;
     }
     auto maintenance_lock = acquire_cache_access();
-    std::lock_guard set_lock(set_mutex(addr));
+    std::shared_lock set_lock(set_mutex(addr));
     // Resident lines retain the existing flush/fault path. A miss neither
     // updates replacement state nor publishes or invalidates cached bytes.
     if (cache_.peek(addr, vmid)) {
@@ -1068,6 +1073,44 @@ bool L2Cache::try_read_scalar_ram(uint64_t addr, uint32_t *dst, uint32_t num_dwo
     }
     return copied;
   });
+}
+
+std::pair<uint32_t, VmAccessOutcome>
+L2Cache::read_local_uc_words(uint64_t addr, std::span<uint32_t> dst, uint32_t vmid,
+                             RequestMtypeResolver &mtypes, uint64_t generation) {
+  if (!backing_memory_ || !gpu_vm_ || vmid == 0 || (addr & 3) || dst.empty() ||
+      dst.size() > (LINE_SIZE - CacheStore::line_offset(addr)) / sizeof(uint32_t)) {
+    return {0, VmAccessOutcome::Complete};
+  }
+  const VmLocalGrantView *grant = mtypes.local_grant(addr, dst.size_bytes());
+  if (!grant || grant->generation() != generation ||
+      grant->identity() != current_cache_identity(vmid)) {
+    return {0, VmAccessOutcome::Complete};
+  }
+  auto maintenance_lock = acquire_cache_access();
+  std::shared_lock set_lock(set_mutex(addr));
+  if (cache_.peek(addr, vmid)) {
+    return {0, VmAccessOutcome::Complete};
+  }
+  uint32_t i = 0;
+  for (; i < dst.size(); ++i) {
+    const uint64_t ea = addr + i * sizeof(uint32_t);
+    if ((i != 0 && mtypes.at(ea) != Mtype::UC) || !grant->covers(ea, sizeof(uint32_t))) {
+      break;
+    }
+    // The grant admits every subspan. Keep the original guarded VM read,
+    // including its fault reporting and transaction boundaries.
+    uint32_t word{};
+    statistics_.request(sizeof(word));
+    statistics_.bypass();
+    diagnostics(ea).backing_reads.fetch_add(1, std::memory_order_relaxed);
+    const auto outcome = mtypes.access()->read(ea, std::as_writable_bytes(std::span(&word, 1)));
+    if (outcome != VmAccessOutcome::Complete) {
+      return {i + 1, outcome};
+    }
+    dst[i] = word;
+  }
+  return {i, VmAccessOutcome::Complete};
 }
 
 bool L2Cache::copy_resident_line(uint64_t addr, std::span<uint8_t> dst, uint32_t vmid) {
@@ -1108,13 +1151,26 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
       }
 
       statistics_.bypass();
-      std::lock_guard set_lock(set_mutex(ea));
-      const VmAccessOutcome flush_outcome = flush_line_locked(ea, vmid);
-      if (flush_outcome != VmAccessOutcome::Complete) {
-        return flush_outcome;
-      }
-      const VmAccessOutcome read_outcome =
-          send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid);
+      const VmAccessOutcome read_outcome = [&] {
+        auto &mutex = set_mutex(ea);
+        if (backing_memory_) {
+          // Waves frequently read the same uncached kernel arguments. A miss
+          // does not update replacement state. Exclude writers and line fills
+          // through the backing read, but let other misses proceed.
+          std::shared_lock read_lock(mutex);
+          if (!cache_.peek(ea, vmid)) {
+            return send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid);
+          }
+        }
+        // A resident line needs exclusive access. Look it up again after
+        // switching locks because the previous tag may have been replaced.
+        std::lock_guard set_lock(mutex);
+        const VmAccessOutcome flushed = flush_line_locked(ea, vmid);
+        if (flushed != VmAccessOutcome::Complete) {
+          return flushed;
+        }
+        return send_backing(ea, dst + copied, chunk, simdojo::MessageOp::READ, vmid);
+      }();
       if (read_outcome != VmAccessOutcome::Complete) {
         return read_outcome;
       }
@@ -1200,7 +1256,9 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
       std::memcpy(dst + copied, line.data + line_offset, chunk);
     }
     if (mtype == Mtype::CC) {
+      // A coherent read leaves a clean coherent copy.
       line.tag->coherence = simdojo::CoherenceState::SHARED;
+      may_have_shared_lines_.store(true, std::memory_order_relaxed);
     }
     copied += chunk;
   }
@@ -1263,6 +1321,8 @@ bool L2Cache::try_write_private_dwords(std::span<const VmRamDwordStore> stores,
         cache_.lookup(store.address, &tag, vmid);
         cache_.write_line(store.address, store.source, CacheStore::line_offset(store.address),
                           sizeof(uint32_t), vmid);
+        if (mtype == Mtype::CC)
+          may_have_shared_lines_.store(true, std::memory_order_relaxed);
         tag->coherence = mtype == Mtype::CC ? simdojo::CoherenceState::SHARED
                                             : simdojo::CoherenceState::EXCLUSIVE;
       }
@@ -1390,6 +1450,8 @@ VmAccessOutcome L2Cache::write_impl(uint64_t addr, const uint8_t *src, uint32_t 
     // in L2 as dirty lines and never reach the host-visible pages, causing
     // stale reads on D2H copy.
     line.tag->dirty = clear_dirty_bytes(CacheStore::line_address(ea), line_offset, chunk, vmid);
+    if (!line.tag->dirty && mtype == Mtype::CC)
+      may_have_shared_lines_.store(true, std::memory_order_relaxed);
     line.tag->coherence = line.tag->dirty
                               ? simdojo::CoherenceState::MODIFIED
                               : (mtype == Mtype::CC ? simdojo::CoherenceState::SHARED
@@ -1494,6 +1556,8 @@ VmAccessOutcome L2Cache::writeback_line(uint64_t line_addr, const uint8_t *data,
     }
     CacheStore::write_line(line, data + dirty_offset, dirty_offset, dirty_size);
     line.tag->dirty = clear_dirty_bytes(line_addr, dirty_offset, dirty_size, vmid);
+    if (!line.tag->dirty)
+      may_have_shared_lines_.store(true, std::memory_order_relaxed);
     line.tag->coherence =
         line.tag->dirty ? simdojo::CoherenceState::MODIFIED : simdojo::CoherenceState::SHARED;
   } else {
@@ -1535,6 +1599,13 @@ VmAccessOutcome L2Cache::flush_line(uint64_t addr, uint32_t vmid) {
   return flush_line_locked(addr, vmid);
 }
 
+VmAccessOutcome L2Cache::invalidate_for_scope(bool system_scope) {
+  // Device scope reaches L2 only when CUs do not all share this one.
+  if (!system_scope && !coherence_->has_multiple_l2_caches())
+    return VmAccessOutcome::Complete;
+  return flush_all(0);
+}
+
 VmAccessOutcome L2Cache::invalidate_buffer_scope(bool system_scope) {
   // Consult the device before taking an L2 lock, matching the lock order used
   // by device-wide atomics. Only the issuing XCD's L2 performs the invalidation.
@@ -1549,6 +1620,11 @@ VmAccessOutcome L2Cache::invalidate_buffer_scope(bool system_scope) {
   if (outcome != VmAccessOutcome::Complete) {
     return outcome;
   }
+  if (!may_have_shared_lines_.load(std::memory_order_relaxed) &&
+      !has_dirty_lines_.load(std::memory_order_relaxed)) {
+    cache_.invalidate_all();
+    return VmAccessOutcome::Complete;
+  }
   cache_.invalidate_clean_if([](const simdojo::CacheTag &tag) {
     return tag.coherence != simdojo::CoherenceState::SHARED;
   });
@@ -1562,8 +1638,7 @@ VmAccessOutcome L2Cache::flush_all(uint32_t vmid) {
   if (outcome != VmAccessOutcome::Complete) {
     return outcome;
   }
-  cache_.invalidate_all();
-  clear_all_dirty_bytes();
+  discard_all_lines_locked();
   return VmAccessOutcome::Complete;
 }
 

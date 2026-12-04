@@ -54,12 +54,12 @@ struct FlatSitePolicy {
 [[nodiscard]] Result qualify_lds_race_block(const BasicBlock &block, InputError &error);
 
 /// @brief Qualify original workgroup barrier groups and populate program.barriers.
-/// @details Require an original LDS drain immediately before signal and a matching
+/// @details Require no outstanding original LDS at the signal and a matching
 /// wait in the same block, with no intervening memory or synchronization. Acyclic
 /// groups must dominate exits; the qualified single-block loop uses repeated epochs.
 [[nodiscard]] Result qualify_lds_race_barrier(InputProgram &program,
                                               std::span<BasicBlock *const> blocks,
-                                              InputError &error);
+                                              const LocalHelper &call, InputError &error);
 
 /// @brief Order the reachable CFG, deferring conditional self-edges to barrier qualification.
 /// @details Reject all other cycles. The input collector uses this order to preserve

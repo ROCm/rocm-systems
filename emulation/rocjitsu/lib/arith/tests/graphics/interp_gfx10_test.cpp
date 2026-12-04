@@ -207,11 +207,11 @@ TEST(Gfx10Interpolation, Arithmetic) {
           std::fill_n(output, 32, 0xdeadbeef);
           int expected = RJ_ARITH_SUCCESS;
           if (qualified[op]) {
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               expected = RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
             }
-          } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+          } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             expected = RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
           ASSERT_EQ(calls[op](flags, 0xaaaaaaaa, 0, &ref, &ap, &bp, &cp), expected);
@@ -386,8 +386,8 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
         }
         // Mode 3 must be rejected without touching D.
         std::fill_n(d, 64, 0x13579bdfu);
-        EXPECT_EQ(call64(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | tc.fp_flags, mask64,
-                         tc.mode, &dp, &ap, &bp, &cp),
+        EXPECT_EQ(call64(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | tc.fp_flags,
+                         mask64, tc.mode, &dp, &ap, &bp, &cp),
                   RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         EXPECT_EQ(d[0], 0x13579bdfu);
       }
@@ -403,7 +403,7 @@ TEST(Gfx10Interpolation, MovIgnoresOutputModifiersIncludingLoose) {
   const uint32_t *ap = a, *bp = b, *cp = c;
   uint32_t *dp = d;
   for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+                             RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (uint64_t modifiers : {uint64_t(RJ_ARITH_ALU_CLAMP), uint64_t(RJ_ARITH_ALU_OMOD_2),
                                  uint64_t(RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_2)}) {
@@ -445,8 +445,9 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
         for (int lane = 0; lane < 64; ++lane) {
           EXPECT_EQ(d[lane], mov_words[lane & 3]);
         }
-        EXPECT_EQ(rj_arith_v_interp_mov_f32_w32_gfx10(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL,
-                                                      ~0U, mode, &dp, &ap, &bp, &cp),
+        EXPECT_EQ(rj_arith_v_interp_mov_f32_w32_gfx10(
+                      cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~0U, mode, &dp, &ap,
+                      &bp, &cp),
                   RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       }
 

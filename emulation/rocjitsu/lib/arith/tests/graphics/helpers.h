@@ -135,11 +135,10 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
           int error = invoke(cpu | semantics | guest, exec_mask, mode, actual.v + d, actual.v,
                              actual.v + 1, actual.v + 2, &status);
           int expected_error = RJ_ARITH_SUCCESS;
-          if (lighting && loose_only &&
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+          if (lighting && loose_only && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             expected_error = RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
-          if (lighting && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (lighting && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             expected_error = RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
           }
           ASSERT_EQ(error, expected_error);

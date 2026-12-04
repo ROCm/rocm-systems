@@ -230,7 +230,9 @@ context and gap counts still count individual executed instructions. Waits,
 barriers (including split-barrier signals and LDS barrier arrivals), GWS
 operations, and control-flow instructions are always shown individually.
 
-The plugin writes a summary when it is destroyed during VM teardown. It counts
+The installed plugin writes a summary at destruction during VM teardown or
+plugin-group replacement. The loader discards simulation output from rejected
+candidates. The summary counts
 emitted reports and observations suppressed by the existing PC-based
 deduplication, not affected lanes or independent bugs. A successful application
 exit can occur without that teardown, so complete race reports can appear

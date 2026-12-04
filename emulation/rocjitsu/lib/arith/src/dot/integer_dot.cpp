@@ -79,8 +79,7 @@ template <int Bits, bool Unsigned, bool FixedSigned, bool Accumulate, bool Ignor
           typename Mask>
 int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   const uint32_t known =
       Accumulate
           ? 0

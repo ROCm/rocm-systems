@@ -98,8 +98,7 @@ int run32(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *cons
                                                 trapsts, write_mask);
                        });
   }
-  const uint64_t numeric_flags =
-      resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  const uint64_t numeric_flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
     const int error = numeric<Multiply, 32>(numeric_flags, exec_mask, modifiers, d, a, b);
     if (!error) {
@@ -138,8 +137,7 @@ int run32(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *cons
 template <bool Multiply>
 int run64(uint64_t flags, uint64_t exec_mask, uint64_t modifiers, uint32_t *const *d,
           const uint32_t *const *a, const uint32_t *const *b, uint32_t *trapsts) {
-  const uint64_t numeric_flags =
-      resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  const uint64_t numeric_flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
     return numeric<Multiply, 64>(numeric_flags, exec_mask, modifiers, d, a, b);
   }
