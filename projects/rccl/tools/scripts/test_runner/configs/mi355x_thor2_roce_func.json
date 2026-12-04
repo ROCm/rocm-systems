@@ -1638,6 +1638,36 @@
         }
       ]
     },
+    "allreduce_bias_simple_tail": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTests",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "env_variables": {
+        "UT_MIN_GPUS": "8",
+        "UT_MAX_GPUS": "8"
+      },
+      "tests": [
+        {
+          "name": "AllReduce.BiasSimpleTail_Float32",
+          "description": "Check float32 AllReduce bias through full Simple chunks and a three-element tail.",
+          "test_filter": "AllReduce.BiasSimpleTail_Float32"
+        },
+        {
+          "name": "AllReduce.BiasSimpleTail_Int8",
+          "description": "Check int8 AllReduce bias through full Simple chunks and a three-byte tail.",
+          "test_filter": "AllReduce.BiasSimpleTail_Int8"
+        },
+        {
+          "name": "AllReduce.BiasSimpleTail_Float64",
+          "description": "Check float64 AllReduce bias through full Simple chunks and a three-element tail.",
+          "test_filter": "AllReduce.BiasSimpleTail_Float64"
+        }
+      ]
+    },
     "unit_tests_standard": {
       "is_gtest": true,
       "binary": "rccl-UnitTests",
@@ -4663,6 +4693,12 @@
       "name": "Unit Tests - Fixtures (Debug)",
       "description": "Non-MPI unit tests accessing internal symbols (Debug only)",
       "config": "unit_tests_fixtures_debug",
+      "enabled": true
+    },
+    {
+      "name": "AllReduce Bias - Simple Tail",
+      "description": "Validate Simple-protocol bias and tail data on eight gfx950 GPUs, one process per GPU.",
+      "config": "allreduce_bias_simple_tail",
       "enabled": true
     },
     {
