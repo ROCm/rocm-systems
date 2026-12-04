@@ -216,13 +216,37 @@ inline void EnablePeerAccess(const std::vector<std::pair<int, int>>& peer_pairs)
   }
 }
 
+// Disable peer access from the first device of each pair to the second. Tolerates pairs whose peer
+// access is not enabled, and clears the sticky last error that such a pair sets.
 inline void DisablePeerAccess(const std::vector<std::pair<int, int>>& peer_pairs) {
   for (const auto& [src_device, dst_device] : peer_pairs) {
     HIP_CHECK(hipSetDevice(src_device));
-    HIP_CHECK(hipDeviceDisablePeerAccess(dst_device));
+    hipError_t peer_status = hipDeviceDisablePeerAccess(dst_device);
+    if (peer_status == hipErrorPeerAccessNotEnabled) {
+      static_cast<void>(hipGetLastError());
+    } else {
+      HIP_CHECK(peer_status);
+    }
   }
 }
 
+// Disable peer access between each pair of devices, so that a peer copy succeeds only through the
+// runtime, as CUDA requires. Skips pairs without a peer link, because their peer access cannot be
+// enabled and hipDeviceDisablePeerAccess rejects them with hipErrorInvalidDevice.
+inline void DisableAllPeerAccess() {
+  const int device_count = HipTest::getDeviceCount();
+  std::vector<std::pair<int, int>> peer_pairs;
+  for (int src_device = 0; src_device < device_count; ++src_device) {
+    for (int dst_device = 0; dst_device < device_count; ++dst_device) {
+      int can_access_peer = 0;
+      HIP_CHECK(hipDeviceCanAccessPeer(&can_access_peer, src_device, dst_device));
+      if (can_access_peer != 0) {
+        peer_pairs.emplace_back(src_device, dst_device);
+      }
+    }
+  }
+  DisablePeerAccess(peer_pairs);
+}
 // Every ExtOp flag rides the SDMA batch path, which carries transfers between device memory and
 // pinned host memory and device-to-device copies, same-device or peer. Pageable memory and
 // host-to-host pairings are rejected before the architecture is consulted.

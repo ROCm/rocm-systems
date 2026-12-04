@@ -12,6 +12,8 @@
 
 #include <cstring>
 
+#include "memcpyBatchAsync_common.hh"
+
 HIP_TEST_CASE(Unit_hipMemcpyAsync_Positive_Basic) {
   using namespace std::placeholders;
   const auto stream_type = isQuickLevel()
@@ -213,4 +215,36 @@ HIP_TEST_CASE(Unit_hipMemcpyAsync_Regression_PageableStaging_ConsecutiveSmallCop
       REQUIRE(readback.ptr()[byte] == expected.ptr()[byte]);
     }
   }
+}
+
+/**
+ * With peer access disabled between all devices, a copy with hipMemcpyDefault from device 0 to
+ * device 1, on a stream of device 0, device 1, or a third device.
+ */
+HIP_TEST_CASE(Unit_hipMemcpyAsync_P2P_NoPeerAccess_Copy) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  constexpr int kSrcDevice = 0;
+  constexpr int kDstDevice = 1;
+  constexpr int kThirdDevice = 2;
+  const int stream_device = GENERATE_COPY(kSrcDevice, kDstDevice, kThirdDevice);
+  if (stream_device >= HipTest::getDeviceCount()) {
+    return;
+  }
+  const size_t size_in_bytes = GENERATE(as<size_t>{}, 63, kBackToBackCopySize);
+  CAPTURE(stream_device, size_in_bytes);
+
+  DisableAllPeerAccess();
+  IndirectCopyBuffers buffers = makeIndirectCopyBuffers(
+      1, size_in_bytes, LinearAllocs::hipMalloc, LinearAllocs::hipMalloc, kSrcDevice, kDstDevice);
+
+  HIP_CHECK(hipSetDevice(stream_device));
+  StreamGuard stream_guard(Streams::created);
+  HIP_CHECK(hipMemcpyAsync(buffers.dst_ptrs[0], buffers.src_ptrs[0], size_in_bytes,
+                           hipMemcpyDefault, stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  HIP_CHECK(hipSetDevice(kDstDevice));
+  requireBufferEquals(buffers.dst_ptrs[0], buffers.initial_values[0], LinearAllocs::hipMalloc);
 }

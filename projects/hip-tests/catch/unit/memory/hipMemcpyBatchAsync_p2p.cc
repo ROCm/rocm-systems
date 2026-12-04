@@ -466,4 +466,44 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_P2P_Allgather_BackToBack_AllDevices) {
   }
   RunAllgatherBackToBack(std::numeric_limits<size_t>::max(), GENERATE(false, true));
 }
+
+/**
+ * With peer access disabled between all devices, a batch of copies from device 0 to device 1, on a
+ * stream of device 0, device 1, or a third device.
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_P2P_NoPeerAccess_Copy) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  constexpr int kSrcDevice = 0;
+  constexpr int kDstDevice = 1;
+  constexpr int kThirdDevice = 2;
+  const int stream_device = GENERATE_COPY(kSrcDevice, kDstDevice, kThirdDevice);
+  if (stream_device >= HipTest::getDeviceCount()) {
+    return;
+  }
+  constexpr size_t kCount = 3;
+  const size_t size_in_bytes = GENERATE(as<size_t>{}, 63, 4096, kBackToBackCopySize);
+  CAPTURE(stream_device, size_in_bytes);
+
+  DisableAllPeerAccess();
+  IndirectCopyBuffers buffers = makeIndirectCopyBuffers(
+      kCount, size_in_bytes, LinearAllocs::hipMalloc, LinearAllocs::hipMalloc, kSrcDevice,
+      kDstDevice);
+
+  HIP_CHECK(hipSetDevice(stream_device));
+  StreamGuard stream_guard(Streams::created);
+  std::vector<size_t> sizes(kCount, size_in_bytes);
+  hipMemcpyAttributes attr{hipMemcpySrcAccessOrderStream, {}, {}, hipMemcpyFlagDefault};
+  size_t attrs_idxs[1] = {0};
+  size_t fail_index = 0;
+  HIP_CHECK(hipMemcpyBatchAsync(buffers.dst_ptrs.data(), buffers.src_ptrs.data(), sizes.data(),
+                                kCount, &attr, attrs_idxs, 1, &fail_index, stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  HIP_CHECK(hipSetDevice(kDstDevice));
+  for (size_t i = 0; i < kCount; ++i) {
+    requireBufferEquals(buffers.dst_ptrs[i], buffers.initial_values[i], LinearAllocs::hipMalloc);
+  }
+}
 #endif
