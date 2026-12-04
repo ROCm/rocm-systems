@@ -1694,6 +1694,20 @@ threshold table introduced for gfx1250.
       - | ``1``: DDA allowed, subject to the per-collective thresholds (default).
         | ``0``: Disable DDA for all collectives.
 
+    * - | ``RCCL_DDA_IPC_LAZY_INIT``
+        | Controls when the DDA IPC resources (a 256 MiB scratch buffer per GPU,
+          its peer table and the IPC GPU barrier) are set up on a single-node,
+          8-rank communicator on gfx942 or gfx950. With deferred setup, a
+          communicator that never runs a collective DDA IPC or the copy-engine
+          scratch path can serve does not reserve the scratch. The setup is
+          collective: it runs only when every rank is ready, and not while any
+          rank is capturing a graph. Until it has run, a call during capture or
+          inside ``ncclGroupStart``/``ncclGroupEnd`` takes another algorithm. This holds
+          with ``RCCL_DDA_ENABLE=0`` as well, because the copy-engine scratch
+          collectives use the same buffer.
+      - | ``1``: Set up on the first collective that can use DDA IPC (default).
+        | ``0``: Set up during communicator init.
+
     * - | ``RCCL_DDA_THRESHOLD``
         | Upper bound in bytes for the DDA VMM/Simple tier per collective.
           Messages above this size exit DDA and fall through to Ring, CE, or the
