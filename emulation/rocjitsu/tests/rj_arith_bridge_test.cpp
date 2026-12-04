@@ -126,6 +126,7 @@
 #include <gtest/gtest.h>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include <vector>
 
@@ -20728,8 +20729,8 @@ TEST(ArithBridgeTest, Gfx942SmfmacFp16OvflSanitizesExactAndLeavesApproximateUnch
 
 TEST(ArithBridgeTest, Gfx950SingleBatchF16MfmaIgnoresBlgp) {
   // MI355X D[0][0] with A and B lane groups weighted 1, 2, 4, 8.
-  for (const auto [opcode, expected] : {std::pair{cdna4::kVMfmaF3216x16x16F16Vop3pMfma, 340.0f},
-                                        std::pair{cdna4::kVMfmaF3232x32x8F16Vop3pMfma, 68.0f}}) {
+  for (const auto &[opcode, expected] : {std::pair{cdna4::kVMfmaF3216x16x16F16Vop3pMfma, 340.0f},
+                                         std::pair{cdna4::kVMfmaF3232x32x8F16Vop3pMfma, 68.0f}}) {
     SCOPED_TRACE(opcode);
     BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {ArithmeticSemantics::Loose}, 32);
     ASSERT_NE(fixture.wave, nullptr);
