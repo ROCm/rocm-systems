@@ -7520,7 +7520,7 @@ TEST_F(InitMicrotest, CommDestroy_ValidComm_SetsDestroyFlagAndLaunchesReclaim) {
   rec.Release();
 }
 
-TEST_F(InitMicrotest, CommDestroy_DoesNotWaitForRasDiagnosticsOnTheCallerThread) {
+TEST_F(InitMicrotest, CommDestroy_LeavesTheRasDiagnosticsWaitToTheReclaimJob) {
   Teardown_LifecycleComm c;
   c.get()->config.blocking = 0;
   Teardown_LaunchRecord rec;

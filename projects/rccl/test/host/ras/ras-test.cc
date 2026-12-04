@@ -316,10 +316,12 @@ struct DiagInitComm {
   std::unique_ptr<ncclComm> owner = std::make_unique<ncclComm>();
   ncclComm& comm = *owner;
   ncclPeerInfo peerInfo[2]{};
+  uint32_t abortFlag = 0;
   rasCommId id{};
 
   explicit DiagInitComm(uint64_t commHash) {
     comm.commHash = commHash;
+    comm.abortFlag = &abortFlag;
     comm.peerInfo = peerInfo;
     peerInfo[0].hostHash = 0x88;
     peerInfo[0].pidHash = 0x77;
@@ -376,6 +378,24 @@ TEST_F(RasMicrotest, DiagInitCollectedReleasesAWaitingTeardown) {
   ncclRasCommWaitDiagnostics(&c.comm);
   const auto waited = std::chrono::steady_clock::now() - start;
   rasThreadStandIn.join();
+  EXPECT_LT(waited, std::chrono::seconds(30));
+  EXPECT_TRUE(rasDiagInitWaits.empty());
+}
+
+TEST_F(RasMicrotest, DiagInitAbortReleasesAWaitingTeardown) {
+  rasInitialized = true;
+  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return INT64_C(60) * CLOCK_UNITS_PER_SEC; };
+  DiagInitComm c(0x99);
+  ncclRasCommExpectDiagnostics(&c.comm);
+  std::thread aborter([&c] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    COMPILER_ATOMIC_STORE(&c.abortFlag, 1u, std::memory_order_release);
+  });
+  const auto start = std::chrono::steady_clock::now();
+  ncclRasCommWaitDiagnostics(&c.comm);
+  const auto waited = std::chrono::steady_clock::now() - start;
+  aborter.join();
+  EXPECT_GE(waited, std::chrono::milliseconds(100));
   EXPECT_LT(waited, std::chrono::seconds(30));
   EXPECT_TRUE(rasDiagInitWaits.empty());
 }

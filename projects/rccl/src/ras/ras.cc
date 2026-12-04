@@ -260,12 +260,19 @@ void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
   if (!rasDiagInitWaiting(comm)) return;
   INFO(NCCL_RAS, "RAS waiting for the init-time diagnostics of comm 0x%lx before tearing it down",
        (unsigned long)comm->commHash);
-  if (!rasDiagInitCond.wait_for(lock, std::chrono::nanoseconds(RAS_COLLECTIVE_LEG_TIMEOUT),
-                                [comm] { return !rasDiagInitWaiting(comm); })) {
-    INFO(NCCL_RAS, "RAS init-time diagnostics did not reach comm 0x%lx in time; tearing it down",
-         (unsigned long)comm->commHash);
-    lock.unlock();
-    rasDiagInitForget(comm);
+  // ncclCommAbort can be called while a nonblocking finalize waits here, and it only raises the abort flag, so poll it.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(RAS_COLLECTIVE_LEG_TIMEOUT);
+  while (rasDiagInitWaiting(comm)) {
+    const bool aborted = comm->abortFlag && COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire);
+    const auto now = std::chrono::steady_clock::now();
+    if (aborted || now >= deadline) {
+      INFO(NCCL_RAS, "RAS init-time diagnostics did not reach comm 0x%lx %s; tearing it down",
+           (unsigned long)comm->commHash, aborted ? "before it was aborted" : "in time");
+      lock.unlock();
+      rasDiagInitForget(comm);
+      return;
+    }
+    rasDiagInitCond.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(RAS_DIAG_INIT_ABORT_POLL_MS)));
   }
 }
 

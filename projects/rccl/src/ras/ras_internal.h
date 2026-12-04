@@ -17,6 +17,8 @@
 #define RAS_COLLECTIVE_EXTRA_TIMEOUT_SEC RAS_COLLECTIVE_LEG_TIMEOUT_SEC
 // [RCCL] Number of recently collected init-time diagnostics requests remembered by each process.
 #define RAS_DIAG_INIT_DONE_HISTORY 64
+// [RCCL] How often a teardown waiting for init-time diagnostics checks whether the communicator was aborted.
+#define RAS_DIAG_INIT_ABORT_POLL_MS 50
 
 // End of the client section; everything below is meant for the NCCL threads only.
 #ifndef NCCL_RAS_CLIENT
