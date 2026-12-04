@@ -679,8 +679,10 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
         else ''
     )
     full_sources = mnemonic in BYTE_SHIFT_NAMES
-    rdna2_native = is_vop3 and arch == 'rdna2' and ctx.uses_vop3_half_selectors
-    # Share the decoder's instruction-level policy: native gfx1030 binaries
+    gfx10_native = (
+        is_vop3 and arch in ('rdna1', 'rdna2') and ctx.uses_vop3_half_selectors
+    )
+    # Share the decoder's instruction-level policy: native GFX10 binaries
     # and ternaries select halves, while promoted VOP1/2 forms do not.
     if full_sources:
         lines += [
@@ -690,7 +692,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     elif is_vop3 and (
         ctx.profile.uses_true16_vop3_opsel
         or mnemonic in ('V_MAD_U16', 'V_MAD_I16')
-        or rdna2_native
+        or gfx10_native
     ):
         lines += [
             '  const uint32_t opsel = amdgpu::vop3_opsel(inst_);',
@@ -726,7 +728,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     # true16 MAD preserves it; CDNA legacy MAD and other CDNA half results clear it.
     zero_high = arch in ('cdna3', 'cdna4') or (
         arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
-        and not rdna2_native
+        and not gfx10_native
         and (not is_vop3 or ctx.inst.name not in ('V_MAD_U16', 'V_MAD_I16'))
     )
     shape = f'{count}, true' if zero_high else str(count)

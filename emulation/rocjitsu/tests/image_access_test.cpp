@@ -7453,7 +7453,8 @@ TEST_P(AllImageAccessTest, D16LoadWaitOwnershipDistinguishesPreservedAndZeroedHi
   }
 }
 
-TEST_P(AllImageAccessTest, TiledBaseXorSelectsTheGfx12Texel) {
+TEST_P(AllImageAccessTest, TiledBaseXorSelectsTheTexel) {
+  const bool gfx10 = arch() == IsaFamily::Rdna1 || arch() == IsaFamily::Rdna2;
   const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
   const bool gfx11 = arch() == rocjitsu::IsaFamily::Rdna3 || arch() == rocjitsu::IsaFamily::Rdna3_5;
   // On GFX12, texel (3, 9) has offset 256 + 28. XOR cancels the base bit.
@@ -7479,7 +7480,7 @@ TEST_P(AllImageAccessTest, TiledBaseXorSelectsTheGfx12Texel) {
           memory_.write32(texel_address, 0x12345678);
           cu_->write_vgpr(vb_ + 8, 0, 0xabcdef01);
           cu_->write_vgpr(vb_ + 9, 0, 0x87654321);
-          const bool supported = gfx12 && !tfe;
+          const bool supported = (gfx10 || gfx12) && !tfe;
           EXPECT_EQ(decoded_issue(load, 2), supported);
           if (!supported) {
             EXPECT_EQ(wf_->instruction_execution_error(),
@@ -10740,7 +10741,8 @@ TEST_P(ImageSamplerControlTest, ScaledViewsStopBeforeSampling) {
   }
 }
 
-TEST_P(ImageSamplerControlTest, TiledSamplerBaseXorSelectsTheGfx12Texel) {
+TEST_P(ImageSamplerControlTest, TiledSamplerBaseXorSelectsTheTexel) {
+  const bool gfx10 = arch() == IsaFamily::Rdna1 || arch() == IsaFamily::Rdna2;
   const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
   Image image;
   image.width = image.height = 64;
@@ -10750,7 +10752,7 @@ TEST_P(ImageSamplerControlTest, TiledSamplerBaseXorSelectsTheGfx12Texel) {
   cu_->write_sgpr(sb_, (kBase + 256) >> 8);
   constexpr uint32_t texel = std::bit_cast<uint32_t>(0.5f);
   // Texel (0, 8) has offset 256, so the tiled base selects offset zero.
-  memory_.write32(kBase, texel);
+  memory_.write32(gfx10 ? kBase + 256 : kBase, texel);
   memory_.write32(kBase + 512, std::bit_cast<uint32_t>(0.75f));
   wf_->set_exec(1);
   write_coordinates(0, {0, gfx12 ? std::bit_cast<uint32_t>(8.5f / 64.0f) : 0u, 0});
@@ -10764,12 +10766,13 @@ TEST_P(ImageSamplerControlTest, TiledSamplerBaseXorSelectsTheGfx12Texel) {
     wf_->clear_instruction_execution_error();
     cu_->write_vgpr(vb_ + 8, 0, 0xabcdef01);
     cu_->write_vgpr(vb_ + 9, 0, 0x87654321);
-    EXPECT_EQ(sample(SampleTestOperation::Zero), gfx12);
-    if (!gfx12) {
+    const bool supported = gfx10 || gfx12;
+    EXPECT_EQ(sample(SampleTestOperation::Zero), supported);
+    if (!supported) {
       EXPECT_EQ(wf_->instruction_execution_error(),
                 amdgpu::InstructionExecutionError::UnimplementedInstruction);
     }
-    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), gfx12 ? texel : 0xabcdef01u);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), supported ? texel : 0xabcdef01u);
     EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0x87654321u);
   }
 }

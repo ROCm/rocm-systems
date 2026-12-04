@@ -440,13 +440,16 @@ class db_analysis(OmniAnalyze_Base):
                         "not found in dispatch data. Skipping roofline entry."
                     )
                     continue
+                device_memory_data = getattr(roofline_data, "device_memory_data", None)
                 Database.get_session().add(
                     orm.KernelRooflineData(
                         total_flops=getattr(roofline_data, "total_flops", None),
                         l0_cache_data=getattr(roofline_data, "l0_cache_data", None),
                         l1_cache_data=getattr(roofline_data, "l1_cache_data", None),
                         l2_cache_data=getattr(roofline_data, "l2_cache_data", None),
-                        hbm_cache_data=getattr(roofline_data, "hbm_cache_data", None),
+                        device_memory_data=device_memory_data,
+                        # Legacy duplicate; remove when consumers adopt the new column.
+                        hbm_cache_data=device_memory_data,
                         lds_cache_data=getattr(roofline_data, "lds_cache_data", None),
                         kernel=kernel_objs[kernel_key],
                     )
@@ -1586,11 +1589,11 @@ class db_analysis(OmniAnalyze_Base):
                 field = AI_METRIC_TO_FIELD.get(metric)
                 if field is None:
                     continue
-                # Each column is named after its memory level: "ai_l0" fills
-                # "l0_cache_data". The database has no VRAM column, so the
-                # VRAM point fills "hbm_cache_data".
-                level = "hbm" if field == "ai_vram" else field.removeprefix("ai_")
-                roofline_data_expressions[f"{level}_cache_data"] = expression
+                if field in ("ai_hbm", "ai_vram"):
+                    column = "device_memory_data"
+                else:
+                    column = f"{field[3:]}_cache_data"
+                roofline_data_expressions[column] = expression
 
             # Calculate kernel-level roofline data
             top_kernels = (

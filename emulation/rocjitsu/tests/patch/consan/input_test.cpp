@@ -677,6 +677,38 @@ TEST(ConSanInput, LocalHelperAndCallerBarrierMustFollowTheirSourcePcOrder) {
   }
 }
 
+TEST(ConSanInput, CallerBarrierRequiresDrainingFlatStoreInLocalHelper) {
+  for (const test::TargetMode mode : {test::TargetMode{"gfx950", 64}, {"gfx1250", 32}}) {
+    SCOPED_TRACE(mode.target);
+    const TargetProfile &profile = *target_profile(mode.target);
+    const std::filesystem::path fixture =
+        test::target_fixture_path(mode, "width-flat-store-helperordered");
+    if (fixture.empty())
+      GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+    std::vector<uint8_t> image = test::read_fixture(fixture);
+    ASSERT_FALSE(image.empty());
+
+    InputError error;
+    const FailureOr<InputProgram> input =
+        build_input_program(image, profile, "lds_producer_consumer", error);
+    ASSERT_TRUE(input.succeeded()) << error.message;
+    ASSERT_EQ(input.value().barriers.size(), 1u);
+    const BarrierFacts &barrier = input.value().barriers.front();
+    ASSERT_EQ(barrier.drain_proof, BarrierDrainProof::AdjacentZeroWait);
+    const FailureOr<uint32_t> nop = build_s_nop(0, profile.arch);
+    ASSERT_TRUE(nop.succeeded());
+    ASSERT_TRUE(wire::write_u32(image, input.value().text_file_offset + barrier.original_drain,
+                                nop.value()));
+
+    for (const FlatPolicy policy : {FlatPolicy::Likely, FlatPolicy::Strict}) {
+      EXPECT_TRUE(
+          build_input_program(image, profile, "lds_producer_consumer", error, {}, policy).failed());
+      EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization) << error.message;
+      EXPECT_EQ(error.text_offset, barrier.original_signal);
+    }
+  }
+}
+
 TEST(ConSanInput, AtomicAddRequiresQualifiedLdsFormAndAllocatedOperands) {
   const auto decoder = Decoder::create(IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);

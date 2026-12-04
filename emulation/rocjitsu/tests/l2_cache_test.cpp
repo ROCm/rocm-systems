@@ -58,6 +58,8 @@ namespace rocjitsu::amdgpu {
 
 class L2CacheTestAccess {
 public:
+  static auto &set_mutex(L2Cache &cache, uint64_t addr) { return cache.set_mutex(addr); }
+
   static void
   store_prepared_dirty_line(L2Cache &cache, uint64_t line_address, std::span<const uint8_t> data,
                             uint32_t vmid, uint64_t cache_identity, uint64_t generation,
@@ -4857,6 +4859,27 @@ protected:
     l2_.set_gpu_vm(&gpu_vm_);
   }
 
+  void map_granted_page(Mtype policy) {
+    process_.map_pages(kBase, first_page_.data(), first_page_.size(), policy);
+    address_space_ = legacy_vm_.register_address_space(
+        kVmid, {.page_table = &process_.page_table_,
+                .page_table_mutex = &process_.page_table_mutex_,
+                .page_table_generation = process_.page_table_generation(),
+                .request_mutex = process_.page_table_request_mutex(),
+                .mutation_epoch = process_.page_table_mutation_epoch(),
+                .page_table_cache_state = process_.page_table_cache_state(),
+                .local_grant_epoch = std::make_shared<std::atomic<uint64_t>>(1),
+                .local_grant = [](uint64_t, size_t) {
+                  return rocjitsu::amdgpu::VmLocalGrant{kBase, kBase + GpuMemory::PAGE_SIZE, 1};
+                }});
+    ASSERT_TRUE(address_space_);
+    auto access = gpu_vm_.snapshot_vmid(kVmid);
+    ASSERT_TRUE(access);
+    ASSERT_TRUE(access->local_grant_view(kBase, L1ScalarCache::CacheStore::LINE_SIZE));
+    l2_.set_backing_memory(&memory_);
+    l2_.set_gpu_vm(&gpu_vm_);
+  }
+
   void write_words(uint32_t first, uint32_t second) {
     std::memcpy(first_page_.data() + GpuMemory::PAGE_SIZE - sizeof(first), &first, sizeof(first));
     std::memcpy(second_page_.data(), &second, sizeof(second));
@@ -5902,24 +5925,7 @@ TEST_F(L1CacheMtypeTest, WideScalarLoadFillsMissingWordsUnderLocalGrant) {
     expected[i] = 100 + i;
   }
   std::memcpy(first_page_.data(), expected.data(), sizeof(expected));
-  process_.map_pages(kBase, first_page_.data(), first_page_.size(), Mtype::RW);
-  address_space_ = legacy_vm_.register_address_space(
-      kVmid, {.page_table = &process_.page_table_,
-              .page_table_mutex = &process_.page_table_mutex_,
-              .page_table_generation = process_.page_table_generation(),
-              .request_mutex = process_.page_table_request_mutex(),
-              .mutation_epoch = process_.page_table_mutation_epoch(),
-              .page_table_cache_state = process_.page_table_cache_state(),
-              .local_grant_epoch = std::make_shared<std::atomic<uint64_t>>(1),
-              .local_grant = [](uint64_t, size_t) {
-                return VmLocalGrant{kBase, kBase + GpuMemory::PAGE_SIZE, 1};
-              }});
-  ASSERT_TRUE(address_space_);
-  auto access = gpu_vm_.snapshot_vmid(kVmid);
-  ASSERT_TRUE(access);
-  ASSERT_TRUE(access->local_grant_view(kBase, L1ScalarCache::CacheStore::LINE_SIZE));
-  l2_.set_backing_memory(&memory_);
-  l2_.set_gpu_vm(&gpu_vm_);
+  ASSERT_NO_FATAL_FAILURE(map_granted_page(Mtype::RW));
   L1ScalarCache l1(&l2_);
   l1.set_gpu_vm(&gpu_vm_);
 
@@ -5942,6 +5948,58 @@ TEST_F(L1CacheMtypeTest, WideScalarLoadFillsMissingWordsUnderLocalGrant) {
                     Mtype::RW, /*force_l1_bypass=*/true),
             VmAccessOutcome::Complete);
   EXPECT_EQ(observed, newer);
+}
+
+TEST_F(L1CacheMtypeTest, GrantedUncachedLoadCommitsOnlyCompleteDwords) {
+  using namespace rocjitsu::amdgpu;
+  ASSERT_NO_FATAL_FAILURE(map_granted_page(Mtype::UC));
+  // The second dword straddles two application extents. Local admission
+  // covers the range, but each backing read must still authorize its bytes.
+  std::memcpy(first_page_.data(), kValues.data(), sizeof(kValues));
+  process_.page_table_[kBase >> rocjitsu::KfdProcess::kPageShift].host_extents = {
+      {first_page_.data(), 6, 0, LegacyHostExtentOwner::Application},
+      {first_page_.data() + 6, 58, 6, LegacyHostExtentOwner::Application}};
+  L1ScalarCache l1(&l2_);
+  l1.set_gpu_vm(&gpu_vm_);
+  for (bool allow : {false, true}) {
+    std::array<uint32_t, 3> observed{kSecond, kSecondReplacement, kFirstReplacement};
+    const auto reads = l2_.backing_read_transactions();
+    EXPECT_EQ(l1.load(kBase, observed.size(), observed.data(), kVmid, allow),
+              VmAccessOutcome::Faulted);
+    EXPECT_EQ(observed, (std::array{kFirst, kSecondReplacement, kFirstReplacement}));
+    EXPECT_EQ(l2_.backing_read_transactions() - reads, 2u);
+  }
+}
+
+TEST_F(L1CacheMtypeTest, ConcurrentGrantedUncachedReadsFlushDirtyLineOnce) {
+  using namespace rocjitsu::amdgpu;
+  ASSERT_NO_FATAL_FAILURE(map_granted_page(Mtype::UC));
+  std::array<uint8_t, L2Cache::LINE_SIZE> dirty{};
+  std::memcpy(dirty.data(), kValues.data(), sizeof(kValues));
+  ASSERT_EQ(l2_.writeback_line(kBase, dirty.data(), Mtype::RW, kVmid), VmAccessOutcome::Complete);
+  const auto writes = l2_.backing_write_transactions();
+  const auto reads = l2_.backing_read_transactions();
+  constexpr uint32_t kReaders = 4, kLoads = 64;
+  std::barrier start(kReaders);
+  std::array<std::jthread, kReaders> readers;
+  for (auto &reader : readers) {
+    reader = std::jthread([&] {
+      L1ScalarCache l1(&l2_);
+      l1.set_gpu_vm(&gpu_vm_);
+      start.arrive_and_wait();
+      for (uint32_t i = 0; i < kLoads; ++i) {
+        std::array<uint32_t, kValues.size()> observed{};
+        ASSERT_EQ(l1.load(kBase, observed.size(), observed.data(), kVmid, true),
+                  VmAccessOutcome::Complete);
+        ASSERT_EQ(observed, kValues);
+      }
+    });
+  }
+  for (auto &reader : readers) {
+    reader.join();
+  }
+  EXPECT_EQ(l2_.backing_write_transactions() - writes, 1u);
+  EXPECT_EQ(l2_.backing_read_transactions() - reads, kReaders * kLoads * kValues.size());
 }
 
 TEST_F(L1CacheMtypeTest, ScalarLoadKeepsPageSpecificMtypeAcrossBoundary) {
@@ -6881,6 +6939,37 @@ TEST(L2CacheThreadingTest, ConcurrentDifferentSetWritesArePreserved) {
       EXPECT_EQ(actual, expected) << "addr=0x" << std::hex << addr;
     }
   }
+}
+
+TEST(L2CacheThreadingTest, WaitingStoreClosesAdmissionToLaterUncachedReads) {
+  using namespace rocjitsu::amdgpu;
+  GpuMemory memory("memory");
+  L2Cache l2("l2");
+  l2.set_backing_memory(&memory);
+  constexpr uint64_t address = 0x180000;
+  auto &set = L2CacheTestAccess::set_mutex(l2, address);
+  std::shared_lock first_reader(set);
+  std::jthread writer([&] {
+    const uint8_t value = 42;
+    EXPECT_EQ(l2.write(address, &value, 1, Mtype::UC), VmAccessOutcome::Complete);
+  });
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  bool closed = false;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (!std::unique_lock(set.admission, std::try_to_lock).owns_lock()) {
+      closed = true;
+      break;
+    }
+    std::this_thread::yield();
+  }
+  EXPECT_TRUE(closed);
+  std::jthread later_reader([&] {
+    uint8_t value = 0;
+    EXPECT_EQ(l2.read(address, &value, 1, Mtype::UC), VmAccessOutcome::Complete);
+    EXPECT_EQ(value, 42);
+  });
+  first_reader.unlock();
 }
 
 TEST(L2CacheThreadingTest, ConcurrentSameSetAccessesPreserveLines) {
