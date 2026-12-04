@@ -1144,7 +1144,10 @@ way.
 
 A nested or inner JAX call is not listed as a child operator; its kernels stay
 under the outer compiled call or eager primitive. Kernels launched from another
-thread are not attributed.
+thread are not attributed. Ahead-of-time compiled calls appear as
+``jax.jit.<unknown>``. Those calls use ``jit(f).lower(...).compile()``, which
+has no function name. Distinct call sites still keep their source
+``file:line``.
 
 .. warning::
 
