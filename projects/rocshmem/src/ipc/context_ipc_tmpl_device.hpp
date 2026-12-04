@@ -270,7 +270,9 @@ __device__ int IPCContext::reduce_wave(rocshmem_team_t team, T *dest,
                                        const T *source, int nreduce) {
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
 
-  int PE_size = team_obj->tinfo_wrt_world->size;
+  // Wave-uniform by API contract; see reduce_wg for why this is explicit.
+  nreduce = __builtin_amdgcn_readfirstlane(nreduce);
+  int PE_size = __builtin_amdgcn_readfirstlane(team_obj->tinfo_wrt_world->size);
 
   // pWrk is indexed by world rank in internal_direct_allreduce_wave, so its
   // required capacity is bounded by the largest world rank in the team, not
@@ -562,7 +564,17 @@ __device__ int IPCContext::reduce_wg(rocshmem_team_t team, T *dest,
                                   const T *source, int nreduce) {
   IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
 
-  int PE_size = team_obj->tinfo_wrt_world->size;
+  // nreduce and the team size are workgroup-uniform by API contract. Making
+  // that explicit turns the path selection below into scalar branches
+  // instead of exec-mask regions. Without it, the AMDGPU backend (seen on
+  // gfx1250) dropped the exec restore after the ring's trailing pSync-reset
+  // loop, merging it into the restore of the enclosing `if (n_seg > 0)`
+  // region, and scheduled VALU ops that compute the tail decision between
+  // the two, i.e. with exec == 0. The decision then read stale VGPRs and
+  // some lanes (including thread 0) skipped the tail barrier and direct
+  // allreduce: wrong results at [n_seg * seg_size, nreduce) or a deadlock.
+  nreduce = __builtin_amdgcn_readfirstlane(nreduce);
+  int PE_size = __builtin_amdgcn_readfirstlane(team_obj->tinfo_wrt_world->size);
 
   // pWrk is indexed by world rank in internal_direct_allreduce_wg, so its
   // required capacity is bounded by the largest world rank in the team, not
