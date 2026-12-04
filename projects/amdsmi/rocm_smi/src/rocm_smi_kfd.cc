@@ -102,9 +102,22 @@ struct GpuCharMajors {
   uint32_t drm = 0;
 };
 
-static GpuCharMajors ReadGpuCharMajors() {
-  GpuCharMajors majors;
+// Reads the majors of /dev/kfd and of the DRM nodes from /proc/devices into
+// `majors`. Returns 0, ENOENT if KFD is not loaded (no kfd line), or ENOTSUP if
+// /proc/devices cannot be read, as where /proc is mounted with subset=pid.
+static int ReadGpuCharMajors(GpuCharMajors* majors) {
   std::ifstream devices(std::string(ProcPathRoot()) + "/devices");
+  if (!devices) {
+    // Logged once, as every later call reads it again.
+    static std::atomic<bool> is_logged{false};
+    if (!is_logged.exchange(true)) {
+      std::ostringstream ss;
+      ss << __PRETTY_FUNCTION__ << " | cannot read /proc/devices: " << std::strerror(errno);
+      LOG_ERROR(ss);
+    }
+    return ENOTSUP;
+  }
+  *majors = GpuCharMajors{};
   // Character devices come first; block devices reuse their numbers.
   for (std::string line; std::getline(devices, line) && line != "Block devices:";) {
     std::istringstream fields(line);
@@ -114,29 +127,40 @@ static GpuCharMajors ReadGpuCharMajors() {
       continue;
     }
     if (name == "kfd") {
-      majors.kfd = major_num;
+      majors->kfd = major_num;
     }
     if (name == "drm") {
-      majors.drm = major_num;
+      majors->drm = major_num;
     }
   }
-  if (majors.kfd == 0 || majors.drm == 0) {
-    std::ostringstream ss;
-    ss << __PRETTY_FUNCTION__ << " | /proc/devices lists no kfd or drm character device: no "
-       << "process of a PID namespace other than the initial one is found using a GPU";
-    LOG_ERROR(ss);
-  }
-  return majors;
+  return majors->kfd != 0 ? 0 : ENOENT;
 }
 
-// Read once: amdgpu registers both majors when it loads and keeps them. A mock
-// /proc is read every time, since tests change it.
-static GpuCharMajors GetGpuCharMajors() {
-  if (g_proc_path_root_override.load() != nullptr) {
-    return ReadGpuCharMajors();
+// The majors, kept once KFD's is read: amdgpu registers both when it loads and
+// keeps them. Until then each call reads /proc/devices again, as amdgpu can load
+// after the first call. A reload of amdgpu, which can move kfd's major, is not
+// seen until the process restarts. SetProcPathRootForTesting() clears them.
+struct GpuCharMajorsCache {
+  std::mutex mtx;
+  GpuCharMajors majors;  // Guarded by mtx.
+};
+
+static GpuCharMajorsCache& CharMajors() {
+  static auto& cache = *new GpuCharMajorsCache();
+  return cache;
+}
+
+// Sets `majors` and returns 0, or returns ReadGpuCharMajors()'s error.
+static int GetGpuCharMajors(GpuCharMajors* majors) {
+  GpuCharMajorsCache& cache = CharMajors();
+  std::lock_guard<std::mutex> lock(cache.mtx);
+  if (cache.majors.kfd == 0) {
+    if (const int err = ReadGpuCharMajors(&cache.majors); err != 0) {
+      return err;
+    }
   }
-  static const GpuCharMajors majors = ReadGpuCharMajors();
-  return majors;
+  *majors = cache.majors;
+  return 0;
 }
 
 std::optional<MapsLine> ParseMapsLine(std::string_view line) {
@@ -315,13 +339,17 @@ static bool MayReadFdLink(int fd_dir_fd, const char* name) {
 // Reads as much of `use` for process `pid` as `what` asks, through one open
 // /proc/<pid>, so that a PID reused meanwhile fails rather than reads another
 // process. Returns 0, or the errno of the reads: ENOENT or ESRCH once the
-// process has exited, EACCES when the caller may not read its open files, and
-// that of the stat of its fds when both statx() and fstatat() are refused.
+// process has exited or if KFD is not loaded, ENOTSUP if /proc/devices cannot
+// be read, EACCES when the caller may not read its open files, and that of the
+// stat of its fds when both statx() and fstatat() are refused.
 static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   // A /proc mounted with hidepid=noaccess denies another user's process with
   // EPERM, where the ptrace access check gives EACCES.
   const auto access_errno = [](int err) { return err == EPERM ? EACCES : err; };
-  const GpuCharMajors majors = GetGpuCharMajors();
+  GpuCharMajors majors;
+  if (const int err = GetGpuCharMajors(&majors); err != 0) {
+    return err;
+  }
   const std::string proc_path = std::string(ProcPathRoot()) + "/" + std::to_string(pid);
   const int proc_fd = open(proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (proc_fd < 0) {
@@ -947,8 +975,14 @@ void SetKFDProcPathRootForTesting(const char* path) {
 
 void SetProcPathRootForTesting(const char* path) {
   g_proc_path_root_override.store(path);
-  // The namespace and the processes' GPUs were read from the previous /proc.
+  // The namespace, the majors and the processes' GPUs were read from the
+  // previous /proc.
   g_pid_namespace_cache.store(0, std::memory_order_relaxed);
+  {
+    GpuCharMajorsCache& majors = CharMajors();
+    std::lock_guard<std::mutex> majors_lock(majors.mtx);
+    majors.majors = GpuCharMajors{};
+  }
   LocalGpusMemo& memo = LocalGpus();
   std::lock_guard<std::mutex> lock(memo.mtx);
   memo.entries.clear();

@@ -146,9 +146,7 @@ class MockPidNamespace {
     devices[rocm_device_.index()]->set_drm_render_minor(files_.render_node.minor);
     devices[other_rocm_device_.index()]->set_kfd_gpu_id(kOtherKfdGpuId);
     devices[other_rocm_device_.index()]->set_drm_render_minor(files_.other_render_node.minor);
-    proc_.WriteFile("devices", "Character devices:\n" + std::to_string(files_.kfd.major) +
-                                   " kfd\n" + std::to_string(files_.render_node.major) +
-                                   " drm\n\nBlock devices:\n");
+    WriteDevices(true);
     amd::smi::SetProcPathRootForTesting(proc_.root().c_str());
     amd::smi::SetKFDProcPathRootForTesting(kfd_.root().c_str());
   }
@@ -192,6 +190,14 @@ class MockPidNamespace {
     }
     proc_.WriteFile(dir + "/maps", Maps(doorbell_gpu));
     kfd_.WriteFile(dir + "/vram_" + std::to_string(kKfdGpuId), "7\n");
+  }
+
+  // Writes /proc/devices, which lists /dev/kfd's major once amdgpu has loaded.
+  void WriteDevices(bool is_kfd_loaded) {
+    std::string devices = "Character devices:\n";
+    if (is_kfd_loaded) devices += std::to_string(files_.kfd.major) + " kfd\n";
+    devices += std::to_string(files_.render_node.major) + " drm\n\nBlock devices:\n";
+    proc_.WriteFile("devices", devices);
   }
 
   // Moves process `pid`'s queue doorbell to the GPU of KFD id `doorbell_gpu`.
@@ -417,6 +423,31 @@ TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
   ns.MoveQueue(kPid, kKfdGpuId);
   std::this_thread::sleep_for(std::chrono::milliseconds(600));
   EXPECT_EQ(gpus_of(kPid), this_gpu);
+}
+
+TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesOnceKfdIsLoaded) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  // Until amdgpu loads, /proc/devices has no kfd, so no process uses a GPU.
+  ns.WriteDevices(false);
+  uint32_t num_items = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 0U);
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 0U);
+  // Once it has loaded, the next calls find the processes: a lookup first, as
+  // it reads /proc/devices again by itself, then a listing.
+  ns.WriteDevices(true);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 5U);
 }
 
 TEST(GpuUnit, PidNamespaceProcessListsHoldTheGpuProcesses) {
