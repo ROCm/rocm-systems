@@ -850,7 +850,9 @@ endif()
 # librccl_ep.so is the normal artifact and librccl's ABI is unchanged.
 #
 # HIP-native, so read from the source tree rather than ${HIPIFY_DIR}.
-# gfx9 only: its wave64 kernels build silently for wave32 and run wrong there.
+# gfx942 and gfx950 only, the targets rccl_ep is written for: its fp8 code
+# accounts for their two e4m3 formats (fnuz and OCP), and its wave64 kernels
+# would build silently for a wave32 target and run wrong there.
 # ROCM_VERSION is passed explicitly because <nccl_device.h> is gated on it.
 # src/CMakeLists.txt checks after the link that librccl.so exports the C ABI.
 # ===========================================================================
@@ -858,15 +860,16 @@ if(ENABLE_RCCL_EP_IN_LIBRCCL)
   set(_rccl_ep_dir "${PROJECT_SOURCE_DIR}/src/algorithms/rccl_ep")
   set(_rccl_ep_targets "")
   foreach(_gpu IN LISTS DL_GPU_TARGETS)
-    if(_gpu MATCHES "^gfx9")
+    if(_gpu STREQUAL "gfx942" OR _gpu STREQUAL "gfx950")
       list(APPEND _rccl_ep_targets "${_gpu}")
     endif()
   endforeach()
   if(NOT _rccl_ep_targets)
     message(FATAL_ERROR
-      "ENABLE_RCCL_EP_IN_LIBRCCL needs a gfx9 target in GPU_TARGETS; this build "
-      "has none (${DL_GPU_TARGETS}). The kernels are wave64 and have no wave32 "
-      "equivalent -- leave the option off to get the standalone librccl_ep.so.")
+      "ENABLE_RCCL_EP_IN_LIBRCCL needs gfx942 or gfx950 in GPU_TARGETS, the "
+      "targets rccl_ep is written for; this build has neither "
+      "(${DL_GPU_TARGETS}). Leave the option off to get the standalone "
+      "librccl_ep.so.")
   endif()
   dl_add_fat_object(rccl_ep_capi ${_rccl_ep_dir}/python/rccl_ep_capi.hip
     DEPFILE_TRACKING
