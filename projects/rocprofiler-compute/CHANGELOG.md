@@ -34,6 +34,9 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+* Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual
+  value.
+
 * Fixed kernel points missing from the gfx1250 roofline plot.
 
 * Fixed Uncached Read Traffic (17.2.3) going above 100% on gfx908, gfx90a, gfx942 and gfx950.
