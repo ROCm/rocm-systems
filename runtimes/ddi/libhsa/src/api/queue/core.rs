@@ -77,11 +77,11 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
     queue: *mut *mut HsaQueue,
 ) -> Status {
     boundary(|| {
-        let Ok(_creation_gate) = COUNTED_CREATE_GATE.lock() else {
+        let Ok(creation_gate) = COUNTED_CREATE_GATE.lock() else {
             return ERROR;
         };
         let pool_key = (agent.handle, priority);
-        let (generation, create_new, counted_queue_size, existing, native_priority) = {
+        let (generation, create_new, counted_queue_size, native_priority) = {
             let mut guard = match lock() {
                 Ok(guard) => guard,
                 Err(status) => return status,
@@ -119,6 +119,8 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
                 .counted_queue_pools
                 .entry(pool_key)
                 .or_default();
+            // Failed queues still own native resources and count against the
+            // hardware limit until shutdown.
             let create_new = pool.len() < runtime.queue_state.counted_queue_limit;
             if create_new && pool.try_reserve(1).is_err() {
                 return OUT_OF_RESOURCES;
@@ -127,15 +129,14 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
                 generation,
                 create_new,
                 runtime.queue_state.counted_queue_size,
-                least_used_counted_queue(pool),
                 native_priority,
             )
         };
         let mut created_log = None;
-        let hardware_queue = if create_new {
-            let mut created = std::ptr::null_mut();
-            // SAFETY: The stack output is writable; the callback data remains
-            // owned by the HSA caller until the resulting queue is destroyed.
+        let mut created = std::ptr::null_mut();
+        if create_new {
+            // SAFETY: The stack output is writable. The pooled hardware queue
+            // outlives its clients and must never retain their callback data.
             let status = unsafe {
                 create_hardware_queue(
                     Some(generation),
@@ -144,9 +145,8 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
                     counted_queue_size,
                     queue_type,
                     native_priority,
-                    callback,
-                    // SAFETY: The C caller retains the callback argument.
-                    CallbackArg::new(data),
+                    None,
+                    CallbackArg::new(std::ptr::null_mut()),
                     0,
                     QueueRingMemory::System,
                     QueueRingMemory::System,
@@ -158,19 +158,13 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
             if status != SUCCESS {
                 return OUT_OF_RESOURCES;
             }
-            created as usize
-        } else {
-            let Some(existing) = existing else {
-                return OUT_OF_RESOURCES;
-            };
-            existing
-        };
+        }
         let mut guard = match lock() {
             Ok(guard) => guard,
             Err(status) => {
                 if create_new {
                     // SAFETY: The newly created internal queue was not returned.
-                    unsafe { hsa_queue_destroy(hardware_queue as *mut HsaQueue) };
+                    unsafe { hsa_queue_destroy(created) };
                 }
                 return status;
             }
@@ -179,7 +173,7 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
             drop(guard);
             if create_new {
                 // SAFETY: No public counted handle was returned to the caller.
-                unsafe { hsa_queue_destroy(hardware_queue as *mut HsaQueue) };
+                unsafe { hsa_queue_destroy(created) };
             }
             return INVALID_RUNTIME_STATE;
         }
@@ -187,7 +181,10 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
             Ok(runtime) => runtime,
             Err(status) => return status,
         };
-        if create_new {
+        // Both error delivery and release can race the unlocked creation
+        // phase. Check eligibility and use counts under the publication lock.
+        let hardware_queue = if create_new {
+            let hardware_queue = created as usize;
             let Some(record) = runtime.queue_state.queues.get_mut(&hardware_queue) else {
                 return ERROR;
             };
@@ -201,6 +198,9 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
                     queue: hardware_queue,
                     use_count: 0,
                 });
+            if !record.shareable() {
+                return OUT_OF_RESOURCES;
+            }
             // SAFETY: The native AQL control mapping is live and its properties
             // word is aligned through the complete counted queue lifetime.
             unsafe {
@@ -208,7 +208,19 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
                 (&*(address as *const AtomicU32))
                     .fetch_or(AMD_QUEUE_PROPERTIES_ENABLE_PROFILING, Ordering::Release);
             }
-        }
+            hardware_queue
+        } else {
+            let state = &runtime.queue_state;
+            let Some(pool) = state.counted_queue_pools.get(&pool_key) else {
+                return ERROR;
+            };
+            let Some(existing) = least_used_counted_queue(pool, |key| {
+                state.queues.get(&key).is_some_and(Queue::shareable)
+            }) else {
+                return OUT_OF_RESOURCES;
+            };
+            existing
+        };
         let Some(entry) = runtime
             .queue_state
             .counted_queue_pools
@@ -221,8 +233,10 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
             return OUT_OF_RESOURCES;
         };
         // SAFETY: The selected hardware queue remains owned by the pool until
-        // the runtime generation is shut down.
-        let mut counted = unsafe { CountedQueue::new(hardware_queue, pool_key) };
+        // shutdown. The caller retains the callback and data through release.
+        let mut counted = unsafe {
+            CountedQueue::new(hardware_queue, pool_key, callback, CallbackArg::new(data))
+        };
         let public = counted.public_pointer();
         let key = public as usize;
         entry.use_count = use_count;
@@ -240,6 +254,8 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
             )
         });
         drop(guard);
+        // A borrowed C stream can call back into counted queue acquisition.
+        drop(creation_gate);
         if let Some(log) = log {
             log.write();
         }
@@ -255,6 +271,11 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
 /// Releases the counted queue resource.
 pub unsafe extern "C" fn hsa_amd_counted_queue_release(queue: *mut HsaQueue) -> Status {
     boundary(|| {
+        // A hardware error can admit multiple logical handlers on this worker.
+        // Waiting for any of them from a callback could wait for ourselves.
+        if CallbackScope::active() {
+            return INVALID_RUNTIME_STATE;
+        }
         let mut guard = match lock() {
             Ok(guard) => guard,
             Err(status) => return status,
@@ -288,6 +309,8 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_release(queue: *mut HsaQueue) -> 
         };
         entry.use_count = use_count;
         runtime.queue_state.released_counted_queues.insert(key);
+        drop(guard);
+        counted.release();
         SUCCESS
     })
 }

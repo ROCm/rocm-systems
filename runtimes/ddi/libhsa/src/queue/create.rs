@@ -148,10 +148,7 @@ pub(crate) unsafe fn create_hardware_queue(
                 .iter_mut()
                 .find(|(_, record)| record.agent == agent && record.cooperative_refs != 0)
             {
-                if record.inactivated
-                    || record.teardown_started
-                    || !record.event_alive.load(Ordering::Acquire)
-                {
+                if !record.shareable() {
                     return OUT_OF_RESOURCES;
                 }
                 if ring_memory != record.ring_memory || control_memory != record.control_memory {
@@ -396,6 +393,7 @@ pub(crate) unsafe fn create_hardware_queue(
             cooperative_refs: u32::from(cooperative),
             ring_memory,
             inactivated: false,
+            terminal_error: false,
             cu_mask: saved_cu_mask,
             callback,
             control_memory,

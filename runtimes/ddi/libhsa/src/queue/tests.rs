@@ -202,8 +202,13 @@ fn counted_queue_pool_selects_the_first_least_used_hardware_queue() {
             use_count: 1,
         },
     ];
-    assert_eq!(least_used_counted_queue(&pool), Some(0x2000));
-    assert_eq!(least_used_counted_queue(&[]), None);
+    assert_eq!(least_used_counted_queue(&pool, |_| true), Some(0x2000));
+    assert_eq!(
+        least_used_counted_queue(&pool, |key| key != 0x2000),
+        Some(0x3000)
+    );
+    assert_eq!(least_used_counted_queue(&pool[..1], |_| false), None);
+    assert_eq!(least_used_counted_queue(&[], |_| true), None);
 }
 
 #[test]
@@ -219,10 +224,12 @@ fn counted_queue_handles_are_unique_copies_of_the_hardware_header() {
         id: 42,
     });
     let hardware_key = (&raw const *hardware) as usize;
+    // SAFETY: Neither handle registers a handler or borrows client data.
+    let data = unsafe { CallbackArg::new(std::ptr::null_mut()) };
     // SAFETY: hardware remains live while both public headers are copied.
-    let mut first = unsafe { CountedQueue::new(hardware_key, (1, 2)) };
+    let mut first = unsafe { CountedQueue::new(hardware_key, (1, 2), None, data) };
     // SAFETY: hardware remains live while both public headers are copied.
-    let mut second = unsafe { CountedQueue::new(hardware_key, (1, 2)) };
+    let mut second = unsafe { CountedQueue::new(hardware_key, (1, 2), None, data) };
     let first = first.public_pointer();
     let second = second.public_pointer();
     assert_ne!(first, second);
@@ -301,7 +308,12 @@ fn counted_inactivation_rejects_without_stopping_shared_indices() {
         read.write(AtomicU64::new(19));
         write.write(AtomicU64::new(23));
 
-        let mut counted = CountedQueue::new(hardware_queue as usize, (1, 2));
+        let mut counted = CountedQueue::new(
+            hardware_queue as usize,
+            (1, 2),
+            None,
+            CallbackArg::new(std::ptr::null_mut()),
+        );
         let public = counted.public_pointer();
         assert_eq!(hardware_queue as usize % 128, 0);
         assert_eq!(public as usize % 128, COUNTED_QUEUE_HANDLE_BIT);

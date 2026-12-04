@@ -137,6 +137,13 @@ initialization error rather than an assumed mode.
   `HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS` on the source GPU for
   its configured SDMA limit. Zero means broadcast is unavailable. A nonzero
   limit does not reserve DMA resources.
+- Counted queues deliver hardware errors to the explicit callbacks registered
+  on active logical handles. Release waits for pending callbacks on that handle.
+  As with ordinary queue destruction, a release from an asynchronous callback
+  returns `HSA_STATUS_ERROR_INVALID_RUNTIME_STATE`.
+  Terminal errors prevent further counted or cooperative acquisitions on
+  that hardware queue. Failed counted queues retain their slot in the pool
+  until shutdown, so a fully failed pool reports `HSA_STATUS_ERROR_OUT_OF_RESOURCES`.
 - Modern code-object loading on gfx908, gfx90a, gfx942, gfx950, selected
   gfx10.1/gfx10.3/gfx11.0/gfx11.5 targets, gfx1200, gfx1201, and gfx1250.
   Admission requires a matching loader, AQL/scratch implementation, and
