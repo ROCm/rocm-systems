@@ -1844,6 +1844,7 @@ add_executable(
     patch/sidecar_metadata_test.cpp
     patch/trampoline_builder_test.cpp
     patch/instrumentor_test.cpp
+    patch/pc_relative_rebase_test.cpp
     code/amdhsa_metadata_test.cpp
     code/kernel_descriptor_rsrc3_test.cpp
     patch/probe_symbol_test.cpp

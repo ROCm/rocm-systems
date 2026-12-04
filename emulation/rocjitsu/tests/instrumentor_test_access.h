@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file instrumentor_test_access.h
-/// @brief Test-only access to the Instrumentor's patch-gate skip.
+/// @brief Test-only access to the Instrumentor's patch-gate skip and PC data references.
 
 #pragma once
 
@@ -20,6 +20,9 @@ namespace rocjitsu {
 // same type as the friend declaration in Instrumentor.
 struct InstrumentorTestAccess {
   static void skip_patch_gates(Instrumentor &instr) { instr.skip_patch_gates_ = true; }
+  static const PcDataReferences &pc_data_references(Instrumentor &instr) {
+    return instr.ensure_pc_data_references();
+  }
   static const void *callable_state_analysis(const Instrumentor &instr) {
     return instr.callable_state_analysis_.get();
   }

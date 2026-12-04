@@ -11,6 +11,7 @@
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/exec_state.h"
 #include "rocjitsu/code/analysis/gfx1250_vgpr_msb.h"
+#include "rocjitsu/code/analysis/indirect_branch_discovery.h"
 #include "rocjitsu/code/analysis/liveness.h"
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
@@ -2608,7 +2609,89 @@ FailureOr<std::unique_ptr<Instrumentor>> Instrumentor::fork(TextEditError &error
   }
   std::unique_ptr<Instrumentor> child = std::make_unique<Instrumentor>(obj_, arch_, options_);
   child->source_facts_ = source_facts_;
+  // Analyze on the seed so every fork shares one result.
+  (void)ensure_pc_data_references();
+  child->pc_data_references_ = pc_data_references_;
   return child;
+}
+
+const PcDataReferences &Instrumentor::ensure_pc_data_references() {
+  if (pc_data_references_) {
+    return *pc_data_references_;
+  }
+  auto computed = std::make_shared<PcDataReferences>();
+  pc_data_references_ = computed;
+  if (!ensure_decoder() || obj_.text_sections().size() != 1) {
+    return *computed;
+  }
+  const Section &text = *obj_.text_sections().front();
+  const std::optional<size_t> text_index = text.sectionHeaderIndex();
+  if (text.data() == nullptr || text.size() % sizeof(uint32_t) != 0 || !text_index) {
+    return *computed;
+  }
+  const std::span<const uint32_t> words(reinterpret_cast<const uint32_t *>(text.data()),
+                                        text.size() / sizeof(uint32_t));
+  std::vector<std::unique_ptr<Instruction>> owned;
+  std::vector<const Instruction *> instructions;
+  bool reads_pc = false;
+  const TextAlignmentGaps alignment_gaps(obj_, arch_);
+  for (size_t cursor = 0; cursor < words.size();) {
+    if (is_text_padding_word(arch_, words[cursor]) ||
+        (words[cursor] == 0 && alignment_gaps.contains(cursor * sizeof(uint32_t)))) {
+      ++cursor;
+      continue;
+    }
+    util::StringDiagnostic diagnostic;
+    DecodeResult decoded =
+        decoder_->decode_window(words.subspan(cursor), cursor * 4, diagnostic.emitter());
+    if (decoded.failed() || decoded.value()->size() == 0 || decoded.value()->size() % 4 != 0 ||
+        static_cast<size_t>(decoded.value()->size()) / 4 > words.size() - cursor) {
+      return *computed;
+    }
+    const amdgpu::Operation operation = decoded.value()->amdgpu_operation();
+    reads_pc = reads_pc || operation == amdgpu::Operation::S_GETPC_B64 ||
+               operation == amdgpu::Operation::S_GET_PC_I64;
+    cursor += static_cast<size_t>(decoded.value()->size()) / 4;
+    owned.push_back(std::move(decoded).value());
+    instructions.push_back(owned.back().get());
+  }
+  computed->decoded = true;
+  if (!reads_pc) {
+    return *computed;
+  }
+  const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj_.image_data()),
+                                       obj_.image_size());
+  std::vector<uint64_t> kernel_entries;
+  for (const KernelDescriptorInfo &kernel : scan_kernel_descriptors(
+           image, text.sectionOffset(), text.size(), text.sectionHeaderIndex())) {
+    kernel_entries.push_back(kernel.entry_text_offset);
+  }
+  PcLinkTable links;
+  (void)discover_indirect_branch_edges(
+      instructions,
+      std::span(reinterpret_cast<const uint8_t *>(text.data()), static_cast<size_t>(text.size())),
+      arch_, kernel_entries, ExternalEntryPolicy::InferPredecessorless, nullptr, {}, {},
+      effective_target(obj_, arch_), &links);
+  const CodeObjectPatcher patcher(obj_);
+  const std::vector<Elf64_Shdr> sections = patcher.section_headers();
+  const std::span<const PcLink> all = links.links();
+  for (size_t index = 0; index < all.size();) {
+    const std::span<const PcLink> getpc_links = links.links_for(all[index].getpc_offset);
+    index += getpc_links.size();
+    const PcLinkTarget target = classify_pc_getpc(getpc_links, sections, *text_index);
+    const PcLiteralOperands &literals = getpc_links.front().literals;
+    const bool rebasable =
+        literals.form == PcLiteralForm::Lit64 ||
+        (literals.form == PcLiteralForm::SplitAdd && literals.high_offset.has_value());
+    if (target.kind != PcLinkTargetKind::Data || !rebasable) {
+      continue;
+    }
+    computed->references.push_back(
+        {.getpc_offset = getpc_links.front().getpc_offset,
+         .literals = literals,
+         .target_vaddr = sections[target.section_index].sh_addr + target.section_offset});
+  }
+  return *computed;
 }
 
 bool Instrumentor::ensure_decoder(std::string *error_out) {
