@@ -80,6 +80,7 @@ struct rasDiagnosticsXidScan {
   bool kmsgNextSeqValid;
   bool kmsgPastWindowEnd;
   bool kmsgRecordsLost; // Records before the next one read may have been overwritten.
+  bool fromKmsg;        // False when dmesg or a log file was scanned instead.
 };
 
 struct rasDiagnosticsXidWindow {
@@ -718,7 +719,10 @@ fail:
 static void rasDiagnosticsXidScanLocal(const struct rasDiagnosticsXidWindow* window,
                                        struct rasDiagnosticsXidScan* scan) {
   static const char* logs[] = {"/var/log/kern.log", "/var/log/messages", "/var/log/syslog"};
-  if (rasDiagnosticsXidScanKmsg(window, scan)) return;
+  if (rasDiagnosticsXidScanKmsg(window, scan)) {
+    scan->fromKmsg = true; // [RCCL]
+    return;
+  }
   if (rasDiagnosticsXidScanDmesg(window, scan)) return;
   for (const char* path : logs) {
     if (rasDiagnosticsXidScanLogFile(path, window, scan)) return;
@@ -826,6 +830,10 @@ ncclResult_t rasDiagnosticsXidCollectLocal(const struct rasDiagnosticsContext* c
   if (scan.kmsgNextSeqValid) { // [RCCL]
     rasDiagnosticsXidCursor.kmsgSeq = scan.kmsgNextSeq;
     rasDiagnosticsXidCursor.kmsgSeqValid = true;
+  } else if (scan.scanned && !scan.fromKmsg) {
+    // [RCCL] The fallback covered the time window, so the next /dev/kmsg scan starts at its end by timestamp.
+    // The init descriptor is closed by then, so it cannot be used to read a stale start sequence number.
+    rasDiagnosticsXidCursor.kmsgSeqValid = false;
   }
   return ncclSuccess;
 }

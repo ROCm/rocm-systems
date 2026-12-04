@@ -993,7 +993,7 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgFirstScanSkipsOlderRecordsWithTime
 
 TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgLaterScansFollowTheSequenceCursorDespiteClockLag) {
   FakeKmsg kmsg;
-  kmsg.Log(PrintkLagging(5), kFiller);
+  kmsg.Log(PrintkLagging(8), kFiller);
   Reinit(10);
   kmsg.Log(PrintkLagging(12), kXid13);
   ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
@@ -1013,9 +1013,62 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgLaterScansFollowTheSequenceCursorD
   EXPECT_EQ(kmsg.NextSeq(), rasDiagnosticsXidCursor.kmsgSeq);
 }
 
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgAfterADmesgFallbackDoesNotReportItsEventsAgain) {
+  FakeKmsg kmsg;
+  ScopedHook child(g_ncclDiagChildRun, [](const char*, int, char* output, int bytes, bool*) {
+    snprintf(output, bytes, "[25.000000] NVRM: Xid (PCI:0000:3b:00): 31\n");
+    return 0;
+  });
+  Reinit(10);
+  kmsg.Log(12000000, kXid13);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  EXPECT_EQ(13u, Record(1).event.value.code);
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgSeqValid);
+
+  kmsg.Log(25000000, kXid31);
+  {
+    ScopedHook open(g_open, [](const char*, int, mode_t) { errno = EACCES; return -1; });
+    ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1));
+  }
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(1, child.calls);
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgSeqValid);
+
+  kmsg.Log(35000000, kXid43);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(40, 1));
+  EXPECT_EQ(43u, Record(1).event.value.code);
+  EXPECT_EQ(1, child.calls);
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgSeqValid);
+  EXPECT_EQ(kmsg.NextSeq(), rasDiagnosticsXidCursor.kmsgSeq);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgAfterAFirstScanFallbackDoesNotReportItsEventsAgain) {
+  FakeKmsg kmsg;
+  ScopedHook child(g_ncclDiagChildRun, [](const char*, int, char* output, int bytes, bool*) {
+    snprintf(output, bytes, "[15.000000] NVRM: Xid (PCI:0000:3b:00): 13\n");
+    return 0;
+  });
+  Reinit(10);
+  kmsg.Log(15000000, kXid13);
+  {
+    // The init descriptor still reads the first record since initialization; the scan descriptor cannot be opened.
+    ScopedHook open(g_open, [](const char*, int, mode_t) { errno = EACCES; return -1; });
+    ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  }
+  EXPECT_EQ(13u, Record(1).event.value.code);
+  EXPECT_EQ(1, child.calls);
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgFdOpen);
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgSeqValid);
+
+  kmsg.Log(25000000, kXid31);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(1, child.calls);
+}
+
 TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgWithoutRecordsSinceInitKeepsTheInitDescriptor) {
   FakeKmsg kmsg;
-  kmsg.Log(PrintkLagging(5), kXid13);
+  kmsg.Log(PrintkLagging(8), kXid13);
   Reinit(10);
   ASSERT_NO_FATAL_FAILURE(CollectAt(20, 0));
   EXPECT_TRUE(kmsg.closed.empty());

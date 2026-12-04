@@ -491,7 +491,8 @@ local RAS thread started. Each later run reports events recorded since the prece
 is shared by initialization-triggered and on-demand RAS diagnostics in the process. With ``/dev/kmsg``, the interval
 follows kernel log sequence numbers rather than timestamps, so an event is not missed or reported twice when the kernel
 log clock differs from the system clock. If the kernel overwrote log records inside the interval before they were
-read, the check still reports the newer records and also reports that the scan was truncated.
+read, the check still reports the newer records and also reports that the scan was truncated. After a scan that fell
+back to ``dmesg`` or a log file, the next ``/dev/kmsg`` scan starts at the end of that interval by timestamp.
 
 .. note::
 
