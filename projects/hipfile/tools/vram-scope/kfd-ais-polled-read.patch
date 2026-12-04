@@ -1,0 +1,66 @@
+--- /usr/src/amdgpu-7.2.3-2428518.26.04/amd/amdkfd/kfd_ais.c	2026-11-06 09:08:39.000000000 -0600
++++ /usr/src/amdgpu-7.2.3-poll/amd/amdkfd/kfd_ais.c	2026-12-03 16:49:24.598670640 -0600
+@@ -45,6 +45,52 @@
+ #include <linux/sunrpc/xprt.h>
+ #endif
+ 
++static bool ais_hipri;
++module_param(ais_hipri, bool, 0644);
++MODULE_PARM_DESC(ais_hipri, "Poll for AIS IO completion instead of sleeping (IOCB_HIPRI)");
++
++/* A read that is submitted asynchronously and then polled for by the caller */
++struct ais_poll_wait {
++	struct kiocb kiocb;
++	long ret;
++	bool done;
++};
++
++static void ais_poll_complete(struct kiocb *iocb, long ret)
++{
++	struct ais_poll_wait *w = container_of(iocb, struct ais_poll_wait, kiocb);
++
++	w->ret = ret;
++	smp_store_release(&w->done, true);
++}
++
++static ssize_t ais_polled_read(struct file *filep, struct kiocb *pos, struct iov_iter *iter)
++{
++	struct ais_poll_wait w;
++	ssize_t ret;
++
++	init_sync_kiocb(&w.kiocb, filep);
++	w.kiocb.ki_pos = pos->ki_pos;
++	w.kiocb.ki_flags |= IOCB_DIRECT | IOCB_HIPRI;
++	w.kiocb.ki_complete = ais_poll_complete;
++	w.ret = 0;
++	w.done = false;
++
++	ret = vfs_iocb_iter_read(filep, &w.kiocb, iter);
++	if (ret == -EIOCBQUEUED) {
++		while (!smp_load_acquire(&w.done)) {
++			filep->f_op->iopoll(&w.kiocb, NULL, 0);
++			if (need_resched())
++				cond_resched();
++			else
++				cpu_relax();
++		}
++		ret = w.ret;
++	}
++	pos->ki_pos = w.kiocb.ki_pos;
++	return ret;
++}
++
+ /*
+  * AIS Storage Type - identifies the type of storage backend
+  */
+@@ -1672,7 +1718,9 @@
+ 
+ 	*size_copied = 0;
+ 	while (kiocb.ki_pos < in->file_offset + in->size) {
+-		if (is_read)
++		if (is_read && ais_hipri && (filep->f_flags & O_DIRECT) && filep->f_op->iopoll)
++			ret = ais_polled_read(filep, &kiocb, &iter);
++		else if (is_read)
+ 			ret = vfs_iocb_iter_read(filep, &kiocb, &iter);
+ 		else
+ 			ret = vfs_iocb_iter_write(filep, &kiocb, &iter);

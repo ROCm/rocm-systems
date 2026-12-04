@@ -1,0 +1,12 @@
+// Kernel-side timeline of one NVMe controller's reads, on CLOCK_MONOTONIC.
+//   usage: bpftrace nvme-trace.bt CTRL_ID       (2 for nvme2)
+// Lines: KIND,nanoseconds,a,b
+//   A  kfd_ioctl_ais entered (a: thread)      R  kfd_ioctl_ais returned (a: thread)
+//   S  nvme_setup_cmd (a: queue, b: command)  C  nvme_complete_rq (a: queue, b: command)
+//   I  a hard interrupt handler entered (a: irq number; scope-merge.py keeps the controller's)
+BEGIN { printf("kind,ns,a,b\n"); }
+kprobe:kfd_ioctl_ais { printf("A,%llu,%d,0\n", nsecs(monotonic), tid); }
+kretprobe:kfd_ioctl_ais { printf("R,%llu,%d,0\n", nsecs(monotonic), tid); }
+tracepoint:nvme:nvme_setup_cmd /args->ctrl_id == $1/ { printf("S,%llu,%d,%d\n", nsecs(monotonic), args->qid, args->cid); }
+tracepoint:nvme:nvme_complete_rq /args->ctrl_id == $1/ { printf("C,%llu,%d,%d\n", nsecs(monotonic), args->qid, args->cid); }
+tracepoint:irq:irq_handler_entry { printf("I,%llu,%d,0\n", nsecs(monotonic), args->irq); }

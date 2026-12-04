@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>hipFileRead: when the data reaches VRAM</title>
+<style>
+.viz-root { color-scheme: light; --surface: #ffffff; --text: #191919; --text2: #666666; --grid: #e6e6e6;
+  --host: #257de0; --vram: #f47230; --wait: #d9d9d9; --drive: #00b894; }
+@media (prefers-color-scheme: dark) { .viz-root { color-scheme: dark; --surface: #191919; --text: #efefef;
+  --text2: #9c9c9c; --grid: #333333; --host: #338ced; --vram: #e76624; --wait: #444444; --drive: #00a888; } }
+body { margin: 0; }
+.viz-root { background: var(--surface); color: var(--text); font: 14px/1.45 system-ui, sans-serif; padding: 28px;
+  max-width: 1000px; margin: 0 auto; }
+h1 { font-size: 21px; margin: 0 0 4px; } h2 { font-size: 16px; margin: 36px 0 2px; }
+p { color: var(--text2); margin: 2px 0 12px; max-width: 78ch; }
+svg { width: 100%; height: auto; display: block; }
+svg text { fill: var(--text); font: 12px system-ui, sans-serif; }
+svg .label { font-size: 13px; font-weight: 600; } svg .sub, svg .lane, svg .axis { fill: var(--text2); font-size: 11px; }
+svg .note { fill: var(--text2); font-size: 11px; } svg .value { font-size: 12px; }
+.grid { stroke: var(--grid); stroke-width: 1; } .mark { stroke: var(--text); stroke-width: 2; }
+.host { fill: var(--host); } .vram { fill: var(--vram); } .wait { fill: var(--wait); }
+.line { fill: none; stroke: var(--drive); stroke-width: 2; stroke-linejoin: round; }
+.pb { fill: var(--drive); stroke: var(--surface); stroke-width: 2; }
+.pi { fill: var(--vram); stroke: var(--surface); stroke-width: 2; }
+.dot { fill: var(--drive); stroke: var(--surface); stroke-width: 2; } .latebar { fill: var(--drive); }
+.legend { display: flex; gap: 18px; flex-wrap: wrap; color: var(--text2); font-size: 12px; margin: 6px 0 10px; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 24px; }
+figure { margin: 0; } figcaption { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
+table { border-collapse: collapse; font-size: 12px; margin-top: 8px; } td, th { padding: 3px 10px; text-align: right;
+  border-bottom: 1px solid var(--grid); } td:first-child, th:first-child { text-align: left; }
+details { margin-top: 10px; color: var(--text2); }
+#tip { position: fixed; pointer-events: none; background: var(--text); color: var(--surface); padding: 5px 8px;
+  border-radius: 4px; font-size: 12px; max-width: 320px; display: none; z-index: 2; }
+[data-tip]:hover { opacity: 0.8; }
+</style></head><body><div class="viz-root">
+<h1>hipFileRead: when the data reaches VRAM, and when the CPU hears about it</h1>
+<p>Reads from the MTR drive into RX 9070 VRAM on snoc-think, timed with the GPU wall clock (scrubber kernel)
+and the kernel's NVMe trace on one time base. Medians; tracing adds about 2.5 µs to each read.</p>
+
+<h2>1. After an idle gap, the completion reaches the CPU before the data reaches VRAM</h2>
+<p>Back to back, the data is in VRAM a few microseconds before the CPU has the completion. After 20 µs of idle the
+drive is just as fast, but its data is readable about 4.5 µs later, and so arrives after the completion. With
+interrupts, the host software that runs after the completion hides this from the caller; with polling it does not.</p>
+<div class="legend"><span><i style="background:var(--host)"></i>host software</span>
+<span><i style="background:var(--wait)"></i>host waiting for the drive</span>
+<span><i style="background:var(--vram)"></i>new data becoming readable in VRAM</span>
+<span><i style="background:var(--text);width:2px"></i>CPU has the completion</span></div>
+<svg viewBox="0 0 980 518" role="img" aria-label="Timeline of one 4 KiB read in five cases">
+<line class="grid" x1="270.0" x2="270.0" y1="36" y2="488"/>
+<text class="axis" x="270.0" y="504" text-anchor="middle">0</text>
+<line class="grid" x1="338.0" x2="338.0" y1="36" y2="488"/>
+<text class="axis" x="338.0" y="504" text-anchor="middle">2</text>
+<line class="grid" x1="406.0" x2="406.0" y1="36" y2="488"/>
+<text class="axis" x="406.0" y="504" text-anchor="middle">4</text>
+<line class="grid" x1="474.0" x2="474.0" y1="36" y2="488"/>
+<text class="axis" x="474.0" y="504" text-anchor="middle">6</text>
+<line class="grid" x1="542.0" x2="542.0" y1="36" y2="488"/>
+<text class="axis" x="542.0" y="504" text-anchor="middle">8</text>
+<line class="grid" x1="610.0" x2="610.0" y1="36" y2="488"/>
+<text class="axis" x="610.0" y="504" text-anchor="middle">10</text>
+<line class="grid" x1="678.0" x2="678.0" y1="36" y2="488"/>
+<text class="axis" x="678.0" y="504" text-anchor="middle">12</text>
+<line class="grid" x1="746.0" x2="746.0" y1="36" y2="488"/>
+<text class="axis" x="746.0" y="504" text-anchor="middle">14</text>
+<line class="grid" x1="814.0" x2="814.0" y1="36" y2="488"/>
+<text class="axis" x="814.0" y="504" text-anchor="middle">16</text>
+<line class="grid" x1="882.0" x2="882.0" y1="36" y2="488"/>
+<text class="axis" x="882.0" y="504" text-anchor="middle">18</text>
+<line class="grid" x1="950.0" x2="950.0" y1="36" y2="488"/>
+<text class="axis" x="950.0" y="504" text-anchor="middle">20</text>
+<text class="axis" x="950" y="517.5" text-anchor="end">µs after hipFileRead is called</text>
+<text class="label" x="0" y="58">Interrupts, reads back to back</text>
+<text class="sub" x="0" y="75">the usual case</text>
+<text class="lane" x="262" y="56" text-anchor="end">host</text>
+<text class="lane" x="262" y="80" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="46" width="103.2" height="14" rx="3" data-tip="Interrupts, reads back to back: host software before the drive starts, 0 to 3.1 µs"/>
+<rect class="wait" x="376.2" y="46" width="316.3" height="14" rx="3" data-tip="Interrupts, reads back to back: waiting for the drive, 3.1 to 12.5 µs"/>
+<rect class="host" x="694.6" y="46" width="169.7" height="14" rx="3" data-tip="Interrupts, reads back to back: host software after the completion, 12.5 to 17.5 µs (completion processed at 13.1, ioctl returns at 16.8)"/>
+<rect class="vram" x="602.7" y="70" width="34.8" height="14" rx="3" data-tip="Interrupts, reads back to back: new data becomes readable in VRAM from 9.8 to 10.8 µs"/>
+<line class="mark" x1="715.7" x2="715.7" y1="41" y2="89" data-tip="Interrupts, reads back to back: the CPU has the completion at 13.1 µs"/>
+<text class="note" x="720.7" y="36">CPU has the completion</text>
+<text class="note" x="871.2" y="57">hipFileRead returns</text>
+<text class="value" x="602.7" y="102" text-anchor="start">all data in VRAM 2.3 µs before the completion</text>
+<text class="label" x="0" y="146">Interrupts, back to back, slow data</text>
+<text class="sub" x="0" y="163">the 237 reads of 99966 proven late</text>
+<text class="lane" x="262" y="144" text-anchor="end">host</text>
+<text class="lane" x="262" y="168" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="134" width="126.4" height="14" rx="3" data-tip="Interrupts, back to back, slow data: host software before the drive starts, 0 to 3.8 µs"/>
+<rect class="wait" x="399.4" y="134" width="334.8" height="14" rx="3" data-tip="Interrupts, back to back, slow data: waiting for the drive, 3.8 to 13.7 µs"/>
+<rect class="host" x="736.2" y="134" width="193.1" height="14" rx="3" data-tip="Interrupts, back to back, slow data: host software after the completion, 13.7 to 19.4 µs (completion processed at 14.5, ioctl returns at 18.7)"/>
+<rect class="vram" x="921.9" y="158" width="7.3" height="14" rx="3" data-tip="Interrupts, back to back, slow data: new data becomes readable in VRAM from 19.1 to 19.4 µs"/>
+<line class="mark" x1="763.7" x2="763.7" y1="129" y2="177" data-tip="Interrupts, back to back, slow data: the CPU has the completion at 14.5 µs"/>
+<text class="value" x="930.1" y="190" text-anchor="end">all data in VRAM 4.9 µs after the completion</text>
+<text class="label" x="0" y="234">Interrupts, 20 µs idle before each read</text>
+<text class="sub" x="0" y="251">every read</text>
+<text class="lane" x="262" y="232" text-anchor="end">host</text>
+<text class="lane" x="262" y="256" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="222" width="139.0" height="14" rx="3" data-tip="Interrupts, 20 µs idle before each read: host software before the drive starts, 0 to 4.1 µs"/>
+<rect class="wait" x="412.0" y="222" width="318.4" height="14" rx="3" data-tip="Interrupts, 20 µs idle before each read: waiting for the drive, 4.1 to 13.6 µs"/>
+<rect class="host" x="732.4" y="222" width="171.0" height="14" rx="3" data-tip="Interrupts, 20 µs idle before each read: host software after the completion, 13.6 to 18.7 µs (completion processed at 14.2, ioctl returns at 17.9)"/>
+<rect class="vram" x="797.9" y="246" width="3.8" height="14" rx="3" data-tip="Interrupts, 20 µs idle before each read: new data becomes readable in VRAM from 15.5 to 15.7 µs"/>
+<line class="mark" x1="753.9" x2="753.9" y1="217" y2="265" data-tip="Interrupts, 20 µs idle before each read: the CPU has the completion at 14.2 µs"/>
+<text class="value" x="802.7" y="278" text-anchor="end">all data in VRAM 1.4 µs after the completion</text>
+<text class="label" x="0" y="322">Polled, reads back to back</text>
+<text class="sub" x="0" y="339">the usual case</text>
+<text class="lane" x="262" y="320" text-anchor="end">host</text>
+<text class="lane" x="262" y="344" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="310" width="101.9" height="14" rx="3" data-tip="Polled, reads back to back: host software before the drive starts, 0 to 3.1 µs"/>
+<rect class="wait" x="374.9" y="310" width="272.4" height="14" rx="3" data-tip="Polled, reads back to back: waiting for the drive, 3.1 to 11.1 µs"/>
+<rect class="host" x="649.3" y="310" width="84.3" height="14" rx="3" data-tip="Polled, reads back to back: host software after the completion, 11.1 to 13.7 µs (completion processed at 11.1, ioctl returns at 13.0)"/>
+<rect class="vram" x="602.9" y="334" width="35.2" height="14" rx="3" data-tip="Polled, reads back to back: new data becomes readable in VRAM from 9.8 to 10.9 µs"/>
+<line class="mark" x1="648.3" x2="648.3" y1="305" y2="353" data-tip="Polled, reads back to back: the CPU has the completion at 11.1 µs"/>
+<text class="value" x="602.9" y="366" text-anchor="start">all data in VRAM 0.3 µs before the completion</text>
+<text class="label" x="0" y="410">Polled, 20 µs idle before each read</text>
+<text class="sub" x="0" y="427">every read</text>
+<text class="lane" x="262" y="408" text-anchor="end">host</text>
+<text class="lane" x="262" y="432" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="398" width="137.3" height="14" rx="3" data-tip="Polled, 20 µs idle before each read: host software before the drive starts, 0 to 4.1 µs"/>
+<rect class="wait" x="410.3" y="398" width="274.8" height="14" rx="3" data-tip="Polled, 20 µs idle before each read: waiting for the drive, 4.1 to 12.2 µs"/>
+<rect class="host" x="687.1" y="398" width="85.2" height="14" rx="3" data-tip="Polled, 20 µs idle before each read: host software after the completion, 12.2 to 14.8 µs (completion processed at 12.2, ioctl returns at 14.2)"/>
+<rect class="vram" x="797.5" y="422" width="3.0" height="14" rx="3" data-tip="Polled, 20 µs idle before each read: new data becomes readable in VRAM from 15.5 to 15.6 µs"/>
+<line class="mark" x1="686.1" x2="686.1" y1="393" y2="441" data-tip="Polled, 20 µs idle before each read: the CPU has the completion at 12.2 µs"/>
+<text class="value" x="799.6" y="454" text-anchor="end">all data in VRAM 3.3 µs after the completion</text>
+</svg>
+<details><summary>Table of the medians (µs after the call)</summary><table>
+<tr><th>Case</th><th>Reads</th><th>Command set up</th><th>First data</th><th>All data</th><th>Interrupt</th>
+<th>Completion</th><th>ioctl returns</th><th>hipFileRead returns</th></tr><tr><td>Interrupts, reads back to back</td><td>99,966</td><td>3.10</td><td>9.76</td><td>10.84</td><td>12.46</td><td>13.11</td><td>16.80</td><td>17.51</td></tr><tr><td>Interrupts, back to back, slow data</td><td>237</td><td>3.77</td><td>19.14</td><td>19.42</td><td>13.68</td><td>14.52</td><td>18.72</td><td>19.42</td></tr><tr><td>Interrupts, 20 µs idle before each read</td><td>20,000</td><td>4.15</td><td>15.50</td><td>15.67</td><td>13.57</td><td>14.23</td><td>17.95</td><td>18.66</td></tr><tr><td>Polled, reads back to back</td><td>99,950</td><td>3.06</td><td>9.76</td><td>10.85</td><td></td><td>11.13</td><td>13.04</td><td>13.67</td></tr><tr><td>Polled, 20 µs idle before each read</td><td>20,000</td><td>4.10</td><td>15.48</td><td>15.58</td><td></td><td>12.24</td><td>14.16</td><td>14.80</td></tr></table></details>
+
+<h2>2. The delay switches on once reads are about 10 µs apart</h2>
+<p>20,000 reads per point, ASPM disabled. The data arrives about 4.3 µs later once the gap passes 10 µs, and stays
+there. The late returns cluster where the gap is 5 to 10 µs.</p>
+<div class="grid2"><figure><figcaption>MTR drive</figcaption><svg viewBox="0 0 470 250" role="img" aria-label="MTR: when data arrives against the idle gap">
+<line class="grid" x1="48" x2="458" y1="122.9" y2="122.9"/>
+<text class="axis" x="42" y="126.9" text-anchor="end">10</text>
+<line class="grid" x1="48" x2="458" y1="88.6" y2="88.6"/>
+<text class="axis" x="42" y="92.6" text-anchor="end">14</text>
+<line class="grid" x1="48" x2="458" y1="54.3" y2="54.3"/>
+<text class="axis" x="42" y="58.3" text-anchor="end">18</text>
+<line class="grid" x1="48" x2="458" y1="20.0" y2="20.0"/>
+<text class="axis" x="42" y="24.0" text-anchor="end">22</text>
+<polyline class="line" points="52.0,126.5 88.2,126.2 124.4,126.5 160.5,89.2 196.7,90.8 232.9,89.3 269.1,90.0 305.3,90.7 341.5,90.3 377.6,89.7 413.8,88.1 450.0,82.8"/>
+<circle class="dot" cx="52.0" cy="126.5" r="4" data-tip="MTR, 0 µs idle: first data 9.6 µs after the call"/>
+<circle class="dot" cx="88.2" cy="126.2" r="4" data-tip="MTR, 2 µs idle: first data 9.6 µs after the call"/>
+<circle class="dot" cx="124.4" cy="126.5" r="4" data-tip="MTR, 5 µs idle: first data 9.6 µs after the call"/>
+<circle class="dot" cx="160.5" cy="89.2" r="4" data-tip="MTR, 10 µs idle: first data 13.9 µs after the call"/>
+<circle class="dot" cx="196.7" cy="90.8" r="4" data-tip="MTR, 15 µs idle: first data 13.7 µs after the call"/>
+<circle class="dot" cx="232.9" cy="89.3" r="4" data-tip="MTR, 20 µs idle: first data 13.9 µs after the call"/>
+<circle class="dot" cx="269.1" cy="90.0" r="4" data-tip="MTR, 30 µs idle: first data 13.8 µs after the call"/>
+<circle class="dot" cx="305.3" cy="90.7" r="4" data-tip="MTR, 50 µs idle: first data 13.8 µs after the call"/>
+<circle class="dot" cx="341.5" cy="90.3" r="4" data-tip="MTR, 100 µs idle: first data 13.8 µs after the call"/>
+<circle class="dot" cx="377.6" cy="89.7" r="4" data-tip="MTR, 200 µs idle: first data 13.9 µs after the call"/>
+<circle class="dot" cx="413.8" cy="88.1" r="4" data-tip="MTR, 500 µs idle: first data 14.1 µs after the call"/>
+<circle class="dot" cx="450.0" cy="82.8" r="4" data-tip="MTR, 1000 µs idle: first data 14.7 µs after the call"/>
+<text class="value" x="60.0" y="142.5">9.6 µs</text>
+<text class="value" x="413.8" y="78.1" text-anchor="middle">14.1 µs</text>
+<text class="lane" x="48" y="12">first data readable, µs after the call</text>
+<text class="lane" x="48" y="158">reads proven late, of 20,000</text>
+<line class="grid" x1="48" x2="458" y1="222" y2="222"/>
+<rect class="latebar" x="44.0" y="222.0" width="16" height="0.0" rx="3" data-tip="MTR, 0 µs idle: 2 of 20,000 reads proven late"/>
+<text class="axis" x="52.0" y="238" text-anchor="middle">0</text>
+<rect class="latebar" x="80.2" y="221.7" width="16" height="0.3" rx="3" data-tip="MTR, 2 µs idle: 44 of 20,000 reads proven late"/>
+<text class="axis" x="88.2" y="238" text-anchor="middle">2</text>
+<rect class="latebar" x="116.4" y="217.7" width="16" height="4.3" rx="3" data-tip="MTR, 5 µs idle: 689 of 20,000 reads proven late"/>
+<text class="axis" x="124.4" y="238" text-anchor="middle">5</text>
+<rect class="latebar" x="152.5" y="210.1" width="16" height="11.9" rx="3" data-tip="MTR, 10 µs idle: 1910 of 20,000 reads proven late"/>
+<text class="axis" x="160.5" y="238" text-anchor="middle">10</text>
+<text class="axis" x="196.7" y="238" text-anchor="middle">15</text>
+<text class="axis" x="232.9" y="238" text-anchor="middle">20</text>
+<text class="axis" x="269.1" y="238" text-anchor="middle">30</text>
+<text class="axis" x="305.3" y="238" text-anchor="middle">50</text>
+<text class="axis" x="341.5" y="238" text-anchor="middle">100</text>
+<text class="axis" x="377.6" y="238" text-anchor="middle">200</text>
+<text class="axis" x="413.8" y="238" text-anchor="middle">500</text>
+<text class="axis" x="450.0" y="238" text-anchor="middle">1000</text>
+<text class="value" x="160.5" y="206.1" text-anchor="middle">1,910</text>
+<text class="axis" x="458" y="249.5" text-anchor="end">idle time between reads, µs</text>
+</svg></figure><figure><figcaption>WD drive</figcaption><svg viewBox="0 0 470 250" role="img" aria-label="WD: when data arrives against the idle gap">
+<line class="grid" x1="48" x2="458" y1="122.9" y2="122.9"/>
+<text class="axis" x="42" y="126.9" text-anchor="end">10</text>
+<line class="grid" x1="48" x2="458" y1="88.6" y2="88.6"/>
+<text class="axis" x="42" y="92.6" text-anchor="end">14</text>
+<line class="grid" x1="48" x2="458" y1="54.3" y2="54.3"/>
+<text class="axis" x="42" y="58.3" text-anchor="end">18</text>
+<line class="grid" x1="48" x2="458" y1="20.0" y2="20.0"/>
+<text class="axis" x="42" y="24.0" text-anchor="end">22</text>
+<polyline class="line" points="52.0,96.6 88.2,96.5 124.4,34.0 160.5,37.3 196.7,57.0 232.9,55.6 269.1,56.6 305.3,54.7 341.5,55.3 377.6,54.2 413.8,53.0 450.0,48.2"/>
+<circle class="dot" cx="52.0" cy="96.6" r="4" data-tip="WD, 0 µs idle: first data 13.1 µs after the call"/>
+<circle class="dot" cx="88.2" cy="96.5" r="4" data-tip="WD, 2 µs idle: first data 13.1 µs after the call"/>
+<circle class="dot" cx="124.4" cy="34.0" r="4" data-tip="WD, 5 µs idle: first data 20.4 µs after the call"/>
+<circle class="dot" cx="160.5" cy="37.3" r="4" data-tip="WD, 10 µs idle: first data 20.0 µs after the call"/>
+<circle class="dot" cx="196.7" cy="57.0" r="4" data-tip="WD, 15 µs idle: first data 17.7 µs after the call"/>
+<circle class="dot" cx="232.9" cy="55.6" r="4" data-tip="WD, 20 µs idle: first data 17.9 µs after the call"/>
+<circle class="dot" cx="269.1" cy="56.6" r="4" data-tip="WD, 30 µs idle: first data 17.7 µs after the call"/>
+<circle class="dot" cx="305.3" cy="54.7" r="4" data-tip="WD, 50 µs idle: first data 17.9 µs after the call"/>
+<circle class="dot" cx="341.5" cy="55.3" r="4" data-tip="WD, 100 µs idle: first data 17.9 µs after the call"/>
+<circle class="dot" cx="377.6" cy="54.2" r="4" data-tip="WD, 200 µs idle: first data 18.0 µs after the call"/>
+<circle class="dot" cx="413.8" cy="53.0" r="4" data-tip="WD, 500 µs idle: first data 18.1 µs after the call"/>
+<circle class="dot" cx="450.0" cy="48.2" r="4" data-tip="WD, 1000 µs idle: first data 18.7 µs after the call"/>
+<text class="value" x="60.0" y="112.6">13.1 µs</text>
+<text class="value" x="413.8" y="43.0" text-anchor="middle">18.1 µs</text>
+<text class="lane" x="48" y="12">first data readable, µs after the call</text>
+<text class="lane" x="48" y="158">reads proven late, of 20,000</text>
+<line class="grid" x1="48" x2="458" y1="222" y2="222"/>
+<rect class="latebar" x="44.0" y="206.9" width="16" height="15.1" rx="3" data-tip="WD, 0 µs idle: 2414 of 20,000 reads proven late"/>
+<text class="axis" x="52.0" y="238" text-anchor="middle">0</text>
+<rect class="latebar" x="80.2" y="221.3" width="16" height="0.7" rx="3" data-tip="WD, 2 µs idle: 106 of 20,000 reads proven late"/>
+<text class="axis" x="88.2" y="238" text-anchor="middle">2</text>
+<rect class="latebar" x="116.4" y="176.2" width="16" height="45.8" rx="3" data-tip="WD, 5 µs idle: 7330 of 20,000 reads proven late"/>
+<text class="axis" x="124.4" y="238" text-anchor="middle">5</text>
+<rect class="latebar" x="152.5" y="190.7" width="16" height="31.3" rx="3" data-tip="WD, 10 µs idle: 5008 of 20,000 reads proven late"/>
+<text class="axis" x="160.5" y="238" text-anchor="middle">10</text>
+<text class="axis" x="196.7" y="238" text-anchor="middle">15</text>
+<rect class="latebar" x="224.9" y="222.0" width="16" height="0.0" rx="3" data-tip="WD, 20 µs idle: 3 of 20,000 reads proven late"/>
+<text class="axis" x="232.9" y="238" text-anchor="middle">20</text>
+<rect class="latebar" x="261.1" y="222.0" width="16" height="0.0" rx="3" data-tip="WD, 30 µs idle: 1 of 20,000 reads proven late"/>
+<text class="axis" x="269.1" y="238" text-anchor="middle">30</text>
+<text class="axis" x="305.3" y="238" text-anchor="middle">50</text>
+<rect class="latebar" x="333.5" y="222.0" width="16" height="0.0" rx="3" data-tip="WD, 100 µs idle: 1 of 20,000 reads proven late"/>
+<text class="axis" x="341.5" y="238" text-anchor="middle">100</text>
+<rect class="latebar" x="369.6" y="222.0" width="16" height="0.0" rx="3" data-tip="WD, 200 µs idle: 1 of 20,000 reads proven late"/>
+<text class="axis" x="377.6" y="238" text-anchor="middle">200</text>
+<text class="axis" x="413.8" y="238" text-anchor="middle">500</text>
+<rect class="latebar" x="442.0" y="184.0" width="16" height="38.0" rx="3" data-tip="WD, 1000 µs idle: 6074 of 20,000 reads proven late"/>
+<text class="axis" x="450.0" y="238" text-anchor="middle">1000</text>
+<text class="value" x="52.0" y="202.9" text-anchor="middle">2,414</text>
+<text class="value" x="124.4" y="172.2" text-anchor="middle">7,330</text>
+<text class="value" x="160.5" y="186.7" text-anchor="middle">5,008</text>
+<text class="value" x="450.0" y="180.0" text-anchor="middle">6,074</text>
+<text class="axis" x="458" y="249.5" text-anchor="end">idle time between reads, µs</text>
+</svg></figure></div>
+
+<h2>3. Where the data lands relative to the completion, read by read</h2>
+<p>Each bar counts reads by when their last byte became readable, measured from the moment the CPU had the
+completion. Each read's time is known to about ±1.7 µs, so "proven after" counts only reads where the whole
+uncertainty is to the right of the line.</p>
+<div class="grid2"><figure><figcaption>Interrupts, back to back</figcaption><svg viewBox="0 0 470 190" role="img" aria-label="Interrupts, back to back"><line class="grid" x1="16" x2="454" y1="150" y2="150"/><rect class="vram" x="17.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 2 reads had all their data -8.00 to -7.75 µs from the completion"/><rect class="vram" x="24.8" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 1 reads had all their data -7.75 to -7.50 µs from the completion"/><rect class="vram" x="32.6" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 1 reads had all their data -7.50 to -7.25 µs from the completion"/><rect class="vram" x="48.3" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 1 reads had all their data -7.00 to -6.75 µs from the completion"/><rect class="vram" x="56.1" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 5 reads had all their data -6.75 to -6.50 µs from the completion"/><rect class="vram" x="63.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 3 reads had all their data -6.50 to -6.25 µs from the completion"/><rect class="vram" x="95.2" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 3 reads had all their data -5.50 to -5.25 µs from the completion"/><rect class="vram" x="103.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 2 reads had all their data -5.25 to -5.00 µs from the completion"/><rect class="vram" x="110.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 3 reads had all their data -5.00 to -4.75 µs from the completion"/><rect class="vram" x="118.7" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 6 reads had all their data -4.75 to -4.50 µs from the completion"/><rect class="vram" x="126.5" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 9 reads had all their data -4.50 to -4.25 µs from the completion"/><rect class="vram" x="134.3" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 18 reads had all their data -4.25 to -4.00 µs from the completion"/><rect class="vram" x="142.1" y="149.8" width="5.8" height="0.2" rx="2" data-tip="Interrupts, back to back: 40 reads had all their data -4.00 to -3.75 µs from the completion"/><rect class="vram" x="150.0" y="149.7" width="5.8" height="0.3" rx="2" data-tip="Interrupts, back to back: 74 reads had all their data -3.75 to -3.50 µs from the completion"/><rect class="vram" x="157.8" y="148.5" width="5.8" height="1.5" rx="2" data-tip="Interrupts, back to back: 396 reads had all their data -3.50 to -3.25 µs from the completion"/><rect class="vram" x="165.6" y="145.0" width="5.8" height="5.0" rx="2" data-tip="Interrupts, back to back: 1,326 reads had all their data -3.25 to -3.00 µs from the completion"/><rect class="vram" x="173.4" y="132.5" width="5.8" height="17.5" rx="2" data-tip="Interrupts, back to back: 4,608 reads had all their data -3.00 to -2.75 µs from the completion"/><rect class="vram" x="181.2" y="68.1" width="5.8" height="81.9" rx="2" data-tip="Interrupts, back to back: 21,508 reads had all their data -2.75 to -2.50 µs from the completion"/><rect class="vram" x="189.1" y="30.0" width="5.8" height="120.0" rx="2" data-tip="Interrupts, back to back: 31,517 reads had all their data -2.50 to -2.25 µs from the completion"/><rect class="vram" x="196.9" y="40.4" width="5.8" height="109.6" rx="2" data-tip="Interrupts, back to back: 28,797 reads had all their data -2.25 to -2.00 µs from the completion"/><rect class="vram" x="204.7" y="114.1" width="5.8" height="35.9" rx="2" data-tip="Interrupts, back to back: 9,434 reads had all their data -2.00 to -1.75 µs from the completion"/><rect class="vram" x="212.5" y="145.3" width="5.8" height="4.7" rx="2" data-tip="Interrupts, back to back: 1,245 reads had all their data -1.75 to -1.50 µs from the completion"/><rect class="vram" x="220.4" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 37 reads had all their data -1.50 to -1.25 µs from the completion"/><rect class="vram" x="228.2" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 4 reads had all their data -1.25 to -1.00 µs from the completion"/><rect class="vram" x="236.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 2 reads had all their data -1.00 to -0.75 µs from the completion"/><rect class="vram" x="243.8" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 7 reads had all their data -0.75 to -0.50 µs from the completion"/><rect class="vram" x="251.6" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 29 reads had all their data -0.50 to -0.25 µs from the completion"/><rect class="vram" x="259.5" y="149.5" width="5.8" height="0.5" rx="2" data-tip="Interrupts, back to back: 123 reads had all their data -0.25 to +0.00 µs from the completion"/><rect class="vram" x="267.3" y="149.4" width="5.8" height="0.6" rx="2" data-tip="Interrupts, back to back: 150 reads had all their data +0.00 to +0.25 µs from the completion"/><rect class="vram" x="275.1" y="149.4" width="5.8" height="0.6" rx="2" data-tip="Interrupts, back to back: 160 reads had all their data +0.25 to +0.50 µs from the completion"/><rect class="vram" x="282.9" y="149.8" width="5.8" height="0.2" rx="2" data-tip="Interrupts, back to back: 59 reads had all their data +0.50 to +0.75 µs from the completion"/><rect class="vram" x="290.8" y="149.8" width="5.8" height="0.2" rx="2" data-tip="Interrupts, back to back: 53 reads had all their data +0.75 to +1.00 µs from the completion"/><rect class="vram" x="298.6" y="149.8" width="5.8" height="0.2" rx="2" data-tip="Interrupts, back to back: 40 reads had all their data +1.00 to +1.25 µs from the completion"/><rect class="vram" x="306.4" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 32 reads had all their data +1.25 to +1.50 µs from the completion"/><rect class="vram" x="314.2" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 10 reads had all their data +1.50 to +1.75 µs from the completion"/><rect class="vram" x="322.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 3 reads had all their data +1.75 to +2.00 µs from the completion"/><rect class="vram" x="329.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 8 reads had all their data +2.00 to +2.25 µs from the completion"/><rect class="vram" x="337.7" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 2 reads had all their data +2.25 to +2.50 µs from the completion"/><rect class="vram" x="345.5" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 4 reads had all their data +2.50 to +2.75 µs from the completion"/><rect class="vram" x="353.3" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 2 reads had all their data +2.75 to +3.00 µs from the completion"/><rect class="vram" x="361.1" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 5 reads had all their data +3.00 to +3.25 µs from the completion"/><rect class="vram" x="369.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 7 reads had all their data +3.25 to +3.50 µs from the completion"/><rect class="vram" x="376.8" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 10 reads had all their data +3.50 to +3.75 µs from the completion"/><rect class="vram" x="384.6" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 20 reads had all their data +3.75 to +4.00 µs from the completion"/><rect class="vram" x="392.4" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 21 reads had all their data +4.00 to +4.25 µs from the completion"/><rect class="vram" x="400.2" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 14 reads had all their data +4.25 to +4.50 µs from the completion"/><rect class="vram" x="408.1" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 24 reads had all their data +4.50 to +4.75 µs from the completion"/><rect class="vram" x="415.9" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 27 reads had all their data +4.75 to +5.00 µs from the completion"/><rect class="vram" x="423.7" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 28 reads had all their data +5.00 to +5.25 µs from the completion"/><rect class="vram" x="431.5" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 19 reads had all their data +5.25 to +5.50 µs from the completion"/><rect class="vram" x="439.4" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, back to back: 16 reads had all their data +5.50 to +5.75 µs from the completion"/><rect class="vram" x="447.2" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, back to back: 9 reads had all their data +5.75 to +6.00 µs from the completion"/><line class="mark" x1="266.3" x2="266.3" y1="14" y2="150"/><text class="note" x="271.3" y="22">CPU has the completion</text><text class="axis" x="16.0" y="166" text-anchor="middle">-8</text><text class="axis" x="78.6" y="166" text-anchor="middle">-6</text><text class="axis" x="141.1" y="166" text-anchor="middle">-4</text><text class="axis" x="203.7" y="166" text-anchor="middle">-2</text><text class="axis" x="266.3" y="166" text-anchor="middle">+0</text><text class="axis" x="328.9" y="166" text-anchor="middle">+2</text><text class="axis" x="391.4" y="166" text-anchor="middle">+4</text><text class="axis" x="454.0" y="166" text-anchor="middle">+6</text><text class="axis" x="454" y="186" text-anchor="end">all data in VRAM, µs from the completion</text><text class="value" x="16" y="22">0.2% proven after</text></svg></figure><figure><figcaption>Interrupts, 20 µs idle</figcaption><svg viewBox="0 0 470 190" role="img" aria-label="Interrupts, 20 µs idle"><line class="grid" x1="16" x2="454" y1="150" y2="150"/><rect class="vram" x="24.8" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data -7.75 to -7.50 µs from the completion"/><rect class="vram" x="71.8" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data -6.25 to -6.00 µs from the completion"/><rect class="vram" x="126.5" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data -4.50 to -4.25 µs from the completion"/><rect class="vram" x="150.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data -3.75 to -3.50 µs from the completion"/><rect class="vram" x="196.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data -2.25 to -2.00 µs from the completion"/><rect class="vram" x="228.2" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data -1.25 to -1.00 µs from the completion"/><rect class="vram" x="236.0" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Interrupts, 20 µs idle: 4 reads had all their data -1.00 to -0.75 µs from the completion"/><rect class="vram" x="243.8" y="149.8" width="5.8" height="0.2" rx="2" data-tip="Interrupts, 20 µs idle: 9 reads had all their data -0.75 to -0.50 µs from the completion"/><rect class="vram" x="251.6" y="149.5" width="5.8" height="0.5" rx="2" data-tip="Interrupts, 20 µs idle: 20 reads had all their data -0.50 to -0.25 µs from the completion"/><rect class="vram" x="259.5" y="149.2" width="5.8" height="0.8" rx="2" data-tip="Interrupts, 20 µs idle: 34 reads had all their data -0.25 to +0.00 µs from the completion"/><rect class="vram" x="267.3" y="148.8" width="5.8" height="1.2" rx="2" data-tip="Interrupts, 20 µs idle: 48 reads had all their data +0.00 to +0.25 µs from the completion"/><rect class="vram" x="275.1" y="138.6" width="5.8" height="11.4" rx="2" data-tip="Interrupts, 20 µs idle: 457 reads had all their data +0.25 to +0.50 µs from the completion"/><rect class="vram" x="282.9" y="115.4" width="5.8" height="34.6" rx="2" data-tip="Interrupts, 20 µs idle: 1,390 reads had all their data +0.50 to +0.75 µs from the completion"/><rect class="vram" x="290.8" y="32.6" width="5.8" height="117.4" rx="2" data-tip="Interrupts, 20 µs idle: 4,717 reads had all their data +0.75 to +1.00 µs from the completion"/><rect class="vram" x="298.6" y="64.9" width="5.8" height="85.1" rx="2" data-tip="Interrupts, 20 µs idle: 3,419 reads had all their data +1.00 to +1.25 µs from the completion"/><rect class="vram" x="306.4" y="30.0" width="5.8" height="120.0" rx="2" data-tip="Interrupts, 20 µs idle: 4,822 reads had all their data +1.25 to +1.50 µs from the completion"/><rect class="vram" x="314.2" y="103.4" width="5.8" height="46.6" rx="2" data-tip="Interrupts, 20 µs idle: 1,872 reads had all their data +1.50 to +1.75 µs from the completion"/><rect class="vram" x="322.0" y="109.5" width="5.8" height="40.5" rx="2" data-tip="Interrupts, 20 µs idle: 1,626 reads had all their data +1.75 to +2.00 µs from the completion"/><rect class="vram" x="329.9" y="122.4" width="5.8" height="27.6" rx="2" data-tip="Interrupts, 20 µs idle: 1,110 reads had all their data +2.00 to +2.25 µs from the completion"/><rect class="vram" x="337.7" y="139.1" width="5.8" height="10.9" rx="2" data-tip="Interrupts, 20 µs idle: 438 reads had all their data +2.25 to +2.50 µs from the completion"/><rect class="vram" x="345.5" y="149.6" width="5.8" height="0.4" rx="2" data-tip="Interrupts, 20 µs idle: 16 reads had all their data +2.50 to +2.75 µs from the completion"/><rect class="vram" x="353.3" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data +2.75 to +3.00 µs from the completion"/><rect class="vram" x="384.6" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data +3.75 to +4.00 µs from the completion"/><rect class="vram" x="423.7" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data +5.00 to +5.25 µs from the completion"/><rect class="vram" x="431.5" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data +5.25 to +5.50 µs from the completion"/><rect class="vram" x="447.2" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Interrupts, 20 µs idle: 1 reads had all their data +5.75 to +6.00 µs from the completion"/><line class="mark" x1="266.3" x2="266.3" y1="14" y2="150"/><text class="note" x="271.3" y="22">CPU has the completion</text><text class="axis" x="16.0" y="166" text-anchor="middle">-8</text><text class="axis" x="78.6" y="166" text-anchor="middle">-6</text><text class="axis" x="141.1" y="166" text-anchor="middle">-4</text><text class="axis" x="203.7" y="166" text-anchor="middle">-2</text><text class="axis" x="266.3" y="166" text-anchor="middle">+0</text><text class="axis" x="328.9" y="166" text-anchor="middle">+2</text><text class="axis" x="391.4" y="166" text-anchor="middle">+4</text><text class="axis" x="454.0" y="166" text-anchor="middle">+6</text><text class="axis" x="454" y="186" text-anchor="end">all data in VRAM, µs from the completion</text><text class="value" x="16" y="22">29.4% proven after</text></svg></figure><figure><figcaption>Polled, back to back</figcaption><svg viewBox="0 0 470 190" role="img" aria-label="Polled, back to back"><line class="grid" x1="16" x2="454" y1="150" y2="150"/><rect class="vram" x="17.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 2 reads had all their data -8.00 to -7.75 µs from the completion"/><rect class="vram" x="24.8" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 1 reads had all their data -7.75 to -7.50 µs from the completion"/><rect class="vram" x="48.3" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 1 reads had all their data -7.00 to -6.75 µs from the completion"/><rect class="vram" x="56.1" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 2 reads had all their data -6.75 to -6.50 µs from the completion"/><rect class="vram" x="63.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 4 reads had all their data -6.50 to -6.25 µs from the completion"/><rect class="vram" x="71.8" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 3 reads had all their data -6.25 to -6.00 µs from the completion"/><rect class="vram" x="79.6" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 3 reads had all their data -6.00 to -5.75 µs from the completion"/><rect class="vram" x="87.4" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 1 reads had all their data -5.75 to -5.50 µs from the completion"/><rect class="vram" x="95.2" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 2 reads had all their data -5.50 to -5.25 µs from the completion"/><rect class="vram" x="103.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 3 reads had all their data -5.25 to -5.00 µs from the completion"/><rect class="vram" x="110.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 5 reads had all their data -5.00 to -4.75 µs from the completion"/><rect class="vram" x="126.5" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 6 reads had all their data -4.50 to -4.25 µs from the completion"/><rect class="vram" x="134.3" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 13 reads had all their data -4.25 to -4.00 µs from the completion"/><rect class="vram" x="142.1" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 17 reads had all their data -4.00 to -3.75 µs from the completion"/><rect class="vram" x="150.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 23 reads had all their data -3.75 to -3.50 µs from the completion"/><rect class="vram" x="157.8" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, back to back: 32 reads had all their data -3.50 to -3.25 µs from the completion"/><rect class="vram" x="165.6" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 18 reads had all their data -3.25 to -3.00 µs from the completion"/><rect class="vram" x="173.4" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, back to back: 34 reads had all their data -3.00 to -2.75 µs from the completion"/><rect class="vram" x="181.2" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, back to back: 26 reads had all their data -2.75 to -2.50 µs from the completion"/><rect class="vram" x="189.1" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 21 reads had all their data -2.50 to -2.25 µs from the completion"/><rect class="vram" x="196.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 23 reads had all their data -2.25 to -2.00 µs from the completion"/><rect class="vram" x="204.7" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, back to back: 24 reads had all their data -2.00 to -1.75 µs from the completion"/><rect class="vram" x="212.5" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, back to back: 31 reads had all their data -1.75 to -1.50 µs from the completion"/><rect class="vram" x="220.4" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, back to back: 27 reads had all their data -1.50 to -1.25 µs from the completion"/><rect class="vram" x="228.2" y="149.6" width="5.8" height="0.4" rx="2" data-tip="Polled, back to back: 189 reads had all their data -1.25 to -1.00 µs from the completion"/><rect class="vram" x="236.0" y="144.1" width="5.8" height="5.9" rx="2" data-tip="Polled, back to back: 2,746 reads had all their data -1.00 to -0.75 µs from the completion"/><rect class="vram" x="243.8" y="146.2" width="5.8" height="3.8" rx="2" data-tip="Polled, back to back: 1,780 reads had all their data -0.75 to -0.50 µs from the completion"/><rect class="vram" x="251.6" y="30.0" width="5.8" height="120.0" rx="2" data-tip="Polled, back to back: 56,160 reads had all their data -0.50 to -0.25 µs from the completion"/><rect class="vram" x="259.5" y="85.3" width="5.8" height="64.7" rx="2" data-tip="Polled, back to back: 30,289 reads had all their data -0.25 to +0.00 µs from the completion"/><rect class="vram" x="267.3" y="132.3" width="5.8" height="17.7" rx="2" data-tip="Polled, back to back: 8,291 reads had all their data +0.00 to +0.25 µs from the completion"/><rect class="vram" x="275.1" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 15 reads had all their data +0.25 to +0.50 µs from the completion"/><rect class="vram" x="282.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 2 reads had all their data +0.50 to +0.75 µs from the completion"/><rect class="vram" x="314.2" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 1 reads had all their data +1.50 to +1.75 µs from the completion"/><rect class="vram" x="353.3" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 7 reads had all their data +2.75 to +3.00 µs from the completion"/><rect class="vram" x="361.1" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 9 reads had all their data +3.00 to +3.25 µs from the completion"/><rect class="vram" x="369.0" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 6 reads had all their data +3.25 to +3.50 µs from the completion"/><rect class="vram" x="376.8" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 2 reads had all their data +3.50 to +3.75 µs from the completion"/><rect class="vram" x="384.6" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 2 reads had all their data +3.75 to +4.00 µs from the completion"/><rect class="vram" x="392.4" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 9 reads had all their data +4.00 to +4.25 µs from the completion"/><rect class="vram" x="400.2" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, back to back: 26 reads had all their data +4.25 to +4.50 µs from the completion"/><rect class="vram" x="408.1" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 23 reads had all their data +4.50 to +4.75 µs from the completion"/><rect class="vram" x="415.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 9 reads had all their data +4.75 to +5.00 µs from the completion"/><rect class="vram" x="423.7" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 12 reads had all their data +5.00 to +5.25 µs from the completion"/><rect class="vram" x="431.5" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 8 reads had all their data +5.25 to +5.50 µs from the completion"/><rect class="vram" x="439.4" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 7 reads had all their data +5.50 to +5.75 µs from the completion"/><rect class="vram" x="447.2" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, back to back: 6 reads had all their data +5.75 to +6.00 µs from the completion"/><line class="mark" x1="266.3" x2="266.3" y1="14" y2="150"/><text class="note" x="271.3" y="22">CPU has the completion</text><text class="axis" x="16.0" y="166" text-anchor="middle">-8</text><text class="axis" x="78.6" y="166" text-anchor="middle">-6</text><text class="axis" x="141.1" y="166" text-anchor="middle">-4</text><text class="axis" x="203.7" y="166" text-anchor="middle">-2</text><text class="axis" x="266.3" y="166" text-anchor="middle">+0</text><text class="axis" x="328.9" y="166" text-anchor="middle">+2</text><text class="axis" x="391.4" y="166" text-anchor="middle">+4</text><text class="axis" x="454.0" y="166" text-anchor="middle">+6</text><text class="axis" x="454" y="186" text-anchor="end">all data in VRAM, µs from the completion</text><text class="value" x="16" y="22">0.1% proven after</text></svg></figure><figure><figcaption>Polled, 20 µs idle</figcaption><svg viewBox="0 0 470 190" role="img" aria-label="Polled, 20 µs idle"><line class="grid" x1="16" x2="454" y1="150" y2="150"/><rect class="vram" x="173.4" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, 20 µs idle: 1 reads had all their data -3.00 to -2.75 µs from the completion"/><rect class="vram" x="251.6" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, 20 µs idle: 3 reads had all their data -0.50 to -0.25 µs from the completion"/><rect class="vram" x="259.5" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, 20 µs idle: 2 reads had all their data -0.25 to +0.00 µs from the completion"/><rect class="vram" x="267.3" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, 20 µs idle: 2 reads had all their data +0.00 to +0.25 µs from the completion"/><rect class="vram" x="275.1" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, 20 µs idle: 2 reads had all their data +0.25 to +0.50 µs from the completion"/><rect class="vram" x="282.9" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, 20 µs idle: 4 reads had all their data +0.50 to +0.75 µs from the completion"/><rect class="vram" x="290.8" y="150.0" width="5.8" height="0.0" rx="2" data-tip="Polled, 20 µs idle: 1 reads had all their data +0.75 to +1.00 µs from the completion"/><rect class="vram" x="298.6" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, 20 µs idle: 5 reads had all their data +1.00 to +1.25 µs from the completion"/><rect class="vram" x="306.4" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, 20 µs idle: 5 reads had all their data +1.25 to +1.50 µs from the completion"/><rect class="vram" x="314.2" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, 20 µs idle: 7 reads had all their data +1.50 to +1.75 µs from the completion"/><rect class="vram" x="322.0" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, 20 µs idle: 9 reads had all their data +1.75 to +2.00 µs from the completion"/><rect class="vram" x="329.9" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, 20 µs idle: 10 reads had all their data +2.00 to +2.25 µs from the completion"/><rect class="vram" x="337.7" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, 20 µs idle: 6 reads had all their data +2.25 to +2.50 µs from the completion"/><rect class="vram" x="345.5" y="149.9" width="5.8" height="0.1" rx="2" data-tip="Polled, 20 µs idle: 6 reads had all their data +2.50 to +2.75 µs from the completion"/><rect class="vram" x="353.3" y="147.2" width="5.8" height="2.8" rx="2" data-tip="Polled, 20 µs idle: 274 reads had all their data +2.75 to +3.00 µs from the completion"/><rect class="vram" x="361.1" y="107.1" width="5.8" height="42.9" rx="2" data-tip="Polled, 20 µs idle: 4,265 reads had all their data +3.00 to +3.25 µs from the completion"/><rect class="vram" x="369.0" y="30.0" width="5.8" height="120.0" rx="2" data-tip="Polled, 20 µs idle: 11,933 reads had all their data +3.25 to +3.50 µs from the completion"/><rect class="vram" x="376.8" y="148.6" width="5.8" height="1.4" rx="2" data-tip="Polled, 20 µs idle: 138 reads had all their data +3.50 to +3.75 µs from the completion"/><rect class="vram" x="384.6" y="138.5" width="5.8" height="11.5" rx="2" data-tip="Polled, 20 µs idle: 1,143 reads had all their data +3.75 to +4.00 µs from the completion"/><rect class="vram" x="392.4" y="134.7" width="5.8" height="15.3" rx="2" data-tip="Polled, 20 µs idle: 1,522 reads had all their data +4.00 to +4.25 µs from the completion"/><rect class="vram" x="400.2" y="143.4" width="5.8" height="6.6" rx="2" data-tip="Polled, 20 µs idle: 655 reads had all their data +4.25 to +4.50 µs from the completion"/><line class="mark" x1="266.3" x2="266.3" y1="14" y2="150"/><text class="note" x="271.3" y="22">CPU has the completion</text><text class="axis" x="16.0" y="166" text-anchor="middle">-8</text><text class="axis" x="78.6" y="166" text-anchor="middle">-6</text><text class="axis" x="141.1" y="166" text-anchor="middle">-4</text><text class="axis" x="203.7" y="166" text-anchor="middle">-2</text><text class="axis" x="266.3" y="166" text-anchor="middle">+0</text><text class="axis" x="328.9" y="166" text-anchor="middle">+2</text><text class="axis" x="391.4" y="166" text-anchor="middle">+4</text><text class="axis" x="454.0" y="166" text-anchor="middle">+6</text><text class="axis" x="454" y="186" text-anchor="end">all data in VRAM, µs from the completion</text><text class="value" x="16" y="22">99.9% proven after</text></svg></figure></div>
+
+<h2>4. Larger reads: the tail of the data is on time, so the delay is covered</h2>
+<p>After an idle gap only the start of the data is held back; the last bytes arrive when they would have anyway.
+A 4 KiB read is all start. At 8 KiB a polled read still returns about 1.5 µs before its data. At 16 KiB the last
+page leaves the drive after the delay is over, so all data is in VRAM before the completion; the first page is still
+late (chart 5). Each case here is its own run, and runs differ by up to about ±0.5 µs in clock alignment.</p>
+<div class="legend"><span><i style="background:var(--host)"></i>host software</span>
+<span><i style="background:var(--wait)"></i>host waiting for the drive</span>
+<span><i style="background:var(--vram)"></i>new data becoming readable in VRAM</span>
+<span><i style="background:var(--text);width:2px"></i>CPU has the completion</span></div>
+<svg viewBox="0 0 980 870" role="img" aria-label="Timeline of one 4 KiB read in five cases">
+<line class="grid" x1="270.0" x2="270.0" y1="36" y2="840"/>
+<text class="axis" x="270.0" y="856" text-anchor="middle">0</text>
+<line class="grid" x1="322.3" x2="322.3" y1="36" y2="840"/>
+<text class="axis" x="322.3" y="856" text-anchor="middle">2</text>
+<line class="grid" x1="374.6" x2="374.6" y1="36" y2="840"/>
+<text class="axis" x="374.6" y="856" text-anchor="middle">4</text>
+<line class="grid" x1="426.9" x2="426.9" y1="36" y2="840"/>
+<text class="axis" x="426.9" y="856" text-anchor="middle">6</text>
+<line class="grid" x1="479.2" x2="479.2" y1="36" y2="840"/>
+<text class="axis" x="479.2" y="856" text-anchor="middle">8</text>
+<line class="grid" x1="531.5" x2="531.5" y1="36" y2="840"/>
+<text class="axis" x="531.5" y="856" text-anchor="middle">10</text>
+<line class="grid" x1="583.8" x2="583.8" y1="36" y2="840"/>
+<text class="axis" x="583.8" y="856" text-anchor="middle">12</text>
+<line class="grid" x1="636.2" x2="636.2" y1="36" y2="840"/>
+<text class="axis" x="636.2" y="856" text-anchor="middle">14</text>
+<line class="grid" x1="688.5" x2="688.5" y1="36" y2="840"/>
+<text class="axis" x="688.5" y="856" text-anchor="middle">16</text>
+<line class="grid" x1="740.8" x2="740.8" y1="36" y2="840"/>
+<text class="axis" x="740.8" y="856" text-anchor="middle">18</text>
+<line class="grid" x1="793.1" x2="793.1" y1="36" y2="840"/>
+<text class="axis" x="793.1" y="856" text-anchor="middle">20</text>
+<line class="grid" x1="845.4" x2="845.4" y1="36" y2="840"/>
+<text class="axis" x="845.4" y="856" text-anchor="middle">22</text>
+<line class="grid" x1="897.7" x2="897.7" y1="36" y2="840"/>
+<text class="axis" x="897.7" y="856" text-anchor="middle">24</text>
+<line class="grid" x1="950.0" x2="950.0" y1="36" y2="840"/>
+<text class="axis" x="950.0" y="856" text-anchor="middle">26</text>
+<text class="axis" x="950" y="869.5" text-anchor="end">µs after hipFileRead is called</text>
+<text class="label" x="0" y="58">4 KiB: polled, back to back</text>
+<text class="sub" x="0" y="75">99,950 reads</text>
+<text class="lane" x="262" y="56" text-anchor="end">host</text>
+<text class="lane" x="262" y="80" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="46" width="77.9" height="14" rx="3" data-tip="4 KiB: polled, back to back: host software before the drive starts, 0 to 3.1 µs"/>
+<rect class="wait" x="350.9" y="46" width="209.1" height="14" rx="3" data-tip="4 KiB: polled, back to back: waiting for the drive, 3.1 to 11.1 µs"/>
+<rect class="host" x="562.0" y="46" width="64.4" height="14" rx="3" data-tip="4 KiB: polled, back to back: host software after the completion, 11.1 to 13.7 µs (completion processed at 11.1, ioctl returns at 13.0)"/>
+<rect class="vram" x="526.3" y="70" width="26.6" height="14" rx="3" data-tip="4 KiB: polled, back to back: new data becomes readable in VRAM from 9.8 to 10.9 µs"/>
+<line class="mark" x1="561.0" x2="561.0" y1="41" y2="89" data-tip="4 KiB: polled, back to back: the CPU has the completion at 11.1 µs"/>
+<text class="note" x="566.0" y="36">CPU has the completion</text>
+<text class="note" x="633.4" y="57">hipFileRead returns</text>
+<text class="value" x="526.3" y="102" text-anchor="start">all data in VRAM 0.3 µs before the completion</text>
+<text class="label" x="0" y="146">4 KiB: polled, 20 µs idle</text>
+<text class="sub" x="0" y="163">20,000 reads</text>
+<text class="lane" x="262" y="144" text-anchor="end">host</text>
+<text class="lane" x="262" y="168" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="134" width="105.1" height="14" rx="3" data-tip="4 KiB: polled, 20 µs idle: host software before the drive starts, 0 to 4.1 µs"/>
+<rect class="wait" x="378.1" y="134" width="210.9" height="14" rx="3" data-tip="4 KiB: polled, 20 µs idle: waiting for the drive, 4.1 to 12.2 µs"/>
+<rect class="host" x="591.1" y="134" width="65.1" height="14" rx="3" data-tip="4 KiB: polled, 20 µs idle: host software after the completion, 12.2 to 14.8 µs (completion processed at 12.2, ioctl returns at 14.2)"/>
+<rect class="vram" x="676.0" y="158" width="3.0" height="14" rx="3" data-tip="4 KiB: polled, 20 µs idle: new data becomes readable in VRAM from 15.5 to 15.6 µs"/>
+<line class="mark" x1="590.1" x2="590.1" y1="129" y2="177" data-tip="4 KiB: polled, 20 µs idle: the CPU has the completion at 12.2 µs"/>
+<text class="value" x="676.0" y="190" text-anchor="start">all data in VRAM 3.3 µs after the completion</text>
+<text class="label" x="0" y="234">4 KiB: interrupts, 20 µs idle</text>
+<text class="sub" x="0" y="251">20,000 reads</text>
+<text class="lane" x="262" y="232" text-anchor="end">host</text>
+<text class="lane" x="262" y="256" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="222" width="106.4" height="14" rx="3" data-tip="4 KiB: interrupts, 20 µs idle: host software before the drive starts, 0 to 4.1 µs"/>
+<rect class="wait" x="379.4" y="222" width="244.5" height="14" rx="3" data-tip="4 KiB: interrupts, 20 µs idle: waiting for the drive, 4.1 to 13.6 µs"/>
+<rect class="host" x="625.9" y="222" width="131.1" height="14" rx="3" data-tip="4 KiB: interrupts, 20 µs idle: host software after the completion, 13.6 to 18.7 µs (completion processed at 14.2, ioctl returns at 17.9)"/>
+<rect class="vram" x="676.3" y="246" width="3.0" height="14" rx="3" data-tip="4 KiB: interrupts, 20 µs idle: new data becomes readable in VRAM from 15.5 to 15.7 µs"/>
+<line class="mark" x1="642.2" x2="642.2" y1="217" y2="265" data-tip="4 KiB: interrupts, 20 µs idle: the CPU has the completion at 14.2 µs"/>
+<text class="value" x="676.3" y="278" text-anchor="start">all data in VRAM 1.4 µs after the completion</text>
+<text class="label" x="0" y="322">8 KiB: polled, back to back</text>
+<text class="sub" x="0" y="339">29,995 reads</text>
+<text class="lane" x="262" y="320" text-anchor="end">host</text>
+<text class="lane" x="262" y="344" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="310" width="79.7" height="14" rx="3" data-tip="8 KiB: polled, back to back: host software before the drive starts, 0 to 3.1 µs"/>
+<rect class="wait" x="352.7" y="310" width="231.4" height="14" rx="3" data-tip="8 KiB: polled, back to back: waiting for the drive, 3.1 to 12.0 µs"/>
+<rect class="host" x="586.1" y="310" width="66.1" height="14" rx="3" data-tip="8 KiB: polled, back to back: host software after the completion, 12.0 to 14.7 µs (completion processed at 12.0, ioctl returns at 14.0)"/>
+<rect class="vram" x="527.4" y="334" width="47.6" height="14" rx="3" data-tip="8 KiB: polled, back to back: new data becomes readable in VRAM from 9.8 to 11.7 µs"/>
+<line class="mark" x1="585.1" x2="585.1" y1="305" y2="353" data-tip="8 KiB: polled, back to back: the CPU has the completion at 12.0 µs"/>
+<text class="value" x="527.4" y="366" text-anchor="start">all data in VRAM 0.3 µs before the completion</text>
+<text class="label" x="0" y="410">8 KiB: polled, 20 µs idle</text>
+<text class="sub" x="0" y="427">20,000 reads</text>
+<text class="lane" x="262" y="408" text-anchor="end">host</text>
+<text class="lane" x="262" y="432" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="398" width="105.1" height="14" rx="3" data-tip="8 KiB: polled, 20 µs idle: host software before the drive starts, 0 to 4.1 µs"/>
+<rect class="wait" x="378.1" y="398" width="231.4" height="14" rx="3" data-tip="8 KiB: polled, 20 µs idle: waiting for the drive, 4.1 to 13.0 µs"/>
+<rect class="host" x="611.5" y="398" width="65.1" height="14" rx="3" data-tip="8 KiB: polled, 20 µs idle: host software after the completion, 13.0 to 15.6 µs (completion processed at 13.0, ioctl returns at 14.9)"/>
+<rect class="vram" x="675.7" y="422" width="4.2" height="14" rx="3" data-tip="8 KiB: polled, 20 µs idle: new data becomes readable in VRAM from 15.5 to 15.7 µs"/>
+<line class="mark" x1="610.5" x2="610.5" y1="393" y2="441" data-tip="8 KiB: polled, 20 µs idle: the CPU has the completion at 13.0 µs"/>
+<text class="value" x="675.7" y="454" text-anchor="start">all data in VRAM 2.7 µs after the completion</text>
+<text class="label" x="0" y="498">8 KiB: interrupts, 20 µs idle</text>
+<text class="sub" x="0" y="515">20,000 reads</text>
+<text class="lane" x="262" y="496" text-anchor="end">host</text>
+<text class="lane" x="262" y="520" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="486" width="107.2" height="14" rx="3" data-tip="8 KiB: interrupts, 20 µs idle: host software before the drive starts, 0 to 4.2 µs"/>
+<rect class="wait" x="380.2" y="486" width="275.1" height="14" rx="3" data-tip="8 KiB: interrupts, 20 µs idle: waiting for the drive, 4.2 to 14.8 µs"/>
+<rect class="host" x="657.3" y="486" width="131.6" height="14" rx="3" data-tip="8 KiB: interrupts, 20 µs idle: host software after the completion, 14.8 to 19.9 µs (completion processed at 15.4, ioctl returns at 19.2)"/>
+<rect class="vram" x="680.8" y="510" width="5.3" height="14" rx="3" data-tip="8 KiB: interrupts, 20 µs idle: new data becomes readable in VRAM from 15.7 to 15.9 µs"/>
+<line class="mark" x1="673.6" x2="673.6" y1="481" y2="529" data-tip="8 KiB: interrupts, 20 µs idle: the CPU has the completion at 15.4 µs"/>
+<text class="value" x="680.8" y="542" text-anchor="start">all data in VRAM 0.5 µs after the completion</text>
+<text class="label" x="0" y="586">16 KiB: polled, back to back</text>
+<text class="sub" x="0" y="603">30,000 reads</text>
+<text class="lane" x="262" y="584" text-anchor="end">host</text>
+<text class="lane" x="262" y="608" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="574" width="80.3" height="14" rx="3" data-tip="16 KiB: polled, back to back: host software before the drive starts, 0 to 3.1 µs"/>
+<rect class="wait" x="353.3" y="574" width="392.5" height="14" rx="3" data-tip="16 KiB: polled, back to back: waiting for the drive, 3.1 to 18.2 µs"/>
+<rect class="host" x="747.7" y="574" width="68.5" height="14" rx="3" data-tip="16 KiB: polled, back to back: host software after the completion, 18.2 to 20.9 µs (completion processed at 18.2, ioctl returns at 20.3)"/>
+<rect class="vram" x="583.0" y="598" width="133.0" height="14" rx="3" data-tip="16 KiB: polled, back to back: new data becomes readable in VRAM from 11.9 to 17.1 µs"/>
+<line class="mark" x1="746.7" x2="746.7" y1="569" y2="617" data-tip="16 KiB: polled, back to back: the CPU has the completion at 18.2 µs"/>
+<text class="value" x="717.0" y="630" text-anchor="end">all data in VRAM 1.1 µs before the completion</text>
+<text class="label" x="0" y="674">16 KiB: polled, 20 µs idle</text>
+<text class="sub" x="0" y="691">20,000 reads</text>
+<text class="lane" x="262" y="672" text-anchor="end">host</text>
+<text class="lane" x="262" y="696" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="662" width="99.6" height="14" rx="3" data-tip="16 KiB: polled, 20 µs idle: host software before the drive starts, 0 to 3.9 µs"/>
+<rect class="wait" x="372.6" y="662" width="392.5" height="14" rx="3" data-tip="16 KiB: polled, 20 µs idle: waiting for the drive, 3.9 to 19.0 µs"/>
+<rect class="host" x="767.1" y="662" width="60.6" height="14" rx="3" data-tip="16 KiB: polled, 20 µs idle: host software after the completion, 19.0 to 21.4 µs (completion processed at 19.0, ioctl returns at 20.8)"/>
+<rect class="vram" x="725.0" y="686" width="17.7" height="14" rx="3" data-tip="16 KiB: polled, 20 µs idle: new data becomes readable in VRAM from 17.4 to 18.1 µs"/>
+<line class="mark" x1="766.1" x2="766.1" y1="657" y2="705" data-tip="16 KiB: polled, 20 µs idle: the CPU has the completion at 19.0 µs"/>
+<text class="value" x="743.8" y="718" text-anchor="end">all data in VRAM 0.9 µs before the completion</text>
+<text class="label" x="0" y="762">16 KiB: interrupts, 20 µs idle</text>
+<text class="sub" x="0" y="779">20,000 reads</text>
+<text class="lane" x="262" y="760" text-anchor="end">host</text>
+<text class="lane" x="262" y="784" text-anchor="end">VRAM</text>
+<rect class="host" x="271.0" y="750" width="107.2" height="14" rx="3" data-tip="16 KiB: interrupts, 20 µs idle: host software before the drive starts, 0 to 4.2 µs"/>
+<rect class="wait" x="380.2" y="750" width="434.9" height="14" rx="3" data-tip="16 KiB: interrupts, 20 µs idle: waiting for the drive, 4.2 to 20.9 µs"/>
+<rect class="host" x="817.1" y="750" width="131.3" height="14" rx="3" data-tip="16 KiB: interrupts, 20 µs idle: host software after the completion, 20.9 to 26.0 µs (completion processed at 21.5, ioctl returns at 25.3)"/>
+<rect class="vram" x="736.3" y="774" width="17.1" height="14" rx="3" data-tip="16 KiB: interrupts, 20 µs idle: new data becomes readable in VRAM from 17.8 to 18.5 µs"/>
+<line class="mark" x1="833.4" x2="833.4" y1="745" y2="793" data-tip="16 KiB: interrupts, 20 µs idle: the CPU has the completion at 21.5 µs"/>
+<text class="value" x="754.4" y="806" text-anchor="end">all data in VRAM 3.0 µs before the completion</text>
+</svg>
+<details><summary>Table of the medians (µs after the call)</summary><table>
+<tr><th>Case</th><th>Reads</th><th>Command set up</th><th>First data</th><th>All data</th><th>Interrupt</th>
+<th>Completion</th><th>ioctl returns</th><th>hipFileRead returns</th></tr><tr><td>4 KiB: polled, back to back</td><td>99,950</td><td>3.06</td><td>9.76</td><td>10.85</td><td></td><td>11.13</td><td>13.04</td><td>13.67</td></tr><tr><td>4 KiB: polled, 20 µs idle</td><td>20,000</td><td>4.10</td><td>15.48</td><td>15.58</td><td></td><td>12.24</td><td>14.16</td><td>14.80</td></tr><tr><td>4 KiB: interrupts, 20 µs idle</td><td>20,000</td><td>4.15</td><td>15.50</td><td>15.67</td><td>13.57</td><td>14.23</td><td>17.95</td><td>18.66</td></tr><tr><td>8 KiB: polled, back to back</td><td>29,995</td><td>3.12</td><td>9.80</td><td>11.70</td><td></td><td>12.05</td><td>14.01</td><td>14.65</td></tr><tr><td>8 KiB: polled, 20 µs idle</td><td>20,000</td><td>4.10</td><td>15.47</td><td>15.71</td><td></td><td>13.02</td><td>14.94</td><td>15.58</td></tr><tr><td>8 KiB: interrupts, 20 µs idle</td><td>20,000</td><td>4.18</td><td>15.67</td><td>15.95</td><td>14.77</td><td>15.43</td><td>19.18</td><td>19.88</td></tr><tr><td>16 KiB: polled, back to back</td><td>30,000</td><td>3.15</td><td>11.93</td><td>17.09</td><td></td><td>18.23</td><td>20.28</td><td>20.92</td></tr><tr><td>16 KiB: polled, 20 µs idle</td><td>20,000</td><td>3.89</td><td>17.36</td><td>18.11</td><td></td><td>18.97</td><td>20.76</td><td>21.36</td></tr><tr><td>16 KiB: interrupts, 20 µs idle</td><td>20,000</td><td>4.18</td><td>17.79</td><td>18.52</td><td>20.88</td><td>21.54</td><td>25.27</td><td>25.98</td></tr></table></details>
+<table><tr><th>Untraced, 50,000 reads each, 20 µs idle</th><th>4 KiB</th><th>8 KiB</th><th>16 KiB</th></tr>
+<tr><td>Polled: reads that returned before their data (scrubber)</td><td>49,727</td><td>49,411</td><td>0</td></tr>
+<tr><td>Polled: stale first looks by a GPU kernel (flag watcher)</td><td>49,770</td><td>0</td><td>0</td></tr>
+<tr><td>Interrupts: reads that returned before their data</td><td>0</td><td>1</td><td>0</td></tr>
+<tr><td>hipFileRead duration, polled / interrupts (µs)</td><td>11.4 / 15.2</td><td>12.2 / 15.8</td><td>18.4 / 22.0</td></tr>
+</table>
+
+<h2>5. One clock, every size: only the head of the data is held, the completion does not move</h2>
+<p>Polled reads of 4 to 64 KiB interleaved in one run, so every size shares one clock alignment. Each dot is the moment
+one 4 KiB page became readable in VRAM. Back to back, the last page is readable 1.0 to 1.3 µs before the CPU has the
+completion at every size. A lone read after 100 ms of idle (CPU kept awake) completes at the same time, but its first
+data is readable about 4.5 µs later, with everything due in the meantime appearing at once. Pages
+arriving after that are on time. Reads of 16 KiB and more show a pause after their first page, which is why their
+last page is unaffected. Everything here is seen at the GPU (pages) or the CPU (completion); nothing is measured at
+the drive or on the route between the two root complexes.</p>
+<div class="legend"><span><i style="background:var(--drive)"></i>page readable in VRAM, back to back</span>
+<span><i style="background:var(--vram)"></i>page readable in VRAM, lone read after 100 ms idle</span>
+<span><i style="background:var(--text);width:2px"></i>CPU has the completion</span></div>
+<svg viewBox="0 0 980 448" role="img" aria-label="When each 4 KiB page of a read becomes readable in VRAM">
+<line class="grid" x1="270.0" x2="270.0" y1="36" y2="418"/>
+<text class="axis" x="270.0" y="434" text-anchor="middle">0</text>
+<line class="grid" x1="331.8" x2="331.8" y1="36" y2="418"/>
+<text class="axis" x="331.8" y="434" text-anchor="middle">4</text>
+<line class="grid" x1="393.6" x2="393.6" y1="36" y2="418"/>
+<text class="axis" x="393.6" y="434" text-anchor="middle">8</text>
+<line class="grid" x1="455.5" x2="455.5" y1="36" y2="418"/>
+<text class="axis" x="455.5" y="434" text-anchor="middle">12</text>
+<line class="grid" x1="517.3" x2="517.3" y1="36" y2="418"/>
+<text class="axis" x="517.3" y="434" text-anchor="middle">16</text>
+<line class="grid" x1="579.1" x2="579.1" y1="36" y2="418"/>
+<text class="axis" x="579.1" y="434" text-anchor="middle">20</text>
+<line class="grid" x1="640.9" x2="640.9" y1="36" y2="418"/>
+<text class="axis" x="640.9" y="434" text-anchor="middle">24</text>
+<line class="grid" x1="702.7" x2="702.7" y1="36" y2="418"/>
+<text class="axis" x="702.7" y="434" text-anchor="middle">28</text>
+<line class="grid" x1="764.5" x2="764.5" y1="36" y2="418"/>
+<text class="axis" x="764.5" y="434" text-anchor="middle">32</text>
+<line class="grid" x1="826.4" x2="826.4" y1="36" y2="418"/>
+<text class="axis" x="826.4" y="434" text-anchor="middle">36</text>
+<line class="grid" x1="888.2" x2="888.2" y1="36" y2="418"/>
+<text class="axis" x="888.2" y="434" text-anchor="middle">40</text>
+<line class="grid" x1="950.0" x2="950.0" y1="36" y2="418"/>
+<text class="axis" x="950.0" y="434" text-anchor="middle">44</text>
+<text class="axis" x="950" y="447.5" text-anchor="end">µs after the NVMe command is set up</text>
+<text class="label" x="0" y="58">4 KiB read</text>
+<text class="sub" x="0" y="75">1 page</text>
+<text class="lane" x="262" y="57" text-anchor="end">back to back</text>
+<line class="grid" x1="377.9" x2="377.9" y1="53" y2="53"/>
+<circle class="pb" cx="377.9" cy="53" r="5" data-tip="4 KiB, back to back: page 1 readable at 6.98 µs"/>
+<line class="mark" x1="395.8" x2="395.8" y1="44" y2="62" data-tip="4 KiB, back to back: the CPU has the completion at 8.14 µs"/>
+<text class="value" x="402.8" y="57">last data 1.2 µs before</text>
+<text class="note" x="395.8" y="39" text-anchor="middle">CPU has the completion</text>
+<text class="lane" x="262" y="81" text-anchor="end">lone read after idle</text>
+<line class="grid" x1="448.8" x2="448.8" y1="77" y2="77"/>
+<circle class="pi" cx="448.8" cy="77" r="5" data-tip="4 KiB, 100 ms idle (spinning), then one read: page 1 readable at 11.57 µs"/>
+<line class="mark" x1="401.4" x2="401.4" y1="68" y2="86" data-tip="4 KiB, 100 ms idle (spinning), then one read: the CPU has the completion at 8.50 µs"/>
+<text class="value" x="460.8" y="81">last data 3.0 µs after</text>
+<text class="label" x="0" y="132">8 KiB read</text>
+<text class="sub" x="0" y="149">2 pages</text>
+<text class="lane" x="262" y="131" text-anchor="end">back to back</text>
+<line class="grid" x1="378.5" x2="392.1" y1="127" y2="127"/>
+<circle class="pb" cx="378.5" cy="127" r="5" data-tip="8 KiB, back to back: page 1 readable at 7.02 µs"/>
+<circle class="pb" cx="392.1" cy="127" r="5" data-tip="8 KiB, back to back: page 2 readable at 7.90 µs"/>
+<line class="mark" x1="407.9" x2="407.9" y1="118" y2="136" data-tip="8 KiB, back to back: the CPU has the completion at 8.92 µs"/>
+<text class="value" x="414.9" y="131">last data 1.0 µs before</text>
+<text class="lane" x="262" y="155" text-anchor="end">lone read after idle</text>
+<line class="grid" x1="451.5" x2="454.0" y1="151" y2="151"/>
+<circle class="pi" cx="451.5" cy="151" r="5" data-tip="8 KiB, 100 ms idle (spinning), then one read: page 1 readable at 11.74 µs"/>
+<circle class="pi" cx="454.0" cy="151" r="5" data-tip="8 KiB, 100 ms idle (spinning), then one read: page 2 readable at 11.91 µs"/>
+<line class="mark" x1="414.5" x2="414.5" y1="142" y2="160" data-tip="8 KiB, 100 ms idle (spinning), then one read: the CPU has the completion at 9.35 µs"/>
+<text class="value" x="466.0" y="155">last data 2.4 µs after</text>
+<text class="label" x="0" y="206">16 KiB read</text>
+<text class="sub" x="0" y="223">4 pages</text>
+<text class="lane" x="262" y="205" text-anchor="end">back to back</text>
+<line class="grid" x1="408.2" x2="483.0" y1="201" y2="201"/>
+<circle class="pb" cx="408.2" cy="201" r="5" data-tip="16 KiB, back to back: page 1 readable at 8.95 µs"/>
+<circle class="pb" cx="455.1" cy="201" r="5" data-tip="16 KiB, back to back: page 2 readable at 11.97 µs"/>
+<circle class="pb" cx="469.4" cy="201" r="5" data-tip="16 KiB, back to back: page 3 readable at 12.90 µs"/>
+<circle class="pb" cx="483.0" cy="201" r="5" data-tip="16 KiB, back to back: page 4 readable at 13.78 µs"/>
+<line class="mark" x1="502.3" x2="502.3" y1="192" y2="210" data-tip="16 KiB, back to back: the CPU has the completion at 15.03 µs"/>
+<text class="value" x="509.3" y="205">last data 1.3 µs before</text>
+<text class="lane" x="262" y="229" text-anchor="end">lone read after idle</text>
+<line class="grid" x1="484.5" x2="490.0" y1="225" y2="225"/>
+<circle class="pi" cx="484.5" cy="225" r="5" data-tip="16 KiB, 100 ms idle (spinning), then one read: page 1 readable at 13.88 µs"/>
+<circle class="pi" cx="485.4" cy="225" r="5" data-tip="16 KiB, 100 ms idle (spinning), then one read: page 2 readable at 13.94 µs"/>
+<circle class="pi" cx="487.2" cy="225" r="5" data-tip="16 KiB, 100 ms idle (spinning), then one read: page 3 readable at 14.05 µs"/>
+<circle class="pi" cx="490.0" cy="225" r="5" data-tip="16 KiB, 100 ms idle (spinning), then one read: page 4 readable at 14.24 µs"/>
+<line class="mark" x1="511.9" x2="511.9" y1="216" y2="234" data-tip="16 KiB, 100 ms idle (spinning), then one read: the CPU has the completion at 15.65 µs"/>
+<text class="value" x="518.9" y="229">last data 1.4 µs before</text>
+<text class="label" x="0" y="280">32 KiB read</text>
+<text class="sub" x="0" y="297">8 pages</text>
+<text class="lane" x="262" y="279" text-anchor="end">back to back</text>
+<line class="grid" x1="413.3" x2="581.4" y1="275" y2="275"/>
+<circle class="pb" cx="413.3" cy="275" r="5" data-tip="32 KiB, back to back: page 1 readable at 9.27 µs"/>
+<circle class="pb" cx="495.9" cy="275" r="5" data-tip="32 KiB, back to back: page 2 readable at 14.62 µs"/>
+<circle class="pb" cx="510.3" cy="275" r="5" data-tip="32 KiB, back to back: page 3 readable at 15.55 µs"/>
+<circle class="pb" cx="524.4" cy="275" r="5" data-tip="32 KiB, back to back: page 4 readable at 16.46 µs"/>
+<circle class="pb" cx="539.0" cy="275" r="5" data-tip="32 KiB, back to back: page 5 readable at 17.41 µs"/>
+<circle class="pb" cx="553.1" cy="275" r="5" data-tip="32 KiB, back to back: page 6 readable at 18.32 µs"/>
+<circle class="pb" cx="567.7" cy="275" r="5" data-tip="32 KiB, back to back: page 7 readable at 19.26 µs"/>
+<circle class="pb" cx="581.4" cy="275" r="5" data-tip="32 KiB, back to back: page 8 readable at 20.15 µs"/>
+<line class="mark" x1="601.1" x2="601.1" y1="266" y2="284" data-tip="32 KiB, back to back: the CPU has the completion at 21.42 µs"/>
+<text class="value" x="608.1" y="279">last data 1.3 µs before</text>
+<text class="lane" x="262" y="303" text-anchor="end">lone read after idle</text>
+<line class="grid" x1="487.7" x2="589.7" y1="299" y2="299"/>
+<circle class="pi" cx="487.7" cy="299" r="5" data-tip="32 KiB, 100 ms idle (spinning), then one read: page 1 readable at 14.09 µs"/>
+<circle class="pi" cx="505.9" cy="299" r="5" data-tip="32 KiB, 100 ms idle (spinning), then one read: page 2 readable at 15.27 µs"/>
+<circle class="pi" cx="519.6" cy="299" r="5" data-tip="32 KiB, 100 ms idle (spinning), then one read: page 3 readable at 16.15 µs"/>
+<circle class="pi" cx="533.4" cy="299" r="5" data-tip="32 KiB, 100 ms idle (spinning), then one read: page 4 readable at 17.04 µs"/>
+<circle class="pi" cx="547.5" cy="299" r="5" data-tip="32 KiB, 100 ms idle (spinning), then one read: page 5 readable at 17.95 µs"/>
+<circle class="pi" cx="561.6" cy="299" r="5" data-tip="32 KiB, 100 ms idle (spinning), then one read: page 6 readable at 18.87 µs"/>
+<circle class="pi" cx="575.7" cy="299" r="5" data-tip="32 KiB, 100 ms idle (spinning), then one read: page 7 readable at 19.78 µs"/>
+<circle class="pi" cx="589.7" cy="299" r="5" data-tip="32 KiB, 100 ms idle (spinning), then one read: page 8 readable at 20.69 µs"/>
+<line class="mark" x1="609.4" x2="609.4" y1="290" y2="308" data-tip="32 KiB, 100 ms idle (spinning), then one read: the CPU has the completion at 21.96 µs"/>
+<text class="value" x="616.4" y="303">last data 1.2 µs before</text>
+<text class="label" x="0" y="354">64 KiB read</text>
+<text class="sub" x="0" y="371">16 pages</text>
+<text class="lane" x="262" y="353" text-anchor="end">back to back</text>
+<line class="grid" x1="413.8" x2="800.9" y1="349" y2="349"/>
+<circle class="pb" cx="413.8" cy="349" r="5" data-tip="64 KiB, back to back: page 1 readable at 9.31 µs"/>
+<circle class="pb" cx="568.1" cy="349" r="5" data-tip="64 KiB, back to back: page 2 readable at 19.29 µs"/>
+<circle class="pb" cx="582.4" cy="349" r="5" data-tip="64 KiB, back to back: page 3 readable at 20.21 µs"/>
+<circle class="pb" cx="596.7" cy="349" r="5" data-tip="64 KiB, back to back: page 4 readable at 21.14 µs"/>
+<circle class="pb" cx="611.3" cy="349" r="5" data-tip="64 KiB, back to back: page 5 readable at 22.09 µs"/>
+<circle class="pb" cx="625.4" cy="349" r="5" data-tip="64 KiB, back to back: page 6 readable at 23.00 µs"/>
+<circle class="pb" cx="639.9" cy="349" r="5" data-tip="64 KiB, back to back: page 7 readable at 23.94 µs"/>
+<circle class="pb" cx="653.8" cy="349" r="5" data-tip="64 KiB, back to back: page 8 readable at 24.84 µs"/>
+<circle class="pb" cx="668.5" cy="349" r="5" data-tip="64 KiB, back to back: page 9 readable at 25.79 µs"/>
+<circle class="pb" cx="715.3" cy="349" r="5" data-tip="64 KiB, back to back: page 10 readable at 28.81 µs"/>
+<circle class="pb" cx="729.4" cy="349" r="5" data-tip="64 KiB, back to back: page 11 readable at 29.73 µs"/>
+<circle class="pb" cx="743.9" cy="349" r="5" data-tip="64 KiB, back to back: page 12 readable at 30.66 µs"/>
+<circle class="pb" cx="758.2" cy="349" r="5" data-tip="64 KiB, back to back: page 13 readable at 31.59 µs"/>
+<circle class="pb" cx="772.5" cy="349" r="5" data-tip="64 KiB, back to back: page 14 readable at 32.52 µs"/>
+<circle class="pb" cx="786.8" cy="349" r="5" data-tip="64 KiB, back to back: page 15 readable at 33.44 µs"/>
+<circle class="pb" cx="800.9" cy="349" r="5" data-tip="64 KiB, back to back: page 16 readable at 34.35 µs"/>
+<line class="mark" x1="820.9" x2="820.9" y1="340" y2="358" data-tip="64 KiB, back to back: the CPU has the completion at 35.64 µs"/>
+<text class="value" x="827.9" y="353">last data 1.3 µs before</text>
+<text class="lane" x="262" y="377" text-anchor="end">lone read after idle</text>
+<line class="grid" x1="486.6" x2="805.7" y1="373" y2="373"/>
+<circle class="pi" cx="486.6" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 1 readable at 14.01 µs"/>
+<circle class="pi" cx="572.8" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 2 readable at 19.59 µs"/>
+<circle class="pi" cx="587.6" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 3 readable at 20.55 µs"/>
+<circle class="pi" cx="601.5" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 4 readable at 21.45 µs"/>
+<circle class="pi" cx="615.7" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 5 readable at 22.37 µs"/>
+<circle class="pi" cx="629.7" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 6 readable at 23.27 µs"/>
+<circle class="pi" cx="643.8" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 7 readable at 24.19 µs"/>
+<circle class="pi" cx="657.7" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 8 readable at 25.09 µs"/>
+<circle class="pi" cx="673.2" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 9 readable at 26.09 µs"/>
+<circle class="pi" cx="720.9" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 10 readable at 29.18 µs"/>
+<circle class="pi" cx="734.7" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 11 readable at 30.07 µs"/>
+<circle class="pi" cx="749.2" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 12 readable at 31.01 µs"/>
+<circle class="pi" cx="763.5" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 13 readable at 31.93 µs"/>
+<circle class="pi" cx="777.6" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 14 readable at 32.84 µs"/>
+<circle class="pi" cx="791.6" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 15 readable at 33.75 µs"/>
+<circle class="pi" cx="805.7" cy="373" r="5" data-tip="64 KiB, 100 ms idle (spinning), then one read: page 16 readable at 34.66 µs"/>
+<line class="mark" x1="827.1" x2="827.1" y1="364" y2="382" data-tip="64 KiB, 100 ms idle (spinning), then one read: the CPU has the completion at 36.05 µs"/>
+<text class="value" x="834.1" y="377">last data 1.4 µs before</text>
+</svg>
+<details open><summary>Medians for every idle length tried</summary><table><tr><th>First data readable (µs after command setup)</th><th>4 KiB</th><th>8 KiB</th><th>16 KiB</th><th>32 KiB</th><th>64 KiB</th></tr><tr><td>Back to back</td><td>6.41</td><td>6.42</td><td>8.37</td><td>8.70</td><td>8.73</td></tr><tr><td>20 µs idle (spinning), then one read</td><td>11.04</td><td>11.11</td><td>13.12</td><td>13.33</td><td>13.34</td></tr><tr><td>1 ms idle (spinning), then one read</td><td>11.34</td><td>11.40</td><td>13.49</td><td>13.55</td><td>13.57</td></tr><tr><td>100 ms idle (spinning), then one read</td><td>11.43</td><td>11.47</td><td>13.67</td><td>13.76</td><td>13.82</td></tr><tr><td>5 ms idle (sleeping), then one read</td><td>16.64</td><td>16.78</td><td>19.15</td><td>19.32</td><td>19.57</td></tr><tr><td>100 ms idle (sleeping), then one read</td><td>18.46</td><td>18.43</td><td>20.78</td><td>21.04</td><td>21.24</td></tr><tr><td>1 s idle (sleeping), then one read</td><td>17.09</td><td>17.40</td><td>19.27</td><td>19.59</td><td>20.10</td></tr></table><table><tr><th>Completion at the CPU (µs after command setup)</th><th>4 KiB</th><th>8 KiB</th><th>16 KiB</th><th>32 KiB</th><th>64 KiB</th></tr><tr><td>Back to back</td><td>8.14</td><td>8.92</td><td>15.03</td><td>21.42</td><td>35.64</td></tr><tr><td>20 µs idle (spinning), then one read</td><td>8.13</td><td>8.93</td><td>15.05</td><td>21.43</td><td>35.54</td></tr><tr><td>1 ms idle (spinning), then one read</td><td>8.37</td><td>9.21</td><td>15.29</td><td>21.63</td><td>35.82</td></tr><tr><td>100 ms idle (spinning), then one read</td><td>8.50</td><td>9.35</td><td>15.65</td><td>21.96</td><td>36.05</td></tr><tr><td>5 ms idle (sleeping), then one read</td><td>14.99</td><td>15.86</td><td>22.49</td><td>28.80</td><td>43.23</td></tr><tr><td>100 ms idle (sleeping), then one read</td><td>15.04</td><td>16.00</td><td>22.66</td><td>29.02</td><td>43.55</td></tr><tr><td>1 s idle (sleeping), then one read</td><td>15.54</td><td>16.42</td><td>22.61</td><td>29.11</td><td>43.85</td></tr></table><table><tr><th>Last data to completion (µs; negative: data after the completion)</th><th>4 KiB</th><th>8 KiB</th><th>16 KiB</th><th>32 KiB</th><th>64 KiB</th></tr><tr><td>Back to back</td><td>+1.17</td><td>+1.03</td><td>+1.29</td><td>+1.27</td><td>+1.29</td></tr><tr><td>20 µs idle (spinning), then one read</td><td>-2.97</td><td>-2.32</td><td>+1.33</td><td>+1.16</td><td>+1.37</td></tr><tr><td>1 ms idle (spinning), then one read</td><td>-3.00</td><td>-2.30</td><td>+1.30</td><td>+1.11</td><td>+1.34</td></tr><tr><td>100 ms idle (spinning), then one read</td><td>-2.96</td><td>-2.37</td><td>+1.43</td><td>+1.24</td><td>+1.43</td></tr><tr><td>5 ms idle (sleeping), then one read</td><td>-1.82</td><td>-1.25</td><td>+2.66</td><td>+2.44</td><td>+2.72</td></tr><tr><td>100 ms idle (sleeping), then one read</td><td>-3.48</td><td>-2.64</td><td>+1.07</td><td>+0.78</td><td>+1.18</td></tr><tr><td>1 s idle (sleeping), then one read</td><td>-2.06</td><td>-1.05</td><td>+2.62</td><td>+2.55</td><td>+2.68</td></tr></table><table><tr><th>Reads</th><th>4 KiB</th><th>8 KiB</th><th>16 KiB</th><th>32 KiB</th><th>64 KiB</th></tr><tr><td>Back to back</td><td>9,996</td><td>9,996</td><td>9,997</td><td>9,998</td><td>10,000</td></tr><tr><td>20 µs idle (spinning), then one read</td><td>10,000</td><td>10,000</td><td>10,000</td><td>10,000</td><td>10,000</td></tr><tr><td>1 ms idle (spinning), then one read</td><td>59</td><td>60</td><td>60</td><td>60</td><td>60</td></tr><tr><td>100 ms idle (spinning), then one read</td><td>59</td><td>60</td><td>60</td><td>60</td><td>60</td></tr><tr><td>5 ms idle (sleeping), then one read</td><td>199</td><td>200</td><td>200</td><td>200</td><td>200</td></tr><tr><td>100 ms idle (sleeping), then one read</td><td>59</td><td>60</td><td>60</td><td>60</td><td>60</td></tr><tr><td>1 s idle (sleeping), then one read</td><td>11</td><td>12</td><td>12</td><td>12</td><td>12</td></tr></table>
+<p>Sleeping idles add about 7 µs to the whole read, data and completion alike: that is the CPU waking, not the drive.
+ASPM was off for these runs. With ASPM on, a lone 4 KiB read after 100 ms took 184 µs, and its data was still
+1.5 µs after the completion.</p></details>
+</div><div id="tip"></div>
+<script>
+const tip = document.getElementById('tip');
+document.addEventListener('mousemove', e => {
+  const t = e.target.closest('[data-tip]');
+  if (!t) { tip.style.display = 'none'; return; }
+  tip.textContent = t.dataset.tip; tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - 340) + 'px'; tip.style.top = (e.clientY + 16) + 'px';
+});
+</script></body></html>
