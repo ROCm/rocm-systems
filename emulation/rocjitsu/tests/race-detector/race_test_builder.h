@@ -29,13 +29,15 @@ namespace rocjitsu::plugins::race_detector {
 
 class RaceTestBuilder {
 public:
+  // Enable LDS WAW by default here so core tests exercise all race checks.
   RaceTestBuilder(
       int numWaves, int vgprs, int sgprs, int waveSize = 64, Dim3d wgId = Dim3d(0),
-      CounterCapacities counterCapacities = counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4))
+      CounterCapacities counterCapacities = counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
+      bool checkLdsWaw = true)
       : waveSize_(waveSize), defaultExec_(waveSize == 64 ? ~0ULL : (1ULL << waveSize) - 1) {
     detector_ = std::make_unique<RaceDetector>(
         numWaves, vgprs, sgprs, wgId, [this](RaceViolation v) { violations_.push_back(v); },
-        counterCapacities, /*ldsSizeBytes=*/64 * 1024);
+        counterCapacities, /*ldsSizeBytes=*/64 * 1024, checkLdsWaw);
     for (int w = 0; w < numWaves; ++w) {
       waves_.push_back(&detector_->getWaveRaceState(w));
     }
@@ -74,8 +76,9 @@ public:
   globalLoadWithObligations(int wave, int vgprBase, int numRegs,
                             std::span<const amdgpu::MemoryCounterObligation> counterObligations,
                             uint64_t exec = 0) {
-    if (!exec)
+    if (!exec) {
       exec = defaultExec_;
+    }
     const MemoryOrderClass memoryOrder = memoryOrderForObligations(counterObligations);
     std::vector<uint32_t> registers(numRegs);
     for (int i = 0; i < numRegs; ++i) {
@@ -97,11 +100,13 @@ public:
     ASSERT_TRUE(
         waves_[wave]->prepareForCounterIncrement(amdgpu::WaitCounterType::VMCNT).succeeded());
     ldsAddrs.resize(waveSize_, 0);
-    // Validate each active lane's write against outstanding reads, as the plugin does.
-    for (int lane = 0; lane < waveSize_; ++lane)
-      if (exec & (1ULL << lane))
+    // Validate each active lane's write against outstanding LDS accesses, as the plugin does.
+    for (int lane = 0; lane < waveSize_; ++lane) {
+      if (exec & (1ULL << lane)) {
         detector_->validateWrite(static_cast<int>(ldsAddrs[lane]), WaveId{wave}, lane, bytesPerLane,
                                  memoryOrder);
+      }
+    }
     waves_[wave]->registerLdsEvent(testInstruction(pc_++), MemoryEventType::GLOBAL_TO_LDS,
                                    /*registers=*/{}, exec, waveSize_, ldsAddrs, bytesPerLane,
                                    /*byteMask=*/0xF,
@@ -110,7 +115,7 @@ public:
   }
 
   /// Register a tensor DMA load into LDS (tracked by tensorcnt). The load
-  /// writes every range; it is validated against outstanding LDS reads.
+  /// writes every range; it is validated against outstanding LDS reads and writes.
   void tensorLoadToLds(int wave, std::vector<LdsByteRange> ranges) {
     tensorTransfer(wave, MemoryEventType::GLOBAL_TO_LDS, ranges);
   }
@@ -208,15 +213,17 @@ public:
     for (const auto &range : ranges) {
       const auto bytes = static_cast<int>(
           detector_->ldsBytesInRange(range.address, range.bytes, /*elementBytes=*/1));
-      if (bytes == 0)
+      if (bytes == 0) {
         continue;
+      }
       const int addr = static_cast<int>(range.address);
-      if (type == MemoryEventType::GLOBAL_TO_LDS)
+      if (type == MemoryEventType::GLOBAL_TO_LDS) {
         detector_->validateWrite(addr, WaveId{wave}, /*lane=*/-1, bytes,
                                  MemoryOrderClass::UNORDERED);
-      else
+      } else {
         detector_->validateRead(addr, WaveId{wave}, /*lane=*/-1, bytes,
                                 MemoryOrderClass::UNORDERED);
+      }
     }
     const std::array obligations{amdgpu::MemoryCounterObligation{counter, order}};
     waves_[wave]->registerLdsRangeEvent(testInstruction(pc_++), type, ranges, obligations, order);
@@ -229,7 +236,7 @@ public:
     waves_[wave]->dispatch(wait);
   }
 
-  /// Register an LDS write and validate against outstanding reads.
+  /// Register an LDS write and validate against outstanding reads and writes.
   void ldsWrite(int wave, int lane, int addr, int bytes,
                 MemoryOrderClass memoryOrder = MemoryOrderClass::LDS,
                 amdgpu::WaitCounterType waitCounterType = amdgpu::WaitCounterType::LGKMCNT,
@@ -337,11 +344,13 @@ public:
   void barrier() {
     const BarrierRoundId round = workgroupRound(nextWorkgroupGeneration_++);
     const std::vector<int> members = liveWaves();
-    for (int wave : members)
+    for (int wave : members) {
       signal(wave, round);
+    }
     completeRound(round, members);
-    for (int wave : members)
+    for (int wave : members) {
       waitPassed(wave, round);
+    }
   }
 
   // -- Split barriers (s_barrier_signal / s_barrier_wait) --
@@ -367,8 +376,9 @@ public:
   /// completed.
   void completeRound(BarrierRoundId round, const std::vector<int> &armed) {
     std::vector<WaveId> ids;
-    for (int wave : armed)
+    for (int wave : armed) {
       ids.push_back(WaveId{wave});
+    }
     detector_->barrierRoundCompleted(round, ids, round.barrier == kWorkgroupBarrier);
   }
 
@@ -385,8 +395,9 @@ public:
                          amdgpu::WaitCounterType::LOADCNT, amdgpu::WaitCounterType::STORECNT,
                          amdgpu::WaitCounterType::DSCNT, amdgpu::WaitCounterType::KMCNT,
                          amdgpu::WaitCounterType::TENSORCNT, amdgpu::WaitCounterType::ASYNCCNT,
-                         amdgpu::WaitCounterType::SAMPLECNT})
+                         amdgpu::WaitCounterType::SAMPLECNT}) {
       wait.add(counter, 0);
+    }
     waves_[wave]->dispatch(wait);
     detector_->waveEnded(WaveId{wave});
     ended_[wave] = true;
@@ -417,8 +428,9 @@ public:
     // writes of the cell, and never against reads of it.
     detector_->validateRead(cell, WaveId{wave}, lane, kBarrierCellBytes, order, kBarrierCellBytes);
     if (tensor) {
-      if (const EventId transfer = std::exchange(tensorTransfers_[wave], {}); transfer.isValid())
+      if (const EventId transfer = std::exchange(tensorTransfers_[wave], {}); transfer.isValid()) {
         detector_->attachBarrierArrive(transfer, static_cast<uint32_t>(cell));
+      }
     } else {
       IntervalSet intervals;
       intervals.append(cell, cell + kBarrierCellBytes);
@@ -533,8 +545,9 @@ public:
 
   bool hasTtmpRace(int reg) const {
     for (const auto &v : violations_) {
-      if (v.space == RaceViolation::Space::TTMP && v.index == reg)
+      if (v.space == RaceViolation::Space::TTMP && v.index == reg) {
         return true;
+      }
     }
     return false;
   }
@@ -565,9 +578,11 @@ public:
 private:
   std::vector<int> liveWaves() const {
     std::vector<int> live;
-    for (int wave = 0; wave < static_cast<int>(waves_.size()); ++wave)
-      if (!ended_[wave])
+    for (int wave = 0; wave < static_cast<int>(waves_.size()); ++wave) {
+      if (!ended_[wave]) {
         live.push_back(wave);
+      }
+    }
     return live;
   }
 
@@ -581,13 +596,15 @@ private:
     for (const auto &range : ranges) {
       const auto bytes = static_cast<int>(
           detector_->ldsBytesInRange(range.address, range.bytes, /*elementBytes=*/1));
-      if (bytes == 0)
+      if (bytes == 0) {
         continue;
+      }
       const int addr = static_cast<int>(range.address);
-      if (type == MemoryEventType::GLOBAL_TO_LDS)
+      if (type == MemoryEventType::GLOBAL_TO_LDS) {
         detector_->validateWrite(addr, WaveId{wave}, /*lane=*/-1, bytes, ldsAccessOrder);
-      else
+      } else {
         detector_->validateRead(addr, WaveId{wave}, /*lane=*/-1, bytes, ldsAccessOrder);
+      }
     }
     const std::array obligations{
         amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::TENSORCNT, memoryOrder}};

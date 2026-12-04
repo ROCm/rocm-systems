@@ -130,10 +130,15 @@ template <class T> class hipPerfMemFill {
   void log_kernel(const char* title, double GBytes, double sec, double sec_hv, double sec_kv) {
     std::cout << title << " [" << std::setw(7) << GBytes << " GB]: cost " << std::setw(10) << sec
               << " s in bandwidth " << std::setw(10) << GBytes / sec << " [GB/s]"
-              << ", hostVerify cost " << std::setw(10) << sec_hv << " s in bandwidth "
-              << std::setw(10) << GBytes / sec_hv << " [GB/s]" << ", kernelVerify cost "
-              << std::setw(10) << sec_kv << " s in bandwidth " << std::setw(10) << GBytes / sec_kv
-              << " [GB/s]" << std::endl;
+              << ", hostVerify ";
+    if (sec_hv > 0) {
+      std::cout << "cost " << std::setw(10) << sec_hv << " s in bandwidth " << std::setw(10)
+                << GBytes / sec_hv << " [GB/s]";
+    } else {
+      std::cout << "skipped";
+    }
+    std::cout << ", kernelVerify cost " << std::setw(10) << sec_kv << " s in bandwidth "
+              << std::setw(10) << GBytes / sec_kv << " [GB/s]" << std::endl;
   }
 
   void hostFill(size_t size, T* data, T coef, double* sec) {
@@ -423,8 +428,10 @@ template <class T> class hipPerfMemFill {
 
     double sec = 0, sec_hv = 0, sec_kv = 0;
     kernelFill(size, A, coef_, &sec);
-    // Fine grained device memory can be verified by host
-    hostVerify(size, A, coef_, &sec_hv);
+    // Fine grained device memory can be verified by host in LB
+    if (supportLargeBar()) {
+      hostVerify(size, A, coef_, &sec_hv);
+    }
     kernelVerify(size, A, coef_, &sec_kv);
     HIP_CHECK(hipFree(A));
 
@@ -434,11 +441,16 @@ template <class T> class hipPerfMemFill {
   }
 
   bool testExtDeviceMemory() {
-    std::cout << "Test fine grained device memory host filling" << std::endl;
-    for (int i = 0; i < NUM_SIZE; i++) {
-      if (!testExtDeviceMemoryHostFill(totalSizes_[i], hipDeviceMallocFinegrained)) {
-        return false;
+    if (supportLargeBar()) {
+      std::cout << "Test fine grained device memory host filling" << std::endl;
+      for (int i = 0; i < NUM_SIZE; i++) {
+        if (!testExtDeviceMemoryHostFill(totalSizes_[i], hipDeviceMallocFinegrained)) {
+          return false;
+        }
       }
+    } else {
+      std::cout << "Skipping fine grained device memory host filling: device is not large BAR"
+                << std::endl;
     }
 
     std::cout << "Test fine grained device memory kernel filling" << std::endl;

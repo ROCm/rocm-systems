@@ -251,6 +251,30 @@ ncclResult_t p2pCanConnect(int* ret, struct ncclComm* comm, struct ncclTopoGraph
     TRACE(P2P, "IPC: %016lx %016lx %016lx %016lx", devIpc[4], devIpc[5], devIpc[6], devIpc[7]); \
   } while (0)
 
+// gfx950: the owning GPU reads every line once so a legacy IPC buffer on reused VRAM serves no stale data.
+// RCCL_P2P_PRIME: -1 = gfx950 only (default), 0 = off, 1 = all archs.
+RCCL_PARAM(P2pPrime, "P2P_PRIME", -1);
+static constexpr int kP2pPrimeMaxDevs = 64;
+
+static bool p2pPrimeLegacyIpcEnabled() {
+  int64_t param = rcclParamP2pPrime();
+  if (param >= 0) return param != 0;
+  // Per-device cache of the architecture check: 0 = unknown, 1 = off, 2 = on.
+  static int8_t archEnabled[kP2pPrimeMaxDevs] = {};
+  int dev = 0;
+  if (cudaGetDevice(&dev) != cudaSuccess) return true;
+  int8_t cached = (dev >= 0 && dev < kP2pPrimeMaxDevs) ? __atomic_load_n(&archEnabled[dev], __ATOMIC_RELAXED) : 0;
+  if (cached != 0) return cached == 2;
+  hipDeviceProp_t prop;
+  if (!rcclQueryDeviceProp(&prop)) return true;
+  // TODO: the root cause is below RCCL: GPU L2 lines of freed local VRAM are not written back and invalidated,
+  // so they can survive into the next allocation. The fix belongs in the kernel driver (amdgpu/KFD); once a
+  // driver release with it lands, also gate this on the driver version (prime only on drivers without the fix).
+  bool enabled = IsArchMatch(prop.gcnArchName, "gfx950");
+  if (dev >= 0 && dev < kP2pPrimeMaxDevs) __atomic_store_n(&archEnabled[dev], (int8_t)(enabled ? 2 : 1), __ATOMIC_RELAXED);
+  return enabled;
+}
+
 // cuMem API support
 static ncclResult_t p2pAllocateShareableBuffer(size_t size, int refcount, ncclIpcDesc* ipcDesc, void** ptr,
                                                int peerRank, struct ncclMemManager* manager, ncclMemType_t memtype,
@@ -299,12 +323,13 @@ static ncclResult_t p2pAllocateShareableBuffer(size_t size, int refcount, ncclIp
 #endif
   } else {
     // Allocate a CUDA buffer and generate an IPC handle for it
+    ncclCallocPostZeroFn prime = p2pPrimeLegacyIpcEnabled() ? ncclP2pPrimeBuffer : nullptr;
 #if defined(HIP_UNCACHED_MEMORY)
     NCCLCHECK(ncclCudaCalloc((char**)ptr, size, manager, memtype, hipDeviceMallocUncached,
-                             /*forceLegacy=*/forceLegacyIpc));
+                             /*forceLegacy=*/forceLegacyIpc, prime));
 #else
     NCCLCHECK(ncclCudaCalloc((char**)ptr, size, manager, memtype, hipDeviceMallocFinegrained,
-                             /*forceLegacy=*/forceLegacyIpc));
+                             /*forceLegacy=*/forceLegacyIpc, prime));
 #endif
     // Intra-process P2P/direct mappings consume directPtr and do not need a
     // legacy IPC handle. Exporting one invalidates peer access on Windows MCDM.
@@ -409,6 +434,8 @@ static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, si
     TRACE(NCCL_P2P, "Set Access for %p size %zu on dev %d", (void*)dptr, size, accessDesc.location.id);
 
     *devMemPtr = (void*)dptr;
+    // Freed through ncclCudaFree / ncclCuMemFree, which subtract the mapped size.
+    ncclAllocTrack(comm->cudaDev, size, "ncclP2pImportShareableBuffer");
 
     // Track imported buffer
     NCCLCHECK(ncclMemTrackImportFromPeer(comm->memManager, (void*)dptr, size, handle, type, memType, peer,
@@ -1718,6 +1745,9 @@ exit:
     ipcInfo->numSegments = numSegments;
     memHandle->handle = (void*)ipcInfo;
     ncclIntruQueueEnqueue(&connection->proxyMemHandleQueue, memHandle);
+    // Counted once the record is queued: p2pDeregisterMemHandle frees a cuMem import through
+    // ncclCuMemFreeAddr / ncclCudaFree, which subtract the mapped size. Legacy IPC is not counted.
+    if (!ipcExpInfo->legacyIpcCap) ncclAllocTrack(proxyState->cudaDev, totalSize, "p2pProxyRegister");
   }
   memcpy(respBuff, (void*)&regAddr, sizeof(void*));
   *done = 1;

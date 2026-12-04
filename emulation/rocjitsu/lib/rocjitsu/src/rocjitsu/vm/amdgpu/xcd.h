@@ -62,6 +62,14 @@ public:
 
   /// @brief Set typed child pointers after the builder populates children.
   void set_command_processor(CommandProcessor *cp) { cp_ = cp; }
+  void set_xcc_id(uint32_t id) {
+    for (const auto &child : children())
+      if (auto *cu = dynamic_cast<ComputeUnitCore *>(child.get()))
+        cu->set_xcc_id(id);
+    for (auto *se : shader_engines_)
+      for (auto *cu : se->compute_units())
+        cu->set_xcc_id(id);
+  }
   void set_l2_cache(L2Cache *l2);
   /// @brief Rebind to a device-local coherence domain before use.
   /// @details A null domain fails without changing registration.
@@ -95,26 +103,32 @@ public:
   /// @brief Set flat-address-space aperture boundaries on all CUs via their SPIs.
   void set_apertures(uint64_t shared_base, uint64_t shared_limit, uint64_t private_base,
                      uint64_t private_limit, bool ptr32 = false) {
-    for (auto *se : shader_engines_)
+    for (auto *se : shader_engines_) {
       se->spi().set_apertures(shared_base, shared_limit, private_base, private_limit, ptr32);
+    }
   }
 
   void set_vmid_apertures(uint32_t vmid, uint64_t shared_base, uint64_t shared_limit,
                           uint64_t private_base, uint64_t private_limit) {
-    for (auto *se : shader_engines_)
+    for (auto *se : shader_engines_) {
       se->spi().set_vmid_apertures(vmid, shared_base, shared_limit, private_base, private_limit);
+    }
   }
 
   void clear_vmid_apertures() {
-    for (auto *se : shader_engines_)
+    for (auto *se : shader_engines_) {
       se->spi().clear_vmid_apertures();
+    }
   }
 
   /// @brief Set the execution plugin group on CP and all CUs (shared ownership).
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
-    cp_->set_plugin_group(pg);
-    for (auto *se : shader_engines_)
+    if (cp_) {
+      cp_->set_plugin_group(pg);
+    }
+    for (auto *se : shader_engines_) {
       se->set_plugin_group(pg);
+    }
   }
 
   /// @brief Wire topology links between CP→CU and CU→L2.

@@ -87,10 +87,10 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
   uint32_t event_id_ = 0;          //!< amd_signal_t::event_id, which never changes
   bool binary_use_ = false;  //!< The current use starts at 1 and only its packet decrements it
   bool timed_use_ = true;    //!< The current use captures timestamps
-  //! Bit 0: a host check on any thread loaded the current use's value as 0, unlike use_retired_,
-  //! which only the owning tracker updates. The other bits count uses, so a check that loaded the
-  //! previous use can't mark this one. Holders keep the signal from being reused, so the value
-  //! stays 0 until the next use.
+  //! Bit 0: a host check or wait on any thread saw the current use's value reach 0, unlike
+  //! use_retired_, which only the owning tracker updates. The other bits count uses, so a check
+  //! that loaded the previous use can't mark this one. Holders keep the signal from being reused,
+  //! so the value stays 0 until the next use.
   std::atomic<uint64_t> use_completion_{0};
   static constexpr uint64_t kUseCompleteBit = 1;
 
@@ -99,6 +99,13 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
   void StartUse() {
     const uint64_t completion = use_completion_.load(std::memory_order_relaxed);
     use_completion_.store((completion | kUseCompleteBit) + 1, std::memory_order_release);
+  }
+
+  //! Marks the use whose use_completion_ was loaded as completion finished. Fails if a newer use
+  //! started since, which must not be marked.
+  void MarkUseComplete(uint64_t completion) {
+    use_completion_.compare_exchange_strong(completion, completion | kUseCompleteBit,
+                                            std::memory_order_release, std::memory_order_relaxed);
   }
 
   typedef union {
@@ -663,8 +670,8 @@ class Device : public NullDevice {
   virtual void QuiesceHwEvents(const std::vector<void*>& hw_events) const override;
   virtual uint8_t* CreateBarrierPacket(int num_deps) const override;
   virtual void ApplyHwEventPatches(const std::vector<HwEventPatch>& patches,
-                                   const std::vector<void*>& hw_events,
-                                   bool profiled) const override;
+                                   const std::vector<void*>& hw_events, bool profiled,
+                                   void* external_hw_event) const override;
   virtual bool CreateUserEvent(amd::UserEvent* event) const override;
   virtual void SetUserEvent(amd::UserEvent* event) const override;
 
@@ -773,6 +780,8 @@ class Device : public NullDevice {
 
   //! Returns value for corresponding Link Attributes in a vector, given other device
   virtual bool findLinkInfo(const amd::Device& other_device, std::vector<LinkAttrType>* link_attr) override;
+
+  bool HasAtomics64Link(amd::Memory& memory) override;
 
   //! Returns a GPU memory object from AMD memory object
   roc::Memory* getGpuMemory(amd::Memory* mem  //!< Pointer to AMD memory object
@@ -891,6 +900,10 @@ class Device : public NullDevice {
   hsa_amd_memory_pool_t gpuvm_segment_;
   hsa_amd_memory_pool_t gpu_fine_grained_segment_;
   hsa_amd_memory_pool_t gpu_ext_fine_grained_segment_;
+  //! Device kernarg pool. Allocations from it are executable, as kernarg
+  //! buffers must be (SWDEV-543723), without asking for it per allocation,
+  //! which keeps them eligible for ROCr's suballocator.
+  hsa_amd_memory_pool_t gpu_kernarg_segment_;
   hsa_amd_memory_pool_t device_signal_pool_{0};  //!< Pool for signals in device memory, if any
   bool graph_device_signals_ = false;  //!< Graph signals live in device_signal_pool_
   bool queue_device_signals_ = false;  //!< Queue signals live in device_signal_pool_
@@ -988,6 +1001,8 @@ class Device : public NullDevice {
   //! Read and Write mask for device<->host
   uint32_t maxSdmaReadMask_;
   uint32_t maxSdmaWriteMask_;
+  uint32_t maxSdmaD2DMask_ = 0;  //!< Engine mask for same-device D2D copies
+  bool isXgmi_;  //!< Flag to indicate if there is XGMI between CPU<->GPU
   bool isAPU_ = false;  //!< Flag to indicate the agent shares physical memory with the CPU
   bool pm4_emulation_ = false;  //!< Flag to indicate if PM4 emulation is enabled
   uint32_t numHwPipes_;  //!< Number of hardware pipes
@@ -1029,9 +1044,16 @@ class Device : public NullDevice {
   std::atomic<uint> numOfVgpus_;  //!< Virtual gpu unique index
 
   //! Returns the valid SDMA engine bitmask for the given operation type.
+  //! Note: maxSdmaD2DMask_ is intentionally NOT used here — it is queried for
+  //! self-to-self copies only and must not restrict peer D2D engine allocation.
+  //! Use GetSdmaD2DMask() for the same-device engine count heuristic.
   uint32_t GetSdmaValidMask(HwQueueEngine engine_type) const {
     return (engine_type == HwQueueEngine::SdmaD2H) ? maxSdmaReadMask_ : maxSdmaWriteMask_;
   }
+
+  //! Returns the SDMA engine mask for same-device D2D copies (0 if unavailable).
+  //! Used only by the blit-vs-SDMA heuristic, not for engine allocation.
+  uint32_t GetSdmaD2DMask() const { return maxSdmaD2DMask_; }
 
 #if DEVICE_ADDRESS_SANITIZER
   virtual device::UriLocator* createUriLocator() const;
