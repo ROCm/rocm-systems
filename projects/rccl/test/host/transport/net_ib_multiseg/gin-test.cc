@@ -685,6 +685,12 @@ struct GinSegHandle {
   }
 };
 
+// A put of kWideSegs segments at a half-segment skew is kWideWrs WRs: two full rounds and one of 10.
+constexpr int kRoundWrs = RCCL_RMA_MAX_DATA_WRS;
+constexpr int kWideSegs = kRoundWrs + 5;
+constexpr int kWideWrs = 2 * kWideSegs;
+constexpr int kWideHandleSegs = kWideSegs + 1;
+
 // The data scene with the per-peer queues that multi-segment contexts allocate.
 struct GinRoundScene : GinDataScene {
   std::array<rcclRmaRoundQueue, 2> sendQueues{};
@@ -725,15 +731,15 @@ TEST_F(NetIbMsegGinMicrotest, BuildSegmentedWrs_CoveredStopsAtMaxWrAndReportsByt
   EXPECT_EQ(wr[3].wr.rdma.remote_addr, seg.bases[seg.h.nSegments] + 21 * GinSegHandle::kSegBytes);
 }
 
-// A put wider than one round posts 64 WRs at a time. Each round's signaled tail starts the next round and does not
-// complete the request; the last round's tail does.
+// A put wider than one round posts kRoundWrs WRs at a time. Each round's signaled tail starts the next round and
+// does not complete the request; the last round's tail does.
 TEST_F(NetIbMsegGinMicrotest, IPut_WiderThanOneRound_PostsTheNextRoundWhenEachTailCompletes) {
   GinRoundScene scene;
-  GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
-  GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
-  // A half-segment skew splits every segment in two: 138 WRs, posted as rounds of 64, 64 and 10.
+  GinSegHandle src(kWideHandleSegs, 0x10000000, 0xa00, 0xb00);
+  GinSegHandle dst(kWideHandleSegs, 0x20000000, 0xc00, 0xd00);
+  // A half-segment skew splits every segment in two: two full rounds and one of 10 WRs.
   const size_t skew = GinSegHandle::kSegBytes / 2;
-  const size_t size = 69 * GinSegHandle::kSegBytes;
+  const size_t size = kWideSegs * GinSegHandle::kSegBytes;
   void* request = nullptr;
   ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, skew, &src.h, size, 0, &dst.h, 1, 0, &request), ncclSuccess);
   auto* req = static_cast<IbMsegRequest*>(request);
@@ -741,7 +747,7 @@ TEST_F(NetIbMsegGinMicrotest, IPut_WiderThanOneRound_PostsTheNextRoundWhenEachTa
   EXPECT_EQ(req->events[0], 1);
   const uint64_t wrId = req - scene.send.base.reqs;
 
-  const size_t rounds[] = {64, 128, 138};
+  const size_t rounds[] = {kRoundWrs, 2 * kRoundWrs, kWideWrs};
   for (int r = 0; r < 3; r++) {
     ASSERT_EQ(scene.verbs.posted.size(), rounds[r]) << "round " << r;
     EXPECT_EQ(scene.SignaledCount(), r + 1);
@@ -757,12 +763,12 @@ TEST_F(NetIbMsegGinMicrotest, IPut_WiderThanOneRound_PostsTheNextRoundWhenEachTa
     EXPECT_EQ(p.wrId, wrId) << i;
     EXPECT_EQ(p.sge.length, skew) << i;
     EXPECT_EQ(p.sge.addr, src.bases[0] + skew + i * skew) << i;
-    EXPECT_EQ(p.remoteAddress, dst.bases[70] + i * skew) << i;
+    EXPECT_EQ(p.remoteAddress, dst.bases[kWideHandleSegs] + i * skew) << i;
   }
   rcclIbSegStats stats{};
   ASSERT_EQ(rcclRmaIbProxySegStats(&scene.context, 0, 1, &stats), ncclSuccess);
   EXPECT_EQ(stats.posts, 3u) << "one count per posted round, none for the probe build";
-  EXPECT_EQ(stats.wrs, 138u);
+  EXPECT_EQ(stats.wrs, static_cast<uint64_t>(kWideWrs));
   EXPECT_EQ(stats.laterSegPosts, 3u);
   EXPECT_EQ(rcclRmaIbProxySegStats(&scene.context, 0, 2, &stats), ncclInvalidArgument);
 }
@@ -771,25 +777,26 @@ TEST_F(NetIbMsegGinMicrotest, IPut_WiderThanOneRound_PostsTheNextRoundWhenEachTa
 // path, so its completion cannot pass the earlier request.
 TEST_F(NetIbMsegGinMicrotest, IPut_BehindAQueuedOp_PostsAfterItsLastRound) {
   GinRoundScene scene;
-  GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
-  GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
+  GinSegHandle src(kWideHandleSegs, 0x10000000, 0xa00, 0xb00);
+  GinSegHandle dst(kWideHandleSegs, 0x20000000, 0xc00, 0xd00);
   GinSegHandle one(1, 0x30000000, 0xe00, 0xf00);
   void* wide = nullptr;
   void* small = nullptr;
-  ASSERT_EQ(scene.StartWideIPut(src, dst, 69, &wide), ncclSuccess);
+  ASSERT_EQ(scene.StartWideIPut(src, dst, kWideSegs, &wide), ncclSuccess);
   ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, 0, &one.h, 8, 0, &one.h, 1, 0, &small), ncclSuccess);
   auto* wideReq = static_cast<IbMsegRequest*>(wide);
   auto* smallReq = static_cast<IbMsegRequest*>(small);
   ASSERT_NE(smallReq, nullptr);
   EXPECT_EQ(smallReq->id, wideReq->id + 1);
-  EXPECT_EQ(scene.verbs.posted.size(), 64u);
+  EXPECT_EQ(scene.verbs.posted.size(), static_cast<size_t>(kRoundWrs));
   EXPECT_EQ(scene.Test(smallReq), 0);
 
   for (int r = 0; r < 2; r++) {
     scene.QueueCompletion(wideReq);
     EXPECT_EQ(scene.Test(smallReq), 0);
   }
-  ASSERT_EQ(scene.verbs.posted.size(), 139u) << "the small put follows the wide put's last round";
+  ASSERT_EQ(scene.verbs.posted.size(), static_cast<size_t>(kWideWrs + 1))
+      << "the small put follows the wide put's last round";
   EXPECT_EQ(scene.verbs.posted.back().wrId, (uint64_t)(smallReq - scene.send.base.reqs));
   EXPECT_EQ(scene.verbs.posted.back().remoteAddress, one.bases[1]);
   EXPECT_EQ(scene.verbs.posted.back().sge.lkey, 0xe00u);
@@ -802,11 +809,11 @@ TEST_F(NetIbMsegGinMicrotest, IPut_BehindAQueuedOp_PostsAfterItsLastRound) {
 // The signal rides only the last round, after every data WR of the op.
 TEST_F(NetIbMsegGinMicrotest, IPutSignal_WiderThanOneRound_SignalsOnlyInTheLastRound) {
   GinRoundScene scene;
-  GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
-  GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
+  GinSegHandle src(kWideHandleSegs, 0x10000000, 0xa00, 0xb00);
+  GinSegHandle dst(kWideHandleSegs, 0x20000000, 0xc00, 0xd00);
   void* request = nullptr;
   ASSERT_EQ(rcclRmaIbProxyIPutSignal(&scene.context, 0, GinSegHandle::kSegBytes / 2, &src.h,
-                                     69 * GinSegHandle::kSegBytes, 0, &dst.h, 1, 8, &dst.h, 5,
+                                     kWideSegs * GinSegHandle::kSegBytes, 0, &dst.h, 1, 8, &dst.h, 5,
                                      NCCL_NET_SIGNAL_OP_ADD, false, 0, &request),
             ncclSuccess);
   auto* req = static_cast<IbMsegRequest*>(request);
@@ -815,25 +822,25 @@ TEST_F(NetIbMsegGinMicrotest, IPutSignal_WiderThanOneRound_SignalsOnlyInTheLastR
     scene.QueueCompletion(req);
     EXPECT_EQ(scene.Test(req), 0);
   }
-  ASSERT_EQ(scene.verbs.posted.size(), 139u);
+  ASSERT_EQ(scene.verbs.posted.size(), static_cast<size_t>(kWideWrs + 1));
   for (size_t i = 0; i + 1 < scene.verbs.posted.size(); i++) {
     EXPECT_EQ(scene.verbs.posted[i].opcode, IBV_WR_RDMA_WRITE) << i;
   }
   const auto& signal = scene.verbs.posted.back();
   EXPECT_EQ(signal.opcode, IBV_WR_ATOMIC_FETCH_AND_ADD);
   EXPECT_EQ(signal.compareAdd, 5u);
-  EXPECT_EQ(signal.remoteAddress, dst.bases[70] + 8);
-  EXPECT_EQ(signal.rkey, 0xd00u + 70);
+  EXPECT_EQ(signal.remoteAddress, dst.bases[kWideHandleSegs] + 8);
+  EXPECT_EQ(signal.rkey, 0xd00u + kWideHandleSegs);
   EXPECT_NE(signal.sendFlags & IBV_SEND_SIGNALED, 0);
 }
 
 // A round that fails to post marks its request FAILED, and its next test reports the error.
 TEST_F(NetIbMsegGinMicrotest, IPut_LaterRoundPostFailure_FailsTheRequest) {
   GinRoundScene scene;
-  GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
-  GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
+  GinSegHandle src(kWideHandleSegs, 0x10000000, 0xa00, 0xb00);
+  GinSegHandle dst(kWideHandleSegs, 0x20000000, 0xc00, 0xd00);
   void* request = nullptr;
-  ASSERT_EQ(scene.StartWideIPut(src, dst, 69, &request), ncclSuccess);
+  ASSERT_EQ(scene.StartWideIPut(src, dst, kWideSegs, &request), ncclSuccess);
   auto* req = static_cast<IbMsegRequest*>(request);
   scene.verbs.postSendFailOnCall = 2;
   scene.QueueCompletion(req);
@@ -849,11 +856,11 @@ TEST_F(NetIbMsegGinMicrotest, IPut_PrefixPostOfADirectChain_KeepsTheRequestUntil
   scene.context.wrBatchsize = 8;
   scene.verbs.postSendFailOnCall = 1;
   scene.verbs.postSendFailAcceptsWrs = 5;
-  GinSegHandle src(20, 0x10000000, 0xa00, 0xb00);
-  GinSegHandle dst(20, 0x20000000, 0xc00, 0xd00);
+  GinSegHandle src(7, 0x10000000, 0xa00, 0xb00);
+  GinSegHandle dst(7, 0x20000000, 0xc00, 0xd00);
   void* request = nullptr;
-  // A half-segment skew gives 38 WRs: one round, past the batch, so the chain posts directly.
-  ASSERT_EQ(scene.StartWideIPut(src, dst, 19, &request), ncclSuccess);
+  // A half-segment skew gives 12 WRs: one round, past the batch, so the chain posts directly.
+  ASSERT_EQ(scene.StartWideIPut(src, dst, 6, &request), ncclSuccess);
   auto* req = static_cast<IbMsegRequest*>(request);
   ASSERT_NE(req, nullptr);
   EXPECT_EQ(scene.verbs.posted.size(), 5u);
@@ -866,18 +873,18 @@ TEST_F(NetIbMsegGinMicrotest, IPut_PrefixPostOfADirectChain_KeepsTheRequestUntil
 // A later round whose prefix posted fails its request, which leaves the queue and reports the error on its next test.
 TEST_F(NetIbMsegGinMicrotest, IPut_PrefixPostOfALaterRound_FailsTheRequest) {
   GinRoundScene scene;
-  GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
-  GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
+  GinSegHandle src(kWideHandleSegs, 0x10000000, 0xa00, 0xb00);
+  GinSegHandle dst(kWideHandleSegs, 0x20000000, 0xc00, 0xd00);
   void* request = nullptr;
-  ASSERT_EQ(scene.StartWideIPut(src, dst, 69, &request), ncclSuccess);
+  ASSERT_EQ(scene.StartWideIPut(src, dst, kWideSegs, &request), ncclSuccess);
   auto* req = static_cast<IbMsegRequest*>(request);
   ASSERT_NE(req, nullptr);
-  ASSERT_EQ(scene.verbs.posted.size(), 64u);
+  ASSERT_EQ(scene.verbs.posted.size(), static_cast<size_t>(kRoundWrs));
   scene.verbs.postSendFailOnCall = 2;
   scene.verbs.postSendFailAcceptsWrs = 10;
   scene.QueueCompletion(req);
   EXPECT_EQ(scene.Test(req), 0);
-  EXPECT_EQ(scene.verbs.posted.size(), 74u);
+  EXPECT_EQ(scene.verbs.posted.size(), static_cast<size_t>(kRoundWrs + 10));
   EXPECT_EQ(req->type, NCCL_NET_IB_REQ_FAILED);
   EXPECT_EQ(scene.sendQueues[1].head, nullptr);
   EXPECT_EQ(scene.Test(req, ncclRemoteError), 1);
@@ -887,8 +894,8 @@ TEST_F(NetIbMsegGinMicrotest, IPut_PrefixPostOfALaterRound_FailsTheRequest) {
 // A wide op rings the aggregated batch ahead of it first. If that doorbell fails, nothing is published or queued.
 TEST_F(NetIbMsegGinMicrotest, IPut_BatchDoorbellFailure_PublishesNoRequest) {
   GinRoundScene scene;
-  GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
-  GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
+  GinSegHandle src(kWideHandleSegs, 0x10000000, 0xa00, 0xb00);
+  GinSegHandle dst(kWideHandleSegs, 0x20000000, 0xc00, 0xd00);
   void* batched = nullptr;
   ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, 0, &src.h, 8, 0, &dst.h, 1, ncclRmaOptFlagsAggregateRequests,
                                &batched),
@@ -896,7 +903,7 @@ TEST_F(NetIbMsegGinMicrotest, IPut_BatchDoorbellFailure_PublishesNoRequest) {
   ASSERT_EQ(scene.verbs.posted.size(), 0u);
   scene.verbs.postSendFailOnCall = 1;
   void* request = nullptr;
-  EXPECT_NE(scene.StartWideIPut(src, dst, 69, &request), ncclSuccess);
+  EXPECT_NE(scene.StartWideIPut(src, dst, kWideSegs, &request), ncclSuccess);
   EXPECT_EQ(request, nullptr);
   EXPECT_EQ(scene.sendQueues[1].head, nullptr);
   // The failed doorbell still empties the batch, so a later post cannot resend WRs the HCA accepted.
@@ -908,8 +915,8 @@ TEST_F(NetIbMsegGinMicrotest, IPut_BatchDoorbellFailure_PublishesNoRequest) {
 // after a later request on the same QP completes.
 TEST_F(NetIbMsegGinMicrotest, IPut_BatchDoorbellFailure_FailsTheAggregatedRequests) {
   GinRoundScene scene;
-  GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
-  GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
+  GinSegHandle src(kWideHandleSegs, 0x10000000, 0xa00, 0xb00);
+  GinSegHandle dst(kWideHandleSegs, 0x20000000, 0xc00, 0xd00);
   void* first = nullptr;
   void* second = nullptr;
   ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, 0, &src.h, 8, 0, &dst.h, 1, ncclRmaOptFlagsAggregateRequests,
@@ -921,7 +928,7 @@ TEST_F(NetIbMsegGinMicrotest, IPut_BatchDoorbellFailure_FailsTheAggregatedReques
   ASSERT_EQ(scene.verbs.posted.size(), 0u);
   scene.verbs.postSendFailOnCall = 1;
   void* request = nullptr;
-  EXPECT_NE(scene.StartWideIPut(src, dst, 69, &request), ncclSuccess);
+  EXPECT_NE(scene.StartWideIPut(src, dst, kWideSegs, &request), ncclSuccess);
   auto* firstReq = static_cast<IbMsegRequest*>(first);
   auto* secondReq = static_cast<IbMsegRequest*>(second);
   EXPECT_EQ(firstReq->type, NCCL_NET_IB_REQ_FAILED);
@@ -979,15 +986,15 @@ TEST_F(NetIbMsegGinMicrotest, IFlush_AllHostSegments_PostsNothing) {
 TEST_F(NetIbMsegGinMicrotest, IFlush_BehindAQueuedSend_PostsAtOnce) {
   GinRoundScene scene;
   ScopedHook createFlushQp(g_ginCreateFlushQp, [](IbMsegRecvComm*) { return ncclSuccess; });
-  GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
-  GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
+  GinSegHandle src(kWideHandleSegs, 0x10000000, 0xa00, 0xb00);
+  GinSegHandle dst(kWideHandleSegs, 0x20000000, 0xc00, 0xd00);
   void* wide = nullptr;
-  ASSERT_EQ(scene.StartWideIPut(src, dst, 69, &wide), ncclSuccess);
+  ASSERT_EQ(scene.StartWideIPut(src, dst, kWideSegs, &wide), ncclSuccess);
   ASSERT_NE(scene.sendQueues[1].head, nullptr);
   void* request = nullptr;
   ASSERT_EQ(rcclRmaIbProxyIFlush(&scene.context, 0, &dst.h, 1, &request), ncclSuccess);
   ASSERT_NE(request, nullptr);
-  ASSERT_EQ(scene.verbs.posted.size(), 65u);
+  ASSERT_EQ(scene.verbs.posted.size(), static_cast<size_t>(kRoundWrs + 1));
   EXPECT_EQ(scene.verbs.posted.back().qp, scene.flushQp);
   EXPECT_EQ(scene.verbs.posted.back().remoteAddress, dst.bases[0]);
   auto* wideReq = static_cast<IbMsegRequest*>(wide);

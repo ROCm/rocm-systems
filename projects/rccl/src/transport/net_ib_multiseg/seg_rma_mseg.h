@@ -20,12 +20,11 @@
 
 // One round of a multi-segment op: up to RCCL_RMA_MAX_DATA_WRS data WRs, plus the signal on the last round. A wider
 // op posts its next round after this one completes, so these do not depend on the segment count.
-#define RCCL_RMA_MAX_DATA_WRS 64
+// RCCL_RMA_MAX_INFLIGHT_REQUESTS full rounds fill the base sender QP (2 * NET_IB_MAX_REQUESTS) exactly.
+#define RCCL_RMA_MAX_DATA_WRS 15
 #define RCCL_RMA_MAX_SIGNAL_WRS (RCCL_RMA_MAX_DATA_WRS + 1)
 // Live request ids per IB comm. The plugin static_asserts it equals NET_IB_MAX_REQUESTS.
 #define RCCL_RMA_MAX_REQUESTS 256
-// Sender QP depth with RMA multi-segment on: every in-flight request may have one full round posted.
-#define RCCL_RMA_SEND_QP_WRS (RCCL_RMA_MAX_INFLIGHT_REQUESTS * RCCL_RMA_MAX_SIGNAL_WRS)
 
 // RCCL: the RMA offset table is the shared segment table. size_t and uint64_t match on the platforms we build.
 static_assert(sizeof(size_t) == sizeof(uint64_t), "segment offsets are stored as size_t and read as uint64_t");

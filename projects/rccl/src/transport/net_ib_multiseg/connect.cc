@@ -97,12 +97,9 @@ static void IbMsegRecvCommFreeCts(struct IbMsegRecvComm* comm) {
 
 // RCCL: seg_rma_mseg.h cannot include common.h, so it repeats NET_IB_MAX_REQUESTS.
 static_assert(RCCL_RMA_MAX_REQUESTS == NET_IB_MAX_REQUESTS, "RCCL_RMA_MAX_REQUESTS must match NET_IB_MAX_REQUESTS");
-static_assert(RCCL_RMA_SEND_QP_WRS >= 2 * NET_IB_MAX_REQUESTS, "multi-segment send QP must not shrink the base");
-
-// RCCL: sender QP depth. A multi-segment RMA comm holds a full chain per in-flight request; NET keeps the base.
-static inline int rcclIbSendQpWrs(bool isRma) {
-  return isRma && rcclRmaMultiSegEnabled() ? RCCL_RMA_SEND_QP_WRS : 2 * NET_IB_MAX_REQUESTS;
-}
+// RCCL: the base sender QP depth holds one full round for every multi-segment RMA request the proxies keep in flight.
+static_assert(RCCL_RMA_MAX_INFLIGHT_REQUESTS * RCCL_RMA_MAX_SIGNAL_WRS <= 2 * NET_IB_MAX_REQUESTS,
+              "in-flight multi-segment RMA rounds must fit the sender QP");
 
 USE_NCCL_PARAM(ncclParamIbGidIndex, int32_t);
 USE_NCCL_PARAM(ncclParamIbRoutableFlidIbGidIndex, int32_t);
@@ -885,7 +882,7 @@ static ncclResult_t IbMsegSenderQpsCreate(IbMsegSendComm* comm, struct IbMsegCon
   qpCreateAttrs.type = IBV_QPT_RC;
   qpCreateAttrs.maxRecvWorkRequest = 0;
   // Send requests are sent using at most 2 messages (RDMA Write and RDMA Write with Immediate)
-  qpCreateAttrs.maxSendWorkRequest = rcclIbSendQpWrs(comm->base.isRma); // RCCL: full RMA chains with multi-segment on.
+  qpCreateAttrs.maxSendWorkRequest = 2 * NET_IB_MAX_REQUESTS;
   for (int qpIndex = 0; qpIndex < nqps; qpIndex++) {
     // The QPs are created in a "striped" manner across the available devices.
     // For example, if there are 2 devices and 4 QPs, the QPs will be created
@@ -1141,7 +1138,6 @@ ib_recv_dev_list:
   // Sender's CQ size needs to accomodate the upper bound of number of send
   // requests multiplied by the number of QPs used per request.
   int cqSize;
-  // RCCL: the deeper RMA send queue keeps this CQ size: a request has at most one signaled WR outstanding.
   cqSize = NET_IB_MAX_REQUESTS * rcclIbCqQpsPerDev(nQpsPerDev);
   for (int i = 0; i < comm->base.vProps.ndevs; i++) {
     int ibDevN = comm->base.vProps.devs[i];
