@@ -5488,7 +5488,8 @@ amdsmi_status_t amdsmi_reset_gpu(amdsmi_processor_handle processor_handle);
  *
  *  @param[in] processor_handle a processor handle
  *
- *  @param[in,out] odv a pointer to an ::amdsmi_od_volt_freq_data_t structure
+ *  @param[in,out] odv a pointer to an ::amdsmi_od_volt_freq_data_t structure, left unchanged
+ *  unless the call returns ::AMDSMI_STATUS_SUCCESS.
  *  If this parameter is nullptr, this function will return
  *  ::AMDSMI_STATUS_INVAL if the function is supported with the provided,
  *  arguments and ::AMDSMI_STATUS_NOT_SUPPORTED if it is not supported with the
@@ -5798,14 +5799,15 @@ amdsmi_status_t amdsmi_set_gpu_od_volt_info(amdsmi_processor_handle processor_ha
  *  @param[in,out] num_regions As input, this is the number of
  *  ::amdsmi_freq_volt_region_t structures that can be written to @p buffer. As
  *  output, this is the number of ::amdsmi_freq_volt_region_t structures that were
- *  actually written.
+ *  actually written, valid only when the call returns ::AMDSMI_STATUS_SUCCESS.
  *  If this parameter is nullptr, this function will return
  *  ::AMDSMI_STATUS_INVAL if the function is supported with the provided,
  *  arguments and ::AMDSMI_STATUS_NOT_SUPPORTED if it is not supported with the
  *  provided arguments.
  *
  *  @param[in,out] buffer a caller provided buffer to which
- *  ::amdsmi_freq_volt_region_t structures will be written
+ *  ::amdsmi_freq_volt_region_t structures will be written, left unchanged unless the call returns
+ *  ::AMDSMI_STATUS_SUCCESS.
  *  If this parameter is nullptr, this function will return
  *  ::AMDSMI_STATUS_INVAL if the function is supported with the provided,
  *  arguments and ::AMDSMI_STATUS_NOT_SUPPORTED if it is not supported with the
