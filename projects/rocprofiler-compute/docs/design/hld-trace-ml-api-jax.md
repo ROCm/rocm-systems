@@ -241,7 +241,7 @@ jax.jit.train_step jax_workload.py:13 (calls: N, dispatches: M, total: T)
   - Kernels launched by that call appear under that marker, with the caller
     `file:line` and the call's dispatch count and GPU time.
 - Unit tests cover the jit, primitive, pmap, and shard_map wraps, the
-  thread-local nested skip, and balanced push/pop on exceptions, without a
+  same-thread nested skip, and balanced push/pop on exceptions, without a
   GPU workload.
 - **Security.** Same in-process `inject_roctx` injector as the other backends.
   Analysis reads the trace files the workload produced.
