@@ -899,7 +899,13 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
     return ceRet;
   }
   case RCCL_DIRECT_A2A:
-    return rcclDirectA2aAllReduce(sendbuff, recvbuff, count, datatype, op, comm, stream);
+    // The sum kernel and copies that use directA2aScratch follow the internal P2P launch, which is the last to
+    // record doneEvent. The epilogue records it again after them, and the prologue orders the two-shot path's
+    // leading copy into scratch after the previous launch on another stream. No profiler events: the internal
+    // send/recv raise their own, and the implicit group would defer them past the sum kernel.
+    return rcclAddonLaunch<false>(info, [&] {
+      return rcclDirectA2aAllReduce(sendbuff, recvbuff, count, datatype, op, comm, stream);
+    });
   case RCCL_DDA_FABRIC_LL:
     INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, count, (int)datatype, count * ncclTypeSize(datatype));
