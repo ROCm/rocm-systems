@@ -439,8 +439,11 @@ int gfx950_unary_f32(uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
                 unary<Op, true, false, true>(core_flags, 0, core_mode, nullptr, nullptr, trapsts)) {
           return error;
         }
-        if (requested_mode2 &&
-            ((instruction_flags >> 32) || (instruction_flags & RJ_ARITH_ALU_SDWA))) {
+        const bool active_sdwa_omod =
+            (instruction_flags & RJ_ARITH_ALU_SDWA) &&
+            (rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags) &
+             RJ_ARITH_ALU_OMOD_MASK);
+        if (requested_mode2 && ((instruction_flags >> 32) || active_sdwa_omod)) {
           return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
         }
         if constexpr (sizeof(Mask) == 4) {

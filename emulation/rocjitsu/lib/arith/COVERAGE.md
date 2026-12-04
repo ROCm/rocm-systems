@@ -104,10 +104,13 @@ gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 (`v_{rcp,rsq,sqrt}_f64_gfx950`), and IEEE division helpers
 (`v_div_scale_{f32,f64}_gfx950`, `v_div_fmas_{f32,f64}_gfx950`, and
 `v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950`) are calibrated against MI350X
-hardware captures and accept mode 2 (plus mode 3 on unmodified `DIV_SCALE`,
-which has no architectural FP-status output), while uncaptured SDWA encodings,
-legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE` `OMOD`/`CLAMP`, and uncaptured
-effective `OMOD` paths remain rejected in strict mode 2.
+hardware captures and accept mode 2 across register, non-`row_newbcast`
+`DPP16`, and non-prescaled `SDWA` encodings (plus active register `OMOD` on
+`v_{rcp,exp}_f32_gfx950`, active `SDWA` `OMOD` with preserved FP32 subnormals on `v_{rcp,rsq}_f32_gfx950`, and
+mode 3 on unmodified `DIV_SCALE`, which has no architectural FP-status output),
+while legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE` `OMOD`/`CLAMP`,
+`row_newbcast` `DPP16`, and uncaptured effective `OMOD` paths remain rejected
+in strict mode 2.
 
 ### Matrix instructions
 
@@ -203,6 +206,16 @@ classification kernels on both waves. Compatibility preserves the inherited
 DX10_CLAMP-gated INVALID policy (CLAMP: any NaN; otherwise signaling NaNs).
 Explicit numeric modes leave FP status unused; strict status mode is unsupported.
 No new empirical hardware qualification is claimed for this inherited model.
+
+Gfx950 (MI350X) FP16/FP32/FP64 comparisons (`V_CMP_*` and `V_CMPX_*`, including
+`F`/`TRU`, VOP3 `CLAMP`, and SDWA) are empirically calibrated across all 16
+predicates in both numeric and `TRAPSTS` reporting modes (`BitExactEmpirical`
+and `Compatibility`). Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes
+(captured on MI350X at `MODE = 0x3f0` with `IEEE = 1`; `0x1f0` with `IEEE = 0`
+follows the same `DX10_CLAMP` gate pending a dedicated `0x1f0` capture);
+`MODE.DX10_CLAMP == 0` (`RJ_ARITH_FP_DX10_CLAMP_OFF`) accumulates `INVALID`
+(signaling NaNs, or any NaN with `CLAMP`) and `INPUT_DENORM` (unflushed finite
+subnormal pairs, suppressed when paired with `±Inf` or `NaN`).
 
 ## Scalar floating point
 

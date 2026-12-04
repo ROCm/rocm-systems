@@ -2491,27 +2491,33 @@ class CodeGenerator:
             namespace {arch} {{
             namespace {{
 
+            // Keep the delegate checks shared across all instruction callbacks.
+            bool validate_delegated_operands(Instruction &instruction, Isa::Context &wf) {{
+              for (int i = 0; i < instruction.num_src_operands(); ++i) {{
+                if (!instruction.src_operand(i)->execution_backend_available()) {{
+                  wf.report_instruction_execution_error(
+                      amdgpu::InstructionExecutionError::MissingExecutionBackend);
+                  return false;
+                }}
+              }}
+              for (int i = 0; i < instruction.num_dst_operands(); ++i) {{
+                if (!instruction.dst_operand(i)->execution_backend_available()) {{
+                  wf.report_instruction_execution_error(
+                      amdgpu::InstructionExecutionError::MissingExecutionBackend);
+                  return false;
+                }}
+              }}
+              return true;
+            }}
+
             template <typename Derived>
             void execute_with_backend(Instruction &instruction, void *context) {{
               auto &wf = *static_cast<Isa::Context *>(context);
               // Decode captures immutable operands and this callback under the
               // same backend scope. Only scoped delegates installed on this
               // execution thread can introduce a different operand backend.
-              if (ScopedOperandDelegate::active()) {{
-                for (int i = 0; i < instruction.num_src_operands(); ++i) {{
-                  if (!instruction.src_operand(i)->execution_backend_available()) {{
-                    wf.report_instruction_execution_error(
-                        amdgpu::InstructionExecutionError::MissingExecutionBackend);
-                    return;
-                  }}
-                }}
-                for (int i = 0; i < instruction.num_dst_operands(); ++i) {{
-                  if (!instruction.dst_operand(i)->execution_backend_available()) {{
-                    wf.report_instruction_execution_error(
-                        amdgpu::InstructionExecutionError::MissingExecutionBackend);
-                    return;
-                  }}
-                }}
+              if (ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)) {{
+                return;
               }}
               // execute_impl may construct temporary operands (for example,
               // indexed SOP1/VOP1 sources). Re-enter the ISA scope so those
@@ -5165,11 +5171,20 @@ class CodeGenerator:
                 or _dpp8_struct
                 or _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC')
             ):
+                _dpp_has_fi = self._machine_inst_struct_has_field(_dpp_struct, 'fi')
+                _dpp_fi_default = (
+                    0
+                    if not _dpp_has_fi
+                    and self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
+                    else 1
+                )
                 class_members.append(cgen.Statement('uint32_t dpp_ctrl_ = 0'))
                 class_members.append(cgen.Statement('uint32_t dpp_row_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bank_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bound_ctrl_ = 0'))
-                class_members.append(cgen.Statement('uint32_t dpp_fi_ = 1'))
+                class_members.append(
+                    cgen.Statement(f'uint32_t dpp_fi_ = {_dpp_fi_default}')
+                )
                 if _dpp8_struct:
                     class_members.append(cgen.Statement('uint32_t dpp8_lane_sel_ = 0'))
             if _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC'):
@@ -15209,6 +15224,26 @@ class CodeGenerator:
                                 'vdst' if _is_compare and not _is_vopc else None
                             )
                             _dpp_preamble = ''
+                            if (
+                                self.isa_spec.arch_name == 'cdna4'
+                                and _supports_dpp_encoding
+                                and 'amdgpu::dpp::ROW_SHARE_BASE' in body
+                            ):
+                                _dpp_preamble += (
+                                    '  if (inst_.src0 == amdgpu::SRC_DPP && '
+                                    'dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&\n'
+                                    '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {\n'
+                                    '    const uint64_t semantics = '
+                                    'wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;\n'
+                                    '    if (semantics == '
+                                    'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||\n'
+                                    '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {\n'
+                                    '      wf.report_instruction_execution_error(\n'
+                                    '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                                    '      return;\n'
+                                    '    }\n'
+                                    '  }\n'
+                                )
                             stage_src0 = _src0_name and (
                                 not dpp_routes_src1
                                 or _has_sdwa_encoding
@@ -21044,8 +21079,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 cgen.Block(
                     [
                         cgen.Statement(
-                            'return emit_error.emit() << "Invalid instruction opcode: " '
-                            '<< std::format("{:X}", *opcode)'
+                            'return invalid_instruction_opcode(*opcode, emit_error)'
                         ),
                     ]
                 ),
@@ -21440,7 +21474,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                     False,
                 )
             )
-        decoder_impl_includes.extend([('bit', True), ('format', True)])
+        decoder_impl_includes.append(('bit', True))
         class_impl_file = CppFile(
             'decoder',
             self.out_path,

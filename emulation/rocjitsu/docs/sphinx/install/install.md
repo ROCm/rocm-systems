@@ -121,10 +121,11 @@ from ordinary native installs and does not build or publish a wheel itself.
 
 #### Third-party dependencies
 
-Google Test and FlatBuffers are fetched into a `third_party/` directory
-inside the source tree by default. To relocate the download directory
-(useful in container builds or CI), pass
-`-DFETCHCONTENT_BASE_DIR=/path/to/deps`.
+Google Test and FlatBuffers use the `_deps/` directory in each CMake build
+tree by default. To relocate their sources and build files, pass
+`-DFETCHCONTENT_BASE_DIR=/path/to/deps`. Use a separate path for each
+build tree. To reset a previously cached path, reconfigure with
+`-UFETCHCONTENT_BASE_DIR`.
 
 ### CMake options
 
