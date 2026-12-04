@@ -88,6 +88,10 @@ jobs:
           - { os: AzureLinux3, package_format: rpm, arch_suffix: .rpm }
     container:
       image: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}
+      # -v /var/lock/lstt-ci: the host's GPU lock directory. The test steps take a flock on
+      # files in it (.github/scripts/gpu-state-lock.sh), so jobs from different runners on
+      # one host do not use the GPU at the same time. Without the directory, the helper does
+      # nothing.
       options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
 
     steps:

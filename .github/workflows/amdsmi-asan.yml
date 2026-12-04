@@ -146,6 +146,9 @@ jobs:
             name: UBSan GPU tests
     container:
       image: ${{ vars.ASAN_DOCKER_IMAGE || 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' }} # noble, 2026-09-11
+      # -v: the host's GPU lock directory. The steps below take a flock on files in it
+      # (.github/scripts/gpu-state-lock.sh), so jobs from different runners on one host do
+      # not use the GPU at the same time. Without the directory, the helper does nothing.
       options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
     env:
       # Skip the tests that change GPU settings: a sanitizer abort mid-test would
