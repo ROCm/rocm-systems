@@ -1546,6 +1546,11 @@ size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) {
   return std::min(nRanks * shard, table->ddaRsLL128PeerMaxBytes);
 }
 
+size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  return table != nullptr ? table->ddaArTreeKernelCopyMaxBytes : 0;
+}
+
 // Widest window any enabled DDA tier can serve for this collective. The entry
 // gate only decides whether the per-tier checks run, so a tier tuned off (0)
 // must not hide the tiers that are still on: gfx1250 ReduceScatter has
@@ -3137,15 +3142,17 @@ bool rcclUseReduceScatterDirect(struct ncclComm* comm, size_t& msgSize) {
     return false;
   }
 
-  size_t threshold = rcclParamDirectReduceScatterThreshold();
-  if (threshold != (size_t)-1) {
-    // Set threshold to 8MiB hard limit
-    // NOTE: If the DirectReduceScatterThreshold / hard-limit is increased, ensure TEMP_BUFF_SIZE (init.cc)
-    // is increased accordingly -> TEMP_BUFF_SIZE >= 2 * (max enabled msgSize) for headroom.
-    threshold = std::min(threshold, (size_t)8388608);
-  } else {
-    threshold = 8388608;
+  int64_t thresholdParam = rcclParamDirectReduceScatterThreshold();
+  // enqueue.cc gives the device a direct limit of 0 for a negative threshold, so the kernel would run its
+  // ring body on a plan built without proxy ops. Never select Direct then.
+  if (thresholdParam < 0) {
+    INFO(NCCL_INIT, "RCCL DIRECT REDUCE-SCATTER disabled: negative threshold %ld", (long)thresholdParam);
+    return false;
   }
+  // Set threshold to 8MiB hard limit
+  // NOTE: If the DirectReduceScatterThreshold / hard-limit is increased, ensure TEMP_BUFF_SIZE (init.cc)
+  // is increased accordingly -> TEMP_BUFF_SIZE >= 2 * (max enabled msgSize) for headroom.
+  size_t threshold = std::min((size_t)thresholdParam, (size_t)8388608);
   INFO(NCCL_INIT, "RCCL DIRECT REDUCE-SCATTER threshold set to: %zu", threshold);
 
   if (msgSize > threshold) return false;
@@ -3606,7 +3613,14 @@ ncclResult_t rcclCommSetP2pShiftSize(struct ncclComm* comm) {
   int shiftSize = rcclParamP2pChannelShiftSize();
 
   // Use bit-reversal for default/invalid shiftSize (device uses shiftSize==-1 for that path).
-  if (shiftSize >= nChannelsLog2) {
+  // A shift is only valid if it leaves a distinct channel for every part of a peer: the device
+  // recovers the part from the channel id, masked with (nP2pChannels >> shiftSize) - 1.
+  if (shiftSize < 0 || shiftSize >= nChannelsLog2 || (nP2pChannels >> shiftSize) < comm->p2pnChannelsPerPeer) {
+    // The device reads the shift only past 2 nodes (ncclP2pChannelForPart).
+    if (shiftSize >= 0 && shiftSize < nChannelsLog2 && comm->nNodes > 2) {
+      INFO(NCCL_INIT, "RCCL_P2P_SHIFT_SIZE=%d leaves %d channels for %d parts per peer; using bit reversal",
+           shiftSize, nP2pChannels >> shiftSize, comm->p2pnChannelsPerPeer);
+    }
     comm->p2pChannelShiftSize = -1;
   } else {
     comm->p2pChannelShiftSize = shiftSize;

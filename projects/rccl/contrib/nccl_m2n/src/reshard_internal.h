@@ -838,6 +838,12 @@ struct StagingPipeDevicePlan;
 
 ncclResult_t launchStagingReshardDirect(StagingKernelParams* devParams, ncclDevComm* devComm, int numCtas,
                                         cudaStream_t stream, bool verbose);
+#ifdef NCCL_M2N_TESTING
+/* Warp size the staging launches use on the current device. */
+ncclResult_t stagingDeviceWarpSizeForTest(int* warp_size);
+/* The calling thread's cached warp size for cudaDev, or 0 if none. */
+int stagingCachedWarpSizeForTest(int cudaDev);
+#endif
 
 ncclResult_t launchStagingReshardPipe(const StagingKernelParams* hostParams,
                                          const StagingPipeCallParams* call, StagingKernelParams* devParams,

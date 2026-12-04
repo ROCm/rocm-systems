@@ -7,10 +7,14 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Added
 
+* Added `device_memory_data` to the analysis database for device-memory arithmetic intensity. It has the same values as the existing `hbm_cache_data` column and covers both HBM and VRAM.
+
 * Added LDS arithmetic intensity points to the gfx1250 roofline.
 
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
+
+* Added the arguments of each Triton launch to the operator call tree, for example `args=(x_ptr=float32[64x64], out_ptr=float32[64x64], n=4096, BLOCK_SIZE=1024)`.
 
 ### Changed
 
@@ -30,6 +34,9 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+* Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual
+  value.
+
 * Fixed kernel points missing from the gfx1250 roofline plot.
 
 * Fixed Uncached Read Traffic (17.2.3) going above 100% on gfx908, gfx90a, gfx942 and gfx950.
@@ -47,6 +54,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Fixed ML API trace analysis stopping with a `RecursionError` on models with deeply nested operator calls.
 
 ### Upcoming changes
+
+* The analysis database column `hbm_cache_data` will be removed after consumers adopt `device_memory_data`. Use `device_memory_data` for new queries.
 
 ### Known issues
 

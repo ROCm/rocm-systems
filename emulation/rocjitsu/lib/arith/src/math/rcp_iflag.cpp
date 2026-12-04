@@ -243,47 +243,46 @@ int cdna_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *cons
 template <typename Mask>
 int gfx950_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                      const uint32_t *const *a, uint32_t *state) {
-  if (mode & RJ_ARITH_ALU_SDWA) {
-    const uint64_t core_flags = flags & ~RJ_ARITH_FP_ROUND_MASK;
-    return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
-        flags, exec_mask, mode, d, [&](uint64_t core_mode) {
-          return cdna_rcp_iflag<false>(core_flags, exec_mask, core_mode, d, a, state);
-        });
-  }
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  const uint64_t core_flags = mode & RJ_ARITH_ALU_SDWA ? flags & ~RJ_ARITH_FP_ROUND_MASK : flags;
+  const uint64_t semantics = core_flags & RJ_ARITH_SEMANTICS_MASK;
   uint64_t resolved =
-      rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+      rocjitsu::arith::resolve_compatibility(core_flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
   if (int error = rocjitsu::arith::validate_semantics(resolved)) {
     return error;
-  }
-  const uint64_t check_flags =
-      (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-    if (int error = rcp_iflag<true, true, true>(check_flags, 0, mode, nullptr, nullptr, nullptr)) {
-      return error;
-    }
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   const bool active_omod = (mode & RJ_ARITH_ALU_OMOD_MASK) &&
                            (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                            !(flags & RJ_ARITH_FP_IEEE_MODE);
-  if (active_omod) {
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
-      if (int error =
-              rcp_iflag<true, true, true>(check_flags, 0, mode, nullptr, nullptr, nullptr)) {
-        return error;
-      }
-      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-    }
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
-      resolved = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
-    }
-  }
-  if constexpr (sizeof(Mask) == sizeof(uint64_t)) {
-    return rcp_iflag_wave64<true, true, true>(resolved, exec_mask, mode, d, a, state);
-  } else {
-    return rcp_iflag<true, true, true>(resolved, exec_mask, mode, d, a, state);
-  }
+  return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
+      flags, exec_mask, mode, d, [&](uint64_t core_mode) {
+        const uint64_t check_flags = (core_flags & ~RJ_ARITH_SEMANTICS_MASK) |
+                                     RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (int error = rcp_iflag<true, true, true>(check_flags, 0, core_mode, nullptr, nullptr,
+                                                      nullptr)) {
+            return error;
+          }
+          return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+        }
+        uint64_t call_flags = resolved;
+        if (active_omod) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+            if (int error = rcp_iflag<true, true, true>(check_flags, 0, core_mode, nullptr, nullptr,
+                                                        nullptr)) {
+              return error;
+            }
+            return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+          }
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+            call_flags = (core_flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
+          }
+        }
+        if constexpr (sizeof(Mask) == sizeof(uint64_t)) {
+          return rcp_iflag_wave64<true, true, true>(call_flags, exec_mask, core_mode, d, a, state);
+        } else {
+          return rcp_iflag<true, true, true>(call_flags, exec_mask, core_mode, d, a, state);
+        }
+      });
 }
 
 } // namespace
