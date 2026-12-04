@@ -927,6 +927,45 @@ read, so every read follows a quiet period, which is the case that fails
   launch itself releasing the hold, and a kernel that is already running and
   is told through host memory is still exposed.
 
+### 22. The HDP's count of outstanding writes, timed against each read (2026-12-04)
+
+`hdp-poll` reads `HDP_OUTSTANDING_REQ` from the CPU through the register BAR,
+one read every 0.53 µs, and logs each change on the clock the read and line
+times use (`hdp-timed.sh`, `hdp-merge.py`). The low byte counts writes in
+flight; the read count stayed 0. The headers and the driver say nothing more
+about the register. Polling did not move the time of the first data. Reads
+through hipFile and the kernel NVMe driver, interrupt-driven, on the MTR.
+
+After a 20 µs gap, medians in µs after the submit:
+
+| Read | Count leaves 0 | Time at 9 | Count back to 0 | First data readable | Leaves 0 to first data |
+| --- | --- | --- | --- | --- | --- |
+| 4 KiB | 8.77 | 4.42 | 13.50 | 13.56 | 4.8 |
+| 8 KiB | 8.74 | 2.74 | 11.52 | 13.59 | 4.9 |
+| 16 KiB | 10.86 | 3.83 | 15.91 | 15.79 | 4.9 |
+| 64 KiB | 11.08 | 4.40 | 32.50 | 15.92 | 4.8 |
+
+- **The hold is visible in the HDP.** After a gap the count goes from 0 to 9
+  within one or two polls and stays at 9 for 2.7–4.4 µs. 91–98% of reads
+  reach 9, the rest 8.
+- **First data is readable 4.8–4.9 µs after the count first rises**, at every
+  size. That interval, not the time at 9, is the constant.
+- **The count leaving 9 is not the release.** At 4 KiB and 64 KiB the data is
+  readable 0.1 µs after the count leaves 9. At 8 KiB the count is back to 0
+  a median 2.1 µs before any data is readable, and at 16 KiB it leaves 9
+  1.1 µs before. So for part of the hold the writes are no longer counted
+  by the HDP and are still not visible.
+- **9 is a ceiling.** The count never exceeds 9, though a 4 KiB read is 16
+  packets of 256 bytes and a 64 KiB read 256. Whether that is a queue of nine
+  entries is an inference; no register states it.
+- **Back to back there is no build-up.** In 86% of 4 KiB reads and 80% of
+  8 KiB reads the poller never sees a count above 0; the rest peak at 1–4 for
+  one poll. In 64 KiB reads the count returns to 0–4 once the hold ends,
+  while data keeps arriving for another 21 µs.
+- **The rare slow back-to-back reads are the same hold**: 1,402 of 150,000
+  4 KiB reads reached 9, stayed a median 5.7 µs, and had their first data at
+  17–19 µs instead of 8.9 µs.
+
 ## Not done
 
 - VM with both devices passed through.
