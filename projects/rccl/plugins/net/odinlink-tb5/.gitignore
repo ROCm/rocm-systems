@@ -1,3 +1,4 @@
 librccl-net-odl_tb5.so
 *.o
 build/
+odl_tb5_plugin_test

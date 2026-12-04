@@ -23,7 +23,7 @@ LIB_SRCS := \
 
 SRCS := plugin.c $(LIB_SRCS)
 
-.PHONY: all build clean install
+.PHONY: all build clean install test
 
 all: build
 
@@ -39,5 +39,10 @@ install: $(PLUGIN_SO)
 	install -d $(DESTDIR)$(PREFIX)/lib
 	install -m 755 $(PLUGIN_SO) $(DESTDIR)$(PREFIX)/lib/$(PLUGIN_SO)
 
+# Host test over a fake odl_tb5 layer; needs no driver or GPU.
+test: test/plugin_test.c plugin.c
+	$(CC) $(CPPFLAGS) -Ilib $(CFLAGS) -std=gnu11 -o odl_tb5_plugin_test test/plugin_test.c $(LDFLAGS)
+	./odl_tb5_plugin_test
+
 clean:
-	rm -f $(PLUGIN_SO)
+	rm -f $(PLUGIN_SO) odl_tb5_plugin_test
