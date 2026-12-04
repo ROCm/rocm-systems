@@ -243,6 +243,7 @@ static int ReadLocalQueueGpus(int proc_fd, const std::vector<FileId>& kfd_files,
   char* line = nullptr;
   size_t line_size = 0;
   ssize_t len = 0;
+  errno = 0;  // So that a read error that sets none is not taken for an earlier one.
   while ((len = getline(&line, &line_size, maps.get())) > 0) {
     std::string_view maps_line(line, static_cast<size_t>(len));
     if (maps_line.back() == '\n') {
@@ -267,8 +268,9 @@ static int ReadLocalQueueGpus(int proc_fd, const std::vector<FileId>& kfd_files,
       LOG_DEBUG(ss);
     }
   }
-  // getline() also returns -1 on a read error, which ferror() tells apart.
-  const int err = ferror(maps.get()) ? EIO : 0;
+  // getline() also returns -1 on a read error, which ferror() tells apart, with
+  // the read's errno, such as ESRCH for a process reaped meanwhile.
+  const int err = ferror(maps.get()) ? (errno != 0 ? errno : EIO) : 0;
   free(line);
   return err;
 }

@@ -250,6 +250,14 @@ class MockPidNamespace {
     amd::smi::SetProcPathRootForTesting(missing_proc_.c_str());
   }
 
+  // Makes process `pid`'s maps a directory, which opens but fails to read
+  // (EISDIR), as the maps of a process reaped meanwhile does (ESRCH).
+  void BreakMaps(uint32_t pid) {
+    const std::string path = proc_.root() + "/" + std::to_string(pid) + "/maps";
+    std::filesystem::remove(path);
+    std::filesystem::create_directory(path);
+  }
+
   // Moves process `pid`'s queue doorbell to the GPU of KFD id `doorbell_gpu`.
   void MoveQueue(uint32_t pid, uint64_t doorbell_gpu) {
     proc_.WriteFile(std::to_string(pid) + "/maps", Maps(doorbell_gpu));
@@ -421,6 +429,19 @@ TEST(GpuUnit, PidNamespaceProcessGpusComeFromQueuesThenRenderNodes) {
   EXPECT_EQ(gpus_of(kNodeThere), std::vector<uint32_t>{ns.other_index()});
   EXPECT_EQ(gpus_of(kQueueHereNodeThere), this_gpu);
   EXPECT_EQ(gpus_of(kUnknownQueueNodeHere), this_gpu);
+}
+
+TEST(GpuUnit, PidNamespaceProcessGpusReportTheErrorOfAFailedMapsRead) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  constexpr uint32_t kPid = 4320;
+  ns.AddProcess(kPid, true, Node::kNone, kKfdGpuId);
+  ns.BreakMaps(kPid);
+  // The read's own error, a file error (EISDIR), not EIO (UNEXPECTED_SIZE).
+  uint32_t count = 0;
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &count), AMDSMI_STATUS_FILE_ERROR);
 }
 
 TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
