@@ -157,7 +157,6 @@ static inline DpxLaunchGeom ddaBroadcastFabricLL128DpxGeom(ncclComm* comm, size_
   const int nSameParityPeers = comm->nRanks / 2 - 1;
 
   DpxWsGeom ws = ddaDpxWsGeom(nwarps, wpp, pct, nSameParityPeers, budget);
-  // v2: force gridDim.x = nPeers for SPX-style root scatter
   dim3 grid((unsigned)ws.gridWidth, (unsigned)ws.bpp);
   dim3 block(threads);
   return {grid, block, ws};
@@ -340,6 +339,7 @@ ncclResult_t ncclBroadcastDdaFabricLL128(const void* sendbuff, void* recvbuff, s
       int pct_v1 = (int)rcclParamDdaDpxScaleInPct(); if (pct_v1 < 1) pct_v1 = 1; if (pct_v1 > 99) pct_v1 = 99;
       const int nSameParityPeers_v1 = (nNonRoot_v1 + 1) / 2;
       DpxV1WsGeom ws_v1 = ddaDpxV1WsGeom(nwarps_v1, wpp_v1, pct_v1, nSameParityPeers_v1, budget_v1);
+{ int bppNeed_v1 = (int)((cs_v1 + (size_t)ws_v1.warpsPerPeer - 1) / (size_t)ws_v1.warpsPerPeer);        if (bppNeed_v1 < 1) bppNeed_v1 = 1;        if (ws_v1.bpp > bppNeed_v1) ws_v1.bpp = bppNeed_v1; }
       dim3 grid_v1((unsigned)ws_v1.gridWidth, (unsigned)ws_v1.bpp);
       dim3 block_v1(ddaLL128BcThreads());
       INFO(NCCL_COLL,

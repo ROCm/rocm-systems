@@ -270,6 +270,8 @@ __device__ __forceinline__ void ddaDpxV2NonRootRelaySI(
 
 // ---------------------------------------------------------------------------
 // Non-root gather SU: cross-parity peers, recvbuff only (no sibRelay).
+// Uses warpsPerPeer distribution (matching fan-out) so all SU warps share
+// slice work instead of assigning 1 warp per peer.
 // ---------------------------------------------------------------------------
 
 __device__ __forceinline__ void ddaDpxV2NonRootGatherSU(
@@ -277,7 +279,8 @@ __device__ __forceinline__ void ddaDpxV2NonRootGatherSU(
     int8_t* __restrict__ recvbuff,
     size_t totalBytes,
     int selfRank, int selfParity, int selfCol,
-    int nRanks, int root, int suWarps,
+    int nRanks, int root,
+    int warpsPerPeer, int peersPerBlock,
     size_t chunkSlices,
     uint64_t gatherOff, size_t slotWireWords,
     int lane, int warp, bool flagLane, uint64_t flag,
@@ -286,33 +289,38 @@ __device__ __forceinline__ void ddaDpxV2NonRootGatherSU(
   const int crossParity = selfParity ^ 1;
   const int nCrossPeers = v2ParityPeerCount(nRanks, root, crossParity);
 
-  const size_t peerWarp       = (size_t)blockIdx.x * (size_t)suWarps + (size_t)warp;
-  const size_t totalPeerWarps = (size_t)gridDim.x * (size_t)suWarps;
+  const int peerIdx    = warp / warpsPerPeer;
+  const int warpInPeer = warp % warpsPerPeer;
+  const int globalPeerIdx = (int)blockIdx.x * peersPerBlock + peerIdx;
+  if (globalPeerIdx >= nCrossPeers) return;
 
-  for (int pi = (int)peerWarp; pi < nCrossPeers; pi += (int)totalPeerWarps) {
-    const int r = v2ParityPeerRank(pi, crossParity, root, nRanks);
-    const int peerCol = v2PeerToCol(r, root);
+  const int r = v2ParityPeerRank(globalPeerIdx, crossParity, root, nRanks);
+  const int peerCol = v2PeerToCol(r, root);
 
-    const uint64_t* myGather = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) +
-                                gatherOff + (uint64_t)r * slotWireWords;
+  const uint64_t* myGather = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) +
+                              gatherOff + (uint64_t)r * slotWireWords;
 
-    for (size_t s = (size_t)blockIdx.y; s < chunkSlices; s += (size_t)gridDim.y) {
-      const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
-      const size_t dOff    = ((size_t)peerCol * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
-      const size_t rem     = totalBytes > dOff ? totalBytes - dOff : 0;
-      const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
-      uint64_t vr[kDdaLL128WordsPerThread];
-      if (!ddaLL128PollWireBatched(myGather + wireOff, vr, flag, lane, params))
-        break;
-      if (elt > 0)
-        ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, lane, flagLane);
-      ddaLL128ClearWire(const_cast<uint64_t*>(myGather) + wireOff, lane);
-    }
+  const size_t gwarp   = (size_t)blockIdx.y * (size_t)warpsPerPeer + (size_t)warpInPeer;
+  const size_t wstride = (size_t)gridDim.y * (size_t)warpsPerPeer;
+
+  for (size_t s = gwarp; s < chunkSlices; s += wstride) {
+    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
+    const size_t dOff    = ((size_t)peerCol * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
+    const size_t rem     = totalBytes > dOff ? totalBytes - dOff : 0;
+    const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    uint64_t vr[kDdaLL128WordsPerThread];
+    if (!ddaLL128PollWireBatched(myGather + wireOff, vr, flag, lane, params))
+      break;
+    if (elt > 0)
+      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, lane, flagLane);
+    ddaLL128ClearWire(const_cast<uint64_t*>(myGather) + wireOff, lane);
   }
 }
 
 // ---------------------------------------------------------------------------
 // Non-root gather SI: same-parity peers, recvbuff + sibRelay.
+// Uses siWarpsPerBlock distribution (matching SI relay) so all SI warps
+// share slice work per peer.
 // ---------------------------------------------------------------------------
 
 __device__ __forceinline__ void ddaDpxV2NonRootGatherSI(
@@ -336,35 +344,41 @@ __device__ __forceinline__ void ddaDpxV2NonRootGatherSI(
                             : (root % 2 == selfParity) ? selfRank / 2 - 1 : selfRank / 2;
   const int nSamePeers = nSameAll - 1;
 
-  const size_t peerWarp       = (size_t)blockIdx.x * (size_t)siWarpsPerBlock + (size_t)siWarp;
-  const size_t totalPeerWarps = (size_t)gridDim.x * (size_t)siWarpsPerBlock;
+  int siWarpsPerPeer = siWarpsPerBlock / nSamePeers;
+  if (siWarpsPerPeer < 1) siWarpsPerPeer = 1;
+  const int siPeersPerBlock = siWarpsPerBlock / siWarpsPerPeer;
+  const int siPeerIdx    = siWarp / siWarpsPerPeer;
+  const int siWarpInPeer = siWarp % siWarpsPerPeer;
+  const int globalSiPeerIdx = (int)blockIdx.x * siPeersPerBlock + siPeerIdx;
+  if (globalSiPeerIdx >= nSamePeers) return;
 
-  for (int pi = (int)peerWarp; pi < nSamePeers; pi += (int)totalPeerWarps) {
-    const int adjustedPi = pi < selfIdxInParity ? pi : pi + 1;
-    const int r = v2ParityPeerRank(adjustedPi, selfParity, root, nRanks);
-    const int peerCol = v2PeerToCol(r, root);
+  const int adjustedPi = globalSiPeerIdx < selfIdxInParity ? globalSiPeerIdx : globalSiPeerIdx + 1;
+  const int r = v2ParityPeerRank(adjustedPi, selfParity, root, nRanks);
+  const int peerCol = v2PeerToCol(r, root);
 
-    const uint64_t* myGather = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) +
-                                gatherOff + (uint64_t)r * slotWireWords;
-    uint64_t* sibRelay = nullptr;
-    if (!sibIsRoot)
-      sibRelay = reinterpret_cast<uint64_t*>(peerScratch[sibling]) + gatherOff +
-                 (uint64_t)r * slotWireWords;
+  const uint64_t* myGather = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) +
+                              gatherOff + (uint64_t)r * slotWireWords;
+  uint64_t* sibRelay = nullptr;
+  if (!sibIsRoot)
+    sibRelay = reinterpret_cast<uint64_t*>(peerScratch[sibling]) + gatherOff +
+               (uint64_t)r * slotWireWords;
 
-    for (size_t s = (size_t)blockIdx.y; s < chunkSlices; s += (size_t)gridDim.y) {
-      const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
-      const size_t dOff    = ((size_t)peerCol * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
-      const size_t rem     = totalBytes > dOff ? totalBytes - dOff : 0;
-      const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
-      uint64_t vr[kDdaLL128WordsPerThread];
-      if (!ddaLL128PollWireBatched(myGather + wireOff, vr, flag, lane, params))
-        break;
-      if (elt > 0)
-        ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, lane, flagLane);
-      if (sibRelay)
-        ddaLL128StoreWire(sibRelay + wireOff, vr, flag, flagLane);
-      ddaLL128ClearWire(const_cast<uint64_t*>(myGather) + wireOff, lane);
-    }
+  const size_t gwarp   = (size_t)blockIdx.y * (size_t)siWarpsPerPeer + (size_t)siWarpInPeer;
+  const size_t wstride = (size_t)gridDim.y * (size_t)siWarpsPerPeer;
+
+  for (size_t s = gwarp; s < chunkSlices; s += wstride) {
+    const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
+    const size_t dOff    = ((size_t)peerCol * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
+    const size_t rem     = totalBytes > dOff ? totalBytes - dOff : 0;
+    const int    elt     = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    uint64_t vr[kDdaLL128WordsPerThread];
+    if (!ddaLL128PollWireBatched(myGather + wireOff, vr, flag, lane, params))
+      break;
+    if (elt > 0)
+      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, lane, flagLane);
+    if (sibRelay)
+      ddaLL128StoreWire(sibRelay + wireOff, vr, flag, flagLane);
+    ddaLL128ClearWire(const_cast<uint64_t*>(myGather) + wireOff, lane);
   }
 }
 
@@ -489,7 +503,8 @@ __global__ void ddaBroadcastFabricLL128DpxTwoShot(
     if (isSU) {
       ddaDpxV2NonRootGatherSU(peerScratch, recvbuff, totalBytes,
                               selfRank, selfParity, selfCol,
-                              nRanks, root, suWarpsPerBlock, chunkSlices,
+                              nRanks, root,
+                              warpsPerPeer, peersPerBlock, chunkSlices,
                               gatherOff, slotWireWords,
                               lane, warp, flagLane, flag, params);
     } else {
