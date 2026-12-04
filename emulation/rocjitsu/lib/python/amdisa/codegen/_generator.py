@@ -5165,11 +5165,20 @@ class CodeGenerator:
                 or _dpp8_struct
                 or _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC')
             ):
+                _dpp_has_fi = self._machine_inst_struct_has_field(_dpp_struct, 'fi')
+                _dpp_fi_default = (
+                    0
+                    if not _dpp_has_fi
+                    and self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
+                    else 1
+                )
                 class_members.append(cgen.Statement('uint32_t dpp_ctrl_ = 0'))
                 class_members.append(cgen.Statement('uint32_t dpp_row_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bank_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bound_ctrl_ = 0'))
-                class_members.append(cgen.Statement('uint32_t dpp_fi_ = 1'))
+                class_members.append(
+                    cgen.Statement(f'uint32_t dpp_fi_ = {_dpp_fi_default}')
+                )
                 if _dpp8_struct:
                     class_members.append(cgen.Statement('uint32_t dpp8_lane_sel_ = 0'))
             if _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC'):
@@ -15209,6 +15218,26 @@ class CodeGenerator:
                                 'vdst' if _is_compare and not _is_vopc else None
                             )
                             _dpp_preamble = ''
+                            if (
+                                self.isa_spec.arch_name == 'cdna4'
+                                and _supports_dpp_encoding
+                                and 'amdgpu::dpp::ROW_SHARE_BASE' in body
+                            ):
+                                _dpp_preamble += (
+                                    '  if (inst_.src0 == amdgpu::SRC_DPP && '
+                                    'dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&\n'
+                                    '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {\n'
+                                    '    const uint64_t semantics = '
+                                    'wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;\n'
+                                    '    if (semantics == '
+                                    'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||\n'
+                                    '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {\n'
+                                    '      wf.report_instruction_execution_error(\n'
+                                    '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                                    '      return;\n'
+                                    '    }\n'
+                                    '  }\n'
+                                )
                             stage_src0 = _src0_name and (
                                 not dpp_routes_src1
                                 or _has_sdwa_encoding

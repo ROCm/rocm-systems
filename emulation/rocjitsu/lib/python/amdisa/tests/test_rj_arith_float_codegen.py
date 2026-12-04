@@ -1769,6 +1769,9 @@ def test_float16_conversion_architectures_and_layouts(arch):
             assert ('execute_bf16_widen_sdwa' in body) == (
                 widen and not vop3 and arch == 'cdna4'
             )
+            assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (
+                widen and not vop3 and arch == 'cdna4'
+            )
             if widen and not vop3 and arch == 'cdna4':
                 assert 'flags, d, a' in body
             assert ('execute_ternary32' in body) == packed_sr
@@ -1795,6 +1798,9 @@ def test_cdna_half_conversion_layout_and_sdwa(arch):
             assert_routes_to(body, 'rj_arith_' + name.lower(), CONVERSION_SUFFIX[arch])
             assert ('execute_conversion16_sdwa' in body) == (
                 arch != 'cdna5' and not vop3
+            )
+            assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (
+                arch == 'cdna4' and not vop3
             )
             if arch != 'cdna5' and output != 'F32':
                 assert 'RJ_ARITH_ALU_HIGH_D) ? 0xC : 0xF' in body
@@ -3311,10 +3317,7 @@ def test_cdna_math_preserves_destination_and_status_policy(arch, name, vop3):
         assert 'compatibility_all_exec=*/true' in body
     if arch != 'cdna5' and not vop3:
         assert 'execute_cdna_float_unary(' in body
-        assert (
-            '(inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()'
-            in body
-        ) == (arch == 'cdna4')
+        assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4')
     else:
         assert 'execute_cdna_float_unary' not in body
 
@@ -3351,10 +3354,7 @@ def test_cdna_half_math_binding(arch, name, vop3):
         else:
             assert 'sdwa_half_math_writer(*this)' in body
             assert 'sdwa_omod_' in body and 'sdwa_clamp_' in body
-            assert (
-                '(inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()'
-                in body
-            ) == (arch == 'cdna4')
+            assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4')
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])

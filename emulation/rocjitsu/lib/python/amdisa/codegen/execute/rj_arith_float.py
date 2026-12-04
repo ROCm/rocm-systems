@@ -614,11 +614,13 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
     lines = cdna_qualification_guard(arch) if mnemonic == 'V_FREXP_EXP_I32_F32' else []
     if arch == 'cdna4' and not is_vop3 and mnemonic in CDNA_MATH_F32:
         lines += [
-            '  if ((inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()) {',
+            '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
+            '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
             '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
             '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
             '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
-            '      wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+            '      wf.report_instruction_execution_error(',
+            '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
             '      return;',
             '    }',
             '  }',
@@ -1453,6 +1455,19 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
         '  uint64_t flags = wf.cu().arithmetic_flags();',
         '  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;',
     ]
+    if arch == 'cdna4' and not is_vop3:
+        lines = [
+            '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
+            '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
+            '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
+            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
+            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '      wf.report_instruction_execution_error(',
+            '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+            '      return;',
+            '    }',
+            '  }',
+        ] + lines
     if arch not in ('rdna4', 'cdna5') and output.startswith('F'):
         lines += ['  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;']
     if output == 'F16':
@@ -1721,7 +1736,20 @@ def gen_float16_conversion(ctx: ExecuteContext) -> str | None:
             mode += ' | ((inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) | ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u)'
     source_operand = ctx.src_ops[0]
     prefix = []
-    if widen and not ctx.is_vop3 and arch == 'cdna5':
+    if widen and not ctx.is_vop3 and arch == 'cdna4':
+        prefix = [
+            '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
+            '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
+            '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
+            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
+            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
+            '      wf.report_instruction_execution_error(',
+            '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+            '      return;',
+            '    }',
+            '  }',
+        ]
+    elif widen and not ctx.is_vop3 and arch == 'cdna5':
         source_operand = 'word_source'
         prefix = [f'  auto word_source = amdgpu::e32_word_operand({ctx.src_ops[0]});']
         mode = f'(amdgpu::e32_packed_vgpr_operand({ctx.src_ops[0]}) && ({ctx.src_ops[0]}.encoding_value() & 0x80)) ? RJ_ARITH_ALU_HIGH_A : 0u'
@@ -2537,7 +2565,10 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         or legacy_mul
     )
     lines = (
-        cdna4_qualification_guard(e32_routed=not is_vop3)
+        cdna4_qualification_guard(
+            e32_routed=not is_vop3,
+            reject_active_fp32_sdwa_omod=not is_vop3,
+        )
         if calibrated_cdna4
         else (
             cdna_qualification_guard(arch)
@@ -2971,18 +3002,30 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
 
 
 def cdna4_qualification_guard(
-    *, e32_routed: bool = False, allow_plain_sdwa: bool = False
+    *,
+    e32_routed: bool = False,
+    reject_active_fp32_sdwa_omod: bool = False,
+    reject_sdwa: bool = False,
 ) -> list[str]:
     """Reject mode 3 on active CDNA4 waves, and mode 2 on uncaptured DPP/SDWA routes."""
-    sdwa_cond = (
-        'inst_.src0 == amdgpu::SRC_SDWA && (sdwa_omod_ || sdwa_clamp_)'
-        if allow_plain_sdwa
-        else 'inst_.src0 == amdgpu::SRC_SDWA'
-    )
+    mode2_terms: list[str] = []
+    if e32_routed:
+        mode2_terms.append(
+            '(inst_.src0 == amdgpu::SRC_DPP &&\n'
+            '        dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&\n'
+            '        dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX)'
+        )
+    if reject_sdwa:
+        mode2_terms.append('inst_.src0 == amdgpu::SRC_SDWA')
+    elif reject_active_fp32_sdwa_omod:
+        mode2_terms.append(
+            '(inst_.src0 == amdgpu::SRC_SDWA && sdwa_omod_ && !wf.ieee_mode() &&\n'
+            '        !(wf.fp_denorm_mode_f32() & 2))'
+        )
     mode2_cond = (
         ' ||\n      (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS &&\n'
-        f'       (inst_.src0 == amdgpu::SRC_DPP || ({sdwa_cond})))'
-        if e32_routed
+        '       (' + ' ||\n        '.join(mode2_terms) + '))'
+        if mode2_terms
         else ''
     )
     return [
@@ -3311,7 +3354,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
     lines = (
         cdna4_qualification_guard(
             e32_routed=not is_vop3,
-            allow_plain_sdwa=(mnemonic == 'V_MUL_F16'),
+            reject_sdwa=(not is_vop3 and mnemonic == 'V_LDEXP_F16'),
         )
         if arch == 'cdna4' and mnemonic in BINARY_ARITHMETIC_F16
         else (
@@ -3653,11 +3696,13 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         elif mnemonic != 'V_FREXP_EXP_I16_F16':
             if arch == 'cdna4' and mnemonic in CDNA_MATH_F16:
                 lines += [
-                    '  if ((inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()) {',
+                    '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
+                    '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
                     '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
                     '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
                     '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
-                    '      wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+                    '      wf.report_instruction_execution_error(',
+                    '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
                     '      return;',
                     '    }',
                     '  }',
