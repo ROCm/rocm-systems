@@ -221,15 +221,29 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                         pic_stream_data_ptr_ = pic_data_buffer_ptr_ + curr_start_code_offset_;
                         pic_stream_data_size_ = pic_data_size - curr_start_code_offset_;
 
+                        AvcPicture *p_first_field = &dpb_buffer_.frame_buffer_list[first_field_pic_idx_];
                         if (p_slice_header->field_pic_flag) {
                             // 7.4.3: this completes a pair only if the buffer still holds a first
-                            // field of the opposite parity with the same frame_num.
-                            AvcPicture *p_first_field = &dpb_buffer_.frame_buffer_list[first_field_pic_idx_];
+                            // field of the opposite parity with the same frame_num. 3.30: the second
+                            // field of a pair is not an IDR picture.
                             uint32_t first_field_use_status = p_slice_header->bottom_field_flag ? kTopFieldUsedForDecode : kBottomFieldUsedForDecode;
-                            second_field_ = p_first_field->use_status == first_field_use_status &&
+                            second_field_ = nal_unit_header_.nal_unit_type != kAvcNalTypeSlice_IDR &&
+                                            p_first_field->use_status == first_field_use_status &&
                                             p_first_field->frame_num == p_slice_header->frame_num;
                         } else {
                             second_field_ = 0;
+                        }
+
+                        // Only the second field counts a pair in dpb_fullness, so a first field this
+                        // picture does not complete has to be released, before the reference lists are built.
+                        if (!second_field_ && (p_first_field->use_status == kTopFieldUsedForDecode || p_first_field->use_status == kBottomFieldUsedForDecode)) {
+                            decode_buffer_pool_[p_first_field->dec_buf_idx].use_status &= ~kFrameUsedForDecode;
+                            p_first_field->use_status = kNotUsed;
+                            p_first_field->is_reference = kUnusedForReference;
+                            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2].use_status = kNotUsed;
+                            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2].is_reference = kUnusedForReference;
+                            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2 + 1].use_status = kNotUsed;
+                            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2 + 1].is_reference = kUnusedForReference;
                         }
 
                         // Decode gaps in frame_num if needed (8.2.5.2)
@@ -2904,19 +2918,6 @@ ParserResult AvcVideoParser::FindFreeInDecBufPool() {
 ParserResult AvcVideoParser::FindFreeBufInDpb() {
     int i;
     if (curr_pic_.pic_structure == kFrame || !second_field_) {
-        // Only the second field counts a pair in dpb_fullness, so a first field this picture does
-        // not complete has to be released here or its buffers are never reused.
-        AvcPicture *p_first_field = &dpb_buffer_.frame_buffer_list[first_field_pic_idx_];
-        if (p_first_field->use_status == kTopFieldUsedForDecode || p_first_field->use_status == kBottomFieldUsedForDecode) {
-            decode_buffer_pool_[p_first_field->dec_buf_idx].use_status &= ~kFrameUsedForDecode;
-            p_first_field->use_status = kNotUsed;
-            p_first_field->is_reference = kUnusedForReference;
-            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2].use_status = kNotUsed;
-            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2].is_reference = kUnusedForReference;
-            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2 + 1].use_status = kNotUsed;
-            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2 + 1].is_reference = kUnusedForReference;
-        }
-
         if (dpb_buffer_.dpb_fullness == dpb_buffer_.dpb_size) {
             if (BumpPicFromDpb() != PARSER_OK) {
                     return PARSER_FAIL;
