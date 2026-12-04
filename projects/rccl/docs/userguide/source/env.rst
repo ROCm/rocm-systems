@@ -1329,12 +1329,13 @@ NCCL_IB_QPS_PER_CONNECTION
 (since 2.10)
 
 Number of IB queue pairs to use for each connection between two ranks. This can be useful on multi-level fabrics which need multiple queue pairs to have good routing entropy.
+The network bandwidth diagnostics check runs ``ib_write_bw`` with as many queue pairs as the selected transport uses.
 See ``NCCL_IB_SPLIT_DATA_ON_QPS`` for different ways to split data on multiple QPs, as it can affect performance.
 NetworkDirect reuses this variable as the QP count per physical adapter in a connection.
 
 Values accepted
 ^^^^^^^^^^^^^^^
-Number between 1 and 128, default is 1. With the ``IB`` network transport, GIN connections (the proxy bootstrap ring and the per-context proxy links) use one queue pair per device and do not follow this variable. Collective and point-to-point IB connections do.
+Number between 1 and 128, default is 1, or 2 with the ``IB-CAST`` network transport. With the ``IB`` network transport, GIN connections (the proxy bootstrap ring and the per-context proxy links) use one queue pair per device and do not follow this variable. Collective and point-to-point IB connections do.
 Since 2.32u1, invalid values fall back to the default value of 1.
 
 NCCL_IB_SPLIT_DATA_ON_QPS
