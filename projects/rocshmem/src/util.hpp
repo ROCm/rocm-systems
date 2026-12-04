@@ -162,16 +162,16 @@ extern std::vector<device_prop_t> device_properties;
 }
 
 /* Device-side internal functions */
-[[maybe_unused]] __device__ __forceinline__ uint32_t lowerID() {
+[[maybe_unused]] __device__ inline uint32_t lowerID() {
   return __ffsll(__ballot(1)) - 1;
 }
 
-[[maybe_unused]] __device__ __forceinline__ int wave_SZ() { return __popcll(__ballot(1)); }
+[[maybe_unused]] __device__ inline int wave_SZ() { return __popcll(__ballot(1)); }
 
 /*
  * Returns true if the caller's thread index is (0, 0, 0) in its block.
  */
-[[maybe_unused]] __device__ __forceinline__ bool is_thread_zero_in_block() {
+[[maybe_unused]] __device__ inline bool is_thread_zero_in_block() {
   return hipThreadIdx_x == 0 && hipThreadIdx_y == 0 && hipThreadIdx_z == 0;
 }
 
@@ -179,21 +179,21 @@ extern std::vector<device_prop_t> device_properties;
  * Returns true if the caller's block index is (0, 0, 0) in its grid.  All
  * threads in the same block will return the same answer.
  */
-[[maybe_unused]] __device__ __forceinline__ bool is_block_zero_in_grid() {
+[[maybe_unused]] __device__ inline bool is_block_zero_in_grid() {
   return hipBlockIdx_x == 0 && hipBlockIdx_y == 0 && hipBlockIdx_z == 0;
 }
 
 /*
  * Returns the number of threads in the caller's flattened thread block.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_block_size() {
+[[maybe_unused]] __device__ inline int get_flat_block_size() {
   return hipBlockDim_x * hipBlockDim_y * hipBlockDim_z;
 }
 
 /*
  * Returns the number of threads in the caller's flattened grid.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_grid_size() {
+[[maybe_unused]] __device__ inline int get_flat_grid_size() {
   return get_flat_block_size() * hipGridDim_x * hipGridDim_y * hipGridDim_z;
 }
 
@@ -201,7 +201,7 @@ extern std::vector<device_prop_t> device_properties;
  * Returns the flattened thread index of the calling thread within its
  * thread block.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_block_id() {
+[[maybe_unused]] __device__ inline int get_flat_block_id() {
   return hipThreadIdx_x + hipThreadIdx_y * hipBlockDim_x +
          hipThreadIdx_z * hipBlockDim_x * hipBlockDim_y;
 }
@@ -209,7 +209,7 @@ extern std::vector<device_prop_t> device_properties;
 /*
  * Returns the number of blocks in the caller's flattened grid.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_grid_num_blocks() {
+[[maybe_unused]] __device__ inline int get_grid_num_blocks() {
   return hipGridDim_x * hipGridDim_y * hipGridDim_z;
 }
 
@@ -217,7 +217,7 @@ extern std::vector<device_prop_t> device_properties;
  * Returns the flattened block index that the calling thread is a member of in
  * in the grid. Callers from the same block will have the same index.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_grid_id() {
+[[maybe_unused]] __device__ inline int get_flat_grid_id() {
   return hipBlockIdx_x + hipBlockIdx_y * hipGridDim_x +
          hipBlockIdx_z * hipGridDim_x * hipGridDim_y;
 }
@@ -225,73 +225,73 @@ extern std::vector<device_prop_t> device_properties;
 /*
  * Returns the flattened thread index of the calling thread within the grid.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_id() {
+[[maybe_unused]] __device__ inline int get_flat_id() {
   return get_flat_grid_id() * (hipBlockDim_x * hipBlockDim_y * hipBlockDim_z) + get_flat_block_id();
 }
 
 /*
  * Returns true if the caller's thread flad_id is 0 in its wave.
  */
-[[maybe_unused]] __device__ __forceinline__ bool is_thread_zero_in_wave() {
+[[maybe_unused]] __device__ inline bool is_thread_zero_in_wave() {
   return (get_flat_block_id() % WF_SIZE) == 0;
 }
 
 /*
  * Returns true if the caller's thread flat_id is in the zero'th wave.
  */
-[[maybe_unused]] __device__ __forceinline__ bool is_wave_zero_in_block() {
+[[maybe_unused]] __device__ inline bool is_wave_zero_in_block() {
   return (get_flat_block_id() / WF_SIZE) == 0;
 }
 
-[[maybe_unused]] __device__ __forceinline__ uint64_t get_active_lane_mask() {
+[[maybe_unused]] __device__ inline uint64_t get_active_lane_mask() {
   return __ballot(true);
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_active_lane_count(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline int get_active_lane_count(uint64_t active_lane_mask) {
   return popcount(active_lane_mask);
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_active_lane_count() {
+[[maybe_unused]] __device__ inline int get_active_lane_count() {
   return get_active_lane_count(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_active_lane_num(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline int get_active_lane_num(uint64_t active_lane_mask) {
   return popcount(active_lane_mask & (__lanemask_eq() - 1));
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_active_lane_num() {
+[[maybe_unused]] __device__ inline int get_active_lane_num() {
   return get_active_lane_num(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_first_active_lane_id(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline int get_first_active_lane_id(uint64_t active_lane_mask) {
   return countr_zero(active_lane_mask);
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_first_active_lane_id() {
+[[maybe_unused]] __device__ inline int get_first_active_lane_id() {
   return get_first_active_lane_id(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ bool is_first_active_lane(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline bool is_first_active_lane(uint64_t active_lane_mask) {
   return get_active_lane_num(active_lane_mask) == 0;
 }
 
-[[maybe_unused]] __device__ __forceinline__ bool is_first_active_lane() {
+[[maybe_unused]] __device__ inline bool is_first_active_lane() {
   return is_first_active_lane(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_last_active_lane_id(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline int get_last_active_lane_id(uint64_t active_lane_mask) {
   return bit_log2(active_lane_mask);
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_last_active_lane_id() {
+[[maybe_unused]] __device__ inline int get_last_active_lane_id() {
   return get_last_active_lane_id(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ bool is_last_active_lane(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline bool is_last_active_lane(uint64_t active_lane_mask) {
   return get_active_lane_num(active_lane_mask) == get_active_lane_count(active_lane_mask) - 1;
 }
 
-__device__ __forceinline__ bool is_last_active_lane() {
+__device__ inline bool is_last_active_lane() {
   return is_last_active_lane(get_active_lane_mask());
 }
 
@@ -300,7 +300,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
  * All the work-groups must be co-resident on the GPU for this to work
  * correctly.
  */
-[[maybe_unused]] __forceinline__ __device__ void grid_barrier(int* global_counter, int num_blocks) {
+[[maybe_unused]] inline __device__ void grid_barrier(int* global_counter, int num_blocks) {
   __threadfence();
   __syncthreads();
   if (threadIdx.x == 0) {
@@ -322,7 +322,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Each thread in wave tries to acquire a different lock.
  */
-[[maybe_unused]] __device__ __forceinline__ bool spin_lock_try_acquire_unique(uint32_t *lock) {
+[[maybe_unused]] __device__ inline bool spin_lock_try_acquire_unique(uint32_t *lock) {
   uint32_t lock_val = SPIN_LOCK_UNLOCKED;
 
   atomic::compare_exchange_strong<
@@ -337,7 +337,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
  * Each thread in wave acquires a different lock.
  * (deadlock if locks are not different)
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_acquire_unique(uint32_t *lock) {
+[[maybe_unused]] __device__ inline void spin_lock_acquire_unique(uint32_t *lock) {
   while (!spin_lock_try_acquire_unique(lock)) {
     // spin
   }
@@ -346,7 +346,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Each thread in wave releases a different lock.
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_release_unique(uint32_t *lock) {
+[[maybe_unused]] __device__ inline void spin_lock_release_unique(uint32_t *lock) {
   atomic::store<atomic::memory_scope::device,
                 atomic::memory_order::release>(lock, SPIN_LOCK_UNLOCKED);
 }
@@ -354,7 +354,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Threads in activemask together try to acquire the same lock.
  */
-[[maybe_unused]] __device__ __forceinline__ bool spin_lock_try_acquire_shared(uint32_t *lock, uint64_t activemask) {
+[[maybe_unused]] __device__ inline bool spin_lock_try_acquire_shared(uint32_t *lock, uint64_t activemask) {
   uint32_t lock_val = SPIN_LOCK_INVALID;
 
   if (is_first_active_lane(activemask)) {
@@ -372,7 +372,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Threads in activemask together acquire the same lock.
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_acquire_shared(uint32_t *lock, uint64_t activemask) {
+[[maybe_unused]] __device__ inline void spin_lock_acquire_shared(uint32_t *lock, uint64_t activemask) {
   while (!spin_lock_try_acquire_shared(lock, activemask)) {
     // spin
   }
@@ -381,7 +381,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Threads in activemask together release the same lock.
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_release_shared(uint32_t *lock, uint64_t activemask) {
+[[maybe_unused]] __device__ inline void spin_lock_release_shared(uint32_t *lock, uint64_t activemask) {
   if (is_first_active_lane(activemask)) {
     atomic::store<atomic::memory_scope::device,
                   atomic::memory_order::release>(lock, SPIN_LOCK_UNLOCKED);
@@ -404,10 +404,11 @@ constexpr bool is_blocking(MemcpyKind k) {
 // Whenever LoadPolicy/StorePolicy isn't Standard, the tail loop's
 // AsmAccess::load/store (assembly.hpp) require dst/src to be genuine global
 // addresses (symmetric heap, or an IPC/RDMA-mapped remote of it).
-template <int ChunkSize, CachePolicy LoadPolicy, CachePolicy StorePolicy, int Unroll>
-__device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks, 
+template <typename ChunkT, CachePolicy LoadPolicy, CachePolicy StorePolicy, int Unroll>
+__device__ inline void copy_bulk(void* dst, void* src, int n_chunks,
                                           int tid, int stride) {
-  using Acc = AsmAccess<ChunkSize, LoadPolicy, StorePolicy>;
+  constexpr int ChunkSize = sizeof(ChunkT);
+  using Acc = AsmAccess<ChunkT, LoadPolicy, StorePolicy>;
   using T = typename Acc::type;
 
   const uint32_t buf_bytes = static_cast<uint32_t>(n_chunks * ChunkSize);
@@ -442,85 +443,86 @@ __device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks,
 }
 
 template <CachePolicy LP, CachePolicy SP>
-__device__ __forceinline__ void copy_prefix(uint8_t* dst, uint8_t* src, size_t prefix) {
+__device__ inline void copy_prefix(uint8_t* dst, uint8_t* src, size_t prefix) {
   // Bottom-up evaluation mathematically guarantees alignment buildup without checking
   if (prefix & 1) {
-    AsmAccess<1, LP, SP>::store(dst, AsmAccess<1, LP, SP>::load(src));
+    AsmAccess<uint8_t, LP, SP>::store(dst, AsmAccess<uint8_t, LP, SP>::load(src));
     dst += 1; src += 1;
   }
   if (prefix & 2) {
-    AsmAccess<2, LP, SP>::store(dst, AsmAccess<2, LP, SP>::load(src));
+    AsmAccess<uint16_t, LP, SP>::store(dst, AsmAccess<uint16_t, LP, SP>::load(src));
     dst += 2; src += 2;
   }
   if (prefix & 4) {
-    AsmAccess<4, LP, SP>::store(dst, AsmAccess<4, LP, SP>::load(src));
+    AsmAccess<uint32_t, LP, SP>::store(dst, AsmAccess<uint32_t, LP, SP>::load(src));
     dst += 4; src += 4;
   }
   if (prefix & 8) {
-    AsmAccess<8, LP, SP>::store(dst, AsmAccess<8, LP, SP>::load(src));
+    AsmAccess<uint64_t, LP, SP>::store(dst, AsmAccess<uint64_t, LP, SP>::load(src));
   }
 }
 
 template <CachePolicy LP, CachePolicy SP>
-__device__ __forceinline__ void copy_suffix(uint8_t* dst, uint8_t* src, size_t remainder) {
+__device__ inline void copy_suffix(uint8_t* dst, uint8_t* src, size_t remainder) {
   if (remainder & 8) {
-    AsmAccess<8, LP, SP>::store(dst, AsmAccess<8, LP, SP>::load(src));
+    AsmAccess<uint64_t, LP, SP>::store(dst, AsmAccess<uint64_t, LP, SP>::load(src));
     dst += 8; src += 8;
   }
   if (remainder & 4) {
-    AsmAccess<4, LP, SP>::store(dst, AsmAccess<4, LP, SP>::load(src));
+    AsmAccess<uint32_t, LP, SP>::store(dst, AsmAccess<uint32_t, LP, SP>::load(src));
     dst += 4; src += 4;
   }
   if (remainder & 2) {
-    AsmAccess<2, LP, SP>::store(dst, AsmAccess<2, LP, SP>::load(src));
+    AsmAccess<uint16_t, LP, SP>::store(dst, AsmAccess<uint16_t, LP, SP>::load(src));
     dst += 2; src += 2;
   }
   if (remainder & 1) {
-    AsmAccess<1, LP, SP>::store(dst, AsmAccess<1, LP, SP>::load(src));
+    AsmAccess<uint8_t, LP, SP>::store(dst, AsmAccess<uint8_t, LP, SP>::load(src));
   }
 }
 
 template <CachePolicy LP, CachePolicy SP>
-__device__ __forceinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int size) {
+__device__ inline void copy_remainder(uint8_t* dst, uint8_t* src, int size) {
   while (size > 0) {
     // Dynamically check alignment at the current pointer position
     uintptr_t align = reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src);
 
     if (__builtin_expect(size >= 8 && __builtin_is_aligned(align, 8), 1)) {
-      auto val = AsmAccess<8, LP, SP>::load(src);
-      AsmAccess<8, LP, SP>::store(dst, val);
+      auto val = AsmAccess<uint64_t, LP, SP>::load(src);
+      AsmAccess<uint64_t, LP, SP>::store(dst, val);
       dst += 8; src += 8; size -= 8;
     }
     else if (size >= 4 && __builtin_is_aligned(align, 4)) {
-      auto val = AsmAccess<4, LP, SP>::load(src);
-      AsmAccess<4, LP, SP>::store(dst, val);
+      auto val = AsmAccess<uint32_t, LP, SP>::load(src);
+      AsmAccess<uint32_t, LP, SP>::store(dst, val);
       dst += 4; src += 4; size -= 4;
     }
     else if (size >= 2 && __builtin_is_aligned(align, 2)) {
-      auto val = AsmAccess<2, LP, SP>::load(src);
-      AsmAccess<2, LP, SP>::store(dst, val);
+      auto val = AsmAccess<uint16_t, LP, SP>::load(src);
+      AsmAccess<uint16_t, LP, SP>::store(dst, val);
       dst += 2; src += 2; size -= 2;
     }
     else {
-      auto val = AsmAccess<1, LP, SP>::load(src);
-      AsmAccess<1, LP, SP>::store(dst, val);
+      auto val = AsmAccess<uint8_t, LP, SP>::load(src);
+      AsmAccess<uint8_t, LP, SP>::store(dst, val);
       dst += 1; src += 1; size -= 1;
     }
   }
 }
 
-template <int ChunkSize, CachePolicy LP, CachePolicy SP, int Unroll>
-__device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
+template <typename ChunkT, CachePolicy LP, CachePolicy SP, int Unroll>
+__device__ inline void copy_aligned_body(uint8_t* dst, uint8_t* src,
                                                   size_t size, int tid,
                                                   int stride) {
+  constexpr int ChunkSize = sizeof(ChunkT);
   uintptr_t dst_addr = reinterpret_cast<uintptr_t>(dst);
   uintptr_t src_addr = reinterpret_cast<uintptr_t>(src);
 
   if (((dst_addr ^ src_addr) & (ChunkSize - 1)) != 0) {
     for (size_t i = static_cast<size_t>(tid); i < size;
         i += static_cast<size_t>(stride)) {
-      auto val = AsmAccess<1, LP, SP>::load(src + i);
-      AsmAccess<1, LP, SP>::store(dst + i, val);
+      auto val = AsmAccess<uint8_t, LP, SP>::load(src + i);
+      AsmAccess<uint8_t, LP, SP>::store(dst + i, val);
     }
     return;
   }
@@ -536,7 +538,7 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
   int n_chunks = static_cast<int>(size / ChunkSize);
   int remainder = static_cast<int>(size % ChunkSize);
 
-  copy_bulk<ChunkSize, LP, SP, Unroll>(dst, src, n_chunks, tid, stride);
+  copy_bulk<ChunkT, LP, SP, Unroll>(dst, src, n_chunks, tid, stride);
 
   if (tid == 0 && remainder > 0) {
     copy_suffix<LP, SP>(
@@ -550,7 +552,7 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
 // LANE, WAVE, AND WG IMPLEMENTATIONS
 // ==============================================================================
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_lane(void* dst, void* src, size_t size) {
+[[maybe_unused]] __device__ inline void memcpy_lane(void* dst, void* src, size_t size) {
   if (size == 0) return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
@@ -563,7 +565,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
                           atomic::memory_order::acquire>();
     }
 
-    copy_aligned_body<16, CachePolicy::Standard, CachePolicy::Standard, Unroll>(
+    copy_aligned_body<__uint128_t, CachePolicy::Standard, CachePolicy::Standard, Unroll>(
         static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size, 0, 1);
 
     if constexpr (is_put(Kind)) {
@@ -574,7 +576,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   // Normal cache-bypass path for small transfers or single-lane execution
   else {
     if (size >= 16) {
-      copy_aligned_body<16, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
+      copy_aligned_body<__uint128_t, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
                                             static_cast<uint8_t*>(src),
                                             size, 0, 1);
     } else {
@@ -588,7 +590,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 // memcpy_wave is group-cooperative: every lane in the wave passes the same
 // dst/src and only differs by wave_tid/wave_size
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_wave(void* dst, void* src, size_t size) {
+[[maybe_unused]] __device__ inline void memcpy_wave(void* dst, void* src, size_t size) {
   if (size == 0) return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
@@ -598,7 +600,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   int wave_size{wave_SZ()};
 
   if (size >= 16) {
-    copy_aligned_body<16, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
+    copy_aligned_body<__uint128_t, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
                                           static_cast<uint8_t*>(src),
                                           size, wave_tid, wave_size);
   } else {
@@ -612,7 +614,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 }
 
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_wg(void* dst, void* src,
+[[maybe_unused]] __device__ inline void memcpy_wg(void* dst, void* src,
                                                              size_t size) {
   if (size == 0) return;
 
@@ -623,7 +625,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   int stride = get_flat_block_size();
 
   if (size >= 16) {
-    copy_aligned_body<16, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
+    copy_aligned_body<__uint128_t, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
                                           static_cast<uint8_t*>(src),
                                           size, tid, stride);
   } else {
