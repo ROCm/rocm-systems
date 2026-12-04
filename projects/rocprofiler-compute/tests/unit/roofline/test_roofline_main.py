@@ -142,7 +142,8 @@ def kernel_traces(roofline, ai_data: dict, **overrides):
         "compute_peaks": COMPUTE_PEAKS,
     }
     arguments.update(overrides)
-    return roofline._build_kernel_traces(**arguments)
+    traces, model, _limiter_dtypes = roofline._build_kernel_traces(**arguments)
+    return traces, model
 
 
 def pct_roof(kernel: dict, point_index: int = 0) -> float:
@@ -162,13 +163,55 @@ def test_kernel_traces_stacked_compute_peaks__limiter_names_binding_one() -> Non
     assert "Limited by Compute: FP32 MFMA" in traces[0].hovertemplate
 
 
-def test_kernel_traces_exceeded_memory_roof__falls_back_to_compute_peak() -> None:
+def test_kernel_traces_mfma_kernel_with_lower_valu_peak__picks_mfma() -> None:
+    """When both VALU and MFMA peaks are present, a kernel performing above the
+    VALU peak but below the MFMA peak is limited by compute MFMA, not VALU."""
+    ai_data = {"ai_hbm": [[100.0], [50000.0]], "kernelNames": ["kA"]}
+
+    traces, _ = kernel_traces(
+        make_roofline(),
+        ai_data,
+        compute_peaks=[("FP32 VALU", 9000.0), ("FP32 MFMA", 90000.0)],
+    )
+
+    assert "Limited by Compute: FP32 MFMA" in traces[0].hovertemplate
+
+
+def test_kernel_traces_all_peaks_below_performance__falls_back_to_highest() -> None:
+    """When measured performance exceeds every compute peak, the limiter falls
+    back to the highest compute peak rather than dropping compute entirely."""
+    ai_data = {"ai_hbm": [[100.0], [200000.0]], "kernelNames": ["kA"]}
+
+    traces, _ = kernel_traces(
+        make_roofline(),
+        ai_data,
+        compute_peaks=[("FP32 VALU", 10000.0), ("FP32 MFMA", 90000.0)],
+    )
+
+    assert "Limited by Compute: FP32 MFMA" in traces[0].hovertemplate
+
+
+def test_kernel_traces_nan_bandwidth__ignored_by_limiter() -> None:
+    """A memory level whose ceiling data contains NaN bandwidth must not
+    win the minimum and corrupt the limiter result."""
+    nan_ceiling = {"hbm": [[0.01, 1.0], [1.0, 1500.0], float("nan")]}
+
+    traces, _ = kernel_traces(
+        make_roofline(),
+        {"ai_hbm": [[1.0], [5000.0]], "kernelNames": ["kA"]},
+        ceiling_data=nan_ceiling,
+    )
+
+    assert "Limited by Compute: FP32 VALU" in traces[0].hovertemplate
+
+
+def test_kernel_traces_exceeded_memory_roof__limited_by_memory() -> None:
     traces, _ = kernel_traces(
         make_roofline(),
         {"ai_hbm": [[1.0], [5000.0]], "kernelNames": ["kA"]},
     )
 
-    assert "Limited by Compute: FP32 VALU" in traces[0].hovertemplate
+    assert "Limited by Memory: HBM" in traces[0].hovertemplate
 
 
 def test_kernel_traces_name_the_roof_that_binds() -> None:

@@ -260,6 +260,13 @@ class Roofline:
 
         Returns inf with an empty label when the figure has no compute roof,
         so callers can treat the envelope as bandwidth-only.
+
+        Note: this intentionally differs from ``_determine_kernel_limiter``,
+        which selects the lowest qualifying peak to identify the specific
+        compute pipe that bounds each kernel.  The envelope cap controls the
+        visible ceiling line on the plot, while the limiter drives the hover
+        tooltip and should consider all available roofs — not just the one
+        drawn on the current figure.
         """
         if not compute_peaks:
             return float("inf"), ""
@@ -361,12 +368,18 @@ class Roofline:
             bandwidth = self._peak_value(ceiling_data, level_name.lower())
             if bandwidth and ai_value > 0:
                 roof = bandwidth * ai_value
-                if roof >= performance:
+                if math.isfinite(roof) and roof > 0:
                     candidates.append((roof, level_name, "Memory"))
 
-        for label, peak in compute_peaks:
-            if peak >= performance:
-                candidates.append((peak, label, "Compute"))
+        compute_above = [
+            (peak, label) for label, peak in compute_peaks if peak >= performance
+        ]
+        if compute_above:
+            peak, label = min(compute_above)
+            candidates.append((peak, label, "Compute"))
+        elif compute_peaks:
+            label, peak = max(compute_peaks, key=lambda p: p[1])
+            candidates.append((peak, label, "Compute"))
 
         if not candidates:
             return "Unknown", "Unknown", None
@@ -383,10 +396,15 @@ class Roofline:
         ceiling_data: dict[str, Any],
         ops_flops: str,
         compute_peaks: list[tuple[str, float]],
-    ) -> tuple[list[go.Scatter], list[dict[str, Any]]]:
-        """Build one marker trace per kernel plus the matching view-model data."""
+    ) -> tuple[list[go.Scatter], list[dict[str, Any]], set[str]]:
+        """Build one marker trace per kernel plus the matching view-model data.
+
+        Returns the traces, the per-kernel model dicts, and the set of
+        datatype precisions referenced by compute limiters (e.g. ``{"FP32"}``).
+        """
         traces: list[go.Scatter] = []
         kernels_model: list[dict[str, Any]] = []
+        limiter_dtypes: set[str] = set()
 
         counts = self.__ai_data.get("counts", [])
         kernel_time = self.__ai_data.get("kernelTime", [])
@@ -411,6 +429,8 @@ class Roofline:
             limiter, limiter_category, roof_value = self._determine_kernel_limiter(
                 level_ai, ceiling_data, points[0]["perf"], compute_peaks
             )
+            if limiter_category == "Compute" and " " in limiter:
+                limiter_dtypes.add(limiter.split()[0])
             limiting_peak = self._resolve_limiting_peak(
                 limiter, limiter_category, points
             )
@@ -452,7 +472,7 @@ class Roofline:
                 "limitingPeak": limiting_peak,
             })
 
-        return traces, kernels_model
+        return traces, kernels_model, limiter_dtypes
 
     @staticmethod
     def _resolve_limiting_peak(
@@ -719,7 +739,11 @@ class Roofline:
         view_model.precisions = list(
             dict.fromkeys(trace["dtype"] for trace in view_model.compute_traces)
         )
-        view_model.default_precisions = _default_precisions(view_model.precisions)
+        defaults = _default_precisions(view_model.precisions)
+        for dt in view_model.limiter_precisions:
+            if dt not in defaults:
+                defaults.append(dt)
+        view_model.default_precisions = defaults
         self._preselect_default_precisions(figure, view_model)
         return figure, view_model
 
@@ -864,7 +888,7 @@ class Roofline:
         """Add the per-kernel scatter traces and record them in the view model."""
         view_model = self.__view_models[ops_flops]
         kernel_names = self.__ai_data.get("kernelNames", [])
-        kernel_traces, kernels_model = self._build_kernel_traces(
+        kernel_traces, kernels_model, limiter_dtypes = self._build_kernel_traces(
             kernel_names=kernel_names,
             kernel_colors=[
                 _KERNEL_PALETTE[i % len(_KERNEL_PALETTE)]
@@ -880,6 +904,7 @@ class Roofline:
         for kernel_trace in kernel_traces:
             fig.add_trace(kernel_trace)
 
+        view_model.limiter_precisions = list(limiter_dtypes)
         present_peaks = self._present_peaks(kernels_model, sanitized_cache_hierarchy)
         view_model.peaks = present_peaks
         view_model.default_peak = LIMITING_PEAK_VALUE

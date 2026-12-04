@@ -38,6 +38,7 @@ class RooflineViewModel:
     compute_overlay_traces: List[Dict[str, Any]] = field(default_factory=list)
     precisions: List[str] = field(default_factory=list)
     default_precisions: List[str] = field(default_factory=list)
+    limiter_precisions: List[str] = field(default_factory=list)
     frame: Optional[Dict[str, List[float]]] = None
 
     def to_payload(self) -> Dict[str, Any]:
