@@ -29,7 +29,7 @@
 # Usage:
 #   rocshmem_python_driver.sh <python_src_dir> <test_type> <log_dir> [hostfile]
 #
-#   python_src_dir : Path to rocshmem python/ source directory (for pip install)
+#   python_src_dir : Path to bindings/python/rocshmem4py (for pip install)
 #   test_type      : "all", "basic", "collective", "raw", "build"
 #                    - raw:        torch-free ctypes/HIP smoke tests
 #                                  (runs on torch-less hosts)
@@ -42,7 +42,7 @@
 #   hostfile       : (optional) MPI hostfile for multi-node
 #
 # Example:
-#   ./rocshmem_python_driver.sh /path/to/rocshmem/python all /tmp/python_logs
+#   ./rocshmem_python_driver.sh /path/to/rocm-systems/bindings/python/rocshmem4py all /tmp/python_logs
 #
 # NOTE: do NOT add `set -e` here. The functional_tests/ and unit_tests/
 # drivers in this repo deliberately omit it so that per-test failures can be
@@ -55,7 +55,7 @@ FAILED_LIST=""
 ValidateInput() {
   if [ $1 -lt 3 ]; then
     echo "Usage: $0 <python_src_dir> <test_type> <log_dir> [hostfile]"
-    echo "  python_src_dir : Path to rocshmem python/ source directory"
+    echo "  python_src_dir : Path to bindings/python/rocshmem4py"
     echo "  test_type      : all, basic, collective, raw, build"
     echo "  log_dir        : Directory for test output logs"
     echo "  hostfile       : (optional) MPI hostfile"
