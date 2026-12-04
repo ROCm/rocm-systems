@@ -2698,6 +2698,50 @@ TEST(GpuVmPipeline, LegacyVectorPeerLaneUsesOneDeferredOwnerEffect) {
   EXPECT_EQ(memory->backing->posts, 2u);
 }
 
+TEST(GpuVmPipeline, EmptyVectorRequestsZeroFillWithoutIngress) {
+  class Pipeline : public amdgpu::GlobalMemPipeline {
+  public:
+    using GlobalMemPipeline::GlobalMemPipeline;
+    using GlobalMemPipeline::initiate_access;
+  };
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize(true));
+  Pipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
+  int calls = 0;
+  pipeline.set_ingress_handler(
+      [&](uint32_t, const amdgpu::GpuVmAccess &, std::span<const amdgpu::MemoryIngressSpan> spans) {
+        ++calls;
+        EXPECT_FALSE(spans.empty());
+        return amdgpu::MemoryIngressAdmission{.outcome = amdgpu::VmAccessOutcome::Unavailable,
+                                              .permit = {}};
+      });
+  for (uint64_t mask : {0, 1}) {
+    auto load = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    load->is_load = true;
+    load->elem_size = sizeof(uint32_t);
+    load->num_elems = 4;
+    load->wf_size = context.wf->wf_size();
+    load->mtype = amdgpu::Mtype::UC;
+    load->exec_mask = 1;
+    load->lane_mask = mask;
+    load->response_data.assign(load->wf_size * 16u, 0xff);
+    load->per_lane_addr[0] = 0x300;
+    auto &state = *load;
+    TestMemoryInstruction inst(std::move(load));
+    auto result = pipeline.initiate_access(inst, *context.wf);
+    if (mask == 0) {
+      EXPECT_EQ(calls, 0);
+      EXPECT_EQ(result, amdgpu::VmAccessOutcome::Complete);
+      EXPECT_EQ(state.response_data.size(), state.wf_size * 16u);
+      for (size_t i = 0; i < state.response_data.size(); ++i)
+        EXPECT_EQ(state.response_data.data()[i], 0u);
+    } else {
+      EXPECT_EQ(calls, 1);
+      EXPECT_EQ(result, amdgpu::VmAccessOutcome::Unavailable);
+    }
+  }
+}
+
 TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
   constexpr uint64_t first = 0x340, second = 0x680, inactive = 0x900;
   constexpr uint32_t first_value = 0x12345678, second_value = 0xabcdef01;
