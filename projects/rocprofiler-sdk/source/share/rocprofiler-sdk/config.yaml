@@ -2297,7 +2297,8 @@ rocprofiler-sdk:
             - gfx950
           expression: reduce(accumulate(SQ_LEVEL_WAVES, LOW_RES),sum)/reduce(SQ_BUSY_CU_CYCLES,sum)
     - name: MeanOccupancyPerCU
-      description: Mean occupancy per compute unit. On gfx1250, if any WGP's SQ_WAVE_CYCLES counter 
+      description: >-
+        Mean occupancy per compute unit. On gfx1250, if any WGP's SQ_WAVE_CYCLES counter
         saturates, the reported occupancy is a lower bound.
       properties: []
       definitions:
@@ -2332,7 +2333,8 @@ rocprofiler-sdk:
           expression: reduce(accumulate(SQ_LEVEL_WAVES, 
             HIGH_RES),sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM
     - name: OccupancyPercent
-      description: GPU Occupancy as % of maximum. On gfx1250, if any WGP's SQ_WAVE_CYCLES counter 
+      description: >-
+        GPU Occupancy as % of maximum. On gfx1250, if any WGP's SQ_WAVE_CYCLES counter
         saturates, the reported occupancy is a lower bound.
       properties: []
       definitions:
@@ -2359,7 +2361,7 @@ rocprofiler-sdk:
           expression: 100*reduce(SQ_WAVE_CYCLES,sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM/32
         - architectures:
             - gfx1250
-          expression: 
+          expression: >-
             100*reduce(SQ_WAVE_CYCLES,sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM/MAX_WAVES_PER_CU
         - architectures:
             - gfx90a
@@ -7323,11 +7325,12 @@ rocprofiler-sdk:
             - gfx950
           expression: reduce(SQ_WAVES,sum)
     - name: SQ_WAVE_CYCLES
-      description: The cycles spent executing waves in the CUs. This value is reported per-SE 
-        (aggregates of SIMD values) and is nondeterministic. Units are in quad-cycles (4 cycles) on 
+      description: >-
+        The cycles spent executing waves in the CUs. This value is reported per-SE
+        (aggregates of SIMD values) and is nondeterministic. Units are in quad-cycles (4 cycles) on
         gfx9 (gfx908, gfx90a, gfx94x, gfx950) and in cycles on gfx10 and later. On gfx1250 the value
         is reported per WGP in a 32-bit counter that saturates. Useful for determining how much time
-        is spent executing wave code vs overhead/waiting. Low cycle count relative to actual number 
+        is spent executing wave code vs overhead/waiting. Low cycle count relative to actual number
         of cycles processed by the CU can indicate that the CU is stalling or is overloaded.
       properties: []
       definitions:
@@ -13624,7 +13627,7 @@ rocprofiler-sdk:
           expression: reduce(SQ_BUSY_CYCLES,sum)/reduce(GRBM_COUNT,max)/(SIMD_NUM/4)
         - architectures:
             - gfx1250
-          expression: 
+          expression: >-
             reduce(accumulate(SQG_LEVEL_WGP_ACTIVE,HIGH_RES),sum)/reduce(GRBM_COUNT,max)/CU_NUM
         - architectures:
             - gfx90a
