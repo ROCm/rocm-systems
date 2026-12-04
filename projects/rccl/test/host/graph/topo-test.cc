@@ -1935,7 +1935,7 @@ TEST_F(TopoProcessNetMicrotest, ProcessNet_InjectedRailOrPlaneMismatchIsInvalidU
     int pluginPlane;
   };
   const Case cases[] = {
-    {"rail", 7, NCCL_NET_ID_UNDEF, NCCL_NET_ID_UNDEF},     // user value vs generated
+    {"rail", 7, NCCL_NET_ID_UNDEF, NCCL_NET_ID_UNDEF},        // user value vs generated
     {"rail", NCCL_TOPO_UNDEF_BIT | 0, 3, NCCL_NET_ID_UNDEF},  // generated vs plugin value
     {"plane", 7, NCCL_NET_ID_UNDEF, NCCL_NET_ID_UNDEF},
     {"plane", NCCL_TOPO_UNDEF_BIT | 0, NCCL_NET_ID_UNDEF, 4},
