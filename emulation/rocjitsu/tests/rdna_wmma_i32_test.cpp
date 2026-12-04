@@ -87,19 +87,23 @@ void check_rdna4_integer_matrix(uint16_t opcode, uint32_t k_size, uint32_t bits,
   const auto block = [width](uint32_t group) {
     return width == 32 ? group : ((group & 1) << 1) | (group >> 1);
   };
-  const auto a_element = [signed_a](uint32_t row, uint32_t reduction_index) {
+  const auto a_element = [signed_a, bits](uint32_t row, uint32_t reduction_index) {
     if (row == 0)
       return 1;
     if (row == 1 && signed_a)
       return -1;
+    if (row == 2 && !signed_a)
+      return (1 << (bits - 1));
     return static_cast<int32_t>((11 * row + 5 * reduction_index + (reduction_index >> 2)) % 7) -
            (signed_a ? 3 : -1);
   };
-  const auto b_element = [signed_b](uint32_t reduction_index, uint32_t col) {
+  const auto b_element = [signed_b, bits](uint32_t reduction_index, uint32_t col) {
     if (col == 0)
       return 1;
     if (col == 1 && signed_b)
       return -1;
+    if (col == 2 && !signed_b)
+      return (1 << (bits - 1));
     return static_cast<int32_t>((5 * reduction_index + 3 * col + (reduction_index >> 3)) % 7) -
            (signed_b ? 3 : -1);
   };

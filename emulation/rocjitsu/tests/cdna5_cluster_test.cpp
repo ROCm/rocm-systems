@@ -1727,8 +1727,8 @@ TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsWritesOnlySelectedParticipants)
     SCOPED_TRACE(mask);
     const auto set_mask =
         cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = uint8_t(128 + mask), .sdst = 125});
-    // With mask zero, have only rank 0 issue the local load. The branch
-    // skips the three-word load and the wait for rank 1.
+    // With mask zero, have only rank 1 issue the local load. The branch
+    // skips the three-word load and the wait for rank 0.
     const auto skip_load =
         cdna5::build_sopp(cdna5::kSCbranchScc0Sopp, {.simm16 = uint16_t(mask == 0 ? 4 : 0)});
     const uint32_t code[] = {
@@ -1737,7 +1737,7 @@ TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsWritesOnlySelectedParticipants)
         set_mask[0],                                       // s_mov_b32 m0, mask
         0x30000082u,                                       // v_lshlrev_b32_e32 v0, 2, v0
         0xB8821D5Cu,                                       // s_getreg_b32 s2, hwreg(IB_STS2, 21, 4)
-        0xBF068002u,                                       // s_cmp_eq_u32 s2, 0
+        0xBF068102u,                                       // s_cmp_eq_u32 s2, 1
         skip_load[0],   0xEE1AC000u,
         0x00000000u,    0x00000000u, // cluster_load_async_to_lds_b32 v0, v0, s[0:1]
         0xBFCA0000u,                 // s_wait_asynccnt 0
@@ -1773,7 +1773,7 @@ TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsWritesOnlySelectedParticipants)
     sim.engine->run();
     EXPECT_TRUE(sim.cp()->cluster_lds_targets(1, 0, 0x3).empty());
 
-    const uint32_t selected_ranks = mask == 0 ? 1u : mask;
+    const uint32_t selected_ranks = mask == 0 ? 2u : mask;
     for (const auto &target : targets) {
       const bool selected = selected_ranks & (1u << target.cluster_rank);
       for (uint32_t lane = 0; lane < lanes; ++lane) {

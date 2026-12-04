@@ -1888,6 +1888,16 @@ TEST(Gfx1250MemoryExecutionHarness, RawWidthsPreserveNeighborsAndInactiveLanes) 
     EXPECT_EQ(cu.read_vgpr(vector + 8, lane), lane == 1 ? kCanary : 0xffffff81u);
   }
 
+  for (uint32_t lane = 0; lane < 3; ++lane) {
+    cu.write_vgpr(vector + 4, lane, 0xdeadbe40u + lane);
+  }
+  ASSERT_NO_FATAL_FAILURE(execute(cdna5::build_vds(cdna5::kDsStoreB8Vds, {.addr = 0, .data0 = 4})));
+  for (uint32_t lane = 0; lane < 3; ++lane) {
+    EXPECT_EQ(cu.lds().read32(wave->lds_base() + lane * 16),
+              lane == 1 ? 0x12345681u : 0x12345640u + lane)
+        << "lane=" << lane;
+  }
+
   // Seed the read image independently of the GPU stores. Both small widths
   // have their sign bit set, and all three B96 words are distinguishable.
   const auto load_word = [](uint32_t lane, uint32_t word) {
@@ -2020,7 +2030,7 @@ TEST(Gfx1250MemoryExecutionHarness, AsyncTransfersPreserveWidthAndNeighboringByt
         cu.write_sgpr(scalar_base + 4, uint32_t(global_base));
         cu.write_sgpr(scalar_base + 5, 0);
         auto payload = [](uint32_t lane, uint32_t offset) {
-          return 0x12345678 ^ (lane << 24) ^ offset;
+          return 0x12345678 ^ (lane * 0x01010101u) ^ offset;
         };
         for (uint32_t lane = 0; lane < 3; ++lane) {
           const uint32_t offset = lane * 64;
@@ -2036,8 +2046,8 @@ TEST(Gfx1250MemoryExecutionHarness, AsyncTransfersPreserveWidthAndNeighboringByt
         const auto words = cdna5::build_vglobal(
             load ? load_opcode : store_opcode,
             {.saddr = uint8_t(scalar_base_form ? 4 : amdgpu::kModernNullSelector),
-             .vdst = 2,
-             .vsrc = 2,
+             .vdst = uint8_t(load ? 2 : 0),
+             .vsrc = uint8_t(load ? 0 : 2),
              .vaddr = 0});
         auto decoder = Decoder::create(cfg.arch);
         std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));

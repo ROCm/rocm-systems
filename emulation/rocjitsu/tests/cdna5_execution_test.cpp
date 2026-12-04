@@ -5840,6 +5840,8 @@ TEST(Gfx1250ExecutionTest, TransposeFedWmmaIu8K64MatchesScalarMatrixProduct) {
         return 1;
       if (row == 1 && signed_a)
         return -1;
+      if (row == 2 && !signed_a)
+        return 128;
       return static_cast<int32_t>((5 * row + 7 * reduction_index + reduction_index / 8) % 17) -
              (signed_a ? 8 : -1);
     };
@@ -5848,6 +5850,8 @@ TEST(Gfx1250ExecutionTest, TransposeFedWmmaIu8K64MatchesScalarMatrixProduct) {
         return 1;
       if (col == 1 && signed_b)
         return -1;
+      if (col == 2 && !signed_b)
+        return 128;
       return static_cast<int32_t>((3 * reduction_index + 11 * col + reduction_index / 4) % 19) -
              (signed_b ? 9 : -1);
     };
