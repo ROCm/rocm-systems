@@ -851,12 +851,15 @@ EvaluateAST::expand_derived(std::unordered_map<std::string, EvaluateAST>& asts)
      */
     if(!_metric.expression().empty())
     {
-        if(auto* ptr = rocprofiler::common::get_val(asts, _metric.name()))
+        if(auto* ptr = rocprofiler::common::get_val(asts, _metric.name()); ptr && ptr != this)
         {
             ptr->expand_derived(asts);
-            _children  = ptr->children();
-            _type      = ptr->type();
-            _reduce_op = ptr->reduce_op();
+            // copy the whole target node (reduce dimensions, select map, static value, metric),
+            // as is done for derived children above, but keep this counter's output id
+            auto out_id = _out_id;
+            *this       = *ptr;
+            _out_id     = out_id;
+            _expanded   = true;
         }
     }
 }
