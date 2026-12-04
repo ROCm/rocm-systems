@@ -287,12 +287,15 @@ __device__ void IPCContext::alltoallmem_linear_thread_puts_wg(rocshmem_team_t te
   int step_size = get_flat_block_size();
 
   // Have each PE put their designated data to the other PEs
-  for (int j = tid; j < pe_size; j += step_size) {
+  // Count peers from this PE, so lane i of every sender targets a different receiver.
+  for (int i = tid; i < pe_size; i += step_size) {
+    int j = (my_pe_in_team + i) % pe_size;
     int dest_pe = team_obj->get_pe_in_world(j);
     putmem_nbi(reinterpret_cast<char *>(dst) + my_pe_in_team * nelems,
                reinterpret_cast<const char *>(src) + j * nelems, nelems, dest_pe);
   }
-  for (int j = tid; j < pe_size; j += step_size) {
+  for (int i = tid; i < pe_size; i += step_size) {
+    int j = (my_pe_in_team + i) % pe_size;
     int dest_pe = team_obj->get_pe_in_world(j);
     fence(dest_pe);
     ptrdiff_t L_offset = reinterpret_cast<char*>(&pSync[alltoall_pSync_offset + my_pe_in_team]) - wrk_sync_pool_bases_[my_pe];
@@ -575,12 +578,15 @@ __device__ void IPCContext::alltoallmem_linear_thread_puts_wave(rocshmem_team_t 
   int step_size = get_flat_block_size() < WF_SIZE ? get_flat_block_size() : WF_SIZE;
 
   // Have each PE put their designated data to the other PEs
-  for (int j = tid; j < pe_size; j += step_size) {
+  // Count peers from this PE, so lane i of every sender targets a different receiver.
+  for (int i = tid; i < pe_size; i += step_size) {
+    int j = (my_pe_in_team + i) % pe_size;
     int dest_pe = team_obj->get_pe_in_world(j);
     putmem_nbi((static_cast<char *>(dst) + my_pe_in_team * nelems),
                     (static_cast<const char *>(src) + j * nelems), nelems, dest_pe);
   }
-  for (int j = tid; j < pe_size; j += step_size) {
+  for (int i = tid; i < pe_size; i += step_size) {
+    int j = (my_pe_in_team + i) % pe_size;
     int dest_pe = team_obj->get_pe_in_world(j);
     fence(dest_pe);
     ptrdiff_t L_offset = reinterpret_cast<char*>(&pSync[alltoall_pSync_offset + my_pe_in_team]) - wrk_sync_pool_bases_[my_pe];
