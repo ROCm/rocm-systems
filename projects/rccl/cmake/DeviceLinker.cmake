@@ -834,14 +834,9 @@ endif()
 if(ENABLE_FULL_COVERAGE)
   # Coverage tools need the individual fat objects: librccl.so extraction may
   # expose only its first bundle. Relative paths survive build-tree publication.
-  set(_coverage_objects "")
-  foreach(_object IN LISTS DEVICE_LINKER_OBJECTS)
-    if(NOT _object STREQUAL COMMON_FAT_OBJ)
-      file(RELATIVE_PATH _relative "${PROJECT_BINARY_DIR}" "${_object}")
-      list(APPEND _coverage_objects "${_relative}")
-    endif()
-  endforeach()
-  # common.o contains the standalone device ELFs, which are already exported.
+  rccl_get_device_coverage_objects(
+    "${PROJECT_BINARY_DIR}" "${COMMON_FAT_OBJ}" _coverage_objects
+    "${DEVICE_LINKER_OBJECTS}")
   file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/coverage_objects.txt"
     CONTENT "$<JOIN:${_coverage_objects},\n>\n")
 endif()

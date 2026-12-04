@@ -159,3 +159,17 @@ function(rccl_resolve_full_coverage
   set(${output_resolved} "${_resolved}" PARENT_SCOPE)
   set(${output_blocker} "${_blocker}" PARENT_SCOPE)
 endfunction()
+
+
+# List library coverage objects relative to the build tree for publication.
+function(rccl_get_device_coverage_objects build_dir common_object output_objects)
+  set(coverage_objects "")
+  foreach(object IN LISTS ARGN)
+    # common.o contains the standalone device ELFs, which are already exported.
+    if(NOT object STREQUAL common_object)
+      file(RELATIVE_PATH relative "${build_dir}" "${object}")
+      list(APPEND coverage_objects "${relative}")
+    endif()
+  endforeach()
+  set(${output_objects} "${coverage_objects}" PARENT_SCOPE)
+endfunction()
