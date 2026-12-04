@@ -7,6 +7,7 @@
 #include "mfma/mixed_exact.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 template <int M, int K, bool Scaled>
 [[gnu::noinline]] void evaluate_scalar(uint64_t controls, uint32_t *const *d,
@@ -49,7 +50,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
   const bool clamp_overflow = Scaled && (flags & RJ_ARITH_FP16_OVFL);
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
     if constexpr (Scaled) {
       if (mfma_scaled_avx512vnni<M, K>(controls, d, a, b, c, scale_a, scale_b, clamp_overflow)) {
         return RJ_ARITH_SUCCESS;
@@ -60,7 +61,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
     if constexpr (Scaled) {
       mfma_scaled_x86_64_v4_bf16<M, K>(controls, d, a, b, c, scale_a, scale_b, clamp_overflow);
       return RJ_ARITH_SUCCESS;
@@ -70,7 +71,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     if constexpr (Scaled) {
       mfma_scaled_x86_64_v4<M, K>(controls, d, a, b, c, scale_a, scale_b, clamp_overflow);
     } else {
@@ -80,7 +81,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if constexpr (Scaled) {
       mfma_scaled_x86_64_v3<M, K>(controls, d, a, b, c, scale_a, scale_b, clamp_overflow);
     } else {

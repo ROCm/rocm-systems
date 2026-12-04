@@ -12,6 +12,7 @@
 #include "fp/mixed_fma.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -59,7 +60,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
     flags &= ~RJ_ARITH_FP_ROUND_MASK;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     const auto execute = [&](uint32_t mode, const uint32_t *x, const uint32_t *y,
                              const uint32_t *z) {
       if (rocjitsu::arith::is_exact(flags) || (flags & RJ_ARITH_FP_ROUND_MASK)) {
@@ -97,7 +98,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::is_exact(flags) && !(flags & RJ_ARITH_FP_ROUND_MASK) &&
       (!report || (instruction_flags & RJ_ARITH_ALU_CLAMP)) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if constexpr (Operands == rocjitsu::arith::FmaOperands::Registers) {
       rocjitsu::arith::half_fma_exact_x86_64_v3(flags, exec_mask, uint32_t(instruction_flags), d[0],
                                                 a[0], b[0], c[0], Rdna3);
@@ -123,7 +124,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   bool exact = rocjitsu::arith::is_exact(flags);
   if (!exact && !(flags & RJ_ARITH_FP_ROUND_MASK) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::half_fma_x86_64_v3<Operands>(
         flags, exec_mask, instruction_flags, d[0], a[0], b[0],
         Operands == rocjitsu::arith::FmaOperands::Registers ? c[0] : nullptr, literal);
