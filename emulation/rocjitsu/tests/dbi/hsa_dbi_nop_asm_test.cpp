@@ -19,6 +19,7 @@ RJ_DIAGNOSTIC_IGNORE_PEDANTIC
 RJ_DIAGNOSTIC_POP
 
 #include "../elf_test_support.h"
+#include "../instrumentor_test_access.h"
 #include "../test_paths.h"
 #include "dbi_test_fixtures.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -33,6 +34,7 @@ RJ_DIAGNOSTIC_POP
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -140,6 +142,7 @@ protected:
   using Base = DbiHardwareBase<HsaDbiNopAsmFixture, Params>;
 
   void run_trampoline_is_actually_executed_by_gpu();
+  void run_pc_relative_data_case();
 };
 
 // Static verification: prove the patcher actually changed the kernel before
@@ -244,6 +247,81 @@ void HsaDbiNopAsmHardwareBase<Params>::run_trampoline_is_actually_executed_by_gp
       ASSERT_EQ(restored.size(), kSize) << "HSA error before unsabotaged run could finish";
       ASSERT_EQ(count_matching_golden(restored, inputs.golden()), kSize)
           << "Unsabotaged code differs from golden";
+    }
+  }
+}
+
+// dbi_pc_global adds a __device__ global (in .data, after .text) and a __constant__ table entry
+// (in .rodata, before .text) to vector_add, both read through getpc chains. Patching grows .text
+// and moves .data, so the output only stays right if patch() rebases the global's literals: with
+// the point on an unrelated instruction, and on the global's low add, whose literal then executes
+// in the trampoline. Withholding the rebase is the negative control.
+template <const DbiTargetParams &Params>
+void HsaDbiNopAsmHardwareBase<Params>::run_pc_relative_data_case() {
+  constexpr float kGlobal = 1000.0f;
+  constexpr std::array<float, 4> kTable = {1.0f, 2.0f, 3.0f, 4.0f};
+  const hsa_agent_t gpu = Base::s_gpu_;
+  const hsa_agent_t cpu = find_cpu_agent();
+  ASSERT_NE(cpu.handle, 0u);
+  const std::string fixture = std::string("dbi_pc_global_") + Params.isa_substring;
+  Executable exec(kernel_path(fixture.c_str()));
+  ASSERT_TRUE(exec.is_valid()) << "Failed to load " << fixture << ".o";
+  const AmdGpuCodeObject *object = exec.code_object(Params.target, 0);
+  ASSERT_NE(object, nullptr);
+  const std::vector<uint8_t> original(reinterpret_cast<const uint8_t *>(object->image_data()),
+                                      reinterpret_cast<const uint8_t *>(object->image_data()) +
+                                          object->image_size());
+
+  const GoldenVectorAddInputs inputs;
+  constexpr uint32_t kSize = GoldenVectorAddInputs::kSize;
+  std::vector<float> expected(kSize);
+  for (uint32_t i = 0; i < kSize; ++i) {
+    expected[i] = inputs.a()[i] + inputs.b()[i] + kGlobal + kTable[i & 3];
+  }
+  ASSERT_EQ(count_matching_golden(
+                dispatch_vector_add(original, gpu, cpu, inputs.a(), inputs.b(), kSize), expected),
+            kSize)
+      << "the unpatched fixture does not compute the expected sum";
+
+  // The global is the one data reference past the end of .text.
+  const Section &text = *object->text_sections().front();
+  Instrumentor finder(*object, Params.arch);
+  const PcDataReferences &found = InstrumentorTestAccess::pc_data_references(finder);
+  const auto global = std::ranges::find_if(found.references, [&](const auto &reference) {
+    return reference.target_vaddr >= text.vaddr() + text.size();
+  });
+  ASSERT_NE(global, found.references.end()) << "no PC-relative reference to the moving global";
+  const uint64_t low_add = global->literals.low_offset - sizeof(uint32_t);
+  std::vector<uint64_t> anchors;
+  ASSERT_NO_FATAL_FAILURE(find_vector_add_anchors(*object, Params.arch, anchors));
+  ASSERT_NE(std::ranges::find(anchors, low_add), anchors.end())
+      << "the global's low add must be a relocatable anchor";
+  const uint64_t unrelated = anchors.front() == low_add ? anchors.back() : anchors.front();
+
+  struct Case {
+    const char *name;
+    uint64_t anchor;
+    bool rebase;
+  };
+  for (const Case &test_case :
+       {Case{"unrelated point", unrelated, true}, Case{"point on the low add", low_add, true},
+        Case{"rebase withheld", unrelated, false}}) {
+    SCOPED_TRACE(test_case.name);
+    Instrumentor instrumentor(*object, Params.arch);
+    if (!test_case.rebase) {
+      InstrumentorTestAccess::skip_pc_relative_rebase(instrumentor);
+    }
+    instrumentor.add_point_by_offset(test_case.anchor);
+    const InstrumentedCodeObject result = instrumentor.patch();
+    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+    const std::vector<float> output =
+        dispatch_vector_add(result.elf_bytes, gpu, cpu, inputs.a(), inputs.b(), kSize);
+    if (test_case.rebase) {
+      ASSERT_EQ(output.size(), kSize) << "patched dispatch failed";
+      EXPECT_EQ(count_matching_golden(output, expected), kSize);
+    } else {
+      EXPECT_TRUE(output.size() != kSize || count_matching_golden(output, expected) < kSize)
+          << "the stale global read matched: the fixture no longer moves its data";
     }
   }
 }
@@ -446,6 +524,10 @@ TEST_F(HsaDbiNopAsmCdna2Hardware, TrampolineIsActuallyExecutedByGpu) {
   run_trampoline_is_actually_executed_by_gpu();
 }
 
+TEST_F(HsaDbiNopAsmCdna2Hardware, RebasesPcRelativeDataAcrossTextGrowth) {
+  run_pc_relative_data_case();
+}
+
 TEST_F(HsaDbiNopAsmCdna2Hardware, RejectsAppendedCodePastFileBackedLoad) {
   run_tail_backing_case(false);
 }
@@ -479,6 +561,10 @@ TEST_F(HsaDbiNopAsmCdna4Hardware, TrampolineIsActuallyExecutedByGpu) {
   run_trampoline_is_actually_executed_by_gpu();
 }
 
+TEST_F(HsaDbiNopAsmCdna4Hardware, RebasesPcRelativeDataAcrossTextGrowth) {
+  run_pc_relative_data_case();
+}
+
 // gfx1201 / RDNA4.
 
 class HsaDbiNopAsmRdna4Static : public HsaDbiNopAsmFixture {
@@ -502,6 +588,10 @@ TEST_F(HsaDbiNopAsmRdna4Hardware, PatchedKernelDispatchMatchesOriginal) {
 
 TEST_F(HsaDbiNopAsmRdna4Hardware, TrampolineIsActuallyExecutedByGpu) {
   run_trampoline_is_actually_executed_by_gpu();
+}
+
+TEST_F(HsaDbiNopAsmRdna4Hardware, RebasesPcRelativeDataAcrossTextGrowth) {
+  run_pc_relative_data_case();
 }
 
 #endif // HAS_HOST_AMDGPU

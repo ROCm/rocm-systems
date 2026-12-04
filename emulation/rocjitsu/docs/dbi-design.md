@@ -543,6 +543,31 @@ text remain eligible. A failed growth check returns through the existing patcher
 error path; Instrumentor publishes neither ELF bytes nor successful site records.
 Section-only images without LOAD segments retain their offline mutation path.
 
+#### PC-relative data references
+
+A getpc chain reaches data through a delta literal, with no ELF relocation, so
+growth that moves the sections after `.text` would leave it reading the old
+address. `patch()` keeps such references on their data:
+
+- `Instrumentor` decodes the source `.text` once and runs indirect-branch
+  discovery with a PC link table (`code/analysis/pc_links.h`). A getpc whose
+  value is one fully built address in allocated data becomes a data reference
+  when its delta is a 64-bit literal, or a split add/addc whose high half is
+  also a literal.
+- Each reference becomes a `PcRelativeDataRelocation` for `replace_text()`,
+  which writes the new delta from the getpc to the data's final address: the
+  64-bit literal, or the low and high 32 bits of a split chain.
+- A getpc is never an anchor, so a chain's value does not depend on where its
+  literals execute. When a trampoline replays the instruction holding a
+  literal, the record names the copy that executes. A literal dropped by a
+  replacement gets no record; replacement batches keep the retained-getpc
+  restriction in [Instruction replacement](#instruction-replacement).
+- Chains to code need nothing, since `.text` is only appended to.
+
+Other getpc chains are currently left as they are: an inline-constant high
+half, the subtract form, a delta built in other SGPRs, and values discovery
+cannot follow.
+
 ### Checked edits (`code/patch/checked_text_edits.h`)
 
 This internal backend serves both Instrumentor operations. Source admission and
@@ -1103,6 +1128,7 @@ Each aborts the whole patch with its own diagnostic. Those raised while planning
 - **Unit (`tests/patch/probe_symbol_test.cpp`, `probe_callable_test.cpp`, `probe_clobber_test.cpp`):** Probe symbol resolution (missing / duplicate / undefined / non-executable / zero-size rejection), `ProbeCallable` construction (including a 12-byte RDNA4 global store accepted, an RDNA4 scratch load rejected, RDNA4 image instructions (VIMAGE and VSAMPLE) rejected because their decoders do not name the address registers they read, and an instruction running past the body rejected as truncated), and the clobber summary (the `rj_nop_probe` summary is empty with no special state; a 12-byte RDNA4 load reports its destination and not its address registers; an RDNA4 compare into `s2` reports `s3` only at Wave64).
 - **Unit (`tests/patch/probe_live_in_test.cpp`):** Probe input footprint — `v31` read cold is reported, the same body defining `v31` first is not, a def under a forward branch (which a linear scan would miss) is reported, scalars both ways, the link pair excluded — the declared-argument cases (the same body accepted at count 1 and rejected naming `v0` at count 0; an argument beyond the count named; a declared-but-unread argument accepted) — a 12-byte RDNA4 global store (offset, data and base registers reported; the two declared arguments removed; nothing left once the body defines the base) — plus every fail-closed path: unknown convention, gfx1250 without a zero-bank proof, relative / GPR-indexed VGPR access, multi-`.text` probe object, symbol outside `.text`, body ahead of its section, missing decoder, undecodable `.text`, and an entry that starts no block.
 - **Probe fixture (`tests/dbi/probe_fixture_test.cpp`, gated on `HAS_PROBE_FIXTURES`):** Resolves `rj_nop_probe` in the real amdclang++-compiled gfx90a device ELF, confirms the body returns via `s_setpc_b64 s[30:31]`, builds the callable, and checks the clobber summary. Also pins the argument ABI against the compiler with `rj_arg_probe`: declared at count 1 the residual live-in set is empty, and at count 0 the same body reports `v0` — so a toolchain that placed argument 0 elsewhere would fail with the register it chose. No GPU required.
+- **PC-relative data (`tests/patch/pc_relative_rebase_test.cpp`, `HsaDbiNopAsm{Cdna2,Cdna4,Rdna4}Sim.RebasesPcRelativeDataAcrossTextGrowth`):** The unit tests find a `.rodata` chain's references, skip one with an inline high half, and check the rewritten literals with the point on an unrelated instruction, the low add and the high addc, plus a code chain that keeps its literals. The simulator cases dispatch `tests/kernels/dbi_pc_global.hip`, a `vector_add` that also reads a `__device__` global after `.text` and a `__constant__` table in `.rodata`, on gfx90a, gfx950 and gfx1201, with the point on an unrelated instruction and on the global's low add. Withholding the rebase through `InstrumentorTestAccess::skip_pc_relative_rebase` is the negative control: the stale global read changes every output.
 - **Static DBI smoke (`tests/dbi/hsa_dbi_nop_asm_test.cpp`, `HsaDbiNopAsmCdna2Static`):** Loads a real compiled gfx90a `vector_add` ELF, runs `Instrumentor::patch()`, asserts the patched ELF differs from the original, decodes the anchor as `s_branch`, and confirms `.text` grew to hold the appended trampoline cave. No GPU required.
 - **Hardware DBI smoke (`HsaDbiNopAsmCdna2Hardware`, gated on `HAS_CDNA2_GPU`):** Three tests on a real gfx90a GPU — patched ELF loads + validates via HSA; dispatched kernel produces bit-identical output to the original (the inline-nop placeholder is a no-op); a *sabotage* test overwrites the trampoline's `s_nop 0` with `s_endpgm 0` and asserts the kernel actually fails, proving the GPU genuinely executes the trampoline path rather than silently bypassing the splice. `hsa_init` / `hsa_shut_down` and agent enumeration run once per suite via `SetUpTestSuite` / `TearDownTestSuite`; the agent is located by matching the target's `DbiTargetParams::isa_substring` against the HSA ISA name, so the same fixture binds to a real GPU or to whichever agent the CLI launcher supplies.
 - **Static probe-call smoke (`tests/dbi/hsa_dbi_nop_probe_test.cpp`, `HsaDbiNopProbeCdna2Static`, gated on `HAS_PROBE_FIXTURES`):** Instruments the register-padded `vector_add_probe` kernel with a probe call to `rj_nop_probe`, then asserts the patch shape — anchor decodes as `s_branch`, `.text` grew, the copied probe body matches the resolved body and ends in `s_setpc_b64`, and the trampoline contains the `s_swappc_b64` to it. No GPU required.

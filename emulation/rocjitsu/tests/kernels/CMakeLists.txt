@@ -165,6 +165,12 @@ rj_add_device_kernel(vector_add_probe gfx950 OUTPUT_NAME vector_add_probe_gfx950
 # padding. Build the padded kernel anyway to keep one fixture shape per target.
 rj_add_device_kernel(vector_add_probe gfx1201 OUTPUT_NAME vector_add_probe_gfx1201)
 
+# vector_add that reads a __device__ global and a __constant__ table through getpc
+# chains, for the DBI rebase of PC-relative data (tests/dbi/hsa_dbi_nop_asm_test.cpp).
+rj_add_device_kernel(dbi_pc_global gfx90a OUTPUT_NAME dbi_pc_global_gfx90a)
+rj_add_device_kernel(dbi_pc_global gfx950 OUTPUT_NAME dbi_pc_global_gfx950)
+rj_add_device_kernel(dbi_pc_global gfx1201 OUTPUT_NAME dbi_pc_global_gfx1201)
+
 if(RJ_INSTALL_TESTS)
     set(RJ_DEVICE_KERNEL_FIXTURES
         ${KERNEL_OUTPUT_DIR}/matmul_naive.o
@@ -177,6 +183,9 @@ if(RJ_INSTALL_TESTS)
         ${KERNEL_OUTPUT_DIR}/vector_add_probe_gfx950.o
         ${KERNEL_OUTPUT_DIR}/vector_add_gfx1201.o
         ${KERNEL_OUTPUT_DIR}/vector_add_probe_gfx1201.o
+        ${KERNEL_OUTPUT_DIR}/dbi_pc_global_gfx90a.o
+        ${KERNEL_OUTPUT_DIR}/dbi_pc_global_gfx950.o
+        ${KERNEL_OUTPUT_DIR}/dbi_pc_global_gfx1201.o
         ${KERNEL_OUTPUT_DIR}/dynamic_copy_loop.o
         ${KERNEL_OUTPUT_DIR}/scratch_spill_probe.o
         ${KERNEL_OUTPUT_DIR}/virtual_lds_smoke.o
@@ -295,6 +304,9 @@ add_custom_target(
         kernel_vector_add_probe_gfx950
         kernel_vector_add_gfx1201
         kernel_vector_add_probe_gfx1201
+        kernel_dbi_pc_global_gfx90a
+        kernel_dbi_pc_global_gfx950
+        kernel_dbi_pc_global_gfx1201
         kernel_dynamic_copy_loop
         kernel_scratch_spill_probe
         kernel_virtual_lds_smoke

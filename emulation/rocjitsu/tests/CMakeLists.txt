@@ -5305,6 +5305,15 @@ if(HSA_RUNTIME64)
             CONFIG_NAME ${RJ_CDNA2_KMD_CONFIG_NAME}
             TIMEOUT 300
         )
+        register_hsa_dbi_nop_asm_case(
+            Cdna2
+            Hardware
+            RebasesPcRelativeDataAcrossTextGrowth
+            SIM
+            CONFIG ${RJ_CDNA2_KMD_CONFIG}
+            CONFIG_NAME ${RJ_CDNA2_KMD_CONFIG_NAME}
+            TIMEOUT 300
+        )
 
         register_hsa_dbi_nop_asm_case(
             Cdna2
@@ -5389,6 +5398,15 @@ if(HSA_RUNTIME64)
             CONFIG_NAME ${RJ_CDNA4_KMD_CONFIG_NAME}
             TIMEOUT 300
         )
+        register_hsa_dbi_nop_asm_case(
+            Cdna4
+            Hardware
+            RebasesPcRelativeDataAcrossTextGrowth
+            SIM
+            CONFIG ${RJ_CDNA4_KMD_CONFIG}
+            CONFIG_NAME ${RJ_CDNA4_KMD_CONFIG_NAME}
+            TIMEOUT 300
+        )
 
         if(HAS_CDNA4_GPU)
             register_hsa_dbi_nop_asm_case(
@@ -5442,6 +5460,15 @@ if(HSA_RUNTIME64)
             Rdna4
             Hardware
             TrampolineIsActuallyExecutedByGpu
+            SIM
+            CONFIG ${RJ_RDNA4_KMD_CONFIG}
+            CONFIG_NAME ${RJ_RDNA4_KMD_CONFIG_NAME}
+            TIMEOUT 300
+        )
+        register_hsa_dbi_nop_asm_case(
+            Rdna4
+            Hardware
+            RebasesPcRelativeDataAcrossTextGrowth
             SIM
             CONFIG ${RJ_RDNA4_KMD_CONFIG}
             CONFIG_NAME ${RJ_RDNA4_KMD_CONFIG_NAME}
