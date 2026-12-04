@@ -2513,6 +2513,7 @@ constexpr char kRocshmemGinSkip[] = "rocSHMEM GIN on: ncclGin would instantiate 
 
 struct WorldBarrierPutFenceResult {
   ncclResult_t ret;
+  std::vector<ncclResult_t> threadResults;
   uint32_t peerPi;     // GFDs posted to LSA peer 1's proxy queue, counting the one already outstanding
   uint32_t peerInbox;  // what this rank stored in LSA peer 1's barrier inbox
   uint32_t selfPi;     // GFDs this rank posted to its own proxy queue
@@ -2524,7 +2525,7 @@ struct WorldBarrierPutFenceResult {
 __global__ void kernelWorldBarrierPutFence(ncclDevComm comm, uint64_t timeoutCycles, ncclResult_t* ret) {
   ncclGin gin{comm, /*contextIndex=*/0};
   ncclBarrierSession<ncclCoopCta> bar(ncclCoopCta(), ncclTeamTagWorld(), gin, /*index=*/0);
-  *ret = bar.sync(ncclCoopCta(), cuda::memory_order_relaxed, ncclGinFenceLevel::Put, timeoutCycles);
+  ret[threadIdx.x] = bar.sync(ncclCoopCta(), cuda::memory_order_acq_rel, ncclGinFenceLevel::Put, timeoutCycles);
 }
 
 __global__ void kernelWorldBarrierPutFenceVoid(ncclDevComm comm) {
@@ -2536,7 +2537,8 @@ __global__ void kernelWorldBarrierPutFenceVoid(ncclDevComm comm) {
 
 // Rank 0 of 2 GIN-connected LSA peers (ginContextStride 1 < rail stride 2); every barrier signal has arrived,
 // leaving one unconsumed put to peer 1.
-static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSync, WorldBarrierPutFenceResult* res) {
+static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSync, WorldBarrierPutFenceResult* res,
+                                  int threads = 1, bool completedPut = false) {
 #if NCCL_GIN_ROCSHMEM_GDA_ENABLE || NCCL_GIN_ANVIL_SDMA_ENABLE
   return false;
 #else
@@ -2553,9 +2555,10 @@ static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSyn
   DeviceBuffer<uint32_t> d_issuedGets(kNranks), d_visibleGets(kNranks), d_abort(1);
   DeviceBuffer<uint64_t> d_signals(kNSignals), d_signalOffsets(kNSignals), d_shadows(kNSignals);
   DeviceBuffer<uint64_t> d_proxyCtx(kProxyCtxWords);
-  DeviceBuffer<ncclResult_t> d_ret(1);
+  DeviceBuffer<ncclResult_t> d_ret(threads);
   d_queues.zero();
   d_cis.zero();
+  if (completedPut) d_cis.copyFrom(std::vector<uint32_t>{0u, 1u});
   d_visibleGets.zero();
   d_signalOffsets.zero();
   d_shadows.zero();
@@ -2568,7 +2571,7 @@ static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSyn
   std::vector<uint32_t> lsa(d_lsa.count, 0u);
   lsa[4] = 1u; // LSA barrier 0 keeps its epoch at [1] and rank r's arrival at [3 + r]: peer 1 has arrived
   d_lsa.copyFrom(lsa);
-  d_ret.upload(ncclInProgress);
+  d_ret.copyFrom(std::vector<ncclResult_t>(threads, ncclInProgress));
 
   ncclGinProxyGpuCtx_t proxyCtx{};
   proxyCtx.nranks = kNranks;
@@ -2601,13 +2604,14 @@ static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSyn
 
   if (voidSync) {
     comm.abortFlag = d_abort.ptr;
-    kernelWorldBarrierPutFenceVoid<<<1, 1>>>(comm);
+    kernelWorldBarrierPutFenceVoid<<<1, threads>>>(comm);
   } else {
-    kernelWorldBarrierPutFence<<<1, 1>>>(comm, kProxyShortTimeoutCycles, d_ret.ptr);
+    kernelWorldBarrierPutFence<<<1, threads>>>(comm, kProxyShortTimeoutCycles, d_ret.ptr);
   }
   EXPECT_EQ(hipGetLastError(), hipSuccess);
   EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
-  res->ret = d_ret.download();
+  res->threadResults = d_ret.copyTo();
+  res->ret = res->threadResults[0];
   const std::vector<uint32_t> pis = pisSection(d_pis.copyTo(), kNranks, ncclGinProxyGpuPeerQueuePi);
   res->peerPi = pis[1];
   res->selfPi = pis[0];
@@ -2655,6 +2659,35 @@ TEST_F(GinDeviceTest, WorldBarrierPutFence_NoAutoFlushUsesDenseGinBarrier) {
   EXPECT_EQ(res.peerInbox, 0u) << "no LSA barrier runs when every rank is GIN-connected";
   EXPECT_EQ(res.selfPi, 1u) << "the dense GIN barrier must post exactly one GFD, its signal, to this rank's own queue";
   EXPECT_EQ(res.selfSignal, 0u) << "the self signal must be the dense barrier's (0)";
+}
+
+TEST_F(GinDeviceTest, WorldBarrierPutFence_AutoFlushCompletedPut) {
+  WorldBarrierPutFenceResult result{};
+  if (!runWorldBarrierPutFence(true, false, &result, 64, true)) {
+    GTEST_SKIP() << kRocshmemGinSkip;
+  }
+  ASSERT_EQ(result.threadResults.size(), 64u);
+  for (size_t thread = 0; thread < result.threadResults.size(); ++thread)
+    EXPECT_EQ(result.threadResults[thread], ncclSuccess) << "thread " << thread;
+  EXPECT_EQ(result.peerPi, 1u);
+  EXPECT_EQ(result.peerInbox, 1u);
+  EXPECT_EQ(result.selfPi, 1u);
+  EXPECT_EQ(result.selfSignal, 2u);
+  EXPECT_FALSE(result.selfFlushFirst);
+}
+
+TEST_F(GinDeviceTest, WorldBarrierPutFence_AutoFlushCooperativeTimeout) {
+  WorldBarrierPutFenceResult result{};
+  if (!runWorldBarrierPutFence(true, false, &result, 64)) {
+    GTEST_SKIP() << kRocshmemGinSkip;
+  }
+  ASSERT_EQ(result.threadResults.size(), 64u);
+  for (size_t thread = 0; thread < result.threadResults.size(); ++thread)
+    EXPECT_EQ(result.threadResults[thread], thread == 1 ? ncclTimeout : ncclSuccess) << "thread " << thread;
+  EXPECT_EQ(result.peerPi, 1u);
+  EXPECT_EQ(result.peerInbox, 1u);
+  EXPECT_EQ(result.selfPi, 1u);
+  EXPECT_EQ(result.selfSignal, 2u);
 }
 
 } // namespace RcclUnitTesting

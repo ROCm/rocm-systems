@@ -4293,6 +4293,26 @@
           "test_filter": "GinMixedSegmentMPITests.PutFromHostSegment",
           "num_ranks": 4,
           "num_gpus": 2
+        },
+        {
+          "name": "GIN_DeviceHostPutFence_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceAcrossDeviceHostBoundaries"
+        },
+        {
+          "name": "GIN_HostSegmentPutFence_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceFromHostSegment"
+        },
+        {
+          "name": "GIN_DeviceHostPutFence_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceAcrossDeviceHostBoundaries",
+          "num_ranks": 4,
+          "num_gpus": 2
+        },
+        {
+          "name": "GIN_HostSegmentPutFence_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceFromHostSegment",
+          "num_ranks": 4,
+          "num_gpus": 2
         }
       ]
     },
@@ -6016,7 +6036,7 @@
     },
     {
       "name": "GIN Mixed-Segment Put",
-      "description": "Public GIN puts across device/host boundaries with payload, guard, and completion-count checks",
+      "description": "Public GIN puts across device/host boundaries with payload, guards, completion counts, and acquire-release Put-fenced visibility",
       "config": "gin_mixed_segment_put",
       "enabled": true
     },

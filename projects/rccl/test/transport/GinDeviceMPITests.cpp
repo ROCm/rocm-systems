@@ -9224,9 +9224,11 @@ TEST_F(GinMPIDeviceTests, Timeout_CApi) {
   runDeviceTimeout(DeviceTimeoutCase::CApi);
 }
 
+template <bool PutFence>
 __global__ void mixedSegmentPutKernel(
     ncclDevComm devComm, int peer, ncclWindow_t source, size_t sourceOffset,
-    ncclWindow_t destination, size_t destinationOffset, size_t bytes, uint64_t expected) {
+    ncclWindow_t destination, size_t destinationOffset, size_t bytes, uint64_t expected,
+    const uint8_t* received, const uint8_t* expectedData, size_t destinationSize, uint64_t* mismatches) {
   ncclGin gin{devComm, 0};
   if (threadIdx.x == 0) {
     gin.put(ncclTeamWorld(devComm), peer, destination, destinationOffset, source, sourceOffset, bytes,
@@ -9234,7 +9236,16 @@ __global__ void mixedSegmentPutKernel(
             cuda::thread_scope_thread, cuda::thread_scope_device, ncclGinOptFlagsDefault,
             ncclGin_SegmentMixed{});
   }
-  gin.flush(ncclCoopCta{});
+  if constexpr (PutFence) {
+    ncclGinBarrierSession<ncclCoopCta> barrier{ncclCoopCta{}, gin, ncclTeamTagRail{}, 0};
+    barrier.sync(ncclCoopCta{}, cuda::memory_order_acq_rel, ncclGinFenceLevel::Put);
+    for (size_t offset = threadIdx.x; offset < destinationSize; offset += blockDim.x) {
+      if (static_cast<const volatile uint8_t*>(received)[offset] != expectedData[offset])
+        atomicAdd(reinterpret_cast<unsigned long long*>(mismatches), 1ULL);
+    }
+  } else {
+    gin.flush(ncclCoopCta{});
+  }
   gin.waitCounter(ncclCoopCta{}, 0, expected);
   gin.waitSignal(ncclCoopCta{}, 0, expected);
 }
@@ -9249,7 +9260,7 @@ __global__ void mixedSegmentCountsKernel(ncclDevComm devComm, uint64_t* counts) 
 
 class GinMixedSegmentMPITests : public GinMPIDeviceTests {
  protected:
-  void runPut(bool mixedWindow, bool startsInHost) {
+  void runPut(bool mixedWindow, bool startsInHost, bool putFence = false) {
     if (auto reason = proxyNthreadsSkipReason(); !reason.empty())
       GTEST_SKIP() << reason;
     if (!validateTestPrerequisites(2, 8, true, 2, 2))
@@ -9311,6 +9322,7 @@ class GinMixedSegmentMPITests : public GinMPIDeviceTests {
     requirements.ginType = NCCL_GIN_TYPE_PROXY;
     requirements.ginSignalCount = 1;
     requirements.ginCounterCount = 1;
+    requirements.railGinBarrierCount = putFence ? 1 : 0;
     ncclDevComm devComm{};
     ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &requirements, &devComm));
     auto devCommCleanup = makeScopeGuard([&]() { EXPECT_EQ(ncclSuccess, ncclDevCommDestroy(comm, &devComm)); });
@@ -9322,8 +9334,13 @@ class GinMixedSegmentMPITests : public GinMPIDeviceTests {
       if (mixedWindow) ASSERT_MPI_NE(nullptr, metadata.ginMultiSegmentWins);
     }
     uint64_t* deviceCounts = nullptr;
-    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&deviceCounts, 2 * sizeof(uint64_t)));
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&deviceCounts, 3 * sizeof(uint64_t)));
     auto countsCleanup = makeScopeGuard([&]() { EXPECT_EQ(hipSuccess, hipFree(deviceCounts)); });
+    uint8_t* deviceExpected = nullptr;
+    auto expectedCleanup = makeScopeGuard([&]() {
+      if (deviceExpected) EXPECT_EQ(hipSuccess, hipFree(deviceExpected));
+    });
+    if (putFence) ASSERT_MPI_EQ(hipSuccess, hipMalloc(&deviceExpected, destination->totalSize));
 
     const std::array<size_t, 4> lengths{1, 257, 4099, 65537};
     for (size_t iteration = 0; iteration < lengths.size(); ++iteration) {
@@ -9341,19 +9358,36 @@ class GinMixedSegmentMPITests : public GinMPIDeviceTests {
       ASSERT_MPI_EQ(hipSuccess, hipMemcpy(source->ptr, input.data(), input.size(), hipMemcpyHostToDevice));
       ASSERT_MPI_EQ(hipSuccess, hipMemset(destination->ptr, RCCLTestHelpers::kSegPatternSentinel,
                                        destination->totalSize));
+      if (putFence) {
+        std::vector<uint8_t> expectedData(destination->totalSize, RCCLTestHelpers::kSegPatternSentinel);
+        for (size_t offset = 0; offset < bytes; ++offset)
+          expectedData[destinationOffset + offset] =
+              RCCLTestHelpers::SegPatternByte(peer + 17 * iteration, sourceOffset + offset);
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(deviceExpected, expectedData.data(), expectedData.size(),
+                                          hipMemcpyHostToDevice));
+      }
+      ASSERT_MPI_EQ(hipSuccess, hipMemset(deviceCounts, 0, 3 * sizeof(uint64_t)));
       ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
-      mixedSegmentPutKernel<<<1, kGinKernelThreads, 0, stream>>>(
-          devComm, peer, sourceWindow, sourceOffset, destinationWindow, destinationOffset, bytes, iteration + 1);
+      if (putFence) {
+        mixedSegmentPutKernel<true><<<1, kGinKernelThreads, 0, stream>>>(
+            devComm, peer, sourceWindow, sourceOffset, destinationWindow, destinationOffset, bytes, iteration + 1,
+            static_cast<const uint8_t*>(destination->ptr), deviceExpected, destination->totalSize, deviceCounts + 2);
+      } else {
+        mixedSegmentPutKernel<false><<<1, kGinKernelThreads, 0, stream>>>(
+            devComm, peer, sourceWindow, sourceOffset, destinationWindow, destinationOffset, bytes, iteration + 1,
+            nullptr, nullptr, 0, nullptr);
+      }
       ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
       ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
       ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
       mixedSegmentCountsKernel<<<1, kGinKernelThreads, 0, stream>>>(devComm, deviceCounts);
       ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
       ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
-      uint64_t counts[2]{};
+      uint64_t counts[3]{};
       ASSERT_MPI_EQ(hipSuccess, hipMemcpy(counts, deviceCounts, sizeof(counts), hipMemcpyDeviceToHost));
       ASSERT_MPI_EQ(iteration + 1, counts[0]);
       ASSERT_MPI_EQ(iteration + 1, counts[1]);
+      ASSERT_MPI_EQ(0u, counts[2]);
       std::vector<uint8_t> output(destination->totalSize);
       ASSERT_MPI_EQ(hipSuccess, hipMemcpy(output.data(), destination->ptr, output.size(), hipMemcpyDeviceToHost));
       size_t mismatches = 0;
@@ -9380,6 +9414,14 @@ TEST_F(GinMixedSegmentMPITests, PutAcrossDeviceHostBoundaries) {
 
 TEST_F(GinMixedSegmentMPITests, PutFromHostSegment) {
   runPut(true, true);
+}
+
+TEST_F(GinMixedSegmentMPITests, PutFenceAcrossDeviceHostBoundaries) {
+  runPut(true, false, true);
+}
+
+TEST_F(GinMixedSegmentMPITests, PutFenceFromHostSegment) {
+  runPut(true, true, true);
 }
 
 #endif  // MPI_TESTS_ENABLED
