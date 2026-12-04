@@ -48,8 +48,8 @@ pub fn complete_host_stores() {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: The barrier completes prior stores in the outer-shareable domain.
     unsafe {
-        core::arch::asm!("dsb oshst", options(nostack, preserves_flags))
-    };
+        core::arch::asm!("dsb oshst", options(nostack, preserves_flags));
+    }
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
 }

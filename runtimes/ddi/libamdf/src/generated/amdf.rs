@@ -308,12 +308,22 @@ pub type amdf_allocator_free_fn_t =
     Option<unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut ::core::ffi::c_void)>;
 
 #[repr(C)]
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone)]
 pub struct amdf_allocator_t {
     pub user_data: *mut ::core::ffi::c_void,
     pub allocate: amdf_allocator_allocate_fn_t,
     pub resize: amdf_allocator_resize_fn_t,
     pub free: amdf_allocator_free_fn_t,
+}
+impl Default for amdf_allocator_t {
+    fn default() -> Self {
+        Self {
+            user_data: ::core::ptr::null_mut(),
+            allocate: None,
+            resize: None,
+            free: None,
+        }
+    }
 }
 
 #[repr(C)]

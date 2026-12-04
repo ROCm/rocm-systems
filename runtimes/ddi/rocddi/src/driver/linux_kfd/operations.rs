@@ -727,13 +727,9 @@ impl AllocationOperations for LinuxKfdDriver {
                 "secondary KFD contexts cannot bind host-owned pages",
             ));
         }
-        if let MemoryKind::DeviceLocal {
-            coherent,
-            extended_coherent: true,
-            uncached,
-            ..
-        } = kind
-            && (!coherent || uncached)
+        if matches!(kind, MemoryKind::DeviceLocal {
+            coherent, extended_coherent: true, uncached, ..
+        } if !coherent || uncached)
         {
             return Err(error(
                 ErrorKind::InvalidArgument,
