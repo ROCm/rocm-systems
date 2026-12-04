@@ -363,13 +363,12 @@ protected:
     /**
      * @brief Like createMultiSegmentBuffer, but backs the trailing
      *        `numHostSegments` segments with host memory
-     *        (hipMemLocationTypeHost) rather than device memory, producing a
-     *        mixed device/host "elastic" buffer.
+     *        (hipMemLocationTypeHostNuma on the GPU's NUMA node) rather than
+     *        device memory, producing a mixed device/host "elastic" buffer.
      *
-     * HIP/CLR has no host-NUMA VMM type and only accepts a plain Host location
-     * (id must be 0). Host VMM follows NCCL_CUMEM_HOST_GATE, like the other
-     * host-VMM helpers. Any HIP failure leaves buf.totalSize at 0 so the caller
-     * can GTEST_SKIP() instead of failing.
+     * Host VMM follows NCCL_CUMEM_HOST_GATE, like the other host-VMM helpers.
+     * Any HIP failure leaves buf.totalSize at 0 so the caller can GTEST_SKIP()
+     * instead of failing.
      */
     void createMixedMultiSegmentBuffer(int dev,
                                        size_t requestedSegmentSize,
@@ -383,7 +382,7 @@ protected:
         ASSERT_GE(numHostSegments, 0);
         ASSERT_LE(numHostSegments, numSegments);
         std::vector<RCCLTestHelpers::VmmSegSpec> specs(static_cast<size_t>(numSegments), {requestedSegmentSize});
-        for (int i = numSegments - numHostSegments; i < numSegments; i++) specs[i].loc = hipMemLocationTypeHost;
+        for (int i = numSegments - numHostSegments; i < numSegments; i++) specs[i].loc = RCCLTestHelpers::kVmmHostLoc;
         RCCLTestHelpers::MultiSegmentVmmBuffer range;
         if (!RCCLTestHelpers::AllocSegmentedVmm(dev, specs, &range)) {
             (void)hipGetLastError();
@@ -427,7 +426,7 @@ protected:
     }
 
     /**
-     * @brief Reproduce DeepEP ElasticSymmetricMemory exactly: a 2 MiB-aligned
+     * @brief Elastic buffer: a 2 MiB-aligned
      *        contiguous VA range containing one GPU segment followed by one
      *        independently-sized CPU segment.
      */
@@ -1095,7 +1094,7 @@ protected:
     {
         return {bytes, hipMemLocationTypeDevice, 0, hipMemHandleTypePosixFileDescriptor};
     }
-    static RCCLTestHelpers::VmmSegSpec hostSeg(size_t bytes) { return {bytes, hipMemLocationTypeHost}; }
+    static RCCLTestHelpers::VmmSegSpec hostSeg(size_t bytes) { return {bytes, RCCLTestHelpers::kVmmHostLoc}; }
 
     // Coordinated skip reason when some rank cannot build `specs`; empty when every rank can.
     std::string handleTypeLayoutSkipReason(int dev, const std::vector<RCCLTestHelpers::VmmSegSpec>& specs)
@@ -1103,8 +1102,9 @@ protected:
         bool needFabric = false;
         bool needHost   = false;
         for (const auto& s : specs) {
-            needHost   = needHost || s.loc == hipMemLocationTypeHost;
-            needFabric = needFabric || (s.loc != hipMemLocationTypeHost && s.handleType == RCCLTestHelpers::kVmmFabricHandleType);
+            const bool host = RCCLTestHelpers::IsVmmHostLoc(s.loc);
+            needHost   = needHost || host;
+            needFabric = needFabric || (!host && s.handleType == RCCLTestHelpers::kVmmFabricHandleType);
         }
         if (needFabric) {
             // RCCL shares memory as FABRIC only under MNNVL, which gfx942 and gfx950 do not have.
@@ -1180,7 +1180,7 @@ protected:
         }
         const int numSegments = static_cast<int>(specs.size());
         bool hasHost = false;
-        for (const auto& s : specs) hasHost = hasHost || s.loc == hipMemLocationTypeHost;
+        for (const auto& s : specs) hasHost = hasHost || RCCLTestHelpers::IsVmmHostLoc(s.loc);
 
         MPI_Comm localComm = MPI_COMM_NULL;
         ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL,
@@ -1218,7 +1218,7 @@ protected:
                 void* peerSegment = nullptr;
                 ASSERT_MPI_EQ(ncclSuccess, ncclGetLsaDevicePointer(win, s * buf.segmentSize, peer, &peerSegment));
                 ASSERT_MPI_NE(peerSegment, nullptr);
-                const bool reused = specs[s].loc == hipMemLocationTypeHost && isSymSysmemHandleReuseEnabled();
+                const bool reused = RCCLTestHelpers::IsVmmHostLoc(specs[s].loc) && isSymSysmemHandleReuseEnabled();
                 const uint32_t want = handleTypePattern(reused ? localRank : peer, s);
                 uint32_t got[2] = {0, 0};
                 ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&got[0], peerSegment, sizeof(uint32_t), hipMemcpyDeviceToHost));

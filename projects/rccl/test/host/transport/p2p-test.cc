@@ -688,7 +688,7 @@ static std::function<hipError_t(hipMemAllocationProp*, hipMemGenericAllocationHa
     return [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) -> hipError_t {
         if (prop) {
             *prop = hipMemAllocationProp{};
-            prop->location.type = hipMemLocationTypeHost;
+            prop->location.type = hipMemLocationTypeHostNuma;
             prop->requestedHandleType = hipMemHandleTypePosixFileDescriptor;
         }
         return hipSuccess;

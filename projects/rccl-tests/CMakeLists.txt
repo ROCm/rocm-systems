@@ -146,7 +146,7 @@ include(CheckCXXSourceCompiles)
 set(CMAKE_REQUIRED_LIBRARIES hip::device)
 check_cxx_source_compiles("
   #include <hip/hip_runtime_api.h>
-  int main() { hipMemLocationType t = hipMemLocationTypeHost; (void)t; return 0; }
+  int main() { hipMemLocationType t = hipMemLocationTypeHostNuma; (void)t; return 0; }
 " RCCL_TESTS_HIP_MEM_LOCATION_HOST)
 check_cxx_source_compiles("
   #include <hip/hip_runtime_api.h>

@@ -194,7 +194,7 @@ struct GinSegLocations {
                 prop->location.type = hipMemLocationTypeDevice;
                 [[maybe_unused]] const bool host = isHost(reinterpret_cast<uintptr_t>(handle));
 #if NCCL_CUMEM_HOST_GATE
-                if (host) prop->location.type = hipMemLocationTypeHost;
+                if (host) prop->location.type = hipMemLocationTypeHostNuma;
 #endif
                 return hipSuccess;
               }) {}

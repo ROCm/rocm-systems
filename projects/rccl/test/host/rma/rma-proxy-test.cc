@@ -39,7 +39,9 @@
 #include <gtest/gtest.h>
 
 #include <hsa/hsa.h>
+#include <fcntl.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -54,11 +56,37 @@
 #include "fakes/nccl_fakes.h"
 #include "fakes/rccl_mseg_fakes.h"
 #include "fakes/rma_fakes.h"
+#include "fakes/rocmwrap_fakes.h"
 
 // rma_proxy.cc declares params of its own. Route the generated bodies through
 // g_loadParam so they stay per-test controllable and the real ncclLoadParam is
 // never linked. Must precede the unit under test.
 #include "fakes/param_redirect.h"
+
+// Host cuMem stand-ins, defined after alloc.h and before comm.h brings in gdrwrap.h, so allocMemCPUAccessible
+// reaches them. The host cuMem tests report these pointers as cuMem through the retain hook.
+#include "alloc.h"
+static std::set<void*> g_rmaCuMemHostPtrs;
+static std::vector<std::string>* g_rmaAllocTrace = nullptr;
+static ncclResult_t FakeRmaCuMemHostAlloc(void** ptr, hipMemGenericAllocationHandle_t*, size_t size) {
+    if (g_rmaAllocTrace) g_rmaAllocTrace->push_back("cuMemHostAlloc");
+    *ptr = std::calloc(1, size);
+    if (*ptr == nullptr) return ncclSystemError;
+    g_rmaCuMemHostPtrs.insert(*ptr);
+    return ncclSuccess;
+}
+static ncclResult_t FakeRmaCuMemHostFree(void* ptr) {
+    if (g_rmaAllocTrace) g_rmaAllocTrace->push_back("cuMemHostFree");
+    if (g_rmaCuMemHostPtrs.erase(ptr) == 0) {
+        ADD_FAILURE() << "ncclCuMemHostFree on " << ptr << ", which ncclCuMemHostAlloc did not return";
+        return ncclInternalError;
+    }
+    std::free(ptr);
+    return ncclSuccess;
+}
+#undef ncclCuMemHostAlloc
+#define ncclCuMemHostAlloc FakeRmaCuMemHostAlloc
+#define ncclCuMemHostFree FakeRmaCuMemHostFree
 
 #include "gin/gin_host.h"
 #include "nccl.h"
@@ -113,6 +141,10 @@ int computeLsaTeamSize(struct ncclComm*) { return g_lsaTeamSize; }
 // template, so this global is the only way to steer it. NULL is production's
 // default (NCCL_GDRCOPY_ENABLE defaults to 0) and selects host-NUMA memory.
 gdr_t ncclGdrCopy = NULL;
+// Defined by src/misc/rocmwrap.cc. 0 keeps allocMemCPUAccessible on the hipHostMalloc arm these tests hook;
+// the host cuMem tests turn it on, which sends allocMemCPUAccessible to the stand-ins above.
+static int g_rmaCuMemHostEnable = 0;
+int ncclCuMemHostEnable() { return g_rmaCuMemHostEnable; }
 
 // Pull the unit under test in directly so its file-static functions are
 // reachable. Must come after the stubs and headers above are in scope.
@@ -161,6 +193,8 @@ struct FakeRma {
     // unconditional pass. -1 disables.
     int              rejectAfterNReg = -1;
     int              regAttempts     = 0;
+    // Refuse this many regMrSymDmaBuf calls, as a NIC that rejects the exported fd does.
+    int              rejectDmaBuf    = 0;
     std::set<void*>* hostAddrs     = nullptr;
     int              destroyCtxCalls = 0;
     // destroyContext handed no context: a createContext that failed and whose cleanup still ran
@@ -246,6 +280,11 @@ private:
                                             uint64_t offset, int fd, uint64_t mrFlags,
                                             void** mhandle) {
         FakeRma* rma = Rma(collComm);
+        if (rma->rejectDmaBuf > 0) {
+            --rma->rejectDmaBuf;
+            *mhandle = nullptr;
+            return ncclSystemError;
+        }
         ncclResult_t res = rma->reg(data, size, type, mrFlags, mhandle);
         if (res == ncclSuccess) {
             rma->regs.back().dmaBuf = true;
@@ -307,6 +346,7 @@ protected:
 
         savedGdrCopy_ = ncclGdrCopy;
         ncclGdrCopy   = NULL;  // production default: GDRCopy off
+        g_rmaCuMemHostEnable = 0;
         FakeRma::current       = &rmaNet_;
         g_localRmaDevCount     = -1;
         g_rmaAllGatherNRanks   = 1;
@@ -384,6 +424,7 @@ protected:
         ncclMemoryStackDestruct(&comm_->memPermanent);
         hostMallocHook_.reset();
         ncclGdrCopy = savedGdrCopy_;
+        g_rmaCuMemHostEnable = 0;
         ResetRmaFakes();
         ResetHipFakes();
         ResetNcclFakes();
@@ -415,6 +456,8 @@ protected:
         // The registration log now refers to freed pointers.
         rmaNet_.regs.clear();
     }
+
+    std::set<std::string> ExpectHostAllocsRelaxCaptureMode();
 
     // Preamble shared by the two tests that sweep both GDR arms in a loop:
     // select the arm, tear the previous pass's context down (a no-op on the
@@ -539,14 +582,15 @@ TEST_F(RmaProxyAllocGraphTest, FlushBufferStaysCudaOnBothGdrArms) {
 }
 
 // allocMemCPUAccessible / freeMemCPUAccessible's host arm runs while a graph
-// capture may be active. Each hipHostMalloc and hipHostFree is bracketed by a
-// switch to relaxed capture mode and a restore of the mode the thread held on
-// entry. The thread starts in thread-local mode so a second request for
-// relaxed cannot be mistaken for that restore.
-TEST_F(RmaProxyAllocGraphTest, GdrCopyOff_RelaxesCaptureModeAroundHostAllocAndFree) {
-    ncclGdrCopy = NULL;
+// capture may be active. Each host alloc and free (hipHostMalloc/hipHostFree,
+// or host cuMem while it is on) is bracketed by a switch to relaxed capture
+// mode and a restore of the mode the thread held on entry. The thread starts in
+// thread-local mode so a second request for relaxed cannot be mistaken for
+// that restore. Returns the host calls seen.
+std::set<std::string> RmaProxyAllocGraphTest::ExpectHostAllocsRelaxCaptureMode() {
     hipStreamCaptureMode threadMode = hipStreamCaptureModeThreadLocal;
     std::vector<std::string> trace;
+    g_rmaAllocTrace = &trace;
 
     ScopedHook<hipError_t(hipStreamCaptureMode*)> exchange(
         g_hipThreadExchangeStreamCaptureMode, [&](hipStreamCaptureMode* mode) {
@@ -574,26 +618,40 @@ TEST_F(RmaProxyAllocGraphTest, GdrCopyOff_RelaxesCaptureModeAroundHostAllocAndFr
         return hipSuccess;
     });
 
-    ASSERT_EQ(ncclSuccess, CreateCtx());
+    EXPECT_EQ(ncclSuccess, CreateCtx());
     DestroyCtx();
+    g_rmaAllocTrace = nullptr;
 
     const std::string relaxed = "exchange:" + std::to_string(static_cast<int>(hipStreamCaptureModeRelaxed));
     const std::string restored = "exchange:" + std::to_string(static_cast<int>(hipStreamCaptureModeThreadLocal));
-    ASSERT_FALSE(trace.empty());
-    ASSERT_EQ(0u, trace.size() % 3) << "a host alloc or free was not bracketed by two exchanges";
-    bool sawMalloc = false;
-    bool sawFree = false;
-    for (size_t i = 0; i < trace.size(); i += 3) {
+    const std::set<std::string> hostCalls = {"hostMalloc", "hostFree", "cuMemHostAlloc", "cuMemHostFree"};
+    std::set<std::string> seen;
+    EXPECT_FALSE(trace.empty());
+    EXPECT_EQ(0u, trace.size() % 3) << "a host alloc or free was not bracketed by two exchanges";
+    for (size_t i = 0; i + 2 < trace.size(); i += 3) {
         EXPECT_EQ(relaxed, trace[i]) << i;
-        EXPECT_TRUE(trace[i + 1] == "hostMalloc" || trace[i + 1] == "hostFree") << trace[i + 1];
+        EXPECT_EQ(1u, hostCalls.count(trace[i + 1])) << trace[i + 1];
         EXPECT_EQ(restored, trace[i + 2]) << i;
-        sawMalloc = sawMalloc || trace[i + 1] == "hostMalloc";
-        sawFree = sawFree || trace[i + 1] == "hostFree";
+        seen.insert(trace[i + 1]);
     }
-    EXPECT_TRUE(sawMalloc);
-    EXPECT_TRUE(sawFree);
     // The last restore put the thread back where the test started.
     EXPECT_EQ(hipStreamCaptureModeThreadLocal, threadMode);
+    return seen;
+}
+
+TEST_F(RmaProxyAllocGraphTest, GdrCopyOff_RelaxesCaptureModeAroundHostAllocAndFree) {
+    ncclGdrCopy = NULL;
+    EXPECT_EQ((std::set<std::string>{"hostMalloc", "hostFree"}), ExpectHostAllocsRelaxCaptureMode());
+}
+
+// Persistent RMA descriptors allocate host cuMem under capture too, so its alloc and free are bracketed the same way.
+TEST_F(RmaProxyAllocGraphTest, HostCuMem_RelaxesCaptureModeAroundHostCuMemAllocAndFree) {
+    ncclGdrCopy = NULL;
+    g_rmaCuMemHostEnable = 1;
+    std::set<std::string> seen = ExpectHostAllocsRelaxCaptureMode();
+    EXPECT_EQ(1u, seen.count("cuMemHostAlloc"));
+    EXPECT_EQ(1u, seen.count("cuMemHostFree"));
+    EXPECT_TRUE(g_rmaCuMemHostPtrs.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -631,6 +689,180 @@ TEST(RmaProxyStripDmaBufTest, DefaultStripsOnlyWhereTheNicTakesGpuVas) {
             EXPECT_EQ(NCCL_PTR_HOST | cuda, props.ptrSupport & ~NCCL_PTR_DMABUF);
         }
     }
+}
+
+#if NCCL_CUMEM_HOST_GATE && NCCL_CUMEM_DMABUF_EXPORT_GATE
+// ---------------------------------------------------------------------------
+// Host cuMem has no pages ibv_reg_mr can pin, so a host registration of it goes through its DMA-BUF fd.
+// Host memory that is not a cuMem allocation keeps the plain registration.
+// ---------------------------------------------------------------------------
+TEST_F(RmaProxyAllocGraphTest, HostCuMemRegistersThroughItsDmaBuf_OtherHostMemoryStaysPlain_FailedExportFails) {
+    ScopedHook<int64_t(const char*, int64_t)> dmaBufOn(g_loadParam, ParamOverride({{"DMABUF_ENABLE", 1}}));
+    g_rmaCuMemHostEnable = 1;
+    char cuMemBuf[64] = {};
+    char otherBuf[64] = {};
+    ScopedHook<hipError_t(hipMemGenericAllocationHandle_t*, void*)> retain(
+        g_hipMemRetainAllocationHandle, [&](hipMemGenericAllocationHandle_t* handle, void* addr) {
+            if (addr != cuMemBuf) return hipErrorInvalidValue;
+            *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x77);
+            return hipSuccess;
+        });
+    ScopedHook<hipError_t(hipMemGenericAllocationHandle_t)> release(
+        g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
+    std::vector<int> fds;
+    hipError_t exportResult = hipSuccess;
+    ScopedHook<hipError_t(void*, hipDeviceptr_t, size_t, hipMemRangeHandleType, unsigned long long)> exporter(
+        g_hipMemGetHandleForAddressRange,
+        [&](void* handle, hipDeviceptr_t, size_t, hipMemRangeHandleType, unsigned long long) {
+            if (exportResult != hipSuccess) return exportResult;
+            int fd = open("/dev/null", O_RDONLY);
+            fds.push_back(fd);
+            *static_cast<int*>(handle) = fd;
+            return hipSuccess;
+        });
+    void* mh = nullptr;
+    ASSERT_EQ(ncclSuccess, ncclRmaProxyRegMrSym(&rma_, &rmaNet_.collH, props_, cuMemBuf, sizeof(cuMemBuf),
+                                                NCCL_PTR_HOST, NCCL_NET_MR_FLAG_FORCE_SO, &mh));
+    ASSERT_EQ(1u, rmaNet_.regs.size());
+    ASSERT_EQ(1u, fds.size());
+    EXPECT_TRUE(rmaNet_.regs[0].dmaBuf);
+    EXPECT_EQ(fds[0], rmaNet_.regs[0].fd);
+    EXPECT_EQ(NCCL_PTR_HOST, rmaNet_.regs[0].type);
+    EXPECT_EQ((uint64_t)NCCL_NET_MR_FLAG_FORCE_SO, rmaNet_.regs[0].mrFlags);
+    EXPECT_EQ(-1, fcntl(fds[0], F_GETFD)) << "the exported fd was left open";
+
+    ASSERT_EQ(ncclSuccess, ncclRmaProxyRegMrSym(&rma_, &rmaNet_.collH, props_, otherBuf, sizeof(otherBuf),
+                                                NCCL_PTR_HOST, 0, &mh));
+    ASSERT_EQ(2u, rmaNet_.regs.size());
+    EXPECT_FALSE(rmaNet_.regs[1].dmaBuf);
+
+    // ibv_reg_mr can't pin host cuMem, so a failed export fails the registration instead of falling back.
+    exportResult = hipErrorNotSupported;
+    EXPECT_EQ(ncclSystemError, ncclRmaProxyRegMrSym(&rma_, &rmaNet_.collH, props_, cuMemBuf, sizeof(cuMemBuf),
+                                                    NCCL_PTR_HOST, 0, &mh));
+    EXPECT_EQ(2u, rmaNet_.regs.size());
+    EXPECT_EQ(1u, fds.size());
+}
+
+// Host cuMem on, DMA-BUF on and exportable; the GPU buffers' ROCr export fails, so they register plain and only the
+// host cuMem path is under test.
+class RmaProxyHostCuMemDmaBufTest : public RmaProxyAllocGraphTest {
+protected:
+    using RetainFn = hipError_t(hipMemGenericAllocationHandle_t*, void*);
+    using ExportFn = hipError_t(void*, hipDeviceptr_t, size_t, hipMemRangeHandleType, unsigned long long);
+    std::unique_ptr<ScopedHook<int64_t(const char*, int64_t)>> dmaBufOn_;
+    std::unique_ptr<ScopedHook<RetainFn>> retain_;
+    std::unique_ptr<ScopedHook<hipError_t(hipMemGenericAllocationHandle_t)>> release_;
+    std::unique_ptr<ScopedHook<ExportFn>> export_;
+    std::vector<int> fds_;
+
+    void SetUp() override {
+        RmaProxyAllocGraphTest::SetUp();
+        dmaBufOn_ = std::make_unique<ScopedHook<int64_t(const char*, int64_t)>>(
+            g_loadParam, ParamOverride({{"DMABUF_ENABLE", 1}}));
+        retain_ = std::make_unique<ScopedHook<RetainFn>>(
+            g_hipMemRetainAllocationHandle, [](hipMemGenericAllocationHandle_t* handle, void* addr) {
+                if (g_rmaCuMemHostPtrs.count(addr) == 0) return hipErrorInvalidValue;
+                *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x77);
+                return hipSuccess;
+            });
+        release_ = std::make_unique<ScopedHook<hipError_t(hipMemGenericAllocationHandle_t)>>(
+            g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
+        export_ = std::make_unique<ScopedHook<ExportFn>>(
+            g_hipMemGetHandleForAddressRange, [this](void* handle, hipDeviceptr_t, size_t, hipMemRangeHandleType,
+                                                     unsigned long long) {
+                fds_.push_back(open("/dev/null", O_RDONLY));
+                *static_cast<int*>(handle) = fds_.back();
+                return hipSuccess;
+            });
+        pfn_hsa_amd_portable_export_dmabuf = FailExportDmaBuf;
+        g_rmaCuMemHostEnable = 1;
+        ncclGdrCopy = NULL;
+    }
+    void TearDown() override {
+        pfn_hsa_amd_portable_export_dmabuf = nullptr;
+        export_.reset();
+        release_.reset();
+        retain_.reset();
+        dmaBufOn_.reset();
+        RmaProxyAllocGraphTest::TearDown();
+    }
+};
+
+// Graph signals on host cuMem register through DMA-BUF even where NCCL_RMA_USE_DMABUF=0 strips it for a NIC that
+// takes GPU VAs: that strip applies only to GDRCopy memory.
+TEST_F(RmaProxyHostCuMemDmaBufTest, HostCuMemGraphSignalsKeepDmaBufWhereGpuMemoryStripsIt) {
+    ASSERT_NE(0, props_.ptrSupport & NCCL_PTR_CUDA) << "premise: the NIC takes GPU VAs, so the strip would apply";
+    ASSERT_EQ(ncclSuccess, CreateCtx());
+    ASSERT_EQ(1u, g_rmaCuMemHostPtrs.count(ctx_->cpuAccessSignals)) << "graph signals did not take host cuMem";
+    const Registration* reg = CpuAccessSignalsReg();
+    ASSERT_NE(nullptr, reg);
+    EXPECT_EQ(NCCL_PTR_HOST, reg->type);
+    EXPECT_TRUE(reg->dmaBuf) << "host cuMem graph signals fell back to ibv_reg_mr";
+    EXPECT_EQ(-1, fcntl(reg->fd, F_GETFD)) << "the exported fd was left open";
+    DestroyCtx();
+    EXPECT_TRUE(g_rmaCuMemHostPtrs.empty());
+}
+
+// A NIC that refuses the DMA-BUF registration doesn't fail the context: the graph signals move to hipHostMalloc
+// and register through ibv_reg_mr.
+TEST_F(RmaProxyHostCuMemDmaBufTest, RefusedDmaBufMovesGraphSignalsToHipHostMalloc) {
+    rmaNet_.rejectDmaBuf = 1;
+    ASSERT_EQ(ncclSuccess, CreateCtx());
+    EXPECT_EQ(0, rmaNet_.rejectDmaBuf) << "premise: the signals tried DMA-BUF first";
+    ASSERT_EQ(1u, fds_.size());
+    EXPECT_EQ(-1, fcntl(fds_[0], F_GETFD)) << "the refused fd was left open";
+    EXPECT_EQ(1u, g_rmaCuMemHostPtrs.count(ctx_->opSeqs));
+    EXPECT_EQ(0u, g_rmaCuMemHostPtrs.count(ctx_->cpuAccessSignals)) << "the refused host cuMem was not freed";
+    EXPECT_EQ(1u, hostAddrs_.count(ctx_->cpuAccessSignals)) << "graph signals did not move to hipHostMalloc";
+    EXPECT_EQ(ctx_->cpuAccessSignals, ctx_->cpuAccessSignalsDev);
+    const Registration* reg = CpuAccessSignalsReg();
+    ASSERT_NE(nullptr, reg);
+    EXPECT_EQ(NCCL_PTR_HOST, reg->type);
+    EXPECT_FALSE(reg->dmaBuf);
+    DestroyCtx();
+    EXPECT_TRUE(g_rmaCuMemHostPtrs.empty()) << "a host cuMem buffer was freed through the wrong call or leaked";
+}
+#endif
+
+// Without DMA-BUF the NIC can't register host cuMem, so the graph signals it registers stay on hipHostMalloc and
+// ibv_reg_mr while the buffers only the GPU and proxy share keep host cuMem. Runs in gate-off builds too.
+TEST_F(RmaProxyAllocGraphTest, HostCuMemWithoutDmaBuf_GraphSignalsStayOnHipHostMalloc) {
+    g_rmaCuMemHostEnable = 1;
+    ncclGdrCopy = NULL;
+
+    ASSERT_EQ(ncclSuccess, CreateCtx());
+    EXPECT_EQ(1u, g_rmaCuMemHostPtrs.count(ctx_->opSeqs));
+    EXPECT_EQ(0u, g_rmaCuMemHostPtrs.count(ctx_->cpuAccessSignals));
+    EXPECT_EQ(1u, hostAddrs_.count(ctx_->cpuAccessSignals)) << "graph signals did not come from hipHostMalloc";
+    const Registration* reg = CpuAccessSignalsReg();
+    ASSERT_NE(nullptr, reg);
+    EXPECT_EQ(NCCL_PTR_HOST, reg->type);
+    EXPECT_FALSE(reg->dmaBuf);
+    DestroyCtx();
+    EXPECT_TRUE(g_rmaCuMemHostPtrs.empty()) << "a host cuMem buffer was freed through the wrong call or leaked";
+}
+
+// GDRCopy graph signals are GPU memory even while host cuMem is on, so they are freed through GDRCopy, never
+// through hipHostFree.
+TEST_F(RmaProxyAllocGraphTest, GdrCopyWithHostCuMem_GraphSignalsFreeThroughGdrCopy) {
+    ncclGdrCopy = kGdrEnabled;
+    g_rmaCuMemHostEnable = 1;
+    std::vector<void*> hostFrees;
+    ScopedHook<hipError_t(void*)> freeTrace(g_hipHostFree, [this, &hostFrees](void* ptr) {
+        hostFrees.push_back(ptr);
+        if (hostAddrs_.erase(ptr) == 0) return hipErrorInvalidValue;
+        std::free(ptr);
+        return hipSuccess;
+    });
+
+    ASSERT_EQ(ncclSuccess, CreateCtx());
+    ASSERT_NE(nullptr, ctx_->cpuAccessSignalsGdrHandle) << "premise: the graph signals took GDRCopy";
+    void* signals = ctx_->cpuAccessSignals;
+    DestroyCtx();
+    EXPECT_EQ(hostFrees.end(), std::find(hostFrees.begin(), hostFrees.end(), signals))
+        << "GDRCopy graph signals were freed through hipHostFree";
+    EXPECT_TRUE(g_rmaCuMemHostPtrs.empty());
 }
 
 // ---------------------------------------------------------------------------

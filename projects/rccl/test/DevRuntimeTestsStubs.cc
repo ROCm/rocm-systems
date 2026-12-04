@@ -400,9 +400,9 @@ HIP_FAKE hipError_t hipMemGetAllocationPropertiesFromHandle(hipMemAllocationProp
     const char* loc = std::getenv("RCCL_TEST_VMM_LOCATION");
     if (loc != nullptr && std::strcmp(loc, "host") == 0) {
 #if !defined(__HIP_PLATFORM_AMD__) || NCCL_CUMEM_HOST_GATE
-      prop->location.type = hipMemLocationTypeHost;
+      prop->location.type = hipMemLocationTypeHostNuma;
 #else
-      prop->location.type = static_cast<hipMemLocationType>(2);
+      prop->location.type = static_cast<hipMemLocationType>(3);
 #endif
     }
   }
