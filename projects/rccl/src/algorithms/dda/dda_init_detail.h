@@ -18,6 +18,7 @@
 #include <new>
 
 #define DDA_IPC_MAXBLOCKS 24
+#define DDA_IPC_AR_MAXBLOCKS 48
 #define DDA_IPC_BUFFER_SIZE 268435456
 
 #define DDA_FABRIC_MAXBLOCKS 256
@@ -91,6 +92,15 @@ struct DdaFabricBarrierState {
 inline int ddaMaxNBlocksForScratch() {
   unsigned maxBlocks = DDA_IPC_MAXBLOCKS;
   return static_cast<int>(maxBlocks);
+}
+
+inline int ddaAllReduceIpcMaxNBlocks() { return DDA_IPC_AR_MAXBLOCKS; }
+
+// The IPC barrier is shared by every IPC collective, so it must cover the widest grid any of them launches.
+inline int ddaIpcBarrierNBlocks() {
+  const int ar = ddaAllReduceIpcMaxNBlocks();
+  const int other = ddaMaxNBlocksForScratch();
+  return ar > other ? ar : other;
 }
 
 struct DdaFabricMaxBlocksOverride {

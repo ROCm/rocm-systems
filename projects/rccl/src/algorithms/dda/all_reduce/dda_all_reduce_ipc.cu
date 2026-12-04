@@ -32,16 +32,22 @@ RCCL_PARAM(DdaArTreeKernelCopyMaxBytes, "DDA_AR_TREE_KERNEL_COPY_MAX_BYTES", kDd
 namespace {
 
 using nccl_dda_detail::DdaIpcBarrierState;
-using nccl_dda_detail::ddaMaxNBlocksForScratch;
+using nccl_dda_detail::ddaAllReduceIpcMaxNBlocks;
 using nccl_dda_detail::kDdaNranks;
 
 /** Flat below this size; tree above (see ddaAllReduceFlatIpc / ddaAllReduceTreeIpc). */
 constexpr size_t kDdaFlatTreeThresholdBytes = 1ULL << 18;
 
-// Single source of the launch geometry: grid/block for `count` elements of
-// `typeSize` bytes, capped by the scratch-derived block count.
+static inline bool ddaAllReduceIpcUsesTree(size_t count, int typeSize) {
+  return count * typeSize > kDdaFlatTreeThresholdBytes && count % static_cast<size_t>(kDdaNranks) == 0;
+}
+
+// Single source of the launch geometry: grid/block for `count` elements of `typeSize` bytes.
+// The tree kernel strides only this rank's count/kDdaNranks slice, so its grid is sized on the slice;
+// a full-count grid leaves blocks idle that still pay for every barrier.
 static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(size_t count, int typeSize) {
-  return dda::common::getGridAndBlockDims(count, typeSize, ddaMaxNBlocksForScratch());
+  const size_t gridCount = ddaAllReduceIpcUsesTree(count, typeSize) ? count / kDdaNranks : count;
+  return dda::common::getGridAndBlockDims(gridCount, typeSize, ddaAllReduceIpcMaxNBlocks());
 }
 
 // Largest tree message the kernel copies in: the env var unless unset (other negatives are 0), else the arch table.
@@ -69,7 +75,7 @@ static ncclResult_t ncclAllReduceDdaIpcTyped(const void* sendbuff, void* recvbuf
   const size_t sizeBytes = count * sizeof(T);
   const unsigned threads = 512;
   const bool wantTree = sizeBytes > kDdaFlatTreeThresholdBytes;
-  const bool treeOk = wantTree && (count % static_cast<size_t>(kDdaNranks) == 0);
+  const bool treeOk = ddaAllReduceIpcUsesTree(count, sizeof(T));
 
   if (wantTree && !treeOk) {
     INFO(NCCL_ALL, "DDA IPC: size %zu B > 256KB but count %zu not divisible by %d; using flat kernel", sizeBytes, count,
