@@ -209,7 +209,8 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
     cache_ptr = compute_process_cache_map[gpu_id_].get();
   }
   // Held through the refresh, so a call that waits here while another call
-  // refreshes this GPU's list gets that list instead of reading it again.
+  // refreshes this GPU's list gets that list, if the refresh succeeds, instead
+  // of reading it again.
   std::lock_guard<std::mutex> lock(cache_ptr->mtx);
   if (cache_ptr->is_valid &&
       std::chrono::steady_clock::now() - cache_ptr->updated <= kComputeProcessCacheDuration) {

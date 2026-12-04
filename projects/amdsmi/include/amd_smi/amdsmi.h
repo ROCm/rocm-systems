@@ -7202,7 +7202,7 @@ amdsmi_status_t amdsmi_get_gpu_compute_process_info_by_pid(uint32_t pid,
  *
  *  @platform{gpu_bm_linux}
  *
- *  @details Given a process id @p pid, a non-NULL pointer to an array of
+ *  @details Given a process id @p pid, a pointer to an array of
  *  uint32_t's @p dv_indices of length *@p num_devices, this function will
  *  write up to *@p num_devices device indices to the memory pointed to by
  *  @p dv_indices. If @p dv_indices is not NULL, @p num_devices will be
@@ -8841,7 +8841,8 @@ amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle processor_ha
  *        replaces gtt_mem when larger instead. mem is the sum of the three. VRAM that amdgpu
  *        has moved to GTT for a while (evicted) can count in both. If the caller may not
  *        read the process's fdinfo (such as another user's, when the caller lacks
- *        CAP_SYS_PTRACE), only KFD's count is known: the other sizes are 0. On a GPU split
+ *        CAP_SYS_PTRACE), only KFD's count is known: the other sizes and engine_usage are
+ *        0. On a GPU split
  *        into partitions, DRM fdinfo names only the GPU's PCI device. Where amd-smi shows the
  *        partitions with their ID in the PCI function, only the first partition's list matches
  *        it and covers every partition's fdinfo sizes and engine_usage, while the others hold
@@ -8874,7 +8875,9 @@ amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle processor_ha
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
  *                            | ::AMDSMI_STATUS_OUT_OF_RESOURCES, filled list buffer with data, but
  * number of actual running processes is larger than the size provided,
- *                            | ::AMDSMI_STATUS_INVAL if max_processes is NULL,
+ *                            | ::AMDSMI_STATUS_INVAL if max_processes is NULL, or if list is
+ *                              NULL while *max_processes is not 0 and the GPU has processes
+ *                              (*max_processes is then unchanged),
  *                            | ::AMDSMI_STATUS_RETRY if processes kept starting while the
  * list was read; call again. When the GPU's processes cannot be listed, the error from that
  * listing is returned, which can be any status (including ::AMDSMI_STATUS_INVAL), and the list is

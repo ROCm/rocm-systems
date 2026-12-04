@@ -1,7 +1,8 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Listing of KFD processes, defined in amd_smi_utils.cc. Kept out of the
+// Listing of KFD processes, defined in amd_smi_utils.cc, and its test hook,
+// defined in amd_smi_gpu_device.cc. Kept out of the
 // installed amd_smi_utils.h because it needs the rocm_smi headers, which are
 // not installed; this header is not installed either.
 

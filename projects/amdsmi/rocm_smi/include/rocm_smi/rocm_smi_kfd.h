@@ -120,7 +120,8 @@ int KfdVramIsInGtt(uint32_t dv_ind, bool* is_in_gtt);
 const char* KFDProcPathRoot();
 
 // Test-only hook to point KFDProcPathRoot() at a mock tree, whose directories
-// are named by this process's PIDs; nullptr restores the real one.
+// are named by this process's PIDs; nullptr restores the real one. `path` is
+// not copied: it and the tree must outlive the hook.
 AMDSMI_TEST_HOOK void SetKFDProcPathRootForTesting(const char* path);
 
 // Test-only hook to read processes from a mock /proc tree (its devices file,

@@ -228,13 +228,13 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Concurrent process-list calls could crash or leave processes out, and a process that uses several GPUs could show another GPU's memory and engine usage.
 
 - **Fixed GPU process lists coming back empty or incomplete while processes start or exit**.  
-  - `amd-smi process` and the process-list APIs now report an error for a GPU whose processes cannot be read instead of a short list (or, in Python, entries with PID 0), and list a running process whose statistics cannot be read with N/A values.
+  - `amd-smi process`, `amd-smi monitor -q` and `amdsmi_get_gpu_process_list()` now report an error for a GPU whose processes cannot be read instead of an empty or short list, and list a running process whose statistics cannot be read with them not available (N/A in `amd-smi`).
 
 - **Fixed per-process memory and engine usage in `amd-smi process` and the process APIs**.  
-  - VRAM, GTT and CPU memory no longer read 2.3% low or count an allocation twice, engine usage covers every open of the GPU, and `MEM_USAGE` is always the sum of the three memories; VRAM (GTT on an APU) now includes compute allocations the process has not mapped.
+  - VRAM, GTT and CPU memory no longer read 2.3% low or count an allocation twice, engine usage covers every open of the GPU, VRAM (GTT on an APU) is the larger of the driver's two counts for the process, and `MEM_USAGE` is the sum of the three memories.
 
 - **Fixed the Python and Rust process APIs failing or returning invalid entries**.  
-  - Counting a process's GPUs with a NULL list in `amdsmi_get_gpu_compute_process_gpus()` no longer fails, and the Rust process lists no longer end with undefined entries when processes start or exit.
+  - Counting a process's GPUs with a NULL list in `amdsmi_get_gpu_compute_process_gpus()` no longer fails, the Python `amdsmi_get_gpu_compute_process_info()` no longer ends with entries of PID 0, and the Rust process lists no longer end with undefined entries when processes start or exit.
 
 - **Fixed process information in containers showing host PIDs or other processes' data**.  
   - In a container with its own PID namespace, `amd-smi process` and the process APIs now show only the container's processes, by their container PIDs (other users' only with `CAP_SYS_PTRACE`); driver statistics such as CU occupancy are N/A unless the container uses `--pid=host`.

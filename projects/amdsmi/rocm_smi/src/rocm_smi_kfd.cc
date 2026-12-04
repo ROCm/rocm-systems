@@ -1072,8 +1072,9 @@ int GetKfdGpuIdsForPid(long pid, std::unordered_set<uint64_t>* out) {
   out->clear();
 
   // In a PID namespace, KFD's directory named pid is not this process's (see
-  // IsKfdPidNamespaced()). KFD has files for each GPU that a process binds, so
-  // report each GPU whose render node it holds open.
+  // IsKfdPidNamespaced()). KFD's files name each GPU a process binds, which the
+  // ROCm runtime does for every GPU it can see, opening its render node: report
+  // each GPU whose render node the process holds open.
   if (IsKfdPidNamespaced()) {
     LocalGpuUse use;
     const int err = ReadLocalGpuUse(static_cast<uint32_t>(pid), LocalGpuRead::kHeld, &use);
