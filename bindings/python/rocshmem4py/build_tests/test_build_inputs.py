@@ -1,18 +1,22 @@
-"""GPU-free tests for the packaging inputs in setup.py and CMakeLists.txt.
+"""GPU-free tests for the binding build contract in setup.py and CMakeLists.txt.
 
 Outside tests/ because tests/conftest.py initializes rocSHMEM. The wheel test
-needs nanobind, cmake, readelf, patchelf and a rocSHMEM install that setup.py
+needs nanobind, cmake, readelf, nm and a rocSHMEM install that setup.py
 would find; it is skipped without them, or fails if
 ROCSHMEM4PY_REQUIRE_WHEEL_BUILD_TESTS=1.
 
 Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
 """
 
+import importlib.util
 import os
 import re
 import shutil
 import subprocess
 import sys
+import sysconfig
+from types import SimpleNamespace
+from unittest.mock import Mock
 import zipfile
 from pathlib import Path
 
@@ -26,11 +30,10 @@ except ImportError:  # setuptools < 71
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 INPUTS = (
     "ROCSHMEM4PY_VERSION_SUFFIX",
-    "ROCSHMEM4PY_EXTRA_INSTALL_REQUIREMENTS",
-    "ROCSHMEM4PY_INSTALL_RPATH",
+    "ROCM_SDK_VERSION",
 )
-REQUIREMENT = "rocm-sdk-core==10.1.0.dev0+0123abcdef"
-RPATH = "$ORIGIN/_rocm_sdk_core/lib:$ORIGIN/_rocm_sdk_core/lib/llvm/lib"
+SDK_VERSION = "10.1.0.dev0+0123abcdef"
+REQUIREMENT = f"rocm[libraries]=={SDK_VERSION}"
 BASE_VERSION = re.search(
     r'BASE_VERSION = "([^"]+)"', (PROJECT_DIR / "setup.py").read_text()
 ).group(1)
@@ -106,14 +109,66 @@ def test_version_suffix(tmp_path, suffix, version):
     assert _headers(metadata, "Version") == [version]
 
 
-def test_extra_install_requirements(tmp_path):
-    proc, metadata = _metadata(
-        tmp_path, ROCSHMEM4PY_EXTRA_INSTALL_REQUIREMENTS=f"{REQUIREMENT}|packaging>=20"
-    )
+def test_sdk_version_adds_runtime_requirement(tmp_path):
+    proc, metadata = _metadata(tmp_path, ROCM_SDK_VERSION=SDK_VERSION)
     assert proc.returncode == 0, proc.stderr
     requires = _requires(metadata)
-    assert REQUIREMENT in requires and "packaging>=20" in requires
+    assert REQUIREMENT in requires
     assert any("extra ==" in req for req in requires)
+
+
+def test_sdk_version_is_canonicalized(tmp_path):
+    proc, metadata = _metadata(tmp_path, ROCM_SDK_VERSION="10.1.0-dev0+ABCDEF")
+    assert proc.returncode == 0, proc.stderr
+    assert "rocm[libraries]==10.1.0.dev0+abcdef" in _requires(metadata)
+
+
+def test_system_build_has_no_sdk_requirement(tmp_path):
+    proc, metadata = _metadata(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert all(not req.startswith("rocm[") for req in _requires(metadata))
+
+
+def _build_python(tmp_path, **inputs):
+    src = _copy_project(tmp_path)
+    out = tmp_path / "build-lib"
+    proc = subprocess.run(
+        [sys.executable, "setup.py", "build_py", "--build-lib", str(out)],
+        cwd=src,
+        env=_env(**inputs),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc, out / "rocshmem4py" / "_rocm_init.py"
+
+
+def test_sdk_build_generates_working_init_hook(tmp_path, monkeypatch):
+    proc, hook = _build_python(tmp_path, ROCM_SDK_VERSION=SDK_VERSION)
+    assert proc.returncode == 0, proc.stderr
+    assert hook.is_file()
+
+    initialize_process = Mock()
+    monkeypatch.setitem(
+        sys.modules,
+        "rocm_sdk",
+        SimpleNamespace(initialize_process=initialize_process),
+    )
+    spec = importlib.util.spec_from_file_location("generated_rocm_init", hook)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.initialize()
+    initialize_process.assert_called_once_with(
+        preload_shortnames=["amdhip64"],
+        check_version=SDK_VERSION,
+        fail_on_version_mismatch=True,
+    )
+
+
+def test_system_build_does_not_generate_init_hook(tmp_path):
+    proc, hook = _build_python(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert not hook.exists()
 
 
 @pytest.mark.parametrize(
@@ -121,7 +176,7 @@ def test_extra_install_requirements(tmp_path):
     [
         ("ROCSHMEM4PY_VERSION_SUFFIX", "rocm7.10.0"),
         ("ROCSHMEM4PY_VERSION_SUFFIX", "+rocm!7"),
-        ("ROCSHMEM4PY_EXTRA_INSTALL_REQUIREMENTS", "not a requirement!!"),
+        ("ROCM_SDK_VERSION", "not a version!!"),
     ],
 )
 def test_malformed_input_fails(tmp_path, var, value):
@@ -166,7 +221,7 @@ def _wheel_build_problem():
     except ImportError:
         return "nanobind is not installed"
     missing = [
-        tool for tool in ("cmake", "readelf", "patchelf") if shutil.which(tool) is None
+        tool for tool in ("cmake", "readelf", "nm") if shutil.which(tool) is None
     ]
     return f"{', '.join(missing)} not on PATH" if missing else _find_rocshmem()[2]
 
@@ -196,16 +251,30 @@ def _build_wheel(src, out, **inputs):
         zf.extractall(out / "x")
     (metadata,) = (out / "x").glob("*.dist-info/METADATA")
     (extension,) = (out / "x").glob("_rocshmem4py*.so")
+    hook = out / "x" / "rocshmem4py" / "_rocm_init.py"
     dynamic = subprocess.run(
         ["readelf", "-dW", str(extension)], capture_output=True, text=True, check=True
     ).stdout
     paths = dict(
         re.findall(r"\((RPATH|RUNPATH)\)\s+Library \w+: \[([^\]]*)\]", dynamic)
     )
-    return wheel.name, metadata.read_text(), paths
+    symbols = subprocess.run(
+        ["nm", "-D", "--defined-only", str(extension)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return (
+        wheel.name,
+        metadata.read_text(),
+        paths,
+        extension.name,
+        symbols,
+        hook.read_text() if hook.is_file() else None,
+    )
 
 
-def test_wheel_inputs_then_rebuild_without_them(tmp_path):
+def test_sdk_wheel_then_system_wheel(tmp_path):
     problem = _wheel_build_problem()
     if problem:
         if os.environ.get("ROCSHMEM4PY_REQUIRE_WHEEL_BUILD_TESTS") == "1":
@@ -213,20 +282,39 @@ def test_wheel_inputs_then_rebuild_without_them(tmp_path):
         pytest.skip(problem)
     src = _copy_project(tmp_path)
 
-    name, metadata, paths = _build_wheel(
+    name, metadata, paths, extension, symbols, hook = _build_wheel(
         src,
         tmp_path / "with",
         ROCSHMEM4PY_VERSION_SUFFIX="+rocm7.10.0",
-        ROCSHMEM4PY_EXTRA_INSTALL_REQUIREMENTS=REQUIREMENT,
-        ROCSHMEM4PY_INSTALL_RPATH=RPATH,
+        ROCM_SDK_VERSION=SDK_VERSION,
     )
     assert name.startswith(f"rocshmem4py-{BASE_VERSION}+rocm7.10.0-")
     assert REQUIREMENT in _requires(metadata)
-    # Exactly the requested entries: no build-host ROCm path in a packaged wheel.
-    assert paths == {"RPATH": RPATH}
+    assert hook and f"check_version={SDK_VERSION!r}" in hook
+    assert paths and all(
+        entry.startswith("$ORIGIN")
+        for value in paths.values()
+        for entry in value.split(":")
+    )
+    assert not re.search(r"\b[TDBR]\s+rocshmem_", symbols)
+
+    stable_abi = (
+        sys.implementation.name == "cpython"
+        and sys.version_info >= (3, 12)
+        and not sysconfig.get_config_var("Py_GIL_DISABLED")
+    )
+    if stable_abi:
+        assert "-cp312-abi3-" in name
+        assert extension == "_rocshmem4py.abi3.so"
+    else:
+        tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+        assert f"-{tag}-{tag}-" in name
+        assert ".abi3." not in extension
 
     # Same build tree, as repeated `pip wheel .` runs reuse: no input may stick.
-    name, metadata, paths = _build_wheel(src, tmp_path / "without")
+    name, metadata, paths, _, _, hook = _build_wheel(src, tmp_path / "without")
     assert name.startswith(f"rocshmem4py-{BASE_VERSION}+rocshmem")
     assert all("extra ==" in req for req in _requires(metadata))
-    assert list(paths) == ["RUNPATH"] and "$ORIGIN" not in paths["RUNPATH"]
+    assert all(not req.startswith("rocm[") for req in _requires(metadata))
+    assert paths and all("$ORIGIN" in value for value in paths.values())
+    assert hook is None

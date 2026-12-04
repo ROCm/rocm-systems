@@ -21,6 +21,15 @@ from importlib.metadata import version as _dist_version, PackageNotFoundError
 from typing import Sequence, Optional, Any
 
 try:
+    from . import _rocm_init
+except ModuleNotFoundError:
+    # Source builds against a system ROCm do not generate this hook.
+    pass
+else:
+    _rocm_init.initialize()
+    del _rocm_init
+
+try:
     # Single source of truth for the package version: the installed
     # distribution metadata (rocshmem4py-<ver>[+rocshmem<lib-ver>]), which
     # setup.py derives from pyproject.toml plus the linked rocSHMEM version
@@ -186,7 +195,7 @@ from _rocshmem4py import rocshmem_team_translate_pe  # noqa: E402
 # The binding layer generates host AMO bindings via macros.  Hand-listing
 # them in the import block is fragile — instead, walk the extension module
 # and re-export every name matching the AMO naming convention.  These are
-# runtime-backed host APIs; IPC no-MPI support for host AMOs needs to be 
+# runtime-backed host APIs; IPC no-MPI support for host AMOs needs to be
 # added to the rocSHMEM runtime.
 
 _AMO_TYPE_PREFIXES = (
@@ -535,7 +544,7 @@ def init_with_torch(group: Optional[Any] = None,
 
     For the launcher x backend matrix and the structural reason RO requires
     ``mpirun``, see the project README:
-    https://github.com/ROCm/rocm-systems/blob/develop/python/rocshmem/README.md#troubleshooting
+    https://github.com/ROCm/rocm-systems/blob/develop/bindings/python/rocshmem4py/README.md#troubleshooting
     """
     try:
         import torch

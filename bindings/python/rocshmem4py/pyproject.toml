@@ -1,12 +1,9 @@
 [build-system]
-# Keep in sync with TheRock's authoritative build recipe:
-#   https://github.com/ROCm/TheRock/blob/main/comm-libs/CMakeLists.txt
-#   https://github.com/ROCm/TheRock/blob/main/comm-libs/artifact-rocshmem.toml
 requires = [
     # >=61 is required to read the PEP 621 [project] table (incl. name) and the
-    # dynamic version from setup.py; older setuptools silently produces an
-    # "UNKNOWN" distribution name. 61.2 is the first to accept the dynamic
-    # dependencies from setup.py.
+    # dynamic version and SDK dependency from setup.py; older setuptools
+    # silently produces an "UNKNOWN" distribution name. 61.2 is the first to
+    # accept the dynamic dependencies from setup.py.
     "setuptools>=61.2",
     "wheel",
     "cmake>=3.26",
@@ -22,7 +19,7 @@ name = "rocshmem4py"
 # Version is computed in setup.py: the base release plus a PEP 440 local
 # segment recording the linked rocSHMEM version, e.g. "0.1.0+rocshmem3.6.0",
 # unless ROCSHMEM4PY_VERSION_SUFFIX replaces it.
-# Dependencies come from setup.py so packagers can add runtime requirements.
+# SDK-wheel builds add rocm[libraries]==ROCM_SDK_VERSION from setup.py.
 dynamic = ["version", "dependencies"]
 description = "Python bindings for ROCm OpenSHMEM (rocSHMEM) runtime library"
 readme = "README.md"
@@ -43,6 +40,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: C++",
     "Topic :: Scientific/Engineering",
     "Topic :: Software Development :: Libraries",

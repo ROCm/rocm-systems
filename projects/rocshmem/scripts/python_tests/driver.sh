@@ -151,7 +151,7 @@ TestBuild() {
   echo "# ${cmd[*]}" > "$LOG_DIR/$TEST_LOG_NAME.log"
 
   # Build requirements for the tests' --no-build-isolation wheel builds.
-  python3 -m pip install "setuptools>=61.2" wheel "nanobind>=2.12.0,<3.0" patchelf \
+  python3 -m pip install "setuptools>=61.2" wheel "nanobind>=2.12.0,<3.0" \
     >> "$LOG_DIR/$TEST_LOG_NAME.log" 2>&1
   if [ $? -ne 0 ]; then
     echo "FAILED: $TEST_LOG_NAME (build requirement install)"
