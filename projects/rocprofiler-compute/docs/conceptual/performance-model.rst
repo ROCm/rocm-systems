@@ -40,7 +40,7 @@ overview:
   * :doc:`rdna/roofline`
 
   * :doc:`rdna/memory-chart`
-  
+
   * :doc:`rdna/shader-engine` (overview)
 
     * :doc:`rdna/spi`
