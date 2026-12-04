@@ -622,20 +622,29 @@ bool is_registered_node_handle(amdsmi_node_handle node_handle) {
 // amdsmi_cli/amdsmi_helpers.py.
 constexpr uint64_t kPmDevAttrNodeManager = 1ULL << 0;
 
-// Reads the pm_dev_attr capability bitmask from a device's sysfs dir.
-// Returns false when the file is absent/unreadable (older ASICs).
-bool read_pm_dev_attr(const std::filesystem::path& device_dir, uint64_t* attr) {
-  std::ifstream file(device_dir / "pm_dev_attr");
+// Outcome of reading a device's pm_dev_attr capability bitmask from sysfs.
+// kAbsent means the file does not exist (older ASICs). kError means the file
+// exists but could not be read or parsed -- a driver problem, not an older
+// ASIC, so callers must not fall back to the legacy OAM-0 heuristic.
+enum class PmDevAttrRead { kAbsent, kOk, kError };
+
+PmDevAttrRead read_pm_dev_attr(const std::filesystem::path& device_dir, uint64_t* attr) {
+  const std::filesystem::path attr_path = device_dir / "pm_dev_attr";
+  std::error_code ec;
+  if (!std::filesystem::exists(attr_path, ec)) {
+    return PmDevAttrRead::kAbsent;
+  }
+  std::ifstream file(attr_path);
   std::string line;
   if (!file.is_open() || !std::getline(file, line)) {
-    return false;
+    return PmDevAttrRead::kError;
   }
   try {
     *attr = std::stoull(line, nullptr, 0);
   } catch (...) {
-    return false;
+    return PmDevAttrRead::kError;
   }
-  return true;
+  return PmDevAttrRead::kOk;
 }
 }  // namespace
 
@@ -663,19 +672,25 @@ amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
   // Newer ASICs mark the node power manager via pm_dev_attr; on older ASICs
   // the file is absent and the OAM-0 device is the node manager.
   uint64_t pm_dev_attr = 0;
-  if (read_pm_dev_attr(drm_device_path, &pm_dev_attr)) {
-    if (!(pm_dev_attr & kPmDevAttrNodeManager)) {
-      return AMDSMI_STATUS_NOT_SUPPORTED;
-    }
-  } else {
-    amdsmi_asic_info_t asic_info;
-    r = amdsmi_get_gpu_asic_info(processor_handle, &asic_info);
-    if (r != AMDSMI_STATUS_SUCCESS) {
-      return r;
-    }
+  switch (read_pm_dev_attr(drm_device_path, &pm_dev_attr)) {
+    case PmDevAttrRead::kOk:
+      if (!(pm_dev_attr & kPmDevAttrNodeManager)) {
+        return AMDSMI_STATUS_NOT_SUPPORTED;
+      }
+      break;
+    case PmDevAttrRead::kError:
+      return AMDSMI_STATUS_FILE_ERROR;
+    case PmDevAttrRead::kAbsent: {
+      amdsmi_asic_info_t asic_info;
+      r = amdsmi_get_gpu_asic_info(processor_handle, &asic_info);
+      if (r != AMDSMI_STATUS_SUCCESS) {
+        return r;
+      }
 
-    if (asic_info.oam_id != 0) {
-      return AMDSMI_STATUS_NOT_SUPPORTED;
+      if (asic_info.oam_id != 0) {
+        return AMDSMI_STATUS_NOT_SUPPORTED;
+      }
+      break;
     }
   }
 

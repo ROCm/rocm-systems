@@ -79,4 +79,13 @@ TEST(GpuUnit, NodeHandlePmDevAttrNodeManagerBitSucceeds) {
   EXPECT_NE(node_handle, nullptr);
 }
 
+// A pm_dev_attr that exists but cannot be parsed is a driver problem, not
+// an older ASIC: it must surface as FILE_ERROR rather than silently fall
+// back to the legacy OAM-0 heuristic.
+TEST(GpuUnit, NodeHandlePmDevAttrUnparsableIsFileError) {
+  amdsmi_node_handle node_handle = nullptr;
+  EXPECT_EQ(GetNodeHandleStatus("garbage\n", &node_handle), AMDSMI_STATUS_FILE_ERROR);
+  EXPECT_EQ(node_handle, nullptr);
+}
+
 }  // namespace
