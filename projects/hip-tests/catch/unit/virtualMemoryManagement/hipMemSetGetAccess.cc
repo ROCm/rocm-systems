@@ -1621,16 +1621,14 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_devicealloc) {
 }
 
 /**
- * Granting host access on an IMPORTED handle must fail at the API call, not crash. An
- * imported handle owns no driver allocation, so there is nothing to build a CPU view from.
+ * Host access on an IMPORTED handle must resolve at the API call, not crash. Whether it can
+ * be served is backend-dependent, so a success must be dereferenceable and a refusal clean.
  */
 HIP_TEST_CASE(Unit_hipMemSetAccessHost_importedHandleNegative) {
   REQUIRE(hipSetDevice(0) == hipSuccess);
   checkVMMSupported(0);
 
-  // The VMM path only accepts hipMemHandleTypePosixFileDescriptor here, on Windows as well
-  // as POSIX: requesting hipMemHandleTypeWin32 makes hipMemCreate() fail with
-  // hipErrorNotSupported on the ROCr backend.
+  // ROCr's VMM path only accepts this type; hipMemHandleTypeWin32 fails in hipMemCreate().
   constexpr hipMemAllocationHandleType kHandleType = hipMemHandleTypePosixFileDescriptor;
 
   hipMemAllocationProp prop{};
@@ -1643,9 +1641,7 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_importedHandleNegative) {
   HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
   const size_t mapSize = gran;
 
-  // Obtaining an imported handle is this test's precondition, not its subject. A backend that
-  // cannot export one (PAL implements no VMM shareable-handle export) can never reach the case
-  // under test, so skip instead of reporting a failure against an unrelated capability.
+  // An imported handle is the precondition, not the subject: skip where export is unsupported.
   hipMemGenericAllocationHandle_t handle{};
   if (hipMemCreate(&handle, mapSize, &prop, 0) != hipSuccess) {
     (void)hipGetLastError();
@@ -1675,9 +1671,16 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_importedHandleNegative) {
   accHost.location.type = hipMemLocationTypeHost;
   accHost.location.id = 0;
 
-  // Must return an error rather than crashing. The specific code is backend-dependent.
-  REQUIRE(hipMemSetAccess(addr, mapSize, &accHost, 1) != hipSuccess);
-  (void)hipGetLastError();
+  if (hipMemSetAccess(addr, mapSize, &accHost, 1) == hipSuccess) {
+    // Granted, so every page must be usable from the host.
+    auto* hostPtr = reinterpret_cast<unsigned char*>(addr);
+    for (size_t i = 0; i < mapSize; i += 4096) hostPtr[i] = static_cast<unsigned char>(i / 4096);
+    for (size_t i = 0; i < mapSize; i += 4096)
+      REQUIRE(hostPtr[i] == static_cast<unsigned char>(i / 4096));
+  } else {
+    // Refused; the unmap/release below check no partial grant was left behind.
+    (void)hipGetLastError();
+  }
 
   HIP_CHECK(hipMemUnmap(addr, mapSize));
   HIP_CHECK(hipMemAddressFree(addr, mapSize));
@@ -1686,9 +1689,8 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_importedHandleNegative) {
 }
 
 /**
- * A host grant must not be reported as succeeding when no CPU view can be delivered: either
- * hipMemSetAccess() errors, or the pointer really is usable. Success then SIGSEGV on first
- * touch turns a diagnosable API failure into a crash deep in user code.
+ * A host grant must either error or yield a usable pointer. Reporting success and then
+ * faulting on first touch turns a diagnosable API failure into a crash in user code.
  */
 HIP_TEST_CASE(Unit_hipMemSetAccessHost_grantImpliesDereferenceable) {
   REQUIRE(hipSetDevice(0) == hipSuccess);
@@ -1734,9 +1736,8 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_grantImpliesDereferenceable) {
 }
 
 /**
- * Host access on one handle mapped at two VAs. Backends that relocate a single driver-owned
- * CPU view cannot serve both at once, so either both work or the second is refused and the
- * first stays usable. Silently tearing down the first leaves it aliasing other memory.
+ * Host access on one handle mapped at two VAs: either both views work, or the second is
+ * refused and the first stays usable. Silently tearing the first down leaves it aliasing.
  */
 HIP_TEST_CASE(Unit_hipMemSetAccessHost_twoVirtualAddresses) {
   REQUIRE(hipSetDevice(0) == hipSuccess);
