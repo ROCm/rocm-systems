@@ -15,7 +15,7 @@
 
 use crate::Error;
 use crate::ErrorKind;
-use crate::memory::storage::Shared;
+use crate::memory::storage::{Allocator, Shared};
 use crate::os;
 use std::mem::ManuallyDrop;
 
@@ -41,6 +41,9 @@ pub struct HostReservationCapabilities {
 pub struct HostMemoryCapabilities {
     /// Geometry of ordinary committed CPU backing.
     pub allocation: super::constraints::AllocationLimits,
+    /// Exclusive limit on representable OS NUMA node numbers, or zero when
+    /// placement is unsupported. Nodes below this limit can still be unavailable.
+    pub numa_node_limit: u64,
     /// Backing can be projected into independent reservation views.
     pub remappable_backing: bool,
     /// Reservation support, absent until replacement and release are implemented.
@@ -224,13 +227,7 @@ impl HostAllocation {
     /// mapping failure. The allocation retains its creating process identity
     /// so inherited state cannot be released in a fork child.
     pub fn allocate(size: u64, alignment: u64) -> Result<Self, Error> {
-        let inner = os::HostAllocation::create(size, alignment, std::process::id())?;
-        let (host_address, size) = inner.extent();
-        let info = HostAllocationInfo { host_address, size };
-        Ok(Self {
-            inner: ManuallyDrop::new(inner),
-            info,
-        })
+        Self::allocate_with_placement(size, alignment, false, None, Allocator::system())
     }
 
     /// Allocates host pages that can back independently replaceable stable
@@ -240,7 +237,31 @@ impl HostAllocation {
     /// # Errors
     /// Rejects invalid geometry or reports native allocation failure.
     pub fn allocate_remappable(size: u64, alignment: u64) -> Result<Self, Error> {
-        let inner = os::HostAllocation::create_remappable(size, alignment, std::process::id())?;
+        Self::allocate_with_placement(size, alignment, true, None, Allocator::system())
+    }
+
+    /// Allocates fresh anonymous or remappable host storage. When a NUMA
+    /// node is specified, initial placement and page population precede
+    /// publication of the backing. The allocator supplies policy metadata.
+    ///
+    /// # Errors
+    /// Rejects unsupported placement or invalid geometry and preserves native
+    /// errors if allocation, binding, or population fails.
+    pub fn allocate_with_placement(
+        size: u64,
+        alignment: u64,
+        remappable: bool,
+        numa_node: Option<u32>,
+        allocator: Allocator,
+    ) -> Result<Self, Error> {
+        let inner = if remappable {
+            os::HostAllocation::create_remappable(size, alignment, std::process::id())?
+        } else {
+            os::HostAllocation::create(size, alignment, std::process::id())?
+        };
+        if let Some(node) = numa_node {
+            inner.place_on_node(node, allocator)?;
+        }
         let (host_address, size) = inner.extent();
         Ok(Self {
             inner: ManuallyDrop::new(inner),

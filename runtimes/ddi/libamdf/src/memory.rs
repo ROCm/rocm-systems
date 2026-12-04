@@ -770,7 +770,11 @@ unsafe fn profile(
         byte_length_granularity: provider.map_or(1, |cap| cap.logical_size_granularity),
         registered_host_pointer_alignment: if registered { logical_alignment } else { 0 },
         registered_host_properties: if registered { host_properties } else { 0 },
-        placement_kinds: 0,
+        placement_kinds: if host_allocation.is_some_and(|cap| cap.numa_node_limit != 0) {
+            1 << AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA
+        } else {
+            0
+        },
         minimum_alignment: logical_alignment,
         maximum_alignment: provider.map_or(MAX_ALIGNMENT, |cap| {
             MAX_ALIGNMENT.min(cap.maximum_alignment)
@@ -1539,9 +1543,18 @@ pub(crate) unsafe extern "C" fn create(
                 a.requirements
             });
         let registered = profile.roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER != 0;
-        if create.placement.kind != AMDF_MEMORY_PLACEMENT_KIND_NONE {
-            return Err(UNSUPPORTED);
-        }
+        let numa_node = if create.placement.kind == AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA {
+            if profile.allocation.placement_kinds & (1 << create.placement.kind) == 0 {
+                return Err(UNSUPPORTED);
+            }
+            let cap = memory::host::capabilities().map_err(|error| native(&error))?;
+            if u64::from(create.placement.node) >= cap.numa_node_limit {
+                return Err(RANGE);
+            }
+            Some(create.placement.node)
+        } else {
+            None
+        };
         if registered == create.registered_host_pointer.is_null() {
             return Err(INVALID);
         }
@@ -1808,11 +1821,13 @@ pub(crate) unsafe extern "C" fn create(
             )
         } else {
             let (native_allocation, rollback) = memory::device::with_rollback_report(true, || {
-                if create.required_flags & AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE != 0 {
-                    memory::host::HostAllocation::allocate_remappable(native_length, alignment)
-                } else {
-                    memory::host::HostAllocation::allocate(native_length, alignment)
-                }
+                memory::host::HostAllocation::allocate_with_placement(
+                    native_length,
+                    alignment,
+                    create.required_flags & AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE != 0,
+                    numa_node,
+                    instance.host_allocator,
+                )
             });
             if native_allocation.is_err() {
                 if let Some(error) = rollback.status {
