@@ -1877,6 +1877,86 @@ TEST_F(TopoProcessNetMicrotest, ProcessNet_DumpOmitsGeneratedRailAndPlane) {
   EXPECT_NE(std::string::npos, dump.find("rail=\"3\" plane=\"4\"")) << dump;
 }
 
+// NCCL 2.32.6: the generated rail comes from the plugin's GUID, not from a stale GUID in an injected topology.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_PluginGuidDecidesTheGeneratedRail) {
+  Devs({"a0", "b0"});
+  g_netDevs[1].guid = 0x22;
+  ASSERT_EQ(ncclSuccess, xmlSetAttr(Net("a0"), "guid", "0xdead"));
+  ASSERT_EQ(ncclSuccess, xmlSetAttr(Net("b0"), "guid", "0xdead"));
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "rail"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 1), Attr(Net("b0"), "rail"));
+}
+
+// NCCL 2.32.6: a sibling whose plane came from the plugin does not count towards a generated plane.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_PluginSiblingPlaneDoesNotCountTowardsThePlane) {
+  Devs({"a0", "a1"});
+  g_netDevs[0].planeId = 5;
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ("5", Attr(Net("a0"), "plane"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a1"), "plane"));
+}
+
+// A sibling the plugin has not reached yet has no plane, and still counts: the plane is the XML position.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_UnprocessedSiblingCountsTowardsThePlane) {
+  Devs({"a1", "a0"});
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "plane"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 1), Attr(Net("a1"), "plane"));
+}
+
+// [RCCL] A generated rail/plane injected from an older dump (plane = port) is replaced by the new generated value.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_InjectedGeneratedRailAndPlaneAreRegenerated) {
+  Devs({"a0", "b0"});
+  g_netDevs[0].port = 5;
+  ASSERT_EQ(ncclSuccess, xmlSetAttrInt(Net("a0"), "rail", NCCL_TOPO_UNDEF_BIT | 9));
+  ASSERT_EQ(ncclSuccess, xmlSetAttrInt(Net("a0"), "plane", NCCL_TOPO_UNDEF_BIT | 5));
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "rail"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "plane"));
+  EXPECT_TRUE(Logged("Regenerating rail/plane for net a0: existing 65545/65541, new 65536/65536"));
+  EXPECT_FALSE(Logged("Regenerating rail/plane for net b0"));
+}
+
+// An injected rail or plane must match unless both the injected and the new value are NCCL-generated.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_InjectedRailOrPlaneMismatchIsInvalidUsage) {
+  struct Case {
+    const char* attr;
+    int injected;
+    int pluginRail;
+    int pluginPlane;
+  };
+  const Case cases[] = {
+    {"rail", 7, NCCL_NET_ID_UNDEF, NCCL_NET_ID_UNDEF},     // user value vs generated
+    {"rail", NCCL_TOPO_UNDEF_BIT | 0, 3, NCCL_NET_ID_UNDEF},  // generated vs plugin value
+    {"plane", 7, NCCL_NET_ID_UNDEF, NCCL_NET_ID_UNDEF},
+    {"plane", NCCL_TOPO_UNDEF_BIT | 0, NCCL_NET_ID_UNDEF, 4},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(std::string(c.attr) + "=" + std::to_string(c.injected));
+    xml_ = MustParseXml(kFusionXml);
+    rails_ = ncclTopoNetRailKeyList{};
+    g_netDevs.clear();
+    g_logs.clear();
+    Devs({"a0", "b0"});
+    g_netDevs[0].railId = c.pluginRail;
+    g_netDevs[0].planeId = c.pluginPlane;
+    ASSERT_EQ(ncclSuccess, xmlSetAttrInt(Net("a0"), c.attr, c.injected));
+
+    EXPECT_EQ(ncclInvalidUsage, Process());
+
+    EXPECT_TRUE(Logged("Inconsistent rail/plane for net a0"));
+  }
+}
+
 TEST_F(TopoProcessNetMicrotest, ProcessNet_CollPluginMarksCollAndKeepsNetUnlessSet) {
   Devs({"a0", "b0"});
   info_.net = false;
