@@ -554,6 +554,17 @@ address. `patch()` keeps such references on their data:
   value is one fully built address in allocated data becomes a data reference
   when its delta is a 64-bit literal, or a split add/addc whose high half is
   also a literal.
+- A getpc is code when every value discovery observes is a `.text` address
+  that a jump or call uses. A code address that any other instruction reads,
+  such as an add of a delta held in other SGPRs, a load through its
+  displacement, or a `v_writelane_b32` lane stash, leaves the getpc
+  unresolved. So does one that leaves its block or crosses an `s_call`, unless
+  a jump or call consumes that getpc. Data addresses may go anywhere.
+- Only a getpc whose address its own block finishes with literal arithmetic is
+  handled, which is how compilers emit it. Discovery does not follow a code
+  address past a jump or call that consumes it, so hand-written code that uses
+  the same value after the jump, or on another path, to build a data address
+  is not detected. Following values across blocks is future work.
 - Each reference becomes a `PcRelativeDataRelocation` for `replace_text()`,
   which writes the new delta from the getpc to the data's final address: the
   64-bit literal, or the low and high 32 bits of a split chain.

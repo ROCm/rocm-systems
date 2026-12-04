@@ -433,12 +433,22 @@ struct AnalysisContext {
 
   // PC links, when the caller asked for them. Links observed at a setpc or swappc accumulate over
   // rounds, like the fixups they describe; the others describe the current round's blocks.
+  // escape_links holds code values that leave their block or cross a call, which resolve only if a
+  // setpc or swappc consumes the same getpc.
   std::vector<PcLink> *consumer_links = nullptr;
   std::vector<PcLink> *block_links = nullptr;
+  std::vector<PcLink> *escape_links = nullptr;
 };
 
+[[nodiscard]] bool is_text_value(const AnalysisContext &ctx, const PcValue &value) {
+  return value.offset >= 0 && static_cast<uint64_t>(value.offset) < ctx.text.size();
+}
+
 /// @brief Record that a getpc chain's pair was observed holding @p value.
-void note_link(std::vector<PcLink> *sink, const PcValue &value) {
+///
+/// @details @p followed is false when the observer may derive an address the lattice does not
+/// model from @p value, so the link resolves nothing.
+void note_link(std::vector<PcLink> *sink, const PcValue &value, bool followed = true) {
   if (sink == nullptr) {
     return;
   }
@@ -453,7 +463,7 @@ void note_link(std::vector<PcLink> *sink, const PcValue &value) {
   }
   sink->push_back(PcLink{.getpc_offset = value.source_getpc_offset,
                          .target_text_offset = value.offset,
-                         .resolved = !value.pending_high_carry,
+                         .resolved = followed && !value.pending_high_carry,
                          .literals = literals});
 }
 
@@ -2076,7 +2086,10 @@ void emit_fixups_for_values(const AnalysisContext &ctx, size_t inst_index, uint1
 /// @brief Record the value of each tracked pair an instruction the lattice does not model reads.
 ///
 /// @details FLAT and GLOBAL `saddr` appear only in implicit_uses(). An M0-relative source can name
-/// any SGPR, so it reads every tracked pair.
+/// any SGPR, so it reads every tracked pair. Such an instruction can compute a data address from a
+/// code address it reads: `s_add_u32 s4, s4, s8` with a delta in s8, a load through its
+/// displacement or offset register, or a `v_writelane_b32` whose lane is restored and offset
+/// later. That link is unresolved.
 void note_unmodeled_reads(const AnalysisContext &ctx, size_t index, const BlockState &state) {
   const Instruction &inst = *ctx.insts[index];
   const bool reads_any_sgpr = (inst.flags() & RELATIVE_SGPR_SOURCE) != 0;
@@ -2099,7 +2112,7 @@ void note_unmodeled_reads(const AnalysisContext &ctx, size_t index, const BlockS
               ref->index + ref->width > pair_lo;
     }
     if (reads) {
-      note_link(ctx.block_links, *value);
+      note_link(ctx.block_links, *value, !is_text_value(ctx, *value));
     }
   }
 }
@@ -2134,10 +2147,13 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
     }
   };
 
-  const auto note_live_pc_builders = [&] {
+  // A code value that leaves the block may become a data address through arithmetic in a later
+  // block, which this scan does not see.
+  const auto note_live_pc_builders = [&](bool leaves_block) {
     for (uint16_t pair_lo : state.active_pairs()) {
       if (const PcValue *value = state.builder(pair_lo)) {
-        note_link(ctx.block_links, *value);
+        note_link(leaves_block && is_text_value(ctx, *value) ? ctx.escape_links : ctx.block_links,
+                  *value);
         publish_or_poison(pair_lo, *value);
       }
     }
@@ -2187,7 +2203,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
     if (consumer_pair) {
       // The consumer terminates this block, and its destination pair write can
       // clobber a tracked builder. Publish the pre-consumer values first.
-      note_live_pc_builders();
+      note_live_pc_builders(true);
       // A consumer resolved from local state is the strongest case: the builder
       // and the branch/call through that builder are in the same straight-line
       // block. Emit now so BasicBlock can split at the consumer and target.
@@ -2228,7 +2244,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
       // clobber. Fail closed by killing every carried builder at the call site.
       // The values are still exactly what the builder ranges produced up to
       // here, so publish them before dropping them.
-      note_live_pc_builders();
+      note_live_pc_builders(true);
       const std::vector<uint16_t> active_pairs = state.active_pairs();
       for (uint16_t pair_lo : active_pairs) {
         state.invalidate_pair(pair_lo);
@@ -2260,7 +2276,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
     invalidate_written_sgprs(ctx, index, state);
   }
 
-  note_live_pc_builders();
+  note_live_pc_builders(!block.successors.empty());
   finalize_block_transfers(block, state, ctx.consumer_pairs);
 }
 
@@ -4063,9 +4079,11 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
   AnalysisContext ctx = build_context(insts, text, arch, target);
   std::vector<PcLink> consumer_links;
   std::vector<PcLink> block_links;
+  std::vector<PcLink> escape_links;
   if (links != nullptr) {
     ctx.consumer_links = &consumer_links;
     ctx.block_links = &block_links;
+    ctx.escape_links = &escape_links;
   }
   std::vector<uint64_t> sorted_extra_leaders(extra_leaders.begin(), extra_leaders.end());
   std::ranges::sort(sorted_extra_leaders);
@@ -4089,6 +4107,7 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
   for (size_t iteration = 0; iteration < kMaxIndirectDiscoveryIterations; ++iteration) {
     // Like the builders, block links describe the final round's CFG only.
     block_links.clear();
+    escape_links.clear();
     add_recovered_leaders(leaders, recovered);
 
     std::vector<AnalysisBlock> blocks = build_analysis_blocks(ctx, leaders);
@@ -4163,6 +4182,16 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
     std::ranges::sort(*pc_builders, {}, &PcAddressBuilder::source_getpc_offset);
   }
   if (links != nullptr) {
+    std::unordered_set<uint64_t> consumed;
+    for (const PcLink &link : consumer_links) {
+      if (link.resolved) {
+        consumed.insert(link.getpc_offset);
+      }
+    }
+    for (PcLink &link : escape_links) {
+      link.resolved = link.resolved && consumed.contains(link.getpc_offset);
+    }
+    block_links.insert(block_links.end(), escape_links.begin(), escape_links.end());
     block_links.insert(block_links.end(), consumer_links.begin(), consumer_links.end());
     *links = PcLinkTable(std::move(block_links));
   }

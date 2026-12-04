@@ -326,12 +326,16 @@ TEST(PcLinkDiscovery, RecordsGfx1250Lit64ChainThroughALaneStash) {
   };
   const DiscoveryRun run = discover(kArch, words);
   const std::span<const PcLink> links = run.links.links_for(0);
-  ASSERT_EQ(links.size(), 1u);
-  EXPECT_TRUE(links[0].resolved);
-  EXPECT_EQ(links[0].target_text_offset, 0x38);
-  EXPECT_EQ(links[0].literals.form, PcLiteralForm::Lit64);
-  EXPECT_EQ(links[0].literals.low_offset, 0x08u);
-  EXPECT_FALSE(links[0].literals.high_offset.has_value());
+  // The restored jump is recorded, and the stash itself leaves the getpc unresolved, since a lane
+  // restore could also be offset into data.
+  ASSERT_EQ(links.size(), 2u);
+  for (const PcLink &link : links) {
+    EXPECT_EQ(link.target_text_offset, 0x38);
+    EXPECT_EQ(link.literals.form, PcLiteralForm::Lit64);
+    EXPECT_EQ(link.literals.low_offset, 0x08u);
+    EXPECT_FALSE(link.literals.high_offset.has_value());
+  }
+  EXPECT_NE(links[0].resolved, links[1].resolved);
 }
 
 TEST(PcLinkDiscovery, RecordsAGfx1250ChainToDataBeforeText) {
@@ -439,6 +443,8 @@ TEST(PcLinkDiscovery, RecordsTheValueAtADirectCall) {
   ASSERT_EQ(links.size(), 1u);
   EXPECT_EQ(links[0].target_text_offset, 0x4);
   EXPECT_EQ(links[0].literals.form, PcLiteralForm::None);
+  // The callee may compute a data address from the raw PC.
+  EXPECT_FALSE(links[0].resolved);
 }
 
 TEST(PcLinkDiscovery, RecordsPairsThatModeledChainStepsKill) {
@@ -466,8 +472,57 @@ TEST(PcLinkDiscovery, RecordsAnM0RelativeReadOfAPair) {
       discover(kGfx9, {sop1(cdna3::kSMovB32Sop1, kM0, kInline4), getpc(4),
                        sop1(cdna3::kSMovrelsB64Sop1, 8, 0), add_u32(4, kLiteral), 0x10,
                        addc_u32(5, kLiteral), 0, endpgm()});
-  EXPECT_TRUE(find_link(run.links, 4, 0x8).has_value());
+  const std::optional<PcLink> copied = find_link(run.links, 4, 0x8);
+  ASSERT_TRUE(copied.has_value());
+  EXPECT_FALSE(copied->resolved);
   EXPECT_TRUE(find_link(run.links, 4, 0x18).has_value());
+}
+
+TEST(PcLinkDiscovery, ACodeAddressAnUnmodeledInstructionReadsIsUnresolved) {
+  // s_add_u32 s4, s4, s8 adds a delta discovery does not know, and a load's displacement can reach
+  // data from the raw PC. A copy of an address past .text is a data address already.
+  const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(6, 4, 0x1010, kGfx9);
+  ASSERT_TRUE(load.succeeded());
+  for (const std::vector<uint32_t> &words :
+       {std::vector<uint32_t>{getpc(4), add_u32(4, 8), endpgm()},
+        std::vector<uint32_t>{getpc(4), load.value()[0], load.value()[1], endpgm()}}) {
+    const DiscoveryRun run = discover(kGfx9, words);
+    EXPECT_TRUE(std::ranges::any_of(run.links.links_for(0),
+                                    [](const PcLink &link) { return !link.resolved; }));
+  }
+  const DiscoveryRun copied =
+      discover(kGfx9, {getpc(4), add_u32(4, kLiteral), 0x0ffc, addc_u32(5, kLiteral), 0,
+                       sop1(cdna3::kSMovB32Sop1, 6, 4), endpgm()});
+  EXPECT_TRUE(std::ranges::all_of(copied.links.links_for(0),
+                                  [](const PcLink &link) { return link.resolved; }));
+  EXPECT_TRUE(find_link(copied.links, 0, 0x1000).has_value());
+}
+
+TEST(PcLinkDiscovery, ACodeAddressLeavesItsBlockOnlyIntoAJump) {
+  const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(6, 4, 0, kGfx9);
+  ASSERT_TRUE(load.succeeded());
+  const uint32_t branch = sopp(2, 0); // s_branch to the next instruction
+  const auto all_resolved = [](const DiscoveryRun &run) {
+    return std::ranges::all_of(run.links.links_for(0),
+                               [](const PcLink &link) { return link.resolved; });
+  };
+  // The raw PC leaves the block, and the next block adds the delta.
+  const DiscoveryRun finished_later =
+      discover(kGfx9, {getpc(4), branch, add_u32(4, kLiteral), 0x0ff4, addc_u32(5, kLiteral), 0,
+                       load.value()[0], load.value()[1], endpgm()});
+  EXPECT_FALSE(all_resolved(finished_later));
+  // A finished data address may go anywhere.
+  const DiscoveryRun data =
+      discover(kGfx9, {getpc(4), add_u32(4, kLiteral), 0x0ffc, addc_u32(5, kLiteral), 0, branch,
+                       load.value()[0], load.value()[1], endpgm()});
+  EXPECT_TRUE(all_resolved(data));
+  EXPECT_TRUE(find_link(data.links, 0, 0x1000).has_value());
+  // A code address that a later block jumps through is resolved.
+  const DiscoveryRun jumped =
+      discover(kGfx9, {getpc(4), add_u32(4, kLiteral), 0x10, addc_u32(5, kLiteral), 0, branch,
+                       setpc(4), endpgm()});
+  EXPECT_TRUE(all_resolved(jumped));
+  EXPECT_TRUE(find_link(jumped.links, 0, 0x14).has_value());
 }
 
 TEST(PcLinkDiscovery, ChainsTheLatticeCannotFinishAreUnresolved) {

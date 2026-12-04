@@ -285,6 +285,90 @@ TEST(PcRelativeRebase, RefusesAJumpWhoseHighHalfIsInlineMinusOne) {
   EXPECT_EQ(result.refusal->offset, 4u);
 }
 
+TEST(PcRelativeRebase, RefusesADeltaHeldInOtherSgprs) {
+  // getpc s[4:5]; s_mov_b32 s8, lo; s_mov_b32 s9, hi; s_add_u32 s4, s4, s8; s_addc_u32 s5, s5, s9;
+  // s_load_dwordx2 s[6:7], s[4:5]; s_endpgm reaches .rodata through adds discovery cannot evaluate.
+  const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
+  const util::FailureOr<uint32_t> low_delta = build_s_mov_b32(8, kLiteralOperand, kArch);
+  const util::FailureOr<uint32_t> high_delta = build_s_mov_b32(9, kLiteralOperand, kArch);
+  const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, 8, kArch);
+  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, 9, kArch);
+  const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(6, 4, 0, kArch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
+  ASSERT_TRUE(getpc.succeeded() && low_delta.succeeded() && high_delta.succeeded() &&
+              low.succeeded() && high.succeeded() && load.succeeded() && end.succeeded());
+  constexpr uint64_t kTextSize = 10 * sizeof(uint32_t);
+  constexpr uint64_t kDelta = kTextSize + kLoadAlign - sizeof(uint32_t);
+  constexpr uint64_t kSgprLoad = 28;
+  const std::vector<uint8_t> image = test::with_descriptor_metadata(
+      test::make_amdgpu_kernel_elf({getpc.value(), low_delta.value(), static_cast<uint32_t>(kDelta),
+                                    high_delta.value(), 0, low.value(), high.value(),
+                                    load.value()[0], load.value()[1], end.value()},
+                                   0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950),
+      kArch);
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  Instrumentor instrumentor(source, kArch);
+  instrumentor.add_point_by_offset(kSgprLoad);
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.refusal.has_value());
+  EXPECT_EQ(result.refusal->code, PatchRefusalCode::UnsupportedPcRelativeAddress);
+  EXPECT_EQ(result.refusal->offset, 0u);
+}
+
+// A kernel whose raw PC from the getpc at 0 becomes a .rodata address outside the getpc's block
+// or through a load displacement, and an s_nop at `nop` to instrument.
+struct EscapingPcKernel {
+  std::vector<uint8_t> image;
+  uint64_t nop = 0;
+};
+
+[[nodiscard]] std::vector<EscapingPcKernel> make_escaping_pc_kernels() {
+  const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
+  const util::FailureOr<uint32_t> branch = build_s_branch(0, kArch);
+  const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, kLiteralOperand, kArch);
+  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, kLiteralOperand, kArch);
+  const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(6, 4, 0, kArch);
+  const util::FailureOr<uint32_t> nop = build_s_nop(0, kArch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
+  EXPECT_TRUE(getpc.succeeded() && branch.succeeded() && low.succeeded() && high.succeeded() &&
+              load.succeeded() && nop.succeeded() && end.succeeded());
+  // getpc; s_branch to the next instruction; s_add_u32 lo; s_addc_u32 hi; s_load; s_nop; s_endpgm.
+  constexpr uint64_t kSplitTextSize = 10 * sizeof(uint32_t);
+  constexpr uint64_t kSplitDelta = kSplitTextSize + kLoadAlign - sizeof(uint32_t);
+  // getpc; s_load_dwordx2 s[6:7], s[4:5], displacement; s_nop; s_endpgm.
+  constexpr uint64_t kDisplacedTextSize = 5 * sizeof(uint32_t);
+  const util::FailureOr<std::array<uint32_t, 2>> displaced = build_s_load_dwordx2(
+      6, 4, static_cast<uint32_t>(kDisplacedTextSize + kLoadAlign - sizeof(uint32_t)), kArch);
+  EXPECT_TRUE(displaced.succeeded());
+  const auto kernel = [](const std::vector<uint32_t> &words) {
+    return test::with_descriptor_metadata(
+        test::make_amdgpu_kernel_elf(words, 0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950), kArch);
+  };
+  return {{.image = kernel({getpc.value(), branch.value(), low.value(),
+                            static_cast<uint32_t>(kSplitDelta), high.value(), 0, load.value()[0],
+                            load.value()[1], nop.value(), end.value()}),
+           .nop = 32},
+          {.image = kernel({getpc.value(), displaced.value()[0], displaced.value()[1], nop.value(),
+                            end.value()}),
+           .nop = 12}};
+}
+
+TEST(PcRelativeRebase, RefusesARawPcThatBecomesDataOutsideItsChain) {
+  for (const EscapingPcKernel &kernel : make_escaping_pc_kernels()) {
+    SCOPED_TRACE(kernel.nop);
+    const AmdGpuCodeObject source(kernel.image.data(), kernel.image.size());
+    ASSERT_TRUE(source.is_valid());
+    Instrumentor instrumentor(source, kArch);
+    instrumentor.add_point_by_offset(kernel.nop);
+    const InstrumentedCodeObject result = instrumentor.patch();
+    ASSERT_TRUE(result.refusal.has_value());
+    EXPECT_EQ(result.refusal->code, PatchRefusalCode::UnsupportedPcRelativeAddress);
+    EXPECT_EQ(result.refusal->offset, 0u);
+    EXPECT_TRUE(result.elf_bytes.empty());
+  }
+}
+
 TEST(PcRelativeRebase, ExplicitEntriesCarryTheRefusal) {
   const std::vector<uint8_t> image = make_inline_high_chain_kernel(/*rodata_below_text=*/false);
   const AmdGpuCodeObject source(image.data(), image.size());
