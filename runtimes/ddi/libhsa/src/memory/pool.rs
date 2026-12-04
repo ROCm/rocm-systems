@@ -301,20 +301,7 @@ pub(crate) fn agent_pool_relationship(
 }
 
 /// Converts native memory-link metadata to the HSA link record.
-pub(crate) fn pool_link_info(link: Option<MemoryLinkInfo>) -> PoolLinkInfo {
-    let Some(link) = link else {
-        return PoolLinkInfo {
-            min_latency: 0,
-            max_latency: 0,
-            min_bandwidth: 0,
-            max_bandwidth: 0,
-            atomic_support_32bit: false,
-            atomic_support_64bit: false,
-            coherent_support: false,
-            link_type: 0,
-            numa_distance: 0,
-        };
-    };
+pub(crate) fn pool_link_info(link: MemoryLinkInfo) -> PoolLinkInfo {
     PoolLinkInfo {
         min_latency: link.minimum_latency,
         max_latency: link.maximum_latency,
