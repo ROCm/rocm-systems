@@ -1115,10 +1115,11 @@ is_attached()
 bool
 supports_attachment()
 {
-    return (get_attach_status())
-               ? (get_attach_status()->has_attach_table.load(std::memory_order_acquire) &&
-                  get_attach_status()->has_attachment_client.load(std::memory_order_acquire))
-               : false;
+    auto* attach_status = get_attach_status();
+    auto* attach_api    = get_attach_api_table();
+    return (attach_status != nullptr && attach_api != nullptr &&
+            attach_status->has_attach_table.load(std::memory_order_acquire) &&
+            rocprofiler_attach_table_owns_hsa_interception(attach_api));
 }
 
 void
@@ -1837,16 +1838,13 @@ rocprofiler_set_api_table(const char* name,
 #endif
 
         auto* attach_api = rocprofiler::registration::get_attach_api_table();
-        if(rocprofiler::registration::get_attach_status()->has_attachment_client.load(
-               std::memory_order_acquire) &&
-           attach_api != nullptr && !rocprofiler_attach_table_owns_hsa_interception(attach_api))
+        if(attach_api != nullptr && !rocprofiler_attach_table_owns_hsa_interception(attach_api))
         {
             auto attach_status =
                 rocprofiler_attach_table_initialize_hsa_interception(attach_api, hsa_api_table);
             if(attach_status == 0)
             {
-                ROCP_INFO << "Transferred HSA queue and code-object interception ownership "
-                             "to rocattach";
+                ROCP_INFO << "Initialized rocattach HSA queue and code-object interception";
             }
             else
             {
@@ -2332,24 +2330,15 @@ rocprofiler_set_api_table(const char* name,
         auto* rocattach_api = static_cast<RocAttachDispatchTable*>(tables[0]);
         rocprofiler::registration::get_attach_api_table() = rocattach_api;
 
-        if(rocprofiler::registration::get_attach_status()->has_attachment_client.load(
-               std::memory_order_acquire))
-        {
-            // Unlike other APIs, we do not offer tracing for our own attach library.
-            // Integrate it only when an attachment client exists; early propagation
-            // merely provisions the listener and preserves normal startup behavior.
-            rocprofiler::code_object::initialize(rocattach_api);
-            rocprofiler::hsa::queue_controller_init(rocattach_api);
+        // Unlike other APIs, we do not offer tracing for our own attach library. Integrate its
+        // queue and code-object registries immediately so startup clients consume the same proxy
+        // queues that a later attachment client will adopt.
+        rocprofiler::code_object::initialize(rocattach_api);
+        rocprofiler::hsa::queue_controller_init(rocattach_api);
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-            rocprofiler::pc_sampling::code_object::initialize(rocattach_api);
+        rocprofiler::pc_sampling::code_object::initialize(rocattach_api);
 #endif
-            rocprofiler::thread_trace::code_object::initialize(rocattach_api);
-        }
-        else
-        {
-            ROCP_INFO << "Deferring rocattach module integration until an attachment "
-                         "client is loaded";
-        }
+        rocprofiler::thread_trace::code_object::initialize(rocattach_api);
     }
     else
     {
