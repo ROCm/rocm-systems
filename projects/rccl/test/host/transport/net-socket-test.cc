@@ -47,6 +47,10 @@
 
 #include "fakes/param_redirect.h"
 
+// ASan aborts on an oversized malloc instead of returning NULL, which the handshake's
+// allocation-failure tests need.
+extern "C" const char* __asan_default_options() { return "allocator_may_return_null=1"; }
+
 namespace {
 
 constexpr uint16_t kListenPort = 40000;
@@ -173,9 +177,11 @@ std::string Pattern(size_t n) {
 }
 
 // An inline size whose request buffer cannot be allocated, to reach the out-of-memory arm of the
-// handshake. The libc seam does not cover ncclCalloc, which takes its malloc from a header included
-// before the seam, so the size is what makes the allocation fail.
-constexpr int64_t kUnallocatableInlineSize = int64_t{1} << 40;
+// handshake: the libc seam does not cover ncclCalloc, which takes its malloc from a header included
+// before the seam, so the size is what makes the allocation fail. MAX_REQUESTS of this lands just
+// past PTRDIFF_MAX, which malloc refuses outright, so no mapping is attempted whatever
+// vm.overcommit_memory says.
+const int64_t kUnallocatableInlineSize = static_cast<int64_t>(SIZE_MAX / 2 / MAX_REQUESTS);
 
 class NetSocketMicrotest : public ::testing::Test {
  protected:
