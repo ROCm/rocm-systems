@@ -39,7 +39,8 @@ passes:
    AP3, BR5–BR7, ST1–ST4, CL1–CL3 and CX1–CX8 (PY1–PY4 in Python) against it
    (the gates decide what untouched lines yield); run the analyses A2–A4 on
    it; look up every new helper in the Helper Index.
-4. **Test walk** — for every new or changed test, check TS1–TS8, EV4 and CX1.
+4. **Test walk** — for every new or changed test, check TS1–TS8, EV4 and CX1,
+   and CL4 for a test of a lock or of threads.
 5. **Falsify** — before a line goes under `Checked clean`, and for each claim
    in the PR text, commit messages and replies, run A5.
 
@@ -106,8 +107,9 @@ review.
 - **A1 Scope: what has no review seen?** Reviews answer the head they ran on,
   and commits keep landing after them: a co-author's push, a develop merge,
   the author's answers to comments. List the reviews' heads
-  (`gh api repos/ROCm/rocm-systems/pulls/<N>/reviews --jq '.[] | [.submitted_at,
-  .commit_id, .user.login] | @tsv'`) and the commits after the newest one
+  (`gh api --paginate repos/ROCm/rocm-systems/pulls/<N>/reviews --jq '.[] |
+  [.submitted_at, .commit_id, .user.login] | @tsv'`; without `--paginate` only
+  the first 30 reviews come back) and the commits after the newest one
   (`git log --first-parent <commit_id>..<head>`), walk those first, then the
   whole PR at its head. A commit that answers a review comment is new code:
   fixes bring their own bugs, so walk it like any other. (#12620: two commits
@@ -166,9 +168,12 @@ review.
   exits, a device goes away, a file is replaced), put the change between each
   two of the function's reads in turn and follow what every later read
   returns (`ENOENT`, `ESRCH`, `ENODEV`, a short read) and how the code takes
-  it. Judge each outcome against two yardsticks: the same change at the
-  call's other points, which must all give one answer, and what the docs, PR
-  text and replies promise for that change. "A valid snapshot" is not a
+  it. Judge each outcome against what the docs, PR text and replies promise
+  for that change, and against the same change at the call's other points:
+  where the promise is one answer (an exit during the read returns
+  `NOT_FOUND`), every point must give it; where it allows a snapshot from
+  before or after the change, every point must give one of those, never a
+  mix of both or an entry that no longer exists. "A valid snapshot" is not a
   verdict on its own. A verdict without its counter-case is unverified: say
   so. A confident clean verdict costs more than a missed finding, since
   nobody looks again. A comparison ("fails before this PR", "twice as fast as
@@ -199,7 +204,7 @@ Scan the diff for these signals first; each one makes its items mandatory.
 | A check that decides which device or process a result belongs to, or which ones a command acts on | BR7 |
 | A test hook or mock that forces a branch; a stress, churn or retry test | TS1, TS2 |
 | New or changed public entry point (`amdsmi_*`, `rsmi_*`) | AP3, AP7, DC2, TS3 (negative oracle) |
-| Globals, static objects, caches, mutexes or threads in or near the change | CL1–CL3 |
+| Globals, static objects, caches, mutexes or threads in or near the change | CL1–CL4 |
 | Changes who owns or frees objects held in a global or static container | CL1, CL2 |
 | `amdsmi.h`, public enums or structs | AP1, AP2, AP5–AP7, DC2, ST4, PR4 |
 | `CHANGELOG.md`, comments or docs | DC1, DC3, DC4 |
