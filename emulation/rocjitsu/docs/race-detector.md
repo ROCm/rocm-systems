@@ -567,9 +567,19 @@ before that signal: `s_wait_dscnt 0` before `s_barrier_signal` here.
   some but not the most recent, the first is named. It may be a barrier the
   accessing wave did not itself wait on. The wait belongs before the first in
   any case.
-- Reports are deduplicated by the PC of the access. If the first observation
-  at a PC is by a wave not yet ordered after the signal, the report has no
-  line, and a later observation that would carry it is suppressed.
+- A report without the line does not show that the conflicting wave waited
+  before its signal. Both waves may need a wait. Within a dispatch a race is
+  reported once per access PC and once per conflicting PC, so an earlier
+  report can suppress the one that would carry the line:
+  - the first observation at an access PC is by a wave not yet ordered after
+    the signal, and a later observation at the same PC is suppressed;
+  - the accessing wave touches the bytes twice, before and after its barrier
+    wait, from different PCs. Both accesses conflict with the same store, so
+    only the first is reported, without the line. Removing the early access,
+    or waiting before it, exposes the report that names the conflicting
+    wave's missing wait before the signal.
+
+  After fixing a reported race, run again: the next report may name a barrier.
 - The counters named are the ones the LDS access completes on: for a FLAT
   access its LDS-side counter (CDNA5 ISA 5.7.1.3), whatever its LOADcnt or
   STOREcnt.

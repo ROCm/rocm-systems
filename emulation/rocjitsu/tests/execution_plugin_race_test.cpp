@@ -16134,6 +16134,26 @@ TEST_F(BarrierRaceReportTest, ReaderBeforeItsOwnWaitNamesNoBarrier) {
   EXPECT_EQ(barrier_line(the_race()), "");
 }
 
+// Both waves are at fault: wave 0 signals with its store in flight, and wave 1
+// reads the bytes once before its barrier wait and once after it, from another
+// PC. The early read is reported without the line, since wave 1 is not yet
+// ordered after the signal. The later read conflicts with the same store, so
+// it is suppressed, and with it the line that names wave 0's missing wait.
+TEST_F(BarrierRaceReportTest, AnEarlierReportOfTheSameStoreSuppressesTheBarrierLine) {
+  const BarrierRound round = workgroup_round(0);
+  ds_write_at(0, kSlot0);
+  barrier_signal(0, round);
+  barrier_signal(1, round);
+  complete(round, waves);
+  EXPECT_TRUE(ds_read(1, kSlot0));
+  const uint64_t early_read = waves[1]->pc;
+  wait_passed(0, round);
+  wait_passed(1, round);
+  EXPECT_FALSE(ds_read(1, kSlot0));
+  EXPECT_TRUE(waves[1]->pc != early_read);
+  EXPECT_EQ(barrier_line(the_race()), "");
+}
+
 // Each wave writes and reads back only its own slot, with no wait before the
 // barrier. No access conflicts, so there is no race, and nothing is reported.
 TEST_F(BarrierRaceReportTest, OwnSlotReadBackReportsNothing) {
