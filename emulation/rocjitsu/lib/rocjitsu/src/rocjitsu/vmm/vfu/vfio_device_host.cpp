@@ -1132,7 +1132,10 @@ bool VfioDeviceHost::trigger(uint32_t vector) {
   if (ctx_ == nullptr || !attached_) {
     return false;
   }
-  return vfu_irq_trigger(ctx_, vector) == 0;
+  // An attached guest may disarm the eventfd for a valid vector. The device
+  // still completed its interrupt (including the IH write); only notification
+  // is suppressed while the vector has no eventfd.
+  return vfu_irq_trigger(ctx_, vector) == 0 || errno == ENOENT;
 }
 
 bool VfioDeviceHost::read(uint64_t guest_phys, std::span<std::byte> dst) {
