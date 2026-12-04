@@ -14,6 +14,7 @@
 #include "algorithms/dda/alltoall/dda_alltoall.h"
 #include "algorithms/dda/broadcast/dda_broadcast.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
+#include "algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h"
 #include "fail_loud.h"
 #include "signature-drift.h"
 
@@ -154,6 +155,16 @@ DEFINE_DDA_REDUCE_LAUNCH(reduceScatterDdaFabricLL, ncclReduceScatterDdaFabricLL)
 DEFINE_DDA_REDUCE_LAUNCH(reduceScatterDdaFabricLL128, ncclReduceScatterDdaFabricLL128)
 DEFINE_DDA_ROOT_LAUNCH(broadcastDdaFabricLL, ncclBroadcastDdaFabricLL)
 DEFINE_DDA_ROOT_LAUNCH(broadcastDdaFabricLL128, ncclBroadcastDdaFabricLL128)
+
+// DIRECT_A2A is not DDA, but rccl_wrap.cc and collectives.cc reach it the same way. Its eligibility check takes no
+// buffers; its launcher has the DDA reduction-launch shape.
+std::function<bool(ncclComm*, size_t, ncclDataType_t, ncclRedOp_t)> g_allReduceDirectA2aEligible =
+    [](ncclComm*, size_t, ncclDataType_t, ncclRedOp_t) { return false; };
+bool rcclDirectA2aAllReduceEligible(ncclComm* comm, size_t count, ncclDataType_t type, ncclRedOp_t op) {
+  return g_allReduceDirectA2aEligible(comm, count, type, op);
+}
+ASSERT_HOOK_MATCHES_PROD(g_allReduceDirectA2aEligible, rcclDirectA2aAllReduceEligible);
+DEFINE_DDA_REDUCE_LAUNCH(allReduceDirectA2a, rcclDirectA2aAllReduce)
 
 #undef DEFINE_DDA_ROOT_LAUNCH
 #undef DEFINE_DDA_BROADCAST_ELIGIBLE
