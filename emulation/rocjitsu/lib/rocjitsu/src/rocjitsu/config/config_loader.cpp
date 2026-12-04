@@ -1805,8 +1805,9 @@ auto with_config_json(const std::string &json, const std::string &schema_text,
              statistics_from_fb(config->statistics(), emit_error).failed())) {
           return decltype(callback(config))(util::Result::failure());
         }
-        if (config->system()) {
-          return with_parsed_simulation_config_json(json, schema_text, emit_error, callback, false);
+        if (config->system() &&
+            validate_system_config_json(json, schema_text, emit_error).failed()) {
+          return decltype(callback(config))(util::Result::failure());
         }
         return callback(config);
       });
