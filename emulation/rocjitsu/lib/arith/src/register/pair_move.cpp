@@ -6,6 +6,7 @@
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Resolve controls before selecting register pointers or writing either result.
 template <int Lanes, bool Packed>
@@ -27,13 +28,13 @@ int move(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
     high = a[1];
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::pair_move_x86_64_v4(Lanes, exec_mask, d, low, high);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::pair_move_x86_64_v3(Lanes, exec_mask, d, low, high);
     return RJ_ARITH_SUCCESS;
   }

@@ -5,6 +5,7 @@
 #include "common/registers.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -123,7 +124,7 @@ TEST(CdnaTrigPreop, Gfx1250) { check<32, true>(rj_arith_v_trig_preop_f64_w32_gfx
 // Exhaust all exponent/selector pairs against the scalar encoding; vary scaling and rounding.
 TEST(CdnaTrigPreop, SimdMatchesScalarWindows) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    if (cpu == RJ_ARITH_CPU_BASELINE) {
+    if (cpu == RJ_CPU_BASELINE) {
       continue;
     }
     for (int exponent = 0; exponent < 2048; ++exponent) {

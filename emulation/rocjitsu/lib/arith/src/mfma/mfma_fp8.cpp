@@ -9,6 +9,7 @@
 #include "mfma/reduction.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
+#include "rj_cpu/rj_cpu.h"
 
 namespace {
 // Keep the scalar stack buffer out of the SIMD dispatch prologue.
@@ -46,13 +47,13 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
                : (Bf8B ? MfmaGfx942Format::Fp8Bf8 : MfmaGfx942Format::Fp8Fp8);
       const bool no_inf_nan = (flags & RJ_ARITH_FP16_OVFL) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
         mfma_gfx942_exact_x86_64_v4<format, M, K, 1>(d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
         mfma_gfx942_exact_x86_64_v3<format, M, K, 1>(d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
@@ -65,20 +66,20 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4) &&
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4) &&
       mfma_fp8_x86_64_v4_bf16<M, K, Bf8A, Bf8B, Fnuz>(controls, d, a, b, c,
                                                       preserve_compatibility)) {
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     mfma_fp8_x86_64_v4<M, K, Bf8A, Bf8B, Fnuz>(controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     mfma_fp8_x86_64_v3<M, K, Bf8A, Bf8B, Fnuz>(controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }

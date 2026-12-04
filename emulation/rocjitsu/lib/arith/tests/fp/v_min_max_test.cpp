@@ -11,6 +11,7 @@
 #include "fp/selection_test.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <gtest/gtest.h>
 #include <iterator>
@@ -348,7 +349,7 @@ TEST(FpSelection, NativeNanSelection) {
           ASSERT_EQ(call(semantics, 0xffffffffU, 0, r.v + 4, r.v, r.v + 2, &status),
                     RJ_ARITH_SUCCESS);
           for (uint64_t cpu : levels) {
-            if (cpu == RJ_ARITH_CPU_BASELINE) {
+            if (cpu == RJ_CPU_BASELINE) {
               continue;
             }
             ASSERT_EQ(call(cpu | semantics, 0xffffffffU, 0, r.v + 6, r.v, r.v + 2, &status),

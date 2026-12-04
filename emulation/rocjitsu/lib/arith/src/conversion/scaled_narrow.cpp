@@ -11,6 +11,7 @@
 #include "conversion/scaled_narrow_impl.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -58,7 +59,7 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
       wave_cpu_level(flags, !Stochastic || Src != Source::Bf16 || Dst != Destination::Fp8 ||
                                 (exec_mask & (exec_mask - 1)));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (level >= RJ_ARITH_CPU_X86_64_V4) {
+  if (level >= RJ_CPU_X86_64_V4) {
     scaled_narrow_x86_64_v4<Dst, Stochastic>(Lanes, exec_mask, Src, flags & RJ_ARITH_FP16_OVFL,
                                              flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, shift, d[0],
                                              a[0], b[0], scale, upper_a);
@@ -66,7 +67,7 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (level >= RJ_ARITH_CPU_X86_64_V3) {
+  if (level >= RJ_CPU_X86_64_V3) {
     scaled_narrow_x86_64_v3<Dst, Stochastic>(Lanes, exec_mask, Src, flags & RJ_ARITH_FP16_OVFL,
                                              flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, shift, d[0],
                                              a[0], b[0], scale, upper_a);

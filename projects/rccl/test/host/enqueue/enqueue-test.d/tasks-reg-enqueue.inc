@@ -269,6 +269,16 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_TopologyArchStorageIsBounded) {
   EXPECT_TRUE(IsArchMatch(scene.bp.c()->archName, "gfx950"));
 }
 
+TEST_F(EnqueueMicrotest, Planner_PlanLaunchesItsLargestWorkgroup) {
+  for (int small : {0, 1}) {
+    WarpSpeedScheduleScene scene({false, false}, {NCCL_ALGO_RING, NCCL_ALGO_RING}, /*maxWorkBatches=*/2,
+                                 /*historicalMultistream=*/true);
+    scene.tasks[small].nWarps = 3;
+    EXPECT_EQ(2, scene.ScheduleAndFinish());
+    EXPECT_EQ(4 * 64, scene.bp.p()->threadPerBlock) << "3-wave collective at " << small;
+  }
+}
+
 #ifdef ENABLE_WARP_SPEED
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_FourEligibleEmitThreeTaskWarpSpeedPlan) {
   WarpSpeedScheduleScene scene({true, true, true, true},
