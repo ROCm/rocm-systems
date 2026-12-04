@@ -11,8 +11,8 @@ AMD RDNA architecture (RDNA3-RDNA4)
 ROCm Compute Profiler makes available an extensive list of metrics to better understand the
 achieved application performance on AMD RDNA architectures including:
 
-* RDNA3.5 architecture based APUs: AMD Ryzen AI Max / Ryzen AI Max+ (gfx115x)
-* RDNA4 architecture based discrete GPUs: Navi 44 (gfx1200) and Navi 48 (gfx1201)
+* RDNA3.5 architecture based APUs (gfx115x)
+* RDNA4 architecture based discrete GPUs (gfx1200 and gfx1201)
 
 These chapters cover RDNA3.5 (gfx115x) and RDNA4 (gfx1200 and gfx1201).
 Both architectures require power-gating changes before profiling. See
@@ -43,7 +43,7 @@ The table provides key details for the RDNA architectures covered by these chapt
      - RDNA3.5
      - RDNA4
    * - GPUs/APUs
-     - AMD Ryzen AI Max / Ryzen AI Max+ (gfx115x)
+     - Strix Halo, Strix Point, Gorgon Halo, Gorgon Point and Krackan Point (gfx115x)
      - Navi 44 (gfx1200) and Navi 48 (gfx1201)
    * - Chip packaging
      - APU with shared system memory
@@ -53,7 +53,7 @@ The table provides key details for the RDNA architectures covered by these chapt
      - VRAM
    * - Compute organization
      - Each WGP pairs two CUs. Wave32 is the primary mode, and Wave64 is supported
-     - Navi 48 has 4 shader engines, and each WGP pairs two CUs. The CU count depends on the board. Wave32 is the primary mode, and Wave64 is supported
+     - On RDNA4, a GPU has up to 4 shader engines, and each shader engine has up to 8 WGPs (16 CUs). Each WGP pairs two CUs. Wave32 is the primary mode, and Wave64 is supported
    * - Matrix operations
      - This profiler has limited WMMA support on gfx115x
      - WMMA support, including FP8, BF8, FP16, and BF16.
@@ -92,7 +92,6 @@ Metric chapters
 ===============
 
 The chapters below cover RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
-Each metric table has a tab for each generation.
 
 * :doc:`system-speed-of-light`: The top-level metrics and how they count FLOPs and bandwidth.
 
@@ -122,7 +121,7 @@ Each metric table has a tab for each generation.
 
 .. note::
 
-   * The :doc:`system-speed-of-light`, :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl1-cache`, :doc:`gl2-cache`, :doc:`spi`, and :doc:`grbm` chapters have gfx120x tables.
+   * The :doc:`command-processor` and :doc:`gcea` chapters have no gfx120x metrics.
    * The :doc:`roofline` and :doc:`memory-chart` chapters group their metric tables for both architectures.
-   * The :doc:`command-processor` chapter says that gfx120x has no CPC panel. Some panels are missing because the profiler has no public counters for them, not because the hardware lacks that block.
+   * A missing metric does not mean that the hardware block is missing.
    * ROCm Compute Profiler currently has limited support for WMMA on gfx115x.

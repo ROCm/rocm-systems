@@ -13,7 +13,7 @@ On RDNA3.5, the published tables are the DRAM read and write interfaces, the sys
 On RDNA4, GCEA sends requests toward the Infinity Cache (MALL) and VRAM.
 Use these panels when analyzing bandwidth limits or memory-controller behavior after GL2.
 
-The sections below list the metric tables for both generations. Select the architecture tab on each table.
+The sections below list the metric tables for both generations.
 
 For on-chip GL2 cache tables, see :doc:`gl2-cache`.
 

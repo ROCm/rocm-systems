@@ -111,7 +111,12 @@ issues global memory traffic.
 
 This is a hardware power-gating behavior rather than a counter-collection
 defect. It has been observed on gfx115x (RDNA3.5). The same AUTO
-gating is documented for RDNA4 (Navi4x).
+gating is documented for RDNA4.
+
+A kernel driver (KFD) fix that turns this clock on automatically during
+profiling is in progress. Until then, set the performance level before
+profiling. ``STABLE_STD`` keeps the perfmon clock on and also fixes the GPU
+clocks.
 
 Setting the performance level requires sudo access. For example, if the target
 GPU is index 0:
@@ -123,6 +128,12 @@ GPU is index 0:
 Select the GPU index from ``amd-smi list``. Omitting ``--gpu`` changes the
 performance level of every GPU. Use the same performance state when comparing
 runs.
+
+To restore the default level after profiling, run:
+
+.. code-block:: bash
+
+   sudo /opt/rocm/bin/amd-smi set --gpu 0 --perf-level AUTO
 
 For more detail, see `Setting GPU performance level for PMC profiling
 <https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-rocprofv3.html#setting-gpu-performance-level-for-pmc-profiling>`_

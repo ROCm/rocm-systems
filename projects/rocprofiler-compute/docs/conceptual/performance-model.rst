@@ -32,7 +32,7 @@ overview:
   * :doc:`cdna/references`
 
 * **RDNA3-RDNA4** - :doc:`AMD RDNA architecture (RDNA3-RDNA4) <rdna/rdna-performance-model>`:
-  Architecture, top-level block diagram, metric descriptions and chapters for each block. Each metric table has an RDNA3.5 tab and an RDNA4 tab.
+  Architecture, top-level block diagram, metric descriptions and chapters for each block.
   RDNA3.5 support covers Ryzen APUs only, and RDNA4 support covers discrete GPUs only.
 
   * :doc:`rdna/system-speed-of-light`

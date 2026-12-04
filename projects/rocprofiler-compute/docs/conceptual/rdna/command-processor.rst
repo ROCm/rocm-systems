@@ -15,7 +15,7 @@ On Instinct GPUs, the profiler often separates the metrics into Command Processo
 Fetcher (CPF) and Command Processor Compute (CPC). The gfx115x analysis panels
 emphasize CPC and ME (Micro Engine) activity, including utilization,
 interface utilization, stall cycles, memory requests, and instruction cache.
-RDNA4 has no CPC panel. Select the architecture tab on each table.
+RDNA4 has no CPC panel.
 
 For the complete CDNA architecture overview and the CPF and CPC metric tabs across AMD Instinct MI-Series GPUs, see
 :doc:`../cdna/command-processor` under CDNA-CDNA4.

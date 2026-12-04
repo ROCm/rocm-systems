@@ -16,11 +16,17 @@ into block-specific panels.
 
 For AMD Instinct GPUs (CDNA-CDNA4), see :doc:`../cdna/system-speed-of-light`.
 
-.. warning::
+.. note::
 
-   Theoretical peaks use the maximum clock frequency reported for the GPU (for
-   example via ``rocminfo``). That may not match sustained clocks under your
-   workload.
+   * Peaks use the system specs that ``rocprof-compute --specs`` prints (see
+     :ref:`global-options`), such as ``CU per GPU``, ``SIMD per CU``,
+     ``Wave Size``, ``SQC per GPU``, ``Total L2 Channels``, and ``Max SCLK``.
+   * ``CU per GPU`` counts CUs, not WGPs. Each WGP pairs two CUs, and HIP
+     reports WGPs as multiprocessors. Peak FLOPs scale with CUs.
+   * ``Max SCLK`` is the maximum shader clock, in MHz, that the GPU reports.
+     Sustained clocks under your workload can be lower. ``STABLE_STD`` also fixes
+     lower clocks, so the percentage of peak reads lower. See
+     :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
 .. tab-set::
    :sync-group: rdna-arch
@@ -50,7 +56,7 @@ Wavefronts and FLOPs accounting
 
 RDNA3.5 supports both Wave32 (wavefront size 32: primary execution mode) and Wave64 (wavefront size 64).
 The wavefront size is fixed per kernel at compile time. The profiler reads
-``$wave_size`` from the hardware specs reported by ``rocminfo``, however a given
+``Wave Size`` from the hardware specs reported by ``rocminfo``, however a given
 kernel may also been compiled for the other size. When that happens, treat the
 peak rates here as approximations. The ``VALU FLOPs`` row in this panel scales as
 ``wave_size * SQ_INSTS_VALU_sum / time``.
@@ -79,7 +85,7 @@ The values below are per CU, before multiplying by the CU count and the shader
 clock. These values anchor the percentage of peak reported for the FLOPs related rows.
 
 * FP32 FMA single-issue: 128 FLOPs/CU/cycle. Two SIMD32 lanes per CU
-  (``$simd_per_cu``), Wave32 (``$wave_size`` 32), multiplied by two for FMA.
+  (``SIMD per CU``), Wave32 (``Wave Size`` 32), multiplied by two for FMA.
 * FP32 VOPD dual-issue: 256 FLOPs/CU/cycle. Paired dual-VALU instructions such
   as ``V_DUAL_ADD_F32`` and ``V_DUAL_MUL_F32``.
 * FP16 packed FMA single-issue: 256 FLOPs/CU/cycle. Packed FP16 runs at twice
@@ -91,15 +97,6 @@ clock. These values anchor the percentage of peak reported for the FLOPs related
 * Mixed FP32 single-issue with FP16 packed dual-issue (illustrative ceiling):
   about 384 FLOPs/CU/cycle combined (128 + 256).
 
-Scaling and clocks
-------------------
-
-``$cu_per_gpu`` is the total CU count from system info, not WGP count. On RDNA3.5,
-each WGP pairs two CUs, so CU count is roughly twice the WGP count - since
-``$cu_per_gpu`` reflects active CUs discovered at runtime (rather than just doubling
-a fixed WGP count). Peak FLOPs scale with CUs. ``$max_sclk`` is the shader/engine
-clock in MHz from profiler system specs.
-
 Bandwidth and cache rows
 ------------------------
 
@@ -108,15 +105,15 @@ not anchored to a single public RDNA3.5 table, so the percentage of peak
 reported for these rows is indicative rather than exact. The memory hierarchy
 runs GL0 (TCP Cache) -> GL1 -> GL2 -> system memory via GCEA. Each level's
 ceiling is one peak transfer per cycle, scaled by instance count and
-``$max_sclk``:
+``Max SCLK``:
 
 * GL0 (TCP Cache): One 128-byte cacheline per cycle per CU --
-  ``$cu_per_gpu * 128 B/cycle * $max_sclk``
-* GL1: One 128-byte request per cycle per GL1C instance -- ``($cu_per_gpu / 8) * 128 B/cycle * $max_sclk``
+  ``CU per GPU * 128 B/cycle * Max SCLK``
+* GL1: One 128-byte request per cycle per GL1C instance -- ``(CU per GPU / 8) * 128 B/cycle * Max SCLK``
 * GL2: One 128-byte request per cycle per L2 bank --
-  ``$total_l2_chan * 128 B/cycle * $max_sclk``
+  ``Total L2 Channels * 128 B/cycle * Max SCLK``
 * SQC (scalar data cache and instruction cache): One 64-byte Texture Cache (TC) request per
-  cycle per SQC instance -- ``$sqc_per_gpu * 64 B/cycle * $max_sclk``
+  cycle per SQC instance -- ``SQC per GPU * 64 B/cycle * Max SCLK``
 
 RDNA4 metrics
 =============
@@ -124,15 +121,15 @@ RDNA4 metrics
 ``VALU Issue Rate`` counts instruction issues per second, including integer and
 floating-point issues. ``FP64 VALU Issue Rate`` counts double-precision VALU
 issues. Neither reports FLOPs or a percentage of a FLOP peak. Wave Matrix
-Multiply-Accumulate (WMMA) instructions have their own metric,
-``WMMA FLOPs (F16->F32 16x16x16)``.
+Multiply-Accumulate (WMMA) instructions have their own metric, ``WMMA FLOPs``,
+which assumes 16x16x16 FP16 inputs with FP32 accumulation.
 
 Wavefronts and issue accounting
 -------------------------------
 
 RDNA4 supports both Wave32 (wavefront size 32: primary execution mode) and Wave64 (wavefront size 64).
 The wavefront size is fixed per kernel at compile time. The profiler reads
-``$wave_size`` from the hardware specs reported by ``rocminfo``, but a given
+``Wave Size`` from the hardware specs reported by ``rocminfo``, but a given
 kernel can be compiled for the other size.
 
 The ``WMMA FLOPs`` metric counts 8192 FLOPs per WMMA instruction, the work of one
@@ -144,45 +141,22 @@ percentage of peak as approximations.
 Dual-issue VALU (VOPD)
 ----------------------
 
-RDNA4 keeps the dual-issue VALU path used by RDNA3 and RDNA3.5. A pair of
-independent VALU operations can be encoded into a single instruction and issued
-together in the same cycle. The RDNA4 ISA refers to this encoding as Vector
-Operation - Dual (VOPD).
-Hardware accepts the pairing only when register, opcode, and operand constraints
-are satisfied, and the compiler emits VOPD when those constraints hold.
-
-The issue-rate metrics count instructions, so a dual-issued pair is one issue.
-They are not compared with the FP32 FMA ceiling.
-
-Scaling and clocks
-------------------
-
-``$cu_per_gpu`` is the total CU count of the installed GPU, not the WGP count.
-The CU count depends on the board. HIP reports WGPs as multiprocessors. Peak FLOPs
-scale with CUs.
-``$max_sclk`` is the shader clock in MHz from profiler system specs.
+RDNA4 keeps the dual-issue VALU path of RDNA3 and RDNA3.5, described in
+:ref:`rdna-dual-issue-valu`. The issue-rate metrics count a dual-issued pair as
+one issue.
 
 Bandwidth and cache metrics
 ---------------------------
 
 The memory hierarchy runs GL0 (TCP) -> GL1 write-combining buffer -> GL2 -> Infinity Cache (MALL) -> VRAM.
 Metrics that have a peak use one transfer per cycle per instance, scaled by instance
-count and ``$max_sclk``.
+count and ``Max SCLK``.
 
 * Scalar data cache: One 64-byte request per cycle per SQC instance, so the peak is
-  ``$sqc_per_gpu * 64 B/cycle * $max_sclk``.
+  ``SQC per GPU * 64 B/cycle * Max SCLK``.
 
 The RDNA4 Speed-of-Light panel has no ``GL0 Cache BW (TCP Cache)``,
-``Instruction Cache BW``, or ``GL1 Cache Hit Rate`` metric:
-
-* The counters give no access size for ``GL0 Cache BW (TCP Cache)`` and ``Instruction Cache BW``.
-* The GL1 write-combining buffer has no hit or miss counter.
-
-Counter availability depends on the installed ROCm profiler backend. If a
-requested WMMA counter is missing, profiling diagnostics identify it. A
-diagnostic can suggest the corresponding instruction or cycle counter only when
-that peer counter was requested and appeared in the same profiling pass. The two
-raw counters have different units and cannot replace each other.
+``Instruction Cache BW``, or ``GL1 Cache Hit Rate`` metric.
 
 Do not subtract WMMA issues from the Speed-of-Light VALU metrics to infer FP32
 FLOPs, and do not combine those counts into an independent instruction total.
@@ -193,11 +167,3 @@ The roofline metrics subtract WMMA by design, as an estimate described in
 the number of live waves. ``Wavefront Occupancy`` is still an estimate. The occupancy peak is not validated,
 and measured wave counts can exceed the application launch geometry. Do not infer
 exact resident-wave counts, shader cycles, or occupancy limits from these values.
-
-.. note::
-
-   ROCm Compute Profiler 3.11 (ROCm 10.3) used ``SQG_WAVE_CYCLES``, which did not
-   track the true wave count on the tested Navi 48 (gfx1201) GPU.
-
-WGP ``SQ_INST_CYCLES_VALU`` counts the cycles needed to execute VALU operations.
-It is not elapsed GPU time, a FLOP count, or a utilization percentage.

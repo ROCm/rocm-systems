@@ -11,7 +11,7 @@ Workgroup Processor (WGP)
 Within each shader engine, Workgroup Processors (WGPs) pair two Compute Units (CUs) that share resources and execute dispatched waves after the Workgroup Manager (SPI) hands off work.
 On RDNA3.5 architecture-based GPUs/APUs, compute kernels are typically tracked with Wave32-oriented waves; the gfx115x WGP panels cover occupancy, dispatch, instruction mix, and local caches at that WGP/CU-pair granularity.
 
-The sections below list WGP metric descriptions for RDNA3.5 (gfx115x) and RDNA4 (gfx120x). Select the architecture tab on each table. The CU count depends on the board. RDNA4 runs matrix operations as WMMA instructions.
+The sections below list WGP metric descriptions for RDNA3.5 (gfx115x) and RDNA4 (gfx120x). RDNA4 runs matrix operations as WMMA instructions.
 
 .. Note::
    The CDNA architecture-based AMD Instinct GPUs use a different execution hierarchy and panel grouping.
@@ -128,18 +128,38 @@ Wave instruction mix
 VALU instruction mix
 --------------------
 
-Only RDNA4 has this table.
+.. tab-set::
+   :sync-group: rdna-arch
 
-.. jinja:: rdna4-valu-instruction-mix-gfx120x
-   :file: _templates/metrics_table.j2
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
+      :selected:
+
+      RDNA3.5 has no VALU instruction mix table.
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-valu-instruction-mix-gfx120x
+         :file: _templates/metrics_table.j2
 
 WMMA instruction counting
 -------------------------
 
-Only RDNA4 has this table.
+.. tab-set::
+   :sync-group: rdna-arch
 
-.. jinja:: rdna4-wmma-instruction-counting-gfx120x
-   :file: _templates/metrics_table.j2
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
+      :selected:
+
+      RDNA3.5 has no WMMA instruction counting table.
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-wmma-instruction-counting-gfx120x
+         :file: _templates/metrics_table.j2
 
 VMEM instruction mix
 --------------------
@@ -234,6 +254,3 @@ WGP scalar data cache
 
       .. jinja:: rdna4-wgp-scalar-data-cache-gfx120x
          :file: _templates/metrics_table.j2
-
-See :doc:`roofline` for performance roofs and arithmetic intensity.
-See :doc:`memory-chart` for the WGP and cache metrics in the Memory Chart.

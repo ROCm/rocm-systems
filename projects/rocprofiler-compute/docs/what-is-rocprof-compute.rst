@@ -20,7 +20,7 @@ ROCm Compute Profiler drills into a specific dispatch to explain why it runs at 
 it does, down to the hardware block level.
 
 AMD Instinct MI-Series GPUs are data center-class GPUs designed for compute and have some graphics capabilities disabled or removed.
-ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, and experimentally AMD Radeon™ (Navi 44 and Navi 48) GPUs. See :doc:`reference/compatible-accelerators` for the full support table.
+ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, and experimentally RDNA4 GPUs (gfx1200 and gfx1201). See :doc:`reference/compatible-accelerators` for the full support table.
 
 ROCm Compute Profiler is built on top of :doc:`ROCprofiler-SDK <rocprofiler-sdk:index>` to
 monitor hardware performance counters. For the full performance-model reference, see

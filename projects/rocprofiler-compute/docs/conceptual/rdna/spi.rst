@@ -10,7 +10,7 @@ Workgroup Manager (SPI)
 
 The Shader Processor Input (SPI) is the RDNA front-end unit that accepts dispatched work from the command processor and schedules wavefronts onto Workgroup processors (WGPs). In profiler terminology it fills the Workgroup Manager role: Bridges the kernel launches to runnable waves and tracks SPI-side utilization.
 
-The sections below list SPI metric descriptions. Select the RDNA3.5 or RDNA4 tab on each table.
+The sections below list SPI metric descriptions.
 
 .. Note::
 

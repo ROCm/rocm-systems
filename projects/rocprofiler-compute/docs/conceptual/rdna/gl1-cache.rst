@@ -9,7 +9,7 @@ GL1
 ===
 
 **GL1 Cache** is the shared L1 inside each shader array, supplied by GL0 (TCP) and forwarding traffic toward GL2.
-On RDNA3.5 it is a read cache with one GL1 per shader array. On RDNA4 it is a write-combining buffer rather than a cache, and the tool counts one GL1 instance per shader array. GL1 has no hit or miss counter on RDNA4, so the System Speed-of-Light panel has no ``GL1 Cache Hit Rate`` metric, and the roofline has no ``L1`` roof.
+On RDNA3.5 it is a read cache with one GL1 per shader array. On RDNA4 it is a write-combining buffer rather than a cache, and the tool counts one GL1 instance per shader array. On RDNA4, the System Speed-of-Light panel has no ``GL1 Cache Hit Rate`` metric, and the roofline has no ``L1`` roof.
 For GL0 panels, see :doc:`gl0-cache`. For downstream GL2 panels after GL1, see :doc:`gl2-cache`; for GCEA beyond GL2, see :doc:`gcea`.
 
 .. note::

@@ -719,36 +719,12 @@ that contains both ``roofline.csv`` and application performance counters
    * gfx9 (CDNA1/2/3/4) supports Matrix Fused MultiplyAdd (MFMA).
    * gfx10+ (RDNA3+) supports Wave Matrix Multiply Accumulate (WMMA).
 
-   On RDNA4 (gfx120x), the roofline plots the
-   ``VRAM``, ``L0``, and ``LDS`` bandwidth roofs. ``VRAM`` is the measured
-   device-memory bandwidth (CSV column ``VRAMBw``). RDNA architectures do not have HBM.
-   For example, a Navi 48 (gfx1201) GPU with a 256-bit, 20 Gbps VRAM interface
-   has a theoretical peak bandwidth of 640 GB/s at the default performance level.
-   The measured roof is lower under
-   ``STABLE_STD``.
-
-   The Infinity Cache serves some of the requests that the ``AI VRAM`` point
-   counts, so a kernel can sit above the ``VRAM`` roof. See :ref:`rdna4-roofline`
-   for the roofs, the VALU and WMMA estimates, and the WMMA counter requirements.
-
-   gfx120x support is experimental, so add ``--experimental`` to every
-   ``rocprof-compute`` command. Before a gfx120x collection, set the performance
-   level as described in
-   :ref:`profiling power-gating requirements <profile-rdna-power-gating>`. Then
-   collect System Speed-of-Light and the Memory Chart for a short workload:
-
-   .. code-block:: bash
-
-      HIP_VISIBLE_DEVICES=0 rocprof-compute --experimental profile --name vcopy-gfx1201 \
-          -b sol memchart -- ./vcopy -n 1048576 -b 256
-
-   ``HIP_VISIBLE_DEVICES`` selects the GPU used by the HIP application. List the
-   block aliases with
-   ``rocprof-compute --experimental --debug-list-metrics-gfx-id gfx1201 --list-metrics``.
-
    CDNA4+ also supports Microscaling formats, which can be identified by the "MX" prefix in datatypes. More details and other resources about MX per CDNA architecture can be found at `AMD CDNA Architecture <https://www.amd.com/en/technologies/cdna.html>`_.
 
    The cache levels that are benchmarked are dependent on the memory hierarchy levels of the architecture. See the :ref:`CDNA Performance Model <cdna-performance-model>` or :ref:`RDNA Performance Model <rdna-performance-model>` pages to view more information about the hardware blocks and cache levels supported in each architecture.
+
+   On RDNA4 (gfx120x), the roofline plots the ``VRAM``, ``L0``, and ``LDS``
+   bandwidth roofs. RDNA architectures do not have HBM. See :ref:`rdna4-roofline`.
 
 Roofline options (profile)
 --------------------------

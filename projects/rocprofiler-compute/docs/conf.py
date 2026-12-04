@@ -264,4 +264,4 @@ extlinks = {
 }
 
 # Uncomment if you encounter rate limits when building locally
-external_projects_remote_repository = ""
+# external_projects_remote_repository = ""

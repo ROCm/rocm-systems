@@ -26,16 +26,16 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-specs` for full AMD Instinct
       * - Platform
         - Status
 
-      * - AMD Instinct MI350 Series
+      * - AMD Instinct MI350 Series (gfx950)
         - Supported ✅
 
-      * - AMD Instinct MI300 Series
+      * - AMD Instinct MI300 Series (gfx942)
         - Supported ✅
 
-      * - AMD Instinct MI200 Series
+      * - AMD Instinct MI200 Series (gfx90a)
         - Supported ✅
 
-      * - AMD Instinct MI100 Series
+      * - AMD Instinct MI100 Series (gfx908)
         - Supported ✅
 
       * - AMD Instinct MI50, MI60 (Vega 20)
@@ -51,7 +51,7 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-specs` for full AMD Instinct
       * - Platform
         - Status
 
-      * - Strix Halo, Strix Point, Gorgon Halo, Gorgon Point and Krackan Point
+      * - Strix Halo, Strix Point, Gorgon Halo, Gorgon Point and Krackan Point (gfx1150, gfx1151, gfx1152, gfx1153)
         - Supported ✅ (see :doc:`/conceptual/rdna/rdna-performance-model`)
 
   .. tab-item:: AMD Radeon GPUs

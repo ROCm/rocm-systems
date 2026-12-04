@@ -26,10 +26,13 @@ Ensure ROCm is installed and follow the steps:
       amd-smi          # Monitor GPU health, temperature, utilization
       rocminfo         # Display ROCm platform and GPU properties
 
-   In the GPU agent section of ``rocminfo``, check ``Name`` for the gfx ID
-   (for example, ``gfx1201``) and ``Marketing Name`` for the product name.
-   For RDNA4 GPUs, use the gfx ID to find your GPU in
-   :doc:`../reference/compatible-accelerators`.
+   Find your GPU in :doc:`../reference/compatible-accelerators` by its gfx ID
+   (for example, ``gfx1201``). ``rocminfo`` prints the gfx ID as the ``Name``
+   of the GPU agent:
+
+   .. code-block:: shell-session
+
+      rocminfo | grep -E 'Name:\s+gfx'
 
    If these commands fail:
 
@@ -112,17 +115,17 @@ Ensure ROCm is installed and follow the steps:
 
 For detailed installation instructions, refer to :doc:`/install/core-install`.
 
-.. note::
-
-   On gfx115x (RDNA3.5) and gfx120x (RDNA4), set the performance level before
-   collecting counters. See :ref:`faq-tcp-req-zero` for the command.
-
 .. _profile-quickstart:
 
 Profiling
 =========
 
 Profiling is the process of collecting performance counters from a GPU application during execution. ROCm Compute Profiler captures detailed metrics regarding kernel execution, memory usage, roofline analysis, and hardware utilization to facilitate performance understanding and optimization.
+
+.. note::
+
+   On gfx115x (RDNA3.5) and gfx120x (RDNA4), set the performance level before
+   collecting counters. See :ref:`faq-tcp-req-zero` for the command.
 
 The following examples reference sample applications located in the samples folder of the GitHub repository:
 https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-compute/sample

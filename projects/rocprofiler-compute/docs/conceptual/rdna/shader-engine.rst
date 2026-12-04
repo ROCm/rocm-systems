@@ -11,10 +11,9 @@ Shader engine
 On RDNA3.5 and RDNA4, shader engines (SEs) partition the programmable graphics and compute array into repeating slices.
 Within each SE, the Workgroup Manager (SPI) accepts dispatched kernels and schedules waves onto Workgroup Processors (WGPs).
 Each WGP pairs two Compute Units (CUs) that share execution resources and execute the scheduled waves.
-Navi 48 (gfx1201) has four SEs, and the number of CUs depends on the board. Each of its WGPs shares a 128 KB Local Data Share (LDS).
-GL0 is the vector L0 cache. On RDNA4, GL1 is a write-combining buffer.
+On RDNA4, a GPU has up to 4 shader engines, and each shader engine has up to 8 WGPs (16 CUs). Each WGP has a 128 KB Local Data Share (LDS).
 
-Follow the nested sections under Shader engine in the navigation. Each metric table has an RDNA3.5 tab and an RDNA4 tab:
+Follow the nested sections under Shader engine in the navigation:
 
 * :doc:`spi`: Utilization and wave dispatch statistics that sit between the command processor and WGP execution.
 

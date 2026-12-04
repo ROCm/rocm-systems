@@ -16,10 +16,9 @@ the default state, so roofs measured under ``STABLE_STD`` are lower than under t
 files or roofline percentages across performance states.
 
 On RDNA4, the benchmark measures three bandwidth roofs: VRAM, GL0, and LDS. It
-also measures VALU roofs (FP16, FP32, FP64, and I32) and WMMA roofs (FP8, FP16, and BF16). The ``roofline.csv`` columns ``L1Bw``, ``L2Bw``, and ``MALLBw`` are 0,
-because RDNA4 has no kernel point for those levels.
+also measures VALU roofs (FP16, FP32, FP64, and I32) and WMMA roofs (FP8, FP16, and BF16).
 
-* ``VRAM`` (column ``VRAMBw``) is the measured device-memory bandwidth. The
+* ``VRAM`` is the measured device-memory bandwidth. The
   benchmark streams a dataset far larger than the Infinity Cache.
 * ``L0`` and ``LDS`` are measured with working sets that stay resident in GL0
   and LDS.
@@ -46,12 +45,6 @@ The VALU metrics work as follows:
 GL0 bytes count 128 bytes per ``TCP_REQ`` cache-line request. This is an upper
 bound, because a request does not always use the full line, so ``AI L0`` reads
 low.
-
-The WMMA counter needs an installation of ROCprofiler-SDK and AQLprofile that
-provides the ``SQ_WMMA_VALU_INSTS`` counter. Check profiling diagnostics before
-relying on WMMA points. At the Workgroup Processor (WGP), ``SQ_INST_CYCLES_VALU`` counts the cycles needed to execute VALU
-operations. It is not elapsed GPU time, a FLOP count, or a utilization
-percentage. Measured wave counts can exceed the application launch geometry.
 
 Roofline performance rates
 --------------------------
