@@ -231,6 +231,7 @@ def test_uses_vgpr_msb_indexing(profile, expected):
         (CdnaProfile(), False),
         (Cdna1Profile(), False),
         (Cdna2Profile(), False),
+        (Cdna4Profile(), True),
         (Rdna1Profile(), False),
         (Rdna3Profile(), True),
         (Rdna3_5Profile(), True),
@@ -248,6 +249,7 @@ def test_dpp_inactive_source_policy(profile, expected):
         (CdnaProfile(), False),
         (Cdna1Profile(), False),
         (Cdna2Profile(), False),
+        (Cdna4Profile(), False),
         (Rdna1Profile(), False),
         (Rdna3Profile(), True),
         (Rdna3_5Profile(), True),
@@ -548,7 +550,7 @@ def test_isa_properties_codegen_uses_profile_values(tmp_path):
     assert 'uint32_t descriptor_vgpr_count_granule_wave64 = 0;' in output
     assert 'MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;' in output
     assert (
-        'case ROCJITSU_CODE_ARCH_CDNA3:\n'
+        'case rocjitsu::IsaFamily::Cdna3:\n'
         '    return {\n'
         '        .supports_wgp_mode = false,\n'
         '        .mode_has_gpr_idx_en = true,\n'
@@ -570,7 +572,7 @@ def test_isa_properties_codegen_uses_profile_values(tmp_path):
         '    };'
     ) in output
     assert (
-        'case ROCJITSU_CODE_ARCH_RDNA4:\n'
+        'case rocjitsu::IsaFamily::Rdna4:\n'
         '    return {\n'
         '        .supports_wgp_mode = true,\n'
         '        .mode_has_gpr_idx_en = false,\n'
@@ -592,7 +594,7 @@ def test_isa_properties_codegen_uses_profile_values(tmp_path):
         '    };'
     ) in output
     assert (
-        'case ROCJITSU_CODE_ARCH_CDNA5:\n'
+        'case rocjitsu::IsaFamily::Cdna5:\n'
         '    return {\n'
         '        .supports_wgp_mode = false,\n'
         '        .mode_has_gpr_idx_en = false,\n'
@@ -626,7 +628,7 @@ def test_isa_properties_codegen_uses_source_arch_for_custom_identity(tmp_path):
 
     output = emit_isa_properties(str(tmp_path), specs).read_text()
 
-    assert 'case ROCJITSU_CODE_ARCH_CDNA5:' in output
+    assert 'case rocjitsu::IsaFamily::Cdna5:' in output
     assert '.max_addressable_vgprs_per_wf = 1024,' in output
 
 
@@ -1382,7 +1384,9 @@ class TestCdna5Profile:
         isa_output = source_root / 'rocjitsu' / 'isa' / 'arch' / 'amdgpu' / 'generated'
 
         helper = (rocjitsu / 'scripts' / 'generate-amdisa.sh').read_text()
-        assert '--include-root "$rocjitsu/lib/rocjitsu/src"' in helper
+        assert '--include-root "$stage"' in helper
+        assert '--isa-output "$stage/' in helper
+        assert '--regenerate-operations' in helper
 
         config = _codegen_config(str(isa_output), include_root=str(source_root))
         assert config.generated_include_base == 'rocjitsu/isa/arch/amdgpu/generated'
@@ -1628,14 +1632,14 @@ def test_operand_errors_are_retained_and_execution_checks_backends(
     body = backend.split('void execute_with_backend(', 1)[1].split(
         'constexpr size_t', 1
     )[0]
-    assert (
-        body.index('ScopedOperandDelegate::active()')
-        < body.index('execution_backend_available()')
-        < body.index('.execute_impl(')
-    )
-    assert 'instruction.src_operand(i)->execution_backend_available()' in body
-    assert 'instruction.dst_operand(i)->execution_backend_available()' in body
-    assert 'InstructionExecutionError::MissingExecutionBackend' in body
+    guard = 'ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)'
+    assert body.index(guard) < body.index('ScopedIsaExecutionBackend scope')
+    checks = backend.split('bool validate_delegated_operands(', 1)[1].split(
+        'template <', 1
+    )[0]
+    assert 'instruction.src_operand(i)->execution_backend_available()' in checks
+    assert 'instruction.dst_operand(i)->execution_backend_available()' in checks
+    assert 'InstructionExecutionError::MissingExecutionBackend' in checks
 
 
 @pytest.mark.parametrize('profile_type', [CdnaProfile, Rdna4Profile])

@@ -8,6 +8,8 @@
 
 #include <gtest/gtest.h>
 
+#include <arpa/inet.h>
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -15,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1352,6 +1355,42 @@ TEST_F(NetIbGinMicrotest, Test_ErrorCompletionReturnsRemoteErrorWithoutCompletin
   EXPECT_EQ(done, 0);
   EXPECT_EQ(scene.send.ginSeq.completed, 0u);
   ncclIbFreeRequest(req);
+}
+
+// The failure is wc[1] of the poll: the warning must name devs[0] and remDevs[0], not index them by the
+// completion's batch position, since a single-port request has no devBases[1].
+TEST_F(NetIbGinMicrotest, Test_ErrorCompletionBehindSuccessLogsFirstDeviceGids) {
+  GinDataScene scene;
+  scene.send.devs[0].base.gidInfo.link_layer = IBV_LINK_LAYER_ETHERNET;
+  ASSERT_EQ(inet_pton(AF_INET6, "fe80::1", &scene.send.devs[0].base.gidInfo.localGid), 1);
+  ASSERT_EQ(inet_pton(AF_INET6, "fe80::2", &scene.send.base.remDevs[0].remoteGid), 1);
+  ncclIbRequest* first = scene.PostPut();
+  ncclIbRequest* failed = scene.PostPut();
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(failed, nullptr);
+  scene.QueueCompletion(first);
+  scene.QueueCompletion(failed, IBV_WC_REM_ACCESS_ERR);
+  ScopedHook getAddr(g_ncclSocketGetAddr, [](ncclSocket*, ncclSocketAddress* addr) {
+    std::memset(addr, 0, sizeof(*addr));
+    return ncclSuccess;
+  });
+  ScopedHook toString(g_ncclSocketToString, [](const ncclSocketAddress*, char* line, size_t length, int) {
+    std::snprintf(line, length, "test-peer");
+    return line;
+  });
+  std::string warnings;
+  ScopedHook debugLog(g_ncclDebugLog, [&](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
+    if (level == NCCL_LOG_WARN) warnings += msg;
+  });
+  int done = 0;
+
+  EXPECT_EQ(ncclRmaIbProxyTest(nullptr, failed, &done), ncclRemoteError);
+  EXPECT_EQ(done, 0);
+  EXPECT_EQ(scene.send.ginSeq.completed, first->id);
+  EXPECT_NE(warnings.find("fe80::1"), std::string::npos) << warnings;
+  EXPECT_NE(warnings.find("fe80::2"), std::string::npos) << warnings;
+  ncclIbFreeRequest(first);
+  ncclIbFreeRequest(failed);
 }
 
 TEST_F(NetIbGinMicrotest, Test_PollFailurePropagatesWithoutCompletingRequest) {

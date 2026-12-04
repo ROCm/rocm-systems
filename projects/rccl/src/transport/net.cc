@@ -461,6 +461,15 @@ void setXferNetAttrs(struct ncclProxyState* proxyState, struct ncclProxyArgs* ar
 // Forward declaration
 static ncclResult_t sendProxyProgress(struct ncclProxyState* proxyState, struct ncclProxyArgs* args);
 
+// RCCL: fd -1 goes only to a per-segment plugin (proxyState->rcclMultiSegNet, see transport/rccl_mseg.h).
+// False means stage.
+static bool rcclNetRegMultiSeg(struct ncclProxyState* proxyState, void* netComm, void* buffer, size_t size, int flags,
+                               void** handle) {
+  ncclNet_t* net = proxyState->ncclNet;
+  if (!proxyState->rcclMultiSegNet || net == NULL || net->regMrDmaBuf == NULL) return false;
+  return net->regMrDmaBuf(netComm, buffer, size, NCCL_PTR_CUDA, (uint64_t)(uint32_t)flags, -1, handle) == ncclSuccess;
+}
+
 // Returns the flags to be used by a call to cuMemGetHandleForAddressRange.
 static inline int getHandleForAddressRangeFlags(ncclTopoGdrMode useGdr) {
   int flags = 0;
@@ -469,6 +478,34 @@ static inline int getHandleForAddressRangeFlags(ncclTopoGdrMode useGdr) {
   if (useGdr == ncclTopoGdrModePci) flags = CU_MEM_RANGE_FLAG_DMA_BUF_MAPPING_TYPE_PCIE;
 #endif
   return flags;
+}
+
+// RCCL: the one multi-segment decision for both proxy register paths. Only a per-segment plugin takes the buffer
+// over DMA-BUF; otherwise the handle stays NULL and the buffer stages.
+static ncclResult_t rcclNetProxyRegMultiSeg(struct ncclProxyConnection* connection, struct ncclProxyState* proxyState,
+                                            void* netComm, struct netRegInfo* info, int useDmaBuf,
+                                            enum ncclTopoGdrMode useGdr, void* respBuff, int* done) {
+  void* handle = NULL;
+  bool registered = false;
+#if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
+  registered = useDmaBuf && ncclCuMemEnable() &&
+               rcclNetRegMultiSeg(proxyState, netComm, (void*)info->buffer, info->size,
+                                  getHandleForAddressRangeFlags(useGdr), &handle);
+#endif
+  if (registered) {
+    struct proxyMemHandle* memHandle;
+    NCCLCHECK(ncclCalloc(&memHandle, 1));
+    memHandle->handle = handle;
+    ncclIntruQueueEnqueue(&connection->proxyMemHandleQueue, memHandle);
+  } else {
+    handle = NULL;
+    INFO(NCCL_NET | NCCL_REG,
+         "Buffer %p (size %zu, numSegments %d) not registered: it needs DMA-BUF and a net plugin that registers it "
+         "per segment", (void*)info->buffer, info->size, info->numSegments);
+  }
+  memcpy(respBuff, (void*)&handle, sizeof(void*));
+  *done = 1;
+  return ncclSuccess;
 }
 
 /* Determine if we will use this transport for this peer and return connect
@@ -1925,6 +1962,8 @@ static ncclResult_t recvProxyFree(struct ncclProxyConnection* connection, struct
 
 static_assert(NCCL_STEPS <= NCCL_NET_MAX_REQUESTS, "Not enough net requests to cover for steps");
 
+// Keep this hot loop on a 64-byte boundary.
+__attribute__((aligned(64)))
 static ncclResult_t sendProxyProgress(struct ncclProxyState* proxyState, struct ncclProxyArgs* args) {
   int checkedNetAttr = 0;
   if (args->state == ncclProxyOpReady) {
@@ -2121,6 +2160,8 @@ static ncclResult_t sendProxyProgress(struct ncclProxyState* proxyState, struct 
 
 RCCL_PARAM(NetHdpFlush, "NET_HDP_FLUSH", 0);
 
+// Keep this hot loop on a 64-byte boundary.
+__attribute__((aligned(64)))
 static ncclResult_t recvProxyProgress(struct ncclProxyState* proxyState, struct ncclProxyArgs* args) {
   int checkedNetAttr = 0;
   if (args->state == ncclProxyOpReady) {
@@ -2653,6 +2694,10 @@ static ncclResult_t sendProxyRegBuffer(struct ncclProxyConnection* connection, s
     return ncclInternalError;
   }
   int numSegments = info->numSegments;
+  if (numSegments > 1) {
+    return rcclNetProxyRegMultiSeg(connection, proxyState, resources->netSendComm, info, resources->useDmaBuf,
+                                   resources->useGdr, respBuff, done);
+  }
 
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   int dmabuf_fd = -1;
@@ -2733,6 +2778,10 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
     return ncclInternalError;
   }
   int numSegments = info->numSegments;
+  if (numSegments > 1) {
+    return rcclNetProxyRegMultiSeg(connection, proxyState, resources->netRecvComm, info, resources->useDmaBuf,
+                                   resources->useGdr, respBuff, done);
+  }
 
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   int dmabuf_fd = -1;

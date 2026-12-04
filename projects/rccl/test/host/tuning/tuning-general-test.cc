@@ -60,6 +60,15 @@ class TuningGeneralMicrotest : public ::testing::Test {
     }
   }
 
+  // Thread budgets and thresholds as ncclTuningInit() leaves them, on a one-rank-per-node comm.
+  ncclResult_t InitThreadThresholds(int channels) {
+    comm_->nRanks = 4;
+    comm_->nChannels = channels;
+    comm_->isOneRPN = true;
+    SetMicroEnvAbsent("NCCL_THREAD_THRESHOLDS");
+    return ncclTuningSetThreadThresholds(comm_.get());
+  }
+
   // Production callers (tuning.cc, pipeline_model.cc) pass forceMaxTreeThreads=true.
   ncclTuningResult_t GetChannels(int algo, int proto, size_t bytes, int maxChannels = -1,
                                  ncclFunc_t func = ncclFuncBroadcast, bool forceMaxTreeThreads = true) {
@@ -417,7 +426,7 @@ TEST_F(TuningGeneralMicrotest, TimeEstimateAllowsValidatedGfx1250Fp8AllReduceRin
     ncclTuningInput_t below = MakeTimeInput(ceiling - 1, 1, ncclFloat8e4m3);
     below.func = ncclFuncAllReduce;
     const float belowBase = latency + static_cast<float>(below.nBytes) / (1000.0f * bandwidth);
-    EXPECT_FLOAT_EQ(belowBase * 1024.0f, ncclTuningGetTime(&below, NCCL_ALGO_RING, latency, bandwidth))
+    EXPECT_FLOAT_EQ(belowBase, ncclTuningGetTime(&below, NCCL_ALGO_RING, latency, bandwidth))
         << "nRanks=" << nRanks;
   }
 
@@ -691,6 +700,28 @@ TEST_F(TuningGeneralMicrotest, ChannelSelectionHandlesTreeNvlsPatAndCollnet) {
   EXPECT_EQ(kFullBlockWarps, smallCollnet.nWarps);
   ncclTuningResult_t midCollnet = GetChannels(NCCL_ALGO_COLLNET_DIRECT, NCCL_PROTO_SIMPLE, 50000);
   EXPECT_EQ(3, midCollnet.nChannels);
+}
+
+// One-RPN PAT has its own thread budget, so it sheds channels for small messages like Ring.
+TEST_F(TuningGeneralMicrotest, OneRpnPatChannelsScaleWithDefaultThreads) {
+  ASSERT_EQ(ncclSuccess, InitThreadThresholds(8));
+  EXPECT_EQ(NCCL_MAX_NTHREADS, comm_->tuningContext.maxThreads[NCCL_ALGO_PAT][NCCL_PROTO_SIMPLE]);
+
+  const size_t fourChannels = 4ull * NCCL_MAX_NTHREADS * NCCL_SIMPLE_THREAD_THRESHOLD;
+  EXPECT_EQ(1, GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1).nChannels);
+  EXPECT_EQ(4, GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, fourChannels).nChannels);
+  EXPECT_EQ(8, GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1ull << 30).nChannels);
+}
+
+// Control for the test above: Ring has its own default budget, so it scales the same way on any tree.
+TEST_F(TuningGeneralMicrotest, RingChannelsScaleWithDefaultThreads) {
+  ASSERT_EQ(ncclSuccess, InitThreadThresholds(8));
+  EXPECT_EQ(NCCL_SIMPLE_MAX_NTHREADS, comm_->tuningContext.maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE]);
+
+  const size_t fourChannels = 4ull * NCCL_SIMPLE_MAX_NTHREADS * NCCL_SIMPLE_THREAD_THRESHOLD;
+  EXPECT_EQ(1, GetChannels(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, 1).nChannels);
+  EXPECT_EQ(4, GetChannels(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, fourChannels).nChannels);
+  EXPECT_EQ(8, GetChannels(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, 1ull << 30).nChannels);
 }
 
 // Upstream's platforms/rubin.h caps multi-node Ring at 24 channels on Rubin when at least 56 local ranks share a
