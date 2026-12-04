@@ -4677,6 +4677,8 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
   ncclResult_t ret = ncclSuccess;
   ncclResult_t proxyStopResult = ncclSuccess;
 
+  // [RCCL] Runs in the finalize/destroy job, so a nonblocking caller does not wait. Abort does not wait.
+  if (!COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) ncclRasCommWaitDiagnostics(comm);
   CUDACHECKGOTO(cudaSetDevice(comm->cudaDev), ret, fail);
 
   NCCLCHECKGOTO(latency_profiler::collTraceDestroy(comm), ret, fail);
@@ -4817,7 +4819,6 @@ NCCL_API(ncclResult_t, ncclCommFinalize, ncclComm_t comm);
 ncclResult_t ncclCommFinalize_impl(ncclComm_t comm) {
   NCCLCHECK(Recorder::instance().record(rrCommFinalize, comm));
   NVTX3_RANGE(NcclNvtxParamsCommFinalize);
-  if (comm != NULL) ncclRasCommWaitDiagnostics(comm); // [RCCL]
 
   ncclResult_t ret = ncclSuccess;
   struct ncclCommFinalizeAsyncJob* job = NULL;
@@ -5013,7 +5014,6 @@ ncclResult_t ncclCommDestroy_impl(ncclComm_t comm) {
     NCCL_NVTX3_FUNC_RANGE;
     return ncclSuccess;
   }
-  ncclRasCommWaitDiagnostics(comm); // [RCCL]
   INFO(NCCL_INIT, "Memory used = %ld", allocTracker[comm->cudaDev].totalAllocSize);
 
 #ifdef ENABLE_ROCSHMEM
