@@ -139,9 +139,9 @@ and guest FP controls.
 | Mode | Constant | Requirement |
 |---|---|---|
 | 0 | `RJ_ARITH_SEMANTICS_LOOSE` | Loose arithmetic; no FP status reporting |
-| 1 | `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE` | Prefer empirical bit-exact arithmetic, allow loose fallback; no FP status reporting |
-| 2 | `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS` | Require empirical bit-exact arithmetic; no FP status reporting |
-| 3 | `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL` | Require empirical bit-exact arithmetic and FP status reporting |
+| 1 | `RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT` | Prefer bit-exact arithmetic, allow loose fallback; no FP status reporting |
+| 2 | `RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT` | Require bit-exact arithmetic; no FP status reporting |
+| 3 | `RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS` | Require bit-exact arithmetic and FP status reporting |
 | 4–6 | Reserved | Rejected |
 | 7 | `RJ_ARITH_SEMANTICS_COMPATIBILITY` | Instruction-specific policy, outside the ordering |
 

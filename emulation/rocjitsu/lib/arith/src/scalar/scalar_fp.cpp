@@ -147,7 +147,7 @@ int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t 
       return error;
     }
   }
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = validate_semantics(flags)) {
     return error;
   }
@@ -184,7 +184,7 @@ int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t
           flags, mode, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (compatibility) {
@@ -325,92 +325,106 @@ int rj_arith_s_maximum_f16(uint64_t flags, uint64_t instruction_flags, uint32_t 
                                                             excp_flag_user);
 }
 
-// Evaluate gfx1250 scalar add; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar add; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_add_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::Add, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar add; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar add; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_add_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::Add, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar sub; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar sub; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_sub_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::Sub, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar sub; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar sub; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_sub_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::Sub, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar mul; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar mul; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_mul_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::Mul, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar mul; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar mul; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_mul_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::Mul, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar min_num; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar min_num; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_min_num_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::MinNum, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar min_num; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar min_num; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_min_num_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::MinNum, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar max_num; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar max_num; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_max_num_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::MaxNum, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar max_num; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar max_num; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_max_num_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::MaxNum, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar minimum; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar minimum; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_minimum_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::Minimum, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar minimum; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar minimum; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_minimum_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::Minimum, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar maximum; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar maximum; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_maximum_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Binary::Maximum, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar maximum; strict empirical modes are unsupported.
+// Evaluate gfx1250 scalar maximum; bit_exact_strict and bit_exact_strict_with_fp_status are
+// unsupported.
 int rj_arith_s_maximum_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {

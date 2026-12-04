@@ -118,8 +118,8 @@ void expect_wmma_exact_simd(Call call) {
         instruction_flags |= RJ_ARITH_WMMA_HIGH_C_D;
       }
     }
-    uint64_t flags = sample % 2 ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                                : RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+    uint64_t flags = sample % 2 ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
     if ((sample / 64) % 2) {
       flags |= RJ_ARITH_FP16_OVFL;
     }

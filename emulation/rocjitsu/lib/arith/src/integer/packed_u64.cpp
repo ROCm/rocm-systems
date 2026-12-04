@@ -11,7 +11,7 @@ template <rocjitsu::arith::PackedU64 Op>
 int evaluate(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
              const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   constexpr uint32_t supported = Op == PackedU64::ShiftAdd
                                      ? 0
                                      : RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_LO_B |

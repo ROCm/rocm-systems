@@ -18,7 +18,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
           validate(flags, controls & ~7ULL, kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
@@ -213,8 +213,7 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   const uint64_t neg = controls & 7ULL;
   const uint64_t abs_mask = (controls >> 3) & 7ULL;
   const bool qualified = neg == 0 && abs_mask <= 4;
-  if (!qualified &&
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if (!qualified && (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!is_exact(flags) || !qualified) {

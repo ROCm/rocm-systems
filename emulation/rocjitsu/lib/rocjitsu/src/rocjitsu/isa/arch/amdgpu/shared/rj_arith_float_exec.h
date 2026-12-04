@@ -174,10 +174,6 @@ inline void execute_bf16_widen_sdwa(Inst &inst, Wavefront &wave, Unary32Function
   uint32_t *d = result;
   const uint64_t modifiers = sdwa_float_modifiers(inst);
   const uint64_t mode = modifiers ? RJ_ARITH_CVT_SDWA | modifiers : 0;
-  // Modified SDWA normalizes tiny BF16 inputs before scaling rather than flushing on input.
-  if (modifiers) {
-    flags &= ~RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  }
   int error = wave.wf_size() == 32 ? wave32(flags, uint32_t(exec_mask), mode, &d, &a.data)
                                    : wave64(flags, exec_mask, mode, &d, &a.data);
   if (error != RJ_ARITH_SUCCESS) {

@@ -132,7 +132,8 @@ struct LdsRaceResult {
   uint32_t execution_conditions = 0;
   uint32_t target = 0;
   uint32_t wave_size = 0;
-  ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
+  // nullopt means the image mixes qualified LDS scopes; executions retain exact manifests.
+  std::optional<ScopeKind> scope = ScopeKind::NativeLdsNoSynchronization;
   std::optional<FlatPolicy> flat_policy;
   bool has_group_flat = false;
   bool has_dual_ranges = false;

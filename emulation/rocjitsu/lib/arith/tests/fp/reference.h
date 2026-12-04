@@ -139,9 +139,10 @@ template <typename Call> void expect_invalid_fp_requests(Call call) {
 // FMA validates malformed controls before rejecting an unsupported status request.
 template <typename Call> void expect_invalid_fma_requests(Call call) {
   expect_invalid_fp_requests(call);
-  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | (1ULL << 63), 0),
+  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | (1ULL << 63), 0),
             RJ_ARITH_ERROR_INVALID_FLAGS);
-  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 1ULL << 63), RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL << 63),
+            RJ_ARITH_ERROR_INVALID_FLAGS);
 }
 
 } // namespace rocjitsu::arith::test
