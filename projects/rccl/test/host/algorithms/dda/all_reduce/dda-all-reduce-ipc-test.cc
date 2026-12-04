@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "../common/DdaIpcTestHelpers.hpp"
@@ -499,13 +500,13 @@ TEST_F(DdaAllReduceIpcDispatchTest, LaunchErrorIsReported) {
 // ncclAllReduceDdaIpcBlocks
 // ---------------------------------------------------------------------------
 
-// The 48-block cap is spelled out rather than read from DDA_IPC_AR_MAXBLOCKS, so a changed cap fails here.
-TEST(DdaAllReduceIpcBlocksTest, GridFollowsElementSizeAndIsCappedAt48Blocks) {
+// The 24-block cap is spelled out rather than read from DDA_IPC_MAXBLOCKS, so a changed cap fails here.
+TEST(DdaAllReduceIpcBlocksTest, GridFollowsElementSizeAndIsCappedAt24Blocks) {
   EXPECT_EQ(1u, ncclAllReduceDdaIpcBlocks(nullptr, 16, ncclFloat32));
   EXPECT_EQ(2u, ncclAllReduceDdaIpcBlocks(nullptr, 4096, ncclFloat32));
   EXPECT_EQ(1u, ncclAllReduceDdaIpcBlocks(nullptr, 4096, ncclBfloat16));
-  EXPECT_EQ(32u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold, ncclFloat32)) << "largest flat";
-  EXPECT_EQ(48u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 20, ncclFloat32)) << "4 MiB tree: 64 by slice, capped";
+  EXPECT_EQ(24u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold, ncclFloat32));
+  EXPECT_EQ(24u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 20, ncclFloat32));
 }
 
 // The tree kernel strides one rank's count/kDdaNranks slice, so its grid is sized on the slice, not the message.
@@ -513,9 +514,32 @@ TEST(DdaAllReduceIpcBlocksTest, TreeGridIsSizedOnThePerRankSlice) {
   EXPECT_EQ(5u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold + 4 * kDdaNranks, ncclFloat32))
       << "smallest tree: 32 by message";
   EXPECT_EQ(8u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 18, ncclBfloat16)) << "512 KiB bf16";
-  EXPECT_EQ(32u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 20, ncclBfloat16)) << "2 MiB bf16";
-  EXPECT_EQ(33u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold + 4, ncclFloat32))
+  EXPECT_EQ(24u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold + 4, ncclFloat32))
       << "not divisible by the ranks: flat, sized on the whole message";
+}
+
+// gfx950 picks the cap from the per-rank slice in bytes, so bf16 and fp32 at one byte size match.
+TEST(DdaAllReduceIpcBlocksTest, Gfx950CapFollowsTheSliceTable) {
+  char gfx950[] = "gfx950";
+  auto commPtr = std::make_unique<ncclComm>();
+  ncclComm& comm = *commPtr;
+  comm.archName = gfx950;
+  auto bf16Blocks = [&](size_t bytes) { return ncclAllReduceDdaIpcBlocks(&comm, bytes / 2, ncclBfloat16); };
+  constexpr size_t kKiB = 1024;
+  EXPECT_EQ(16u, bf16Blocks(128 * kKiB)) << "flat";
+  EXPECT_EQ(32u, bf16Blocks(256 * kKiB)) << "flat: one pass";
+  EXPECT_EQ(8u, bf16Blocks(512 * kKiB));
+  EXPECT_EQ(32u, bf16Blocks(2048 * kKiB)) << "one pass";
+  EXPECT_EQ(36u, bf16Blocks(2304 * kKiB)) << "one pass, last step at 48";
+  EXPECT_EQ(24u, bf16Blocks(2560 * kKiB));
+  EXPECT_EQ(32u, bf16Blocks(3072 * kKiB));
+  EXPECT_EQ(40u, bf16Blocks(4096 * kKiB));
+  EXPECT_EQ(40u, ncclAllReduceDdaIpcBlocks(&comm, (4096 * kKiB) / 4, ncclFloat32)) << "same bytes as bf16";
+  EXPECT_EQ(22u, bf16Blocks(8192 * kKiB)) << "128 needed at 24: six even passes";
+  char gfx942[] = "gfx942";
+  comm.archName = gfx942;
+  EXPECT_EQ(24u, bf16Blocks(256 * kKiB)) << "other archs keep the 24-block cap";
+  EXPECT_EQ(24u, bf16Blocks(4096 * kKiB));
 }
 
 }  // namespace
