@@ -138,6 +138,8 @@ struct Gfx94P2pLlOpts {
   int isAllNvlink = 1;
   bool ll128OptIn = false;
   int p2pChunkSize = 1 << 19;
+  int llBuffSize = 1 << 20;
+  int nChannelsMax = 1;  // p2pChMax: the stock LL cap is nChannelsMax * P2P_LL_THRESHOLD
 };
 
 struct Gfx94P2pLlScene {
@@ -149,8 +151,9 @@ struct Gfx94P2pLlScene {
   char ll128Buf[8]{};
   char sendMem[8]{};
   char recvMem[8]{};
+  int nChannelsMax;
 
-  explicit Gfx94P2pLlScene(Gfx94P2pLlOpts opts) : bp(opts.nNodes, opts.cudaArch) {
+  explicit Gfx94P2pLlScene(Gfx94P2pLlOpts opts) : bp(opts.nNodes, opts.cudaArch), nChannelsMax(opts.nChannelsMax) {
     InstallSendRecvDevFuncIds();
     ncclComm* c = bp.c();
     c->rank = 0;
@@ -166,10 +169,10 @@ struct Gfx94P2pLlScene {
     c->p2pnChannelsPerPeer = 1;
     c->p2pChannelShiftSize = 0;
     c->p2pChunkSize = opts.p2pChunkSize;
-    c->buffSizes[NCCL_PROTO_LL] = 1 << 20;
+    c->buffSizes[NCCL_PROTO_LL] = opts.llBuffSize;
     c->buffSizes[NCCL_PROTO_LL128] = 1 << 20;
     c->buffSizes[NCCL_PROTO_SIMPLE] = 1 << 20;
-    SetSingleGpuArch(topo.get(), opts.cudaArch == 950 ? "gfx950" : "gfx942");
+    SetSingleGpuArch(topo.get(), opts.cudaArch == 1250 ? "gfx1250" : opts.cudaArch == 950 ? "gfx950" : "gfx942");
     topo->ll128Enabled = opts.ll128OptIn;
     c->topo = topo.get();
 
@@ -187,7 +190,7 @@ struct Gfx94P2pLlScene {
 
   ncclResult_t add(ssize_t bytes) {
     struct ncclTaskP2p* tasks[2] = {nullptr, nullptr};
-    return addP2pToPlan(bp.c(), bp.p(), /*nChannelsMin=*/1, /*nChannelsMax=*/1, /*p2pRound=*/0,
+    return addP2pToPlan(bp.c(), bp.p(), /*nChannelsMin=*/1, nChannelsMax, /*p2pRound=*/0,
                         /*sendRank=*/1, sendMem, bytes, /*recvRank=*/1, recvMem, bytes,
                         /*sendOpCount=*/0, /*recvOpCount=*/0, tasks);
   }
@@ -635,4 +638,41 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx94ChunkSize_BoundsTheWiden) {
   ExpectGfx94RecvProtoLL(large, 64 << 10, 1);
   ExpectGfx94RecvProtoLL(large, (64 << 10) + 1, 0);
   ExpectGfx94RecvProtoLL(large, 128 << 10, 0);
+}
+
+// gfx1250 single node: LL is capped at 128 KiB/peer (AICOMRCCL-4035). 64 channels make the
+// stock cap 64 * 4 KiB = 256 KiB, as on 1n SPX MI4XX, and an 8 MiB LL buffer lets 256 KiB pass
+// the LL fit check, so only the gfx1250 cap can turn 256 KiB to SIMPLE.
+Gfx94P2pLlOpts Gfx1250WideLlOpts() {
+  Gfx94P2pLlOpts opts;
+  opts.cudaArch = 1250;
+  opts.isAllNvlink = 0;  // keep the gfx942/gfx950 widen out of the picture
+  opts.llBuffSize = 8 << 20;
+  opts.nChannelsMax = 64;
+  return opts;
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx1250UnsetLlThreshold_CapsLlAt128KiB) {
+  PinP2pLlThreshold(/*userSet=*/false);
+  Gfx94P2pLlOpts opts = Gfx1250WideLlOpts();
+  ExpectGfx94RecvProtoLL(opts, 64 << 10, 1);
+  ExpectGfx94RecvProtoLL(opts, 128 << 10, 1);
+  ExpectGfx94RecvProtoLL(opts, (128 << 10) + 1, 0);
+  ExpectGfx94RecvProtoLL(opts, 256 << 10, 0);
+  // Differential: gfx950 with the same scene keeps LL through the 256 KiB stock cap.
+  opts.cudaArch = 950;
+  ExpectGfx94RecvProtoLL(opts, 256 << 10, 1);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx1250UserLlThreshold_KeepsStockCap) {
+  PinP2pLlThreshold(/*userSet=*/true);
+  ExpectGfx94RecvProtoLL(Gfx1250WideLlOpts(), 256 << 10, 1);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx1250MultiNode_KeepsStockCap) {
+  PinP2pLlThreshold(/*userSet=*/false);
+  ScopedHook pxnDisable(g_pxnDisable, [](struct ncclComm*) { return 1; });
+  Gfx94P2pLlOpts opts = Gfx1250WideLlOpts();
+  opts.nNodes = 2;
+  ExpectGfx94RecvProtoLL(opts, 256 << 10, 1);
 }

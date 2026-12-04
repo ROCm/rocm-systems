@@ -1359,6 +1359,8 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
 // relatively early -- internode alltoall sweeps show it regressing past ~16-32 KiB/channel. Default
 // 4 KiB: the largest cutoff that avoids the legacy-LL mid-size regressions while keeping its win.
 NCCL_PARAM(P2pLLThreshold, "P2P_LL_THRESHOLD", 4096);
+// Largest per-peer P2P payload that may take legacy LL on single-node gfx1250 (measured crossover).
+constexpr ssize_t rcclGfx1250P2pLlEligibleMax = 128 << 10;
 // Non-empty only. ncclLoadParam treats "" as the default, so an empty value is not a user set.
 // Read on each call: this is not the parameter's cached load, and a later set or unset must show.
 static bool p2pLLThresholdUserSet() {
@@ -1686,6 +1688,11 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
       if (comm->nNodes <= 1 && comm->isAllNvlink && (comm->cudaArch == 940 || comm->cudaArch == 950) &&
           !userSetP2pLLThreshold) {
         llEligibleMax = std::max<ssize_t>(llEligibleMax, std::min<ssize_t>(comm->p2pChunkSize / 8, 65536));
+      }
+      // Single-node gfx1250 narrows the cap to 128 KiB/peer: the stock cap reaches 256 KiB/peer
+      // (p2pChMax * 4 KiB), where LL measures ~0.66x of SIMPLE (1n SPX SendRecv 256 KiB, AICOMRCCL-4035).
+      if (comm->nNodes <= 1 && comm->cudaArch == 1250 && !userSetP2pLLThreshold) {
+        llEligibleMax = std::min<ssize_t>(llEligibleMax, rcclGfx1250P2pLlEligibleMax);
       }
       protocol[dir] = hasLL[dir] && bytes[dir] <= (ssize_t)nChannels[dir] * p2pLlThreshold ? NCCL_PROTO_LL
                                                                                            : NCCL_PROTO_SIMPLE;
