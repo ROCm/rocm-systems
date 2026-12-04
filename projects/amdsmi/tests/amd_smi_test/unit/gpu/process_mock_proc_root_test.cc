@@ -969,6 +969,33 @@ TEST(GpuUnit, ProcessListByPidNamesAProcessWhicheverGpuComesFirst) {
   }
 }
 
+// KFD's directories are named by the kernel, but a name that is a number too
+// large for a PID is skipped rather than thrown out of the C API or wrapped to
+// another PID.
+TEST(GpuUnit, ProcessListSkipsAKfdDirectoryNamedByANumberTooLargeForAPid) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  constexpr uint32_t kPid = 4276;
+  AddKfdProcessOnTestGpu(&roots, kPid);
+  for (const char* name : {"99999999999999999999", "4294967296", "pid:99999999999999999999-id:1",
+                           "pid:4294967296-id:1"}) {
+    AddKfdFilesForEveryGpu(&roots.kfd(), name);
+  }
+  TestGpu gpu;
+  ScopedKfdNode kfd_node(kKfdGpuId, gpu.index());
+  rsmi_process_info_t procs[8] = {};
+  uint32_t num_items = 8;
+  ASSERT_NO_THROW(EXPECT_EQ(amd::smi::GetProcessInfo(procs, num_items, &num_items), 0));
+  ASSERT_EQ(num_items, 1U);
+  EXPECT_EQ(procs[0].process_id, kPid);
+  WaitOutProcessListCache();
+  uint32_t num_processes = 4;
+  amdsmi_proc_info_t list[4] = {};
+  ASSERT_EQ(amdsmi_get_gpu_process_list(gpu.handle(), &num_processes, list), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(num_processes, 1U);
+  EXPECT_EQ(list[0].pid, kPid);
+}
+
 TEST(GpuUnit, ProcessGpusCountsTheGpusOfAProcessWithoutAList) {
   ScopedAmdsmiInit smi_init;
   MockProcessRoots roots;

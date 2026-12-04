@@ -619,6 +619,18 @@ static bool ParseU64(const std::string& s, uint64_t* val) {
   return ec == std::errc() && ptr == last;
 }
 
+// Parses a PID that is_number() accepts. Returns false for anything else,
+// including a value too large for a PID, where std::stoul() would throw or a
+// cast would wrap.
+static bool ParsePid(const std::string& s, uint32_t* pid) {
+  uint64_t val = 0;
+  if (!ParseU64(s, &val) || val > std::numeric_limits<uint32_t>::max()) {
+    return false;
+  }
+  *pid = static_cast<uint32_t>(val);
+  return true;
+}
+
 // a + b, capped one below UINT64_MAX, which callers read as "unknown".
 static uint64_t AddCapped(uint64_t a, uint64_t b) {
   constexpr uint64_t kMaxKnown = std::numeric_limits<uint64_t>::max() - 1;
@@ -986,8 +998,11 @@ int GetProcessInfo(rsmi_process_info_t* procs, uint32_t num_allocated, uint32_t*
 
   for (const std::string& proc_id_str : names) {
     // Check if the entry is a plain number (traditional format)
+    uint32_t pid = 0;
     if (is_number(proc_id_str)) {
-      uint32_t pid = static_cast<uint32_t>(std::stoul(proc_id_str));
+      if (!ParsePid(proc_id_str, &pid)) {
+        continue;
+      }
       if (seen_pids.find(pid) == seen_pids.end()) {
         seen_pids.insert(pid);
         if (procs && *num_procs_found < num_allocated) {
@@ -1003,8 +1018,7 @@ int GetProcessInfo(rsmi_process_info_t* procs, uint32_t num_allocated, uint32_t*
       if (dash_pos != std::string::npos) {
         std::string pid_part =
             proc_id_str.substr(4, dash_pos - 4);  // Extract XXXX from "pid:XXXX-id:X"
-        if (is_number(pid_part)) {
-          uint32_t pid = static_cast<uint32_t>(std::stoul(pid_part));
+        if (ParsePid(pid_part, &pid)) {
           if (seen_pids.find(pid) == seen_pids.end()) {
             seen_pids.insert(pid);
             if (procs && *num_procs_found < num_allocated) {
