@@ -81,6 +81,9 @@ public:
   [[nodiscard]] bool in_flight() const;
   [[nodiscard]] bool publication_pending() const { return cursor_journal_.publication_pending(); }
   [[nodiscard]] uint64_t cursor() const { return cursor_journal_.cursor(); }
+  [[nodiscard]] std::optional<uint64_t> initialized_cursor() const {
+    return cursor_journal_.initialized() ? std::optional{cursor()} : std::nullopt;
+  }
   [[nodiscard]] std::optional<Status> terminal() const { return terminal_; }
   [[nodiscard]] const Config &config() const { return config_; }
 

@@ -88,8 +88,9 @@ SdmaRingStatus SdmaRingConsumer::latch(SdmaRingStatus outcome,
                                        "header={:#010x} opcode={} sub-opcode={}",
                                        config_.ring_base, packet_start_cursor_, header,
                                        header & 0xffu, (header >> 8) & 0xffu));
-      } else if (outcome == SdmaRingStatus::Malformed) {
-        util::Logger::warn(std::format("malformed SDMA ring: ring={:#x} cursor={:#x}",
+      } else {
+        util::Logger::warn(std::format("{} SDMA ring: ring={:#x} cursor={:#x}",
+                                       outcome == SdmaRingStatus::Faulted ? "faulted" : "malformed",
                                        config_.ring_base, cursor()));
       }
     }
