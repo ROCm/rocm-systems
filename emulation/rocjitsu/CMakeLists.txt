@@ -399,6 +399,12 @@ if(ROCJITSU_ENABLE_VFIO)
             "ROCJITSU_ENABLE_VFIO=ON is Linux-only: the vfio-user protocol reuses the Linux VFIO uapi definitions and the transport relies on AF_UNIX file-descriptor passing."
         )
     endif()
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        message(
+            FATAL_ERROR
+            "ROCJITSU_ENABLE_VFIO=ON needs an x86-64 host: the front end shares guest memory with the VMM through util/shared_memory.h, which is implemented for x86-64 only."
+        )
+    endif()
     include(rj_libvfio_user)
 endif()
 
