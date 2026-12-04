@@ -127,9 +127,9 @@ public:
     emit(cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 0, .vdst = 0}));
     emit(cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 128, .vdst = 1}));
   }
-  uint64_t global_load() {
+  uint64_t global_load(uint8_t destination = 4) {
     return emit(cdna4::build_flat(cdna4::kFlatLoadDwordFlat,
-                                  {.seg = 2, .addr = 0, .saddr = 0x7f, .vdst = 4}));
+                                  {.seg = 2, .addr = 0, .saddr = 0x7f, .vdst = destination}));
   }
   uint64_t vector_read(uint8_t destination = 8) {
     return emit(cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 260, .vdst = destination}));
@@ -678,6 +678,79 @@ TEST(RegisterHazardPluginTest, ReadModifyWriteAndLaterUseDoNotRetireTheProducer)
       EXPECT_EQ(output[2].fields.at("access"), "read");
     }
   }
+}
+
+TEST(RegisterHazardPluginTest, ReportIdentifiesSufficientPartialWaitAtAccess) {
+  for (uint16_t vmcnt : {2, 3}) {
+    SCOPED_TRACE(vmcnt);
+    Program program;
+    program.setup();
+    const uint64_t producer_pc = program.global_load();
+    program.global_load(5);
+    program.global_load(6);
+    program.emit(
+        cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = static_cast<uint16_t>(0x0f70 | vmcnt)}));
+    const uint64_t consumer_pc = program.vector_read();
+    program.end();
+
+    DiagnosticHarness harness;
+    ASSERT_NO_FATAL_FAILURE(harness.initialize());
+    ASSERT_NO_FATAL_FAILURE(harness.run(program.words));
+    const auto output = reports(harness.sink->str());
+    ASSERT_EQ(output.size(), vmcnt == 2 ? 0u : 1u) << harness.sink->str();
+    if (!output.empty()) {
+      EXPECT_EQ(output.front().fields.at("producer_pc"), std::format("{:#x}", producer_pc));
+      EXPECT_EQ(output.front().fields.at("consumer_pc"), std::format("{:#x}", consumer_pc));
+      EXPECT_EQ(output.front().fields.at("counter"), "vmcnt");
+      EXPECT_EQ(output.front().fields.at("required_wait"), "2");
+    }
+  }
+}
+
+TEST(RegisterHazardPluginTest, CompletedDispatchReleasesOnlyItsOwnReportSites) {
+  DiagnosticHarness harness;
+  ASSERT_NO_FATAL_FAILURE(harness.initialize());
+  auto &group = *harness.fixture.plugin_group_;
+  auto *first = harness.fixture.cu()->dispatch_wf(0, 0x200, 104, 256);
+  auto *other = harness.fixture.cu()->dispatch_wf(1, 0x200, 104, 256);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(other, nullptr);
+  ASSERT_NE(first, other);
+  const auto begin_dispatch = [&](Wavefront &wave, uint32_t id, const char *kernel) {
+    KernelDispatchInfo info{};
+    info.dispatch_id = id;
+    info.kernel_name = kernel;
+    group.onAmdgpuDispatchPacketProcessed(info);
+    group.onAmdgpuDispatchExecutionBegin(id);
+    wave.set_dispatch_id(id);
+    std::array waves{&wave};
+    group.onAmdgpuWorkgroupDispatched(id, 0, 256, 104, waves);
+  };
+  const RegisterHazardObservation finding{RegisterHazardObservation::Dependency::MemoryResult,
+                                          0x100,
+                                          0x200,
+                                          {RegClass::VGPR, 2, 1},
+                                          1,
+                                          0xf,
+                                          false,
+                                          WaitCounterKind::Load,
+                                          0,
+                                          std::nullopt,
+                                          std::nullopt};
+  begin_dispatch(*first, 1, "first");
+  begin_dispatch(*other, 2, "other");
+  group.onAmdgpuRegisterHazard(finding, *first);
+  group.onAmdgpuRegisterHazard(finding, *other);
+  group.onAmdgpuWavefrontHalted(*first);
+  group.onAmdgpuDispatchExecutionEnd(1);
+  begin_dispatch(*first, 1, "reused");
+  group.onAmdgpuRegisterHazard(finding, *other);
+  group.onAmdgpuRegisterHazard(finding, *first);
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 3u) << harness.sink->str();
+  EXPECT_EQ(output[0].fields.at("kernel"), "first");
+  EXPECT_EQ(output[1].fields.at("kernel"), "other");
+  EXPECT_EQ(output[2].fields.at("kernel"), "reused");
 }
 
 TEST(RegisterHazardPluginTest, SpecialRegisterResultsRequireTheirWait) {

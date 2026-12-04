@@ -172,7 +172,8 @@ $BUILD_DIR/tools/rocjitsu/rocjitsu --config my_config.json -- ./my_app
 The human-readable heading names the affected register or LDS byte and identifies
 read-after-write (RAW), write-after-read (WAR), or write-after-write (WAW). The
 next lines identify the current access and the conflicting memory event by
-where its data moves, such as from VGPRs into LDS. Register conflicts identify the pending register result or source read, with its producer and consumer PCs.
+where its data moves, such as from VGPRs into LDS. Register conflicts identify
+the pending register result or source read, with its producer and consumer PCs.
 Direct-to-LDS loads likewise say “load into LDS” because they can read global
 memory or scratch. A FLAT instruction can load from different spaces in
 different lanes, and scalar memory loads can read scratch. These events do
@@ -188,6 +189,13 @@ positive when the kernel uses a synchronization mechanism the detector does not
 observe, such as an LDS barrier phase wait; see [Limitations](#limitations).
 Completion and inter-wave synchronization are separate conditions; one wait
 instruction is not a universal fix for every reported hazard.
+
+Register reports include `producer_pc`, `consumer_pc`, and `counter` in the
+`RACE` header. `reg` is the first register in the overlap, `width` is its
+length in 32-bit register words, and `lanes` and `bytes` are overlap masks.
+`required_wait` is the largest threshold that would clear this dependency
+immediately before the consumer executes. Earlier waits may need a lower
+threshold because additional operations can issue before the consumer.
 
 Each trace row is disassembled from its own captured bytes, so code rewrites or
 unmapping do not change the reported instructions. Within the reporting wave,
@@ -240,15 +248,9 @@ same producer PC, consumer PC, register class and index, access direction,
 dependency kind and counter. A later consumer or the write half of a
 read-modify-write can report the same pending producer. For LDS hazards, the
 detector suppresses another report when either PC has already been reported in
-that dispatch. A successful application exit can occur without teardown, so
-complete race reports can appear
-without a summary. Its absence does not mean zero races or zero suppressed
-observations. The structured `RACE` header and `END_RACE` delimiter remain
-available for tools that consume individual reports.
-
-The separate memory-wait warning states the threshold required immediately
-before its reported access. That threshold need not be sufficient at an earlier
-wait instruction, because more operations may have been issued in between.
+that dispatch. The structured `RACE` header and `END_RACE` delimiter let
+tools consume individual reports as they are emitted, including in runs
+that exit before the plugin writes its summary.
 
 ## What is a race?
 
@@ -389,8 +391,10 @@ Ending a wave does not establish LDS ordering with its peers.
 The last wave to halt or be cancelled releases the detector. Cleanup does not
 depend on successful workgroup completion, so setup rollback and dispatch
 cancellation release it as well. Destroying resident wave slots also releases
-their ownership. Kernel names and recorded report summaries have a separate
-plugin lifetime and remain available after a detector is released.
+their ownership. The plugin keeps kernel names and report sites across the
+workgroups of a dispatch and releases them at dispatch completion. Cancelled
+dispatches retain their report sites until plugin teardown. Aggregate report
+counts live for the lifetime of the plugin.
 
 ### Event lifetime
 

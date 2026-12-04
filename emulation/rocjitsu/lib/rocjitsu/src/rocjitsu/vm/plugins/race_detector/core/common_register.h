@@ -70,9 +70,8 @@ public:
   }
 };
 
-/// Derive the ordering usable for whole-event hazards such as destination WAW.
-/// Per-counter ordering remains useful for partial waits, but an event spanning
-/// different completion classes is not ordered as a whole.
+/// Derive the order shared by all obligations on an event. Partial waits also
+/// use the completion order of each individual obligation.
 inline MemoryOrderClass
 memoryOrderForObligations(std::span<const amdgpu::MemoryCounterObligation> obligations) {
   if (obligations.empty()) {

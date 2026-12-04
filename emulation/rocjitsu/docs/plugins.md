@@ -17,7 +17,7 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 The race plugin requires ordinary wait checking on every compute unit, with XCNT replay
 checking disabled. Set top-level `"wait_checking": "on"` or pass
 `--wait-checking=on`. The loader checks the effective settings on each compute
-unit, including overrides. [Configuration and launch examples](#examples)
+unit, including overrides, and rejects `off` and `all`. [Configuration and launch examples](#examples)
 
 ### Observing register wait hazards
 
@@ -33,7 +33,9 @@ a source held by GDS or export. Instruction snapshots own the available
 encodings. Conditional image feedback is reported when the pipeline knows
 which lanes wrote the result, using the original instruction PC. An outstanding
 dependency can produce findings at successive accesses until retired, including
-after the core reaches its stderr warning limit. The bundled race plugin uses these findings for register reports. It tracks LDS byte ranges, counter completion and workgroup synchronization itself.
+after the core reaches its stderr warning limit. The bundled race plugin uses
+these findings for register reports. It tracks LDS byte ranges, counter
+completion and workgroup synchronization itself.
 
 ### Throughput Plugin
 
@@ -813,9 +815,9 @@ callbacks may report failures. The CU checks the retained error after the full
 issue callback fanout and drains accepted jobs before cancelling the wave.
 
 Throughput, instruction mix, and kernel logging support this contract. The
-[simulator race detector](race-detector.md) keeps synchronous execution until
-its dependency-event access and diagnostic context support concurrent register
-hooks within one wave. Plugins and the host
+[simulator race detector](race-detector.md) uses synchronous instruction hooks
+to record the wave's trace and maintain its LDS and wait-counter history.
+Plugins and the host
 must be rebuilt together, as for other execution-plugin interface changes.
 
 Sampler instructions, regardless of filter mode, report one `onAmdgpuMemoryAccessRouted` callback per
