@@ -956,6 +956,9 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
   comm->dmaBufSupport = (dmaBufSupported(comm) == ncclSuccess) ? true : false;
   // RCCL: only IB-MSEG registers one MR per segment for fd -1; split comms resolve the same net here.
   comm->rcclMultiSegNet = rcclMultiSegOn(comm->ncclNet == &ncclNetIbMseg);
+  // RCCL: a child comm takes the parent's RMA flag; a non-shared split re-inits RMA later but picks the same backend.
+  comm->rcclMultiSegRma =
+      parent ? parent->rcclMultiSegRma : rcclMultiSegOn(comm->rmaState.rmaProxyState.ncclRma == &IbMsegRmaIbProxy);
 
   // Initialize memory manager
   if (parent && parent->shareResources && parent->memManager) {
