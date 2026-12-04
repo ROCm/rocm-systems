@@ -45,10 +45,11 @@ static_assert(kGinAnvilMaxRanks == NCCL_GIN_ANVIL_SDMA_DIRTY_BITS,
               "the cross-host rank cap must match the GIN context's dirty mask");
 
 // Anvil's IPC table holds NCCL_GIN_ANVIL_IPC_MAX_RANKS peers per buffer. A wider
-// communicator leaves its buffers out: the device reaches its windows through the
-// handle's vmmStride or remote_vas and its signals through signal_remote_addrs.
-static bool ginAnvilFitsIpcTable(int nRanks) {
-  return nRanks <= NCCL_GIN_ANVIL_IPC_MAX_RANKS;
+// fabric pod leaves its signal span out: the device reaches its signals through
+// signal_remote_addrs, and its windows never use the table. A single-host
+// communicator still registers in it, and fails past that width.
+static bool ginAnvilSkipsIpcTable(struct ncclComm* comm, int nRanks) {
+  return nRanks > NCCL_GIN_ANVIL_IPC_MAX_RANKS && ginAnvilSdmaReachCapable(comm) == GinAnvilSdmaReach::FabricPod;
 }
 
 #if defined(GIN_ANVIL_PLUGIN_UNIT_TEST)
@@ -808,7 +809,7 @@ static ncclResult_t ginAnvilRegMrSymLsa(ginAnvilCollCtx* cctx, void* data, size_
   {
     std::lock_guard<std::mutex> lock(pluginMutex);
     auto& refcount = bufferRegRefcount[data];
-    if (refcount == 0 && ginAnvilFitsIpcTable(devr->lsaDomainSize)) {
+    if (refcount == 0) {
       int rc =
         ncclGinAnvilIpcTableRegisterVmm(lsaSelfAddr, size, devr->lsaDomainSelf, devr->lsaDomainSize, (ptrdiff_t)devr->bigSize);
       if (rc != 0) {
@@ -1260,7 +1261,11 @@ static ncclResult_t ginAnvilRegisterSignalSpan(struct ncclComm* comm, void* span
     return ncclInvalidUsage;
   }
 
-  if (ginAnvilFitsIpcTable(nRanks)) {
+  if (ginAnvilSkipsIpcTable(comm, nRanks)) {
+    INFO(NCCL_INIT,
+         "GIN anvil-sdma: %d pod ranks exceed the IPC table's %d; signals resolve through signal_remote_addrs", nRanks,
+         NCCL_GIN_ANVIL_IPC_MAX_RANKS);
+  } else {
     uintptr_t* hostAddrs = ginAnvilBuildSignalPeerAddrs(spanLsaSelf, nRanks, ginRank, (ptrdiff_t)devr->bigSize);
     if (!hostAddrs) return ncclSystemError;
 
@@ -1270,9 +1275,6 @@ static ncclResult_t ginAnvilRegisterSignalSpan(struct ncclComm* comm, void* span
       WARN("GIN anvil-sdma: LSA signal span IPC table register failed for %p size %zu", spanLsaSelf, spanBytes);
       return ncclSystemError;
     }
-  } else {
-    INFO(NCCL_INIT, "GIN anvil-sdma: %d ranks exceed the IPC table's %d; signals resolve through signal_remote_addrs",
-         nRanks, NCCL_GIN_ANVIL_IPC_MAX_RANKS);
   }
 
   // Probe the span base once. Every logical context's slot is a constant offset

@@ -140,10 +140,11 @@ The code does not list systems: a multi-host communicator keeps Anvil SDMA only
 when its ranks form a fabric pod (`ginAnvilFabricMemCapable`), which MI300X and
 MI350 never do. The 64-rank bound is the width of a GIN context's flush mask
 (`NCCL_GIN_ANVIL_SDMA_DIRTY_BITS`, one bit per peer at one SDMA channel), not of
-the pod. Anvil's IPC table holds 16 peers per buffer (`NCCL_GIN_ANVIL_IPC_MAX_RANKS`),
-so a larger communicator leaves its buffers out of it: the device reaches its
-windows through each handle's `vmmStride` or `remote_vas` and its signals through the context's
-`signal_remote_addrs`.
+the pod. Anvil's IPC table holds 16 peers per buffer (`NCCL_GIN_ANVIL_IPC_MAX_RANKS`).
+A pod's windows never use it, and a larger pod leaves its signals out of it: the
+device reaches them through the context's `signal_remote_addrs`. A single-host
+communicator still registers every buffer in the table, so on one host Anvil SDMA
+serves at most 16 ranks and registration fails past that.
 
 In an MI450 pod, peers on other hosts are written through their fabric-mapped
 memory using this host's SDMA engines. Each such peer has its own SDMA queue: a

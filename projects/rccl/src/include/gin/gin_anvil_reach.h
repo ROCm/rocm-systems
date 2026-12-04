@@ -7,11 +7,9 @@
 #ifndef _GIN_ANVIL_REACH_H_
 #define _GIN_ANVIL_REACH_H_
 
-// Ranks one Anvil SDMA GIN context can flush: its dirty mask holds a bit per peer
-// and channel (NCCL_GIN_ANVIL_SDMA_DIRTY_BITS), and the backend runs one channel.
-// This bounds a communicator that crosses hosts, not the pod. Restated because
-// this header is in every build and gin_anvil_sdma_device_host_common.h only in
-// an ENABLE_ROCSHMEM_GIN one; gin_plugin_anvil_sdma.cc checks the two agree.
+// Cross-host rank cap: one dirty-mask bit per peer at one SDMA channel
+// (NCCL_GIN_ANVIL_SDMA_DIRTY_BITS). Restated for builds without that header;
+// gin_plugin_anvil_sdma.cc asserts they match.
 constexpr int kGinAnvilMaxRanks = 64;
 
 // Which peers the Anvil SDMA GIN backend can serve: see src/gin/README.md.

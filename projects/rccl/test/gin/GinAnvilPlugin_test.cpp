@@ -1840,15 +1840,13 @@ TEST_F(GinAnvilPluginTest, RegMrSym_LsaTeamNarrowerThanDomain_PeerVasUseDomainSl
   plugin_.finalize(ictx);
 }
 
-// A communicator wider than the IPC table keeps its windows out of it: the handle
-// still reaches every peer through vmmStride and remote_vas.
-TEST_F(GinAnvilPluginTest, RegMrSym_LsaWiderThanIpcTableSkipsTheTable) {
+// A single-host communicator registers its windows in the IPC table, so one wider
+// than the table fails registration instead of running without it.
+TEST_F(GinAnvilPluginTest, RegMrSym_LsaWiderThanIpcTableFails) {
   constexpr int kRanks = NCCL_GIN_ANVIL_IPC_MAX_RANKS * 2;
   mockComm_.comm.nRanks = kRanks;
   mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kRanks;
-  const ptrdiff_t stride = (ptrdiff_t)mockComm_.get()->devrState.bigSize;
-  const uintptr_t lsaSelf = 0x40000000;
-  GinAnvilPluginStubs::SetLsaSelfAddr(reinterpret_cast<void*>(lsaSelf));
+  GinAnvilPluginStubs::SetLsaSelfAddr(reinterpret_cast<void*>(0x40000000));
   GinAnvilPluginStubs::SetBootstrapNranks(kRanks);
   void* ictx = nullptr;
   initCtx(&ictx);
@@ -1857,30 +1855,57 @@ TEST_F(GinAnvilPluginTest, RegMrSym_LsaWiderThanIpcTableSkipsTheTable) {
 
   void* mhandle = nullptr;
   void* ginHandle = nullptr;
-  ASSERT_EQ(plugin_.regMrSym(coll, reinterpret_cast<void*>(0x5000), 4096, 0, 0, &mhandle, &ginHandle), ncclSuccess);
-
-  ncclGinAnvilSdmaMemHandle devMh{};
-  ASSERT_EQ(hipMemcpy(&devMh, ginHandle, sizeof(devMh), hipMemcpyDeviceToHost), hipSuccess);
-  EXPECT_EQ(devMh.vmmStride, stride);
-  std::vector<uintptr_t> remoteVas(kRanks);
-  ASSERT_EQ(hipMemcpy(remoteVas.data(), devMh.remote_vas, kRanks * sizeof(uintptr_t), hipMemcpyDeviceToHost),
-            hipSuccess);
-  for (int pe = 0; pe < kRanks; pe++) EXPECT_EQ(remoteVas[pe], lsaSelf + pe * stride) << "peer " << pe;
+  EXPECT_EQ(plugin_.regMrSym(coll, reinterpret_cast<void*>(0x5000), 4096, 0, 0, &mhandle, &ginHandle),
+            ncclSystemError);
 
   const ncclGinAnvilIpcBufEntry* table = nullptr;
   int ipcCount = -1;
   ncclGinAnvilIpcTableGetDevice(&table, &ipcCount);
   EXPECT_EQ(ipcCount, 0);
 
-  EXPECT_EQ(plugin_.deregMrSym(coll, mhandle), ncclSuccess);
   plugin_.closeColl(coll);
   plugin_.finalize(ictx);
 }
 
-// Signals of a communicator wider than the IPC table bind without a table entry:
-// signal_remote_addrs covers every peer, and the conn-check runs over all of them.
-TEST_F(GinAnvilPluginTest, BindSignals_WiderThanIpcTableBindsWithoutTheTable) {
+// A single-host communicator wider than the IPC table fails the signal bind too.
+TEST_F(GinAnvilPluginTest, BindSignals_SingleHostWiderThanIpcTableFails) {
   constexpr int kRanks = NCCL_GIN_ANVIL_IPC_MAX_RANKS * 2;
+  void* rawDevLsa = nullptr;
+  ASSERT_EQ(hipMalloc(&rawDevLsa, sizeof(uint64_t) * kRanks), hipSuccess);
+  HipAllocation devLsa(rawDevLsa);
+  GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
+  mockComm_.comm.nRanks = kRanks;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kRanks;
+  GinAnvilPluginStubs::SetBootstrapNranks(kRanks);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, kRanks);
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = kRanks;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  char arena[4096] = {};
+  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, kRanks), ncclSystemError);
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 0);
+
+  const ncclGinAnvilIpcBufEntry* table = nullptr;
+  int ipcCount = -1;
+  ncclGinAnvilIpcTableGetDevice(&table, &ipcCount);
+  EXPECT_EQ(ipcCount, 0);
+
+  plugin_.destroyContext(ginCtx);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// Signals of a fabric pod wider than the IPC table bind without a table entry:
+// signal_remote_addrs covers every peer, and the conn-check runs over all of them.
+TEST_F(GinAnvilPluginTest, BindSignals_PodWiderThanIpcTableBindsWithoutTheTable) {
+  constexpr int kRanks = NCCL_GIN_ANVIL_IPC_MAX_RANKS * 2;
+  GinAnvilPluginStubs::SetAnvilReach(static_cast<int>(GinAnvilSdmaReach::FabricPod));
   void* rawDevLsa = nullptr;
   ASSERT_EQ(hipMalloc(&rawDevLsa, sizeof(uint64_t) * kRanks), hipSuccess);
   HipAllocation devLsa(rawDevLsa);
