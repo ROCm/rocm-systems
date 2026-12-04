@@ -52,6 +52,16 @@ void MockInputParameters::set_pc_sampling_method(const std::string& method)
     m_pc_sampling_method = method;
 }
 
+std::string_view MockInputParameters::get_ml_api_trace()
+{
+    return std::string_view{m_ml_api_trace};
+}
+
+void MockInputParameters::set_ml_api_trace(const std::string& value)
+{
+    m_ml_api_trace = value;
+}
+
 void MockInputParameters::set_output_path(const std::string& output_path)
 {
     m_output_path     = output_path;
@@ -267,6 +277,11 @@ void MockSdkWrapper::set_available_agents(const std::vector<rocprofiler_agent_t>
 void MockSdkWrapper::set_query_available_agents_fails(bool fails)
 {
     m_query_available_agents_fails = fails;
+}
+
+rocprofiler_timestamp_t MockSdkWrapper::get_timestamp()
+{
+    return ++m_last_timestamp;
 }
 
 /////////////////////////////////////////////////////////////////////////

@@ -24,6 +24,8 @@ add_library(
     kernel_symbols_writer.cpp
     agent_writer.h
     agent_writer.cpp
+    marker_writer.h
+    marker_writer.cpp
     sdk_wrapper.h
     sdk_wrapper.cpp
     pc_sampling_feature.h

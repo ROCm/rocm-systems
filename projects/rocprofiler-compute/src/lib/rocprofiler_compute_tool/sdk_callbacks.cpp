@@ -16,6 +16,7 @@ using namespace rocprofiler_compute_tool;
 using kernel_symbol_data_t = rocprofiler_callback_tracing_code_object_kernel_symbol_register_data_t;
 using code_object_load_data_t = rocprofiler_callback_tracing_code_object_load_data_t;
 using kernel_dispatch_data_t  = rocprofiler_callback_tracing_kernel_dispatch_data_t;
+using marker_data_t           = rocprofiler_callback_tracing_marker_api_data_t;
 
 SdkCallbacksImpl::SdkCallbacksImpl(const std::shared_ptr<SdkWrapper>& sdk_wrapper)
     : m_sdk_wrapper(sdk_wrapper)
@@ -291,6 +292,48 @@ void SdkCallbacksImpl::kernel_dispatch_callback(rocprofiler_callback_tracing_rec
     }
 }
 
+void SdkCallbacksImpl::marker_callback(rocprofiler_callback_tracing_record_t record, void* callback_data)
+{
+    // Only ROCTX range events carry the marker payload read below.
+    if (record.kind != ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API)
+        return;
+
+    assert(callback_data);
+    assert(record.payload);
+    const auto timestamp      = m_sdk_wrapper->get_timestamp();
+    const auto correlation_id = record.correlation_id.internal;
+
+    if (record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
+    {
+        open_range_t open_range{timestamp, range_message(record)};
+
+        std::lock_guard<std::mutex> lock(m_open_ranges_mutex);
+        m_open_ranges_by_correlation_id[correlation_id] = std::move(open_range);
+        return;
+    }
+
+    if (record.phase != ROCPROFILER_CALLBACK_PHASE_EXIT)
+        return;
+
+    open_range_t open_range;
+    {
+        std::lock_guard<std::mutex> lock(m_open_ranges_mutex);
+        auto closed = m_open_ranges_by_correlation_id.extract(correlation_id);
+        // A range closed without a recorded open has no start time, so it is skipped.
+        if (!closed)
+            return;
+        open_range = std::move(closed.mapped());
+    }
+
+    auto* tool = static_cast<std::unique_ptr<tool_data_t>*>(callback_data)->get();
+    std::lock_guard<std::mutex> lock(tool->mut);
+    tool->marker_records.push_back(marker_record_t{record.thread_id,
+                                                   correlation_id,
+                                                   open_range.start_timestamp,
+                                                   timestamp,
+                                                   std::move(open_range.message)});
+}
+
 void SdkCallbacksImpl::tool_tracing_callback(rocprofiler_callback_tracing_record_t record,
                                              void*                                 callback_data)
 {
@@ -378,4 +421,25 @@ std::vector<std::string> SdkCallbacksImpl::split_by_regex(const std::string& s,
         ++iter;
     }
     return tokens;
+}
+
+std::string SdkCallbacksImpl::range_message(const rocprofiler_callback_tracing_record_t& record)
+{
+    const auto& args    = static_cast<const marker_data_t*>(record.payload)->args;
+    const char* message = nullptr;
+    switch (record.operation)
+    {
+    case ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxMarkA:
+        message = args.roctxMarkA.message;
+        break;
+    case ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxThreadRangeA:
+        message = args.roctxThreadRangeA.message;
+        break;
+    case ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxProcessRangeA:
+        message = args.roctxProcessRangeA.message;
+        break;
+    default:
+        break;
+    }
+    return message ? message : "";
 }

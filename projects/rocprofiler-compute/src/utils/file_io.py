@@ -383,7 +383,7 @@ def _read_counter_rows(workload_dir: Path) -> pd.DataFrame:
     """
     artifacts = utils_analysis.find_native_artifacts(workload_dir)
     if artifacts:
-        return _read_native_counter_rows(workload_dir, artifacts)
+        return read_native_counter_rows(workload_dir, artifacts)
 
     result_suffix = f".csv{csv_compression.GZIP_SUFFIX}"
     result_files = sorted(
@@ -404,7 +404,7 @@ def _read_counter_rows(workload_dir: Path) -> pd.DataFrame:
     return counter_rows
 
 
-def _read_native_counter_rows(
+def read_native_counter_rows(
     workload_dir: Path,
     artifacts: List[utils_analysis.NativeArtifacts],
 ) -> pd.DataFrame:
