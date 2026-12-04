@@ -4,6 +4,8 @@
 #include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/isa/isa_family.h"
 
+#include "rj_array/rj_array.h"
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
@@ -24,7 +26,6 @@
 #include "rocjitsu/vm/amdgpu/lds_stack.h"
 #include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/ordered_count.h"
-#include "rocjitsu/vm/amdgpu/strided_lane_addresses.h"
 #include "rocjitsu/vm/amdgpu/texel_byte_range.h"
 #include "rocjitsu/vm/amdgpu/translated_local_cache_policy.h"
 #include "rocjitsu/vm/graphics/bvh_intersection.h"
@@ -1934,15 +1935,15 @@ unsigned contiguous_ds_lanes(const uint64_t *addresses, uint64_t active, uint32_
       addresses[minimum - 1] != addresses[0] + uint64_t{minimum - 1} * stride) {
     return 1;
   }
-  for (unsigned count = std::bit_floor(static_cast<unsigned>(std::countr_one(active)));
-       count >= minimum; count /= 2) {
-    if (uint64_t{count} * stride <= available &&
-        addresses[count - 1] == addresses[0] + uint64_t{count - 1} * stride &&
-        detail::is_strided_lane_addresses(addresses, count, stride)) {
-      return count;
-    }
+  unsigned count = std::countr_one(active);
+  if (uint64_t{count} * stride > available) {
+    count = static_cast<unsigned>(available / stride);
   }
-  return 1;
+  if (count < minimum) {
+    return 1;
+  }
+  const unsigned prefix = rj_array_strided_prefix_u64(host_cpu_flags(), addresses, count, stride);
+  return prefix < minimum ? 1 : std::bit_floor(prefix);
 }
 
 // With a completely in-bounds native wave, a fixed-width copy avoids making the

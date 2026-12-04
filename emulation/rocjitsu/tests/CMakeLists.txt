@@ -1625,7 +1625,6 @@ add_executable(
     amdgpu_vm_test.cpp
     gpu_queue_registry_test.cpp
     gpu_vm_pipeline_test.cpp
-    coalesced_lane_runs_test.cpp
     gpu_vm_service_test.cpp
     gpu_vm_translation_test.cpp
     peer_memory_fabric_test.cpp
@@ -6871,4 +6870,44 @@ if(ROCJITSU_SYSTEM_CTS_DIR)
         message(FATAL_ERROR "The system CTS requires ROCJITSU_ENABLE_VFIO=ON")
     endif()
     add_subdirectory("${ROCJITSU_SYSTEM_CTS_DIR}" system-cts)
+endif()
+
+# Coalescing exercises the real header-only caller without linking the whole VM.
+add_executable(
+    rocjitsu_coalesced_lane_runs_test
+    coalesced_lane_runs_test.cpp
+    ../lib/rocjitsu/src/rocjitsu/vm/amdgpu/coalesced_lane_runs.cpp
+)
+target_link_libraries(
+    rocjitsu_coalesced_lane_runs_test
+    PRIVATE rj_array rocjitsu_host_cpu GTest::gtest_main
+)
+target_include_directories(
+    rocjitsu_coalesced_lane_runs_test
+    PRIVATE ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
+)
+rj_configure_target(rocjitsu_coalesced_lane_runs_test WARNINGS)
+rj_add_gtest_tests(rocjitsu_coalesced_lane_runs_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"rocjitsu_coalesced_lane_runs_test.cmake\")\n"
+    )
+endif()
+if(
+    CMAKE_SYSTEM_NAME STREQUAL Linux
+    AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+)
+    target_link_libraries(
+        rocjitsu_coalesced_lane_runs_test
+        PRIVATE rj_array_test_dispatch
+    )
+    target_compile_definitions(
+        rocjitsu_coalesced_lane_runs_test
+        PRIVATE RJ_COALESCING_TRACE=1
+    )
+    target_link_options(
+        rocjitsu_coalesced_lane_runs_test
+        PRIVATE -Wl,--wrap=rj_array_strided_prefix_u64
+    )
 endif()
