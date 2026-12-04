@@ -450,8 +450,8 @@ public:
   }
 
   /// @brief Invalidate all cache lines, optionally restricted to one VMID.
-  /// @details Whole-cache invalidation advances the validity generation instead
-  /// of rewriting tags, so its cost does not grow with the resident lines.
+  /// @details Whole-cache invalidation clears one byte per set and advances
+  /// the validity generation. It walks the tags only when the generation wraps.
   /// Discarded lines keep stale metadata that no accessor reads while invalid.
   void invalidate_all(std::optional<uint32_t> vmid = std::nullopt) {
     if (!vmid) {
