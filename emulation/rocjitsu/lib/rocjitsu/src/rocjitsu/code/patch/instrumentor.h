@@ -659,6 +659,8 @@ private:
   // bypass the gates.
   friend struct InstrumentorTestAccess;
   bool skip_patch_gates_ = false;
+  // Tests can leave PC-relative data literals unrebased to observe the stale reads they prevent.
+  bool skip_pc_relative_rebase_ = false;
 
   // Lazily populated.
   std::unique_ptr<Decoder> decoder_;

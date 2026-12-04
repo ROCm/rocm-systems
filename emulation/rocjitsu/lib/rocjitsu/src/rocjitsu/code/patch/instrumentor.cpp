@@ -630,6 +630,47 @@ struct AppliedSite {
   uint16_t target_pair_base = 0;
 };
 
+/// @brief Records that keep each PC-relative data reference on its target once replace_text()
+/// grows .text.
+///
+/// @details A trampoline that replays its anchor moves that instruction, so a literal inside the
+/// anchor is rewritten in the copy that executes. A getpc is never an anchor, so the chain's value
+/// does not depend on where its literals execute. A reference whose literal a replacement removes
+/// gets no record.
+[[nodiscard]] std::vector<PcRelativeDataRelocation>
+pc_relative_data_relocations(std::span<const PcDataReferences::Reference> references,
+                             std::span<const AppliedSite *const> sites) {
+  const auto place = [&](uint64_t literal) -> std::optional<uint64_t> {
+    for (const AppliedSite *site : sites) {
+      const ResolvedInstrumentationSite &anchor = *site->site;
+      if (anchor.kind == InstrumentationKind::KernelEntry || literal < anchor.anchor_offset ||
+          literal - anchor.anchor_offset >= anchor.original_size) {
+        continue;
+      }
+      if (anchor.kind == InstrumentationKind::ReplaceWithInst) {
+        return std::nullopt;
+      }
+      return site->trampoline_offset + site->bytes.original_byte_offset +
+             (literal - anchor.anchor_offset);
+    }
+    return literal;
+  };
+  std::vector<PcRelativeDataRelocation> relocations;
+  for (const PcDataReferences::Reference &reference : references) {
+    const std::optional<uint64_t> low = place(reference.literals.low_offset);
+    const std::optional<uint64_t> high =
+        reference.literals.high_offset ? place(*reference.literals.high_offset) : std::nullopt;
+    if (!low || (reference.literals.high_offset && !high)) {
+      continue;
+    }
+    relocations.push_back({.target_getpc_offset = reference.getpc_offset,
+                           .target_literal_offset = *low,
+                           .source_target_vaddr = reference.target_vaddr,
+                           .target_high_literal_offset = high});
+  }
+  return relocations;
+}
+
 // Human-readable register name for spill diagnostics. Ordinary registers are
 // named by prefix and index (s5, v3, acc2); special singletons carry no index.
 std::string reg_name(RegisterRef ref) {
@@ -4067,7 +4108,17 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     result.errors.emplace_back("cannot encode code-end padding");
     return result;
   }
-  if (!patcher.replace_text(new_text)) {
+  std::vector<const AppliedSite *> applied_sites;
+  for (const EntryPatchPlan &plan : plans) {
+    for (const AppliedSite &site : plan.applied) {
+      applied_sites.push_back(&site);
+    }
+  }
+  const std::vector<PcRelativeDataRelocation> data_relocations =
+      skip_pc_relative_rebase_
+          ? std::vector<PcRelativeDataRelocation>{}
+          : pc_relative_data_relocations(ensure_pc_data_references().references, applied_sites);
+  if (!patcher.replace_text(new_text, {}, data_relocations)) {
     result.errors.emplace_back("failed to replace whole-image instrumented text");
     return result;
   }
@@ -5025,7 +5076,15 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   if (append_code_end_padding(new_text, arch_, &append_error).failed()) {
     return result;
   }
-  if (!patcher.replace_text(new_text)) {
+  std::vector<const AppliedSite *> applied_sites;
+  for (const AppliedSite &site : applied) {
+    applied_sites.push_back(&site);
+  }
+  const std::vector<PcRelativeDataRelocation> data_relocations =
+      skip_pc_relative_rebase_
+          ? std::vector<PcRelativeDataRelocation>{}
+          : pc_relative_data_relocations(ensure_pc_data_references().references, applied_sites);
+  if (!patcher.replace_text(new_text, {}, data_relocations)) {
     result.errors.emplace_back("failed to replace .text with the instrumented code");
     return result;
   }

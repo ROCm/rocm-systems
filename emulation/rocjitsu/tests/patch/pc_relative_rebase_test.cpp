@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // patch() grows .text, which moves every allocated section after it. A getpc chain that addresses
-// such data has no ELF relocation; the Instrumentor finds those chains in the source text.
+// such data has no ELF relocation, so patch() rewrites its literals.
 
 #include "../amdgpu_elf_test_support.h"
 #include "../amdhsa_metadata_test_util.h"
@@ -33,6 +33,7 @@ constexpr uint64_t kTextVaddr = 0x1100;
 constexpr uint64_t kLoadAlign = 0x1000;
 constexpr uint64_t kLowLiteral = 8;
 constexpr uint64_t kHighLiteral = 16;
+constexpr uint64_t kLoad = 20;
 constexpr uint16_t kLiteralOperand = 255;
 
 [[nodiscard]] std::optional<uint64_t> section_vaddr(const AmdGpuCodeObject &object,
@@ -43,6 +44,12 @@ constexpr uint16_t kLiteralOperand = 255;
     }
   }
   return std::nullopt;
+}
+
+[[nodiscard]] uint32_t text_word(const AmdGpuCodeObject &object, uint64_t offset) {
+  uint32_t word = 0;
+  std::memcpy(&word, object.text_sections().front()->data() + offset, sizeof(word));
+  return word;
 }
 
 // getpc s[4:5]; s_add_u32 s4, lo; s_addc_u32 s5, hi; s_load_dwordx2 s[6:7], s[4:5]; s_endpgm.
@@ -184,6 +191,91 @@ TEST(PcRelativeRebase, SkipsDataChainsWithoutAHighLiteral) {
   ASSERT_TRUE(source.is_valid());
   Instrumentor instrumentor(source, kArch);
   EXPECT_TRUE(InstrumentorTestAccess::pc_data_references(instrumentor).references.empty());
+}
+
+struct PatchedChain {
+  uint64_t expected_delta = 0;
+  uint32_t low = 0;
+  uint32_t high = 0;
+};
+
+// Patch one probe-less point at @p anchor and read the chain's literals where they execute: in
+// place, or in the trampoline copy when the point displaces the instruction holding them.
+void patch_chain(uint64_t anchor, bool skip_rebase, PatchedChain &out) {
+  const std::vector<uint8_t> image = make_rodata_chain_kernel();
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  const std::optional<uint64_t> source_rodata = section_vaddr(source, ".rodata");
+  ASSERT_TRUE(source_rodata.has_value());
+
+  Instrumentor instrumentor(source, kArch);
+  if (skip_rebase) {
+    InstrumentorTestAccess::skip_pc_relative_rebase(instrumentor);
+  }
+  instrumentor.add_point_by_offset(anchor);
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+  ASSERT_EQ(result.sites.size(), 1u);
+  const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
+  ASSERT_TRUE(patched.is_valid());
+  const std::optional<uint64_t> rodata = section_vaddr(patched, ".rodata");
+  ASSERT_TRUE(rodata.has_value());
+  ASSERT_GT(*rodata, *source_rodata) << "the fixture must move .rodata";
+
+  const auto executing = [&](uint64_t literal) {
+    const InstrumentedSite &site = result.sites.front();
+    return literal >= anchor && literal < anchor + site.original_size
+               ? site.guest_offset + (literal - anchor)
+               : literal;
+  };
+  out.expected_delta = *rodata - (kTextVaddr + sizeof(uint32_t));
+  out.low = text_word(patched, executing(kLowLiteral));
+  out.high = text_word(patched, executing(kHighLiteral));
+}
+
+TEST(PcRelativeRebase, RewritesADataChainWhereverItsLiteralsExecute) {
+  // At the load nothing moves; at the low add or the high addc the anchor's copy holds the literal.
+  for (const uint64_t anchor : {kLoad, uint64_t{4}, uint64_t{12}}) {
+    SCOPED_TRACE(anchor);
+    PatchedChain chain;
+    ASSERT_NO_FATAL_FAILURE(patch_chain(anchor, /*skip_rebase=*/false, chain));
+    EXPECT_EQ(chain.low, static_cast<uint32_t>(chain.expected_delta));
+    EXPECT_EQ(chain.high, static_cast<uint32_t>(chain.expected_delta >> 32));
+  }
+}
+
+TEST(PcRelativeRebase, WithoutTheRebaseTheChainKeepsItsSourceDelta) {
+  PatchedChain chain;
+  ASSERT_NO_FATAL_FAILURE(patch_chain(kLoad, /*skip_rebase=*/true, chain));
+  constexpr uint64_t kSourceDelta = 8 * sizeof(uint32_t) + kLoadAlign - sizeof(uint32_t);
+  EXPECT_EQ(chain.low, static_cast<uint32_t>(kSourceDelta));
+  EXPECT_NE(chain.low, static_cast<uint32_t>(chain.expected_delta));
+}
+
+TEST(PcRelativeRebase, LeavesACodeChainAlone) {
+  // getpc; s_add_u32 lo; s_addc_u32 hi; s_setpc to the s_endpgm after it.
+  const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
+  const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, kLiteralOperand, kArch);
+  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, kLiteralOperand, kArch);
+  const util::FailureOr<uint32_t> jump = build_s_setpc_b64(4, kArch);
+  const util::FailureOr<uint32_t> nop = build_s_nop(0, kArch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
+  ASSERT_TRUE(getpc.succeeded() && low.succeeded() && high.succeeded() && jump.succeeded() &&
+              nop.succeeded() && end.succeeded());
+  const std::vector<uint32_t> words = {getpc.value(), low.value(), 0x14,       high.value(), 0,
+                                       jump.value(),  nop.value(), end.value()};
+  const std::vector<uint8_t> image = test::with_descriptor_metadata(
+      test::make_amdgpu_kernel_elf(words, 0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950), kArch);
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  Instrumentor instrumentor(source, kArch);
+  instrumentor.add_point_by_offset(24);
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+  const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
+  ASSERT_TRUE(patched.is_valid());
+  EXPECT_EQ(text_word(patched, kLowLiteral), 0x14u);
+  EXPECT_EQ(text_word(patched, kHighLiteral), 0u);
 }
 
 } // namespace
