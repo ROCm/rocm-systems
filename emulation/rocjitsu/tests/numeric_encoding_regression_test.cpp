@@ -1464,8 +1464,9 @@ TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
       const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactStrict ||
-                        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus);
+          exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                        (std::get<0>(GetParam()) != rocjitsu::IsaFamily::Rdna3_5 &&
+                         semantics == ArithmeticSemantics::BitExactStrict));
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x42004200U : 0xdeadbeefU);

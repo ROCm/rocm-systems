@@ -8,7 +8,8 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 
 ### Resolved issues
 
-* Fixed a failed decoder initialization for a GPU on Linux persisting for the rest of the process. Later `rocDecGetDecoderCaps` calls reported the codec as unsupported instead of returning the error, and `rocDecCreateDecoder` kept failing with `ROCDEC_NOT_SUPPORTED`, even after the cause was fixed. Each call now retries the initialization, and a failed attempt no longer leaves the GPU's render node open.
+* Fixed a failed decoder initialization for a GPU on Linux persisting for the rest of the process. Later `rocDecGetDecoderCaps` calls reported the codec as unsupported instead of returning the error, and `rocDecCreateDecoder` kept failing with `ROCDEC_NOT_SUPPORTED`, even after the cause was fixed. Each call now retries the initialization, and a failed attempt no longer leaves the GPU's render node open. 
+* Fixed an unpaired H.264 field shifting field pairing for the rest of the stream, merging later fields into unrelated pictures. Whether a field completes a pair is now derived from the buffer holding the previous first field rather than from a count of the fields seen, and a first field that is never completed is released instead of holding its decoded picture buffer slot.
 * Fixed AV1 streams whose operating points declare a nonzero `operating_point_idc` decoding no frames at all. The parser required an extension header on the sequence header OBU, a conformance requirement that applies to the frame-level OBUs and excludes the sequence header, and the rejected sequence header left every later frame header failing for having no sequence header. The temporal and spatial ids that a frame header uses to select its operating point are now also set for every OBU instead of being left over from the last OBU that carried an extension header.
 
 ## rocDecode 1.13.0 for ROCm 10.3.0

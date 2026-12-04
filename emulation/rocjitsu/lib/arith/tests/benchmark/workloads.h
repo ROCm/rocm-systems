@@ -170,6 +170,7 @@ void add_dot(std::vector<Benchmark> &cases);
 void add_fp(std::vector<Benchmark> &cases);
 
 // Append MATH instruction workloads and supported CPU/semantics variants.
+void add_graphics(std::vector<Benchmark> &cases);
 void add_math(std::vector<Benchmark> &cases);
 
 } // namespace rocjitsu::arith::test
