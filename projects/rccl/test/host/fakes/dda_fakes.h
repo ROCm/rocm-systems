@@ -82,4 +82,8 @@ using DdaRootLaunchHook =
     std::function<ncclResult_t(const void*, void*, size_t, ncclDataType_t, int, ncclComm*, hipStream_t)>;
 extern DdaRootLaunchHook g_broadcastDdaFabricLL, g_broadcastDdaFabricLL128;
 
+// DIRECT_A2A AllReduce. Ineligible, and its launcher fails loud, until a test installs them.
+extern std::function<bool(ncclComm*, size_t, ncclDataType_t, ncclRedOp_t)> g_allReduceDirectA2aEligible;
+extern DdaReduceLaunchHook g_allReduceDirectA2a;
+
 #endif  // RCCL_TEST_HOST_DDA_FAKES_H_
