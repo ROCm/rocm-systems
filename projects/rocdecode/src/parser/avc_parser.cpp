@@ -3090,9 +3090,10 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                                 if (dpb_buffer_.field_pic_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.field_pic_list[j].long_term_pic_num == p_mmco->long_term_pic_num) {
                                     dpb_buffer_.field_pic_list[j].is_reference = kUnusedForReference;
                                     dpb_buffer_.num_long_term_ref_fields--;
-                                    // The current picture's own first field is not counted in num_long_term until this
-                                    // field is inserted, so leave that pair to InsertCurrPicIntoDpb().
-                                    if (!(second_field_ && j / 2 == curr_pic_.pic_idx)) {
+                                    // The current pair is not counted yet, but later MMCOs must see its updated marking.
+                                    if (second_field_ && j / 2 == curr_pic_.pic_idx) {
+                                        dpb_buffer_.frame_buffer_list[j / 2].is_reference = kUnusedForReference;
+                                    } else {
                                         UpdateRefPairMarking(j / 2);
                                     }
                                     break;
