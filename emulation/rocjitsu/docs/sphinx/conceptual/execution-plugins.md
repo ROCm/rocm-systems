@@ -14,9 +14,10 @@ system that separates diagnostic content from its destination.
 
 ## Hook points
 
-Plugins implement a common interface that defines several callback hook
-points. The compute unit and command processor invoke these hooks during
-simulation, and every active plugin receives each callback:
+Plugins implement callbacks on `ExecutionPlugin`. The compute unit and
+command processor invoke these hooks during simulation. The plugin group
+filters high-frequency callbacks by each plugin's hook settings and wave
+subscription.
 
 ### Dispatch
 
@@ -34,16 +35,17 @@ information to track data flow and detect hazards.
 
 ### Register
 
-Called when a wavefront reads a register (SGPR or VGPR). Plugins that
-track register-level hazards use this callback to check whether a
-pending memory operation has been properly waited on before the
-destination register is consumed.
+Implement `AmdgpuRegisterHazardObserver::onAmdgpuRegisterHazard` to receive
+findings from the core memory-wait scoreboard for subscribed waves. Set
+top-level `wait_checking` to `"on"` when loading an observer. Each finding
+identifies the producing and consuming instructions, register overlap and
+required wait. The same pending operation can produce findings at several
+instruction PCs.
 
-Plugins can also implement `AmdgpuRegisterHazardObserver` to receive hazards
-from the core memory-wait scoreboard. Set top-level `wait_checking` to `"on"`
-for these observers. Each finding identifies the producing and consuming
-instructions, register overlap and required wait. The same pending operation
-can produce findings at several instruction PCs.
+Raw register reads and writes have separate callbacks. The group samples
+`observes_sgpr_reads()`, `observes_vgpr_reads()`, `observes_vgpr_writes()` and
+`observes_scalar_register_writes()` when it adds a plugin. Return `false`
+for callbacks the plugin does not use.
 
 ### Barrier
 
@@ -67,10 +69,9 @@ known to have completed from the issuing wave's perspective.
 
 ## Multi-plugin dispatch
 
-Multiple plugins can be active simultaneously. An aggregation layer
-dispatches each callback to every registered plugin in sequence. When a
-plugin is added to this group, the group assigns it a sink for output.
-If no sink is explicitly configured, the default is standard error.
+Multiple plugins can be active simultaneously. The plugin group dispatches
+each callback to its subscribers in registration order and assigns each
+plugin a sink for output. The default sink is standard error.
 
 ## Sink system
 

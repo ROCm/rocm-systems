@@ -22,6 +22,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -92,7 +93,6 @@ util::FailureOr<std::string> formatTrace(
 /// @brief Describe a violation: the hazard direction, the current access at
 /// `access_pc`, the conflicting event, and that event's completion and
 /// synchronization observed by the detector, with counter names for `arch`.
-/// Wave-local GDS source locks supply their producing instruction directly.
 /// Returns failure with a diagnostic for unavailable or retired events, unknown
 /// memory operations, or an architecture without a wait-counter model.
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &violation,

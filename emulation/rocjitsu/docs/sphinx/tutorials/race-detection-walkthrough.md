@@ -86,9 +86,8 @@ $BUILD_DIR/tools/rocjitsu/rocjitsu --wait-checking=on --plugin race -- /tmp/race
 
 `--wait-checking=on` enables ordinary register wait checking with XCNT replay
 checking disabled, as required by the race detector. `--plugin race` requires
-the detector to load for this launch. The example
-checks HIP errors and exits with a failure status, so a skipped detector cannot
-be mistaken for a successful race check.
+the detector to load for this launch. The example exits with a failure status
+if HIP reports an error.
 
 ## Interpret the race report
 
