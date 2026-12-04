@@ -181,7 +181,8 @@ Fastpath::score(const shared_ptr<IFile> &file, const shared_ptr<IBuffer> &buffer
     accept_io &= dio_offset_align && !(size & (dio_offset_align - 1));
 
     const uint32_t dio_mem_align{file->dioMemAlign()};
-    const auto     mem_addr{reinterpret_cast<intptr_t>(buffer->getBuffer()) + buffer_offset};
+    const auto     mem_addr{reinterpret_cast<uintptr_t>(buffer->getBuffer()) +
+                        static_cast<uintptr_t>(buffer_offset)};
     accept_io &= dio_mem_align && !(mem_addr & (dio_mem_align - 1));
 
     if (!accept_io) {
@@ -199,7 +200,8 @@ Fastpath::_io_impl(IoType type, shared_ptr<IFile> file, shared_ptr<IBuffer> buff
         throw BackendDisabled();
     }
 
-    void *devptr{reinterpret_cast<void *>(reinterpret_cast<intptr_t>(buffer->getBuffer()) + buffer_offset)};
+    void              *devptr{reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(buffer->getBuffer()) +
+                                                       static_cast<uintptr_t>(buffer_offset))};
     hipAmdFileHandle_t handle{};
     size_t             nbytes{};
 

@@ -26,6 +26,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
+#include <limits>
 #include <linux/stat.h>
 #include <memory>
 #include <stdexcept>
@@ -301,6 +302,19 @@ TEST_F(FastpathTest, ScoreRejectsIoIfBufferAddressPlusBufferOffsetIsUnaligned)
     ASSERT_EQ(Fastpath().score(mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
                                static_cast<hoff_t>(DEFAULT_MEM_ALIGN)),
               SCORE_REJECT);
+}
+
+TEST_F(FastpathTest, ScoreAcceptsAlignedIoStartingAboveIntptrMax)
+{
+    // The buffer starts below INTPTR_MAX, and the IO starts just above it
+    const uintptr_t io_addr{static_cast<uintptr_t>(numeric_limits<intptr_t>::max()) + 1};
+
+    FastpathScoreExpectationsBuilder(mcfg, mfile, mbuffer, mstats)
+        .bufferAddr(reinterpret_cast<void *>(io_addr - DEFAULT_BUFFER_OFFSET))
+        .build();
+
+    ASSERT_EQ(Fastpath().score(mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET),
+              SCORE_ACCEPT);
 }
 
 TEST_F(FastpathTest, ScoreAcceptsIoIfFileIsRegularAndOnExt4Ordered)
@@ -694,6 +708,29 @@ TEST_P(FastpathIoParam, IoCalculatesCorrectDevicePointer)
     }
 
     Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, buffer_offset);
+}
+
+TEST_P(FastpathIoParam, IoCalculatesCorrectDevicePointerAboveIntptrMax)
+{
+    // The buffer starts below INTPTR_MAX, and the IO starts just above it
+    uintptr_t io_addr{static_cast<uintptr_t>(numeric_limits<intptr_t>::max()) + 1};
+    void     *buffer_addr{reinterpret_cast<void *>(io_addr - DEFAULT_BUFFER_OFFSET)};
+    void     *expected_device_ptr{reinterpret_cast<void *>(io_addr)};
+
+    expect_io(DEFAULT_UNBUFFERED_FD, buffer_addr, DEFAULT_BUFFER_LENGTH);
+    EXPECT_CALL(mstats, addIo).Times(1);
+    switch (GetParam()) {
+        case IoType::Read:
+            EXPECT_CALL(mhip, hipAmdFileRead(_, expected_device_ptr, _, _));
+            break;
+        case IoType::Write:
+            EXPECT_CALL(mhip, hipAmdFileWrite(_, expected_device_ptr, _, _));
+            break;
+        default:
+            FAIL() << "Invalid IoType";
+    }
+
+    Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
 }
 
 TEST_P(FastpathIoParam, IoPassesThroughSizeAndFileOffset)
