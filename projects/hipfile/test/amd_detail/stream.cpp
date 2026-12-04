@@ -513,4 +513,48 @@ TEST_F(HipFileStreamImplicit, async_io_on_host_buffer_is_not_supported)
     EXPECT_EQ(hipFileBufDeregister(host_buf), HIPFILE_SUCCESS);
 }
 
+TEST_F(HipFileStreamImplicit, async_read_with_a_null_pointer_argument_is_invalid)
+{
+    EXPECT_CALL(mhip, hipLaunchHostFunc).Times(0);
+    EXPECT_CALL(mhip, hipExtMallocWithFlags).Times(0);
+
+    // The values don't matter, since the pointers are checked first
+    size_t  size{};
+    hoff_t  file_offset{};
+    hoff_t  buf_offset{};
+    ssize_t bytes{};
+    EXPECT_EQ(hipFileReadAsync(fh, nullptr, &size, &file_offset, &buf_offset, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+    EXPECT_EQ(hipFileReadAsync(fh, buf, nullptr, &file_offset, &buf_offset, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+    EXPECT_EQ(hipFileReadAsync(fh, buf, &size, nullptr, &buf_offset, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+    EXPECT_EQ(hipFileReadAsync(fh, buf, &size, &file_offset, nullptr, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+    EXPECT_EQ(hipFileReadAsync(fh, buf, &size, &file_offset, &buf_offset, nullptr, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+}
+
+TEST_F(HipFileStreamImplicit, async_write_with_a_null_pointer_argument_is_invalid)
+{
+    EXPECT_CALL(mhip, hipLaunchHostFunc).Times(0);
+    EXPECT_CALL(mhip, hipExtMallocWithFlags).Times(0);
+
+    // The values don't matter, since the pointers are checked first
+    size_t  size{};
+    hoff_t  file_offset{};
+    hoff_t  buf_offset{};
+    ssize_t bytes{};
+    EXPECT_EQ(hipFileWriteAsync(fh, nullptr, &size, &file_offset, &buf_offset, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+    EXPECT_EQ(hipFileWriteAsync(fh, buf, nullptr, &file_offset, &buf_offset, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+    EXPECT_EQ(hipFileWriteAsync(fh, buf, &size, nullptr, &buf_offset, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+    EXPECT_EQ(hipFileWriteAsync(fh, buf, &size, &file_offset, nullptr, &bytes, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+    EXPECT_EQ(hipFileWriteAsync(fh, buf, &size, &file_offset, &buf_offset, nullptr, nonnull_stream),
+              HipFileOpError(hipFileInvalidValue));
+}
+
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON

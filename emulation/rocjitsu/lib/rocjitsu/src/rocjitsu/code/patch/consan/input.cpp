@@ -111,6 +111,32 @@ Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const Targe
   return Result::success();
 }
 
+bool deallocates_vgprs(const Instruction &instruction, rocjitsu::IsaFamily arch) {
+  return arch == rocjitsu::IsaFamily::Cdna5 && instruction.mnemonic() == "s_sendmsg" &&
+         instruction.size() == 4 && (instruction.raw_encoding()[0] & 0xffff) == 3;
+}
+
+Result qualify_terminal_exit(const BasicBlock &block, InputProgram &program, InputError &error) {
+  std::vector<const Instruction *> instructions;
+  for (const Instruction &instruction : block.instructions())
+    instructions.push_back(&instruction);
+  for (size_t index = 0; index < instructions.size(); ++index) {
+    const Instruction &deallocation = *instructions[index];
+    if (!deallocates_vgprs(deallocation, program.target->arch))
+      continue;
+    if (index + 2 != instructions.size() || !block.successors().empty() ||
+        instructions[index + 1]->amdgpu_operation() != amdgpu::Operation::S_ENDPGM ||
+        instructions[index + 1]->size() != 4 ||
+        deallocation.src_loc() + 4 != instructions[index + 1]->src_loc())
+      return reject(error, InputErrorCode::UnsupportedFlow,
+                    "VGPR deallocation requires an adjacent terminal s_endpgm",
+                    deallocation.src_loc());
+    program.terminal_exits.push_back({.original_exit = instructions[index + 1]->src_loc(),
+                                      .deallocation = deallocation.src_loc()});
+  }
+  return Result::success();
+}
+
 // Track a shared or private aperture high word. A vector
 // definition under unknown EXEC proves this only for lanes active at that
 // point. A later EXEC change can expose older values in the other lanes.
@@ -383,17 +409,18 @@ Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks
 
 Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
                              const AmdGpuCodeObject &object, InputProgram &program,
-                             RegisterSet &used, const InputLimits &limits, InputError &error) {
+                             RegisterSet &used, LocalHelper &call, const InputLimits &limits,
+                             InputError &error) {
   if (program.scope == ScopeKind::ExecutionTrace) {
     return collect_trace_code(blocks, program, used, limits, error);
   }
   std::vector<BasicBlock *> scope;
   for (const auto &block : blocks)
     scope.push_back(block.get());
-  const auto helper = qualify_local_helper(object, scope, program.wave_size, error);
+  FailureOr<LocalHelper> helper = qualify_local_helper(object, scope, program.wave_size, error);
   if (helper.failed())
     return Result::failure();
-  const LocalHelper &call = helper.value();
+  call = std::move(helper.value());
   program.has_local_helper = call.caller != nullptr;
   const auto ordered = qualify_lds_race_cfg(blocks, call, error);
   if (ordered.failed()) {
@@ -422,6 +449,8 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
       return reject(error, InputErrorCode::UnsupportedFlow, "original control flow is not closed",
                     block->start_offset());
     }
+    if (qualify_terminal_exit(*block, program, error).failed())
+      return Result::failure();
     BlockUniformBytes uniform; // No definitions flow across a branch, call, or backedge.
     FlatPointers aperture;
     if (block->start_offset() == program.kernel.entry_text_offset &&
@@ -462,7 +491,7 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
           aperture.shared.active,   aperture.non_group.active,
           aperture.selected.active, program.flat_policy,
           program.flat_exclusions,  &instruction == call.terminal_access ? call.api : std::nullopt};
-      if (!call.is_transfer(instruction) &&
+      if (!call.is_transfer(instruction) && !deallocates_vgprs(instruction, program.target->arch) &&
           classify_lds_race_instruction(instruction, program.target->arch, program.original_vgprs,
                                         program.accesses, error, &flat, program.original_sgprs)
               .failed()) {
@@ -711,7 +740,8 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
     }
   }
   RegisterSet used;
-  if (collect_original_code(blocks.value(), object, program, used, limits, error).failed() ||
+  LocalHelper call;
+  if (collect_original_code(blocks.value(), object, program, used, call, limits, error).failed() ||
       validate_original_registers(used, metadata.value().vgprs, program, error).failed()) {
     return Result::failure();
   }
@@ -720,7 +750,7 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
     for (const std::unique_ptr<BasicBlock> &block : blocks.value()) {
       scope.push_back(block.get());
     }
-    if (qualify_lds_race_barrier(program, scope, error).failed()) {
+    if (qualify_lds_race_barrier(program, scope, call, error).failed()) {
       return Result::failure();
     }
   }
