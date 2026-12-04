@@ -12,7 +12,6 @@
 #include "rocjitsu/vm/amdgpu/buffer_format.h"
 #include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
-#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
@@ -48,7 +47,43 @@
 namespace rocjitsu {
 namespace amdgpu {
 
+void MemoryPipeline::set_statistics(const stats::ScopeHandle &scope, std::string_view pipeline) {
+  assert(statistics_operations_.empty() && empty());
+  statistics_.bind(scope, pipeline);
+  if (statistics_.track_lifecycle())
+    statistics_operations_.reserve(1);
+}
+
+void MemoryPipeline::begin_statistics(Instruction *inst, const Wavefront &wf) {
+  if (!statistics_.track_lifecycle())
+    return;
+  statistics_operations_.push_back({inst, &wf, wf.dispatch_generation()});
+  statistics_.accept();
+}
+
+void MemoryPipeline::finish_statistics(Instruction *inst,
+                                       MemoryPipelineStatistics::Terminal terminal) {
+  if (!statistics_.track_lifecycle())
+    return;
+  const auto operation =
+      std::ranges::find(statistics_operations_, inst, &StatisticsOperation::inst);
+  // Cancellation can settle deferred writeback before its callback arrives.
+  if (operation == statistics_operations_.end())
+    return;
+  *operation = statistics_operations_.back();
+  statistics_operations_.pop_back();
+  statistics_.finish(terminal);
+}
+
+void MemoryPipeline::finish_statistics() {
+  for ([[maybe_unused]] const auto &operation : statistics_operations_)
+    statistics_.finish(MemoryPipelineStatistics::Terminal::Cancelled);
+  statistics_operations_.clear();
+  statistics_.retry_depth(0);
+}
+
 MemoryPipeline::~MemoryPipeline() {
+  finish_statistics();
   while (!issued_.empty()) {
     delete issued_.front().inst;
     issued_.pop();
@@ -122,7 +157,10 @@ VmAccessOutcome MemoryPipeline::complete_entry(PipelineEntry entry,
                                                counters = entry.counters,
                                                wave_generation = entry.wave_generation]() {
       std::unique_ptr<Instruction> completed(inst);
-      finish_completed_access(completed, *wf, counters, wave_generation);
+      // The backend can complete after step() returns. Releasing the last
+      // counter can retire the wave, so flush at the outermost guard exit.
+      wf->raw_cu().with_wave_state_locked(
+          [&] { finish_completed_access(completed, *wf, counters, wave_generation); });
     };
     writeback_owner.release();
     return callback;
@@ -136,6 +174,7 @@ VmAccessOutcome MemoryPipeline::complete_entry(PipelineEntry entry,
   writeback_owner.release();
   inst.reset(entry.inst);
   if (completion == MemoryAccessCompletion::Failed) {
+    finish_statistics(entry.inst, MemoryPipelineStatistics::Terminal::Failed);
     [[maybe_unused]] const bool cancelled = cancel_wait_check_issue(entry);
     assert(cancelled && "Rejected writeback has no matching wait-check producer");
     // Failure cleanup must not resume a waiter or retire an ENDING wave.
@@ -157,9 +196,12 @@ VmAccessOutcome MemoryPipeline::complete_entry(PipelineEntry entry,
 
 VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                            bool retain_unavailable, bool routing_observed) {
+  begin_statistics(inst.get(), wf);
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
   const VmAccessOutcome access = initiate_access(*inst, wf);
+  if (access == VmAccessOutcome::Unavailable)
+    statistics_.unavailable();
   if (access == VmAccessOutcome::Unavailable && retain_unavailable) {
     issued_.push({.inst = inst.release(),
                   .wf = &wf,
@@ -167,11 +209,16 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
                   .wave_generation = wf.dispatch_generation(),
                   .issue_pc = wf.pc,
                   .routing_observed = routing_observed});
+    statistics_.retry_depth(issued_.size());
     wf.set_state(WfState::VM_RETRY);
     wf.cu().request_functional_yield();
     return VmAccessOutcome::Complete;
   }
   if (access != VmAccessOutcome::Complete) {
+    finish_statistics(inst.get(),
+                      access == VmAccessOutcome::Unavailable && !wf.instruction_execution_failed()
+                          ? MemoryPipelineStatistics::Terminal::Cancelled
+                          : MemoryPipelineStatistics::Terminal::Failed);
     if (access != VmAccessOutcome::Unavailable || wf.instruction_execution_failed()) {
       // An immediate fault can be retained by the same exception owner as a
       // retry fault. Discard its diagnostic producer before losing the instruction.
@@ -217,6 +264,8 @@ VmAccessOutcome MemoryPipeline::issue_deferred(std::unique_ptr<Instruction> &ins
 }
 
 void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
+  begin_statistics(inst, wf);
+  statistics_.unavailable();
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
   issued_.push({.inst = inst,
@@ -224,6 +273,7 @@ void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
                 .counters = counters,
                 .wave_generation = wf.dispatch_generation(),
                 .issue_pc = wf.pc});
+  statistics_.retry_depth(issued_.size());
   wf.set_state(WfState::VM_RETRY);
   wf.cu().request_functional_yield();
 }
@@ -276,11 +326,13 @@ bool MemoryPipeline::rewind_unavailable_load(Wavefront &wf) {
       issued_.push(entry);
       continue;
     }
+    finish_statistics(entry.inst, MemoryPipelineStatistics::Terminal::Cancelled);
     wf.pc = entry.issue_pc;
     release_wait_counters(wf, entry.counters);
     delete entry.inst;
     wf.set_state(WfState::RUNNING);
   }
+  statistics_.retry_depth(issued_.size());
   return true;
 }
 
@@ -332,6 +384,12 @@ bool MemoryPipeline::cancel_wait_check_issue(const PipelineEntry &entry) {
 }
 
 void MemoryPipeline::cancel(Wavefront &wf) {
+  std::erase_if(statistics_operations_, [&](const StatisticsOperation &operation) {
+    if (operation.wf != &wf || operation.wave_generation != wf.dispatch_generation())
+      return false;
+    statistics_.finish(MemoryPipelineStatistics::Terminal::Cancelled);
+    return true;
+  });
   std::queue<PipelineEntry> retained;
   while (!issued_.empty()) {
     PipelineEntry entry = issued_.front();
@@ -343,6 +401,7 @@ void MemoryPipeline::cancel(Wavefront &wf) {
     retained.push(entry);
   }
   issued_.swap(retained);
+  statistics_.retry_depth(issued_.size());
 }
 
 void MemoryPipeline::tick() { retry_entries(true, 0, 0); }
@@ -356,17 +415,23 @@ void MemoryPipeline::retry_entries(bool all_queues, uint32_t process_id, uint32_
   for (std::size_t index = 0; index < pending && !issued_.empty(); ++index) {
     PipelineEntry entry = issued_.front();
     issued_.pop();
+    statistics_.retry_depth(issued_.size());
     if (!all_queues && (entry.wf->process_id() != process_id || entry.wf->queue_id() != queue_id)) {
       issued_.push(entry);
+      statistics_.retry_depth(issued_.size());
       continue;
     }
     if (entry.wf->dispatch_generation() != entry.wave_generation) {
+      finish_statistics(entry.inst, MemoryPipelineStatistics::Terminal::Cancelled);
       delete entry.inst;
       continue;
     }
+    statistics_.retry();
     const VmAccessOutcome access = initiate_access(*entry.inst, *entry.wf);
     if (access == VmAccessOutcome::Unavailable) {
+      statistics_.unavailable();
       issued_.push(entry);
+      statistics_.retry_depth(issued_.size());
       if (all_queues) {
         entry.wf->cu().request_functional_yield();
       }
@@ -384,6 +449,7 @@ void MemoryPipeline::retry_entries(bool all_queues, uint32_t process_id, uint32_
       continue;
     }
 
+    finish_statistics(entry.inst, MemoryPipelineStatistics::Terminal::Failed);
     // The retained instruction no longer owns a retry or a diagnostic producer.
     // An exception owner may keep this wave for replay; settle both before the
     // callback can suspend it, enter a trap handler, or cancel its dispatch.
@@ -460,8 +526,8 @@ std::vector<ClusterLdsTarget> resolve_lds_write_targets(VectorMemState &d, Wavef
                                                         ComputeUnitCore &cu) {
   std::vector<ClusterLdsTarget> targets;
   if (d.cluster_multicast && d.cluster_mcast_mask != 0) {
-    if (auto *cp = cu.command_processor()) {
-      targets = cp->cluster_lds_targets(wf.dispatch_id(), wf.wg_id(), d.cluster_mcast_mask);
+    if (auto *cluster = cu.cluster_operations()) {
+      targets = cluster->lds_targets(wf.dispatch_id(), wf.wg_id(), d.cluster_mcast_mask);
     }
   }
 
@@ -843,10 +909,8 @@ VmAccessOutcome execute_cached_scalar_atomic_rmw(ScalarMemState &d, L2Cache &l2,
   return l2.atomic_rmw(
       d.addr, sizeof(T),
       [&](uint8_t *line, uint32_t offset) {
-        T old;
-        std::memcpy(&old, line + offset, sizeof(old));
-        const T value = scalar_atomic_result(d, old);
-        std::memcpy(line + offset, &value, sizeof(value));
+        const T old = atomic_update<T>(line + offset,
+                                       [&](T current) { return scalar_atomic_result(d, current); });
         std::memcpy(d.response_data, &old, sizeof(old));
       },
       vmid);
@@ -1566,10 +1630,10 @@ VmAccessOutcome execute_translated_atomic_rmw(VectorMemState &d, uint64_t lane_m
 
 /// @brief Perform a per-lane atomic RMW through L2.
 ///
-/// Reads the old value through L2's backing-memory atomic path, applies the
-/// operation, and writes the new value back. The device coherence epoch makes
-/// cached L1/L2 lines stale at the atomic boundary. Old values are stored in
-/// response_data for GLC return.
+/// Applies the operation to the backing word through L2's backing-memory atomic
+/// path with atomic_update(), so it is atomic against host atomics on the same
+/// word. The device coherence epoch makes cached L1/L2 lines stale at the atomic
+/// boundary. Old values are stored in response_data for GLC return.
 VmAccessOutcome execute_atomic_rmw(
     VectorMemState &d, L2Cache *l2, uint32_t vmid, uint64_t lane_mask,
     const GlobalMemPipeline::PreparedAtomicBoundaryHandler &prepared_boundary_handler) {
@@ -1651,58 +1715,34 @@ VmAccessOutcome execute_atomic_rmw(
   // Reuse the vector's cache-coherence boundary; each backing update remains atomic.
   auto mutation = [&](uint32_t lane, uint8_t *line_data, uint32_t offset) {
     if (esz == 4) {
-      uint32_t old_val;
-      std::memcpy(&old_val, line_data + offset, 4);
-
-      uint32_t new_val;
-      if (is_packed_add(d.atomic_op)) {
-        uint32_t src_val;
-        std::memcpy(&src_val, &d.store_data[lane * src_stride], 4);
-        new_val =
-            fp_mode::atomic_add_packed_16(old_val, src_val, d.atomic_op == AtomicOp::PK_ADD_BF16,
-                                          /*denorm_mode=*/3, d.atomic_source_nan_first);
-      } else if (fp_operation) {
-        uint32_t source_bits = 0, compare_bits = 0;
-        std::memcpy(&source_bits, &d.store_data[lane * src_stride], 4);
-        if (uses_two_sources) {
-          std::memcpy(&compare_bits, &d.store_data[lane * src_stride + 4], 4);
-        }
-        new_val = apply_fp_atomic(d, *fp_operation, old_val, source_bits, compare_bits,
-                                  d.atomic_denorm_mode);
-      } else {
-        uint32_t src_val = 0, cmp_val = 0;
-        std::memcpy(&src_val, &d.store_data[lane * src_stride], 4);
-        if (uses_two_sources) {
-          std::memcpy(&cmp_val, &d.store_data[lane * src_stride + 4], 4);
-        }
-        new_val = apply_int_atomic(d.atomic_op, old_val, src_val, cmp_val).value();
+      uint32_t src_val = 0, cmp_val = 0;
+      std::memcpy(&src_val, &d.store_data[lane * src_stride], 4);
+      if (uses_two_sources) {
+        std::memcpy(&cmp_val, &d.store_data[lane * src_stride + 4], 4);
       }
-
-      std::memcpy(line_data + offset, &new_val, 4);
+      const uint32_t old_val = atomic_update<uint32_t>(line_data + offset, [&](uint32_t current) {
+        if (is_packed_add(d.atomic_op)) {
+          return fp_mode::atomic_add_packed_16(current, src_val,
+                                               d.atomic_op == AtomicOp::PK_ADD_BF16,
+                                               /*denorm_mode=*/3, d.atomic_source_nan_first);
+        }
+        if (fp_operation) {
+          return apply_fp_atomic(d, *fp_operation, current, src_val, cmp_val, d.atomic_denorm_mode);
+        }
+        return apply_int_atomic(d.atomic_op, current, src_val, cmp_val).value();
+      });
       std::memcpy(&d.response_data[lane * 4], &old_val, 4);
     } else if (esz == 8) {
-      uint64_t old_val;
-      std::memcpy(&old_val, line_data + offset, 8);
-
-      uint64_t new_val;
-      if (fp_operation) {
-        uint64_t source_bits = 0, compare_bits = 0;
-        std::memcpy(&source_bits, &d.store_data[lane * src_stride], 8);
-        if (uses_two_sources) {
-          std::memcpy(&compare_bits, &d.store_data[lane * src_stride + 8], 8);
-        }
-        new_val = apply_fp_atomic(d, *fp_operation, old_val, source_bits, compare_bits,
-                                  d.atomic_denorm_mode);
-      } else {
-        uint64_t src_val = 0, cmp_val = 0;
-        std::memcpy(&src_val, &d.store_data[lane * src_stride], 8);
-        if (uses_two_sources) {
-          std::memcpy(&cmp_val, &d.store_data[lane * src_stride + 8], 8);
-        }
-        new_val = apply_int_atomic(d.atomic_op, old_val, src_val, cmp_val).value();
+      uint64_t src_val = 0, cmp_val = 0;
+      std::memcpy(&src_val, &d.store_data[lane * src_stride], 8);
+      if (uses_two_sources) {
+        std::memcpy(&cmp_val, &d.store_data[lane * src_stride + 8], 8);
       }
-
-      std::memcpy(line_data + offset, &new_val, 8);
+      const uint64_t old_val = atomic_update<uint64_t>(line_data + offset, [&](uint64_t current) {
+        return fp_operation ? apply_fp_atomic(d, *fp_operation, current, src_val, cmp_val,
+                                              d.atomic_denorm_mode)
+                            : apply_int_atomic(d.atomic_op, current, src_val, cmp_val).value();
+      });
       std::memcpy(&d.response_data[lane * 8], &old_val, 8);
     }
   };
@@ -2158,8 +2198,11 @@ VmAccessOutcome GlobalMemPipeline::initiate_access(Instruction &inst, Wavefront 
   if (outcome == VmAccessOutcome::Complete && d.has_feedback_result()) {
     if (d.feedback_wait) {
       wf.ensure_memory_wait_scoreboard().complete_deferred_write(*d.feedback_wait,
-                                                                 d.feedback_write_lanes());
+                                                                 d.feedback_write_lanes(), wf);
       d.feedback_wait.reset();
+      if (wf.instruction_execution_failed()) {
+        return VmAccessOutcome::Malformed;
+      }
     }
     wf.raw_cu().plugin_group().onAmdgpuImageFeedbackQualified(inst, wf);
     if (wf.instruction_execution_failed()) {
@@ -2432,7 +2475,8 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
       d.translated.access &&
       (!d.translated.access->info().legacy_cache_compatible || d.translated.peer_data_route);
 
-  if (!local_range_admitted && !translated_address_space && d.translated.access &&
+  // With no global requests, there is nothing to admit. Loads still need zero-fill below.
+  if (request_lanes && !local_range_admitted && !translated_address_space && d.translated.access &&
       has_ingress_handler()) {
     std::vector<MemoryIngressSpan> spans;
     const VmAccessKind access = d.atomic_op != AtomicOp::NONE ? VmAccessKind::Atomic
@@ -2918,6 +2962,13 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
     });
   }
   return completion;
+}
+
+void TensorDmaPipeline::record_initial_outcome(Instruction &inst, const Wavefront &wf,
+                                               MemoryPipelineStatistics::Terminal terminal) {
+  assert(terminal != MemoryPipelineStatistics::Terminal::Cancelled);
+  begin_statistics(&inst, wf);
+  finish_statistics(&inst, terminal);
 }
 
 VmAccessOutcome TensorDmaPipeline::initiate_access(Instruction &inst, Wavefront &wf) {

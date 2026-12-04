@@ -44,6 +44,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -3193,6 +3194,35 @@ TEST(WrapMicrotestIsolated, UseReduceScatterDirect_ThresholdAboveHardLimitIsClam
       });
 }
 
+// A negative threshold gives the device a direct limit of 0, so host selection must reject Direct RS too.
+TEST(WrapMicrotestIsolated, UseReduceScatterDirect_NegativeOneThresholdMatchesDeviceLimit) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UseReduceScatterDirect_NegativeOneThresholdMatchesDeviceLimit",
+      []() {
+        g_loadParam = ForceParam("RCCL_DIRECT_REDUCE_SCATTER_THRESHOLD", int64_t(-1));
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 8;
+        size_t msgSize = 1048576;
+        EXPECT_FALSE(rcclUseReduceScatterDirect(comm, msgSize))
+            << "threshold -1: the device limit is 0, so Direct RS must not be selected";
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, UseReduceScatterDirect_NegativeTwoThresholdMatchesDeviceLimit) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UseReduceScatterDirect_NegativeTwoThresholdMatchesDeviceLimit",
+      []() {
+        g_loadParam = ForceParam("RCCL_DIRECT_REDUCE_SCATTER_THRESHOLD", int64_t(-2));
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 8;
+        size_t msgSize = 1048576;
+        EXPECT_FALSE(rcclUseReduceScatterDirect(comm, msgSize))
+            << "threshold -2: the device limit is 0, so Direct RS must not be selected";
+        DeleteCommWithArch(comm);
+      });
+}
+
 // ===========================================================================
 // rcclUseHierarchicalReduceScatter -- rccl_wrap.cc:1361-1368. Unlike its
 // AllGather sibling, rcclParamHierarchicalReduceScatter's real default is 0
@@ -3782,6 +3812,75 @@ TEST(WrapMicrotest, CommSetP2pShiftSize_BelowLog2UsesExactValue) {
   comm->p2pnChannels = 4; // countOneBits(3) == 2; shiftSize(1) < 2
   EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm));
   EXPECT_EQ(1, comm->p2pChannelShiftSize);
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_NegativeNonDefaultUsesBitReversal) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(-2)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;
+  comm->p2pnChannelsPerPeer = 4;
+  comm->nNodes = 3;
+  EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm));
+  EXPECT_EQ(-1, comm->p2pChannelShiftSize);
+  DeleteCommWithArch(comm);
+}
+
+// Counts the distinct channels a peer's parts map to from base; each part needs its own.
+static size_t DistinctP2pChannels(const ncclComm* comm, int base) {
+  std::set<int> channels;
+  for (int part = 0; part < comm->p2pnChannelsPerPeer; part++) {
+    channels.insert(ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,
+                                          comm->nNodes, comm->p2pChannelShiftSize));
+  }
+  return channels.size();
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_TooFewChannelsPerShiftGivesEveryPartItsOwnChannel) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(2)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;         // 8 >> 2 == 2 distinct channels per base...
+  comm->p2pnChannelsPerPeer = 4;  // ...for 4 parts
+  comm->nNodes = 3;               // the shift map is only used for nNodes > 2
+  RcclUnitTesting::ScopedDebugLogging logging(NCCL_LOG_INFO, NCCL_INIT);
+  const std::string log = RcclUnitTesting::CaptureLog(
+      [&]() { EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm)); });
+  EXPECT_EQ(-1, comm->p2pChannelShiftSize);
+  EXPECT_NE(std::string::npos, log.find("leaves 2 channels for 4 parts per peer; using bit reversal"));
+  for (int base = 0; base < comm->p2pnChannels; base++) {
+    EXPECT_EQ(4u, DistinctP2pChannels(comm, base)) << "base " << base << " shift " << comm->p2pChannelShiftSize;
+  }
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_TooFewChannelsOnTwoNodesFallsBackSilently) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(2)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;
+  comm->p2pnChannelsPerPeer = 4;
+  comm->nNodes = 2;
+  RcclUnitTesting::ScopedDebugLogging logging(NCCL_LOG_INFO, NCCL_INIT);
+  const std::string log = RcclUnitTesting::CaptureLog(
+      [&]() { EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm)); });
+  EXPECT_EQ(-1, comm->p2pChannelShiftSize);
+  EXPECT_EQ(std::string::npos, log.find("using bit reversal"));
+  for (int base = 0; base < comm->p2pnChannels; base++) {
+    EXPECT_EQ(4u, DistinctP2pChannels(comm, base)) << "base " << base;
+  }
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_EnoughChannelsPerShiftKeepsExactValue) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(1)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;         // 8 >> 1 == 4 distinct channels per base, one per part
+  comm->p2pnChannelsPerPeer = 4;
+  comm->nNodes = 3;
+  EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm));
+  EXPECT_EQ(1, comm->p2pChannelShiftSize);
+  for (int base = 0; base < comm->p2pnChannels; base++) {
+    EXPECT_EQ(4u, DistinctP2pChannels(comm, base)) << "base " << base;
+  }
   DeleteCommWithArch(comm);
 }
 

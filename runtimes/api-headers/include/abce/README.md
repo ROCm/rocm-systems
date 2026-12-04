@@ -132,7 +132,8 @@ has almost nothing left to fail on.
 The split is also what lets a client inspect or override the mapping decision. An
 `abce_plan_t` exposes the engine chosen for each frame plus the ranked legal alternatives, so a
 scheduler that knows something ABCE does not (queue depth, an in-flight copy on that engine) can
-rewrite `frame.engine` before submitting.
+rewrite `frame.engine` before submitting. The map phase ranks the alternatives only when
+`metadata.rank_engine_choices` is set.
 
 Most importantly, it is what makes copy work pre-capturable: the map phase is the "compile" step a
 HIP graph can run at instantiate time, and submit is the cheap replay step
@@ -244,6 +245,7 @@ completion signal for the entire batch rather than per copy.
 | `multicast_mode` | force the multicast packet or per-destination fan-out |
 | `timestamps` | optional start/end SDMA global-clock slots ([§7](#7-profiling)) |
 | `execution_descriptor` | optional 32-bit slot stamped with the engines used and transfer kind ([§7](#7-profiling)) |
+| `rank_engine_choices` | fill each frame's ranked legal alternatives (default false) |
 | `coherency` | per-batch HDP-flush / GCR triggers, further gated by platform caps |
 | `prefer_fused` | use fused wait/signal packets where supported (default true) |
 

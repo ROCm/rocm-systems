@@ -41,8 +41,8 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
   // the two accumulator floors without a large fixture corpus.
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-          RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+          RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       Registers<4, Lanes> r;
       for (int lane = 0; lane < Lanes; ++lane) {
         r.v[0][lane] = Bf16 ? 0x0cca8580U : 0x3e006400U;

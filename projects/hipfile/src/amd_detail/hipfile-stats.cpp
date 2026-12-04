@@ -39,16 +39,19 @@ hipFileStatsCreateContext(hipFileStatsContext_t **context, int targetPid)
 
 void
 hipFileStatsCloseContext(hipFileStatsContext_t *context)
-{
+try {
     if (!context) {
         return;
     }
     delete from_stats_context(context);
 }
+catch (...) {
+    return;
+}
 
 hipFileStatsError_t
 hipFileStatsConnectToTargetProcess(hipFileStatsContext_t *context)
-{
+try {
     if (!context) {
         return hipFileStatsInvalidArgument;
     }
@@ -58,10 +61,13 @@ hipFileStatsConnectToTargetProcess(hipFileStatsContext_t *context)
     }
     return hipFileStatsSuccess;
 }
+catch (...) {
+    return hipFileStatsTargetProcessNotAccessible;
+}
 
 hipFileStatsError_t
 hipFileStatsPollTargetProcess(const hipFileStatsContext_t *context, bool block)
-{
+try {
     if (!context) {
         return hipFileStatsInvalidArgument;
     }
@@ -71,10 +77,13 @@ hipFileStatsPollTargetProcess(const hipFileStatsContext_t *context, bool block)
     }
     return hipFileStatsSuccess;
 }
+catch (...) {
+    return hipFileStatsTargetProcessNotAccessible;
+}
 
 hipFileStatsError_t
 hipFileStatsGenerateReport(const hipFileStatsContext_t *context, int fd)
-{
+try {
     if (!context || fd < 0) {
         return hipFileStatsInvalidArgument;
     }
@@ -98,4 +107,7 @@ hipFileStatsGenerateReport(const hipFileStatsContext_t *context, int fd)
         written += static_cast<size_t>(n);
     }
     return hipFileStatsSuccess;
+}
+catch (...) {
+    return hipFileStatsReportGenerationFailed;
 }

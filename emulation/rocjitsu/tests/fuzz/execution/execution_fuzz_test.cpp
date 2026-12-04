@@ -301,9 +301,9 @@ TEST(ExecutionFuzzInputTest, GeneratedInputsRespectEverySizeAndTarget) {
 
 TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTiers) {
   constexpr std::array semantics = {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL};
+                                    RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                    RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                    RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
   constexpr std::array levels = {RJ_ARITH_CPU_X86_64_ZEN4, RJ_ARITH_CPU_BASELINE,
                                  RJ_ARITH_CPU_X86_64_V3, RJ_ARITH_CPU_X86_64_V4};
   const uint64_t detected = rj_arith_init_cpu_flags();

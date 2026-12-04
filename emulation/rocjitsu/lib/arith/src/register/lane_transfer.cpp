@@ -29,8 +29,7 @@ int validate(uint64_t flags, uint64_t mode) {
 // Return errors before changing outputs.
 int rj_arith_v_readfirstlane_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -46,8 +45,7 @@ int rj_arith_v_readfirstlane_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_
 // Return errors before changing outputs.
 int rj_arith_v_readlane_b32_w32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                 const uint32_t *const *a, uint32_t lane) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -62,8 +60,7 @@ int rj_arith_v_readlane_b32_w32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs.
 int rj_arith_v_writelane_b32_w32(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
                                  uint32_t a, uint32_t lane) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -78,8 +75,7 @@ int rj_arith_v_writelane_b32_w32(uint64_t flags, uint64_t instruction_flags, uin
 // Return errors before changing outputs.
 int rj_arith_v_readfirstlane_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -95,8 +91,7 @@ int rj_arith_v_readfirstlane_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // Return errors before changing outputs.
 int rj_arith_v_readlane_b32_w64(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                 const uint32_t *const *a, uint32_t lane) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -111,8 +106,7 @@ int rj_arith_v_readlane_b32_w64(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs.
 int rj_arith_v_writelane_b32_w64(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
                                  uint32_t a, uint32_t lane) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

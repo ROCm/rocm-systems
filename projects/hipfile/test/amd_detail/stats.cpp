@@ -4,18 +4,31 @@
  */
 
 #include "hipfile-test.h"
+#include "mbuffer.h"
 #include "mconfiguration.h"
+#include "mfile.h"
 #include "mstats.h"
 #include "stats.h"
 #include "msys.h"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <limits>
+#include <memory>
+#include <new>
+#include <ostream>
 #include <sstream>
+#include <streambuf>
+#include <string>
+#include <syslog.h>
+#include <system_error>
 #include <thread>
 #include <vector>
+#include <sys/mman.h>
 
 using namespace hipFile;
 
@@ -287,6 +300,88 @@ TEST_F(HipFileStats, GenerateReportV1TwoGpus)
     ASSERT_GT(std::string::npos, str.find("Total Fastpath Read Errors: 3"));
 }
 
+TEST_F(HipFileStats, GenerateReportV1Histograms)
+{
+    Stats              stats{};
+    std::ostringstream os{};
+    stats.getPerGpuStats(0, StatsBackend::Fastpath)->inUse = 1;
+    StatsClient::generateReportV1(os, &stats);
+    std::string str{os.str()};
+    ASSERT_GT(std::string::npos, str.find("GPU 0:\nIO Size Histogram\nIO Size (KiB)   "));
+    ASSERT_GT(std::string::npos, str.find("  Fastpath Read Size (B)"));
+    ASSERT_GT(std::string::npos, str.find("  Fallback Write Bandwidth (GiB/s)"));
+    ASSERT_GT(std::string::npos, str.find("\n0-4             "));
+    ASSERT_GT(std::string::npos, str.find("\n4-8             "));
+    ASSERT_GT(std::string::npos, str.find("\n65536-...       "));
+}
+
+namespace {
+// A stream buffer that throws on every write, to make report formatting fail
+struct ThrowingStreambuf : std::streambuf {
+    [[noreturn]] int_type overflow(int_type /*ch*/) override
+    {
+        throw std::bad_alloc{};
+    }
+};
+}
+
+TEST_F(HipFileStats, GenerateReportFromFd)
+{
+    StrictMock<MSys>   msys{};
+    Stats              stats{};
+    std::ostringstream os{};
+    EXPECT_CALL(msys, mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, 7, 0))
+        .WillOnce(testing::Return(&stats));
+    EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
+    ASSERT_TRUE(StatsClient::generateReportFromFd(os, 7));
+    ASSERT_GT(std::string::npos, os.str().find("AIS-STATS Version: 1"));
+}
+
+TEST_F(HipFileStats, GenerateReportFromFdMmapFailure)
+{
+    StrictMock<MSys>   msys{};
+    std::ostringstream os{};
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Throw(std::system_error{EACCES, std::generic_category()}));
+    ASSERT_THROW(StatsClient::generateReportFromFd(os, 7), std::system_error);
+}
+
+TEST_F(HipFileStats, GenerateReportFromFdUnmapsOnException)
+{
+    StrictMock<MSys>  msys{};
+    Stats             stats{};
+    ThrowingStreambuf buf{};
+    std::ostream      os{&buf};
+    os.exceptions(std::ios::badbit);
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
+    EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
+    ASSERT_THROW(StatsClient::generateReportFromFd(os, 7), std::bad_alloc);
+}
+
+TEST_F(HipFileStats, GenerateReportFromFdStreamFailure)
+{
+    // With the default exception mask, the stream catches the buffer's
+    // exception and sets badbit, so the report must be reported as failed.
+    StrictMock<MSys>  msys{};
+    Stats             stats{};
+    ThrowingStreambuf buf{};
+    std::ostream      os{&buf};
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
+    EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
+    ASSERT_FALSE(StatsClient::generateReportFromFd(os, 7));
+    ASSERT_TRUE(os.bad());
+}
+
+TEST_F(HipFileStats, GenerateReportFromFdLogsMunmapFailure)
+{
+    StrictMock<MSys>   msys{};
+    Stats              stats{};
+    std::ostringstream os{};
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
+    EXPECT_CALL(msys, munmap).WillOnce(testing::Throw(std::system_error{EINVAL, std::generic_category()}));
+    EXPECT_CALL(msys, syslog(LOG_ERR, testing::_));
+    ASSERT_TRUE(StatsClient::generateReportFromFd(os, 7));
+}
+
 namespace {
 uint64_t
 activeCount(const BusyWindow *window)
@@ -447,6 +542,27 @@ TEST_F(HipFileStats, CompleteClosesWindowBeforeDestructor)
     }
     // Dtor must not reopen or double-close the window.
     EXPECT_EQ(0u, activeCount(stats.busyByType(IoType::Read)));
+}
+
+// An IO whose memory address is above INTPTR_MAX is counted as aligned when
+// the address is aligned
+TEST_F(HipFileStats, IoTrackerCountsAlignedIoAboveIntptrMax)
+{
+    constexpr uint32_t align{4096};
+    const uintptr_t    io_addr{static_cast<uintptr_t>(std::numeric_limits<intptr_t>::max()) + 1};
+
+    StrictMock<MStatsCollection> mstats{};
+    auto                         mfile{std::make_shared<StrictMock<MFile>>()};
+    auto                         mbuffer{std::make_shared<StrictMock<MBuffer>>()};
+
+    EXPECT_CALL(*mbuffer, getGpuId).WillOnce(testing::Return(0));
+    EXPECT_CALL(*mbuffer, getBuffer).WillOnce(testing::Return(reinterpret_cast<void *>(io_addr - align)));
+    EXPECT_CALL(*mfile, dioOffsetAlign).WillOnce(testing::Return(align));
+    EXPECT_CALL(*mfile, dioMemAlign).WillOnce(testing::Return(align));
+    EXPECT_CALL(mstats, addIo(IoType::Read, StatsBackend::Fallback, align, testing::_, true, 0));
+
+    StatsIoTracker tracker{IoType::Read, StatsBackend::Fallback, mfile, mbuffer, align, 0, align};
+    tracker.complete(align);
 }
 
 // The lock-free transition path must be race-free and leave the window balanced
