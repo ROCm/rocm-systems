@@ -2373,32 +2373,34 @@ static void HIPRT_CB hostStreamPlanCallback(void* plan_) {
   return;
 }
 
-// RCCL_GRAPH_PROXY_BATCH=1: in a captured graph, one host node per comm uploads the proxy ops of every plan the
-// comm captured into that graph, in capture order, at the start of each replay. Without it each collective gets
-// its own host node, and on ROCm the GPU reaches every collective about 55 us before that node's callback runs,
-// which dominates small-message latency. Uploading ahead is what eager launches do as well: the proxy works
-// through the ops in order and each op waits for its kernel's FIFO counters.
+// RCCL_GRAPH_PROXY_BATCH=1: in a captured graph, one host node per set of shared resources uploads the proxy ops
+// of every plan captured into that graph on them, in capture order, at the start of each replay. Without it each
+// collective gets its own host node, and on ROCm the GPU reaches every collective about 55 us before that node's
+// callback runs, which dominates small-message latency. Uploading ahead is what eager launches do as well: the
+// proxy works through the ops in order and each op waits for its kernel's FIFO counters. Comms split with
+// splitShare use the same connections, so their plans share one batch; separate batches would post their ops in
+// a different order than their kernels run.
 RCCL_PARAM(GraphProxyBatch, "GRAPH_PROXY_BATCH", 0);
 
 namespace {
 struct GraphProxyBatch {
-  struct ncclComm* comm;
+  struct ncclSharedResources* sharedRes;
   unsigned long long graphId;
   std::vector<struct ncclKernelPlan*> plans;
 };
 std::mutex graphProxyBatchMutex;
-std::map<std::pair<struct ncclComm*, unsigned long long>, GraphProxyBatch*> graphProxyBatches;
+std::map<std::pair<struct ncclSharedResources*, unsigned long long>, GraphProxyBatch*> graphProxyBatches;
 } // namespace
 
 static void HIPRT_CB graphProxyBatchCallback(void* batch_) {
   struct GraphProxyBatch* batch = (struct GraphProxyBatch*)batch_;
-  // Same early-out as hostStreamPlanCallback for persistent plans.
-  if (COMPILER_ATOMIC_LOAD(&batch->comm->revokedFlag, std::memory_order_acquire) != 0 ||
-      COMPILER_ATOMIC_LOAD(batch->comm->abortFlag, std::memory_order_acquire) != 0) {
-    return;
-  }
   for (struct ncclKernelPlan* plan : batch->plans) {
-    ncclResult_t result = hostStreamPlanTask(batch->comm, plan);
+    // Same early-out as hostStreamPlanCallback for persistent plans.
+    if (COMPILER_ATOMIC_LOAD(&plan->comm->revokedFlag, std::memory_order_acquire) != 0 ||
+        COMPILER_ATOMIC_LOAD(plan->comm->abortFlag, std::memory_order_acquire) != 0) {
+      continue;
+    }
+    ncclResult_t result = hostStreamPlanTask(plan->comm, plan);
     if (result != ncclSuccess) WARN("graphProxyBatchCallback() failed : %s", ncclGetErrorString(result));
   }
 }
@@ -2407,7 +2409,7 @@ static void graphProxyBatchDestructor(void* batch_) {
   struct GraphProxyBatch* batch = (struct GraphProxyBatch*)batch_;
   {
     std::lock_guard<std::mutex> lock(graphProxyBatchMutex);
-    auto it = graphProxyBatches.find({batch->comm, batch->graphId});
+    auto it = graphProxyBatches.find({batch->sharedRes, batch->graphId});
     if (it != graphProxyBatches.end() && it->second == batch) graphProxyBatches.erase(it);
   }
   delete batch;
@@ -2975,12 +2977,12 @@ ncclResult_t ncclLaunchPrepare(struct ncclComm* comm) {
       bool fresh = false;
       {
         std::lock_guard<std::mutex> lock(graphProxyBatchMutex);
-        auto key = std::make_pair(comm, planner->capturingGraph.graphId);
+        auto key = std::make_pair(comm->sharedRes, planner->capturingGraph.graphId);
         auto it = graphProxyBatches.find(key);
         if (it != graphProxyBatches.end()) {
           batch = it->second;
         } else {
-          batch = new GraphProxyBatch{comm, planner->capturingGraph.graphId, {}};
+          batch = new GraphProxyBatch{comm->sharedRes, planner->capturingGraph.graphId, {}};
           graphProxyBatches[key] = batch;
           fresh = true;
         }
@@ -2992,8 +2994,9 @@ ncclResult_t ncclLaunchPrepare(struct ncclComm* comm) {
         }
       }
       if (fresh) {
-        // The graph's first collective waits for the node, so all of the graph's ops are uploaded before any
-        // of its kernels can need them; later collectives run without a host node.
+        // The graph's first collective on these resources waits for the node, so all of their ops are uploaded
+        // before any of their kernels can need them; later collectives, which follow it through the shared
+        // deviceStream, run without a host node.
         cudaStream_t hostStream;
         NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->hostStream,
                                               /*concurrent=*/false, &hostStream),
