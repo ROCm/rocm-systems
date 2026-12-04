@@ -500,9 +500,9 @@ QueueController::add_queue(hsa_queue_t*           id,
         }
     }
 
-    // Interposition-state creation wants the same answer as the signal-less gate:
-    // only a compute queue's AQL ring can be interposed.
-    if(is_compute)
+    // Proxy-created queues already carry rocattach's packet interceptor. Create inline state only
+    // for SDK-owned compute queues, including descriptor-created queues that the proxy forwards.
+    if(is_compute && !is_attach)
     {
         queue_interposition::create_queue_state(id);
     }
@@ -697,12 +697,17 @@ QueueController::init(CoreApiTable& core_table, AmdExtTable& ext_table)
 
     if(enable_queue_intercept())
     {
-        if(*(get_attach_table()))
+        if(rocprofiler_attach_table_owns_hsa_interception(*(get_attach_table())))
         {
             // Attach table was previously registered, so we need to
             // - Load and instrument queues that the attach library captured
-            // - NOT instrument the HSA API as the attach library has already done so
+            // - Leave classic queue creation to the attach proxy
+            // - Keep the SDK descriptor wrapper above the proxy passthrough because descriptor
+            //   queues cannot carry the proxy packet interceptor
             queue_controller_load_attach_queues();
+#if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
+            ext_table.hsa_amd_queue_create_fn = hsa::create_amd_queue;
+#endif
         }
         else
         {
@@ -1173,14 +1178,12 @@ queue_controller_fini()
 void
 queue_controller_init(RocAttachDispatchTable* attach_table)
 {
-    // We need to save the attach table for later, when the queue controller receives the HSA table
-    // and is initialized. We must get the attach table before HSA for correct behavior. This is
-    // guaranteed by rocprofiler-register.
+    // Save the attach table. With anytime attachment this can arrive after HSA when an
+    // already-initialized SDK adds its attachment client.
     if(get_queue_controller())
     {
-        ROCP_ERROR_IF(get_queue_controller()->get_core_table().version.major_id != 0)
-            << "Queue controller was initialized before attach table was provided. Future queues "
-               "may not be instrumented correctly.";
+        ROCP_INFO_IF(get_queue_controller()->get_core_table().version.major_id != 0)
+            << "Adding attachment support to an initialized queue controller";
     }
     *(get_attach_table()) = attach_table;
 
