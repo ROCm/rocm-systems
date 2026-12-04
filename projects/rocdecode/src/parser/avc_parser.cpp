@@ -3430,10 +3430,12 @@ ParserResult AvcVideoParser::InsertCurrPicIntoDpb() {
                 }
                 dpb_buffer_.dpb_fullness++;
                 // 8.2.5.1: a complementary field pair is "used for reference" if either
-                // of its fields is used for reference. Both fields agree on reference status, but a
-                // second field carrying memory_management_control_operation 6 can be long term while
-                // the first field is short term, so derive the combined status from both fields to
-                // keep the frame-level flag and the counters in sync.
+                // of its fields is used for reference. Derive the combined status from both fields so
+                // the frame-level flag and the counters stay in sync; otherwise a pair
+                // whose first field is non-reference and second field is a reference would
+                // bump the counter without ever marking a frame buffer, and the sliding
+                // window process (8.2.5.3, which scans frame-level flags) could later fail
+                // to find a picture to remove.
                 uint32_t first_field_ref = dpb_buffer_.field_pic_list[i * 2].is_reference;
                 if (first_field_ref == kUsedForLongTerm || curr_pic_.is_reference == kUsedForLongTerm) {
                     dpb_buffer_.frame_buffer_list[i].is_reference = kUsedForLongTerm;
