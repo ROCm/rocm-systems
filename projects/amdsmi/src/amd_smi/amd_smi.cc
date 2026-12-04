@@ -5603,7 +5603,7 @@ amdsmi_status_t amdsmi_get_gpu_od_volt_curve_regions(amdsmi_processor_handle pro
   uint32_t count = capacity;
   amdsmi_status_t status =
       rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0, &count, regions);
-  // Pass rocm_smi's count back only if it changed, and never more records than the buffer holds.
+  // Pass the count back on success or if rocm_smi changed it, never more than the buffer holds.
   if (status == AMDSMI_STATUS_SUCCESS || count != capacity) {
     *num_regions = std::min(count, capacity);
   }
