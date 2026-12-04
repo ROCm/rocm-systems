@@ -640,9 +640,10 @@ even with IEEE clear. For example, `0.5 * 1 + 0` with `mul:2` returns `0.5`
 in Loose, while the hardware and qualified model return `1.0`. This pre-existing
 Loose discrepancy is retained here for a separate numerical correction.
 
-## RDNA2 (gfx1030) and shared gfx10 VINTRP interpolation
+## RDNA1 (gfx1010) and RDNA2 (gfx1030) VINTRP interpolation
 
-RDNA2 (`gfx1030`, RX 6800 XT) `V_INTERP_P1_F32`/`V_INTERP_P2_F32` (`_gfx1030`)
+RDNA1 (`gfx1010`, RX 5700 XT) `V_INTERP_P1_F32`/`V_INTERP_P2_F32` (`_gfx1010`),
+RDNA2 (`gfx1030`, RX 6800 XT) `V_INTERP_P1_F32`/`V_INTERP_P2_F32` (`_gfx1030`),
 and the shared `gfx10` stages `V_INTERP_MOV_F32`, `V_INTERP_P1LL_F16`,
 `V_INTERP_P1LV_F16`, and `V_INTERP_P2_F16` (`_gfx10`, bit-identical across
 RX 5700 XT `gfx1010` and RX 6800 XT `gfx1030`) are calibrated against hardware
@@ -659,10 +660,23 @@ numerical captures are separate from the later FP-status probes. The earlier
 
 Compatibility resolves to mode 2
 (`RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT`), mode 2 succeeds across
-scalar, AVX2 (`V3`), and AVX-512 (`V4`), and mode 3 returns
-`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` (no FP status output). `V_INTERP_P2_F16`
-uses mixed-FMA `A > B > C` NaN priority and the FP16 output denormal flush
-threshold (`2^-14 - 2^-26` in RNE, `2^-14 - 2^-25` in RTP); `V_INTERP_MOV_F32`
-performs a raw bitwise copy in every semantics mode. Unqualified `_gfx10`
-`V_INTERP_P1_F32`/`V_INTERP_P2_F32` (used by `rdna1`) remain loose-only pending
-RDNA1 unfused-model qualification.
+the scalar RDNA1 model and existing RDNA2 scalar/SIMD paths; mode 3 returns
+`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` (no FP status output). `V_INTERP_P1_F32`
+and `V_INTERP_P2_F32` use fused FMA honoring guest `MODE.FP_DENORM` on RDNA2
+(`_gfx1030`) and unfused multiply-round-add with unconditional input/product/sum
+denormal flushing (honoring `MODE.FP_ROUND` and `MODE.IEEE`) on RDNA1
+(`_gfx1010`). `V_INTERP_P2_F16` uses mixed-FMA `A > B > C` NaN priority and the
+FP16 output denormal flush threshold (`2^-14 - 2^-26` in RNE, `2^-14 - 2^-25`
+in RTP); `V_INTERP_MOV_F32` performs a raw bitwise copy in every semantics mode.
+On RDNA1, Loose retains fused arithmetic and, like Compatibility and mode 2,
+applies OMOD whenever IEEE is clear, even when guest MODE requests preserved
+output denormals. For example, at `MODE=0x0f0`, P1/P2 evaluating `2 * 1 + 0`
+with `mul:2` produce `4` in all three semantics modes.
+Unqualified `_gfx10` `V_INTERP_P1_F32`/`V_INTERP_P2_F32` remain loose-only.
+
+The RX 5700 XT capture `rdna-full-silicon-audit-1203/out4_gfx1010.txt`, probe4B,
+qualifies product tininess after 24-bit rounding with an unbounded exponent:
+`00800000 * 3f7fffff + 0` flushes to zero in all four rounding modes, while
+`3f7ffffe * 00800001 + 0` reaches `00800000` only in RNE/RTP. Separate product
+and final-add witnesses cover rounding and flush boundaries; CPU tests rotate
+these hardware literals across both wave halves and sparse EXEC masks.

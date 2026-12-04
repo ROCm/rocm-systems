@@ -28,8 +28,9 @@ TEST(Gfx10Interpolation, Wave64) {
   const Call calls[] = {rj_arith_v_interp_mov_f32_w64_gfx10,  rj_arith_v_interp_p1_f32_w64_gfx10,
                         rj_arith_v_interp_p2_f32_w64_gfx10,   rj_arith_v_interp_p1ll_f16_w64_gfx10,
                         rj_arith_v_interp_p1lv_f16_w64_gfx10, rj_arith_v_interp_p2_f16_w64_gfx10,
+                        rj_arith_v_interp_p1_f32_w64_gfx1010, rj_arith_v_interp_p2_f32_w64_gfx1010,
                         rj_arith_v_interp_p1_f32_w64_gfx1030, rj_arith_v_interp_p2_f32_w64_gfx1030};
-  for (int op = 0; op < 8; ++op) {
+  for (int op = 0; op < 10; ++op) {
     const bool is_half = op >= 3 && op <= 5;
     const bool is_p1_half = op == 3 || op == 4;
     const bool is_p2_half = op == 5;
@@ -182,10 +183,11 @@ TEST(Gfx10Interpolation, Arithmetic) {
   const Call calls[] = {rj_arith_v_interp_mov_f32_w32_gfx10,  rj_arith_v_interp_p1_f32_w32_gfx10,
                         rj_arith_v_interp_p2_f32_w32_gfx10,   rj_arith_v_interp_p1ll_f16_w32_gfx10,
                         rj_arith_v_interp_p1lv_f16_w32_gfx10, rj_arith_v_interp_p2_f16_w32_gfx10,
+                        rj_arith_v_interp_p1_f32_w32_gfx1010, rj_arith_v_interp_p2_f32_w32_gfx1010,
                         rj_arith_v_interp_p1_f32_w32_gfx1030, rj_arith_v_interp_p2_f32_w32_gfx1030};
-  const bool qualified[] = {true, false, false, true, true, true, true, true};
+  const bool qualified[] = {true, false, false, true, true, true, true, true, true, true};
   std::minstd_rand random;
-  for (int op = 0; op < 8; ++op) {
+  for (int op = 0; op < 10; ++op) {
     alignas(64) uint32_t a[32], b[32], c[32], reference[32], output[32];
     for (int lane = 0; lane < 32; ++lane) {
       a[lane] = test::random_word(random);
@@ -281,6 +283,187 @@ TEST(Gfx10InterpolationModel, ExplicitRoundingPreservesHostControls) {
 #endif
 }
 
+// RX 5700 XT gfx1010, scratch/interp-modifiers-audit-1202/gfx1010.bin:
+// MODE 0xf0, value 0, lane 0, P1/P2: 2*1+0 with OMOD 2/4/0.5 -> 4/8/1.
+// This guest MODE preserves denormals, but interpolation's OMOD gate ignores it.
+TEST(Gfx10Interpolation, Rdna1OutputModifiersHardwareCaptures) {
+  uint32_t a[64], b[64], c[64]{}, d[64];
+  std::fill_n(a, 64, 0x40000000u);
+  std::fill_n(b, 64, 0x3f800000u);
+  const uint32_t *ap = a, *bp = b, *cp = c;
+  uint32_t *dp = d;
+  using Call = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                       const uint32_t *const *, const uint32_t *const *);
+  const Call calls[] = {rj_arith_v_interp_p1_f32_w64_gfx1010, rj_arith_v_interp_p2_f32_w64_gfx1010};
+  const uint32_t expected[] = {0x40800000u, 0x41000000u, 0x3f800000u};
+  for (Call call : calls) {
+    for (uint64_t cpu : test::supported_cpu_levels()) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
+                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+        for (bool ieee : {false, true}) {
+          for (bool flush_output : {false, true}) {
+            for (unsigned omod = 1; omod <= 3; ++omod) {
+              std::fill_n(d, 64, 0xdeadbeefu);
+              const uint64_t flags = cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF |
+                                     (ieee ? RJ_ARITH_FP_IEEE_MODE : 0) |
+                                     (flush_output ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
+              ASSERT_EQ(call(flags, 0x8000000180000001ull, uint64_t(omod) << 6, &dp, &ap, &bp, &cp),
+                        RJ_ARITH_SUCCESS);
+              // IEEE alone gates gfx1010 OMOD, including in Loose.
+              const bool enabled = !ieee;
+              for (int lane = 0; lane < 64; ++lane) {
+                EXPECT_EQ(d[lane], ((0x8000000180000001ull >> lane) & 1)
+                                       ? (enabled ? expected[omod - 1] : 0x40000000u)
+                                       : 0xdeadbeefu);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Model-derived witnesses, not hardware captures. MODE 0x3f0 requests preserved
+// denormals, but gfx1010 exact interpolation flushes each input independently.
+// Omitting coordinate flushing produces 0x00800000 in the first case; omitting
+// addend flushing cancels the second case to a flushed zero.
+TEST(Gfx10InterpolationModel, Rdna1CoordinateAndAddendInputFlush) {
+  struct Case {
+    uint32_t a, b, c, expected;
+  };
+  constexpr std::array<Case, 2> cases{{
+      {0x40000000u, 0x00400000u, 0x00000000u, 0x00000000u},
+      {0x00800000u, 0x3f800000u, 0x807fffffu, 0x00800000u},
+  }};
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    for (uint64_t semantics : test::hardware_semantics()) {
+      for (bool p2 : {false, true}) {
+        for (int wave : {32, 64}) {
+          alignas(64) uint32_t a[64], b[64], c[64], d[64];
+          for (int lane = 0; lane < 64; ++lane) {
+            const auto &tc = cases[lane % cases.size()];
+            a[lane] = tc.a;
+            b[lane] = tc.b;
+            c[lane] = tc.c;
+            d[lane] = 0xdeadbeefu;
+          }
+          const uint32_t *ap = a, *bp = b, *cp = c;
+          uint32_t *dp = d;
+          const uint64_t flags = cpu | semantics | RJ_ARITH_FP_IEEE_MODE;
+          const int status =
+              wave == 32
+                  ? (p2 ? rj_arith_v_interp_p2_f32_w32_gfx1010
+                        : rj_arith_v_interp_p1_f32_w32_gfx1010)(flags, ~0u, 0, &dp, &ap, &bp, &cp)
+                  : (p2 ? rj_arith_v_interp_p2_f32_w64_gfx1010
+                        : rj_arith_v_interp_p1_f32_w64_gfx1010)(flags, ~0ull, 0, &dp, &ap, &bp,
+                                                                &cp);
+          ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+          for (int lane = 0; lane < 64; ++lane) {
+            EXPECT_EQ(d[lane], lane < wave ? cases[lane % cases.size()].expected : 0xdeadbeefu)
+                << cpu << '/' << p2 << '/' << wave << '/' << lane;
+          }
+        }
+      }
+    }
+  }
+}
+
+// Loose keeps its fused arithmetic while applying the same gfx1010 OMOD gate.
+// The exact product rounds to one before cancellation; the fused residual is -2^-46.
+TEST(Gfx10InterpolationModel, Rdna1LooseFusedArithmeticWithOutputModifier) {
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    for (bool p2 : {false, true}) {
+      uint32_t a[32], b[32], c[32], d[32];
+      std::fill_n(a, 32, 0x3f800001u);
+      std::fill_n(b, 32, 0x3f7ffffeu);
+      std::fill_n(c, 32, 0xbf800000u);
+      const uint32_t *ap = a, *bp = b, *cp = c;
+      uint32_t *dp = d;
+      const auto call =
+          p2 ? rj_arith_v_interp_p2_f32_w32_gfx1010 : rj_arith_v_interp_p1_f32_w32_gfx1010;
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, ~0u, RJ_ARITH_ALU_OMOD_2, &dp, &ap, &bp, &cp),
+                RJ_ARITH_SUCCESS);
+      for (uint32_t value : d) {
+        EXPECT_EQ(value, 0xa9000000u); // -2^-45 after mul:2.
+      }
+    }
+  }
+}
+
+// RX 5700 XT, rdna-full-silicon-audit-1203/probe4_rdna1_mad_interp.hip,
+// out4_gfx1010.txt section4B. Literal columns are RNE, RTP, RTN, RTZ.
+// These isolate product/sum rounding and flushing; tiny products that IEEE
+// subnormal rounding promotes to min_normal still flush unless 24-bit rounding
+// with an unbounded exponent first promotes them to a normal value.
+TEST(Gfx10Interpolation, Rdna1IsolatedProductAndSumHardwareCaptures) {
+  struct Case {
+    uint32_t a, b, c, expected[4];
+  };
+  const Case cases[] = {
+      {0x00800000u, 0x3f800000u, 0x80800001u, {0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u}},
+      {0x3f7ffffeu, 0x00800001u, 0x00000000u, {0x00800000u, 0x00800000u, 0x00000000u, 0x00000000u}},
+      {0x3f7ffffeu, 0x00800001u, 0x40490fdbu, {0x40490fdbu, 0x40490fdcu, 0x40490fdbu, 0x40490fdbu}},
+      {0x00800000u, 0x3f7fffffu, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u}},
+      {0x00800000u, 0x3f7fffffu, 0x40490fdbu, {0x40490fdbu, 0x40490fdbu, 0x40490fdbu, 0x40490fdbu}},
+      {0xbf7ffffeu, 0x00800001u, 0x00000000u, {0x80800000u, 0x00000000u, 0x80800000u, 0x00000000u}},
+      {0x80800000u, 0x3f7fffffu, 0x00000000u, {0x00000000u, 0x00000000u, 0x80000000u, 0x00000000u}},
+      {0x00800000u, 0x3f000000u, 0x00800000u, {0x00800000u, 0x00800000u, 0x00800000u, 0x00800000u}},
+      {0x00800001u, 0x3f800000u, 0x80800000u, {0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u}},
+      {0xbf800001u, 0x3f000001u, 0x3f000000u, {0xb4000000u, 0xb4000000u, 0xb4400000u, 0xb4000000u}},
+      {0xbf800000u, 0x3f800000u, 0xb3800000u, {0xbf800000u, 0xbf800000u, 0xbf800001u, 0xbf800000u}},
+  };
+  constexpr int count = sizeof(cases) / sizeof(cases[0]);
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    for (uint64_t semantics : test::hardware_semantics()) {
+      for (unsigned rounding = 0; rounding < 4; ++rounding) {
+        for (bool flush : {false, true}) {
+          for (bool ieee : {false, true}) {
+            const uint64_t flags =
+                cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF | (uint64_t(rounding) << 24) |
+                (ieee ? RJ_ARITH_FP_IEEE_MODE : 0) |
+                (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+                       : 0);
+            for (bool p2 : {false, true}) {
+              for (int rotation = 0; rotation < count; ++rotation) {
+                uint32_t a[64], b[64], c[64], d[64];
+                for (int lane = 0; lane < 64; ++lane) {
+                  const Case &tc = cases[(rotation + lane * 5) % count];
+                  a[lane] = tc.a;
+                  b[lane] = tc.b;
+                  c[lane] = tc.c;
+                }
+                const uint32_t *ap = a, *bp = b, *cp = c;
+                uint32_t *dp = d;
+                for (uint64_t mask : {UINT64_MAX, UINT64_C(0x8000000180018001)}) {
+                  for (int wave : {32, 64}) {
+                    std::fill_n(d, 64, 0xdeadbeefu);
+                    const int status = wave == 32
+                                           ? (p2 ? rj_arith_v_interp_p2_f32_w32_gfx1010
+                                                 : rj_arith_v_interp_p1_f32_w32_gfx1010)(
+                                                 flags, uint32_t(mask), 0, &dp, &ap, &bp, &cp)
+                                           : (p2 ? rj_arith_v_interp_p2_f32_w64_gfx1010
+                                                 : rj_arith_v_interp_p1_f32_w64_gfx1010)(
+                                                 flags, mask, 0, &dp, &ap, &bp, &cp);
+                    ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+                    for (int lane = 0; lane < 64; ++lane) {
+                      const uint32_t expected =
+                          lane < wave && ((mask >> lane) & 1)
+                              ? cases[(rotation + lane * 5) % count].expected[rounding]
+                              : 0xdeadbeefu;
+                      EXPECT_EQ(d[lane], expected) << cpu << '/' << rounding << '/' << lane;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 // Directed guest rounding remains observable even when Loose uses native arithmetic.
@@ -318,23 +501,25 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
   constexpr uint64_t kFlushNoIeee =
       RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   constexpr std::array<Case, 16> cases{{
-      // P1_F32 MODE 0xf0: fused FMA differs from unfused gfx1010 (0x4080cd0c, 0x48adb9c8).
+      // P1_F32 MODE[7:0] 0xf0: fused FMA differs from unfused gfx1010 (0x4080cd0c, 0x48adb9c8).
       {false, kKeepIeee, 0, 0x00800001u, 0x7f7fffffu, 0x3ccd0c7du, 0x4080cd0du},
       {false, kKeepIeee, 0, 0xdc6889f6u, 0xabbf40bdu, 0x3eaaaaabu, 0x48adb9c7u},
       {false, kKeepIeee, 0, 0x3e4a5c92u, 0x3ee14610u, 0x3e2cc8f6u, 0x3e82e92bu},
-      // P1_F32 MODE 0xf0 vs 0x00: denormal input & den*Inf preserved vs flushed.
+      // P1_F32 MODE[7:0] 0xf0 vs 0x00: denormal input & den*Inf preserved vs flushed.
       {false, kKeepIeee, 0, 0x00000001u, 0x4b8c5f5au, 0x00800001u, 0x014c5f5au},
       {false, kFlushIeee, 0, 0x00000001u, 0x4b8c5f5au, 0x00800001u, 0x00800001u},
       {false, kKeepIeee, 0, 0x00000001u, 0x7f800000u, 0x00800001u, 0x7f800000u},
       {false, kFlushIeee, 0, 0x00000001u, 0x7f800000u, 0x00800001u, 0xffc00000u},
-      // P1_F32 MODE 0xf3 (RTZ): fused tiny negative product subtracts 1 ULP from P0.
+      // P1_F32 MODE[7:0] 0xf3 (RTZ): fused tiny negative product subtracts 1 ULP from P0.
       {false, kRtzKeepIeee, 0, 0x973d428fu, 0x17585364u, 0x3f91a79bu, 0x3f91a79au},
       {false, kRtzKeepIeee, 0, 0x973d428fu, 0x7f7fffffu, 0x3f91a79bu, 0xd73d428eu},
-      // P2_F32 MODE 0xf0 & 0xf3: fused rounding, 0*Inf+NaN -> 0xffc00000, A > B > C NaN.
+      // P2_F32 MODE[7:0] 0xf0 & 0xf3: fused rounding, 0*Inf+NaN -> 0xffc00000, A > B > C NaN.
       {true, kKeepIeee, 0, 0x3ee4b54cu, 0x3eaf4e9bu, 0x3ccd0c7du, 0x3e363fb8u},
       {true, kRtzKeepIeee, 0, 0x3c1dd7a0u, 0x8d8840ceu, 0x00800001u, 0x8a2804f3u},
       {true, kKeepIeee, 0, 0x00000000u, 0x7f800000u, 0xffc00001u, 0xffc00000u},
-      {true, kKeepIeee, 0, 0x3e5dc3acu, 0x7f800001u, 0xffc00001u, 0x7fc00001u},
+      // interp-gfx10-probe/interp2.hip: test 9, iteration 18, lane 30,
+      // full HW_REG_MODE=0x3f0 (IEEE=1, DX10_CLAMP=1); B sNaN wins over C qNaN.
+      {true, kKeepIeee, 0, 0x3fdb88a4u, 0x7f800001u, 0xffc00001u, 0x7fc00001u},
       // RX 6800 XT silicon probes: IEEE=0 sNaN preservation, VOP3 OMOD/CLAMP/NEG_B/DX10_CLAMP.
       {false, kFlushNoIeee, 0, 0x7f800001u, 0x3f800000u, 0x3f800000u, 0x7f800001u},
       {false, kFlushNoIeee, RJ_ARITH_ALU_OMOD_2 | RJ_ARITH_ALU_CLAMP, 0x3e800000u, 0x3f800000u,
@@ -454,7 +639,7 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
       // 2. V_INTERP_P1LL_F16 lo/hi and V_INTERP_P1LV_F16 with non-uniform lanes.
       {
         alignas(64) uint32_t a[64], b[64], c[64], d[64];
-        // Provenance: hw-gfx1030.bin / hw-gfx1010.bin MODE 0xf0 it=23 l=6 & it=39 l=2.
+        // Provenance: hw-gfx1030.bin / hw-gfx1010.bin MODE[7:0] 0xf0 it=23 l=6 & it=39 l=2.
         for (int lane = 0; lane < 64; ++lane) {
           if (lane & 1) {
             a[lane] = 0x7e003800u;
@@ -554,6 +739,103 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(d[lane], 0x7bff5678u);
         }
+      }
+    }
+  }
+}
+
+// Hardware-captured vectors from AMD Radeon RX 5700 XT (gfx1010, hw-gfx1010.bin)
+// covering unfused multiply-round-add with unconditional denormal flushing,
+// specifically including lanes where gfx1010 != gfx1030 so a fused model fails.
+TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
+  struct Case {
+    bool p2;
+    uint64_t fp_flags;
+    uint64_t mode;
+    uint32_t a, b, c, expected;
+  };
+  constexpr uint64_t kKeepIeee = RJ_ARITH_FP_IEEE_MODE;
+  constexpr uint64_t kFlushIeee = RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                  RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  constexpr uint64_t kRtzKeepIeee = RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_ROUND_ZERO;
+  constexpr uint64_t kRtpKeepIeee = RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_ROUND_UP;
+  constexpr uint64_t kRtnKeepIeee = RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_ROUND_DOWN;
+  constexpr std::array<Case, 16> cases{{
+      // P1_F32 MODE[7:0] 0xf0: unfused differs from fused gfx1030 (0x4080cd0d, 0x48adb9c7,
+      // 0x3e82e92b).
+      {false, kKeepIeee, 0, 0x00800001u, 0x7f7fffffu, 0x3ccd0c7du, 0x4080cd0cu},
+      {false, kKeepIeee, 0, 0xdc6889f6u, 0xabbf40bdu, 0x3eaaaaabu, 0x48adb9c8u},
+      {false, kKeepIeee, 0, 0x3e4a5c92u, 0x3ee14610u, 0x3e2cc8f6u, 0x3e82e92au},
+      // P1_F32 MODE[7:0] 0xf0: denormal inputs and den*Inf are still flushed despite MODE keeping
+      // denorms.
+      {false, kKeepIeee, 0, 0x00000001u, 0x4b8c5f5au, 0x00800001u, 0x00800001u},
+      {false, kKeepIeee, 0, 0x00000001u, 0x7f800000u, 0x00800001u, 0xffc00000u},
+      // P1_F32 MODE[7:0] 0xf3 (RTZ): unfused tiny product flushes before add (gfx1030 gives
+      // 0x3f91a79a).
+      {false, kRtzKeepIeee, 0, 0x973d428fu, 0x17585364u, 0x3f91a79bu, 0x3f91a79bu},
+      {false, kRtzKeepIeee, 0, 0x973d428fu, 0x7f7fffffu, 0x3f91a79bu, 0xd73d428du},
+      // P2_F32 MODE[7:0] 0xf0 & 0xf3: unfused differs from fused gfx1030 (0x3e363fb8, 0x8a2804f3).
+      {true, kKeepIeee, 0, 0x3ee4b54cu, 0x3eaf4e9bu, 0x3ccd0c7du, 0x3e363fb9u},
+      {true, kRtzKeepIeee, 0, 0x3c1dd7a0u, 0x8d8840ceu, 0x00800001u, 0x8a2804f2u},
+      // P2_F32 MODE[7:0] 0xf0: den*Inf+qNaN flushes den->0 first so 0*Inf beats qNaN (gfx1030:
+      // 0x7fc00000).
+      {true, kKeepIeee, 0, 0x00000001u, 0x7f800000u, 0x7fc00000u, 0xffc00000u},
+      // Legacy capture FP fields 0xf0: 0*Inf+qNaN -> 0xffc00000.
+      {true, kKeepIeee, 0, 0x00000000u, 0x7f800000u, 0xffc00001u, 0xffc00000u},
+      // interp-gfx10-probe/interp2.hip: test 9, iteration 18, lane 30,
+      // full HW_REG_MODE=0x3f0 (IEEE=1, DX10_CLAMP=1); B sNaN wins over C qNaN.
+      {true, kKeepIeee, 0, 0x3fdb88a4u, 0x7f800001u, 0xffc00001u, 0x7fc00001u},
+      // interp-gfx10-probe/interp2.hip: test 0, iteration 0, lane 2,
+      // full HW_REG_MODE=0x1f0 (IEEE=0, DX10_CLAMP=1) preserves the signaling payload.
+      {false, 0, 0, 0x3f800000u, 0x7f800001u, 0x3f460e00u, 0x7f800001u},
+      // Exact cancellation plus the product boundary corrected by 2026-12-03 probe4B.
+      {false, kRtnKeepIeee, 0, 0x3f800000u, 0x3f800000u, 0xbf800000u, 0x80000000u},
+      {false, kRtpKeepIeee, 0, 0x00800000u, 0x3f7fffffu, 0x00000000u, 0x00000000u},
+      {false, kFlushIeee, RJ_ARITH_ALU_NEG_B, 0x00800001u, 0xff7fffffu, 0x3ccd0c7du, 0x4080cd0cu},
+  }};
+
+  for (uint64_t semantics : test::hardware_semantics()) {
+    for (uint64_t cpu : test::supported_cpu_levels()) {
+      for (const auto &tc : cases) {
+        alignas(64) uint32_t a[64], b[64], c[64], d[64];
+        for (int lane = 0; lane < 64; ++lane) {
+          const bool use_case = (lane % 5) == 0 || lane == 31 || lane == 63;
+          a[lane] = use_case ? tc.a : 0x3f800000u + uint32_t(lane << 16);
+          b[lane] = use_case ? tc.b : 0x3f000000u;
+          c[lane] = use_case ? tc.c : 0x40000000u;
+          d[lane] = 0xcafebabeu;
+        }
+        const uint32_t *ap = a, *bp = b, *cp = c;
+        uint32_t *dp = d;
+        const uint64_t flags = cpu | semantics | tc.fp_flags;
+        const uint64_t mask64 = 0x8000000180000421ULL;
+        const auto call32 =
+            tc.p2 ? rj_arith_v_interp_p2_f32_w32_gfx1010 : rj_arith_v_interp_p1_f32_w32_gfx1010;
+        const auto call64 =
+            tc.p2 ? rj_arith_v_interp_p2_f32_w64_gfx1010 : rj_arith_v_interp_p1_f32_w64_gfx1010;
+        ASSERT_EQ(call64(flags, mask64, tc.mode, &dp, &ap, &bp, &cp), RJ_ARITH_SUCCESS);
+        for (int lane = 0; lane < 64; ++lane) {
+          if (!((mask64 >> lane) & 1ULL)) {
+            EXPECT_EQ(d[lane], 0xcafebabeu);
+          } else if ((lane % 5) == 0 || lane == 31 || lane == 63) {
+            EXPECT_EQ(d[lane], tc.expected) << "lane=" << lane << " cpu=" << cpu;
+          }
+        }
+        std::fill_n(d, 32, 0xdeadbeefu);
+        ASSERT_EQ(call32(flags, uint32_t(mask64), tc.mode, &dp, &ap, &bp, &cp), RJ_ARITH_SUCCESS);
+        for (int lane = 0; lane < 32; ++lane) {
+          if (!((mask64 >> lane) & 1ULL)) {
+            EXPECT_EQ(d[lane], 0xdeadbeefu);
+          } else if ((lane % 5) == 0 || lane == 31) {
+            EXPECT_EQ(d[lane], tc.expected) << "w32 lane=" << lane << " cpu=" << cpu;
+          }
+        }
+        // Mode 3 must be rejected without touching D.
+        std::fill_n(d, 64, 0x13579bdfu);
+        EXPECT_EQ(call64(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | tc.fp_flags,
+                         mask64, tc.mode, &dp, &ap, &bp, &cp),
+                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        EXPECT_EQ(d[0], 0x13579bdfu);
       }
     }
   }
