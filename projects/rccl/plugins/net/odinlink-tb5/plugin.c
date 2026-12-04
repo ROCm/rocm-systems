@@ -43,13 +43,8 @@
 #define ODL_HANDLE_MAGIC       0x4F444C00u  /* 'O','D','L',0 */
 #define ODL_HANDLE_VERSION     2
 #define ODL_WAIT_PEER_MS       10000
-/*
- * Windowed ACK on the reverse of the data stream. The 1-byte 0xA5 ACK used
- * to be sent to recvComm->dst_id, but 2-node (one USB4 cable, nports==1)
- * skipped the connect handshake and left dst_id=0, so the sender blocked
- * in wait_rx forever. Handshake now always carries the sender stream id;
- * ACK is a 4-byte magic on that stream so 2-node and 4-node share one path.
- */
+/* Windowed ACK: the receiver sends a 4-byte ODL_ACK_HDR back to the sender
+ * stream it learned from the connect handshake. */
 #define ODL_ACK_MIN_MESSAGE    (64 * 1024)
 #define ODL_ACK_WINDOW_BYTES   (4 * 1024 * 1024)
 #define ODL_ACK_HDR           0x4F444C41u  /* 'O','D','L','A' */
@@ -1224,8 +1219,8 @@ static ncclResult_t odl_accept(void *listenComm, void **recvComm)
 	*recvComm = NULL;
 	if (l->nports <= 0)
 		return ncclInternalError;
-	/* 2-node (nports==1) and 4-node mesh share the connect handshake so
-	 * recvComm->dst_id is the sender stream ACK must target. */
+	/* The connect handshake names the sender stream, which recvComm->dst_id
+	 * keeps as the target of its ACKs. */
 	if (!l->probes_started) {
 		l->probes_started = true;
 		for (int i = 0; i < l->nports; i++) {
@@ -1345,8 +1340,8 @@ route_search_done:
 	TRACE("connect ok dev=%d local=%u dst=%u", selected_dev,
 	local_stream, dst_stream);
 
-	/* Always handshake, including 2-node nports==1: accept() waits for
-	 * this so recvComm knows the sender stream for windowed ACKs. */
+	/* accept() waits for this handshake, which tells recvComm the sender
+	 * stream for windowed ACKs. */
 	{
 		struct odl_connect_msg msg = {
 			.magic = ODL_CONNECT_MAGIC,
