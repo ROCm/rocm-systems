@@ -61,9 +61,14 @@ class _FakeClkType:
     DCLK1 = "DCLK1"
 
 
+class _FakeTemperatureMetric:
+    CURRENT = "CURRENT"
+
+
 class _FakeException(Exception):
     def __init__(self, *args):
         super().__init__("mock error")
+        self.err_code = args[0] if args else None
 
 
 # Only the BASEBOARD_* members get_base_board_temperatures() enumerates.
@@ -114,6 +119,7 @@ def _build_fake_amdsmi_modules():
         AmdSmiLibraryException=_FakeException,
         AmdSmiParameterException=_FakeException,
         AmdSmiTemperatureType=_FakeTemperatureType,
+        AmdSmiTemperatureMetric=_FakeTemperatureMetric,
         AMDSMI_MAX_STRING_LENGTH=256,
         amdsmi_init=lambda _flag: None,
         amdsmi_shut_down=lambda: None,
@@ -201,12 +207,16 @@ class TestPmDevAttrDeviceSelection(unittest.TestCase):
         with mock.patch("builtins.open", _sysfs_open(files)):
             self.assertEqual(self.helpers.get_baseboard_device_handle(), "dev1")
 
-    def test_baseboard_handle_raises_when_no_device_owns_it(self):
+    def test_baseboard_handle_raises_not_supported_when_no_device_owns_it(self):
         self._set_devices({"dev0": (1, 0)})
         files = {"/sys/class/drm/card1/device/pm_dev_attr": "0x1\n"}
         with mock.patch("builtins.open", _sysfs_open(files)):
-            with self.assertRaises(_FakeException):
+            with self.assertRaises(_FakeException) as ctx:
                 self.helpers.get_baseboard_device_handle()
+        # Same code as amdsmi_get_node_handle() for "no device owns the role"
+        self.assertEqual(
+            ctx.exception.err_code, self.interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+        )
 
     def test_baseboard_handle_falls_back_to_oam_0_without_pm_dev_attr(self):
         self._set_devices({"dev0": (0, 1), "dev1": (1, 0)})
@@ -223,3 +233,18 @@ class TestPmDevAttrDeviceSelection(unittest.TestCase):
         temp_metric.assert_not_called()
         self.assertTrue(result)
         self.assertTrue(all(value == "N/A" for value in result.values()))
+
+    def test_base_board_temperatures_read_on_owner_device(self):
+        # Inverse of the skip case: bit set -> sensor reads happen and values
+        # flow through instead of a blanket N/A dict.
+        self._set_devices({"dev0": (1, 0)})
+        files = {"/sys/class/drm/card1/device/pm_dev_attr": "0x2\n"}
+        self.interface.amdsmi_get_temp_metric = lambda handle, temp_type, metric: 45
+        logger = mock.Mock()
+        logger.is_json_format.return_value = False
+        logger.is_csv_format.return_value = False
+        logger.is_human_readable_format.return_value = True
+        with mock.patch("builtins.open", _sysfs_open(files)):
+            result = self.helpers.get_base_board_temperatures("dev0", 0, logger=logger)
+        self.assertTrue(result)
+        self.assertTrue(all(value == "45 \N{DEGREE SIGN}C" for value in result.values()))

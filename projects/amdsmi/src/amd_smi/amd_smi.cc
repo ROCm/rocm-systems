@@ -617,7 +617,9 @@ bool is_registered_node_handle(amdsmi_node_handle node_handle) {
 }
 
 // amdgpu pm_dev_attr capability bit: this device is the node power manager
-// (enum amdgpu_pm_dev_attr, AMDGPU_PM_DEV_ATTR_NODE_MANAGER).
+// (enum amdgpu_pm_dev_attr, AMDGPU_PM_DEV_ATTR_NODE_MANAGER). Keep the bit
+// numbering in sync with PM_DEV_ATTR_SYS_METRICS_MANAGER in
+// amdsmi_cli/amdsmi_helpers.py.
 constexpr uint64_t kPmDevAttrNodeManager = 1ULL << 0;
 
 // Reads the pm_dev_attr capability bitmask from a device's sysfs dir.

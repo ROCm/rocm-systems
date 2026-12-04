@@ -1009,8 +1009,9 @@ class AMDSMIHelpers:
             amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_FOUND
         )
 
-    # amdgpu pm_dev_attr capability bits (enum amdgpu_pm_dev_attr)
-    PM_DEV_ATTR_NODE_MANAGER = 1 << 0
+    # amdgpu pm_dev_attr capability bit (enum amdgpu_pm_dev_attr): this device
+    # is the baseboard/system metrics manager. Keep the bit numbering in sync
+    # with kPmDevAttrNodeManager in src/amd_smi/amd_smi.cc.
     PM_DEV_ATTR_SYS_METRICS_MANAGER = 1 << 1
 
     def get_pm_dev_attr(self, device_handle):
@@ -1055,9 +1056,10 @@ class AMDSMIHelpers:
             if pm_dev_attr & self.PM_DEV_ATTR_SYS_METRICS_MANAGER:
                 return device_handle
         if saw_pm_dev_attr:
-            # pm_dev_attr is supported but no device owns baseboard telemetry
+            # pm_dev_attr is supported but no device owns baseboard telemetry;
+            # NOT_SUPPORTED matches amdsmi_get_node_handle() for this case
             raise amdsmi_exception.AmdSmiLibraryException(
-                amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_FOUND
+                amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
             )
         return self.get_oam_0_device_handle()
 
