@@ -211,6 +211,14 @@ def _wrap_jit_compiled_call() -> None:
         return
     try:
         compiled_type = type(jit(_jit_compile_probe))
+        if compiled_type.__name__ != "PjitFunction":
+            console_warning(
+                "ml api trace",
+                "jax.jit compiled type is "
+                f"{compiled_type.__name__}, not PjitFunction; "
+                "skipping jit instrumentation.",
+            )
+            return
         _CoreState.compiled_call = compiled_type.__call__
         compiled_type.__call__ = _roctx_compiled_call
     except Exception as exc:

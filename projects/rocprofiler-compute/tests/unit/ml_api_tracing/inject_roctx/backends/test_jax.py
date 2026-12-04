@@ -17,7 +17,7 @@ FAKE_JAX_PACKAGE_INIT = "/opt/fake/jax/__init__.py"
 
 
 def fake_compiled_type():
-    class FakeCompiled:
+    class PjitFunction:
         def __init__(self, name, body=None):
             self.__name__ = name
             self.body = body
@@ -27,7 +27,7 @@ def fake_compiled_type():
                 return self.body(*args, **kwargs)
             return None
 
-    return FakeCompiled
+    return PjitFunction
 
 
 def fake_primitive_type():
