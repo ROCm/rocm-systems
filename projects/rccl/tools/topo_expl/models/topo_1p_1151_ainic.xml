@@ -7,7 +7,8 @@
  - specifications, not dumped; replace it with a NCCL_TOPO_DUMP_FILE dump of a
  - gfx1151 node. Strix Halo nodes run one GPU per node, like gfx1170.
  - The CPU is a 16-core Zen 5 Ryzen AI Max+ 395 (family 0x1A, model 0x70) with
- - one NUMA node; sm="40" is the GPU's CU count. The GPU sits on the root
+ - one NUMA node; sm="20" is its 40 CUs as HIP reports them (multiProcessorCount
+ - counts two-CU workgroup processors on RDNA). The GPU sits on the root
  - complex with integrated="1" and gdr="1" (as dumped when the network plugin
  - supports DMA-BUF). The NIC negotiates PCIe 4.0 x4 behind a root port, the
  - widest slot these boards usually expose, so it is PHB away from the GPU.
@@ -15,7 +16,7 @@
 <system version="2">
   <cpu numaid="0" affinity="ffffffff" arch="x86_64" vendor="AuthenticAMD" familyid="26" modelid="112">
     <pci busid="0000:c5:00.0" class="0x038000" vendor="0x1002" device="0x1586" subsystem_vendor="0x1002" subsystem_device="0x1586" link_speed="16.0 GT/s PCIe" link_width="16">
-      <gpu dev="0" sm="40" gcn="gfx1151" arch="38911" integrated="1" rank="0" gdr="1" mlopart="-1"/>
+      <gpu dev="0" sm="20" gcn="gfx1151" arch="38911" integrated="1" rank="0" gdr="1" mlopart="-1"/>
     </pci>
     <pci busid="0000:00:02.1" class="0x060400" link_speed="16.0 GT/s PCIe" link_width="4">
       <pci busid="0000:01:00.0" class="0x020000" vendor="0x1dd8" device="0x1002" subsystem_vendor="0x1dd8" subsystem_device="0x5201" link_speed="16.0 GT/s PCIe" link_width="4">

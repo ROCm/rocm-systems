@@ -95,12 +95,18 @@ inline NodeModelDesc model_descs[] = {
   // GFX 950
   {"topo_8p_950.xml",                    " 8gfx950 1H7XGMI  8NIC 2AMD   A"},
   {"topo_8p_950_pcie.xml",               " 8gfx950 PCIe     0NIC 2AMD   A"},
+  // GFX 1100
+  {"topo_8p_1100_pcie.xml",              " 8gfx1100 PCIe    2NIC 2AMD   A"},
+  // GFX 1101
+  {"topo_8p_1101_pcie.xml",              " 8gfx1101 PCIe    2NIC 2AMD   A"},
   // GFX 1151
   {"topo_1p_1151_ainic.xml",             " 1gfx1151 PCIe    1NIC 1AMD   A"},
   {"topo_1p_1151_mlx.xml",               " 1gfx1151 PCIe    1NIC 1AMD   B"},
   // GFX 1170
   {"topo_1p_1170.xml",                   " 1gfx1170 PCIe    1NIC 1AMD   A"},
   {"topo_1p_1170_ainic.xml",             " 1gfx1170 PCIe    1NIC 1AMD   B"},
+  // GFX 1200
+  {"topo_8p_1200_pcie.xml",              " 8gfx1200 PCIe    2NIC 2AMD   A"},
   // GFX 1201
   {"topo_8p_1201_pcie.xml",              " 8gfx1201 PCIe    2NIC 2AMD   A"},
 };

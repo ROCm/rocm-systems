@@ -1,0 +1,65 @@
+<!--
+ - Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ - See LICENSE.txt for license information
+ -
+ - 8x Radeon RX 9060 XT (gfx1200, PCI device 0x7590) on a dual-socket AMD EPYC
+ - host, four GPUs per socket, each behind its card's own PCIe switch port
+ - (0x1478), PCIe 5.0 x16. No GPU-to-GPU links. Hypothetical: topo_8p_1201_pcie.xml
+ - (a dump of the measured gfx1201 node) with the GPUs swapped; replace it with a
+ - NCCL_TOPO_DUMP_FILE dump of a gfx1200 node. sm="16" is the card's 32 CUs as HIP
+ - reports them (multiProcessorCount counts two-CU workgroup processors on RDNA).
+ - The NIC is one dual-port Mellanox ConnectX-5 on socket 1, with the ports at 10
+ - and 56 Gb/s.
+ -->
+<system version="2">
+  <cpu numaid="0" affinity="0000ffff,0000ffff" arch="x86_64" vendor="AuthenticAMD" familyid="25" modelid="17">
+    <pci busid="0000:61:00.0" class="0x060400" vendor="0x1002" device="0x1478" subsystem_vendor="0x1002" subsystem_device="0x1478" link_speed="32.0 GT/s PCIe" link_width="16">
+      <pci busid="0000:63:00.0" class="0x030000" vendor="0x1002" device="0x7590" subsystem_vendor="0x1002" subsystem_device="0x7590" link_speed="32.0 GT/s PCIe" link_width="16">
+        <gpu dev="3" sm="16" gcn="gfx1200" arch="38911" rank="0" gdr="1" mlopart="-1"/>
+      </pci>
+    </pci>
+    <pci busid="0000:41:00.0" class="0x060400" vendor="0x1002" device="0x1478" subsystem_vendor="0x1002" subsystem_device="0x1478" link_speed="32.0 GT/s PCIe" link_width="16">
+      <pci busid="0000:43:00.0" class="0x030000" vendor="0x1002" device="0x7590" subsystem_vendor="0x1002" subsystem_device="0x7590" link_speed="32.0 GT/s PCIe" link_width="16">
+        <gpu dev="2" sm="16" gcn="gfx1200" arch="38911" rank="1" gdr="1" mlopart="-1"/>
+      </pci>
+    </pci>
+    <pci busid="0000:01:00.0" class="0x060400" vendor="0x1002" device="0x1478" subsystem_vendor="0x1002" subsystem_device="0x1478" link_speed="32.0 GT/s PCIe" link_width="16">
+      <pci busid="0000:03:00.0" class="0x030000" vendor="0x1002" device="0x7590" subsystem_vendor="0x1002" subsystem_device="0x7590" link_speed="32.0 GT/s PCIe" link_width="16">
+        <gpu dev="0" sm="16" gcn="gfx1200" arch="38911" rank="2" gdr="1" mlopart="-1"/>
+      </pci>
+    </pci>
+    <pci busid="0000:21:00.0" class="0x060400" vendor="0x1002" device="0x1478" subsystem_vendor="0x1002" subsystem_device="0x1478" link_speed="32.0 GT/s PCIe" link_width="16">
+      <pci busid="0000:23:00.0" class="0x030000" vendor="0x1002" device="0x7590" subsystem_vendor="0x1002" subsystem_device="0x7590" link_speed="32.0 GT/s PCIe" link_width="16">
+        <gpu dev="1" sm="16" gcn="gfx1200" arch="38911" rank="3" gdr="1" mlopart="-1"/>
+      </pci>
+    </pci>
+  </cpu>
+  <cpu numaid="1" affinity="ffff0000,ffff0000" arch="x86_64" vendor="AuthenticAMD" familyid="25" modelid="17">
+    <pci busid="0000:c4:00.0" class="0x020700" vendor="0x15b3" device="0x1017" subsystem_vendor="0x15b3" subsystem_device="0x0001" link_speed="8.0 GT/s PCIe" link_width="16">
+      <nic>
+        <net name="ibp196s0f0" dev="0" latency="0" speed="10000" port="1" guid="0xea06c300039f59b8" maxconn="131072" gdr="1" net="1"/>
+        <net name="ibp196s0f1" dev="1" latency="0" speed="56000" port="2" guid="0xea06c300039f59b8" maxconn="131072" gdr="1" net="1"/>
+      </nic>
+    </pci>
+    <pci busid="0000:e1:00.0" class="0x060400" vendor="0x1002" device="0x1478" subsystem_vendor="0x1002" subsystem_device="0x1478" link_speed="32.0 GT/s PCIe" link_width="16">
+      <pci busid="0000:e3:00.0" class="0x030000" vendor="0x1002" device="0x7590" subsystem_vendor="0x1002" subsystem_device="0x7590" link_speed="32.0 GT/s PCIe" link_width="16">
+        <gpu dev="7" sm="16" gcn="gfx1200" arch="38911" rank="4" gdr="1" mlopart="-1"/>
+      </pci>
+    </pci>
+    <pci busid="0000:c1:00.0" class="0x060400" vendor="0x1002" device="0x1478" subsystem_vendor="0x1002" subsystem_device="0x1478" link_speed="32.0 GT/s PCIe" link_width="16">
+      <pci busid="0000:c3:00.0" class="0x030000" vendor="0x1002" device="0x7590" subsystem_vendor="0x1002" subsystem_device="0x7590" link_speed="32.0 GT/s PCIe" link_width="16">
+        <gpu dev="6" sm="16" gcn="gfx1200" arch="38911" rank="5" gdr="1" mlopart="-1"/>
+      </pci>
+    </pci>
+    <pci busid="0000:81:00.0" class="0x060400" vendor="0x1002" device="0x1478" subsystem_vendor="0x1002" subsystem_device="0x1478" link_speed="32.0 GT/s PCIe" link_width="16">
+      <pci busid="0000:83:00.0" class="0x030000" vendor="0x1002" device="0x7590" subsystem_vendor="0x1002" subsystem_device="0x7590" link_speed="32.0 GT/s PCIe" link_width="16">
+        <gpu dev="4" sm="16" gcn="gfx1200" arch="38911" rank="6" gdr="1" mlopart="-1"/>
+      </pci>
+    </pci>
+    <pci busid="0000:a1:00.0" class="0x060400" vendor="0x1002" device="0x1478" subsystem_vendor="0x1002" subsystem_device="0x1478" link_speed="32.0 GT/s PCIe" link_width="16">
+      <pci busid="0000:a3:00.0" class="0x030000" vendor="0x1002" device="0x7590" subsystem_vendor="0x1002" subsystem_device="0x7590" link_speed="32.0 GT/s PCIe" link_width="16">
+        <gpu dev="5" sm="16" gcn="gfx1200" arch="38911" rank="7" gdr="1" mlopart="-1"/>
+      </pci>
+    </pci>
+  </cpu>
+</system>
