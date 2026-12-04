@@ -7103,18 +7103,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
-set(ROCJITSU_SYSTEM_CTS_DIR
-    ""
-    CACHE PATH
-    "System CTS directory from rocjitsu-test-corpus"
-)
-if(ROCJITSU_SYSTEM_CTS_DIR)
-    if(NOT ROCJITSU_ENABLE_VFIO)
-        message(FATAL_ERROR "The system CTS requires ROCJITSU_ENABLE_VFIO=ON")
-    endif()
-    add_subdirectory("${ROCJITSU_SYSTEM_CTS_DIR}" system-cts)
-endif()
-
 # Coalescing exercises the real header-only caller without linking the whole VM.
 add_executable(
     rocjitsu_coalesced_lane_runs_test
