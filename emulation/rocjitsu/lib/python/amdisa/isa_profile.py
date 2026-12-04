@@ -940,11 +940,11 @@ class IsaProfile(ABC):
     def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
         """True when FI=0 makes an inactive DPP source subject to BOUND_CTRL.
 
-        GFX11 and newer distinguish fetching an inactive source (FI) from the
-        invalid-source action (BOUND_CTRL). Earlier RDNA generations instead
-        define FI=0 as supplying zero directly. Physical gfx1201 Wave32 and
-        Wave64 results confirm that FI does not affect out-of-range sources;
-        BOUND_CTRL alone governs them.
+        RDNA distinguishes fetching an inactive source (FI) from the
+        invalid-source action (BOUND_CTRL). Captures on gfx1010, gfx1030,
+        gfx1100 and gfx1201, in Wave32 and Wave64, agree: FI=0/BOUND_CTRL=0
+        suppresses writes, while BOUND_CTRL=1 supplies zero. CDNA retains
+        its existing policy until independently qualified.
         """
         return False
 
@@ -2449,6 +2449,10 @@ class Rdna1Profile(_AmdgpuProfileBase):
     - Reserved field omissions (versions 1.0.0): the parser synthesizes
       padding fields for gaps in the MicrocodeFormat bitfield layout.
     """
+
+    @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        return True
 
     gfx10_buffer_tfe = True
     buffer_lds_dword_extend = True

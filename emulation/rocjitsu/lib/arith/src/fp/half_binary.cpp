@@ -632,14 +632,15 @@ int loose_only_binary(uint64_t flags, Mask exec_mask, uint64_t instruction_flags
   }
 }
 
-// Retain each gfx10 numerical policy and its inherited Compatibility classifier.
-// Classification precedes aliased writes. Loose does not access the status pointer.
+// Apply the RDNA3 exact numeric model (proven identical on gfx1010 and gfx1030 hardware)
+// while keeping each target's inherited Compatibility status classifier.
+// Classification precedes aliased writes. Loose and mode 2 do not access the status pointer.
 template <rocjitsu::arith::Binary Op, bool Gfx1010>
 int gfx10_binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                         const uint32_t *const *a, const uint32_t *const *b, uint32_t *state) {
   using namespace rocjitsu::arith;
   const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = validate_semantics(flags)) {
     return error;
   }
@@ -649,11 +650,10 @@ int gfx10_binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint3
   if (reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  const HalfOutputPolicy output{compatibility && Gfx1010, false, false};
   auto arithmetic = [&](uint32_t active, uint64_t modifiers, uint32_t *const *dest,
                         const uint32_t *const *x, const uint32_t *const *y) {
-    return half_binary<Op, false, true, false>(flags, active, modifiers, dest, x, y, compatibility,
-                                               output, Gfx1010);
+    return half_binary<Op, false, true, true>(flags, active, modifiers, dest, x, y,
+                                              is_exact(flags));
   };
   constexpr bool reporting = !Gfx1010 || Op == Binary::Add;
   if (!exec_mask || !compatibility || !reporting) {

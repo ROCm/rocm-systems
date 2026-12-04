@@ -69,14 +69,6 @@ TEST(LegacyNativeF64, Arithmetic) {
        &cdna2::execution_backend(),
        {cdna2::kVRcpF64Vop1, cdna2::kVRsqF64Vop1, cdna2::kVSqrtF64Vop1},
        {cdna2::kVRcpF64Vop3, cdna2::kVRsqF64Vop3, cdna2::kVSqrtF64Vop3}},
-      {rocjitsu::IsaFamily::Rdna1,
-       &rdna1::execution_backend(),
-       {rdna1::kVRcpF64Vop1, rdna1::kVRsqF64Vop1, rdna1::kVSqrtF64Vop1},
-       {rdna1::kVRcpF64Vop3, rdna1::kVRsqF64Vop3, rdna1::kVSqrtF64Vop3}},
-      {rocjitsu::IsaFamily::Rdna2,
-       &rdna2::execution_backend(),
-       {rdna2::kVRcpF64Vop1, rdna2::kVRsqF64Vop1, rdna2::kVSqrtF64Vop1},
-       {rdna2::kVRcpF64Vop3, rdna2::kVRsqF64Vop3, rdna2::kVSqrtF64Vop3}},
   };
   struct Scenario {
     bool vop3;
@@ -252,8 +244,6 @@ TEST(LegacyNativeF64, TrigPreop) {
   const Family families[] = {
       {rocjitsu::IsaFamily::Cdna1, &cdna1::execution_backend(), cdna1::kVTrigPreopF64Vop3},
       {rocjitsu::IsaFamily::Cdna2, &cdna2::execution_backend(), cdna2::kVTrigPreopF64Vop3},
-      {rocjitsu::IsaFamily::Rdna1, &rdna1::execution_backend(), rdna1::kVTrigPreopF64Vop3},
-      {rocjitsu::IsaFamily::Rdna2, &rdna2::execution_backend(), rdna2::kVTrigPreopF64Vop3},
   };
   struct Sample {
     unsigned exponent, selector, mode, omod;

@@ -145,3 +145,21 @@ TEST(GraphicsMullitGfx11, CapturedRoundingAndOmodGate) {
   check_captured_gfx11_exact<32, 32>(rj_arith_v_mullit_f32_w32, mullit_gfx11_lanes);
   check_captured_gfx11_exact<64, 32>(rj_arith_v_mullit_f32_w64, mullit_gfx11_lanes);
 }
+
+// RDNA1/2 (gfx1010 RX 5700 XT / gfx1030 RX 6800 XT) empirically match gfx1100 MULLIT across all
+// 84 MODEs in IEEE=0 and IEEE=1, accepting mode 2 and rejecting mode 3.
+TEST(GraphicsMullitF32W32Gfx10, Arithmetic) {
+  rocjitsu::arith::test::check_graphics<32>(rj_arith_v_mullit_f32_w32_gfx10, 0,
+                                            rocjitsu::arith::test::GraphicsFamily::Mullit, false);
+}
+
+TEST(GraphicsMullitF32W64Gfx10, Arithmetic) {
+  rocjitsu::arith::test::check_graphics<64>(rj_arith_v_mullit_f32_w64_gfx10, 0,
+                                            rocjitsu::arith::test::GraphicsFamily::Mullit, false);
+}
+
+TEST(GraphicsMullitGfx10, CapturedRoundingAndOmodGate) {
+  using rocjitsu::arith::test::check_captured_gfx11_exact;
+  check_captured_gfx11_exact<32, 32>(rj_arith_v_mullit_f32_w32_gfx10, mullit_gfx11_lanes);
+  check_captured_gfx11_exact<64, 32>(rj_arith_v_mullit_f32_w64_gfx10, mullit_gfx11_lanes);
+}
