@@ -242,11 +242,15 @@ std::pair<const Isa*, const Isa*> Isa::supportedIsas() {
       {"gfx1151", true, true, 11, 5, 1, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
       {"gfx1152", true, true, 11, 5, 2, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
       {"gfx1153", true, true, 11, 5, 3, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
+      {"gfx1170", true, true, 11, 7, 0, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
+      {"gfx1171", true, true, 11, 7, 1, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
       {"gfx11-generic", true, true, 11, 0, 0, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
+      {"gfx11-7-generic", true, true, 11, 7, 0, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
       {"gfx1200", true, true, 12, 0, 0, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
       {"gfx1201", true, true, 12, 0, 1, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
       {"gfx1250", true, true, 12, 5, 0, NONE, NONE, 4, 32, 1, 256, 320* Ki, 64, 1024},
       {"gfx1250-strict", true, true, 12, 5, 0, NONE, NONE, 4, 32, 1, 256, 320* Ki, 64, 1024},
+      {"gfx1251", true, true, 12, 5, 1, NONE, NONE, 4, 32, 1, 256, 320* Ki, 64, 1024},
       {"gfx12-generic", true, true, 12, 0, 0, NONE, NONE, 2, 32, 1, 256, 64 * Ki, 32, 1024},
       {"gfx12-5-generic", true, true, 12, 5, 0, NONE, NONE, 4, 32, 1, 256, 320* Ki, 64, 1024},
   };
@@ -365,8 +369,12 @@ void MemObjMap::RemoveMemObj(const void* k) {
 MemObjMap::LookupResult MemObjMap::findMemObjNoLock(const void* ptr, Device* dev) {
   uintptr_t key = reinterpret_cast<uintptr_t>(ptr);
 
-  // First search the global map using upper_bound
-  auto it = MemObjMap_.upper_bound(key);
+  // Global map: upper_bound - 1 is the only candidate. Entries can overlap or nest (for example
+  // buffer views from hipExternalMemoryGetMappedBuffer), so a later key may take over part of an
+  // entry's range. A hit returns the length over which this same entry stays the answer: the
+  // allocation size, cut at the next key. That length is non-zero and marks the result cacheable.
+  auto next = MemObjMap_.upper_bound(key);
+  auto it = next;
   if (it != MemObjMap_.begin()) {
     --it;
     amd::Memory* mem = it->second;
@@ -374,18 +382,23 @@ MemObjMap::LookupResult MemObjMap::findMemObjNoLock(const void* ptr, Device* dev
                           ? sizeof(mem->getUserData().hsa_handle)
                           : mem->getSize();
     if (key >= it->first && key < (it->first + mem_size)) {
-      return {it->second, key - it->first};
+      size_t valid_size = mem_size;
+      if (next != MemObjMap_.end()) {
+        valid_size = std::min<size_t>(mem_size, next->first - it->first);
+      }
+      return {mem, key - it->first, valid_size};
     }
   }
 
-  // Search per-device va maps on Windows (due to overlapping ranges)
+  // Per-device VA maps on Windows have overlapping ranges, so their results are
+  // not cacheable (size 0).
   if (IS_WINDOWS && dev != nullptr) {
     size_t offset = 0;
     amd::Memory* mem = dev->FindDevMemObj(ptr, &offset);
-    return {mem, offset};
+    return {mem, offset, 0};
   }
 
-  return {nullptr, 0};
+  return {nullptr, 0, 0};
 }
 
 amd::Memory* MemObjMap::FindMemObj(const void* k, size_t* offset, Device* dev) {
@@ -483,14 +496,78 @@ void MemObjMap::FindMemObjBatchPairs(const void* const* srcs, const void* const*
 
   std::shared_lock lock(AllocatedLock_);
 
-  for (size_t i = 0; i < count; ++i) {
-    auto src_result = findMemObjNoLock(srcs[i], dev);
+  constexpr int kRangeCacheSize = 16;  // src + dst base pointers across up to 8 GPUs
+  constexpr int kWarmupProbes = 64;
+  constexpr int kMinHitPercent = 25;   // give up below this hit rate after warmup
+  struct RangeEntry {
+    uintptr_t base;
+    uintptr_t end;
+    amd::Memory* memory;
+  };
+  RangeEntry range_cache[kRangeCacheSize];
+  int cache_count = 0;
+  int cache_next = 0;
+  int probes = 0;
+  int hits = 0;
+  bool cache_active = !DEBUG_CLR_DISABLE_MEMOBJ_CACHE;
+
+  auto resolve = [&](const void* ptr) -> LookupResult {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(ptr);
+    LookupResult result{nullptr, 0, 0};
+    bool resolved = false;
+
+    if (cache_active) {
+      ++probes;
+      for (int c = 0; c < cache_count; ++c) {
+        if (key >= range_cache[c].base && key < range_cache[c].end) {
+          result = {range_cache[c].memory, key - range_cache[c].base, 0};
+          ++hits;
+          resolved = true;
+          break;
+        }
+      }
+    }
+
+    if (!resolved) {
+      result = findMemObjNoLock(ptr, dev);
+      // size != 0 marks a global-map hit; [base, base + size) is exactly the keys a fresh
+      // lookup resolves to this entry (the range base is key - offset). Windows VA-map hits
+      // report size 0.
+      if (cache_active && result.size != 0) {
+        const uintptr_t base = key - result.offset;
+        range_cache[cache_next] = {base, base + result.size, result.memory};
+        cache_next = (cache_next + 1) % kRangeCacheSize;
+        if (cache_count < kRangeCacheSize) {
+          ++cache_count;
+        }
+      }
+    }
+
+    // Give up if the batch doesn't reuse allocations after the warmup.
+    if (cache_active && probes >= kWarmupProbes && (hits * (100 / kMinHitPercent) < probes)) {
+      cache_active = false;
+    }
+    return result;
+  };
+
+  size_t i = 0;
+  for (; i < count && cache_active; ++i) {
+    auto src_result = resolve(srcs[i]);
     src_memories[i] = src_result.memory;
     src_offsets[i] = src_result.offset;
 
-    auto dst_result = findMemObjNoLock(dsts[i], dev);
+    auto dst_result = resolve(dsts[i]);
     dst_memories[i] = dst_result.memory;
     dst_offsets[i] = dst_result.offset;
+  }
+  // Once the cache self-disables, finish on the plain path (no probe overhead).
+  for (; i < count; ++i) {
+    auto s = findMemObjNoLock(srcs[i], dev);
+    src_memories[i] = s.memory;
+    src_offsets[i] = s.offset;
+    auto d = findMemObjNoLock(dsts[i], dev);
+    dst_memories[i] = d.memory;
+    dst_offsets[i] = d.offset;
   }
 }
 
@@ -600,7 +677,7 @@ void MemObjMap::AddIpcHandleMemObj(const IpcMemHandle& k, amd::Memory* v) {
 void MemObjMap::RemoveIpcHandleMemObj(amd::Memory* v) {
   std::unique_lock lock(AllocatedLock_);
 
-  for (const auto it : IpcHandleMemObjMap_) {
+  for (const auto& it : IpcHandleMemObjMap_) {
     if (it.second == v) {
       IpcHandleMemObjMap_.erase(it.first);
       break;
@@ -812,10 +889,8 @@ bool Device::BlitProgram::create(amd::Device* device, const std::string& extraKe
   if (device->settings().kernel_arg_opt_) {
     opt += " -Wb,-amdgpu-kernarg-preload-count=8 ";
   }
-#if defined(__clang__)
-#if __has_feature(address_sanitizer)
+#if DEVICE_ADDRESS_SANITIZER
   opt += " -fsanitize=address ";
-#endif
 #endif
   if ((retval = program_->build(devices, opt.c_str(), nullptr, nullptr, GPU_DUMP_BLIT_KERNELS)) !=
       CL_SUCCESS) {
@@ -908,13 +983,20 @@ bool Device::init() {
 
 // ================================================================================================
 void Device::tearDown() {
-#if defined(__linux__) && defined(__clang__)
-#if __has_feature(address_sanitizer)
+#if DEVICE_ADDRESS_SANITIZER
   // Scan for device-side leaks before ~Device frees the heap slabs.
   reportAllDeviceMemoryLeaks();
 #endif
-#endif
   if (devices_ != nullptr) {
+    // An arena can own a roc::Memory for another device. Release every arena
+    // to avoid locking the already destroyed device's VA-cache mutex.
+    for (uint i = 0; i < devices_->size(); ++i) {
+      Device* device = devices_->at(i);
+      if (device != nullptr && device->arena_mem_obj_ != nullptr) {
+        device->arena_mem_obj_->release();
+        device->arena_mem_obj_ = nullptr;
+      }
+    }
     for (uint i = 0; i < devices_->size(); ++i) {
       delete devices_->at(i);
     }
@@ -938,8 +1020,8 @@ Device::Device()
       blitProgram_(nullptr),
       context_(nullptr),
       heap_buffer_(nullptr),
-      initial_heap_buffer_(nullptr),
       arena_mem_obj_(nullptr),
+      initial_heap_buffer_(nullptr),
       vaCacheAccess_(nullptr),
       vaCacheMap_(nullptr),
       index_(0) {
@@ -963,11 +1045,6 @@ Device::~Device() {
     arena_mem_obj_->release();
   }
 
-  if (vaCacheMap_) {
-    CondLog(vaCacheMap_->size() != 0, "Application didn't unmap all host memory!");
-    delete vaCacheMap_;
-  }
-
   for (auto memory : hostcall_allocated_memories_) {
     if (memory != nullptr) {
       amd::MemObjMap::RemoveMemObj(
@@ -977,6 +1054,11 @@ Device::~Device() {
   }
 
   hostcall_allocated_memories_.clear();
+
+  if (vaCacheMap_) {
+    CondLog(vaCacheMap_->size() != 0, "Application didn't unmap all host memory!");
+    delete vaCacheMap_;
+  }
 
   delete vaCacheAccess_;
   delete settings_;
@@ -1370,8 +1452,8 @@ std::vector<amd::CommandQueue*> Device::getActiveQueues() {
 }
 
 // =================================================================================================
-bool Device::GetHandleForAddressRange(void* dev_ptr, size_t size, void* handle,
-                                      unsigned long long flags) {
+HandleExportResult Device::GetHandleForAddressRange(void* dev_ptr, size_t size, void* handle,
+                                                    unsigned long long flags) {
   // Check if the ptr is created through VMM APIs, if true we use different ROCr APIs.
   amd::Memory* amd_base_obj = amd::MemObjMap::FindVirtualMemObj(dev_ptr);
   bool VmmPtr = (amd_base_obj != nullptr) ? true : false;
@@ -1381,8 +1463,8 @@ bool Device::GetHandleForAddressRange(void* dev_ptr, size_t size, void* handle,
   amd::Memory* amd_mem_obj = amd::MemObjMap::FindMemObj(dev_ptr);
   if (amd_mem_obj == nullptr) {
     ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
-             "Cannot retrieve amd_mem_obj for dev_ptr: 0x%x", dev_ptr);
-    return false;
+             "Cannot retrieve amd_mem_obj for dev_ptr: %p", dev_ptr);
+    return HandleExportResult::kError;
   }
   
   device::Memory* dev_mem = amd_mem_obj->getDeviceMemory(*this);
@@ -1406,8 +1488,7 @@ void Device::RemoveHostcallMemory(amd::Memory* memory) {
 void Device::ClearHostcallMemories() { hostcall_allocated_memories_.clear(); }
 
 // ================================================================================================
-#if defined(__linux__) && defined(__clang__)
-#if __has_feature(address_sanitizer)
+#if DEVICE_ADDRESS_SANITIZER
 
 extern "C" void __asan_report_nonself_leak(uint64_t alloc_pc, uint64_t alloc_size,
                                            int device_id, const char* device_name,
@@ -1596,8 +1677,7 @@ void Device::reportAllDeviceMemoryLeaks() {
   }
 }
 
-#endif
-#endif
+#endif  // DEVICE_ADDRESS_SANITIZER
 
 // ================================================================================================
 void Device::AddDevMemObj(const void* k, amd::Memory* memObj) {

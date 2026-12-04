@@ -14,8 +14,11 @@
 #include "DeviceBufferHelpers.hpp"
 #include "MPIHelpers.hpp"
 
+#include <comm.h>
+
 #include <hip/hip_runtime.h>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 // Returns true when compiled with CE batch API support (CE_BATCH_ASYNC_SUPPORTED).
@@ -48,6 +51,8 @@ inline bool isCeRuntimeDriverSupported()
 //   4. NCCL_LOCAL_REGISTER=0      (explicit buffer registration only).
 //   5. NCCL_CUMEM_ENABLE=1        (VMM-backed symmetric memory; default is 0).
 //      Without this, comm->symmetricSupport is false and CE is never dispatched.
+//      RCCL can still leave it false (cuMem runtime check failed), so once a
+//      communicator exists, gate on the overload that takes it.
 //
 // Use this single check wherever a test needs to decide between asserting the
 // CE path or the SM fallback path.
@@ -68,6 +73,12 @@ inline bool isCeDispatchConfigured()
            MPIHelpers::getEnvParam("NCCL_CUMEM_ENABLE",          kCuMemEnableDefault)       == kCuMemEnable;
 }
 
+// Same gate for a live communicator: ncclCeAvailable also requires its symmetric memory support.
+inline bool isCeDispatchConfigured(const ncclComm* comm)
+{
+    return isCeDispatchConfigured() && comm != nullptr && comm->symmetricSupport;
+}
+
 // Returns true when CE AlltoAll dispatch is expected (CE prerequisites + RCCL_DDA_ENABLE=0).
 inline bool isCeAlltoAllDispatchConfigured()
 {
@@ -84,6 +95,22 @@ inline bool isCeAllReduceDispatchConfigured()
     constexpr int kCeAllReduceEnabled = 1;
     return isCeDispatchConfigured() &&
            MPIHelpers::getEnvParam("RCCL_CE_ALLREDUCE", kCeAllReduceDefault) == kCeAllReduceEnabled;
+}
+
+// CE AllReduce gate for a live communicator; see isCeDispatchConfigured(const ncclComm*).
+inline bool isCeAllReduceDispatchConfigured(const ncclComm* comm)
+{
+    return isCeDispatchConfigured(comm) && isCeAllReduceDispatchConfigured();
+}
+
+// Returns true when CE ReduceScatter dispatch is expected (CE prerequisites +
+// RCCL_CE_REDUCESCATTER=1). Requires NCCL_CTA_POLICY=2 via isCeDispatchConfigured.
+inline bool isCeReduceScatterDispatchConfigured()
+{
+    constexpr int kDisabled = 0;
+    constexpr int kEnabled  = 1;
+    return isCeDispatchConfigured() &&
+           MPIHelpers::getEnvParam("RCCL_CE_REDUCESCATTER", kDisabled) == kEnabled;
 }
 
 // Batch path prediction helpers
@@ -122,6 +149,31 @@ inline bool ceLogShowsAllReducePath(const std::string& log)
     return log.find("CE AllReduce: rank") != std::string::npos ||
            log.find("CE AllReduce: Phase") != std::string::npos ||
            log.find("CE 2-shot AllReduce") != std::string::npos;
+}
+
+inline bool ceLogShowsReduceScatterPath(const std::string& log)
+{
+    return log.find("CE ReduceScatter: rank") != std::string::npos;
+}
+
+// True when the ReduceScatter INFO line names the expected reducer mode.
+// Production emits "reducer=per-chunk" or "reducer=persistent".
+inline bool ceLogShowsReduceScatterReducer(const std::string& log, const char* reducer)
+{
+    return log.find(std::string("reducer=") + reducer) != std::string::npos;
+}
+
+// Mirrors ncclCeReduceScatterPerChunkReduce: RCCL_CE_REDUCE_PER_CHUNK alone is
+// not enough — production stays on the persistent reducer when totalSteps == 1
+// (single-chunk shards). Pass the logged chunksPerShard (or 0 if absent).
+inline const char* ceExpectedReduceScatterReducer(size_t chunksPerShard)
+{
+    // Match production: ncclCeReduceScatterPerChunkReduce requires perChunkParam > 0
+    // (so "-1" stays on the persistent reducer).
+    const int perChunkParam = MPIHelpers::getEnvParam<int>("RCCL_CE_REDUCE_PER_CHUNK", 0);
+    if(perChunkParam > 0 && chunksPerShard > 1)
+        return "per-chunk";
+    return "persistent";
 }
 
 // Largest chunksPerShard reported by the "CE AllReduce: rank ..." INFO line that

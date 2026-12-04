@@ -2,37 +2,51 @@
 #
 # SPDX-License-Identifier: MIT
 
-# Top-level CMake file for AIS
+# Top-level CMake file for hipFile
 
-# CMake version according to latest ROCm platform requirements
-cmake_minimum_required(VERSION 3.21)
-
-# Set the default CMake build type
-#
-# NOTE: This has to be done BEFORE the project is declared!
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type")
-endif()
+# TheRock requires 3.25. 3.25.0 and 3.25.1 pass FetchContent_Declare()'s
+# SYSTEM on to ExternalProject_Add() as part of the previous option's
+# value, which breaks the download.
+cmake_minimum_required(VERSION 3.25.2)
 
 # Set the library version in a variable so we can use
 # it in *.in files and avoid version mismatch.
-set(AIS_LIBRARY_MAJOR 0)
-set(AIS_LIBRARY_MINOR 6)
-set(AIS_LIBRARY_PATCH 0)
-set(AIS_LIBRARY_VERSION "${AIS_LIBRARY_MAJOR}.${AIS_LIBRARY_MINOR}.${AIS_LIBRARY_PATCH}")
+set(HIPFILE_LIBRARY_MAJOR 0)
+set(HIPFILE_LIBRARY_MINOR 7)
+set(HIPFILE_LIBRARY_PATCH 0)
+set(HIPFILE_LIBRARY_VERSION "${HIPFILE_LIBRARY_MAJOR}.${HIPFILE_LIBRARY_MINOR}.${HIPFILE_LIBRARY_PATCH}")
 
 # Set the SOVERSION to the major library version (this is the default
 # but we set it explicitly to convey intent).
 #
 # Changes to minor and patch releases must NEVER break the ABI. This
 # includes things like reordering struct fields that don't break the API.
-set(AIS_LIBRARY_SOVERSION "${AIS_LIBRARY_MAJOR}")
+set(HIPFILE_LIBRARY_SOVERSION "${HIPFILE_LIBRARY_MAJOR}")
 
 project("hipfile"
-    VERSION ${AIS_LIBRARY_VERSION}
+    VERSION ${HIPFILE_LIBRARY_VERSION}
     DESCRIPTION "Direct-to-GPU IO for AMD's ROCm platform"
     LANGUAGES C CXX HIP
 )
+
+# Default to a RelWithDebInfo build, and set the list of build types for
+# ccmake/CMake GUI, which turns the build type box into a multi-select so
+# you don't have to enter the names manually. "None" sets nothing, so it's
+# easier to override -O flags, etc.
+#
+# This has to come after project(), since that's where CMake decides
+# whether the generator is multi-config. Multi-config generators (Ninja
+# Multi-Config, etc.) pick the configuration at build time and don't use
+# CMAKE_BUILD_TYPE. For single-config generators, project() creates an
+# empty cache entry, so FORCE is needed to replace it. When hipFile is a
+# subproject, the build type is the superproject's to choose.
+get_property(HIPFILE_IS_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(PROJECT_IS_TOP_LEVEL AND NOT HIPFILE_IS_MULTI_CONFIG)
+    if(NOT CMAKE_BUILD_TYPE)
+        set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+    endif()
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "Debug" "Release" "RelWithDebInfo" "MinSizeRel" "None")
+endif()
 
 # Switch between building static and shared libraries
 option(BUILD_SHARED_LIBS "Build using shared libraries" ON)
@@ -48,16 +62,23 @@ set(HIPFILE_TEST_COMMON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/test/common")
 set(HIPFILE_AMD_TEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}/test/amd_detail")
 set(HIPFILE_THIRD_PARTY_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third-party")
 
-set(AIS_CXX_STANDARD "20" CACHE STRING "C++ standard to build with")
-set_property(CACHE AIS_CXX_STANDARD PROPERTY STRINGS "20" "23" "26")
+# Map the deprecated AIS_* options to their HIPFILE_* replacements
+#
+# NOTE: This has to be done BEFORE any of the HIPFILE_* options are declared!
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipFileDeprecatedAISOptions.cmake")
 
-# Set the list of build types for ccmake/CMake GUI
-#
-# This turns the build type box into a multi-select so you don't have to
-# enter the names manually
-#
-# "None" sets nothing, so it's easier to override -O flags, etc.
-set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "Debug" "Release" "RelWithDebInfo" "MinSizeRel" "None")
+set(HIPFILE_CXX_STANDARD "20" CACHE STRING "C++ standard to build with")
+set_property(CACHE HIPFILE_CXX_STANDARD PROPERTY STRINGS "20" "23" "26")
+
+# The cxx_std_26 compile feature, which the hipfile_add_* helpers ask for,
+# only works from CMake 3.30 on, with both GCC and Clang. Older versions
+# fail with an error about the feature that doesn't mention
+# HIPFILE_CXX_STANDARD, so check here and say what's needed.
+if(HIPFILE_CXX_STANDARD STREQUAL "26" AND CMAKE_VERSION VERSION_LESS 3.30)
+    message(FATAL_ERROR
+        "HIPFILE_CXX_STANDARD=26 needs CMake 3.30 or later, but this is "
+        "CMake ${CMAKE_VERSION}")
+endif()
 
 # Enable CTest (the include line automatically calls enable_testing())
 include(CTest)
@@ -90,11 +111,11 @@ endif()
 
 # Set the platform variables (internal only)
 if(CMAKE_HIP_PLATFORM STREQUAL "nvidia")
-    set(AIS_BUILD_AMD_DETAIL OFF)
-    set(AIS_BUILD_NVIDIA_DETAIL ON)
+    set(HIPFILE_BUILD_AMD_DETAIL OFF)
+    set(HIPFILE_BUILD_NVIDIA_DETAIL ON)
 else()
-    set(AIS_BUILD_AMD_DETAIL ON)
-    set(AIS_BUILD_NVIDIA_DETAIL OFF)
+    set(HIPFILE_BUILD_AMD_DETAIL ON)
+    set(HIPFILE_BUILD_NVIDIA_DETAIL OFF)
 endif()
 
 #-----------------------------------------------------------------------------
@@ -110,11 +131,38 @@ set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake" ${CMAKE_MODULE_PATH})
 # 2) Environment Variables
 # 3) Default Values
 #
+# An empty ROCM_VERSION, in either the cache or the environment, counts as
+# unset.
+#
 # Note: project(... LANGUAGES HIP) only looks at $ENV{ROCM_PATH} and will ignore
 #       ROCM_PATH set as a CMake Argument.
 #-----------------------------------------------------------------------------
+
+# Split a ROCm version into its major and minor numbers
+#
+# Fails if the version isn't in MAJOR.MINOR[.PATCH] form.
+#
+# Parameters:
+#   version     The ROCm version
+#   major_var   Variable to set to the major number
+#   minor_var   Variable to set to the minor number
+function(hipfile_split_rocm_version version major_var minor_var)
+    if(NOT version MATCHES "^([0-9]+)\\.([0-9]+)(\\.[0-9]+)?$")
+        message(FATAL_ERROR
+            "ROCM_VERSION='${version}' does not match the expected "
+            "MAJOR.MINOR[.PATCH] form (e.g., 7.13.0).")
+    endif()
+    set(${major_var} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+    set(${minor_var} "${CMAKE_MATCH_2}" PARENT_SCOPE)
+endfunction()
+
+if("${ROCM_VERSION}" STREQUAL "")
+    unset(ROCM_VERSION CACHE)
+    unset(ROCM_VERSION)
+endif()
+
 # If ROCM_VERSION was set in the environment, seed it with that
-if(NOT DEFINED ROCM_VERSION AND DEFINED ENV{ROCM_VERSION})
+if(NOT DEFINED ROCM_VERSION AND NOT "$ENV{ROCM_VERSION}" STREQUAL "")
     set(ROCM_VERSION "$ENV{ROCM_VERSION}")
 endif()
 
@@ -124,15 +172,8 @@ if(DEFINED ENV{ROCM_PATH})
 elseif(DEFINED ROCM_VERSION)
     # ROCm 7.11+ installs to /opt/rocm/core-MAJOR.MINOR (new repo.amd.com layout);
     # earlier releases install to /opt/rocm-MAJOR.MINOR.PATCH.
-    string(REGEX MATCH "^([0-9]+)\\.([0-9]+)" _rocm_mm "${ROCM_VERSION}")
-    if(NOT _rocm_mm)
-        message(FATAL_ERROR
-            "ROCM_VERSION='${ROCM_VERSION}' does not match the expected "
-            "MAJOR.MINOR[.PATCH] form (e.g., 7.13.0).")
-    endif()
-    set(_rocm_major "${CMAKE_MATCH_1}")
-    set(_rocm_minor "${CMAKE_MATCH_2}")
-    if(_rocm_major GREATER 7 OR (_rocm_major EQUAL 7 AND _rocm_minor GREATER_EQUAL 11))
+    hipfile_split_rocm_version("${ROCM_VERSION}" _rocm_major _rocm_minor)
+    if(ROCM_VERSION VERSION_GREATER_EQUAL 7.11)
         set(ROCM_INITIAL_PATH "/opt/rocm/core-${_rocm_major}.${_rocm_minor}")
     else()
         set(ROCM_INITIAL_PATH "/opt/rocm-${ROCM_VERSION}")
@@ -149,11 +190,32 @@ set(ROCM_PATH "${ROCM_INITIAL_PATH}" CACHE PATH "The path to the ROCm installati
 
 # Fallback if ROCM_VERSION not specified. Get from version file in ROCM_PATH
 if(NOT DEFINED ROCM_VERSION)
-    file(READ "${ROCM_PATH}/.info/version" _rocm_version_file)
-    string(REGEX MATCH "^([0-9]+\\.[0-9]+\\.[0-9]+)" _matched_rocm_version "${_rocm_version_file}")
-    set(ROCM_VERSION "${_matched_rocm_version}")
+    # In the ROCm 7.11+ layout, /opt/rocm only holds links into the installed
+    # versions and has no .info directory. The version file is in
+    # /opt/rocm/core, which links to the selected version.
+    if(EXISTS "${ROCM_PATH}/.info/version")
+        set(_rocm_version_path "${ROCM_PATH}/.info/version")
+    elseif(EXISTS "${ROCM_PATH}/core/.info/version")
+        set(_rocm_version_path "${ROCM_PATH}/core/.info/version")
+    else()
+        message(FATAL_ERROR
+            "Can't determine the ROCm version: neither "
+            "${ROCM_PATH}/.info/version nor ${ROCM_PATH}/core/.info/version "
+            "exists. Set ROCM_PATH to the ROCm installation, or set "
+            "ROCM_VERSION.")
+    endif()
+    file(READ "${_rocm_version_path}" _rocm_version_file)
+    string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" ROCM_VERSION "${_rocm_version_file}")
+    if("${ROCM_VERSION}" STREQUAL "")
+        message(FATAL_ERROR
+            "Can't determine the ROCm version: ${_rocm_version_path} doesn't "
+            "start with a MAJOR.MINOR.PATCH version. Set ROCM_VERSION.")
+    endif()
 endif()
 set(ROCM_VERSION "${ROCM_VERSION}" CACHE STRING "The version of ROCm to build with")
+
+# HipFileInstall.cmake picks the package dependencies with these
+hipfile_split_rocm_version("${ROCM_VERSION}" HIPFILE_ROCM_VERSION_MAJOR HIPFILE_ROCM_VERSION_MINOR)
 
 message(STATUS "Using ROCM_VERSION: ${ROCM_VERSION}")
 message(STATUS "ROCM_PATH set to: ${ROCM_PATH}")
@@ -168,16 +230,16 @@ message(STATUS "ROCM_PATH set to: ${ROCM_PATH}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     execute_process(
         COMMAND "${CMAKE_CXX_COMPILER}" -v -x c++ /dev/null -fsyntax-only
-        ERROR_VARIABLE _ais_cxx_verbose
+        ERROR_VARIABLE _hipfile_cxx_verbose
         OUTPUT_QUIET
         ERROR_STRIP_TRAILING_WHITESPACE
     )
-    if(_ais_cxx_verbose MATCHES "Selected GCC installation: ([^\n]+)")
+    if(_hipfile_cxx_verbose MATCHES "Selected GCC installation: ([^\n]+)")
         message(STATUS "Selected GCC installation (libstdc++): ${CMAKE_MATCH_1}")
     else()
         message(STATUS "Selected GCC installation (libstdc++): <not reported>")
     endif()
-    unset(_ais_cxx_verbose)
+    unset(_hipfile_cxx_verbose)
 endif()
 
 # Add ROCm search paths
@@ -200,7 +262,7 @@ set(CMAKE_INSTALL_LIBDIR "lib" CACHE STRING "Directory name for installed ROCm l
 #-----------------------------------------------------------------------------
 # Import useful things for later
 #-----------------------------------------------------------------------------
-include(AISAddLibraries)
+include(HipFileAddLibraries)
 
 #-----------------------------------------------------------------------------
 # Options
@@ -209,52 +271,49 @@ include(AISAddLibraries)
 #-----------------------------------------------------------------------------
 # Code coverage (via llvm-cov)
 #
-# To use with the hipFile library:
-#   - Build with AIS_USE_CODE_COVERAGE set to ON
-#   - Run `ctest .`
-#
-#   This should create a default.profraw file in each test directory
-#
-# In each test directory:
-#   - Run `llvm-profdata merge -output=<hipfile, etc.>.profdata default.profraw`
-#
-# The show command gives line-by-line coverage, report gives a summary
-#   - Run `llvm-cov <show|report> -instr-profile=<hipfile, etc.>.profdata`
-#
-# You can export the data to lcov or json
-#   - Run `llvm-cov export -instr-profile=ais.profdata -format=<json|lcov> > coverage.<lcov|json>`
+# Configure with Clang and HIPFILE_USE_CODE_COVERAGE set to ON, and run the
+# tests. Each test writes its own .profraw file under the build directory.
+# Then run `util/llvm-coverage.sh -b <build dir>`, with ROCm's llvm-profdata
+# and llvm-cov (in /opt/rocm/llvm/bin) on PATH. It merges the .profraw files
+# and writes coverage-report.txt (per file) and coverage-lines.txt (per
+# line) in the build directory.
 #-----------------------------------------------------------------------------
-option(AIS_USE_CODE_COVERAGE "Build with code coverage flags (llvm C++ only)" OFF)
+option(HIPFILE_USE_CODE_COVERAGE "Build with code coverage flags (llvm C++ only)" OFF)
+
+if(HIPFILE_USE_CODE_COVERAGE AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR
+        "HIPFILE_USE_CODE_COVERAGE requires Clang as the C++ compiler (CMAKE_CXX_COMPILER)")
+endif()
 
 #----------------------------------------------
 # Clang "safe buffer" warnings and suggestions
 #----------------------------------------------
-include(AISClangSafeBuffers)
+include(HipFileClangSafeBuffers)
 
 #----------------
 # Run clang-tidy
 #----------------
-include(AISClangTidy)
+include(HipFileClangTidy)
 
 #---------------------------------
 # Run include-what-you-use (IWYU)
 #---------------------------------
-include(AISIWYU)
+include(HipFileIWYU)
 
 #-------------------
 # Sanitizer options
 #-------------------
-include(AISSanitizers)
+include(HipFileSanitizers)
 
 #------------------
 # Example programs
 #------------------
-option(AIS_INSTALL_EXAMPLES "Install example programs" ON)
+option(HIPFILE_INSTALL_EXAMPLES "Install example programs" ON)
 
 #------------------
 # Tool programs
 #------------------
-option(AIS_INSTALL_TOOLS "Install tool programs" ON)
+option(HIPFILE_INSTALL_TOOLS "Install tool programs" ON)
 
 #------------------
 # rocprofiler-register integration
@@ -270,15 +329,15 @@ option(HIPFILE_ROCPROFILER_REGISTER "Enable rocprofiler-register API table regis
 # from the build of the tests, matching the convention used by sibling projects
 # (e.g. rocprofiler-systems' ROCPROFSYS_INSTALL_TESTING). Installing the tests
 # requires building them, so enabling this forces BUILD_TESTING on.
-option(AIS_INSTALL_TESTS "Install unit-test programs" OFF)
-if(AIS_INSTALL_TESTS)
-    set(BUILD_TESTING ON CACHE BOOL "Build testing (forced on by AIS_INSTALL_TESTS)" FORCE)
+option(HIPFILE_INSTALL_TESTS "Install unit-test programs" OFF)
+if(HIPFILE_INSTALL_TESTS)
+    set(BUILD_TESTING ON CACHE BOOL "Build testing (forced on by HIPFILE_INSTALL_TESTS)" FORCE)
 endif()
 
 #------
 # docs
 #------
-include(AISDocumentation)
+include(HipFileDocumentation)
 
 #-----------------------------------------------------------------------------
 # Find important packages for building the software
@@ -298,7 +357,7 @@ else()
     message(NOTICE "find_package did NOT find hip")
 endif()
 
-if(HIPFILE_ROCPROFILER_REGISTER AND AIS_BUILD_AMD_DETAIL)
+if(HIPFILE_ROCPROFILER_REGISTER AND HIPFILE_BUILD_AMD_DETAIL)
   find_package(
     rocprofiler-register
     REQUIRED
@@ -311,7 +370,7 @@ if(HIPFILE_ROCPROFILER_REGISTER AND AIS_BUILD_AMD_DETAIL)
 endif()
 
 # Find the cuFile library and headers on NVIDIA
-if(AIS_BUILD_NVIDIA_DETAIL)
+if(HIPFILE_BUILD_NVIDIA_DETAIL)
     find_package(CUDAToolkit REQUIRED)
 
     if(CMAKE_VERSION VERSION_LESS "3.28")
@@ -329,8 +388,8 @@ if(AIS_BUILD_NVIDIA_DETAIL)
     endif()
 endif()
 
-if(NOT AIS_CAPABLE_DIR)
-    set(AIS_CAPABLE_DIR "/tmp" CACHE STRING "Directory to use for e2e tests.")
+if(NOT HIPFILE_CAPABLE_DIR)
+    set(HIPFILE_CAPABLE_DIR "/tmp" CACHE STRING "Directory to use for e2e tests.")
 endif()
 
 option(HIPFILE_ALLOW_SKIP_FASTPATH_TESTS
@@ -341,7 +400,7 @@ option(HIPFILE_ALLOW_SKIP_FASTPATH_TESTS
 #-----------------------------------------------------------------------------
 
 # Add the src directory depending on the HIP platform
-if(AIS_BUILD_NVIDIA_DETAIL)
+if(HIPFILE_BUILD_NVIDIA_DETAIL)
     add_subdirectory(src/nvidia_detail)
 else()
     add_subdirectory(src/amd_detail)
@@ -349,24 +408,25 @@ endif()
 
 # Add the testing directories
 if(BUILD_TESTING)
-    include(AISUseGTest)
+    include(HipFileUseGTest)
     add_subdirectory(test)
 endif()
-if(BUILD_TESTING AND AIS_BUILD_AMD_DETAIL)
+if(BUILD_TESTING AND HIPFILE_BUILD_AMD_DETAIL)
     add_subdirectory(test/amd_detail)
 endif()
 
 # Add the example directory
-if(AIS_INSTALL_EXAMPLES)
+if(HIPFILE_INSTALL_EXAMPLES)
     add_subdirectory(examples/aiscp)
     add_subdirectory(examples/api)
     add_subdirectory(examples/common)
     add_subdirectory(examples/basics)
+    add_subdirectory(examples/batch)
     add_subdirectory(examples/async)
 endif()
 
 # Add tools directory
-if(AIS_INSTALL_TOOLS AND AIS_BUILD_AMD_DETAIL)
+if(HIPFILE_INSTALL_TOOLS AND HIPFILE_BUILD_AMD_DETAIL)
     add_subdirectory(tools/ais-stats)
 endif()
 
@@ -374,13 +434,13 @@ endif()
 #-----------------------------------------------------------------------------
 # Set up installs (must come AFTER target creation)
 #-----------------------------------------------------------------------------
-include(AISUseROCmCMake)
+include(HipFileUseROCmCMake)
 # Install the relocatable unit-test assets (binaries + a self-locating
 # CTestTestfile.cmake) so the suite can run from an installed/packaged tree.
-# Gated on AIS_INSTALL_TESTS (which forces BUILD_TESTING on above, so the test
+# Gated on HIPFILE_INSTALL_TESTS (which forces BUILD_TESTING on above, so the test
 # targets exist). Must come after the test targets are created
 # (add_subdirectory(test) above).
-if(AIS_INSTALL_TESTS)
-    include(AISInstallTests)
+if(HIPFILE_INSTALL_TESTS)
+    include(HipFileInstallTests)
 endif()
-include(AISInstall)
+include(HipFileInstall)

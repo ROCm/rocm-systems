@@ -6,7 +6,10 @@
 
 #include "NetIbMPITestBase.hpp"
 #include "NetIbCastInspect.hpp"
+#include "multiplane.h"
+#include <cstdlib>
 #include <initializer_list>
+#include <set>
 
 // ThreadedCastAgreedNqps returns this when the connection uses one queue pair: real,
 // but the scheduler then returns before split selection and token accounting, so the
@@ -40,7 +43,7 @@ TEST_F(NetIbMPITest, CastEqualWeightsTwoQPsTokenCounts) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(/*dev=*/0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(/*dev=*/0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kMsgSize = 1024;
     char sendBuf[kMsgSize], recvBuf[kMsgSize];
@@ -101,7 +104,7 @@ TEST_F(NetIbMPITest, CastWeightsDistributionOneRound) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr int    kTotTokens = 100;
     constexpr size_t kMsgSz     = 64;
@@ -210,7 +213,7 @@ TEST_F(NetIbMPITest, CastTokenSumInvariantAfterConsumption) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kMsgSize = 128;
     constexpr int    kNMsgs   = 10;
@@ -263,7 +266,7 @@ TEST_F(NetIbMPITest, CastSingleQPBypassesWrr) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kMsgSize = 256;
     char sendBuf[kMsgSize], recvBuf[kMsgSize];
@@ -316,7 +319,7 @@ TEST_F(NetIbMPITest, CastSchedParmsReflectEnvVars) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kMsgSize = 64;
     char sendBuf[kMsgSize], recvBuf[kMsgSize];
@@ -362,7 +365,7 @@ TEST_F(NetIbMPITest, CastCursorWrapsAtNqpsBoundary) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kMsgSize = 128;
     char sendBuf[kMsgSize], recvBuf[kMsgSize];
@@ -421,7 +424,7 @@ TEST_F(NetIbMPITest, CastMaxQPCount128) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kMsgSz  = 32;
     constexpr size_t kBufSz  = (NCCL_IB_MAX_QPS + 1)  * kMsgSz;
@@ -495,7 +498,7 @@ TEST_F(NetIbMPITest, CastFourQPsMonotonicOrder) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr int    kNMsgs  = 100;
     constexpr size_t kMsgSz  = 32;
@@ -653,7 +656,7 @@ TEST_F(NetIbMPITest, CastSplitDataThresholdBoundary) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     void* comm = (rank == 0) ? recvComm : sendComm;
 
@@ -748,7 +751,7 @@ TEST_F(NetIbMPITest, CastAlternatingWrrNonWrr) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr int    kPhase  = 10;
     constexpr size_t kMsgSz  = 64;
@@ -878,7 +881,7 @@ TEST_F(NetIbMPITest, CastEnableDisableSplitData) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     void* comm = (rank == 0) ? recvComm : sendComm;
 
@@ -969,8 +972,13 @@ TEST_F(NetIbMPITest, CastEnableDisableSplitData) {
 // White-box: Toggle schedEnable on an established connection.
 // Message is small (dataPerQp < splitDataMin) with splitData=true.
 //   enable=true  → WRR oneQp path → 1 token consumed
-//   enable=false → scheduler disabled, all-QP path → 0 tokens consumed
+//   enable=false → scheduler disabled, default QP set → 0 tokens consumed
 //   enable=true  → WRR resumes → 1 token consumed
+//
+// Only the sender is toggled; the receiver keeps arming every QP because the
+// scheduler is still globally on. With NCCL_IB_SPLIT_DATA_ON_QPS=1 the default
+// QP set is every QP, so both sides agree. With 0 it is one QP per device,
+// which leaves a receiver on a fused NIC waiting for QPs that never complete.
 // =============================================================================
 TEST_F(NetIbMPITest, CastEnableDisableSched) {
     SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
@@ -979,6 +987,11 @@ TEST_F(NetIbMPITest, CastEnableDisableSched) {
     const int rank = MPIEnvironment::world_rank;
 
     CAST_ENV_CHECK_OR_SKIP();
+    {
+        const char* v = getenv("NCCL_IB_SPLIT_DATA_ON_QPS");
+        if (!v || strcmp(v, "1") != 0)
+            GTEST_SKIP() << "CastEnableDisableSched requires NCCL_IB_SPLIT_DATA_ON_QPS=1";
+    }
     CAST_REQUIRE_UPDATE_INTERVAL_OR_SKIP(10000000);
     net_ = &netIbCast;
     AssertInitAndGetDevices(nullptr);
@@ -986,7 +999,7 @@ TEST_F(NetIbMPITest, CastEnableDisableSched) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     // Must be strictly below splitDataMin so dataPerQp < splitDataMin for any nqps,
     // ensuring messages take the WRR path (not the split path).
@@ -1028,7 +1041,7 @@ TEST_F(NetIbMPITest, CastEnableDisableSched) {
         ASSERT_EQ(ncclIbCastSetSchedParms(sendComm, false, true, true, GetSplitDataMin()), ncclSuccess);
     }
 
-    // Phase 2: enable=false → bypass (all-QP path)
+    // Phase 2: enable=false → scheduler bypassed, every QP (SPLIT_DATA_ON_QPS=1)
     int activeTotBefore2es = 0;
     if (rank == 1) {
         struct ncclIbCastSchedState st = {};
@@ -1165,7 +1178,7 @@ TEST_F(NetIbMPITest, CastSendRecvMultipleSizes) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kBufSz = 524288; // 512 KB — fits all test sizes
     std::vector<char> sendBuf(kBufSz);
@@ -1322,7 +1335,7 @@ TEST_F(NetIbMPITest, CastLargeTransfer) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kMsgSz = kLargeBufferSize; // 16 MB
     std::vector<char> sendBuf(kMsgSz);
@@ -1433,7 +1446,7 @@ TEST_F(NetIbMPITest, CastSendRecvZeroSize) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kRegSz = 64;
     char buf[kRegSz];
@@ -1647,8 +1660,48 @@ TEST_F(NetIbMPITest, CastStressMultiRoundTwoConns) {
     std::vector<void*> listenComms(kNConns, nullptr);
     std::vector<void*> sendComms(kNConns, nullptr);
     std::vector<void*> recvComms(kNConns, nullptr);
+    // Declared here rather than beside their registration loops so the guard below can
+    // release them: closing a communicator releases the plugin's own memory regions, not
+    // the ones a test registered, and the IB-CAST registration cache is per device -- so
+    // a wrapper left behind outlives this test, and its cache reference with it.
+    std::vector<void*> mhandles(kNConns, nullptr);
+    std::vector<void*> rampHandles(kNConns, nullptr);
+    // Declared before the guard, and sized once their sizes are known, because
+    // destruction runs in reverse: declared after it, their storage would be freed while
+    // the guard's registrations still described it, and the guard would then deregister
+    // memory that no longer exists.
+    std::vector<std::vector<char>> sendBufs, recvBufs, rampSend, rampRecv;
+
+    // Releases whatever is still held on any exit from here, the teardown's own failures
+    // included: otherwise a setup, registration or close failure returns from this body
+    // and leaves connections open and memory still registered for the rest of the
+    // process, which is the contamination the helper stopped creating inside itself.
+    // Registrations go before the communicator they belong to. A slot is nulled only
+    // after successful cleanup, so the guard can retry a failed teardown.
+    auto connsScope = makeScopeGuard([&]() {
+        for (int c = 0; c < kNConns; c++) {
+            void* comm = (rank == 0) ? recvComms[c] : sendComms[c];
+            if (comm && rampHandles[c]
+                && DeregisterMemory(comm, rampHandles[c]) == ncclSuccess)
+                rampHandles[c] = nullptr;
+            if (comm && mhandles[c] && DeregisterMemory(comm, mhandles[c]) == ncclSuccess)
+                mhandles[c] = nullptr;
+            if (rampHandles[c] || mhandles[c]) continue;
+            if (recvComms[c] && CloseRecvComm(recvComms[c]) == ncclSuccess)
+                recvComms[c] = nullptr;
+            if (sendComms[c] && CloseSendComm(sendComms[c]) == ncclSuccess)
+                sendComms[c] = nullptr;
+            if (!recvComms[c] && !sendComms[c] && listenComms[c]
+                && CloseListenComm(listenComms[c]) == ncclSuccess)
+                listenComms[c] = nullptr;
+        }
+    });
+
+    // The macro asserts on the returned status, so a failed setup returns from this body
+    // rather than from the helper: the loop stops at the connection that failed instead of
+    // working through the rest at up to 30 s each, and the guard above closes what exists.
     for (int c = 0; c < kNConns; c++)
-        SetupCastConnection(/*dev=*/0, &listenComms[c], &sendComms[c], &recvComms[c]);
+        ASSERT_SETUP_CAST_CONNECTION(/*dev=*/0, &listenComms[c], &sendComms[c], &recvComms[c]);
 
     // Scale msgs per connection inversely with connection count so total work stays constant.
     constexpr int kNMsgsTotal = 10000;
@@ -1660,8 +1713,8 @@ TEST_F(NetIbMPITest, CastStressMultiRoundTwoConns) {
     const size_t kBufSz = static_cast<size_t>(kNMsgs) * kMsgSz;
 
     // One send/recv buffer pair per connection.
-    std::vector<std::vector<char>> sendBufs(kNConns, std::vector<char>(kBufSz));
-    std::vector<std::vector<char>> recvBufs(kNConns, std::vector<char>(kBufSz));
+    sendBufs.assign(kNConns, std::vector<char>(kBufSz));
+    recvBufs.assign(kNConns, std::vector<char>(kBufSz));
     for (int c = 0; c < kNConns; c++) {
         for (size_t i = 0; i < kBufSz; i++) {
             sendBufs[c][i] = static_cast<char>(((i + c) * 3 + 7)  & 0xFF);
@@ -1669,7 +1722,6 @@ TEST_F(NetIbMPITest, CastStressMultiRoundTwoConns) {
         memset(recvBufs[c].data(), 0, kBufSz);
     }
 
-    std::vector<void*> mhandles(kNConns, nullptr);
     for (int c = 0; c < kNConns; c++) {
         void* comm   = (rank == 0) ? recvComms[c] : sendComms[c];
         char* regBuf = (rank == 0) ? recvBufs[c].data() : sendBufs[c].data();
@@ -1787,15 +1839,14 @@ TEST_F(NetIbMPITest, CastStressMultiRoundTwoConns) {
     constexpr int kLargeRounds = 20;
     const size_t  kRampBufSz   = kRampSizes.back();   // one MR per conn, sized for largest
 
-    std::vector<std::vector<char>> rampSend(kNConns, std::vector<char>(kRampBufSz));
-    std::vector<std::vector<char>> rampRecv(kNConns, std::vector<char>(kRampBufSz));
+    rampSend.assign(kNConns, std::vector<char>(kRampBufSz));
+    rampRecv.assign(kNConns, std::vector<char>(kRampBufSz));
     for (int c = 0; c < kNConns; c++) {
         for (size_t i = 0; i < kRampBufSz; i++)
             rampSend[c][i] = static_cast<char>(((i + c) * 7 + 3) & 0xFF);
         memset(rampRecv[c].data(), 0, kRampBufSz);
     }
 
-    std::vector<void*> rampHandles(kNConns, nullptr);
     for (int c = 0; c < kNConns; c++) {
         void* comm   = (rank == 0) ? recvComms[c] : sendComms[c];
         char* regBuf = (rank == 0) ? rampRecv[c].data() : rampSend[c].data();
@@ -1828,17 +1879,44 @@ TEST_F(NetIbMPITest, CastStressMultiRoundTwoConns) {
     MPI_Barrier(MPI_COMM_WORLD);
 
     // ── Teardown ─────────────────────────────────────────────────────────────
+    // Reported, not asserted, and for the barrier below: these checks are rank-local, so a
+    // fatal one would return from this rank while its peer waited in that collective --
+    // the hang ListenCloseListen was rewritten to remove. Each slot is also nulled as it
+    // is closed, so the guard can stay armed through the loop and close whatever a failure
+    // leaves behind.
+    bool teardownOk = true;
     for (int c = 0; c < kNConns; c++) {
         void* comm = (rank == 0) ? recvComms[c] : sendComms[c];
-        ASSERT_EQ(DeregisterMemory(comm, rampHandles[c]), ncclSuccess);
-        ASSERT_EQ(DeregisterMemory(comm, mhandles[c]), ncclSuccess);
+        const ncclResult_t deregRamp = DeregisterMemory(comm, rampHandles[c]);
+        if (deregRamp == ncclSuccess) rampHandles[c] = nullptr;
+        else teardownOk = false;
+        const ncclResult_t deregMsg = DeregisterMemory(comm, mhandles[c]);
+        if (deregMsg == ncclSuccess) mhandles[c] = nullptr;
+        else teardownOk = false;
+        EXPECT_EQ(deregRamp, ncclSuccess)
+            << "deregistering the ramp buffer failed on conn " << c;
+        EXPECT_EQ(deregMsg, ncclSuccess)
+            << "deregistering the phase-1 buffer failed on conn " << c;
+        if (rampHandles[c] || mhandles[c]) continue;
         if (rank == 0) {
-            ASSERT_EQ(CloseRecvComm(recvComms[c]), ncclSuccess);
-            ASSERT_EQ(CloseListenComm(listenComms[c]), ncclSuccess);
+            const ncclResult_t closedRecv = CloseRecvComm(recvComms[c]);
+            if (closedRecv == ncclSuccess) recvComms[c] = nullptr;
+            else teardownOk = false;
+            EXPECT_EQ(closedRecv, ncclSuccess) << "CloseRecvComm failed on conn " << c;
+            if (!recvComms[c]) {
+                const ncclResult_t closedListen = CloseListenComm(listenComms[c]);
+                if (closedListen == ncclSuccess) listenComms[c] = nullptr;
+                else teardownOk = false;
+                EXPECT_EQ(closedListen, ncclSuccess) << "CloseListenComm failed on conn " << c;
+            }
         } else {
-            ASSERT_EQ(CloseSendComm(sendComms[c]), ncclSuccess);
+            const ncclResult_t closedSend = CloseSendComm(sendComms[c]);
+            if (closedSend == ncclSuccess) sendComms[c] = nullptr;
+            else teardownOk = false;
+            EXPECT_EQ(closedSend, ncclSuccess) << "CloseSendComm failed on conn " << c;
         }
     }
+    if (teardownOk) connsScope.dismiss();
 
     MPI_Barrier(MPI_COMM_WORLD);
 }
@@ -1872,7 +1950,7 @@ TEST_F(NetIbMPITest, CastGrhSetOnRoceQp) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kMsgSize = 1024;
     char sendBuf[kMsgSize] = {}, recvBuf[kMsgSize] = {};
@@ -1955,7 +2033,7 @@ TEST_F(NetIbMPITest, CastSubnetAwareRoutingSameSubnet) {
     void* listenComm = nullptr;
     void* sendComm   = nullptr;
     void* recvComm   = nullptr;
-    SetupCastConnection(0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(0, &listenComm, &sendComm, &recvComm);
 
     constexpr size_t kMsgSize = 1024;
     char sendBuf[kMsgSize] = {}, recvBuf[kMsgSize] = {};
@@ -1972,6 +2050,644 @@ TEST_F(NetIbMPITest, CastSubnetAwareRoutingSameSubnet) {
 
     MPI_Barrier(MPI_COMM_WORLD);
     TeardownConnection(recvComm, listenComm, sendComm, mhandle);
+}
+
+// =============================================================================
+// Test: CastMultiplaneConnectionSmoke
+//
+// Smoke test for AINIC multiplane PUEC route programming.
+// When RCCL_MULTIPLANE_MAP_FILE is set, the QP RTR path in connect.cc
+// resolves each VIP to its PIP GIDs and programs per-plane PUEC routes
+// via ionic_dv_qp_set_puec_plane_route().
+//
+// This test establishes a CAST connection, performs a data-integrity
+// transfer, and verifies no crash or error occurs with multiplane
+// enabled.  The PUEC route programming is validated implicitly: if the
+// routes were wrong (e.g. source==destination for same-host peers),
+// the transfer would fail or time out.
+//
+// Requires: AINIC NIC + RCCL_MULTIPLANE_MAP_FILE pointing to a valid
+// VIP-to-PIP XML.  Skips cleanly when multiplane is not enabled.
+// =============================================================================
+TEST_F(NetIbMPITest, CastMultiplaneConnectionSmoke) {
+    SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
+                                         false, kMinGpusPerNode, kNoNodeLimit);
+
+    const int rank = MPIEnvironment::world_rank;
+
+    net_ = &netIbCast;
+    AssertInitAndGetDevices(nullptr);
+
+    // Two-step gate: multiplane must be configured AND the NIC must advertise
+    // PUEC support via sysfs puec_nports.  Use MPI_Allreduce so all ranks
+    // agree on skip/run — a unilateral GTEST_SKIP desynchronises TearDown's
+    // MPI_Barrier and causes a false FAIL.
+    bool multiplaneOn = false;
+    ASSERT_EQ(IbCastMultiplaneEnabled(&multiplaneOn), ncclSuccess);
+    int localSkip = (!multiplaneOn || !AnyDeviceHasPuecSupport()) ? 1 : 0;
+    int globalSkip = 0;
+    MPI_Allreduce(&localSkip, &globalSkip, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
+    if (globalSkip) {
+        GTEST_SKIP() << "Multiplane not available: "
+                        "requires RCCL_MULTIPLANE_MAP_FILE + NIC PUEC support "
+                        "(puec_nports > 0)";
+    }
+
+    void* listenComm = nullptr;
+    void* sendComm   = nullptr;
+    void* recvComm   = nullptr;
+    ASSERT_SETUP_CAST_CONNECTION(/*dev=*/0, &listenComm, &sendComm, &recvComm);
+
+    // Data integrity: fill with a known pattern, verify after transfer.
+    constexpr size_t kMsgSize = 4096;
+    char sendBuf[kMsgSize] = {}, recvBuf[kMsgSize] = {};
+    for (size_t i = 0; i < kMsgSize; i++)
+        sendBuf[i] = static_cast<char>((i * 13 + 7) & 0xFF);
+
+    void* comm    = (rank == 0) ? recvComm : sendComm;
+    void* buf     = (rank == 0) ? static_cast<void*>(recvBuf) : static_cast<void*>(sendBuf);
+    void* mhandle = nullptr;
+    ASSERT_EQ(RegisterMemory(comm, buf, kMsgSize, NCCL_PTR_HOST, &mhandle), ncclSuccess);
+
+    CastDoSendRecv(rank, sendComm, recvComm, buf, kMsgSize, 950, mhandle);
+    if (rank == 0)
+        EXPECT_EQ(memcmp(sendBuf, recvBuf, kMsgSize), 0) << "multiplane data mismatch";
+
+    MPI_Barrier(MPI_COMM_WORLD);
+    TeardownConnection(recvComm, listenComm, sendComm, mhandle);
+}
+
+// =============================================================================
+// Test: CastMultiplaneMultiSizeTransfer
+//
+// Exercises the multiplane PUEC path with multiple message sizes (64B to 4MB)
+// to cover both small-message and large-message code paths.  Each size
+// performs a full send/recv cycle with data-integrity verification.
+//
+// Requires: multiplane enabled (AINIC + RCCL_MULTIPLANE_MAP_FILE).  Skips otherwise.
+// =============================================================================
+TEST_F(NetIbMPITest, CastMultiplaneMultiSizeTransfer) {
+    SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
+                                         false, kMinGpusPerNode, kNoNodeLimit);
+
+    const int rank = MPIEnvironment::world_rank;
+
+    net_ = &netIbCast;
+    AssertInitAndGetDevices(nullptr);
+
+    bool multiplaneOn = false;
+    ASSERT_EQ(IbCastMultiplaneEnabled(&multiplaneOn), ncclSuccess);
+    int localSkip = (!multiplaneOn || !AnyDeviceHasPuecSupport()) ? 1 : 0;
+    int globalSkip = 0;
+    MPI_Allreduce(&localSkip, &globalSkip, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
+    if (globalSkip) {
+        GTEST_SKIP() << "Multiplane not available: "
+                        "requires RCCL_MULTIPLANE_MAP_FILE + NIC PUEC support";
+    }
+
+    void* listenComm = nullptr;
+    void* sendComm   = nullptr;
+    void* recvComm   = nullptr;
+    ASSERT_SETUP_CAST_CONNECTION(/*dev=*/0, &listenComm, &sendComm, &recvComm);
+
+    constexpr size_t kMaxSize = 4 * 1024 * 1024;  // 4 MB
+    std::vector<char> sendBuf(kMaxSize);
+    std::vector<char> recvBuf(kMaxSize);
+    for (size_t i = 0; i < kMaxSize; i++)
+        sendBuf[i] = static_cast<char>((i * 17 + 3) & 0xFF);
+
+    void* comm    = (rank == 0) ? recvComm : sendComm;
+    void* buf     = (rank == 0) ? recvBuf.data() : sendBuf.data();
+    void* mhandle = nullptr;
+    ASSERT_EQ(RegisterMemory(comm, buf, kMaxSize, NCCL_PTR_HOST, &mhandle), ncclSuccess);
+
+    // Test several sizes: 64B, 1KB, 64KB, 1MB, 4MB
+    const size_t sizes[] = {64, 1024, 64 * 1024, 1024 * 1024, kMaxSize};
+    int tag = 960;
+    for (size_t sz : sizes) {
+        memset(recvBuf.data(), 0, sz);
+        CastDoSendRecv(rank, sendComm, recvComm, buf, sz, tag++, mhandle);
+        if (rank == 0) {
+            EXPECT_EQ(memcmp(sendBuf.data(), recvBuf.data(), sz), 0)
+                << "multiplane data mismatch at size " << sz;
+        }
+        MPI_Barrier(MPI_COMM_WORLD);
+    }
+
+    TeardownConnection(recvComm, listenComm, sendComm, mhandle);
+}
+
+// =============================================================================
+// Test: CastMultiplaneDisabledNoRegression
+//
+// Verifies that when multiplane is not enabled, the connection setup and
+// data transfer work identically to the non-multiplane path.  This is a
+// backward-compatibility guard: the multiplane code in connect.cc must be
+// completely inert when multiplane is disabled.
+// =============================================================================
+TEST_F(NetIbMPITest, CastMultiplaneDisabledNoRegression) {
+    SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
+                                         false, kMinGpusPerNode, kNoNodeLimit);
+
+    const int rank = MPIEnvironment::world_rank;
+
+    net_ = &netIbCast;
+    AssertInitAndGetDevices(nullptr);
+
+    // This test validates the disabled (no-multiplane) path.  Use MPI_Allreduce
+    // so all ranks agree — a unilateral GTEST_SKIP desynchronises TearDown's
+    // MPI_Barrier and causes a false FAIL.
+    bool multiplaneOn = false;
+    ASSERT_EQ(IbCastMultiplaneEnabled(&multiplaneOn), ncclSuccess);
+    int localSkip = multiplaneOn ? 1 : 0;
+    int globalSkip = 0;
+    MPI_Allreduce(&localSkip, &globalSkip, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
+    if (globalSkip) {
+        GTEST_SKIP() << "Multiplane is enabled; this test validates "
+                        "the disabled (no-multiplane) path";
+    }
+
+    void* listenComm = nullptr;
+    void* sendComm   = nullptr;
+    void* recvComm   = nullptr;
+    ASSERT_SETUP_CAST_CONNECTION(/*dev=*/0, &listenComm, &sendComm, &recvComm);
+
+    constexpr size_t kMsgSize = 2048;
+    char sendBuf[kMsgSize] = {}, recvBuf[kMsgSize] = {};
+    for (size_t i = 0; i < kMsgSize; i++)
+        sendBuf[i] = static_cast<char>((i * 23) & 0xFF);
+
+    void* comm    = (rank == 0) ? recvComm : sendComm;
+    void* buf     = (rank == 0) ? static_cast<void*>(recvBuf) : static_cast<void*>(sendBuf);
+    void* mhandle = nullptr;
+    ASSERT_EQ(RegisterMemory(comm, buf, kMsgSize, NCCL_PTR_HOST, &mhandle), ncclSuccess);
+
+    CastDoSendRecv(rank, sendComm, recvComm, buf, kMsgSize, 970, mhandle);
+    if (rank == 0)
+        EXPECT_EQ(memcmp(sendBuf, recvBuf, kMsgSize), 0)
+            << "data mismatch with multiplane disabled";
+
+    MPI_Barrier(MPI_COMM_WORLD);
+    TeardownConnection(recvComm, listenComm, sendComm, mhandle);
+}
+
+// =============================================================================
+// Test: CastRegistrationRejectsBadArguments
+//
+// Regression cover for the production guard this branch adds to net_ib_cast's
+// regMr/regMrDmaBuf/deregMr. On develop each of these dereferences the
+// communicator or the handle before looking at them, so the suite's reaction to a
+// failed connection setup was a SIGSEGV inside librccl rather than a readable
+// failure; the guard returns ncclInvalidArgument instead.
+//
+// The existing negative registration tests pass a null *buffer* with a valid
+// communicator, and the new setup wrappers return before registration when setup
+// fails, so nothing else in the suite reaches these arms.
+//
+// A null communicator needs no connection: the guard runs before the arguments reach
+// the device. deregMr is the exception -- it answers a null handle with success
+// before it looks at the communicator -- so the null-comm arm there has to carry a
+// handle, and the documented shortcut is checked on its own. The zero-size arm does
+// need a live communicator, since with a null one the null-comm check answers first.
+// Both ranks run the same checks and reach the barrier from the same place.
+// =============================================================================
+TEST_F(NetIbMPITest, CastRegistrationRejectsBadArguments) {
+    SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
+                            false, kMinGpusPerNode, kNoNodeLimit);
+
+    // No CAST_ENV_CHECK_OR_SKIP here, unlike the 16 tests above: the arms under test
+    // are argument checks that run before the scheduler, so the WRR env vars are not
+    // needed and the macro would only turn a pass into a skip.
+    net_ = &netIbCast;
+    // Not AssertInitAndGetDevices, and not that helper wrapped in
+    // ASSERT_NO_FATAL_FAILURE either. Its assertions are rank-local -- a node whose IB
+    // port is down reports ndev == 0 on that rank alone -- so making the failure fatal
+    // here, however it is propagated, returns from this body on the rank that failed
+    // while its peer walks into SetupCastConnection and blocks in the MPI_Allreduce
+    // there. Nothing downstream resynchronises them: cleanupTestCommunicator returns
+    // before its barriers when no test communicator was created. Wrapping a rank-local
+    // assertion trades an unset out-parameter for a hang, which is a worse failure than
+    // the one it fixes.
+    //
+    // So the checks are recorded non-fatally and reduced first, the way both setup
+    // helpers do it: every rank reaches the same collective and the same verdict.
+    // Both return codes go into the verdict, not just the device count. IbCastInit
+    // populates the merged-device list first (IbCastInitDevices) and can still fail
+    // afterwards -- starting the port-recovery thread, allocating the context -- while
+    // IbCastDevices goes on reporting the count that was already filled in. Reducing
+    // ndev alone would let both ranks agree they were ready and walk into setup on a
+    // plugin whose init had failed.
+    const ncclResult_t initRet = InitNetIb();
+    EXPECT_EQ(initRet, ncclSuccess) << "InitNetIb failed";
+    int ndev = 0;
+    const ncclResult_t devRet = GetDeviceCount(&ndev);
+    EXPECT_EQ(devRet, ncclSuccess) << "GetDeviceCount failed";
+    int ready = (initRet == ncclSuccess && devRet == ncclSuccess && ndev > 0) ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &ready, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    ASSERT_EQ(ready, 1) << "init or device discovery failed on at least one rank";
+
+    // Fixed, not allocated: a rank-local allocation failure would end this rank
+    // before the barrier below while its peer waited there.
+    static char buffer[4096];
+    void* mhandle = nullptr;
+
+    // No connection required for these three.
+    EXPECT_EQ(RegisterMemory(nullptr, buffer, sizeof(buffer), NCCL_PTR_HOST, &mhandle),
+              ncclInvalidArgument)
+        << "regMr must reject a null communicator instead of dereferencing it";
+    EXPECT_EQ(RegisterDmaBufMemory(nullptr, buffer, sizeof(buffer), NCCL_PTR_HOST,
+                                   /*offset=*/0, /*fd=*/-1, &mhandle),
+              ncclInvalidArgument)
+        << "regMrDmaBuf must reject a null communicator";
+    // Not the mhandle above: it is still null, since the two calls above return before
+    // assigning it, and a null handle takes deregMr's early success. The guard rejects
+    // the communicator before the handle is read, so a value that points at nothing
+    // usable reaches the arm under test safely.
+    void* const unusedMhandle = reinterpret_cast<void*>(0x1);
+    EXPECT_EQ(DeregisterMemory(nullptr, unusedMhandle), ncclInvalidArgument)
+        << "deregMr must reject a null communicator";
+    EXPECT_EQ(DeregisterMemory(nullptr, nullptr), ncclSuccess)
+        << "deregMr must keep treating a null handle as a no-op, ahead of the comm check";
+
+    void* listenComm = nullptr;
+    void* sendComm   = nullptr;
+    void* recvComm   = nullptr;
+    ASSERT_SETUP_CAST_CONNECTION(/*dev=*/0, &listenComm, &sendComm, &recvComm);
+
+    const int rank = MPIEnvironment::world_rank;
+    void* comm = (rank == 0) ? recvComm : sendComm;
+    ASSERT_NE(comm, nullptr);
+
+    EXPECT_EQ(RegisterMemory(comm, buffer, /*size=*/0, NCCL_PTR_HOST, &mhandle),
+              ncclInvalidArgument)
+        << "regMr must reject a zero size";
+    EXPECT_EQ(RegisterMemory(comm, buffer, sizeof(buffer), NCCL_PTR_HOST, nullptr),
+              ncclInvalidArgument)
+        << "regMr must reject a null out-handle";
+
+    MPI_Barrier(MPI_COMM_WORLD);
+    TeardownConnection(recvComm, listenComm, sendComm, nullptr);
+}
+
+// =============================================================================
+// Test: CastUdmaPinningVerify
+//
+// Functional HW test: establishes a CAST connection, reads back per-QP UDMA
+// indices via ionic_dv_qp_get_udma_idx, and verifies that every QP in this
+// single-channel connection reports the same in-range UDMA index.
+//
+// Also performs a data-integrity send/recv to confirm the QPs are functional.
+//
+// Requires: AINIC NIC with ionic driver supporting qp_get_udma_idx.
+// Skips cleanly on non-AINIC or older drivers (all queryOk false).
+// =============================================================================
+TEST_F(NetIbMPITest, CastUdmaPinningVerify) {
+    SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
+                                         false, kMinGpusPerNode, kNoNodeLimit);
+
+    const int rank = MPIEnvironment::world_rank;
+
+    net_ = &netIbCast;
+    AssertInitAndGetDevices(nullptr);
+
+    // Route check: skip if dev 0 has no routable GID.
+    ncclNetProperties_t props;
+    memset(&props, 0, sizeof(props));
+    ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
+    int skipFlag = (props.name && !CanRouteCrossNode(props.name)) ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &skipFlag, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    if (skipFlag) {
+        GTEST_SKIP() << "dev 0 has no routable GID on at least one rank";
+    }
+
+    void* listenComm = nullptr;
+    void* sendComm   = nullptr;
+    void* recvComm   = nullptr;
+
+    ASSERT_SETUP_CAST_CONNECTION(/*dev=*/0, &listenComm, &sendComm, &recvComm);
+
+    // ── UDMA state readback (sender side only) ──
+    // Rank 1 is the sender; rank 0 reads from recvComm (which also works, but
+    // the plan specifies sender).  Use MPI_Allreduce to synchronize decisions.
+    //
+    // This test uses a single connection (channelId=0) so all QPs share the
+    // same UDMA engine.  Cross-channel round-robin (different channels →
+    // different engines) is verified by the host-only CrossChannelDistribution
+    // test which exercises the same ncclIbCastUdmaRoundRobinMask helper that
+    // the production QP-creation path calls.
+    void* myComm = (rank == 0) ? recvComm : sendComm;
+    int udmaFail = 0, udmaSkip = 0;
+    struct ncclIbCastUdmaState udma = {};
+
+    if (ncclIbCastGetUdmaState(myComm, &udma) != ncclSuccess) {
+        udmaFail = 1;
+    } else if (udma.nqps <= 0 || udma.udmaCount == 0) {
+        // When AINIC is active, udmaCount must be non-zero; a zero value
+        // means the discovery code in init.cc was broken or removed.
+        if (rcclUseAinic()) udmaFail = 1;
+        else                udmaSkip = 1;
+    } else {
+        // Check if any QP has a valid readback.
+        bool anyQueryOk = false;
+        for (int i = 0; i < udma.nqps; i++) {
+            if (udma.queryOk[i]) {
+                anyQueryOk = true;
+                break;
+            }
+        }
+        if (!anyQueryOk) {
+            // Older driver without ionic_dv_qp_get_udma_idx support.
+            udmaSkip = 1;
+        } else {
+            // Validate per-QP UDMA indices.
+            // Within a single connection (one channelId), all QPs share
+            // the same UDMA engine because the mask is set per-PD at the
+            // channel level.  Round-robin distribution happens across
+            // different channels/connections, not within one connection.
+            uint8_t firstIdx = 0xFF;
+            for (int i = 0; i < udma.nqps; i++) {
+                if (!udma.queryOk[i]) continue;
+
+                // UDMA index must be within range.
+                EXPECT_LT(udma.udmaIdx[i], udma.udmaCount)
+                    << "rank " << rank << " QP " << i
+                    << " udmaIdx=" << (int)udma.udmaIdx[i]
+                    << " exceeds udmaCount=" << (int)udma.udmaCount;
+
+                // All QPs in this single-channel connection share one engine.
+                if (firstIdx == 0xFF) {
+                    firstIdx = udma.udmaIdx[i];
+                } else {
+                    EXPECT_EQ(udma.udmaIdx[i], firstIdx)
+                        << "rank " << rank << " QP " << i
+                        << " expected same udmaIdx=" << (int)firstIdx
+                        << " as QP 0 (single channel), but got "
+                        << (int)udma.udmaIdx[i];
+                }
+            }
+
+            // Verify the shared round-robin helper agrees with what the
+            // driver reported for channel 0 (first engine in the sequence).
+            uint8_t hostMask = 0;
+            EXPECT_EQ(ncclIbCastTestUdmaRoundRobin(udma.udmaCount, 1, &hostMask),
+                      ncclSuccess);
+            if (firstIdx != 0xFF) {
+                EXPECT_EQ(1u << firstIdx, (unsigned)hostMask)
+                    << "rank " << rank
+                    << " driver reported engine " << (int)firstIdx
+                    << " but shared helper picked mask " << (int)hostMask;
+            }
+        }
+    }
+
+    MPI_Allreduce(MPI_IN_PLACE, &udmaFail, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &udmaSkip, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+
+    if (udmaFail || udmaSkip) {
+        // TeardownConnection accepts null mhandle — no need to register memory
+        // just to tear down.  Avoids a fatal ASSERT_EQ that could hang the peer.
+        TeardownConnection(recvComm, listenComm, sendComm, nullptr);
+        if (udmaFail)
+            FAIL() << "ncclIbCastGetUdmaState failed";
+        GTEST_SKIP() << "UDMA pinning readback unavailable "
+                        "(non-AINIC device or older ionic driver)";
+    }
+
+    // ── Data integrity: confirm QPs are functional ──
+    constexpr size_t kMsgSize = 1024;
+    char sendBuf[kMsgSize] = {}, recvBuf[kMsgSize] = {};
+    for (size_t i = 0; i < kMsgSize; i++) sendBuf[i] = static_cast<char>((i * 11) & 0xFF);
+
+    void* comm    = (rank == 0) ? recvComm : sendComm;
+    void* buf     = (rank == 0) ? static_cast<void*>(recvBuf) : static_cast<void*>(sendBuf);
+    void* mhandle = nullptr;
+    ASSERT_EQ(RegisterMemory(comm, buf, kMsgSize, NCCL_PTR_HOST, &mhandle), ncclSuccess);
+
+    CastDoSendRecv(rank, sendComm, recvComm, buf, kMsgSize, 980, mhandle);
+    if (rank == 0)
+        EXPECT_EQ(memcmp(sendBuf, recvBuf, kMsgSize), 0) << "UDMA pinning data mismatch";
+
+    MPI_Barrier(MPI_COMM_WORLD);
+    TeardownConnection(recvComm, listenComm, sendComm, mhandle);
+}
+
+// =============================================================================
+// Test: CastUdmaPinningSharingVerify
+//
+// Functional HW test: establishes a CAST connection with QP sharing enabled
+// (RCCL_IB_QP_SHARING_ENABLE=1, RCCL_IB_COMM_NGROUPS=1), reads back per-QP
+// UDMA indices via ionic_dv_qp_get_udma_idx, and verifies that the
+// sharing-path UDMA mask selection in ncclIbCreateQpIonic works correctly:
+//   - Each QP's UDMA index is within [0, udmaCount)
+//   - Data integrity via send/recv confirms functional QPs
+//
+// NGROUPS must be 1 so that connect.cc selects the per-QP qpIdx as the
+// udmaSelector (connect.cc:504).  With NGROUPS > 1 the selector is
+// qpSharingGroupIdx, which is constant across all QPs in a connection,
+// so every QP would land on one engine and the distinct-engine check
+// would be ineffective.
+//
+// Requires: AINIC NIC with ionic driver supporting qp_get_udma_idx,
+//           and RCCL_IB_QP_SHARING_ENABLE=1 + RCCL_IB_COMM_NGROUPS=1
+//           set via test runner config.
+// Skips cleanly on non-AINIC, older drivers, or if sharing is not enabled.
+// =============================================================================
+TEST_F(NetIbMPITest, CastUdmaPinningSharingVerify) {
+    SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
+                                         false, kMinGpusPerNode, kNoNodeLimit);
+
+    const int rank = MPIEnvironment::world_rank;
+
+    net_ = &netIbCast;
+    AssertInitAndGetDevices(nullptr);
+
+    // Route check: skip if dev 0 has no routable GID.
+    ncclNetProperties_t props;
+    memset(&props, 0, sizeof(props));
+    ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
+    int skipFlag = (props.name && !CanRouteCrossNode(props.name)) ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &skipFlag, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    if (skipFlag) {
+        GTEST_SKIP() << "dev 0 has no routable GID on at least one rank";
+    }
+
+    void* listenComm = nullptr;
+    void* sendComm   = nullptr;
+    void* recvComm   = nullptr;
+    ASSERT_SETUP_CAST_CONNECTION(/*dev=*/0, &listenComm, &sendComm, &recvComm);
+
+    // ── UDMA state readback ──
+    void* myComm = (rank == 0) ? recvComm : sendComm;
+    int udmaFail = 0, udmaSkip = 0;
+    struct ncclIbCastUdmaState udma = {};
+
+    if (ncclIbCastGetUdmaState(myComm, &udma) != ncclSuccess) {
+        udmaFail = 1;
+    } else if (udma.nqps <= 0 || udma.udmaCount == 0) {
+        if (rcclUseAinic()) udmaFail = 1;
+        else         udmaSkip = 1;
+    } else {
+        bool anyQueryOk = false;
+        for (int i = 0; i < udma.nqps; i++) {
+            if (udma.queryOk[i]) {
+                anyQueryOk = true;
+                break;
+            }
+        }
+        if (!anyQueryOk) {
+            udmaSkip = 1;
+        } else {
+            // Validate per-QP UDMA indices: each must be in range.
+            // With NGROUPS=1 the sharing path uses qpIdx as the UDMA
+            // selector, so distinct QPs get distinct engines via the
+            // round-robin formula 1u << (qpIdx % udmaCount).
+            std::set<uint8_t> distinctEngines;
+            for (int i = 0; i < udma.nqps; i++) {
+                if (!udma.queryOk[i]) continue;
+                EXPECT_LT(udma.udmaIdx[i], udma.udmaCount)
+                    << "rank " << rank << " QP " << i
+                    << " udmaIdx=" << (int)udma.udmaIdx[i]
+                    << " exceeds udmaCount=" << (int)udma.udmaCount;
+                distinctEngines.insert(udma.udmaIdx[i]);
+            }
+
+            // When the NIC has more than 2 UDMA engines and the
+            // connection has enough QPs, verify that the sharing path
+            // actually spreads across more than 2 engines.  This
+            // catches a regression to the legacy "% 2" formula that
+            // would still pass the range check above.
+            if (udma.udmaCount > 2 && udma.nqps >= udma.udmaCount) {
+                EXPECT_GT(distinctEngines.size(), 2u)
+                    << "rank " << rank
+                    << " expected >2 distinct UDMA engines with udmaCount="
+                    << (int)udma.udmaCount << " and nqps=" << udma.nqps
+                    << ", but only saw " << distinctEngines.size();
+            }
+        }
+    }
+
+    MPI_Allreduce(MPI_IN_PLACE, &udmaFail, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &udmaSkip, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+
+    if (udmaFail || udmaSkip) {
+        TeardownConnection(recvComm, listenComm, sendComm, nullptr);
+        if (udmaFail)
+            FAIL() << "ncclIbCastGetUdmaState failed";
+        GTEST_SKIP() << "UDMA pinning readback unavailable "
+                        "(non-AINIC device or older ionic driver)";
+    }
+
+    // ── Data integrity: confirm QPs are functional with sharing enabled ──
+    constexpr size_t kMsgSize = 1024;
+    char sendBuf[kMsgSize] = {}, recvBuf[kMsgSize] = {};
+    for (size_t i = 0; i < kMsgSize; i++) sendBuf[i] = static_cast<char>((i * 13) & 0xFF);
+
+    void* comm    = (rank == 0) ? recvComm : sendComm;
+    void* buf     = (rank == 0) ? static_cast<void*>(recvBuf) : static_cast<void*>(sendBuf);
+    void* mhandle = nullptr;
+    ASSERT_EQ(RegisterMemory(comm, buf, kMsgSize, NCCL_PTR_HOST, &mhandle), ncclSuccess);
+
+    CastDoSendRecv(rank, sendComm, recvComm, buf, kMsgSize, 981, mhandle);
+    if (rank == 0)
+        EXPECT_EQ(memcmp(sendBuf, recvBuf, kMsgSize), 0) << "UDMA sharing data mismatch";
+
+    MPI_Barrier(MPI_COMM_WORLD);
+    TeardownConnection(recvComm, listenComm, sendComm, mhandle);
+}
+
+
+// A connect-side failure must produce a rank-agreed setup error without a hang.
+// =============================================================================
+TEST_F(NetIbMPITest, CastSetupUnilateralConnectFailureReported) {
+    SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
+                            false, kMinGpusPerNode, kNoNodeLimit);
+
+    // Subnet-aware routing remaps the invalid device used by this test.
+    const char* subnetAware = getenv("NCCL_IB_SUBNET_AWARE_ROUTING");
+    int skip = (subnetAware && strtoll(subnetAware, nullptr, 0) != 0) ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &skip, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    if (skip) {
+        GTEST_SKIP() << "NCCL_IB_SUBNET_AWARE_ROUTING remaps an out-of-range device onto a "
+                        "subnet-matched one, so the connect-side failure cannot be forced";
+    }
+
+    net_ = &netIbCast;
+    // Agree before setup because init may fail after device discovery succeeds.
+    const ncclResult_t initRet = InitNetIb();
+    EXPECT_EQ(initRet, ncclSuccess) << "InitNetIb failed";
+    int ndev = 0;
+    const ncclResult_t devRet = GetDeviceCount(&ndev);
+    EXPECT_EQ(devRet, ncclSuccess) << "GetDeviceCount failed";
+    int ready = (initRet == ncclSuccess && devRet == ncclSuccess && ndev > 0) ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &ready, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    ASSERT_EQ(ready, 1) << "init or device discovery failed on at least one rank";
+
+    const int rank = MPIEnvironment::world_rank;
+    // Only rank 1 receives an out-of-range device.
+    const int dev = (rank == 0) ? 0 : ndev;
+
+    void* listenComm = nullptr;
+    void* sendComm   = nullptr;
+    void* recvComm   = nullptr;
+    std::string why;
+    // A short timeout exercises the listener watchdog.
+    const ncclResult_t setupRet =
+        SetupCastConnection(dev, &listenComm, &sendComm, &recvComm, &why, /*timeoutMs=*/1000);
+
+    EXPECT_NE(setupRet, ncclSuccess)
+        << "setup with an out-of-range connect-side device must not report success";
+    EXPECT_EQ(why.empty(), false) << "a failed setup must explain itself";
+
+    EXPECT_EQ(listenComm, nullptr);
+    EXPECT_EQ(sendComm, nullptr);
+    EXPECT_EQ(recvComm, nullptr);
+
+    MPI_Barrier(MPI_COMM_WORLD);
+}
+
+// A post-connect failure on rank 1 must reach its otherwise healthy peer.
+// =============================================================================
+TEST_F(NetIbMPITest, CastSetupPeerFailurePropagates) {
+    SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
+                            false, kMinGpusPerNode, kNoNodeLimit);
+
+    net_ = &netIbCast;
+    // Agree before setup because init may fail after device discovery succeeds.
+    const ncclResult_t initRet = InitNetIb();
+    EXPECT_EQ(initRet, ncclSuccess) << "InitNetIb failed";
+    int ndev = 0;
+    const ncclResult_t devRet = GetDeviceCount(&ndev);
+    EXPECT_EQ(devRet, ncclSuccess) << "GetDeviceCount failed";
+    int ready = (initRet == ncclSuccess && devRet == ncclSuccess && ndev > 0) ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &ready, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    ASSERT_EQ(ready, 1) << "init or device discovery failed on at least one rank";
+
+    const int rank = MPIEnvironment::world_rank;
+    forceSetupFailureAfterConnect_ = (rank == 1);
+
+    void* listenComm = nullptr;
+    void* sendComm   = nullptr;
+    void* recvComm   = nullptr;
+    std::string why;
+    const ncclResult_t setupRet =
+        SetupCastConnection(/*dev=*/0, &listenComm, &sendComm, &recvComm, &why);
+    forceSetupFailureAfterConnect_ = false;
+
+    EXPECT_NE(setupRet, ncclSuccess)
+        << "a failure on one rank must fail setup on both";
+
+    if (rank == 0) {
+        EXPECT_EQ(why, "peer failed setup")
+            << "the healthy rank should report the peer's failure, not one of its own";
+    } else {
+        EXPECT_EQ(why, "failure injected after this rank's setup succeeded");
+    }
+
+    EXPECT_EQ(listenComm, nullptr);
+    EXPECT_EQ(sendComm, nullptr);
+    EXPECT_EQ(recvComm, nullptr);
+
+    MPI_Barrier(MPI_COMM_WORLD);
 }
 
 #endif // MPI_TESTS_ENABLED

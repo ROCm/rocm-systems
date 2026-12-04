@@ -56,14 +56,8 @@ namespace rocr {
 namespace AMD {
 
 static constexpr const char kBlitKernelSource_[] = R"(
-  // Compatibility function for GFXIP 7.
-
   function s_load_dword_offset(byte_offset)
-    if kGFXIPVersion == 7
-      return byte_offset / 4
-    else
-      return byte_offset
-    end
+    return byte_offset
   end
 
   // Memory copy for all cases except:
@@ -923,7 +917,7 @@ void BlitKernel::PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
   std::atomic_thread_fence(std::memory_order_release);
   if (queue_->IsDeviceMemRingBuf() && queue_->needsPcieOrdering()) {
     // Ensure the packet body is written as header may get reordered when writing over PCIE
-    _mm_sfence();
+    store_fence();
   }
 #if defined(__linux__)
   __atomic_store_n(&(queue_buffer[index & queue_bitmask_].full_header),

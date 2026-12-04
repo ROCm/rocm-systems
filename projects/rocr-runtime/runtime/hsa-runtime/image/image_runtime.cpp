@@ -55,7 +55,6 @@
 #include "core/inc/hsa_ext_amd_impl.h"
 #include "core/inc/exceptions.h"
 #include "resource.h"
-#include "image_manager_kv.h"
 #include "image_manager_ai.h"
 #include "image_manager_nv.h"
 #include "image_manager_gfx11.h"
@@ -193,8 +192,11 @@ hsa_status_t ImageRuntime::CreateImageManager(hsa_agent_t agent, void* data) {
 
   if (hsa_device_type == HSA_DEVICE_TYPE_GPU) {
 
-    uint32_t chip_id;
+    uint32_t chip_id = 0;
     hsa_error_code = GetGPUAsicID(agent, &chip_id);
+    if (hsa_error_code != HSA_STATUS_SUCCESS) {
+      return hsa_error_code;
+    }
     uint32_t major_ver = MajorVerFromDevID(chip_id);
 
     ImageManager* image_manager;
@@ -213,8 +215,10 @@ hsa_status_t ImageRuntime::CreateImageManager(hsa_agent_t agent, void* data) {
       image_manager = new ImageManagerAi();
       break;
     default:
-      image_manager = new ImageManagerKv();
-      break;
+      // Every GFX major in the ISA registry (isa.cpp) needs a case here. Returning an error
+      // here aborts CreateSingleton's agent iteration, which disables image support for the
+      // whole node rather than for this agent. Add a case when a new generation is added.
+      return HSA_STATUS_ERROR_INVALID_AGENT;
     }
     hsa_error_code = image_manager->Initialize(agent);
 
@@ -687,7 +691,7 @@ hsa_status_t ImageRuntime::FillImage(
 
 hsa_status_t ImageRuntime::CreateSamplerHandle(
     hsa_agent_t component,
-    const hsa_ext_sampler_descriptor_v2_t& sampler_descriptor,
+    const hsa_ext_sampler_descriptor_v3_t& sampler_descriptor,
     hsa_ext_sampler_t& sampler_handle) {
   sampler_handle.handle = 0;
 
@@ -709,7 +713,11 @@ hsa_status_t ImageRuntime::CreateSamplerHandle(
   sampler->component = component;
   sampler->desc = sampler_descriptor;
 
-  image_manager(component)->PopulateSamplerSrd(*sampler);
+  status = image_manager(component)->PopulateSamplerSrd(*sampler);
+  if (status != HSA_STATUS_SUCCESS) {
+    Sampler::Destroy(sampler);
+    return status;
+  }
 
   sampler_handle.handle = sampler->Convert();
 
@@ -825,18 +833,6 @@ hsa_status_t ImageRuntime::GetMipmapArrayLevelHandle(
 
   level_image_out.handle = 0;
 
-  // Get GPU architecture version
-  uint32_t chip_id;
-  hsa_status_t status = GetGPUAsicID(component, &chip_id);
-  if (status != HSA_STATUS_SUCCESS) {
-    return status;
-  }
-  uint32_t major_ver = MajorVerFromDevID(chip_id);
-  if (major_ver < 9) {
-    debug_print("ERROR: Mip level views not supported on GFX%u hardware\n", major_ver);
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-
   // Validate mip level
   if (mip_level < 0) {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -853,6 +849,8 @@ hsa_status_t ImageRuntime::GetMipmapArrayLevelHandle(
     debug_print("Creating mip level %u view for %u level mipmap\n",
               mip_level, array->num_levels);
   }
+
+  hsa_status_t status = HSA_STATUS_SUCCESS;
 
   // Create a view that references the parent mipmap array
   MipmappedArray* level_view = MipmappedArray::Create(component);

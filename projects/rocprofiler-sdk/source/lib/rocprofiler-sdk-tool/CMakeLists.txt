@@ -11,6 +11,7 @@ set(TOOL_HEADERS
     execution_profile.hpp
     graph_stack.hpp
     helper.hpp
+    kernel_dispatch_record.hpp
     kernel_filter_range.hpp
     kernel_iteration_filter.hpp
     stream_stack.hpp)
@@ -58,7 +59,7 @@ set_target_properties(
                SOVERSION ${PROJECT_VERSION_MAJOR}
                VERSION ${PROJECT_VERSION}
                BUILD_RPATH "\$ORIGIN:\$ORIGIN/.."
-               INSTALL_RPATH "\$ORIGIN:\$ORIGIN/..")
+               INSTALL_RPATH "\$ORIGIN:\$ORIGIN/..:\$ORIGIN/../rocm_sysdeps/lib")
 
 install(
     TARGETS rocprofiler-sdk-tool
@@ -67,3 +68,4 @@ install(
     EXPORT rocprofiler-sdk-tool-targets)
 
 add_subdirectory(kokkosp)
+add_subdirectory(list-avail)

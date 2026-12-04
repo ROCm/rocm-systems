@@ -78,11 +78,6 @@ const size_t BlitSdmaBase::kMaxSingleCopySize = SDMA_PKT_COPY_LINEAR::kMaxSize_;
 const size_t BlitSdmaBase::kMaxSingleFillSize = SDMA_PKT_CONSTANT_FILL::kMaxSize_;
 
 // Initialize size of various sDMA commands use by this module
-template <bool useGCR, bool scopeFields>
-const uint32_t BlitSdma<useGCR, scopeFields>::linear_copy_command_size_ = sizeof(SDMA_PKT_COPY_LINEAR);
-
-template <bool useGCR, bool scopeFields>
-const uint32_t BlitSdma<useGCR, scopeFields>::broadcast_copy_command_size_ = sizeof(SDMA_PKT_COPY_LINEAR_BROADCAST);
 
 template <bool useGCR, bool scopeFields>
 const uint32_t BlitSdma<useGCR, scopeFields>::swap_copy_command_size_ = sizeof(SDMA_PKT_COPY_LINEAR_SWAP);
@@ -97,7 +92,7 @@ template <bool useGCR, bool scopeFields>
 const uint32_t BlitSdma<useGCR, scopeFields>::poll_command_size_ = sizeof(SDMA_PKT_POLL_REGMEM);
 
 template <bool useGCR, bool scopeFields>
-const uint32_t BlitSdma<useGCR, scopeFields>::flush_command_size_ = sizeof(SDMA_PKT_POLL_REGMEM);
+const uint32_t BlitSdma<useGCR, scopeFields>::flush_command_size_ = sizeof(SDMA_PKT_HDP_FLUSH);
 
 template <bool useGCR, bool scopeFields>
 const uint32_t BlitSdma<useGCR, scopeFields>::atomic_command_size_ = sizeof(SDMA_PKT_ATOMIC);
@@ -122,6 +117,31 @@ uint32_t BlitSdma<useGCR, scopeFields>::gcr_command_size() {
 }
 
 template <bool useGCR, bool scopeFields>
+uint32_t BlitSdma<useGCR, scopeFields>::linear_copy_command_size() {
+  if (agent_->supported_isas()[0]->GetMajorVersion() >= 13) {
+    return sizeof(SDMA_PKT_COPY_LINEAR_GFX13);
+  } else {
+    return sizeof(SDMA_PKT_COPY_LINEAR);
+  }
+}
+
+template <bool useGCR, bool scopeFields>
+uint32_t BlitSdma<useGCR, scopeFields>::broadcast_copy_command_size() {
+  if (agent_->supported_isas()[0]->GetMajorVersion() >= 13) {
+    return sizeof(SDMA_PKT_COPY_LINEAR_BROADCAST_GFX13);
+  } else {
+    return sizeof(SDMA_PKT_COPY_LINEAR_BROADCAST);
+  }
+}
+
+// Max size in bytes for packets considering all GPU arch
+#define MAX(a, b) (((a) > (b)) ? (a) : (b))
+#define SDMA_PKT_COPY_LINEAR_MAX_DWORDS \
+  (MAX(sizeof(SDMA_PKT_COPY_LINEAR), sizeof(SDMA_PKT_COPY_LINEAR_GFX13)) / sizeof(uint32_t))
+#define SDMA_PKT_CONSTANT_FILL_MAX_DWORDS \
+  (MAX(sizeof(SDMA_PKT_CONSTANT_FILL), sizeof(SDMA_PKT_CONSTANT_FILL_GFX13)) / sizeof(uint32_t))
+
+template <bool useGCR, bool scopeFields>
 BlitSdma<useGCR, scopeFields>::BlitSdma()
     : agent_(NULL),
       queue_start_addr_(NULL),
@@ -139,6 +159,7 @@ BlitSdma<useGCR, scopeFields>::BlitSdma()
       is_dxg_(false),
       enable_sdma_hdp_flush_(false),
       sw_poll_workaround_(false),
+      sdma_epilogue_bytes_(0),
       queue_wptr_(nullptr),
       queue_rptr_(nullptr),
       queue_doorbell_(nullptr),
@@ -187,17 +208,13 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   const core::Runtime::LinkInfo& link =
             core::Runtime::runtime_singleton_->GetLinkInfo( agent_->node_id(),
                 core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
-  if (isa_version == core::Isa::Version(7, 0, 1)) {
-    platform_atomic_support_ = false;
-  } else {
-    platform_atomic_support_ = link.info.atomic_support_64bit;
-  }
+  platform_atomic_support_ = link.info.atomic_support_64bit;
 
   // HDP flush supported on gfx900 and forward.
   // gfx90a can support xGMI host to device connections so bypass HDP flush
   // in this case.
-  // gfx101x seems to have issues with HDP flushes
-  if (major >= 9 && !(major == 10 && minor == 1)) {
+  // gfx101x and gfx13 have issues with HDP flushes
+  if (major >= 9 && !(major == 10 && minor == 1) && major != 13) {
     hdp_flush_support_ = link.info.link_type != HSA_AMD_LINK_INFO_TYPE_XGMI;
   }
 
@@ -258,6 +275,9 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   is_dxg_ = core::Runtime::runtime_singleton_->thunkLoader()->IsDXG();
   needs_kmt_doorbell_ = is_dxg_ ||
                         core::Runtime::runtime_singleton_->thunkLoader()->IsDTIF();
+
+  if (agent_->sdma_native())
+    sdma_epilogue_bytes_ = agent_->properties().NativeSDMAEpilogueBytes;
   sdma_wait_idle_ = core::Runtime::runtime_singleton_->flag().sdma_wait_idle();
   enable_sdma_hdp_flush_ = core::Runtime::runtime_singleton_->flag().enable_sdma_hdp_flush();
 
@@ -471,9 +491,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   // On agent that does not support platform atomic, we replace it with
   // one or two fence packet(s) to update the signal value. The reason fence
   // is used and not write packet is because the SDMA engine may overlap a
-  // serial copy/write packets.
+  // serial copy/write packets. A signal in device memory loads across the bus,
+  // so only the fences read its value.
   const uint64_t completion_signal_value =
-      static_cast<uint64_t>(out_signal.LoadRelaxed() - 1);
+      platform_atomic_support_ ? 0 : static_cast<uint64_t>(out_signal.LoadRelaxed() - 1);
   const size_t sync_command_size = (platform_atomic_support_)
                                        ? atomic_command_size_
                                        : (completion_signal_value > UINT32_MAX)
@@ -482,10 +503,9 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
 
   // If the signal is an interrupt signal, we also need to make SDMA engine to
   // send interrupt packet to IH.
+  const uint64_t event_mailbox_ptr = out_signal.signal_.event_mailbox_ptr;
   const size_t interrupt_command_size =
-      (out_signal.signal_.event_mailbox_ptr != 0)
-          ? (fence_command_size_ + trap_command_size_)
-          : 0;
+      (event_mailbox_ptr != 0) ? (fence_command_size_ + trap_command_size_) : 0;
 
   // Add space for acquire or release Hdp flush command
   uint32_t flush_cmd_size = 0;
@@ -580,7 +600,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   }
 
   if (profiling_enabled && (gang_leader_ || gang_signals.empty())) {
-    assert(IsMultipleOf(end_ts_addr, 32));
     BuildGetGlobalTimestampCommand(command_addr,
                                    reinterpret_cast<void*>(end_ts_addr));
     command_addr += timestamp_command_size_;
@@ -637,15 +656,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   }
 
   // Update mailbox event and send interrupt to IH.
-  if (out_signal.signal_.event_mailbox_ptr != 0) {
-    BuildFenceCommand(command_addr,
-                      reinterpret_cast<uint32_t*>(out_signal.signal_.event_mailbox_ptr),
-                      static_cast<uint32_t>(out_signal.signal_.event_id));
+  if (event_mailbox_ptr != 0) {
+    const uint32_t event_id = out_signal.signal_.event_id;
+    BuildFenceCommand(command_addr, reinterpret_cast<uint32_t*>(event_mailbox_ptr), event_id);
     command_addr += fence_command_size_;
     bytes_written_[wrapped_index] = post_bytes;
     wrapped_index += fence_command_size_;
 
-    BuildTrapCommand(command_addr, out_signal.signal_.event_id);
+    BuildTrapCommand(command_addr, event_id);
     command_addr += trap_command_size_;
     bytes_written_[wrapped_index] = post_bytes;
     wrapped_index += trap_command_size_;
@@ -683,17 +701,24 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   uint64_t* end_ts_addr = nullptr;
   uint32_t total_timestamp_command_size = 0;
 
+  // Profiling: complete out_signal after the end timestamp, not via inline SIGNAL.
+  uint32_t deferred_completion_size = 0;
+
   if (profiling_enabled) {
     out_signal.GetSdmaTsAddresses(start_ts_addr, end_ts_addr);
     total_timestamp_command_size = 2 * timestamp_command_size_;
+    deferred_completion_size =
+        platform_atomic_support_ ? atomic_command_size_ : fence_64b_command_size_;
   }
 
-  const uint32_t wait_dws = dep_signals.empty() ? 0 : 7;
-  const uint32_t per_pkt_dws = 1 + wait_dws + 6 + 5;
+  const bool inline_wait = !profiling_enabled && !dep_signals.empty();
+  const uint32_t wait_dws = inline_wait ? 7 : 0;
+  const uint32_t signal_dws = profiling_enabled ? 0 : 5;
+  const uint32_t per_pkt_dws = 1 + wait_dws + 6 + signal_dws;
   const uint32_t total_copy_dws = num_copy_command * per_pkt_dws;
 
-  const uint32_t extra_polls = (dep_signals.size() > 1)
-      ? static_cast<uint32_t>(dep_signals.size() - 1) : 0;
+  const uint32_t first_polled_signal = inline_wait ? 1 : 0;
+  const uint32_t extra_polls = static_cast<uint32_t>(dep_signals.size()) - first_polled_signal;
   const uint32_t extra_poll_bytes = extra_polls * poll_64b_command_size_;
 
   const uint32_t copy_bytes = total_copy_dws * sizeof(uint32_t);
@@ -711,7 +736,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
 
   const uint32_t total_command_size =
       prologue_bytes + extra_poll_bytes + total_timestamp_command_size +
-      copy_bytes + epilogue_bytes;
+      copy_bytes + deferred_completion_size + epilogue_bytes;
 
   const uint32_t pad_size = total_command_size < min_submission_size_
       ? min_submission_size_ - total_command_size
@@ -731,7 +756,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   }
   uint32_t wrapped_index = WrapIntoRing(curr_index);
 
-  if (num_copy_command > 1)
+  if (!profiling_enabled && num_copy_command > 1)
     out_signal.AddRelaxed(num_copy_command - 1);
 
   if (emit_prologue) {
@@ -741,8 +766,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
     wrapped_index += gcr_command_size();
   }
 
-  for (uint32_t i = 1; i < dep_signals.size(); ++i) {
-    BuildPoll64bCommand(command_addr, dep_signals[i]->ValueLocation(), 0);
+  for (uint32_t index = first_polled_signal; index < dep_signals.size(); ++index) {
+    BuildPoll64bCommand(command_addr, dep_signals[index]->ValueLocation(), 0);
     command_addr += poll_64b_command_size_;
     bytes_written_[wrapped_index] = prior_bytes;
     wrapped_index += poll_64b_command_size_;
@@ -755,21 +780,30 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
     wrapped_index += timestamp_command_size_;
   }
 
-  const core::Signal* wait_sig = dep_signals.empty() ? nullptr : dep_signals[0];
+  const core::Signal* wait_sig = inline_wait ? dep_signals[0] : nullptr;
   BuildWaitSignalCopyCommand(command_addr, num_copy_command,
                              dst, src, size,
-                             wait_sig, &out_signal, false);
+                             wait_sig, profiling_enabled ? nullptr : &out_signal, false);
   bytes_written_.fill(wrapped_index, wrapped_index + copy_bytes, prior_bytes);
   bytes_written_[wrapped_index + copy_bytes - sizeof(uint32_t)] = post_bytes;
   command_addr += copy_bytes;
   wrapped_index += copy_bytes;
 
   if (profiling_enabled) {
-    assert(IsMultipleOf(end_ts_addr, 32));
     BuildGetGlobalTimestampCommand(command_addr, reinterpret_cast<void*>(end_ts_addr));
     command_addr += timestamp_command_size_;
     bytes_written_[wrapped_index] = post_bytes;
     wrapped_index += timestamp_command_size_;
+
+    if (platform_atomic_support_) {
+      BuildAtomicDecrementCommand(command_addr, out_signal.ValueLocation());
+    } else {
+      BuildFence64bCommand(command_addr, out_signal.ValueLocation(),
+                           static_cast<uint64_t>(out_signal.LoadRelaxed() - 1));
+    }
+    command_addr += deferred_completion_size;
+    bytes_written_[wrapped_index] = post_bytes;
+    wrapped_index += deferred_completion_size;
   }
 
   if (emit_epilogue) {
@@ -946,6 +980,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
     core::Signal& out_signal,
     const std::vector<core::Signal*>& body_signals) {
 
+  if (body_signals.empty()) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
   const bool profiling_enabled = agent_->profiling_enabled();
 
   uint64_t* start_ts_addr = nullptr;
@@ -957,27 +993,23 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
     total_timestamp_command_size = timestamp_command_size_;
   }
 
-  // Drain poll size: with platform atomics poll out_signal for 1 (one poll).
-  // Without platform atomics poll each body_signal for 0 (N polls).
   const uint32_t single_poll_size = is_gfx125plus_
       ? poll_64b_command_size_
       : poll_command_size_;
-  const uint32_t body_poll_size = body_signals.empty()
-      ? single_poll_size
-      : static_cast<uint32_t>(body_signals.size()) * single_poll_size;
+  const uint32_t body_poll_size =
+      static_cast<uint32_t>(body_signals.size()) * single_poll_size;
 
   uint32_t gcr_cmd_size = 0;
   if (useGCR) gcr_cmd_size = gcr_command_size();
 
-  // Final signal write: epilogue drives out_signal to 0.
-  const size_t sync_command_size = is_gfx125plus_
-      ? fence_64b_command_size_
-      : (platform_atomic_support_ ? atomic_command_size_ : fence_command_size_);
+  // Final completion: decrement out_signal, or fence it to 0 without atomics.
+  const size_t sync_command_size = platform_atomic_support_
+      ? atomic_command_size_
+      : (is_gfx125plus_ ? fence_64b_command_size_ : fence_command_size_);
 
+  const uint64_t event_mailbox_ptr = out_signal.signal_.event_mailbox_ptr;
   const size_t interrupt_command_size =
-      (out_signal.signal_.event_mailbox_ptr != 0)
-          ? (fence_command_size_ + trap_command_size_)
-          : 0;
+      (event_mailbox_ptr != 0) ? (fence_command_size_ + trap_command_size_) : 0;
 
   const uint32_t total_command_size = body_poll_size + gcr_cmd_size +
       total_timestamp_command_size + sync_command_size + interrupt_command_size;
@@ -997,20 +1029,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
   }
   uint32_t wrapped_index = WrapIntoRing(curr_index);
 
-  // Drain: wait for bodies to finish.
-  if (body_signals.empty()) {
-    // Platform atomics: bodies decremented out_signal; poll for 1.
+  // Drain: wait for every body to bring its signal to 0.
+  for (core::Signal* bs : body_signals) {
     if (is_gfx125plus_) {
-      BuildPoll64bCommand(command_addr, out_signal.ValueLocation(), 1);
+      BuildPoll64bCommand(command_addr, bs->ValueLocation(), 0);
       command_addr += poll_64b_command_size_;
     } else {
-      uint32_t* sig_lo = reinterpret_cast<uint32_t*>(out_signal.ValueLocation());
-      BuildPollCommand(command_addr, &sig_lo[0], 1);
-      command_addr += poll_command_size_;
-    }
-  } else {
-    // No platform atomics (never gfx125+): bodies fenced body_signals to 0.
-    for (core::Signal* bs : body_signals) {
       uint32_t* sig_lo = reinterpret_cast<uint32_t*>(bs->ValueLocation());
       BuildPollCommand(command_addr, &sig_lo[0], 0);
       command_addr += poll_command_size_;
@@ -1027,7 +1051,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
   }
 
   if (profiling_enabled) {
-    assert(IsMultipleOf(end_ts_addr, 32));
     BuildGetGlobalTimestampCommand(command_addr,
                                    reinterpret_cast<void*>(end_ts_addr));
     command_addr += timestamp_command_size_;
@@ -1035,13 +1058,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
     wrapped_index += timestamp_command_size_;
   }
 
-  // Write out_signal to 0 (final completion).
-  if (is_gfx125plus_) {
-    BuildFence64bCommand(command_addr, out_signal.ValueLocation(), 0);
-    command_addr += fence_64b_command_size_;
-  } else if (platform_atomic_support_) {
+  if (platform_atomic_support_) {
     BuildAtomicDecrementCommand(command_addr, out_signal.ValueLocation());
     command_addr += atomic_command_size_;
+  } else if (is_gfx125plus_) {
+    BuildFence64bCommand(command_addr, out_signal.ValueLocation(), 0);
+    command_addr += fence_64b_command_size_;
   } else {
     uint32_t* sig_lo = reinterpret_cast<uint32_t*>(out_signal.ValueLocation());
     BuildFenceCommand(command_addr, sig_lo, 0);
@@ -1050,15 +1072,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
   bytes_written_[wrapped_index] = prior_bytes;
   wrapped_index += sync_command_size;
 
-  if (out_signal.signal_.event_mailbox_ptr != 0) {
-    BuildFenceCommand(command_addr,
-                      reinterpret_cast<uint32_t*>(out_signal.signal_.event_mailbox_ptr),
-                      static_cast<uint32_t>(out_signal.signal_.event_id));
+  if (event_mailbox_ptr != 0) {
+    const uint32_t event_id = out_signal.signal_.event_id;
+    BuildFenceCommand(command_addr, reinterpret_cast<uint32_t*>(event_mailbox_ptr), event_id);
     command_addr += fence_command_size_;
     bytes_written_[wrapped_index] = prior_bytes;
     wrapped_index += fence_command_size_;
 
-    BuildTrapCommand(command_addr, out_signal.signal_.event_id);
+    BuildTrapCommand(command_addr, event_id);
     command_addr += trap_command_size_;
     bytes_written_[wrapped_index] = prior_bytes;
     wrapped_index += trap_command_size_;
@@ -1075,10 +1096,17 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
 }
 
 template <bool useGCR, bool scopeFields>
+bool BlitSdma<useGCR, scopeFields>::FusedEpilogueRequired(
+    const core::Signal& out_signal) const {
+  return useGCR || agent_->profiling_enabled() || out_signal.signal_.event_mailbox_ptr != 0;
+}
+
+template <bool useGCR, bool scopeFields>
 hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     const std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal,
     core::Signal* prologue_signal,
+    core::Signal* group_signal,
     hsa_amd_memory_copy_op_type_t op,
     const std::vector<void*>& dsts,
     const std::vector<const void*>& srcs,
@@ -1086,6 +1114,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     const std::vector<size_t>& sizes_b,
     bool indirect_src, bool indirect_dst,
     const std::vector<core::Signal*>& body_deps) {
+
+  // The ops of a batch share out_signal, so completing it takes an atomic
+  // decrement: the epilogue's, and the body packets' SIGNAL (a 64-bit atomic
+  // sub). A fence cannot stand in for them. It writes an absolute value, so it
+  // overwrites the decrements of the other ops in the batch and the signal
+  // never reaches 0. Without 64-bit platform atomics this path cannot complete
+  // a shared signal, so it is refused.
+  if (!platform_atomic_support_) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const size_t num_entries = dsts.size();
   const bool profiling_enabled = agent_->profiling_enabled();
@@ -1097,10 +1133,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   // Epilogue fast path: the epilogue exists to (a) raise the completion
   // interrupt (fence+trap) once all engines finish, (b) order a GCR cache
   // writeback before signalling, and (c) emit the profiling end-timestamp.
-  // When none of those apply, the poll+fence are redundant: the final body
-  // packet decrements out_signal after its copy. We drop the whole epilogue and
-  // shift the signal target down by one so that decrement lands on the done value.
-  const bool skip_epilogue = !useGCR && !profiling_enabled && !has_mailbox;
+  // When none of those apply (no group_signal), the final body packets
+  // decrement out_signal directly and the whole epilogue is dropped.
+  const bool skip_epilogue = group_signal == nullptr;
+  core::Signal& body_done = skip_epilogue ? out_signal : *group_signal;
 
   // --- Prologue size computation ---
   uint32_t prologue_size = 0;
@@ -1167,7 +1203,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     if (useGCR) epilogue_size += gcr_command_size();
     if (profiling_enabled) epilogue_size += timestamp_command_size_;
 
-    epilogue_size += fence_64b_command_size_;
+    epilogue_size += atomic_command_size_;
 
     if (has_mailbox)
       epilogue_size += fence_command_size_ + trap_command_size_;
@@ -1192,11 +1228,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     post_bytes = bytes_queued_;
   }
   uint32_t wrapped_index = WrapIntoRing(curr_index);
-
-  // With no epilogue fence to perform the final completion decrement, the body
-  // SIGNAL must reach the done value itself: drop the target by one.
-  if (skip_epilogue)
-    out_signal.SubRelaxed(1);
 
   // === PROLOGUE SECTION ===
   if (need_prologue) {
@@ -1260,7 +1291,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     const bool is_last_entry = i + 1 == num_entries;
     const core::Signal* wait_signal =
         is_first_entry ? wait_sig : nullptr;
-    core::Signal* signal_signal = is_last_entry ? &out_signal : nullptr;
+    core::Signal* signal_signal = is_last_entry ? &body_done : nullptr;
 
     if (is_indirect) {
       BuildWaitSignalIndirectCopyCommand(command_addr,
@@ -1270,7 +1301,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     } else if (is_swap) {
       BuildWaitSignalSwapCommand(command_addr, chunks[i],
           dsts[i], const_cast<void*>(srcs[i]),
-          sizes_a[i], sizes_b[i],
+          sizes_b[i], sizes_a[i],  // addr_a is dst: pair it with the dst size
           wait_signal, signal_signal);
     } else {
       BuildWaitSignalCopyCommand(command_addr, chunks[i],
@@ -1294,7 +1325,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   // Skipped entirely on the fast path: the final packet's SIGNAL is the
   // completion edge (see skip_epilogue above).
   if (!skip_epilogue) {
-    BuildPoll64bCommand(command_addr, out_signal.ValueLocation(), 1);
+    BuildPoll64bCommand(command_addr, group_signal->ValueLocation(), 0);
     command_addr += poll_64b_command_size_;
     bytes_written_[wrapped_index] = post_bytes;
     wrapped_index += poll_64b_command_size_;
@@ -1310,17 +1341,16 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
       uint64_t* start_ts_addr = nullptr;
       uint64_t* end_ts_addr = nullptr;
       out_signal.GetSdmaTsAddresses(start_ts_addr, end_ts_addr);
-      assert(IsMultipleOf(end_ts_addr, 32));
       BuildGetGlobalTimestampCommand(command_addr, reinterpret_cast<void*>(end_ts_addr));
       command_addr += timestamp_command_size_;
       bytes_written_[wrapped_index] = post_bytes;
       wrapped_index += timestamp_command_size_;
     }
 
-    BuildFence64bCommand(command_addr, out_signal.ValueLocation(), 0);
-    command_addr += fence_64b_command_size_;
+    BuildAtomicDecrementCommand(command_addr, out_signal.ValueLocation());
+    command_addr += atomic_command_size_;
     bytes_written_[wrapped_index] = post_bytes;
-    wrapped_index += fence_64b_command_size_;
+    wrapped_index += atomic_command_size_;
 
     if (has_mailbox) {
       BuildFenceCommand(command_addr,
@@ -1357,13 +1387,19 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     bool indirect_src, bool indirect_dst,
     const std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal,
-    core::Signal* body_signal) {
+    core::Signal* body_signal,
+    const size_t* dst_size_list) {
 
   const size_t num_entries = indices.size();
   if (num_entries == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const bool is_swap = (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP);
   const bool is_indirect = (indirect_src || indirect_dst);
+
+  // Dst-side swap size; defaults to the src side.
+  auto b_size = [&](uint32_t d) -> size_t {
+    return (is_swap && dst_size_list != nullptr) ? dst_size_list[d] : size_list[d];
+  };
 
   if (is_indirect && !indirect_copy_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -1385,7 +1421,9 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     uint32_t total_chunks = 0;
     uint64_t total_bytes = 0;
     for (size_t i = 0; i < num_entries; ++i) {
-      const size_t entry_size = size_list[indices[i]];
+      const uint32_t d = indices[i];
+      // Asymmetric swap: chunk by the larger side.
+      const size_t entry_size = is_swap ? std::max(size_list[d], b_size(d)) : size_list[d];
       if (is_indirect && entry_size > max_copy_size)
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       chunks[i] = is_indirect ? 1
@@ -1446,7 +1484,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       } else if (is_swap) {
         BuildWaitSignalSwapCommand(command_addr, chunks[i],
             dst_list[d], const_cast<void*>(src_list[d]),
-            size_list[d], size_list[d],
+            b_size(d), size_list[d],  // addr_a is dst: pair it with the dst size
             wait_signal, signal_signal);
       } else {
         BuildWaitSignalCopyCommand(command_addr, chunks[i],
@@ -1492,7 +1530,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
 
     const uint32_t per_pkt_dws = is_swap
         ? static_cast<uint32_t>(sizeof(SDMA_PKT_COPY_LINEAR_SWAP) / sizeof(uint32_t))
-        : static_cast<uint32_t>(sizeof(SDMA_PKT_COPY_LINEAR) / sizeof(uint32_t));
+        : static_cast<uint32_t>(linear_copy_command_size() / sizeof(uint32_t));
 
     std::vector<uint32_t> chunks(num_entries);
     uint32_t total_copy_bytes = 0;
@@ -1539,6 +1577,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       const uint32_t entry_copy_bytes = chunks[i] * per_pkt_dws * sizeof(uint32_t);
 
       if (is_swap) {
+        // Single-count packet; DmaCopyFanOutOp rejects asymmetric swaps.
+        assert(b_size(d) == size_list[d] && "asymmetric swap reached classic swap builder");
         BuildSwapCopyCommand(command_addr, chunks[i],
                              dst_list[d], const_cast<void*>(src_list[d]), size_list[d]);
       } else {
@@ -1590,14 +1630,16 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyCommand(void* dst, c
                                kMaxSingleCopySize;
   const uint32_t num_copy_command = (size + max_copy_size - 1) / max_copy_size;
 
+  const uint32_t packet_size_dwords = linear_copy_command_size() / 4;
+
   // Avoid heap allocation for common single-packet case.
-  SDMA_PKT_COPY_LINEAR stack_buff;
-  std::vector<SDMA_PKT_COPY_LINEAR> heap_buff(num_copy_command > 1 ? num_copy_command : 0);
-  auto* buff = num_copy_command <= 1 ? &stack_buff : heap_buff.data();
+  uint32_t stack_buff[SDMA_PKT_COPY_LINEAR_MAX_DWORDS];
+  std::vector<uint32_t> heap_buff(num_copy_command > 1 ? num_copy_command * packet_size_dwords : 0);
+  auto* buff = num_copy_command <= 1 ? stack_buff : heap_buff.data();
 
   BuildCopyCommand(reinterpret_cast<char*>(buff), num_copy_command, dst, src, size);
 
-  return SubmitBlockingCommand(buff, num_copy_command * sizeof(SDMA_PKT_COPY_LINEAR), size);
+  return SubmitBlockingCommand(buff, num_copy_command * linear_copy_command_size(), size);
 }
 
 template <bool useGCR, bool scopeFields>
@@ -1625,14 +1667,16 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyCommand(void* dst, c
                                kMaxSingleCopySize;
   const uint32_t num_copy_command = (size + max_copy_size - 1) / max_copy_size;
 
+  const uint32_t packet_size_dwords = linear_copy_command_size() / 4;
+
   // Avoid heap allocation for common single-packet case.
-  SDMA_PKT_COPY_LINEAR stack_buff;
-  std::vector<SDMA_PKT_COPY_LINEAR> heap_buff(num_copy_command > 1 ? num_copy_command : 0);
-  auto* buff = num_copy_command <= 1 ? &stack_buff : heap_buff.data();
+  uint32_t stack_buff[SDMA_PKT_COPY_LINEAR_MAX_DWORDS];
+  std::vector<uint32_t> heap_buff(num_copy_command > 1 ? num_copy_command * packet_size_dwords : 0);
+  auto* buff = num_copy_command <= 1 ? stack_buff : heap_buff.data();
 
   BuildCopyCommand(reinterpret_cast<char*>(buff), num_copy_command, dst, src, size);
 
-  return SubmitCommand(buff, num_copy_command * sizeof(SDMA_PKT_COPY_LINEAR), size, dep_signals,
+  return SubmitCommand(buff, num_copy_command * linear_copy_command_size(), size, dep_signals,
                        out_signal, gang_signals);
 }
 
@@ -1671,9 +1715,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBroadcastCommand(
   // Total command buffer: broadcast packets for each pair, plus linear packets
   // for the remainder destination, all multiplied by the number of size chunks.
   const size_t broadcast_bytes = num_pairs * num_chunks *
-                                 static_cast<size_t>(broadcast_copy_command_size_);
+                                 static_cast<size_t>(broadcast_copy_command_size());
+  const size_t linear_cmd_size = linear_copy_command_size();
   const size_t linear_bytes = has_remainder ?
-                              (num_chunks * static_cast<size_t>(linear_copy_command_size_)) : 0;
+                              (num_chunks * linear_cmd_size) : 0;
   const size_t total_cmd_size = broadcast_bytes + linear_bytes;
 
   std::vector<char> cmd_buf(total_cmd_size, 0);
@@ -1683,7 +1728,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBroadcastCommand(
   for (uint32_t p = 0; p < num_pairs; ++p) {
     BuildBroadcastCopyCommand(cmd_ptr, num_chunks,
                               dsts[p * 2], dsts[p * 2 + 1], src, size);
-    cmd_ptr += num_chunks * broadcast_copy_command_size_;
+    cmd_ptr += num_chunks * broadcast_copy_command_size();
   }
 
   // Handle the remaining odd destination with a regular linear copy.
@@ -1707,11 +1752,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   if (dsts.empty() || size == 0)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  // The multicast packet's num_of_destination is a 10-bit field encoded as
-  // (count - 1), so at most 1024 destinations fit; reject more to avoid
-  // truncating the field and corrupting the packet.
-  constexpr size_t kMaxMulticastDsts = 1u << 10;  // 1024
-  if (dsts.size() > kMaxMulticastDsts)
+  // Reject more destinations than the packet's num_of_destination field can
+  // encode; see BlitSdmaBase::kMaxMulticastDsts. Callers route a larger
+  // broadcast to fan-out rather than reaching here, so this is a packet-shape
+  // guard rather than a limit the API surfaces.
+  if (dsts.size() > BlitSdmaBase::kMaxMulticastDsts)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const uint32_t num_dsts = static_cast<uint32_t>(dsts.size());
@@ -1859,76 +1904,103 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
 
 template <bool useGCR, bool scopeFields>
 hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCopyRectCommand(
-    const hsa_pitched_ptr_t* dst, const hsa_dim3_t* dst_offset, const hsa_pitched_ptr_t* src,
-    const hsa_dim3_t* src_offset, const hsa_dim3_t* range, std::vector<core::Signal*>& dep_signals,
+    const hsa_amd_memory_copy_rect_ptr_t* srcs, const hsa_amd_memory_copy_rect_ptr_t* dsts,
+    const hsa_dim3_t* ranges, uint16_t num_rects, std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal) {
-  // Hardware requires DWORD alignment for base address, pitches
-  // Also confirm that we have a geometric rect (copied block does not wrap an edge).
-  if (((uintptr_t)dst->base) % 4 != 0 || ((uintptr_t)src->base) % 4 != 0)
-    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
-                             "Copy rect base address not aligned.");
-  if (((uintptr_t)dst->pitch) % 4 != 0 || ((uintptr_t)src->pitch) % 4 != 0)
-    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect pitch not aligned.");
-  if (((uintptr_t)dst->slice) % 4 != 0 || ((uintptr_t)src->slice) % 4 != 0)
-    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect slice not aligned.");
-  if (uint64_t(src_offset->x) + range->x > src->pitch ||
-      uint64_t(dst_offset->x) + range->x > dst->pitch)
-    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect width out of range.");
-  if ((src->slice != 0) && (uint64_t(src_offset->y) + range->y) > src->slice / src->pitch)
-    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect height out of range.");
-  if ((dst->slice != 0) && (uint64_t(dst_offset->y) + range->y) > dst->slice / dst->pitch)
-    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect height out of range.");
-  if (range->z > 1 && (src->slice == 0 || dst->slice == 0))
-    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect slice needed.");
+  // Use dword buffer to accommodate different packet sizes
+  std::vector<uint32_t> pkts;
+  auto append = [&](size_t sizeInBytes) {
+    assert(sizeInBytes % 4 == 0 && "SDMA packet size must be DWORD aligned");
+    size_t offset = pkts.size();
+    pkts.resize(offset + sizeInBytes / 4);
+    return &pkts[offset];
+  };
+  const size_t max_copy_size = MaxSingleLinearCopySize();
 
-  // GFX12 or later use a different packet format that is incompatible (fields changed in size and location).
-  const bool isGFX12Plus =
-                        (agent_->supported_isas()[0]->GetMajorVersion() >= 12);
-
-  // Common and GFX12 packet must match in size to use same code for vector/append.
-  static_assert(sizeof(SDMA_PKT_COPY_LINEAR_RECT) == sizeof(SDMA_PKT_COPY_LINEAR_RECT_GFX12), "");
-
-  const uint max_pitch = 1 << (isGFX12Plus ? SDMA_PKT_COPY_LINEAR_RECT_GFX12::pitch_bits : SDMA_PKT_COPY_LINEAR_RECT::pitch_bits);
-
-  std::vector<SDMA_PKT_COPY_LINEAR_RECT> pkts;
-  std::vector<uint64_t> bytes_moved;
-  auto append = [&](size_t size) {
-    assert(size == sizeof(SDMA_PKT_COPY_LINEAR_RECT) && "SDMA packet size missmatch");
-    pkts.emplace_back(SDMA_PKT_COPY_LINEAR_RECT());
-    return &pkts.back();
+  // Contiguous rects that continue each other in both source and destination collect into one
+  // linear run. Any other rect flushes the run first, so the packets keep the rect order.
+  char* run_dst = nullptr;
+  const char* run_src = nullptr;
+  size_t run_size = 0;
+  auto flush_run = [&]() {
+    if (run_size == 0) return;
+    const uint32_t num_copy_command = (run_size + max_copy_size - 1) / max_copy_size;
+    BuildCopyCommand(reinterpret_cast<char*>(append(num_copy_command * linear_copy_command_size())), num_copy_command,
+                     run_dst, run_src, run_size);
+    run_size = 0;
   };
 
-  // Do wide pitch 2D copies along X-Z
-  if (range->z == 1 && (src->pitch > max_pitch || dst->pitch > max_pitch)) {
-    hsa_pitched_ptr_t Src = *src;
-    hsa_pitched_ptr_t Dst = *dst;
-    hsa_dim3_t Soff = *src_offset;
-    hsa_dim3_t Doff = *dst_offset;
-    hsa_dim3_t Range = *range;
+  // Every box is checked and built before the single submission, so a failing
+  // box leaves the ring and the completion signal untouched.
+  uint64_t size = 0;
+  for (uint16_t i = 0; i < num_rects; ++i) {
+    const hsa_pitched_ptr_t* dst = &dsts[i].pitched_ptr;
+    const hsa_dim3_t* dst_offset = &dsts[i].offset;
+    const hsa_pitched_ptr_t* src = &srcs[i].pitched_ptr;
+    const hsa_dim3_t* src_offset = &srcs[i].offset;
+    const hsa_dim3_t* range = &ranges[i];
 
-    Src.base = static_cast<char*>(Src.base) + Soff.z * Src.slice + Soff.y * Src.pitch;
-    Dst.base = static_cast<char*>(Dst.base) + Doff.z * Dst.slice + Doff.y * Dst.pitch;
-    Soff.y = Soff.z = 0;
-    Doff.y = Doff.z = 0;
+    // Hardware requires DWORD alignment for base address, pitches
+    // Also confirm that we have a geometric rect (copied block does not wrap an edge).
+    if (((uintptr_t)dst->base) % 4 != 0 || ((uintptr_t)src->base) % 4 != 0)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                               "Copy rect base address not aligned.");
+    if (((uintptr_t)dst->pitch) % 4 != 0 || ((uintptr_t)src->pitch) % 4 != 0)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect pitch not aligned.");
+    if (((uintptr_t)dst->slice) % 4 != 0 || ((uintptr_t)src->slice) % 4 != 0)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect slice not aligned.");
+    if (uint64_t(src_offset->x) + range->x > src->pitch ||
+        uint64_t(dst_offset->x) + range->x > dst->pitch)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect width out of range.");
+    if ((src->slice != 0) && (uint64_t(src_offset->y) + range->y) > src->slice / src->pitch)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect height out of range.");
+    if ((dst->slice != 0) && (uint64_t(dst_offset->y) + range->y) > dst->slice / dst->pitch)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect height out of range.");
+    if (range->z > 1 && (src->slice == 0 || dst->slice == 0))
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT, "Copy rect slice needed.");
 
-    Src.slice = Src.pitch;
-    Src.pitch = 0;
-    Dst.slice = Dst.pitch;
-    Dst.pitch = 0;
+    // Rows are packed when each row starts where the previous row ends (a single row, or rows as
+    // wide as the pitch); layers are packed when each layer starts where the previous layer ends
+    // (a single layer, or layers as large as the slice).
+    const size_t plane = static_cast<size_t>(range->x) * range->y;
+    const bool rows_packed = range->y == 1 || (src->pitch == range->x && dst->pitch == range->x);
+    const bool layers_packed = range->z == 1 || (src->slice == plane && dst->slice == plane);
+    char* dst_layer =
+        static_cast<char*>(dst->base) + dst_offset->z * dst->slice + dst_offset->y * dst->pitch;
+    char* src_layer =
+        static_cast<char*>(src->base) + src_offset->z * src->slice + src_offset->y * src->pitch;
 
-    Range.z = Range.y;
-    Range.y = 1;
-
-    BuildCopyRectCommand(append, &Dst, &Doff, &Src, &Soff, &Range);
-  } else {
-    BuildCopyRectCommand(append, dst, dst_offset, src, src_offset, range);
+    if (rows_packed && layers_packed) {
+      // Whole rect is contiguous: linear packets, merged with adjacent rects.
+      char* block_dst = dst_layer + dst_offset->x;
+      const char* block_src = src_layer + src_offset->x;
+      if (run_dst + run_size != block_dst || run_src + run_size != block_src) {
+        flush_run();
+        run_dst = block_dst;
+        run_src = block_src;
+      }
+      run_size += plane * range->z;
+    } else if (rows_packed && plane <= UINT32_MAX) {
+      // Only layers (X x Y) are contiguous: one rect row per layer, slice as pitch.
+      flush_run();
+      const hsa_pitched_ptr_t folded_dst = {dst_layer, dst->slice, 0};
+      const hsa_pitched_ptr_t folded_src = {src_layer, src->slice, 0};
+      const hsa_dim3_t folded_dst_offset = {dst_offset->x, 0, 0};
+      const hsa_dim3_t folded_src_offset = {src_offset->x, 0, 0};
+      const hsa_dim3_t folded_range = {static_cast<uint32_t>(plane), range->z, 1};
+      BuildCopyRectCommand(append, &folded_dst, &folded_dst_offset, &folded_src, &folded_src_offset,
+                           &folded_range);
+    } else {
+      flush_run();
+      BuildCopyRectCommand(append, dst, dst_offset, src, src_offset, range);
+    }
+    size += static_cast<uint64_t>(range->x) * static_cast<uint64_t>(range->y) * range->z;
   }
-
-  uint64_t size = static_cast<uint64_t>(range->x) * static_cast<uint64_t>(range->y) * range->z;
+  flush_run();
 
   std::vector<core::Signal*> gang_signals(0);
 
-  return SubmitCommand(&pkts[0], pkts.size() * sizeof(SDMA_PKT_COPY_LINEAR_RECT), size, dep_signals,
+  return SubmitCommand(pkts.data(), pkts.size() * sizeof(uint32_t), size, dep_signals,
                        out_signal, gang_signals);
 }
 
@@ -1938,14 +2010,19 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearFillCommand(void* ptr, u
 
   const uint32_t num_fill_command = (size + kMaxSingleFillSize - 1) / kMaxSingleFillSize;
 
+  // Determine packet size based on architecture (in dwords)
+  const bool isGFX13Plus = (agent_->supported_isas()[0]->GetMajorVersion() >= 13);
+  const uint32_t packet_size_dwords = (isGFX13Plus ? sizeof(SDMA_PKT_CONSTANT_FILL_GFX13) :
+                                                     sizeof(SDMA_PKT_CONSTANT_FILL)) / 4;
+
   // Avoid heap allocation for common single-packet case.
-  SDMA_PKT_CONSTANT_FILL stack_buff;
-  std::vector<SDMA_PKT_CONSTANT_FILL> heap_buff(num_fill_command > 1 ? num_fill_command : 0);
-  auto* buff = num_fill_command <= 1 ? &stack_buff : heap_buff.data();
+  uint32_t stack_buff[SDMA_PKT_CONSTANT_FILL_MAX_DWORDS];
+  std::vector<uint32_t> heap_buff(num_fill_command > 1 ? num_fill_command * packet_size_dwords : 0);
+  auto* buff = num_fill_command <= 1 ? stack_buff : heap_buff.data();
 
   BuildFillCommand(reinterpret_cast<char*>(buff), num_fill_command, ptr, value, count);
 
-  return SubmitBlockingCommand(buff, num_fill_command * sizeof(SDMA_PKT_CONSTANT_FILL), size);
+  return SubmitBlockingCommand(buff, num_fill_command * packet_size_dwords * sizeof(uint32_t), size);
 }
 
 template <bool useGCR, bool scopeFields> hsa_status_t BlitSdma<useGCR, scopeFields>::EnableProfiling(bool enable) {
@@ -1954,8 +2031,12 @@ template <bool useGCR, bool scopeFields> hsa_status_t BlitSdma<useGCR, scopeFiel
 
 template <bool useGCR, bool scopeFields>
 char* BlitSdma<useGCR, scopeFields>::AcquireWriteAddress(uint32_t cmd_size, uint64_t& curr_index) {
+  // Reserve the caller's packets plus the FENCE epilogue libhsakmt appends on the doorbell
+  // (0 on non-native paths), so the write index stays in step with the submitted wptr and the
+  // epilogue cannot straddle the ring end.
+  const uint32_t reserve_size = cmd_size + sdma_epilogue_bytes_;
   // Ring is full when all but one byte is written.
-  if (cmd_size >= kQueueSize) {
+  if (reserve_size >= kQueueSize) {
     return nullptr;
   }
 
@@ -1965,14 +2046,14 @@ char* BlitSdma<useGCR, scopeFields>::AcquireWriteAddress(uint32_t cmd_size, uint
     // Check whether a linear region of the requested size is available.
     // If == cmd_size: region is at beginning of ring.
     // If < cmd_size: region intersects end of ring, pad with no-ops and retry.
-    if (WrapIntoRing(curr_index + cmd_size) < cmd_size) {
+    if (WrapIntoRing(curr_index + reserve_size) < reserve_size) {
       PadRingToEnd(curr_index);
       curr_index = atomic::Load(&cached_reserve_index_, std::memory_order_acquire);
       continue;
     }
 
     // Check whether the engine has finished using this region.
-    const uint64_t new_index = curr_index + cmd_size;
+    const uint64_t new_index = curr_index + reserve_size;
 
     if (CanWriteUpto(new_index) == false) {
       // Wait for read index to move and try again.
@@ -1990,7 +2071,7 @@ char* BlitSdma<useGCR, scopeFields>::AcquireWriteAddress(uint32_t cmd_size, uint
 
     // CAS failed -- reuse the observed value directly, skip redundant atomic Load.
     curr_index = observed;
-    _mm_pause();
+    cpu_relax();
   }
 
   return nullptr;
@@ -2049,12 +2130,15 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
 
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::ReleaseWriteAddress(uint64_t curr_index, uint32_t cmd_size) {
-  if (cmd_size > kQueueSize) {
+  // Advance by packets + reserved epilogue so the doorbell wptr matches the reservation;
+  // libhsakmt fills [end-epilogue, end) with the progress FENCE.
+  const uint32_t reserve_size = cmd_size + sdma_epilogue_bytes_;
+  if (reserve_size > kQueueSize) {
     assert(false && "cmd_addr is outside the queue buffer range");
     return;
   }
 
-  UpdateWriteAndDoorbellRegister(curr_index, curr_index + cmd_size);
+  UpdateWriteAndDoorbellRegister(curr_index, curr_index + reserve_size);
 }
 
 template <bool useGCR, bool scopeFields>
@@ -2065,7 +2149,7 @@ void BlitSdma<useGCR, scopeFields>::PadRingToEnd(uint64_t curr_index) {
   // Check whether the engine has finished using this region.
   if (CanWriteUpto(new_index) == false) {
     // Engine hasn't freed this region yet.  Pause briefly.
-    _mm_pause();
+    cpu_relax();
     return;
   }
 
@@ -2135,7 +2219,7 @@ void BlitSdma<useGCR, scopeFields>::BuildFenceCommand(char* fence_command_addr, 
     packet_addr->ADDR_LO_UNION.addr_31_0 = ptrlow32(fence);
     packet_addr->ADDR_HI_UNION.addr_63_32 = ptrhigh32(fence);
 
-    packet_addr->DATA_UNION.data = fence_value;\
+    packet_addr->DATA_UNION.data = fence_value;
   }
 }
 
@@ -2145,6 +2229,10 @@ void BlitSdma<useGCR, scopeFields>::BuildCopyCommand(char* cmd_addr, uint32_t nu
   size_t cur_size = 0;
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_ :
                                                               kMaxSingleCopySize;
+
+  // GFX13 or later use a different packet format with an additional DWORD
+  const bool isGFX13Plus = (agent_->supported_isas()[0]->GetMajorVersion() >= 13);
+
   for (uint32_t i = 0; i < num_copy_command; ++i) {
     const uint32_t copy_size =
         static_cast<uint32_t>(std::min((size - cur_size), max_copy_size));
@@ -2152,33 +2240,61 @@ void BlitSdma<useGCR, scopeFields>::BuildCopyCommand(char* cmd_addr, uint32_t nu
     void* cur_dst = static_cast<char*>(dst) + cur_size;
     const void* cur_src = static_cast<const char*>(src) + cur_size;
 
-    SDMA_PKT_COPY_LINEAR* packet_addr =
-        reinterpret_cast<SDMA_PKT_COPY_LINEAR*>(cmd_addr);
+    if (isGFX13Plus) {
+      SDMA_PKT_COPY_LINEAR_GFX13* packet_addr =
+          reinterpret_cast<SDMA_PKT_COPY_LINEAR_GFX13*>(cmd_addr);
 
-    memset(packet_addr, 0, sizeof(SDMA_PKT_COPY_LINEAR));
+      memset(packet_addr, 0, sizeof(SDMA_PKT_COPY_LINEAR_GFX13));
 
-    packet_addr->HEADER_UNION.op = SDMA_OP_COPY;
-    packet_addr->HEADER_UNION.sub_op = SDMA_SUBOP_COPY_LINEAR;
+      packet_addr->HEADER_UNION.op = SDMA_OP_COPY;
+      packet_addr->HEADER_UNION.sub_op = SDMA_SUBOP_COPY_LINEAR;
 
-    if (scopeFields) packet_addr->HEADER_UNION.npd = 1;
+      if (scopeFields) packet_addr->HEADER_UNION.npd = 1;
 
-    if (max_copy_size == max_single_linear_copy_size_)
-      packet_addr->COUNT_UNION.count_ext.count = copy_size - 1; /* count is 1-based */
-    else
-      packet_addr->COUNT_UNION.count.count = copy_size - 1; /* count is 1-based */
+      packet_addr->COUNT_UNION.count = copy_size - 1; /* count is 1-based */
 
-    if (scopeFields) {
-      packet_addr->PARAMETER_UNION.dst_scope = SDMA_MEMORY_SCOPE_SYS;
-      packet_addr->PARAMETER_UNION.src_scope = SDMA_MEMORY_SCOPE_SYS;
+      if (scopeFields) {
+        packet_addr->PARAMETER_UNION.dst_scope = SDMA_MEMORY_SCOPE_SYS;
+        packet_addr->PARAMETER_UNION.src_scope = SDMA_MEMORY_SCOPE_SYS;
+      }
+
+      packet_addr->SRC_ADDR_LO_UNION.src_addr_31_0 = ptrlow32(cur_src);
+      packet_addr->SRC_ADDR_HI_UNION.src_addr_63_32 = ptrhigh32(cur_src);
+
+      packet_addr->DST_ADDR_LO_UNION.dst_addr_31_0 = ptrlow32(cur_dst);
+      packet_addr->DST_ADDR_HI_UNION.dst_addr_63_32 = ptrhigh32(cur_dst);
+
+      cmd_addr += sizeof(SDMA_PKT_COPY_LINEAR_GFX13);
+    } else {
+      SDMA_PKT_COPY_LINEAR* packet_addr =
+          reinterpret_cast<SDMA_PKT_COPY_LINEAR*>(cmd_addr);
+
+      memset(packet_addr, 0, sizeof(SDMA_PKT_COPY_LINEAR));
+
+      packet_addr->HEADER_UNION.op = SDMA_OP_COPY;
+      packet_addr->HEADER_UNION.sub_op = SDMA_SUBOP_COPY_LINEAR;
+
+      if (scopeFields) packet_addr->HEADER_UNION.npd = 1;
+
+      if (max_copy_size == max_single_linear_copy_size_)
+        packet_addr->COUNT_UNION.count_ext.count = copy_size - 1; /* count is 1-based */
+      else
+        packet_addr->COUNT_UNION.count.count = copy_size - 1; /* count is 1-based */
+
+      if (scopeFields) {
+        packet_addr->PARAMETER_UNION.dst_scope = SDMA_MEMORY_SCOPE_SYS;
+        packet_addr->PARAMETER_UNION.src_scope = SDMA_MEMORY_SCOPE_SYS;
+      }
+
+      packet_addr->SRC_ADDR_LO_UNION.src_addr_31_0 = ptrlow32(cur_src);
+      packet_addr->SRC_ADDR_HI_UNION.src_addr_63_32 = ptrhigh32(cur_src);
+
+      packet_addr->DST_ADDR_LO_UNION.dst_addr_31_0 = ptrlow32(cur_dst);
+      packet_addr->DST_ADDR_HI_UNION.dst_addr_63_32 = ptrhigh32(cur_dst);
+
+      cmd_addr += sizeof(SDMA_PKT_COPY_LINEAR);
     }
 
-    packet_addr->SRC_ADDR_LO_UNION.src_addr_31_0 = ptrlow32(cur_src);
-    packet_addr->SRC_ADDR_HI_UNION.src_addr_63_32 = ptrhigh32(cur_src);
-
-    packet_addr->DST_ADDR_LO_UNION.dst_addr_31_0 = ptrlow32(cur_dst);
-    packet_addr->DST_ADDR_HI_UNION.dst_addr_63_32 = ptrhigh32(cur_dst);
-
-    cmd_addr += linear_copy_command_size_;
     cur_size += copy_size;
   }
 
@@ -2189,6 +2305,7 @@ template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildBroadcastCopyCommand(char* cmd_addr, uint32_t num_copy_command,
                                                   void* dst1, void* dst2,
                                                   const void* src, size_t size) {
+  const bool isGFX13Plus = (agent_->supported_isas()[0]->GetMajorVersion() >= 13);
   [[maybe_unused]] constexpr size_t kMask = SDMA_PKT_COPY_LINEAR_BROADCAST::kDstAlignMask_;
   assert((reinterpret_cast<uintptr_t>(dst1) & kMask) ==
          (reinterpret_cast<uintptr_t>(dst2) & kMask));
@@ -2203,30 +2320,40 @@ void BlitSdma<useGCR, scopeFields>::BuildBroadcastCopyCommand(char* cmd_addr, ui
     void* cur_dst2 = static_cast<char*>(dst2) + cur_size;
     const void* cur_src = static_cast<const char*>(src) + cur_size;
 
-    SDMA_PKT_COPY_LINEAR_BROADCAST* packet_addr =
-        reinterpret_cast<SDMA_PKT_COPY_LINEAR_BROADCAST*>(cmd_addr);
+    if (isGFX13Plus) {
+      SDMA_PKT_COPY_LINEAR_BROADCAST_GFX13* pkt =
+          reinterpret_cast<SDMA_PKT_COPY_LINEAR_BROADCAST_GFX13*>(cmd_addr);
+      memset(pkt, 0, sizeof(SDMA_PKT_COPY_LINEAR_BROADCAST_GFX13));
+      pkt->HEADER_UNION.op        = SDMA_OP_COPY;
+      pkt->HEADER_UNION.sub_op    = SDMA_SUBOP_COPY_LINEAR_BROADCAST;
+      pkt->HEADER_UNION.broadcast = 1;
+      pkt->COUNT_UNION.count_ext.count = copy_size - 1;
+      pkt->SRC_ADDR_LO_UNION.src_addr_31_0    = ptrlow32(cur_src);
+      pkt->SRC_ADDR_HI_UNION.src_addr_63_32   = ptrhigh32(cur_src);
+      pkt->DST_ADDR_LO_UNION.dst_addr_31_0    = ptrlow32(cur_dst1);
+      pkt->DST_ADDR_HI_UNION.dst_addr_63_32   = ptrhigh32(cur_dst1);
+      pkt->DST2_ADDR_LO_UNION.dst2_addr_31_0  = ptrlow32(cur_dst2);
+      pkt->DST2_ADDR_HI_UNION.dst2_addr_63_32 = ptrhigh32(cur_dst2);
+    } else {
+      SDMA_PKT_COPY_LINEAR_BROADCAST* pkt =
+          reinterpret_cast<SDMA_PKT_COPY_LINEAR_BROADCAST*>(cmd_addr);
+      memset(pkt, 0, sizeof(SDMA_PKT_COPY_LINEAR_BROADCAST));
+      pkt->HEADER_UNION.op        = SDMA_OP_COPY;
+      pkt->HEADER_UNION.sub_op    = SDMA_SUBOP_COPY_LINEAR_BROADCAST;
+      pkt->HEADER_UNION.broadcast = 1;
+      if (max_copy_size == max_single_linear_copy_size_)
+        pkt->COUNT_UNION.count_ext.count = copy_size - 1;
+      else
+        pkt->COUNT_UNION.count.count = copy_size - 1;
+      pkt->SRC_ADDR_LO_UNION.src_addr_31_0    = ptrlow32(cur_src);
+      pkt->SRC_ADDR_HI_UNION.src_addr_63_32   = ptrhigh32(cur_src);
+      pkt->DST_ADDR_LO_UNION.dst_addr_31_0    = ptrlow32(cur_dst1);
+      pkt->DST_ADDR_HI_UNION.dst_addr_63_32   = ptrhigh32(cur_dst1);
+      pkt->DST2_ADDR_LO_UNION.dst2_addr_31_0  = ptrlow32(cur_dst2);
+      pkt->DST2_ADDR_HI_UNION.dst2_addr_63_32 = ptrhigh32(cur_dst2);
+    }
 
-    memset(packet_addr, 0, sizeof(SDMA_PKT_COPY_LINEAR_BROADCAST));
-
-    packet_addr->HEADER_UNION.op = SDMA_OP_COPY;
-    packet_addr->HEADER_UNION.sub_op = SDMA_SUBOP_COPY_LINEAR_BROADCAST;
-    packet_addr->HEADER_UNION.broadcast = 1;
-
-    if (max_copy_size == max_single_linear_copy_size_)
-      packet_addr->COUNT_UNION.count_ext.count = copy_size - 1;
-    else
-      packet_addr->COUNT_UNION.count.count = copy_size - 1;
-
-    packet_addr->SRC_ADDR_LO_UNION.src_addr_31_0 = ptrlow32(cur_src);
-    packet_addr->SRC_ADDR_HI_UNION.src_addr_63_32 = ptrhigh32(cur_src);
-
-    packet_addr->DST_ADDR_LO_UNION.dst_addr_31_0 = ptrlow32(cur_dst1);
-    packet_addr->DST_ADDR_HI_UNION.dst_addr_63_32 = ptrhigh32(cur_dst1);
-
-    packet_addr->DST2_ADDR_LO_UNION.dst2_addr_31_0 = ptrlow32(cur_dst2);
-    packet_addr->DST2_ADDR_HI_UNION.dst2_addr_63_32 = ptrhigh32(cur_dst2);
-
-    cmd_addr += broadcast_copy_command_size_;
+    cmd_addr += broadcast_copy_command_size();
     cur_size += copy_size;
   }
 
@@ -2448,7 +2575,8 @@ void BlitSdma<useGCR, scopeFields>::BuildSwapCopyCommand(char* cmd_addr, uint32_
 Copies are done in terms of elements (1, 2, 4, 8, or 16 bytes) and have alignment restrictions.
 Elements are coded by the log2 of the element size in bytes (ie. element 0=1 byte, 4=16 byte).
 This routine breaks a large rect into tiles that can be handled by hardware.  Pitches and offsets
-must be representable in terms of elements in all tiles of the copy.
+must be representable in terms of elements in all tiles of the copy.  A 2D rect whose pitch
+exceeds the packet limit is copied along X-Z instead, one row per layer.
 */
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildCopyRectCommand(const std::function<void*(size_t)>& append,
@@ -2474,6 +2602,31 @@ void BlitSdma<useGCR, scopeFields>::BuildCopyRectCommand(const std::function<voi
   const uint32_t max_x     = 1    << (isGFX12Plus ? SDMA_PKT_COPY_LINEAR_RECT_GFX12::rect_xy_bits : SDMA_PKT_COPY_LINEAR_RECT::rect_xy_bits);
   const uint32_t max_y     = 1    << (isGFX12Plus ? SDMA_PKT_COPY_LINEAR_RECT_GFX12::rect_xy_bits : SDMA_PKT_COPY_LINEAR_RECT::rect_xy_bits);
   const uint32_t max_z     = 1    << (isGFX12Plus ? SDMA_PKT_COPY_LINEAR_RECT_GFX12::rect_z_bits  : SDMA_PKT_COPY_LINEAR_RECT::rect_z_bits);
+
+  // Both packet formats are appended with the pre-GFX12 packet size.
+  static_assert(sizeof(SDMA_PKT_COPY_LINEAR_RECT) == sizeof(SDMA_PKT_COPY_LINEAR_RECT_GFX12), "");
+
+  hsa_pitched_ptr_t xz_src;
+  hsa_pitched_ptr_t xz_dst;
+  hsa_dim3_t xz_src_offset;
+  hsa_dim3_t xz_dst_offset;
+  hsa_dim3_t xz_range;
+
+  // Do wide pitch 2D copies along X-Z
+  if (range->z == 1 && (src->pitch > max_pitch || dst->pitch > max_pitch)) {
+    xz_src = {static_cast<char*>(src->base) + src_offset->z * src->slice +
+                  src_offset->y * src->pitch, 0, src->pitch};
+    xz_dst = {static_cast<char*>(dst->base) + dst_offset->z * dst->slice +
+                  dst_offset->y * dst->pitch, 0, dst->pitch};
+    xz_src_offset = {src_offset->x, 0, 0};
+    xz_dst_offset = {dst_offset->x, 0, 0};
+    xz_range = {range->x, 1, range->y};
+    src = &xz_src;
+    dst = &xz_dst;
+    src_offset = &xz_src_offset;
+    dst_offset = &xz_dst_offset;
+    range = &xz_range;
+  }
 
   // Find maximum element that describes the pitch and slice.
   // Pitch and slice must both be represented in units of elements.  No element larger than this
@@ -2548,8 +2701,37 @@ void BlitSdma<useGCR, scopeFields>::BuildCopyRectCommand(const std::function<voi
 
         x += xcount << element;
 
-        // GFX12 has a different packet format that is incompatible with pre-GFX12.
-        if (isGFX12Plus) {
+        // GFX13 has a different packet format with an additional COMPRESSION dword.
+        if (agent_->supported_isas()[0]->GetMajorVersion() >= 13) {
+          SDMA_PKT_COPY_LINEAR_RECT_GFX13* pkt =
+            (SDMA_PKT_COPY_LINEAR_RECT_GFX13*)append(sizeof(SDMA_PKT_COPY_LINEAR_RECT_GFX13));
+          *pkt = {};
+          pkt->HEADER_UNION.op = SDMA_OP_COPY;
+          pkt->HEADER_UNION.sub_op = SDMA_SUBOP_COPY_LINEAR_RECT;
+          if (scopeFields) pkt->HEADER_UNION.npd = 1;
+          pkt->HEADER_UNION.element = element;
+          pkt->SRC_ADDR_LO_UNION.src_addr_31_0 = sbase;
+          pkt->SRC_ADDR_HI_UNION.src_addr_63_32 = sbase >> 32;
+          pkt->SRC_PARAMETER_1_UNION.src_offset_x = soff;
+          pkt->SRC_PARAMETER_2_UNION.src_pitch = (src->pitch >> element) - 1;
+          pkt->SRC_PARAMETER_3_UNION.src_slice_pitch =
+            (range->z == 1) ? 0 : (src->slice >> element) - 1;
+          pkt->DST_ADDR_LO_UNION.dst_addr_31_0 = dbase;
+          pkt->DST_ADDR_HI_UNION.dst_addr_63_32 = dbase >> 32;
+          pkt->DST_PARAMETER_1_UNION.dst_offset_x = doff;
+          pkt->DST_PARAMETER_2_UNION.dst_pitch = (dst->pitch >> element) - 1;
+          pkt->DST_PARAMETER_3_UNION.dst_slice_pitch =
+            (range->z == 1) ? 0 : (dst->slice >> element) - 1;
+          pkt->RECT_PARAMETER_1_UNION.rect_x = xcount - 1;
+          pkt->RECT_PARAMETER_1_UNION.rect_y = Min(range->y - y, max_y) - 1;
+          pkt->RECT_PARAMETER_2_UNION.rect_z = Min(range->z - z, max_z) - 1;
+          if (scopeFields) {
+            pkt->RECT_PARAMETER_2_UNION.dst_scope = SDMA_MEMORY_SCOPE_SYS;
+            pkt->RECT_PARAMETER_2_UNION.src_scope = SDMA_MEMORY_SCOPE_SYS;
+          }
+          // COMPRESSION_UNION - set to unused/0 for now
+          pkt->COMPRESSION_UNION.unused = 0;
+        } else if (isGFX12Plus) {  // GFX12 has a different packet format that is incompatible with pre-GFX12.
           SDMA_PKT_COPY_LINEAR_RECT_GFX12* pkt =
             (SDMA_PKT_COPY_LINEAR_RECT_GFX12*)append(sizeof(SDMA_PKT_COPY_LINEAR_RECT));
           *pkt = {};
@@ -2609,30 +2791,61 @@ void BlitSdma<useGCR, scopeFields>::BuildFillCommand(char* cmd_addr, uint32_t nu
                                                      void* ptr, uint32_t value, size_t count) {
   char* cur_ptr = reinterpret_cast<char*>(ptr);
   const uint32_t maxDwordCount = kMaxSingleFillSize / sizeof(uint32_t);
-  SDMA_PKT_CONSTANT_FILL* packet_addr = reinterpret_cast<SDMA_PKT_CONSTANT_FILL*>(cmd_addr);
+
+  // GFX13 or later use a different packet format with an additional COMPRESSION dword
+  const bool isGFX13Plus = (agent_->supported_isas()[0]->GetMajorVersion() >= 13);
 
   for (uint32_t i = 0; i < num_fill_command; i++) {
     assert(count != 0 && "SDMA fill command count error.");
     const uint32_t fill_count = Min(count, size_t(maxDwordCount));
 
-    memset(packet_addr, 0, sizeof(SDMA_PKT_CONSTANT_FILL));
+    if (isGFX13Plus) {
+      SDMA_PKT_CONSTANT_FILL_GFX13* packet_addr = reinterpret_cast<SDMA_PKT_CONSTANT_FILL_GFX13*>(cmd_addr);
 
-    packet_addr->HEADER_UNION.op = SDMA_OP_CONST_FILL;
-    if (scopeFields) {
-      packet_addr->HEADER_UNION.scope = SDMA_MEMORY_SCOPE_SYS;
-      packet_addr->HEADER_UNION.npd = 1;
+      memset(packet_addr, 0, sizeof(SDMA_PKT_CONSTANT_FILL_GFX13));
+
+      packet_addr->HEADER_UNION.op = SDMA_OP_CONST_FILL;
+      if (scopeFields) {
+        packet_addr->HEADER_UNION.scope = SDMA_MEMORY_SCOPE_SYS;
+        packet_addr->HEADER_UNION.npd = 1;
+      }
+      packet_addr->HEADER_UNION.fillsize = 2;  // DW fill
+
+      packet_addr->DST_ADDR_LO_UNION.dst_addr_31_0 = ptrlow32(cur_ptr);
+      packet_addr->DST_ADDR_HI_UNION.dst_addr_63_32 = ptrhigh32(cur_ptr);
+
+      packet_addr->DATA_UNION.src_data_31_0 = value;
+
+      /* count is 1-based */
+      packet_addr->COUNT_UNION.count = (fill_count - 1) * sizeof(uint32_t);
+
+      // COMPRESSION_UNION - set to unused/0 for now
+      packet_addr->COMPRESSION_UNION.unused = 0;
+
+      cmd_addr += sizeof(SDMA_PKT_CONSTANT_FILL_GFX13);
+    } else {
+      SDMA_PKT_CONSTANT_FILL* packet_addr = reinterpret_cast<SDMA_PKT_CONSTANT_FILL*>(cmd_addr);
+
+      memset(packet_addr, 0, sizeof(SDMA_PKT_CONSTANT_FILL));
+
+      packet_addr->HEADER_UNION.op = SDMA_OP_CONST_FILL;
+      if (scopeFields) {
+        packet_addr->HEADER_UNION.scope = SDMA_MEMORY_SCOPE_SYS;
+        packet_addr->HEADER_UNION.npd = 1;
+      }
+      packet_addr->HEADER_UNION.fillsize = 2;  // DW fill
+
+      packet_addr->DST_ADDR_LO_UNION.dst_addr_31_0 = ptrlow32(cur_ptr);
+      packet_addr->DST_ADDR_HI_UNION.dst_addr_63_32 = ptrhigh32(cur_ptr);
+
+      packet_addr->DATA_UNION.src_data_31_0 = value;
+
+      /* count is 1-based */
+      packet_addr->COUNT_UNION.count = (fill_count - 1) * sizeof(uint32_t);
+
+      cmd_addr += sizeof(SDMA_PKT_CONSTANT_FILL);
     }
-    packet_addr->HEADER_UNION.fillsize = 2;  // DW fill
 
-    packet_addr->DST_ADDR_LO_UNION.dst_addr_31_0 = ptrlow32(cur_ptr);
-    packet_addr->DST_ADDR_HI_UNION.dst_addr_63_32 = ptrhigh32(cur_ptr);
-
-    packet_addr->DATA_UNION.src_data_31_0 = value;
-
-    /* count is 1-based */
-    packet_addr->COUNT_UNION.count = (fill_count - 1) * sizeof(uint32_t);
-
-    packet_addr++;
     cur_ptr += fill_count * sizeof(uint32_t);
     count -= fill_count;
   }
@@ -2640,7 +2853,8 @@ void BlitSdma<useGCR, scopeFields>::BuildFillCommand(char* cmd_addr, uint32_t nu
 }
 
 template <bool useGCR, bool scopeFields>
-void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr, uint32_t reference) {
+void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr, uint32_t reference,
+                                                     uint32_t mask, uint32_t func) {
   SDMA_PKT_POLL_REGMEM* packet_addr =
       reinterpret_cast<SDMA_PKT_POLL_REGMEM*>(cmd_addr);
 
@@ -2648,13 +2862,18 @@ void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr,
 
   packet_addr->HEADER_UNION.op = SDMA_OP_POLL_REGMEM;
   packet_addr->HEADER_UNION.mem_poll = 1;
-  packet_addr->HEADER_UNION.func = 0x3;  // IsEqual.
+  packet_addr->HEADER_UNION.func = func;
+  if (is_dxg_) {
+    // On Windows/DXG, set the HDP flush bit if enabled and supported.
+    // while on other platforms this bit keep as default (0).
+    packet_addr->HEADER_UNION.hdp_flush = enable_sdma_hdp_flush_ && hdp_flush_support_ ? 1 : 0;
+  }
   packet_addr->ADDR_LO_UNION.addr_31_0 = ptrlow32(addr);
   packet_addr->ADDR_HI_UNION.addr_63_32 = ptrhigh32(addr);
 
   packet_addr->VALUE_UNION.value = reference;
 
-  packet_addr->MASK_UNION.mask = 0xffffffff;  // Compare the whole content.
+  packet_addr->MASK_UNION.mask = mask;
 
   packet_addr->DW5_UNION.interval = 0x04;
   packet_addr->DW5_UNION.retry_count = 0xfff;  // Retry forever.
@@ -2662,7 +2881,9 @@ void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr,
 }
 
 template <bool useGCR, bool scopeFields>
-void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* addr, uint64_t reference) {
+void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* addr,
+                                                        uint64_t reference, uint64_t mask,
+                                                        uint32_t func) {
   SDMA_PKT_POLL_MEM_64B_GFX1250* pkt =
       reinterpret_cast<SDMA_PKT_POLL_MEM_64B_GFX1250*>(cmd_addr);
 
@@ -2670,7 +2891,7 @@ void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* ad
 
   pkt->HEADER_UNION.op = SDMA_OP_POLL_REGMEM;
   pkt->HEADER_UNION.sub_op = SDMA_SUBOP_POLL_MEM_64B;
-  pkt->HEADER_UNION.func = 0x3;  // Equal
+  pkt->HEADER_UNION.func = func;
 
   pkt->ADDR_LO_UNION.addr_31_3 = ptrlow32(addr) >> 3;
   pkt->ADDR_HI_UNION.addr_63_32 = ptrhigh32(addr);
@@ -2678,10 +2899,10 @@ void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* ad
   pkt->REFERENCE_LO_UNION.reference_31_0 = static_cast<uint32_t>(reference);
   pkt->REFERENCE_HI_UNION.reference_63_32 = static_cast<uint32_t>(reference >> 32);
 
-  pkt->MASK_LO_UNION.mask_31_0 = 0xffffffff;
-  pkt->MASK_HI_UNION.mask_63_32 = 0xffffffff;
+  pkt->MASK_LO_UNION.mask_31_0 = static_cast<uint32_t>(mask);
+  pkt->MASK_HI_UNION.mask_63_32 = static_cast<uint32_t>(mask >> 32);
 
-  pkt->HEADER_UNION.sys = 1;  // Address is in system memory.
+  pkt->HEADER_UNION.sys = 1;  // Ignored for virtual addresses (GPA=0).
   pkt->DW7_UNION.retry_count = 0;  // Infinite retry
 
   if (scopeFields)
@@ -2872,6 +3093,9 @@ void BlitSdma<useGCR, scopeFields>::BuildWaitSignalSwapCommand(
     const core::Signal* wait_signal,
     core::Signal* signal_signal) {
 
+  // Single-count packet; DmaCopyFanOutOp rejects asymmetric swaps.
+  assert(size_a == size_b && "asymmetric swap reached single-count swap builder");
+
   size_t cur_a = 0, cur_b = 0;
   const size_t max_copy_size = SDMA_PKT_COPY_LINEAR_SWAP_WAITSIGNAL_GFX1250::kMaxSize_;
 
@@ -2944,19 +3168,149 @@ void BlitSdma<useGCR, scopeFields>::BuildWaitSignalSwapCommand(
 
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildAtomicDecrementCommand(char* cmd_addr, void* addr) {
+  BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_ADD64, UINT64_MAX);
+}
+
+template <bool useGCR, bool scopeFields>
+void BlitSdma<useGCR, scopeFields>::BuildAtomicCommand(char* cmd_addr, void* addr,
+                                                       uint32_t operation, uint64_t data) {
   SDMA_PKT_ATOMIC* packet_addr = reinterpret_cast<SDMA_PKT_ATOMIC*>(cmd_addr);
 
   memset(packet_addr, 0, sizeof(SDMA_PKT_ATOMIC));
 
   packet_addr->HEADER_UNION.op = SDMA_OP_ATOMIC;
-  packet_addr->HEADER_UNION.operation = SDMA_ATOMIC_ADD64;
+  packet_addr->HEADER_UNION.operation = operation;
   if (scopeFields) packet_addr->HEADER_UNION.scope = SDMA_MEMORY_SCOPE_SYS;
 
   packet_addr->ADDR_LO_UNION.addr_31_0 = ptrlow32(addr);
   packet_addr->ADDR_HI_UNION.addr_63_32 = ptrhigh32(addr);
 
-  packet_addr->SRC_DATA_LO_UNION.src_data_31_0 = 0xffffffff;
-  packet_addr->SRC_DATA_HI_UNION.src_data_63_32 = 0xffffffff;
+  packet_addr->SRC_DATA_LO_UNION.src_data_31_0 = static_cast<uint32_t>(data);
+  packet_addr->SRC_DATA_HI_UNION.src_data_63_32 = static_cast<uint32_t>(data >> 32);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::BuildMemoryWaitCommand(char* cmd_addr, void* addr,
+                                                                   uint32_t function,
+                                                                   uint64_t value, uint64_t mask,
+                                                                   size_t* cmd_size) {
+  if (function == HSA_AMD_MEMORY_COPY_WAIT_ALWAYS) {
+    *cmd_size = 0;
+  } else if (is_gfx125plus_) {
+    BuildPoll64bCommand(cmd_addr, addr, value, mask, function);
+    *cmd_size = poll_64b_command_size_;
+  } else {
+    // POLL_REGMEM compares one dword: the masked compare must fit in one half.
+    uint32_t* dw = reinterpret_cast<uint32_t*>(addr);
+    if ((mask >> 32) == 0 && (value >> 32) == 0) {
+      BuildPollCommand(cmd_addr, &dw[0], static_cast<uint32_t>(value), static_cast<uint32_t>(mask),
+                       function);
+    } else if (static_cast<uint32_t>(mask) == 0 && static_cast<uint32_t>(value) == 0) {
+      BuildPollCommand(cmd_addr, &dw[1], static_cast<uint32_t>(value >> 32),
+                       static_cast<uint32_t>(mask >> 32), function);
+    } else {
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+    *cmd_size = poll_command_size_;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::BuildMemorySignalCommand(char* cmd_addr, void* addr,
+                                                                     uint32_t operation,
+                                                                     uint64_t data,
+                                                                     size_t* cmd_size) {
+  *cmd_size = atomic_command_size_;
+  switch (operation) {
+    case HSA_AMD_MEMORY_COPY_SIGNAL_NONE:
+      *cmd_size = 0;
+      break;
+    case HSA_AMD_MEMORY_COPY_SIGNAL_WRITE:
+      BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_SWAP64, data);
+      break;
+    case HSA_AMD_MEMORY_COPY_SIGNAL_ADD:
+      BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_ADD64, data);
+      break;
+    case HSA_AMD_MEMORY_COPY_SIGNAL_SUB:
+      BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_ADD64, 0 - data);
+      break;
+    default:
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitMemoryWait(
+    void* addr, uint32_t function, uint64_t value, uint64_t mask,
+    const std::vector<core::Signal*>& dep_signals, core::Signal& out_signal) {
+  char cmd[sizeof(SDMA_PKT_POLL_MEM_64B_GFX1250)];
+  size_t cmd_size;
+  hsa_status_t status = BuildMemoryWaitCommand(cmd, addr, function, value, mask, &cmd_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  std::vector<core::Signal*> gang_signals;
+  return SubmitCommand(cmd, cmd_size, 0, dep_signals, out_signal, gang_signals);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitMemorySignal(
+    void* addr, uint32_t operation, uint64_t data, const std::vector<core::Signal*>& dep_signals,
+    core::Signal& out_signal, core::Signal* ts_src) {
+  char cmd[std::max(sizeof(SDMA_PKT_COPY_LINEAR), sizeof(SDMA_PKT_COPY_LINEAR_GFX13)) +
+           sizeof(SDMA_PKT_ATOMIC)];
+  size_t ts_size = 0;
+  if (ts_src != nullptr && agent_->profiling_enabled()) {
+    // Overwrites the start timestamp SubmitCommand writes ahead of the body.
+    uint64_t *src_start, *src_end, *dst_start, *dst_end;
+    ts_src->GetSdmaTsAddresses(src_start, src_end);
+    out_signal.GetSdmaTsAddresses(dst_start, dst_end);
+    BuildCopyCommand(cmd, 1, dst_start, src_start, sizeof(uint64_t));
+    ts_size = linear_copy_command_size();
+  }
+  size_t cmd_size;
+  hsa_status_t status = BuildMemorySignalCommand(cmd + ts_size, addr, operation, data, &cmd_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  std::vector<core::Signal*> gang_signals;
+  return SubmitCommand(cmd, ts_size + cmd_size, 0, dep_signals, out_signal, gang_signals);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyWaitSignal(
+    void* dst, const void* src, size_t size, void* wait_addr, uint32_t wait_function,
+    uint64_t wait_value, uint64_t wait_mask, void* signal_addr, uint32_t signal_operation,
+    uint64_t signal_data, std::vector<core::Signal*>& dep_signals, core::Signal& out_signal) {
+  const size_t max_copy_size =
+      max_single_linear_copy_size_ ? max_single_linear_copy_size_ : kMaxSingleCopySize;
+  const uint32_t num_copy_command = (size + max_copy_size - 1) / max_copy_size;
+
+  // Poll, copies and atomic share one SubmitCommand: no internal signals between them.
+  const size_t gcr_size = useGCR ? gcr_command_size() : 0;
+  std::vector<char> cmd(sizeof(SDMA_PKT_POLL_MEM_64B_GFX1250) + 2 * gcr_size +
+                        num_copy_command * linear_copy_command_size() + sizeof(SDMA_PKT_ATOMIC));
+  size_t wait_size, signal_size;
+  hsa_status_t status = BuildMemoryWaitCommand(cmd.data(), wait_addr, wait_function, wait_value,
+                                               wait_mask, &wait_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  size_t cmd_size = wait_size;
+  // SubmitCommand's GCRs bracket the whole body; repeat them around the user poll/atomic.
+  if (useGCR && wait_size != 0) {
+    BuildGCRCommand(cmd.data() + cmd_size, true);
+    cmd_size += gcr_size;
+  }
+  BuildCopyCommand(cmd.data() + cmd_size, num_copy_command, dst, src, size);
+  cmd_size += num_copy_command * linear_copy_command_size();
+  if (useGCR && signal_operation != HSA_AMD_MEMORY_COPY_SIGNAL_NONE) {
+    BuildGCRCommand(cmd.data() + cmd_size, false);
+    cmd_size += gcr_size;
+  }
+  status = BuildMemorySignalCommand(cmd.data() + cmd_size, signal_addr, signal_operation,
+                                    signal_data, &signal_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  cmd_size += signal_size;
+
+  std::vector<core::Signal*> gang_signals;
+  return SubmitCommand(cmd.data(), cmd_size, size, dep_signals, out_signal, gang_signals);
 }
 
 template <bool useGCR, bool scopeFields>
@@ -2987,7 +3341,7 @@ template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::Bui
 
 template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::BuildHdpFlushCommand(char* cmd_addr) {
   assert(cmd_addr != NULL);
-  SDMA_PKT_POLL_REGMEM* addr = reinterpret_cast<SDMA_PKT_POLL_REGMEM*>(cmd_addr);
+  SDMA_PKT_HDP_FLUSH* addr = reinterpret_cast<SDMA_PKT_HDP_FLUSH*>(cmd_addr);
   memcpy(addr, &hdp_flush_cmd, flush_command_size_);
 }
 

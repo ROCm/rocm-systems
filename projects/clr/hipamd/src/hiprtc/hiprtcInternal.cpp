@@ -19,6 +19,26 @@
 
 namespace hiprtc {
 
+namespace {
+void crashWithMessage(std::string message) {
+#ifdef HIPRTC_USE_EXCEPTIONS
+  throw std::runtime_error(message);
+#else
+  guarantee(false, message.c_str());
+#endif
+}
+
+bool isProfileRuntimeOption(const std::string& option) {
+  auto isExactOrJoined = [&option](const char* spelling) {
+    return option == spelling || option.rfind(std::string(spelling) + "=", 0) == 0;
+  };
+  return isExactOrJoined("-fprofile-generate") || isExactOrJoined("-fcs-profile-generate") ||
+         isExactOrJoined("-fprofile-instr-generate") ||
+         isExactOrJoined("-fprofile-generate-cold-function-coverage") ||
+         option == "-fcreate-profile" || option == "-noprofilelib";
+}
+}  // namespace
+
 // RTC Compile Program Member Functions
 RTCCompileProgram::RTCCompileProgram(std::string name_) : hip::RTCProgram(name_), fgpu_rdc_(false) {
   if ((compile_input_.Create() != AMD_COMGR_STATUS_SUCCESS) ||
@@ -57,10 +77,8 @@ RTCCompileProgram::RTCCompileProgram(std::string name_) : hip::RTCProgram(name_)
   compile_options_.push_back("-fms-extensions");
   compile_options_.push_back("-fms-compatibility");
 #endif
-#if defined(__clang__)
-#if __has_feature(address_sanitizer)
+#if DEVICE_ADDRESS_SANITIZER
   compile_options_.push_back("-fsanitize=address");
-#endif
 #endif
   AppendCompileOptions();
 }
@@ -78,6 +96,13 @@ bool RTCCompileProgram::addSource(const std::string& source, const std::string& 
 // addSource_impl is a different function because we need to add source when we track mangled
 // objects
 bool RTCCompileProgram::addSource_impl() {
+  // Compiling the program again must not add its source a second time.
+  amd_comgr_status_t status =
+      amd::Comgr::data_set_remove(compile_input_.get(), AMD_COMGR_DATA_KIND_SOURCE);
+  if (status != AMD_COMGR_STATUS_SUCCESS) {
+    LogPrintfError("Error in hiprtc: unable to remove the previous source, status: %d", status);
+    return false;
+  }
   std::string_view vsource(source_code_.data(), source_code_.size());
   if (!hip::helpers::addCodeObjData(compile_input_, vsource, source_name_,
                                     AMD_COMGR_DATA_KIND_SOURCE)) {
@@ -212,8 +237,15 @@ bool RTCCompileProgram::compile(const std::vector<std::string>& options, bool fg
     }
   } else {
     LogInfo("Using the new path of comgr");
-    if (!hip::helpers::compileToExecutable(compile_input_, isa_, compileOpts, link_options_,
-                                           build_log_, executable_)) {
+    std::vector<std::string> linkOpts(link_options_);
+    // Profile generation needs the device runtime at the final COMGR link.
+    for (const auto& option : compileOpts) {
+      if (isProfileRuntimeOption(option)) {
+        linkOpts.push_back(option);
+      }
+    }
+    if (!hip::helpers::compileToExecutable(compile_input_, isa_, compileOpts, linkOpts, build_log_,
+                                           executable_)) {
       LogError("Failing to compile to realloc");
       return false;
     }

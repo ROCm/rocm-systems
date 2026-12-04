@@ -277,6 +277,11 @@ hsa_status_t hsa_system_extension_supported(uint16_t extension, uint16_t version
       extension == HSA_EXTENSION_PROFILING_EVENTS)
     return HSA_STATUS_SUCCESS;
 
+  if (extension == HSA_EXTENSION_AMD_LOADER && version_major == 1) {
+    *result = version_minor <= 4;
+    return HSA_STATUS_SUCCESS;
+  }
+
   uint16_t system_version_major = 0;
   hsa_status_t status = core::Runtime::runtime_singleton_->GetSystemInfo(
       HSA_SYSTEM_INFO_VERSION_MAJOR, &system_version_major);
@@ -342,6 +347,7 @@ static size_t get_extension_table_length(uint16_t extension, uint16_t major, uin
       {"hsa_ven_amd_loader_1_01_pfn_t", sizeof(hsa_ven_amd_loader_1_01_pfn_t)},
       {"hsa_ven_amd_loader_1_02_pfn_t", sizeof(hsa_ven_amd_loader_1_02_pfn_t)},
       {"hsa_ven_amd_loader_1_03_pfn_t", sizeof(hsa_ven_amd_loader_1_03_pfn_t)},
+      {"hsa_ven_amd_loader_1_04_pfn_t", sizeof(hsa_ven_amd_loader_1_04_pfn_t)},
       {"hsa_ven_amd_aqlprofile_1_00_pfn_t", sizeof(hsa_ven_amd_aqlprofile_1_00_pfn_t)},
       {"hsa_ven_amd_pc_sampling_1_00_pfn_t", sizeof(hsa_ven_amd_pc_sampling_1_00_pfn_t)}};
   static const size_t num_tables = sizeof(sizes) / sizeof(sizes_t);
@@ -427,6 +433,7 @@ hsa_status_t hsa_system_get_major_extension_table(uint16_t extension, uint16_t v
     ext_table.hsa_ext_image_data_get_info_with_layout = hsa_ext_image_data_get_info_with_layout;
     ext_table.hsa_ext_image_create_with_layout = hsa_ext_image_create_with_layout;
     ext_table.hsa_ext_sampler_create_v2 = hsa_ext_sampler_create_v2;
+    ext_table.hsa_ext_sampler_create_v3 = hsa_ext_sampler_create_v3;
 
     memcpy(table, &ext_table, Min(sizeof(ext_table), table_length));
 
@@ -469,7 +476,7 @@ hsa_status_t hsa_system_get_major_extension_table(uint16_t extension, uint16_t v
 
   if (extension == HSA_EXTENSION_AMD_LOADER) {
     if (version_major != 1) return HSA_STATUS_ERROR;
-    hsa_ven_amd_loader_1_03_pfn_t ext_table;
+    hsa_ven_amd_loader_1_04_pfn_t ext_table;
     ext_table.hsa_ven_amd_loader_query_host_address = hsa_ven_amd_loader_query_host_address;
     ext_table.hsa_ven_amd_loader_query_segment_descriptors =
         hsa_ven_amd_loader_query_segment_descriptors;
@@ -481,6 +488,10 @@ hsa_status_t hsa_system_get_major_extension_table(uint16_t extension, uint16_t v
     ext_table.hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size =
         hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size;
     ext_table.hsa_ven_amd_loader_iterate_executables = hsa_ven_amd_loader_iterate_executables;
+    ext_table.hsa_ven_amd_loader_code_object_reader_get_load_size =
+        hsa_ven_amd_loader_code_object_reader_get_load_size;
+    ext_table.hsa_ven_amd_loader_executable_load_agent_code_object_at_address =
+        hsa_ven_amd_loader_executable_load_agent_code_object_at_address;
 
     memcpy(table, &ext_table, Min(sizeof(ext_table), table_length));
 
@@ -1818,39 +1829,8 @@ static std::string ConvertOldTargetNameToNew(const std::string& OldName, bool Is
   std::string NewName = "";
   bool xnack_supported = false;
 
-  // FIXME #1: Should 9:0:3 be completely (loader, sc, etc.) removed?
-  // FIXME #2: What does PAL do with respect to boltzmann/usual fiji/tonga?
-  if (OldName == "AMD:AMDGPU:6:0:0")
-    NewName = "amdgcn-amd-amdhsa--gfx600";
-  else if (OldName == "AMD:AMDGPU:6:0:1")
-    NewName = "amdgcn-amd-amdhsa--gfx601";
-  else if (OldName == "AMD:AMDGPU:6:0:2")
-    NewName = "amdgcn-amd-amdhsa--gfx602";
-  else if (OldName == "AMD:AMDGPU:7:0:0")
-    NewName = "amdgcn-amd-amdhsa--gfx700";
-  else if (OldName == "AMD:AMDGPU:7:0:1")
-    NewName = "amdgcn-amd-amdhsa--gfx701";
-  else if (OldName == "AMD:AMDGPU:7:0:2")
-    NewName = "amdgcn-amd-amdhsa--gfx702";
-  else if (OldName == "AMD:AMDGPU:7:0:3")
-    NewName = "amdgcn-amd-amdhsa--gfx703";
-  else if (OldName == "AMD:AMDGPU:7:0:4")
-    NewName = "amdgcn-amd-amdhsa--gfx704";
-  else if (OldName == "AMD:AMDGPU:7:0:5")
-    NewName = "amdgcn-amd-amdhsa--gfx705";
-  else if (OldName == "AMD:AMDGPU:8:0:1") {
-    NewName = "amdgcn-amd-amdhsa--gfx801";
-    xnack_supported = true;
-  } else if (OldName == "AMD:AMDGPU:8:0:0" || OldName == "AMD:AMDGPU:8:0:2")
-    NewName = "amdgcn-amd-amdhsa--gfx802";
-  else if (OldName == "AMD:AMDGPU:8:0:3" || OldName == "AMD:AMDGPU:8:0:4")
-    NewName = "amdgcn-amd-amdhsa--gfx803";
-  else if (OldName == "AMD:AMDGPU:8:0:5")
-    NewName = "amdgcn-amd-amdhsa--gfx805";
-  else if (OldName == "AMD:AMDGPU:8:1:0") {
-    NewName = "amdgcn-amd-amdhsa--gfx810";
-    xnack_supported = true;
-  } else if (OldName == "AMD:AMDGPU:9:0:0" || OldName == "AMD:AMDGPU:9:0:1") {
+  // FIXME: Should 9:0:3 be completely (loader, sc, etc.) removed?
+  if (OldName == "AMD:AMDGPU:9:0:0" || OldName == "AMD:AMDGPU:9:0:1") {
     NewName = "amdgcn-amd-amdhsa--gfx900";
     xnack_supported = true;
   } else if (OldName == "AMD:AMDGPU:9:0:2" || OldName == "AMD:AMDGPU:9:0:3") {
@@ -1877,11 +1857,7 @@ static std::string ConvertOldTargetNameToNew(const std::string& OldName, bool Is
     else if (xnack_supported)
       NewName = NewName + ":xnack-";
   } else {
-    if (OldName == "AMD:AMDGPU:8:0:1")
-      NewName = NewName + ":xnack+";
-    else if (OldName == "AMD:AMDGPU:8:1:0")
-      NewName = NewName + ":xnack+";
-    else if (OldName == "AMD:AMDGPU:9:0:1")
+    if (OldName == "AMD:AMDGPU:9:0:1")
       NewName = NewName + ":xnack+";
     else if (OldName == "AMD:AMDGPU:9:0:3")
       NewName = NewName + ":xnack+";

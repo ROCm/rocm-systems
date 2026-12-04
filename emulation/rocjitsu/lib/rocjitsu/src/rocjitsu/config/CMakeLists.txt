@@ -1,7 +1,7 @@
 # Copyright (c) 2025-2026 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-rj_add_object_library(rocjitsu_dbt_config dbt_guest_config.cpp)
+rj_add_object_library(rocjitsu_dbt_config dbt_guest_config.cpp json_fields.cpp)
 target_link_libraries(
     rocjitsu_dbt_config
     PRIVATE flatbuffers rocjitsu_ip_discovery
@@ -12,6 +12,7 @@ add_dependencies(rocjitsu_dbt_config flatbuffers_schemas)
 rj_add_object_library(
     rocjitsu_config
     config_loader.cpp
+    system_graph.cpp
     checkpoint.cpp
     effective_config.cpp
 )

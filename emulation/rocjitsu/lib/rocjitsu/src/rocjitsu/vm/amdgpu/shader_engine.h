@@ -7,10 +7,13 @@
 #ifndef ROCJITSU_VM_AMDGPU_SHADER_ENGINE_H_
 #define ROCJITSU_VM_AMDGPU_SHADER_ENGINE_H_
 
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/spi.h"
 
 #include "simdojo/sim/component.h"
+#include "util/diagnostic.h"
+#include "util/result.h"
 
 #include <cassert>
 #include <cstdint>
@@ -32,6 +35,7 @@ public:
   struct Config {
     uint32_t num_compute_units;           ///< Number of CUs in this SE.
     ComputeUnitCore::Config compute_unit; ///< Configuration applied to each CU.
+    uint32_t cus_per_shader_array = 0;    ///< Shader-array width; zero means unknown.
   };
 
   /// @brief Construct a shader engine from configuration.
@@ -41,8 +45,12 @@ public:
   /// @param memory Shared GPU memory (not owned).
   /// @param l2 Shared L2 cache (owned by the XCD).
   /// @param exec_mode Execution mode for CU creation.
-  ShaderEngine(std::string name, const Config &config, rj_code_arch_t arch, GpuMemory *memory,
-               L2Cache *l2, simdojo::ExecMode exec_mode = simdojo::ExecMode::FUNCTIONAL);
+  /// @param emit_error Destination for failure diagnostics.
+  /// @returns Null if CU configuration or execution mode is rejected; emits the reason.
+  static std::unique_ptr<ShaderEngine>
+  create(std::string name, const Config &config, rocjitsu::IsaFamily arch, GpuMemory *memory,
+         L2Cache *l2, simdojo::ExecMode exec_mode = simdojo::ExecMode::FUNCTIONAL,
+         util::DiagnosticEmitter emit_error = {});
 
   /// @brief Construct an empty shader engine (children added externally by the config loader).
   explicit ShaderEngine(std::string name) : simdojo::CompositeComponent(std::move(name)) {
@@ -53,8 +61,9 @@ public:
 
   /// @brief Set the execution plugin group on all CUs (shared ownership).
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
-    for (auto *cu : cus_)
+    for (auto *cu : cus_) {
       cu->set_plugin_group(pg);
+    }
   }
 
   /// @brief Return the number of compute units.
@@ -80,12 +89,17 @@ public:
 
   /// @brief Get or create the SPI for this shader engine.
   ShaderProcessorInput &spi() {
-    if (!spi_)
+    if (!spi_) {
       spi_ = std::make_unique<ShaderProcessorInput>(cus_);
+    }
     return *spi_;
   }
 
 private:
+  util::Result configure(const Config &config, rocjitsu::IsaFamily arch, GpuMemory *memory,
+                         L2Cache *l2, simdojo::ExecMode exec_mode,
+                         util::DiagnosticEmitter emit_error);
+
   std::vector<ComputeUnitCore *> cus_;
   std::unique_ptr<ShaderProcessorInput> spi_;
 };

@@ -35,7 +35,6 @@ and tweak the default sampling values.
 
    # ...
    ROCPROFSYS_TRACE                = true
-   # ROCPROFSYS_TRACE_LEGACY       = false  # Set to true for direct mode (higher overhead)
    ROCPROFSYS_PROFILE              = true
    ROCPROFSYS_USE_SAMPLING         = true
    ROCPROFSYS_USE_PROCESS_SAMPLING = true
@@ -265,6 +264,42 @@ The following example:
 
    ROCPROFSYS_ROCM_EVENTS = GPUBusy     SQ_WAVES:device=0    SQ_INSTS_VALU:device=1
 
+ROCPROFSYS_GPU_PERF_COUNTERS
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``ROCPROFSYS_GPU_PERF_COUNTERS`` collects GPU hardware counters by periodically polling
+the device. It takes a comma-separated list of counter names. If the setting is empty,
+no counters are polled.
+
+``ROCPROFSYS_GPU_PERF_COUNTERS`` is separate from ``ROCPROFSYS_ROCM_EVENTS``.
+``ROCPROFSYS_ROCM_EVENTS`` collects counters for each kernel dispatch, while
+``ROCPROFSYS_GPU_PERF_COUNTERS`` samples counters for the device over time.
+Do not use the two settings together.
+
+This setting requires ROCprofiler-SDK 0.6.0 or later.
+
+.. code-block:: shell
+
+   ROCPROFSYS_GPU_PERF_COUNTERS = SQ_WAVES,SQ_BUSY_CYCLES
+
+.. note::
+
+   Starting with ROCm 10.3, collecting GPU performance counters with
+   ``ROCPROFSYS_GPU_PERF_COUNTERS`` requires the ``CAP_PERFMON`` Linux capability
+   (``CAP_SYS_ADMIN`` also satisfies this requirement). Without either capability,
+   which is normal for an unprivileged account, the GPU cannot be locked for exclusive
+   profiling and device-wide counter collection is degraded. If another process profiles
+   the same GPU, the counter values might be inaccurate.
+
+   To get exact counter values and complete device-wide collection, run the profiler
+   with ``CAP_PERFMON``, for example as root:
+
+   .. code-block:: shell
+
+      sudo -E rocprof-sys-run ...
+
+   Use ``capsh --print`` to list the capabilities of the current shell.
+
 ROCPROFSYS_ROCM_GROUP_BY_QUEUE
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -323,11 +358,18 @@ For example, the following is a valid configuration:
 
    ROCPROFSYS_ROCM_DOMAINS=hip_runtime_api,kernel_dispatch,memory_copy,rocdecode_api,rocjpeg_api
 
-Add ``hipfile_api`` to trace the hipFILE (GPU-direct storage) API:
+Add ``hipfile_api`` to trace the hipFile (direct-to-GPU I/O) API:
 
 .. code-block:: shell
 
    ROCPROFSYS_ROCM_DOMAINS=hip_runtime_api,kernel_dispatch,memory_copy,hipfile_api
+
+This traces individual hipFile API calls. To instead sample per-GPU hipFile I/O
+counters, such as fastpath and fallback operation counts, bandwidth, and bytes
+transferred, enable ``ROCPROFSYS_USE_HIPFILE`` and select metrics with
+``ROCPROFSYS_HIPFILE_METRICS``. The two features are independent and can be used
+together. For the full workflow, see
+:doc:`hipFile Infinity Storage I/O telemetry <./hipfile-telemetry>`.
 
 
 For KFD event tracing, first check whether your GPU supports XNACK by running
@@ -460,7 +502,6 @@ Generating a default configuration file
    ROCPROFSYS_CONFIG_FILE                              =
    ROCPROFSYS_MODE                                     = trace
    ROCPROFSYS_TRACE                                    = true
-   ROCPROFSYS_TRACE_LEGACY                             = false
    ROCPROFSYS_PROFILE                                  = false
    ROCPROFSYS_USE_SAMPLING                             = false
    ROCPROFSYS_USE_PROCESS_SAMPLING                     = true
@@ -488,7 +529,7 @@ Generating a default configuration file
    ROCPROFSYS_SAMPLING_FREQ                            = 10
    ROCPROFSYS_SAMPLING_GPUS                            = all
    ROCPROFSYS_TIME_OUTPUT                              = true
-   ROCPROFSYS_TIMEMORY_COMPONENTS                      = wall_clock
+   ROCPROFSYS_TIMEMORY_COMPONENTS                      =
    ROCPROFSYS_TRACE_THREAD_LOCKS                       = false
    ROCPROFSYS_VERBOSE                                  = 0
    ROCPROFSYS_COLLAPSE_PROCESSES                       = false
@@ -619,7 +660,6 @@ Viewing the setting descriptions
    | ROCPROFSYS_USE_KOKKOSP                   | Enable support for Kokkos Tools         |
    | ROCPROFSYS_USE_OMPT                      | Enable support for OpenMP-Tools         |
    | ROCPROFSYS_TRACE                         | Enable perfetto backend for tracing     |
-   | ROCPROFSYS_TRACE_LEGACY                  | Use legacy direct mode for tracing      |
    | ROCPROFSYS_USE_PID                       | Enable tagging filenames with proces... |
    | ROCPROFSYS_USE_AMD_SMI                   | Enable sampling GPU power, temp, uti... |
    | ROCPROFSYS_USE_SAMPLING                  | Enable statistical sampling of call-... |
@@ -1467,7 +1507,6 @@ but do not override an existing value for the environment variable.
 
    # use fields
    ROCPROFSYS_TRACE                 = $ENABLE
-   # ROCPROFSYS_TRACE_LEGACY        = OFF      # Set to ON for direct mode (higher overhead)
    ROCPROFSYS_PROFILE               = $ENABLE
    ROCPROFSYS_USE_SAMPLING          = $SAMPLE
    ROCPROFSYS_USE_PROCESS_SAMPLING  = $SAMPLE

@@ -32,9 +32,11 @@ constexpr std::string_view rocprofsys_prefix = "ROCPROFSYS";
 [[nodiscard]] std::string_view
 env_key(std::string_view entry) noexcept
 {
-    const auto eq_pos = entry.find('=');
-    return (eq_pos == std::string_view::npos) ? std::string_view{}
-                                              : entry.substr(0, eq_pos);
+    if(const auto parsed = utility::string::split_key_value(entry))
+    {
+        return parsed->key;
+    }
+    return {};
 }
 }  // namespace
 
@@ -79,9 +81,9 @@ print_environment_impl(const std::vector<std::string>&              env,
 {
     std::vector<std::string_view> entries;
     entries.reserve(env.size());
-    std::copy(env.begin(), env.end(), std::back_inserter(entries));
-    std::sort(entries.begin(), entries.end());
-    entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+    std::ranges::copy(env, std::back_inserter(entries));
+    std::ranges::sort(entries);
+    entries.erase(std::ranges::unique(entries).begin(), entries.end());
 
     auto is_updated = [&](std::string_view entry) {
         return is_updated_key(env_key(entry));
@@ -90,9 +92,9 @@ print_environment_impl(const std::vector<std::string>&              env,
         return !is_updated(entry) && entry.starts_with(rocprofsys_prefix);
     };
 
-    const bool has_updated = std::any_of(entries.begin(), entries.end(), is_updated);
+    const bool has_updated = std::ranges::any_of(entries, is_updated);
     const bool has_general =
-        include_general_vars && std::any_of(entries.begin(), entries.end(), is_general);
+        include_general_vars && std::ranges::any_of(entries, is_general);
     if(!has_updated && !has_general)
     {
         return;
@@ -427,34 +429,26 @@ collect_resolved_settings(const std::vector<std::string>&        current_env,
     std::unordered_map<std::string, std::string> initial_map;
     for(const auto& env_str : initial_envs)
     {
-        auto const eq_pos = env_str.find('=');
-        if(eq_pos != std::string::npos)
+        if(auto const parsed = utility::string::split_key_value(env_str))
         {
-            initial_map[env_str.substr(0, eq_pos)] = env_str.substr(eq_pos + 1);
+            initial_map.insert_or_assign(std::string{ parsed->key },
+                                         std::string{ parsed->value });
         }
     }
 
     for(const auto& env_entry : current_env)
     {
-        const std::string_view entry{ env_entry };
-        auto const             eq_pos = entry.find('=');
-        if(eq_pos == std::string_view::npos)
+        auto const parsed = utility::string::split_key_value(env_entry);
+        if(!parsed || !parsed->key.starts_with("ROCPROFSYS_"))
         {
             continue;
         }
 
-        const std::string key(entry.substr(0, eq_pos));
-        const std::string val(entry.substr(eq_pos + 1));
-
-        if(!key.starts_with("ROCPROFSYS_"))
+        const std::string key{ parsed->key };
+        auto const        match = initial_map.find(key);
+        if(match == initial_map.end() || match->second != parsed->value)
         {
-            continue;
-        }
-
-        auto const match = initial_map.find(key);
-        if(match == initial_map.end() || match->second != val)
-        {
-            result[key] = val;
+            result[key] = std::string{ parsed->value };
         }
     }
     return result;
@@ -676,8 +670,7 @@ domain_topic_table()
 bool
 shown_for_tool(const std::vector<std::string_view>& tools, std::string_view tool_name)
 {
-    return tools.empty() ||
-           std::find(tools.begin(), tools.end(), tool_name) != tools.end();
+    return tools.empty() || std::ranges::find(tools, tool_name) != tools.end();
 }
 }  // namespace
 

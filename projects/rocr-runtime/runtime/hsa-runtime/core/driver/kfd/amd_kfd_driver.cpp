@@ -47,6 +47,8 @@
     #include <link.h>
 #endif
 
+#include <cstring>
+
 #if defined(__linux__)
     #include <amdgpu_drm.h>
 #endif
@@ -95,17 +97,16 @@ static_assert(
 namespace {
 
 __forceinline HsaMemoryMapFlags mem_perm(hsa_access_permission_t perm) {
-  switch (perm) {
-  case HSA_ACCESS_PERMISSION_RO:
-    return HSA_MEMORY_ACCESS_RO;
-  case HSA_ACCESS_PERMISSION_WO:
-    return HSA_MEMORY_ACCESS_WO;
-  case HSA_ACCESS_PERMISSION_RW:
-    return HSA_MEMORY_ACCESS_RW;
-  case HSA_ACCESS_PERMISSION_NONE:
-  default:
-    return HSA_MEMORY_ACCESS_NONE;
-  }
+  unsigned flags = HSA_MEMORY_ACCESS_NONE;
+
+  if (perm & HSA_ACCESS_PERMISSION_RO)
+    flags |= HSA_MEMORY_ACCESS_RO;
+  if (perm & HSA_ACCESS_PERMISSION_WO)
+    flags |= HSA_MEMORY_ACCESS_WO;
+  if (perm & HSA_ACCESS_PERMISSION_EX)
+    flags |= HSA_MEMORY_ACCESS_EX;
+
+  return static_cast<HsaMemoryMapFlags>(flags);
 }
 
 } // namespace
@@ -143,6 +144,10 @@ hsa_status_t KfdDriver::DisableRuntime() {
 }
 
 hsa_status_t KfdDriver::Init() {
+  // Bind XNACK before the topology snapshot. Aperture init reads the mode
+  // once, before HSA_SVM_HOST_UNREGISTER_DEBUG, and does not read it again.
+  bool xnack_mode = BindXnackMode();
+
   // Own one snapshot from before the debug probe through BuildTopology().
   if (AcquireTopologySnapshot() != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
   MAKE_NAMED_SCOPE_GUARD(snapshot_guard, [this]() { ReleaseTopologySnapshot(); });
@@ -172,7 +177,6 @@ hsa_status_t KfdDriver::Init() {
   if (version_.KernelInterfaceMajorVersion == 1 && version_.KernelInterfaceMinorVersion == 0)
     core::g_use_interrupt_wait = false;
 
-  bool xnack_mode = BindXnackMode();
   core::Runtime::runtime_singleton_->XnackEnabled(xnack_mode);
 
   runtime_guard.Dismiss();
@@ -283,8 +287,10 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
     handle->owns_allocation = true;
   };
 
-  kmt_alloc_flags.ui32.ExecuteAccess =
-      (alloc_flags & core::MemoryRegion::AllocateExecutable ? 1 : 0);
+  // A region may already carry execute permission, e.g. a device kernarg
+  // region. Requests only add it.
+  if (alloc_flags & core::MemoryRegion::AllocateExecutable)
+    kmt_alloc_flags.ui32.ExecuteAccess = 1;
 
   if (m_region.IsSystem() &&
       (alloc_flags & core::MemoryRegion::AllocateNonPaged)) {
@@ -337,17 +343,40 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
              : kmt_alloc_flags.ui32.Contiguous);
   }
 
-  //// Only allow using the suballocator for ordinary VRAM.
-  if (m_region.IsLocalMemory() && !kmt_alloc_flags.ui32.NoAddress) {
+  if (!kmt_alloc_flags.ui32.NoAddress) {
     bool subAllocEnabled =
         !core::Runtime::runtime_singleton_->flag().disable_fragment_alloc();
     // Avoid modifying executable or queue allocations.
     bool useSubAlloc = subAllocEnabled;
     useSubAlloc &=
         ((alloc_flags & (~core::MemoryRegion::AllocateRestrict)) == 0);
+    // A system request larger than a fragment block is never recycled: it gets
+    // a block of its own, rounded up to a block multiple, that is discarded on
+    // free. Give it a dedicated allocation of the requested size instead, as
+    // with the fragment allocator disabled. That allocation takes the caller's
+    // flags: a restricted request is CPU-only until
+    // hsa_amd_agents_allow_access, where a fragment block is mapped to all
+    // GPUs when the block is created. Local memory keeps its block-multiple
+    // sizing.
+    useSubAlloc &= !(m_region.IsSystem() && size > m_region.fragment_block_size());
 
     if (useSubAlloc) {
-      mem = m_region.fragment_alloc(size);
+      // recycled is true when mem may hold data from a previously freed
+      // fragment or a cached block. A new block is a dedicated allocation, and
+      // like every dedicated system allocation its pages come zeroed from the
+      // OS (an anonymous mapping or a new kernel BO); clearing it would only
+      // fault those pages in.
+      bool recycled = false;
+      mem = m_region.fragment_alloc(size, &recycled);
+
+      // Zero recycled system fragments so callers that rely on a freshly
+      // allocated buffer being zero-initialized (e.g. an hipHostMalloc buffer
+      // used as an atomic accumulator) behave as they do with a dedicated BO.
+      // Local (device) memory is not host-writable here and is left untouched
+      // (matching pre-existing VRAM suballocation behavior).
+      if (m_region.IsSystem() && recycled) {
+        memset(mem, 0, size);
+      }
 
       if ((alloc_flags & core::MemoryRegion::AllocateAsan) &&
           HSAKMT_CALL(hsaKmtReplaceAsanHeaderPage(mem)) != HSAKMT_STATUS_SUCCESS) {
@@ -430,7 +459,7 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
     // On Windows/DXG, allow allocations to succeed even if MakeResident
     // is best-effort; WDDM will demand-page on GPU access.
     const bool is_windxg =
-        core::Runtime::runtime_singleton_->thunkLoader()->IsDXG();
+        core::Runtime::runtime_singleton_->thunkLoader()->IsWinDxg();
     const bool require_pinning =
         !is_windxg &&
         (!m_region.full_profile() || m_region.IsLocalMemory() ||
@@ -459,6 +488,17 @@ hsa_status_t KfdDriver::FreeMemory(const core::DriverMemoryHandle& handle) {
   return (HSAKMT_CALL(hsaKmtFreeMemory(mem, handle.size)) == HSAKMT_STATUS_SUCCESS)
       ? HSA_STATUS_SUCCESS
       : HSA_STATUS_ERROR;
+}
+
+hsa_status_t KfdDriver::QueryPointerInfo(const void* ptr, const core::MemoryRegion* /*region*/,
+                                         core::MemoryRegion::AllocateFlags /*alloc_flags*/,
+                                         const core::DriverMemoryHandle* /*handle*/,
+                                         HsaPointerInfo* info) const {
+  if (HSAKMT_CALL(hsaKmtQueryPointerInfo(ptr, info)) != HSAKMT_STATUS_SUCCESS ||
+      info->Type == HSA_POINTER_UNKNOWN) {
+    return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+  }
+  return HSA_STATUS_SUCCESS;
 }
 
 hsa_status_t KfdDriver::CreateQueue(uint32_t node_id, HSA_QUEUE_TYPE type, uint32_t queue_pct,
@@ -658,6 +698,23 @@ hsa_status_t KfdDriver::ImportMemoryHandle(const core::Agent& agent, core::Drive
   default:
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
+}
+
+hsa_status_t KfdDriver::QueryDmaBufInfo(int dmabuf_fd, core::DmaBufInfo* info) const {
+  if (dmabuf_fd < 0 || info == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  // The symbol is loaded optionally, so an older thunk leaves it null.
+  if (HSAKMT_CALL(hsaKmtQueryDmaBufInfo) == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  HsaDmaBufInfo kmt_info = {};
+  if (HSAKMT_CALL(hsaKmtQueryDmaBufInfo)(dmabuf_fd, &kmt_info) != HSAKMT_STATUS_SUCCESS) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  info->size = kmt_info.Size;
+  info->node_id = kmt_info.GpuId;
+  info->is_device_memory = kmt_info.IsDeviceMemory != 0;
+  return HSA_STATUS_SUCCESS;
 }
 
 hsa_status_t KfdDriver::Map(const core::DriverMemoryHandle& handle, void* mem, size_t offset, size_t size,
@@ -976,8 +1033,61 @@ hsa_status_t KfdDriver::GetDeviceFd(uint32_t node_id, int *fd) const {
 hsa_status_t KfdDriver::GetClockCounters(uint32_t node_id, HsaClockCounters* clock_counter) const {
   assert(clock_counter);
 
-  if (HSAKMT_CALL(hsaKmtGetClockCounters(node_id, clock_counter)) != HSAKMT_STATUS_SUCCESS)
+  const bool precise_timestamps =
+      core::Runtime::runtime_singleton_ != nullptr &&
+      core::Runtime::runtime_singleton_->flag().enable_high_precision_timestamps() &&
+      core::Runtime::runtime_singleton_->thunkLoader()->HSAKMT_PFN(
+          hsaKmtGetClockCountersPrecise) != nullptr;
+
+  HSAKMT_STATUS err = precise_timestamps
+      ? HSAKMT_CALL(hsaKmtGetClockCountersPrecise(node_id, clock_counter))
+      : HSAKMT_CALL(hsaKmtGetClockCounters(node_id, clock_counter));
+  if (err != HSAKMT_STATUS_SUCCESS)
     return HSA_STATUS_ERROR;
+  return HSA_STATUS_SUCCESS;
+}
+
+// Native Linux (KFD): packet timestamps and GetClockCounters share an epoch, so
+// there is no offset.
+//
+// WSL (DXG): the AQL timestamp clock can lag D3DKMT's GPUClockCounter by hours, so
+// every completed packet looks older than t0 and was reported as invalid (zero
+// duration).  A tick that predates t0 by more than the time elapsed since t0 is an
+// epoch offset, not an early timestamp; take the just-completed tick as "now".
+//
+// With lag L, a packet completing at Tc (since t0) and first translated at Tq has
+// t0 - raw_tick = L - Tc and t1 - t0 = Tq, so detection needs Tc + Tq < L:
+//  - Tc + Tq < L: offset found.  Durations are exact (start and end shift
+//    together); absolute times are biased late by Tq - Tc, microseconds for an
+//    immediate read, up to seconds for a deferred batch.
+//  - Tc + Tq >= L but Tc < L (e.g. L/2 <= Tc < L when read promptly): not found;
+//    the packet still predates t0, so it keeps reporting zero.
+//  - Tc >= L: raw_tick >= t0, indistinguishable from a native tick, so the caller
+//    never asks; absolute times run ~L early (durations exact).
+// Profiling normally starts within seconds of agent creation, far inside the first
+// case.  A contemporaneous pair would remove all three limits, but the CP clock
+// cannot be read from the host on WSL: HsaClockCounters carries only the D3DKMT
+// calibration clock, and sampling the CP clock would need a GPU timestamp packet
+// plus a blocking wait at profiling-enable on the DXG path.  The robust fix -
+// reporting a GPUClockCounter in the CP epoch (as PAL does on native Windows) -
+// belongs in librocdxg/KMD, where the epoch is known.
+hsa_status_t KfdDriver::GetTimestampEpochOffset(uint32_t node_id, uint64_t raw_tick,
+                                                const HsaClockCounters& t0,
+                                                HsaClockCounters* t1,
+                                                int64_t* offset) const {
+  assert(t1 && offset);
+  *offset = 0;
+  if (!core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg() || raw_tick == 0 ||
+      raw_tick >= t0.GPUClockCounter)
+    return HSA_STATUS_SUCCESS;
+  // t1 only advances, so if the check below already fails against the current t1, a
+  // fresh sample (a D3DKMT round trip) cannot make it pass.  Skip it so callers that
+  // keep asking in the not-found window do not pay a calibration per timestamp.
+  if (t0.GPUClockCounter - raw_tick <= t1->GPUClockCounter - t0.GPUClockCounter)
+    return HSA_STATUS_SUCCESS;
+  if (GetClockCounters(node_id, t1) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
+  if (t0.GPUClockCounter - raw_tick > t1->GPUClockCounter - t0.GPUClockCounter)
+    *offset = int64_t(raw_tick) - int64_t(t1->GPUClockCounter);
   return HSA_STATUS_SUCCESS;
 }
 

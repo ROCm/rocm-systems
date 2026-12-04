@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "common/json_config.hpp"
+#include <algorithm>
 #include <cstdint>
 
 #include "common/env_vars.hpp"
@@ -10,8 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <fstream>
-#include <iostream>
+#include <concepts>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -184,10 +184,6 @@ resolve_schema_config(const nlohmann::json& config)
     {
         const auto& tracing = config["tracing"];
         resolve_enabled(result, tracing, "enabled", env_vars::TRACE);
-        if(tracing.contains("legacy"))
-        {
-            resolve_enabled(result, tracing["legacy"], "enabled", env_vars::TRACE_LEGACY);
-        }
         resolve_value(result, tracing, "buffer_size_kb",
                       env_vars::PERFETTO_BUFFER_SIZE_KB);
         resolve_value(result, tracing, "fill_policy", env_vars::PERFETTO_FILL_POLICY);
@@ -230,10 +226,25 @@ resolve_schema_config(const nlohmann::json& config)
     {
         const auto& domains = config["domains"];
 
-        // GPU domain (AMD SMI metrics)
+        // GPU domain (AMD SMI and hipFile metrics)
         if(domains.contains("gpu"))
         {
             const auto& gpu = domains["gpu"];
+            // hipFile telemetry is independent of AMD SMI being enabled.
+            if(gpu.contains("hipfile"))
+            {
+                const auto& hipfile = gpu["hipfile"];
+                resolve_enabled(result, hipfile, "enabled", env_vars::USE_HIPFILE);
+                if(hipfile.contains("metrics"))
+                {
+                    auto enabled = collect_enabled_entry_names(hipfile["metrics"]);
+                    if(!enabled.empty())
+                    {
+                        result[std::string{ env_vars::HIPFILE_METRICS }] =
+                            join_with(enabled, ',');
+                    }
+                }
+            }
             if(gpu.contains("enabled") && gpu["enabled"].get<bool>())
             {
                 result[std::string{ env_vars::USE_AMD_SMI }]          = "true";
@@ -492,27 +503,6 @@ resolve_config(const nlohmann::json& config)
     return resolve_schema_config(config);
 }
 
-std::optional<std::map<std::string, std::string>>
-load_and_resolve(const std::string& filepath)
-{
-    std::ifstream ifs{ filepath };
-    if(!ifs.is_open())
-    {
-        return std::nullopt;
-    }
-
-    try
-    {
-        auto const config = nlohmann::json::parse(ifs);
-        return resolve_config(config);
-    } catch(const nlohmann::json::exception& e)
-    {
-        std::cerr << "[rocprof-sys] WARNING: Failed to parse config '" << filepath
-                  << "': " << e.what() << '\n';
-        return std::nullopt;
-    }
-}
-
 std::optional<config_metadata>
 get_config_metadata(const nlohmann::json& config)
 {
@@ -546,25 +536,6 @@ get_config_metadata(const nlohmann::json& config)
     return result;
 }
 
-std::optional<config_metadata>
-load_config_metadata(const std::string& filepath)
-{
-    std::ifstream ifs{ filepath };
-    if(!ifs.is_open())
-    {
-        return std::nullopt;
-    }
-
-    try
-    {
-        auto const config = nlohmann::json::parse(ifs);
-        return get_config_metadata(config);
-    } catch(const nlohmann::json::exception&)
-    {
-        return std::nullopt;
-    }
-}
-
 std::string
 expand_rocm_domain_shorthand(const std::string& shorthand)
 {
@@ -585,8 +556,8 @@ expand_rocm_domain_shorthand(const std::string& shorthand)
         { "hipfile", "hipfile_api" },
     } };
 
-    auto it = std::find_if(shortcuts.begin(), shortcuts.end(),
-                           [&](const entry& e) { return e.first == shorthand; });
+    auto it = std::ranges::find_if(shortcuts,
+                                   [&](const entry& e) { return e.first == shorthand; });
     if(it != shortcuts.end())
     {
         return std::string{ it->second };
@@ -642,8 +613,8 @@ expand_parallel_runtimes(const std::string& runtimes_str)
 
     for(const auto& token : split_csv_lowercase(runtimes_str))
     {
-        auto it = std::find_if(shortcuts.begin(), shortcuts.end(),
-                               [&](const entry& e) { return e.first == token; });
+        auto it = std::ranges::find_if(shortcuts,
+                                       [&](const entry& e) { return e.first == token; });
         if(it != shortcuts.end())
         {
             result[std::string{ it->second }] = "true";
@@ -671,8 +642,8 @@ expand_gpu_metrics(const std::string& metrics_str)
     std::string result;
     for(const auto& token : split_csv_lowercase(metrics_str))
     {
-        auto it = std::find_if(shortcuts.begin(), shortcuts.end(),
-                               [&](const entry& e) { return e.first == token; });
+        auto it = std::ranges::find_if(shortcuts,
+                                       [&](const entry& e) { return e.first == token; });
         if(!result.empty())
         {
             result += ',';
@@ -682,78 +653,15 @@ expand_gpu_metrics(const std::string& metrics_str)
     return result;
 }
 
-std::optional<int>
-safe_stoi(const std::string& s)
-{
-    if(s.empty())
-    {
-        return std::nullopt;
-    }
-    int        value  = 0;
-    const auto result = std::from_chars(s.data(), s.data() + s.size(), value);
-    // Reject partial parses (e.g. "12.5" -> 12) by checking entire string was consumed
-    if(result.ec != std::errc{} || result.ptr != s.data() + s.size())
-    {
-        return std::nullopt;
-    }
-    return value;
-}
+template <typename Number>
+concept json_number = std::integral<Number> || std::floating_point<Number>;
 
-std::optional<double>
-safe_stod(const std::string& s)
-{
-    if(s.empty())
-    {
-        return std::nullopt;
-    }
-    double value = 0.0;
-#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
-    // Prefer from_chars: locale-independent, zero-allocation
-    const auto result = std::from_chars(s.data(), s.data() + s.size(), value);
-    if(result.ec != std::errc{} || result.ptr != s.data() + s.size())
-    {
-        return std::nullopt;
-    }
-#else
-    // Fallback for older compilers (GCC <11, Clang <16).
-    // Note: std::stod is locale-sensitive -assumes C/POSIX locale.
-    try
-    {
-        std::size_t pos = 0;
-        value           = std::stod(s, &pos);
-        if(pos != s.size()) return std::nullopt;
-    } catch(const std::exception&)
-    {
-        return std::nullopt;
-    }
-#endif
-    return value;
-}
-
+template <json_number Number>
 void
-set_json_int(nlohmann::json& target, const std::string& value)
+set_json_number(nlohmann::json& target, const std::string& value)
 {
-    if(auto n = safe_stoi(value))
-    {
-        target = *n;
-    }
-    else
-    {
-        target = value;
-    }
-}
-
-void
-set_json_double(nlohmann::json& target, const std::string& value)
-{
-    if(auto n = safe_stod(value))
-    {
-        target = *n;
-    }
-    else
-    {
-        target = value;
-    }
+    const auto number = utility::string::safe_from_chars<Number>(value);
+    target = number.is_ok() ? nlohmann::json(number.value()) : nlohmann::json(value);
 }
 
 bool
@@ -817,7 +725,8 @@ export_int_value(nlohmann::json&                           config,
     auto const it = env_map.find(std::string{ env_var });
     if(it != env_map.end())
     {
-        set_json_int(config[json_path_section][json_path_key]["value"], it->second);
+        set_json_number<int>(config[json_path_section][json_path_key]["value"],
+                             it->second);
     }
 }
 
@@ -830,7 +739,8 @@ export_double_value(nlohmann::json&                           config,
     auto const it = env_map.find(std::string{ env_var });
     if(it != env_map.end())
     {
-        set_json_double(config[json_path_section][json_path_key]["value"], it->second);
+        set_json_number<double>(config[json_path_section][json_path_key]["value"],
+                                it->second);
     }
 }
 
@@ -852,7 +762,6 @@ export_tracing_section(nlohmann::json&                           config,
                        const std::map<std::string, std::string>& env_map)
 {
     export_section_enabled(config, env_map, env_vars::TRACE, "tracing");
-    export_enabled(config, env_map, env_vars::TRACE_LEGACY, "tracing", "legacy");
     export_int_value(config, env_map, env_vars::PERFETTO_BUFFER_SIZE_KB, "tracing",
                      "buffer_size_kb");
     export_string_value(config, env_map, env_vars::PERFETTO_FILL_POLICY, "tracing",
@@ -894,6 +803,16 @@ export_domain_gpu(nlohmann::json&                           config,
         gpu["process_sampling"]["enabled"] = is_truthy(*v);
     }
 
+    // hipFile infinty storage I/O telemetry is independent of AMD SMI.
+    if(auto hipfile_enabled = lookup(env_map, env_vars::USE_HIPFILE))
+    {
+        gpu["hipfile"]["enabled"] = is_truthy(*hipfile_enabled);
+    }
+    if(auto metrics = lookup(env_map, env_vars::HIPFILE_METRICS))
+    {
+        csv_to_json_enabled_flags(gpu["hipfile"]["metrics"], *metrics);
+    }
+
     auto use_amd_smi = lookup(env_map, env_vars::USE_AMD_SMI);
     if(!use_amd_smi)
     {
@@ -907,15 +826,15 @@ export_domain_gpu(nlohmann::json&                           config,
     }
     if(auto freq = lookup(env_map, env_vars::AMD_SMI_FREQ))
     {
-        set_json_int(gpu["sampling_rate_hz"]["value"], *freq);
+        set_json_number<int>(gpu["sampling_rate_hz"]["value"], *freq);
     }
     if(auto freq = lookup(env_map, env_vars::PROCESS_SAMPLING_FREQ))
     {
-        set_json_double(gpu["process_sampling_freq"]["value"], *freq);
+        set_json_number<double>(gpu["process_sampling_freq"]["value"], *freq);
     }
     if(auto dur = lookup(env_map, env_vars::PROCESS_SAMPLING_DURATION))
     {
-        set_json_double(gpu["process_sampling_duration"]["value"], *dur);
+        set_json_number<double>(gpu["process_sampling_duration"]["value"], *dur);
     }
     if(auto v = lookup(env_map, env_vars::USE_AINIC))
     {

@@ -9,6 +9,7 @@
 
 #include "nccl.h"
 #include "nccl_common.h"
+#include "tuning_mask.h"
 #include <stdint.h>
 
 // Config option resolve and setting helper macro
@@ -50,12 +51,14 @@ bool ncclCollConfigHasAlgSelection(const ncclCollConfig_t* config);
 
 bool ncclCollConfigNeedAggIsolate(const ncclCollConfig_t* config);
 
-ncclResult_t ncclCollConfigGetAlgMask(const ncclCollConfig_t* config, ncclFunc_t func, uint64_t* outMask);
+ncclResult_t ncclCollConfigGetAlgMask(const ncclCollConfig_t* config, ncclFunc_t func, rcclTuningMask* outMask);
 
 // Resolve the effective per-call CTAPolicy from a per-call value, the comm-level policy, and whether
 // an NCCL_CTA_POLICY env override is present (it is folded into commPolicy at comm init). When the
 // override is present the per-call value is ignored and commPolicy wins; otherwise a valid per-call
 // value wins (ZERO over EFFICIENCY); an unset or out-of-range per-call value inherits commPolicy.
 int ncclCollConfigResolveCTAPolicy(int perCall, int commPolicy, bool envOverridden);
+
+cudaEvent_t ncclCollConfigGetLaunchCompletionEvent(const ncclCollConfig_t* c);
 
 #endif

@@ -10,6 +10,7 @@
 #include "connect_cast.h" // For IbCastQpCreate()
 #include "p2p_resiliency_recovery_cast.h"
 #include "qp_sharing.h"
+#include "capability_cast.h"
 
 NCCL_PARAM(IbCastResiliencyPortFailover, "IB_RESILIENCY_PORT_FAILOVER", 0);
 NCCL_PARAM(IbCastResiliencyPortFailoverMaxAttempts, "IB_RESILIENCY_PORT_FAILOVER_MAX_ATTEMPTS", 1);
@@ -220,8 +221,9 @@ static ncclResult_t IbCastResiliencyRepostRequest(struct ncclIbRequest* request)
         // required.
       memset(sendReqs[r]->events, 0, sizeof(sendReqs[r]->events));
 
-        // Populate events
-      int nqps = IbCastCommBaseGetNqpsPerRequest(sendReqs[r]->base);
+        // Populate events. IbCastMultiSend below reposts over the QP set the first
+        // request was sent on, so probe exactly that set.
+      int nqps = sendReqs[0]->desc.nqps;
       int qpIndex = -1;
       ncclIbQp* qp = NULL;
       for (int i = 0; i < nqps; i++) {
@@ -230,7 +232,7 @@ static ncclResult_t IbCastResiliencyRepostRequest(struct ncclIbRequest* request)
           // the logic here will retrieve the QP that was used for the first send attempt
           // and not the QP that was used for the second send attempt! Causing
           // probably data corruption or a hang.
-        NCCLCHECK(IbCastCommBaseGetQpForRequest(sendReqs[r]->base, sendReqs[r]->id, i, &qp, &qpIndex));
+        NCCLCHECK(IbCastCommBaseGetQpForRequest(sendReqs[r]->base, sendReqs[0]->desc.startQpIndex, i, &qp, &qpIndex));
 
           // Selective Retransmission:
           // If the probing result shows that the data was delivered successfully on this QP,
@@ -272,7 +274,7 @@ static ncclResult_t IbCastResiliencyRepostRequest(struct ncclIbRequest* request)
 static ncclResult_t IbCastResiliencyHandleCompletionErrorReceiver(struct ncclIbResiliency* resCtx, struct ibv_wc* wc,
                                                                   int devIndex) {
   INFO(NCCL_NET, "NET/IB: %s: Handling an error on the receiver side (comm %p)", __func__, resCtx->baseComm);
-  bool inRecvRange = (wc->wr_id >= 0 && wc->wr_id <= NET_IB_MAX_REQUESTS);
+  bool inRecvRange = wc->wr_id < NET_IB_MAX_REQUESTS;
   bool inFlushRange =
     (wc->wr_id >= NCCL_IB_FLUSH_REQ_WR_ID_OFFSET && wc->wr_id < (NCCL_IB_FLUSH_REQ_WR_ID_OFFSET + NET_IB_MAX_REQUESTS));
   if (!inRecvRange && !inFlushRange && (wc->wr_id != NCCL_IB_RECV_WR_ID_DUMMY)) {
@@ -681,6 +683,21 @@ ncclResult_t IbCastResiliencyDevInit(struct ncclIbResiliency* resCtx, uint devIn
   INFO(NCCL_NET, "NET/IB: %s: Created probing CQ (cq=%p) on device %d for resiliency context (%s comm=%p, cq_size=%d)",
        __func__, resDev->probingCq, devIndex, resCtx->baseComm->isSend ? "send" : "recv", resCtx->baseComm, cqSize);
 
+  // Recovery keep-alive needs a UD QP. Check every device before the first recovery CQ is created.
+  if (resCtx->recoveryEnabled && devIndex == 0) {
+    struct ncclIbNetCommBase* base = resCtx->baseComm;
+    for (int i = 0; i < base->vProps.ndevs; i++) {
+      int phys = base->vProps.devs[i];
+      if (!IbCastCapUdSupported(&IbCastDevs[phys])) {
+        INFO(NCCL_NET, "NET/IB-CAST: device %s has no UD; port recovery off for comm %p", IbCastDevs[phys].devName,
+             base);
+        resCtx->recoveryEnabled = false;
+        resCtx->nPortRecoveryQps = 0;
+        break;
+      }
+    }
+  }
+
   if (resCtx->recoveryEnabled) {
     NCCLCHECK(IbCastPortRecoveryDevInit(resCtx, devIndex, ibDev));
   }
@@ -716,14 +733,16 @@ ncclResult_t IbCastResiliencyDataCqSizeGet(struct ncclIbResiliency* resCtx, uint
   assert(cqSize != NULL);
   *cqSize = 0;
   struct ncclIbNetCommBase* baseComm = resCtx->baseComm;
+  // Resiliency forces the CAST scheduler off (see IbCastInit), so requests are posted over the
+  // default QP set; size for that same set.
   if (baseComm->isSend) {
     // Every send request generates one completion on every QP it uses.
-    *cqSize = NET_IB_MAX_REQUESTS * IbCastCommBaseGetNqpsPerRequest(baseComm);
+    *cqSize = NET_IB_MAX_REQUESTS * IbCastCommBaseGetDefaultNqpsPerRequest(baseComm);
   } else {
     // In the worst case, a receive is not a multi-receive request, so every
     // request generates two completions (one for the CTS messages and one for
     // the receive request).
-    *cqSize = NET_IB_MAX_REQUESTS * 2 * IbCastCommBaseGetNqpsPerRequest(baseComm);
+    *cqSize = NET_IB_MAX_REQUESTS * 2 * IbCastCommBaseGetDefaultNqpsPerRequest(baseComm);
   }
   // In the worst case, all devices failed except for one device, so the single
   // device remaining must bear all be able to accommodate for all the
@@ -745,7 +764,9 @@ ncclResult_t IbCastResiliencyDataRqSizeGet(struct ncclIbResiliency* resCtx, uint
   // When resiliency is enabled, the RQ size should accommodate receive requests
   // assuming all other devices have failed so instead of transferring every
   // request on all QPs, a single QP is used and this QP should bear the load.
-  *rqSize = NET_IB_MAX_REQUESTS * IbCastCommBaseGetNqpsPerRequest(baseComm);
+  // Resiliency forces the CAST scheduler off (see IbCastInit), so the default QP set is the one
+  // IbCastRecvCommGetNqps arms and the one a survivor would have to absorb.
+  *rqSize = NET_IB_MAX_REQUESTS * IbCastCommBaseGetDefaultNqpsPerRequest(baseComm);
   assert(*rqSize > 0);
   return ncclSuccess;
 }
@@ -825,6 +846,7 @@ ncclResult_t IbCastResiliencySenderCreateQps(struct ncclIbResiliency* resCtx,
     qpCreateAttrs.pd = sendCommDev->base.pd;
     qpCreateAttrs.qpContext = qpContext;
     NCCLCHECK(IbCastQpCreate(localQp, &qpCreateAttrs));
+    localQp->devIndex = localDevIndex;
     // Populate the info that will be delivered to the remote receiver peer
     ncclIbQpInfo* localQpInfo = &localResiliencyInfo->probingQpsInfo[localQpIndex];
     localQpInfo->qpn = localQp->qp->qp_num;
@@ -845,6 +867,23 @@ ncclResult_t IbCastResiliencySenderCreateQps(struct ncclIbResiliency* resCtx,
                                                 resCtx->nPortRecoveryQps));
   }
 
+  return ncclSuccess;
+}
+
+// A peer without port recovery leaves its recovery QPNs zeroed. QPN 0 is never a user QP.
+static bool IbCastResiliencyPeerHasRecovery(struct ncclIbConnectionMetadata* remInfo) {
+  return remInfo->resiliencyInfo.portRecoveryQpsInfo[0].qpn != 0;
+}
+
+// Undo what DevInit (and, on the sender, QP creation) allocated for recovery.
+static ncclResult_t IbCastResiliencyRecoveryDisable(struct ncclIbResiliency* resCtx, int nCreatedQps) {
+  WARN("NET/IB-CAST: peer has no port recovery; port recovery off for %s comm %p",
+       resCtx->baseComm->isSend ? "send" : "recv", resCtx->baseComm);
+  NCCLCHECK(IbCastPortRecoveryQpsDestroy(resCtx, nCreatedQps));
+  for (int i = 0; i < nCreatedQps; i++) resCtx->portRecoveryQps[i].qp = NULL;
+  for (int i = 0; i < resCtx->ndevs; i++) NCCLCHECK(IbCastPortRecoveryDevDestroy(resCtx, i));
+  resCtx->recoveryEnabled = false;
+  resCtx->nPortRecoveryQps = 0;
   return ncclSuccess;
 }
 
@@ -887,6 +926,9 @@ ncclResult_t IbCastResiliencySenderQpsToRts(struct ncclIbResiliency* resCtx, str
          __func__, localQpIndex, localQp->qp->qp_num, rtrAttr->remoteQpNum, localDevIndex, resCtx->baseComm);
   }
 
+  if (resCtx->recoveryEnabled && !IbCastResiliencyPeerHasRecovery(remInfo)) {
+    NCCLCHECK(IbCastResiliencyRecoveryDisable(resCtx, resCtx->nPortRecoveryQps));
+  }
   if (resCtx->recoveryEnabled) {
     NCCLCHECK(IbCastPortRecoverySenderQpsToRts(resCtx, remInfo, resCtx->nPortRecoveryQps));
   }
@@ -916,8 +958,8 @@ ncclResult_t IbCastResiliencyReceiverQpsCreateToRts(struct ncclIbResiliency* res
     qpCreateAttrs.cq = resCtx->devs[localDevIndex].probingCq;
     qpCreateAttrs.pd = recvCommDev->base.pd;
     qpCreateAttrs.qpContext = qpContext;
-    qpCreateAttrs.qpContext = qpContext;
     NCCLCHECK(IbCastQpCreate(localQp, &qpCreateAttrs));
+    localQp->devIndex = localDevIndex;
     localResiliencyInfo->probingQpsInfo[localQpIndex].qpn = localQp->qp->qp_num;
     localResiliencyInfo->probingQpsInfo[localQpIndex].devIndex = localDevIndex;
 
@@ -956,12 +998,92 @@ ncclResult_t IbCastResiliencyReceiverQpsCreateToRts(struct ncclIbResiliency* res
          __func__, localQpIndex, localQp->qp->qp_num, rtrAttr->remoteQpNum, localDevIndex, resCtx->baseComm);
   }
 
+  if (resCtx->recoveryEnabled && !IbCastResiliencyPeerHasRecovery(remInfo)) {
+    NCCLCHECK(IbCastResiliencyRecoveryDisable(resCtx, 0));
+  }
   if (resCtx->recoveryEnabled) {
     NCCLCHECK(IbCastPortRecoveryReceiverQpsCreateToRts(resCtx, remInfo, localResiliencyInfo->portRecoveryQpsInfo,
                                                        resCtx->nPortRecoveryQps));
   }
 
   return ncclSuccess;
+}
+
+ncclResult_t IbCastResiliencyQpReconfigure(struct ncclIbResiliency* resCtx, struct ncclIbQp* qp,
+                                           struct ncclIbNetCommDevBase* devBase, int devIndex, bool* success) {
+  if (resCtx == NULL || qp == NULL || qp->qp == NULL || devBase == NULL || success == NULL) return ncclInternalError;
+
+  *success = false;
+  const char* dir = resCtx->baseComm->isSend ? "send" : "recv";
+  ncclResult_t res;
+
+  NOWARN(res = IbCastQpReset(qp), NCCL_NET);
+  if (res != ncclSuccess) {
+    INFO(NCCL_NET, "NET/IB: %s: Reset failed (%d) for QP devIndex=%d qp_num=%u (%s comm=%p)", __func__, res, devIndex,
+         qp->qp->qp_num, dir, resCtx->baseComm);
+    return ncclSuccess;
+  }
+  NOWARN(res = IbCastQpInit(qp), NCCL_NET);
+  if (res != ncclSuccess) {
+    INFO(NCCL_NET, "NET/IB: %s: Init failed (%d) for QP devIndex=%d qp_num=%u (%s comm=%p)", __func__, res, devIndex,
+         qp->qp->qp_num, dir, resCtx->baseComm);
+    return ncclSuccess;
+  }
+  if (qp->eceSupported) {
+    NOWARN(res = wrap_ibv_set_ece(qp->qp, &qp->ece, &qp->eceSupported), NCCL_NET);
+    if (res != ncclSuccess) {
+      INFO(NCCL_NET, "NET/IB: %s: ECE failed (%d) for QP devIndex=%d qp_num=%u (%s comm=%p)", __func__, res, devIndex,
+           qp->qp->qp_num, dir, resCtx->baseComm);
+      return ncclSuccess;
+    }
+  }
+  qp->rtrAttr.localGid = devBase->gidInfo.localGid;
+  qp->rtrAttr.localGidIndex = devBase->gidInfo.localGidIndex;
+  NOWARN(res = IbCastQpRtr(qp), NCCL_NET);
+  if (res != ncclSuccess) {
+    INFO(NCCL_NET,
+         "NET/IB: %s: RTR failed (%d) for QP devIndex=%d qp_num=%u localGidIndex=%d (port still down or GID not yet "
+         "registered) (%s comm=%p)",
+         __func__, res, devIndex, qp->qp->qp_num, qp->rtrAttr.localGidIndex, dir, resCtx->baseComm);
+    return ncclSuccess;
+  }
+  NOWARN(res = IbCastQpRts(qp), NCCL_NET);
+  if (res != ncclSuccess) {
+    INFO(NCCL_NET, "NET/IB: %s: RTS failed (%d) for QP devIndex=%d qp_num=%u (%s comm=%p)", __func__, res, devIndex,
+         qp->qp->qp_num, dir, resCtx->baseComm);
+    return ncclSuccess;
+  }
+  *success = true;
+  return ncclSuccess;
+}
+
+ncclResult_t IbCastResiliencyQpsReconfigure(struct ncclIbResiliency* resCtx, int devIndex, bool* success) {
+  *success = false;
+  bool isSend = resCtx->baseComm->isSend;
+
+  struct ncclIbNetCommDevBase* devBase = IbCastGetNetCommDevBase(resCtx->baseComm, devIndex);
+  if (devBase == NULL) return ncclInternalError;
+
+  IbCastGidInfoSnapshot(devBase, &IbCastDevs[devBase->ibDevN]);
+
+  // AINIC cannot modify a QP to RESET, so its probing QPs keep their connect-time GID after a
+  // GID change. Data and flush QPs are recreated with the refreshed GID in IbCastPortRecoveryQpsToRtsAinic.
+  for (int i = 0; !IbCastAinicRoce && i < resCtx->nProbingQps; i++) {
+    struct ncclIbQp* qp = &resCtx->probingQps[i];
+    if (qp->qp == NULL || qp->devIndex != devIndex) continue;
+
+    INFO(NCCL_NET, "NET/IB: %s: Reconfiguring probing QP devIndex=%d qp_num=%u (%s comm=%p)", __func__, devIndex,
+         qp->qp->qp_num, isSend ? "send" : "recv", resCtx->baseComm);
+    bool qpReconfigured;
+    NCCLCHECK(IbCastResiliencyQpReconfigure(resCtx, qp, devBase, devIndex, &qpReconfigured));
+    if (!qpReconfigured) {
+      INFO(NCCL_NET, "NET/IB: %s: Failed to reconfigure probing QP devIndex=%d qp_num=%u (%s comm=%p)", __func__,
+           devIndex, qp->qp->qp_num, isSend ? "send" : "recv", resCtx->baseComm);
+      return ncclSuccess;
+    }
+  }
+
+  return IbCastPortRecoveryQpsReconfigure(resCtx, devIndex, success);
 }
 
 ncclResult_t IbCastResiliencyClose(struct ncclIbResiliency* resCtx) {
@@ -1154,4 +1276,15 @@ ncclResult_t IbCastResiliencyProgress(struct ncclIbResiliency* resCtx) {
     resCtx->inProgress = false;
   }
   return ncclSuccess;
+}
+
+extern "C" ncclResult_t ncclIbCastTestRecvWrIdBound(void) {
+  // One past the last legal receiver slot. The old `<=` bound treated this as
+  // in range and indexed recvReqs[] off the end.
+  struct ncclIbNetCommBase base = {};
+  struct ncclIbResiliency resCtx = {};
+  struct ibv_wc wc = {};
+  resCtx.baseComm = &base;
+  wc.wr_id = NET_IB_MAX_REQUESTS;
+  return IbCastResiliencyHandleCompletionErrorReceiver(&resCtx, &wc, /*devIndex=*/0);
 }

@@ -30,6 +30,7 @@ THE SOFTWARE.
 #include <sstream>
 #include <unordered_map>
 
+#include "amd_smi/amdsmi.h"
 #include "common/rdc_utils.h"
 #include "rdc/rdc.h"
 #include "rdc_lib/RdcLogger.h"
@@ -55,6 +56,7 @@ RdcWatchTableImpl::RdcWatchTableImpl(const RdcGroupSettingsPtr& group_settings,
 rdc_status_t RdcWatchTableImpl::rdc_job_start_stats(rdc_gpu_group_t group_id, const char job_id[64],
                                                     uint64_t update_freq,
                                                     const rdc_gpu_gauges_t& gpu_gauges) {
+  std::lock_guard<std::mutex> job_guard(job_mutex_);
   do {  //< lock guard for thread safe
     std::lock_guard<std::mutex> guard(watch_mutex_);
     if (job_watch_table_.find(job_id) != job_watch_table_.end()) {
@@ -79,18 +81,18 @@ rdc_status_t RdcWatchTableImpl::rdc_job_start_stats(rdc_gpu_group_t group_id, co
   if (result != RDC_ST_OK) {
     return result;
   }
+  if (ginfo.count > RDC_MAX_NUM_GPUS_PER_JOB) {
+    RDC_LOG(RDC_ERROR, "Fail to start job " << job_id << ". The group " << group_id << " has "
+                                            << ginfo.count << " GPUs; a job holds at most "
+                                            << RDC_MAX_NUM_GPUS_PER_JOB << ".");
+    return RDC_ST_MAX_LIMIT;
+  }
 
   for (uint32_t ix = 0; ix < ginfo.count; ++ix) {
     uint32_t gpu = ginfo.entity_ids[ix];
     fields_in_watch.emplace_back(gpu, RDC_EVNT_NOTIF_PROCESS_START);
     fields_in_watch.emplace_back(gpu, RDC_EVNT_NOTIF_PROCESS_END);
   }
-
-  JobWatchTableEntry jentry{group_id, fields_in_watch};
-  do {  //< lock guard for thread safe
-    std::lock_guard<std::mutex> guard(watch_mutex_);
-    job_watch_table_.insert({job_id, jentry});
-  } while (0);
 
   rdc_field_group_info_t finfo;
 
@@ -99,29 +101,75 @@ rdc_status_t RdcWatchTableImpl::rdc_job_start_stats(rdc_gpu_group_t group_id, co
     return result;
   }
 
+  // RDC watches the job fields of a group for one job at a time. Checked
+  // before the job takes room, so a start that conflicts changes nothing;
+  // rdc_field_watch() checks again below.
+  do {  //< lock guard for thread safe
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    auto watch = watch_table_.find({group_id, JOB_FIELD_ID});
+    if (watch != watch_table_.end() && watch->second.is_watching) {
+      return RDC_ST_CONFLICT;
+    }
+  } while (0);
+
+  // Fails when the cache holds the most jobs it keeps and all of them run.
   result = cache_mgr_->rdc_job_start_stats(job_id, ginfo, finfo, gpu_gauges);
+  if (result == RDC_ST_MAX_LIMIT && stop_orphaned_job(gpu_gauges)) {
+    // stop_orphaned_job() passes over at most one running job per live group,
+    // its last, and RDC keeps at most RDC_MAX_NUM_GROUPS groups, so 256
+    // running jobs always include one to stop: clients do not get
+    // RDC_ST_MAX_LIMIT.
+    result = cache_mgr_->rdc_job_start_stats(job_id, ginfo, finfo, gpu_gauges);
+  }
   if (result != RDC_ST_OK) {
     return result;
   }
+
+  JobWatchTableEntry jentry{group_id, fields_in_watch, next_start_order_++};
+  do {  //< lock guard for thread safe
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    job_watch_table_.insert({job_id, jentry});
+  } while (0);
 
   // At last, when every thing sets up, starts to watch the fields.
   result = rdc_field_watch(group_id, JOB_FIELD_ID, update_freq, 0, 0);
+  if (result == RDC_ST_OK) {
+    std::vector<RdcFieldKey> proc_events;
+    for (uint32_t ix = 0; ix < ginfo.count; ++ix) {
+      uint32_t gpu = ginfo.entity_ids[ix];
+      proc_events.emplace_back(gpu, RDC_EVNT_NOTIF_PROCESS_START);
+      proc_events.emplace_back(gpu, RDC_EVNT_NOTIF_PROCESS_END);
+    }
+    result = notifications_->add_event_listeners(proc_events);
+    // Recorded whatever the result: the listeners stay added until the job leaves the table.
+    do {  //< lock guard for thread safe
+      std::lock_guard<std::mutex> guard(watch_mutex_);
+      job_listeners_[job_id] = proc_events;
+    } while (0);
+    if (result != RDC_ST_OK) {
+      // drop_job() below removes the job's listeners.
+      rdc_field_unwatch(group_id, JOB_FIELD_ID);
+    }
+  }
   if (result != RDC_ST_OK) {
+    // A job that fails to start leaves nothing behind. rdc_field_watch() fails
+    // with RDC_ST_CONFLICT when the group's job fields are watched already,
+    // for example by another job; that watch stays.
+    drop_job(job_id);
     return result;
   }
-
-  std::vector<RdcFieldKey> proc_events;
-  for (uint32_t ix = 0; ix < ginfo.count; ++ix) {
-    uint32_t gpu = ginfo.entity_ids[ix];
-    proc_events.emplace_back(gpu, RDC_EVNT_NOTIF_PROCESS_START);
-    proc_events.emplace_back(gpu, RDC_EVNT_NOTIF_PROCESS_END);
-  }
-  result = notifications_->set_listen_events(proc_events);
-  return result;
+  // Only a job that started makes room, by removing a stopped job.
+  cache_mgr_->evict_jobs();
+  return RDC_ST_OK;
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_job_stop_stats(const char job_id[64],
                                                    const rdc_gpu_gauges_t& gpu_gauge) {
+  std::lock_guard<std::mutex> job_guard(job_mutex_);
+  return stop_job(job_id, gpu_gauge);
+}
+
+rdc_status_t RdcWatchTableImpl::stop_job(const char job_id[64], const rdc_gpu_gauges_t& gpu_gauge) {
   uint32_t job_group_id;
   do {  //< lock guard for thread safe
     std::lock_guard<std::mutex> guard(watch_mutex_);
@@ -132,28 +180,83 @@ rdc_status_t RdcWatchTableImpl::rdc_job_stop_stats(const char job_id[64],
     job_group_id = job->second.group_id;
   } while (0);
 
+  // Before the unwatch, so that a stop that fails still releases the job's process events.
+  release_job_listeners(job_id);
+
   rdc_status_t result = rdc_field_unwatch(job_group_id, JOB_FIELD_ID);
   if (result != RDC_ST_OK) {
     return result;
   }
-
-  do {  //< lock guard for thread safe
-    std::lock_guard<std::mutex> guard(watch_mutex_);
-    job_watch_table_.erase(job_id);
-  } while (0);
-
-  result = cache_mgr_->rdc_job_stop_stats(job_id, gpu_gauge);
-
-  return result;
+  return stop_job_stats(job_id, gpu_gauge);
 }
 
-rdc_status_t RdcWatchTableImpl::rdc_job_remove(const char job_id[64]) {
-  rdc_gpu_gauges_t gpu_gauge;
-  rdc_job_stop_stats(job_id, gpu_gauge);
+rdc_status_t RdcWatchTableImpl::stop_job_stats(const char job_id[64],
+                                               const rdc_gpu_gauges_t& gpu_gauge) {
+  // The job's listeners go with it: stop_orphaned_job() stops a job here, without stop_job().
+  erase_job(job_id);
+  return cache_mgr_->rdc_job_stop_stats(job_id, gpu_gauge);
+}
+
+rdc_status_t RdcWatchTableImpl::drop_job(const char job_id[64]) {
+  erase_job(job_id);
   return cache_mgr_->rdc_job_remove(job_id);
 }
 
+bool RdcWatchTableImpl::stop_orphaned_job(const rdc_gpu_gauges_t& gpu_gauge) {
+  // Running jobs without a group of their own: a group can be destroyed while
+  // its job runs, and once a client unwatches a group's job fields, another
+  // job can start on the group, and the group's earlier jobs share its watch.
+  // They run until a client stops or removes them.
+  struct RunningJob {
+    uint64_t start_order;
+    std::string job_id;
+    rdc_gpu_group_t group_id;
+  };
+  std::vector<RunningJob> running;
+  std::map<rdc_gpu_group_t, uint64_t> last_start;
+  do {  //< lock guard for thread safe
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    for (const auto& job : job_watch_table_) {
+      running.push_back({job.second.start_order, job.first, job.second.group_id});
+      uint64_t& last = last_start[job.second.group_id];
+      last = std::max(last, job.second.start_order);
+    }
+  } while (0);
+  std::sort(running.begin(), running.end(),
+            [](const RunningJob& a, const RunningJob& b) { return a.start_order < b.start_order; });
+
+  for (const auto& job : running) {
+    if (job.start_order < last_start[job.group_id]) {
+      RDC_LOG(RDC_INFO,
+              "Stopping job " << job.job_id << ", whose GPU group runs a later job, to make room");
+      // Only its stats: its watch is the later job's.
+      return stop_job_stats(job.job_id.c_str(), gpu_gauge) == RDC_ST_OK;
+    }
+    rdc_group_info_t ginfo{};
+    if (group_settings_->rdc_group_gpu_get_info(job.group_id, &ginfo) == RDC_ST_GROUP_NOT_FOUND) {
+      RDC_LOG(RDC_INFO,
+              "Stopping job " << job.job_id << ", whose GPU group was destroyed, to make room");
+      // The unwatch fails while rdc_field_unwatch() cannot look the group up;
+      // the stats stop anyway.
+      if (stop_job(job.job_id.c_str(), gpu_gauge) == RDC_ST_OK) {
+        return true;
+      }
+      return stop_job_stats(job.job_id.c_str(), gpu_gauge) == RDC_ST_OK;
+    }
+  }
+  return false;
+}
+
+rdc_status_t RdcWatchTableImpl::rdc_job_remove(const char job_id[64]) {
+  std::lock_guard<std::mutex> job_guard(job_mutex_);
+  rdc_gpu_gauges_t gpu_gauge;
+  stop_job(job_id, gpu_gauge);
+  // The job goes even when it cannot be stopped.
+  return drop_job(job_id);
+}
+
 rdc_status_t RdcWatchTableImpl::rdc_job_remove_all() {
+  std::lock_guard<std::mutex> job_guard(job_mutex_);
   // Get all the job ids;
   std::vector<std::string> v;
   do {  //< lock guard for thread safe
@@ -166,9 +269,17 @@ rdc_status_t RdcWatchTableImpl::rdc_job_remove_all() {
   // Stop them
   for (auto job = v.begin(); job != v.end(); job++) {
     rdc_gpu_gauges_t gpu_gauge;
-    rdc_job_stop_stats(const_cast<char*>(job->c_str()), gpu_gauge);
+    stop_job(job->c_str(), gpu_gauge);
   }
 
+  // The jobs go even when they cannot be stopped, and so do their listeners.
+  for (auto job = v.begin(); job != v.end(); job++) {
+    release_job_listeners(*job);
+  }
+  do {  //< lock guard for thread safe
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    job_watch_table_.clear();
+  } while (0);
   return cache_mgr_->rdc_job_remove_all();
 }
 
@@ -228,11 +339,24 @@ rdc_status_t RdcWatchTableImpl::rdc_field_watch(rdc_gpu_group_t group_id,
     return result;
   }
 
-  // See if any of the fields are notification fields, and
-  // set them up, if so.
-  result = notifications_->set_listen_events(fields_in_watch);
-  if (result != RDC_ST_OK) {
-    RDC_LOG(RDC_DEBUG, "Error in configuring for event notification. Return " << result);
+  // See if any of the fields are notification fields, and listen for them, if so. The unwatch
+  // removes exactly these listeners, whatever happens to the group meanwhile.
+  std::vector<RdcFieldKey> event_fields;
+  for (const auto& field : fields_in_watch) {
+    if (notifications_->is_notification_event(field.second)) {
+      event_fields.push_back(field);
+    }
+  }
+  // A record left by an earlier watch of the key, if any. There is none today: a key that is
+  // watching returned RDC_ST_CONFLICT above, and rdc_field_unwatch() releases the record before
+  // the watch stops. This guards code that would drop a watch without unwatching it.
+  release_watch_listeners(gkey);
+  if (!event_fields.empty()) {
+    result = notifications_->add_event_listeners(event_fields);
+    if (result != RDC_ST_OK) {
+      RDC_LOG(RDC_DEBUG, "Error in configuring for event notification. Return " << result);
+    }
+    watch_listeners_[gkey] = std::move(event_fields);
   }
   // Skip not supported fields
   uint32_t unsupported_fields = 0;
@@ -298,7 +422,13 @@ rdc_status_t RdcWatchTableImpl::rdc_field_watch(rdc_gpu_group_t group_id,
         fields.push_back({fields_to_watch_iter->first.first, fields_to_watch_iter->first.second});
       }
     }
-    rdc_telemetry->rdc_telemetry_fields_watch(&fields[0], fields.size());
+    // Not for an empty list: &fields[0] would be undefined, and there is nothing to watch.
+    if (!fields.empty()) {
+      rdc_status_t status = rdc_telemetry->rdc_telemetry_fields_watch(fields.data(), fields.size());
+      if (status != RDC_ST_OK) {
+        RDC_LOG(RDC_INFO, "A telemetry library failed to watch fields: " << status);
+      }
+    }
   }
 
   return RDC_ST_OK;
@@ -346,9 +476,9 @@ rdc_status_t RdcWatchTableImpl::update_field_in_table_when_unwatch(const RdcFiel
   auto fite = fields.begin();
   std::vector<rdc_gpu_field_t> unwatch_fields;
   for (; fite != fields.end(); fite++) {
-    // Turn off any notification fields
+    // Notification fields have no telemetry to unwatch; rdc_field_unwatch() removed their
+    // listeners.
     if (notifications_->is_notification_event(fite->second)) {
-      notifications_->stop_listening(fite->first);
       continue;
     }
 
@@ -368,9 +498,14 @@ rdc_status_t RdcWatchTableImpl::update_field_in_table_when_unwatch(const RdcFiel
   }
 
   // Notify the telemetry_module to unwatch those fields
+  // Not for an empty list (a watch of event fields only): &unwatch_fields[0] would be undefined.
   auto rdc_telemetry = rdc_module_mgr_->get_telemetry_module();
-  if (rdc_telemetry) {
-    rdc_telemetry->rdc_telemetry_fields_unwatch(&unwatch_fields[0], unwatch_fields.size());
+  if (rdc_telemetry && !unwatch_fields.empty()) {
+    rdc_status_t status =
+        rdc_telemetry->rdc_telemetry_fields_unwatch(unwatch_fields.data(), unwatch_fields.size());
+    if (status != RDC_ST_OK) {
+      RDC_LOG(RDC_INFO, "A telemetry library failed to stop watching fields: " << status);
+    }
   }
 
   return RDC_ST_OK;
@@ -383,6 +518,9 @@ rdc_status_t RdcWatchTableImpl::rdc_field_unwatch(rdc_gpu_group_t group_id,
   uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
 
   std::lock_guard<std::mutex> guard(watch_mutex_);
+  // First, so that the watch's event listeners go whatever happens next.
+  release_watch_listeners(RdcFieldGroupKey({group_id, field_group_id}));
+
   // Set is_watching = false
   auto ite = watch_table_.find(RdcFieldGroupKey({group_id, field_group_id}));
   if (ite == watch_table_.end()) {
@@ -393,6 +531,56 @@ rdc_status_t RdcWatchTableImpl::rdc_field_unwatch(rdc_gpu_group_t group_id,
 
   // Update the fields_to_watch_
   return update_field_in_table_when_unwatch(ite->first);
+}
+
+void RdcWatchTableImpl::release_watch_listeners(const RdcFieldGroupKey& key) {
+  auto record = watch_listeners_.find(key);
+  if (record == watch_listeners_.end()) {
+    return;
+  }
+  std::vector<RdcFieldKey> fields = std::move(record->second);
+  watch_listeners_.erase(record);
+  rdc_status_t result = notifications_->remove_event_listeners(fields);
+  if (result != RDC_ST_OK) {
+    RDC_LOG(RDC_DEBUG, "Error in stopping event notification. Return " << result);
+  }
+}
+
+void RdcWatchTableImpl::release_job_listeners(const std::string& job_id) {
+  std::vector<RdcFieldKey> fields;
+  do {  //< lock guard for thread safe
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    auto record = job_listeners_.find(job_id);
+    if (record == job_listeners_.end()) {
+      return;
+    }
+    fields = std::move(record->second);
+    job_listeners_.erase(record);
+  } while (0);
+  rdc_status_t result = notifications_->remove_event_listeners(fields);
+  if (result != RDC_ST_OK) {
+    RDC_LOG(RDC_DEBUG, "Error in stopping event notification. Return " << result);
+  }
+}
+
+void RdcWatchTableImpl::erase_job(const std::string& job_id) {
+  std::vector<RdcFieldKey> fields;
+  do {  //< lock guard for thread safe
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    job_watch_table_.erase(job_id);
+    // A start records its listeners only while its job is in the table, so a record found now
+    // is this job's; a start of the same id after the erase records its own, for its own stop.
+    auto record = job_listeners_.find(job_id);
+    if (record == job_listeners_.end()) {
+      return;
+    }
+    fields = std::move(record->second);
+    job_listeners_.erase(record);
+  } while (0);
+  rdc_status_t result = notifications_->remove_event_listeners(fields);
+  if (result != RDC_ST_OK) {
+    RDC_LOG(RDC_DEBUG, "Error in stopping event notification. Return " << result);
+  }
 }
 
 rdc_status_t RdcWatchTableImpl::create_health_field_group(unsigned int components,
@@ -451,6 +639,8 @@ rdc_status_t RdcWatchTableImpl::rdc_health_set(rdc_gpu_group_t group_id, unsigne
   std::vector<RdcFieldKey> fields_in_watch;
   result = get_fields_from_group(group_id, field_group_id, fields_in_watch);
   if (result != RDC_ST_OK) {
+    // Nothing refers to the new field group yet, so destroy it.
+    group_settings_->rdc_group_field_destroy(field_group_id);
     return result;
   }
 
@@ -462,14 +652,14 @@ rdc_status_t RdcWatchTableImpl::rdc_health_set(rdc_gpu_group_t group_id, unsigne
   } while (0);
 
   for (auto fields = fields_in_watch.begin(); fields != fields_in_watch.end(); fields++) {
-    // get initial values
+    // get initial values. A field that cannot be read does not stop the others.
     rdc_field_value value;
-    result = metric_fetcher_->fetch_smi_field(fields->first, fields->second, &value);
-    if (result != RDC_ST_OK) break;
+    if (metric_fetcher_->fetch_smi_field(fields->first, fields->second, &value) != RDC_ST_OK) {
+      continue;
+    }
 
     // set initial values to cache
-    result = cache_mgr_->rdc_health_set(group_id, fields->first, value);
-    if (result != RDC_ST_OK) break;
+    cache_mgr_->rdc_health_set(group_id, fields->first, value);
   }
 
   // Start to watch the fields and update fields per 1 second.
@@ -479,6 +669,10 @@ rdc_status_t RdcWatchTableImpl::rdc_health_set(rdc_gpu_group_t group_id, unsigne
 
 rdc_status_t RdcWatchTableImpl::rdc_health_get(rdc_gpu_group_t group_id, unsigned int* components) {
   if (nullptr == components) return RDC_ST_BAD_PARAMETER;
+
+  rdc_group_info_t ginfo;
+  rdc_status_t result = group_settings_->rdc_group_gpu_get_info(group_id, &ginfo);
+  if (result != RDC_ST_OK) return result;
 
   std::lock_guard<std::mutex> guard(watch_mutex_);
   auto table_iter = health_watch_table_.find(group_id);
@@ -608,10 +802,12 @@ rdc_status_t RdcWatchTableImpl::memory_check(rdc_gpu_group_t group_id, uint32_t 
   rdc_field_value start = {}, end = {};
   rdc_status_t result =
       get_start_end_values(group_id, gpu_index, RDC_FI_ECC_UNCORRECT_TOTAL, 0, nullptr, &end);
-  if (result != RDC_ST_OK) return result;
+  // A GPU without ECC has no count to check, but can still have retired pages. A failed
+  // read keeps the RDC status of the failure in the value.
+  if (result != RDC_ST_OK && end.status != RDC_ST_NOT_SUPPORTED) return result;
 
   uint64_t ecc_uncorrectable_count = 0;
-  ecc_uncorrectable_count = end.value.l_int;
+  if (result == RDC_ST_OK) ecc_uncorrectable_count = end.value.l_int;
   if (ecc_uncorrectable_count > 0) {
     rdc_health_incidents_t* incident = &response->incidents[response->incidents_count];
 
@@ -701,7 +897,11 @@ rdc_status_t RdcWatchTableImpl::eeprom_check(rdc_gpu_group_t group_id, uint32_t 
   rdc_field_value end = {};
   rdc_status_t result =
       get_start_end_values(group_id, gpu_index, RDC_FI_ECC_UNCORRECT_TOTAL, 0, nullptr, &end);
-  if (result != RDC_ST_OK && result != RDC_ST_CORRUPTED_EEPROM) return result;
+  // As in memory_check(), a GPU without ECC has nothing to check.
+  if (result != RDC_ST_OK && result != RDC_ST_CORRUPTED_EEPROM &&
+      end.status != RDC_ST_NOT_SUPPORTED) {
+    return result;
+  }
 
   if (result == RDC_ST_CORRUPTED_EEPROM) {
     rdc_health_incidents_t* incident = &response->incidents[response->incidents_count];
@@ -789,14 +989,14 @@ rdc_status_t RdcWatchTableImpl::rdc_health_check(rdc_gpu_group_t group_id,
   if (result != RDC_ST_OK) return result;
 
   for (auto fields = fields_in_watch.begin(); fields != fields_in_watch.end(); fields++) {
-    // get current values
+    // get current values. A field that cannot be read does not stop the others.
     rdc_field_value value;
-    result = metric_fetcher_->fetch_smi_field(fields->first, fields->second, &value);
-    if (result != RDC_ST_OK) break;
+    if (metric_fetcher_->fetch_smi_field(fields->first, fields->second, &value) != RDC_ST_OK) {
+      continue;
+    }
 
     // set current values to cache
-    result = cache_mgr_->rdc_update_health_stats(group_id, fields->first, value);
-    if (result != RDC_ST_OK) break;
+    cache_mgr_->rdc_update_health_stats(group_id, fields->first, value);
   }
 
   // init response
@@ -963,14 +1163,20 @@ rdc_status_t RdcWatchTableImpl::rdc_field_update_all() {
     if (!fite->second.is_watching || fite->second.last_update_time + track_freq > now) {
       continue;
     }
+    // Due again one interval from now, also when no module returns a value for it, as for a
+    // GPU that AMD SMI cannot identify: else it is asked for again on every update.
+    fite->second.last_update_time = now;
     fields.push_back({fite->first.first, fite->first.second});
   }
 
   if (fields.size() != 0) {
     auto rdc_telemetry = rdc_module_mgr_->get_telemetry_module();
     if (rdc_telemetry) {
-      rdc_telemetry->rdc_telemetry_fields_value_get(&fields[0], fields.size(),
-                                                    RdcWatchTableImpl::handle_fields, this);
+      rdc_status_t status = rdc_telemetry->rdc_telemetry_fields_value_get(
+          &fields[0], fields.size(), RdcWatchTableImpl::handle_fields, this);
+      if (status != RDC_ST_OK) {
+        RDC_LOG(RDC_DEBUG, "A telemetry library failed to read fields: " << status);
+      }
     } else {
       RDC_LOG(RDC_ERROR, "RdcWatchTableImpl: Fail to get the telemetry module");
     }
@@ -983,6 +1189,25 @@ rdc_status_t RdcWatchTableImpl::rdc_field_update_all() {
   }
 
   return RDC_ST_OK;
+}
+
+uint64_t RdcWatchTableImpl::ms_until_next_update() {
+  // The clock is read with the lock held: an update that held it meanwhile may have moved the
+  // fields' last update times on.
+  std::lock_guard<std::mutex> guard(watch_mutex_);
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
+
+  // As rdc_field_update_all() decides: the clean-up runs once more than a second has
+  // passed, and a field falls due update_freq microseconds after its last update.
+  uint64_t next = last_cleanup_time_ + 1001;
+  for (const auto& field : fields_to_watch_) {
+    if (field.second.is_watching) {
+      next = std::min(next, field.second.last_update_time + field.second.update_freq / 1000);
+    }
+  }
+  return next > now ? next - now : 0;
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_notif_update_cache(rdc_evnt_notification_t* events,

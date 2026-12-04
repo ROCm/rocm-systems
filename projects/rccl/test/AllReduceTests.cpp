@@ -5,6 +5,9 @@
  ************************************************************************/
 #include "TestBed.hpp"
 #include "CallCollectiveForked.hpp"
+#include "common/ProcessIsolatedTestRunner.hpp"
+#include "SingleProcMemRegTestUtils.hpp"
+#include "StandaloneUtils.hpp"
 
 namespace RcclUnitTesting
 {
@@ -149,6 +152,32 @@ namespace RcclUnitTesting
     testBed.Finalize();
   }
 
+  TEST(AllReduce, SingleProcMemReg)
+  {
+    SingleProcMemRegTestConfig config;
+    config.mode = SingleProcMemRegMode::Enabled;
+    config.funcTypes = {ncclCollAllReduce};
+    config.dataTypes = {ncclFloat64, ncclFloat32, ncclFloat16,
+                        ncclBfloat16, ncclFloat8e4m3, ncclFloat8e5m2};
+    config.redOps = {ncclSum};
+    config.roots = {0};
+    // Unaligned element counts designed to break 16-byte alignment:
+    // - 1 elem of FP16 = 2 bytes   (NOT 16-byte aligned)
+    // - 3 elems of FP32 = 12 bytes (NOT 16-byte aligned)
+    // - 7 elems of FP16 = 14 bytes (NOT 16-byte aligned)
+    // - 4314 elems of FP16 = 8,628 bytes (8628 / 16 = 539.25 -> NOT 16-byte aligned)
+    // - 5003 elems of FP32 = 20,012 bytes (20012 / 16 = 1250.75 -> NOT 16-byte aligned)
+    config.numElements = {1, 3, 7, 4314, 5003, 10000001};
+    config.inPlaceList = {true, false};
+    config.useHipGraphList = {true, false};
+    RunSingleProcMemRegTest(config);
+  }
+
+  TEST(AllReduce, SingleProcMemRegDisabled)
+  {
+    RunSingleProcMemRegDisabledTest(ncclCollAllReduce, ncclFloat32, true);
+  }
+
   // This tests using custom pre-mult scalars reductions
   TEST(AllReduce, PreMultScalar)
   {
@@ -221,6 +250,23 @@ namespace RcclUnitTesting
     testBed.Finalize();
   }
 
+  // Regression test for FP8 avg scaling by 1/(2*nRanks) wherever the device fp8 type is
+  // FNUZ (AICOMRCCL-1945). It discriminates on gfx942 and the software fallback; where host
+  // and device are both OCP it only guards the float scalar, whose host half is pinned in
+  // test/host/enqueue/enqueue-test.d/redop.inc. One rank runs the separate oneRankReduce kernel.
+  //
+  // E5M2 is left out: ExpectedReduceFp8 (test/common/DeviceDataOps.hpp) sums in fp8 and
+  // divides last, which disagrees with RCCL's pre-scale for a 2-bit mantissa on unpatched
+  // builds too (AICOMRCCL-2321).
+  TEST(AllReduce, Fp8Avg)
+  {
+    TestBed testBed;
+    testBed.RunSimpleSweep({ncclCollAllReduce}, {ncclFloat8e4m3}, {ncclAvg},
+                           /*roots=*/{0}, /*numElements=*/{384, 1024}, /*inPlaceList=*/{false},
+                           /*managedMemList=*/{false}, /*useHipGraphList=*/{false});
+    testBed.Finalize();
+  }
+
   TEST(AllReduce, UserBufferRegistration)
   {
     const int nranks = 8;
@@ -249,6 +295,53 @@ namespace RcclUnitTesting
         expected[i] = i * nranks;
     }
     callCollectiveForked(nranks, ncclCollAllReduce, sendBuff, recvBuff, expected, use_managed_mem);
+  }
+
+  // Out-of-place AllReduce on ncclCommRegister'd buffers driven through TestBed, so the
+  // separate input and output registrations and their deregistration are exercised.
+  TEST(AllReduce, UserBufferRegistrationTestBed)
+  {
+    TestBed testBed;
+    std::vector<ncclDataType_t> dataTypes;
+    testBed.GetSupportedDataTypes(dataTypes, {ncclInt32, ncclFloat32});
+    if (dataTypes.empty())
+      GTEST_SKIP() << "Skipping... test datatypes excluded by UT_DATATYPES.";
+
+    std::vector<int> const numElements    = {1048576, 1024};
+    bool             const inPlace        = false;
+    bool             const useManagedMem  = false;
+    bool             const userRegistered = true;
+    int              const totalRanks     = testBed.ev.maxGpus;
+    OptionalColArgs options;
+    options.redOp = ncclSum;
+
+    bool isCorrect = true;
+    for (int isMultiProcess = 0; isMultiProcess <= 1 && isCorrect; ++isMultiProcess)
+    {
+      if (!(testBed.ev.processMask & (1 << isMultiProcess))) continue;
+      int const numProcesses = isMultiProcess ? totalRanks : 1;
+      testBed.InitComms(TestBed::GetDeviceIdsList(numProcesses, totalRanks,
+                                                  testBed.ev.GetGpuPriorityOrder()));
+
+      for (size_t dtIdx = 0; dtIdx < dataTypes.size() && isCorrect; ++dtIdx)
+      for (size_t neIdx = 0; neIdx < numElements.size() && isCorrect; ++neIdx)
+      {
+        if (testBed.ev.showNames)
+          TEST_INFO("%s AllReduce UserBufferRegistration %s [%d elements]",
+                    isMultiProcess ? "MP" : "SP", ncclDataTypeNames[dataTypes[dtIdx]],
+                    numElements[neIdx]);
+        testBed.SetCollectiveArgs(ncclCollAllReduce, dataTypes[dtIdx],
+                                  numElements[neIdx], numElements[neIdx], options);
+        testBed.AllocateMem(inPlace, useManagedMem, -1, -1, -1, userRegistered);
+        testBed.PrepareData();
+        testBed.ExecuteCollectives();
+        testBed.ValidateResults(isCorrect);
+        testBed.DeallocateMem();
+      }
+      testBed.DestroyComms();
+    }
+    EXPECT_TRUE(isCorrect);
+    testBed.Finalize();
   }
 
   TEST(AllReduce, ROCTX)
@@ -756,7 +849,11 @@ namespace RcclUnitTesting
       GTEST_SKIP() << "Requires at least 1 GPU";
 
     ncclFunc_t                  const funcType      = ncclCollAllReduce;
-    std::vector<ncclDataType_t> const dataTypes     = {ncclFloat32, ncclFloat64, ncclBfloat16};
+    // At one rank the avg scalar is exactly 1.0, so the harness reference and RCCL agree
+    // for both fp8 types. On gfx942 these also launch oneRankReduce on an fp8 type, whose
+    // name differs between the host and device passes unless onerank.cu keeps it stable.
+    std::vector<ncclDataType_t> const dataTypes     = {ncclFloat32, ncclFloat64, ncclBfloat16,
+                                                       ncclFloat8e4m3, ncclFloat8e5m2};
     bool                        const inPlace       = false; // out-of-place: tail of separate output buffer must be written
     bool                        const useManagedMem = false;
 
@@ -792,5 +889,93 @@ namespace RcclUnitTesting
     }
     testBed.DestroyComms();
     testBed.Finalize();
+  }
+
+  // A NULL comm must be rejected like ncclAllReduceConfig rejects it, not dereferenced before the comm check.
+  TEST(AllReduce, NullCommReturnsInvalidArgument)
+  {
+    RUN_ISOLATED_TEST("AllReduce_NullCommReturnsInvalidArgument", []()
+    {
+      EXPECT_EQ(ncclInvalidArgument, ncclAllReduce(nullptr, nullptr, 16, ncclFloat32, ncclSum, nullptr, nullptr));
+    });
+  }
+
+  // Inside a group the rejection must also be recorded as the group error, so ncclGroupEnd reports it.
+  TEST(AllReduce, NullCommInsideGroupFailsGroupEnd)
+  {
+    RUN_ISOLATED_TEST("AllReduce_NullCommInsideGroupFailsGroupEnd", []()
+    {
+      ASSERT_EQ(ncclSuccess, ncclGroupStart());
+      EXPECT_EQ(ncclInvalidArgument, ncclAllReduce(nullptr, nullptr, 16, ncclFloat32, ncclSum, nullptr, nullptr));
+      EXPECT_EQ(ncclInvalidArgument, ncclGroupEnd());
+    });
+  }
+
+  // The other collectives that read comm before ncclEnqueueCheck must reject a NULL comm the same way.
+  TEST(AllReduce, NullCommWithBiasReturnsInvalidArgument)
+  {
+    RUN_ISOLATED_TEST("AllReduce_NullCommWithBiasReturnsInvalidArgument", []()
+    {
+      float acc = 0.0f;
+      EXPECT_EQ(ncclInvalidArgument,
+                ncclAllReduceWithBias(nullptr, nullptr, 16, ncclFloat32, ncclSum, nullptr, nullptr, &acc));
+    });
+  }
+
+  TEST(AllReduce, NullCommBroadcastReturnsInvalidArgument)
+  {
+    RUN_ISOLATED_TEST("AllReduce_NullCommBroadcastReturnsInvalidArgument", []()
+    {
+      EXPECT_EQ(ncclInvalidArgument, ncclBroadcast(nullptr, nullptr, 16, ncclFloat32, 0, nullptr, nullptr));
+    });
+  }
+
+  TEST(AllGather, NullCommReturnsInvalidArgument)
+  {
+    RUN_ISOLATED_TEST("AllGather_NullCommReturnsInvalidArgument", []()
+    {
+      EXPECT_EQ(ncclInvalidArgument, ncclAllGather(nullptr, nullptr, 16, ncclFloat32, nullptr, nullptr));
+    });
+  }
+
+  TEST(ReduceScatter, NullCommReturnsInvalidArgument)
+  {
+    RUN_ISOLATED_TEST("ReduceScatter_NullCommReturnsInvalidArgument", []()
+    {
+      EXPECT_EQ(ncclInvalidArgument, ncclReduceScatter(nullptr, nullptr, 16, ncclFloat32, ncclSum, nullptr, nullptr));
+    });
+  }
+
+  TEST(AlltoAll, NullCommReturnsInvalidArgument)
+  {
+    RUN_ISOLATED_TEST("AlltoAll_NullCommReturnsInvalidArgument", []()
+    {
+      EXPECT_EQ(ncclInvalidArgument, ncclAlltoAll(nullptr, nullptr, 16, ncclFloat32, nullptr, nullptr));
+    });
+  }
+
+  TEST(AlltoAllv, NullCommReturnsInvalidArgument)
+  {
+    RUN_ISOLATED_TEST("AlltoAllv_NullCommReturnsInvalidArgument", []()
+    {
+      size_t const counts[1] = {16};
+      size_t const displs[1] = {0};
+      EXPECT_EQ(ncclInvalidArgument,
+                ncclAlltoAllv(nullptr, counts, displs, nullptr, counts, displs, ncclFloat32, nullptr, nullptr));
+    });
+  }
+
+  // ncclCommCount alone rejects a NULL comm without recording the group error, so ncclGroupEnd would succeed.
+  TEST(AlltoAllv, NullCommInsideGroupFailsGroupEnd)
+  {
+    RUN_ISOLATED_TEST("AlltoAllv_NullCommInsideGroupFailsGroupEnd", []()
+    {
+      size_t const counts[1] = {16};
+      size_t const displs[1] = {0};
+      ASSERT_EQ(ncclSuccess, ncclGroupStart());
+      EXPECT_EQ(ncclInvalidArgument,
+                ncclAlltoAllv(nullptr, counts, displs, nullptr, counts, displs, ncclFloat32, nullptr, nullptr));
+      EXPECT_EQ(ncclInvalidArgument, ncclGroupEnd());
+    });
   }
 }

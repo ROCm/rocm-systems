@@ -1,12 +1,12 @@
 ---
 myst:
     html_meta:
-        "description": "GPU virtual machine design in rocJITsu, covering SoC component hierarchy, command processor dispatch, wavefront execution, memory hierarchy, MTYPE coherency, and supported ISA targets."
-        "keywords": "rocJITsu, GPU, virtual machine, SoC, XCD, shader engine, compute unit, command processor, wavefront, memory hierarchy, cache, MTYPE, coherency, ROCm"
+        "description": "GPU virtual machine design in rocjitsu, covering SoC component hierarchy, command processor dispatch, wavefront execution, memory hierarchy, MTYPE coherency, and supported ISA targets."
+        "keywords": "rocjitsu, GPU, virtual machine, SoC, XCD, shader engine, compute unit, command processor, wavefront, memory hierarchy, cache, MTYPE, coherency, ROCm"
 ---
 # GPU virtual machine design
 
-rocJITsu models a complete GPU system-on-chip (SoC) as a hierarchy of
+rocjitsu models a complete GPU system-on-chip (SoC) as a hierarchy of
 simulation components. This page describes how those components are
 organized, how work flows from an AQL dispatch packet through the
 command processor to wavefront execution on compute units, and how the
@@ -51,21 +51,36 @@ embedded in the code object, determines the grid and workgroup
 dimensions, and dispatches workgroups to available CUs across the shader
 engines within its XCD.
 
-AQL, PM4, and SDMA use a common compile-time packet-processor contract but
-retain distinct concrete processors. The command processor owns the AQL and
-PM4 processors; the SoC-owned SDMA scheduler owns the SDMA processor. Queue
+AQL and SDMA use a common compile-time packet-processor contract but
+retain distinct concrete processors. The command processor owns the AQL
+processor; the SoC-owned SDMA scheduler owns the SDMA processor. Queue
 owners, rather than packet processors or PCI/VFIO adapters, retain ring cursors,
 VM snapshots, retry state (including SDMA's opaque typed continuation), and
 scheduling policy. They also retain a VM binding lease until detach, preventing
 address-space teardown while future snapshots can still be created without
 conflating execution lifetime with frontend references.
 
+PM4 compute rings and DRM indirect-buffer submissions are processed in
+`pm4/pm4_packet_processor`. Packet fetching, opcode effects, register updates,
+IB traversal, and cursor publication operate on CP-owned queue state. CP supplies
+cache flushing, dispatch admission, retry scheduling, and fault cancellation.
+For native rings, CP captures the VM snapshot, initializes the consumer cursor,
+builds root submissions from doorbells, and retries pending cursor publication
+even while execution is suspended. The processor traverses those submissions and
+nested IBs and commits/publishes packet retirement through the shared cursor journal.
+Retry sets `command_retry_pending` until CP resumes the queue; dispatch admission
+appends to `dispatches.entries` until CP retires the work. The processor marks
+`publication_faulted` before requesting cancellation on a terminal publication
+failure.
+
 SDMA queues use the separate SoC-owned SDMA scheduler, ring consumer, and
 packet processor; no SDMA packet logic is part of the CP. A completion tracker
 inside each XCD monitors per-dispatch workgroup
-retirement and fires completion signals in submission order. When a
-hardware queue becomes idle, the tracker writes the queue-inactive
-signal.
+retirement and fires completion signals in submission order. When a hardware
+queue becomes idle, the tracker writes the event ID to its mailbox when present,
+delivers the targeted interrupt for a nonzero event ID, then delivers the generic
+interrupt. ROCr uses the queue-inactive signal's value for queue errors, scratch
+management, and teardown.
 
 In the public API, `rj_vm_run` drives the simulation to completion,
 while `rj_vm_step` advances the simulation by one tick. The VM creation

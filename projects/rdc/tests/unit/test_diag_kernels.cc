@@ -34,12 +34,14 @@ THE SOFTWARE.
 // kernel source tree is not reachable (for example a packaged test run) the
 // checks skip instead of failing.
 
+#include <dirent.h>
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #ifndef RDC_KERNELS_HSACO_DIR
 #define RDC_KERNELS_HSACO_DIR ""
@@ -87,18 +89,77 @@ void ExpectKernelsForTarget(const std::string& gfx_name) {
     EXPECT_EQ(data[2], 'L') << path;
     EXPECT_EQ(data[3], 'F') << path;
 
-    // Built for the expected target, e.g. "amdgcn-amd-amdhsa--gfx950".
-    const std::string isa = "amdgcn-amd-amdhsa--" + gfx_name;
-    EXPECT_NE(data.find(isa), std::string::npos)
-        << path << " is not a code object for " << gfx_name;
+    // Built for the expected target. The code object names it as, e.g.,
+    // "amdgcn-amd-amdhsa--gfx950", or for gfx1250 as
+    // "amdgpu12.50-amd-amdhsa-unknown-gfx1250".
+    const bool targeted = data.find("amdgcn-amd-amdhsa--" + gfx_name) != std::string::npos ||
+                          data.find("-amd-amdhsa-unknown-" + gfx_name) != std::string::npos;
+    EXPECT_TRUE(targeted) << path << " is not a code object for " << gfx_name;
+  }
+}
+
+// Assert every diagnostic kernel for gfx_name is a code object v4. The checks
+// are written for the v4 kernel argument layout; a later version expects a
+// larger layout with other hidden arguments. On gfx1250 the System memory
+// check then failed, and a build with assertions enabled stops on the kernel
+// argument size check.
+void ExpectCodeObjectV4(const std::string& gfx_name) {
+  const std::string base = RDC_KERNELS_HSACO_DIR;
+  if (!DirExists(base)) {
+    GTEST_SKIP() << "kernel source tree not available at '" << base << "'";
+  }
+
+  for (const char* kernel : kDiagKernels) {
+    const std::string path = base + "/" + gfx_name + "/" + kernel;
+    const std::string data = ReadFile(path);
+    ASSERT_GE(data.size(), 9U) << "missing or truncated diagnostic kernel: " << path;
+    // e_ident[EI_OSABI] is ELFOSABI_AMDGPU_HSA (64) and e_ident[EI_ABIVERSION]
+    // is ELFABIVERSION_AMDGPU_HSA_V4 (2).
+    EXPECT_EQ(static_cast<unsigned char>(data[7]), 64U) << path;
+    EXPECT_EQ(static_cast<unsigned char>(data[8]), 2U) << path << " is not a code object v4";
   }
 }
 
 // Regression guard for the reported gap: gfx950 diagnostic kernels must ship.
 TEST(DiagKernelPackaging, Gfx950KernelsPresentAndTargeted) { ExpectKernelsForTarget("gfx950"); }
 
+// gfx1250 (AMD Instinct MI455X) kernels must ship, as code object v4.
+TEST(DiagKernelPackaging, Gfx1250KernelsPresentAndTargeted) {
+  ExpectKernelsForTarget("gfx1250");
+  ExpectCodeObjectV4("gfx1250");
+}
+
 // A previously shipped target, so a wholesale packaging break is also caught
 // and the checks are exercised against known-good assets.
 TEST(DiagKernelPackaging, Gfx942KernelsPresentAndTargeted) { ExpectKernelsForTarget("gfx942"); }
+
+// Every target's kernels must be code object v4, so a target added later cannot
+// ship the compiler's default version. gfx940 and gfx941 are left out: ROCm has
+// dropped them, so no current runtime loads their kernels and no current
+// compiler builds them.
+TEST(DiagKernelPackaging, AllTargetsUseCodeObjectV4) {
+  const std::string base = RDC_KERNELS_HSACO_DIR;
+  if (!DirExists(base)) {
+    GTEST_SKIP() << "kernel source tree not available at '" << base << "'";
+  }
+
+  std::vector<std::string> targets;
+  if (DIR* dir = opendir(base.c_str())) {
+    while (const dirent* entry = readdir(dir)) {
+      const std::string name = entry->d_name;
+      if (name.rfind("gfx", 0) == 0 && name != "gfx940" && name != "gfx941" &&
+          DirExists(base + "/" + name)) {
+        targets.push_back(name);
+      }
+    }
+    closedir(dir);
+  }
+  ASSERT_FALSE(targets.empty()) << "no gfx* kernel directories under " << base;
+
+  for (const std::string& target : targets) {
+    SCOPED_TRACE(target);
+    ExpectCodeObjectV4(target);
+  }
+}
 
 }  // namespace

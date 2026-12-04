@@ -6,12 +6,12 @@
 #include "core/components/fwd.hpp"
 #include "core/config.hpp"
 #include "core/demangler.hpp"
-#include "core/perfetto.hpp"
 #include "core/state.hpp"
 #include "library/components/ensure_storage.hpp"
 #include "library/runtime.hpp"
 #include "library/sampling.hpp"
 
+#include <algorithm>
 #include <timemory/backends/papi.hpp>
 #include <timemory/backends/threading.hpp>
 #include <timemory/components/data_tracker/components.hpp>
@@ -21,7 +21,6 @@
 #include <timemory/components/papi/papi_vector.hpp>
 #include <timemory/components/rusage/components.hpp>
 #include <timemory/components/rusage/types.hpp>
-#include <timemory/components/timing/backends.hpp>
 #include <timemory/components/trip_count/extern.hpp>
 #include <timemory/macros.hpp>
 #include <timemory/math.hpp>
@@ -67,7 +66,7 @@ backtrace::get() const
     }
 
     // put the bottom of the call-stack on top
-    std::reverse(_v.begin(), _v.end());
+    std::ranges::reverse(_v);
     //
     auto _known_excludes =
         std::set<std::string>{ "funlockfile", "killpg", "__restore_rt" };

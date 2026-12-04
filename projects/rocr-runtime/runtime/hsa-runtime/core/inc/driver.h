@@ -96,6 +96,18 @@ struct DriverMemoryHandle {
   bool owns_allocation{true};
 };
 
+/// @brief Placement of a dmabuf-backed allocation as reported by the kernel driver.
+struct DmaBufInfo {
+  /// @brief Allocation size in bytes.
+  uint64_t size{0};
+  /// @brief Driver id of the node owning the buffer object. For host memory this is
+  /// the GPU that performed the DRM import, not a CPU node, so it must not be used
+  /// to infer host-vs-device.
+  uint32_t node_id{0};
+  /// @brief True when the buffer is device-local (VRAM); false for host (GTT/USERPTR).
+  bool is_device_memory{false};
+};
+
 /// @brief Format of a shareable memory handle for export and import.
 ///
 /// Selects how @ref ExportMemoryHandle and @ref ImportMemoryHandle encode the
@@ -184,6 +196,26 @@ public:
   /// @param[in] handle driver identity returned by @ref AllocateMemory.
   virtual hsa_status_t FreeMemory(const DriverMemoryHandle& handle) = 0;
 
+  /// @brief Describes the allocation containing @p ptr, for @c hsa_amd_pointer_info.
+  ///
+  /// @c GPUAddress is the address the agent uses for the allocation, which need not equal its
+  /// host address. @c MappedNodes may point into @p info.
+  ///
+  /// @param[in] ptr address to describe.
+  /// @param[in] region region the allocation was made from, or nullptr if the runtime has no
+  /// record of the allocation.
+  /// @param[in] alloc_flags flags the allocation was made with.
+  /// @param[in] handle handle @ref AllocateMemory returned for the allocation, or nullptr if
+  /// @p region is.
+  /// @param[out] info the allocation, in the thunk's terms.
+  /// @retval HSA_STATUS_ERROR_INVALID_ALLOCATION if the driver cannot describe @p ptr.
+  virtual hsa_status_t QueryPointerInfo(const void* ptr, const MemoryRegion* region,
+                                        MemoryRegion::AllocateFlags alloc_flags,
+                                        const DriverMemoryHandle* handle,
+                                        HsaPointerInfo* info) const {
+    return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+  }
+
   /// @brief Create an agent dispatch queue with user-mode access rights.
   /// @param[in] node_id Node ID of the agent on which the queue is being created.
   /// @param[in] type Queue's type.
@@ -259,6 +291,20 @@ public:
   virtual hsa_status_t ImportMemoryHandle(const core::Agent& agent, DriverMemoryHandle* handle,
                                           ShareType type, void* import_handle,
                                           void* mem = nullptr) = 0;
+
+  /// @brief Queries the placement of an allocation from its dmabuf fd alone.
+  ///
+  /// Used to recover the properties of an imported allocation, which carries no
+  /// region of its own. Deliberately takes only an fd: the per-GPU import stays
+  /// deferred until set-access time.
+  ///
+  /// @param[in] dmabuf_fd fd to query; not consumed
+  /// @param[out] info placement of the underlying allocation
+  /// @retval HSA_STATUS_ERROR_INVALID_ARGUMENT driver cannot describe this fd;
+  ///         callers leave the placement unresolved and keep legacy behaviour.
+  virtual hsa_status_t QueryDmaBufInfo(int dmabuf_fd, DmaBufInfo* info) const {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
 
   /// @brief Maps the memory associated with the handle.
   ///
@@ -416,6 +462,24 @@ public:
   /// @return HSA_STATUS_SUCCESS if the driver successfully returns the clock
   virtual hsa_status_t GetClockCounters(uint32_t node_id,
                                         HsaClockCounters* clock_counter) const = 0;
+
+  /// @brief Gets the offset between the clock that stamps AQL/SDMA packets and the
+  /// GPUClockCounter returned by GetClockCounters, inferred from a packet tick that
+  /// predates the calibration taken at agent creation.
+  /// @param[in] node_id Node ID of the agent
+  /// @param[in] raw_tick Raw packet timestamp, earlier than @p t0.GPUClockCounter
+  /// @param[in] t0 Clock counters sampled at agent creation
+  /// @param[in,out] t1 Most recent clock counters; the driver may refresh them
+  /// @param[out] offset GPU ticks to subtract from raw packet timestamps; 0 when the
+  ///             clocks share an epoch or no offset can be established
+  /// @return HSA_STATUS_SUCCESS
+  virtual hsa_status_t GetTimestampEpochOffset(uint32_t /*node_id*/, uint64_t /*raw_tick*/,
+                                               const HsaClockCounters& /*t0*/,
+                                               HsaClockCounters* /*t1*/,
+                                               int64_t* offset) const {
+    *offset = 0;
+    return HSA_STATUS_SUCCESS;
+  }
 
   /// @brief Get the tile configuration for a specific node.
   ///

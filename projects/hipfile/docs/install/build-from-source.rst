@@ -18,13 +18,17 @@ Prerequisites
 hipFile targets Linux with ROCm HIP. For supported GPUs and stack components,
 see :ref:`ROCm Core SDK components <rocm:release-components>`.
 
-- CMake 3.21 or later
-- A C++ compiler that matches the ``AIS_CXX_STANDARD`` value you select. The
+- CMake 3.25.2 or later (3.30 or later with ``HIPFILE_CXX_STANDARD=26``)
+- A C++ compiler that matches the ``HIPFILE_CXX_STANDARD`` value you select. The
   default is C++20.
 - HIP and HSA packages from ROCm so CMake can locate ``hip`` and ``hsa-runtime64``
 - ``libmount`` from ``util-linux`` for mount metadata parsing
-- A Linux kernel that exposes the peer-to-peer DMA (P2PDMA) paths hipFile expects for peer
-  transfers on AMD builds
+- A Linux kernel built with ``CONFIG_PCI_P2PDMA=y`` for the peer-to-peer DMA
+  fastpath. hipFile builds and runs without
+  it, but all I/O uses the fallback path. See :ref:`hipfile-check-p2pdma` for how
+  to check the running kernel, and
+  :doc:`/reference/hipFile-kernel-p2pdma-support` for which distribution kernels
+  enable the option.
 
 
 Build and install
@@ -90,7 +94,9 @@ exist for sanitizers, clang-tidy, and documentation generation. Inspect
      - ``/opt/rocm`` or derived from ``ROCM_VERSION``
      - ROCm root used for ``CMAKE_PREFIX_PATH`` and the default install prefix.
    * - ``ROCM_VERSION``
-     - Read from ``${ROCM_PATH}/.info/version`` when unset
+     - Read from ``${ROCM_PATH}/.info/version``, or from
+       ``${ROCM_PATH}/core/.info/version`` in the ROCm 7.11+ layout, when
+       unset or empty
      - ROCm version string for path logic and compatibility checks.
    * - ``CMAKE_INSTALL_PREFIX``
      - ``${ROCM_PATH}`` when left at the CMake default
@@ -98,25 +104,39 @@ exist for sanitizers, clang-tidy, and documentation generation. Inspect
    * - ``BUILD_SHARED_LIBS``
      - ``ON``
      - Builds shared libraries when ``ON`` and static libraries when ``OFF``.
-   * - ``AIS_CXX_STANDARD``
+   * - ``HIPFILE_CXX_STANDARD``
      - ``20``
-     - C++ dialect. Allowed values are ``20``, ``23``, and ``26``.
-   * - ``AIS_INSTALL_EXAMPLES``
+     - C++ dialect. Allowed values are ``20``, ``23``, and ``26``. ``26``
+       requires CMake 3.30 or later.
+   * - ``HIPFILE_INSTALL_EXAMPLES``
      - ``ON``
      - Installs sample binaries such as ``aiscp`` when enabled.
-   * - ``AIS_INSTALL_TOOLS``
+   * - ``HIPFILE_INSTALL_TOOLS``
      - ``ON``
      - Installs host tools such as ``ais-stats`` when enabled on AMD builds.
-   * - ``AIS_BUILD_DOCS``
+   * - ``HIPFILE_BUILD_DOCS``
      - ``OFF``
-     - Enables the ``doc`` target when ``ON``. Requires Doxygen in your environment.
-   * - ``AIS_USE_CODE_COVERAGE``
+     - Enables the ``hipfile-doc`` target when ``ON``. Requires Doxygen in your
+       environment. The target writes the API reference as HTML, XML, and
+       LaTeX to ``docs`` in the build directory, and fails if Doxygen warns.
+       When CMake also finds ``pdflatex``, ``makeindex``, and ``make``, the
+       target builds a PDF too, ``docs/latex/refman.pdf``.
+   * - ``HIPFILE_USE_CODE_COVERAGE``
      - ``OFF``
-     - Adds LLVM coverage instrumentation for Clang builds.
+     - Adds LLVM coverage instrumentation. Requires Clang as the C++
+       compiler; configuring with any other compiler fails.
    * - ``BUILD_TESTING``
      - ``ON`` unless you pass ``-DBUILD_TESTING=OFF``
      - Controls whether the hipFile test binaries are built.
    * - ``CMAKE_BUILD_TYPE``
      - ``RelWithDebInfo``
      - CMake build flavor. Other common values are ``Debug``, ``Release``,
-       ``MinSizeRel``, and ``None``.
+       ``MinSizeRel``, and ``None``. Multi-configuration generators, such as
+       Ninja Multi-Config, ignore it and choose the configuration at build
+       time.
+
+.. note::
+
+   The ``HIPFILE_`` options were previously named with an ``AIS_`` prefix (for
+   example, ``AIS_CXX_STANDARD``). The ``AIS_`` names still work but are
+   deprecated, and CMake prints a deprecation warning when you use them.

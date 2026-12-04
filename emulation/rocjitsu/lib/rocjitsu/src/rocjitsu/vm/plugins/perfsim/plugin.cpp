@@ -27,7 +27,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -51,16 +50,24 @@ static_assert(kOldestCompatibleApiVersion <= FFM_OBSERVER_PLUGIN_CURRENT_API_VER
 
 class InstanceClaim {
 public:
-  InstanceClaim() {
-    if (claimed().test_and_set(std::memory_order_acq_rel))
-      throw std::runtime_error("only one Perfsim plugin instance may be active in a process");
+  InstanceClaim() = default;
+
+  util::Result acquire(util::DiagnosticEmitter diagnostic) {
+    if (claimed().test_and_set(std::memory_order_acq_rel)) {
+      return diagnostic.emit() << "only one Perfsim plugin instance may be active in a process";
+    }
     owns_claim_ = true;
+    return util::Result::success();
   }
 
-  ~InstanceClaim() {
-    if (owns_claim_)
+  void release() {
+    if (owns_claim_) {
       claimed().clear(std::memory_order_release);
+      owns_claim_ = false;
+    }
   }
+
+  ~InstanceClaim() { release(); }
 
   InstanceClaim(const InstanceClaim &) = delete;
   InstanceClaim &operator=(const InstanceClaim &) = delete;
@@ -87,24 +94,36 @@ BackendLibraryRegistry &backend_libraries() {
   return *registry;
 }
 
-util::LibraryHandle retain_backend_library(const std::string &path) {
+util::FailureOr<util::LibraryHandle> retain_backend_library(const std::string &path,
+                                                            util::DiagnosticEmitter diagnostic) {
   BackendLibraryRegistry &registry = backend_libraries();
   std::lock_guard lock(registry.mutex);
 
-  if (const auto iter = registry.by_path.find(path); iter != registry.by_path.end())
+  if (const auto iter = registry.by_path.find(path); iter != registry.by_path.end()) {
     return iter->second;
+  }
 
   util::LibraryHandle handle = util::open_library(path.c_str());
-  if (!handle)
-    throw std::runtime_error(
-        std::format("cannot load Perfsim backend '{}': {}", path, util::last_library_error()));
+  if (!handle) {
+    return diagnostic.emit() << "cannot load Perfsim backend '" << path
+                             << "': " << util::last_library_error();
+  }
   registry.by_path.emplace(path, handle);
   return handle;
 }
 
 class RetainedSharedLibrary {
 public:
-  explicit RetainedSharedLibrary(const std::string &path) : handle_(retain_backend_library(path)) {}
+  RetainedSharedLibrary() = default;
+
+  util::Result open(const std::string &path, util::DiagnosticEmitter diagnostic) {
+    const util::FailureOr<util::LibraryHandle> handle = retain_backend_library(path, diagnostic);
+    if (handle.failed()) {
+      return util::Result::failure();
+    }
+    handle_ = handle.value();
+    return util::Result::success();
+  }
 
   RetainedSharedLibrary(const RetainedSharedLibrary &) = delete;
   RetainedSharedLibrary &operator=(const RetainedSharedLibrary &) = delete;
@@ -118,41 +137,77 @@ private:
 struct AdapterConfig {
   std::string library_path;
   size_t max_staged_bytes = kDefaultMaxStagedBytes;
+  std::optional<std::string> dispatch_name;
+  std::optional<size_t> max_observed_workgroups;
 };
 
-AdapterConfig parse_config(const char *config_json) {
-  if (!config_json)
-    throw std::invalid_argument("Perfsim plugin configuration is null");
+util::FailureOr<AdapterConfig> parse_config(const char *config_json,
+                                            util::DiagnosticEmitter diagnostic) {
+  if (!config_json) {
+    return diagnostic.emit() << "Perfsim plugin configuration is null";
+  }
 
   flexbuffers::Builder builder;
   flatbuffers::Parser parser;
-  if (!parser.ParseFlexBuffer(config_json, nullptr, &builder))
-    throw std::invalid_argument("Perfsim plugin configuration is not valid JSON");
+  if (!parser.ParseFlexBuffer(config_json, nullptr, &builder)) {
+    return diagnostic.emit() << "Perfsim plugin configuration is not valid JSON";
+  }
 
   const auto root = flexbuffers::GetRoot(builder.GetBuffer());
-  if (!root.IsMap())
-    throw std::invalid_argument("Perfsim plugin configuration must be an object");
+  if (!root.IsMap()) {
+    return diagnostic.emit() << "Perfsim plugin configuration must be an object";
+  }
   const auto config = root.AsMap();
   const auto path = config["library_path"];
-  if (!path.IsString() || path.AsString().size() == 0)
-    throw std::invalid_argument("Perfsim plugin requires a non-empty string 'library_path'");
+  if (!path.IsString() || path.AsString().size() == 0) {
+    return diagnostic.emit() << "Perfsim plugin requires a non-empty string 'library_path'";
+  }
   AdapterConfig result;
   result.library_path.assign(path.AsString().c_str(), path.AsString().size());
-  if (!std::filesystem::path(result.library_path).is_absolute())
-    throw std::invalid_argument("Perfsim plugin 'library_path' must be absolute");
+  if (!std::filesystem::path(result.library_path).is_absolute()) {
+    return diagnostic.emit() << "Perfsim plugin 'library_path' must be absolute";
+  }
+
+  const auto dispatch_name = config["dispatch_name"];
+  if (!dispatch_name.IsNull()) {
+    if (!dispatch_name.IsString() || dispatch_name.AsString().size() == 0) {
+      return diagnostic.emit() << "Perfsim plugin 'dispatch_name' must be a non-empty string";
+    }
+    result.dispatch_name.emplace(dispatch_name.AsString().c_str(), dispatch_name.AsString().size());
+  }
 
   const auto max_staged_bytes = config["max_staged_bytes"];
   if (!max_staged_bytes.IsNull()) {
     if (!max_staged_bytes.IsIntOrUint() ||
         (max_staged_bytes.IsInt() && max_staged_bytes.AsInt64() <= 0)) {
-      throw std::invalid_argument("Perfsim plugin 'max_staged_bytes' must be a positive integer");
+      return diagnostic.emit() << "Perfsim plugin 'max_staged_bytes' must be a positive integer";
     }
     const uint64_t value = max_staged_bytes.AsUInt64();
-    if (value == 0)
-      throw std::invalid_argument("Perfsim plugin 'max_staged_bytes' must be a positive integer");
-    if (value > std::numeric_limits<size_t>::max())
-      throw std::invalid_argument("Perfsim plugin 'max_staged_bytes' is too large");
+    if (value == 0) {
+      return diagnostic.emit() << "Perfsim plugin 'max_staged_bytes' must be a positive integer";
+    }
+    if (value > std::numeric_limits<size_t>::max()) {
+      return diagnostic.emit() << "Perfsim plugin 'max_staged_bytes' is too large";
+    }
     result.max_staged_bytes = static_cast<size_t>(value);
+  }
+
+  const auto max_observed_workgroups = config["max_observed_workgroups"];
+  if (!max_observed_workgroups.IsNull()) {
+    if (!max_observed_workgroups.IsIntOrUint() ||
+        (max_observed_workgroups.IsInt() && max_observed_workgroups.AsInt64() <= 0)) {
+      return diagnostic.emit()
+             << "Perfsim plugin 'max_observed_workgroups' must be a positive integer";
+    }
+    const uint64_t value = max_observed_workgroups.AsUInt64();
+    if (value == 0) {
+      return diagnostic.emit()
+             << "Perfsim plugin 'max_observed_workgroups' must be a positive integer";
+    }
+    if (value > std::numeric_limits<size_t>::max()) {
+      return diagnostic.emit() << "Perfsim plugin 'max_observed_workgroups' is too large";
+    }
+    result.max_observed_workgroups = static_cast<size_t>(value);
   }
   return result;
 }
@@ -184,36 +239,44 @@ bool is_cdna5_smem(const Instruction &inst) {
 
 FfmInstructionCounters instruction_counters(const Instruction &inst) {
   FfmInstructionCounters counters{};
-  const std::string_view mnemonic = inst.mnemonic();
+  const amdgpu::MemoryAddressing addressing = inst.amdgpu_memory_addressing();
+  const amdgpu::Operation operation = inst.amdgpu_operation();
 
-  if (inst.is_mfma() || mnemonic.starts_with("v_wmma_") || mnemonic.starts_with("v_smfmac_") ||
-      mnemonic.starts_with("v_swmmac_")) {
+  if (inst.is_mfma() || inst.is_matrix()) {
     counters.valu_count = 1;
     counters.xdl_valu_count = 1;
-  } else if (mnemonic.starts_with("ds_")) {
+  } else if (addressing == amdgpu::MemoryAddressing::Lds ||
+             addressing == amdgpu::MemoryAddressing::Gds ||
+             operation == amdgpu::Operation::DS_DIRECT_LOAD ||
+             operation == amdgpu::Operation::DS_PARAM_LOAD) {
     counters.lds_count = 1;
-  } else if (mnemonic.starts_with("flat_")) {
+  } else if (addressing == amdgpu::MemoryAddressing::Flat) {
     // FFM deliberately leaves flat_count at zero. FLAT issues through TEX and
     // is also charged to LDS because its resource is unresolved at issue time.
     counters.lds_count = 1;
     counters.tex_count = 1;
-  } else if (mnemonic.starts_with("global_") || mnemonic.starts_with("buffer_") ||
-             mnemonic.starts_with("tbuffer_") || mnemonic.starts_with("image_") ||
-             mnemonic.starts_with("scratch_") || mnemonic.starts_with("tensor_") ||
-             mnemonic.starts_with("cluster_")) {
+  } else if ((inst.flags() & SMEM) == 0 && (addressing == amdgpu::MemoryAddressing::Global ||
+                                            addressing == amdgpu::MemoryAddressing::Buffer ||
+                                            addressing == amdgpu::MemoryAddressing::TypedBuffer ||
+                                            addressing == amdgpu::MemoryAddressing::Image ||
+                                            addressing == amdgpu::MemoryAddressing::Scratch ||
+                                            addressing == amdgpu::MemoryAddressing::Tensor ||
+                                            addressing == amdgpu::MemoryAddressing::Cluster)) {
     counters.tex_count = 1;
-    if (mnemonic.starts_with("global_") || mnemonic.starts_with("scratch_") ||
-        mnemonic.starts_with("cluster_")) {
-      if (mnemonic.find("store") != std::string_view::npos)
+    if (addressing == amdgpu::MemoryAddressing::Global ||
+        addressing == amdgpu::MemoryAddressing::Scratch ||
+        addressing == amdgpu::MemoryAddressing::Cluster) {
+      if (inst.amdgpu_memory_kind() == amdgpu::MemoryKind::Store) {
         counters.global_scratch_store = 1;
-      else
+      } else {
         counters.global_scratch_load = 1;
+      }
     }
   } else if (is_cdna5_smem(inst)) {
     counters.smem_count = 1;
-  } else if (mnemonic.starts_with("s_")) {
+  } else if ((inst.flags() & (SALU | SMEM)) != 0) {
     counters.salu_count = 1;
-  } else if (mnemonic.starts_with("v_")) {
+  } else if ((inst.flags() & VALU) != 0) {
     counters.valu_count = 1;
   }
 
@@ -221,47 +284,64 @@ FfmInstructionCounters instruction_counters(const Instruction &inst) {
 }
 
 FfmWaitInfo wait_info(const Instruction &inst) {
-  const std::string_view mnemonic = inst.mnemonic();
-  if (mnemonic == "s_wait_loadcnt")
+  const amdgpu::Operation operation = inst.amdgpu_operation();
+  if (operation == amdgpu::Operation::S_WAIT_LOADCNT) {
     return {FFM_WAIT_TYPE_LOAD, FFM_WAIT_NAME_S_WAIT_LOADCNT};
-  if (mnemonic == "s_wait_xcnt")
+  }
+  if (operation == amdgpu::Operation::S_WAIT_XCNT) {
     return {FFM_WAIT_TYPE_LOAD, FFM_WAIT_NAME_S_WAIT_XCNT};
-  if (mnemonic == "s_wait_loadcnt_dscnt")
+  }
+  if (operation == amdgpu::Operation::S_WAIT_LOADCNT_DSCNT) {
     return {FFM_WAIT_TYPE_LOAD, FFM_WAIT_NAME_S_WAIT_LOADCNT_DSCNT};
-  if (mnemonic == "s_wait_samplecnt")
+  }
+  if (operation == amdgpu::Operation::S_WAIT_SAMPLECNT) {
     return {FFM_WAIT_TYPE_SAMPLE, FFM_WAIT_NAME_S_WAIT_SAMPLECNT};
-  if (mnemonic == "s_wait_dscnt")
+  }
+  if (operation == amdgpu::Operation::S_WAIT_DSCNT) {
     return {FFM_WAIT_TYPE_LDS, FFM_WAIT_NAME_S_WAIT_DSCNT};
-  if (mnemonic == "s_wait_storecnt_dscnt")
+  }
+  if (operation == amdgpu::Operation::S_WAIT_STORECNT_DSCNT) {
     return {FFM_WAIT_TYPE_LDS, FFM_WAIT_NAME_S_WAIT_STORECNT_DSCNT};
-  if (mnemonic == "s_wait_kmcnt")
+  }
+  if (operation == amdgpu::Operation::S_WAIT_KMCNT) {
     return {FFM_WAIT_TYPE_LDS, FFM_WAIT_NAME_S_WAIT_KMCNT};
-  if (mnemonic == "s_wait_tensorcnt")
+  }
+  if (operation == amdgpu::Operation::S_WAIT_TENSORCNT) {
     return {FFM_WAIT_TYPE_LDS, FFM_WAIT_NAME_S_WAIT_TENSORCNT};
-  if (mnemonic == "s_wait_idle")
+  }
+  if (operation == amdgpu::Operation::S_WAIT_IDLE) {
     return {FFM_WAIT_TYPE_VM, FFM_WAIT_NAME_S_WAIT_IDLE};
-  if (mnemonic == "s_waitcnt")
+  }
+  if (operation == amdgpu::Operation::S_WAITCNT) {
     return {FFM_WAIT_TYPE_VM, FFM_WAIT_NAME_S_WAITCNT};
-  if (mnemonic == "s_barrier_wait")
+  }
+  if (operation == amdgpu::Operation::S_BARRIER_WAIT) {
     return {FFM_WAIT_TYPE_BARRIER, FFM_WAIT_NAME_S_BARRIER_WAIT};
+  }
   return {FFM_WAIT_TYPE_NONE, FFM_WAIT_NAME_NONE};
 }
 
-bool ffm_omits_memory_access(std::string_view mnemonic) {
-  return mnemonic == "ds_append" || mnemonic == "ds_consume" || mnemonic == "ds_load_tr4_b64" ||
-         mnemonic == "ds_load_tr6_b96" || mnemonic == "ds_load_tr8_b64" ||
-         mnemonic == "ds_atomic_async_barrier_arrive_b64" ||
-         mnemonic == "ds_atomic_barrier_arrive_rtn_b64" || mnemonic == "global_load_block" ||
-         mnemonic == "global_store_block";
+bool ffm_omits_memory_access(amdgpu::Operation operation) {
+  return operation == amdgpu::Operation::DS_APPEND || operation == amdgpu::Operation::DS_CONSUME ||
+         operation == amdgpu::Operation::DS_LOAD_TR4_B64 ||
+         operation == amdgpu::Operation::DS_LOAD_TR6_B96 ||
+         operation == amdgpu::Operation::DS_LOAD_TR8_B64 ||
+         operation == amdgpu::Operation::DS_ATOMIC_ASYNC_BARRIER_ARRIVE_B64 ||
+         operation == amdgpu::Operation::DS_ATOMIC_BARRIER_ARRIVE_RTN_B64 ||
+         operation == amdgpu::Operation::GLOBAL_LOAD_BLOCK ||
+         operation == amdgpu::Operation::GLOBAL_STORE_BLOCK;
 }
 
 uint32_t ffm_memory_data_size(const amdgpu::MemoryAccessObservation &access) {
   const uint64_t bytes = access.bytes_per_lane();
   if (access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL ||
-      access.mnemonic.starts_with("global_"))
+      access.addressing == amdgpu::MemoryAddressing::Global) {
     return static_cast<uint32_t>(std::max<uint64_t>(4, bytes));
-  if (access.mnemonic.starts_with("buffer_") || access.mnemonic.starts_with("tbuffer_"))
+  }
+  if (access.addressing == amdgpu::MemoryAddressing::Buffer ||
+      access.addressing == amdgpu::MemoryAddressing::TypedBuffer) {
     return static_cast<uint32_t>(std::max<uint64_t>(1, bytes / 4) * 4);
+  }
   return static_cast<uint32_t>(bytes);
 }
 
@@ -325,15 +405,30 @@ size_t staged_dynamic_size(const OrderedEvent &event) {
   if (const auto *tdm = std::get_if<TdmEvent>(&event.payload)) {
     const uint64_t bytes = static_cast<uint64_t>(tdm->num_addresses) * sizeof(uint64_t);
     if constexpr (sizeof(size_t) < sizeof(uint64_t)) {
-      if (bytes > std::numeric_limits<size_t>::max())
+      if (bytes > std::numeric_limits<size_t>::max()) {
         return std::numeric_limits<size_t>::max();
+      }
     }
     return static_cast<size_t>(bytes);
   }
   return 0;
 }
 
+struct DispatchState;
+
+struct StaticInstructionInfo {
+  uint64_t pc = 0;
+  std::array<uint32_t, 4> encoding{};
+  FfmInstructionCounters counters{};
+  FfmWaitInfo wait{FFM_WAIT_TYPE_NONE, FFM_WAIT_NAME_NONE};
+  uint8_t encoding_dwords = 0;
+  bool scratch_incompatible = false;
+  bool terminates = false;
+  bool valid = false;
+};
+
 struct PerfsimWavefrontState final : WavefrontState {
+  DispatchState *dispatch_state = nullptr;
   FfmWaveInfo wave_info{};
   uint32_t compute_unit_id = 0;
   uint32_t physical_wavefront_id = 0;
@@ -352,31 +447,103 @@ struct PerfsimWavefrontState final : WavefrontState {
   bool last_instruction_terminates = false;
 };
 
+/// Cache immutable instruction classification per callback thread.
+///
+/// A wave-local cache repeats the same decoded metadata work once for every resident
+/// wave even though all waves execute the same code object. GPUCompilerSim v13
+/// invokes a wave from one callback thread at a time, so a thread-local cache
+/// shares those immutable results across waves without adding a lock to this
+/// hot path. The complete encoding remains part of the key: patched/self-
+/// modifying code at an existing PC is classified again rather than inheriting
+/// stale counters or wait semantics.
+class StaticInstructionCache {
+public:
+  const StaticInstructionInfo &classify(uint64_t pc, const Instruction &inst,
+                                        const std::array<uint32_t, 4> &encoding,
+                                        uint32_t encoding_dwords) {
+    StaticInstructionInfo &cached = entries_[index(pc, encoding, encoding_dwords)];
+    if (cached.valid && cached.pc == pc && cached.encoding_dwords == encoding_dwords &&
+        cached.encoding == encoding) {
+      return cached;
+    }
+
+    cached.pc = pc;
+    cached.encoding = encoding;
+    cached.counters = instruction_counters(inst);
+    cached.wait = wait_info(inst);
+    cached.encoding_dwords = static_cast<uint8_t>(encoding_dwords);
+    cached.scratch_incompatible =
+        inst.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Scratch &&
+        (inst.flags() & SMEM) == 0;
+    cached.terminates = (inst.flags() & PROGRAM_TERMINATOR) != 0;
+    cached.valid = true;
+    return cached;
+  }
+
+private:
+  static constexpr size_t kEntries = 4096;
+  static_assert(std::has_single_bit(kEntries));
+
+  static size_t index(uint64_t pc, const std::array<uint32_t, 4> &encoding,
+                      uint32_t encoding_dwords) {
+    // Classification belongs to the instruction at a PC; the full encoding is
+    // validated above, so it need not be re-hashed on every hit. Fold code
+    // offsets one cache span apart to avoid mapping every 16 KiB page to the
+    // same slots while keeping the hit path to a few integer operations.
+    (void)encoding;
+    (void)encoding_dwords;
+    const uint64_t word_address = pc >> 2;
+    return static_cast<size_t>(word_address ^ (word_address >> 12)) & (kEntries - 1);
+  }
+
+  std::array<StaticInstructionInfo, kEntries> entries_{};
+};
+
+const StaticInstructionInfo &classify_instruction(uint64_t pc, const Instruction &inst,
+                                                  const std::array<uint32_t, 4> &encoding,
+                                                  uint32_t encoding_dwords) {
+  // The cache is 448 KiB; glibc carves static TLS out of every thread's stack,
+  // so it lives on the heap rather than in a binary that links this plugin.
+  static thread_local std::unique_ptr<StaticInstructionCache> cache;
+  if (!cache) {
+    cache = std::make_unique<StaticInstructionCache>();
+  }
+  return cache->classify(pc, inst, encoding, encoding_dwords);
+}
+
 struct DispatchState {
   FfmDispatchMetadata metadata{};
   std::string dispatch_name;
   bool metadata_seen = false;
   bool begun = false;
   bool ended = false;
-  bool supported = true;
+  bool selected = true;
+  std::atomic<bool> supported{true};
+  std::mutex rejection_mutex;
   bool diagnostic_emitted = false;
   std::string rejection_reason;
   size_t live_waves = 0;
+  std::unordered_set<uint32_t> observed_workgroups;
 };
 
 std::optional<std::string> validate_dispatch(const KernelDispatchInfo &info) {
-  if (info.code_target != ROCJITSU_CODE_TARGET_GFX1250)
+  if (info.code_target != ROCJITSU_CODE_TARGET_GFX1250) {
     return std::format("code target is not gfx1250 ({})", static_cast<int>(info.code_target));
-  if (info.wave_size != 32)
+  }
+  if (info.wave_size != 32) {
     return std::format("gfx1250 dispatch has unsupported wave size {}", info.wave_size);
-  if (info.cluster_size_x != 1 || info.cluster_size_y != 1 || info.cluster_size_z != 1)
+  }
+  if (info.cluster_size_x != 1 || info.cluster_size_y != 1 || info.cluster_size_z != 1) {
     return std::format("multi-workgroup cluster [{},{},{}] is unsupported", info.cluster_size_x,
                        info.cluster_size_y, info.cluster_size_z);
+  }
   if (info.workgroup_size_x == 0 || info.workgroup_size_y == 0 || info.workgroup_size_z == 0 ||
-      info.grid_size_x == 0 || info.grid_size_y == 0 || info.grid_size_z == 0)
+      info.grid_size_x == 0 || info.grid_size_y == 0 || info.grid_size_z == 0) {
     return "grid and workgroup dimensions must be nonzero";
-  if (info.wfs_per_workgroup == 0)
+  }
+  if (info.wfs_per_workgroup == 0) {
     return "dispatch has no waves per workgroup";
+  }
   return std::nullopt;
 }
 
@@ -402,14 +569,27 @@ FfmDispatchMetadata make_dispatch_metadata(const KernelDispatchInfo &info) {
 } // namespace
 
 struct PerfsimPlugin::Impl {
-  explicit Impl(PerfsimPlugin &owner, const char *config_json)
-      : owner(owner), config(parse_config(config_json)), library(config.library_path) {
+  explicit Impl(PerfsimPlugin &owner) : owner(owner) {}
+
+  util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic) {
+    if (instance_claim.acquire(diagnostic).failed()) {
+      return util::Result::failure();
+    }
+    util::FailureOr<AdapterConfig> parsed = parse_config(config_json, diagnostic);
+    if (parsed.failed()) {
+      return util::Result::failure();
+    }
+    config = std::move(parsed).value();
+    if (library.open(config.library_path, diagnostic).failed()) {
+      return util::Result::failure();
+    }
     const auto get_api = util::lookup_symbol<FfmObserverPluginGetApiFn>(
         library.get(), "ffm_observer_plugin_get_api");
-    if (!get_api)
-      throw std::runtime_error(
-          std::format("Perfsim backend '{}' is missing ffm_observer_plugin_get_api: {}",
-                      config.library_path, util::last_library_error()));
+    if (!get_api) {
+      return diagnostic.emit() << "Perfsim backend '" << config.library_path
+                               << "' is missing ffm_observer_plugin_get_api: "
+                               << util::last_library_error();
+    }
 
     FfmObserverPluginApi *raw_api = nullptr;
     for (uint32_t requested_version = FFM_OBSERVER_PLUGIN_CURRENT_API_VERSION;;
@@ -420,31 +600,49 @@ struct PerfsimPlugin::Impl {
         std::memcpy(&returned_version, raw_api, sizeof(returned_version));
         if (returned_version < kOldestCompatibleApiVersion ||
             returned_version > requested_version) {
-          throw std::runtime_error(std::format(
-              "Perfsim backend returned incompatible API version {} for version {} request; "
-              "supported versions are {} through {}",
-              returned_version, requested_version, kOldestCompatibleApiVersion,
-              FFM_OBSERVER_PLUGIN_CURRENT_API_VERSION));
+          return diagnostic.emit() << std::format(
+                     "Perfsim backend returned incompatible API version {} for version {} request; "
+                     "supported versions are {} through {}",
+                     returned_version, requested_version, kOldestCompatibleApiVersion,
+                     FFM_OBSERVER_PLUGIN_CURRENT_API_VERSION);
         }
         negotiated_api_version = returned_version;
         std::memcpy(&api, raw_api, sizeof(api));
         break;
       }
-      if (requested_version == kOldestCompatibleApiVersion)
+      if (requested_version == kOldestCompatibleApiVersion) {
         break;
+      }
     }
-    if (!raw_api)
-      throw std::runtime_error(
-          std::format("Perfsim backend rejected supported FFM API versions {} through {}",
-                      kOldestCompatibleApiVersion, FFM_OBSERVER_PLUGIN_CURRENT_API_VERSION));
+    if (!raw_api) {
+      return diagnostic.emit() << std::format(
+                 "Perfsim backend rejected supported FFM API versions {} through {}",
+                 kOldestCompatibleApiVersion, FFM_OBSERVER_PLUGIN_CURRENT_API_VERSION);
+    }
 
-    require_callback(api.on_init, "on_init");
-    require_callback(api.on_dispatch_begin, "on_dispatch_begin");
-    require_callback(api.on_dispatch_end, "on_dispatch_end");
-    require_callback(api.on_instruction, "on_instruction");
-    require_callback(api.on_memory_access, "on_memory_access");
-    require_callback(api.on_tdm_memory_access, "on_tdm_memory_access");
-    require_callback(api.on_shutdown, "on_shutdown");
+    if (require_callback(api.on_init, "on_init", diagnostic).failed()) {
+      return util::Result::failure();
+    }
+    if (require_callback(api.on_dispatch_begin, "on_dispatch_begin", diagnostic).failed()) {
+      return util::Result::failure();
+    }
+    if (require_callback(api.on_dispatch_end, "on_dispatch_end", diagnostic).failed()) {
+      return util::Result::failure();
+    }
+    if (require_callback(api.on_instruction, "on_instruction", diagnostic).failed()) {
+      return util::Result::failure();
+    }
+    if (require_callback(api.on_memory_access, "on_memory_access", diagnostic).failed()) {
+      return util::Result::failure();
+    }
+    if (require_callback(api.on_tdm_memory_access, "on_tdm_memory_access", diagnostic).failed()) {
+      return util::Result::failure();
+    }
+    if (require_callback(api.on_shutdown, "on_shutdown", diagnostic).failed()) {
+      return util::Result::failure();
+    }
+    shutdown_called = false;
+    return util::Result::success();
   }
 
   ~Impl() {
@@ -453,10 +651,13 @@ struct PerfsimPlugin::Impl {
     // of the process lifetime.
   }
 
-  template <typename Callback> void require_callback(Callback callback, const char *name) {
-    if (!callback)
-      throw std::runtime_error(
-          std::format("Perfsim backend is missing required callback {}", name));
+  template <typename Callback>
+  util::Result require_callback(Callback callback, const char *name,
+                                util::DiagnosticEmitter diagnostic) {
+    if (!callback) {
+      return diagnostic.emit() << "Perfsim backend is missing required callback " << name;
+    }
+    return util::Result::success();
   }
 
   static std::mutex &host_log_mutex() {
@@ -487,17 +688,13 @@ struct PerfsimPlugin::Impl {
   }
 
   static void host_log(FfmLogLevel level, const char *message) noexcept {
-    try {
-      std::lock_guard lock(host_log_mutex());
-      Impl *instance = host_log_instance();
-      if (!instance)
-        return;
-      instance->owner.sink().write(
-          std::format("[perfsim:{}] {}\n", host_log_level_name(level), message ? message : ""));
-    } catch (...) {
-      // The logger is a C ABI callback and must not propagate an exception into
-      // the backend. A failed diagnostic must not abort emulation.
+    std::lock_guard lock(host_log_mutex());
+    Impl *instance = host_log_instance();
+    if (!instance) {
+      return;
     }
+    instance->owner.sink().write(
+        std::format("[perfsim:{}] {}\n", host_log_level_name(level), message ? message : ""));
   }
 
   void activate_host_log() {
@@ -508,8 +705,9 @@ struct PerfsimPlugin::Impl {
 
   void deactivate_host_log() {
     std::lock_guard lock(host_log_mutex());
-    if (host_log_instance() == this)
+    if (host_log_instance() == this) {
       host_log_instance() = nullptr;
+    }
   }
 
   void write_sink(std::string_view message) {
@@ -518,59 +716,113 @@ struct PerfsimPlugin::Impl {
   }
 
   void init() {
-    if (initialized || shutdown_called)
+    if (initialized || shutdown_called) {
       return;
-    const bool supports_host_log = negotiated_api_version >= 12;
-    if (supports_host_log)
-      activate_host_log();
-    const FfmHostApi host{negotiated_api_version, supports_host_log ? &host_log : nullptr};
-    try {
-      invoke_foreign_abi(api.on_init, &host);
-    } catch (...) {
-      if (supports_host_log)
-        deactivate_host_log();
-      throw;
     }
+    const bool supports_host_log = negotiated_api_version >= 12;
+    if (supports_host_log) {
+      activate_host_log();
+    }
+    const FfmHostApi host{negotiated_api_version, supports_host_log ? &host_log : nullptr};
+    invoke_foreign_abi(api.on_init, &host);
     initialized = true;
   }
 
   void shutdown() {
-    if (shutdown_called)
+    if (shutdown_called) {
       return;
+    }
 
     std::vector<uint32_t> incomplete_dispatches;
-    for (const auto &[dispatch_id, state] : dispatches)
-      if (state.begun && !state.ended)
+    for (const auto &[dispatch_id, state] : dispatches) {
+      if (state.selected && state.begun && !state.ended) {
         incomplete_dispatches.push_back(dispatch_id);
-    for (uint32_t dispatch_id : incomplete_dispatches)
+      }
+    }
+    for (uint32_t dispatch_id : incomplete_dispatches) {
       reject(dispatch_id, "dispatch was incomplete at plugin shutdown");
+    }
     replay_blockers.clear();
     drain_epoch(/*shutdown=*/true);
     physical_waves.clear();
 
-    if (initialized)
+    if (initialized && config.dispatch_name && !dispatch_name_matched) {
+      write_sink(std::format("[rocjitsu:perfsim] configured dispatch_name '{}' matched no "
+                             "dispatches\n",
+                             *config.dispatch_name));
+    }
+
+    if (initialized) {
       invoke_foreign_abi(api.on_shutdown);
+    }
     deactivate_host_log();
     shutdown_called = true;
   }
 
+  static bool supported(const DispatchState &state) {
+    return state.supported.load(std::memory_order_acquire);
+  }
+
+  static bool mark_rejected(DispatchState &state, std::string reason) {
+    std::lock_guard lock(state.rejection_mutex);
+    if (!state.supported.load(std::memory_order_relaxed)) {
+      return false;
+    }
+    state.rejection_reason = std::move(reason);
+    state.supported.store(false, std::memory_order_release);
+    return true;
+  }
+
   void reject(uint32_t dispatch_id, std::string reason) {
     auto &state = dispatches[dispatch_id];
-    if (!state.supported)
+    if (!mark_rejected(state, std::move(reason))) {
       return;
-    state.supported = false;
-    state.rejection_reason = std::move(reason);
+    }
     replay_blockers.erase(dispatch_id);
     purge_events(dispatch_id);
     drain_epoch(/*shutdown=*/false);
   }
 
+  void reject_wave(PerfsimWavefrontState *wave, uint32_t dispatch_id, std::string reason) {
+    (void)wave;
+    reject(dispatch_id, std::move(reason));
+  }
+
   DispatchState *active_dispatch(uint32_t dispatch_id) {
     auto iter = dispatches.find(dispatch_id);
-    if (iter == dispatches.end() || !iter->second.supported || !iter->second.begun ||
-        iter->second.ended)
+    if (iter == dispatches.end() || !iter->second.selected || !supported(iter->second) ||
+        !iter->second.begun || iter->second.ended) {
       return nullptr;
+    }
     return &iter->second;
+  }
+
+  bool intentionally_unselected(uint32_t dispatch_id) const {
+    const auto iter = dispatches.find(dispatch_id);
+    return iter != dispatches.end() && iter->second.metadata_seen && !iter->second.selected;
+  }
+
+  bool observe_workgroup(DispatchState &dispatch, uint32_t workgroup_id) const {
+    if (!config.max_observed_workgroups) {
+      return true;
+    }
+    if (dispatch.observed_workgroups.contains(workgroup_id)) {
+      return true;
+    }
+    if (dispatch.observed_workgroups.size() >= *config.max_observed_workgroups) {
+      return false;
+    }
+    dispatch.observed_workgroups.insert(workgroup_id);
+    return true;
+  }
+
+  bool intentionally_unobserved(uint32_t dispatch_id, uint32_t workgroup_id) const {
+    if (!config.max_observed_workgroups) {
+      return false;
+    }
+    const auto iter = dispatches.find(dispatch_id);
+    return iter != dispatches.end() && iter->second.metadata_seen && iter->second.selected &&
+           !iter->second.observed_workgroups.contains(workgroup_id);
   }
 
   PerfsimWavefrontState *find_wave(uint32_t compute_unit_id, uint32_t wavefront_id) {
@@ -616,8 +868,9 @@ struct PerfsimPlugin::Impl {
 
   bool can_stage(uint32_t dispatch_id, size_t bytes) {
     const auto iter = dispatches.find(dispatch_id);
-    if (iter == dispatches.end() || !iter->second.supported)
+    if (iter == dispatches.end() || !iter->second.selected || !supported(iter->second)) {
       return false;
+    }
     if (bytes > config.max_staged_bytes || staged_bytes > config.max_staged_bytes - bytes) {
       reject(dispatch_id,
              std::format("staging budget of {} bytes exceeded", config.max_staged_bytes));
@@ -643,9 +896,13 @@ struct PerfsimPlugin::Impl {
   }
 
   bool record_event(OrderedEvent event) {
-    const size_t dynamic_bytes = staged_dynamic_size(event);
-    if (!can_stage_event(event.dispatch_id, dynamic_bytes))
+    if (!initialized) {
       return false;
+    }
+    const size_t dynamic_bytes = staged_dynamic_size(event);
+    if (!can_stage_event(event.dispatch_id, dynamic_bytes)) {
+      return false;
+    }
 
     if (has_staging_slot()) {
       event_chunks.back().events.push_back({std::move(event), dynamic_bytes});
@@ -709,8 +966,9 @@ struct PerfsimPlugin::Impl {
     size_t removed_dynamic_bytes = 0;
     for (EventChunk &chunk : event_chunks) {
       std::erase_if(chunk.events, [&](const StagedEvent &staged) {
-        if (staged.event.dispatch_id != dispatch_id)
+        if (staged.event.dispatch_id != dispatch_id) {
           return false;
+        }
         removed_dynamic_bytes += staged.dynamic_bytes;
         return true;
       });
@@ -721,8 +979,12 @@ struct PerfsimPlugin::Impl {
   }
 
   void drain_epoch(bool shutdown) {
-    if (!replay_blockers.empty())
+    if (!initialized) {
       return;
+    }
+    if (!replay_blockers.empty()) {
+      return;
+    }
 
     while (!event_chunks.empty()) {
       EventChunk chunk = std::move(event_chunks.front());
@@ -734,41 +996,50 @@ struct PerfsimPlugin::Impl {
         staged_bytes -= staged.dynamic_bytes;
         OrderedEvent &event = staged.event;
         const auto iter = dispatches.find(event.dispatch_id);
-        if (iter != dispatches.end() && iter->second.supported && iter->second.ended)
+        if (iter != dispatches.end() && iter->second.selected && supported(iter->second) &&
+            iter->second.ended) {
           replay(event);
+        }
       }
     }
     assert(staged_bytes == 0);
 
     for (auto &[dispatch_id, state] : dispatches) {
-      if (!state.supported && !state.diagnostic_emitted) {
+      if (!supported(state) && !state.diagnostic_emitted) {
         write_sink(std::format("[rocjitsu:perfsim] skipped dispatch {}: {}\n", dispatch_id,
                                state.rejection_reason));
         state.diagnostic_emitted = true;
       }
     }
     for (auto iter = dispatches.begin(); iter != dispatches.end();) {
-      if (shutdown || iter->second.ended)
+      // Subscribed wave state caches a pointer to its dispatch entry. A
+      // malformed execution-end callback can arrive while waves are still
+      // live, so retain that entry until every such wave has been retired.
+      if (shutdown || (iter->second.ended && iter->second.live_waves == 0)) {
         iter = dispatches.erase(iter);
-      else
+      } else {
         ++iter;
+      }
     }
   }
 
   void record_memory(PerfsimWavefrontState &wave, const amdgpu::MemoryAccessObservation &access,
                      uint64_t lane_mask, FfmResourceType resource,
                      std::span<const uint64_t> addresses) {
-    if (lane_mask == 0)
+    if (lane_mask == 0) {
       return;
+    }
 
     FfmMemoryAccess event{};
     event.instruction_id = wave.current_instruction_id;
     event.wave_info = wave.wave_info;
     event.exec_mask = lane_mask;
     event.wave_size = access.wavefront_size;
-    for (uint32_t lane = 0; lane < access.wavefront_size; ++lane)
-      if ((lane_mask & (uint64_t{1} << lane)) != 0)
+    for (uint32_t lane = 0; lane < access.wavefront_size; ++lane) {
+      if ((lane_mask & (uint64_t{1} << lane)) != 0) {
         event.addresses[lane] = addresses[lane];
+      }
+    }
     event.data_size_bytes = ffm_memory_data_size(access);
     event.resource_type = resource;
     const bool is_atomic = access.atomic_op != amdgpu::AtomicOp::NONE;
@@ -782,10 +1053,12 @@ struct PerfsimPlugin::Impl {
                            std::span<const uint64_t> addresses) {
     std::array<uint64_t, FFM_MAX_WAVE_SIZE> local_addresses{};
     for (uint32_t lane = 0; lane < access.wavefront_size; ++lane) {
-      if ((lane_mask & (uint64_t{1} << lane)) == 0)
+      if ((lane_mask & (uint64_t{1} << lane)) == 0) {
         continue;
+      }
       if (addresses[lane] < wave.lds_base) {
-        reject(access.dispatch_id, "LDS address precedes the workgroup allocation base");
+        reject_wave(&wave, access.dispatch_id,
+                    "LDS address precedes the workgroup allocation base");
         return false;
       }
       local_addresses[lane] = addresses[lane] - wave.lds_base;
@@ -794,43 +1067,63 @@ struct PerfsimPlugin::Impl {
     return true;
   }
 
-  void memory_access(const amdgpu::MemoryAccessObservation &access) {
+  void memory_access(const amdgpu::MemoryAccessObservation &access,
+                     PerfsimWavefrontState *wave_hint = nullptr) {
+    if (!wave_hint) {
+      if (intentionally_unselected(access.dispatch_id)) {
+        return;
+      }
+      if (intentionally_unobserved(access.dispatch_id, access.workgroup_id)) {
+        return;
+      }
+    }
     // Current FFM does not emit ON_MEMORY_ACCESS for scalar memory.
-    if (access.route == amdgpu::MemoryRoute::SCALAR)
+    if (access.route == amdgpu::MemoryRoute::SCALAR) {
       return;
+    }
     // FFM executes these LDS operations without recording a regular-memory
     // event. Preserve the instruction callback but suppress RocJITsu's routing
     // observation.
-    if (ffm_omits_memory_access(access.mnemonic))
-      return;
-
-    DispatchState *dispatch = active_dispatch(access.dispatch_id);
-    if (!dispatch) {
-      reject(access.dispatch_id, "memory callback arrived outside an active dispatch");
+    if (ffm_omits_memory_access(access.operation)) {
       return;
     }
 
-    PerfsimWavefrontState *wave = find_wave(access.compute_unit_id, access.wavefront_id);
+    PerfsimWavefrontState *wave =
+        wave_hint ? wave_hint : find_wave(access.compute_unit_id, access.wavefront_id);
+    DispatchState *dispatch = wave ? wave->dispatch_state : active_dispatch(access.dispatch_id);
+    if (!dispatch || !supported(*dispatch)) {
+      if (!dispatch) {
+        reject(access.dispatch_id, "memory callback arrived outside an active dispatch");
+      }
+      return;
+    }
     if (!wave ||
         wave->wave_info.workgroup_info.cluster_info.dispatch_info.dispatch_id !=
             access.dispatch_id ||
         wave->rocjitsu_workgroup_id != access.workgroup_id || wave->queue_id != access.queue_id ||
         wave->process_id != access.process_id || !wave->has_current_instruction ||
         wave->current_pc != access.pc) {
-      reject(access.dispatch_id, "memory callback could not be matched to its issuing wave");
+      reject_wave(wave, access.dispatch_id,
+                  "memory callback could not be matched to its issuing wave");
       return;
     }
-
+    if (access.decoded_space == amdgpu::DecodedMemorySpace::GDS) {
+      reject_wave(wave, access.dispatch_id, "FFM does not expose a GDS memory space");
+      return;
+    }
     if (access.decoded_space == amdgpu::DecodedMemorySpace::SCRATCH) {
-      reject(access.dispatch_id, "dedicated SCRATCH instruction addresses are not FFM-compatible");
+      reject_wave(wave, access.dispatch_id,
+                  "dedicated SCRATCH instruction addresses are not FFM-compatible");
       return;
     }
     if (access.route == amdgpu::MemoryRoute::UNKNOWN ||
         access.decoded_space == amdgpu::DecodedMemorySpace::UNKNOWN) {
-      reject(access.dispatch_id, "memory route or decoded address space is unknown");
+      reject_wave(wave, access.dispatch_id, "memory route or decoded address space is unknown");
       return;
     }
-    if (access.wavefront_size != 32 || access.addresses.size() != access.wavefront_size ||
+    if (access.wavefront_size != 32 ||
+        (access.image_sample_footprints.empty() &&
+         access.addresses.size() != access.wavefront_size) ||
         (!access.pre_routing_addresses.empty() &&
          access.pre_routing_addresses.size() != access.wavefront_size) ||
         (!access.secondary_addresses.empty() &&
@@ -839,7 +1132,8 @@ struct PerfsimPlugin::Impl {
          access.element_lane_masks.size() != access.elements_per_lane) ||
         access.element_size_bytes == 0 || access.elements_per_lane == 0 ||
         access.bytes_per_lane() > std::numeric_limits<uint32_t>::max()) {
-      reject(access.dispatch_id, "memory observation has malformed dimensions or addresses");
+      reject_wave(wave, access.dispatch_id,
+                  "memory observation has malformed dimensions or addresses");
       return;
     }
 
@@ -856,7 +1150,7 @@ struct PerfsimPlugin::Impl {
         (access.flat_local_lane_mask & access.scratch_lane_mask) != 0 ||
         (access.flat_dds_lane_mask & access.scratch_lane_mask) != 0 ||
         (access.flat_dds_lane_mask & access.flat_local_lane_mask) != 0) {
-      reject(access.dispatch_id, "memory observation has inconsistent lane masks");
+      reject_wave(wave, access.dispatch_id, "memory observation has inconsistent lane masks");
       return;
     }
     // FFM has no per-element validity field. Its native gfx1250 VBUFFER
@@ -867,38 +1161,62 @@ struct PerfsimPlugin::Impl {
     // preserve the direct-FFM callback contract.
     for (uint64_t element_mask : access.element_lane_masks) {
       if ((element_mask & ~access.valid_lane_mask) != 0) {
-        reject(access.dispatch_id, "memory observation has an invalid per-element lane mask");
+        reject_wave(wave, access.dispatch_id,
+                    "memory observation has an invalid per-element lane mask");
         return;
       }
     }
 
-    const uint64_t requests = access.request_lane_mask;
-    if (requests == 0)
+    if (!access.image_sample_footprints.empty()) {
+      if (access.route != amdgpu::MemoryRoute::GLOBAL ||
+          access.decoded_space != amdgpu::DecodedMemorySpace::GLOBAL || !access.is_load ||
+          !access.addresses.empty() || !access.secondary_addresses.empty()) {
+        reject_wave(wave, access.dispatch_id, "image sample has inconsistent routing");
+        return;
+      }
+      for (const auto &footprint : access.image_sample_footprints) {
+        if (footprint.addresses.size() != access.wavefront_size ||
+            (footprint.lane_mask & ~access.request_lane_mask) != 0) {
+          reject_wave(wave, access.dispatch_id, "image sample has an invalid footprint");
+          return;
+        }
+        if (footprint.lane_mask) {
+          record_memory(*wave, access, footprint.lane_mask, FFM_RESOURCE_GLOBAL,
+                        footprint.addresses);
+        }
+      }
       return;
+    }
+    const uint64_t requests = access.request_lane_mask;
+    if (requests == 0) {
+      return;
+    }
 
     switch (access.decoded_space) {
     case amdgpu::DecodedMemorySpace::LOCAL:
       if (access.route != amdgpu::MemoryRoute::LOCAL || access.normalized_to_local ||
           access.scratch_lane_mask != 0 || access.flat_local_lane_mask != 0 ||
           access.flat_dds_lane_mask != 0 || !access.pre_routing_addresses.empty()) {
-        reject(access.dispatch_id, "explicit LDS observation has inconsistent routing");
+        reject_wave(wave, access.dispatch_id, "explicit LDS observation has inconsistent routing");
         return;
       }
       {
         uint64_t callback_requests = requests;
-        if (access.mnemonic == "ds_load_tr16_b128") {
+        if (access.operation == amdgpu::Operation::DS_LOAD_TR16_B128) {
           callback_requests = access.architectural_exec_lane_mask;
           if ((callback_requests & ~requests) != 0) {
-            reject(access.dispatch_id,
-                   "DS TR16 architectural EXEC is not a subset of requesting lanes");
+            reject_wave(wave, access.dispatch_id,
+                        "DS TR16 architectural EXEC is not a subset of requesting lanes");
             return;
           }
         }
-        if (!record_local_memory(*wave, access, callback_requests, access.addresses))
+        if (!record_local_memory(*wave, access, callback_requests, access.addresses)) {
           return;
+        }
         if (!access.secondary_addresses.empty() &&
-            !record_local_memory(*wave, access, callback_requests, access.secondary_addresses))
+            !record_local_memory(*wave, access, callback_requests, access.secondary_addresses)) {
           return;
+        }
       }
       return;
 
@@ -907,7 +1225,8 @@ struct PerfsimPlugin::Impl {
           access.scratch_lane_mask != 0 || access.flat_local_lane_mask != 0 ||
           access.flat_dds_lane_mask != 0 || !access.pre_routing_addresses.empty() ||
           !access.secondary_addresses.empty()) {
-        reject(access.dispatch_id, "explicit global observation has inconsistent routing");
+        reject_wave(wave, access.dispatch_id,
+                    "explicit global observation has inconsistent routing");
         return;
       }
       record_memory(*wave, access, requests, FFM_RESOURCE_GLOBAL, access.addresses);
@@ -916,29 +1235,30 @@ struct PerfsimPlugin::Impl {
     case amdgpu::DecodedMemorySpace::FLAT:
       if (access.route != amdgpu::MemoryRoute::LOCAL &&
           access.route != amdgpu::MemoryRoute::GLOBAL) {
-        reject(access.dispatch_id, "FLAT observation has an unsupported route");
+        reject_wave(wave, access.dispatch_id, "FLAT observation has an unsupported route");
         return;
       }
       {
-        const uint32_t first_lane = static_cast<uint32_t>(std::countr_zero(requests));
         const uint64_t flat_shared_lane_mask =
             access.flat_local_lane_mask | access.flat_dds_lane_mask;
-        const bool first_lane_is_shared =
-            (flat_shared_lane_mask & (uint64_t{1} << first_lane)) != 0;
+        const bool all_lanes_are_shared = (requests & ~flat_shared_lane_mask) == 0;
+        const bool has_original_addresses =
+            access.pre_routing_addresses.size() == access.wavefront_size;
         if (access.route == amdgpu::MemoryRoute::LOCAL) {
-          if (!access.normalized_to_local || !first_lane_is_shared ||
-              access.pre_routing_addresses.size() != access.wavefront_size) {
-            reject(access.dispatch_id,
-                   "FLAT local route lacks consistent per-lane aperture metadata");
+          if (!access.normalized_to_local || !all_lanes_are_shared || !has_original_addresses) {
+            reject_wave(wave, access.dispatch_id,
+                        "FLAT local route lacks consistent per-lane aperture metadata");
             return;
           }
-        } else if (access.normalized_to_local || first_lane_is_shared ||
-                   !access.pre_routing_addresses.empty()) {
-          reject(access.dispatch_id, "FLAT global route has inconsistent aperture metadata");
+        } else if (access.normalized_to_local || all_lanes_are_shared ||
+                   has_original_addresses != (flat_shared_lane_mask != 0)) {
+          reject_wave(wave, access.dispatch_id,
+                      "FLAT global route has inconsistent aperture metadata");
           return;
         }
         if (!access.secondary_addresses.empty()) {
-          reject(access.dispatch_id, "FLAT observation unexpectedly has secondary addresses");
+          reject_wave(wave, access.dispatch_id,
+                      "FLAT observation unexpectedly has secondary addresses");
           return;
         }
 
@@ -946,14 +1266,15 @@ struct PerfsimPlugin::Impl {
             access.pre_routing_addresses.empty() ? access.addresses : access.pre_routing_addresses;
         const uint64_t dds_requests = requests & access.flat_dds_lane_mask;
         if (dds_requests != 0 && (!access.is_load || access.atomic_op != amdgpu::AtomicOp::NONE)) {
-          reject(access.dispatch_id, "FLAT DDS store or atomic is not FFM-compatible");
+          reject_wave(wave, access.dispatch_id, "FLAT DDS store or atomic is not FFM-compatible");
           return;
         }
         const uint64_t local_requests = requests & flat_shared_lane_mask;
         const uint64_t scratch_requests = requests & access.scratch_lane_mask;
         const uint64_t global_requests = requests & ~(local_requests | scratch_requests);
         if (access.atomic_op != amdgpu::AtomicOp::NONE && scratch_requests != 0) {
-          reject(access.dispatch_id, "FLAT atomic resolving to scratch is not FFM-compatible");
+          reject_wave(wave, access.dispatch_id,
+                      "FLAT atomic resolving to scratch is not FFM-compatible");
           return;
         }
 
@@ -964,63 +1285,84 @@ struct PerfsimPlugin::Impl {
         std::array<ResourceRecord, 3> records{};
         size_t record_count = 0;
         const auto add_record = [&](uint64_t lane_mask, FfmResourceType resource) {
-          if (lane_mask != 0)
+          if (lane_mask != 0) {
             records[record_count++] = {lane_mask, resource};
+          }
         };
         add_record(global_requests, FFM_RESOURCE_GLOBAL);
         add_record(scratch_requests, FFM_RESOURCE_SCRATCH);
         add_record(local_requests, FFM_RESOURCE_LDS);
-        std::ranges::sort(records.begin(), records.begin() + record_count,
-                          [](const ResourceRecord &lhs, const ResourceRecord &rhs) {
-                            return std::countr_zero(lhs.lane_mask) <
-                                   std::countr_zero(rhs.lane_mask);
-                          });
-        for (size_t i = 0; i < record_count; ++i)
+        const auto swap_if_out_of_order = [&](size_t lhs, size_t rhs) {
+          if (std::countr_zero(records[lhs].lane_mask) > std::countr_zero(records[rhs].lane_mask)) {
+            std::swap(records[lhs], records[rhs]);
+          }
+        };
+        if (record_count >= 2) {
+          swap_if_out_of_order(0, 1);
+        }
+        if (record_count == 3) {
+          swap_if_out_of_order(1, 2);
+          swap_if_out_of_order(0, 1);
+        }
+        for (size_t i = 0; i < record_count; ++i) {
           record_memory(*wave, access, records[i].lane_mask, records[i].resource,
                         callback_addresses);
+        }
       }
       return;
 
+    case amdgpu::DecodedMemorySpace::GDS:
     case amdgpu::DecodedMemorySpace::SCALAR:
     case amdgpu::DecodedMemorySpace::SCRATCH:
     case amdgpu::DecodedMemorySpace::UNKNOWN:
       break;
     }
-    reject(access.dispatch_id, "unsupported memory observation");
+    reject_wave(wave, access.dispatch_id, "unsupported memory observation");
   }
 
-  void tensor_dma_memory_access(const amdgpu::TensorDmaMemoryAccessObservation &access) {
-    DispatchState *dispatch = active_dispatch(access.dispatch_id);
-    if (!dispatch) {
-      reject(access.dispatch_id, "tensor-DMA callback arrived outside an active dispatch");
+  void tensor_dma_memory_access(const amdgpu::TensorDmaMemoryAccessObservation &access,
+                                PerfsimWavefrontState *wave_hint = nullptr) {
+    if (!wave_hint) {
+      if (intentionally_unselected(access.dispatch_id)) {
+        return;
+      }
+      if (intentionally_unobserved(access.dispatch_id, access.workgroup_id)) {
+        return;
+      }
+    }
+    PerfsimWavefrontState *wave =
+        wave_hint ? wave_hint : find_wave(access.compute_unit_id, access.wavefront_id);
+    DispatchState *dispatch = wave ? wave->dispatch_state : active_dispatch(access.dispatch_id);
+    if (!dispatch || !supported(*dispatch)) {
+      if (!dispatch) {
+        reject(access.dispatch_id, "tensor-DMA callback arrived outside an active dispatch");
+      }
       return;
     }
 
-    PerfsimWavefrontState *wave = find_wave(access.compute_unit_id, access.wavefront_id);
     if (!wave ||
         wave->wave_info.workgroup_info.cluster_info.dispatch_info.dispatch_id !=
             access.dispatch_id ||
         wave->rocjitsu_workgroup_id != access.workgroup_id || wave->queue_id != access.queue_id ||
         wave->process_id != access.process_id || !wave->has_current_instruction ||
         wave->current_pc != access.pc) {
-      reject(access.dispatch_id, "tensor-DMA callback could not be matched to its issuing wave");
+      reject_wave(wave, access.dispatch_id,
+                  "tensor-DMA callback could not be matched to its issuing wave");
       return;
     }
-
-    const bool is_load = access.mnemonic == "tensor_load_to_lds";
-    const bool is_store = access.mnemonic == "tensor_store_from_lds";
+    const bool is_load = access.operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS;
+    const bool is_store = access.operation == amdgpu::Operation::TENSOR_STORE_FROM_LDS;
     if ((!is_load && !is_store) || access.is_load != is_load || access.addresses.empty() ||
         !access.addresses.valid() || !std::has_single_bit(access.element_size_bytes) ||
         access.element_size_bytes > 8 || access.data_size > 3 ||
         access.element_size_bytes != (uint32_t{1} << access.data_size) || access.tile_dim0 == 0 ||
         access.tensor_dim0_stride < 0 || access.tensor_dim1_stride < 0 ||
         access.addresses.size() > std::numeric_limits<uint32_t>::max()) {
-      reject(access.dispatch_id, "tensor-DMA observation is malformed");
+      reject_wave(wave, access.dispatch_id, "tensor-DMA observation is malformed");
       return;
     }
     if (access.addresses.size() > std::numeric_limits<size_t>::max() / sizeof(uint64_t)) {
-      reject(access.dispatch_id,
-             std::format("staging budget of {} bytes exceeded", config.max_staged_bytes));
+      reject_wave(wave, access.dispatch_id, "tensor-DMA address payload is too large");
       return;
     }
     if (!can_stage_event(access.dispatch_id, access.addresses.size() * sizeof(uint64_t))) {
@@ -1034,7 +1376,7 @@ struct PerfsimPlugin::Impl {
     event.addresses = std::make_unique_for_overwrite<uint64_t[]>(event.num_addresses);
     if (!access.addresses.copy_to(
             std::span<uint64_t>(event.addresses.get(), event.num_addresses))) {
-      reject(access.dispatch_id, "tensor-DMA observation is malformed");
+      reject_wave(wave, access.dispatch_id, "tensor-DMA observation is malformed");
       return;
     }
     event.data_size_bytes = access.element_size_bytes;
@@ -1055,7 +1397,9 @@ struct PerfsimPlugin::Impl {
   FfmObserverPluginApiPrefix api{};
   uint32_t negotiated_api_version = 0;
   bool initialized = false;
-  bool shutdown_called = false;
+  // Failed startup candidates only release members; enable cleanup after validation.
+  bool shutdown_called = true;
+  bool dispatch_name_matched = false;
   std::unordered_map<uint32_t, DispatchState> dispatches;
   // Only supported in-flight dispatches block ordered replay. Rejected
   // dispatch state remains until its real end callback, but it retains no
@@ -1066,14 +1410,39 @@ struct PerfsimPlugin::Impl {
   size_t staged_bytes = 0;
 };
 
-PerfsimPlugin::PerfsimPlugin(const char *config_json)
-    : ExecutionPlugin("perfsim"), impl_(std::make_unique<Impl>(*this, config_json)) {}
+PerfsimPlugin::PerfsimPlugin() : ExecutionPlugin("perfsim") {}
 
-PerfsimPlugin::~PerfsimPlugin() { impl_->shutdown(); }
+util::Result PerfsimPlugin::initialize(const char *config_json,
+                                       util::DiagnosticEmitter diagnostic) {
+  if (impl_) {
+    return diagnostic.emit() << "Perfsim plugin is already configured";
+  }
+  auto impl = std::make_unique<Impl>(*this);
+  if (impl->initialize(config_json, diagnostic).failed()) {
+    return util::Result::failure();
+  }
+  impl_ = std::move(impl);
+  return util::Result::success();
+}
 
-void PerfsimPlugin::onInit() { impl_->init(); }
+PerfsimPlugin::~PerfsimPlugin() = default;
 
-void PerfsimPlugin::onShutdown() { impl_->shutdown(); }
+void PerfsimPlugin::onInit() {
+  assert(impl_ && "initialize() must succeed before onInit()");
+  impl_->init();
+}
+
+void PerfsimPlugin::onShutdown() {
+  if (impl_) {
+    impl_->shutdown();
+  }
+}
+
+bool PerfsimPlugin::requires_serial_hot_hooks() const { return true; }
+
+bool PerfsimPlugin::observes_hot_hooks_for_wavefront(const amdgpu::Wavefront *wf) const {
+  return wf != nullptr && wf->has_plugin_state(slot_index());
+}
 
 void PerfsimPlugin::onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) {
   auto [iter, inserted] = impl_->dispatches.try_emplace(info.dispatch_id);
@@ -1086,22 +1455,31 @@ void PerfsimPlugin::onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &in
   state.dispatch_name = info.kernelNameOrUnknown();
   state.metadata.dispatch_name = state.dispatch_name.c_str();
   state.metadata_seen = true;
-  if (const auto reason = validate_dispatch(info))
+  state.selected =
+      !impl_->config.dispatch_name || state.dispatch_name == *impl_->config.dispatch_name;
+  if (!state.selected) {
+    return;
+  }
+  impl_->dispatch_name_matched = true;
+  if (const auto reason = validate_dispatch(info)) {
     impl_->reject(info.dispatch_id, *reason);
+  }
 }
 
 void PerfsimPlugin::onAmdgpuDispatchExecutionBegin(uint32_t dispatch_id) {
   DispatchState &state = impl_->dispatches[dispatch_id];
-  if (!state.metadata_seen)
+  if (!state.metadata_seen) {
     impl_->reject(dispatch_id, "dispatch began without metadata");
+  }
   if (state.begun && !state.ended) {
     impl_->reject(dispatch_id, "dispatch began more than once");
     return;
   }
   state.begun = true;
   state.ended = false;
-  if (!state.supported)
+  if (!state.selected || !Impl::supported(state)) {
     return;
+  }
   impl_->replay_blockers.insert(dispatch_id);
   impl_->record_event({dispatch_id, BeginEvent{state.metadata}});
 }
@@ -1117,16 +1495,57 @@ void PerfsimPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
     impl_->reject(dispatch_id, "dispatch ended more than once");
     return;
   }
-  if (state.live_waves != 0)
+  if (state.selected && state.live_waves != 0) {
     impl_->reject(dispatch_id, "dispatch ended with live wavefronts");
+  }
   state.ended = true;
   impl_->replay_blockers.erase(dispatch_id);
-  if (state.supported)
+  if (state.selected && Impl::supported(state)) {
     impl_->record_event({dispatch_id, EndEvent{state.metadata}});
+  }
   impl_->drain_epoch(/*shutdown=*/false);
 }
 
 void PerfsimPlugin::onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) {
+  const uint32_t compute_unit_id = static_cast<uint32_t>(wf.cu().id());
+  const uint64_t physical_key = physical_wave_key(compute_unit_id, wf.wf_id());
+
+  // Wavefront slots are reused and plugin state deliberately survives the
+  // generic Wavefront::reset(). If an incarnation missed both terminal hooks,
+  // retire it while its state still owns the raw pointer in physical_waves.
+  if (wf.has_plugin_state(slot_index())) {
+    auto *previous = static_cast<PerfsimWavefrontState *>(wf.plugin_state(slot_index()));
+    const uint32_t previous_dispatch = static_cast<uint32_t>(
+        previous->wave_info.workgroup_info.cluster_info.dispatch_info.dispatch_id);
+    const auto existing = impl_->physical_waves.find(physical_key);
+    if (existing != impl_->physical_waves.end() && existing->second != previous) {
+      impl_->physical_waves.erase(existing);
+      wf.clear_plugin_state(slot_index());
+      impl_->reject(wf.dispatch_id(), "physical wavefront slot retained mismatched state");
+      return;
+    }
+    if (existing != impl_->physical_waves.end()) {
+      impl_->physical_waves.erase(existing);
+    }
+    if (const auto dispatch = impl_->dispatches.find(previous_dispatch);
+        dispatch != impl_->dispatches.end()) {
+      if (dispatch->second.live_waves != 0) {
+        --dispatch->second.live_waves;
+      }
+      impl_->reject(previous_dispatch, "wavefront slot was reset without a terminal callback");
+    }
+    wf.clear_plugin_state(slot_index());
+  } else if (const auto existing = impl_->physical_waves.find(physical_key);
+             existing != impl_->physical_waves.end()) {
+    // Never dereference a map entry after its owning Wavefront state has gone.
+    impl_->physical_waves.erase(existing);
+    impl_->reject(wf.dispatch_id(), "physical wavefront slot retained orphaned state");
+    return;
+  }
+
+  if (impl_->intentionally_unselected(wf.dispatch_id())) {
+    return;
+  }
   DispatchState *dispatch = impl_->active_dispatch(wf.dispatch_id());
   if (!dispatch) {
     impl_->reject(wf.dispatch_id(), "wavefront dispatched outside an active dispatch");
@@ -1137,20 +1556,12 @@ void PerfsimPlugin::onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) {
     return;
   }
 
-  const uint32_t compute_unit_id = static_cast<uint32_t>(wf.cu().id());
-  const uint64_t physical_key = physical_wave_key(compute_unit_id, wf.wf_id());
-  if (const auto existing = impl_->physical_waves.find(physical_key);
-      existing != impl_->physical_waves.end()) {
-    const uint32_t old_dispatch = static_cast<uint32_t>(
-        existing->second->wave_info.workgroup_info.cluster_info.dispatch_info.dispatch_id);
-    impl_->reject(old_dispatch, "physical wavefront slot was reused before halt");
-    impl_->reject(wf.dispatch_id(), "physical wavefront slot was reused before halt");
-    impl_->physical_waves.erase(existing);
+  auto state = std::make_unique<PerfsimWavefrontState>();
+  state->dispatch_state = dispatch;
+  state->wave_info = make_wave_info(wf.dispatch_id(), wf.wg_coord(), wf.wave_in_group());
+  if (!impl_->observe_workgroup(*dispatch, wf.wg_id())) {
     return;
   }
-
-  auto state = std::make_unique<PerfsimWavefrontState>();
-  state->wave_info = make_wave_info(wf.dispatch_id(), wf.wg_coord(), wf.wave_in_group());
   state->compute_unit_id = compute_unit_id;
   state->physical_wavefront_id = wf.wf_id();
   state->rocjitsu_workgroup_id = wf.wg_id();
@@ -1165,28 +1576,58 @@ void PerfsimPlugin::onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) {
 }
 
 void PerfsimPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
+  retire_wavefront(wf, /*cancelled=*/false);
+}
+
+void PerfsimPlugin::onAmdgpuWavefrontCancelled(amdgpu::Wavefront &wf) {
+  retire_wavefront(wf, /*cancelled=*/true);
+}
+
+void PerfsimPlugin::retire_wavefront(amdgpu::Wavefront &wf, bool cancelled) {
+  if (impl_->intentionally_unselected(wf.dispatch_id())) {
+    return;
+  }
+  if (impl_->intentionally_unobserved(wf.dispatch_id(), wf.wg_id())) {
+    return;
+  }
   const uint32_t compute_unit_id = static_cast<uint32_t>(wf.cu().id());
   const uint64_t physical_key = physical_wave_key(compute_unit_id, wf.wf_id());
   const auto wave_iter = impl_->physical_waves.find(physical_key);
   if (wave_iter == impl_->physical_waves.end()) {
-    impl_->reject(wf.dispatch_id(), "halted wavefront has no Perfsim identity");
+    impl_->reject(wf.dispatch_id(), cancelled ? "cancelled wavefront has no Perfsim identity"
+                                              : "halted wavefront has no Perfsim identity");
     return;
   }
 
   PerfsimWavefrontState &wave = *wave_iter->second;
   const uint32_t dispatch_id =
       static_cast<uint32_t>(wave.wave_info.workgroup_info.cluster_info.dispatch_info.dispatch_id);
+  bool retired_ended_dispatch = false;
   auto dispatch_iter = impl_->dispatches.find(dispatch_id);
   if (dispatch_iter != impl_->dispatches.end()) {
     DispatchState &dispatch = dispatch_iter->second;
-    if (wf.instruction_execution_failed())
-      impl_->reject(dispatch_id, "wavefront halted after an instruction execution failure");
-    if (!wave.saw_instruction || !wave.last_instruction_terminates)
+    if (wf.instruction_execution_failed()) {
+      impl_->reject(dispatch_id, cancelled
+                                     ? "wavefront cancelled after an instruction failure"
+                                     : "wavefront halted after an instruction execution failure");
+    }
+    // A committed setup rollback has no recorded instructions to discard.
+    // Retire its physical identity so a retry can observe the same logical wave.
+    if (cancelled && wave.saw_instruction) {
+      impl_->reject(dispatch_id, "wavefront cancelled before dispatch completion");
+    } else if (!cancelled && (!wave.saw_instruction || !wave.last_instruction_terminates)) {
       impl_->reject(dispatch_id, "wavefront halted without a terminating instruction");
-    if (dispatch.live_waves != 0)
+    }
+    if (dispatch.live_waves != 0) {
       --dispatch.live_waves;
+    }
+    retired_ended_dispatch = dispatch.ended && dispatch.live_waves == 0;
   }
   impl_->physical_waves.erase(wave_iter);
+  wf.clear_plugin_state(slot_index());
+  if (retired_ended_dispatch) {
+    impl_->drain_epoch(/*shutdown=*/false);
+  }
 }
 
 void PerfsimPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
@@ -1202,33 +1643,44 @@ void PerfsimPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruct
 
 void PerfsimPlugin::record_instruction(uint64_t pc, const Instruction &inst, amdgpu::Wavefront &wf,
                                        std::span<const uint32_t> fetch_window) {
-  const auto dispatch_iter = impl_->dispatches.find(wf.dispatch_id());
-  if (dispatch_iter != impl_->dispatches.end() && !dispatch_iter->second.supported)
+  PerfsimWavefrontState *wave =
+      wf.has_plugin_state(slot_index())
+          ? static_cast<PerfsimWavefrontState *>(wf.plugin_state(slot_index()))
+          : nullptr;
+  if (!wave) {
+    const auto dispatch_iter = impl_->dispatches.find(wf.dispatch_id());
+    if (dispatch_iter != impl_->dispatches.end() &&
+        (!dispatch_iter->second.selected || !Impl::supported(dispatch_iter->second))) {
+      return;
+    }
+    if (impl_->intentionally_unobserved(wf.dispatch_id(), wf.wg_id())) {
+      return;
+    }
+    const uint32_t compute_unit_id = static_cast<uint32_t>(wf.cu().id());
+    wave = impl_->find_wave(compute_unit_id, wf.wf_id());
+  }
+  if (wave && wave->dispatch_state && !Impl::supported(*wave->dispatch_state)) {
     return;
-
-  const uint32_t compute_unit_id = static_cast<uint32_t>(wf.cu().id());
-  PerfsimWavefrontState *wave = impl_->find_wave(compute_unit_id, wf.wf_id());
+  }
   if (!wave ||
       wave->wave_info.workgroup_info.cluster_info.dispatch_info.dispatch_id != wf.dispatch_id() ||
       wave->rocjitsu_workgroup_id != wf.wg_id()) {
-    impl_->reject(wf.dispatch_id(), "instruction callback could not be matched to its wavefront");
+    impl_->reject_wave(wave, wf.dispatch_id(),
+                       "instruction callback could not be matched to its wavefront");
     return;
   }
-
+  // The FFM event holds four DWORDs. A five-DWORD GFX10 NSA instruction
+  // exceeds that event format even though the CU hook supplies the full window.
   const int encoding_bytes = inst.size();
   if (encoding_bytes <= 0 || encoding_bytes % 4 != 0 || encoding_bytes > 16 ||
       !inst.raw_encoding()) {
-    impl_->reject(wf.dispatch_id(),
-                  std::format("instruction encoding is not representable by FFM v{}",
-                              impl_->negotiated_api_version));
-    return;
-  }
-  if (inst.mnemonic().starts_with("scratch_")) {
-    impl_->reject(wf.dispatch_id(), "dedicated SCRATCH instructions are not FFM-compatible");
+    impl_->reject_wave(wave, wf.dispatch_id(),
+                       std::format("instruction encoding is not representable by FFM v{}",
+                                   impl_->negotiated_api_version));
     return;
   }
   if (!fetch_window.empty() && fetch_window.size() != 4) {
-    impl_->reject(wf.dispatch_id(), "instruction fetch window is not four dwords");
+    impl_->reject_wave(wave, wf.dispatch_id(), "instruction fetch window is not four dwords");
     return;
   }
 
@@ -1238,12 +1690,20 @@ void PerfsimPlugin::record_instruction(uint64_t pc, const Instruction &inst, amd
   const uint32_t encoding_dwords = static_cast<uint32_t>(encoding_bytes / 4);
   std::array<uint32_t, 4> instruction_encoding{};
   std::ranges::copy_n(inst.raw_encoding(), encoding_dwords, instruction_encoding.begin());
-  if (fetch_window.empty())
+  const StaticInstructionInfo &static_info =
+      classify_instruction(pc, inst, instruction_encoding, encoding_dwords);
+  if (static_info.scratch_incompatible) {
+    impl_->reject_wave(wave, wf.dispatch_id(),
+                       "dedicated SCRATCH instructions are not FFM-compatible");
+    return;
+  }
+  if (fetch_window.empty()) {
     event.raw_isa = instruction_encoding;
-  else
+  } else {
     std::ranges::copy(fetch_window, event.raw_isa.begin());
-  event.counters = instruction_counters(inst);
-  event.wait = wait_info(inst);
+  }
+  event.counters = static_info.counters;
+  event.wait = static_info.wait;
 
   // FFM decrements its per-wave ordinal when a wait yields and reissues at the
   // same PC. RocJITsu's hook has no source ordinal, but a consecutive callback
@@ -1265,7 +1725,7 @@ void PerfsimPlugin::record_instruction(uint64_t pc, const Instruction &inst, amd
   wave->current_wait = event.wait;
   wave->has_current_instruction = true;
   wave->saw_instruction = true;
-  wave->last_instruction_terminates = (inst.flags() & PROGRAM_TERMINATOR) != 0;
+  wave->last_instruction_terminates = static_info.terminates;
   impl_->record_event({wf.dispatch_id(), std::move(event)});
 }
 
@@ -1273,9 +1733,25 @@ void PerfsimPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObserva
   impl_->memory_access(access);
 }
 
+void PerfsimPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
+                                               const amdgpu::Wavefront &wf) {
+  auto *state = wf.has_plugin_state(slot_index())
+                    ? static_cast<PerfsimWavefrontState *>(wf.plugin_state(slot_index()))
+                    : nullptr;
+  impl_->memory_access(access, state);
+}
+
 void PerfsimPlugin::onAmdgpuTensorDmaMemoryAccess(
     const amdgpu::TensorDmaMemoryAccessObservation &access) {
   impl_->tensor_dma_memory_access(access);
+}
+
+void PerfsimPlugin::onAmdgpuTensorDmaMemoryAccess(
+    const amdgpu::TensorDmaMemoryAccessObservation &access, const amdgpu::Wavefront &wf) {
+  auto *state = wf.has_plugin_state(slot_index())
+                    ? static_cast<PerfsimWavefrontState *>(wf.plugin_state(slot_index()))
+                    : nullptr;
+  impl_->tensor_dma_memory_access(access, state);
 }
 
 } // namespace rocjitsu::plugins::perfsim
