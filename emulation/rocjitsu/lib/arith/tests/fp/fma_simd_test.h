@@ -11,6 +11,7 @@
 #include "common/registers.h"
 #include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <gtest/gtest.h>
 #include <random>
@@ -114,7 +115,7 @@ void check_fma_simd(Call call, const std::vector<uint64_t> &instruction_flag_cas
               call(semantics | fp, exec_mask, instruction_flags, expected.v + aliasing_offset,
                    expected.v, expected.v + 2, expected.v + 4, &expected_status);
           for (uint64_t cpu : cpus) {
-            if (cpu == RJ_ARITH_CPU_BASELINE) {
+            if (cpu == RJ_CPU_BASELINE) {
               continue;
             }
             SCOPED_TRACE(::testing::Message() << sample << '/' << instruction_flags << '/' << fp

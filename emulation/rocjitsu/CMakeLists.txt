@@ -408,6 +408,7 @@ endif()
 
 # rj-arith selects its own baseline and runtime-dispatched SIMD implementations.
 # Configure it before rj_host_cpu so neither library nor tests inherit its -march policy.
+add_subdirectory(lib/cpu)
 add_subdirectory(lib/arith)
 
 # Apply the host CPU policy to rocjitsu targets, after configuring dependencies.

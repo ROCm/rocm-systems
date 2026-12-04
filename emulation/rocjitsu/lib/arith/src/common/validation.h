@@ -9,6 +9,7 @@
 #include "common/bits.h"
 #include "common/exec_mask.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 #include <type_traits>
@@ -50,7 +51,7 @@ inline uint64_t resolve_compatibility(uint64_t flags, uint64_t semantics) {
 
 // Test the caller-selected CPU level, ignoring semantics and fine-grained feature bits.
 inline bool cpu_level_at_least(uint64_t flags, uint64_t level) {
-  return (flags & RJ_ARITH_CPU_MASK) >= level;
+  return (flags & RJ_CPU_LEVEL_MASK) >= level;
 }
 
 // These queries operate on resolved semantics; validation rejects reserved values.
@@ -104,10 +105,9 @@ inline int validate(uint64_t flags, uint64_t unsupported_instruction_flags,
                     uint64_t supported_fp_flags = 0) {
   // Only advertised guest FP controls are accepted; compatibility must already be resolved by
   // the entry point.
-  constexpr uint64_t known = RJ_ARITH_CPU_MASK | RJ_ARITH_SEMANTICS_MASK | RJ_ARITH_FP16_OVFL;
-  if ((flags & ~(known | supported_fp_flags)) ||
-      (flags & RJ_ARITH_CPU_MASK) > RJ_ARITH_CPU_X86_64_ZEN4 || unsupported_instruction_flags ||
-      validate_semantics(flags)) {
+  constexpr uint64_t known = RJ_CPU_LEVEL_MASK | RJ_ARITH_SEMANTICS_MASK | RJ_ARITH_FP16_OVFL;
+  if ((flags & ~(known | supported_fp_flags)) || (flags & RJ_CPU_LEVEL_MASK) > RJ_CPU_X86_64_ZEN4 ||
+      unsupported_instruction_flags || validate_semantics(flags)) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   return RJ_ARITH_SUCCESS;
