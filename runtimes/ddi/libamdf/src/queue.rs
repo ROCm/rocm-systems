@@ -6,9 +6,10 @@
 mod scratch;
 mod selection;
 use scratch::scratch_descriptor;
-pub(crate) use scratch::{query_scratch, resume_scratch, trim_scratch};
+pub(crate) use scratch::{query_scratch, resume_scratch, scratch_feature, trim_scratch};
 pub(crate) use selection::{aql_capabilities, execution_resources};
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -30,8 +31,9 @@ use rocddi::memory::storage::RetainOnDrop;
 const LOST_BIT: u64 = 1 << 63;
 const DEFAULT_RING_BYTES: u64 = 64 * 1024;
 
-/// The native owner retains its scratch even after an uncertain teardown.
-type ProviderQueue = queue::RetainedQueue<Option<memory::QueueScratchBorrow>>;
+/// Only caller-serialized scratch operations touch this cell. The native
+/// owner retains its contents even after an uncertain teardown.
+type ProviderQueue = queue::RetainedQueue<Cell<Option<memory::QueueScratchBorrow>>>;
 
 /// Native queue implementation or deterministic unit-test fixture.
 #[allow(
@@ -121,6 +123,8 @@ impl NativeQueue {
 struct Queue {
     /// Native transport whose teardown follows public producer retirement.
     native: NativeQueue,
+    /// Queue-owned coherent CP word and immutable service geometry, if enabled.
+    scratch_service: Option<scratch::Service>,
     /// Policy retained for frontend mapping records.
     host_allocator: Allocator,
     /// Borrowed activated device kept alive by registration.
@@ -600,9 +604,18 @@ pub(crate) unsafe extern "C" fn create(
         let epoch = device.current_reset_epoch();
         let endpoint = device.native.endpoint();
         let family = session::family(endpoint, create_info.queue_family_ordinal)?;
-        if extensions.scratch_service.is_some() {
-            return Err(UNSUPPORTED);
-        }
+        let service = if let Some(input) = extensions.scratch_service {
+            if family.command_type != AMDF_QUEUE_COMMAND_TYPE_GPU_AQL
+                || family.format_features & AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE == 0
+            {
+                return Err(UNSUPPORTED);
+            }
+            let geometry = scratch::Geometry::for_gpu(endpoint.gpu().ok_or(UNSUPPORTED)?)?;
+            let event = crate::gpu_event::queue_mailbox(input.event, pointer.cast(), epoch)?;
+            Some((geometry, event))
+        } else {
+            None
+        };
         let (scratch, scratch_memory) = scratch_descriptor(&create_info, &family, pointer.cast())?;
         let desc = descriptor(&create_info, &family, scratch)?;
         let placement = if create_info.placement == AMDF_QUEUE_PLACEMENT_DEFAULT {
@@ -641,12 +654,30 @@ pub(crate) unsafe extern "C" fn create(
         // SAFETY: The optional scratch address was resolved from an accessible
         // public memory owner, and scratch_borrow retains it through teardown.
         // The frontend enforces the selected producer protocol at its ABI.
-        let mut native_queue = match gpu.create_queue_with_dependencies(desc, scratch_borrow) {
-            Ok(created) => created,
-            Err(error) => {
-                unregister(&device.queues);
-                return Err(device.native_error_status(&error));
+        let mut native_queue =
+            match gpu.create_queue_with_dependencies(desc, Cell::new(scratch_borrow)) {
+                Ok(created) => created,
+                Err(error) => {
+                    unregister(&device.queues);
+                    return Err(device.native_error_status(&error));
+                }
+            };
+        let scratch_service = if let Some((geometry, event)) = service {
+            match native_queue.enable_scratch_service(event) {
+                Ok(notification) => Some(scratch::Service {
+                    geometry,
+                    notification,
+                }),
+                Err(error) => {
+                    return Err(rollback_creation(
+                        native_queue,
+                        device,
+                        device.native_error_status(&error),
+                    ));
+                }
             }
+        } else {
+            None
         };
         if let Some(mask) = mask {
             if let Err(error) = native_queue.set_cu_mask(mask.as_slice()) {
@@ -729,6 +760,7 @@ pub(crate) unsafe extern "C" fn create(
         };
         let owner = slot.write(Queue {
             native: NativeQueue::Provider(native_queue),
+            scratch_service,
             host_allocator: instance.host_allocator,
             device: pointer.cast(),
             device_queues: &raw const device.queues,
