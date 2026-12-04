@@ -41,7 +41,12 @@ passes:
    it; look up every new helper in the Helper Index.
 4. **Test walk** — for every new or changed test, check TS1–TS8, EV4 and CX1,
    and CL4 for a test of a lock or of threads.
-5. **Falsify** — before a line goes under `Checked clean`, and for each claim
+5. **Prose walk** — for every comment, docstring, test name, header doc block,
+   CHANGELOG entry, PR-body bullet and commit message the PR adds or changes,
+   check DC1–DC3 and PR1 line by line: the names it uses (each status in full,
+   the public API and every binding it reaches, the platform or backend), its
+   length, one claim per bullet, and the code line behind each claim.
+6. **Falsify** — before a line goes under `Checked clean`, and for each claim
    in the PR text, commit messages and replies, run A5.
 
 Show the walk before the findings: a `Walk notes` block with one line per
@@ -69,6 +74,9 @@ changed function and test, listing only what applies:
   and whether it is restored
 - for tests: each assertion that cannot fail, such as an unsigned `>= 0` or an
   expected value the code under test computed (TS2)
+- for prose: each changed comment, doc block, test name, CHANGELOG entry,
+  PR-body bullet and commit message, the names it uses, and the code line that
+  backs it
 - the A2–A4 ledgers: each piece of state kept between calls, with the inputs
   its key leaves out; each new outside read, with the environments that change
   its result and the status each one reaches; how often one public call runs
@@ -81,7 +89,7 @@ file, and end with one line:
 the counter-case A5 tried>`.
 
 **Pre-flight** — a user invokes you directly on a branch or PR. Gather the
-inputs yourself, run the same five passes, and return the **Pre-flight
+inputs yourself, run the same six passes, and return the **Pre-flight
 Report**.
 
 ```bash
@@ -207,11 +215,11 @@ Scan the diff for these signals first; each one makes its items mandatory.
 | Globals, static objects, caches, mutexes or threads in or near the change | CL1–CL4 |
 | Changes who owns or frees objects held in a global or static container | CL1, CL2 |
 | `amdsmi.h`, public enums or structs | AP1, AP2, AP5–AP7, DC2, ST4, PR4 |
-| `CHANGELOG.md`, comments or docs | DC1, DC3, DC4 |
+| `CHANGELOG.md`, comments, docstrings or docs | Prose walk; DC1–DC4 |
 | Files outside `projects/amdsmi`, or generated files | BR3 |
 | Python tests or CLI code | AP4, CX8, TS5, TS6, PY1–PY4 |
 | A bug fix | BR5 |
-| Every PR | PR1–PR3, BR4; TS1 when library, CLI or Python code changes |
+| Every PR | PR1–PR3, BR4, the prose walk over the PR body and commit messages; TS1 when library, CLI or Python code changes |
 | A re-review (the PR already has review comments) | PR1: each earlier comment, part by part; A1 |
 | Commits by anyone after the newest review, or a pre-flight after earlier reviews | A1 |
 | A cache, memo, static, once-flag, or any value kept between calls | A2, CL1 |
@@ -371,16 +379,24 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   only at an internal stage. Assert the specific status or exit code, not
   zero/non-zero; a check that only prints cannot fail. A test hook that pins a
   branch (a fake root path that also forces one mode) leaves the other branch
-  to hardware-only tests: name the seam that reaches it, or ask for one.
+  to hardware-only tests: name the seam that reaches it, or ask for one. A
+  failure test pins a guard only if its input reaches it: trace each one's
+  path, since an input that stops at an earlier check (a null pointer) never
+  reaches a later guard. (#12901: the only failing call passed a null pointer,
+  so the early return after a failed read had no test.)
 - **TS2 Assertions that can fail** — An expected value computed by the code
   under test, a check that is always true (an unsigned `>= 0`, a helper that
   calls the function it checks), or an `ASSERT_*` inside a `void` lambda (it
   returns from the lambda, not the test) proves nothing. Derive expected values
-  independently (a fixture, the spec, a literal). A stress, churn or retry test
+  independently (a fixture, the spec, a literal). A stub or fixture that leaves
+  fields at zero, or gives two fields one value, cannot catch one field read for
+  another: give every field a value no other field has, and assert every field.
+  (#12901: a stub that set three ranges left the limits, the curve and the count
+  at 0, so reading one limit for another passed.) A stress, churn or retry test
   asserts that what it provokes happened at least once (a churned process was
   listed, the retry path ran): without that positive control it passes when
-  nothing was exercised. Likewise a test that builds a condition (two threads
-  at once, a seccomp filter, a file the caller may not read) checks that the
+  nothing was exercised. Likewise a test that builds a condition (two threads at
+  once, a seccomp filter, a file the caller may not read) checks that the
   condition held, not only the outcome it expects from it.
 - **TS3 Edges and negatives** — For a text parser, cover each line type the
   producer emits (header, levels, the sleep `S:` line, the current marker):
@@ -403,8 +419,12 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   `GTEST_SKIP()` or `skipTest()` with the reason, gated on a capability (APU:
   `asic_info.flags & AMDGPU_IDS_FLAGS_FUSION`), never on a status any ASIC can
   return. A skip that fires on every CI run means the test never runs: check
-  the CI log for `SKIPPED`. Destructive tests (driver reload, reset) are opt-in
-  via an environment variable; document what the runner needs.
+  the CI log for `SKIPPED`. For a test gated on a version or platform, name the
+  CI job and leg that runs it unskipped: the Python version legs run only the
+  files `run_amdsmi_python_versions_test.py` lists, never `tests/python/unit/`
+  (#12901: 3.14-only DIMM layout tests sat in `unit/`, so no CI leg ran them).
+  Destructive tests (driver reload, reset) are opt-in via an environment
+  variable; document what the runner needs.
 - **TS6 Ask the tool, restore the state** — Derive expectations from what
   amd-smi reports for that GPU (`amd-smi static --profile`, `amd-smi metric
   --fan`), not from enum lists; skip set/reset where it reports N/A. Restore
@@ -433,6 +453,8 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
 - **AP2 Out-parameter contract** — Document array capacity and count, the
   sentinel for unused entries, and pointer lifetime (e.g. valid until the next
   call). Populate every declared field, or document it as N/A for that version.
+  Say what each out-parameter holds after a failed call: left unchanged,
+  zeroed or partly written.
 - **AP3 Validate in the library** — A public `amdsmi_*` entry calls
   `AMDSMI_CHECK_INIT()` like its siblings, rejects a null required pointer or
   an out-of-range argument with `AMDSMI_STATUS_INVAL` before any support probe,
@@ -574,10 +596,11 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   including any signature or behavior change, in user-facing terms: a short
   bold summary plus one bullet on what changed for users and why it matters,
   without internal mechanics (signal/abort details, enum constants, file
-  internals). Changes users can't observe (tests, CI, sanitizer-only fixes)
-  get no entry. Entries go under the newest unreleased version; after each
-  develop merge, check that a release cut has not left them in a released
-  section.
+  internals). It names the public API or command users call, as neighboring
+  entries do, and every binding the change reaches (C, Python, Rust, Go).
+  Changes users can't observe (tests, CI, sanitizer-only fixes) get no entry.
+  Entries go under the newest unreleased version; after each develop merge,
+  check that a release cut has not left them in a released section.
 - **DC2 Header precision** — `amdsmi.h` states units, sign convention, required
   permissions, every returned status, ASIC/platform scope and cardinality
   ("exactly one" vs "at most one"), consistently across the header, in its
@@ -588,7 +611,11 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
 - **DC3 No contradictions, no stale examples** — A comment must not contradict
   itself or the code. After a change, re-grep every example the comments cite.
   Logic duplicated across layers (C++ and Python) says "keep in sync with ..."
-  on both sides.
+  on both sides. Comments and docstrings are one or two lines of why
+  (`.claude/rules/output-conventions.md`). Prose names each status in full
+  (`AMDSMI_STATUS_INVAL`, not `INVAL`, which is no enum name) and the platform
+  or backend a rule depends on ("the WSL backend", not "depending on the
+  platform").
 - **DC4 Runnable examples, matching messages** — Doc examples run as written
   (every name defined, no state leaking between snippets), call only public
   APIs, follow the existing example pattern (initialize, get handles, clean up
@@ -611,7 +638,11 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   The body becomes the squash commit message: it says what the head does and
   how the head was tested, in terms that stay true after the merge. Review
   history, per-commit runs, SHAs of local or replaced commits and comparisons
-  with earlier builds of the PR go in a PR comment.
+  with earlier builds of the PR go in a PR comment. Each Test Plan and Test
+  Result bullet makes one claim (the house rule: one bullet per item) and
+  names statuses in full (DC3). Commit messages that a later commit
+  contradicts matter only when the PR is not squash-merged: check them, and
+  say which.
 - **PR2 Out of scope, on record** — Problems found along the way become a
   follow-up PR or ticket linked in the thread: not silent scope creep, not
   silently dropped.
