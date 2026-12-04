@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "lib/rocprofiler-sdk/buffer.hpp"
+#include "lib/rocprofiler-sdk/hsa/queue_interposition.hpp"
 
 #include "lib/common/container/stable_vector.hpp"
 #include "lib/common/static_object.hpp"
@@ -330,6 +331,7 @@ rocprofiler_flush_buffer(rocprofiler_buffer_id_t buffer_id)
     if(status != ROCPROFILER_STATUS_SUCCESS) return status;
 #endif
 
+    rocprofiler::hsa::queue_interposition::flush_ready_dispatches();
     return rocprofiler::buffer::flush(buffer_id, true);
 }
 
