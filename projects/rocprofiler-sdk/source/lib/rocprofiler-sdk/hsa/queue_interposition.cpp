@@ -637,8 +637,6 @@ should_bypass_inline_intercept()
             // queue_controller_fini and to 1 only after it returns. That keeps a producer
             // arriving mid-teardown off the instrumented path while the pool is being destroyed.
             registration::get_fini_status() != 0 ||
-            // TODO: debug and enable queue interposition for attachment
-            registration::supports_attachment() ||
             s_consumer_transition_in_progress.load(std::memory_order_acquire) ||
             !has_active_queue_interposition_consumers() ||
             // Last, and the order matters: this is the only term that names a static_object whose
