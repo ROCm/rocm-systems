@@ -71,7 +71,7 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
       return RJ_ARITH_SUCCESS;
     }
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   // Exact gfx942 modes clamp each K-step above; gfx942 approximate arithmetic

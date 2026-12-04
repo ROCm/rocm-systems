@@ -11,12 +11,12 @@ namespace rocjitsu::amdgpu {
 namespace {
 
 static_assert((uint64_t(ArithmeticSemantics::Loose) << 16) == RJ_ARITH_SEMANTICS_LOOSE);
-static_assert((uint64_t(ArithmeticSemantics::BitExactEmpiricalAllowLoose) << 16) ==
-              RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE);
-static_assert((uint64_t(ArithmeticSemantics::BitExactEmpiricalNoFpStatus) << 16) ==
-              RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-static_assert((uint64_t(ArithmeticSemantics::BitExactEmpirical) << 16) ==
-              RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+static_assert((uint64_t(ArithmeticSemantics::BitExactBestEffort) << 16) ==
+              RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
+static_assert((uint64_t(ArithmeticSemantics::BitExactStrict) << 16) ==
+              RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+static_assert((uint64_t(ArithmeticSemantics::BitExactStrictWithFpStatus) << 16) ==
+              RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
 
 static_assert((uint64_t(ArithmeticSemantics::Compatibility) << 16) ==
               RJ_ARITH_SEMANTICS_COMPATIBILITY);
@@ -31,9 +31,10 @@ uint64_t detected_cpu_flags() {
 } // namespace
 
 util::FailureOr<ArithmeticPolicy> parse_arithmetic_policy(std::string_view semantics) {
-  for (auto mode : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-                    ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
-                    ArithmeticSemantics::BitExactEmpirical, ArithmeticSemantics::Compatibility}) {
+  for (auto mode :
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
+        ArithmeticSemantics::Compatibility}) {
     if (semantics == arithmetic_semantics_name(mode)) {
       return ArithmeticPolicy{mode};
     }
@@ -47,12 +48,12 @@ const char *arithmetic_semantics_name(ArithmeticSemantics semantics) {
     return "compatibility";
   case ArithmeticSemantics::Loose:
     return "loose";
-  case ArithmeticSemantics::BitExactEmpiricalAllowLoose:
-    return "bit_exact_empirical_allow_loose";
-  case ArithmeticSemantics::BitExactEmpiricalNoFpStatus:
-    return "bit_exact_empirical_no_fp_status";
-  case ArithmeticSemantics::BitExactEmpirical:
-    return "bit_exact_empirical";
+  case ArithmeticSemantics::BitExactBestEffort:
+    return "bit_exact_best_effort";
+  case ArithmeticSemantics::BitExactStrict:
+    return "bit_exact_strict";
+  case ArithmeticSemantics::BitExactStrictWithFpStatus:
+    return "bit_exact_strict_with_fp_status";
   }
   assert(false && "invalid arithmetic semantics");
   std::abort();

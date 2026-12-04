@@ -3738,8 +3738,8 @@ TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixModifierBitsAreIgnoredAcrossAllSe
   // scale_b is negated or absolute-valued.
   for (auto semantics :
        {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose,
-        amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
-        amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+        amdgpu::ArithmeticSemantics::BitExactStrict,
+        amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
     amdgpu::GpuMemory mem("cdna4_scale_prefix_mod_mem");
     amdgpu::L2Cache cache("cdna4_scale_prefix_mod_l2");
     amdgpu::ComputeUnitCore::Config cfg{};

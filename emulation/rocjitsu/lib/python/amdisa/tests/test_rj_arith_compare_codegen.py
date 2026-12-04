@@ -531,7 +531,9 @@ def test_gfx10_float_comparisons_use_library_status(arch, name):
         assert f'execute_float_compare<{bits}>' in body
         assert 'execute_compare_with_exceptions' not in body
         assert ('RJ_ARITH_SEMANTICS_COMPATIBILITY' in body) == (constant and vop3)
-        assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL' in body) == (constant and vop3)
+        assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body) == (
+            constant and vop3
+        )
         assert 'RJ_ARITH_ALU_HIGH' not in body
         if name.startswith('V_CMPX_'):
             assert ('commit_result' if vop3 else 'wf.set_exec(result)') in body

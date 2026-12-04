@@ -443,8 +443,8 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
   for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Rdna1, IsaFamily::Rdna2,
                     IsaFamily::Rdna3_5}) {
-    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
-                           amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactStrict,
+                           amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       amdgpu::GpuMemory memory("selection_qualification");
       amdgpu::L2Cache cache("selection_qualification");
       amdgpu::ComputeUnitCore::Config config{};

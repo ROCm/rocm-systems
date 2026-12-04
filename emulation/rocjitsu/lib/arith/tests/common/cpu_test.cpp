@@ -123,7 +123,7 @@ TEST(Cpu, Names) {
   EXPECT_STREQ(rj_arith_cpu_name(RJ_ARITH_CPU_X86_64_V4), "x86-64-v4");
   EXPECT_STREQ(rj_arith_cpu_name(RJ_ARITH_CPU_X86_64_ZEN4), "x86-64-zen4");
   EXPECT_STREQ(rj_arith_cpu_name(RJ_ARITH_CPU_X86_64_ZEN4 | RJ_ARITH_CPU_FEATURES_MASK |
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL),
+                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
                "x86-64-zen4");
   EXPECT_STREQ(rj_arith_cpu_name(RJ_ARITH_CPU_MASK), "unknown");
 }
