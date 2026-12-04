@@ -679,6 +679,54 @@ def test_assert_pr_labels_the_pr_and_tells_the_tracking_issue(
     assert "Opened draft PR #5." in (tmp_path / "summary").read_text()
 
 
+def test_assert_pr_asks_the_default_reviewers_when_none_are_set(fake_gh, tmp_path, monkeypatch):
+    set_responses, calls = fake_gh
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.delenv("REVIEWERS", raising=False)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    set_responses(
+        {
+            f"repos/{REPO}/pulls/5/files": {"body": [{"filename": "a"}]},
+            f"repos/{REPO}/pulls/5": {"body": opened_pr()},
+            f"repos/{REPO}/issues?state=open": {"body": []},
+        }
+    )
+    args = assert_pr_args(tmp_path)
+    assert args.fn(args) == 0
+    assert [[p, d] for m, p, d in calls() if m == "POST"][-1] == [
+        f"repos/{REPO}/pulls/5/requested_reviewers",
+        {"reviewers": ["adam360x", "dmitrii-galantsev"]},
+    ]
+
+
+def test_assert_pr_warns_when_the_reviewer_request_times_out(
+    fake_gh, tmp_path, monkeypatch, capsys
+):
+    set_responses, calls = fake_gh
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    set_responses(
+        {
+            f"repos/{REPO}/pulls/5/files": {"body": [{"filename": "a"}]},
+            f"repos/{REPO}/pulls/5": {"body": opened_pr()},
+            f"repos/{REPO}/issues?state=open": {"body": []},
+        }
+    )
+    post = publish.gh_post
+
+    def slow_reviewers(path, payload, method="POST"):
+        if path.endswith("/requested_reviewers"):
+            raise subprocess.TimeoutExpired("gh", 60)
+        return post(path, payload, method)
+
+    monkeypatch.setattr(publish, "gh_post", slow_reviewers)
+    args = assert_pr_args(tmp_path)
+    assert args.fn(args) == 0
+    assert "::warning::could not request the reviewers adam360x, dmitrii-galantsev" in (
+        capsys.readouterr().out
+    )
+
+
 def test_tidy_closes_the_tracking_issue_of_the_base(fake_gh, tmp_path, monkeypatch):
     import dme_rdc_sync_agent as cli
 

@@ -23,6 +23,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -398,15 +399,14 @@ def cmd_assert_pr(args) -> int:
             f"repos/{repo}/issues/{issue['number']}/comments",
             {"body": f"Draft PR #{args.number} proposes a change for the drift set it lists."},
         )
-    reviewers = [r for r in env.get("REVIEWERS", "").replace(",", " ").split() if r]
-    if reviewers:
-        try:
-            publish.gh_post(
-                f"repos/{repo}/pulls/{args.number}/requested_reviewers",
-                {"reviewers": reviewers[:5]},
-            )
-        except c.StepError:
-            print("::warning::could not request the reviewers in RDC_DME_SYNC_REVIEWERS")
+    reviewers = c.reviewers(env.get("REVIEWERS"))
+    try:
+        publish.gh_post(
+            f"repos/{repo}/pulls/{args.number}/requested_reviewers", {"reviewers": reviewers}
+        )
+    except (c.StepError, subprocess.TimeoutExpired, ValueError):
+        # The PR is open by now: a reviewer request that fails is a warning, not a failed publish.
+        print("::warning::could not request the reviewers " + ", ".join(reviewers))
     plan.job_summary([f"Opened draft PR #{args.number}."])
     return 0
 

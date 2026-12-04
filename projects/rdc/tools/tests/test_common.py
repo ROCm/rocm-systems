@@ -67,6 +67,14 @@ def test_emit_refuses_values_outside_their_pattern(name, value, tmp_path, monkey
     assert not (tmp_path / "out").exists()
 
 
+def test_reviewers_default_to_adam360x_and_dmitrii_galantsev():
+    assert c.reviewers(None) == ["adam360x", "dmitrii-galantsev"]
+    for blank in ("", " ", ","):
+        assert c.reviewers(blank) == ["adam360x", "dmitrii-galantsev"]
+    assert c.reviewers("alice, bob") == ["alice", "bob"]
+    assert c.reviewers("a b,c d e f") == ["a", "b", "c", "d", "e"]
+
+
 def test_drift16_and_markers():
     a = c.drift16(["GPU_B", "GPU_A"])
     assert a == c.drift16(["GPU_A", "GPU_B"]) and len(a) == 16

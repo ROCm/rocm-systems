@@ -209,7 +209,7 @@ python3 projects/rdc/tools/dme_rdc_sync_agent.py validate --base <base tree> \
 | `RDC_DME_SYNC_MODEL` | variable | Model for scheduled runs. |
 | `RDC_DME_SYNC_RUNNER` | variable | Runner label for the agent job (default `lstt-ci-runner`, which can reach the gateway). |
 | `RDC_DME_SYNC_GATEWAY_URL` | variable | Gateway URL (https, `*.amd.com`, port 443). |
-| `RDC_DME_SYNC_REVIEWERS` | variable | Up to 5 users to request a review from on each PR. |
+| `RDC_DME_SYNC_REVIEWERS` | variable | Up to 5 users to request a review from on each PR. Unset or blank: `adam360x` and `dmitrii-galantsev`. |
 | `RDC_DOCKER_IMAGE` | variable | Job container (default: the RDC CI image, pinned by digest). |
 
 Before the first run: set the three secrets; install the app on the repository
