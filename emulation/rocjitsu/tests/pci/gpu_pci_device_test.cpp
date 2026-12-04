@@ -145,6 +145,101 @@ protected:
   }
 };
 
+// Physical BAR5 offsets from the selected driver's NBIO 7.11 and MP1 15.0.8 headers.
+constexpr uint64_t kSmuMessage = (0x1ce00 + 0x68) * 4;
+constexpr uint64_t kSmuResponse = kSmuMessage + 4;
+constexpr uint64_t kSmuArg0 = kSmuMessage + 8;
+
+TEST_F(GpuDevice, SmuReportsReadinessAndTheSelectedFirmwareInterface) {
+  write_register_at(0x38, 0x03b10024);
+  EXPECT_EQ(read_register_at(0x3c), 1u);
+  write_register_at(0x38, 0x03b10020);
+  EXPECT_EQ(read_register_at(0x3c), 0u);
+
+  write_register_at(kSmuResponse, 0);
+  write_register_at(kSmuMessage, 4); // GetDriverIfVersion
+  EXPECT_EQ(read_register_at(kSmuResponse), 1u);
+  EXPECT_EQ(read_register_at(kSmuArg0), 0x007d0000u);
+  write_register_at(kSmuMessage, 0xffff);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0xfeu);
+}
+
+TEST_F(GpuDevice, SmuTransfersMetricsToTheSelectedDriverBuffer) {
+  constexpr uint64_t kBuffer = 0x9000;
+  constexpr uint32_t kPoison = 0xfeedbeef;
+  const auto write_dword = [&](uint64_t offset) {
+    auto value = std::bit_cast<std::array<std::byte, 4>>(kPoison);
+    ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kVramBar, value, offset, true), 4);
+  };
+  const auto read_dword = [&](uint64_t offset) {
+    std::array<std::byte, 4> value{};
+    EXPECT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kVramBar, value, offset, false), 4);
+    return std::bit_cast<uint32_t>(value);
+  };
+  for (const auto &[command, bytes] : {std::pair{0x29u, 388u}, std::pair{7u, 1128u}}) {
+    for (const uint64_t offset : {kBuffer - 4, kBuffer, kBuffer + bytes - 4, kBuffer + bytes}) {
+      write_dword(offset);
+    }
+    write_register_at(kSmuArg0, kBuffer);
+    write_register_at(kSmuArg0 + 4, 0);
+    write_register_at(kSmuMessage, 9); // SetDriverDramAddr
+    write_register_at(kSmuMessage, command);
+    EXPECT_EQ(read_register_at(kSmuResponse), 1u);
+    EXPECT_EQ(read_dword(kBuffer - 4), kPoison);
+    EXPECT_EQ(read_dword(kBuffer), 0u);
+    EXPECT_EQ(read_dword(kBuffer + bytes - 4), 0u);
+    EXPECT_EQ(read_dword(kBuffer + bytes), kPoison);
+  }
+  write_register_at(kSmuArg0 + 4, 1);
+  write_register_at(kSmuMessage, 9);
+  write_register_at(kSmuMessage, 0x29);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0xffu);
+}
+
+TEST_F(GpuDevice, SmuMode2StaysBusyUntilTheBarCommandFinishes) {
+  write_register_at(kSmuArg0, 2);
+  auto command = std::bit_cast<std::array<std::byte, 4>>(3u);
+  std::function<void()> completion;
+  ASSERT_EQ(device_.begin_bar_access(rocjitsu::GpuPciDevice::kRegisterBar, command, kSmuMessage,
+                                     true, completion),
+            4);
+  ASSERT_TRUE(completion);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0u);
+  write_register_at(kSmuMessage, 4); // An interleaved query cannot complete the pending reset.
+  EXPECT_EQ(read_register_at(kSmuResponse), 0u);
+  write_register_at(kSmuResponse, 1);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0u);
+  completion();
+  EXPECT_EQ(read_register_at(kSmuResponse), 1u);
+}
+
+TEST_F(GpuDevice, SmuMode2ResetsAsicStateWhilePreservingVramAndMsixProgramming) {
+  const auto msix = device_.interrupts();
+  constexpr uint64_t kVramOffset = 0x1000;
+  auto value = std::bit_cast<std::array<std::byte, 4>>(uint32_t{0xcafef00d});
+  ASSERT_EQ(device_.bar_access(msix.table_bar, value, msix.table_offset, true), 4);
+  ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kVramBar, value, kVramOffset, true), 4);
+  write_register_at(0x4498, 0xabcd1000); // IH_RB_WPTR_ADDR_LO
+  ASSERT_TRUE(device_.interrupt_ring().programmed());
+
+  write_register_at(kSmuArg0, 1);
+  write_register_at(kSmuMessage, 3);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0xfdu);
+  ASSERT_TRUE(device_.interrupt_ring().programmed());
+
+  write_register_at(kSmuArg0, 2);
+  write_register_at(kSmuMessage, 3);
+  EXPECT_EQ(read_register_at(kSmuResponse), 1u);
+  EXPECT_FALSE(device_.interrupt_ring().programmed());
+  EXPECT_EQ(read_register_at(0x4498), 0u);
+  std::array<std::byte, 4> readback{};
+  ASSERT_EQ(device_.bar_access(msix.table_bar, readback, msix.table_offset, false), 4);
+  EXPECT_EQ(readback, value);
+  readback = {};
+  ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kVramBar, readback, kVramOffset, false), 4);
+  EXPECT_EQ(readback, value);
+}
+
 // A flush is issued and then waited for, and nothing else reports it finishing.
 // An unanswered acknowledge is therefore not a quiet gap in the register model
 // but a stall of the driver's full timeout, once per flush — it cost about
@@ -1684,6 +1779,29 @@ TEST_F(GpuDeviceMes, DropsADoorbellQueuedByARevokedTransportGeneration) {
   EXPECT_EQ(transport_.dword_at(kApiStatusPhysical), 0u);
   EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 0u)
       << "work captured for the old peer generation reached its replacement";
+}
+
+TEST_F(GpuDeviceMes, SmuMode2ReportsFailedTeardownAndRetriesOnTheSameTransport) {
+  ASSERT_NO_FATAL_FAILURE(submit_default_compute_queue());
+  ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
+  const uint64_t generation = device_.transport_session_generation();
+  ASSERT_NE(generation, 0u);
+  const auto gart = soc_.gpu_vm().gart_address_space();
+  auto retained = soc_.gpu_vm().retain_binding(gart);
+  ASSERT_TRUE(retained);
+
+  write_register_at(kSmuArg0, 2);
+  write_register_at(kSmuMessage, 3);
+  EXPECT_EQ(read_register_at(kSmuResponse), 0xffu);
+  EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
+  EXPECT_EQ(device_.transport_session_generation(), generation);
+
+  retained.reset();
+  write_register_at(kSmuMessage, 3);
+  ASSERT_EQ(read_register_at(kSmuResponse), 1u);
+  EXPECT_EQ(device_.transport_session_generation(), generation);
+  ASSERT_NO_FATAL_FAILURE(configure_gart());
+  ASSERT_NO_FATAL_FAILURE(submit_default_compute_queue());
 }
 
 TEST_F(GpuDeviceMes, ResetReturnsFailureWhileGartBindingIsRetained) {
