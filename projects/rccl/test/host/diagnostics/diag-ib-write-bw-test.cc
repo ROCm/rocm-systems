@@ -94,6 +94,9 @@ static void IbFree(void* ptr) {
 #undef ncclCalloc
 #include "fakes/libc_seam_undef.h"
 
+// Same default as src/transport/net_ib_cast/connect.cc; test/host/CMakeLists.txt checks that they agree.
+NCCL_PARAM(IbCastQpsPerConn, "IB_QPS_PER_CONNECTION", 2);
+
 namespace {
 
 constexpr uint64_t kCommHash = 0x1234abcdULL;
@@ -1198,6 +1201,27 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_FailedExchangeReportsPeer) {
     ASSERT_FALSE(log_.empty());
     EXPECT_EQ(log_.back(), (IbMsg{'R', peer, kSync, ""}));
   }
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastUsesItsOwnQpsPerConnectionDefault) {
+  BuildTwoNodePair(0);
+  net_.name = "IB-CAST";
+  info_[2].dmabuf = false;
+  inbox_[kSync] = {Bytes(88.5)};
+  std::string out;
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 88.5);
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_cuda=3", nullptr, 1, 2)}));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastFollowsAnExplicitQpsPerConnection) {
+  BuildTwoNodePair(0);
+  net_.name = "IB-CAST";
+  params_["IB_QPS_PER_CONNECTION"] = 4;
+  info_[2].dmabuf = false;
+  inbox_[kSync] = {Bytes(88.5)};
+  std::string out;
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 88.5);
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_cuda=3", nullptr, 1, 4)}));
 }
 
 TEST_F(DiagIbWriteBwMicrotest, RunPair_InvalidQpsReturnsBeforeAnyPeerExchange) {

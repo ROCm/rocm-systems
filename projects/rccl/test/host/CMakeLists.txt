@@ -117,6 +117,8 @@ foreach(_param
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/net_ib_cast_connect_fakes.cc"
     "${_param}" "the connect.cc default")
 endforeach()
+rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/diagnostics/diag-ib-write-bw-test.cc"
+  "NCCL_PARAM(IbCastQpsPerConn, \"IB_QPS_PER_CONNECTION\", 2)" "the net_ib_cast/connect.cc default")
 foreach(_param
     "RCCL_PARAM(IbCastQpSharingEnable, \"IB_QP_SHARING_ENABLE\", 0)"
     "RCCL_PARAM(IbCastCommNGroups, \"IB_COMM_NGROUPS\", 4)"
