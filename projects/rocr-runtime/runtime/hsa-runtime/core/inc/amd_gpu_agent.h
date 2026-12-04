@@ -331,16 +331,17 @@ class GpuAgent : public GpuAgentInt {
   }
 
   // @brief Override from core::Agent.
-  hsa_status_t DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
+  hsa_status_t DmaCopyBatch(const core::AmdMemoryCopyOpInternal* ops,
                             uint32_t num_ops,
-                            std::vector<core::Signal*>& dep_signals) override;
+                            std::vector<core::Signal*>& dep_signals,
+                            uint32_t first_op_index = 0) override;
 
   // @brief Override from core::Agent.
   // @p peer_agent, if not null, is the GPU every rect is copied to; a copy with a peer in the
   // same hive runs on the SDMA engine recommended for that peer, as DmaCopy does.
   hsa_status_t DmaCopyRect(const hsa_amd_memory_copy_rect_ptr_t* srcs,
                            const hsa_amd_memory_copy_rect_ptr_t* dsts, const hsa_dim3_t* ranges,
-                           uint16_t num_rects, hsa_amd_copy_direction_t dir,
+                           size_t num_rects, hsa_amd_copy_direction_t dir,
                            std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
                            core::Agent* peer_agent = nullptr);
 
@@ -894,14 +895,14 @@ class GpuAgent : public GpuAgentInt {
   // Uses HW broadcast for transfers < 1 MB when supported; otherwise falls
   // back to prologue/body/epilogue fan-out across available SDMA engines.
   hsa_status_t DmaCopyBroadcast(
-      const hsa_amd_memory_copy_op_t& op,
+      const core::AmdMemoryCopyOpInternal& op,
       std::vector<core::Signal*>& dep_signals);
 
   // Multi-linear copy: LINEAR op with num_entries > 0, independent copies
   // (different src/dst/size per entry) sharing a single completion signal.
   // Uses prologue/body/epilogue fan-out across available SDMA engines.
   hsa_status_t DmaCopyMulti(
-      const hsa_amd_memory_copy_op_t& op,
+      const core::AmdMemoryCopyOpInternal& op,
       std::vector<core::Signal*>& dep_signals);
 
   // Frees batch wait/signal chains whose retire fence has fired, or all of them.
@@ -915,13 +916,13 @@ class GpuAgent : public GpuAgentInt {
   // swap and broadcast use their own blit shaders; indirect/rect have no shader
   // equivalent and are rejected.
   hsa_status_t DmaCopyBatchFallback(
-      const hsa_amd_memory_copy_op_t& op,
+      const core::AmdMemoryCopyOpInternal& op,
       std::vector<core::Signal*>& dep_signals);
 
   // Linear swap: exchanges the contents of src and dst buffers.  Uses the SDMA
   // swap sub-op where the engine has one, else the swap shader blit.
   hsa_status_t DmaCopySwap(
-      const hsa_amd_memory_copy_op_t& op,
+      const core::AmdMemoryCopyOpInternal& op,
       std::vector<core::Signal*>& dep_signals);
 
   // Indirect copy: src and/or dst is a pointer-to-pointer slot that the SDMA
@@ -932,7 +933,7 @@ class GpuAgent : public GpuAgentInt {
   // commands ahead of the copy.  The runtime itself therefore does not need
   // to know how, or by whom, the slot gets populated.
   hsa_status_t DmaCopyIndirect(
-      const hsa_amd_memory_copy_op_t& op,
+      const core::AmdMemoryCopyOpInternal& op,
       std::vector<core::Signal*>& dep_signals);
 
   // Common fan-out implementation shared by DmaCopyBroadcast, DmaCopyBatch,
@@ -946,7 +947,7 @@ class GpuAgent : public GpuAgentInt {
       hsa_amd_memory_copy_op_type_t op,
       core::Signal& out_signal,
       std::vector<core::Signal*>& dep_signals,
-      uint16_t num_entries,
+      size_t num_entries,
       const void* const* src_list,
       void* const* dst_list,
       const hsa_agent_t* dst_agent_list,
