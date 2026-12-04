@@ -15,6 +15,7 @@ from ml_api_tracing.inject_roctx.backends.torch_wraps import (
 )
 from ml_api_tracing.marker_format import compose_marker
 from tests.integration.common import require_torch
+from tests.unit.ml_api_tracing.conftest import UnreadableDtype, UnreadableShape
 
 
 class FakeDType:
@@ -73,22 +74,6 @@ def install_tensor_method_wrappers_for_test(monkeypatch, torch_backend, torch_mo
     torch_backend.install_tensor_method_wrappers()
 
 
-class UnreadableShape:
-    dtype = "torch.float32"
-
-    @property
-    def shape(self):
-        raise RuntimeError("shape is not available before initialization")
-
-
-class UnreadableDtype:
-    shape = (2, 3)
-
-    @property
-    def dtype(self):
-        raise ValueError("dtype is unavailable")
-
-
 class SubclassWrapperInstaller:
     """Install one subclass-hook wrapper with a test base class as its state."""
 
@@ -135,29 +120,6 @@ def recorded_ranges(monkeypatch):
     monkeypatch.setattr(marker_ranges._thread_local, "depth", 0, raising=False)
     yield markers
     assert active == []
-
-
-def test_format_wrap_args_renders_tensors_and_skips_non_tensors():
-    tensor = fake_tensor()
-    rendered = torch_backend.format_wrap_args(
-        (tensor, "skip"), {"bias": tensor, "flag": True}
-    )
-    assert rendered == "(float32[2x4], bias=float32[2x4])"
-    assert torch_backend.format_wrap_args((), {}) == "n/a"
-
-
-@pytest.mark.parametrize(
-    ("delimiter", "encoded"),
-    [
-        pytest.param("|", "%7C", id="pipe"),
-        pytest.param(";", "%3B", id="semicolon"),
-        pytest.param("%", "%25", id="percent"),
-    ],
-)
-def test_format_wrap_args_caps_raw_text_before_encoding(delimiter, encoded):
-    rendered = torch_backend.format_wrap_args((), {delimiter * 512: fake_tensor()})
-
-    assert rendered == "(" + encoded * 511 + "...)"
 
 
 def test_dispatcher_marker_name_for_aten_packet():
@@ -406,6 +368,28 @@ def test_uninitialized_buffer_keeps_persistent_on_to(monkeypatch):
     assert moved.persistent is False
 
 
+def test_format_wrap_args_renders_tensors_and_skips_non_tensors():
+    tensor = fake_tensor()
+    rendered = torch_backend.format_wrap_args(
+        (tensor, "skip"), {"bias": tensor, "flag": True}
+    )
+    assert rendered == "(float32[2x4], bias=float32[2x4])"
+    assert torch_backend.format_wrap_args((), {}) == "n/a"
+
+
+@pytest.mark.parametrize(
+    ("delimiter", "encoded"),
+    [
+        pytest.param("|", "%7C", id="pipe"),
+        pytest.param(";", "%3B", id="semicolon"),
+        pytest.param("%", "%25", id="percent"),
+    ],
+)
+def test_format_wrap_args_caps_raw_text_before_encoding(delimiter, encoded):
+    rendered = torch_backend.format_wrap_args((), {delimiter * 512: fake_tensor()})
+    assert rendered == "(" + encoded * 511 + "...)"
+
+
 @pytest.mark.parametrize(
     ("value", "argument_kind"),
     [
@@ -416,7 +400,6 @@ def test_uninitialized_buffer_keeps_persistent_on_to(monkeypatch):
 def test_format_wrap_args_omits_unreadable_metadata(value, argument_kind):
     args = (value,) if argument_kind == "positional" else ()
     kwargs = {"tensor": value} if argument_kind == "keyword" else {}
-
     assert torch_backend.format_wrap_args(args, kwargs) == "n/a"
 
 
