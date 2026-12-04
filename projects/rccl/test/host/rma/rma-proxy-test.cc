@@ -114,6 +114,7 @@ struct Registration {
     int      type      = 0;
     uint64_t mrFlags   = 0;
     bool     viaDmaBuf = false;
+    uint64_t offset    = 0;
 };
 
 struct FakeRma {
@@ -137,7 +138,8 @@ struct FakeRma {
         return nullptr;
     }
 
-    ncclResult_t reg(void* data, size_t size, int type, uint64_t mrFlags, void** mhandle, bool viaDmaBuf = false) {
+    ncclResult_t reg(void* data, size_t size, int type, uint64_t mrFlags, void** mhandle, bool viaDmaBuf = false,
+                     uint64_t offset = 0) {
         ++regAttempts;
         if ((rejectAfterNReg >= 0 && regAttempts > rejectAfterNReg) ||
             (strictMemType && type == NCCL_PTR_CUDA && hostAddrs != nullptr &&
@@ -147,7 +149,7 @@ struct FakeRma {
             *mhandle = nullptr;
             return ncclInternalError;
         }
-        regs.push_back({data, size, type, mrFlags, viaDmaBuf});
+        regs.push_back({data, size, type, mrFlags, viaDmaBuf, offset});
         // Non-NULL and stable; production stores it but never dereferences it here.
         *mhandle = reinterpret_cast<void*>(regs.size());
         return ncclSuccess;
@@ -181,9 +183,9 @@ private:
         return Rma(collComm)->reg(data, size, type, mrFlags, mhandle);
     }
     static ncclResult_t TrampRegMrSymDmaBuf(void* collComm, void* data, size_t size, int type,
-                                            uint64_t /*offset*/, int /*fd*/, uint64_t mrFlags,
+                                            uint64_t offset, int /*fd*/, uint64_t mrFlags,
                                             void** mhandle) {
-        return Rma(collComm)->reg(data, size, type, mrFlags, mhandle, /*viaDmaBuf=*/true);
+        return Rma(collComm)->reg(data, size, type, mrFlags, mhandle, /*viaDmaBuf=*/true, offset);
     }
     static ncclResult_t TrampDeregMrSym(void* collComm, void* mhandle) {
         Rma(collComm)->deregs.push_back(mhandle);
@@ -517,6 +519,18 @@ TEST_F(RmaProxyRegMrSymDmaBufTest, DmaBufOnlyProps_RegistersDmaBuf) {
     const Registration* reg = rmaNet_.find(buf);
     ASSERT_NE(nullptr, reg);
     EXPECT_TRUE(reg->viaDmaBuf);
+}
+
+// The ROCr export returns where addr sits inside the dmabuf; registering at 0 maps the block start.
+TEST_F(RmaProxyRegMrSymDmaBufTest, DmaBuf_RegistersAtTheExportOffset) {
+    g_cuMemEnable = [] { return 0; };
+    char buf[8];
+    void* mhandle = nullptr;
+    ASSERT_EQ(ncclSuccess, Register(NCCL_PTR_DMABUF, /*dmaBufSupport=*/true, buf, sizeof(buf), &mhandle));
+    const Registration* reg = rmaNet_.find(buf);
+    ASSERT_NE(nullptr, reg);
+    ASSERT_TRUE(reg->viaDmaBuf);
+    EXPECT_EQ(0x40u, reg->offset);  // FakeExportDmaBuf's offset
 }
 
 TEST_F(RmaProxyRegMrSymDmaBufTest, ForceFlag_RegistersDmaBufDespitePeermem) {

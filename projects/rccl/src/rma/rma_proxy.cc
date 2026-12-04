@@ -77,7 +77,8 @@ void ncclDumpRmaProxyState(int signal);
 // ---- Internal helpers ----
 
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
-static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool forceNonDataDirect = false) {
+static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, uint64_t* offset, bool forceNonDataDirect = false) {
+  *offset = 0;
   if (ncclParamDmaBufEnable() == 0) return ncclInvalidUsage;
 
 #if CUDA_VERSION >= 11070
@@ -103,12 +104,12 @@ static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool forceNo
 #else
 // [RCCL] AMD/ROCm DMA-BUF export path. The trailing bool selects a sym-buffer
 // (cuMem) export when the cumem gate is enabled; otherwise fall back to the
-// ROCr portable dmabuf export.
-static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool sym_buffer = false) {
+// ROCr portable dmabuf export. *offset is where addr sits inside the exported dmabuf.
+static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, uint64_t* offset, bool sym_buffer = false) {
+  *offset = 0;
 #if HIP_VERSION >= 70000000
   static size_t hostPageSize = ncclOsGetPageSize();
   size_t alignedSize = length;
-  uint64_t offset;
   ncclResult_t ret = ncclSuccess;
   ALIGN_SIZE(alignedSize, hostPageSize);
 #if NCCL_CUMEM_DMABUF_EXPORT_GATE
@@ -118,7 +119,7 @@ static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool sym_buf
   } else
 #endif
   {
-    HSACHECKGOTO(hsa_amd_portable_export_dmabuf((const void*)addr, alignedSize, fd, &offset), ret, fail);
+    HSACHECKGOTO(hsa_amd_portable_export_dmabuf((const void*)addr, alignedSize, fd, offset), ret, fail);
   }
   return ret;
 fail:
@@ -142,11 +143,12 @@ static ncclResult_t ncclRmaProxyRegMrSym(ncclRma_t* rmaComm, void* rmaCollComm, 
     if (rcclGdrUseDmaBuf(peermemAvailable, dmabufAvailable, rcclParamForceEnableDMABUF() != 0,
                         ncclCuMemEnable() != 0)) {
       int dmabufFd = -1;
+      uint64_t dmabufOffset = 0;
       // [RCCL] sym_buffer selects the cuMem (VMM) dmabuf export used for symmetric
       // windows; plain (hipExtMalloc) allocations use the ROCr portable export.
-      dmabufResult = getDmaBufFd(addr, size, &dmabufFd, sym_buffer);
+      dmabufResult = getDmaBufFd(addr, size, &dmabufFd, &dmabufOffset, sym_buffer);
       if (dmabufResult == ncclSuccess) {
-        NCCLCHECK(rmaComm->regMrSymDmaBuf(rmaCollComm, addr, size, type, 0, dmabufFd, mr_flags, mhandle));
+        NCCLCHECK(rmaComm->regMrSymDmaBuf(rmaCollComm, addr, size, type, dmabufOffset, dmabufFd, mr_flags, mhandle));
         close(dmabufFd);
       }
     }

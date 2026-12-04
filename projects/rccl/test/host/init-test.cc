@@ -12536,6 +12536,19 @@ TEST_F(InitMicrotest, CommAlloc_ParentSharesResources_AdoptsThemAndBumpsTheRefCo
   EXPECT_EQ(parent.net(), comm->ncclNet);      // ncclNetInitFromParent, not ncclNetInit
 }
 
+// topo.cc reads dmaBufSupport on split children too, so the shared-resources arm must set it.
+TEST_F(InitMicrotest, CommAlloc_ParentSharesResources_SetsDmaBufSupport) {
+  InstallCommAllocSuccess();
+  Tr_ParentComm parent;
+  parent.net()->regMrDmaBuf =
+      reinterpret_cast<decltype(parent.net()->regMrDmaBuf)>(static_cast<uintptr_t>(0x1));
+  pfn_hsa_amd_portable_export_dmabuf = &FakeInitExportDmaBuf;
+  auto comm = FreshComm();
+  ASSERT_EQ(ncclSuccess, commAlloc(comm.get(), parent.get(), /*ndev=*/8, /*rank=*/0));
+  EXPECT_EQ(parent.net(), comm->ncclNet);
+  EXPECT_TRUE(comm->dmaBufSupport);
+}
+
 TEST_F(InitMicrotest, CommAlloc_NoParent_AllocatesItsOwnSharedResources) {
   InstallCommAllocSuccess();
   Tr_ParentComm parent;
