@@ -225,11 +225,13 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                         if (p_slice_header->field_pic_flag) {
                             // 7.4.3: this completes a pair only if the buffer still holds a first
                             // field of the opposite parity with the same frame_num. 3.30: the second
-                            // field of a pair is not an IDR picture.
+                            // field of a pair is not an IDR picture. 3.29/3.30: both fields of a pair
+                            // are reference fields or both are non-reference fields.
                             uint32_t first_field_use_status = p_slice_header->bottom_field_flag ? kTopFieldUsedForDecode : kBottomFieldUsedForDecode;
                             second_field_ = nal_unit_header_.nal_unit_type != kAvcNalTypeSlice_IDR &&
                                             p_first_field->use_status == first_field_use_status &&
-                                            p_first_field->frame_num == p_slice_header->frame_num;
+                                            p_first_field->frame_num == p_slice_header->frame_num &&
+                                            (nal_unit_header_.nal_ref_idc != 0) == (p_first_field->is_reference != kUnusedForReference);
                         } else {
                             second_field_ = 0;
                         }
@@ -3421,12 +3423,10 @@ ParserResult AvcVideoParser::InsertCurrPicIntoDpb() {
                 }
                 dpb_buffer_.dpb_fullness++;
                 // 8.2.5.1: a complementary field pair is "used for reference" if either
-                // of its fields is used for reference. Derive the combined status from both fields so
-                // the frame-level flag and the counters stay in sync; otherwise a pair
-                // whose first field is non-reference and second field is a reference would
-                // bump the counter without ever marking a frame buffer, and the sliding
-                // window process (8.2.5.3, which scans frame-level flags) could later fail
-                // to find a picture to remove.
+                // of its fields is used for reference. Both fields agree on reference status, but a
+                // second field carrying memory_management_control_operation 6 can be long term while
+                // the first field is short term, so derive the combined status from both fields to
+                // keep the frame-level flag and the counters in sync.
                 uint32_t first_field_ref = dpb_buffer_.field_pic_list[i * 2].is_reference;
                 if (first_field_ref == kUsedForLongTerm || curr_pic_.is_reference == kUsedForLongTerm) {
                     dpb_buffer_.frame_buffer_list[i].is_reference = kUsedForLongTerm;
