@@ -295,6 +295,15 @@ static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
   return 0;
 }
 
+// Whether the caller may read where the fd entry `name` of the open fd
+// directory `fd_dir_fd` points. /proc checks that for the process, with the
+// ptrace access check, before the file is stat'ed, so where it fails the
+// caller may not read any of the process's fds.
+static bool MayReadFdLink(int fd_dir_fd, const char* name) {
+  char target[1];
+  return readlinkat(fd_dir_fd, name, target, sizeof(target)) >= 0 || errno != EACCES;
+}
+
 // Reads as much of `use` for process `pid` as `what` asks, through one open
 // /proc/<pid>, so that a PID reused meanwhile fails rather than reads another
 // process. Returns 0, or the errno of the reads: ENOENT or ESRCH once the
@@ -323,11 +332,14 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
     FdTarget target;
     const int err = StatFdTarget(dirfd(fd_dir.get()), entry->d_name, &target);
     if (err != 0) {
-      // Where neither call may read an fd, none of the process's fds can be
-      // told apart, so the read fails rather than find no /dev/kfd. Otherwise
-      // the fd was closed meanwhile (ENOENT), or it points to a file that is
-      // not a device node, whose stat can fail: a device node's does not.
-      if (StatxRefused(err)) {
+      // Where neither call may read an fd, or the caller may not read which
+      // file it is, none of the process's fds can be told apart, so the read
+      // fails rather than find no /dev/kfd. Otherwise the fd was closed
+      // meanwhile (ENOENT), or it points to a file that is not a device node,
+      // whose stat can fail, such as with EACCES on a FUSE file system the
+      // caller may not use: a device node's does not.
+      if (StatxRefused(err) ||
+          (err == EACCES && !MayReadFdLink(dirfd(fd_dir.get()), entry->d_name))) {
         stat_err = err;
         break;
       }
@@ -352,10 +364,13 @@ static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   fd_dir.reset();
   if (stat_err != 0) {
     close(proc_fd);
-    std::ostringstream ss;
-    ss << __PRETTY_FUNCTION__ << " | pid " << pid
-       << ": cannot read which files its fds are: " << std::strerror(stat_err);
-    LOG_ERROR(ss);
+    // A process the caller may not read, such as another user's, is no fault.
+    if (stat_err != EACCES) {
+      std::ostringstream ss;
+      ss << __PRETTY_FUNCTION__ << " | pid " << pid
+         << ": cannot read which files its fds are: " << std::strerror(stat_err);
+      LOG_ERROR(ss);
+    }
     return stat_err;
   }
   const int err = use->has_kfd() && what == LocalGpuRead::kQueues

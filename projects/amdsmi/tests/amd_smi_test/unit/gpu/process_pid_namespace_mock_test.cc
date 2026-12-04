@@ -155,6 +155,8 @@ class MockPidNamespace {
   ~MockPidNamespace() {
     amd::smi::SetKFDProcPathRootForTesting(nullptr);
     amd::smi::SetProcPathRootForTesting(nullptr);
+    // So that the tree can be removed.
+    for (const std::string& path : restricted_) chmod(path.c_str(), 0755);
   }
 
   MockPidNamespace(const MockPidNamespace&) = delete;
@@ -211,7 +213,35 @@ class MockPidNamespace {
     std::filesystem::create_symlink(target, proc_.root() + "/" + entry);
   }
 
+  // Makes process `pid` one whose open files a caller without CAP_DAC_OVERRIDE
+  // may not read, as /proc does for one that fails the ptrace access check:
+  // its fd directory lists, but neither stat nor readlink follows an entry,
+  // and its maps cannot be opened.
+  void DenyFdLinks(uint32_t pid) {
+    Restrict(std::to_string(pid) + "/fd", 0444);
+    Restrict(std::to_string(pid) + "/maps", 0);
+  }
+
+  // Gives process `pid` an fd whose link a caller without CAP_DAC_OVERRIDE can
+  // read but whose stat fails with EACCES, as for a file of a FUSE file system
+  // that the caller may not use.
+  void AddUnstatableFd(uint32_t pid) {
+    const std::string dir = std::to_string(pid);
+    std::filesystem::create_directories(proc_.root() + "/" + dir + "/locked");
+    std::filesystem::create_symlink(proc_.root() + "/devices",
+                                    proc_.root() + "/" + dir + "/locked/file");
+    std::filesystem::create_symlink(proc_.root() + "/" + dir + "/locked/file",
+                                    proc_.root() + "/" + dir + "/fd/5");
+    Restrict(dir + "/locked", 0);
+  }
+
  private:
+  void Restrict(const std::string& entry, mode_t mode) {
+    const std::string path = proc_.root() + "/" + entry;
+    ASSERT_EQ(chmod(path.c_str(), mode), 0) << path << ": " << strerror(errno);
+    restricted_.push_back(path);
+  }
+
   // A process's maps, with a queue doorbell of the GPU of KFD id `doorbell_gpu`
   // mapped from its /dev/kfd unless that id is 0.
   std::string Maps(uint64_t doorbell_gpu) const {
@@ -241,6 +271,7 @@ class MockPidNamespace {
   ScopedProcessorRegistration registration_;
   ScopedOverride<std::string> amdsmi_proc_root_;
   ScopedOverride<std::string> topology_root_;
+  std::vector<std::string> restricted_;
 };
 
 // The processes of the mock namespace.
@@ -519,6 +550,53 @@ TEST(GpuUnit, PidNamespaceListsLeaveOutAProcessThatHidepidDenies) {
                     "unprivileged caller";
   }
   EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
+}
+
+TEST(GpuUnit, PidNamespaceCallsReportAProcessWhoseFdsTheCallerMayNotRead) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  // The caller may not read which files the first process's fds are. Only one
+  // fd of the second, which has a queue on the GPU, cannot be stat'ed.
+  constexpr uint32_t kFdsDenied = 4315;
+  constexpr uint32_t kOneFdDenied = 4316;
+  ns.AddProcess(kFdsDenied, true, Node::kThisGpu, kKfdGpuId);
+  ns.DenyFdLinks(kFdsDenied);
+  ns.AddProcess(kOneFdDenied, true, Node::kNone, kKfdGpuId);
+  ns.AddUnstatableFd(kOneFdDenied);
+  WaitOutProcessListCache();
+
+  // Root, whose CAP_DAC_OVERRIDE ignores the modes, reads as user nobody.
+  auto read_lists = [&] {
+    // The lists leave out the first process rather than fail, and hold the
+    // second.
+    uint32_t num_items = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_items, 6U);
+    uint32_t num_processes = 8;
+    amdsmi_proc_info_t list[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_processes, 4U);
+    for (uint32_t i = 0; i < std::min<uint32_t>(num_processes, 8); ++i) {
+      EXPECT_NE(list[i].pid, kFdsDenied);
+    }
+    // A lookup of the first reports that the caller may not read it, rather
+    // than that it uses no GPU.
+    uint32_t gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kFdsDenied, nullptr, &gpu_count),
+              AMDSMI_STATUS_NO_PERM);
+    amdsmi_process_info_t info{};
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kFdsDenied, &info), AMDSMI_STATUS_NO_PERM);
+    gpu_count = 0;
+    EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kOneFdDenied, nullptr, &gpu_count),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(gpu_count, 1U);
+    return AMDSMI_STATUS_SUCCESS;
+  };
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_lists), AMDSMI_STATUS_SUCCESS);
 }
 
 // Makes statx() fail with `err` in this process from now on, as a container's
