@@ -7,7 +7,6 @@
 #include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
-#include <stdexcept>
 
 namespace rocjitsu::amdgpu {
 namespace {
@@ -39,14 +38,16 @@ TEST(ArithPolicyTest, ConfigurationNamesMapDirectlyToArithSemantics) {
     uint64_t mode;
   } cases[] = {
       {"loose", RJ_ARITH_SEMANTICS_LOOSE},
-      {"bit_exact_empirical_allow_loose", RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE},
-      {"bit_exact_empirical_no_fp_status", RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS},
-      {"bit_exact_empirical", RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL},
+      {"bit_exact_best_effort", RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT},
+      {"bit_exact_strict", RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT},
+      {"bit_exact_strict_with_fp_status", RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS},
       {"compatibility", RJ_ARITH_SEMANTICS_COMPATIBILITY},
   };
   for (const auto &sample : cases) {
     SCOPED_TRACE(sample.name);
-    auto policy = parse_arithmetic_policy(sample.name);
+    auto parsed_policy = parse_arithmetic_policy(sample.name);
+    ASSERT_TRUE(parsed_policy.succeeded());
+    auto policy = parsed_policy.value();
     ArithmeticExecution execution(policy);
     EXPECT_EQ((static_cast<uint64_t>(policy.semantics) << 16), sample.mode);
     EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, sample.mode);
@@ -57,8 +58,11 @@ TEST(ArithPolicyTest, ConfigurationNamesMapDirectlyToArithSemantics) {
 }
 
 TEST(ArithPolicyTest, RejectsUnknownReservedAndRemovedNames) {
-  for (auto name : {"typo", "exact_empirical", "bit_exact_empirical_fp_status", "4", "7", ""})
-    EXPECT_THROW(parse_arithmetic_policy(name), std::invalid_argument);
+  for (auto name :
+       {"typo", "exact_empirical", "bit_exact_empirical", "bit_exact_empirical_allow_loose",
+        "bit_exact_empirical_no_fp_status", "4", "7", ""}) {
+    EXPECT_TRUE(parse_arithmetic_policy(name).failed());
+  }
 }
 
 } // namespace

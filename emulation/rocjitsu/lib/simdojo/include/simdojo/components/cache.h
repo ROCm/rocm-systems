@@ -37,9 +37,11 @@ namespace simdojo {
 template <uint32_t NumSets, uint32_t Associativity> class LRUPolicy {
 public:
   LRUPolicy() : order_(static_cast<size_t>(NumSets) * Associativity) {
-    for (uint32_t s = 0; s < NumSets; ++s)
-      for (uint32_t w = 0; w < Associativity; ++w)
+    for (uint32_t s = 0; s < NumSets; ++s) {
+      for (uint32_t w = 0; w < Associativity; ++w) {
         order_[static_cast<size_t>(s) * Associativity + w] = static_cast<WayIndex>(w);
+      }
+    }
   }
 
   /// @brief Promote a way to MRU position within a set.
@@ -48,11 +50,14 @@ public:
   void access(uint32_t set, uint32_t way) {
     WayIndex *o = &order_[static_cast<size_t>(set) * Associativity];
     uint32_t pos = 0;
-    for (; pos < Associativity; ++pos)
-      if (o[pos] == way)
+    for (; pos < Associativity; ++pos) {
+      if (o[pos] == way) {
         break;
-    for (uint32_t i = pos; i + 1 < Associativity; ++i)
+      }
+    }
+    for (uint32_t i = pos; i + 1 < Associativity; ++i) {
       o[i] = o[i + 1];
+    }
     o[Associativity - 1] = static_cast<WayIndex>(way);
   }
 
@@ -104,7 +109,9 @@ struct CacheTag {
   /// at most 128-byte lines, so two words cover every byte.
   std::array<uint64_t, 2> valid_bytes = {~uint64_t{0}, ~uint64_t{0}};
   uint32_t vmid = 0;
-  bool valid = false;
+  /// Validity generation of the owning cache; zero is always invalid. Tags
+  /// handed out by a cache are current, so callers may test it as a boolean.
+  uint16_t valid = 0;
   bool dirty = false;
   CoherenceState coherence = CoherenceState::INVALID;
 };
@@ -165,19 +172,23 @@ public:
   /// @brief Return whether every byte in one line-relative range is present.
   static bool bytes_valid(const CacheTag &tag, uint32_t offset, uint32_t size) {
     assert(offset <= LINE_SIZE && size <= LINE_SIZE - offset);
-    if (size == 0)
+    if (size == 0) {
       return true;
+    }
     // Missing-byte fills probe individual bytes; retain their single-bit test.
-    if (size == 1)
+    if (size == 1) {
       return (tag.valid_bytes[offset / 64] & (uint64_t{1} << (offset % 64))) != 0;
+    }
     const uint32_t word = offset / 64;
     const uint32_t shift = offset % 64;
     const uint32_t first_size = std::min(size, 64u - shift);
     const uint64_t first_mask = util::mask<uint64_t>(first_size) << shift;
-    if ((tag.valid_bytes[word] & first_mask) != first_mask)
+    if ((tag.valid_bytes[word] & first_mask) != first_mask) {
       return false;
-    if (first_size == size)
+    }
+    if (first_size == size) {
       return true;
+    }
     const uint64_t second_mask = util::mask<uint64_t>(size - first_size);
     return (tag.valid_bytes[word + 1] & second_mask) == second_mask;
   }
@@ -188,14 +199,16 @@ public:
   /// @brief Mark one line-relative byte range present.
   static void mark_valid_bytes(CacheTag &tag, uint32_t offset, uint32_t size) {
     assert(offset <= LINE_SIZE && size <= LINE_SIZE - offset);
-    if (size == 0)
+    if (size == 0) {
       return;
+    }
     const uint32_t word = offset / 64;
     const uint32_t shift = offset % 64;
     const uint32_t first_size = std::min(size, 64u - shift);
     tag.valid_bytes[word] |= util::mask<uint64_t>(first_size) << shift;
-    if (first_size != size)
+    if (first_size != size) {
       tag.valid_bytes[word + 1] |= util::mask<uint64_t>(size - first_size);
+    }
   }
 
   /// @brief Look up an address in the cache.
@@ -208,37 +221,52 @@ public:
   /// @retval false Cache miss.
   bool lookup(uint64_t addr, CacheTag **tag_out = nullptr, uint32_t vmid = 0,
               uint64_t address_space_identity = 0) {
+    const Allocation line = lookup_with_data(addr, vmid, address_space_identity);
+    if (line.tag && tag_out) {
+      *tag_out = line.tag;
+    }
+    return line.tag != nullptr;
+  }
+
+  /// Look up and promote a line, borrowing its tag and bytes together.
+  Allocation lookup_with_data(uint64_t addr, uint32_t vmid = 0,
+                              uint64_t address_space_identity = 0) {
     uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
-      if (!touched_sets_[set])
-        return false;
+    if constexpr (LazyStorage) {
+      // No set can be touched before the tags exist, but spelling that out keeps
+      // GCC from reading the tag_at() below as a subscript of the empty array.
+      if (!touched_sets_[set] || !tags_.materialized()) {
+        return {};
+      }
+    }
     uint64_t tag = tag_bits(addr);
     for (uint32_t w = 0; w < Associativity; ++w) {
       auto &t = tag_at(set, w);
-      if (t.valid && t.tag == tag && t.vmid == vmid &&
+      if (is_valid(t) && t.tag == tag && t.vmid == vmid &&
           t.address_space_identity == address_space_identity) {
         policy_.access(set, w);
-        if (tag_out)
-          *tag_out = &t;
-        return true;
+        return {&t, line_data(set, w)};
       }
     }
-    return false;
+    return {};
   }
 
   /// Inspect residency without changing replacement order or cache contents.
   const CacheTag *peek(uint64_t addr, uint32_t vmid = 0,
                        uint64_t address_space_identity = 0) const {
     const uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
-      if (!touched_sets_[set])
+    if constexpr (LazyStorage) {
+      if (!touched_sets_[set]) {
         return nullptr;
+      }
+    }
     const uint64_t tag = tag_bits(addr);
     for (uint32_t way = 0; way < Associativity; ++way) {
       const auto &entry = tag_at(set, way);
-      if (entry.valid && entry.tag == tag && entry.vmid == vmid &&
-          entry.address_space_identity == address_space_identity)
+      if (is_valid(entry) && entry.tag == tag && entry.vmid == vmid &&
+          entry.address_space_identity == address_space_identity) {
         return &entry;
+      }
     }
     return nullptr;
   }
@@ -249,7 +277,8 @@ public:
   /// @param vmid Owning process address space recorded in the new line's tag.
   /// @param evicted_tag If non-null, filled with the evicted tag (caller checks dirty,
   ///        and uses @c evicted_tag->vmid for the writeback address space).
-  /// @param evicted_data If non-null, the evicted line data is copied here.
+  /// @param evicted_data If non-null and the victim is dirty, its line data is
+  ///        copied here; otherwise the buffer is left untouched.
   /// @returns Pointer to the allocated tag entry.
   CacheTag *allocate(uint64_t addr, uint32_t vmid = 0, CacheTag *evicted_tag = nullptr,
                      uint8_t *evicted_data = nullptr, uint64_t address_space_identity = 0) {
@@ -272,10 +301,11 @@ public:
     // Check for an invalid way first.
     for (uint32_t w = 0; w < Associativity; ++w) {
       auto &t = tag_at(set, w);
-      if (!t.valid) {
+      if (!is_valid(t)) {
         // Adjacent markers can share a host cache line. Write only on first use.
-        if (!touched_sets_[set])
+        if (!touched_sets_[set]) {
           touched_sets_[set] = 1;
+        }
         t.tag = tag;
         t.coherence_epoch = 0;
         t.admission_generation = 0;
@@ -287,12 +317,13 @@ public:
         t.local_line_epoch = 0;
         t.valid_bytes = {~uint64_t{0}, ~uint64_t{0}};
         t.vmid = vmid;
-        t.valid = true;
+        t.valid = validity_generation_;
         t.dirty = false;
         t.coherence = CoherenceState::INVALID;
         policy_.access(set, w);
-        if (evicted_tag)
+        if (evicted_tag) {
           *evicted_tag = {};
+        }
         return {&t, line_data(set, w)};
       }
     }
@@ -300,10 +331,13 @@ public:
     // A full set is already marked, so eviction need not write its shared marker.
     uint32_t victim_way = policy_.victim(set);
     auto &vt = tag_at(set, victim_way);
-    if (evicted_tag)
+    if (evicted_tag) {
       *evicted_tag = vt;
-    if (evicted_data)
+    }
+    // Clean victims need no writeback, so their bytes are never consumed.
+    if (evicted_data && vt.dirty) {
       std::memcpy(evicted_data, line_data(set, victim_way), LINE_SIZE);
+    }
 
     vt.tag = tag;
     vt.coherence_epoch = 0;
@@ -316,7 +350,7 @@ public:
     vt.local_line_epoch = 0;
     vt.valid_bytes = {~uint64_t{0}, ~uint64_t{0}};
     vt.vmid = vmid;
-    vt.valid = true;
+    vt.valid = validity_generation_;
     vt.dirty = false;
     vt.coherence = CoherenceState::INVALID;
     policy_.access(set, victim_way);
@@ -338,13 +372,14 @@ public:
     const uint32_t set = set_index(addr);
     bool has_invalid_way = false;
     for (uint32_t way = 0; way < Associativity; ++way) {
-      if (!tag_at(set, way).valid) {
+      if (!is_valid(tag_at(set, way))) {
         has_invalid_way = true;
         break;
       }
     }
-    if (!has_invalid_way && tag_at(set, policy_.victim(set)).dirty)
+    if (!has_invalid_way && tag_at(set, policy_.victim(set)).dirty) {
       return {};
+    }
     return allocate_with_data(addr, vmid, evicted_tag, evicted_data, address_space_identity);
   }
 
@@ -352,10 +387,27 @@ public:
   /// @details The caller must hold the set's synchronization through its allocation.
   const CacheTag *full_set_victim(uint64_t addr) const {
     const uint32_t set = set_index(addr);
-    for (uint32_t way = 0; way < Associativity; ++way)
-      if (!tag_at(set, way).valid)
+    for (uint32_t way = 0; way < Associativity; ++way) {
+      if (!is_valid(tag_at(set, way))) {
         return nullptr;
+      }
+    }
     return &tag_at(set, policy_.victim(set));
+  }
+
+  /// Invalidate a known resident way without changing replacement order.
+  static void invalidate_tag(CacheTag &tag) {
+    tag.coherence_epoch = 0;
+    tag.admission_generation = 0;
+    tag.cache_identity = 0;
+    tag.address_space_identity = 0;
+    tag.backing_address = 0;
+    tag.mapping_attributes = 0;
+    tag.local_backing_epoch = 0;
+    tag.local_line_epoch = 0;
+    tag.valid = false;
+    tag.dirty = false;
+    tag.coherence = CoherenceState::INVALID;
   }
 
   /// @brief Invalidate the cache line for an address (if present).
@@ -363,25 +415,17 @@ public:
   /// @param vmid Owning process address space.
   void invalidate(uint64_t addr, uint32_t vmid = 0, uint64_t address_space_identity = 0) {
     uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
-      if (!touched_sets_[set])
+    if constexpr (LazyStorage) {
+      if (!touched_sets_[set]) {
         return;
+      }
+    }
     uint64_t tag = tag_bits(addr);
     for (uint32_t w = 0; w < Associativity; ++w) {
       auto &t = tag_at(set, w);
-      if (t.valid && t.tag == tag && t.vmid == vmid &&
+      if (is_valid(t) && t.tag == tag && t.vmid == vmid &&
           t.address_space_identity == address_space_identity) {
-        t.coherence_epoch = 0;
-        t.admission_generation = 0;
-        t.cache_identity = 0;
-        t.address_space_identity = 0;
-        t.backing_address = 0;
-        t.mapping_attributes = 0;
-        t.local_backing_epoch = 0;
-        t.local_line_epoch = 0;
-        t.valid = false;
-        t.dirty = false;
-        t.coherence = CoherenceState::INVALID;
+        invalidate_tag(t);
         return;
       }
     }
@@ -391,59 +435,59 @@ public:
   /// @param addr The memory address whose cache line to invalidate.
   void invalidate_all_vmids(uint64_t addr) {
     uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
-      if (!touched_sets_[set])
+    if constexpr (LazyStorage) {
+      if (!touched_sets_[set]) {
         return;
+      }
+    }
     uint64_t tag = tag_bits(addr);
     for (uint32_t w = 0; w < Associativity; ++w) {
       auto &t = tag_at(set, w);
-      if (t.valid && t.tag == tag) {
-        t.coherence_epoch = 0;
-        t.admission_generation = 0;
-        t.cache_identity = 0;
-        t.address_space_identity = 0;
-        t.backing_address = 0;
-        t.mapping_attributes = 0;
-        t.local_backing_epoch = 0;
-        t.local_line_epoch = 0;
-        t.valid = false;
-        t.dirty = false;
-        t.coherence = CoherenceState::INVALID;
+      if (is_valid(t) && t.tag == tag) {
+        invalidate_tag(t);
       }
     }
   }
 
   /// @brief Invalidate all cache lines, optionally restricted to one VMID.
+  /// @details Whole-cache invalidation clears one byte per set and advances
+  /// the validity generation. It walks the tags only when the generation wraps.
+  /// Discarded lines keep stale metadata that no accessor reads while invalid.
   void invalidate_all(std::optional<uint32_t> vmid = std::nullopt) {
+    if (!vmid) {
+      std::fill(touched_sets_.begin(), touched_sets_.end(), uint8_t{0});
+      if (++validity_generation_ != 0) {
+        return;
+      }
+      // A wrapped generation would revive lines left from an older one.
+      if (tags_.materialized()) {
+        for (size_t i = 0; i < static_cast<size_t>(NumSets) * Associativity; ++i) {
+          tags_[i].valid = 0;
+        }
+      }
+      validity_generation_ = 1;
+      return;
+    }
     for (uint32_t first = 0; first < NumSets; first += sizeof(uint64_t)) {
       const uint32_t end = std::min<uint32_t>(first + sizeof(uint64_t), NumSets);
       uint64_t touched = 0;
       // Full-cache maintenance already excludes concurrent set accesses.
       // Scan empty marker groups together without changing fill-side writes.
       std::memcpy(&touched, touched_sets_.data() + first, end - first);
-      if (touched == 0)
+      if (touched == 0) {
         continue;
+      }
       for (uint32_t s = first; s < end; ++s) {
-        if (!touched_sets_[s])
+        if (!touched_sets_[s]) {
           continue;
+        }
         for (uint32_t w = 0; w < Associativity; ++w) {
           auto &t = tag_at(s, w);
-          if (vmid && t.vmid != *vmid)
+          if (t.vmid != *vmid) {
             continue;
-          t.coherence_epoch = 0;
-          t.admission_generation = 0;
-          t.cache_identity = 0;
-          t.address_space_identity = 0;
-          t.backing_address = 0;
-          t.mapping_attributes = 0;
-          t.local_backing_epoch = 0;
-          t.local_line_epoch = 0;
-          t.valid = false;
-          t.dirty = false;
-          t.coherence = CoherenceState::INVALID;
+          }
+          invalidate_tag(t);
         }
-        if (!vmid)
-          touched_sets_[s] = 0;
       }
     }
   }
@@ -458,13 +502,14 @@ public:
   /// The caller must exclude concurrent accesses during this traversal.
   template <typename Predicate> void invalidate_clean_if(Predicate matches) {
     for (uint32_t set = 0; set < NumSets; ++set) {
-      if (!touched_sets_[set])
+      if (!touched_sets_[set]) {
         continue;
+      }
       for (uint32_t way = 0; way < Associativity; ++way) {
         CacheTag &tag = tag_at(set, way);
-        if (tag.valid && !tag.dirty && matches(tag)) {
+        if (is_valid(tag) && !tag.dirty && matches(tag)) {
           tag.coherence_epoch = 0;
-          tag.valid = false;
+          tag.valid = 0;
           tag.coherence = CoherenceState::INVALID;
         }
       }
@@ -479,15 +524,16 @@ public:
   void read_line(uint64_t addr, uint8_t *dst, uint32_t offset, uint32_t size, uint32_t vmid = 0,
                  uint64_t address_space_identity = 0) const {
     uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
+    if constexpr (LazyStorage) {
       if (!touched_sets_[set]) {
         assert(false && "read_line called on a miss");
         return;
       }
+    }
     uint64_t tag = tag_bits(addr);
     for (uint32_t w = 0; w < Associativity; ++w) {
       const auto &t = tag_at(set, w);
-      if (t.valid && t.tag == tag && t.vmid == vmid &&
+      if (is_valid(t) && t.tag == tag && t.vmid == vmid &&
           t.address_space_identity == address_space_identity) {
         assert(offset + size <= LINE_SIZE);
         assert(bytes_valid(t, offset, size) && "read_line called for absent bytes");
@@ -504,15 +550,25 @@ public:
   /// @returns Pointer to the line data, or nullptr if not found.
   const uint8_t *line_data_for_read(uint64_t addr, uint32_t vmid = 0,
                                     uint64_t address_space_identity = 0) {
+    return line_data_for_read_if(addr, vmid, address_space_identity,
+                                 [](const CacheTag &) { return true; });
+  }
+
+  /// Update replacement order only when the caller accepts the resident tag.
+  template <typename Predicate>
+  const uint8_t *line_data_for_read_if(uint64_t addr, uint32_t vmid,
+                                       uint64_t address_space_identity, Predicate accept) {
     uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
-      if (!touched_sets_[set])
+    if constexpr (LazyStorage) {
+      if (!touched_sets_[set]) {
         return nullptr;
+      }
+    }
     uint64_t tag = tag_bits(addr);
     for (uint32_t w = 0; w < Associativity; ++w) {
       auto &t = tag_at(set, w);
-      if (t.valid && t.tag == tag && t.vmid == vmid &&
-          t.address_space_identity == address_space_identity) {
+      if (is_valid(t) && t.tag == tag && t.vmid == vmid &&
+          t.address_space_identity == address_space_identity && accept(t)) {
         policy_.access(set, w);
         return line_data(set, w);
       }
@@ -528,23 +584,28 @@ public:
   void write_line(uint64_t addr, const uint8_t *src, uint32_t offset, uint32_t size,
                   uint32_t vmid = 0, uint64_t address_space_identity = 0) {
     uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
+    if constexpr (LazyStorage) {
       if (!touched_sets_[set]) {
         assert(false && "write_line called on a miss");
         return;
       }
+    }
     uint64_t tag = tag_bits(addr);
     for (uint32_t w = 0; w < Associativity; ++w) {
       auto &t = tag_at(set, w);
-      if (t.valid && t.tag == tag && t.vmid == vmid &&
+      if (is_valid(t) && t.tag == tag && t.vmid == vmid &&
           t.address_space_identity == address_space_identity) {
-        assert(offset + size <= LINE_SIZE);
-        std::memcpy(line_data(set, w) + offset, src, size);
-        mark_valid_bytes(t, offset, size);
+        write_line({&t, line_data(set, w)}, src, offset, size);
         return;
       }
     }
     assert(false && "write_line called on a miss");
+  }
+
+  static void write_line(Allocation line, const uint8_t *src, uint32_t offset, uint32_t size) {
+    assert(offset <= LINE_SIZE && size <= LINE_SIZE - offset);
+    std::memcpy(line.data + offset, src, size);
+    mark_valid_bytes(*line.tag, offset, size);
   }
 
   /// @brief Fill an entire cache line with data (used after allocate on a miss).
@@ -553,15 +614,16 @@ public:
   void fill_line(uint64_t addr, const uint8_t *data, uint32_t vmid = 0,
                  uint64_t address_space_identity = 0) {
     uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
+    if constexpr (LazyStorage) {
       if (!touched_sets_[set]) {
         assert(false && "fill_line called on a miss");
         return;
       }
+    }
     uint64_t tag = tag_bits(addr);
     for (uint32_t w = 0; w < Associativity; ++w) {
       auto &t = tag_at(set, w);
-      if (t.valid && t.tag == tag && t.vmid == vmid &&
+      if (is_valid(t) && t.tag == tag && t.vmid == vmid &&
           t.address_space_identity == address_space_identity) {
         std::memcpy(line_data(set, w), data, LINE_SIZE);
         t.valid_bytes = {~uint64_t{0}, ~uint64_t{0}};
@@ -577,25 +639,31 @@ public:
   void fill_missing_bytes(uint64_t addr, const uint8_t *data, uint32_t vmid = 0,
                           uint64_t address_space_identity = 0) {
     uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
+    if constexpr (LazyStorage) {
       if (!touched_sets_[set]) {
         assert(false && "fill_missing_bytes called on a miss");
         return;
       }
+    }
     uint64_t tag = tag_bits(addr);
     for (uint32_t w = 0; w < Associativity; ++w) {
       auto &t = tag_at(set, w);
-      if (t.valid && t.tag == tag && t.vmid == vmid &&
+      if (is_valid(t) && t.tag == tag && t.vmid == vmid &&
           t.address_space_identity == address_space_identity) {
-        uint8_t *line = line_data(set, w);
-        for (uint32_t byte = 0; byte < LINE_SIZE; ++byte)
-          if (!bytes_valid(t, byte, 1))
-            line[byte] = data[byte];
-        t.valid_bytes = {~uint64_t{0}, ~uint64_t{0}};
+        fill_missing_bytes({&t, line_data(set, w)}, data);
         return;
       }
     }
     assert(false && "fill_missing_bytes called on a miss");
+  }
+
+  static void fill_missing_bytes(Allocation line, const uint8_t *data) {
+    for (uint32_t byte = 0; byte < LINE_SIZE; ++byte) {
+      if (!bytes_valid(*line.tag, byte, 1)) {
+        line.data[byte] = data[byte];
+      }
+    }
+    line.tag->valid_bytes = {~uint64_t{0}, ~uint64_t{0}};
   }
 
   /// @brief Return a mutable pointer to the data for a cache line (must be a hit).
@@ -606,13 +674,15 @@ public:
   uint8_t *line_data_for_write(uint64_t addr, uint32_t vmid = 0,
                                uint64_t address_space_identity = 0) {
     uint32_t set = set_index(addr);
-    if constexpr (LazyStorage)
-      if (!touched_sets_[set])
+    if constexpr (LazyStorage) {
+      if (!touched_sets_[set]) {
         return nullptr;
+      }
+    }
     uint64_t tag = tag_bits(addr);
     for (uint32_t w = 0; w < Associativity; ++w) {
       auto &t = tag_at(set, w);
-      if (t.valid && t.tag == tag && t.vmid == vmid &&
+      if (is_valid(t) && t.tag == tag && t.vmid == vmid &&
           t.address_space_identity == address_space_identity) {
         policy_.access(set, w);
         return line_data(set, w);
@@ -626,11 +696,12 @@ public:
   /// @param fn Callback invoked for each dirty cache line.
   template <typename F> void for_each_dirty(F &&fn) {
     for (uint32_t s = 0; s < NumSets; ++s) {
-      if (!touched_sets_[s])
+      if (!touched_sets_[s]) {
         continue;
+      }
       for (uint32_t w = 0; w < Associativity; ++w) {
         auto &t = tag_at(s, w);
-        if (t.valid && t.dirty) {
+        if (is_valid(t) && t.dirty) {
           uint64_t line_addr =
               (t.tag << (LineSizeBits + log2_sets())) | (static_cast<uint64_t>(s) << LineSizeBits);
           fn(t, line_addr, line_data(s, w));
@@ -647,12 +718,14 @@ public:
   /// @tparam F Callable with signature void(CacheTag&, uint64_t, uint8_t*).
   template <typename F> void for_each_valid_line(F &&fn) {
     for (uint32_t s = 0; s < NumSets; ++s) {
-      if (!touched_sets_[s])
+      if (!touched_sets_[s]) {
         continue;
+      }
       for (uint32_t w = 0; w < Associativity; ++w) {
         auto &t = tag_at(s, w);
-        if (!t.valid)
+        if (!is_valid(t)) {
           continue;
+        }
         const uint64_t line_addr =
             (t.tag << (LineSizeBits + log2_sets())) | (static_cast<uint64_t>(s) << LineSizeBits);
         fn(t, line_addr, line_data(s, w));
@@ -713,14 +786,16 @@ private:
     // allocation of the whole store.
     ZeroStorage() : elements_(LazyStorage ? nullptr : allocate()) {}
     ZeroStorage(const ZeroStorage &other) : elements_(other.elements_ ? allocate() : nullptr) {
-      if (elements_)
+      if (elements_) {
         std::memcpy(elements_.get(), other.elements_.get(), Count * sizeof(T));
+      }
     }
     ZeroStorage &operator=(const ZeroStorage &other) {
       if (this != &other) {
         if (other.elements_) {
-          if (!elements_)
+          if (!elements_) {
             elements_.reset(allocate());
+          }
           std::memcpy(elements_.get(), other.elements_.get(), Count * sizeof(T));
         } else {
           elements_.reset();
@@ -740,10 +815,14 @@ private:
       return elements_[index];
     }
 
+    bool materialized() const { return elements_ != nullptr; }
+
     void materialize() {
-      if constexpr (LazyStorage)
-        if (!elements_)
+      if constexpr (LazyStorage) {
+        if (!elements_) {
           elements_.reset(allocate());
+        }
+      }
     }
 
   private:
@@ -754,11 +833,13 @@ private:
     static T *allocate() {
       while (true) {
         auto *ptr = static_cast<T *>(std::calloc(Count, sizeof(T)));
-        if (ptr || Count == 0)
+        if (ptr || Count == 0) {
           return ptr;
+        }
         std::new_handler handler = std::get_new_handler();
-        if (!handler)
+        if (!handler) {
           std::abort();
+        }
         handler();
       }
     }
@@ -773,6 +854,8 @@ private:
     }
     return bits;
   }
+
+  bool is_valid(const CacheTag &tag) const { return tag.valid == validity_generation_; }
 
   CacheTag &tag_at(uint32_t set, uint32_t way) {
     return tags_[static_cast<size_t>(set) * Associativity + way];
@@ -800,6 +883,8 @@ private:
   // different sets to be accessed concurrently under controller-provided set locks.
   // Full-cache operations still require exclusive maintenance access.
   std::vector<uint8_t> touched_sets_;
+  // Tags whose token differs are invalid. Zero is never current.
+  uint16_t validity_generation_ = 1;
 };
 
 } // namespace simdojo

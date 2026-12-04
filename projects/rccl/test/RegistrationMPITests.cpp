@@ -194,6 +194,11 @@ public:
 
     size_t getContentLength() const { return m_content.size(); }
 
+    bool hasLocalHostOwnerFd() const
+    {
+        return hasPattern("NIC registration uses the local host allocation fd");
+    }
+
 private:
     bool hasPattern(const std::string& pattern) const
     {
@@ -558,7 +563,7 @@ class UBR_DirectAllGather : public RegistrationTestBase
 protected:
     using T = RegTestConfig::DefaultType;
 
-    // Direct AllGather is pinned only when the launcher/config sets NCCL_LAUNCH_ORDER_IMPLICIT=1
+    // Direct AllGather is pinned only when the launcher/config sets RCCL_DDA_ENABLE=0
     // and RCCL_DIRECT_ALLGATHER_THRESHOLD past every swept size; verified below (GTEST_SKIP if not).
     static constexpr unsigned long long kMinDirectAllGatherThreshold = 2147483648ULL;
 
@@ -569,9 +574,9 @@ protected:
             return;
         }
 
-        const char* launchOrder = getenv("NCCL_LAUNCH_ORDER_IMPLICIT");
-        if (!launchOrder || std::string(launchOrder) != "1") {
-            GTEST_SKIP() << "Requires NCCL_LAUNCH_ORDER_IMPLICIT=1 so the DDA "
+        const char* ddaEnable = getenv("RCCL_DDA_ENABLE");
+        if (!ddaEnable || std::string(ddaEnable) != "0") {
+            GTEST_SKIP() << "Requires RCCL_DDA_ENABLE=0 so the DDA "
                             "fast-path is disabled and rcclSelectAllGatherAlgo() "
                             "can select the Direct AllGather path under test. Set "
                             "it in the test config env_variables.";
@@ -2110,6 +2115,12 @@ TEST_F(UBR_MultiSegment, Symmetric_Elastic_Lsa)
          << "Expected 'numSegments " << kNumSegments
          << "' in log - the symmetric-window multi-segment LSA registration "
             "(symMemoryMapLsaTeam) did not fire for the elastic (host-backed) buffer";
+    // RCCL: under NCCL_SYM_REUSE_SYSMEM_HANDLES=1 every rank owns its host segment, so each keeps its own fd.
+    const char* reuseSysmem = getenv("NCCL_SYM_REUSE_SYSMEM_HANDLES");
+    if (reuseSysmem != nullptr && atoi(reuseSysmem) == 1) {
+        ASSERT_TRUE(checker.hasLocalHostOwnerFd())
+            << "Expected each host owner to keep its exported fd for NIC registration";
+    }
  }
  
  /**
@@ -3197,7 +3208,7 @@ protected:
             comm->symmetricSupport && comm->isAllDirectNvlink;
 
         bool expectSymmetric = symmetricRuntimeAvailable;
-        if(comm->devrState.lsaSize < comm->nRanks)
+        if(comm->devrState.lsaTeamSize < comm->nRanks)
         {
             switch(collective)
             {
@@ -3222,7 +3233,7 @@ protected:
         const bool sawLegacy = checker.usedLegacyCollective(collectiveName(collective));
         TEST_INFO("%s path: nNodes=%d lsaSize=%d nRanks=%d symmetricSupport=%d isAllDirectNvlink=%d "
                   "hasLsaMultimem=%d expected=%s observedSymmetric=%d observedLegacy=%d",
-                  collectiveName(collective), comm->nNodes, comm->devrState.lsaSize, comm->nRanks,
+                  collectiveName(collective), comm->nNodes, comm->devrState.lsaTeamSize, comm->nRanks,
                   comm->symmetricSupport, static_cast<int>(comm->isAllDirectNvlink),
                   static_cast<int>(comm->symkState.hasLsaMultimem),
                   expectSymmetric ? "symmetric" : "legacy", static_cast<int>(sawSymmetric),

@@ -112,7 +112,7 @@ if(NOT GPU_TARGETS AND NOT AMDGPU_TARGETS)
     endif()
     include(ROCMCheckTargetIds OPTIONAL RESULT_VARIABLE HAS_ROCM_CHECK_TARGET_IDS)
 
-    set(OPTIONAL_GPU_TARGETS "gfx950;gfx1150;gfx1151;gfx1152;gfx1153;gfx1170;gfx1171;gfx1200;gfx1201;gfx1250;gfx1250-strict")
+    set(OPTIONAL_GPU_TARGETS "gfx950;gfx1150;gfx1151;gfx1152;gfx1153;gfx1170;gfx1171;gfx1200;gfx1201;gfx1250;gfx1250-strict;gfx1251")
     if(HAS_ROCM_CHECK_TARGET_IDS)
         rocm_check_target_ids(OPTIONAL_GPU_TARGETS_AVAILABLE TARGETS ${OPTIONAL_GPU_TARGETS})
     else() # if we don't have rocm_check_target_ids, just assume the targets are available
@@ -122,17 +122,20 @@ if(NOT GPU_TARGETS AND NOT AMDGPU_TARGETS)
 endif()
 
 # Set AMD GPU_TARGETS
-if((AMDGPU_TARGETS OR DEFINED ENV{AMDGPU_TARGETS}) AND (NOT GPU_TARGETS))
+string(STRIP "$ENV{AMDGPU_TARGETS}" ENV_AMDGPU_TARGETS)
+string(STRIP "$ENV{GPU_ARCHS}" ENV_GPU_ARCHS)
+
+if((AMDGPU_TARGETS OR NOT "${ENV_AMDGPU_TARGETS}" STREQUAL "") AND (NOT GPU_TARGETS))
   message("-- ${Red}${PROJECT_NAME} DEPRECATION -- AMDGPU_TARGETS use is deprecated. Use GPU_TARGETS${ColourReset}")
-  if(DEFINED ENV{AMDGPU_TARGETS})
-    set(GPU_TARGETS $ENV{AMDGPU_TARGETS} CACHE STRING "List of specific machine types for library to target")
+  if(NOT "${ENV_AMDGPU_TARGETS}" STREQUAL "")
+    set(GPU_TARGETS ${ENV_AMDGPU_TARGETS} CACHE STRING "List of specific machine types for library to target")
   else()
     set(GPU_TARGETS ${AMDGPU_TARGETS})
   endif()
 endif()
 
-if(DEFINED ENV{GPU_ARCHS})
-  set(GPU_TARGETS $ENV{GPU_ARCHS} CACHE STRING "List of specific machine types for library to target")
+if(NOT "${ENV_GPU_ARCHS}" STREQUAL "")
+  set(GPU_TARGETS ${ENV_GPU_ARCHS} CACHE STRING "List of specific machine types for library to target")
 elseif(GPU_TARGETS)
   message("-- ${White}${PROJECT_NAME} -- GPU_TARGETS set with -D option${ColourReset}")
 else()
@@ -272,13 +275,22 @@ if(HIP_FOUND AND Libva_FOUND AND Libdrm_amdgpu_FOUND AND Threads_FOUND)
   install(FILES samples/jpegDecodeBatchedAsync/CMakeLists.txt samples/jpegDecodeBatchedAsync/jpegdecodebatchedasync.cpp samples/jpegDecodeBatchedAsync/README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/samples/jpegDecodeBatchedAsync)
   install(FILES samples/jpegDecodeCaps/CMakeLists.txt samples/jpegDecodeCaps/jpegdecodecaps.cpp samples/jpegDecodeCaps/README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/samples/jpegDecodeCaps)
   install(FILES samples/rocjpeg_samples_utils.h DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/samples)
+  install(FILES cmake/FindFFmpeg.cmake DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/cmake)
   install(DIRECTORY data/images DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME})
+  install(DIRECTORY data/md5 DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME})
   # install license information - {ROCM_PATH}/share/doc/rocjpeg
   install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})
   # install test cmake
   install(FILES test/CMakeLists.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test)
   install(PROGRAMS test/run_rocjpeg.py DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test)
+  install(FILES test/utils/md5.h DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/utils)
   install(FILES test/rocjpeg_negative_api_tests/CMakeLists.txt test/rocjpeg_negative_api_tests/README.md test/rocjpeg_negative_api_tests/rocjpeg_api_negative_tests.cpp test/rocjpeg_negative_api_tests/rocjpeg_api_negative_tests.h test/rocjpeg_negative_api_tests/rocjpegnegativetest.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocjpeg_negative_api_tests)
+  # install the benchmark script -- {ROCM_PATH}/share/rocjpeg/test/rocjpeg_benchmark
+  install(PROGRAMS test/rocjpeg_benchmark/rocjpeg_benchmark.py DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocjpeg_benchmark)
+  install(FILES test/rocjpeg_benchmark/README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocjpeg_benchmark)
+  # install the VCN engine busy sampler -- {ROCM_PATH}/share/rocjpeg/test/vcn_engine_busy
+  install(PROGRAMS test/vcn_engine_busy/sample-vcn-engine-busy.py DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/vcn_engine_busy)
+  install(FILES test/vcn_engine_busy/README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/vcn_engine_busy)
 
   message("-- ${White}AMD ROCm rocjpeg -- CMAKE_CXX_FLAGS:${CMAKE_CXX_FLAGS}${ColourReset}")
   message("-- ${White}AMD ROCm rocjpeg -- Link Libraries: ${LINK_LIBRARY_LIST}${ColourReset}")
@@ -405,6 +417,7 @@ if(HIP_FOUND AND Libva_FOUND AND Libdrm_amdgpu_FOUND AND Threads_FOUND)
       "$ORIGIN/${ROCJPEG_TEST_BIN_TO_LIB}|$ORIGIN/${ROCJPEG_TEST_BIN_TO_LIB}/rocm_sysdeps/lib")
 
     # Helper macro to add one ExternalProject test and register its install.
+    # Extra arguments are passed on to the configure of the test.
     macro(rocjpeg_add_test_ext TEST_EXE TEST_SOURCE_DIR)
       ExternalProject_Add(test_${TEST_EXE}
         SOURCE_DIR ${TEST_SOURCE_DIR}
@@ -416,6 +429,7 @@ if(HIP_FOUND AND Libva_FOUND AND Libdrm_amdgpu_FOUND AND Threads_FOUND)
                    -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
                    -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
                    "-DCMAKE_INSTALL_RPATH=${ROCJPEG_TEST_INSTALL_RPATH}"
+                   ${ARGN}
         BUILD_ALWAYS ON
         INSTALL_COMMAND ""
         DEPENDS stage_${PROJECT_NAME}
@@ -425,11 +439,16 @@ if(HIP_FOUND AND Libva_FOUND AND Libdrm_amdgpu_FOUND AND Threads_FOUND)
     endmacro()
 
     # Sample tests
-    rocjpeg_add_test_ext(jpegdecode             ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecode)
-    rocjpeg_add_test_ext(jpegdecodebatched       ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecodeBatched)
+    # CMAKE_DISABLE_FIND_PACKAGE_FFmpeg keeps the installed decode samples free of
+    # the build machine's FFmpeg libraries: they link libavutil for their optional
+    # -md5 and -md5_check options when they find FFmpeg. The CTests build the
+    # samples from share/rocjpeg/samples instead, on the machine that runs them.
+    set(ROCJPEG_TEST_NO_FFMPEG -DCMAKE_DISABLE_FIND_PACKAGE_FFmpeg=ON)
+    rocjpeg_add_test_ext(jpegdecode             ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecode ${ROCJPEG_TEST_NO_FFMPEG})
+    rocjpeg_add_test_ext(jpegdecodebatched       ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecodeBatched ${ROCJPEG_TEST_NO_FFMPEG})
     rocjpeg_add_test_ext(jpegdecodeperf          ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecodePerf)
-    rocjpeg_add_test_ext(jpegdecodeasync         ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecodeAsync)
-    rocjpeg_add_test_ext(jpegdecodebatchedasync  ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecodeBatchedAsync)
+    rocjpeg_add_test_ext(jpegdecodeasync         ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecodeAsync ${ROCJPEG_TEST_NO_FFMPEG})
+    rocjpeg_add_test_ext(jpegdecodebatchedasync  ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecodeBatchedAsync ${ROCJPEG_TEST_NO_FFMPEG})
     rocjpeg_add_test_ext(jpegdecodecaps          ${CMAKE_CURRENT_SOURCE_DIR}/samples/jpegDecodeCaps)
   endif()
 

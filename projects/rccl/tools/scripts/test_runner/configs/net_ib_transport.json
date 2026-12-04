@@ -47,6 +47,32 @@
         "NCCL_LAUNCH_MODE": "GROUP"
       }
     },
+    "ubr_multisegment_hybrid_reuse_sysmem": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
+          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
+        }
+      ]
+    },
 
     "socket_poll_bootstrap": {
       "is_gtest": true,
@@ -80,6 +106,12 @@
           "test_filter": "NetPluginSelection.*"
         }
       ]
+    },
+    "net_plugin_selection_mseg": {
+      "extends": "net_plugin_selection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
 
     "net_ib_base": {
@@ -131,8 +163,19 @@
           "name": "GdrFlush_RepeatedFlushBurst",
           "description": "50-iteration GPU recv+flush burst over the dma-buf scratchpad; an intermittent QP async-fatal would surface as a non-success flush. The whole burst must stay clean.",
           "test_filter": "GdrFlushTest.RepeatedFlush_NoFaultBurst"
+        },
+        {
+          "name": "GdrFlush_ScratchpadWriteRoundTrip",
+          "description": "The chained flush must write the host sentinel into the RO=0 scratchpad and read it back. Dropping the write leaves the scratchpad zero.",
+          "test_filter": "GdrFlushTest.ScratchpadWrite_RoundTripsSentinel"
         }
       ]
+    },
+    "net_ib_gdr_flush_mseg": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
     "net_ib_gdr_flush_flag_base": {
       "extends": "net_ib_base",
@@ -161,6 +204,12 @@
         }
       ]
     },
+    "net_ib_gdr_flush_flag_mseg": {
+      "extends": "net_ib_gdr_flush_flag",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
     "net_ib_gdr_flush_flag_4qps": {
       "extends": "net_ib_gdr_flush_flag_base",
       "env_variables": {
@@ -188,6 +237,13 @@
         }
       ]
     },
+    "net_ib_gdr_flush_cast": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GDR_FLUSH_DISABLE": "0"
+      }
+    },
     "net_ib_initialization": {
       "extends": "net_ib_base",
       "timeout": 60,
@@ -206,6 +262,19 @@
           "name": "NetIB_Init_PluginMatchesEnv",
           "description": "The plugin the fixture loaded is the one NCCL_NET names; inherited by the ib-cast variant, which is where the strcmp mismatch used to go unnoticed",
           "test_filter": "NetIbMPITest.PluginMatchesNcclNetEnv"
+        }
+      ]
+    },
+    "net_ib_initialization_mseg": {
+      "extends": "net_ib_initialization",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_Init_DefaultIsIbMseg",
+          "description": "With NCCL_MULTI_SEGMENT_REGISTER=1 and NCCL_NET unset, the fixture drives IB-MSEG, so these suites cannot pass on net_ib",
+          "test_filter": "NetIbMPITest.DefaultPluginIsIbMsegUnderMultiSegmentRegister"
         }
       ]
     },
@@ -238,6 +307,12 @@
           }
         }
       ]
+    },
+    "net_ib_properties_mseg": {
+      "extends": "net_ib_properties",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
 
     "net_ib_connection": {
@@ -281,6 +356,12 @@
         }
       ]
     },
+    "net_ib_connection_mseg": {
+      "extends": "net_ib_connection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
 
     "net_ib_memory": {
       "extends": "net_ib_base",
@@ -307,6 +388,12 @@
           "test_filter": "NetIbMPITest.DeregisterNullHandle"
         }
       ]
+    },
+    "net_ib_memory_mseg": {
+      "extends": "net_ib_memory",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
 
     "net_ib_transfer": {
@@ -363,6 +450,12 @@
           "test_filter": "NetIbMPITest.MultidirectionalTransfer"
         }
       ]
+    },
+    "net_ib_transfer_mseg": {
+      "extends": "net_ib_transfer",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
 
     "net_ib_flush": {
@@ -563,6 +656,12 @@
           "test_filter": "NetIbWqeLatMonTest.*"
         }
       ]
+    },
+    "net_ib_wqe_lat_mseg": {
+      "extends": "net_ib_wqe_lat",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
 
     "net_ib_wqe_lat_multi_qp_split": {
@@ -1131,6 +1230,12 @@
         { "name": "NetIB_GIN_PeerMem_AggregatedMixedBatchCompletesInPostingOrder_Ctx2_1MiB", "description": "GIN peermem: aggregated iget/iput/iput-signal batch completes in posting order (Ctx2, 1MiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx2_1MiB_RegMr" },
         { "name": "NetIB_GIN_PeerMem_AggregatedIPutSignalStress", "description": "GIN peermem: 4096 aggregated iput-signals, one doorbell per 16-op window (RegMr)", "test_filter": "RmaMPIStressTest.AggregatedIPutSignalStress" }
       ]
+    },
+    "net_ib_gin_peermem_mseg": {
+      "extends": "net_ib_gin_peermem",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
     "net_ib_gin_dmabuf": {
       "extends": "net_ib_base",
@@ -1715,9 +1820,21 @@
       "enabled": true
     },
     {
+      "name": "NET - Plugin selection from NCCL_NET (IB-MSEG)",
+      "description": "The test fixture's NCCL_NET resolution under NCCL_MULTI_SEGMENT_REGISTER=1: IB and unset select IB-MSEG (IB-CAST on AINIC), so the (IB-MSEG) NET IB suites drive the IB-MSEG plugin. The library's own selection is covered by the host plugin tests (single rank, no NIC required).",
+      "config": "net_plugin_selection_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Initialization",
       "description": "InfiniBand plugin initialization and device enumeration",
       "config": "net_ib_initialization",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Initialization (IB-MSEG)",
+      "description": "InfiniBand plugin initialization and device enumeration. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_initialization_mseg",
       "enabled": true
     },
     {
@@ -1727,9 +1844,21 @@
       "enabled": true
     },
     {
+      "name": "NET IB - GDR Flush (Whitebox ncclIbIflush) (IB-MSEG)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_gdr_flush_mseg",
+      "enabled": true
+    },
+    {
       "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank)",
       "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes",
       "config": "net_ib_gdr_flush_flag",
+      "enabled": true
+    },
+    {
+      "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank) (IB-MSEG)",
+      "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_gdr_flush_flag_mseg",
       "enabled": true
     },
     {
@@ -1745,9 +1874,21 @@
       "enabled": true
     },
     {
+      "name": "NET IB - GDR Flush (Whitebox ncclIbIflush) (IB-CAST)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst",
+      "config": "net_ib_gdr_flush_cast",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Device Properties",
       "description": "InfiniBand device property queries",
       "config": "net_ib_properties",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Device Properties (IB-MSEG)",
+      "description": "InfiniBand device property queries. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_properties_mseg",
       "enabled": true
     },
     {
@@ -1757,15 +1898,33 @@
       "enabled": true
     },
     {
+      "name": "NET IB - Connection Setup (IB-MSEG)",
+      "description": "InfiniBand listen/connect/accept and error handling. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_connection_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Memory Registration",
       "description": "InfiniBand memory registration and deregistration",
       "config": "net_ib_memory",
       "enabled": true
     },
     {
+      "name": "NET IB - Memory Registration (IB-MSEG)",
+      "description": "InfiniBand memory registration and deregistration. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_memory_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Data Transfer",
       "description": "InfiniBand send/recv with various sizes",
       "config": "net_ib_transfer",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Data Transfer (IB-MSEG)",
+      "description": "InfiniBand send/recv with various sizes. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_transfer_mseg",
       "enabled": true
     },
     {
@@ -1820,6 +1979,12 @@
       "name": "NET IB - WQE Latency Monitor",
       "description": "AICOMRCCL-2013: per-QP WQE latency monitor on live net_ib connections, default QP layout",
       "config": "net_ib_wqe_lat",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - WQE Latency Monitor (IB-MSEG)",
+      "description": "AICOMRCCL-2013: per-QP WQE latency monitor on live net_ib connections, default QP layout. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_wqe_lat_mseg",
       "enabled": true
     },
     {
@@ -2021,6 +2186,12 @@
       "enabled": true
     },
     {
+      "name": "NET IB - GIN Peermem (IB-MSEG)",
+      "description": "GIN plugin tests with peermem support. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_gin_peermem_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - GIN DmaBuf",
       "description": "GIN plugin tests with dma-buf support",
       "config": "net_ib_gin_dmabuf",
@@ -2150,6 +2321,12 @@
       "name": "NET IB - CAST Recovery Nightly Drift (2)",
       "description": "Open finding: post-recovery ping-pong drifts a message apart",
       "config": "fault_recovery_nightly_drift",
+      "enabled": false
+    },
+    {
+      "name": "Multi-Segment - Hybrid Window Owner FDs",
+      "description": "Disabled: LSA-only single-node test with no NET IB transport path; the platform configs run it",
+      "config": "ubr_multisegment_hybrid_reuse_sysmem",
       "enabled": false
     }
   ]

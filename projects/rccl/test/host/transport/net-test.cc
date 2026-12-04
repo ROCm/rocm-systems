@@ -29,12 +29,20 @@
 #include <utility>
 #include <vector>
 
+// Include immintrin.h before the macro so gdrwrap.h's wc_store_fence() reaches ObserveSfence() on x86_64.
+static void ObserveSfence();
+#if defined(__x86_64__)
+#include <immintrin.h>
+#define _mm_sfence() ObserveSfence()
+#endif
+
 #include "ScopedHook.h"
 #include "fakes/env_fakes.h"
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/net_ib_cast_common_fakes.h"
 #include "fakes/net_ib_cast_connect_fakes.h"
+#include "fakes/net_ib_multiseg_fakes.h"
 #include "fakes/proxy_fakes.h"
 #include "fakes/rccl_wrap_fakes.h"
 #include "fakes/rocmwrap_fakes.h"
@@ -53,6 +61,15 @@
 // non-null ncclGdrCopy selects net.cc's GDRCopy arms.
 struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU] = {};
 gdr_t ncclGdrCopy = nullptr;
+
+// The send connection a fence is checked against, and whether a fence ran while its GDRCopy sync word held the
+// initial credit.
+static sendNetResources* g_fenceWatch = nullptr;
+static bool g_creditFenced = false;
+
+static void ObserveSfence() {
+  if (g_fenceWatch && g_fenceWatch->gdcSync && *g_fenceWatch->gdcSync == (uint64_t)-NCCL_STEPS) g_creditFenced = true;
+}
 
 namespace {
 
@@ -341,6 +358,8 @@ class NetMicrotestBase : public ::testing::Test {
   ncclProxyState proxyState_{};
   ncclNet_t savedNetIb_{};
   bool usingNetIb_ = false;
+  ncclNet_t savedNetIbMseg_{};
+  bool usingNetIbMseg_ = false;
 
   // Runs the proxy on ncclNetIb, wired to the fake net (a copy of vtable_ as it is now). net.cc keys
   // IB-only paths off that address.
@@ -349,6 +368,14 @@ class NetMicrotestBase : public ::testing::Test {
     usingNetIb_ = true;
     ncclNetIb = vtable_;
     proxyState_.ncclNet = &ncclNetIb;
+  }
+
+  // The same on ncclNetIbMseg, net_ib's IB-MSEG copy.
+  void UseIbMsegPlugin() {
+    if (!usingNetIbMseg_) savedNetIbMseg_ = ncclNetIbMseg;
+    usingNetIbMseg_ = true;
+    ncclNetIbMseg = vtable_;
+    proxyState_.ncclNet = &ncclNetIbMseg;
   }
 
   void SetUp() override {
@@ -372,6 +399,7 @@ class NetMicrotestBase : public ::testing::Test {
 
   void TearDown() override {
     if (usingNetIb_) ncclNetIb = savedNetIb_;
+    if (usingNetIbMseg_) ncclNetIbMseg = savedNetIbMseg_;
     g_activeNet = nullptr;
     rcclPrimaryNicInfo = {rcclIBNicTypeUnknown, 0, 0};
     ncclGdrCopy = nullptr;
@@ -383,6 +411,7 @@ class NetMicrotestBase : public ::testing::Test {
     ResetTopoStubs();
     ResetNetIbCastCommonFakes();
     ResetNetIbCastConnectFakes();
+    ResetNetIbMultisegFakes();
     ResetTransportNetIbConnectNetFakes();
     ResetTransportNetIbFakes();
     ResetTransportP2pFakes();
@@ -667,6 +696,7 @@ TEST_F(NetAttrsMicrotest, SetNetAttrs_PluginWithoutHints_LeavesCacheUntouched) {
 TEST_F(NetAttrsMicrotest, SetXferAttrs_SendCollective_PinsSendPeersFlowsAndAlgo) {
   proxyState_.netAttr = NCCL_NET_ATTR_INIT;
   args_.nPeers = 2;
+  args_.minPeers = 2;
   args_.nChannels = 4;
   args_.collAPI = ncclFuncAllReduce;
   args_.algorithm = NCCL_ALGO_RING;
@@ -801,7 +831,7 @@ class NetAllocMicrotestBase : public NetMicrotestBase {
       return hipSuccess;
     };
     g_ncclP2pAllocateShareableBuffer = [this](size_t n, int, ncclIpcDesc* desc, void** p, int, ncclMemManager*,
-                                              ncclMemType_t) {
+                                              ncclMemType_t, bool) {
       ++shareableAllocs_;
       *p = Alloc(n);
       memset(desc, 0xAB, sizeof(*desc));
@@ -945,7 +975,7 @@ TEST_F(NetSharedBuffersMicrotest, Init_DeviceBufferWithCuMem_AllocatesShareable)
 
 TEST_F(NetSharedBuffersMicrotest, Init_AllocationFails_ReturnsError) {
   ScopedHook alloc(g_ncclP2pAllocateShareableBuffer,
-                   [](size_t, int, ncclIpcDesc*, void**, int, ncclMemManager*, ncclMemType_t) {
+                   [](size_t, int, ncclIpcDesc*, void**, int, ncclMemManager*, ncclMemType_t, bool) {
                      return ncclSystemError;
                    });
 
@@ -1382,6 +1412,21 @@ TEST_F(NetProxySetupMicrotest, RecvSetup_IbPlugin_PassesGdrFlushFlagToListenComm
     EXPECT_EQ(g_ibSetListenGdrFlushFlagCalls[0].first, &net_.listenComm);
     EXPECT_EQ(g_ibSetListenGdrFlushFlagCalls[0].second, flag);
   }
+}
+
+TEST_F(NetProxySetupMicrotest, RecvSetup_IbMsegPlugin_PassesGdrFlushFlagToTheForksListenComm) {
+  UseIbMsegPlugin();
+  for (int flag : {1, 0}) {
+    SCOPED_TRACE(flag);
+    ResetConn();
+    g_ibMsegSetListenGdrFlushFlagCalls.clear();
+    req_.gdrFlushFlag = flag;
+    ASSERT_EQ(RecvSetup(), ncclSuccess);
+    ASSERT_EQ(g_ibMsegSetListenGdrFlushFlagCalls.size(), 1u);
+    EXPECT_EQ(g_ibMsegSetListenGdrFlushFlagCalls[0].first, &net_.listenComm);
+    EXPECT_EQ(g_ibMsegSetListenGdrFlushFlagCalls[0].second, flag);
+  }
+  EXPECT_TRUE(g_ibSetListenGdrFlushFlagCalls.empty());
 }
 
 TEST_F(NetProxySetupMicrotest, Setup_WrongRequestSize_RejectedWithoutResources) {
@@ -2629,13 +2674,14 @@ TEST_F(NetSendProxyConnectMicrotest, IbPlugins_ApplyP2pPolicy) {
   sendNetResources* r = AddConn();
   r->isP2p = 1;
   struct RestoreIbPlugins {
-    ncclNet_t ib = ncclNetIb, cast = netIbCast;
+    ncclNet_t ib = ncclNetIb, cast = netIbCast, mseg = ncclNetIbMseg;
     ~RestoreIbPlugins() {
       ncclNetIb = ib;
       netIbCast = cast;
+      ncclNetIbMseg = mseg;
     }
   } restore;
-  ncclNetIb = netIbCast = vtable_;
+  ncclNetIb = netIbCast = ncclNetIbMseg = vtable_;
   void* policyHandle = nullptr;
   int policyP2p = -1;
   ScopedHook ib(g_rcclNetP2pPolicy, [&](void* h, int p2p) {
@@ -2664,6 +2710,22 @@ TEST_F(NetSendProxyConnectMicrotest, IbPlugins_ApplyP2pPolicy) {
   EXPECT_EQ(castHandle, args_.handle);
   EXPECT_EQ(castP2p, 1);
   EXPECT_EQ(ib.calls, 1);
+
+  void* msegHandle = nullptr;
+  int msegP2p = -1;
+  ScopedHook mseg(g_ibMsegNetP2pPolicy, [&](void* h, int p2p) {
+    msegHandle = h;
+    msegP2p = p2p;
+    return ncclSuccess;
+  });
+  AddConn()->isP2p = 1;
+  proxyState_.ncclNet = &ncclNetIbMseg;
+  EXPECT_EQ(Connect(2), ncclSuccess);
+  EXPECT_EQ(mseg.calls, 1);
+  EXPECT_EQ(msegHandle, args_.handle);
+  EXPECT_EQ(msegP2p, 1);
+  EXPECT_EQ(ib.calls, 1);
+  EXPECT_EQ(cast.calls, 1);
 }
 
 TEST_F(NetSendProxyConnectMicrotest, DedicatedHostBuffers_RegistersEveryProtocol) {
@@ -2726,12 +2788,13 @@ TEST_F(NetSendProxyConnectMicrotest, DedicatedGdrShareable_AllocatesIpcAlignedBa
   sendNetResources* r = AddConn(0, 1);
   conns_[0].sameProcess = 0;
   ScopedHook shm(g_shmAllocateShareableBuffer, [this](size_t n, bool, void*, void** h, void** d) {
-    *h = *d = Alloc(n);
+    EXPECT_EQ(d, nullptr);  // the proxy maps its SHM bank for the CPU only
+    *h = Alloc(n);
     return ncclSuccess;
   });
   size_t allocated = 0;
   ScopedHook alloc(g_ncclP2pAllocateShareableBuffer, [&](size_t n, int, ncclIpcDesc*, void** p, int,
-                                                         ncclMemManager*, ncclMemType_t) {
+                                                         ncclMemManager*, ncclMemType_t, bool) {
     allocated = n;
     *p = Alloc(n);
     return ncclSuccess;
@@ -2758,7 +2821,8 @@ TEST_F(NetSendProxyConnectMicrotest, RemoteProxy_ZeroesShmControlWords) {
   sendNetResources* r = AddConn();
   conns_[0].sameProcess = 0;
   ScopedHook shm(g_shmAllocateShareableBuffer, [this](size_t n, bool, void*, void** h, void** d) {
-    *h = *d = Alloc(n);
+    EXPECT_EQ(d, nullptr);  // the proxy maps its SHM bank for the CPU only
+    *h = Alloc(n);
     memset(*h, 0xFF, n);
     return ncclSuccess;
   });
@@ -2860,6 +2924,24 @@ TEST_F(NetSendProxyConnectMicrotest, GdrCopy_HeadLivesInGdcMemory) {
   EXPECT_EQ(r->sendMem->head, 0u);
   EXPECT_EQ(resp_.mems[NCCL_NET_MAP_GDCMEM].cpuPtr, reinterpret_cast<char*>(r->gdcSync));
   EXPECT_EQ(resp_.mems[NCCL_NET_MAP_GDCMEM].size, (ssize_t)sizeof(uint64_t));
+}
+
+// The initial credit is written through the GDRCopy WC mapping, so wc_store_fence() must follow it.
+TEST_F(NetSendProxyConnectMicrotest, GdrCopy_InitialCreditIsFencedOut) {
+#if !defined(__x86_64__)
+  GTEST_SKIP() << "wc_store_fence() is observed through _mm_sfence(), x86_64 only";
+#endif
+  ncclGdrCopy = reinterpret_cast<gdr_t>(0x1);
+  sendNetResources* r = AddConn(/*shared=*/1);
+  g_fenceWatch = r;
+  g_creditFenced = false;
+
+  ncclResult_t res = Connect();
+  g_fenceWatch = nullptr;
+
+  ASSERT_EQ(res, ncclSuccess);
+  ASSERT_NE(r->gdcSync, nullptr);
+  EXPECT_TRUE(g_creditFenced) << "initial credit written to the GDRCopy sync word without wc_store_fence()";
 }
 
 TEST_F(NetSendProxyConnectMicrotest, GdrCopyNotApplicable_HeadStaysInHostMemory) {
@@ -2984,6 +3066,20 @@ TEST_F(NetSendProxyConnectMicrotest, CuMemDmaBufPoolBuffer_ExportedAndClosedOnIt
   EXPECT_EQ(net_.regMrDmaBufs[0].fd, exports_[0].fd);
   EXPECT_EQ(net_.regMrDmaBufs[0].offset, 0u);
   EXPECT_EQ(fcntl(exports_[0].fd, F_GETFD), -1);
+}
+
+TEST_F(NetSendProxyConnectMicrotest, CuMemDmaBufRegistrationFails_ClosesExportedFd) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  sendNetResources* r = AddConn(/*shared=*/1, ncclTopoGdrModeDefault);
+  r->useDmaBuf = 1;
+  net_.regMrDmaBufResult = ncclSystemError;
+
+  EXPECT_EQ(Connect(), ncclSystemError);
+
+  ASSERT_EQ(exports_.size(), 1u);
+  ASSERT_EQ(net_.regMrDmaBufs.size(), 1u);
+  EXPECT_EQ(net_.regMrDmaBufs[0].fd, exports_[0].fd);
+  EXPECT_FALSE(FdOpen(exports_[0].fd));
 }
 
 TEST_F(NetSendProxyConnectMicrotest, CuMemDmaBufPoolBesideStagingBank_ExportedSeparately) {
@@ -3184,6 +3280,7 @@ TEST_F(NetRecvProxyConnectMicrotest, IbGdrFlushFlag_AllocatesZeroedSeqAndReturns
 
   EXPECT_EQ(flagComm, &net_.recvComm);
   EXPECT_EQ(r->gdrFlushFlag, flags);
+  EXPECT_EQ(r->gdrFlushOps, rcclIbGdrFlushOpsFor(&ncclNetIb));
   ASSERT_NE(r->gdrFlushSeq, nullptr);
   EXPECT_EQ(devAllocs_, 2);  // the buffer bank, then the sequence
   EXPECT_EQ(lastSize, NCCL_STEPS * sizeof(uint64_t));
@@ -3193,6 +3290,34 @@ TEST_F(NetRecvProxyConnectMicrotest, IbGdrFlushFlag_AllocatesZeroedSeqAndReturns
   EXPECT_EQ(lastFlags, (unsigned)hipDeviceMallocFinegrained);
 #endif
   for (int i = 0; i < NCCL_STEPS; i++) EXPECT_EQ(r->gdrFlushSeq[i], 0u) << "slot " << i;
+  EXPECT_EQ(resp_.gdrFlushFlag, flags);
+  EXPECT_EQ(resp_.gdrFlushSeq, r->gdrFlushSeq);
+}
+
+TEST_F(NetRecvProxyConnectMicrotest, IbMsegGdrFlushFlag_ReturnsTheForksFlag) {
+  UseIbMsegPlugin();
+  uint64_t flags[8] = {};
+  void* flagComm = nullptr;
+  ScopedHook msegFlag(g_ibMsegGetGpuFlushFlag, [&](void* comm) {
+    flagComm = comm;
+    return flags;
+  });
+  ScopedHook ibFlag(g_ibGetGpuFlushFlag, [](void*) -> uint64_t* { return nullptr; });
+  ScopedHook alloc(g_hipExtMallocWithFlags, [&](void** p, size_t n, unsigned) {
+    ++devAllocs_;
+    *p = Alloc(n);
+    return hipSuccess;
+  });
+  recvNetResources* r = AddRecvConn(0, 1);
+  r->needFlush = ncclTopoFlushAlways;
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  EXPECT_EQ(flagComm, &net_.recvComm);
+  EXPECT_EQ(ibFlag.calls, 0);
+  EXPECT_EQ(r->gdrFlushFlag, flags);
+  EXPECT_EQ(r->gdrFlushOps, rcclIbGdrFlushOpsFor(&ncclNetIbMseg));
+  ASSERT_NE(r->gdrFlushSeq, nullptr);
   EXPECT_EQ(resp_.gdrFlushFlag, flags);
   EXPECT_EQ(resp_.gdrFlushSeq, r->gdrFlushSeq);
 }
@@ -3280,7 +3405,7 @@ TEST_F(NetRecvProxyConnectMicrotest, DedicatedGdrCuMem_AllocatesShareableBank) {
   ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
   size_t allocated = 0;
   ScopedHook alloc(g_ncclP2pAllocateShareableBuffer, [&](size_t n, int, ncclIpcDesc*, void** p, int,
-                                                         ncclMemManager*, ncclMemType_t) {
+                                                         ncclMemManager*, ncclMemType_t, bool) {
     allocated = n;
     *p = Alloc(n);
     return ncclSuccess;
@@ -3531,6 +3656,20 @@ TEST_F(NetRecvProxyConnectMicrotest, CuMemDmaBufPoolBuffer_ExportedAndClosedOnIt
   EXPECT_EQ(fcntl(exports_[0].fd, F_GETFD), -1);
 }
 
+TEST_F(NetRecvProxyConnectMicrotest, CuMemDmaBufRegistrationFails_ClosesExportedFd) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  recvNetResources* r = AddRecvConn(/*shared=*/1, ncclTopoGdrModeDefault);
+  r->useDmaBuf = 1;
+  net_.regMrDmaBufResult = ncclSystemError;
+
+  EXPECT_EQ(Connect(), ncclSystemError);
+
+  ASSERT_EQ(exports_.size(), 1u);
+  ASSERT_EQ(net_.regMrDmaBufs.size(), 1u);
+  EXPECT_EQ(net_.regMrDmaBufs[0].fd, exports_[0].fd);
+  EXPECT_FALSE(FdOpen(exports_[0].fd));
+}
+
 TEST_F(NetRecvProxyConnectMicrotest, CuMemDmaBufPoolBesideStagingBank_ExportedSeparately) {
   ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
   proxyState_.allocP2pNetLLBuffers = true;
@@ -3620,7 +3759,8 @@ TEST_F(NetSendProxyFreeMicrotest, RemoteProxy_ClosesShmAndReleasesShareableBank)
   AddConn(0, 1);
   conns_[0].sameProcess = 0;
   ScopedHook shm(g_shmAllocateShareableBuffer, [this](size_t n, bool, void*, void** h, void** d) {
-    *h = *d = Alloc(n);
+    EXPECT_EQ(d, nullptr);  // the proxy maps its SHM bank for the CPU only
+    *h = Alloc(n);
     return ncclSuccess;
   });
   ASSERT_EQ(Connect(), ncclSuccess);
@@ -4359,10 +4499,9 @@ TEST_F(NetProxyRegBufferMicrotest, Reg_PluginFails_DeclinesWithoutError) {
   }
 }
 
-TEST_F(NetProxyRegBufferMicrotest, Reg_HsaDmaBuf_RegistersByFdEvenAcrossSegments) {
+TEST_F(NetProxyRegBufferMicrotest, Reg_HsaDmaBuf_RegistersByFd) {
   pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
   sendRes_.useDmaBuf = recvRes_.useDmaBuf = 1;
-  info_.numSegments = 2;
   for (bool send : {true, false}) {
     SCOPED_TRACE(send);
     net_.regMrDmaBufs.clear();
@@ -4375,6 +4514,23 @@ TEST_F(NetProxyRegBufferMicrotest, Reg_HsaDmaBuf_RegistersByFdEvenAcrossSegments
     EXPECT_EQ(fcntl(g_exportedFds.back(), F_GETFD), -1);
     EXPECT_EQ(resp_, reinterpret_cast<void*>(0x10000));
   }
+  EXPECT_TRUE(net_.regMrs.empty());
+}
+
+// RCCL: the HSA export covers only the first VMM segment, so a multi-segment buffer declines.
+TEST_F(NetProxyRegBufferMicrotest, Reg_HsaDmaBuf_MultiSegment_Declines) {
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  sendRes_.useDmaBuf = recvRes_.useDmaBuf = 1;
+  info_.numSegments = 2;
+  const size_t exported = g_exportedFds.size();
+  for (bool send : {true, false}) {
+    SCOPED_TRACE(send);
+    ASSERT_EQ(Reg(send), ncclSuccess);
+    EXPECT_EQ(resp_, nullptr);
+    EXPECT_TRUE(ncclIntruQueueEmpty(&Conn(send).proxyMemHandleQueue));
+  }
+  EXPECT_EQ(g_exportedFds.size(), exported);
+  EXPECT_TRUE(net_.regMrDmaBufs.empty());
   EXPECT_TRUE(net_.regMrs.empty());
 }
 
@@ -4403,6 +4559,7 @@ class NetProxyRegBufferCuMemMicrotest : public NetProxyRegBufferMicrotest {
     NetProxyRegBufferMicrotest::SetUp();
     g_cuMemEnable = [] { return 1; };
     sendRes_.useDmaBuf = recvRes_.useDmaBuf = 1;
+    proxyState_.rcclMultiSegNet = true;
     exports_.Install();
   }
   void TearDown() override {
@@ -4412,7 +4569,6 @@ class NetProxyRegBufferCuMemMicrotest : public NetProxyRegBufferMicrotest {
 };
 
 TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_RegistersByExportedFdAndClosesIt) {
-  info_.numSegments = 2;  // DMA-BUF handles multi-segment buffers
   for (bool send : {true, false}) {
     SCOPED_TRACE(send);
     net_.regMrDmaBufs.clear();
@@ -4426,6 +4582,97 @@ TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_RegistersByExportedFdAndClosesIt) {
     EXPECT_EQ(resp_, reinterpret_cast<void*>(0x10000));
     EXPECT_EQ(fcntl(exports_.back().fd, F_GETFD), -1);
   }
+  EXPECT_TRUE(net_.regMrs.empty());
+}
+
+// RCCL: a multi-segment buffer exports nothing here; fd -1 asks the plugin for one MR per segment.
+TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_MultiSegment_AsksThePluginForPerSegmentMrs) {
+  info_.numSegments = 2;
+  for (bool send : {true, false}) {
+    SCOPED_TRACE(send);
+    net_.regMrDmaBufs.clear();
+
+    ASSERT_EQ(Reg(send), ncclSuccess);
+
+    ASSERT_EQ(net_.regMrDmaBufs.size(), 1u);
+    const uint64_t flags = (uint32_t)getHandleForAddressRangeFlags(send ? sendRes_.useGdr : recvRes_.useGdr);
+    EXPECT_EQ(net_.regMrDmaBufs[0].comm, Comm(send));
+    EXPECT_EQ(net_.regMrDmaBufs[0].fd, -1);
+    EXPECT_EQ(net_.regMrDmaBufs[0].offset, flags);
+    EXPECT_EQ(resp_, reinterpret_cast<void*>(0x10000));
+  }
+  EXPECT_TRUE(exports_.empty());
+  EXPECT_TRUE(net_.regMrs.empty());
+}
+
+// RCCL: without the comm's multi-segment flag the plugin never receives fd -1.
+TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_MultiSegment_WithoutCommFlag_Declines) {
+  proxyState_.rcclMultiSegNet = false;
+  info_.numSegments = 2;
+  for (bool send : {true, false}) {
+    SCOPED_TRACE(send);
+    net_.regMrDmaBufs.clear();
+    ASSERT_EQ(Reg(send), ncclSuccess);
+    EXPECT_EQ(resp_, nullptr);
+    EXPECT_TRUE(net_.regMrDmaBufs.empty());
+    EXPECT_TRUE(ncclIntruQueueEmpty(&Conn(send).proxyMemHandleQueue));
+  }
+  EXPECT_TRUE(exports_.empty());
+}
+
+// RCCL: with the comm flag set, a plugin without regMrDmaBuf still declines a multi-segment buffer.
+TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_MultiSegment_PluginWithoutRegMrDmaBuf_Declines) {
+  vtable_.regMrDmaBuf = nullptr;
+  info_.numSegments = 2;
+  for (bool send : {true, false}) {
+    SCOPED_TRACE(send);
+    ASSERT_EQ(Reg(send), ncclSuccess);
+    EXPECT_EQ(resp_, nullptr);
+    EXPECT_TRUE(ncclIntruQueueEmpty(&Conn(send).proxyMemHandleQueue));
+  }
+  EXPECT_TRUE(net_.regMrDmaBufs.empty());
+  EXPECT_TRUE(net_.regMrs.empty());
+  EXPECT_TRUE(exports_.empty());
+}
+
+// RCCL: with the comm flag set, a multi-segment buffer still declines without DMA-BUF or with cuMem off.
+TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_MultiSegment_WithoutDmaBufOrCuMem_Declines) {
+  info_.numSegments = 2;
+  for (bool cuMemOn : {true, false}) {
+    g_cuMemEnable = [cuMemOn] { return cuMemOn ? 1 : 0; };
+    sendRes_.useDmaBuf = recvRes_.useDmaBuf = cuMemOn ? 0 : 1;
+    for (bool send : {true, false}) {
+      SCOPED_TRACE(std::string(cuMemOn ? "useDmaBuf=0" : "cuMem off") + (send ? " send" : " recv"));
+      ASSERT_EQ(Reg(send), ncclSuccess);
+      EXPECT_EQ(resp_, nullptr);
+      EXPECT_TRUE(ncclIntruQueueEmpty(&Conn(send).proxyMemHandleQueue));
+    }
+  }
+  EXPECT_TRUE(net_.regMrDmaBufs.empty());
+  EXPECT_TRUE(net_.regMrs.empty());
+  EXPECT_TRUE(exports_.empty());
+}
+
+// RCCL: a failed per-segment registration declines; no whole-range export, HSA or regMr fallback.
+TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_MultiSegment_PluginFails_Declines) {
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  net_.regMrDmaBufResult = ncclSystemError;
+  info_.numSegments = 2;
+  const size_t hsaExported = g_exportedFds.size();
+  for (bool send : {true, false}) {
+    SCOPED_TRACE(send);
+    net_.regMrDmaBufs.clear();
+
+    ASSERT_EQ(Reg(send), ncclSuccess);
+
+    EXPECT_EQ(done_, 1);
+    ASSERT_EQ(net_.regMrDmaBufs.size(), 1u);
+    EXPECT_EQ(net_.regMrDmaBufs[0].fd, -1);
+    EXPECT_EQ(resp_, nullptr);
+    EXPECT_TRUE(ncclIntruQueueEmpty(&Conn(send).proxyMemHandleQueue));
+  }
+  EXPECT_TRUE(exports_.empty());
+  EXPECT_EQ(g_exportedFds.size(), hsaExported);
   EXPECT_TRUE(net_.regMrs.empty());
 }
 
@@ -5136,6 +5383,7 @@ TEST_F(NetRecvProgressMicrotest, Post_Dedicated_PostsSliceSizedSlot) {
 }
 
 TEST_F(NetRecvProgressMicrotest, Post_GdrFlushFlag_HintsWhetherTheReceiveIsSimple) {
+  res_.gdrFlushOps = rcclIbGdrFlushOpsFor(&ncclNetIb);
   uint64_t flags[8] = {};
   auto post = [&](int protocol, uint64_t* flag) {
     args_ = std::make_unique<ncclProxyArgs>();
@@ -5159,6 +5407,28 @@ TEST_F(NetRecvProgressMicrotest, Post_GdrFlushFlag_HintsWhetherTheReceiveIsSimpl
     EXPECT_EQ(g_ibSetGpuFlushFlagHintCalls[0].first, &net_.recvComm);
     EXPECT_EQ(g_ibSetGpuFlushFlagHintCalls[0].second, p == NCCL_PROTO_SIMPLE ? 1 : 0);
   }
+}
+
+TEST_F(NetRecvProgressMicrotest, Post_GdrFlushFlag_IbMsegHintsThroughTheFork) {
+  res_.gdrFlushOps = rcclIbGdrFlushOpsFor(&ncclNetIbMseg);
+  uint64_t flags[8] = {};
+  for (int p : {NCCL_PROTO_SIMPLE, NCCL_PROTO_LL}) {
+    SCOPED_TRACE(p);
+    g_ibMsegSetGpuFlushFlagHintCalls.clear();
+    args_ = std::make_unique<ncclProxyArgs>();
+    args_->state = ncclProxyOpReady;
+    args_->protocol = p;
+    args_->sliceSteps = args_->chunkSteps = 1;
+    args_->collAPI = ncclFuncRecv;
+    args_->nPeers = args_->nChannels = 1;
+    res_.gdrFlushFlag = flags;
+    AddSub(1);
+    ASSERT_EQ(Progress(), ncclSuccess);
+    ASSERT_EQ(g_ibMsegSetGpuFlushFlagHintCalls.size(), 1u);
+    EXPECT_EQ(g_ibMsegSetGpuFlushFlagHintCalls[0].first, &net_.recvComm);
+    EXPECT_EQ(g_ibMsegSetGpuFlushFlagHintCalls[0].second, p == NCCL_PROTO_SIMPLE ? 1 : 0);
+  }
+  EXPECT_TRUE(g_ibSetGpuFlushFlagHintCalls.empty());
 }
 
 TEST_F(NetRecvProgressMicrotest, Post_PipelineFull_Waits) {
@@ -5209,7 +5479,7 @@ TEST_F(NetRecvProgressMicrotest, Post_SharedRegistered_WaitsForKernelThenPostsUs
 
   Fifo(sub.base).size = 0;  // the kernel has started
   ASSERT_EQ(Progress(), ncclSuccess);
-  Fifo(sub.base).size = -1;
+  EXPECT_EQ(Fifo(sub.base).size, -1);  // the gate consumes the kernel's flag
   ASSERT_EQ(Progress(), ncclSuccess);
 
   ASSERT_EQ(net_.irecvs.size(), 2u);
@@ -5308,7 +5578,7 @@ TEST_F(NetRecvProgressMicrotest, PostFirstPass_PinsTransferHints) {
   EXPECT_EQ(net_.lastAttr.recvCommAttr.maxFlowsPerPeer, 3);
 }
 
-TEST_F(NetRecvProgressMicrotest, Receive_Completed_ReleasesFifoSlotAndRecordsSize) {
+TEST_F(NetRecvProgressMicrotest, Receive_Completed_KeepsFifoSlotAndRecordsSize) {
   ncclProxySubArgs& sub = AddSub(1);
   Fifo(res_.step).size = 99;  // the slot of the op's first step
 
@@ -5318,7 +5588,7 @@ TEST_F(NetRecvProgressMicrotest, Receive_Completed_ReleasesFifoSlotAndRecordsSiz
   EXPECT_EQ(net_.tested[0], sub.recvRequestsCache[0]);  // requests are indexed by the op-relative step
   EXPECT_EQ(sub.received, 1u);
   EXPECT_EQ(sub.transSize, 64u);
-  EXPECT_EQ(Fifo(sub.base).size, -1);
+  EXPECT_EQ(Fifo(sub.base).size, 99);  // only the registered-buffer gate resets the slot
   EXPECT_EQ(sub.requests[0], nullptr);
   EXPECT_TRUE(net_.iflushes.empty());
 }
@@ -5351,6 +5621,7 @@ TEST_F(NetRecvProgressMicrotest, Receive_GpuFlagWait_PublishesFlagSeqInsteadOfFl
   NeedGdrFlush();
   uint64_t flags[8] = {}, seq[NCCL_STEPS] = {};
   res_.gdrFlushFlag = flags;
+  res_.gdrFlushOps = rcclIbGdrFlushOpsFor(&ncclNetIb);
   res_.gdrFlushSeq = seq;
   void* seqComm = nullptr;
   ScopedHook flagSeq(g_ibGetGpuFlushFlagSeq, [&](void* comm) {
@@ -5370,11 +5641,29 @@ TEST_F(NetRecvProgressMicrotest, Receive_GpuFlagWait_PublishesFlagSeqInsteadOfFl
   }
 }
 
+TEST_F(NetRecvProgressMicrotest, Receive_GpuFlagWait_IbMsegPublishesTheForksFlagSeq) {
+  NeedGdrFlush();
+  uint64_t flags[8] = {}, seq[NCCL_STEPS] = {};
+  res_.gdrFlushFlag = flags;
+  res_.gdrFlushOps = rcclIbGdrFlushOpsFor(&ncclNetIbMseg);
+  res_.gdrFlushSeq = seq;
+  ScopedHook msegSeq(g_ibMsegGetGpuFlushFlagSeq, [](void*) { return uint64_t{0xabcdef}; });
+  ScopedHook ibSeq(g_ibGetGpuFlushFlagSeq, [](void*) { return uint64_t{1}; });
+  ncclProxySubArgs& sub = AddSub(1);
+
+  ASSERT_NO_FATAL_FAILURE(PostAndReceive(64));
+
+  EXPECT_TRUE(net_.iflushes.empty());
+  EXPECT_EQ(ibSeq.calls, 0);
+  EXPECT_EQ(seq[sub.base % NCCL_STEPS], 0xabcdefu);
+}
+
 TEST_F(NetRecvProgressMicrotest, Receive_GpuFlagWait_SkipsGroupedSubPastItsLastStep) {
   NeedGdrFlush();
   res_.maxRecvs = 2;
   uint64_t flags[8] = {}, seqA[NCCL_STEPS] = {}, seqB[NCCL_STEPS] = {};
   res_.gdrFlushFlag = flags;
+  res_.gdrFlushOps = rcclIbGdrFlushOpsFor(&ncclNetIb);
   res_.gdrFlushSeq = seqA;
   ncclProxySubArgs& a = AddSub(1);
   // Another connection on the same recv comm, with one more step than `a`.
@@ -5401,6 +5690,7 @@ TEST_F(NetRecvProgressMicrotest, Receive_GpuFlagWait_SkipsGroupedSubPastItsLastS
 }
 
 TEST_F(NetRecvProgressMicrotest, Receive_GpuFlagWait_NothingToFlush_PublishesNothing) {
+  res_.gdrFlushOps = rcclIbGdrFlushOpsFor(&ncclNetIb);
   uint64_t flags[8] = {}, seq[NCCL_STEPS] = {};
   ScopedHook flagSeq(g_ibGetGpuFlushFlagSeq, [](void*) { return uint64_t{0x123456}; });
   for (bool emptyStep : {true, false}) {
@@ -5430,6 +5720,7 @@ TEST_F(NetRecvProgressMicrotest, Receive_GroupedSubWithoutFlagSeq_FlushesInstead
   res_.maxRecvs = 2;
   uint64_t flags[8] = {}, seq[NCCL_STEPS] = {};
   res_.gdrFlushFlag = flags;
+  res_.gdrFlushOps = rcclIbGdrFlushOpsFor(&ncclNetIb);
   res_.gdrFlushSeq = seq;
   AddSub(1);
   // Another connection on the same recv comm whose sequence was never allocated.

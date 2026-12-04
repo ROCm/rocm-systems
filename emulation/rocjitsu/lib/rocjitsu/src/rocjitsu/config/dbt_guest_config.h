@@ -10,6 +10,7 @@
 #include "util/diagnostic.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -132,7 +133,7 @@ util::Result apply_resolved_dbt_host_gpu_id(DbtGuestConfig &config, std::string_
 /// @brief Atomically write the per-invocation runtime config handoff.
 /// @returns false when enabled DBT lacks a resolved host GPU or the handoff cannot be published.
 bool write_dbt_runtime_config_handoff(const std::string &config_path, const DbtGuestConfig &config,
-                                      pid_t pid);
+                                      const std::filesystem::path &invocation_runtime_dir);
 
 /// @brief Parse the config path and optional resolved GPU ID from a runtime handoff.
 /// @returns std::nullopt when the first line does not contain a config path.
@@ -152,8 +153,8 @@ load_dbt_guest_config_from_handoff(const DbtRuntimeConfigHandoff &handoff,
 /// full simulation topology builder. This helper parses the same JSON schema as
 /// the main config loader but copies only the DBT guest-GPU block.
 /// @returns A successful std::nullopt when no handoff is available or it contains
-/// no config path; failure with a diagnostic when loading its referenced config
-/// fails or its guest settings or resolved GPU ID are invalid.
+/// no config path; failure with a diagnostic when reading the handoff or loading
+/// its referenced config fails, or its guest settings or resolved GPU ID are invalid.
 util::FailureOr<std::optional<DbtGuestConfig>>
 load_dbt_guest_config_from_runtime_config(util::DiagnosticEmitter emit_error);
 

@@ -89,7 +89,8 @@ bool ncclAllGatherDdaIpcShapeEligible(ncclComm* comm, size_t sendcount, ncclData
     return false;
   }
 
-  size_t need = sendcount * ncclTypeSize(datatype);
+  // Gate on the gathered total: the launcher rejects totals above scratch.
+  size_t need = sendcount * comm->nRanks * ncclTypeSize(datatype);
   if (need > ncclDdaScratchCapacity(comm)) {
     return false;
   }

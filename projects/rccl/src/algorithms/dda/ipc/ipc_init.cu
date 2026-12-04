@@ -37,6 +37,13 @@ using nccl_dda_detail::kDdaNranks;
 
 namespace {
 
+// The scratch comes from hipExtMallocWithFlags, so allocTracker is updated here, not by an allocator helper.
+void freeDdaIpcScratch(ncclComm* comm, void* scratch, size_t bytes) {
+  if (scratch == nullptr || comm == nullptr) return;
+  ncclAllocUntrack(comm->cudaDev, bytes, "ncclDdaIpcCommInit");
+  CUDACHECKIGNORE(cudaFree(scratch));
+}
+
 bool ddaIpcCommEligible(const ncclComm* comm) {
   if (comm == nullptr) {
     return false;
@@ -48,7 +55,7 @@ bool ddaIpcCommEligible(const ncclComm* comm) {
 }
 
 // Allocates and zeroes the scratch. Returns null, with the HIP error cleared, on any failure.
-void* ddaIpcAllocScratch(size_t bytes) {
+void* ddaIpcAllocScratch(ncclComm* comm, size_t bytes) {
   void* scratch = nullptr;
 #if defined(HIP_UNCACHED_MEMORY)
   HIP_CALL(hipExtMallocWithFlags((void**)&scratch, bytes, hipDeviceMallocUncached));
@@ -59,6 +66,7 @@ void* ddaIpcAllocScratch(size_t bytes) {
     (void)cudaGetLastError();
     return nullptr;
   }
+  ncclAllocTrack(comm->cudaDev, bytes, "ncclDdaIpcCommInit");
 
   // Zero the scratch once so the LL all-gather's first epoch (>= 1) never
   // false-matches leftover flag words (mirrors the fabric path). Harmless for
@@ -67,7 +75,7 @@ void* ddaIpcAllocScratch(size_t bytes) {
   if (memsetErr != hipSuccess) {
     WARN("ncclDdaIpcCommInit: hipMemset of the scratch failed (%s)", hipGetErrorString(memsetErr));
     (void)cudaGetLastError();
-    CUDACHECKIGNORE(cudaFree(scratch));
+    freeDdaIpcScratch(comm, scratch, bytes);
     return nullptr;
   }
   return scratch;
@@ -81,21 +89,21 @@ struct DdaIpcLocal {
   void** peerHost = nullptr;
 };
 
-void ddaIpcFreeLocal(DdaIpcLocal* local) {
+void ddaIpcFreeLocal(ncclComm* comm, DdaIpcLocal* local, size_t bytes) {
   delete local->handler;
   CUDACHECKIGNORE(cudaFree(local->peerDev));
   free(local->peerHost);
-  CUDACHECKIGNORE(cudaFree(local->scratch));
+  freeDdaIpcScratch(comm, local->scratch, bytes);
   *local = DdaIpcLocal{};
 }
 
 bool ddaIpcAllocLocal(ncclComm* comm, size_t bytes, DdaIpcLocal* local) {
-  local->scratch = ddaIpcAllocScratch(bytes);
+  local->scratch = ddaIpcAllocScratch(comm, bytes);
   if (local->scratch == nullptr) return false;
   local->handler = new (std::nothrow) ncclIpcMemHandler(comm->bootstrap, comm->rank, comm->nRanks);
   if (local->handler == nullptr) {
     WARN("ncclDdaIpcCommInit: OOM allocating ncclIpcMemHandler");
-    ddaIpcFreeLocal(local);
+    ddaIpcFreeLocal(comm, local, bytes);
     return false;
   }
   cudaError_t ce = cudaMalloc(&local->peerDev, kDdaNranks * sizeof(void*));
@@ -103,13 +111,13 @@ bool ddaIpcAllocLocal(ncclComm* comm, size_t bytes, DdaIpcLocal* local) {
     WARN("ncclDdaIpcCommInit: cudaMalloc(peer table) failed (%s)", cudaGetErrorString(ce));
     (void)cudaGetLastError();
     local->peerDev = nullptr;
-    ddaIpcFreeLocal(local);
+    ddaIpcFreeLocal(comm, local, bytes);
     return false;
   }
   if (ncclCalloc(&local->peerHost, kDdaNranks) != ncclSuccess) {
     WARN("ncclDdaIpcCommInit: OOM allocating host peer table");
     local->peerHost = nullptr;
-    ddaIpcFreeLocal(local);
+    ddaIpcFreeLocal(comm, local, bytes);
     return false;
   }
   return true;
@@ -185,7 +193,7 @@ ncclResult_t ddaIpcSetup(ncclComm* comm, DdaIpcLocal* local, size_t bytes) {
   if (ready == 0) {
     delete barrierState;
     barrierPair.first.reset();
-    ddaIpcFreeLocal(local);
+    ddaIpcFreeLocal(comm, local, bytes);
     ATTN("DDA IPC setup failed on a rank; skipping the DDA IPC path");
     return ncclSuccess;
   }
@@ -217,7 +225,7 @@ ncclResult_t ddaIpcVoteAndSetup(ncclComm* comm, size_t bytes, bool mayAllocate, 
   ready[comm->rank] = allocated;
   ncclResult_t res = bootstrapAllGather(comm->bootstrap, ready.data(), sizeof(uint8_t));
   if (res != ncclSuccess || std::find(ready.begin(), ready.end(), 0) != ready.end()) {
-    ddaIpcFreeLocal(&local);
+    ddaIpcFreeLocal(comm, &local, bytes);
     return res;
   }
   *agreed = true;
@@ -309,15 +317,50 @@ ncclResult_t ncclDdaIpcCommClosePeerMappings(ncclComm* comm) {
   auto* barrierState = comm->ddaIpcBarrierState;
   const bool hasBarrierMappings = barrierState != nullptr && barrierState->resources != nullptr &&
                                   barrierState->resources->ipcMemHandler != nullptr;
-  if ((hasBarrierMappings || comm->ddaIpcMemHandler != nullptr) && comm->doneEvent != nullptr) {
+  if (hasBarrierMappings || comm->ddaIpcMemHandler != nullptr) {
     // DDA kernels and CE-scratch copies run on the user stream, which the
-    // hostStream/deviceStream syncs in commDestroySync do not cover. doneEvent
-    // is recorded after every kernel and CE launch, so waiting on it keeps
-    // in-flight work off unmapped peers.
-    cudaError_t syncErr = cudaEventSynchronize(comm->doneEvent);
-    if (syncErr != cudaSuccess) {
-      WARN("ncclDdaIpcCommClosePeerMappings: doneEvent sync failed (%s); continuing cleanup",
-           cudaGetErrorString(syncErr));
+    // hostStream/deviceStream syncs in commDestroySync do not cover. With
+    // RCCL_ADDON_DONE_EVENT_ORDERING=1 (default), doneEvent is recorded after
+    // every addon/CE launch, so waiting on it keeps in-flight work off unmapped
+    // peers. With =0 that record is skipped on the rcclAddonLaunch path, so
+    // doneEvent may be an older fence: use a device-wide sync instead.
+    // Revoked reclaim can call this without cudaSetDevice(comm->cudaDev), so
+    // set/restore the device around the sync for multi-GPU processes.
+    if (rcclParamAddonDoneEventOrdering() == 0) {
+      int savedDev = -1;
+      bool savedDevValid = false;
+      cudaError_t getErr = cudaGetDevice(&savedDev);
+      if (getErr == cudaSuccess) {
+        savedDevValid = true;
+        if (savedDev != comm->cudaDev) {
+          cudaError_t setErr = cudaSetDevice(comm->cudaDev);
+          if (setErr != cudaSuccess) {
+            WARN("ncclDdaIpcCommClosePeerMappings: setDevice(%d) failed (%s); continuing cleanup",
+                 comm->cudaDev, cudaGetErrorString(setErr));
+          }
+        }
+      } else {
+        WARN("ncclDdaIpcCommClosePeerMappings: getDevice failed (%s); syncing current device",
+             cudaGetErrorString(getErr));
+      }
+      cudaError_t syncErr = cudaDeviceSynchronize();
+      if (syncErr != cudaSuccess) {
+        WARN("ncclDdaIpcCommClosePeerMappings: device sync failed (%s); continuing cleanup",
+             cudaGetErrorString(syncErr));
+      }
+      if (savedDevValid && savedDev != comm->cudaDev) {
+        cudaError_t restoreErr = cudaSetDevice(savedDev);
+        if (restoreErr != cudaSuccess) {
+          WARN("ncclDdaIpcCommClosePeerMappings: restore setDevice(%d) failed (%s)", savedDev,
+               cudaGetErrorString(restoreErr));
+        }
+      }
+    } else if (comm->doneEvent != nullptr) {
+      cudaError_t syncErr = cudaEventSynchronize(comm->doneEvent);
+      if (syncErr != cudaSuccess) {
+        WARN("ncclDdaIpcCommClosePeerMappings: doneEvent sync failed (%s); continuing cleanup",
+             cudaGetErrorString(syncErr));
+      }
     }
   }
   if (hasBarrierMappings) {
@@ -364,7 +407,7 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
     delete comm->ddaIpcMemHandler;
     comm->ddaIpcMemHandler = nullptr;
   }
-  CUDACHECKIGNORE(cudaFree(comm->ddaScratch));
+  freeDdaIpcScratch(comm, comm->ddaScratch, comm->ddaScratchBytes);
   comm->ddaScratch = nullptr;
   comm->ddaScratchBytes = 0;
   comm->ddaIpcLazyScratchBytes = 0;

@@ -23,31 +23,48 @@ namespace rocjitsu::arith::test {
 
 // Check explicit expectations for all guest rounding modes on the last lane,
 // including the upper Wave64 half. Expectations do not use host FP arithmetic.
+// RDNA4 entry points are also checked in strict exact mode.
 template <int Lanes, typename Call>
 void check_binary64_rounding(Call call, uint64_t a, uint64_t b, const uint64_t (&expected)[4],
-                             uint64_t instruction_flags = 0, uint64_t fp_flags = 0) {
+                             uint64_t instruction_flags = 0, uint64_t fp_flags = 0,
+                             bool gfx12 = true) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (unsigned rounding = 0; rounding < 4; ++rounding) {
-      Registers<6, Lanes> r;
-      write_fp(r.v, Lanes - 1, 64, a);
-      write_fp(r.v + 2, Lanes - 1, 64, b);
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | fp_flags | (uint64_t(rounding) << 24),
-                     Mask(1) << (Lanes - 1), instruction_flags, r.v + 4, r.v, r.v + 2, nullptr),
-                RJ_ARITH_SUCCESS);
-      EXPECT_EQ(read_fp(r.v + 4, Lanes - 1, 64), expected[rounding]);
+    for (uint64_t semantics : hardware_semantics()) {
+      if (!gfx12 && semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+        continue;
+      }
+      for (unsigned rounding = 0; rounding < 4; ++rounding) {
+        SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << rounding);
+        Registers<6, Lanes> r;
+        write_fp(r.v, Lanes - 1, 64, a);
+        write_fp(r.v + 2, Lanes - 1, 64, b);
+        ASSERT_EQ(call(cpu | semantics | fp_flags | (uint64_t(rounding) << 24),
+                       Mask(1) << (Lanes - 1), instruction_flags, r.v + 4, r.v, r.v + 2, nullptr),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(read_fp(r.v + 4, Lanes - 1, 64), expected[rounding]);
+      }
     }
   }
 }
 
+// Controls that differ between instruction families without changing the numeric runner.
+struct BinaryArithmeticOptions {
+  bool half_selectors = true;
+  bool compatibility_reports_status = false;
+  bool half_exact = true;
+};
+
 // Test ADD/SUB/SUBREV/MUL, using the independent scalar reference at the call site.
-// FP32 and RDNA3 packed FP16 have exact numeric support on these inputs; other FP16/FP64
-// and packed arithmetic support Loose/Compatibility but reject explicit exact modes. Reporting is
-// supported only by FP32 MUL, whose
-// named tests also exercise its literal exception cases separately.
+// FP32, packed FP16 and FP64 have exact numeric support on these inputs; scalar FP16
+// supports Loose/Compatibility but rejects bit_exact_strict and bit_exact_strict_with_fp_status.
+// Reporting is supported only by FP32 MUL, whose named tests also exercise its literal exception
+// cases separately. Compatibility classifiers likewise get instruction-specific cause witnesses at
+// the call site.
 template <int Width, int Lanes, bool Packed = false, typename Call, typename Reference>
 void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
-                             bool fp_status_supported = false) {
+                             bool fp_status_supported = false,
+                             BinaryArithmeticOptions options = {}) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
   static_assert(!Packed || Width == 16);
@@ -70,7 +87,15 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
   std::vector<uint64_t> instruction_flag_cases = {0, RJ_ARITH_ALU_NEG_A,
                                                   Packed ? RJ_ARITH_PK_CLAMP : RJ_ARITH_ALU_CLAMP};
   if constexpr (Width == 16 && !Packed) {
-    instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
+    if (options.half_selectors) {
+      instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
+    } else {
+      for (uint64_t high : {RJ_ARITH_ALU_HIGH_A, RJ_ARITH_ALU_HIGH_B, RJ_ARITH_ALU_HIGH_D}) {
+        EXPECT_EQ(call(RJ_ARITH_CPU_BASELINE | RJ_ARITH_SEMANTICS_LOOSE, ~Mask(0), high, nullptr,
+                       nullptr, nullptr, nullptr),
+                  RJ_ARITH_ERROR_INVALID_FLAGS);
+      }
+    }
   }
   if constexpr (Width != 64 && !Packed) {
     instruction_flag_cases.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT));
@@ -99,7 +124,7 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
             uint32_t fp_status = 0x80000000U;
             int error = call(cpu | semantics, exec_mask, instruction_flags,
                              result.v + aliasing_offset, result.v, result.v + 2, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL &&
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
                 (!fp_status_supported ||
                  (instruction_flags & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK)))) {
               EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
@@ -107,16 +132,18 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
-            if (Width != 32 && !(Packed && !gfx12) &&
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+            if (Width == 16 && !Packed && !options.half_exact &&
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
               EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               result.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
             ASSERT_EQ(error, RJ_ARITH_SUCCESS);
-            bool reporting =
-                fp_status_supported && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+            bool reporting = (fp_status_supported &&
+                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) ||
+                             (options.compatibility_reports_status &&
+                              semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY);
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {

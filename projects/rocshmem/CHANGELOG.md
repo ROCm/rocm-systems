@@ -6,9 +6,30 @@
 * Fixed `rocshmem_ctx_tile_*` collective operations (allgather, broadcast, sum/max/min reduce, collective_wait) silently discarding the caller-supplied `rocshmem_ctx_t` context. The context was accepted but not forwarded to the internal bitcode layer, which always used `ROCSHMEM_CTX_DEFAULT` instead. The context is now threaded through correctly.
 
 ### Added
+* Added a host-initiated verbs networking layer (`src/net`, build with
+  `-DUSE_HOST_VERBS=ON`) providing host-initiated RMA over an InfiniBand/RoCE RC
+  transport: put, get, non-blocking put + quiet, 8-byte AMOs, and putmem_signal
+  (set/add) with signal query. Selected at runtime with `ROCSHMEM_HOST_TRANSPORT=verbs`.
 * Extended the tile API to support **3D and 4D tensors** (in addition to the existing 1D and 2D support) for both the IPC and GDA backends. The `TileView` internal structure now uses fixed-size arrays of `MAX_NDIM=4`, `tile_make_view` uses a generic loop over all dimensions, and `tile_memcpy_rma` includes an N-dimensional strided copy path. The `ndim > 2` guards in the IPC and GDA RMA and reduction operations have been relaxed to `ndim > TileView::MAX_NDIM`. The GDA lane-level `tile_put`/`tile_get` and the `tile_put_gda_workers`/`tile_get_gda_workers` helpers include N-dimensional element-by-element and contiguous paths for ranks 3 and 4.
 * Added standalone signal APIs:
     * `rocshmem_signal_add_on_stream` and `rocshmem_signal_set_on_stream`
+* Added Anvil SDMA queues for a peer on another host, reached through its fabric-mapped memory
+  (`AnvilLib::connectRemotePeer`, `getRemotePeerQueue`, `disconnectRemotePeer`). They are keyed
+  by a caller-supplied peer key, so they never share a queue with a peer on the same host, and
+  each goes on the usable engine carrying the fewest of this process's queues.
+* Merged the TDM (Tensor Data Mover) LDS-staged IPC copy path with a new, non-TDM async
+  LDS-staged copy backend (sized `global_load_async_to_lds_b32`/
+  `global_store_async_from_lds_b32`-class instructions) into a single mechanism. Both
+  backends are gfx1250-only; every other architecture is unaffected.
+  * New primary build option `USE_LDS_STAGE` (selects the async backend on gfx1250).
+    `USE_TDM` selects the TDM backend specifically and is independent of
+    `USE_LDS_STAGE`: setting `USE_TDM=ON` alone is enough to build and use the
+    TDM path.
+  * Public API renamed: `rocshmem_set_tdm_lds()` -> `rocshmem_set_lds_stage()`,
+    `rocshmem_query_tdm_lds_bytes()` -> `rocshmem_query_lds_stage_bytes()`.
+  * Env vars renamed: `ROCSHMEM_TDM_TILE_BYTES`/`ROCSHMEM_TDM_PUT_THRESHOLD`/
+    `ROCSHMEM_TDM_GET_THRESHOLD` -> `ROCSHMEM_LDS_STAGE_TILE_BYTES`/
+    `ROCSHMEM_LDS_STAGE_PUT_THRESHOLD`/`ROCSHMEM_LDS_STAGE_GET_THRESHOLD`.
 
 ### Resolved issues
 * Fixed `rocshmem_fence` on the RO backend taking a host proxy round trip from every calling thread.
@@ -22,6 +43,10 @@
   The `amo_add`, `amo_fadd`, `amo_inc`, `amo_finc` and
   `putmem_signal_on_stream` functional tests now run on RO.
 
+### Deprecated
+* Deprecated `rocshmem_set_tdm_lds()` and `rocshmem_query_tdm_lds_bytes()`.
+  Use `rocshmem_set_lds_stage()` and `rocshmem_query_lds_stage_bytes()` instead.
+
 ### Changed
 * SDMA transport is now built by default when IPC is enabled (`USE_SDMA` defaults to `ON`
   when `USE_IPC=ON`). SDMA is disabled at runtime by default; set
@@ -30,6 +55,14 @@
 * `ROCSHMEM_SDMA_THRESHOLD` default changed from 256 to 1024 bytes.
   Wave and workgroup operations automatically scale the threshold by the wavefront size,
   avoiding SDMA for small-to-medium transfers where parallel IPC copy is faster.
+* Anvil SDMA queues for a peer on the same host now go on the least loaded usable engine
+  within HSA's preferred copy-engine mask, chosen per channel, instead of the lowest one.
+  MI450 reports every engine as preferred, so all such queues went on engine 0 and could
+  exceed its KFD queue limit. A single-engine mask selects the same engine as before.
+* Doubled the internal `ROCSHMEM_ALLTOALL_SYNC_SIZE` (and derived `ROCSHMEM_FCOLLECT_SYNC_SIZE`)
+  pSync allocation, from `BARRIER_SYNC_SIZE + 1` to `2 * BARRIER_SYNC_SIZE + 1`, to back the
+  double-buffered alltoall/fcollect thread-puts fast path. This changes the size of internal
+  pSync buffers; rocSHMEM has no stable binary ABI, so this does not require a version bump.
 
 ## rocSHMEM 3.8.0 for ROCm 10.2
 

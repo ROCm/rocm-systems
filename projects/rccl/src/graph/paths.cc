@@ -611,6 +611,12 @@ ncclResult_t ncclTopoCheckGdr(struct ncclTopoSystem* system, int rank, int64_t n
     if (gpu->gpu.mloPart == NCCL_TOPO_UNDEF || gdrSupport) netGdrLevel = PATH_P2C;
 #endif
   }
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  // An integrated GPU sits on the root complex and its memory is system memory, so every NIC is at least PHB away
+  // and there is no peer PCIe traffic for the PXB limit to avoid. Limited to gfx117x; other APUs (gfx1151,
+  // MI300A) keep PXB until GDR is validated on them, and NCCL_NET_GDR_LEVEL=PHB opts them in.
+  if (gpu->gpu.integrated && IsArchMatch(gpu->gpu.gcn, "gfx117")) netGdrLevel = std::max(netGdrLevel, (int)PATH_PHB);
+#endif
   if (system->netGdrLevel != -2) netGdrLevel = system->netGdrLevel;
   NCCLCHECK(ncclGetLevel(&ncclTopoUserGdrLevel, NULL, "NCCL_NET_GDR_LEVEL"));
   if (ncclTopoUserGdrLevel != -2) netGdrLevel = ncclTopoUserGdrLevel;
@@ -664,26 +670,6 @@ ncclResult_t ncclTopoCheckGdr(struct ncclTopoSystem* system, int rank, int64_t n
            distance, netGdrLevel, read, ncclTopoGdrModeStr[*gdrMode]);
   TRACE(NCCL_GRAPH | NCCL_NET, "GPU Direct RDMA Enabled for %s", gpuNetMsg);
 #endif
-  return ncclSuccess;
-}
-
-ncclResult_t ncclTopoIsGdrAvail(struct ncclTopoSystem* system, int rank, bool* avail) {
-  int netNum = system->nodes[NET].count;
-  enum ncclTopoGdrMode useGdr = ncclTopoGdrModeDisable;
-  *avail = false;
-  for (int n = 0; n < netNum; n++) {
-    int64_t netId = system->nodes[NET].nodes[n].id;
-    NCCLCHECK(ncclTopoCheckGdr(system, rank, netId, 1, &useGdr));
-    if (useGdr) {
-      *avail = true;
-      break;
-    }
-    NCCLCHECK(ncclTopoCheckGdr(system, rank, netId, 0, &useGdr));
-    if (useGdr) {
-      *avail = true;
-      break;
-    }
-  }
   return ncclSuccess;
 }
 
@@ -1238,7 +1224,7 @@ ncclResult_t ncclTopoTrimSystem(struct ncclTopoSystem* system, struct ncclComm* 
   system->inter = system->nodes[GPU].count == comm->nRanks ? 0 : 1;
 exit:
   free(domains);
-  if (ids) free(ids);
+  free(ids);
   return ret;
 fail:
   goto exit;
@@ -1390,7 +1376,6 @@ ncclResult_t ncclTopoComputeP2pChannelsPerPeer(struct ncclComm* comm) {
 }
 
 ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
-  /* here we already honor comm->max/minCTAs for p2pnChannels. */
   if (comm->sharedRes->owner != comm) {
     comm->p2pnChannels = std::min(comm->nChannels, ncclMaxP2pNchannels());
     comm->p2pnChannels =
@@ -1475,6 +1460,8 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     }
     comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, MAXCHANNELS);
   }
+  // Rounding up may exceed maxCTAs, which bounds the grid of every kernel; round down to honor it.
+  comm->p2pnChannels = std::min(comm->p2pnChannels, pow2Down(comm->config.maxCTAs));
 
   // Pick p2pnChannelsPerPeer so a P2P plan tiles the channel pool without wrapping.
   // Saturates gridDim.x for alltoall-style workloads. On by default for gfx1250,
@@ -1557,10 +1544,9 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
   // leave p2pnChannelsPerPeer > p2pnChannels (e.g. when the loop bottoms out
   // at 1 but divUp(maxP2pPeers, NCCL_MAX_DEV_WORK_P2P_PER_BATCH) is large, or when
   // a later arch cap shrinks p2pnChannels). Covers the plain ncclP2pChannelToPart
-  // bound only. The shift branch (device.h) needs p2pnChannels >> p2pChannelShiftSize,
-  // which this does not enforce. That gap predates this change, but a small maxP2pPeers
-  // widens what can reach it: divUp(2, NCCL_MAX_DEV_WORK_P2P_PER_BATCH) is 1, so the loop
-  // above can now stop at p2pnChannels/2 where dividing by nRanks stopped at /4 or lower.
+  // bound only. The shift branch (device.h) needs p2pnChannels >> p2pChannelShiftSize;
+  // rcclCommSetP2pShiftSize (rccl_wrap.cc), run after this, falls back to bit reversal
+  // when that would be smaller than p2pnChannelsPerPeer.
   comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, comm->p2pnChannels);
 
   // Same grow reconciliation as ncclTopoPostset, for p2p channels (the grow path
@@ -1711,7 +1697,7 @@ ncclResult_t ncclTopoSplitNvLink(struct ncclTopoSystem* system, int* splitNvLink
   *splitNvLink = nvlDomains == 2 ? 1 : 0;
 
 exit:
-  if (nvlDomain) free(nvlDomain);
-  if (nvlDomainCount) free(nvlDomainCount);
+  free(nvlDomain);
+  free(nvlDomainCount);
   return res;
 }
