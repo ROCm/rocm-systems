@@ -757,7 +757,7 @@ std::vector<uint8_t> make_retained_pc_data_elf(const PcDataLayout &layout) {
   return image;
 }
 
-TEST(CheckedTextEdits, RetainedPcDataReferenceRequiresStableDataAddresses) {
+TEST(CheckedTextEdits, RetainedPcDataReferenceIsRebasedOrRefused) {
   constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
   const std::array<PcDataLayout, 4> layouts = {{
       {.before_text = false, .section_backed = true, .zero_fill = false},
@@ -769,7 +769,9 @@ TEST(CheckedTextEdits, RetainedPcDataReferenceRequiresStableDataAddresses) {
     SCOPED_TRACE(layout.before_text);
     SCOPED_TRACE(layout.section_backed);
     SCOPED_TRACE(layout.zero_fill);
-    const bool stable = layout.before_text && !layout.zero_fill;
+    // patch() rebases a reference to allocated data, and refuses one it cannot place there once
+    // growth moves storage.
+    const bool placeable = layout.section_backed && !layout.zero_fill;
     const std::vector<uint8_t> image = make_retained_pc_data_elf(layout);
     const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
     const std::vector<Elf64_Phdr> loads =
@@ -798,9 +800,6 @@ TEST(CheckedTextEdits, RetainedPcDataReferenceRequiresStableDataAddresses) {
         if (mode == 2) {
           seed.add_point_by_offset(0);
           const Instrumentor::ValidationResult observed = seed.validate_points();
-          // An observation rebases a reference to allocated data, and refuses one it cannot
-          // place there once growth moves storage.
-          const bool placeable = layout.section_backed && !layout.zero_fill;
           EXPECT_EQ(observed.errors.empty(), placeable);
           EXPECT_EQ(observed.refusal.has_value(), !placeable);
         }
@@ -819,7 +818,8 @@ TEST(CheckedTextEdits, RetainedPcDataReferenceRequiresStableDataAddresses) {
                .expected_bytes = make_instruction_bytes({0xbf800000u}), .replacement_bytes = {}}});
       const Instrumentor::ValidationResult validation = batch->validate_points();
       const InstrumentedCodeObjectDebug result = batch->patch_with_debug_summaries();
-      if (!stable) {
+      EXPECT_EQ(validation.refusal.has_value(), !placeable);
+      if (!placeable) {
         EXPECT_FALSE(validation.errors.empty());
         EXPECT_TRUE(validation.sites.empty());
         EXPECT_FALSE(result.errors.empty());
@@ -833,11 +833,19 @@ TEST(CheckedTextEdits, RetainedPcDataReferenceRequiresStableDataAddresses) {
       if (result.errors.empty()) {
         const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
         ASSERT_TRUE(candidate.is_valid());
+        const Section &patched = *candidate.text_sections().front();
         const Section *moved = test_support::find_section(candidate, ".rodata");
         ASSERT_NE(moved, nullptr);
-        EXPECT_EQ(original_target, moved->vaddr()) << "retained getpc computes a stale data VA";
+        EXPECT_EQ(moved->vaddr() != data->vaddr(), !layout.before_text);
+        const uint64_t patched_target = patched.vaddr() + 8 +
+                                        test_support::read_elf_struct_for_test<uint32_t>(
+                                            result.elf_bytes, patched.sectionOffset() + 12) +
+                                        (uint64_t{test_support::read_elf_struct_for_test<uint32_t>(
+                                             result.elf_bytes, patched.sectionOffset() + 20)}
+                                         << 32);
+        EXPECT_EQ(patched_target, moved->vaddr()) << "retained getpc computes a stale data VA";
       } else {
-        EXPECT_FALSE(stable) << result.errors.front();
+        EXPECT_FALSE(placeable) << result.errors.front();
       }
       EXPECT_TRUE(test::source_image_matches(source, image));
     }

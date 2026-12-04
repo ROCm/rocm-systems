@@ -394,17 +394,8 @@ TEST(FaultAtomicWrongAddressOwners, DirectMutationAndRecoveredSelectionKeepExact
     EXPECT_EQ(other_owner.value().owner()->entry, "test_kernel1");
     const FailureOr<AtomicResult> mutant =
         apply_atomic_wrong_address(source, other_owner.value(), 8, error);
-    if (indirect) {
-      // The original recovered-call positive proves inventory and selection.
-      // Retained getpc-derived addresses still obey the shared writer's guard.
-      EXPECT_TRUE(mutant.failed());
-      EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
-      EXPECT_NE(error.message.find("replacement growth cannot preserve retained PC-relative"),
-                std::string::npos);
-    } else {
-      ASSERT_TRUE(mutant.succeeded()) << error.message;
-      EXPECT_TRUE(test::atomic_output_matches(source, 512, 8, mutant.value().image));
-    }
+    ASSERT_TRUE(mutant.succeeded()) << error.message;
+    EXPECT_TRUE(test::atomic_output_matches(source, 512, 8, mutant.value().image));
     EXPECT_TRUE(std::ranges::equal(source.image(), image));
   }
 

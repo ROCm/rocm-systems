@@ -697,8 +697,10 @@ private:
   [[nodiscard]] bool ensure_decoder(std::string *error_out = nullptr);
   [[nodiscard]] bool ensure_source_facts(TextEditError &error);
   [[nodiscard]] const PcDataReferences &ensure_pc_data_references();
-  // A getpc that patch() can neither rebase nor leave alone, once growth moves storage.
-  [[nodiscard]] std::optional<PatchRefusal> pc_relative_refusal();
+  // A getpc that patch() can neither rebase nor leave alone, or a data literal that one of
+  // @p replacements removes, once growth moves storage.
+  [[nodiscard]] std::optional<PatchRefusal>
+  pc_relative_refusal(std::span<const ResolvedInstrumentationSite> replacements);
   [[nodiscard]] bool ensure_liveness_built(uint8_t wave_size,
                                            std::span<const KernelDescriptorInfo> kernels,
                                            std::string *error_out = nullptr,

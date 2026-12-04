@@ -2315,7 +2315,30 @@ TEST(FaultDropBarrier, RejectsTrapBetweenSignalAndWait) {
   EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
 }
 
-TEST(FaultDropBarrier, CompiledGlobalLoadRejectsDropBeforePublishingMutation) {
+TEST(FaultDropBarrier, UnrebasablePcRelativeAddressIsAnUnsupportedForm) {
+  // s_get_pc_i64 s[4:5] at 16; s_add_nc_u64 s[4:5], s[4:5], lit32 reaches the descriptor in
+  // .rodata, which growth moves. patch() cannot rewrite a 32-bit literal for every delta, so it
+  // refuses, and the mutation reports an unsupported form.
+  constexpr uint32_t kGetPc = 0xbe844700u;
+  constexpr uint32_t kAddNcLit32 = 0xa984ff04u;
+  constexpr uint64_t kTextVaddr = 0x1100;
+  constexpr uint64_t kTextSize = 8 * sizeof(uint32_t);
+  constexpr uint64_t kRodataVaddr = kTextVaddr + kTextSize + 0x1000;
+  constexpr uint32_t kDelta = kRodataVaddr - (kTextVaddr + 20);
+  const FaultMutationContext context(make_gfx1250_barrier_elf(
+      {kWaitDscnt, kSignal, kWait, kWaitDscnt, kGetPc, kAddNcLit32, kDelta, kEnd}));
+  FaultMutationError error;
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  EXPECT_TRUE(
+      apply_drop_barrier(context, select_barrier_for_test(inventory.value()), error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm) << error.message;
+  EXPECT_EQ(error.offset, 16u);
+  EXPECT_NE(error.message.find("PC-relative"), std::string::npos) << error.message;
+}
+
+TEST(FaultDropBarrier, CompiledGlobalLoadDropRebasesTheSiblingsGlobal) {
 #ifndef RJ_FAULT_INJECTION_PC_GLOBAL_OBJECT
   GTEST_SKIP() << "compiled gfx950 PC-relative global-load fixture is unavailable";
 #else
@@ -2371,18 +2394,37 @@ TEST(FaultDropBarrier, CompiledGlobalLoadRejectsDropBeforePublishingMutation) {
   EXPECT_EQ(sibling.value().owner().entry_offset, sibling_kernel->entry_text_offset);
   EXPECT_EQ(sibling.value().owner().descriptor_file_offset, sibling_kernel->descriptor_file_offset);
   const DropBarrierSelection selection = select_barrier_for_test(selected.value());
-  for (int attempt = 0; attempt < 2; ++attempt) {
-    SCOPED_TRACE(attempt);
-    const FailureOr<DropBarrierResult> result = apply_drop_barrier(context, selection, error);
-    EXPECT_TRUE(result.failed());
-    EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
-    EXPECT_EQ(error.message,
-              "replacement growth cannot preserve retained PC-relative addresses to moved storage");
-    EXPECT_EQ(error.offset, sibling_kernel->entry_text_offset);
-    ASSERT_NO_FATAL_FAILURE(expect_pc_read(error.offset));
-    EXPECT_TRUE(std::ranges::equal(context.image(), image));
-    EXPECT_EQ(std::memcmp(context.source().image_data(), image.data(), image.size()), 0);
-  }
+  const FailureOr<DropBarrierResult> result = apply_drop_barrier(context, selection, error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  EXPECT_TRUE(std::ranges::equal(context.image(), image));
+  const FaultMutationContext mutant(result.value().image);
+  ASSERT_TRUE(mutant.source().is_valid());
+  const FailureOr<FaultBarrierInventory> remaining =
+      discover_drop_barriers(mutant, "selected", error);
+  ASSERT_TRUE(remaining.succeeded()) << error.message;
+  EXPECT_TRUE(remaining.value().barriers().empty());
+  // The sibling's getpc; s_add_u32 lo; s_addc_u32 hi reaches `value`, at the start of .data.
+  const auto data_vaddr = [](const AmdGpuCodeObject &object) -> std::optional<uint64_t> {
+    for (const std::unique_ptr<Section> &section : object.all_sections()) {
+      if (section->name() == ".data") {
+        return section->vaddr();
+      }
+    }
+    return std::nullopt;
+  };
+  const std::optional<uint64_t> source_data = data_vaddr(context.source());
+  const std::optional<uint64_t> moved_data = data_vaddr(mutant.source());
+  ASSERT_TRUE(source_data && moved_data);
+  ASSERT_GT(*moved_data, *source_data) << "the drop must move .data";
+  const Section &mutant_text = *mutant.source().text_sections().front();
+  const auto literal = [&](uint64_t offset) {
+    uint32_t word = 0;
+    std::memcpy(&word, mutant_text.data() + offset, sizeof(word));
+    return word;
+  };
+  const uint64_t getpc = sibling_kernel->entry_text_offset;
+  const uint64_t delta = literal(getpc + 8) | (uint64_t{literal(getpc + 16)} << 32);
+  EXPECT_EQ(mutant_text.vaddr() + getpc + 4 + delta, *moved_data);
 #endif
 }
 

@@ -698,9 +698,9 @@ private:
 /// grows .text.
 ///
 /// @details A trampoline that replays its anchor moves that instruction, so a literal inside the
-/// anchor is rewritten in the copy that executes. A getpc is never an anchor, so the chain's value
-/// does not depend on where its literals execute. A reference whose literal a replacement removes
-/// gets no record.
+/// anchor is rewritten in the copy that executes. A getpc is never an observation anchor, so the
+/// chain's value does not depend on where its literals execute. A reference whose getpc or literal
+/// a replacement removes gets no record; pc_relative_refusal() decides the second case.
 [[nodiscard]] std::vector<PcRelativeDataRelocation>
 pc_relative_data_relocations(std::span<const PcDataReferences::Reference> references,
                              std::span<const AppliedSite *const> sites) {
@@ -719,8 +719,18 @@ pc_relative_data_relocations(std::span<const PcDataReferences::Reference> refere
     }
     return literal;
   };
+  const auto getpc_replaced = [&](uint64_t getpc) {
+    return std::ranges::any_of(sites, [&](const AppliedSite *site) {
+      const ResolvedInstrumentationSite &anchor = *site->site;
+      return anchor.kind == InstrumentationKind::ReplaceWithInst && getpc >= anchor.anchor_offset &&
+             getpc - anchor.anchor_offset < anchor.original_size;
+    });
+  };
   std::vector<PcRelativeDataRelocation> relocations;
   for (const PcDataReferences::Reference &reference : references) {
+    if (getpc_replaced(reference.getpc_offset)) {
+      continue;
+    }
     const std::optional<uint64_t> low = place(reference.literals.low_offset);
     const std::optional<uint64_t> high =
         reference.literals.high_offset ? place(*reference.literals.high_offset) : std::nullopt;
@@ -2804,9 +2814,57 @@ const PcDataReferences &Instrumentor::ensure_pc_data_references() {
   return *computed;
 }
 
-std::optional<PatchRefusal> Instrumentor::pc_relative_refusal() {
+std::optional<PatchRefusal>
+Instrumentor::pc_relative_refusal(std::span<const ResolvedInstrumentationSite> replacements) {
   const PcDataReferences &found = ensure_pc_data_references();
-  if (found.decoded && found.unsupported.empty()) {
+  const auto replacing = [&](uint64_t offset) {
+    return std::ranges::find_if(replacements, [&](const ResolvedInstrumentationSite &site) {
+      return offset >= site.anchor_offset && offset - site.anchor_offset < site.original_size;
+    });
+  };
+  // A replacement that removes a getpc removes the value its chain builds.
+  const auto removed = [&](uint64_t offset) { return replacing(offset) != replacements.end(); };
+  std::optional<PatchRefusal> refusal;
+  const std::vector<uint64_t>::const_iterator unsupported =
+      std::ranges::find_if_not(found.unsupported, removed);
+  if (!found.decoded) {
+    refusal = PatchRefusal{.code = PatchRefusalCode::UnsupportedPcRelativeAddress,
+                           .offset = 0,
+                           .message = "the source .text does not decode end to end, so its "
+                                      "PC-relative addresses cannot be checked, and growing .text "
+                                      "moves the storage after it"};
+  } else if (unsupported != found.unsupported.end()) {
+    refusal = PatchRefusal{.code = PatchRefusalCode::UnsupportedPcRelativeAddress,
+                           .offset = *unsupported,
+                           .message = "the PC-relative address built at .text offset " +
+                                      std::to_string(*unsupported) +
+                                      " is neither code nor data whose literals can be rebased, "
+                                      "and growing .text moves the storage after it"};
+  }
+  for (const PcDataReferences::Reference &reference : found.references) {
+    if (refusal) {
+      break;
+    }
+    if (removed(reference.getpc_offset)) {
+      continue;
+    }
+    std::span<const ResolvedInstrumentationSite>::iterator site =
+        replacing(reference.literals.low_offset);
+    if (site == replacements.end() && reference.literals.high_offset) {
+      site = replacing(*reference.literals.high_offset);
+    }
+    if (site != replacements.end()) {
+      refusal = PatchRefusal{.code = PatchRefusalCode::ReplacedPcRelativeLiteral,
+                             .offset = site->anchor_offset,
+                             .message = "the replacement at .text offset " +
+                                        std::to_string(site->anchor_offset) +
+                                        " removes a literal of the PC-relative data reference "
+                                        "built at .text offset " +
+                                        std::to_string(reference.getpc_offset) +
+                                        ", and growing .text moves the storage after it"};
+    }
+  }
+  if (!refusal) {
     return std::nullopt;
   }
   // Invalid program headers fail text growth on their own.
@@ -2814,20 +2872,7 @@ std::optional<PatchRefusal> Instrumentor::pc_relative_refusal() {
   if (!layout || !layout->moves(std::nullopt)) {
     return std::nullopt;
   }
-  if (!found.decoded) {
-    return PatchRefusal{.code = PatchRefusalCode::UnsupportedPcRelativeAddress,
-                        .offset = 0,
-                        .message = "the source .text does not decode end to end, so its "
-                                   "PC-relative addresses cannot be checked, and growing .text "
-                                   "moves the storage after it"};
-  }
-  const uint64_t offset = found.unsupported.front();
-  return PatchRefusal{.code = PatchRefusalCode::UnsupportedPcRelativeAddress,
-                      .offset = offset,
-                      .message = "the PC-relative address built at .text offset " +
-                                 std::to_string(offset) +
-                                 " is neither code nor data whose literals can be rebased, and "
-                                 "growing .text moves the storage after it"};
+  return refusal;
 }
 
 bool Instrumentor::ensure_decoder(std::string *error_out) {
@@ -3302,20 +3347,20 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
     }
     requests = std::move(merged);
 
-    // Linked getpc/add constants carry no ELF relocation to adjust when data
-    // moves. Keep those layouts unsupported until the complete builder can be
-    // relocated; a getpc removed by this batch no longer produces a stale VA.
+    // pc_relative_refusal() decides a getpc in .text. One in another executable section is not
+    // analyzed, so growth that moves storage still rejects it.
     const auto is_removed = [&](const SourceTextFacts::SourceLocation &source) {
       return source.text_offset && replacement_indices.contains(*source.text_offset);
     };
-    const std::vector<SourceTextFacts::SourceLocation>::const_iterator retained_pc =
-        std::ranges::find_if(
-            source_facts_->pc_reads,
-            [&](const SourceTextFacts::SourceLocation &source) { return !is_removed(source); });
+    const std::vector<SourceTextFacts::SourceLocation>::const_iterator foreign_pc =
+        std::ranges::find_if(source_facts_->pc_reads,
+                             [](const SourceTextFacts::SourceLocation &source) {
+                               return !source.text_offset.has_value();
+                             });
     const bool has_retained_edge = std::ranges::any_of(
         source_facts_->flow_edges,
         [&](const SourceTextFacts::ControlFlowEdge &edge) { return !is_removed(edge.source); });
-    if (retained_pc != source_facts_->pc_reads.end() || has_retained_edge ||
+    if (foreign_pc != source_facts_->pc_reads.end() || has_retained_edge ||
         !source_facts_->foreign_kernel_entries.empty()) {
       const std::optional<TextGrowthLayout> layout = TextGrowthLayout::read(obj_);
       if (!layout) {
@@ -3325,14 +3370,13 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
       const auto storage_moves = [&](std::optional<uint64_t> destination) {
         return layout->moves(destination);
       };
-      if (retained_pc != source_facts_->pc_reads.end() && storage_moves(std::nullopt)) {
+      if (foreign_pc != source_facts_->pc_reads.end() && storage_moves(std::nullopt)) {
         out.errors.emplace_back(
-            "replacement growth cannot preserve retained PC-relative addresses to moved storage");
-        if (!retained_pc->text_offset) {
-          out.errors.back() += " (source VA " + std::to_string(retained_pc->address) + ")";
-        }
+            "replacement growth cannot preserve retained PC-relative addresses to moved storage "
+            "(source VA " +
+            std::to_string(foreign_pc->address) + ")");
         out.edit_error = TextEditError{.code = TextEditErrorCode::UnsupportedReferences,
-                                       .offset = retained_pc->text_offset.value_or(0),
+                                       .offset = 0,
                                        .message = out.errors.back()};
         return out;
       }
@@ -3853,7 +3897,7 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
 
   // Object-wide, so it only decides requests that are otherwise valid.
   if (out.errors.empty()) {
-    if (std::optional<PatchRefusal> refusal = pc_relative_refusal()) {
+    if (std::optional<PatchRefusal> refusal = pc_relative_refusal(replacements)) {
       out.errors.push_back(refusal->message);
       out.refusal = std::move(refusal);
     }

@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -389,6 +390,89 @@ TEST(PcRelativeRebase, ExplicitEntriesCarryTheRefusal) {
   ASSERT_TRUE(result.refusal.has_value());
   EXPECT_EQ(result.refusal->code, PatchRefusalCode::UnsupportedPcRelativeAddress);
   EXPECT_TRUE(result.elf_bytes.empty());
+}
+
+struct Deletion {
+  uint64_t offset = 0;
+  size_t size = 0;
+};
+
+// Delete each instruction in @p deletions with a replacement and patch.
+[[nodiscard]] InstrumentedCodeObject patch_deletions(const AmdGpuCodeObject &source,
+                                                     std::span<const Deletion> deletions) {
+  const auto *text = reinterpret_cast<const uint8_t *>(source.text_sections().front()->data());
+  Instrumentor instrumentor(source, kArch);
+  for (const Deletion &deletion : deletions) {
+    instrumentor.add_point({.anchor_offset = deletion.offset,
+                            .kind = InstrumentationKind::ReplaceWithInst,
+                            .probe_symbol = {},
+                            .probe_args = {},
+                            .replacement = InstructionReplacement{
+                                .expected_bytes = std::vector<uint8_t>(
+                                    text + deletion.offset, text + deletion.offset + deletion.size),
+                                .replacement_bytes = {}}});
+  }
+  return instrumentor.patch();
+}
+
+TEST(PcRelativeRebase, RefusesAReplacementThatRemovesADataLiteral) {
+  const std::vector<uint8_t> image = make_rodata_chain_kernel();
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  // The s_addc_u32 at 12 holds the high literal.
+  constexpr std::array<Deletion, 1> kHighAdd = {{{.offset = 12, .size = 8}}};
+  const InstrumentedCodeObject result = patch_deletions(source, kHighAdd);
+  ASSERT_TRUE(result.refusal.has_value());
+  EXPECT_EQ(result.refusal->code, PatchRefusalCode::ReplacedPcRelativeLiteral);
+  EXPECT_EQ(result.refusal->offset, 12u);
+  EXPECT_EQ(result.errors, std::vector<std::string>{result.refusal->message});
+  EXPECT_TRUE(result.elf_bytes.empty());
+}
+
+TEST(PcRelativeRebase, IgnoresTheChainOfAGetpcAReplacementRemoves) {
+  // Without its getpc a chain builds no PC-relative address: the unrebasable chain is not refused,
+  // removing a literal is not refused, and the rebasable chain keeps its source literals.
+  constexpr std::array<Deletion, 1> kGetpc = {{{.offset = 0, .size = 4}}};
+  constexpr std::array<Deletion, 2> kGetpcAndLowAdd = {
+      {{.offset = 0, .size = 4}, {.offset = 4, .size = 8}}};
+  for (const bool rebasable : {false, true}) {
+    for (const std::span<const Deletion> deletions :
+         {std::span<const Deletion>(kGetpc), std::span<const Deletion>(kGetpcAndLowAdd)}) {
+      SCOPED_TRACE(rebasable);
+      SCOPED_TRACE(deletions.size());
+      const std::vector<uint8_t> image = rebasable ? make_rodata_chain_kernel()
+                                                   : make_inline_high_chain_kernel(
+                                                         /*rodata_below_text=*/false);
+      const AmdGpuCodeObject source(image.data(), image.size());
+      ASSERT_TRUE(source.is_valid());
+      const InstrumentedCodeObject result = patch_deletions(source, deletions);
+      ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+      EXPECT_FALSE(result.refusal.has_value());
+      const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
+      ASSERT_TRUE(patched.is_valid());
+      ASSERT_GT(section_vaddr(patched, ".rodata"), section_vaddr(source, ".rodata"));
+      if (rebasable) {
+        EXPECT_EQ(text_word(patched, kHighLiteral), text_word(source, kHighLiteral));
+      }
+      if (deletions.size() == 1) {
+        EXPECT_EQ(text_word(patched, kLowLiteral), text_word(source, kLowLiteral));
+      }
+    }
+  }
+}
+
+TEST(PcRelativeRebase, ReplacementRefusesARawPcThatBecomesDataOutsideItsChain) {
+  for (const EscapingPcKernel &kernel : make_escaping_pc_kernels()) {
+    SCOPED_TRACE(kernel.nop);
+    const AmdGpuCodeObject source(kernel.image.data(), kernel.image.size());
+    ASSERT_TRUE(source.is_valid());
+    const std::array<Deletion, 1> nop = {{{.offset = kernel.nop, .size = sizeof(uint32_t)}}};
+    const InstrumentedCodeObject result = patch_deletions(source, nop);
+    ASSERT_TRUE(result.refusal.has_value());
+    EXPECT_EQ(result.refusal->code, PatchRefusalCode::UnsupportedPcRelativeAddress);
+    EXPECT_EQ(result.refusal->offset, 0u);
+    EXPECT_TRUE(result.elf_bytes.empty());
+  }
 }
 
 struct PatchedChain {

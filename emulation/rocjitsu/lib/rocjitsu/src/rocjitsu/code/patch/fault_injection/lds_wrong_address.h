@@ -72,8 +72,8 @@ struct LdsResult {
 };
 /// @brief Discover supported LDS forms with complete affected-owner facts.
 /// @details Clause members and incomplete instructions are not advertised. Successful
-/// discovery does not guarantee apply: the shared replacement pipeline may reject
-/// text growth that cannot preserve retained PC-relative references.
+/// discovery does not guarantee apply: the shared replacement pipeline refuses a
+/// retained PC-relative address it cannot rebase when text growth moves storage.
 [[nodiscard]] FailureOr<LdsInventory>
 discover_lds_wrong_address(const FaultMutationContext &, std::string_view, FaultMutationError &);
 /// @brief Select an exact handle or a zero-based source-order ordinal.
