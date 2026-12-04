@@ -240,8 +240,8 @@ same producer PC, consumer PC, register class and index, access direction,
 dependency kind and counter. A later consumer or the write half of a
 read-modify-write can report the same pending producer. For LDS hazards, the
 detector suppresses another report when either PC has already been reported in
-that dispatch. A successful application
-exit can occur without that teardown, so complete race reports can appear
+that dispatch. A successful application exit can occur without teardown, so
+complete race reports can appear
 without a summary. Its absence does not mean zero races or zero suppressed
 observations. The structured `RACE` header and `END_RACE` delimiter remain
 available for tools that consume individual reports.
