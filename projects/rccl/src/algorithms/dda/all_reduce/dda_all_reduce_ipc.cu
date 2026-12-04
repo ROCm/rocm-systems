@@ -106,10 +106,17 @@ static ncclResult_t ncclAllReduceDdaIpcTyped(const void* sendbuff, void* recvbuf
   } else if (treeOk) {
     CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, count * sizeof(T), cudaMemcpyDeviceToDevice, stream));
     launch(dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, /*hasAcc=*/false>);
-  } else if (inPlace) {
-    launch(dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, /*hasAcc=*/false, /*kInPlace=*/true>);
   } else {
-    launch(dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, /*hasAcc=*/false>);
+    // The flat kernel stages its whole input in the kernel, so it is banked whenever the message fits a bank.
+    bool banked = false;
+    d_ipcbuffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, sizeBytes, &banked);
+    if (inPlace) {
+      launch(banked ? &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, true, true>
+                    : &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, true>);
+    } else {
+      launch(banked ? &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, false, true>
+                    : &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false>);
+    }
   }
 
   CUDACHECK(cudaGetLastError());

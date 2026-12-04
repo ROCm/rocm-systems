@@ -3231,6 +3231,14 @@ TEST(RcclDdaTierThresholds, ForceCeScratchPerArch)
     EXPECT_TRUE(rcclGetArchThresholds("gfx942")->forceCeScratch);
 }
 
+// Banked DDA IPC scratch is on by default on gfx950 only; gfx1250 has no DDA IPC path.
+TEST(RcclDdaTierThresholds, IpcBankedScratchPerArch)
+{
+    EXPECT_FALSE(rcclGetArchThresholds("gfx1250")->ddaIpcBankedScratch);
+    EXPECT_TRUE(rcclGetArchThresholds("gfx950")->ddaIpcBankedScratch);
+    EXPECT_FALSE(rcclGetArchThresholds("gfx942")->ddaIpcBankedScratch);
+}
+
 // The DDA IPC AllReduce tree kernel copies its own input up to 4 MiB on gfx942 and gfx950; gfx1250 keeps the host copy.
 TEST(RcclDdaTierThresholds, DdaArTreeKernelCopyMaxPerArch)
 {
