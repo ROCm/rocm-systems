@@ -1753,8 +1753,8 @@ started without `docker run --pid=host`), `amd-smi process` lists only the
 container's processes, by their PIDs in the container, and `--pid` takes such a
 PID. The driver reports `CU_OCCUPANCY`, `EVICTED_TIME` and `SDMA_USAGE` by host
 PID only, so they show `N/A` there. Other users' processes are listed only when
-`amd-smi` has the `CAP_SYS_PTRACE` capability, as in a privileged container. Share the host's PID namespace to see host processes
-and these values.
+`amd-smi` has the `CAP_SYS_PTRACE` capability, as in a privileged container.
+Share the host's PID namespace to see host processes and these values.
 
 Use the `--general` flag to display only pid, process name, and memory usage, or
 `--engine` flag to display engine usage:

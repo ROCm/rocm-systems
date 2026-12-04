@@ -1171,9 +1171,9 @@ class MonitorCommands:
         try:
             pid_list = amdsmi_interface.amdsmi_get_gpu_process_list_by_pid(handles)
         except amdsmi_exception.AmdSmiLibraryException as e:
-            # It raises only when no GPU's list can be read, as it leaves out a
-            # GPU whose list fails, so the error is the whole table's: show it
-            # there and count it for the exit code.
+            # amdsmi_get_gpu_process_list_by_pid() raises only when no GPU's list
+            # can be read, as it leaves out a GPU whose list fails, so the error
+            # is the whole table's: show it there and count it for the exit code.
             logging.debug("Failed to get process list by pid | %s", e.get_error_info())
             self.helpers.record_or_raise(e)
             list_error = f"[{e.get_error_info(detailed=False)}] Unable to get the process list"

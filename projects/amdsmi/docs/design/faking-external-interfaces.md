@@ -149,7 +149,8 @@ The one piece that must live in production code (compiled into
   `/`. The fdinfo code reads a process's fdinfo, exe link and cgroup under it. rocm_smi
   reads a PID namespace's `/proc` through its own hook, `SetProcPathRootForTesting()`,
   and takes the caller to be in such a namespace unless the mock's `self/ns/pid`
-  names the initial one, as it reads the real `/proc`.
+  names the initial one (a missing link names another), as it reads the real
+  `/proc`.
 
 Each test uses the `FakeSysfsTree` fixture helper to build a real, temporary,
 hardware-inert file tree, and constructs a real `AMDSmiDrm` + `AMDSmiGPUDevice`

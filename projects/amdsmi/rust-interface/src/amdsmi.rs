@@ -4119,6 +4119,9 @@ pub fn amdsmi_get_gpu_compute_process_info() -> AmdsmiResult<(Vec<AmdsmiProcessI
 /// Get the GPU compute process information by PID.
 ///
 /// This function retrieves information about a specific GPU compute process identified by its PID.
+/// A statistic with all bits set is not available. In a PID namespace other than the host's, `pid`
+/// is a process of that namespace, which is found only if it has `/dev/kfd` open, and its
+/// `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` are not available.
 ///
 /// # Arguments
 ///
@@ -6264,8 +6267,9 @@ pub fn amdsmi_get_gpu_total_ecc_count(
 /// # Errors
 ///
 /// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_process_list` call fails,
-/// including [`AmdsmiStatusT::AmdsmiStatusOutOfResources`] when processes keep starting through three attempts,
-/// and [`AmdsmiStatusT::AmdsmiStatusRetry`] when they keep starting while the library lists them.
+/// including [`AmdsmiStatusT::AmdsmiStatusOutOfResources`] when, on each of three attempts, processes
+/// start between this function's count and its read, and [`AmdsmiStatusT::AmdsmiStatusRetry`] when
+/// they keep starting while the library lists them within one call.
 pub fn amdsmi_get_gpu_process_list(
     processor_handle: AmdsmiProcessorHandle,
 ) -> AmdsmiResult<Vec<AmdsmiProcInfoT>> {

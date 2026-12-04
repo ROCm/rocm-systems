@@ -155,6 +155,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Hardened the `@<path>` file loader shared by `--ampp-configure` and `--power-stabilization-configure`**.  
   - The loader now requires a regular file (rejecting symlinks, so not `/dev/stdin`), enforces a 1 MiB cap against bytes actually read, and guards against `UnicodeDecodeError`/`RecursionError`.
 
+- **`amd-smi process` and the process APIs now need `/proc`** (breaking).  
+  - A program without `/proc`, as in a chroot that does not mount it, now gets an error from them instead of the process list, even outside a container: without `/proc` the library cannot tell whether it runs in one.
+
 ### Removed
 
 - **Removed the ``FW`` block from ``amd-smi static --nic``** (breaking).  
@@ -228,16 +231,16 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Concurrent process-list calls could crash or leave processes out, and a process that uses several GPUs could show another GPU's memory and engine usage.
 
 - **Fixed GPU process lists coming back empty or incomplete while processes start or exit**.  
-  - `amd-smi process`, `amd-smi monitor -q` and `amdsmi_get_gpu_process_list()` now report an error for a GPU whose processes cannot be read instead of an empty or short list, and list a running process whose statistics cannot be read with them not available (N/A in `amd-smi`).
+  - `amd-smi process`, `amd-smi monitor -q` and `amdsmi_get_gpu_process_list()` now report an error for a GPU whose processes cannot be read instead of an empty or short list (`--sort-by-pid` leaves that GPU out), and list a running process whose statistics cannot be read with them not available (N/A in `amd-smi`).
 
 - **Fixed per-process memory and engine usage in `amd-smi process` and the process APIs**.  
-  - VRAM, GTT and CPU memory no longer read 2.3% low or count an allocation twice, engine usage covers every open of the GPU, VRAM (GTT on an APU) is the larger of the driver's two counts for the process, and `MEM_USAGE` is the sum of the three memories.
+  - VRAM, GTT and CPU memory no longer read 2.3% low or count an allocation twice, engine usage adds up all of the process's DRM clients on that GPU, VRAM (GTT on an APU) is the larger of what DRM and KFD report for the process, and `MEM_USAGE` is the sum of the three memories.
 
-- **Fixed the Python and Rust process APIs failing or returning invalid entries**.  
+- **Fixed process APIs failing or returning invalid entries**.  
   - Counting a process's GPUs with a NULL list in `amdsmi_get_gpu_compute_process_gpus()` no longer fails, the Python `amdsmi_get_gpu_compute_process_info()` no longer ends with entries of PID 0, and the Rust process lists no longer end with undefined entries when processes start or exit.
 
 - **Fixed process information in containers showing host PIDs or other processes' data**.  
-  - In a container with its own PID namespace, `amd-smi process` and the process APIs now show only the container's processes, by their container PIDs (other users' only with `CAP_SYS_PTRACE`); driver statistics such as CU occupancy are N/A unless the container uses `--pid=host`.
+  - In a container with its own PID namespace, `amd-smi process` and the process APIs now show only the container's processes, by their container PIDs (other users' only with `CAP_SYS_PTRACE`); driver statistics such as CU occupancy are N/A unless the container uses `--pid=host`. Where the container's processes cannot be read at all, such as without `/proc`, the process APIs now report an error instead of finding no process.
 
 - **Setting the current memory partition now cancels a pending memory partition change**.  
   - Previously, amd-smi did not send this request to the driver, so the next driver reload still applied a different partition requested earlier. Older amdgpu drivers ignore the request because of a driver bug and still apply the partition requested earlier; update to an amdgpu driver that has the fix. If a read-only `/sys` (for example, in a container) refuses the request, amd-smi now reports an error instead of success.
