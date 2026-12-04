@@ -2191,6 +2191,14 @@ class Cdna4Profile(CdnaProfile):
         return False
 
     @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # MI350X (gfx950) Wave 3B DPP16 captures (quad_perm, row_shl/shr, row_bcast)
+        # suppress writes on inactive EXEC sources when BOUND_CTRL=0 and substitute +0
+        # when BOUND_CTRL=1; row_newbcast (ROW_SHARE) is unmeasured in that capture
+        # and gated in strict exact modes on the calibrated float routes.
+        return True
+
+    @property
     def mfma_scale_vop3px2_specs(self) -> tuple[MfmaScaleVop3px2Spec, ...]:
         return (
             MfmaScaleVop3px2Spec(
@@ -2447,6 +2455,11 @@ class Rdna1Profile(_AmdgpuProfileBase):
     coincident_ds_ignores_data1 = True
 
     models_nop_issue_delay = True
+
+    @property
+    def extra_lane_selector_intervals(self) -> tuple[tuple[int, int], ...]:
+        # RADV emits a trailing literal for GFX10 subgroup broadcast indices.
+        return ((192, 192), (255, 255))
 
     def mimg_r128_resource(self, name: str) -> bool:
         return name not in MIMG_BVH_INSTRUCTIONS
@@ -2952,11 +2965,6 @@ class Rdna3_5Profile(Rdna3Profile):
         return True
 
     @property
-    def extra_lane_selector_intervals(self) -> tuple[tuple[int, int], ...]:
-        # Literal lane indices are only qualified on RDNA3 and RDNA4.
-        return ((192, 192),)
-
-    @property
     def split_ds_2addr_offsets(self) -> bool:
         return True
 
@@ -3373,7 +3381,7 @@ class Cdna5Profile(Rdna4Profile):
 
     @property
     def extra_lane_selector_intervals(self) -> tuple[tuple[int, int], ...]:
-        # Literal lane indices are only qualified on RDNA3 and RDNA4.
+        # Literal lane indices are only qualified on RDNA targets.
         return ((192, 192),)
 
     @property

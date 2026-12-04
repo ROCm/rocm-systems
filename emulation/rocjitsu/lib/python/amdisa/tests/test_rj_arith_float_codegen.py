@@ -30,8 +30,8 @@ from rj_arith_headers import public_headers
 CONVERSION_SUFFIX = {
     'rdna3': '',
     'rdna4': '_gfx12',
-    'cdna1': '_gfx10',
-    'cdna2': '_gfx10',
+    'cdna1': '_gfx9',
+    'cdna2': '_gfx9',
     'cdna3': '_gfx942',
     'cdna4': '_gfx950',
     'cdna5': '_gfx1250',
@@ -943,14 +943,9 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
             assert f'rj_arith_{name.lower()}_w64_{suffix}' in body
             assert 'amdgpu::vop3_opsel(inst_)' in body
             assert ('inst_.clamp' in body) == (suffix == 'gfx1250' and kind == 'FP8')
-            assert (
-                '(wf.fp_denorm_mode_f32() & 2) != (wf.fp_denorm_mode_f16_f64() & 2)'
-                in body
-            ) == (arch == 'cdna4')
-            if arch == 'cdna4':
-                assert body.index('UnsupportedOperandValue') < body.index(
-                    'execute_binary32'
-                )
+            assert ('!(wf.fp_denorm_mode_f16_f64() & 2)' in body) == (arch == 'cdna4')
+            assert 'fp_denorm_mode_f32' not in body
+            assert 'UnsupportedOperandValue' not in body
         assert (
             gen_fp8_narrow(context('rdna4', name, ['dst'], ['a', 'b'], is_vop3=False))
             is None
@@ -1774,6 +1769,9 @@ def test_float16_conversion_architectures_and_layouts(arch):
             assert ('execute_bf16_widen_sdwa' in body) == (
                 widen and not vop3 and arch == 'cdna4'
             )
+            assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (
+                widen and not vop3 and arch == 'cdna4'
+            )
             if widen and not vop3 and arch == 'cdna4':
                 assert 'flags, d, a' in body
             assert ('execute_ternary32' in body) == packed_sr
@@ -1800,6 +1798,9 @@ def test_cdna_half_conversion_layout_and_sdwa(arch):
             assert_routes_to(body, 'rj_arith_' + name.lower(), CONVERSION_SUFFIX[arch])
             assert ('execute_conversion16_sdwa' in body) == (
                 arch != 'cdna5' and not vop3
+            )
+            assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (
+                arch == 'cdna4' and not vop3
             )
             if arch != 'cdna5' and output != 'F32':
                 assert 'RJ_ARITH_ALU_HIGH_D) ? 0xC : 0xF' in body
@@ -1945,7 +1946,9 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
         for wave in (32, 64):
             api = f'rj_arith_v_fma_f32_w{wave}' + ('_gfx12' if arch == 'cdna5' else '')
             assert api + ',' in body
-        assert 'SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+        assert ('SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
+            arch != 'cdna4' or name == 'V_FMAC_F32'
+        )
         source = (root / 'vop2_exec.cpp').read_text()
         method = (
             'void '
@@ -2388,8 +2391,10 @@ def test_cdna_literal_half_mad_reuses_mad_arithmetic(arch, name):
 
     sources = ['a', 'literal', 'b'] if name == 'V_MADMK_F16' else ['a', 'b', 'literal']
     body = gen_float_fma16(context(arch, name, ['d'], sources))
-    suffix = '_gfx90a' if arch == 'cdna2' else ''
+    suffix = '_gfx90a' if arch == 'cdna2' else ('_gfx950' if arch == 'cdna4' else '')
     assert f'rj_arith_v_mad_f16_w64{suffix},' in body
+    assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL' in body) == (arch == 'cdna4')
+    assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' not in body
     assert 'arithmetic_flags(), 0,' in body
     assert 'd, ' + ', '.join(sources) + ', true, true' in body
     assert gen_float_fma16(context(arch, name, ['d'], sources, is_vop3=True)) is None
@@ -3312,10 +3317,7 @@ def test_cdna_math_preserves_destination_and_status_policy(arch, name, vop3):
         assert 'compatibility_all_exec=*/true' in body
     if arch != 'cdna5' and not vop3:
         assert 'execute_cdna_float_unary(' in body
-        assert (
-            '(inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()'
-            in body
-        ) == (arch == 'cdna4')
+        assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4')
     else:
         assert 'execute_cdna_float_unary' not in body
 
@@ -3352,10 +3354,7 @@ def test_cdna_half_math_binding(arch, name, vop3):
         else:
             assert 'sdwa_half_math_writer(*this)' in body
             assert 'sdwa_omod_' in body and 'sdwa_clamp_' in body
-            assert (
-                '(inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()'
-                in body
-            ) == (arch == 'cdna4')
+            assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4')
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
@@ -3922,7 +3921,7 @@ def test_inherited_exponents_preserve_integer_output_and_qualification(arch):
             assert f'rj_arith_v_frexp_exp_i32_f{bits}_w32' in body
             assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL' in body
             assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
-                arch != 'cdna4' or bits == 64 or not vop3
+                arch != 'cdna4' or (bits == 32 and not vop3)
             )
             assert 'UnsupportedOperandValue' in body
             assert 'inst_.omod' not in body and 'inst_.clamp' not in body

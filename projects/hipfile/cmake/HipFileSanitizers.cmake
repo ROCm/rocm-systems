@@ -29,11 +29,14 @@ function(hipfile_add_sanitizers target)
         set(SANITIZER_LIST address,float-divide-by-zero,integer,leak,local-bounds,nullability,undefined,vptr)
         # unsigned-integer-overflow and unsigned-shift-base are not UB.
         # Keep -fsanitize=integer enabled, but disable both checks.
+        # The ignore list turns off the implicit conversion checks in the
+        # C++ standard library headers (see sanitizer-ignorelist.txt).
         target_compile_options(${target} PRIVATE
             $<$<COMPILE_LANGUAGE:CXX>:-fsanitize=${SANITIZER_LIST}>
             $<$<COMPILE_LANGUAGE:CXX>:-fno-sanitize=unsigned-integer-overflow>
             $<$<COMPILE_LANGUAGE:CXX>:-fno-sanitize=unsigned-shift-base>
             $<$<COMPILE_LANGUAGE:CXX>:-fno-sanitize-recover=${SANITIZER_LIST}>
+            $<$<COMPILE_LANGUAGE:CXX>:-fsanitize-ignorelist=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/sanitizer-ignorelist.txt>
         )
         target_link_options(${target} PRIVATE
             -Xarch_host -fsanitize=${SANITIZER_LIST}

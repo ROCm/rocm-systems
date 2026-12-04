@@ -35,13 +35,12 @@ void expect_restore_failure(const std::string &path, std::string_view expected) 
     message.assign(text);
     ++diagnostics;
   };
-  // Call below the C API's exception boundary: reverting a returned failure to
-  // a throw must fail this check even though the C API would catch it.
-  EXPECT_NO_THROW({
+  // Call the loader directly so failures are checked below the C API status mapping.
+  {
     util::FailureOr<config::LoadedConfig> result =
         config::restore_checkpoint(path, util::DiagnosticEmitter(sink));
     EXPECT_TRUE(result.failed());
-  });
+  }
   EXPECT_EQ(diagnostics, 1u);
   EXPECT_EQ(message, expected);
 }
@@ -51,6 +50,7 @@ struct Gfx10WaveResources {
   uint32_t lds_base = 0;
   uint64_t scratch_base = 0;
   uint32_t trapsts = 0;
+  uint32_t shared_vgprs = 0;
 };
 
 struct InvalidCheckpoint {
@@ -111,11 +111,11 @@ struct InvalidCheckpoint {
     const fb::Gfx10WaitLimits wait_limits;
     const auto &resources = input.gfx10_resources;
     const auto wave_resources =
-        resources
-            ? fb::CreateGfx10WaveResources(builder, &apertures, false, &wait_limits,
-                                           resources->trapsts, resources->scratch_base, 0,
-                                           resources->lds_base, 0, 0, 0, 0, 0, resources->vgprs)
-            : 0;
+        resources ? fb::CreateGfx10WaveResources(builder, &apertures, false, &wait_limits,
+                                                 resources->trapsts, resources->scratch_base, 0,
+                                                 resources->lds_base, 0, 0, 0, 0, 0,
+                                                 resources->vgprs, false, resources->shared_vgprs)
+                  : 0;
     fb::WavefrontStateBuilder wave(builder);
     wave.add_gfx10_resources(wave_resources);
 
@@ -712,6 +712,36 @@ TEST(CheckpointRestoreErrorsTest, Rdna2RestoresSharedResourcesAndRegisterBlockPl
     ASSERT_TRUE(write_checkpoint(invalid_file, input));
     expect_restore_failure(invalid_file.path(),
                            "Failed to restore wavefront into its recorded slot or register block");
+  }
+}
+
+TEST(CheckpointRestoreErrorsTest, RejectsInvalidGfx10SharedVgprAllocations) {
+  struct Case {
+    uint8_t wave_size;
+    uint32_t total;
+    uint32_t shared;
+  };
+  for (const char *arch : {"rdna1", "rdna2"}) {
+    SCOPED_TRACE(arch);
+    for (const auto &[wave_size, total, shared] :
+         {Case{64, 16, 7}, Case{64, 136, 128}, Case{64, 16, 16}, Case{64, 16, 24},
+          Case{32, 16, 8}}) {
+      SCOPED_TRACE(testing::Message()
+                   << "wave" << +wave_size << " total=" << total << " shared=" << shared);
+      InvalidCheckpoint input{.arch = arch,
+                              .wavefront = true,
+                              .vgpr_lane_count = wave_size,
+                              .vgpr_bytes = 256 * wave_size * sizeof(uint32_t),
+                              .rdna2_process_id = 0,
+                              .gfx10_resources =
+                                  Gfx10WaveResources{.vgprs = total, .shared_vgprs = shared},
+                              .sgprs = std::vector<uint32_t>(104),
+                              .kernel_wave_size = wave_size,
+                              .num_sgprs = 16};
+      test::ScopedTempFile file;
+      ASSERT_TRUE(write_checkpoint(file, input));
+      expect_restore_failure(file.path(), "Invalid GFX10 checkpoint shared VGPR allocation");
+    }
   }
 }
 
