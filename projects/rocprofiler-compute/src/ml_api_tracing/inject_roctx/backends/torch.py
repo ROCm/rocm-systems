@@ -99,9 +99,9 @@ DEEP_TENSOR_METHOD_WRAPS_ENV = "ROCPROFCOMPUTE_ROCTX_DEEP_TENSOR_WRAPS"
 
 
 def format_wrap_args(args: Tuple[object, ...], kwargs: Dict[str, object]) -> str:
-    """Render wrap args with readable shape and dtype as a marker blob.
+    """Render readable tensor arguments and omit those with unreadable metadata.
 
-    Skip other objects. Return n/a when none remain.
+    Return 'n/a' when no tensor arguments can be rendered.
     """
     items: List[str] = []
     for value in args:
