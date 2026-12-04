@@ -386,8 +386,11 @@ fn reclaim_idle_scratch(key: usize, stop: &AtomicBool) -> Result<(), Status> {
     let idle = queue
         .scratch_idle_since
         .is_some_and(|since| since.elapsed() >= Duration::from_millis(100));
-    if !queue.scratch_reclaim_pending
-        && let Some(control) = queue.native.info().aql_control
+    if let Some(control) = queue
+        .native
+        .info()
+        .aql_control
+        .filter(|_| !queue.scratch_reclaim_pending)
     {
         // Use-once scratch has its own CP retirement event (512). Do not
         // overlap that protocol with asynchronous index-bound reclamation.

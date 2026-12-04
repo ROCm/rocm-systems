@@ -432,13 +432,9 @@ impl KfdVirtualMemory {
                 "virtual-memory physical extent exceeds host width",
             )
         })?;
-        if let MemoryKind::DeviceLocal {
-            coherent,
-            extended_coherent: true,
-            uncached: kind_uncached,
-            ..
-        } = kind
-            && (!coherent || kind_uncached || uncached)
+        if matches!(kind, MemoryKind::DeviceLocal {
+            coherent, extended_coherent: true, uncached: kind_uncached, ..
+        } if !coherent || kind_uncached || uncached)
         {
             return Err(error(
                 ErrorKind::InvalidArgument,
