@@ -9,6 +9,7 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <new>
 
 using namespace hipFile;
 using ::testing::StrictMock;
@@ -24,14 +25,21 @@ public:
     MOCK_METHOD(bool, generateReport, (std::ostream & stream), (const, override));
 };
 
-struct HipFileStatsApi : public HipFileUnopened {};
+struct HipFileStatsApi : public HipFileUnopened {
+    // A non-null context for initializing output arguments, so a test can
+    // check that a call sets them to nullptr. Its client is a StrictMock, so
+    // any call through it fails the test.
+    StrictMock<MStatsClient> sentinel_client{};
+    hipFileStatsContext_t   *sentinel_context{to_stats_context(&sentinel_client)};
+};
 
 TEST_F(HipFileStatsApi, CreateContextInvalidArgument)
 {
-    hipFileStatsContext_t *context;
+    hipFileStatsContext_t *context{sentinel_context};
     EXPECT_EQ(hipFileStatsCreateContext(nullptr, 1234), hipFileStatsInvalidArgument);
     EXPECT_EQ(hipFileStatsCreateContext(&context, -1), hipFileStatsInvalidArgument);
     EXPECT_EQ(context, nullptr);
+    context = sentinel_context;
     EXPECT_EQ(hipFileStatsCreateContext(&context, 0), hipFileStatsInvalidArgument);
     EXPECT_EQ(context, nullptr);
 }
@@ -41,7 +49,7 @@ TEST_F(HipFileStatsApi, CreateContextInvalidTarget)
     StrictMock<MSys> msys{};
     EXPECT_CALL(msys, pidfd_open)
         .WillOnce(testing::Throw(std::system_error(EINVAL, std::generic_category())));
-    hipFileStatsContext_t *context;
+    hipFileStatsContext_t *context{sentinel_context};
     EXPECT_EQ(hipFileStatsCreateContext(&context, 1234), hipFileStatsTargetProcessNotFound);
     EXPECT_EQ(context, nullptr);
 }
@@ -51,7 +59,7 @@ TEST_F(HipFileStatsApi, CreateContextNoSYS_pidfd_open)
     StrictMock<MSys> msys{};
     EXPECT_CALL(msys, pidfd_open)
         .WillOnce(testing::Throw(std::system_error(ENOSYS, std::generic_category())));
-    hipFileStatsContext_t *context;
+    hipFileStatsContext_t *context{sentinel_context};
     EXPECT_EQ(hipFileStatsCreateContext(&context, 1234), hipFileStatsTargetProcessNotAccessible);
     EXPECT_EQ(context, nullptr);
 }
@@ -65,6 +73,14 @@ TEST_F(HipFileStatsApi, ConnectToTargetProcessFailure)
 {
     StrictMock<MStatsClient> client{};
     EXPECT_CALL(client, connectServer).WillOnce(testing::Return(false));
+    EXPECT_EQ(hipFileStatsConnectToTargetProcess(to_stats_context(&client)),
+              hipFileStatsTargetProcessNotAccessible);
+}
+
+TEST_F(HipFileStatsApi, ConnectToTargetProcessException)
+{
+    StrictMock<MStatsClient> client{};
+    EXPECT_CALL(client, connectServer).WillOnce(testing::Throw(std::bad_alloc{}));
     EXPECT_EQ(hipFileStatsConnectToTargetProcess(to_stats_context(&client)),
               hipFileStatsTargetProcessNotAccessible);
 }
@@ -85,6 +101,14 @@ TEST_F(HipFileStatsApi, PollTargetProcessFailure)
 {
     StrictMock<MStatsClient> client{};
     EXPECT_CALL(client, pollProcess).WillOnce(testing::Return(false));
+    EXPECT_EQ(hipFileStatsPollTargetProcess(to_stats_context(&client), false),
+              hipFileStatsTargetProcessNotAccessible);
+}
+
+TEST_F(HipFileStatsApi, PollTargetProcessException)
+{
+    StrictMock<MStatsClient> client{};
+    EXPECT_CALL(client, pollProcess).WillOnce(testing::Throw(std::bad_alloc{}));
     EXPECT_EQ(hipFileStatsPollTargetProcess(to_stats_context(&client), false),
               hipFileStatsTargetProcessNotAccessible);
 }
@@ -114,6 +138,13 @@ TEST_F(HipFileStatsApi, GenerateReportFailure)
 {
     StrictMock<MStatsClient> client{};
     EXPECT_CALL(client, generateReport).WillOnce(testing::Return(false));
+    EXPECT_EQ(hipFileStatsGenerateReport(to_stats_context(&client), 1), hipFileStatsReportGenerationFailed);
+}
+
+TEST_F(HipFileStatsApi, GenerateReportException)
+{
+    StrictMock<MStatsClient> client{};
+    EXPECT_CALL(client, generateReport).WillOnce(testing::Throw(std::bad_alloc{}));
     EXPECT_EQ(hipFileStatsGenerateReport(to_stats_context(&client), 1), hipFileStatsReportGenerationFailed);
 }
 

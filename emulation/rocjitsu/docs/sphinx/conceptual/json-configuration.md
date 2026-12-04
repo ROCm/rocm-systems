@@ -86,8 +86,8 @@ checks are off. If warnings appear incorrect or checking slows a workload, use
 `--wait-checking=on` enables ordinary checks only; `--wait-checking=all` also
 enables XCNT. The flag overrides JSON settings on every CU and GPU for the launch,
 leaving the source file unchanged. Omitting it preserves JSON settings and defaults.
-`mirage run` accepts the same flag with profiles or `--config`, including alongside
-`--cpu-thread-budget` in daemon and in-process modes.
+The rocjitsu CLI accepts the same flag with profiles or `--config`, including
+alongside `--cpu-thread-budget` in daemon and in-process modes.
 See the source [memory wait diagnostics guide](../../memory-wait-diagnostics.md)
 for coverage, per-CU controls and launch-mode restrictions.
 
@@ -199,6 +199,8 @@ The `configs/` directory ships several ready-to-use topology files:
 | `gfx1250_mi455x_4gpu_scaleup.json` | Functional four-GPU fixture with explicit local fabric routes; peer discovery remains off. |
 | `gfx1250_mi455x_kmd_2node_net.json` | Schematic two-node, one-GPU-per-node RCCL NET fixture. |
 | `gfx1250_mi455x_kmd_4node_2gpu_if.json` | Four-node, two-GPU-per-node mixed P2P/NET fixture; see the [same-host RCCL gate](https://rocm.github.io/rocm-systems/rocjitsu/same-host-pod-rccl-gate/#run-this-gate). |
+| `gfx1010_rx5700xt.json` | Radeon RX 5700 XT (RDNA1), 40 active compute units |
+| `gfx1030_rx6800xt.json` | Radeon RX 6800 XT (RDNA2), 72 active compute units |
 | `gfx1100_w7900.json` | Single RDNA3 GPU, standalone simulation. |
 | `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units, standalone simulation. |
 | `gfx1201_r9700.json` | Single RDNA4 GPU, standalone simulation. |

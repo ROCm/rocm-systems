@@ -50,7 +50,8 @@ template <int M, int K, int Batch, bool Bf16, MfmaF32Model Model>
 void mfma_half_kernel(uint64_t controls, uint64_t flags, uint32_t *const *d,
                       const uint32_t *const *a, const uint32_t *const *b,
                       const uint32_t *const *c) {
-  if constexpr (Model == MfmaF32Model::Default) {
+  if constexpr (Model == MfmaF32Model::Default || (!Bf16 && Model == MfmaF32Model::Gfx908)) {
+    constexpr int ABlockLanes = Model == MfmaF32Model::Default && Batch > 1 ? M : 0;
     const bool clamp_overflow = Bf16 && (flags & RJ_ARITH_FP16_OVFL);
     constexpr int per_lane = K / (64 / (M * Batch));
     constexpr int regs = per_lane / 2;
@@ -59,7 +60,7 @@ void mfma_half_kernel(uint64_t controls, uint64_t flags, uint32_t *const *d,
       mfma_unpack_half_vgpr<Bf16>(a[reg], left[2 * reg], left[2 * reg + 1]);
       mfma_unpack_half_vgpr<Bf16>(b[reg], right[2 * reg], right[2 * reg + 1]);
     }
-    mfma_reduce_planes<M, K, Batch>(controls, d, left, right, c, clamp_overflow);
+    mfma_reduce_planes<M, K, Batch, ABlockLanes>(controls, d, left, right, c, clamp_overflow);
   } else {
     constexpr int Elements = M * K * Batch;
     alignas(64) float left[Elements], right[Elements];

@@ -54,7 +54,8 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   if constexpr (Op == Float16Conversion::Widen) {
     if (mode & RJ_ARITH_CVT_SDWA) {
       supported_fp_flags |= RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE |
-                            RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_DX10_CLAMP_OFF;
+                            RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                            RJ_ARITH_FP_DX10_CLAMP_OFF;
     }
   }
   if (int error = rocjitsu::arith::validate(flags, mode & ~uint64_t(known), supported_fp_flags)) {
@@ -91,11 +92,13 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   };
   bool saturate = flags & RJ_ARITH_FP16_OVFL;
   bool flush_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  const auto output = rocjitsu::arith::sdwa_output_policy(
-      flags, uint32_t(rocjitsu::arith::rdna3_output_modifiers(flags, mode)));
+  const uint32_t effective_mode = uint32_t(rocjitsu::arith::rdna3_output_modifiers(flags, mode));
+  const auto output = rocjitsu::arith::sdwa_output_policy(flags, effective_mode);
+  const bool legacy_sdwa_widen =
+      (mode & RJ_ARITH_CVT_SDWA) && (!Gfx950 || (effective_mode & RJ_ARITH_ALU_OMOD_MASK) != 0);
   for (int lane = 0; lane < 32; ++lane) {
     if constexpr (Op == Float16Conversion::Widen) {
-      if (mode & RJ_ARITH_CVT_SDWA) {
+      if (legacy_sdwa_widen) {
         result[lane] = rocjitsu::arith::sdwa_output_f32(
             (a[0][lane] >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)) << 16, output);
       } else if constexpr (Gfx950) {
@@ -161,10 +164,13 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   // The inherited gfx1250 packed FP16 model is not hardware-qualified for
   // output-denormal and stochastic boundary behavior. Legacy SDWA output is also
   // inherited without new hardware qualification; ordinary BF16 widening is unchanged.
+  const bool uncaptured_sdwa_widen =
+      (mode & RJ_ARITH_CVT_SDWA) &&
+      (!Gfx950 || (rocjitsu::arith::rdna3_output_modifiers(flags, mode) & RJ_ARITH_ALU_OMOD_MASK));
   const bool qualified =
       (Gfx950 || Format != Float16Format::F16 ||
        (Op != Float16Conversion::Pack && Op != Float16Conversion::StochasticPack)) &&
-      (Op != Float16Conversion::Widen || !(mode & RJ_ARITH_CVT_SDWA));
+      (Op != Float16Conversion::Widen || !uncaptured_sdwa_widen);
   flags = rocjitsu::arith::resolve_compatibility(
       flags,
       qualified ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS : RJ_ARITH_SEMANTICS_LOOSE);

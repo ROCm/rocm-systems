@@ -17,6 +17,22 @@ LINEAR_FORWARD_WIRE = (
 )
 
 
+class UnreadableShape:
+    dtype = "torch.float32"
+
+    @property
+    def shape(self):
+        raise RuntimeError("shape is not available before initialization")
+
+
+class UnreadableDtype:
+    shape = (2, 3)
+
+    @property
+    def dtype(self):
+        raise ValueError("dtype is unavailable")
+
+
 @pytest.fixture
 def write_ml_api_pass():
     return build_write_ml_api_pass

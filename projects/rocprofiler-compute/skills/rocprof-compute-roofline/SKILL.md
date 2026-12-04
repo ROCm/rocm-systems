@@ -33,9 +33,19 @@ alone does not help.
 
 Check the GPU against
 [compatible accelerators](../../docs/reference/compatible-accelerators.rst).
-The table lists product families, so match the `Marketing Name` that `rocminfo`
-prints, and use the `gfx` name to confirm. If the GPU is not supported, stop and
-tell the user.
+Match its gfx ID (for example `gfx1201`), which
+`rocminfo | grep -E 'Name:\s+gfx'` prints. If the GPU is not supported, stop
+and tell the user.
+If the table marks the GPU as experimental, add `--experimental` to every
+`rocprof-compute profile` and `rocprof-compute analyze` command.
+
+On gfx115x and gfx120x GPUs, counters can read zero while the performance level
+is `AUTO` (see the [FAQ](../../docs/reference/faq.rst)). Check the level with
+`amd-smi metric --perf-level`. If it reads `AUTO`, ask the user to run
+`sudo amd-smi set --perf-level STABLE_STD` before profiling, and
+`sudo amd-smi set --perf-level AUTO` when done. Without `--gpu`, these commands
+apply to every GPU. On a machine with several GPUs, add `--gpu <id>` (from
+`amd-smi list`) to change only the GPU you profile.
 
 Then follow "Install the analyze mode dependencies" in the
 [install guide](../../docs/install/core-install.rst), which installs
@@ -156,6 +166,11 @@ caches are absorbing the traffic.
 To compare many kernels, write the
 [analysis database](../../docs/how-to/analyze/cli.rst) with
 `--output-format db` and query it with SQL.
+
+In ROCm 10.4, schema 2.5.1 adds `device_memory_data` to
+`compute_kernel_roofline_data`. It stores arithmetic intensity at HBM or VRAM.
+Use this column for new queries. It has the same values as the existing
+`hbm_cache_data` column. ROCm 10.3 and earlier databases use `hbm_cache_data` only.
 
 ## 4. When roofline data is missing
 
