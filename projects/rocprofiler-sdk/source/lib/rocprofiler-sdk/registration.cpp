@@ -955,6 +955,9 @@ invoke_client_attaches()
         if(!itr || itr->role != client_role::attachment) continue;
 
         auto contexts = context::get_client_contexts(itr->internal_client_id);
+        for(auto context_id : contexts)
+            code_object::replay_context(context::get_registered_context(context_id));
+
         if(itr->configure_attach_result && itr->configure_attach_result->tool_attach)
         {
             ROCP_INFO << fmt::format(
