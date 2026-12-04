@@ -273,9 +273,8 @@ constexpr auto rocprofiler_attach_lib_set_api_table_entrypoint =
     "rocprofiler_attach_set_api_table";
 constexpr auto rocprofiler_lib_load_attachment_tool_entrypoint =
     "rocprofiler_load_attachment_tool";
-constexpr auto rocprofiler_lib_is_initialized_entrypoint = "rocprofiler_is_initialized";
-constexpr auto rocprofiler_lib_attach_entrypoint         = "rocprofiler_attach";
-constexpr auto rocprofiler_lib_detach_entrypoint         = "rocprofiler_detach";
+constexpr auto rocprofiler_lib_attach_entrypoint = "rocprofiler_attach";
+constexpr auto rocprofiler_lib_detach_entrypoint = "rocprofiler_detach";
 
 const auto rocprofiler_register_lib_name =
     get_versioned_library_name("rocprofiler-register", ROCPROFILER_REGISTER_SOVERSION);
@@ -1207,11 +1206,11 @@ rocprofiler_register_library_api_table(
             LOG(INFO) << "attach library search directories: "
                       << format_library_candidates(attach_anchors);
 
-            auto loaded =
-                load_library(get_default_library_candidates<rocprofiler_attach_load_trait>(),
-                             rocprofiler_attach_lib_register_entrypoint,
-                             attach_anchors,
-                             attachment_explicitly_enabled);
+            auto loaded = load_library(
+                get_default_library_candidates<rocprofiler_attach_load_trait>(),
+                rocprofiler_attach_lib_register_entrypoint,
+                attach_anchors,
+                attachment_explicitly_enabled);
             attach_library_directory = get_library_directory(loaded.entrypoint);
             LOG_IF(INFO, !attach_library_directory.empty())
                 << "attach library directory: " << attach_library_directory;
@@ -1257,59 +1256,43 @@ rocprofiler_register_library_api_table(
                 }
                 else if(_import_match->library_idx == ROCP_REG_HSA)
                 {
-                    // If HSA is the first runtime, propagate the already-registered
-                    // rocattach table first. SDK client configuration can then determine
-                    // whether proxy interception is needed before HSA is modified.
-                    auto startup_scan = rocp_reg_scan_for_tools();
-                    if(startup_scan.set_api_table_fn != nullptr)
+                    auto rocprofiler_attach_set_api_table_fn =
+                        rocprofiler_attach_set_api_table_t{};
+                    *(void**) (&rocprofiler_attach_set_api_table_fn) =
+                        dlsym(loaded_attach_library.handle,
+                              rocprofiler_attach_lib_set_api_table_entrypoint);
+                    if(rocprofiler_attach_set_api_table_fn == nullptr)
                     {
-                        auto status = rocp_propagate_registrations(false, startup_scan);
-                        if(status != ROCP_REG_SUCCESS) return status;
-                    }
-
-                    using is_initialized_t = int (*)(int*);
-                    auto is_initialized_fn = is_initialized_t{};
-                    *(void**) (&is_initialized_fn) =
-                        dlsym(RTLD_DEFAULT, rocprofiler_lib_is_initialized_entrypoint);
-                    auto       sdk_init_status = int{ 0 };
-                    const auto sdk_is_initialized =
-                        (is_initialized_fn != nullptr &&
-                         is_initialized_fn(&sdk_init_status) == 0 && sdk_init_status > 0);
-
-                    if(sdk_is_initialized)
-                    {
-                        LOG(INFO)
-                            << "Skipping attachment-library HSA interception because "
-                               "rocprofiler-sdk is already initialized; anytime "
-                               "initialization will update SDK interception when the "
-                               "attachment client is loaded.";
+                        LOG(ERROR)
+                            << "Attachment is enabled, but the attach library HSA "
+                               "entry point was not found. Startup profiling remains "
+                               "available.";
                     }
                     else
                     {
-                        auto rocprofiler_attach_set_api_table_fn =
-                            rocprofiler_attach_set_api_table_t{};
-                        *(void**) (&rocprofiler_attach_set_api_table_fn) =
-                            dlsym(loaded_attach_library.handle,
-                                  rocprofiler_attach_lib_set_api_table_entrypoint);
-                        if(rocprofiler_attach_set_api_table_fn == nullptr)
+                        _ret = rocprofiler_attach_set_api_table_fn(common_name,
+                                                                   lib_version,
+                                                                   _instance_val,
+                                                                   api_tables,
+                                                                   api_table_length,
+                                                                   &register_functor);
+                        LOG_IF(ERROR, _ret != 0)
+                            << "Attachment library HSA registration returned an error: "
+                            << _ret << ". Startup profiling remains available.";
+
+                        if(_ret == 0)
                         {
-                            LOG(ERROR)
-                                << "Attachment is enabled, but the attach library HSA "
-                                   "entry point was not found. Startup profiling remains "
-                                   "available.";
-                        }
-                        else
-                        {
-                            _ret = rocprofiler_attach_set_api_table_fn(common_name,
-                                                                       lib_version,
-                                                                       _instance_val,
-                                                                       api_tables,
-                                                                       api_table_length,
-                                                                       &register_functor);
-                            LOG_IF(ERROR, _ret != 0)
-                                << "Attachment library HSA registration returned an "
-                                   "error: "
-                                << _ret << ". Startup profiling remains available.";
+                            // Publish rocattach only after its HSA hooks are active. A
+                            // startup SDK initialized by an ambient configure symbol then
+                            // captures those hooks as the stable layer below its
+                            // wrappers.
+                            auto startup_scan = rocp_reg_scan_for_tools();
+                            if(startup_scan.set_api_table_fn != nullptr)
+                            {
+                                auto status =
+                                    rocp_propagate_registrations(false, startup_scan);
+                                if(status != ROCP_REG_SUCCESS) return status;
+                            }
                         }
                     }
                 }
