@@ -5,6 +5,7 @@ set_source_files_properties(
   ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda/device/device_buffer.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda/fabric/fabric_gpu_barrier.cu.cpp
   ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda/fabric/fabric_mem_handler.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/rccl_arch_thresholds.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
   PROPERTIES GENERATED TRUE)
 set(_MICRO_DDA_DIR ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda)
