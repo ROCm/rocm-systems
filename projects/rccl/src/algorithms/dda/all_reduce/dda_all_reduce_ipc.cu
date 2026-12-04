@@ -91,7 +91,8 @@ static inline size_t ddaAllReduceIpcMaxBlocks(const ncclComm* comm, bool tree, s
 static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(const ncclComm* comm, size_t count, int typeSize) {
   const bool tree = ddaAllReduceIpcUsesTree(count, typeSize);
   const size_t gridCount = tree ? count / kDdaNranks : count;
-  return dda::common::getGridAndBlockDims(gridCount, typeSize, ddaAllReduceIpcMaxBlocks(comm, tree, gridCount, typeSize));
+  const size_t maxBlocks = ddaAllReduceIpcMaxBlocks(comm, tree, gridCount, typeSize);
+  return dda::common::getGridAndBlockDims(gridCount, typeSize, maxBlocks);
 }
 
 // Largest tree message the kernel copies in: the env var unless unset (other negatives are 0), else the arch table.
