@@ -1163,7 +1163,7 @@ if(BUILD_TESTS)
       WarpSpeedMPITests.cpp
       ImplicitLaunchOrderMPITests.cpp
       CommMPITests.cpp
-      AllReduceBiasMPITests.cpp
+      AllReduceBiasForwardingMPITests.cpp
       PatForcedMPITests.cpp
       BootstrapTlsMPITests.cpp
       BootstrapStrayPeerMPITests.cpp

@@ -63,17 +63,17 @@
         {
           "name": "AllReduceBias_TreeSimpleSum_Float32",
           "description": "Tree/Simple float32 sum with a different bias on each rank",
-          "test_filter": "AllReduceBiasMPITest.TreeSimpleSum_Float32"
+          "test_filter": "AllReduceBiasForwardingMPITest.TreeSimpleSum_Float32"
         },
         {
           "name": "AllReduceBias_TreeSimpleMax_Float32",
           "description": "Tree/Simple float32 max with a different bias on each rank",
-          "test_filter": "AllReduceBiasMPITest.TreeSimpleMax_Float32"
+          "test_filter": "AllReduceBiasForwardingMPITest.TreeSimpleMax_Float32"
         },
         {
           "name": "AllReduceBias_TreeSimpleSum_Bfloat16",
           "description": "Tree/Simple bfloat16 sum with exact expected values",
-          "test_filter": "AllReduceBiasMPITest.TreeSimpleSum_Bfloat16"
+          "test_filter": "AllReduceBiasForwardingMPITest.TreeSimpleSum_Bfloat16"
         }
       ]
     },

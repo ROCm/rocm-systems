@@ -43,7 +43,7 @@ float expectedValue(int rank, size_t index, int call, ncclRedOp_t op) {
 
 } // namespace
 
-class AllReduceBiasMPITest : public MPITestBase {
+class AllReduceBiasForwardingMPITest : public MPITestBase {
 protected:
   template <typename T>
   void runTreeSimple(ncclRedOp_t op) {
@@ -116,15 +116,15 @@ protected:
   }
 };
 
-TEST_F(AllReduceBiasMPITest, TreeSimpleSum_Float32) {
+TEST_F(AllReduceBiasForwardingMPITest, TreeSimpleSum_Float32) {
   runTreeSimple<float>(ncclSum);
 }
 
-TEST_F(AllReduceBiasMPITest, TreeSimpleMax_Float32) {
+TEST_F(AllReduceBiasForwardingMPITest, TreeSimpleMax_Float32) {
   runTreeSimple<float>(ncclMax);
 }
 
-TEST_F(AllReduceBiasMPITest, TreeSimpleSum_Bfloat16) {
+TEST_F(AllReduceBiasForwardingMPITest, TreeSimpleSum_Bfloat16) {
   runTreeSimple<hip_bfloat16>(ncclSum);
 }
 
