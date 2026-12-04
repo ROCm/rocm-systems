@@ -936,6 +936,43 @@ TEST(GpuUnit, ProcessListByPidSucceedsWhenTheOnlyListReadIsEmpty) {
   EXPECT_EQ(num_pids, 0U);
 }
 
+TEST(GpuUnit, ProcessListByPidNamesAProcessWhicheverGpuComesFirst) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  // KFD places the process on both GPUs through queues, but only the second
+  // GPU has its KFD files and its fdinfo, so the first one's list has no name
+  // for it.
+  constexpr uint32_t kPid = 4262;
+  roots.kfd().WriteFile("4262/queues/0/gpuid", std::to_string(kKfdGpuId) + "\n");
+  roots.kfd().WriteFile("4262/queues/1/gpuid", std::to_string(kOtherKfdGpuId) + "\n");
+  const std::string other_id = std::to_string(kOtherKfdGpuId);
+  roots.kfd().WriteFile("4262/vram_" + other_id, "0\n");
+  roots.kfd().WriteFile("4262/sdma_" + other_id, "0\n");
+  AddProcess(&roots.proc(), kPid, kOtherBdfText);
+  roots.proc().WriteFile("4262/cgroup", "0::/lxc/web01\n");
+  TestGpu first;
+  TestGpu second("card10", OtherTestBdf(), kOtherKfdGpuId);
+  ScopedKfdNode first_node(kKfdGpuId, first.index());
+  ScopedKfdNode second_node(kOtherKfdGpuId, second.index());
+
+  for (const auto& handles :
+       {std::vector<amdsmi_processor_handle>{first.handle(), second.handle()},
+        std::vector<amdsmi_processor_handle>{second.handle(), first.handle()}}) {
+    WaitOutProcessListCache();
+    uint32_t num_pids = 4;
+    amdsmi_proc_info_by_pid_t by_pid[4] = {};
+    std::vector<amdsmi_processor_handle> order = handles;
+    ASSERT_EQ(amdsmi_get_gpu_process_list_by_pid(order.data(), 2, by_pid, &num_pids),
+              AMDSMI_STATUS_SUCCESS);
+    ASSERT_EQ(num_pids, 1U);
+    EXPECT_EQ(by_pid[0].pid, kPid);
+    EXPECT_EQ(by_pid[0].num_gpus, 2U);
+    EXPECT_STREQ(by_pid[0].name, "/usr/bin/fake_gpu_app")
+        << "first GPU " << (handles[0] == first.handle() ? "without" : "with") << " the name";
+    EXPECT_STREQ(by_pid[0].container_name, "web01");
+  }
+}
+
 // Fails every listing: the first with EIO, the others because the caller may
 // not read KFD's process directory.
 int FailEveryListing(rsmi_process_info_t*, uint32_t, uint32_t*) {

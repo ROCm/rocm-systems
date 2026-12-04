@@ -6300,10 +6300,14 @@ amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_ha
 static void merge_proc_into_pid_map(std::map<uint32_t, amdsmi_proc_info_by_pid_t>& pid_map,
                                     uint32_t gpu_index, const amdsmi_proc_info_t& proc_info) {
   auto& entry = pid_map[proc_info.pid];
-  if (entry.num_gpus == 0) {
-    entry.pid = proc_info.pid;
+  entry.pid = proc_info.pid;
+  // A GPU whose KFD files and fdinfo do not show the process lists it without
+  // a name, so the names come from the first GPU that has them, in any order.
+  if (entry.name[0] == '\0') {
     std::strncpy(entry.name, proc_info.name, AMDSMI_MAX_STRING_LENGTH - 1);
     entry.name[AMDSMI_MAX_STRING_LENGTH - 1] = '\0';
+  }
+  if (entry.container_name[0] == '\0') {
     std::strncpy(entry.container_name, proc_info.container_name, AMDSMI_MAX_STRING_LENGTH - 1);
     entry.container_name[AMDSMI_MAX_STRING_LENGTH - 1] = '\0';
   }
