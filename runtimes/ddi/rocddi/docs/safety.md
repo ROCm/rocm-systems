@@ -31,6 +31,23 @@ storage, event state, and CU-mask copy before CREATE. Until publication, a
 successful native queue remains paired with its signal and scratch owners even
 if frontend setup unwinds.
 
+Every KFD user queue maps a private page that the queue cannot address
+through its transport. Removing the native queue and unmapping this page
+forces a VM flush before the core releases reachable storage or calls a
+retirement callback. Explicit execution retirement can stop an occupied
+queue and keeps its transport available for teardown. Failed retirement
+blocks further removal attempts and retains the backing. Diagnostic
+inactivation disconnects the queue for state capture and leaves native
+removal to teardown.
+
+Reconfiguring AQL timestamps requires joined execution and exclusive access
+to the descriptor. After first publication, KFD disconnects and reconnects
+the same ring to reload the new setting. A failed update prevents further
+configuration and leaves ownership intact for removal. Queue status samples
+the transport, cached device loss, and queue-owned error words without
+taking the event registry lock. An adapter supplying its own firmware
+signals remains responsible for observing them.
+
 HSA scratch fault recovery has a separate transaction. It retains the old
 scratch and stages each candidate allocation in the core queue's dependency
 bundle before rewriting its control block. A successful stopped-queue update

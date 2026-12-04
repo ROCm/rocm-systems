@@ -54,6 +54,7 @@ const AMDGPU_GEM_USERPTR_REGISTER: u32 = 1 << 3;
 const AMDGPU_GEM_OP_GET_GEM_CREATE_INFO: u32 = 0;
 const AMDGPU_INFO_DEV_INFO: u32 = 0x16;
 const AMDGPU_INFO_HW_IP_INFO: u32 = 0x02;
+const AMDGPU_INFO_GPUVM_FAULT: u32 = 0x23;
 const AMDGPU_VM_OP_GL2_PERSISTING_L2_CACHE: u32 = 3;
 pub(super) const GEM_DOMAIN_GTT: u64 = 1 << 1;
 pub(super) const GEM_CREATE_NO_CPU_ACCESS: u64 = 1 << 1;
@@ -195,6 +196,28 @@ struct AmdgpuInfoQuery {
     return_size: u32,
     query: u32,
     payload: [u32; 4],
+}
+
+/// Last fault cached for the render file's GPU VM.
+#[repr(C)]
+#[derive(Default)]
+struct GpuVmFault {
+    address: u64,
+    status: u32,
+    vmhub: u32,
+}
+
+pub(super) fn query_vm_fault(file: &File) -> io::Result<bool> {
+    let mut fault = GpuVmFault::default();
+    let mut query = AmdgpuInfoQuery {
+        return_pointer: (&raw mut fault) as u64,
+        return_size: u32::try_from(std::mem::size_of::<GpuVmFault>())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?,
+        query: AMDGPU_INFO_GPUVM_FAULT,
+        ..AmdgpuInfoQuery::default()
+    };
+    call(file, AMDGPU_INFO, &mut query)?;
+    Ok(fault.status != 0)
 }
 
 /// DRM hardware IP capabilities and available ring mask.
@@ -441,6 +464,7 @@ union CommandWait {
 #[derive(Debug)]
 pub(super) enum TestCall {
     QuerySdmaRings(Result<u32, i32>),
+    QueryVmFault(Result<u32, i32>),
     SetPersistingL2CacheSize(u32, Result<(), i32>),
     CreateSyncobj(u32),
     DestroySyncobj,
@@ -575,6 +599,22 @@ fn scripted_call<T: 'static>(request: u64, body: &mut T) -> Option<io::Result<()
                     }
                     Err(errno) => Err(io::Error::from_raw_os_error(errno)),
                 }
+            }
+            (AMDGPU_INFO, TestCall::QueryVmFault(reply)) => {
+                let query = body
+                    .downcast_ref::<AmdgpuInfoQuery>()
+                    .expect("DRM info query body");
+                assert_eq!(query.query, AMDGPU_INFO_GPUVM_FAULT);
+                assert_eq!(query.payload, [0; 4]);
+                assert_eq!(
+                    query.return_size as usize,
+                    std::mem::size_of::<GpuVmFault>()
+                );
+                reply.map_err(io::Error::from_raw_os_error).map(|status| {
+                    // SAFETY: query_vm_fault lends its output until this call returns.
+                    let fault = unsafe { &mut *(query.return_pointer as *mut GpuVmFault) };
+                    fault.status = status;
+                })
             }
             (AMDGPU_VM, TestCall::SetPersistingL2CacheSize(expected, reply)) => {
                 scripted_vm_control(body, expected, reply)
@@ -1139,6 +1179,9 @@ pub(super) fn wait(file: &File, handle: u32, point: u64) -> io::Result<()> {
 }
 
 const _: () = {
+    assert!(std::mem::size_of::<AmdgpuInfoQuery>() == 32);
+    assert!(std::mem::size_of::<GpuVmFault>() == 16);
+    assert!(std::mem::offset_of!(GpuVmFault, status) == 8);
     assert!(std::mem::size_of::<DeviceInfoPrefix>() == 32);
     assert!(std::mem::offset_of!(DeviceInfoPrefix, gpu_counter_frequency_khz) == 28);
     assert!(std::mem::size_of::<HwIpInfo>() == 40);

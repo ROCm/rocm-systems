@@ -799,6 +799,28 @@ impl QueueState {
         }
     }
 
+    pub(crate) fn execution_status(&self) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(queue) => queue.execution_status(),
+            #[cfg(test)]
+            Self::Test(queue) => queue.execution_status(),
+        }
+    }
+
+    pub(crate) fn query_vm_fault(&self) -> Result<bool, Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(queue) => queue.query_vm_fault(),
+            #[cfg(test)]
+            Self::Test(queue) => queue.query_vm_fault(),
+        }
+    }
+
     pub(crate) fn core_snapshot(
         &mut self,
     ) -> Result<crate::device::gpu::diagnostic::CoreQueueSnapshot<'_>, Error> {
@@ -820,6 +842,34 @@ impl QueueState {
             Self::LinuxKfd(queue) => queue.inactivate(),
             #[cfg(test)]
             Self::Test(queue) => queue.inactivate(),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn retire_execution(&mut self) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            // SAFETY: The caller permanently stopped all producers.
+            Self::LinuxKfd(queue) => unsafe { queue.retire_execution() },
+            #[cfg(test)]
+            // SAFETY: The caller permanently stopped all producers.
+            Self::Test(queue) => unsafe { queue.retire_execution() },
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn set_dispatch_timestamps(&self, enabled: bool) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            // SAFETY: The caller joined all work and serialized reconfiguration.
+            Self::LinuxKfd(queue) => unsafe { queue.set_dispatch_timestamps(enabled) },
+            #[cfg(test)]
+            // SAFETY: The caller joined all work and serialized reconfiguration.
+            Self::Test(queue) => unsafe { queue.set_dispatch_timestamps(enabled) },
         }
     }
 
@@ -872,6 +922,40 @@ impl QueueState {
             Self::LinuxKfd(queue) => queue.enable_async_scratch(),
             #[cfg(test)]
             Self::Test(queue) => queue.enable_async_scratch(),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn enable_scratch_service(
+        &mut self,
+        event: Option<(u64, u32)>,
+    ) -> Result<usize, Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            // SAFETY: The caller retains the event and excludes publication.
+            Self::LinuxKfd(queue) => unsafe { queue.enable_scratch_service(event) },
+            #[cfg(test)]
+            // SAFETY: The same contract applies to test transports.
+            Self::Test(queue) => unsafe { queue.enable_scratch_service(event) },
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn update_serviced_scratch(
+        &self,
+        scratch: Option<QueueScratch>,
+    ) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            // SAFETY: The caller serializes service and preserves backing.
+            Self::LinuxKfd(queue) => unsafe { queue.update_serviced_scratch(scratch) },
+            #[cfg(test)]
+            // SAFETY: The same contract applies to test transports.
+            Self::Test(queue) => unsafe { queue.update_serviced_scratch(scratch) },
         }
     }
 
