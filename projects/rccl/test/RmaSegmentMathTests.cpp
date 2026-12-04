@@ -93,8 +93,8 @@ TEST(RmaSegmentMathTest, FixedDataWrBudgetRejectsUnrepresentableChain)
     }
 }
 
-// Aligned 4/8/16-segment 8 GiB windows on matching peers. 16x8 GiB needs 48 WRs.
-TEST(RmaSegmentMathTest, HomogeneousSameKindNodesFitDataWrBudget)
+// Aligned 4/8/16-segment 8 GiB windows on matching peers. A whole-window transfer is 12, 24 or 48 WRs: 1, 2, 4 rounds.
+TEST(RmaSegmentMathTest, HomogeneousSameKindNodesDataWrCountAndRounds)
 {
     ASSERT_GT(SIZE_MAX, static_cast<size_t>(UINT32_MAX));
     const size_t eightGiB = size_t{8} << 30;
@@ -107,7 +107,7 @@ TEST(RmaSegmentMathTest, HomogeneousSameKindNodesFitDataWrBudget)
         FillUniformOffsets(segOff, nSeg, eightGiB);
         const int wrs = CountLayout(segOff, nSeg, segOff, nSeg);
         EXPECT_EQ(wrs, nSeg * 3) << "aligned 8 GiB same-kind, nSeg=" << nSeg;
-        EXPECT_LE(wrs, RCCL_RMA_MAX_DATA_WRS);
+        EXPECT_EQ((wrs + RCCL_RMA_MAX_DATA_WRS - 1) / RCCL_RMA_MAX_DATA_WRS, nSeg / 4) << "rounds, nSeg=" << nSeg;
         if (nSeg <= 8)
         {
             EXPECT_LE(wrs, twoPerSegmentBudget) << "4/8 GPU same-kind 8 GiB windows fit two WRs per segment";
@@ -647,6 +647,7 @@ protected:
         node->req = req;
         rcclRmaRoundPush(&q, node);
     }
+    static constexpr int kRound = RCCL_RMA_MAX_DATA_WRS;
     RoundLog log;
     rcclRmaRoundQueue q{};
     int a = 0, b = 0, c = 0;
@@ -657,10 +658,11 @@ protected:
 // The head posts one round at a time; its last round carries the signal and retires it, and the next op follows.
 TEST_F(RmaRoundTest, PumpPostsOneRoundAtATimeAndRetiresOnTheLast)
 {
-    Queue(&a, 150, /*signal=*/true);
+    // Two full rounds, then 5 data WRs with the signal.
+    Queue(&a, 2 * kRound + 5, /*signal=*/true);
     Queue(&b, 10);
     rcclRmaRoundPump(&kFakeRoundHooks, &q);
-    EXPECT_EQ(log.posts, std::vector<int>({64}));
+    EXPECT_EQ(log.posts, std::vector<int>({kRound}));
     rcclRmaRoundPump(&kFakeRoundHooks, &q);
     EXPECT_EQ(log.posts.size(), 1u) << "the round in flight holds the queue";
     EXPECT_FALSE(rcclRmaRoundTailDone(&q, &b));
@@ -668,7 +670,7 @@ TEST_F(RmaRoundTest, PumpPostsOneRoundAtATimeAndRetiresOnTheLast)
         ASSERT_TRUE(rcclRmaRoundTailDone(&q, &a));
         rcclRmaRoundPump(&kFakeRoundHooks, &q);
     }
-    EXPECT_EQ(log.posts, std::vector<int>({64, 64, 23, 10}));
+    EXPECT_EQ(log.posts, std::vector<int>({kRound, kRound, 6, 10}));
     ASSERT_EQ(log.retired.size(), 2u);
     EXPECT_EQ(log.retired[0], std::make_pair((void*)&a, true));
     EXPECT_EQ(log.retired[1], std::make_pair((void*)&b, true));
@@ -679,10 +681,10 @@ TEST_F(RmaRoundTest, PumpPostsOneRoundAtATimeAndRetiresOnTheLast)
 TEST_F(RmaRoundTest, FailedRoundRetiresItsOpAndTheNextOpStillPosts)
 {
     log.failPostAt = 0;
-    Queue(&a, 100);
+    Queue(&a, kRound + 36);
     Queue(&b, 10);
     rcclRmaRoundPump(&kFakeRoundHooks, &q);
-    EXPECT_EQ(log.posts, std::vector<int>({64, 10}));
+    EXPECT_EQ(log.posts, std::vector<int>({kRound, 10}));
     ASSERT_EQ(log.retired.size(), 2u);
     EXPECT_EQ(log.retired[0], std::make_pair((void*)&a, false));
     EXPECT_EQ(log.retired[1], std::make_pair((void*)&b, true));
@@ -703,10 +705,10 @@ TEST_F(RmaRoundTest, FirstIsDirectOnlyForOneRoundWithNothingQueued)
     EXPECT_EQ(wr[10].sg_list, &sge[10]);
     EXPECT_EQ(wr[9].next, &wr[10]);
     EXPECT_EQ(op.remaining, 10u) << "the first round is built on a copy";
-    op = Op(100);
+    op = Op(kRound + 36);
     ASSERT_EQ(rcclRmaRoundFirst(&kFakeRoundHooks, &q, &op, wr, sge, &nWr, &direct), ncclSuccess);
     EXPECT_FALSE(direct);
-    EXPECT_EQ(nWr, 64);
+    EXPECT_EQ(nWr, kRound);
     Queue(&a, 10);
     op = Op(10);
     ASSERT_EQ(rcclRmaRoundFirst(&kFakeRoundHooks, &q, &op, wr, sge, &nWr, &direct), ncclSuccess);
