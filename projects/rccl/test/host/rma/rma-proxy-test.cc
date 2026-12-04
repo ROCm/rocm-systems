@@ -133,6 +133,10 @@ struct FakeRma {
     int              regAttempts     = 0;
     std::set<void*>* hostAddrs     = nullptr;
     int              destroyCtxCalls = 0;
+    // What the last createContext was handed: its config and a copy of its
+    // peerArray (production frees the array once createContext returns).
+    ncclRmaConfig_t  createConfig{};
+    std::vector<int> createPeers;
 
     const Registration* find(const void* addr) const {
         for (const auto& r : regs) {
@@ -176,8 +180,12 @@ struct FakeRma {
 
 private:
     static FakeRma* Rma(void* h) { return static_cast<Handle*>(h)->rma; }
-    static ncclResult_t TrampCreateContext(void* collComm, ncclRmaConfig_t*, void** rmaCtx) {
-        *rmaCtx = &Rma(collComm)->ctxH;
+    static ncclResult_t TrampCreateContext(void* collComm, ncclRmaConfig_t* config, void** rmaCtx) {
+        FakeRma* rma      = Rma(collComm);
+        rma->createConfig = *config;
+        rma->createPeers.assign(config->peerArray,
+                                config->peerArray + (config->peerArray ? config->peerArrayCount : 0));
+        *rmaCtx = &rma->ctxH;
         return ncclSuccess;
     }
     static ncclResult_t TrampRegMrSym(void* collComm, void* data, size_t size, int type,
@@ -647,21 +655,32 @@ TEST_F(RmaProxyAllocGraphTest, ForceStrongOrderingPreservedOnBothGdrArms) {
 // 8 ranks, 2 per host, rank 5: rail {1,3,5,7} (rail peers 0..3, this rank is 2);
 // a user context at rankStride 2 reaches world ranks 1 and 5 only.
 // ---------------------------------------------------------------------------
-class RmaProxyRailTest : public RmaProxyAllocGraphTest {};
+class RmaProxyRailTest : public RmaProxyAllocGraphTest {
+protected:
+    // 8 ranks, 2 per host: the rail of an odd rank is {1,3,5,7}.
+    ncclResult_t CreateRailCtx(int rank, int rankStride) {
+        comm_->nRanks              = 8;
+        comm_->rank                = rank;
+        comm_->rmaBaseStride       = 2;
+        comm_->rmaBaseStride_rcp32 = idivRcp32(2u);
+        void* out                  = nullptr;
+        ncclResult_t res =
+            ncclRmaProxyCreateContext(comm_.get(), &rmaNet_.collH, rankStride, props_, 0, &out);
+        ctx_ = static_cast<ncclRmaProxyCtx*>(out);
+        return res;
+    }
+};
 
 TEST_F(RmaProxyRailTest, ContextMapsWorldRanksToRailPeersAtItsStride) {
-    comm_->nRanks              = 8;
-    comm_->rank                = 5;
-    comm_->rmaBaseStride       = 2;
-    comm_->rmaBaseStride_rcp32 = idivRcp32(2u);
-
-    void* out = nullptr;
-    ASSERT_EQ(ncclSuccess,
-              ncclRmaProxyCreateContext(comm_.get(), &rmaNet_.collH, /*rankStride=*/2, props_, 0, &out));
-    ctx_ = static_cast<ncclRmaProxyCtx*>(out);
+    ASSERT_EQ(ncclSuccess, CreateRailCtx(/*rank=*/5, /*rankStride=*/2));
     EXPECT_EQ(4, ctx_->ctxStride);
+    // The plugin is asked for rail peers, not world ranks: this rank's own (2) and 0.
+    EXPECT_EQ(1, rmaNet_.createConfig.nContexts);
+    EXPECT_EQ((std::vector<int>{0, 2}), rmaNet_.createPeers);
 
-    // ConnectOnce hands connect() the railmates' handles in this order.
+    // Rail peer -> world rank. This pins ncclRmaProxyPeerToWorld only; the
+    // order ncclRmaProxyConnectOnce gathers the railmates' handles in is not
+    // driven here.
     EXPECT_EQ(1, ncclRmaProxyPeerToWorld(comm_.get(), 0));
     EXPECT_EQ(3, ncclRmaProxyPeerToWorld(comm_.get(), 1));
     EXPECT_EQ(7, ncclRmaProxyPeerToWorld(comm_.get(), 3));
@@ -676,6 +695,30 @@ TEST_F(RmaProxyRailTest, ContextMapsWorldRanksToRailPeersAtItsStride) {
     EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 3, &peer));
     EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 2, &peer));
     EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 9, &peer));
+}
+
+// Rank 7 is rail peer 3, so its context's peers start at 3 % rankStride = 1:
+// {1, 3}, world ranks 3 and 7. A peerArray that started at 0 would hand the
+// plugin {0, 2}, another context's peers.
+TEST_F(RmaProxyRailTest, PeerArrayStartsAtThisRanksResidueOnTheRail) {
+    ASSERT_EQ(ncclSuccess, CreateRailCtx(/*rank=*/7, /*rankStride=*/2));
+    EXPECT_EQ(4, ctx_->ctxStride);
+    EXPECT_EQ((std::vector<int>{1, 3}), rmaNet_.createPeers);
+
+    int peer = -1;
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyWorldToPeer(ctx_, 3, &peer));
+    EXPECT_EQ(1, peer);
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyWorldToPeer(ctx_, 7, &peer));
+    EXPECT_EQ(3, peer);
+    EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 1, &peer));
+    EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 6, &peer));
+}
+
+// At rankStride 1 the context reaches the whole rail: every rail peer, in order.
+TEST_F(RmaProxyRailTest, StrideOneContextConnectsTheWholeRail) {
+    ASSERT_EQ(ncclSuccess, CreateRailCtx(/*rank=*/5, /*rankStride=*/1));
+    EXPECT_EQ(2, ctx_->ctxStride);
+    EXPECT_EQ((std::vector<int>{0, 1, 2, 3}), rmaNet_.createPeers);
 }
 
 }  // namespace
