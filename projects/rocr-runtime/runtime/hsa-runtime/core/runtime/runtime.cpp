@@ -799,14 +799,14 @@ hsa_status_t Runtime::AllowAccess(uint32_t num_agents, const hsa_agent_t* agents
   const AMD::MemoryRegion* amd_region = NULL;
   size_t alloc_size = 0;
 
-  /* This can reach VMemoryMapAllowAccess() -> DxgEnableHostAccess() with the lock held. */
-  bool grants_host_access = false;
+  /* This can reach VMemoryMapAllowAccess() -> MapHostMemory() with the lock held. */
+  Agent* hostAgent = nullptr;
   for (uint32_t i = 0; i < num_agents; i++) {
     Agent* agent = Agent::Convert(agents[i]);
     if (agent != nullptr && agent->device_type() == Agent::DeviceType::kAmdCpuDevice)
-      grants_host_access = true;
+      hostAgent = agent;
   }
-  PrepareDxgHostAccessCopy(grants_host_access);
+  PrepareHostAccessCopy(hostAgent);
 
   {
     std::lock_guard<std::shared_mutex> lock(memory_lock_);
@@ -4714,22 +4714,13 @@ Runtime::MappedHandleAllowedAgent::MappedHandleAllowedAgent(MappedHandle* _mappe
 
 Runtime::MappedHandleAllowedAgent::~MappedHandleAllowedAgent() {
   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
-    /* Unless DxgEnableHostAccess() took va over, it is still the caller's reservation. */
-    if (core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg()) {
-      hsa_status_t status = DxgRemoveHostAccess();
-      assert(status == HSA_STATUS_SUCCESS && "Failed to drop DXG host mapping");
-      (void)status;
-      return;
-    }
-    /* Native WDDM/DXG never establishes a CPU mapping - EnableAccess() rejects CPU agents there,
-       and SetMemoryHandleAccess() destroys this entry on that failure. va is still the client's
-       bare reservation carrying a live GPU mapping, so the un-remap below would decommit it. */
-    if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) return;
+    /* Without a view, va is still the client's bare reservation; unmapping would decommit it. */
+    if (!host_mapped) return;
 
-    /* Remap the CPU mapping back to anonymous, freeing the DRM FD while retaining VA reservation */
-    bool result = rocr::os::UncommitMemory(va, size);
-    assert(result && "Failed to remap VA to anonymous");
-    (void)result;
+    hsa_status_t status = targetAgent->driver().UnmapHostMemory(
+        mappedHandle->mem_handle->driver_handle, va, size);
+    assert(status == HSA_STATUS_SUCCESS && "Failed to drop host mapping");
+    (void)status;
   } else {
     if (owns_driver_handle) {
       hsa_status_t status = targetAgent->driver().DestroyMemoryHandle(&driver_handle);
@@ -4739,102 +4730,40 @@ Runtime::MappedHandleAllowedAgent::~MappedHandleAllowedAgent() {
   }
 }
 
-/* No DRM render node on DXG: the thunk places the CPU view on the client's VA, since only
-   it knows where Lock2 landed and when the pin can be dropped. */
-hsa_status_t Runtime::MappedHandleAllowedAgent::DxgEnableHostAccess(
-    hsa_access_permission_t perms) {
-  if (perms == HSA_ACCESS_PERMISSION_NONE) {
-    hsa_status_t status = DxgRemoveHostAccess();
-    if (status != HSA_STATUS_SUCCESS) return status;
-    permissions = perms;
-    return HSA_STATUS_SUCCESS;
-  }
-
-  /* Lock2 maps a whole allocation, never a sub-range. */
-  if (mappedHandle->offset != 0) {
-    debug_print("DXG: CPU access at handle offset %lu is not supported\n",
-                mappedHandle->offset);
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-
-  /* Imported vmem handles keep driver_handle.handle == 0: nothing to map, and a null handle
-     would fault inside the thunk. */
-  if (mappedHandle->mem_handle->driver_handle.handle == 0)
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-
-  if (HSAKMT_CALL(hsaKmtMemoryCpuMapToVa) == nullptr)
-    return HSA_STATUS_ERROR_INVALID_ALLOCATION;
-
-  HsaMemoryObjectHandle bo = reinterpret_cast<HsaMemoryObjectHandle>(
-      mappedHandle->mem_handle->driver_handle.handle);
-
-  /* NOT_SUPPORTED means no CPU view is deliverable; granting it anyway would SIGSEGV. */
-  HSAKMT_STATUS kmt = HSAKMT_CALL(hsaKmtMemoryCpuMapToVa(bo, va, size));
-  if (kmt == HSAKMT_STATUS_NOT_SUPPORTED) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
-  if (kmt != HSAKMT_STATUS_SUCCESS) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-
-  dxg_host_mapped = true;
-
-  if (!rocr::os::ProtectMemory(va, size, PermissionsToMemProt(perms))) return HSA_STATUS_ERROR;
-
-  permissions = perms;
-  return HSA_STATUS_SUCCESS;
-}
-
-hsa_status_t Runtime::MappedHandleAllowedAgent::DxgRemoveHostAccess() {
-  if (!dxg_host_mapped) return HSA_STATUS_SUCCESS;
-
-  /* Releases the pin and leaves va as the client's bare reservation. Doing it here rather
-     than at allocation destroy is what stops the pin outliving the grant. */
-  if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa) == nullptr) return HSA_STATUS_ERROR;
-
-  HsaMemoryObjectHandle bo = reinterpret_cast<HsaMemoryObjectHandle>(
-      mappedHandle->mem_handle->driver_handle.handle);
-  if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa(bo, va, size)) != HSAKMT_STATUS_SUCCESS)
-    return HSA_STATUS_ERROR;
-
-  dxg_host_mapped = false;
-  return HSA_STATUS_SUCCESS;
-}
-
 hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permission_t perms) {
   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
-    if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
-      /* Native Windows DXG is unchanged; only WSL grows a host mapping. */
-      if (!core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg()) return HSA_STATUS_ERROR;
-      return DxgEnableHostAccess(perms);
-    }
-
     MemoryHandle* memHandle = mappedHandle->mem_handle;
+    core::Agent* mapAgent = targetAgent;
 
-    // For imported handles, we don't have a region/drm_owner 
-    // we can import into first enabled gpu agent for getting an mmap_offset
-    if (!memHandle->drm_owner && memHandle->imported) {
-      const auto& gpus = core::Runtime::runtime_singleton_->gpu_agents();
-      if (gpus.empty()) return HSA_STATUS_ERROR;
-      core::Agent* defaultDrm = gpus[0];
+    if (targetAgent->driver().MapsHostMemoryViaDeviceFile()) {
+      // For imported handles, we don't have a region/drm_owner
+      // we can import into first enabled gpu agent for getting an mmap_offset
+      if (!memHandle->drm_owner && memHandle->imported) {
+        const auto& gpus = core::Runtime::runtime_singleton_->gpu_agents();
+        if (gpus.empty()) return HSA_STATUS_ERROR;
+        core::Agent* defaultDrm = gpus[0];
 
-      core::DriverMemoryHandle imported = {};
-      hsa_status_t status = defaultDrm->driver().ImportMemoryHandle(
-          *defaultDrm, &imported,
-          memHandle->is_fabric_handle ? ShareType::FABRIC_HANDLE : ShareType::DMABUF_FD,
-          &memHandle->driver_handle);
-      if (status != HSA_STATUS_SUCCESS) return status;
+        core::DriverMemoryHandle imported = {};
+        hsa_status_t status = defaultDrm->driver().ImportMemoryHandle(
+            *defaultDrm, &imported,
+            memHandle->is_fabric_handle ? ShareType::FABRIC_HANDLE : ShareType::DMABUF_FD,
+            &memHandle->driver_handle);
+        if (status != HSA_STATUS_SUCCESS) return status;
 
-      memHandle->driver_handle.handle = imported.handle;
-      memHandle->driver_handle.size = imported.size;
-      memHandle->driver_handle.mmap_offset = imported.mmap_offset;
-      memHandle->drm_owner = defaultDrm;
+        memHandle->driver_handle.handle = imported.handle;
+        memHandle->driver_handle.size = imported.size;
+        memHandle->driver_handle.mmap_offset = imported.mmap_offset;
+        memHandle->drm_owner = defaultDrm;
+      }
+      /* The mmap offset is only meaningful against the device file it came from. */
+      mapAgent = memHandle->drmAgent();
     }
 
-    core::Agent* agent = memHandle->drmAgent();
-    int mmap_fd = -1;
-    agent->driver().GetDeviceFd(agent->node_id(), &mmap_fd);
-
-    if (!rocr::os::MapMemory(va, size, PermissionsToMemProt(perms), mmap_fd,
-                             memHandle->driver_handle.mmap_offset)) {
-      return HSA_STATUS_ERROR;
-    }
+    hsa_status_t status =
+        mapAgent->driver().MapHostMemory(memHandle->driver_handle, mapAgent->node_id(), va,
+                                         mappedHandle->offset, size, perms);
+    if (status != HSA_STATUS_SUCCESS) return status;
+    host_mapped = true;
   } else {
     hsa_status_t status = targetAgent->driver().Map(driver_handle, va, mappedHandle->offset, size,
                                                     perms, targetAgent->node_id());
@@ -4847,20 +4776,15 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
 hsa_status_t Runtime::MappedHandleAllowedAgent::RemoveAccess() {
   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
     if (permissions != HSA_ACCESS_PERMISSION_NONE) {
-      /* A relocated Lock2 range has to be replaced, not just re-protected. */
-      if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
-        if (!core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg()) return HSA_STATUS_ERROR;
-        hsa_status_t status = DxgRemoveHostAccess();
-        if (status != HSA_STATUS_SUCCESS) return status;
-        permissions = HSA_ACCESS_PERMISSION_NONE;
-        return HSA_STATUS_SUCCESS;
-      }
+      bool view_retained = false;
+      hsa_status_t status = targetAgent->driver().ProtectHostMemory(
+          mappedHandle->mem_handle->driver_handle, va, size, HSA_ACCESS_PERMISSION_NONE,
+          &view_retained);
+      if (status != HSA_STATUS_SUCCESS) return status;
 
-      hsa_access_permission_t perms = HSA_ACCESS_PERMISSION_NONE;
-      if (!rocr::os::ProtectMemory(va, size, PermissionsToMemProt(perms))) {
-        return HSA_STATUS_ERROR;
-      }
-      permissions = perms;
+      /* Some drivers can only revoke by dropping the view, leaving nothing to unmap later. */
+      host_mapped = view_retained;
+      permissions = HSA_ACCESS_PERMISSION_NONE;
     }
   } else {
     return targetAgent->driver().Unmap(driver_handle, va, mappedHandle->offset, mappedHandle->size,
@@ -4873,26 +4797,25 @@ Runtime::MappedHandle::MappedHandle(MemoryHandle* mem_handle, AddressHandle* add
                                     void* va, uint64_t offset, size_t size,
                                     hsa_access_permission_t perm)
     : mem_handle(mem_handle), address_handle(address_handle), offset(offset), size(size) {
-  /* Create a CPU mapping with PROT_NONE */
-  if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) return;
+  if (mem_handle->imported) return;
 
-  if (!mem_handle->imported) {
-    /*
-     * Create default CPU mapping. This is needed for the kfd_peerdirect drivers
-     * to look up the VA when sharing this BO to a third party driver. We only
-     * need this in the process that owns this memory allocation.
-     */
-    auto cpu_agent = agentOwner()->GetNearestCpuAgent();
-    auto agentPermsIt =
-        allowed_agents
-            .emplace(std::piecewise_construct, std::forward_as_tuple(cpu_agent),
-                     std::forward_as_tuple(this, cpu_agent, va, size, HSA_ACCESS_PERMISSION_NONE))
-            .first;
+  /*
+   * Create default CPU mapping. This is needed for the kfd_peerdirect drivers
+   * to look up the VA when sharing this BO to a third party driver. We only
+   * need this in the process that owns this memory allocation.
+   */
+  auto cpu_agent = agentOwner()->GetNearestCpuAgent();
+  if (!cpu_agent->driver().MapsHostMemoryViaDeviceFile()) return;
 
-    auto ret = agentPermsIt->second.EnableAccess(HSA_ACCESS_PERMISSION_NONE);
-    if (ret != HSA_STATUS_SUCCESS)
-      throw AMD::hsa_exception(ret, "Failed to create default CPU mapping");
-  }
+  auto agentPermsIt =
+      allowed_agents
+          .emplace(std::piecewise_construct, std::forward_as_tuple(cpu_agent),
+                   std::forward_as_tuple(this, cpu_agent, va, size, HSA_ACCESS_PERMISSION_NONE))
+          .first;
+
+  auto ret = agentPermsIt->second.EnableAccess(HSA_ACCESS_PERMISSION_NONE);
+  if (ret != HSA_STATUS_SUCCESS)
+    throw AMD::hsa_exception(ret, "Failed to create default CPU mapping");
 }
 
 Runtime::MemoryHandle::MemoryHandle(const MemoryRegion* region, uint64_t flags_unused,
@@ -4962,8 +4885,8 @@ Runtime::MemoryHandle::~MemoryHandle() {
   }
 }
 
-/* WSL/DXG: FB cannot be CPU-lockable and cannot move, so rebuild in GART and copy forward. */
-hsa_status_t Runtime::DxgMigrateHandleToHostAccess(MemoryHandle* memHandle) {
+/* Where CPU mappability is fixed at creation, the handle cannot move: rebuild and copy forward. */
+hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
   if (memHandle->host_accessible) return HSA_STATUS_SUCCESS;
 
   /* An import is owned elsewhere and system memory is already host reachable: nothing to do. */
@@ -5101,19 +5024,19 @@ hsa_status_t Runtime::VMemorySetAccessPerHandle(void* va, MappedHandle& mappedHa
   MemoryHandle* memHandle = mappedHandle.mem_handle;
 
   /* Migrate on the first host descriptor only; replaces driver_handle, so precedes the export. */
-  if (!memHandle->host_accessible && thunkLoader()->IsWslDxg()) {
-    bool grants_host_access = false;
+  if (!memHandle->host_accessible) {
+    Agent* hostAgent = nullptr;
     for (size_t i = 0; i < desc_cnt; i++) {
       Agent* targetAgent = Agent::Convert(desc[i].agent_handle);
       if (targetAgent != nullptr &&
           targetAgent->device_type() == Agent::DeviceType::kAmdCpuDevice &&
           desc[i].permissions != HSA_ACCESS_PERMISSION_NONE) {
-        grants_host_access = true;
+        hostAgent = targetAgent;
         break;
       }
     }
-    if (grants_host_access) {
-      hsa_status_t status = DxgMigrateHandleToHostAccess(memHandle);
+    if (hostAgent != nullptr && hostAgent->driver().HostGrantRequiresHostAccessibleAlloc()) {
+      hsa_status_t status = MigrateHandleToHostAccess(memHandle);
       if (status != HSA_STATUS_SUCCESS) return status;
     }
   }
@@ -5179,8 +5102,8 @@ hsa_status_t Runtime::VMemorySetAccessPerHandle(void* va, MappedHandle& mappedHa
 }
 
 /* Building a blit allocates, which retakes non-recursive memory_lock_. Owner unknown, so all. */
-void Runtime::PrepareDxgHostAccessCopy(bool grants_host_access) {
-  if (!grants_host_access || !thunkLoader()->IsWslDxg()) return;
+void Runtime::PrepareHostAccessCopy(const Agent* host_agent) {
+  if (host_agent == nullptr || !host_agent->driver().HostGrantRequiresHostAccessibleAlloc()) return;
 
   for (Agent* gpu : gpu_agents()) gpu->PrepareDeviceCopy();
 }
@@ -5191,7 +5114,7 @@ hsa_status_t Runtime::VMemorySetAccess(void* va, size_t size,
   std::list<std::pair<void*, MappedHandle*>> mappedHandles;
 
   // Validate all agents
-  bool grants_host_access = false;
+  Agent* hostAgent = nullptr;
   for (int i = 0; i < desc_cnt; i++) {
     Agent* targetAgent = Agent::Convert(desc[i].agent_handle);
 
@@ -5199,10 +5122,10 @@ hsa_status_t Runtime::VMemorySetAccess(void* va, size_t size,
 
     if (targetAgent->device_type() == Agent::DeviceType::kAmdCpuDevice &&
         desc[i].permissions != HSA_ACCESS_PERMISSION_NONE)
-      grants_host_access = true;
+      hostAgent = targetAgent;
   }
 
-  PrepareDxgHostAccessCopy(grants_host_access);
+  PrepareHostAccessCopy(hostAgent);
 
   std::lock_guard<std::shared_mutex> lock(memory_lock_);
 

@@ -1451,13 +1451,16 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMap(HsaMemoryObjectHandle Handle,
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
-              void* TargetVa, HSAuint64 Size)
+              void* TargetVa, HSAuint64 Offset, HSAuint64 Size)
 {
 	CHECK_DXG_OPEN();
   wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
   if (!gpu_mem)
     return HSAKMT_STATUS_INVALID_HANDLE;
   if (!TargetVa || !Size)
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+  // Lock2 maps a whole allocation, never a sub-range.
+  if (Offset != 0)
     return HSAKMT_STATUS_INVALID_PARAMETER;
 
   // No CPU view here, and granting one anyway would SIGSEGV on first touch.
@@ -1481,13 +1484,15 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuUnmapFromVa(HsaMemoryObjectHandle Handle,
-              void* TargetVa, HSAuint64 Size)
+              void* TargetVa, HSAuint64 Offset, HSAuint64 Size)
 {
 	CHECK_DXG_OPEN();
   wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
   if (!gpu_mem)
     return HSAKMT_STATUS_INVALID_HANDLE;
   if (!TargetVa || !Size)
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+  if (Offset != 0)
     return HSAKMT_STATUS_INVALID_PARAMETER;
 
   switch (gpu_mem->CpuUnmapFromVa(TargetVa, static_cast<size_t>(Size))) {

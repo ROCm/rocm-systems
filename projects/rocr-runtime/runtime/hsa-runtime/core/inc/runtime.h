@@ -1163,10 +1163,6 @@ class Runtime {
     hsa_status_t RemoveAccess();
     hsa_status_t EnableAccess(hsa_access_permission_t perms);
 
-    // DXG/WSL: the host mapping comes from D3DKMTLock2, not an mmap of a render node.
-    hsa_status_t DxgEnableHostAccess(hsa_access_permission_t perms);
-    hsa_status_t DxgRemoveHostAccess();
-
     void* va;
     size_t size;
     Agent* targetAgent;
@@ -1175,8 +1171,8 @@ class Runtime {
     DriverMemoryHandle driver_handle;
     // False when driver_handle is borrowed from MemoryHandle::driver_handle (drm_owner reuse path)
     bool owns_driver_handle = true;
-    // DXG only: va holds a relocated Lock2 mapping, not the caller's reservation.
-    bool dxg_host_mapped = false;
+    // va holds a CPU view we created and must drop, not just the caller's reservation.
+    bool host_mapped = false;
   };
 
   struct MappedHandle {
@@ -1205,10 +1201,11 @@ class Runtime {
                                          const size_t desc_cnt);
 
   // Call before taking memory_lock_ on any path that can grant a CPU agent access.
-  void PrepareDxgHostAccessCopy(bool grants_host_access);
+  // host_agent is the agent being granted, or nullptr when none is.
+  void PrepareHostAccessCopy(const Agent* host_agent);
 
   // Rebuilds a device-local handle CPU-mappable, keeping its contents and grants. Needs the lock.
-  hsa_status_t DxgMigrateHandleToHostAccess(MemoryHandle* memHandle);
+  hsa_status_t MigrateHandleToHostAccess(MemoryHandle* memHandle);
 
   void InitIPCDmaBufSupport();
   bool ipc_dmabuf_supported_;
