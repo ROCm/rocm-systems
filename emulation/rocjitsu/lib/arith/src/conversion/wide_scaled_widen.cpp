@@ -39,16 +39,14 @@ template <ScaledSource Src> float decode(uint32_t code) {
 template <int Lanes, ScaledSource Src, ScaledDestination Dst, bool ByteScale = false>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, const uint32_t *const *b) {
-  flags =
-      resolve_compatibility(flags, ByteScale ? RJ_ARITH_SEMANTICS_LOOSE
-                                             : RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = resolve_compatibility(flags, ByteScale ? RJ_ARITH_SEMANTICS_LOOSE
+                                                 : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   constexpr uint64_t allowed_mode = ByteScale ? RJ_ARITH_CVT_BYTE_3 : 0;
   constexpr uint64_t allowed_flags = ByteScale ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   if (int error = validate(flags, mode & ~allowed_mode, allowed_flags)) {
     return error;
   }
-  if (ByteScale &&
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if (ByteScale && (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   constexpr int bits = Src == ScaledSource::Fp4                                 ? 4

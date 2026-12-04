@@ -5044,7 +5044,7 @@ TEST(ValuFpModeHelpers, Gfx1150InterpolationEvaluatesAllSixStages) {
                               {{0, half_output ? 0xdead4900u : 0x41200000u}},
                               0x2f0u};
     for (const auto mode : {amdgpu::ArithmeticSemantics::Compatibility,
-                            amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+                            amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       SCOPED_TRACE(static_cast<int>(mode));
       expect_arithmetic_case(test, {.semantics = mode});
     }

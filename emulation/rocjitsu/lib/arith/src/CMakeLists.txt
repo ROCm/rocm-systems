@@ -31,6 +31,7 @@ add_library(
     conversion/scaled_narrow.cpp
     conversion/wide_scaled_narrow.cpp
     conversion/integer_conversion.cpp
+    conversion/older_cdna.cpp
     conversion/normalized.cpp
     conversion/pack.cpp
     conversion/nibble_pack.cpp
@@ -40,6 +41,7 @@ add_library(
     compare/class.cpp
     compare/constant_compare.cpp
     compare/float_compare.cpp
+    compare/float_compare_gfx950.cpp
     compare/float_compare_gfx1150.cpp
     compare/float_compare_gfx908.cpp
     compare/float_compare_gfx10.cpp
@@ -188,4 +190,21 @@ if(RJ_ARITH_ENABLE_X86_64)
     target_compile_options(rj_arith PRIVATE -march=x86-64)
     target_compile_definitions(rj_arith PRIVATE RJ_ARITH_X86_64_QUERY=1)
     include(${CMAKE_CURRENT_SOURCE_DIR}/x86_64.cmake)
+    if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # Clang's ASan global metadata reports false ODR violations for
+        # compiler-created vector constants in the optional x86 helper objects
+        # when the hook test loads the hook DSO during GoogleTest discovery.
+        # Keep ASan global redzones enabled for baseline rj_arith sources.
+        set(rj_arith_asan_hook_odr_sources
+            ${rj_arith_x86_64_v3_sources}
+            ${rj_arith_x86_64_v4_sources}
+            ${rj_arith_x86_64_v4_bf16_sources}
+            ${rj_arith_avx512vnni_sources}
+        )
+        set_property(
+            SOURCE ${rj_arith_asan_hook_odr_sources} TARGET_DIRECTORY rj_arith
+            APPEND
+            PROPERTY COMPILE_OPTIONS -mllvm -asan-globals=0
+        )
+    endif()
 endif()

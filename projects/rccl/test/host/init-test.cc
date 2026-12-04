@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "fakes/init_fakes.h"
+#include "fakes/transport_stubs.h"
 #include "fakes/amdsmi_fakes.h"                      // g_amdSmiFabricTelemetry{Acquire,Release}
 #include "fakes/sym_kernels_fakes.h"                 // g_symkFinalize, g_symkHierAvailable
 #include "fakes/rccl_wrap_fakes.h"                   // g_rcclScaleCollLl128BuffSize{Calls,Factor}
@@ -2265,8 +2266,8 @@ hipError_t FakeDevicePropsWithArch(hipDeviceProp_t* prop, const char* arch) {
 }
 }  // namespace
 
-// A rank can use RCCL_IB_GDR_FLUSH_FLAG only on the internal IB net, with net_ib's own conditions met, on a
-// GPU whose fine-grained VRAM the proxy can write (gfx942/gfx950).
+// A rank can use RCCL_IB_GDR_FLUSH_FLAG only on the internal IB net (or IB-MSEG, below), with net_ib's own
+// conditions met, on a GPU whose fine-grained VRAM the proxy can write (gfx942/gfx950).
 TEST_F(InitMicrotest, FillInfo_IbGdrFlushFlagNeedsNetIbLocalSupportAndArch) {
   FillInfoComm c;
   auto run = [&](ncclNet_t* net, bool localSupport, const char* arch) {
@@ -2283,6 +2284,22 @@ TEST_F(InitMicrotest, FillInfo_IbGdrFlushFlagNeedsNetIbLocalSupportAndArch) {
   EXPECT_FALSE(run(&ncclNetIb, false, "gfx950")) << "net_ib rules it out (or the flag is off)";
   EXPECT_FALSE(run(&ncclNetIb, true, "gfx90a")) << "no CPU-writable fine-grained VRAM";
   EXPECT_FALSE(run(&ncclNetIb, true, "gfx1250")) << "no CPU-writable fine-grained VRAM";
+}
+
+// IB-MSEG answers for itself through its own copy of the local check; net_ib's answer does not count for it.
+TEST_F(InitMicrotest, FillInfo_IbGdrFlushFlagOnIbMsegUsesTheForksLocalSupport) {
+  FillInfoComm c;
+  c.get()->ncclNet = &ncclNetIbMseg;
+  g_hipGetDeviceProperties = [](hipDeviceProp_t* prop, int) { return FakeDevicePropsWithArch(prop, "gfx950"); };
+  for (bool ibSupport : {false, true}) {
+    for (bool msegSupport : {false, true}) {
+      g_ibGdrFlushFlagLocalSupport = ibSupport;
+      g_ibMsegGdrFlushFlagLocalSupport = msegSupport;
+      ncclPeerInfo info{};
+      EXPECT_EQ(ncclSuccess, fillInfo(c.get(), &info, 0));
+      EXPECT_EQ(msegSupport, info.ibGdrFlushFlag) << "net_ib " << ibSupport << " IB-MSEG " << msegSupport;
+    }
+  }
 }
 
 namespace {
@@ -2350,7 +2367,22 @@ TEST_F(InitMicrotest, SetIbGdrFlushFlag_MixedReportedByRankZeroAndOtherNetsUntou
   IbGdrFlushFlagComm t({false, false}, &otherNet);
   t.Run();
   EXPECT_FALSE(t.comm.get()->ibGdrFlushFlag);
-  EXPECT_TRUE(g_ibSetGdrFlushFlagCalls.empty()) << "only an ncclNetIb context holds the decision";
+  EXPECT_TRUE(g_ibSetGdrFlushFlagCalls.empty()) << "only an IB or IB-MSEG context holds the decision";
+  EXPECT_TRUE(g_ibMsegSetGdrFlushFlagCalls.empty()) << "only an IB or IB-MSEG context holds the decision";
+}
+
+// An IB-MSEG context holds the decision through the fork's setter, never net_ib's.
+TEST_F(InitMicrotest, SetIbGdrFlushFlag_IbMsegContextTakesTheDecision) {
+  for (bool capable : {true, false}) {
+    g_ibSetGdrFlushFlagCalls.clear();
+    g_ibMsegSetGdrFlushFlagCalls.clear();
+    IbGdrFlushFlagComm t({true, capable}, &ncclNetIbMseg);
+    t.Run();
+    EXPECT_EQ(capable, t.comm.get()->ibGdrFlushFlag);
+    ASSERT_EQ(1u, g_ibMsegSetGdrFlushFlagCalls.size()) << capable;
+    EXPECT_EQ(std::make_pair((void*)&t.ctx, capable ? 1 : 0), g_ibMsegSetGdrFlushFlagCalls[0]);
+    EXPECT_TRUE(g_ibSetGdrFlushFlagCalls.empty()) << capable;
+  }
 }
 
 // A net context shared with the parent keeps the parent's decision; the votes, which carry the parent's
@@ -3051,6 +3083,77 @@ TEST_F(InitMicrotest, P2pChannelForPart_NNodesTwoVsThree_SelectsDifferentArms) {
   // Pins the `nNodes > 2` boundary: a `>=` mutation makes these two maps identical.
   EXPECT_EQ(std::vector<int>({4, 5, 6, 7}), P2pPartMap(8, 3, 4, /*nNodes=*/2, /*shiftSize=*/1));
   EXPECT_EQ(std::vector<int>({5, 7, 1, 3}), P2pPartMap(8, 3, 4, /*nNodes=*/3, /*shiftSize=*/1));
+}
+
+// --- Which channel counts a P2P work's completion (src/include/device.h, channel.h) ---
+// Host code runs part p of a P2P work on ncclP2pChannelForPart(base, p) for p < the work's channel count
+// (1..ppp), with base = ncclP2pChannelBaseForRound(round), and every work has a part 0. On the device each of those
+// channels sees the work, and progressCounterScanBatch (src/device/common.h) counts it on the channel for which
+// ncclP2pChannelRunsFirstPart(base, channel) holds. This checks, on the production functions, that for every
+// round and every channel count exactly one of the work's parts lands on such a channel and that it is part 0, so
+// each work is counted once. It does not run the kernel: the GPU tests RasProgressCountersP2p.* are the end-to-end
+// check. channelBase itself is not the counting channel in RCCL (on at most two nodes part 0 runs on
+// base * ppp), so a predicate of `channel == base` fails every case below except one channel per peer and the
+// bit-reversal map.
+namespace {
+// Rounds 0..nRanks-1 that, with or without P2P batching, have a channel count whose work is not counted exactly
+// once, on the channel of part 0.
+std::vector<int> P2pRoundsNotCountedOnceOnPartZero(int nNodes, int nRanks, int nChannels, int ppp,
+                                                   int shiftSize = -1) {
+  // Multi-node bases consult the PXN settings; PXN disabled (the default) keeps the plain base stride.
+  ScopedHook pxnDisable(g_pxnDisable, [](struct ncclComm*) { return 1; });
+  auto comm = std::make_unique<ncclComm>();
+  comm->nNodes = nNodes;
+  comm->nRanks = nRanks;
+  comm->maxLocalRanks = nRanks / nNodes;
+  std::vector<int> bad;
+  for (int round = 0; round < nRanks; ++round) {
+    bool once = true;
+    for (int batch = 0; batch <= 1; ++batch) {
+      const int base = ncclP2pChannelBaseForRound(comm.get(), round, batch);
+      for (int nWorkParts = 1; nWorkParts <= ppp; ++nWorkParts) {
+        int counted = 0;
+        for (int part = 0; part < nWorkParts; ++part) {
+          const int channel = ncclP2pChannelForPart(nChannels, base, part, ppp, nNodes, shiftSize);
+          if (ncclP2pChannelRunsFirstPart(nChannels, base, channel, ppp, nNodes, shiftSize)) {
+            ++counted;
+            once &= part == 0;
+          }
+        }
+        once &= counted == 1;
+      }
+    }
+    if (!once) bad.push_back(round);
+  }
+  return bad;
+}
+}  // namespace
+
+TEST_F(InitMicrotest, P2pProgressCount_OneChannelPerPeer_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/1, /*nRanks=*/8, /*nChannels=*/8,
+                                                                  /*ppp=*/1));
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(2, 16, 16, 1));
+}
+TEST_F(InitMicrotest, P2pProgressCount_EveryChannelPerPeer_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(1, 8, 8, /*ppp=*/8));
+}
+// Two channels per peer is the gfx942 single-node default.
+TEST_F(InitMicrotest, P2pProgressCount_TwoChannelsPerPeerSingleNode_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/1, /*nRanks=*/8, /*nChannels=*/8,
+                                                                  /*ppp=*/2));
+}
+TEST_F(InitMicrotest, P2pProgressCount_TwoChannelsPerPeerTwoNodes_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/2, /*nRanks=*/16, /*nChannels=*/16,
+                                                                  /*ppp=*/2));
+}
+TEST_F(InitMicrotest, P2pProgressCount_FourChannelsPerPeerSingleNode_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(1, 8, 16, /*ppp=*/4));
+}
+// More than two nodes uses the bit-reversal map, or the shift map when NCCL_P2P_SHIFT_SIZE is set.
+TEST_F(InitMicrotest, P2pProgressCount_ThreeOrMoreNodes_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/4, /*nRanks=*/32, /*nChannels=*/32,
+                                                                  /*ppp=*/2));
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(4, 32, 32, /*ppp=*/4, /*shiftSize=*/2));
 }
 
 // --- collNetSupport (coll_net.h:87), reached at init.cc:1614/1868 ---
@@ -12744,5 +12847,76 @@ TEST_F(InitMicrotest, DevCommSetup_ChannelWithUserRanks_CopiesEachChannelsOwnRan
   for (int c = 0; c < kChannelsWithRanks; c++) {
     comm->channels[c].ring.userRanks = nullptr;  // stack-owned, so it must not outlive this test
     comm->channels[c].devRingUserRanks = nullptr;
+  }
+}
+
+// ncclGpuTimerTicksToNs (device.h). The 100 MHz wall clock of gfx942 gives {10, 0}, which never reaches either
+// fractional term. A 3 GHz clock gives {0, 1431655765} (2^32 / 3, rounded down) and a 24 MHz clock gives
+// {41, 2863311530}. Expected values were computed by hand from the formula; dropping either fractional term
+// changes at least one of them.
+TEST_F(InitMicrotest, GpuTimerTicksToNs_WholeNsPerTick_IsExactEvenAbove2Pow32) {
+  const ncclGpuTimerScale hundredMHz = {10, 0};
+  EXPECT_EQ(0u, ncclGpuTimerTicksToNs(0, hundredMHz));
+  EXPECT_EQ(1230u, ncclGpuTimerTicksToNs(123, hundredMHz));
+  EXPECT_EQ(uint64_t(10) << 40, ncclGpuTimerTicksToNs(uint64_t(1) << 40, hundredMHz));
+  const ncclGpuTimerScale identity = {1, 0};  // the CUDA scale and the rate-unavailable fallback
+  EXPECT_EQ(uint64_t(1) << 40, ncclGpuTimerTicksToNs(uint64_t(1) << 40, identity));
+}
+
+TEST_F(InitMicrotest, GpuTimerTicksToNs_FractionalNsPerTick_IsRoundedDownAndKeepsBothHalves) {
+  const ncclGpuTimerScale threeGHz = {0, 1431655765};
+  // Below 2^32 ticks only the low-half term contributes: 1e9 ns exactly, less the rounding of the fraction.
+  EXPECT_EQ(999999999u, ncclGpuTimerTicksToNs(3000000000ull, threeGHz));
+  // Exactly 2^32 ticks: the high half is 1 and the low half is 0, so only the high-half term contributes.
+  EXPECT_EQ(1431655765u, ncclGpuTimerTicksToNs(uint64_t(1) << 32, threeGHz));
+  // Three seconds of ticks (9e9 > 2^32) need both halves: high half 2 and low half 410065408.
+  EXPECT_EQ(2999999999u, ncclGpuTimerTicksToNs(9000000000ull, threeGHz));
+  // 2^40 ticks is 366503875925 ns exactly; the documented error bound is 1 ns + ticks * 2^-32 ns = 257 ns.
+  const uint64_t ticks = uint64_t(1) << 40;
+  const uint64_t got = ncclGpuTimerTicksToNs(ticks, threeGHz);
+  EXPECT_EQ(366503875840u, got);
+  EXPECT_LE(366503875925ull - got, 1u + (ticks >> 32));
+}
+
+TEST_F(InitMicrotest, GpuTimerTicksToNs_IntegerAndFractionTogether_BothContribute) {
+  const ncclGpuTimerScale twentyFourMHz = {41, 2863311530};  // 41 + 2/3 ns per tick
+  EXPECT_EQ(9999999999u, ncclGpuTimerTicksToNs(240000000, twentyFourMHz));  // 10 s of ticks, below 2^32
+  // 2^33 ms of ticks (above 2^32) is 8589934592000000 ns exactly.
+  EXPECT_EQ(8589934591968000u, ncclGpuTimerTicksToNs(24000ull << 33, twentyFourMHz));
+}
+
+// progressCounterGpuTimerScale (init.cc) derives that scale from the wall-clock rate in kHz.
+TEST_F(InitMicrotest, ProgressCounterGpuTimerScale_DerivesIntegerAndFractionFromTheWallClockRate) {
+  int rateKHz = 0;
+  g_hipDeviceGetAttribute = [&](int* pi, hipDeviceAttribute_t attr, int) {
+    if (attr != hipDeviceAttributeWallClockRate) return hipErrorInvalidValue;
+    *pi = rateKHz;
+    return hipSuccess;
+  };
+  struct { int rateKHz; uint32_t nsPerTick; uint32_t frac; } const cases[] = {
+    {100000, 10, 0},             // 100 MHz on gfx942: whole ns, no fraction
+    {3000000, 0, 1431655765},    // 3 GHz: 1e6 does not divide 3e6 kHz
+    {24000, 41, 2863311530},     // 24 MHz: both parts
+  };
+  for (const auto& c : cases) {
+    rateKHz = c.rateKHz;
+    const ncclGpuTimerScale scale = progressCounterGpuTimerScale(/*cudaDev=*/0);
+    EXPECT_EQ(c.nsPerTick, scale.nsPerTick) << c.rateKHz << " kHz";
+    EXPECT_EQ(c.frac, scale.nsPerTickFrac) << c.rateKHz << " kHz";
+  }
+}
+
+TEST_F(InitMicrotest, ProgressCounterGpuTimerScale_RateUnavailable_FallsBackToRawTicks) {
+  for (int rateKHz : {0, -1}) {  // a failed query, then a query that succeeds with a rate no clock can have
+    const bool queryFails = (rateKHz == 0);
+    g_hipDeviceGetAttribute = [&](int* pi, hipDeviceAttribute_t, int) {
+      *pi = rateKHz;
+      return queryFails ? hipErrorInvalidValue : hipSuccess;
+    };
+    ncclGpuTimerScale scale = {};
+    const std::string log = CaptureInfoLog([&] { scale = progressCounterGpuTimerScale(/*cudaDev=*/0); });
+    EXPECT_EQ(1u, scale.nsPerTick);
+    EXPECT_EQ(0u, scale.nsPerTickFrac);
+    EXPECT_NE(std::string::npos, log.find("wall-clock rate unavailable")) << "rate " << rateKHz;
   }
 }

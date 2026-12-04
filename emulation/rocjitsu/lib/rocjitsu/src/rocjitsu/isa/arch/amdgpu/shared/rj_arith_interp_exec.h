@@ -32,7 +32,7 @@ inline int gfx115_interp(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t
   }
   const uint32_t *coefficient_data = coefficient.data();
   const uint32_t *addend_data = addend.data();
-  flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+  flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   if constexpr (Rtz) {
     flags = (flags & ~RJ_ARITH_FP_ROUND_MASK) | RJ_ARITH_FP_ROUND_ZERO;
   }

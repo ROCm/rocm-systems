@@ -411,7 +411,13 @@ static ncclResult_t allocMemCPUAccessible(T **ptr, T **devPtr, size_t nelem, int
       NCCLCHECK(ncclCudaHostCalloc(ptr, nelem));
     }
 #else
-    CUDACHECK(hipHostMalloc((void **)ptr, nelem * sizeof(T)));
+    // RCCL: Persistent RMA proxy descriptors are allocated while the user stream is
+    // capturing; hipHostMalloc is rejected there unless the thread is relaxed.
+    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+    CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+    cudaError_t hostErr = hipHostMalloc((void **)ptr, nelem * sizeof(T));
+    CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+    CUDACHECK(hostErr);
     memset((void *)*ptr, 0, nelem * sizeof(T));
 #endif
     *devPtr = *ptr;
@@ -433,7 +439,13 @@ static ncclResult_t freeMemCPUAccessible(T *ptr, void *gdrHandle, struct ncclMem
     NCCLCHECK(ncclCudaHostFree(ptr));
 #else
   } else {  // Otherwise, it was host memory (or GDR was off)
-    CUDACHECK(hipHostFree(ptr));
+    // RCCL: hipHostFree is also rejected while the user stream is capturing
+    // unless the thread is relaxed, matching the allocation path.
+    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+    CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+    cudaError_t hostErr = hipHostFree(ptr);
+    CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+    CUDACHECK(hostErr);
 #endif
   }
   return ncclSuccess;

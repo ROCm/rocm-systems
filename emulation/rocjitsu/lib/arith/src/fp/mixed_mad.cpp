@@ -55,7 +55,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   if ((flags & RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) == RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -177,14 +177,14 @@ int run_gfx950(MadCall mad_call, FmaCall fma_call, uint64_t flags, Mask exec_mas
   const bool unqualified_mode =
       !(flags & RJ_ARITH_FP_IEEE_MODE) || flush_in != flush_out || flush_in_f16 != flush_in;
   if (unqualified_mode) {
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
       if (int error =
               fma_call(flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr, nullptr)) {
         return error;
       }
       return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
       const uint64_t loose_flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
       return mad_call(loose_flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
     }

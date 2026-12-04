@@ -13,10 +13,12 @@
 #include "file.h"
 #include "state.h"
 #include "stream.h"
+#include "sys.h"
 
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <syslog.h>
 #include <utility>
 
 using namespace std;
@@ -276,7 +278,8 @@ DriverState::decrRefCount()
                 backend->driver_state_teardown();
             }
             catch (...) {
-                // Ignore exceptions during teardown
+                // Keep going, so the other backends are torn down too
+                Context<Sys>::get()->syslog(LOG_ERR, "Unable to tear down a backend's driver state");
             }
         }
     }

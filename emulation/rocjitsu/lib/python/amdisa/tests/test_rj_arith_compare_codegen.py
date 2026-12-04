@@ -278,7 +278,11 @@ def test_cdna_float_compare_reuses_numeric_model_without_gfx12_status(
             arch, name, ['dst'], ['a', 'b'], is_vop3=True, result_writer='commit_result'
         )
     )
-    suffix = '_gfx908' if arch == 'cdna3' and generator is gen_float_compare else ''
+    suffix = (
+        '_gfx908'
+        if arch == 'cdna3' and generator is gen_float_compare
+        else '_gfx950' if arch == 'cdna4' and generator is gen_float_compare else ''
+    )
     assert 'rj_arith_' + name.lower() + '_w64' + suffix + ',' in body
     assert '_gfx12' not in body
     assert ('write_wave_mask_scalar(dst' in body) == (arch in ('cdna3', 'cdna4'))
@@ -330,6 +334,41 @@ def test_gfx1150_comparison_bindings_own_signaling_policy(name):
         assert 'execute_compare_with_exceptions' not in body
         if name.startswith('V_CMPX_'):
             assert 'wf.set_vcc_mask' not in body
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        n
+        for n in FLOAT_COMPARISONS
+        if not n.endswith('_T_F16')
+        and not n.endswith('_T_F32')
+        and not n.endswith('_T_F64')
+    ],
+)
+def test_gfx950_comparison_bindings_own_dx10_clamp_and_mode3_status(name):
+    bits, constant = FLOAT_COMPARISONS[name]
+    api = 'rj_arith_' + name.lower().replace('_tru_', '_t_')
+    for vop3 in (False, True):
+        body = gen_float_compare(
+            context(
+                'cdna4',
+                name,
+                ['dst'] if vop3 else [],
+                ['a', 'b'],
+                is_vop3=vop3,
+                result_writer='commit_result' if vop3 else None,
+            )
+        )
+        assert f'{api}_w32_gfx950, {api}_w64_gfx950,' in body
+        assert f'execute_float_compare<{bits}>' in body
+        assert 'RJ_ARITH_FP_DX10_CLAMP_OFF' in body
+        assert '/*observe_full_exec=*/false' in body
+        assert ('gfx950_constant_compare_reads_inputs' in body) == constant
+        assert ('RJ_ARITH_ALU_HIGH_A' in body) == (bits == 16 and vop3)
+        if name.startswith('V_CMPX_') and not vop3:
+            assert 'wf.set_vcc_mask(result);' in body
+            assert 'wf.set_exec(result);' in body
 
 
 @pytest.mark.parametrize('encoding', ['vopc', 'vop3'])
@@ -492,7 +531,9 @@ def test_gfx10_float_comparisons_use_library_status(arch, name):
         assert f'execute_float_compare<{bits}>' in body
         assert 'execute_compare_with_exceptions' not in body
         assert ('RJ_ARITH_SEMANTICS_COMPATIBILITY' in body) == (constant and vop3)
-        assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL' in body) == (constant and vop3)
+        assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body) == (
+            constant and vop3
+        )
         assert 'RJ_ARITH_ALU_HIGH' not in body
         if name.startswith('V_CMPX_'):
             assert ('commit_result' if vop3 else 'wf.set_exec(result)') in body

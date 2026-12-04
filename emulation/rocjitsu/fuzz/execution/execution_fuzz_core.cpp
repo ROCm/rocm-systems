@@ -77,8 +77,8 @@ using amdgpu::ArithmeticSemantics;
 
 constexpr std::array kArithmeticSemantics = {
     ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
-    ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-    ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical};
+    ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict,
+    ArithmeticSemantics::BitExactStrictWithFpStatus};
 // The generated CDNA5 WMMA prefix supports the first three semantics.
 constexpr size_t kWmmaSemanticsCount = 3;
 constexpr std::array kArithmeticCpuLimits = {RJ_ARITH_CPU_X86_64_ZEN4, RJ_ARITH_CPU_BASELINE,
