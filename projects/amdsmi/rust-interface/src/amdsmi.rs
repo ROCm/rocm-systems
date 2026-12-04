@@ -4047,6 +4047,8 @@ pub fn amdsmi_get_gpu_available_counters(
 /// # Returns
 ///
 /// * `AmdsmiResult<(Vec<AmdsmiProcessInfoT>, u32)>` - Returns `Ok((Vec<AmdsmiProcessInfoT>, u32))` containing a list of [`AmdsmiProcessInfoT`] and the number of items if successful, or an error if it fails.
+///   A statistic that cannot be read is all-ones (`u64::MAX` for `vram_usage` and `sdma_usage`,
+///   `u32::MAX` for `cu_occupancy` and `evicted_time`), which means not available.
 ///
 /// # Example
 ///
@@ -6229,6 +6231,8 @@ pub fn amdsmi_get_gpu_total_ecc_count(
 /// # Returns
 ///
 /// * `AmdsmiResult<Vec<AmdsmiProcInfoT>>` - Returns a vector containing the [`AmdsmiProcInfoT`] if successful, or an error if it fails.
+///   A KFD statistic that cannot be read is all-ones (`u32::MAX` for `cu_occupancy` and
+///   `evicted_time`, `u64::MAX` for `sdma_usage`), which means not available.
 ///
 /// # Example
 ///
@@ -6260,7 +6264,8 @@ pub fn amdsmi_get_gpu_total_ecc_count(
 /// # Errors
 ///
 /// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_process_list` call fails,
-/// including [`AmdsmiStatusT::AmdsmiStatusOutOfResources`] when processes keep starting through three attempts.
+/// including [`AmdsmiStatusT::AmdsmiStatusOutOfResources`] when processes keep starting through three attempts,
+/// and [`AmdsmiStatusT::AmdsmiStatusRetry`] when they keep starting while the library lists them.
 pub fn amdsmi_get_gpu_process_list(
     processor_handle: AmdsmiProcessorHandle,
 ) -> AmdsmiResult<Vec<AmdsmiProcInfoT>> {

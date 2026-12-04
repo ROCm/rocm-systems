@@ -8906,7 +8906,15 @@ amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_ha
  *
  *  @details Aggregates per-GPU process lists across all provided processor handles
  *  and returns one entry per unique PID. Each entry contains the per-GPU breakdown
- *  for every GPU that PID is active on. Results are sorted ascending by PID.
+ *  for every GPU that PID is active on. Results are sorted ascending by PID. Each
+ *  GPU's processes are listed as amdsmi_get_gpu_process_list() lists them, and an
+ *  entry's name and container_name come from the first GPU whose list has them.
+ *  Handles that do not resolve to a GPU are skipped.
+ *
+ *  A GPU whose processes cannot be listed is left out, so the result lacks its
+ *  processes, and the call still returns ::AMDSMI_STATUS_SUCCESS if another GPU's
+ *  processes are listed: amdsmi_get_gpu_process_list() returns the error for that
+ *  GPU. Only when no GPU's processes can be listed is an error returned.
  *
  *  @ingroup tagProcessInfo
  *
@@ -8925,12 +8933,9 @@ amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_ha
  *                            | ::AMDSMI_STATUS_OUT_OF_RESOURCES if max_processes was too small,
  *                            | ::AMDSMI_STATUS_INVAL if processor_handles or max_processes is NULL,
  * or num_processors is 0,
- *                            | ::AMDSMI_STATUS_RETRY if processes kept starting while each GPU's
- * list was read; call again. Handles that do not resolve to a GPU are skipped. Each GPU's processes
- * are listed as amdsmi_get_gpu_process_list() lists them. A GPU whose processes cannot be listed is
- * left out, and the result lacks its processes; amdsmi_get_gpu_process_list() returns the error for
- * it. Only when every GPU's listing fails is an error returned, the first GPU's, which can be any
- * status, and nothing is filled.
+ *                            | the first GPU's error when no GPU's processes can be listed,
+ * such as ::AMDSMI_STATUS_RETRY if processes kept starting while each GPU's list was read (call
+ * again); nothing is filled then.
  */
 amdsmi_status_t amdsmi_get_gpu_process_list_by_pid(amdsmi_processor_handle* processor_handles,
                                                    uint32_t num_processors,
