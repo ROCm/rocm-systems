@@ -84,7 +84,7 @@ int rj_arith_image_bvh_intersect_ray_w64(uint64_t flags, uint64_t exec_mask,
 
 // gfx10 interpolation after LDS fetching: A contains the selected coefficient,
 // B the coordinate, and C the origin/previous accumulator. Each is one VGPR.
-// MOV consumes only A and copies bits unchanged in exact modes (preserving
+// MOV consumes only A and copies bits unchanged in every semantics mode (preserving
 // denormals and signaling NaNs and ignoring OMOD/CLAMP). P1LL/P1LV decode
 // FP16 A/C, P2_F16 decodes FP16 A and writes a selected FP16 half. All other
 // inputs/results are FP32. HIGH_A/D select the shared FP16 source half and
@@ -94,12 +94,19 @@ int rj_arith_image_bvh_intersect_ray_w64(uint64_t flags, uint64_t exec_mask,
 // flushing use destination precision, except FP32 input flushing and the
 // independent FP16 input override.
 // MOV, P1LL_F16, P1LV_F16, P2_F16 (_gfx10, bit-identical across gfx1010 and
-// gfx1030) and fused P1_F32/P2_F32 (_gfx1030) are qualified against hardware
-// captures: Compatibility resolves to mode 2 (bit-exact without FP status) and
-// mode 3 returns RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS. Unqualified _gfx10
-// P1_F32/P2_F32 remain loose-only. No FP status is produced. Inactive lanes
-// and the unselected destination half are preserved; inputs may overlap
-// destinations.
+// gfx1030), fused P1_F32/P2_F32 (_gfx1030), and unfused flush-always
+// P1_F32/P2_F32 (_gfx1010) are qualified against hardware captures:
+// Compatibility resolves to mode 2 (bit-exact without FP status) and mode 3
+// returns RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS. On _gfx1010, exact modes
+// perform separately rounded A*B then +C while unconditionally flushing
+// subnormal inputs, products, and sums regardless of guest FP denormal flags.
+// Product tininess is judged after 24-bit rounding with an unbounded exponent,
+// still honoring guest rounding mode, IEEE NaN quieting, and output modifiers.
+// Loose _gfx1010 retains fused arithmetic. Its OMOD, like exact modes, applies
+// whenever IEEE is clear, independently of the guest output-denormal flag.
+// Unqualified _gfx10 P1_F32/P2_F32 remain loose-only. No FP status is
+// produced. Inactive lanes and the unselected destination half are preserved;
+// inputs may overlap destinations.
 int rj_arith_v_interp_mov_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
@@ -124,6 +131,22 @@ int rj_arith_v_interp_p2_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c);
+int rj_arith_v_interp_p1_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c);
+int rj_arith_v_interp_p1_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c);
+int rj_arith_v_interp_p2_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c);
+int rj_arith_v_interp_p2_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c);
 int rj_arith_v_interp_p1_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,

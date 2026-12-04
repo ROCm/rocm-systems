@@ -17,10 +17,67 @@ namespace {
 using namespace rocjitsu::arith;
 enum class Stage { Mov, P1, P2, P1LL, P1LV, P2Half };
 
+inline uint32_t flush_f32_bits(uint32_t bits) {
+  return (bits & 0x7f800000u) == 0 ? (bits & 0x80000000u) : bits;
+}
+
+// RDNA1 (gfx1010) V_INTERP_P1_F32 / V_INTERP_P2_F32 exact scalar model:
+// unconditionally flush subnormal inputs, rounded product, and rounded sum
+// regardless of MODE.FP_DENORM, honoring MODE.FP_ROUND and MODE.IEEE.
+inline uint32_t unfused_mad_f32_gfx1010(uint32_t a, uint32_t b, uint32_t c, unsigned rounding,
+                                        bool ieee_mode) {
+  a = flush_f32_bits(a);
+  b = flush_f32_bits(b);
+  c = flush_f32_bits(c);
+  const uint32_t a_abs = a & 0x7fffffffu, b_abs = b & 0x7fffffffu, c_abs = c & 0x7fffffffu;
+  if ((a_abs == 0 && b_abs == 0x7f800000u) || (b_abs == 0 && a_abs == 0x7f800000u)) {
+    return 0xffc00000u;
+  }
+  const uint32_t inputs[] = {a, b, c};
+  for (const uint32_t bits : inputs) {
+    if ((bits & 0x7fffffffu) > 0x7f800000u) {
+      return bits | (ieee_mode ? 0x00400000u : 0u);
+    }
+  }
+  uint32_t product;
+  const uint32_t psign = (a ^ b) & 0x80000000u;
+  if (a_abs == 0x7f800000u || b_abs == 0x7f800000u) {
+    product = psign | 0x7f800000u;
+  } else if (a_abs == 0 || b_abs == 0) {
+    product = psign;
+  } else {
+    // RX 5700 XT judges product tininess after 24-bit rounding with an
+    // unbounded exponent, before an IEEE subnormal result could round up.
+    const double exact_product = double(as_float(a)) * double(as_float(b));
+    product = flush_f32_bits(
+        graphics_rounding::narrow_f32_bits(double_bits(exact_product), true, rounding));
+  }
+  const uint32_t p_abs = product & 0x7fffffffu;
+  if (p_abs == 0x7f800000u || c_abs == 0x7f800000u) {
+    if (p_abs == 0x7f800000u && c_abs == 0x7f800000u && ((product ^ c) & 0x80000000u)) {
+      return 0xffc00000u;
+    }
+    return p_abs == 0x7f800000u ? product : c;
+  }
+  if (p_abs == 0 && c_abs == 0) {
+    if ((product & 0x80000000u) && (c & 0x80000000u)) {
+      return 0x80000000u;
+    }
+    return ((product ^ c) & 0x80000000u) && rounding == 2u ? 0x80000000u : 0u;
+  }
+  const graphics_rounding::ExactF64Sum sum =
+      graphics_rounding::add_exact(double(as_float(product)), double(as_float(c)));
+  if (sum.value == 0.0 && sum.error == 0.0) {
+    return rounding == 2u ? 0x80000000u : 0u;
+  }
+  return flush_f32_bits(graphics_rounding::narrow_f32_bits(
+      double_bits(graphics_rounding::round_to_odd(sum)), false, rounding));
+}
+
 // Evaluate a staged wave, preserving inactive lanes and arbitrary operand overlap.
 // Qualified entry points resolve Compatibility to mode 2 and reject mode 3;
 // unqualified entries remain loose-only until target captures are wired.
-template <Stage Op, int Lanes, bool Qualified>
+template <Stage Op, int Lanes, bool Qualified, bool Unfused = false>
 int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
                 const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   bool loose = false;
@@ -105,7 +162,7 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
     // Share native nearest-even FMA; directed guest rounding retains the imported model.
     const bool native = loose && !(flags & RJ_ARITH_FP_ROUND_MASK);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (!prepared && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if (!prepared && (!Unfused || loose) && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       for (int base = 0; base < Lanes; base += 32) {
         if (native) {
           mixed_fma_loose_x86_64_v4(half_out ? MixedFma::Low : MixedFma::Float, true,
@@ -123,7 +180,7 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (!prepared && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    if (!prepared && (!Unfused || loose) && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       for (int base = 0; base < Lanes; base += 32) {
         if (native) {
           if constexpr (half_out) {
@@ -198,6 +255,16 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
         value = graphics_rounding::fma_f32_to_f16_nearest_environment(
             as_float(x), input(y), input(z), rounding, mode & RJ_ARITH_ALU_CLAMP,
             flags & RJ_ARITH_FP16_OVFL, !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF));
+      } else if constexpr (Unfused) {
+        if (!loose) {
+          value = unfused_mad_f32_gfx1010(x, y, z, rounding, flags & RJ_ARITH_FP_IEEE_MODE);
+        } else {
+          unsigned denorm = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS ? 0 : 1) |
+                            (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS ? 0 : 2);
+          value =
+              as_bits(graphics_rounding::fma_f32(as_float(x), as_float(y), as_float(z), rounding,
+                                                 denorm, flags & RJ_ARITH_FP_IEEE_MODE));
+        }
       } else {
         unsigned denorm = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS ? 0 : 1) |
                           (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS ? 0 : 2);
@@ -212,8 +279,11 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
       unsigned shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
       value = (d[0][lane] & ~(0xffffU << shift)) | ((value & 0xffff) << shift);
     } else if constexpr (Op != Stage::Mov) {
-      value = scale_omod_f32_bits(value, unsigned((rdna3_output_modifiers(flags, mode) >> 6) & 3),
-                                  rounding);
+      // gfx1010 interpolation always flushes its arithmetic stages. Hardware
+      // enables OMOD with IEEE=0 even when MODE requests preserved output denormals.
+      const uint64_t output_flags = Unfused ? flags | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : flags;
+      value = scale_omod_f32_bits(
+          value, unsigned((rdna3_output_modifiers(output_flags, mode) >> 6) & 3), rounding);
       if (mode & RJ_ARITH_ALU_CLAMP) {
         value = clamp_f32_bits(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
       }
@@ -275,6 +345,38 @@ int rj_arith_v_interp_p2_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c) {
   return interpolate<Stage::P2, 64, false>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Evaluate gfx1010 unfused flush-always INTERP_P1_F32 for the selected lanes.
+int rj_arith_v_interp_p1_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c) {
+  return interpolate<Stage::P1, 32, true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Evaluate gfx1010 unfused flush-always INTERP_P1_F32 for the selected lanes.
+int rj_arith_v_interp_p1_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c) {
+  return interpolate<Stage::P1, 64, true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Evaluate gfx1010 unfused flush-always INTERP_P2_F32 for the selected lanes.
+int rj_arith_v_interp_p2_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c) {
+  return interpolate<Stage::P2, 32, true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Evaluate gfx1010 unfused flush-always INTERP_P2_F32 for the selected lanes.
+int rj_arith_v_interp_p2_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c) {
+  return interpolate<Stage::P2, 64, true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx1030 fused INTERP_P1_F32 for the selected lanes.

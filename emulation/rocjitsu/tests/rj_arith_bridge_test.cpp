@@ -22039,9 +22039,9 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
   }
 }
 
-// RDNA2 (gfx1030) qualifies all six VINTRP/VOP3 interpolation ops in strict mode 2;
-// RDNA1 (gfx1010) shares qualified MOV and F16 stages while keeping P1_F32/P2_F32
-// unqualified until RDNA1's unfused model is wired separately.
+// Both RDNA2 (gfx1030) and RDNA1 (gfx1010) qualify all six VINTRP/VOP3
+// interpolation ops in strict mode 2 and reject mode 3, while producing their
+// distinct hardware F32 results (fused on RDNA2 vs unfused flush-always on RDNA1).
 TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna1}) {
     const bool rdna2 = arch == rocjitsu::IsaFamily::Rdna2;
@@ -22058,7 +22058,7 @@ TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
       f.wave->set_lds_size(4096);
 
       // F32 LDS parameters: attr0.x -> P0=lds[0], P10=lds[1], P20=lds[8].
-      // Provenance: hw-gfx1030.bin MODE 0xf0 it=2 l=2 (fused=0x4080cd0d vs unfused=0x4080cd0c).
+      // Provenance: hw-gfx1030.bin / hw-gfx1010.bin MODE 0xf0 it=2 l=2 (P1) & it=2 l=4 (P2).
       f.wave->lds().write32(0, 0x3ccd0c7du);
       f.wave->lds().write32(4, 0x00800001u);
       f.wave->lds().write32(32, 0x3ee4b54cu);
@@ -22069,17 +22069,16 @@ TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
       f.cu->write_vgpr(f.base() + 3, 0, 0x3ccd0c7du); // P2 acc
       f.cu->write_vgpr(f.base() + 3, 1, 0x3ccd0c7du);
 
-      // 1. V_INTERP_P1_F32 & V_INTERP_P2_F32: accepted on RDNA2 in mode 2, refused on RDNA1.
+      // 1. V_INTERP_P1_F32 & V_INTERP_P2_F32: accepted on both RDNA2 (fused) and RDNA1 (unfused).
       const auto p1_w =
           rdna2 ? rdna2::build_vintrp(rdna2::kVInterpP1F32Vintrp, {.vsrc = 1, .vdst = 4})
                 : rdna1::build_vintrp(rdna1::kVInterpP1F32Vintrp, {.vsrc = 1, .vdst = 4});
       auto p1_inst = f.decoder->decode_window(p1_w);
       ASSERT_TRUE(p1_inst.succeeded());
-      const bool f32_ok = rdna2 ? !mode3 : (!mode2 && !mode3);
-      EXPECT_EQ(f.cu->execute_instruction(p1_inst.value().get(), *f.wave).succeeded(), f32_ok)
+      EXPECT_EQ(f.cu->execute_instruction(p1_inst.value().get(), *f.wave).succeeded(), !mode3)
           << "rdna2=" << rdna2 << " mode2=" << mode2 << " mode3=" << mode3;
-      if (f32_ok && rdna2) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 4, 0), 0x4080cd0du);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 4, 0), rdna2 ? 0x4080cd0du : 0x4080cd0cu);
       }
 
       const auto p2_w =
@@ -22087,10 +22086,10 @@ TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
                 : rdna1::build_vintrp(rdna1::kVInterpP2F32Vintrp, {.vsrc = 2, .vdst = 3});
       auto p2_inst = f.decoder->decode_window(p2_w);
       ASSERT_TRUE(p2_inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(p2_inst.value().get(), *f.wave).succeeded(), f32_ok)
+      EXPECT_EQ(f.cu->execute_instruction(p2_inst.value().get(), *f.wave).succeeded(), !mode3)
           << "rdna2=" << rdna2 << " mode2=" << mode2 << " mode3=" << mode3;
-      if (f32_ok && rdna2) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), 0x3e363fb8u);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), rdna2 ? 0x3e363fb8u : 0x3e363fb9u);
       }
 
       // 2. V_INTERP_MOV_F32: accepted on both RDNA1 and RDNA2 in mode 2, rejected in mode 3.
