@@ -36,6 +36,45 @@ void rj_array_copy_u32(uint64_t cpu_flags, uint32_t *destination, const uint32_t
 void rj_array_copy_masked_u32(uint64_t cpu_flags, uint32_t *destination, const uint32_t *source,
                               int count, uint64_t element_mask, uint32_t bit_mask);
 
+// Count set bits in count readable words, requiring only natural alignment.
+// count is nonnegative; zero count returns 0 and allows a null pointer.
+// No padding or word past count is accessed.
+uint64_t rj_array_count_bits_u64(uint64_t cpu_flags, const uint64_t *words, int count);
+
+// Update bitsets with out = union(successors) and in = (out & ~kill) | gen.
+// Return whether in changed; an out-only change is still written. word_count
+// and successor_count are nonnegative; an empty union is zero. Each bitset has
+// word_count elements, with only natural alignment and no padding required.
+// in and out are disjoint. An input overlapping a destination must equal it
+// exactly; read-only inputs may overlap each other. The pointer list must not
+// overlap outputs.
+// With zero words, all pointers may be null; with zero successors, the list may
+// be null. No input is changed except through an aliased destination.
+bool rj_array_update_liveness_u64(uint64_t cpu_flags, uint64_t *live_in, uint64_t *live_out,
+                                  const uint64_t *kill, const uint64_t *gen,
+                                  const uint64_t *const *successors, int successor_count,
+                                  int word_count);
+
+// Return the first set-bit index of (a & b & ~excluded), or -1 when empty.
+// A null excluded pointer means no exclusion. Each non-null input has count
+// words; count is nonnegative and zero allows all null pointers. Inputs may
+// overlap and require only natural alignment. No padding is accessed.
+int64_t rj_array_first_intersection_u64(uint64_t cpu_flags, const uint64_t *a, const uint64_t *b,
+                                        const uint64_t *excluded, int count);
+
+// Return the first differing bit index between count words of a and b, or -1
+// when equal. The same count/alignment/bounds rules as first_intersection apply.
+int64_t rj_array_first_difference_u64(uint64_t cpu_flags, const uint64_t *a, const uint64_t *b,
+                                      int count);
+
+// Find the first alignment-multiple start >= search_start whose length bits are
+// zero in words, or -1. bit_count/search_start are nonnegative, length > 0, and
+// alignment is a positive power of two. words contains ceil(bit_count/64)
+// naturally aligned words, without padding; unused bits in its last word are
+// ignored. If bit_count is zero words may be null. Inputs are read-only.
+int64_t rj_array_find_zero_run_u64(uint64_t cpu_flags, const uint64_t *words, int bit_count,
+                                   int search_start, int length, int alignment);
+
 #ifdef __cplusplus
 }
 #endif
