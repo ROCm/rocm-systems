@@ -176,6 +176,24 @@
       "args": "--gtest_filter=GinMPIDeviceTests.AnvilStrongSignal_*:GinMPIDeviceTests.VASignal_*"
     },
     {
+      "_comment": "np 2: put with a bundled signal and counter, completion issued by the shader (default).",
+      "name": "rccl-gin-mpi-anvil-put-signal-counter",
+      "kind": "mpi-fixtures",
+      "bin": "rccl-UnitTestsMPI",
+      "np": 2,
+      "env": ["NCCL_CUMEM_ENABLE=1", "RCCL_ENABLE_INTRANET=1", "NCCL_DMABUF_ENABLE=1", "HSA_NO_SCRATCH_RECLAIM=1", "NCCL_MSCCL_ENABLE=0", "NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7", "NCCL_DEBUG=WARN"],
+      "args": "--gtest_filter=GinMPIDeviceTests.AnvilPutSignalCounter_*"
+    },
+    {
+      "_comment": "np 2: the same completions fused into the copy's SDMA reservation (NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL=1): COPY + ATOMIC on gfx942/gfx950, one packet on gfx1250.",
+      "name": "rccl-gin-mpi-anvil-fused-signal",
+      "kind": "mpi-fixtures",
+      "bin": "rccl-UnitTestsMPI",
+      "np": 2,
+      "env": ["NCCL_CUMEM_ENABLE=1", "RCCL_ENABLE_INTRANET=1", "NCCL_DMABUF_ENABLE=1", "HSA_NO_SCRATCH_RECLAIM=1", "NCCL_MSCCL_ENABLE=0", "NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7", "NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL=1", "NCCL_DEBUG=WARN"],
+      "args": "--gtest_filter=GinMPIDeviceTests.AnvilStrongSignal_*:GinMPIDeviceTests.AnvilPutSignalCounter_*:GinMPIDeviceTests.Put_BasicAndOffsets:GinMPIDeviceTests.PutValue_Inline"
+    },
+    {
       "_comment": "np 2: GDA VASignal_* coverage for AICOMRCCL-3180. MultiContext needs NCCL_GIN_NCONTEXTS>1; run that case separately.",
       "name": "rccl-gin-mpi-gda-va-signal",
       "kind": "mpi-fixtures",

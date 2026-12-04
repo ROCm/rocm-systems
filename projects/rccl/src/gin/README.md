@@ -51,7 +51,7 @@ enable GIN plugins.
 | `NCCL_GIN_TYPE` | (auto) | Force a specific backend: `2`=IB proxy, `6`=rocSHMEM GDA, `7`=Anvil SDMA. **Not value-compatible with 2.30.7** (see below). |
 | `RCCL_GIN_TYPE_LIST` | (unset) | RCCL-only. Comma-separated backend types that may be active together, e.g. `6,7` (GDA and SDMA) or `6,2` (GDA and IB proxy). Ignored when `NCCL_GIN_TYPE` is set. See [Mixing backends](#mixing-backends). |
 | `NCCL_GIN_ANVIL_SDMA_THRESHOLD` | `128` | Minimum message size (bytes) to use SDMA; smaller messages fall back to the IB proxy |
-| `NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL` | `0` | Enable fused signal mode for SDMA (experimental) |
+| `NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL` | `0` | Issue a put's `SignalInc` and local counter from the SDMA engine, behind the copy in the same reservation (COPY + ATOMIC on gfx942/gfx950, one fused packet on gfx1250) instead of quieting the queue and signalling from the shader. Other signal ops stay on the shader path. |
 | `NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES` | `4194304` | Once ranks share SDMA queues (more peers than engines, e.g. 4P16G), split SDMA puts of at least this many bytes across the shared queues; `0` disables. Fused-signal puts stay on one queue: like every put over 128 MiB, they are still cut into segments, posted in order on that queue |
 | `NCCL_GIN_ANVIL_SDMA_CONN_CHECK` | `1` | Validate LSA signal connectivity on first bind (LSA team only; skipped under `NCCL_GIN_CONNECTION_RAIL`); set exactly `0` to bypass |
 | `RCCL_GIN_ALLREDUCE_FORCE_ENABLE` | `0` | GIN AllReduce is used only for messages >= 256 MiB by default on gfx950 (smaller sizes use DDA). Set to `1` to also use GIN AllReduce for smaller messages (LSA one-shot / LSA two-shot). |

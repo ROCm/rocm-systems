@@ -131,20 +131,40 @@ NCCL_DEVICE_INLINE uint64_t* remoteSdmaFusedSignalAddr(ncclGinAnvilSdmaGPUContex
   return remoteSignalAddr(rsCtx, peer, signal);
 }
 
+// Whether the completion actions of a put (remote signal and/or local counter) can ride the copy's own SDMA
+// reservation, so the engine executes them right after the copy instead of the shader quieting the queue and
+// signalling afterwards. Needs SignalInc (the engine ATOMIC adds 1), a resolved remote signal address, a valid
+// local counter cell and the NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL opt-in.
+//
+// The packet sequence depends on the architecture and is chosen by sdma_anvil::putSignal / putSignalCounter /
+// putCounter: OSS7 (gfx1250) fuses the copy and one ATOMIC into a single COPY_LINEAR_WAIT_SIGNAL_MI4 packet;
+// pre-OSS7 parts (gfx942, gfx950: SDMA 4.4.x) cannot, so they queue COPY_LINEAR followed by ATOMIC packets in
+// the same reservation. Either way the queue is in order and the ATOMICs run after the copy has completed.
 NCCL_DEVICE_INLINE bool useSdmaFusedSignal(ncclGinAnvilSdmaGPUContext* rsCtx, bool sdmaDataPath, bool hasSignal,
-                                           bool hasCounter, ncclGinSignalOp_t signalOp) {
-#if SDMA_IS_OSS7
-  return anvilCtxValid(rsCtx) && sdmaDataPath && hasSignal && !hasCounter && signalOp == ncclGinSignalInc &&
-         loadConst(&rsCtx->signals) != nullptr && loadConst(&rsCtx->signal_remote_addrs) != nullptr &&
-         loadConst(&rsCtx->fusedSdmaSignal) != 0;
-#else
-  (void)rsCtx;
-  (void)sdmaDataPath;
-  (void)hasSignal;
-  (void)hasCounter;
-  (void)signalOp;
-  return false;
-#endif
+                                           bool hasCounter, ncclGinSignalOp_t signalOp,
+                                           ncclGinCounter_t counterId = 0) {
+  if (!anvilCtxValid(rsCtx) || !sdmaDataPath || (!hasSignal && !hasCounter)) return false;
+  if (loadConst(&rsCtx->fusedSdmaSignal) == 0) return false;
+  if (hasSignal && (signalOp != ncclGinSignalInc || loadConst(&rsCtx->signals) == nullptr ||
+                    loadConst(&rsCtx->signal_remote_addrs) == nullptr)) {
+    return false;
+  }
+  if (hasCounter && (loadConst(&rsCtx->counters) == nullptr || counterId >= loadConst(&rsCtx->nCounters))) {
+    return false;
+  }
+  return true;
+}
+
+// Issues the put's last segment with whichever completion actions were fused.
+NCCL_DEVICE_INLINE void sdmaPutFused(::sdma_anvil::SdmaQueueDeviceHandle& handle, void* dst, void* src, size_t bytes,
+                                     uint64_t* remoteSig, uint64_t* localCounter) {
+  if (remoteSig != nullptr && localCounter != nullptr) {
+    ::sdma_anvil::putSignalCounter(handle, dst, src, bytes, remoteSig, localCounter);
+  } else if (remoteSig != nullptr) {
+    ::sdma_anvil::putSignal(handle, dst, src, bytes, remoteSig);
+  } else {
+    ::sdma_anvil::putCounter(handle, dst, src, bytes, localCounter);
+  }
 }
 
 // Callers must mark *after* the doorbell. That gives Flush the invariant "bit
@@ -238,17 +258,18 @@ NCCL_DEVICE_INLINE bool isPeerQueue(ncclGinAnvilSdmaGPUContext* rsCtx, int peer,
 
 // The SDMA linear-copy count field is 30 bits (max 1 GiB), and a single fused copy+signal >=256 MiB
 // stalls the engine on MI355X, so a put goes out in <= kGinPutSegBytes (128 MiB) segments on one
-// in-order queue. A fused signal (finalSignal) rides the final segment, so it still means the whole
-// put landed. The first segment gives up `lead` bytes (gin_sdma::ginPutLeadBytes, 0 for none). See
-// gin_anvil_sdma_put_policy.h.
+// in-order queue. A fused signal (finalSignal) and/or local counter (finalCounter) ride the final segment, so
+// they still mean the whole put landed / was read. The first segment gives up `lead` bytes
+// (gin_sdma::ginPutLeadBytes, 0 for none). See gin_anvil_sdma_put_policy.h.
 NCCL_DEVICE_INLINE void putSegmented(::sdma_anvil::SdmaQueueDeviceHandle* h, char* dst, char* src, size_t bytes,
-                                     uint64_t* finalSignal = nullptr, size_t lead = 0) {
+                                     uint64_t* finalSignal = nullptr, size_t lead = 0,
+                                     uint64_t* finalCounter = nullptr) {
   const size_t segMax = gin_sdma::kGinPutSegBytes;
   const size_t nSeg = gin_sdma::ginPutLeadSegmentCount(bytes, segMax, lead);
   for (size_t si = 0; si < nSeg; ++si) {
     const gin_sdma::PutSegment seg = gin_sdma::ginPutLeadSegmentAt(bytes, segMax, lead, si);
-    if (seg.isFinal && finalSignal != nullptr) {
-      ::sdma_anvil::putSignal(*h, dst + seg.offset, src + seg.offset, seg.bytes, finalSignal);
+    if (seg.isFinal && (finalSignal != nullptr || finalCounter != nullptr)) {
+      sdmaPutFused(*h, dst + seg.offset, src + seg.offset, seg.bytes, finalSignal, finalCounter);
     } else {
       ::sdma_anvil::put(*h, dst + seg.offset, src + seg.offset, seg.bytes);
     }
@@ -656,13 +677,17 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
           }
         } else if (srcAddr != nullptr) {
           uint64_t* remoteSig = nullptr;
-          if (useSdmaFusedSignal(rsCtx, /*sdmaDataPath=*/true, hasSignal, hasCounter, signalOp)) {
-            remoteSig = remoteSdmaFusedSignalAddr(rsCtx, peer, signal);
-            if (remoteSig != nullptr) sdmaFusedSignal = true;
+          uint64_t* localCounter = nullptr;
+          if (useSdmaFusedSignal(rsCtx, /*sdmaDataPath=*/true, hasSignal, hasCounter, signalOp, counterId)) {
+            if (hasSignal) remoteSig = remoteSdmaFusedSignalAddr(rsCtx, peer, signal);
+            if (hasCounter) localCounter = loadConst(&rsCtx->counters) + counterId;
+            // All-or-nothing: a missing remote signal address means no signal is sent at all, so the whole
+            // completion falls back to the shader path rather than splitting it across two mechanisms.
+            if (!hasSignal || remoteSig != nullptr) sdmaFusedSignal = true;
           }
           if (sdmaFusedSignal && strongSignal) fenceBeforeStrongFusedSignal(rsCtx, peer);
           __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-          // A fused signal rides the last copy of one queue, so a fused put stays whole.
+          // A fused signal or counter rides the last copy of one queue, so a fused put stays whole.
           const int splitParts = sdmaFusedSignal ? 1 : splitSegmentsFor(rsCtx, bytes);
           if (splitParts > 1) {
             // A strong signal drains every queue to the peer below (quietPeerQueues), these pieces'
@@ -678,7 +703,7 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
             const size_t lead = gin_sdma::ginPutLeadBytes(bytes, gin_sdma::kGinPutSegBytes, peer,
                                                           loadConst(&rsCtx->rank), loadConst(&rsCtx->nRanks));
             putSegmented(handle, static_cast<char*>(dstAddr), static_cast<char*>(srcAddr), bytes,
-                         sdmaFusedSignal ? remoteSig : nullptr, lead);
+                         sdmaFusedSignal ? remoteSig : nullptr, lead, sdmaFusedSignal ? localCounter : nullptr);
             markSdmaDirty(rsCtx, peer, loadConst(&rsCtx->numChannels), effectiveChannel(rsCtx, blockId));
           }
         }
