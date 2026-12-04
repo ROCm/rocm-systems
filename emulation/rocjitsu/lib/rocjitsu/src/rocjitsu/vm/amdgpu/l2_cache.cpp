@@ -146,8 +146,7 @@ bool L2Cache::clear_dirty_bytes(uint64_t line_addr, uint32_t offset, uint32_t si
   }
   std::lock_guard lock(dirty_bytes_mutex_);
   const std::pair<uint32_t, uint64_t> key{vmid, line_addr};
-  const std::map<std::pair<uint32_t, uint64_t>, DirtyMask>::iterator position =
-      dirty_bytes_.find(key);
+  const auto position = dirty_bytes_.find(key);
   if (position == dirty_bytes_.end()) {
     return false;
   }
@@ -186,8 +185,7 @@ VmAccessOutcome L2Cache::publish_dirty_bytes(uint64_t line_addr, const uint8_t *
   DirtyMask mask{};
   {
     std::lock_guard lock(dirty_bytes_mutex_);
-    const std::map<std::pair<uint32_t, uint64_t>, DirtyMask>::iterator position =
-        dirty_bytes_.find({vmid, line_addr});
+    const auto position = dirty_bytes_.find({vmid, line_addr});
     if (position == dirty_bytes_.end()) {
       return VmAccessOutcome::Complete;
     }
@@ -234,8 +232,7 @@ VmAccessOutcome L2Cache::publish_dirty_bytes_to_legacy_backing(uint64_t line_add
   DirtyMask mask{};
   {
     std::lock_guard lock(dirty_bytes_mutex_);
-    const std::map<std::pair<uint32_t, uint64_t>, DirtyMask>::iterator position =
-        dirty_bytes_.find({vmid, line_addr});
+    const auto position = dirty_bytes_.find({vmid, line_addr});
     assert(position != dirty_bytes_.end() && "dirty L2 line must have a byte mask");
     if (position == dirty_bytes_.end()) {
       return VmAccessOutcome::Complete;
