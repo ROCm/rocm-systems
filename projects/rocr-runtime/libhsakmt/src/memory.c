@@ -1346,27 +1346,31 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMap(HsaMemoryObjectHandle Handle,
 	return HSAKMT_STATUS_SUCCESS;
 }
 
-/* KFD mmaps the DRM render node at a caller-chosen address, so the runtime maps directly and
- * never needs a relocation. These exist for drivers that cannot (WDDM/DXG).
+/* KFD mmaps the DRM render node at a caller-chosen address, so no relocation is needed:
+ * NOT_IMPLEMENTED tells the caller to map the device file itself.
  */
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
 						void* TargetVa,
+						HSAuint64 Offset,
 						HSAuint64 Size)
 {
 	(void)Handle;
 	(void)TargetVa;
+	(void)Offset;
 	(void)Size;
-	return HSAKMT_STATUS_NOT_SUPPORTED;
+	return HSAKMT_STATUS_NOT_IMPLEMENTED;
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuUnmapFromVa(HsaMemoryObjectHandle Handle,
 						void* TargetVa,
+						HSAuint64 Offset,
 						HSAuint64 Size)
 {
 	(void)Handle;
 	(void)TargetVa;
+	(void)Offset;
 	(void)Size;
-	return HSAKMT_STATUS_NOT_SUPPORTED;
+	return HSAKMT_STATUS_NOT_IMPLEMENTED;
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryGetCpuAddr(HsaAMDGPUDeviceHandle DeviceHandle,

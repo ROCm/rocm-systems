@@ -120,6 +120,16 @@ public:
                    size_t size, hsa_access_permission_t perms,uint32_t node_id) override;
   hsa_status_t Unmap(const core::DriverMemoryHandle& handle, void *mem, size_t offset,
                      size_t size, uint32_t node_id) override;
+  hsa_status_t MapHostMemory(const core::DriverMemoryHandle& handle, uint32_t node_id, void* va,
+                             size_t offset, size_t size,
+                             hsa_access_permission_t perms) override;
+  hsa_status_t ProtectHostMemory(const core::DriverMemoryHandle& handle, void* va, size_t size,
+                                 hsa_access_permission_t perms,
+                                 bool* view_retained = nullptr) override;
+  hsa_status_t UnmapHostMemory(const core::DriverMemoryHandle& handle, void* va,
+                               size_t size) override;
+  bool HostGrantRequiresHostAccessibleAlloc() const override;
+  bool MapsHostMemoryViaDeviceFile() const override;
   hsa_status_t CreateShareableHandle(core::DriverMemoryHandle* handle, const core::Agent& agent,
                                      uint64_t* offset) override;
   hsa_status_t DestroyMemoryHandle(core::DriverMemoryHandle* handle) override;
