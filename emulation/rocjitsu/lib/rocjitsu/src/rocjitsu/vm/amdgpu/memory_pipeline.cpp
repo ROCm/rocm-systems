@@ -2475,7 +2475,8 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
       d.translated.access &&
       (!d.translated.access->info().legacy_cache_compatible || d.translated.peer_data_route);
 
-  if (!local_range_admitted && !translated_address_space && d.translated.access &&
+  // With no global requests, there is nothing to admit. Loads still need zero-fill below.
+  if (request_lanes && !local_range_admitted && !translated_address_space && d.translated.access &&
       has_ingress_handler()) {
     std::vector<MemoryIngressSpan> spans;
     const VmAccessKind access = d.atomic_op != AtomicOp::NONE ? VmAccessKind::Atomic
