@@ -37,8 +37,9 @@ public:
   enum class Operation { Read, Write, AtomicStore, CompareExchange };
 
   VmTranslationResult translate(uint64_t address, std::size_t size, VmAccessKind) const override {
-    if (size == 0 || address > bytes_.size() || size > bytes_.size() - address)
+    if (size == 0 || address > bytes_.size() || size > bytes_.size() - address) {
       return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
+    }
     return {
         .outcome = VmAccessOutcome::Complete,
         .translation = {.domain = VmMemoryDomain::System,
@@ -49,10 +50,12 @@ public:
   }
 
   VmAccessOutcome read(VmMemoryDomain, uint64_t address, std::span<std::byte> bytes) override {
-    if (fail_once(Operation::Read, address))
+    if (fail_once(Operation::Read, address)) {
       return failure_outcome_;
-    if (address > bytes_.size() || bytes.size() > bytes_.size() - address)
+    }
+    if (address > bytes_.size() || bytes.size() > bytes_.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::ranges::copy_n(bytes_.begin() + static_cast<ptrdiff_t>(address), bytes.size(),
                         bytes.begin());
     ++successful_reads_[address];
@@ -61,17 +64,20 @@ public:
 
   VmAccessOutcome write(VmMemoryDomain, uint64_t address,
                         std::span<const std::byte> bytes) override {
-    if (fail_once(Operation::Write, address))
+    if (fail_once(Operation::Write, address)) {
       return failure_outcome_;
-    if (address > bytes_.size() || bytes.size() > bytes_.size() - address)
+    }
+    if (address > bytes_.size() || bytes.size() > bytes_.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::ranges::copy(bytes, bytes_.begin() + static_cast<ptrdiff_t>(address));
     return VmAccessOutcome::Complete;
   }
 
   AtomicLoadResult atomic_load(VmMemoryDomain, uint64_t address, uint32_t width) override {
-    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address)
+    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address) {
       return {.outcome = VmAccessOutcome::Faulted, .value = 0};
+    }
     uint64_t value = 0;
     std::memcpy(&value, bytes_.data() + address, width);
     return {.outcome = VmAccessOutcome::Complete, .value = value};
@@ -79,10 +85,12 @@ public:
 
   VmAccessOutcome atomic_store(VmMemoryDomain, uint64_t address, uint32_t width,
                                uint64_t value) override {
-    if (fail_once(Operation::AtomicStore, address))
+    if (fail_once(Operation::AtomicStore, address)) {
       return failure_outcome_;
-    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address)
+    }
+    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::memcpy(bytes_.data() + address, &value, width);
     ++successful_stores_[address];
     return VmAccessOutcome::Complete;
@@ -90,10 +98,12 @@ public:
 
   AtomicCompareExchangeResult compare_exchange(VmMemoryDomain, uint64_t address, uint32_t width,
                                                uint64_t expected, uint64_t desired) override {
-    if (fail_once(Operation::CompareExchange, address))
+    if (fail_once(Operation::CompareExchange, address)) {
       return {.outcome = failure_outcome_, .observed = 0, .exchanged = false};
-    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address)
+    }
+    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address) {
       return {.outcome = VmAccessOutcome::Faulted, .observed = 0, .exchanged = false};
+    }
     uint64_t observed = 0;
     std::memcpy(&observed, bytes_.data() + address, width);
     const bool exchanged = observed == expected;
@@ -132,8 +142,9 @@ public:
 
 private:
   bool fail_once(Operation operation, uint64_t address) {
-    if (!failure_armed_ || operation != failure_operation_ || address != failure_address_)
+    if (!failure_armed_ || operation != failure_operation_ || address != failure_address_) {
       return false;
+    }
     failure_armed_ = false;
     return true;
   }
@@ -173,10 +184,16 @@ public:
     memory->store(kSignal + kValueOffset, uint64_t{1});
     memory->store(kSignal + kMailboxOffset, kMailbox);
     memory->store(kSignal + kEventOffset, kEventId);
-    subscription = InterruptSubscription([this](uint32_t process_id, uint32_t) {
-      EXPECT_EQ(process_id, kProcessId);
-      ++interrupts;
-    });
+    subscription = InterruptSubscription(
+        [this](uint32_t process_id, uint32_t) {
+          EXPECT_EQ(process_id, kProcessId);
+          ++interrupts;
+        },
+        {},
+        [this](uint32_t process_id) {
+          EXPECT_EQ(process_id, kProcessId);
+          ++idle_notifications;
+        });
 
     auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
     auto plugin = std::make_unique<CompletionEndCounter>();
@@ -193,12 +210,15 @@ public:
     entry.address_space = address_space;
     const std::optional<GpuVmAccess> access = vm.snapshot_pinned(address_space);
     EXPECT_TRUE(access);
-    if (access)
+    if (access) {
       entry.execution_access = util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(*access);
-    if (access)
+    }
+    if (access) {
       entry.execution_translation_epoch = access->info().translation_epoch;
-    if (access)
+    }
+    if (access) {
       entry.execution_cache_write_sequence = access->cache_write_sequence();
+    }
     entry.interrupt_sink = subscription.sink();
     entry.process_id = kProcessId;
     entry.total_wgs = 1;
@@ -219,6 +239,8 @@ public:
   std::vector<ComputeQueueRecord> queues;
   uint32_t retired = 0;
   uint32_t interrupts = 0;
+  // Synthetic queue-idle deliveries, counted separately from packet interrupts.
+  uint32_t idle_notifications = 0;
 };
 
 void expect_retry_then_exactly_once(CompletionRetryMemory::Operation operation, uint64_t address) {
@@ -819,11 +841,17 @@ TEST(CompletionTrackerTest, QueueIdlePublicationSurvivesUnavailableMailboxStore)
   fixture.memory->store(kIdleSignal + CompletionFixture::kMailboxOffset, kIdleMailbox);
   fixture.memory->store(kIdleSignal + CompletionFixture::kEventOffset, kIdleEvent);
   fixture.subscription.reset();
-  fixture.subscription = InterruptSubscription([&fixture](uint32_t process_id, uint32_t event_id) {
-    EXPECT_EQ(process_id, CompletionFixture::kProcessId);
-    if (event_id == kIdleEvent || event_id == 0)
-      ++fixture.interrupts;
-  });
+  fixture.subscription = InterruptSubscription(
+      [&fixture, kIdleEvent](uint32_t process_id, uint32_t event_id) {
+        EXPECT_EQ(process_id, CompletionFixture::kProcessId);
+        EXPECT_EQ(event_id, kIdleEvent);
+        ++fixture.interrupts;
+      },
+      {},
+      [&](uint32_t process_id) {
+        EXPECT_EQ(process_id, CompletionFixture::kProcessId);
+        ++fixture.idle_notifications;
+      });
   fixture.queues.front().interrupt_sink = fixture.subscription.sink();
   fixture.memory->fail_next(CompletionRetryMemory::Operation::AtomicStore, kIdleMailbox);
 
@@ -834,6 +862,7 @@ TEST(CompletionTrackerTest, QueueIdlePublicationSurvivesUnavailableMailboxStore)
   EXPECT_FALSE(fixture.tracker.all_complete(fixture.queues));
   EXPECT_EQ(fixture.memory->load<uint64_t>(kIdleSignal + CompletionFixture::kValueOffset), 0u);
   EXPECT_EQ(fixture.interrupts, 0u);
+  EXPECT_EQ(fixture.idle_notifications, 0u);
 
   // Queue teardown can start after the dispatch completion becomes visible.
   constexpr uint64_t kTerminateQueue = uint64_t{1} << 63;
@@ -847,7 +876,8 @@ TEST(CompletionTrackerTest, QueueIdlePublicationSurvivesUnavailableMailboxStore)
             kTerminateQueue);
   EXPECT_EQ(fixture.memory->load<uint64_t>(kIdleMailbox), kIdleEvent);
   EXPECT_EQ(fixture.memory->successful_stores(kIdleMailbox), 1u);
-  EXPECT_EQ(fixture.interrupts, 2u);
+  EXPECT_EQ(fixture.interrupts, 1u);
+  EXPECT_EQ(fixture.idle_notifications, 1u);
 }
 
 TEST(CompletionTrackerTest, NewQueueGenerationCancelsUncommittedIdleRetry) {
@@ -895,6 +925,7 @@ TEST(CompletionTrackerTest, NewQueueGenerationCancelsUncommittedIdleRetry) {
   EXPECT_EQ(fixture.memory->load<uint64_t>(kIdleSignal + CompletionFixture::kValueOffset), 0u);
   EXPECT_EQ(fixture.memory->successful_stores(kIdleMailbox), 0u);
   EXPECT_EQ(fixture.interrupts, 0u);
+  EXPECT_EQ(fixture.idle_notifications, 0u);
 
   queue.entries.front().completed_wgs = 1;
   const CompletionDrainResult final = fixture.tracker.drain_completions(fixture.queues);
@@ -905,7 +936,8 @@ TEST(CompletionTrackerTest, NewQueueGenerationCancelsUncommittedIdleRetry) {
   EXPECT_EQ(fixture.memory->load<uint64_t>(kIdleSignal + CompletionFixture::kValueOffset), 0u);
   EXPECT_EQ(fixture.memory->successful_compare_exchanges(), 0u);
   EXPECT_EQ(fixture.memory->successful_stores(kIdleMailbox), 1u);
-  EXPECT_EQ(fixture.interrupts, 2u);
+  EXPECT_EQ(fixture.interrupts, 1u);
+  EXPECT_EQ(fixture.idle_notifications, 1u);
 }
 
 } // namespace

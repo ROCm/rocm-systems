@@ -2753,7 +2753,9 @@ void *hsakmt_fmm_allocate_device(HsaKFDContext *ctx,
 		ioc_flags |= KFD_IOC_ALLOC_MEM_FLAGS_CONTIGUOUS_BEST_EFFORT;
 
 	mem = NULL;
-	if (hsakmt_udmabuf_dev_fd > 0 && aperture == fmm_ctx->svm.dgpu_aperture
+	/* udmabuf mappings are always host RW; skip them when host access is denied */
+	if (hsakmt_udmabuf_dev_fd > 0 && mflags.ui32.HostAccess
+		 && aperture == fmm_ctx->svm.dgpu_aperture
 		 && hsakmt_device_is_apu_by_node_id(ctx, node_id)
 		 && aperture->ops == &mmap_aperture_ops) {
 
@@ -3715,7 +3717,17 @@ static void *map_mmio(HsaKFDContext *ctx,
 	pthread_mutex_unlock(&aperture->fmm_mutex);
 
 	if (hsakmt_use_model) {
-		/* FFM handles MMIO internally */
+		// this will make sure the HDP-flush-control page is backed by memory (essentially the flush
+		// would be a no-op, FFM store and potential launches afterwards happen in same host thread,
+		// not even a memory barrier is needed to simulate it)
+		ret = mmap(mem, PAGE_SIZE,
+				 PROT_READ | PROT_WRITE,
+				 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+				 -1, 0);
+		if (ret == MAP_FAILED) {
+			__fmm_release(ctx, vm_obj, aperture);
+			return NULL;
+		}
 		return mem;
 	}
 
@@ -5483,8 +5495,10 @@ HSAKMT_STATUS hsakmt_fmm_register_shared_memory(HsaKFDContext *ctx,
 	}
 
 	if (importArgs.mmap_offset) {
+		struct kfd_ioctl_export_dmabuf_args exportArgs = {0};
 		int32_t gpu_mem_id = gpu_mem_find_by_gpu_id(fmm_ctx, importArgs.gpu_id);
 		void *ret;
+		int dmabuf_fd;
 
 		if (gpu_mem_id < 0) {
 			vm_remove_object(aperture, obj);
@@ -5496,9 +5510,40 @@ HSAKMT_STATUS hsakmt_fmm_register_shared_memory(HsaKFDContext *ctx,
 		obj->node_id = fmm_ctx->gpu_mem[gpu_mem_id].node_id;
 		pthread_mutex_unlock(&aperture->fmm_mutex);
 
-		ret = fmm_map_to_cpu(reservedMem, (SizeInPages << PAGE_SHIFT),
-				true, fmm_ctx->gpu_mem[gpu_mem_id].drm_render_fd,
-				importArgs.mmap_offset);
+		if (hsakmt_kfd_version_info.KernelInterfaceMajorVersion > 1 ||
+		    (hsakmt_kfd_version_info.KernelInterfaceMajorVersion == 1 &&
+		     hsakmt_kfd_version_info.KernelInterfaceMinorVersion >= 12)) {
+			/*
+			 * Map through the dma-buf fd, not the render-node fake offset.
+			 * IPC import of a foreign dma-buf (memfd/udmabuf) creates an
+			 * EXTERNAL SG BO; CPU fault via the render node SIGBUSes.
+			 * EXPORT_DMABUF re-exports the original dma-buf (udmabuf or
+			 * amdgpu). mmap on that fd uses the exporter's vm_ops
+			 * (mmap_udmabuf / drm_gem_dmabuf_mmap).
+			 */
+			exportArgs.handle = importArgs.handle;
+			exportArgs.flags = O_CLOEXEC;
+			r = hsakmt_ioctl(ctx->fd, AMDKFD_IOC_EXPORT_DMABUF,
+					 (void *)&exportArgs);
+			if (r) {
+				pthread_mutex_lock(&aperture->fmm_mutex);
+				vm_remove_object(aperture, obj);
+				aperture_release_area(aperture, reservedMem,
+						(SizeInPages << PAGE_SHIFT));
+				err = HSAKMT_STATUS_ERROR;
+				goto err_free_mem_handle;
+			}
+			dmabuf_fd = exportArgs.dmabuf_fd;
+
+			ret = fmm_map_to_cpu(reservedMem, (SizeInPages << PAGE_SHIFT),
+					    true, dmabuf_fd, 0);
+			close(dmabuf_fd);
+		} else {
+			ret = fmm_map_to_cpu(reservedMem, (SizeInPages << PAGE_SHIFT),
+					    true,
+					    fmm_ctx->gpu_mem[gpu_mem_id].drm_render_fd,
+					    importArgs.mmap_offset);
+		}
 
 		if (ret == MAP_FAILED) {
 			pthread_mutex_lock(&aperture->fmm_mutex);

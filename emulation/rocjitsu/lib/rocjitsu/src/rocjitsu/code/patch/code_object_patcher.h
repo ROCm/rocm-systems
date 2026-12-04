@@ -6,6 +6,7 @@
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/rj_code.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -95,6 +96,12 @@ public:
   /// the executable LOAD segment that contains .text, preserves LOAD alignment,
   /// updates moved symbols and relocation places, and keeps descriptor-relative
   /// entries coherent with explicit descriptor patches applied by DBT.
+  /// Rejects growth that would extend a divergent LOAD mapping and supported
+  /// dynamic relocation writes that overlap final .text after place remapping.
+  /// Appended text must also have equivalent file backing in every overlapping
+  /// final LOAD mapping, including segments that remain at their original address.
+  /// Loaded section backing must remain coherent after movement, and final LOAD
+  /// memory extents, including padding, must fit ROCr's combined allocation.
   [[nodiscard]] bool replace_text(
       std::span<const uint8_t> new_text,
       std::span<const TextOffsetRelocation> text_relocations = {},
@@ -103,17 +110,18 @@ public:
       bool require_every_text_symbol_mapped = false,
       const std::unordered_map<uint64_t, uint64_t> *canonical_code_pointer_placement = nullptr);
 
-  /// @brief True if any non-inert relocation's place (r_offset) falls inside .text.
+  /// @brief Whether a relocation place or supported dynamic write affects .text.
   ///
   /// @details DBT compacts/expands/moves instructions within .text but does not
   /// remap relocation places that land in .text — replace_text() only shifts
   /// relocation offsets for whole sections moved *after* .text. An in-.text
   /// relocation would therefore be applied to the wrong translated bytes.
+  /// Supported ROCr dynamic writes also reject when their complete write
+  /// interval enters .text from before it, or its end address overflows.
+  /// Other forms retain the existing place-based check.
   /// R_AMDGPU_NONE performs no write at its relocation place. Runtime acceptance
   /// of that record is checked separately by has_rocr_rejected_none_relocation().
-  /// BinaryTranslator uses this to fail closed instead of miscompiling. Real
-  /// AMDHSA kernel code objects carry no such relocations, so this rejects only
-  /// genuinely unsupported inputs.
+  /// BinaryTranslator and shared BI admission fail closed on these inputs.
   [[nodiscard]] bool has_relocations_within_text() const;
 
   /// @brief True if ROCr cannot resolve an ET_DYN SHT_RELA section target.
@@ -171,8 +179,12 @@ public:
   /// owns text relocation and any local prologue layout. The patcher only
   /// mutates descriptor bytes and redirects the descriptor to the already-known
   /// relocated entry offset.
+  ///
+  /// @p code_end_text_offset is where the translated code ends in `.text`; see
+  /// redirect_kernel_entry().
   [[nodiscard]] bool apply_kernel_descriptor_translation(const KdTranslation &translation,
-                                                         rj_code_arch_t target_arch);
+                                                         rocjitsu::IsaFamily target_arch,
+                                                         uint64_t code_end_text_offset);
 
   /// @brief Append non-symbolized sidecar descriptors in loaded memory after .text.
   ///
@@ -183,7 +195,7 @@ public:
   /// itself. Runtime metadata records the returned virtual addresses.
   [[nodiscard]] std::optional<std::vector<AppendedSidecarDescriptor>>
   append_sidecar_descriptor_translations(std::span<const KdTranslation> translations,
-                                         rj_code_arch_t target_arch, uint64_t alignment = 64);
+                                         rocjitsu::IsaFamily target_arch, uint64_t alignment = 64);
 
   /// @brief Append a named, non-allocated ELF section without moving loadable bytes.
   ///
@@ -198,14 +210,25 @@ public:
                                              uint64_t alignment = 1);
 
   /// @brief Redirect one kernel descriptor from @p old_entry_text_offset to @p
-  /// new_entry_text_offset.
+  /// new_entry_text_offset, in a `.text` whose code ends at @p
+  /// code_end_text_offset (before any code-end padding).
   ///
   /// AMDHSA stores the entry as a signed KD-relative byte offset. The
   /// text-offset delta is the same delta in KD-relative coordinates, so the
   /// patcher does not need symbol virtual addresses here.
+  ///
+  /// A GFX11+ wave prefetches INST_PREF_SIZE instruction-cache lines from its
+  /// entry at launch, and a prefetch past the loaded code object faults. The
+  /// compiler sized it for the original entry, so when the entry moves on a
+  /// GFX11+ target it is lowered to the lines from the new entry's line to the
+  /// end of the code, and never raised.
+  ///
+  /// @returns false if the descriptor does not fit in the image, or if the new
+  /// entry is at or past @p code_end_text_offset.
   [[nodiscard]] bool redirect_kernel_entry(uint64_t descriptor_file_offset,
                                            uint64_t old_entry_text_offset,
-                                           uint64_t new_entry_text_offset);
+                                           uint64_t new_entry_text_offset,
+                                           uint64_t code_end_text_offset, rocjitsu::IsaFamily arch);
 
   std::vector<uint8_t> emit() const &;
   std::vector<uint8_t> emit() &&;
