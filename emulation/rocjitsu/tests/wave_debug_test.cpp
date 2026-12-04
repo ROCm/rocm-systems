@@ -39,10 +39,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -4033,7 +4033,7 @@ struct ParsedWave {
 
 // Walk the CWSR area exactly as rocm-dbgapi's control_stack_iterate +
 // register_address do, asserting the contiguity invariants dbgapi enforces.
-std::vector<ParsedWave> parse_cwsr(const std::map<uint64_t, uint32_t> &mem, uint64_t base,
+std::vector<ParsedWave> parse_cwsr(const std::unordered_map<uint64_t, uint32_t> &mem, uint64_t base,
                                    uint32_t lds_granule) {
   auto rd = [&](uint64_t va) -> uint32_t {
     auto it = mem.find(va);
@@ -4217,7 +4217,7 @@ TEST(WaveDebugTest, Gfx1250CwsrMatchesDbgapiWave32LayoutAndRoundTrips) {
   }
   wave.lds = {0x11, 0x22, 0x33, 0x44};
 
-  std::map<uint64_t, uint32_t> mem;
+  std::unordered_map<uint64_t, uint32_t> mem;
   auto write32 = [&](uint64_t address, uint32_t value) { mem[address] = value; };
   auto read32 = [&](uint64_t address) -> uint32_t {
     auto it = mem.find(address);
@@ -4298,7 +4298,7 @@ TEST(WaveDebugTest, Gfx1250CwsrAcceptsTheFullAddressableVgprFile) {
   wave.vgprs.resize(static_cast<size_t>(wave.num_vgprs) * 64);
   wave.vgprs[(kMaxVgprs - 1) * 64 + 31] = 0xA5A55A5Au;
 
-  std::map<uint64_t, uint32_t> mem;
+  std::unordered_map<uint64_t, uint32_t> mem;
   auto write32 = [&](uint64_t address, uint32_t value) { mem[address] = value; };
   auto read32 = [&](uint64_t address) -> uint32_t {
     auto it = mem.find(address);
@@ -4327,7 +4327,7 @@ TEST(WaveDebugTest, CwsrHonorsTheRuntimeControlStackBoundary) {
   for (const auto arch :
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
     auto wave = make_wave(0x1234, 0x98765432);
-    std::map<uint64_t, uint32_t> memory;
+    std::unordered_map<uint64_t, uint32_t> memory;
     auto write32 = [&](uint64_t address, uint32_t value) { memory[address] = value; };
     const auto layout =
         kmd::serialize_queue_cwsr(kCtxBase, kAreaSize, {wave}, write32, arch, kControlCapacity);
@@ -4353,7 +4353,7 @@ TEST(WaveDebugTest, CwsrRetainsTheShaderEngineAndScratchSlot) {
       auto wave = make_wave(0xAA01, 0x2000);
       wave.shader_engine_id = engine;
       wave.scratch_scoreboard_id = 173;
-      std::map<uint64_t, uint32_t> memory;
+      std::unordered_map<uint64_t, uint32_t> memory;
       auto layout = kmd::serialize_queue_cwsr(
           kCtxBase, kAreaSize, {wave},
           [&](uint64_t address, uint32_t value) { memory[address] = value; }, arch);
@@ -4376,7 +4376,7 @@ TEST(WaveDebugTest, CwsrLdsUsesTheTargetAbiGranularity) {
       auto wave = make_wave(0x1234, 0x98765432);
       wave.is_first_in_group = wave.is_last_in_group = true;
       wave.lds.resize(bytes, 0xA5);
-      std::map<uint64_t, uint32_t> memory;
+      std::unordered_map<uint64_t, uint32_t> memory;
       auto layout = kmd::serialize_queue_cwsr(
           kCtxBase, kAreaSize, {wave},
           [&](uint64_t address, uint32_t value) { memory[address] = value; }, arch);
@@ -4395,7 +4395,7 @@ TEST(WaveDebugTest, CwsrSerializationRoundTripsThroughDbgapiLayout) {
   constexpr uint64_t kCtxBase = 0x400000000ULL;
   constexpr uint32_t kAreaSize = 0x40000; // 256 KiB
 
-  std::map<uint64_t, uint32_t> mem;
+  std::unordered_map<uint64_t, uint32_t> mem;
   auto write32 = [&](uint64_t va, uint32_t val) { mem[va] = val; };
 
   std::vector<kmd::CwsrWaveState> waves = {make_wave(0xAA01, 0x2000), make_wave(0xAA02, 0x2040),
@@ -4492,7 +4492,7 @@ TEST(WaveDebugTest, Cdna3CwsrUsesEachWavesPhysicalSgprAllocation) {
     wave.flat_scratch = 0x23456789abcdef00ull + i;
     waves.push_back(wave);
   }
-  std::map<uint64_t, uint32_t> image;
+  std::unordered_map<uint64_t, uint32_t> image;
   auto write32 = [&](uint64_t address, uint32_t value) { image[address] = value; };
   auto read32 = [&](uint64_t address) { return image.at(address); };
   auto layout = kmd::serialize_queue_cwsr(base, bytes, waves, write32, rocjitsu::IsaFamily::Cdna3);
@@ -4529,7 +4529,7 @@ TEST(WaveDebugTest, CwsrUsesGroupLdsStateChanges) {
     }
     waves[0].lds.resize(4096, 0x5a);
 
-    std::map<uint64_t, uint32_t> mem;
+    std::unordered_map<uint64_t, uint32_t> mem;
     auto write32 = [&](uint64_t address, uint32_t value) { mem[address] = value; };
     auto read32 = [&](uint64_t address) -> uint32_t {
       auto it = mem.find(address);
@@ -4571,7 +4571,7 @@ TEST(WaveDebugTest, GroupLdsChangesPreserveRuntimeContextBoundaries) {
     waves[0].lds.assign(5121, 0x5A);
     waves[1].lds.clear();
     waves[2].lds.assign(129, 0x7C);
-    std::map<uint64_t, uint32_t> mem;
+    std::unordered_map<uint64_t, uint32_t> mem;
     for (size_t i = 0; i < runtime_fields.size(); ++i) {
       mem[kCtxBase + 16 + i * sizeof(uint32_t)] = runtime_fields[i];
     }
@@ -4618,7 +4618,7 @@ TEST(WaveDebugTest, CwsrReservesDebuggerMemoryForDisplacedStepping) {
   constexpr uint64_t kCtxBase = 0x400000000ULL;
   constexpr uint32_t kAreaSize = 0x40000; // 256 KiB
 
-  std::map<uint64_t, uint32_t> mem;
+  std::unordered_map<uint64_t, uint32_t> mem;
   auto write32 = [&](uint64_t va, uint32_t val) { mem[va] = val; };
   auto rd = [&](uint64_t va) -> uint32_t {
     auto it = mem.find(va);
@@ -4664,7 +4664,7 @@ TEST(WaveDebugTest, CwsrRoundTripPreservesAliasedSgprsAndFlatScratch) {
   constexpr uint32_t kMaxAcceptedSgprs = kmd::kCwsrSavedSgprSlots;
   constexpr uint64_t kFlatScratch = 0x0000DEAD0000BEEFULL;
 
-  std::map<uint64_t, uint32_t> mem;
+  std::unordered_map<uint64_t, uint32_t> mem;
   auto write32 = [&](uint64_t va, uint32_t val) { mem[va] = val; };
   auto read32 = [&](uint64_t va) -> uint32_t {
     auto it = mem.find(va);
@@ -4719,7 +4719,7 @@ TEST(WaveDebugTest, CwsrAcceptsTheFullDefaultSgprAllocation) {
   constexpr uint64_t kCtxBase = 0x400000000ULL;
   constexpr uint32_t kAreaSize = 0x40000;
 
-  std::map<uint64_t, uint32_t> mem;
+  std::unordered_map<uint64_t, uint32_t> mem;
   auto write32 = [&](uint64_t va, uint32_t val) { mem[va] = val; };
 
   std::vector<kmd::CwsrWaveState> in = {make_wave(0xCC02, 0x3000)};
@@ -4746,7 +4746,7 @@ TEST(WaveDebugTest, CwsrDeserializeRecoversSerializedWaveState) {
   constexpr uint64_t kCtxBase = 0x400000000ULL;
   constexpr uint32_t kAreaSize = 0x40000; // 256 KiB
 
-  std::map<uint64_t, uint32_t> mem;
+  std::unordered_map<uint64_t, uint32_t> mem;
   auto write32 = [&](uint64_t va, uint32_t val) { mem[va] = val; };
   auto read32 = [&](uint64_t va) -> uint32_t {
     auto it = mem.find(va);
@@ -4804,7 +4804,7 @@ TEST(WaveDebugTest, CwsrBulkCodecMatchesDwordCodecAndPublishesHeaderLast) {
   constexpr uint32_t kAreaSize = 0x40000;
   std::vector<kmd::CwsrWaveState> waves = {make_wave(0xCC01, 0x4000), make_wave(0xCC02, 0x4080)};
 
-  std::map<uint64_t, uint32_t> dwords;
+  std::unordered_map<uint64_t, uint32_t> dwords;
   const auto reference = kmd::serialize_queue_cwsr(
       kCtxBase, kAreaSize, waves,
       [&](uint64_t address, uint32_t value) { dwords[address] = value; },
