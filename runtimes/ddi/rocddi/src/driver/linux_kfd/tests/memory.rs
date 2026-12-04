@@ -2746,35 +2746,79 @@ fn terminal_hardware_loss_survives_a_second_event_poll_error() {
 }
 
 #[test]
-fn failed_memory_event_creation_reclaims_every_returned_event_id() {
-    let destroyed = Arc::new(Mutex::new(Vec::new()));
-    let observed = destroyed.clone();
+fn failed_memory_event_creation_reclaims_only_trustworthy_event_ids() {
+    for code in [errno::EIO, errno::EFAULT] {
+        let destroyed = Arc::new(Mutex::new(Vec::new()));
+        let observed = destroyed.clone();
+        let kfd = shared(connection::Kfd::with_hook(
+            File::open("/dev/null").unwrap(),
+            Arc::new(move |call| match call {
+                connection::Call::CreateEvent(args) if args.event_type == uapi::HW_EXCEPTION => {
+                    args.event_id = 19;
+                    Ok(())
+                }
+                connection::Call::CreateEvent(args)
+                    if args.event_type == uapi::MEMORY_EXCEPTION =>
+                {
+                    args.event_id = 20;
+                    Err(io::Error::from_raw_os_error(code))
+                }
+                connection::Call::DestroyEvent(args) => {
+                    observed.lock().unwrap().push(args.event_id);
+                    Ok(())
+                }
+                _ => panic!("unexpected exception lifecycle operation"),
+            }),
+        ));
+        let error = LossEvent::create(kfd).err().unwrap();
+        assert_eq!(
+            error
+                .native_status()
+                .and_then(crate::NativeStatus::errno_code),
+            Some(code)
+        );
+        let expected: &[u32] = if code == errno::EFAULT {
+            &[19]
+        } else {
+            &[20, 19]
+        };
+        assert_eq!(*destroyed.lock().unwrap(), expected);
+    }
+}
+
+#[test]
+fn partial_pc_sampling_id_retains_the_vm_without_destroying_another_trace() {
+    use crate::device::gpu::profiling::{
+        PcSamplingIntervalUnit, PcSamplingMethod, PcSamplingRequest,
+    };
     let kfd = shared(connection::Kfd::with_hook(
         File::open("/dev/null").unwrap(),
-        Arc::new(move |call| match call {
-            connection::Call::CreateEvent(args) if args.event_type == uapi::HW_EXCEPTION => {
-                args.event_id = 19;
+        Arc::new(|call| match call {
+            connection::Call::Wait(args, _) => {
+                args.result = uapi::WAIT_TIMEOUT;
                 Ok(())
             }
-            connection::Call::CreateEvent(args) if args.event_type == uapi::MEMORY_EXCEPTION => {
-                args.event_id = 20;
-                Err(io::Error::from_raw_os_error(errno::EIO))
+            connection::Call::PcSample(args, _) if args.operation == uapi::PC_SAMPLE_CREATE => {
+                args.trace_id = 7;
+                Err(io::Error::from_raw_os_error(errno::EFAULT))
             }
-            connection::Call::DestroyEvent(args) => {
-                observed.lock().unwrap().push(args.event_id);
-                Ok(())
-            }
-            _ => panic!("unexpected exception lifecycle operation"),
+            _ => panic!("partial trace ID must not be used"),
         }),
     ));
-    let error = LossEvent::create(kfd).err().unwrap();
+    let vm = queue_fixture(kfd, File::open("/dev/null").unwrap(), node());
+    let request = PcSamplingRequest {
+        method: PcSamplingMethod::Stochastic,
+        unit: PcSamplingIntervalUnit::ClockCycles,
+        interval: 128,
+    };
+    let error = super::super::KfdPcSampling::create(vm.clone(), 42, request)
+        .err()
+        .unwrap();
     assert_eq!(
-        error
-            .native_status()
-            .and_then(crate::NativeStatus::errno_code),
-        Some(errno::EIO)
+        error.native_status().unwrap().errno_code(),
+        Some(errno::EFAULT)
     );
-    assert_eq!(*destroyed.lock().unwrap(), [20, 19]);
+    assert_eq!(Shared::strong_count(&vm), 2);
 }
 
 #[test]

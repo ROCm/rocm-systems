@@ -707,33 +707,35 @@ impl LossEvent {
             svm_registrations: Mutex::new(registered_svm::Registry::default()),
             lost: AtomicBool::new(false),
         })?;
-        let mut args = uapi::CreateEvent::default();
-        let result = event
-            .kfd
-            .create_exception_event(uapi::HW_EXCEPTION, &mut args);
-        event
-            .hardware_event_id
-            .store(args.event_id, Ordering::Release);
-        result.map_err(|source| native_error("KFD hardware-exception event creation", source))?;
-        if args.event_id == 0 {
-            return Err(error(
-                ErrorKind::DriverContract,
-                "KFD returned an invalid hardware-exception event",
-            ));
-        }
-        let mut args = uapi::CreateEvent::default();
-        let result = event
-            .kfd
-            .create_exception_event(uapi::MEMORY_EXCEPTION, &mut args);
-        event
-            .memory_event_id
-            .store(args.event_id, Ordering::Release);
-        result.map_err(|source| native_error("KFD memory-exception event creation", source))?;
-        if args.event_id == 0 {
-            return Err(error(
-                ErrorKind::DriverContract,
-                "KFD returned an invalid memory-exception event",
-            ));
+        for (event_type, id, operation) in [
+            (
+                uapi::HW_EXCEPTION,
+                &event.hardware_event_id,
+                "KFD hardware-exception event creation",
+            ),
+            (
+                uapi::MEMORY_EXCEPTION,
+                &event.memory_event_id,
+                "KFD memory-exception event creation",
+            ),
+        ] {
+            let mut args = uapi::CreateEvent::default();
+            let result = event.kfd.create_exception_event(event_type, &mut args);
+            // EFAULT can leave a partially copied ID. Drop may roll back
+            // only identifiers whose complete value reached this owner.
+            if !result
+                .as_ref()
+                .is_err_and(|e| e.raw_os_error() == Some(errno::EFAULT))
+            {
+                id.store(args.event_id, Ordering::Release);
+            }
+            result.map_err(|source| native_error(operation, source))?;
+            if args.event_id == 0 {
+                return Err(error(
+                    ErrorKind::DriverContract,
+                    "KFD returned an invalid exception event",
+                ));
+            }
         }
         Ok(event)
     }
