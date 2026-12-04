@@ -621,6 +621,13 @@ class NCCLDevCommRequirements(LowppSpec, lowpp_cls=_nccl_bindings.DevCommRequire
         :c:type:`ncclDevCommRequirements` for the description of each field.
     """
 
+    version: int | None = None
+    """NCCL_VERSION code of the device code that will use this devComm
+    (ncclDevCommRequirements::version). It selects the ncclDevComm layout the
+    host serves (dev_runtime.cc getNcclVersionCompat) and the GIN backend
+    context version (gin/gin_host.cc:22,334-337). If unset, the struct default
+    (nccl4py's __version_code__) is used. [m232 local fix N7]"""
+
     lsa_multimem: bool | None = None
     """Enable multimem on the LSA team. If unset, NCCL uses False."""
 
