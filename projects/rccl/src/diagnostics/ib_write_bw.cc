@@ -185,8 +185,7 @@ static bool pluginSupportsIb(const char* name) {
     "SPCX",
     "NCCL RDMA Plugin",
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-    // [RCCL] RCCL's internal verbs transport (net_ib_cast/common.cc), the default on AMD AINIC. It names its devices
-    // and ports the way the IB plugin does, which is all that reaches ib_write_bw.
+    // [RCCL] RCCL's verbs transport (net_ib_cast), the AMD AINIC default; it names devices and ports like IB.
     "IB-CAST",
 #endif
   };

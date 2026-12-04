@@ -1224,6 +1224,16 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastFollowsAnExplicitQpsPerConnection) 
   EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_cuda=3", nullptr, 1, 4)}));
 }
 
+TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastQpsAboveIntMaxIsInvalid) {
+  BuildTwoNodePair(0);
+  net_.name = "IB-CAST";
+  params_["IB_QPS_PER_CONNECTION"] = INT64_C(4294967298);
+  std::string out;
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), -1);
+  EXPECT_EQ(out, NetInfo("invalid qps parameter=4294967298"));
+  EXPECT_TRUE(serverCommands_.empty());
+}
+
 TEST_F(DiagIbWriteBwMicrotest, RunPair_InvalidQpsReturnsBeforeAnyPeerExchange) {
   for (int rank : {2, 0}) {
     SCOPED_TRACE(rank);
