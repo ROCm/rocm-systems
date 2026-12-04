@@ -3193,7 +3193,8 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
         )
     if mnemonic not in DOT2_F32_NAMES:
         return None
-    # Older CDNA and RDNA2 inherit the same pair-sum-then-add host model.
+    # Older CDNA inherits the pair-sum-then-add host model; RDNA2 routes to its
+    # empirical gfx1030 exact model while sharing the same DOT2/DOT2C operand layout.
     host_model = arch in ('cdna1', 'cdna2', 'rdna2', 'cdna3', 'cdna4')
     dotc = mnemonic in ('V_DOT2C_F32_F16', 'V_DOT2C_F32_BF16')
     if dotc and not host_model:
@@ -3211,6 +3212,14 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
         return None
     bf16 = mnemonic.endswith('_BF16')
     terms = []
+    if dotc and arch == 'rdna2' and enc_name == 'ENC_VOP2':
+        # RX 6800 XT DPP16 repurposes NEG/ABS as low/high FP16 negation.
+        # In particular, the encoded ABS bit toggles rather than clears a sign.
+        for index, source in enumerate('AB'):
+            terms += [
+                f'((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.negate & {1 << index})) ? RJ_ARITH_DOT_NEG_LO_{source} : 0u)',
+                f'((inst_.src0 == amdgpu::SRC_DPP && (dpp_modifiers_.absolute & {1 << index})) ? RJ_ARITH_DOT_NEG_HI_{source} : 0u)',
+            ]
     if not accumulate:
         low, high = opsel_exprs
         terms = [
@@ -3226,7 +3235,9 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
                 f'((inst_.neg_hi & {1 << index}) ? RJ_ARITH_DOT_NEG_HI_{source} : 0u)',
             ]
     narrow, replicate = [], []
-    for index in range(0 if dotc else 1 if accumulate else 2):
+    # RX 6800 XT DOT2C narrows an inline FP32 SRC0 into the low FP16 half.
+    # Keep older CDNA operand handling unchanged; its inline policy is separate.
+    for index in range(0 if dotc and arch != 'rdna2' else 1 if accumulate else 2):
         selector = f'inst_.src{index}'
         if bf16 and not host_model:
             broadcast = f'amdgpu::dot2_src_needs_half_replication({selector})'
@@ -3245,7 +3256,11 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
         'rj_arith_v_dot2_f32_'
         + ('bf16' if bf16 else 'f16')
         + (
-            ('_gfx950' if arch == 'cdna4' else '_gfx942')
+            (
+                '_gfx950'
+                if arch == 'cdna4'
+                else '_gfx1030' if arch == 'rdna2' else '_gfx942'
+            )
             if host_model
             else '_gfx12' if arch == 'rdna4' else ''
         )
