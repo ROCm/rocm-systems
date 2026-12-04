@@ -485,11 +485,11 @@ void GlobalInvVglobal::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   wf.cu().l1_vector().invalidate_all();
-  if (inst_.scope != 3) {
+  if (inst_.scope < 2) {
     return;
   }
   if (auto *l2 = wf.cu().l2()) {
-    l2->flush_all();
+    l2->invalidate_for_scope(inst_.scope == 3);
   }
 }
 

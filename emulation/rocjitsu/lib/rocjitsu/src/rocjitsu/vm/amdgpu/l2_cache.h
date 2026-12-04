@@ -463,9 +463,9 @@ public:
   /// correct for a global flush. Retained only for call-site signature symmetry.
   VmAccessOutcome flush_all(uint32_t vmid = 0);
 
-  /// @brief CDNA5 GLOBAL_INV at device (false) or system (true) scope.
-  /// @details A device-scope acquire leaves an L2 shared by every CU alone;
-  /// otherwise the whole L2 is written back and discarded.
+  /// @brief GFX12 GLOBAL_INV at device (false) or system (true) scope.
+  /// @details Device scope preserves a sole L2. If it has a peer, or at
+  /// system scope, write back and invalidate the issuing CU's L2.
   VmAccessOutcome invalidate_for_scope(bool system_scope);
   /// Apply CDNA4 BUFFER_INV to this XCD's noncoherent lines. Device scope
   /// retains a sole L2. System scope applies regardless of the topology.
