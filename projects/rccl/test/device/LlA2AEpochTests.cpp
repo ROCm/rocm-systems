@@ -4,8 +4,10 @@
 #include "nccl_device/impl/ll_a2a__funcs.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <limits>
+#include <thread>
 
 namespace RcclUnitTesting
 {
@@ -18,14 +20,78 @@ struct EpochResult
     uint32_t slotsOffset;
 };
 
+class EpochWatchdog
+{
+public:
+    EpochWatchdog()
+    {
+        HIP_EXPECT(hipHostMalloc(reinterpret_cast<void**>(&hostFlag_), sizeof(uint32_t),
+                                hipHostMallocMapped | hipHostMallocCoherent | hipHostMallocPortable));
+        if(hostFlag_ != nullptr)
+        {
+            *hostFlag_ = 0;
+            HIP_EXPECT(hipHostGetDevicePointer(reinterpret_cast<void**>(&deviceFlag_), hostFlag_, 0));
+        }
+        HIP_EXPECT(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking));
+    }
+
+    ~EpochWatchdog()
+    {
+        if(hostFlag_ != nullptr)
+        {
+            __atomic_store_n(hostFlag_, 1u, __ATOMIC_SEQ_CST);
+        }
+        if(stream_ != nullptr)
+        {
+            HIP_EXPECT(hipStreamSynchronize(stream_));
+            HIP_EXPECT(hipStreamDestroy(stream_));
+        }
+        if(hostFlag_ != nullptr)
+        {
+            HIP_EXPECT(hipHostFree(hostFlag_));
+        }
+    }
+
+    EpochWatchdog(const EpochWatchdog&) = delete;
+    EpochWatchdog& operator=(const EpochWatchdog&) = delete;
+
+    uint32_t* deviceFlag() const { return deviceFlag_; }
+    hipStream_t stream() const { return stream_; }
+
+    bool wait(std::chrono::milliseconds timeout = std::chrono::seconds(5))
+    {
+        const auto start = std::chrono::steady_clock::now();
+        bool fired = false;
+        while(hipStreamQuery(stream_) == hipErrorNotReady)
+        {
+            if(!fired && std::chrono::steady_clock::now() - start >= timeout)
+            {
+                __atomic_store_n(hostFlag_, 1u, __ATOMIC_SEQ_CST);
+                fired = true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        HIP_EXPECT(hipStreamSynchronize(stream_));
+        return fired;
+    }
+
+private:
+    uint32_t* hostFlag_ = nullptr;
+    uint32_t* deviceFlag_ = nullptr;
+    hipStream_t stream_ = nullptr;
+};
+
 __global__ void runLlA2AEpoch(ncclDevComm comm, ncclLLA2AHandle handle,
-                             uint64_t* received, EpochResult* result)
+                             uint64_t* received, EpochResult* result, bool send = true)
 {
     ncclCoopCta coop;
     ncclLLA2ASession<ncclCoopCta> session(coop, comm, ncclTeamLsa(comm), handle, 1, handle.nSlots);
     for(uint32_t slot = coop.thread_rank(); slot < handle.nSlots; slot += coop.size())
     {
-        session.send(0, slot, (uint64_t{0x12345678} << 32) | (slot + 1));
+        if(send)
+        {
+            session.send(0, slot, (uint64_t{0x12345678} << 32) | (slot + 1));
+        }
     }
     coop.sync();
     for(uint32_t slot = coop.thread_rank(); slot < handle.nSlots; slot += coop.size())
@@ -54,14 +120,15 @@ TEST_F(LlA2AEpochTest, WrapClearsBothBanksAndPreservesNeighbors)
         expected[blockLines].x = epochs[0] - 2;
         DeviceBuffer<uint4> backing(expected.size());
         DeviceBuffer<uint64_t> received(slots);
-        DeviceBuffer<uint32_t> abortFlag(1);
         DeviceBuffer<EpochResult> result(1);
+        EpochWatchdog watchdog;
+        ASSERT_NE(nullptr, watchdog.deviceFlag());
+        ASSERT_NE(nullptr, watchdog.stream());
         backing.copyFrom(expected);
-        abortFlag.zero();
         ncclDevComm comm{};
         comm.nRanks = 1;
         comm.lsaSize = 1;
-        comm.abortFlag = abortFlag.ptr;
+        comm.abortFlag = watchdog.deviceFlag();
         comm.resourceWindow_inlined.lsaFlatBase = reinterpret_cast<char*>(backing.ptr);
         ncclLLA2AHandle handle{};
         handle.nSlots = slots;
@@ -70,8 +137,9 @@ TEST_F(LlA2AEpochTest, WrapClearsBothBanksAndPreservesNeighbors)
             SCOPED_TRACE(::testing::Message() << "slots=" << slots << " epoch=" << epochs[step]);
             received.zero();
             result.zero();
-            runLlA2AEpoch<<<1, 64>>>(comm, handle, received.ptr, result.ptr);
-            syncAndCheck();
+            runLlA2AEpoch<<<1, 64, 0, watchdog.stream()>>>(comm, handle, received.ptr, result.ptr);
+            ASSERT_EQ(hipSuccess, hipGetLastError());
+            ASSERT_FALSE(watchdog.wait()) << "LL all-to-all receive exceeded five seconds";
             const auto payloads = received.copyTo();
             for(uint32_t slot = 0; slot < slots; ++slot)
             {
@@ -98,6 +166,29 @@ TEST_F(LlA2AEpochTest, WrapClearsBothBanksAndPreservesNeighbors)
             }
         }
     }
+}
+
+TEST_F(LlA2AEpochTest, MissingArrivalAborts)
+{
+    DeviceBuffer<uint4> backing(9);
+    DeviceBuffer<uint64_t> received(1);
+    DeviceBuffer<EpochResult> result(1);
+    EpochWatchdog watchdog;
+    ASSERT_NE(nullptr, watchdog.deviceFlag());
+    ASSERT_NE(nullptr, watchdog.stream());
+    backing.zero();
+    received.zero();
+    result.zero();
+    ncclDevComm comm{};
+    comm.nRanks = comm.lsaSize = 1;
+    comm.abortFlag = watchdog.deviceFlag();
+    comm.resourceWindow_inlined.lsaFlatBase = reinterpret_cast<char*>(backing.ptr);
+    ncclLLA2AHandle handle{};
+    handle.nSlots = 1;
+    runLlA2AEpoch<<<1, 64, 0, watchdog.stream()>>>(comm, handle, received.ptr, result.ptr, false);
+    ASSERT_EQ(hipSuccess, hipGetLastError());
+    ASSERT_TRUE(watchdog.wait(std::chrono::milliseconds(20)));
+    EXPECT_EQ(3u, result.download().epoch);
 }
 
 }
