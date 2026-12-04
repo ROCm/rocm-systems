@@ -151,6 +151,9 @@ class LineReader {
 
 }  // namespace
 
+// The path of /proc/devices, under ProcPathRoot().
+static std::string ProcDevicesPath() { return std::string(ProcPathRoot()) + "/devices"; }
+
 // Logs the error `err` of a failed open or read of /proc/devices, once for
 // each run of the same error: every call reads the file again, so a lasting
 // error is logged once, and a passing one, such as EMFILE, hides no other.
@@ -169,7 +172,7 @@ static void LogProcDevicesError(int err) {
 // there is no /proc/devices, as where /proc is mounted with subset=pid, or the
 // errno of opening or reading it; an ENOENT from the read gives ENOTSUP too.
 static int ReadGpuCharMajors(GpuCharMajors* majors) {
-  const std::string path = std::string(ProcPathRoot()) + "/devices";
+  const std::string path = ProcDevicesPath();
   const UniqueFile devices = OpenFileAt(AT_FDCWD, path.c_str());
   if (!devices) {
     const int err = errno;
@@ -209,6 +212,79 @@ static int ReadGpuCharMajors(GpuCharMajors* majors) {
   LogProcDevicesError(0);
   *majors = found;
   return found.kfd != 0 ? 0 : ENOENT;
+}
+
+// How long reads are reused by default where the library runs in a PID
+// namespace other than the initial one: a process's GPUs, and the majors of
+// /proc/devices for a lookup of one process. SetLocalReadsReuseMsForTesting()
+// changes it, in milliseconds (a negative value restores it).
+constexpr std::chrono::milliseconds kLocalReadsReuse{500};
+static std::atomic<int64_t> g_local_reads_reuse_ms{kLocalReadsReuse.count()};
+
+void SetLocalReadsReuseMsForTesting(int64_t ms) {
+  g_local_reads_reuse_ms.store(ms < 0 ? kLocalReadsReuse.count() : ms, std::memory_order_relaxed);
+}
+
+static std::chrono::milliseconds LocalReadsReusePeriod() {
+  return std::chrono::milliseconds{g_local_reads_reuse_ms.load(std::memory_order_relaxed)};
+}
+
+// Whether a read made at `read_at` may still be reused at `now`, for `period`.
+static bool IsFresh(std::chrono::steady_clock::time_point read_at,
+                    std::chrono::steady_clock::time_point now, std::chrono::milliseconds period) {
+  return now - read_at < period;
+}
+
+// Whether the caller can open /proc/devices now. A read that used it, for its
+// majors or for a process's GPUs, is reused only then, so that a caller who
+// may not open it, or whose /proc is gone, reads again and gets the error of
+// that read. A file that opens but fails to read shows only when it is read.
+static bool CanOpenProcDevices() {
+  const UniqueFd devices(open(ProcDevicesPath().c_str(), O_RDONLY | O_CLOEXEC));
+  return static_cast<bool>(devices);
+}
+
+// The majors of the last read of /proc/devices that listed kfd, and when it
+// was made. Each listing reads /proc/devices again, and a lookup of one process
+// does once the last read is LocalReadsReusePeriod() old or the file can no
+// longer be opened: a listing of one GPU's processes looks up each process on
+// it up to three times. A read that fails or lists no kfd keeps no majors, so
+// the next call reads again, as amdgpu can load later.
+// SetProcPathRootForTesting() clears them.
+struct GpuCharMajorsCache {
+  std::mutex mtx;
+  GpuCharMajors majors;                           // Guarded by mtx.
+  std::chrono::steady_clock::time_point read_at;  // Guarded by mtx.
+};
+
+// Never destroyed: a thread can still be reading processes while static
+// destructors run at exit.
+static GpuCharMajorsCache& CharMajors() {
+  static auto& cache = *new GpuCharMajorsCache();
+  return cache;
+}
+
+// The reuse period of a listing's read of /proc/devices: none, as each
+// listing reads it again.
+constexpr std::chrono::milliseconds kNoReuse{0};
+
+// Sets `majors` and returns 0, or returns ReadGpuCharMajors()'s error. Reads
+// /proc/devices again unless kfd's major was read less than `reuse` ago and the
+// file can still be opened, so a listing, which passes kNoReuse, always does.
+static int GetGpuCharMajors(std::chrono::milliseconds reuse, GpuCharMajors* majors) {
+  GpuCharMajorsCache& cache = CharMajors();
+  std::lock_guard<std::mutex> lock(cache.mtx);
+  const auto now = std::chrono::steady_clock::now();
+  if (cache.majors.kfd == 0 || !IsFresh(cache.read_at, now, reuse) || !CanOpenProcDevices()) {
+    if (const int err = ReadGpuCharMajors(&cache.majors); err != 0) {
+      // So that no later call uses what an earlier read found.
+      cache.majors = GpuCharMajors{};
+      return err;
+    }
+    cache.read_at = now;
+  }
+  *majors = cache.majors;
+  return 0;
 }
 
 std::optional<MapsLine> ParseMapsLine(std::string_view line) {
@@ -519,13 +595,14 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
   return err;
 }
 
-// ReadLocalGpuUseWithMajors() for a lookup of one process, with the majors read
-// from /proc/devices again, as a reload of amdgpu can give kfd another one. Also
-// returns ReadGpuCharMajors()'s error: ENOENT if KFD is not loaded, or that of
-// reading /proc/devices.
+// ReadLocalGpuUseWithMajors() for a lookup of one process, with
+// GetGpuCharMajors()'s majors, read from /proc/devices again once the last read
+// is LocalReadsReusePeriod() old or the file can no longer be opened, as a reload
+// of amdgpu can give kfd another one. Also returns its error: ENOENT if KFD is
+// not loaded, or that of reading /proc/devices.
 static int ReadLocalGpuUse(uint32_t pid, LocalGpuRead what, LocalGpuUse* use) {
   GpuCharMajors majors;
-  if (const int err = ReadGpuCharMajors(&majors); err != 0) {
+  if (const int err = GetGpuCharMajors(LocalReadsReusePeriod(), &majors); err != 0) {
     return err;
   }
   return ReadLocalGpuUseWithMajors(pid, what, majors, use);
@@ -542,11 +619,11 @@ static int ScanProcForKfdPids(rsmi_process_info_t* procs, uint32_t num_allocated
   *num_found = 0;
 
   // Read for each listing, as a reload of amdgpu can give kfd another major,
-  // and once for all its processes: where /proc/devices lists no kfd, KFD is not
-  // loaded and no process has /dev/kfd open; where it cannot be read, which
-  // device is /dev/kfd is not known.
+  // and once for all its processes, which the lookups that follow reuse: where
+  // /proc/devices lists no kfd, KFD is not loaded and no process has /dev/kfd
+  // open; where it cannot be read, which device is /dev/kfd is not known.
   GpuCharMajors majors;
-  if (const int err = ReadGpuCharMajors(&majors); err != 0) {
+  if (const int err = GetGpuCharMajors(kNoReuse, &majors); err != 0) {
     return err == ENOENT ? 0 : err;
   }
 
@@ -607,25 +684,21 @@ struct LocalGpusEntry {
   std::unordered_set<uint64_t> gpus;
 };
 
-// The GPUs of this PID namespace's processes by PID. Never destroyed, like
+// The GPUs of this PID namespace's processes by PID, and pruned_at, when the
+// reads too old to reuse were last dropped; pruned_at starts at the clock's
+// epoch. Keeping a read first drops those reads if a reuse period has passed
+// since pruned_at, so after the last call the remaining reads stay until exit.
+// SetProcPathRootForTesting() clears both. Never destroyed, like
 // AltContextIndex().
 struct LocalGpusMemo {
-  std::mutex mtx;  // Guards entries. No other lock is taken while it is held.
+  std::mutex mtx;  // Guards the rest. No other lock is taken while it is held.
   std::unordered_map<uint32_t, LocalGpusEntry> entries;
+  std::chrono::steady_clock::time_point pruned_at;
 };
 
 static LocalGpusMemo& LocalGpus() {
   static auto& memo = *new LocalGpusMemo();
   return memo;
-}
-
-// How long a read of a process's GPUs is reused by default, in milliseconds;
-// SetLocalGpusReuseMsForTesting() changes it.
-constexpr int64_t kLocalGpusReuseMs = 500;
-static std::atomic<int64_t> g_local_gpus_reuse_ms{kLocalGpusReuseMs};
-
-void SetLocalGpusReuseMsForTesting(int64_t ms) {
-  g_local_gpus_reuse_ms.store(ms < 0 ? kLocalGpusReuseMs : ms, std::memory_order_relaxed);
 }
 
 // The start time of process `pid` (field 22 of /proc/<pid>/stat, in clock
@@ -675,14 +748,15 @@ static bool MayReadLocalGpuUse(uint32_t pid) {
 //
 // A listing of one GPU's processes asks for each process's GPUs, so a sweep
 // over G GPUs would parse each process's maps G times. A read is therefore
-// reused for half a second (kLocalGpusReuseMs), as KfdAltContextRootDirsForPid()
+// reused for half a second (kLocalReadsReuse), as KfdAltContextRootDirsForPid()
 // reuses its listing: a queue a process creates meanwhile shows up that much
 // later. A process whose start time cannot be read is read every time. A read
-// is only reused for a caller who may make it, unlike a forked child that has
-// dropped root since its parent's read.
+// is only reused for a caller who may open what it opened, the process's fd
+// directory and maps and /proc/devices, unlike a forked child that has
+// dropped root since its parent's read; calls that a seccomp filter set since
+// then refuses are not checked.
 static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus) {
-  const std::chrono::milliseconds reuse_period{
-      g_local_gpus_reuse_ms.load(std::memory_order_relaxed)};
+  const std::chrono::milliseconds reuse_period = LocalReadsReusePeriod();
   const std::optional<uint64_t> start_time = ReadProcessStartTime(pid);
   LocalGpusMemo& memo = LocalGpus();
   if (start_time.has_value()) {
@@ -691,11 +765,11 @@ static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus)
       std::lock_guard<std::mutex> lock(memo.mtx);
       const auto it = memo.entries.find(pid);
       if (it != memo.entries.end() && it->second.start_time == *start_time &&
-          std::chrono::steady_clock::now() - it->second.read_at <= reuse_period) {
+          IsFresh(it->second.read_at, std::chrono::steady_clock::now(), reuse_period)) {
         reused = it->second.gpus;
       }
     }
-    if (reused.has_value() && MayReadLocalGpuUse(pid)) {
+    if (reused.has_value() && MayReadLocalGpuUse(pid) && CanOpenProcDevices()) {
       gpus->insert(reused->begin(), reused->end());
       return 0;
     }
@@ -717,9 +791,14 @@ static int GetLocalProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpus)
   if (start_time.has_value() && use.has_kfd()) {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(memo.mtx);
-    // Drop the reads that are too old to reuse, such as those of exited processes.
-    for (auto it = memo.entries.begin(); it != memo.entries.end();) {
-      it = now - it->second.read_at > reuse_period ? memo.entries.erase(it) : std::next(it);
+    // Drop the reads that are too old to reuse, such as those of exited
+    // processes, at most once per period rather than each time a read is kept.
+    if (!IsFresh(memo.pruned_at, now, reuse_period)) {
+      for (auto it = memo.entries.begin(); it != memo.entries.end();) {
+        it =
+            IsFresh(it->second.read_at, now, reuse_period) ? std::next(it) : memo.entries.erase(it);
+      }
+      memo.pruned_at = now;
     }
     memo.entries[pid] = LocalGpusEntry{*start_time, now, std::move(used)};
   }
@@ -1115,11 +1194,18 @@ void SetKFDProcPathRootForTesting(const char* path) {
 
 void SetProcPathRootForTesting(const char* path) {
   g_proc_path_root_override.store(path);
-  // The namespace and the processes' GPUs were read from the previous /proc.
+  // The namespace, the majors and the processes' GPUs were read from the
+  // previous /proc.
   g_pid_namespace_cache.store(0, std::memory_order_relaxed);
+  {
+    GpuCharMajorsCache& majors = CharMajors();
+    std::lock_guard<std::mutex> majors_lock(majors.mtx);
+    majors.majors = GpuCharMajors{};
+  }
   LocalGpusMemo& memo = LocalGpus();
   std::lock_guard<std::mutex> lock(memo.mtx);
   memo.entries.clear();
+  memo.pruned_at = {};
 }
 
 // Rebuilds the index from the root `names` listed at `listed_at`, unless it

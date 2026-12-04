@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cinttypes>
@@ -357,14 +358,20 @@ constexpr uint32_t kUnknownQueue = 4304;  // a queue on a GPU that is not here
 constexpr uint32_t kKfdOnly = 4305;       // /dev/kfd and nothing else
 constexpr uint32_t kNoKfd = 4306;         // the GPU's render node, but not /dev/kfd
 
-// Reuses a process's GPUs, once read, for `ms` milliseconds while in scope.
-class ScopedLocalGpusReuseMs {
- public:
-  explicit ScopedLocalGpusReuseMs(int64_t ms) { amd::smi::SetLocalGpusReuseMsForTesting(ms); }
-  ~ScopedLocalGpusReuseMs() { amd::smi::SetLocalGpusReuseMsForTesting(-1); }
+// A reuse period long enough that no check of a test depends on timing.
+constexpr int64_t kAMinuteMs = 60000;
+// The kfd major once amdgpu is loaded again: no file a process holds has it.
+constexpr uint32_t kReloadedKfdMajor = 511;
 
-  ScopedLocalGpusReuseMs(const ScopedLocalGpusReuseMs&) = delete;
-  ScopedLocalGpusReuseMs& operator=(const ScopedLocalGpusReuseMs&) = delete;
+// Reuses a process's GPUs and the majors of /proc/devices, once read, for `ms`
+// milliseconds while in scope.
+class ScopedLocalReadsReuseMs {
+ public:
+  explicit ScopedLocalReadsReuseMs(int64_t ms) { amd::smi::SetLocalReadsReuseMsForTesting(ms); }
+  ~ScopedLocalReadsReuseMs() { amd::smi::SetLocalReadsReuseMsForTesting(-1); }
+
+  ScopedLocalReadsReuseMs(const ScopedLocalReadsReuseMs&) = delete;
+  ScopedLocalReadsReuseMs& operator=(const ScopedLocalReadsReuseMs&) = delete;
 };
 
 // Longer than the half second for which the library reuses a read by default.
@@ -490,7 +497,7 @@ TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
   {
     // Reads are reused for a minute here, so that no runner is too slow to
     // see a read reused.
-    ScopedLocalGpusReuseMs reuse_period(60000);
+    ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
     ASSERT_EQ(gpus_of(kPid), this_gpu);
     ASSERT_EQ(gpus_of(kNoStartTime), this_gpu);
 
@@ -536,7 +543,7 @@ TEST(GpuUnit, PidNamespaceProcessGpusOfAProcessWithoutDevKfdAreReadAgain) {
   ns.WriteStartTime(kPid, 1000);
   // Reads are reused for a minute here, so that only the process's lack of
   // /dev/kfd can make the second call read it again.
-  ScopedLocalGpusReuseMs reuse_period(60000);
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
   uint32_t count = 0;
   ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &count), AMDSMI_STATUS_SUCCESS);
   ASSERT_EQ(count, 0U);
@@ -553,6 +560,8 @@ TEST(GpuUnit, PidNamespaceListsFindTheGpuProcessesOnceKfdIsLoaded) {
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
+  // However long reads are reused, one that lists no kfd is not.
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
   // Until amdgpu loads, /proc/devices has no kfd, so no process uses a GPU.
   ns.WriteDevices(false);
   uint32_t num_items = 0;
@@ -578,12 +587,13 @@ TEST(GpuUnit, PidNamespaceListsReadTheKfdMajorAgainForEachListing) {
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
+  // However long reads are reused, each listing reads /proc/devices again.
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
   uint32_t num_items = 0;
   ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(num_items, 5U);
   // amdgpu reloads and registers /dev/kfd under a major that no file the
   // processes hold has, so the next listing finds none of them.
-  constexpr uint32_t kReloadedKfdMajor = 511;
   ASSERT_NE(files->kfd.major, kReloadedKfdMajor);
   ASSERT_NE(files->render_node.major, kReloadedKfdMajor);
   ASSERT_NE(files->other_render_node.major, kReloadedKfdMajor);
@@ -597,27 +607,261 @@ TEST(GpuUnit, PidNamespaceListsReadTheKfdMajorAgainForEachListing) {
   EXPECT_EQ(gpu_count, 0U);
 }
 
-TEST(GpuUnit, PidNamespaceLookupsReadTheKfdMajorAgainEachTime) {
+TEST(GpuUnit, PidNamespaceLookupsReadTheKfdMajorAgainOnceTheReuseEnds) {
   const auto files = FindGpuFiles();
   if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
-  // Each lookup reads the process again, rather than reuse a read of it.
-  ScopedLocalGpusReuseMs reuse_period(0);
+  // A read is reused for a millisecond.
+  ScopedLocalReadsReuseMs reuse_period(1);
   uint32_t gpu_count = 0;
   ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(gpu_count, 1U);
   // amdgpu reloads under another kfd major, and no listing reads /proc/devices
-  // again. The next lookup of the same process reads it again, so it finds that
-  // the process, which has a queue on the GPU, holds no /dev/kfd.
-  constexpr uint32_t kReloadedKfdMajor = 511;
+  // again. A lookup of the same process once that read is older than that
+  // reads it again, so it finds that the process, which has a queue on the GPU,
+  // holds no /dev/kfd.
   ASSERT_NE(files->kfd.major, kReloadedKfdMajor);
   ns.WriteDevicesWithKfdMajor(kReloadedKfdMajor);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
   ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(gpu_count, 0U);
+}
+
+TEST(GpuUnit, PidNamespaceLookupsReuseTheKfdMajorForAWhile) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  // Reads are reused for a minute, so that no check depends on timing.
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
+  ASSERT_NE(files->kfd.major, kReloadedKfdMajor);
+  // A namespace whose kfd has another major leaves its read behind, which the
+  // lookups of a new /proc do not reuse.
+  {
+    MockPidNamespace old_ns(*files);
+    AddProcesses(&old_ns);
+    old_ns.WriteDevicesWithKfdMajor(kReloadedKfdMajor);
+    uint32_t gpu_count = 0;
+    ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(gpu_count, 0U);
+  }
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+  // amdgpu reloads under another kfd major. The lookup of a process not read
+  // before uses the majors that the first lookup read, so it finds the process
+  // on its GPU.
+  ns.WriteDevicesWithKfdMajor(kReloadedKfdMajor);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueOnly, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+  // A listing reads /proc/devices again and finds no process, and the lookup
+  // of another process not read before uses that read: kNodeOnly holds
+  // /dev/kfd and the GPU's render node, so only the new major leaves it no GPU.
+  uint32_t num_items = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 0U);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kNodeOnly, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 0U);
+}
+
+TEST(GpuUnit, PidNamespaceLookupsReadAgainUntilAReadListsKfd) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+  // amdgpu unloads: a listing reads /proc/devices, finds no kfd, and keeps no
+  // majors, and neither does the lookup after it.
+  ns.WriteDevices(false);
+  uint32_t num_items = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_items, 0U);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 0U);
+  // amdgpu loads again: within the minute, the next lookup reads /proc/devices
+  // again, as no read since the first has listed kfd.
+  ns.WriteDevices(true);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+}
+
+TEST(GpuUnit, PidNamespaceLookupsDropTheKfdMajorAfterAFailedRead) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+  // /proc/devices still opens but can no longer be read. A listing fails to
+  // read it, and the lookup after it reads it again and fails too, rather than
+  // reuse the majors of the first read.
+  ns.BreakDevices();
+  uint32_t num_items = 0;
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_FILE_ERROR);
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueOnly, nullptr, &gpu_count),
+            AMDSMI_STATUS_FILE_ERROR);
+}
+
+TEST(GpuUnit, PidNamespaceLookupsReuseTheKfdMajorOnlyWhileProcDevicesOpens) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+  // /proc/devices goes, as where /proc is unmounted: the next lookup fails as a
+  // read of it would, rather than reuse the majors.
+  ns.RemoveDevices();
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueOnly, nullptr, &gpu_count),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  // It comes back and is read again. amdgpu then reloads under another kfd
+  // major: a caller who may read /proc/devices reuses the last read, so it
+  // still finds kNodeOnly's GPU, where a read would find none. One who may not
+  // gets NO_PERM, rather than the majors read for another. Root, whose
+  // CAP_DAC_OVERRIDE ignores the modes, reads as user nobody.
+  ns.WriteDevices(true);
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueOnly, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+  ASSERT_NE(files->kfd.major, kReloadedKfdMajor);
+  ns.WriteDevicesWithKfdMajor(kReloadedKfdMajor);
+  auto look_up = [](amdsmi_status_t expected) {
+    return [expected] {
+      uint32_t count = 0;
+      EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kNodeOnly, nullptr, &count), expected);
+      if (expected == AMDSMI_STATUS_SUCCESS) {
+        EXPECT_EQ(count, 1U);
+      }
+      return AMDSMI_STATUS_SUCCESS;
+    };
+  };
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(look_up(AMDSMI_STATUS_SUCCESS)),
+            AMDSMI_STATUS_SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(ns.DenyDevices());
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(look_up(AMDSMI_STATUS_NO_PERM)),
+            AMDSMI_STATUS_SUCCESS);
+}
+
+TEST(GpuUnit, PidNamespaceProcessGpusAreReusedOnlyWhileProcDevicesOpens) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  // kQueueAndNode's GPUs, once read, are reused for a minute.
+  ns.WriteStartTime(kQueueAndNode, 1000);
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
+  uint32_t gpu_count = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &gpu_count),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(gpu_count, 1U);
+  // A caller who may read the process and /proc/devices reuses that read: its
+  // maps, broken since, would fail a read with FILE_ERROR. One who may not
+  // open /proc/devices, which the read used, gets NO_PERM, as a read would
+  // give, rather than the GPUs read for another. Root, whose CAP_DAC_OVERRIDE
+  // ignores the modes, reads as user nobody.
+  ns.BreakMaps(kQueueAndNode);
+  auto look_up = [](amdsmi_status_t expected) {
+    return [expected] {
+      uint32_t count = 0;
+      EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kQueueAndNode, nullptr, &count), expected);
+      if (expected == AMDSMI_STATUS_SUCCESS) {
+        EXPECT_EQ(count, 1U);
+      }
+      return AMDSMI_STATUS_SUCCESS;
+    };
+  };
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(look_up(AMDSMI_STATUS_SUCCESS)),
+            AMDSMI_STATUS_SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(ns.DenyDevices());
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(look_up(AMDSMI_STATUS_NO_PERM)),
+            AMDSMI_STATUS_SUCCESS);
+}
+
+TEST(GpuUnit, PidNamespaceCallsOnTwoThreadsShareTheirReads) {
+  const auto files = FindGpuFiles();
+  if (!files) GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  AddProcesses(&ns);
+  // Without the locks on the majors of /proc/devices and on the reused GPUs of
+  // processes, this test can still pass: a TSAN build reports the races
+  // (-fsanitize=thread in the compiler and linker flags, run under setarch
+  // $(uname -m) -R). Both threads look up kQueueAndNode, whose GPUs are reused
+  // once read; one also lists, and the other looks up kNodeOnly, which has no
+  // start time, so each lookup of kNodeOnly uses the majors. With no reuse,
+  // every call reads the majors again and keeps them, and each lookup of
+  // kQueueAndNode keeps its GPUs, so the threads replace the majors and the
+  // GPUs at the same time; with a reuse of a millisecond, a lookup can also
+  // reuse what the other thread kept, as that thread replaces it; with a reuse
+  // of a minute, lookups reuse the majors and the GPUs while the listings
+  // replace the majors. No check below depends on whether a call reused a read.
+  ns.WriteStartTime(kQueueAndNode, 1000);
+  constexpr int kCallsPerThread = 50;
+  for (const int64_t reuse_ms : {int64_t{0}, int64_t{1}, kAMinuteMs}) {
+    ScopedLocalReadsReuseMs reuse_period(reuse_ms);
+    std::atomic<bool> is_started{false};
+    std::atomic<int> failures{0};
+    auto gpus_of = [&](uint32_t pid) {
+      uint32_t gpu_count = 0;
+      if (amdsmi_get_gpu_compute_process_gpus(pid, nullptr, &gpu_count) != AMDSMI_STATUS_SUCCESS ||
+          gpu_count != 1) {
+        ++failures;
+      }
+    };
+    auto list = [&] {
+      while (!is_started.load()) {
+        std::this_thread::yield();
+      }
+      for (int i = 0; i < kCallsPerThread; ++i) {
+        uint32_t num_items = 0;
+        if (amdsmi_get_gpu_compute_process_info(nullptr, &num_items) != AMDSMI_STATUS_SUCCESS ||
+            num_items != 5) {
+          ++failures;
+        }
+        gpus_of(kQueueAndNode);
+      }
+    };
+    auto look_up = [&] {
+      while (!is_started.load()) {
+        std::this_thread::yield();
+      }
+      for (int i = 0; i < kCallsPerThread; ++i) {
+        gpus_of(kQueueAndNode);
+        gpus_of(kNodeOnly);
+      }
+    };
+    std::thread lister(list);
+    std::thread looker(look_up);
+    is_started = true;
+    lister.join();
+    looker.join();
+    EXPECT_EQ(failures.load(), 0) << "with a reuse of " << reuse_ms << " ms";
+  }
 }
 
 TEST(GpuUnit, PidNamespaceLookupsFailLikeTheListingOnceProcDevicesIsGone) {
@@ -626,6 +870,9 @@ TEST(GpuUnit, PidNamespaceLookupsFailLikeTheListingOnceProcDevicesIsGone) {
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
+  // However long reads are reused, a lookup does not reuse one once the file
+  // is gone.
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
   uint32_t num_items = 0;
   ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(num_items, 5U);
@@ -705,8 +952,9 @@ TEST(GpuUnit, PidNamespaceCallsFailWhereTheCallerMayNotReadProcDevices) {
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
-  // No lookup reuses a read made while the caller could read /proc/devices.
-  ScopedLocalGpusReuseMs reuse_period(0);
+  // Each call reads /proc/devices, so that this test does not rest on the
+  // check a reuse makes first, which the tests of the reuse cover.
+  ScopedLocalReadsReuseMs reuse_period(0);
   // While the caller may read it, the calls find the processes.
   auto count_processes = [&] {
     uint32_t num_items = 0;
@@ -987,7 +1235,7 @@ TEST(GpuUnit, PidNamespaceProcessGpusReadForOneCallerAreNotReusedForOneWhoMayNot
   constexpr uint32_t kDirectoryDenied = 4318;
   // Reads are reused for a minute here, so that every call below would reuse
   // the first reads if it were allowed to.
-  ScopedLocalGpusReuseMs reuse_period(60000);
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
   for (const uint32_t pid : {kLinksDenied, kDirectoryDenied}) {
     ns.AddProcess(pid, true, Node::kNone, kKfdGpuId);
     ns.WriteStartTime(pid, 1000);
@@ -1400,7 +1648,9 @@ TEST(GpuUnit, PidNamespaceCallsFailWhereReadingProcDevicesGivesEnoent) {
   // The lists and a lookup report NOT_SUPPORTED, as for no /proc/devices,
   // rather than find no process or no GPU, as if KFD were not loaded. Every
   // read() of the child fails: a lookup's read of the process's stat then only
-  // leaves its start time unknown, so the error is that of /proc/devices.
+  // leaves its start time unknown, so the error is that of /proc/devices. With
+  // no reuse, the lookup reads /proc/devices itself, whatever the listings left.
+  ScopedLocalReadsReuseMs reuse_period(0);
   auto read_processes = [&] {
     uint32_t listed = 0;
     EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &listed), AMDSMI_STATUS_NOT_SUPPORTED);
@@ -1431,10 +1681,11 @@ TEST(GpuUnit, PidNamespaceCallsCloseTheFilesTheyOpen) {
   ScopedAmdsmiInit smi_init;
   MockPidNamespace ns(*files);
   AddProcesses(&ns);
-  // A listing reads every process. kQueueAndNode's GPUs are read once and then
-  // reused, for a minute here, kNodeOnly's, which has no start time, are read
-  // each time, and kBrokenMaps's read fails.
-  ScopedLocalGpusReuseMs reuse_period(60000);
+  // A listing finds the six processes that hold /dev/kfd: five of
+  // AddProcesses()'s and kBrokenMaps. Lookups read kQueueAndNode's GPUs once and
+  // then reuse them, for a minute here, read kNodeOnly's, which has no start
+  // time, each time, and fail to read kBrokenMaps's maps.
+  ScopedLocalReadsReuseMs reuse_period(kAMinuteMs);
   ns.WriteStartTime(kQueueAndNode, 1000);
   constexpr uint32_t kBrokenMaps = 4321;
   ns.AddProcess(kBrokenMaps, true, Node::kNone, kKfdGpuId);
