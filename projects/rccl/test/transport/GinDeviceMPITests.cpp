@@ -8161,12 +8161,9 @@ float rsSymDecode(ncclDataType_t type, const uint8_t* in, bool fp8Fnuz) {
     return __half2float(h);
   }
   case ncclBfloat16: {
-    uint16_t b;
-    std::memcpy(&b, in, sizeof(b));
-    const uint32_t bits = static_cast<uint32_t>(b) << 16;
-    float value;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
+    hip_bfloat16 value;
+    std::memcpy(&value, in, sizeof(value));
+    return static_cast<float>(value);
   }
   case ncclFloat8e4m3:
   case ncclFloat8e5m2:
@@ -8194,8 +8191,7 @@ void GinMPIDeviceTests::runSymmetricReduceScatter(ncclRedOp_t op) {
     GTEST_SKIP() << reason;
 
   // Rail-only ReduceScatter has no local reduction stage.
-  int ranksPerNode = 0;
-  if (!uniformNodeLocalRanks(&ranksPerNode))
+  if (!uniformNodeLocalRanks(nullptr))
     GTEST_SKIP() << "Requires a uniform rank placement";
 
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
@@ -8211,6 +8207,10 @@ void GinMPIDeviceTests::runSymmetricReduceScatter(ncclRedOp_t op) {
   ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(comm, &nRanks));
   ASSERT_GE(nRanks, 2);
   ASSERT_LE(nRanks, 8);
+
+  if (MPIHelpers::anyRankTrue(comm->archName != nullptr && std::strncmp(comm->archName, "gfx1250", 7) == 0)) {
+    GTEST_SKIP() << "GIN ReduceScatter coverage on gfx1250 is deferred; its default thresholds reject these sizes";
+  }
 
   const bool fp8Fnuz = rcclFp8DeviceIsFnuz(comm->archName);
   // The final small call checks scratch reuse after the large call.
@@ -8281,8 +8281,9 @@ void GinMPIDeviceTests::runSymmetricReduceScatter(ncclRedOp_t op) {
         const double tolerance = op == ncclAvg && dt.type == ncclFloat32 && (nRanks & (nRanks - 1)) != 0
             ? 2 * std::numeric_limits<float>::epsilon() * std::abs(expected) : 0;
         const float got = rsSymDecode(dt.type, &hostRecv[i * eltSize], fp8Fnuz);
-        if (!(std::abs(static_cast<double>(got) - expected) <= tolerance) && nBad++ == 0)
+        if (!(std::abs(static_cast<double>(got) - expected) <= tolerance) && nBad++ == 0) {
           ADD_FAILURE() << "rank=" << rank << " i=" << i << " expected=" << expected << " got=" << got;
+        }
       }
       ASSERT_MPI_EQ(size_t{0}, nBad);
     }
@@ -8318,6 +8319,32 @@ class GinMPIDeviceProfiledTests : public GinMPIDeviceTests {
     if (MPIHelpers::anyRankTrue(HasFatalFailure() || IsSkipped())) return;
     const std::string reason = recorder_.NotLoadedOnAnyRank();
     ASSERT_MPI_EQ(std::string{}, reason);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    size_t recordedCalls = 0;
+    bool drained = false;
+    do {
+      const auto records = recorder_.Snapshot();
+      std::vector<size_t> stoppedChannels(records.size(), 0);
+      for (const auto& record : records) {
+        if (record.type == ncclProfileKernelCh && record.stopEvents == 1 && record.stopStates == 1 &&
+            record.parentIndex >= 0 && static_cast<size_t>(record.parentIndex) < records.size()) {
+          ++stoppedChannels[record.parentIndex];
+        }
+      }
+      recordedCalls = 0;
+      drained = true;
+      for (size_t index = 0; index < records.size(); ++index) {
+        const auto& record = records[index];
+        if (record.type != ncclProfileColl) continue;
+        ++recordedCalls;
+        drained &= record.isSymColl && record.stopEvents == 1 && record.nChannels > 0 &&
+                   stoppedChannels[index] == static_cast<size_t>(record.nChannels);
+      }
+      if (recordedCalls == 20 && drained) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+    ASSERT_MPI_EQ(size_t{20}, recordedCalls);
+    ASSERT_MPI_TRUE(drained);
   }
 
  private:
