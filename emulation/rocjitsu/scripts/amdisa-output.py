@@ -50,7 +50,16 @@ def modified_files(source):
     names = set()
     for options in ([], ['--cached']):
         paths = subprocess.check_output(
-            ['git', 'diff', *options, '--relative', '--name-only', '-z', '--', *OUTPUT_DIRS],
+            [
+                'git',
+                'diff',
+                *options,
+                '--relative',
+                '--name-only',
+                '-z',
+                '--',
+                *OUTPUT_DIRS,
+            ],
             cwd=source,
         )
         names.update(os.fsdecode(path) for path in paths.split(b'\0') if path)
@@ -89,7 +98,9 @@ def main():
             if current.get(name) == after.get(name):
                 continue
             if current.get(name) != before.get(name):
-                raise SystemExit(f'{args.source / name} changed during ISA regeneration')
+                raise SystemExit(
+                    f'{args.source / name} changed during ISA regeneration'
+                )
             changes.append(name)
 
         for name in changes:

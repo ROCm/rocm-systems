@@ -67,7 +67,15 @@ def test_format_locally_modified_output(tmp_path, indexed):
     git('init', '-q')
     (source / name).write_text('formatted')
     git('add', 'source')
-    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'base')
+    git(
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.org',
+        'commit',
+        '-qm',
+        'base',
+    )
     (source / name).write_text('raw')
     if indexed:
         git('add', 'source')
