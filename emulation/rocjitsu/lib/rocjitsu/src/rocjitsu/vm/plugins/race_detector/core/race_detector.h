@@ -137,6 +137,10 @@ public:
   uint16_t barrierIndex(const InstructionSnapshot &barrier) {
     return events_.barrierIndex(barrier);
   }
+  /// Fill the empty barrier table (see EventRegistry::prefillBarriersForTest()).
+  void prefillBarriersForTest(std::span<const InstructionSnapshot> barriers) {
+    events_.prefillBarriersForTest(barriers);
+  }
   /// Record that an event's LDS access was in flight when its wave signalled
   /// the barrier `barrier`, an index from barrierIndex(), in the wave's
   /// barrier epoch `epoch`.

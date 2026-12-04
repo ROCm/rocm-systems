@@ -5233,20 +5233,51 @@ TEST(RaceDetector, BarrierInFlight_ARaceWithATensorArrivalNamesTheBarrier) {
   EXPECT_EQ(crossedBarrierPc(b), std::optional<uint64_t>{kBarrierPc});
 }
 
-// The registry refers to a bounded number of distinct barrier instructions.
-// A signal from one more records nothing, and the earlier ones stay.
-TEST(RaceDetector, BarrierInFlight_ABarrierBeyondTheRegistrysBoundRecordsNothing) {
-  RaceDetector detector(2, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
-  ASSERT_EQ(EventRegistry::kMaxBarriers, 65535u);
-  // The indices are 1-based; 0 is "none".
-  for (size_t index = 1; index <= EventRegistry::kMaxBarriers; ++index) {
-    ASSERT_EQ(detector.barrierIndex(testInstruction(0x100000 + 4 * index)), index);
+// The registry refers to a bounded number of distinct barrier instructions,
+// by a 16-bit index in which 0 is "none". The fixture fills all but the last
+// slot directly, so each test's lookups are the only searches of the table.
+class BarrierTableTest : public ::testing::Test {
+protected:
+  /// The PC of the barrier in slot `index`, counted from 1.
+  static constexpr uint64_t barrierPc(size_t index) { return 0x100000 + 4 * index; }
+
+  void SetUp() override {
+    ASSERT_EQ(EventRegistry::kMaxBarriers, 65535u);
+    std::vector<rocjitsu::InstructionSnapshot> barriers;
+    barriers.reserve(EventRegistry::kMaxBarriers - 1);
+    for (size_t index = 1; index < EventRegistry::kMaxBarriers; ++index) {
+      barriers.push_back(testInstruction(barrierPc(index)));
+    }
+    detector.prefillBarriersForTest(barriers);
   }
-  EXPECT_EQ(detector.barrierIndex(testInstruction(0x100000)), 0u);
-  EXPECT_EQ(detector.barrierIndex(testInstruction(0x100000 + 4)), 1u);
-  EXPECT_EQ(detector.barrierIndex(testInstruction(0x100000 + 4 * EventRegistry::kMaxBarriers)),
-            EventRegistry::kMaxBarriers);
-  // Index 0 records nothing on an event.
+
+  RaceDetector detector{2, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536};
+};
+
+// The last slot takes the highest index a 16-bit field holds, and the barriers
+// already in the table keep theirs.
+TEST_F(BarrierTableTest, TheLastSlotTakesTheHighestIndex) {
+  EXPECT_EQ(detector.barrierIndex(testInstruction(barrierPc(EventRegistry::kMaxBarriers))), 65535u);
+  EXPECT_EQ(detector.barrierIndex(testInstruction(barrierPc(1))), 1u);
+  EXPECT_EQ(detector.barrierIndex(testInstruction(barrierPc(65534))), 65534u);
+  EXPECT_EQ(detector.barrierIndex(testInstruction(barrierPc(EventRegistry::kMaxBarriers))), 65535u);
+}
+
+// A barrier beyond the bound gets no index, and the earlier ones stay.
+TEST_F(BarrierTableTest, ABarrierBeyondTheBoundGetsNoIndex) {
+  ASSERT_EQ(detector.barrierIndex(testInstruction(barrierPc(EventRegistry::kMaxBarriers))), 65535u);
+  EXPECT_EQ(detector.barrierIndex(testInstruction(barrierPc(0))), 0u);
+  EXPECT_EQ(detector.barrierIndex(testInstruction(barrierPc(65536))), 0u);
+  EXPECT_EQ(detector.barrierIndex(testInstruction(barrierPc(1))), 1u);
+  EXPECT_EQ(detector.barrierIndex(testInstruction(barrierPc(EventRegistry::kMaxBarriers))), 65535u);
+}
+
+// Index 0 records nothing on an event, and the highest index names the last
+// barrier.
+TEST_F(BarrierTableTest, AnEventRefersToABarrierByItsIndex) {
+  const uint16_t last =
+      detector.barrierIndex(testInstruction(barrierPc(EventRegistry::kMaxBarriers)));
+  ASSERT_EQ(last, 65535u);
   const EventId event = detector.allocateEventId(
       WaveId{0}, testInstruction(0x100), MemoryEventType::VGPR_TO_LDS, /*registers=*/{2},
       /*execMask=*/1, /*byteMask=*/0xf, /*ldsIntervals=*/{},
@@ -5255,9 +5286,10 @@ TEST(RaceDetector, BarrierInFlight_ABarrierBeyondTheRegistrysBoundRecordsNothing
   constexpr uint32_t kEveryEpoch = std::numeric_limits<uint32_t>::max();
   detector.markBarrierCrossedInFlight(event, 0, /*epoch=*/1);
   EXPECT_EQ(detector.events().barrierCrossedInFlight(event, kEveryEpoch), nullptr);
-  detector.markBarrierCrossedInFlight(event, 1, /*epoch=*/1);
-  ASSERT_NE(detector.events().barrierCrossedInFlight(event, kEveryEpoch), nullptr);
-  EXPECT_EQ(detector.events().barrierCrossedInFlight(event, kEveryEpoch)->pc(), 0x100004u);
+  detector.markBarrierCrossedInFlight(event, last, /*epoch=*/1);
+  ASSERT_TRUE(detector.events().barrierCrossedInFlight(event, kEveryEpoch) != nullptr);
+  EXPECT_EQ(detector.events().barrierCrossedInFlight(event, kEveryEpoch)->pc(),
+            barrierPc(EventRegistry::kMaxBarriers));
 }
 
 // The write crossed one barrier in flight, its wave then waited for it, and
