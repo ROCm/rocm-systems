@@ -19,11 +19,12 @@ _PACKAGE_DIR = Path(__file__).resolve().parents[4] / "py-interface"
 def _load_package():
     """The in-tree py-interface, which carries the local changes, or else the
     installed amdsmi package, as in the installed test tree CI runs, which has no
-    py-interface; None when neither imports."""
+    py-interface; None when neither imports, or when the wrapper cannot load
+    libamd_smi (OSError)."""
     if not _PACKAGE_DIR.is_dir():
         try:
             from amdsmi import amdsmi_interface, amdsmi_wrapper
-        except ImportError:
+        except (ImportError, OSError):
             return None
         return types.SimpleNamespace(
             amdsmi_interface=amdsmi_interface, amdsmi_wrapper=amdsmi_wrapper
@@ -31,8 +32,12 @@ def _load_package():
     package = types.ModuleType("amdsmi_compute_process_info_under_test")
     package.__path__ = [str(_PACKAGE_DIR)]
     sys.modules[package.__name__] = package
-    package.amdsmi_wrapper = importlib.import_module(f"{package.__name__}.amdsmi_wrapper")
-    package.amdsmi_interface = importlib.import_module(f"{package.__name__}.amdsmi_interface")
+    try:
+        package.amdsmi_wrapper = importlib.import_module(f"{package.__name__}.amdsmi_wrapper")
+        package.amdsmi_interface = importlib.import_module(f"{package.__name__}.amdsmi_interface")
+    except (ImportError, OSError):
+        del sys.modules[package.__name__]
+        return None
     return package
 
 

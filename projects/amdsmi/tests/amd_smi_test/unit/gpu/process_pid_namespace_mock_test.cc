@@ -396,12 +396,18 @@ TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
   // GPUs read a moment ago; the one without is read again.
   ns.MoveQueue(kPid, kOtherKfdGpuId);
   ns.MoveQueue(kNoStartTime, kOtherKfdGpuId);
-  EXPECT_EQ(gpus_of(kPid), this_gpu) << "read again "
-                                     << std::chrono::duration_cast<std::chrono::milliseconds>(
-                                            std::chrono::steady_clock::now() - first_read)
-                                            .count()
-                                     << " ms after the first read";
+  const std::vector<uint32_t> reread = gpus_of(kPid);
+  const auto reread_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - first_read)
+                             .count();
   EXPECT_EQ(gpus_of(kNoStartTime), other_gpu);
+  // A read is reused for half a second; a runner that took most of that to
+  // get here cannot tell reuse from a new read.
+  if (reread_ms > 400) {
+    GTEST_SKIP() << "The process was read again " << reread_ms
+                 << " ms after the first read, too late to see the read reused";
+  }
+  EXPECT_EQ(reread, this_gpu);
 
   // A process of a later start time, which reuses the PID, is read again.
   ns.WriteStartTime(kPid, 2000);

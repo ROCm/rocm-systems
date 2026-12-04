@@ -1065,13 +1065,15 @@ TEST(GpuUnit, ProcessListsOfTwoGpusReadAtOnceHoldEachGpusOwnUsage) {
   WaitOutProcessListCache();
   g_listings = 0;
 
-  // Each thread lists its GPU for a while: the cache period is 1 ms by
-  // default, so most of its calls read the processes anew, at the same time as
-  // the other thread does for the other GPU.
+  // Each thread lists its GPU until the processes have been read anew many
+  // times, at the same time as the other thread does for the other GPU: the
+  // cache period is 1 ms by default, so most calls read them anew. A slow
+  // runner, or a longer AMDSMI_PROCESS_INFO_CACHE_MS, only takes longer.
+  constexpr int kListings = 20;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   std::atomic<int> wrong_lists{0};
-  auto list_gpu = [&wrong_lists](amdsmi_processor_handle handle, uint64_t vram) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
-    while (std::chrono::steady_clock::now() < end) {
+  auto list_gpu = [&wrong_lists, deadline](amdsmi_processor_handle handle, uint64_t vram) {
+    while (g_listings.load() < kListings && std::chrono::steady_clock::now() < deadline) {
       uint32_t num_processes = 4;
       amdsmi_proc_info_t list[4] = {};
       if (amdsmi_get_gpu_process_list(handle, &num_processes, list) != AMDSMI_STATUS_SUCCESS ||
@@ -1085,8 +1087,7 @@ TEST(GpuUnit, ProcessListsOfTwoGpusReadAtOnceHoldEachGpusOwnUsage) {
   first_thread.join();
   second_thread.join();
   EXPECT_EQ(wrong_lists.load(), 0);
-  // The processes were read anew many times, not served from a cache.
-  EXPECT_GE(g_listings.load(), 20);
+  EXPECT_GE(g_listings.load(), kListings);
 }
 
 // Fails every listing: the first with EIO, the others because the caller may

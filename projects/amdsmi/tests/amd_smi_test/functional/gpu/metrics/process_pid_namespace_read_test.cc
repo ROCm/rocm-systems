@@ -499,7 +499,7 @@ void TestProcessPidNamespaceRead::Run(void) {
   // start such a caller. The library starts no thread, so the child may call it
   // after fork().
   if (geteuid() == 0) {
-    CheckCallerWithoutAccess(helper, parent, &left_out);
+    ASSERT_NO_FATAL_FAILURE(CheckCallerWithoutAccess(helper, parent, &left_out));
   } else {
     left_out.push_back("the checks of a caller without access to the helper, which need root");
   }
