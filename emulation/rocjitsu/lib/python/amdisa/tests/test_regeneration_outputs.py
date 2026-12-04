@@ -24,6 +24,7 @@ def test_publish_formatted_outputs_and_remove_obsolete_shards(tmp_path):
     changed.write_text('old')
     stale = source / ISA / 'old_shard.cpp'
     stale.touch()
+    subprocess.run(['git', 'init', '-q', source], check=True)
 
     def run(action):
         return subprocess.check_output([sys.executable, HELPER, action, source, stage])
@@ -51,3 +52,41 @@ def test_publish_formatted_outputs_and_remove_obsolete_shards(tmp_path):
     assert changed.read_text() == 'new'
     assert (source / ISA / added.name).read_text() == 'shard'
     assert not stale.exists()
+
+
+@pytest.mark.parametrize('indexed', [False, True])
+def test_format_locally_modified_output(tmp_path, indexed):
+    source, stage = tmp_path / 'source', tmp_path / 'stage'
+    for directory in (ISA, DBT):
+        (source / directory).mkdir(parents=True)
+    name = ISA / 'decoder.cpp'
+
+    def git(*args):
+        subprocess.run(['git', *args], cwd=tmp_path, check=True)
+
+    git('init', '-q')
+    (source / name).write_text('formatted')
+    git('add', 'source')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'base')
+    (source / name).write_text('raw')
+    if indexed:
+        git('add', 'source')
+    subprocess.check_call([sys.executable, HELPER, 'stage', source, stage])
+    files = subprocess.check_output([sys.executable, HELPER, 'format', source, stage])
+    assert files == os.fsencode(stage / name) + b'\0'
+
+
+def test_concurrent_disjoint_publications(tmp_path):
+    source = tmp_path / 'source'
+    stages = [tmp_path / 'first', tmp_path / 'second']
+    for directory in (ISA, DBT):
+        (source / directory).mkdir(parents=True)
+    for stage in stages:
+        subprocess.check_call([sys.executable, HELPER, 'stage', source, stage])
+        (stage / ISA / stage.name).touch()
+    publishers = [
+        subprocess.Popen([sys.executable, HELPER, 'publish', source, stage])
+        for stage in stages
+    ]
+    assert sorted(p.wait(timeout=10) for p in publishers) == [0, 1]
+    assert len(list((source / ISA).iterdir())) == 1
