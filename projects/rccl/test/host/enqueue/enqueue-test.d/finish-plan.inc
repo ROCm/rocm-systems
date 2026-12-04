@@ -481,3 +481,14 @@ TEST_F(EnqueueMicrotest, FinishPlan_KernelArgsSize_IsSixteenNotEightAligned_Isol
       << "no input produced a size where 16- and 8-alignment differ, so this "
          "test cannot tell them apart -- widen the sweep";
 }
+
+TEST_F(EnqueueMicrotest, DevWorkBatchProfiler_UnprofiledFirstProfiledSecond_RequiresFinalSync) {
+  ncclDevWorkP2p works[2]{};
+  works[1].profilerEnabled = 1;
+
+  EXPECT_TRUE(ncclDevWorkBatchHasProfiler(ncclDevWorkTypeP2p, reinterpret_cast<const char*>(works),
+                                          sizeof(works[0]), 2));
+  works[1].profilerEnabled = 0;
+  EXPECT_FALSE(ncclDevWorkBatchHasProfiler(ncclDevWorkTypeP2p, reinterpret_cast<const char*>(works),
+                                           sizeof(works[0]), 2));
+}

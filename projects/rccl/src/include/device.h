@@ -613,6 +613,19 @@ enum ncclDevWorkType : uint8_t {
   ncclDevWorkTypeBcast, // for batched broadcast
 };
 
+inline __host__ __device__ bool ncclDevWorkProfilerEnabled(enum ncclDevWorkType type, const void* work) {
+  if (type == ncclDevWorkTypeP2p) return ((const struct ncclDevWorkP2p*)work)->profilerEnabled;
+  if (type == ncclDevWorkTypeBcast) return false;
+  return ((const struct ncclDevWorkColl*)work)->profilerEnabled;
+}
+
+inline __host__ __device__ bool ncclDevWorkBatchHasProfiler(enum ncclDevWorkType type, const char* workStorage,
+                                                             size_t workSize, int nWorks) {
+  for (int i = 0; i < nWorks; i++)
+    if (ncclDevWorkProfilerEnabled(type, workStorage + i * workSize)) return true;
+  return false;
+}
+
 constexpr size_t ncclDevWorkSize(enum ncclDevWorkType type) {
   return type == ncclDevWorkTypeP2p     ? sizeof(ncclDevWorkP2p) :
          type == ncclDevWorkTypeColl    ? sizeof(ncclDevWorkColl) :
