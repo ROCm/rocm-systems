@@ -16,6 +16,7 @@
 #include "param.h"
 
 #include <cuda_runtime.h>
+#include <hip/hip_ext.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -75,25 +76,28 @@ __global__ void directA2aSumKernel(const T* __restrict__ scratch, const T* self,
   }
 }
 
+// stopEvent, when not null, is recorded by the launch itself when the kernel completes.
 template <typename T>
 ncclResult_t launchDirectA2aSum(void* scratch, const void* self, int selfRank, void* recvbuff, size_t count,
-                                int nRanks, cudaStream_t stream) {
+                                int nRanks, cudaStream_t stream, hipEvent_t stopEvent) {
   int blocks = (int)dda::common::calcBlockCount(count, kDirectA2aThreads, kDirectA2aMaxBlocks);
-  directA2aSumKernel<T><<<blocks, kDirectA2aThreads, 0, stream>>>(
-    static_cast<const T*>(scratch), static_cast<const T*>(self), selfRank, static_cast<T*>(recvbuff), count, nRanks);
+  hipExtLaunchKernelGGL((directA2aSumKernel<T>), blocks, kDirectA2aThreads, 0, stream, nullptr, stopEvent, 0,
+                        static_cast<const T*>(scratch), static_cast<const T*>(self), selfRank,
+                        static_cast<T*>(recvbuff), count, nRanks);
   CUDACHECK(cudaGetLastError());
   return ncclSuccess;
 }
 
 ncclResult_t launchDirectA2aSumByType(void* scratch, const void* self, int selfRank, void* recvbuff, size_t count,
-                                      int nRanks, ncclDataType_t datatype, cudaStream_t stream) {
+                                      int nRanks, ncclDataType_t datatype, cudaStream_t stream,
+                                      hipEvent_t stopEvent) {
   switch (datatype) {
   case ncclFloat16:
-    return launchDirectA2aSum<half>(scratch, self, selfRank, recvbuff, count, nRanks, stream);
+    return launchDirectA2aSum<half>(scratch, self, selfRank, recvbuff, count, nRanks, stream, stopEvent);
   case ncclBfloat16:
-    return launchDirectA2aSum<bf16>(scratch, self, selfRank, recvbuff, count, nRanks, stream);
+    return launchDirectA2aSum<bf16>(scratch, self, selfRank, recvbuff, count, nRanks, stream, stopEvent);
   case ncclFloat32:
-    return launchDirectA2aSum<float>(scratch, self, selfRank, recvbuff, count, nRanks, stream);
+    return launchDirectA2aSum<float>(scratch, self, selfRank, recvbuff, count, nRanks, stream, stopEvent);
   default:
     return ncclInvalidArgument;
   }
@@ -121,9 +125,10 @@ ncclResult_t directA2aOneShot(const void* sendbuff, void* recvbuff, size_t count
   rccl::Recorder::instance().skip(false);
   NCCLCHECK(ret);
 
-  // The local contribution is read straight from sendbuff, so the one-shot path needs no copy into its slot.
+  // The local contribution is read straight from sendbuff, so the one-shot path needs no copy into its slot. The
+  // sum kernel is the last stream operation, so it carries the addon stop event instead of a separate record.
   return launchDirectA2aSumByType(comm->directA2aScratch, sendbuff, comm->rank, recvbuff, count, comm->nRanks,
-                                  datatype, stream);
+                                  datatype, stream, rcclTakeAddonStopEvent(comm));
 }
 
 ncclResult_t directA2aTwoShot(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
@@ -160,7 +165,8 @@ ncclResult_t directA2aTwoShot(const void* sendbuff, void* recvbuff, size_t count
   }
 
   if (ret == ncclSuccess) {
-    ret = launchDirectA2aSumByType(scratch, nullptr, 0, reducedShard, ownedCount, comm->nRanks, datatype, stream);
+    ret = launchDirectA2aSumByType(scratch, nullptr, 0, reducedShard, ownedCount, comm->nRanks, datatype, stream,
+                                   /*stopEvent=*/nullptr);
   }
 
   // AllGather: publish the reduced local shard and place each peer's shard

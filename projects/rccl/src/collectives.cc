@@ -900,9 +900,10 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
   }
   case RCCL_DIRECT_A2A:
     // The sum kernel and copies that use directA2aScratch follow the internal P2P launch, which is the last to
-    // record doneEvent. The epilogue records it again after them, and the prologue orders the two-shot path's
-    // leading copy into scratch after the previous launch on another stream. No profiler events: the internal
-    // send/recv raise their own, and the implicit group would defer them past the sum kernel.
+    // record doneEvent. The one-shot sum kernel carries it as its stop event and the epilogue records it after the
+    // two-shot copies; the prologue orders the two-shot path's leading copy into scratch after the previous launch
+    // on another stream. No profiler events: the internal send/recv raise their own, and the implicit group would
+    // defer them past the sum kernel.
     return rcclAddonLaunch<false>(info, [&] {
       return rcclDirectA2aAllReduce(sendbuff, recvbuff, count, datatype, op, comm, stream);
     });
