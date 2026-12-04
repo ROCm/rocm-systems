@@ -319,7 +319,7 @@ load_asts()
 }  // namespace
 
 rocprofiler_status_t
-check_ast_generation(std::string_view arch, Metric metric)
+check_ast_generation(rocprofiler_agent_id_t agent_id, std::string_view arch, Metric metric)
 {
     auto        metrics = counters::loadMetrics();
     const auto* metric_list =
@@ -360,6 +360,9 @@ check_ast_generation(std::string_view arch, Metric metric)
         auto evaluate_ast_node =
             EvaluateAST({.handle = metric.id()}, by_name, *ast, std::string(arch));
         evaluate_ast_node.validate_raw_ast(by_name);
+        // Check operand dimensions now, before the metric is added: the dimension cache is
+        // rebuilt after it is added, and an incompatible metric would abort the process there.
+        evaluate_ast_node.set_dimensions(agent_id);
     } catch(std::exception& e)
     {
         ROCP_ERROR << fmt::format("Unable to generate AST for {} error: {}", metric, e.what());
