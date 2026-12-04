@@ -163,6 +163,7 @@ and internalizes the entire public API. Add -D__clang_llvm_bitcode_lib__ to the 
      * linking librccl_device.bc into the device-side image. */
     #define NCCL_IR_EXPORT extern "C" __device__
   #endif
+
 #endif
 
 /* [RCCL] NCCL_IR_EXTERN_C used to come from nccl_device/utility.h; upstream
@@ -228,6 +229,27 @@ NCCL_IR_EXPORT void* ncclGetPeerPointerTeam(
 struct ncclLsaBarrierSession_C {
   ncclLsaBarrierSession<ncclCoopAny> bar;
 };
+
+/* ---- pointer-taking shims (_P) ----
+ *
+ * The by-value ncclCoopAny parameter on the barrier family cannot cross a
+ * scalar FFI. These take it by pointer instead; semantics are identical.
+ * Mirrors upstream NVIDIA/nccl 4682d4f2, which makes the same change by
+ * introducing ncclIrCoop const*.
+ */
+NCCL_IR_EXPORT void ncclLsaBarrierSessionInit_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop,
+                                                const ncclDevComm* comm,
+                                                int teamRank, int teamNRanks, int teamStride,
+                                                ncclLsaBarrierHandle handle,
+                                                uint32_t index);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionArrive_P(ncclLsaBarrierSession_C* session,
+                                                  const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionWait_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionSync_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT size_t ncclLsaBarrierSession_C_sizeof();
 
 /* Coop initialization and utility */
 NCCL_IR_EXPORT void ncclCoopAnyInitThread(ncclCoopAny* coop);
