@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Dense gfx11 WMMA entry points for FP16/BF16 and INT8/INT4, in both wave
-// sizes. Implements replicated input layouts and interleaved output rows,
+// sizes. Implements per-group operand reads and interleaved output rows,
 // including gfx11 accumulation stages, with scalar execution and SIMD dispatch.
 
 #include "common/float_formats.h"
@@ -21,8 +21,7 @@ template <bool Bf16, int Lanes, bool Packed>
 [[gnu::noinline]] void wmma_scalar(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
                                    const uint32_t *const *a, const uint32_t *const *b,
                                    const uint32_t *const *c) {
-  // gfx11 layouts replicate A/B in each 16-lane group and interleave output
-  // rows across groups (rocjitsu shared/mma_exec.h).
+  // Each output row uses A and B from its own 16-lane group.
   constexpr int Groups = Lanes / 16, Registers = 256 / Lanes;
   const unsigned shift = (instruction_flags & RJ_ARITH_WMMA_HIGH_C_D) ? 16 : 0;
   uint32_t result[Registers][Lanes];
@@ -194,22 +193,22 @@ int integer_wmma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
   }
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
-    rocjitsu::arith::integer_wmma_replicated_avx512vnni<Bits, Lanes>(uint32_t(instruction_flags), d,
-                                                                     a, b, c);
+    rocjitsu::arith::integer_wmma_gfx11_avx512vnni<Bits, Lanes>(uint32_t(instruction_flags), d, a,
+                                                                b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
-    rocjitsu::arith::integer_wmma_replicated_x86_64_v4<Bits, Lanes>(uint32_t(instruction_flags), d,
-                                                                    a, b, c);
+    rocjitsu::arith::integer_wmma_gfx11_x86_64_v4<Bits, Lanes>(uint32_t(instruction_flags), d, a, b,
+                                                               c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
-    rocjitsu::arith::integer_wmma_replicated_x86_64_v3<Bits, Lanes>(uint32_t(instruction_flags), d,
-                                                                    a, b, c);
+    rocjitsu::arith::integer_wmma_gfx11_x86_64_v3<Bits, Lanes>(uint32_t(instruction_flags), d, a, b,
+                                                               c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
