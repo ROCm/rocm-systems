@@ -256,6 +256,8 @@ Limitations:
   `jax.*` marker; those cases need to be confirmed on real traces.
 - JAX kernels launched on a worker thread are not attributed to the
   originating region.
+- Unmatched kernels warn with dispatch count and kernel names. They are
+  not under any call-tree node.
 - XLA GPU autotuning can launch extra candidate kernels on the first
   compile, then later runs use the chosen kernel. Multi-pass analyze
   requires the same kernel-name set on each matched marker, so those
