@@ -57,11 +57,6 @@ namespace {
 
 /// @brief Longest a serving thread waits for socket activity before rechecking
 /// its stop token.
-///
-/// @details Two things wait on it, not one: shutdown, and any work handed over
-/// by ask_serving_thread(), which the serving thread only picks up when this
-/// poll returns. Raising it lengthens both, so a request that looks instant
-/// from the caller can sit here for the whole interval.
 constexpr int kPollTimeoutMs = 100;
 
 /// @brief Bytes one message-table entry occupies: two address words, a data
@@ -712,27 +707,6 @@ bool VfioDeviceHost::finish_session_reset(
   return true;
 }
 
-bool VfioDeviceHost::ask_serving_thread(std::function<void()> work) {
-  // Reject an empty callback before it occupies the single outstanding slot.
-  if (!work) {
-    return false;
-  }
-  const std::lock_guard lock(asked_mutex_);
-  // One slot, and a refusal rather than a drop. The serving thread can be parked
-  // reading from a stalled client while requests keep arriving, so something has
-  // to give; telling the caller lets it decide, where silently discarding the
-  // 65th of a backlog only looked like it had a policy.
-  // Outstanding means accepted but not yet FINISHED, not merely not yet picked
-  // up. Freeing the slot the moment the serving thread takes the work would let
-  // a second request be accepted while the first is still running, which is not
-  // the one-at-a-time contract this promises.
-  if (asked_.has_value() || asked_running_) {
-    return false;
-  }
-  asked_ = std::move(work);
-  return true;
-}
-
 bool VfioDeviceHost::build() {
   const std::lock_guard lock(vfu_mutex_);
 
@@ -958,24 +932,6 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
     if (poll_fd < 0) {
       util::Logger::warn("vfu: transport has no descriptor to wait on");
       return ServeResult::Failed;
-    }
-
-    // Anything another thread handed over runs here, on the serving thread and
-    // between protocol messages, so it sees the device the way a callback does.
-    // Drained before the wait rather than after it, which bounds the delay at
-    // one poll timeout rather than leaving a request until the next message.
-    std::optional<std::function<void()>> asked;
-    {
-      const std::lock_guard asked_lock(asked_mutex_);
-      asked.swap(asked_);
-      asked_running_ = asked.has_value();
-    }
-    if (asked.has_value()) {
-      const std::lock_guard lock(vfu_mutex_);
-      (*asked)();
-
-      const std::lock_guard asked_lock(asked_mutex_);
-      asked_running_ = false;
     }
 
     std::array<pollfd, 2> waits{{{.fd = poll_fd, .events = POLLIN, .revents = 0},
