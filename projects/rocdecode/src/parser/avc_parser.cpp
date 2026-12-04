@@ -2987,6 +2987,10 @@ void AvcVideoParser::UpdateRefPairMarking(int frame_index) {
     } else {
         marking = kUnusedForReference;
     }
+    if (marking == kUsedForLongTerm) {
+        // The two fields of a long-term pair carry the same LongTermFrameIdx (8.2.5.4.3).
+        p_frame->long_term_frame_idx = p_top_field->is_reference == kUsedForLongTerm ? p_top_field->long_term_frame_idx : p_bottom_field->long_term_frame_idx;
+    }
     if (marking == p_frame->is_reference) {
         return;
     }
@@ -2999,8 +3003,6 @@ void AvcVideoParser::UpdateRefPairMarking(int frame_index) {
     if (marking == kUsedForShortTerm) {
         dpb_buffer_.num_short_term++;
     } else if (marking == kUsedForLongTerm) {
-        // The two fields of a long-term pair carry the same LongTermFrameIdx (8.2.5.4.3).
-        p_frame->long_term_frame_idx = p_top_field->is_reference == kUsedForLongTerm ? p_top_field->long_term_frame_idx : p_bottom_field->long_term_frame_idx;
         dpb_buffer_.num_long_term++;
     }
     p_frame->is_reference = marking;
