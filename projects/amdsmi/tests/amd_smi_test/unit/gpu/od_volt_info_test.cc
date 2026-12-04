@@ -195,9 +195,8 @@ TEST(GpuUnit, OdVoltCurveRegionsLeavesBufferAloneWhenNoneAreReported) {
   }
 }
 
-// rocm_smi still checks the arguments: a null count or buffer asks whether the call is supported
-// (INVAL with overdrive, NOT_SUPPORTED without), and a count of 0 is bad input. A call that fails
-// before rocm_smi sets a count leaves the caller's count alone.
+// rocm_smi still checks the arguments: a null count or buffer gets AMDSMI_STATUS_INVAL with
+// overdrive and AMDSMI_STATUS_NOT_SUPPORTED without, and a count of 0 gets AMDSMI_STATUS_INVAL.
 TEST(GpuUnit, OdVoltCurveRegionsArgumentStatusComesFromRocmSmi) {
   for (const char* od_clk_voltage : {kNavi1xOdClkVoltage, static_cast<const char*>(nullptr)}) {
     SCOPED_TRACE(od_clk_voltage != nullptr ? "overdrive" : "no overdrive");
@@ -209,7 +208,7 @@ TEST(GpuUnit, OdVoltCurveRegionsArgumentStatusComesFromRocmSmi) {
 
     EXPECT_EQ(amdsmi_get_gpu_od_volt_curve_regions(gpu.handle(), nullptr, &region), null_status);
     EXPECT_EQ(amdsmi_get_gpu_od_volt_curve_regions(gpu.handle(), &count, nullptr), null_status);
-    EXPECT_EQ(count, 100u);
+    EXPECT_EQ(count, 100u);  // rocm_smi failed before setting a count, so the caller's stays
     count = 0;
     EXPECT_EQ(amdsmi_get_gpu_od_volt_curve_regions(gpu.handle(), &count, &region),
               AMDSMI_STATUS_INVAL);

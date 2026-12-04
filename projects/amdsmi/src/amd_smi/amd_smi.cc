@@ -5564,7 +5564,8 @@ static amdsmi_range_t to_amdsmi_range(const rsmi_range_t& range) {
 amdsmi_status_t amdsmi_get_gpu_od_volt_info(amdsmi_processor_handle processor_handle,
                                             amdsmi_od_volt_freq_data_t* odv) {
   if (odv == nullptr) {
-    // rocm_smi answers a null pointer with NOT_SUPPORTED or INVAL, depending on the GPU.
+    // A null pointer still reaches rocm_smi, so the caller gets AMDSMI_STATUS_NOT_SUPPORTED or
+    // AMDSMI_STATUS_INVAL, depending on the GPU.
     return rsmi_wrapper(rsmi_dev_od_volt_info_get, processor_handle, 0,
                         static_cast<rsmi_od_volt_freq_data_t*>(nullptr));
   }
@@ -5597,7 +5598,8 @@ amdsmi_status_t amdsmi_get_gpu_od_volt_curve_regions(amdsmi_processor_handle pro
     capacity = std::min<uint32_t>(*num_regions, RSMI_NUM_VOLTAGE_CURVE_POINTS);
   }
   uint32_t count = capacity;
-  // Null pointers still reach rocm_smi, which answers them with NOT_SUPPORTED or INVAL.
+  // Null pointers still reach rocm_smi, so the caller gets AMDSMI_STATUS_NOT_SUPPORTED or
+  // AMDSMI_STATUS_INVAL for them.
   amdsmi_status_t status = rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0,
                                         num_regions != nullptr ? &count : nullptr,
                                         buffer != nullptr ? regions : nullptr);
