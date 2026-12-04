@@ -1815,16 +1815,19 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
   int dmabuf_fd = static_cast<int>(os::IPCRecvHandle(socket_fd));
   if (dmabuf_fd == -1) {
     // IPCRecvHandle returns the sentinel for a receive timeout as well as for an
-    // exporter that closed the connection (cross-user rejection). Name the timeout
-    // separately so the cross-user hint does not send the investigation the wrong way.
+    // exporter that closed the connection without a descriptor (stale handle, export
+    // failure, or cross-user rejection). Name the timeout separately so the hint does
+    // not send the investigation the wrong way.
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
       fprintf(stderr,
               "IPC Client Import: timed out waiting for the exporting process to send a dma-buf "
               "descriptor. The exporter may be stalled or overloaded.\n");
     } else {
       fprintf(stderr,
-              "IPC Client Import: the exporting process did not send a dma-buf descriptor. If it "
-              "runs as a different user, it must set HSA_ENABLE_IPC_CROSS_USER=1.\n");
+              "IPC Client Import: the exporting process closed the connection without sending a "
+              "dma-buf descriptor. The IPC handle may be stale because the exporter already freed "
+              "the buffer, or the exporter runs as a different user and must set "
+              "HSA_ENABLE_IPC_CROSS_USER=1.\n");
     }
     return -1;
   }
