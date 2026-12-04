@@ -37,6 +37,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "anvil_split.hpp"
+
 namespace sdma_anvil {
 
 // Remote-peer queue sets that fit beside the local ones with one queue per SDMA engine. On MI450
@@ -75,6 +77,29 @@ inline std::unordered_map<uint64_t, uint64_t> planRemoteQueues(std::vector<uint6
     ++least->second;
   }
   return queueOf;
+}
+
+// Pieces one large put is split into: Q / gcd(nRanks, Q) for the Q distinct queues among the
+// first nRanks handles, capped at kMaxSplitParts. slots gets each queue's first index in handles.
+// Returns 1 with slots empty when that is under 2 (every queue already carries the same number of
+// peers) or numChannels != 1.
+inline int planSplitPut(const std::vector<const void*>& handles, int nRanks, int numChannels,
+                        std::vector<int>& slots) {
+  slots.clear();
+  if (numChannels != 1 || nRanks < 2 || static_cast<int>(handles.size()) < nRanks) return 1;
+  std::unordered_set<const void*> seen;
+  for (int slot = 0; slot < nRanks; ++slot) {
+    const void* h = handles[static_cast<size_t>(slot)];
+    if (h != nullptr && seen.insert(h).second) slots.push_back(slot);
+  }
+  const int queues = static_cast<int>(slots.size());
+  const int parts =
+      queues > 0 ? std::min(queues / std::gcd(nRanks, queues), kMaxSplitParts) : 1;
+  if (parts < 2) {
+    slots.clear();
+    return 1;
+  }
+  return parts;
 }
 
 }  // namespace sdma_anvil

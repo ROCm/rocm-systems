@@ -99,6 +99,7 @@ __host__ void SdmaImpl::sdmaHostInit(int pe, int pod_sz, int prank,
   sdmaEnabled = static_cast<bool>(envvar::sdma::enabled);
   sdmaThreshold = static_cast<size_t>(envvar::sdma::threshold);
   numChannels = static_cast<int>(envvar::sdma::num_channels);
+  splitMinBytes = static_cast<size_t>(envvar::sdma::split_min_bytes);
   int status = initialSdmaStatus(sdmaEnabled, numChannels);
   if (status == kSdmaBadChannels) {
     LOG_ERROR("ROCSHMEM_SDMA_NUM_CHANNELS=%d is out of range [1, 8]", numChannels);
@@ -272,6 +273,27 @@ __host__ void SdmaImpl::sdmaPublishHandles(int deviceId, bool useQueues) {
   CHECK_HIP(hipMemcpy(deviceHandles_d, handles_h.data(),
                       total_handles * sizeof(sdma_anvil::SdmaQueueDeviceHandle*),
                       hipMemcpyHostToDevice));
+
+  splitQueues = 0;
+  splitParts = 1;
+  if (!useQueues) return;
+  std::vector<const void*> pooled(handles_h.begin(), handles_h.end());
+  std::vector<int> slots;
+  const int parts = sdma_anvil::planSplitPut(pooled, shm_size, numChannels, slots);
+  if (parts < 2) return;
+  if (splitMinBytes == 0) {
+    LOG_INFO("SDMA: %d pod peers share %zu queues; alltoall put splitting is off "
+             "(ROCSHMEM_SDMA_SPLIT_MIN_BYTES=0)", shm_size, slots.size());
+    return;
+  }
+  CHECK_HIP(hipMalloc(&splitSlots_d, slots.size() * sizeof(int)));
+  CHECK_HIP(hipMemcpy(splitSlots_d, slots.data(), slots.size() * sizeof(int),
+                      hipMemcpyHostToDevice));
+  splitQueues = static_cast<int>(slots.size());
+  splitParts = parts;
+  LOG_INFO("SDMA: %d pod peers share %d queues; alltoall puts of at least %zu bytes "
+           "(ROCSHMEM_SDMA_SPLIT_MIN_BYTES) are split in %d",
+           shm_size, splitQueues, splitMinBytes, splitParts);
 }
 
 __host__ void SdmaImpl::sdmaReleasePeers() {
@@ -291,6 +313,12 @@ __host__ void SdmaImpl::sdmaHostStop() {
     CHECK_HIP(hipFree(deviceHandles_d));
     deviceHandles_d = nullptr;
   }
+  if (splitSlots_d != nullptr) {
+    CHECK_HIP(hipFree(splitSlots_d));
+    splitSlots_d = nullptr;
+  }
+  splitQueues = 0;
+  splitParts = 1;
   sdmaReleasePeers();
   sdmaWirings().erase(wiringId);
   wiringId = 0;

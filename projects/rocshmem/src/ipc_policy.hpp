@@ -263,6 +263,13 @@ class IpcOnImpl {
 
   __device__ void ipcGpuInit(Backend *gpu_backend, Context *ctx, int thread_id);
 
+  __device__ bool ipcSplits([[maybe_unused]] size_t size) const { return false; }
+  __device__ void ipcSplitPut([[maybe_unused]] void *dst, [[maybe_unused]] const void *src,
+                              [[maybe_unused]] size_t size, [[maybe_unused]] int peer,
+                              [[maybe_unused]] int rank, [[maybe_unused]] int nRanks) {}
+  __device__ void ipcSplitQuiet([[maybe_unused]] size_t size, [[maybe_unused]] int peer,
+                                [[maybe_unused]] int rank, [[maybe_unused]] int nRanks) {}
+
   template <MemcpyKind Kind = MemcpyKind::Put>
   __device__ void ipcCopy(void *dst, void *src, size_t size, [[maybe_unused]] int local_pe) {
     memcpy_lane<Kind>(dst, src, size);
@@ -459,6 +466,20 @@ class IpcSdmaImpl : public IpcOnImpl {
       return;
     }
     memcpy_wave_lds_stage<Kind>(dst, src, size);
+  }
+
+  // A put of `size` bytes is split across the pooled SDMA queues (SdmaImpl::sdmaSplitPut).
+  __device__ bool ipcSplits(size_t size) const {
+    return size >= constmem.ipc_sdma_threshold && sdmaImpl_.sdmaSplits(size);
+  }
+
+  __device__ void ipcSplitPut(void *dst, const void *src, size_t size, int peer, int rank,
+                              int nRanks) {
+    sdmaImpl_.sdmaSplitPut(dst, src, size, peer, rank, nRanks);
+  }
+
+  __device__ void ipcSplitQuiet(size_t size, int peer, int rank, int nRanks) {
+    sdmaImpl_.sdmaSplitQuiet(size, peer, rank, nRanks);
   }
 
   template <atomic::memory_scope scope = atomic::memory_scope::system,
