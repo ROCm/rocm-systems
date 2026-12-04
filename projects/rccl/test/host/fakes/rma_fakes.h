@@ -21,7 +21,10 @@
 #ifndef RCCL_TEST_HOST_RMA_FAKES_H_
 #define RCCL_TEST_HOST_RMA_FAKES_H_
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <vector>
 
 #include <hip/hip_runtime_api.h>
 
@@ -80,6 +83,41 @@ extern std::function<bool(struct ncclComm*)> g_rmaInitialized;
 extern std::function<ncclResult_t(const struct ncclRmaProxyCtx* /*ctx*/, int /*worldRank*/, int* /*peer*/)>
     g_rmaProxyWorldToPeer;
 #endif
+
+// Recording stand-in for the rma_proxy_launch.cc builders and memop fillers that the hierarchical CE collectives
+// call. With g_rmaProxyLaunchLog unset every one of them fails loudly. Installed, they keep the production contract:
+// builders take the caller's arrays, ncclRmaProxyEnqueueDesc takes the descriptor, and a wait emits one start and
+// two done memops when persistent, else none and one per peer. Each memop a filler writes has Tag(op, id) as its
+// address, so a g_cuStreamBatchMemOp hook reads a batch back with IsTag(), Op() and Id().
+struct RmaProxyLaunchLog {
+  enum class MemOp { kPutStart, kPutDone, kWaitStart, kWaitDone };
+  struct Put {
+    int ctx;
+    int peer;
+    size_t bytes;
+  };
+  struct Wait {
+    const ncclRmaProxyCtx* ctx;
+    std::vector<int> peers;
+    std::vector<int> signals;
+  };
+
+  RmaProxyLaunchLog() = default;
+  RmaProxyLaunchLog(const RmaProxyLaunchLog&) = delete;
+  RmaProxyLaunchLog& operator=(const RmaProxyLaunchLog&) = delete;
+  ~RmaProxyLaunchLog();  // frees the descriptors handed to ncclRmaProxyEnqueueDesc
+
+  static uint64_t Tag(MemOp op, int id);
+  static bool IsTag(uint64_t address);
+  static MemOp Op(uint64_t address);
+  static int Id(uint64_t address);
+
+  std::vector<Put> puts;    // ncclRmaProxyPutBuildOp calls, in order
+  std::vector<Wait> waits;  // ncclRmaProxyWaitBuildDesc calls; a wait descriptor's id is its index here
+  int putGroups = 0;        // ncclRmaProxyPutGroupBuildDesc calls; a group descriptor's id counts from 0
+  std::vector<ncclRmaProxyDesc*> enqueued;
+};
+extern RmaProxyLaunchLog* g_rmaProxyLaunchLog;
 
 // Restore every hook in this file to its default. Call from fixture TearDown().
 void ResetRmaFakes();
