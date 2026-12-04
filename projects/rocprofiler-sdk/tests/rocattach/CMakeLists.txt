@@ -11,6 +11,7 @@ project(
 find_package(rocprofiler-sdk REQUIRED)
 find_package(rocprofiler-sdk-rocattach REQUIRED)
 find_package(rocprofiler-register QUIET)
+find_package(hsa-runtime64 REQUIRED CONFIG)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -59,6 +60,35 @@ target_sources(rocattach-attachment-lifecycle-tool PRIVATE attachment_lifecycle_
 target_link_libraries(
     rocattach-attachment-lifecycle-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
                                                 rocprofiler-sdk::tests-build-flags)
+
+add_library(rocattach-code-object-startup-tool SHARED)
+target_sources(rocattach-code-object-startup-tool PRIVATE code_object_replay_tool.cpp)
+target_link_libraries(
+    rocattach-code-object-startup-tool
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+            rocprofiler-sdk::tests-build-flags)
+
+add_library(rocattach-code-object-attachment-tool SHARED)
+target_sources(rocattach-code-object-attachment-tool PRIVATE code_object_replay_tool.cpp)
+target_link_libraries(
+    rocattach-code-object-attachment-tool
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+            rocprofiler-sdk::tests-build-flags)
+
+add_executable(rocattach-code-object-replay-test)
+target_sources(rocattach-code-object-replay-test PRIVATE code_object_replay_test.cpp)
+target_link_libraries(
+    rocattach-code-object-replay-test
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers rocprofiler-sdk::tests-build-flags
+            ${CMAKE_DL_LIBS})
+
+add_executable(rocattach-descriptor-queue-startup-test)
+target_sources(rocattach-descriptor-queue-startup-test
+               PRIVATE descriptor_queue_startup_test.cpp)
+target_link_libraries(
+    rocattach-descriptor-queue-startup-test
+    PRIVATE rocprofiler-sdk::tests-build-flags hsa-runtime64::hsa-runtime64
+            ${CMAKE_DL_LIBS})
 
 add_library(rocattach-record-startup-tool SHARED)
 target_sources(rocattach-record-startup-tool PRIVATE record_coexistence_tool.cpp)
@@ -361,6 +391,36 @@ if(rocprofiler-register_FOUND AND rocprofiler-register_HAS_ANYTIME_ATTACHMENT)
         DISABLED ${IS_DISABLED}
         PASS_REGULAR_EXPRESSION "Attachment record coexistence test PASSED"
         SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+        FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
+    rocprofiler_add_integration_execute_test(
+        rocattach-code-object-replay-test-execute
+        TARGET rocattach-code-object-replay-test
+        ARGS $<TARGET_FILE:python-hip-kernels>
+             $<TARGET_FILE:rocattach-code-object-startup-tool>
+             $<TARGET_FILE:rocattach-code-object-attachment-tool>
+        DEPENDS python-hip-kernels rocattach-code-object-replay-test
+                rocattach-code-object-startup-tool rocattach-code-object-attachment-tool
+        TIMEOUT 120
+        LABELS "attachment"
+        ENVIRONMENT "${rocattach-hsa-test-env}"
+        DISABLED ${IS_DISABLED}
+        PASS_REGULAR_EXPRESSION "Code-object replay test PASSED"
+        SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+        FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
+    rocprofiler_add_integration_execute_test(
+        rocattach-descriptor-queue-startup-test-execute
+        TARGET rocattach-descriptor-queue-startup-test
+        ARGS $<TARGET_FILE:rocattach-record-startup-tool>
+        DEPENDS rocattach-descriptor-queue-startup-test rocattach-record-startup-tool
+        TIMEOUT 30
+        LABELS "attachment"
+        ENVIRONMENT "${rocattach-hsa-test-env}"
+        DISABLED ${IS_DISABLED}
+        PASS_REGULAR_EXPRESSION "Descriptor queue startup test PASSED"
+        SKIP_REGULAR_EXPRESSION
+            "hsa_amd_queue_create is unavailable|no ROCm-capable device is detected"
         FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
 
     rocprofiler_add_integration_execute_test(
