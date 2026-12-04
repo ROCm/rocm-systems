@@ -4,8 +4,8 @@
 #pragma once
 
 #include "rocjitsu/base/rj_compiler.h"
+#include "rocjitsu/vm/amdgpu/cu/strided_lane_addresses.h"
 #include "rocjitsu/vm/amdgpu/memory_transaction.h"
-#include "rocjitsu/vm/amdgpu/strided_lane_addresses.h"
 
 #include <algorithm>
 #include <array>

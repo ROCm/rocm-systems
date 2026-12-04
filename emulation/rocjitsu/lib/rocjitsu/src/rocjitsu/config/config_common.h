@@ -10,7 +10,7 @@
 #include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/kfd_device_config.h"
 #include "rocjitsu/config/pci_device_config.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 
 #include "flatbuffers/idl.h"
 #include "simulation_config_generated.h"

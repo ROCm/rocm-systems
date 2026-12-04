@@ -4,7 +4,7 @@
 #include "execution_fuzz_core.h"
 
 #include "rj_arith/detail/rj_arith_common.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 
 #include <algorithm>

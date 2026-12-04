@@ -7,7 +7,7 @@
 #ifndef ROCJITSU_VM_AMDGPU_CPU_DISPATCH_POOL_H_
 #define ROCJITSU_VM_AMDGPU_CPU_DISPATCH_POOL_H_
 
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 
 #include <algorithm>
 #include <atomic>

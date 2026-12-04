@@ -7828,6 +7828,7 @@ def test_hwreg_descriptor_tables_cover_checked_in_xml(
         / 'rocjitsu'
         / 'vm'
         / 'amdgpu'
+        / 'cu'
         / 'hwreg.cpp'
     ).read_text()
     xml_values = _normalized_hwreg_xml_values(isa_name)

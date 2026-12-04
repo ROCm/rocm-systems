@@ -3,7 +3,7 @@
 
 #include "cdna5_sim_test_common.h"
 
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "util/statistics.h"
 

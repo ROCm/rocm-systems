@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 
 // Keep all four inline observer paths live in a separately loaded module. The
 // loader test passes null; RTLD_NOW must still resolve every referenced helper.

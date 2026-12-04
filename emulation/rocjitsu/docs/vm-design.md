@@ -18,10 +18,10 @@ execution.
 | `amdgpu/hbm_controller.h` | HBM request adapter that routes VM-tagged traffic through GpuVm before accessing GpuMemory |
 | `rj_vm.cpp` | C API: create, step, run, checkpoint |
 | `amdgpu/command_processor.h/cpp` | CP: dispatch packets, doorbell loop |
-| `amdgpu/compute_unit.h/cpp` | CU: wavefront slots, register files, execution |
-| `amdgpu/shader_engine.h/cpp` | SE: container of compute units |
+| `amdgpu/cu/compute_unit.h/cpp` | CU: wavefront slots, register files, execution |
+| `amdgpu/cu/shader_engine.h/cpp` | SE: container of compute units |
 | `amdgpu/xcd.h/cpp` | XCD: CP + shader engines |
-| `amdgpu/wavefront.h/cpp` | Wavefront: ISA-specific thread state |
+| `amdgpu/cu/wavefront.h/cpp` | Wavefront: ISA-specific thread state |
 | `amdgpu/gpu_vm.h/cpp` | GpuVm: address-space identity, translation, permissions, lifetime, and physical-access routing |
 | `kmd/linux/legacy_gpu_vm.h/cpp` | LegacyGpuVmAdapter: KFD-owned compatibility bindings registered with GpuVm |
 | `amdgpu/legacy_address_space.h` | LegacyAddressSpace: interposer compatibility translation, passthrough, faults, and client-process access |

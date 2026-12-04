@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
-#include "rocjitsu/vm/amdgpu/strided_lane_addresses.h"
+#include "rocjitsu/vm/amdgpu/cu/strided_lane_addresses.h"
 
 #include <gtest/gtest.h>
 

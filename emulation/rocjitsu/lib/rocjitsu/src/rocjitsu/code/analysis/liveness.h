@@ -18,7 +18,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 #include "rocjitsu/result.h"
-#include "rocjitsu/vm/amdgpu/vgpr_msb.h"
+#include "rocjitsu/vm/amdgpu/cu/vgpr_msb.h"
 
 #include <cstdint>
 #include <memory>

@@ -26,8 +26,8 @@
 
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "util/log.h"
 #include "util/meta_programming.h"
 
