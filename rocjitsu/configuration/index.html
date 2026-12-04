@@ -2424,7 +2424,8 @@ issuing thread. See the
 <a href="../async-instructions/#thread-policy">async MMA thread policy</a>.</p>
 <p>Desktop and MI210 presets use one engine, so their dispatch width equals the
 retained thread count. Their granules are 1, 2, 4, 8, 16 and 24 threads.
-MI210 adds a 32-thread granule. A budget of 12 selects the eight-thread row.</p>
+MI210 and R9700 also have a 32-thread granule. A budget of 12 selects the
+eight-thread row.</p>
 <p>Print allocations for any target without constructing a simulated GPU:</p>
 <div class="highlight"><pre><span></span><code>rocjitsu<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_mi350x.json<span class="w"> </span>--thread-budget-table
 </code></pre></div>
