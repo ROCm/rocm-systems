@@ -380,7 +380,7 @@ VfioDeviceHost::ClientSnapshot VfioDeviceHost::client_snapshot() const {
 }
 
 bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
-                                          uint32_t gpu_id, PeerMemoryFabric *fabric) {
+                                          uint32_t gpu_id, PeerMemoryFabric &fabric) {
   const std::lock_guard lock(state_mutex_);
   if (ctx_ != nullptr || target_grants_ != nullptr || quiesce_wake_->fd() < 0 ||
       !grants.bind(ordinal, *this, gpu_id)) {
@@ -389,14 +389,12 @@ bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ord
   target_grants_ = &grants;
   target_ordinal_ = ordinal;
   target_gpu_id_ = gpu_id;
-  fabric_ = fabric;
+  fabric_ = &fabric;
   return true;
 }
 
 bool VfioDeviceHost::can_route_peer(uint32_t owner_gpu_id) const {
-  // Standalone grant fixtures can operate without a fabric endpoint. Served
-  // peer traffic always installs one and must have an executable route.
-  return fabric_ == nullptr || fabric_->can_route(target_gpu_id_, owner_gpu_id);
+  return fabric_ != nullptr && fabric_->can_route(target_gpu_id_, owner_gpu_id);
 }
 
 std::optional<amdgpu::VmTransferToken>
@@ -413,7 +411,7 @@ VfioDeviceHost::prepare_peer_read(uint64_t requester_generation, uint64_t iova, 
   if (prepared.kind == VfioTargetGrants::PeerKind::OrdinaryRam) {
     return std::nullopt;
   }
-  if (prepared.kind != VfioTargetGrants::PeerKind::Ready || fabric_ == nullptr) {
+  if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
     return terminal_peer_token(length, amdgpu::VmAccessOutcome::Faulted);
   }
   if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {
@@ -473,7 +471,7 @@ VfioDeviceHost::prepare_peer_write(uint64_t requester_generation, uint64_t iova,
   if (prepared.kind == VfioTargetGrants::PeerKind::OrdinaryRam) {
     return std::nullopt;
   }
-  if (prepared.kind != VfioTargetGrants::PeerKind::Ready || fabric_ == nullptr) {
+  if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
     return terminal_peer_token(bytes.size(), amdgpu::VmAccessOutcome::Faulted);
   }
   if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {

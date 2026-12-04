@@ -135,7 +135,7 @@ public:
   /// Bind this function to the server-local peer BAR address domain before
   /// build. A standalone host has no peer BAR mappings.
   [[nodiscard]] bool enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
-                                          uint32_t gpu_id = 0, PeerMemoryFabric *fabric = nullptr);
+                                          uint32_t gpu_id, PeerMemoryFabric &fabric);
 
   /// Check the installed fabric route before admitting a descriptorless peer map.
   [[nodiscard]] bool can_route_peer(uint32_t owner_gpu_id) const;

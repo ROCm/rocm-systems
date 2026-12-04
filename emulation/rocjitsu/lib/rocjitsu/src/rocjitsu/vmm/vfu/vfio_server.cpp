@@ -424,9 +424,11 @@ int run_vfio_server(const std::string &config_path, const std::vector<std::strin
           std::make_unique<VfioDeviceHost>(socket_paths[gpu_index], *pci_devices[gpu_index]));
       const config::KfdDeviceConfig &identity =
           loaded.devices.empty() ? loaded.device : loaded.devices[gpu_index];
+      PeerMemoryFabric *fabric = machine_ptr->peer_memory_fabric();
       if (socket_paths.size() > 1 &&
-          !hosts.back()->enable_target_grants(target_grants, static_cast<uint32_t>(gpu_index),
-                                              identity.gpu_id, machine_ptr->peer_memory_fabric())) {
+          (fabric == nullptr ||
+           !hosts.back()->enable_target_grants(target_grants, static_cast<uint32_t>(gpu_index),
+                                               identity.gpu_id, *fabric))) {
         util::Logger::warn("vfu: cannot bind the target-grant server group");
         status = 1;
         break;
