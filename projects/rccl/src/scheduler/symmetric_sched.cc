@@ -320,8 +320,7 @@ ncclResult_t ncclMakeSymmetricTaskList(struct ncclComm* comm, struct ncclTaskCol
           task = next;
           if (isSymLast) break;
         }
-        // The tail still carries its classification-time ->next, which is the next batch's head and
-        // may end up on collSymTaskQueue. Terminate the list here as the classification loop does.
+        // Terminate as the classification loop does: the stale tail ->next is the next batch's head.
         if (remainTasksTail) remainTasksTail->next = nullptr;
         continue;
       }

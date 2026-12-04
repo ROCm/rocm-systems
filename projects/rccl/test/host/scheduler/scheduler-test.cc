@@ -2525,8 +2525,7 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FinalAssignmentLoop_StopsAtIsSy
   EXPECT_EQ(first->next->next->next, nullptr);
 }
 
-// AICOMRCCL-2682: the fallback loop must terminate the remainder list, or its tail keeps the stale
-// classification-time ->next pointing at the next batch's head, which the success path enqueues.
+// AICOMRCCL-2682: no task may be reachable from both the returned remainder list and collSymTaskQueue.
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FallbackTail_IsNullTerminated_NotAliasingNextBatchHead) {
   MakeSymmetricTaskList_Scene scene;
   g_symRegType = ncclSymSendRegRecvReg;
@@ -2576,62 +2575,15 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FallbackTail_IsNullTerminated_N
   ASSERT_NE(queued, nullptr);
   EXPECT_EQ(queued, &taskThird);
   EXPECT_EQ(taskThird.next, nullptr);  // ncclIntruQueueEnqueue correctly nulled this end
-}
 
-// AICOMRCCL-2682 from the caller's side: enqueue.cc walks the returned remainder to ->next == nullptr and
-// bins every node it sees, so a node reachable from the remainder while also on collSymTaskQueue is scheduled
-// on both paths. Asserts the two sets are disjoint rather than one tail pointer, which is what that costs.
-TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FallbackThenSuccess_RemainderAndSymQueueShareNoTask) {
-  MakeSymmetricTaskList_Scene scene;
-  g_symRegType = ncclSymSendRegRecvReg;
-  // Room for exactly 2 works per batch, not 3: same split as ...ArgsSizeBudgetExhausted_SplitsIntoTwoBatches.
-  scene.comm->workArgsBytes = static_cast<uint32_t>(symkMaxDevWorkArgsSize(symkMaxLaunchChannels(scene.comm.get()), 2, false));
-
-  // Bucket is LIFO (last classified = head = first processed): classify taskThird, taskSecond, taskFirst.
-  ncclTaskColl taskFirst{};
-  taskFirst.func = ncclFuncBroadcast;
-  taskFirst.datatype = ncclInt8;
-  ncclTaskColl taskSecond{};
-  taskSecond.func = ncclFuncBroadcast;
-  taskSecond.datatype = ncclInt8;
-  taskSecond.next = &taskFirst;
-  ncclTaskColl taskThird{};
-  taskThird.func = ncclFuncBroadcast;
-  taskThird.datatype = ncclInt8;
-  taskThird.next = &taskSecond;
-
-  int tuningCalls = 0;
-  ScopedHook tuningHook(g_tuningCompute, [&](struct ncclTuningInput_t*, struct ncclTuningResult_t* result) {
-    ++tuningCalls;
-    // Batch 1 (taskFirst+taskSecond) falls back; batch 2 (taskThird) finds a kernel and is enqueued.
-    if (tuningCalls == 2) {
-      result->symKernelId = ncclSymkKernelId_AllGather_LL;
-      result->nChannels = 1;
-      result->nWarps = 1;
-    }
-    return ncclSuccess;
-  });
-  struct ncclTaskColl* remainTasksHead = nullptr;
-
-  EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &taskThird, nullptr, &remainTasksHead, &scene.needGenkDevComm), ncclSuccess);
-  EXPECT_EQ(tuningHook.calls, 2);
-
-  std::vector<struct ncclTaskColl*> symQueued;
-  for (struct ncclTaskColl* t = ncclIntruQueueHead(&scene.comm->planner.collSymTaskQueue); t != nullptr; t = t->next) {
-    symQueued.push_back(t);
-  }
-  EXPECT_EQ(symQueued, (std::vector<struct ncclTaskColl*>{&taskThird}));
-
-  // The caller's walk, bounded by the scene's node count so a stale tail cannot run off the end.
+  // What the stale tail costs: enqueue.cc walks the remainder to nullptr and bins every node it reaches.
   std::vector<struct ncclTaskColl*> remainder;
   for (struct ncclTaskColl* t = remainTasksHead; t != nullptr && remainder.size() < 3; t = t->next) {
     remainder.push_back(t);
   }
   EXPECT_EQ(remainder, (std::vector<struct ncclTaskColl*>{&taskFirst, &taskSecond}));
-  for (struct ncclTaskColl* t : remainder) {
-    EXPECT_EQ(std::find(symQueued.begin(), symQueued.end(), t), symQueued.end())
-      << "task is scheduled on both the legacy and the symmetric path";
-  }
+  EXPECT_EQ(std::find(remainder.begin(), remainder.end(), &taskThird), remainder.end())
+    << "task is scheduled on both the legacy and the symmetric path";
 }
 
 // ncclSymmetricTaskScheduler setup + work-counting loop (symmetric_sched.cc:299-352); packing's own fields unasserted.
