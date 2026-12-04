@@ -16,7 +16,6 @@ from unittest import mock
 from common.common import amdsmi
 
 _UINT64_MAX = 0xFFFFFFFFFFFFFFFF
-_MHZ = 1000000
 _wrapper = amdsmi.amdsmi_wrapper
 
 
@@ -38,28 +37,60 @@ class TestOdVoltLayout(unittest.TestCase):
 class TestOdVoltInfo(unittest.TestCase):
     """Each key reports its own field."""
 
-    def test_sclk_and_fclk_only(self):
-        # An MI350X reports OD_SCLK and OD_FCLK but no OD_MCLK.
+    # Every field gets a value no other field has, the unreported fabric clock fields too, so
+    # reading any field for another one fails.
+    _RANGES = {
+        "curr_sclk_range": (1, 2),
+        "curr_mclk_range": (3, 4),
+        "curr_fclk_range": (5, 6),
+        "sclk_freq_limits": (7, 8),
+        "mclk_freq_limits": (9, 10),
+        "fclk_freq_limits": (11, 12),
+    }
+    _POINTS = [(13, 14), (15, 16), (17, 18)]
+    _NUM_REGIONS = 19
+
+    def _info(self, ranges):
         handle = _wrapper.amdsmi_processor_handle()
 
         def _stub(_handle, data_ptr):
             data = data_ptr._obj
-            for name in ("curr_sclk_range", "curr_mclk_range", "curr_fclk_range"):
-                getattr(data, name).lower_bound = getattr(data, name).upper_bound = _UINT64_MAX
-            data.curr_sclk_range.lower_bound = 500 * _MHZ
-            data.curr_sclk_range.upper_bound = 2200 * _MHZ
-            data.curr_fclk_range.lower_bound = 1250 * _MHZ
-            data.curr_fclk_range.upper_bound = 1500 * _MHZ
+            for name, (lower, upper) in ranges.items():
+                getattr(data, name).lower_bound = lower
+                getattr(data, name).upper_bound = upper
+            for index, (frequency, voltage) in enumerate(self._POINTS):
+                data.curve.vc_points[index].frequency = frequency
+                data.curve.vc_points[index].voltage = voltage
+            data.num_regions = self._NUM_REGIONS
             return 0
 
         with mock.patch.object(_wrapper, "amdsmi_get_gpu_od_volt_info", _stub):
-            info = amdsmi.amdsmi_interface.amdsmi_get_gpu_od_volt_info(handle)
+            return amdsmi.amdsmi_interface.amdsmi_get_gpu_od_volt_info(handle)
+
+    def test_each_field_reports_its_own_value(self):
+        info = self._info(self._RANGES)
+        for name in ("curr_sclk_range", "curr_mclk_range", "sclk_freq_limits", "mclk_freq_limits"):
+            lower, upper = self._RANGES[name]
+            self.assertEqual(info[name], {"lower_bound": lower, "upper_bound": upper}, name)
         self.assertEqual(
-            info["curr_sclk_range"], {"lower_bound": 500 * _MHZ, "upper_bound": 2200 * _MHZ}
+            info["curve.vc_points"],
+            [{"frequency": frequency, "voltage": voltage} for frequency, voltage in self._POINTS],
         )
-        self.assertEqual(info["curr_mclk_range"], {"lower_bound": "N/A", "upper_bound": "N/A"})
-        self.assertEqual(info["sclk_freq_limits"], {"lower_bound": 0, "upper_bound": 0})
-        self.assertEqual(info["num_regions"], 0)
+        self.assertEqual(info["num_regions"], self._NUM_REGIONS)
+
+    def test_unavailable_clock_ranges_are_na(self):
+        # rocm_smi leaves UINT64_MAX in a range the GPU does not report, such as OD_MCLK on MI350X.
+        names = ("curr_sclk_range", "curr_mclk_range")
+        for unavailable in (names[:1], names[1:], names):
+            with self.subTest(unavailable=unavailable):
+                ranges = dict(self._RANGES, **{n: (_UINT64_MAX, _UINT64_MAX) for n in unavailable})
+                info = self._info(ranges)
+                for name in names:
+                    if name in unavailable:
+                        want = {"lower_bound": "N/A", "upper_bound": "N/A"}
+                    else:
+                        want = {"lower_bound": ranges[name][0], "upper_bound": ranges[name][1]}
+                    self.assertEqual(info[name], want, name)
 
 
 class TestOdVoltCurveRegions(unittest.TestCase):
