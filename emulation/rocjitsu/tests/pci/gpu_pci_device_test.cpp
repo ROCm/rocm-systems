@@ -4358,17 +4358,14 @@ TEST_F(GpuDeviceDelivery, MarshalsVmFaultInterruptWithProcessAndPage) {
   EXPECT_EQ(transport_.dword_at(kWptrAddress), kInterruptEntryBytes);
 }
 
-TEST_F(GpuDeviceDelivery, SerializesDiagnosticAndCompletionInterruptsOnThePciOwnerThread) {
-  std::atomic<bool> diagnostic_accepted = false;
-  std::jthread diagnostic([&] {
-    diagnostic_accepted =
-        device_.request_interrupt({.client_id = 0x1a, .source_id = 0x00, .data = {0x11111111}});
+TEST_F(GpuDeviceDelivery, SerializesFaultAndCompletionInterruptsOnThePciOwnerThread) {
+  std::jthread fault([&] {
+    device_.report_vm_fault_for_test(7, 0x1234000, rocjitsu::amdgpu::VmAccessKind::Write);
   });
   std::jthread completion([&] { device_.deliver_cp_interrupt_for_test(7, 0x22222222); });
-  diagnostic.join();
+  fault.join();
   completion.join();
 
-  ASSERT_TRUE(diagnostic_accepted.load());
   EXPECT_TRUE(transport_.triggered().empty())
       << "neither external producer may publish the multi-step ring transaction";
 
@@ -4378,7 +4375,7 @@ TEST_F(GpuDeviceDelivery, SerializesDiagnosticAndCompletionInterruptsOnThePciOwn
   EXPECT_EQ(transport_.dword_at(kWptrAddress), 2 * kInterruptEntryBytes);
   const uint32_t first = transport_.dword_at(kRingBase) & 0xffffu;
   const uint32_t second = transport_.dword_at(kRingBase + kInterruptEntryBytes) & 0xffffu;
-  EXPECT_TRUE((first == 0x001au && second == 0xb514u) || (first == 0xb514u && second == 0x001au))
+  EXPECT_TRUE((first == 0x001bu && second == 0xb514u) || (first == 0xb514u && second == 0x001bu))
       << "both requests must occupy distinct entries regardless of producer order";
 }
 

@@ -10,39 +10,10 @@
 
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace rocjitsu {
-
-/// @brief What the serving loop does about a signal it woke on.
-enum class ServerSignalAction {
-  KeepServing,      ///< Nothing arrived, or nothing this server acts on.
-  Stop,             ///< Shut down and exit.
-  DeliverInterrupt, ///< Ask each served device to put an entry in its interrupt ring.
-};
-
-/// @brief Map a signal the server waits on to what it should do about it.
-/// @details Exposed because the loop that consumes it needs a process, a socket
-/// and a connected client before it runs a single line, so nothing that tests
-/// the loop tests only this. A signal routed to the wrong arm, or an arm
-/// deleted, is otherwise invisible.
-/// @param[in] signal Signal number, or negative when the wait timed out.
-/// @returns What the loop should do next.
-[[nodiscard]] ServerSignalAction action_for_signal(int signal);
-
-/// @brief Serve one PCI function on @p socket_path until the process is signalled.
-/// @param[in] config_path Simulation config describing the GPU to present.
-/// @param[in] socket_path Filesystem path of the AF_UNIX socket to listen on.
-/// @param[in] ready_fd Optional pipe descriptor notified after the socket is ready.
-/// @returns A process exit status: zero on an orderly shutdown.
-/// @details Blocks. A VMM such as QEMU connects to the socket and presents the
-/// function to its guest as a real PCI device. The config must contain one
-/// local GPU; use the socket-list overload for a multi-GPU node.
-int run_vfio_server(const std::string &config_path, const std::string &socket_path,
-                    int ready_fd = -1, bool trace_fabric_effects = false);
 
 /// @brief Serve every local GPU in one node through its own PCI function.
 /// @param[in] config_path Simulation config describing the local GPU node.
@@ -53,28 +24,7 @@ int run_vfio_server(const std::string &config_path, const std::string &socket_pa
 /// @returns A process exit status: zero on an orderly shutdown.
 /// @details Blocks. All functions share one simulation engine and one process
 /// lifetime. A permanently stopped function fails the multi-function session.
-/// SIGUSR1 requests an interrupt on every function in the group.
 int run_vfio_server(const std::string &config_path, const std::vector<std::string> &socket_paths,
-                    int ready_fd = -1, bool trace_fabric_effects = false);
-
-/// @brief Run the server and request a simulation failure after readiness.
-/// @details Test-only entry point for proving that an engine failure after the
-/// socket becomes usable terminates the server and propagates its status.
-int run_vfio_server_with_engine_exit_for_test(const std::string &config_path,
-                                              const std::string &socket_path, int ready_fd,
-                                              int exit_code);
-
-/// @brief Request a simulation failure after all node sockets are ready.
-/// @details Test-only equivalent of the socket-list server overload.
-int run_vfio_server_with_engine_exit_for_test(const std::string &config_path,
-                                              const std::vector<std::string> &socket_paths,
-                                              int ready_fd, int exit_code);
-
-/// @brief Fail serving-thread startup after the specified number of successful starts.
-/// @details Test-only entry point that substitutes EAGAIN for pthread_create on the selected
-/// worker, exercising native error propagation and cleanup through ServingThread::start().
-int run_vfio_server_with_serving_thread_failure_for_test(
-    const std::string &config_path, const std::vector<std::string> &socket_paths, int ready_fd,
-    std::size_t successful_threads);
+                    int ready_fd, bool trace_fabric_effects);
 
 } // namespace rocjitsu

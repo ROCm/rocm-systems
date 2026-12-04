@@ -218,12 +218,6 @@ public:
   void deliver_cp_interrupt_for_test(uint32_t process_id, uint32_t event_id);
   void report_vm_fault_for_test(uint32_t process_id, uint64_t address, amdgpu::VmAccessKind access);
   [[nodiscard]] std::thread::id last_cp_interrupt_thread_for_test();
-  /// @brief Queue a diagnostic interrupt for delivery by the simulation owner.
-  /// @details External control threads use this instead of touching the
-  /// interrupt ring directly, so diagnostic requests and device completions
-  /// cannot race one another through the multi-step ring publication.
-  /// @returns Whether the request was admitted for the current transport.
-  [[nodiscard]] bool request_interrupt(const InterruptEntry &entry);
   [[nodiscard]] bool write_register_for_test(uint64_t byte_offset, uint32_t value) {
     return write_register(byte_offset, value);
   }
@@ -412,7 +406,7 @@ private:
     bool terminal = false;
   };
 
-  enum class InterruptRequestKind : uint8_t { Completion, VmFault, Diagnostic };
+  enum class InterruptRequestKind : uint8_t { Completion, VmFault };
 
   class InterruptRequest {
   public:
@@ -420,7 +414,7 @@ private:
     uint64_t generation = 0;
     uint64_t reset_epoch = 0;
     InterruptEntry entry;
-    InterruptRequestKind kind = InterruptRequestKind::Diagnostic;
+    InterruptRequestKind kind;
   };
 
   void enqueue_doorbell_notification(uint64_t byte_offset, uint64_t value, std::size_t width);
