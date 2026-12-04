@@ -12,10 +12,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <numeric>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "common/DeviceBufferHelpers.hpp"
+#include "common/Fp8WidenTestHelpers.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "common/ResourceGuards.hpp"
 #include "common/TestChecks.hpp"
@@ -878,6 +882,185 @@ TEST_F(DoneEventOrdering, StreamDestroyedThenSwitch)
             .withNumGpus(kMaxGpus)
             .withEnvironment({{"NCCL_DEBUG", "WARN"}})
             .withTimeout(std::chrono::seconds(kDoneEventTimeoutSeconds)));
+}
+
+
+// --- fp8 ReduceScatter widened to float (AICOMRCCL-4020) -------------------------------------------------------
+// With RCCL_FP8_RS_WIDEN_MIN_RANKS=3 (set by Fp8WidenTest::logEnv), an ungrouped fp8 Sum/Avg ReduceScatter on 3 or more
+// ranks runs widen -> float ReduceScatter -> narrow. All three
+// steps must stay inside the communicator's stream ordering, like any other collective: the widen must wait for the
+// previous collective when the stream changes, and the next collective must wait for the narrow. The test checks
+// every output element against a host reference, and reads RCCL's own COLL log to check that every call took the
+// widened path (DDA is off so it cannot take the call instead).
+
+struct Fp8WidenCase
+{
+    ncclDataType_t type;
+    bool           inPlace;
+    size_t         count; // fp8 elements per rank slice
+};
+
+// Rank r's value for element k of the slice that goes to rank dest: 0.5, 1, 1.5 or 2, so every partial sum is exact in
+// float and the widened result is the exact sum rounded to fp8 once. It depends on k only through k % kInputPeriod.
+static constexpr int kInputPeriod = 7;
+static double fp8WidenInput(int r, int dest, size_t k)
+{
+    return 0.5 * double(1 + (r + 3 * int(k % kInputPeriod) + 5 * dest) % 4);
+}
+
+static void runAlternatingStreamFp8ReduceScatters(int nGpus, int nIterations, const Fp8WidenCase& tc)
+{
+    const bool e5m2 = tc.type == ncclFloat8e5m2;
+    const size_t count = tc.count;
+
+    std::vector<int> devices(nGpus);
+    std::iota(devices.begin(), devices.end(), 0);
+    hipDeviceProp_t prop{};
+    HIP_CHECK(hipGetDeviceProperties(&prop, devices[0]));
+    const bool fnuz = Fp8WidenTest::deviceIsFnuz(prop.gcnArchName);
+
+    std::vector<ncclComm_t> comms(nGpus, nullptr);
+    ASSERT_EQ(ncclSuccess, ncclCommInitAll(comms.data(), nGpus, devices.data()));
+    std::vector<RCCLTestGuards::NcclCommAutoGuard> commGuards;
+    commGuards.reserve(nGpus);
+    for(int i = 0; i < nGpus; ++i)
+        commGuards.push_back(RCCLTestGuards::makeCommAutoGuard(comms[i]));
+
+    // One full send buffer per iteration, so in-place calls never overwrite a later iteration's input and every
+    // iteration's result is still there to check at the end.
+    const size_t sendBytes = count * nGpus;
+    std::vector<RCCLTestGuards::HipStreamAutoGuard>    streamGuards;
+    std::vector<RCCLTestGuards::DeviceBufferAutoGuard> bufGuards;
+    std::vector<hipStream_t> streamA(nGpus), streamB(nGpus);
+    std::vector<uint8_t*>    sendbuf(nGpus), recvbuf(nGpus);
+    std::vector<uint8_t>     host(sendBytes);
+    for(int i = 0; i < nGpus; ++i)
+    {
+        HIP_CHECK(hipSetDevice(devices[i]));
+        HIP_CHECK(hipStreamCreate(&streamA[i]));
+        streamGuards.push_back(RCCLTestGuards::makeStreamAutoGuard(streamA[i]));
+        HIP_CHECK(hipStreamCreate(&streamB[i]));
+        streamGuards.push_back(RCCLTestGuards::makeStreamAutoGuard(streamB[i]));
+        HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&sendbuf[i]), sendBytes * nIterations));
+        bufGuards.push_back(RCCLTestGuards::makeDeviceBufferAutoGuard(sendbuf[i]));
+        HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&recvbuf[i]), count * nIterations));
+        bufGuards.push_back(RCCLTestGuards::makeDeviceBufferAutoGuard(recvbuf[i]));
+        for(int dest = 0; dest < nGpus; ++dest)
+            for(size_t k = 0; k < count; ++k)
+                host[dest * count + k] = Fp8WidenTest::encode(fp8WidenInput(i, dest, k), e5m2, fnuz);
+        for(int iter = 0; iter < nIterations; ++iter)
+            HIP_CHECK(hipMemcpy(sendbuf[i] + iter * sendBytes, host.data(), sendBytes, hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemset(recvbuf[i], 0, count * nIterations));
+        HIP_CHECK(hipDeviceSynchronize());
+    }
+
+    // Ungrouped, back to back, alternating the stream every iteration with no synchronize in between: each launch
+    // from iteration 1 on takes the stream-change path. Even pairs of iterations run Sum, odd pairs Avg.
+    for(int iter = 0; iter < nIterations; ++iter)
+    {
+        const ncclRedOp_t op = ((iter / 2) & 1) ? ncclAvg : ncclSum;
+        for(int i = 0; i < nGpus; ++i)
+        {
+            uint8_t* send = sendbuf[i] + iter * sendBytes;
+            uint8_t* recv = tc.inPlace ? send + i * count : recvbuf[i] + iter * count;
+            hipStream_t stream = (iter & 1) ? streamB[i] : streamA[i];
+            ASSERT_EQ(ncclSuccess, ncclReduceScatter(send, recv, count, tc.type, op, comms[i], stream))
+                << "iter=" << iter << " rank=" << i;
+        }
+    }
+    for(int i = 0; i < nGpus; ++i)
+    {
+        HIP_CHECK(hipSetDevice(devices[i]));
+        HIP_CHECK(hipStreamSynchronize(streamA[i]));
+        HIP_CHECK(hipStreamSynchronize(streamB[i]));
+    }
+
+    // Sum: the exact float sum rounded once, bit-exact. Avg: float scales by 1/nRanks before the sum, so near a
+    // rounding tie the result may land one fp8 step away; allow that.
+    std::vector<uint8_t> got(count);
+    for(int i = 0; i < nGpus; ++i)
+    {
+        HIP_CHECK(hipSetDevice(devices[i]));
+        uint8_t wantSum[kInputPeriod], wantAvg[kInputPeriod];
+        for(int k = 0; k < kInputPeriod; ++k)
+        {
+            double sum = 0.0;
+            for(int r = 0; r < nGpus; ++r)
+                sum += Fp8WidenTest::decode(Fp8WidenTest::encode(fp8WidenInput(r, i, k), e5m2, fnuz), e5m2, fnuz);
+            wantSum[k] = Fp8WidenTest::encode(sum, e5m2, fnuz);
+            wantAvg[k] = Fp8WidenTest::encode(sum / nGpus, e5m2, fnuz);
+        }
+        for(int iter = 0; iter < nIterations; ++iter)
+        {
+            const bool avg = (iter / 2) & 1;
+            const uint8_t* src = tc.inPlace ? sendbuf[i] + iter * sendBytes + i * count : recvbuf[i] + iter * count;
+            HIP_CHECK(hipMemcpy(got.data(), src, count, hipMemcpyDeviceToHost));
+            size_t bad = 0, first = 0;
+            uint8_t firstWant = 0;
+            for(size_t k = 0; k < count; ++k)
+            {
+                const uint8_t want = avg ? wantAvg[k % kInputPeriod] : wantSum[k % kInputPeriod];
+                const int     diff = int(got[k]) - int(want);
+                if(avg ? (diff < -1 || diff > 1) : diff != 0)
+                {
+                    if(bad++ == 0)
+                    {
+                        first     = k;
+                        firstWant = want;
+                    }
+                }
+            }
+            EXPECT_EQ(0u, bad) << "rank " << i << " iter " << iter << (avg ? " avg" : " sum") << ": " << bad
+                               << " of " << count << " wrong, first at " << first << " got 0x" << std::hex
+                               << int(got[first]) << " want 0x" << int(firstWant);
+        }
+    }
+}
+
+// Runs one case in an isolated child with RCCL's COLL log in a file, then checks that every call took the widened path.
+static void runFp8WidenCase(const Fp8WidenCase& tc)
+{
+    int devCount = 0;
+    HIP_CHECK(hipGetDeviceCount(&devCount));
+    const int nGpus = std::min(devCount, kMaxGpus);
+    if(nGpus < 3)
+        GTEST_SKIP() << "fp8 widening starts at 3 ranks; found " << devCount << " GPUs";
+    runAlternatingStreamFp8ReduceScatters(nGpus, kIterations, tc);
+    if(::testing::Test::HasFatalFailure())
+        return;
+    const int widened = Fp8WidenTest::countWidenedCalls();
+    ASSERT_GE(widened, 0) << "no RCCL debug log";
+    EXPECT_EQ(kIterations * nGpus, widened) << "not every call took the widened fp8 ReduceScatter";
+}
+
+static ProcessIsolatedTestRunner::TestConfig fp8WidenConfig(const char* name, Fp8WidenCase tc,
+                                                            std::unordered_map<std::string, std::string> env)
+{
+    for(const auto& kv : Fp8WidenTest::logEnv())
+        env.emplace(kv.first, kv.second);
+    return ProcessIsolatedTestRunner::TestConfig(name, [tc]() { runFp8WidenCase(tc); })
+        .withNumGpus(kMaxGpus)
+        .withEnvironment(env)
+        .withTimeout(std::chrono::seconds(kDoneEventTimeoutSeconds));
+}
+
+// Ungrouped alternating-stream fp8 ReduceScatters on one communicator, Sum and Avg: e4m3 out-of-place, e4m3 in-place
+// over several scratch chunks (RCCL_FP8_RS_WIDEN_SCRATCH_MB=1), e5m2 out-of-place, and e4m3 with
+// RCCL_ADDON_DONE_EVENT_ORDERING=0, which this path must override because its scratch is shared across calls.
+TEST_F(DoneEventOrdering, Fp8WidenedReduceScatterStreamAlternation)
+{
+    ProcessIsolatedTestRunner::ExecutionOptions options;
+    options.stopOnFirstFailure = false;
+    options.verboseLogging     = true;
+
+    RUN_ISOLATED_TESTS_WITH_OPTIONS(
+        options,
+        fp8WidenConfig("Fp8WidenE4m3OutOfPlace", {ncclFloat8e4m3, false, 65536}, {}),
+        fp8WidenConfig("Fp8WidenE4m3InPlaceChunked", {ncclFloat8e4m3, true, 262144},
+                       {{"RCCL_FP8_RS_WIDEN_SCRATCH_MB", "1"}}),
+        fp8WidenConfig("Fp8WidenE5m2OutOfPlace", {ncclFloat8e5m2, false, 65536}, {}),
+        fp8WidenConfig("Fp8WidenE4m3AddonOrderingOff", {ncclFloat8e4m3, false, 65536},
+                       {{"RCCL_ADDON_DONE_EVENT_ORDERING", "0"}}));
 }
 
 } // namespace RcclUnitTesting

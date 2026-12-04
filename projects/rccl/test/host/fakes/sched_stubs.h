@@ -27,6 +27,14 @@ extern std::function<ncclResult_t(void*, void const*, size_t, struct ncclDevRedO
                                   hipEvent_t, void const*)>
     g_ncclLaunchOneRank;
 
+// device/onerank.cu fp8 widen/narrow launchers (the widened fp8 ReduceScatter in collectives.cc). Fail loud by default.
+extern std::function<ncclResult_t(float* /*dst*/, void const* /*src*/, size_t /*rowStride*/, size_t /*nRows*/,
+                                  size_t /*chunk*/, ncclDataType_t /*type*/, hipStream_t /*stream*/)>
+    g_rcclLaunchFp8Widen;
+extern std::function<ncclResult_t(void* /*dst*/, float const* /*src*/, size_t /*n*/, ncclDataType_t /*type*/,
+                                  hipStream_t /*stream*/)>
+    g_rcclLaunchFp8Narrow;
+
 void ResetSchedStubs();
 
 #endif  // RCCL_TEST_HOST_SCHED_STUBS_H_
