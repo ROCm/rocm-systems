@@ -630,6 +630,69 @@ struct AppliedSite {
   uint16_t target_pair_base = 0;
 };
 
+/// @brief The storage that growing .text moves: allocated sections and loaded bytes after it.
+class TextGrowthLayout {
+public:
+  /// @brief Read @p object's layout, or nullopt when its program headers are invalid.
+  [[nodiscard]] static std::optional<TextGrowthLayout> read(const AmdGpuCodeObject &object) {
+    const Section &text = *object.text_sections().front();
+    const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(object.image_data()),
+                                         object.image_size());
+    Elf64_Ehdr header = {};
+    std::memcpy(&header, image.data(), sizeof(header));
+    std::optional<std::vector<Elf64_Phdr>> segments =
+        read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
+    if (!segments) {
+      return std::nullopt;
+    }
+    TextGrowthLayout layout;
+    layout.text_end_ = text.vaddr() + text.size();
+    layout.file_end_ = text.sectionOffset() + text.size();
+    layout.sections_ = CodeObjectPatcher(object).section_headers();
+    layout.segments_ = std::move(*segments);
+    return layout;
+  }
+
+  /// @brief Whether growth moves the storage at @p destination, or any storage when it is empty.
+  [[nodiscard]] bool moves(std::optional<uint64_t> destination) const {
+    const auto contains = [&](uint64_t base, uint64_t size, uint64_t begin = 0) {
+      return size > begin &&
+             (!destination ||
+              (*destination >= base && *destination - base >= begin && *destination - base < size));
+    };
+    for (const Elf64_Shdr &section : sections_) {
+      if ((section.sh_flags & SHF_ALLOC) != 0 && section.sh_addr >= text_end_ &&
+          contains(section.sh_addr, section.sh_size)) {
+        return true;
+      }
+    }
+    for (const Elf64_Phdr &segment : segments_) {
+      if (segment.p_type != PT_LOAD || segment.p_memsz == 0) {
+        continue;
+      }
+      if (segment.p_offset >= file_end_) {
+        if (segment.p_vaddr >= text_end_ && contains(segment.p_vaddr, segment.p_memsz)) {
+          return true;
+        }
+      } else {
+        // Include unsectioned file-backed data and zero-fill after .text.
+        const uint64_t insertion_offset = file_end_ - segment.p_offset;
+        if (insertion_offset <= segment.p_filesz &&
+            contains(segment.p_vaddr, segment.p_memsz, insertion_offset)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+private:
+  uint64_t text_end_ = 0;
+  uint64_t file_end_ = 0;
+  std::vector<Elf64_Shdr> sections_;
+  std::vector<Elf64_Phdr> segments_;
+};
+
 /// @brief Records that keep each PC-relative data reference on its target once replace_text()
 /// grows .text.
 ///
@@ -3222,51 +3285,13 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
         [&](const SourceTextFacts::ControlFlowEdge &edge) { return !is_removed(edge.source); });
     if (retained_pc != source_facts_->pc_reads.end() || has_retained_edge ||
         !source_facts_->foreign_kernel_entries.empty()) {
-      const Section &text = *obj_.text_sections().front();
-      const uint64_t text_end = text.vaddr() + text.size();
-      const uint64_t file_end = text.sectionOffset() + text.size();
-      const CodeObjectPatcher source_patcher(obj_);
-      const std::vector<Elf64_Shdr> sections = source_patcher.section_headers();
-      const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj_.image_data()),
-                                           obj_.image_size());
-      Elf64_Ehdr header = {};
-      std::memcpy(&header, image.data(), sizeof(header));
-      const std::optional<std::vector<Elf64_Phdr>> segments =
-          read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
-      if (!segments) {
+      const std::optional<TextGrowthLayout> layout = TextGrowthLayout::read(obj_);
+      if (!layout) {
         out.errors.emplace_back("invalid program headers for replacement text growth");
         return out;
       }
       const auto storage_moves = [&](std::optional<uint64_t> destination) {
-        const auto contains = [&](uint64_t base, uint64_t size, uint64_t begin = 0) {
-          return size > begin &&
-                 (!destination || (*destination >= base && *destination - base >= begin &&
-                                   *destination - base < size));
-        };
-        for (const Elf64_Shdr &section : sections) {
-          if ((section.sh_flags & SHF_ALLOC) != 0 && section.sh_addr >= text_end &&
-              contains(section.sh_addr, section.sh_size)) {
-            return true;
-          }
-        }
-        for (const Elf64_Phdr &segment : *segments) {
-          if (segment.p_type != PT_LOAD || segment.p_memsz == 0) {
-            continue;
-          }
-          if (segment.p_offset >= file_end) {
-            if (segment.p_vaddr >= text_end && contains(segment.p_vaddr, segment.p_memsz)) {
-              return true;
-            }
-          } else {
-            // Include unsectioned file-backed data and zero-fill after .text.
-            const uint64_t insertion_offset = file_end - segment.p_offset;
-            if (insertion_offset <= segment.p_filesz &&
-                contains(segment.p_vaddr, segment.p_memsz, insertion_offset)) {
-              return true;
-            }
-          }
-        }
-        return false;
+        return layout->moves(destination);
       };
       if (retained_pc != source_facts_->pc_reads.end() && storage_moves(std::nullopt)) {
         out.errors.emplace_back(
