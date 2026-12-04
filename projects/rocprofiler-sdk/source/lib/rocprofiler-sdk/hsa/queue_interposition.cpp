@@ -110,6 +110,14 @@ auto s_consumer_transition_in_progress = std::atomic<bool>{false};
 // pending hardware advance that would leave real_wdid ahead of virtual_wptr.
 auto s_bypass_inflight = std::atomic<uint32_t>{0};
 
+amd_signal_t*
+get_amd_signal(hsa_signal_t signal)
+{
+    // The ROCr signal handle is the address of its ABI descriptor.
+    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+    return reinterpret_cast<amd_signal_t*>(signal.handle);
+}
+
 bool
 has_active_queue_interposition_consumers()
 {
@@ -172,8 +180,7 @@ lookup_queue_state(const hsa_queue_t* queue, bool create_if_missing)
 queue_state_ptr_t
 lookup_queue_state_by_doorbell(hsa_signal_t signal, bool create_if_missing)
 {
-    // NOLINTNEXTLINE(performance-no-int-to-ptr)
-    const auto* _amd_signal = reinterpret_cast<amd_signal_t*>(signal.handle);
+    const auto* _amd_signal = get_amd_signal(signal);
 
     if(!_amd_signal) return queue_state_ptr_t{};
 
@@ -988,10 +995,10 @@ forward_completion(hsa_signal_t                             proxy,
                    hsa_signal_t                             application,
                    decltype(&hsa_signal_subtract_screlease) subtract)
 {
-    auto* source     = reinterpret_cast<amd_signal_t*>(proxy.handle);
-    auto* target     = reinterpret_cast<amd_signal_t*>(application.handle);
-    target->start_ts = source->start_ts;
-    target->end_ts   = source->end_ts;
+    const auto* source = get_amd_signal(proxy);
+    auto*       target = get_amd_signal(application);
+    target->start_ts   = source->start_ts;
+    target->end_ts     = source->end_ts;
     subtract(application, 1);
 }
 
@@ -1000,7 +1007,7 @@ complete_dispatch(completion_monitor&                          mon,
                   const std::shared_ptr<queue_info_session_t>& session,
                   hsa_signal_t                                 application)
 {
-    if(application.handle)
+    if(application.handle != 0)
         forward_completion(session->packet_data.front().completion_signal,
                            application,
                            get_core_table()->hsa_signal_subtract_screlease_fn);
@@ -1092,7 +1099,7 @@ force_retire_all(completion_monitor& mon)
             complete_dispatch(mon, pending.session, pending.application_signal);
         else
         {
-            if(pending.application_signal.handle) hand_off_forward(pending);
+            if(pending.application_signal.handle != 0) hand_off_forward(pending);
             retire_completion_async(mon, pending.session, false);
         }
     }
@@ -1132,7 +1139,7 @@ completion_monitor_loop(completion_monitor& mon)
         {
             retire_completed(mon, scratch);
             mon.record_emitter->async([fences = std::move(fences)]() {
-                for(auto& fence : fences)
+                for(const auto& fence : fences)
                     fence->set_value();
             });
         }
@@ -2046,7 +2053,7 @@ process_doorbell_impl(const queue_state_ptr_t& state,
         const auto completed = has_completed(orphan);
         if(!completed) ++incomplete;
 
-        if(orphan.application_signal.handle)
+        if(orphan.application_signal.handle != 0)
         {
             if(completed)
                 forward_completion(orphan.completion_signal,
@@ -2559,7 +2566,7 @@ stop_completion_monitor()
     // immediately once finalization has begun, leaving force_retire_all above and this join to
     // dispose of everything.
     if(mon.record_emitter) mon.record_emitter->join();
-    for(auto& fence : fences)
+    for(const auto& fence : fences)
         fence->set_value();
 }
 
