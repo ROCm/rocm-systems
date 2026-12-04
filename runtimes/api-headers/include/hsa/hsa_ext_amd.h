@@ -1090,10 +1090,12 @@ typedef enum hsa_amd_agent_info_s {
    * rejected if the agent's DMA engines cannot be brought up.
    *
    * A broadcast is carried by the agent's DMA engines, either by a dedicated
-   * multicast packet or by per-destination fan-out. Which of the two services
-   * a given copy depends on the transfer size and on how many destinations
-   * the packet can describe, and is not observable here - a request larger
-   * than one routing can take is served by the other rather than rejected.
+   * multicast packet or by per-destination fan-out, or, where the DMA engines
+   * are unavailable, by a compute-shader blit. Which of these services a given
+   * copy depends on the agent's configuration, the transfer size and how many
+   * destinations the packet can describe, and is not observable here - a
+   * request larger than one routing can take is split, or served by another
+   * routing, rather than rejected.
    * The reported count therefore holds at every transfer size, and is the
    * limit of ::hsa_amd_memory_copy_op_t::num_entries itself on any agent able
    * to service a broadcast at all.
@@ -2547,6 +2549,11 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   wait.value      -- reference value for the comparison
  *   wait.mask       -- AND mask applied to the polled value before comparison
  *
+ *   An entry's wait condition must not depend on a signal operation of a
+ *   later entry in the same call, or of any later submission. Entries can
+ *   share one SDMA queue, and a pending wait can hold back every later entry
+ *   in that queue, so such a wait may never be satisfied.
+ *
  * Signal-after-copy (orthogonal, any operation type):
  *   signal.operation -- signal operation (hsa_amd_memory_copy_signal_op_t).
  *                       NONE (0) = no signal.  This is a raw GPU-side atomic,
@@ -2586,6 +2593,8 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   dst_agent_list   -- caller-owned array of num_entries destination agents
  *   size_list        -- caller-owned array of num_entries swap sizes in bytes
  *   num_entries      -- number of entries (>= 1, <= 65535)
+ *   The two regions of an exchange must be identical or disjoint; the result
+ *   of exchanging partially overlapping regions is undefined.
  *
  * LINEAR_SWAP (single, when num_entries == 0):
  *   src, src_agent  -- first buffer pointer and agent (modified in place)
@@ -2593,6 +2602,8 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   src_size        -- size of the source region in bytes
  *   dst_size        -- size of the destination region in bytes
  *   num_entries     -- 0
+ *   The two regions of an exchange must be identical or disjoint; the result
+ *   of exchanging partially overlapping regions is undefined.
  *
  * LINEAR_INDIRECT_SRC / _DST / _SRCDST: one or more indirect transfers whose
  * source and/or destination address is resolved at execution time by the
@@ -2721,6 +2732,10 @@ typedef struct hsa_amd_memory_copy_op_s {
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT copy_ops is NULL, num_copy_ops
  * is 0, any src/dst pointers are NULL, or completion_signal is invalid.
+ *
+ * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES A LINEAR_SWAP or LINEAR_BROADCAST
+ * op served by the shader blit needs more dispatches than one blit queue
+ * reservation holds while dep_signals is non-empty; split the op into smaller ones.
  */
 hsa_status_t HSA_API
     hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* copy_ops,
@@ -2761,6 +2776,9 @@ hsa_status_t HSA_API
  * separately via @p fail_index rather than through this struct.
  *
  * The @c version field must be set to @c HSA_AMD_MEMORY_COPY_OP_V2_VERSION.
+ *
+ * A single-entry LINEAR op and a LINEAR_BROADCAST op must have a non-zero
+ * @c size; a zero size is rejected with HSA_STATUS_ERROR_INVALID_ARGUMENT.
  */
 typedef struct hsa_amd_memory_copy_op_v2_s {
   uint32_t version;                       /**< Struct version. Must be HSA_AMD_MEMORY_COPY_OP_V2_VERSION. */
@@ -2864,14 +2882,13 @@ typedef struct hsa_amd_memory_copy_op_v2_s {
  * for its type, or completion_signal is invalid: nothing is queued, and
  * @p fail_index is untouched. Also returned, with @p fail_index set, for an
  * entry whose agent cannot service its op type at submission time, for
- * example an indirect or rect op routed to an agent with SDMA disabled, a
- * broadcast op routed to an agent with SDMA disabled and no broadcast shader
- * for its ISA, or a swap op on an agent with neither an SDMA swap packet nor
- * a swap shader for its ISA.
+ * example an indirect or rect op routed to an agent with SDMA disabled.
  *
  * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES An already-validated entry
  * could not be queued, for example because its num_entries exceeds what the
- * SDMA ring can carry in one submission. See @p fail_index.
+ * SDMA ring can carry in one submission, or because a LINEAR_SWAP or
+ * LINEAR_BROADCAST op served by the shader blit needs more dispatches than one
+ * blit queue reservation holds while dep_signals is non-empty. See @p fail_index.
  */
 hsa_status_t HSA_API
     hsa_amd_memory_async_batch_copy_v2(const hsa_amd_memory_copy_op_v2_t* copy_ops,

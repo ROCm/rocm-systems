@@ -122,6 +122,24 @@ struct MemoryWaitScoreboardTest : ::testing::Test {
   }
 };
 
+TEST_F(MemoryWaitScoreboardTest, UnobservedBindClearsInstructionSnapshot) {
+  auto decoder = Decoder::create(IsaFamily::Cdna4);
+  const auto words = cdna4::build_sopp(cdna4::kSNopSopp);
+  const auto decoded = decoder->decode_window(words);
+  ASSERT_TRUE(decoded.succeeded());
+
+  state.bind(0x100, nullptr, nullptr, decoded.value().get());
+  ASSERT_TRUE(state.bound_instruction());
+  EXPECT_EQ(state.bound_instruction()->pc(), 0x100u);
+
+  state.bind(0x104, nullptr, nullptr);
+  EXPECT_FALSE(state.bound_instruction());
+
+  state.bind(0x108, nullptr, nullptr, decoded.value().get());
+  ASSERT_TRUE(state.bound_instruction());
+  EXPECT_EQ(state.bound_instruction()->pc(), 0x108u);
+}
+
 TEST_F(MemoryWaitScoreboardTest, DeferredRegisterHazardUsesIssueEvidenceAndWritebackLanes) {
   ComputeUnitCore::Config config{};
   config.arch = IsaFamily::Cdna4;

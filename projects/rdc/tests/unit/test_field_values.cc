@@ -239,6 +239,21 @@ TEST(FieldValues, ANameFillingItsBufferIsCutToFit) {
   });
 }
 
+// amd-smi reports a GPU without an OAM ID, such as a partition other than the first of its
+// GPU, with an oam_id of UINT32_MAX: RDC_FI_OAM_ID has no value then, rather than 4294967295.
+TEST(FieldValues, AGpuWithoutAnOamIdHasNone) {
+  with_fake({{"RDC_FAKE_SENTINEL", "amdsmi_get_gpu_asic_info@1"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              rdc_field_value value = dirty_value();
+              ASSERT_EQ(fetcher.fetch_smi_field(2, RDC_FI_OAM_ID, &value), RDC_ST_OK);
+              EXPECT_EQ(value.value.l_int, 2);
+              value = dirty_value();
+              EXPECT_NE(fetcher.fetch_smi_field(1, RDC_FI_OAM_ID, &value), RDC_ST_OK);
+              EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+              EXPECT_EQ(value.value.l_int, 0);  // not 4294967295
+            });
+}
+
 // When its profile cannot be read, a GPU counts as one partition: a partition
 // past that has no clock, rather than one read past the valid clocks.
 TEST(FieldValues, APartitionPastThePartitionCountHasNoClock) {

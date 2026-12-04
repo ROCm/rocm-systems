@@ -521,12 +521,11 @@ namespace {
             // assembled without the fixup.  Shaders that do not vary by
             // revision leave this slot zeroed.
             const ASICShader& rev0 = compiled_shader_it->second.compute_1250_rev0;
-            // An entry that supplies the later-revision blob must supply the
-            // revision 0 blob too.  Falling back would hand a revision 0 part
-            // the blob assembled without the fixup, and the check below cannot
-            // catch it because the fallback pointer is valid.
+            // The trap handler must supply the revision 0 blob with the later one:
+            // falling back would hand a revision 0 part the handler assembled
+            // without the fixup, which the check below cannot catch.
             assert((rev0.code != NULL ||
-                    compiled_shader_it->second.compute_1250.code == NULL) &&
+                    std::strcmp(func_name, "TrapHandlerKfdExceptions") != 0) &&
                    "Incomplete shader table entry for this revision");
             asic_shader =
                 (rev0.code != NULL) ? &rev0 : &compiled_shader_it->second.compute_1250;
@@ -1928,9 +1927,48 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   // would never run either, as the failed op's own decrement never comes. The
   // signals are leaked instead, a few bytes per failed op.
   bool in_flight = false;
+  // Drives a fused prologue to 0 once the caller's dependencies reach 0. On
+  // profiled gfx125+ it is the only gate in front of the bodies, so it must
+  // be neither released early nor left at 1.
+  auto release_prologue_after_deps = [&]() noexcept {
+    if (!fused || !prologue_signal) return;
+    struct DepRelease {
+      std::atomic<size_t> remaining;
+      core::Signal* prologue;
+    };
+    try {
+      std::vector<core::Signal*> pending_deps;
+      for (core::Signal* s : dep_signals)
+        if (s->LoadRelaxed() != 0) pending_deps.push_back(s);
+      if (pending_deps.empty()) {
+        prologue_signal->StoreRelease(0);
+        return;
+      }
+      auto* rel = new DepRelease{{pending_deps.size()}, prologue_signal.get()};
+      for (core::Signal* s : pending_deps) {
+        core::Runtime::runtime_singleton_->SetAsyncSignalHandler(
+            core::Signal::Convert(s), HSA_SIGNAL_CONDITION_EQ, 0,
+            [](hsa_signal_value_t, void* arg) -> bool {
+              auto* r = reinterpret_cast<DepRelease*>(arg);
+              if (r->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                r->prologue->StoreRelease(0);
+                delete r;
+              }
+              return false;
+            },
+            reinterpret_cast<void*>(rel));
+      }
+    } catch (...) {
+      // No memory for the deferred release: wait for the deps on this thread.
+      for (core::Signal* s : dep_signals)
+        s->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, -1, HSA_WAIT_STATE_BLOCKED);
+      prologue_signal->StoreRelease(0);
+    }
+  };
   // An exception after a doorbell must not free signals the engines still use.
   MAKE_SCOPE_GUARD([&]() {
     if (!in_flight) return;
+    release_prologue_after_deps();
     prologue_signal.release();
     for (auto& bp : body_signal_ptrs) bp.release();
   });
@@ -1938,34 +1976,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     if (!in_flight) return err;
     // The lost prologue also polled the caller's dependencies, so releasing
     // it now would let queued bodies run before those deps are satisfied.
-    // Defer the release until the remaining dependencies reach 0.
-    if (fused && prologue_signal) {
-      struct DepRelease {
-        std::atomic<size_t> remaining;
-        core::Signal* prologue;
-      };
-      std::vector<core::Signal*> pending_deps;
-      for (core::Signal* s : dep_signals)
-        if (s->LoadRelaxed() != 0) pending_deps.push_back(s);
-      if (pending_deps.empty()) {
-        prologue_signal->StoreRelease(0);
-      } else {
-        auto* rel = new DepRelease{{pending_deps.size()}, prologue_signal.get()};
-        for (core::Signal* s : pending_deps) {
-          core::Runtime::runtime_singleton_->SetAsyncSignalHandler(
-              core::Signal::Convert(s), HSA_SIGNAL_CONDITION_EQ, 0,
-              [](hsa_signal_value_t, void* arg) -> bool {
-                auto* r = reinterpret_cast<DepRelease*>(arg);
-                if (r->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                  r->prologue->StoreRelease(0);
-                  delete r;
-                }
-                return false;
-              },
-              reinterpret_cast<void*>(rel));
-        }
-      }
-    }
+    release_prologue_after_deps();
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut: error %d after the first submission, leaking %zu signal(s)",
              static_cast<int>(err), body_signal_ptrs.size() + (prologue_signal ? 1 : 0));
@@ -1978,11 +1989,6 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
 
   if (fused) {
     // === gfx125+ WaitSignal path (1 doorbell for coordinator) ===
-
-    // Without an epilogue the final packet of each engine group decrements
-    // out_signal directly; together they make this op's single decrement.
-    if (!use_group_signal && engine_groups.size() > 1)
-      out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size() - 1));
 
     // Gather coordinator group entries.
     std::vector<void*> coord_dsts;
@@ -2004,6 +2010,26 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
         }
       }
     }
+
+    // Size every group before the first doorbell, so a ring-capacity failure
+    // fails the op with nothing queued.
+    for (const auto& grp : engine_groups) {
+      if (grp.first == coord_idx) continue;
+      stat = engines[grp.second[0]].blit->SubmitBodies(
+          op, dst_list, src_list, size_list, grp.second, ind_src, ind_dst, body_deps, body_out,
+          nullptr, dst_size_list, true);
+      if (stat != HSA_STATUS_SUCCESS) return stat;
+    }
+    stat = coordinator->SubmitFusedCoordinator(
+        dep_signals, out_signal, prologue_signal.get(), use_group_signal ? &body_out : nullptr,
+        op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b, ind_src, ind_dst, body_deps,
+        true);
+    if (stat != HSA_STATUS_SUCCESS) return stat;
+
+    // Without an epilogue the final packet of each engine group decrements
+    // out_signal directly; together they make this op's single decrement.
+    if (!use_group_signal && engine_groups.size() > 1)
+      out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size() - 1));
 
     // Submit non-coordinator engine bodies first (they start working while
     // the coordinator's epilogue poll waits for them).
@@ -2055,6 +2081,14 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
       }
     }
 
+    // Size every group before the prologue rings, as on the fused path.
+    for (const auto& grp : engine_groups) {
+      stat = engines[grp.second[0]].blit->SubmitBodies(
+          op, dst_list, src_list, size_list, grp.second, ind_src, ind_dst, body_deps, body_out,
+          nullptr, dst_size_list, true);
+      if (stat != HSA_STATUS_SUCCESS) return stat;
+    }
+
     // Prologue
     if (need_prologue) {
       LogPrint(HSA_AMD_LOG_FLAG_SDMA,
@@ -2099,7 +2133,9 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   }
 
   // --- Async cleanup: destroy prologue_signal and body_signals when done ---
-  {
+  // Every packet is queued, so the op completes regardless; failing to register
+  // the cleanup only leaks the signals and must not report the op as failed.
+  try {
     struct CleanupCtx {
       core::Signal* prologue = nullptr;
       std::vector<core::Signal*> bodies;
@@ -2125,6 +2161,10 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     } else {
       delete ctx;
     }
+  } catch (...) {
+    prologue_signal.release();
+    for (auto& bp : body_signal_ptrs) bp.release();
+    LogPrint(HSA_AMD_LOG_FLAG_SDMA, "SDMA FanOut: cleanup not registered, leaking signals");
   }
 
   return HSA_STATUS_SUCCESS;
@@ -2298,8 +2338,11 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
                    dep_signals.empty() ? 0 : core::Signal::Convert(dep_signals[0]).handle,
                    core::Signal::Convert(out_signal_obj).handle);
           std::vector<void*> dsts(op.dst_list, op.dst_list + num_entries);
-          return sdma_blit->SubmitLinearCopyBroadcastCommand(
+          const hsa_status_t bcast = sdma_blit->SubmitLinearCopyBroadcastCommand(
               dsts, op.src, op.size, dep_signals, out_signal);
+          // INVALID_ARGUMENT for a non-zero size means only that a destination
+          // pair cannot share one broadcast packet; nothing was queued, so fan-out serves it.
+          if (bcast != HSA_STATUS_ERROR_INVALID_ARGUMENT || op.size == 0) return bcast;
         }
       }
     }
@@ -2518,7 +2561,8 @@ void GpuAgent::RetireWaitSignalChains(bool all) {
 
 hsa_status_t GpuAgent::DmaCopyBatch(const core::AmdMemoryCopyOpInternal* ops,
                                     uint32_t num_ops,
-                                    std::vector<core::Signal*>& dep_signals) {
+                                    std::vector<core::Signal*>& dep_signals,
+                                    uint32_t first_op_index) {
   if (num_ops == 0) {
     return HSA_STATUS_SUCCESS;
   }
@@ -2581,8 +2625,8 @@ hsa_status_t GpuAgent::DmaCopyBatch(const core::AmdMemoryCopyOpInternal* ops,
       core::Agent* src_agent = core::Agent::Convert(op.src_agent);
       uint32_t rec_mask = 0;
       DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
-      // Rotate by op index so one batch's entries don't queue behind each other.
-      int engine_offset = NthSdmaEngine(rec_mask, i);
+      // Rotate by the op's position in this agent's share of the batch.
+      int engine_offset = NthSdmaEngine(rec_mask, first_op_index + i);
       if (!engine_offset) {
         bool is_h2d = (src_agent->device_type() == core::Agent::kAmdCpuDevice &&
                        dst_agent->device_type() == core::Agent::kAmdGpuDevice);
@@ -2727,8 +2771,13 @@ hsa_status_t GpuAgent::DmaCopyBatch(const core::AmdMemoryCopyOpInternal* ops,
     std::vector<core::Signal*> no_deps, gang_signals;
     status = ws_blit->SubmitCommand(nullptr, 0, 0, no_deps, *chain[2], gang_signals);
     if (status != HSA_STATUS_SUCCESS) return status;
-    std::lock_guard<std::mutex> lock(ws_retire_lock_);
-    ws_retire_.push_back(chain);
+    // Every command is queued, so failing to track the chain only leaks it.
+    try {
+      std::lock_guard<std::mutex> lock(ws_retire_lock_);
+      ws_retire_.push_back(chain);
+    } catch (...) {
+      LogPrint(HSA_AMD_LOG_FLAG_SDMA, "SDMA wait/signal: chain not tracked, leaking signals");
+    }
   }
 
   return HSA_STATUS_SUCCESS;

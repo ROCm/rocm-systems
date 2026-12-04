@@ -184,6 +184,7 @@ class BlitSdmaBase : public core::Blit {
   /// @param body_deps  Dependencies for the body WaitSignal packets on this ring.
   ///   When prologue is on the same ring, these are satisfied in-order (the wait
   ///   resolves immediately), but are still encoded for packet correctness.
+  /// @param size_check_only  Only report whether the submission fits the ring; queue nothing.
   virtual hsa_status_t SubmitFusedCoordinator(
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
@@ -195,7 +196,7 @@ class BlitSdmaBase : public core::Blit {
       const std::vector<size_t>& sizes_a,
       const std::vector<size_t>& sizes_b,
       bool indirect_src, bool indirect_dst,
-      const std::vector<core::Signal*>& body_deps) = 0;
+      const std::vector<core::Signal*>& body_deps, bool size_check_only = false) = 0;
 
   /// @brief Unified body submission: one ring reservation (one doorbell) for all
   /// entries in an engine group.  Dispatches internally to copy / swap / indirect
@@ -215,6 +216,7 @@ class BlitSdmaBase : public core::Blit {
   ///   the body fences this signal to 0 on completion instead of atomic-
   ///   decrementing out_signal.  Caller allocates one per engine group.
   /// @param dst_size_list  Optional per-entry dst-side swap sizes (null = symmetric).
+  /// @param size_check_only  Only report whether the submission fits the ring; queue nothing.
   virtual hsa_status_t SubmitBodies(
       hsa_amd_memory_copy_op_type_t op,
       void* const* dst_list,
@@ -225,7 +227,7 @@ class BlitSdmaBase : public core::Blit {
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal* body_signal = nullptr,
-      const size_t* dst_size_list = nullptr) = 0;
+      const size_t* dst_size_list = nullptr, bool size_check_only = false) = 0;
 
   /// @brief Poll user memory until (*addr & mask) <function> value holds, after
   /// @p dep_signals; decrements @p out_signal when satisfied.
@@ -384,7 +386,7 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       const std::vector<size_t>& sizes_a,
       const std::vector<size_t>& sizes_b,
       bool indirect_src, bool indirect_dst,
-      const std::vector<core::Signal*>& body_deps) override;
+      const std::vector<core::Signal*>& body_deps, bool size_check_only = false) override;
 
   hsa_status_t SubmitBodies(
       hsa_amd_memory_copy_op_type_t op,
@@ -396,7 +398,7 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal* body_signal = nullptr,
-      const size_t* dst_size_list = nullptr) override;
+      const size_t* dst_size_list = nullptr, bool size_check_only = false) override;
 
   hsa_status_t SubmitMemoryWait(void* addr, uint32_t function, uint64_t value, uint64_t mask,
                                 const std::vector<core::Signal*>& dep_signals,

@@ -333,7 +333,8 @@ class GpuAgent : public GpuAgentInt {
   // @brief Override from core::Agent.
   hsa_status_t DmaCopyBatch(const core::AmdMemoryCopyOpInternal* ops,
                             uint32_t num_ops,
-                            std::vector<core::Signal*>& dep_signals) override;
+                            std::vector<core::Signal*>& dep_signals,
+                            uint32_t first_op_index = 0) override;
 
   // @brief Override from core::Agent.
   // @p peer_agent, if not null, is the GPU every rect is copied to; a copy with a peer in the

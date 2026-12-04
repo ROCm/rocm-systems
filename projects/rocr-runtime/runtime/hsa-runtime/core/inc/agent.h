@@ -288,6 +288,7 @@ class Agent : public Checked<0xF6BC25EB17E6F917> {
   // @param [in] ops Array of copy operations (internal representation).
   // @param [in] num_ops Number of operations in the array.
   // @param [in] dep_signals Array of signal dependencies shared by all ops.
+  // @param [in] first_op_index Index of ops[0] among the caller's ops for this agent.
   //
   // The completion signal is obtained from each op's completion_signal field.
   // All ops in a single call must share the same completion signal.
@@ -296,7 +297,8 @@ class Agent : public Checked<0xF6BC25EB17E6F917> {
   virtual hsa_status_t DmaCopyBatch(
       const AmdMemoryCopyOpInternal* ops,
       uint32_t num_ops,
-      std::vector<core::Signal*>& dep_signals) {
+      std::vector<core::Signal*>& dep_signals,
+      uint32_t first_op_index = 0) {
     return HSA_STATUS_ERROR;
   }
 

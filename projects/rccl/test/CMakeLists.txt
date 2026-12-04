@@ -302,6 +302,9 @@ if(BUILD_TESTS)
     RasClientHelpersTests.cpp
     RasDiagnosticsTests.cpp
     RasJsonTests.cpp
+    RasProgressCountersTests.cpp
+    RasProgressCountersSlotTests.cpp
+    RasProgressCountersInFlightTests.cpp
     ReduceScatterTests.cpp
     ReduceTests.cpp
     RegisterTests.cpp

@@ -1074,6 +1074,20 @@ hsa_status_t hsa_amd_memory_async_batch_copy_v2(const hsa_amd_memory_copy_op_v2_
         if (range.x == 0 || range.y == 0 || range.z == 0) {
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
         }
+        // The agent-independent geometry SubmitCopyRectCommand enforces, checked
+        // here so a bad rect is rejected before any op of the batch is queued.
+        const hsa_pitched_ptr_t& rs = op.rect_src[index].pitched_ptr;
+        const hsa_pitched_ptr_t& rd = op.rect_dst[index].pitched_ptr;
+        const hsa_dim3_t& so = op.rect_src[index].offset;
+        const hsa_dim3_t& dof = op.rect_dst[index].offset;
+        if (reinterpret_cast<uintptr_t>(rs.base) % 4 != 0 ||
+            reinterpret_cast<uintptr_t>(rd.base) % 4 != 0 || rs.pitch % 4 != 0 ||
+            rd.pitch % 4 != 0 || rs.slice % 4 != 0 || rd.slice % 4 != 0 ||
+            uint64_t(so.x) + range.x > rs.pitch || uint64_t(dof.x) + range.x > rd.pitch ||
+            (rs.slice != 0 && uint64_t(so.y) + range.y > rs.slice / rs.pitch) ||
+            (rd.slice != 0 && uint64_t(dof.y) + range.y > rd.slice / rd.pitch) ||
+            (range.z > 1 && (rs.slice == 0 || rd.slice == 0)))
+          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       }
       break;
     default:
@@ -1083,10 +1097,9 @@ hsa_status_t hsa_amd_memory_async_batch_copy_v2(const hsa_amd_memory_copy_op_v2_
     const bool is_multi =
         (op.num_entries > 0);
 
-    // Every single-entry form validated above now rejects a zero transfer
-    // size, and multi-entry forms were always queued, so every op is queued
-    // unconditionally.  Dropping one here instead would return success while
-    // leaving its completion signal untouched, hanging any waiter.
+    // Single-entry forms reject a zero size above and multi-entry forms always
+    // carry work, so every op is queued; dropping one would return success
+    // with its completion signal still pending.
     core::Agent* copy_agent = nullptr;
     // Ops that carry a multi-entry dst_agent list (broadcast, multi-linear,
     // rect, multi-swap, and multi-indirect) do not have a scalar dst_agent to
@@ -1132,10 +1145,13 @@ hsa_status_t hsa_amd_memory_async_batch_copy_v2(const hsa_amd_memory_copy_op_v2_
   // did not complete (see hsa_amd_memory_async_batch_copy_v2's @details for
   // what may have run). Any non-success status from DmaCopyBatch stops
   // submission here and reports where.
+  // Per-agent op position, so engine rotation matches one v1 DmaCopyBatch call.
+  std::map<core::Agent*, uint32_t> agent_op_index;
   for (const PendingOp& p : pending) {
     hsa_status_t status;
     try {
-      status = p.copy_agent->DmaCopyBatch(&p.op, 1, dep_signal_list);
+      status = p.copy_agent->DmaCopyBatch(&p.op, 1, dep_signal_list,
+                                          agent_op_index[p.copy_agent]++);
     } catch (...) {
       // Earlier entries may already be queued: report where submission
       // stopped before the outer CATCH converts the exception to a status.

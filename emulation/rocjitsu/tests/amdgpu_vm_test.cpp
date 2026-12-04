@@ -112,6 +112,8 @@ using GpuMemoryTestAccess = LegacyAddressSpaceTestAccess;
 
 class CommandProcessorPlacementTestAccess {
 public:
+  static const auto &spis(const CommandProcessor &cp) { return cp.spis_; }
+
   static std::pair<uint32_t, VmAccessOutcome> place(CommandProcessor &cp, DispatchEntry &entry) {
     std::lock_guard lock(cp.hw_queue_mutex_);
     const auto result = cp.dispatch_workgroups(entry);
@@ -2433,6 +2435,64 @@ TEST(RdnaDispatchTest, Rdna4RejectsWorkgroupAbove64KiBInWgpMode) {
   f.engine->run();
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_TRUE(snap->snapshots().empty());
+}
+
+TEST(RdnaDispatchTest, NestedXcdProcessorsRegisterOnlyTheirOwnShaderEngines) {
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(R"({
+    "num_threads": 1, "vm": {"arch": "rdna4"},
+    "topology": {"root": {"name": "soc", "type": "soc", "children": [
+      {"name": "vram", "type": "gpu_memory"},
+      {"name": "outer", "type": "xcd", "children": [
+        {"name": "inner", "type": "xcd", "children": [
+          {"name": "l2", "type": "l2_cache"},
+          {"name": "cp", "type": "command_processor"},
+          {"name": "se", "type": "shader_engine", "children": [
+            {"name": "cu", "type": "compute_unit"}
+          ]}
+        ]},
+        {"name": "l2", "type": "l2_cache"},
+        {"name": "cp", "type": "command_processor"},
+        {"name": "se", "type": "shader_engine", "children": [
+          {"name": "cu", "type": "compute_unit"}
+        ]}
+      ]}
+    ]}, "links": []}
+  })",
+                                                  loaded));
+  ASSERT_EQ(loaded.build_result.xcds.size(), 2u);
+  for (auto *xcd : loaded.build_result.xcds) {
+    auto *cp = xcd->command_processor();
+    ASSERT_NE(cp, nullptr);
+    const auto &spis = amdgpu::CommandProcessorPlacementTestAccess::spis(*cp);
+    ASSERT_EQ(spis.size(), 1u);
+    EXPECT_EQ(spis.front(), &xcd->shader_engine(0)->spi());
+    EXPECT_EQ(spis.front()->compute_units(), cp->compute_units());
+  }
+}
+
+TEST(RdnaDispatchTest, RetirementReleasesOnlyTheIssuingShaderEngine) {
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 2, 10, 64, 128, 256, 2));
+  amdgpu::DispatchEntry entry{};
+  entry.dispatch_id = 7;
+  entry.wgp_mode = true;
+  entry.group_segment_fixed_size = 1024;
+  auto &first = f.se(0)->spi();
+  auto &second = f.se(1)->spi();
+  // Identical reservation keys expose any attempt to find the issuer by scanning.
+  ASSERT_TRUE(first.allocate_workgroup(entry, 0).has_value());
+  auto placement = second.allocate_workgroup(entry, 0);
+  ASSERT_TRUE(placement.has_value());
+  auto *cu = placement->cu;
+  auto *wave = cu->dispatch_wf(0, 0, 32, 8);
+  ASSERT_NE(wave, nullptr);
+  wave->set_dispatch_id(entry.dispatch_id);
+  cu->begin_workgroup(entry.dispatch_id, 0, 1);
+  cu->with_wave_state_locked([&] { wave->halt(); });
+
+  EXPECT_FALSE(second.release_wgp_workgroup(entry.dispatch_id, 0));
+  EXPECT_TRUE(first.release_wgp_workgroup(entry.dispatch_id, 0));
 }
 
 TEST(RdnaDispatchTest, ZeroLdsReservationKeepsWgpBackingUnmaterialized) {
