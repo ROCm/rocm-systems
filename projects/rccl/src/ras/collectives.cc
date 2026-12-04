@@ -158,9 +158,7 @@ ncclResult_t rasNetSendCollReq(const struct rasCollRequest* req, bool* pAllDone,
   (void)rasLinkSendCollReq(&rasNextLink, coll, reqMod, reqLen, fromConn);
   (void)rasLinkSendCollReq(&rasPrevLink, coll, reqMod, reqLen, fromConn);
 
-  // [RCCL] Collecting the local diagnostics takes tens of milliseconds per process. Put the request on the wire first
-  // so that downstream peers collect in parallel; collecting before forwarding serializes the whole RAS network, and
-  // a short job can destroy its communicators before the request reaches the last peers.
+  // [RCCL] Forward before collecting so downstream peers collect in parallel.
   if (req->type == RAS_COLL_DIAG) {
     for (int i = 0; i < coll->nFwdSent; i++) rasConnFlushMsgs(coll->fwdConns[i]);
     ncclResult_t ret = rasCollDiagInit(&reqMod, &reqLen, &coll->data, &coll->nData);
