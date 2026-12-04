@@ -3563,7 +3563,65 @@ TEST(GpuDeviceLifetime, ExplicitShutdownSurvivesCoreOwnerDestruction) {
   device.reset();
 }
 
-class GpuDeviceSdma : public GpuDeviceMes {};
+class GpuDeviceSdma : public GpuDeviceMes {
+protected:
+  static constexpr uint32_t kDriverControl = (10u << 1) | 0x1000u;
+  static constexpr uint32_t driver_reg(uint32_t reg) { return (0x1260u + reg) * 4; }
+
+  void program_driver_ring(uint64_t base, uint32_t cursor) {
+    write_register_at(driver_reg(0x0200), kDriverControl);
+    write_register_at(driver_reg(0x0203), cursor);
+    write_register_at(driver_reg(0x0204), 0);
+    write_register_at(driver_reg(0x0201), static_cast<uint32_t>(base >> 8));
+    write_register_at(driver_reg(0x0202), static_cast<uint32_t>(base >> 40));
+    write_register_at(driver_reg(0x0207), static_cast<uint32_t>(kSchedulerReadPointerGpu));
+    write_register_at(driver_reg(0x0208), static_cast<uint32_t>(kSchedulerReadPointerGpu >> 32));
+    write_register_at(driver_reg(0x020f), 0x10000000);
+    write_register_at(driver_reg(0x0211), 0x800);
+    store_qword(kSchedulerReadPointerPhysical, cursor);
+    write_register_at(driver_reg(0x0200), kDriverControl | 1u);
+  }
+
+  void write_driver_poll(uint64_t physical) {
+    store_dword(physical, 0xb0000008);
+    store_qword(physical + 4, kSchedulerRingFenceGpu);
+    store_dword(physical + 12, 1);
+    store_dword(physical + 16, UINT32_MAX);
+    store_dword(physical + 20, 0);
+  }
+
+  void store_driver_write(uint64_t physical, uint32_t value) {
+    store_dword(physical, 2); // WRITE_LINEAR with one payload dword
+    store_qword(physical + 4, kSchedulerApiStatusGpu);
+    store_dword(physical + 12, 0);
+    store_dword(physical + 16, value);
+  }
+
+  void check_disabling_during_fetch(uint64_t physical, uint32_t producer) {
+    transport_.block_next_read_at(physical);
+    auto owner = std::async(std::launch::async, [&] { ring_doorbell(0x800, producer); });
+    const bool blocked = transport_.wait_for_blocked_read(std::chrono::seconds(2));
+    if (!blocked) {
+      transport_.release_read();
+      FAIL() << "the command buffer was never fetched";
+    }
+
+    auto bytes = std::bit_cast<std::array<std::byte, 4>>(kDriverControl);
+    std::function<void()> finish;
+    EXPECT_EQ(device_.begin_bar_access(rocjitsu::GpuPciDevice::kRegisterBar, bytes,
+                                       driver_reg(0x0200), true, finish),
+              4);
+    // The fetch returns the replacement bytes, but its generation stopped
+    // before those bytes could be decoded.
+    store_driver_write(physical, 1);
+    transport_.release_read();
+    ASSERT_TRUE(finish);
+    finish();
+    owner.get();
+    EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0u);
+    EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 0u);
+  }
+};
 
 class GpuDeviceSdmaWithL2 : public GpuDeviceSdma {
 protected:
@@ -3700,6 +3758,197 @@ TEST_F(GpuDeviceSdma, ExecutesTheFirmwareFreeSdmaRingAfterA32BitDoorbell) {
   EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0xdeadbeefu);
   EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 64u);
   EXPECT_EQ(read_register_at(absolute(0x0203)), 64u);
+}
+
+TEST_F(GpuDeviceSdma, RestartsTheDriverRingAtZeroAfterItWasDisabled) {
+  const auto program = [&](uint64_t ring_gpu, uint64_t ring_physical, uint32_t cursor,
+                           uint32_t value) {
+    program_driver_ring(ring_gpu, cursor);
+    store_driver_write(ring_physical + cursor, value);
+  };
+  const auto notify = [&](uint32_t cursor) {
+    auto doorbell = std::bit_cast<std::array<std::byte, 4>>(cursor);
+    ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kDoorbellBar, doorbell, 0x800, true), 4);
+  };
+  const auto check = [&](uint32_t cursor, uint32_t value) {
+    device_.drain_doorbell_inbox_for_test();
+    EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), value);
+    EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), cursor);
+    EXPECT_EQ(read_register_at(driver_reg(0x0203)), cursor);
+  };
+
+  program(kSchedulerRingGpu, kSchedulerRingPhysical, 0, 1);
+  notify(20);
+  check(20, 1);
+
+  // The second notification is queued before disable. The replacement ring
+  // reuses the BAR offset and backing but has not published its first packet.
+  notify(40);
+  program(kSchedulerRingGpu, kSchedulerRingPhysical, 0, 2);
+  check(0, 1);
+  notify(20);
+  check(20, 2);
+
+  // Retire a memory poll on the SDMA worker while the PCI owner is idle.
+  // The old ring has completed its DMA writeback, but its register RPTR
+  // update will only be delivered after the driver has restored the ring.
+  constexpr uint64_t kPoll = kSchedulerRingPhysical + 20;
+  store_dword(kPoll, 0xb0000008);
+  store_qword(kPoll + 4, kSchedulerApiStatusGpu);
+  store_dword(kPoll + 12, 3);
+  store_dword(kPoll + 16, UINT32_MAX);
+  store_dword(kPoll + 20, 0);
+  notify(44);
+  check(20, 2);
+  store_dword(kSchedulerApiStatusPhysical, 3);
+  ASSERT_TRUE(soc_.sdma_queue_scheduler().synchronize_queue_for_test(0, 0xffff0000u));
+  ASSERT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 44u);
+  ASSERT_EQ(read_register_at(driver_reg(0x0203)), 20u);
+
+  // A driver restore can resume at a nonzero cursor on different backing.
+  notify(80);
+  program(kSchedulerRingFenceGpu, kSchedulerRingFencePhysical, 32, 4);
+  check(32, 3);
+  notify(52);
+  check(52, 4);
+}
+
+TEST_F(GpuDeviceSdma, DisableStopsWrappedPollBeforeRingReuseAndLeavesMesBound) {
+  ASSERT_TRUE(submit_sdma_queue(3, 0x4808, 0x20000, 0x21000, 0x22000, 0x30000));
+  constexpr uint32_t kPoll = 4096 - 24;
+  program_driver_ring(kSchedulerRingGpu, kPoll);
+  write_driver_poll(kSchedulerRingPhysical + kPoll);
+  ring_doorbell(0x800, 4096 + 64);
+  auto &scheduler = soc_.sdma_queue_scheduler();
+  ASSERT_TRUE(scheduler.wait_for_blocked_packet_for_test(0, 0xffff0000u, std::chrono::seconds(1)));
+
+  // Model a posted disable whose transport completion has not run yet.
+  // Even an autonomous retry must not consume the replaced NOPs after wrap.
+  auto disable = std::bit_cast<std::array<std::byte, 4>>(kDriverControl);
+  std::function<void()> finish;
+  ASSERT_EQ(device_.begin_bar_access(rocjitsu::GpuPciDevice::kRegisterBar, disable,
+                                     driver_reg(0x0200), true, finish),
+            4);
+  ASSERT_TRUE(finish);
+  store_driver_write(kSchedulerRingPhysical, 0xdeadbeef);
+  store_dword(kSchedulerRingFencePhysical, 1);
+  EXPECT_FALSE(
+      scheduler.synchronize_queue_for_test(0, 0xffff0000u, {}, std::chrono::milliseconds(20)));
+  finish();
+  ASSERT_EQ(scheduler.active_queues(), 1u);
+  EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0u);
+  EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), kPoll);
+
+  program_driver_ring(kSchedulerRingGpu, 0);
+  ring_doorbell(0x800, 20);
+  ASSERT_TRUE(device_.synchronize_sdma_queue_for_test(0));
+  EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0xdeadbeefu);
+  EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 20u);
+}
+
+TEST_F(GpuDeviceSdma, DisableRejectsReplacedBytesFromAnAdmittedRingFetch) {
+  program_driver_ring(kSchedulerRingGpu, 0);
+  check_disabling_during_fetch(kSchedulerRingPhysical, 20);
+}
+
+TEST_F(GpuDeviceSdma, DisableRejectsReplacedBytesFromAnIndirectBufferFetch) {
+  program_driver_ring(kSchedulerRingGpu, 0);
+  store_dword(kSchedulerRingPhysical, 4); // INDIRECT
+  store_qword(kSchedulerRingPhysical + 4, kSchedulerRingFenceGpu);
+  store_dword(kSchedulerRingPhysical + 12, 8);
+  check_disabling_during_fetch(kSchedulerRingFencePhysical, 24);
+}
+
+TEST_F(GpuDeviceSdma, DisableReleasesBindingAfterReadPointerWritebackFails) {
+  program_driver_ring(kSchedulerRingGpu, 0);
+  store_driver_write(kSchedulerRingPhysical, 1);
+  transport_.fail_next_write(kSchedulerReadPointerPhysical, simdojo::DmaAccessOutcome::Faulted);
+  ring_doorbell(0x800, 20);
+  ASSERT_FALSE(device_.synchronize_sdma_queue_for_test(0));
+  ASSERT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 1u);
+  ASSERT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 0u);
+
+  program_driver_ring(kSchedulerRingFenceGpu, 0);
+  store_driver_write(kSchedulerRingFencePhysical, 2);
+  ring_doorbell(0x800, 20);
+  ASSERT_TRUE(device_.synchronize_sdma_queue_for_test(0));
+  EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 2u);
+  EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 20u);
+}
+
+TEST_F(GpuDeviceSdma, DisableDiscardsTrapQueuedForThePreviousInterruptRing) {
+  enable_interrupt_ring();
+  program_driver_ring(kSchedulerRingGpu, 0);
+  write_driver_poll(kSchedulerRingPhysical);
+  store_dword(kSchedulerRingPhysical + 24, 6); // TRAP
+  store_dword(kSchedulerRingPhysical + 28, 9);
+  ring_doorbell(0x800, 32);
+
+  // Let the worker reach the trap while the PCI owner is idle. The writeback
+  // distinguishes a blocked trap from the earlier blocked poll.
+  store_dword(kSchedulerRingFencePhysical, 1);
+  const auto timeout = std::chrono::seconds(1);
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (transport_.dword_at(kSchedulerReadPointerPhysical) != 24 &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  ASSERT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 24u);
+  ASSERT_TRUE(
+      soc_.sdma_queue_scheduler().wait_for_blocked_packet_for_test(0, 0xffff0000u, timeout));
+  write_register_at(driver_reg(0x0200), kDriverControl);
+  constexpr uint64_t kNewRing = kInterruptRing + 0x2000;
+  write_register_at(0x448c, static_cast<uint32_t>(kNewRing >> 8));
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kNewRing), 0u);
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 0u);
+  EXPECT_TRUE(transport_.triggered().empty());
+}
+
+TEST_F(GpuDeviceSdma, DisableWaitsForAdmittedTrapOutsideTheRegisterLock) {
+  enable_interrupt_ring();
+  program_driver_ring(kSchedulerRingGpu, 0);
+  store_dword(kSchedulerRingPhysical, 6);
+  store_dword(kSchedulerRingPhysical + 4, 9);
+  std::promise<void> admitted;
+  std::promise<void> release;
+  auto released = release.get_future();
+  device_.set_sdma_pci_effect_admitted_hook_for_test([&] {
+    admitted.set_value();
+    EXPECT_EQ(released.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  });
+  auto owner = std::async(std::launch::async, [&] { ring_doorbell(0x800, 8); });
+  EXPECT_EQ(admitted.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  auto bytes = std::bit_cast<std::array<std::byte, 4>>(kDriverControl);
+  std::function<void()> finish;
+  EXPECT_EQ(device_.begin_bar_access(rocjitsu::GpuPciDevice::kRegisterBar, bytes,
+                                     driver_reg(0x0200), true, finish),
+            4);
+  EXPECT_TRUE(finish);
+  if (finish) {
+    auto drain = std::async(std::launch::async, std::move(finish));
+    EXPECT_EQ(drain.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+    EXPECT_EQ(read_register_at(driver_reg(0x0200)), kDriverControl);
+    release.set_value();
+    drain.get();
+  } else {
+    release.set_value();
+  }
+  owner.get();
+  device_.set_sdma_pci_effect_admitted_hook_for_test({});
+  EXPECT_TRUE(transport_.triggered().empty());
+}
+
+TEST_F(GpuDeviceSdma, RegisterPacketCanDisableItsOwnRing) {
+  program_driver_ring(kSchedulerRingGpu, 0);
+  store_dword(kSchedulerRingPhysical, 14); // SRBM_WRITE
+  store_dword(kSchedulerRingPhysical + 4, driver_reg(0x0200));
+  store_dword(kSchedulerRingPhysical + 8, kDriverControl);
+  store_driver_write(kSchedulerRingPhysical + 12, 1);
+  ring_doorbell(0x800, 32);
+  EXPECT_TRUE(drain_until([&] { return soc_.sdma_queue_scheduler().active_queues() == 0; }));
+  EXPECT_EQ(read_register_at(driver_reg(0x0200)), kDriverControl);
+  EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), 0u);
 }
 
 TEST_F(GpuDeviceSdma, AppliesRegisterEffectsOnlyOnTheDoorbellOwnerThread) {

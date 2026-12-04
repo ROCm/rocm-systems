@@ -35,6 +35,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -304,16 +305,18 @@ private:
   class DoorbellNotification {
   public:
     DoorbellNotification(std::weak_ptr<simdojo::PciTransportSession> session, uint64_t generation,
-                         uint64_t reset_epoch, uint64_t byte_offset, uint64_t value,
-                         std::size_t width)
+                         uint64_t reset_epoch, std::array<uint64_t, 2> sdma_generations,
+                         uint64_t byte_offset, uint64_t value, std::size_t width)
         : session_(std::move(session)), generation_(generation), reset_epoch_(reset_epoch),
-          byte_offset_(byte_offset), value_(value), width_(width) {}
+          sdma_generations_(sdma_generations), byte_offset_(byte_offset), value_(value),
+          width_(width) {}
 
   private:
     friend class GpuPciDevice;
     std::weak_ptr<simdojo::PciTransportSession> session_;
     uint64_t generation_ = 0;
     uint64_t reset_epoch_ = 0;
+    std::array<uint64_t, 2> sdma_generations_{};
     uint64_t byte_offset_ = 0;
     uint64_t value_ = 0;
     std::size_t width_ = 0;
@@ -379,6 +382,11 @@ private:
   private:
     friend class GpuPciDevice;
     std::mutex mutex_;
+    // Only the owner and retirement wait here. Worker requests must remain
+    // nonblocking while the owner performs a transport operation.
+    std::mutex dispatch_mutex_;
+    std::stop_source ring_stop_{std::nostopstate};
+    uint64_t ring_generation_ = 0;
     std::optional<SdmaPciEffect> pending_;
     std::optional<SdmaPciEffectResult> result_;
     std::function<bool(const std::shared_ptr<SdmaPciCallbackState> &, const SdmaPciEffect &)>
@@ -407,6 +415,7 @@ private:
     std::weak_ptr<simdojo::PciTransportSession> session;
     uint64_t generation = 0;
     uint64_t reset_epoch = 0;
+    uint64_t ring_generation = 0;
     uint32_t queue_id = 0;
     uint32_t engine_id = 0;
     uint64_t consumer_cursor = 0;
@@ -430,9 +439,11 @@ private:
   void enqueue_doorbell_retry(const DoorbellNotification &notification, IpBlockModel *model,
                               simdojo::Tick now, simdojo::Tick backoff);
   void discard_doorbell_retry(const DoorbellNotification &notification, IpBlockModel *model);
-  [[nodiscard]] static bool same_doorbell_retry_target(const DoorbellRetry &retry,
-                                                       const DoorbellNotification &notification,
-                                                       const IpBlockModel *model);
+  [[nodiscard]] DoorbellDisposition submit_doorbell(const DoorbellNotification &notification,
+                                                    IpBlockModel &model);
+  [[nodiscard]] bool same_doorbell_retry_target(const DoorbellRetry &retry,
+                                                const DoorbellNotification &notification,
+                                                const IpBlockModel *model) const;
   [[nodiscard]] FrontendOperationLease acquire_frontend_operation(uint64_t reset_epoch);
   void finish_frontend_operation();
   void close_doorbell_admission_for_reset();
@@ -446,6 +457,10 @@ private:
   void drain_interrupts();
   void drain_sdma_pci_effects();
   void cancel_sdma_pci_effects();
+  void finish_sdma_disable(uint32_t engine, SdmaPciCallbackState &state);
+  /// @brief Store and observe a register write under register_command_mutex_.
+  [[nodiscard]] bool store_register(uint64_t byte_offset, uint32_t value,
+                                    std::function<void()> &completion);
   [[nodiscard]] bool teardown_frontend_queues();
   [[nodiscard]] amdgpu::SdmaPacketCallbacks
   make_sdma_callbacks(const amdgpu::SdmaQueueContext &context);
@@ -519,6 +534,8 @@ private:
   /// @details RegisterAperture protects each stored dword, while a bank-select
   /// write and the selected block's update must also be ordered as one command.
   mutable std::mutex register_command_mutex_;
+  /// Register-backed bindings only, protected by register_command_mutex_.
+  std::array<std::weak_ptr<SdmaPciCallbackState>, 2> driver_sdma_states_;
 
   /// @brief Core SDMA queue binding factory shared by every PCI queue adapter.
   /// @details Declared before the block models so it outlives every binding factory
