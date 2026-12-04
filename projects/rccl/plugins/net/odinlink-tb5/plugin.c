@@ -1063,9 +1063,8 @@ static void odl_init_once(void)
 
 	g_trace = env_flag_enabled("ODL_TB5_TRACE");
 	virtual_env = getenv(ODL_VIRTUAL_DEV_ENV);
-	g_virtual_single_dev = !(virtual_env && strcmp(virtual_env, "0") == 0);
-	g_profile = (getenv(ODL_PROFILE_ENV) != NULL &&
-		     strcmp(getenv(ODL_PROFILE_ENV), "0") != 0);
+	g_virtual_single_dev = !virtual_env || env_flag_enabled(ODL_VIRTUAL_DEV_ENV);
+	g_profile = env_flag_enabled(ODL_PROFILE_ENV);
 	if (getenv(ODL_PROFILE_INTERVAL_ENV)) {
 		char *end = NULL;
 		unsigned long long v = strtoull(getenv(ODL_PROFILE_INTERVAL_ENV),
