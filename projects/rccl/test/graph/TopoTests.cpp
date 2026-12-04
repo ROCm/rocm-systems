@@ -2563,12 +2563,23 @@ TEST_F(TopoTest, SameDomainGinPaths_Gfx1250PrefersSameDomainOverFasterCrossDomai
         const uint64_t host = 0xf8;
         struct ncclXmlNode* cpu = addSystemCpu(host);
         addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/1, /*dev=*/0, /*rank=*/0, "gfx1250",
-                        /*addGpu=*/true, /*speed=*/200000);
+                        /*addGpu=*/true, /*speed=*/100000);
         addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/2, /*dev=*/1, /*rank=*/0, "gfx1250",
                         /*addGpu=*/false, /*speed=*/400000);
 
         struct ncclTopoSystem* built = buildSystemWithPaths(host);
         ASSERT_NE(built, nullptr);
+
+        // Confirm the cross-domain NIC is strictly faster (same-domain is below the 24 GB/s PCI
+        // link cap), so bandwidth-first ranking would pick dev 1 without domain filtering.
+        struct ncclTopoNode* gpu = built->nodes[GPU].nodes;
+        for (int type : {GIN, RMA}) {
+          const int local = nodeIndexForDomain(built, type, 1);
+          const int other = nodeIndexForDomain(built, type, 2);
+          ASSERT_GE(local, 0);
+          ASSERT_GE(other, 0);
+          ASSERT_LT(gpu->paths[type][local].bw, gpu->paths[type][other].bw);
+        }
 
         std::unique_ptr<struct ncclComm> comm(new ncclComm());
         comm->topo = built;

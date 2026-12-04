@@ -693,6 +693,7 @@ TEST_F(RmaProxyAllocGraphTest, ForceStrongOrderingPreservedOnBothGdrArms) {
 TEST_F(RmaProxyAllocGraphTest, ConnectOnce_LocalWithNoUsableNicRejectsAfterAllGather) {
     comm_->rank   = 0;
     comm_->nRanks = 2;
+    comm_->globalRmaProxySupport = true;
     comm_->rmaState.rmaProxyState.connected = false;
     g_localRmaDevCount   = 0;
     g_rmaAllGatherNRanks = 2;
@@ -703,11 +704,13 @@ TEST_F(RmaProxyAllocGraphTest, ConnectOnce_LocalWithNoUsableNicRejectsAfterAllGa
     EXPECT_EQ(0, g_lastSentRmaCommCount);
     EXPECT_EQ(0, rmaNet_.listenCalls);
     EXPECT_FALSE(comm_->rmaState.rmaProxyState.connected);
+    EXPECT_FALSE(comm_->globalRmaProxySupport);
 }
 
 TEST_F(RmaProxyAllocGraphTest, ConnectOnce_PeerWithNoUsableNicRejectsAfterAllGather) {
     comm_->rank   = 0;
     comm_->nRanks = 2;
+    comm_->globalRmaProxySupport = true;
     comm_->rmaState.rmaProxyState.connected = false;
     g_localRmaDevCount   = 2;
     g_rmaAllGatherNRanks = 2;
@@ -718,6 +721,7 @@ TEST_F(RmaProxyAllocGraphTest, ConnectOnce_PeerWithNoUsableNicRejectsAfterAllGat
     EXPECT_EQ(2, g_lastSentRmaCommCount);
     EXPECT_EQ(0, rmaNet_.listenCalls);
     EXPECT_FALSE(comm_->rmaState.rmaProxyState.connected);
+    EXPECT_FALSE(comm_->globalRmaProxySupport);
 }
 
 }  // namespace
