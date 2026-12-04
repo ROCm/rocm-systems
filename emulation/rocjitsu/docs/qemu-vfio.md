@@ -506,6 +506,16 @@ atomics on mapped guest RAM; the launcher enables those PCIe bits only with
 `--p2v-atomic-root`. The peer GPU endpoint continues to advertise no AtomicOp
 completion, and the server rejects atomics aimed at a peer BAR grant.
 
+`qemu-10.1-vfio-user-pending-interrupts.patch` combines the server's
+MSI-X pending bits with QEMU's local pending bits. After the server signals
+the eventfd, only QEMU knows whether guest masking deferred delivery.
+The stock VFIO-user handler forwards the read to the server and misses
+that local bit. The corpus `GuestRecovery` case checks the transition
+while masked and delivery after unmask. Submit the correction and guest
+evidence to the VFIO-user maintainers on `qemu-devel` before updating
+the QEMU pin. Track review in the corpus driver coverage report and drop
+the patch when the upstream handler passes the same check.
+
 These QEMU fixes do not change the VFIO-user protocol. Standard
 descriptorless peer BAR DMA maps carry no owner trailer or socket ordinal;
 the server resolves them through its live PCI BAR address decoder. For a two-
