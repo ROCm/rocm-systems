@@ -23,6 +23,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Added Broadcom ``bng_en`` NICs to NIC discovery**.  
   - Broadcom NICs on the newer ``bng_en`` driver, such as the BCM57708, are now listed like ``bnxt_en`` NICs.
 
+- **Added a read-only Linux Go module**.  
+  - Provides GPU discovery, identity, telemetry, PCIe, XGMI link metrics, nearest GPUs, SOC P-state policies, current partition metadata, and ECC/RAS queries with native units and field availability preserved.
+
 - **Added `amdsmi_get_gpu_enumeration_info()` to the Rust API**.  
   - Returns the DRM render node and card, HSA and HIP IDs, HIP UUID, OAM ID and physical accelerator ID; the HIP UUID is read with `hip_uuid()`.
   - IDs the library cannot determine are `0xFFFFFFFF`, as in the C API.
@@ -181,6 +184,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi` failures on non-x86 systems where the library is built without ESMI (EPYC CPU) support**.  
   - `amd-smi` no longer tries to initialize CPU monitoring on such builds, and the Python CPU APIs now raise `AmdSmiLibraryException` with `AMDSMI_STATUS_NOT_SUPPORTED` instead of `AttributeError`. CPU affinity is reported again instead of N/A, and the Go shim builds without ESMI.
 
+- **Fixed missing peers in XGMI link metrics**.  
+  - `amdsmi_get_link_metrics()` now reports every XGMI link with its peer and counters, and GPUs without an XGMI port map report counters with unknown peers instead of failing.
+
 - **Fixed GPU metrics returning no data on integrated GPUs**.  
   - `amdsmi_get_gpu_metrics_info()` and `amdsmi_get_gpu_activity()` failed on APUs such as gfx1103, leaving PLX temperature, GPU utilization and `amd-smi metric` empty. Those devices now report the values they provide with the rest marked N/A, and any GPU without a PLX sensor now reports N/A there instead of a placeholder reading.
 
@@ -216,6 +222,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed misleading errors when a GPU, CPU, or AI NIC driver is not loaded**.  
   - When the device is present, `amd-smi` now names the missing driver (exit code 206) instead of reporting "not supported" or an invalid parameter, and `list`, `static`, `metric`, `firmware`, `monitor`, and `topology` show the available devices with a note about the rest on stderr.
+
+- **Fixed nearest-GPU topology results**.  
+  - Results are ordered by hop count then link weight, and the reported count stays within the returned handle array.
 
 - **Fixed `amdsmi_init()` printing `Exception caught: rsmi_init.` on systems without ROCm**.  
   - On a system without KFD (`/sys/class/kfd` missing), `amdsmi_init()` with `AMDSMI_INIT_AMD_GPUS` now returns `AMDSMI_STATUS_DRIVER_NOT_LOADED` without printing, instead of `AMDSMI_STATUS_NOT_INIT`. Libraries that use AMD SMI as an optional dependency, such as hwloc, no longer print to stderr on machines without AMD GPUs.
