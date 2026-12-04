@@ -3737,28 +3737,33 @@ TEST_F(P2pSetupMicrotest, RecvSetup_SameProcessPeer_SelectsDirectAndFillsConnect
     p2pTransport.recv.free(&comm_, &recv);
 }
 
-// Legacy-IPC export decision (NCCL 2.32.6, "Skip legacy IPC export for P2P
-// direct mappings"). A same-process P2P/direct connection consumes directPtr
-// and never imports the legacy IPC descriptor, so the proxy allocation must not
-// export one through hipIpcGetMemHandle; a cross-process legacy connection
-// still needs it. The proxy seam forwards the request setup built to the real
-// proxySetup, so the decision travels the production path end to end; the
-// oracle is the number of hipIpcGetMemHandle calls (cuMemEnable stays 0, the
-// legacy allocation arm).
+// NCCL 2.32.6: same-process P2P_DIRECT skips the legacy hipIpcGetMemHandle export; cross-process P2P_IPC keeps it.
 class P2pSetupLegacyIpcExportMicrotest : public P2pSetupMicrotest {
 protected:
-    // Drives one send and one recv connection setup to peer_ and returns how
-    // many legacy IPC handles the proxy side exported.
-    int SetupSendAndRecvCountingIpcExports()
-    {
+    struct SetupRun {
         int exports = 0;
+        int proxySetups = 0;
+        int legacyAllocs = 0;
+        int sendType = -1;
+        int recvType = -1;
+    };
+
+    SetupRun SetupSendAndRecv()
+    {
+        SetupRun run;
         bool recvSide = false;
         auto proxyConn = std::make_unique<ncclProxyConnection>();
         auto proxyState = std::make_unique<ncclProxyState>();
         ScopedHook ipcGet(g_hipIpcGetMemHandle,
-            [&exports](hipIpcMemHandle_t*, void*) -> hipError_t {
-                ++exports;
+            [&run](hipIpcMemHandle_t*, void*) -> hipError_t {
+                ++run.exports;
                 return hipSuccess;
+            });
+        auto honestCalloc = g_fakeCudaCallocAsync;
+        ScopedHook calloc(g_fakeCudaCallocAsync,
+            [&run, honestCalloc](void** ptr, std::size_t bytes, hipStream_t stream) {
+                ++run.legacyAllocs;
+                return honestCalloc(ptr, bytes, stream);
             });
         InstallTopo(/*read=*/0);
         InstallXgmiLink();
@@ -3766,7 +3771,10 @@ protected:
         proxy_.emplace(g_proxyCallBlocking,
             [&](struct ncclComm*, struct ncclProxyConnector*, int type,
                 void* req, int reqSize, void* resp, int respSize) -> ncclResult_t {
-                if (type != ncclProxyMsgSetup) return ncclSuccess;
+                if (type != ncclProxyMsgSetup) {
+                    return ncclSuccess;
+                }
+                ++run.proxySetups;
                 int done = 0;
                 auto setup = recvSide ? p2pTransport.recv.proxySetup : p2pTransport.send.proxySetup;
                 return setup(proxyConn.get(), proxyState.get(), req, reqSize, resp, respSize, &done);
@@ -3781,24 +3789,57 @@ protected:
         EXPECT_EQ(p2pTransport.recv.setup(&comm_, nullptr, &myInfo_, &peer_,
                                           &recvInfo, &recv, 0, 0),
                   ncclSuccess);
+        if (send_.transportResources != nullptr) {
+            run.sendType = static_cast<p2pResources*>(send_.transportResources)->type;
+        }
+        if (recv.transportResources != nullptr) {
+            run.recvType = static_cast<p2pResources*>(recv.transportResources)->type;
+        }
 
         p2pTransport.send.free(&comm_, &send_);
         p2pTransport.recv.free(&comm_, &recv);
         proxy_.reset();  // its lambda captures this frame's locals
-        return exports;
+        return run;
+    }
+
+    // Both ends reached the legacy allocation in their proxy setup with `type`.
+    static void ExpectLegacySetup(const SetupRun& run, p2pType type)
+    {
+        EXPECT_EQ(run.sendType, type);
+        EXPECT_EQ(run.recvType, type);
+        EXPECT_EQ(run.proxySetups, 2);
+        EXPECT_EQ(run.legacyAllocs, 2);
     }
 };
 
 TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirect_SkipsLegacyIpcExport)
 {
-    // peer_ defaults to the same process => both ends select P2P_DIRECT.
-    EXPECT_EQ(SetupSendAndRecvCountingIpcExports(), 0);
+    SetupRun run = SetupSendAndRecv();  // peer_ defaults to the same process
+    ExpectLegacySetup(run, P2P_DIRECT);
+    EXPECT_EQ(run.exports, 0);
 }
 
 TEST_F(P2pSetupLegacyIpcExportMicrotest, CrossProcessLegacy_StillExportsLegacyIpcHandle)
 {
-    peer_.pidHash = kPid + 1;  // different process => P2P_IPC on both ends
-    EXPECT_EQ(SetupSendAndRecvCountingIpcExports(), 2);
+    peer_.pidHash = kPid + 1;
+    SetupRun run = SetupSendAndRecv();
+    ExpectLegacySetup(run, P2P_IPC);
+    EXPECT_EQ(run.exports, 2);
+}
+
+TEST_F(P2pSetupLegacyIpcExportMicrotest, SameProcessDirectDisabled_StillExportsLegacyIpcHandle)
+{
+    // Same process, so only the P2P_DIRECT type (not the PID) can decide the skip.
+    ScopedHook directDisable(g_loadParam,
+        [](const char* env, int64_t def) -> int64_t {
+            if (env && std::strcmp(env, "P2P_DIRECT_DISABLE") == 0) {
+                return 1;
+            }
+            return def;
+        });
+    SetupRun run = SetupSendAndRecv();
+    ExpectLegacySetup(run, P2P_IPC);
+    EXPECT_EQ(run.exports, 2);
 }
 
 TEST_F(P2pSetupMicrotest, SendSetup_ReadEnableParamOverridesTopology_ForcesReadFlag)
