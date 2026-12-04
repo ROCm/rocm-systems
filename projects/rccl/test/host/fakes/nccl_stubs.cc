@@ -160,7 +160,9 @@ ncclResult_t ncclRasCommFini(const struct ncclComm* comm) { return ncclSuccess; 
 ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm) { return ncclSuccess; }
 ncclResult_t ncclRunDiagnostics(struct ncclComm* comm) { return ncclSuccess; }
 ncclResult_t ncclRegCleanup(struct ncclComm* comm) { return ncclSuccess; }
-ncclResult_t ncclRmaInit(struct ncclComm* comm) { return ncclSuccess; }
+static ncclResult_t DefaultNcclRmaInit(struct ncclComm*) { return ncclSuccess; }
+std::function<ncclResult_t(struct ncclComm*)> g_ncclRmaInit = DefaultNcclRmaInit;
+ncclResult_t ncclRmaInit(struct ncclComm* comm) { return g_ncclRmaInit(comm); }
 ncclResult_t ncclRmaInitFromParent(struct ncclComm* comm, struct ncclComm* parent) { return ncclSuccess; }
 ncclResult_t ncclRmaFinalize(struct ncclComm* comm) { return ncclSuccess; }
 ncclResult_t ncclRmaCeInit(struct ncclComm* comm) { return ncclSuccess; }
@@ -293,6 +295,7 @@ void ResetNcclStubs() {
   g_ncclProfilerThreadDestroy = DefaultNcclProfilerThreadDestroy;
   g_ncclProfilerPluginFinalize = DefaultNcclProfilerPluginFinalize;
   g_ncclTunerPluginUnload = DefaultNcclTunerPluginUnload;
+  g_ncclRmaInit = DefaultNcclRmaInit;
   g_cleanupCallOrder.clear();
   g_ncclCeFinalizeResult = ncclSuccess;
   g_ncclGinFinalizeResult = ncclSuccess;

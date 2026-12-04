@@ -895,12 +895,15 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
     CUDACHECK(cudaEventCreateWithFlags(&sharedRes->launchEvent, cudaEventDisableTiming));
     CUDACHECK(cudaEventCreateWithFlags(&sharedRes->scratchEvent, cudaEventDisableTiming));
     NCCLCHECK(ncclNetInit(comm));
+    // Set before ncclRmaInit, which runs ncclGinProxyInit and snapshots comm->dmaBufSupport.
+    comm->dmaBufSupport = (dmaBufSupported(comm) == ncclSuccess) ? true : false;
     NCCLCHECK(ncclRmaInit(comm));
     NCCLCHECK(ncclGinInit(comm));
   } else {
     comm->sharedRes = parent->sharedRes;
     ncclAtomicRefCountIncrement(&parent->sharedRes->refCount);
     NCCLCHECK(ncclNetInitFromParent(comm, parent));
+    comm->dmaBufSupport = (dmaBufSupported(comm) == ncclSuccess) ? true : false;
     NCCLCHECK(ncclRmaInitFromParent(comm, parent));
     NCCLCHECK(ncclGinInitFromParent(comm, parent));
   }
@@ -952,8 +955,6 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
 #endif
   TRACE(NCCL_INIT, "comm %p rank %d nranks %d cudaDev %d busId %lx compCap %d", comm, rank, ndev, comm->cudaDev,
         comm->busId, comm->compCap);
-
-  comm->dmaBufSupport = (dmaBufSupported(comm) == ncclSuccess) ? true : false;
 
   // Initialize memory manager
   if (parent && parent->shareResources && parent->memManager) {
