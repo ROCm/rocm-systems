@@ -50,9 +50,9 @@ TEST(FpBinaryF32Gfx1250, Arithmetic) {
           const int error =
               wave64 ? calls64[c.op](cpu | semantics, 1, c.modifiers, &d, &x, &y, status_output)
                      : calls32[c.op](cpu | semantics, 1, c.modifiers, &d, &x, &y, status_output);
-          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
-          EXPECT_EQ(error, strict ? (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          EXPECT_EQ(error, strict ? (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                          ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                          : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS)
                                   : RJ_ARITH_SUCCESS);

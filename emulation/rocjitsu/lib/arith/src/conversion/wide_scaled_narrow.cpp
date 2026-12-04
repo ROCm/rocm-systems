@@ -39,16 +39,14 @@ template <Source Src> float decode(uint32_t raw, bool flush_input) {
 template <int Lanes, Source Src, Destination Dst, bool Stochastic, bool Gfx1250 = false>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
-  flags =
-      resolve_compatibility(flags, Gfx1250 ? RJ_ARITH_SEMANTICS_LOOSE
-                                           : RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = resolve_compatibility(flags, Gfx1250 ? RJ_ARITH_SEMANTICS_LOOSE
+                                               : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   constexpr uint64_t allowed_flags =
       (!Gfx1250 || Src == Source::F32) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0;
   if (int error = validate(flags, mode, allowed_flags)) {
     return error;
   }
-  if (Gfx1250 &&
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if (Gfx1250 && (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {

@@ -15,7 +15,7 @@ template <typename T> class PassKey;
 
 namespace hipFile {
 
-/// @brief True for the null stream and hipStreamPerThread, which are never registered
+/// @brief True for the null stream, hipStreamPerThread, and hipStreamLegacy, which are never registered
 bool isDefaultStream(hipStream_t hip_stream);
 
 /// @brief The stream is at the device's greatest priority, which hipFile reserves for its fallback IO streams
@@ -123,7 +123,7 @@ public:
     std::shared_ptr<IStream> deregisterStream(const hipStream_t hip_stream);
 
     /// @brief Build the stream object for a default stream, which is never registered
-    /// @param hip_stream The null stream or hipStreamPerThread
+    /// @param hip_stream The null stream, hipStreamPerThread, or hipStreamLegacy
     static std::shared_ptr<IStream> makeDefaultStream(hipStream_t hip_stream);
 
     /// @brief Lookup a registered stream

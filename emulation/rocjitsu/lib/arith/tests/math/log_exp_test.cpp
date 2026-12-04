@@ -109,8 +109,7 @@ TEST(MathTrans, OutputOverflowIgnoresGuestRounding) {
       {rj_arith_v_rcp_f16_w32_gfx12, 0x0400U, 0x7c00U},
   };
   for (auto cpu : supported_cpu_levels()) {
-    for (auto semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (auto semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (const auto &test : cases) {
         Registers<2, 32> r;
         r.v[0][0] = test.input;
@@ -150,7 +149,7 @@ TEST(MathExpF32, VectorModelParity) {
           }
           expected[lane] = actual[lane] = bits;
         }
-        uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+        uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
         if (sample & 2) {
           flags |= RJ_ARITH_FP_IEEE_MODE;
         }
@@ -231,8 +230,8 @@ TEST(MathHalfLogExp, CapturedDigests) {
                                 ? (quiet ? rj_arith_v_log_f16_w32_gfx12 : rj_arith_v_log_f16_w32)
                                 : (quiet ? rj_arith_v_exp_f16_w32_gfx12 : rj_arith_v_exp_f16_w32);
           const uint64_t flags =
-              cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-              (quiet ? RJ_ARITH_FP_IEEE_MODE : 0) | (sample.overflow ? RJ_ARITH_FP16_OVFL : 0) |
+              cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0) |
+              (sample.overflow ? RJ_ARITH_FP16_OVFL : 0) |
               ((sample.denorm_mode & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
               ((sample.denorm_mode & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
           uint64_t digest = 14695981039346656037ULL;
