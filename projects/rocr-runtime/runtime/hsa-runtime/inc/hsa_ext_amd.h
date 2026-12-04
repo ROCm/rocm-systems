@@ -1086,10 +1086,12 @@ typedef enum hsa_amd_agent_info_s {
    * rejected if the agent's DMA engines cannot be brought up.
    *
    * A broadcast is carried by the agent's DMA engines, either by a dedicated
-   * multicast packet or by per-destination fan-out. Which of the two services
-   * a given copy depends on the transfer size and on how many destinations
-   * the packet can describe, and is not observable here - a request larger
-   * than one routing can take is served by the other rather than rejected.
+   * multicast packet or by per-destination fan-out, or, where the DMA engines
+   * are unavailable, by a compute-shader blit. Which of these services a given
+   * copy depends on the agent's configuration, the transfer size and how many
+   * destinations the packet can describe, and is not observable here - a
+   * request larger than one routing can take is split, or served by another
+   * routing, rather than rejected.
    * The reported count therefore holds at every transfer size, and is the
    * limit of ::hsa_amd_memory_copy_op_t::num_entries itself on any agent able
    * to service a broadcast at all.
@@ -2721,9 +2723,9 @@ typedef struct hsa_amd_memory_copy_op_s {
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT copy_ops is NULL, num_copy_ops
  * is 0, any src/dst pointers are NULL, or completion_signal is invalid.
  *
- * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES A LINEAR_SWAP op served by the
- * shader blit needs more dispatches than one blit queue reservation holds while
- * dep_signals is non-empty; split the op into smaller ones.
+ * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES A LINEAR_SWAP or LINEAR_BROADCAST
+ * op served by the shader blit needs more dispatches than one blit queue
+ * reservation holds while dep_signals is non-empty; split the op into smaller ones.
  */
 hsa_status_t HSA_API
     hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* copy_ops,
