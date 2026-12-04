@@ -2342,6 +2342,11 @@
           "name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled",
           "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM",
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
+        },
+        {
+          "name": "ProfilerMultiPlugin",
+          "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events",
+          "test_filter": "ProfilerMultiPlugin.*"
         }
       ]
     },

@@ -1689,6 +1689,11 @@
           "name": "CollTraceUtils.getSizeMb",
           "description": "CollTrace utils get size MB",
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
+        },
+        {
+          "name": "ProfilerMultiPlugin",
+          "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events",
+          "test_filter": "ProfilerMultiPlugin.*"
         }
       ]
     },
