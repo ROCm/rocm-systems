@@ -107,9 +107,8 @@ if(HIP_PLATFORM MATCHES "amd")
     # For windows build error occurs undefined symbol: hipPointerSetAttribute
     set(TEST_SRC ${TEST_SRC} hipPointerSetAttribute.cc)
   endif()
-else()
-  set(TEST_SRC ${TEST_SRC} hipGetSymbolSizeAddress.cc)
 endif()
+set(TEST_SRC ${TEST_SRC} hipGetSymbolSizeAddress.cc)
 
 hip_add_exe_to_target(NAME MemoryTest1
   TEST_SRC ${TEST_SRC}
@@ -230,7 +229,10 @@ if(HIP_PLATFORM MATCHES "amd")
       # Below 3 tests should be compiled for NVIDIA as well after EXSWHTEC-349 is addressed
       hipArrayGetInfo.cc
       hipArrayGetDescriptor.cc
-      hipArray3DGetDescriptor.cc)
+      hipArray3DGetDescriptor.cc
+      # cudaArrayGetMemoryRequirements only accepts arrays created with cudaArrayDeferredMapping,
+      # which HIP does not have
+      hipArrayGetMemoryRequirements.cc)
 endif()
 
 set(NOT_FOR_gfx90a_AND_ABOVE_TEST hipMallocArray.cc hipArrayCreate.cc) # tests not for gfx90a+
