@@ -67,6 +67,8 @@
  * /sys/module/odl_tb5/parameters/rx_nowait; with an older one the plugin always sleeps. */
 #define ODL_RECV_SPIN_ENV      "ODL_TB5_RECV_SPIN_US"
 #define ODL_RECV_SPIN_DEFAULT  0
+/* How often a waiting receive checks whether its comm is shutting down. */
+#define ODL_RECV_POLL_MS       100
 #define ODL_HANDLE_MAX_PORTS   4
 #define ODL_CONNECT_MAGIC      0x4F444C43u  /* 'O','D','L','C' */
 #define ODL_NET_NAME           "OdinLink_TB5"
@@ -593,14 +595,25 @@ static int stream_recv_timed(struct odl_comm *c, void *buf, uint32_t len,
 		} while (mono_ns() < end);
 	}
 
-	ret = odl_tb5_stream_wait_rx(c->handle, c->stream_id,
-				     g_recv_timeout_ms);
-	if (ret != 0) {
-		fprintf(stderr,
-			"[odl_tb5] RX wait failed sid=%u timeout_ms=%u rc=%d (%s)\n",
-			c->stream_id, g_recv_timeout_ms, ret,
-			strerror(-ret));
-		return ret;
+	/* A peer can be late by any amount (a checkpoint save or an evaluation on one rank), so a receive waits until the
+	 * message arrives or the comm shuts down, waking every ODL_RECV_POLL_MS to check, and only reports a peer that is
+	 * still silent every g_recv_timeout_ms. */
+	for (uint64_t waited_ms = 0, next_report_ms = g_recv_timeout_ms;;) {
+		ret = odl_tb5_stream_wait_rx(c->handle, c->stream_id, ODL_RECV_POLL_MS);
+		if (ret == 0)
+			break;
+		if (ret != -ETIMEDOUT) {
+			fprintf(stderr, "[odl_tb5] RX wait failed sid=%u rc=%d (%s)\n", c->stream_id, ret, strerror(-ret));
+			return ret;
+		}
+		if (__atomic_load_n(&c->shutdown, __ATOMIC_ACQUIRE))
+			return -ECANCELED;
+		waited_ms += ODL_RECV_POLL_MS;
+		if (g_recv_timeout_ms && waited_ms >= next_report_ms) {
+			fprintf(stderr, "[odl_tb5] RX sid=%u still waiting after %llu ms\n", c->stream_id,
+				(unsigned long long)waited_ms);
+			next_report_ms += g_recv_timeout_ms;
+		}
 	}
 
 	return odl_tb5_stream_recv(c->handle, c->stream_id, buf, len,
@@ -817,7 +830,7 @@ static void flow_control(struct odl_comm *c, uint32_t wire)
 		return;
 	c->ack_bytes = 0;
 	ret = c->is_send ? stream_recv_ack(c) : stream_send_ack(c);
-	if (ret != 0)
+	if (ret != 0 && ret != -ECANCELED)
 		fprintf(stderr, "[odl_tb5] flow-control ACK %s failed sid=%u rc=%d\n",
 			c->is_send ? "wait" : "send", c->stream_id, ret);
 }
@@ -832,7 +845,7 @@ static void *worker_fn(void *arg)
 	for (;;) {
 		while (c->q_head == c->q_tail && !c->shutdown)
 			pthread_cond_wait(&c->cv, &c->mu);
-		if (c->shutdown && c->q_head == c->q_tail)
+		if (c->shutdown)
 			break;
 
 		struct odl_job j = c->q[c->q_head % ODL_JOB_QUEUE_DEPTH];
@@ -888,6 +901,15 @@ static void *worker_fn(void *arg)
 		atomic_store_explicit(&j.req->done, true, memory_order_release);
 		pthread_mutex_lock(&c->mu);
 		c->worker_busy = false;
+	}
+	/* Shutdown fails the queued jobs instead of running them: after an abort each receive would wait for a peer that
+	 * may be gone. */
+	while (c->q_head != c->q_tail) {
+		struct odl_job *j = &c->q[c->q_head % ODL_JOB_QUEUE_DEPTH];
+
+		c->q_head++;
+		j->req->size = -1;
+		atomic_store_explicit(&j->req->done, true, memory_order_release);
 	}
 	pthread_mutex_unlock(&c->mu);
 	return NULL;
@@ -971,7 +993,8 @@ static void comm_free(struct odl_comm *c)
 	if (!c)
 		return;
 	pthread_mutex_lock(&c->mu);
-	c->shutdown = true;
+	/* Atomic: a receive in flight polls it without the lock (stream_recv_timed). */
+	__atomic_store_n(&c->shutdown, true, __ATOMIC_RELEASE);
 	pthread_cond_broadcast(&c->cv);
 	pthread_mutex_unlock(&c->mu);
 	pthread_join(c->worker, NULL);
@@ -1101,7 +1124,7 @@ static void odl_init_once(void)
 		char *end = NULL;
 		unsigned long v = strtoul(getenv(ODL_RECV_TIMEOUT_ENV), &end, 10);
 
-		/* An empty value would parse as 0, which the driver takes as "wait forever". */
+		/* An empty value would parse as 0, which turns the report off. */
 		if (end != getenv(ODL_RECV_TIMEOUT_ENV) && *end == '\0' && v <= UINT32_MAX)
 			g_recv_timeout_ms = (uint32_t)v;
 	}

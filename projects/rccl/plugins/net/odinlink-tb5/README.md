@@ -76,7 +76,7 @@ export NCCL_NET=OdinLink_TB5
 |----------|---------|---------|
 | `ODL_TB5_VIRTUAL_SINGLE_DEV` | `1` | Present all TB5 ports as one virtual NIC and pick the route from the listen handle. 2-node (one `/dev/odl_tb5_0`) and 4-node mesh share this path; connect always handshakes so windowed ACKs can reverse to the sender stream. |
 | `ODL_TB5_FORCE_DEV_INDEX` | unset | Force a kernel device index (`/dev/odl_tb5_N`). Optional; not required for 2-node. |
-| `ODL_TB5_RECV_TIMEOUT_MS` | `30000` | Receive wait timeout |
+| `ODL_TB5_RECV_TIMEOUT_MS` | `30000` | How long a receive waits before it reports a silent peer, then again every interval (`0` = never report). The receive keeps waiting until the message arrives or the comm is closed. |
 | `ODL_TB5_INLINE_SEND_MAX` | `65536` | Largest send issued directly from the proxy thread when the comm's worker is idle (capped at 64 KiB); `0` always uses the worker |
 | `ODL_TB5_RECV_SPIN_US` | `0` | Busy-poll a receive for up to this many microseconds before sleeping. Lowest latency, but costs one spinning CPU thread per comm. Needs a driver that exports `/sys/module/odl_tb5/parameters/rx_nowait`; ignored otherwise |
 | `ODL_TB5_TRACE` | off | Log plugin calls to stderr |
