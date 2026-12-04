@@ -2491,27 +2491,33 @@ class CodeGenerator:
             namespace {arch} {{
             namespace {{
 
+            // Keep the delegate checks shared across all instruction callbacks.
+            bool validate_delegated_operands(Instruction &instruction, Isa::Context &wf) {{
+              for (int i = 0; i < instruction.num_src_operands(); ++i) {{
+                if (!instruction.src_operand(i)->execution_backend_available()) {{
+                  wf.report_instruction_execution_error(
+                      amdgpu::InstructionExecutionError::MissingExecutionBackend);
+                  return false;
+                }}
+              }}
+              for (int i = 0; i < instruction.num_dst_operands(); ++i) {{
+                if (!instruction.dst_operand(i)->execution_backend_available()) {{
+                  wf.report_instruction_execution_error(
+                      amdgpu::InstructionExecutionError::MissingExecutionBackend);
+                  return false;
+                }}
+              }}
+              return true;
+            }}
+
             template <typename Derived>
             void execute_with_backend(Instruction &instruction, void *context) {{
               auto &wf = *static_cast<Isa::Context *>(context);
               // Decode captures immutable operands and this callback under the
               // same backend scope. Only scoped delegates installed on this
               // execution thread can introduce a different operand backend.
-              if (ScopedOperandDelegate::active()) {{
-                for (int i = 0; i < instruction.num_src_operands(); ++i) {{
-                  if (!instruction.src_operand(i)->execution_backend_available()) {{
-                    wf.report_instruction_execution_error(
-                        amdgpu::InstructionExecutionError::MissingExecutionBackend);
-                    return;
-                  }}
-                }}
-                for (int i = 0; i < instruction.num_dst_operands(); ++i) {{
-                  if (!instruction.dst_operand(i)->execution_backend_available()) {{
-                    wf.report_instruction_execution_error(
-                        amdgpu::InstructionExecutionError::MissingExecutionBackend);
-                    return;
-                  }}
-                }}
+              if (ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)) {{
+                return;
               }}
               // execute_impl may construct temporary operands (for example,
               // indexed SOP1/VOP1 sources). Re-enter the ISA scope so those
@@ -21073,8 +21079,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 cgen.Block(
                     [
                         cgen.Statement(
-                            'return emit_error.emit() << "Invalid instruction opcode: " '
-                            '<< std::format("{:X}", *opcode)'
+                            'return invalid_instruction_opcode(*opcode, emit_error)'
                         ),
                     ]
                 ),
@@ -21469,7 +21474,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                     False,
                 )
             )
-        decoder_impl_includes.extend([('bit', True), ('format', True)])
+        decoder_impl_includes.append(('bit', True))
         class_impl_file = CppFile(
             'decoder',
             self.out_path,
