@@ -90,6 +90,8 @@ void ncclDevKernel_Generic_32(ncclDevKernelArgsDefaultStorage) {}
 // construction. None of these paths executes before the test seam returns.
 ncclResult_t scheduleRmaTasksToPlan(struct ncclComm*, struct ncclKernelPlan*) { return ncclInternalError; }
 hipError_t hipLaunchHostFunc(hipStream_t, hipHostFn_t, void*) { return hipErrorInvalidValue; }
+struct ncclTransport p2pTransport = {};
+struct ncclTransport shmTransport = {};
 
 class EnqueueMicrotest : public ::testing::Test {
  protected:

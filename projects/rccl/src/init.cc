@@ -2955,6 +2955,13 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   NCCLCHECKGOTO(ncclTopoComputeP2pChannels(comm), ret, fail);
   // RCCL: Determine and set P2P channel shift size for comm
   NCCLCHECKGOTO(rcclCommSetP2pShiftSize(comm), ret, fail);
+  if (rcclParamP2pDirectMaxChannels() > 0 && comm->localRanks > 1) {
+    int localPeer = comm->localRankToRank[(comm->localRank + 1) % comm->localRanks];
+    INFO(NCCL_INIT | NCCL_P2P, "RCCL_P2P_DIRECT_MAX_CHANNELS=%ld: direct P2P to local peers uses %d channels "
+         "(per-peer tile %d)", (long)rcclParamP2pDirectMaxChannels(),
+         rcclP2pChannelStrideForApi(comm, ncclFuncSendRecv, localPeer, rcclParamP2pDirectMaxChannels()),
+         comm->p2pnChannelsPerPeer);
+  }
   /* until now, all info of comm should be known. We can initialize shared resources and
    * map localRanks to top parent local ranks. NOTE: this shareRes init must be put before
    * all proxy operations. */
