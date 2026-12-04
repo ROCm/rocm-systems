@@ -57,6 +57,46 @@ get_pmc_agent(const agent_manager& agents, const info::pmc& pmc_info);
 [[nodiscard]] std::string
 add_output_info_to_extdata(std::string_view extdata, const std::string& output_path);
 
+// Calls callback(index, value) for every entry that is not the unsupported sentinel.
+template <typename Values, typename Sentinel, typename Callback>
+void
+for_each_supported(const Values& values, Sentinel sentinel, Callback&& callback)
+{
+    for(size_t i = 0; i < values.size(); ++i)
+    {
+        if(values[i] != sentinel)
+        {
+            callback(i, values[i]);
+        }
+    }
+}
+
+// One serialized per-core value: core id followed by the value (cpu/sample.hpp).
+template <typename Value>
+struct core_value
+{
+    size_t id{};
+    Value  value{};
+};
+
+template <typename Value>
+[[nodiscard]] std::vector<core_value<Value>>
+deserialize_core_values(const std::vector<std::uint8_t>& buffer)
+{
+    std::vector<core_value<Value>> result;
+    size_t                         offset = 0;
+    while(offset + sizeof(Value) + sizeof(size_t) <= buffer.size())
+    {
+        core_value<Value> core{};
+        std::memcpy(&core.id, buffer.data() + offset, sizeof(size_t));
+        offset += sizeof(size_t);
+        std::memcpy(&core.value, buffer.data() + offset, sizeof(Value));
+        offset += sizeof(Value);
+        result.push_back(core);
+    }
+    return result;
+}
+
 [[nodiscard]] inline auto
 get_handle_from_code_object(
     const rocprofiler_callback_tracing_code_object_load_data_t& code_object)
@@ -130,21 +170,21 @@ rocpd_processor_t<Writer, Types>::handle(const scratch_memory_sample& sms)
         sms.correlation_id_internal, sms.correlation_id_ancestor, 0,
         trait::name<category::rocm_scratch_memory>::value);
 
-    typename Types::memory_alloc_data_t ma;
-    ma.event           = event;
-    ma.type            = memory_operation.c_str();
-    ma.level           = memory_type_val.c_str();
-    ma.start_timestamp = sms.start_timestamp;
-    ma.end_timestamp   = sms.end_timestamp;
-    ma.address         = 0;
-    ma.size            = sms.allocation_size;
-    ma.extdata         = extdata_json_str;
+    typename Types::memory_alloc_data_t alloc;
+    alloc.event           = event;
+    alloc.type            = memory_operation.c_str();
+    alloc.level           = memory_type_val.c_str();
+    alloc.start_timestamp = sms.start_timestamp;
+    alloc.end_timestamp   = sms.end_timestamp;
+    alloc.address         = 0;
+    alloc.size            = sms.allocation_size;
+    alloc.extdata         = extdata_json_str;
 
     auto const env = rocpd_helpers::make_trace_env_with_agent_queue_stream<Types>(
         n_info.id, process.pid, sms.thread_id, agent_ref, sms.queue_id_handle,
         sms.stream_handle);
 
-    m_writer->insert_memory_alloc_data(ma, env);
+    m_writer->insert_memory_alloc_data(alloc, env);
 }
 
 template <typename Writer, typename Types>
@@ -202,21 +242,21 @@ rocpd_processor_t<Writer, Types>::handle(
             mas.correlation_id_internal, mas.correlation_id_ancestor, 0,
             trait::name<category::rocm_memory_allocate>::value);
 
-        typename Types::memory_alloc_data_t ma;
-        ma.event           = event;
-        ma.type            = memory_operation;
-        ma.level           = memory_type_val;
-        ma.start_timestamp = mas.start_timestamp;
-        ma.end_timestamp   = mas.end_timestamp;
-        ma.address         = mas.address_value;
-        ma.size            = mas.allocation_size;
+        typename Types::memory_alloc_data_t alloc;
+        alloc.event           = event;
+        alloc.type            = memory_operation;
+        alloc.level           = memory_type_val;
+        alloc.start_timestamp = mas.start_timestamp;
+        alloc.end_timestamp   = mas.end_timestamp;
+        alloc.address         = mas.address_value;
+        alloc.size            = mas.allocation_size;
 
         auto env = rocpd_helpers::make_trace_env_with_agent<Types>(
             n_info.id, process.pid, mas.thread_id, agent_ref);
         env.stream_id = mas.stream_handle;
         env.queue_id  = 0;
 
-        m_writer->insert_memory_alloc_data(ma, env);
+        m_writer->insert_memory_alloc_data(alloc, env);
     }
 #endif
 }
@@ -354,199 +394,201 @@ rocpd_processor_t<Writer, Types>::handle(const pmc_event_with_sample& pmc)
 
 template <typename Writer, typename Types>
 void
-rocpd_processor_t<Writer, Types>::handle([[maybe_unused]] const gpu_pmc_sample& gpu_pmc)
+rocpd_processor_t<Writer, Types>::insert_pmc_sample(const pmc_sample_context& context,
+                                                    std::string_view          pmc_name,
+                                                    std::string_view          track_name,
+                                                    double                    value)
 {
-    const auto* name         = trait::name<category::amd_smi>::value;
-    const auto& process_info = m_metadata->get_process_info();
+    typename Types::pmc_event_data_t pmc_data;
+    pmc_data.event = context.event;
+    pmc_data.value = value;
+
+    typename Types::track_info_t track;
+    track.name       = track_name;
+    track.node_id    = node_info::get_instance().id;
+    track.process_id = context.process_id;
+
+    typename Types::sample_data_t sample;
+    sample.timestamp = context.timestamp;
+    sample.track     = track;
+    pmc_data.sample  = sample;
+
+    typename Types::pmc_info_unique_id_t pmc_uid;
+    pmc_uid.name     = pmc_name;
+    pmc_uid.agent_id = context.agent_uid;
+
+    m_writer->insert_pmc_event_data(pmc_data, pmc_uid);
+}
+
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::handle(const gpu_pmc_sample& gpu_pmc)
+{
     const auto& agent_ref =
         m_agent_manager->get_agent_by_type_index(gpu_pmc.device_id, agent_type::gpu);
-    const auto agent_uid = rocpd_helpers::make_agent_uid<Types>(agent_ref);
+    const pmc_sample_context context{ .agent_uid =
+                                          rocpd_helpers::make_agent_uid<Types>(agent_ref),
+                                      .event = rocpd_helpers::make_event<Types>(
+                                          0, 0, 0, trait::name<category::amd_smi>::value),
+                                      .timestamp  = gpu_pmc.timestamp,
+                                      .process_id = m_metadata->get_process_info().pid };
 
-    auto event = rocpd_helpers::make_event<Types>(0, 0, 0, name);
+    insert_gpu_scalar_metrics(context, gpu_pmc);
+    insert_gpu_xcp_metrics(context, gpu_pmc);
+    insert_gpu_device_level_metrics(context, gpu_pmc);
+    insert_gpu_link_metrics(context, gpu_pmc);
+}
 
-    auto insert_event_and_sample = [&](bool is_enabled, const char* pmc_name,
-                                       const char* track_name, double value) {
-        if(!is_enabled)
-        {
-            return;
-        }
+template <typename Writer, typename Types>
+template <typename Category>
+void
+rocpd_processor_t<Writer, Types>::insert_gpu_scalar(const pmc_sample_context& context,
+                                                    bool is_enabled, double value)
+{
+    if(is_enabled)
+    {
+        insert_pmc_sample(context, trait::name<Category>::value,
+                          info::format_track_name<Category>(), value);
+    }
+}
 
-        typename Types::pmc_event_data_t pmc_data;
-        pmc_data.event = event;
-        pmc_data.value = value;
-
-        typename Types::track_info_t track;
-        track.name       = track_name;
-        track.node_id    = node_info::get_instance().id;
-        track.process_id = process_info.pid;
-
-        typename Types::sample_data_t sample;
-        sample.timestamp = gpu_pmc.timestamp;
-        sample.track     = track;
-        pmc_data.sample  = sample;
-
-        typename Types::pmc_info_unique_id_t pmc_uid;
-        pmc_uid.name     = pmc_name;
-        pmc_uid.agent_id = agent_uid;
-
-        m_writer->insert_pmc_event_data(pmc_data, pmc_uid);
-    };
-
-    const auto& m       = gpu_pmc.metric_values;
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::insert_gpu_scalar_metrics(
+    const pmc_sample_context& context, const gpu_pmc_sample& gpu_pmc)
+{
+    const auto& values  = gpu_pmc.metric_values;
     const auto& enabled = gpu_pmc.enabled_metric;
 
-    auto const insert_scalar = [&](const char* metric_name, const std::string& track,
-                                   bool is_enabled, double value) {
-        insert_event_and_sample(is_enabled, metric_name, track.c_str(), value);
+    insert_gpu_scalar<category::amd_smi_gfx_busy>(context, enabled.bits.gfx_activity,
+                                                  values.gfx_activity);
+    insert_gpu_scalar<category::amd_smi_umc_busy>(context, enabled.bits.umc_activity,
+                                                  values.umc_activity);
+    insert_gpu_scalar<category::amd_smi_mm_busy>(context, enabled.bits.mm_activity,
+                                                 values.mm_activity);
+    insert_gpu_scalar<category::amd_smi_temp>(
+        context, enabled.bits.hotspot_temperature || enabled.bits.edge_temperature,
+        enabled.bits.hotspot_temperature ? values.hotspot_temperature
+                                         : values.edge_temperature);
+    insert_gpu_scalar<category::amd_smi_power>(
+        context, enabled.bits.current_socket_power || enabled.bits.average_socket_power,
+        pmc::collectors::gpu::select_socket_power(enabled, values));
+    insert_gpu_scalar<category::amd_smi_memory_usage>(
+        context, enabled.bits.memory_usage,
+        common::units::data_size_cast<common::units::megabytes>(
+            common::units::bytes{ static_cast<double>(values.memory_usage) })
+            .count());
+    insert_gpu_scalar<category::amd_smi_sdma_usage>(context, enabled.bits.sdma_usage,
+                                                    values.sdma_usage);
+    insert_gpu_scalar<category::amd_smi_gfx_clock>(context, enabled.bits.gfx_clock,
+                                                   values.gfx_clock_mhz);
+    insert_gpu_scalar<category::amd_smi_mem_clock>(context, enabled.bits.mem_clock,
+                                                   values.mem_clock_mhz);
+}
+
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::insert_gpu_xcp_metrics(
+    const pmc_sample_context& context, const gpu_pmc_sample& gpu_pmc)
+{
+    const auto& xcp_stats = gpu_pmc.metric_values.xcp_stats;
+    const auto& enabled   = gpu_pmc.enabled_metric;
+
+    auto const insert_engines = [&]<typename Category>(size_t xcp, const auto& engines) {
+        rocpd_detail::for_each_supported(
+            engines, pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_16,
+            [&](size_t engine, auto value) {
+                auto const name = info::format_track_name<Category>(
+                    static_cast<int>(xcp), static_cast<int>(engine));
+                insert_pmc_sample(context, name, name, static_cast<double>(value));
+            });
     };
 
-    insert_scalar(trait::name<category::amd_smi_gfx_busy>::value,
-                  info::format_track_name<category::amd_smi_gfx_busy>(),
-                  enabled.bits.gfx_activity, m.gfx_activity);
-    insert_scalar(trait::name<category::amd_smi_umc_busy>::value,
-                  info::format_track_name<category::amd_smi_umc_busy>(),
-                  enabled.bits.umc_activity, m.umc_activity);
-    insert_scalar(trait::name<category::amd_smi_mm_busy>::value,
-                  info::format_track_name<category::amd_smi_mm_busy>(),
-                  enabled.bits.mm_activity, m.mm_activity);
-    insert_scalar(trait::name<category::amd_smi_temp>::value,
-                  info::format_track_name<category::amd_smi_temp>(),
-                  enabled.bits.hotspot_temperature || enabled.bits.edge_temperature,
-                  enabled.bits.hotspot_temperature ? m.hotspot_temperature
-                                                   : m.edge_temperature);
-    insert_scalar(trait::name<category::amd_smi_power>::value,
-                  info::format_track_name<category::amd_smi_power>(),
-                  enabled.bits.current_socket_power || enabled.bits.average_socket_power,
-                  pmc::collectors::gpu::select_socket_power(enabled, m));
-    insert_scalar(trait::name<category::amd_smi_memory_usage>::value,
-                  info::format_track_name<category::amd_smi_memory_usage>(),
-                  enabled.bits.memory_usage,
-                  common::units::data_size_cast<common::units::megabytes>(
-                      common::units::bytes{ static_cast<double>(m.memory_usage) })
-                      .count());
-    insert_scalar(trait::name<category::amd_smi_sdma_usage>::value,
-                  info::format_track_name<category::amd_smi_sdma_usage>(),
-                  enabled.bits.sdma_usage, m.sdma_usage);
-    insert_scalar(trait::name<category::amd_smi_gfx_clock>::value,
-                  info::format_track_name<category::amd_smi_gfx_clock>(),
-                  enabled.bits.gfx_clock, m.gfx_clock_mhz);
-    insert_scalar(trait::name<category::amd_smi_mem_clock>::value,
-                  info::format_track_name<category::amd_smi_mem_clock>(),
-                  enabled.bits.mem_clock, m.mem_clock_mhz);
+    if(enabled.bits.vcn_busy)
+    {
+        for(size_t xcp = 0; xcp < xcp_stats.size(); ++xcp)
+        {
+            insert_engines.template operator()<category::amd_smi_vcn_activity>(
+                xcp, xcp_stats[xcp].vcn_busy);
+        }
+    }
+    if(enabled.bits.jpeg_busy)
+    {
+        for(size_t xcp = 0; xcp < xcp_stats.size(); ++xcp)
+        {
+            insert_engines.template operator()<category::amd_smi_jpeg_activity>(
+                xcp, xcp_stats[xcp].jpeg_busy);
+        }
+    }
+}
 
-    auto const insert_xcp_metrics = [&](bool is_enabled, const auto& get_array,
-                                        const auto& format_name) {
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::insert_gpu_device_level_metrics(
+    const pmc_sample_context& context, const gpu_pmc_sample& gpu_pmc)
+{
+    const auto& values  = gpu_pmc.metric_values;
+    const auto& enabled = gpu_pmc.enabled_metric;
+
+    auto const insert_engines = [&](std::string_view base_name, bool is_enabled,
+                                    const auto& engines) {
         if(!is_enabled)
         {
             return;
         }
-        for(size_t xcp = 0; xcp < m.xcp_stats.size(); ++xcp)
-        {
-            const auto& arr = get_array(m.xcp_stats[xcp]);
-            for(size_t i = 0; i < arr.size(); ++i)
-            {
-                if(arr[i] == pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_16)
-                {
-                    continue;
-                }
-                auto const metric_name =
-                    format_name(static_cast<int>(xcp), static_cast<int>(i));
-                insert_event_and_sample(true, metric_name.c_str(), metric_name.c_str(),
-                                        static_cast<double>(arr[i]));
-            }
-        }
+        rocpd_detail::for_each_supported(
+            engines, pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_16,
+            [&](size_t engine, auto value) {
+                auto const name = fmt::format("{}_{}", base_name, engine);
+                insert_pmc_sample(context, name, name, static_cast<double>(value));
+            });
     };
 
-    insert_xcp_metrics(
-        enabled.bits.vcn_busy,
-        [](const auto& xcp) -> const auto& { return xcp.vcn_busy; },
-        [](int xcp, int engine) {
-            return info::format_track_name<category::amd_smi_vcn_activity>(xcp, engine);
-        });
-    insert_xcp_metrics(
-        enabled.bits.jpeg_busy,
-        [](const auto& xcp) -> const auto& { return xcp.jpeg_busy; },
-        [](int xcp, int engine) {
-            return info::format_track_name<category::amd_smi_jpeg_activity>(xcp, engine);
-        });
+    insert_engines(info::format_track_name<category::amd_smi_vcn_activity>(),
+                   enabled.bits.vcn_activity, values.vcn_activity);
+    insert_engines(info::format_track_name<category::amd_smi_jpeg_activity>(),
+                   enabled.bits.jpeg_activity, values.jpeg_activity);
+}
 
-    auto const insert_device_level_metrics = [&](const std::string_view base_name,
-                                                 bool is_enabled, const auto& arr) {
-        if(!is_enabled)
-        {
-            return;
-        }
-        for(std::size_t i = 0; i < arr.size(); ++i)
-        {
-            if(arr[i] == pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_16)
-            {
-                continue;
-            }
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::insert_gpu_link_metrics(
+    const pmc_sample_context& context, const gpu_pmc_sample& gpu_pmc)
+{
+    const auto& values  = gpu_pmc.metric_values;
+    const auto& enabled = gpu_pmc.enabled_metric;
 
-            auto pmc_name   = fmt::format("{}_{}", base_name, i);
-            auto track_name = pmc_name;
+    insert_gpu_scalar<category::amd_smi_pcie_link_width>(context, enabled.bits.pcie,
+                                                         values.pcie.link.width);
+    insert_gpu_scalar<category::amd_smi_pcie_link_speed>(context, enabled.bits.pcie,
+                                                         values.pcie.link.speed);
+    insert_gpu_scalar<category::amd_smi_pcie_bandwidth_acc>(context, enabled.bits.pcie,
+                                                            values.pcie.bandwidth.acc);
+    insert_gpu_scalar<category::amd_smi_pcie_bandwidth_inst>(context, enabled.bits.pcie,
+                                                             values.pcie.bandwidth.inst);
+    insert_gpu_scalar<category::amd_smi_xgmi_link_width>(context, enabled.bits.xgmi,
+                                                         values.xgmi.link.width);
+    insert_gpu_scalar<category::amd_smi_xgmi_link_speed>(context, enabled.bits.xgmi,
+                                                         values.xgmi.link.speed);
 
-            LOG_TRACE("Inserting metric: pmc_name: {}, track_name: {}, value: {}",
-                      pmc_name, track_name, arr[i]);
-            insert_event_and_sample(true, pmc_name.c_str(), track_name.c_str(),
-                                    static_cast<double>(arr[i]));
-        }
+    if(!enabled.bits.xgmi)
+    {
+        return;
+    }
+
+    auto const insert_links = [&](std::string_view base_name, const auto& links) {
+        rocpd_detail::for_each_supported(
+            links, pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_64,
+            [&](size_t link, auto value) {
+                insert_pmc_sample(context, info::format_link_pmc_name(base_name, link),
+                                  info::format_link_track_name(base_name, link),
+                                  static_cast<double>(value));
+            });
     };
 
-    insert_device_level_metrics(info::format_track_name<category::amd_smi_vcn_activity>(),
-                                enabled.bits.vcn_activity, m.vcn_activity);
-
-    insert_device_level_metrics(
-        info::format_track_name<category::amd_smi_jpeg_activity>(),
-        enabled.bits.jpeg_activity, m.jpeg_activity);
-
-    insert_scalar(trait::name<category::amd_smi_pcie_link_width>::value,
-                  info::format_track_name<category::amd_smi_pcie_link_width>(),
-                  enabled.bits.pcie, m.pcie.link.width);
-    insert_scalar(trait::name<category::amd_smi_pcie_link_speed>::value,
-                  info::format_track_name<category::amd_smi_pcie_link_speed>(),
-                  enabled.bits.pcie, m.pcie.link.speed);
-    insert_scalar(trait::name<category::amd_smi_pcie_bandwidth_acc>::value,
-                  info::format_track_name<category::amd_smi_pcie_bandwidth_acc>(),
-                  enabled.bits.pcie, m.pcie.bandwidth.acc);
-    insert_scalar(trait::name<category::amd_smi_pcie_bandwidth_inst>::value,
-                  info::format_track_name<category::amd_smi_pcie_bandwidth_inst>(),
-                  enabled.bits.pcie, m.pcie.bandwidth.inst);
-
-    // XGMI metrics
-    insert_scalar(trait::name<category::amd_smi_xgmi_link_width>::value,
-                  info::format_track_name<category::amd_smi_xgmi_link_width>(),
-                  enabled.bits.xgmi, m.xgmi.link.width);
-    insert_scalar(trait::name<category::amd_smi_xgmi_link_speed>::value,
-                  info::format_track_name<category::amd_smi_xgmi_link_speed>(),
-                  enabled.bits.xgmi, m.xgmi.link.speed);
-
-    // XGMI data accumulators (per-link arrays)
-    auto const insert_xgmi_link_metrics = [&](const std::string& base_track_name,
-                                              bool is_enabled, const auto& arr) {
-        if(!is_enabled)
-        {
-            return;
-        }
-        for(size_t i = 0; i < arr.size(); ++i)
-        {
-            if(arr[i] == pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_64)
-            {
-                continue;
-            }
-
-            const std::string pmc_name = info::format_link_pmc_name(base_track_name, i);
-            const std::string track_name =
-                info::format_link_track_name(base_track_name, i);
-            insert_event_and_sample(true, pmc_name.c_str(), track_name.c_str(),
-                                    static_cast<double>(arr[i]));
-        }
-    };
-
-    insert_xgmi_link_metrics(trait::name<category::amd_smi_xgmi_read_data>::value,
-                             enabled.bits.xgmi, m.xgmi.data_acc.read);
-    insert_xgmi_link_metrics(trait::name<category::amd_smi_xgmi_write_data>::value,
-                             enabled.bits.xgmi, m.xgmi.data_acc.write);
+    const auto& data_acc = values.xgmi.data_acc;
+    insert_links(trait::name<category::amd_smi_xgmi_read_data>::value, data_acc.read);
+    insert_links(trait::name<category::amd_smi_xgmi_write_data>::value, data_acc.write);
 }
 
 template <typename Writer, typename Types>
@@ -736,183 +778,99 @@ rocpd_processor_t<Writer, Types>::handle(
 
 template <typename Writer, typename Types>
 void
-rocpd_processor_t<Writer, Types>::handle(
-    [[maybe_unused]] const cpu_pmc_sample& cpu_pmc_smpl)
+rocpd_processor_t<Writer, Types>::handle(const cpu_pmc_sample& cpu_pmc_smpl)
 {
-    struct core_freq_sample
-    {
-        size_t id;
-        float  value;
-    };
-
-    struct core_load_sample
-    {
-        size_t id;
-        double value;
-    };
-
-    auto const deserialize_freqs = [](const std::vector<std::uint8_t>& buffer) {
-        std::vector<core_freq_sample> result;
-        size_t                        offset = 0;
-
-        while(offset + sizeof(float) + sizeof(size_t) <= buffer.size())
-        {
-            core_freq_sample core_sample{};
-            std::memcpy(&core_sample.id, buffer.data() + offset, sizeof(size_t));
-            offset += sizeof(size_t);
-            std::memcpy(&core_sample.value, buffer.data() + offset, sizeof(float));
-            offset += sizeof(float);
-            result.push_back(core_sample);
-        }
-        return result;
-    };
-
-    auto const deserialize_loads = [](const std::vector<std::uint8_t>& buffer) {
-        std::vector<core_load_sample> result;
-        size_t                        offset = 0;
-
-        while(offset + sizeof(double) + sizeof(size_t) <= buffer.size())
-        {
-            core_load_sample core_sample{};
-            std::memcpy(&core_sample.id, buffer.data() + offset, sizeof(size_t));
-            offset += sizeof(size_t);
-            std::memcpy(&core_sample.value, buffer.data() + offset, sizeof(double));
-            offset += sizeof(double);
-            result.push_back(core_sample);
-        }
-        return result;
-    };
-
-    const auto* name         = trait::name<category::cpu_freq>::value;
-    const auto& process_info = m_metadata->get_process_info();
-
     const auto  device_id = static_cast<size_t>(cpu_pmc_smpl.device_id);
     const auto& agent_ref =
         m_agent_manager->get_agent_by_type_index(device_id, agent_type::cpu);
-    const auto agent_uid = rocpd_helpers::make_agent_uid<Types>(agent_ref);
-
-    auto event = rocpd_helpers::make_event<Types>(0, 0, 0, name);
-
-    auto const insert_event_and_sample = [&](const char* metric_name, double value) {
-        typename Types::pmc_event_data_t pmc_data;
-        pmc_data.event = event;
-        pmc_data.value = value;
-
-        typename Types::track_info_t track;
-        track.name       = metric_name;
-        track.node_id    = node_info::get_instance().id;
-        track.process_id = process_info.pid;
-
-        typename Types::sample_data_t sample;
-        sample.timestamp = cpu_pmc_smpl.timestamp;
-        sample.track     = track;
-        pmc_data.sample  = sample;
-
-        typename Types::pmc_info_unique_id_t pmc_uid;
-        pmc_uid.name     = metric_name;
-        pmc_uid.agent_id = agent_uid;
-
-        m_writer->insert_pmc_event_data(pmc_data, pmc_uid);
+    const pmc_sample_context context{
+        .agent_uid  = rocpd_helpers::make_agent_uid<Types>(agent_ref),
+        .event      = rocpd_helpers::make_event<Types>(0, 0, 0,
+                                                       trait::name<category::cpu_freq>::value),
+        .timestamp  = cpu_pmc_smpl.timestamp,
+        .process_id = m_metadata->get_process_info().pid
     };
 
-    const auto& enabled_m = cpu_pmc_smpl.enabled_metric;
-
-    // Process-level metrics are global — emit once from the lowest selected socket
-    static auto const s_process_device_id = device_id;
-    const bool        is_process_owner    = (device_id == s_process_device_id);
-
-    if(is_process_owner)
+    // Process-level metrics are global: emit them only from the first device seen.
+    if(!m_process_metrics_device_id)
     {
-        if(enabled_m.bits.page_rss)
-        {
-            insert_event_and_sample(
-                trait::name<category::process_page>::value,
-                common::units::data_size_cast<common::units::megabytes>(
-                    common::units::bytes{
-                        static_cast<double>(cpu_pmc_smpl.process_data.page_rss) })
-                    .count());
-        }
-
-        if(enabled_m.bits.virt_mem)
-        {
-            const auto virt_mem_b = common::units::bytes{ static_cast<double>(
-                cpu_pmc_smpl.process_data.virt_mem) };
-            insert_event_and_sample(
-                trait::name<category::process_virt>::value,
-                common::units::data_size_cast<common::units::megabytes>(virt_mem_b)
-                    .count());
-        }
-
-        if(enabled_m.bits.peak_rss)
-        {
-            const auto peak_rss_b = common::units::bytes{ static_cast<double>(
-                cpu_pmc_smpl.process_data.peak_rss) };
-            insert_event_and_sample(
-                trait::name<category::process_peak>::value,
-                common::units::data_size_cast<common::units::megabytes>(peak_rss_b)
-                    .count());
-        }
-
-        if(enabled_m.bits.ctx_switches)
-        {
-            insert_event_and_sample(
-                trait::name<category::process_context_switch>::value,
-                static_cast<double>(cpu_pmc_smpl.process_data.context_switches));
-        }
-
-        if(enabled_m.bits.page_faults)
-        {
-            insert_event_and_sample(
-                trait::name<category::process_page_fault>::value,
-                static_cast<double>(cpu_pmc_smpl.process_data.page_faults));
-        }
-
-        if(enabled_m.bits.user_time)
-        {
-            const auto user_mode_time_us =
-                std::chrono::microseconds{ cpu_pmc_smpl.process_data.user_mode_time };
-            const auto user_mode_time_s =
-                std::chrono::duration<double>{ user_mode_time_us };
-
-            insert_event_and_sample(trait::name<category::process_user_mode_time>::value,
-                                    user_mode_time_s.count());
-        }
-
-        if(enabled_m.bits.kernel_time)
-        {
-            const auto kernel_mode_time_us =
-                std::chrono::microseconds{ cpu_pmc_smpl.process_data.kernel_mode_time };
-            const auto kernel_mode_time_s =
-                std::chrono::duration<double>{ kernel_mode_time_us };
-
-            insert_event_and_sample(
-                trait::name<category::process_kernel_mode_time>::value,
-                kernel_mode_time_s.count());
-        }
+        m_process_metrics_device_id = device_id;
     }
-
-    if(enabled_m.bits.frequency)
+    if(device_id == *m_process_metrics_device_id)
     {
-        const auto core_freq_samples = deserialize_freqs(cpu_pmc_smpl.freqs);
-        for(const auto& core : core_freq_samples)
-        {
-            auto const core_name =
-                fmt::format("{} [{}] Core [{}]", trait::name<category::cpu_freq>::value,
-                            device_id, core.id);
-            insert_event_and_sample(core_name.c_str(), static_cast<double>(core.value));
-        }
+        insert_cpu_process_metrics(context, cpu_pmc_smpl);
     }
+    insert_cpu_core_metrics(context, cpu_pmc_smpl);
+}
 
-    if(enabled_m.bits.load)
-    {
-        const auto core_load_samples = deserialize_loads(cpu_pmc_smpl.loads);
-        for(const auto& core : core_load_samples)
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::insert_cpu_process_metrics(
+    const pmc_sample_context& context, const cpu_pmc_sample& cpu_pmc_smpl)
+{
+    const auto& enabled = cpu_pmc_smpl.enabled_metric;
+    const auto& process = cpu_pmc_smpl.process_data;
+
+    auto const insert_metric = [&]<typename Category>(bool is_enabled, double value) {
+        if(is_enabled)
         {
-            auto const core_name =
-                fmt::format("{} [{}] Core [{}]", trait::name<category::cpu_load>::value,
-                            device_id, core.id);
-            insert_event_and_sample(core_name.c_str(), core.value);
+            insert_pmc_sample(context, trait::name<Category>::value,
+                              trait::name<Category>::value, value);
         }
+    };
+    auto const to_megabytes = [](auto bytes) {
+        return common::units::data_size_cast<common::units::megabytes>(
+                   common::units::bytes{ static_cast<double>(bytes) })
+            .count();
+    };
+    auto const to_seconds = [](auto microseconds) {
+        return std::chrono::duration<double>{
+            std::chrono::microseconds{ microseconds }
+        }.count();
+    };
+
+    insert_metric.template operator()<category::process_page>(
+        enabled.bits.page_rss, to_megabytes(process.page_rss));
+    insert_metric.template operator()<category::process_virt>(
+        enabled.bits.virt_mem, to_megabytes(process.virt_mem));
+    insert_metric.template operator()<category::process_peak>(
+        enabled.bits.peak_rss, to_megabytes(process.peak_rss));
+    insert_metric.template operator()<category::process_context_switch>(
+        enabled.bits.ctx_switches, static_cast<double>(process.context_switches));
+    insert_metric.template operator()<category::process_page_fault>(
+        enabled.bits.page_faults, static_cast<double>(process.page_faults));
+    insert_metric.template operator()<category::process_user_mode_time>(
+        enabled.bits.user_time, to_seconds(process.user_mode_time));
+    insert_metric.template operator()<category::process_kernel_mode_time>(
+        enabled.bits.kernel_time, to_seconds(process.kernel_mode_time));
+}
+
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::insert_cpu_core_metrics(
+    const pmc_sample_context& context, const cpu_pmc_sample& cpu_pmc_smpl)
+{
+    const auto& enabled   = cpu_pmc_smpl.enabled_metric;
+    const auto  device_id = cpu_pmc_smpl.device_id;
+
+    auto const insert_cores = [&](std::string_view base_name, const auto& cores) {
+        for(const auto& core : cores)
+        {
+            auto const name =
+                fmt::format("{} [{}] Core [{}]", base_name, device_id, core.id);
+            insert_pmc_sample(context, name, name, static_cast<double>(core.value));
+        }
+    };
+
+    if(enabled.bits.frequency)
+    {
+        insert_cores(trait::name<category::cpu_freq>::value,
+                     rocpd_detail::deserialize_core_values<float>(cpu_pmc_smpl.freqs));
+    }
+    if(enabled.bits.load)
+    {
+        insert_cores(trait::name<category::cpu_load>::value,
+                     rocpd_detail::deserialize_core_values<double>(cpu_pmc_smpl.loads));
     }
 }
 
@@ -978,14 +936,13 @@ rocpd_processor_t<Writer, Types>::handle(const kfd_sample& kfd)
 template <typename Writer, typename Types>
 rocpd_processor_t<Writer, Types>::rocpd_processor_t(
     std::shared_ptr<metadata_registry> metadata,
-    std::shared_ptr<agent_manager> agent_mngr, pid_t pid, std::string db_output_path,
+    std::shared_ptr<agent_manager> agent_mngr, rocpd_output output,
     std::unique_ptr<Writer> writer)
 : sample_processor_interface()
 , m_metadata(std::move(metadata))
 , m_agent_manager(std::move(agent_mngr))
 , m_writer(std::move(writer))
-, m_pid(pid)
-, m_db_output_path(std::move(db_output_path))
+, m_output(std::move(output))
 {
     if(!m_writer)
     {
@@ -1008,7 +965,7 @@ rocpd_processor_t<Writer, Types>::finalize_processing()
 {
     LOG_DEBUG("Finalizing rocpd processor");
     m_writer->flush_in_memory_data_to_disk();
-    output::registry::instance().register_file(m_db_output_path, m_pid);
+    output::registry::instance().register_file(m_output.path, m_output.pid);
     LOG_INFO("Rocpd processor finalized successfully");
 }
 
@@ -1017,9 +974,25 @@ void
 rocpd_processor_t<Writer, Types>::post_process_metadata()
 {
     LOG_DEBUG("Post-processing metadata for rocpd");
-    auto const n_info = node_info::get_instance();
+    auto const n_info       = node_info::get_instance();
+    auto const process_info = m_metadata->get_process_info();
+    register_node(n_info);
+    register_process(n_info.id, process_info);
+    register_agents(n_info.id, process_info);
+    register_strings();
+    register_threads(n_info.id, process_info);
+    register_tracks(n_info.id, process_info);
+    register_code_objects(n_info.id, process_info);
+    register_kernel_symbols(n_info.id, process_info);
+    register_queues(n_info.id, process_info);
+    register_streams(n_info.id, process_info);
+    register_pmc_infos(n_info.id, process_info);
+}
 
-    // Register node info
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_node(const node_info& n_info)
+{
     typename Types::node_info_t node;
     node.node_id       = n_info.id;
     node.hash          = n_info.hash;
@@ -1031,11 +1004,15 @@ rocpd_processor_t<Writer, Types>::post_process_metadata()
     node.hardware_name = n_info.machine;
     node.domain_name   = n_info.domain_name;
     m_writer->register_node_info(node);
+}
 
-    // Register process info
-    auto const process_info = m_metadata->get_process_info();
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_process(size_t               node_id,
+                                                   const info::process& process_info)
+{
     auto const proc_extdata =
-        rocpd_detail::add_output_info_to_extdata(process_info.extdata, m_db_output_path);
+        rocpd_detail::add_output_info_to_extdata(process_info.extdata, m_output.path);
     typename Types::process_info_t proc;
     proc.ppid    = process_info.ppid;
     proc.pid     = process_info.pid;
@@ -1047,10 +1024,15 @@ rocpd_processor_t<Writer, Types>::post_process_metadata()
     proc.environment =
         process_info.environment.empty() ? "{}" : process_info.environment.c_str();
     proc.extdata = proc_extdata;
-    proc.node_id = n_info.id;
+    proc.node_id = node_id;
     m_writer->register_process_info(proc);
+}
 
-    // Register agents
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_agents(size_t               node_id,
+                                                  const info::process& process_info)
+{
     const auto& agents  = m_agent_manager->get_agents();
     int         counter = 0;
     for(const auto& rocpd_agent : agents)
@@ -1067,19 +1049,28 @@ rocpd_processor_t<Writer, Types>::post_process_metadata()
         agent_info.product_name  = rocpd_agent->product_name;
         agent_info.user_name     = rocpd_agent->product_name;
         agent_info.extdata       = rocpd_agent->agent_info;
-        agent_info.node_id       = n_info.id;
+        agent_info.node_id       = node_id;
         agent_info.process_id    = process_info.pid;
         m_writer->register_agent_info(agent_info);
     }
+}
 
-    // Register strings
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_strings()
+{
     auto const string_list = m_metadata->get_string_list();
     for(auto const& str : string_list)
     {
         m_writer->register_string(str);
     }
+}
 
-    // Register thread info
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_threads(size_t               node_id,
+                                                   const info::process& process_info)
+{
     auto thread_info_list = m_metadata->get_thread_info_list();
     for(auto& t_info : thread_info_list)
     {
@@ -1099,24 +1090,34 @@ rocpd_processor_t<Writer, Types>::post_process_metadata()
         thread_info.name              = thread_name;
         thread_info.start             = t_info.start;
         thread_info.end               = t_info.end;
-        thread_info.node_id           = n_info.id;
+        thread_info.node_id           = node_id;
         thread_info.process_id        = process_info.pid;
         m_writer->register_thread_info(thread_info);
     }
+}
 
-    // Register tracks
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_tracks(size_t               node_id,
+                                                  const info::process& process_info)
+{
     auto const track_info_list = m_metadata->get_track_info_list();
     for(auto const& track : track_info_list)
     {
         typename Types::track_info_t track_info;
         track_info.name       = track.track_name;
-        track_info.node_id    = n_info.id;
+        track_info.node_id    = node_id;
         track_info.process_id = process_info.pid;
         track_info.thread_id  = track.thread_id;
         m_writer->register_track_info(track_info);
     }
+}
 
-    // Register code objects
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_code_objects(size_t               node_id,
+                                                        const info::process& process_info)
+{
     auto const code_object_list = m_metadata->get_code_object_list();
     for(const auto& code_object : code_object_list)
     {
@@ -1131,20 +1132,25 @@ rocpd_processor_t<Writer, Types>::post_process_metadata()
             default: break;
         }
 
-        typename Types::code_object_info_t co;
-        co.id           = code_object.code_object_id;
-        co.uri          = code_object.uri;
-        co.load_base    = code_object.load_base;
-        co.load_size    = code_object.load_size;
-        co.load_delta   = code_object.load_delta;
-        co.storage_type = strg_type;
-        co.node_id      = n_info.id;
-        co.process_id   = process_info.pid;
-        co.agent_id     = rocpd_helpers::make_agent_uid<Types>(code_agent);
-        m_writer->register_code_object_info(co);
+        typename Types::code_object_info_t code_object_data;
+        code_object_data.id           = code_object.code_object_id;
+        code_object_data.uri          = code_object.uri;
+        code_object_data.load_base    = code_object.load_base;
+        code_object_data.load_size    = code_object.load_size;
+        code_object_data.load_delta   = code_object.load_delta;
+        code_object_data.storage_type = strg_type;
+        code_object_data.node_id      = node_id;
+        code_object_data.process_id   = process_info.pid;
+        code_object_data.agent_id     = rocpd_helpers::make_agent_uid<Types>(code_agent);
+        m_writer->register_code_object_info(code_object_data);
     }
+}
 
-    // Register kernel symbols
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_kernel_symbols(
+    size_t node_id, const info::process& process_info)
+{
     auto const kernel_symbols_list = m_metadata->get_kernel_symbol_list();
     for(const auto& kernel_symbol : kernel_symbols_list)
     {
@@ -1162,29 +1168,39 @@ rocpd_processor_t<Writer, Types>::post_process_metadata()
         ksi.sgpr_count                = kernel_symbol.sgpr_count;
         ksi.arch_vgpr_count           = kernel_symbol.arch_vgpr_count;
         ksi.accum_vgpr_count          = kernel_symbol.accum_vgpr_count;
-        ksi.node_id                   = n_info.id;
+        ksi.node_id                   = node_id;
         ksi.process_id                = process_info.pid;
         ksi.code_obj_id               = kernel_symbol.code_object_id;
         m_writer->register_kernel_symbol_info(ksi);
 
         m_writer->register_string(kernel_name);
     }
+}
 
-    // Register queue info
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_queues(size_t               node_id,
+                                                  const info::process& process_info)
+{
     auto const queue_list = m_metadata->get_queue_list();
     for(const auto& queue_handle : queue_list)
     {
         auto const queue_name = fmt::format("Queue {}", queue_handle);
 
-        typename Types::queue_info_t qi;
-        qi.queue_id   = queue_handle;
-        qi.name       = queue_name;
-        qi.node_id    = n_info.id;
-        qi.process_id = process_info.pid;
-        m_writer->register_queue_info(qi);
+        typename Types::queue_info_t queue_info;
+        queue_info.queue_id   = queue_handle;
+        queue_info.name       = queue_name;
+        queue_info.node_id    = node_id;
+        queue_info.process_id = process_info.pid;
+        m_writer->register_queue_info(queue_info);
     }
+}
 
-    // Register stream info
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_streams(size_t               node_id,
+                                                   const info::process& process_info)
+{
     auto const stream_list = m_metadata->get_stream_list();
     for(const auto& stream_handle : stream_list)
     {
@@ -1193,12 +1209,17 @@ rocpd_processor_t<Writer, Types>::post_process_metadata()
         typename Types::stream_info_t str_info;
         str_info.stream_id  = stream_handle;
         str_info.name       = stream_name;
-        str_info.node_id    = n_info.id;
+        str_info.node_id    = node_id;
         str_info.process_id = process_info.pid;
         m_writer->register_stream_info(str_info);
     }
+}
 
-    // Register PMC info
+template <typename Writer, typename Types>
+void
+rocpd_processor_t<Writer, Types>::register_pmc_infos(size_t               node_id,
+                                                     const info::process& process_info)
+{
     auto const pmc_info_list = m_metadata->get_pmc_info_list();
     for(const auto& pmc_info : pmc_info_list)
     {
@@ -1234,7 +1255,7 @@ rocpd_processor_t<Writer, Types>::post_process_metadata()
         pmc_info_data.expression       = pmc_info.expression;
         pmc_info_data.is_constant      = pmc_info.is_constant;
         pmc_info_data.is_derived       = pmc_info.is_derived;
-        pmc_info_data.node_id          = n_info.id;
+        pmc_info_data.node_id          = node_id;
         pmc_info_data.process_id       = process_info.pid;
         m_writer->register_pmc_info(pmc_info_data);
     }

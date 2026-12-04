@@ -128,8 +128,9 @@ configure_processors(
         auto writer = make_rocpd_writer(db_output_path, _config->_pid, _config->_ppid);
         storage.rocpd_processor = std::make_shared<
             rocpd_processor_t<::profiler_hub::writer_t, profiler_hub_types>>(
-            _config->_metadata_registry, _config->_agent_manager, _config->_pid,
-            std::move(db_output_path), std::move(writer));
+            _config->_metadata_registry, _config->_agent_manager,
+            rocpd_output{ .path = std::move(db_output_path), .pid = _config->_pid },
+            std::move(writer));
         _coordinator->add_handler(storage.rocpd_processor);
     }
     if(_formats.is_perfetto_enabled() && _engine.has_value() && _tracks.has_value())

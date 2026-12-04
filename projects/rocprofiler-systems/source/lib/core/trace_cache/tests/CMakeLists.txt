@@ -17,7 +17,6 @@ set(trace_cache_tests_sources
     test_record_format.cpp
     test_rocpd_pmc_name_contract.cpp
     test_rocpd_processor.cpp
-    test_rocpd_xcp_output.cpp
     test_sample_type.cpp
     test_storage_parser.cpp
     test_type_registry.cpp

@@ -1,317 +1,250 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+// Contract between GPU collector registration and rocpd insertion: every PMC name and
+// track rocpd_processor_t inserts for a GPU sample must have been registered first.
+// fake_writer throws on an unregistered name, as profiler-hub does.
 //
-// Contract tests for the PMC names used by array-valued GPU metrics.
-//
-// The rocpd writer rejects a sample whose PMC name was never registered, so the
-// registration loops in library/pmc/collectors/gpu/cache_policy.hpp and the
-// insertion loops in core/trace_cache/rocpd_processor.cpp must agree character
-// for character. These tests pin the shared formatters and mirror both loops, so
-// a change applied to one side and not the other fails here instead of aborting
-// in the middle of a profiling run.
-//
+// register_gpu_metadata() mirrors gpu::cache_policy::initialize_tracks_metadata() and
+// initialize_pmc_metadata(); cache_policy.hpp itself cannot be included here because it
+// pulls in cache_manager.hpp and the runtime gotchas (libva). Both sides share the
+// info::format_* name builders, so the processor side is the code under test.
 
 #include "backends/amd_smi/gpu_types.hpp"
+#include "core/agent.hpp"
 #include "core/categories.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
+#include "library/pmc/collectors/gpu/sample.hpp"
+#include "library/pmc/collectors/gpu/types.hpp"
+
+#include "fake_profiler_hub_writer.hpp"
+#include "rocpd_processor_harness.hpp"
 
 #include <gtest/gtest.h>
-#include <spdlog/fmt/fmt.h>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace
 {
-namespace amd_smi  = ::rocprofsys::backends::amd_smi::gpu;
 namespace category = ::tim::category;
 namespace info     = ::rocprofsys::trace_cache::info;
+namespace gpu      = ::rocprofsys::pmc::collectors::gpu;
+namespace amd_smi  = ::rocprofsys::backends::amd_smi::gpu;
 
-using xgmi_link_array = std::array<std::uint64_t, amd_smi::MAX_NUM_XGMI_LINKS>;
+using rocprofsys::agent_type;
+using rocprofsys::trace_cache::metadata_registry;
+using rocprofsys::trace_cache::testing::rocpd_processor_harness;
+using rocprofsys::trace_cache::testing::mock_profiler_hub::fake_writer;
 
-struct emitted_sample
+constexpr std::uint32_t k_all_metrics = std::numeric_limits<std::uint32_t>::max();
+constexpr std::uint64_t k_timestamp   = 1000;
+
+void
+register_pmc(metadata_registry& metadata, std::string_view name)
 {
-    std::string pmc_name;
-    std::string track_name;
+    info::pmc row{};
+    row.type             = agent_type::gpu;
+    row.agent_type_index = 0;
+    row.target_arch      = "GPU";
+    row.name             = name;
+    row.symbol           = name;
+    row.value_type       = "ABS";
+    row.extdata          = "{}";
+    metadata.add_pmc_info(row);
+}
+
+template <typename Category>
+void
+register_scalar(metadata_registry& metadata)
+{
+    register_pmc(metadata, tim::trait::name<Category>::value);
+    metadata.ensure_track(info::format_track_name<Category>(), std::nullopt);
+}
+
+void
+register_indexed(metadata_registry& metadata, const std::string& name)
+{
+    register_pmc(metadata, name);
+    metadata.ensure_track(name, std::nullopt);
+}
+
+void
+register_gpu_metadata(metadata_registry& metadata)
+{
+    register_scalar<category::amd_smi_gfx_busy>(metadata);
+    register_scalar<category::amd_smi_umc_busy>(metadata);
+    register_scalar<category::amd_smi_mm_busy>(metadata);
+    register_scalar<category::amd_smi_temp>(metadata);
+    register_scalar<category::amd_smi_power>(metadata);
+    register_scalar<category::amd_smi_memory_usage>(metadata);
+    register_scalar<category::amd_smi_sdma_usage>(metadata);
+    register_scalar<category::amd_smi_gfx_clock>(metadata);
+    register_scalar<category::amd_smi_mem_clock>(metadata);
+    register_scalar<category::amd_smi_xgmi_link_width>(metadata);
+    register_scalar<category::amd_smi_xgmi_link_speed>(metadata);
+    register_scalar<category::amd_smi_pcie_link_width>(metadata);
+    register_scalar<category::amd_smi_pcie_link_speed>(metadata);
+    register_scalar<category::amd_smi_pcie_bandwidth_acc>(metadata);
+    register_scalar<category::amd_smi_pcie_bandwidth_inst>(metadata);
+
+    for(int vcn = 0; vcn < static_cast<int>(amd_smi::MAX_NUM_VCN); ++vcn)
+    {
+        register_indexed(metadata,
+                         info::format_track_name<category::amd_smi_vcn_activity>(vcn));
+    }
+    for(int jpeg = 0; jpeg < static_cast<int>(amd_smi::MAX_NUM_JPEG); ++jpeg)
+    {
+        register_indexed(metadata,
+                         info::format_track_name<category::amd_smi_jpeg_activity>(jpeg));
+    }
+    for(int xcp = 0; xcp < static_cast<int>(amd_smi::MAX_NUM_XCP); ++xcp)
+    {
+        for(int vcn = 0; vcn < static_cast<int>(amd_smi::MAX_NUM_VCN); ++vcn)
+        {
+            register_indexed(
+                metadata,
+                info::format_track_name<category::amd_smi_vcn_activity>(xcp, vcn));
+        }
+        for(int jpeg = 0; jpeg < static_cast<int>(amd_smi::MAX_NUM_JPEG_V1); ++jpeg)
+        {
+            register_indexed(
+                metadata,
+                info::format_track_name<category::amd_smi_jpeg_activity>(xcp, jpeg));
+        }
+    }
+    for(size_t link = 0; link < amd_smi::MAX_NUM_XGMI_LINKS; ++link)
+    {
+        for(const std::string_view base :
+            { tim::trait::name<category::amd_smi_xgmi_read_data>::value,
+              tim::trait::name<category::amd_smi_xgmi_write_data>::value })
+        {
+            register_pmc(metadata, info::format_link_pmc_name(base, link));
+            metadata.ensure_track(info::format_link_track_name(base, link), std::nullopt);
+        }
+    }
+}
+
+// Every name the array-valued GPU metrics can produce.
+std::set<std::string>
+array_pmc_names()
+{
+    std::set<std::string> names;
+    for(size_t link = 0; link < amd_smi::MAX_NUM_XGMI_LINKS; ++link)
+    {
+        names.insert(info::format_link_pmc_name(
+            tim::trait::name<category::amd_smi_xgmi_read_data>::value, link));
+        names.insert(info::format_link_pmc_name(
+            tim::trait::name<category::amd_smi_xgmi_write_data>::value, link));
+    }
+    for(int xcp = 0; xcp < static_cast<int>(amd_smi::MAX_NUM_XCP); ++xcp)
+    {
+        for(int vcn = 0; vcn < static_cast<int>(amd_smi::MAX_NUM_VCN); ++vcn)
+        {
+            names.insert(
+                info::format_track_name<category::amd_smi_vcn_activity>(xcp, vcn));
+        }
+        for(int jpeg = 0; jpeg < static_cast<int>(amd_smi::MAX_NUM_JPEG_V1); ++jpeg)
+        {
+            names.insert(
+                info::format_track_name<category::amd_smi_jpeg_activity>(xcp, jpeg));
+        }
+    }
+    for(int vcn = 0; vcn < static_cast<int>(amd_smi::MAX_NUM_VCN); ++vcn)
+    {
+        names.insert(info::format_track_name<category::amd_smi_vcn_activity>(vcn));
+    }
+    for(int jpeg = 0; jpeg < static_cast<int>(amd_smi::MAX_NUM_JPEG); ++jpeg)
+    {
+        names.insert(info::format_track_name<category::amd_smi_jpeg_activity>(jpeg));
+    }
+    return names;
+}
+
+std::set<std::string>
+inserted_pmc_names(const fake_writer& writer)
+{
+    std::set<std::string> names;
+    for(const auto& event : writer.pmc_events())
+    {
+        names.insert(event.pmc.name);
+    }
+    return names;
+}
+
+gpu::metrics
+unsupported_array_metrics()
+{
+    gpu::metrics values{};
+    for(auto& xcp : values.xcp_stats)
+    {
+        xcp.vcn_busy.fill(amd_smi::METRIC_VALUE_NOT_SUPPORTED_16);
+        xcp.jpeg_busy.fill(amd_smi::METRIC_VALUE_NOT_SUPPORTED_16);
+    }
+    values.vcn_activity.fill(amd_smi::METRIC_VALUE_NOT_SUPPORTED_16);
+    values.jpeg_activity.fill(amd_smi::METRIC_VALUE_NOT_SUPPORTED_16);
+    values.xgmi.data_acc.read.fill(amd_smi::METRIC_VALUE_NOT_SUPPORTED_64);
+    values.xgmi.data_acc.write.fill(amd_smi::METRIC_VALUE_NOT_SUPPORTED_64);
+    return values;
+}
+
+class rocpd_pmc_name_contract_interface : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        auto metadata = std::make_shared<metadata_registry>();
+        rocpd_processor_harness::seed_process(*metadata);
+        register_gpu_metadata(*metadata);
+        m_harness.prepare(std::move(metadata), { rocpd_processor_harness::gpu_agent() });
+    }
+
+    void handle_gpu(std::uint32_t enabled_value, const gpu::metrics& values)
+    {
+        gpu::enabled_metrics enabled{};
+        enabled.value = enabled_value;
+        m_harness.processor().handle(gpu::sample{ enabled, 0, k_timestamp, values });
+    }
+
+    [[nodiscard]] const fake_writer& writer() const { return m_harness.writer(); }
+
+private:
+    rocpd_processor_harness m_harness;
 };
 
-template <typename Category>
-std::string_view
-base_name()
+TEST_F(rocpd_pmc_name_contract_interface, all_metrics_insert_only_registered_names)
 {
-    return tim::trait::name<Category>::value;
+    ASSERT_NO_THROW(handle_gpu(k_all_metrics, gpu::metrics{}));
+
+    const auto inserted = inserted_pmc_names(writer());
+    for(const auto& name : array_pmc_names())
+    {
+        EXPECT_TRUE(inserted.contains(name)) << name;
+    }
 }
 
-// Mirrors the per-link PMC registration loop in
-// cache_policy::initialize_pmc_metadata.
-std::vector<std::string>
-registered_xgmi_pmc_names()
+TEST_F(rocpd_pmc_name_contract_interface, unsupported_array_entries_are_skipped)
 {
-    auto names = std::vector<std::string>{};
-    for(size_t link = 0; link < amd_smi::MAX_NUM_XGMI_LINKS; ++link)
+    handle_gpu(k_all_metrics, unsupported_array_metrics());
+
+    const auto inserted = inserted_pmc_names(writer());
+    EXPECT_FALSE(inserted.empty());
+    for(const auto& name : array_pmc_names())
     {
-        names.emplace_back(info::format_link_pmc_name(
-            base_name<category::amd_smi_xgmi_read_data>(), link));
-        names.emplace_back(info::format_link_pmc_name(
-            base_name<category::amd_smi_xgmi_write_data>(), link));
+        EXPECT_FALSE(inserted.contains(name)) << name;
     }
-    return names;
 }
 
-// Mirrors insert_xgmi_link_metrics in rocpd_processor.cpp.
-std::vector<emitted_sample>
-inserted_xgmi_samples(std::string_view base, bool is_enabled, const xgmi_link_array& arr)
+TEST_F(rocpd_pmc_name_contract_interface, disabled_metrics_insert_nothing)
 {
-    auto samples = std::vector<emitted_sample>{};
-    if(!is_enabled)
-    {
-        return samples;
-    }
-    for(size_t i = 0; i < arr.size(); ++i)
-    {
-        if(arr[i] == amd_smi::METRIC_VALUE_NOT_SUPPORTED_64)
-        {
-            continue;
-        }
-        samples.push_back({ .pmc_name   = info::format_link_pmc_name(base, i),
-                            .track_name = info::format_link_track_name(base, i) });
-    }
-    return samples;
+    handle_gpu(0, gpu::metrics{});
+
+    EXPECT_TRUE(writer().pmc_events().empty());
 }
 
-xgmi_link_array
-all_links_reporting()
-{
-    auto arr = xgmi_link_array{};
-    for(size_t i = 0; i < arr.size(); ++i)
-    {
-        arr[i] = static_cast<std::uint64_t>(i + 1) * 1024;
-    }
-    return arr;
-}
-
-xgmi_link_array
-no_links_reporting()
-{
-    auto arr = xgmi_link_array{};
-    arr.fill(amd_smi::METRIC_VALUE_NOT_SUPPORTED_64);
-    return arr;
-}
-
-std::set<std::string>
-pmc_names_of(const std::vector<emitted_sample>& samples)
-{
-    auto names = std::set<std::string>{};
-    for(const auto& itr : samples)
-    {
-        names.insert(itr.pmc_name);
-    }
-    return names;
-}
-
-// Mirrors the device-level registration loops in
-// cache_policy::initialize_pmc_metadata.
-template <typename Category>
-std::set<std::string>
-registered_device_level_names(size_t count)
-{
-    auto names = std::set<std::string>{};
-    for(size_t i = 0; i < count; ++i)
-    {
-        names.insert(info::format_track_name<Category>(static_cast<int>(i)));
-    }
-    return names;
-}
-
-// Mirrors insert_device_level_metrics in rocpd_processor.cpp.
-template <typename Category>
-std::vector<std::string>
-inserted_device_level_names(size_t count)
-{
-    const auto base  = info::format_track_name<Category>();
-    auto       names = std::vector<std::string>{};
-    for(size_t i = 0; i < count; ++i)
-    {
-        names.push_back(fmt::format("{}_{}", base, i));
-    }
-    return names;
-}
-
-// Mirrors the per-XCP registration and insertion loops, which both format the
-// XCP index and the engine index into the same name.
-template <typename Category>
-std::set<std::string>
-per_xcp_names(size_t engines)
-{
-    auto names = std::set<std::string>{};
-    for(size_t xcp = 0; xcp < amd_smi::MAX_NUM_XCP; ++xcp)
-    {
-        for(size_t engine = 0; engine < engines; ++engine)
-        {
-            names.insert(info::format_track_name<Category>(static_cast<int>(xcp),
-                                                           static_cast<int>(engine)));
-        }
-    }
-    return names;
-}
 }  // namespace
-
-TEST(rocpd_pmc_name_contract, xgmi_read_data_link_names)
-{
-    const auto base = base_name<category::amd_smi_xgmi_read_data>();
-
-    EXPECT_EQ(info::format_link_pmc_name(base, 0), "device_xgmi_read_data_link0");
-    EXPECT_EQ(info::format_link_pmc_name(base, 7), "device_xgmi_read_data_link7");
-    EXPECT_EQ(info::format_link_track_name(base, 0), "device_xgmi_read_data [Link 0]");
-    EXPECT_EQ(info::format_link_track_name(base, 7), "device_xgmi_read_data [Link 7]");
-}
-
-TEST(rocpd_pmc_name_contract, xgmi_write_data_link_names)
-{
-    const auto base = base_name<category::amd_smi_xgmi_write_data>();
-
-    EXPECT_EQ(info::format_link_pmc_name(base, 0), "device_xgmi_write_data_link0");
-    EXPECT_EQ(info::format_link_pmc_name(base, 7), "device_xgmi_write_data_link7");
-    EXPECT_EQ(info::format_link_track_name(base, 0), "device_xgmi_write_data [Link 0]");
-    EXPECT_EQ(info::format_link_track_name(base, 7), "device_xgmi_write_data [Link 7]");
-}
-
-// The PMC name is a database identifier and the track name is a display label, so
-// they are intentionally spelled differently and must not be swapped.
-TEST(rocpd_pmc_name_contract, link_pmc_and_track_names_are_distinct)
-{
-    const auto base = base_name<category::amd_smi_xgmi_read_data>();
-
-    for(size_t link = 0; link < amd_smi::MAX_NUM_XGMI_LINKS; ++link)
-    {
-        EXPECT_NE(info::format_link_pmc_name(base, link),
-                  info::format_link_track_name(base, link));
-    }
-}
-
-TEST(rocpd_pmc_name_contract, every_link_gets_a_distinct_pmc_name)
-{
-    const auto names = registered_xgmi_pmc_names();
-    const auto uniq  = std::set<std::string>{ names.begin(), names.end() };
-
-    EXPECT_EQ(names.size(), 2 * amd_smi::MAX_NUM_XGMI_LINKS);
-    EXPECT_EQ(uniq.size(), names.size());
-}
-
-// Regression test for the abort reported as
-//   "PMC Info not registered: pmc_id: [name=device_xgmi_read_data_link0, ...]"
-TEST(rocpd_pmc_name_contract, every_inserted_link_name_is_registered)
-{
-    const auto names      = registered_xgmi_pmc_names();
-    const auto registered = std::set<std::string>{ names.begin(), names.end() };
-
-    for(const auto base : { base_name<category::amd_smi_xgmi_read_data>(),
-                            base_name<category::amd_smi_xgmi_write_data>() })
-    {
-        const auto samples = inserted_xgmi_samples(base, true, all_links_reporting());
-
-        EXPECT_EQ(samples.size(), amd_smi::MAX_NUM_XGMI_LINKS);
-        for(const auto& itr : samples)
-        {
-            EXPECT_EQ(registered.count(itr.pmc_name), 1U)
-                << "unregistered PMC name: " << itr.pmc_name;
-        }
-    }
-}
-
-// Registering only the base name, which is what the code did before per-link
-// registration was added, covers none of the names the insertion path emits.
-TEST(rocpd_pmc_name_contract, base_name_alone_covers_no_inserted_link_name)
-{
-    const auto base    = base_name<category::amd_smi_xgmi_read_data>();
-    const auto samples = inserted_xgmi_samples(base, true, all_links_reporting());
-
-    ASSERT_FALSE(samples.empty());
-    for(const auto& itr : samples)
-    {
-        EXPECT_NE(itr.pmc_name, base);
-    }
-}
-
-TEST(rocpd_pmc_name_contract, unsupported_links_emit_no_sample)
-{
-    const auto base = base_name<category::amd_smi_xgmi_read_data>();
-
-    auto arr = all_links_reporting();
-    arr[2]   = amd_smi::METRIC_VALUE_NOT_SUPPORTED_64;
-    arr[5]   = amd_smi::METRIC_VALUE_NOT_SUPPORTED_64;
-
-    const auto names = pmc_names_of(inserted_xgmi_samples(base, true, arr));
-
-    EXPECT_EQ(names.size(), amd_smi::MAX_NUM_XGMI_LINKS - 2);
-    EXPECT_EQ(names.count(info::format_link_pmc_name(base, 2)), 0U);
-    EXPECT_EQ(names.count(info::format_link_pmc_name(base, 5)), 0U);
-    EXPECT_EQ(names.count(info::format_link_pmc_name(base, 3)), 1U);
-}
-
-TEST(rocpd_pmc_name_contract, all_links_unsupported_emits_nothing)
-{
-    const auto base = base_name<category::amd_smi_xgmi_read_data>();
-
-    EXPECT_TRUE(inserted_xgmi_samples(base, true, no_links_reporting()).empty());
-}
-
-TEST(rocpd_pmc_name_contract, disabled_xgmi_emits_no_link_samples)
-{
-    const auto base = base_name<category::amd_smi_xgmi_read_data>();
-
-    EXPECT_TRUE(inserted_xgmi_samples(base, false, all_links_reporting()).empty());
-}
-
-TEST(rocpd_pmc_name_contract, device_level_jpeg_registration_matches_insertion)
-{
-    const auto registered =
-        registered_device_level_names<category::amd_smi_jpeg_activity>(
-            amd_smi::MAX_NUM_JPEG);
-    const auto inserted = inserted_device_level_names<category::amd_smi_jpeg_activity>(
-        amd_smi::MAX_NUM_JPEG);
-
-    EXPECT_EQ(inserted.front(), "device_jpeg_activity_0");
-    EXPECT_EQ(inserted.size(), amd_smi::MAX_NUM_JPEG);
-    for(const auto& itr : inserted)
-    {
-        EXPECT_EQ(registered.count(itr), 1U) << "unregistered PMC name: " << itr;
-    }
-}
-
-TEST(rocpd_pmc_name_contract, device_level_vcn_registration_matches_insertion)
-{
-    const auto registered = registered_device_level_names<category::amd_smi_vcn_activity>(
-        amd_smi::MAX_NUM_VCN);
-    const auto inserted =
-        inserted_device_level_names<category::amd_smi_vcn_activity>(amd_smi::MAX_NUM_VCN);
-
-    EXPECT_EQ(inserted.front(), "device_vcn_activity_0");
-    EXPECT_EQ(inserted.size(), amd_smi::MAX_NUM_VCN);
-    for(const auto& itr : inserted)
-    {
-        EXPECT_EQ(registered.count(itr), 1U) << "unregistered PMC name: " << itr;
-    }
-}
-
-// Device-level and per-XCP JPEG metrics are reported by different GPU families
-// and land in the same database, so their names must stay disjoint.
-TEST(rocpd_pmc_name_contract, device_level_and_per_xcp_names_do_not_collide)
-{
-    const auto device_level =
-        registered_device_level_names<category::amd_smi_jpeg_activity>(
-            amd_smi::MAX_NUM_JPEG);
-    const auto per_xcp =
-        per_xcp_names<category::amd_smi_jpeg_activity>(amd_smi::MAX_NUM_JPEG_V1);
-
-    for(const auto& itr : device_level)
-    {
-        EXPECT_EQ(per_xcp.count(itr), 0U) << "colliding PMC name: " << itr;
-    }
-}
