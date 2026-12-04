@@ -1506,6 +1506,7 @@ add_executable(
     scalar_cache_discard_test.cpp
     legacy_native_f32_test.cpp
     legacy_special_f32_test.cpp
+    gfx950_compare_test.cpp
     gfx1150_compare_test.cpp
     older_packed_conversion_test.cpp
     older_byte_conversion_test.cpp

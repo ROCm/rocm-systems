@@ -320,6 +320,7 @@ foreach(
         float_native_gfx10
         float_half_gfx10
         float_ordered
+        float_gfx950
         float_gfx1150
         float_unordered
 )
