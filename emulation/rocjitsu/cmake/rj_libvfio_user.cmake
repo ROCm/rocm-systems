@@ -62,9 +62,9 @@ set(DISABLE_WERROR ON CACHE BOOL "" FORCE)
 FetchContent_Declare(
     libvfio-user
     GIT_REPOSITORY https://github.com/sbates130272/libvfio-user.git
-    # Upstream 5b9c722 (which carries #885, preserving the upper address bits of
-    # small 64-bit BARs) plus vfu_setup_host_doorbell_cb() and vfu_mmio_write().
-    GIT_TAG a4c08b2cd33e0f7a1f03173d4dc43c8708dc02c9
+    # Upstream 9d0916c (which carries #928, preserving the upper address of
+    # 64-bit BARs) plus vfu_setup_host_doorbell_cb() and vfu_mmio_write().
+    GIT_TAG d22632a4f1218bd330b70898296b56e727b2f232
 )
 
 # json-c reads two variables that belong to the enclosing project:
