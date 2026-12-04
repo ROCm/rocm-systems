@@ -1076,3 +1076,6 @@ set_target_properties(rccl PROPERTIES
   ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
   LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+
+# CI experiment (no functional change): touch a narrow-scope project so the
+# multi-arch run resolves changed_projects to projects/rccl.
