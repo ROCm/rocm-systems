@@ -154,6 +154,30 @@ fn batch_storage_waits_for_retired_async_member() {
 }
 
 #[test]
+fn group_retention_rolls_back_and_releases_retired_members() {
+    let (mut state, batch, signals) = batch_fixture(2);
+    let second = signals[1].handle as usize;
+    state.retain_async_signal(signals[1]).unwrap();
+    state.async_signal_refs.get_mut(&second).unwrap().references = u32::MAX;
+    assert_eq!(state.insert_group(1, &signals), Err(OUT_OF_RESOURCES));
+    assert!(state.signal_groups.is_empty());
+    assert_eq!(state.async_signal_refs.len(), 1);
+    assert_eq!(state.async_signal_refs[&second].references, u32::MAX);
+
+    state.async_signal_refs.get_mut(&second).unwrap().references = 1;
+    state.release_async_signal(signals[1]);
+    state.insert_group(1, &signals).unwrap();
+    assert_eq!(state.destroy_batch(batch), SUCCESS);
+    for signal in signals {
+        assert_eq!(state.destroy_signal(signal), SUCCESS);
+    }
+    assert!(state.batches.contains_key(&batch.handle));
+    assert!(state.remove_group(1));
+    assert!(state.batches.is_empty());
+    assert!(state.async_signal_refs.is_empty());
+}
+
+#[test]
 /// Verifies that device write readback does not restore an intervening update.
 fn device_write_readback_does_not_restore_an_intervening_update() {
     let value = AtomicI64::new(1);

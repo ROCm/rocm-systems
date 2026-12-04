@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/* CPU-only signal storage, lifetime, and prefetch completion rejection. */
+/* CPU-only signal lifetime, pool queries, and prefetch completion rejection. */
 #include <hsa/hsa.h>
 #include <hsa/hsa_ext_amd.h>
 #include <stdbool.h>
@@ -42,6 +42,40 @@ static hsa_status_t find_cpu_pool(hsa_agent_t agent, void *data) {
   return hsa_amd_agent_iterate_memory_pools(agent, find_pool, &cpu->pool);
 }
 
+static int check_group(hsa_agent_t cpu) {
+  hsa_signal_t member, replacement, observed;
+  hsa_signal_group_t group;
+  const hsa_signal_condition_t condition = HSA_SIGNAL_CONDITION_EQ;
+  const hsa_signal_value_t target = 5;
+  hsa_signal_value_t value;
+  REQUIRE(hsa_signal_destroy((hsa_signal_t){0}) == HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  REQUIRE(hsa_signal_create(target, 0, NULL, &member) == HSA_STATUS_SUCCESS);
+  REQUIRE(hsa_signal_group_create(1, &member, 1, &cpu, &group) ==
+          HSA_STATUS_SUCCESS);
+  REQUIRE(hsa_signal_group_wait_any_relaxed(group, &condition, &target,
+                                            HSA_WAIT_STATE_ACTIVE, &observed,
+                                            &value) == HSA_STATUS_SUCCESS);
+  REQUIRE(observed.handle == member.handle && value == target);
+  REQUIRE(hsa_signal_destroy(member) == HSA_STATUS_SUCCESS);
+  REQUIRE(hsa_signal_create(target, 0, NULL, &replacement) == HSA_STATUS_SUCCESS);
+  /* The stale group must never report the replacement as its own member. */
+  REQUIRE(hsa_signal_group_wait_any_relaxed(group, &condition, &target,
+                                            HSA_WAIT_STATE_ACTIVE, &observed,
+                                            &value) == HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  REQUIRE(hsa_signal_group_destroy(group) == HSA_STATUS_SUCCESS);
+
+  const hsa_signal_t duplicates[] = {replacement, replacement};
+  const hsa_agent_t consumers[] = {cpu, cpu};
+  REQUIRE(hsa_signal_group_create(1, &replacement, 0, NULL, &group) ==
+          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  REQUIRE(hsa_signal_group_create(1, &replacement, 2, consumers, &group) ==
+          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  REQUIRE(hsa_signal_group_create(2, duplicates, 1, &cpu, &group) ==
+          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  REQUIRE(hsa_signal_destroy(replacement) == HSA_STATUS_SUCCESS);
+  return 0;
+}
+
 int main(void) {
   for (unsigned generation = 0; generation < 4; ++generation) {
     hsa_status_t initialized = hsa_init();
@@ -64,6 +98,19 @@ int main(void) {
     struct cpu_info cpu = {0};
     REQUIRE(hsa_iterate_agents(find_cpu_pool, &cpu) == HSA_STATUS_SUCCESS);
     REQUIRE(cpu.pool.handle != 0);
+    REQUIRE(check_group(cpu.agent) == 0);
+    uint32_t hops = UINT32_MAX;
+    REQUIRE(hsa_amd_agent_memory_pool_get_info(
+                cpu.agent, cpu.pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS,
+                &hops) == HSA_STATUS_SUCCESS);
+    REQUIRE(hops == 0);
+    /* LINK_INFO has exactly hops entries. Keep a canary where an erroneous
+       extra record would go when the agent owns the pool. */
+    hsa_amd_memory_pool_link_info_t canary = {.numa_distance = UINT32_MAX};
+    REQUIRE(hsa_amd_agent_memory_pool_get_info(
+                cpu.agent, cpu.pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_LINK_INFO,
+                &canary) == HSA_STATUS_SUCCESS);
+    REQUIRE(canary.numa_distance == UINT32_MAX);
     const hsa_signal_value_t initial[] = {3, -4, 9};
     hsa_amd_signal_batch_t batch;
     REQUIRE(hsa_amd_signal_batch_create(3, initial, 0, NULL, 0, cpu.pool, &batch,
@@ -82,7 +129,7 @@ int main(void) {
        accepting work or changing either signal, including a pending dependency. */
     REQUIRE(hsa_amd_svm_prefetch_async(&backing, sizeof(backing), cpu.agent, 1,
                                       &signals[0], signals[1]) ==
-            HSA_STATUS_ERROR_NOT_SUPPORTED);
+            (hsa_status_t)HSA_STATUS_ERROR_NOT_SUPPORTED);
     REQUIRE(hsa_signal_load_scacquire(signals[0]) == 1);
     REQUIRE(hsa_signal_load_scacquire(signals[1]) == 1);
     REQUIRE(hsa_signal_destroy(signals[0]) == HSA_STATUS_SUCCESS);

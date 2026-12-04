@@ -60,6 +60,9 @@ use wait::*;
 pub(crate) fn destroy(signal: HsaSignal) -> Result<(), Status> {
     let mut guard = lock()?;
     let runtime = crate::lifecycle::initialized_mut(&mut guard)?;
+    if signal.handle == 0 {
+        return Err(INVALID_ARGUMENT);
+    }
     match runtime.signal_state.destroy_signal(signal) {
         SUCCESS => Ok(()),
         status => Err(status),
@@ -493,14 +496,53 @@ impl SignalState {
             .contains_key(&(signal.handle as usize))
     }
 
-    /// Retains the members of a newly allocated public signal group.
-    pub(crate) fn insert_group(&mut self, handle: u64, signals: Vec<HsaSignal>) {
-        self.signal_groups.insert(handle, signals);
+    /// Retains each member's storage so that a recycled signal address can
+    /// never satisfy a wait on a group from the previous slot lifetime.
+    pub(crate) fn insert_group(
+        &mut self,
+        handle: u64,
+        signals: &[HsaSignal],
+    ) -> Result<(), Status> {
+        let mut seen = HashSet::new();
+        seen.try_reserve(signals.len())
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        for &signal in signals {
+            if !self.owns_signal(signal) {
+                return Err(INVALID_SIGNAL);
+            }
+            if !seen.insert(signal.handle) {
+                return Err(INVALID_ARGUMENT);
+            }
+        }
+        let mut members = Vec::new();
+        members
+            .try_reserve_exact(signals.len())
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        self.signal_groups
+            .try_reserve(1)
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        for &signal in signals {
+            if let Err(status) = self.retain_async_signal(signal) {
+                for member in members {
+                    self.release_async_signal(member);
+                }
+                return Err(status);
+            }
+            members.push(signal);
+        }
+        self.signal_groups.insert(handle, members);
+        Ok(())
     }
 
     /// Releases a public signal group by handle.
     pub(crate) fn remove_group(&mut self, handle: u64) -> bool {
-        self.signal_groups.remove(&handle).is_some()
+        let Some(members) = self.signal_groups.remove(&handle) else {
+            return false;
+        };
+        for member in members {
+            self.release_async_signal(member);
+        }
+        true
     }
 
     /// Destroys batch and releases its owned resources.
