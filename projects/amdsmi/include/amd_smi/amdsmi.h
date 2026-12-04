@@ -10969,7 +10969,9 @@ amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_h
  *  "profile_5"), as returned by ::amdsmi_get_ampp_profiles
  *
  *  @param[in] fields Array of fields to stage; must be non-NULL with at
- *  least one entry
+ *  least one entry. Each amdsmi_ampp_field_t::name is matched against the
+ *  driver's recognized field set case-insensitively (the driver's own
+ *  names are a fixed casing per generation, e.g. "ppt0_limit")
  *
  *  @param[in] num_fields Number of entries in @p fields; must be >= 1
  *

@@ -2035,12 +2035,11 @@ GPU: 0
 ~$ sudo amd-smi set --ampp-configure profile_5 PPT0_Limit=300
 ```
 
-Field names are opaque, case-sensitive strings taken verbatim from the
-driver -- `KEY` above must match the exact casing `amd-smi static --ampp
---json` reports for that field, not the upper-cased form shown by the
-human-readable `FIELDS` block (e.g. a field reported as `PPT0_LIMIT` in
-human-readable output may actually be `ppt0_limit` on the underlying
-driver).
+Field names are opaque strings taken verbatim from the driver, matched
+case-insensitively -- `KEY` above may use any casing, including the
+upper-cased form the human-readable `FIELDS` block displays (e.g.
+`PPT0_LIMIT`), even though the driver's own name for that field is
+typically lowercase (`ppt0_limit`) on disk.
 
 `--ampp-configure` also accepts `@<path>` in place of `PROFILE_NAME
 KEY=VALUE ...`, restoring every writable profile with staged fields found in

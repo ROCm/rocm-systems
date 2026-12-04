@@ -171,6 +171,23 @@ rsmi_status_t read_profile_abi(const std::string& root, std::string* version) {
   return RSMI_STATUS_SUCCESS;
 }
 
+// ASCII case-insensitive compare -- real driver field names (e.g.
+// "ppt0_limit") are a fixed string per driver generation that a caller
+// should not have to track the exact casing of, especially since
+// amd-smi's own human-readable renderer displays them uppercased
+// (AMDSMILogger._capitalize_keys()), which does not reflect what the
+// driver actually calls them on disk.
+bool iequals_ascii(const std::string& a, const std::string& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+        std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Parses "<value> <unit...>" sysfs field content generically: first
 // whitespace-delimited token is the numeric value, the remainder (verbatim,
 // trimmed) is an opaque unit string. Never enumerates known unit types.
@@ -858,22 +875,30 @@ rsmi_status_t rsmi_dev_ampp_profile_configure(uint32_t dv_ind, const char* profi
 
   // node_-scoped fields only belong to the primary GPU (see
   // amd::smi::is_node_scoped_field); on any other GPU they are not a
-  // recognized field for this profile, same as an unknown name.
+  // recognized field for this profile, same as an unknown name. Matching
+  // is case-insensitive (see iequals_ascii()), so the node-scope check
+  // below runs against the canonical (as-enumerated, always correctly
+  // cased) name, not the caller's input -- otherwise a caller typing e.g.
+  // "NODE_POWER_LIMIT" would bypass the primary-GPU gate entirely.
   const bool primary = is_primary_gpu(dv_ind);
-  auto field_is_stageable = [&](const std::string& name) {
-    if (is_control_file(name)) return false;
-    if (!primary && amd::smi::is_node_scoped_field(name)) return false;
+  auto resolve_stageable_field = [&](const std::string& name) -> const std::string* {
     for (const auto& f : stageable_fields) {
-      if (!is_control_file(f) && f == name) return true;
+      if (!is_control_file(f) && iequals_ascii(f, name)) {
+        if (!primary && amd::smi::is_node_scoped_field(f)) return nullptr;
+        return &f;
+      }
     }
-    return false;
+    return nullptr;
   };
 
+  std::vector<std::string> canonical_names(num_fields);
   for (uint32_t i = 0; i < num_fields; ++i) {
     std::string name(fields[i].name, strnlen(fields[i].name, sizeof(fields[i].name)));
-    if (!field_is_stageable(name)) {
+    const std::string* canonical = resolve_stageable_field(name);
+    if (canonical == nullptr) {
       return RSMI_STATUS_INVALID_ARGS;
     }
+    canonical_names[i] = *canonical;
   }
 
   // Select the target slot.
@@ -883,11 +908,10 @@ rsmi_status_t rsmi_dev_ampp_profile_configure(uint32_t dv_ind, const char* profi
   // Stage only the fields the caller asked for -- partial staging is
   // intentional; do not force-write the full field set (the driver
   // resolves any unset fields from the active profile or this slot's
-  // last-committed values).
+  // last-committed values). Written through the canonical (real) field
+  // name resolved above, not the caller's possibly-differently-cased input.
   for (uint32_t i = 0; i < num_fields; ++i) {
-    std::string field_path =
-        root + "config/" +
-        std::string(fields[i].name, strnlen(fields[i].name, sizeof(fields[i].name)));
+    std::string field_path = root + "config/" + canonical_names[i];
     write_status = write_sysfs_value(field_path, std::to_string(fields[i].value));
     if (write_status != RSMI_STATUS_SUCCESS) return write_status;
   }
