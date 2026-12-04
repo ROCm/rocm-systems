@@ -760,6 +760,19 @@ set_tests_properties(intercept_queue_logic_test PROPERTIES
   LABELS "quick;standard;pr;pre-commit"
   TIMEOUT 60)
 
+# HSA tool library for the Intercept_Queue_* tests (suites/functional/intercept_queue_test.cc).
+# hsa_amd_queue_intercept_create/register are only reachable through the API table that the
+# runtime passes to tools, so the test loads this library with HSA_TOOLS_LIB. It only needs
+# the HSA headers, the entry points come from the table, hence no link to hsa-runtime64.
+add_library(intercept_queue_test_tool SHARED
+  ${INTERCEPT_QUEUE_TEST_ROOT}/intercept_queue_tool.cc)
+target_include_directories(intercept_queue_test_tool PRIVATE
+  ${ROCRTST_ROOT}
+  $<TARGET_PROPERTY:hsa-runtime64::hsa-runtime64,INTERFACE_INCLUDE_DIRECTORIES>)
+set_target_properties(intercept_queue_test_tool PROPERTIES
+  LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:${ROCRTST}>")
+add_dependencies(${ROCRTST} intercept_queue_test_tool)
+
 #Build kernels
 add_custom_target(rocrtst_kernels ALL DEPENDS ${HSACO_TARG_LIST})
 
@@ -781,6 +794,10 @@ install(TARGETS ${ROCRTST}
 
 install(TARGETS intercept_queue_logic_test
         RUNTIME DESTINATION bin)
+
+# Found by the Intercept_Queue_* tests relative to the rocrtst64 binary (../lib).
+install(TARGETS intercept_queue_test_tool
+        LIBRARY DESTINATION lib)
 
 # Install platform configuration file
 install(FILES ${ROCRTST_ROOT}/config/platform_config.yaml

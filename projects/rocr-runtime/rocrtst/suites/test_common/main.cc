@@ -109,6 +109,7 @@
 #include "suites/functional/counted_queues.h"
 #include "suites/functional/queue_create.h"
 #include "suites/functional/cuid.h"
+#include "suites/functional/intercept_queue_test.h"
 #include "suites/functional/trap_handler_test.h"
 #include "common/os.h"
 #include "common/platform_filter.h"
@@ -1177,6 +1178,62 @@ TEST(rocrtstFunc, Queue_Create_Aql_Priority_CuMask_Test) {
   if (!RunCustomTestProlog(&qt)) return;
   qt.AqlQueuePriorityAndCuMaskTest();
   RunCustomTestEpilog(&qt);
+}
+
+TEST(rocrtstFunc, Intercept_Queue_Dispatch_Test) {
+  InterceptQueueTest iq;
+  if (!RunCustomTestProlog(&iq)) return;
+  iq.DispatchTest();
+  RunCustomTestEpilog(&iq);
+}
+
+TEST(rocrtstFunc, Intercept_Queue_Batch_Test) {
+  InterceptQueueTest iq;
+  if (!RunCustomTestProlog(&iq)) return;
+  iq.BatchTest();
+  RunCustomTestEpilog(&iq);
+}
+
+TEST(rocrtstFunc, Intercept_Queue_Overflow_Test) {
+  InterceptQueueTest iq;
+  if (!RunCustomTestProlog(&iq)) return;
+  iq.OverflowTest();
+  RunCustomTestEpilog(&iq);
+}
+
+TEST(rocrtstFunc, Intercept_Queue_Barrier_Test) {
+  InterceptQueueTest iq;
+  if (!RunCustomTestProlog(&iq)) return;
+  iq.BarrierTest();
+  RunCustomTestEpilog(&iq);
+}
+
+TEST(rocrtstFunc, Intercept_Queue_Inject_Test) {
+  InterceptQueueTest iq;
+  if (!RunCustomTestProlog(&iq)) return;
+  iq.InjectTest();
+  RunCustomTestEpilog(&iq);
+}
+
+TEST(rocrtstFunc, Intercept_Queue_MultiThread_Test) {
+  InterceptQueueTest iq;
+  if (!RunCustomTestProlog(&iq)) return;
+  iq.MultiThreadTest();
+  RunCustomTestEpilog(&iq);
+}
+
+TEST(rocrtstFunc, Intercept_Queue_CreateDestroy_Test) {
+  InterceptQueueTest iq;
+  if (!RunCustomTestProlog(&iq)) return;
+  iq.CreateDestroyTest();
+  RunCustomTestEpilog(&iq);
+}
+
+TEST(rocrtstFunc, Intercept_Queue_InvalidArgs_Test) {
+  InterceptQueueTest iq;
+  if (!RunCustomTestProlog(&iq)) return;
+  iq.InvalidArgsTest();
+  RunCustomTestEpilog(&iq);
 }
 
 #ifdef HSA_ENABLE_AMDCUID_SUPPORT
