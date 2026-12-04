@@ -391,6 +391,9 @@ stream:
   Unit_hipExtStreamCreateWithCUMask_AllCUsMasked:
     <<: *level_default
     tags: [properties, P0]
+  Unit_hipExtStreamCreateWithCUMask_CreateDestroyStress:
+    <<: *level_default
+    tags: [properties, P1]
   Unit_hipExtStreamCreateWithCUMask_NegTst:
     <<: *level_default
     disabled:
