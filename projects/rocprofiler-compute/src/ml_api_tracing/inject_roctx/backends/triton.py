@@ -195,10 +195,7 @@ def _format_triton_args(
     call_args: object,
     call_kwargs: object,
 ) -> str:
-    """Return the marker args blob for a Triton launch, or n/a.
-
-    Drops bound self. CompiledKernel also drops the launcher prefix.
-    """
+    """Return the marker args blob for a Triton launch, or n/a."""
     try:
         operands = _triton_operands(instance, is_compiled)
         if not operands:
