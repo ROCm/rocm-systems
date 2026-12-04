@@ -41,6 +41,69 @@
     "parallel_jobs": 64
   },
   "test_configurations": {
+    "ll128_boundaries": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_nodes": 1,
+      "num_ranks": 2,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_ALGO": "Ring",
+        "NCCL_PROTO": "LL128",
+        "RCCL_DDA_ENABLE": "0",
+        "RCCL_LL128_FORCE_ENABLE": "1",
+        "RCCL_DIRECT_ALLGATHER_DISABLE": "1",
+        "RCCL_DIRECT_REDUCE_SCATTER_DISABLE": "1"
+      },
+      "tests": [
+        {
+          "name": "LL128_AllGather_Offsets_2Ranks",
+          "test_filter": "LL128BoundaryMPITest.AllGatherUnalignedOffsets"
+        },
+        {
+          "name": "LL128_ReduceScatter_Chunks_2Ranks",
+          "test_filter": "LL128BoundaryMPITest.ReduceScatterMisalignedChunks"
+        },
+        {
+          "name": "LL128_AllGather_Offsets_3Ranks",
+          "num_ranks": 3,
+          "num_gpus": 3,
+          "test_filter": "LL128BoundaryMPITest.AllGatherUnalignedOffsets"
+        },
+        {
+          "name": "LL128_ReduceScatter_Chunks_3Ranks",
+          "num_ranks": 3,
+          "num_gpus": 3,
+          "test_filter": "LL128BoundaryMPITest.ReduceScatterMisalignedChunks"
+        },
+        {
+          "name": "LL128_AllGather_Offsets_4Ranks",
+          "num_ranks": 4,
+          "num_gpus": 4,
+          "test_filter": "LL128BoundaryMPITest.AllGatherUnalignedOffsets"
+        },
+        {
+          "name": "LL128_ReduceScatter_Chunks_4Ranks",
+          "num_ranks": 4,
+          "num_gpus": 4,
+          "test_filter": "LL128BoundaryMPITest.ReduceScatterMisalignedChunks"
+        },
+        {
+          "name": "LL128_AllGather_Offsets_8Ranks",
+          "num_ranks": 8,
+          "num_gpus": 8,
+          "test_filter": "LL128BoundaryMPITest.AllGatherUnalignedOffsets"
+        },
+        {
+          "name": "LL128_ReduceScatter_Chunks_8Ranks",
+          "num_ranks": 8,
+          "num_gpus": 8,
+          "test_filter": "LL128BoundaryMPITest.ReduceScatterMisalignedChunks"
+        }
+      ]
+    },
     "default": {
       "env_variables": {},
       "rerun_env_variables": {
@@ -4251,6 +4314,12 @@
     }
   },
   "test_suites": [
+    {
+      "name": "LL128 Pointer and Chunk Boundaries",
+      "description": "Forced Ring LL128 with unaligned pointers, odd counts, guard checks, and repeated calls",
+      "config": "ll128_boundaries",
+      "enabled": true
+    },
     {
       "name": "RCCL EP Create Argument Checks",
       "description": "Eight-rank single-node rccl_ep argument validation with bounded initialization",
