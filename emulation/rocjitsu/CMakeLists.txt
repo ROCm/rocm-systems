@@ -356,13 +356,6 @@ endif()
 unset(_rj_sanitizer_count)
 unset(_rj_sanitizer_kinds)
 
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/ by default).
-# Override with -DFETCHCONTENT_BASE_DIR=/path for container builds.
-if(NOT FETCHCONTENT_BASE_DIR)
-    set(FETCHCONTENT_BASE_DIR ${PROJECT_SOURCE_DIR}/third_party)
-endif()
 include(FetchContent)
 
 # Google Test

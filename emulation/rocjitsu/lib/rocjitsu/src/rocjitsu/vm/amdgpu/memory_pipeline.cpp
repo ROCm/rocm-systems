@@ -12,7 +12,6 @@
 #include "rocjitsu/vm/amdgpu/buffer_format.h"
 #include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
-#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
@@ -158,7 +157,10 @@ VmAccessOutcome MemoryPipeline::complete_entry(PipelineEntry entry,
                                                counters = entry.counters,
                                                wave_generation = entry.wave_generation]() {
       std::unique_ptr<Instruction> completed(inst);
-      finish_completed_access(completed, *wf, counters, wave_generation);
+      // The backend can complete after step() returns. Releasing the last
+      // counter can retire the wave, so flush at the outermost guard exit.
+      wf->raw_cu().with_wave_state_locked(
+          [&] { finish_completed_access(completed, *wf, counters, wave_generation); });
     };
     writeback_owner.release();
     return callback;
@@ -524,8 +526,8 @@ std::vector<ClusterLdsTarget> resolve_lds_write_targets(VectorMemState &d, Wavef
                                                         ComputeUnitCore &cu) {
   std::vector<ClusterLdsTarget> targets;
   if (d.cluster_multicast && d.cluster_mcast_mask != 0) {
-    if (auto *cp = cu.command_processor()) {
-      targets = cp->cluster_lds_targets(wf.dispatch_id(), wf.wg_id(), d.cluster_mcast_mask);
+    if (auto *cluster = cu.cluster_operations()) {
+      targets = cluster->lds_targets(wf.dispatch_id(), wf.wg_id(), d.cluster_mcast_mask);
     }
   }
 
@@ -907,10 +909,8 @@ VmAccessOutcome execute_cached_scalar_atomic_rmw(ScalarMemState &d, L2Cache &l2,
   return l2.atomic_rmw(
       d.addr, sizeof(T),
       [&](uint8_t *line, uint32_t offset) {
-        T old;
-        std::memcpy(&old, line + offset, sizeof(old));
-        const T value = scalar_atomic_result(d, old);
-        std::memcpy(line + offset, &value, sizeof(value));
+        const T old = atomic_update<T>(line + offset,
+                                       [&](T current) { return scalar_atomic_result(d, current); });
         std::memcpy(d.response_data, &old, sizeof(old));
       },
       vmid);
@@ -1630,10 +1630,10 @@ VmAccessOutcome execute_translated_atomic_rmw(VectorMemState &d, uint64_t lane_m
 
 /// @brief Perform a per-lane atomic RMW through L2.
 ///
-/// Reads the old value through L2's backing-memory atomic path, applies the
-/// operation, and writes the new value back. The device coherence epoch makes
-/// cached L1/L2 lines stale at the atomic boundary. Old values are stored in
-/// response_data for GLC return.
+/// Applies the operation to the backing word through L2's backing-memory atomic
+/// path with atomic_update(), so it is atomic against host atomics on the same
+/// word. The device coherence epoch makes cached L1/L2 lines stale at the atomic
+/// boundary. Old values are stored in response_data for GLC return.
 VmAccessOutcome execute_atomic_rmw(
     VectorMemState &d, L2Cache *l2, uint32_t vmid, uint64_t lane_mask,
     const GlobalMemPipeline::PreparedAtomicBoundaryHandler &prepared_boundary_handler) {
@@ -1715,58 +1715,34 @@ VmAccessOutcome execute_atomic_rmw(
   // Reuse the vector's cache-coherence boundary; each backing update remains atomic.
   auto mutation = [&](uint32_t lane, uint8_t *line_data, uint32_t offset) {
     if (esz == 4) {
-      uint32_t old_val;
-      std::memcpy(&old_val, line_data + offset, 4);
-
-      uint32_t new_val;
-      if (is_packed_add(d.atomic_op)) {
-        uint32_t src_val;
-        std::memcpy(&src_val, &d.store_data[lane * src_stride], 4);
-        new_val =
-            fp_mode::atomic_add_packed_16(old_val, src_val, d.atomic_op == AtomicOp::PK_ADD_BF16,
-                                          /*denorm_mode=*/3, d.atomic_source_nan_first);
-      } else if (fp_operation) {
-        uint32_t source_bits = 0, compare_bits = 0;
-        std::memcpy(&source_bits, &d.store_data[lane * src_stride], 4);
-        if (uses_two_sources) {
-          std::memcpy(&compare_bits, &d.store_data[lane * src_stride + 4], 4);
-        }
-        new_val = apply_fp_atomic(d, *fp_operation, old_val, source_bits, compare_bits,
-                                  d.atomic_denorm_mode);
-      } else {
-        uint32_t src_val = 0, cmp_val = 0;
-        std::memcpy(&src_val, &d.store_data[lane * src_stride], 4);
-        if (uses_two_sources) {
-          std::memcpy(&cmp_val, &d.store_data[lane * src_stride + 4], 4);
-        }
-        new_val = apply_int_atomic(d.atomic_op, old_val, src_val, cmp_val).value();
+      uint32_t src_val = 0, cmp_val = 0;
+      std::memcpy(&src_val, &d.store_data[lane * src_stride], 4);
+      if (uses_two_sources) {
+        std::memcpy(&cmp_val, &d.store_data[lane * src_stride + 4], 4);
       }
-
-      std::memcpy(line_data + offset, &new_val, 4);
+      const uint32_t old_val = atomic_update<uint32_t>(line_data + offset, [&](uint32_t current) {
+        if (is_packed_add(d.atomic_op)) {
+          return fp_mode::atomic_add_packed_16(current, src_val,
+                                               d.atomic_op == AtomicOp::PK_ADD_BF16,
+                                               /*denorm_mode=*/3, d.atomic_source_nan_first);
+        }
+        if (fp_operation) {
+          return apply_fp_atomic(d, *fp_operation, current, src_val, cmp_val, d.atomic_denorm_mode);
+        }
+        return apply_int_atomic(d.atomic_op, current, src_val, cmp_val).value();
+      });
       std::memcpy(&d.response_data[lane * 4], &old_val, 4);
     } else if (esz == 8) {
-      uint64_t old_val;
-      std::memcpy(&old_val, line_data + offset, 8);
-
-      uint64_t new_val;
-      if (fp_operation) {
-        uint64_t source_bits = 0, compare_bits = 0;
-        std::memcpy(&source_bits, &d.store_data[lane * src_stride], 8);
-        if (uses_two_sources) {
-          std::memcpy(&compare_bits, &d.store_data[lane * src_stride + 8], 8);
-        }
-        new_val = apply_fp_atomic(d, *fp_operation, old_val, source_bits, compare_bits,
-                                  d.atomic_denorm_mode);
-      } else {
-        uint64_t src_val = 0, cmp_val = 0;
-        std::memcpy(&src_val, &d.store_data[lane * src_stride], 8);
-        if (uses_two_sources) {
-          std::memcpy(&cmp_val, &d.store_data[lane * src_stride + 8], 8);
-        }
-        new_val = apply_int_atomic(d.atomic_op, old_val, src_val, cmp_val).value();
+      uint64_t src_val = 0, cmp_val = 0;
+      std::memcpy(&src_val, &d.store_data[lane * src_stride], 8);
+      if (uses_two_sources) {
+        std::memcpy(&cmp_val, &d.store_data[lane * src_stride + 8], 8);
       }
-
-      std::memcpy(line_data + offset, &new_val, 8);
+      const uint64_t old_val = atomic_update<uint64_t>(line_data + offset, [&](uint64_t current) {
+        return fp_operation ? apply_fp_atomic(d, *fp_operation, current, src_val, cmp_val,
+                                              d.atomic_denorm_mode)
+                            : apply_int_atomic(d.atomic_op, current, src_val, cmp_val).value();
+      });
       std::memcpy(&d.response_data[lane * 8], &old_val, 8);
     }
   };
@@ -2499,7 +2475,8 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
       d.translated.access &&
       (!d.translated.access->info().legacy_cache_compatible || d.translated.peer_data_route);
 
-  if (!local_range_admitted && !translated_address_space && d.translated.access &&
+  // With no global requests, there is nothing to admit. Loads still need zero-fill below.
+  if (request_lanes && !local_range_admitted && !translated_address_space && d.translated.access &&
       has_ingress_handler()) {
     std::vector<MemoryIngressSpan> spans;
     const VmAccessKind access = d.atomic_op != AtomicOp::NONE ? VmAccessKind::Atomic

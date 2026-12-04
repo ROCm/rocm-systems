@@ -64,7 +64,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       return RJ_ARITH_SUCCESS;
     }
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   const bool clamp_overflow =
@@ -412,7 +412,7 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
     evaluate_gfx950_exact<M, K, Batch>(cbsz, abid, blgp, flush_in, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   [[maybe_unused]] const uint64_t loose_flags = flags & ~RJ_ARITH_FP16_OVFL;

@@ -11,10 +11,10 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // resolving flags.
 inline int prepare_gfx1150_scalar(uint64_t &flags) {
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return validate_semantics(flags);
 }
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

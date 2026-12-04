@@ -44,9 +44,8 @@ void broadcast_banks_and_denormals(int format) {
     ScopedIsaExecutionBackend backend(arch == rocjitsu::IsaFamily::Cdna1
                                           ? &cdna1::execution_backend()
                                           : &cdna2::execution_backend());
-    for (auto semantics :
-         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-          ArithmeticSemantics::Compatibility}) {
+    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+                           ArithmeticSemantics::Compatibility}) {
       ComputeUnitCore::Config config{};
       config.arch = arch;
       config.arithmetic = {semantics};

@@ -56,25 +56,25 @@ inline bool cpu_level_at_least(uint64_t flags, uint64_t level) {
 // These queries operate on resolved semantics; validation rejects reserved values.
 inline bool is_exact(uint64_t flags) {
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  return semantics >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE &&
-         semantics <= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+  return semantics >= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT &&
+         semantics <= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
 }
 
 // Return whether resolved semantics require guest FP status reporting.
 inline bool reports_fp_status(uint64_t flags) {
-  return (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+  return (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
 }
 
 // A composed instruction may calculate its own status around a numeric sub-operation.
 inline uint64_t without_fp_status(uint64_t flags) {
-  return reports_fp_status(flags) ? (flags & ~RJ_ARITH_SEMANTICS_MASK) |
-                                        RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                                  : flags;
+  return reports_fp_status(flags)
+             ? (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
+             : flags;
 }
 
 // Accept ordinary semantics modes 0..3; reject reserved or unresolved compatibility modes.
 inline int validate_semantics(uint64_t flags) {
-  return (flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+  return (flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
              ? RJ_ARITH_ERROR_INVALID_FLAGS
              : RJ_ARITH_SUCCESS;
 }
@@ -90,7 +90,7 @@ inline int loose_only(uint64_t &flags, bool status_operand) {
     return error;
   }
   const bool exact_request =
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   if (exact_request && !(status_operand && reports_fp_status(flags))) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }

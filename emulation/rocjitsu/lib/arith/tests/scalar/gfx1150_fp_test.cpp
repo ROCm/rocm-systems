@@ -24,14 +24,14 @@ void check_rejections(Call call, uint32_t expected_result, uint32_t initial_resu
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     {
       uint32_t result = initial_result, status = kInitialFpStatus;
-      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, &result, &status),
+      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, &result, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(result, expected_result);
       EXPECT_EQ(status, kInitialFpStatus);
     }
     {
       uint32_t result = initial_result, status = kInitialFpStatus;
-      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, &result, &status),
+      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, &result, &status),
                 RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       EXPECT_EQ(result, initial_result);
       EXPECT_EQ(status, kInitialFpStatus);
@@ -60,9 +60,8 @@ TEST(Gfx1150ScalarFp, Binary) {
     const uint32_t snan = test.half ? 0x7c11 : 0x7f800123;
     const uint32_t quiet = test.half ? 0x200 : 0x400000;
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-      for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                 RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
         uint32_t result = 0, status = kInitialFpStatus;
         ASSERT_EQ(test.call(cpu | semantics, 0, &result, two, one, &status), RJ_ARITH_SUCCESS);
         EXPECT_EQ(result, test.result == 1   ? one
@@ -189,9 +188,8 @@ TEST(Gfx1150ScalarFp, Fma) {
       EXPECT_EQ(status, kInitialFpStatus | RJ_ARITH_EXCEPTION_INVALID);
     }
     if (test.half) {
-      for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                 RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
         for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
           uint32_t result = snan, status = kInitialFpStatus;
           ASSERT_EQ(test.call(semantics | ieee, 0, &result, one, one, snan, &status),

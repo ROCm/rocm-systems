@@ -509,8 +509,35 @@ TEST_F(RasDiagnosticsXidSummarizeMicrotest, CleanScanReportsOk) {
   Host(2, "h2");
   ASSERT_EQ(ncclSuccess, Summarize());
   ASSERT_EQ(1u, state_.lines.size());
-  EXPECT_TRUE(AnyLineContains("[OK]"));
-  EXPECT_TRUE(AnyLineContains("across 2 hosts"));
+  EXPECT_EQ("[OK]   Xid/SXid: no events requiring immediate attention across 2 hosts", state_.lines[0]);
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, HostsWithoutLogSourcesCountDistinctHosts) {
+  Host(0x10, "hostA", false);
+  Host(0x10, "hostA", false);
+  Host(0x20, "hostB");
+  Host(0x30, "hostC", false);
+  ASSERT_EQ(ncclSuccess, Summarize());
+  ASSERT_EQ(1u, state_.lines.size());
+  EXPECT_EQ("[INFO] Xid/SXid: no kernel-log source was available on 2/3 hosts", state_.lines[0]);
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, SingleHostWithoutLogSourceUsesSingular) {
+  Host(0x10, "hostA", false);
+  ASSERT_EQ(ncclSuccess, Summarize());
+  ASSERT_EQ(1u, state_.lines.size());
+  EXPECT_EQ("[INFO] Xid/SXid: no kernel-log source was available on 1/1 host", state_.lines[0]);
+}
+
+TEST_F(RasDiagnosticsXidSummarizeMicrotest, TruncatedScansRemainPerHost) {
+  Host(0x10, "hostA", true, true);
+  Host(0x20, "hostB", true, true);
+  ASSERT_EQ(ncclSuccess, Summarize());
+  ASSERT_EQ(2u, state_.lines.size());
+  EXPECT_TRUE(AnyLineContains("[INFO] Xid/SXid: recent-event scan was truncated on host hostA"));
+  EXPECT_TRUE(AnyLineContains("[INFO] Xid/SXid: recent-event scan was truncated on host hostB"));
+  EXPECT_FALSE(AnyLineContains("kernel-log source"));
+  EXPECT_FALSE(AnyLineContains("[OK]"));
 }
 
 TEST_F(RasDiagnosticsXidSummarizeMicrotest, UnscannedOrTruncatedHostsAreIncomplete) {
