@@ -800,7 +800,8 @@ which the biggest binary's 2,199 case names would exceed.
 ### When a binary does not finish
 
 A binary killed at its timeout (`RCCL_HOST_DISPATCH_CHILD_TIMEOUT`, in seconds;
-none by default) or by a stop (SIGTERM or SIGINT to the front door) writes no
+none by default, and set by `test/test_categories_host_all.yaml` for the ctest
+registration) or by a stop (SIGTERM or SIGINT to the front door) writes no
 gtest report. It appears in the merged report as one failing case,
 `<Qualifier>/HostTestDispatch.BinaryProducedAReport`, whatever it had run, and
 its failure message names the binary's log, which shows the cases it got
