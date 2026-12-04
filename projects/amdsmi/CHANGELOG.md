@@ -211,6 +211,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - `amdsmi_status_code_to_string()` returned "unknown error" for `AMDSMI_STATUS_TIMEOUT` and `AMDSMI_STATUS_MORE_DATA`. Both now return their own descriptions.
   - The Python exception for `AMDSMI_STATUS_CORRUPTED_EEPROM` now reports that the EEPROM is corrupted instead of "Setting is not available".
 
+- **Fixed the documented unit of the overdrive clock ranges in `amdsmi_od_volt_freq_data_t`** (documentation-only ABI change).  
+  - The header gave the current clock ranges and the clock limits in MHz; `amdsmi_get_gpu_od_volt_info()` returns them in Hz.
+
 - **Fixed the `amdsmi` Python module from TheRock's `rocm-sdk-core` wheel failing outside `share/amd_smi`**.  
   - Copied into `site-packages`, the module could not find its library unless `torch` was imported first. It now loads the wheel's own library, never a system `libamd_smi.so` from another ROCm release.
 
