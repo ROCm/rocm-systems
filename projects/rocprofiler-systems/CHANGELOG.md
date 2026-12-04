@@ -42,9 +42,34 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   timemory profiles against a previous run, and the `wall_clock` profile is no longer
   produced by timemory. Passing `--profile-diff` is now an unknown-argument error.
 
+### Changed
+
+- `ROCPROFSYS_ROCM_DOMAINS` accepts only domains that ROCm Systems Profiler can trace.
+  A value the ROCProfiler-SDK reports but the profiler has no handler for (for example
+  `marker_core_range_api` or `hip_graph`) is now an error at startup instead of being
+  ignored with a warning. Run `rocprof-sys-avail --list-domains` to see the valid names.
+- A domain whose `ROCPROFSYS_ROCM_<DOMAIN>_OPERATIONS` / `..._OPERATIONS_EXCLUDE` filters
+  leave no operation is skipped with a warning. Previously it was traced in full.
+
 ### Resolved issues
 
 - Sampled PAPI hardware-counter tracks use the short description instead of the raw event symbol.
+- Fixed overflow sampling on hardware events, including the default
+  `perf::PERF_COUNT_HW_CACHE_REFERENCES`, failing at startup with
+  `Failed to open perf event: Invalid argument`.
+- Fixed overflow sampling on hardware cache events. `ROCPROFSYS_SAMPLING_OVERFLOW_EVENT`
+  values such as `perf::PERF_COUNT_HW_CACHE_LL:MISS` or
+  `perf::PERF_COUNT_HW_CACHE_L1D:WRITE:ACCESS` failed with `Unknown perf hardware config`.
+  The operation (`READ`, `WRITE`, `PREFETCH`) and result (`ACCESS`, `MISS`) modifiers are now
+  both honored, in any order, defaulting to `READ` and `MISS`; an unknown or repeated
+  modifier is an error.
+- Fixed wrong values of derived GPU counters that are ratios, such as `MfmaUtil` and
+  `GPU_UTIL`, in `ROCPROFSYS_GPU_PERF_COUNTERS`. Each sample is now computed from the
+  counter's inputs over that sample interval, and constant counters such as `SIMD_NUM`
+  report their value. Derived counters that cannot be sampled this way are no longer
+  collected and are reported in the log: those that use `accumulate()` (for example
+  `LdsLatency`) and `RDC_OPS_16_PER_SIMDCYCLE`, `RDC_OPS_32_PER_SIMDCYCLE` and
+  `RDC_OPS_64_PER_SIMDCYCLE`. Use `ROCPROFSYS_ROCM_EVENTS` to collect them per kernel.
 - Fixed missing OpenMP (OMPT) events on non-main threads when a region was still open at
   finalization. Regions that never received their end callback are now emitted with the
   finalization timestamp and an `[incomplete]` name suffix instead of being dropped.
@@ -61,6 +86,16 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   version it was built against.
 - Fixed GPU kernel and memory copy durations in the `wall_clock` profile, which were
   reported several orders of magnitude too small.
+- Fixed a race in the process and thread state machines where concurrent `set()` calls
+  could lower the state (for example from `Finalized` back to `Active`). The transition is
+  now an atomic compare-and-swap. `push()` also no longer changes the state when recording
+  the previous state in the history throws (for example `std::bad_alloc`).
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` silently replacing options given together
+  with `--preset` (for example `-C/--cpu-events`, `--cpu`, `-E`, `--flat-profile`, and
+  `--output-format`) with the preset's values. Options now override the preset wherever
+  `--preset` appears on the command line.
+- Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
+  already set in the calling environment.
 
 ## ROCm Systems Profiler 1.10.0 for ROCm 10.2 (unreleased)
 

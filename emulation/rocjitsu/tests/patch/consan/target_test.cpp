@@ -81,6 +81,50 @@ TEST_P(ConSanTargetStatic, CallableArtifactsPreserveStaticSitesAndPrivateFrameAd
   }
 }
 
+TEST_P(ConSanTargetStatic, DualAccessesOwnOneBaseAndTwoStaticElementIndices) {
+  const test::TargetMode mode = GetParam();
+  const TargetProfile &target = *target_profile(mode.target);
+  for (const uint32_t width : {4u, 8u}) {
+    for (const std::string_view spacing : {"normal", "stride64"}) {
+      const std::string name =
+          "width-dual-b" + std::to_string(width * 8) + "-" + std::string(spacing) + "-values";
+      SCOPED_TRACE(name);
+      const std::vector<uint8_t> original =
+          test::read_fixture(test::target_fixture_path(mode, name));
+      ASSERT_FALSE(original.empty());
+      InputError error;
+      const FailureOr<InputProgram> input =
+          build_input_program(original, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(input.succeeded()) << error.message;
+      ASSERT_EQ(input.value().accesses.size(), 2u);
+      EXPECT_EQ(input.value().accesses[0].kind, AccessKind::Write);
+      EXPECT_EQ(input.value().accesses[1].kind, AccessKind::Read);
+      for (const NativeLdsAccess &access : input.value().accesses) {
+        EXPECT_EQ(access.width, width);
+        EXPECT_EQ(access.immediate_bytes, 0u);
+        EXPECT_EQ(access.lds_ranges.shape,
+                  spacing == "normal" ? LdsRangeShape::Dual : LdsRangeShape::DualStride64);
+        EXPECT_EQ(access.lds_ranges.offset0, 3u);
+        EXPECT_EQ(access.lds_ranges.offset1, 5u);
+      }
+      const FailureOr<PreparedArtifact> artifact =
+          prepare(original, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(artifact.succeeded()) << error.message;
+      ASSERT_EQ(artifact.value().manifest.sites.size(), 2u);
+      for (size_t index = 0; index < input.value().accesses.size(); ++index) {
+        const SiteFacts &site = artifact.value().manifest.sites[index];
+        EXPECT_EQ(site.lds_ranges, input.value().accesses[index].lds_ranges);
+        EXPECT_EQ(site.width, width);
+        EXPECT_EQ(site.original_offset, input.value().accesses[index].original_offset);
+      }
+      PreparedArtifact changed = artifact.value();
+      ++changed.manifest.sites[0].lds_ranges.offset1;
+      EXPECT_TRUE(validate_prepared(original, changed, error).failed());
+      EXPECT_EQ(error.message, "prepared bytes/facts do not match the canonical preservation plan");
+    }
+  }
+}
+
 TEST(ConSanNativeWidthsStatic, AdmitGfx1250B64WithExactWidths) {
   const std::vector<uint8_t> original =
       test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "native-9"));
@@ -94,10 +138,60 @@ TEST(ConSanNativeWidthsStatic, AdmitGfx1250B64WithExactWidths) {
   EXPECT_EQ(artifact.value().manifest.sites[1].width, 4u);
 }
 
-TEST_P(ConSanTargetStatic, QualifyOnlyWholeRegisterSingleRangeForms) {
+TEST(ConSanNativeWidthsStatic, TransposeMappingsRequireTheDecodedFormAndLegalRegisterTuple) {
+  for (const test::TargetMode mode :
+       {test::TargetMode{"gfx950", 64}, test::TargetMode{"gfx1250", 32}}) {
+    const TargetProfile &target = *target_profile(mode.target);
+    const bool cdna4 = mode.wave_size == 64;
+    for (const auto &[bits, shape] : std::array{std::pair{4u, LdsRangeShape::Transpose4},
+                                                std::pair{6u, LdsRangeShape::Transpose6},
+                                                std::pair{8u, LdsRangeShape::Transpose8},
+                                                std::pair{16u, LdsRangeShape::Transpose16}}) {
+      SCOPED_TRACE(mode.target);
+      SCOPED_TRACE(bits);
+      const uint32_t width = bits == 6 ? 12 : bits == 16 && !cdna4 ? 16 : 8;
+      const auto original = test::read_fixture(
+          test::target_fixture_path(mode, "width-transpose-" + std::to_string(bits) + "-full"));
+      InputError error;
+      const auto input = build_input_program(original, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(input.succeeded()) << error.message;
+      ASSERT_EQ(input.value().accesses.size(), 2u);
+      const auto &access = input.value().accesses[1];
+      EXPECT_EQ(access.address_vgpr, 8);
+      EXPECT_EQ(access.immediate_bytes, 2048);
+      EXPECT_EQ(access.width, width);
+      EXPECT_EQ(access.kind, AccessKind::Read);
+      EXPECT_EQ(access.lds_ranges.shape, shape);
+      auto artifact = prepare(original, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(artifact.succeeded()) << error.message;
+      ASSERT_TRUE(validate_prepared(original, artifact.value(), error).succeeded())
+          << error.message;
+      artifact.value().manifest.sites[1].lds_ranges.shape = LdsRangeShape::Single;
+      EXPECT_TRUE(validate_prepared(original, artifact.value(), error).failed());
+
+      auto changed = original;
+      const size_t vdst = input.value().text_file_offset + access.original_offset + 7;
+      ASSERT_EQ(changed.at(vdst), 8);
+      changed[vdst] = 255;
+      EXPECT_TRUE(build_input_program(changed, target, "lds_producer_consumer", error).failed());
+      EXPECT_EQ(error.code, InputErrorCode::UnsupportedAccess);
+      changed[vdst] = 9;
+      auto odd = build_input_program(changed, target, "lds_producer_consumer", error);
+      EXPECT_EQ(odd.failed(), cdna4 && width == 8) << error.message;
+    }
+  }
+}
+
+TEST_P(ConSanTargetStatic, QualifySingleRangeFormsWithExactDataWidths) {
   const test::TargetMode mode = GetParam();
-  for (const auto &[name, width] : std::array<std::pair<const char *, uint32_t>, 5>{
-           {{"u16", 2}, {"i16", 2}, {"b64", 8}, {"b128", 16}, {"b128-alias", 16}}}) {
+  for (const auto &[name, width] :
+       std::array<std::pair<const char *, uint32_t>, 7>{{{"u16", 2},
+                                                         {"i16", 2},
+                                                         {"b64", 8},
+                                                         {"b96", 12},
+                                                         {"b96-alias-high", 12},
+                                                         {"b128", 16},
+                                                         {"b128-alias", 16}}}) {
     SCOPED_TRACE(name);
     const std::vector<uint8_t> original =
         test::read_fixture(test::target_fixture_path(mode, "width-" + std::string(name)));
@@ -112,15 +206,32 @@ TEST_P(ConSanTargetStatic, QualifyOnlyWholeRegisterSingleRangeForms) {
     }
     EXPECT_TRUE(validate_prepared(original, artifact.value(), error).succeeded()) << error.message;
   }
-  for (const char *name : {"excluded-b8", "excluded-b96", "excluded-partial"}) {
-    SCOPED_TRACE(name);
+  for (const char *name : {"u8", "i8-alias-high"}) {
     const std::vector<uint8_t> original =
         test::read_fixture(test::target_fixture_path(mode, "width-" + std::string(name)));
-    ASSERT_FALSE(original.empty());
     InputError error;
-    EXPECT_TRUE(
-        prepare(original, *target_profile(mode.target), "lds_producer_consumer", error).failed());
-    EXPECT_EQ(error.code, InputErrorCode::UnsupportedAccess) << error.message;
+    const FailureOr<PreparedArtifact> artifact =
+        prepare(original, *target_profile(mode.target), "lds_producer_consumer", error);
+    ASSERT_TRUE(artifact.succeeded()) << name << ": " << error.message;
+    const std::vector<SiteFacts> &sites = artifact.value().manifest.sites;
+    ASSERT_EQ(sites.size(), 4u);
+    for (size_t index = 0; index < sites.size(); ++index) {
+      EXPECT_EQ(sites[index].width, index == 1 || index == 2 ? 1u : 4u);
+      EXPECT_EQ(sites[index].access, index < 2 ? AccessKind::Write : AccessKind::Read);
+    }
+  }
+  const std::vector<uint8_t> d16 =
+      test::read_fixture(test::target_fixture_path(mode, "width-d16-overlap"));
+  InputError error;
+  const FailureOr<PreparedArtifact> artifact =
+      prepare(d16, *target_profile(mode.target), "lds_producer_consumer", error);
+  ASSERT_TRUE(artifact.succeeded()) << error.message;
+  const std::array<unsigned, 9> widths{1, 2, 1, 1, 1, 1, 2, 2, 4};
+  const std::vector<SiteFacts> &sites = artifact.value().manifest.sites;
+  ASSERT_EQ(sites.size(), widths.size());
+  for (size_t index = 0; index < widths.size(); ++index) {
+    EXPECT_EQ(sites[index].width, widths[index]);
+    EXPECT_EQ(sites[index].access, index < 2 || index == 8 ? AccessKind::Write : AccessKind::Read);
   }
 }
 
@@ -208,6 +319,114 @@ TEST_P(ConSanTargetStatic, RejectMismatchedMissingDrainAndNonconvergentGroups) {
     InputError error;
     EXPECT_TRUE(prepare(original, target, "lds_producer_consumer", error).failed());
     EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization) << error.message;
+  }
+}
+
+TEST_P(ConSanTargetStatic, OriginalLdsDrainProofFollowsCfgJoinsAndLoopBackedges) {
+  const test::TargetMode mode = GetParam();
+  const TargetProfile &target = *target_profile(mode.target);
+  for (const uint32_t fixture : {43u, 44u, 45u, 46u}) {
+    SCOPED_TRACE(fixture);
+    const std::vector<uint8_t> original =
+        test::read_fixture(test::target_fixture_path(mode, "native-" + std::to_string(fixture)));
+    ASSERT_FALSE(original.empty());
+    InputError error;
+    const FailureOr<InputProgram> input =
+        build_input_program(original, target, "lds_producer_consumer", error);
+    if (fixture == 44 || fixture == 46) {
+      EXPECT_TRUE(input.failed());
+      EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization) << error.message;
+      continue;
+    }
+    ASSERT_TRUE(input.succeeded()) << error.message;
+    ASSERT_EQ(input.value().barriers.size(), 1u);
+    EXPECT_EQ(input.value().barriers.front().drain_proof, BarrierDrainProof::NoOutstandingLds);
+    EXPECT_EQ(input.value().barriers.front().original_drain, 0u);
+    EXPECT_EQ(input.value().repeated, fixture == 45);
+    const FailureOr<PreparedArtifact> artifact =
+        prepare(original, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(artifact.succeeded()) << error.message;
+    EXPECT_TRUE(validate_prepared(original, artifact.value(), error).succeeded()) << error.message;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(artifact.value().manifest);
+    ASSERT_TRUE(encoded.succeeded());
+    const FailureOr<Manifest> decoded = decode_manifest(encoded.value());
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value(), artifact.value().manifest);
+    Manifest invalid = artifact.value().manifest;
+    invalid.barriers.front().drain_proof = static_cast<BarrierDrainProof>(2);
+    EXPECT_TRUE(validate_manifest(invalid).failed());
+    invalid = artifact.value().manifest;
+    invalid.barriers.front().original_drain = 4;
+    EXPECT_TRUE(validate_manifest(invalid).failed());
+  }
+}
+
+TEST(ConSanTerminalExit, ReplaysAdjacentDeallocationAndEndpgmAfterCallback) {
+  const test::TargetMode mode = {.target = "gfx1250", .wave_size = 32};
+  const TargetProfile &target = *target_profile(mode.target);
+  const std::vector<uint8_t> original =
+      test::read_fixture(test::target_fixture_path(mode, "native-47"));
+  ASSERT_FALSE(original.empty());
+  InputError error;
+  const FailureOr<InputProgram> input =
+      build_input_program(original, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(input.succeeded()) << error.message;
+  ASSERT_EQ(input.value().terminal_exits.size(), 1u);
+  const InputProgram::TerminalExit &terminal = input.value().terminal_exits.front();
+  EXPECT_EQ(terminal.original_exit, terminal.deallocation + 4);
+  const FailureOr<PreparedArtifact> artifact =
+      prepare(original, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(artifact.succeeded()) << error.message;
+  EXPECT_TRUE(validate_prepared(original, artifact.value(), error).succeeded()) << error.message;
+  const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+  const Section &text = *prepared.text_sections().front();
+  const uint8_t *pair = original.data() + input.value().text_file_offset + terminal.deallocation;
+  size_t copies = 0;
+  for (size_t offset = 0; offset + 8 <= text.size(); offset += 4)
+    copies += std::memcmp(text.data() + offset, pair, 8) == 0;
+  EXPECT_EQ(copies, 1u);
+  const std::vector<uint8_t> invalid =
+      test::read_fixture(test::target_fixture_path(mode, "native-48"));
+  ASSERT_FALSE(invalid.empty());
+  EXPECT_TRUE(build_input_program(invalid, target, "lds_producer_consumer", error).failed());
+  EXPECT_EQ(error.code, InputErrorCode::UnsupportedFlow) << error.message;
+}
+
+TEST(ConSanTraceMatrix, KnownProducerUsesSpacedBoundariesAndUnknownMatrixIsRejected) {
+  const test::TargetMode mode = {.target = "gfx1250", .wave_size = 32};
+  const TargetProfile &target = *target_profile(mode.target);
+  const std::array<std::string_view, 1> entries = {"lds_producer_consumer"};
+  for (const uint32_t fixture : {49u, 50u}) {
+    SCOPED_TRACE(fixture);
+    const std::vector<uint8_t> original =
+        test::read_fixture(test::target_fixture_path(mode, "native-" + std::to_string(fixture)));
+    ASSERT_FALSE(original.empty());
+    InputError error;
+    const FailureOr<PreparedImageArtifact> artifact = prepare_image(
+        original, target, entries, error, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+    if (fixture == 50) {
+      EXPECT_TRUE(artifact.failed());
+      EXPECT_NE(error.message.find("unknown matrix producer"), std::string::npos) << error.message;
+      continue;
+    }
+    ASSERT_TRUE(artifact.succeeded()) << error.message;
+    ASSERT_EQ(artifact.value().facts.entries.size(), 1u);
+    const Manifest &manifest = *artifact.value().facts.entries.front().selected;
+    ASSERT_EQ(manifest.boundaries.size(), 2u);
+    EXPECT_TRUE(manifest.sites.empty());
+    const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+    const Section &text = *prepared.text_sections().front();
+    const uint32_t vector_nop = cdna5::build_vop1(cdna5::kVNopVop1)[0];
+    for (const BoundaryFacts &boundary : manifest.boundaries) {
+      size_t count = 0;
+      for (uint64_t offset = boundary.probe_offset;
+           offset < boundary.probe_offset + boundary.probe_size; offset += 4) {
+        uint32_t word = 0;
+        std::memcpy(&word, text.data() + offset, 4);
+        count += word == vector_nop;
+      }
+      EXPECT_EQ(count, 8u);
+    }
   }
 }
 
@@ -452,6 +671,70 @@ TEST_P(ConSanTargetStatic, LoopLaneSelectorsAvoidScalarReadModifyReadHazards) {
     }
     EXPECT_EQ(vector_selectors, 2u);
   }
+}
+
+TEST(ConSanInputImage, SingleKernelLocalCallsUseTheQualifiedManifestUnderBothPolicies) {
+  constexpr std::array<std::string_view, 1> selected = {"lds_producer_consumer"};
+  const TargetProfile &target = *target_profile("gfx950");
+  for (const char *name : {"width-flat-load-helper", "width-flat-load-helperlookalike"}) {
+    SCOPED_TRACE(name);
+    const std::vector<uint8_t> original =
+        test::read_fixture(test::target_fixture_path({"gfx950", 64}, name));
+    ASSERT_FALSE(original.empty());
+    for (FlatPolicy policy : {FlatPolicy::Likely, FlatPolicy::Strict}) {
+      SCOPED_TRACE(static_cast<unsigned>(policy));
+      InputError error;
+      const FailureOr<PreparedArtifact> single =
+          prepare(original, target, selected[0], error, policy);
+      ASSERT_TRUE(single.succeeded()) << error.message;
+      const FailureOr<PreparedImageArtifact> image =
+          prepare_image(original, target, selected, error, policy);
+      ASSERT_TRUE(image.succeeded()) << error.message;
+      EXPECT_EQ(image.value().image, single.value().image);
+      EXPECT_EQ(image.value().facts, single_entry_image_facts(single.value().manifest, 16, 16));
+    }
+  }
+}
+
+TEST(ConSanInput, GroupFlatRechecksTheApertureOnABarrierLoopBackedge) {
+  std::vector<uint8_t> image =
+      test::read_fixture(test::target_fixture_path({"gfx950", 64}, "width-flat-load-overlap"));
+  const TargetProfile &target = *target_profile(950);
+  InputError error;
+  const FailureOr<InputProgram> baseline =
+      build_input_program(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(baseline.succeeded()) << error.message;
+  const uint64_t entry = baseline.value().kernel.entry_text_offset;
+  const size_t start = baseline.value().text_file_offset + entry;
+  constexpr std::array<uint32_t, 13> loop = {
+      0xbe8a0082,             // s_mov_b32 s10, 2
+      0x7e040280,             // v_mov_b32_e32 v2, 0
+      0xbe8401eb,             // setup: s_mov_b64 s[4:5], src_shared_base
+      0x7e060205,             // v_mov_b32_e32 v3, s5
+      0xdc500000, 0x04000002, // load: flat_load_dword v4, v[2:3]
+      0x7e060201,             // v_mov_b32_e32 v3, s1 (kernarg high word for next iteration)
+      0xbf8c0000,             // s_waitcnt 0
+      0xbf8a0000,             // s_barrier
+      0x808a810a,             // s_sub_u32 s10, s10, 1
+      0xbf06800a,             // s_cmp_eq_u32 s10, 0
+      0xbf84fff6,             // s_cbranch_scc0 setup
+      0xbf810000};            // s_endpgm
+  ASSERT_LE(start + sizeof(loop), image.size());
+  std::memcpy(image.data() + start, loop.data(), sizeof(loop));
+
+  const FailureOr<PreparedArtifact> repeated =
+      prepare(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(repeated.succeeded()) << error.message;
+  EXPECT_EQ(repeated.value().manifest.scope, ScopeKind::NativeLdsWorkgroupBarrierLoop);
+  ASSERT_EQ(repeated.value().manifest.sites.size(), 1u);
+  EXPECT_EQ(repeated.value().manifest.sites[0].origin, AccessOrigin::GroupFlat);
+  EXPECT_EQ(repeated.value().manifest.sites[0].original_offset, entry + 16);
+
+  // Branch straight to the load on the second iteration. Only the first
+  // iteration reaches it with a shared pointer.
+  wire::write_u32(image, start + 44, 0xbf84fff8); // s_cbranch_scc0 load
+  EXPECT_TRUE(prepare(image, target, "lds_producer_consumer", error).failed());
+  EXPECT_EQ(error.code, InputErrorCode::UnsupportedAccess) << error.message;
 }
 
 TEST_P(ConSanTargetStatic, PreserveRealLoopBackedgesAndRejectMultipleBlockCycles) {
@@ -736,12 +1019,8 @@ TEST_P(ConSanTargetStatic, HipWorkloadsMustContainQualifiedNativeLdsSites) {
     InputError error;
     const FailureOr<InputProgram> input =
         build_input_program(original, *target_profile(mode.target), "lds_producer_consumer", error);
-    if (std::string_view(mode.target) == "gfx1250") {
-      EXPECT_TRUE(input.failed());
-      EXPECT_EQ(error.code, InputErrorCode::UnsupportedInstruction);
-      EXPECT_NE(error.message.find("global_prefetch_b8"), std::string::npos) << error.message;
-      continue;
-    }
+    // gfx1250 now qualifies its ordinary prefetch too, and must satisfy the
+    // same read/write inventory and final preservation checks as every target.
     ASSERT_TRUE(input.succeeded()) << error.message;
     EXPECT_EQ(input.value().wave_size, mode.wave_size);
     ASSERT_FALSE(input.value().accesses.empty());

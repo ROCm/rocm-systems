@@ -18,6 +18,14 @@ include(CTest)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Errors are propagated through results, including across runtime callbacks.
+if(
+    CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$"
+)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>")
+endif()
+
 # Hide symbols by default so the shared library (librocjitsu.so) exports only its
 # intended ABI.
 set(CMAKE_C_VISIBILITY_PRESET hidden)
@@ -348,13 +356,6 @@ endif()
 unset(_rj_sanitizer_count)
 unset(_rj_sanitizer_kinds)
 
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/ by default).
-# Override with -DFETCHCONTENT_BASE_DIR=/path for container builds.
-if(NOT FETCHCONTENT_BASE_DIR)
-    set(FETCHCONTENT_BASE_DIR ${PROJECT_SOURCE_DIR}/third_party)
-endif()
 include(FetchContent)
 
 # Google Test

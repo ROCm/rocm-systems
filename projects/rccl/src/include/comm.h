@@ -712,6 +712,7 @@ struct ncclComm {
   int minNetCount; // Minimum number of network devices local to a rank
   float minLocalNetBw; // Minimum total network bandwidth local to a GPU
   float minNetBw; // Minimum bw of any network device local to a rank
+  int maxDevsPerNic; // Maximum number of physical devices in any merged network device
 
   ncclNet_t* ncclNet;
   void* netContext;
@@ -836,6 +837,9 @@ struct ncclComm {
 
   ncclCheckMode_t checkMode;
   bool dmaBufSupport;
+  // RCCL: multi-segment registration is on and the comm's net / RMA plugin registers one MR per physical segment.
+  bool rcclMultiSegNet;
+  bool rcclMultiSegRma;
   bool ccEnable;
 
   // Counter for tracking CUDA launches (P2P and collectives included)

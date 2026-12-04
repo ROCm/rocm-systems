@@ -6,11 +6,12 @@
 ///
 /// For each ISA, iterates auto-generated encodings that are safe to execute on
 /// a zeroed wavefront, decodes them, and calls execute(). Decode failures are
-/// rejected, and UnimplementedInst results must exactly match the explicit
+/// rejected, and unimplemented-instruction results must exactly match the explicit
 /// expectation for that ISA.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
+#include "float_format_reference.h"
 #include "mma_test_util.h"
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
@@ -55,7 +56,6 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/hwreg.h"
@@ -65,8 +65,6 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "test_encodings_util.h"
-#include "util/data_types.h"
-#include "util/except.h"
 #include "util/simd.h"
 #include "util/simd_test_hooks.h"
 
@@ -91,7 +89,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <exception>
 #include <limits>
 #include <memory>
 #include <set>
@@ -142,6 +139,36 @@ TEST(CdnaPairMoveTest, PackedWordsAliasAndInlineConstantsWiden) {
       EXPECT_EQ(cu->read_vgpr(base, 1), 0x7f812345U);
       EXPECT_EQ(cu->read_vgpr(base + 1, 1), 0xffc54321U);
     }
+  }
+}
+
+TEST(CdnaPairMoveTest, UniformScalarPairRespectsPartialExec) {
+  amdgpu::GpuMemory memory("uniform_move");
+  amdgpu::L2Cache l2("uniform_move_l2");
+  amdgpu::ComputeUnitCore::Config config{};
+  config.arch = IsaFamily::Cdna4;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 16;
+  config.vgprs_per_wf = 16;
+  auto cu = amdgpu::ComputeUnitCore::create("uniform_move", config, &memory, &l2);
+  auto *wave = cu->dispatch_wf(0, 0, 16, 16);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(0xaaaa'aaaa'aaaa'aaaaULL);
+  cu->write_sgpr(wave->sgpr_alloc().base + 4, 0x12345678u);
+  cu->write_sgpr(wave->sgpr_alloc().base + 5, 0x90abcdefu);
+  const uint32_t base = wave->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+    cu->write_vgpr(base, lane, lane);
+    cu->write_vgpr(base + 1, lane, ~lane);
+  }
+  auto decoder = Decoder::create(config.arch);
+  const auto words = cdna4::build_vop1(cdna4::kVMovB64Vop1, {.src0 = 4, .vdst = 0});
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded());
+  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+    EXPECT_EQ(cu->read_vgpr(base, lane), lane % 2 ? 0x12345678u : lane);
+    EXPECT_EQ(cu->read_vgpr(base + 1, lane), lane % 2 ? 0x90abcdefu : ~lane);
   }
 }
 
@@ -828,20 +855,12 @@ void run_execution_harness(rocjitsu::IsaFamily arch, std::string_view arch_name,
     ASSERT_NE(wf, nullptr) << "Failed to dispatch WF for " << te.mnemonic;
 
     // Expected rejections use the result and retain a reason for diagnostics.
-    try {
-      if (cu->execute_instruction(inst.get(), *wf).succeeded()) {
-        ++executed;
-      } else if (wf->instruction_execution_error() ==
-                 amdgpu::InstructionExecutionError::UnimplementedInstruction) {
-        unimpl_list.emplace_back(te.mnemonic);
-      } else {
-        execution_fail_list.emplace_back(te.mnemonic);
-      }
-    } catch (const util::UnimplementedInst &) {
+    if (cu->execute_instruction(inst.get(), *wf).succeeded()) {
+      ++executed;
+    } else if (wf->instruction_execution_error() ==
+               amdgpu::InstructionExecutionError::UnimplementedInstruction) {
       unimpl_list.emplace_back(te.mnemonic);
-    } catch (const std::exception &error) {
-      execution_fail_list.emplace_back(std::string(te.mnemonic).append(": ").append(error.what()));
-    } catch (...) {
+    } else {
       execution_fail_list.emplace_back(te.mnemonic);
     }
 
@@ -3142,7 +3161,7 @@ TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsIllegalScaleSelectors) {
   }
 }
 
-TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsReservedFormatsAndSourceModifiers) {
+TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsReservedFormatsAndAcceptsPrefixModifierBits) {
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
 
@@ -3158,12 +3177,20 @@ TEST(Cdna4BlockScaleMfmaDecodeTest, RejectsReservedFormatsAndSourceModifiers) {
     }
   }
 
-  for (const auto &[word, bit] :
-       std::array<std::pair<uint32_t, uint32_t>, 4>{{{0, 8}, {0, 9}, {1, 29}, {1, 30}}}) {
-    SCOPED_TRACE(testing::Message() << "word=" << word << " bit=" << bit);
-    auto words = make_cdna4_mfma_scale_words(45, 1, vgpr_src(96), vgpr_src(97));
-    words[word] |= 1u << bit;
-    EXPECT_TRUE(decode_fails(*decoder, words.data()));
+  // On MI350X (gfx950) and in LLVM's AMDGPU disassembler, the v_mfma_ld_scale_b32 prefix word
+  // ignores VOP3P neg[2:0] (w1[31:29]) and neg_hi[2:0] (w0[10:8]) rather than faulting.
+  for (uint32_t op : {45u, 46u}) {
+    for (uint32_t neg = 0; neg < 8; ++neg) {
+      for (uint32_t neg_hi = 0; neg_hi < 8; ++neg_hi) {
+        SCOPED_TRACE(testing::Message() << "op=" << op << " neg=" << neg << " neg_hi=" << neg_hi);
+        auto words = make_cdna4_mfma_scale_words(op, 1, vgpr_src(96), vgpr_src(97));
+        words[0] |= neg_hi << 8;
+        words[1] |= neg << 29;
+        std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+        ASSERT_NE(inst, nullptr);
+        EXPECT_EQ(inst->size(), 16u);
+      }
+    }
   }
 }
 
@@ -3704,19 +3731,102 @@ TEST_F(Cdna4BlockScaleMfmaExecutionTest, E8m0FfScaleProducesNan) {
       std::isnan(std::bit_cast<float>(execute(16, true, 1, vgpr_src(kScaleA), vgpr_src(kScaleB)))));
 }
 
-TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixCModifiersApplyAbsBeforeNegate) {
-  seed_inputs(0);
-  constexpr std::array<float, 4> expected = {-3.0f, 3.0f, 3.0f, -3.0f};
-  for (uint32_t modifiers = 0; modifiers < 4; ++modifiers) {
-    seed_accumulator(std::bit_cast<uint32_t>(-3.0f), 4);
-    const uint32_t actual =
-        execute(16, true, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0, modifiers & 2u, modifiers & 1u);
-    EXPECT_EQ(actual, std::bit_cast<uint32_t>(expected[modifiers])) << "modifiers=" << modifiers;
-  }
+TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixModifierBitsAreIgnoredAcrossAllSemantics) {
+  // Physical MI350X (gfx950, w3c_asym_denorm_mxfp.bin) ignores all prefix neg[2:0] (w1[31:29])
+  // and neg_hi[2:0] (w0[10:8]) bits on v_mfma_scale_f32_{16x16x128,32x32x64}_f8f6f4 across all
+  // format pairs, scale byte selectors, and FP16_OVFL states: neither A, B, C, scale_a, nor
+  // scale_b is negated or absolute-valued.
+  for (auto semantics :
+       {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose,
+        amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
+        amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+    amdgpu::GpuMemory mem("cdna4_scale_prefix_mod_mem");
+    amdgpu::L2Cache cache("cdna4_scale_prefix_mod_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = rocjitsu::IsaFamily::Cdna4;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 106;
+    cfg.vgprs_per_wf = 256;
+    cfg.lds_size_kb = 64;
+    cfg.arithmetic.semantics = semantics;
 
-  EXPECT_EQ(execute(16, true, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0,
-                    /*c_abs=*/true, /*c_neg=*/false, /*-1.0f=*/243),
-            std::bit_cast<uint32_t>(1.0f));
+    auto test_cu = std::make_unique<ComputeUnit>("cdna4_scale_prefix_mod", cfg, &mem, &cache);
+    ASSERT_NE(test_cu, nullptr);
+    auto *test_wf = test_cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(test_wf, nullptr);
+    test_wf->set_exec(~uint64_t{0});
+    const uint32_t base = test_wf->vgpr_alloc().base;
+
+    for (uint32_t matrix_size : {16u, 32u}) {
+      const uint32_t op = matrix_size == 16 ? 45u : 46u;
+      const uint32_t out_regs = matrix_size == 16 ? 4u : 16u;
+      const uint32_t expected_vgpr_c =
+          std::bit_cast<uint32_t>(matrix_size == 16 ? -131.0f : -67.0f);
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          test_cu->write_vgpr(base + kSrc0 + reg, lane, 0xaaaaaaaaU); // FP4 -1.0
+          test_cu->write_vgpr(base + kSrc1 + reg, lane, 0x22222222U); // FP4 +1.0
+        }
+      }
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        test_cu->write_vgpr(base + kScaleA, lane, 0x7f7f7f7fU);
+        test_cu->write_vgpr(base + kScaleB, lane, 0x7f7f7f7fU);
+      }
+
+      for (uint32_t neg : {0u, 1u, 2u, 4u, 7u}) {
+        for (uint32_t neg_hi : {0u, 1u, 2u, 4u, 7u}) {
+          SCOPED_TRACE(testing::Message() << "sem=" << static_cast<int>(semantics) << " M="
+                                          << matrix_size << " neg=" << neg << " neg_hi=" << neg_hi);
+          for (uint32_t reg = 0; reg < out_regs; ++reg) {
+            for (uint32_t lane = 0; lane < 64; ++lane) {
+              test_cu->write_vgpr(base + kAccumulator + reg, lane, std::bit_cast<uint32_t>(-3.0f));
+              test_cu->write_vgpr(base + kDst + reg, lane, 0xdeadbeefU);
+            }
+          }
+          auto words = make_cdna4_mfma_scale_words(op, 1, vgpr_src(kScaleA), vgpr_src(kScaleB));
+          words[0] |= neg_hi << 8;
+          words[1] |= neg << 29;
+          std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+          ASSERT_NE(inst, nullptr);
+          ASSERT_TRUE(static_cast<amdgpu::ComputeUnitCore &>(*test_cu)
+                          .execute_instruction(inst.get(), *test_wf)
+                          .succeeded());
+          EXPECT_EQ(test_cu->read_vgpr(base + kDst, 0), expected_vgpr_c);
+        }
+      }
+    }
+
+    // Inline negative constant C (-1.0f = 243) with zeroed A/B also keeps its sign when
+    // prefix C-position modifier bits (w1[31] for neg[2] and w0[10] for neg_hi[2]) are set
+    // individually or together (under the former wmma_c_modifier decoding, either bit alone
+    // turned -1.0f into +1.0f).
+    for (uint32_t reg = 0; reg < 4; ++reg) {
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        test_cu->write_vgpr(base + kSrc0 + reg, lane, 0u);
+        test_cu->write_vgpr(base + kSrc1 + reg, lane, 0u);
+      }
+    }
+    for (auto [c_neg, c_neg_hi] : {std::pair{4u, 0u}, std::pair{0u, 4u}, std::pair{4u, 4u}}) {
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          test_cu->write_vgpr(base + kDst + reg, lane, 0xdeadbeefU);
+        }
+      }
+      auto inline_words =
+          make_cdna4_mfma_scale_words(45, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0, 4, 4, kDst,
+                                      vgpr_src(kSrc0), vgpr_src(kSrc1), /*-1.0f=*/243);
+      inline_words[0] |= c_neg_hi << 8;
+      inline_words[1] |= c_neg << 29;
+      std::unique_ptr<Instruction> inline_inst(decode_valid(*decoder, inline_words.data()));
+      ASSERT_NE(inline_inst, nullptr);
+      ASSERT_TRUE(static_cast<amdgpu::ComputeUnitCore &>(*test_cu)
+                      .execute_instruction(inline_inst.get(), *test_wf)
+                      .succeeded());
+      EXPECT_EQ(test_cu->read_vgpr(base + kDst, 0), std::bit_cast<uint32_t>(-1.0f))
+          << "c_neg=" << c_neg << " c_neg_hi=" << c_neg_hi;
+    }
+    test_wf->halt();
+  }
 }
 
 TEST_F(Cdna4BlockScaleMfmaExecutionTest, BareFp4FormatBitsDoNotModifyAccumulator) {
@@ -3782,7 +3892,7 @@ TEST(Cdna4OmodExecutionTest, IeeeSuppressesTrigPreopOmod) {
   }
 }
 
-TEST(Cdna4OmodExecutionTest, MulExceptionClassifierUsesEffectiveOmod) {
+TEST(Cdna4OmodExecutionTest, MulExceptionReportingUsesEffectiveOmod) {
   amdgpu::GpuMemory gpu_mem("cdna4_mul_exception_omod_mem");
   amdgpu::L2Cache l2("cdna4_mul_exception_omod_l2");
 
@@ -3812,10 +3922,12 @@ TEST(Cdna4OmodExecutionTest, MulExceptionClassifierUsesEffectiveOmod) {
 
   constexpr uint32_t kOverflow = 1u << 3;
   wf->set_mode_raw(amdgpu::Wavefront::IEEE_BIT);
-  EXPECT_EQ(amdgpu::classify_mul_f32_vop3(*mul, *wf) & kOverflow, 0u);
+  EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+  EXPECT_EQ(wf->pending_alu_causes() & kOverflow, 0u);
 
   wf->set_mode_raw(0u);
-  EXPECT_EQ(amdgpu::classify_mul_f32_vop3(*mul, *wf) & kOverflow, kOverflow);
+  EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+  EXPECT_EQ(wf->pending_alu_causes() & kOverflow, kOverflow);
 
   if (!wf->is_halted()) {
     wf->halt();
@@ -4166,7 +4278,7 @@ public:
   std::vector<std::pair<uint32_t, uint64_t>> writes;
 };
 
-TEST(PermlaneSwapExecutionTest, RespectsExecForBothResults) {
+void check_permlane_swap_results(bool observe) {
   struct SwapCase {
     rocjitsu::IsaFamily arch;
     const char *name;
@@ -4201,7 +4313,9 @@ TEST(PermlaneSwapExecutionTest, RespectsExecForBothResults) {
     auto recorder = std::make_unique<PermlaneSwapWriteRecorder>();
     auto *observed = recorder.get();
     plugins->add(std::move(recorder));
-    cu->set_plugin_group(plugins);
+    if (observe) {
+      cu->set_plugin_group(plugins);
+    }
     auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
     ASSERT_NE(wf, nullptr);
     const uint32_t wave_size = wf->wf_size();
@@ -4235,11 +4349,14 @@ TEST(PermlaneSwapExecutionTest, RespectsExecForBothResults) {
           exec &= full_exec;
           SCOPED_TRACE(::testing::Message() << "stride=" << stride << " same=" << same_register
                                             << " modifiers=" << modifiers << " exec=" << exec);
-          wf->set_exec(exec);
+          wf->set_vgpr_write_mask(full_exec);
           for (uint32_t lane = 0; lane < wave_size; ++lane) {
             cu->write_vgpr(base, lane, 0xD0000000u | lane);
             cu->write_vgpr(base + 1, lane, 0x50000000u | lane);
           }
+          // Exercise both ways of suppressing writes to inactive lanes.
+          wf->set_exec(observe ? exec : full_exec);
+          wf->set_vgpr_write_mask(observe ? full_exec : exec);
           observed->writes.clear();
           ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
           uint64_t writes[2] = {};
@@ -4251,13 +4368,6 @@ TEST(PermlaneSwapExecutionTest, RespectsExecForBothResults) {
           }
           for (uint32_t lane = 0; lane < wave_size; ++lane) {
             const bool active = (exec & (uint64_t{1} << lane)) != 0;
-            const bool peer_active = (exec & (uint64_t{1} << (lane ^ stride))) != 0;
-            // Active destinations with inactive sources involve separate
-            // FI/BOUND_CTRL semantics. This regression asserts their inactive
-            // peers stay unchanged, without prescribing those source rules.
-            if (active && !peer_active) {
-              continue;
-            }
             const bool upper = (lane & stride) != 0;
             const uint32_t expected_dst =
                 active && (same_register || upper)
@@ -4268,14 +4378,169 @@ TEST(PermlaneSwapExecutionTest, RespectsExecForBothResults) {
                                               : 0x50000000u | lane;
             EXPECT_EQ(cu->read_vgpr(base, lane), expected_dst) << "dst lane=" << lane;
             EXPECT_EQ(cu->read_vgpr(base + 1, lane), expected_src) << "src lane=" << lane;
-            EXPECT_EQ(bool(writes[0] & (uint64_t{1} << lane)), active && (same_register || upper));
-            EXPECT_EQ(bool(writes[1] & (uint64_t{1} << lane)), active && !same_register && !upper);
+            EXPECT_EQ(bool(writes[0] & (uint64_t{1} << lane)),
+                      observe && active && (same_register || upper));
+            EXPECT_EQ(bool(writes[1] & (uint64_t{1} << lane)),
+                      observe && active && !same_register && !upper);
           }
         }
       }
     }
     if (!wf->is_halted()) {
       wf->halt();
+    }
+  }
+}
+
+TEST(PermlaneSwapExecutionTest, RespectsExecForBothResults) { check_permlane_swap_results(true); }
+
+TEST(PermlaneSwapExecutionTest, RespectsWriteMaskWithoutObserver) {
+  check_permlane_swap_results(false);
+}
+
+// Observed execution resolves both operands through operand views, so equal
+// register files show that unobserved execution selects the same registers.
+TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
+  struct RoutingCase {
+    rocjitsu::IsaFamily arch;
+    const char *name;
+    uint32_t allocated;
+  };
+  const RoutingCase cases[] = {
+      {rocjitsu::IsaFamily::Cdna4, "cdna4", 256},
+      // v2 is the last allocated register. CDNA4 discards a swap that names
+      // or indexes a later one.
+      {rocjitsu::IsaFamily::Cdna4, "cdna4", 3},
+      {rocjitsu::IsaFamily::Cdna5, "gfx1250", 1024},
+      // Bank 1 is partly allocated, and banks 2 and 3 are not allocated. Their
+      // registers remain backed by the wave's storage block and still swap.
+      {rocjitsu::IsaFamily::Cdna5, "gfx1250", 300},
+  };
+  constexpr uint32_t kDstReg = 2;
+  constexpr uint32_t kGprIdxOffset = 2;
+  const auto initial = [](uint32_t reg, uint32_t lane) { return 0xA0000000u | (reg << 8) | lane; };
+  using RegisterFiles = std::vector<std::pair<std::string, std::vector<uint32_t>>>;
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(::testing::Message() << test_case.name << " allocated=" << test_case.allocated);
+    const bool cdna5 = test_case.arch == rocjitsu::IsaFamily::Cdna5;
+    // gfx1250 selects a bank per role with S_SET_VGPR_MSB bits: source 0 in
+    // bits 1:0 and the destination in bits 7:6. CDNA4 offsets the roles in
+    // M0's GPR_IDX mask: source 0 is bit 0 and the destination is bit 3.
+    const std::array<uint32_t, 4> modes = cdna5 ? std::array<uint32_t, 4>{0x00, 0x01, 0x40, 0x81}
+                                                : std::array<uint32_t, 4>{0, 1, 8, 9};
+    std::vector<uint32_t> regs;
+    for (uint32_t bank = 0; bank < (cdna5 ? 4u : 1u); ++bank) {
+      for (uint32_t reg = 0; reg < 6; ++reg) {
+        regs.push_back(bank * 256 + reg);
+      }
+    }
+    const auto run = [&](bool observe, RegisterFiles &files) {
+      amdgpu::GpuMemory gpu_mem("permlane_swap_routing_mem");
+      amdgpu::L2Cache l2("permlane_swap_routing_l2");
+      amdgpu::ComputeUnitCore::Config cfg{};
+      cfg.arch = test_case.arch;
+      cfg.num_wf_slots = 1;
+      cfg.sgprs_per_wf = cdna5 ? 128 : 106;
+      cfg.vgprs_per_wf = cdna5 ? 1024 : 256;
+      cfg.lds_size_kb = 64;
+      auto cu = amdgpu::ComputeUnitCore::create(test_case.name, cfg, &gpu_mem, &l2);
+      auto decoder = Decoder::create(test_case.arch);
+      ASSERT_NE(cu, nullptr);
+      ASSERT_NE(decoder, nullptr);
+      auto plugins = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+      plugins->add(std::make_unique<PermlaneSwapWriteRecorder>());
+      if (observe) {
+        cu->set_plugin_group(plugins);
+      }
+      auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, test_case.allocated);
+      ASSERT_NE(wf, nullptr);
+      const uint32_t wave_size = wf->wf_size();
+      const uint64_t full = wave_size == 64 ? ~uint64_t{0} : (uint64_t{1} << wave_size) - 1;
+      const uint32_t base = wf->vgpr_alloc().base;
+      const std::pair<uint64_t, uint64_t> masks[] = {
+          {full, full},
+          {0x0ff0f00ff00f0ff0ULL & full, full},
+          {full, 0x3c5aa5c3c35a5a3cULL & full},
+      };
+      for (uint32_t stride : {16u, 32u}) {
+        if (cdna5 && stride == 32) {
+          continue;
+        }
+        for (uint32_t src_reg : {kDstReg, kDstReg + 1}) {
+          const auto src0 = static_cast<uint16_t>(vgpr_src(src_reg));
+          const std::array<uint32_t, 1> words =
+              cdna5 ? cdna5::build_vop1(cdna5::kVPermlane16SwapB32Vop1,
+                                        {.src0 = src0, .vdst = kDstReg})
+                    : cdna4::build_vop1(stride == 16 ? cdna4::kVPermlane16SwapB32Vop1
+                                                     : cdna4::kVPermlane32SwapB32Vop1,
+                                        {.src0 = src0, .vdst = kDstReg});
+          std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+          ASSERT_NE(inst, nullptr);
+          for (uint32_t mode : modes) {
+            for (const auto &[exec, write_mask] : masks) {
+              const std::string label =
+                  (::testing::Message()
+                   << "stride=" << stride << " src=v" << src_reg << " mode=0x" << std::hex << mode
+                   << " exec=0x" << exec << " write_mask=0x" << write_mask)
+                      .GetString();
+              SCOPED_TRACE(label);
+              wf->set_vgpr_write_mask(full);
+              for (uint32_t reg : regs) {
+                for (uint32_t lane = 0; lane < wave_size; ++lane) {
+                  cu->write_vgpr(base + reg, lane, initial(reg, lane));
+                }
+              }
+              if (cdna5) {
+                wf->set_vgpr_msb_mode(static_cast<uint8_t>(mode));
+              } else {
+                wf->set_mode_raw(mode ? amdgpu::Wavefront::GPR_IDX_EN_BIT : 0);
+                wf->set_m0(kGprIdxOffset | (mode << 12));
+              }
+              wf->set_exec(exec);
+              wf->set_vgpr_write_mask(write_mask);
+              ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+              std::vector<uint32_t> file;
+              for (uint32_t reg : regs) {
+                for (uint32_t lane = 0; lane < wave_size; ++lane) {
+                  file.push_back(cu->read_vgpr(base + reg, lane));
+                }
+              }
+              if (cdna5) {
+                // Each role's MSBs select its bank, including one selector in two banks.
+                const uint32_t d = kDstReg + 256 * ((mode >> 6) & 3);
+                const uint32_t a = src_reg + 256 * (mode & 3);
+                for (size_t i = 0; i < regs.size(); ++i) {
+                  for (uint32_t lane = 0; lane < wave_size; ++lane) {
+                    const bool active = ((exec & write_mask) >> lane) & 1;
+                    const bool upper = (lane & stride) != 0;
+                    uint32_t expected = initial(regs[i], lane);
+                    if (active && upper && regs[i] == d) {
+                      expected = initial(a, lane ^ stride);
+                    } else if (active && !upper && regs[i] == a) {
+                      expected = initial(d, lane ^ stride);
+                    }
+                    EXPECT_EQ(file[i * wave_size + lane], expected)
+                        << "v" << std::dec << regs[i] << " lane=" << lane;
+                  }
+                }
+              }
+              files.emplace_back(label, std::move(file));
+            }
+          }
+        }
+      }
+      if (!wf->is_halted()) {
+        wf->halt();
+      }
+    };
+    RegisterFiles unobserved, observed;
+    run(false, unobserved);
+    run(true, observed);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    ASSERT_EQ(unobserved.size(), observed.size());
+    for (size_t i = 0; i < unobserved.size(); ++i) {
+      SCOPED_TRACE(unobserved[i].first);
+      EXPECT_EQ(unobserved[i].second, observed[i].second);
     }
   }
 }
@@ -4436,12 +4701,6 @@ TEST(Gfx1250WmmaTest, CModifierAppliesAbsBeforeNegate) {
   EXPECT_EQ(amdgpu::wmma_c_modifier(1u << 2u, 0u), 1u);
   EXPECT_EQ(amdgpu::wmma_c_modifier(0u, 1u << 2u), 2u);
   EXPECT_EQ(amdgpu::wmma_c_modifier(1u << 2u, 1u << 2u), 3u);
-}
-
-TEST(Gfx1250WmmaTest, E8M0ScaleZeroMatchesUtilContract) {
-  EXPECT_EQ(std::bit_cast<uint32_t>(amdgpu::decode_wmma_scale_byte(0x00, 0)),
-            std::bit_cast<uint32_t>(util::e8m0_to_f32(0x00)));
-  EXPECT_TRUE(std::isnan(amdgpu::decode_wmma_scale_byte(0xff, 0)));
 }
 
 TEST(Gfx1250WmmaTest, Bf16F32K32Bf16PreservesAccumulatorLayout) {
@@ -5762,9 +6021,6 @@ TEST(Rdna4True16Vop3Test, AddF16DppPreservesMaskedDestinationHalf) {
 }
 
 TEST(Rdna4True16Vop3Test, UnaryDpp16ScalarAndSimdMatchMaskedLaneRouting) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  }
 
   constexpr uint32_t kWaveSize = 32;
   constexpr uint32_t kSrc = 0;
@@ -5853,9 +6109,6 @@ TEST(Rdna4True16Vop3Test, UnaryDpp16ScalarAndSimdMatchMaskedLaneRouting) {
 }
 
 TEST(Rdna4True16Vop3Test, VopcDpp16ScalarAndSimdMatchMaskedLaneRouting) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  }
 
   constexpr uint32_t kWaveSize = 32;
   constexpr uint32_t kSrc0 = 0;
@@ -5949,9 +6202,6 @@ TEST(Rdna4True16Vop3Test, VopcDpp16ScalarAndSimdMatchMaskedLaneRouting) {
 }
 
 TEST(Rdna4True16Vop3Test, UnaryDpp8ScalarAndSimdMatchPermutedLanes) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  }
 
   constexpr uint32_t kWaveSize = 32;
   constexpr uint32_t kSrc = 0;
@@ -8338,11 +8588,11 @@ TEST(Cdna4CvtScaleTest, ScaledFp8Bf8ConversionsHonorDenormAndOverflowModes) {
     wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
     cu->write_vgpr(vb + 2, 0, 0xA5A5BEEFu);
     EXPECT_TRUE(cu->execute_instruction(low_inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xA5A57BFFu);
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xA5A57C00u);
 
     cu->write_vgpr(vb + 2, 0, 0x0000BEEFu);
     EXPECT_TRUE(cu->execute_instruction(high_inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x7BFFBEEFu);
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x7C00BEEFu);
   };
 
   run_scaled_f16_dst_case(cdna4::kVCvtScalef32F16Fp8Vop3, "v_cvt_scalef32_f16_fp8", 0x0000007Eu,
@@ -8392,7 +8642,7 @@ TEST(Cdna4CvtScaleTest, ScaledFp8Bf8ConversionsHonorDenormAndOverflowModes) {
   }
 }
 
-TEST(Cdna4CvtScaleTest, WideFp6ToF16ConsumesFp16OvflMode) {
+TEST(Cdna4CvtScaleTest, WideFp6ToF16IgnoresFp16OvflMode) {
   amdgpu::GpuMemory gpu_mem("cdna4_cvt_scale_wide_fp6_f16_overflow_mem");
   amdgpu::L2Cache l2("cdna4_cvt_scale_wide_fp6_f16_overflow_l2");
 
@@ -8442,7 +8692,7 @@ TEST(Cdna4CvtScaleTest, WideFp6ToF16ConsumesFp16OvflMode) {
   wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
   EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
   for (uint32_t i = 0; i < 16; ++i) {
-    EXPECT_EQ(cu->read_vgpr(vb + 2 + i, 0), 0xFBFF7BFFu) << "dst dword " << i;
+    EXPECT_EQ(cu->read_vgpr(vb + 2 + i, 0), 0xFC007C00u) << "dst dword " << i;
   }
 
   if (!wf->is_halted()) {
@@ -8695,8 +8945,10 @@ TEST(Gfx1250CvtScaleTest, UnpackSelectsE8M0ScaleLaneAndByte) {
   };
   constexpr Selection f4_f6[] = {{0, 0, 1}, {16, 0, 1}, {0, 2, 3}, {16, 2, 3},
                                  {0, 0, 2}, {16, 0, 2}, {0, 1, 3}, {16, 1, 3}};
-  constexpr Selection f8[] = {{0, 0, 0}, {16, 0, 0}, {0, 2, 2}, {16, 2, 2}, {0, 1, 1},  {16, 1, 1},
-                              {0, 3, 3}, {16, 3, 3}, {0, 0, 1}, {0, 0, 1},  {16, 2, 3}, {16, 2, 3}};
+  // In hardware, Block16 selectors 9 and 10 read the opposite scale half-wave
+  // from the one printed in Table 37.
+  constexpr Selection f8[] = {{0, 0, 0}, {16, 0, 0}, {0, 2, 2}, {16, 2, 2}, {0, 1, 1}, {16, 1, 1},
+                              {0, 3, 3}, {16, 3, 3}, {0, 0, 1}, {16, 0, 1}, {0, 2, 3}, {16, 2, 3}};
   struct Case {
     uint16_t opcode;
     // Every packed element is 1.0 in the source format.
@@ -10212,7 +10464,6 @@ TEST(HwregTest, CdnaLocationReadsUseBackedTopologyFields) {
     SCOPED_TRACE(arch_case.name);
     amdgpu::GpuMemory memory("identity_mem");
     amdgpu::L2Cache l2("identity_l2");
-    amdgpu::CommandProcessor cp("identity_cp");
     amdgpu::ComputeUnitCore::Config cfg{};
     cfg.arch = arch_case.arch;
     cfg.num_wf_slots = 32;
@@ -10228,22 +10479,11 @@ TEST(HwregTest, CdnaLocationReadsUseBackedTopologyFields) {
               amdgpu::HwregAccessResult::Unsupported);
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(4, 8, 8), value),
               amdgpu::HwregAccessResult::Unsupported);
-    cu->set_command_processor(&cp);
-    // A CP without assigned topology must not imply physical XCC zero.
+    // An unassigned CU has no physical XCC ID.
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(20), value),
               amdgpu::HwregAccessResult::Unsupported);
     EXPECT_EQ(value, 0u);
-    std::vector<std::unique_ptr<amdgpu::CommandProcessor>> peer_owners;
-    std::vector<amdgpu::CommandProcessor *> peers;
-    for (uint32_t rank = 0; rank < 7; ++rank) {
-      peer_owners.push_back(
-          std::make_unique<amdgpu::CommandProcessor>("peer" + std::to_string(rank)));
-      peers.push_back(peer_owners.back().get());
-    }
-    peers.push_back(&cp);
-    cp.set_xcd_topology(7, peers);
-    // Scratch addressing may differ without changing the physical XCC identity.
-    cp.set_scratch_xcc_layout_for_test(0, 8);
+    cu->set_xcc_id(7);
     cu->set_shader_engine_location(3, 9, 10, 10);
     auto decoder = Decoder::create(cfg.arch);
     ASSERT_NE(decoder, nullptr);
@@ -10287,7 +10527,7 @@ TEST(HwregTest, CdnaLocationReadsUseBackedTopologyFields) {
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(4, 13, 3), value),
               amdgpu::HwregAccessResult::Success);
     EXPECT_EQ(value, 3u);
-    cu->set_command_processor(nullptr);
+    cu->set_xcc_id(std::nullopt);
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(20, 0, 4), value),
               amdgpu::HwregAccessResult::Unsupported);
     wf->halt();
@@ -10299,7 +10539,6 @@ TEST(HwregTest, CdnaLocationFieldLimitsRejectAliasing) {
     SCOPED_TRACE(arch);
     amdgpu::GpuMemory memory("identity_limits_mem");
     amdgpu::L2Cache l2("identity_limits_l2");
-    amdgpu::CommandProcessor cp("identity_limits_cp");
     amdgpu::ComputeUnitCore::Config config{};
     config.arch = arch;
     config.num_wf_slots = 1;
@@ -10342,25 +10581,15 @@ TEST(HwregTest, CdnaLocationFieldLimitsRejectAliasing) {
             representable ? 15 : 0);
       check(*resident, encode_hwreg(4, 4, 2), Result::Success, slot % 4);
     }
-    cu->set_command_processor(&cp);
     for (uint32_t rank : {15u, 16u}) {
       SCOPED_TRACE(rank);
-      std::vector<std::unique_ptr<amdgpu::CommandProcessor>> owners;
-      std::vector<amdgpu::CommandProcessor *> peers;
-      for (uint32_t peer = 0; peer < rank; ++peer) {
-        owners.push_back(std::make_unique<amdgpu::CommandProcessor>("peer" + std::to_string(peer)));
-        peers.push_back(owners.back().get());
-      }
-      peers.push_back(&cp);
-      cp.set_xcd_topology(rank, peers);
+      cu->set_xcc_id(rank);
       for (auto field : {encode_hwreg(20), encode_hwreg(20, 0, 4)}) {
         check(*wave, field, rank == 15 ? Result::Success : Result::Unsupported,
               rank == 15 ? 15 : 0);
       }
-      // Drop peer pointers before destroying their owners.
-      cp.set_xcd_topology(0, {&cp});
     }
-    cu->set_command_processor(nullptr);
+    cu->set_xcc_id(std::nullopt);
     wave->halt();
   }
 }
@@ -12409,34 +12638,6 @@ TEST(SdwaOutputScalingTest, HonorsFormatModesAndDestinationPlacement) {
         }
       }
       wave->halt();
-    }
-  }
-}
-
-TEST(SdwaOutputScalingTest, F32ScalingUsesExplicitRounding) {
-  struct Case {
-    uint32_t input;
-    uint32_t omod;
-    std::array<uint32_t, 4> expected;
-  };
-  constexpr std::array cases{
-      Case{0x7f7fffffu, 1, {0x7f800000u, 0x7f800000u, 0x7f7fffffu, 0x7f7fffffu}},
-      Case{0xff7fffffu, 2, {0xff800000u, 0xff7fffffu, 0xff800000u, 0xff7fffffu}},
-      Case{0x00ffffffu, 3, {0x00800000u, 0x00800000u, 0, 0}},
-      Case{0x80ffffffu, 3, {0x80800000u, 0, 0x80800000u, 0}},
-      Case{0x00800000u, 3, {0, 0, 0, 0}},
-      Case{0x00400000u, 1, {0x00800000u, 0x00800000u, 0x00800000u, 0x00800000u}},
-      Case{0x00000001u, 3, {0, 0, 0, 0}},
-      Case{0x80000000u, 1, {0, 0, 0, 0}},
-      Case{0xff800000u, 3, {0xff800000u, 0xff800000u, 0xff800000u, 0xff800000u}},
-      Case{0x7f812345u, 1, {0x7fc12345u, 0x7fc12345u, 0x7fc12345u, 0x7fc12345u}},
-      Case{0x3f800001u, 0, {0x3f800001u, 0x3f800001u, 0x3f800001u, 0x3f800001u}},
-  };
-  for (const Case &test : cases) {
-    for (uint32_t mode = 0; mode < 4; ++mode) {
-      SCOPED_TRACE(::testing::Message()
-                   << "input=" << test.input << " omod=" << test.omod << " mode=" << mode);
-      EXPECT_EQ(amdgpu::sdwa::scale_f32(test.input, test.omod, mode), test.expected[mode]);
     }
   }
 }
