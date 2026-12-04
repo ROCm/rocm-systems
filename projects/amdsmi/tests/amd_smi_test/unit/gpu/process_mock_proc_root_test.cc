@@ -837,6 +837,19 @@ class ScopedKfdProcessLister {
   ScopedKfdProcessLister& operator=(const ScopedKfdProcessLister&) = delete;
 };
 
+// Reuses each GPU's process list for `ms` milliseconds, starting with no list
+// kept, for the object's lifetime.
+class ScopedProcessListCacheMs {
+ public:
+  explicit ScopedProcessListCacheMs(int64_t ms) {
+    smi_amdgpu_set_process_list_cache_ms_for_testing(ms);
+  }
+  ~ScopedProcessListCacheMs() { smi_amdgpu_set_process_list_cache_ms_for_testing(-1); }
+
+  ScopedProcessListCacheMs(const ScopedProcessListCacheMs&) = delete;
+  ScopedProcessListCacheMs& operator=(const ScopedProcessListCacheMs&) = delete;
+};
+
 // Lists KFD processes as KFD does, counting the listings in g_listings.
 int CountListing(rsmi_process_info_t* procs, uint32_t num_allocated, uint32_t* num_found) {
   ++g_listings;
@@ -861,10 +874,10 @@ TEST(GpuUnit, ProcessListOfAGpuIsNeverServedFromAnotherGpusCache) {
   ScopedKfdNode first_node(kKfdGpuId, first.index());
   ScopedKfdNode second_node(kOtherKfdGpuId, second.index());
   ScopedKfdProcessLister lister(CountListing);
-  WaitOutProcessListCache();
+  // Within a minute, so a list cached for one GPU would be served for the
+  // other.
+  ScopedProcessListCacheMs cache_period(60000);
   g_listings = 0;
-  // Back to back, within the cache period (1 ms by default), so a list cached
-  // for one GPU would be served for the other.
   auto listed_pid = [](amdsmi_processor_handle handle) {
     uint32_t num_processes = 4;
     amdsmi_proc_info_t list[4] = {};
@@ -875,10 +888,12 @@ TEST(GpuUnit, ProcessListOfAGpuIsNeverServedFromAnotherGpusCache) {
   const uint32_t first_pid = listed_pid(first.handle());
   const uint32_t second_pid = listed_pid(second.handle());
   const uint32_t first_pid_again = listed_pid(first.handle());
-  // Whether or not a call was served from a cache, each GPU's list is its own.
   EXPECT_EQ(first_pid, kOnFirst);
   EXPECT_EQ(second_pid, kOnSecond);
   EXPECT_EQ(first_pid_again, kOnFirst);
+  // The first two calls listed the processes; the third got its GPU's list
+  // from that GPU's cache.
+  EXPECT_EQ(g_listings.load(), 2);
 }
 
 TEST(GpuUnit, ProcessListByPidLeavesOutOnlyAGpuWhoseListFails) {
@@ -1062,13 +1077,12 @@ TEST(GpuUnit, ProcessListsOfTwoGpusReadAtOnceHoldEachGpusOwnUsage) {
   ScopedKfdNode first_node(kKfdGpuId, first.index());
   ScopedKfdNode second_node(kOtherKfdGpuId, second.index());
   ScopedKfdProcessLister lister(CountListing);
-  WaitOutProcessListCache();
+  // No list is reused, so that every call reads the processes anew.
+  ScopedProcessListCacheMs cache_period(0);
   g_listings = 0;
 
   // Each thread lists its GPU until the processes have been read anew many
-  // times, at the same time as the other thread does for the other GPU: the
-  // cache period is 1 ms by default, so most calls read them anew. A slow
-  // runner, or a longer AMDSMI_PROCESS_INFO_CACHE_MS, only takes longer.
+  // times, at the same time as the other thread does for the other GPU.
   constexpr int kListings = 20;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   std::atomic<int> wrong_lists{0};

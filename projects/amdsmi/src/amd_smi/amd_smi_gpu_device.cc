@@ -165,7 +165,7 @@ amdsmi_status_t AMDSmiGPUDevice::amdgpu_query_cpu_affinity(std::string& cpu_affi
 }
 
 namespace {
-// This GPU's finished process list, reused for kComputeProcessCacheDuration.
+// This GPU's finished process list, reused for ComputeProcessCacheDuration().
 struct ComputeProcessCache {
   std::mutex mtx;
   // All guarded by mtx.
@@ -183,6 +183,14 @@ auto& compute_process_cache_map =
 std::mutex compute_process_list_mutex;
 static const std::chrono::milliseconds kComputeProcessCacheDuration =
     std::chrono::milliseconds(read_env_ms("AMDSMI_PROCESS_INFO_CACHE_MS", 1));
+
+// Set only by smi_amdgpu_set_process_list_cache_ms_for_testing(); negative when unset.
+std::atomic<int64_t> g_process_list_cache_ms_override{-1};
+
+std::chrono::milliseconds ComputeProcessCacheDuration() {
+  const int64_t ms = g_process_list_cache_ms_override.load();
+  return ms >= 0 ? std::chrono::milliseconds(ms) : kComputeProcessCacheDuration;
+}
 
 // Set only by smi_amdgpu_set_kfd_process_lister_for_testing().
 std::atomic<SmiKfdProcessListerFn> g_kfd_process_lister_override{nullptr};
@@ -210,11 +218,11 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
     cache_ptr = compute_process_cache_map[gpu_id_].get();
   }
   // Held through the refresh, so a call that waits here while another call
-  // refreshes this GPU's list gets that list, if the refresh succeeds, instead
-  // of reading it again.
+  // refreshes this GPU's list may get that list, if the refresh succeeds and is
+  // still within the cache period, instead of reading it again.
   std::lock_guard<std::mutex> lock(cache_ptr->mtx);
   if (cache_ptr->is_valid &&
-      std::chrono::steady_clock::now() - cache_ptr->updated <= kComputeProcessCacheDuration) {
+      std::chrono::steady_clock::now() - cache_ptr->updated <= ComputeProcessCacheDuration()) {
     compute_process_list = cache_ptr->list;
     return AMDSMI_STATUS_SUCCESS;
   }
@@ -1220,4 +1228,14 @@ auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_in
 
 void smi_amdgpu_set_kfd_process_lister_for_testing(SmiKfdProcessListerFn lister) {
   amd::smi::g_kfd_process_lister_override.store(lister);
+}
+
+void smi_amdgpu_set_process_list_cache_ms_for_testing(int64_t ms) {
+  // The period first, so that no list refreshed meanwhile is kept for the old one.
+  amd::smi::g_process_list_cache_ms_override.store(ms);
+  std::lock_guard<std::mutex> lock(amd::smi::compute_process_list_mutex);
+  for (auto& entry : amd::smi::compute_process_cache_map) {
+    std::lock_guard<std::mutex> cache_lock(entry.second->mtx);
+    entry.second->is_valid = false;
+  }
 }

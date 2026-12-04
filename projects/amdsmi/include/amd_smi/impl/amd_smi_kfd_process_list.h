@@ -1,8 +1,8 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Listing of KFD processes, defined in amd_smi_utils.cc, and its test hook,
-// defined in amd_smi_gpu_device.cc. Kept out of the
+// Listing of KFD processes, defined in amd_smi_utils.cc, and the process lists'
+// test hooks, defined in amd_smi_gpu_device.cc. Kept out of the
 // installed amd_smi_utils.h because it needs the rocm_smi headers, which are
 // not installed; this header is not installed either.
 
@@ -46,5 +46,10 @@ auto smi_amdgpu_list_kfd_processes(const SmiKfdProcessLister& list, uint32_t exp
 // Test-only: GPU process lists list KFD processes with `lister` instead of
 // amd::smi::GetProcessInfo(); nullptr restores it.
 AMDSMI_TEST_HOOK void smi_amdgpu_set_kfd_process_lister_for_testing(SmiKfdProcessListerFn lister);
+
+// Test-only: each GPU's process list is reused for `ms` milliseconds instead of
+// AMDSMI_PROCESS_INFO_CACHE_MS's, and the lists kept so far are dropped; a
+// negative value restores that period.
+AMDSMI_TEST_HOOK void smi_amdgpu_set_process_list_cache_ms_for_testing(int64_t ms);
 
 #endif  // AMD_SMI_INCLUDE_AMD_SMI_KFD_PROCESS_LIST_H_
