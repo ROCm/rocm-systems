@@ -162,13 +162,24 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
     // Share native nearest-even FMA; directed guest rounding retains the imported model.
     const bool native = loose && !(flags & RJ_ARITH_FP_ROUND_MASK);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (!prepared && (!Unfused || loose) && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if (!prepared && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       for (int base = 0; base < Lanes; base += 32) {
         if (native) {
           mixed_fma_loose_x86_64_v4(half_out ? MixedFma::Low : MixedFma::Float, true,
                                     arithmetic_flags, uint32_t(exec_mask >> base),
                                     half_out ? mixed_mode : mixed_mode & ~RJ_ARITH_ALU_CLAMP,
                                     result + base, a[0] + base, b[0] + base, c[0] + base);
+        } else if constexpr (Unfused) {
+          if (!loose) {
+            repair |= ExecMask<Lanes>(interp_gfx1010_unfused_x86_64_v4(
+                          arithmetic_flags, uint32_t(exec_mask >> base), uint32_t(mode),
+                          result + base, a[0] + base, b[0] + base, c[0] + base))
+                      << base;
+          } else {
+            mixed_fma_exact_x86_64_v4(MixedFma::Float, true, arithmetic_flags,
+                                      uint32_t(exec_mask >> base), mixed_mode & ~RJ_ARITH_ALU_CLAMP,
+                                      result + base, a[0] + base, b[0] + base, c[0] + base);
+          }
         } else {
           mixed_fma_exact_x86_64_v4(half_out ? MixedFma::Low : MixedFma::Float, true,
                                     arithmetic_flags, uint32_t(exec_mask >> base),
@@ -180,7 +191,7 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (!prepared && (!Unfused || loose) && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    if (!prepared && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       for (int base = 0; base < Lanes; base += 32) {
         if (native) {
           if constexpr (half_out) {
@@ -189,6 +200,22 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
                                      c[0] + base);
           } else {
             mixed_fma_float_guest_x86_64_v3(arithmetic_flags, uint32_t(exec_mask >> base),
+                                            mixed_mode & ~RJ_ARITH_ALU_CLAMP, result + base,
+                                            a[0] + base, b[0] + base, c[0] + base);
+          }
+        } else if constexpr (Unfused) {
+          if (!loose) {
+            repair |= ExecMask<Lanes>(interp_gfx1010_unfused_x86_64_v3(
+                          arithmetic_flags, uint32_t(exec_mask >> base), uint32_t(mode),
+                          result + base, a[0] + base, b[0] + base, c[0] + base))
+                      << base;
+          } else if (rounding) {
+            repair |= ExecMask<Lanes>(interp_gfx10_directed_x86_64_v3(
+                          arithmetic_flags, uint32_t(exec_mask >> base), mixed_mode, result + base,
+                          a[0] + base, b[0] + base, c[0] + base))
+                      << base;
+          } else {
+            mixed_fma_float_exact_x86_64_v3(true, arithmetic_flags, uint32_t(exec_mask >> base),
                                             mixed_mode & ~RJ_ARITH_ALU_CLAMP, result + base,
                                             a[0] + base, b[0] + base, c[0] + base);
           }
