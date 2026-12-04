@@ -594,7 +594,7 @@ TEST_F(IpcInitMicrotest, CommInit_DdaDisabled_OverridesForcedBanks) {
   ExpectUnbanked(false);
 }
 
-// How an A/B turns it on where the table leaves it off (gfx942).
+// An explicit override enables banking even when the architecture table leaves it off.
 TEST_F(IpcInitMicrotest, CommInit_EnvOn_OverridesTheArchTable) {
   comm_->archThresholds = &kUnbankedArch;
   g_loadParam = ParamOverride({{"RCCL_DDA_IPC_BANKED_SCRATCH", 1}});
@@ -759,6 +759,7 @@ TEST(DdaIpcBankedScratchMicrotest, EveryDefaultCapFitsTheBankedLayout) {
     SCOPED_TRACE(arch);
     const rcclArchThresholds* thresholds = rcclGetArchThresholds(arch);
     ASSERT_NE(nullptr, thresholds);
+    EXPECT_TRUE(thresholds->ddaIpcBankedScratch);
     for (ncclFunc_t function : {ncclFuncAllReduce, ncclFuncAllGather, ncclFuncReduceScatter, ncclFuncAlltoAll}) {
       const size_t cap = std::max(thresholds->ddaVmmMax[function], thresholds->ddaVmmMaxGraph[function]);
       EXPECT_LE(cap, nccl_dda_detail::ddaIpcPayloadBytes(DDA_IPC_BUFFER_SIZE, true))
