@@ -1459,10 +1459,12 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
         // Capping the comm->p2pnChannels to 4 on single-node gfx950 with PCIe-only GPUs on AMD CPUs:
         // the Zen 3/4/5 inter-socket rates double the ring channels, and the larger P2P pool cuts
         // alltoall/scatter busbw by 70-80% (8x MI350P, EPYC 9355).
+        // The cap never goes below p2pnChannelsPerPeer or the user's NCCL_MIN_P2P_NCHANNELS (rounded up
+        // to a power of two, as for the pool above), so an explicit MIN is not silently overridden.
         if (comm->nNodes == 1 && ncclParamMaxP2pNChannels() == -2 && arch == NCCL_TOPO_CPU_ARCH_X86 &&
             vendor == NCCL_TOPO_CPU_VENDOR_AMD && !(comm->topo->type & RCCL_TOPO_XGMI_ALL) &&
             IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950")) {
-          int cap = std::max(4, comm->p2pnChannelsPerPeer);
+          int cap = std::max({4, comm->p2pnChannelsPerPeer, pow2Up((int)ncclParamMinP2pNChannels())});
           if (comm->p2pnChannels > cap) {
             INFO(NCCL_GRAPH | NCCL_INIT, "Capping P2P channels from %d to %d on single-node PCIe gfx950 with AMD CPU",
                  comm->p2pnChannels, cap);
