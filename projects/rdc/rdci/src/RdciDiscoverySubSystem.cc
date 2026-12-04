@@ -260,6 +260,9 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
       } else if (status == RDC_ST_NOT_FOUND) {
         continue;  // read the next socket for index i
       }
+      // Any other result keeps the counts read above instead of failing discovery: an rdcd from
+      // ROCm 10.1 or 10.2 fails this read for a socket on which it lists no GPU, as
+      // RDC_ST_UNKNOWN_ERROR.
     }
     i += indexes;
   }

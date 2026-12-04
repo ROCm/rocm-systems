@@ -403,14 +403,28 @@ def test_discovery_shows_each_partitions_resources(tools, tmp_path, parts, xcc, 
 def test_discovery_shows_the_partitions_of_listed_partitions(tools, tmp_path, parts):
     # Two partitioned GPUs: rdc_device_get_all() lists every partition, each counting 1 in
     # rdc_get_num_partition(). rdci discovery -i still finds that GPU 0 and GPU 1 have parts
-    # partitions each, g0.0 to g1.(parts - 1).
+    # partitions each, g0.0 to g1.(parts - 1). The checks hold for develop's display, which shows
+    # under GPU index i the partitions of physical GPU i, and for one that shows each partition
+    # once: every GPU index shows partitions, no label twice, none past a GPU's partitions.
     d = Rdcd(tools, tmp_path, gpus=2, RDC_FAKE_PARTITIONS=parts).start()
     try:
         out = d.ok("discovery", "-i")
         assert f"{2 * parts} GPUs found" in out, out
-        rows = set(re.findall(r"^\s+(g\d+\.\d+)\s", out, re.M))
-        want = {f"g{g}.{p}" for g in range(2) for p in range(parts)}
-        assert want <= rows, out
+        rows = {}
+        index = None
+        for line in out.splitlines():
+            if m := re.match(r"^(\d+)\s{2,}", line):
+                index = int(m.group(1))
+                rows[index] = []
+            elif m := re.match(r"^\s+g(\d+)\.(\d+)\s", line):
+                assert index is not None, out
+                rows[index].append((int(m.group(1)), int(m.group(2))))
+        assert sorted(rows) == list(range(2 * parts)), out
+        labels = [label for partitions in rows.values() for label in partitions]
+        assert all(rows.values()), out
+        assert len(labels) == len(set(labels)), out
+        assert all(p < parts for _, p in labels), out
+        assert {(g, p) for g in range(2) for p in range(parts)} <= set(labels), out
     finally:
         code = d.stop()
     assert code == 0, f"rdcd exited with {code}\n{d.output()}"
