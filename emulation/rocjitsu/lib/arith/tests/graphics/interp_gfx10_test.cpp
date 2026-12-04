@@ -324,6 +324,45 @@ TEST(Gfx10Interpolation, Rdna1OutputModifiersHardwareCaptures) {
   }
 }
 
+// Independent, exactly representable arithmetic witnesses: source ABS precedes NEG.
+// Exercise AVX2 nearest, AVX2 directed, and AVX-512 rather than comparing each
+// backend only with a scalar path that could share the same modifier mistake.
+TEST(Gfx10InterpolationModel, Rdna1CoordinateAbsBeforeNeg) {
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    for (uint64_t semantics : test::hardware_semantics()) {
+      for (uint64_t rounding : {uint64_t(0), uint64_t(RJ_ARITH_FP_ROUND_DOWN)}) {
+        for (bool negate : {false, true}) {
+          for (bool p2 : {false, true}) {
+            for (int wave : {32, 64}) {
+              alignas(64) uint32_t a[64], b[64], c[64], d[64];
+              std::fill_n(a, 64, 0x40000000u); // 2
+              std::fill_n(b, 64, 0xc0400000u); // -3
+              std::fill_n(c, 64, 0x3f800000u); // 1
+              std::fill_n(d, 64, 0xdeadbeefu);
+              const uint32_t *ap = a, *bp = b, *cp = c;
+              uint32_t *dp = d;
+              const uint64_t flags = cpu | semantics | rounding | RJ_ARITH_FP_IEEE_MODE;
+              const uint64_t modifiers = RJ_ARITH_ALU_ABS_B | (negate ? RJ_ARITH_ALU_NEG_B : 0);
+              const int status = wave == 32 ? (p2 ? rj_arith_v_interp_p2_f32_w32_gfx1010
+                                                  : rj_arith_v_interp_p1_f32_w32_gfx1010)(
+                                                  flags, ~0u, modifiers, &dp, &ap, &bp, &cp)
+                                            : (p2 ? rj_arith_v_interp_p2_f32_w64_gfx1010
+                                                  : rj_arith_v_interp_p1_f32_w64_gfx1010)(
+                                                  flags, ~0ull, modifiers, &dp, &ap, &bp, &cp);
+              ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+              for (int lane = 0; lane < 64; ++lane) {
+                EXPECT_EQ(d[lane], lane < wave ? (negate ? 0xc0a00000u : 0x40e00000u) : 0xdeadbeefu)
+                    << cpu << '/' << rounding << '/' << negate << '/' << p2 << '/' << wave << '/'
+                    << lane;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 // Model-derived witnesses, not hardware captures. MODE 0x3f0 requests preserved
 // denormals, but gfx1010 exact interpolation flushes each input independently.
 // Omitting coordinate flushing produces 0x00800000 in the first case; omitting

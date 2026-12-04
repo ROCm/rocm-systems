@@ -660,7 +660,7 @@ numerical captures are separate from the later FP-status probes. The earlier
 
 Compatibility resolves to mode 2
 (`RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT`), mode 2 succeeds across
-the scalar RDNA1 model and existing RDNA2 scalar/SIMD paths; mode 3 returns
+scalar, AVX2 (`V3`), and AVX-512 (`V4`); mode 3 returns
 `RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` (no FP status output). `V_INTERP_P1_F32`
 and `V_INTERP_P2_F32` use fused FMA honoring guest `MODE.FP_DENORM` on RDNA2
 (`_gfx1030`) and unfused multiply-round-add with unconditional input/product/sum
