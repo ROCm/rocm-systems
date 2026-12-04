@@ -134,9 +134,13 @@ page-aligned DMA-BUF source offsets and cross-process transport. It exports the
 middle page of a three-page shareable allocation, imports it with exact READ
 GPU permission, and checks physical identity, native extent, host mapping, and
 move-on-success descriptor release. Invalid offsets, descriptors, and backing
-identity preserve the external value and output. A child process imports the
-same exported page through a fresh AMDF instance and checks every byte. Run
-without arguments for PROCESS lifetime or with `instance` for INSTANCE.
+identity preserve the external value and output.
+
+This example requires Linux with glibc 2.34 or newer. It uses `posix_spawn`
+on `/proc/self/exe` to start the importer with fresh runtime state, passing
+the DMA-BUF descriptor and backing identity. The child creates a PROCESS
+instance, imports the page and checks every byte. Run without arguments for
+a PROCESS parent or with `instance` for an INSTANCE parent.
 
 The parent destroys the original allocation while its imported attachment
 remains usable, re-exports independent descriptors, and copies the imported
