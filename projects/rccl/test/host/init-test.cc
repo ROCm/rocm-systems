@@ -6197,9 +6197,24 @@ TEST_F(InitMicrotest, ComputeBuffSizes_ChunkExceedsSimpleBuffer_ClampsToOneStep)
   s.comm()->nNodes = 1;
   s.comm()->isAllNvlink = false;
   SetParams({{"BUFFSIZE", 1 << 16}, {"P2P_PCI_CHUNKSIZE", 1 << 15}});
-  EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+  ncclResult_t res = ncclInternalError;
+  const std::string log = CaptureInfoLog([&] { res = ncclComputeBuffSizes(s.comm()); });
+  EXPECT_EQ(ncclSuccess, res);
   EXPECT_EQ(1 << 16, s.comm()->buffSizes[NCCL_PROTO_SIMPLE]);
   EXPECT_EQ((1 << 16) / NCCL_STEPS, s.comm()->p2pChunkSize);
+  EXPECT_TRUE(LogHas(log, "P2P require buffer size 262144 is larger than Simple Buffer Size 65536, "
+                          "reducing P2P Chunksize to 8192"))
+      << "actual log:\n" << log;
+  EXPECT_TRUE(LogHas(log, "Simple Buffer Size set to 65536")) << "actual log:\n" << log;
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_ChunkFillsSimpleBufferExactly_IsNotReduced) {
+  BuffSizes_Scene s;
+  s.comm()->nNodes = 1;
+  s.comm()->isAllNvlink = false;
+  SetParams({{"BUFFSIZE", 1 << 16}, {"P2P_PCI_CHUNKSIZE", (1 << 16) / NCCL_STEPS}});
+  const std::string log = CaptureInfoLog([&] { EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm())); });
+  EXPECT_EQ((1 << 16) / NCCL_STEPS, s.comm()->p2pChunkSize);
+  EXPECT_FALSE(LogHas(log, "reducing P2P Chunksize")) << "actual log:\n" << log;
 }
 TEST_F(InitMicrotest, ComputeBuffSizes_ChunkFitsSimpleBuffer_IsLeftAlone) {
   BuffSizes_Scene s;
@@ -6232,6 +6247,76 @@ TEST_F(InitMicrotest, ComputeBuffSizes_NotSharedResOwnerWithLargerShared_KeepsIt
   EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
   EXPECT_EQ(1 << 15, s.comm()->p2pChunkSize);
   EXPECT_EQ(1 << 20, s.shared()->tpP2pChunkSize);
+}
+
+// --- ncclComputeBuffSizes: the P2P chunk-size params default to -2, so a value <= 0 falls back to the default ---
+
+TEST_F(InitMicrotest, ComputeBuffSizes_NonPositivePciChunkSize_FallsBackToTheDefault) {
+  for (int64_t value : {int64_t{0}, int64_t{-1}}) {
+    BuffSizes_Scene s;
+    s.comm()->nNodes = 1;
+    s.comm()->isAllNvlink = false;
+    SetParams({{"P2P_PCI_CHUNKSIZE", value}});
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(1 << 17, s.comm()->p2pChunkSize) << "NCCL_P2P_PCI_CHUNKSIZE=" << value;
+  }
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_NonPositiveNvlChunkSize_FallsBackToTheDefault) {
+  for (int64_t value : {int64_t{0}, int64_t{-1}}) {
+    BuffSizes_Scene s;
+    s.comm()->nNodes = 1;
+    s.comm()->isAllNvlink = true;
+    SetParams({{"P2P_NVL_CHUNKSIZE", value}});
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(1 << 19, s.comm()->p2pChunkSize) << "NCCL_P2P_NVL_CHUNKSIZE=" << value;
+  }
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_NonPositiveNetChunkSize_FallsBackToTheDefault) {
+  g_rcclSetP2pNetChunkSizeValue = RCCL_VALUE_INVALID;  // what a set NCCL_P2P_NET_CHUNKSIZE makes it report
+  for (int64_t value : {int64_t{0}, int64_t{-1}}) {
+    BuffSizes_Scene s;
+    s.comm()->nNodes = 2;
+    SetParams({{"P2P_NET_CHUNKSIZE", value}});
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(1 << 17, s.comm()->p2pChunkSize) << "NCCL_P2P_NET_CHUNKSIZE=" << value;
+  }
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_PositiveUserChunkSize_IsHonoredExactly) {
+  g_rcclSetP2pNetChunkSizeValue = RCCL_VALUE_INVALID;
+  struct Arm {
+    const char* param;
+    int nNodes;
+    bool isAllNvlink;
+  };
+  for (const Arm& arm : {Arm{"P2P_PCI_CHUNKSIZE", 1, false}, Arm{"P2P_NVL_CHUNKSIZE", 1, true},
+                         Arm{"P2P_NET_CHUNKSIZE", 2, false}}) {
+    BuffSizes_Scene s;
+    s.comm()->nNodes = arm.nNodes;
+    s.comm()->isAllNvlink = arm.isAllNvlink;
+    SetParams({{arm.param, 3 << 14}});
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(3 << 14, s.comm()->p2pChunkSize) << "NCCL_" << arm.param;
+  }
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_MultiNodeArchDefault_TakesRcclNetChunkSize) {
+  g_rcclSetP2pNetChunkSizeValue = 1 << 18;
+  BuffSizes_Scene s;
+  s.comm()->nNodes = 2;
+  EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+  EXPECT_EQ(1 << 18, s.comm()->p2pChunkSize);
+}
+TEST_F(InitMicrotest, ComputeBuffSizes_ArmHostWithHighCompCap_KeepsTheNetChunkSizeUnscaled) {
+  // AMD compCap values overlap NVIDIA's GBx/Rubin ranges (gfx1250 is 125), so that scaling is compiled out.
+  g_rcclSetP2pNetChunkSizeValue = RCCL_VALUE_INVALID;
+  for (bool userSet : {false, true}) {
+    BuffSizes_Scene s;
+    s.comm()->nNodes = 2;
+    s.comm()->cpuArch = NCCL_TOPO_CPU_ARCH_ARM;
+    s.comm()->minCompCap = 125;
+    SetParams(userSet ? ParamMap{{"P2P_NET_CHUNKSIZE", 3 << 14}} : ParamMap{});
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(userSet ? 3 << 14 : 1 << 17, s.comm()->p2pChunkSize) << "NCCL_P2P_NET_CHUNKSIZE set: " << userSet;
+  }
 }
 
 // --- ncclComputeBuffSizes: the collective LL128 scaling (rcclScaleCollLl128BuffSize) and its shared-parent override ---
@@ -12919,51 +13004,4 @@ TEST_F(InitMicrotest, ProgressCounterGpuTimerScale_RateUnavailable_FallsBackToRa
     EXPECT_EQ(0u, scale.nsPerTickFrac);
     EXPECT_NE(std::string::npos, log.find("wall-clock rate unavailable")) << "rate " << rateKHz;
   }
-}
-
-// --- ncclComputeBuffSizes: P2P chunk-size params default to -2 and ignore values <= 0 (NCCL 2.32.6, 68dacb716f0c) ---
-
-namespace {
-// Calls ncclComputeBuffSizes, or the static computeBuffSizes it was renamed from, whichever this init.cc defines.
-template <class C>
-auto RunP2pBuffSizes(C* comm, int) -> decltype(ncclComputeBuffSizes(comm)) {
-  return ncclComputeBuffSizes(comm);
-}
-template <class C>
-auto RunP2pBuffSizes(C* comm, long) -> decltype(computeBuffSizes(comm)) {
-  return computeBuffSizes(comm);
-}
-}  // namespace
-
-TEST_F(InitMicrotest, ComputeBuffSizes_NonPositivePciChunkSize_FallsBackToTheDefault) {
-  for (int64_t value : {int64_t{0}, int64_t{-1}}) {
-    BuffSizes_Scene s;
-    s.comm()->nNodes = 1;
-    s.comm()->isAllNvlink = false;
-    SetParams({{"P2P_PCI_CHUNKSIZE", value}});
-    EXPECT_EQ(ncclSuccess, RunP2pBuffSizes(s.comm(), 0));
-    EXPECT_EQ(1 << 17, s.comm()->p2pChunkSize) << "NCCL_P2P_PCI_CHUNKSIZE=" << value;
-  }
-}
-TEST_F(InitMicrotest, ComputeBuffSizes_NonPositiveNvlChunkSize_FallsBackToTheDefault) {
-  for (int64_t value : {int64_t{0}, int64_t{-1}}) {
-    BuffSizes_Scene s;
-    s.comm()->nNodes = 1;
-    s.comm()->isAllNvlink = true;
-    SetParams({{"P2P_NVL_CHUNKSIZE", value}});
-    EXPECT_EQ(ncclSuccess, RunP2pBuffSizes(s.comm(), 0));
-    EXPECT_EQ(1 << 19, s.comm()->p2pChunkSize) << "NCCL_P2P_NVL_CHUNKSIZE=" << value;
-  }
-}
-TEST_F(InitMicrotest, ComputeBuffSizes_ChunkExceedsSimpleBuffer_LogsTheReduction) {
-  BuffSizes_Scene s;
-  s.comm()->nNodes = 1;
-  s.comm()->isAllNvlink = false;
-  SetParams({{"BUFFSIZE", 1 << 16}, {"P2P_PCI_CHUNKSIZE", 1 << 15}});
-  ncclResult_t res = ncclInternalError;
-  const std::string log = CaptureInfoLog([&] { res = RunP2pBuffSizes(s.comm(), 0); });
-  EXPECT_EQ(ncclSuccess, res);
-  EXPECT_EQ((1 << 16) / NCCL_STEPS, s.comm()->p2pChunkSize);
-  EXPECT_TRUE(LogHas(log, "reducing P2P Chunksize to")) << "actual log:\n" << log;
-  EXPECT_TRUE(LogHas(log, "Simple Buffer Size set to 65536")) << "actual log:\n" << log;
 }
