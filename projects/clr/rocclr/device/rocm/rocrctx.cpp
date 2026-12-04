@@ -80,6 +80,11 @@ bool Hsa::LoadLib() {
   GET_ROCR_SYMBOL(hsa_amd_memory_async_copy)
   GET_ROCR_SYMBOL(hsa_amd_memory_async_copy_on_engine)
   GET_ROCR_SYMBOL(hsa_amd_memory_async_batch_copy)
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+  // Optional: an older loaded ROCr predates this entry point. Device init checks
+  // this resolution together with the runtime-reported extension minor.
+  GET_ROCR_OPTIONAL_SYMBOL(hsa_amd_memory_async_batch_copy_v2)
+#endif
   GET_ROCR_SYMBOL(hsa_amd_memory_copy_engine_status)
   GET_ROCR_SYMBOL(hsa_amd_agent_memory_pool_get_info)
   GET_ROCR_SYMBOL(hsa_amd_agents_allow_access)

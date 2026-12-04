@@ -256,6 +256,23 @@ class DmaBlitManager : public device::HostBlitManager {
       const std::vector<hsa_signal_t>* externalWaitEvents = nullptr,
       std::vector<ProfilingSignal*>* outBatchSignals = nullptr) const;
 
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+  //! v2 counterpart of rocrCopyBufferBatch, used when the loaded ROCr provides
+  //! hsa_amd_memory_async_batch_copy_v2 (see Device::IsBatchCopyV2Supported).
+  bool rocrCopyBufferBatchV2(
+      const std::vector<hsa_amd_memory_copy_op_v2_t>& copyOps,
+      const std::vector<hsa_signal_t>* externalWaitEvents = nullptr,
+      std::vector<ProfilingSignal*>* outBatchSignals = nullptr) const;
+#endif
+
+  //! Shared grouping/submission engine behind rocrCopyBufferBatch[V2]. OpT is
+  //! hsa_amd_memory_copy_op_t or hsa_amd_memory_copy_op_v2_t.
+  template <typename OpT>
+  bool rocrCopyBufferBatchImpl(
+      const std::vector<OpT>& copyOps,
+      const std::vector<hsa_signal_t>* externalWaitEvents,
+      std::vector<ProfilingSignal*>* outBatchSignals) const;
+
   // Get Pinned Host Memory or Staging Buffer
   void getBuffer(const_address hostMem,  //!< Host Mem Address
                  size_t size,            //!< Transfer Size

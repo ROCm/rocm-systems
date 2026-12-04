@@ -152,6 +152,12 @@ struct RocrEntryPoints {
   decltype(hsa_ext_sampler_destroy)* hsa_ext_sampler_destroy_;
   decltype(hsa_ext_image_create_with_layout)* hsa_ext_image_create_with_layout_;
   decltype(hsa_ext_image_mipmap_array_get_level)* hsa_ext_image_mipmap_array_get_level_;
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+  // Optional: resolved via GET_ROCR_OPTIONAL_SYMBOL, which uses dlsym regardless of
+  // ROCR_DYN_DLL, so even a directly linked build falls back when the loaded ROCr
+  // predates this entry point.
+  decltype(hsa_amd_memory_async_batch_copy_v2)* hsa_amd_memory_async_batch_copy_v2_ = nullptr;
+#endif
 };
 
 #ifdef ROCR_DYN_DLL
@@ -162,13 +168,14 @@ struct RocrEntryPoints {
     ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "Failed to load ROCR function %s", #NAME);            \
     return false;                                                                                 \
   }
-#define GET_ROCR_OPTIONAL_SYMBOL(NAME)                                                            \
-  cep_.NAME##_ = reinterpret_cast<decltype(NAME)*>(Os::getSymbol(cep_.handle, #NAME));
 #else
 #define ROCR_DYN(NAME) NAME
 #define GET_ROCR_SYMBOL(NAME)
-#define GET_ROCR_OPTIONAL_SYMBOL(NAME)
 #endif
+// Always active (not only under ROCR_DYN_DLL): cep_.handle is NULL outside dlopen
+// mode, which dlsym treats as RTLD_DEFAULT, so this still probes the loaded ROCr.
+#define GET_ROCR_OPTIONAL_SYMBOL(NAME)                                                            \
+  cep_.NAME##_ = reinterpret_cast<decltype(NAME)*>(Os::getSymbol(cep_.handle, #NAME));
 
 class Hsa : public amd::AllStatic {
  public:
@@ -394,6 +401,19 @@ class Hsa : public amd::AllStatic {
     return ROCR_DYN(hsa_amd_memory_async_batch_copy)(
         copy_ops, num_copy_ops, num_dep_signals, dep_signals);
   }
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+  // True once LoadLib() has resolved the v2 entry point against the loaded ROCr.
+  // Called through cep_ directly (not ROCR_DYN), so a non-dyn build never hard-links it.
+  static bool memory_async_batch_copy_v2_resolved() {
+    return cep_.hsa_amd_memory_async_batch_copy_v2_ != nullptr;
+  }
+  static hsa_status_t memory_async_batch_copy_v2(
+      const hsa_amd_memory_copy_op_v2_t* copy_ops, uint32_t num_copy_ops,
+      uint32_t num_dep_signals, const hsa_signal_t* dep_signals, size_t* fail_index) {
+    return cep_.hsa_amd_memory_async_batch_copy_v2_(copy_ops, num_copy_ops, num_dep_signals,
+                                                     dep_signals, fail_index);
+  }
+#endif
   static hsa_status_t memory_copy_engine_status(hsa_agent_t dst_agent,
     hsa_agent_t src_agent, uint32_t* engine_ids_mask) {
     return ROCR_DYN(hsa_amd_memory_copy_engine_status)(dst_agent, src_agent, engine_ids_mask);
