@@ -2333,6 +2333,21 @@
           "name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled",
           "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM",
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
+        },
+        {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_MONOTONIC gets host API events stamped by RCCL on that clock",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_REALTIME gets host API events stamped on that clock, not on CLOCK_MONOTONIC",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock",
+          "description": "Verify gpuClockSync maps GPU-timed KernelCh events onto the selected CPU clock, scaling the AMD wall_clock64 counter",
+          "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock"
         }
       ]
     },
