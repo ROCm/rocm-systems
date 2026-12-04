@@ -585,7 +585,7 @@ size_t ddaRecvElems(ncclFunc_t func, size_t count, int nRanks)
 }
 
 ncclResult_t ddaLaunch(ncclFunc_t func, const void* sendBuf, void* recvBuf, size_t count,
-                       ncclComm_t comm, hipStream_t stream)
+                       ncclComm_t comm, hipStream_t stream, int root = 0)
 {
     switch(func)
     {
@@ -598,7 +598,7 @@ ncclResult_t ddaLaunch(ncclFunc_t func, const void* sendBuf, void* recvBuf, size
     case ncclFuncAlltoAll:
         return ncclAlltoAll(sendBuf, recvBuf, count, ncclFloat32, comm, stream);
     case ncclFuncBroadcast:
-        return ncclBroadcast(sendBuf, recvBuf, count, ncclFloat32, /*root=*/0, comm, stream);
+        return ncclBroadcast(sendBuf, recvBuf, count, ncclFloat32, root, comm, stream);
     default: return ncclInvalidArgument;
     }
 }
@@ -629,7 +629,7 @@ bool ddaLL128OneShotThresholdAtDefault()
 }
 
 /// Shared body: GTEST_SKIP() returns from here, so call it as the last statement of a test.
-void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc)
+void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc, int parentRoot = 0)
 {
     std::vector<std::unique_ptr<MPIHelpers::MpiEnvGuard>> envGuards;
     for(const DdaEnvSetting& e : tc.overrides)
@@ -679,7 +679,7 @@ void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc)
 
     ncclResult_t launchRes = ncclSuccess;
     if(rank != skipRank)
-        launchRes = ddaLaunch(tc.func, sendBuf, recvBuf, tc.count, parent, stream);
+        launchRes = ddaLaunch(tc.func, sendBuf, recvBuf, tc.count, parent, stream, parentRoot);
     ASSERT_MPI_EQ(ncclSuccess, launchRes);
 
     MPI_Barrier(MPI_COMM_WORLD);
@@ -690,7 +690,7 @@ void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc)
                                                 "DDA wait after ncclCommRevoke");
 
     // The revoked parent still has unconsumed barrier flags, so DDA must not run on it again.
-    ASSERT_MPI_EQ(ncclInvalidUsage, ddaLaunch(tc.func, sendBuf, recvBuf, tc.count, parent, stream));
+    ASSERT_MPI_EQ(ncclInvalidUsage, ddaLaunch(tc.func, sendBuf, recvBuf, tc.count, parent, stream, parentRoot));
 
     std::vector<int> excludeList;
     bool             isExcluded = false;
@@ -1063,6 +1063,19 @@ protected:
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllReduce)
 {
     runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcastLl)
+{
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncBroadcast, 128, kDdaLL, NCCL_PROTO_LL,
+        {{"RCCL_DDA_BC", "1"}, {"RCCL_DDA_BC_ALLOW_IPC", "1"}, {"RCCL_DDA_LL_THRESHOLD", "262144"}}});
+}
+
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcastLlAbsentRoot)
+{
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncBroadcast, 128, kDdaLL, NCCL_PROTO_LL,
+        {{"RCCL_DDA_BC", "1"}, {"RCCL_DDA_BC_ALLOW_IPC", "1"}, {"RCCL_DDA_LL_THRESHOLD", "262144"}}},
+        MPIEnvironment::world_size - 1);
 }
 
 // 512 KiB is above the 256 KiB flat/tree split, so this reaches the three-barrier ddaAllReduceTreeIpc.
