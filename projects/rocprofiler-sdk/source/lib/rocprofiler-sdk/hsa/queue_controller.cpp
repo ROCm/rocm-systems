@@ -160,8 +160,12 @@ create_queue(hsa_agent_t        agent,
 hsa_status_t
 destroy_queue(hsa_queue_t* hsa_queue)
 {
-    if(get_queue_controller()) get_queue_controller()->destroy_queue(hsa_queue);
-    return HSA_STATUS_SUCCESS;
+    auto* controller = get_queue_controller();
+    if(!controller) return HSA_STATUS_SUCCESS;
+
+    controller->destroy_queue(hsa_queue);
+    // The wrapper replaces the runtime's hsa_queue_destroy, so the runtime queue is released here.
+    return controller->get_core_table().hsa_queue_destroy_fn(hsa_queue);
 }
 
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
