@@ -103,9 +103,9 @@ def compute(inputs_kw=None, rep=None, state=None, dme=None, rows=None):
 
 
 def test_truth_table_agent_path():
-    # Unset is held mode: auto-publish is opt-in.
+    # Unset opens PRs: held mode is opt-in.
     p = compute()
-    assert (p["run_agent"], p["publish"], p["pr_allowed"], p["held"]) == (True, True, False, True)
+    assert (p["run_agent"], p["publish"], p["pr_allowed"], p["held"]) == (True, True, True, False)
     p = compute({"AUTO_PUBLISH": "true"})
     assert (p["run_agent"], p["publish"], p["pr_allowed"], p["held"], p["tidy"]) == (
         True,
@@ -132,8 +132,16 @@ def test_truth_table_agent_path():
     # Nor does such a run close develop's tracking issue.
     assert compute({"GITHUB_REF_NAME": "users/a.b/feature"}, rep=report())["tidy"] is False
     assert compute(rep=report())["tidy"] is True
-    # Only `true` opens PRs; unset or a typo holds, as `false` does.
-    for value, held in (("", True), ("TRUE", False), ("false", True), ("no", True), ("yes", True)):
+    # Unset or `true` opens PRs; `false` holds, and so does a typo.
+    for value, held in (
+        ("", False),
+        ("TRUE", False),
+        ("false", True),
+        ("FALSE", True),
+        (" false ", True),
+        ("no", True),
+        ("yes", True),
+    ):
         assert compute({"AUTO_PUBLISH": value})["held"] is held, value
     p = compute(rep=report())
     assert (p["run_agent"], p["publish"], p["tidy"], p["drift"]) == (False, False, True, False)

@@ -1044,10 +1044,11 @@ def test_publish_closes_the_issue_only_when_it_tracks_this_set(tmp_path, monkeyp
         "GITHUB_REF_NAME": "develop",
         "GITHUB_OUTPUT": str(tmp_path / "out"),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "step.md"),
-        "AUTO_PUBLISH": "true",
         "AGENT_RESULT": "success",
     }.items():
         monkeypatch.setenv(k, v)
+    # RDC_DME_SYNC_AUTO_PUBLISH unset: the default opens the PR.
+    monkeypatch.delenv("AUTO_PUBLISH", raising=False)
     args = argparse.Namespace(
         work=str(tmp_path / "w"),
         plan=str(plan_file),
