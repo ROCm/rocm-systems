@@ -232,7 +232,7 @@ def _assert_reduce_ok(rc, out, ctx, total_bytes, nparts):
 
 
 @_reduce_gin_skip
-@pytest.mark.parametrize("size", ["1MiB", "64MiB", "partial-tile"])
+@pytest.mark.parametrize("size", ["1MiB", "64MiB", "partial-tile", "unaligned"])
 @pytest.mark.parametrize("dtype, op", [
     ("int32", "sum"),
     ("int32", "min"),
@@ -247,8 +247,10 @@ def _assert_reduce_ok(rc, out, ctx, total_bytes, nparts):
 @pytest.mark.parametrize("root_pos", ["first", "last"])
 def test_ReduceGinSdma(request, size, dtype, op, root_pos):
     root = 0 if root_pos == "first" else REDUCE_NP - 1
-    # 5 packs of 16 B past 1 MiB per rank.
-    total_bytes = {"1MiB": MiB, "64MiB": 64 * MiB, "partial-tile": REDUCE_NP * (MiB + 5 * 16)}[size]
+    # partial-tile: 5 packs of 16 B past 1 MiB per rank. unaligned: not a multiple of
+    # NP * 16 B for any NP, so -D 3 rounds the count down.
+    total_bytes = {"1MiB": MiB, "64MiB": 64 * MiB, "partial-tile": REDUCE_NP * (MiB + 5 * 16),
+                   "unaligned": MiB + 24}[size]
     rc, out = _run_reduce_gin_sdma(request, total_bytes, dtype, op, root)
     _assert_reduce_ok(rc, out, "-D 3 at {} bytes, dtype={}, op={}, root={}".format(
         total_bytes, dtype, op, root), total_bytes, REDUCE_NP)
@@ -266,14 +268,20 @@ def test_ReduceGinSdmaNoGin(request):
 
 # In-kernel timing for the -D 3 kernel. -B 1 adds a #[reduce-devtime] line for
 # the timed kernel. -H 1 only checks the timed kernel's output with -B 2, which
-# reports that kernel's latency as the metric.
+# reports that kernel's latency as the metric. augment-2gpus runs two GPUs per
+# process, where each GPU's timed kernel needs that GPU's own devComm.
 @_reduce_gin_skip
-@pytest.mark.parametrize("mode", ["augment", "check"])
+@pytest.mark.parametrize("mode", ["augment", "check", "augment-2gpus"])
 def test_ReduceGinSdmaDevtime(request, mode):
     total_bytes = 4 * MiB
-    timing = ["-B", "1"] if mode == "augment" else ["-B", "2", "-H", "1"]
-    rc, out = _run_reduce_gin_sdma(request, total_bytes, "float", "sum", 0,
-                                   extra=timing + ["-L", "5", "-P", "2"])
+    timing = ["-B", "2", "-H", "1"] if mode == "check" else ["-B", "1"]
+    np, gpus = REDUCE_NP, []
+    if mode == "augment-2gpus":
+        if REDUCE_NP < 4 or REDUCE_NP % 2:
+            pytest.skip("needs an even number of GPUs, at least 4")
+        np, gpus = REDUCE_NP // 2, ["-g", "2"]
+    rc, out = _run_reduce_gin_sdma(request, total_bytes, "float", "sum", 0, np=np,
+                                   extra=timing + ["-L", "5", "-P", "2"] + gpus)
     _assert_reduce_ok(rc, out, "-D 3 {} at {} bytes".format(" ".join(timing), total_bytes),
                       total_bytes, REDUCE_NP)
     tail = out[-2000:]
