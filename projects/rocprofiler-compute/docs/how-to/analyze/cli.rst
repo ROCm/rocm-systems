@@ -741,6 +741,12 @@ Default file/folder name ``rocprof_compute_<uuid>`` can be overridden using ``--
 Analysis database schema
 ========================
 
+Schema version 2.5.1 adds ``device_memory_data`` to
+``compute_kernel_roofline_data``. It stores each kernel's arithmetic intensity
+at device memory, which can be HBM or VRAM. The existing ``hbm_cache_data``
+column contains the same values for compatibility. Use ``device_memory_data``
+for new queries. Existing database files keep their original schema.
+
 Analysis database tables
 
 .. image:: ../../data/analyze/analysis_data_dump_schema.png
@@ -970,7 +976,18 @@ Triton operator analysis
 After profiling with ``--experimental --trace-ml-api triton`` (see
 :ref:`triton-trace`), use ``--list-operators triton`` and
 ``--operator 'triton:PATTERN'``, such as ``--operator 'triton:*rmsnorm_kernel*'``.
-They show only Triton kernels.
+They show only Triton kernels. Each node that recorded operands prints them
+after the operator name. A node whose calls recorded different operands prints
+an ``args variants`` block below it instead, with the number of calls for each:
+
+.. code-block:: text
+
+   triton.JITFunction.scale_kernel torch_triton_net.py:33 args=(x_ptr=float32[64x64], out_ptr=float32[64x64], n=4096,
+   BLOCK_SIZE=1024) (calls: 3, dispatches: 3, total: 5.28 us, dispatch_mean: 1.76 us, dispatch_min: 1.60 us,
+   dispatch_max: 1.96 us)
+   └─ triton.CompiledKernel.scale_kernel torch_triton_net.py:33 args=(x_ptr=float32[64x64], out_ptr=float32[64x64],
+      n=4096, BLOCK_SIZE=1024) (calls: 3)
+      └─ scale_kernel (id 3) (dispatches: 3, total: 5.28 us)
 
 
 .. _cli-debug-options:

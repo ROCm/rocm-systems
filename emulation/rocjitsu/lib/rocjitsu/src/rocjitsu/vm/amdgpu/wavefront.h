@@ -15,6 +15,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "rocjitsu/vm/amdgpu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/register_allocation.h"
 #include "rocjitsu/vm/amdgpu/wait_counters.h"
 #include "rocjitsu/vm/plugins/wavefront_state.h"
 #include "rocjitsu/vm/thread_context.h"
@@ -89,20 +90,6 @@ enum class InstructionExecutionError : uint8_t {
   GwsFailure,
 };
 
-/// @brief Allocation slice within a register file.
-struct RegAllocation {
-  uint32_t base = 0;  ///< First register index in the physical file.
-  uint32_t count = 0; ///< Number of registers allocated.
-
-  [[nodiscard]] constexpr bool contains(uint32_t physical_base, uint32_t physical_count = 1) const {
-    if (physical_count == 0 || physical_base < base) {
-      return false;
-    }
-    const uint32_t offset = physical_base - base;
-    return offset < count && physical_count <= count - offset;
-  }
-};
-
 /// @brief AMDGPU wavefront execution state.
 ///
 /// @details The wavefront does not own its register storage, the parent
@@ -171,6 +158,21 @@ public:
   /// @brief Return the number of allocated vector registers.
   /// @returns Per-dispatch VGPR allocation count.
   uint32_t num_vgprs() const { return num_vgprs_; }
+
+  // GFX10 wave64 shared VGPRs follow the private allocation. Lane i and
+  // lane i+32 name the same word in this register range.
+  void set_shared_vgpr_count(uint32_t count) {
+    assert(count <= num_vgprs_ && (!count || wf_size_ == 64));
+    shared_vgprs_ = {vgpr_alloc_.base + num_vgprs_ - count, count};
+  }
+  const RegAllocation &shared_vgprs() const { return shared_vgprs_; }
+  RegAllocation logical_shared_vgprs() const {
+    return {num_vgprs_ - shared_vgprs_.count, shared_vgprs_.count};
+  }
+  bool overlaps_shared_vgprs(uint32_t base, uint32_t count) const {
+    return shared_vgprs_.count && count && base < shared_vgprs_.base + shared_vgprs_.count &&
+           uint64_t{base} + count > shared_vgprs_.base;
+  }
   uint32_t accum_vgpr_base() const { return accum_vgpr_base_; }
   void set_accum_vgpr_base(uint32_t base) { accum_vgpr_base_ = base; }
 
@@ -762,7 +764,7 @@ public:
   MemoryWaitScoreboard &ensure_memory_wait_scoreboard() {
     assert(memory_wait_checks_enabled_ && "memory wait checking is disabled");
     if (!memory_wait_scoreboard_) {
-      memory_wait_scoreboard_ = std::make_unique<MemoryWaitScoreboard>(memory_wait_shadow_);
+      memory_wait_scoreboard_ = std::make_unique<MemoryWaitScoreboard>(memory_wait_shadow_, this);
     }
     return *memory_wait_scoreboard_;
   }
@@ -1389,6 +1391,7 @@ public:
     accum_vgpr_base_ = 0;
     sgpr_alloc_ = {};
     vgpr_alloc_ = {};
+    shared_vgprs_ = {};
     wf_size_ = default_wf_size_;
     exec_ = lane_mask();
     vgpr_write_mask_ = lane_mask();
@@ -1527,6 +1530,7 @@ protected:
   uint32_t max_vgprs_ = 0;       ///< ISA maximum VGPRs per wavefront.
 
   RegAllocation sgpr_alloc_; ///< Slice in CU's SGPR file.
+  RegAllocation shared_vgprs_;
   RegAllocation vgpr_alloc_; ///< Slice in CU's VGPR file.
 
 private:

@@ -2109,9 +2109,9 @@ class CodeGenerator:
         if enc_upper != 'ENC_VOPC':
             return True
 
-        # RDNA DPP16 uses shared VOP1/VOPC machine-inst layouts. RDNA1/2 have
-        # VOP1/VOP2 DPP16 encodings but their VOPC XML explicitly forbids DPP,
-        # so VOPC needs an encoding-level availability check.
+        # RDNA1 and RDNA2 use the VOP1 DPP16 layout for a subset of VOPC.
+        if getattr(self.isa_spec, 'arch_name', None) in ('rdna1', 'rdna2'):
+            return True
         has_rdna_dpp16 = any(
             ie.enc_name.startswith('VOP1_VOP_DPP16')
             for ie in self.isa_spec.inst_encodings
@@ -2160,6 +2160,12 @@ class CodeGenerator:
         return False
 
     def _instruction_supports_dpp(self, inst: Instruction, enc_name: str) -> bool:
+        if enc_name.upper() == 'ENC_VOPC' and getattr(
+            self.isa_spec, 'arch_name', None
+        ) in ('rdna1', 'rdna2'):
+            # RADV emits these DPP16 compares. Both match split MOV DPP + CMP
+            # on RDNA1 and RDNA2 hardware in wave32 and wave64 despite the XML omission.
+            return inst.name in ('V_CMP_NE_I16', 'V_CMP_NE_I32')
         return (
             self._supports_dpp_for_encoding(enc_name)
             and self._dpp_opcode_rule(inst, enc_name) is not DppOpcodeRule.FORBID
@@ -5159,11 +5165,20 @@ class CodeGenerator:
                 or _dpp8_struct
                 or _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC')
             ):
+                _dpp_has_fi = self._machine_inst_struct_has_field(_dpp_struct, 'fi')
+                _dpp_fi_default = (
+                    0
+                    if not _dpp_has_fi
+                    and self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
+                    else 1
+                )
                 class_members.append(cgen.Statement('uint32_t dpp_ctrl_ = 0'))
                 class_members.append(cgen.Statement('uint32_t dpp_row_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bank_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bound_ctrl_ = 0'))
-                class_members.append(cgen.Statement('uint32_t dpp_fi_ = 1'))
+                class_members.append(
+                    cgen.Statement(f'uint32_t dpp_fi_ = {_dpp_fi_default}')
+                )
                 if _dpp8_struct:
                     class_members.append(cgen.Statement('uint32_t dpp8_lane_sel_ = 0'))
             if _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC'):
@@ -5867,12 +5882,8 @@ class CodeGenerator:
                   !isLegalMfmaScaleF8f6f4Selector(scale_src1))
                 return false;
               auto suffix = *reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode + 2);
-              if (!isLegalMfmaF8f6f4Format(suffix.cbsz) ||
-                  !isLegalMfmaF8f6f4Format(suffix.blgp))
-                return false;
-              auto neg = (opcode[1] >> 29) & 0x7u;
-              auto neg_hi = (opcode[0] >> 8) & 0x7u;
-              return (neg & 0x3u) == 0 && (neg_hi & 0x3u) == 0;
+              return isLegalMfmaF8f6f4Format(suffix.cbsz) &&
+                     isLegalMfmaF8f6f4Format(suffix.blgp);
             }}
 
             }} // namespace
@@ -5991,8 +6002,6 @@ class CodeGenerator:
                           ((raw_words_[0] >> 11) & 1u) | (((raw_words_[1] >> 27) & 1u) << 1);
                       uint32_t scale_b_byte =
                           ((raw_words_[0] >> 12) & 1u) | (((raw_words_[1] >> 28) & 1u) << 1);
-                      uint32_t c_modifier = amdgpu::wmma_c_modifier(
-                          (raw_words_[1] >> 29) & 7u, (raw_words_[0] >> 8) & 7u);
                       if (inst_.cbsz > 4 || inst_.blgp > 4) {{
                         wf.report_instruction_execution_error(
                             amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -6004,8 +6013,7 @@ class CodeGenerator:
                         scales_a[lane] = amdgpu::read_mfma_scale_e8m0(wf, vb, scale_a, lane, scale_a_byte);
                         scales_b[lane] = amdgpu::read_mfma_scale_e8m0(wf, vb, scale_b, lane, scale_b_byte);
                       }}
-                      uint64_t controls = inst_.cbsz | (uint64_t(inst_.blgp) << 3) |
-                                          (uint64_t(c_modifier) << 10);
+                      uint64_t controls = inst_.cbsz | (uint64_t(inst_.blgp) << 3);
                       auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c) {{
@@ -6820,7 +6828,10 @@ class CodeGenerator:
     def _vop3_uses_half_selectors(self, inst: Instruction) -> bool:
         if inst.name in _PRESERVING_VOP3_OPSEL:
             return True
-        if getattr(self.isa_spec, 'arch_name', None) == 'rdna2' and inst.name not in (
+        if getattr(self.isa_spec, 'arch_name', None) in (
+            'rdna1',
+            'rdna2',
+        ) and inst.name not in (
             'V_MAD_I16',
             'V_MAD_U16',
         ):
@@ -14059,7 +14070,7 @@ class CodeGenerator:
                                             f'[[unlikely]] return emit_error.emit() << "{inst.name} does not support '
                                             f'{unsupported_dpp_label}";'
                                         )
-                                elif (
+                                if (
                                     _dpp_struct
                                     and _supports_dpp_encoding
                                     and _dpp_opcode_rule
@@ -14075,9 +14086,23 @@ class CodeGenerator:
                                         profile.dpp_supports_row_xmask
                                     ).lower()
                                     _factory_src0 = f'reinterpret_cast<const {factory_op_encoding}*>(inst)->src0'
+                                    # GFX10 VOPC qualification covers unmodified full-mask quad
+                                    # permutations with FI and BOUND_CTRL set.
+                                    gfx10_quad_check = ''
+                                    if self.isa_spec.arch_name in (
+                                        'rdna1',
+                                        'rdna2',
+                                    ) and (_dpp_enc_name.upper() == 'ENC_VOPC'):
+                                        gfx10_quad_check = (
+                                            ' if (dp->dpp_ctrl > 0xff || !dp->fi || !dp->bound_ctrl ||'
+                                            ' dp->row_mask != 0xf || dp->bank_mask != 0xf ||'
+                                            ' dp->src0_neg || dp->src0_abs || dp->src1_neg || dp->src1_abs)'
+                                            f'   [[unlikely]] return emit_error.emit() << "{inst.mnemonic}: unsupported GFX10 DPP compare control";'
+                                        )
                                     factory_validation_parts.append(
                                         f'if ({_factory_src0} == amdgpu::SRC_DPP) {{'
                                         f' auto *dp = reinterpret_cast<const {_dpp_struct}*>(inst);'
+                                        f'{gfx10_quad_check}'
                                         f' if (!amdgpu::dpp::dpp_ctrl_is_valid(dp->dpp_ctrl, '
                                         f'{_allows_wave_controls}, {_allows_row_bcast}, {_allows_row_xmask}))'
                                         f'   [[unlikely]] return emit_error.emit() << "{inst.mnemonic}: reserved DPP control";'
@@ -15193,6 +15218,26 @@ class CodeGenerator:
                                 'vdst' if _is_compare and not _is_vopc else None
                             )
                             _dpp_preamble = ''
+                            if (
+                                self.isa_spec.arch_name == 'cdna4'
+                                and _supports_dpp_encoding
+                                and 'amdgpu::dpp::ROW_SHARE_BASE' in body
+                            ):
+                                _dpp_preamble += (
+                                    '  if (inst_.src0 == amdgpu::SRC_DPP && '
+                                    'dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&\n'
+                                    '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {\n'
+                                    '    const uint64_t semantics = '
+                                    'wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;\n'
+                                    '    if (semantics == '
+                                    'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||\n'
+                                    '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {\n'
+                                    '      wf.report_instruction_execution_error(\n'
+                                    '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                                    '      return;\n'
+                                    '    }\n'
+                                    '  }\n'
+                                )
                             stage_src0 = _src0_name and (
                                 not dpp_routes_src1
                                 or _has_sdwa_encoding
@@ -20279,17 +20324,8 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                       uint32_t reg = wf.vgpr_alloc().base + voff;
                       if (!raw_compute_unit(wf.cu()).owns_vgpr_range(wf, reg, 1))
                         return;
-                      uint64_t full_mask = util::mask<uint64_t>(static_cast<int>(count));
-                      uint8_t *dst = raw_compute_unit(wf.cu()).raw_vgpr_data(reg);
-                      if ((mask & full_mask) == full_mask) {
-                        std::memcpy(dst + lane_base * sizeof(uint32_t), vals,
-                                    count * sizeof(uint32_t));
-                        return;
-                      }
-                      for (uint32_t i = 0; i < count; ++i)
-                        if (mask & (1ULL << i))
-                          std::memcpy(dst + (lane_base + i) * sizeof(uint32_t), &vals[i],
-                                      sizeof(uint32_t));
+                      raw_compute_unit(wf.cu()).writable_vgpr_storage(wf, reg)
+                          .store_chunk(lane_base, count, vals, mask);
                     }
 
                     ''')
@@ -20353,17 +20389,8 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   uint32_t reg = wf.vgpr_alloc().base + voff;
                   if (!raw_compute_unit(wf.cu()).owns_vgpr_range(wf, reg, 1))
                     return;
-                  uint64_t full_mask = util::mask<uint64_t>(static_cast<int>(count));
-                  uint8_t *dst = raw_compute_unit(wf.cu()).raw_vgpr_data(reg);
-                  if ((mask & full_mask) == full_mask) {
-                    std::memcpy(dst + lane_base * sizeof(uint32_t), vals,
-                                count * sizeof(uint32_t));
-                    return;
-                  }
-                  for (uint32_t i = 0; i < count; ++i)
-                    if (mask & (1ULL << i))
-                      std::memcpy(dst + (lane_base + i) * sizeof(uint32_t), &vals[i],
-                                  sizeof(uint32_t));
+                  raw_compute_unit(wf.cu()).writable_vgpr_storage(wf, reg)
+                      .store_chunk(lane_base, count, vals, mask);
                 }
 
                 ''')
@@ -20537,9 +20564,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                             : vgpr_msb_role();
                     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, role);
                     auto &cu = raw_compute_unit(wf.cu());
-                    return {reinterpret_cast<uint32_t *>(
-                                cu.raw_vgpr_data(wf.vgpr_alloc().base + voff)),
-                            cu.vgpr_storage_lane_count()};
+                    return cu.writable_vgpr_storage(wf, wf.vgpr_alloc().base + voff);
                   }
                   return {};
                 }
@@ -20568,10 +20593,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, role);
                     uint32_t reg = wf.vgpr_alloc().base + voff;
                     auto &cu = raw_compute_unit(wf.cu());
-                    return {{reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(reg)),
-                             cu.vgpr_storage_lane_count()},
-                            {reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(reg + 1)),
-                             cu.vgpr_storage_lane_count()}};
+                    return {cu.writable_vgpr_storage(wf, reg), cu.writable_vgpr_storage(wf, reg + 1)};
                   }
                   return {};
                 }

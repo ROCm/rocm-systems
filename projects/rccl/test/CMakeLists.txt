@@ -53,11 +53,10 @@ if(BUILD_TESTS)
             "${PROJECT_SOURCE_DIR}/test/test_makefile_depflags.py"
   )
 
-  # The kernel-count leak guards and the __hip_atomic_* poison probe
-  # (src/include/test_poison_hip_atomics.py) are intentionally NOT registered as
-  # ctest cases here: nothing in RCCL CI runs `ctest`, so an add_test() would
-  # never gate. They run in CI via the CPU-only host-test pipeline instead --
-  # see test/host/run_host_tests.sh (the `guards` phase, folded into `run`).
+  # The other CPU-only guards are intentionally NOT registered as ctest cases
+  # here: nothing in RCCL CI runs `ctest`, so an add_test() would never gate.
+  # They run in CI via the CPU-only host-test pipeline instead -- see the
+  # `guards` phase of test/host/run_host_tests.sh (folded into `run`).
 
   # CPU-only net_telemetry unit test: net_telemetry.cc depends only on libc and
   # pthread, so this compiles it directly with its own harness (no GPU, no gtest,
@@ -298,10 +297,14 @@ if(BUILD_TESTS)
     GatherTests.cpp
     GraphCaptureStreamOrderingTests.cpp
     GroupCallTests.cpp
+    LaunchCompletionEventTests.cpp
     NonBlockingTests.cpp
     RasClientHelpersTests.cpp
     RasDiagnosticsTests.cpp
     RasJsonTests.cpp
+    RasProgressCountersTests.cpp
+    RasProgressCountersSlotTests.cpp
+    RasProgressCountersInFlightTests.cpp
     ReduceScatterTests.cpp
     ReduceTests.cpp
     RegisterTests.cpp
@@ -329,11 +332,13 @@ if(BUILD_TESTS)
     ProfilerApiEventRankTests.cpp
     TunerPluginConstantsTests.cpp
     CpuAffinityTests.cpp
+    TransportEncryptionTests.cpp
     ProxyProtocolTests.cpp
     TopoCpuArchTests.cpp
     TeardownStressTests.cpp
     _RecorderTests.cpp
     IbvSymbolsEnvTests.cpp
+    DiagnosticsNetBwTests.cpp
     common/main.cpp
     common/CallCollectiveForked.cpp
     common/CollectiveArgs.cpp
@@ -719,16 +724,18 @@ if(BUILD_TESTS)
       net_ib_header_symlinks rma_header_symlinks)
   endif()
 
-  # GIN Anvil-SDMA put-segmentation and AllReduce size-policy host unit tests (no
-  # GPU). Pure host C++: the segment-math header
-  # (nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h) and
-  # algorithms/gin/gin_all_reduce_policy.h are compiled with GIN_SDMA_HOST_ONLY
-  # so they need neither a built librccl nor device codegen. Runs under
-  # `ctest -L unit`.
+  # GIN Anvil-SDMA put-segmentation, AllReduce size-policy and remote-queue
+  # placement host unit tests (no GPU). Pure host C++: the segment-math header
+  # (nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h),
+  # algorithms/gin/gin_all_reduce_policy.h and gin/gin_anvil_queue_plan.h are
+  # compiled with GIN_SDMA_HOST_ONLY so they need neither a built librccl nor
+  # device codegen. Runs under `ctest -L unit`.
   add_executable(rccl-UnitTestsGinSdmaPolicy
     gin/gin_sdma_policy_test.cpp
-    gin/gin_all_reduce_policy_test.cpp)
-  set_source_files_properties(gin/gin_sdma_policy_test.cpp gin/gin_all_reduce_policy_test.cpp PROPERTIES LANGUAGE CXX)
+    gin/gin_all_reduce_policy_test.cpp
+    gin/gin_anvil_queue_plan_test.cpp)
+  set_source_files_properties(gin/gin_sdma_policy_test.cpp gin/gin_all_reduce_policy_test.cpp
+    gin/gin_anvil_queue_plan_test.cpp PROPERTIES LANGUAGE CXX)
   target_include_directories(rccl-UnitTestsGinSdmaPolicy PRIVATE
     ${PROJECT_SOURCE_DIR}/src/include
     ${PROJECT_SOURCE_DIR}/src)

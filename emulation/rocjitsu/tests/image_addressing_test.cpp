@@ -626,8 +626,27 @@ TEST_P(AllImageAddressingTest, BaseAlignmentDependsOnTheStorageBlock) {
   addressing = amdgpu::ImageAddressing::prepare(config, layout);
   ASSERT_TRUE(addressing);
   EXPECT_TRUE(addressing->has_supported_base(kBase));
-  EXPECT_EQ(addressing->has_supported_base(kBase + 256), arch() == rocjitsu::IsaFamily::Rdna4);
+  const bool base_has_pipe_xor =
+      arch() == IsaFamily::Rdna1 || arch() == IsaFamily::Rdna2 || arch() == IsaFamily::Rdna4;
+  EXPECT_EQ(addressing->has_supported_base(kBase + 256), base_has_pipe_xor);
   EXPECT_FALSE(addressing->has_supported_base(kBase + 1));
+}
+
+TEST(ImageAddressingTest, Gfx10BankXorChangesOnlyTheTexelOffsetWithinEachBlock) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    const auto config = amdgpu::default_image_address_config(arch);
+    const amdgpu::ImageLayout layout{
+        .width = 512, .height = 512, .element_bytes = 4, .swizzle_mode = 27};
+    const auto image = amdgpu::ImageAddressing::prepare(config, layout);
+    ASSERT_TRUE(image);
+    // These RDNA1 and RDNA2 layouts use four pipe bits and two column bits above bit 7.
+    EXPECT_FALSE(image->has_supported_base(kBase | 0x1000));
+    ASSERT_TRUE(image->has_supported_base(kBase | 0x8000));
+    for (uint32_t y : {0u, 64u, 128u, 255u}) {
+      const auto offset = image->byte_offset(0, y, 0);
+      EXPECT_EQ(image->byte_address(kBase | 0x8000, 0, y, 0), kBase + (offset ^ 0x8000));
+    }
+  }
 }
 
 TEST(ImageAddressingTest, Gfx12TiledBaseBitsXorWithTheTexelOffset) {
