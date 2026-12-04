@@ -1172,7 +1172,7 @@ static ncclResult_t odl_listen(int dev, void *opaqueHandle, void **listenComm)
 	struct odl_listen *l;
 	struct odl_handle *wire = opaqueHandle;
 	bool forced = false;
-	int selected_dev = -1, nlisten, i;
+	int selected_dev = -1, ncand, i;
 
 	if (sizeof(*wire) > NCCL_NET_HANDLE_MAXSIZE)
 		return ncclInternalError;
@@ -1182,16 +1182,13 @@ static ncclResult_t odl_listen(int dev, void *opaqueHandle, void **listenComm)
 	pthread_mutex_init(&l->mu, NULL);
 	l->accepted_port = -1;
 
-	if (g_virtual_single_dev && dev == 0 && !getenv(ODL_FORCE_DEV_ENV)) {
-		nlisten = g_num_devices < ODL_HANDLE_MAX_PORTS ?
-			g_num_devices : ODL_HANDLE_MAX_PORTS;
-		selected_dev = 0;
-		if (nlisten == 0) {
-			fprintf(stderr, "[odl_tb5] listen: no READY OdinLink port\n");
-			pthread_mutex_destroy(&l->mu);
-			free(l);
-			return ncclSystemError;
-		}
+	/* Virtual mode listens on every READY port, up to ODL_HANDLE_MAX_PORTS. A port that cannot be opened (its link went
+	 * down after discovery keeps its table entry) is skipped, and listen fails only when no port works. A forced or
+	 * per-port device listens on that one port. */
+	bool all_ports = g_virtual_single_dev && dev == 0 && !getenv(ODL_FORCE_DEV_ENV);
+
+	if (all_ports) {
+		ncand = g_num_devices;
 	} else {
 		selected_dev = forced_device_from_env(dev, &forced);
 		TRACE("listen dev=%d selected=%d forced=%d",
@@ -1201,42 +1198,49 @@ static ncclResult_t odl_listen(int dev, void *opaqueHandle, void **listenComm)
 			free(l);
 			return ncclInvalidArgument;
 		}
-		nlisten = 1;
+		ncand = 1;
 	}
 
 	memset(wire, 0, NCCL_NET_HANDLE_MAXSIZE);
 	wire->magic = ODL_HANDLE_MAGIC;
 	wire->version = ODL_HANDLE_VERSION;
-	wire->nports = (uint32_t)nlisten;
 	wire->guid = g_virtual_single_dev ? virtual_guid() : g_ports[selected_dev].guid;
 
-	for (i = 0; i < nlisten; i++) {
+	for (i = 0; i < ncand && l->nports < ODL_HANDLE_MAX_PORTS; i++) {
 		odl_tb5_t handle;
 		uint8_t stream_id = 0;
-		int port_dev = (nlisten == 1) ? selected_dev : i;
+		int port_dev = all_ports ? i : selected_dev;
+		int n = l->nports;
 
-		if (device_acquire(port_dev, &handle) < 0)
-			goto fail;
+		if (device_acquire(port_dev, &handle) < 0) {
+			TRACE("listen: skip port=%d: device_acquire failed", port_dev);
+			continue;
+		}
 		if (odl_tb5_stream_open(handle, 0, &stream_id) < 0) {
-			TRACE("listen: stream_open failed dev=%d errno=%d",
+			TRACE("listen: skip port=%d: stream_open failed errno=%d",
 			      port_dev, errno);
 			device_release(port_dev);
-			goto fail;
+			continue;
 		}
-		l->ports[i].dev_id = port_dev;
-		l->ports[i].handle = handle;
-		l->ports[i].stream_id = stream_id;
-		l->ports[i].stream_owned = true;
+		l->ports[n].dev_id = port_dev;
+		l->ports[n].handle = handle;
+		l->ports[n].stream_id = stream_id;
+		l->ports[n].stream_owned = true;
 		l->nports++;
 
-		wire->ports[i].peer_tag = uuid_tag(g_ports[port_dev].peer_uuid);
-		memcpy(wire->ports[i].listener_uuid,
+		wire->ports[n].peer_tag = uuid_tag(g_ports[port_dev].peer_uuid);
+		memcpy(wire->ports[n].listener_uuid,
 		       g_ports[port_dev].local_uuid,
-		       sizeof(wire->ports[i].listener_uuid));
-		wire->ports[i].stream_id = stream_id;
+		       sizeof(wire->ports[n].listener_uuid));
+		wire->ports[n].stream_id = stream_id;
 		TRACE("listen ok logical=%d port=%d kernel=%d stream_id=%u",
 		      dev, port_dev, g_ports[port_dev].dev_index, stream_id);
 	}
+	if (l->nports == 0) {
+		fprintf(stderr, "[odl_tb5] listen: no usable OdinLink port\n");
+		goto fail;
+	}
+	wire->nports = (uint32_t)l->nports;
 
 	 *listenComm = l;
 	return ncclSuccess;
