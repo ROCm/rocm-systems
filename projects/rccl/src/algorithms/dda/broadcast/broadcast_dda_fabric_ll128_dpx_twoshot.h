@@ -279,8 +279,7 @@ __device__ __forceinline__ void ddaDpxV2NonRootGatherSU(
     int8_t* __restrict__ recvbuff,
     size_t totalBytes,
     int selfRank, int selfParity, int selfCol,
-    int nRanks, int root,
-    int warpsPerPeer, int peersPerBlock,
+    int nRanks, int root, int suWarps,
     size_t chunkSlices,
     uint64_t gatherOff, size_t slotWireWords,
     int lane, int warp, bool flagLane, uint64_t flag,
@@ -289,9 +288,17 @@ __device__ __forceinline__ void ddaDpxV2NonRootGatherSU(
   const int crossParity = selfParity ^ 1;
   const int nCrossPeers = v2ParityPeerCount(nRanks, root, crossParity);
 
-  const int peerIdx    = warp / warpsPerPeer;
-  const int warpInPeer = warp % warpsPerPeer;
-  const int globalPeerIdx = (int)blockIdx.x * peersPerBlock + peerIdx;
+  // Compute gather-specific warp distribution based on cross-parity peer count
+  int gatherWpp = suWarps / nCrossPeers;
+  if (gatherWpp < 1) gatherWpp = 1;
+  int gatherPpb = suWarps / gatherWpp;
+  if (gatherPpb > nCrossPeers) gatherPpb = nCrossPeers;
+  if (gatherPpb < 1) gatherPpb = 1;
+  gatherWpp = suWarps / gatherPpb;
+
+  const int peerIdx    = warp / gatherWpp;
+  const int warpInPeer = warp % gatherWpp;
+  const int globalPeerIdx = (int)blockIdx.x * gatherPpb + peerIdx;
   if (globalPeerIdx >= nCrossPeers) return;
 
   const int r = v2ParityPeerRank(globalPeerIdx, crossParity, root, nRanks);
@@ -300,8 +307,8 @@ __device__ __forceinline__ void ddaDpxV2NonRootGatherSU(
   const uint64_t* myGather = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) +
                               gatherOff + (uint64_t)r * slotWireWords;
 
-  const size_t gwarp   = (size_t)blockIdx.y * (size_t)warpsPerPeer + (size_t)warpInPeer;
-  const size_t wstride = (size_t)gridDim.y * (size_t)warpsPerPeer;
+  const size_t gwarp   = (size_t)blockIdx.y * (size_t)gatherWpp + (size_t)warpInPeer;
+  const size_t wstride = (size_t)gridDim.y * (size_t)gatherWpp;
 
   for (size_t s = gwarp; s < chunkSlices; s += wstride) {
     const size_t wireOff = s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
@@ -503,8 +510,7 @@ __global__ void ddaBroadcastFabricLL128DpxTwoShot(
     if (isSU) {
       ddaDpxV2NonRootGatherSU(peerScratch, recvbuff, totalBytes,
                               selfRank, selfParity, selfCol,
-                              nRanks, root,
-                              warpsPerPeer, peersPerBlock, chunkSlices,
+                              nRanks, root, suWarpsPerBlock, chunkSlices,
                               gatherOff, slotWireWords,
                               lane, warp, flagLane, flag, params);
     } else {
