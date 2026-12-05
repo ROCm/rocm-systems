@@ -843,8 +843,9 @@ TEST(ConSanInputTrace, RejectsVgprOnlyMfmaAndSmfmacWithoutProvenSpacing) {
             decoded.value()->src_operand(index)->to_register_ref();
         if (reg) {
           ASSERT_NE(reg->cls, RegClass::ACC_VGPR);
-          if (reg->cls == RegClass::VGPR)
+          if (reg->cls == RegClass::VGPR) {
             ASSERT_LE(reg->index + reg->width, control.value().original_vgprs);
+          }
         }
       }
       for (int index = 0; index < decoded.value()->num_dst_operands(); ++index) {
