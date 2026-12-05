@@ -50,6 +50,12 @@ def _generate_attribute_docs(data):
     return "\n\t- ".join(properties)
 
 
+def _output_config_attributes():
+    if bindings.supported():
+        return bindings.output_config.__dict__
+    return vars(bindings.output_config())
+
+
 class _DeprecatedOutputPath(argparse.Action):
     """Handles the deprecated --output-path: warn, then store like --output-directory."""
 
@@ -64,7 +70,7 @@ class _DeprecatedOutputPath(argparse.Action):
 class output_config(bindings.output_config):
     __doc__ = f"""Output configuration
 
-    Read/Write properties:\n\t- {_generate_attribute_docs(bindings.output_config.__dict__)}
+    Read/Write properties:\n\t- {_generate_attribute_docs(_output_config_attributes())}
 
     Example:
         # folder for output data

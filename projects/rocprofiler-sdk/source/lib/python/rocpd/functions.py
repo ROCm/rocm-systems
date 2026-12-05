@@ -25,7 +25,7 @@
 
 
 import math
-from .importer import RocpdImportData
+import sqlite3
 
 __all__ = [
     "StdDevSamp",
@@ -108,7 +108,10 @@ class StdDevSamp:
         return math.sqrt(variance)
 
 
-def create(connection: RocpdImportData, functions=list(supported_functions())):
+def create(connection: sqlite3.Connection, functions=None):
+
+    if functions is None:
+        functions = list(supported_functions())
 
     unsupported = [itr for itr in functions if itr not in supported_functions()]
 

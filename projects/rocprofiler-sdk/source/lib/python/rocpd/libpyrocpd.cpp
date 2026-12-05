@@ -333,6 +333,8 @@ PYBIND11_MODULE(libpyrocpd, pyrocpd)
     py::class_<rocpd::types::node>(pyrocpd, "Node")
         .def(py::init<>())
         .def_readonly("id", &rocpd::types::node::id)
+        .def_readonly(
+            "nid", &rocpd::types::node::id)  // deprecated alias of id, remove in next major version
         .def_readonly("guid", &rocpd::types::node::guid)
         .def_readonly("hash", &rocpd::types::node::hash)
         .def_readonly("machine_id", &rocpd::types::node::machine_id)
@@ -373,6 +375,12 @@ PYBIND11_MODULE(libpyrocpd, pyrocpd)
         .def_readonly("start", &rocpd::types::thread::start)
         .def_readonly("end", &rocpd::types::thread::end)
         .def_readonly("name", &rocpd::types::thread::name);
+
+    for(auto [_old, _new] : {std::pair{"agent", "Agent"},
+                             {"node", "Node"},
+                             {"process", "Process"},
+                             {"thread", "Thread"}})
+        pyrocpd.attr(_old) = pyrocpd.attr(_new);
 
     py::class_<tool::output_config>(pyrocpd, "output_config", "Output configuration")
         .def(py::init<>())
