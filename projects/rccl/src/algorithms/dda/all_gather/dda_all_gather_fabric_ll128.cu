@@ -53,24 +53,25 @@ unsigned ddaLL128AGThreads(unsigned blockSize) {
   return blockSize;
 }
 
-// One warp per slice, capped by the block budget.
-unsigned ddaLL128AGBlocks(size_t slices, size_t warps, size_t totalBlockCap) {
-  size_t blocks = (slices + warps - 1) / warps;
+// A block per poll item, a slice from one peer, capped by the block budget, so a small message still spreads over
+// that many CUs.
+unsigned ddaLL128AGBlocks(size_t items, size_t totalBlockCap) {
+  size_t blocks = items;
   if (blocks > totalBlockCap) {
     blocks = totalBlockCap;
   }
   return blocks < 1 ? 1u : (unsigned)blocks;
 }
 
-// Single source of the launch geometry: a 1D grid over slices. The kernel handles the peer fanout.
+// Single source of the launch geometry: a 1D grid over the kernel's poll items, which outnumber its send items.
 static inline std::pair<dim3, dim3> ddaAllGatherFabricLL128Geom(ncclComm* comm, size_t perRankBytes) {
   const size_t totalBytes = perRankBytes * (size_t)comm->nRanks;
   const int tuned = rcclDdaFabricAgLL128Threads(comm, totalBytes);
   const unsigned threads = ddaLL128AGThreads(tuned > 0 ? (unsigned)tuned : kDdaLL128AGDefaultThreads);
-  const size_t warps = threads / (unsigned)kDdaLL128Warp;
   int nBlocksMax = rcclDdaFabricAgLL128Blocks(comm, totalBytes);
   if (nBlocksMax < 1) nBlocksMax = 1;
-  unsigned blocks = ddaLL128AGBlocks(ddaLL128Slices(perRankBytes), warps, (size_t)nBlocksMax);
+  const size_t nPeers = comm->nRanks > 1 ? (size_t)(comm->nRanks - 1) : 1;
+  unsigned blocks = ddaLL128AGBlocks(ddaLL128Slices(perRankBytes) * nPeers, (size_t)nBlocksMax);
   // flatBlockId (blockIdx.x) must stay within the device epoch array.
   if ((int)blocks > comm->ddaLLEpochLen) {
     blocks = (unsigned)comm->ddaLLEpochLen;
@@ -102,7 +103,7 @@ static ncclResult_t ncclAllGatherDdaFabricLL128Typed(
 
   INFO(NCCL_COLL,
        "DDA fabric AllGather LL128: nRanks=%d perRankBytes=%zu slices=%zu grid=%u block=%u "
-       "(warp-per-slice, fanout=%d, batches=%d, slotWords=%zu)",
+       "(send batches, poll per peer, fanout=%d, batches=%d, slotWords=%zu)",
        nRanks, perRankBytes, slices, grid.x, block.x, fanout, nBatches, ddaLL128AgSlotWords(bankSize, nRanks));
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};

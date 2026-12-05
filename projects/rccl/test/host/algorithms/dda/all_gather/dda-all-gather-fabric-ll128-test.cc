@@ -5,7 +5,8 @@
  ************************************************************************/
 
 // Host-only microtests for src/algorithms/dda/all_gather/dda_all_gather_fabric_ll128.cu: eligibility against the
-// LL128 threshold and slot, the block size and grid budget from the arch table, the 1D slice grid, and the launch.
+// LL128 threshold and slot, the block size and grid budget from the arch table, the 1D grid of poll items, and the
+// launch.
 
 #include <gtest/gtest.h>
 
@@ -195,7 +196,7 @@ TEST_F(DdaAllGatherFabricLL128Microtest, Launch_FourAndEightRanksUnrolledOthersR
     comm().nRanks = nRanks;
     const DdaLaunch& launch = RunOne(4);
     EXPECT_EQ(launch.kernel, kernel) << "nRanks " << nRanks;
-    EXPECT_EQ(launch.grid.x, 1u) << "nRanks " << nRanks;
+    EXPECT_EQ(launch.grid.x, static_cast<unsigned>(nRanks - 1)) << "nRanks " << nRanks;
     EXPECT_EQ(launch.Arg<int>(5), nRanks);
   }
 }
@@ -225,11 +226,11 @@ TEST_F(DdaAllGatherFabricLL128Microtest, Launch_PassesBuffersBytesEpochSlicesAnd
   EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(10).flag, comm().abortFlagDev);
 }
 
-// A warp per slice: 512 threads give 16 warps, so the grid grows past one block at 17 slices.
-TEST_F(DdaAllGatherFabricLL128Microtest, Launch_BlocksFollowSlicesCappedByMaxBlocks) {
+// A block per poll item, a slice from one of the 3 peers, capped at the 256-block budget.
+TEST_F(DdaAllGatherFabricLL128Microtest, Launch_BlocksFollowPollItemsCappedByMaxBlocks) {
   const std::pair<size_t, unsigned> cases[] = {
-      {4, 1}, {16 * kSliceData / 4, 1}, {17 * kSliceData / 4, 2}, {100 * 16 * kSliceData / 4, 100},
-      {300 * 16 * kSliceData / 4, 256}};
+      {4, 3}, {16 * kSliceData / 4, 48}, {17 * kSliceData / 4, 51}, {85 * kSliceData / 4, 255},
+      {86 * kSliceData / 4, 256}};
   for (const auto& [count, blocks] : cases) {
     const DdaLaunch& launch = RunOne(count);
     EXPECT_EQ(launch.grid.x, blocks) << "count " << count;
@@ -258,10 +259,10 @@ TEST_F(DdaAllGatherFabricLL128Microtest, Launch_ThreadsOverrideMustBeAWarpMultip
     params_["RCCL_DDA_LL128_AG_THREADS"] = env;
     EXPECT_EQ(RunOne(4).block.x, threads) << "DDA_LL128_AG_THREADS " << env;
   }
-  // 256 threads are 8 warps, so 9 slices take a second block.
+  // The grid follows the poll items, whatever the block size.
   params_["RCCL_DDA_LL128_AG_THREADS"] = 256;
-  EXPECT_EQ(RunOne(9 * kSliceData / 4).grid.x, 2u);
-  EXPECT_EQ(RunOne(8 * kSliceData / 4).grid.x, 1u);
+  EXPECT_EQ(RunOne(9 * kSliceData / 4).grid.x, 27u);
+  EXPECT_EQ(RunOne(8 * kSliceData / 4).grid.x, 24u);
 }
 
 // The arch table picks the block size for the gathered total, 512 when it sets none.
@@ -281,7 +282,7 @@ TEST_F(DdaAllGatherFabricLL128Microtest, Launch_ThreadsFromArchTableUnlessOverri
   EXPECT_EQ(RunOne(CountFor(8 * kMiB)).block.x, 512u);
 }
 
-// The arch table's block cap for the gathered total bounds the grid. One warp per block lets it bind.
+// The arch table's block cap for the gathered total bounds the grid.
 TEST_F(DdaAllGatherFabricLL128Microtest, Launch_BlockBudgetFromArchTable) {
   params_["RCCL_DDA_LL128_AG_THREADS"] = 32;
   size_t total = 0;
@@ -297,8 +298,8 @@ TEST_F(DdaAllGatherFabricLL128Microtest, Launch_BlockBudgetFromArchTable) {
 }
 
 TEST_F(DdaAllGatherFabricLL128Microtest, Blocks_SizedOnBytesNotElements) {
-  EXPECT_EQ(ncclAllGatherDdaFabricLL128Blocks(mock_.get(), 17 * kSliceData / 2, ncclFloat16), 2u);
-  EXPECT_EQ(ncclAllGatherDdaFabricLL128Blocks(mock_.get(), 17 * kSliceData / 2, ncclFloat32), 3u);
+  EXPECT_EQ(ncclAllGatherDdaFabricLL128Blocks(mock_.get(), 17 * kSliceData / 2, ncclFloat16), 51u);
+  EXPECT_EQ(ncclAllGatherDdaFabricLL128Blocks(mock_.get(), 17 * kSliceData / 2, ncclFloat32), 102u);
 }
 
 TEST_F(DdaAllGatherFabricLL128Microtest, Launch_LaunchErrorIsReported) {
