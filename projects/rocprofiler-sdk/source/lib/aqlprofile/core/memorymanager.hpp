@@ -392,23 +392,23 @@ public:
         outputbuf_size    = size;
     }
 
-    // AQLPROFILE_DEBUG_LEVEL-only buffer for copying out RLC_SPM_SAMPLE_CNT.
-    // This is used during SPM integration-test debugging to compare the hardware
-    // sample-pulse count against the number of received segments. For a successful
-    // run, those two numbers should match.
-    void CreateSampleCountBuf()
+    void CreateControlBuf(size_t size)
     {
         aqlprofile_buffer_desc_flags_t flags{};
         flags.host_access   = true;
         flags.device_access = true;
         flags.memory_hint   = AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT;
-        sample_count_buf_   = AllocMemory(sizeof(uint32_t), flags);
+        control_buf_        = AllocMemory(size, flags);
     }
 
-    void* GetSampleCountBuf() const { return sample_count_buf_.get(); }
+    template <typename Type>
+    Type* GetControlBuf() const
+    {
+        return reinterpret_cast<Type*>(control_buf_.get());
+    }
 
     pm4_builder::TraceConfig config{};
 
 private:
-    std::unique_ptr<void, MemoryDeleter> sample_count_buf_ = nullptr;
+    std::unique_ptr<void, MemoryDeleter> control_buf_ = nullptr;
 };
