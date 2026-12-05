@@ -32,7 +32,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 __all__ = [
     "RcclBitcodeError",
@@ -41,6 +41,7 @@ __all__ = [
     "flydsl_code_object_version",
     "check_abi",
     "slim_bitcode",
+    "b128_store_mode",
     "resolve",
 ]
 
@@ -203,7 +204,7 @@ def check_abi(bc: Path | str, *, strict: bool = True) -> tuple[int, int]:
 # 3. Slimming -- required, not optional
 # --------------------------------------------------------------------------
 
-_SLIM_CACHE: dict[tuple[str, tuple[str, ...]], Path] = {}
+_SLIM_CACHE: dict[tuple[str, tuple[str, ...], str], Path] = {}
 
 
 def slim_bitcode(
@@ -212,6 +213,7 @@ def slim_bitcode(
     *,
     out: Path | str | None = None,
     cache: bool = True,
+    store_mode: str | None = None,
 ) -> Path:
     """Reduce ``bc`` to just ``symbols`` and whatever they actually reach.
 
@@ -245,20 +247,24 @@ def slim_bitcode(
 
     **Dead-stripping is not enough on its own.**  Every GIN data-path entry
     (put, put_value, signal, flush, GIN and hybrid barrier sync) is reachable,
-    and reaches ``postGfd`` (``gin_proxy.h:139`` at 1a455a9), which emits
-    ``llvm.amdgcn.global.store.b128(..., metadata !{!""})`` -- the empty
-    system syncscope.  FlyDSL's LLVM has no EVT for that metadata operand and
-    aborts with the same ``Unknown type!`` (D8).  ``_lower_b128`` rewrites
-    those calls to plain nontemporal 16-byte accesses, which is exactly the
-    code RCCL itself compiles when the builtins are unavailable
-    (``gin_proxy.h:141-145``, ``__builtin_nontemporal_store``).
+    and reaches ``postGfd`` -> ``storeGfdChunk`` (``gin_proxy.h``), which
+    emits ``llvm.amdgcn.global.store.b128(..., metadata !{!""})`` -- the
+    empty (system) syncscope.  FlyDSL's LLVM has no EVT for that metadata
+    operand and aborts with the same ``Unknown type!`` (D8).  ``_lower_b128``
+    rewrites those calls before codegen; see its docstring for which lowering
+    is used and why the default is atomic, not nontemporal.
+
+    ``store_mode`` selects that lowering (default: ``$NCCL4PY_FLYDSL_B128_STORE``,
+    else ``"atomic"``).  It is part of the cache key and the output file name,
+    so slims built with different lowerings never alias each other.
     """
     bc = Path(bc)
     syms = tuple(sorted(set(symbols)))
     if not syms:
         raise RcclBitcodeError("slim_bitcode requires at least one symbol")
 
-    key = (str(bc.resolve()), syms)
+    mode = b128_store_mode(store_mode)
+    key = (str(bc.resolve()), syms, mode)
     if cache and key in _SLIM_CACHE:
         cached = _SLIM_CACHE[key]
         if cached.is_file():
@@ -266,7 +272,7 @@ def slim_bitcode(
 
     if out is None:
         digest = abs(hash(key)) % (2**32)
-        out = Path(tempfile.gettempdir()) / f"rccl_device_slim_{digest:08x}.bc"
+        out = Path(tempfile.gettempdir()) / f"rccl_device_slim_{digest:08x}_{mode}.bc"
     out = Path(out)
 
     llvm_dis = _llvm_tool("llvm-dis")
@@ -287,7 +293,7 @@ def slim_bitcode(
             and not line.startswith("@llvm.compiler.used = ")
         )
         text = text.replace(' "retain"', "")
-        text = _lower_b128(text)
+        text = _lower_b128(text, mode)
         full_ll.write_text(text)
 
         _run([llvm_as, str(full_ll), "-o", str(noused_bc)], "llvm-as")
@@ -325,30 +331,105 @@ _B128_DECL_RE = re.compile(
 )
 
 
-def _lower_b128(text: str) -> str:
-    """Rewrite syncscope-carrying b128 intrinsics into plain nontemporal ops.
+#: Environment override for the b128 store lowering; see ``_lower_b128``.
+B128_STORE_ENV = "NCCL4PY_FLYDSL_B128_STORE"
 
-    Their ``metadata`` operand (an empty syncscope string) has no EVT in the
-    LLVM FlyDSL lowers with, so any reachable call aborts codegen with
-    ``Unknown type!``.  RCCL's own fallback for targets without these builtins
-    is a nontemporal store (``gin_proxy.h:141-145``); this emits the same.
-    Leftover call forms the patterns do not recognise are caught by
-    ``_verify_slim`` rather than reaching the backend.
+#: Accepted lowerings for the syncscope-carrying b128 stores.
+B128_STORE_MODES = ("atomic", "nontemporal")
+
+
+def b128_store_mode(mode: str | None = None) -> str:
+    """Resolve the b128 store lowering: explicit arg, then env, then atomic."""
+    if mode is None:
+        mode = os.environ.get(B128_STORE_ENV) or "atomic"
+    mode = mode.strip().lower()
+    if mode == "nt":
+        mode = "nontemporal"
+    if mode not in B128_STORE_MODES:
+        raise RcclBitcodeError(
+            f"unknown b128 store lowering {mode!r} (from ${B128_STORE_ENV} or "
+            f"store_mode=); expected one of {', '.join(B128_STORE_MODES)}."
+        )
+    return mode
+
+
+def _atomic_store_repl() -> Callable[["re.Match[str]"], str]:
+    n = [0]
+
+    def repl(m: "re.Match[str]") -> str:
+        ptr, val = m.group(1), m.group(2)
+        t = f"%__rccl_b128_{n[0]}"
+        n[0] += 1
+        return (
+            f"{t}_v = bitcast <4 x i32> {val} to <2 x i64>\n"
+            f"  {t}_lo = extractelement <2 x i64> {t}_v, i64 0\n"
+            f"  {t}_hi = extractelement <2 x i64> {t}_v, i64 1\n"
+            f"  {t}_p = getelementptr inbounds i8, ptr addrspace(1) {ptr}, i64 8\n"
+            f"  store atomic i64 {t}_lo, ptr addrspace(1) {ptr} monotonic, align 8\n"
+            f"  store atomic i64 {t}_hi, ptr addrspace(1) {t}_p monotonic, align 8"
+        )
+    return repl
+
+
+def _lower_b128(text: str, mode: str | None = None) -> str:
+    """Rewrite syncscope-carrying b128 intrinsics into ops FlyDSL can lower.
+
+    Their ``metadata`` operand (an empty, i.e. system, syncscope string) has
+    no EVT in the LLVM FlyDSL lowers with, so any reachable call aborts
+    codegen with ``Unknown type!`` (D8).
+
+    **Stores** -- every one in the bitcode is ``storeGfdChunk`` in
+    ``gin_proxy.h``: one 16-byte chunk of a GIN request descriptor (GFD)
+    written into the host-mapped proxy queue.  The CPU proxy thread polls
+    that queue, so the store must become visible *system-wide while the
+    kernel is still running*.
+
+    * ``"atomic"`` (default): two ``store atomic i64 ... monotonic`` (no
+      syncscope = system).  This is exactly RCCL's own non-dwordx4 fallback
+      in ``storeGfdChunk`` (two ``__scoped_atomic_store_n(...,
+      __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM)``).  Each qword carries its
+      own flag bit and ``proxyGinPollGfd`` validates them individually, so
+      the two halves need visibility, not ordering.  On gfx942/gfx950 this
+      is ``global_store_dwordx2 ... sc0 sc1``.
+    * ``"nontemporal"``: one ``store <4 x i32> ... !nontemporal``
+      (``global_store_dwordx4 ... nt``).  This was the original lowering and
+      is **unsafe for GIN**: upstream's comment on that fallback says
+      ``__builtin_nontemporal_store`` "is only a cache hint: the line can
+      stay in L2 until kernel exit, so a same-kernel flush() (or put +
+      wait-for-reply) hangs".  Measured: GIN world/rail/hybrid barriers and
+      same-kernel put + wait-for-signal hang 6/6 with it and pass with
+      ``atomic`` (D10).  Kernels that only post requests and exit pass with
+      either, which is why the hang went unnoticed.  Kept only as an opt-in
+      (``$NCCL4PY_FLYDSL_B128_STORE=nontemporal``) for A/B measurement;
+      there is no call site in the current bitcode where it is required.
+
+    **Loads** (none are reachable in the 2.32.7 bitcode today) are lowered
+    to a nontemporal 16-byte load in both modes, matching the device
+    library's own non-dwordx4 fallback for LL lines.
+
+    Leftover call forms the patterns do not recognise (e.g. a constant
+    vector operand) are caught by ``_verify_slim`` rather than reaching the
+    backend.
     """
+    mode = b128_store_mode(mode)
     if "@llvm.amdgcn.global." not in text or ".b128(" not in text:
         return text
     ids = [int(m) for m in re.findall(r"^!(\d+) = ", text, re.MULTILINE)]
     nt = f"!{max(ids, default=0) + 1}"
-    text, n_st = _B128_STORE_RE.subn(
-        rf"store <4 x i32> \2, ptr addrspace(1) \1, align 16, !nontemporal {nt}",
-        text,
-    )
+    if mode == "atomic":
+        text, n_st = _B128_STORE_RE.subn(_atomic_store_repl(), text)
+    else:
+        text, n_st = _B128_STORE_RE.subn(
+            rf"store <4 x i32> \2, ptr addrspace(1) \1, align 16, !nontemporal {nt}",
+            text,
+        )
     text, n_ld = _B128_LOAD_RE.subn(
         rf"\1 = load <4 x i32>, ptr addrspace(1) \2, align 16, !nontemporal {nt}",
         text,
     )
-    if n_st or n_ld:
+    if (n_st and mode == "nontemporal") or n_ld:
         text = text.rstrip("\n") + f"\n{nt} = !{{i32 1}}\n"
+    if n_st or n_ld:
         if not re.search(r"call [^\n]*@llvm\.amdgcn\.global\.(?:load|store)\.b128\(", text):
             text = _B128_DECL_RE.sub("", text)
     return text
@@ -441,12 +522,14 @@ def _params(define: str) -> list[str]:
 # Convenience
 # --------------------------------------------------------------------------
 
-def resolve(symbols: Sequence[str], *, check: bool = True) -> Path:
+def resolve(
+    symbols: Sequence[str], *, check: bool = True, store_mode: str | None = None
+) -> Path:
     """Find, validate and slim in one call. The normal entry point."""
     bc = find_bitcode()
     if check:
         check_abi(bc)
-    return slim_bitcode(bc, symbols)
+    return slim_bitcode(bc, symbols, store_mode=store_mode)
 
 
 def exported_symbols(bc: Path | str | None = None) -> frozenset[str]:
