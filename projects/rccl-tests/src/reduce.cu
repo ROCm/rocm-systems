@@ -258,6 +258,47 @@ void ReduceGetBw(size_t count, size_t typesize, double sec, double* algBw, doubl
   *busBw = baseBw;
 }
 
+// -D 3 grid without -V, by bytes in each rank's slice, measured on 4x MI455X (gfx1250).
+// Every CTA runs its own entry and exit LSA barrier, so small slices are barrier
+// bound and need few CTAs. Large slices are bound by remote-load latency, and 64
+// CTAs saturate the links. 1-byte types do 16 elements of ALU work per pack, so they
+// step up at half the slice size and use 128 CTAs above 1 MiB. 2 ranks have one
+// remote load per pack in flight instead of three and use 128 CTAs above 64 MiB.
+struct ReduceCtaStep {
+  size_t maxSliceBytes;
+  int ctas;
+};
+static constexpr ReduceCtaStep kReduceCtaSteps[] = {
+  {128u << 10, 8},
+  {512u << 10, 16},
+  {1u << 20, 32},
+};
+static constexpr int kReduceCtasLarge = 64;
+static constexpr int kReduceCtasMax = 128;
+static constexpr size_t kReduceMaxCtasSliceBytes1Byte = 1u << 20;
+static constexpr size_t kReduceMaxCtasSliceBytes2Ranks = 64u << 20;
+// The kernel spreads its CTAs' barrier slots over the pool, so the largest grid
+// still gets four slots per CTA.
+static constexpr int kReduceBarrierSlots = 4 * kReduceCtasMax;
+
+// LSA barriers to reserve: the pool, or the -V grid if it is larger.
+static inline int reducePoolCtas() {
+  return (deviceCtaCount > kReduceBarrierSlots) ? deviceCtaCount : kReduceBarrierSlots;
+}
+
+// Launched grid: -V when given, else the ladder.
+static inline int reduceCtas(size_t count, size_t eltSize, int nRanks) {
+  if (deviceCtaCountSet) return deviceCtaCount;
+  const size_t sliceBytes = (nRanks > 0 ? count / (size_t)nRanks : count) * eltSize;
+  const size_t workBytes = (eltSize == 1) ? 2 * sliceBytes : sliceBytes;
+  for (const ReduceCtaStep& step : kReduceCtaSteps) {
+    if (workBytes <= step.maxSliceBytes) return step.ctas;
+  }
+  if (eltSize == 1 && sliceBytes > kReduceMaxCtasSliceBytes1Byte) return kReduceCtasMax;
+  if (nRanks == 2 && sliceBytes > kReduceMaxCtasSliceBytes2Ranks) return kReduceCtasMax;
+  return kReduceCtasLarge;
+}
+
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
 testResult_t ReduceGetDevCommRequirements(int deviceImpl, ncclDevCommRequirements* reqs, ncclComm_t comm) {
   if (!reqs || !comm) return testInternalError;
@@ -277,7 +318,7 @@ testResult_t ReduceGetDevCommRequirements(int deviceImpl, ncclDevCommRequirement
   st = {};
   switch(deviceImpl) {
     case 3: { // LL tier, tiled LSA read-reduce, and the SDMA tier
-      reqs->lsaBarrierCount = deviceCtaCount;
+      reqs->lsaBarrierCount = reducePoolCtas();
       st.llMaxBytes = gin_sdma::resolveLLCap(
           gin_sdma::parseSize(getenv("NCCL_GIN_ANVIL_REDUCE_LL_MAX_BYTES")),
           kReduceLLDefaultBufferBytes / (4 * (size_t)commProperties.nRanks), kReduceLLMaxBytes);
@@ -356,7 +397,7 @@ bool ReduceGetDevCommRequirements(int deviceImpl, ncclDevCommRequirements* reqs)
   switch(deviceImpl) {
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
     case 3: // GinReduceKernel: reduce-scatter-to-root LSA read-reduce (no scratch)
-      reqs->lsaBarrierCount = deviceCtaCount;
+      reqs->lsaBarrierCount = reducePoolCtas();
       return true;
 #endif
     default:
@@ -398,9 +439,10 @@ __device__ __forceinline__ void leanBarSync(ncclLsaBarrierSession<ncclCoopCta>& 
 
 // `count` is the FULL element count (== base*nRanks, aligned by
 // ReduceGetCollByteCount). A warp-strided pack-unrolled loop (U outstanding
-// coalesced loads per source) with 2-way peer ILP and a source-0 prefetch of the
-// next tile, folding sources in ascending rank order. Remote loads are latency
-// bound, so even small messages need U loads in flight per thread.
+// coalesced loads per source) folds sources in ascending rank order, with
+// sources 1..3 loaded together (4-byte and wider types), the rest in pairs, and
+// a source-0 prefetch of the next tile. Remote loads are latency bound, so even
+// small messages need U loads in flight per thread.
 template <typename T>
 __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct ncclDevComm devComm, int redOp) {
   const int nRanks = devComm.nRanks;
@@ -408,8 +450,12 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
   const int nthreads = blockDim.x * gridDim.x;
   const size_t base = (nRanks > 0) ? (count / (size_t)nRanks) : count;  // this rank's slice length
 
+  // Barrier slots are spread over the pool. Peers signal a CTA in a slot-indexed
+  // inbox of nRanks words, so adjacent slots put several CTAs' inboxes in one cache
+  // line and the signals contend for it.
   ncclTeam lsa = ncclTeamLsa(devComm);
-  ncclLsaBarrierSession<ncclCoopCta> lsaBar { ncclCoopCta(), devComm, lsa, devComm.lsaBarrier, blockIdx.x };
+  const int barStride = (devComm.lsaBarrier.nBarriers > (int)gridDim.x) ? devComm.lsaBarrier.nBarriers / (int)gridDim.x : 1;
+  ncclLsaBarrierSession<ncclCoopCta> lsaBar { ncclCoopCta(), devComm, lsa, devComm.lsaBarrier, blockIdx.x * barStride };
   lsaBar.sync(ncclCoopCta(), cuda::memory_order_relaxed);
 
   // dstP is the root's full recvbuff (self for the root rank), so stores are
@@ -428,7 +474,14 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
   const size_t tile = (size_t)U * WARP;
   const size_t gridStride = nWarps * tile;
 
+  // ncclGetLsaPointer is linear in the peer, so peer 0 and the peer stride are resolved once.
+  // Called per source it reloads the window descriptor, which the compiler cannot hoist past the
+  // stores to the root, and waiting for that reload also drains the remote loads already in flight.
   const Pack* src0Base = (const Pack*)ncclGetLsaPointer(sendwin, sendoffset, 0) + myBaseP;
+  const size_t peerStride = (nRanks > 1)
+      ? (size_t)((const char*)ncclGetLsaPointer(sendwin, sendoffset, 1) - (const char*)ncclGetLsaPointer(sendwin, sendoffset, 0))
+      : 0;
+  auto srcBase = [&](int s) { return (const Pack*)((const char*)src0Base + (size_t)s * peerStride); };
   size_t wbase = warpId * tile;
   Pack seed[U];
   if (wbase + tile <= nPacks) {
@@ -445,9 +498,30 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
         #pragma unroll
         for (int e = 0; e < VEC; e++) acc[u][e] = gin_sdma_reduce::preOp(redOp, seed[u].e[e], nRanks);
       int s = 1;
+      if constexpr (sizeof(T) >= 4) {
+        // Sources 1..3 load together, so a 4-rank tile costs one remote round trip. Narrower
+        // types spill past 128 VGPRs holding three tiles, so they keep the pairs below.
+        Pack t[3][U];
+        #pragma unroll
+        for (int k = 0; k < 3; k++)
+          if (k + 1 < nRanks) {
+            const Pack* sp = srcBase(k + 1) + p0;
+            #pragma unroll
+            for (int u = 0; u < U; u++) t[k][u] = sp[(size_t)u * WARP];
+          }
+        #pragma unroll
+        for (int k = 0; k < 3; k++)
+          if (k + 1 < nRanks)
+            #pragma unroll
+            for (int u = 0; u < U; u++)
+              #pragma unroll
+              for (int e = 0; e < VEC; e++)
+                acc[u][e] = gin_sdma_reduce::combine(redOp, acc[u][e], gin_sdma_reduce::preOp(redOp, t[k][u].e[e], nRanks));
+        s = 4;
+      }
       for (; s + 1 < nRanks; s += 2) {
-        const Pack* sa = (const Pack*)ncclGetLsaPointer(sendwin, sendoffset, s)     + myBaseP + p0;
-        const Pack* sb = (const Pack*)ncclGetLsaPointer(sendwin, sendoffset, s + 1) + myBaseP + p0;
+        const Pack* sa = srcBase(s) + p0;
+        const Pack* sb = srcBase(s + 1) + p0;
         Pack ta[U], tb[U];
         #pragma unroll
         for (int u = 0; u < U; u++) ta[u] = sa[(size_t)u * WARP];
@@ -465,7 +539,7 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
             acc[u][e] = gin_sdma_reduce::combine(redOp, acc[u][e], gin_sdma_reduce::preOp(redOp, tb[u].e[e], nRanks));
       }
       for (; s < nRanks; s++) {
-        const Pack* sp = (const Pack*)ncclGetLsaPointer(sendwin, sendoffset, s) + myBaseP + p0;
+        const Pack* sp = srcBase(s) + p0;
         Pack t[U];
         #pragma unroll
         for (int u = 0; u < U; u++) t[u] = sp[(size_t)u * WARP];
@@ -494,12 +568,31 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
       for (int u = 0; u < U; u++) {
         const size_t pk = wbase + (size_t)u * WARP + (size_t)lane;
         if (pk >= nPacks) continue;
-        Pack v = ((const Pack*)ncclGetLsaPointer(sendwin, sendoffset, 0))[myBaseP + pk];
+        // The first FLAT sources' loads are issued before the first combine, so they share one
+        // round trip. Wider batches spill for 1-byte types. Behind a branch, types narrower than
+        // 4 bytes wait for each load in turn, so they load unconditionally (fewer ranks reload the
+        // last source); for wider types the compiler turns that form into dependent selects.
+        constexpr int FLAT = 4;
+        Pack t[FLAT];
+        #pragma unroll
+        for (int k = 0; k < FLAT; k++) {
+          if constexpr (sizeof(T) >= 4) {
+            if (k < nRanks) t[k] = srcBase(k)[pk];
+          } else {
+            t[k] = srcBase(k < nRanks ? k : nRanks - 1)[pk];
+          }
+        }
         T acc[VEC];
         #pragma unroll
-        for (int e = 0; e < VEC; e++) acc[e] = gin_sdma_reduce::preOp(redOp, v.e[e], nRanks);
-        for (int s = 1; s < nRanks; s++) {
-          Pack vs = ((const Pack*)ncclGetLsaPointer(sendwin, sendoffset, s))[myBaseP + pk];
+        for (int e = 0; e < VEC; e++) acc[e] = gin_sdma_reduce::preOp(redOp, t[0].e[e], nRanks);
+        #pragma unroll
+        for (int k = 1; k < FLAT; k++)
+          if (k < nRanks)
+            #pragma unroll
+            for (int e = 0; e < VEC; e++)
+              acc[e] = gin_sdma_reduce::combine(redOp, acc[e], gin_sdma_reduce::preOp(redOp, t[k].e[e], nRanks));
+        for (int s = FLAT; s < nRanks; s++) {
+          Pack vs = srcBase(s)[pk];
           #pragma unroll
           for (int e = 0; e < VEC; e++)
             acc[e] = gin_sdma_reduce::combine(redOp, acc[e], gin_sdma_reduce::preOp(redOp, vs.e[e], nRanks));
@@ -991,7 +1084,8 @@ testResult_t ReduceRunColl(void* sendbuff, size_t sendoffset, void* recvbuff, si
         }
 #endif
         reduceReportTier(ReduceLaunchTier::Tiled);
-        TESTCHECK(ReduceLaunchDeviceKernel(SPECIALIZE_REDUCE_KERNEL(GinReduceKernel, type, op), deviceCtaCount, sendbuff, sendoffset, recvbuff, recvoffset, count, op, root, comm, stream));
+        const int grid = reduceCtas(count, wordSize(type), devComm->nRanks);
+        TESTCHECK(ReduceLaunchDeviceKernel(SPECIALIZE_REDUCE_KERNEL(GinReduceKernel, type, op), grid, sendbuff, sendoffset, recvbuff, recvoffset, count, op, root, comm, stream));
         return testSuccess;
       }
 #endif
@@ -1026,18 +1120,19 @@ testResult_t ReduceDeviceTime(struct threadArgs* args, ncclDataType_t type, nccl
   int skip = 0;
   gin_devtime::resolveLoopSkip(totalBytes / (size_t)nRanksGlobal, loop, skip);
 
+  const int tiledCtas = reduceCtas(count, (size_t)wordSize(type), nRanksGlobal);
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
   if (reduceUseSdma(totalBytes, nRanksGlobal, in_place)) return testSuccess;
   const bool useLL = reduceUseLL(totalBytes, nRanksGlobal);
   auto llKernel = SPECIALIZE_REDUCE_KERNEL(GinReduceLLTimedKernel, type, op);
-  const int gridCtas = useLL ? reduceLLCtas(totalBytes) : deviceCtaCount;
+  const int gridCtas = useLL ? reduceLLCtas(totalBytes) : tiledCtas;
 #else
-  const int gridCtas = deviceCtaCount;
+  const int gridCtas = tiledCtas;
 #endif
   double devUs = 0.0;
   TESTCHECK(gin_devtime::measure(args, gridCtas, loop,
       [&](int i, long long* d_start, long long* d_end) {
-        ncclDevComm* devComm = args->devComms + i;
+        ncclDevComm* devComm = testDevComms(args, i);
         ncclWindow_t sendwin = (ncclWindow_t)(in_place ? args->recvRegHandles[i] : args->sendRegHandles[i]);
         ncclWindow_t recvwin = (ncclWindow_t)args->recvRegHandles[i];
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
@@ -1072,6 +1167,23 @@ testResult_t ReduceDeviceTime(struct threadArgs* args, ncclDataType_t type, nccl
 }
 #endif
 
+// Tier report for -D 3: GIN for the SDMA tier, else LL up to the LL cap, then the
+// tiled kernel, where every rank reads its slice from every peer and stores it
+// into the root over LSA. A row has one tier column, so it reports the
+// out-of-place pass; in-place messages never take the SDMA tier.
+testResult_t ReduceGetDeviceImplInfo(int /*deviceImpl*/, size_t count, ncclDataType_t type,
+    int nRanks, int /*lsaSize*/, char* algoOut, char* protoOut) {
+  snprintf(algoOut, 16, "%s", "T-DIRECT");
+  const char* proto = "LSA";
+#if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
+  const size_t bytes = count * (size_t)wordSize(type);
+  if (reduceUseSdma(bytes, nRanks, /*inPlace=*/false)) proto = "GIN";
+  else if (reduceUseLL(bytes, nRanks)) proto = "LL";
+#endif
+  snprintf(protoOut, 16, "%s", proto);
+  return testSuccess;
+}
+
 struct testColl reduceTest = {
   "Reduce",
   ReduceGetCollByteCount,
@@ -1081,7 +1193,8 @@ struct testColl reduceTest = {
   ReduceGetAlgoProtoChannels,
   NULL,
   NULL,
-  ReduceDeviceTime
+  ReduceDeviceTime,
+  ReduceGetDeviceImplInfo
 };
 
 void ReduceGetBuffSize(size_t *sendcount, size_t *recvcount, size_t count, int nranks) {

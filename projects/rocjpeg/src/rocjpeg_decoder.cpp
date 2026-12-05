@@ -294,11 +294,22 @@ RocJpegStatus RocJpegDecoder::Decode(RocJpegStreamHandle jpeg_stream_handle, con
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
 
-    VASurfaceID current_surface_id;
-    CHECK_ROCJPEG(jpeg_vaapi_decoder_.SubmitDecode(&jpeg_stream_params, current_surface_id, decode_params));
+    // Stays VA_INVALID_SURFACE until SubmitDecode assigns a surface to it.
+    VASurfaceID current_surface_id = VA_INVALID_SURFACE;
+    RocJpegStatus rocjpeg_status = jpeg_vaapi_decoder_.SubmitDecode(&jpeg_stream_params, current_surface_id, decode_params);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        // Sync and release the surface SubmitDecode acquired before it failed, which may be in flight on the
+        // hardware, so its pool entry is not leaked.
+        if (current_surface_id != VA_INVALID_SURFACE) {
+            jpeg_vaapi_decoder_.SyncSurface(current_surface_id);
+            jpeg_vaapi_decoder_.SetSurfaceAsIdle(current_surface_id);
+        }
+        FunctionExitLog(g_rocjpeg_logger);
+        return rocjpeg_status;
+    }
 
     // A single image is just a batch of one. FinalizeDecodeBatched releases the surface even if it fails.
-    RocJpegStatus rocjpeg_status = FinalizeDecodeBatched(&current_surface_id, &jpeg_stream_params, decode_params, destination, 1);
+    rocjpeg_status = FinalizeDecodeBatched(&current_surface_id, &jpeg_stream_params, decode_params, destination, 1);
     FunctionExitLog(g_rocjpeg_logger);
     return rocjpeg_status;
 }
@@ -330,9 +341,17 @@ RocJpegStatus RocJpegDecoder::DecodeAsync(RocJpegStreamHandle jpeg_stream_handle
     AsyncDecodeState state;
     state.jpeg_stream_params = *jpeg_stream_params;
     state.decode_params = *decode_params;
+    // Stays VA_INVALID_SURFACE until SubmitDecode assigns a surface to it.
+    state.surface_id = VA_INVALID_SURFACE;
 
     RocJpegStatus rocjpeg_status = jpeg_vaapi_decoder_.SubmitDecode(&state.jpeg_stream_params, state.surface_id, &state.decode_params);
     if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        // Sync and release the surface SubmitDecode acquired before it failed, which may be in flight on the
+        // hardware, so its pool entry is not leaked.
+        if (state.surface_id != VA_INVALID_SURFACE) {
+            jpeg_vaapi_decoder_.SyncSurface(state.surface_id);
+            jpeg_vaapi_decoder_.SetSurfaceAsIdle(state.surface_id);
+        }
         FunctionExitLog(g_rocjpeg_logger);
         return rocjpeg_status;
     }
@@ -436,9 +455,9 @@ RocJpegStatus RocJpegDecoder::FinalizeSubBatches(const VASurfaceID *surface_ids,
             CHECK_ROCJPEG(jpeg_vaapi_decoder_.GetHipInteropMem(surface_ids[i + k], interop_mems[k]));
         }
 
-        // Pass 2: accumulate batched kernel params per format; memcpy-only work
-        // (CopyChannel) is issued inline on the stream. One batched launch per kernel
-        // type follows the loop.
+        // Pass 2: accumulate batched kernel params per format; memcpy work (CopyChannel,
+        // apart from the repack of a YUY2 crop with an odd left edge) is issued inline on
+        // the stream. One batched launch per kernel type follows the loop.
         ResetBatchedParams();
 
         for (int k = 0; k < current_sub_batch_size; k++) {
@@ -479,6 +498,14 @@ RocJpegStatus RocJpegDecoder::FinalizeSubBatches(const VASurfaceID *surface_ids,
                     break;
                 case ROCJPEG_OUTPUT_YUV_PLANAR:
                     CHECK_ROCJPEG(GetChromaHeight(mem.surface_format, picture_height, chroma_height));
+                    if (mem.surface_format == VA_FOURCC_NV12 || mem.surface_format == VA_FOURCC_422V) {
+                        // GetChromaHeight rounds down, to the native chroma height. The planar chroma planes also get
+                        // the last chroma row of an odd height, which only the last picture row uses, so they have
+                        // (picture_height + 1) >> 1 rows: for the whole image, the rounded up height that
+                        // rocJpegGetImageInfo reports; for a crop, the crop height halved and rounded up. For NV12,
+                        // AccumulatePlanarYUVOutputFormat leaves that row out when the two chroma pitches differ.
+                        chroma_height = (picture_height + 1) >> 1;
+                    }
                     CHECK_ROCJPEG(AccumulatePlanarYUVOutputFormat(mem, picture_width, picture_height, chroma_height, &destinations[idx], &decode_params[idx], is_roi_valid));
                     break;
                 case ROCJPEG_OUTPUT_Y:
@@ -536,6 +563,11 @@ RocJpegStatus RocJpegDecoder::DecodeBatched(RocJpegStreamHandle *jpeg_streams, i
     }
     // Validate every image before submitting any, so an invalid one does not leave earlier images in flight.
     for (int i = 0; i < batch_size; i++) {
+        if (jpeg_streams[i] == nullptr) {
+            ErrorLog(g_rocjpeg_logger, "Null stream handle for the image at index " + ROCJPEG_TOSTR(i));
+            FunctionExitLog(g_rocjpeg_logger);
+            return ROCJPEG_STATUS_INVALID_PARAMETER;
+        }
         auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_streams[i]);
         if (ValidateCropRectangle(decode_params[i], *rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters()) != ROCJPEG_STATUS_SUCCESS) {
             ErrorLog(g_rocjpeg_logger, "Invalid crop rectangle for the image at index " + ROCJPEG_TOSTR(i));
@@ -612,6 +644,11 @@ RocJpegStatus RocJpegDecoder::DecodeBatchedAsync(RocJpegStreamHandle *jpeg_strea
 
     std::vector<JpegStreamParameters> jpeg_streams_params(batch_size);
     for (int i = 0; i < batch_size; i++) {
+        if (jpeg_streams[i] == nullptr) {
+            ErrorLog(g_rocjpeg_logger, "Null stream handle for the image at index " + ROCJPEG_TOSTR(i));
+            FunctionExitLog(g_rocjpeg_logger);
+            return ROCJPEG_STATUS_INVALID_PARAMETER;
+        }
         auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_streams[i]);
         const JpegStreamParameters *jpeg_stream_params = rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
         if (ValidateCropRectangle(decode_params[i], *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
@@ -748,6 +785,8 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
     widths[3] = 0;
     heights[3] = 0;
 
+    // Subsampled chroma dimensions are rounded up, as ITU-T T.81 (A.1.1) defines them: with an odd width or height,
+    // the last chroma column or row covers only the last image column or row.
     switch (jpeg_stream_params->chroma_subsampling) {
         case CSS_444:
             *subsampling = ROCJPEG_CSS_444;
@@ -757,17 +796,17 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
         case CSS_440:
             *subsampling = ROCJPEG_CSS_440;
             widths[2] = widths[1] = widths[0];
-            heights[2] = heights[1] = heights[0] >> 1;
+            heights[2] = heights[1] = (heights[0] + 1) >> 1;
             break;
         case CSS_422:
             *subsampling = ROCJPEG_CSS_422;
-            widths[2] = widths[1] = widths[0] >> 1;
+            widths[2] = widths[1] = (widths[0] + 1) >> 1;
             heights[2] = heights[1] = heights[0];
             break;
         case CSS_420:
             *subsampling = ROCJPEG_CSS_420;
-            widths[2] = widths[1] = widths[0] >> 1;
-            heights[2] = heights[1] = heights[0] >> 1;
+            widths[2] = widths[1] = (widths[0] + 1) >> 1;
+            heights[2] = heights[1] = (heights[0] + 1) >> 1;
             break;
         case CSS_400:
             *subsampling = ROCJPEG_CSS_400;
@@ -776,7 +815,7 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
             break;
         case CSS_411:
             *subsampling = ROCJPEG_CSS_411;
-            widths[2] = widths[1] = widths[0] >> 2;
+            widths[2] = widths[1] = (widths[0] + 3) >> 2;
             heights[2] = heights[1] = heights[0];
             break;
         default:
@@ -792,7 +831,8 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
  * @brief Copies a channel from the `hip_interop_dev_mem` to the `destination` image.
  *
  * This function copies the channel specified by `channel_index` from the `hip_interop_dev_mem` to the `destination` image.
- * The `channel_height` parameter specifies the height of the channel.
+ * The `channel_height` parameter specifies the height of the channel. A YUY2 crop with an odd left edge cannot be
+ * copied as is, so its params are added to a batched repack kernel that LaunchBatchedParams issues.
  *
  * @param hip_interop_dev_mem The `HipInteropDeviceMem` object containing the source channel data.
  * @param channel_width The width of the channel to be copied.
@@ -810,10 +850,31 @@ RocJpegStatus RocJpegDecoder::CopyChannel(HipInteropDeviceMem& hip_interop_dev_m
             // adjustments need to be made for these 3 pixel formats
             switch (hip_interop_dev_mem.surface_format) {
                 case VA_FOURCC_NV12:
+                    if (channel_index == 1) {
+                        // Each U,V pair of the interleaved UV plane covers two columns, so start at the pair holding
+                        // column `left`: an odd byte offset would start on a V byte and swap U and V.
+                        top >>= 1;
+                        left &= ~1;
+                    }
+                    break;
                 case VA_FOURCC_422V:
                     top = (channel_index == 1 || channel_index == 2) ? top >> 1 : top;
                     break;
                 case VA_FOURCC_YUY2:
+                    if (left & 1) {
+                        // An odd left edge is the second pixel of a YUYV macropixel. Copying from there would pair
+                        // each luma sample with the wrong chroma, so a kernel repacks the macropixels instead.
+                        YUYVOddLeftBatchParams bp;
+                        bp.dst_width                 = channel_width;
+                        bp.dst_height                = channel_height;
+                        bp.dst_image                 = destination->channel[channel_index];
+                        bp.dst_image_stride_in_bytes = destination->pitch[channel_index];
+                        bp.src_image                 = hip_interop_dev_mem.hip_mapped_device_mem + hip_interop_dev_mem.offset[channel_index] +
+                                                       top * hip_interop_dev_mem.pitch[channel_index] + (left & ~1) * 2;
+                        bp.src_image_stride_in_bytes = hip_interop_dev_mem.pitch[channel_index];
+                        b_yuyv_odd_left_.Add(bp, (channel_width + 7) >> 3, channel_height);
+                        return ROCJPEG_STATUS_SUCCESS;
+                    }
                     left *= 2;
                     break;
             }
@@ -902,6 +963,10 @@ RocJpegStatus RocJpegDecoder::CopyChannel(HipInteropDeviceMem& hip_interop_dev_m
  * This function takes the surface format, picture height, and a reference to the chroma height.
  * It calculates the chroma height based on the surface format and assigns the result to the chroma_height parameter.
  *
+ * For the vertically subsampled formats (NV12 and 422V) the height is rounded down, picture_height >> 1, which is the
+ * chroma height documented for ROCJPEG_OUTPUT_NATIVE: with an odd height, the last chroma row is left out, so that
+ * native chroma buffers sized by that formula are not overrun. The planar YUV output rounds it up instead.
+ *
  * @param surface_format The surface format of the image.
  * @param picture_height The height of the picture.
  * @param chroma_height  A reference to the variable where the calculated chroma height will be stored.
@@ -941,6 +1006,10 @@ void RocJpegDecoder::ResetBatchedParams() {
     b_yuyv_y_.Reset();
     b_yuv_rgb_.Reset();
     b_yuv_rgbp_.Reset();
+    b_yuyv_yuvp_odd_left_.Reset();
+    b_yuyv_odd_left_.Reset();
+    b_yuv_rgb_odd_crop_.Reset();
+    b_yuv_rgbp_odd_crop_.Reset();
 }
 
 /**
@@ -953,6 +1022,10 @@ RocJpegStatus RocJpegDecoder::LaunchBatchedParams() {
     CHECK_ROCJPEG(LaunchBatchedBuffer(b_yuyv_y_,       ExtractYFromPackedYUYVBatched));
     CHECK_ROCJPEG(LaunchBatchedBuffer(b_yuv_rgb_,   ColorConvertYUVToRGBBatched));
     CHECK_ROCJPEG(LaunchBatchedBuffer(b_yuv_rgbp_,  ColorConvertYUVToRGBPlanarBatched));
+    CHECK_ROCJPEG(LaunchBatchedBuffer(b_yuyv_yuvp_odd_left_, ConvertPackedYUYVToPlanarYUVOddLeftBatched));
+    CHECK_ROCJPEG(LaunchBatchedBuffer(b_yuyv_odd_left_,      CopyYUYVOddLeftBatched));
+    CHECK_ROCJPEG(LaunchBatchedBuffer(b_yuv_rgb_odd_crop_,   ColorConvertYUVToRGBOddCropBatched));
+    CHECK_ROCJPEG(LaunchBatchedBuffer(b_yuv_rgbp_odd_crop_,  ColorConvertYUVToRGBPlanarOddCropBatched));
     return ROCJPEG_STATUS_SUCCESS;
 }
 
@@ -967,15 +1040,26 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGB(HipInteropDeviceMem& m
     // roi_uv_offset is the chroma-specific ROI byte offset, computed against the chroma pitch with the
     // row index halved. It is applied only to the U/V data of the vertically-subsampled formats:
     // YUV440 (VA_FOURCC_422V surface) and YUV420 (VA_FOURCC_NV12 surface).
+    // A crop edge inside a subsampled chroma sample (an odd left edge for NV12 and YUY2, an odd top edge for NV12 and
+    // YUV440) sets src_x_phase / src_y_phase. The offsets then address the U,V pair (NV12), macropixel (YUY2) or chroma
+    // row holding the first pixel, and the odd-crop kernels take each pixel's chroma from the sample covering it.
     uint32_t roi_offset = 0;
     uint32_t roi_uv_offset = 0;
+    uint16_t src_x_phase = 0;
+    uint16_t src_y_phase = 0;
     int16_t top = decode_params->crop_rectangle.top;
     int16_t left = decode_params->crop_rectangle.left;
     if (is_roi_valid) {
-        if (mem.surface_format == VA_FOURCC_422V || mem.surface_format == VA_FOURCC_NV12) {
+        if (mem.surface_format == VA_FOURCC_NV12) {
+            roi_uv_offset = (top >> 1) * mem.pitch[1] + (left & ~1);
+            src_x_phase = left & 1;
+            src_y_phase = top & 1;
+        } else if (mem.surface_format == VA_FOURCC_422V) {
             roi_uv_offset = (top >> 1) * mem.pitch[1] + left;
+            src_y_phase = top & 1;
         } else if (mem.surface_format == VA_FOURCC_YUY2) {
-            left *= 2;
+            src_x_phase = left & 1;
+            left = (left & ~1) * 2;
         }
         roi_offset = top * mem.pitch[0] + left;
     }
@@ -998,6 +1082,8 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGB(HipInteropDeviceMem& m
         bp.dst_height_in_2row_blocks            = dst_height_in_2row_blocks;
         bp.dst_width                            = picture_width;
         bp.dst_height                           = picture_height;
+        bp.src_x_phase                          = src_x_phase;
+        bp.src_y_phase                          = src_y_phase;
         switch (mem.surface_format) {
             case VA_FOURCC_444P:
                 bp.layout      = YUV_LAYOUT_YUV444;
@@ -1021,7 +1107,11 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGB(HipInteropDeviceMem& m
                 bp.layout = YUV_LAYOUT_YUV400;
                 break;
         }
-        b_yuv_rgb_.Add(bp, dst_width_in_8px_blocks, dst_height_in_2row_blocks);
+        if (src_x_phase || src_y_phase) {
+            b_yuv_rgb_odd_crop_.Add(bp, dst_width_in_8px_blocks, dst_height_in_2row_blocks);
+        } else {
+            b_yuv_rgb_.Add(bp, dst_width_in_8px_blocks, dst_height_in_2row_blocks);
+        }
         return ROCJPEG_STATUS_SUCCESS;
     }
     switch (mem.surface_format) {
@@ -1054,15 +1144,26 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGBPlanar(HipInteropDevice
     // roi_uv_offset is the chroma-specific ROI byte offset, computed against the chroma pitch with the
     // row index halved. It is applied only to the U/V data of the vertically-subsampled formats:
     // YUV440 (VA_FOURCC_422V surface) and YUV420 (VA_FOURCC_NV12 surface).
+    // A crop edge inside a subsampled chroma sample (an odd left edge for NV12 and YUY2, an odd top edge for NV12 and
+    // YUV440) sets src_x_phase / src_y_phase. The offsets then address the U,V pair (NV12), macropixel (YUY2) or chroma
+    // row holding the first pixel, and the odd-crop kernels take each pixel's chroma from the sample covering it.
     uint32_t roi_offset = 0;
     uint32_t roi_uv_offset = 0;
+    uint16_t src_x_phase = 0;
+    uint16_t src_y_phase = 0;
     int16_t top = decode_params->crop_rectangle.top;
     int16_t left = decode_params->crop_rectangle.left;
     if (is_roi_valid) {
-        if (mem.surface_format == VA_FOURCC_422V || mem.surface_format == VA_FOURCC_NV12) {
+        if (mem.surface_format == VA_FOURCC_NV12) {
+            roi_uv_offset = (top >> 1) * mem.pitch[1] + (left & ~1);
+            src_x_phase = left & 1;
+            src_y_phase = top & 1;
+        } else if (mem.surface_format == VA_FOURCC_422V) {
             roi_uv_offset = (top >> 1) * mem.pitch[1] + left;
+            src_y_phase = top & 1;
         } else if (mem.surface_format == VA_FOURCC_YUY2) {
-            left *= 2;
+            src_x_phase = left & 1;
+            left = (left & ~1) * 2;
         }
         roi_offset = top * mem.pitch[0] + left;
     }
@@ -1086,6 +1187,8 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGBPlanar(HipInteropDevice
         bp.dst_height_in_2row_blocks            = dst_height_in_2row_blocks;
         bp.dst_width                            = picture_width;
         bp.dst_height                           = picture_height;
+        bp.src_x_phase                          = src_x_phase;
+        bp.src_y_phase                          = src_y_phase;
         switch (mem.surface_format) {
             case VA_FOURCC_444P:
                 bp.layout      = YUV_LAYOUT_YUV444;
@@ -1109,7 +1212,11 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGBPlanar(HipInteropDevice
                 bp.layout = YUV_LAYOUT_YUV400;
                 break;
         }
-        b_yuv_rgbp_.Add(bp, dst_width_in_8px_blocks, dst_height_in_2row_blocks);
+        if (src_x_phase || src_y_phase) {
+            b_yuv_rgbp_odd_crop_.Add(bp, dst_width_in_8px_blocks, dst_height_in_2row_blocks);
+        } else {
+            b_yuv_rgbp_.Add(bp, dst_width_in_8px_blocks, dst_height_in_2row_blocks);
+        }
         return ROCJPEG_STATUS_SUCCESS;
     }
     switch (mem.surface_format) {
@@ -1135,16 +1242,32 @@ RocJpegStatus RocJpegDecoder::AccumulatePlanarYUVOutputFormat(HipInteropDeviceMe
     // Only one ROI offset is needed here, and which plane it addresses depends on the surface format:
     // for YUV420 (VA_FOURCC_NV12) it is the chroma offset into the interleaved UV plane (row index halved,
     // chroma pitch) since the luma plane is handled by CopyChannel; for YUY2 it is the offset into the
-    // packed plane (left doubled, because each YUYV pixel occupies 2 bytes).
+    // packed plane (each YUYV pixel occupies 2 bytes).
+    // Both offsets start at the U,V pair (NV12) or macropixel (YUY2) holding column `left`, so that an odd left edge
+    // takes its chroma from the sample covering it. The YUY2 luma must still start at column `left`, so an odd left
+    // edge uses the odd-left kernel, which skips the first pixel of the macropixel.
     uint32_t roi_offset = 0;
+    bool odd_left = false;
     if (is_roi_valid) {
         int16_t top = decode_params->crop_rectangle.top;
         int16_t left = decode_params->crop_rectangle.left;
         if (mem.surface_format == VA_FOURCC_NV12) {
-            roi_offset = (top >> 1) * mem.pitch[1] + left;
+            roi_offset = (top >> 1) * mem.pitch[1] + (left & ~1);
         } else if (mem.surface_format == VA_FOURCC_YUY2) {
-            roi_offset = top * mem.pitch[0] + (left * 2);
+            roi_offset = top * mem.pitch[0] + (left & ~1) * 2;
+            odd_left = left & 1;
         }
+    }
+    // The chroma planes of the horizontally subsampled formats (YUY2 and NV12) are (picture_width + 1) >> 1 wide: with
+    // an odd width, the last chroma column is the one only the last picture column uses. That column is written only
+    // if the destination chroma pitch has room for it, so that a destination sized with the chroma width rounded down
+    // is not overrun. Both conversions below also write channel 2 with the pitch of channel 1, so when the two chroma
+    // pitches differ, the last chroma column, and for NV12 the last chroma row of an odd height, could be written past
+    // the end of channel 2. With different chroma pitches, the chroma width and the NV12 chroma height are rounded down.
+    const bool same_chroma_pitch = destination->pitch[2] == destination->pitch[1];
+    uint32_t chroma_width = (picture_width + 1) >> 1;
+    if (!same_chroma_pitch || chroma_width > destination->pitch[1]) {
+        chroma_width = picture_width >> 1;
     }
     if (mem.surface_format == VA_FOURCC_YUY2) {
         PackedYUYVToPlanarYUVBatchParams bp;
@@ -1158,13 +1281,18 @@ RocJpegStatus RocJpegDecoder::AccumulatePlanarYUVOutputFormat(HipInteropDeviceMe
         bp.src_image_stride_in_bytes   = mem.pitch[0];
         bp.dst_width_in_8px_blocks     = (picture_width + 7) / 8;
         bp.dst_width                   = picture_width;
-        b_yuyv_yuvp_.Add(bp, (picture_width + 7) >> 3, picture_height);
+        bp.dst_chroma_width            = chroma_width;
+        if (odd_left) {
+            b_yuyv_yuvp_odd_left_.Add(bp, (picture_width + 7) >> 3, picture_height);
+        } else {
+            b_yuyv_yuvp_.Add(bp, (picture_width + 7) >> 3, picture_height);
+        }
     } else {
         // Copy Luma
         CHECK_ROCJPEG(CopyChannel(mem, picture_width, picture_height, 0, destination, decode_params, is_roi_valid));
         if (mem.surface_format == VA_FOURCC_NV12) {
-            uint32_t uv_width  = picture_width  >> 1;
-            uint32_t uv_height = picture_height >> 1;
+            uint32_t uv_width  = chroma_width;
+            uint32_t uv_height = same_chroma_pitch ? chroma_height : picture_height >> 1;
             InterleavedUVToPlanarUVBatchParams bp;
             bp.dst_width                 = uv_width;
             bp.dst_height                = uv_height;
