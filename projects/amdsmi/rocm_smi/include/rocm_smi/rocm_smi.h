@@ -902,7 +902,8 @@ typedef enum {
   RSMI_PCIE_SLOT_PCIE = 0,
   RSMI_PCIE_SLOT_CEM = 1,
   RSMI_PCIE_SLOT_OAM = 2,
-  RSMI_PCIE_SLOT_UNKNOWN = 3  //!< An unknown
+  RSMI_PCIE_SLOT_UNKNOWN = 3,  //!< An unknown
+  RSMI_PCIE_SLOT_EAM = 4       //!< EAM form factor
 } rsmi_pcie_slot_type_t;
 /// \cond Ignore in docs.
 typedef rsmi_pcie_slot_type_t rsmi_pcie_slot_type;

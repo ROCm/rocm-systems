@@ -1093,6 +1093,8 @@ rsmi_status_t rsmi_dev_pcie_slot_type_get(uint32_t dv_ind, rsmi_pcie_slot_type_t
     *type = RSMI_PCIE_SLOT_OAM;
   else if (value.compare("cem") == 0)
     *type = RSMI_PCIE_SLOT_CEM;
+  else if (value.compare("eam") == 0)
+    *type = RSMI_PCIE_SLOT_EAM;
   else if (value.compare("unknown") == 0)
     *type = RSMI_PCIE_SLOT_UNKNOWN;
   return RSMI_STATUS_SUCCESS;
