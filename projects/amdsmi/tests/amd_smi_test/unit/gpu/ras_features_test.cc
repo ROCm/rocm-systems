@@ -15,11 +15,9 @@
 // though, and must not be conflated with a failure.
 
 #include <gtest/gtest.h>
-#include <sys/inotify.h>
 #include <sys/stat.h>
 
 #include <cstdint>
-#include <iostream>
 #include <string>
 
 #include "amd_smi/amdsmi.h"
@@ -33,7 +31,6 @@ namespace {
 
 using amd::smi::AMDSmiDrm;
 using amd::smi::AMDSmiGPUDevice;
-using amd::smi::testing::ScopedFileWatch;
 using amd::smi::testing::ScopedOverride;
 using amd::smi::testing::ScopedProcessorRegistration;
 namespace test_hooks = amd::smi::test_hooks;
@@ -95,16 +92,6 @@ amdsmi_status_t CallFeaturesEnabled(const FakeSysfsTree& tree, const std::string
       amdsmi_get_gpu_ras_block_features_enabled(registration.handle(), block, state);
   DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, ret, expected);
   return ret;
-}
-
-// Skips the assertion (rather than failing) when the watch itself couldn't be
-// established -- see ScopedFileWatch::IsAvailable()'s doc comment.
-void ExpectNoFileOpens(ScopedFileWatch& watch) {
-  if (!watch.IsAvailable()) {
-    std::cerr << "ScopedFileWatch unavailable; skipping OpenCount() assertion" << std::endl;
-    return;
-  }
-  EXPECT_EQ(watch.OpenCount(), 0u);
 }
 
 TEST(GpuUnit, RAS_FEATURES__ValidMaskSucceeds) {
@@ -207,9 +194,10 @@ TEST(GpuUnit, RAS_FEATURES__MultipleBlocksSumCorrectlyIgnoringUnreadableBlock) {
 // amdsmi_get_gpu_total_ecc_count() call, not once per RAS block (up to 39
 // reads pre-fix). A multi-block mask exercises the full block-iteration
 // loop, so a regression back to the old per-block read pattern would be
-// caught here. Uses a real inotify watch (ScopedFileWatch) rather than an
-// in-process counter -- see docs/design/faking-external-interfaces.md's
-// "Monitoring file operations in tests" section for why.
+// caught here. Counts opens in-process (test_hooks::RasFeaturesOpenCount()),
+// not with an inotify watch, so other processes that open the file (an
+// endpoint security scanner on a CI host) cannot change the count. It sees
+// only smi_amdgpu_get_enabled_blocks(), not reads through ROCm SMI.
 TEST(GpuUnit, RAS_FEATURES__ReadsMaskExactlyOncePerCall) {
   ScopedAmdsmiInit smi_init;
   FakeSysfsTree tree;
@@ -217,17 +205,10 @@ TEST(GpuUnit, RAS_FEATURES__ReadsMaskExactlyOncePerCall) {
   ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
                                          tree.root());
 
-  // IN_ACCESS is also watched so back-to-back IN_OPEN events can't coalesce
-  // in the inotify queue -- see faking-external-interfaces.md's "Limitation:
-  // inotify can't exactly count back-to-back identical events" section.
-  ScopedFileWatch watch(tree.root() + "/card0/device/ras/features", IN_OPEN | IN_ACCESS);
-  if (!watch.IsAvailable()) {
-    GTEST_SKIP() << "inotify watch unavailable in this environment";
-  }
-
+  const uint32_t opens_before = test_hooks::RasFeaturesOpenCount().load();
   amdsmi_error_count_t ec = {};
   EXPECT_EQ(CallTotalEccCount(tree, "card0", &ec, AMDSMI_STATUS_SUCCESS), AMDSMI_STATUS_SUCCESS);
-  EXPECT_EQ(watch.OpenCount(), 1u);
+  EXPECT_EQ(test_hooks::RasFeaturesOpenCount().load() - opens_before, 1u);
 }
 
 // A cleanly-parsed 0x0 is a legitimate "no RAS blocks enabled" reading on real
@@ -377,15 +358,6 @@ TEST(GpuUnit, RAS_FEATURES__PermissionDeniedIsNotSupported) {
   ScopedAmdsmiInit smi_init;
   FakeSysfsTree tree;
   tree.WriteFile("card0/device/ras/features", kValidFeatureMaskLine);
-
-  // Constructed BEFORE SetPermissions() below, while the file is still
-  // readable -- inotify_add_watch() itself needs read permission at
-  // attach time, but once attached the watch keeps observing that inode
-  // regardless of later permission changes (verified empirically; see
-  // ScopedFileWatch's doc comment). This keeps the watch valid under both
-  // root and non-root test runs.
-  ScopedFileWatch watch(tree.root() + "/card0/device/ras/features", IN_OPEN);
-
   tree.SetPermissions("card0/device/ras/features", kNoPermissions);
 
   ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
@@ -405,7 +377,6 @@ TEST(GpuUnit, RAS_FEATURES__PermissionDeniedIsNotSupported) {
   };
   EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_total_ecc_count),
             AMDSMI_STATUS_NOT_SUPPORTED);
-  ExpectNoFileOpens(watch);
 }
 
 // UMC (bit 0) | SDMA (bit 1): two enabled blocks, so a failure in one must not
