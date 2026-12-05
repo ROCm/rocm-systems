@@ -56,7 +56,7 @@ struct FinishComm {
   void addProxyOp(int c, uint64_t opCount) {
     ops.emplace_back(new ncclProxyOp{});
     ops.back()->opCount = opCount;
-    ncclIntruQueueEnqueue(&chan(c)->proxyOpQueue, ops.back().get());
+    ncclIntruQueueEnqueue(&rcclWipPlanChannel(&this->c()->planner, c)->proxyOpQueue, ops.back().get());
   }
 
   // The packed batch array finishPlan wrote.
@@ -329,6 +329,46 @@ TEST_F(EnqueueMicrotest, FinishPlan_DrainsEveryChannelProxyQueue) {
   for (int c : {0, 1, 2}) {
     EXPECT_TRUE(ncclIntruQueueEmpty(&f.chan(c)->proxyOpQueue)) << "channel " << c << " not drained";
   }
+}
+
+TEST_F(EnqueueMicrotest, FinishPlan_LastChannelIsPackedAndMerged) {
+  // finishPlan stops at wipPlan.nChannelsUsed; the highest channel must still be inside.
+  FinishComm f;
+  f.p()->workBytes = 64;
+  f.addBatches(0, 1, 10);
+  f.addBatches(MAXCHANNELS - 1, 2, 20);
+  f.addProxyOp(MAXCHANNELS - 1, 1 << 1);
+  EXPECT_EQ(MAXCHANNELS, f.c()->planner.wipPlan.nChannelsUsed);
+  finishPlan(f.c(), f.p());
+
+  EXPECT_EQ(10, f.batchZero()[0].funcId);
+  EXPECT_EQ(20, f.batchZero()[1].funcId);
+  EXPECT_EQ(1, f.batchZero()[1].nextJump) << "the second batch of the last channel follows the first";
+  EXPECT_EQ(21, f.batchZero()[2].funcId);
+  EXPECT_EQ(1u, f.mergedOpCounts().size());
+  EXPECT_TRUE(ncclIntruQueueEmpty(&f.chan(MAXCHANNELS - 1)->proxyOpQueue));
+}
+
+TEST_F(EnqueueMicrotest, PlannerReset_LeavesNothingBehind) {
+  // rcclWipPlanReset and rcclPlannerReset clear only the channels written; the result must
+  // equal a memset of the whole struct.
+  FinishComm f;
+  ncclKernelPlanner* planner = &f.c()->planner;
+  auto isZero = [](const void* ptr, size_t n) {
+    const char* b = (const char*)ptr;
+    return std::all_of(b, b + n, [](char x) { return x == 0; });
+  };
+  f.addBatches(0, 1, 10);
+  f.addBatches(MAXCHANNELS / 2, 1, 20);
+  f.addProxyOp(MAXCHANNELS - 1, 1 << 1);
+  rcclWipPlanReset(planner);
+  EXPECT_TRUE(isZero(&planner->wipPlan, sizeof(planner->wipPlan)));
+
+  f.addBatches(MAXCHANNELS - 1, 1, 30);
+  planner->nTasksColl = 3;
+  planner->unlaunchedPlansHead = f.p();
+  rcclPlannerReset(planner);
+  EXPECT_TRUE(isZero(planner, sizeof(*planner)));
 }
 
 // ===========================================================================

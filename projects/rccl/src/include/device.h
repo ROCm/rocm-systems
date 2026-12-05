@@ -823,6 +823,7 @@ __device__ __forceinline__ int ncclChannelMaskNthChannelId(struct channelMasks c
       }
     }
     total += __popcll(word);
+    if (total > channelOrdinal) break; // The bit sought is in a word already checked.
   }
   return -1;
 }
