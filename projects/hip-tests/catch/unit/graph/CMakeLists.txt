@@ -92,6 +92,7 @@ if(HIP_PLATFORM MATCHES "amd")
     # hipGraphNodeTypeMemcpyBatch and hipGraphNodeGetParams are not mapped to Nvidia
     hipGraphMemcpyBatchNode.cc
     hipGraphNodeGetParams.cc
+    hipGraphExtMemcpyBatchNode.cc
   )
   set(TEST_SRC ${TEST_SRC} ${AMD_SRC})
 endif()

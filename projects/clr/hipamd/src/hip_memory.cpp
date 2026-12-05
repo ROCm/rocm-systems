@@ -3757,25 +3757,17 @@ hipError_t hipExtMemcpyBatchAsync(void** dsts, void** srcs,
                                   hipStream_t stream) {
   HIP_INIT_API(hipExtMemcpyBatchAsync, dsts, srcs, sizes, sizesDst, waits, signals,
                count, attrs, attrsIdxs, numAttrs, stream);
+  STREAM_CAPTURE(hipExtMemcpyBatchAsync, stream, dsts, srcs, sizes, sizesDst, waits, signals,
+                 count, attrs, attrsIdxs, numAttrs);
   if (!hip::isValid(stream)) {
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
   CHECK_STREAM_DETACHED_API(stream);
 
-  // Not supported while the stream is capturing.
-  hip::Stream* hip_stream = hip::getStream(stream);
-  if (hip_stream->GetCaptureStatus() == hipStreamCaptureStatusActive) {
-    hip_stream->InvalidateCapture();
-    HIP_RETURN(hipErrorStreamCaptureUnsupported);
-  }
-  if (hip_stream->GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
-    HIP_RETURN(hipErrorStreamCaptureInvalidated);
-  }
-
   HIP_RETURN(ihipMemcpyBatch(dsts, srcs, sizes, sizesDst,
                              waits, signals, count,
                              attrs, attrsIdxs, numAttrs,
-                             *hip_stream, true, /*failIdx=*/nullptr));
+                             *hip::getStream(stream), true, /*failIdx=*/nullptr));
 }
 
 hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src, size_t size,
