@@ -1360,6 +1360,7 @@ TEST(GpuVmTranslation, InvalidationDrainsAnInFlightAccessAndRevokesOldSnapshots)
   const std::optional<GpuVmAccess> current_access = gpu_vm.snapshot(handle);
   ASSERT_TRUE(current_access);
   EXPECT_NE(current_access->cache_namespace(), old_access->cache_namespace());
+  EXPECT_NE(current_access->cache_identity(), old_access->cache_identity());
   EXPECT_EQ(current_access->read(0, stale_value), VmAccessOutcome::Complete);
 }
 
@@ -1462,6 +1463,25 @@ TEST(GpuVmTranslation, AccessBatchRefreshesReusedVmidAndKeepsHandleRoutingDistin
   EXPECT_EQ(gpu_vm.borrow_snapshot_vmid(7), repeated);
 }
 
+TEST(GpuVmTranslation, ScopedCachesIsolateBorrowedVmidSnapshots) {
+  GpuVm vm;
+  const AddressSpaceHandle handle = vm.register_translated(7, std::make_shared<ByteTranslator>(),
+                                                           std::make_shared<TestPhysicalMemory>());
+  ASSERT_TRUE(handle);
+  const GpuVmAccessBatchGuard batch;
+  const GpuVmAccess *outer = vm.borrow_snapshot_vmid(7);
+  ASSERT_NE(outer, nullptr);
+  {
+    const GpuVmAccessBatchGuard::ScopedCache scope;
+    const GpuVmAccessBatchGuard nested;
+    const GpuVmAccess *inner = vm.borrow_snapshot_vmid(7);
+    ASSERT_NE(inner, nullptr);
+    EXPECT_NE(inner, outer);
+    EXPECT_EQ(vm.borrow_snapshot_vmid(7), inner);
+  }
+  EXPECT_EQ(vm.borrow_snapshot_vmid(7), outer);
+}
+
 TEST(GpuVmTranslation, AccessBatchDistinguishesReusedVmStorage) {
   const GpuVmAccessBatchGuard batch;
   std::optional<GpuVm> gpu_vm(std::in_place);
@@ -1556,6 +1576,8 @@ TEST(GpuVmTranslation, PublicSnapshotsRefreshQueueMetadataInsideAccessBatch) {
   EXPECT_EQ(retained_vmid->info().queue_references, 1u);
   EXPECT_TRUE(retained_handle->is_current());
   EXPECT_TRUE(retained_vmid->is_current());
+  EXPECT_NE(initial_handle->cache_identity(), 0u);
+  EXPECT_EQ(retained_vmid->cache_identity(), initial_handle->cache_identity());
   EXPECT_EQ(gpu_vm.borrow_snapshot(handle), borrowed_handle);
   EXPECT_EQ(gpu_vm.borrow_snapshot_vmid(7), borrowed_vmid);
 }

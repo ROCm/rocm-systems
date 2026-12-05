@@ -4270,6 +4270,31 @@ TEST(GpuMemoryTest, FullPageUnmapAndRemapRefreshesCachedBacking) {
   }
 }
 
+TEST(GpuMemoryThreadingTest, ExclusiveProbeDrainsContendedBackingReaders) {
+  using Access = amdgpu::LegacyAddressSpaceTestAccess;
+  uint64_t storage = 0;
+  auto &stripe = *Access::backing_atomic_mutex_for(&storage);
+  // Enter the contended reader path without depending on a scheduling race.
+  auto first = Access::lock_contended_reader(stripe);
+  auto *primary = first.mutex();
+  first.unlock();
+  auto reader = stripe.lock_copy(/*write=*/false);
+  ASSERT_NE(reader.mutex(), primary);
+  auto probe = std::async(std::launch::async,
+                          [&] { return std::unique_lock(stripe, std::try_to_lock).owns_lock(); });
+  EXPECT_FALSE(probe.get());
+  reader.unlock();
+
+  // A refused probe must keep reading open on the shards. A successful
+  // writer must close it and return subsequent readers to the primary.
+  EXPECT_NE(stripe.lock_copy(/*write=*/false).mutex(), primary);
+  {
+    std::unique_lock writer(stripe, std::try_to_lock);
+    ASSERT_TRUE(writer.owns_lock());
+  }
+  EXPECT_EQ(stripe.lock_copy(/*write=*/false).mutex(), primary);
+}
+
 TEST(GpuMemoryThreadingTest, SplitMappedAtomicLocksEveryBackingStripe) {
   rocjitsu::test::LegacyGpuMemoryFixture memory("memory");
   constexpr uint32_t kPid = 7;
@@ -4696,6 +4721,39 @@ TEST(GpuMemoryThreadingTest, IndependentL2sReadWholeMappedLinePublications) {
 }
 
 #if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
+TEST(GpuMemoryTest, WholePageReadFaultAcrossHostPagesPublishesNoPrefix) {
+  using namespace amdgpu;
+  constexpr uint32_t vmid = 7;
+  constexpr uint64_t page = 0x40000000;
+  constexpr size_t page_size = KfdProcess::kPageSize;
+  constexpr size_t size = kMaxMemoryTransactionBytes;
+  constexpr uint64_t address = page + page_size - size;
+  auto *storage = static_cast<uint8_t *>(
+      mmap(nullptr, 2 * page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(storage, MAP_FAILED);
+  const auto unmap = [](uint8_t *p) { EXPECT_EQ(munmap(p, 2 * page_size), 0); };
+  std::unique_ptr<uint8_t, decltype(unmap)> pages(storage, unmap);
+  KfdProcess process(vmid);
+  rocjitsu::test::LegacyGpuMemoryFixture memory("memory");
+  process.map_pages(page, storage + size / 2, page_size);
+  memory.register_process(vmid, &process.page_table_, &process.page_table_mutex_,
+                          process.page_table_generation());
+  auto &space = memory.legacy_address_space(vmid);
+  std::array<uint8_t, size> dst;
+  dst.fill(0xa5);
+  const auto original = dst;
+  ASSERT_EQ(mprotect(storage + page_size, page_size, PROT_NONE), 0);
+  const auto refused = space.read_step(address, dst, vmid);
+  EXPECT_EQ(refused.outcome, CopyOutcome::Faulted);
+  EXPECT_EQ(refused.completed_bytes, 0u);
+  EXPECT_EQ(dst, original);
+  ASSERT_EQ(mprotect(storage + page_size, page_size, PROT_READ | PROT_WRITE), 0);
+  const auto retried = space.read_step(address, dst, vmid);
+  EXPECT_EQ(retried.outcome, CopyOutcome::Complete);
+  EXPECT_EQ(retried.completed_bytes, size);
+  EXPECT_EQ(dst, (std::array<uint8_t, size>{}));
+}
+
 TEST(GpuMemoryThreadingTest, GuardedLineCopyReleasesStripesAfterHostFault) {
   constexpr uint32_t kPid = 7;
   constexpr uint64_t kAddress = 0x40000000;
@@ -4785,6 +4843,56 @@ TEST(GpuMemoryTest, IdentityMappedEntryStillEnforcesItsExtent) {
   EXPECT_EQ(memory.resolve_host_ptr(gpu_va + kAllocationSize, kPid), nullptr);
 }
 
+TEST(GpuMemoryTest, RoutedReadRechecksGrantPublicationBeforeAdmission) {
+  using namespace amdgpu;
+  constexpr uint32_t vmid = 7;
+  constexpr uint64_t address = 0x40000000;
+  uint8_t backing = 42;
+  KfdProcess process(vmid);
+  process.map_pages(address, &backing, 1);
+  auto epoch = std::make_shared<std::atomic<uint64_t>>(1);
+  bool retire = false;
+  GpuMemory memory("memory");
+  GpuVm vm;
+  LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto binding = adapter.register_address_space(
+      vmid, {.page_table = &process.page_table_,
+             .page_table_mutex = &process.page_table_mutex_,
+             .page_table_generation = process.page_table_generation(),
+             .request_mutex = process.page_table_request_mutex(),
+             .access_admission =
+                 [](uint64_t, size_t, VmAccessKind) {
+                   return VmAccessAdmission{.outcome = VmAccessOutcome::Faulted};
+                 },
+             .local_grant_epoch = epoch,
+             .local_grant =
+                 [&](uint64_t, size_t) {
+                   if (epoch->load() == 2 && retire) {
+                     epoch->store(3);
+                     return VmLocalGrant{address, address + 1, 2};
+                   }
+                   return epoch->load() == 1 ? VmLocalGrant{address, address + 1, 1}
+                                             : VmLocalGrant{};
+                 },
+             .data_route =
+                 [&](uint64_t, size_t, VmAccessKind) {
+                   // The deferred-route probe sees no grant in epoch 2. Race the
+                   // subsequent synchronous route lookup with retirement.
+                   retire = true;
+                   return LegacyDataRoute{.first_extent_bytes = 1};
+                 }});
+  const auto access = vm.snapshot(binding);
+  ASSERT_TRUE(access);
+  std::array<std::byte, 1> dst{};
+  ASSERT_EQ(access->read(address, dst), VmAccessOutcome::Complete);
+  EXPECT_EQ(dst.front(), std::byte{42});
+  epoch->store(2);
+  dst.front() = std::byte{23};
+  EXPECT_EQ(access->read(address, dst), VmAccessOutcome::Faulted);
+  EXPECT_EQ(epoch->load(), 3u);
+  EXPECT_EQ(dst.front(), std::byte{23});
+}
+
 class StridedReadMemory {
 public:
   static constexpr uint32_t kPid = 7;
@@ -4859,6 +4967,50 @@ TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
 }
 
 #if !defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+TEST(GpuMemoryTest, LocalUcWordsRequireCurrentPolicyAndStopAtGrantRetirement) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  Mem fixture;
+  const std::array<uint32_t, 4> expected{11, 22, 33, 44};
+  std::memcpy(fixture.bytes.data(), expected.data(), sizeof(expected));
+  fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), Mem::kPage, Mtype::UC);
+  const auto access = fixture.vm.snapshot(fixture.handle);
+  ASSERT_TRUE(access);
+  const auto grant = access->local_grant_view(Mem::kRead, sizeof(expected));
+  ASSERT_TRUE(grant);
+  std::array<uint32_t, 4> dst{};
+  uint32_t attempted = 0;
+  const auto count = [&](uint64_t ea) {
+    EXPECT_EQ(ea, Mem::kRead + sizeof(uint32_t) * attempted);
+    ++attempted;
+  };
+  ASSERT_EQ(access->try_read_local_uc_words(grant, Mem::kRead, dst, Mtype::RW, count),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(dst, expected);
+  EXPECT_EQ(attempted, dst.size());
+
+  // A grant can survive a PTE change. The old PTE's UC policy cannot.
+  fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), Mem::kPage, Mtype::RW);
+  attempted = 0;
+  dst.fill(0);
+  ASSERT_EQ(access->try_read_local_uc_words(grant, Mem::kRead, dst, Mtype::RW, count),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(attempted, 0u);
+
+  // Instruction UC still applies. Retire the grant after the second word
+  // has been admitted so subsequent words must take the ordinary path.
+  const auto retire = [&](uint64_t ea) {
+    count(ea);
+    if (attempted == 2) {
+      fixture.epoch->fetch_add(1);
+    }
+  };
+  ASSERT_EQ(access->try_read_local_uc_words(grant, Mem::kRead, dst, Mtype::UC, retire),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(attempted, 2u);
+  EXPECT_EQ(dst, (std::array<uint32_t, 4>{11, 22, 0, 0}));
+}
+
 TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMappedAlias) {
   using namespace amdgpu;
   using Mem = StridedReadMemory;
@@ -4877,7 +5029,8 @@ TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMapped
       L2Cache writer("writer");
       writer.set_backing_memory(&fixture.memory);
       writer.set_gpu_vm(&fixture.vm);
-      std::barrier start(2);
+      constexpr unsigned num_readers = 4;
+      std::barrier start(num_readers + 1);
       std::atomic<bool> failed{false};
       std::thread producer([&] {
         std::array<uint32_t, kMaxMemoryTransactionBytes / sizeof(uint32_t)> words;
@@ -4895,29 +5048,41 @@ TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMapped
           }
         }
       });
-      start.arrive_and_wait();
-      std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
-      for (unsigned i = 0; i < rounds; ++i) {
-        const uint64_t address = Mem::kRead + (i % 2) * sizeof(uint32_t);
-        if (access->try_read_rows(address, stride, width, std::as_writable_bytes(std::span(dst))) !=
-            2) {
-          failed.store(true, std::memory_order_relaxed);
-        }
-        for (size_t row = 0; row < 2; ++row) {
-          for (size_t col = 0; col < width;) {
-            const size_t chunk = policy.chunk_size(address + row * stride + col, width - col);
-            const auto words = std::span(dst).subspan((row * width + col) / sizeof(uint32_t),
-                                                      chunk / sizeof(uint32_t));
-            if (!std::ranges::all_of(words,
-                                     [&](uint32_t value) { return value == words.front(); })) {
-              failed.store(true, std::memory_order_relaxed);
+      const auto read = [&] {
+        start.arrive_and_wait();
+        std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
+        for (unsigned i = 0; i < rounds; ++i) {
+          const uint64_t address = Mem::kRead + (i % 2) * sizeof(uint32_t);
+          if (access->try_read_rows(address, stride, width,
+                                    std::as_writable_bytes(std::span(dst))) != 2) {
+            failed.store(true, std::memory_order_relaxed);
+          }
+          for (size_t row = 0; row < 2; ++row) {
+            for (size_t col = 0; col < width;) {
+              const size_t chunk = policy.chunk_size(address + row * stride + col, width - col);
+              const auto words = std::span(dst).subspan((row * width + col) / sizeof(uint32_t),
+                                                        chunk / sizeof(uint32_t));
+              if (!std::ranges::all_of(words,
+                                       [&](uint32_t value) { return value == words.front(); })) {
+                failed.store(true, std::memory_order_relaxed);
+              }
+              col += chunk;
             }
-            col += chunk;
           }
         }
+      };
+      // Repeated reads contend on both stripes while the alias writes
+      // require exclusive access to each whole transaction.
+      std::array<std::thread, num_readers> readers;
+      for (auto &reader : readers) {
+        reader = std::thread(read);
+      }
+      for (auto &reader : readers) {
+        reader.join();
       }
       producer.join();
       ASSERT_FALSE(failed.load()) << "transaction bytes " << policy.bytes();
+      std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
       ASSERT_EQ(
           access->try_read_rows(Mem::kRead, stride, width, std::as_writable_bytes(std::span(dst))),
           2u);

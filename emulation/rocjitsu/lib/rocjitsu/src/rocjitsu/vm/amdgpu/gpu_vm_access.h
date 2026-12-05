@@ -229,13 +229,15 @@ struct VmLocalGrant {
 class VmLocalGrantView {
 public:
   VmLocalGrantView() = default;
-  explicit operator bool() const { return grant_.end != 0; }
-  uint64_t generation() const { return grant_.generation; }
+  explicit operator bool() const { return end_ != 0; }
+  uint64_t generation() const { return generation_; }
   uint64_t identity() const { return identity_; }
 
-  bool covers(uint64_t address, size_t size) const {
-    return address >= grant_.begin && address < grant_.end && size &&
-           size <= grant_.end - address &&
+  [[gnu::always_inline]] bool covers(uint64_t address, size_t size) const {
+    // An address past the end wraps remaining above end_, hence above length_.
+    // An address before the start also leaves more than length_ bytes.
+    const uint64_t remaining = end_ - address;
+    return size && size <= remaining && remaining <= length_ &&
            publication_->load(std::memory_order_acquire) == epoch_ &&
            valid_->load(std::memory_order_acquire);
   }
@@ -244,10 +246,12 @@ private:
   friend class GpuVmAccess;
   VmLocalGrantView(VmLocalGrant grant, const std::atomic<uint64_t> &publication,
                    const std::atomic<bool> &valid, uint64_t epoch, uint64_t identity)
-      : grant_(grant), publication_(&publication), valid_(&valid), epoch_(epoch),
-        identity_(identity) {}
+      : end_(grant.end), length_(grant.end - grant.begin), generation_(grant.generation),
+        publication_(&publication), valid_(&valid), epoch_(epoch), identity_(identity) {}
 
-  VmLocalGrant grant_;
+  uint64_t end_ = 0;
+  uint64_t length_ = 0;
+  uint64_t generation_ = 0;
   const std::atomic<uint64_t> *publication_ = nullptr;
   const std::atomic<bool> *valid_ = nullptr;
   uint64_t epoch_ = 0;
@@ -836,7 +840,10 @@ public:
   /// @brief Process-unique identity of this immutable backing generation.
   /// @details Ordinary snapshots of one live generation share the identity;
   /// replacement, invalidation, or VMID reuse receives a different one.
-  [[nodiscard]] uint64_t cache_identity() const;
+  [[nodiscard]] uint64_t cache_identity() const {
+    // A moved-from snapshot no longer owns the state or its grant counters.
+    return access_state_ ? cache_identity_ : 0;
+  }
   /// @brief Whether this binding's execute policy permits resident I$ hits
   /// without consulting live frontend grants.
   [[nodiscard]] bool execute_admission_is_fixed() const;
@@ -979,6 +986,14 @@ public:
   /// Optional fault-free read from private UC RAM, with no allocation or callbacks.
   /// Refusal leaves the destination unchanged; issue original accesses afterward.
   [[nodiscard]] bool try_read_uncached_ram(uint64_t address, std::span<std::byte> bytes) const;
+  /// Read a prefix of same-line UC words using ordinary backing transactions.
+  /// count_word observes each attempted dword, including one that faults. The
+  /// observer runs with backing leases held and must only update counters.
+  /// On Complete, retry any unattempted suffix through the ordinary path.
+  [[nodiscard]] VmAccessOutcome
+  try_read_local_uc_words(const VmLocalGrantView &grant, uint64_t address, std::span<uint32_t> dst,
+                          Mtype instruction_mtype,
+                          const std::function<void(uint64_t)> &count_word) const;
   /// No-effect refusal; sources must not overlap the admitted guest destination.
   [[nodiscard]] bool try_write_private_dwords(std::span<const VmRamDwordStore> stores,
                                               Mtype instruction_mtype, Mtype expected_mtype) const;
@@ -1024,8 +1039,7 @@ private:
   friend class GpuVm;
 
   GpuVmAccess(AddressSpaceHandle address_space, AddressSpaceInfo info,
-              std::shared_ptr<GpuVmAccessState> access_state)
-      : address_space_(address_space), info_(info), access_state_(std::move(access_state)) {}
+              std::shared_ptr<GpuVmAccessState> access_state);
 
   friend class GpuVmTransferBatch;
   void report_terminal_fault(uint64_t address, VmAccessKind access, VmAccessOutcome outcome) const;
@@ -1042,6 +1056,7 @@ private:
 
   AddressSpaceHandle address_space_;
   AddressSpaceInfo info_;
+  uint64_t cache_identity_;
   std::shared_ptr<GpuVmAccessState> access_state_;
 };
 
