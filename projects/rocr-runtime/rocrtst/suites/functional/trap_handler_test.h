@@ -9,6 +9,7 @@
 
 #include "common/base_rocr.h"
 #include "hsa/hsa.h"
+#include "hsa/hsa_ext_amd.h"
 #include "suites/test_common/test_base.h"
 
 #include <atomic>
@@ -84,7 +85,7 @@ class TrapHandlerTest : public TestBase {
    * @brief Test memory violation (NULL pointer dereference)
    *
    * Dispatches kernel with NULL pointer argument.
-   * Expects: HSA_STATUS_ERROR_MEMORY_FAULT via callback
+   * Expects: the queue reports a VM fault (HSA_AMD_QUEUE_INFO_VM_FAULT_STATUS)
    */
   void TestTrapMemoryViolation();
 
@@ -112,6 +113,13 @@ class TrapHandlerTest : public TestBase {
    * Expects: HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION via callback
    */
   void TestTrapApertureViolation();
+
+  /**
+   * @brief Test a dispatch that declares no private segment for a kernel that needs one
+   *
+   * Expects: HSA_STATUS_ERROR_INVALID_PACKET_FORMAT via callback
+   */
+  void TestScratchUndeclared();
 
   /**
    * @brief Control test - no trap
@@ -149,6 +157,14 @@ class TrapHandlerTest : public TestBase {
   void RunTestOnAllGPUs(const char* kernel_name, hsa_status_t expected_status,
                         bool pass_null_ptr = false, int divisor_value = 1,
                         bool skip_gfx110x = false);
+
+  // Claims the GPU memory fault event so the runtime does not abort the process.
+  static hsa_status_t SystemEventCallback(const hsa_amd_event_t* event, void* data);
+  bool RegisterFaultEventHandler();
+
+  // Dispatch with private_segment_size = 0 regardless of the kernel's requirement.
+  bool zero_private_segment_{false};
+  bool gpu_skipped_{false};
 
   // Test results tracking
   int tests_passed_{0};

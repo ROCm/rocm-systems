@@ -43,7 +43,14 @@
  *
  */
 
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 #include <memory>
 
@@ -824,6 +831,66 @@ TEST(rocrtstFunc, DISABLED_DebugBasicTests) {
 // Trap Handler Tests (SWDEV-209233)
 // Tests s_trap instruction handling and queue error callbacks.
 
+// A GPU memory fault leaves the process's queues on that GPU evicted, so a later test in the
+// same process hangs. Run such a test in a child process that does its own hsa_init.
+static void RunTrapTestInChild(void (TrapHandlerTest::*test_fn)()) {
+#ifdef ROCRTST_ASAN
+    // fork is unsupported under ASan; the test's ctest category still gives it its own process.
+    TrapHandlerTest th;
+    if (!RunCustomTestProlog(&th)) return;
+    (th.*test_fn)();
+    RunCustomTestEpilog(&th);
+    return;
+#endif
+    const int kChildSkipped = 2;
+    const auto kChildTimeout = std::chrono::minutes(5);
+    const size_t skips_before = rocrtst::SkippedTestTracker::getInstance().getTotalCount();
+
+    fflush(nullptr);
+    pid_t pid = fork();
+    ASSERT_GE(pid, 0) << "fork failed";
+    if (pid == 0) {
+        {
+            TrapHandlerTest th;
+            if (RunCustomTestProlog(&th)) {
+                (th.*test_fn)();
+                RunCustomTestEpilog(&th);
+            }
+        }
+        int rc = 0;
+        if (::testing::Test::HasFailure()) {
+            rc = 1;
+        } else if (rocrtst::SkippedTestTracker::getInstance().getTotalCount() > skips_before) {
+            rc = kChildSkipped;
+        }
+        fflush(nullptr);
+        _exit(rc);
+    }
+
+    int status = 0;
+    const auto deadline = std::chrono::steady_clock::now() + kChildTimeout;
+    pid_t done = 0;
+    while ((done = waitpid(pid, &status, WNOHANG)) == 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (done == 0) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        FAIL() << "Child process timed out";
+    }
+    ASSERT_EQ(done, pid) << "waitpid failed";
+    ASSERT_TRUE(WIFEXITED(status)) << "Child process killed by signal " << WTERMSIG(status);
+    if (WEXITSTATUS(status) == kChildSkipped) {
+        const ::testing::TestInfo* info = ::testing::UnitTest::GetInstance()->current_test_info();
+        rocrtst::SkippedTestTracker::getInstance().recordSkip(
+            std::string(info->test_case_name()) + "." + info->name(),
+            "Skipped in child process (see test output)");
+        return;
+    }
+    EXPECT_EQ(0, WEXITSTATUS(status)) << "Child process reported a test failure";
+}
+
 TEST(rocrtstFunc, TrapHandler_NoTrap) {
     TrapHandlerTest th;
     if (!RunCustomTestProlog(&th)) return;
@@ -856,13 +923,8 @@ TEST(rocrtstFunc, DISABLED_TrapHandler_Debugger) {
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: Memory fault triggers trap but causes queue state corruption
-// during cleanup in Debug builds. Needs runtime fixes for clean error recovery.
-TEST(rocrtstFunc, DISABLED_TrapHandler_MemoryViolation) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapMemoryViolation();
-    RunCustomTestEpilog(&th);
+TEST(rocrtstFunc, TrapHandler_MemoryViolation) {
+    RunTrapTestInChild(&TrapHandlerTest::TestTrapMemoryViolation);
 }
 
 // DISABLED: The instruction encoding 0xB0FF0000 may not trigger illegal
@@ -883,13 +945,12 @@ TEST(rocrtstFunc, DISABLED_TrapHandler_MathException) {
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: Wild pointer access triggers trap but causes queue state corruption
-// during cleanup in Debug builds. Needs runtime fixes for clean error recovery.
-TEST(rocrtstFunc, DISABLED_TrapHandler_ApertureViolation) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapApertureViolation();
-    RunCustomTestEpilog(&th);
+TEST(rocrtstFunc, TrapHandler_ApertureViolation) {
+    RunTrapTestInChild(&TrapHandlerTest::TestTrapApertureViolation);
+}
+
+TEST(rocrtstFunc, TrapHandler_ScratchUndeclared) {
+    RunTrapTestInChild(&TrapHandlerTest::TestScratchUndeclared);
 }
 
 TEST(rocrtstFunc, Memory_Alignment_Test) {
