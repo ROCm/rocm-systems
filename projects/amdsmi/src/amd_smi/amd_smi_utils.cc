@@ -677,6 +677,24 @@ amdsmi_status_t smi_amdgpu_plx_temp_from_metrics(const amdsmi_gpu_metrics_t& met
   return AMDSMI_STATUS_SUCCESS;
 }
 
+bool smi_amdgpu_is_valid_temp_query(amdsmi_temperature_type_t sensor_type,
+                                    amdsmi_temperature_metric_t metric) {
+  const auto type = static_cast<uint32_t>(sensor_type);
+  const bool valid_type =
+      type <= AMDSMI_TEMPERATURE_TYPE_PLX ||
+      (type >= AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_FIRST && type <= AMDSMI_TEMPERATURE_TYPE__MAX);
+  return valid_type && static_cast<uint32_t>(metric) <= AMDSMI_TEMP_LAST;
+}
+
+amdsmi_status_t smi_amdgpu_temp_from_millidegrees(int64_t millidegrees, int64_t* temperature) {
+  constexpr int64_t kAbsoluteZeroMillidegrees = -273150;
+  if (millidegrees <= kAbsoluteZeroMillidegrees) {
+    return AMDSMI_STATUS_NOT_SUPPORTED;
+  }
+  *temperature = millidegrees / 1000;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
 amdsmi_status_t smi_amdgpu_get_pcie_speed_from_pcie_type(uint16_t pcie_type, uint32_t* pcie_speed) {
   switch (pcie_type) {
     case 1:
