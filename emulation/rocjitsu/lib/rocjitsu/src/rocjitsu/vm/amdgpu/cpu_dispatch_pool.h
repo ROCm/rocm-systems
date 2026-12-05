@@ -50,6 +50,7 @@ public:
     for (uint32_t i = 0; i < worker_count; ++i) {
       workers_.emplace_back([this](std::stop_token stop) { worker_loop(stop); });
     }
+    workers_started_.fetch_add(worker_count, std::memory_order_relaxed);
   }
 
   ~CpuDispatchPool() {
@@ -69,6 +70,10 @@ public:
   }
 
   uint32_t thread_count() const { return static_cast<uint32_t>(workers_.size() + 1); }
+
+  /// @returns How many workers every pool in this process has started so far,
+  ///          including those of pools since destroyed.
+  static uint64_t workers_started() { return workers_started_.load(std::memory_order_relaxed); }
 
   FunctionalQuantumResult run(std::span<ComputeUnitCore *> tasks, uint32_t threads) {
     std::vector<FunctionalQuantumResult> results(tasks.size());
@@ -218,6 +223,7 @@ private:
   Submission *ready_tail_ = nullptr;
   bool stopping_ = false;
   std::vector<std::jthread> workers_;
+  static inline std::atomic<uint64_t> workers_started_{0};
 };
 
 } // namespace amdgpu

@@ -4,12 +4,10 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// One bootstrap all-gather + caller-supplied reduction, shared by the GIN
-// Anvil-SDMA setup paths that have to agree a decision across every rank.
-// Internal header: not installed, not part of any public surface.
+// One bootstrap all-gather plus a caller-supplied reduction. Internal header, not installed.
 
-#ifndef NCCL_GIN_BOOTSTRAP_AGREE_H_
-#define NCCL_GIN_BOOTSTRAP_AGREE_H_
+#ifndef NCCL_BOOTSTRAP_AGREE_H_
+#define NCCL_BOOTSTRAP_AGREE_H_
 
 #ifdef __cplusplus
 
@@ -31,7 +29,7 @@
 // succeeded, so a caller that reduces into an out-param must treat a non-
 // ncclSuccess return as "no decision", not as a negative vote.
 template <typename T, typename ReduceFn>
-static inline ncclResult_t ncclGinBootstrapAgree(struct ncclComm* comm, T const& local, ReduceFn reduce) {
+static inline ncclResult_t ncclBootstrapAgree(struct ncclComm* comm, T const& local, ReduceFn reduce) {
   if (comm == nullptr || comm->nRanks < 1) return ncclInternalError;
   const int nRanks = comm->nRanks;
   const int rank = comm->rank;
@@ -46,19 +44,20 @@ static inline ncclResult_t ncclGinBootstrapAgree(struct ncclComm* comm, T const&
   return ret;
 }
 
-// AND-reduces one int flag per rank. *allOk is written only on ncclSuccess.
-static inline ncclResult_t ncclGinBootstrapAgreeAll(struct ncclComm* comm, int localOk, int* allOk) {
-  int agreed = 1;
-  ncclResult_t ret = ncclGinBootstrapAgree(comm, localOk ? 1 : 0, [&agreed](int const* votes, int n) {
+// Min-reduces one int per rank into *value. *value is written only on ncclSuccess.
+// On 0/1 flags this is an AND: *value ends as 1 only if every rank passed 1.
+static inline ncclResult_t ncclBootstrapAllReduceMin(struct ncclComm* comm, int* value) {
+  int agreed = *value;
+  ncclResult_t ret = ncclBootstrapAgree(comm, *value, [&agreed](int const* values, int n) {
     for (int i = 0; i < n; i++) {
-      if (!votes[i]) agreed = 0;
+      if (values[i] < agreed) agreed = values[i];
     }
   });
   if (ret != ncclSuccess) return ret;
-  if (allOk) *allOk = agreed;
+  *value = agreed;
   return ncclSuccess;
 }
 
 #endif // __cplusplus
 
-#endif // NCCL_GIN_BOOTSTRAP_AGREE_H_
+#endif // NCCL_BOOTSTRAP_AGREE_H_

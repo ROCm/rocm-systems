@@ -24,7 +24,9 @@ THE SOFTWARE.
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
 #include <iostream>
+#include <memory>
 
 #include "amd_smi/amdsmi.h"
 #include "rdc/rdc.h"
@@ -118,6 +120,27 @@ rdc_status_t RdcPartitionImpl::rdc_get_num_partition_impl(uint32_t index, uint16
   }
   if (ret != AMDSMI_STATUS_SUCCESS) {
     return RDC_ST_UNKNOWN_ERROR;
+  }
+  // rdc_device_get_all() lists each partition of a partitioned GPU as a GPU of its own: a GPU
+  // index whose socket has more than one slot names one partition, so its count is 1. A
+  // partition instance index keeps the count of the GPU on its socket. A count of 1 stays.
+  const rdc_entity_info_t info = rdc_get_info_from_entity_index(index);
+  if (*num_partition > 1 && info.entity_role == RDC_DEVICE_ROLE_PHYSICAL &&
+      info.instance_index == 0) {
+    // The table can be listed again after get_num_partition() read it (RDC retries while a GPU is
+    // unavailable and may still be identified, or the first listing failed), so check the index
+    // again. A retry matches each GPU index to the same AMD SMI processor by handle, so the count
+    // and the slots below can disagree only if AMD SMI moved a processor to or from this socket.
+    const std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
+    if (info.device_index < table->size()) {
+      const uint32_t socket = (*table)[info.device_index].socket_index;
+      const auto slots =
+          std::count_if(table->begin(), table->end(),
+                        [socket](const GpuHandleEntry& e) { return e.socket_index == socket; });
+      if (slots > 1) {
+        *num_partition = 1;
+      }
+    }
   }
   return RDC_ST_OK;
 }

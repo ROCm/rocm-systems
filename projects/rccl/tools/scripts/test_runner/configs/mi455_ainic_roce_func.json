@@ -174,6 +174,12 @@
         }
       ]
     },
+    "net_plugin_selection_mseg": {
+      "extends": "net_plugin_selection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
     "net_ib_base": {
       "extends": "default",
       "is_gtest": true,
@@ -6363,6 +6369,63 @@
       "extends": "dda_fabric_broadcast_ll128_base",
       "num_ranks": 8,
       "num_gpus": 8
+    },
+    "net_ib_gdr_flush_mseg": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_gdr_flush_flag_mseg": {
+      "extends": "net_ib_gdr_flush_flag",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_initialization_mseg": {
+      "extends": "net_ib_initialization",
+      "description": "The inherited NetIB_Init_PluginMatchesEnv pins IB-MSEG for NCCL_NET=IB under the switch; DefaultIsIbMseg is left out because AINIC keeps IB-CAST for an unset NCCL_NET",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_properties_mseg": {
+      "extends": "net_ib_properties",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_connection_mseg": {
+      "extends": "net_ib_connection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_memory_mseg": {
+      "extends": "net_ib_memory",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_transfer_mseg": {
+      "extends": "net_ib_transfer",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_wqe_lat_mseg": {
+      "extends": "net_ib_wqe_lat",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
     }
   },
   "test_suites": [
@@ -6441,6 +6504,12 @@
       "name": "NET - Plugin selection from NCCL_NET",
       "description": "NCCL_NET name resolution guardrails: case-insensitive matching, the ROCM-IB alias, and no silent fallback to plain IB on an unknown name (single rank, no NIC required)",
       "config": "net_plugin_selection",
+      "enabled": true
+    },
+    {
+      "name": "NET - Plugin selection from NCCL_NET (IB-MSEG)",
+      "description": "The test fixture's NCCL_NET resolution under NCCL_MULTI_SEGMENT_REGISTER=1: IB and unset select IB-MSEG (IB-CAST on AINIC), so the (IB-MSEG) NET IB suites drive the IB-MSEG plugin. The library's own selection is covered by the host plugin tests (single rank, no NIC required).",
+      "config": "net_plugin_selection_mseg",
       "enabled": true
     },
     {
@@ -7360,6 +7429,54 @@
       "name": "DDA Fabric Broadcast LL128 - 8-Rank",
       "description": "DDA fabric Broadcast LL128 two-shot data checks on 8 GPUs (fanOut=1 and default). Requires gfx1250 with MNNVL fabric DDA under UT_DDA_FABRIC_REQUIRE_INIT=1.",
       "config": "dda_fabric_broadcast_ll128_8rank",
+      "enabled": true
+    },
+    {
+      "name": "GDR Flush - Whitebox ncclIbIflush (Single-Node, 2-Rank) (IB-MSEG)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush: with the flush off the recv buffer keeps its unsynchronized hipMemset value (AICOMRCCL-2829), and with it on ionic rejects the flush RDMA READ.",
+      "config": "net_ib_gdr_flush_mseg",
+      "enabled": false
+    },
+    {
+      "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank) (IB-MSEG)",
+      "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush_flag: gfx1250 cannot use the flag, so every case would skip.",
+      "config": "net_ib_gdr_flush_flag_mseg",
+      "enabled": false
+    },
+    {
+      "name": "NET IB - Initialization Tests (IB-MSEG)",
+      "description": "InfiniBand plugin initialization and device enumeration. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_initialization_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Device Properties (IB-MSEG)",
+      "description": "InfiniBand device property queries. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_properties_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Connection Setup (IB-MSEG)",
+      "description": "InfiniBand connection lifecycle and rapid reconnect tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_connection_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Memory Registration (IB-MSEG)",
+      "description": "InfiniBand memory registration tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_memory_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Data Transfer (IB-MSEG)",
+      "description": "InfiniBand data transfer and stress tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_transfer_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - WQE Latency Monitor (IB-MSEG)",
+      "description": "AICOMRCCL-2013: per-QP WQE latency monitor on live connections, default QP layout. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_wqe_lat_mseg",
       "enabled": true
     }
   ]

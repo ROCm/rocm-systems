@@ -201,8 +201,8 @@ TEST(ConversionBf16WidenW64, SdwaOutput) {
       const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
       const uint64_t mode = RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_2;
       const int error = rj_arith_v_cvt_f32_bf16_w64(flags, ~0ULL, mode, values.v + 1, values.v);
-      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         EXPECT_EQ(rj_arith_v_cvt_f32_bf16_w64(flags, 0, mode, nullptr, nullptr), error);
       } else {

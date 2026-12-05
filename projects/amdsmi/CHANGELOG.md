@@ -82,6 +82,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Changed
 
+- **Node power management and baseboard temperatures now follow the driver's `pm_dev_attr` capability flags**.  
+  - On ASICs that expose `/sys/class/drm/card*/device/pm_dev_attr`, `amd-smi node` reads node power management and baseboard data from the devices the driver marks as their managers (older ASICs still use the OAM 0 device), and `amd-smi metric -b` / `amd-smi monitor -b` skip baseboard sensor reads on GPUs the driver does not mark as the baseboard manager (shown as `N/A`); behavior on older ASICs is unchanged.
+
 - **The `amdsmi` Python wheel now uses standard SPDX license metadata**.  
   - `pip show amdsmi` reports `License-Expression: MIT`; building the wheel from source now needs setuptools 77 or later (Python 3.9 or later).
 

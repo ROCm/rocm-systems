@@ -10,6 +10,7 @@
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -65,14 +66,14 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::float16_conversion_x86_64_v4(Format, Op, flags, exec_mask, mode, d[0], a[0],
                                                   b ? b[0] : nullptr, c ? c[0] : nullptr, Gfx950);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::float16_conversion_x86_64_v3(Format, Op, flags, exec_mask, mode, d[0], a[0],
                                                   b ? b[0] : nullptr, c ? c[0] : nullptr, Gfx950);
     return RJ_ARITH_SUCCESS;
@@ -172,11 +173,10 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
        (Op != Float16Conversion::Pack && Op != Float16Conversion::StochasticPack)) &&
       (Op != Float16Conversion::Widen || !uncaptured_sdwa_widen);
   flags = rocjitsu::arith::resolve_compatibility(
-      flags,
-      qualified ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS : RJ_ARITH_SEMANTICS_LOOSE);
+      flags, qualified ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE);
   if (!qualified) {
     if (rocjitsu::arith::is_exact(flags) &&
-        (flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+        (flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
       return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
   }

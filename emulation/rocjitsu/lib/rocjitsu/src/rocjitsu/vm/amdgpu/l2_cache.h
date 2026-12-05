@@ -416,8 +416,7 @@ public:
   /// @brief Invalidate all L2 lines.
   void invalidate_all() {
     auto maintenance_lock = acquire_cache_maintenance();
-    cache_.invalidate_all();
-    clear_all_dirty_bytes();
+    discard_all_lines_locked();
   }
 
   /// @brief Invalidate L2 lines covering an address range.
@@ -464,6 +463,10 @@ public:
   /// correct for a global flush. Retained only for call-site signature symmetry.
   VmAccessOutcome flush_all(uint32_t vmid = 0);
 
+  /// @brief GFX12 GLOBAL_INV at device (false) or system (true) scope.
+  /// @details Device scope preserves a sole L2. If it has a peer, or at
+  /// system scope, write back and invalidate the issuing CU's L2.
+  VmAccessOutcome invalidate_for_scope(bool system_scope);
   /// Apply CDNA4 BUFFER_INV to this XCD's noncoherent lines. Device scope
   /// retains a sole L2. System scope applies regardless of the topology.
   VmAccessOutcome invalidate_buffer_scope(bool system_scope);
@@ -661,6 +664,9 @@ private:
   std::shared_lock<MaintenanceMutex> try_acquire_peer_cache_access();
   std::unique_lock<MaintenanceMutex> acquire_cache_maintenance();
   void synchronize_epoch_locked();
+  /// Discard every line and its dirty bytes; no line is SHARED afterwards.
+  /// @pre The caller holds cache maintenance.
+  void discard_all_lines_locked();
   // Borrowed tags and bytes remain usable while the caller holds the set lock
   // and does not replace or invalidate their way.
   void discard_rebound_line_locked(uint64_t addr, uint32_t vmid, CacheStore::Allocation &line);
@@ -732,6 +738,9 @@ private:
   std::mutex dirty_bytes_mutex_;
   std::map<std::pair<uint32_t, uint64_t>, DirtyMask> dirty_bytes_;
   std::atomic<bool> has_dirty_lines_{false};
+  // Scoped invalidation must preserve SHARED lines. If none can remain
+  // after writeback, it can use whole-cache invalidation.
+  std::atomic<bool> may_have_shared_lines_{false};
   std::vector<simdojo::Port *> cpl_ports_;
   struct alignas(64) DiagnosticCounters {
     std::atomic<uint64_t> writes{0};

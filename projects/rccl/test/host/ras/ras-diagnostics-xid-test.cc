@@ -14,6 +14,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -209,6 +211,51 @@ TEST(RasDiagnosticsXidMicrotest, KmsgWindowIsHalfOpen) {
   ASSERT_EQ(2, scan.nStored);
   EXPECT_EQ(31u, scan.events[0].code);
   EXPECT_EQ(43u, scan.events[1].code);
+}
+
+TEST(RasDiagnosticsXidMicrotest, KmsgHeaderParsesTheSequenceNumber) {
+  uint64_t seq = 0;
+  uint64_t usec = 0;
+  const char* message = nullptr;
+  ASSERT_TRUE(rasDiagnosticsXidKmsgHeader("6,42,1500,-,caller=T1;hello", &seq, &usec, &message));
+  EXPECT_EQ(42u, seq);
+  EXPECT_EQ(1500u, usec);
+  EXPECT_STREQ("hello", message);
+  ASSERT_TRUE(rasDiagnosticsXidKmsgHeader("3,18446744073709551614,1,-;x", &seq, &usec, &message));
+  EXPECT_EQ(UINT64_MAX - 1, seq);
+  // UINT64_MAX would leave no next sequence number, and the others are not decimal numbers.
+  for (const char* line : {"3,18446744073709551615,1,-;x", "3,18446744073709551616,1,-;x", "3,-1,1,-;x",
+                           "3,,1,-;x", "3, 5,1,-;x", "3,5a,1,-;x", "3,5,1;x"}) {
+    EXPECT_FALSE(rasDiagnosticsXidKmsgHeader(line, &seq, &usec, &message)) << line;
+  }
+}
+
+TEST(RasDiagnosticsXidMicrotest, KmsgSequenceWindowIgnoresTimestampsAndMalformedRecords) {
+  rasDiagnosticsXidScan scan{};
+  rasDiagnosticsXidWindow window = MonotonicWindow(1000, 2000);
+  window.kmsgStartSeq = 20;
+  window.kmsgStartSeqValid = true;
+  rasDiagnosticsXidScanKmsgLine("3,19,1500,-;NVRM: Xid (PCI:0000:3b:00): 13", &window, &scan);
+  EXPECT_FALSE(scan.kmsgNextSeqValid);
+  rasDiagnosticsXidScanKmsgLine("3,20,10,-;NVRM: Xid (PCI:0000:3b:00): 31", &window, &scan);
+  rasDiagnosticsXidScanKmsgLine("3,x,1500,-;NVRM: Xid (PCI:0000:3b:00): 43", &window, &scan);
+  rasDiagnosticsXidScanKmsgLine("3,30,abc,-;NVRM: Xid (PCI:0000:3b:00): 48", &window, &scan);
+  rasDiagnosticsXidScanKmsgLine("NVRM: Xid (PCI:0000:3b:00): 62", &window, &scan);
+  rasDiagnosticsXidScanKmsgLine("3,18446744073709551615,1500,-;NVRM: Xid (PCI:0000:3b:00): 63", &window, &scan);
+  rasDiagnosticsXidScanKmsgLine("3,22,999999999,-;NVRM: Xid (PCI:0000:3b:00): 31", &window, &scan);
+  ASSERT_EQ(1, scan.nStored);
+  EXPECT_EQ(31u, scan.events[0].code);
+  EXPECT_EQ(2, scan.events[0].count);
+  ASSERT_TRUE(scan.kmsgNextSeqValid);
+  EXPECT_EQ(23u, scan.kmsgNextSeq);
+  EXPECT_FALSE(scan.truncated);
+
+  // The largest accepted sequence number still has a successor, so the cursor never wraps to zero.
+  rasDiagnosticsXidScan last{};
+  window.kmsgStartSeq = UINT64_MAX - 2;
+  rasDiagnosticsXidScanKmsgLine("3,18446744073709551614,1,-;x", &window, &last);
+  ASSERT_TRUE(last.kmsgNextSeqValid);
+  EXPECT_EQ(UINT64_MAX, last.kmsgNextSeq);
 }
 
 TEST(RasDiagnosticsXidMicrotest, DmesgTimestampScalesToMicroseconds) {
@@ -617,6 +664,83 @@ TEST_F(RasDiagnosticsXidSummarizeMicrotest, ReporterFailureIsReturned) {
   EXPECT_EQ(ncclRemoteError, Summarize());
 }
 
+// Models /dev/kmsg: one record per read(), a position per fd, and EPIPE when overwrites pass that position.
+class FakeKmsg {
+ public:
+  static constexpr int kFirstFd = 200;
+
+  void Log(uint64_t timestampUsec, const std::string& text) { records_.push_back({nextSeq_++, timestampUsec, text}); }
+  // Mimics more records than the buffer holds: everything through `seq` is overwritten.
+  void OverwriteThrough(uint64_t seq) {
+    while (!records_.empty() && records_.front().seq <= seq) records_.pop_front();
+  }
+  uint64_t NextSeq() const { return nextSeq_; }
+
+  std::function<void(int fd, uint64_t position)> beforeRead;
+  std::vector<int> closed;
+
+  HookOf<decltype(g_open)> open{g_open, [this](const char* path, int flags, mode_t) {
+    EXPECT_STREQ("/dev/kmsg", path);
+    EXPECT_EQ(O_RDONLY | O_NONBLOCK | O_CLOEXEC, flags);
+    int fd = kFirstFd + (int)positions_.size();
+    positions_[fd] = FirstSeq();
+    return fd;
+  }};
+  HookOf<decltype(g_lseek)> seek{g_lseek, [this](int fd, off_t offset, int whence) -> off_t {
+    EXPECT_EQ(1u, positions_.count(fd));
+    EXPECT_EQ(0, offset);
+    EXPECT_TRUE(whence == SEEK_SET || whence == SEEK_END);
+    positions_[fd] = whence == SEEK_END ? nextSeq_ : FirstSeq();
+    return 0;
+  }};
+  HookOf<decltype(g_read)> read{g_read, [this](int fd, void* buffer, size_t bytes) -> ssize_t {
+    EXPECT_EQ(1u, positions_.count(fd));
+    if (beforeRead) beforeRead(fd, positions_[fd]);
+    uint64_t& position = positions_[fd];
+    if (position >= nextSeq_ || records_.empty()) {
+      errno = EAGAIN;
+      return -1;
+    }
+    if (position < FirstSeq()) {
+      position = FirstSeq();
+      errno = EPIPE;
+      return -1;
+    }
+    const Record& record = records_[position - FirstSeq()];
+    std::string line = "3," + std::to_string(record.seq) + "," + std::to_string(record.timestampUsec) + ",-;" +
+                       record.text + "\n";
+    if (line.size() > bytes) {
+      errno = EINVAL;
+      return -1;
+    }
+    memcpy(buffer, line.data(), line.size());
+    position++;
+    return (ssize_t)line.size();
+  }};
+  HookOf<decltype(g_close)> close{g_close, [this](int fd) {
+    EXPECT_EQ(1u, positions_.count(fd));
+    closed.push_back(fd);
+    return 0;
+  }};
+
+ private:
+  struct Record {
+    uint64_t seq;
+    uint64_t timestampUsec;
+    std::string text;
+  };
+  uint64_t FirstSeq() const { return records_.empty() ? nextSeq_ : records_.front().seq; }
+
+  std::deque<Record> records_;
+  uint64_t nextSeq_ = 0;
+  std::map<int, uint64_t> positions_;
+};
+
+constexpr const char* kXid13 = "NVRM: Xid (PCI:0000:3b:00): 13";
+constexpr const char* kXid31 = "NVRM: Xid (PCI:0000:3b:00): 31";
+constexpr const char* kXid43 = "NVRM: Xid (PCI:0000:3b:00): 43";
+constexpr const char* kFiller = "eth0: link up";
+
 class RasDiagnosticsXidCollectMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -655,6 +779,20 @@ class RasDiagnosticsXidCollectMicrotest : public ::testing::Test {
 
   const rasDiagnosticsXidData& Record(int index) {
     return *reinterpret_cast<const rasDiagnosticsXidData*>(data_.records + index * data_.recordStride);
+  }
+
+  // RAS initialization at monotonic time `nowSec`.
+  void Reinit(int nowSec) {
+    now_ = nowSec;
+    rasDiagnosticsInit();
+  }
+
+  // Next collection at monotonic time `nowSec`.
+  void CollectAt(int nowSec, int events, bool truncated = false) {
+    free(data_.records);
+    data_ = {};
+    now_ = nowSec;
+    Collect(events, true, truncated);
   }
 
   FixedZone zone_{"UTC"};
@@ -708,7 +846,7 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, NoMatchingCommunicatorDoesNotScanOrAdv
   EXPECT_EQ(10000000u, rasDiagnosticsXidCursor.monotonicUsec);
   EXPECT_EQ(kRealtimeOffset + 10, rasDiagnosticsXidCursor.realtimeSec);
   EXPECT_EQ(2, clock_.calls);  // Initialization only.
-  EXPECT_EQ(0, open_.calls);
+  EXPECT_EQ(1, open_.calls);
 }
 
 TEST_F(RasDiagnosticsXidCollectMicrotest, UnreadyAndNullCommunicatorsDoNotScan) {
@@ -716,7 +854,7 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, UnreadyAndNullCommunicatorsDoNotScan) 
   ras_test::InstallNcclComms({nullptr, comm_.comm.get()});
   EXPECT_EQ(ncclSuccess, rasDiagnosticsXidCollectLocal(&ctx_, &data_));
   EXPECT_EQ(nullptr, data_.records);
-  EXPECT_EQ(0, open_.calls);
+  EXPECT_EQ(1, open_.calls);  // Initialization only.
 }
 
 TEST_F(RasDiagnosticsXidCollectMicrotest, UnreadableSourcesProduceOneHostStatusForMultipleRanks) {
@@ -724,7 +862,7 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, UnreadableSourcesProduceOneHostStatusF
   second.comm->compCap = 94;
   ras_test::InstallNcclComms({comm_.comm.get(), second.comm.get()});
   ASSERT_NO_FATAL_FAILURE(Collect(0, false));
-  EXPECT_EQ(1, open_.calls);
+  EXPECT_EQ(2, open_.calls);  // Initialization and one scan.
   EXPECT_EQ(1, child_.calls);
   EXPECT_EQ((std::vector<std::string>{"/var/log/kern.log", "/var/log/messages", "/var/log/syslog"}), logs_);
   EXPECT_EQ(20000000u, rasDiagnosticsXidCursor.monotonicUsec);
@@ -735,7 +873,7 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, ClockFailureReturnsErrorWithoutScannin
   EXPECT_EQ(ncclSystemError, rasDiagnosticsXidCollectLocal(&ctx_, &data_));
   EXPECT_EQ(nullptr, data_.records);
   EXPECT_EQ(10000000u, rasDiagnosticsXidCursor.monotonicUsec);
-  EXPECT_EQ(0, open_.calls);
+  EXPECT_EQ(1, open_.calls);  // Initialization only.
 }
 
 TEST_F(RasDiagnosticsXidCollectMicrotest, OnePreAmpereCommunicatorMarksTheHost) {
@@ -848,6 +986,275 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, ConsecutiveCollectionsReportBoundaryEv
   EXPECT_EQ(31u, Record(1).event.value.code);
   EXPECT_EQ(30000000u, rasDiagnosticsXidCursor.monotonicUsec);
   EXPECT_EQ(kRealtimeOffset + 30, rasDiagnosticsXidCursor.realtimeSec);
+}
+
+// Printk timestamp of a record logged at monotonic time `sec` on a host whose printk clock is 5.5 s behind.
+uint64_t PrintkLagging(double sec) { return (uint64_t)((sec - 5.5) * 1000000); }
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgFirstScanStartsAtTheFirstRecordLoggedAfterInitDespiteClockLag) {
+  FakeKmsg kmsg;
+  kmsg.Log(PrintkLagging(8), kXid13);
+  Reinit(10);
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgFdOpen);
+  // Its printk timestamp (6.5 s) is older than the RAS initialization time (10 s).
+  kmsg.Log(PrintkLagging(12), kXid31);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(1, Record(1).event.value.count);
+  EXPECT_EQ((std::vector<int>{FakeKmsg::kFirstFd, FakeKmsg::kFirstFd + 1}), kmsg.closed);
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgSeqValid);
+  EXPECT_EQ(kmsg.NextSeq(), rasDiagnosticsXidCursor.kmsgSeq);
+  EXPECT_EQ(0, child_.calls);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgFirstScanSkipsOlderRecordsWithTimestampsAheadOfInit) {
+  FakeKmsg kmsg;
+  kmsg.Log(12000000, kXid13);  // Logged before initialization by a printk clock that runs ahead.
+  Reinit(10);
+  kmsg.Log(15000000, kXid31);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgLaterScansFollowTheSequenceCursorDespiteClockLag) {
+  FakeKmsg kmsg;
+  kmsg.Log(PrintkLagging(8), kFiller);
+  Reinit(10);
+  kmsg.Log(PrintkLagging(12), kXid13);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  EXPECT_EQ(13u, Record(1).event.value.code);
+
+  // Logged 1 s after the previous scan, with a printk timestamp (15.5 s) inside the already scanned 10-20 s.
+  kmsg.Log(PrintkLagging(21), kXid31);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(1, Record(1).event.value.count);
+
+  // Nothing new: neither event is reported again.
+  ASSERT_NO_FATAL_FAILURE(CollectAt(40, 0));
+  kmsg.Log(PrintkLagging(41), kXid43);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(50, 1));
+  EXPECT_EQ(43u, Record(1).event.value.code);
+  EXPECT_EQ(kmsg.NextSeq(), rasDiagnosticsXidCursor.kmsgSeq);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgAfterADmesgFallbackDoesNotReportItsEventsAgain) {
+  FakeKmsg kmsg;
+  ScopedHook child(g_ncclDiagChildRun, [](const char*, int, char* output, int bytes, bool*) {
+    snprintf(output, bytes, "[25.000000] NVRM: Xid (PCI:0000:3b:00): 31\n");
+    return 0;
+  });
+  Reinit(10);
+  kmsg.Log(12000000, kXid13);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  EXPECT_EQ(13u, Record(1).event.value.code);
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgSeqValid);
+
+  kmsg.Log(25000000, kXid31);
+  {
+    ScopedHook open(g_open, [](const char*, int, mode_t) { errno = EACCES; return -1; });
+    ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1));
+  }
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(1, child.calls);
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgSeqValid);
+
+  kmsg.Log(35000000, kXid43);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(40, 1));
+  EXPECT_EQ(43u, Record(1).event.value.code);
+  EXPECT_EQ(1, child.calls);
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgSeqValid);
+  EXPECT_EQ(kmsg.NextSeq(), rasDiagnosticsXidCursor.kmsgSeq);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgAfterAFirstScanFallbackDoesNotReportItsEventsAgain) {
+  FakeKmsg kmsg;
+  ScopedHook child(g_ncclDiagChildRun, [](const char*, int, char* output, int bytes, bool*) {
+    snprintf(output, bytes, "[15.000000] NVRM: Xid (PCI:0000:3b:00): 13\n");
+    return 0;
+  });
+  Reinit(10);
+  kmsg.Log(15000000, kXid13);
+  {
+    // The init descriptor still reads the first record since initialization; the scan descriptor cannot be opened.
+    ScopedHook open(g_open, [](const char*, int, mode_t) { errno = EACCES; return -1; });
+    ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  }
+  EXPECT_EQ(13u, Record(1).event.value.code);
+  EXPECT_EQ(1, child.calls);
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgFdOpen);
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgSeqValid);
+
+  kmsg.Log(25000000, kXid31);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(1, child.calls);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgWithoutRecordsSinceInitKeepsTheInitDescriptor) {
+  FakeKmsg kmsg;
+  kmsg.Log(PrintkLagging(8), kXid13);
+  Reinit(10);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 0));
+  EXPECT_TRUE(kmsg.closed.empty());
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgFdOpen);
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgSeqValid);
+  EXPECT_EQ(0, child_.calls);
+
+  kmsg.Log(PrintkLagging(21), kXid31);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgFdOpen);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgOverrunDuringTheScanKeepsReadingNewerRecords) {
+  FakeKmsg kmsg;
+  Reinit(10);
+  kmsg.Log(11000000, kXid13);  // seq 0
+  for (int i = 0; i < 5; i++) kmsg.Log(12000000 + i, kFiller);  // seq 1-5
+  kmsg.Log(15000000, kXid31);  // seq 6
+  bool overwritten = false;
+  kmsg.beforeRead = [&](int fd, uint64_t position) {
+    if (fd != FakeKmsg::kFirstFd + 1 || position != 2 || overwritten) return;
+    overwritten = true;
+    kmsg.OverwriteThrough(3);
+    kmsg.Log(16000000, kXid43);  // seq 7
+  };
+  // Records 2-3 were inside the window, so the scan is marked truncated, but the newer events are still reported.
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 3, true));
+  EXPECT_TRUE(overwritten);
+  EXPECT_EQ(13u, Record(1).event.value.code);
+  EXPECT_EQ(31u, Record(2).event.value.code);
+  EXPECT_EQ(43u, Record(3).event.value.code);
+  EXPECT_EQ(kmsg.NextSeq(), rasDiagnosticsXidCursor.kmsgSeq);
+
+  ASSERT_NO_FATAL_FAILURE(CollectAt(30, 0));
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgOverrunOfAlreadyScannedRecordsIsNotATruncation) {
+  FakeKmsg kmsg;
+  for (int i = 0; i < 10; i++) kmsg.Log(1000000 + i, kFiller);  // seq 0-9
+  Reinit(10);
+  kmsg.Log(11000000, kXid13);  // seq 10
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  kmsg.Log(21000000, kXid31);  // seq 11
+  bool overwritten = false;
+  kmsg.beforeRead = [&](int fd, uint64_t position) {
+    if (fd != FakeKmsg::kFirstFd + 2 || position != 2 || overwritten) return;
+    overwritten = true;
+    kmsg.OverwriteThrough(5);
+  };
+  ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1));
+  EXPECT_TRUE(overwritten);
+  EXPECT_EQ(31u, Record(1).event.value.code);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgCursorOverwrittenBetweenScansReportsNewerRecordsAndTruncation) {
+  FakeKmsg kmsg;
+  Reinit(10);
+  kmsg.Log(11000000, kXid13);  // seq 0
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  kmsg.Log(21000000, kXid43);  // seq 1, lost below
+  for (int i = 0; i < 5; i++) kmsg.Log(22000000 + i, kFiller);
+  kmsg.Log(25000000, kXid31);
+  kmsg.OverwriteThrough(3);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1, true));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgFirstScanAfterRecordsSinceInitWereOverwrittenReportsTruncation) {
+  FakeKmsg kmsg;
+  Reinit(10);
+  kmsg.Log(11000000, kXid13);  // seq 0, lost below
+  for (int i = 0; i < 5; i++) kmsg.Log(12000000 + i, kFiller);
+  kmsg.Log(15000000, kXid31);
+  kmsg.OverwriteThrough(2);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1, true));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(30, 0));
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgTimeWindowFallbackLeavesRecordsPastTheWindowEndForTheNextScan) {
+  // SetUp() could not open /dev/kmsg, so the first scan selects records by timestamp in [10 s, 20 s).
+  FakeKmsg kmsg;
+  kmsg.Log(5000000, kXid43);
+  kmsg.Log(15000000, kXid13);
+  kmsg.Log(25000000, kXid31);  // A printk clock ahead of CLOCK_MONOTONIC.
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  EXPECT_EQ(13u, Record(1).event.value.code);
+  EXPECT_EQ(2u, rasDiagnosticsXidCursor.kmsgSeq);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(30, 1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  ASSERT_NO_FATAL_FAILURE(CollectAt(40, 0));
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgTimeWindowOverrunBeforeTheWindowIsNotATruncation) {
+  FakeKmsg kmsg;
+  for (int i = 1; i <= 3; i++) kmsg.Log(i * 1000000, kFiller);  // seq 0-2
+  kmsg.Log(11000000, kFiller);                                // seq 3
+  kmsg.Log(15000000, kXid31);                                 // seq 4
+  bool overwritten = false;
+  kmsg.beforeRead = [&](int, uint64_t position) {
+    if (position != 1 || overwritten) return;
+    overwritten = true;
+    kmsg.OverwriteThrough(1);
+  };
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1));
+  EXPECT_TRUE(overwritten);
+  EXPECT_EQ(31u, Record(1).event.value.code);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgTimeWindowOverrunInsideTheWindowIsATruncation) {
+  FakeKmsg kmsg;
+  for (int i = 1; i <= 3; i++) kmsg.Log(i * 1000000, kFiller);  // seq 0-2
+  kmsg.Log(11000000, kXid13);                                 // seq 3, lost below
+  kmsg.Log(15000000, kXid31);                                 // seq 4
+  bool overwritten = false;
+  kmsg.beforeRead = [&](int, uint64_t position) {
+    if (position != 1 || overwritten) return;
+    overwritten = true;
+    kmsg.OverwriteThrough(3);
+  };
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1, true));
+  EXPECT_TRUE(overwritten);
+  EXPECT_EQ(31u, Record(1).event.value.code);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgInitDescriptorOverrunCapFallsBackToTheTimeWindowAsTruncated) {
+  FakeKmsg kmsg;
+  Reinit(10);
+  kmsg.Log(15000000, kXid31);
+  auto fakeRead = g_read;
+  int initReads = 0;
+  ScopedHook read(g_read, [&](int fd, void* buffer, size_t bytes) -> ssize_t {
+    if (fd != FakeKmsg::kFirstFd) return fakeRead(fd, buffer, bytes);
+    initReads++;
+    errno = EPIPE;
+    return -1;
+  });
+  ASSERT_NO_FATAL_FAILURE(CollectAt(20, 1, true));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(17, initReads);  // The first read and 16 retries.
+  EXPECT_EQ(FakeKmsg::kFirstFd, kmsg.closed.front());
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgFdOpen);
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgSeqValid);
+  EXPECT_EQ(kmsg.NextSeq(), rasDiagnosticsXidCursor.kmsgSeq);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, ReinitializationReplacesTheInitDescriptor) {
+  FakeKmsg kmsg;
+  Reinit(10);
+  EXPECT_TRUE(kmsg.closed.empty());
+  Reinit(15);
+  EXPECT_EQ((std::vector<int>{FakeKmsg::kFirstFd}), kmsg.closed);
+  EXPECT_TRUE(rasDiagnosticsXidCursor.kmsgFdOpen);
+  EXPECT_EQ(FakeKmsg::kFirstFd + 1, rasDiagnosticsXidCursor.kmsgFd);
+
+  // A descriptor that cannot be positioned at the end of the log is not kept.
+  ScopedHook seek(g_lseek, [](int, off_t, int) -> off_t { errno = ESPIPE; return -1; });
+  Reinit(20);
+  EXPECT_FALSE(rasDiagnosticsXidCursor.kmsgFdOpen);
+  EXPECT_EQ((std::vector<int>{FakeKmsg::kFirstFd, FakeKmsg::kFirstFd + 1, FakeKmsg::kFirstFd + 2}), kmsg.closed);
 }
 
 }  // namespace
