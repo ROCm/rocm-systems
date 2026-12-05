@@ -1,0 +1,72 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile.gfx1100-cycles
+#1 transferring dockerfile: 1.07kB done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/python:3.12-slim
+#2 DONE 0.4s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/9] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+#4 CACHED
+
+#5 [internal] load build context
+#5 transferring context: 1.43MB 0.1s done
+#5 DONE 0.1s
+
+#6 [2/9] RUN python -m pip install --no-cache-dir pytest==8.4.2
+#6 1.876 Collecting pytest==8.4.2
+#6 2.147   Downloading pytest-8.4.2-py3-none-any.whl.metadata (7.7 kB)
+#6 2.239 Collecting iniconfig>=1 (from pytest==8.4.2)
+#6 2.319   Downloading iniconfig-2.3.1-py3-none-any.whl.metadata (2.8 kB)
+#6 2.419 Collecting packaging>=20 (from pytest==8.4.2)
+#6 2.499   Downloading packaging-26.4-py3-none-any.whl.metadata (3.5 kB)
+#6 2.592 Collecting pluggy<2,>=1.5 (from pytest==8.4.2)
+#6 2.672   Downloading pluggy-1.7.0-py3-none-any.whl.metadata (5.0 kB)
+#6 2.779 Collecting pygments>=2.7.2 (from pytest==8.4.2)
+#6 2.859   Downloading pygments-2.21.0-py3-none-any.whl.metadata (2.5 kB)
+#6 2.941 Downloading pytest-8.4.2-py3-none-any.whl (365 kB)
+#6 3.285 Downloading iniconfig-2.3.1-py3-none-any.whl (7.6 kB)
+#6 3.366 Downloading packaging-26.4-py3-none-any.whl (140 kB)
+#6 3.461 Downloading pluggy-1.7.0-py3-none-any.whl (27 kB)
+#6 3.545 Downloading pygments-2.21.0-py3-none-any.whl (1.3 MB)
+#6 3.704    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.3/1.3 MB 7.4 MB/s eta 0:00:00
+#6 3.723 Installing collected packages: pygments, pluggy, packaging, iniconfig, pytest
+#6 4.667 Successfully installed iniconfig-2.3.1 packaging-26.4 pluggy-1.7.0 pygments-2.21.0 pytest-8.4.2
+#6 4.667 WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+#6 5.039
+#6 5.039 [notice] A new release of pip is available: 25.0.1 -> 26.3
+#6 5.039 [notice] To update, run: pip install --upgrade pip
+#6 DONE 5.2s
+
+#7 [3/9] WORKDIR /review/compute
+#7 DONE 0.0s
+
+#8 [4/9] COPY projects/rocprofiler-compute/src/vendored src/vendored
+#8 DONE 0.1s
+
+#9 [5/9] COPY projects/rocprofiler-compute/src/rocprof_compute_soc/profile_configs/sdk_config.yaml src/rocprof_compute_soc/profile_configs/sdk_config.yaml
+#9 DONE 0.0s
+
+#10 [6/9] COPY projects/rocprofiler-compute/tests/conftest.py tests/conftest.py
+#10 DONE 0.0s
+
+#11 [7/9] COPY projects/rocprofiler-compute/pyproject.toml pyproject.toml
+#11 DONE 0.0s
+
+#12 [8/9] COPY projects/rocprofiler-compute/tests/unit/rocprof_compute_soc/test_sdk_config.py tests/unit/rocprof_compute_soc/test_sdk_config.py
+#12 DONE 0.0s
+
+#13 [9/9] COPY projects/rocprofiler-compute/tests/unit/rocprof_compute_soc/data tests/unit/rocprof_compute_soc/data
+#13 DONE 0.0s
+
+#14 exporting to image
+#14 exporting layers
+#14 exporting layers 0.2s done
+#14 writing image sha256:136760d9247db7ff98071d2dd7623008ad077dee39173ef2de70eb75a201256f done
+#14 naming to docker.io/library/codex-gfx1100-compute-review:20261202 done
+#14 DONE 0.2s
