@@ -33,8 +33,10 @@ __kernel void trap_abort(__global int *out) {
  * Test 2: Debugger Trap (trap_id = 3 / llvm.debugtrap)
  *
  * Triggers __builtin_debugtrap() which generates s_trap 3.
- * When debugger is not attached, this should cause a queue error.
- * Expected HSA status: HSA_STATUS_ERROR_EXCEPTION
+ * With no debugger attached, the trap handler advances the PC past the
+ * instruction and resumes, so the kernel runs to completion and no queue
+ * error is raised. out[gid] therefore still holds gid on return.
+ * Expected HSA status: HSA_STATUS_SUCCESS
  */
 __kernel void trap_debugger(__global int *out) {
   int gid = get_global_id(0);
@@ -47,15 +49,23 @@ __kernel void trap_debugger(__global int *out) {
 /**
  * Test 3: Generic Trap (__builtin_trap)
  *
- * Triggers __builtin_trap() which generates s_trap 1.
- * This is the standard trap used for assertions and unreachable code.
+ * Triggers __builtin_trap(). The lowering is not the same everywhere: on the
+ * gfx11.0 family, and on gfx11-generic, PRIV=1 makes the hardware treat
+ * s_trap 2 as a no-op, so
+ * LLVM emits a simulated trap - s_trap 2 followed by a doorbell query, an
+ * explicit wave-abort interrupt and a halt loop - while every other
+ * generation gets a bare s_trap 2. trap_abort pins the handler behaviour for
+ * a raw s_trap 2; this kernel pins the compiler lowering contract, so the two
+ * cover different regressions. Because the simulated trap raises the abort
+ * interrupt itself, this kernel - unlike trap_abort - also reports on
+ * gfx110X.
  * Expected HSA status: HSA_STATUS_ERROR_EXCEPTION
  */
 __kernel void trap_generic(__global int *out) {
   int gid = get_global_id(0);
   out[gid] = gid;
 
-  // __builtin_trap generates s_trap 1
+  // __builtin_trap lowers to s_trap 2
   __builtin_trap();
 }
 
@@ -82,52 +92,36 @@ __kernel void trap_memory_violation(__global int *ptr, __global int *out) {
 /**
  * Test 5: Illegal Instruction
  *
- * Executes an undefined instruction encoding to trigger
- * illegal instruction exception.
+ * Executes an architecturally-illegal code word to raise the illegal
+ * instruction exception.
  * Expected HSA status: HSA_STATUS_ERROR_ILLEGAL_INSTRUCTION
  *
- * Note: We use .long to emit bytes directly into the instruction stream.
- * 0xB0FF0000 has bits[31:24]=0xB0 which is not a valid instruction class.
+ * The shader programming guide designates 0xFFFFFFFF illegal, and it is
+ * unallocated on gfx9 through gfx12.5. Comprehensive opcode checking is a
+ * gfx12 property, so an enumerated code word is required rather than an
+ * arbitrary unallocated one. The test must not assert a PC value: the trap
+ * is imprecise and the wave cannot resume.
  */
 __kernel void trap_illegal_instruction(__global int *out) {
   int gid = get_global_id(0);
   out[gid] = gid;
 
-  // Emit an undefined instruction encoding
-  // This encoding is not a valid instruction on AMD GPUs
-  // Note: 0xB0FF0000 has bits[31:24]=0xB0 which is not a valid instruction class
-  __asm__ volatile(".long 0xB0FF0000");
+  __asm__ volatile(".long 0xFFFFFFFF");
 }
 
 /**
- * Test 6: Math Exception (Integer divide by zero)
+ * Test 6: Aperture Violation (address outside every aperture)
  *
- * Triggers integer divide by zero exception.
- * Note: GPU integer division by zero behavior varies by architecture.
- * On some GFX generations this may not trap (returns 0 or MAX_INT).
- * Expected HSA status: HSA_STATUS_ERROR_EXCEPTION (if trapping enabled)
+ * Accesses an address in the "hole" - outside the shared and private
+ * apertures on gfx9 through gfx12.5.
  *
- * @param divisor Should be passed as 0 from host to trigger exception
- */
-__kernel void trap_math_exception(__global int *out, int divisor) {
-  int gid = get_global_id(0);
-
-  // Store gid first
-  out[gid] = gid;
-
-  // Integer divide by zero
-  // divisor should be 0 when called for this test
-  volatile int result = gid / divisor;
-  out[gid] = result;
-}
-
-/**
- * Test 7: Aperture Violation (out of bounds access)
- *
- * Accesses memory outside valid aperture range.
- * Expected HSA status: HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION
- *
- * Note: Uses a wild pointer to access invalid GPU memory.
+ * The outcome is not the same on both paths the hardware may take. The hole
+ * check raises MEMVIOL, which the trap handler maps to an aperture violation
+ * delivered through the queue error callback; address translation instead
+ * raises XNACK_ERROR, which becomes a VM fault that never reaches that
+ * callback and is only observable as a system fault event. The shader
+ * programming guide documents both for a hole access, so the test runs in a
+ * forked child and accepts either.
  */
 __kernel void trap_aperture_violation(__global int *out) {
   int gid = get_global_id(0);
