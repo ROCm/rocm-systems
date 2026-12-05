@@ -169,6 +169,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amd-smi reset --gpureset` reporting only the requested GPU when its whole XGMI hive was reset**.
+  - The output now lists every GPU in the same XGMI hive, since a mode-1 reset of one GPU resets all of them.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 

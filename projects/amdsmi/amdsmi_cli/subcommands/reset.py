@@ -210,6 +210,19 @@ class ResetCommands:
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
+                    # A mode-1 reset also resets the rest of the XGMI hive; list those GPUs too.
+                    peers = self._xgmi_hive_peers(args.gpu)
+                    if peers:
+                        self.logger.store_output(args.gpu, "gpu_reset", result)
+                        self.logger.store_multiple_device_output()
+                        for peer in peers:
+                            self.logger.store_output(
+                                peer, "gpu_reset", f"Reset with GPU {gpu_id} (same XGMI hive)"
+                            )
+                            self.logger.store_multiple_device_output()
+                        self.logger.print_output(multiple_device_enabled=True)
+                        self.logger.clear_multiple_devices_output()
+                        return
                 else:
                     result = "Unable to reset non-amd GPU"
                     self.helpers.error_collector.record(AmdSmiExitCode.DEVICE_NOT_FOUND)
@@ -437,3 +450,29 @@ class ResetCommands:
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
             return
+
+    def _xgmi_hive_peers(self, device_handle):
+        """Return the other GPUs in device_handle's XGMI hive, which a mode-1 reset also resets.
+
+        UALink GPUs share a hive ID but reset per device, so they have no peers here.
+        """
+        if self.helpers.device_has_ualink(device_handle):
+            return []
+        try:
+            hive_id = amdsmi_interface.amdsmi_get_xgmi_info(device_handle)["xgmi_hive_id"]
+        except amdsmi_exception.AmdSmiLibraryException:
+            return []
+        if not hive_id:
+            return []
+
+        peers = []
+        for handle in self.device_handles:
+            if getattr(handle, "value", handle) == getattr(device_handle, "value", device_handle):
+                continue
+            try:
+                peer_hive_id = amdsmi_interface.amdsmi_get_xgmi_info(handle)["xgmi_hive_id"]
+            except amdsmi_exception.AmdSmiLibraryException:
+                continue
+            if peer_hive_id == hive_id:
+                peers.append(handle)
+        return peers
