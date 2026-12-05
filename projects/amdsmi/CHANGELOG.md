@@ -169,6 +169,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed energy reported by `amdsmi_get_energy_count()` and `amd-smi metric --energy` being 0.27% too high**.  
+  - `counter_resolution` is now 15.2587890625 uJ (2^-16 J), the unit of the GPU energy counter, instead of 15.3 uJ.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 

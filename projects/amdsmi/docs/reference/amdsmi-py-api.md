@@ -4101,7 +4101,7 @@ Output: Dictionary with fields
 `average_umc_activity` | Average umc (Universal Memory Controller) activity | %
 `average_mm_activity` | Average mm (multimedia) engine activity | %
 `average_socket_power` | Average socket power | W
-`energy_accumulator` | Energy accumulated with a 15.3 uJ resolution over 1ns | uJ
+`energy_accumulator` | Energy accumulated with a 15.2587890625 uJ (2^-16 J) resolution over 1ns | uJ
 `system_clock_counter` | System clock counter | ns
 `average_gfxclk_frequency` | Average gfx clock frequency | MHz
 `average_socclk_frequency` | Average soc clock frequency | MHz
