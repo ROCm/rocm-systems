@@ -100,6 +100,7 @@
 #include <cstring>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "suites/functional/ipc.h"
@@ -582,6 +583,39 @@ void IPCTest::ChildProcessImpl() {
   err = hsa_signal_destroy(duplicate_signal);
   USR_TRIGGERED_FAILURE(err, HSA_STATUS_ERROR, 214);
   FORK_ASSERT_EQ(HSA_STATUS_SUCCESS, err, "Child: Failure in destroying duplicate IPC signal\n");
+
+  // Exercise the last-reference detach racing with another thread's attach.
+  // Without the local reference below, the cache entry must be removed before
+  // a new import of the same handle can begin.
+  err = hsa_signal_destroy(ipc_signal);
+  USR_TRIGGERED_FAILURE(err, HSA_STATUS_ERROR, 217);
+  FORK_ASSERT_EQ(HSA_STATUS_SUCCESS, err, "Child: Failure in destroying initial IPC signal reference\n");
+
+  std::atomic<uint32_t> attach_failures(0);
+  std::vector<std::thread> attach_threads;
+  for (uint32_t thread_index = 0; thread_index < 8; ++thread_index) {
+    attach_threads.emplace_back([&]() {
+      for (uint32_t iteration = 0; iteration < 50; ++iteration) {
+        hsa_signal_t attached_signal;
+        hsa_status_t attach_status = hsa_amd_ipc_signal_attach(
+            const_cast<hsa_amd_ipc_signal_t*>(&shared_->signal_handle), &attached_signal);
+        if (attach_status != HSA_STATUS_SUCCESS) {
+          attach_failures.fetch_add(1, std::memory_order_relaxed);
+          continue;
+        }
+        if (hsa_signal_destroy(attached_signal) != HSA_STATUS_SUCCESS)
+          attach_failures.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+  }
+  for (auto& thread : attach_threads) thread.join();
+  FORK_ASSERT_EQ(0u, attach_failures.load(std::memory_order_relaxed),
+                 "Child: Concurrent IPC signal attach failed\n");
+
+  err = hsa_amd_ipc_signal_attach(const_cast<hsa_amd_ipc_signal_t*>(&shared_->signal_handle),
+                                  &ipc_signal);
+  USR_TRIGGERED_FAILURE(err, HSA_STATUS_ERROR, 218);
+  FORK_ASSERT_EQ(HSA_STATUS_SUCCESS, err, "Child: Failure in reattaching IPC signal after concurrent test\n");
 
   // Validate Gpu buffer is filled per expectation i.e. if so update
   // per previously agreed upon value (first_val_ and second_val_)

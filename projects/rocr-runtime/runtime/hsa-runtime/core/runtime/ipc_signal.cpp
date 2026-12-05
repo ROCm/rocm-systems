@@ -53,12 +53,14 @@ namespace rocr {
 namespace core {
 
 std::mutex IPCSignal::lock_;
+std::condition_variable IPCSignal::detached_;
 std::map<IPCSignal::IPCHandleKey, IPCSignal*> IPCSignal::attachments_;
 
 IPCSignal::~IPCSignal() {
   std::lock_guard<std::mutex> lock(lock_);
   auto it = attachments_.find(ipc_handle_);
   if (it != attachments_.end() && it->second == this) attachments_.erase(it);
+  detached_.notify_all();
 }
 
 SharedMemory::SharedMemory(const hsa_amd_ipc_memory_t* handle, size_t len) {
@@ -96,12 +98,16 @@ Signal* IPCSignal::Attach(const hsa_amd_ipc_signal_t* ipc_signal_handle) {
   // concurrently. On the dmabuf path, this also serializes other attaches and
   // destroys while IPCClientImport waits up to 10 seconds to connect and 10
   // seconds to receive the exported handle.
-  std::lock_guard<std::mutex> lock(lock_);
-  auto it = attachments_.find(key);
-  if (it != attachments_.end()) {
+  std::unique_lock<std::mutex> lock(lock_);
+  while (true) {
+    auto it = attachments_.find(key);
+    if (it == attachments_.end()) break;
     Signal* ret = Signal::DuplicateHandle(Signal::Convert(it->second));
     if (ret != nullptr) return ret;
-    attachments_.erase(it);
+    // Release() has removed this signal from ipcMap_, so it can no longer be
+    // duplicated, but its destructor has not removed the attachment yet. Do
+    // not import the same handle until that mapping is fully destroyed.
+    detached_.wait(lock);
   }
 
   SharedMemorySignal shared(ipc_signal_handle);

@@ -43,8 +43,9 @@
 #ifndef HSA_RUNTME_CORE_INC_IPC_SIGNAL_H_
 #define HSA_RUNTME_CORE_INC_IPC_SIGNAL_H_
 
-#include <atomic>
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <map>
 #include <utility>
 
@@ -110,6 +111,7 @@ class IPCSignal : private SharedMemorySignal, public BusyWaitSignal {
       return rtti_id_;
   }
   static std::mutex lock_;
+  static std::condition_variable detached_;
   static std::map<IPCHandleKey, IPCSignal*> attachments_;
 
   IPCHandleKey ipc_handle_;
