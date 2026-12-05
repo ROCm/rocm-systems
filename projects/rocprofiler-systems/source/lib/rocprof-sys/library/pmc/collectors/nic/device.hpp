@@ -22,6 +22,7 @@ namespace rocprofsys::pmc::collectors::nic
 template <typename Backend>
 concept nic_backend_contract = requires(const Backend backend, std::uint8_t port) {
     { backend.get_nic_asic_info() } -> std::same_as<asic_info>;
+    { backend.get_nic_pci_address() } -> std::same_as<pci_address>;
     { backend.get_nic_port_info() } -> std::same_as<port_info>;
     { backend.get_nic_rdma_info() } -> std::same_as<rdma_info>;
     {
@@ -76,6 +77,9 @@ public:
     {
         return m_vendor_name;
     }
+
+    /// PCI address that, with get_index(), identifies this NIC's agent.
+    [[nodiscard]] pci_address get_pci_address() const noexcept { return m_pci_address; }
 
     /**
      * @brief Collect current NIC RDMA metrics.
@@ -159,6 +163,20 @@ private:
 
         try
         {
+            m_pci_address = m_backend->get_nic_pci_address();
+        } catch(const std::runtime_error& e)
+        {
+            // Without its PCI address the NIC's agent cannot be told apart across PMC
+            // re-setups, so the NIC is not sampled. AMD SMI answers from data cached at
+            // init, so this is unexpected even when every NIC is selected.
+            LOG_WARNING(
+                "NIC device [{}] ({}): PCI address unavailable ({}); NIC not sampled",
+                m_index, m_device_name, e.what());
+            return false;
+        }
+
+        try
+        {
             auto const rdma   = m_backend->get_nic_rdma_info();
             m_rdma_port_count = rdma.port_count;
         } catch(const std::runtime_error& e)
@@ -201,6 +219,7 @@ private:
     std::string              m_device_name;
     std::string              m_product_name;
     std::string              m_vendor_name;
+    pci_address              m_pci_address;
     std::uint8_t             m_rdma_port_count = 0;
     bool                     m_is_supported    = false;
 };
