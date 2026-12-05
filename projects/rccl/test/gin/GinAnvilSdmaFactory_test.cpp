@@ -13,6 +13,7 @@
 
 #include "gin/gin_anvil_queue_plan.h"
 #include "gin/gin_anvil_sdma_factory.h"
+#include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 #include "sdma/anvil.hpp"
 
 #include "../common/ScopedEnv.hpp"
@@ -579,6 +580,27 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemoteHostPeerRejectedOutsidePod) {
   g_remoteDevice = 0;
   CreateOut out{};
   EXPECT_EQ(tryCreate(2, 0, 0, mockAllgatherRemoteHost, 1, &out, /*remoteHostsOk=*/0), -1);
+  EXPECT_EQ(out.handle, nullptr);
+}
+
+// The dirty mask has a bit per peer and channel. A queue past it would never be
+// flushed, so creation stops at the mask rather than at the first missed flush.
+TEST_F(GinAnvilSdmaFactoryTest, Create_PeersTimesChannelsBoundedByTheDirtyMask) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  constexpr int kBits = NCCL_GIN_ANVIL_SDMA_DIRTY_BITS;
+  g_remoteDevice = 0;
+  CreateOut out{};
+  ASSERT_EQ(tryCreate(kBits, 0, 0, mockAllgatherRemoteHost, 1, &out, /*remoteHostsOk=*/1), 0);
+  EXPECT_EQ(gin_anvil_sdma_get_n_ranks(out.handle), kBits);
+  destroyOut(&out);
+  ASSERT_EQ(tryCreate(kBits / 2, 0, 0, mockAllgatherRemoteHost, 2, &out, /*remoteHostsOk=*/1), 0);
+  destroyOut(&out);
+
+  EXPECT_EQ(tryCreate(kBits + 1, 0, 0, mockAllgatherRemoteHost, 1, &out, /*remoteHostsOk=*/1), -1);
+  EXPECT_EQ(out.handle, nullptr);
+  EXPECT_EQ(tryCreate(kBits / 2 + 1, 0, 0, mockAllgatherRemoteHost, 2, &out, /*remoteHostsOk=*/1), -1);
   EXPECT_EQ(out.handle, nullptr);
 }
 
