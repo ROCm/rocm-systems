@@ -1651,6 +1651,37 @@ TEST(GpuVmTranslation, AccessBatchAllowsSnapshotMissDuringInvalidation) {
   EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
+TEST(GpuVmTranslation, WorkerCopiesKeepTheSamePinnedStateUntilInvalidation) {
+  GpuVm gpu_vm;
+  auto physical = std::make_shared<TestPhysicalMemory>();
+  physical->system[0] = std::byte{0x42};
+  const auto translator = std::make_shared<ByteTranslator>();
+  const auto handle = gpu_vm.register_translated(7, translator, physical);
+  ASSERT_TRUE(handle);
+  auto pinned = gpu_vm.snapshot_pinned(handle);
+  ASSERT_TRUE(pinned);
+  std::weak_ptr<TestPhysicalMemory> backing = physical;
+  physical.reset();
+  {
+    const auto first = pinned->share_for_worker();
+    const auto second = pinned->share_for_worker();
+    EXPECT_EQ(first.cache_identity(), pinned->cache_identity());
+    EXPECT_EQ(second.cache_identity(), pinned->cache_identity());
+    pinned.reset();
+
+    auto replacement = std::make_shared<TestPhysicalMemory>();
+    ASSERT_TRUE(gpu_vm.replace_translated(handle, translator, replacement));
+    EXPECT_FALSE(backing.expired());
+    std::array<std::byte, 1> value{};
+    EXPECT_EQ(first.read(0, value), VmAccessOutcome::Complete);
+    EXPECT_EQ(value[0], std::byte{0x42});
+    ASSERT_TRUE(gpu_vm.invalidate(handle));
+    EXPECT_TRUE(first.revoked());
+    EXPECT_EQ(second.read(0, value), VmAccessOutcome::Revoked);
+  }
+  EXPECT_TRUE(backing.expired());
+}
+
 TEST(GpuVmTranslation, RevokedSnapshotIsDistinctFromTransientUnavailability) {
   GpuVm gpu_vm;
   auto physical = std::make_shared<TestPhysicalMemory>();
