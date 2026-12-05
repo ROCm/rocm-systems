@@ -5,6 +5,7 @@
  */
 
 #include <cstring>
+#include <optional>
 #include <type_traits>
 
 #include <hip/hip_runtime.h>
@@ -3083,6 +3084,24 @@ static bool validateBatchWaitSignal(const hipExtMemcpyWait* wait,
 }
 
 // ================================================================================================
+// Returns the ID of the device that runs a peer-to-peer copy of a batch: the stream device, else
+// the owner of either buffer. The device must reach both buffers.
+// Returns std::nullopt if no device reaches both buffers, so the copy needs the staged path.
+static std::optional<int> SelectPeerCopyDevice(hip::Stream& stream, amd::Memory& src,
+                                               amd::Memory& dst) {
+  const amd::Device& src_owner = *src.GetDeviceById();
+  const amd::Device& dst_owner = *dst.GetDeviceById();
+  for (int device_id :
+       {stream.DeviceId(), src.getUserData().deviceId, dst.getUserData().deviceId}) {
+    const amd::Device& device = *g_devices[device_id]->devices()[0];
+    if (device.CanAccessMemoryOf(src_owner) && device.CanAccessMemoryOf(dst_owner)) {
+      return device_id;
+    }
+  }
+  return std::nullopt;
+}
+
+// ================================================================================================
 hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
                            hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
                            size_t count,
@@ -3272,6 +3291,7 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   std::vector<std::vector<amd::BatchWriteMemoryOp>> write_ops_by_device(g_devices.size());
   std::vector<std::vector<amd::BatchReadMemoryOp>> read_ops_by_device(g_devices.size());
   std::vector<size_t> hostToHostIndices;
+  std::vector<size_t> staged_indices;
 
   // A wait may depend on any lower-index entry, so a batch with waits is submitted as contiguous
   // runs of one kind and executing device, in input order.
@@ -3398,7 +3418,21 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
         case hipCopyBufferP2P: {
           int device_id;
           if (type == hipCopyBufferP2P) {
-            device_id = stream.DeviceId();
+            if (!srcMemories[i]->AllowPeerAccess() || !dstMemories[i]->AllowPeerAccess()) {
+              return fail(i, hipErrorInvalidValue);
+            }
+            const std::optional<int> peer_device_id =
+                SelectPeerCopyDevice(stream, *srcMemories[i], *dstMemories[i]);
+            if (!peer_device_id.has_value()) {
+              // The staged path copies linear bytes only and runs no wait or signal.
+              if ((copyFlags & kExtOpFlagMask) || hasWaitSignal ||
+                  stream.device().P2PStage() == nullptr) {
+                return fail(i, hipErrorNotSupported);
+              }
+              staged_indices.push_back(i);
+              break;
+            }
+            device_id = *peer_device_id;
           } else {
             const hipMemoryType src_memory_type = getMemoryType(srcMemories[i]);
             const hipMemoryType dst_memory_type = getMemoryType(dstMemories[i]);
@@ -3520,37 +3554,51 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
       status = EnqueueBatchCommands<amd::BatchReadMemoryCommand>(
           read_ops_by_device, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, isAsync, stream_wait_cmd,
           marker_wait_list);
-    if (stream_wait_cmd != nullptr) stream_wait_cmd->release();
-    return EnqueueBatchMarker(status, stream, marker_wait_list);
+  } else {
+    closeRun();
+    size_t prev_run_begin = 0;
+    for (Run& run : runs) {
+      // A run also follows what the previous run queued on other devices' streams. That run
+      // followed its own predecessor, so the earlier ones are covered.
+      const amd::Command::EventWaitList earlier_cmds(marker_wait_list.begin() + prev_run_begin,
+                                                     marker_wait_list.end());
+      prev_run_begin = marker_wait_list.size();
+      amd::Command* run_wait_cmd = stream.getLastQueuedCommand(true);
+      if (status == hipSuccess) {
+        status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(
+            run.copy_ops, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, run_wait_cmd,
+            marker_wait_list, &earlier_cmds);
+      }
+      if (status == hipSuccess) {
+        status = EnqueueBatchCommands<amd::BatchWriteMemoryCommand>(
+            run.write_ops, ROCCLR_COMMAND_BATCH_WRITE_BUFFER, stream, isAsync, run_wait_cmd,
+            marker_wait_list, &earlier_cmds);
+      }
+      if (status == hipSuccess) {
+        status = EnqueueBatchCommands<amd::BatchReadMemoryCommand>(
+            run.read_ops, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, isAsync, run_wait_cmd,
+            marker_wait_list, &earlier_cmds);
+      }
+      if (run_wait_cmd != nullptr) {
+        run_wait_cmd->release();
+      }
+    }
   }
-  closeRun();
-  size_t prev_run_begin = 0;
-  for (Run& run : runs) {
-    // A run also follows what the previous run queued on other devices' streams. That run
-    // followed its own predecessor, so the earlier ones are covered.
-    const amd::Command::EventWaitList earlier_cmds(marker_wait_list.begin() + prev_run_begin,
-                                                   marker_wait_list.end());
-    prev_run_begin = marker_wait_list.size();
-    const amd::Command::EventWaitList* earlier = ordered ? &earlier_cmds : nullptr;
-    amd::Command* run_wait_cmd = ordered ? stream.getLastQueuedCommand(true) : stream_wait_cmd;
-    if (status == hipSuccess) {
-      status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(
-          run.copy_ops, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, run_wait_cmd,
-          marker_wait_list, earlier);
+
+  for (size_t i = 0; status == hipSuccess && i < staged_indices.size(); ++i) {
+    const size_t idx = staged_indices[i];
+    amd::Command* command = nullptr;
+    status = ihipMemcpyCommand(command, dstMemories[idx], srcMemories[idx], sizes[idx],
+                               hipMemcpyDefault, stream, dstOffsets[idx], srcOffsets[idx], isAsync);
+    if (status != hipSuccess) {
+      status = fail(idx, status);
+      break;
     }
-    if (status == hipSuccess) {
-      status = EnqueueBatchCommands<amd::BatchWriteMemoryCommand>(
-          run.write_ops, ROCCLR_COMMAND_BATCH_WRITE_BUFFER, stream, isAsync, run_wait_cmd,
-          marker_wait_list, earlier);
+    command->enqueue();
+    if (!isAsync) {
+      command->queue()->finishCommand(command);
     }
-    if (status == hipSuccess) {
-      status = EnqueueBatchCommands<amd::BatchReadMemoryCommand>(
-          run.read_ops, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, isAsync, run_wait_cmd,
-          marker_wait_list, earlier);
-    }
-    if (ordered && run_wait_cmd != nullptr) {
-      run_wait_cmd->release();
-    }
+    command->release();
   }
 
   if (stream_wait_cmd != nullptr) {
@@ -3750,9 +3798,23 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
         break;
       }
       case hipCopyBufferP2P: {
-        const int device_id = hip_stream->DeviceId();
-        copy_ops_by_device[device_id].emplace_back(src_memory, dst_memory, src_rect, dst_rect,
-                                                   copy_region);
+        if (!src_memory->AllowPeerAccess() || !dst_memory->AllowPeerAccess()) {
+          *failIdx = i;
+          return hipErrorInvalidValue;
+        }
+        const std::optional<int> device_id =
+            SelectPeerCopyDevice(*hip_stream, *src_memory, *dst_memory);
+        if (device_id.has_value()) {
+          copy_ops_by_device[*device_id].emplace_back(src_memory, dst_memory, src_rect, dst_rect,
+                                                      copy_region);
+          break;
+        }
+        if (hip_stream->device().P2PStage() == nullptr) {
+          *failIdx = i;
+          return hipErrorNotSupported;
+        }
+        // The single-copy path stages the copy.
+        per_entry_copies.emplace_back(i, desc);
         break;
       }
       case hipHostToHost:

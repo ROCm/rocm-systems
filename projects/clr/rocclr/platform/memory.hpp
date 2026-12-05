@@ -37,7 +37,7 @@
 //! allocations pack a marker plus the target NUMA node here so the node reaches
 //! roc::Memory::create without changing the svmAlloc/malloc signatures.
 //! Bit 32 set => host-NUMA VMM allocation. Bits 33..47 hold (node + 2); a stored
-//! value of 1 means "resolve current node" (HostNumaCurrent); 0 means use default 
+//! value of 1 means "resolve current node" (HostNumaCurrent); 0 means use default
 //! ROCr CPU agent (Host).
 #define ROCCLR_MEM_HOST_NUMA (1ull << 32)
 #define ROCCLR_MEM_HOST_NUMA_NODE_SHIFT 33
@@ -456,6 +456,10 @@ class Memory : public amd::RuntimeObject {
 
   //! Validate memory access for vmm memory
   bool ValidateMemAccess(const Device& dev, bool read_write);
+
+  //! Maps the memory of a single owner device for all peers of that device, once per allocation.
+  //! Returns false if the mapping fails. A later call then retries the mapping.
+  bool AllowPeerAccess();
 
   //! Get alignment_
   size_t getAlignment() const { return alignment_; }

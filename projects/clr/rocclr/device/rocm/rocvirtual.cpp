@@ -4799,21 +4799,15 @@ void VirtualGPU::submitCopyMemoryP2P(amd::CopyMemoryP2PCommand& cmd) {
   Memory* dstDevMem = static_cast<roc::Memory*>(
       cmd.destination().getDeviceMemory(*cmd.destination().getContext().devices()[0]));
 
-  bool p2pAllowed = false;
-  // Loop through all available P2P devices for the destination buffer
-  for (auto agent : dstDevMem->dev().p2pAgents()) {
-    // Find the device, which is matching the current
-    if (agent.handle == dev().getBackendDevice().handle) {
-      p2pAllowed = true;
-      break;
-    }
-
-    for (auto agent : srcDevMem->dev().p2pAgents()) {
-      if (agent.handle == dev().getBackendDevice().handle) {
-        p2pAllowed = true;
-        break;
-      }
-    }
+  // The queue device copies directly only if it reaches both buffers. Otherwise the owner devices
+  // copy through the staging buffer, which exists only if some device pair has no P2P link.
+  const bool p2pAllowed =
+      dev().CanAccessMemoryOf(srcDevMem->dev()) && dev().CanAccessMemoryOf(dstDevMem->dev());
+  if (!p2pAllowed && dev().P2PStage() == nullptr) {
+    LogError("submitCopyMemoryP2P: no device path and no staging buffer for the copy!");
+    cmd.setStatus(CL_OUT_OF_RESOURCES);
+    profilingEnd();
+    return;
   }
 
   // Synchronize source and destination memory

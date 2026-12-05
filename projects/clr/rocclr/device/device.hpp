@@ -2509,7 +2509,7 @@ class Device : public RuntimeObject {
   //! Lock protect P2P staging operations
   std::recursive_mutex& P2PStageOps() const { return p2p_stage_ops_; }
 
-  //! Staging buffer for P2P transfer
+  //! Staging buffer for P2P transfer, or null if no device pair needs it.
   Memory* P2PStage() const { return p2p_stage_; }
 
   //! Returns heap buffer object for device allocator
@@ -2532,6 +2532,9 @@ class Device : public RuntimeObject {
 
   //! Returns the list of devices that can have access to the current
   const std::vector<Device*>& P2PAccessDevices() const { return p2p_access_devices_; }
+
+  //! Returns true if this device can access the memory that `owner` allocated
+  bool CanAccessMemoryOf(const Device& owner) const;
 
   //! Returns index of current device
   uint32_t index() const { return index_; }
