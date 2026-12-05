@@ -112,6 +112,11 @@ void InterruptSignal::AttachEvent(HsaEvent* use_event) {
   } else {
     event_ = Runtime::runtime_singleton_->GetEventPool()->alloc();
     free_event_ = true;
+    if (event_ == nullptr) {
+      // The KFD signal events are used up: share the overflow event reserved at load.
+      event_ = Runtime::runtime_singleton_->GetOverflowEvent();
+      free_event_ = false;
+    }
   }
 
   if (event_ != nullptr) {

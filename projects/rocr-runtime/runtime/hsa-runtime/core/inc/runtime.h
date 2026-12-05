@@ -567,6 +567,9 @@ class Runtime {
 
   InterruptSignal::EventPool* GetEventPool() { return &EventPool; }
 
+  // Event shared by interrupt signals created after the KFD signal events ran out.
+  HsaEvent* GetOverflowEvent() const { return overflow_event_.get(); }
+
   uint64_t sys_clock_freq() const { return sys_clock_freq_; }
 
   void KfdVersion(const HsaVersionInfo& version) {
@@ -1014,6 +1017,10 @@ class Runtime {
 
   // @brief HSA signal to contain the HW exceptionevent.
   unique_signal_ptr hw_exception_signal_;
+
+  // @brief KFD event reserved at load and shared by interrupt signals created
+  // after the KFD signal events ran out, so they still wake KFD waiters.
+  unique_hsa_event_ptr overflow_event_;
 
   // Custom system event handlers.
   std::vector<std::pair<AMD::callback_t<hsa_amd_system_event_callback_t>, void*>>
