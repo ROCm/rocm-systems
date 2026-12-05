@@ -876,6 +876,15 @@ HIP_TEST_CASE(Unit_hipStreamBeginCaptureToGraph_Negative) {
     HIP_CHECK(hipStreamEndCapture(stream, &graphLoc));
     HIP_CHECK(hipGraphDestroy(graphLoc));
   }
+  SECTION("Destroying the graph while it is captured into") {
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream, graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeGlobal));
+    REQUIRE(hipErrorIllegalState == hipGraphDestroy(graph));
+    (void)hipGetLastError();
+    hipGraph_t captured{nullptr};
+    HIP_CHECK(hipStreamEndCapture(stream, &captured));
+    REQUIRE(captured == graph);
+  }
   // Destroy all resources
   HIP_CHECK(hipStreamDestroy(stream));
   HIP_CHECK(hipGraphDestroy(graph));
