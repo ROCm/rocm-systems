@@ -86,13 +86,13 @@ function(rj_configure_target target)
             )
             if(
                 CMAKE_CXX_COMPILER_ID MATCHES "GNU"
-                AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15
+                AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14
             )
                 target_compile_options(
                     ${target}
                     PRIVATE -Wno-error=maybe-uninitialized
                 )
-                # ppc64le only: GCC 15's array-bounds analysis trips a
+                # ppc64le only: GCC 14/15 array-bounds analysis trips a
                 # false positive in libstdc++ std::uninitialized_* inlining
                 # of rocjitsu's SIMD/vector code (util::native<T>), which
                 # x86_64 does not hit. Demote from error on ppc64 targets
