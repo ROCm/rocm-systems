@@ -92,7 +92,6 @@ private:
 class IpcGpuBarrier;
 
 struct IpcGpuBarrierResources {
-  bool initialized = false;
   std::unique_ptr<ncclIpcMemHandler> ipcMemHandler;
   std::unique_ptr<DeviceBuffer> selfMailboxBuf;
 };
