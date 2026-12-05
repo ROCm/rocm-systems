@@ -92,6 +92,13 @@ and :doc:`GPU isolation <rocm:conceptual/gpu-isolation>`.
         | 2: Wait for completion after enqueue.
         | 3: Both
 
+    * - | ``DEBUG_CLR_SERIALIZE_AQL_PUBLISH``
+        | Serialize host AQL publication per physical HSA queue for debugging.
+      - ``0``
+      - | 0: Disabled (default).
+        | 1: Publish in reservation order; signal waits can occur while holding the turn.
+        | ROCr only; may significantly reduce submission throughput.
+
     * - | ``GPU_MAX_HW_QUEUES``
         | The maximum number of hardware queues allocated per device.
       - ``4``

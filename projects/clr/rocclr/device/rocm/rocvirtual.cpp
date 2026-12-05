@@ -2188,6 +2188,7 @@ void VirtualGPU::SetGpuQueue(hsa_queue_t* queue) {
     use_movdir64b_ = roc_device_.info().movdir64b_ && device_mem_ring_buf_;
     doorbell_ptr_ = extras.doorbellPtr;
     largest_aql_barrier_bit_slot_ = extras.largestAqlBarrierBitSlot;
+    next_aql_slot_to_publish_ = extras.nextAqlSlotToPublish;
     metadata_preloader_.SetQueueBase(extras.metadataRingBuffer,
                                      roc_device_.MetadataVersionHeader());
   } else {
@@ -2195,6 +2196,7 @@ void VirtualGPU::SetGpuQueue(hsa_queue_t* queue) {
     use_movdir64b_ = false;
     doorbell_ptr_ = nullptr;
     largest_aql_barrier_bit_slot_.reset();
+    next_aql_slot_to_publish_.reset();
     metadata_preloader_.SetQueueBase(nullptr, roc_device_.MetadataVersionHeader());
   }
 }
@@ -2404,9 +2406,22 @@ AqlSlotReservation VirtualGPU::ReserveAqlSlots(size_t packet_count) {
     const uint64_t observed_write_index = Hsa::queue_cas_write_index_screlease(
         gpu_queue_, write_index, write_index + packet_count);
     if (observed_write_index == write_index) {
+      if (next_aql_slot_to_publish_) {
+        while (next_aql_slot_to_publish_->load(std::memory_order_acquire) != write_index) {
+          amd::Os::yield();
+        }
+      }
       return {write_index, packet_count, barrier_bit_slot_before_reservation};
     }
     write_index = observed_write_index;
+  }
+}
+
+// ================================================================================================
+void VirtualGPU::CompleteAqlPublication(const AqlSlotReservation& reservation) {
+  if (next_aql_slot_to_publish_) {
+    next_aql_slot_to_publish_->store(reservation.start_slot + reservation.packet_count,
+                                     std::memory_order_release);
   }
 }
 
@@ -2535,6 +2550,7 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
   } else {
     ++skippedDispatches_;
   }
+  CompleteAqlPublication(reservation);
 
   // Mark the flag indicating if a dispatch is outstanding.
   // We are not waiting after every dispatch.
@@ -3260,6 +3276,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
     } else {
       Hsa::signal_store_screlease(gpu_queue_->doorbell_signal, chunkLastIndex);
     }
+    CompleteAqlPublication(reservation);
 
     chunkStart = chunkEnd;
     chunk_size = nextChunkSize;
@@ -3372,6 +3389,7 @@ void VirtualGPU::dispatchBarrierPacket(uint16_t packetHeader, bool skipSignal,
 
   writePacketToRingBuffer(aql_loc, &barrier_packet_, packetHeader, uint16_t{0}, index & queueMask);
   ringQueueDoorbell(index);
+  CompleteAqlPublication(reservation);
   if (IsLogEnabled(amd::LOG_DETAIL_DEBUG, amd::LOG_AQL)) {
     logAqlBarrierPacket(roc_device_, gpu_queue_, packetHeader, &barrier_packet_, index, priority_);
   }
@@ -3477,6 +3495,7 @@ void VirtualGPU::dispatchBarrierValuePacket(uint16_t packetHeader, bool resolveD
       gpu_queue_->base_address))[index & queueMask];
   writePacketToRingBuffer(aql_loc, &barrier_value_packet_, packetHeader, rest, index & queueMask);
   ringQueueDoorbell(index);
+  CompleteAqlPublication(reservation);
 
   if (IsLogEnabled(amd::LOG_DETAIL_DEBUG, amd::LOG_AQL)) {
     logAqlBarrierValuePacket(roc_device_, gpu_queue_, packetHeader, &barrier_value_packet_, index,
@@ -6709,6 +6728,7 @@ ProfilingSignal* VirtualGPU::dispatchSplitEndMarker() {
       &reinterpret_cast<hsa_barrier_and_packet_t*>(gpu_queue_->base_address)[nop_index & queue_mask];
   writePacketToRingBuffer(nop_slot, &nop_packet, nop_header, uint16_t{0}, nop_index & queue_mask);
   ringQueueDoorbell(nop_index);
+  CompleteAqlPublication(reservation);
 
   if (IsLogEnabled(amd::LOG_DETAIL_DEBUG, amd::LOG_AQL)) {
     if (waits_on_barrier_and) {
