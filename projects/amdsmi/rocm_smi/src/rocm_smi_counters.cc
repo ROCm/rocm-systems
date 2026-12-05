@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <sstream>
 
 #include "rocm_smi/rocm_smi.h"
@@ -135,6 +136,36 @@ Event::Event(rsmi_event_type_t event, uint32_t dev_ind)
   std::replace(evt_path_root_.begin(), evt_path_root_.end(), '#',
                static_cast<char>('0' + dev_file_ind_));
 }
+
+namespace {
+std::mutex& EventHandlesMutex() {
+  static std::mutex m;
+  return m;
+}
+std::unordered_set<rsmi_event_handle_t>& EventHandles() {
+  static std::unordered_set<rsmi_event_handle_t> handles;
+  return handles;
+}
+}  // namespace
+
+void RegisterEventHandle(rsmi_event_handle_t handle) {
+  std::lock_guard<std::mutex> lock(EventHandlesMutex());
+  EventHandles().insert(handle);
+}
+
+Event* LookupEventHandle(rsmi_event_handle_t handle) {
+  std::lock_guard<std::mutex> lock(EventHandlesMutex());
+  if (EventHandles().count(handle) == 0) {
+    return nullptr;
+  }
+  return reinterpret_cast<Event*>(handle);
+}
+
+bool UnregisterEventHandle(rsmi_event_handle_t handle) {
+  std::lock_guard<std::mutex> lock(EventHandlesMutex());
+  return EventHandles().erase(handle) != 0;
+}
+
 Event::~Event(void) {
   int ret;
   if (fd_ != -1) {
