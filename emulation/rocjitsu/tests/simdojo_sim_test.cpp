@@ -2547,6 +2547,22 @@ TEST(CacheStorageTest, InitialBytesAreZeroAndInvalidationRetainsData) {
   }
 }
 
+TEST(CacheStorageTest, IndexedLruMatchesIndependentRecencyOrder) {
+  IndexedLRU16<1> policy;
+  std::array<uint32_t, 16> order = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  // Sweep positions forward and backward, including repeated MRU accesses.
+  for (uint32_t i = 0; i < 128; ++i) {
+    const uint32_t pos = i % 32 < 16 ? i % 16 : 15 - i % 16;
+    policy.access(0, order[pos]);
+    std::rotate(order.begin() + pos, order.begin() + pos + 1, order.end());
+    auto copy = policy;
+    for (uint32_t expected : order) {
+      ASSERT_EQ(copy.victim(0), expected);
+      copy.access(0, expected);
+    }
+  }
+}
+
 TEST(CacheStorageTest, CopyIsIndependentAndMoveRetainsContents) {
   TestCache original;
   fill_line_word(original, 0x4000, 7, 0x12345678);
@@ -2570,6 +2586,26 @@ TEST(CacheStorageTest, CopyIsIndependentAndMoveRetainsContents) {
   // Assignment must also restore a moved-from cache to usable storage.
   assigned = original;
   EXPECT_EQ(read_line_word(assigned, 0x4000, 7), 0x12345678u);
+}
+
+TEST(CacheStorageTest, EagerCopiesPreserveEveryLineAcrossSetsAndWays) {
+  using Wide = Cache<7, 4, 16>;
+  constexpr auto kLines = Wide::TOTAL_SIZE / Wide::LINE_SIZE;
+  Wide original;
+  for (unsigned i = 0; i < kLines; ++i) {
+    const auto line = original.allocate_with_data(i * Wide::LINE_SIZE);
+    std::fill_n(line.data, Wide::LINE_SIZE, static_cast<uint8_t>(i + 1));
+  }
+  Wide copy(original), assigned;
+  assigned = original;
+  for (const Wide *cache : {&copy, &assigned}) {
+    for (unsigned i = 0; i < kLines; ++i) {
+      std::array<uint8_t, Wide::LINE_SIZE> expected, actual{};
+      expected.fill(static_cast<uint8_t>(i + 1));
+      cache->read_line(i * Wide::LINE_SIZE, actual.data(), 0, actual.size());
+      EXPECT_EQ(actual, expected);
+    }
+  }
 }
 
 TEST(CacheStorageTest, PartialLineTracksValidBytes) {
@@ -2671,6 +2707,35 @@ TEST(CacheMaintenanceTest, FullInvalidationVisitsSparseAndBoundarySets) {
     }
     cache.invalidate_all();
   }
+}
+
+TEST(CacheMaintenanceTest, RefillingHolesLeavesHigherWaysVisible) {
+  Cache<7, 1, 16> cache;
+  for (uint32_t i = 0; i < 16; ++i) {
+    cache.allocate(i * 128, 5);
+  }
+  constexpr uint64_t last = 15 * 128;
+  cache.for_each_valid_line([&](CacheTag &tag, uint64_t addr, uint8_t *) {
+    if (addr != last) {
+      cache.invalidate_tag(tag);
+    }
+  });
+  const auto *first_tag = cache.allocate(0, 6);
+  const auto *last_tag = cache.peek(last, 5);
+  ASSERT_NE(last_tag, nullptr);
+  EXPECT_EQ(cache.lookup_with_data(last, 5).tag, last_tag);
+  std::vector<uint64_t> visited;
+  cache.for_each_valid_line([&](CacheTag &tag, uint64_t addr, uint8_t *) {
+    visited.push_back(addr);
+    if (addr == last) {
+      cache.invalidate_tag(tag);
+    }
+  });
+  EXPECT_EQ(visited, (std::vector<uint64_t>{0, last}));
+  EXPECT_EQ(cache.peek(0, 6), first_tag);
+  EXPECT_EQ(cache.peek(last, 5), nullptr);
+  const auto *refill = cache.allocate(last, 5);
+  EXPECT_EQ(cache.lookup_with_data(last, 5).tag, refill);
 }
 
 TEST(CacheMaintenanceTest, DirtyWalkPreservesOrderAcrossReplacementAndInvalidation) {
