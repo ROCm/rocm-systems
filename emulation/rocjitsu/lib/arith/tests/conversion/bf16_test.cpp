@@ -162,7 +162,8 @@ template <int Lanes, int Op, bool Gfx950 = false, typename Call> void check(Call
                                  flush_in)
                 << 16);
       },
-      conversion_bits, mode, true, guest_flags, Op == 0 ? RJ_ARITH_CVT_SDWA : 0);
+      conversion_bits, mode, true, guest_flags, Op == 0 ? RJ_ARITH_CVT_SDWA : 0,
+      !Gfx950 || Op == 0);
 }
 } // namespace
 
@@ -237,4 +238,53 @@ TEST(ConversionBf16StochasticW32Gfx950, Arithmetic) {
 
 TEST(ConversionBf16StochasticW64Gfx950, Arithmetic) {
   check<64, 2, true>(rj_arith_v_cvt_sr_bf16_f32_w64_gfx950);
+}
+
+// MI350X Wave 4B captures (w4b_kuhar_sdwa_dpp_legacy.bin, 81,920 lanes across all 10 MODE presets
+// including MODE=0x000 and 0x0ff) establish that gfx950 v_cvt_f32_bf16_sdwa ignores OMOD across
+// all guest MODEs, honors input/output denormal flushing, sNaN quieting, and DX10-gated CLAMP,
+// and raises no architectural TRAPSTS (qualifying bit_exact_strict_with_fp_status).
+TEST(ConversionBf16WidenGfx950, SdwaOutputIgnoresOmodAndAcceptsFpStatus) {
+  const uint32_t input[] = {0x007fU, 0x807fU, 0x7f81U, 0xff81U, 0x8000U, 0x0080U, 0x7f7fU, 0xff7fU};
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      for (uint64_t policy :
+           {uint64_t{0}, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+            RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_DX10_CLAMP_OFF,
+            RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_DX10_CLAMP_OFF}) {
+        for (uint64_t omod :
+             {uint64_t{0}, uint64_t(RJ_ARITH_ALU_OMOD_2), uint64_t(RJ_ARITH_ALU_OMOD_HALF)}) {
+          for (bool clamped : {false, true}) {
+            Registers<2, 64> w32_vals{}, w64_vals{};
+            for (int lane = 0; lane < 64; ++lane) {
+              const uint32_t packed = input[lane % 8] | ((input[(lane + 3) % 8]) << 16);
+              w32_vals.v[0][lane] = packed;
+              w32_vals.v[1][lane] = 0xdeadbeefU;
+              w64_vals.v[0][lane] = packed;
+              w64_vals.v[1][lane] = 0xdeadbeefU;
+            }
+            const uint64_t flags = cpu | semantics | policy;
+            const uint64_t mode = RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_HIGH_A | omod |
+                                  (clamped ? RJ_ARITH_ALU_CLAMP : 0U);
+            ASSERT_EQ(rj_arith_v_cvt_f32_bf16_w32_gfx950(flags, 0x800000ffU, mode, w32_vals.v + 1,
+                                                         w32_vals.v),
+                      RJ_ARITH_SUCCESS);
+            ASSERT_EQ(rj_arith_v_cvt_f32_bf16_w64_gfx950(flags, 0x80000003000000ffULL, mode,
+                                                         w64_vals.v + 1, w64_vals.v),
+                      RJ_ARITH_SUCCESS);
+            for (int lane = 0; lane < 64; ++lane) {
+              const uint32_t expected = widen_gfx950_reference(
+                  w64_vals.v[0][lane], flags, uint32_t(mode & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK)));
+              if (lane < 32) {
+                EXPECT_EQ(w32_vals.v[1][lane],
+                          ((0x800000ffU >> lane) & 1U) ? expected : 0xdeadbeefU);
+              }
+              EXPECT_EQ(w64_vals.v[1][lane],
+                        ((0x80000003000000ffULL >> lane) & 1ULL) ? expected : 0xdeadbeefU);
+            }
+          }
+        }
+      }
+    }
+  }
 }

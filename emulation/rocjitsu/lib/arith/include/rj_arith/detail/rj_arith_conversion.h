@@ -1910,14 +1910,19 @@ int rj_arith_v_cvt_sr_pk_f16_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, const uint32_t *const *c);
 
-// MI350X (gfx950) BF16/FP16 conversion entry points, calibrated for exact result semantics:
-// - v_cvt_f32_bf16_gfx950 honors HIGH_A, ABS_A, NEG_A, CDNA-gated OMOD, DX10-gated CLAMP,
-//   input/output denormal flushing, and unconditional sNaN quieting.
+// MI350X (gfx950) BF16/FP16 conversion entry points:
+// - v_cvt_f32_bf16_gfx950 honors HIGH_A, ABS_A, NEG_A, VOP3 CDNA-gated OMOD (while CVT_SDWA
+//   ignores OMOD across all guest MODE presets), DX10-gated CLAMP, input/output denormal
+//   flushing, and unconditional sNaN quieting, raising no architectural TRAPSTS and accepting
+//   bit_exact_strict and bit_exact_strict_with_fp_status.
 // - v_cvt_{pk,sr}_bf16_f32_gfx950 honor FLUSH_INPUT_DENORMALS and quiet sNaNs while preserving
 //   upper payload bits; SR saturates +-infinity to +-max finite under FP16_OVFL.
 // - v_cvt_pk_f16_f32_gfx950 honors guest FP16 rounding, FLUSH_OUTPUT_DENORMALS, FP16_OVFL finite
 //   saturation, and quieted NaN payloads; v_cvt_sr_f16_f32_gfx950 quiets NaN payloads and
 //   saturates +-infinity under FP16_OVFL.
+// - All four narrowing families raise architectural TRAPSTS on MI350X without a status output
+//   parameter and therefore accept bit_exact_strict while rejecting
+//   bit_exact_strict_with_fp_status with RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS.
 int rj_arith_v_cvt_f32_bf16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_f32_bf16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
