@@ -225,7 +225,8 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_HostDeviceOrdinal) {
   size_t Nbytes = 0;
   Nbytes = N * sizeof(int);
   int* A_h;
-  unsigned int data = 0, data1 = 0;
+  unsigned int data = 0;
+  size_t data1 = 0;
   A_h = reinterpret_cast<int*>(malloc(Nbytes));
   for (unsigned int i = 0; i < N; i++) {
     A_h[i] = INT_VAL;
@@ -448,3 +449,21 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_ipc_capable_Array) {
   }
 }
 #endif
+
+/* A size of 4 GiB or more does not fit in the old 32-bit store. 4 GiB + 4096
+   keeps the low half nonzero, so a truncated store cannot match the full size. */
+HIP_TEST_CASE(Unit_hipPointerGetAttribute_Positive_RangeSizeOver4GiB) {
+  HIP_CHECK(hipSetDevice(0));
+  constexpr size_t kBytes = (size_t{4} << 30) + 4096;
+  void* ptr = nullptr;
+  hipError_t alloc = hipMalloc(&ptr, kBytes);
+  if (alloc == hipErrorOutOfMemory) {
+    HIP_SKIP_TEST("Device cannot allocate 4 GiB plus 4096 bytes");
+  }
+  HIP_CHECK(alloc);
+  size_t range = ~size_t{0};
+  HIP_CHECK(hipPointerGetAttribute(&range, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
+                                   reinterpret_cast<hipDeviceptr_t>(ptr)));
+  REQUIRE(range == kBytes);
+  HIP_CHECK(hipFree(ptr));
+}
