@@ -28,3 +28,6 @@ c_compilation:
     disabled:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - regression test for the AMD hip_fp6.h header; the companion C object (hipFp6Compile.c) is only built under HIP_PLATFORM amd in unit/c_compilation/CMakeLists.txt, so the case is never linked on nvidia; needs to be re-triaged."
+  Unit_hipEmulationTypes_ctest:
+    <<: *level_default
+    tags: [types]
