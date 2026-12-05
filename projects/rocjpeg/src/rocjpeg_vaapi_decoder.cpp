@@ -344,26 +344,10 @@ RocJpegStatus RocJpegVaapiMemoryPool::GetHipInteropMem(VASurfaceID surface_id, H
                               [surface_id](const RocJpegVaapiMemPoolEntry& entry){return std::find(entry.va_surface_ids.begin(), entry.va_surface_ids.end(), surface_id) != entry.va_surface_ids.end();});
         if (it != entries.end()) {
             auto idx = std::distance(it->va_surface_ids.begin(), std::find(it->va_surface_ids.begin(), it->va_surface_ids.end(), surface_id));
-            #if defined(ENABLE_INTEROP_BUFFER_REUSE) && ENABLE_INTEROP_BUFFER_REUSE > 0
-                // Perform the VA-API/HIP interop once for each surface in the memory pool and store it for reuse.
-                if (it->hip_interops[idx].hip_mapped_device_mem == nullptr) {
-                    CHECK_ROCJPEG(CreateHipInteropMem(va_display_, surface_id, it->hip_interops[idx]));
-                }
-            #else
-                // Release the previous interop of this surface, clearing each pointer once it is released, so that a
-                // failure in CreateHipInteropMem below leaves nothing to be released twice. A pointer whose release
-                // fails is kept for the next call to retry (hipFree can fail without freeing, for example while
-                // another thread captures a stream).
-                if (it->hip_interops[idx].hip_mapped_device_mem != nullptr) {
-                    CHECK_HIP(hipFree(it->hip_interops[idx].hip_mapped_device_mem));
-                    it->hip_interops[idx].hip_mapped_device_mem = nullptr;
-                }
-                if (it->hip_interops[idx].hip_ext_mem != nullptr) {
-                    CHECK_HIP(hipDestroyExternalMemory(it->hip_interops[idx].hip_ext_mem));
-                    it->hip_interops[idx].hip_ext_mem = nullptr;
-                }
+            // Perform the VA-API/HIP interop once for each surface in the memory pool and store it for reuse.
+            if (it->hip_interops[idx].hip_mapped_device_mem == nullptr) {
                 CHECK_ROCJPEG(CreateHipInteropMem(va_display_, surface_id, it->hip_interops[idx]));
-            #endif
+            }
             hip_interop = it->hip_interops[idx];
             return ROCJPEG_STATUS_SUCCESS;
         }
