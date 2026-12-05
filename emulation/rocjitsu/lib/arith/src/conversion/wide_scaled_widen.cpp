@@ -50,6 +50,13 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   if (ByteScale && (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
+  // MI350X Wave 4A: PK32 F32/F16 scaled widening latches OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS,
+  // whereas PK32 BF16 widening leaves TRAPSTS unchanged across all 8 guest MODE presets.
+  if constexpr (!ByteScale && Dst != ScaledDestination::Bf16) {
+    if (reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+  }
   constexpr int bits = Src == ScaledSource::Fp4                                 ? 4
                        : (Src == ScaledSource::Fp6 || Src == ScaledSource::Bf6) ? 6
                                                                                 : 8;
