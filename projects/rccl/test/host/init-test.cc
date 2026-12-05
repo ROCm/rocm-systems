@@ -4752,6 +4752,31 @@ TEST_F(InitMicrotest, SetCommAbortFlags_HostHierChildren_SetAndClearTheirFlags) 
   }
 }
 
+// A revoke may run setCommAbortFlags on another thread while the comm's own thread releases the children, so the
+// children are looked up and their flags set under the comm's host-hierarchical lock.
+TEST_F(InitMicrotest, SetCommAbortFlags_HostHierChildren_SetUnderTheLock) {
+  AbortFlagsComm parent, intra;
+  parent.detachChild();
+  intra.detachChild();
+  int lockedAtLookup = -1;
+  int lockedAtChild = -1;
+  ScopedHook children(g_hostHierChildren, [&](const ncclComm* comm, ncclComm_t* out) {
+    if (comm == intra.get()) {
+      lockedAtChild = parent.get()->hostHierLock;
+      return 0;
+    }
+    lockedAtLookup = comm->hostHierLock;
+    out[0] = intra.get();
+    return 1;
+  });
+
+  EXPECT_EQ(ncclSuccess, setCommAbortFlags(parent.get(), 1));
+  EXPECT_EQ(1, lockedAtLookup);
+  EXPECT_EQ(1, lockedAtChild) << "the child's flags are set before the lock is released";
+  EXPECT_EQ(1u, intra.parent());
+  EXPECT_EQ(0, parent.get()->hostHierLock);
+}
+
 // The int -> uint32_t cast is a value-preserving bit reinterpretation, not a truthiness collapse.
 TEST_F(InitMicrotest, SetCommAbortFlags_NegativeValue_StoredAsTwosComplementBits) {
   AbortFlagsComm c;
@@ -6723,6 +6748,50 @@ TEST_F(InitMicrotest, CommDestroySync_InitStateSuccess_SetsDeviceStopsProxyAndDe
   EXPECT_EQ(c.get(), stoppedComm);
   EXPECT_EQ(1, collTrace.calls);
   EXPECT_EQ(1, proxyStop.calls);
+}
+
+// Ranks may destroy finalized comms in any order, so finalizing a parent also finalizes its host-hierarchical children:
+// commFree then destroys them without entering their host barriers.
+TEST_F(InitMicrotest, CommDestroySync_FinalizesTheHostHierChildren) {
+  Teardown_LifecycleComm parent, intra, inter;
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook children(g_hostHierChildren, [&](const ncclComm* comm, ncclComm_t* out) {
+    if (comm != parent.get()) return 0;
+    out[0] = intra.get();
+    out[1] = inter.get();
+    return 2;
+  });
+  std::vector<ncclComm*> stopped;
+  ScopedHook proxyStop(g_ncclProxyStop, [&](ncclComm* comm) {
+    stopped.push_back(comm);
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(parent.get()));
+  EXPECT_TRUE(intra.get()->finalizeCalled);
+  EXPECT_TRUE(inter.get()->finalizeCalled);
+  EXPECT_EQ((std::vector<ncclComm*>{intra.get(), inter.get(), parent.get()}), stopped);
+}
+
+// An aborting parent's children are aborted in commFree instead: their finalize would wait for peers that may be gone.
+TEST_F(InitMicrotest, CommDestroySync_Aborting_LeavesTheHostHierChildrenUnfinalized) {
+  Teardown_LifecycleComm parent, intra;
+  Teardown_AllowStreamCaptureExchange();
+  *parent.get()->abortFlag = 1;
+  ScopedHook children(g_hostHierChildren, [&](const ncclComm* comm, ncclComm_t* out) {
+    if (comm != parent.get()) return 0;
+    out[0] = intra.get();
+    return 1;
+  });
+  std::vector<ncclComm*> stopped;
+  ScopedHook proxyStop(g_ncclProxyStop, [&](ncclComm* comm) {
+    stopped.push_back(comm);
+    return ncclSuccess;
+  });
+
+  (void)Teardown_RunDestroySync(parent.get());
+  EXPECT_FALSE(intra.get()->finalizeCalled);
+  EXPECT_EQ(std::vector<ncclComm*>{parent.get()}, stopped);
 }
 
 TEST_F(InitMicrotest, CommDestroySync_ClosesDdaIpcPeerMappingsBeforeProxyStop) {

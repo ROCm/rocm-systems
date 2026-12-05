@@ -364,6 +364,29 @@ TEST_F(HostHierAllReduceMPITest, GroupedCallUsesDefaultPath)
     ASSERT_MPI_FALSE(builtChildComms());
 }
 
+// Ranks may destroy finalized comms in any order. Finalizing a comm finalizes its child comms too, so destroying two
+// finalized comms in opposite orders on alternate ranks waits in no child's host barrier.
+TEST_F(HostHierAllReduceMPITest, FinalizedCommsDestroyedInOppositeOrders)
+{
+    ncclComm_t comms[2] = {nullptr, nullptr};
+    for(ncclComm_t& c : comms)
+        ASSERT_MPI_EQ(ncclSuccess, ncclCommSplit(comm(), 0, rank_, &c, nullptr));
+    for(ncclComm_t c : comms)
+    {
+        RunResult run = runAllReduce<float>(
+            c, getActiveStream(), countFor(64 * 1024), ncclFloat32, ncclSum, false, false,
+            [this](size_t i) { return static_cast<float>((rank_ + i) % 16); },
+            [this](size_t i, float v) { return v == rankSumMod(i, 16); });
+        ASSERT_RUN_OK(run);
+        ASSERT_MPI_TRUE(c->hostHierState == rcclHostHierReady);
+    }
+    for(ncclComm_t c : comms)
+        ASSERT_MPI_EQ(ncclSuccess, ncclCommFinalize(c));
+    const int first = rank_ % 2;
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommDestroy(comms[first]));
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommDestroy(comms[1 - first]));
+}
+
 // Every rank but rank 0 starts a call, so the child stages wait for it until the revoke aborts them. The revoke
 // syncs the comm's streams, so it only returns if the abort reaches the child comms.
 TEST_F(HostHierAllReduceMPITest, RevokeAbortsChildStagesWaitingOnAPeer)
