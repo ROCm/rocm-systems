@@ -21,7 +21,6 @@ Testcase Scenarios :
 
 */
 #include "occupancy_common.hh"
-#include "distributed_shared_memory.hh"
 #include "resource_guards.hh"
 
 static __global__ void f1(float* a) { *a = 1.0; }
