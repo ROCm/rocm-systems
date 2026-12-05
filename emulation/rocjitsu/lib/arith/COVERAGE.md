@@ -56,7 +56,9 @@ single numeric model; Compatibility resolves to `bit_exact_strict` for them. The
 (`_gfx950`) FP64 ADD/MUL/FMA/FMAC and TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT (plus CDNA4
 `FREXP_EXP_I32_F64`), conversion
 (excluding SDWA F16 prescaling), PACK_B32_F16 and unmodified CVT_PKACCUM_U8_F32 entry points
-likewise accept `bit_exact_strict` and resolve Compatibility to `bit_exact_strict` against MI300X and MI350X captures.
+likewise accept `bit_exact_strict` and resolve Compatibility to `bit_exact_strict` against MI300X and MI350X captures
+(and `_gfx950` `CVT_PK_RTZ_F16_F32` additionally accepts `bit_exact_strict_with_fp_status`, leaving `TRAPSTS` unchanged,
+while `_gfx942` packed RTZ still rejects `bit_exact_strict_with_fp_status`).
 The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`) entry points of the shared conversion, PACK and
 FP64 kernels stay loose-only until their captures are reviewed per instruction.
 
@@ -589,8 +591,9 @@ DGEMM arithmetic exceptions have no `TRAPSTS` output on the matrix API.
 MI350X `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx950`, Wave32/Wave64) retain
 fast pair-sum SIMD in Compatibility/Loose and use the 2-product 24-bit aligned
 fixed-point dot with nearest-even normalization and canonical `-qNaN`
-(`0xffc00000`) in exact modes without FP status, independent of guest `MODE` and
-`CLAMP`.
+(`0xffc00000`) in `bit_exact_best_effort`, `bit_exact_strict`, and
+`bit_exact_strict_with_fp_status` (preserving `TRAPSTS` in `bit_exact_strict_with_fp_status`),
+independent of guest `MODE` and `CLAMP`.
 MI350X `v_mad_mix_f32`, `v_mad_mixlo_f16`, and `v_mad_mixhi_f16` (`_gfx950`,
 Wave32/Wave64) retain the fast FP32-intermediate SIMD path in Compatibility/Loose
 and route exact modes to single-rounded mixed FMA across guest rounding,
@@ -601,7 +604,7 @@ row 32: `0x7f800005 * 0x7f800000 + 0xbf2a33e3 -> 0x7fc00005`), rejecting DPP
 flags and rejecting uncaptured `MODE.IEEE=0`, input-only or output-only denormal
 flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
 `bit_exact_strict` (falling back to Loose in `bit_exact_best_effort`). `bit_exact_strict_with_fp_status` returns
-`UNSUPPORTED_FP_STATUS` on the DOT2 and mixed FMA entry points.
+`UNSUPPORTED_FP_STATUS` on the mixed FMA entry points.
 
 ### RDNA3.5 decoded RCP_IFLAG/SQRT qualification
 
