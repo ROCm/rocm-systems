@@ -18177,7 +18177,9 @@ TEST(ArithBridgeTest, CdnaDivisionFixupGuestModesAndStatus) {
                   (width == 64 ? uint64_t(fixture.cu->read_vgpr(fixture.base() + 1, last)) << 32
                                : 0);
               EXPECT_EQ(actual, expected);
-              // MODE 0x1f0 sets DX10_CLAMP=1, which suppresses all TRAPSTS bits on CDNA4 (MI350X).
+              // MODE 0x1f0 sets DX10_CLAMP=1 with IEEE=0; CDNA4 suppresses TRAPSTS under
+              // DX10_CLAMP=1 (captured at 0x300..0x3f0 with IEEE=1 and inferred here for 0x1f0, per
+              // COVERAGE.md).
               const uint32_t causes = (arch == rocjitsu::IsaFamily::Cdna4 || width == 16) ? 0
                                       : scenario == 0                                     ? 4
                                       : scenario == 1                                     ? 0x28

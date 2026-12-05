@@ -333,6 +333,18 @@ static void check_gfx950_div_fixup(Call call, const Cases &cases) {
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 6, 0, Width), snan | quiet);
       EXPECT_EQ(status, 0x40U);
+      // Active Compatibility OMOD (mul:2 with IEEE=0 and FLUSH_OUTPUT_DENORMALS=1) scales
+      // (max_finite, 1, max_finite) to +Inf while keeping TRAPSTS==0x40 under DX10_CLAMP=0.
+      write_fp(r.v, 0, Width, inf - 1);
+      write_fp(r.v + 2, 0, Width, one);
+      write_fp(r.v + 4, 0, Width, inf - 1);
+      status = 0x40U;
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_DX10_CLAMP_OFF |
+                         RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                     Mask(1), RJ_ARITH_ALU_OMOD_2, r.v + 6, r.v, r.v + 2, r.v + 4, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(read_fp(r.v + 6, 0, Width), inf);
+      EXPECT_EQ(status, 0x40U);
     }
 
     // Unmeasured/suppressed mode-3 controls (CLAMP, OMOD, ROUND_UP/ROUND_DOWN, DPP) reject cleanly.

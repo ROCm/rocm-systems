@@ -126,7 +126,10 @@ architectural FP-status output), `v_div_fmas_{f32,f64}_gfx950` (RNE/RTZ with
 preserved input/output denormals and `CLAMP`/`OMOD` clear), and
 `v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950` (RNE/RTZ across all four
 `FP_DENORM` modes with `CLAMP`/`OMOD`/DPP clear) also accept
-`bit_exact_strict_with_fp_status` (`DX10_CLAMP`-gated `TRAPSTS`), while
+`bit_exact_strict_with_fp_status` (`DX10_CLAMP`-gated `TRAPSTS`: suppression under
+`DX10_CLAMP == 1` is captured on MI350X at `MODE = 0x300..0x3f0` with `IEEE = 1`,
+while `0x1f0` with `IEEE = 0` follows the same `DX10_CLAMP` gate pending a
+dedicated `0x1f0` capture), while
 unmeasured `bit_exact_strict_with_fp_status` controls return
 `UNSUPPORTED_FP_STATUS` and legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE`
 `OMOD`/`CLAMP`, `row_newbcast` `DPP16`, and uncaptured effective `OMOD` paths
