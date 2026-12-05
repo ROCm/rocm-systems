@@ -1136,7 +1136,13 @@ bool parseAllOptions(std::string& options, Options& Opts, bool linkOptsOnly) {
     return false;
   }
 
-  if (Opts.isOptionSeen(OID_UniformWorkGroupSize) && (strcmp(ovars->CLStd, "CL1.2") == 0)) {
+  // -cl-uniform-work-group-size requires OpenCL 2.0 or later.
+  // Only reject when the caller explicitly provided -cl-std= with a 1.x value;
+  // omitting -cl-std= is intentionally allowed so that CL2.0+ devices can use
+  // this option without being forced to also specify -cl-std= (CTS conformance).
+  if (Opts.isOptionSeen(OID_UniformWorkGroupSize) && Opts.isOptionSeen(OID_CLStd) &&
+      (strcmp(ovars->CLStd, "CL1.0") == 0 || strcmp(ovars->CLStd, "CL1.1") == 0 ||
+       strcmp(ovars->CLStd, "CL1.2") == 0)) {
     Opts.optionsLog() =
         "Invalid option:"
         " -cl-uniform-work-group-size is not supported in OpenCL 1.x\n";
