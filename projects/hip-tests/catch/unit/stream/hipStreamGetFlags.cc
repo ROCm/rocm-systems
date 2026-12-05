@@ -47,6 +47,14 @@ HIP_TEST_CASE(Unit_hipStreamGetFlags_Negative) {
 #endif
   }
 
+  SECTION("Legacy Stream && Valid Flags") {
+#if HT_AMD
+    HIP_CHECK_ERROR(hipStreamGetFlags(hipStreamLegacy, &flags), hipErrorInvalidValue);
+#elif HT_NVIDIA
+    HIP_CHECK(hipStreamGetFlags(hipStreamLegacy, &flags));
+#endif
+  }
+
   SECTION("Valid Stream && Nullptr Flags") {
     HIP_CHECK_ERROR(hipStreamGetFlags(validStream, nullptr), hipErrorInvalidValue);
   }

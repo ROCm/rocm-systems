@@ -103,6 +103,14 @@ HIP_TEST_CASE(Unit_hipExtStreamGetCUMask_verifyDefaultAndCustomMask) {
     }
   }
 
+  SECTION("Verify the legacy stream reports the null stream's CU Mask") {
+    std::vector<uint32_t> legacyCUMask(cuMask.size());
+
+    HIP_CHECK(hipExtStreamGetCUMask(nullptr, cuMask.size(), cuMask.data()));
+    HIP_CHECK(hipExtStreamGetCUMask(hipStreamLegacy, legacyCUMask.size(), legacyCUMask.data()));
+    REQUIRE(legacyCUMask == cuMask);
+  }
+
   SECTION("Verify with custom mask set") {
     hipDeviceProp_t props;
     std::vector<uint32_t> customMask(defaultCUMask);
