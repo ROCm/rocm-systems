@@ -96,13 +96,9 @@ __attribute__((visibility("default"))) ROCSHMEM_CTX_DEFAULT{};
 
 __constant__  rocshmem_ctx_t *rocshmem_ctx_array;
 
-__constant__ Backend *device_backend_proxy;
-
 __constant__ constmem_t constmem;
 
 __constant__ rocshmem_ctx_t ROCSHMEM_CTX_INVALID = {nullptr, nullptr};
-
-__constant__ struct logd_constants logd_constants;
 
 namespace device {
     extern "C" __constant__ rocshmem_team_t
@@ -1238,7 +1234,7 @@ __device__ __forceinline__ size_t direct_ctx_wait_until_some_vector(
 #undef ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR
 
 /*
- * Part 2: direct dispatch for device_backend_proxy->create_ctx/destroy_ctx,
+ * Part 2: direct dispatch for constmem.backend_proxy->create_ctx/destroy_ctx,
  * bypassing Backend::create_ctx/destroy_ctx's runtime switch(this->type)
  * (backend_bc_device.cpp) in favor of the already-resident
  * constmem.backend_type scalar.
@@ -1278,24 +1274,24 @@ __device__ __forceinline__ bool direct_create_ctx(int64_t options,
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
   switch (constmem.backend_type) {
     case BackendType::GDA_BACKEND:
-      return get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+      return get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
           ->create_ctx(options, ctx);
     case BackendType::RO_BACKEND:
-      return get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
+      return get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
           ->create_ctx(options, ctx);
     case BackendType::IPC_BACKEND:
     default:
-      return get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+      return get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
           ->create_ctx(options, ctx);
   }
 #elif defined(USE_GDA)
-  return get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+  return get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #elif defined(USE_RO)
-  return get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
+  return get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #elif defined(USE_IPC)
-  return get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+  return get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #endif
 }
@@ -1304,26 +1300,26 @@ __device__ __forceinline__ void direct_destroy_ctx(rocshmem_ctx_t *ctx) {
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
   switch (constmem.backend_type) {
     case BackendType::GDA_BACKEND:
-      get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+      get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
           ->destroy_ctx(ctx);
       break;
     case BackendType::RO_BACKEND:
-      get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
+      get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
           ->destroy_ctx(ctx);
       break;
     case BackendType::IPC_BACKEND:
     default:
-      get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+      get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
           ->destroy_ctx(ctx);
       break;
   }
 #elif defined(USE_GDA)
-  get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+  get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
       ->destroy_ctx(ctx);
 #elif defined(USE_RO)
-  get_backend<BackendType::RO_BACKEND>(device_backend_proxy)->destroy_ctx(ctx);
+  get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)->destroy_ctx(ctx);
 #elif defined(USE_IPC)
-  get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+  get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
       ->destroy_ctx(ctx);
 #endif
 }

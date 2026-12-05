@@ -82,36 +82,6 @@ void Backend::init(void) {
   int num_cus{};
   CHECK_HIP(hipDeviceGetAttribute(&num_cus, hipDeviceAttributeMultiprocessorCount, hip_dev_id));
 
-  /*
-   * Copy log state to device constant memory for device-side logging.
-   */
-  uint32_t log_flags = 0;
-  if (envvar::log_flags.show_error) log_flags |= logd_constants::SHOW_ERROR;
-  if (envvar::log_flags.show_warn)  log_flags |= logd_constants::SHOW_WARN;
-  if (envvar::log_flags.show_info)  log_flags |= logd_constants::SHOW_INFO;
-  if (envvar::log_flags.show_api)   log_flags |= logd_constants::SHOW_API;
-  if (envvar::log_flags.show_trace) log_flags |= logd_constants::SHOW_TRACE;
-  if (envvar::log_flags.show_color) log_flags |= logd_constants::SHOW_COLOR;
-  struct logd_constants host_logd_constants{log_pe_number, log_flags};
-  struct logd_constants* logd_constants_addr{nullptr};
-  CHECK_HIP(hipGetSymbolAddress(reinterpret_cast<void**>(&logd_constants_addr),
-                                HIP_SYMBOL(logd_constants)));
-  CHECK_HIP(hipMemcpy(logd_constants_addr, &host_logd_constants, sizeof(host_logd_constants),
-                      hipMemcpyDefault));
-
-  /*
-   * Copy this Backend object to 'backend_device_proxy' global in the
-   * device memory space to provide a device-side handle to Backend.
-   */
-  int* device_backend_proxy_addr{nullptr};
-  CHECK_HIP(
-      hipGetSymbolAddress(reinterpret_cast<void**>(&device_backend_proxy_addr),
-                          HIP_SYMBOL(device_backend_proxy)));
-
-  Backend* this_temp_addr{this};
-  CHECK_HIP(hipMemcpy(device_backend_proxy_addr, &this_temp_addr, sizeof(this),
-                      hipMemcpyDefault));
-
   CHECK_HIP(
       hipHostMalloc(reinterpret_cast<void**>(&done_init), sizeof(uint8_t)));
 
