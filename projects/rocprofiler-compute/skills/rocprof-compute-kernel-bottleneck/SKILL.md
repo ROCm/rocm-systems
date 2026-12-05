@@ -267,3 +267,15 @@ disables terminal output, and `--output-name` sets the file name. See
 
 Stop and report permission, firmware, and ROCm version failures instead of
 working around them. More in the [FAQ](../../docs/reference/faq.rst).
+
+
+## gfx1100 capture provenance
+
+The local correction records the configured collection backend in
+`metric_capture.json`. Unknown and agent windows cannot claim kernel scope.
+Original counter data remains unchanged; kernel analysis keeps unwindowed TA
+values in `Capture_*` columns and reports the kernel quantity as unavailable.
+Read `Metric_Labels` and capture provenance before interpreting CU/SIMD names.
+Unpatched ROCm 10 and the two previous releases may lack this metadata; do not
+invent provenance for legacy files. See
+[gfx1100 capture scope](../../docs/reference/gfx1100_capture_scope.rst).

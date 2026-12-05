@@ -1,0 +1,20 @@
+
+==================================== ERRORS ====================================
+______ ERROR collecting tests/integration/test_gfx1100_capture_exports.py ______
+ImportError while importing test module '/review/compute/tests/integration/test_gfx1100_capture_exports.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+tests/integration/test_gfx1100_capture_exports.py:12: in <module>
+    from utils import file_io, metric_contracts, metric_views
+src/utils/file_io.py:12: in <module>
+    import yaml
+E   ModuleNotFoundError: No module named 'yaml'
+______________ ERROR collecting tests/unit/utils/test_file_io.py _______________
+ImportError while importing test module '/review/compute/tests/unit/utils/test_file_io.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+tests/unit/utils/test_file_io.py:9: in <module>
+    import common
+E   ModuleNotFoundError: No module named 'common'
+!!!!!!!!!!!!!!!!!!! Interrupted: 2 errors during collection !!!!!!!!!!!!!!!!!!!!
+2 errors in 0.63s

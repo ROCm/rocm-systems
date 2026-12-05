@@ -18,7 +18,7 @@ from typing import Any, Dict, Generator, List, Optional, Tuple, Union, cast
 
 import config
 import utils.utils_profile_csv as csv_ops
-from utils import csv_compression, rocpd_data
+from utils import csv_compression, metric_contracts, rocpd_data
 from utils.logger import (
     console_debug,
     console_error,
@@ -282,6 +282,10 @@ def run_prof(
         default_options = ["-i", fnames]
         options = default_options + cast(List[str], profiler_options)
         options = ["-A", "absolute"] + options
+
+    if arch == "gfx1100":
+        context = metric_contracts.profiler_context(arch, get_rocprof_cmd(), options)
+        metric_contracts.write_context(Path(workload_dir), context)
 
     new_env = os.environ.copy()
 
