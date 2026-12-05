@@ -29,6 +29,7 @@ namespace amd::smi::test_hooks {
 void SetSysfsDrmRoot(const std::string& root);
 void SetKfdNodesPathRoot(const std::string& root);
 void SetAppTmpDir(const std::string& dir);
+void SetDxgDevPath(const std::string& path);
 }  // namespace amd::smi::test_hooks
 
 // Generic (not RAS-specific) fake-sysfs fixture tree, reusable by any unit
@@ -263,8 +264,10 @@ void WriteIoLink(FakeSysfsTree& tree, uint32_t node_idx, uint32_t link_idx, uint
 
 // Runs the real amdsmi_init() GPU discovery over `tree`, which holds both the KFD topology and the
 // DRM entries, and hands out the handles it found by KFD node index. ROCm SMI's boot-state files
-// go into the tree too, so nothing is left in /tmp. amdsmi_shut_down() cleans up. Write every
-// node and the files under it before constructing this. Throws if init fails.
+// go into the tree too, so nothing is left in /tmp. The dxg device path points into the tree, where
+// no device exists, so a host with the dxg device (WSL) runs the same discovery as any other.
+// amdsmi_shut_down() cleans up. Write every node and the files under it before constructing this.
+// Throws if init fails.
 class FakeKfdTopology {
  public:
   explicit FakeKfdTopology(FakeSysfsTree& tree);
@@ -279,5 +282,6 @@ class FakeKfdTopology {
   amd::smi::testing::ScopedOverride<std::string> kfd_root_guard_;
   amd::smi::testing::ScopedOverride<std::string> drm_root_guard_;
   amd::smi::testing::ScopedOverride<std::string> tmp_dir_guard_;
+  amd::smi::testing::ScopedOverride<std::string> dxg_dev_guard_;
   std::map<uint32_t, amdsmi_processor_handle> handles_;
 };
