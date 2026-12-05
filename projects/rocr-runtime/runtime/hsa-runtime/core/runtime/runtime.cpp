@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <chrono>
 #include <thread>
 #include <cstring>
@@ -1530,7 +1531,39 @@ void Runtime::AsyncIPCSockServerConnLoop(void*) {
     os::IPCSocket conn = os::AcceptIPCConnection(ipc_sock_server_fd_);
     if (conn == os::INVALID_SOCKET_VALUE) continue;
     MAKE_SCOPE_GUARD([&]() { os::CloseIPCSocket(conn); });
-    if (os::IPCSocketRead(conn, buf, sizeof(buf)) == -1) continue;
+    // Clear the request buffer for every peer so a zero-length read cannot
+    // re-parse the previous request.
+    memset(buf, 0, sizeof(buf));
+
+    // Authorize the peer before serving any exported buffer. This server only
+    // runs on the dma-buf IPC path. Its socket lives in an abstract namespace
+    // that ignores filesystem permissions, so dma-buf sharing is restricted to
+    // processes of the same user; a connection from another user is dropped
+    // without disclosing a dma-buf descriptor. HSA_ENABLE_IPC_CROSS_USER=1 opts
+    // out for deployments that intentionally share buffers across users within
+    // a trusted namespace. The legacy IPC path (HSA_ENABLE_IPC_MODE_LEGACY) has
+    // no socket server and is not covered by this check.
+    if (!runtime_singleton_->flag().enable_ipc_cross_user() &&
+        !os::IsIPCSocketPeerSameUser(conn)) {
+      // Report only the first rejection so a peer probing for exported
+      // addresses cannot flood the exporter's stderr.
+      static std::once_flag rejected_peer_logged;
+      std::call_once(rejected_peer_logged, []() {
+        fprintf(stderr,
+                "IPC export: rejected a dma-buf request from a process running as a different "
+                "user. Set HSA_ENABLE_IPC_CROSS_USER=1 in the exporting process to allow "
+                "cross-user IPC.\n");
+      });
+      continue;
+    }
+
+    // Bound blocking reads so a peer cannot park the server thread (which also
+    // serializes exporter frees through ipc_sock_server_lock_) indefinitely by
+    // connecting and never sending or acknowledging.
+    os::SetIPCSocketRecvTimeout(conn, std::chrono::seconds(10));
+
+    // A zero-length read means the peer closed without sending a request.
+    if (os::IPCSocketRead(conn, buf, sizeof(buf)) <= 0) continue;
 
     uint64_t conn_handle = strtoull(buf, NULL, 10);
     if (conn_handle == IPC_SOCK_SERVER_CONN_CLOSE_HANDLE) break;
@@ -1541,23 +1574,29 @@ void Runtime::AsyncIPCSockServerConnLoop(void*) {
       void* ptr = NULL;
       size_t len = 0;
       MAKE_SCOPE_GUARD([&]() { os::DmaBufClose(&dmabuf_fd); })
-      std::lock_guard<std::mutex> lock(ipc_sock_server_lock_);
-      for (auto& conns : ipc_sock_server_conns_) {
-        if (conn_handle == conns.first) {
-          ptr = reinterpret_cast<void*>(conn_handle);
-          len = conns.second;
-          break;
+      {
+        std::lock_guard<std::mutex> lock(ipc_sock_server_lock_);
+        for (auto& conns : ipc_sock_server_conns_) {
+          if (conn_handle == conns.first) {
+            ptr = reinterpret_cast<void*>(conn_handle);
+            len = conns.second;
+            break;
+          }
         }
+
+        if (!ptr) continue;
+
+        int err = HSAKMT_CALL(hsaKmtExportDMABufHandle(ptr, len, &dmabuf_fd, &fragOffset));
+        if (err != HSAKMT_STATUS_SUCCESS) continue;
+        err = os::IPCSendHandle(conn, dmabuf_fd);
+        if (err == -1) continue;
       }
 
-      if (!ptr) continue;
-
-      int err = HSAKMT_CALL(hsaKmtExportDMABufHandle(ptr, len, &dmabuf_fd, &fragOffset));
-      if (err != HSAKMT_STATUS_SUCCESS) continue;
-      err = os::IPCSendHandle(conn, dmabuf_fd);
-      if (err == -1) break;
-      err = os::IPCSocketRead(conn, buf, sizeof(buf));
-      if (err == -1) break;
+      // The importer acknowledges only after its import completes, which can
+      // outlast the receive timeout under memory pressure. Wait for that
+      // acknowledgement outside ipc_sock_server_lock_ so exporter frees are not
+      // held up behind it.
+      if (os::IPCSocketRead(conn, buf, sizeof(buf)) <= 0) continue;
     }
   }
 
@@ -1772,8 +1811,26 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
 
   if (dmabuf_fd_handle == IPC_SOCK_SERVER_CONN_CLOSE_HANDLE) return 0;
 
+  errno = 0;
   int dmabuf_fd = static_cast<int>(os::IPCRecvHandle(socket_fd));
-  if (dmabuf_fd == -1) return -1;
+  if (dmabuf_fd == -1) {
+    // IPCRecvHandle returns the sentinel for a receive timeout as well as for an
+    // exporter that closed the connection without a descriptor (stale handle, export
+    // failure, or cross-user rejection). Name the timeout separately so the hint does
+    // not send the investigation the wrong way.
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      fprintf(stderr,
+              "IPC Client Import: timed out waiting for the exporting process to send a dma-buf "
+              "descriptor. The exporter may be stalled or overloaded.\n");
+    } else {
+      fprintf(stderr,
+              "IPC Client Import: the exporting process closed the connection without sending a "
+              "dma-buf descriptor. The IPC handle may be stale because the exporter already freed "
+              "the buffer, or the exporter runs as a different user and must set "
+              "HSA_ENABLE_IPC_CROSS_USER=1.\n");
+    }
+    return -1;
+  }
   MAKE_SCOPE_GUARD([&]() { os::DmaBufClose(&dmabuf_fd); });
 
   HsaGraphicsResourceInfo info{};
@@ -1873,8 +1930,11 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
     }
   }
 
-  // Ping socket server to close exporter
-  if (os::IPCSocketWrite(socket_fd, buf, sizeof(buf)) == -1) return -1;
+  // Ping socket server to close exporter. The import above has already completed, so
+  // this acknowledgement is only a liveness ping. If the exporter has already closed the
+  // connection (for example after its receive timeout), the write fails. That must not
+  // fail an import that succeeded, so the result is ignored.
+  (void)os::IPCSocketWrite(socket_fd, buf, sizeof(buf));
   return err;
 }
 
