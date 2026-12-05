@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 // Packed BF16 arithmetic and numeric selection reuse FP32/mixed BF16 SIMD paths.
+#include "fp/packed_bf16.h"
 #include "common/packed_alu.h"
 #include "common/validation.h"
+#include "fp/binary.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -22,6 +25,7 @@ uint32_t operand(uint32_t word, uint32_t mode) {
 template <Operation Op>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   constexpr uint32_t c_flags =
       RJ_ARITH_PK_NEG_LO_C | RJ_ARITH_PK_NEG_HI_C | RJ_ARITH_PK_LO_C_HIGH | RJ_ARITH_PK_HI_C_LOW;
@@ -34,14 +38,46 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                                             rocjitsu::arith::kFmaGuestFpFlags)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
   constexpr bool selection = Op == Operation::Min || Op == Operation::Max;
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if constexpr (selection) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+      rocjitsu::arith::packed_bf16_selection_x86_64_v4(Op == Operation::Max, exec_mask,
+                                                       uint32_t(mode), d[0], a[0], b[0]);
+      return RJ_ARITH_SUCCESS;
+    }
+  }
+#endif
   const bool saturate = !selection && (flags & RJ_ARITH_FP16_OVFL);
+#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
+  if constexpr (!selection) {
+    if (!compatibility) {
+      constexpr auto operation = Op == Operation::Add   ? rocjitsu::arith::PackedBf16::Add
+                                 : Op == Operation::Mul ? rocjitsu::arith::PackedBf16::Mul
+                                                        : rocjitsu::arith::PackedBf16::Fma;
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+        rocjitsu::arith::packed_bf16_x86_64_v4(operation, saturate, exec_mask, uint32_t(mode), d[0],
+                                               a[0], b[0], c ? c[0] : nullptr);
+        return RJ_ARITH_SUCCESS;
+      }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+        rocjitsu::arith::packed_bf16_x86_64_v3(operation, saturate, exec_mask, uint32_t(mode), d[0],
+                                               a[0], b[0], c ? c[0] : nullptr);
+        return RJ_ARITH_SUCCESS;
+      }
+#endif
+    }
+  }
+#endif
   flags &= ~(RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
              RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP16_OVFL);
   uint32_t packed[32] = {};
@@ -73,7 +109,11 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
         result[lane] >>= 16;
       }
     } else {
-      error = rj_arith_v_fma_mixlo_bf16_w32(flags, exec_mask, 0, &pd, &pa, &pb, &pc, nullptr);
+      // Keep the composed operation's inherited compensated BF16 rounding in Compatibility.
+      const uint64_t numeric_flags =
+          compatibility ? flags | RJ_ARITH_SEMANTICS_COMPATIBILITY : flags;
+      error =
+          rj_arith_v_fma_mixlo_bf16_w32(numeric_flags, exec_mask, 0, &pd, &pa, &pb, &pc, nullptr);
     }
     if (error) {
       return error;

@@ -9,7 +9,19 @@
 
 #include <gtest/gtest.h>
 
+#if defined(__x86_64__) || defined(_M_X64)
 #include <cpuid.h>
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64)
+#define NCCL_HOST_ARCH "x86_64"
+#elif defined(__PPC64__) || defined(__ppc64__) || defined(__powerpc64__)
+#define NCCL_HOST_ARCH "ppc64"
+#elif defined(__aarch64__)
+#define NCCL_HOST_ARCH "arm64"
+#else
+#define NCCL_HOST_ARCH "unknown"
+#endif
 
 #include <map>
 #include <string>
@@ -118,6 +130,44 @@ TEST_F(XmlMicrotest, GetXmlFromFile_SkipsUnknownElementsWithTheirChildren) {
   EXPECT_TRUE(Logged("Ignoring element foo"));
   EXPECT_FALSE(Logged("Ignoring element bar"));
   EXPECT_TRUE(Logged("Loading unnamed topology"));
+}
+
+TEST_F(XmlMicrotest, GetXmlFromFile_TabIndentationIsWhitespace) {
+  ASSERT_EQ(ncclSuccess, Parse("<system version=\"2\">\n"
+                               "\t<cpu numaid=\"0\">\n"
+                               "\t\t<pci busid=\"0000:01:00.0\"/>\n"
+                               "\t</cpu>\n"
+                               "</system>\n"));
+
+  EXPECT_EQ(3, xml_->maxIndex);
+  EXPECT_NE(nullptr, Find("pci", "busid", "0000:01:00.0"));
+}
+
+TEST_F(XmlMicrotest, GetXmlFromFile_TabSeparatesAttributesInsideATag) {
+  ASSERT_EQ(ncclSuccess, Parse("<system\tversion=\"2\">"
+                               "<cpu\tnumaid=\"0\"\taffinity=\"ff\"><pci\tbusid=\"0000:01:00.0\"\t/></cpu>"
+                               "</system>"));
+
+  ncclXmlNode* cpu = Find("cpu", "numaid", "0");
+  ASSERT_NE(nullptr, cpu);
+  EXPECT_EQ("ff", Attr(cpu, "affinity"));
+  EXPECT_EQ(2, cpu->nAttrs);
+  ncclXmlNode* pci = Find("pci", "busid", "0000:01:00.0");
+  ASSERT_NE(nullptr, pci);
+  EXPECT_EQ(NODE_TYPE_SINGLE, pci->type);
+  EXPECT_EQ(1, pci->nAttrs) << "the tab before /> is not an attribute";
+}
+
+TEST_F(XmlMicrotest, GetXmlFromFile_SeparatorRunsAddNoEmptyAttributes) {
+  ASSERT_EQ(ncclSuccess, Parse("<system version=\"2\">"
+                               "<cpu\t\tnumaid=\"0\"  \t affinity=\"ff\"\t\t></cpu>"
+                               "</system>"));
+
+  ncclXmlNode* cpu = Find("cpu", "numaid", "0");
+  ASSERT_NE(nullptr, cpu);
+  EXPECT_EQ(2, cpu->nAttrs);
+  EXPECT_EQ("ff", Attr(cpu, "affinity"));
+  EXPECT_EQ(NODE_TYPE_OPEN, cpu->type);
 }
 
 TEST_F(XmlMicrotest, GetXmlFromFile_CommentsMayEndInsideTheTagName) {
@@ -697,6 +747,7 @@ TEST_F(XmlMicrotest, CheckBDFFormat_NeedsTwelveHexCharsWithSeparators) {
 
 // --- Autodetection: CPU and sysfs
 
+#if defined(__x86_64__) || defined(_M_X64)
 struct CpuId {
   std::string vendor;
   int family;
@@ -717,6 +768,7 @@ CpuId HostCpuId() {
   if (family == 15) family += (eax >> 20) & 0xff;
   return {vendor, family, model};
 }
+#endif // defined(__x86_64__) || defined(_M_X64)
 
 class XmlSysfsMicrotest : public XmlMicrotest {
  protected:
@@ -753,16 +805,18 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_FillsAffinityArchAndCpuid) {
   ncclXmlNode* cpu = Add(system_, "cpu", {{"numaid", "3"}});
   g_numaCpumap[3] = "0000ffff";
   g_numaCpuOffset = 64;
-  CpuId host = HostCpuId();
 
   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromCpu(cpu, xml_.get()));
 
   EXPECT_EQ("0000ffff", Attr(cpu, "affinity"));
   EXPECT_EQ("64", Attr(cpu, "affinity_offset"));
-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
+  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
+#if defined(__x86_64__) || defined(_M_X64)
+  CpuId host = HostCpuId();
   EXPECT_EQ(host.vendor, Attr(cpu, "vendor"));
   EXPECT_EQ(std::to_string(host.family), Attr(cpu, "familyid"));
   EXPECT_EQ(std::to_string(host.model), Attr(cpu, "modelid"));
+#endif  // defined(__x86_64__) || defined(_M_X64)
 }
 
 TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_KeepsWhatTheTopologyFileProvides) {
@@ -902,7 +956,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_NoSysfsAttachesToTheUnknownCpu) {
   ASSERT_NE(nullptr, cpu);
   EXPECT_EQ(cpu, b->parent);
   EXPECT_EQ("-1", Attr(cpu, "numaid"));
-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
+  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
   ASSERT_EQ(2, cpu->nSubs);
   EXPECT_EQ(a, cpu->subs[0]);  // ordered by bus id, not by arrival
   EXPECT_EQ(b, cpu->subs[1]);
@@ -984,7 +1038,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_ExistingParentIsFilledInTurn) {
   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromSys(pci, xml_.get()));
   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromSys(orphan, xml_.get()));
 
-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
+  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
   EXPECT_EQ(system_, orphan->parent);
 }
 
@@ -1155,6 +1209,63 @@ TEST_F(XmlGpuMicrotest, GetXmlFromGpu_SharedFabricCliqueMakesUaloeLinks) {
   EXPECT_EQ("16", Attr(link, "ppod_size"));
   EXPECT_EQ("4", Attr(link, "vpod_id"));
   EXPECT_EQ("8", Attr(link, "vpod_size"));
+  EXPECT_EQ("0.4", Attr(link, "fabric_bw_gbps"));
+}
+
+// The platform reports MB/s although amd-smi documents Mb/s: 900000 is 900 GB/s.
+TEST_F(XmlGpuMicrotest, GetXmlFromGpu_FabricBandwidthIsReportedInGBps) {
+  ScopedHook fabric(g_amdSmiGetFabricDeviceInfo, [](uint32_t, amdsmiFabricDeviceInfo* info) {
+    *info = amdsmiFabricDeviceInfo{};
+    info->fabricSupported = true;
+    info->cliqueId = 4;
+    info->bandwidth = 900000;
+    return ncclSuccess;
+  });
+
+  std::vector<ncclXmlNode*> links = Links(GpuNode());
+
+  ASSERT_EQ(2u, links.size());
+  for (ncclXmlNode* link : links) {
+    EXPECT_EQ("900", Attr(link, "fabric_bw_gbps"));
+    EXPECT_EQ("900000", Attr(link, "bandwidth"));  // the raw report is kept as is
+  }
+}
+
+TEST_F(XmlGpuMicrotest, GetXmlFromGpu_FabricWithoutBandwidthHasNoPlatformAttribute) {
+  ScopedHook fabric(g_amdSmiGetFabricDeviceInfo, [](uint32_t, amdsmiFabricDeviceInfo* info) {
+    *info = amdsmiFabricDeviceInfo{};
+    info->fabricSupported = true;
+    info->cliqueId = 4;
+    info->bandwidth = 0;
+    return ncclSuccess;
+  });
+
+  std::vector<ncclXmlNode*> links = Links(GpuNode());
+
+  ASSERT_EQ(2u, links.size());
+  for (ncclXmlNode* link : links) {
+    EXPECT_EQ("1", Attr(link, "fabric_supported"));
+    EXPECT_EQ("<unset>", Attr(link, "fabric_bw_gbps"));
+  }
+}
+
+// Every peer entry carries the local GPU's bandwidth, not the peer's.
+TEST_F(XmlGpuMicrotest, GetXmlFromGpu_FabricBandwidthComesFromTheLocalGpu) {
+  ScopedHook fabric(g_amdSmiGetFabricDeviceInfo, [](uint32_t i, amdsmiFabricDeviceInfo* info) {
+    *info = amdsmiFabricDeviceInfo{};
+    info->fabricSupported = true;
+    info->cliqueId = 4;
+    info->bandwidth = i == 0 ? 900000 : 100000;
+    return ncclSuccess;
+  });
+
+  std::vector<ncclXmlNode*> links = Links(GpuNode());
+
+  ASSERT_EQ(2u, links.size());
+  for (ncclXmlNode* link : links) {
+    EXPECT_EQ("900", Attr(link, "fabric_bw_gbps"));
+    EXPECT_EQ("100000", Attr(link, "bandwidth"));
+  }
 }
 
 TEST_F(XmlGpuMicrotest, GetXmlFromGpu_FabricMismatchFallsBackToXgmiLinks) {
@@ -1173,7 +1284,10 @@ TEST_F(XmlGpuMicrotest, GetXmlFromGpu_FabricMismatchFallsBackToXgmiLinks) {
   std::vector<ncclXmlNode*> links = Links(GpuNode());
 
   ASSERT_EQ(3u, links.size());
-  for (ncclXmlNode* link : links) EXPECT_EQ("0", Attr(link, "fabric_supported"));
+  for (ncclXmlNode* link : links) {
+    EXPECT_EQ("0", Attr(link, "fabric_supported"));
+    EXPECT_EQ("<unset>", Attr(link, "fabric_bw_gbps"));
+  }
 }
 
 TEST_F(XmlGpuMicrotest, GetXmlFromGpu_FabricQueryFailureFallsBackToXgmiLinks) {
@@ -1290,6 +1404,43 @@ TEST_F(XmlGpuMicrotest, FillGpu_BuildsThePciChainWithTheSmiIndexAsDev) {
   EXPECT_EQ("0x03", Attr(top->parent, "class"));
   EXPECT_EQ("0000:50:00.0", Attr(top->parent, "busid"));
   EXPECT_EQ(1, g_amdSmiInitCalls);
+}
+
+TEST_F(XmlGpuMicrotest, FillGpu_MarksOnlyIntegratedGpus) {
+  ncclXmlNode* top = nullptr;
+  ScopedHook ordinal(g_hipDeviceGetByPCIBusId, [](int* dev, const char*) {
+    *dev = 0;
+    return hipSuccess;
+  });
+  int integrated = 1;
+  // Other attributes read as -1 (nonzero), so querying the wrong one would mark the discrete GPU below.
+  ScopedHook attr(g_hipDeviceGetAttribute, [&integrated](int* v, hipDeviceAttribute_t a, int) {
+    *v = (a == hipDeviceAttributeIntegrated) ? integrated : -1;
+    return hipSuccess;
+  });
+
+  ASSERT_EQ(ncclSuccess, ncclTopoFillGpu(xml_.get(), "0000:50:00.0", &top));
+  ASSERT_NE(nullptr, top);
+  EXPECT_EQ("1", Attr(top, "integrated"));
+
+  xml_ = NewXml();
+  integrated = 0;
+  ASSERT_EQ(ncclSuccess, ncclTopoFillGpu(xml_.get(), "0000:50:00.0", &top));
+  EXPECT_EQ("<unset>", Attr(top, "integrated"));
+}
+
+// A failed attribute query leaves the GPU unmarked instead of failing the fill.
+TEST_F(XmlGpuMicrotest, FillGpu_IntegratedQueryFailureLeavesTheGpuDiscrete) {
+  ncclXmlNode* top = nullptr;
+  ScopedHook ordinal(g_hipDeviceGetByPCIBusId, [](int* dev, const char*) {
+    *dev = 0;
+    return hipSuccess;
+  });
+  ScopedHook attr(g_hipDeviceGetAttribute, [](int*, hipDeviceAttribute_t, int) { return hipErrorInvalidValue; });
+
+  ASSERT_EQ(ncclSuccess, ncclTopoFillGpu(xml_.get(), "0000:50:00.0", &top));
+  ASSERT_NE(nullptr, top);
+  EXPECT_EQ("<unset>", Attr(top, "integrated"));
 }
 
 // The static amdsmiInit guard is never set, so every call runs amd_smi_init again; a fix flips this pin.
