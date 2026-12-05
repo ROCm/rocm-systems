@@ -77,25 +77,43 @@ def _process_name(pid):
         return NO_LONGER_RUNNING
 
 
+def _hive_id(gpu):
+    """The hive id that GPUs reset together have in common, or 0 when the GPU has none."""
+    try:
+        return amdsmi.amdsmi_get_xgmi_info(gpu)["xgmi_hive_id"]
+    except amdsmi.AmdSmiLibraryException:
+        return 0
+
+
+def _on_ualink_fabric(gpu):
+    """True when the library reports the GPU on a UALoE or UALink fabric.
+
+    These GPUs share a hive id, but a reset covers only that GPU. Anything else, such as an
+    unknown type or an error, counts as not.
+    """
+    try:
+        fabric_type = amdsmi.amdsmi_get_gpu_fabric_info(gpu)["fabric_type"]
+    except amdsmi.AmdSmiLibraryException:
+        return False
+    return fabric_type in ("UALOE", "UALINK")
+
+
 def _reset_groups(processors):
     """Group device indexes that one amdsmi_reset_gpu() resets together (an XGMI hive).
 
-    A device with no hive id, or whose hive id cannot be read, is its own group.
+    A GPU with no hive id, or on a UALoE or UALink fabric, is its own group.
     """
     groups = []
-    by_hive = {}
+    group_of_hive = {}
     for i, gpu in enumerate(processors):
-        try:
-            hive_id = amdsmi.amdsmi_get_xgmi_info(gpu)["xgmi_hive_id"]
-        except amdsmi.AmdSmiLibraryException:
-            hive_id = 0
-        if hive_id == 0:
+        hive_id = _hive_id(gpu)
+        if hive_id == 0 or _on_ualink_fabric(gpu):
             groups.append([i])
-        elif hive_id in by_hive:
-            by_hive[hive_id].append(i)
+        elif hive_id in group_of_hive:
+            group_of_hive[hive_id].append(i)
         else:
-            by_hive[hive_id] = [i]
-            groups.append(by_hive[hive_id])
+            group_of_hive[hive_id] = [i]
+            groups.append(group_of_hive[hive_id])
     return groups
 
 
