@@ -460,6 +460,9 @@ int rcclDdaFabricBcLL128Threads(const ncclComm* comm);
 int rcclDdaFabricRsLL128Threads(const ncclComm* comm);
 // Largest message the DDA LL128 ReduceScatter sends through its peer-parallel kernel, from the arch table, or 0.
 size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm);
+// Arch table whose launch-shape entries apply to this DDA LL128 ReduceScatter (rankScaledMinRanks ranks and up), or
+// null below that, without a table, or under RCCL_IGNORE_ARCH_TABLE.
+const struct rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm);
 // Largest DDA IPC AllReduce tree message whose kernel copies sendbuff into scratch, from the arch table, or 0.
 size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm);
 
