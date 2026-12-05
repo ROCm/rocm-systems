@@ -12,11 +12,9 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
 
-* Added the arguments of each Triton launch to the operator call tree, for example `args=(x_ptr=float32[64x64], out_ptr=float32[64x64], n=4096, BLOCK_SIZE=1024)`.
+* Added the arguments of each Triton launch to the operator call tree.
 
-* Added JAX to experimental ML API tracing.
-  * Profile with `--experimental --trace-ml-api jax`. With no values, `--trace-ml-api` now traces `torch`, `triton`, and `jax`.
-  * Analyze with `--list-operators jax` / `--operator jax:PATTERN`.
+* Added JAX operator tracing to the `--trace-ml-api` option.
 
 ### Changed
 

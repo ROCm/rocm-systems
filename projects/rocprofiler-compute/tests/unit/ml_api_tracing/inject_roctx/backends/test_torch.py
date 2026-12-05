@@ -38,7 +38,7 @@ def run_nn_module_entry(self, *args, **kwargs):
 
 
 class NnModulePushRecorder:
-    """Stand in for rangePush: record the marker and fail when asked to."""
+    """Stand in for the range push: record the marker and fail when asked to."""
 
     def __init__(self, entry_state):
         self.entry_state = entry_state
@@ -66,6 +66,17 @@ def noop_torch_structural_wraps(monkeypatch, torch_backend):
         monkeypatch.setattr(torch_backend, name, lambda *args, **kwargs: None)
 
 
+def stub_torch_for_install(monkeypatch):
+    monkeypatch.setattr(
+        torch_backend,
+        "torch",
+        SimpleNamespace(__version__="2.13.0", __file__="/opt/fake/torch/__init__.py"),
+    )
+    monkeypatch.setattr(
+        torch_backend.marker_ranges, "add_framework_root", lambda path: None
+    )
+
+
 def install_tensor_method_wrappers_for_test(monkeypatch, torch_backend, torch_module):
     for method_name in TENSOR_METHOD_WRAPS + DEEP_TENSOR_METHOD_WRAPS:
         method = getattr(torch_module.Tensor, method_name, None)
@@ -83,14 +94,14 @@ class SubclassWrapperInstaller:
         self.installer_name = installer_name
 
     def __call__(self, base):
-        self.monkeypatch.setattr(torch_backend._CoreState, self.state_attribute, base)
+        self.monkeypatch.setattr(torch_backend, self.state_attribute, base)
         getattr(torch_backend, self.installer_name)()
 
 
 @pytest.fixture(
     params=[
-        ("process_group", "patch_process_group_methods"),
-        ("function", "install_function_apply_wrappers"),
+        ("ProcessGroup", "patch_process_group_methods"),
+        ("Function", "install_function_apply_wrappers"),
     ],
     ids=["process-group", "autograd-function"],
 )
@@ -148,7 +159,6 @@ def test_inject_roctx_into_model_pushes_class_forward(monkeypatch):
     require_torch()
     import torch
 
-    torch_backend._resolve_torch()
     pushes = []
     monkeypatch.setattr(
         marker_ranges,
@@ -183,9 +193,7 @@ def test_nn_module_entry_preserves_marker_and_scope_lifecycle(
     ]
     for receiver in receivers:
         receiver.entry_state = entry_state
-    monkeypatch.setattr(
-        torch_backend._CoreState, "nn", SimpleNamespace(Module=module_class)
-    )
+    monkeypatch.setattr(torch_backend, "nn", SimpleNamespace(Module=module_class))
 
     if entry_method_name == "__call__":
         install = torch_backend.inject_roctx_into_model
@@ -257,9 +265,8 @@ def test_torch_backend_install_skips_dispatcher_when_collector_loads(monkeypatch
         "install_dispatcher_hook",
         lambda: hook_calls.append(1),
     )
-    monkeypatch.setattr(torch_backend, "_ROCTX_AVAILABLE", True)
-    monkeypatch.setattr(torch_backend, "_resolve_torch", lambda: True)
-    torch_backend.TorchBackend().install()
+    stub_torch_for_install(monkeypatch)
+    torch_backend.install()
     assert hook_calls == []
 
 
@@ -272,9 +279,8 @@ def test_torch_backend_install_falls_back_to_dispatch_mode(monkeypatch):
         "install_dispatcher_hook",
         lambda: hook_calls.append(1),
     )
-    monkeypatch.setattr(torch_backend, "_ROCTX_AVAILABLE", True)
-    monkeypatch.setattr(torch_backend, "_resolve_torch", lambda: True)
-    torch_backend.TorchBackend().install()
+    stub_torch_for_install(monkeypatch)
+    torch_backend.install()
     assert hook_calls == [1]
 
 
@@ -287,9 +293,6 @@ def test_lazy_linear_to_under_tensor_wraps(monkeypatch):
     require_torch()
     import torch
     from torch.nn.parameter import UninitializedParameter
-
-    if not torch_backend._resolve_torch():
-        pytest.skip("torch could not be resolved for ML API tracing backend")
 
     pushes = []
     monkeypatch.setattr(
@@ -311,9 +314,6 @@ def test_uninitialized_tensor_item_still_raises(monkeypatch):
     require_torch()
     import torch
     from torch.nn.parameter import UninitializedParameter
-
-    if not torch_backend._resolve_torch():
-        pytest.skip("torch could not be resolved for ML API tracing backend")
 
     param = UninitializedParameter()
     with pytest.raises(ValueError, match="uninitialized"):
@@ -337,9 +337,6 @@ def test_lazy_batch_norm_to_dtype_keeps_uninitialized_buffer(monkeypatch):
     import torch
     from torch.nn.parameter import UninitializedBuffer
 
-    if not torch_backend._resolve_torch():
-        pytest.skip("torch could not be resolved for ML API tracing backend")
-
     monkeypatch.setattr(marker_ranges, "push_scope", lambda *args, **kwargs: None)
     monkeypatch.setattr(marker_ranges, "pop_scope", lambda: None)
     install_tensor_method_wrappers_for_test(monkeypatch, torch_backend, torch)
@@ -355,9 +352,6 @@ def test_uninitialized_buffer_keeps_persistent_on_to(monkeypatch):
     require_torch()
     import torch
     from torch.nn.parameter import UninitializedBuffer
-
-    if not torch_backend._resolve_torch():
-        pytest.skip("torch could not be resolved for ML API tracing backend")
 
     monkeypatch.setattr(marker_ranges, "push_scope", lambda *args, **kwargs: None)
     monkeypatch.setattr(marker_ranges, "pop_scope", lambda: None)
@@ -518,7 +512,7 @@ def test_inherited_function_apply_is_wrapped_once(
     if not created_after_install:
         inherited = type("InheritedScale", (Scale,), child_methods)
 
-    monkeypatch.setattr(torch_backend._CoreState, "function", FunctionBase)
+    monkeypatch.setattr(torch_backend, "Function", FunctionBase)
     assert torch_backend.install_function_apply_wrappers()
     assert torch_backend.install_function_apply_wrappers()
     if created_after_install:
@@ -564,7 +558,7 @@ def test_custom_function_apply_preserves_binding(
             else staticmethod(static_apply)
         )
 
-    monkeypatch.setattr(torch_backend._CoreState, "function", FunctionBase)
+    monkeypatch.setattr(torch_backend, "Function", FunctionBase)
     assert torch_backend.install_function_apply_wrappers()
 
     class Child(Scale):

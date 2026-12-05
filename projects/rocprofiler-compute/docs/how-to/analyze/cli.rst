@@ -775,25 +775,26 @@ Analysis database example
    WARNING Created file: test.db
 
 
-PyTorch operator analysis
-=========================
+ML API operator analysis
+========================
 
-.. warning::
-
-   These options require ``--experimental``. After profiling with
-   ``--experimental --trace-ml-api torch`` (see :ref:`torch-operator-profiling`),
-   use ``rocprof-compute analyze ... --experimental`` with
-   ``--list-operators torch`` or ``--operator`` as needed.
+``--list-operators`` and ``--operator`` read a workload profiled with
+:ref:`--trace-ml-api <ml-api-trace>`. Both options are experimental and need
+``--experimental``. Each operator belongs to a group. There is one group for
+each traced framework, such as ``torch``, and the ``user`` group holds user
+ROCTx regions.
 
 If you pass both ``--list-operators`` and ``--operator``, rocprof-compute
 lists the operators and ignores ``--operator``.
 
 
+.. _operator-call-tree:
+
 List all operators
 ---------------------
 
-``--list-operators`` accepts ``torch``, ``triton``, ``jax``, and ``user``, separated
-by spaces. For example, ``--list-operators torch user`` lists both groups.
+``--list-operators`` accepts one or more groups, separated by spaces. For
+example, ``--list-operators torch user`` lists both groups.
 With no values, it lists every captured operator and user ROCTx region.
 
 Display all PyTorch operators captured during profiling:
@@ -807,32 +808,74 @@ Display all PyTorch operators captured during profiling:
    Sorted by total GPU kernel duration.
    ================================================================================
 
-   nn.Module.Net.forward main.py:60 (calls: 10, dispatches: 90, total: 42.80 ms, dispatch_mean: 0.48 ms, dispatch_min: 0.01 ms, dispatch_max: 2.10 ms)
-      ├─ aten::convolution (calls: 20)
-      |  └─ conv2d_fwd (id 0) (dispatches: 40, total: 27.08 ms)
-      ├─ aten::addmm (calls: 20)
-      |  └─ gemm (id 1) (dispatches: 20, total: 15.41 ms)
-      └─ aten::relu (calls: 40)
-         └─ relu_kernel (id 2) (dispatches: 30, total: 0.31 ms)
+   nn.Module.SimpleNet.forward simple_net.py:126 args=(float32[5x10]) (calls: 1, dispatches: 5, total: 0.02 ms,
+   dispatch_mean: 4.93 us, dispatch_min: 2.52 us, dispatch_max: 6.80 us)
+   ├─ nn.Module.Linear.forward simple_net.py:57 args=(float32[5x10]) (calls: 1)
+   |  └─ aten::linear args=(input=float32[5x10], weight=float32[20x10], bias=float32[20]) (calls: 1)
+   |     └─ aten::addmm args=(self=float32[20], mat1=float32[5x10], mat2=float32[10x20], beta=Int, alpha=Int) (calls: 1,
+   |        dispatches: 3, total: 0.02 ms, dispatch_mean: 5.39 us, dispatch_min: 3.72 us, dispatch_max: 6.80 us)
+   |        ├─ __amd_rocclr_fillBufferUnAligned (id 1) (dispatches: 2, total: 0.01 ms)
+   |        └─ Cijk_Alik_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x16... (id 3) (dispatches: 1, total: 5.64 us)
+   ├─ nn.Module.Linear.forward simple_net.py:59 args=(float32[5x20]) (calls: 1)
+   |  └─ aten::linear args=(input=float32[5x20], weight=float32[10x20], bias=float32[10]) (calls: 1)
+   |     └─ aten::addmm args=(self=float32[10], mat1=float32[5x20], mat2=float32[20x10], beta=Int, alpha=Int) (calls: 1)
+   |        └─ Cijk_Alik_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT16x16x64... (id 2) (dispatches: 1, total: 5.96 us)
+   └─ torch.nn.functional.relu simple_net.py:58 args=(float32[5x20]) (calls: 1)
+      └─ aten::relu args=(self=float32[5x20]) (calls: 1)
+         └─ aten::clamp_min args=(self=float32[5x20], min=Int) (calls: 1)
+            └─ vectorized_elementwise_kernel (id 5) (dispatches: 1, total: 2.52 us)
+
+   - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+   nn.Module.SimpleNet.cuda simple_net.py:122 (calls: 1, dispatches: 4, total: 8.52 us, dispatch_mean: 2.13 us,
+   dispatch_min: 1.76 us, dispatch_max: 2.60 us)
+   └─ torch.Tensor.cuda simple_net.py:122 (calls: 4)
+      args variants:
+        1 call  (float32[10])
+        1 call  (float32[10x20])
+        1 call  (float32[20])
+        1 call  (float32[20x10])
+      └─ aten::to (calls: 4)
+         ...
 
    Operator summary (Min/Max/Mean are per-dispatch over the subtree; sorted by Total):
-   ╒══════════════════════════════════════════════════╤═════════╤══════════════╤══════════╤═══════════╤═════════════╤═════════╤═════════╤═════════╕
-   │ Operator                                         │   Calls │   Dispatches │    Total │   % Total │   Mean/Call │    Mean │     Min │     Max │
-   ╞══════════════════════════════════════════════════╪═════════╪══════════════╪══════════╪═══════════╪═════════════╪═════════╪═════════╪═════════╡
-   │ nn.Module.Net.forward                            │      10 │           90 │ 42.80 ms │    100.00 │     4.28 ms │ 0.48 ms │ 0.01 ms │ 2.10 ms │
-   ├──────────────────────────────────────────────────┼─────────┼──────────────┼──────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
-   │ nn.Module.Net.forward/aten::convolution          │      20 │           40 │ 27.08 ms │     63.27 │     1.35 ms │ 0.68 ms │ 0.21 ms │ 2.10 ms │
-   ├──────────────────────────────────────────────────┼─────────┼──────────────┼──────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
-   │ nn.Module.Net.forward/aten::addmm                │      20 │           20 │ 15.41 ms │     36.00 │     0.77 ms │ 0.77 ms │ 0.13 ms │ 1.82 ms │
-   ├──────────────────────────────────────────────────┼─────────┼──────────────┼──────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
-   │ nn.Module.Net.forward/aten::relu                 │      40 │           30 │  0.31 ms │      0.72 │     7.70 us │ 0.01 ms │ 0.01 ms │ 0.02 ms │
-   ╘══════════════════════════════════════════════════╧═════════╧══════════════╧══════════╧═══════════╧═════════════╧═════════╧═════════╧═════════╛
+   ╒══════════════════════════════════════════════════════════════════════════╤═════════╤══════════════╤═════════╤═══════════╤═════════════╤═════════╤═════════╤═════════╕
+   │ Operator                                                                 │   Calls │   Dispatches │   Total │   % Total │   Mean/Call │    Mean │     Min │     Max │
+   ╞══════════════════════════════════════════════════════════════════════════╪═════════╪══════════════╪═════════╪═══════════╪═════════════╪═════════╪═════════╪═════════╡
+   │ nn.Module.SimpleNet.forward                                              │     1.0 │          5.0 │ 0.02 ms │     60.81 │     0.02 ms │ 4.93 us │ 2.52 us │ 6.80 us │
+   ├──────────────────────────────────────────────────────────────────────────┼─────────┼──────────────┼─────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
+   │ nn.Module.SimpleNet.forward/nn.Module.Linear.forward                     │     2.0 │          4.0 │ 0.02 ms │     54.59 │     0.01 ms │ 5.53 us │ 3.72 us │ 6.80 us │
+   ├──────────────────────────────────────────────────────────────────────────┼─────────┼──────────────┼─────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
+   │ nn.Module.SimpleNet.forward/nn.Module.Linear.forward/aten::linear        │     2.0 │          4.0 │ 0.02 ms │     54.59 │     0.01 ms │ 5.53 us │ 3.72 us │ 6.80 us │
+   ├──────────────────────────────────────────────────────────────────────────┼─────────┼──────────────┼─────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
+   │ nn.Module.SimpleNet.forward/nn.Module.Linear.forward/aten::linear/aten:: │     2.0 │          4.0 │ 0.02 ms │     54.59 │     0.01 ms │ 5.53 us │ 3.72 us │ 6.80 us │
+   │ addmm                                                                    │         │              │         │           │             │         │         │         │
+   ├──────────────────────────────────────────────────────────────────────────┼─────────┼──────────────┼─────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
+   │ nn.Module.SimpleNet.cuda                                                 │     1.0 │          4.0 │ 8.52 us │     21.03 │     8.52 us │ 2.13 us │ 1.76 us │ 2.60 us │
+   ├──────────────────────────────────────────────────────────────────────────┼─────────┼──────────────┼─────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
+   │ nn.Module.SimpleNet.cuda/torch.Tensor.cuda                               │     4.0 │          4.0 │ 8.52 us │     21.03 │     2.13 us │ 2.13 us │ 1.76 us │ 2.60 us │
+   ├──────────────────────────────────────────────────────────────────────────┼─────────┼──────────────┼─────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
+   │ nn.Module.SimpleNet.cuda/torch.Tensor.cuda/aten::to                      │     4.0 │          4.0 │ 8.52 us │     21.03 │     2.13 us │ 2.13 us │ 1.76 us │ 2.60 us │
+   ├──────────────────────────────────────────────────────────────────────────┼─────────┼──────────────┼─────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
+   │ nn.Module.SimpleNet.cuda/torch.Tensor.cuda/aten::to/aten::_to_copy       │     4.0 │          4.0 │ 8.52 us │     21.03 │     2.13 us │ 2.13 us │ 1.76 us │ 2.60 us │
+   ├──────────────────────────────────────────────────────────────────────────┼─────────┼──────────────┼─────────┼───────────┼─────────────┼─────────┼─────────┼─────────┤
+   │ nn.Module.SimpleNet.cuda/torch.Tensor.cuda/aten::to/aten::_to_copy/aten: │     4.0 │          4.0 │ 8.52 us │     21.03 │     2.13 us │ 2.13 us │ 1.76 us │ 2.60 us │
+   │ :copy_                                                                   │         │              │         │           │             │         │         │         │
+   ╘══════════════════════════════════════════════════════════════════════════╧═════════╧══════════════╧═════════╧═══════════╧═════════════╧═════════╧═════════╧═════════╛
 
 The call tree is sorted by GPU time. Repeated calls that ran the same
 operators and kernels are shown once, with their combined counts. Each
 operator shows the source file and line it was called from, when available,
-and each kernel appears under the operator that launched it. See
-:ref:`torch-operator-profiling` for how operators are captured.
+and each kernel appears under the operator that launched it.
+
+Each operator also shows the arguments of its calls. Tensors show their data
+type and shape. For other values, PyTorch nodes show the type and Triton nodes
+show the value. When all calls of an
+operator had the same arguments, the arguments follow the operator name as
+``args=(...)``. Otherwise, an ``args variants`` block lists the five most
+common sets, each with its number of calls. The arguments show which input
+shapes a slow call used. See :ref:`torch-operator-profiling` for how operators
+are captured.
 
 The flat **Operator summary** table below the call tree has one row per
 operator that ran at least one GPU kernel. Time cells auto-switch between
@@ -865,7 +908,8 @@ Filtering by Operator
 case-sensitive. A pattern can match an operator's name or its full call path,
 such as ``nn.Module.Net.forward/aten::addmm``.
 
-Use ``torch:``, ``triton:``, ``jax:``, or ``user:`` to limit a pattern to that group.
+Put a group name and a colon before a pattern to limit it to that group, as
+in ``torch:*relu*``.
 A pattern without a prefix uses the most recent prefix. Before any prefix,
 the pattern matches every traced framework and user ROCTx regions.
 Separate patterns with spaces and quote them so the shell does not expand
@@ -941,18 +985,8 @@ Triton operator analysis
 After profiling with ``--experimental --trace-ml-api triton`` (see
 :ref:`triton-trace`), use ``--list-operators triton`` and
 ``--operator 'triton:PATTERN'``, such as ``--operator 'triton:*rmsnorm_kernel*'``.
-They show only Triton kernels. Each node that recorded operands prints them
-after the operator name. A node whose calls recorded different operands prints
-an ``args variants`` block below it instead, with the number of calls for each:
-
-.. code-block:: text
-
-   triton.JITFunction.scale_kernel torch_triton_net.py:33 args=(x_ptr=float32[64x64], out_ptr=float32[64x64], n=4096,
-   BLOCK_SIZE=1024) (calls: 3, dispatches: 3, total: 5.28 us, dispatch_mean: 1.76 us, dispatch_min: 1.60 us,
-   dispatch_max: 1.96 us)
-   └─ triton.CompiledKernel.scale_kernel torch_triton_net.py:33 args=(x_ptr=float32[64x64], out_ptr=float32[64x64],
-      n=4096, BLOCK_SIZE=1024) (calls: 3)
-      └─ scale_kernel (id 3) (dispatches: 3, total: 5.28 us)
+Each Triton node shows its kernel arguments by name. Scalar and
+``tl.constexpr`` arguments show their value (see :ref:`operator-call-tree`).
 
 
 JAX operator analysis
@@ -961,8 +995,7 @@ JAX operator analysis
 After profiling with ``--experimental --trace-ml-api jax`` (see
 :ref:`jax-trace`), use ``--list-operators jax`` and
 ``--operator 'jax:PATTERN'``, such as ``--operator 'jax:*train_step*'``.
-They print a ``JAX Operator Call Tree:`` with kernels as children of the
-compiled function or eager primitive.
+See :ref:`jax-trace` for an example call tree.
 
 
 .. _cli-debug-options:
