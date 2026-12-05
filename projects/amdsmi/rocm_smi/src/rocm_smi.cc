@@ -5152,6 +5152,7 @@ rsmi_status_t rsmi_dev_counter_create(uint32_t dv_ind, rsmi_event_type_t type,
   CHK_SUPPORT_NAME_ONLY(evnt_handle)
   DEVICE_MUTEX
   *evnt_handle = reinterpret_cast<uintptr_t>(new amd::smi::evt::Event(type, dv_ind));
+  amd::smi::evt::RegisterEventHandle(*evnt_handle);
 
   if (evnt_handle == nullptr) {
     return RSMI_STATUS_OUT_OF_RESOURCES;
@@ -5171,11 +5172,18 @@ rsmi_status_t rsmi_dev_counter_destroy(rsmi_event_handle_t evnt_handle) {
   }
 
   int ret = 0;
-  amd::smi::evt::Event* evt = reinterpret_cast<amd::smi::evt::Event*>(evnt_handle);
+  amd::smi::evt::Event* evt = amd::smi::evt::LookupEventHandle(evnt_handle);
+  if (evt == nullptr) {
+    return RSMI_STATUS_INVALID_ARGS;
+  }
   uint32_t dv_ind = evt->dev_ind();
   DEVICE_MUTEX
   REQUIRE_ROOT_ACCESS
 
+  // Another thread may have destroyed it while this one waited for the mutex.
+  if (!amd::smi::evt::UnregisterEventHandle(evnt_handle)) {
+    return RSMI_STATUS_INVALID_ARGS;
+  }
   ret = evt->stopCounter();
 
   delete evt;
@@ -5191,7 +5199,10 @@ rsmi_status_t rsmi_counter_control(rsmi_event_handle_t evt_handle, rsmi_counter_
   }
   TRY
 
-      amd::smi::evt::Event* evt = reinterpret_cast<amd::smi::evt::Event*>(evt_handle);
+      amd::smi::evt::Event* evt = amd::smi::evt::LookupEventHandle(evt_handle);
+  if (evt == nullptr) {
+    return RSMI_STATUS_INVALID_ARGS;
+  }
   amd::smi::pthread_wrap _pw(*amd::smi::GetMutex(evt->dev_ind()));
   amd::smi::ScopedPthread _lock(_pw);
 
@@ -5224,7 +5235,10 @@ rsmi_status_t rsmi_counter_read(rsmi_event_handle_t evt_handle, rsmi_counter_val
     return RSMI_STATUS_INVALID_ARGS;
   }
 
-  amd::smi::evt::Event* evt = reinterpret_cast<amd::smi::evt::Event*>(evt_handle);
+  amd::smi::evt::Event* evt = amd::smi::evt::LookupEventHandle(evt_handle);
+  if (evt == nullptr) {
+    return RSMI_STATUS_INVALID_ARGS;
+  }
 
   uint32_t dv_ind = evt->dev_ind();
   DEVICE_MUTEX

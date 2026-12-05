@@ -169,6 +169,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed performance counter APIs crashing on an invalid event handle**.
+  - `amdsmi_gpu_read_counter()`, `amdsmi_gpu_control_counter()` and `amdsmi_gpu_destroy_counter()` now return `AMDSMI_STATUS_INVAL` for a handle that is unknown or already destroyed instead of crashing.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
