@@ -5,6 +5,7 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -43,7 +44,23 @@
 typedef enum {
   RAS_DIAG_EVENT_XID = 1,
   RAS_DIAG_EVENT_SXID = 2,
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  RAS_DIAG_EVENT_AMDGPU = 3, // [RCCL] amdgpu kernel-log event; the code is a rasDiagnosticsAmdgpuEvent.
+#endif
 } rasDiagnosticsEventType;
+
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+// [RCCL] amdgpu reports GPU faults as free-form kernel-log messages instead of numbered Xids. Each kind groups
+// the messages of one amdgpu fault family.
+typedef enum {
+  RAS_DIAG_AMDGPU_GPU_RESET = 1,
+  RAS_DIAG_AMDGPU_GPU_RESET_FAILED = 2,
+  RAS_DIAG_AMDGPU_RING_TIMEOUT = 3,
+  RAS_DIAG_AMDGPU_PAGE_FAULT = 4,
+  RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR = 5,
+} rasDiagnosticsAmdgpuEvent;
+#define RAS_DIAG_AMDGPU_EVENT_MAX RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR
+#endif
 
 typedef enum {
   RAS_DIAG_SXID_CLASS_UNKNOWN = 0,
@@ -226,6 +243,91 @@ static bool rasDiagnosticsXidParseCode(const char* afterParen, uint32_t* code, c
   return true;
 }
 
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+// [RCCL] "ring <name> timeout" as whole words, so that text such as "during ... timeout" does not match.
+static bool rasDiagnosticsAmdgpuRingTimeout(const char* line) {
+  for (const char* ring = strstr(line, "ring "); ring != nullptr; ring = strstr(ring + 1, "ring ")) {
+    const char* name = ring + strlen("ring ");
+    const char* nameEnd = strchr(name, ' ');
+    if (ring != line && ring[-1] != ' ' && ring[-1] != ':') continue;
+    if (nameEnd != nullptr && nameEnd != name && strncmp(nameEnd, " timeout", strlen(" timeout")) == 0) return true;
+  }
+  return false;
+}
+
+// [RCCL] Matches the amdgpu messages that report a GPU fault. Messages that only describe the RAS setup or repeat a
+// running total, such as "RAS INFO" or "... errors detected in total in ...", are not events.
+static bool rasDiagnosticsAmdgpuClassifyMessage(const char* line, uint8_t* kind) {
+  if (strstr(line, "GPU reset begin!") != nullptr) {
+    *kind = RAS_DIAG_AMDGPU_GPU_RESET;
+    return true;
+  }
+  if (strstr(line, "GPU Recovery Failed") != nullptr ||
+      (strstr(line, "GPU reset(") != nullptr && strstr(line, ") failed") != nullptr)) {
+    *kind = RAS_DIAG_AMDGPU_GPU_RESET_FAILED;
+    return true;
+  }
+  if (rasDiagnosticsAmdgpuRingTimeout(line)) {
+    *kind = RAS_DIAG_AMDGPU_RING_TIMEOUT;
+    return true;
+  }
+  if (strstr(line, " page fault (src_id:") != nullptr) {
+    *kind = RAS_DIAG_AMDGPU_PAGE_FAULT;
+    return true;
+  }
+  const bool newUncorrectableErrors = strstr(line, "uncorrectable hardware errors detected in ") != nullptr &&
+                                      strstr(line, "detected in total") == nullptr;
+  // "ncorrectable" also matches the "Uncorrectable hardware error(...)" that the uniras driver path prints.
+  if (newUncorrectableErrors || strstr(line, "ncorrectable hardware error(") != nullptr ||
+      strstr(line, "RAS poison consumption") != nullptr || strstr(line, "Poison is created") != nullptr) {
+    *kind = RAS_DIAG_AMDGPU_UNCORRECTABLE_ERROR;
+    return true;
+  }
+  return false;
+}
+
+// [RCCL] Returns the text after the amdgpu prefix that starts the kernel message, or nullptr. dev_printk() prints
+// "amdgpu 0000:08:00.0: " and DRM errors print "[drm:amdgpu_job_timedout [amdgpu]] ". A process name, which starts a
+// segfault line, has at most 15 characters, too few to spell either prefix.
+static const char* rasDiagnosticsAmdgpuMessageText(const char* line, struct rasDiagnosticsXidEvent* event) {
+  static const char devName[] = "xxxx:xx:xx.x";
+  const size_t devNameLen = sizeof(devName) - 1;
+
+  while (*line == ' ') line++;
+  if (strncmp(line, "amdgpu ", strlen("amdgpu ")) == 0) {
+    const char* device = line + strlen("amdgpu ");
+    for (size_t i = 0; i < devNameLen; i++) {
+      if (devName[i] == 'x' ? !isxdigit((unsigned char)device[i]) : device[i] != devName[i]) return nullptr;
+    }
+    if (strncmp(device + devNameLen, ": ", 2) != 0) return nullptr;
+    event->bdfValid = rasDiagnosticsXidParseBdf(device, device + devNameLen, &event->bdf);
+    return device + devNameLen + 2;
+  }
+  if (strncmp(line, "[drm:", strlen("[drm:")) == 0) {
+    const char* function = line + strlen("[drm:");
+    const char* functionEnd = function;
+    while (isalnum((unsigned char)*functionEnd) || *functionEnd == '_') functionEnd++;
+    if (functionEnd == function || strncmp(functionEnd, " [amdgpu]] ", strlen(" [amdgpu]] ")) != 0) return nullptr;
+    return functionEnd + strlen(" [amdgpu]] ");
+  }
+  return nullptr;
+}
+
+// [RCCL] For example "amdgpu 0000:08:00.0: amdgpu: GPU reset begin!. Source:  1".
+static bool rasDiagnosticsAmdgpuParseLine(const char* line, struct rasDiagnosticsXidEvent* event) {
+  struct rasDiagnosticsXidEvent parsed = *event;
+  const char* text = rasDiagnosticsAmdgpuMessageText(line, &parsed);
+  uint8_t kind;
+
+  if (text == nullptr || !rasDiagnosticsAmdgpuClassifyMessage(text, &kind)) return false;
+  *event = parsed;
+  event->type = RAS_DIAG_EVENT_AMDGPU;
+  event->code = kind;
+  event->sxidClass = RAS_DIAG_SXID_CLASS_UNKNOWN;
+  return true;
+}
+#endif
+
 static bool rasDiagnosticsXidParseLine(const char* line, struct rasDiagnosticsXidEvent* event) {
   const char* start;
   const char* close;
@@ -234,6 +336,9 @@ static bool rasDiagnosticsXidParseLine(const char* line, struct rasDiagnosticsXi
   if (line == nullptr || event == nullptr) return false;
   memset(event, 0, sizeof(*event));
   event->link = -1;
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  if (rasDiagnosticsAmdgpuParseLine(line, event)) return true;
+#endif
 
   start = strstr(line, "SXid");
   if (start != nullptr) {
@@ -653,6 +758,18 @@ static char* rasDiagnosticsXidFgetsUntil(FILE* file, long end, char* line, size_
   return fgets(line, readBytes, file);
 }
 
+// [RCCL] The kernel message of a regular-log line: the text after the "kernel: " tag and after the "[ 12.345678]"
+// kernel timestamp that some syslog setups keep.
+static const char* rasDiagnosticsXidLogMessage(const char* line) {
+  const char* kernel = strstr(line, "kernel: ");
+  uint64_t timestampUsec;
+  const char* message;
+
+  if (kernel == nullptr) return line;
+  kernel += strlen("kernel: ");
+  return kernel[0] == '[' && rasDiagnosticsXidDmesgTimestamp(kernel, &timestampUsec, &message) ? message : kernel;
+}
+
 static bool rasDiagnosticsXidScanLogFile(const char* path, const struct rasDiagnosticsXidWindow* window,
                                          struct rasDiagnosticsXidScan* scan) {
   FILE* file;
@@ -697,7 +814,7 @@ static bool rasDiagnosticsXidScanLogFile(const char* path, const struct rasDiagn
       continue;
     // Regular-log timestamps have one-second precision, so include the ending second rather than miss an event.
     if (eventTime < window->realtimeStartSec || eventTime > window->realtimeEndSec) continue;
-    if (rasDiagnosticsXidParseLine(line, &event)) rasDiagnosticsXidAddEvent(scan, &event);
+    if (rasDiagnosticsXidParseLine(rasDiagnosticsXidLogMessage(line), &event)) rasDiagnosticsXidAddEvent(scan, &event);
   }
   if (ferror(file)) goto fail;
   {
@@ -760,6 +877,14 @@ static rasDiagnosticsXidGuidance rasDiagnosticsSxidClassify(const struct rasDiag
   if (event->sxidClass != RAS_DIAG_SXID_CLASS_NON_FATAL) return RAS_DIAG_XID_GUIDANCE_CHECK_DOCUMENTATION;
   return rasDiagnosticsXidCodeInSet(event->code, noUserAction) ? RAS_DIAG_XID_GUIDANCE_NO_USER_ACTION :
                                                                  RAS_DIAG_XID_GUIDANCE_CHECK_DOCUMENTATION;
+}
+
+static rasDiagnosticsXidGuidance rasDiagnosticsEventClassify(const struct rasDiagnosticsXidEvent* event) {
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  // [RCCL] rasDiagnosticsAmdgpuReportFinding takes the advice from the event kind.
+  if (event->type == RAS_DIAG_EVENT_AMDGPU) return RAS_DIAG_XID_GUIDANCE_CHECK_DOCUMENTATION;
+#endif
+  return event->type == RAS_DIAG_EVENT_XID ? rasDiagnosticsXidClassify(event->code) : rasDiagnosticsSxidClassify(event);
 }
 
 ncclResult_t rasDiagnosticsXidCollectLocal(const struct rasDiagnosticsContext* ctx,
@@ -848,6 +973,12 @@ static bool rasDiagnosticsXidEventValid(const struct rasDiagnosticsXidEvent* eve
     return (event->sxidClass == RAS_DIAG_SXID_CLASS_NON_FATAL || event->sxidClass == RAS_DIAG_SXID_CLASS_FATAL) &&
            event->link >= 0;
   }
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  if (event->type == RAS_DIAG_EVENT_AMDGPU) {
+    return event->sxidClass == RAS_DIAG_SXID_CLASS_UNKNOWN && event->link == -1 && event->code >= 1 &&
+           event->code <= RAS_DIAG_AMDGPU_EVENT_MAX;
+  }
+#endif
   return false;
 }
 
@@ -873,6 +1004,8 @@ struct rasDiagnosticsXidFinding {
   uint32_t code;
   int firstLink; // Slice in the summarizer's sorted SXid link array.
   int nLinks;
+  int firstBdf; // Slice in the summarizer's sorted amdgpu BDF array.
+  int nBdfs;
   uint8_t type;
   uint8_t sxidClass;
   uint8_t guidance;
@@ -932,12 +1065,71 @@ static void rasDiagnosticsXidFormatLinks(const struct rasDiagnosticsXidFinding* 
   if (pos > 0 && (size_t)pos < textBytes) snprintf(text + pos, textBytes - pos, "}");
 }
 
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+// [RCCL] " (GPU 0000:08:00.0)" or " (GPUs 0000:08:00.0,0000:18:00.0)", or "" when no line named the device.
+static void rasDiagnosticsAmdgpuFormatBdfs(const struct rasDiagnosticsXidFinding* finding, const int64_t* bdfs,
+                                           char* text, size_t textBytes) {
+  text[0] = '\0';
+  if (finding->nBdfs == 0) return;
+  int pos = snprintf(text, textBytes, " (GPU%s ", finding->nBdfs == 1 ? "" : "s");
+  for (int bdfIdx = 0; bdfIdx < finding->nBdfs && pos > 0 && (size_t)pos < textBytes; bdfIdx++) {
+    const int64_t bdf = bdfs[finding->firstBdf + bdfIdx];
+    pos += snprintf(text + pos, textBytes - pos, "%s%04x:%02x:%02x.%x", bdfIdx == 0 ? "" : ",", (unsigned)(bdf >> 20),
+                    (unsigned)((bdf >> 12) & 0xff), (unsigned)((bdf >> 4) & 0xff), (unsigned)(bdf & 0xf));
+  }
+  if (pos > 0 && (size_t)pos < textBytes) snprintf(text + pos, textBytes - pos, ")");
+}
+
+static ncclResult_t rasDiagnosticsAmdgpuReportFinding(const struct rasDiagnosticsReporter* reporter,
+                                                      const struct rasDiagnosticsXidFinding* finding,
+                                                      const int64_t* bdfs, const char* hostName) {
+  const char* countPrefix = finding->countSaturated ? "at least " : "";
+  const char* occurrence = finding->count == 1 && !finding->countSaturated ? "time" : "times";
+  char gpus[256];
+  rasDiagnosticsAmdgpuFormatBdfs(finding, bdfs, gpus, sizeof(gpus));
+
+  switch ((rasDiagnosticsAmdgpuEvent)finding->code) {
+  case RAS_DIAG_AMDGPU_GPU_RESET:
+    return rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
+                                "amdgpu: GPU reset detected %s%" PRIu64 " %s on host %s%s. Restart the affected "
+                                "application. If resets repeat, check the GPU with amd-smi.",
+                                countPrefix, finding->count, occurrence, hostName, gpus);
+  case RAS_DIAG_AMDGPU_GPU_RESET_FAILED:
+    return rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
+                                "amdgpu: GPU reset failed %s%" PRIu64 " %s on host %s%s. The GPU may stay unusable "
+                                "until the node is rebooted. Check the GPU with amd-smi before running on it again.",
+                                countPrefix, finding->count, occurrence, hostName, gpus);
+  case RAS_DIAG_AMDGPU_RING_TIMEOUT:
+    return rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
+                                "amdgpu: GPU ring timeout (hang) detected %s%" PRIu64 " %s on host %s%s. Restart the "
+                                "affected application.",
+                                countPrefix, finding->count, occurrence, hostName, gpus);
+  case RAS_DIAG_AMDGPU_PAGE_FAULT:
+    return rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
+                                "amdgpu: GPU page fault detected %s%" PRIu64 " %s on host %s%s. A page fault usually "
+                                "means an invalid memory access by the application. Restart the affected application.",
+                                countPrefix, finding->count, occurrence, hostName, gpus);
+  default:
+    return rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
+                                "amdgpu: uncorrectable hardware error reported %s%" PRIu64 " %s on host %s%s. Check "
+                                "the GPU with amd-smi metric --ecc. The GPU may need a reset.",
+                                countPrefix, finding->count, occurrence, hostName, gpus);
+  }
+}
+#endif
+
 static ncclResult_t rasDiagnosticsXidReportFinding(const struct rasDiagnosticsReporter* reporter,
                                                    const struct rasDiagnosticsXidFinding* finding,
-                                                   const int16_t* linkIds, const char* hostName) {
+                                                   const int16_t* linkIds, const int64_t* bdfs, const char* hostName) {
   const char* countPrefix = finding->countSaturated ? "at least " : "";
   const char* occurrence = finding->count == 1 && !finding->countSaturated ? "time" : "times";
   const char* tag = finding->guidance == RAS_DIAG_XID_GUIDANCE_NO_USER_ACTION ? RAS_DIAG_TAG_OK : RAS_DIAG_TAG_INFO;
+
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  if (finding->type == RAS_DIAG_EVENT_AMDGPU) {
+    return rasDiagnosticsAmdgpuReportFinding(reporter, finding, bdfs, hostName);
+  }
+#endif
 
   if (finding->type == RAS_DIAG_EVENT_SXID) {
     char linkText[512];
@@ -1004,11 +1196,13 @@ ncclResult_t rasDiagnosticsXidSummarize(const struct rasDiagnosticsContext* ctx,
   struct rasDiagnosticsXidInstance* instances = nullptr;
   struct rasDiagnosticsXidFinding* findings = nullptr;
   int16_t* links = nullptr;
+  int64_t* bdfs = nullptr;
   const size_t recordStride = sizeof(struct rasDiagnosticsXidData);
   int nHosts = 0;
   int nInstances = 0;
   int nFindings = 0;
   int nLinks = 0;
+  int nBdfs = 0;
   int nUniqueInstances = 0;
   int nHostsWithoutLogSource = 0;
   int nRecords;
@@ -1030,6 +1224,7 @@ ncclResult_t rasDiagnosticsXidSummarize(const struct rasDiagnosticsContext* ctx,
   NCCLCHECKGOTO(ncclCalloc(&instances, nRecords), ret, exit);
   NCCLCHECKGOTO(ncclCalloc(&findings, nRecords), ret, exit);
   NCCLCHECKGOTO(ncclCalloc(&links, nRecords), ret, exit);
+  NCCLCHECKGOTO(ncclCalloc(&bdfs, nRecords), ret, exit);
 
   for (int recordIdx = 0; recordIdx < nRecords; recordIdx++) {
     const struct rasDiagnosticsXidData* xidData =
@@ -1072,9 +1267,7 @@ ncclResult_t rasDiagnosticsXidSummarize(const struct rasDiagnosticsContext* ctx,
     struct rasDiagnosticsXidInstance* instance = instances + nInstances++;
     instance->event = xidData->event.value;
     instance->hostHash = xidData->event.hostHash;
-    instance->guidance = xidData->event.value.type == RAS_DIAG_EVENT_XID ?
-                           (uint8_t)rasDiagnosticsXidClassify(xidData->event.value.code) :
-                           (uint8_t)rasDiagnosticsSxidClassify(&xidData->event.value);
+    instance->guidance = (uint8_t)rasDiagnosticsEventClassify(&xidData->event.value);
     instance->count = xidData->event.value.count;
     instance->countSaturated = xidData->event.value.countSaturated;
   }
@@ -1116,6 +1309,7 @@ ncclResult_t rasDiagnosticsXidSummarize(const struct rasDiagnosticsContext* ctx,
       finding->sxidClass = instance->event.sxidClass;
       finding->guidance = instance->guidance;
       finding->firstLink = nLinks;
+      finding->firstBdf = nBdfs;
     }
     finding->count += instance->count;
     finding->countSaturated |= instance->countSaturated;
@@ -1125,6 +1319,13 @@ ncclResult_t rasDiagnosticsXidSummarize(const struct rasDiagnosticsContext* ctx,
       links[nLinks++] = instance->event.link;
       finding->nLinks++;
     }
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+    // Unique amdgpu instances of a finding differ only in their BDF, and they are sorted by it.
+    if (instance->event.type == RAS_DIAG_EVENT_AMDGPU && instance->event.bdfValid) {
+      bdfs[nBdfs++] = instance->event.bdf;
+      finding->nBdfs++;
+    }
+#endif
   }
 
   complete = nHosts > 0;
@@ -1151,7 +1352,7 @@ ncclResult_t rasDiagnosticsXidSummarize(const struct rasDiagnosticsContext* ctx,
   for (int findingIdx = 0; findingIdx < nFindings; findingIdx++) {
     const struct rasDiagnosticsXidFinding* finding = findings + findingIdx;
     int hostIdx = rasDiagnosticsXidFindHost(hosts, nHosts, finding->hostHash);
-    NCCLCHECKGOTO(rasDiagnosticsXidReportFinding(reporter, finding, links, hosts[hostIdx].hostName), ret, exit);
+    NCCLCHECKGOTO(rasDiagnosticsXidReportFinding(reporter, finding, links, bdfs, hosts[hostIdx].hostName), ret, exit);
   }
 
   if (nFindings == 0 && complete) {
@@ -1162,6 +1363,7 @@ ncclResult_t rasDiagnosticsXidSummarize(const struct rasDiagnosticsContext* ctx,
   }
 
 exit:
+  free(bdfs);
   free(links);
   free(findings);
   free(instances);
