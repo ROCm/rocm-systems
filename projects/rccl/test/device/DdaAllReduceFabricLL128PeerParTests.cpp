@@ -37,7 +37,7 @@ constexpr uint32_t kFlag = 2;  // epoch cells start at 1, so the kernels use fla
 constexpr uint8_t kUntouched = 0xA5;
 constexpr unsigned kMaxGrid = 8;
 // Room for a user buffer at any byte offset up to a 16B chunk.
-constexpr size_t kOffsetRoom = 16;
+constexpr size_t kOffsetRoomBytes = 16;
 
 enum class Kind { kOneShot, kTwoShot };
 
@@ -148,8 +148,8 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     }
   }
 
-  // send_[r] is rank r's message; reduced_ is the whole message folded in rank order. My sendbuff and recvbuff start
-  // `offset` bytes into their allocations.
+  // send_[r] is rank r's message; reduced_ is the expected whole-message result: the rank-order fold, or the exact sum
+  // for bf16 integer messages. My sendbuff and recvbuff start `offset` bytes into their allocations.
   void setUp(const Case& c, const std::vector<std::vector<uint8_t>>& send, const std::vector<uint8_t>& reduced,
              size_t offset = 0) {
     c_ = c;
@@ -164,8 +164,8 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     }
     scratchPtrs_ = std::make_unique<DeviceBuffer<uint8_t*>>(ptrs.size());
     scratchPtrs_->copyFrom(ptrs);
-    sendBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(messageBytes(c) + kOffsetRoom);
-    recvBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(messageBytes(c) + kOffsetRoom);
+    sendBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(messageBytes(c) + kOffsetRoomBytes);
+    recvBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(messageBytes(c) + kOffsetRoomBytes);
   }
 
   // Zeroed scratch, my message, untouched recvbuff, fresh epoch cells, then the peers' lines: every peer's copy of
@@ -174,8 +174,10 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     for (DeviceBuffer<uint8_t>& b : scratch_) {
       b.zero();
     }
+    // Guard bytes around my message, so an in-place result() also catches a store before the offset or past the end.
     HIP_CHECK(hipMemset(sendBuf_->ptr, kUntouched, sendBuf_->count));
-    HIP_CHECK(hipMemcpy(sendBuf_->ptr + offset_, send_[(size_t)c_.self].data(), messageBytes(c_), hipMemcpyHostToDevice));
+    HIP_CHECK(
+      hipMemcpy(sendBuf_->ptr + offset_, send_[(size_t)c_.self].data(), messageBytes(c_), hipMemcpyHostToDevice));
     HIP_CHECK(hipMemset(recvBuf_->ptr, kUntouched, recvBuf_->count));
     epoch_.copyFrom(std::vector<uint32_t>(kMaxGrid, kFlag - 1));
     abort_.upload(abortFlag);
@@ -293,12 +295,12 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     }
   }
 
-  // Runs c_ on fresh peer lines: the result is the rank-order fold, and every peer gets its lines.
+  // Runs c_ on fresh peer lines: the result is reduced_ bit for bit, and every peer gets its lines.
   template <typename T>
-  void expectRankOrderFold(bool inPlace = false) {
+  void expectReduced(bool inPlace = false) {
     reset(0);
     run<T>(inPlace);
-    EXPECT_TRUE(result(inPlace) == reduced_) << "left the rank-order fold";
+    EXPECT_TRUE(result(inPlace) == reduced_) << "differs from the expected reduction";
     expectSent();
     expectEpochAdvanced();
   }
@@ -394,8 +396,8 @@ std::vector<uint8_t> Bf16Sum(const std::vector<std::vector<uint8_t>>& send) {
 // The trace line of c.
 std::string Describe(const Case& c) {
   return std::string(name(c.kind)) + (c.peerPar ? "" : " warp-per-slice") + ", " + std::to_string(c.nRanks) +
-         " ranks, self " + std::to_string(c.self) + ", ct " + std::to_string(c.ct) + ", " + std::to_string(c.grid) + "x" +
-         std::to_string(c.block) + ", " + std::to_string(c.bytes) + " B";
+         " ranks, self " + std::to_string(c.self) + ", ct " + std::to_string(c.ct) + ", " + std::to_string(c.grid) +
+         "x" + std::to_string(c.block) + ", " + std::to_string(c.bytes) + " B";
 }
 
 // Group layouts the launcher reaches, unrolled and runtime rank counts, and partial or whole last slices.
@@ -426,7 +428,7 @@ TEST_F(DdaAllReduceFabricLL128PeerPar, MatchesTheRankOrderFoldAndSendsEveryPeer)
     SCOPED_TRACE(Describe(c));
     const auto send = FloatMessages(c.nRanks, messageBytes(c));
     setUp(c, send, FloatRankOrderFold(send));
-    expectRankOrderFold<float>();
+    expectReduced<float>();
   }
 }
 
@@ -439,7 +441,7 @@ TEST_F(DdaAllReduceFabricLL128PeerPar, InPlaceMatchesTheRankOrderFold) {
     SCOPED_TRACE(Describe(c));
     const auto send = FloatMessages(c.nRanks, messageBytes(c));
     setUp(c, send, FloatRankOrderFold(send));
-    expectRankOrderFold<float>(/*inPlace=*/true);
+    expectReduced<float>(/*inPlace=*/true);
   }
 }
 
@@ -452,7 +454,7 @@ TEST_F(DdaAllReduceFabricLL128PeerPar, Bf16MatchesTheExactSum) {
     SCOPED_TRACE(Describe(c));
     const auto send = Bf16IntMessages(c.nRanks, messageBytes(c));
     setUp(c, send, Bf16Sum(send));
-    expectRankOrderFold<bf16>();
+    expectReduced<bf16>();
   }
 }
 
@@ -468,7 +470,7 @@ TEST_F(DdaAllReduceFabricLL128PeerPar, MisalignedBuffersMatchTheRankOrderFold) {
         SCOPED_TRACE(Describe(c) + ", offset " + std::to_string(offset) + (inPlace ? ", in place" : ""));
         const auto send = FloatMessages(c.nRanks, messageBytes(c));
         setUp(c, send, FloatRankOrderFold(send), offset);
-        expectRankOrderFold<float>(inPlace);
+        expectReduced<float>(inPlace);
       }
     }
   }
@@ -486,7 +488,7 @@ TEST_F(DdaAllReduceFabricLL128PeerPar, WarpPerSliceKernelsMatchTheSumAtAnyOffset
         SCOPED_TRACE(Describe(c) + ", offset " + std::to_string(offset) + (inPlace ? ", in place" : ""));
         const auto send = Bf16IntMessages(c.nRanks, messageBytes(c));
         setUp(c, send, Bf16Sum(send), offset);
-        expectRankOrderFold<bf16>(inPlace);
+        expectReduced<bf16>(inPlace);
       }
     }
   }

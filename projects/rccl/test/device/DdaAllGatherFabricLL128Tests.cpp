@@ -32,7 +32,7 @@ constexpr uint32_t kFlag = 2;  // epoch cells start at 1, so the kernel uses fla
 constexpr uint8_t kUntouched = 0xA5;
 constexpr unsigned kMaxGrid = 64;
 // Room for a user buffer at any byte offset up to a 16B chunk.
-constexpr size_t kOffsetRoom = 16;
+constexpr size_t kOffsetRoomBytes = 16;
 
 struct Case {
   int nRanks;
@@ -131,8 +131,8 @@ class DdaAllGatherFabricLL128 : public DeviceTestBase {
     }
     scratchPtrs_ = std::make_unique<DeviceBuffer<int8_t*>>(ptrs.size());
     scratchPtrs_->copyFrom(ptrs);
-    sendBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(c.perRankBytes + kOffsetRoom);
-    recvBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(total + kOffsetRoom);
+    sendBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(c.perRankBytes + kOffsetRoomBytes);
+    recvBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(total + kOffsetRoomBytes);
     HIP_CHECK(hipMemset(sendBuf_->ptr, kUntouched, sendBuf_->count));
     HIP_CHECK(hipMemset(recvBuf_->ptr, kUntouched, recvBuf_->count));
     const uint8_t* mine = gathered_.data() + (size_t)c.self * c.perRankBytes;

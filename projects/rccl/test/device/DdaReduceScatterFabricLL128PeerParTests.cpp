@@ -36,7 +36,7 @@ constexpr size_t kWholeShardBytes = 40 * kDdaLL128DataBytesPerSlice;
 constexpr uint32_t kFlag = 2;  // epoch cells start at 1, so the kernels use flag 2 and bank 0
 constexpr uint8_t kUntouched = 0xA5;
 constexpr size_t kGuardBytes = 256;  // after recvbuff, so a store past the shard lands here
-constexpr size_t kOffsetRoom = 16;   // room for a user buffer at any byte offset up to a 16B chunk
+constexpr size_t kOffsetRoomBytes = 16;  // room for a user buffer at any byte offset up to a 16B chunk
 constexpr unsigned kMaxGrid = 8;
 constexpr unsigned kBatchedThreads = 256;  // the batched kernel's SPX block: eight slices a block
 
@@ -141,8 +141,8 @@ class DdaReduceScatterFabricLL128PeerPar : public DeviceTestBase {
     }
     scratchPtrs_ = std::make_unique<DeviceBuffer<uint8_t*>>(ptrs.size());
     scratchPtrs_->copyFrom(ptrs);
-    sendBuf_ = std::make_unique<DeviceBuffer<uint8_t>>((size_t)nRanks * shardBytes + kOffsetRoom);
-    recvBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(shardBytes + kGuardBytes + kOffsetRoom);
+    sendBuf_ = std::make_unique<DeviceBuffer<uint8_t>>((size_t)nRanks * shardBytes + kOffsetRoomBytes);
+    recvBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(shardBytes + kGuardBytes + kOffsetRoomBytes);
   }
 
   // Zeroed scratch, my message, untouched recvbuff, fresh epoch cells, then every peer's copy of my shard but skip's.
@@ -150,6 +150,7 @@ class DdaReduceScatterFabricLL128PeerPar : public DeviceTestBase {
     for (DeviceBuffer<uint8_t>& b : scratch_) {
       b.zero();
     }
+    // Guard bytes around my message, so an in-place result also catches a store before the offset or past the end.
     HIP_CHECK(hipMemset(sendBuf_->ptr, kUntouched, sendBuf_->count));
     HIP_CHECK(hipMemcpy(sendBuf_->ptr + offset_, send_[(size_t)self_].data(), send_[(size_t)self_].size(),
                         hipMemcpyHostToDevice));
