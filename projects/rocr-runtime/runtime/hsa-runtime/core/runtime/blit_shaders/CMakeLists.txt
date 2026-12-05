@@ -54,13 +54,22 @@ set (TARGET_DEVS "gfx900;gfx1010;gfx1030;gfx1100;gfx1200;gfx1250;gfx1310")
 # Set the postfix for each target device
 set (POSTFIX "9;1010;10;11;12;1250;13")
 
+include(amd_gfx_target_probe)
+
+# A target this clang does not know cannot be assembled, so drop it rather than
+# failing the build.  The blob it would have produced is still declared by the
+# generated header, and AssembleShader rejects it at run time.
+amd_get_clang_path(CLANG_EXECUTABLE)
+amd_filter_gfx_targets("${CLANG_EXECUTABLE}" assembler "${TARGET_DEVS}"
+                       SUPPORTED_DEVS UNSUPPORTED_DEVS -mcode-object-version=5 -fPIC)
+
 # If verbose output is enabled, print paths and target devices
 if(${CMAKE_VERBOSE_MAKEFILE})
 	get_property(clang_path TARGET clang PROPERTY LOCATION)
 	get_property(objcopy_path TARGET llvm-objcopy PROPERTY LOCATION)
 	message("Using clang from: ${clang_path}")
 	message("Using llvm-objcopy from: ${objcopy_path}")
-	message("Blit Shaders assembled for: ${TARGET_DEVS}")
+	message("Blit Shaders assembled for: ${SUPPORTED_DEVS}")
 endif()
 
 # Function to generate kernel bitcode
@@ -104,6 +113,7 @@ endfunction(build_kernel)
 # Function to build kernels for all devices and shaders
 function(build_kernels_for_devices SHADER_NAMES SHADER_FILES)
 	set(HSACO_TARG_LIST "")
+	set(ABSENT_BLOB_LIST "")
 
 	list(LENGTH TARGET_DEVS num_target_devices)
 	math(EXPR num_target_devices "${num_target_devices} - 1")
@@ -118,12 +128,33 @@ function(build_kernels_for_devices SHADER_NAMES SHADER_FILES)
 			list(GET TARGET_DEVS ${device_index} target_device)
 			# Get postfix from list of postfixes
 			list(GET POSTFIX ${device_index} postfix)
-			if(${CMAKE_VERBOSE_MAKEFILE})
-				message("\n  Generating: ${target_device} for ${shader_name} ...")
-			endif()
 
 			# Define the name of the code object file
 			set(CODE_OBJECT_FILE "${shader_name}${postfix}")
+
+			# Two ways this entry can be unbuildable: clang does not know the
+			# target at all, or it knows it but cannot assemble this shader
+			# source for it.
+			set(can_build TRUE)
+			if(NOT target_device IN_LIST SUPPORTED_DEVS)
+				set(can_build FALSE)
+			else()
+				amd_can_build_gfx_source("${CLANG_EXECUTABLE}" assembler ${target_device}
+				                         "${CMAKE_CURRENT_SOURCE_DIR}/${shader_file}"
+				                         can_build -mcode-object-version=5 -fPIC)
+			endif()
+
+			if(NOT can_build)
+				# Still name the blob for the generated header, so that the
+				# shader table in amd_gpu_agent.cpp compiles against a
+				# toolchain missing this target.
+				list(APPEND ABSENT_BLOB_LIST "${CODE_OBJECT_FILE}")
+				continue()
+			endif()
+
+			if(${CMAKE_VERBOSE_MAKEFILE})
+				message("\n  Generating: ${target_device} for ${shader_name} ...")
+			endif()
 
 			# Generate the kernel bitcode for the current device and shader
 			gen_kernel_bc(${target_device} ${shader_file} ${CODE_OBJECT_FILE})
@@ -132,8 +163,20 @@ function(build_kernels_for_devices SHADER_NAMES SHADER_FILES)
 		endforeach(device_index)
 	endforeach(shader_index)
 
-	# Make the list of code object files available in the parent scope
+	if(NOT HSACO_TARG_LIST)
+		# No blit shader for any target is a broken toolchain, not a target gap.
+		message(FATAL_ERROR
+			"No blit shader could be built for any of: ${TARGET_DEVS}.\n"
+			"Check the compiler and the device libraries it resolves.")
+	endif()
+
+	if(ABSENT_BLOB_LIST)
+		message(STATUS "Blit shader blobs this toolchain cannot build: ${ABSENT_BLOB_LIST}")
+	endif()
+
+	# Make the lists of code object files available in the parent scope
 	set(HSACO_TARG_LIST ${HSACO_TARG_LIST} PARENT_SCOPE)
+	set(ABSENT_BLOB_LIST ${ABSENT_BLOB_LIST} PARENT_SCOPE)
 
 endfunction(build_kernels_for_devices)
 
@@ -141,12 +184,18 @@ endfunction(build_kernels_for_devices)
 # Function to generate the bytecode stream and create the header file
 function(generate_bytecodeStrm HeaderFILE)
 	set(ARG_LIST "${CMAKE_CURRENT_BINARY_DIR}/${HeaderFILE}.h")
+	set(ARG_LIST ${ARG_LIST} ${HSACO_TARG_LIST})
+
+	# Blobs this toolchain could not assemble are declared, not emitted.
+	if(ABSENT_BLOB_LIST)
+		set(ARG_LIST ${ARG_LIST} "--absent" ${ABSENT_BLOB_LIST})
+	endif()
 
 	# Add a custom command to generate the header file
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_custom_command(
     OUTPUT ${HeaderFILE}.h
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/create_blit_shader_header.py ${ARG_LIST} ${HSACO_TARG_LIST}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/create_blit_shader_header.py ${ARG_LIST}
     COMMENT "Collating blit shaders..."
     DEPENDS ${HSACO_TARG_LIST} ${CMAKE_CURRENT_SOURCE_DIR}/create_blit_shader_header.py)
 	# Add a custom target that depends on the header file
