@@ -1,9 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""GPU checks for TorchBackend tensor method wraps."""
-
-import pytest
+"""GPU checks for the torch backend tensor method wraps."""
 
 from ml_api_tracing.inject_roctx import marker_ranges
 from ml_api_tracing.inject_roctx.backends import torch as torch_backend
@@ -26,9 +24,6 @@ def test_lazy_batch_norm_to_cuda_keeps_uninitialized_buffer(monkeypatch):
     require_torch(gpu=True)
     import torch
     from torch.nn.parameter import UninitializedBuffer
-
-    if not torch_backend._resolve_torch():
-        pytest.skip("torch could not be resolved for ML API tracing backend")
 
     monkeypatch.setattr(marker_ranges, "push_scope", lambda *args, **kwargs: None)
     monkeypatch.setattr(marker_ranges, "pop_scope", lambda: None)
