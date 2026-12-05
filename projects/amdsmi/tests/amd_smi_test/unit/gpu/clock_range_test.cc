@@ -13,6 +13,7 @@
 
 #include <climits>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -320,6 +321,19 @@ class FakeClockHost {
 
   void SetOd(size_t gpu, const char* od) { WriteDeviceFile(gpu, "pp_od_clk_voltage", od); }
   void SetDpmFclk(size_t gpu, const char* dpm) { WriteDeviceFile(gpu, "pp_dpm_fclk", dpm); }
+  void SetDpm(size_t gpu, const std::string& node, const char* dpm) {
+    WriteDeviceFile(gpu, node, dpm);
+  }
+
+  // Replaces the card's gpu_metrics with a v1.4 table, the first revision that
+  // carries gfxclk_lock_status.
+  void SetGfxClkLockStatus(size_t gpu, uint32_t lock_status) {
+    amd::smi::AMDGpuMetrics_v14_t metrics{};
+    metrics.m_common_header = {sizeof(metrics), 1, 4};
+    metrics.m_gfxclk_lock_status = lock_status;
+    WriteDeviceFile(gpu, "gpu_metrics",
+                    std::string(reinterpret_cast<const char*>(&metrics), sizeof(metrics)));
+  }
 
  private:
   struct Gpu {
@@ -442,6 +456,61 @@ TEST(GpuUnit, DpmMixedDevicesPreservePublicApiErrors) {
               AMDSMI_STATUS_UNEXPECTED_DATA);
     EXPECT_EQ(frequencies.num_supported, 0u);
     EXPECT_EQ(amdsmi_get_clock_info(igpu, AMDSMI_CLK_TYPE_DF, &info), AMDSMI_STATUS_IO);
+  }
+}
+
+// amdsmi_get_clock_info must write clk_locked on every SUCCESS: a caller that
+// does not zero the struct must not read its own buffer back as a lock state.
+constexpr char kDpmSclk[] = "0: 500Mhz\n1: 2100Mhz *\n";
+constexpr char kDpmMclk[] = "0: 96Mhz *\n1: 1258Mhz\n";
+
+// Calls amdsmi_get_clock_info into a buffer pre-filled with `fill`.
+amdsmi_status_t ClockInfoWithFill(amdsmi_processor_handle gpu, amdsmi_clk_type_t type,
+                                  unsigned char fill, amdsmi_clk_info_t* info) {
+  memset(info, fill, sizeof(*info));
+  return amdsmi_get_clock_info(gpu, type, info);
+}
+
+// gpu_metrics v1.0 carries no gfxclk_lock_status, so the lock state is unknown
+// and must be reported as UINT8_MAX, whatever the caller's buffer held.
+TEST(GpuUnit, ClockInfoUnknownLockStateIsUnavailableNotCallerBuffer) {
+  FakeClockHost host;
+  const auto gpu = host.AddGpu(kOdNoFclk);
+  host.SetDpm(0, "pp_dpm_sclk", kDpmSclk);
+  host.SetDpm(0, "pp_dpm_mclk", kDpmMclk);
+  for (amdsmi_clk_type_t type : {AMDSMI_CLK_TYPE_GFX, AMDSMI_CLK_TYPE_MEM}) {
+    for (unsigned char fill : {0x00, 0x5A, 0xFF}) {
+      SCOPED_TRACE(::testing::Message() << "clk_type " << type << ", prefill " << int(fill));
+      amdsmi_clk_info_t info;
+      ASSERT_EQ(ClockInfoWithFill(gpu, type, fill, &info), AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(info.clk_locked, UINT8_MAX)
+          << "clk_locked was not written: it must be the unavailable marker";
+    }
+  }
+}
+
+// With gpu_metrics v1.4+, GFX clk_locked reflects bit 0 of gfxclk_lock_status
+// (the instance current_gfxclk reports); other clock types have no lock state.
+TEST(GpuUnit, ClockInfoReportsGfxClkLockStatus) {
+  FakeClockHost host;
+  const auto gpu = host.AddGpu(kOdNoFclk);
+  host.SetDpm(0, "pp_dpm_sclk", kDpmSclk);
+  host.SetDpm(0, "pp_dpm_mclk", kDpmMclk);
+  struct Case {
+    uint32_t lock_status;
+    uint8_t gfx_locked;
+  };
+  for (const Case& c : {Case{0x0, 0}, Case{0x1, 1}, Case{0x2, 0}, Case{0xFF, 1}}) {
+    host.SetGfxClkLockStatus(0, c.lock_status);
+    for (unsigned char fill : {0x00, 0xFF}) {
+      SCOPED_TRACE(::testing::Message() << "gfxclk_lock_status 0x" << std::hex << c.lock_status
+                                        << ", prefill 0x" << int(fill));
+      amdsmi_clk_info_t info;
+      ASSERT_EQ(ClockInfoWithFill(gpu, AMDSMI_CLK_TYPE_GFX, fill, &info), AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(info.clk_locked, c.gfx_locked) << "GFX clk_locked must mirror lock status bit 0";
+      ASSERT_EQ(ClockInfoWithFill(gpu, AMDSMI_CLK_TYPE_MEM, fill, &info), AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(info.clk_locked, UINT8_MAX) << "MEM has no lock state and must be unavailable";
+    }
   }
 }
 

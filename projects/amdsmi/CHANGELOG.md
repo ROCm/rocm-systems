@@ -169,6 +169,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_get_clock_info()` returning the caller's buffer contents as `clk_locked`**.  
+  - `clk_locked` now reports the GFX clock lock state when the driver provides it, and `UINT8_MAX` (`N/A` in Python) otherwise.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 

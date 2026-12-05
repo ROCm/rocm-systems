@@ -1445,7 +1445,7 @@ typedef struct {
   uint32_t clk;            //!< In MHz. UINT32_MAX when the clock is unavailable
   uint32_t min_clk;        //!< In MHz
   uint32_t max_clk;        //!< In MHz
-  uint8_t clk_locked;      //!< True/False
+  uint8_t clk_locked;      //!< True/False. UINT8_MAX when the lock state is unavailable
   uint8_t clk_deep_sleep;  //!< True/False
   uint32_t reserved[4];
 } amdsmi_clk_info_t;
