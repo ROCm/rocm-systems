@@ -7956,11 +7956,11 @@ int SelectAllGatherAlgo(ncclComm* comm) {
 }
 
 // Distinct send and receive buffers, so the out-of-place path is the one selected.
-int SelectAlltoAllAlgo(ncclComm* comm) {
+int SelectAlltoAllAlgo(ncclComm* comm, size_t count = 8) {
   alignas(256) static char send[256];
   alignas(256) static char recv[256];
   rcclCollDecision decision{};
-  EXPECT_EQ(ncclSuccess, rcclSelectAlltoAll(comm, send, recv, /*count=*/8, ncclFloat32, /*stream=*/nullptr,
+  EXPECT_EQ(ncclSuccess, rcclSelectAlltoAll(comm, send, recv, count, ncclFloat32, /*stream=*/nullptr,
                                             /*query=*/true, /*graphCapturingHint=*/false, &decision));
   return decision.algo;
 }
@@ -9750,6 +9750,123 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_DdaIpcChosenOnNonGfx1250Arch) {
                                                         ncclSum, /*query=*/false, &decision));
         EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, decision.algo);
 
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The real tables set the 8-rank DDA IPC AlltoAll cap: gfx950 takes DDA IPC to 64 MiB total, gfx942 to 4 MiB.
+// Totals above the cap take Direct p2p under the default CTA policy.
+TEST(WrapMicrotestIsolated, SelectAlltoAll_DdaIpcCapFollowsTheArchTable) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAlltoAll_DdaIpcCapFollowsTheArchTable",
+      []() {
+        ScopedHook ipcEligible(g_allToAllDdaIpcEligible,
+                               [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        const int ipc = (int)rcclAddonAlgos_t::RCCL_DDA_IPC;
+        const int direct = (int)rcclAddonAlgos_t::RCCL_DIRECT_ALLTOALL;
+        constexpr size_t kLineFloats = 16 / sizeof(float);
+        struct Case {
+          const char* arch;
+          size_t mib;         // total MiB
+          size_t extraLines;  // 16-byte lines per peer on top
+          int algo;
+        };
+        const Case cases[] = {
+            {"gfx950", 4, 0, ipc},
+            {"gfx950", 4, 1, ipc},
+            {"gfx950", 16, 0, ipc},
+            {"gfx950", 64, 0, ipc},
+            {"gfx950", 64, 1, direct},
+            {"gfx942", 4, 0, ipc},
+            {"gfx942", 4, 1, direct},
+            {"gfx942", 64, 0, direct},
+        };
+        for (const Case& c : cases) {
+          ncclComm* comm = MakeCommWithArch(c.arch);
+          comm->nRanks = 8;
+          comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(c.arch, RCCL_TUNING_PARTITION_SPX);
+          EXPECT_NE(nullptr, comm->archThresholds) << c.arch;
+          EXPECT_EQ(std::strcmp(c.arch, "gfx950") == 0 ? 64 * kMiB : 4 * kMiB,
+                    comm->archThresholds->ddaVmmMax[ncclFuncAlltoAll]);
+          const size_t count = c.mib * kMiB / comm->nRanks / sizeof(float) + c.extraLines * kLineFloats;
+          EXPECT_EQ(c.algo, SelectAlltoAllAlgo(comm, count)) << c.arch << " " << c.mib << " MiB + " << c.extraLines;
+          DeleteCommWithArch(comm);
+        }
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAlltoAll_ZeroCtaPreservesFourMiBDdaCap) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAlltoAll_ZeroCtaPreservesFourMiBDdaCap",
+      []() {
+        ScopedHook ipcEligible(g_allToAllDdaIpcEligible,
+                               [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ScopedHook ceScratch(g_ceScratchAvailable,
+                             [](ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t) { return true; });
+        alignas(256) uint8_t send[256]{};
+        alignas(256) uint8_t recv[256]{};
+        for (const char* arch : {"gfx950", "gfx942"}) {
+          const rcclArchThresholds* table =
+            real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, table);
+          EXPECT_EQ(std::strcmp(arch, "gfx950") == 0 ? 4 * kMiB : 0,
+                    table->ddaA2aIpcZeroCtaMaxBytes);
+          ncclComm* comm = MakeCeScratchComm(arch, table, send, 128 * kMiB);
+          comm->nRanks = 8;
+          comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+          for (const size_t total : {4 * kMiB, 4 * kMiB + 128, 64 * kMiB, 64 * kMiB + 128}) {
+            const size_t count = total / 8 / sizeof(float);
+            for (const bool query : {false, true}) {
+              rcclCollDecision decision{};
+              EXPECT_EQ(ncclSuccess, rcclSelectAlltoAll(comm, send, recv, count, ncclFloat32,
+                                                        nullptr, query, false, &decision));
+              EXPECT_EQ(total <= 4 * kMiB ? (int)RCCL_DDA_IPC : (int)RCCL_CE_SCRATCH, decision.algo)
+                << arch << " total=" << total << " query=" << query;
+            }
+            rcclCollDecision captured{};
+            EXPECT_EQ(ncclSuccess, rcclSelectAlltoAll(comm, send, recv, count, ncclFloat32,
+                                                      nullptr, true, true, &captured));
+            EXPECT_EQ(total <= 4 * kMiB ? (int)RCCL_DDA_IPC : (int)RCCL_DIRECT_ALLTOALL, captured.algo);
+            {
+              ScopedHook forceCe(g_paramForceCe, []() { return int64_t(0); });
+              EXPECT_EQ(total <= 4 * kMiB ? (int)RCCL_DDA_IPC : (int)RCCL_DIRECT_ALLTOALL,
+                        SelectAlltoAllAlgo(comm, count));
+            }
+            {
+              ScopedHook unavailable(g_ceScratchAvailable,
+                                     [](ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t) {
+                                       return false;
+                                     });
+              EXPECT_EQ(total <= 4 * kMiB ? (int)RCCL_DDA_IPC : (int)RCCL_DIRECT_ALLTOALL,
+                        SelectAlltoAllAlgo(comm, count));
+            }
+            {
+              ScopedHook registered(g_ceAvailable,
+                                    [](ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t,
+                                       ncclDevrWindow*, ncclDevrWindow*) { return true; });
+              EXPECT_EQ(total <= 4 * kMiB ? (int)RCCL_DDA_IPC : (int)RCCL_CE_REGISTERED,
+                        SelectAlltoAllAlgo(comm, count));
+            }
+          }
+          DeleteCommWithArch(comm);
+        }
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAlltoAll_ExplicitDdaCapOverridesZeroCtaDefault) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAlltoAll_ExplicitDdaCapOverridesZeroCtaDefault",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_THRESHOLD", int64_t(96) << 20);
+        ScopedHook ipcEligible(g_allToAllDdaIpcEligible,
+                               [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nRanks = 8;
+        comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx950", RCCL_TUNING_PARTITION_SPX);
+        EXPECT_EQ((int)RCCL_DDA_IPC, SelectAlltoAllAlgo(comm, 96 * kMiB / 8 / sizeof(float)));
+        EXPECT_EQ((int)RCCL_DIRECT_ALLTOALL,
+                  SelectAlltoAllAlgo(comm, 96 * kMiB / 8 / sizeof(float) + 16 / sizeof(float)));
         DeleteCommWithArch(comm);
       });
 }
