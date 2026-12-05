@@ -172,9 +172,9 @@ struct ComputeProcessCache {
       std::chrono::steady_clock::time_point{}};
   std::mutex mtx;
   uint32_t num_running_processes = 0;
+  std::unordered_map<uint32_t, amdsmi_proc_info_t> process_info_cache_map;
 };
 
-std::unordered_map<uint32_t, amdsmi_proc_info_t> process_info_cache_map;
 // Never destroyed: a thread can still be inside get_compute_process_list_impl()
 // while the library's static destructors run at exit.
 auto& compute_process_cache_map =
@@ -217,7 +217,7 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
     }
 
     // Clear the process info cache when refreshing
-    process_info_cache_map.clear();
+    cache_ptr->process_info_cache_map.clear();
 
     status_code = rsmi_compute_process_info_get(nullptr, &cache_ptr->num_running_processes);
     if (status_code != rsmi_status_t::RSMI_STATUS_SUCCESS) {
@@ -413,8 +413,9 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
       if (list_device_ptr[device_idx] == get_gpu_id()) {
         amdsmi_proc_info_t tmp_amdsmi_proc_info{};
 
-        auto cached_amdsmi_proc = process_info_cache_map.find(rsmi_proc_info.process_id);
-        if (cached_amdsmi_proc != process_info_cache_map.end()) {
+        auto cached_amdsmi_proc =
+            cache_ptr->process_info_cache_map.find(rsmi_proc_info.process_id);
+        if (cached_amdsmi_proc != cache_ptr->process_info_cache_map.end()) {
           // Use cached info
           tmp_amdsmi_proc_info = cached_amdsmi_proc->second;
         } else {
@@ -423,7 +424,7 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
           gpu_set.insert(get_kfd_gpu_id());
           GetProcessInfoForPID(rsmi_proc_info.process_id, &rsmi_proc_info, &gpu_set);
           get_process_info(rsmi_proc_info, tmp_amdsmi_proc_info);
-          process_info_cache_map[rsmi_proc_info.process_id] = tmp_amdsmi_proc_info;
+          cache_ptr->process_info_cache_map[rsmi_proc_info.process_id] = tmp_amdsmi_proc_info;
         }
         compute_process_list.emplace(rsmi_proc_info.process_id, tmp_amdsmi_proc_info);
       }
