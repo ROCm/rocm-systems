@@ -187,6 +187,18 @@ void Device::setupCpuAgent() {
   uint32_t index = 0;  // 0 as default
   auto size = cpu_agents_.size();
   for (uint32_t i = 0; i < size; i++) {
+    // A CPU memory pool is never local to a GPU agent, so 0 hops cannot mean "same agent" here:
+    // it means ROCr has no link from this GPU to that CPU node. That happens on multi-socket hosts
+    // where KFD only reports the GPU's direct link (no ACPI CRAT CPU-CPU links, e.g. POWER9), and
+    // findLinkInfo() would turn it into distance 0, making the unlinked (remote) socket look
+    // closest. Skip such nodes; index stays 0 if no CPU node has a link.
+    int32_t hops = 0;
+    if ((Hsa::agent_memory_pool_get_info(bkendDevice_, cpu_agents_[i].fine_grain_pool,
+                                         HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS,
+                                         &hops) != HSA_STATUS_SUCCESS) ||
+        (hops <= 0)) {
+      continue;
+    }
     std::vector<amd::Device::LinkAttrType> link_attrs;
     link_attrs.push_back(std::make_pair(LinkAttribute::kLinkDistance, 0));
     if (findLinkInfo(cpu_agents_[i].fine_grain_pool, &link_attrs)) {
