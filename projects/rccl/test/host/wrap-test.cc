@@ -6043,6 +6043,119 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_LiveModeProbesCapturingGraph) {
       });
 }
 
+// DIRECT_A2A gates in rcclSelectAllReduce. The eligibility check is scripted to pass, so each test isolates one
+// gate: symmetric, capture without RCCL_DIRECT_A2A_GRAPH=1, implicit launch order and group depth.
+namespace {
+int SelectWithDirectA2aEligible(ncclComm* comm, bool capturing) {
+  ScopedHook eligible(g_allReduceDirectA2aEligible,
+                      [](ncclComm*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
+                                              /*stream=*/nullptr, /*query=*/true, capturing, &decision));
+  return decision.algo;
+}
+}  // namespace
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aEligibleChoosesDirectA2a) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aEligibleChoosesDirectA2a",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        ncclComm* seenComm = nullptr;
+        ScopedHook eligible(g_allReduceDirectA2aEligible,
+                            [&seenComm](ncclComm* c, size_t count, ncclDataType_t datatype, ncclRedOp_t op) {
+                              seenComm = c;
+                              EXPECT_EQ(8u, count);
+                              EXPECT_EQ(ncclFloat32, datatype);
+                              EXPECT_EQ(ncclSum, op);
+                              return true;
+                            });
+        rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
+                                                    /*stream=*/nullptr, /*query=*/true,
+                                                    /*graphCapturingHint=*/false, &decision));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, decision.algo);
+        EXPECT_EQ(comm, seenComm);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aIneligibleFallsThrough) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aIneligibleFallsThrough",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
+                                                    /*stream=*/nullptr, /*query=*/true,
+                                                    /*graphCapturingHint=*/false, &decision));
+        EXPECT_EQ(NCCL_ALGO_RING, decision.algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_SymmetricBeatsDirectA2a) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_SymmetricBeatsDirectA2a",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        ScopedHook symkAvailable(g_symkAvailable,
+                                 [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+        ScopedHook tuningCompute(g_tuningCompute,
+                                 SelectSymkTuning(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST,
+                                                  /*maxChannels=*/6));
+        ncclComm* comm = MakeSelectComm();
+        comm->symmetricSupport = 1;
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, SelectWithDirectA2aEligible(comm, /*capturing=*/false));
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedUnderCaptureByDefault) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aSkippedUnderCaptureByDefault",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/true));
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aGraphParamAllowsCapture) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aGraphParamAllowsCapture",
+      []() {
+        g_loadParam = ForceParam("RCCL_DIRECT_A2A_GRAPH", int64_t(1));
+        ncclComm* comm = MakeSelectComm();
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/true));
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedWithImplicitLaunchOrder) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aSkippedWithImplicitLaunchOrder",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        comm->config.launchOrderImplicit = 1;
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/false));
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedInsideGroup) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aSkippedInsideGroup",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        ncclGroupDepth = 1;
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/false));
+        ncclGroupDepth = 0;
+        DeleteCommWithArch(comm);
+      });
+}
+
 // ===========================================================================
 // rcclCandSearch / rcclCandSearchRecord -- rccl_decision.h.
 //
