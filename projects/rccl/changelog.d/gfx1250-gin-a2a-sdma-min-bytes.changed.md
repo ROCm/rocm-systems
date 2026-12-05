@@ -1,0 +1,1 @@
+* `NCCL_GIN_A2A_SDMA_MIN_BYTES` now defaults per arch. On gfx1250, the GIN SDMA `ncclAlltoAll` uses direct LSA stores up to 256 KiB per peer and SDMA above that, measured on 4 ranks on one host and 8 ranks in a 2-host fabric pod. gfx950 keeps 8 MiB per peer. Setting the variable still overrides the default.
