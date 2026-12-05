@@ -17,6 +17,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -116,6 +117,23 @@ void marker_callback(rocprofiler_callback_tracing_record_t record,
     catch (...)
     {
         std::cerr << "[rocprofiler-compute] Failed to record a ROCTX marker\n";
+    }
+}
+
+void pc_sampling_callback(rocprofiler_context_id_t /*context_id*/,
+                          rocprofiler_buffer_id_t /*buffer_id*/,
+                          rocprofiler_record_header_t** headers,
+                          size_t                        num_headers,
+                          void*                         callback_data,
+                          uint64_t /*drop_count*/)
+{
+    try
+    {
+        g_sdk_callbacks->pc_sampling_callback(headers, num_headers, callback_data);
+    }
+    catch (...)
+    {
+        std::cerr << "[rocprofiler-compute] Failed to record PC samples\n";
     }
 }
 
@@ -223,6 +241,34 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
                                                           marker_callback,
                                                           user_data);
     }
+
+    if (tool_data_ptr->get()->pc_sampling->enabled())
+    {
+        std::unordered_map<uint64_t, agent_record_t> gpu_agents;
+        size_t                                       configured_gpus = 0;
+        try
+        {
+            g_sdk_wrapper->query_available_agents(collect_gpu_agents, &gpu_agents);
+            configured_gpus = tool_data_ptr->get()->pc_sampling->configure(get_client_ctx(),
+                                                                           gpu_agents,
+                                                                           pc_sampling_callback,
+                                                                           user_data);
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << "[rocprofiler-compute] " << error.what() << '\n';
+        }
+
+        std::clog << "[rocprofiler-compute] PC sampling is on for " << configured_gpus << " of "
+                  << gpu_agents.size() << " GPUs\n";
+        // Stop before the application runs, since a run without samples is wasted.
+        if (configured_gpus == 0)
+        {
+            std::cerr << "[rocprofiler-compute] ERROR: No GPU accepts the requested PC sampling "
+                         "method and interval\n";
+            std::exit(EXIT_FAILURE);
+        }
+    }
     return 0;
 }
 
@@ -275,11 +321,14 @@ std::unique_ptr<tool_data_t> create_tool_data(rocprofiler_client_id_t* /*id*/)
     const auto pc_sampling_method = g_input_parameters->get_pc_sampling_method();
     if (!pc_sampling_method.empty())
     {
-        const auto pc_mode     = parse_pc_sampling_mode(std::string{pc_sampling_method});
-        tool_data->pc_sampling = std::make_shared<pc_sampling_feature_t>(
-            pc_mode,
-            generate_output_filename(output_path, "_code_obj_info.json"),
-            generate_output_directory(output_path, "src"));
+        pc_sampling_settings_t settings;
+        settings.mode = parse_pc_sampling_mode(std::string{pc_sampling_method});
+        settings.interval = parse_pc_sampling_interval(g_input_parameters->get_pc_sampling_interval());
+        settings.samples_path = generate_output_filename(output_path, kPcSamplesFileSuffix);
+        settings.code_object_info_path = generate_output_filename(output_path, "_code_obj_info.json");
+        settings.source_snapshot_path = generate_output_directory(output_path, "src");
+        tool_data->pc_sampling        = std::make_shared<pc_sampling_feature_t>(std::move(settings),
+                                                                                g_sdk_wrapper);
     }
 
     // ROCPROF_COUNTERS env. var. is a string like "pmc: counter1 counter2 ..."

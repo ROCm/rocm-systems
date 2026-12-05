@@ -5,6 +5,11 @@
 #include "fmt/format.h"
 #include "rocprofiler_compute_tool.h"
 
+#include <unistd.h>
+
+#include <filesystem>
+#include <string>
+
 using namespace rocprofiler_compute_tool;
 
 TEST_F(TestSdkCallbacks, ProvidedSameKernelWithMultiplexingDisabled_DispatchCbReturnsFirstPmc)
@@ -244,13 +249,16 @@ TEST_F(TestSdkCallbacks, ProvidedTracingRecord_ToolTracingCbReturnsKernelIdsFrom
 
 TEST_F(TestSdkCallbacks, ProvidedCodeObjectLoadWithPcSamplingEnabled_ForwardsToCollector)
 {
-    auto collector           = std::make_shared<MockPcSamplingCollector>();
-    auto snapshotter         = std::make_shared<MockSourceSnapshotter>();
-    m_tool_data->pc_sampling = std::make_shared<pc_sampling_feature_t>(PcSamplingMode::HostTrap,
-                                                                       "unused.json",
-                                                                       "unused_sources",
-                                                                       collector,
-                                                                       snapshotter);
+    auto                   collector   = std::make_shared<MockPcSamplingCollector>();
+    auto                   snapshotter = std::make_shared<MockSourceSnapshotter>();
+    pc_sampling_settings_t settings;
+    settings.mode = PcSamplingMode::HostTrap;
+    m_tool_data->pc_sampling =
+        std::make_shared<pc_sampling_feature_t>(settings,
+                                                std::make_shared<MockSdkWrapper>(),
+                                                collector,
+                                                snapshotter,
+                                                std::make_shared<MockCodeObjectWriter>());
 
     rocprofiler_callback_tracing_record_t                record  = {};
     rocprofiler_callback_tracing_code_object_load_data_t payload = {};
@@ -262,6 +270,35 @@ TEST_F(TestSdkCallbacks, ProvidedCodeObjectLoadWithPcSamplingEnabled_ForwardsToC
     m_sdk_callbacks->tool_tracing_callback(record, &m_tool_data);
 
     EXPECT_EQ(collector->load_count, 1);
+}
+
+TEST_F(TestSdkCallbacks, ProvidedPcSamplingRecords_KeepsThemForTheSamplesFile)
+{
+    const auto samples_path = std::filesystem::temp_directory_path() /
+                              ("sdk_callbacks_pc_samples_" + std::to_string(::getpid()) + ".csv.gz");
+    std::filesystem::remove(samples_path);
+    pc_sampling_settings_t settings;
+    settings.mode         = PcSamplingMode::Stochastic;
+    settings.samples_path = samples_path;
+    m_tool_data->pc_sampling =
+        std::make_shared<pc_sampling_feature_t>(settings,
+                                                std::make_shared<MockSdkWrapper>(),
+                                                std::make_shared<MockPcSamplingCollector>(),
+                                                std::make_shared<MockSourceSnapshotter>(),
+                                                std::make_shared<MockCodeObjectWriter>());
+
+    rocprofiler_pc_sampling_record_stochastic_v0_t sample{};
+    rocprofiler_record_header_t                    header{};
+    header.category                        = ROCPROFILER_BUFFER_CATEGORY_PC_SAMPLING;
+    header.kind                            = ROCPROFILER_PC_SAMPLING_RECORD_STOCHASTIC_V0_SAMPLE;
+    header.payload                         = &sample;
+    rocprofiler_record_header_t* headers[] = {&header};
+
+    m_sdk_callbacks->pc_sampling_callback(headers, 1, &m_tool_data);
+    m_tool_data->pc_sampling->write(*m_tool_data);
+
+    EXPECT_TRUE(std::filesystem::exists(samples_path));
+    std::filesystem::remove(samples_path);
 }
 
 TEST_F(TestSdkCallbacks, SymbolRegistration_StoresCodeObjectIdAndStrippedMangledName)
