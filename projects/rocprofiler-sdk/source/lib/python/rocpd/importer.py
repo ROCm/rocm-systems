@@ -89,9 +89,7 @@ def internal_init(
         from . import functions
 
         # native and pure-python connections may both lack SQLite math functions
-        functions.create(_connection, ["SQRT"])
-        if not bindings.supported():
-            functions.create(_connection, ["STDDEV_SAMP"])
+        functions.create(_connection)
     return (_connection, _input, _table_info, _schema_version)
 
 

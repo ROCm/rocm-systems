@@ -381,15 +381,16 @@ def _py_format_path(path, tag=None):
     return path
 
 
+_ROCPD_DISABLE_BINDINGS = os.environ.get("ROCPD_DISABLE_BINDINGS", "").lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
 try:
     # support disabling the python bindings via environment variable
-    rocpd_disable_bindings = os.environ.get("ROCPD_DISABLE_BINDINGS", None)
-    if rocpd_disable_bindings is not None and f"{rocpd_disable_bindings}".lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    ):
+    if _ROCPD_DISABLE_BINDINGS:
         raise ImportError(
             "rocpd python bindings explicitly disabled via ROCPD_DISABLE_BINDINGS"
         )
@@ -439,7 +440,12 @@ try:
         libpyrocpd, "pc_sampling_instruction_not_issued_reason_name", None
     )
 
-except ImportError:
+except ImportError as e:
+    if not _ROCPD_DISABLE_BINDINGS:
+        import warnings
+
+        warnings.warn(f"Failed to import rocpd python bindings: {e}")
+
     from typing import Any, Iterator, List, Mapping, Optional, Sequence, Type, Union
     import enum
 
@@ -525,18 +531,19 @@ except ImportError:
     class RocpdImportData:
         """Fallback class replicating the interface of libpyrocpd.RocpdImportData."""
 
+        _SchemaVersion = schema_version
+
         def __init__(
             self,
             connection=None,
             databases=(),
             schema_version=None,
             supported_features=(),
-            _sv_cls=schema_version,
         ):
             if connection is None:
                 self.connection = None
                 self.databases = []
-                self.schema_version = _sv_cls()
+                self.schema_version = self._SchemaVersion()
                 self.supported_features = []
             elif isinstance(connection, RocpdImportData):
                 assert (
@@ -559,7 +566,9 @@ except ImportError:
                     else [databases]
                 )
                 self.schema_version = (
-                    schema_version if schema_version is not None else _sv_cls()
+                    schema_version
+                    if schema_version is not None
+                    else self._SchemaVersion()
                 )
                 self.supported_features = list(supported_features)
 
@@ -676,6 +685,13 @@ except ImportError:
             ):
                 self.name += " [main]"
 
+    # deprecated aliases, remove in next major version
+    agent = Agent
+    node = Node
+    process = Process
+    thread = Thread
+    # purposely omit nid alias for Node, it will be removed in next major version
+
     def write_perfetto(*args, **kwargs):
         raise RuntimeError(
             "pftrace output requires the rocpd Python bindings (libpyrocpd); "
@@ -724,6 +740,7 @@ except ImportError:
         """
         Execute `query` and yield one `factory(dict)` per row without altering `conn.row_factory`.
         """
+        conn = getattr(conn, "connection", conn)
         cur = conn.execute(query, params or [])
         cols = [d[0] for d in cur.description]
         for row in cur:
