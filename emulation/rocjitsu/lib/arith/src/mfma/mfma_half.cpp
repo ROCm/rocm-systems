@@ -37,23 +37,17 @@ template <int M, int K, int Batch, bool Bf16, rocjitsu::arith::MfmaF32Model Mode
                                                   clamp_overflow, flags);
 }
 
-// Evaluate a full MFMA wave after validating controls; errors do not access
-// operands.
+// Dispatch a pre-validated, pre-staged (or unpermuted) MFMA wave.
 template <int M, int K, int Batch, bool Bf16, bool Gfx942 = false,
           rocjitsu::arith::MfmaF32Model Model = rocjitsu::arith::MfmaF32Model::Default>
-int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-         const uint32_t *const *b, const uint32_t *const *c) {
+int mfma_dispatched(uint64_t flags, [[maybe_unused]] uint64_t implementation_flags,
+                    uint64_t instruction_flags, bool exact_qualified, uint32_t *const *d,
+                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  [[maybe_unused]] const uint64_t implementation_flags = flags;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
-  if (int error = validate(flags, instruction_flags & ~0x3ffULL,
-                           kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
-    return error;
-  }
-  // Captured gfx942 forms with default source controls support exact modes for
-  // both FP16_OVFL=0 and 1. Compatibility retains the fast approximate reduction.
   if constexpr (Gfx942) {
-    if (is_exact(flags) && !instruction_flags) {
+    // Captured gfx942 forms with qualified CBSZ/ABID/BLGP controls support exact modes for
+    // both FP16_OVFL=0 and 1. Compatibility retains the fast approximate reduction.
+    if (exact_qualified) {
       constexpr MfmaGfx942Format format = Bf16 ? MfmaGfx942Format::Bf16 : MfmaGfx942Format::F16;
       const bool no_inf_nan = (flags & RJ_ARITH_FP16_OVFL) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
@@ -71,13 +65,8 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
       mfma_gfx942_exact(format, M, K, Batch, no_inf_nan, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
-  }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-  // Exact gfx942 modes clamp each K-step above; gfx942 approximate arithmetic
-  // ignores FP16_OVFL in every backend, including SIMD implementations.
-  if constexpr (Gfx942) {
+    // Exact gfx942 modes clamp each K-step above; gfx942 approximate arithmetic
+    // ignores FP16_OVFL in every backend, including SIMD implementations.
     flags &= ~RJ_ARITH_FP16_OVFL;
   }
   const bool clamp_overflow =
@@ -117,6 +106,66 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
 #endif
   mfma_half_scalar<M, K, Batch, Bf16, Model>(instruction_flags, flags, clamp_overflow, d, a, b, c);
   return RJ_ARITH_SUCCESS;
+}
+
+// Keep cold permuted source buffers out of the hot instruction_flags == 0 SIMD prologue.
+template <int M, int K, int Batch, bool Bf16, rocjitsu::arith::MfmaF32Model Model>
+[[gnu::noinline]] int mfma_gfx942_batched_permuted(uint64_t flags, uint64_t implementation_flags,
+                                                   uint64_t instruction_flags, bool exact_qualified,
+                                                   uint32_t *const *d, const uint32_t *const *a,
+                                                   const uint32_t *const *b,
+                                                   const uint32_t *const *c) {
+  static_assert(M * K * Batch == 256);
+  alignas(64) uint32_t permuted_a[2][64], permuted_b[2][64];
+  const uint32_t *permuted_a_ptrs[2] = {permuted_a[0], permuted_a[1]};
+  const uint32_t *permuted_b_ptrs[2] = {permuted_b[0], permuted_b[1]};
+  const uint32_t cbsz = static_cast<uint32_t>(instruction_flags & 7ULL);
+  const uint32_t abid = static_cast<uint32_t>((instruction_flags >> 3) & 15ULL);
+  for (int lane = 0; lane < 64; ++lane) {
+    const uint32_t al =
+        rj_arith_gfx942_batched_mfma_a_lane(static_cast<uint32_t>(lane), cbsz, abid, M);
+    const int bl = rocjitsu::arith::mfma_b_lane(lane, instruction_flags);
+    permuted_a[0][lane] = a[0][al];
+    permuted_a[1][lane] = a[1][al];
+    permuted_b[0][lane] = b[0][bl];
+    permuted_b[1][lane] = b[1][bl];
+  }
+  return mfma_dispatched<M, K, Batch, Bf16, true, Model>(flags, implementation_flags,
+                                                         /*instruction_flags=*/0, exact_qualified,
+                                                         d, permuted_a_ptrs, permuted_b_ptrs, c);
+}
+
+// Evaluate a full MFMA wave after validating controls; errors do not access
+// operands.
+template <int M, int K, int Batch, bool Bf16, bool Gfx942 = false,
+          rocjitsu::arith::MfmaF32Model Model = rocjitsu::arith::MfmaF32Model::Default>
+int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
+         const uint32_t *const *b, const uint32_t *const *c) {
+  using namespace rocjitsu::arith;
+  const uint64_t implementation_flags = flags;
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+  if (int error = validate(flags, instruction_flags & ~0x3ffULL,
+                           kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+    return error;
+  }
+  const bool exact_qualified =
+      Gfx942 && is_exact(flags) && is_gfx942_mfma_controls_qualified(instruction_flags);
+  if (!exact_qualified &&
+      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  // MI300X single-batch forms ignore CBSZ/ABID/BLGP; multi-batch forms broadcast A within
+  // adjacent M-lane block groups (clamping to lane % 16 when (M << CBSZ) > 64) and permute B.
+  if constexpr (Gfx942) {
+    if constexpr (Batch == 1) {
+      instruction_flags = 0;
+    } else if (instruction_flags != 0) {
+      return mfma_gfx942_batched_permuted<M, K, Batch, Bf16, Model>(
+          flags, implementation_flags, instruction_flags, exact_qualified, d, a, b, c);
+    }
+  }
+  return mfma_dispatched<M, K, Batch, Bf16, Gfx942, Model>(
+      flags, implementation_flags, instruction_flags, exact_qualified, d, a, b, c);
 }
 } // namespace
 
