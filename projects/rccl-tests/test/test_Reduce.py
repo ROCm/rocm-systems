@@ -249,7 +249,7 @@ def _default_ll_cap(nranks):
 
 
 @_reduce_gin_skip
-@pytest.mark.parametrize("size", ["1MiB", "64MiB", "partial-tile"])
+@pytest.mark.parametrize("size", ["1MiB", "64MiB", "partial-tile", "unaligned"])
 @pytest.mark.parametrize("dtype, op", [
     ("int32", "sum"),
     ("int32", "min"),
@@ -264,8 +264,10 @@ def _default_ll_cap(nranks):
 @pytest.mark.parametrize("root_pos", ["first", "last"])
 def test_ReduceGinSdma(request, size, dtype, op, root_pos):
     root = 0 if root_pos == "first" else REDUCE_NP - 1
-    # 5 packs of 16 B past 1 MiB per rank.
-    total_bytes = {"1MiB": MiB, "64MiB": 64 * MiB, "partial-tile": REDUCE_NP * (MiB + 5 * 16)}[size]
+    # partial-tile: 5 packs of 16 B past 1 MiB per rank. unaligned: not a multiple of
+    # NP * 16 B for any NP, so -D 3 rounds the count down.
+    total_bytes = {"1MiB": MiB, "64MiB": 64 * MiB, "partial-tile": REDUCE_NP * (MiB + 5 * 16),
+                   "unaligned": MiB + 24}[size]
     # LL off, so every size runs the tiled kernel.
     rc, out = _run_reduce_gin_sdma(request, total_bytes, dtype, op, root,
                                    xenv=["NCCL_GIN_ANVIL_REDUCE_LL_MAX_BYTES=0"])
@@ -355,14 +357,20 @@ def test_ReduceGinSdmaThreads(request, tier, total_bytes):
 # In-kernel timing for the -D 3 kernels. -B 1 adds a #[reduce-devtime] line
 # whose CTA count shows which kernel was timed: at 32 KiB the LL kernel runs 8
 # CTAs, the tiled kernel -V. -H 1 only checks the timed kernel's output with
-# -B 2, which reports that kernel's latency as the metric.
+# -B 2, which reports that kernel's latency as the metric. augment-2gpus runs two
+# GPUs per process, where each GPU's timed kernel needs that GPU's own devComm.
 @_reduce_gin_skip
-@pytest.mark.parametrize("mode", ["augment", "check"])
+@pytest.mark.parametrize("mode", ["augment", "check", "augment-2gpus"])
 @pytest.mark.parametrize("tier, total_bytes", [("ll", 32 * 1024), ("tiled", 4 * MiB)])
 def test_ReduceGinSdmaDevtime(request, tier, total_bytes, mode):
-    timing = ["-B", "1"] if mode == "augment" else ["-B", "2", "-H", "1"]
-    rc, out = _run_reduce_gin_sdma(request, total_bytes, "float", "sum", 0,
-                                   extra=timing + ["-L", "5", "-P", "2"])
+    timing = ["-B", "2", "-H", "1"] if mode == "check" else ["-B", "1"]
+    np, gpus = REDUCE_NP, []
+    if mode == "augment-2gpus":
+        if REDUCE_NP < 4 or REDUCE_NP % 2:
+            pytest.skip("needs an even number of GPUs, at least 4")
+        np, gpus = REDUCE_NP // 2, ["-g", "2"]
+    rc, out = _run_reduce_gin_sdma(request, total_bytes, "float", "sum", 0, np=np,
+                                   extra=timing + ["-L", "5", "-P", "2"] + gpus)
     _assert_reduce_ok(rc, out, "-D 3 {} at {} bytes".format(" ".join(timing), total_bytes),
                       total_bytes, REDUCE_NP, expect_tier=tier)
     tail = out[-2000:]
@@ -380,6 +388,57 @@ def test_ReduceGinSdmaDevtime(request, tier, total_bytes, mode):
     expect_ctas = ll_ctas if tier == "ll" else int(REDUCE_CTAS)
     assert all(int(s) == want and int(c) == expect_ctas for s, c in lines), (
         "devtime lines {} expected size {} and {} CTAs".format(lines, want, expect_ctas))
+
+
+def _reduce_auto_ctas(slice_bytes, elt_size, nranks):
+    """-D 3 grid without -V; mirrors kReduceCtaSteps and reduceCtas() in reduce.cu."""
+    work_bytes = 2 * slice_bytes if elt_size == 1 else slice_bytes
+    for limit, ctas in ((128 * 1024, 8), (512 * 1024, 16), (MiB, 32)):
+        if work_bytes <= limit:
+            return ctas
+    if elt_size == 1 and slice_bytes > MiB:
+        return 128
+    if nranks == 2 and slice_bytes > 64 * MiB:
+        return 128
+    return 64
+
+
+# Without -V, the tiled kernel picks its grid from the bytes in each rank's slice.
+# The #[reduce-devtime] line reports the grid the timed kernel ran with. LL is off,
+# since it takes the smaller sizes.
+@_reduce_gin_skip
+@pytest.mark.parametrize("dtype, elt_size, slice_bytes", [
+    ("float", 4, 4 * 1024),
+    ("float", 4, 256 * 1024),
+    ("float", 4, MiB),
+    ("float", 4, 4 * MiB),
+    ("fp8_e4m3", 1, 512 * 1024),
+    ("fp8_e4m3", 1, 4 * MiB),
+])
+def test_ReduceGinSdmaAutoCtas(request, dtype, elt_size, slice_bytes):
+    total_bytes = slice_bytes * REDUCE_NP
+    rc, out = _run_reduce_gin_sdma(request, total_bytes, dtype, "sum", 0, ctas=None,
+                                   xenv=["NCCL_GIN_ANVIL_REDUCE_LL_MAX_BYTES=0"],
+                                   extra=["-B", "1", "-L", "5", "-P", "2"])
+    _assert_reduce_ok(rc, out, "-D 3 without -V at {} bytes, dtype={}".format(total_bytes, dtype),
+                      total_bytes, REDUCE_NP, expect_tier="tiled")
+    want = _reduce_auto_ctas(slice_bytes, elt_size, REDUCE_NP)
+    lines = REDUCE_DEVTIME_RE.findall(out or "")
+    assert lines and all(int(c) == want for _, c in lines), (
+        "devtime lines {} expected {} CTAs for {} bytes per rank".format(lines, want, slice_bytes))
+
+
+# -A 1 reports the device kernel's tier, not the host ncclReduce dispatch.
+@_reduce_gin_skip
+@pytest.mark.parametrize("tier, proto, total_bytes", [("ll", "LL", 64 * 1024),
+                                                      ("tiled", "LSA", 4 * MiB)])
+def test_ReduceGinSdmaTierReport(request, tier, proto, total_bytes):
+    rc, out = _run_reduce_gin_sdma(request, total_bytes, "float", "sum", 0, extra=["-A", "1"])
+    _assert_reduce_ok(rc, out, "-D 3 -A 1 at {} bytes".format(total_bytes),
+                      total_bytes, REDUCE_NP, expect_tier=tier)
+    rows = [l for l in out.splitlines() if REDUCE_ROW_RE.match(l)]
+    assert rows and all(l.split()[-3:-1] == ["T-DIRECT", proto] for l in rows), (
+        "-D 3 rows should report T-DIRECT / {}:\n{}".format(proto, "\n".join(rows)))
 
 
 # Requests the device modes cannot serve fail on every rank instead of hanging

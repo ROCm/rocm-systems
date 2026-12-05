@@ -9,8 +9,10 @@
 #include "common/floating_point.h"
 #include "common/registers.h"
 #include "common/semantics.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
+#include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/helpers.h"
+#include <algorithm>
 #include <limits>
 
 #include <gtest/gtest.h>
@@ -147,4 +149,76 @@ TEST(SwmmacF32FP8FP8K32W64, Arithmetic) {
   rocjitsu::arith::test::expect_sparse_aliasing(rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64, input,
                                                 /*outputs=*/4, /*b=*/1, /*index=*/7, {0, 1, 1, 7},
                                                 cpu_levels);
+}
+
+// Check pair ordering in the last output lane. Loose permits native BF16 to
+// flush a subnormal tied accumulator.
+TEST(SwmmacF32FP8FP8K32W64, LoosePairOrderAndTinyAccumulator) {
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (bool subnormal : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << cpu << '/' << subnormal);
+      Registers regs;
+      for (int reg = 0; reg < 7; ++reg) {
+        std::fill_n(regs.v[reg], 64, 0u);
+      }
+      std::fill_n(regs.v[7], 64, 0x44444444u);
+      regs.v[6][63] = subnormal ? 1u : 0x4b800000u;
+      if (!subnormal) {
+        // Starting at 2^24, +1 rounds away, then -1 is exactly representable.
+        // Reversing the pair gives 2^24.
+        regs.v[0][15] = 0x0000b838u;
+        regs.v[1][15] = 0x00003838u;
+      }
+      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(
+                    cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, regs.v + 3, regs.v, regs.v + 1, regs.v + 7),
+                RJ_ARITH_SUCCESS);
+      if (subnormal) {
+        EXPECT_TRUE(regs.v[6][63] == 0U || regs.v[6][63] == 1U);
+      } else {
+        EXPECT_EQ(regs.v[6][63], 0x4b7fffffu);
+      }
+    }
+  }
+}
+
+// Non-ascending metadata pairs (e.g. duplicate or reversed 2-bit indices) must match
+// the baseline scalar selection on the Zen 4 DPBF16 loose path as well as exact/AVX2.
+TEST(SwmmacF32FP8FP8K32W64, NonAscendingMetadataPairs) {
+  // Small exact FP8 integers: 1.0=0x38, 2.0=0x40, 3.0=0x44, 4.0=0x48.
+  constexpr uint8_t kFp8Vals[4] = {0x38u, 0x40u, 0x44u, 0x48u};
+  Registers input;
+  for (int lane = 0; lane < 64; ++lane) {
+    input.v[0][lane] = uint32_t(kFp8Vals[lane & 3]) | (uint32_t(kFp8Vals[(lane + 1) & 3]) << 8) |
+                       (uint32_t(kFp8Vals[(lane + 2) & 3]) << 16) |
+                       (uint32_t(kFp8Vals[(lane + 3) & 3]) << 24);
+    input.v[1][lane] = 0x48444038u;
+    input.v[2][lane] = 0x38484440u;
+    for (int reg = 3; reg < 7; ++reg) {
+      input.v[reg][lane] = 0u;
+    }
+    // Cover all 16 nibbles (including lo == hi and lo > hi).
+    uint32_t word = 0;
+    for (int slot = 0; slot < 8; ++slot) {
+      word |= uint32_t((lane + slot) & 15) << (4 * slot);
+    }
+    input.v[7][lane] = word;
+  }
+  Registers expected = input;
+  ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(
+                RJ_ARITH_CPU_BASELINE | RJ_ARITH_SEMANTICS_LOOSE, 0, expected.v + 3, expected.v,
+                expected.v + 1, expected.v + 7),
+            RJ_ARITH_SUCCESS);
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    SCOPED_TRACE(cpu);
+    Registers actual = input;
+    ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0,
+                                                         actual.v + 3, actual.v, actual.v + 1,
+                                                         actual.v + 7),
+              RJ_ARITH_SUCCESS);
+    for (int reg = 3; reg < 7; ++reg) {
+      for (int lane = 0; lane < 64; ++lane) {
+        EXPECT_EQ(actual.v[reg][lane], expected.v[reg][lane]);
+      }
+    }
+  }
 }
