@@ -2525,9 +2525,8 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FinalAssignmentLoop_StopsAtIsSy
   EXPECT_EQ(first->next->next->next, nullptr);
 }
 
-// Known bug reproduction, not correct-behavior coverage: the fallback loop at symmetric_sched.cc:259-270 never
-// sets remainTasksTail->next = nullptr, so the remainder list's tail keeps its stale classification-time ->next.
-TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_KnownBug_FallbackTailNextNotNulled_AliasesNextBatchHead) {
+// AICOMRCCL-2682: no task may be reachable from both the returned remainder list and collSymTaskQueue.
+TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FallbackTail_IsNullTerminated_NotAliasingNextBatchHead) {
   MakeSymmetricTaskList_Scene scene;
   g_symRegType = ncclSymSendRegRecvReg;
   // Room for exactly 2 works per batch, not 3: same split as ...ArgsSizeBudgetExhausted_SplitsIntoTwoBatches.
@@ -2563,20 +2562,28 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_KnownBug_FallbackTailNextNotNul
   EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &taskThird, nullptr, &remainTasksHead, &scene.needGenkDevComm), ncclSuccess);
   EXPECT_EQ(tuningHook.calls, 2);
 
-  // The remainder list looks right at a glance: taskFirst -> taskSecond.
+  // The remainder list is batch 1 only: taskFirst -> taskSecond.
   EXPECT_EQ(remainTasksHead, &taskFirst);
   ASSERT_NE(taskFirst.next, nullptr);
   EXPECT_EQ(taskFirst.next, &taskSecond);
 
-  // The bug: taskSecond is the remainder list's tail, so taskSecond.next should be nullptr. It is instead
-  // still the stale classification-time pointer to taskThird, aliasing a node also live in collSymTaskQueue.
-  EXPECT_EQ(taskSecond.next, &taskThird);
+  // taskSecond is the remainder list's tail, so its ->next must not still name batch 2's head.
+  EXPECT_EQ(taskSecond.next, nullptr);
 
   // taskThird is genuinely enqueued by batch 2's success path, not merely dangling off taskSecond.
   ncclTaskColl* queued = ncclIntruQueueHead(&scene.comm->planner.collSymTaskQueue);
   ASSERT_NE(queued, nullptr);
   EXPECT_EQ(queued, &taskThird);
   EXPECT_EQ(taskThird.next, nullptr);  // ncclIntruQueueEnqueue correctly nulled this end
+
+  // What the stale tail costs: enqueue.cc walks the remainder to nullptr and bins every node it reaches.
+  std::vector<struct ncclTaskColl*> remainder;
+  for (struct ncclTaskColl* t = remainTasksHead; t != nullptr && remainder.size() < 3; t = t->next) {
+    remainder.push_back(t);
+  }
+  EXPECT_EQ(remainder, (std::vector<struct ncclTaskColl*>{&taskFirst, &taskSecond}));
+  EXPECT_EQ(std::find(remainder.begin(), remainder.end(), &taskThird), remainder.end())
+    << "task is scheduled on both the legacy and the symmetric path";
 }
 
 // ncclSymmetricTaskScheduler setup + work-counting loop (symmetric_sched.cc:299-352); packing's own fields unasserted.
