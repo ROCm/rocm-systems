@@ -180,9 +180,11 @@ ncclResult_t rcclHostHierEnsure(struct ncclComm* comm) {
     if (h->inter != nullptr) h->inter->hostHierState = rcclHostHierOff;
     if (!allRanksReady(comm, &res)) goto fail;
   }
+  // The fabric init is collective over each child, so a rank that cannot switch fails the vote before any of them.
   res = cudaGetDevice(&savedDev) == cudaSuccess && cudaSetDevice(comm->cudaDev) == cudaSuccess ? ncclSuccess
                                                                                                : ncclUnhandledCudaError;
-  if (res == ncclSuccess) res = initChildFabric(h->intra);
+  if (!allRanksReady(comm, &res)) goto fail;
+  res = initChildFabric(h->intra);
   if (!allRanksReady(comm, &res)) goto fail;
   res = initChildFabric(h->inter);
   if (!allRanksReady(comm, &res)) goto fail;
@@ -203,11 +205,14 @@ fail:
   // A failed split can leave the parent's bootstrap mid-exchange, so never retry.
   comm->hostHierState = rcclHostHierFailed;
   {
-    // A revoke on another thread reaches the children through rcclHostHierChildren, so unlink them before the release.
+    // A revoke on another thread uses the children under the lock, so once they are unlinked under it, nothing else
+    // holds them.
+    rcclHostHierLock(comm);
     const ncclComm_t inter = h->inter;
     const ncclComm_t intra = h->intra;
     COMPILER_ATOMIC_STORE(&h->inter, static_cast<ncclComm_t>(nullptr), std::memory_order_release);
     COMPILER_ATOMIC_STORE(&h->intra, static_cast<ncclComm_t>(nullptr), std::memory_order_release);
+    rcclHostHierUnlock(comm);
     (void)releaseChild(inter, /*abort=*/true);
     (void)releaseChild(intra, /*abort=*/true);
   }
@@ -217,8 +222,10 @@ fail:
 }
 
 ncclResult_t rcclHostHierTeardown(struct ncclComm* comm) {
+  rcclHostHierLock(comm);
   struct rcclHostHier* h = comm->hostHier;
   COMPILER_ATOMIC_STORE(&comm->hostHier, static_cast<struct rcclHostHier*>(nullptr), std::memory_order_release);
+  rcclHostHierUnlock(comm);
   comm->hostHierState = rcclHostHierOff;
   if (h == nullptr) return ncclSuccess;
   // A revoke clears abortFlag again but leaves revokedFlag set, and a peer can be gone either way.

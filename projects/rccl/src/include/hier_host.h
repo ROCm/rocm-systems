@@ -63,7 +63,8 @@ ncclResult_t rcclHostHierEnsure(struct ncclComm* comm);
 ncclResult_t rcclHostHierTeardown(struct ncclComm* comm);
 
 // Stores the comm's child comms in children and returns how many there are, at most two. Split with splitShare = 0,
-// they keep their own abort flags, which the parent's abort and revoke must also set.
+// they keep their own abort flags, which the parent's abort and revoke must also set. A thread other than the one
+// running the comm's collectives, finalize and free must hold rcclHostHierLock while it uses them.
 int rcclHostHierChildren(const struct ncclComm* comm, ncclComm_t children[2]);
 
 // Sizes, in bytes, at which host-hierarchical AllReduce beat the default path in

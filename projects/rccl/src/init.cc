@@ -4686,6 +4686,19 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
     ncclResult_t ddaCloseRet = ncclSuccess;
     NCCLCHECKIGNORE(ncclDdaIpcCommClosePeerMappings(comm), ddaCloseRet);
     if (COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire) == 0) {
+      // [RCCL] Finalize the host-hierarchical child comms with their parent: commFree then destroys them without
+      // entering their host barriers, which ranks destroying finalized comms in different orders would never all reach.
+      // Only this comm's own finalize, destroy or setup releases its children, so they stay valid here.
+      ncclComm_t hierChildren[2];
+      const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
+      for (int i = 0; i < nHierChildren; i++) {
+        if (hierChildren[i]->finalizeCalled) continue;
+        struct ncclCommFinalizeAsyncJob childJob;
+        childJob.comm = hierChildren[i];
+        const ncclResult_t childRet = commDestroySync((struct ncclAsyncJob*)&childJob);
+        hierChildren[i]->finalizeCalled = true;
+        if (childRet != ncclSuccess && ret == ncclSuccess) ret = childRet;
+      }
       int* hostRanks;
       int hostRank = 0;
       int nHostRanks = 0;
@@ -5035,8 +5048,10 @@ static ncclResult_t setCommAbortFlags(ncclComm_t comm, int value) {
   if (comm->abortFlag != nullptr) COMPILER_ATOMIC_STORE(comm->abortFlag, uval, std::memory_order_release);
   if (comm->abortFlagDev != nullptr) COMPILER_ATOMIC_STORE(comm->abortFlagDev, uval, std::memory_order_release);
   ncclComm_t hierChildren[2];
+  rcclHostHierLock(comm);
   const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
   for (int i = 0; i < nHierChildren; i++) (void)setCommAbortFlags(hierChildren[i], value);
+  rcclHostHierUnlock(comm);
   return ncclSuccess;
 }
 

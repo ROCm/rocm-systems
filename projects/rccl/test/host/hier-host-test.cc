@@ -9,11 +9,14 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -256,13 +259,13 @@ TEST_F(HostHierEnsureTest, ChildNotReadyHereFailsTheVote) {
 TEST_F(HostHierEnsureTest, PeerFailingFabricInitAbortsBothChildren) {
   HierComm hc;
   Children children;
-  Votes votes{{-1, -1, /*vote 2*/ 2}};
+  Votes votes{{-1, -1, -1, /*vote 3*/ 2}};
   int splits = 0;
   ScopedHook split(g_ncclCommSplit, SplitHook(&children, &splits, /*failOnCall=*/-1));
   ScopedHook vote(g_bootstrapAllGather, VoteHook(&votes));
   EXPECT_EQ(ncclRemoteError, rcclHostHierEnsure(hc.get()));
   EXPECT_EQ(rcclHostHierFailed, hc.comm.hostHierState);
-  EXPECT_EQ(3, votes.calls) << "the inter-host fabric init must not start";
+  EXPECT_EQ(4, votes.calls) << "the inter-host fabric init must not start";
   EXPECT_EQ(2u, g_aborted.size());
   rcclHostHierTeardown(hc.get());
 }
@@ -286,7 +289,7 @@ TEST_F(HostHierEnsureTest, FabricInitFailingHereFailsTheVote) {
   EXPECT_EQ(rcclHostHierFailed, hc.comm.hostHierState);
   ASSERT_EQ(1u, inits.size()) << "the inter-host child's fabric init must not start";
   EXPECT_EQ(children.comms[0].get(), inits[0]);
-  EXPECT_EQ(3, votes.calls);
+  EXPECT_EQ(4, votes.calls);
   EXPECT_EQ(2u, g_aborted.size());
   rcclHostHierTeardown(hc.get());
 }
@@ -310,7 +313,7 @@ TEST_F(HostHierEnsureTest, TwoRankChildrenGetFabricInit) {
   ASSERT_EQ(2u, inits.size());
   EXPECT_EQ(hc.comm.hostHier->intra, inits[0]);
   EXPECT_EQ(hc.comm.hostHier->inter, inits[1]);
-  EXPECT_EQ(4, votes.calls);
+  EXPECT_EQ(5, votes.calls);
   rcclHostHierTeardown(hc.get());
 }
 
@@ -345,8 +348,8 @@ TEST_F(HostHierEnsureTest, ChildFabricInitRunsOnTheCommDeviceThenRestoresTheCall
   }
 }
 
-// A rank that cannot select comm->cudaDev fails the vote after the child fabric step instead of skipping it, and
-// initializes no child fabric on the caller's device.
+// A rank that cannot select comm->cudaDev fails a vote before the child fabric init, which its peers would otherwise
+// wait in for it, and initializes no child fabric on the caller's device.
 TEST_F(HostHierEnsureTest, DeviceSwitchFailingHereFailsTheVote) {
   HierComm hc;
   hc.comm.cudaDev = 3;
@@ -377,6 +380,74 @@ TEST_F(HostHierEnsureTest, DeviceSwitchFailingHereFailsTheVote) {
   g_hipGetDevice(&dev);
   EXPECT_EQ(5, dev);
   rcclHostHierTeardown(hc.get());
+}
+
+// A peer that cannot switch devices fails the vote before the child fabric init, so this rank never enters the
+// fabric init's exchange, which the peer would not join.
+TEST_F(HostHierEnsureTest, PeerFailingDeviceSwitchSkipsTheFabricInit) {
+  HierComm hc;
+  Children children;
+  children.ranks = 2;
+  Votes votes{{-1, -1, /*vote 2*/ 1}};
+  int splits = 0;
+  int inits = 0;
+  ScopedHook split(g_ncclCommSplit, SplitHook(&children, &splits, /*failOnCall=*/-1));
+  ScopedHook vote(g_bootstrapAllGather, VoteHook(&votes));
+  ScopedHook fabricPath(g_ncclDdaUseFabricPath, [](ncclComm*) { return true; });
+  ScopedHook fabricInit(g_ncclDdaFabricCommInit, [&inits](ncclComm*) {
+    inits++;
+    return ncclSuccess;
+  });
+  EXPECT_EQ(ncclRemoteError, rcclHostHierEnsure(hc.get()));
+  EXPECT_EQ(0, inits);
+  EXPECT_EQ(3, votes.calls);
+  EXPECT_EQ(rcclHostHierFailed, hc.comm.hostHierState);
+  EXPECT_EQ(2u, g_aborted.size());
+  rcclHostHierTeardown(hc.get());
+}
+
+// setCommAbortFlags uses the children on the revoking thread under the comm's lock, so a failed setup on the comm's
+// thread releases them only once that thread lets go.
+TEST_F(HostHierEnsureTest, FailedSetupWaitsForAThreadUsingTheChildren) {
+  HierComm hc;
+  Children children;
+  Votes votes{{-1, /*vote 1*/ 3}};
+  int splits = 0;
+  ScopedHook split(g_ncclCommSplit, SplitHook(&children, &splits, /*failOnCall=*/-1));
+  ScopedHook vote(g_bootstrapAllGather, VoteHook(&votes));
+  rcclHostHierLock(hc.get());
+  std::atomic<bool> done{false};
+  ncclResult_t res = ncclSuccess;
+  std::thread setup([&] {
+    res = rcclHostHierEnsure(hc.get());
+    done = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_FALSE(done);
+  EXPECT_TRUE(g_aborted.empty()) << "a child was released while another thread held it";
+  rcclHostHierUnlock(hc.get());
+  setup.join();
+  EXPECT_EQ(ncclRemoteError, res);
+  EXPECT_EQ(2u, g_aborted.size());
+  rcclHostHierTeardown(hc.get());
+}
+
+TEST_F(HostHierEnsureTest, TeardownWaitsForAThreadUsingTheChildren) {
+  HierComm hc;
+  Children children;
+  EnsureReady(&hc, &children);
+  std::atomic<int> destroys{0};
+  ScopedHook destroy(g_ncclCommDestroy, [&destroys](ncclComm_t) {
+    destroys++;
+    return ncclSuccess;
+  });
+  rcclHostHierLock(hc.get());
+  std::thread teardown([&hc] { rcclHostHierTeardown(hc.get()); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(0, destroys) << "a child was destroyed while another thread held it";
+  rcclHostHierUnlock(hc.get());
+  teardown.join();
+  EXPECT_EQ(2, destroys);
 }
 
 // The splits run blocking and unshared: a child sharing the parent's resources shares its abort flag, which the
@@ -515,7 +586,7 @@ TEST_F(HostHierEnsureTest, RegrowWaitsOnTheLastUseBeforeFreeing) {
   rcclHostHierTeardown(hc.get());
 }
 
-// Every step votes once: the two splits and the two fabric inits.
+// Every step votes once: the two splits, the device switch and the two fabric inits.
 TEST_F(HostHierEnsureTest, SuccessVotesAfterEveryStep) {
   HierComm hc;
   Children children;
@@ -526,11 +597,11 @@ TEST_F(HostHierEnsureTest, SuccessVotesAfterEveryStep) {
   EXPECT_EQ(ncclSuccess, rcclHostHierEnsure(hc.get()));
   EXPECT_EQ(rcclHostHierReady, hc.comm.hostHierState);
   EXPECT_EQ(2, splits);
-  EXPECT_EQ(4, votes.calls);
+  EXPECT_EQ(5, votes.calls);
   EXPECT_EQ(rcclHostHierOff, hc.comm.hostHier->intra->hostHierState) << "children never split again";
   EXPECT_EQ(rcclHostHierOff, hc.comm.hostHier->inter->hostHierState);
   EXPECT_EQ(ncclSuccess, rcclHostHierEnsure(hc.get())) << "a ready comm does not vote again";
-  EXPECT_EQ(4, votes.calls);
+  EXPECT_EQ(5, votes.calls);
   rcclHostHierTeardown(hc.get());
 }
 

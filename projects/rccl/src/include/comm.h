@@ -825,6 +825,9 @@ struct ncclComm {
   // host layout is first probed and holds the child comms once they are built.
   struct rcclHostHier* hostHier;
   int hostHierState; // rcclHostHierState
+  // Held by setCommAbortFlags while it uses the child comms, possibly on another thread, and while the children are
+  // unlinked before their release, so a child is never freed under it (rcclHostHierLock).
+  int hostHierLock;
 
   // Force PAT algorithm for this communicator
   bool forcePatEnable;
@@ -1226,6 +1229,14 @@ inline void ncclPersistentPlanRefsLock(struct ncclComm* comm) {
 
 inline void ncclPersistentPlanRefsUnlock(struct ncclComm* comm) {
   COMPILER_ATOMIC_STORE(&comm->persistentPlanRefsLock, 0, std::memory_order_release);
+}
+
+inline void rcclHostHierLock(struct ncclComm* comm) {
+  while (COMPILER_ATOMIC_EXCHANGE(&comm->hostHierLock, 1, std::memory_order_acquire) != 0) {}
+}
+
+inline void rcclHostHierUnlock(struct ncclComm* comm) {
+  COMPILER_ATOMIC_STORE(&comm->hostHierLock, 0, std::memory_order_release);
 }
 
 inline ncclResult_t ncclCommOrphanPersistentPlans(struct ncclComm* comm) {
