@@ -302,7 +302,7 @@ struct ncclBarrierSession_C {
   ncclBarrierSession<ncclCoopAny> bar;
 };
 // Collectively finalize the placement-new object and persist its epoch. Does not free storage.
-NCCL_IR_EXTERN_C __device__
+NCCL_IR_EXPORT
 void ncclLsaBarrierSessionDestroy(ncclLsaBarrierSession_C* session);
 
 /* GIN Barrier Session APIs */
@@ -321,7 +321,7 @@ NCCL_IR_EXPORT void ncclGinBarrierSessionSync(
     ncclGinFenceLevel fence = ncclGinFenceLevel::Put | ncclGinFenceLevel::Get);
 // Finalize the placement-new object. Currently a no-op -- the underlying destructor is
 // empty -- but required for lifetime symmetry with Init. Does not free storage.
-NCCL_IR_EXTERN_C __device__
+NCCL_IR_EXPORT
 void ncclGinBarrierSessionDestroy(ncclGinBarrierSession_C* session);
 
 /* Composite (LSA + GIN) Barrier Session APIs */
@@ -343,7 +343,7 @@ NCCL_IR_EXPORT void ncclBarrierSessionSync(
     cuda::memory_order order,
     ncclGinFenceLevel fence = ncclGinFenceLevel::Put | ncclGinFenceLevel::Get);
 // Collectively finalize all nested sessions and persist the inner LSA epoch. Does not free storage.
-NCCL_IR_EXTERN_C __device__
+NCCL_IR_EXPORT
 void ncclBarrierSessionDestroy(ncclBarrierSession_C* session);
 
 /* ReduceCopy APIs */

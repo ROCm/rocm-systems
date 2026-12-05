@@ -27,7 +27,8 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | `B5_CoopInitCta` | `ncclCoopAnyInitCta` — block sizes 64 and 128 |
 | `B6_CoopSync` | `ncclCoopSync` — all five coop types |
 | `B7a_LsaBarrierSessionStructural` | `ncclLsaBarrierSession_C` sizeof / alignment |
-| `B7b_LsaBarrierSessionRuntime` | `ncclLsaBarrierSession{Init,Arrive,Wait,Sync}` — **SKIP** (require a live `ncclDevComm`) |
+| `B7b_LsaBarrierSessionRuntime` | multi-rank `ncclLsaBarrierSession{Init,Arrive,Wait,Sync}` — **SKIP** (require a live `ncclDevComm`) |
+| `B7c_LsaBarrierSessionDestroyPersistsEpoch` | `ncclLsaBarrierSession{Init,Sync,Destroy}` on a one-rank stand-in `ncclDevComm` — Destroy persists the epoch the next session starts from |
 
 ## Prerequisites
 
