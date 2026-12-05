@@ -792,7 +792,7 @@ lists the operators and ignores ``--operator``.
 List all operators
 ---------------------
 
-``--list-operators`` accepts ``torch``, ``triton``, and ``user``, separated
+``--list-operators`` accepts ``torch``, ``triton``, ``jax``, and ``user``, separated
 by spaces. For example, ``--list-operators torch user`` lists both groups.
 With no values, it lists every captured operator and user ROCTx region.
 
@@ -865,7 +865,7 @@ Filtering by Operator
 case-sensitive. A pattern can match an operator's name or its full call path,
 such as ``nn.Module.Net.forward/aten::addmm``.
 
-Use ``torch:``, ``triton:``, or ``user:`` to limit a pattern to that group.
+Use ``torch:``, ``triton:``, ``jax:``, or ``user:`` to limit a pattern to that group.
 A pattern without a prefix uses the most recent prefix. Before any prefix,
 the pattern matches every traced framework and user ROCTx regions.
 Separate patterns with spaces and quote them so the shell does not expand
@@ -953,6 +953,16 @@ an ``args variants`` block below it instead, with the number of calls for each:
    └─ triton.CompiledKernel.scale_kernel torch_triton_net.py:33 args=(x_ptr=float32[64x64], out_ptr=float32[64x64],
       n=4096, BLOCK_SIZE=1024) (calls: 3)
       └─ scale_kernel (id 3) (dispatches: 3, total: 5.28 us)
+
+
+JAX operator analysis
+=====================
+
+After profiling with ``--experimental --trace-ml-api jax`` (see
+:ref:`jax-trace`), use ``--list-operators jax`` and
+``--operator 'jax:PATTERN'``, such as ``--operator 'jax:*train_step*'``.
+They print a ``JAX Operator Call Tree:`` with kernels as children of the
+compiled function or eager primitive.
 
 
 .. _cli-debug-options:
