@@ -7,7 +7,10 @@ find_package(GTest CONFIG QUIET)
 if(NOT GTest_FOUND)
     find_package(GTest MODULE QUIET)
 endif()
-# FetchContent and CONFIG mode define GTest::gtest_main; MODULE mode defines GTest::Main.
+# FetchContent and CONFIG mode define GTest::gtest_main; MODULE mode defines GTest::Main
+# (and also GTest::gtest_main from CMake 3.20). Named through a variable: before CMake 3.18
+# an ALIAS cannot refer to FindGTest's non-global imported target.
+set(ROCM_TRACE_GTEST_MAIN GTest::gtest_main)
 if(NOT GTest_FOUND)
     message(STATUS "rocm-trace: GTest not found, fetching it")
     include(FetchContent)
@@ -18,8 +21,8 @@ if(NOT GTest_FOUND)
     )
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
-elseif(TARGET GTest::Main AND NOT TARGET GTest::gtest_main)
-    add_library(GTest::gtest_main ALIAS GTest::Main)
+elseif(NOT TARGET GTest::gtest_main)
+    set(ROCM_TRACE_GTEST_MAIN GTest::Main)
 endif()
 include(GoogleTest)
 
@@ -33,7 +36,7 @@ endif()
 add_executable(rocm-trace-tests values_test.cpp values_c.c)
 target_link_libraries(
     rocm-trace-tests
-    PRIVATE rocm::trace_values GTest::gtest_main
+    PRIVATE rocm::trace_values ${ROCM_TRACE_GTEST_MAIN}
 )
 target_compile_features(rocm-trace-tests PRIVATE cxx_std_17)
 set_target_properties(
