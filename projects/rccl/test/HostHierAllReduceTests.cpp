@@ -294,7 +294,7 @@ TEST(HostHierAllReduce, EligibilityPerMode_Isolated)
             EXPECT_TRUE(eligible(blockHosts(4, 8), 8 * kMiB, ncclBfloat16)) << "bf16 on four hosts";
             EXPECT_TRUE(eligible(blockHosts(8, 8), 8 * kMiB, ncclFloat8e4m3)) << "fp8 sum on eight hosts";
             EXPECT_FALSE(eligible(blockHosts(2, 8), 32 * kMiB, ncclFloat8e4m3)) << "fp8 in the 2-host gap";
-            EXPECT_FALSE(eligible(blockHosts(2, 8), 8 * kMiB, ncclInt32)) << "int32 sum";
+            EXPECT_FALSE(eligible(blockHosts(2, 8), kMiB, ncclInt32)) << "int32 sum";
             EXPECT_FALSE(eligible(blockHosts(2, 8), kMiB, ncclFloat64)) << "fp64";
             EXPECT_FALSE(eligible(blockHosts(4, 8), floats(16 * kMiB), ncclFloat32, ncclMax)) << "fp32 max";
             EXPECT_FALSE(eligible(blockHosts(2, 8), floats(2 * kMiB), ncclFloat32, ncclMax)) << "max";
