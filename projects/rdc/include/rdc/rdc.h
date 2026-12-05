@@ -1142,6 +1142,8 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle);
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the group has more than
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs, or if 256 jobs run, none of them on a
  *  destroyed group or on a group that runs a later job.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
+ *  its first 64 bytes, or has a control character.
  */
 rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                  const char job_id[64], uint64_t update_freq);
@@ -1165,6 +1167,8 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
  *  rdc_job_start_stats()).
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the job has more than
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
+ *  its first 64 bytes, or has a control character.
  */
 rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
                                rdc_job_info_t* p_job_info);
@@ -1183,6 +1187,8 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND is returned if the job is not running, or if
  *  its job fields are no longer watched; rdc_job_remove() removes such a job.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
+ *  its first 64 bytes, or has a control character.
  */
 rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]);
 
@@ -1199,6 +1205,8 @@ rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]
  *  @param[in] job_id The name of the job.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
+ *  its first 64 bytes, or has a control character.
  */
 rdc_status_t rdc_job_remove(rdc_handle_t p_rdc_handle, const char job_id[64]);
 
@@ -1315,6 +1323,8 @@ rdc_status_t rdc_device_get_component_version(rdc_handle_t p_rdc_handle, rdc_com
  *  group API calls.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_name is NULL or has
+ *  no NUL in its first RDC_MAX_STR_LENGTH bytes.
  *  @retval For RDC_GROUP_DEFAULT, the first error from listing the GPUs or adding one
  *  of them to the group. No group is created then.
  */
@@ -1411,6 +1421,8 @@ rdc_status_t rdc_group_gpu_destroy(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p_
  *  @param[out] rdc_field_group_id Handle to the newly-created field group
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if field_group_name has no NUL
+ *  in its first RDC_MAX_STR_LENGTH bytes.
  */
 rdc_status_t rdc_group_field_create(rdc_handle_t p_rdc_handle, uint32_t num_field_ids,
                                     rdc_field_t* field_ids, const char* field_group_name,
