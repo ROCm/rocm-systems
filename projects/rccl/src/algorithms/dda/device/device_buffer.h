@@ -32,9 +32,6 @@ public:
   void* get() const {
     return ptr_;
   }
-  void abandon() {
-    ptr_ = nullptr;
-  }
   bool isVmm() const {
     return isVmm_;
   }
