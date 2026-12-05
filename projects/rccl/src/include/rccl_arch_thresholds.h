@@ -246,6 +246,12 @@ struct rcclArchThresholds {
   unsigned int bcSingleNodeRingLLChannelPowHalves;
   unsigned int bcSingleNodeRingLLHopPowHalves;
   size_t bcSingleNodeRingLLCapBytes;
+
+  // Broadcast Ring LL128 ceiling as the LL one: min(base x nChannels^(p / 2) x (nRanks - 2)^(r / 2), cap); 0 = model.
+  size_t bcSingleNodeRingLL128BaseBytes;
+  unsigned int bcSingleNodeRingLL128ChannelPowHalves;
+  unsigned int bcSingleNodeRingLL128RelayPowHalves;
+  size_t bcSingleNodeRingLL128CapBytes;
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;
