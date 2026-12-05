@@ -48,7 +48,7 @@
 #define HIP_API_TABLE_STEP_VERSION 0
 #define HIP_COMPILER_API_TABLE_STEP_VERSION 0
 #define HIP_TOOLS_API_TABLE_STEP_VERSION 1
-#define HIP_RUNTIME_API_TABLE_STEP_VERSION 45
+#define HIP_RUNTIME_API_TABLE_STEP_VERSION 46
 
 // HIP API interface
 // HIP compiler dispatch functions
@@ -1220,6 +1220,8 @@ typedef hipError_t (*t_hipDeviceGetExecAffinitySupport)(int* pi, hipExecAffinity
                                                         hipDevice_t dev);
 typedef hipError_t (*t_hipArrayGetMemoryRequirements)(
     hipArrayMemoryRequirements* memoryRequirements, hipArray_t array, hipDevice_t device);
+typedef hipError_t (*t_hipGraphNodeGetParams)(hipGraphNode_t node,
+                                              hipGraphNodeParams* nodeParams);
 
 // HIP Compiler dispatch table
 struct HipCompilerDispatchTable {
@@ -1914,8 +1916,11 @@ struct HipDispatchTable {
   // HIP_RUNTIME_API_TABLE_STEP_VERSION == 45
   t_hipArrayGetMemoryRequirements hipArrayGetMemoryRequirements_fn;
 
-  // DO NOT EDIT ABOVE!
   // HIP_RUNTIME_API_TABLE_STEP_VERSION == 46
+  t_hipGraphNodeGetParams hipGraphNodeGetParams_fn;
+
+  // DO NOT EDIT ABOVE!
+  // HIP_RUNTIME_API_TABLE_STEP_VERSION == 47
 
   // ******************************************************************************************* //
   //
