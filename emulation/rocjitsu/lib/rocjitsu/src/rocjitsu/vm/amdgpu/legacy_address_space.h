@@ -188,6 +188,9 @@ public:
   std::function<VmAccessAdmission(uint64_t, std::size_t, VmAccessKind)> access_admission = {};
   std::shared_ptr<const std::atomic<uint64_t>> local_grant_epoch = {};
   std::function<VmLocalGrant(uint64_t, std::size_t)> local_grant = {};
+  /// Uniform grants remain valid while request_mutex is held shared. A
+  /// frontend with independently retiring grants must leave this disabled.
+  bool pins_local_grants = false;
   /// Optional nonblocking permit across raw admission and backing mutation.
   std::shared_ptr<VmRawBackingWriteGate> raw_write_gate = {};
   /// Copied grant metadata; classification must not retain a backing owner.
@@ -859,14 +862,24 @@ public:
                        std::span<std::byte> dst, uint32_t vmid,
                        const std::shared_ptr<util::DistributedSharedMutex> &expected,
                        const VmLocalGrantView &grant) const;
+  class PrivateTransfer;
+
+  /// The ordinary ASan walk also checks allocator bounds outside the table
+  /// lock. Keep that path when checking application or driver allocations.
+  static bool can_lease_granted_ram(const LegacyAddressSpaceRegistration &registration) {
+    return !kCheckAsanBacking && registration.pins_local_grants && registration.request_mutex &&
+           registration.raw_write_gate && registration.local_grant_epoch &&
+           registration.local_grant;
+  }
+
   /// Acquire only private, shrink-sealed driver RAM. Unlike ordinary accesses,
   /// this path invokes no allocator query, passthrough transport or fault sink.
   /// Request ownership prevents PTE removal before private backing teardown;
   /// mapping ownership excludes interposed protection changes until all users join.
+  template <typename MappingGuard>
   bool
   try_acquire_sealed_ram(std::span<const VmRamRange> ranges, uint32_t vmid,
-                         PageTableRequestGuard &request,
-                         std::shared_lock<util::DistributedSharedMutex> &mapping,
+                         PageTableRequestGuard &request, MappingGuard &mapping,
                          std::span<std::span<std::byte>> bytes,
                          const std::shared_ptr<util::DistributedSharedMutex> &expected = {}) const {
     if (ranges.empty() || ranges.size() > VmRamLease::kMaxRanges || bytes.size() != ranges.size())
@@ -878,7 +891,13 @@ public:
     if (!request.owns_lock())
       return false;
     std::shared_lock page_table_lock(*request.page_table_mutex_);
-    mapping = rocjitsu::host_mapping_lock().lock_shared();
+    if constexpr (std::is_same_v<MappingGuard, rocjitsu::HostMappingLock::DataGuard>) {
+      mapping = rocjitsu::host_mapping_lock().try_lock_data_exclusive();
+      if (!mapping.owns_lock())
+        return false;
+    } else {
+      mapping = rocjitsu::host_mapping_lock().lock_shared();
+    }
     for (size_t i = 0; i < ranges.size(); ++i) {
       const auto [addr, size] = ranges[i];
       uintptr_t first = 0;
@@ -894,7 +913,10 @@ public:
         if (!extent || extent->owner != LegacyHostExtentOwner::DriverSealedRam)
           return false;
         const size_t extent_offset = page_offset - extent->gpu_page_offset;
-        const auto host = reinterpret_cast<uintptr_t>(extent->host_ptr) + extent_offset;
+        const auto base = reinterpret_cast<uintptr_t>(extent->host_ptr);
+        if (!base || extent_offset > UINTPTR_MAX - base)
+          return false;
+        const auto host = base + extent_offset;
         if (!offset)
           first = host;
         if (!first || size > UINTPTR_MAX - first || host != first + offset)
@@ -2138,6 +2160,9 @@ private:
   // The mapping lease pins both the address and the generation of the
   // identity used to synchronize it. The range cache is per host thread.
   static BackingKeyRange find_backing_key_range(uintptr_t address, uint64_t generation);
+  // A reader holding the mapping lease can decline before an allocating
+  // refresh when it also owns a page-table lock.
+  static std::atomic<uint64_t> backing_index_generation_;
 
   static const BackingKeyRange &observed_backing_key_range(uintptr_t address, uint64_t generation) {
     struct Cache {
@@ -3015,16 +3040,41 @@ private:
     return extent;
   }
 
-  // Read one resolved driver-sealed row under its transactions' backing locks.
-  void copy_sealed_row(uint64_t address, uint8_t *host, void *local, size_t size) const {
+  // Transactions and pages are power-of-two aligned. An aligned DWORD
+  // cannot split if both are at least four bytes wide. Sanitized sessions
+  // must keep the per-effect backing annotations below.
+  bool allows_direct_page_reads() const {
+#if defined(RJ_GPU_MEMORY_WITH_TSAN)
+    return false;
+#else
+    static_assert(PAGE_SIZE >= 4);
+    return transactions_.bytes() >= 4;
+#endif
+  }
+
+  // The exclusive mapping lease excludes the backing locks' other users of
+  // these sealed bytes. Keep the ordinary split for multi-transaction rows.
+  template <bool IntoMemory = false>
+  void copy_sealed_row(uint64_t address, uint8_t *host, void *local, size_t size,
+                       bool exclusive_mapping = false) const {
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
     void *host_page = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(host) &
                                                ~static_cast<uintptr_t>(PAGE_MASK));
     __tsan_acquire(host_page);
 #endif
-    std::unique_lock<BackingLock> first_lock;
-    std::unique_lock<BackingLock> last_lock;
-    copy_backing_transactions(address, host, local, size, false, first_lock, last_lock);
+    if (exclusive_mapping && transactions_.chunk_size(address, size) == size) {
+      // DCC and HTILE keys use fixed byte and DWORD transfers respectively.
+      void *dst = IntoMemory ? host : local;
+      const void *src = IntoMemory ? local : host;
+      if (size == 1)
+        std::memcpy(dst, src, 1);
+      else if (size == sizeof(uint32_t))
+        std::memcpy(dst, src, sizeof(uint32_t));
+      else
+        std::memcpy(dst, src, size);
+    } else {
+      copy_backing_bytes<false>(address, host, local, size, IntoMemory);
+    }
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
     __tsan_release(host_page);
 #endif

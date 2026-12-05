@@ -275,6 +275,23 @@ TEST(CacheStatisticsTest, CurrentLegacyGrantFastPathsCountVectorAndScalarChunks)
   EXPECT_EQ(read_statistic(scalar_scope->value, "cache.read_hit_chunks"), 7u);
   EXPECT_EQ(l2.backing_read_transactions(), 1u);
 
+  // L2 observation alone must keep every separate bypass request.
+  process.map_pages(kAddress, page.data(), page.size(), Mtype::RW,
+                    LegacyHostExtentOwner::DriverSealedRam);
+  vector.set_statistics({});
+  const std::array<uint64_t, 2> duplicated{kAddress, kAddress};
+  std::array<uint32_t, 2> data{};
+  const auto bypass = [&] {
+    return vector.load(duplicated.data(), 3, sizeof(uint32_t), 1,
+                       reinterpret_cast<uint8_t *>(data.data()), Mtype::RW, false, true, 2, kVmid);
+  };
+  ASSERT_EQ(bypass(), VmAccessOutcome::Complete);
+  const auto observed_l2 = make_cache_scope("bypassed_l1");
+  l2.set_statistics(observed_l2);
+  ASSERT_EQ(bypass(), VmAccessOutcome::Complete);
+  EXPECT_EQ(read_statistic(observed_l2->value, "cache.read_requests"), 2u);
+  EXPECT_EQ(read_statistic(observed_l2->value, "cache.read_hit_chunks"), 2u);
+
   // An uncached load from a fresh line shares one set lock, but each dword
   // still issues a separate L2 request under the local grant.
   const auto l2_scope = make_cache_scope("l2");
@@ -287,6 +304,26 @@ TEST(CacheStatisticsTest, CurrentLegacyGrantFastPathsCountVectorAndScalarChunks)
   EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_requests"), 4u);
   EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bytes"), 16u);
   EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bypass_chunks"), 4u);
+
+  // Duplicate resident operands are separate observed requests even on
+  // private pages where an unobserved wave can gather all its hits directly.
+  process.map_pages(kAddress, page.data(), page.size(), Mtype::RW,
+                    LegacyHostExtentOwner::DriverSealedRam);
+  std::array<uint64_t, 4> repeated;
+  repeated.fill(kAddress);
+  vector.set_statistics({});
+  ASSERT_EQ(vector.load(repeated.data(), 15, sizeof(uint32_t), 1,
+                        reinterpret_cast<uint8_t *>(words.data()), Mtype::RW, false, false, 4,
+                        kVmid),
+            VmAccessOutcome::Complete);
+  const auto gathered = make_cache_scope("gather");
+  vector.set_statistics(gathered);
+  ASSERT_EQ(vector.load(repeated.data(), 15, sizeof(uint32_t), 1,
+                        reinterpret_cast<uint8_t *>(words.data()), Mtype::RW, false, false, 4,
+                        kVmid),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(read_statistic(gathered->value, "cache.read_requests"), 4u);
+  EXPECT_EQ(read_statistic(gathered->value, "cache.read_hit_chunks"), 4u);
 }
 
 class StatisticsLocalTranslator final : public AddressSpaceTranslator {

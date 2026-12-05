@@ -101,3 +101,23 @@ TEST(HostMappingLockTest, QuantumKeepsHostMappingLeasesOperationScoped) {
   ASSERT_TRUE(WIFEXITED(status)) << "child status: " << status;
   EXPECT_EQ(WEXITSTATUS(status), 0);
 }
+
+TEST(HostMappingLockTest, DataLeaseRequiresAnIdleMappingAndPreservesBackingKeys) {
+  rocjitsu::HostMappingLock mapping;
+  const uint64_t generation = mapping.generation();
+  {
+    auto reader = mapping.lock_shared();
+    std::jthread competitor([&] {
+      EXPECT_FALSE(mapping.try_lock_data_exclusive().owns_lock());
+      EXPECT_TRUE(mapping.lock_shared().owns_lock());
+    });
+  }
+  {
+    auto lease = mapping.try_lock_data_exclusive();
+    ASSERT_TRUE(lease.owns_lock());
+    std::jthread competitor([&] { EXPECT_FALSE(mapping.try_lock_data_exclusive().owns_lock()); });
+  }
+  EXPECT_EQ(mapping.generation(), generation);
+  auto update = mapping.lock_exclusive();
+  EXPECT_EQ(mapping.generation(), generation + 1);
+}

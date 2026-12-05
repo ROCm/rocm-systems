@@ -235,14 +235,12 @@ util::FailureOr<uint32_t> resolve_store_selectors(const Format &f, uint32_t sele
       return 4u << 9;
     return selectors;
   }
-  constexpr uint32_t identity = 4 | (5 << 3) | (6 << 6) | (7 << 9);
   constexpr uint32_t reversed = 7 | (6 << 3) | (5 << 6) | (4 << 9);
   if (channels == 4) {
     constexpr uint32_t rgb = 4 | (5 << 3) | (6 << 6);
-    constexpr uint32_t bgra = 6 | (5 << 3) | (4 << 6) | (7 << 9);
     constexpr uint32_t zyx1 = 6 | (5 << 3) | (4 << 6) | (1 << 9);
-    if (selectors == identity || selectors == reversed || selectors == bgra || selectors == rgb ||
-        selectors == (rgb | (1 << 9)) || (image_store && selectors == zyx1)) {
+    if (selectors == kBufferRgba || selectors == reversed || selectors == kBufferBgra ||
+        selectors == rgb || selectors == (rgb | (1 << 9)) || (image_store && selectors == zyx1)) {
       return selectors;
     }
     return util::Result::failure();
@@ -251,7 +249,8 @@ util::FailureOr<uint32_t> resolve_store_selectors(const Format &f, uint32_t sele
       selectors == 0) {
     return 4u << 9; // Native gfx1100/gfx1201 resolve this view to A8 (W to R).
   }
-  if (channels == 1 && (selectors == identity || selectors == reversed || selectors == (4 << 9))) {
+  if (channels == 1 &&
+      (selectors == kBufferRgba || selectors == reversed || selectors == (4 << 9))) {
     return selectors; // Single-channel identity, WZYX, and A8 views were measured.
   }
   for (uint32_t channel = 0; channel < 4; ++channel) {
@@ -300,6 +299,18 @@ uint32_t gfx11_buffer_store_component(const Format &f, uint32_t channels, uint32
   return eval_sel((selectors >> (3 * (3u - channel))) & 7u, true);
 }
 
+template <uint32_t Width>
+void pack_unorm32(std::span<const uint32_t> components, std::span<uint8_t> bytes, bool swapped) {
+  const std::array<unsigned, 4> slots{swapped ? 2u : 0u, 1, swapped ? 0u : 2u, 3};
+  uint32_t packed = 0;
+  for (uint32_t i = 0; i < 4; ++i) {
+    packed |= hwfloat::unorm_from_f32(components[slots[i]], kUnorm32Widths<Width>[i])
+              << (Width * i);
+  }
+  for (uint32_t i = 0; i < 4; ++i)
+    bytes[i] = packed >> (8 * i);
+}
+
 void pack_format(const Format &f, uint32_t selectors, std::span<const uint32_t> components,
                  std::span<uint8_t> bytes, BufferStoreMissingChannel missing,
                  BufferFormatEncoding encoding, uint32_t component_mask, bool raw = false,
@@ -309,6 +320,17 @@ void pack_format(const Format &f, uint32_t selectors, std::span<const uint32_t> 
                       : f.number == Number::Uscaled           ? Number::Unorm
                       : f.number == Number::Sscaled           ? Number::Snorm
                                                               : f.number;
+  // RGBA and BGRA are their own inverses and both use direct GFX11
+  // buffer routing. With all inputs present these mappings are shared
+  // by every buffer, image and color store.
+  selectors &= 0xfff; // Image stores can supply the entire descriptor word.
+  if (number == Number::Unorm && bytes.size() == 4 && !raw && component_mask == 15 &&
+      (selectors == kBufferRgba || selectors == kBufferBgra)) {
+    if (f.widths == kUnorm32Widths<8>)
+      return pack_unorm32<8>(components, bytes, selectors == kBufferBgra);
+    if (f.widths == kUnorm32Widths<10>)
+      return pack_unorm32<10>(components, bytes, selectors == kBufferBgra);
+  }
   const uint32_t channels =
       std::count_if(f.widths.begin(), f.widths.end(), [](uint32_t width) { return width != 0; });
   std::fill(bytes.begin(), bytes.end(), 0);
@@ -903,6 +925,7 @@ void complete_buffer_format_load(Wavefront &wf, ComputeUnitCore &cu, const Vecto
   }
   const uint64_t lane_write_mask =
       d.lds_dst ? lds_destination_write_mask(d, cu.arch()) : d.exec_mask;
+  auto write_lane = format_load_writer(wf, cu, d);
   for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
     if (!(lane_write_mask & (uint64_t{1} << lane))) {
       continue;
@@ -918,7 +941,7 @@ void complete_buffer_format_load(Wavefront &wf, ComputeUnitCore &cu, const Vecto
       values = image_texel_values(d, bytes,
                                   d.image_bc && !bytes.empty() ? d.image_bc->texels[0][lane] : 0);
     }
-    write_format_load_lane(wf, cu, d, lane, values);
+    write_lane(lane, values);
   }
 }
 

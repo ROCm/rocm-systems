@@ -12,30 +12,36 @@
 
 namespace rocjitsu::amdgpu {
 
-// A fixed XOR equation, evaluated from three four-bit chunks per coordinate.
+// Each address bit is the parity of a subset of coordinate bits. Two
+// six-bit chunks per coordinate cover the full twelve-bit selector space.
 class ImageAddressEquation {
 public:
-  std::array<std::array<std::array<uint32_t, 16>, 3>, 2> chunks{};
-  uint32_t x_bits = 0, y_bits = 0;
+  std::array<std::array<std::array<uint32_t, 64>, 2>, 2> chunks{};
   uint32_t offset(uint32_t x, uint32_t y) const {
-    return chunks[0][0][x & 15] ^ chunks[0][1][(x >> 4) & 15] ^ chunks[0][2][(x >> 8) & 15] ^
-           chunks[1][0][y & 15] ^ chunks[1][1][(y >> 4) & 15] ^ chunks[1][2][(y >> 8) & 15];
+    return chunks[0][0][x & 63] ^ chunks[0][1][(x >> 6) & 63] ^ chunks[1][0][y & 63] ^
+           chunks[1][1][(y >> 6) & 63];
   }
 };
 
 consteval ImageAddressEquation make_image_equation(const uint32_t *masks, uint32_t bits) {
   ImageAddressEquation result;
   for (uint32_t bit = 0; bit < bits; ++bit) {
-    // All current equations select only the low twelve bits of either axis.
     if (masks[bit] & 0xf000f000u) {
       std::abort(); // An invalid equation must fail constant evaluation.
     }
-    for (uint32_t axis = 0; axis < 2; ++axis) {
-      for (uint32_t chunk = 0; chunk < 3; ++chunk) {
-        if (const uint32_t selectors = (masks[bit] >> (axis * 16 + chunk * 4)) & 15u) {
-          for (uint32_t value = 0; value < 16; ++value) {
-            result.chunks[axis][chunk][value] |= (std::popcount(value & selectors) & 1u) << bit;
-          }
+    // First tabulate the contribution of each individual coordinate bit.
+    for (uint32_t inputs = masks[bit]; inputs; inputs &= inputs - 1) {
+      const uint32_t input = std::countr_zero(inputs);
+      const uint32_t axis = input / 16, source = input % 16;
+      result.chunks[axis][source / 6][1u << (source % 6)] |= 1u << bit;
+    }
+  }
+  // Every remaining entry is the XOR of two smaller, disjoint entries.
+  for (auto &axis : result.chunks) {
+    for (auto &chunk : axis) {
+      for (uint32_t high = 2; high < chunk.size(); high *= 2) {
+        for (uint32_t low = 1; low < high; ++low) {
+          chunk[high | low] = chunk[high] ^ chunk[low];
         }
       }
     }
@@ -60,20 +66,24 @@ inline uint32_t image_block_log2(bool gfx12, uint32_t swizzle) {
   return swizzle >= 28 ? 18 : 16;
 }
 
-/// GFX12 non-MSAA, single-level 2D surface addressing.
-/// The bit patterns match AddrLib's gfx12SwizzlePattern.h for 1xAA 2D blocks.
-inline std::optional<uint64_t> gfx12_image_offset(uint32_t x, uint32_t y, uint32_t width,
-                                                  uint32_t bytes, uint32_t swizzle) {
-  if (!width || x >= width ||
-      (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8 && bytes != 16)) {
-    return std::nullopt;
+/// A validated 2D tiling equation and its block dimensions, shared by all
+/// mips, lanes and taps of a texture instruction.
+struct ImageTile {
+  ImageAddressEquation equation;
+  uint32_t block_bits, x_bits, y_bits;
+
+  uint64_t address(uint64_t base, uint32_t x, uint32_t y, uint32_t pitch) const {
+    const uint32_t pitch_blocks = (pitch + (1u << x_bits) - 1) >> x_bits;
+    const uint64_t block = uint64_t{y >> y_bits} * pitch_blocks + (x >> x_bits);
+    // The equation only produces low block-relative bits. XOR them into the
+    // pipe/bank bits of base and add the aligned block offset separately.
+    return (base ^ equation.offset(x, y)) + (block << block_bits);
   }
-  if (!swizzle) {
-    return uint64_t{y} * ((uint64_t{width} * bytes + 127u) & ~uint64_t{127}) + uint64_t{x} * bytes;
-  }
-  if (swizzle > 4) {
-    return std::nullopt;
-  }
+};
+
+/// GFX12 1xAA patterns from AddrLib's gfx12SwizzlePattern.h. GFX11
+/// display modes use these patterns too, with pipe XOR in 4 KiB D_X.
+struct DisplayImageTiles {
   // Positive selectors address x, negative selectors address y; zero is a byte bit.
   static constexpr std::array<std::array<int8_t, 18>, 5> patterns{{
       {{1, 2, -1, 3, -2, -3, 4, -4, -5, 5, -6, 6, -7, 7, -8, 8, -9, 9}},
@@ -83,9 +93,10 @@ inline std::optional<uint64_t> gfx12_image_offset(uint32_t x, uint32_t y, uint32
       {{0, 0, 0, 0, 1, -1, 2, -2, -3, 3, -4, 4, -5, 5, -6, 6, -7, 7}},
   }};
   static constexpr auto equations = []() consteval {
-    std::array<std::array<ImageAddressEquation, 5>, 4> result{};
-    for (uint32_t mode = 1; mode <= 4; ++mode) {
-      const uint32_t bits = mode == 4 ? 18 : 4 * mode + 4;
+    std::array<std::array<ImageTile, 5>, 5> result{};
+    constexpr uint32_t block_bits[] = {8, 12, 16, 18, 12};
+    for (uint32_t mode = 0; mode < 5; ++mode) {
+      const uint32_t bits = block_bits[mode];
       for (uint32_t element = 0; element < 5; ++element) {
         uint32_t masks[18]{};
         uint32_t xb = 0, yb = 0;
@@ -99,43 +110,22 @@ inline std::optional<uint64_t> gfx12_image_offset(uint32_t x, uint32_t y, uint32
             yb = std::max(yb, uint32_t(-selector));
           }
         }
-        auto &equation = result[mode - 1][element];
-        equation = make_image_equation(masks, bits);
-        equation.x_bits = xb;
-        equation.y_bits = yb;
+        if (mode == 4) {
+          // GFX11 4 KiB D_X selects two extra pipe bits from each axis.
+          masks[8] ^= 1u << (xb + 1);
+          masks[9] ^= 1u << (16 + yb + 1);
+          masks[10] ^= 1u << xb;
+          masks[11] ^= 1u << (16 + yb);
+        }
+        result[mode][element] = {make_image_equation(masks, bits), bits, xb, yb};
       }
     }
     return result;
   }();
-  const auto &equation = equations[swizzle - 1][std::countr_zero(bytes)];
-  const uint32_t block_log2 = image_block_log2(true, swizzle);
-  const uint32_t x_bits = equation.x_bits, y_bits = equation.y_bits;
-  const uint32_t offset = equation.offset(x, y);
-  const uint32_t pitch_blocks = (width + (1u << x_bits) - 1) >> x_bits;
-  const uint64_t block = uint64_t{y >> y_bits} * pitch_blocks + (x >> x_bits);
-  return (block << block_log2) + offset;
-}
-
-/// Tiled bases include pipe/bank XOR bits in their low, block-relative address.
-inline uint64_t gfx12_image_address_from_offset(uint64_t base, uint64_t offset,
-                                                uint32_t block_log2) {
-  const uint64_t block_mask = (uint64_t{1} << block_log2) - 1;
-  return (base & ~block_mask) + (offset ^ (base & block_mask));
-}
-
-inline std::optional<uint64_t> gfx12_image_address(uint64_t base, uint32_t x, uint32_t y,
-                                                   uint32_t width, uint32_t bytes,
-                                                   uint32_t swizzle) {
-  const auto offset = gfx12_image_offset(x, y, width, bytes, swizzle);
-  if (!offset) {
-    return std::nullopt;
-  }
-  return gfx12_image_address_from_offset(base, *offset, image_block_log2(true, swizzle));
-}
+};
 
 /// Within-block XY equation for 64/256 KiB GFX11 display and render tiling on GB_ADDR_CONFIG=0x545.
-inline uint32_t gfx11_large_tile_offset(uint32_t x, uint32_t y, uint32_t bytes, uint32_t block_log2,
-                                        bool render) {
+struct Gfx11LargeImageTiles {
   // Low and high halves select XOR inputs from x and y respectively. Bits
   // above the block dimensions also participate in pipe/bank selection.
   static constexpr uint32_t masks[4][5][18] = {
@@ -213,70 +203,118 @@ inline uint32_t gfx11_large_tile_offset(uint32_t x, uint32_t y, uint32_t bytes, 
       },
   };
   static constexpr auto equations = []() consteval {
-    std::array<std::array<ImageAddressEquation, 5>, 4> result{};
+    std::array<std::array<ImageTile, 5>, 4> result{};
     for (uint32_t pattern = 0; pattern < 4; ++pattern) {
       for (uint32_t element = 0; element < 5; ++element) {
-        result[pattern][element] =
-            make_image_equation(masks[pattern][element], (pattern & 1) ? 18 : 16);
+        const uint32_t bits = (pattern & 1) ? 18 : 16;
+        result[pattern][element] = {make_image_equation(masks[pattern][element], bits), bits,
+                                    (bits - element + 1) / 2, (bits - element) / 2};
       }
     }
     return result;
   }();
-  const uint32_t element_log2 = std::countr_zero(bytes);
+};
+
+inline uint32_t gfx11_large_tile_offset(uint32_t x, uint32_t y, uint32_t bytes, uint32_t block_log2,
+                                        bool render) {
   const uint32_t pattern = (render ? 2 : 0) + (block_log2 == 18);
-  return equations[pattern][element_log2].offset(x, y);
+  return Gfx11LargeImageTiles::equations[pattern][std::countr_zero(bytes)].equation.offset(x, y);
 }
 
-/// GFX11 single-level 2D addressing for GB_ADDR_CONFIG=0x545.
-/// XOR equations were checked against AddrLib's Gfx11 surface address API.
-inline std::optional<uint64_t> gfx11_image_offset(uint32_t x, uint32_t y, uint32_t width,
+/// Resolve the static equation for a tiled surface.
+inline const ImageTile *image_tile(bool gfx12, uint32_t bytes, uint32_t swizzle) {
+  if (!std::has_single_bit(bytes) || bytes > 16) {
+    return nullptr;
+  }
+  const uint32_t element = std::countr_zero(bytes);
+  if (gfx12) {
+    return swizzle && swizzle <= 4 ? &DisplayImageTiles::equations[swizzle - 1][element] : nullptr;
+  }
+  // Resolve the sparse GFX11 swizzle IDs in one lookup. Unsupported
+  // combinations retain a null entry, including 128-bit Z_X.
+  static constexpr auto gfx11 = []() consteval {
+    std::array<std::array<const ImageTile *, 5>, 32> result{};
+    for (uint32_t e = 0; e < 5; ++e) {
+      result[2][e] = &DisplayImageTiles::equations[0][e];
+      result[6][e] = &DisplayImageTiles::equations[1][e];
+      result[10][e] = &DisplayImageTiles::equations[2][e];
+      result[22][e] = &DisplayImageTiles::equations[4][e];
+      result[26][e] = &Gfx11LargeImageTiles::equations[0][e];
+      result[30][e] = &Gfx11LargeImageTiles::equations[1][e];
+      result[27][e] = &Gfx11LargeImageTiles::equations[2][e];
+      result[31][e] = &Gfx11LargeImageTiles::equations[3][e];
+      if (e < 4) {
+        result[24][e] = result[27][e];
+        result[28][e] = result[31][e];
+      }
+    }
+    return result;
+  }();
+  return swizzle < gfx11.size() ? gfx11[swizzle][element] : nullptr;
+}
+
+/// Single-sample 2D addressing for GFX12 and GFX11 GB_ADDR_CONFIG=0x545.
+class ImageAddress2d {
+public:
+  ImageAddress2d(bool gfx12, uint32_t bytes, uint32_t swizzle)
+      : tile_(swizzle ? image_tile(gfx12, bytes, swizzle) : nullptr),
+        linear_bytes_(!swizzle && std::has_single_bit(bytes) && bytes <= 16 ? bytes : 0),
+        row_mask_(gfx12 ? 127 : 255) {}
+  bool valid() const { return tile_ || linear_bytes_; }
+
+  std::optional<uint64_t> address(uint64_t base, uint32_t x, uint32_t y, uint32_t width) const {
+    if (x >= width) {
+      return std::nullopt;
+    }
+    if (tile_) {
+      return tile_->address(base, x, y, width);
+    }
+    if (!linear_bytes_) {
+      return std::nullopt;
+    }
+    const uint64_t pitch = (uint64_t{width} * linear_bytes_ + row_mask_) & ~uint64_t{row_mask_};
+    return base + y * pitch + uint64_t{x} * linear_bytes_;
+  }
+
+  /// Resolve a rectangle together so the four addresses share the row and
+  /// column terms of the tiling equation. Either axis can straddle a block.
+  std::optional<std::array<uint64_t, 4>> tiled_rectangle(uint64_t base, std::array<uint32_t, 2> x,
+                                                         std::array<uint32_t, 2> y,
+                                                         uint32_t width) const {
+    if (!tile_ || x[0] >= width || x[1] >= width) {
+      return std::nullopt;
+    }
+    return std::array{
+        tile_->address(base, x[0], y[0], width), tile_->address(base, x[1], y[0], width),
+        tile_->address(base, x[0], y[1], width), tile_->address(base, x[1], y[1], width)};
+  }
+
+private:
+  const ImageTile *tile_;
+  uint32_t linear_bytes_;
+  uint32_t row_mask_;
+};
+
+inline std::optional<uint64_t> gfx12_image_address(uint64_t base, uint32_t x, uint32_t y,
+                                                   uint32_t width, uint32_t bytes,
+                                                   uint32_t swizzle) {
+  return ImageAddress2d(true, bytes, swizzle).address(base, x, y, width);
+}
+
+inline std::optional<uint64_t> gfx12_image_offset(uint32_t x, uint32_t y, uint32_t width,
                                                   uint32_t bytes, uint32_t swizzle) {
-  if (!width || x >= width ||
-      (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8 && bytes != 16)) {
-    return std::nullopt;
-  }
-  if (swizzle == 0) {
-    return uint64_t{y} * ((uint64_t{width} * bytes + 255u) & ~uint64_t{255}) + uint64_t{x} * bytes;
-  }
-  if (swizzle == 2 || swizzle == 6 || swizzle == 10) {
-    return gfx12_image_offset(x, y, width, bytes, swizzle ? (swizzle + 2) / 4 : 0);
-  }
-  if (swizzle == 22) {
-    const uint32_t element_log2 = std::countr_zero(bytes);
-    const uint32_t x_bits = (13 - element_log2) / 2, y_bits = (12 - element_log2) / 2;
-    const uint32_t pipe_xor = (((x >> (x_bits + 1)) & 1u) << 8) |
-                              (((y >> (y_bits + 1)) & 1u) << 9) | (((x >> x_bits) & 1u) << 10) |
-                              (((y >> y_bits) & 1u) << 11);
-    return *gfx12_image_offset(x, y, width, bytes, 2) ^ pipe_xor;
-  }
-  const bool display = swizzle == 26 || swizzle == 30;
-  const bool render = swizzle == 24 || swizzle == 27 || swizzle == 28 || swizzle == 31;
-  if ((!display && !render) || ((swizzle == 24 || swizzle == 28) && bytes == 16)) {
-    return std::nullopt;
-  }
-  const uint32_t block_log2 = image_block_log2(false, swizzle);
-  const uint32_t element_log2 = std::countr_zero(bytes);
-  const uint32_t offset = gfx11_large_tile_offset(x, y, bytes, block_log2, render);
-  const uint32_t x_bits = (block_log2 - element_log2 + 1) / 2;
-  const uint32_t y_bits = (block_log2 - element_log2) / 2;
-  const uint32_t pitch_blocks = (width + (1u << x_bits) - 1) >> x_bits;
-  const uint64_t block = uint64_t{y >> y_bits} * pitch_blocks + (x >> x_bits);
-  return (block << block_log2) + offset;
+  return gfx12_image_address(0, x, y, width, bytes, swizzle);
 }
 
 inline std::optional<uint64_t> gfx11_image_address(uint64_t base, uint32_t x, uint32_t y,
                                                    uint32_t width, uint32_t bytes,
                                                    uint32_t swizzle) {
-  const auto offset = gfx11_image_offset(x, y, width, bytes, swizzle);
-  if (!offset) {
-    return std::nullopt;
-  }
-  if (!swizzle) {
-    return base + *offset;
-  }
-  const uint32_t block_log2 = image_block_log2(false, swizzle);
-  const uint64_t block_mask = (uint64_t{1} << block_log2) - 1;
-  return (base & ~block_mask) + (*offset ^ (base & block_mask));
+  return ImageAddress2d(false, bytes, swizzle).address(base, x, y, width);
+}
+
+inline std::optional<uint64_t> gfx11_image_offset(uint32_t x, uint32_t y, uint32_t width,
+                                                  uint32_t bytes, uint32_t swizzle) {
+  return gfx11_image_address(0, x, y, width, bytes, swizzle);
 }
 
 /// Layer contribution to the GFX11 2D pipe/bank XOR for GB_ADDR_CONFIG=0x545.
@@ -309,6 +347,9 @@ inline uint32_t gfx11_image_slice_xor(uint32_t layer, uint32_t bytes, uint32_t s
 /// Apply the layer stride and XOR to a validated 2D mip base.
 inline uint64_t image_layer_base(bool gfx12, uint64_t base, uint64_t slice_size, uint32_t layer,
                                  uint32_t bytes, uint32_t swizzle) {
+  if (!layer) {
+    return base;
+  }
   return (base + uint64_t{layer} * slice_size) ^
          (gfx12 ? 0 : gfx11_image_slice_xor(layer, bytes, swizzle));
 }
@@ -327,9 +368,7 @@ inline std::optional<ImageMipLayout> image_mip_layout(bool gfx12, uint32_t swizz
                                                       uint32_t width, uint32_t height,
                                                       uint32_t levels, uint32_t level) {
   if (!width || !height || width > 65536 || height > 65536 || !levels || level >= levels ||
-      levels > 17 ||
-      !(gfx12 ? gfx12_image_offset(0, 0, width, bytes, swizzle)
-              : gfx11_image_offset(0, 0, width, bytes, swizzle))) {
+      levels > 17 || !ImageAddress2d(gfx12, bytes, swizzle).valid()) {
     return std::nullopt;
   }
   const uint32_t element_log2 = std::countr_zero(bytes);
@@ -343,7 +382,7 @@ inline std::optional<ImageMipLayout> image_mip_layout(bool gfx12, uint32_t swizz
   // beyond the block dimensions' full mip chain. Those levels still occupy
   // one block. Storage extents round up; accessible extents round down.
   const auto allocation_extent = [](uint32_t value, uint32_t mip) {
-    return (value + (1u << mip) - 1) >> mip;
+    return 1 + ((value - 1) >> mip);
   };
   ImageMipLayout out{.width = std::max(1u, width >> level),
                      .height = std::max(1u, height >> level),
@@ -362,22 +401,26 @@ inline std::optional<ImageMipLayout> image_mip_layout(bool gfx12, uint32_t swizz
     tail_height /= micro_width / 8;
   }
   const uint32_t max_tail_levels = block_log2 > 8 ? block_log2 - 4 : 0;
-  uint32_t first_tail = levels;
+  // Smaller mips precede larger ones. Each allocation contributes to the
+  // slice stride and, if it precedes the selected mip, to its offset.
+  // All packed levels share the final allocation of one block.
+  out.first_tail = levels;
   for (uint32_t mip = 0; mip < levels; ++mip) {
-    if (allocation_extent(width, mip) <= tail_width &&
-        allocation_extent(height, mip) <= tail_height && levels - mip <= max_tail_levels) {
-      first_tail = mip;
+    const uint32_t w = allocation_extent(width, mip), h = allocation_extent(height, mip);
+    const bool tail = w <= tail_width && h <= tail_height && levels - mip <= max_tail_levels;
+    const uint64_t size = tail ? uint64_t{1} << block_log2
+                               : uint64_t{align(w, block_width)} * align(h, block_height) * bytes;
+    out.slice_size += size;
+    if (mip > level) {
+      out.offset += size;
+    }
+    if (tail) {
+      out.first_tail = mip;
       break;
     }
   }
-  out.first_tail = first_tail;
-  out.slice_size = first_tail < levels ? uint64_t{1} << block_log2 : 0;
-  for (uint32_t mip = 0; mip < first_tail; ++mip) {
-    out.slice_size += uint64_t{align(allocation_extent(width, mip), block_width)} *
-                      align(allocation_extent(height, mip), block_height) * bytes;
-  }
-  if (level >= first_tail) {
-    const uint32_t slot = max_tail_levels - 1 - (level - first_tail);
+  if (level >= out.first_tail) {
+    const uint32_t slot = max_tail_levels - 1 - (level - out.first_tail);
     const uint32_t tail = slot > 6 ? 16u << slot : slot << 8;
     // Tail slots describe a grid of 256-byte microtiles, before pipe/bank XOR.
     for (uint32_t bit = 0; bit < 6; ++bit) {
@@ -387,15 +430,6 @@ inline std::optional<ImageMipLayout> image_mip_layout(bool gfx12, uint32_t swizz
     out.tail_x *= micro_width;
     out.tail_y *= micro_height;
     out.pitch = block_width;
-  } else {
-    // Small mips precede large mips; a packed tail occupies one whole block.
-    if (first_tail < levels) {
-      out.offset = uint64_t{1} << block_log2;
-    }
-    for (uint32_t mip = level + 1; mip < first_tail; ++mip) {
-      out.offset += uint64_t{align(allocation_extent(width, mip), block_width)} *
-                    align(allocation_extent(height, mip), block_height) * bytes;
-    }
   }
   // GFX12 linear storage still allocates 256-byte rows, but addresses pixels
   // with a 128-byte row pitch.

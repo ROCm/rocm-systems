@@ -36,7 +36,11 @@ namespace rocjitsu::amdgpu {
 class DecodedInstructionCache {
 public:
   // Bounded host-speed choice; direct indexing requires a power of two.
-  static constexpr size_t kNumEntries = 256;
+  static constexpr size_t kNumEntries = 4096;
+  // Each low PC index can also retain the most recently returned dynamic
+  // state. Keep this budget independent of the number of static decodes.
+  static constexpr size_t kNumRetainedStates = 256;
+  static_assert(kNumEntries % kNumRetainedStates == 0);
   static_assert(kNumEntries != 0 && (kNumEntries & (kNumEntries - 1)) == 0);
   // The CU fetches four words plus a fifth for GFX10 MIMG with NSA=3.
   // The fifth word in the key is zero for ordinary four-word fetches.
@@ -82,11 +86,23 @@ public:
     auto &instruction = decoded.value();
     if (instruction->amdgpu_memory_addressing() != MemoryAddressing::Tensor &&
         !instruction->data() && !borrows_fetch_buffer(*instruction, words)) {
+      const auto slot = pc_index(pc);
+      if (instruction->has_retired_data() && entries_) {
+        auto &owner = entries_->state_slots[slot % kNumRetainedStates];
+        if (owner != slot) {
+          // An empty slot can belong to a recursive issue. Its return claims
+          // the index again, so only cache-owned instructions lose storage.
+          if (auto &previous = entries_->slots[owner].instruction) {
+            previous->set_data(nullptr);
+          }
+          owner = static_cast<uint16_t>(slot);
+        }
+      }
       if (primary_hit_ == reinterpret_cast<uintptr_t>(instruction.get())) {
         // decode() validated this key and took the sole instruction owner.
         // A nested decode, installation or clear replaces the hint, so no
         // intervening operation could have reused the empty slot.
-        auto &entry = entries_->slots[pc_index(pc)];
+        auto &entry = entries_->slots[slot];
         assert(!entry.instruction && entry.vmid == vmid &&
                std::equal(words.begin(), words.end(), entry.words.begin()));
         entry.instruction.swap(instruction);
@@ -110,11 +126,18 @@ private:
     std::unique_ptr<Instruction> instruction;
   };
 
-  static_assert(kNumEntries <= 256, "Content hints store eight-bit slot indices");
+  static_assert(kNumEntries <= 65536, "Content hints store sixteen-bit slot indices");
 
   struct Table {
     std::array<Entry, kNumEntries> slots;
-    std::array<uint8_t, kNumEntries> content_slots{};
+    std::array<uint16_t, kNumEntries> content_slots{};
+    std::array<uint16_t, kNumRetainedStates> state_slots{};
+
+    Table() {
+      for (size_t slot = 0; slot < state_slots.size(); ++slot) {
+        state_slots[slot] = static_cast<uint16_t>(slot);
+      }
+    }
   };
 
   static size_t pc_index(uint64_t pc) { return (pc / sizeof(uint32_t)) & (kNumEntries - 1); }
@@ -163,7 +186,7 @@ private:
     entry.vmid = vmid;
     std::copy(words.begin(), words.end(), entry.words.begin());
     entry.instruction = std::move(instruction);
-    entries_->content_slots[content_index(words)] = static_cast<uint8_t>(slot);
+    entries_->content_slots[content_index(words)] = static_cast<uint16_t>(slot);
   }
 
   RJ_NOINLINE static void evict(Entry &entry) {

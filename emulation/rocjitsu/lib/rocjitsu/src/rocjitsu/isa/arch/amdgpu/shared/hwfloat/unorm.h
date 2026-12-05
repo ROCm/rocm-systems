@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 
@@ -18,25 +19,19 @@ constexpr bool supports_unorm_width(uint32_t width) {
 constexpr uint32_t unorm_from_f32(uint32_t bits, uint32_t width) {
   assert(supports_unorm_width(width));
   const uint32_t maximum = (uint32_t{1} << width) - 1;
-  const uint32_t magnitude = bits & 0x7fffffff;
-  if ((bits >> 31) || magnitude > 0x7f800000) {
-    return 0;
-  }
-  if (magnitude >= 0x3f800000) {
-    return maximum;
-  }
-  const uint32_t exponent = magnitude >> 23;
-  // Below 2^(-width-1), the result rounds to zero, including all subnormals.
-  if (exponent + width < 126) {
-    return 0;
-  }
-  // x = significand * 2^(exponent-150). The product uses at most 40 bits.
-  const uint64_t product = uint64_t{(magnitude & 0x7fffff) | 0x800000} * maximum;
-  const uint32_t shift = 150 - exponent; // 24..(24+width), hence at most 40.
-  const uint32_t quotient = static_cast<uint32_t>(product >> shift);
-  const uint64_t remainder = product & ((uint64_t{1} << shift) - 1);
-  const uint64_t halfway = uint64_t{1} << (shift - 1);
-  return quotient + (remainder > halfway || (remainder == halfway && (quotient & 1)));
+  // Unsigned order puts negative inputs and NaNs above positive infinity.
+  // 2^(-width-1) and the predecessor of 1 quantize to zero and maximum.
+  const uint32_t clamped =
+      std::clamp(bits > 0x7f800000u ? 0u : bits, (126 - width) << 23, 0x3f7fffffu);
+  const uint32_t significand = (clamped & 0x7fffff) | 0x800000;
+  const uint32_t shift = 150 - (clamped >> 23); // 24..(24+width).
+  // Since maximum is odd, a halfway product requires shift-1 trailing
+  // zeros in the 24-bit significand. The only such input is 0.5, whose
+  // even result is 2^(width-1). Thus every tie rounds upward.
+  // Drop width low bits of the product first so all operations fit 32 bits.
+  // floor(s * (2^width - 1) / 2^width) = s - ceil(s / 2^width).
+  const uint32_t high = significand - ((significand + maximum) >> width);
+  return ((high >> (shift - width - 1)) + 1) >> 1;
 }
 
 } // namespace rocjitsu::amdgpu::hwfloat

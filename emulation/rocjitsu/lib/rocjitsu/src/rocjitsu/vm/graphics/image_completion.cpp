@@ -23,18 +23,32 @@ uint32_t encode_filtered_unorm(uint64_t rounded_unorm, uint32_t unorm_width) {
   for (uint32_t offset = 0; offset < 34; offset += unorm_width) {
     normalized += numerator >> offset;
   }
-  const uint32_t bits = std::bit_width(normalized);
-  const uint32_t shift = bits > 24 ? bits - 24 : 0;
-  if (shift) {
-    normalized = (normalized + (uint64_t{1} << (shift - 1))) >> shift;
-  }
-  if (!normalized) {
+
+  // Extract the leading 24 bits and one rounding bit. Zero-padding on the
+  // right handles exact significands. Adding the rounded significand (including
+  // its leading one) to a biased exponent one below the target handles carries.
+  // Preserve unsigned wrap from rounding an out-of-range 64-bit input.
+  if (!normalized || normalized > UINT64_MAX - (uint64_t{1} << 39)) {
     return 0;
   }
-  const uint32_t leading = std::bit_width(normalized) - 1;
-  const uint32_t significand = static_cast<uint32_t>((normalized << (63 - leading)) >> 40);
-  const uint32_t exponent = leading + shift + (127 - 34);
-  return (exponent << 23) | (significand & 0x7fffffu);
+  const uint32_t left = std::countl_zero(normalized);
+  const auto leading = static_cast<uint32_t>((normalized << left) >> 39);
+  return ((127 + 63 - 34 - 1 - left) << 23) + ((leading + 1) >> 1);
+}
+
+// Recovering UNORM8 or UNORM10 texel units after FP32 normalization is
+// exact. Even a full ULP below one times 1023 is less than half a unit.
+// Normalizing can set INEXACT. Preserve that flag before any VGPR allocation.
+bool can_skip_unorm_conversion() {
+#if defined(__clang__) && defined(__x86_64__)
+  uint16_t control;
+  uint32_t mxcsr;
+  asm volatile("fnstcw %0\n\tstmxcsr %1" : "=m"(control), "=m"(mxcsr) : : "memory");
+  // Require masked traps and an already sticky SSE INEXACT flag.
+  return (control & 0x3f) == 0x3f && (mxcsr & 0x1fa0) == 0x1fa0;
+#else
+  return false;
+#endif
 }
 
 // Inspect bits without converting a nonintegral value or touching host FP
@@ -42,39 +56,34 @@ uint32_t encode_filtered_unorm(uint64_t rounded_unorm, uint32_t unorm_width) {
 // externally supplied or observer-modified fractions retain the general path.
 bool sample_fraction_q8(float value, uint32_t &result) {
   const uint32_t bits = std::bit_cast<uint32_t>(value);
-  if (!(bits & 0x7fffffffu)) {
+  // A nonzero Q8 fraction has exponent in [-8, 0]. Move its
+  // significand to Q31. An exact Q8 value has all 23 low bits clear.
+  if (bits < (119u << 23) || bits > (127u << 23)) {
     result = 0;
-    return true;
+    return !(bits & 0x7fffffffu);
   }
-  const uint32_t exponent = (bits >> 23) & 255;
-  if ((bits >> 31) || exponent < 119 || exponent > 127) {
-    return false;
-  }
-  const uint32_t shift = 142 - exponent;
   const uint32_t significand = (bits & 0x7fffffu) | 0x800000u;
-  if (significand & ((1u << shift) - 1)) {
-    return false;
-  }
-  result = significand >> shift;
-  return result <= 256;
+  const uint32_t q31 = significand << ((bits >> 23) - 119);
+  result = q31 >> 23;
+  return !(q31 & 0x7fffffu);
 }
 
-uint32_t round_even_shift(uint32_t value, uint32_t shift) {
-  const uint32_t integer = value >> shift;
-  const uint32_t remainder = value & ((uint32_t{1} << shift) - 1);
-  const uint32_t half = uint32_t{1} << (shift - 1);
-  return integer + (remainder > half || (remainder == half && (integer & 1)));
+uint32_t round_even_shift(uint64_t value, uint32_t shift) {
+  // The largest mip product fits in 34 bits. Add half a unit, biased
+  // down for even integers so only odd integers round up on a tie.
+  const uint32_t half = 1u << (shift - 1);
+  return static_cast<uint32_t>((value + (half - 1) + ((value >> shift) & 1)) >> shift);
 }
 
-bool filter_unorm8_single(const GraphicsSampleAccess &access, uint32_t lane, uint32_t components,
-                          std::span<const std::array<uint32_t, 4>> texels,
-                          std::array<uint32_t, 4> &values) {
+bool filter_unorm_single(const GraphicsSampleAccess &access, uint32_t lane, uint32_t components,
+                         uint32_t width, std::span<const std::array<uint32_t, 4>> texels,
+                         std::array<uint32_t, 4> &values) {
   if (access.filter_counts[lane] != 1 || access.texels_per_tap != 1 ||
       (access.taps_per_filter != 4 && access.taps_per_filter != 8)) {
     return false;
   }
   const uint32_t levels = access.taps_per_filter / 4;
-  std::array<std::array<uint32_t, 4>, 2> weights;
+  std::array<std::array<uint32_t, 4>, 2> filtered;
   uint32_t mip = 0;
   if (levels == 2 && !sample_fraction_q8(access.mip_fractions[lane], mip)) {
     return false;
@@ -86,25 +95,34 @@ bool filter_unorm8_single(const GraphicsSampleAccess &access, uint32_t lane, uin
         !sample_fraction_q8(access.filters[0].fractions[lane][level][1], y)) {
       return false;
     }
-    weights[level] = {(256 - x) * (256 - y), x * (256 - y), (256 - x) * y, x * y};
+    // Keep both levels' validation, even at an endpoint. An unquantized
+    // or nonfinite fraction still requires the general filter.
+    if (mip == (level ? 0u : 256u))
+      continue;
+    const auto taps = texels.subspan(4 * level, 4);
+    // All four channels are initialized, even when fewer are requested.
+    // Adjacent channels share each weight and can accumulate together.
+    const std::array weights{(256 - x) * (256 - y), x * (256 - y), (256 - x) * y, x * y};
+    for (uint32_t c = 0; c < 4; ++c) {
+      filtered[level][c] = taps[0][c] * weights[0] + taps[1][c] * weights[1] +
+                           taps[2][c] * weights[2] + taps[3][c] * weights[3];
+    }
   }
   for (uint32_t c = 0; c < components; ++c) {
-    std::array<uint32_t, 2> filtered{};
-    for (uint32_t level = 0; level < levels; ++level) {
-      for (uint32_t tap = 0; tap < 4; ++tap) {
-        filtered[level] += texels[4 * level + tap][c] * weights[level][tap];
-      }
-    }
-    // UNORM8 texels are at most 255; Q16 weights sum to 65536. Each
-    // level is at most 255 * 2^16, and either mip product is below 2^32.
+    // Q16 weights sum to 65536. UNORM10 levels fit in 26 bits, but the
+    // product with a Q8 mip weight needs up to 34 bits before rounding.
     // Round each mip contribution separately to Q19, exactly as the double
     // path does. A single level retains Q16 until the final Q13 rounding.
-    const uint32_t rounded = levels == 2
-                                 ? round_even_shift(round_even_shift(filtered[0] * (256 - mip), 5) +
-                                                        round_even_shift(filtered[1] * mip, 5),
-                                                    6)
-                                 : round_even_shift(filtered[0], 3);
-    values[c] = encode_filtered_unorm(rounded, 8);
+    // At a mip endpoint the Q19 conversion only multiplies the contributing
+    // Q16 sum by eight, so round that sum directly to Q13.
+    const uint32_t rounded =
+        mip > 0 && mip < 256
+            ? round_even_shift(round_even_shift(uint64_t{filtered[0][c]} * (256 - mip), 5) +
+                                   round_even_shift(uint64_t{filtered[1][c]} * mip, 5),
+                               6)
+            : round_even_shift(filtered[mip >> 8][c], 3);
+    values[c] =
+        width == 10 ? encode_filtered_unorm(rounded, 10) : encode_filtered_unorm(rounded, 8);
   }
   return true;
 }
@@ -229,33 +247,54 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
     return;
   }
   const auto &format = d.decoded_buffer_format;
-  // Fixed UNORM8 filtering consumes integer texel units. Decode those units
-  // directly instead of normalizing to FP32 and rounding back for each tap.
-  const bool unorm8_texels =
-      d.graphics_sample && d.graphics_sample->tap_count >= 4 && !d.image_srgb &&
-      !d.graphics_sample->comparison && !d.graphics_sample->gather &&
-      format.number == Number::Unorm && format.widths[0] == 8 &&
+  // Integer units survive the FP32 normalization and rounding used by the
+  // fixed UNORM filter. Keep floating-point evaluation for register observers,
+  // debug mode and LDS, whose storage may grow at any lane.
+  const bool unorm_filter = d.graphics_sample && d.graphics_sample->tap_count >= 4 &&
+                            !d.image_srgb && !d.graphics_sample->comparison &&
+                            !d.graphics_sample->gather && format.number == Number::Unorm &&
+                            !d.lds_dst && !cu.observes_register_access() && !cu.debug_active();
+  const bool unorm8 =
+      unorm_filter && format.widths[0] == 8 &&
       std::ranges::all_of(format.widths, [](uint32_t width) { return width == 0 || width == 8; });
-  // The first active lane touches every destination register with the original
-  // arithmetic state, including any lazy-storage allocation. Later VGPR lanes
-  // reuse those chunks. LDS can still grow at later lanes, so retain its filter.
-  const bool integer_filter =
-      unorm8_texels && !d.lds_dst && !cu.observes_register_access() && !cu.debug_active();
+  const bool rgb10a2 = unorm_filter && format.widths == kUnorm32Widths<10>;
   bool destinations_materialized = false;
   std::array<uint32_t, 4> channel_offsets{};
   for (uint32_t c = 1; c < channel_offsets.size(); ++c) {
     channel_offsets[c] = channel_offsets[c - 1] + format.widths[c - 1] / 8;
   }
+  // A prefix of RGBA channels can be expanded directly from four response
+  // bytes. Feedback and compressed taps require the general decoder.
+  uint64_t direct_lanes = 0;
+  std::array<uint32_t, 4> border_units{};
+  if ((rgb10a2 || (unorm8 && format.widths == kUnorm32Widths<8>)) && !d.image_bc_format &&
+      !d.image_status && d.elem_size == 4) {
+    direct_lanes = d.lane_mask;
+    for (uint32_t c = 0; c < d.buffer_components; ++c) {
+      if (((d.buffer_selectors >> (3 * c)) & 7) != 4 + c) {
+        direct_lanes = 0;
+        break;
+      }
+      if (image_border_component_is_one(d.graphics_sample->border_color, 4 + c))
+        border_units[c] = rgb10a2 ? 1023 : 255;
+    }
+  }
+  auto write_lane = format_load_writer(wf, cu, d);
   for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
     if (!(d.exec_mask & (1ULL << lane))) {
       continue;
     }
     if (d.image_status && d.image_status->zero_sample_result(lane)) {
-      write_format_load_lane(wf, cu, d, lane, {});
+      write_lane(lane, {});
       destinations_materialized = true;
       continue;
     }
-    const bool integer_texels = integer_filter && destinations_materialized;
+    // The first lane can allocate VGPR storage. Preserve its FP state, and
+    // retain the existing UNORM8 integer path for later lanes. For RGB10A2
+    // only bypass normalization when it cannot change the host flags.
+    const bool direct = direct_lanes & (uint64_t{1} << lane);
+    const bool integer_texels = (unorm8 && destinations_materialized) ||
+                                ((unorm8 || direct) && can_skip_unorm_conversion());
     const auto texel = [&](uint32_t tap) {
       const bool valid = d.lane_mask & (uint64_t{1} << lane);
       const bool border =
@@ -350,7 +389,8 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
       }
       return values;
     };
-    auto values = texel(0);
+    const bool packed = integer_texels && direct;
+    auto values = packed ? std::array<uint32_t, 4>{} : texel(0);
     if (d.graphics_sample && d.graphics_sample->gather) {
       // Ordinary gather starts at lower left and proceeds counterclockwise.
       // Horizontal gather returns left to right.
@@ -376,15 +416,35 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
     } else if (d.graphics_sample && d.graphics_sample->tap_count >= 4) {
       const uint32_t filter_count = d.graphics_sample->filter_counts[lane];
       const uint32_t tap_count = filter_count * d.graphics_sample->taps_per_filter;
-      // Initialize only the texels consumed by this lane's filters, reusing
-      // the first texel already decoded above.
+      // Only filtered samples qualify for the packed decoder. Keep its
+      // loads separate so the compiler can inline the short per-tap loop.
       std::array<std::array<uint32_t, 4>, GraphicsSampleAccess::kMaxTaps> texels;
-      texels[0] = values;
-      for (uint32_t tap = 1; tap < tap_count; ++tap) {
-        texels[tap] = texel(tap);
+      if (packed) {
+        for (uint32_t tap = 0; tap < tap_count; ++tap) {
+          if (!(d.graphics_sample->taps[tap].lane_mask & (uint64_t{1} << lane))) {
+            texels[tap] = border_units;
+            continue;
+          }
+          const auto rgba = std::span(d.response_data).subspan((tap * d.wf_size + lane) * 4, 4);
+          if (rgb10a2) {
+            // Two-bit alpha expands to 10-bit units exactly because 1023 is
+            // a multiple of three.
+            const uint32_t bits = read_buffer_format_bits(rgba, 0, 32);
+            texels[tap] = {bits & 1023u, (bits >> 10) & 1023u, (bits >> 20) & 1023u,
+                           (bits >> 30) * 341u};
+          } else {
+            texels[tap] = {rgba[0], rgba[1], rgba[2], rgba[3]};
+          }
+        }
+      } else {
+        texels[0] = values;
+        for (uint32_t tap = 1; tap < tap_count; ++tap) {
+          texels[tap] = texel(tap);
+        }
       }
-      if (!(integer_texels && filter_unorm8_single(*d.graphics_sample, lane, d.buffer_components,
-                                                   std::span(texels).first(tap_count), values))) {
+      if (!(integer_texels &&
+            filter_unorm_single(*d.graphics_sample, lane, d.buffer_components, format.widths[0],
+                                std::span(texels).first(tap_count), values))) {
         std::array<std::array<std::array<double, 4>, 2>, GraphicsSampleAccess::kMaxFilters> weights;
         const uint32_t levels =
             d.graphics_sample->taps_per_filter == 8 * d.graphics_sample->texels_per_tap ? 2 : 1;
@@ -550,7 +610,7 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
         }
       }
     }
-    write_format_load_lane(wf, cu, d, lane, values);
+    write_lane(lane, values);
     destinations_materialized = true;
   }
 }

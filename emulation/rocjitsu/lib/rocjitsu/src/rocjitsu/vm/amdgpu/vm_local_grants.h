@@ -32,12 +32,24 @@ public:
     if (epoch == UINT64_MAX) {
       return nullptr;
     }
-    static thread_local Cache cache{};
+    auto &cache = thread_cache();
     // Adjacent cache levels usually check subspans of the same allocation.
     if (cache.last.covers(identity_, epoch, address, size)) {
       return &cache.last.grant;
     }
     return find_other(cache, epoch, address, size);
+  }
+
+  /// Probe cached grants only. A miss never invokes the frontend.
+  bool cached_covers(uint64_t address, size_t size) const {
+    if (!publication_ || !size)
+      return false;
+    const uint64_t epoch = publication_->load(std::memory_order_acquire);
+    if (epoch == UINT64_MAX)
+      return false;
+    auto &cache = thread_cache();
+    return cache.last.covers(identity_, epoch, address, size) ||
+           cache.recall(identity_, epoch, address, size);
   }
 
 private:
@@ -55,15 +67,27 @@ private:
     Entry last;
     std::array<Entry, 8> entries;
     unsigned next = 0;
+
+    bool recall(uint64_t identity, uint64_t epoch, uint64_t address, size_t size) {
+      for (const auto &entry : entries) {
+        if (entry.covers(identity, epoch, address, size)) {
+          last = entry;
+          return true;
+        }
+      }
+      return false;
+    }
   };
+
+  static Cache &thread_cache() {
+    static thread_local Cache cache{};
+    return cache;
+  }
 
   RJ_NOINLINE const VmLocalGrant *find_other(Cache &cache, uint64_t epoch, uint64_t address,
                                              size_t size) const {
-    for (const auto &entry : cache.entries) {
-      if (entry.covers(identity_, epoch, address, size)) {
-        cache.last = entry;
-        return &cache.last.grant;
-      }
+    if (cache.recall(identity_, epoch, address, size)) {
+      return &cache.last.grant;
     }
     if (!lookup_) {
       return nullptr;

@@ -39,6 +39,8 @@ void Wavefront::export_graphics(uint32_t target, uint32_t mask,
     }
   RegisterAccess regs(*this);
   graphics_stage_->export_mask(*this, exec());
+  if (graphics_stage_->try_export_lanes(*this, target, mask, sources))
+    return;
   for (uint32_t lane = 0; lane < wf_size(); ++lane) {
     if (!(exec() & (uint64_t{1} << lane)))
       continue;

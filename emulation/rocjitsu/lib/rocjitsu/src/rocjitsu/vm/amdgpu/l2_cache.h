@@ -522,6 +522,12 @@ private:
   // A borrowed snapshot must be routed by this cache's VM and own the local grant.
   VmAccessOutcome fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                              const VmLocalGrantView *local, const GpuVmAccess *borrowed = nullptr);
+  // Snapshot a fully resident line for unobserved L1 bypass requests.
+  // The resolver must be routed by this cache's VM.
+  bool try_read_local_resident(uint64_t line, uint8_t *dst, uint32_t vmid,
+                               RequestMtypeResolver &mtypes);
+  VmAccessOutcome read_impl(uint64_t addr, uint8_t *dst, uint32_t size, Mtype mtype, uint32_t vmid,
+                            const VmLocalGrantView *local, const GpuVmAccess *borrowed);
   VmAccessOutcome write_from_l1(const VmLocalGrantView &counted, uint64_t addr, const uint8_t *src,
                                 uint32_t size, Mtype mtype, uint32_t vmid);
   VmAccessOutcome write_impl(uint64_t addr, const uint8_t *src, uint32_t size, Mtype mtype,
@@ -757,7 +763,35 @@ private:
                                       uint32_t vmid = 0);
   static VmAccessOutcome access_outcome(simdojo::MessageStatus status);
 
-  CacheStore cache_;
+  // Keep the ownership summary with all three ways to allocate a tag.
+  // Shared holders only widen it. Full invalidation under the exclusive
+  // maintenance lock starts a new generation with no resident VMIDs.
+  class ResidentStore : public CacheStore {
+  public:
+    Allocation allocate_with_data(uint64_t addr, uint32_t vmid,
+                                  simdojo::CacheTag *evicted = nullptr,
+                                  uint8_t *evicted_data = nullptr) {
+      note_allocation(vmid);
+      return CacheStore::allocate_with_data(addr, vmid, evicted, evicted_data);
+    }
+    Allocation allocate_clean_victim_with_data(uint64_t addr, uint32_t vmid,
+                                               uint64_t identity = 0) {
+      note_allocation(vmid);
+      return CacheStore::allocate_clean_victim_with_data(addr, vmid, nullptr, nullptr, identity);
+    }
+    simdojo::CacheTag *allocate(uint64_t addr, uint32_t vmid) {
+      return allocate_with_data(addr, vmid).tag;
+    }
+    void invalidate_all(std::optional<uint32_t> vmid = std::nullopt);
+
+  private:
+    static constexpr uint64_t kNoVmid = UINT64_MAX;
+    static constexpr uint64_t kMixedVmids = UINT64_MAX - 1;
+    void note_allocation(uint32_t vmid);
+    std::atomic<uint64_t> resident_vmid_{kNoVmid};
+  };
+
+  ResidentStore cache_;
   mutable MaintenanceMutex maintenance_mutex_;
   std::mutex epoch_reconcile_mutex_;
   std::unique_ptr<SetReaders> set_readers_;

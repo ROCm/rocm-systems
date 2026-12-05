@@ -1118,6 +1118,42 @@ TEST(DecodedInstructionCacheTest, EveryFetchedWordParticipatesInReuse) {
   }
 }
 
+TEST(DecodedInstructionCacheTest, RetirementBudgetPreservesStaticDecodesInDifferentBanks) {
+  using Cache = amdgpu::DecodedInstructionCache;
+  CountingDecoder decoder;
+  Cache cache;
+  auto issue = [&](uint32_t bank, bool warm) {
+    const uint64_t pc = kCodeBase + bank * sizeof(uint32_t) * Cache::kNumRetainedStates;
+    const std::array<uint32_t, Cache::kNumWords> words{0xBE8000FFu, bank}; // s_mov_b32 s0, literal
+    auto decoded = cache.decode(decoder, pc, 7, words, {});
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value()->src_operand(0)->const_value(), bank);
+    EXPECT_EQ(decoded.value()->data(), nullptr);
+    auto state = decoded.value()->acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    EXPECT_EQ(state->response_data.capacity() >= 128, warm);
+    state->response_data.resize(128);
+    decoded.value()->set_data(std::move(state));
+    decoded.value()->retire_data();
+    cache.return_completed(pc, 7, words, decoded);
+  };
+  issue(0, false);
+  {
+    // A stateless issue at a conflicting index should leave the old payload warm.
+    const uint64_t pc = kCodeBase + sizeof(uint32_t) * Cache::kNumRetainedStates;
+    const std::array<uint32_t, Cache::kNumWords> words{0xBE8000FFu, 1};
+    auto decoded = cache.decode(decoder, pc, 7, words, {});
+    ASSERT_TRUE(decoded.succeeded());
+    cache.return_completed(pc, 7, words, decoded);
+  }
+  issue(0, true);
+  issue(1, false);
+  issue(1, true);
+  issue(0, false);
+  issue(0, true);
+  issue(1, false);
+  EXPECT_EQ(decoder.calls, 2u);
+}
+
 TEST(DecodedInstructionCacheTest, DistinctLiteralsRemainCorrectAfterEviction) {
   CountingDecoder decoder;
   amdgpu::DecodedInstructionCache cache;

@@ -8,12 +8,19 @@
 /// @brief Serializes host mapping changes against accesses that hold a pointer.
 
 #include "util/observable_shared_mutex.h"
+#include "util/writer_preferred_shared_mutex.h"
 #include <new>
 
 namespace rocjitsu {
 
 class HostMappingLock {
+  // Mapping operations are nonrecursive. A single gate lets an exclusive
+  // RAM lease test for active copies without writing to every reader shard.
+  using Gate = util::BasicObservableSharedMutex<util::WriterPreferredSharedMutex>;
+
 public:
+  using SharedGuard = std::shared_lock<util::WriterPreferredSharedMutex>;
+  using DataGuard = std::unique_lock<util::WriterPreferredSharedMutex>;
   class UpdateGuard {
   public:
     explicit UpdateGuard(HostMappingLock &owner) : guard_(owner.mutex_) {
@@ -25,11 +32,14 @@ public:
     void unlock() { guard_.unlock(); }
 
   private:
-    util::ObservableSharedMutex::ExclusiveGuard guard_;
+    Gate::ExclusiveGuard guard_;
   };
 
-  [[nodiscard]] auto lock_shared() { return mutex_.lock_shared(); }
+  [[nodiscard]] SharedGuard lock_shared() { return mutex_.lock_shared(); }
   [[nodiscard]] uint64_t blocked_writers() const { return mutex_.blocked_writers(); }
+  /// Exclude backing transactions during a private RAM lease. The mapping
+  /// itself stays unchanged, so backing identities remain valid.
+  [[nodiscard]] DataGuard try_lock_data_exclusive() { return mutex_.try_lock_exclusive(); }
   [[nodiscard]] UpdateGuard lock_exclusive() { return UpdateGuard(*this); }
   [[nodiscard]] uint64_t generation() const { return generation_; }
   [[nodiscard]] bool mapping_changes_observed() const { return mapping_changes_observed_; }
@@ -44,7 +54,7 @@ private:
   friend void reset_host_mapping_lock_after_fork();
   void invalidate_backing_keys() { ++generation_; }
 
-  util::ObservableSharedMutex mutex_;
+  Gate mutex_;
 
   // Shared accesses already synchronize with every exclusive mapping update.
   alignas(64) uint64_t generation_ = 1;

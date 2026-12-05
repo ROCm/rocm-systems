@@ -7189,6 +7189,35 @@ TEST(CheckpointTest, RejectsPendingGfx10WaitBeforeReplacingCheckpoint) {
   EXPECT_EQ(read_binary_file(checkpoint.path()), original);
 }
 
+TEST(CheckpointTest, WorkgroupCountsSurviveRetirementReuseAndCancellation) {
+  auto json = functional_quantum_checkpoint_config(1, 1);
+  ASSERT_TRUE(replace_exactly_once(json, "cdna3", "rdna4"));
+  config::LoadedConfig source;
+  ASSERT_TRUE(test::load_valid_config_from_string(json, source));
+  auto *cu = source.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  constexpr auto silent = amdgpu::Wavefront::CpCompletionNotice::Suppress;
+  cu->begin_workgroup(12, 7, 1);
+  cu->begin_workgroup(1, 7, 1);
+  cu->begin_workgroup(3, 9, 2);
+  cu->release_wf(1, 7, silent);
+  cu->release_wf(3, 9, silent);
+  cu->begin_workgroup(1, 7, 1);
+  auto groups = cu->rdna4_checkpoint_groups();
+  ASSERT_EQ(groups.size(), 3u);
+  EXPECT_EQ(groups[0].dispatch_id, 1u);
+  EXPECT_EQ(groups[1].dispatch_id, 3u);
+  EXPECT_EQ(groups[1].live_members, 1u);
+  EXPECT_TRUE(groups[1].multiwave);
+  EXPECT_EQ(groups[2].dispatch_id, 12u);
+  cu->abort_workgroup(1, 7);
+  cu->abort_dispatch(3);
+  cu->release_wf(12, 7, silent);
+  EXPECT_TRUE(cu->rdna4_checkpoint_groups().empty());
+  cu->restore_rdna4_checkpoint_group(groups[1]);
+  cu->release_wf(3, 9, silent);
+  EXPECT_TRUE(cu->rdna4_checkpoint_groups().empty());
+}
+
 TEST(CheckpointTest, RestoresGfx10WorkgroupBarrierWithOneSurvivingWave) {
   auto json = functional_quantum_checkpoint_config(1, 1);
   ASSERT_TRUE(replace_exactly_once(json, R"("arch":"cdna3")", R"("arch":"rdna1")"));

@@ -50,6 +50,30 @@ bool mul_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instructio
   if (report && rounding) {
     return false;
   }
+  // Without status reporting, nearest-even needs only the rounded product. Magnitudes
+  // of zero or [2^-63, 2^63) give signed zero or a normal product in [2^-126, 2^126).
+  // Input/output flushing therefore cannot apply. Embedded rounding with exceptions
+  // suppressed preserves host controls and flags, including for inexact products.
+  if (!report && !rounding && !instruction_flags && !dx9_zero) {
+    const auto outside = [](__m512i bits) {
+      const auto magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
+      const auto offset = _mm512_sub_epi32(magnitude, _mm512_set1_epi32(64 << 23));
+      return _mm512_test_epi32_mask(magnitude, magnitude) &
+             _mm512_cmpge_epu32_mask(offset, _mm512_set1_epi32(126 << 23));
+    };
+    const auto a0 = _mm512_loadu_si512(a), b0 = _mm512_loadu_si512(b);
+    const auto a1 = _mm512_loadu_si512(a + 16), b1 = _mm512_loadu_si512(b + 16);
+    if (!(outside(a0) | outside(b0) | outside(a1) | outside(b1))) {
+      const auto product = [](__m512i x, __m512i y) {
+        return _mm512_castps_si512(
+            _mm512_mul_round_ps(_mm512_castsi512_ps(x), _mm512_castsi512_ps(y),
+                                _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+      };
+      _mm512_mask_storeu_epi32(d, __mmask16(exec_mask), product(a0, b0));
+      _mm512_mask_storeu_epi32(d + 16, __mmask16(exec_mask >> 16), product(a1, b1));
+      return true;
+    }
+  }
   // Guest input flushing makes denormal sources DX9 zeros.
   const auto zero_limit =
       _mm256_set1_epi32(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS ? 0x00800000 : 1);

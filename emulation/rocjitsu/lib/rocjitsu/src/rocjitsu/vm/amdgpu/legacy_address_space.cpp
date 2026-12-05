@@ -142,11 +142,12 @@ bool LegacyAddressSpace::local_ingress_mapped(
   return true;
 }
 
+std::atomic<uint64_t> LegacyAddressSpace::backing_index_generation_{0};
+
 LegacyAddressSpace::BackingKeyRange
 LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generation) {
   struct Index {
     std::mutex refresh_mutex;
-    std::atomic<uint64_t> generation{0};
     std::vector<BackingKeyRange> shared_mappings;
     bool complete = false;
   };
@@ -157,9 +158,9 @@ LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generatio
   // the preloaded simulator have run. Keep the index alive for those readers.
   alignas(Index) static std::byte storage[sizeof(Index)];
   static Index &index = *new (storage) Index;
-  if (index.generation.load(std::memory_order_acquire) != generation) {
+  if (backing_index_generation_.load(std::memory_order_acquire) != generation) {
     std::lock_guard lock(index.refresh_mutex);
-    if (index.generation.load(std::memory_order_relaxed) != generation) {
+    if (backing_index_generation_.load(std::memory_order_relaxed) != generation) {
       index.shared_mappings.clear();
       index.complete = false;
       // Read the actual mappings, including views that existed before the
@@ -207,7 +208,7 @@ LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generatio
         ::syscall(SYS_close, fd);
       }
       errno = saved_errno;
-      index.generation.store(generation, std::memory_order_release);
+      backing_index_generation_.store(generation, std::memory_order_release);
     }
   }
 

@@ -8,6 +8,7 @@
 #include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/graphics/image_metadata.h"
+#include "rocjitsu/vm/plugins/execution_plugin_group.h"
 
 namespace rocjitsu::amdgpu {
 
@@ -15,6 +16,10 @@ namespace {
 
 ImageMetadataResult transfer_image_metadata(GpuVmTransferBatch &memory, VectorMemState &d) {
   auto &image = *d.image_metadata;
+  // All taps and levels share the descriptor's metadata equation. Only
+  // dimensions, layer and origin vary. Keep key reads and retries in order.
+  const Gfx11MetadataAddressing addressing(d.elem_size, image.swizzle, image.depth,
+                                           image.pipe_aligned);
   const uint32_t tap_count = d.graphics_sample ? d.graphics_sample->tap_count : 1;
   const size_t tap_bytes = d.wf_size * d.elem_size;
   std::array<std::optional<Gfx11DccMipLayout>, 16> mip_layouts{};
@@ -53,19 +58,23 @@ ImageMetadataResult transfer_image_metadata(GpuVmTransferBatch &memory, VectorMe
           const uint32_t layer =
               d.graphics_sample ? d.graphics_sample->taps[tap].layers[lane] : image.layers[lane];
           return materialize_gfx11_dcc_mip(memory, image.progress, image.base, image.metadata, x, y,
-                                           d.elem_size, image.swizzle, image.pipe_aligned, layer,
-                                           *mip);
+                                           addressing, layer, *mip);
         }
-        return image.depth ? materialize_gfx11_htile(memory, image.progress, image.base,
-                                                     image.metadata, x, y, image.width,
-                                                     image.height, d.elem_size, image.swizzle)
-                           : materialize_gfx11_dcc(memory, image.progress, image.base,
-                                                   image.metadata, x, y, image.width, image.height,
-                                                   d.elem_size, image.swizzle, image.pipe_aligned,
-                                                   d.graphics_sample
-                                                       ? d.graphics_sample->taps[tap].layers[lane]
-                                                       : image.layers[lane],
-                                                   image.slice_size);
+        const uint32_t layer = image.depth         ? 0
+                               : d.graphics_sample ? d.graphics_sample->taps[tap].layers[lane]
+                                                   : image.layers[lane];
+        const auto address =
+            addressing.address(image.metadata, x, y, image.width, image.height, layer);
+        if (!address) {
+          return util::Result::failure();
+        }
+        return image.depth
+                   ? materialize_gfx11_htile_at_address(memory, image.progress, image.base,
+                                                        *address, x, y, image.width, image.height,
+                                                        d.elem_size, image.swizzle)
+                   : materialize_gfx11_dcc_at_address(memory, image.progress, image.base, *address,
+                                                      x, y, image.width, image.height, d.elem_size,
+                                                      image.swizzle, layer, image.slice_size);
       }();
       if (result.failed() || result.value() != VmAccessOutcome::Complete) {
         return result;
@@ -103,8 +112,13 @@ VmAccessOutcome GlobalMemPipeline::initiate_image_metadata_access(VectorMemState
     const auto taps = d.graphics_sample ? d.graphics_sample->tap_count : 1;
     d.response_data.resize(size_t(taps) * d.wf_size * d.elem_size);
   }
+  // Transfer buffers belong to the instruction. All storage precedes
+  // admission, and the transfer loop invokes no observer under a mapping lock.
+  const bool allow_private = (d.is_load || d.translated.access->supports_granted_ram_leases()) &&
+                             !wf.raw_cu().debug_active() && wf.raw_cu().plugin_group().empty();
   GpuVmTransferBatch memory(*d.translated.access, *l2_->coherence_domain(),
-                            d.translated.completed_bytes, d.translated.transfer_token);
+                            d.translated.completed_bytes, d.translated.transfer_token,
+                            allow_private);
   const ImageMetadataResult result = transfer_image_metadata(memory, d);
   if (result.failed()) {
     wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);

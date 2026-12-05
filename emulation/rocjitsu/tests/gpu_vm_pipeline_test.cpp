@@ -2891,6 +2891,16 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
       routed.push_back(address);
       return amdgpu::VmDataRoute::Local;
     };
+    size_t attempts = 0;
+    pipeline.set_local_range_handler(
+        [&](uint32_t, const amdgpu::GpuVmAccess &, amdgpu::MemoryIngressSpan range) {
+          ++attempts;
+          EXPECT_EQ(range.address, first);
+          EXPECT_EQ(range.size, second + sizeof(uint32_t) - first);
+          EXPECT_EQ(range.access, amdgpu::VmAccessKind::Read);
+          // An incomplete envelope must never bypass the second tap's preflight.
+          return std::nullopt;
+        });
     pipeline.set_ingress_handler([&](uint32_t, const amdgpu::GpuVmAccess &,
                                      std::span<const amdgpu::MemoryIngressSpan> spans) {
       for (const auto &span : spans) {
@@ -2913,6 +2923,7 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
       EXPECT_EQ(state.translated.request_index, 1u);
       context.external->unavailable_translation_address.reset();
     }
+    EXPECT_EQ(attempts, legacy ? 1u : 0u);
     open = true;
     EXPECT_EQ(pipeline.initiate_access(instruction, *context.wf),
               amdgpu::VmAccessOutcome::Complete);
@@ -2926,6 +2937,122 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
     EXPECT_EQ(tap(0), first_value);
     EXPECT_EQ(tap(1), 0u);
     EXPECT_EQ(tap(2), second_value);
+  }
+}
+
+TEST(GpuVmPipeline, GraphicsSamplePreservesIngressForAnEmptyFootprint) {
+  class Pipeline : public amdgpu::GlobalMemPipeline {
+  public:
+    using GlobalMemPipeline::GlobalMemPipeline;
+    using GlobalMemPipeline::initiate_access;
+  };
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize(true));
+  constexpr uint64_t first = 0x200, second = 0x300;
+  constexpr uint32_t value = 0x10203040;
+  context.external->store(second, value);
+  Pipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
+  std::vector<uint64_t> attempts;
+  unsigned exact_calls = 0;
+  pipeline.set_local_range_handler(
+      [&](uint32_t, const amdgpu::GpuVmAccess &,
+          amdgpu::MemoryIngressSpan range) -> std::optional<amdgpu::MemoryIngressAdmission> {
+        attempts.push_back(range.address);
+        EXPECT_EQ(range.size, sizeof(value));
+        EXPECT_EQ(range.access, amdgpu::VmAccessKind::Read);
+        if (attempts.size() == 1)
+          return std::nullopt;
+        return amdgpu::MemoryIngressAdmission{};
+      });
+  pipeline.set_ingress_handler(
+      [&](uint32_t, const amdgpu::GpuVmAccess &, std::span<const amdgpu::MemoryIngressSpan> spans) {
+        ++exact_calls;
+        EXPECT_TRUE(spans.empty());
+        return amdgpu::MemoryIngressAdmission{.outcome = amdgpu::VmAccessOutcome::Unavailable,
+                                              .permit = {}};
+      });
+  for (bool active : {false, true}) {
+    auto sample = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    sample->is_load = true;
+    sample->elem_size = sizeof(uint32_t);
+    sample->num_elems = 1;
+    sample->mtype = amdgpu::Mtype::UC;
+    sample->wf_size = context.wf->wf_size();
+    sample->exec_mask = sample->lane_mask = 1;
+    sample->graphics_sample = std::make_unique<amdgpu::GraphicsSampleAccess>();
+    auto &graphics = *sample->graphics_sample;
+    graphics.tap_count = 2;
+    // The first tap is empty. Lane 1 of the second is outside the sample's mask.
+    sample->per_lane_addr[0] = graphics.taps[0].addresses[0] = first;
+    graphics.taps[1].addresses[0] = second;
+    graphics.taps[1].addresses[1] = UINT64_MAX;
+    graphics.taps[1].lane_mask = active ? 3 : 2;
+    auto &state = *sample;
+    TestMemoryInstruction instruction(std::move(sample));
+    if (!active) {
+      EXPECT_EQ(pipeline.initiate_access(instruction, *context.wf),
+                amdgpu::VmAccessOutcome::Unavailable);
+      EXPECT_TRUE(state.response_data.empty());
+    }
+    EXPECT_EQ(pipeline.initiate_access(instruction, *context.wf),
+              amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(exact_calls, 1u);
+    EXPECT_EQ(state.lane_mask, 1u);
+    std::vector<uint8_t> expected(2 * state.wf_size * sizeof(value));
+    if (active)
+      std::memcpy(expected.data() + state.wf_size * sizeof(value), &value, sizeof(value));
+    EXPECT_EQ(state.response_data, expected);
+  }
+  EXPECT_EQ(attempts, (std::vector<uint64_t>{first, first, second}));
+}
+
+TEST(GpuVmPipeline, GraphicsSampleDenseBoundsPreserveHighAddressBits) {
+  class Pipeline : public amdgpu::GlobalMemPipeline {
+  public:
+    using GlobalMemPipeline::GlobalMemPipeline;
+    using GlobalMemPipeline::initiate_access;
+  };
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize(true));
+  context.wf->set_exec(UINT32_MAX);
+  Pipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
+  pipeline.set_ingress_handler(
+      [](uint32_t, const amdgpu::GpuVmAccess &, std::span<const amdgpu::MemoryIngressSpan>) {
+        return amdgpu::MemoryIngressAdmission{.outcome = amdgpu::VmAccessOutcome::Unavailable,
+                                              .permit = {}};
+      });
+  // Keep both dense taps above the boundary, then straddle it.
+  constexpr uint64_t boundary = uint64_t{1} << 32;
+  for (uint64_t base : {boundary + 128, boundary - 128}) {
+    auto load = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    load->is_load = true;
+    load->elem_size = sizeof(uint32_t);
+    load->num_elems = 1;
+    load->wf_size = context.wf->wf_size();
+    load->exec_mask = load->lane_mask = UINT32_MAX;
+    load->graphics_sample = std::make_unique<amdgpu::GraphicsSampleAccess>();
+    auto &sample = *load->graphics_sample;
+    sample.tap_count = 3;
+    sample.taps[0].lane_mask = sample.taps[1].lane_mask = UINT32_MAX;
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      sample.taps[0].addresses[lane] = base + (31 - lane) * 4;
+      sample.taps[1].addresses[lane] = base + 256 + lane * 4;
+    }
+    sample.taps[2].lane_mask = 1;
+    sample.taps[2].addresses[0] = base + 512;
+    sample.taps[2].addresses[1] = UINT64_MAX;
+    TestMemoryInstruction instruction(std::move(load));
+    unsigned attempts = 0;
+    pipeline.set_local_range_handler(
+        [&](uint32_t, const amdgpu::GpuVmAccess &, amdgpu::MemoryIngressSpan span) {
+          ++attempts;
+          EXPECT_EQ(span.address, base);
+          EXPECT_EQ(span.size, 516u);
+          return std::nullopt;
+        });
+    EXPECT_EQ(pipeline.initiate_access(instruction, *context.wf),
+              amdgpu::VmAccessOutcome::Unavailable);
+    EXPECT_EQ(attempts, 1u);
   }
 }
 

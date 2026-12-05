@@ -240,6 +240,9 @@ public:
   /// returned boundary keeps all L2 maintenance locks held through the backing
   /// atomic operation.
   [[nodiscard]] AtomicBoundary acquire_atomic_boundary();
+  /// @brief Acquire the same boundary for a synchronous VM transfer batch.
+  /// Reconcile a sole L2 before handing off to ordinary cache readers.
+  [[nodiscard]] AtomicBoundary acquire_transfer_boundary();
   /// @brief Quiesce the registered data-cache hierarchy for an external access.
   /// @details WritebackInvalidate acquires all L2 and memory-side locks, then
   /// publishes memory-side whole lines before L2 dirty runs. The returned

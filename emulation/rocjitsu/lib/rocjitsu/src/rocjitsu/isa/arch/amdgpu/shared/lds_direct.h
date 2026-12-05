@@ -14,6 +14,13 @@
 
 namespace rocjitsu::amdgpu {
 
+/// GFX11/12 direct loads that consume EXEC and M0 and write one full VGPR.
+/// New load forms need their own footprint and counter qualification.
+[[nodiscard]] constexpr bool has_single_vgpr_lds_direct_result(Operation op) {
+  return op == Operation::LDS_DIRECT_LOAD || op == Operation::DS_DIRECT_LOAD ||
+         op == Operation::LDS_PARAM_LOAD || op == Operation::DS_PARAM_LOAD;
+}
+
 /// Legacy VALU SRC0 selector 254 broadcasts a value from this workgroup's LDS.
 inline uint32_t read_lds_direct_src0(const Wavefront &wf, uint32_t lane) {
   const uint32_t m0 = wf.m0();
@@ -85,7 +92,7 @@ inline void execute_lds_parameter_load(Instruction &inst, Wavefront &wf, uint32_
   const uint32_t starts = ((wf.m0() >> 15) | 1u) & ((1u << quads) - 1);
   const uint32_t primitives = std::popcount(starts);
   const uint64_t parameter_base = wf.lds_base() + (wf.m0() & 0xffffu);
-  auto data = std::make_unique<VectorMemState>(LOCAL_MEM);
+  auto data = inst.acquire_data<VectorMemState>(LOCAL_MEM);
   data->wf_size = wf.wf_size();
   data->dst_reg_base = wf.vgpr_alloc().base + dst;
   data->elem_size = 4;

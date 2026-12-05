@@ -2983,6 +2983,31 @@ TEST(CacheVmidTest, VmidInvalidateAllKeepsOtherVmidsAcrossLazyInvalidation) {
   EXPECT_TRUE(cache.lookup(kAddr, nullptr, /*vmid=*/2));
 }
 
+TEST(CacheVmidTest, ScopedInvalidationRetainsSparseDirtyWaysAcrossRefills) {
+  Cache<7, 32, 16, IndexedLRU16<32>> cache;
+  // Leave empty groups between live sets and holes on both sides of each
+  // surviving way. VMID zero is a real scope when explicitly selected.
+  for (uint32_t set : {0u, 31u}) {
+    for (uint32_t way = 0; way < 16; ++way) {
+      const auto line = cache.allocate_with_data((set + 32 * way) * 128, way == 12 ? 1 : 0);
+      line.tag->dirty = true;
+      line.data[0] = static_cast<uint8_t>(set);
+    }
+  }
+  cache.invalidate_all(/*vmid=*/0);
+  cache.allocate(0, /*vmid=*/0);
+  cache.invalidate_all(/*vmid=*/0);
+  uint32_t count = 0;
+  cache.for_each_valid_line([&](CacheTag &tag, uint64_t addr, uint8_t *data) {
+    const uint32_t set = count++ == 0 ? 0 : 31;
+    EXPECT_EQ(addr, (set + 32 * 12) * 128);
+    EXPECT_EQ(tag.vmid, 1u);
+    EXPECT_TRUE(tag.dirty);
+    EXPECT_EQ(data[0], set);
+  });
+  EXPECT_EQ(count, 2u);
+}
+
 TEST(CacheVmidTest, EvictedDataIsCopiedOnlyForDirtyVictims) {
   TestCache cache;
   constexpr uint64_t kSetStride = static_cast<uint64_t>(TestCache::LINE_SIZE) * 4;

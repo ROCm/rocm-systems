@@ -16,6 +16,8 @@ namespace rocjitsu::config {
 /// The scheduler stores clause owners as pointers to wave slots. The checkpoint
 /// instead marks the wave holding each live clause and rebinds it after dispatch.
 class Gfx10CheckpointScheduler {
+  using ActiveWorkgroup = amdgpu::ComputeUnitCore::ActiveWorkgroup;
+
 public:
   static util::FailureOr<flatbuffers::Offset<fb::Gfx10WaveScheduling>>
   save_wave(flatbuffers::FlatBufferBuilder &builder, const amdgpu::ComputeUnitCore &cu,
@@ -32,7 +34,8 @@ public:
         builder, wf.ready_cycle_, wf.nop_ready_cycle_, wf.sleep_cycles_, wf.prefetch_lines_,
         wf.clause_remaining_, live_clause ? wf.clause_kind_ : 0,
         live_clause ? wf.clause_interval_ : 0, live_clause ? wf.clause_run_ : 0, owner,
-        wf.use_system_clock_, wf.state() == amdgpu::WfState::BARRIER, cu.active_wgs_.contains(key),
+        wf.use_system_clock_, wf.state() == amdgpu::WfState::BARRIER,
+        std::ranges::find(cu.active_wgs_, key, &ActiveWorkgroup::key) != cu.active_wgs_.end(),
         cu.barrier_wgs_.contains(key));
   }
 
@@ -54,10 +57,10 @@ public:
       }
     }
     for (const auto &[key, barriers] : cu.barrier_wgs_) {
-      const auto group = cu.active_wgs_.find(key);
+      const auto group = std::ranges::find(cu.active_wgs_, key, &ActiveWorkgroup::key);
       if (group == cu.active_wgs_.end() || barriers.allocated_count != 0 ||
           std::ranges::any_of(barriers.workgroup, [&](const auto &barrier) {
-            return barrier.signal_count != 0 || barrier.member_count != group->second;
+            return barrier.signal_count != 0 || barrier.member_count != group->members;
           })) {
         return emit_error.emit() << "Cannot checkpoint split or named GFX10 workgroup barriers";
       }
@@ -87,11 +90,17 @@ public:
       return emit_error.emit() << "Invalid GFX10 wave checkpoint barrier membership";
     }
     if (saved.registered_workgroup()) {
-      if (cu.active_wgs_.contains(key) &&
+      const auto group = std::ranges::find(cu.active_wgs_, key, &ActiveWorkgroup::key);
+      if (group != cu.active_wgs_.end() &&
           (!saved.multiwave_workgroup() || !cu.barrier_wgs_.contains(key))) {
         return emit_error.emit() << "Inconsistent GFX10 workgroup checkpoint membership";
       }
-      const auto count = ++cu.active_wgs_[key];
+      uint32_t count = 1;
+      if (group == cu.active_wgs_.end()) {
+        cu.active_wgs_.push_back({key, count});
+      } else {
+        count = ++group->members;
+      }
       if (saved.multiwave_workgroup()) {
         for (auto &barrier : cu.barrier_wgs_[key].workgroup) {
           barrier.member_count = count;

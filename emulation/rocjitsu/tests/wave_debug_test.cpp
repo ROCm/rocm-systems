@@ -22,6 +22,8 @@
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "rocjitsu/vm/amdgpu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
 #include "rocjitsu/vm/amdgpu/spi.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
@@ -42,6 +44,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -521,6 +524,85 @@ TEST(WaveDebugTest, Gfx11PixelParametersWaitAndSelectPrimitivePerQuad) {
       const auto &expected = lane < 8 ? first_primitive_z : second_primitive_z;
       EXPECT_EQ(fx.cu->read_vgpr(dest, lane), lane < 12 ? expected[lane % 4] : 0xdeadbeef) << lane;
     }
+  }
+}
+
+TEST(WaveDebugTest, LdsParameterLoadRefreshesCoefficientsAndMasksOnReissue) {
+  for (const auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4}) {
+    for (const uint32_t width : {32u, 64u}) {
+      SCOPED_TRACE(arch);
+      SCOPED_TRACE(width);
+      WaveDebugFixture fx(arch, 1, 1);
+      ASSERT_TRUE(fx.cu);
+      const auto words = arch == IsaFamily::Rdna4
+                             ? rdna4::build_vdsdir(rdna4::kDsParamLoadVdsdir, {.vdst = 4})
+                             : rdna3::build_ldsdir(rdna3::kLdsParamLoadLdsdir, {.vdst = 4});
+      fx.gpu_mem.write32(kKernelAddr, words[0]);
+      auto *wf = fx.cu->dispatch_wf(0, kKernelAddr, SGPRS_PER_WF, VGPRS_PER_WF, width);
+      ASSERT_NE(wf, nullptr);
+      wf->set_lds_base(1024);
+      // Attribute 0, channel X. Set a primitive boundary in quad 2.
+      wf->set_m0(1u << 17);
+      const uint64_t sparse = 2 | (uint64_t{1} << (width - 1));
+      const uint64_t masks[] = {UINT64_MAX >> (64 - width), 0, sparse, sparse};
+      for (uint32_t pass = 0; pass < std::size(masks); ++pass) {
+        SCOPED_TRACE(pass);
+        // P20 of primitive 1 starts at byte 80. On the last pass its
+        // final byte is outside this workgroup but still in the backing.
+        wf->set_lds_size(pass == 3 ? 83 : 96);
+        wf->set_exec(masks[pass]);
+        for (uint32_t i = 0; i < 6; ++i)
+          wf->lds().write32(wf->lds_base() + 16 * i, 10 * pass + i + 1);
+        for (uint32_t lane = 0; lane < width; ++lane)
+          wf->debug_write_vgpr(4, lane, 99);
+        wf->pc = kKernelAddr;
+        fx.cu->step();
+        ASSERT_EQ(wf->pc, kKernelAddr + 4);
+        EXPECT_TRUE(wf->wait_counters().empty());
+        for (uint32_t lane = 0; lane < width; ++lane) {
+          const uint32_t coefficient = (lane < 8 ? 0 : 3) + lane % 4;
+          const bool active = masks[pass] & (uint64_t{15} << (lane & ~3u));
+          const bool zero = lane % 4 == 3 || (pass == 3 && coefficient == 5);
+          const uint32_t expected = !active ? 99 : zero ? 0 : 10 * pass + coefficient + 1;
+          EXPECT_EQ(wf->debug_read_vgpr(4, lane), expected) << lane;
+        }
+      }
+    }
+  }
+}
+
+TEST(WaveDebugTest, LdsParameterLoadsRespectThePreparedRequestShapeAndAddresses) {
+  WaveDebugFixture fx(IsaFamily::Rdna4);
+  ASSERT_TRUE(fx.cu);
+  auto *wf = fx.dispatch(kKernelAddr);
+  ASSERT_NE(wf, nullptr);
+  wf->set_lds_base(1024);
+  wf->set_lds_size(128);
+  wf->set_exec(0x11);
+  wf->set_m0(0);
+  wf->lds().write32(wf->lds_base() + 16, 19);
+  wf->lds().write32(wf->lds_base() + 48, 37);
+  auto decoder = Decoder::create(IsaFamily::Rdna4);
+  const auto words = rdna4::build_vdsdir(rdna4::kDsParamLoadVdsdir, {.vdst = 4});
+  amdgpu::LocalMemPipeline pipeline;
+  // Exercise alternative prepared layouts independently of the current issuer.
+  for (const auto &[bytes, mask] :
+       {std::pair{4u, 0x77u}, std::pair{2u, 0x77u}, std::pair{4u, 0x66u}}) {
+    SCOPED_TRACE(bytes);
+    SCOPED_TRACE(mask);
+    auto inst = decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(fx.cu->execute_instruction(inst.value().get(), *wf).succeeded());
+    auto &state = *inst.value()->data_as<amdgpu::VectorMemState>();
+    state.elem_size = bytes;
+    state.lane_mask = mask;
+    // Matching P0 in each quad need not imply matching P10.
+    state.per_lane_addr[5] = wf->lds_base() + 48;
+    wf->debug_write_vgpr(4, 1, 0);
+    wf->debug_write_vgpr(4, 5, 0);
+    ASSERT_EQ(pipeline.issue(inst.value().release(), *wf), amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(wf->debug_read_vgpr(4, 1), 19u);
+    EXPECT_EQ(wf->debug_read_vgpr(4, 5), 37u);
   }
 }
 

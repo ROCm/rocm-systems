@@ -52,7 +52,7 @@ public:
       if (gate_) {
         auto &shard = gate_->shards_[shard_];
         std::lock_guard lock(shard.mutex);
-        erase_entry(shard.active, id_);
+        shard.erase(id_);
       }
       gate_ = nullptr;
     }
@@ -91,27 +91,13 @@ public:
   };
 
   [[nodiscard]] std::optional<Permit> try_acquire(uint64_t begin, uint64_t size) noexcept {
-    if (!valid(begin, size)) {
-      return std::nullopt;
-    }
-    static std::atomic<size_t> next_shard{0};
-    static thread_local const size_t index =
-        next_shard.fetch_add(1, std::memory_order_relaxed) % kShards;
-    auto &shard = shards_[index];
-    std::lock_guard lock(shard.mutex);
-    if (shard.next_id == 0) {
-      return std::nullopt;
-    }
-    const Span requested{begin, size};
-    for (const Entry &closed : closed_) {
-      if (overlaps(requested, closed.span)) {
-        return std::nullopt;
-      }
-    }
-    const uint64_t id = shard.next_id;
-    shard.active.push_back({requested, id});
-    ++shard.next_id;
-    return Permit(this, index, id);
+    return acquire(begin, size, true);
+  }
+
+  /// A RAM lease cannot allocate while holding VM locks. Decline on slot
+  /// exhaustion so the caller can fall back to ordered transfers.
+  [[nodiscard]] std::optional<Permit> try_acquire_no_alloc(uint64_t begin, uint64_t size) noexcept {
+    return acquire(begin, size, false);
   }
 
   [[nodiscard]] std::optional<Closed> try_close(uint64_t begin, uint64_t size) noexcept {
@@ -124,6 +110,11 @@ public:
     }
     const Span requested{begin, size};
     for (const auto &shard : shards_) {
+      for (const Entry &active : shard.inline_active) {
+        if (active.id && overlaps(requested, active.span)) {
+          return std::nullopt;
+        }
+      }
       for (const Entry &active : shard.active) {
         if (overlaps(requested, active.span)) {
           return std::nullopt;
@@ -180,8 +171,20 @@ private:
 #endif
   struct alignas(64) Shard {
     std::mutex mutex;
+    // Two slots cover a joint RAM lease. Zero IDs mark unused slots.
+    std::array<Entry, 2> inline_active{};
     std::vector<Entry> active;
     uint64_t next_id = 1;
+
+    void erase(uint64_t id) noexcept {
+      for (Entry &entry : inline_active) {
+        if (entry.id == id) {
+          entry.id = 0;
+          return;
+        }
+      }
+      erase_entry(active, id);
+    }
   };
   std::array<std::unique_lock<std::mutex>, kShards> lock_all_shards() {
     std::array<std::unique_lock<std::mutex>, kShards> locks;
@@ -189,6 +192,40 @@ private:
       locks[i] = std::unique_lock(shards_[i].mutex);
     }
     return locks;
+  }
+
+  std::optional<Permit> acquire(uint64_t begin, uint64_t size, bool allow_allocation) noexcept {
+    if (!valid(begin, size)) {
+      return std::nullopt;
+    }
+    static std::atomic<size_t> next_shard{0};
+    static thread_local const size_t index =
+        next_shard.fetch_add(1, std::memory_order_relaxed) % kShards;
+    auto &shard = shards_[index];
+    std::lock_guard lock(shard.mutex);
+    if (shard.next_id == 0) {
+      return std::nullopt;
+    }
+    const Span requested{begin, size};
+    for (const Entry &closed : closed_) {
+      if (overlaps(requested, closed.span)) {
+        return std::nullopt;
+      }
+    }
+    const uint64_t id = shard.next_id;
+    for (Entry &entry : shard.inline_active) {
+      if (!entry.id) {
+        entry = {requested, id};
+        ++shard.next_id;
+        return Permit(this, index, id);
+      }
+    }
+    if (!allow_allocation) {
+      return std::nullopt;
+    }
+    shard.active.push_back({requested, id});
+    ++shard.next_id;
+    return Permit(this, index, id);
   }
 
   std::array<Shard, kShards> shards_;

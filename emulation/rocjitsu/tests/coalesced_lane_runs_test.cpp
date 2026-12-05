@@ -124,12 +124,29 @@ TEST(CoalescedLaneRunsTest, BroadcastLaneOperandsKeepLaneOrderedRuns) {
 
 TEST(CoalescedLaneRunsTest, OverlapFoundAfterSortingKeepsLaneOrderedRuns) {
   // Lane 2 breaks address order without overlapping lanes 0 or 1. Lane 3
-  // repeats lane 0, so only the sorted scan finds the overlap.
+  // repeats lane 0 after lane 1 replaced its bucket.
   const std::array<uint64_t, 4> addrs{0x1000, 0x1100, 0x1080, 0x1000};
   expect_same_runs(coalesced_runs(addrs, 0xf, 16), lane_ordered_runs(addrs, 0xf, 16));
   // A partial overlap with an earlier lane is proven at the first order break.
   const std::array<uint64_t, 4> partial{0x2000, 0x2010, 0x2020, 0x2008};
   expect_same_runs(coalesced_runs(partial, 0xf, 16), lane_ordered_runs(partial, 0xf, 16));
+}
+
+TEST(CoalescedLaneRunsTest, RepeatedAddressesAndBucketCollisionsPreserveRuns) {
+  const std::array<uint64_t, 4> addresses{0x1004, 0x1000, 0x1100, 0x1000};
+  // Lanes 1 and 2 share a bucket. Lanes 0 and 1 must still coalesce
+  // normally. The minimum address comes from the second lane.
+  expect_same_runs(
+      coalesced_runs(addresses, 7, 4),
+      {{.address = 0x1000, .lane_mask = 3, .first_lane = 1, .size = 8, .lane_ordered = false},
+       {.address = 0x1100, .lane_mask = 4, .first_lane = 2, .size = 4, .lane_ordered = true}});
+  // Lane 3 repeats lane 1, with and without an intervening bucket collision.
+  for (uint64_t mask : {0xf, 0xb}) {
+    expect_same_runs(coalesced_runs(addresses, mask, 4), lane_ordered_runs(addresses, mask, 4));
+    bool completed = true;
+    EXPECT_EQ(coalesced_runs(addresses, mask, 4, 1, &completed).size(), 1u);
+    EXPECT_FALSE(completed);
+  }
 }
 
 TEST(CoalescedLaneRunsTest, ReversedDisjointLanesStillCoalesce) {
@@ -238,6 +255,32 @@ TEST(CoalescedLaneRunsTest, InterleavedRowsRespectTransactionBoundaries) {
   ASSERT_EQ(merged.size(), rows - 1);
   EXPECT_EQ(merged.front().size, 64u);
   EXPECT_EQ(merged.front().lane_mask, 0x30003u);
+}
+
+TEST(CoalescedLaneRunsTest, AddressSortRetainsEveryLaneAcrossWidthsAndCounts) {
+  using amdgpu::detail::CoalescedLaneAddress;
+  std::mt19937_64 rng(0xadc31);
+  for (uint32_t count = 1; count <= 64; ++count) {
+    for (uint64_t extent : {uint64_t{3}, (uint64_t{1} << 26) - 1, UINT64_MAX}) {
+      SCOPED_TRACE(count);
+      SCOPED_TRACE(extent);
+      std::vector<CoalescedLaneAddress> input(count);
+      for (uint32_t i = 0; i < count; ++i)
+        input[i] = {UINT64_MAX - (rng() & extent), 63 - i};
+      // The largest address with index 63 has the same packed key as padding.
+      input[0].address = UINT64_MAX;
+      auto sorted = input;
+      amdgpu::detail::sort_lane_addresses(sorted.data(), count);
+      EXPECT_TRUE(std::ranges::is_sorted(sorted, {}, &CoalescedLaneAddress::address));
+      uint64_t seen = 0;
+      for (const auto &lane : sorted) {
+        ASSERT_LT(63 - lane.index, count);
+        EXPECT_EQ(lane.address, input[63 - lane.index].address);
+        seen |= uint64_t{1} << lane.index;
+      }
+      EXPECT_EQ(seen, UINT64_MAX << (64 - count));
+    }
+  }
 }
 
 TEST(CoalescedLaneRunsTest, DenseStridePredicateHandlesEveryCountAndUnsignedLimit) {

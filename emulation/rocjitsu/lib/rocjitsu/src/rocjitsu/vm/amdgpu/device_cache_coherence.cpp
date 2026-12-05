@@ -190,6 +190,16 @@ DeviceCacheCoherence::AtomicBoundary DeviceCacheCoherence::acquire_atomic_bounda
   return AtomicBoundary(this, locked_l2_count, std::move(atomic_lock), std::move(coherence_lock));
 }
 
+DeviceCacheCoherence::AtomicBoundary DeviceCacheCoherence::acquire_transfer_boundary() {
+  auto boundary = acquire_atomic_boundary();
+  // Transfers alternate with cache reads. A sole L2 can advance its tag
+  // generation under the held maintenance lock so readers can share admission
+  // without competing to upgrade it. Failed boundaries hold no L2 lock.
+  if (boundary.locked_l2_count_ == 1)
+    l2_caches_.front()->synchronize_epoch_locked();
+  return boundary;
+}
+
 void DeviceCacheCoherence::publish_local_backing_change() {
   // An HDP flush or fabric effect may hold an exclusive maintenance lease.
   // Publication cannot reacquire that lease. Readers compare the epoch before

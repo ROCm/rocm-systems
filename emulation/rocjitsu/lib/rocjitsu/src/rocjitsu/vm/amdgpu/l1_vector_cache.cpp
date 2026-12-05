@@ -34,6 +34,75 @@ uint64_t fully_valid_lane_mask(std::span<const uint64_t> element_lane_masks, uin
   return full_lane_mask;
 }
 
+// Fix the copy width outside the lane loop so a hit needs only a load and store.
+void gather_cached_lanes(uint64_t mask, uint32_t stride, uint8_t *dst, const auto &source) {
+  const auto gather = [&]<uint32_t Width>() {
+    for (uint64_t lanes = mask; lanes; lanes &= lanes - 1) {
+      const uint32_t lane = std::countr_zero(lanes);
+      std::memcpy(dst + lane * Width, source(lane), Width);
+    }
+  };
+  if (stride == 4)
+    gather.template operator()<4>();
+  else if (stride == 8)
+    gather.template operator()<8>();
+  else {
+    assert(stride == 16);
+    gather.template operator()<16>();
+  }
+}
+
+// Under the L1 lock all full hits on a locally granted private page can be
+// gathered directly. A page has at most one line per set, so coalescing and
+// ordering the lanes would leave exactly the same replacement order. Check
+// every line and the page policy before promoting any way or writing results.
+RJ_NOINLINE bool try_resident_gather(L1VectorCache::CacheStore &cache, RequestMtypeResolver &mtypes,
+                                     const uint64_t *addresses, uint64_t mask, uint32_t stride,
+                                     uint8_t *dst, uint32_t vmid) {
+  using Store = L1VectorCache::CacheStore;
+  constexpr uint64_t page_size = IdentityAddressSpaceTranslator::kPageSize;
+  constexpr size_t lines = page_size / Store::LINE_SIZE;
+  static_assert(lines <= L1VectorCache::NUM_SETS && lines <= 32);
+  const uint64_t first = addresses[std::countr_zero(mask)];
+  const uint64_t page = first & ~(page_size - 1);
+  const auto policy = mtypes.cached_private_ram_mtype(page);
+  if (!policy || (*policy != Mtype::RW && *policy != Mtype::WB))
+    return false;
+  uint32_t used = 0;
+  for (uint64_t lanes = mask; lanes; lanes &= lanes - 1) {
+    const uint64_t offset = addresses[std::countr_zero(lanes)] - page;
+    if (offset >= page_size || (offset & (stride - 1)))
+      return false;
+    used |= 1u << (offset / Store::LINE_SIZE);
+  }
+  const auto *grant = mtypes.local_grant(Store::line_address(first), Store::LINE_SIZE);
+  if (!grant || !grant->covers(page, page_size))
+    return false;
+  for (uint32_t bits = used; bits; bits &= bits - 1) {
+    const uint64_t address = page + std::countr_zero(bits) * Store::LINE_SIZE;
+    const auto *tag = cache.peek(address, vmid);
+    if (!tag || tag->cache_identity != grant->identity() ||
+        tag->admission_generation != grant->generation() ||
+        !Store::bytes_valid(*tag, 0, Store::LINE_SIZE))
+      return false;
+  }
+  // Both endpoints use the same policy-cache slot. Checking the second
+  // endpoint revalidates the mutation token and proves whole-page coverage.
+  if (mtypes.cached_private_ram_mtype(page + page_size - 1) != policy ||
+      !grant->covers(page, page_size))
+    return false;
+  std::array<const uint8_t *, lines> sources;
+  for (uint32_t bits = used; bits; bits &= bits - 1) {
+    const unsigned line = std::countr_zero(bits);
+    sources[line] = cache.lookup_with_data(page + line * Store::LINE_SIZE, vmid).data;
+  }
+  gather_cached_lanes(mask, stride, dst, [&](uint32_t lane) {
+    const uint64_t offset = addresses[lane] - page;
+    return sources[offset / Store::LINE_SIZE] + Store::line_offset(offset);
+  });
+  return true;
+}
+
 } // namespace
 
 // Supported transaction sizes are powers of two that divide a cache line, so
@@ -424,12 +493,22 @@ void L1VectorCache::cache_partial_bytes(uint64_t addr, const uint8_t *src, uint3
   cache_.write_line(addr, src, CacheStore::line_offset(addr), size, vmid);
 }
 
+// Accessing a fully valid line leaves it MRU until another access changes the cache.
+// load() retains the L1 lease and mutex, one VMID, and one policy snapshot throughout.
+struct L1VectorCache::ReadRequest {
+  RequestMtypeResolver mtypes;
+  uint64_t address = UINT64_MAX;
+  uint64_t generation = 0;
+  const uint8_t *data = nullptr;
+};
+
 // Per-line CC invalidation is sufficient: the CP serializes dispatch N's cache
 // management before dispatch N+1 begins execution, so no blanket invalidation
 // at dispatch boundaries is needed.
 VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t size,
                                           bool non_temporal, bool request_l1_bypass, uint32_t vmid,
-                                          RequestMtypeResolver &mtypes) {
+                                          ReadRequest &request) {
+  auto &mtypes = request.mtypes;
   statistics_.request(size);
   util::Logger::cp([&](auto &os) {
     const Mtype effective = mtypes.at(addr);
@@ -453,12 +532,21 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
                               const VmLocalGrantView &grant) -> std::optional<VmAccessOutcome> {
     const uint32_t offset = CacheStore::line_offset(ea);
     const uint64_t line_addr = CacheStore::line_address(ea);
+    request.address = UINT64_MAX;
+    bool full = false;
     const auto *line = cache_.line_data_for_read_if(ea, vmid, 0, [&](const auto &tag) {
+      full = CacheStore::bytes_valid(tag, 0, LINE_SIZE);
       return tag.cache_identity == grant.identity() &&
              tag.admission_generation == grant.generation() &&
-             CacheStore::bytes_valid(tag, offset, chunk) && grant.covers(line_addr, LINE_SIZE);
+             (full || CacheStore::bytes_valid(tag, offset, chunk)) &&
+             grant.covers(line_addr, LINE_SIZE);
     });
     if (line) {
+      if (full) {
+        request.address = line_addr;
+        request.generation = grant.generation();
+        request.data = line;
+      }
       statistics_.hit();
       std::memcpy(out, line + offset, chunk);
       return VmAccessOutcome::Complete;
@@ -479,16 +567,42 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
     const auto outcome =
         ensure_line(ea, vmid, grant.generation(), true, &grant, &ensured, borrowed);
     if (outcome == VmAccessOutcome::Complete) {
+      request.address = line_addr;
+      request.generation = grant.generation();
+      request.data = ensured.data;
       std::memcpy(out, ensured.data + offset, chunk);
     }
     return outcome;
   };
 
   const bool single = size != 0 && transactions_.chunk_size(addr, size) == size;
-  if (single && !non_temporal && !request_l1_bypass) {
-    if (const auto *grant = mtypes.local_grant(CacheStore::line_address(addr), LINE_SIZE)) {
+  if (single) {
+    const uint64_t line_addr = CacheStore::line_address(addr);
+    if (const auto *grant = mtypes.local_grant(line_addr, LINE_SIZE)) {
       const auto policy = mtypes.at(addr);
-      if (policy != Mtype::UC && policy != Mtype::CC) {
+      if (policy == Mtype::UC || policy == Mtype::CC || non_temporal || request_l1_bypass) {
+        // A live grant for the line admits this entire single-transaction
+        // request. Only lend it to L2 when both caches use the same VM.
+        if (grant->covers(line_addr, LINE_SIZE)) {
+          statistics_.bypass();
+          request.address = UINT64_MAX;
+          cache_.invalidate(addr, vmid);
+          if (gpu_vm_ == l2_->gpu_vm_)
+            return l2_->read_impl(addr, dst, size, policy, vmid, grant, mtypes.access());
+          return l2_->read(addr, dst, size, policy, vmid);
+        }
+      } else {
+        if (request.address == line_addr && request.generation == grant->generation() &&
+            grant->covers(line_addr, LINE_SIZE)) {
+          statistics_.hit();
+          const auto *source = request.data + CacheStore::line_offset(addr);
+          if (size == sizeof(uint32_t)) {
+            std::memcpy(dst, source, sizeof(uint32_t));
+          } else {
+            std::memcpy(dst, source, size);
+          }
+          return VmAccessOutcome::Complete;
+        }
         if (const auto outcome = read_local(addr, size, dst, *grant)) {
           return *outcome;
         }
@@ -522,6 +636,8 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
       }
     }
 
+    // Ordinary reads can invalidate, replace or promote another line.
+    request.address = UINT64_MAX;
     const VmAccessAdmission chunk_admission = admit_access(ea, chunk, vmid, VmAccessKind::Read);
     if (!chunk_admission) {
       return chunk_admission.outcome;
@@ -701,11 +817,11 @@ RJ_NOINLINE VmAccessOutcome L1VectorCache::read_reordered(const CoalescedLaneRun
                                                           const uint64_t *addrs, uint8_t *dst,
                                                           uint32_t stride, bool non_temporal,
                                                           bool request_l1_bypass, uint32_t vmid,
-                                                          RequestMtypeResolver &mtypes) {
+                                                          ReadRequest &request) {
   assert(run.size <= LINE_SIZE);
   std::array<uint8_t, LINE_SIZE> bytes;
   const auto outcome = read_bytes(run.address, bytes.data(), run.size, non_temporal,
-                                  request_l1_bypass, vmid, mtypes);
+                                  request_l1_bypass, vmid, request);
   if (outcome != VmAccessOutcome::Complete) {
     return outcome;
   }
@@ -724,6 +840,33 @@ RJ_NOINLINE VmAccessOutcome L1VectorCache::write_reordered(const CoalescedLaneRu
   return write_bytes(run.address, bytes.data(), run.size, non_temporal, vmid, mtypes);
 }
 
+// With the L1 lock held, unobserved bypasses of one granted L2 line can
+// all read the same snapshot. Every request invalidates the same L1 way
+// and promotes the same L2 way, without accessing backing memory.
+RJ_NOINLINE bool L1VectorCache::try_gather_bypassed_line(const uint64_t *addrs, uint64_t mask,
+                                                         uint32_t stride, uint8_t *dst,
+                                                         uint32_t vmid,
+                                                         RequestMtypeResolver &mtypes) {
+  static_assert(LINE_SIZE == L2Cache::LINE_SIZE);
+  if (statistics_.observes_uncached_reads() || !l2_ || gpu_vm_ != l2_->gpu_vm_) {
+    return false;
+  }
+  const uint64_t line = CacheStore::line_address(addrs[std::countr_zero(mask)]);
+  for (uint64_t lanes = mask; lanes; lanes &= lanes - 1) {
+    if (addrs[std::countr_zero(lanes)] - line > LINE_SIZE - stride) {
+      return false;
+    }
+  }
+  std::array<uint8_t, LINE_SIZE> bytes;
+  if (!l2_->try_read_local_resident(line, bytes.data(), vmid, mtypes)) {
+    return false;
+  }
+  cache_.invalidate(line, vmid);
+  gather_cached_lanes(mask, stride, dst,
+                      [&](uint32_t lane) { return bytes.data() + (addrs[lane] - line); });
+  return true;
+}
+
 VmAccessOutcome L1VectorCache::load(const uint64_t *addrs, uint64_t lane_mask, uint32_t elem_size,
                                     uint32_t num_elems, uint8_t *dst, Mtype mtype,
                                     bool non_temporal, bool request_l1_bypass, uint32_t wf_size,
@@ -733,7 +876,7 @@ VmAccessOutcome L1VectorCache::load(const uint64_t *addrs, uint64_t lane_mask, u
   auto l1_access = DeviceCacheCoherence::acquire_l1_access(registered_domain_.get());
   std::lock_guard lock(maintenance_mutex_);
   synchronize_epoch();
-  RequestMtypeResolver mtypes(gpu_vm_, vmid, mtype_cache_, mtype);
+  ReadRequest request{{gpu_vm_, vmid, mtype_cache_, mtype}};
   uint32_t stride = num_elems * elem_size;
   // Scratch and buffer swizzling: consecutive units of a lane sit
   // addr_stride bytes apart. Addresses are materialized per element, so this honours
@@ -761,8 +904,9 @@ VmAccessOutcome L1VectorCache::load(const uint64_t *addrs, uint64_t lane_mask, u
           const uint32_t chunk = std::min(elem_end - copied, swizzle_unit - byte_in_unit);
           const uint64_t ea =
               base - first_byte_in_unit + logical_byte / swizzle_unit * astride + byte_in_unit;
-          const VmAccessOutcome outcome = read_bytes(ea, dst + lane * stride + copied, chunk,
-                                                     non_temporal, request_l1_bypass, vmid, mtypes);
+          const VmAccessOutcome outcome =
+              read_bytes(ea, dst + lane * stride + copied, chunk, non_temporal, request_l1_bypass,
+                         vmid, request);
           if (outcome != VmAccessOutcome::Complete) {
             return outcome;
           }
@@ -774,16 +918,34 @@ VmAccessOutcome L1VectorCache::load(const uint64_t *addrs, uint64_t lane_mask, u
   }
   assert(element_lane_masks.empty() || element_lane_masks.size() == num_elems);
   const uint64_t full_lane_mask = fully_valid_lane_mask(element_lane_masks, lane_mask);
+  // Keep the contiguous path for regular waves. Scattered cache hits need
+  // individual coalesced requests only when their accounting is observed.
+  if (lane_mask && lane_mask == full_lane_mask && (stride == 4 || stride == 8 || stride == 16) &&
+      request.mtypes.access() && !statistics_.observes_cached_reads() &&
+      !util::Logger::runtime_enabled()) {
+    const uint32_t first = std::countr_zero(lane_mask);
+    const uint32_t last = 63 - std::countl_zero(lane_mask);
+    if (addrs[last] - addrs[first] != (last - first) * stride &&
+        (addrs[first] ^ addrs[last]) < IdentityAddressSpaceTranslator::kPageSize) {
+      const bool hit =
+          request_l1_bypass || non_temporal
+              ? try_gather_bypassed_line(addrs, lane_mask, stride, dst, vmid, request.mtypes)
+              : try_resident_gather(cache_, request.mtypes, addrs, lane_mask, stride, dst, vmid);
+      if (hit) {
+        return VmAccessOutcome::Complete;
+      }
+    }
+  }
   VmAccessOutcome outcome = VmAccessOutcome::Complete;
   for_each_coalesced_lane_run(
       addrs, full_lane_mask, wf_size, stride, transactions_,
-      [this, dst, addrs, stride, non_temporal, request_l1_bypass, vmid, &mtypes,
+      [this, dst, addrs, stride, non_temporal, request_l1_bypass, vmid, &request,
        &outcome](const CoalescedLaneRun &run) {
         outcome = run.lane_ordered
                       ? read_bytes(run.address, dst + run.first_lane * stride, run.size,
-                                   non_temporal, request_l1_bypass, vmid, mtypes)
+                                   non_temporal, request_l1_bypass, vmid, request)
                       : read_reordered(run, addrs, dst, stride, non_temporal, request_l1_bypass,
-                                       vmid, mtypes);
+                                       vmid, request);
         return outcome == VmAccessOutcome::Complete;
       });
   if (outcome != VmAccessOutcome::Complete || full_lane_mask == lane_mask) {
@@ -796,7 +958,7 @@ VmAccessOutcome L1VectorCache::load(const uint64_t *addrs, uint64_t lane_mask, u
       mask &= ~(uint64_t{1} << lane);
       outcome = read_bytes(addrs[lane] + static_cast<uint64_t>(elem) * elem_size,
                            dst + lane * stride + elem * elem_size, elem_size, non_temporal,
-                           request_l1_bypass, vmid, mtypes);
+                           request_l1_bypass, vmid, request);
       if (outcome != VmAccessOutcome::Complete) {
         return outcome;
       }
@@ -900,22 +1062,35 @@ RJ_NOINLINE VmAccessOutcome L1VectorCache::store_swizzled(
           continue;
         }
         if (*policy != Mtype::UC && !non_temporal) {
+          // The L1 lock excludes replacement between these same-line
+          // stores. Preserve every admission and rebind check.
+          const auto *access = GpuVmAccessBatchGuard::active() ? mtypes.access() : nullptr;
+          const auto identity = [&] {
+            return access && access->is_current() ? access->cache_identity()
+                                                  : current_cache_identity(vmid);
+          };
+          CacheStore::Allocation target{};
           for (const auto &store : group) {
             const VmAccessAdmission store_admission =
-                admit_access(store.address, sizeof(uint32_t), vmid, VmAccessKind::Write,
-                             /*report_fault=*/false);
-            simdojo::CacheTag *tag = nullptr;
-            if (!store_admission || !store_admission.cacheable ||
-                !cache_.lookup(store.address, &tag, vmid) ||
-                tag->admission_generation != store_admission.generation ||
-                tag->cache_identity != current_cache_identity(vmid)) {
+                access && access->is_current()
+                    ? access->admit_access(store.address, sizeof(uint32_t), VmAccessKind::Write,
+                                           /*report_fault=*/false)
+                    : admit_access(store.address, sizeof(uint32_t), vmid, VmAccessKind::Write,
+                                   /*report_fault=*/false);
+            if (store_admission && store_admission.cacheable && !target.tag) {
+              target = cache_.lookup_with_data(store.address, vmid);
+            }
+            if (!store_admission || !store_admission.cacheable || !target.tag ||
+                target.tag->admission_generation != store_admission.generation ||
+                target.tag->cache_identity != identity()) {
               cache_.invalidate(store.address, vmid);
+              target = {};
               continue;
             }
-            cache_.write_line(store.address, store.source, CacheStore::line_offset(store.address),
-                              sizeof(uint32_t), vmid);
-            tag->coherence = *policy == Mtype::CC ? simdojo::CoherenceState::SHARED
-                                                  : simdojo::CoherenceState::EXCLUSIVE;
+            CacheStore::write_line(target, store.source, CacheStore::line_offset(store.address),
+                                   sizeof(uint32_t));
+            target.tag->coherence = *policy == Mtype::CC ? simdojo::CoherenceState::SHARED
+                                                         : simdojo::CoherenceState::EXCLUSIVE;
           }
         }
         mask = remaining;

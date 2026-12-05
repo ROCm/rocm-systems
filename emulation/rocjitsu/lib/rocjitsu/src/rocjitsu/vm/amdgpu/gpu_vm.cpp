@@ -117,7 +117,9 @@ public:
         cache_write_sequence(cache_write_sequence ? std::move(cache_write_sequence)
                                                   : std::make_shared<CacheWriteSequence>()),
         root_lineage(root_lineage ? std::move(root_lineage) : std::make_shared<GpuVmRootLineage>()),
-        ram_word_reads_supported(this->translator && this->translator->supports_ram_word_reads()) {}
+        ram_word_reads_supported(this->translator && this->translator->supports_ram_word_reads()),
+        granted_ram_leases_supported(this->translator &&
+                                     this->translator->supports_granted_ram_leases()) {}
 
   // One shared lifetime per snapshot; copying a snapshot must not copy the
   // fault callback or separately contend on each backing object's reference count.
@@ -148,6 +150,7 @@ public:
   const std::shared_ptr<VmTransferEffectGate> effect_gate =
       std::make_shared<VmTransferEffectGate>();
   const bool ram_word_reads_supported;
+  const bool granted_ram_leases_supported;
   mutable util::DistributedSharedMutex mutex;
 };
 
@@ -506,7 +509,10 @@ const GpuVmAccess *GpuVmAccessBatchGuard::find_snapshot_vmid(const GpuVm *vm, ui
 void GpuVmAccessBatchGuard::retain_snapshot(const GpuVm *vm, AddressSpaceHandle handle,
                                             const GpuVmAccess &access, bool routed) {
   if (vm_access_batch_depth != 0) {
-    thread_cache().snapshots.push_back({vm, vm->instance_id_, handle, access, routed});
+    // Repeated owning requests can increment a worker-local reference
+    // count. The state, including its revocation gate, remains shared.
+    thread_cache().snapshots.push_back(
+        {vm, vm->instance_id_, handle, routed ? access.share_for_worker() : access, routed});
   }
 }
 
@@ -1534,6 +1540,20 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
   return VmAccessOutcome::Complete;
 }
 
+GpuVmTransferBatch::GpuVmTransferBatch(const GpuVmAccess &access, DeviceCacheCoherence &coherence,
+                                       size_t &completed_bytes, VmTransferToken &token,
+                                       bool allow_private)
+    : access_(access), coherence_(coherence), completed_bytes_(completed_bytes), token_(token) {
+  const auto &state = access_.access_state_;
+  if (allow_private && !completed_bytes_ && !token_.pending() && state &&
+      (state->ram_word_reads_supported || state->local_grants) && state->physical_memory) {
+    private_transfer_ = state->translator->prepare_private_transfer(*state->physical_memory);
+    try_private_ = private_transfer_ != nullptr;
+  }
+}
+
+GpuVmTransferBatch::~GpuVmTransferBatch() { end_private(); }
+
 VmAccessOutcome GpuVmTransferBatch::acquire() {
   if (!boundary_) {
     auto admitted = access_.admit_pt_rewalk();
@@ -1541,12 +1561,21 @@ VmAccessOutcome GpuVmTransferBatch::acquire() {
       return admitted.outcome;
     }
     pt_permit_ = std::move(admitted.permit);
-    boundary_.emplace(coherence_.acquire_atomic_boundary());
+    boundary_.emplace(coherence_.acquire_transfer_boundary());
   }
   return boundary_->outcome();
 }
 
+void GpuVmTransferBatch::end_private() {
+  try_private_ = false;
+  if (state_lock_.owns_lock()) {
+    private_transfer_->release();
+    state_lock_.unlock();
+  }
+}
+
 void GpuVmTransferBatch::release() {
+  end_private();
   boundary_.reset();
   pt_permit_.reset();
 }
@@ -1562,10 +1591,29 @@ VmAccessOutcome GpuVmTransferBatch::transfer(uint64_t address, std::span<Byte> b
   return outcome;
 }
 
-VmAccessOutcome GpuVmTransferBatch::read(uint64_t address, std::span<std::byte> bytes) {
+VmAccessOutcome GpuVmTransferBatch::read_slow(uint64_t address, std::span<std::byte> bytes) {
+  if (try_private_ && !state_lock_.owns_lock() && !bytes.empty() &&
+      bytes.size() - 1 <= UINT64_MAX - address) {
+    if (const auto outcome = acquire(); outcome != VmAccessOutcome::Complete)
+      return outcome;
+    state_lock_ = std::shared_lock(access_.access_state_->mutex);
+    const auto &state = *access_.access_state_;
+    // Resolve policy before locking the page table. A local grant proves
+    // read permission and a synchronous route. Recheck it at every effect.
+    if (state.valid && state.local_grants)
+      grant_ = access_.local_grant_view(address, bytes.size());
+    if (state.valid && (!state.local_grants || grant_) && private_transfer_->try_acquire() &&
+        try_read(address, bytes))
+      return VmAccessOutcome::Complete;
+  }
+  // Keep the same cache boundary through the scalar suffix. Private refusal
+  // has no effect and no earlier key or texel may be replayed.
+  end_private();
   return transfer(address, bytes);
 }
-VmAccessOutcome GpuVmTransferBatch::write(uint64_t address, std::span<const std::byte> bytes) {
+
+VmAccessOutcome GpuVmTransferBatch::write_slow(uint64_t address, std::span<const std::byte> bytes) {
+  end_private();
   return transfer(address, bytes);
 }
 
@@ -1843,6 +1891,11 @@ VmAccessOutcome GpuVmAccess::atomic_modify_lanes(
   }
   next_lane = lane_count;
   return VmAccessOutcome::Complete;
+}
+
+bool GpuVmAccess::supports_granted_ram_leases() const {
+  return access_state_ && access_state_->granted_ram_leases_supported &&
+         access_state_->valid.load(std::memory_order_relaxed);
 }
 
 bool GpuVmAccess::supports_ram_word_reads() const {
@@ -2657,11 +2710,17 @@ bool GpuVm::unregister_address_space(AddressSpaceHandle handle) {
 }
 
 std::optional<GpuVmAccess> GpuVm::snapshot(AddressSpaceHandle handle) const {
+  const auto *last = GpuVmAccessBatchGuard::Cache::last_routed;
   std::shared_lock lock(mutex_);
   const Binding *binding = find_locked(handle);
   if (binding == nullptr) {
     return std::nullopt;
   }
+  // The registry still selects the exact state and supplies fresh metadata.
+  // Reuse only the owner when its pointee is identical under the lock.
+  const auto &owner = last && last->access.access_state_ == binding->access_state
+                          ? last->access.access_state_
+                          : binding->access_state;
   return GpuVmAccess(handle,
                      {.vmid = binding->vmid,
                       .translation_epoch = binding->translation_epoch,
@@ -2669,7 +2728,7 @@ std::optional<GpuVmAccess> GpuVm::snapshot(AddressSpaceHandle handle) const {
                       .legacy_cache_compatible = binding->legacy_cache_compatible,
                       .ready = binding->access_state->translator != nullptr &&
                                binding->access_state->physical_memory != nullptr},
-                     binding->access_state);
+                     owner);
 }
 
 GpuVm::CurrentNamespaceLease

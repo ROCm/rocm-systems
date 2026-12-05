@@ -7,6 +7,7 @@
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
+#include "rocjitsu/vm/amdgpu/gpu_vm_transfer_batch.h"
 
 #include <gtest/gtest.h>
 
@@ -1582,6 +1583,37 @@ TEST(GpuVmTranslation, PublicSnapshotsRefreshQueueMetadataInsideAccessBatch) {
   EXPECT_EQ(gpu_vm.borrow_snapshot_vmid(7), borrowed_vmid);
 }
 
+TEST(GpuVmTranslation, OwningBatchSnapshotsTrackRootReplacementAndOutliveTheBatch) {
+  GpuVm vm;
+  auto translator = std::make_shared<ByteTranslator>();
+  auto original = std::make_shared<TestPhysicalMemory>();
+  auto replacement = std::make_shared<TestPhysicalMemory>();
+  replacement->system[0] = std::byte{0x42};
+  const AddressSpaceHandle handle = vm.register_translated(7, translator, original);
+  ASSERT_TRUE(handle);
+  std::optional<GpuVmAccess> owned;
+  {
+    const GpuVmAccessBatchGuard batch;
+    ASSERT_NE(vm.borrow_snapshot_vmid(7), nullptr);
+    const auto first = vm.snapshot(handle);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(vm.replace_translated(handle, translator, replacement));
+    EXPECT_TRUE(first->revoked());
+    const auto fresh = vm.snapshot(handle);
+    ASSERT_TRUE(fresh);
+    EXPECT_NE(fresh->cache_identity(), first->cache_identity());
+    ASSERT_NE(vm.borrow_snapshot_vmid(7), nullptr);
+    owned = vm.snapshot(handle);
+    ASSERT_TRUE(owned);
+    EXPECT_EQ(owned->cache_identity(), fresh->cache_identity());
+  }
+  std::array<std::byte, 1> value{};
+  EXPECT_EQ(owned->read(0, value), VmAccessOutcome::Complete);
+  EXPECT_EQ(value[0], std::byte{0x42});
+  ASSERT_TRUE(vm.invalidate(handle));
+  EXPECT_EQ(owned->read(0, value), VmAccessOutcome::Revoked);
+}
+
 TEST(GpuVmTranslation, AccessBatchAllowsSnapshotMissDuringInvalidation) {
   // Isolate the cross-binding lock-order case so a regression becomes a
   // bounded failure instead of hanging the test process.
@@ -1904,6 +1936,32 @@ TEST(GpuVmTranslation, RawWriteGateChecksAllWorkersAndReleasesOnAnotherThread) {
   EXPECT_TRUE(gate.try_close(0x2004, 4));
   EXPECT_FALSE(gate.try_close(0x1004, 4));
   EXPECT_FALSE(std::async(std::launch::async, [&] { return gate.try_acquire(0x3000, 4); }).get());
+}
+
+TEST(GpuVmTranslation, RawWriteGateBoundsNonallocatingAdmissionAndReusesReleasedSlots) {
+  VmRawBackingWriteGate gate;
+  EXPECT_FALSE(gate.try_acquire_no_alloc(UINT64_MAX, 2));
+  EXPECT_FALSE(gate.try_acquire_no_alloc(0, 0));
+  auto first = gate.try_acquire_no_alloc(0, 4);
+  auto second = gate.try_acquire_no_alloc(UINT64_MAX, 1);
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+  EXPECT_FALSE(gate.try_acquire_no_alloc(4, 4));
+  auto extra = gate.try_acquire(4, 4);
+  ASSERT_TRUE(extra);
+  EXPECT_FALSE(gate.try_close(4, 1));
+  EXPECT_FALSE(gate.try_close(UINT64_MAX - 1, 2));
+  std::thread([permit = std::move(*first)]() mutable { permit = {}; }).join();
+  auto closed = gate.try_close(0, 4);
+  ASSERT_TRUE(closed);
+  EXPECT_FALSE(gate.try_acquire_no_alloc(3, 2));
+  auto third = gate.try_acquire_no_alloc(8, 4);
+  ASSERT_TRUE(third);
+  EXPECT_FALSE(gate.try_close(11, 1));
+  extra.reset();
+  EXPECT_TRUE(gate.try_close(4, 4));
+  second.reset();
+  EXPECT_TRUE(gate.try_close(UINT64_MAX, 1));
 }
 
 TEST(GpuVmTranslation, LegacyRawWritePermitSpansAdmissionAndBackingEffect) {
@@ -3239,6 +3297,256 @@ TEST(GpuVmTranslationTest, MalformedResumeCancelsPostedWriteBeforeOwnerEffect) {
 } // namespace rocjitsu::amdgpu
 
 namespace rocjitsu::amdgpu {
+TEST(GpuVmTranslation, PrivateBatchPinsOnlyEligibleReadsAndRetainsOneCacheBoundary) {
+  GpuMemory memory("private_read_batch");
+  LegacyPageTable pages;
+  util::DistributedSharedMutex page_mutex;
+  auto request_mutex = std::make_shared<util::DistributedSharedMutex>();
+  alignas(4096) std::array<uint8_t, 4096> backing{};
+  constexpr auto sealed = LegacyHostExtentOwner::DriverSealedRam;
+  pages[4] = {backing.data(), Mtype::RW, sealed};
+  pages[5] = pages[4]; // Physical alias.
+  pages[6] = {backing.data(), Mtype::RW, LegacyHostExtentOwner::Application};
+  pages[7].host_extents = {{backing.data(), 2, 0, sealed}, {backing.data() + 2, 4094, 2, sealed}};
+  GpuVm vm;
+  LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto handle =
+      adapter.register_address_space(7, &pages, &page_mutex, nullptr, request_mutex);
+  const auto access = vm.snapshot(handle);
+  ASSERT_TRUE(access);
+  DeviceCacheCoherence coherence;
+  size_t completed = 0;
+  VmTransferToken token;
+  uint32_t value = 0;
+  auto bytes = std::as_writable_bytes(std::span{&value, 1});
+  auto can_mutate = [&] {
+    return std::async(
+               std::launch::async,
+               [&] { return std::unique_lock(*request_mutex, std::try_to_lock).owns_lock(); })
+        .get();
+  };
+  for (bool allow : {false, true}) {
+    const auto epoch = coherence.current_epoch();
+    GpuVmTransferBatch batch(*access, coherence, completed, token, allow);
+    ASSERT_EQ(batch.read(0x4000, bytes), VmAccessOutcome::Complete);
+    EXPECT_EQ(can_mutate(), !allow || kSanitizedVmMetadata);
+    value = 0x12345678;
+    ASSERT_EQ(batch.write(0x5000, bytes), VmAccessOutcome::Complete);
+    EXPECT_TRUE(can_mutate());
+    value = 0;
+    ASSERT_EQ(batch.read(0x4000, bytes), VmAccessOutcome::Complete);
+    EXPECT_EQ(value, 0x12345678u);
+    EXPECT_EQ(coherence.current_epoch(), epoch + 1);
+  }
+  {
+    GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+    ASSERT_EQ(batch.read(0x4000, bytes), VmAccessOutcome::Complete);
+    ASSERT_EQ(batch.read(0x6000, bytes), VmAccessOutcome::Complete);
+    EXPECT_TRUE(can_mutate());
+  }
+  {
+    GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+    ASSERT_EQ(batch.read(0x4000, bytes), VmAccessOutcome::Complete);
+    EXPECT_EQ(batch.read(0x7000, bytes), VmAccessOutcome::Faulted);
+    EXPECT_EQ(value, 0x12345678u);
+    EXPECT_EQ(completed, 0u);
+    EXPECT_TRUE(can_mutate());
+  }
+  GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+  ASSERT_TRUE(vm.invalidate(handle));
+  EXPECT_EQ(batch.read(0x4000, bytes), VmAccessOutcome::Revoked);
+}
+
+TEST(GpuVmTranslation, PrivateBatchAlternatesPagesAndResolvesBothSidesOfBoundary) {
+  GpuMemory memory("private_read_pages");
+  LegacyPageTable pages;
+  util::DistributedSharedMutex page_mutex;
+  auto request_mutex = std::make_shared<util::DistributedSharedMutex>();
+  alignas(4096) std::array<uint8_t, 8192> backing{};
+  backing[0] = 0x34;
+  backing[8191] = 0x12;
+  constexpr auto sealed = LegacyHostExtentOwner::DriverSealedRam;
+  pages[4] = {backing.data() + 4096, Mtype::RW, sealed};
+  pages[5] = {backing.data(), Mtype::RW, sealed};
+  pages[6] = pages[4];
+  GpuVm vm;
+  LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto handle =
+      adapter.register_address_space(7, &pages, &page_mutex, nullptr, request_mutex);
+  const auto access = vm.snapshot(handle);
+  ASSERT_TRUE(access);
+  DeviceCacheCoherence coherence;
+  size_t completed = 0;
+  VmTransferToken token;
+  GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+  std::array<std::byte, 2> bytes{};
+  for (uint64_t address : {0x4fff, 0x5000, 0x4fff, 0x5000, 0x6fff, 0x4fff}) {
+    ASSERT_EQ(batch.read(address, std::span(bytes).first(1)), VmAccessOutcome::Complete);
+    EXPECT_EQ(bytes[0], address == 0x5000 ? std::byte{0x34} : std::byte{0x12});
+  }
+  ASSERT_EQ(batch.read(0x4fff, bytes), VmAccessOutcome::Complete);
+  EXPECT_EQ(bytes[0], std::byte{0x12});
+  EXPECT_EQ(bytes[1], std::byte{0x34});
+}
+
+TEST(GpuVmTranslation, PrivateBatchRevalidatesEachWritablePageAndFallsBackInOrder) {
+  GpuMemory memory("private_write_batch");
+  LegacyPageTable pages;
+  util::DistributedSharedMutex page_mutex;
+  auto request_mutex = std::make_shared<util::DistributedSharedMutex>();
+  auto publication = std::make_shared<std::atomic<uint64_t>>(1);
+  auto gate = std::make_shared<VmRawBackingWriteGate>();
+  alignas(4096) std::array<uint8_t, 4096> backing{};
+  pages[4] = {backing.data(), Mtype::RW, LegacyHostExtentOwner::DriverSealedRam};
+  pages[5] = pages[4];
+  pages[6] = {backing.data(), Mtype::RW, LegacyHostExtentOwner::Application};
+  pages[7] = pages[4];
+  GpuVm vm;
+  LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto handle = adapter.register_address_space(
+      7, {.page_table = &pages,
+          .page_table_mutex = &page_mutex,
+          .request_mutex = request_mutex,
+          .access_admission =
+              [](uint64_t, size_t, VmAccessKind) {
+                return VmAccessAdmission{.outcome = VmAccessOutcome::Faulted};
+              },
+          .local_grant_epoch = publication,
+          .local_grant =
+              [publication](uint64_t, size_t) {
+                return publication->load() == 1 ? VmLocalGrant{0x4000, 0x7008, 1} : VmLocalGrant{};
+              },
+          .pins_local_grants = true,
+          .raw_write_gate = gate});
+  const auto access = vm.snapshot(handle);
+  ASSERT_TRUE(access);
+  DeviceCacheCoherence coherence;
+  size_t completed = 0;
+  VmTransferToken token;
+  std::array<std::byte, 2> bytes{};
+  const std::array pair{std::byte{0x12}, std::byte{0x34}};
+  {
+    const auto epoch = coherence.current_epoch();
+    GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+    ASSERT_EQ(batch.read(0x407f, bytes), VmAccessOutcome::Complete);
+    ASSERT_EQ(batch.write(0x507f, pair), VmAccessOutcome::Complete);
+    ASSERT_EQ(batch.read(0x407f, bytes), VmAccessOutcome::Complete);
+    EXPECT_EQ(bytes, pair);
+    ASSERT_EQ(batch.write(0x4081, pair), VmAccessOutcome::Complete);
+    EXPECT_EQ(bool(gate->try_close(0x4081, 2)), !access->supports_granted_ram_leases());
+    ASSERT_EQ(batch.write(0x6083, pair), VmAccessOutcome::Complete);
+    EXPECT_TRUE(gate->try_close(0x4000, 0x3000));
+    EXPECT_EQ(backing[129], 0x12);
+    EXPECT_EQ(backing[132], 0x34);
+    EXPECT_EQ(coherence.current_epoch(), epoch + 1);
+  }
+  {
+    // Repeated reads must see intervening writes through another translation.
+    GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+    std::array<std::byte, 4> word{};
+    const std::array first{std::byte{9}, std::byte{8}, std::byte{7}, std::byte{6}};
+    const std::array second{std::byte{5}, std::byte{4}, std::byte{3}, std::byte{2}};
+    ASSERT_EQ(batch.read(0x40fc, word), VmAccessOutcome::Complete);
+    ASSERT_EQ(batch.write(0x50fc, first), VmAccessOutcome::Complete);
+    ASSERT_EQ(batch.read(0x40fc, word), VmAccessOutcome::Complete);
+    EXPECT_EQ(word, first);
+    ASSERT_EQ(batch.write(0x50fc, second), VmAccessOutcome::Complete);
+    ASSERT_EQ(batch.read(0x40fc, word), VmAccessOutcome::Complete);
+    EXPECT_EQ(word, second);
+    ASSERT_EQ(batch.read(0x50ff, std::span{word}.first(1)), VmAccessOutcome::Complete);
+    EXPECT_EQ(word.front(), second.back());
+    ASSERT_EQ(batch.read(0x40fe, word), VmAccessOutcome::Complete);
+    EXPECT_EQ(word, (std::array{second[2], second[3], std::byte{}, std::byte{}}));
+    // A cached full page does not extend the grant.
+    ASSERT_EQ(batch.read(0x7004, word), VmAccessOutcome::Complete);
+    EXPECT_EQ(batch.read(0x7008, word), VmAccessOutcome::Faulted);
+  }
+  {
+    // A partial page grant authorizes only the scalar subspan.
+    GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+    ASSERT_EQ(batch.read(0x4000, bytes), VmAccessOutcome::Complete);
+    ASSERT_EQ(batch.write(0x7006, pair), VmAccessOutcome::Complete);
+    EXPECT_TRUE(gate->try_close(0x7006, 2));
+    EXPECT_EQ(batch.write(0x7008, pair), VmAccessOutcome::Faulted);
+    EXPECT_EQ(backing[7], 0x34);
+    EXPECT_EQ(backing[8], 0);
+  }
+  {
+    // A concurrent mapping user forces per-transaction stripe locks.
+    const auto busy = rocjitsu::host_mapping_lock().lock_shared();
+    const auto store = [&] {
+      GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+      return batch.read(0x4000, bytes) == VmAccessOutcome::Complete &&
+             batch.write(0x500a, pair) == VmAccessOutcome::Complete;
+    };
+    EXPECT_TRUE(std::async(std::launch::async, store).get());
+    EXPECT_EQ(backing[11], 0x34);
+  }
+  {
+    // A closed byte blocks page admission, but only an overlapping scalar
+    // store should retry. Earlier effects remain visible through the alias.
+    auto closed = gate->try_close(0x5002, 1);
+    ASSERT_TRUE(closed);
+    GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+    ASSERT_EQ(batch.read(0x4000, bytes), VmAccessOutcome::Complete);
+    ASSERT_EQ(batch.write(0x5000, pair), VmAccessOutcome::Complete);
+    EXPECT_EQ(batch.write(0x5002, pair), VmAccessOutcome::Unavailable);
+    EXPECT_EQ(backing[0], 0x12);
+    EXPECT_EQ(backing[2], 0);
+    EXPECT_EQ(completed, 0u);
+  }
+  {
+    GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+    ASSERT_EQ(batch.read(0x4000, bytes), VmAccessOutcome::Complete);
+    ASSERT_EQ(batch.write(0x5002, pair), VmAccessOutcome::Complete);
+    publication->fetch_add(1);
+    EXPECT_EQ(batch.write(0x5004, pair), VmAccessOutcome::Faulted);
+    EXPECT_EQ(backing[3], 0x34);
+    EXPECT_EQ(backing[4], 0);
+    EXPECT_TRUE(gate->try_close(0x5000, 4096));
+  }
+}
+
+TEST(GpuVmTranslation, PrivateBatchHonorsLocalGrantRetirementAndCoverage) {
+  GpuMemory memory("private_grant_batch");
+  LegacyPageTable pages;
+  util::DistributedSharedMutex page_mutex;
+  auto request_mutex = std::make_shared<util::DistributedSharedMutex>();
+  auto publication = std::make_shared<std::atomic<uint64_t>>(1);
+  std::array<uint8_t, 4096> backing{123};
+  pages[4] = {backing.data(), Mtype::RW, LegacyHostExtentOwner::DriverSealedRam};
+  GpuVm vm;
+  LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto handle = adapter.register_address_space(
+      7, {.page_table = &pages,
+          .page_table_mutex = &page_mutex,
+          .request_mutex = request_mutex,
+          .access_admission =
+              [](uint64_t, size_t, VmAccessKind) {
+                return VmAccessAdmission{.outcome = VmAccessOutcome::Faulted};
+              },
+          .local_grant_epoch = publication,
+          .local_grant =
+              [publication](uint64_t, size_t) {
+                return publication->load() == 1 ? VmLocalGrant{0x4000, 0x4004, 1} : VmLocalGrant{};
+              }});
+  const auto access = vm.snapshot(handle);
+  ASSERT_TRUE(access);
+  DeviceCacheCoherence coherence;
+  for (bool retire : {false, true}) {
+    size_t completed = 0;
+    VmTransferToken token;
+    std::array<std::byte, 1> byte{};
+    GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+    ASSERT_EQ(batch.read(0x4000, byte), VmAccessOutcome::Complete);
+    if (retire)
+      publication->fetch_add(1);
+    EXPECT_EQ(batch.read(retire ? 0x4001 : 0x4004, byte), VmAccessOutcome::Faulted);
+    EXPECT_EQ(byte[0], std::byte{123});
+    EXPECT_EQ(completed, 0u);
+  }
+}
+
 TEST(GpuVmTranslation, StableRamLeaseRejectsUnknownBackingAndPinsTheWholeRange) {
   GpuMemory memory("stable_ram");
   LegacyPageTable page_table;
@@ -3512,7 +3820,7 @@ TEST(GpuVmTranslation, StableRamLeaseDestroysPreparedStorageAfterReleasingOperat
 
             private:
               const Translator &owner_;
-              std::shared_lock<util::DistributedSharedMutex> mapping_;
+              rocjitsu::HostMappingLock::SharedGuard mapping_;
             };
             return std::make_unique<Request>(*this);
           }
@@ -3606,6 +3914,150 @@ TEST(GpuVmTranslation, PreparedRamLeaseRevalidatesMappingAndSnapshotBeforeAdmiss
   EXPECT_FALSE(admitted->try_acquire());
 }
 
+TEST(GpuVmTranslation, GrantedRamLeasePinsBothLocalRangesAndRejectsStalePreparation) {
+  GpuMemory memory("granted_ram");
+  LegacyPageTable pages;
+  util::DistributedSharedMutex page_mutex;
+  auto requests = std::make_shared<util::DistributedSharedMutex>();
+  auto epoch = std::make_shared<std::atomic<uint64_t>>(1);
+  auto gate = std::make_shared<VmRawBackingWriteGate>();
+  std::array<uint8_t, 8192> backing{};
+  constexpr auto sealed = LegacyHostExtentOwner::DriverSealedRam;
+  pages[4] = {backing.data(), Mtype::RW, sealed};
+  pages[5] = {backing.data() + 4096, Mtype::RW, sealed};
+  RecordingFaultReporter reporter;
+  GpuVm vm;
+  LegacyGpuVmAdapter adapter(vm, &memory);
+  uint64_t limit = 0x6000;
+  unsigned lookups = 0;
+  LegacyAddressSpaceRegistration registration{.page_table = &pages,
+                                              .page_table_mutex = &page_mutex,
+                                              .request_mutex = requests,
+                                              .fault_reporter = &reporter,
+                                              .local_grant_epoch = epoch,
+                                              .local_grant =
+                                                  [&](uint64_t, size_t) {
+                                                    ++lookups;
+                                                    return VmLocalGrant{0x4000, limit, 0};
+                                                  },
+                                              .raw_write_gate = gate};
+  constexpr std::array<VmRamRange, 2> ranges{{{0x4000, 4096}, {0x5000, 4096}}};
+  auto independent = vm.snapshot(adapter.register_address_space(7, registration));
+  ASSERT_TRUE(independent);
+  EXPECT_FALSE(independent->supports_granted_ram_leases());
+  EXPECT_FALSE(independent->try_lease_ram(ranges));
+  EXPECT_EQ(lookups, 0u);
+  registration.pins_local_grants = true;
+  const auto handle = adapter.register_address_space(8, registration);
+  auto access = vm.snapshot(handle);
+  ASSERT_TRUE(access);
+#if defined(RJ_GPU_VM_TRANSLATION_TEST_WITH_ASAN)
+  EXPECT_FALSE(access->supports_granted_ram_leases());
+  EXPECT_FALSE(access->try_lease_ram(ranges));
+  EXPECT_EQ(lookups, 0u);
+  return;
+#endif
+  EXPECT_TRUE(access->supports_granted_ram_leases());
+  EXPECT_TRUE(access->supports_ram_word_reads());
+  uint32_t first = 0xcccccccc, last = first;
+  const std::array<VmRamWordRead, 2> words{{{0x4000, &first}, {0x5ffc, &last}}};
+  // Synchronous gathers cannot call the frontend even on a cold miss.
+  EXPECT_FALSE(access->try_read_ram_words({0x4000, 8192}, words));
+  EXPECT_EQ(first, 0xcccccccc);
+  EXPECT_EQ(last, 0xcccccccc);
+  EXPECT_EQ(lookups, 0u);
+  auto request = access->prepare_ram_lease(ranges);
+  ASSERT_TRUE(request);
+  // Preparation alone must neither close a range nor stabilize the mapping.
+  EXPECT_TRUE(gate->try_close(0x4000, 8192));
+  const auto prepared_lookups = lookups;
+  ASSERT_TRUE(request->try_acquire());
+  EXPECT_EQ(lookups, prepared_lookups);
+  EXPECT_FALSE(gate->try_close(0x4000, 1));
+  EXPECT_FALSE(gate->try_close(0x5fff, 1));
+  request->bytes(0).front() = std::byte{0x12};
+  request->bytes(1).back() = std::byte{0x34};
+  request->release();
+  EXPECT_TRUE(gate->try_close(0x4000, 8192));
+  EXPECT_EQ(backing.front(), 0x12);
+  EXPECT_EQ(backing.back(), 0x34);
+  // Preparation warmed the local grant. The same protected envelope now
+  // permits an ordered, allocation-free read without a frontend lookup.
+  ASSERT_TRUE(access->try_read_ram_words({0x4000, 8192}, words));
+  EXPECT_EQ(std::memcmp(&first, backing.data(), sizeof(first)), 0);
+  EXPECT_EQ(std::memcmp(&last, backing.data() + 8188, sizeof(last)), 0);
+  EXPECT_EQ(lookups, prepared_lookups);
+  // Another binding can displace the last entry without evicting the
+  // existing grant. The lookup-free gather still validates its own identity.
+  ASSERT_TRUE(independent->local_grant_view(0x4000, 4));
+  const auto after_other = lookups;
+  ASSERT_TRUE(access->try_read_ram_words({0x4000, 8192}, words));
+  EXPECT_EQ(lookups, after_other);
+  const auto read_batch = [&] {
+    DeviceCacheCoherence coherence;
+    size_t completed = 0;
+    VmTransferToken token;
+    GpuVmTransferBatch batch(*access, coherence, completed, token, true);
+    std::array<std::byte, 2> bytes{};
+    const auto one = std::span{bytes}.first(1);
+    return batch.read(0x4000, one) == VmAccessOutcome::Complete && bytes[0] == std::byte{0x12} &&
+           batch.read(0x5fff, one) == VmAccessOutcome::Complete && bytes[0] == std::byte{0x34} &&
+           batch.read(0x407f, bytes) == VmAccessOutcome::Complete && bytes[0] == std::byte{};
+  };
+  EXPECT_TRUE(read_batch());
+  {
+    // A concurrent mapping user forces per-transaction stripe locking.
+    const auto busy = rocjitsu::host_mapping_lock().lock_shared();
+    EXPECT_TRUE(std::async(std::launch::async, read_batch).get());
+  }
+  // A closed second range, a busy backing transaction or a nonprivate
+  // mapping releases every permit and returns to the ordinary access path.
+  {
+    auto closed = gate->try_close(0x5fff, 1);
+    ASSERT_TRUE(closed);
+    EXPECT_FALSE(access->try_lease_ram(ranges));
+    EXPECT_TRUE(gate->try_close(0x4000, 1));
+  }
+  {
+    const auto busy = rocjitsu::host_mapping_lock().lock_shared();
+    EXPECT_FALSE(
+        std::async(std::launch::async, [&] { return bool(access->try_lease_ram(ranges)); }).get());
+  }
+  pages[5].host_extents.front().owner = LegacyHostExtentOwner::Driver;
+  EXPECT_FALSE(access->try_lease_ram(ranges));
+  pages[5].host_extents.front().owner = sealed;
+  pages[5].host_extents.front().host_ptr = nullptr;
+  EXPECT_FALSE(access->try_lease_ram(0x5010, 4));
+  pages[5].host_extents.front().host_ptr = reinterpret_cast<uint8_t *>(UINTPTR_MAX - 7);
+  EXPECT_FALSE(access->try_lease_ram(0x5010, 4));
+  pages[5].host_extents.front().host_ptr = backing.data() + 4096;
+  request = access->prepare_ram_lease(ranges);
+  ASSERT_TRUE(request);
+  {
+    std::unique_lock update(*requests);
+    --limit;
+    ++*epoch;
+  }
+  first = last = 0xcccccccc;
+  const auto prior_lookups = lookups;
+  EXPECT_FALSE(access->try_read_ram_words({0x4000, 8192}, words));
+  EXPECT_EQ(lookups, prior_lookups);
+  EXPECT_EQ(first, 0xcccccccc);
+  EXPECT_EQ(last, 0xcccccccc);
+  EXPECT_FALSE(request->try_acquire());
+  EXPECT_FALSE(access->try_lease_ram(ranges));
+  EXPECT_TRUE(access->try_lease_ram(0x5000, 4095));
+  {
+    std::unique_lock update(*requests);
+    epoch->store(UINT64_MAX);
+  }
+  EXPECT_FALSE(access->try_lease_ram(0x5000, 4095));
+  EXPECT_TRUE(vm.unregister_address_space(handle));
+  EXPECT_FALSE(access->supports_granted_ram_leases());
+  EXPECT_TRUE(gate->try_close(0x4000, 8192));
+  EXPECT_TRUE(reporter.addresses.empty());
+}
+
 TEST(GpuVmTranslation, PreparedRamLeaseDeclinesRawRequestOwnerReplacement) {
   GpuMemory memory("prepared_owner");
   LegacyPageTable first, second;
@@ -3680,7 +4132,7 @@ TEST(GpuVmTranslation, PreparedRamLeaseStorageDestructionCanReenterAfterCallerBo
 
             private:
               const Translator &owner_;
-              std::shared_lock<util::DistributedSharedMutex> mapping_;
+              rocjitsu::HostMappingLock::SharedGuard mapping_;
             };
             return std::make_unique<Request>(*this);
           }

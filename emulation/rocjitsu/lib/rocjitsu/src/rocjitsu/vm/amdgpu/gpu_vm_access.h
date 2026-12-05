@@ -1036,6 +1036,8 @@ public:
   /// The admission pins mappings, not data; this is not an atomic RAM snapshot.
   [[nodiscard]] bool try_read_ram_words(VmRamRange envelope,
                                         std::span<const VmRamWordRead> words) const;
+  /// A granted lease only proves access during its own lifetime.
+  [[nodiscard]] bool supports_granted_ram_leases() const;
   /// Optional fault-free private RAM transaction. Refusal has no guest effects;
   /// callers must retain their original ordered access path as fallback.
   [[nodiscard]] std::unique_ptr<VmRamLease> try_lease_ram(uint64_t address, std::size_t size) const;

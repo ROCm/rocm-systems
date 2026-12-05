@@ -234,6 +234,56 @@ TEST(GraphicsInterpW32, MatchesTheGuestModelWithoutGuestControls) {
   }
 }
 
+// Alias the broadcast source and place exceptional inputs in the second SIMD block.
+// A whole-wave fallback must still see the original first block.
+TEST(GraphicsInterpW32, DenormalControlsMatchMixedFmaWithAliasedSource) {
+  using namespace rocjitsu::arith::test;
+  struct Inputs {
+    uint32_t x, y, z;
+  };
+  constexpr Inputs inputs[] = {
+      {0x40490fdb, 0x3f7fffff, 0xbf800000}, // Ordinary nearest-even FMA
+      {0x80000000, 0x3f800000, 0x80000000}, // Matching negative zeros
+      {0x7f7fffff, 0x40000000, 0},          // Finite overflow
+      {0x00800000, 0x3f7fffff, 0},          // Tiny product rounding to the minimum normal
+      {0x80800000, 0x3f000000, 0},          // Negative subnormal output
+      {0x80000001, 0x7f7fffff, 0},          // Subnormal input
+      {0x7f800001, 0x3f800000, 0},          // Signaling NaN
+      {0x7f800000, 0, 0xffc00001},          // Invalid product
+  };
+  constexpr uint32_t exec = 0x29a57fbd;
+  for (auto cpu : supported_cpu_levels()) {
+    for (const uint64_t flush :
+         {RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+          RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
+      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush;
+      for (bool p2 : {false, true}) {
+        auto call = p2 ? rj_arith_v_interp_p2_f32_w32 : rj_arith_v_interp_p10_f32_w32;
+        for (auto input : inputs) {
+          SCOPED_TRACE(::testing::Message() << flags << '/' << p2 << '/' << input.x);
+          Registers<6, 32> r{};
+          for (int lane = 0; lane < 32; ++lane) {
+            const auto v = lane < 16 ? inputs[0] : input;
+            r.v[0][lane] = (lane & 3) == (p2 ? 2 : 1) ? v.x : 0x3e800000;
+            r.v[1][lane] = v.y;
+            r.v[2][lane] = p2 || !(lane & 3) ? v.z : 0x3f000000;
+            r.v[3][lane] = v.x;
+            r.v[4][lane] = v.z;
+            r.v[5][lane] = r.v[0][lane];
+          }
+          ASSERT_EQ(rj_arith_v_fma_mix_f32_w32(flags, exec, 0, r.v + 5, r.v + 3, r.v + 1, r.v + 4,
+                                               nullptr),
+                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags, exec, 0, r.v, r.v, r.v + 1, r.v + 2), RJ_ARITH_SUCCESS);
+          for (int lane = 0; lane < 32; ++lane) {
+            EXPECT_EQ(r.v[0][lane], r.v[5][lane]) << lane;
+          }
+        }
+      }
+    }
+  }
+}
+
 // Distinguish finite overflow from infinity inputs, including the other packed half.
 TEST(GraphicsInterpW32, LooseFiniteOverflowAndGuestControls) {
   using namespace rocjitsu::arith::test;

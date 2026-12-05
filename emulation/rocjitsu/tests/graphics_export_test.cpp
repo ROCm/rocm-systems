@@ -22,13 +22,16 @@
 #include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/graphics/attachment_metadata.h"
+#include "rocjitsu/vm/graphics/attachment_range.h"
 #include "rocjitsu/vm/graphics/command_state.h"
 #include "rocjitsu/vm/graphics/graphics_draw.h"
 #include "rocjitsu/vm/graphics/graphics_stage.h"
 #include "rocjitsu/vm/graphics/image_address.h"
 #include "rocjitsu/vm/graphics/image_bc.h"
 #include "rocjitsu/vm/graphics/image_filter.h"
+#include "rocjitsu/vm/graphics/raster_coverage.h"
 #include "rocjitsu/vm/graphics/raster_math.h"
+#include "rocjitsu/vm/graphics/round_even.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "util/data_types.h"
 
@@ -37,6 +40,8 @@
 #include <cfenv>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <tuple>
 
 #include <gtest/gtest.h>
 
@@ -50,13 +55,14 @@ public:
     for (const auto &batch : draw.fragments_) {
       bits.push_back(batch.relative_layer);
       bits.push_back(batch.front);
-      bits.push_back(batch.parameters.size());
-      bits.insert(bits.end(), batch.parameters.begin(), batch.parameters.end());
+      const auto parameters = draw.fragment_parameters(batch);
+      bits.push_back(parameters.size());
+      bits.insert(bits.end(), parameters.begin(), parameters.end());
       for (uint32_t lane = 0; lane < batch.lanes.size(); ++lane) {
         const auto &fragment = batch.lanes[lane];
         bits.push_back(fragment.x);
         bits.push_back(fragment.y);
-        bits.push_back(fragment.covered);
+        bits.push_back(batch.covered(lane));
         bits.push_back(fragment.stencil_reference);
         bits.push_back(fragment.stencil_exported);
         for (float value :
@@ -73,8 +79,7 @@ public:
     return bits;
   }
 
-  // Used only by the unused-input contract test. Existing complete private
-  // snapshots above continue comparing every field without normalization.
+  // Ignore unused linear inputs when comparing scalar and batched interpolation.
   static std::vector<uint32_t> consumed_fragment_bits(const GraphicsDraw &draw) {
     auto consumed = draw;
     if (!(draw.context_[0x198] & 0x70))
@@ -98,19 +103,16 @@ public:
   static void poison_retired_fragment_storage(GraphicsDraw &draw, size_t waves) {
     draw.fragments_.resize(waves);
     const float poison = std::bit_cast<float>(0x7f801234u);
-    for (auto &batch : draw.fragments_)
-      batch.lanes.fill({-17,
-                        29,
-                        poison,
-                        poison,
-                        poison,
-                        poison,
-                        poison,
-                        {poison, poison, poison},
-                        true,
-                        0xab,
-                        true});
+    for (auto &batch : draw.fragments_) {
+      batch.covered_lanes = UINT64_MAX;
+      batch.lanes.fill(
+          {-17, 29, poison, poison, poison, poison, poison, {poison, poison, poison}, 0xab, true});
+    }
     draw.fragments_.clear();
+  }
+
+  static size_t parameter_storage(const GraphicsDraw &draw) {
+    return draw.fragment_parameters_.size();
   }
 
   static std::array<size_t, 3> export_storage(const GraphicsDraw &draw) {
@@ -127,7 +129,7 @@ public:
   static bool exports_prepared(const GraphicsDraw &draw) { return draw.fragment_exports_prepared_; }
 
   static bool covered(const GraphicsDraw &draw, uint32_t wave, uint32_t lane) {
-    return draw.fragments_.at(wave).lanes[lane].covered;
+    return draw.fragments_.at(wave).covered(lane);
   }
 
   static bool front(const GraphicsDraw &draw, uint32_t wave) {
@@ -136,7 +138,11 @@ public:
 
   static bool parallel_output(GraphicsDraw &draw, const GpuVmAccess &memory,
                               CpuDispatchPool &pool) {
-    return draw.try_parallel_outputs(memory, pool, 4);
+    return draw.try_ram_outputs(memory, &pool, 4, false);
+  }
+
+  static bool serial_ram_output(GraphicsDraw &draw, const GpuVmAccess &memory) {
+    return draw.try_ram_outputs(memory, nullptr, 1, true);
   }
 
   static void seed_early_depth_waves(GraphicsDraw &draw, uint32_t wave_size, bool greater) {
@@ -145,14 +151,18 @@ public:
     draw.fragment_wave_size_ = wave_size;
     draw.next_raster_group_ = draw.vertex_groups_.size();
     draw.fragments_.resize(3);
+    draw.fragment_parameters_ = {0x100u, 0x101u, 0x102u};
     for (uint32_t index = 0; index < 3; ++index) {
       auto &batch = draw.fragments_[index];
-      batch.parameters = {0x100u + index};
+      batch.parameter_offset = index;
+      batch.parameter_words = 1;
+      batch.covered_lanes = 0;
       for (uint32_t lane = 0; lane < wave_size; ++lane) {
         auto &fragment = batch.lanes[lane];
         fragment.x = lane % 16;
         fragment.y = lane / 16;
-        fragment.covered = lane % 4 != 3 && (index != 2 || lane < 17);
+        if (lane % 4 != 3 && (index != 2 || lane < 17))
+          batch.covered_lanes |= uint64_t{1} << lane;
         fragment.z = (index == 1) != greater ? 0.25f : 0.75f;
         fragment.pull_model[2] = 1.0f;
       }
@@ -193,7 +203,8 @@ public:
     auto &batch = draw.fragments_.front();
     batch = {};
     batch.relative_layer = 0x1234;
-    batch.parameters = {0x01234567, 0, 0, 0, 0x89abcdef, 0, 0, 0, 0x7f801234, 0, 0, 0};
+    draw.fragment_parameters_ = {0x01234567, 0, 0, 0, 0x89abcdef, 0, 0, 0, 0x7f801234, 0, 0, 0};
+    batch.parameter_words = draw.fragment_parameters_.size();
     draw.sh_[0xb] = 2u << 1;
     draw.sh_[0xc] = 0x76543210;
     draw.sh_[0xd] = 0xfedcba98;
@@ -208,8 +219,13 @@ public:
       f.linear_j = std::bit_cast<float>(0xbf800000u + lane);
       f.pull_model = {std::bit_cast<float>(0x7f800001u + lane), -0.0f,
                       zero_first_reciprocal && lane == 0 ? 0.0f : 1.0f};
-      f.covered = (0xa5u >> lane) & 1;
     }
+    batch.covered_lanes = 0xa5;
+  }
+
+  static void set_fragment_pull_w(GraphicsDraw &draw, uint32_t bits) {
+    for (uint32_t lane = 0; lane < draw.fragment_wave_size_; ++lane)
+      draw.fragments_.front().lanes[lane].pull_model[2] = std::bit_cast<float>(bits);
   }
 
   static void set_fragment_inputs(GraphicsDraw &draw, uint32_t mask) {
@@ -538,11 +554,208 @@ struct EarlyDepthRam {
         adapter.register_address_space(7, &table, &table_mutex, nullptr, request_mutex));
     fill(0x3f000000);
   }
+  std::optional<amdgpu::GpuVmAccess> granted_access() {
+    const auto handle = adapter.register_address_space(
+        8, {.page_table = &table,
+            .page_table_mutex = &table_mutex,
+            .request_mutex = request_mutex,
+            .local_grant_epoch = std::make_shared<const std::atomic<uint64_t>>(1),
+            .local_grant = [](uint64_t, size_t) { return amdgpu::VmLocalGrant{0, UINT64_MAX, 0}; },
+            .pins_local_grants = true,
+            .raw_write_gate = std::make_shared<amdgpu::VmRawBackingWriteGate>()});
+    return vm.snapshot(handle);
+  }
   void fill(uint32_t depth) {
     for (size_t offset = 0; offset < bytes.size(); offset += sizeof(depth))
       std::memcpy(bytes.data() + offset, &depth, sizeof(depth));
   }
 };
+
+TEST_P(GraphicsExportTest, TemporaryFrontendGrantsCannotSuppressFragmentInvocations) {
+  using Access = amdgpu::GraphicsDrawTestAccess;
+  EarlyDepthRam ram(memory_);
+  auto access = ram.granted_access();
+  ASSERT_TRUE(access);
+  if (access->supports_granted_ram_leases()) {
+    ASSERT_TRUE(access->try_lease_ram(EarlyDepthRam::base, ram.bytes.size()));
+  }
+  amdgpu::GraphicsDraw draw(early_depth_state(), GetParam(), 3);
+  Access::seed_early_depth_waves(draw, 32, false);
+  EXPECT_FALSE(Access::select_early_depth(draw, *access));
+  EXPECT_EQ(Access::selected_dispatch(draw).total_wgs, 3u);
+  ASSERT_TRUE(Access::select_early_depth(draw, *ram.access));
+}
+
+TEST_P(GraphicsExportTest, GrantedMetadataPreservesPartialExpansionAndFailure) {
+  if (GetParam() == rocjitsu::IsaFamily::Rdna4)
+    GTEST_SKIP();
+  EarlyDepthRam ram(memory_);
+  auto access = ram.granted_access();
+  ASSERT_TRUE(access);
+  constexpr uint64_t metadata = EarlyDepthRam::base + 0x40000;
+  auto state = early_depth_state();
+  auto &ctx = state.context_registers;
+  ctx[0x10] = 3 | (24 << 4) | (1u << 29); // D32 with HTILE.
+  ctx[0x2af] = 1u << 18;
+  ctx[5] = metadata >> 8;
+  const auto run = [&](const auto &binding, bool lease) {
+    ram.fill(0x3f000000);
+    for (uint32_t x : {0u, 8u}) {
+      const auto key_address = *amdgpu::gfx11_metadata_address(metadata, x, 0, 16, 4, 4, 24, true);
+      const uint32_t key = x ? 1 : 0; // Clear followed by an unsupported key.
+      std::memcpy(ram.bytes.data() + (key_address - ram.base), &key, sizeof(key));
+    }
+    amdgpu::GraphicsDraw draw(state, GetParam(), 3);
+    export_rectangle_vertices(draw);
+    EXPECT_FALSE(draw.advance(binding, nullptr, 1, lease));
+    return draw.error();
+  };
+  EXPECT_EQ(run(*access, false), "graphics attachment expansion failed");
+  const auto expected = ram.bytes;
+  EXPECT_EQ(run(*access, true), "graphics attachment expansion failed");
+  EXPECT_EQ(ram.bytes, expected);
+  // Shader iteration leaves the storage layout unchanged. Preserve each
+  // binding's original expansion diagnostic and the same ordered prefix.
+  ASSERT_TRUE(ram.access);
+  const auto ungranted = run(*ram.access, true);
+  EXPECT_FALSE(ungranted.empty());
+  EXPECT_EQ(ram.bytes, expected);
+  ctx[0x293] |= 1u << 16; // PS_ITER_SAMPLE
+  EXPECT_EQ(run(*ram.access, true), ungranted);
+  EXPECT_EQ(ram.bytes, expected);
+  EXPECT_EQ(run(*access, true), "graphics attachment expansion failed");
+  EXPECT_EQ(ram.bytes, expected);
+}
+
+TEST_P(GraphicsExportTest, SmallOutputsKeepCustomTransportCallbacks) {
+  using Access = amdgpu::GraphicsDrawTestAccess;
+  auto recording = std::make_shared<GraphicsBatchMemory>();
+  amdgpu::GpuVm vm;
+  auto access = vm.snapshot(vm.register_address_space(7, recording, recording, {}, true));
+  ASSERT_TRUE(access);
+  amdgpu::GraphicsDraw draw(early_depth_state(7), GetParam(), 3);
+  Access::seed_early_depth_waves(draw, 32, false);
+  ASSERT_EQ(Access::selected_dispatch(draw).total_wgs, 3u);
+  EXPECT_FALSE(draw.advance(*access, nullptr, 1, true));
+  EXPECT_TRUE(draw.error().empty());
+  EXPECT_EQ(recording->ram_lease_requests, 0u);
+  // ALWAYS performs one D32 read and write per covered fragment.
+  EXPECT_EQ(recording->reads, 24u + 24u + 13u);
+  EXPECT_EQ(recording->writes, recording->reads);
+}
+
+TEST_P(GraphicsExportTest, SampleIterationRetainsOrderedDepthOutput) {
+  using Access = amdgpu::GraphicsDrawTestAccess;
+  EarlyDepthRam ram(memory_);
+  ASSERT_TRUE(ram.access);
+  auto state = early_depth_state(7);
+  state.context_registers[0x293] = 1u << 16; // PS_ITER_SAMPLE on a single-sample surface.
+  amdgpu::GraphicsDraw draw(state, GetParam(), 3);
+  Access::seed_early_depth_waves(draw, 32, false);
+  ASSERT_EQ(Access::selected_dispatch(draw).total_wgs, 3u);
+  const auto initial = ram.bytes;
+  auto ordered = draw;
+  EXPECT_FALSE(ordered.advance(*ram.access));
+  EXPECT_TRUE(ordered.error().empty());
+  const auto expected = ram.bytes;
+  EXPECT_NE(expected, initial);
+  std::copy(initial.begin(), initial.end(), ram.bytes.begin());
+#if defined(__GLIBC__) && defined(__x86_64__)
+  EXPECT_TRUE(Access::serial_ram_output(draw, *ram.access));
+#else
+  EXPECT_FALSE(draw.advance(*ram.access, nullptr, 1, true));
+#endif
+  EXPECT_TRUE(draw.error().empty());
+  EXPECT_EQ(ram.bytes, expected);
+}
+
+TEST_P(GraphicsExportTest, SmallRamOutputsPreserveDepthOrderAndOcclusion) {
+#if defined(__GLIBC__) && defined(__x86_64__)
+  using Access = amdgpu::GraphicsDrawTestAccess;
+  EarlyDepthRam ram(memory_);
+  ASSERT_TRUE(ram.access);
+  for (uint32_t wave_size : {32u, 64u}) {
+    for (bool count : {false, true}) {
+      ram.fill(0x3f000000);
+      auto state = early_depth_state();
+      if (count)
+        state.context_registers[GetParam() == rocjitsu::IsaFamily::Rdna4 ? 0x18 : 1] = 0x11000106;
+      auto draw = std::make_shared<amdgpu::GraphicsDraw>(state, GetParam(), 3);
+      Access::seed_early_depth_waves(*draw, wave_size, false);
+      ASSERT_EQ(Access::selected_dispatch(*draw).total_wgs, 3u);
+      for (uint32_t index = 0; index < 3; ++index) {
+        batch_wave(wave_size, index);
+        for (uint32_t lane = 0; lane < wave_size; ++lane)
+          draw->export_lane(*wave_, lane, 0, 15, {0x3f800000, 0x3e800000, 0, 0x3f800000});
+      }
+      auto expected = std::make_shared<amdgpu::GraphicsDraw>(*draw);
+      const auto initial = ram.bytes;
+      const auto entry = ram.table.at(0x180);
+      ram.table.erase(0x180);
+      EXPECT_FALSE(Access::serial_ram_output(*draw, *ram.access));
+      EXPECT_EQ(ram.bytes, initial);
+      EXPECT_EQ(draw->occlusion_samples(), 0u);
+      ram.table[0x180] = entry;
+      EXPECT_FALSE(expected->advance(*ram.access));
+      EXPECT_TRUE(expected->error().empty());
+      const auto serial = ram.bytes;
+      EXPECT_NE(serial, initial);
+      std::copy(initial.begin(), initial.end(), ram.bytes.begin());
+      ASSERT_TRUE(Access::serial_ram_output(*draw, *ram.access));
+      EXPECT_TRUE(draw->error().empty());
+      EXPECT_EQ(ram.bytes, serial);
+      EXPECT_EQ(draw->occlusion_samples(), expected->occlusion_samples());
+      EXPECT_EQ(draw->occlusion_samples(), count ? wave_size * 3 / 4 : 0u);
+    }
+  }
+#endif
+}
+
+TEST_P(GraphicsExportTest, StencilRamOutputsPreserveOrderAndRefuseAliasing) {
+#if defined(__GLIBC__) && defined(__x86_64__)
+  using Access = amdgpu::GraphicsDrawTestAccess;
+  EarlyDepthRam ram(memory_);
+  ASSERT_TRUE(ram.access);
+  const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  for (uint32_t wave_size : {32u, 64u}) {
+    for (bool depth : {false, true}) {
+      ram.fill(0x3f000000);
+      auto state = early_depth_state();
+      auto &ctx = state.context_registers;
+      // D32 and S8 occupy separate adjacent 64 KiB tiles. Color lives
+      // elsewhere. Stencil increments on a depth pass and inverts on failure.
+      const uint32_t mode = gfx12 ? 3 : 24;
+      ctx[gfx12 ? 6 : 0x10] |= mode << 4;
+      ctx[gfx12 ? 7 : 0x11] = 1 | (mode << 4);
+      ctx[gfx12 ? 0xc : 0x13] = ctx[gfx12 ? 0xe : 0x15] = 0x1100;
+      ctx[gfx12 ? 0x1c : 0x200] = (depth ? 0x16 : 0) | 0x701;
+      ctx[gfx12 ? 0x1d : 0x10b] = (8 << 4) | (7 << 8);
+      ctx[gfx12 ? 0x25 : 0x10c] = gfx12 ? 0xff : 0xff0000;
+      auto draw = std::make_shared<amdgpu::GraphicsDraw>(state, GetParam(), 3);
+      Access::seed_early_depth_waves(*draw, wave_size, false);
+      ASSERT_TRUE(draw->error().empty()) << draw->error();
+      ASSERT_EQ(Access::selected_dispatch(*draw).total_wgs, 3u);
+      batch_wave(wave_size, 1);
+      draw->export_lane(*wave_, 0, 0, 15, {0x3f800000, 0x3e800000, 0, 0x3f800000});
+      auto expected = std::make_shared<amdgpu::GraphicsDraw>(*draw);
+      const auto initial = ram.bytes;
+      const auto entry = ram.table.at(0x110);
+      ram.table[0x110] = ram.table.at(0x180);
+      EXPECT_FALSE(Access::serial_ram_output(*draw, *ram.access));
+      EXPECT_EQ(ram.bytes, initial);
+      ram.table[0x110] = entry;
+      EXPECT_FALSE(expected->advance(*ram.access));
+      ASSERT_TRUE(expected->error().empty()) << expected->error();
+      const auto serial = ram.bytes;
+      ASSERT_EQ(serial[0x10000], depth ? 255 : 3);
+      std::copy(initial.begin(), initial.end(), ram.bytes.begin());
+      ASSERT_TRUE(Access::serial_ram_output(*draw, *ram.access));
+      EXPECT_TRUE(draw->error().empty());
+      EXPECT_EQ(ram.bytes, serial);
+    }
+  }
+#endif
+}
 
 TEST_P(GraphicsExportTest, EarlyDepthKeepsWholeWaveInputsAndOrderedOutputs) {
   using Access = amdgpu::GraphicsDrawTestAccess;
@@ -563,8 +776,8 @@ TEST_P(GraphicsExportTest, EarlyDepthKeepsWholeWaveInputsAndOrderedOutputs) {
         EXPECT_EQ(Access::selected_fragments(*selected), (std::vector<uint32_t>{1}));
         EXPECT_EQ(Access::selected_dispatch(*selected).total_wgs, 1u);
         EXPECT_EQ(Access::selected_dispatch(*original).total_wgs, 3u);
-        EXPECT_EQ(Access::export_storage(*selected)[0], 64u);
-        EXPECT_EQ(Access::export_storage(*original)[0], 3u * 64u);
+        EXPECT_EQ(Access::export_storage(*selected)[0], wave_size);
+        EXPECT_EQ(Access::export_storage(*original)[0], 3u * wave_size);
         EXPECT_EQ(Access::fragment_bits(*selected), inputs);
         EXPECT_EQ(ram.bytes, initial);
         // The surviving wave keeps the original lane/helper configuration.
@@ -605,7 +818,7 @@ TEST_P(GraphicsExportTest, CompactFragmentExportsPreserveMasksAndResetAfterRetir
       Access::seed_early_depth_waves(*draw, wave_size, false);
       ASSERT_EQ(Access::selected_dispatch(*draw).total_wgs, 3u);
       const auto storage = Access::export_storage(*draw);
-      ASSERT_EQ(storage[0], 3u * 64u);
+      ASSERT_EQ(storage[0], 3u * wave_size);
       if (window) {
         EXPECT_EQ(storage, previous); // Reuse capacity, but not the previous exports.
       }
@@ -625,6 +838,11 @@ TEST_P(GraphicsExportTest, CompactFragmentExportsPreserveMasksAndResetAfterRetir
           EXPECT_EQ(Access::exported(*draw, group, lane, 7), (std::array<uint32_t, 5>{}));
         }
       }
+      // Even after writes to the next wave, lanes beyond this wave's width
+      // still read as absent and must not alias its neighbor.
+      for (uint32_t group = 0; group < 3; ++group)
+        for (uint32_t lane = wave_size; lane < 64; ++lane)
+          EXPECT_EQ(Access::exported(*draw, group, lane, 0), (std::array<uint32_t, 5>{}));
       EXPECT_EQ(Access::export_storage(*draw), storage);
       const auto depth = ram.bytes;
       // NEVER rejects at the original late depth visit, before reading exports.
@@ -633,6 +851,98 @@ TEST_P(GraphicsExportTest, CompactFragmentExportsPreserveMasksAndResetAfterRetir
       EXPECT_EQ(Access::export_storage(*draw)[0], 0u);
       previous = storage;
     }
+  }
+}
+
+TEST_P(GraphicsExportTest, RegisterExportsPreserveSparseLanesAndObserverOrder) {
+  using Access = amdgpu::GraphicsDrawTestAccess;
+  class Observer final : public ExecutionPlugin {
+  public:
+    Observer() : ExecutionPlugin("fragment_exports") {}
+    using Read = std::pair<uint32_t, uint64_t>;
+    std::vector<Read> reads;
+    void onAmdgpuReadVgprLanes(const amdgpu::Wavefront *, uint32_t reg, uint64_t lanes,
+                               uint8_t bytes) override {
+      EXPECT_EQ(bytes, 15u);
+      reads.emplace_back(reg, lanes);
+    }
+  };
+  auto plugins = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto observer = std::make_unique<Observer>();
+  auto *recorded = observer.get();
+  plugins->add(std::move(observer));
+  for (uint32_t size : {32u, 64u}) {
+    for (bool observe : {false, true}) {
+      auto draw = std::make_shared<amdgpu::GraphicsDraw>(early_depth_state(), GetParam(), 3);
+      Access::seed_early_depth_waves(*draw, size, false);
+      ASSERT_EQ(Access::selected_dispatch(*draw).total_wgs, 3u);
+      batch_wave(size, 1);
+      wave_->set_graphics_stage(draw);
+      cu_->set_plugin_group(observe ? plugins : nullptr);
+      for (uint32_t lane = 0; lane < size; ++lane) {
+        wave_->debug_write_vgpr(3, lane, 0x7f800001u + lane);
+        wave_->debug_write_vgpr(7, lane, lane + 1);
+      }
+      recorded->reads.clear();
+      const uint64_t last = uint64_t{1} << (size - 1);
+      wave_->set_exec(last | 5);
+      wave_->export_graphics(0, 5, {3, 255, 3, 255}, false);
+      wave_->set_exec(last | 3);
+      wave_->export_graphics(0, 3, {7, 3, 255, 255}, false);
+      ASSERT_FALSE(wave_->instruction_execution_failed());
+      for (uint32_t lane = 0; lane < size; ++lane) {
+        const bool first = lane == 0 || lane == 2 || lane == size - 1;
+        const bool second = lane == 0 || lane == 1 || lane == size - 1;
+        const uint32_t value = 0x7f800001u + lane;
+        EXPECT_EQ(Access::exported(*draw, 1, lane, 0),
+                  (std::array<uint32_t, 5>{(first ? 5u : 0) | (second ? 3u : 0),
+                                           second  ? lane + 1
+                                           : first ? value
+                                                   : 0,
+                                           second ? value : 0, first ? value : 0, 0}));
+        // The last lane is an uncovered helper. No export revives coverage.
+        EXPECT_EQ(Access::covered(*draw, 1, lane), lane == 0);
+      }
+      const uint32_t r3 = wave_->vgpr_alloc().base + 3, r7 = wave_->vgpr_alloc().base + 7;
+      std::vector<Observer::Read> expected;
+      if (observe)
+        expected = {{r3, 1}, {r3, 1}, {r3, 4}, {r3, 4}, {r3, last}, {r3, last},
+                    {r7, 1}, {r3, 1}, {r7, 2}, {r3, 2}, {r7, last}, {r3, last}};
+      EXPECT_EQ(recorded->reads, expected);
+    }
+  }
+}
+
+TEST_P(GraphicsExportTest, RegisterExportsKeepCompactColorSlotsDisjoint) {
+  using Access = amdgpu::GraphicsDrawTestAccess;
+  auto state = early_depth_state();
+  auto &ctx = state.context_registers;
+  const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  // Export 1 is disabled. Export 2 feeds attachment 7 through compact slot 1.
+  ctx[gfx12 ? 0x214 : 0x8e] = 0xf000000f;
+  ctx[gfx12 ? 0x215 : 0x8f] = 0xf00000ff;
+  ctx[gfx12 ? 0x195 : 0x1c5] = 0x999;
+  const uint32_t block = 0x318 + (gfx12 ? 9 : 15) * 7;
+  ctx[block] = 0x2000;
+  ctx[gfx12 ? 0x3b7 : block + 4] = 10;
+  ctx[gfx12 ? block + 6 : 0x3b7] = gfx12 ? 3 | (15 << 16) : 3 | (15 << 14);
+  for (uint32_t size : {32u, 64u}) {
+    auto draw = std::make_shared<amdgpu::GraphicsDraw>(state, GetParam(), 3);
+    Access::seed_early_depth_waves(*draw, size, false);
+    ASSERT_EQ(Access::selected_dispatch(*draw).total_wgs, 3u);
+    ASSERT_EQ(Access::export_storage(*draw)[0], 3 * size * 2);
+    batch_wave(size, 1);
+    wave_->set_graphics_stage(draw);
+    const uint32_t lane = size - 1;
+    wave_->set_exec(uint64_t{1} << lane);
+    wave_->debug_write_vgpr(3, lane, 42);
+    wave_->export_graphics(2, 15, {3, 3, 3, 3}, false);
+    wave_->debug_write_vgpr(3, lane, 17);
+    wave_->export_graphics(2, 10, {255, 3, 255, 3}, false);
+    ASSERT_FALSE(wave_->instruction_execution_failed());
+    EXPECT_EQ(Access::exported(*draw, 1, lane, 2), (std::array<uint32_t, 5>{15, 42, 17, 42, 17}));
+    EXPECT_EQ(Access::exported(*draw, 1, lane, 0), (std::array<uint32_t, 5>{}));
+    EXPECT_EQ(Access::exported(*draw, 2, lane, 2), (std::array<uint32_t, 5>{}));
   }
 }
 
@@ -824,6 +1134,11 @@ TEST_P(GraphicsExportTest, EarlyDepthStateAndUnknownBackingDeclineBeforeReads) {
       state.context_registers[0] = 1u << 16;
     else
       state.context_registers[3] = 1u << 30;
+    check_state(std::move(state));
+  }
+  if (!gfx12) {
+    auto state = early_depth_state();
+    state.context_registers[0x2f8] = 1u << 28; // SAMPLE_COVERAGE_ENCODING
     check_state(std::move(state));
   }
   for (uint32_t bit : {5u, 21u, 22u, 23u}) {
@@ -1286,6 +1601,20 @@ TEST_P(GraphicsExportTest, ParallelColorTilesPreserveOverlapAndHostEnvironment) 
         EXPECT_FALSE(amdgpu::GraphicsDrawTestAccess::parallel_output(*draw, *access, pool));
         std::fesetenv(&masked);
       }
+      if (blend && rounding == FE_TONEAREST) {
+        // UNORM blending checks the entire quad for a source bypass. An
+        // invalid helper export can therefore stop a covered neighbor.
+        auto invalid = std::make_shared<amdgpu::GraphicsDraw>(*draw);
+        wave_->set_wg_coord(dispatch->total_wgs - 1, 0, 0);
+        invalid->export_mask(*wave_, ~uint64_t{1});
+        invalid->export_lane(*wave_, 0, 0, 4, {});
+        EXPECT_FALSE(amdgpu::GraphicsDrawTestAccess::parallel_output(*invalid, *access, pool));
+        EXPECT_EQ(storage, initial);
+        (void)invalid->advance(*access);
+        EXPECT_EQ(invalid->error(), "unsupported graphics color export mask");
+        EXPECT_NE(storage, initial);
+        std::copy(initial.begin(), initial.end(), storage.begin());
+      }
       std::fesetround(rounding);
       std::feclearexcept(FE_ALL_EXCEPT);
       std::feraiseexcept(FE_DIVBYZERO);
@@ -1571,6 +1900,17 @@ TEST_P(GraphicsExportTest, ParallelDepthAndColorTilesPreserveComparisonsOverlapA
             EXPECT_FALSE(amdgpu::GraphicsDrawTestAccess::parallel_output(*draw, *access, pool));
             EXPECT_EQ(storage, initial);
             table = original_table;
+            // Even a single-slice 3D view can use a volume address
+            // equation. The 2D admission must refuse before any effects.
+            auto volume_state = rectangle_state();
+            volume_state.context_registers = ctx;
+            volume_state.context_registers[gfx12 ? 0x31f : 0x3b8] |= 2u << 24;
+            auto volume_draw = prepare(volume_state);
+            ASSERT_TRUE(volume_draw);
+            ASSERT_TRUE(volume_draw->error().empty());
+            EXPECT_FALSE(
+                amdgpu::GraphicsDrawTestAccess::parallel_output(*volume_draw, *access, pool));
+            EXPECT_EQ(storage, initial);
             auto mrt_state = rectangle_state();
             mrt_state.context_registers = ctx;
             auto &mrt = mrt_state.context_registers;
@@ -1643,7 +1983,7 @@ TEST_P(GraphicsExportTest, ParallelDepthAndColorTilesPreserveComparisonsOverlapA
           const int parallel_errno = errno;
           const auto parallel = storage;
           uint32_t first = 0;
-          std::memcpy(&first, storage.data() + *first_address - base, bytes);
+          std::memcpy(&first, storage.data() + (*first_address - base), bytes);
           constexpr uint32_t expected32[] = {0x3f000000, 0x3e800000, 0x3f000000, 0x3e800000,
                                              0x3f400000, 0x3f000000, 0x3f400000, 0x3f000000};
           constexpr uint32_t expected16[] = {32768, 16384, 32768, 16384,
@@ -1712,6 +2052,51 @@ TEST_P(GraphicsExportTest, UncoveredQuadPreservesInterpolationExceptions) {
   }
 }
 
+TEST_P(GraphicsExportTest, SparseRasterStripesShareTheSameWave) {
+  // This sliver covers the diagonal only. Each parallel stripe contributes
+  // six quads, so up to four stripes share a single wave.
+  const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  constexpr uint32_t size = 96;
+  amdgpu::CpuDispatchPool pool(4);
+  for (uint32_t width : {32u, 64u}) {
+    auto state = rectangle_state();
+    state.uconfig_registers[0x242] = 4;
+    auto &ctx = state.context_registers;
+    ctx[0x10f] = ctx[0x110] = ctx[0x111] = ctx[0x112] = std::bit_cast<uint32_t>(48.0f);
+    ctx[0x91] = (size - gfx12) | ((size - gfx12) << 16);
+    ctx[gfx12 ? 0x190 : 0x1b6] = width == 32 ? 1u << 15 : 0;
+    amdgpu::GraphicsDraw draw(state, GetParam(), 3);
+    for (uint32_t vertex = 0; vertex < 3; ++vertex) {
+      const float x = vertex == 1 ? 1.0f : vertex == 2 ? -1.0f + 0x1p-7f : -1.0f;
+      const float y = vertex == 1 ? 1.0f : -1.0f;
+      draw.export_lane(*wave_, vertex, 12, 15,
+                       {std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(y), 0, 0x3f800000u});
+    }
+    const uint32_t shift = gfx12 ? 9 : 10;
+    draw.export_lane(*wave_, 0, 20, 1, {(1u << shift) | (2u << (2 * shift)), 0, 0, 0});
+    auto serial = draw;
+    ASSERT_TRUE(serial.advance(*access_));
+    auto dispatch = draw.advance(*access_, &pool, 4);
+    ASSERT_TRUE(dispatch);
+    ASSERT_EQ(dispatch->total_wgs, 2 * size / width);
+    EXPECT_EQ(amdgpu::GraphicsDrawTestAccess::fragment_bits(draw),
+              amdgpu::GraphicsDrawTestAccess::fragment_bits(serial));
+    for (uint32_t wave = 0; wave < dispatch->total_wgs; ++wave)
+      for (uint32_t lane = 0; lane < 64; ++lane)
+        EXPECT_EQ(amdgpu::GraphicsDrawTestAccess::covered(draw, wave, lane),
+                  lane < width && (lane % 4 == 0 || lane % 4 == 3));
+    batch_wave(width, 0);
+    const uint64_t expected = width == 32 ? 0x99999999u : 0x9999999999999999ull;
+    draw.initialize(*wave_, 0, 0);
+    EXPECT_EQ(wave_->exec(), expected);
+    const auto last = uint64_t{1} << (width - 1);
+    draw.export_mask(*wave_, last);
+    draw.export_mask(*wave_, UINT64_MAX);
+    draw.initialize(*wave_, 0, 0);
+    EXPECT_EQ(wave_->exec(), last);
+  }
+}
+
 TEST_P(GraphicsExportTest, ParallelRasterPreservesWavePackingAndCallbackEnvironment) {
 #if defined(__GLIBC__) && defined(__x86_64__)
   const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
@@ -1723,6 +2108,7 @@ TEST_P(GraphicsExportTest, ParallelRasterPreservesWavePackingAndCallbackEnvironm
     amdgpu::GpuMemoryPhysicalAccess backing;
     std::vector<std::array<uint64_t, 5>> reads;
     size_t fail_at = SIZE_MAX;
+    bool switch_rounding = false;
     explicit RecordingMemory(amdgpu::GpuMemory &memory) : backing(memory) {}
     amdgpu::VmAccessOutcome read(amdgpu::VmMemoryDomain domain, uint64_t address,
                                  std::span<std::byte> bytes) override {
@@ -1731,6 +2117,8 @@ TEST_P(GraphicsExportTest, ParallelRasterPreservesWavePackingAndCallbackEnvironm
       reads.push_back({address, environment.__control_word,
                        uint64_t(environment.__status_word & 0x3f), environment.__mxcsr,
                        uint64_t(errno)});
+      if (switch_rounding && reads.size() == 13)
+        std::fesetround(std::fegetround() == FE_DOWNWARD ? FE_UPWARD : FE_DOWNWARD);
       if (reads.size() == fail_at)
         return amdgpu::VmAccessOutcome::Faulted;
       return backing.read(domain, address, bytes);
@@ -1763,7 +2151,11 @@ TEST_P(GraphicsExportTest, ParallelRasterPreservesWavePackingAndCallbackEnvironm
   });
   std::fenv_t worker_environment;
   std::fegetenv(&worker_environment);
-  for (uint32_t kind : {0u, 1u, 2u}) {
+  for (uint32_t kind : {0u, 1u, 2u, 3u, 4u, 5u, 6u}) {
+    // Include two bounded triangles smaller than the individual stripe threshold.
+    // The second primitive's first attribute read changes host controls,
+    // even if the read fails. Preserve the first primitive's original inputs.
+    recording->switch_rounding = kind >= 3;
     for (bool wave32 : {false, true}) {
       for (const auto &[rounding, traps] :
            {std::pair{FE_TONEAREST, false}, std::pair{FE_DOWNWARD, false},
@@ -1794,8 +2186,19 @@ TEST_P(GraphicsExportTest, ParallelRasterPreservesWavePackingAndCallbackEnvironm
         for (uint32_t primitive = 0; primitive < 2; ++primitive) {
           for (uint32_t vertex = 0; vertex < 3; ++vertex) {
             const uint32_t index = primitive * 3 + vertex;
-            const float w = kind == 1 ? float(1u << vertex) : 1.0f;
-            const float extent = kind == 2 ? 0.0625f : kind == 1 ? 1.125f : 1.0f;
+            const float w = kind == 1   ? float(1u << vertex)
+                            : kind >= 3 ? 1.0f + vertex * 0.25f
+                                        : 1.0f;
+            // Include both orders of a small deferred triangle beside
+            // a larger primitive requiring immediate stripe allocation.
+            const bool large = (kind == 4 && primitive == 1) || (kind == 5 && primitive == 0);
+            // Small triangles can share a worker task despite different controls.
+            const float extent = kind == 6   ? 0.12f
+                                 : large     ? 1.0f
+                                 : kind >= 3 ? 0.42f
+                                 : kind == 2 ? 0.0625f
+                                 : kind == 1 ? 1.125f
+                                             : 1.0f;
             original->export_lane(*wave_, index, 12, 15,
                                   {std::bit_cast<uint32_t>((vertex == 2 ? extent : -extent) * w),
                                    std::bit_cast<uint32_t>((vertex == 1 ? extent : -extent) * w),
@@ -1815,6 +2218,8 @@ TEST_P(GraphicsExportTest, ParallelRasterPreservesWavePackingAndCallbackEnvironm
         std::fenv_t before;
         std::fegetenv(&before);
         before.__mxcsr |= 2; // Include the non-standard denormal sticky flag.
+        if (kind >= 3)
+          before.__mxcsr |= 0x20; // Sticky precision permits delayed interpolation.
         if (rounding == FE_TOWARDZERO)
           before.__mxcsr |= 0x8040; // Also retain DAZ/FTZ controls.
         if (traps) {
@@ -1839,11 +2244,11 @@ TEST_P(GraphicsExportTest, ParallelRasterPreservesWavePackingAndCallbackEnvironm
             errno = E2BIG;
             if (fault) {
               {
-                (void)draw->advance(*access, parallel ? &pool : nullptr, 4);
+                (void)draw->advance(*access, parallel ? &pool : nullptr, 4, kind >= 3);
                 EXPECT_FALSE(draw->error().empty());
               }
             } else {
-              auto dispatch = draw->advance(*access, parallel ? &pool : nullptr, 4);
+              auto dispatch = draw->advance(*access, parallel ? &pool : nullptr, 4, kind >= 3);
               ASSERT_TRUE(dispatch);
               waves[parallel] = dispatch->total_wgs;
             }
@@ -1851,6 +2256,17 @@ TEST_P(GraphicsExportTest, ParallelRasterPreservesWavePackingAndCallbackEnvironm
             errors[parallel] = errno;
             reads[parallel] = recording->reads;
             bits[parallel] = amdgpu::GraphicsDrawTestAccess::fragment_bits(*draw);
+            if (parallel && kind == 3 && !fault) {
+              // W starts at one but varies across the triangle. Neither schedule
+              // above rules out a shared mistake in the unit-W shortcut.
+              auto scalar = std::make_shared<amdgpu::GraphicsDraw>(*original);
+              recording->reads.clear();
+              ASSERT_EQ(std::fesetenv(&before), 0);
+              errno = E2BIG;
+              ASSERT_TRUE(scalar->advance(*access, nullptr, 1, false));
+              EXPECT_EQ(amdgpu::GraphicsDrawTestAccess::consumed_fragment_bits(*scalar),
+                        amdgpu::GraphicsDrawTestAccess::consumed_fragment_bits(*draw));
+            }
           }
           EXPECT_EQ(waves[0], waves[1]);
           EXPECT_EQ(bits[0], bits[1]);
@@ -1859,7 +2275,11 @@ TEST_P(GraphicsExportTest, ParallelRasterPreservesWavePackingAndCallbackEnvironm
           EXPECT_EQ(after[0].__control_word, after[1].__control_word);
           EXPECT_EQ(after[0].__status_word & 0x3f, after[1].__status_word & 0x3f);
           EXPECT_EQ(after[0].__mxcsr, after[1].__mxcsr);
-          if (!fault && kind != 2) {
+          if (!fault && kind == 6)
+            EXPECT_GE(waves[0], 2u);
+          if (!fault && kind >= 3 && kind <= 5)
+            EXPECT_GT(waves[0], 16u);
+          if (!fault && kind < 2) {
             EXPECT_GT(waves[0], 100u);
           }
         }
@@ -2209,6 +2629,10 @@ TEST(GraphicsRasterMathTest, BoundedPlaneOmissionKeepsAllRoundingAndFlushModes) 
   if (!amdgpu::raster::supports_sse41_planes())
     GTEST_SKIP();
   const Plane planes[] = {{0, -0.0f, 0},
+                          {-0.0f, -0.0f, -0.0f},
+                          {0, 0, -1},
+                          {0x1.fffffep-23f, -0x1.fffffep-24f, 1},
+                          {0.5f, 0.5f, -1},
                           {0x1p-30f, -0x1p-30f, 0x1p-30f},
                           {0x1.000002p-30f, -0x1.fffffep-30f, -0x1p-30f},
                           {0x1p+30f, -0x1p+30f, 0x1p+30f},
@@ -2231,20 +2655,30 @@ TEST(GraphicsRasterMathTest, BoundedPlaneOmissionKeepsAllRoundingAndFlushModes) 
             for (int pixel : {INT32_MIN, -1, 0, INT32_MAX}) {
               const double dx = double(pixel) + 0.5 - origin;
               const double dy = double(pixel) + 0.5 + origin;
+              std::fesetenv(&before);
+              errno = EDOM;
+              const auto quad = plane.at_bounded_quad(dx, dy);
+              const int quad_error = errno;
+              std::fenv_t quad_env;
+              std::fegetenv(&quad_env);
+              EXPECT_EQ(quad_error, EDOM);
+              EXPECT_EQ(quad_env.__control_word, before.__control_word);
+              EXPECT_EQ(quad_env.__status_word, before.__status_word);
+              EXPECT_EQ(quad_env.__mxcsr, before.__mxcsr);
               for (uint32_t lane = 0; lane < 4; ++lane) {
                 std::fesetenv(&before);
                 errno = EDOM;
                 const bool admitted =
                     amdgpu::raster::can_omit_bounded_planes(plane, plane, origin, -origin);
-                // Volatile sinks retain both actual evaluations. The contract
-                // concerns host state; the unused result itself is not read.
+                // Retain both scalar evaluations and compare the batched sample.
                 volatile float first = plane.at_quad_sse41(dx, dy, lane);
                 volatile float second = plane.at_quad_sse41(dx, dy, lane);
-                (void)first;
                 (void)second;
                 const int error = errno;
                 std::fenv_t after;
                 std::fegetenv(&after);
+                EXPECT_EQ(std::bit_cast<uint32_t>(quad[lane]),
+                          std::bit_cast<uint32_t>(float(first)));
                 EXPECT_EQ(admitted, true);
                 EXPECT_EQ(error, EDOM);
                 EXPECT_EQ(after.__control_word, before.__control_word);
@@ -2264,6 +2698,96 @@ TEST(GraphicsRasterMathTest, BoundedPlaneOmissionKeepsAllRoundingAndFlushModes) 
 #else
   GTEST_SKIP();
 #endif
+}
+
+TEST(GraphicsRasterMathTest, UncoveredInterpolationRequiresSafeDepthAndReciprocal) {
+#if defined(__clang__) && defined(__GLIBC__) && defined(__x86_64__) && defined(__SSE4_1__)
+  using namespace amdgpu::raster;
+  if (!supports_sse41_planes())
+    GTEST_SKIP();
+  std::fenv_t saved;
+  ASSERT_EQ(std::feholdexcept(&saved), 0);
+  RestoreFenvAndErrno restore{saved, errno};
+  ASSERT_EQ(std::fesetenv(FE_DFL_ENV), 0);
+  const Plane slope{0x1p-30f, -0x1p30f, 0};
+  const Plane rw{-1, 0.5f, 10};
+  const DepthPlane depth{0x1p-30, -0x1p30, 0, 0, 0};
+  const auto admit = [&](Plane w, DepthPlane z) {
+    return interpolation_bounds(slope, slope, slope, slope, w, z, 1, 1, 6, 6).omit_uncovered;
+  };
+  EXPECT_FALSE(admit(rw, depth)); // Precision is not sticky.
+  for (int rounding : {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
+    ASSERT_EQ(std::fesetround(rounding), 0);
+    std::fenv_t before;
+    ASSERT_EQ(std::fegetenv(&before), 0);
+    before.__mxcsr |= 0x20u;
+    ASSERT_EQ(std::fesetenv(&before), 0);
+    errno = E2BIG;
+    const Plane exceptional{std::bit_cast<float>(0x7f812345u), 0, 0};
+    const auto linear =
+        interpolation_bounds(slope, slope, exceptional, slope, rw, depth, 1, 1, 6, 6);
+    EXPECT_TRUE(linear.linear);
+    EXPECT_FALSE(linear.batch_planes);
+    EXPECT_FALSE(linear.omit_uncovered);
+    const auto zero_w = interpolation_bounds(slope, slope, slope, slope, {}, depth, 1, 1, 6, 6);
+    EXPECT_TRUE(zero_w.batch_planes);
+    EXPECT_FALSE(zero_w.omit_uncovered);
+    const auto at_origin = [&](double x) {
+      return interpolation_bounds(slope, slope, slope, slope, rw, {0, 0, 0, x, 0}, 1, 1, 6, 6);
+    };
+    EXPECT_TRUE(at_origin(-0x1p20).batch_planes);
+    const auto wide = at_origin(0x1p20 + 1.0 / 256);
+    EXPECT_TRUE(wide.linear);
+    EXPECT_FALSE(wide.batch_planes);
+    EXPECT_FALSE(wide.omit_uncovered);
+    EXPECT_TRUE(admit(rw, depth));
+    EXPECT_TRUE(admit({0, 0, 0x1p-30f}, depth));
+    EXPECT_TRUE(admit({0x1p-90f, -0x1p-90f, 0x1p-60f}, depth));
+    EXPECT_FALSE(admit({0, 0, 0x1p-61f}, depth)); // Insufficient reciprocal margin.
+    EXPECT_FALSE(admit({0x1p-91f, 0, 1}, depth));
+    // Nearly cancelling shallow slopes can be batched while perspective
+    // multiplication still needs the original scalar exceptional path.
+    const Plane shallow{0x1.000002p-90f, -0x1p-90f, 0};
+    const auto shallow_bounds =
+        interpolation_bounds(slope, slope, slope, slope, shallow, depth, 1, 1, 6, 6);
+    EXPECT_TRUE(shallow_bounds.batch_planes);
+    EXPECT_FALSE(shallow_bounds.omit_uncovered);
+    const auto quad = shallow.at_bounded_quad(0x1p-8, 0x1p-8);
+    EXPECT_EQ(quad[0], 0x1p-121f);
+    for (unsigned lane = 0; lane < 4; ++lane)
+      EXPECT_EQ(std::bit_cast<uint32_t>(quad[lane]),
+                std::bit_cast<uint32_t>(shallow.at_quad_sse41(0x1p-8, 0x1p-8, lane)));
+    EXPECT_FALSE(admit({0, 0, 0}, depth));
+    EXPECT_FALSE(admit({-1, 0, 4.5f}, depth)); // Zero inside the box.
+    EXPECT_FALSE(admit({1, 0, -0.5f}, depth)); // Odd lower edge rounds down.
+    EXPECT_FALSE(admit({0, -1, 7.5f}, depth)); // Insufficient margin for offsets.
+    EXPECT_FALSE(admit(rw, {0x1p-31, 0, 0, 0, 0}));
+    EXPECT_FALSE(admit(rw, {0, 0, 0, 0x1p-9, 0}));
+    EXPECT_FALSE(admit(rw, {0, 0, std::bit_cast<double>(0x7ff0000000000001ull), 0, 0}));
+    std::fenv_t after;
+    ASSERT_EQ(std::fegetenv(&after), 0);
+    EXPECT_EQ(errno, E2BIG);
+    EXPECT_EQ(after.__mxcsr, before.__mxcsr);
+    EXPECT_EQ(after.__status_word, before.__status_word);
+  }
+#else
+  GTEST_SKIP();
+#endif
+}
+
+TEST(GraphicsRasterMathTest, SetupQuantizationAcrossFp32Exponents) {
+  std::fenv_t saved;
+  ASSERT_EQ(std::fegetenv(&saved), 0);
+  RestoreFenvAndErrno restore{saved, errno};
+  ASSERT_EQ(std::fesetenv(FE_DFL_ENV), 0);
+  for (int e = -149; e <= 127; ++e) {
+    const float value = std::ldexp(1.0f, e);
+    EXPECT_EQ(amdgpu::raster::multiply_viewport_scale(-value, value), std::ldexp(-1.0, 2 * e));
+    if (e >= -126) {
+      EXPECT_EQ(amdgpu::raster::attribute_difference(value, std::ldexp(1.5f, e)),
+                std::ldexp(-0.5f, e));
+    }
+  }
 }
 
 TEST(GraphicsRasterMathTest, AttributeDifferencesMatchPhysicalInterpolation) {
@@ -2432,6 +2956,44 @@ TEST(GraphicsRasterMathTest, DepthTilesMatchPhysicalRdna3AndRdna4) {
         amdgpu::raster::vertex_difference(test.z[2], test.z[0]) / test.span_y, test.z[0],
         test.origin_x, test.origin_y};
     EXPECT_EQ(std::bit_cast<uint32_t>(plane.at(test.x, test.y)), test.expected);
+  }
+}
+
+TEST(GraphicsRasterMathTest, BoundedDepthQuadsMatchIndependentSamplesAndExceptions) {
+  using amdgpu::raster::DepthPlane;
+  const DepthPlane planes[] = {
+      {-0x1.fffffffep-29, 0x1.85fffffep-22, 0x1.82bed4p-7, -72.125, 4.625},
+      {-0x1.fffffffep-30, 0x1.fffffffep-30, 0, -0x1p-8, -0x1p-8},
+      {0.125, -0.25, 0.5, 0, 0},
+      {0, -0.0, -0.0, 0, 0},
+      {0, 0, 0x1p+30, 0, 0},
+  };
+  EXPECT_FALSE(planes[2].exact_tile_products(0, 0, 8192, 1));
+  EXPECT_FALSE(planes[2].exact_tile_products(0, 0, 1, 8192));
+  const DepthPlane wide{0x1.00000001p-3, 0, 1, 0, 0};
+  EXPECT_FALSE(wide.exact_tile_products(0, 0, 1, 1));
+  std::fenv_t saved;
+  ASSERT_EQ(std::feholdexcept(&saved), 0);
+  RestoreFenvAndErrno restore{saved, errno};
+  for (int rounding : {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
+    std::fesetenv(FE_DFL_ENV);
+    std::fesetround(rounding);
+    std::feraiseexcept(FE_INEXACT);
+    for (const auto &plane : planes) {
+      ASSERT_TRUE(plane.exact_tile_products(-8, -2, 8100, 8100));
+      for (int y : {-2, 0, 6, 8, 8098}) {
+        for (int x : {-8, -2, 0, 2, 6, 8, 8098}) {
+          errno = EDOM;
+          const auto depths = plane.at_bounded_quad(x, y);
+          EXPECT_EQ(errno, EDOM);
+          EXPECT_EQ(std::fetestexcept(FE_ALL_EXCEPT), FE_INEXACT);
+          for (int q = 0; q < 4; ++q) {
+            const float scalar = plane.at(x + (q & 1), y + (q >> 1));
+            EXPECT_EQ(std::bit_cast<uint32_t>(depths[q]), std::bit_cast<uint32_t>(scalar));
+          }
+        }
+      }
+    }
   }
 }
 
@@ -2670,6 +3232,25 @@ TEST(GraphicsRasterMathTest, DepthBiasMatchesPhysicalRdna3AndRdna4) {
   }
 }
 
+TEST(GraphicsRasterMathTest, BlendProductAlignmentUsesInputExponents) {
+  using namespace amdgpu::raster;
+  // FP16 blending exposes the aligned sum before attachment packing.
+  const auto aligned = [](float color, float factor, BlendFactorMode mode) {
+    return blend_products(color, factor, mode, 0, 1, BlendFactorMode::One, false, false,
+                          BlendPrecision::Float16);
+  };
+  EXPECT_EQ(aligned(0, 0, BlendFactorMode::Direct), 0);
+  EXPECT_EQ(aligned(0x1p-126f, 0x1p-126f, BlendFactorMode::Direct), 0x1p-252);
+  EXPECT_EQ(aligned(0x1p127f, 0x1p127f, BlendFactorMode::Direct), 0x1p254);
+
+  // The compact inverse's exponent rises from -1 to 0 when the factor
+  // reaches two. The aligned negative product truncates toward zero.
+  const float color = 1 + 0x1p-23f;
+  EXPECT_EQ(aligned(color, 2 - 0x1p-23f, BlendFactorMode::Inverse), -1 + 0x1p-23);
+  EXPECT_EQ(aligned(color, 2, BlendFactorMode::Inverse), -1);
+  EXPECT_EQ(aligned(color, 2 + 0x1p-22f, BlendFactorMode::Inverse), -1 - 0x1p-22);
+}
+
 TEST(GraphicsRasterMathTest, ViewportDepthClampStoresNegativeZeroAsMinimum) {
   // A negative denormal biased depth reads back as -0 in gl_FragCoord.z on
   // RDNA3/4, while the clamped D32 attachment holds +0.
@@ -2681,10 +3262,91 @@ TEST(GraphicsRasterMathTest, ViewportDepthClampStoresNegativeZeroAsMinimum) {
   EXPECT_EQ(amdgpu::raster::clamp_viewport_depth(1.5f, 0, 1), 1.0f);
 }
 
+TEST(GraphicsRasterMathTest, TriangleSpansMatchPixelCentersAndCompactQuadCounts) {
+  using amdgpu::raster::TriangleCoverage;
+  using Triangle = std::array<TriangleCoverage::Vertex, 3>;
+  constexpr double limit = TriangleCoverage::kLimit;
+  EXPECT_TRUE(TriangleCoverage::bounded(-limit, limit));
+  EXPECT_FALSE(TriangleCoverage::bounded(-limit - 0x1p-8, limit));
+  EXPECT_FALSE(TriangleCoverage::bounded(-limit, limit + 0x1p-8));
+  for (const Triangle &triangle : {
+           Triangle{{{0.5, 0.5}, {8.5, 0.5}, {8.5, 8.5}}},
+           Triangle{{{0.5, 0.5}, {8.5, 8.5}, {0.5, 8.5}}},
+           Triangle{{{-limit, -limit}, {limit, -limit}, {limit, limit}}},
+           Triangle{{{1.5, 0.5 - 0x1p-8}, {13.5, 2.5}, {1.5, 0.5 + 0x1p-8}}},
+       }) {
+    for (bool reverse : {false, true}) {
+      auto oriented = triangle;
+      if (reverse)
+        std::swap(oriented[1], oriented[2]);
+      const TriangleCoverage coverage(oriented, reverse);
+      for (unsigned enabled = 0; enabled < 16; ++enabled) {
+        for (int y = 0; y < 10; y += 2) {
+          const amdgpu::raster::QuadRow row{coverage.scanline(y, 1, 13, enabled),
+                                            coverage.scanline(y + 1, 1, 13, enabled >> 2)};
+          int count = 0;
+          for (int x = 0; x < 14; x += 2) {
+            unsigned mask = 0;
+            for (unsigned q = 0; q < 4; ++q) {
+              const double px = x + (q & 1) + 0.5, py = y + (q >> 1) + 0.5;
+              bool inside = px >= 1 && px < 13;
+              for (unsigned k = 0; k < 3; ++k) {
+                const auto a = triangle[k], b = triangle[(k + 1) % 3];
+                const double edge = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+                inside &= edge > 0 || (edge == 0 && (b.y < a.y || (b.y == a.y && b.x > a.x)));
+              }
+              if (inside)
+                mask |= enabled & (1u << q);
+            }
+            ASSERT_EQ(row.mask(x) & enabled, mask);
+            const auto [first, end] = row.bounds();
+            if (x < first || x >= end)
+              ASSERT_EQ(mask, 0u);
+            count += mask != 0;
+          }
+          ASSERT_EQ(row.size(), count);
+        }
+      }
+    }
+  }
+}
+
 TEST(GraphicsRasterMathTest, SubpixelQuantizationRoundsMidpointsToEven) {
   for (double value : {0.0, 17.0, -17.0}) {
     EXPECT_EQ(amdgpu::raster::round_subpixel(value + 0.5 / 256), value);
     EXPECT_EQ(amdgpu::raster::round_subpixel(value + 1.5 / 256), value + 2.0 / 256);
+  }
+}
+
+TEST(GraphicsRasterMathTest, NearestEvenRetainsScalarBitsAndExceptions) {
+  std::fenv_t saved;
+  ASSERT_EQ(std::fegetenv(&saved), 0);
+  RestoreFenvAndErrno restore{saved, errno};
+  const auto scalar = [](double x) {
+    const double lo = std::floor(x), rest = x - lo;
+    return lo + (rest > 0.5 || (rest == 0.5 && std::fmod(lo, 2.0) != 0));
+  };
+  using Limits = std::numeric_limits<double>;
+  for (int mode : {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
+    ASSERT_EQ(std::fesetenv(FE_DFL_ENV), 0);
+    ASSERT_EQ(std::fesetround(mode), 0);
+    for (double magnitude : {0.0, Limits::denorm_min(), 0x1p-54, 0x1.fffffffffffffp-2, 0.5,
+                             0x1.0000000000001p-1, 1.0, 1.5, 2.5, 3.5, 255.5, 0x1.fffffffffffffp51,
+                             0x1p52, Limits::max(), Limits::infinity(), Limits::quiet_NaN()}) {
+      for (double value : {magnitude, -magnitude}) {
+        SCOPED_TRACE(mode);
+        SCOPED_TRACE(std::bit_cast<uint64_t>(value));
+        // Evaluate both calls after clearing flags, even in optimized builds.
+        const auto evaluate = [&](double (*fn)(double)) {
+          double (*volatile round)(double) = fn;
+          std::feclearexcept(FE_ALL_EXCEPT);
+          errno = EDOM;
+          const uint64_t bits = std::bit_cast<uint64_t>(round(value));
+          return std::tuple{bits, std::fetestexcept(FE_ALL_EXCEPT), errno};
+        };
+        EXPECT_EQ(evaluate(amdgpu::graphics_round_even), evaluate(scalar));
+      }
+    }
   }
 }
 
@@ -2785,6 +3447,23 @@ TEST(GraphicsRasterMathTest, ReciprocalMatchesPhysicalRdna3AndRdna4) {
         << std::hex << test[0];
 }
 
+TEST(GraphicsRasterMathTest, ReciprocalScalingRetainsSignAndSubnormalResults) {
+  std::fenv_t saved;
+  ASSERT_EQ(std::feholdexcept(&saved), 0);
+  RestoreFenvAndErrno restore{saved, errno};
+  for (int exponent = 1; exponent < 255; ++exponent) {
+    for (uint32_t fraction : {0u, 1u, 0x3fffffu, 0x7fffffu}) {
+      const auto normalized =
+          amdgpu::raster::reciprocal(std::bit_cast<float>(0x3f800000u | fraction));
+      const auto scaled = std::bit_cast<uint32_t>(std::ldexp(normalized, 127 - exponent));
+      for (uint32_t sign : {0u, 0x80000000u}) {
+        const float value = std::bit_cast<float>(sign | (uint32_t(exponent) << 23) | fraction);
+        EXPECT_EQ(std::bit_cast<uint32_t>(amdgpu::raster::reciprocal(value)), sign | scaled);
+      }
+    }
+  }
+}
+
 TEST(GraphicsRasterMathTest, ReciprocalCompleteNormalizedHardwareDigest) {
   // FNV-style hash of raw reciprocal-W words captured independently on gfx1100 and gfx1201.
   uint64_t digest = 14695981039346656037ull;
@@ -2794,6 +3473,33 @@ TEST(GraphicsRasterMathTest, ReciprocalCompleteNormalizedHardwareDigest) {
         (digest ^ std::bit_cast<uint32_t>(amdgpu::raster::reciprocal(input))) * 1099511628211ull;
   }
   EXPECT_EQ(digest, 0xdb90a52d4704a833ull);
+}
+
+TEST(GraphicsRasterMathTest, UnitWPreservesNormalPerspectiveValuesAndSignedZeros) {
+  const float w = amdgpu::raster::reciprocal(1);
+  ASSERT_EQ(w, 1);
+  for (float a : {0.0f, -0.0f, 0x1p-61f, -0x1.000002p-61f, 0.75f, -0x1.fffffep62f})
+    EXPECT_EQ(std::bit_cast<uint32_t>(amdgpu::raster::multiply_perspective(a, w)),
+              std::bit_cast<uint32_t>(a));
+}
+
+TEST(GraphicsRasterMathTest, BoundedPerspectiveKeepsMidpointsCarriesAndSignedZeros) {
+  std::fenv_t saved;
+  ASSERT_EQ(std::feholdexcept(&saved), 0);
+  RestoreFenvAndErrno restore{saved, errno};
+  for (int rounding : {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
+    ASSERT_EQ(std::fesetround(rounding), 0);
+    ASSERT_EQ(std::feraiseexcept(FE_INEXACT), 0);
+    for (float a :
+         {0.0f, -0.0f, 0x1p-61f, 0x1.000002p+0f, -0x1.800002p+0f, 0x1.fffffep+0f, -0x1p+63f}) {
+      for (float b : {0x1p-63f, 0x1.fffffep-1f, 1.0f, 1.5f, 0x1.fffffep+0f, 0x1p+61f}) {
+        const float expected = amdgpu::raster::multiply_perspective(a, b);
+        const float actual = amdgpu::raster::multiply_bounded_perspective(a, b);
+        EXPECT_EQ(std::bit_cast<uint32_t>(actual), std::bit_cast<uint32_t>(expected));
+      }
+    }
+    EXPECT_EQ(std::fetestexcept(FE_ALL_EXCEPT), FE_INEXACT);
+  }
 }
 
 TEST(GraphicsRasterMathTest, PerspectiveProductsMatchPhysicalRdna3AndRdna4) {
@@ -2958,8 +3664,8 @@ TEST_P(GraphicsExportTest, UnusedLinearPlanesKeepConsumedInputsAndHostState) {
   for (uint32_t size : {4u, 65u}) {
     for (uint32_t wave_size : {32u, 64u}) {
       // Test every LINEAR address bit independently, including ADDR without
-      // ENA, and the caller's observer refusal. The large case uses the pool.
-      for (uint32_t mode = 0; mode < 5; ++mode) {
+      // ENA, observer refusal, sample iteration and GFX11 coverage encoding.
+      for (uint32_t mode = 0; mode < (gfx12 ? 6u : 7u); ++mode) {
         SCOPED_TRACE(size);
         SCOPED_TRACE(wave_size);
         SCOPED_TRACE(mode);
@@ -2976,6 +3682,12 @@ TEST_P(GraphicsExportTest, UnusedLinearPlanesKeepConsumedInputsAndHostState) {
                             0x3f000001u + vertex * 4 + component);
         ctx[gfx12 ? 0x198 : 0x1b4] = 0x302 | (mode > 0 && mode < 4 ? 1u << (mode + 3) : 0);
         ctx[gfx12 ? 0x197 : 0x1b3] = 0; // ADDR alone defines initialized registers.
+        if (mode == 5)
+          ctx[0x293] = 1u << 16; // PS_ITER_SAMPLE keeps the unabridged planes.
+        if (mode == 6) {
+          ctx[0x2f8] = 1u << 28; // Same geometry with coverage input enabled.
+          ctx[0x1b4] |= 1u << 14;
+        }
         ctx[gfx12 ? 0x31e : 0x3b0] = (size - 1) | ((size - 1) << (gfx12 ? 16 : 14));
         ctx[0x10f] = ctx[0x110] = ctx[0x111] = ctx[0x112] =
             std::bit_cast<uint32_t>(float(size) / 2);
@@ -3002,9 +3714,10 @@ TEST_P(GraphicsExportTest, UnusedLinearPlanesKeepConsumedInputsAndHostState) {
           ASSERT_TRUE(dispatch);
           EXPECT_EQ(dispatch->total_wgs > 32, size == 65);
           fragments[optimized] = amdgpu::GraphicsDrawTestAccess::consumed_fragment_bits(*draw);
-          const bool omitted = optimized && mode == 0 && amdgpu::raster::supports_sse41_planes();
+          const bool may_omit = (mode == 0 || mode == 6) && amdgpu::raster::supports_sse41_planes();
+          const bool omitted = optimized && may_omit;
           EXPECT_EQ(amdgpu::GraphicsDrawTestAccess::linear_values_are_zero(*draw), omitted);
-          if (mode != 0 || !amdgpu::raster::supports_sse41_planes())
+          if (!may_omit)
             fragments[optimized] = amdgpu::GraphicsDrawTestAccess::fragment_bits(*draw);
           for (uint32_t group = 0; group < dispatch->total_wgs; ++group) {
             batch_wave(wave_size, group);
@@ -3037,6 +3750,51 @@ TEST_P(GraphicsExportTest, UnusedLinearPlanesKeepConsumedInputsAndHostState) {
 #else
   GTEST_SKIP();
 #endif
+}
+
+TEST_P(GraphicsExportTest, FragmentParameterUploadPreservesLdsBoundaries) {
+  using Access = amdgpu::GraphicsDrawTestAccess;
+  amdgpu::GraphicsDraw draw(batch_state(wave_->wf_size()), GetParam(), 3);
+  Access::seed_fragment_inputs(draw, wave_->wf_size());
+  Access::set_fragment_pull_w(draw, 0x3f800000u);
+  wave_->set_wg_coord(0, 0, 0);
+  const uint32_t end = lds_.size_bytes();
+  // Grow lazy backing, repeat inside the materialized range, cross the
+  // allocation boundary and wrap a 32-bit local address.
+  for (uint32_t base : {end - 48, end - 48, end - 20, UINT32_MAX - 15}) {
+    wave_->set_lds_base(base);
+    draw.initialize(*wave_, 0, 0);
+    EXPECT_EQ(lds_.read32(base), base < end ? 0x01234567u : 0u);
+    EXPECT_EQ(lds_.read32(base + 16), 0x89abcdefu);
+    EXPECT_EQ(lds_.read32(base + 32), base + 32 < end ? 0x7f801234u : 0u);
+    lds_.write32(base + 16, 0xdeadbeefu);
+  }
+}
+
+TEST_P(GraphicsExportTest, UnrequestedPositionWPreservesReciprocalEffects) {
+  using Access = amdgpu::GraphicsDrawTestAccess;
+  amdgpu::GraphicsDraw draw(batch_state(wave_->wf_size()), GetParam(), 3);
+  Access::seed_fragment_inputs(draw, wave_->wf_size());
+  wave_->set_wg_coord(0, 0, 0);
+  std::fenv_t saved;
+  const int saved_errno = errno;
+  ASSERT_EQ(std::feholdexcept(&saved), 0);
+  RestoreFenvAndErrno restore{saved, saved_errno};
+  // Zero, denormal, normal exponents bracketing the fast path, underflow
+  // and a signaling NaN, with and without the position input.
+  for (uint32_t bits :
+       {0u, 1u, 0x00ffffffu, 0x01000000u, 0xfdffffffu, 0x7e000000u, 0x7f7fffffu, 0x7f800001u}) {
+    Access::set_fragment_pull_w(draw, bits);
+    const auto effects = [&](uint32_t mask) {
+      Access::set_fragment_inputs(draw, mask);
+      std::feclearexcept(FE_ALL_EXCEPT);
+      errno = 0;
+      draw.initialize(*wave_, 0, 0);
+      return std::pair{errno, std::fetestexcept(FE_ALL_EXCEPT)};
+    };
+    const auto requested = effects(1u << 11);
+    EXPECT_EQ(effects(0u), requested) << bits;
+  }
 }
 
 TEST_P(GraphicsExportTest, FragmentInitializationKeepsFallbackAndHostState) {
@@ -3183,6 +3941,55 @@ TEST(GraphicsFragmentInitializationTest, FirstTouchKeepsChunkAndArithmeticOrder)
 #else
   GTEST_SKIP();
 #endif
+}
+
+TEST(GraphicsImageCompletionTest, FormattedLoadsWriteRegistersThatDeclineRawStorage) {
+  using Base = amdgpu::IsaExecComputeUnit<simdojo::ExecMode::FUNCTIONAL, rdna3::Isa>;
+  class Cu final : public Base {
+  public:
+    using Base::Base;
+    using Base::raw_vgpr_data;
+    uint32_t requests = 0;
+    uint8_t *raw_vgpr_data(uint32_t reg) override {
+      ++requests;
+      return (reg & 1) ? nullptr : Base::raw_vgpr_data(reg);
+    }
+  };
+  amdgpu::GpuMemory memory("format_fallback");
+  amdgpu::L2Cache cache("format_fallback_cache");
+  cache.set_backing_memory(&memory);
+  amdgpu::ComputeUnitCore::Config config{};
+  config.arch = rocjitsu::IsaFamily::Rdna3;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = config.vgprs_per_wf = 32;
+  Cu cu("partial", config, &memory, &cache);
+  auto *wave = cu.dispatch_wf(0, 0, 32, 32, 64);
+  ASSERT_NE(wave, nullptr);
+  amdgpu::VectorMemState d(amdgpu::GLOBAL_MEM);
+  d.wf_size = wave->wf_size();
+  d.exec_mask = d.lane_mask = (uint64_t{1} << 63) | 2;
+  d.elem_size = 4;
+  d.decoded_buffer_format = amdgpu::decode_buffer_format(20).value();
+  d.buffer_components = 2;
+  d.buffer_selectors = 1 | (4 << 3); // Integer one, then R.
+  d.response_data.resize(d.wf_size * d.elem_size);
+  for (uint32_t lane : {1u, 63u})
+    d.response_data[lane * d.elem_size] = lane;
+  for (bool image : {false, true}) {
+    d.image_sampling = image;
+    const uint32_t reg = image ? 2 : 0;
+    d.dst_reg_base = wave->vgpr_alloc().base + reg;
+    cu.requests = 0;
+    amdgpu::complete_buffer_format_load(*wave, cu, d);
+    EXPECT_EQ(cu.requests, 2u);
+    for (uint32_t lane : {1u, 63u}) {
+      EXPECT_EQ(wave->debug_read_vgpr(reg, lane), 1u);
+      EXPECT_EQ(wave->debug_read_vgpr(reg + 1, lane), lane);
+    }
+    EXPECT_EQ(wave->debug_read_vgpr(reg, 0), 0u);
+    EXPECT_EQ(wave->debug_read_vgpr(reg + 1, 0), 0u);
+  }
+  wave->halt();
 }
 
 TEST(GraphicsFragmentInitializationTest, OutOfFileFallbackKeepsDroppedWrites) {
@@ -3608,6 +4415,24 @@ TEST_P(GraphicsExportTest, RasterCoverageFragmentInputsAndUnsupportedStates) {
                                                          {100000000.0f, -0.5f, 0.25f, 1.0f},
                                                          {0.0f, 0.75f, 0.25f, 1.0f}}}},
 
+      // In subpixel units relative to (1.5, 1.5), the vertices are
+      // (1, 0), (1, 1) and (-2, -1). Each oriented edge evaluates to
+      // exactly 2^-16 at that pixel, including the two exclusive edges.
+      {.name = "smallest positive triangle edge",
+       .triangle = true,
+       .expected_coverage = 0x20,
+       .positions =
+           std::array<std::array<float, 4>, 3>{{{-0.25f + 0x1p-9f, -0.25f, 0, 1},
+                                                {-0.25f + 0x1p-9f, -0.25f + 0x1p-9f, 0, 1},
+                                                {-0.25f - 0x1p-8f, -0.25f - 0x1p-9f, 0, 1}}}},
+      {.name = "wide unsplit triangle",
+       .full_scissor = true,
+       .triangle = true,
+       .expected_coverage = 0xffff,
+       .positions =
+           std::array<std::array<float, 4>, 3>{
+               {{-100000, -1, 0, 1}, {100000, -1, 0, 1}, {0, 3, 0, 1}}},
+       .guard = 500000},
       {.name = "integer coverage"},
       {.name = "viewport scissor", .expected_coverage = 0x440, .viewport_scissor = true},
       {.name = "unequal W and explicit vertex parameters", .inputs = 0xaf28, .passthrough = true},
@@ -4131,6 +4956,36 @@ TEST_P(GraphicsExportTest, ArrayAttachmentViewsSelectProvokingVertexAndPreserveO
             else
               EXPECT_EQ(changed, 0u);
           }
+}
+
+TEST_P(GraphicsExportTest, VertexInitializationPreservesGapsAndPaddingInFallback) {
+  const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  for (uint32_t size : {32u, 64u}) {
+    auto state = batch_state(size);
+    state.uconfig_registers[0x242] = 4;
+    state.sh_registers[0x8b] = 3u << 16;
+    amdgpu::GraphicsDraw draw(state, GetParam(), 3, {3, 4, 5});
+    ASSERT_TRUE(draw.error().empty());
+    for (uint32_t allocated : {16u, 1u}) {
+      wave_->halt();
+      wave_ = cu_->dispatch_wf(0, 0, 106, allocated, size);
+      ASSERT_NE(wave_, nullptr);
+      const uint32_t vertex = gfx12 ? 3 : 5, instance = gfx12 ? 4 : 8;
+      for (uint32_t reg = 1; reg <= instance + 1; ++reg)
+        for (uint32_t lane = 0; lane < size; ++lane)
+          wave_->debug_write_vgpr(reg, lane, 9);
+      draw.initialize(*wave_, 0, 0);
+      for (uint32_t lane = 0; lane < size; ++lane) {
+        for (uint32_t reg = 1; reg < vertex; ++reg)
+          EXPECT_EQ(wave_->debug_read_vgpr(reg, lane), 0u);
+        EXPECT_EQ(wave_->debug_read_vgpr(vertex, lane), lane < 3 ? 3 + lane : 0u);
+        for (uint32_t reg = vertex + 1; reg < instance; ++reg)
+          EXPECT_EQ(wave_->debug_read_vgpr(reg, lane), 9u);
+        EXPECT_EQ(wave_->debug_read_vgpr(instance, lane), 0u);
+        EXPECT_EQ(wave_->debug_read_vgpr(instance + 1, lane), 9u);
+      }
+    }
+  }
 }
 
 TEST_P(GraphicsExportTest, IndexedDrawPreservesVertexIndicesAndLocalConnectivity) {
@@ -4753,6 +5608,36 @@ TEST_P(GraphicsExportTest, AttributeWordGatherRetainsOnlyNegativeAdmissionResult
 #endif
 }
 
+TEST_P(GraphicsExportTest, AttributeWordGatherRetriesAfterColdGrant) {
+#if defined(__GLIBC__) && defined(__x86_64__)
+  EarlyDepthRam ram(memory_);
+  ram.fill(0x3f800000);
+  const auto access = ram.granted_access();
+  ASSERT_TRUE(access);
+  if (!access->supports_granted_ram_leases())
+    GTEST_SKIP();
+  auto state = batch_state();
+  if (GetParam() == rocjitsu::IsaFamily::Rdna4)
+    state.sh_registers[0x31] = 1u << 11;
+  else
+    state.context_registers[0x1b6] = (1u << 15) | 1u;
+  amdgpu::GraphicsDraw draw(state, GetParam(), 3);
+  std::array<uint32_t, 12> words{};
+  const auto gather = [&] {
+    return amdgpu::GraphicsDrawTestAccess::gather_attributes(draw, *access, {0, 1, 2}, 0, words, 0,
+                                                             EarlyDepthRam::base);
+  };
+  EXPECT_FALSE(gather());
+  EXPECT_TRUE(std::ranges::all_of(words, [](uint32_t word) { return word == 0; }));
+  std::array<std::byte, 4> ordinary;
+  ASSERT_EQ(access->read(EarlyDepthRam::base, ordinary), amdgpu::VmAccessOutcome::Complete);
+  ASSERT_TRUE(gather());
+  EXPECT_TRUE(std::ranges::all_of(words, [](uint32_t word) { return word == 0x3f800000; }));
+#else
+  GTEST_SKIP();
+#endif
+}
+
 TEST_P(GraphicsExportTest, AttributeWordGatherCapabilityFollowsAccessStateReplacement) {
 #if defined(__GLIBC__) && defined(__x86_64__)
   class Translator final : public amdgpu::AddressSpaceTranslator {
@@ -5095,6 +5980,43 @@ TEST_P(GraphicsExportTest, VertexBatchMatchesSerialHelpersParametersBlendingAndS
   }
 }
 
+TEST_P(GraphicsExportTest, FragmentWavesShareCoefficientsButKeepPrivateLds) {
+  const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  amdgpu::CpuDispatchPool pool(4);
+  for (uint32_t size : {16u, 64u}) { // Serial and parallel rasterization.
+    auto state = batch_state();
+    auto &ctx = state.context_registers;
+    if (gfx12)
+      state.sh_registers[0x31] = 1u << 11;
+    else
+      ctx[0x1b6] |= 1;
+    ctx[gfx12 ? 0x199 : 0x191] = 0x400; // Flat attribute zero.
+    ctx[gfx12 ? 0x31e : 0x3b0] = (size - 1) | ((size - 1) << (gfx12 ? 16 : 14));
+    ctx[0x10f] = ctx[0x110] = ctx[0x111] = ctx[0x112] = std::bit_cast<uint32_t>(float(size) / 2);
+    ctx[0x91] = (size - gfx12) | ((size - gfx12) << 16);
+    amdgpu::GraphicsDraw draw(state, GetParam(), 6);
+    batch_wave(32, 0);
+    for (uint32_t i = 0; i < 2; ++i) {
+      memory_.write32(0x10000 + i * 3 * 16, 0x7f800001u + i);
+      export_rectangle_vertices(draw, i);
+    }
+    const auto dispatch = draw.advance(*access_, &pool, 4);
+    ASSERT_TRUE(dispatch);
+    const uint32_t waves = size * size / 32;
+    ASSERT_EQ(dispatch->total_wgs, 2 * waves);
+    EXPECT_EQ(amdgpu::GraphicsDrawTestAccess::parameter_storage(draw), 2 * 12u);
+    for (uint32_t i = 0; i < dispatch->total_wgs; ++i) {
+      batch_wave(32, i);
+      draw.initialize(*wave_, i, 0);
+      EXPECT_EQ(lds_.read32(wave_->lds_base()), 0x7f800001u + i / waves);
+      lds_.write32(wave_->lds_base(), 0);
+    }
+    EXPECT_FALSE(draw.advance(*access_));
+    EXPECT_TRUE(draw.error().empty());
+    EXPECT_EQ(amdgpu::GraphicsDrawTestAccess::parameter_storage(draw), 0u);
+  }
+}
+
 TEST_P(GraphicsExportTest, VertexBatchAttributeFailureUsesOrdinaryVmFaultDelivery) {
   const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
   auto backing = std::make_shared<GraphicsBatchMemory>();
@@ -5370,6 +6292,76 @@ TEST(GraphicsImageFormatTest, BcInterpolationMatchesRdna3AndRdna4) {
     }
 }
 
+TEST(GraphicsImageAddressTest, LeasedAttachmentsRespectRangeBoundaries) {
+  using namespace amdgpu;
+  class Lease final : public VmRamLease {
+  public:
+    std::span<std::byte> bytes(size_t index) const override { return backing[index]; }
+    mutable std::array<std::array<std::byte, 4>, 2> backing{};
+  } lease;
+  const std::array<VmRamRange, 2> ranges{{{0x1000, 4}, {UINT64_MAX - 3, 4}}};
+  const LeasedAttachmentMemory checked(ranges, lease);
+  const LeasedAttachmentMemory qualified(ranges, lease,
+                                         LeasedAttachmentMemory::Bounds::Prequalified);
+  const std::array value{std::byte{7}, std::byte{9}};
+  std::array<std::byte, 2> result{};
+  EXPECT_EQ(qualified.write(UINT64_MAX - 1, value), VmAccessOutcome::Complete);
+  EXPECT_EQ(checked.read(UINT64_MAX - 1, result), VmAccessOutcome::Complete);
+  EXPECT_EQ(result, value);
+  EXPECT_EQ(checked.read(UINT64_MAX, result), VmAccessOutcome::Faulted);
+  EXPECT_EQ(result, value);
+  EXPECT_EQ(checked.write(0x1003, value), VmAccessOutcome::Faulted);
+  EXPECT_EQ(lease.backing[0].back(), std::byte{0});
+
+  const std::array shortened{VmRamRange{0x1000, 3}};
+  const LeasedAttachmentMemory one(shortened, lease);
+  EXPECT_EQ(one.read(UINT64_MAX - 1, result), VmAccessOutcome::Faulted);
+  EXPECT_EQ(one.write(0x1002, value), VmAccessOutcome::Faulted);
+  EXPECT_EQ(one.write(0x1001, value), VmAccessOutcome::Complete);
+
+  // An invalid joint description must leave even its valid prefix untouched.
+  const auto before = lease.backing;
+  std::array<VmRamRange, VmRamLease::kMaxRanges + 1> excess{};
+  excess[0] = ranges[0];
+  EXPECT_EQ(LeasedAttachmentMemory(excess, lease).write(0x1000, value), VmAccessOutcome::Faulted);
+  const std::array wrapped{ranges[0], VmRamRange{UINT64_MAX, 2}};
+  const LeasedAttachmentMemory invalid(wrapped, lease);
+  EXPECT_EQ(invalid.write(0x1000, value), VmAccessOutcome::Faulted);
+  EXPECT_EQ(invalid.read(UINT64_MAX, result), VmAccessOutcome::Faulted);
+  EXPECT_EQ(lease.backing, before);
+}
+
+TEST(GraphicsImageAddressTest, AttachmentBoundsIncludeXorAndCrossingTiles) {
+  for (bool gfx12 : {false, true}) {
+    const auto address = gfx12 ? amdgpu::gfx12_image_address : amdgpu::gfx11_image_address;
+    for (uint32_t mode = 0; mode < 32; ++mode) {
+      for (uint32_t bytes : {1u, 2u, 4u, 8u, 16u}) {
+        constexpr uint64_t base = 0x12fb00;
+        constexpr uint32_t pitch = 519;
+        // The corners straddle every supported power-of-two tile size.
+        auto range = amdgpu::attachment_range(gfx12, base, bytes, mode, pitch, 508, 518, 509, 520);
+        if (!address(base, 0, 0, pitch, bytes, mode)) {
+          EXPECT_FALSE(range);
+          continue;
+        }
+        ASSERT_TRUE(range);
+        for (uint32_t y = 509; y <= 520; ++y) {
+          for (uint32_t x = 508; x <= 518; ++x) {
+            const auto texel = address(base, x, y, pitch, bytes, mode);
+            ASSERT_TRUE(texel);
+            EXPECT_GE(*texel, range->address);
+            EXPECT_LE(*texel + bytes, range->address + range->size);
+          }
+        }
+      }
+    }
+    EXPECT_FALSE(amdgpu::attachment_range(gfx12, UINT64_MAX - 3, 4, 0, 1, 0, 0, 0, 0));
+    EXPECT_FALSE(amdgpu::attachment_range(gfx12, UINT64_MAX - 3, 4, 2, 1, 0, 0, 0, 0));
+    EXPECT_FALSE(amdgpu::attachment_range(gfx12, 0, 4, 2, 32, 0, 32, 0, 1));
+    EXPECT_FALSE(amdgpu::attachment_range(gfx12, 1, 4, 2, 32, 0, 31, 0, 1));
+  }
+}
+
 TEST(GraphicsImageAddressTest, MatchesGfx12CoordinateBitsAndCrossesTileRows) {
   using amdgpu::gfx12_image_offset;
   EXPECT_EQ(gfx12_image_offset(1, 0, 256, 4, 3), 4);
@@ -5412,6 +6404,20 @@ TEST(GraphicsImageAddressTest, MatchesGfx11AddrLibWithPipeXorAndAlignedLinearPit
   EXPECT_FALSE(amdgpu::gfx11_image_offset(0, 0, 64, 4, 18));
   EXPECT_FALSE(amdgpu::gfx11_image_offset(0, 0, 64, 16, 24));
   EXPECT_FALSE(amdgpu::gfx11_image_offset(64, 0, 64, 4, 26));
+}
+
+TEST(GraphicsImageAddressTest, XorEquationMatchesCoordinateMaskParity) {
+  static constexpr uint32_t masks[] = {0,          0x08000800, 0x00c00020,
+                                       0x003f003f, 0x0fc00fc0, 0x0fff0fff};
+  static constexpr auto equation = amdgpu::make_image_equation(masks, std::size(masks));
+  for (uint32_t i = 0; i < 4096; ++i) {
+    const uint32_t x = i | 0x1000u, y = 37 * i + 11;
+    const uint32_t xy = x | (y << 16);
+    uint32_t expected = 0;
+    for (uint32_t bit = 0; bit < std::size(masks); ++bit)
+      expected |= (std::popcount(xy & masks[bit]) & 1u) << bit;
+    ASSERT_EQ(equation.offset(x, y), expected) << x << ',' << y;
+  }
 }
 
 TEST(GraphicsImageAddressTest, TiledEquationsMatchAddrLibAcrossTexelSizes) {
@@ -6478,6 +7484,51 @@ TEST_P(GraphicsExportTest, ExplicitMipTransfersUsePerLaneViewRelativeCoordinates
   }
 }
 
+TEST_P(GraphicsExportTest, BilinearTapsRetainOrderAcrossTilesAndRepeatSeams) {
+  const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  const uint32_t swizzle = gfx12 ? 3 : 27;
+  constexpr uint32_t base = 0x100100;
+  wave_->set_exec(0x15);
+  wave_->debug_write_sgpr(4, 0); // Repeat X and Y.
+  wave_->debug_write_sgpr(5, 0);
+  wave_->debug_write_sgpr(6, (1u << 20) | (1u << 22)); // Linear min and mag.
+  wave_->debug_write_sgpr(7, 0);
+  // Cross a 128x128 tile boundary, wrap both axes, and select four
+  // distinct texels sharing one BC1 block.
+  const std::array positions{0.5f, 0.0f, 5.0f / 256};
+  const std::array origins{127u, 255u, 4u};
+  for (uint32_t i = 0; i < positions.size(); ++i) {
+    wave_->debug_write_vgpr(0, 2 * i, std::bit_cast<uint32_t>(positions[i]));
+    wave_->debug_write_vgpr(1, 2 * i, std::bit_cast<uint32_t>(positions[i]));
+  }
+  for (bool bc : {false, true}) {
+    const uint32_t format = bc ? 109 : 42;
+    const std::array<uint32_t, 8> descriptor{base >> 8, (format << (gfx12 ? 17 : 20)) | (3u << 30),
+                                             63 | (255u << 14),
+                                             (9u << 28) | (swizzle << 20) | 0xfac};
+    for (uint32_t i = 0; i < descriptor.size(); ++i)
+      wave_->debug_write_sgpr(8 + i, descriptor[i]);
+    amdgpu::VectorMemState data(amdgpu::GLOBAL_MEM);
+    data.is_load = true;
+    ASSERT_TRUE(amdgpu::prepare_image_transfer(*wave_, data, 8, 4, {0, 1}, {.dmask = 1, .dim = 1},
+                                               4, amdgpu::ImageSampleMode::Zero)
+                    .succeeded());
+    ASSERT_TRUE(data.graphics_sample);
+    ASSERT_EQ(data.graphics_sample->tap_count, 4u);
+    const auto scalar = gfx12 ? amdgpu::gfx12_image_address : amdgpu::gfx11_image_address;
+    for (uint32_t tap = 0; tap < 4; ++tap) {
+      const auto &request = data.graphics_sample->taps[tap];
+      EXPECT_EQ(request.lane_mask, wave_->exec());
+      for (uint32_t i = 0; i < origins.size(); ++i) {
+        const uint32_t x = (origins[i] + (tap & 1)) & 255, y = (origins[i] + (tap >> 1)) & 255;
+        EXPECT_EQ(request.coordinates[2 * i], x | (y << 16));
+        EXPECT_EQ(request.addresses[2 * i],
+                  scalar(base, bc ? x / 4 : x, bc ? y / 4 : y, bc ? 64 : 256, bc ? 8 : 4, swizzle));
+      }
+    }
+  }
+}
+
 TEST_P(GraphicsExportTest, LinearMipLevelsUseReverseAllocationOrder) {
   const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
   // The odd-width offsets were also checked by mapping physical RDNA3/RDNA4
@@ -7249,6 +8300,39 @@ TEST_P(GraphicsExportTest, LogicOperationsUseConvertedBitsAndLogicalChannelMasks
   }
 }
 
+TEST_P(GraphicsExportTest, UnormColorSwapsUseThePhysicalComponentWidth) {
+  const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  // Quarter, nearest-even half, signaling NaN and positive infinity.
+  constexpr std::array<uint32_t, 4> rgba{0x3e800000, 0x3f000000, 0x7f800001, 0x7f800000};
+  constexpr uint32_t rgba8[] = {0xff008040, 0xff408000, 0x408000ff, 0x008040ff};
+  constexpr uint32_t rgb10a2[] = {0xc0080100, 0xd0080000, 0x600003ff, 0x200403ff};
+  for (uint32_t swap = 0; swap < 4; ++swap)
+    for (uint32_t format : {9u, 10u}) {
+      SCOPED_TRACE(swap);
+      SCOPED_TRACE(format);
+      auto state = rectangle_state();
+      auto &context = state.context_registers;
+      context[gfx12 ? 0x3b0 : 0x31c] = format | (swap << 11);
+      context[gfx12 ? 0x31e : 0x3b0] = gfx12 ? 3 | (3 << 16) : 3 | (3 << 14);
+      context[0x318] = 0x1000;
+      context[gfx12 ? 0x214 : 0x8e] = context[gfx12 ? 0x215 : 0x8f] = 15;
+      context[gfx12 ? 0x195 : 0x1c5] = 9;
+      context[gfx12 ? 0x216 : 0x202] = 0xcc0010;
+      context[0x10f] = context[0x110] = context[0x111] = context[0x112] =
+          std::bit_cast<uint32_t>(2.0f);
+      context[0x91] = gfx12 ? 0 : 1 | (1 << 16);
+      auto draw = std::make_shared<amdgpu::GraphicsDraw>(state, GetParam(), 3);
+      export_rectangle_vertices(*draw);
+      ASSERT_TRUE(draw->advance(*access_));
+      initialize_fragment(draw);
+      for (uint32_t lane = 0; lane < wave_->wf_size(); ++lane)
+        draw->export_lane(*wave_, lane, 0, 15, rgba);
+      EXPECT_FALSE(draw->advance(*access_));
+      ASSERT_TRUE(draw->error().empty()) << draw->error();
+      EXPECT_EQ(memory_.read32(0x100000), format == 10 ? rgba8[swap] : rgb10a2[swap]);
+    }
+}
+
 TEST_P(GraphicsExportTest, ColorAttachmentsWriteFullTexelsAndPreserveMaskedChannels) {
   const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
   struct Case {
@@ -7510,6 +8594,15 @@ TEST_P(GraphicsExportTest, ColorAttachmentsWriteFullTexelsAndPreserveMaskedChann
        .blend = 0x61000604u,
        .initial = {0x583028fcu, 0x583028fcu, 0x583028fcu, 0xd9b9d285u}},
 
+      // Packed FP16 exports preserve subnormals, signed zero and signaling NaNs.
+      {.export_format = 4,
+       .mask = 3,
+       .exported = {0x80000001, 0x7bff83ff},
+       .expected = {0x33800000, 0x80000000, 0xb87fc000, 0x477fe000}},
+      {.export_format = 4,
+       .mask = 3,
+       .exported = {0xfc017c01, 0x7c00fe23},
+       .expected = {0x7f802000, 0xff802000, 0xffc46000, 0x7f800000}},
       // Physical FP16 products align to 23 bits before truncating the sum.
       {.data_format = 12,
        .export_format = 4,
@@ -7871,7 +8964,8 @@ TEST_P(GraphicsExportTest, MultipleAttachmentsKeepFormatsMasksAndBlendStateIndep
         const auto dispatch = draw->advance(*access_);
         ASSERT_TRUE(dispatch);
         EXPECT_EQ(amdgpu::GraphicsDrawTestAccess::export_storage(*draw)[0],
-                  size_t(dispatch->total_wgs) * 64 * (disabled_first ? 2 : 3));
+                  size_t(dispatch->total_wgs) * dispatch->kernel_wave_size *
+                      (disabled_first ? 2 : 3));
         initialize_fragment(draw);
         for (uint32_t lane = 0; lane < wave_->wf_size(); ++lane) {
           draw->export_lane(*wave_, lane, 0, 3, {0x00003c00, 0x3c000000});
@@ -8270,6 +9364,55 @@ TEST_P(GraphicsExportTest, HardwareSampleFiltersAndAddressesUnorm8) {
   }
 }
 
+#if defined(__GLIBC__) && defined(__x86_64__)
+TEST_P(GraphicsExportTest, FirstUnorm8FilterLanePreservesPrecisionFlagsAndRounding) {
+  std::fenv_t saved;
+  ASSERT_EQ(std::feholdexcept(&saved), 0);
+  RestoreFenvAndErrno restore{saved, errno};
+  amdgpu::VectorMemState d(amdgpu::GLOBAL_MEM);
+  constexpr uint32_t lane = 3;
+  d.wf_size = wave_->wf_size();
+  d.exec_mask = d.lane_mask = 1u << lane;
+  d.elem_size = d.buffer_components = 1;
+  d.buffer_selectors = 4;
+  d.decoded_buffer_format = amdgpu::decode_buffer_format(1).value();
+  d.dst_reg_base = wave_->vgpr_alloc().base + 12;
+  d.graphics_sample = std::make_unique<amdgpu::GraphicsSampleAccess>();
+  auto &sample = *d.graphics_sample;
+  sample.tap_count = sample.taps_per_filter = 4;
+  sample.filter_counts[lane] = 1;
+  d.response_data.resize(d.wf_size * sample.tap_count);
+  // Both horizontal pairs average to 127.5. Normalizing 85 and 170 sets INEXACT.
+  constexpr uint8_t texels[] = {0, 255, 170, 85};
+  for (uint32_t tap = 0; tap < sample.tap_count; ++tap) {
+    sample.taps[tap].lane_mask = d.lane_mask;
+    d.response_data[tap * d.wf_size + lane] = texels[tap];
+  }
+  for (int rounding : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+    ASSERT_EQ(std::fesetround(rounding), 0);
+    // Try both Q8 interpolation and a fraction requiring the general filter.
+    for (float y : {7.0f / 256, 7.0f / 512}) {
+      sample.filters[0].fractions[lane][0] = {0.5f, y};
+      std::fenv_t before;
+      ASSERT_EQ(std::fegetenv(&before), 0);
+      for (bool sticky : {false, true}) {
+        before.__mxcsr = (before.__mxcsr & ~0x20u) | (sticky ? 0x20u : 0);
+        ASSERT_EQ(std::fesetenv(&before), 0);
+        errno = EDOM;
+        amdgpu::complete_buffer_format_load(*wave_, *cu_, d);
+        const int error = errno;
+        std::fenv_t after;
+        ASSERT_EQ(std::fegetenv(&after), 0);
+        EXPECT_EQ(error, EDOM);
+        EXPECT_EQ(after.__mxcsr, before.__mxcsr | 0x20u);
+        EXPECT_EQ(after.__status_word & 0x3f, before.__status_word & 0x3f);
+        EXPECT_EQ(wave_->debug_read_vgpr(12, lane), 0x3f000000u);
+      }
+    }
+  }
+}
+#endif
+
 TEST_P(GraphicsExportTest, PackedTenBitFilteringAndAlphaExpansionMatchHardware) {
   const bool gfx12 = GetParam() == rocjitsu::IsaFamily::Rdna4;
   const std::array<uint32_t, 8> descriptor{
@@ -8300,11 +9443,13 @@ TEST_P(GraphicsExportTest, PackedTenBitFilteringAndAlphaExpansionMatchHardware) 
       {56083, {0x3e850241, 0x3f120982, 0x3f114752, 0x3f464bff}},
       {65535, {0x3ef43d0f, 0x3f63b8ee, 0x3ebc2f0c, 0x3f2aaaab}},
   };
-  wave_->set_exec(1);
+  wave_->set_exec(5);
   for (const auto &test : samples) {
     SCOPED_TRACE(test.index);
-    wave_->debug_write_vgpr(0, 0, std::bit_cast<uint32_t>(float(test.index % 256) / 255));
-    wave_->debug_write_vgpr(1, 0, std::bit_cast<uint32_t>(float(test.index / 256) / 255));
+    for (uint32_t lane : {0u, 2u}) {
+      wave_->debug_write_vgpr(0, lane, std::bit_cast<uint32_t>(float(test.index % 256) / 255));
+      wave_->debug_write_vgpr(1, lane, std::bit_cast<uint32_t>(float(test.index / 256) / 255));
+    }
     std::array<uint32_t, 4> words{};
     if (gfx12) {
       const auto encoded = rdna4::build_vsample(
@@ -8322,8 +9467,47 @@ TEST_P(GraphicsExportTest, PackedTenBitFilteringAndAlphaExpansionMatchHardware) 
     ASSERT_FALSE(wave_->instruction_execution_failed());
     amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &cache_);
     pipeline.issue(instruction.release(), *wave_);
-    for (uint32_t channel = 0; channel < 4; ++channel)
-      EXPECT_EQ(wave_->debug_read_vgpr(8 + channel, 0), test.expected[channel]) << channel;
+    for (uint32_t lane : {0u, 2u})
+      for (uint32_t channel = 0; channel < 4; ++channel)
+        EXPECT_EQ(wave_->debug_read_vgpr(8 + channel, lane), test.expected[channel]) << channel;
+  }
+}
+
+TEST_P(GraphicsExportTest, PackedTenBitTrilinearRetainsFullMipProducts) {
+  amdgpu::VectorMemState d(amdgpu::GLOBAL_MEM);
+  d.wf_size = wave_->wf_size();
+  d.exec_mask = d.lane_mask = 0xa;
+  d.elem_size = d.buffer_components = 4;
+  d.buffer_selectors = 0xfac;
+  d.decoded_buffer_format = amdgpu::decode_buffer_format(36).value();
+  d.dst_reg_base = wave_->vgpr_alloc().base + 12;
+  d.graphics_sample = std::make_unique<amdgpu::GraphicsSampleAccess>();
+  auto &sample = *d.graphics_sample;
+  sample.tap_count = sample.taps_per_filter = 8;
+  d.response_data.resize(d.wf_size * sample.tap_count * 4);
+  for (uint32_t lane : {1u, 3u}) {
+    sample.filter_counts[lane] = 1;
+    sample.filters[0].fractions[lane][0] = {0.25f, 0.75f};
+    sample.filters[0].fractions[lane][1] = {0.5f, 0.25f};
+    // Constant magenta and cyan mips. The blue channel's second
+    // contribution at LOD 0.75 is 1023 * 65536 * 192 before Q19 rounding.
+    for (uint32_t tap = 0; tap < sample.tap_count; ++tap) {
+      sample.taps[tap].lane_mask = d.lane_mask;
+      const uint32_t rgba = (tap < 4 ? 0x3ff003ff : 0x3ffffc00) | (lane << 30);
+      for (uint32_t byte = 0; byte < 4; ++byte)
+        d.response_data[4 * (tap * d.wf_size + lane) + byte] =
+            static_cast<uint8_t>(rgba >> (8 * byte));
+    }
+  }
+  for (auto [red, green] : {std::pair{0.25f, 0.75f}, {1.0f, 0.0f}, {0.0f, 1.0f}}) {
+    sample.mip_fractions.fill(green);
+    amdgpu::complete_buffer_format_load(*wave_, *cu_, d);
+    for (uint32_t lane : {1u, 3u}) {
+      EXPECT_EQ(wave_->debug_read_vgpr(12, lane), std::bit_cast<uint32_t>(red));
+      EXPECT_EQ(wave_->debug_read_vgpr(13, lane), std::bit_cast<uint32_t>(green));
+      EXPECT_EQ(wave_->debug_read_vgpr(14, lane), 0x3f800000u);
+      EXPECT_EQ(wave_->debug_read_vgpr(15, lane), lane == 1 ? 0x3eaaaaabu : 0x3f800000u);
+    }
   }
 }
 
@@ -10508,7 +11692,7 @@ TEST_P(GraphicsExportTest, ExpandedHtileProbeRequiresCallerOptInAndQualifiedBack
   if (GetParam() == rocjitsu::IsaFamily::Rdna4)
     GTEST_SKIP();
   for (bool clear : {false, true}) {
-    for (uint32_t variant = 0; variant < 3; ++variant) {
+    for (uint32_t variant = 0; variant < 4; ++variant) {
       SCOPED_TRACE(testing::Message() << variant << ", clear=" << clear);
       constexpr uint32_t width = 16, height = 8;
       constexpr uint64_t metadata = 0x100000, depth = 0x200000;
@@ -10526,6 +11710,8 @@ TEST_P(GraphicsExportTest, ExpandedHtileProbeRequiresCallerOptInAndQualifiedBack
       }
       auto state = rectangle_state();
       auto &ctx = state.context_registers;
+      if (variant == 3)
+        ctx[0x293] |= 1u << 16; // PS_ITER_SAMPLE leaves the single-sample D32 layout unchanged.
       ctx[0x200] = 2 | (7 << 4);
       ctx[7] = (width - 1) | ((height - 1) << 16);
       ctx[0x10] = (bytes == 4 ? 3 : 1) | (24 << 4) | (1u << 29);
@@ -10546,7 +11732,7 @@ TEST_P(GraphicsExportTest, ExpandedHtileProbeRequiresCallerOptInAndQualifiedBack
       } else {
         EXPECT_TRUE(draw.advance(*access, nullptr, 1, true));
       }
-      EXPECT_EQ(backing->ram_lease_requests, variant == 1 ? 1u : 0u);
+      EXPECT_EQ(backing->ram_lease_requests, variant == 1 || variant == 3 ? 1u : 0u);
       EXPECT_EQ(backing->reads, 2u);
       EXPECT_EQ(backing->writes, clear ? width * height + 2 : 0u);
     }
@@ -10753,6 +11939,47 @@ TEST(GraphicsImageMetadataTest, AddressesMatchAddrLibAcrossMetadataBlocks) {
   }
 }
 
+TEST(GraphicsImageMetadataTest, ReusingAnEquationKeepsBoundsAndLayerOffsets) {
+  const amdgpu::Gfx11MetadataAddressing dcc(4, 27, false, true);
+  constexpr uint64_t base = 0x101f00;
+  // Same AddrLib offset as above, with four columns and three rows of
+  // 1024x1024 metadata blocks in each slice. Layer 3 adds a 0x600 XOR.
+  EXPECT_EQ(dcc.address(base, 3001, 2049, 4093, 2050), 0x100000 + 163925u);
+  EXPECT_EQ(dcc.address(base, 3001, 2049, 4093, 2050, 3),
+            0x100000 + 3 * 12 * 16384u + (163925u ^ 0x600u));
+  EXPECT_FALSE(dcc.address(base, 3001, 2049, 3001, 2050));
+  EXPECT_FALSE(dcc.address(base, 3001, 2049, 4093, 2049));
+
+  // Unaligned DCC uses 4 KiB blocks of 512x512 pixels, with no layer XOR.
+  const amdgpu::Gfx11MetadataAddressing unaligned(4, 27, false, false);
+  EXPECT_EQ(unaligned.address(0, 0, 0, UINT32_MAX, UINT32_MAX, 1), uint64_t{1} << 58);
+}
+
+TEST(GraphicsImageMetadataTest, CompressionKeyExtentsMatchSingleSampleAddresses) {
+  for (uint32_t swizzle : {24u, 27u, 28u, 31u}) {
+    const bool depth = swizzle == 24 || swizzle == 28;
+    for (uint32_t bytes : {1u, 2u, 4u, 8u, 16u}) {
+      if (depth && bytes > 4)
+        continue;
+      const auto [width, height] =
+          depth ? amdgpu::kGfx11HtileExtent : amdgpu::gfx11_dcc_key_extent(bytes);
+      for (bool aligned : {false, true}) {
+        const auto address = [&](uint32_t x, uint32_t y) {
+          return amdgpu::gfx11_metadata_address(0x1234500, x, y, 3 * width, 3 * height, bytes,
+                                                swizzle, depth, aligned, 1);
+        };
+        const auto key = address(width, height);
+        ASSERT_TRUE(key);
+        for (uint32_t y = 0; y < height; ++y)
+          for (uint32_t x = 0; x < width; ++x)
+            EXPECT_EQ(address(width + x, height + y), key);
+        EXPECT_NE(address(2 * width, height), key);
+        EXPECT_NE(address(width, 2 * height), key);
+      }
+    }
+  }
+}
+
 TEST(GraphicsImageMetadataTest, DccMipLayoutMatchesAddrLib) {
   struct Case {
     uint32_t swizzle, bytes, width, height, levels, level;
@@ -10888,11 +12115,11 @@ struct ExpandedHtileFixture {
     return *amdgpu::gfx11_metadata_address(metadata_base, x, y, width, height, 4, swizzle, true);
   }
   void set_key(uint32_t x, uint32_t y, uint32_t value) {
-    std::memcpy(metadata.data() + key_address(x, y) - metadata_base, &value, sizeof(value));
+    std::memcpy(metadata.data() + (key_address(x, y) - metadata_base), &value, sizeof(value));
   }
   uint32_t key(uint32_t x, uint32_t y) const {
     uint32_t value;
-    std::memcpy(&value, metadata.data() + key_address(x, y) - metadata_base, sizeof(value));
+    std::memcpy(&value, metadata.data() + (key_address(x, y) - metadata_base), sizeof(value));
     return value;
   }
   bool probe() const {
@@ -11174,6 +12401,40 @@ TEST(GraphicsImageMetadataTest, ExpandedDccProbeUsesOnlyCurrentLayerKeys) {
         }
 }
 
+TEST(GraphicsImageMetadataTest, ExpandedDccProbeCrossesBlockRowsAndColumns) {
+  for (uint32_t bytes : {2u, 8u})
+    for (uint32_t swizzle : {27u, 31u})
+      for (bool pipe_aligned : {false, true}) {
+        SCOPED_TRACE(testing::Message() << bytes << ',' << swizzle << ',' << pipe_aligned);
+        // Cross both metadata block boundaries with a nonzero base XOR,
+        // nonzero layer and partial tiles. Padding remains unexpanded.
+        const uint32_t width = bytes == 2 ? 2051 : 1027, height = bytes == 2 ? 1027 : 515;
+        ExpandedDccFixture fixture(width, height, bytes, swizzle, pipe_aligned, 1);
+        ASSERT_TRUE(fixture.probe());
+        fixture.set_key(width - 3, height - 3, 2);
+        EXPECT_FALSE(fixture.probe());
+        EXPECT_TRUE(fixture.reporter.addresses.empty());
+      }
+}
+
+TEST(GraphicsImageMetadataTest, RepeatedDccProbeRespectsAddressChangesAndRemapping) {
+  ExpandedDccFixture fixture;
+  ASSERT_TRUE(fixture.probe());
+  // Same shape, different metadata base XOR. Only the original keys are expanded.
+  EXPECT_FALSE(amdgpu::try_gfx11_expanded_dcc(*fixture.access, fixture.metadata_base, fixture.width,
+                                              fixture.height, fixture.bytes, fixture.swizzle,
+                                              fixture.pipe_aligned, fixture.layer));
+  ASSERT_TRUE(fixture.probe());
+  // Same guest addresses with new backing containing no expanded keys.
+  fixture.process.unmap_pages(fixture.metadata_base, fixture.metadata.size());
+  fixture.process.map_pages(fixture.metadata_base, fixture.pixels.data(), fixture.metadata.size(),
+                            amdgpu::Mtype::RW, fixture.sealed);
+  EXPECT_FALSE(fixture.probe());
+  fixture.process.unmap_pages(fixture.metadata_base, fixture.metadata.size());
+  EXPECT_FALSE(fixture.probe());
+  EXPECT_TRUE(fixture.reporter.addresses.empty());
+}
+
 TEST(GraphicsImageMetadataTest, ExpandedDccProbePreservesClearAndUnsupportedKeyPrefixes) {
   for (uint8_t key : {0, 1, 2, 3, 4, 5, 6, 8, 10, 254})
     for (uint32_t x : {0u, 8u, 16u}) {
@@ -11237,8 +12498,9 @@ TEST(GraphicsImageMetadataTest, ExpandedDccProbePreservesFaultAndAliasedStorePre
       if (variant == 0) {
         fixture->process.unmap_pages(fixture->metadata_base, fixture->metadata.size());
         const auto first = fixture->key_address(0, 0);
-        fixture->process.map_pages(first, fixture->metadata.data() + first - fixture->metadata_base,
-                                   1, amdgpu::Mtype::RW, fixture->sealed);
+        fixture->process.map_pages(first,
+                                   fixture->metadata.data() + (first - fixture->metadata_base), 1,
+                                   amdgpu::Mtype::RW, fixture->sealed);
       } else if (variant == 1) {
         fixture->process.unmap_pages(fixture->image_base, fixture->pixels.size());
         fixture->process.map_pages(fixture->image_base, fixture->pixels.data(), 6,
@@ -11290,6 +12552,31 @@ TEST(GraphicsImageMetadataTest, ExpandedDccProbeDeclinesFragmentedAndUnqualified
     EXPECT_TRUE(fixture.reporter.addresses.empty());
     EXPECT_EQ(fixture.metadata, metadata);
     EXPECT_EQ(fixture.pixels, pixels);
+  }
+}
+
+TEST(GraphicsImageMetadataTest, Gfx11RenderAndDepthMicrotilesInterleaveLowCoordinateBits) {
+  for (uint32_t swizzle : {24u, 27u, 28u, 31u}) {
+    // Cross macroblock and pipe/bank XOR boundaries with an odd pitch.
+    for (uint32_t origin : {0u, 8u, 120u, 128u, 248u, 256u, 504u, 512u, 1016u}) {
+      const uint64_t base = 0x1234567b00;
+      const auto address = [&](uint32_t x, uint32_t y) {
+        return amdgpu::gfx11_image_address(base, origin + x, 1016 - origin + y, 1027, 4, swizzle);
+      };
+      const auto first = address(0, 0);
+      ASSERT_TRUE(first);
+      ASSERT_EQ(*first & 255, 0u);
+      for (uint32_t y = 0; y < 8; ++y) {
+        for (uint32_t x = 0; x < 8; ++x) {
+          uint32_t offset = 0;
+          for (uint32_t bit = 0; bit < 3; ++bit) {
+            offset |= ((x >> bit) & 1) << (2 + 2 * bit);
+            offset |= ((y >> bit) & 1) << (3 + 2 * bit);
+          }
+          EXPECT_EQ(address(x, y), *first + offset);
+        }
+      }
+    }
   }
 }
 
@@ -11402,8 +12689,8 @@ TEST(GraphicsImageMetadataTest, LeasedSharedDepthLeavesLaterStencilPhaseAndFailu
     EXPECT_TRUE(original.materialize(false, 0x3f000000, false, true));
     EXPECT_EQ(leased.metadata, original.metadata);
     EXPECT_EQ(leased.depth, original.depth);
-    // A later draw can enable stencil. It still uses the ordinary separate
-    // stencil loop, after all depth materialization and after the lease ends.
+    // A later draw can enable stencil. Compare the independently leased
+    // stencil phase against the ordered scalar loop, including its failures.
     const auto stencil = [&](auto &fixture) {
       for (uint32_t y = 0; y < fixture.height; y += 8)
         for (uint32_t x = 0; x < fixture.width; x += 8)
@@ -11414,7 +12701,13 @@ TEST(GraphicsImageMetadataTest, LeasedSharedDepthLeavesLaterStencilPhaseAndFailu
             return false;
       return true;
     };
-    const auto actual = stencil(leased);
+    const auto admitted = amdgpu::try_materialize_gfx11_stencil_layer(
+        *leased.access, stencil_base, leased.metadata_base, leased.width, leased.height, 4,
+        leased.swizzle, 24, 0x73);
+    EXPECT_EQ(admitted.failed(), variant == 1);
+    if (admitted.succeeded())
+      EXPECT_EQ(admitted.value(), variant == 0);
+    const bool actual = admitted.succeeded() && (admitted.value() || stencil(leased));
     EXPECT_EQ(actual, stencil(original));
     if (variant) {
       EXPECT_FALSE(actual);
@@ -11426,6 +12719,80 @@ TEST(GraphicsImageMetadataTest, LeasedSharedDepthLeavesLaterStencilPhaseAndFailu
     EXPECT_EQ(leased_stencil, original_stencil);
     EXPECT_EQ(leased.reporter.addresses, original.reporter.addresses);
   }
+}
+
+TEST(GraphicsImageMetadataTest, MisalignedDepthTexelsUseOrderedWritesAcrossBlockBoundaries) {
+  ExpandedHtileFixture fixture(8, 8);
+  // XOR places (0, 0) at the last byte of a 64 KiB block. The following
+  // block is mapped, but lies outside the padded single-block image.
+  const uint64_t base = fixture.depth_base + 65535;
+  for (uint32_t bytes : {2u, 4u}) {
+    fixture.set_key(0, 0, 0);
+    const auto before = fixture.depth;
+    const uint32_t clear = 0x76543210;
+    const auto leased = amdgpu::try_materialize_gfx11_htile_layer(
+        *fixture.access, base, fixture.metadata_base, fixture.width, fixture.height,
+        fixture.swizzle, clear, false, bytes);
+    ASSERT_TRUE(leased.succeeded());
+    EXPECT_FALSE(leased.value());
+    EXPECT_EQ(fixture.key(0, 0), 0u);
+    EXPECT_EQ(fixture.depth, before);
+    ASSERT_TRUE(amdgpu::materialize_gfx11_htile(*fixture.access, base, fixture.metadata_base, 0, 0,
+                                                fixture.width, fixture.height, bytes,
+                                                fixture.swizzle, clear)
+                    .succeeded());
+    EXPECT_EQ(std::memcmp(fixture.depth.data() + 65535, &clear, bytes), 0);
+  }
+}
+
+TEST(GraphicsImageMetadataTest, LeasedD16AndStencilKeepIndependentLayoutsAndKeyBits) {
+  constexpr uint64_t stencil_base = 0x300000;
+  ExpandedHtileFixture fixture(17, 13, 28);
+  std::vector<uint8_t> stencil(65536, 0x5a);
+  fixture.process.map_pages(stencil_base, stencil.data(), stencil.size(), amdgpu::Mtype::RW,
+                            fixture.sealed);
+  for (uint32_t y = 0; y < fixture.height; y += 8)
+    for (uint32_t x = 0; x < fixture.width; x += 8)
+      fixture.set_key(x, y, 0x30f);
+  fixture.set_key(16, 8, 0x70);
+  const auto probe_depth = [&] {
+    return amdgpu::try_gfx11_expanded_htile(*fixture.access, fixture.metadata_base, fixture.width,
+                                            fixture.height, fixture.swizzle, 2);
+  };
+  const auto expand_stencil = [&](uint64_t base) {
+    return amdgpu::try_materialize_gfx11_stencil_layer(*fixture.access, base, fixture.metadata_base,
+                                                       fixture.width, fixture.height, 2,
+                                                       fixture.swizzle, 24, 0x8c);
+  };
+  EXPECT_FALSE(probe_depth());
+  auto result = amdgpu::try_materialize_gfx11_htile_layer(
+      *fixture.access, fixture.depth_base, fixture.metadata_base, fixture.width, fixture.height,
+      fixture.swizzle, 0xa2b3, true, 2);
+  ASSERT_TRUE(result.succeeded() && result.value());
+  EXPECT_TRUE(probe_depth());
+  EXPECT_EQ(fixture.key(16, 8), 0xfffff07fu);
+  // Pixel writes that could overwrite the key sequence require the scalar path.
+  result = expand_stencil(fixture.metadata_base);
+  ASSERT_TRUE(result.succeeded() && !result.value());
+  EXPECT_EQ(fixture.key(16, 8), 0xfffff07fu);
+  result = expand_stencil(stencil_base);
+  ASSERT_TRUE(result.succeeded() && result.value());
+  EXPECT_EQ(fixture.key(16, 8), 0xfffff3ffu);
+  for (uint32_t y = 8; y < fixture.height; ++y) {
+    uint16_t depth;
+    std::memcpy(&depth,
+                fixture.depth.data() + *amdgpu::gfx11_image_address(0, 16, y, fixture.width, 2, 28),
+                sizeof(depth));
+    EXPECT_EQ(depth, 0xa2b3u);
+    EXPECT_EQ(stencil[*amdgpu::gfx11_image_address(0, 16, y, fixture.width, 1, 24)], 0x8cu);
+  }
+  // Expanded stencil needs neither a valid pixel mapping nor expanded depth.
+  fixture.process.unmap_pages(stencil_base, stencil.size());
+  fixture.set_key(16, 8, 0x300);
+  result = expand_stencil(stencil_base);
+  ASSERT_TRUE(result.succeeded() && result.value());
+  EXPECT_FALSE(probe_depth());
+  EXPECT_TRUE(fixture.reporter.addresses.empty());
 }
 
 TEST(GraphicsImageMetadataTest, LeasedSharedDepthPreservesFaultAndAliasedKeyPrefixes) {

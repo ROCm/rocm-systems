@@ -17,6 +17,7 @@
 #include "rocjitsu/vm/graphics/image_filter.h"
 #include "rocjitsu/vm/graphics/image_msaa.h"
 #include "rocjitsu/vm/graphics/image_volume.h"
+#include "rocjitsu/vm/graphics/round_even.h"
 #include "util/data_types.h"
 
 #include <algorithm>
@@ -28,6 +29,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace rocjitsu::amdgpu {
 
@@ -142,14 +144,31 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   if (dropped) {
     mask = 1; // LWE still needs the per-lane requested LOD.
   }
-  std::array<uint32_t, 8> resource_words{};
-  for (uint32_t i = 0; i < words; ++i) {
-    if (!scalar_selector_range_is_backed(wf, resource + i, 1)) {
-      return util::Result::failure();
+  // A resolved SGPR tuple has one owner and no special register aliases.
+  // Otherwise retain wordwise reads and their original observation order.
+  const auto read_sgprs = [&](const ScalarRegisterRange &range, std::span<uint32_t> dst) {
+    if (range.storage != ScalarRegisterStorage::SGPR || wf.cu().observes_register_access()) {
+      return false;
     }
-  }
-  for (uint32_t i = 0; i < words; ++i) {
-    resource_words[i] = read_scalar_selector(wf, resource + i);
+    const auto region =
+        RegisterAccess(wf).read_sgpr_region(wf.sgpr_alloc().base + range.index, range.width);
+    for (uint32_t i = 0; i < dst.size(); ++i) {
+      dst[i] = region.dword(i);
+    }
+    return true;
+  };
+  std::array<uint32_t, 8> resource_words{};
+  const auto resource_range = resolve_scalar_register_range(wf, resource, words);
+  if (!resource_range || !read_sgprs(*resource_range, std::span{resource_words}.first(words))) {
+    // Unlike the sampler, the resource permits separately backed words.
+    for (uint32_t i = 0; i < words; ++i) {
+      if (!scalar_selector_range_is_backed(wf, resource + i, 1)) {
+        return util::Result::failure();
+      }
+    }
+    for (uint32_t i = 0; i < words; ++i) {
+      resource_words[i] = read_scalar_selector(wf, resource + i);
+    }
   }
   // An all-zero descriptor is an unbound image. GFX11/12 return zero
   // without fetching coordinates, sampler state, or image memory.
@@ -392,12 +411,15 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
         (controls.gather && one_dimensional)) {
       return unsupported();
     }
-    if (resident_min_lod > last_level || !scalar_selector_range_is_backed(wf, sampler, 4)) {
+    const auto sampler_range = resolve_scalar_register_range(wf, sampler, 4);
+    if (resident_min_lod > last_level || !sampler_range) {
       return empty_transfer();
     }
     std::array<uint32_t, 4> sampler_words{};
-    for (uint32_t i = 0; i < sampler_words.size(); ++i) {
-      sampler_words[i] = read_scalar_selector(wf, sampler + i);
+    if (!read_sgprs(*sampler_range, sampler_words)) {
+      for (uint32_t i = 0; i < sampler_words.size(); ++i) {
+        sampler_words[i] = read_scalar_selector(wf, sampler + i);
+      }
     }
     const ImageSampler decoded_sampler = decode_image_sampler(sampler_words, arch);
     if (decoded_sampler.derivative_adjust ||
@@ -415,9 +437,11 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       wrap_x = wrap_x == 6 ? 6 : 2;
       wrap_y = wrap_y == 6 ? 6 : 2;
     }
-    const bool fixed_level = graphics_sample_has_fixed_lod(
-        query, controls.lwe, sampler_words[2],
-        uses_native_2d_sampler(wf, resource, sampler, dim, controls.unorm));
+    // Probe the native sampler only if it can change the gradient decision.
+    const bool fixed_level = max_level &&
+                             graphics_sample_has_fixed_lod(query, controls.lwe, sampler_words[2],
+                                                           /*native_texture=*/true) &&
+                             uses_native_2d_sampler(wf, resource, sampler, dim, controls.unorm);
     needs_gradients = graphics_image_needs_gradients(query, fixed_level ? 0u : max_level, dim,
                                                      controls.gather, sampler_words[2]);
     mag_filter = static_cast<uint32_t>(decoded_sampler.mag_filter);
@@ -483,12 +507,10 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       if (decoded_sampler.border_color_type == 3) {
         return unsupported(); // Custom border-color tables.
       }
-      state.graphics_sample = std::make_unique<GraphicsSampleAccess>();
-      state.graphics_sample->tap_count = mip_filter == 2 ? 8 : (min_filter || mag_filter ? 4 : 1);
-      state.graphics_sample->texels_per_tap = seamless_cube ? 3 : 1;
-      state.graphics_sample->tap_count *= state.graphics_sample->texels_per_tap;
-      state.graphics_sample->taps_per_filter = state.graphics_sample->tap_count;
-      state.graphics_sample->taps.resize(state.graphics_sample->tap_count);
+      const uint32_t taps = mip_filter == 2 ? 8 : (min_filter || mag_filter ? 4 : 1);
+      const uint32_t texels = seamless_cube ? 3 : 1;
+      state.graphics_sample = std::make_unique<GraphicsSampleAccess>(taps * texels);
+      state.graphics_sample->texels_per_tap = texels;
       state.graphics_sample->border_color = decoded_sampler.border_color_type;
       state.graphics_sample->gather = controls.gather;
       state.graphics_sample->horizontal = controls.horizontal;
@@ -536,8 +558,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
                                        ? (type == kImage2dMsaaArray ? 4 : 3)
                                        : spatial_components + layer_coordinate + mip_transfer;
   if (quad_fragments) {
-    state.graphics_sample = std::make_unique<GraphicsSampleAccess>();
-    state.graphics_sample->tap_count = state.graphics_sample->taps_per_filter = 4;
+    state.graphics_sample = std::make_unique<GraphicsSampleAccess>(4u);
     state.graphics_sample->gather = state.graphics_sample->horizontal = true;
   }
   const uint32_t coordinate_count =
@@ -585,6 +606,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       return util::Result::failure();
     }
   }
+  const ImageAddress2d addressing_2d(gfx12, bytes, swizzle);
   const auto texel_address = [&](const ImageMipLayout &layout, uint32_t level, uint32_t layer,
                                  uint32_t x, uint32_t y,
                                  uint32_t row_pitch) -> std::optional<uint64_t> {
@@ -603,8 +625,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
                                                  layout.slice_size, layer, bytes, swizzle);
     x += layout.tail_x;
     y += layout.tail_y;
-    return gfx12 ? gfx12_image_address(layer_base, x, y, row_pitch, bytes, swizzle)
-                 : gfx11_image_address(layer_base, x, y, row_pitch, bytes, swizzle);
+    return addressing_2d.address(layer_base, x, y, row_pitch);
   };
   if (compressed && !query) {
     const bool depth = swizzle == 24 || swizzle == 28;
@@ -630,13 +651,34 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     }
   }
   RegisterAccess regs(wf);
+  // No VGPR writes until all lanes finish address and derivative calculations.
+  // Borrow each resolved word separately: NSA sources need not be contiguous,
+  // and implicit gradients can read helper lanes outside EXEC.
+  std::array<const uint32_t *, coords.size()> coordinate_lanes{};
+  for (uint32_t i = 0; i < coordinate_count; ++i) {
+    coordinate_lanes[i] = regs.try_bulk_read_vgpr(wf.vgpr_alloc().base + coords[i]);
+  }
   const auto read_coordinate = [&](uint32_t first, uint32_t component, bool packed, uint32_t lane) {
     const uint32_t index = first + (packed ? component / 2 : component);
     const uint32_t half = component % 2;
-    const uint8_t bytes = packed ? 3u << (2 * half) : 0xfu;
-    const uint32_t value = regs.read_vgpr(wf.vgpr_alloc().base + coords[index], lane, bytes);
+    const uint8_t bytes = image_coordinate_component_bytes(component, packed);
+    const auto *lanes = coordinate_lanes[index];
+    const uint32_t value =
+        lanes ? lanes[lane] : regs.read_vgpr(wf.vgpr_alloc().base + coords[index], lane, bytes);
     return packed ? (value >> (16 * half)) & 0xffffu : value;
   };
+  // Implicit derivatives use the same three lanes of a quad. The private
+  // coordinate registers are read-only during transfer preparation. Cube
+  // unfolding can depend on the current lane and observers need every read.
+  const bool share_footprint =
+      (sample_mode == ImageSampleMode::Implicit || sample_mode == ImageSampleMode::Bias) &&
+      image_is_1d_or_2d_sample(dim) && !wf.shared_vgprs().count &&
+      !wf.cu().observes_register_access();
+  struct QuadFootprint {
+    uint32_t origin = UINT32_MAX;
+    uint32_t filter_count = 1;
+    double lod = 0, step_u = 0, step_v = 0;
+  } previous;
   rj_arith_image_gradients lod_inputs[16]{};
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (!(wf.exec() & (uint64_t{1} << lane))) {
@@ -724,21 +766,20 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           return unsupported();
         }
         // Array slices use nearest-even conversion before view clamping.
-        const double lower = std::floor(slice), fraction = slice - lower;
-        const double rounded =
-            lower + (fraction > 0.5 || (fraction == 0.5 && std::fmod(lower, 2.0) != 0));
+        const double rounded = graphics_round_even(slice);
         layer += static_cast<uint32_t>(std::clamp(rounded, 0.0, double(last_layer - first_layer)));
       }
       double lod = 0;
       uint32_t filter_count = 1;
       double sample_step_u = 0, sample_step_v = 0;
+      bool unbounded_cube_footprint = false;
+      const ImageDerivativeQuad quad(lane);
       if (sample_mode == ImageSampleMode::Explicit) {
         const double input = read(coordinate_offset + spatial_components + layer_coordinate, lane);
         lod = image_sample_round_even8(std::isnan(input) ? 0 : input) + lod_bias;
       } else if (sample_mode == ImageSampleMode::Zero) {
         lod = lod_bias;
       } else if (query && volume) {
-        const ImageDerivativeQuad quad(lane);
         std::array<double, 3> dx{}, dy{};
         for (unsigned axis = 0; axis < dx.size(); ++axis) {
           const double origin = read(coordinate_offset + axis, quad.origin);
@@ -750,11 +791,15 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           lod_inputs[lane / 4].dy[axis] = dy[axis];
         }
         continue;
+      } else if (previous.origin == quad.origin) {
+        lod = previous.lod;
+        filter_count = previous.filter_count;
+        sample_step_u = previous.step_u;
+        sample_step_v = previous.step_v;
       } else if (needs_gradients) {
         double dxu, dxv, dyu, dyv;
         std::array<int, 4> gradient_rounding{};
         std::array<bool, 4> reflected_coordinates{};
-        bool unbounded_cube_footprint = false;
         if (derivatives) {
           // G16 stores (dxu, dxv), then (dyu, dyv), low half first.
           // A16 independently controls the coordinate body after the gradients.
@@ -768,7 +813,6 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           dyu = gradient(one_dimensional && !g16 ? 1 : 2);
           dyv = one_dimensional ? 0 : gradient(3);
         } else {
-          const ImageDerivativeQuad quad(lane);
           uint32_t derivative_face = face;
           if (dim == kImageDimCube) {
             const auto selected = cube_token(read(coordinate_offset + 2, quad.origin));
@@ -891,19 +935,20 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           lod = major_lod / 256.0;
         }
         lod += lod_bias;
-        if (sample_mode == ImageSampleMode::Bias) {
-          const uint16_t low16 =
-              image_prefix_low16_words(gradient_offset, 0, a16, true, controls.offset);
-          const auto bits = regs.read_vgpr(wf.vgpr_alloc().base + coords[bias_offset], lane,
-                                           image_prefix_word_bytes(bias_offset, low16));
-          const double bias =
-              a16 ? util::f16_to_f32(static_cast<uint16_t>(bits)) : std::bit_cast<float>(bits);
-          lod += image_sample_round_even8(bias);
+        // Populate on the first active lane, before per-lane bias and clamping.
+        if (share_footprint) {
+          previous = {quad.origin, filter_count, lod, sample_step_u, sample_step_v};
         }
-        if (unbounded_cube_footprint) {
-          lod = max_lod;
-          filter_count = 1;
-        }
+      }
+      if (needs_gradients && sample_mode == ImageSampleMode::Bias) {
+        const uint32_t bits = read_coordinate(bias_offset, 0, a16, lane);
+        const double bias =
+            a16 ? util::f16_to_f32(static_cast<uint16_t>(bits)) : std::bit_cast<float>(bits);
+        lod += image_sample_round_even8(bias);
+      }
+      if (unbounded_cube_footprint) {
+        lod = max_lod;
+        filter_count = 1;
       }
       if (std::isnan(lod)) {
         lod = 0;
@@ -926,7 +971,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       } else {
         lod = std::max(lod, resident_min_lod - first_level);
       }
-      lod = image_sample_round_even8(lod);
+      // LOD is already quantized to eight fractional bits. The footprint,
+      // sampler biases and bounds use fixed point. Explicit shader LOD, bias
+      // and minimum were rounded on input.
       const uint32_t selected_filter = lod <= 0 ? mag_filter : min_filter;
       const bool linear = selected_filter & 1;
       // TRUNC_COORD selects truncation for point filtering. Otherwise the
@@ -946,11 +993,12 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
                   : std::floor(resident_min_lod) - first_level;
       }
       lod = std::clamp(lod, 0.0, double(last_level - first_level));
-      const uint32_t level = first_level + uint32_t(std::floor(lod + (mip_filter == 1 ? 0.5 : 0)));
+      // The nonnegative fixed8 LOD is bounded by the descriptor's last level.
+      // Point filtering rounds at the half level. Linear filtering keeps the low byte.
+      const uint32_t fixed_lod = static_cast<uint32_t>(lod * kImageLodFractionScale);
+      const uint32_t level = first_level + ((fixed_lod + (mip_filter == 1 ? 128 : 0)) >> 8);
       const uint32_t mip_fraction =
-          mip_filter == 2 ? image_mip_fraction(static_cast<uint32_t>((lod - std::floor(lod)) * 256),
-                                               perf_mip, perf_mod)
-                          : 0;
+          mip_filter == 2 ? image_mip_fraction(fixed_lod & 255, perf_mip, perf_mod) : 0;
       if (controls.gather && level < uint32_t(resident_min_lod)) {
         continue;
       }
@@ -1005,38 +1053,37 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
         };
         access.mip_fractions[lane] = mip_fraction / 256.0f;
         access.filter_counts[lane] = filter_count;
-        access.filters.resize(std::max(access.filters.size(), size_t(filter_count)));
-        access.tap_count = std::max(access.tap_count, filter_count * access.taps_per_filter);
-        if (access.tap_count > GraphicsSampleAccess::kMaxTaps) {
-          return unsupported();
+        // All lanes share the tap layout. Extend only when a lane first
+        // requests more anisotropic samples than the previous lanes.
+        if (filter_count > access.filters.size()) {
+          const uint32_t taps = filter_count * access.taps_per_filter;
+          if (taps > GraphicsSampleAccess::kMaxTaps) {
+            return unsupported();
+          }
+          access.filters.resize(filter_count);
+          access.taps.resize(taps);
+          access.tap_count = taps;
         }
-        access.taps.resize(access.tap_count);
         if (state.image_metadata && max_level) {
           state.image_metadata->tap_levels.resize(access.tap_count);
         }
-        double sample_u = 0, sample_v = 0, x0 = 0, y0 = 0;
-        for (uint32_t tap = 0; tap < filter_count * access.taps_per_filter; ++tap) {
-          const uint32_t filter_index = tap / access.taps_per_filter;
-          const uint32_t filter_tap = tap % access.taps_per_filter;
-          const uint32_t source = filter_tap % access.texels_per_tap;
-          const uint32_t texel = filter_tap / access.texels_per_tap;
-          const uint32_t mip_index = texel / 4;
-          // All taps in a footprint share its center. Each mip also shares
-          // the clamped texel origin and weights, including cube helper texels.
-          if (filter_tap == 0) {
-            const double offset = double(filter_index) - 0.5 * (filter_count - 1);
-            sample_u = image_sample_coordinate(u, offset * sample_step_u);
-            sample_v = image_sample_coordinate(v, offset * sample_step_v);
-          }
-          // At either fixed-point endpoint only one mip contributes memory accesses or feedback.
-          if (mip_fraction == (mip_index ? 0u : 256u)) {
-            continue;
-          }
-          const auto &selected = get_mip_layout(std::min(level + mip_index, last_level));
-          if (!selected) {
-            return unsupported();
-          }
-          if (texel % 4 == 0 && source == 0) {
+        // At either fixed-point endpoint only one mip contributes memory accesses or feedback.
+        const uint32_t first_mip = mip_fraction == 256 ? 1 : 0;
+        const uint32_t final_mip = mip_fraction ? 1 : 0;
+        const uint32_t taps_per_mip = std::min(access.taps_per_filter, 4 * access.texels_per_tap);
+        const bool bilinear_rectangle = swizzle && !device_mips && linear && !seamless_cube &&
+                                        !controls.horizontal && access.texels_per_tap == 1 &&
+                                        taps_per_mip == 4;
+        for (uint32_t filter_index = 0; filter_index < filter_count; ++filter_index) {
+          const double offset = double(filter_index) - 0.5 * (filter_count - 1);
+          const double sample_u = image_sample_coordinate(u, offset * sample_step_u);
+          const double sample_v = image_sample_coordinate(v, offset * sample_step_v);
+          for (uint32_t mip_index = first_mip; mip_index <= final_mip; ++mip_index) {
+            const uint32_t selected_level = std::min(level + mip_index, last_level);
+            const auto &selected = get_mip_layout(selected_level);
+            if (!selected) {
+              return unsupported();
+            }
             double px = sample_u * (normalized ? selected->width : 1) + offset_x -
                         (controls.horizontal ? 1.5
                          : linear            ? 0.5
@@ -1051,72 +1098,126 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
             if (linear && !controls.gather && !seamless_cube && (wrap_y == 2 || wrap_y == 3)) {
               py = std::clamp(py, 0.0, double(selected->height - 1));
             }
-            x0 = texel_origin(px);
-            y0 = texel_origin(py);
-            access.filters[filter_index].fractions[lane][mip_index] =
+            const double x0 = texel_origin(px), y0 = texel_origin(py);
+            auto &weight = access.filters[filter_index].fractions[lane][mip_index];
+            weight =
                 linear ? std::array{fraction(px - x0), fraction(py - y0)} : std::array{0.0f, 0.0f};
-          }
-          if (linear && !controls.gather && !controls.horizontal) {
-            const auto &weight = access.filters[filter_index].fractions[lane][mip_index];
-            if (weight[0] == ((texel & 1) ? 0.0f : 1.0f) ||
-                weight[1] == ((texel & 2) ? 0.0f : 1.0f)) {
-              continue;
-            }
-          }
-          const double raw_x = x0 + (controls.horizontal ? texel : linear ? texel & 1 : 0);
-          const double raw_y = y0 + (linear && !controls.horizontal ? (texel >> 1) & 1 : 0);
-          std::optional<uint32_t> tx, ty;
-          uint32_t selected_layer = layer;
-          // Only filtering across texels crosses a cube face boundary.
-          if (seamless_cube && linear) {
-            const bool corner =
-                (raw_x < 0 || raw_x >= selected->width) && (raw_y < 0 || raw_y >= selected->height);
-            const double cx = std::clamp(raw_x, 0.0, double(selected->width - 1));
-            const double cy = std::clamp(raw_y, 0.0, double(selected->height - 1));
-            if (corner) {
-              access.filters[filter_index].cube_corners[lane][mip_index] |= 1u << (texel % 4);
-              // The missing corner texel is shared by the three incident faces.
-              if (source == 0) {
-                tx = static_cast<uint32_t>(cx);
-                ty = static_cast<uint32_t>(cy);
-              } else {
-                const auto mapped = image_cube_texel(face, source == 1 ? raw_x : cx,
-                                                     source == 1 ? cy : raw_y, selected->width);
-                tx = mapped.x;
-                ty = mapped.y;
-                selected_layer = cube_base + mapped.face;
+            const uint32_t mip_start =
+                filter_index * access.taps_per_filter + mip_index * taps_per_mip;
+            const auto record = [&](uint32_t tap, uint32_t tx, uint32_t ty, uint32_t selected_layer,
+                                    uint64_t address) {
+              access.taps[tap].addresses[lane] = address;
+              access.taps[tap].coordinates[lane] = tx | (ty << 16);
+              access.taps[tap].layers[lane] = selected_layer;
+              if (state.image_metadata && max_level) {
+                state.image_metadata->tap_levels[tap][lane] = selected_level;
               }
-            } else {
-              if (source) {
+              access.taps[tap].lane_mask |= uint64_t{1} << lane;
+            };
+            // A complete bilinear footprint selects two rows and two columns.
+            // Resolve their addresses together, keeping the individual requests
+            // and their order, including duplicates within a compressed block.
+            if (bilinear_rectangle && (controls.gather || (weight[0] > 0 && weight[0] < 1 &&
+                                                           weight[1] > 0 && weight[1] < 1))) {
+              // texel_origin returns an integer. All modes agree in bounds.
+              // For repeat, advance the wrapped index only where adding one
+              // to the original coordinate is exact in binary64.
+              const auto pair = [&](double start, uint32_t size, uint32_t wrap,
+                                    std::array<uint32_t, 2> &out) {
+                if (start >= 0 && start < size - 1) {
+                  const auto index = static_cast<uint32_t>(start);
+                  out = {index, index + 1};
+                  return true;
+                }
+                if (wrap != uint32_t(ImageClamp::Repeat) || !(std::abs(start) < 0x1p53)) {
+                  return false;
+                }
+                const uint32_t index = *address_coordinate(start, size, wrap);
+                out = {index, index + 1 == size ? 0u : index + 1};
+                return true;
+              };
+              std::array<uint32_t, 2> xs, ys;
+              if (pair(x0, selected->width, wrap_x, xs) && pair(y0, selected->height, wrap_y, ys)) {
+                const auto storage = [bc](std::array<uint32_t, 2> axis, uint32_t tail) {
+                  for (auto &index : axis) {
+                    index = (bc ? index / 4 : index) + tail;
+                  }
+                  return axis;
+                };
+                const uint64_t layer_base =
+                    image_layer_base(gfx12, resource_base + selected->offset, selected->slice_size,
+                                     layer, bytes, swizzle);
+                const auto addresses = addressing_2d.tiled_rectangle(
+                    layer_base, storage(xs, selected->tail_x), storage(ys, selected->tail_y),
+                    max_level ? selected->pitch : pitch);
+                if (addresses) {
+                  for (uint32_t i = 0; i < 4; ++i) {
+                    record(mip_start + i, xs[i & 1], ys[i >> 1], layer, (*addresses)[i]);
+                  }
+                  continue;
+                }
+              }
+            }
+            for (uint32_t i = 0; i < taps_per_mip; ++i) {
+              const uint32_t tap = mip_start + i;
+              // Only seamless cubes reserve three incident-face sources per texel.
+              const uint32_t source = seamless_cube ? i % 3 : 0;
+              const uint32_t texel = 4 * mip_index + (seamless_cube ? i / 3 : i);
+              if (linear && !controls.gather && !controls.horizontal) {
+                if (weight[0] == ((texel & 1) ? 0.0f : 1.0f) ||
+                    weight[1] == ((texel & 2) ? 0.0f : 1.0f)) {
+                  continue;
+                }
+              }
+              const double raw_x = x0 + (controls.horizontal ? texel : linear ? texel & 1 : 0);
+              const double raw_y = y0 + (linear && !controls.horizontal ? (texel >> 1) & 1 : 0);
+              std::optional<uint32_t> tx, ty;
+              uint32_t selected_layer = layer;
+              // Only filtering across texels crosses a cube face boundary.
+              if (seamless_cube && linear) {
+                const bool corner = (raw_x < 0 || raw_x >= selected->width) &&
+                                    (raw_y < 0 || raw_y >= selected->height);
+                const double cx = std::clamp(raw_x, 0.0, double(selected->width - 1));
+                const double cy = std::clamp(raw_y, 0.0, double(selected->height - 1));
+                if (corner) {
+                  access.filters[filter_index].cube_corners[lane][mip_index] |= 1u << (texel % 4);
+                  // The missing corner texel is shared by the three incident faces.
+                  if (source == 0) {
+                    tx = static_cast<uint32_t>(cx);
+                    ty = static_cast<uint32_t>(cy);
+                  } else {
+                    const auto mapped = image_cube_texel(face, source == 1 ? raw_x : cx,
+                                                         source == 1 ? cy : raw_y, selected->width);
+                    tx = mapped.x;
+                    ty = mapped.y;
+                    selected_layer = cube_base + mapped.face;
+                  }
+                } else {
+                  if (source) {
+                    continue;
+                  }
+                  const auto mapped = image_cube_texel(face, raw_x, raw_y, selected->width);
+                  tx = mapped.x;
+                  ty = mapped.y;
+                  selected_layer = cube_base + mapped.face;
+                }
+              } else {
+                tx = address_coordinate(raw_x, selected->width, wrap_x);
+                ty = address_coordinate(raw_y, selected->height, wrap_y);
+              }
+              if (!tx || !ty) {
                 continue;
               }
-              const auto mapped = image_cube_texel(face, raw_x, raw_y, selected->width);
-              tx = mapped.x;
-              ty = mapped.y;
-              selected_layer = cube_base + mapped.face;
+              const auto address = texel_address(*selected, selected_level, selected_layer, *tx,
+                                                 *ty, max_level ? selected->pitch : pitch);
+              if (!address) {
+                return unsupported();
+              }
+              record(tap, *tx, *ty, selected_layer, *address);
             }
-          } else {
-            tx = address_coordinate(raw_x, selected->width, wrap_x);
-            ty = address_coordinate(raw_y, selected->height, wrap_y);
           }
-          if (!tx || !ty) {
-            continue;
-          }
-          const auto address =
-              texel_address(*selected, std::min(level + mip_index, last_level), selected_layer, *tx,
-                            *ty, max_level ? selected->pitch : pitch);
-          if (!address) {
-            return unsupported();
-          }
-          access.taps[tap].addresses[lane] = *address;
-          access.taps[tap].coordinates[lane] = *tx | (*ty << 16);
-          access.taps[tap].layers[lane] = selected_layer;
-          if (state.image_metadata && max_level) {
-            state.image_metadata->tap_levels[tap][lane] = std::min(level + mip_index, last_level);
-          }
-          access.taps[tap].lane_mask |= uint64_t{1} << lane;
         }
-        const uint32_t first_tap = mip_fraction == 256 ? 4 * access.texels_per_tap : 0;
+        const uint32_t first_tap = first_mip * taps_per_mip;
         state.per_lane_addr[lane] = access.taps[first_tap].addresses[lane];
         state.lane_mask |= uint64_t{1} << lane;
         continue;

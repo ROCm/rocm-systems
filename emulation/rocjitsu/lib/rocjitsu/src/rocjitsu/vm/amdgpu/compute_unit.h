@@ -2136,7 +2136,14 @@ protected:
     ScopedInstructionVmSnapshot scope_;
   };
 
-  std::unordered_map<uint64_t, uint32_t> active_wgs_;
+  // Each resident workgroup occupies at least one wave slot. Keep this small
+  // collection contiguous so dispatch and retirement can reuse its storage,
+  // even when they run on different host threads. Checkpoints sort by key.
+  struct ActiveWorkgroup {
+    uint64_t key;
+    uint32_t members;
+  };
+  std::vector<ActiveWorkgroup> active_wgs_;
 
   struct BarrierCounter {
     uint32_t member_count = 0;

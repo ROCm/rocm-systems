@@ -29,6 +29,7 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/lds_direct.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
@@ -1154,7 +1155,12 @@ void ComputeUnitCore::begin_workgroup(uint32_t dispatch_id, uint32_t wg_id, uint
   }
 
   const uint64_t key = wg_key(dispatch_id, wg_id);
-  active_wgs_[key] = wf_count;
+  auto live = std::ranges::find(active_wgs_, key, &ActiveWorkgroup::key);
+  if (live == active_wgs_.end()) {
+    active_wgs_.push_back({key, wf_count});
+  } else {
+    live->members = wf_count;
+  }
   if (wf_count <= 1) {
     // Single-wave workgroups are not allocated workgroup or named barriers.
     barrier_wgs_.erase(key);
@@ -1187,7 +1193,9 @@ ComputeUnitCore::rdna4_checkpoint_groups() const {
 
 void ComputeUnitCore::restore_rdna4_checkpoint_group(const Rdna4CheckpointGroup &group) {
   const auto key = wg_key(group.dispatch_id, group.wg_id);
-  active_wgs_.emplace(key, group.live_members);
+  if (std::ranges::find(active_wgs_, key, &ActiveWorkgroup::key) == active_wgs_.end()) {
+    active_wgs_.push_back({key, group.live_members});
+  }
   if (group.multiwave) {
     auto &barriers = barrier_wgs_[key].workgroup;
     barriers[0] = {group.live_members, group.workgroup_signals};
@@ -1515,9 +1523,10 @@ void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
     retire_member(group->second.workgroup[1], kWorkgroupTrapBarrierBit);
   }
 
-  auto it = active_wgs_.find(key);
-  if (it != active_wgs_.end() && --it->second == 0) {
-    active_wgs_.erase(it);
+  auto live = std::ranges::find(active_wgs_, key, &ActiveWorkgroup::key);
+  if (live != active_wgs_.end() && --live->members == 0) {
+    *live = active_wgs_.back();
+    active_wgs_.pop_back();
     barrier_wgs_.erase(key);
     // Queued rather than sent: notify_wg_complete() takes the CP's
     // hw_queue_mutex_, and this runs under the wave-state lock, which the CP
@@ -1547,8 +1556,9 @@ void ComputeUnitCore::abort_workgroup(uint32_t dispatch_id, uint32_t wg_id) {
       free_wavefront_resources(*wavefront);
     }
   }
-  active_wgs_.erase(wg_key(dispatch_id, wg_id));
-  barrier_wgs_.erase(wg_key(dispatch_id, wg_id));
+  const auto key = wg_key(dispatch_id, wg_id);
+  std::erase_if(active_wgs_, [key](const auto &group) { return group.key == key; });
+  barrier_wgs_.erase(key);
   maybe_reset_lds_alloc();
 }
 
@@ -1584,8 +1594,8 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
     }
   }
 
-  std::erase_if(active_wgs_, [dispatch_id](const auto &entry) {
-    return wg_key_dispatch_id(entry.first) == dispatch_id;
+  std::erase_if(active_wgs_, [dispatch_id](const auto &group) {
+    return wg_key_dispatch_id(group.key) == dispatch_id;
   });
   std::erase_if(barrier_wgs_, [dispatch_id](const auto &entry) {
     return wg_key_dispatch_id(entry.first) == dispatch_id;
@@ -2235,25 +2245,36 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
            (kind == WaitEventKind::VmemNoSamplerLoad && has_ordered_vmem_writeback(config_.arch));
   };
   const auto *info = inst.amdgpu_memory_issue_info();
-  if ((inst.flags() & SIMPLE_MEMORY_RESULT) && !config_.xcnt_checks_enabled() && info &&
-      info->counter_obligations().size() == 1) {
+  if (!config_.xcnt_checks_enabled() && info && info->counter_obligations().size() == 1) {
     const auto obligation = info->counter_obligations().front();
     const auto completion = obligation.completion_class();
     const bool scalar = completion == MemoryCompletionClass::UNORDERED;
-    if (scalar || completion == MemoryCompletionClass::VMEM ||
-        completion == MemoryCompletionClass::LDS) {
+    const bool lds = completion == MemoryCompletionClass::LDS;
+    // GFX11/12 direct LDS loads write one full VGPR and use an ordered
+    // class on EXP. memory_lanes still validates M0 and expands active quads.
+    const bool direct_lds = lds && obligation.wait_counter_type() == WaitCounterType::EXPCNT &&
+                            inst.amdgpu_memory_addressing() == MemoryAddressing::DirectLds &&
+                            has_ordered_lds_direct_writeback(config_.arch) &&
+                            has_single_vgpr_lds_direct_result(inst.amdgpu_operation()) &&
+                            (inst.flags() & CONDITIONAL_MEMORY_LANES) &&
+                            inst.num_dst_operands() == 1 && !info->counts_with_empty_exec &&
+                            !wf.instruction_execution_failed();
+    const bool simple = (inst.flags() & SIMPLE_MEMORY_RESULT) &&
+                        (scalar || lds || completion == MemoryCompletionClass::VMEM);
+    if (simple || direct_lds) {
       const auto model = waitcnt_model(config_.arch).value();
-      const auto counter = scalar                                     ? smem_wait_counter(model)
-                           : completion == MemoryCompletionClass::LDS ? WaitCounterKind::Ds
-                                                                      : WaitCounterKind::Load;
+      const auto counter = scalar       ? smem_wait_counter(model)
+                           : direct_lds ? WaitCounterKind::Exp
+                           : lds        ? WaitCounterKind::Ds
+                                        : WaitCounterKind::Load;
       if (wf.exec() == 0 &&
           !MemoryWaitScoreboard::counts_with_zero_exec(inst, config_.arch, counter)) {
         return;
       }
-      const auto kind = scalar ? WaitEventKind::Smem
-                        : completion == MemoryCompletionClass::LDS
-                            ? WaitEventKind::Ds
-                            : WaitEventKind::VmemNoSamplerLoad;
+      const auto kind = scalar       ? WaitEventKind::Smem
+                        : direct_lds ? WaitEventKind::LdsDirect
+                        : lds        ? WaitEventKind::Ds
+                                     : WaitEventKind::VmemNoSamplerLoad;
       auto &scoreboard = wf.ensure_memory_wait_scoreboard();
       bind_memory_wait(scoreboard, inst, wf);
       uint64_t lanes = scalar ? ~uint64_t{0}

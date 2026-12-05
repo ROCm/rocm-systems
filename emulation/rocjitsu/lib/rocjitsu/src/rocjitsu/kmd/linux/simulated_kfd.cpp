@@ -3834,6 +3834,8 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                }
                return amdgpu::VmLocalGrant{bounds.first, bounds.second, grant.generation};
              },
+         // KfdProcess publishes grant changes within a page-table transaction.
+         .pins_local_grants = true,
          .raw_write_gate = proc->raw_write_gate_,
          .data_route =
              [proc, gpu_id = gpu.gpu_id, endpoint_access](uint64_t address, std::size_t size,

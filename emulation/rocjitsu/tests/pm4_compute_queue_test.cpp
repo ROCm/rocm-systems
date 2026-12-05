@@ -455,7 +455,7 @@ protected:
     memory->fail_write(kDirtyLine, VmAccessOutcome::Faulted);
   }
 
-  void submit_dispatch(bool begun, uint32_t process_id = kProcessId, bool native = false) {
+  void submit_dispatch(uint32_t groups, uint32_t process_id = kProcessId, bool native = false) {
     // SET_SH_REG sets 1x1x1 threads and the program address; dispatch then
     // precedes a register callback that must not execute after either flush gate.
     const std::array words{0xc0037600u,
@@ -467,7 +467,7 @@ protected:
                            kPm4ComputePgmLo,
                            0x20u,
                            0xc0031500u,
-                           begun ? 1u : 0u,
+                           groups,
                            1u,
                            1u,
                            1u,
@@ -569,14 +569,14 @@ TEST_F(Pm4DispatchFlushTest, AqlVendorIbFlushFailurePreventsWritesCompletionAndS
 
 TEST_F(Pm4DispatchFlushTest, AdmissionFlushFailurePreventsDispatchAndSuccessor) {
   ASSERT_NO_FATAL_FAILURE(inject_flush_failure());
-  ASSERT_NO_FATAL_FAILURE(submit_dispatch(false));
+  ASSERT_NO_FATAL_FAILURE(submit_dispatch(0));
   expect_cancelled();
   EXPECT_EQ(plugin->processed, 0u);
 }
 
 TEST_F(Pm4DispatchFlushTest, RetirementFlushFailurePreventsSuccessor) {
   plugin->on_processed = [&] { inject_flush_failure(); };
-  ASSERT_NO_FATAL_FAILURE(submit_dispatch(false));
+  ASSERT_NO_FATAL_FAILURE(submit_dispatch(0));
   expect_cancelled();
   EXPECT_EQ(plugin->processed, 1u);
   EXPECT_TRUE(plugin->begins.empty());
@@ -585,7 +585,7 @@ TEST_F(Pm4DispatchFlushTest, RetirementFlushFailurePreventsSuccessor) {
 
 TEST_F(Pm4DispatchFlushTest, RetirementFlushFailureEndsCompletedDispatch) {
   plugin->on_completed = [&] { inject_flush_failure(); };
-  ASSERT_NO_FATAL_FAILURE(submit_dispatch(true));
+  ASSERT_NO_FATAL_FAILURE(submit_dispatch(1));
   expect_cancelled();
   EXPECT_EQ(plugin->processed, 1u);
   ASSERT_EQ(plugin->begins.size(), 1u);
@@ -603,7 +603,7 @@ TEST_F(Pm4DispatchFlushTest, RetirementPublishesDirtyLineUnderWaveProcessId) {
         VmAccessOutcome::Complete);
     EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0u);
   };
-  ASSERT_NO_FATAL_FAILURE(submit_dispatch(true));
+  ASSERT_NO_FATAL_FAILURE(submit_dispatch(1));
   for (uint32_t i = 0; i < 100 && !completions; ++i) {
     service();
   }
@@ -615,8 +615,51 @@ TEST_F(Pm4DispatchFlushTest, RetirementPublishesDirtyLineUnderWaveProcessId) {
   EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0xababababu);
 }
 
+TEST_F(Pm4DispatchFlushTest, ObservedRetirementsKeepEveryWorkgroupWakeup) {
+  cp->set_dispatch_threads(2);
+  expected_success = true;
+  constexpr uint32_t groups = 8;
+  uint32_t retired = 0;
+  const auto passes = cp->doorbell_handle_count_for_test();
+  plugin->on_completed = [&] {
+    EXPECT_EQ(successors, 0u);
+    EXPECT_EQ(completions, 0u);
+    ++retired;
+  };
+  ASSERT_NO_FATAL_FAILURE(submit_dispatch(groups));
+  for (uint32_t i = 0; i < 100 && !completions; ++i)
+    service();
+  ASSERT_EQ(completions, 1u);
+  EXPECT_EQ(successors, 1u);
+  EXPECT_EQ(retired, groups);
+  ASSERT_EQ(plugin->begins.size(), 1u);
+  EXPECT_EQ(plugin->ends, plugin->begins);
+
+  unsigned steps = 0;
+  while (engine->step())
+    ASSERT_LT(++steps, 100u);
+  EXPECT_GE(cp->doorbell_handle_count_for_test() - passes, groups);
+}
+
+TEST_F(Pm4DispatchFlushTest, UnobservedWorkgroupsShareTheBatchWakeup) {
+  cp->set_plugin_group(std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{}));
+  plugin = nullptr;
+  cp->set_dispatch_threads(2);
+  expected_success = true;
+  constexpr uint32_t groups = 8;
+  const auto passes = cp->doorbell_handle_count_for_test();
+  ASSERT_NO_FATAL_FAILURE(submit_dispatch(groups));
+  unsigned steps = 0;
+  while (engine->step())
+    ASSERT_LT(++steps, 100u);
+  EXPECT_EQ(completions, 1u);
+  EXPECT_EQ(successors, 1u);
+  // Include admission and submission retry events as well as retirements.
+  EXPECT_LT(cp->doorbell_handle_count_for_test() - passes, groups);
+}
+
 TEST_F(Pm4DispatchFlushTest, MismatchedProcessIdFaultsBeforeDispatch) {
-  ASSERT_NO_FATAL_FAILURE(submit_dispatch(true, 0));
+  ASSERT_NO_FATAL_FAILURE(submit_dispatch(1, 0));
   testing::internal::CaptureStderr();
   expect_cancelled();
   const std::string diagnostic = testing::internal::GetCapturedStderr();
@@ -628,7 +671,7 @@ TEST_F(Pm4DispatchFlushTest, MismatchedProcessIdFaultsBeforeDispatch) {
 }
 
 TEST_F(Pm4DispatchFlushTest, NativeMismatchedProcessIdFaultsBeforeDispatch) {
-  ASSERT_NO_FATAL_FAILURE(submit_dispatch(true, 0, true));
+  ASSERT_NO_FATAL_FAILURE(submit_dispatch(1, 0, true));
   testing::internal::CaptureStderr();
   for (uint32_t i = 0; i < 100 && !cp->queue_faulted_for_test(1, 0); ++i) {
     service();

@@ -148,13 +148,16 @@ private:
   void invalidate_selected_lines(std::span<const DeviceCacheAliasScope> aliases);
   void invalidate_all_lines();
   void synchronize_epoch();
+  struct ReadRequest;
+  bool try_gather_bypassed_line(const uint64_t *addrs, uint64_t mask, uint32_t stride, uint8_t *dst,
+                                uint32_t vmid, RequestMtypeResolver &mtypes);
   VmAccessOutcome read_bytes(uint64_t addr, uint8_t *dst, uint32_t size, bool non_temporal,
-                             bool request_l1_bypass, uint32_t vmid, RequestMtypeResolver &mtypes);
+                             bool request_l1_bypass, uint32_t vmid, ReadRequest &request);
   VmAccessOutcome write_bytes(uint64_t addr, const uint8_t *src, uint32_t size, bool non_temporal,
                               uint32_t vmid, RequestMtypeResolver &mtypes);
   VmAccessOutcome read_reordered(const CoalescedLaneRun &run, const uint64_t *addrs, uint8_t *dst,
                                  uint32_t stride, bool non_temporal, bool request_l1_bypass,
-                                 uint32_t vmid, RequestMtypeResolver &mtypes);
+                                 uint32_t vmid, ReadRequest &request);
   VmAccessOutcome write_reordered(const CoalescedLaneRun &run, const uint64_t *addrs,
                                   const uint8_t *src, uint32_t stride, bool non_temporal,
                                   uint32_t vmid, RequestMtypeResolver &mtypes);

@@ -512,28 +512,10 @@ public:
       validity_generation_ = 1;
       return;
     }
-    for (uint32_t first = 0; first < NumSets; first += sizeof(uint64_t)) {
-      const uint32_t end = std::min<uint32_t>(first + sizeof(uint64_t), NumSets);
-      uint64_t touched = 0;
-      // Full-cache maintenance already excludes concurrent set accesses.
-      // Scan empty marker groups together without changing fill-side writes.
-      std::memcpy(&touched, touched_sets_.data() + first, end - first);
-      if (touched == 0) {
-        continue;
-      }
-      for (uint32_t s = first; s < end; ++s) {
-        if (!touched_sets_[s]) {
-          continue;
-        }
-        for (uint32_t w = 0; w < Associativity; ++w) {
-          auto &t = tag_at(s, w);
-          if (t.vmid != *vmid) {
-            continue;
-          }
-          invalidate_tag(t);
-        }
-      }
-    }
+    for_each_valid_line([&](CacheTag &tag, uint64_t, uint8_t *) {
+      if (tag.vmid == *vmid)
+        invalidate_tag(tag);
+    });
   }
 
   /// @brief Invalidate clean cache lines, preserving unpublished dirty state.
@@ -761,28 +743,38 @@ public:
   /// address-space range.
   /// @tparam F Callable with signature void(CacheTag&, uint64_t, uint8_t*).
   template <typename F> void for_each_valid_line(F &&fn) {
-    for (uint32_t s = 0; s < NumSets; ++s) {
-      if (!touched_sets_[s]) {
+    for (uint32_t first = 0; first < NumSets; first += sizeof(uint64_t)) {
+      const uint32_t end = std::min<uint32_t>(first + sizeof(uint64_t), NumSets);
+      uint64_t touched = 0;
+      // Full-cache maintenance already excludes concurrent set accesses.
+      // Scan empty marker groups together without changing fill-side writes.
+      std::memcpy(&touched, touched_sets_.data() + first, end - first);
+      if (touched == 0) {
         continue;
       }
-      const uint32_t ways = touched_ways(s);
-      uint8_t retained = 0;
-      for (uint32_t w = 0; w < ways; ++w) {
-        auto &t = tag_at(s, w);
-        if (!is_valid(t)) {
+      for (uint32_t s = first; s < end; ++s) {
+        if (!touched_sets_[s]) {
           continue;
         }
-        const uint64_t line_addr =
-            (t.tag << (LineSizeBits + log2_sets())) | (static_cast<uint64_t>(s) << LineSizeBits);
-        fn(t, line_addr, line_data(s, w));
-        if (is_valid(t)) {
-          retained = way_marker(w);
+        const uint32_t ways = touched_ways(s);
+        uint8_t retained = 0;
+        for (uint32_t w = 0; w < ways; ++w) {
+          auto &t = tag_at(s, w);
+          if (!is_valid(t)) {
+            continue;
+          }
+          const uint64_t line_addr =
+              (t.tag << (LineSizeBits + log2_sets())) | (static_cast<uint64_t>(s) << LineSizeBits);
+          fn(t, line_addr, line_data(s, w));
+          if (is_valid(t)) {
+            retained = way_marker(w);
+          }
         }
-      }
-      // The walk excludes other accesses and allocations. A completion
-      // callback often discards this entire set.
-      if (retained < touched_sets_[s]) {
-        touched_sets_[s] = retained;
+        // The walk excludes other accesses and allocations. A completion
+        // callback often discards this entire set.
+        if (retained < touched_sets_[s]) {
+          touched_sets_[s] = retained;
+        }
       }
     }
   }

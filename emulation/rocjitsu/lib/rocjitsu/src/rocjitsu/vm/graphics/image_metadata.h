@@ -11,24 +11,70 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <optional>
 #include <span>
 
 namespace rocjitsu::amdgpu {
 
+/// Single-sample texels represented by one GFX11 compression key.
+struct Gfx11KeyExtent {
+  uint32_t width, height;
+};
+
+inline constexpr Gfx11KeyExtent kGfx11HtileExtent{8, 8};
+
+/// Each DCC key describes 256 bytes. Callers validate the texel size first.
+inline constexpr Gfx11KeyExtent gfx11_dcc_key_extent(uint32_t bytes) {
+  assert(std::has_single_bit(bytes) && bytes <= 16);
+  const uint32_t bits = 8 - std::countr_zero(bytes);
+  return {1u << ((bits + 1) / 2), 1u << (bits / 2)};
+}
+
 /// Single-sample GFX11 metadata addressing for GB_ADDR_CONFIG=0x545.
 /// These XOR equations and block dimensions follow AddrLib's GFX11 metadata API.
-inline std::optional<uint64_t> gfx11_metadata_address(uint64_t base, uint32_t x, uint32_t y,
-                                                      uint32_t width, uint32_t height,
-                                                      uint32_t bytes, uint32_t swizzle, bool depth,
-                                                      bool pipe_aligned = true,
-                                                      uint32_t layer = 0) {
-  if (!width || !height || x >= width || y >= height || !std::has_single_bit(bytes) || bytes > 16 ||
-      (depth && bytes != 1 && bytes != 2 && bytes != 4) ||
-      (depth ? (swizzle != 24 && swizzle != 28) : (swizzle != 27 && swizzle != 31))) {
-    return std::nullopt;
+class Gfx11MetadataAddressing {
+public:
+  Gfx11MetadataAddressing(uint32_t bytes, uint32_t swizzle, bool depth, bool pipe_aligned);
+
+  uint32_t bytes() const { return bytes_; }
+  uint32_t swizzle() const { return swizzle_; }
+  bool pipe_aligned() const { return pipe_aligned_; }
+  uint32_t block_mask() const { return (1u << block_log2_) - 1; }
+
+  std::optional<uint64_t> address(uint64_t base, uint32_t x, uint32_t y, uint32_t width,
+                                  uint32_t height, uint32_t layer = 0) const {
+    if (!equation_ || x >= width || y >= height)
+      return std::nullopt;
+    uint32_t offset = equation_->offset(x, y);
+    uint64_t row = y >> yb_;
+    // Nonzero dimensions follow from the coordinate bounds. Count blocks
+    // from the last pixel so partial edges and UINT32_MAX are safe.
+    const uint32_t pitch_blocks = 1 + ((width - 1) >> xb_);
+    if (layer) {
+      row += uint64_t{layer} * (1 + ((height - 1) >> yb_));
+      if (pipe_aligned_)
+        offset ^= gfx11_image_slice_xor(layer, bytes_, swizzle_) & block_mask();
+    }
+    const uint64_t block = row * pitch_blocks + (x >> xb_);
+    // Equation and slice XOR affect only bits below the block boundary.
+    return (base ^ offset) + (block << block_log2_);
   }
+
+private:
+  const ImageAddressEquation *equation_ = nullptr;
+  uint32_t bytes_, swizzle_;
+  uint32_t xb_ = 0, yb_ = 0, block_log2_ = 0;
+  bool pipe_aligned_;
+};
+
+inline Gfx11MetadataAddressing::Gfx11MetadataAddressing(uint32_t bytes, uint32_t swizzle,
+                                                        bool depth, bool pipe_aligned)
+    : bytes_(bytes), swizzle_(swizzle), pipe_aligned_(depth || pipe_aligned) {
+  if (!std::has_single_bit(bytes) || bytes > (depth ? 4u : 16u) ||
+      (depth ? (swizzle != 24 && swizzle != 28) : (swizzle != 27 && swizzle != 31)))
+    return;
   const uint32_t element_log2 = std::countr_zero(bytes);
   static constexpr uint32_t dcc_masks[2][5][14] = {
       {
@@ -60,9 +106,10 @@ inline std::optional<uint64_t> gfx11_metadata_address(uint64_t base, uint32_t x,
       0x00000000, 0x00000000, 0x00000008, 0x00080000, 0x00000080, 0x00800000,
       0x00000100, 0x01000000, 0x02100200, 0x00100010, 0x00200100, 0x01000020,
       0x00400080, 0x00000200, 0x02000000, 0x00000400, 0x00800040};
-  const uint32_t block_log2 = depth ? 17 : pipe_aligned ? 14 : 12;
-  const uint32_t pixel_bits = depth ? 21 : block_log2 + 8 - element_log2;
-  const uint32_t xb = (pixel_bits + 1) / 2, yb = pixel_bits / 2;
+  block_log2_ = depth ? 17 : pipe_aligned ? 14 : 12;
+  const uint32_t pixel_bits = depth ? 21 : block_log2_ + 8 - element_log2;
+  xb_ = (pixel_bits + 1) / 2;
+  yb_ = pixel_bits / 2;
   static constexpr auto htile_equation = make_image_equation(htile_masks, 17);
   static constexpr auto dcc_equations = []() consteval {
     std::array<std::array<ImageAddressEquation, 5>, 2> result{};
@@ -86,19 +133,18 @@ inline std::optional<uint64_t> gfx11_metadata_address(uint64_t base, uint32_t x,
     }
     return result;
   }();
-  const auto &equation = depth          ? htile_equation
-                         : pipe_aligned ? dcc_equations[swizzle == 31][element_log2]
-                                        : unaligned_equations[element_log2];
-  uint32_t offset = equation.offset(x, y);
-  const uint64_t pitch_blocks = (uint64_t{width} + (1u << xb) - 1) >> xb;
-  const uint64_t slice_blocks = pitch_blocks * ((uint64_t{height} + (1u << yb) - 1) >> yb);
-  const uint64_t block =
-      uint64_t{layer} * slice_blocks + uint64_t{y >> yb} * pitch_blocks + (x >> xb);
-  const uint64_t mask = (1u << block_log2) - 1;
-  if (depth || pipe_aligned) {
-    offset ^= gfx11_image_slice_xor(layer, bytes, swizzle) & mask;
-  }
-  return (base & ~mask) + (block << block_log2) + (offset ^ (base & mask));
+  equation_ = depth          ? &htile_equation
+              : pipe_aligned ? &dcc_equations[swizzle == 31][element_log2]
+                             : &unaligned_equations[element_log2];
+}
+
+inline std::optional<uint64_t> gfx11_metadata_address(uint64_t base, uint32_t x, uint32_t y,
+                                                      uint32_t width, uint32_t height,
+                                                      uint32_t bytes, uint32_t swizzle, bool depth,
+                                                      bool pipe_aligned = true,
+                                                      uint32_t layer = 0) {
+  return Gfx11MetadataAddressing(bytes, swizzle, depth, pipe_aligned)
+      .address(base, x, y, width, height, layer);
 }
 
 /// GFX11 DCC allocates a metadata block for the first packed mip and then
@@ -154,6 +200,20 @@ ImageMetadataResult expand_gfx11_clear_block(Memory &memory, ImageMetadataProgre
                                              uint32_t height, uint32_t pitch, uint32_t bytes,
                                              uint32_t swizzle, uint32_t tail_x, uint32_t tail_y,
                                              std::span<const std::byte> value) {
+  // Only an unobserved private RAM adapter can offer a fault-free whole
+  // block. Retry prefixes and clipped or packed-tail blocks retain the
+  // ordinary sequence of individually addressed writes.
+  if constexpr (requires { memory.try_clear_gfx11_microtile(base, value.first<4>()); }) {
+    if (!progress.next_pixel && width == 8 && height == 8 && bytes == 4 && value.size() == 4 &&
+        !tail_x && !tail_y && !((x | y) & 7) && x < pitch && pitch - x >= width && !(base & 255) &&
+        (swizzle == 24 || swizzle == 27 || swizzle == 28 || swizzle == 31)) {
+      const auto address = gfx11_image_address(base, x, y, pitch, bytes, swizzle);
+      if (address && memory.try_clear_gfx11_microtile(*address, value.first<4>())) {
+        progress.next_pixel = width * height;
+        return VmAccessOutcome::Complete;
+      }
+    }
+  }
   for (; progress.next_pixel < width * height; ++progress.next_pixel) {
     const auto texel =
         gfx11_image_address(base, x + progress.next_pixel % width + tail_x,
@@ -168,37 +228,21 @@ ImageMetadataResult expand_gfx11_clear_block(Memory &memory, ImageMetadataProgre
   return VmAccessOutcome::Complete;
 }
 
-/// Materialize one DCC clear block, retaining the uncompressed metadata
-/// encoding. General delta compression is never produced by the functional
-/// renderer.
+namespace image_metadata_detail {
+
+/// Expand or resume a DCC block after checking the dimensions and reading a compressed key.
 template <typename Memory>
-ImageMetadataResult
-materialize_gfx11_dcc_at_address(Memory &memory, ImageMetadataProgress &progress, uint64_t base,
-                                 uint64_t address, uint32_t x, uint32_t y, uint32_t width,
-                                 uint32_t height, uint32_t bytes, uint32_t swizzle,
-                                 uint32_t layer = 0, uint64_t slice_size = 0, uint32_t pitch = 0,
-                                 uint32_t tail_x = 0, uint32_t tail_y = 0) {
-  if (x >= width || y >= height || !std::has_single_bit(bytes) || bytes > 16) {
-    return util::Result::failure();
-  }
+ImageMetadataResult expand_gfx11_dcc_block(Memory &memory, ImageMetadataProgress &progress,
+                                           uint64_t base, uint64_t address, uint32_t x, uint32_t y,
+                                           uint32_t width, uint32_t height, uint32_t bytes,
+                                           uint32_t swizzle, uint32_t layer, uint64_t slice_size,
+                                           uint32_t pitch, uint32_t tail_x, uint32_t tail_y) {
+  const auto key = std::to_integer<uint8_t>(std::as_bytes(std::span{&progress.key, 1}).front());
   if (!pitch) {
     pitch = width;
   }
   base = image_layer_base(false, base, slice_size, layer, bytes, swizzle);
-  if (progress.stage == ImageMetadataProgress::Stage::Key) {
-    if (const auto outcome =
-            memory.read(address, std::as_writable_bytes(std::span{&progress.key, 1}).first(1));
-        outcome != VmAccessOutcome::Complete) {
-      return outcome;
-    }
-    progress.stage = ImageMetadataProgress::Stage::ClearValue;
-  }
-  const auto key = std::to_integer<uint8_t>(std::as_bytes(std::span{&progress.key, 1}).front());
-  if (key == 0xff) {
-    return VmAccessOutcome::Complete;
-  }
-  const uint32_t bits = 8 - std::countr_zero(bytes);
-  const uint32_t bw = 1u << ((bits + 1) / 2), bh = 1u << (bits / 2);
+  const auto [bw, bh] = gfx11_dcc_key_extent(bytes);
   x &= ~(bw - 1);
   y &= ~(bh - 1);
   auto &value = progress.clear_value;
@@ -247,6 +291,38 @@ materialize_gfx11_dcc_at_address(Memory &memory, ImageMetadataProgress &progress
   return memory.write(address, std::as_bytes(std::span{&uncompressed, 1}));
 }
 
+} // namespace image_metadata_detail
+
+/// Materialize one DCC clear block, retaining the uncompressed metadata
+/// encoding. General delta compression is never produced by the functional
+/// renderer.
+template <typename Memory>
+ImageMetadataResult
+materialize_gfx11_dcc_at_address(Memory &memory, ImageMetadataProgress &progress, uint64_t base,
+                                 uint64_t address, uint32_t x, uint32_t y, uint32_t width,
+                                 uint32_t height, uint32_t bytes, uint32_t swizzle,
+                                 uint32_t layer = 0, uint64_t slice_size = 0, uint32_t pitch = 0,
+                                 uint32_t tail_x = 0, uint32_t tail_y = 0) {
+  if (x >= width || y >= height || !std::has_single_bit(bytes) || bytes > 16) {
+    return util::Result::failure();
+  }
+  if (progress.stage == ImageMetadataProgress::Stage::Key) {
+    if (const auto outcome =
+            memory.read(address, std::as_writable_bytes(std::span{&progress.key, 1}).first(1));
+        outcome != VmAccessOutcome::Complete) {
+      return outcome;
+    }
+    progress.stage = ImageMetadataProgress::Stage::ClearValue;
+  }
+  const auto key = std::to_integer<uint8_t>(std::as_bytes(std::span{&progress.key, 1}).front());
+  if (key == 0xff) {
+    return VmAccessOutcome::Complete;
+  }
+  return image_metadata_detail::expand_gfx11_dcc_block(memory, progress, base, address, x, y, width,
+                                                       height, bytes, swizzle, layer, slice_size,
+                                                       pitch, tail_x, tail_y);
+}
+
 template <typename Memory>
 ImageMetadataResult materialize_gfx11_dcc(Memory &memory, ImageMetadataProgress &progress,
                                           uint64_t base, uint64_t metadata, uint32_t x, uint32_t y,
@@ -266,19 +342,17 @@ ImageMetadataResult materialize_gfx11_dcc(Memory &memory, ImageMetadataProgress 
 template <typename Memory>
 ImageMetadataResult materialize_gfx11_dcc_mip(Memory &memory, ImageMetadataProgress &progress,
                                               uint64_t base, uint64_t metadata, uint32_t x,
-                                              uint32_t y, uint32_t bytes, uint32_t swizzle,
-                                              bool pipe_aligned, uint32_t layer,
-                                              const Gfx11DccMipLayout &mip) {
+                                              uint32_t y, const Gfx11MetadataAddressing &addressing,
+                                              uint32_t layer, const Gfx11DccMipLayout &mip) {
   if (!mip.enabled) {
     return VmAccessOutcome::Complete;
   }
-  const uint32_t metadata_mask = (1u << (pipe_aligned ? 14 : 12)) - 1;
+  const uint32_t bytes = addressing.bytes(), swizzle = addressing.swizzle();
   metadata += mip.offset + layer * mip.slice_size;
-  if (pipe_aligned) {
-    metadata ^= gfx11_image_slice_xor(layer, bytes, swizzle) & metadata_mask;
+  if (layer && addressing.pipe_aligned()) {
+    metadata ^= gfx11_image_slice_xor(layer, bytes, swizzle) & addressing.block_mask();
   }
-  const auto address = gfx11_metadata_address(metadata, x, y, mip.width, mip.height, bytes, swizzle,
-                                              false, pipe_aligned);
+  const auto address = addressing.address(metadata, x, y, mip.width, mip.height);
   if (!address) {
     return util::Result::failure();
   }
@@ -287,6 +361,45 @@ ImageMetadataResult materialize_gfx11_dcc_mip(Memory &memory, ImageMetadataProgr
       memory, progress, base + pixels.offset, *address, x, y, pixels.width, pixels.height, bytes,
       swizzle, layer, pixels.slice_size, pixels.pitch, pixels.tail_x, pixels.tail_y);
 }
+
+namespace image_metadata_detail {
+
+/// Expand or resume depth after checking the dimensions and reading a compressed ZMask.
+template <typename Memory>
+ImageMetadataResult expand_gfx11_htile_block(Memory &memory, ImageMetadataProgress &progress,
+                                             uint64_t base, uint64_t address, uint32_t x,
+                                             uint32_t y, uint32_t width, uint32_t height,
+                                             uint32_t bytes, uint32_t swizzle,
+                                             std::optional<uint32_t> clear_bits, bool has_stencil) {
+  const auto key = progress.key;
+  if (key & 15) {
+    return util::Result::failure();
+  }
+  if (!clear_bits) {
+    // Texture-compatible fast clears encode the endpoints exactly. Other
+    // clears require DB_DEPTH_CLEAR, which an image descriptor cannot supply.
+    if (key == 0) {
+      clear_bits = 0;
+    } else if (key == 0xfffffff0) {
+      clear_bits = bytes == 2 ? 65535 : 0x3f800000;
+    } else {
+      return util::Result::failure();
+    }
+  }
+  const auto [bw, bh] = kGfx11HtileExtent;
+  x &= ~(bw - 1);
+  y &= ~(bh - 1);
+  const auto expanded = expand_gfx11_clear_block(
+      memory, progress, base, x, y, std::min(bw, width - x), std::min(bh, height - y), width, bytes,
+      swizzle, 0, 0, std::as_bytes(std::span{&*clear_bits, 1}).first(bytes));
+  if (expanded.failed() || expanded.value() != VmAccessOutcome::Complete) {
+    return expanded;
+  }
+  const uint32_t uncompressed = has_stencil ? (key & 0x3f0u) | 0xfffff00fu : 0xfffc000fu;
+  return memory.write(address, std::as_bytes(std::span{&uncompressed, 1}));
+}
+
+} // namespace image_metadata_detail
 
 /// HTILE ZMask zero references DB_DEPTH_CLEAR; ZMask fifteen is uncompressed.
 template <typename Memory>
@@ -315,30 +428,9 @@ ImageMetadataResult materialize_gfx11_htile_at_address(
   if ((key & 15) == 15) {
     return VmAccessOutcome::Complete;
   }
-  if (key & 15) {
-    return util::Result::failure();
-  }
-  if (!clear_bits) {
-    // Texture-compatible fast clears encode the endpoints exactly. Other
-    // clears require DB_DEPTH_CLEAR, which an image descriptor cannot supply.
-    if (key == 0) {
-      clear_bits = 0;
-    } else if (key == 0xfffffff0) {
-      clear_bits = bytes == 2 ? 65535 : 0x3f800000;
-    } else {
-      return util::Result::failure();
-    }
-  }
-  x &= ~7u;
-  y &= ~7u;
-  const auto expanded = expand_gfx11_clear_block(
-      memory, progress, base, x, y, std::min(8u, width - x), std::min(8u, height - y), width, bytes,
-      swizzle, 0, 0, std::as_bytes(std::span{&*clear_bits, 1}).first(bytes));
-  if (expanded.failed() || expanded.value() != VmAccessOutcome::Complete) {
-    return expanded;
-  }
-  const uint32_t uncompressed = has_stencil ? (key & 0x3f0u) | 0xfffff00fu : 0xfffc000fu;
-  return memory.write(address, std::as_bytes(std::span{&uncompressed, 1}));
+  return image_metadata_detail::expand_gfx11_htile_block(memory, progress, base, address, x, y,
+                                                         width, height, bytes, swizzle, clear_bits,
+                                                         has_stencil);
 }
 
 template <typename Memory>

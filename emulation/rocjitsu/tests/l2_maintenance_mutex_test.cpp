@@ -17,30 +17,32 @@
 #include <thread>
 #include <vector>
 
-namespace rocjitsu::amdgpu {
+namespace util {
 
-class L2MaintenanceMutexTestAccess {
+class WriterPreferredSharedMutexTestAccess {
 public:
-  static constexpr size_t reader_shards() { return L2MaintenanceMutex::kReaderShards; }
-  static size_t reader_shard() { return L2MaintenanceMutex::reader_shard(); }
-  template <typename Hooks> static void lock_shared(L2MaintenanceMutex &mutex, Hooks hooks) {
+  static constexpr size_t reader_shards() { return WriterPreferredSharedMutex::kReaderShards; }
+  static size_t reader_shard() { return WriterPreferredSharedMutex::reader_shard(); }
+  template <typename Hooks>
+  static void lock_shared(WriterPreferredSharedMutex &mutex, Hooks hooks) {
     mutex.lock_shared_impl(hooks);
   }
-  template <typename Hooks> static bool try_lock_shared(L2MaintenanceMutex &mutex, Hooks hooks) {
+  template <typename Hooks>
+  static bool try_lock_shared(WriterPreferredSharedMutex &mutex, Hooks hooks) {
     return mutex.try_lock_shared_impl(hooks);
   }
-  template <typename Hooks> static void lock(L2MaintenanceMutex &mutex, Hooks hooks) {
+  template <typename Hooks> static void lock(WriterPreferredSharedMutex &mutex, Hooks hooks) {
     mutex.lock_impl(hooks);
   }
-  static std::atomic<unsigned> &reader_count(L2MaintenanceMutex &mutex, size_t shard) {
+  static std::atomic<unsigned> &reader_count(WriterPreferredSharedMutex &mutex, size_t shard) {
     return mutex.readers_[shard].count;
   }
 };
 
-} // namespace rocjitsu::amdgpu
+} // namespace util
 
 namespace {
-using MutexTestAccess = rocjitsu::amdgpu::L2MaintenanceMutexTestAccess;
+using MutexTestAccess = util::WriterPreferredSharedMutexTestAccess;
 
 TEST(L2MaintenanceMutexTest, ReaderRechecksAdmissionAfterWriterEnters) {
   for (bool blocking : {false, true}) {

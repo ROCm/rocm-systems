@@ -402,6 +402,22 @@ TEST(CpuDispatchPoolTest, ChangingBatchSizeRunsExactlyTheRequestedPrefix) {
   }
 }
 
+TEST(CpuDispatchPoolTest, MultipleGroupsRunEveryCuExactlyOnce) {
+  DispatchPoolFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*cu_count=*/17));
+  amdgpu::CpuDispatchPool pool(/*threads=*/4);
+  std::array<unsigned, 17> expected{};
+  for (unsigned count : {4u, 5u, 7u, 8u, 11u, 16u, 17u, 3u}) {
+    for (unsigned width : {2u, 3u, 4u}) {
+      pool.run(std::span(fixture.tasks).first(count), width);
+      for (unsigned i = 0; i < expected.size(); ++i) {
+        expected[i] += i < count;
+        EXPECT_EQ(fixture.wfs[i]->trace_inst_count_, expected[i]) << "CU " << i;
+      }
+    }
+  }
+}
+
 TEST(CpuDispatchPoolTest, ZeroThreadsFallsBackToCallingThread) {
   DispatchPoolFixture fixture;
   ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*cu_count=*/1));

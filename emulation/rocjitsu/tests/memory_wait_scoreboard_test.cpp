@@ -1008,6 +1008,18 @@ TEST(MemoryWaitExecutionTest, NsaImageChecksOnlyItsDecodedCoordinateRegisters) {
         EXPECT_EQ(hazards.front().reg.index, 3u);
       }
     }
+    // A descriptor still needs its wait when all coordinate registers are clear.
+    state.clear();
+    hazards.clear();
+    state.add({state.issue(WaitCounterKind::Load),
+               0x100,
+               ~uint64_t{0},
+               {RegClass::SGPR, 1, 1},
+               WaitCounterKind::Load,
+               0xf});
+    state.check_instruction(*decoded.value(), *wf);
+    ASSERT_EQ(hazards.size(), 1u);
+    EXPECT_EQ(hazards.front().reg.cls, RegClass::SGPR);
   }
 }
 
@@ -3979,6 +3991,79 @@ TEST_F(MemoryWaitOrderingTest, ParameterLoadWritesZeroToTheFourthLaneOfActiveQua
     EXPECT_EQ(cu->memory_wait_diagnostic_count(), 0u);
     state.access({RegClass::VGPR, 2, 1}, 1u << 3, 0xf, false);
     EXPECT_EQ(cu->memory_wait_diagnostic_count(), 1u);
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, GraphicsInputsCheckImplicitRegistersAndHelperLanes) {
+  for (const auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4}) {
+    SCOPED_TRACE(arch);
+    ASSERT_NO_FATAL_FAILURE(setup(arch));
+    wf->set_exec(1);
+    auto decoder = Decoder::create(arch);
+    auto &state = wf->ensure_memory_wait_scoreboard();
+    const auto check = [&](const auto &words, RegisterRef pending, uint64_t lanes, bool hazard) {
+      auto decoded = decoder->decode_window(words);
+      ASSERT_TRUE(decoded.succeeded());
+      SCOPED_TRACE(decoded.value()->mnemonic());
+      state.clear();
+      bool reported = false;
+      state.bind(0x200, &reported, [](void *p, const auto &) { *static_cast<bool *>(p) = true; });
+      // An unrelated scalar producer must not hide a pending vector input.
+      const auto counter = WaitCounterKind::Load;
+      state.add({state.issue(counter), 0x100, ~0ull, {RegClass::SGPR, 7, 1}, counter, 0xf});
+      state.add({state.issue(counter), 0x104, lanes, pending, counter, 0xf});
+      state.check_instruction(*decoded.value(), *wf);
+      EXPECT_EQ(reported, hazard);
+    };
+    const auto interp = rdna3::build_vinterp(rdna3::kVInterpP10F32Vinterp,
+                                             {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258});
+    check(interp, {RegClass::EXEC, 0, 1}, ~0ull, true);
+    check(interp, {RegClass::VGPR, 0, 1}, 2, true);
+    check(interp, {RegClass::VGPR, 0, 1}, 1, false);
+    check(interp, {RegClass::VGPR, 4, 1}, ~0ull, false);
+    const auto param = arch == IsaFamily::Rdna4
+                           ? rdna4::build_vdsdir(rdna4::kDsParamLoadVdsdir, {.vdst = 3})
+                           : rdna3::build_ldsdir(rdna3::kLdsParamLoadLdsdir, {.vdst = 3});
+    check(param, {RegClass::EXEC, 0, 1}, ~0ull, true);
+    check(param, {RegClass::M0, 0, 1}, ~0ull, true);
+    check(param, {RegClass::VGPR, 3, 1}, 8, true);
+    check(param, {RegClass::VGPR, 4, 1}, ~0ull, false);
+    const auto mul = rdna3::build_vop2(rdna3::kVMulF32Vop2, {.src0 = 1, .vsrc1 = 2, .vdst = 3});
+    check(mul, {RegClass::SGPR, 1, 1}, ~0ull, true);
+    check(mul, {RegClass::SGPR, 2, 1}, ~0ull, false);
+    check(mul, {RegClass::VGPR, 2, 1}, 1, true);
+    check(mul, {RegClass::VGPR, 3, 1}, 1, true);
+    const auto vcc = rdna3::build_vop2(rdna3::kVMulF32Vop2, {.src0 = 107, .vsrc1 = 2, .vdst = 3});
+    check(vcc, {RegClass::VCC, 1, 1}, ~0ull, true);
+    const auto msg = rdna3::build_sopp(rdna3::kSSendmsgSopp, {.simm16 = 9});
+    check(msg, {RegClass::M0, 0, 1}, ~0ull, true);
+    check(msg, {RegClass::SGPR, 9, 1}, ~0ull, false);
+    const auto wqm = rdna3::build_sop1(rdna3::kSWqmB64Sop1, {.ssrc0 = 126, .sdst = 2});
+    check(wqm, {RegClass::EXEC, 0, 1}, ~0ull, true);
+    check(wqm, {RegClass::SGPR, 3, 1}, ~0ull, true);
+    check(wqm, {RegClass::SCC, 0, 1}, ~0ull, true);
+    check(wqm, {RegClass::M0, 0, 1}, ~0ull, false);
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, GraphicsParameterLoadsKeepEmptyExecPositionsOnExp) {
+  for (const auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4}) {
+    SCOPED_TRACE(arch);
+    ASSERT_NO_FATAL_FAILURE(setup(arch));
+    auto &state = wf->ensure_memory_wait_scoreboard();
+    wf->set_exec(0);
+    direct_load(true);
+    EXPECT_EQ(state.outstanding(WaitCounterKind::Exp), 0u);
+    wf->set_exec(0x10);
+    direct_load(true);
+    wf->set_exec(0);
+    direct_load(false);
+    EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), 0u);
+    EXPECT_EQ(state.outstanding(WaitCounterKind::Exp), 2u);
+    ASSERT_EQ(state.events().size(), 1u);
+    EXPECT_EQ(state.events()[0].lanes, 0xf0u);
+    state.wait(WaitCounterKind::Exp, 1);
+    EXPECT_TRUE(state.empty());
   }
 }
 

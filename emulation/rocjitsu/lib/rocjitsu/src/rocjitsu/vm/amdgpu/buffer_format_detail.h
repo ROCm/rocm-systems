@@ -8,6 +8,7 @@
 #include "rocjitsu/vm/amdgpu/lds.h"
 #include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/graphics/round_even.h"
 #include "util/data_types.h"
 
 #include <algorithm>
@@ -23,12 +24,7 @@ inline bool buffer_format_is_integer(BufferNumberFormat n) {
   return n == BufferNumberFormat::Uint || n == BufferNumberFormat::Sint;
 }
 
-// Independent of the host floating-point rounding mode.
-inline double buffer_format_round_even(double value) {
-  const double lo = std::floor(value);
-  const double fraction = value - lo;
-  return lo + (fraction > 0.5 || (fraction == 0.5 && std::fmod(lo, 2.0) != 0));
-}
+inline double buffer_format_round_even(double value) { return graphics_round_even(value); }
 
 inline uint32_t read_buffer_format_bits(std::span<const uint8_t> bytes, uint32_t offset,
                                         uint32_t width) {
@@ -84,17 +80,51 @@ inline uint32_t unpack_buffer_component(uint32_t value, uint32_t width, BufferNu
   return std::bit_cast<uint32_t>(result);
 }
 
+inline constexpr uint32_t kBufferRgba = 4 | (5 << 3) | (6 << 6) | (7 << 9);
+inline constexpr uint32_t kBufferBgra = 6 | (5 << 3) | (4 << 6) | (7 << 9);
+
+template <uint32_t Width>
+inline constexpr std::array<uint32_t, 4> kUnorm32Widths{Width, Width, Width, 32 - 3 * Width};
+
+template <uint32_t Width>
+inline std::array<uint32_t, 4> unpack_unorm32(std::span<const uint8_t> bytes) {
+#if defined(__clang__)
+  // SIMD conversion by bias subtraction can turn zero negative when
+  // rounding downward. Honor the caller's rounding mode and exceptions.
+#pragma STDC FENV_ACCESS ON
+#endif
+  std::array<uint32_t, 4> channels;
+  const uint32_t packed = read_buffer_format_bits(bytes, 0, 32);
+  for (uint32_t i = 0; i < 4; ++i) {
+    const int32_t maximum = buffer_format_mask(kUnorm32Widths<Width>[i]);
+    const int32_t value = (packed >> (i * Width)) & maximum;
+    channels[i] = std::bit_cast<uint32_t>(static_cast<float>(value) / maximum);
+  }
+  return channels;
+}
+
 inline std::array<uint32_t, 4> unpack_format(const BufferFormat &f, uint32_t selectors,
                                              std::span<const uint8_t> bytes) {
   std::array<uint32_t, 4> channels{}, result{};
-  uint32_t offset = 0;
-  for (uint32_t i = 0; i < 4; ++i) {
-    if (f.widths[i] && !bytes.empty()) {
-      channels[i] = unpack_buffer_component(read_buffer_format_bits(bytes, offset, f.widths[i]),
-                                            f.widths[i], f.number);
+  const bool unorm = f.number == BufferNumberFormat::Unorm && bytes.size() >= 4;
+  if (unorm && f.widths == kUnorm32Widths<8>) {
+    channels = unpack_unorm32<8>(bytes);
+  } else if (unorm && f.widths == kUnorm32Widths<10>) {
+    channels = unpack_unorm32<10>(bytes);
+  } else {
+    uint32_t offset = 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+      if (f.widths[i] && !bytes.empty()) {
+        channels[i] = unpack_buffer_component(read_buffer_format_bits(bytes, offset, f.widths[i]),
+                                              f.widths[i], f.number);
+      }
+      offset += f.widths[i];
     }
-    offset += f.widths[i];
   }
+  if (selectors == kBufferRgba)
+    return channels;
+  if (selectors == kBufferBgra)
+    return {channels[2], channels[1], channels[0], channels[3]};
   for (uint32_t i = 0; i < 4; ++i) {
     const uint32_t sel = (selectors >> (3 * i)) & 7;
     result[i] = sel >= 4   ? channels[sel - 4]
@@ -154,6 +184,33 @@ inline void write_format_load_lane(Wavefront &wf, ComputeUnitCore &cu, const Vec
       cu.write_vgpr(d.dst_reg_base + reg, lane, packed);
     }
   }
+}
+
+/// The caller validated destination ownership. Memory completion writes physical
+/// storage without instruction-side register callbacks. As in raw dword loads,
+/// exclude shared VGPRs whose upper and lower lanes alias.
+inline auto format_load_writer(Wavefront &wf, ComputeUnitCore &cu, const VectorMemState &d) {
+  const bool direct = !d.lds_dst && !d.buffer_d16 && d.wf_size <= cu.vgpr_storage_lane_count() &&
+                      !wf.overlaps_shared_vgprs(d.dst_reg_base, d.buffer_components);
+  return [&, direct, first = true, destinations = std::array<uint32_t *, 4>{}](
+             uint32_t lane, const std::array<uint32_t, 4> &values) mutable {
+    if (!direct) {
+      write_format_load_lane(wf, cu, d, lane, values);
+      return;
+    }
+    // Acquire each register at its original first write, after that lane's
+    // conversions. Mutable storage stays in place until the wave retires.
+    for (uint32_t reg = 0; reg < d.buffer_components; ++reg) {
+      auto *&dst = destinations[reg];
+      if (first)
+        dst = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(d.dst_reg_base + reg));
+      if (dst)
+        dst[lane] = values[reg];
+      else
+        cu.write_vgpr(d.dst_reg_base + reg, lane, values[reg]);
+    }
+    first = false;
+  };
 }
 
 } // namespace rocjitsu::amdgpu

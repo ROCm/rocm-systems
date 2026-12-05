@@ -3,9 +3,12 @@
 
 #pragma once
 
+#include "rocjitsu/vm/graphics/round_even.h"
+
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 
@@ -16,6 +19,14 @@ inline float truncate_float(double value) {
   if (std::abs(static_cast<double>(result)) > std::abs(value))
     result = std::bit_cast<float>(std::bit_cast<uint32_t>(result) - 1);
   return result;
+}
+
+// Clear the 29 extra fraction bits before narrowing. The masked value
+// must be zero or have a normal FP32 exponent so conversion is exact.
+// Callers require masked traps and an already sticky precision flag.
+inline float truncate_bounded_float(double value) {
+  const uint64_t bits = std::bit_cast<uint64_t>(value);
+  return static_cast<float>(std::bit_cast<double>(bits & (~uint64_t{0} << 29)));
 }
 
 // Clipping, depth and polygon offset flush FP32 denormals while keeping the sign.
@@ -49,6 +60,9 @@ inline float reciprocal(float value) {
       {17771, 74},  {17622, 73},  {17475, 72},  {17330, 71},  {17188, 69},  {17049, 68},
       {16911, 67},  {16776, 66},  {16643, 65},  {16512, 64},
   };
+  // Keep the seed bound used by can_omit_reciprocal.
+  static_assert(std::ranges::all_of(
+      coefficients, [](Coefficient c) { return c.base >= 2 * c.slope && c.base < 32768; }));
   const uint32_t mantissa = magnitude & 0x7fffffu;
   const Coefficient coefficient = coefficients[mantissa >> 17];
   // Keep seven fraction bits and fold discarded bits into a sticky bit.
@@ -58,14 +72,23 @@ inline float reciprocal(float value) {
   const uint32_t product = (uint64_t{mantissa | 0x800000u} * seed) >> 11;
   const uint64_t refined = uint64_t{seed} * ((1u << 27) - product);
   const uint32_t normalized = 0x3e800000u + uint32_t((refined + 0x8000u) >> 16);
-  // The integer seed is normal. Scaling to another normal exponent is exact
-  // in every host mode; retain ldexp for subnormal and out-of-range results.
-  const int exponent = int(normalized >> 23) + 127 - int(magnitude >> 23);
-  const float result =
-      exponent > 0 && exponent < 255
-          ? std::bit_cast<float>((normalized & 0x7fffffu) | (uint32_t(exponent) << 23))
-          : std::ldexp(std::bit_cast<float>(normalized), 127 - int(magnitude >> 23));
-  return std::copysign(result, value);
+  // Apply the exponent adjustment directly to the unsigned encoding.
+  // Wrapped negative exponents fail the normal range check as well.
+  const uint32_t scaled = normalized + (127u << 23) - (magnitude & 0x7f800000u);
+  if (scaled >= 0x00800000u && scaled < 0x7f800000u)
+    return std::bit_cast<float>(scaled | (bits & 0x80000000u));
+  return std::copysign(std::ldexp(std::bit_cast<float>(normalized), 127 - int(magnitude >> 23)),
+                       value);
+}
+
+// An unused W can be skipped only if reciprocal has no observable FP effects.
+// The seed is at most 2^14, so product is below 2^27 and refined at most 2^41.
+// The normalized exponent is therefore in [125, 129]. Input exponents in
+// [2, 251] keep the result normal and use only bit operations, never division
+// or ldexp. In particular, padding lanes must still evaluate 1/0.
+inline bool can_omit_reciprocal(float value) {
+  const uint32_t exponent = (std::bit_cast<uint32_t>(value) >> 23) & 255;
+  return exponent >= 2 && exponent <= 251;
 }
 
 // Setup discards the smaller operand when the exponents differ by at least
@@ -80,6 +103,21 @@ inline float vertex_difference(float a, float b) {
   if (difference <= -26)
     return -b;
   return truncate_float(double(a) - b);
+}
+
+// Unbiased exponent of a finite, nonzero FP32 value. Each subnormal
+// significand bit represents a multiple of 2^-149.
+constexpr int finite_exponent(float value) {
+  const uint32_t magnitude = std::bit_cast<uint32_t>(value) & 0x7fffffffu;
+  assert(magnitude != 0 && magnitude < 0x7f800000u);
+  return magnitude < 0x00800000u ? int(std::bit_width(magnitude)) - 150
+                                 : int(magnitude >> 23) - 127;
+}
+
+// Form an exact normal FP64 quantization unit in every host rounding mode.
+constexpr double normal_power_of_two(int exponent) {
+  assert(exponent >= -1022 && exponent <= 1023);
+  return std::bit_cast<double>(uint64_t(exponent + 1023) << 52);
 }
 
 // Attribute differences retain the input exponent through cancellation. Align
@@ -99,10 +137,11 @@ inline float attribute_difference(float a, float b) {
   b = flush(b);
   if (a == 0 || b == 0 || !std::isfinite(a) || !std::isfinite(b))
     return a - b;
-  const int exponent = std::max(std::ilogb(a), std::ilogb(b));
-  const double unit = std::ldexp(1.0, exponent - 24);
-  const double difference = std::trunc(double(a) / unit) - std::trunc(double(b) / unit);
-  return truncate_float(std::trunc(difference / 2) * (2 * unit));
+  // Scaling normal FP32 inputs by these powers of two is exact in FP64.
+  const int exponent = finite_exponent(std::max(std::abs(a), std::abs(b)));
+  const double scale = normal_power_of_two(24 - exponent);
+  const double difference = std::trunc(double(a) * scale) - std::trunc(double(b) * scale);
+  return truncate_float(std::trunc(difference / 2) * normal_power_of_two(exponent - 23));
 }
 
 // Clipping uses independent endpoint weights. Computing one as 1 - the
@@ -225,6 +264,20 @@ inline float multiply_perspective(float a, float b) {
   return truncate_float(std::copysign(rounded, product));
 }
 
+// Requires normal operands and product (or zero), with INEXACT already sticky.
+// The binary64 product is exact. Its 29 extra fraction bits encode the
+// remainder at FP32 precision. If multiplication increased the exponent,
+// the pre-normalization unit is half as large. Add half that unit before
+// truncating to FP32 precision. The same mask preserves both signs of zero.
+inline float multiply_bounded_perspective(float a, float b) {
+  const uint64_t product = std::bit_cast<uint64_t>(double(a) * b);
+  const uint32_t a_exponent = (std::bit_cast<uint32_t>(a) >> 23) & 0xff;
+  const uint32_t b_exponent = (std::bit_cast<uint32_t>(b) >> 23) & 0xff;
+  const uint32_t exponent = a_exponent + b_exponent + (1023 - 2 * 127);
+  const uint64_t half_unit = ((product >> 52) & 0x7ff) == exponent ? 1u << 28 : 1u << 27;
+  return truncate_bounded_float(std::bit_cast<double>(product + half_unit));
+}
+
 // Rasterizer quad offsets use a shared exponent and discard shifted-out bits
 // before addition. This differs from rounding an IEEE addition toward zero.
 inline float add_quad_offsets(float center, float dx, float dy) {
@@ -237,9 +290,7 @@ inline float add_quad_offsets(float center, float dx, float dy) {
     // A finite, nonzero FP32 magnitude has exponent -149..127. Its
     // quantization unit is therefore an exact normal FP64 power of two;
     // constructing its bits avoids libm without changing the arithmetic below.
-    const int exponent =
-        magnitude < 0x00800000u ? int(std::bit_width(magnitude)) - 150 : int(magnitude >> 23) - 127;
-    unit = std::bit_cast<double>(uint64_t(exponent + 1000) << 52);
+    unit = normal_power_of_two(finite_exponent(largest) - 23);
   } else {
     const int exponent = std::ilogb(largest);
     // Keep ilogb's domain reporting for a NaN center, but do not subtract
@@ -269,8 +320,49 @@ struct Plane {
                                                                uint32_t lane) const {
     [[clang::always_inline]] return at_quad(x, y, lane);
   }
+
+  // Requires the same grid, coefficient bounds and sticky INEXACT as
+  // can_omit_bounded_planes(). Every nonzero result is a normal FP32 value.
+  [[gnu::target("sse4.1"), gnu::noinline]] std::array<float, 4> at_bounded_quad(double x,
+                                                                                double y) const {
+    if (dx == 0 && dy == 0) {
+      // add_quad_offsets canonicalizes an all-zero sample to positive zero.
+      const float value = base == 0 ? 0.0f : base;
+      return {value, value, value, value};
+    }
+    const float first = truncate_bounded_float(x * dx + y * dy + base);
+    if (std::abs(first) < std::max(std::abs(dx), std::abs(dy))) {
+      // The lane-specific offsets can change the shared exponent.
+      return {first == 0 ? 0.0f : first, add_quad_offsets(first, dx, 0),
+              add_quad_offsets(first, 0, dy), add_quad_offsets(first, dx, dy)};
+    }
+    // All lanes share the first sample's unit. An exponent gap of n
+    // discards n offset bits, including the leading one when n >= 24.
+    const uint32_t exponent = std::bit_cast<uint32_t>(std::abs(first)) >> 23;
+    const auto align = [exponent](float offset) {
+      const uint32_t bits = std::bit_cast<uint32_t>(offset);
+      const uint32_t shift = exponent - ((bits >> 23) & 255);
+      return shift >= 24 ? std::copysign(0.0f, offset)
+                         : std::bit_cast<float>(bits & (~uint32_t{0} << shift));
+    };
+    // Each aligned operand has at most 24 bits in the shared unit. All
+    // additions are exact in FP64, including the one before the final Y step.
+    const double right = double(first) + align(dx);
+    const double down = align(dy);
+    return {first, truncate_bounded_float(right), truncate_bounded_float(first + down),
+            truncate_bounded_float(right + down)};
+  }
 #endif
 };
+
+inline bool bounded_plane_coefficients(const Plane &plane, float minimum = 0x1p-30f) {
+  const auto coefficient = [minimum](float value) {
+    const uint32_t magnitude = std::bit_cast<uint32_t>(value) & 0x7fffffffu;
+    return magnitude == 0 || (magnitude >= std::bit_cast<uint32_t>(minimum) &&
+                              magnitude <= std::bit_cast<uint32_t>(0x1p30f));
+  };
+  return coefficient(plane.dx) && coefficient(plane.dy) && coefficient(plane.base);
+}
 
 // With integer pixel coordinates, these bounds keep every nonzero intermediate
 // normal in at_quad_sse41. Only SSE precision flags can be added. Inspect bits
@@ -288,13 +380,8 @@ inline bool bounded_plane_pair_for_integer_pixels(const Plane &first, const Plan
       return false;
     return (magnitude & ((uint64_t{1} << (1067 - exponent)) - 1)) == 0;
   };
-  const auto coefficient = [](float value) {
-    const uint32_t magnitude = std::bit_cast<uint32_t>(value) & 0x7fffffffu;
-    return magnitude == 0 || (magnitude >= 0x30800000u && magnitude <= 0x4e800000u);
-  };
-  return grid_origin(origin_x) && grid_origin(origin_y) && coefficient(first.dx) &&
-         coefficient(first.dy) && coefficient(first.base) && coefficient(second.dx) &&
-         coefficient(second.dy) && coefficient(second.base);
+  return grid_origin(origin_x) && grid_origin(origin_y) && bounded_plane_coefficients(first) &&
+         bounded_plane_coefficients(second);
 }
 
 inline bool supports_sse41_planes() {
@@ -338,13 +425,19 @@ inline bool can_omit_bounded_planes(const Plane &first, const Plane &second, dou
 struct DepthPlane {
   double dx, dy, base, origin_x, origin_y;
 
-  float at(int x, int y) const {
+private:
+  template <bool Quad> auto evaluate(int x, int y) const {
     const double center_x = std::floor(x / 8.0) * 8 + 4;
     const double center_y = std::floor(y / 8.0) * 8 + 4;
     const double center = (center_x - origin_x) * dx + (center_y - origin_y) * dy + base;
     const double largest = std::max({std::abs(center), 8 * std::abs(dx), 8 * std::abs(dy)});
-    if (largest == 0 || !std::isfinite(largest))
-      return static_cast<float>(center);
+    if (largest == 0 || !std::isfinite(largest)) {
+      const auto z = static_cast<float>(center);
+      if constexpr (Quad)
+        return std::array{z, z, z, z};
+      else
+        return z;
+    }
     const auto quantization_unit = [](double value, unsigned fraction_bits) {
       const uint64_t exponent = (std::bit_cast<uint64_t>(value) >> 52) & 0x7ff;
       // A normal power of two is exact in every host mode. Keep libm for
@@ -366,10 +459,104 @@ struct DepthPlane {
     };
     const double tile_dx = align_slope(dx);
     const double tile_dy = align_slope(dy);
-    return flush_denormal(truncate_float(tile_base + (x + 0.5 - center_x) * tile_dx +
-                                         (y + 0.5 - center_y) * tile_dy));
+    const double ox = x + 0.5 - center_x, oy = y + 0.5 - center_y;
+    const auto at_offset = [&](double x_offset, double y_offset) {
+      return tile_base + x_offset * tile_dx + y_offset * tile_dy;
+    };
+    if constexpr (Quad) {
+      std::array<float, 4> depths;
+      for (int q = 0; q < 4; ++q)
+        depths[q] = truncate_bounded_float(at_offset(ox + (q & 1), oy + (q >> 1)));
+      return depths;
+    } else {
+      return flush_denormal(truncate_float(at_offset(ox, oy)));
+    }
   }
+
+public:
+  float at(int x, int y) const { return evaluate<false>(x, y); }
+
+  // With subpixel grid origins and 32-bit setup slopes, differences below
+  // 2^13 pixels give exact FP64 products (13 + 8 + 32 bits). Include the
+  // four-pixel offset of the tile center so either multiply can contract.
+  bool exact_tile_products(int min_x, int min_y, int max_x, int max_y) const {
+    const auto exact = [](double origin, double slope, int low, int high) {
+      constexpr uint64_t excess_bits = (uint64_t{1} << 21) - 1;
+      return slope == 0 || (!(std::bit_cast<uint64_t>(slope) & excess_bits) &&
+                            std::max(std::abs(low - origin), std::abs(high - origin)) + 4 < 0x1p13);
+    };
+    return exact(origin_x, dx, min_x, max_x) && exact(origin_y, dy, min_y, max_y);
+  }
+
+  // An even-aligned 2x2 quad fits in an 8x8 tile. The caller checks that
+  // depth values stay normal or zero and precision flags are already sticky.
+  std::array<float, 4> at_bounded_quad(int x, int y) const { return evaluate<true>(x, y); }
 };
+
+struct InterpolationBounds {
+  bool linear = false;
+  bool batch_planes = false;
+  bool omit_uncovered = false;
+};
+
+// Bound the operations in stages. Unused linear planes need only the existing
+// masked, sticky precision check and bounds on the pair. Batching requires
+// all five planes to preserve host state. Omitting uncovered quads also needs safe
+// perspective and depth evaluation. All planes share the same origin.
+inline InterpolationBounds interpolation_bounds(const Plane &i, const Plane &j, const Plane &iw,
+                                                const Plane &jw, const Plane &rw,
+                                                const DepthPlane &depth, int min_x, int min_y,
+                                                int max_x, int max_y) {
+  const double x = depth.origin_x, y = depth.origin_y;
+  InterpolationBounds bounds;
+  if (!can_omit_bounded_planes(i, j, x, y))
+    return bounds;
+  bounds.linear = true;
+  // Keep the center products exact even if the compiler contracts a different
+  // multiply when evaluating all four lanes together. Each offset needs at
+  // most 29 bits on the subpixel grid, leaving 24 for its FP32 slope.
+  if (std::abs(x) > 0x1p20 || std::abs(y) > 0x1p20 || min_x < 0 || min_y < 0 || max_x > 65536 ||
+      max_y > 65536)
+    return bounds;
+  // Reciprocal W may vary very little across a primitive. Coefficients
+  // down to 2^-90 still keep its samples on a normal 2^-121 grid.
+  if (!bounded_plane_coefficients(iw) || !bounded_plane_coefficients(jw) ||
+      !bounded_plane_coefficients(rw, 0x1p-90f))
+    return bounds;
+  bounds.batch_planes = true;
+
+  // FP64 depth coefficients between 2^-30 and 2^30 lie on a 2^-82
+  // grid. The 1/256 pixel origin makes the minimum nonzero tile center
+  // 2^-90, its 30-bit unit at least 2^-119 and half-unit at least 2^-120.
+  // All units and every nonzero FP32 depth thus remain normal.
+  const auto bounded_depth = [](double value) {
+    const uint64_t magnitude = std::bit_cast<uint64_t>(value) & 0x7fffffffffffffffull;
+    return magnitude == 0 || (magnitude >= std::bit_cast<uint64_t>(0x1p-30) &&
+                              magnitude <= std::bit_cast<uint64_t>(0x1p30));
+  };
+  if (!bounded_depth(depth.dx) || !bounded_depth(depth.dy) || !bounded_depth(depth.base))
+    return bounds;
+
+#if defined(__clang__) && defined(__x86_64__) && defined(__SSE4_1__)
+  // Perspective numerators lie on a 2^-61 grid. Every sample magnitude
+  // stays below 2^63. Bound reciprocal W away from zero by 2^-61 so its
+  // reciprocal and both perspective products stay normal. Lane zero is
+  // monotone along each axis. When its minimum dominates both slopes,
+  // offset alignment keeps the center exact and can only shrink the slopes.
+  const double first_x = (rw.dx < 0 ? max_x : min_x & ~1) + 0.5 - x;
+  const double first_y = (rw.dy < 0 ? max_y : min_y & ~1) + 0.5 - y;
+  const float center = rw.at_quad_sse41(first_x, first_y, 0);
+  const float offsets = 2 * std::max(std::abs(rw.dx), std::abs(rw.dy));
+  bounds.omit_uncovered = center - offsets > 0x1p-61f;
+#else
+  // Require SSE rounding for the depth and perspective operations as well.
+  (void)min_x;
+  (void)min_y;
+  (void)max_x;
+  (void)max_y;
+#endif
+  return bounds;
+}
 
 // The polygon offset constant is scaled by 2^NEG_NUM_DB_BITS. Float depth also
 // scales it by the raw FP32 exponent field of the largest vertex depth
@@ -417,12 +604,7 @@ inline float clamp_viewport_depth(float depth, float minimum, float maximum) {
   return std::signbit(clamped) && !std::signbit(minimum) ? minimum : clamped;
 }
 
-inline double round_subpixel(double value) {
-  const double scaled = value * 256;
-  const double lo = std::floor(scaled);
-  const double fraction = scaled - lo;
-  return (lo + (fraction > 0.5 || (fraction == 0.5 && std::fmod(lo, 2.0) != 0))) / 256;
-}
+inline double round_subpixel(double value) { return graphics_round_even(value * 256.0) / 256.0; }
 
 // Viewport scaling precedes perspective division. The multiplier truncates
 // using its input exponents and retains a carry bit before normalization.
@@ -431,8 +613,10 @@ inline double multiply_viewport_scale(float position, float scale) {
   const double product = double(position) * scale;
   if (position == 0 || scale == 0 || !std::isfinite(product))
     return product;
-  const double unit = std::ldexp(1.0, std::ilogb(position) + std::ilogb(scale) - 23);
-  return std::trunc(product / unit) * unit;
+  // Even for FP32 subnormals the unit exponent lies in [-321, 231].
+  // Both the unit and its inverse are exact, normal FP64 powers of two.
+  const int exponent = finite_exponent(position) + finite_exponent(scale) - 23;
+  return std::trunc(product * normal_power_of_two(-exponent)) * normal_power_of_two(exponent);
 }
 
 enum class BlendFactorMode { Direct, One, Inverse };
@@ -511,19 +695,26 @@ inline double blend_products(float a, float af, BlendFactorMode a_mode, float b,
     const double result = product(a, af, a_mode, negate_a) + product(b, bf, b_mode, negate_b);
     return std::isnan(result) ? blend_nan() : float(result);
   }
-  struct Term {
-    double value;
-    int exponent;
-  };
-  std::array<Term, 4> terms;
+  std::array<double, 4> terms;
   unsigned count = 0;
+  int e = -1000;
   const auto append = [&](double value, int exponent) {
-    terms[count++] = {value, value == 0 ? -1000 : exponent};
+    terms[count++] = value;
+    if (value != 0)
+      e = std::max(e, exponent);
   };
   const auto product = [&](float color, float factor, BlendFactorMode mode, bool negate) {
     const float signed_color = negate ? -color : color;
-    const int ec = color == 0 ? -1000 : std::ilogb(color);
-    const int ef = factor == 0 ? -1000 : std::ilogb(factor);
+    // Inputs are finite. Keep the host zero comparison and ilogb for
+    // subnormals, including when the host treats them as signed zero.
+    const auto exponent = [](float value) {
+      const int biased = (std::bit_cast<uint32_t>(value) >> 23) & 0xff;
+      if (biased)
+        return biased - 127;
+      return value == 0 ? -1000 : std::ilogb(value);
+    };
+    const int ec = exponent(color);
+    const int ef = exponent(factor);
     if (mode != BlendFactorMode::Inverse) {
       // A positive-zero coefficient clears the product sign before subtraction.
       // The built-in ONE instead clears a zero color sign after subtraction.
@@ -536,9 +727,9 @@ inline double blend_products(float a, float af, BlendFactorMode a_mode, float b,
     } else if (factor >= 0.5f && factor < 3.0f) {
       // A compact complement keeps at least the ONE factor's exponent.
       const double inverse = 1.0 - factor;
-      const int ei = inverse == 0 ? -1000 : std::ilogb(inverse);
+      // Here |1 - factor| < 2 and reaches 1 only for factor >= 2.
       const double raw = inverse == 0 ? 0 : double(color) * inverse;
-      append(negate ? -raw : raw, ec + std::max(-1, ei));
+      append(negate ? -raw : raw, ec + (factor >= 2 ? 0 : -1));
     } else {
       // Outside that range, align the ONE and original-factor products
       // independently. Multiplying by a wide complement loses this rounding.
@@ -548,17 +739,18 @@ inline double blend_products(float a, float af, BlendFactorMode a_mode, float b,
   };
   product(a, af, a_mode, negate_a);
   product(b, bf, b_mode, negate_b);
-  int e = -1000;
-  for (unsigned i = 0; i < count; ++i)
-    e = std::max(e, terms[i].exponent);
-  const double unit =
-      e == -1000 ? 1 : std::ldexp(1.0, e - (precision == BlendPrecision::Float32 ? 34 : 22));
+  // Nonzero products of finite FP32 inputs have alignment exponents
+  // -298..254. The unit and its inverse are exact normal FP64 powers
+  // of two. Even the smallest nonzero term stays normal when scaled.
+  const int shift = e == -1000 ? 0 : e - (precision == BlendPrecision::Float32 ? 34 : 22);
+  const double unit = normal_power_of_two(shift);
+  const double inverse_unit = normal_power_of_two(-shift);
   double sum = 0;
   bool sticky = false;
   for (unsigned i = 0; i < count; ++i) {
-    const double q = std::trunc(terms[i].value / unit) * unit;
+    const double q = std::trunc(terms[i] * inverse_unit) * unit;
     sum = i == 0 ? q : sum + q;
-    sticky |= q != terms[i].value;
+    sticky |= q != terms[i];
   }
   // FP16 quantizes the aligned sum directly to the attachment. UNORM first
   // rounds to FP32, including sticky bits discarded during product alignment.

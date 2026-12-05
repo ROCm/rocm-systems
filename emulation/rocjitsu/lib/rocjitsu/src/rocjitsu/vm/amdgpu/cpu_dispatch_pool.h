@@ -10,6 +10,7 @@
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cassert>
@@ -51,7 +52,7 @@ public:
   explicit CpuDispatchPool(uint32_t threads) : CpuDispatchPool() {
     const uint32_t worker_count = std::max(threads, 1u) - 1;
     workers_.reserve(worker_count);
-    parked_.resize(worker_count);
+    parked_ = std::vector<std::atomic<unsigned>>(worker_count);
     for (uint32_t i = 0; i < worker_count; ++i) {
       workers_.emplace_back([this, i] { worker_loop(i); });
     }
@@ -62,8 +63,8 @@ public:
     {
       std::lock_guard lock(mutex_);
       stopping_ = true;
-      wake_workers(parked_.size());
     }
+    wake_workers(parked_.size());
     for (auto &worker : workers_) {
       worker.join();
     }
@@ -118,19 +119,29 @@ private:
   CpuDispatchPool() = default;
 
   struct Submission {
+    static constexpr uint32_t kMaxLocalGroups = 4;
+
     Submission(std::span<ComputeUnitCore *> tasks, std::span<FunctionalQuantumResult> results,
                uint32_t tickets)
         : tasks(tasks), results(results),
-          prefer_local(tickets != 0 && tasks.size() == tickets + 1 && tasks.size() <= 64),
-          available(prefer_local ? UINT64_MAX >> (64 - tasks.size()) : 0), worker_tickets(tickets) {
+          local_width(tickets && tickets < 64 && tasks.size() <= kMaxLocalGroups * (tickets + 1)
+                          ? tickets + 1
+                          : 0),
+          worker_tickets(tickets) {
+      if (local_width) {
+        for (size_t first = 0, group = 0; first < tasks.size(); first += local_width, ++group) {
+          const size_t width = std::min<size_t>(local_width, tasks.size() - first);
+          available[group].store(UINT64_MAX >> (64 - width), std::memory_order_relaxed);
+        }
+      }
     }
 
     const std::span<ComputeUnitCore *> tasks;
     const std::span<FunctionalQuantumResult> results;
     size_t count = tasks.size();
     const std::function<void(size_t)> *job = nullptr;
-    const bool prefer_local;
-    std::atomic<uint64_t> available;
+    const uint32_t local_width;
+    std::array<std::atomic<uint64_t>, kMaxLocalGroups> available;
     std::atomic<size_t> next_task{0};
     // Remaining fields are protected by the pool mutex.
     std::condition_variable done_cv;
@@ -142,11 +153,15 @@ private:
   };
 
   void run_submission(Submission &submission, uint32_t worker_goal) {
-    if (worker_goal != 0) {
+    if (!worker_goal) {
+      drain_tasks(submission, 0);
+      return;
+    }
+    {
       std::lock_guard lock(mutex_);
       enqueue(submission);
-      wake_workers(worker_goal);
     }
+    wake_workers(worker_goal);
 
     drain_tasks(submission, 0);
 
@@ -201,20 +216,22 @@ private:
     submission.worker_tickets = 0;
   }
 
-  // On batches with one CU per thread, a worker usually runs one task.
-  // An acquired ticket guarantees an available bit even when the preferred
-  // position has been taken. Prefer the next index, leaving slot 0 to the
-  // submitting thread when possible.
-  static unsigned claim_local(Submission &submission, unsigned preferred) noexcept {
-    uint64_t available = submission.available.load(std::memory_order_relaxed);
+  // Within each pool-width group, prefer the same CU position across
+  // batches and steal the next available position when work is uneven.
+  // Each ticket belongs to exactly one group. Its mask has as many bits
+  // as tickets, including in a partial final group, so a bit remains.
+  static unsigned claim_local(Submission &submission, size_t ticket, unsigned preferred) noexcept {
+    const unsigned group = ticket / submission.local_width;
+    auto &mask = submission.available[group];
+    uint64_t available = mask.load(std::memory_order_relaxed);
     for (;;) {
       assert(available);
       const uint64_t candidate = available & (UINT64_MAX << preferred);
       const unsigned i = std::countr_zero(candidate ? candidate : available);
       const uint64_t desired = uint64_t{1} << i;
-      available = submission.available.fetch_and(~desired, std::memory_order_relaxed);
+      available = mask.fetch_and(~desired, std::memory_order_relaxed);
       if (available & desired) {
-        return i;
+        return group * submission.local_width + i;
       }
     }
   }
@@ -229,20 +246,23 @@ private:
         (*submission.job)(i);
         continue;
       }
-      if (submission.prefer_local) {
-        i = claim_local(submission, preferred);
+      if (submission.local_width) {
+        i = claim_local(submission, i, preferred);
       }
       submission.results[i] = submission.tasks[i]->run_quantum();
     }
   }
 
-  // Reuse the same workers across narrow batches, even when the width
-  // changes. The shared queue still assigns tickets under mutex_.
+  // Signal after releasing mutex_ so early workers can claim tickets
+  // while the caller wakes the others. Workers check the queue and
+  // set their park flag under the same mutex used to publish work.
+  // Only the worker rearms its flag, after seeing it cleared.
   void wake_workers(size_t count) {
-    for (auto &ready : parked_) {
-      if (ready) {
-        ready->notify_one();
-        ready = nullptr;
+    for (auto &parked : parked_) {
+      // As in L2MaintenanceMutex, order the reset before the library
+      // checks for waiters, even with libstdc++ affected by GCC PR127757.
+      if (parked.load(std::memory_order_relaxed) && parked.exchange(0)) {
+        parked.notify_one();
         if (--count == 0) {
           break;
         }
@@ -251,15 +271,17 @@ private:
   }
 
   void worker_loop(uint32_t worker) {
-    std::condition_variable ready;
+    auto &parked = parked_[worker];
     const unsigned preferred = worker < 63 ? worker + 1 : 1;
     std::unique_lock lock(mutex_);
     while (!stopping_) {
       if (!ready_head_) {
-        parked_[worker] = &ready;
+        parked.store(1, std::memory_order_relaxed);
+        lock.unlock();
+        parked.wait(1, std::memory_order_relaxed);
+        lock.lock();
         // Another worker or the caller may exhaust the queue by the
         // time we reacquire the lock. Park again if the queue is empty.
-        ready.wait(lock, [&] { return !parked_[worker]; });
         continue;
       }
       Submission &submission = *ready_head_;
@@ -283,7 +305,7 @@ private:
   }
 
   std::mutex mutex_;
-  std::vector<std::condition_variable *> parked_;
+  std::vector<std::atomic<unsigned>> parked_;
   Submission *ready_head_ = nullptr;
   Submission *ready_tail_ = nullptr;
   bool stopping_ = false;

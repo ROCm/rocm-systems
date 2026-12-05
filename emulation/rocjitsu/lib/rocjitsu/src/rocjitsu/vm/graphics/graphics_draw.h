@@ -35,6 +35,8 @@ public:
   void initialize(Wavefront &wave, uint32_t workgroup, uint32_t wave_index) override;
   bool allocate_exports(Wavefront &wave, uint32_t vertices, uint32_t primitives) override;
   void export_mask(Wavefront &wave, uint64_t mask) override;
+  bool try_export_lanes(Wavefront &wave, uint32_t target, uint32_t mask,
+                        const std::array<uint32_t, 4> &sources) override;
   void export_lane(Wavefront &wave, uint32_t lane, uint32_t target, uint32_t mask,
                    const std::array<uint32_t, 4> &values) override;
   /// Advance only after the preceding shader dispatch has retired and caches are flushed.
@@ -86,13 +88,19 @@ private:
   struct ColorExport {
     uint32_t mask = 0;
     std::array<uint32_t, 4> values{};
+
+    template <typename Source> void merge(uint32_t enabled, Source source) {
+      for (uint32_t i = 0; i < values.size(); ++i)
+        if (enabled & (1u << i))
+          values[i] = source(i);
+      mask |= enabled;
+    }
   };
   struct Fragment {
     int32_t x, y;
     float i, j, z;
     float linear_i, linear_j;
     std::array<float, 3> pull_model;
-    bool covered;
     uint8_t stencil_reference;
     bool stencil_exported;
   };
@@ -107,20 +115,34 @@ private:
         lanes[lane] = {};
     }
     std::array<Fragment, 64> lanes;
-    std::vector<uint32_t> parameters;
+    // One bit per covered shader lane, independent of per-sample state.
+    // Rasterization sets only in-width bits. Discard can clear them while
+    // all helper inputs and exports remain available.
+    uint64_t covered_lanes = 0;
+    bool covered(uint32_t lane) const { return (covered_lanes >> lane) & 1; }
+    std::size_t parameter_offset = 0;
     std::size_t export_offset = static_cast<std::size_t>(-1);
     uint32_t relative_layer = 0;
+    uint16_t parameter_words = 0;
     bool front = true;
   };
   std::vector<FragmentWave> fragments_;
+  // All waves of a rasterized triangle read the same coefficients. Offsets
+  // survive vector growth and draw copies. Shader LDS remains private.
+  std::vector<uint32_t> fragment_parameters_;
+  std::span<const uint32_t> fragment_parameters(const FragmentWave &batch) const {
+    return std::span{fragment_parameters_}.subspan(batch.parameter_offset, batch.parameter_words);
+  }
   // Color exports are private output state, separate from raster geometry.
-  // Slots are fixed before FS publication; each wave owns 64 records per slot.
+  // Slots are fixed before FS publication; each slot covers every lane of its wave.
   std::vector<ColorExport> fragment_exports_;
   std::array<uint8_t, kColorTargets> export_slots_{};
   bool fragment_exports_prepared_ = false;
   // Keep original output order, including the late depth visit of omitted waves.
   std::vector<uint32_t> fragment_dispatch_indices_;
   bool fragment_selection_active_ = false;
+  bool single_sample_coverage_ = false;
+  bool triangle_output_ = false;
   bool early_depth_state_ = false;
   bool fragment_stage_ = false;
   uint32_t fragment_wave_size_ = 0;
@@ -137,7 +159,7 @@ private:
     std::array<uint32_t, 4> component_widths{};
     uint32_t selectors = 0xfac, channel_mask = 15;
     std::optional<ImageVolumeMipLayout> volume;
-    bool srgb = false, pipe_aligned = false;
+    bool srgb = false, pipe_aligned = false, single_sample = false;
     std::optional<uint64_t> metadata;
   };
   std::array<ColorAttachment, kColorTargets> colors_{};
@@ -161,6 +183,8 @@ private:
   void finish_vertices(const VertexGroup &group);
   DispatchEntry fragment_dispatch() const;
   void prepare_fragment_exports();
+  size_t color_export_offset(const FragmentWave &batch, uint32_t target) const;
+  std::span<const ColorExport> fragment_exports(const FragmentWave &batch, uint32_t target) const;
   const ColorExport &fragment_export(const FragmentWave &batch, uint32_t lane,
                                      uint32_t target) const;
   FragmentWave &fragment_for_dispatch(uint32_t workgroup);
@@ -171,10 +195,14 @@ private:
                              const std::array<uint32_t, 3> &indices, uint32_t provoking_index,
                              std::span<uint32_t> words);
   bool classify_attribute_ram_reads() const;
+  struct RasterWindow;
   void rasterize(const GpuVmAccess &memory, const VertexGroup &group, CpuDispatchPool *pool,
-                 uint32_t threads, bool allow_ram_read_batching);
-  void write_outputs(const GpuVmAccess &memory, CpuDispatchPool *pool, uint32_t threads);
-  bool try_parallel_outputs(const GpuVmAccess &memory, CpuDispatchPool &pool, uint32_t threads);
+                 uint32_t threads, bool allow_ram_read_batching, RasterWindow &pending);
+  void write_outputs(const GpuVmAccess &memory, CpuDispatchPool *pool, uint32_t threads,
+                     bool allow_serial_ram);
+  bool try_ram_outputs(const GpuVmAccess &memory, CpuDispatchPool *pool, uint32_t threads,
+                       bool allow_serial_ram);
+  template <typename Memory> const char *write_serial_outputs(const Memory &memory);
   template <typename Memory>
   const char *write_output_fragment(const Memory &memory, const FragmentWave &batch, uint32_t lane);
   uint32_t primitive_count(const VertexGroup &group) const;

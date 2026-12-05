@@ -131,8 +131,12 @@ util::FailureOr<bool> CommandProcessor::advance_graphics_pm4(util::DiagnosticEmi
   if (graphics_state(state).draw) {
     if (flush_graphics_caches(emit_error).failed())
       return util::Result::failure();
+    const bool allow_ram_read_batching =
+        plugin_group_->empty() &&
+        std::ranges::none_of(cus_, [](const auto *cu) { return cu->debug_active(); });
     CpuDispatchPool *raster_pool = nullptr;
-    if (dispatch_threads_ > 1 && plugin_group_->empty()) {
+    if (dispatch_threads_ > 1 && plugin_group_->empty() &&
+        (allow_ram_read_batching || !memory.supports_granted_ram_leases())) {
       if (shared_dispatch_pool_) {
         raster_pool = shared_dispatch_pool_;
       } else {
@@ -141,9 +145,6 @@ util::FailureOr<bool> CommandProcessor::advance_graphics_pm4(util::DiagnosticEmi
         raster_pool = local_dispatch_pool_.get();
       }
     }
-    const bool allow_ram_read_batching =
-        plugin_group_->empty() &&
-        std::ranges::none_of(cus_, [](const auto *cu) { return cu->debug_active(); });
     auto dp = graphics_state(state).draw->advance(*access, raster_pool, dispatch_threads_,
                                                   allow_ram_read_batching, allow_ram_read_batching);
     if (!state.graphics->draw->error().empty())

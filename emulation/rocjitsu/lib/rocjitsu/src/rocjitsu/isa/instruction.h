@@ -338,6 +338,9 @@ public:
   /// @copydoc data()
   const DynamicInstState *data() const { return data_ && data_->active_ ? data_.get() : nullptr; }
 
+  /// @brief Whether this decode retains inactive storage for a later issue.
+  bool has_retired_data() const { return data_ && !data_->active_; }
+
   /// @brief Typed convenience accessor (unchecked static_cast).
   /// @tparam T Concrete DynamicInstState subclass.
   /// @returns Pointer to the dynamic state cast to @p T.

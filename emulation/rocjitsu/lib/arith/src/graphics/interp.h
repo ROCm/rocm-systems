@@ -27,6 +27,12 @@ template <bool P2>
 uint32_t interp32_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                             const uint32_t *a, const uint32_t *b, const uint32_t *c);
 
+// Try unmodified round-to-nearest interpolation when denormal flushing is immaterial.
+// The caller validates host controls. Failure leaves all destinations untouched.
+template <bool P2>
+bool try_interp32_flush_x86_64_v4(uint32_t exec_mask, uint32_t *d, const uint32_t *a,
+                                  const uint32_t *b, const uint32_t *c);
+
 // Native Loose mixed interpolation; no exact reconstruction or nonfinite repair.
 // Preserve the same quad routing, modifiers, inactive lanes and destination halves.
 template <bool P2, bool Rtz>

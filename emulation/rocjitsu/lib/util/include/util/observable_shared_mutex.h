@@ -31,12 +31,12 @@ namespace util {
 ///
 /// The count is maintained only on the exclusive path, which is the contended
 /// one worth observing; readers pay nothing for it.
-class ObservableSharedMutex {
+template <class Mutex> class BasicObservableSharedMutex {
 public:
   /// @brief Exclusive ownership, counted for as long as it waits.
   class ExclusiveGuard {
   public:
-    explicit ExclusiveGuard(ObservableSharedMutex &owner) {
+    explicit ExclusiveGuard(BasicObservableSharedMutex &owner) {
       owner.blocked_writers_.fetch_add(1, std::memory_order_release);
       lock_ = std::unique_lock(owner.mutex_);
       owner.blocked_writers_.fetch_sub(1, std::memory_order_release);
@@ -48,12 +48,15 @@ public:
     void unlock() { lock_.unlock(); }
 
   private:
-    std::unique_lock<DistributedSharedMutex> lock_;
+    std::unique_lock<Mutex> lock_;
   };
 
   /// @brief Take shared ownership. Readers are not counted.
-  [[nodiscard]] std::shared_lock<DistributedSharedMutex> lock_shared() {
-    return std::shared_lock(mutex_);
+  [[nodiscard]] std::shared_lock<Mutex> lock_shared() { return std::shared_lock(mutex_); }
+
+  /// @brief Try exclusive ownership without waiting.
+  [[nodiscard]] std::unique_lock<Mutex> try_lock_exclusive() {
+    return std::unique_lock(mutex_, std::try_to_lock);
   }
 
   /// @brief Take exclusive ownership, counted while it blocks.
@@ -65,8 +68,10 @@ public:
   }
 
 private:
-  DistributedSharedMutex mutex_;
+  Mutex mutex_;
   std::atomic<uint64_t> blocked_writers_{0};
 };
+
+using ObservableSharedMutex = BasicObservableSharedMutex<DistributedSharedMutex>;
 
 } // namespace util

@@ -10,6 +10,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/graphics/image_cube.h"
 #include "rocjitsu/vm/graphics/image_filter.h"
+#include "rocjitsu/vm/graphics/round_even.h"
 #include "util/data_types.h"
 
 #include <algorithm>
@@ -28,10 +29,7 @@ inline double image_sample_fixed8(double value) { return std::floor(value * 256.
 
 /// @brief Quantize sampler fractional inputs to nearest-even without host rounding-mode dependence.
 inline double image_sample_round_even8(double value) {
-  const double scaled = value * 256.0;
-  const double lower = std::floor(scaled);
-  const double rest = scaled - lower;
-  return (lower + (rest > 0.5 || (rest == 0.5 && std::fmod(lower, 2.0) != 0))) / 256.0;
+  return graphics_round_even(value * 256.0) / 256.0;
 }
 
 /// GFX11/12 apply the shader CL operand as a per-lane minimum in 8-bit fixed point.
@@ -45,6 +43,18 @@ inline std::optional<double> image_shader_min_lod(double lod, double minimum) {
 inline std::optional<uint32_t> image_sample_coordinate(double value, uint32_t size,
                                                        ImageClamp wrap) {
   if (wrap == ImageClamp::Repeat || wrap == ImageClamp::Mirror) {
+    if (value >= 0 && value < size) {
+      return static_cast<uint32_t>(value);
+    }
+    // For integral texel indices, the low bits give the positive remainder
+    // for a power-of-two size. The next bit selects a reflected period.
+    if (std::has_single_bit(size) && std::abs(value) < 0x1p63 && std::trunc(value) == value) {
+      uint32_t index = static_cast<uint32_t>(static_cast<int64_t>(value));
+      if (wrap == ImageClamp::Mirror && (index & size)) {
+        index = ~index;
+      }
+      return index & (size - 1);
+    }
     const double period = double(size) * (wrap == ImageClamp::Mirror ? 2 : 1);
     value = std::fmod(value, period);
     if (value < 0) {
@@ -548,11 +558,7 @@ inline util::Result prepare_image_sample(Wavefront &wf, VectorMemState &state,
     if (std::isnan(layer)) {
       layer = 0;
     }
-    const double lower_layer = std::floor(layer);
-    const double layer_fraction = layer - lower_layer;
-    const double rounded_layer =
-        lower_layer +
-        (layer_fraction > 0.5 || (layer_fraction == 0.5 && std::fmod(lower_layer, 2.0) != 0));
+    const double rounded_layer = graphics_round_even(layer);
     uint32_t array_layer =
         resource.base_array +
         static_cast<uint32_t>(

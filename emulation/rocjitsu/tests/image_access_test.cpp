@@ -116,6 +116,24 @@ TEST(ImageMetadataTest, RetryAReadOrPartialClearExpansionBeforePublishingTheDccK
   }
 }
 
+TEST(ImageFilterPolicyTest, PeriodicTexelsWrapAndReflectAtEitherEdge) {
+  using amdgpu::image_sample_coordinate;
+  using amdgpu::ImageClamp;
+  for (uint32_t size : {1u, 3u, 4u, 65536u, 1u << 31}) {
+    const double n = size;
+    EXPECT_EQ(image_sample_coordinate(n - 1, size, ImageClamp::Repeat), size - 1);
+    EXPECT_EQ(image_sample_coordinate(n, size, ImageClamp::Repeat), 0u);
+    EXPECT_EQ(image_sample_coordinate(-1, size, ImageClamp::Repeat), size - 1);
+    EXPECT_EQ(image_sample_coordinate(-3 * n - 1, size, ImageClamp::Mirror), size - 1);
+    EXPECT_EQ(image_sample_coordinate(-1, size, ImageClamp::Mirror), 0u);
+    EXPECT_EQ(image_sample_coordinate(3 * n, size, ImageClamp::Mirror), size - 1);
+    EXPECT_EQ(image_sample_coordinate(4 * n, size, ImageClamp::Mirror), 0u);
+  }
+  EXPECT_EQ(image_sample_coordinate(-0x1p64, 4, ImageClamp::Mirror), 0u);
+  EXPECT_EQ(image_sample_coordinate(0x1p63, 4, ImageClamp::Repeat), 0u);
+  EXPECT_EQ(image_sample_coordinate(-1.25, 4, ImageClamp::Repeat), 2u);
+}
+
 TEST(ImageFilterPolicyTest, BorderAndDepthComparisonsUseEncodedFunctionOrder) {
   const std::array<bool, 8> less{false, true, false, true, false, true, false, true};
   const std::array<bool, 8> equal{false, false, true, true, false, false, true, true};
@@ -5670,6 +5688,23 @@ private:
 INSTANTIATE_TEST_SUITE_P(Gfx11, Gfx11ImageFeedbackTest,
                          testing::Values(rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5));
 
+TEST_P(Gfx11ImageFeedbackTest, R128ResourceMaySpanSgprsAndVcc) {
+  const auto resource = rdna_image_descriptor(arch());
+  wf_->set_exec(1);
+  cu_->write_sgpr(sb_ + 104, resource[0]);
+  cu_->write_sgpr(sb_ + 105, resource[1]);
+  wf_->set_vcc_raw((uint64_t{resource[3]} << 32) | resource[2]);
+  write_coordinates(0, {1, 0, 0});
+  amdgpu::VectorMemState state(amdgpu::GLOBAL_MEM);
+  state.is_load = true;
+  ASSERT_TRUE(amdgpu::prepare_image_transfer(
+                  *wf_, state, 104, 8, amdgpu::contiguous_image_address_registers(0),
+                  {.dmask = 1, .dim = amdgpu::kImageDim2d, .r128 = true, .unorm = true})
+                  .succeeded());
+  EXPECT_EQ(state.lane_mask, 1u);
+  EXPECT_EQ(state.per_lane_addr[0], kBase + 4);
+}
+
 TEST_P(Gfx11ImageFeedbackTest, PackedLoadsSignExtendOnlyTheSignedOpcode) {
   constexpr uint32_t r8_unorm = 1;
   const auto resource =
@@ -8194,6 +8229,58 @@ TEST_P(ImageSamplerControlTest, SampleOperandMasksMatchPreparation) {
       EXPECT_EQ(reads->bytes[1], a16 ? 3u : 15u);
     }
   }
+}
+
+TEST_P(ImageSamplerControlTest, ImplicitFootprintsKeepPerLaneBiasAndObserveHelperReads) {
+  if (arch() != rocjitsu::IsaFamily::Rdna3 && arch() != rocjitsu::IsaFamily::Rdna3_5 &&
+      arch() != rocjitsu::IsaFamily::Rdna4) {
+    GTEST_SKIP();
+  }
+  bind_sample_image(Image{.width = 64, .height = 64, .pitch = 1, .mip_levels = 3, .last_level = 2});
+  bind_sampler({.mip = MipFilter::Point, .max_lod_fixed8 = 512});
+  // Only the bottom two lanes of each quad sample. The top edge spans
+  // one texel in the first quad and two in the next, and the last lane
+  // of each quad adds one level of shader bias.
+  wf_->set_exec(0xcc);
+  for (unsigned lane = 0; lane < 8; ++lane) {
+    const float step = lane < 4 ? 1.f / 64 : 2.f / 64;
+    write_coordinates(lane, {std::bit_cast<uint32_t>(lane % 4 == 3 ? 1.f : 0.f),
+                             std::bit_cast<uint32_t>(lane & 1 ? step : 0.f), 0});
+  }
+  const auto sample = [&] {
+    amdgpu::VectorMemState state(amdgpu::GLOBAL_MEM);
+    state.is_load = true;
+    const amdgpu::ImageFields fields{
+        .dmask = 1, .dim = amdgpu::kImageDim2d, .tfe = true, .lod_bias = true};
+    ASSERT_TRUE(amdgpu::prepare_image_transfer(*wf_, state, 0, 8,
+                                               amdgpu::contiguous_image_address_registers(0),
+                                               fields, 8, amdgpu::ImageSampleMode::Bias)
+                    .succeeded());
+    ASSERT_TRUE(state.image_status);
+    EXPECT_EQ(state.image_status->levels[2], 0);
+    EXPECT_EQ(state.image_status->levels[3], 1);
+    EXPECT_EQ(state.image_status->levels[6], 1);
+    EXPECT_EQ(state.image_status->levels[7], 2);
+  };
+  ASSERT_NO_FATAL_FAILURE(sample());
+
+  class Reads final : public ExecutionPlugin {
+  public:
+    Reads() : ExecutionPlugin("implicit_sample_reads") {}
+    unsigned reads = 0;
+    void onAmdgpuReadVgprLanes(const amdgpu::Wavefront *wave, uint32_t reg, uint64_t lanes,
+                               uint8_t) override {
+      if (reg == wave->vgpr_alloc().base + 1 && (lanes & 1))
+        ++reads;
+    }
+  };
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto observer = std::make_unique<Reads>();
+  auto *reads = observer.get();
+  ASSERT_TRUE(group->add(std::move(observer)));
+  cu_->set_plugin_group(group);
+  ASSERT_NO_FATAL_FAILURE(sample());
+  EXPECT_EQ(reads->reads, 2u);
 }
 
 TEST_P(ImageSamplerControlTest, GraphicsPrefixesSelectMipTexelsAndMatchSourceWaits) {

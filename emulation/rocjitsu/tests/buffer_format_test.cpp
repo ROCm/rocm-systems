@@ -342,6 +342,42 @@ TEST(BufferFormatTest, PacksConvertedComponentsWithExplicitMissingChannelPolicy)
   EXPECT_EQ(std::bit_cast<uint32_t>(bytes), (15u << 6) | ((16u << 6) << 11) | ((14u << 5) << 22));
 }
 
+TEST(BufferFormatTest, GraphicsColorUnormSaturationAndChannelOrder) {
+  std::array<uint8_t, 4> bytes{};
+  const std::array<uint32_t, 4> exceptional{0x7f800001, 0xff800000, 0x7f800000, 0x00000001};
+  ASSERT_TRUE(amdgpu::pack_color_format(42, bgra, exceptional, bytes).succeeded());
+  EXPECT_EQ(bytes, (std::array<uint8_t, 4>{255, 0, 0, 0}));
+  EXPECT_EQ(amdgpu::unpack_buffer_format(42, bgra, bytes).value(),
+            (std::array<uint32_t, 4>{0, 0, bits(1), 0}));
+
+  // For these widths the only exact midpoint in binary32 is 0.5.
+  const std::array<uint32_t, 4> midpoints{bits(0.5f) - 1, bits(0.5f), bits(0.5f) + 1, bits(0.5f)};
+  ASSERT_TRUE(amdgpu::pack_color_format(42, identity, midpoints, bytes).succeeded());
+  EXPECT_EQ(bytes, (std::array<uint8_t, 4>{127, 128, 128, 128}));
+  ASSERT_TRUE(amdgpu::pack_color_format(36, identity, midpoints, bytes).succeeded());
+  EXPECT_EQ(bytes, (std::array<uint8_t, 4>{0xff, 0x01, 0x08, 0xa0}));
+  std::array<uint8_t, 8> wide{};
+  ASSERT_TRUE(amdgpu::pack_color_format(51, identity, midpoints, wide).succeeded());
+  EXPECT_EQ(wide, (std::array<uint8_t, 8>{0xff, 0x7f, 0, 0x80, 0, 0x80, 0, 0x80}));
+
+  // Partial fixed-function exports replicate the first input in missing channels.
+  ASSERT_TRUE(
+      amdgpu::pack_color_format(42, bgra, std::span(midpoints).first(2), bytes).succeeded());
+  EXPECT_EQ(bytes, (std::array<uint8_t, 4>{127, 128, 127, 127}));
+}
+
+TEST(BufferFormatTest, GraphicsColorUnormZeroStaysPositiveUnderDownwardRounding) {
+  std::fenv_t environment;
+  ASSERT_EQ(std::fegetenv(&environment), 0);
+  ASSERT_EQ(std::fesetround(FE_DOWNWARD), 0);
+  const std::array<uint8_t, 4> bytes{};
+  const auto rgba8 = amdgpu::unpack_buffer_format(42, identity, bytes);
+  const auto rgb10a2 = amdgpu::unpack_buffer_format(36, identity, bytes);
+  ASSERT_EQ(std::fesetenv(&environment), 0);
+  EXPECT_EQ(rgba8.value(), (std::array<uint32_t, 4>{}));
+  EXPECT_EQ(rgb10a2.value(), (std::array<uint32_t, 4>{}));
+}
+
 TEST(BufferFormatTest, SelectorsAndOobConstantsRespectNumericType) {
   constexpr uint32_t selectors = 6 | (5 << 3) | (4 << 6) | (1 << 9);
   const std::array<uint8_t, 4> bytes{11, 22, 33, 44};
@@ -455,6 +491,52 @@ TEST(BufferFormatTest, Cdna4FormattedLoadCanWriteLdsWithoutClobberingVgprs) {
   static_cast<const amdgpu::Lds &>(wf->lds()).read(64u, reinterpret_cast<uint8_t *>(&result), 4);
   EXPECT_EQ(result, 0x1234);
   EXPECT_EQ(cu->read_vgpr(vb + 8, 0), 0xdeadbeef);
+  wf->halt();
+}
+
+TEST(BufferFormatTest, ImageAndBufferLoadsPreserveSharedWave64Destinations) {
+  amdgpu::GpuMemory memory("format_memory");
+  amdgpu::L2Cache l2("format_l2");
+  l2.set_backing_memory(&memory);
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = IsaFamily::Rdna2;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = cfg.vgprs_per_wf = 32;
+  std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(test::initialize_compute_unit(cu, "format_cu", cfg, &memory, &l2));
+  auto *wf = cu->dispatch_wf(0, 0, 32, 32, 64);
+  ASSERT_NE(wf, nullptr);
+  wf->set_shared_vgpr_count(8);
+  amdgpu::VectorMemState d(amdgpu::GLOBAL_MEM);
+  d.wf_size = 64;
+  d.exec_mask = d.lane_mask = (uint64_t{1} << 37) | (uint64_t{1} << 63);
+  d.decoded_buffer_format = {{8, 8}, amdgpu::BufferNumberFormat::Uint};
+  d.buffer_selectors = identity;
+  d.buffer_components = d.elem_size = 2;
+  d.response_data.resize(d.wf_size * d.elem_size);
+  for (bool image : {false, true}) {
+    d.image_sampling = image;
+    // The first tuple is private. The second straddles the private/shared boundary.
+    for (uint32_t start : {8u, 23u}) {
+      d.dst_reg_base = wf->vgpr_alloc().base + start;
+      for (uint32_t lane : {37u, 63u}) {
+        d.response_data[2 * lane] = lane;
+        d.response_data[2 * lane + 1] = 1 + lane;
+        cu->write_vgpr(d.dst_reg_base, lane, 0);
+        cu->write_vgpr(d.dst_reg_base + 1, lane, 0);
+        cu->write_vgpr(d.dst_reg_base, lane - 32, 0);
+        cu->write_vgpr(d.dst_reg_base + 1, lane - 32, 0);
+      }
+      amdgpu::complete_buffer_format_load(*wf, *cu, d);
+      for (uint32_t lane : {37u, 63u}) {
+        EXPECT_EQ(cu->read_vgpr_storage(d.dst_reg_base, lane), lane);
+        EXPECT_EQ(cu->read_vgpr_storage(d.dst_reg_base + 1, lane), 1 + lane);
+        EXPECT_EQ(cu->read_vgpr_storage(d.dst_reg_base, lane - 32), 0u);
+        EXPECT_EQ(cu->read_vgpr_storage(d.dst_reg_base + 1, lane - 32),
+                  start == 23 ? 1 + lane : 0u);
+      }
+    }
+  }
   wf->halt();
 }
 

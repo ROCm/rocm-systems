@@ -414,6 +414,40 @@ TEST(FpMulF32, DirectedRounding) {
   check_mul_rounding<64>(rj_arith_v_mul_f32_w64_gfx12);
 }
 
+// Nearest-even around the exponent limits of the normal-product fast path.
+// The upper half forces fallback without affecting either half's aliased inputs.
+TEST(FpMulF32, NormalProductBounds) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    Registers<2, 64> r;
+    for (int lane = 0; lane < 64; ++lane) {
+      r.v[0][lane] = 0x20000000u; // 2^-63
+      r.v[1][lane] = 0x20000000u;
+    }
+    r.v[0][1] = 0x80000000u;
+    r.v[0][16] = r.v[1][16] = 0x5effffffu; // Predecessor of 2^63.
+    r.v[0][31] = r.v[1][31] = 0x3f800001u;
+    r.v[0][48] = 0x1fffffffu; // Product just below the minimum normal.
+    r.v[0][63] = 0x5f000000u;
+    const auto before = r;
+    uint32_t status = 42;
+    ASSERT_EQ(rj_arith_v_mul_f32_w64_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                                               RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                           0x8001000180010003ULL, 0, r.v, r.v, r.v + 1, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(status, 42u);
+    EXPECT_EQ(r.v[0][0], 0x00800000u);
+    EXPECT_EQ(r.v[0][1], 0x80000000u);
+    EXPECT_EQ(r.v[0][15], before.v[0][15]);
+    EXPECT_EQ(r.v[0][16], 0x7e7ffffeu);
+    EXPECT_EQ(r.v[0][31], 0x3f800002u);
+    EXPECT_EQ(r.v[0][32], 0x00800000u);
+    EXPECT_EQ(r.v[0][48], 0u);
+    EXPECT_EQ(r.v[0][63], 0x3f800000u);
+    r.expect_preserved(before, 0, 1);
+  }
+}
+
 // Hardware rounds to FP16 before OMOD, so 65504 * 2 halves to infinity (or, rounding toward
 // zero or down, to 65504 / 2); Loose can keep the finite wide product. Expected results are
 // gfx1201 captures (rj-valu-audit-local hw-r9700-wide v_mul_f16__div2, 2026-11-18).

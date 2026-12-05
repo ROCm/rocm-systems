@@ -53,6 +53,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   }
 #endif
   if (flags & rocjitsu::arith::interp_round_denorm_flags) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+    if (!mode && !(flags & (RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK)) &&
+        rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4) &&
+        rocjitsu::arith::try_interp32_flush_x86_64_v4<P2>(exec_mask, d[0], a[0], b[0], c[0])) {
+      return RJ_ARITH_SUCCESS;
+    }
+#endif
     return guest(exec_mask);
   }
   [[maybe_unused]] const auto level =

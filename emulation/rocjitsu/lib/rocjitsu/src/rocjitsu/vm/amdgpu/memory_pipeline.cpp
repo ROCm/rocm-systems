@@ -1381,6 +1381,67 @@ BufferElementChunk buffer_element_chunk(const VectorMemState &d, unsigned lane, 
           std::min(remaining, unit - logical % unit)};
 }
 
+struct LaneAddressBounds {
+  uint64_t begin = UINT64_MAX, last = 0;
+
+  void include(const std::array<uint64_t, 64> &addresses, uint64_t mask) {
+    if (mask == UINT64_MAX || mask == UINT32_MAX) {
+      const unsigned lanes = mask == UINT64_MAX ? 64 : 32;
+      for (unsigned lane = 0; lane < lanes; ++lane) {
+        begin = std::min(begin, addresses[lane]);
+        last = std::max(last, addresses[lane]);
+      }
+    } else {
+      for (; mask; mask &= mask - 1) {
+        const uint64_t address = addresses[std::countr_zero(mask)];
+        begin = std::min(begin, address);
+        last = std::max(last, address);
+      }
+    }
+  }
+};
+
+// Dense taps often occupy one 4 GiB region. Reduce both halves independently
+// using SIMD-friendly 32-bit minima and maxima. They reconstruct exact bounds
+// when the upper halves all agree. Mixed regions use the full-width reduction.
+RJ_NOINLINE LaneAddressBounds sample_address_bounds(const GraphicsSampleAccess &sample,
+                                                    uint64_t lanes) {
+  using Addresses = std::array<uint64_t, 16>;
+  using Words = std::array<uint32_t, 32>;
+  Words lower, upper{};
+  lower.fill(UINT32_MAX);
+  LaneAddressBounds bounds;
+  bool dense = false;
+  const auto taps = std::span{sample.taps}.first(sample.tap_count);
+  for (const auto &tap : taps) {
+    const uint64_t mask = tap.lane_mask & lanes;
+    if (mask != UINT64_MAX && mask != UINT32_MAX) {
+      bounds.include(tap.addresses, mask);
+      continue;
+    }
+    dense = true;
+    const unsigned width = mask == UINT64_MAX ? 64 : 32;
+    for (unsigned lane = 0; lane < width; lane += 16) {
+      Words words;
+      std::memcpy(words.data(), tap.addresses.data() + lane, sizeof(words));
+      for (size_t i = 0; i < words.size(); ++i) {
+        lower[i] = std::min(lower[i], words[i]);
+        upper[i] = std::max(upper[i], words[i]);
+      }
+    }
+  }
+  if (dense) {
+    bounds.begin = std::min(bounds.begin, std::ranges::min(std::bit_cast<Addresses>(lower)));
+    bounds.last = std::max(bounds.last, std::ranges::max(std::bit_cast<Addresses>(upper)));
+    if ((bounds.begin >> 32) != (bounds.last >> 32)) {
+      bounds = {};
+      for (const auto &tap : taps)
+        bounds.include(tap.addresses, tap.lane_mask & lanes);
+    }
+  }
+  return bounds;
+}
+
 void append_translated_requests(VectorMemState &d, uint64_t lane_mask, bool swizzled,
                                 MemoryTransactionPolicy transactions, bool split_pages = false) {
   const uint32_t stride = d.num_elems * d.elem_size;
@@ -2068,6 +2129,35 @@ bool Lds::try_dense_transfer(std::span<const uint64_t> addresses, uint32_t bytes
 
 namespace {
 
+// Reuse parameter coefficients only within one synchronous, ordinary LDS
+// load. Every requested quad must read three DWORDs. Leave unrequested
+// response bytes and issue-time addresses unchanged for writeback and observation.
+bool try_read_lds_parameters(VectorMemState &d, const Wavefront &wf, const Lds &lds,
+                             uint64_t requests) {
+  uint64_t quads = requests & 0x1111111111111111ULL;
+  if (d.num_elems != 1 || d.elem_size != sizeof(uint32_t) || d.ds2_active || d.transpose ||
+      d.flat_local_lane_mask || d.flat_local_oob_lane_mask || d.ds_oob_lane_mask ||
+      requests != quads * 0b0111 || uint32_t(std::bit_width(requests)) > d.wf_size) {
+    return false;
+  }
+  const auto window = ds_address_window(d, wf, lds.size_bytes());
+  const uint64_t *previous = nullptr;
+  uint32_t values[3]{};
+  for (; quads; quads &= quads - 1) {
+    const auto lane = std::countr_zero(quads);
+    const auto *addresses = d.per_lane_addr.data() + lane;
+    if (!previous || !std::equal(addresses, addresses + 3, previous)) {
+      for (uint32_t c = 0; c < 3; ++c) {
+        const auto address = addresses[c];
+        values[c] = window.contains(address, 4) ? lds.read32(static_cast<uint32_t>(address)) : 0;
+      }
+      previous = addresses;
+    }
+    std::memcpy(d.response_data.data() + 4 * lane, values, sizeof(values));
+  }
+  return true;
+}
+
 // Dispatch ordinary LDS loads, stores and atomics for uniform and mixed routes.
 // Callers prepare buffers and complete retryable global work before entering.
 // Check workgroup and backing bounds before narrowing to a physical LDS address.
@@ -2469,20 +2559,15 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
         !d.translated.requests.empty()) {
       return std::nullopt;
     }
-    uint64_t begin = UINT64_MAX, last = 0;
-    if (request_lanes == UINT64_MAX || request_lanes == UINT32_MAX) {
-      const unsigned lanes = request_lanes == UINT64_MAX ? 64 : 32;
-      for (unsigned lane = 0; lane < lanes; ++lane) {
-        begin = std::min(begin, d.per_lane_addr[lane]);
-        last = std::max(last, d.per_lane_addr[lane]);
-      }
-    } else {
-      for (uint64_t mask = request_lanes; mask; mask &= mask - 1) {
-        const uint64_t address = d.per_lane_addr[std::countr_zero(mask)];
-        begin = std::min(begin, address);
-        last = std::max(last, address);
-      }
-    }
+    // A local permit must cover all contributing taps before the first load.
+    LaneAddressBounds bounds;
+    if (d.graphics_sample)
+      bounds = sample_address_bounds(*d.graphics_sample, request_lanes);
+    // An empty footprint can still have active shader lanes. Keep their
+    // original range probe and the empty exact ingress if it declines.
+    if (bounds.begin > bounds.last)
+      bounds.include(d.per_lane_addr, request_lanes);
+    const auto [begin, last] = bounds;
     const uint64_t bytes = uint64_t{d.elem_size} * d.num_elems;
     // Bound speculation across inactive gaps in a strided wave. The exact-lane
     // path below handles wider requests without probing unrequested pages.
@@ -2887,7 +2972,11 @@ VmAccessOutcome LocalMemPipeline::initiate_access(Instruction &inst, Wavefront &
   if (d.gds_m0) {
     wf.raw_cu().gws_device().access_gds(wf.cu().arch(), wf.process_id(), access);
   } else {
-    access(wf.lds());
+    const bool parameter_load =
+        plain_load && (inst.amdgpu_operation() == Operation::LDS_PARAM_LOAD ||
+                       inst.amdgpu_operation() == Operation::DS_PARAM_LOAD);
+    if (!parameter_load || !try_read_lds_parameters(d, wf, wf.lds(), request_lanes))
+      access(wf.lds());
   }
   if (d.atomic_op != AtomicOp::NONE) {
     return VmAccessOutcome::Complete;

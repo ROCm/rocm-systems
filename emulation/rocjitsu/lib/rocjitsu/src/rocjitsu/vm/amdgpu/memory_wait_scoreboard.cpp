@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx1150_compare_input.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/lds_direct.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
@@ -391,9 +392,24 @@ void MemoryWaitScoreboard::check_image_store_payload(const Instruction &inst, co
 }
 
 namespace {
-// Apart from EXEC on vector operations, these RDNA4 instructions name every
+// Only these interpolation forms use EXEC and exclusively the listed VGPRs.
+bool has_direct_vinterp_inputs(Operation op) {
+  switch (op) {
+  case Operation::V_INTERP_P10_F32:
+  case Operation::V_INTERP_P2_F32:
+  case Operation::V_INTERP_P10_F16_F32:
+  case Operation::V_INTERP_P2_F16_F32:
+  case Operation::V_INTERP_P10_RTZ_F16_F32:
+  case Operation::V_INTERP_P2_RTZ_F16_F32:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Apart from EXEC on vector operations, these GFX11/12 instructions name every
 // scalar register in their operands. There is no GFX9 s0 fallback.
-bool rdna4_direct_scalar_accesses(const Instruction &inst) {
+bool gfx11_plus_direct_scalar_accesses(const Instruction &inst) {
   if (inst.flags() & SMEM) {
     return inst.flags() & SIMPLE_MEMORY_RESULT;
   }
@@ -402,6 +418,12 @@ bool rdna4_direct_scalar_accesses(const Instruction &inst) {
   case Operation::S_MOV_B64:
   case Operation::S_CSELECT_B32:
   case Operation::S_CSELECT_B64:
+  case Operation::S_AND_B32:
+  case Operation::S_AND_B64:
+  case Operation::S_WQM_B64:
+  case Operation::S_LSHR_B32:
+  case Operation::S_MUL_I32:
+  case Operation::S_MUL_F32:
   case Operation::S_ADD_CO_I32:
   case Operation::S_ADD_CO_U32:
   case Operation::S_ADD_CO_CI_U32:
@@ -415,6 +437,29 @@ bool rdna4_direct_scalar_accesses(const Instruction &inst) {
   case Operation::S_CMP_GE_U32:
   case Operation::S_CMP_LT_U32:
   case Operation::S_CMP_LE_U32:
+  case Operation::V_CVT_I32_F32:
+  case Operation::V_CVT_U32_F32:
+  case Operation::V_CVT_F32_I32:
+  case Operation::V_CVT_F32_U32:
+  case Operation::V_FLOOR_F32:
+  case Operation::V_CEIL_F32:
+  case Operation::V_SIN_F32:
+  case Operation::V_COS_F32:
+  case Operation::V_BFE_I32:
+  case Operation::V_BFE_U32:
+  case Operation::V_ADD_F32:
+  case Operation::V_SUB_F32:
+  case Operation::V_SUBREV_F32:
+  case Operation::V_MUL_F32:
+  case Operation::V_MUL_DX9_ZERO_F32:
+  case Operation::V_ADD3_U32:
+  case Operation::V_AND_OR_B32:
+  case Operation::V_FMA_F32:
+  case Operation::V_FMAC_F32:
+  case Operation::V_MIN_F32:
+  case Operation::V_MAX_F32:
+  case Operation::V_MIN_NUM_F32:
+  case Operation::V_MAX_NUM_F32:
   case Operation::V_MOV_B32:
   case Operation::V_ADD_NC_U32:
   case Operation::V_SUB_NC_U32:
@@ -434,10 +479,10 @@ bool rdna4_direct_scalar_accesses(const Instruction &inst) {
   }
 }
 
-bool rdna4_scalar_registers_clear(const Instruction &inst, const MemoryWaitShadow &shadow) {
+bool gfx11_plus_scalar_registers_clear(const Instruction &inst, const MemoryWaitShadow &shadow) {
   // SCC is the only fieldless register in the qualified instructions.
   if (shadow.pending({RegClass::SCC, 0, 1}, true) ||
-      ((inst.flags() & VALU) && shadow.pending({RegClass::EXEC, 0, 2}, true))) {
+      ((inst.flags() & VALU) && shadow.pending({RegClass::EXEC, 0, 2}))) {
     return false;
   }
   const auto clear = [&](const Operand &op) {
@@ -447,7 +492,14 @@ bool rdna4_scalar_registers_clear(const Instruction &inst, const MemoryWaitShado
     const auto first = static_cast<unsigned>(op.encoding_value());
     const unsigned width = std::max(1, (op.size_bits() + 31) / 32);
     if (first > kScalarSgprSelectorLast || first + width > kScalarSgprSelectorLast + 1) {
-      // Special selectors and ranges crossing a register file need precise resolution.
+      if (first == kModernM0Selector && width == 1) {
+        return !shadow.pending({RegClass::M0, 0, 1}, true);
+      }
+      if (first >= kExecSelectorFirst && first <= kExecSelectorLast &&
+          width <= kExecSelectorLast + 1 - first) {
+        return !shadow.pending({RegClass::EXEC, 0, 2}, true);
+      }
+      // Other special selectors and cross-file ranges need precise resolution.
       return op.const_value().has_value();
     }
     // An immediate in the SGPR selector range may cause an extra overlap check.
@@ -473,6 +525,19 @@ void MemoryWaitScoreboard::check_instruction(const Instruction &inst, Wavefront 
     return;
   }
 
+  const auto arch = wf.cu().arch();
+  // GFX11/12 VINTERP broadcasts and half-word preservation never leave
+  // the listed VGPRs. Direct LDS loads have one explicit VGPR destination.
+  // Their scalar inputs are EXEC and, for direct LDS, M0.
+  const bool direct_lds = inst.amdgpu_memory_addressing() == MemoryAddressing::DirectLds;
+  const bool gfx11_or_gfx12 =
+      arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5 || arch == IsaFamily::Rdna4;
+  const bool graphics_inputs =
+      gfx11_or_gfx12 &&
+      ((inst.is_interpolation() && has_direct_vinterp_inputs(inst.amdgpu_operation())) ||
+       (direct_lds && has_single_vgpr_lds_direct_result(inst.amdgpu_operation()))) &&
+      !wf.vgpr_msb_mode();
+
   bool check_scalar = pending_scalar_;
   if (check_scalar) {
     // SOPP waits and scheduling hints have only an immediate operand.
@@ -485,17 +550,28 @@ void MemoryWaitScoreboard::check_instruction(const Instruction &inst, Wavefront 
         return;
       }
     }
-    if (wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 && rdna4_direct_scalar_accesses(inst)) {
-      check_scalar = !rdna4_scalar_registers_clear(inst, pending_);
+    // On GFX11/12 END has no register operands. SENDMSG has only
+    // an immediate and M0. Result-bearing message opcodes stay separate.
+    if (gfx11_or_gfx12 && (inst.amdgpu_operation() == Operation::S_ENDPGM ||
+                           (inst.amdgpu_operation() == Operation::S_SENDMSG &&
+                            !pending_.pending({RegClass::M0, 0, 1})))) {
+      return;
+    }
+    if (graphics_inputs) {
+      check_scalar = pending_.pending({RegClass::EXEC, 0, 2}) ||
+                     (direct_lds && pending_.pending({RegClass::M0, 0, 1}));
+    } else if (gfx11_or_gfx12 && gfx11_plus_direct_scalar_accesses(inst)) {
+      check_scalar = !gfx11_plus_scalar_registers_clear(inst, pending_);
     }
   }
   if (!check_scalar && (inst.flags() & (SALU | SMEM))) {
     return;
   }
-  const bool cdna2_valu = wf.cu().arch() == rocjitsu::IsaFamily::Cdna2 && (inst.flags() & VALU);
+  const bool cdna2_valu = arch == IsaFamily::Cdna2 && (inst.flags() & VALU);
   // A clear register byte proves independence for every lane and byte mask.
   // Only a possible overlap needs the precise instruction-specific footprints.
-  if (!check_scalar && (inst.flags() & DIRECT_REGISTER_ACCESSES) && !wf.gpr_idx_en()) {
+  if (!check_scalar && ((inst.flags() & DIRECT_REGISTER_ACCESSES) || graphics_inputs) &&
+      !wf.gpr_idx_en()) {
     const bool remap = cdna2_valu || wf.vgpr_msb_mode() != 0;
     const auto limit = std::min<unsigned>(wf.vgpr_alloc().count, REGISTER_SET_MAX_VGPRS);
     auto pending = [&](const Operand &op) __attribute__((always_inline)) {
@@ -819,6 +895,16 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
   }
   // Dropped and unbound texture operations do not acquire coordinate or payload VGPRs.
   bool read_image_inputs = modifiers.image_reads_address;
+  if (read_image_inputs && (gfx11 || wf.cu().arch() == IsaFamily::Rdna4) &&
+      (modifiers.image_sample_sources || modifiers.image_transfer_dim) &&
+      !modifiers.image_atomic_data) {
+    // Descriptor and sampler controls select a subset of the decoded coordinates.
+    // If every possible source is ready, including the v0 fallback, no lane or
+    // byte selection can reveal a hazard. Resource and result checks still run.
+    read_image_inputs = std::ranges::any_of(modifiers.image_coordinates, [&](uint32_t selector) {
+      return pending_.pending({RegClass::VGPR, gfx115_source_vgpr(selector, wf.num_vgprs()), 1});
+    });
+  }
   if (const auto *resource = modifiers.image_resource; resource && read_image_inputs) {
     const auto shape = registers.scalar_control_value(resource->encoding_value() + 3);
     const auto format = registers.scalar_control_value(resource->encoding_value() + 1);

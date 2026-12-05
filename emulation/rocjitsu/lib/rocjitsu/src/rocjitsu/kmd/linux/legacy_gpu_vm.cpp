@@ -41,6 +41,123 @@ public:
 
 } // namespace
 
+// Retain the original request owner through allocation and release. The
+// enclosing VM snapshot owns the binding throughout the transfer batch.
+class LegacyAddressSpace::PrivateTransfer final : public VmPrivateTransfer {
+public:
+  PrivateTransfer(const LegacyAddressSpace &space, uint32_t vmid,
+                  util::DistributedSharedMutex &expected, VmRawBackingWriteGate *pinned_gate)
+      : space_(space), vmid_(vmid), expected_(expected), pinned_gate_(pinned_gate) {}
+
+  bool try_acquire() override {
+    if constexpr (kCheckAsanBacking)
+      return false;
+    request_ = space_.borrow_page_table_request(vmid_, expected_);
+    if (!request_.owns_lock())
+      return false;
+    table_ = std::shared_lock(*request_.page_table_mutex_);
+    auto &mapping = rocjitsu::host_mapping_lock();
+    // The cache boundary already serializes metadata batches on this device.
+    // If no other mapping users are active, exclude mapped copies and atomics
+    // once for the session. On contention use ordinary transaction locks.
+    if (pinned_gate_)
+      exclusive_ = mapping.try_lock_data_exclusive();
+    if (!exclusive_)
+      mapping_ = mapping.lock_shared();
+    else if (space_.allows_direct_page_reads())
+      direct_page_mask_ = PAGE_MASK;
+    // A cold backing identity index can allocate. Refresh it through the
+    // ordinary transfer path without this batch's page-table lock.
+    return !mapping.mapping_changes_observed() ||
+           backing_index_generation_.load(std::memory_order_acquire) == mapping.generation();
+  }
+
+  bool read_backing(uint64_t address, std::span<std::byte> bytes) override {
+    auto *host = resolve(address, bytes.size());
+    if (!host)
+      return false;
+    space_.copy_sealed_row(address, host, bytes.data(), bytes.size(), exclusive_.owns_lock());
+    return true;
+  }
+
+  bool try_write(uint64_t address, std::span<const std::byte> bytes,
+                 const VmLocalGrantView &grant) override {
+    const uint64_t page_begin = address & ~uint64_t{PAGE_MASK};
+    if (!pinned_gate_ || bytes.size() > PAGE_SIZE - (address & PAGE_MASK))
+      return false;
+    if (!write_permit_ || page_begin != writable_page_) {
+      if (!grant.covers(page_begin, PAGE_SIZE))
+        return false;
+      // A gate closer can allocate while holding its locks. Release all
+      // mappings and cached translations first. The PT permit, cache boundary
+      // and VM state lease stay live. Revalidate the grant under the new
+      // request lease and resolve the actual destination again.
+      release();
+      write_permit_ = pinned_gate_->try_acquire_no_alloc(page_begin, PAGE_SIZE);
+      if (!write_permit_ || !try_acquire() || !grant.covers(page_begin, PAGE_SIZE))
+        return false;
+      writable_page_ = page_begin;
+    }
+    auto *host = resolve(address, bytes.size());
+    if (!host)
+      return false;
+    space_.copy_sealed_row<true>(address, host, const_cast<std::byte *>(bytes.data()), bytes.size(),
+                                 exclusive_.owns_lock());
+    return true;
+  }
+
+  void release() override {
+    direct_page_mask_ = 0;
+    pages_ = {};
+    if (exclusive_)
+      exclusive_.unlock();
+    if (mapping_.owns_lock())
+      mapping_.unlock();
+    if (table_.owns_lock())
+      table_.unlock();
+    request_.unlock();
+    write_permit_.reset();
+  }
+
+private:
+  uint8_t *resolve(uint64_t address, size_t size) {
+    const size_t offset = address & PAGE_MASK;
+    if (size > PAGE_SIZE - offset)
+      return nullptr;
+    const uint64_t number = address >> PAGE_SHIFT;
+    for (const auto &entry : pages_)
+      if (address - offset == entry.begin)
+        return entry.host + offset;
+    const auto page = request_.page_table_->find(number);
+    if (page == request_.page_table_->end() || page->second.host_extents.size() != 1)
+      return nullptr;
+    const auto &backing = page->second.host_extents.front();
+    if (backing.owner != LegacyHostExtentOwner::DriverSealedRam ||
+        backing.host_backed_bytes > UINTPTR_MAX - reinterpret_cast<uintptr_t>(backing.host_ptr))
+      return nullptr;
+    const auto *extent = contiguous_extent(page->second, address, size);
+    if (!extent)
+      return nullptr;
+    if (extent->gpu_page_offset == 0 && extent->host_backed_bytes == PAGE_SIZE &&
+        !(reinterpret_cast<uintptr_t>(extent->host_ptr) & PAGE_MASK)) {
+      pages_[1] = pages_[0];
+      pages_[0] = {address - offset, extent->host_ptr};
+    }
+    return extent->host_ptr + (offset - extent->gpu_page_offset);
+  }
+
+  const LegacyAddressSpace &space_;
+  uint32_t vmid_;
+  util::DistributedSharedMutex &expected_;
+  VmRawBackingWriteGate *pinned_gate_;
+  uint64_t writable_page_ = 0;
+  std::optional<VmRawBackingWriteGate::Permit> write_permit_;
+  PageTableRequestGuard request_;
+  std::shared_lock<util::DistributedSharedMutex> table_;
+  rocjitsu::HostMappingLock::SharedGuard mapping_;
+  rocjitsu::HostMappingLock::DataGuard exclusive_;
+};
+
 // The legacy KMD target provides the host futex calls used by these backing locks.
 // Keep this path with its caller so standalone VM consumers can link independently.
 size_t
@@ -170,8 +287,10 @@ public:
   Binding(std::shared_ptr<GpuMemory> memory, uint32_t vmid,
           const LegacyAddressSpaceRegistration &registration,
           std::shared_ptr<void> frontend_lifetime)
-      : AddressSpaceTranslator(registration.request_mutex != nullptr && !registration.data_route &&
-                               !registration.access_admission && !registration.raw_write_gate),
+      : AddressSpaceTranslator((registration.request_mutex != nullptr && !registration.data_route &&
+                                !registration.access_admission && !registration.raw_write_gate) ||
+                                   LegacyAddressSpace::can_lease_granted_ram(registration),
+                               LegacyAddressSpace::can_lease_granted_ram(registration)),
         memory_(std::move(memory)), address_space_(std::make_shared<LegacyAddressSpace>(*memory_)),
         vmid_(vmid), original_request_mutex_(registration.request_mutex),
         mutation_epoch_(registration.mutation_epoch), prt_residency_(registration.prt_residency),
@@ -200,16 +319,39 @@ public:
     return util::Result::success();
   }
 
+  [[nodiscard]] std::unique_ptr<VmPrivateTransfer>
+  prepare_private_transfer(PhysicalMemoryAccess &physical) const override {
+    if (&physical != static_cast<const PhysicalMemoryAccess *>(this) || !original_request_mutex_ ||
+        ((data_route_ || access_admission_) && !local_grants_.publication()))
+      return nullptr;
+    return std::make_unique<LegacyAddressSpace::PrivateTransfer>(
+        *address_space_, vmid_, *original_request_mutex_,
+        supports_granted_ram_leases() ? raw_write_gate_.get() : nullptr);
+  }
+
   [[nodiscard]] bool try_read_ram_words(PhysicalMemoryAccess &physical, VmRamRange envelope,
                                         std::span<const VmRamWordRead> words) const override {
     if (&physical != static_cast<const PhysicalMemoryAccess *>(this) || !original_request_mutex_)
       return false;
     LegacyAddressSpace::PageTableRequestGuard request;
-    std::shared_lock<util::DistributedSharedMutex> mapping;
+    rocjitsu::HostMappingLock::SharedGuard mapping;
+    rocjitsu::HostMappingLock::DataGuard exclusive;
     std::span<std::byte> bytes;
-    if (!address_space_->try_acquire_sealed_ram(std::span{&envelope, 1}, vmid_, request, mapping,
-                                                std::span{&bytes, 1}, original_request_mutex_))
+    const auto acquire = [&](auto &guard) {
+      return address_space_->try_acquire_sealed_ram(std::span{&envelope, 1}, vmid_, request, guard,
+                                                    std::span{&bytes, 1}, original_request_mutex_);
+    };
+    if (supports_granted_ram_leases()) {
+      // A read needs no raw write permit. Exclude backing transactions and
+      // validate the cached policy under request ownership, without callbacks.
+      const auto covered = [&] {
+        return local_grants_.cached_covers(envelope.address, envelope.size);
+      };
+      if (!covered() || !acquire(exclusive) || !covered())
+        return false;
+    } else if (!acquire(mapping)) {
       return false;
+    }
     for (const auto &[address, destination] : words)
       std::memcpy(destination, bytes.data() + (address - envelope.address), sizeof(*destination));
     return true;
@@ -219,26 +361,54 @@ public:
   prepare_ram_lease(PhysicalMemoryAccess &physical,
                     std::span<const VmRamRange> ranges) const override {
     if (&physical != static_cast<const PhysicalMemoryAccess *>(this) || ranges.empty() ||
-        ranges.size() > VmRamLease::kMaxRanges || !supports_ram_word_reads())
+        ranges.size() > VmRamLease::kMaxRanges ||
+        (!supports_ram_word_reads() && !supports_granted_ram_leases()))
       return nullptr;
+    const std::atomic<uint64_t> *publication = nullptr;
+    uint64_t epoch = 0;
+    if (supports_granted_ram_leases()) {
+      publication = local_grants_.publication();
+      epoch = publication->load(std::memory_order_acquire);
+      // A uniform grant certifies every access kind and excludes deferred and
+      // denied subranges. Do all lookups before taking any operation locks.
+      for (const auto &[address, size] : ranges)
+        if (!local_grants_.generation(address, size))
+          return nullptr;
+    }
     class Request final : public VmRamLeaseRequest {
     public:
-      Request(std::shared_ptr<LegacyAddressSpace> space, uint32_t vmid,
-              std::span<const VmRamRange> ranges,
-              std::shared_ptr<util::DistributedSharedMutex> request_mutex)
-          : space_(std::move(space)), vmid_(vmid), count_(ranges.size()),
-            request_mutex_(std::move(request_mutex)) {
+      Request(const Binding &binding, std::span<const VmRamRange> ranges,
+              const std::atomic<uint64_t> *publication, uint64_t epoch)
+          : binding_(binding), count_(ranges.size()), publication_(publication), epoch_(epoch) {
         std::copy(ranges.begin(), ranges.end(), ranges_.begin());
       }
       bool try_acquire() override {
-        return space_->try_acquire_sealed_ram(std::span{ranges_}.first(count_), vmid_, request_,
-                                              mapping_, std::span{bytes_}.first(count_),
-                                              request_mutex_);
+        const auto acquire = [&](auto &mapping) {
+          return binding_.address_space_->try_acquire_sealed_ram(
+              std::span{ranges_}.first(count_), binding_.vmid_, request_, mapping,
+              std::span{bytes_}.first(count_), binding_.original_request_mutex_);
+        };
+        if (!publication_)
+          return acquire(mapping_);
+        for (size_t i = 0; i < count_; ++i) {
+          const auto &[address, size] = ranges_[i];
+          permits_[i] = binding_.raw_write_gate_->try_acquire_no_alloc(address, size);
+          if (!permits_[i])
+            return false;
+        }
+        // A raw span has no per-transaction stripe locks. Exclude concurrent
+        // VM copies and atomics through their common mapping lock. The request
+        // lock pins frontend policy; reject changes since preparation.
+        return acquire(exclusive_) && publication_->load(std::memory_order_acquire) == epoch_;
       }
       void release() override {
         if (mapping_.owns_lock())
           mapping_.unlock();
+        if (exclusive_.owns_lock())
+          exclusive_.unlock();
         request_.unlock();
+        for (auto &permit : permits_)
+          permit.reset();
       }
       std::span<std::byte> bytes(size_t index) const override {
         assert(index < count_);
@@ -246,18 +416,20 @@ public:
       }
 
     private:
-      std::shared_ptr<LegacyAddressSpace> space_;
-      uint32_t vmid_;
+      // The enclosing VM lease retains the translator, its original request
+      // mutex, grant publication and write gate until after release.
+      const Binding &binding_;
       size_t count_;
-      // Retain the known owner before outer operation locks. Raw registration
-      // replacement declines instead of releasing an unknown final owner there.
-      std::shared_ptr<util::DistributedSharedMutex> request_mutex_;
+      const std::atomic<uint64_t> *publication_;
+      uint64_t epoch_;
+      std::array<std::optional<VmRawBackingWriteGate::Permit>, kMaxRanges> permits_;
+      rocjitsu::HostMappingLock::DataGuard exclusive_;
       std::array<VmRamRange, kMaxRanges> ranges_{};
       LegacyAddressSpace::PageTableRequestGuard request_;
-      std::shared_lock<util::DistributedSharedMutex> mapping_;
+      rocjitsu::HostMappingLock::SharedGuard mapping_;
       std::array<std::span<std::byte>, kMaxRanges> bytes_{};
     };
-    return std::make_unique<Request>(address_space_, vmid_, ranges, original_request_mutex_);
+    return std::make_unique<Request>(*this, ranges, publication, epoch);
   }
 
   [[nodiscard]] bool try_write_private_dwords(PhysicalMemoryAccess &physical,

@@ -2413,6 +2413,10 @@ bool CommandProcessor::barrier_satisfied(const ComputeQueueRecord &qs, size_t id
 }
 
 void CommandProcessor::drain_pending_wg_completions() {
+  // A doorbell rescans every queue under hw_queue_mutex_. It carries no workgroup
+  // payload and cannot consume the updates until this drain releases the mutex.
+  // Keep the original event cadence when timing or observation is enabled.
+  bool shared_pm4_wakeup = false;
   for (const auto completion : pending_wg_completions_) {
     plugin_group_->onAmdgpuWorkgroupCompleted(completion.dispatch_id, completion.wg_id);
     if (completion.issuer) {
@@ -2431,8 +2435,12 @@ void CommandProcessor::drain_pending_wg_completions() {
       for (auto &entry : queue.dispatches.entries) {
         if (entry.dispatch_id == completion.dispatch_id) {
           ++entry.completed_wgs;
-          if (engine()) {
+          if (!shared_pm4_wakeup && engine()) {
             engine()->schedule_event_now(doorbell_event());
+            shared_pm4_wakeup =
+                pending_wg_completions_.size() > 1 && exec_mode_ == simdojo::ExecMode::FUNCTIONAL &&
+                !engine()->pacer().enabled() && plugin_group_->empty() &&
+                std::ranges::none_of(cus_, [](const auto *cu) { return cu->debug_active(); });
           }
         }
       }

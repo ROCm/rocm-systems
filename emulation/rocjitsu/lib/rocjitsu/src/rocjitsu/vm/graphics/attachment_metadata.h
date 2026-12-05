@@ -4,8 +4,12 @@
 #pragma once
 
 #include "rocjitsu/vm/graphics/image_metadata.h"
+#include <algorithm>
+#include <cassert>
 #include <cerrno>
 #include <cstring>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
@@ -33,89 +37,117 @@ inline std::optional<VmRamRange> gfx11_metadata_range(uint64_t base, uint32_t wi
   return VmRamRange{begin, layers * slice};
 }
 
-/// Read the current D32 HTILE words in draw order without per-word VM admission.
-/// The caller excludes observers and debugging. Only private RAM with a stable
-/// strict-transport span is admitted; refusal has no stores or fault callbacks.
-/// A non-expanded word must use the original loop, not a saved clear key: an
-/// earlier pixel store can alias a later metadata word.
-inline bool try_gfx11_expanded_htile(const GpuVmAccess &memory, uint64_t metadata, uint32_t width,
-                                     uint32_t height, uint32_t swizzle) {
-  struct RestoreErrno {
-    int value = errno;
-    ~RestoreErrno() { errno = value; }
-  } restore_errno;
-  // Match the bounded graphics attachment dimensions. This is not a general
-  // image-transfer shortcut; shader materialization retains its own ordering.
-  if (!width || !height || width > 4096 || height > 4096)
-    return false;
-  std::vector<uint64_t> addresses;
-  addresses.reserve(size_t{(width + 7) / 8} * ((height + 7) / 8));
-  uint64_t begin = UINT64_MAX, end = 0;
-  for (uint32_t y = 0; y < height; y += 8) {
-    for (uint32_t x = 0; x < width; x += 8) {
-      const auto address = gfx11_metadata_address(metadata, x, y, width, height, 4, swizzle, true);
-      if (!address || *address > UINT64_MAX - 4)
-        return false;
-      addresses.push_back(*address);
-      begin = std::min(begin, *address);
-      end = std::max(end, *address + 4);
-    }
-  }
-  // All storage, including the lease's prepared request, precedes admission.
-  // The envelope may include unused gaps, but only original logical words are
-  // read. Unknown or fragmented backing declines before any bytes are copied.
-  auto lease = memory.try_lease_ram(begin, end - begin);
-  if (!lease)
-    return false;
-  const auto bytes = lease->bytes();
-  for (uint64_t address : addresses) {
-    uint32_t key;
-    std::memcpy(&key, bytes.data() + (address - begin), sizeof(key));
-    if ((key & 15) != 15)
-      return false;
-  }
-  return true;
-}
+namespace image_metadata_detail {
 
-/// Inspect one color layer's current DCC keys without per-byte VM admission.
-/// As with HTILE, the caller excludes observers and debugging. A non-expanded
-/// key must restart the scalar loop: pixel stores can alias subsequent keys.
-inline bool try_gfx11_expanded_dcc(const GpuVmAccess &memory, uint64_t metadata, uint32_t width,
-                                   uint32_t height, uint32_t bytes, uint32_t swizzle,
-                                   bool pipe_aligned, uint32_t layer) {
+struct KeyLayout {
+  uint64_t metadata;
+  uint32_t width, height, bytes, swizzle;
+  bool pipe_aligned;
+  uint32_t layer;
+  bool operator==(const KeyLayout &) const = default;
+};
+
+/// The caller excludes observers and debugging. Only private RAM with a stable
+/// strict-transport span is admitted. A non-expanded key must restart the
+/// scalar loop: pixel stores can alias subsequent keys.
+template <bool Depth>
+bool try_expanded(const GpuVmAccess &memory, KeyLayout layout, uint32_t expanded_mask) {
   struct RestoreErrno {
     int value = errno;
     ~RestoreErrno() { errno = value; }
   } restore_errno;
+  const auto [metadata, width, height, bytes, swizzle, pipe_aligned, layer] = layout;
   if (!width || !height || width > 4096 || height > 4096 || !std::has_single_bit(bytes) ||
       bytes > 16)
     return false;
-  const uint32_t bits = 8 - std::countr_zero(bytes);
-  const uint32_t bw = 1u << ((bits + 1) / 2), bh = 1u << (bits / 2);
-  std::vector<uint64_t> addresses;
-  addresses.reserve(size_t{(width + bw - 1) / bw} * ((height + bh - 1) / bh));
-  uint64_t begin = UINT64_MAX, end = 0;
-  for (uint32_t y = 0; y < height; y += bh) {
+
+  using Key = std::conditional_t<Depth, uint32_t, uint8_t>;
+  const auto [bw, bh] = Depth ? kGfx11HtileExtent : gfx11_dcc_key_extent(bytes);
+  const uint32_t columns = (width + bw - 1) / bw, rows = (height + bh - 1) / bh;
+  const Gfx11MetadataAddressing addressing(bytes, swizzle, Depth, pipe_aligned);
+  const uint64_t mask = addressing.block_mask();
+
+  // GFX11 metadata equations XOR independent X and Y inputs below the
+  // block boundary. Above it, the X block number adds to the row and
+  // layer origin. Include all base and layer terms exactly once, in Y.
+  const auto combine = [=](uint64_t x, uint64_t y) { return (y ^ (x & mask)) + (x & ~mask); };
+  struct KeyAddresses {
+    KeyLayout layout{};
+    std::vector<uint64_t> axes;
+    uint64_t begin = UINT64_MAX, last = 0;
+  };
+  // Retain one layout per aspect. The dimension limits above bound each
+  // axis to 1024 entries. Only guest address arithmetic survives a draw.
+  static thread_local KeyAddresses recent;
+  KeyAddresses addresses;
+  if (recent.layout == layout) {
+    // VM or allocator callbacks may reenter with another layout.
+    std::swap(addresses, recent);
+  } else {
+    addresses.layout = layout;
+    addresses.axes.reserve(columns + rows);
     for (uint32_t x = 0; x < width; x += bw) {
-      const auto address = gfx11_metadata_address(metadata, x, y, width, height, bytes, swizzle,
-                                                  false, pipe_aligned, layer);
-      if (!address || *address == UINT64_MAX)
+      const auto column = addressing.address(0, x, 0, width, height);
+      if (!column)
         return false;
-      addresses.push_back(*address);
-      begin = std::min(begin, *address);
-      end = std::max(end, *address + 1);
+      addresses.axes.push_back(*column);
+    }
+    for (uint32_t y = 0; y < height; y += bh) {
+      const auto row = addressing.address(metadata, 0, y, width, height, layer);
+      if (!row)
+        return false;
+      addresses.axes.push_back(*row);
+      for (uint32_t x = 0; x < columns; ++x) {
+        const uint64_t address = combine(addresses.axes[x], *row);
+        addresses.begin = std::min(addresses.begin, address);
+        addresses.last = std::max(addresses.last, address);
+      }
+    }
+    if (addresses.last > UINT64_MAX - sizeof(Key))
+      return false;
+  }
+
+  // Acquire a fresh lease and read only the current logical keys in draw
+  // order. Prepare and destroy storage outside the lease.
+  bool expanded = false;
+  if (auto lease =
+          memory.try_lease_ram(addresses.begin, addresses.last + sizeof(Key) - addresses.begin)) {
+    const auto values = lease->bytes();
+    expanded = true;
+    for (uint32_t y = 0; y < rows && expanded; ++y) {
+      const uint64_t row = addresses.axes[columns + y];
+      for (uint32_t x = 0; x < columns; ++x) {
+        const uint64_t address = combine(addresses.axes[x], row);
+        Key key;
+        std::memcpy(&key, values.data() + (address - addresses.begin), sizeof(key));
+        if ((key & expanded_mask) != expanded_mask) {
+          expanded = false;
+          break;
+        }
+      }
     }
   }
-  // Acquire a fresh strict RAM lease after preparing all storage. Read only
-  // the original key bytes; the enclosing range may contain unused gaps.
-  auto lease = memory.try_lease_ram(begin, end - begin);
-  if (!lease)
+  std::swap(addresses, recent);
+  return expanded;
+}
+
+} // namespace image_metadata_detail
+
+/// Read the current depth HTILE words without per-word VM admission.
+inline bool try_gfx11_expanded_htile(const GpuVmAccess &memory, uint64_t metadata, uint32_t width,
+                                     uint32_t height, uint32_t swizzle, uint32_t bytes = 4) {
+  if (bytes != 2 && bytes != 4)
     return false;
-  const auto values = lease->bytes();
-  for (uint64_t address : addresses)
-    if (values[address - begin] != std::byte{0xff})
-      return false;
-  return true;
+  return image_metadata_detail::try_expanded<true>(
+      memory, {metadata, width, height, bytes, swizzle, true, 0}, 15);
+}
+
+/// Inspect one color layer's current DCC keys without per-byte VM admission.
+inline bool try_gfx11_expanded_dcc(const GpuVmAccess &memory, uint64_t metadata, uint32_t width,
+                                   uint32_t height, uint32_t bytes, uint32_t swizzle,
+                                   bool pipe_aligned, uint32_t layer) {
+  return image_metadata_detail::try_expanded<false>(
+      memory, {metadata, width, height, bytes, swizzle, pipe_aligned, layer}, 0xff);
 }
 
 template <typename Memory>
@@ -145,14 +177,31 @@ util::Result materialize_gfx11_htile(const Memory &memory, uint64_t base, uint64
              : util::Result::failure();
 }
 
-namespace image_metadata_detail {
-
-// This adapter executes the same scalar block/pixel/key order as ordinary VM
-// accesses. The joint lease has already proved every access is private RAM.
-class RamAccess {
+/// Borrow a joint VM lease for the existing attachment and metadata routines.
+/// The lease must remain acquired through the last access and any worker join.
+class LeasedAttachmentMemory {
 public:
-  RamAccess(const std::array<VmRamRange, 2> &ranges, const VmRamLease &lease)
-      : ranges_(ranges), bytes_{lease.bytes(0), lease.bytes(1)} {}
+  enum class Bounds { Checked, Prequalified };
+
+  LeasedAttachmentMemory(std::span<const VmRamRange> ranges, const VmRamLease &lease,
+                         Bounds bounds = Bounds::Checked)
+      : count_(ranges.size()), bounds_(bounds) {
+    if (count_ > regions_.size()) {
+      assert(bounds_ != Bounds::Prequalified);
+      count_ = 0;
+      return;
+    }
+    for (size_t i = 0; i < count_; ++i) {
+      if (ranges[i].size && ranges[i].size - 1 > UINT64_MAX - ranges[i].address) {
+        assert(bounds_ != Bounds::Prequalified);
+        count_ = 0;
+        return;
+      }
+      const auto bytes = lease.bytes(i);
+      regions_[i] = {ranges[i].address, bytes.first(std::min(ranges[i].size, bytes.size()))};
+    }
+  }
+
   bool has_ram() const { return true; }
   VmAccessOutcome read(uint64_t address, std::span<std::byte> bytes) const {
     const auto *source = pointer(address, bytes.size());
@@ -169,56 +218,87 @@ public:
     return VmAccessOutcome::Complete;
   }
 
+  // In a 32-bit GFX11 R_X or Z_X block, byte address bits 2..7
+  // interleave x0, y0, x1, y1, x2 and y2. No higher selector uses
+  // these six bits. Keep the original y-then-x order within the block.
+  bool try_clear_gfx11_microtile(uint64_t address, std::span<const std::byte, 4> value) const {
+    auto *tile = pointer(address, 256);
+    if (!tile)
+      return false;
+    constexpr std::array<uint32_t, 8> offset{0, 4, 16, 20, 64, 68, 80, 84};
+    for (uint32_t y : offset)
+      for (uint32_t x : offset)
+        std::memcpy(tile + 2 * y + x, value.data(), 4);
+    return true;
+  }
+
 private:
   std::byte *pointer(uint64_t address, size_t size) const {
-    for (size_t i = 0; i < ranges_.size(); ++i)
-      if (address >= ranges_[i].address && address - ranges_[i].address <= bytes_[i].size() &&
-          size <= bytes_[i].size() - (address - ranges_[i].address))
-        return bytes_[i].data() + address - ranges_[i].address;
+    for (size_t i = 0; i < count_; ++i) {
+      const auto &[base, bytes] = regions_[i];
+      if (address < base)
+        continue;
+      const uint64_t offset = address - base;
+      if (offset <= bytes.size() && size <= bytes.size() - offset)
+        return bytes.data() + offset;
+    }
+    assert(bounds_ != Bounds::Prequalified && "output address was not prequalified");
     return nullptr;
   }
-  const std::array<VmRamRange, 2> &ranges_;
-  std::array<std::span<std::byte>, 2> bytes_;
+
+  struct Region {
+    uint64_t address;
+    std::span<std::byte> bytes;
+  };
+  std::array<Region, VmRamLease::kMaxRanges> regions_{};
+  size_t count_;
+  [[maybe_unused]] Bounds bounds_;
 };
 
-template <bool Depth>
-util::FailureOr<bool> try_materialize_layer(const GpuVmAccess &memory, uint64_t base,
-                                            uint64_t metadata, uint32_t width, uint32_t height,
-                                            uint32_t bytes, uint32_t swizzle, bool pipe_aligned,
-                                            uint32_t layer, uint64_t slice_size,
-                                            uint32_t clear_bits, bool has_stencil = false) {
+namespace image_metadata_detail {
+
+template <bool Depth, typename Materialize>
+util::FailureOr<bool> try_materialize_layer(const GpuVmAccess &memory, KeyLayout keys,
+                                            uint64_t base, uint32_t bytes, uint32_t swizzle,
+                                            uint64_t slice_size, Materialize materialize) {
+  const auto [metadata, width, height, metadata_bytes, metadata_swizzle, pipe_aligned, layer] =
+      keys;
   // A negative immutable capability avoids new prepare callbacks on default
   // custom transports; positive eligibility still requires the live joint
   // lease.
-  if (!memory.supports_ram_word_reads() || !width || !height || width > 4096 || height > 4096 ||
-      (Depth ? (bytes != 4 || (swizzle != 24 && swizzle != 28))
+  if ((!memory.supports_ram_word_reads() && !memory.supports_granted_ram_leases()) || !width ||
+      !height || width > 4096 || height > 4096 ||
+      (Depth ? ((metadata_bytes != 2 && metadata_bytes != 4) || (swizzle != 24 && swizzle != 28))
              : (!std::has_single_bit(bytes) || bytes > 16 || (swizzle != 27 && swizzle != 31))))
     return false;
   const auto mip = image_mip_layout(false, swizzle, bytes, width, height, 1, 0);
   if (!mip || (layer && (!slice_size || slice_size > (UINT64_MAX - base) / layer)))
     return false;
   const uint32_t pixel_block_log2 = image_block_log2(false, swizzle);
-  const uint64_t pixel_base = image_layer_base(false, base, slice_size, layer, bytes, swizzle) &
-                              ~((uint64_t{1} << pixel_block_log2) - 1);
+  const uint64_t layer_base = image_layer_base(false, base, slice_size, layer, bytes, swizzle);
+  // Base XOR must leave the low texel bits clear, or a write could extend
+  // past the padded block into a mapping outside the lease.
+  if (layer_base & (bytes - 1))
+    return false;
+  const uint64_t pixel_base = layer_base & ~((uint64_t{1} << pixel_block_log2) - 1);
   if (mip->slice_size > UINT64_MAX - pixel_base)
     return false;
   // The image equation permutes bytes within each padded block; layer XOR is
   // confined to that block too. The single-level padded slice bounds all
   // pixels.
-  const auto metadata_range =
-      gfx11_metadata_range(metadata, width, height, bytes, Depth, pipe_aligned, layer, layer);
+  const auto metadata_range = gfx11_metadata_range(metadata, width, height, metadata_bytes, Depth,
+                                                   pipe_aligned, layer, layer);
   if (!metadata_range)
     return false;
   const uint64_t metadata_layer = metadata_range->address;
   const uint64_t metadata_slice = metadata_range->size;
-  const uint32_t bits = 8 - std::countr_zero(bytes);
-  const uint32_t bw = Depth ? 8 : 1u << ((bits + 1) / 2), bh = Depth ? 8 : 1u << (bits / 2);
+  const auto [bw, bh] = Depth ? kGfx11HtileExtent : gfx11_dcc_key_extent(bytes);
   constexpr uint32_t key_bytes = Depth ? 4 : 1;
+  const Gfx11MetadataAddressing addressing(metadata_bytes, metadata_swizzle, Depth, pipe_aligned);
   uint64_t begin = UINT64_MAX, end = 0;
   for (uint32_t y = 0; y < height; y += bh) {
     for (uint32_t x = 0; x < width; x += bw) {
-      const auto address = gfx11_metadata_address(metadata, x, y, width, height, bytes, swizzle,
-                                                  Depth, pipe_aligned, layer);
+      const auto address = addressing.address(metadata, x, y, width, height, layer);
       if (!address || *address < metadata_layer ||
           *address - metadata_layer > metadata_slice - key_bytes)
         return false;
@@ -232,16 +312,11 @@ util::FailureOr<bool> try_materialize_layer(const GpuVmAccess &memory, uint64_t 
   errno = saved_errno;
   if (!lease)
     return false;
-  const RamAccess ram(ranges, *lease);
+  const LeasedAttachmentMemory ram(ranges, *lease);
   auto result = util::Result::success();
   for (uint32_t y = 0; y < height && result.succeeded(); y += bh) {
     for (uint32_t x = 0; x < width && result.succeeded(); x += bw) {
-      if constexpr (Depth)
-        result = materialize_gfx11_htile(ram, base, metadata, x, y, width, height, bytes, swizzle,
-                                         clear_bits, has_stencil);
-      else
-        result = materialize_gfx11_dcc(ram, base, metadata, x, y, width, height, bytes, swizzle,
-                                       pipe_aligned, layer, slice_size);
+      result = materialize(ram, x, y);
     }
   }
   lease.reset();
@@ -262,25 +337,31 @@ try_materialize_gfx11_dcc_layer(const GpuVmAccess &memory, uint64_t base, uint64
                                 uint32_t width, uint32_t height, uint32_t bytes, uint32_t swizzle,
                                 bool pipe_aligned, uint32_t layer, uint64_t slice_size) {
   return image_metadata_detail::try_materialize_layer<false>(
-      memory, base, metadata, width, height, bytes, swizzle, pipe_aligned, layer, slice_size, 0);
+      memory, {metadata, width, height, bytes, swizzle, pipe_aligned, layer}, base, bytes, swizzle,
+      slice_size, [&](const auto &ram, uint32_t x, uint32_t y) {
+        return materialize_gfx11_dcc(ram, base, metadata, x, y, width, height, bytes, swizzle,
+                                     pipe_aligned, layer, slice_size);
+      });
 }
 
-/// D32-only depth materialization, preserving shared stencil metadata bits.
-/// Stencil pixels retain their original separate materialization path.
-inline util::FailureOr<bool>
-try_materialize_gfx11_htile_layer(const GpuVmAccess &memory, uint64_t base, uint64_t metadata,
-                                  uint32_t width, uint32_t height, uint32_t swizzle,
-                                  uint32_t clear_bits, bool has_stencil = false) {
+/// Materialize depth while preserving shared stencil metadata bits.
+inline util::FailureOr<bool> try_materialize_gfx11_htile_layer(
+    const GpuVmAccess &memory, uint64_t base, uint64_t metadata, uint32_t width, uint32_t height,
+    uint32_t swizzle, uint32_t clear_bits, bool has_stencil = false, uint32_t bytes = 4) {
   return image_metadata_detail::try_materialize_layer<true>(
-      memory, base, metadata, width, height, 4, swizzle, true, 0, 0, clear_bits, has_stencil);
+      memory, {metadata, width, height, bytes, swizzle, true, 0}, base, bytes, swizzle, 0,
+      [&](const auto &ram, uint32_t x, uint32_t y) {
+        return materialize_gfx11_htile(ram, base, metadata, x, y, width, height, bytes, swizzle,
+                                       clear_bits, has_stencil);
+      });
 }
 
 /// Expand a fast stencil clear while preserving the shared depth metadata.
-inline util::Result materialize_gfx11_stencil_htile(const GpuVmAccess &memory, uint64_t base,
-                                                    uint64_t metadata, uint32_t x, uint32_t y,
-                                                    uint32_t width, uint32_t height,
-                                                    uint32_t depth_bytes, uint32_t depth_swizzle,
-                                                    uint32_t stencil_swizzle, uint8_t clear) {
+template <typename Memory>
+util::Result
+materialize_gfx11_stencil_htile(const Memory &memory, uint64_t base, uint64_t metadata, uint32_t x,
+                                uint32_t y, uint32_t width, uint32_t height, uint32_t depth_bytes,
+                                uint32_t depth_swizzle, uint32_t stencil_swizzle, uint8_t clear) {
   const auto address =
       gfx11_metadata_address(metadata, x, y, width, height, depth_bytes, depth_swizzle, true);
   if (!address)
@@ -294,10 +375,11 @@ inline util::Result materialize_gfx11_stencil_htile(const GpuVmAccess &memory, u
     return util::Result::success();
   if (smem)
     return util::Result::failure();
-  x &= ~7u;
-  y &= ~7u;
-  for (uint32_t py = y; py < std::min(y + 8, height); ++py)
-    for (uint32_t px = x; px < std::min(x + 8, width); ++px) {
+  const auto [bw, bh] = kGfx11HtileExtent;
+  x &= ~(bw - 1);
+  y &= ~(bh - 1);
+  for (uint32_t py = y; py < std::min(y + bh, height); ++py)
+    for (uint32_t px = x; px < std::min(x + bw, width); ++px) {
       const auto pixel = gfx11_image_address(base, px, py, width, 1, stencil_swizzle);
       if (!pixel ||
           memory.write(*pixel, std::as_bytes(std::span{&clear, 1})) != VmAccessOutcome::Complete)
@@ -307,6 +389,25 @@ inline util::Result materialize_gfx11_stencil_htile(const GpuVmAccess &memory, u
   return memory.write(*address, std::as_bytes(std::span{&key, 1})) == VmAccessOutcome::Complete
              ? util::Result::success()
              : util::Result::failure();
+}
+
+/// Probe stencil only after all depth stores finish. The shared key uses the
+/// depth layout, while stencil pixels have their own swizzle and byte width.
+inline util::FailureOr<bool> try_materialize_gfx11_stencil_layer(
+    const GpuVmAccess &memory, uint64_t base, uint64_t metadata, uint32_t width, uint32_t height,
+    uint32_t depth_bytes, uint32_t depth_swizzle, uint32_t stencil_swizzle, uint8_t clear) {
+  if ((!memory.supports_ram_word_reads() && !memory.supports_granted_ram_leases()) ||
+      (depth_bytes != 2 && depth_bytes != 4))
+    return false;
+  const image_metadata_detail::KeyLayout keys{metadata,      width, height, depth_bytes,
+                                              depth_swizzle, true,  0};
+  if (image_metadata_detail::try_expanded<true>(memory, keys, 0x300u))
+    return true;
+  return image_metadata_detail::try_materialize_layer<true>(
+      memory, keys, base, 1, stencil_swizzle, 0, [&](const auto &ram, uint32_t x, uint32_t y) {
+        return materialize_gfx11_stencil_htile(ram, base, metadata, x, y, width, height,
+                                               depth_bytes, depth_swizzle, stencil_swizzle, clear);
+      });
 }
 
 } // namespace rocjitsu::amdgpu

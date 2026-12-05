@@ -9,7 +9,9 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "util/distributed_shared_mutex.h"
 
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -71,6 +73,51 @@ public:
 
 class VmLocalGrants;
 
+/// Prepared storage for an ordered series of private RAM accesses. The owner
+/// acquires the PT permit, cache boundary and VM access lease first. Each
+/// access preserves backing transaction boundaries and must decline without
+/// effects if it needs a guarded, deferred or otherwise fallible transport.
+class VmPrivateTransfer {
+public:
+  virtual ~VmPrivateTransfer() = default;
+  [[nodiscard]] virtual bool try_acquire() = 0;
+  /// Read the current backing on every effect, even repeated addresses.
+  /// The caller applies the same grant check before both paths.
+  [[nodiscard]] bool try_read(uint64_t address, std::span<std::byte> bytes) {
+    if (direct_page_mask_ && (bytes.size() == 1 || (bytes.size() == 4 && !(address & 3)))) {
+      const uint64_t offset = address & direct_page_mask_;
+      for (const auto &page : pages_) {
+        if (page.begin != address - offset)
+          continue;
+        if (bytes.size() == 1)
+          std::memcpy(bytes.data(), page.host + offset, 1);
+        else
+          std::memcpy(bytes.data(), page.host + offset, 4);
+        return true;
+      }
+    }
+    return read_backing(address, bytes);
+  }
+  /// A store also needs a pinned local grant and a raw backing write permit.
+  [[nodiscard]] virtual bool try_write(uint64_t address, std::span<const std::byte> bytes,
+                                       const VmLocalGrantView &grant) = 0;
+  /// Release any partial or complete acquisition before scalar fallback.
+  virtual void release() = 0;
+
+protected:
+  virtual bool read_backing(uint64_t address, std::span<std::byte> bytes) = 0;
+  struct Page {
+    uint64_t begin = UINT64_MAX;
+    uint8_t *host = nullptr;
+  };
+  // Backends may publish two pinned full pages. A nonzero mask certifies
+  // aligned power-of-two pages, exclusive storage and single-transaction
+  // reads of any byte or aligned DWORD without additional checks or hooks.
+  // Clear both translations and the mask before releasing any lease.
+  std::array<Page, 2> pages_;
+  uint64_t direct_page_mask_ = 0;
+};
+
 /// @brief Address-space policy separated from the physical backing transport.
 class AddressSpaceTranslator {
 public:
@@ -88,12 +135,25 @@ public:
     return false;
   }
 
+  /// @brief This transport can lease RAM under temporary frontend grants.
+  /// The grants expire with the lease and cannot justify omitting later effects.
+  bool supports_granted_ram_leases() const { return supports_granted_ram_leases_; }
+
   /// @brief Optional private, stable RAM capability.
   /// @details Unknown/translated/device backings decline. The returned request is
   /// still unlocked; acquire checks permissions, mapping lifetime and backing
   /// stability without touching guest data.
   [[nodiscard]] virtual std::unique_ptr<VmRamLeaseRequest>
   prepare_ram_lease(PhysicalMemoryAccess &, std::span<const VmRamRange>) const {
+    return nullptr;
+  }
+
+  /// Prepare without operation locks. The snapshot retains the translator
+  /// and transport. With local grants, the caller checks the current grant
+  /// for each effect. Without them only fixed-policy reads are eligible.
+  /// Acquisition and transfers must neither allocate nor invoke callbacks.
+  [[nodiscard]] virtual std::unique_ptr<VmPrivateTransfer>
+  prepare_private_transfer(PhysicalMemoryAccess &) const {
     return nullptr;
   }
 
@@ -265,11 +325,14 @@ public:
   }
 
 protected:
-  explicit AddressSpaceTranslator(bool supports_ram_word_reads = false)
-      : supports_ram_word_reads_(supports_ram_word_reads) {}
+  explicit AddressSpaceTranslator(bool supports_ram_word_reads = false,
+                                  bool supports_granted_ram_leases = false)
+      : supports_ram_word_reads_(supports_ram_word_reads),
+        supports_granted_ram_leases_(supports_granted_ram_leases) {}
 
 private:
   const bool supports_ram_word_reads_;
+  const bool supports_granted_ram_leases_;
 };
 
 /// @brief Flat internal address space that maps GPU virtual addresses to the

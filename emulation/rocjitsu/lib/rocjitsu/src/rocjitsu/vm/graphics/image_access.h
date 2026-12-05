@@ -135,7 +135,11 @@ struct GraphicsSampleAccess {
     /// Bits identify bilinear taps averaged from three cube corner texels.
     std::array<std::array<uint8_t, 2>, 64> cube_corners{};
   };
-  /// Reserve two mips of four bilinear taps; larger footprints grow on demand.
+  GraphicsSampleAccess() = default;
+  explicit GraphicsSampleAccess(uint32_t initial_taps)
+      : taps(initial_taps), tap_count(initial_taps), taps_per_filter(initial_taps) {}
+
+  /// Sampling starts with one filter footprint and grows for anisotropic lanes.
   std::vector<Tap> taps{8};
   /// Ordinary bilinear and trilinear requests retain one filter.
   std::vector<Filter> filters{1};

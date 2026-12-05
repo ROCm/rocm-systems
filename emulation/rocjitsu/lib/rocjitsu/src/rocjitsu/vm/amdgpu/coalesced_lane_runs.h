@@ -143,12 +143,22 @@ RJ_NOINLINE bool for_each_reordered_lane_run(const uint64_t *addrs, uint64_t lan
                                              MemoryTransactionPolicy transactions, F &fn) {
   using Lane = CoalescedLaneAddress;
   std::array<Lane, 64> lanes;
+  // Equal addresses prove overlap and keep the entire wave in lane order.
+  // Keep one recent index per hash bucket. Missed repeats and partial
+  // overlaps still go through the complete sorted inspection below.
+  std::array<uint8_t, 64> recent{};
   uint32_t count = 0;
   bool address_ordered = true;
   for (uint64_t remaining = lane_mask; remaining; remaining &= remaining - 1) {
     const uint32_t lane = std::countr_zero(remaining);
-    address_ordered &= count == 0 || lanes[count - 1].address <= addrs[lane];
-    lanes[count++] = {addrs[lane], lane};
+    const uint64_t address = addrs[lane];
+    auto &slot = recent[(address >> 2) % recent.size()];
+    if (count && lanes[slot].address == address) {
+      return for_each_lane_ordered_run(addrs, lane_mask, wf_size, stride, fn);
+    }
+    slot = static_cast<uint8_t>(count);
+    address_ordered &= count == 0 || lanes[count - 1].address <= address;
+    lanes[count++] = {address, lane};
   }
   if (!address_ordered) {
     sort_lane_addresses(lanes.data(), count);
