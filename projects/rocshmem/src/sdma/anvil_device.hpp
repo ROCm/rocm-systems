@@ -93,7 +93,7 @@ __device__ __forceinline__ SDMA_PKT_FENCE CreateFencePacket(uint64_t* address, u
 
 #if SDMA_IS_OSS7
 
-// Build a fused copy + optional wait + optional signal packet (OSS7.0, MI400-series).
+// Build a fused copy + optional wait + optional signal packet (OSS7.0, gfx1250).
 // Replaces the two-packet COPY_LINEAR + ATOMIC chain used on MI300X / MI350X.
 // Pass nullptr for signalAddr to omit the signal; set enableWait=false to omit the wait.
 __device__ __forceinline__ SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4
@@ -232,20 +232,23 @@ struct SdmaQueueDeviceHandle {
     const uint32_t numOffsetDwords = offset / sizeof(uint32_t);
     const uint32_t numDwords = sizeof(PacketType) / sizeof(uint32_t);
     uint32_t* packetPtr = reinterpret_cast<uint32_t*>(&packet);
+    // Local copy: the atomic stores below could alias this->queueBuf, so the compiler would reload it before every
+    // dword store (a dependent global load each, ~0.3 us apiece on gfx942).
+    uint32_t* const ring = queueBuf;
 
     uint64_t base_index_in_dwords = WrapIntoRing(pendingWptr) / sizeof(uint32_t);
 
     // First DWORD encodes the NOP count per SDMA spec; remaining DWORDs are zero
     for (uint32_t i = 0; i < numOffsetDwords; i++) {
       uint32_t val = (i == 0) ? (((numOffsetDwords - 1) & 0xFFFF) << 16) : 0;
-      __scoped_atomic_store_n(queueBuf + base_index_in_dwords + i, val,
+      __scoped_atomic_store_n(ring + base_index_in_dwords + i, val,
                               __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
     }
     pendingWptr += offset;
     base_index_in_dwords = WrapIntoRing(pendingWptr) / sizeof(uint32_t);
 
     for (uint32_t i = 0; i < numDwords; i++) {
-      __scoped_atomic_store_n(queueBuf + base_index_in_dwords + i, packetPtr[i],
+      __scoped_atomic_store_n(ring + base_index_in_dwords + i, packetPtr[i],
                               __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
     }
     pendingWptr += sizeof(PacketType);
