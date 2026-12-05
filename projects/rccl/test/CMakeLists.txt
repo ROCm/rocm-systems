@@ -303,6 +303,7 @@ if(BUILD_TESTS)
     GroupCallTests.cpp
     LaunchCompletionEventTests.cpp
     NonBlockingTests.cpp
+    NonuniformHostLayoutTests.cpp
     RasClientHelpersTests.cpp
     RasDiagnosticsTests.cpp
     RasJsonTests.cpp
