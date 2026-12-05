@@ -753,6 +753,9 @@ for name in name_to_funcs.keys():
 # Each file contains one device function + a kernel wrapper that calls it,
 # enabling the compiler to optimize the device function in kernel context
 # (LDS allocation, barriers, etc.) while keeping it as a separate linkable symbol.
+# Only the device linker (RCCL_DEVICE_LINKER) compiles the kernel wrapper. The
+# ThinLTO build with one file per function (ENABLE_DEVICE_THINLTO_PER_FUNCTION)
+# compiles the same files without it; there the dispatcher calls the function.
 
 specialized_dir = os.path.join(gensrc, "specialized")
 if not os.path.exists(specialized_dir):
@@ -783,12 +786,14 @@ for fn in primary_funcs:
     out(
       "DEFINE_ncclDevFunc({sym}, ncclFunc{coll}, {redop_cxx}, {ty_cxx}, "
       "NCCL_ALGO_{algo}, NCCL_PROTO_{proto}, {acc}, {pipeline}, {unroll}, {reg})\n\n"
+      "#if defined(RCCL_DEVICE_LINKER)\n"
       "__launch_bounds__(NCCL_MAX_NTHREADS, 1)\n"
       "__global__ void ncclDevKernel_{sym}_Specialized(\n"
       "    ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {{\n"
       "  ncclShmemPerWarp[0].x = 0;\n"
       "  {func_name}();\n"
       "}}\n"
+      "#endif\n"
       .format(sym=sym, coll=fn.coll, redop_cxx=redop_to_cxx[fn.redop],
               ty_cxx=ty_to_cxx[fn.ty], algo=(fn.algo or "RING"),
               proto=(fn.proto or "SIMPLE"), acc=fn.acc, pipeline=fn.pipeline,

@@ -104,11 +104,15 @@ option(ENABLE_IFC                              "Enable indirect function call"  
 option(ENABLE_NET_PROFILING                    "Emit NET_IB/NET_SOCK profiler events"          OFF)
 option(ENABLE_DEVICE_LINKER                    "Build with assembly-extract device linker"     ON)
 option(ENABLE_DEVICE_THINLTO                   "Link device code with ThinLTO instead of the device linker" OFF)
+option(ENABLE_DEVICE_THINLTO_PER_FUNCTION      "With ThinLTO, compile each device function in its own file (experimental)" OFF)
 # ENABLE_DEVICE_THINLTO replaces the device linker, so it turns the device linker off for this configuration. The
 # cached ENABLE_DEVICE_LINKER does not change.
 if(ENABLE_DEVICE_THINLTO AND ENABLE_DEVICE_LINKER)
   message(STATUS "ENABLE_DEVICE_THINLTO=ON turns off the device linker (ENABLE_DEVICE_LINKER)")
   set(ENABLE_DEVICE_LINKER OFF)
+endif()
+if(ENABLE_DEVICE_THINLTO_PER_FUNCTION AND NOT ENABLE_DEVICE_THINLTO)
+  message(FATAL_ERROR "ENABLE_DEVICE_THINLTO_PER_FUNCTION needs ENABLE_DEVICE_THINLTO=ON")
 endif()
 # EMIT_LLVM_IR is the name before NCCL 2.32.6. Consume it on every configure, so it still works in a build
 # directory that already caches NCCL_EMIT_LLVM_IR. An entry left by the old option() carries its help string;
