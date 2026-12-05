@@ -15,25 +15,12 @@ from ml_api_tracing.inject_roctx.backends import triton as triton_backend
 from ml_api_tracing.marker_format import compose_marker
 
 
-class FindSpecWithout:
-    """Behave like find_spec but report one name as missing."""
-
-    def __init__(self, absent_name, real_find_spec):
-        self.absent_name = absent_name
-        self.real_find_spec = real_find_spec
-
-    def __call__(self, name, *args, **kwargs):
-        if name == self.absent_name:
-            return None
-        return self.real_find_spec(name, *args, **kwargs)
-
-
-def test_triton_backend_skips_when_triton_missing(monkeypatch):
+def test_triton_backend_skips_when_triton_missing(monkeypatch, find_spec_without):
     real_find_spec = importlib.util.find_spec
     monkeypatch.setattr(
         importlib.util,
         "find_spec",
-        FindSpecWithout("triton", real_find_spec),
+        find_spec_without("triton", real_find_spec),
     )
 
     warnings: List[tuple] = []
