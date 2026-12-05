@@ -189,6 +189,27 @@ class TestGpuPower(unittest.TestCase):
             return fixed_value
         return fixed_value + 1 if fixed_value == 0 else fixed_value - 1
 
+    @staticmethod
+    def _node_handle(gpu):
+        """Returns gpu's node handle, or None: only the node's primary GPU has one."""
+        try:
+            return amdsmi.amdsmi_get_node_handle(gpu)
+        except amdsmi.AmdSmiLibraryException:
+            return None
+
+    def _npm_enabled(self):
+        for gpu in self.common.processors:
+            node_handle = self._node_handle(gpu)
+            if node_handle is None:
+                continue
+            try:
+                npm_info = amdsmi.amdsmi_get_npm_info(node_handle)
+            except amdsmi.AmdSmiLibraryException:
+                continue
+            if npm_info["status"] == amdsmi.amdsmi_wrapper.AMDSMI_NPM_STATUS_ENABLED:
+                return True
+        return False
+
     def test_set_power_stabilization_param(self):
         """Set each Power Stabilization param and confirm the read-back changed, then restore.
 
@@ -213,6 +234,7 @@ class TestGpuPower(unittest.TestCase):
             (param_id.RAMP_STOP_DELAY, "ramp_stop_delay", 4),
             (param_id.ENABLE, "enabled", 0),
         )
+        npm_enabled = self._npm_enabled()
 
         with self.common.status_sweep():
             for i, gpu in enumerate(self.common.processors):
@@ -225,6 +247,15 @@ class TestGpuPower(unittest.TestCase):
                 ):
                     original = amdsmi.amdsmi_get_power_stabilization_info(gpu)
                 supported = original is not None
+                # With NPM enabled the params are node-wide: a write to a
+                # non-primary GPU succeeds but reads keep returning the node's
+                # value, so the round trips below only hold on the primary GPU.
+                if supported and npm_enabled and self._node_handle(gpu) is None:
+                    self.common.print(
+                        "\tNPM is enabled and this is not the node's primary GPU. "
+                        "Skipping set/read-back."
+                    )
+                    continue
                 accept = (
                     [amdsmi.AmdSmiStatus.SUCCESS]
                     if supported
