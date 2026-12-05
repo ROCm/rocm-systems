@@ -34,6 +34,10 @@ extern std::function<ncclResult_t(int /*cudaArch*/, int /*maxSharedMem*/, size_t
 
 // src/misc/coll_trace.cc: comm teardown tears the trace ring down through this.
 extern std::function<ncclResult_t(struct ncclComm*)> g_collTraceDestroy;
+
+// src/ras/ras.cc: init registers the init-time RAS diagnostics and teardown waits for them through these.
+extern std::function<void(const struct ncclComm*)> g_ncclRasCommExpectDiagnostics;
+extern std::function<void(const struct ncclComm*)> g_ncclRasCommWaitDiagnostics;
 extern std::function<ncclResult_t(struct ncclComm*)> g_ncclDdaIpcCommClosePeerMappings;
 
 extern std::function<ncclResult_t(struct ncclComm*)> g_ncclProfilerThreadDestroy;

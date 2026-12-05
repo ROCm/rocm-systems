@@ -302,8 +302,10 @@ ncclResult_t rasCollDiagInit(struct rasCollRequest** pReq, size_t* pReqLen, char
   if (ctx.hasCommFilter) ctx.commFilter = (*pReq)->diag.commFilter;
 
   *pReqLen = rasCollDataLength(RAS_COLL_DIAG);
-  NCCLCHECK(rasDiagnosticsCollectLocalPeerPayload(&ctx, pData, pNData));
-  return ncclSuccess;
+  ncclResult_t ret = rasDiagnosticsCollectLocalPeerPayload(&ctx, pData, pNData);
+  // [RCCL] Release a teardown waiting for this communicator even if the collection failed.
+  if (ctx.hasCommFilter) rasDiagInitCollected(&ctx.commFilter);
+  return ret;
 }
 
 // RAS_COLL_DIAG merge hook: variable-size payload concatenation. Peer payloads are self-delimiting

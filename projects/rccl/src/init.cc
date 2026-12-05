@@ -2990,7 +2990,10 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   }
   NCCLCHECKGOTO(ncclCalloc(&comm->gproxyConn, comm->nRanks), ret, fail);
 
-  if (ncclParamRasDiagnostics() && comm->rank == 0) ncclRunRasDiagnostics(comm);
+  if (ncclParamRasDiagnostics()) {
+    ncclRasCommExpectDiagnostics(comm); // [RCCL]
+    if (comm->rank == 0) ncclRunRasDiagnostics(comm);
+  }
   if (ncclParamDiagnostics()) NCCLCHECKGOTO(ncclRunDiagnostics(comm), ret, fail);
 
   timers[TIMER_INIT_CONNECT] = clockNano();
@@ -4709,6 +4712,8 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
   ncclResult_t ret = ncclSuccess;
   ncclResult_t proxyStopResult = ncclSuccess;
 
+  // [RCCL] Wait for the init-time RAS diagnostics; an abort skips the wait or ends it.
+  if (!COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) ncclRasCommWaitDiagnostics(comm);
   CUDACHECKGOTO(cudaSetDevice(comm->cudaDev), ret, fail);
 
   NCCLCHECKGOTO(latency_profiler::collTraceDestroy(comm), ret, fail);

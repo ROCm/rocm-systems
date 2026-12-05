@@ -176,6 +176,17 @@ void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t ms
   g_enqueuedMsgs.push_back({conn, msg, msgLen, front});
 }
 
+struct FlushedConn {
+  struct rasConnection* conn;
+  size_t enqueuedMsgs;
+  int collDiagInitCalls;
+};
+std::vector<FlushedConn> g_flushedConns;
+
+void rasConnFlushMsgs(struct rasConnection* conn) {
+  g_flushedConns.push_back({conn, g_enqueuedMsgs.size(), g_collDiagInitCalls});
+}
+
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------
@@ -437,6 +448,7 @@ std::vector<char> BuildRasCollComms(const std::vector<CommSpec>& comms) {
 
 void ResetWholeFileSeams() {
   g_enqueuedMsgs.clear();
+  g_flushedConns.clear();
   g_bcDeadPeerCalls = g_bcProfilerMaskCalls = 0;
   g_bcDeadPeerDone = g_bcProfilerMaskDone = false;
   g_collDiagInitResult = ncclSuccess;
@@ -768,6 +780,54 @@ TEST_F(RasCollectivesMicrotest, NetSendCollReq_ForwardsOnlyThroughReadyNonDelaye
   EXPECT_EQ(1, coll->nFwdSent);
   EXPECT_EQ(ready, coll->fwdConns[0]);
   EXPECT_FALSE(allDone);  // Sent one, received zero.
+}
+
+TEST_F(RasCollectivesMicrotest, NetSendCollReq_DiagForwardsAndFlushesBeforeLocalCollection) {
+  auto* next = MakeConn(10);
+  MakeSocketForConn(next, RAS_SOCK_READY, 0);
+  auto* prev = MakeConn(11);
+  MakeSocketForConn(prev, RAS_SOCK_READY, 0);
+  AddLinkConn(&rasNextLink, next);
+  AddLinkConn(&rasPrevLink, prev);
+
+  struct rasCollRequest req{};
+  req.type = RAS_COLL_DIAG;
+  req.rootAddr = MakeAddr(9);
+  req.rootId = 5;
+  struct rasCollective* coll = nullptr;
+  bool allDone = true;
+  EXPECT_EQ(ncclSuccess, rasNetSendCollReq(&req, &allDone, &coll));
+  ASSERT_NE(nullptr, coll);
+  ASSERT_EQ(2u, g_enqueuedMsgs.size());
+  EXPECT_EQ(rasMsgLength(RAS_MSG_COLLREQ) + rasCollDataLength(RAS_COLL_DIAG), g_enqueuedMsgs[0].msgLen);
+  EXPECT_EQ(RAS_COLL_DIAG, g_enqueuedMsgs[0].msg->collReq.type);
+  ASSERT_EQ(2u, g_flushedConns.size());
+  EXPECT_EQ(next, g_flushedConns[0].conn);
+  EXPECT_EQ(prev, g_flushedConns[1].conn);
+  for (const auto& flushed : g_flushedConns) {
+    EXPECT_EQ(2u, flushed.enqueuedMsgs);
+    EXPECT_EQ(0, flushed.collDiagInitCalls);
+  }
+  EXPECT_EQ(1, g_collDiagInitCalls);
+  ASSERT_EQ(4, coll->nData);
+  EXPECT_FALSE(allDone);
+}
+
+TEST_F(RasCollectivesMicrotest, NetSendCollReq_NonDiagCollectivesDoNotFlush) {
+  auto* ready = MakeConn(10);
+  MakeSocketForConn(ready, RAS_SOCK_READY, 0);
+  AddLinkConn(&rasNextLink, ready);
+
+  for (rasCollectiveType type : {RAS_COLL_CONNS, RAS_COLL_COMMS}) {
+    struct rasCollRequest req{};
+    req.type = type;
+    req.rootAddr = MakeAddr(9);
+    req.rootId = 5 + type;
+    EXPECT_EQ(ncclSuccess, rasNetSendCollReq(&req, nullptr, nullptr));
+  }
+  EXPECT_EQ(2u, g_enqueuedMsgs.size());
+  EXPECT_TRUE(g_flushedConns.empty());
+  EXPECT_EQ(0, g_collDiagInitCalls);
 }
 
 TEST_F(RasCollectivesMicrotest, NetSendCollReq_SkipsConnectionAlreadyVisitedThroughOtherLink) {
