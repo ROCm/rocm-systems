@@ -92,8 +92,71 @@ Point the variable at your local stream collection, e.g. add to your shell profi
 export ROCDECODE_CONFORMANCE_DIR="$HOME/Movies/rocDecodeConformance"
 ```
 
-Codecs whose directory is missing are reported as `WARNING` and skipped, so the sweep
-still runs (and CTest still passes) without the full data set.
+The two tools treat a missing codec directory differently. `validate.sh` reports it as
+`WARNING` and carries on, so it still runs (and CTest still passes) without the full data
+set. `run_conformance_sweep.py` treats a requested codec with no corpus as a failure; use
+`--codecs` to run a deliberate subset.
+
+`validate.sh` only ever reads this directory. `run_conformance_sweep.py` can also populate
+it, but only when it is empty: a directory that already holds a corpus is used as it is and
+never written to, so your own streams are safe there.
+
+## `run_rocdecode.py` — CI entry point
+
+`run_rocdecode.py` is the script the media libs CI job invokes. It builds and runs the
+installed CTest suite, then the conformance sweep, against an **installed ROCm tree**
+(`$ROCM_PATH/share/rocdecode/`) rather than a source checkout — use `validate.sh` when
+working in the repo.
+
+A conformance failure fails the run, as does a missing sweep runner.
+
+## `run_conformance_sweep.py` — the conformance sweep
+
+Run by `run_rocdecode.py`, and runnable on its own for local debugging. It builds the
+`videoDecode` sample, then runs `testScripts/run_rocDecode_Conformance.py` once per codec
+and turns the per-codec exit codes into a single verdict.
+
+```shell
+python test/run_conformance_sweep.py [--codecs AVC,HEVC] [--conformance-dir DIR]
+```
+
+| Option | Description |
+| --- | --- |
+| `--conformance-dir DIR` | Use the corpus already at this path. |
+| `--codecs LIST` | Comma-separated codecs to run (default: all four). The supported way to run a deliberate subset — a requested codec with no corpus is a failure, not a skip. |
+| `--gpu-device-id N` | HIP device ordinal to decode on (default: `0`), so it follows `HIP_VISIBLE_DEVICES`. |
+| `--results-dir DIR` | Where per-codec logs are written (default: `./conformance-results`). |
+| `--videodecode-exe PATH` | Use this binary instead of building the sample. |
+
+### Conformance streams
+
+The conformance streams are not published with the build artifacts. Supply your own and
+point `ROCDECODE_CONFORMANCE_DIR` at them, or pass `--conformance-dir`. See
+[Conformance stream location](#conformance-stream-location) for the expected layout and how
+an existing directory is treated.
+
+| Variable | Purpose |
+| --- | --- |
+| `ROCDECODE_CONFORMANCE_DIR` | Corpus location. |
+| `ROCDECODE_CONFORMANCE_REQUIRED` | Fail instead of skipping when there is no corpus. |
+
+An unreachable corpus fails the sweep wherever `ROCDECODE_CONFORMANCE_REQUIRED` is set, and
+CI sets it for every run except pull requests from forks. Without it — fork PRs, and local
+runs — the sweep prints a skip banner and exits `0` instead, so a green run has not
+necessarily decoded anything.
+
+### Reading the results
+
+Each codec prints a tally on one line, which is the quickest way to read a per-codec result
+out of a log holding all four:
+
+```
+CONFORMANCE_COUNTS total=127 passed=127 digest_failures=0 teardown_failures=0 unfinished=0 skipped=0
+```
+
+The five counts are disjoint and sum to `total`. Every failing stream is also named
+individually on stdout. Per-codec logs land under `--results-dir`, with the full transcript
+in `rocDecode_output.log` and the digest lines in `rocDecode_conformance.log`.
 
 ## `perf_regression.py` — performance regression check
 
@@ -287,4 +350,3 @@ Requires `ROCDECODE_PERF_DIR` (streams + baseline) as described under
 `pandas` and `lxml` must be installed (`pip install pandas lxml`).
 
 <!-- Add future skills here as new "### /<skill-name> — <summary>" subsections. -->
-
