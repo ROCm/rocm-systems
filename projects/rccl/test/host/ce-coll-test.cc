@@ -1008,15 +1008,24 @@ INSTANTIATE_TEST_SUITE_P(LaunchPaths, CeAlltoAllvSyncMicrotest,
                                            LaunchPath::kLegacyNullStream, LaunchPath::kGraphCapture),
                          LaunchPathName);
 
-// NCCL_CE_BATCH_CAPTURE_ENABLE (NCCL 2.32.6): captured CE copies take hipMemcpyBatchAsync only when opted in and the
-// driver can capture batch copies; otherwise they fall back to per-op hipMemcpyAsync.
+// A driver that can capture batch copies: RCCL's capture minimum is INT_MAX, so only a scripted version reaches it.
+constexpr int kBatchCaptureDriverVersion = INT_MAX;
+// 16 copies at intraBatchSyncFreq 2 form 8 rounds: 7 syncs between rounds, plus 1 under capture to keep the count even.
+constexpr int kSyncedOps = 16;
+constexpr uint32_t kSyncFreq = 2;
+constexpr int kSyncRounds = kSyncedOps / kSyncFreq;
+
+// Captured CE copies batch only with NCCL_CE_BATCH_CAPTURE_ENABLE and a capture-capable driver; else per-op copies.
 class CeBatchCaptureMicrotest : public CeCollDoneEventMicrotest {
  protected:
-  uint8_t src_[3] = {}, dst_[3] = {};
-  void* srcs_[3] = {&src_[0], &src_[1], &src_[2]};
-  void* dsts_[3] = {&dst_[0], &dst_[1], &dst_[2]};
-  size_t sizes_[3] = {1, 1, 1};
-  int64_t captureEnable_ = 0;
+  static constexpr int kMaxOps = 16;
+  uint8_t src_[kMaxOps] = {};
+  uint8_t dst_[kMaxOps] = {};
+  void* srcs_[kMaxOps] = {};
+  void* dsts_[kMaxOps] = {};
+  size_t sizes_[kMaxOps] = {};
+  int64_t captureEnable_ = -1;  // -1 leaves the param at its default
+  int64_t batchAsyncEnable_ = 1;
   int batchCalls_ = 0;
 #ifdef CE_BATCH_ASYNC_SUPPORTED
   hipMemcpyAttributes attrs_[1] = {};
@@ -1029,8 +1038,12 @@ class CeBatchCaptureMicrotest : public CeCollDoneEventMicrotest {
       }};
 #endif
   ScopedHook<int64_t(const char*, int64_t)> paramHook_{g_loadParam, [this](const char* env, int64_t deft) -> int64_t {
-    if (std::strcmp(env, "RCCL_CE_BATCH_ASYNC_ENABLE") == 0) return 1;
-    if (std::strcmp(env, "CE_BATCH_CAPTURE_ENABLE") == 0) return captureEnable_;
+    if (std::strcmp(env, "RCCL_CE_BATCH_ASYNC_ENABLE") == 0) {
+      return batchAsyncEnable_;
+    }
+    if (captureEnable_ >= 0 && std::strcmp(env, "CE_BATCH_CAPTURE_ENABLE") == 0) {
+      return captureEnable_;
+    }
     return deft;
   }};
 
@@ -1039,20 +1052,26 @@ class CeBatchCaptureMicrotest : public CeCollDoneEventMicrotest {
 #ifndef CE_BATCH_ASYNC_SUPPORTED
     GTEST_SKIP() << "hip_runtime_api.h has no hipMemcpyBatchAsync, so ce_coll.cc builds without the batch path";
 #endif
+    for (int i = 0; i < kMaxOps; ++i) {
+      srcs_[i] = &src_[i];
+      dsts_[i] = &dst_[i];
+      sizes_[i] = 1;
+    }
   }
   void TearDown() override {
     ncclCudaDriverVersionCache = kDefaultCudaDriverVersion;
     CeCollDoneEventMicrotest::TearDown();
   }
 
-  ncclResult_t LaunchOps(bool capturing, int driverVersion) {
+  ncclResult_t LaunchOps(bool capturing, int driverVersion, int numOps = 3, bool intraBatchSync = false) {
     comm_->planner.capturingGraph.graphId = capturing ? kCaptureGraphId : ULLONG_MAX;
     ncclCudaDriverVersionCache = driverVersion;
     ncclCeBatchOpsParams params = {};
     params.srcs = srcs_;
     params.dsts = dsts_;
     params.sizes = sizes_;
-    params.numOps = 3;
+    params.numOps = numOps;
+    params.intraBatchSync = intraBatchSync;
 #ifdef CE_BATCH_ASYNC_SUPPORTED
     params.attrs = attrs_;
     params.attrIdxs = attrIdxs_;
@@ -1060,10 +1079,11 @@ class CeBatchCaptureMicrotest : public CeCollDoneEventMicrotest {
     std::string log;
     return Run([&]() { return ncclCeLaunchBatchOps(comm_.get(), &params, launchStream_, &args_); }, &log);
   }
+  ncclResult_t LaunchSyncedOps(bool capturing) {
+    comm_->ceColl.intraBatchSyncFreq = kSyncFreq;
+    return LaunchOps(capturing, kBatchCaptureDriverVersion, kSyncedOps, /*intraBatchSync=*/true);
+  }
 };
-
-// A driver that can capture batch copies: RCCL's capture minimum is INT_MAX, so only a scripted version reaches it.
-constexpr int kBatchCaptureDriverVersion = INT_MAX;
 
 TEST_F(CeBatchCaptureMicrotest, NotCapturing_UsesBatchCopy) {
   ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/false, kBatchCaptureDriverVersion));
@@ -1089,6 +1109,43 @@ TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOnCapableDriver_UsesBatchCopy) 
   ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, kBatchCaptureDriverVersion));
   EXPECT_EQ(1, batchCalls_) << "NCCL_CE_BATCH_CAPTURE_ENABLE=1 must batch captured copies";
   EXPECT_EQ(0, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInWithBatchCopiesDisabled_FallsBackToPerOpCopiesWithEvenSyncs) {
+  captureEnable_ = 1;
+  batchAsyncEnable_ = 0;
+  const bool toggleBefore = comm_->ceColl.useCompletePtr;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true));
+
+  EXPECT_EQ(0, batchCalls_);
+  EXPECT_EQ(kSyncedOps, copies_);
+  EXPECT_EQ(toggleBefore, comm_->ceColl.useCompletePtr) << "an odd sync count desyncs the next graph replay";
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInWithIntraBatchSync_IssuesThePerOpPathsEvenSyncCount) {
+  const bool toggleBefore = comm_->ceColl.useCompletePtr;
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true));
+  ASSERT_EQ(kSyncedOps, copies_);
+  const int perOpSyncs = syncs_;
+  syncs_ = 0;
+  copies_ = 0;
+  captureEnable_ = 1;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true));
+
+  EXPECT_EQ(kSyncRounds, batchCalls_);
+  EXPECT_EQ(0, copies_);
+  EXPECT_EQ(perOpSyncs, syncs_);
+  EXPECT_EQ(toggleBefore, comm_->ceColl.useCompletePtr) << "an odd sync count desyncs the next graph replay";
+}
+
+TEST_F(CeBatchCaptureMicrotest, NotCapturing_IntraBatchSync_SyncsOnlyBetweenBatches) {
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/false));
+
+  EXPECT_EQ(kSyncRounds, batchCalls_);
+  EXPECT_EQ(0, copies_);
+  EXPECT_EQ(kSyncRounds - 1, syncs_);
 }
 
 // Hierarchical CE AllGather rail algorithm selection (ncclHierCeAllGatherUseRing). Sizes are per rank; the
