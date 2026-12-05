@@ -50,8 +50,14 @@
 #include "common/platform_filter.h"
 #include "gtest/gtest.h"
 #include <assert.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+#include <fstream>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <memory>
@@ -138,6 +144,119 @@ bool SkipCurrentTest(const char* reason) {
   SkippedTestTracker::getInstance().recordSkip(test_name, reason);
   std::cout << "[ SKIPPED ] " << test_name << " : " << reason << "\n";
   return true;
+}
+
+namespace {
+
+// KFD publishes one node per process here, named by the init-namespace pid.
+const char kKfdProcRoot[] = "/sys/class/kfd/kfd/proc";
+
+// A multiple of, and above, ROCr's 2 MiB fragment block: one KFD allocation,
+// charged and refunded in full inside the alloc and free ioctls.
+const uint64_t kVramProbeSize = 3ULL * 2 * 1024 * 1024;
+
+bool ReadVramCounter(const std::string& node, uint32_t gpu_id, uint64_t* value) {
+  std::ifstream file(node + "/vram_" + std::to_string(gpu_id));
+  if (!file.is_open()) return false;
+
+  uint64_t v = 0;
+  if (!(file >> v)) return false;
+
+  *value = v;
+  return true;
+}
+
+// Every process node holding a counter for |gpu_id|, with its current reading.
+std::map<std::string, uint64_t> ReadAllVramCounters(uint32_t gpu_id) {
+  std::map<std::string, uint64_t> readings;
+  DIR* dir = opendir(kKfdProcRoot);
+  if (dir == nullptr) return readings;
+
+  while (struct dirent* entry = readdir(dir)) {
+    const char* name = entry->d_name;
+    if (name[0] == '\0' || strspn(name, "0123456789") != strlen(name)) continue;
+
+    const std::string node = std::string(kKfdProcRoot) + "/" + name;
+    uint64_t value = 0;
+    if (ReadVramCounter(node, gpu_id, &value)) readings[node] = value;
+  }
+  closedir(dir);
+  return readings;
+}
+
+// getpid() cannot name this process's node inside a PID namespace and may name
+// another process's, so accept only the one node that tracks a probe exactly.
+bool FindOwnKfdProcNode(hsa_agent_t agent, uint32_t gpu_id, std::string* node) {
+  hsa_amd_memory_pool_t pool;
+  pool.handle = 0;
+  if (hsa_amd_agent_iterate_memory_pools(agent, GetGlobalMemoryPool, &pool) !=
+          HSA_STATUS_SUCCESS ||
+      pool.handle == 0) {
+    return false;
+  }
+
+  const std::map<std::string, uint64_t> before = ReadAllVramCounters(gpu_id);
+  if (before.empty()) return false;
+
+  void* probe = nullptr;
+  if (hsa_amd_memory_pool_allocate(pool, kVramProbeSize, 0, &probe) != HSA_STATUS_SUCCESS) {
+    return false;
+  }
+  const std::map<std::string, uint64_t> charged = ReadAllVramCounters(gpu_id);
+  if (hsa_amd_memory_pool_free(probe) != HSA_STATUS_SUCCESS) return false;
+  const std::map<std::string, uint64_t> refunded = ReadAllVramCounters(gpu_id);
+
+  std::string match;
+  for (const auto& entry : before) {
+    const auto c = charged.find(entry.first);
+    const auto r = refunded.find(entry.first);
+    if (c == charged.end() || r == refunded.end()) continue;
+    if (c->second != entry.second + kVramProbeSize || r->second != entry.second) continue;
+    // Two nodes tracking the probe means neither can be trusted.
+    if (!match.empty()) return false;
+    match = entry.first;
+  }
+
+  if (match.empty()) return false;
+  *node = match;
+  return true;
+}
+
+}  // namespace
+
+bool GetProcessVramUsage(hsa_agent_t agent, uint64_t* usage) {
+  if (usage == nullptr) return false;
+
+  // On an APU this diverts allocation to a dmabuf import, which KFD never
+  // charges to the counter, so report it unreadable rather than assert on it.
+  const char* udmabuf = getenv("HSA_USE_UDMABUF");
+  if (udmabuf != nullptr && atoi(udmabuf) != 0) return false;
+
+  // DRIVER_UID is the KFD gpu_id, which is what names the counter file.
+  uint32_t gpu_id = 0;
+  if (hsa_agent_get_info(agent, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_DRIVER_UID),
+                         &gpu_id) != HSA_STATUS_SUCCESS) {
+    return false;
+  }
+
+  // The node is located once per process; a forked child has its own node.
+  static std::mutex node_lock;
+  static pid_t node_pid = 0;
+  static std::string node_path;
+
+  std::string node;
+  {
+    std::lock_guard<std::mutex> lock(node_lock);
+    if (node_pid != getpid() || node_path.empty()) {
+      node_path.clear();
+      if (!FindOwnKfdProcNode(agent, gpu_id, &node_path)) return false;
+      node_pid = getpid();
+    }
+    node = node_path;
+  }
+
+  // An absent file means this agent is not one of the process's KFD devices.
+  return ReadVramCounter(node, gpu_id, usage);
 }
 
 bool SkipOnWsl(const char* reason) {
