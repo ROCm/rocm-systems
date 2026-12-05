@@ -319,6 +319,22 @@ endif()
 
 target_sources( ${CORE_RUNTIME_TARGET} PRIVATE ${SRCS} ${SRC_OS} ${SRC_XDNA} )
 
+## gfx13 shaders need an LLVM that knows gfx1310 (LLVM 22 does not).  Without
+## one, build the other targets and reject gfx13 GPUs at agent creation.
+find_package( Clang REQUIRED HINTS ${CMAKE_PREFIX_PATH}/llvm PATHS /opt/rocm/llvm )
+get_property( GFX13_PROBE_CLANG TARGET clang PROPERTY LOCATION )
+file( WRITE ${CMAKE_CURRENT_BINARY_DIR}/gfx13_probe.s "" )
+execute_process( COMMAND ${GFX13_PROBE_CLANG} -x assembler -target amdgcn-amd-amdhsa -mcpu=gfx1310
+                         -c ${CMAKE_CURRENT_BINARY_DIR}/gfx13_probe.s -o ${CMAKE_CURRENT_BINARY_DIR}/gfx13_probe.o
+                 RESULT_VARIABLE GFX13_PROBE_RESULT OUTPUT_QUIET ERROR_QUIET )
+if( GFX13_PROBE_RESULT EQUAL 0 )
+  set( GFX13_SHADERS ON )
+else()
+  set( GFX13_SHADERS OFF )
+  message( WARNING "${GFX13_PROBE_CLANG} does not support gfx1310: building without gfx13 shaders, gfx13 GPUs will not be usable" )
+  target_compile_definitions( ${CORE_RUNTIME_TARGET} PRIVATE ROCR_NO_GFX13_SHADERS )
+endif()
+
 ## Depend on trap handler target.
 add_subdirectory( ${CMAKE_CURRENT_SOURCE_DIR}/core/runtime/trap_handler )
 add_dependencies( ${CORE_RUNTIME_TARGET} amd_trap_handler_v2 )

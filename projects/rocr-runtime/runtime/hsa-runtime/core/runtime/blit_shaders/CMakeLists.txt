@@ -54,6 +54,11 @@ set (TARGET_DEVS "gfx900;gfx1010;gfx1030;gfx1100;gfx1200;gfx1250;gfx1310")
 # Set the postfix for each target device
 set (POSTFIX "9;1010;10;11;12;1250;13")
 
+if (NOT GFX13_SHADERS)
+	list (REMOVE_ITEM TARGET_DEVS gfx1310)
+	list (REMOVE_ITEM POSTFIX 13)
+endif()
+
 # If verbose output is enabled, print paths and target devices
 if(${CMAKE_VERBOSE_MAKEFILE})
 	get_property(clang_path TARGET clang PROPERTY LOCATION)

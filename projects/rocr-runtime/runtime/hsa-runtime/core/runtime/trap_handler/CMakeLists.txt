@@ -58,6 +58,14 @@ set (POSTFIX "9;942;950;1010;10;11;12;1250;1250_rev0;13")
 set (SOURCE_SUFFIX ";;;;;;_gfx12;_gfx12;_gfx12;_gfx13")
 set (ASM_DEFSYM ";;;;;;;;HAVE_VOP3PX_FIXUP=1;")
 
+if (NOT GFX13_SHADERS)
+  list (FIND TARGET_DEVS gfx1310 _gfx13)
+  list (REMOVE_AT TARGET_DEVS ${_gfx13})
+  list (REMOVE_AT POSTFIX ${_gfx13})
+  list (REMOVE_AT SOURCE_SUFFIX ${_gfx13})
+  list (REMOVE_AT ASM_DEFSYM ${_gfx13})
+endif()
+
 # The four lists above are indexed in parallel, so a miscounted separator in
 # any one of them silently pairs a value with the wrong target rather than
 # failing.  Keep them the same length.
