@@ -72,6 +72,7 @@ rccl_add_tuning_micro_binary(rccl-UnitTestsMicroTuningGeneral tuning-general-tes
     fakes/transport_stubs.cc
     fakes/tuning_fakes.cc
     fakes/wrap_fakes.cc
+    fakes/xtp_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/dev_runtime.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 

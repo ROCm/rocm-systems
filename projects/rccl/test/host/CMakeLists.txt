@@ -456,6 +456,7 @@ function(rccl_define_micro_source_lists)
     fakes/strongstream_stubs.cc
     fakes/sym_kernels_fakes.cc
     fakes/tuning_fakes.cc
+    fakes/xtp_fakes.cc
     fakes/rccl_arch_thresholds_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/argcheck.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
@@ -1210,6 +1211,7 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroWrap wrap-test.cc ${_MICRO_ROOT_TE
     fakes/transport_stubs.cc
     fakes/tuning_fakes.cc
     fakes/wrap_fakes.cc
+    fakes/xtp_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/dev_runtime.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 

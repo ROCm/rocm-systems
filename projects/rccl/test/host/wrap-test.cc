@@ -55,6 +55,7 @@
 #include "fakes/env_fakes.h"                         // SetMicroEnv/SetMicroEnvAbsent/ClearMicroEnv
 #include "fakes/hip_fakes.h"                         // g_hipGetLastError
 #include "fakes/wrap_fakes.h"                        // rccl_wrap.cc's dependency seams
+#include "fakes/xtp_fakes.h"                         // g_xtpClassAInt
 #include "graph/topo.h"                              // ncclTopoSystem/ncclTopoNode (MakeCommWithArch)
 
 // RCCL_PARAM/NCCL_PARAM redirector: routes every generated rcclParamXxx()/
@@ -2765,6 +2766,179 @@ TEST(WrapMicrotest, SetP2pNetChunkSize_EnvPresentReturnsInvalid) {
   int rcclP2pNetChunkSize = -100;
   rcclSetP2pNetChunkSize(comm, rcclP2pNetChunkSize);
   EXPECT_EQ(RCCL_VALUE_INVALID, rcclP2pNetChunkSize);
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+// ===========================================================================
+// XTP profile consults in rcclSetPxn and rcclSetP2pNetChunkSize. The profile
+// beats the built-in, an env var beats the profile, and an out-of-range value
+// falls back to the built-in.
+// ===========================================================================
+
+namespace {
+// Answers `key` with `value` and counts every lookup; restores the defaults on exit.
+class ScopedXtpProfile {
+ public:
+  ScopedXtpProfile(const char* key, int64_t value) {
+    g_xtpClassAInt = [this, key, value](ncclComm*, const char* k, int64_t* out) {
+      lookups++;
+      if (strcmp(k, key) != 0) return false;
+      *out = value;
+      return true;
+    };
+  }
+  ScopedXtpProfile(const ScopedXtpProfile&) = delete;
+  ScopedXtpProfile& operator=(const ScopedXtpProfile&) = delete;
+  ~ScopedXtpProfile() { ResetXtpFakes(); }
+  int lookups = 0;
+};
+}  // namespace
+
+TEST(WrapMicrotest, SetPxn_XtpValueReplacesBuiltIn) {
+  ncclComm* comm = MakeCommWithArch("gfx950");
+  comm->nRanks = 16;  // the built-in would disable PXN here
+  SetMicroEnvAbsent("NCCL_PXN_DISABLE");
+  ScopedXtpProfile profile("PXN_DISABLE", 0);
+  int rcclPxnDisable = -100;
+  rcclSetPxn(comm, rcclPxnDisable);
+  EXPECT_EQ(0, rcclPxnDisable);
+  EXPECT_EQ(0, comm->pxnDisable);
+  EXPECT_TRUE(comm->enableCustColl);
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, SetPxn_XtpCoversAnArchTheBuiltInDoesNotKnow) {
+  ncclComm* comm = MakeCommWithArch("gfx90a");
+  SetMicroEnvAbsent("NCCL_PXN_DISABLE");
+  ScopedXtpProfile profile("PXN_DISABLE", 1);
+  int rcclPxnDisable = -100;
+  rcclSetPxn(comm, rcclPxnDisable);
+  EXPECT_EQ(1, rcclPxnDisable);  // not RCCL_VALUE_INVALID, which the arch gate would give
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, SetPxn_XtpValueBeatsTheGfx1250Default) {
+  ncclComm* comm = MakeCommWithArch("gfx1250");
+  SetMicroEnvAbsent("NCCL_PXN_DISABLE");
+  ScopedXtpProfile profile("PXN_DISABLE", 0);
+  int rcclPxnDisable = -100;
+  rcclSetPxn(comm, rcclPxnDisable);
+  EXPECT_EQ(0, rcclPxnDisable);  // gfx1250 alone would give 1
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, SetPxn_EnvBeatsXtpAndSkipsTheLookup) {
+  ncclComm* comm = MakeCommWithArch("gfx950");
+  SetMicroEnv("NCCL_PXN_DISABLE", "1");
+  ScopedXtpProfile profile("PXN_DISABLE", 0);
+  int rcclPxnDisable = -100;
+  rcclSetPxn(comm, rcclPxnDisable);
+  EXPECT_EQ(RCCL_VALUE_INVALID, rcclPxnDisable);
+  EXPECT_EQ(0, profile.lookups);
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, SetPxn_XtpOutOfRangeValueFallsBackToBuiltIn) {
+  ncclComm* comm = MakeCommWithArch("gfx950");
+  comm->nRanks = 16;
+  SetMicroEnvAbsent("NCCL_PXN_DISABLE");
+  ScopedXtpProfile profile("PXN_DISABLE", 7);  // only 0 and 1 are valid
+  int rcclPxnDisable = -100;
+  rcclSetPxn(comm, rcclPxnDisable);
+  EXPECT_EQ(1, rcclPxnDisable);  // the built-in's answer for 16 ranks on gfx950
+  EXPECT_EQ(1, profile.lookups);
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, SetPxn_ProfileWithoutTheKnobFallsBackToBuiltIn) {
+  ncclComm* comm = MakeCommWithArch("gfx950");
+  comm->nRanks = 32;
+  SetMicroEnvAbsent("NCCL_PXN_DISABLE");
+  ScopedXtpProfile profile("SOME_OTHER_KNOB", 1);
+  int rcclPxnDisable = -100;
+  rcclSetPxn(comm, rcclPxnDisable);
+  EXPECT_EQ(0, rcclPxnDisable);  // the built-in's answer for 32 ranks on gfx950
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, SetP2pNetChunkSize_XtpValueReplacesBuiltIn) {
+  ncclComm* comm = MakeCommWithArch("gfx950");
+  comm->nRanks = 10;  // the built-in would give 1 << 17
+  SetMicroEnvAbsent("NCCL_P2P_NET_CHUNKSIZE");
+  ScopedXtpProfile profile("P2P_NET_CHUNKSIZE", 393216);
+  int rcclP2pNetChunkSize = -100;
+  rcclSetP2pNetChunkSize(comm, rcclP2pNetChunkSize);
+  EXPECT_EQ(393216, rcclP2pNetChunkSize);
+  EXPECT_EQ(393216, comm->p2pNetChunkSize);
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, SetP2pNetChunkSize_XtpCoversAnArchTheBuiltInDoesNotKnow) {
+  ncclComm* comm = MakeCommWithArch("gfx90a");
+  SetMicroEnvAbsent("NCCL_P2P_NET_CHUNKSIZE");
+  ScopedXtpProfile profile("P2P_NET_CHUNKSIZE", 131072);
+  int rcclP2pNetChunkSize = -100;
+  rcclSetP2pNetChunkSize(comm, rcclP2pNetChunkSize);
+  EXPECT_EQ(131072, rcclP2pNetChunkSize);
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, SetP2pNetChunkSize_EnvBeatsXtpAndSkipsTheLookup) {
+  ncclComm* comm = MakeCommWithArch("gfx950");
+  SetMicroEnv("NCCL_P2P_NET_CHUNKSIZE", "65536");
+  ScopedXtpProfile profile("P2P_NET_CHUNKSIZE", 393216);
+  int rcclP2pNetChunkSize = -100;
+  rcclSetP2pNetChunkSize(comm, rcclP2pNetChunkSize);
+  EXPECT_EQ(RCCL_VALUE_INVALID, rcclP2pNetChunkSize);
+  EXPECT_EQ(0, profile.lookups);
+  ClearMicroEnv();
+  DeleteCommWithArch(comm);
+}
+
+// p2pChunkSize * NCCL_STEPS must fit an int at init, so the cap is INT_MAX / NCCL_STEPS.
+TEST(WrapMicrotest, SetP2pNetChunkSize_XtpValueAtTheCapIsAcceptedAndOneAboveIsNot) {
+  const int64_t cap = INT_MAX / NCCL_STEPS;
+  {
+    ncclComm* comm = MakeCommWithArch("gfx950");
+    comm->nRanks = 10;
+    SetMicroEnvAbsent("NCCL_P2P_NET_CHUNKSIZE");
+    ScopedXtpProfile profile("P2P_NET_CHUNKSIZE", cap);
+    int rcclP2pNetChunkSize = -100;
+    rcclSetP2pNetChunkSize(comm, rcclP2pNetChunkSize);
+    EXPECT_EQ((int)cap, rcclP2pNetChunkSize);
+    ClearMicroEnv();
+    DeleteCommWithArch(comm);
+  }
+  {
+    ncclComm* comm = MakeCommWithArch("gfx950");
+    comm->nRanks = 10;
+    SetMicroEnvAbsent("NCCL_P2P_NET_CHUNKSIZE");
+    ScopedXtpProfile profile("P2P_NET_CHUNKSIZE", cap + 1);
+    int rcclP2pNetChunkSize = -100;
+    rcclSetP2pNetChunkSize(comm, rcclP2pNetChunkSize);
+    EXPECT_EQ(1 << 17, rcclP2pNetChunkSize);  // the built-in's answer for 10 ranks on gfx950
+    ClearMicroEnv();
+    DeleteCommWithArch(comm);
+  }
+}
+
+TEST(WrapMicrotest, SetP2pNetChunkSize_XtpNonPositiveValueFallsBackToBuiltIn) {
+  ncclComm* comm = MakeCommWithArch("gfx950");
+  comm->nRanks = 10;
+  SetMicroEnvAbsent("NCCL_P2P_NET_CHUNKSIZE");
+  ScopedXtpProfile profile("P2P_NET_CHUNKSIZE", 0);
+  int rcclP2pNetChunkSize = -100;
+  rcclSetP2pNetChunkSize(comm, rcclP2pNetChunkSize);
+  EXPECT_EQ(1 << 17, rcclP2pNetChunkSize);
   ClearMicroEnv();
   DeleteCommWithArch(comm);
 }

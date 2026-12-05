@@ -112,6 +112,20 @@ in the following table.
       - | ``0``: Disabled (default).
         | ``1``: Enabled.
 
+    * - | ``RCCL_XTP``
+        | Path to a bundle of XTP tuning profiles. When set, RCCL loads the XTP
+          profile reader (``libintellitune.so``) once at runtime with ``dlopen``
+          and takes ``PXN_DISABLE`` and ``P2P_NET_CHUNKSIZE`` from the profile
+          that matches the communicator. An explicit ``NCCL_PXN_DISABLE`` or
+          ``NCCL_P2P_NET_CHUNKSIZE`` overrides the profile for that knob. If
+          the reader or bundle cannot be used, or no profile matches, RCCL
+          keeps its built-in tuning. ``RCCL_XTP`` must be visible to all
+          ranks (for example, forwarded by your launcher on multi-node runs,
+          with the bundle available on every node). If only some ranks load
+          the profile, communicator init fails.
+      - | Unset: No profile is loaded and tuning is unchanged (default).
+        | Directory path: Load the profile bundle in that directory.
+
     * - | ``RCCL_HIERARCHICAL_LAZY_INIT``
         | Controls when a communicator of eight or more nodes builds the
           sub-communicators that hierarchical AllGather uses. Ignored when
