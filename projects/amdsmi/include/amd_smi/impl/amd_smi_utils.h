@@ -56,6 +56,14 @@ bool smi_amdgpu_has_xgmi_host_link(amd::smi::AMDSmiGPUDevice* device);
 // no such sensor), otherwise writes *temperature.
 amdsmi_status_t smi_amdgpu_plx_temp_from_metrics(const amdsmi_gpu_metrics_t& metrics,
                                                  int64_t* temperature);
+// True when sensor_type falls in a range amdsmi_temperature_type_t declares and
+// metric is a defined amdsmi_temperature_metric_t value.
+bool smi_amdgpu_is_valid_temp_query(amdsmi_temperature_type_t sensor_type,
+                                    amdsmi_temperature_metric_t metric);
+// Converts a hwmon reading in millidegrees Celsius to degrees. The driver
+// reports a limit it does not define as absolute zero (-273150), so that
+// reading, or anything below it, is NOT_SUPPORTED and *temperature is unchanged.
+amdsmi_status_t smi_amdgpu_temp_from_millidegrees(int64_t millidegrees, int64_t* temperature);
 amdsmi_status_t smi_amdgpu_get_market_name_from_dev_id(amd::smi::AMDSmiGPUDevice* device,
                                                        char* market_name);
 amdsmi_status_t smi_amdgpu_is_gpu_power_management_enabled(amd::smi::AMDSmiGPUDevice* device,

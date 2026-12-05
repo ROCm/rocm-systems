@@ -8636,7 +8636,10 @@ amdsmi_status_t amdsmi_get_gpu_vbios_info(amdsmi_processor_handle processor_hand
  *  is supported with the provided, arguments and ::AMDSMI_STATUS_NOT_SUPPORTED if it is not
  *  supported with the provided arguments.
  *
- *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
+ *  ::AMDSMI_STATUS_INVAL if @p sensor_type or @p metric is not a defined value,
+ *  ::AMDSMI_STATUS_NOT_SUPPORTED if the sensor does not report @p metric,
+ *  non-zero on other failures
  */
 amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
                                        amdsmi_temperature_type_t sensor_type,
