@@ -2,7 +2,7 @@
 
 ## Description
 
-Attributes AMD GPU kernel performance back to the PyTorch, Triton and JAX operators that launched them with rocprof-compute.
+Uses rocprof-compute to attribute AMD GPU kernel performance to the PyTorch, Triton and JAX operators that launched the kernels.
 
 ## Owner
 

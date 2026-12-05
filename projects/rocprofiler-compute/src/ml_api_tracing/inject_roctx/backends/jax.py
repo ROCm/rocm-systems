@@ -24,7 +24,7 @@ except ImportError:
     jax = Primitive = PjitFunction = None
 
 _BACKEND_NAME = "jax"
-# active is True while a JAX range is open on the thread.
+# The active attribute is True while a JAX range is open on the thread.
 _open_range = threading.local()
 
 
@@ -51,7 +51,10 @@ def install() -> None:
 def _wrap_call(
     call: Callable[..., Any], marker_prefix: str, name_attribute: str
 ) -> Callable[..., Any]:
-    """Return call in a ROCTX range named after an attribute of its first argument."""
+    """Wrap call so that it runs in a ROCTX range.
+
+    The range is named after an attribute of the first argument.
+    """
 
     @wraps(call)
     def call_in_range(target: object, /, *args: Any, **kwargs: Any) -> object:
@@ -64,7 +67,7 @@ def _wrap_call(
 def _wrap_transform(
     transform: Callable[..., Any], marker_prefix: str
 ) -> Callable[..., Any]:
-    """Return transform, whose result runs in a ROCTX range on each call."""
+    """Wrap transform so that the function it returns runs in a ROCTX range."""
 
     @wraps(transform)
     def transform_in_range(*args: Any, **kwargs: Any) -> Callable[..., Any]:
@@ -74,7 +77,7 @@ def _wrap_transform(
 
 
 def _wrap_shard_map(shard_map: Callable[..., Any]) -> Callable[..., Any]:
-    """Return shard_map, whose result runs in a ROCTX range on each call.
+    """Wrap shard_map so that the function it returns runs in a ROCTX range.
 
     Without its positional function, shard_map returns a decorator, which gets
     the same wrapper.
@@ -90,7 +93,7 @@ def _wrap_shard_map(shard_map: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _wrap_mapped(mapped: Callable[..., Any], marker_prefix: str) -> Callable[..., Any]:
-    """Return mapped in a ROCTX range named after the user function."""
+    """Wrap mapped so that it runs in a ROCTX range named after the user function."""
     marker = f"{marker_prefix}.{getattr(mapped, '__name__', '<unknown>')}"
 
     @wraps(mapped)

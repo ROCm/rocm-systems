@@ -22,8 +22,7 @@ _BACKENDS_PACKAGE = f"{__package__}.backends"
 def install_global_wraps(frameworks: List[str]) -> None:
     """Load the ROCTX bindings, then install the backend of each framework.
 
-    The ROCTX bindings load before any framework. A backend that fails to
-    install is skipped after a warning.
+    A backend that fails to install is skipped after a warning.
     """
     if not frameworks or not _load_roctx():
         return
@@ -38,7 +37,7 @@ def install_global_wraps(frameworks: List[str]) -> None:
 
 
 def _load_roctx() -> bool:
-    """Load the ROCTX Python bindings. Return False after a warning if missing."""
+    """Load the ROCTX Python bindings. Warn and return False when they are missing."""
     python = f"python{sys.version_info.major}.{sys.version_info.minor}"
     console_log("ml api trace", f"Workload Python Version: {python}")
     if not marker_ranges.ensure_python_tier():
