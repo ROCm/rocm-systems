@@ -27,10 +27,13 @@ constexpr uint32_t k_file_header_bytes   = 64;
 constexpr uint32_t k_event_record_bytes  = 40;
 constexpr uint32_t k_sample_record_bytes = 16;
 constexpr uint32_t k_index_record_bytes  = 16;
+constexpr uint32_t k_group_record_bytes  = 56;
 constexpr char     k_meta_magic[4]       = { 'P', 'H', 'M', '1' };
 constexpr char     k_string_magic[4]     = { 'P', 'H', 'N', '1' };
 constexpr char     k_event_magic[4]      = { 'P', 'H', 'E', '1' };
 constexpr char     k_sample_magic[4]     = { 'P', 'H', 'S', '1' };
+constexpr char     k_group_magic[4]      = { 'P', 'H', 'G', '1' };
+constexpr char     k_group_file[]        = "groups.bin";
 
 static_assert(std::endian::native == std::endian::little,
               "the track cache is little-endian");
@@ -58,6 +61,22 @@ struct depth_index_record_t
     uint32_t type;
     uint32_t depth;
     uint64_t id;
+};
+
+// Members in source, group id, start, type, and id order. track_id is the
+// global track id.
+struct group_record_t
+{
+    uint64_t group_id;
+    uint64_t id;
+    uint64_t start;
+    uint64_t end;
+    uint32_t name_id;
+    uint32_t type;
+    uint32_t nesting_depth;
+    uint32_t track_id;
+    uint32_t source_index;
+    uint32_t reserved;
 };
 
 struct file_header_t
@@ -92,6 +111,7 @@ struct sample_bucket_t
 static_assert(sizeof(event_record_t) == k_event_record_bytes);
 static_assert(sizeof(sample_record_t) == k_sample_record_bytes);
 static_assert(sizeof(depth_index_record_t) == k_index_record_bytes);
+static_assert(sizeof(group_record_t) == k_group_record_bytes);
 
 class binary_writer
 {
@@ -813,6 +833,92 @@ track_file_store::write_samples(uint32_t                        global_id,
         sample_histogram(samples, m_hist_origin, m_hist_bucket_size, m_hist_bucket_count);
     m_tracks.push_back(std::move(entry));
     index_track(m_tracks.back());
+}
+
+void
+track_file_store::write_groups(const std::vector<event_group_member_t>& members)
+{
+    if(!m_writing) throw std::logic_error{ "track cache is not open for writing" };
+
+    std::vector<group_record_t> records;
+    records.reserve(members.size());
+    for(const event_group_member_t& member : members)
+    {
+        group_record_t record{};
+        record.group_id      = member.group_id;
+        record.id            = member.event.id;
+        record.start         = member.event.start;
+        record.end           = member.event.end;
+        record.name_id       = intern_id(member.event.name == nullptr
+                                       ? std::string_view{}
+                                       : std::string_view{ member.event.name });
+        record.type          = static_cast<uint32_t>(member.event.type);
+        record.nesting_depth = member.event.nesting_depth;
+        record.track_id      = member.event.track_id;
+        record.source_index  = member.source_index;
+        records.push_back(record);
+    }
+
+    binary_writer out{ std::filesystem::path{ m_directory } / k_group_file };
+    file_header_t header;
+    header.record_count = records.size();
+    write_file_header(out, k_group_magic, k_group_record_bytes, header);
+    if(!records.empty())
+    {
+        out.bytes(records.data(), records.size() * sizeof(group_record_t));
+    }
+}
+
+std::optional<std::vector<event_group_member_t>>
+track_file_store::read_groups() const
+{
+    if(!m_ready) return std::nullopt;
+    const std::filesystem::path path =
+        std::filesystem::path{ m_directory } / k_group_file;
+    try
+    {
+        if(!std::filesystem::is_regular_file(path)) return std::nullopt;
+        binary_reader       in{ path };
+        const file_header_t header =
+            read_file_header(in, k_group_magic, k_group_record_bytes);
+        const uint64_t bytes = std::filesystem::file_size(path);
+        if(bytes < k_file_header_bytes ||
+           header.record_count > (bytes - k_file_header_bytes) / k_group_record_bytes)
+        {
+            throw std::runtime_error{ "group file is shorter than its header says" };
+        }
+        std::vector<group_record_t> records(header.record_count);
+        if(!records.empty())
+        {
+            in.bytes(records.data(), records.size() * sizeof(group_record_t));
+        }
+
+        std::vector<event_group_member_t> members;
+        members.reserve(records.size());
+        for(const group_record_t& record : records)
+        {
+            event_group_member_t member;
+            member.group_id            = record.group_id;
+            member.source_index        = record.source_index;
+            member.event.id            = record.id;
+            member.event.start         = record.start;
+            member.event.end           = record.end;
+            member.event.name          = record.name_id < m_strings.size()
+                                             ? m_strings[record.name_id].c_str()
+                                             : "";
+            member.event.type          = static_cast<ph_event_type_t>(record.type);
+            member.event.nesting_depth = record.nesting_depth;
+            member.event.track_id      = record.track_id;
+            members.push_back(member);
+        }
+        return members;
+    } catch(const std::exception& failure)
+    {
+        LOG_WARNING("[Profiler-Hub] Ignoring event groups in {}: {}",
+                    m_directory,
+                    failure.what());
+        return std::nullopt;
+    }
 }
 
 bool

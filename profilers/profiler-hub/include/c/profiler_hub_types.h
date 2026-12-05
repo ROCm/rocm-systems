@@ -520,6 +520,103 @@ extern "C"
         double   value; /**< Counter value. Only set for sample-table rows. */
     } ph_table_event_t;
 
+    /** @brief What answers ph_get_event_groups(). Both return the same groups. */
+    typedef enum
+    {
+        /** Group index written while the trace is read, next to the track
+         *  cache. Falls back to PH_EVENT_GROUP_SOURCE_DATABASE when the index
+         *  is not available. */
+        PH_EVENT_GROUP_SOURCE_INDEX = 0,
+        /** Set-based queries on the trace at request time. */
+        PH_EVENT_GROUP_SOURCE_DATABASE = 1,
+    } ph_event_group_source_t;
+
+    /** @brief Bits of ph_event_group_member_t::flags. */
+    typedef enum
+    {
+        /** First member of the complete group in start order. */
+        PH_EVENT_GROUP_MEMBER_SOURCE = 1U << 0U,
+        /** The member overlaps the requested time window. Set on every member
+         *  when the request has no window. */
+        PH_EVENT_GROUP_MEMBER_IN_WINDOW = 1U << 1U,
+        /** The member selected its group: it is one of the requested events,
+         *  or it matched the window, tracks, and event types. */
+        PH_EVENT_GROUP_MEMBER_REQUESTED = 1U << 2U,
+    } ph_event_group_member_flag_t;
+
+    /**
+     * @brief Selects the groups ph_get_event_groups() returns.
+     * @note Set @p size to sizeof(ph_event_group_filter_t).
+     * @note With @p event_count non-zero, the groups of those events are
+     *       returned, and time, tracks, and event_types only set the
+     *       IN_WINDOW flag (time) or are ignored (tracks, event_types).
+     *       Otherwise a group is returned when one of its members overlaps
+     *       @p time (when valid), is on one of @p tracks (when any), and has
+     *       one of @p event_types (when any).
+     * @note @p max_groups 0 returns every matching group. A limit keeps whole
+     *       groups, in the order of the result.
+     * @note Pointers are read only during ph_get_event_groups().
+     */
+    typedef struct
+    {
+        uint32_t                size;
+        ph_time_filter_t        time;
+        const uint32_t*         tracks;
+        uint32_t                track_count;
+        const uint32_t*         event_types;
+        uint32_t                event_type_count;
+        const ph_event_t*       events; /**< id, type, and track_id select a row. */
+        uint32_t                event_count;
+        uint32_t                max_groups;
+        ph_event_group_source_t source;
+    } ph_event_group_filter_t;
+
+    /**
+     * @brief One group of related events.
+     * @note group_id is the rocpd stack id. It is unique only together with
+     *       source_index, the index of the trace source that holds the group.
+     *       A group never spans sources. Members of group i are
+     *       members[first_member] to members[first_member + member_count - 1].
+     */
+    typedef struct
+    {
+        uint64_t group_id;
+        uint32_t source_index;
+        uint32_t member_count;
+        uint32_t first_member;
+    } ph_event_group_t;
+
+    /**
+     * @brief One member of a group.
+     * @note event is placed the way ph_get_track_events() reports it: the same
+     *       track_id, nesting_depth, times, and name.
+     * @note flags is a set of ph_event_group_member_flag_t bits.
+     */
+    typedef struct
+    {
+        ph_event_t event;
+        uint32_t   group_index; /**< Index of the group in ph_event_group_list_t. */
+        uint32_t   flags;
+    } ph_event_group_member_t;
+
+    /**
+     * @brief Result of ph_get_event_groups().
+     * @note Groups are ordered by the start of their first member, then by
+     *       source_index and group_id. Members of a group are ordered by start,
+     *       then by event type and id. A group has at least two members.
+     * @note matched_group_count is the number of groups that matched before
+     *       max_groups was applied. It is larger than group_count when the
+     *       result was cut.
+     */
+    typedef struct
+    {
+        uint32_t                 group_count;
+        ph_event_group_t*        groups;
+        uint32_t                 member_count;
+        ph_event_group_member_t* members;
+        uint32_t                 matched_group_count;
+    } ph_event_group_list_t;
+
     /** @brief Which catalog ph_lookup_text reads. */
     typedef enum
     {

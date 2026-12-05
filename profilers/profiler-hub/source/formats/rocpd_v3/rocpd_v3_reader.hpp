@@ -85,6 +85,15 @@ public:
     [[nodiscard]] reader_types::timeline_event_list_t get_correlated_events(
         const reader_types::timeline_event_t& event) override;
 
+    // Event groups
+    [[nodiscard]] reader_types::event_group_key_list_t get_event_group_keys() override;
+    [[nodiscard]] reader_types::grouped_event_list_t   get_grouped_events(
+          const reader_types::time_window_t& window) override;
+    [[nodiscard]] reader_types::grouped_event_list_t get_event_group_members(
+        const std::vector<size_t>& group_ids) override;
+    [[nodiscard]] std::optional<size_t> get_event_group_id(
+        const reader_types::timeline_event_t& event) override;
+
     // Database metadata
     [[nodiscard]] reader_types::time_window_t  get_data_time_range() override;
     [[nodiscard]] reader_types::event_counts_t get_event_counts(

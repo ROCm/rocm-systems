@@ -96,6 +96,29 @@ to_c_event_type(profiler_hub::reader_types::event_type_t type)
     throw std::invalid_argument{ "event type is not a duration event" };
 }
 
+// A device row is on its queue track and on its stream track. Lower wins, in
+// the order resolve_track picks a track, so a group member sits where the
+// correlated-events read places it.
+uint32_t
+placement_rank(profiler_hub::reader_types::track_kind_t kind)
+{
+    using profiler_hub::reader_types::track_kind_t;
+    switch(kind)
+    {
+        case track_kind_t::kernel_dispatch_agent_queue:
+        case track_kind_t::memory_allocate_agent_queue:
+        case track_kind_t::memory_copy_agent_queue:
+        case track_kind_t::hip_event_agent_queue: return 0;
+        case track_kind_t::stream: return 1;
+        case track_kind_t::thread_sample: return 2;
+        case track_kind_t::thread:
+        case track_kind_t::pmc_agent:
+        case track_kind_t::pmc_kernel:
+        case track_kind_t::pmc_memory: break;
+    }
+    return 3;
+}
+
 bool
 track_holds_event(const profiler_hub::reader_types::track_info_ptr_t& track,
                   profiler_hub::reader_types::event_type_t            type)
@@ -772,6 +795,8 @@ ph_ctx::read_trace(const stop_requested_fn& stop_requested, const progress_fn& p
     report.step("Building track list");
     initialize_track_list();
     prepare_track_store(report);
+    // A usable track cache already holds the groups; group_index() reads them.
+    if(!m_track_store || !m_track_store->ready()) collect_event_group_keys(report);
     if(!load_all_tracks(stop_requested, report)) return false;
     attach_track_store();
 
@@ -927,8 +952,47 @@ ph_ctx::keep_event_name(std::string_view text)
 {
     if(text.empty()) return "";
     const std::lock_guard<std::mutex> lock{ m_event_name_mutex };
-    m_event_names.emplace_back(text);
-    return m_event_names.back().c_str();
+    return m_event_names.emplace(text).first->c_str();
+}
+
+std::optional<ph_ctx::placed_event_t>
+ph_ctx::place_event(trace_source_t&                                     held,
+                    const profiler_hub::reader_types::timeline_event_t& event)
+{
+    const ph_event_type_t type = to_c_event_type(event.unique_identifier.type);
+    const uint64_t        id   = event.unique_identifier.id;
+
+    std::optional<uint32_t>                      depth;
+    profiler_hub::reader_types::track_info_ptr_t placed_track;
+    if(event.track)
+    {
+        depth = held.reader->nesting_depth_of(event.track, id, type);
+        if(depth.has_value()) placed_track = event.track;
+    }
+    if(!depth.has_value())
+    {
+        for(const auto& track : held.catalog->tracks)
+        {
+            if(track == event.track ||
+               !track_holds_event(track, event.unique_identifier.type))
+            {
+                continue;
+            }
+            depth = held.reader->nesting_depth_of(track, id, type);
+            if(depth.has_value())
+            {
+                placed_track = track;
+                break;
+            }
+        }
+    }
+    if(!depth.has_value() || !placed_track) return std::nullopt;
+
+    const ph_optional_uint64_t global = global_track_id(held, placed_track);
+    return placed_event_t{ .track_id      = global.is_valid != 0
+                                                ? static_cast<uint32_t>(global.value)
+                                                : 0,
+                           .nesting_depth = depth.value() };
 }
 
 std::optional<ph_event_list_t>
@@ -966,46 +1030,16 @@ ph_ctx::get_correlated_events(uint32_t        track_id,
     converted.reserve(correlated.size());
     for(const auto& event : correlated)
     {
-        const ph_event_type_t correlated_type =
-            to_c_event_type(event.unique_identifier.type);
-        const uint64_t          correlated_id = event.unique_identifier.id;
-        std::optional<uint32_t> depth;
-        profiler_hub::reader_types::track_info_ptr_t placed_track;
-        if(event.track)
-        {
-            depth = held.reader->nesting_depth_of(
-                event.track, correlated_id, correlated_type);
-            if(depth.has_value()) placed_track = event.track;
-        }
-        if(!depth.has_value())
-        {
-            for(const auto& track : held.catalog->tracks)
-            {
-                if(track == event.track ||
-                   !track_holds_event(track, event.unique_identifier.type))
-                {
-                    continue;
-                }
-                depth =
-                    held.reader->nesting_depth_of(track, correlated_id, correlated_type);
-                if(depth.has_value())
-                {
-                    placed_track = track;
-                    break;
-                }
-            }
-        }
-        if(!depth.has_value() || !placed_track) continue;
-
-        const ph_optional_uint64_t global = global_track_id(held, placed_track);
+        const auto placed = place_event(held, event);
+        if(!placed.has_value()) continue;
         converted.push_back(ph_event_t{
-            .id            = correlated_id,
+            .id            = event.unique_identifier.id,
             .start         = event.start_timestamp,
             .end           = event.end_timestamp,
             .name          = keep_event_name(event.display_name),
-            .type          = correlated_type,
-            .nesting_depth = depth.value(),
-            .track_id = global.is_valid != 0 ? static_cast<uint32_t>(global.value) : 0,
+            .type          = to_c_event_type(event.unique_identifier.type),
+            .nesting_depth = placed->nesting_depth,
+            .track_id      = placed->track_id,
         });
     }
 
@@ -1019,6 +1053,232 @@ ph_ctx::get_correlated_events(uint32_t        track_id,
     auto& stored = m_correlated_events.back();
     return ph_event_list_t{ .list_size = to_list_size(stored.size()),
                             .events    = stored.data() };
+}
+
+std::optional<uint32_t>
+ph_ctx::source_index_of_event(uint32_t        track_id,
+                              uint64_t        event_id,
+                              ph_event_type_t event_type)
+{
+    const trace_source_t* held = source_for_event(track_id, event_id, event_type);
+    if(held == nullptr) return std::nullopt;
+    for(uint32_t index = 0; index < m_sources.size(); ++index)
+    {
+        if(&source_at(index) == held) return index;
+    }
+    return std::nullopt;
+}
+
+ph_event_group_list_t
+ph_ctx::get_event_groups(const ph_event_group_filter_t& filter)
+{
+    const ph_event_group_list_t empty{};
+
+    profiler_hub::event_group_selection_t selection;
+    if(filter.time.is_valid != 0)
+    {
+        selection.window = std::pair{ filter.time.start, filter.time.end };
+    }
+    if(filter.tracks != nullptr)
+    {
+        selection.tracks.assign(filter.tracks, filter.tracks + filter.track_count);
+    }
+    if(filter.event_types != nullptr)
+    {
+        selection.event_types.assign(filter.event_types,
+                                     filter.event_types + filter.event_type_count);
+    }
+    if(filter.event_count != 0)
+    {
+        for(uint32_t index = 0; index < filter.event_count; ++index)
+        {
+            const ph_event_t& event = filter.events[index];
+            const auto        source =
+                source_index_of_event(event.track_id, event.id, event.type);
+            if(!source.has_value()) continue;
+            selection.events.push_back(profiler_hub::event_group_selection_t::event_key_t{
+                .source_index = source.value(), .type = event.type, .id = event.id });
+        }
+        // None of the requested events is in the trace: nothing to return,
+        // rather than every group in the window.
+        if(selection.events.empty()) return empty;
+    }
+    selection.max_groups = filter.max_groups;
+
+    const profiler_hub::event_group_index* index =
+        filter.source == PH_EVENT_GROUP_SOURCE_INDEX ? group_index() : nullptr;
+    auto result = std::make_unique<profiler_hub::event_group_result_t>(
+        index != nullptr ? index->select(selection)
+                         : read_event_groups_from_database(selection));
+
+    ph_event_group_list_t list{};
+    list.matched_group_count = result->matched_group_count;
+    if(result->groups.empty()) return list;
+    list.group_count  = to_list_size(result->groups.size());
+    list.groups       = result->groups.data();
+    list.member_count = to_list_size(result->members.size());
+    list.members      = result->members.data();
+
+    const std::lock_guard<std::mutex> lock{ m_group_result_mutex };
+    m_group_results.push_back(std::move(result));
+    return list;
+}
+
+void
+ph_ctx::release_event_groups(ph_event_group_list_t* groups)
+{
+    if(groups == nullptr) return;
+    if(groups->groups != nullptr)
+    {
+        const std::lock_guard<std::mutex> lock{ m_group_result_mutex };
+        const auto                        found = std::find_if(
+            m_group_results.begin(), m_group_results.end(), [groups](const auto& held) {
+                return held->groups.data() == groups->groups;
+            });
+        if(found != m_group_results.end()) m_group_results.erase(found);
+    }
+    *groups = ph_event_group_list_t{};
+}
+
+const profiler_hub::event_group_index*
+ph_ctx::group_index()
+{
+    std::call_once(m_group_index_once, [this] {
+        if(m_group_index_ready || !m_track_store || !m_track_store->ready()) return;
+        auto members = m_track_store->read_groups();
+        if(!members.has_value()) return;
+        m_group_index.assign(std::move(members.value()));
+        m_group_index_ready = true;
+    });
+    return m_group_index_ready ? &m_group_index : nullptr;
+}
+
+profiler_hub::event_group_result_t
+ph_ctx::read_event_groups_from_database(
+    const profiler_hub::event_group_selection_t& selection)
+{
+    std::vector<uint32_t> tracks = selection.tracks;
+    std::sort(tracks.begin(), tracks.end());
+    std::vector<uint32_t> types = selection.event_types;
+    std::sort(types.begin(), types.end());
+    const auto listed = [](const std::vector<uint32_t>& values, uint32_t value) {
+        return values.empty() || std::binary_search(values.begin(), values.end(), value);
+    };
+
+    std::vector<profiler_hub::event_group_member_t> members;
+    for(uint32_t source_index = 0; source_index < m_sources.size(); ++source_index)
+    {
+        trace_source_t&     held = source_at(source_index);
+        std::vector<size_t> group_ids;
+        if(!selection.events.empty())
+        {
+            for(const auto& key : selection.events)
+            {
+                if(key.source_index != source_index) continue;
+                const auto type = to_reader_event_type(key.type);
+                if(!type.has_value()) continue;
+                profiler_hub::reader_types::timeline_event_t event{};
+                event.unique_identifier = { .id   = static_cast<size_t>(key.id),
+                                            .type = type.value() };
+                const auto group        = held.pool->with_connection(
+                    [&event](profiler_hub::common::connection& connection) {
+                        return connection.reader().get_event_group_id(event);
+                    });
+                if(group.has_value()) group_ids.push_back(group.value());
+            }
+        }
+        else
+        {
+            profiler_hub::reader_types::time_window_t window;
+            if(selection.window.has_value())
+            {
+                window.start = selection.window->first;
+                window.end   = selection.window->second;
+            }
+            const auto rows = held.pool->with_connection(
+                [&window](profiler_hub::common::connection& connection) {
+                    return connection.reader().get_grouped_events(window);
+                });
+            for(const auto& row : rows)
+            {
+                const auto type = static_cast<uint32_t>(
+                    to_c_event_type(row.event.unique_identifier.type));
+                if(!listed(types, type)) continue;
+                if(!tracks.empty())
+                {
+                    const ph_optional_uint64_t global =
+                        global_track_id(held, row.event.track);
+                    if(global.is_valid == 0 ||
+                       !listed(tracks, static_cast<uint32_t>(global.value)))
+                    {
+                        continue;
+                    }
+                }
+                group_ids.push_back(row.group_id);
+            }
+        }
+        std::sort(group_ids.begin(), group_ids.end());
+        group_ids.erase(std::unique(group_ids.begin(), group_ids.end()), group_ids.end());
+        if(group_ids.empty()) continue;
+
+        const auto rows = held.pool->with_connection(
+            [&group_ids](profiler_hub::common::connection& connection) {
+                return connection.reader().get_event_group_members(group_ids);
+            });
+        for(const auto& row : rows)
+        {
+            const auto placed = place_event(held, row.event);
+            if(!placed.has_value()) continue;
+            profiler_hub::event_group_member_t member;
+            member.group_id     = row.group_id;
+            member.source_index = source_index;
+            member.event        = ph_event_t{
+                       .id            = row.event.unique_identifier.id,
+                       .start         = row.event.start_timestamp,
+                       .end           = row.event.end_timestamp,
+                       .name          = keep_event_name(row.event.display_name),
+                       .type          = to_c_event_type(row.event.unique_identifier.type),
+                       .nesting_depth = placed->nesting_depth,
+                       .track_id      = placed->track_id,
+            };
+            members.push_back(member);
+        }
+    }
+
+    profiler_hub::event_group_index index;
+    index.assign(std::move(members));
+    return index.select(selection);
+}
+
+void
+ph_ctx::collect_event_group_keys(profiler_hub::read_progress_t& progress)
+{
+    progress.step("Finding related events");
+    try
+    {
+        size_t key_count = 0;
+        for(uint32_t index = 0; index < m_sources.size(); ++index)
+        {
+            const auto keys = source_at(index).pool->with_connection(
+                [](profiler_hub::common::connection& connection) {
+                    return connection.reader().get_event_group_keys();
+                });
+            for(const auto& key : keys)
+            {
+                m_group_index.expect(
+                    index, to_c_event_type(key.event.type), key.event.id, key.group_id);
+            }
+            key_count += keys.size();
+        }
+        LOG_INFO("[Profiler-Hub] {} events share a stack id with another event",
+                 key_count);
+    } catch(const std::exception& failure)
+    {
+        LOG_WARNING("[Profiler-Hub] Event groups are read from the trace on request: {}",
+                    failure.what());
+        m_group_keys_failed = true;
+        m_group_index       = {};
+    }
 }
 
 ph_call_stack_t
@@ -1817,6 +2077,11 @@ ph_ctx::load_all_tracks(const stop_requested_fn&       stop_requested,
                                             place->source_index,
                                             static_cast<uint32_t>(track->id),
                                             loaded);
+                m_group_index.place(place->source_index,
+                                    c_track.id,
+                                    placement_rank(kind),
+                                    loaded.data(),
+                                    loaded.size());
                 c_track.nesting_depth = deepest;
                 c_track.event_count   = narrow_event_count(loaded.size());
             }
@@ -1830,7 +2095,12 @@ ph_ctx::load_all_tracks(const stop_requested_fn&       stop_requested,
         }
         else
         {
-            const auto loaded     = reader.events(track, 0, 0);
+            const auto loaded = reader.events(track, 0, 0);
+            m_group_index.place(place->source_index,
+                                c_track.id,
+                                placement_rank(kind),
+                                loaded.events,
+                                loaded.list_size);
             c_track.nesting_depth = reader.nesting_depth(track);
             c_track.event_count   = loaded.list_size;
         }
@@ -1838,10 +2108,20 @@ ph_ctx::load_all_tracks(const stop_requested_fn&       stop_requested,
         loaded_events += c_track.event_count;
     }
 
+    if(!cached && !m_group_keys_failed)
+    {
+        m_group_index.finish();
+        m_group_index_ready = true;
+        LOG_INFO("[Profiler-Hub] {} event groups with {} members",
+                 m_group_index.group_count(),
+                 m_group_index.members().size());
+    }
+
     if(writing)
     {
         if(stop_requested()) return false;
         progress.step("Finishing track cache");
+        if(m_group_index_ready) m_track_store->write_groups(m_group_index.members());
         if(!m_track_store->finish_write())
         {
             throw std::runtime_error{ "the track cache could not be saved" };

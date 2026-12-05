@@ -22,6 +22,8 @@ set(profiler-hub_sources
     ${CMAKE_CURRENT_LIST_DIR}/trace_trim.cpp
     ${CMAKE_CURRENT_LIST_DIR}/trace_trim.hpp
     ${CMAKE_CURRENT_LIST_DIR}/trim_schema.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/event_group_index.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/event_group_index.hpp
     ${CMAKE_CURRENT_LIST_DIR}/event_query.cpp
     ${CMAKE_CURRENT_LIST_DIR}/event_query.hpp
     ${CMAKE_CURRENT_LIST_DIR}/ph_ctx.cpp
