@@ -1697,7 +1697,7 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
       lock.unlock();
       // Wake up the server thread blocked in accept() by sending close signal
       IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr, nullptr,
-                      nullptr, false, 0);
+                      nullptr, false, false, 0);
       os::WaitForThread(old_thread);
       os::CloseThread(old_thread);
       lock.lock();
@@ -1750,7 +1750,7 @@ void Runtime::ReleaseImportHandles(HsaMemoryObjectHandle owner,
 
 int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, unsigned int numNodes,
                              HSAuint32* nodes, void** importAddress, HSAuint64* importSize,
-                             bool isDmabufSysmem, uint32_t shared_handle) {
+                             bool importUnmapped, bool isSysMem, uint32_t shared_handle) {
   char socketName[IPC_SOCK_SERVER_NAME_LENGTH];
   snprintf(socketName, IPC_SOCK_SERVER_NAME_LENGTH, "xhsa%i", conn_handle);
   std::chrono::milliseconds timeout(10000);
@@ -1778,14 +1778,16 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
 
   HsaGraphicsResourceInfo info{};
   HSA_REGISTER_MEM_FLAGS regFlags{0};
-  regFlags.ui32.requiresVAddr = !isDmabufSysmem;
-  int err = HSAKMT_CALL(hsaKmtRegisterGraphicsHandleToNodesExt(static_cast<HSAuint64>(dmabuf_fd),
-                                                               &info, numNodes, nodes, regFlags));
+  regFlags.ui32.requiresVAddr = !importUnmapped;
+
+  int err = HSAKMT_CALL(hsaKmtRegisterGraphicsHandleToNodesExt(
+      static_cast<HSAuint64>(dmabuf_fd), &info, importUnmapped ? 0 : numNodes,
+      importUnmapped ? nullptr : nodes, regFlags));
   if (err == HSAKMT_STATUS_SUCCESS) {
     *importAddress = info.MemoryAddress;
     *importSize = info.SizeInBytes;
 
-    if (isDmabufSysmem) HSAKMT_CALL(hsaKmtDeregisterMemory(*importAddress));
+    if (importUnmapped) HSAKMT_CALL(hsaKmtDeregisterMemory(*importAddress));
 
     AMD::GpuAgent* agent = reinterpret_cast<AMD::GpuAgent*>(agents_by_node_[info.NodeId][0]);
 
@@ -1797,7 +1799,7 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
     desc.mem = *importAddress;
     HsaHandleImportFlags hflags;
     hflags.ui32.IPCHandle = 1;
-    hflags.ui32.SysMem = isDmabufSysmem;
+    hflags.ui32.SysMem = isSysMem;
     hflags.ui32.UpdateMetadata = 0;
     HsaHandleImportResult res = {};
     HSAKMT_STATUS status = HSAKMT_CALL(hsaKmtHandleImport(&desc, &res, &hflags));
@@ -1812,7 +1814,7 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
     // for metadata validation; the actual GPU registration is done by
     // hsaKmtRegisterGraphicsHandleToNodesExt and is cleaned up via
     // hsaKmtDeregisterMemory in IPCDetach.
-    if (isDmabufSysmem) {
+    if (importUnmapped) {
       // The importing process can touch this buffer from any GPU, and
       // hsaKmtMemoryVaMap only maps a buffer object into the device that owns
       // it, so every DRM device needs an import of its own. An import on
@@ -1831,7 +1833,14 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
         // unmap.
         ownerNode = agent->node_id();
       } else {
+        auto allowGpu = [&](const core::Agent* peer) {
+          if (nodes == nullptr) return true; // no nodes specified, allow import on all gpus
+          // filter out gpu_agents that are not in nodes list
+          return std::find(nodes, nodes + numNodes, peer->node_id()) != nodes + numNodes;
+        };
+
         for (core::Agent* peer : gpu_agents_) {
+          if (!allowGpu(peer)) continue;
           HsaHandleImportDesc peerDesc = desc;
           peerDesc.device_handle = reinterpret_cast<AMD::GpuAgent*>(peer)->libThunkDev();
           if (peerDesc.device_handle == desc.device_handle) {
@@ -1917,10 +1926,11 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     }
   };
 
-  auto importMemory = [&](unsigned int numNodes, HSAuint32* nodes, bool isSysMem) {
+  auto importMemory = [&](unsigned int numNodes, HSAuint32* nodes, bool importUnmapped) {
     int ret = ipc_dmabuf_supported_
         ? IPCClientImport(importHandle.handle[2], dmaBufFDHandle, numNodes, nodes, &importAddress,
-                          &importSize, isSysMem, importHandle.handle[7])
+                          &importSize, importUnmapped, importHandle.handle[3] != 0,
+                          importHandle.handle[7])
         : HSAKMT_CALL(hsaKmtRegisterSharedHandle(
               reinterpret_cast<const HsaSharedMemoryHandle*>(&importHandle), &importAddress,
               &importSize));
@@ -1931,15 +1941,16 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     return HSA_STATUS_SUCCESS;
   };
 
-  auto mapMemoryToNodes = [&](unsigned int numNodes, HSAuint32* nodes) {
+  // numNodes=0, mapAllGpus=false -> only cpu agents requested. No gpu mapping required
+  auto mapMemoryToNodes = [&](unsigned int numNodes, HSAuint32* nodes, bool mapAllGpus) {
     HSAuint64 altAddress;
-    if (!numNodes) {
+    if (mapAllGpus) {
       if (HSAKMT_CALL(hsaKmtMapMemoryToGPU(importAddress, importSize, &altAddress)) !=
           HSAKMT_STATUS_SUCCESS) {
         HSAKMT_CALL(hsaKmtDeregisterMemory(importAddress));
         return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
       }
-    } else {
+    } else if (numNodes) {
       HsaMemFlags mem_flags;
       mem_flags.Value = 0;
       mem_flags.ui32.CoarseGrain = 1;
@@ -1971,12 +1982,64 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     dmaBufFDHandle = (dmaBufFDHandleHi << 32) | dmaBufFDHandleLo;
   }
 
-  if (num_agents == 0) {
-    bool isDmabufSysMem = ipc_dmabuf_supported_ && importHandle.handle[3];
+  /* Partition the requested agents. Only send gpu_agents to thunk's mapping list. 
+  All cpu agents get a process-wide mmap indicated by a single flag */
+  HSAuint32* nodes = nullptr;
+  uint32_t num_nodes = 0;
+  bool cpu_explicit = false;
 
-    hsa_status_t err = importMemory(0, NULL, isDmabufSysMem);
+  if (num_agents > tinyArraySize)
+    nodes = new HSAuint32[num_agents];
+  else if (num_agents != 0)
+    nodes = (HSAuint32*)alloca(sizeof(HSAuint32) * num_agents);
+  if (num_agents != 0 && nodes == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
+  MAKE_SCOPE_GUARD([&]() {
+    if (num_agents > tinyArraySize) delete[] nodes;
+  });
+
+  for (uint32_t i = 0; i < num_agents; i++) {
+    switch (agents[i]->device_type()) {
+      case Agent::DeviceType::kAmdGpuDevice:
+        agents[i]->GetInfo((hsa_agent_info_t)HSA_AMD_AGENT_INFO_DRIVER_NODE_ID,
+                           &nodes[num_nodes++]);
+        break;
+      case Agent::DeviceType::kAmdCpuDevice:
+        cpu_explicit = true;
+        break;
+      default:
+        return HSA_STATUS_ERROR_INVALID_AGENT;
+    }
+  }
+
+  // num_agents=0 case also grants access to cpu agents
+  bool cpu_requested = cpu_explicit || (num_agents == 0);
+
+  /* Cpu mmap can succeed even if exported device mem is unreachable to cpu, which 
+  will eventually crash with SIGBUS. Reject the cpu access request on those systems */
+  if (cpu_requested && !importHandle.handle[3]) {
+    auto exporter = agents_by_node_.find(importHandle.handle[4]);
+    const AMD::GpuAgent* owner = nullptr;
+    if (exporter != agents_by_node_.end())
+      for (const Agent* agent : exporter->second)
+        if (agent->device_type() == Agent::DeviceType::kAmdGpuDevice) {
+          owner = static_cast<const AMD::GpuAgent*>(agent);
+          break;
+        }
+
+    if (owner == nullptr || !(owner->is_xgmi_cpu_gpu() || owner->LargeBarEnabled())) {
+      if (cpu_explicit) return HSA_STATUS_ERROR_INVALID_AGENT;
+      cpu_requested = false;
+    }
+  }
+
+  /* if cpu_agent access needs to be set on an imported memory via dma-buf path, 
+  importUnmapped=true -> keep BO alive -> CPU mmap -> manual per-GPU VA maps into
+  requested gpu agents */
+  if (ipc_dmabuf_supported_ && cpu_requested) {
+    // send nodes list as is since it helps differentiate between cpu-only and gpu+cpu access requests
+    hsa_status_t err = importMemory(num_nodes, nodes, true);
     if (err != HSA_STATUS_SUCCESS) return err;
-    if (!isDmabufSysMem) return mapMemoryToNodes(0, NULL);
 
     // System memory DMA Buf import
     void* cpuPtr = nullptr;
@@ -2040,24 +2103,11 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     return HSA_STATUS_SUCCESS;
   }
 
-  HSAuint32* nodes = nullptr;
-  if (num_agents > tinyArraySize)
-    nodes = new HSAuint32[num_agents];
-  else
-    nodes = (HSAuint32*)alloca(sizeof(HSAuint32) * num_agents);
-  if (nodes == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-
-  MAKE_SCOPE_GUARD([&]() {
-    if (num_agents > tinyArraySize) delete[] nodes;
-  });
-
-  for (uint32_t i = 0; i < num_agents; i++)
-    agents[i]->GetInfo((hsa_agent_info_t)HSA_AMD_AGENT_INFO_DRIVER_NODE_ID, &nodes[i]);
-
-  hsa_status_t err = importMemory(num_agents, nodes, false);
+  // Create only GPU VA mappings. No cpu agent gets access
+  hsa_status_t err = importMemory(num_nodes, num_nodes ? nodes : NULL, false);
   if (err != HSA_STATUS_SUCCESS) return err;
 
-  return mapMemoryToNodes(num_agents, nodes);
+  return mapMemoryToNodes(num_nodes, nodes, (num_agents == 0));
 }
 
 hsa_status_t Runtime::IPCDetach(void* ptr) {
@@ -2956,7 +3006,7 @@ void Runtime::Unload() {
 
   if (thread_to_close) {
     IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr, nullptr,
-                    nullptr, false, 0);
+                    nullptr, false, false, 0);
     os::WaitForThread(thread_to_close);
     os::CloseThread(thread_to_close);
   }

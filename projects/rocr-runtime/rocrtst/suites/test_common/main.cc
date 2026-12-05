@@ -359,7 +359,17 @@ TEST(rocrtstFunc, DISABLED_CU_Masking) {
 }
 
 TEST(rocrtstFunc, IPC) {
-    IPCTest ipc;
+    IPCTest ipc(IPCAttachAgents::kGpuOnly);
+    RunGenericTest(&ipc);
+}
+
+TEST(rocrtstFunc, IPC_Import_To_Gpu_And_Cpu) {
+    IPCTest ipc(IPCAttachAgents::kGpuAndCpu);
+    RunGenericTest(&ipc);
+}
+
+TEST(rocrtstFunc, IPC_Import_To_All_Agents) {
+    IPCTest ipc(IPCAttachAgents::kAllAgents);
     RunGenericTest(&ipc);
 }
 
