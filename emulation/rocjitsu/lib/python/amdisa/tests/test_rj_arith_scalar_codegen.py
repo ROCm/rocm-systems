@@ -24,6 +24,7 @@ from amdisa.codegen.execute.rj_arith_scalar import (
     supports_scalar,
     gen_scalar,
 )
+from rj_arith_headers import assert_routes_symbol
 
 
 def context(arch, name, dst, src):
@@ -347,7 +348,7 @@ def test_older_wide_count_and_shift_keep_their_mixed_widths(arch):
 def test_gfx1150_scalar_policy_and_commit(name):
     inputs = 1 if name == 'S_CVT_HI_F32_F16' else 2
     body = gen_scalar(context('rdna3_5', name, ['dst'], ['a', 'b'][:inputs]))
-    assert f'rj_arith_{name.lower()}_gfx1150' in body
+    assert_routes_symbol(body, f'rj_arith_{name.lower()}_gfx1150')
     assert 'RJ_ARITH_FP_IEEE_MODE' in body
     assert '!wf.dx10_clamp()' in body
     assert body.index('instruction_execution_failed()') < body.index('const int status')

@@ -27,7 +27,7 @@ using Digest = std::array<uint8_t, 32>;
 // and internal API changes alone do not require a new token; no negotiation is
 // performed between producers and consumers.
 inline constexpr std::array<uint8_t, 16> kProducerContract = {
-    0x87, 0x9c, 0x0d, 0x68, 0xbe, 0xde, 0x4a, 0x5b, 0x84, 0x05, 0x9a, 0xbf, 0x2d, 0x66, 0xac, 0x37};
+    0x12, 0xcf, 0xd7, 0x9c, 0x4e, 0xc4, 0x46, 0x1f, 0xa6, 0x09, 0x8f, 0xbc, 0xb2, 0x44, 0x85, 0x37};
 // Canonical hash input for the manifest's options identity. Changing any byte
 // changes the identity required by artifact and capture admission.
 inline constexpr std::string_view kMvpOptions =
@@ -298,9 +298,15 @@ struct BoundaryFacts {
 [[nodiscard]] bool valid_workgroup_requirement(const std::array<uint32_t, 3> &shape,
                                                uint32_t maximum);
 
+enum class BarrierDrainProof : uint32_t {
+  AdjacentZeroWait = 0,
+  NoOutstandingLds = 1,
+};
+
 /// @brief A qualified full-workgroup barrier with an implicit identity.
 /// @details Legacy barriers use the same signal/wait position; split barriers use identity -1.
-/// The original drain precedes signal; signal/wait share a block without
+/// An adjacent original zero wait or CFG dataflow proves that no LDS remains pending.
+/// For NoOutstandingLds, original_drain is zero. Signal/wait share a block without
 /// intervening memory operations or barriers. Acyclic groups dominate every exit and execute once
 /// per wave. Loop groups execute once per iteration of the qualified block, which may be bypassed.
 /// Completion follows the unchanged scalar wait, independently of EXEC; access positions refer to
@@ -315,6 +321,7 @@ public:
   uint64_t completion_probe = 0;
   uint32_t probe_size = 0;
   uint32_t identity = UINT32_MAX;
+  BarrierDrainProof drain_proof = BarrierDrainProof::AdjacentZeroWait;
   bool operator==(const BarrierFacts &) const = default;
 };
 

@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -128,6 +129,49 @@ TEST_F(ConSanPrepareImage, ExecutionTracePreparationRejectsStrictFlatPolicy) {
   EXPECT_TRUE(artifact.failed());
   EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
   EXPECT_EQ(error_.message, "FLAT policy applies only to LDS preparation");
+}
+
+TEST_F(ConSanPrepareImage, NativeNoProbesCertificateBindsOriginalCodeBeforeArtifactAdmission) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-scalar.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  ASSERT_FALSE(original.empty());
+  const std::array<std::string_view, 3> requested = {"mk_a", "mk_b", "mk_c"};
+  const FailureOr<PreparationResult> result =
+      prepare_image_best_effort(original, *target_profile("gfx1250"), requested, error_);
+  ASSERT_TRUE(result.succeeded()) << error_.message;
+  ASSERT_TRUE(result.value().artifact);
+  ASSERT_EQ(result.value().entries.size(), 3u);
+  ASSERT_TRUE(result.value().entries.back().no_probes_needed);
+  const PreparedImageArtifact &artifact = *result.value().artifact;
+  const ImageEntryFacts *native =
+      find_image_entry(artifact.facts, result.value().entries.back().key);
+  ASSERT_NE(native, nullptr);
+  EXPECT_EQ(native->disposition, EntryDisposition::Native);
+  EXPECT_FALSE(native->selected);
+  EXPECT_EQ(native->no_probes_needed, result.value().entries.back().no_probes_needed);
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(verify_artifact_images(artifact.facts, original, artifact.image, diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(artifact.facts);
+  ASSERT_TRUE(encoded.succeeded());
+  FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), artifact.facts);
+  // Valid wire shape and checksums alone cannot bind an invented certificate to
+  // this original body. Runtime artifact admission rechecks its canonical hash.
+  ImageFacts forged = decoded.value();
+  forged.entries.back().no_probes_needed->code_sha256[0] ^= 1;
+  ASSERT_TRUE(validate_image_facts(forged).succeeded());
+  EXPECT_TRUE(
+      verify_artifact_images(forged, original, artifact.image, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "no-probes-needed certificate differs from original code");
+  // Moving the same proof onto a sibling entry cannot change its ownership.
+  forged = decoded.value();
+  forged.entries.front().no_probes_needed = native->no_probes_needed;
+  EXPECT_TRUE(validate_image_facts(forged).failed());
 }
 
 TEST_F(ConSanPrepareImage, ExecutionTraceAdmitsAnEntryWithoutLdsSites) {
@@ -1649,6 +1693,20 @@ TEST_F(ConSanPrepareCoverage, PartialCoverageMatchesStrictSupportedSubsetAndReta
   EXPECT_EQ(util::Logger::group_name(util::Logger::GROUP_CONSAN), "CONSAN");
 }
 
+TEST_F(ConSanPrepareCoverage, EmptySelectionAttemptsEveryOriginalEntry) {
+  const FailureOr<PreparationResult> result =
+      prepare_image_best_effort(original_, *target_profile("gfx1250"), {}, error_);
+  ASSERT_TRUE(result.succeeded()) << error_.message;
+  ASSERT_TRUE(result.value().artifact);
+  ASSERT_EQ(result.value().entries.size(), 3u);
+  EXPECT_EQ(result.value().entries[0].entry, "mk_a");
+  EXPECT_EQ(result.value().entries[1].entry, "mk_b");
+  EXPECT_EQ(result.value().entries[2].entry, "mk_c");
+  EXPECT_TRUE(result.value().entries[0].instrumented);
+  EXPECT_TRUE(result.value().entries[1].instrumented);
+  EXPECT_FALSE(result.value().entries[2].instrumented);
+}
+
 TEST_F(ConSanPrepareCoverage, AllUnsupportedRetainsOriginalIdentityWithoutInventingFacts) {
   const std::array<std::string_view, 1> requested = {"mk_c"};
   const FailureOr<PreparationResult> result =
@@ -1669,7 +1727,6 @@ TEST_F(ConSanPrepareCoverage, InvalidSelectionAndImageNeverBecomeOrdinarySkips) 
   const TargetProfile &target = *target_profile("gfx1250");
   const std::array<std::string_view, 2> duplicate = {"mk_a", "mk_a"};
   const std::array<std::string_view, 2> missing = {"mk_c", "missing"};
-  EXPECT_TRUE(prepare_image_best_effort(original_, target, {}, error_).failed());
   EXPECT_TRUE(prepare_image_best_effort(original_, target, duplicate, error_).failed());
   EXPECT_TRUE(prepare_image_best_effort(original_, target, missing, error_).failed());
   const std::array<std::string_view, 1> requested = {"mk_c"};
@@ -1999,7 +2056,7 @@ TEST(ConSanPrepareImageScopes, WholeImageKeepsPerEntryLoopCompletionAndWorkgroup
 #endif
 
 #ifdef CONSAN_MULTI_ENTRY_MIXED_FIXTURE
-TEST(ConSanPrepareImageScopes, MixedSelectedScopesRejectWhileHomogeneousSubsetsRemainValid) {
+TEST(ConSanPrepareImageScopes, MixedLdsScopesPreserveEachEntryWhileHomogeneousSubsetsRemainValid) {
   std::ifstream file(CONSAN_MULTI_ENTRY_MIXED_FIXTURE, std::ios::binary);
   const std::vector<uint8_t> original = {std::istreambuf_iterator<char>(file),
                                          std::istreambuf_iterator<char>()};
@@ -2007,9 +2064,21 @@ TEST(ConSanPrepareImageScopes, MixedSelectedScopesRejectWhileHomogeneousSubsetsR
   const TargetProfile &target = *target_profile("gfx1250");
   const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
   InputError error;
-  EXPECT_TRUE(prepare_image(original, target, selected, error).failed());
-  EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
-  EXPECT_EQ(error.message, "selected entries have inconsistent analysis scopes");
+  const FailureOr<PreparedImageArtifact> mixed = prepare_image(original, target, selected, error);
+  ASSERT_TRUE(mixed.succeeded()) << error.message;
+  EXPECT_FALSE(selected_scope(mixed.value().facts));
+  for (const ImageEntryFacts &entry : mixed.value().facts.entries) {
+    if (!entry.selected)
+      continue;
+    EXPECT_EQ(entry.selected->scope, entry.binding.name == "mk_a"
+                                         ? ScopeKind::NativeLdsWorkgroupBarrier
+                                         : ScopeKind::NativeLdsNoSynchronization);
+  }
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(mixed.value().facts);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), mixed.value().facts);
   for (const std::string_view name : selected) {
     const std::array<std::string_view, 1> subset = {name};
     const FailureOr<PreparedImageArtifact> artifact =

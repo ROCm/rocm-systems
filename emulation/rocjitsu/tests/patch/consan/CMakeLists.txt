@@ -7,6 +7,7 @@ add_executable(
     prepare_test.cpp
     row_layout_test.cpp
     callable_probe_test.cpp
+    application_instruction_test.cpp
 )
 target_link_libraries(
     consan_input_test
@@ -82,6 +83,84 @@ if(AMDCXX AND EXISTS "${ROCM_PATH}/lib/llvm/bin/ld.lld")
     list(APPEND _fixtures ${_fixture_dir}/renamed.hsaco)
     include(target_fixtures.cmake)
     include(multi_entry.cmake)
+    set(_composition_object ${_fixture_dir}/compilation-limits.o)
+    set(_composition_image ${_fixture_dir}/compilation-limits.hsaco)
+    add_custom_command(
+        OUTPUT ${_composition_object}
+        COMMAND
+            ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x assembler-with-cpp
+            -target amdgcn-amd-amdhsa -mcpu=gfx1250 -mcode-object-version=5
+            -mno-wavefrontsize64 -c
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/compilation_limits.s -o
+            ${_composition_object}
+        DEPENDS fixtures/compilation_limits.s ${AMDCXX}
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT ${_composition_image}
+        COMMAND
+            ${ROCM_PATH}/lib/llvm/bin/ld.lld -shared ${_composition_object} -o
+            ${_composition_image}
+        DEPENDS ${_composition_object}
+        VERBATIM
+    )
+    set(_composition_prologue_object ${_fixture_dir}/compilation-prologue.o)
+    set(_composition_prologue_image ${_fixture_dir}/compilation-prologue.hsaco)
+    add_custom_command(
+        OUTPUT ${_composition_prologue_object}
+        COMMAND
+            ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x assembler-with-cpp
+            -target amdgcn-amd-amdhsa -mcpu=gfx1250 -mcode-object-version=5
+            -mno-wavefrontsize64 -DCONSAN_COMPOSITION_SITES=1
+            -DCONSAN_COMPOSITION_PADDING_WORDS=32768 -c
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/compilation_limits.s -o
+            ${_composition_prologue_object}
+        DEPENDS fixtures/compilation_limits.s ${AMDCXX}
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT ${_composition_prologue_image}
+        COMMAND
+            ${ROCM_PATH}/lib/llvm/bin/ld.lld -shared
+            ${_composition_prologue_object} -o ${_composition_prologue_image}
+        DEPENDS ${_composition_prologue_object}
+        VERBATIM
+    )
+    set(_composition_split_prologue_object
+        ${_fixture_dir}/compilation-split-prologue.o
+    )
+    set(_composition_split_prologue_image
+        ${_fixture_dir}/compilation-split-prologue.hsaco
+    )
+    add_custom_command(
+        OUTPUT ${_composition_split_prologue_object}
+        COMMAND
+            ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x assembler-with-cpp
+            -target amdgcn-amd-amdhsa -mcpu=gfx1250 -mcode-object-version=5
+            -mno-wavefrontsize64 -DCONSAN_COMPOSITION_SITES=1
+            -DCONSAN_COMPOSITION_GAP_WORDS=32768 -c
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/compilation_limits.s -o
+            ${_composition_split_prologue_object}
+        DEPENDS fixtures/compilation_limits.s ${AMDCXX}
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT ${_composition_split_prologue_image}
+        COMMAND
+            ${ROCM_PATH}/lib/llvm/bin/ld.lld -shared
+            ${_composition_split_prologue_object} -o
+            ${_composition_split_prologue_image}
+        DEPENDS ${_composition_split_prologue_object}
+        VERBATIM
+    )
+    add_custom_target(
+        consan_composition_fixture
+        DEPENDS
+            ${_composition_image}
+            ${_composition_prologue_image}
+            ${_composition_split_prologue_image}
+    )
+    add_dependencies(consan_multi_entry_fixture consan_composition_fixture)
     target_sources(consan_input_test PRIVATE target_test.cpp)
     add_custom_target(consan_original_fixtures DEPENDS ${_fixtures})
     add_dependencies(consan_input_test consan_original_fixtures)
@@ -129,6 +208,17 @@ set(RJ_CONSAN_TEST_ARTIFACT_ROOT
 )
 if(TARGET consan_original_fixtures)
     add_test(
+        NAME ConSanPrepareCli.CompositionCapacity
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/prepare_cli_composition_test.py
+            --prepare $<TARGET_FILE:rj_consan_prepare> --fixture
+            ${_composition_image} --prologue-fixture
+            ${_composition_prologue_image} --split-prologue-fixture
+            ${_composition_split_prologue_image} --root
+            ${RJ_CONSAN_TEST_ARTIFACT_ROOT}
+    )
+    add_test(
         NAME ConSanPrepareCli.BestEffortCoverage
         COMMAND
             ${Python3_EXECUTABLE} -B
@@ -136,6 +226,14 @@ if(TARGET consan_original_fixtures)
             $<TARGET_FILE:rj_consan_prepare>
             ${_fixture_dir}/multi-entry-unsupported.hsaco
             ${RJ_CONSAN_TEST_ARTIFACT_ROOT}
+    )
+    add_test(
+        NAME ConSanPrepareCli.DebugDataDoesNotCountPerRequestedEntry
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/prepare_cli_debug_budget_test.py
+            $<TARGET_FILE:rj_consan_prepare> ${AMDCXX}
+            ${ROCM_PATH}/lib/llvm/bin/ld.lld ${RJ_CONSAN_TEST_ARTIFACT_ROOT}
     )
     add_test(
         NAME ConSanPrepareCli.RejectNonExecutableOriginalBeforePublication
@@ -359,6 +457,7 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
     add_executable(
         consan_hsa_plugin_test
         ${PROJECT_SOURCE_DIR}/tests/code/consan/hsa_plugin_test.cpp
+        aql_packet_test.cpp
     )
     target_link_libraries(
         consan_hsa_plugin_test
@@ -390,6 +489,7 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
             CONSAN_ARTIFACT_FIXTURE="${_artifact}"
             CONSAN_MULTI_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry.hsaco"
             CONSAN_MULTI_ARTIFACT_FIXTURE="${_multi_artifact}"
+            CONSAN_APPLICATION_BARRIER_ORIGINAL="${_fixture_dir}/targets/gfx1100/wave32/native-15.hsaco"
             CONSAN_APPLICATION_BARRIER_ARTIFACT="${_application_barrier_artifact}"
             CONSAN_APPLICATION_LOOP_ARTIFACT="${_application_loop_artifact}"
             CONSAN_NATIVE_SHAPE_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry-abi.hsaco"
@@ -445,6 +545,26 @@ if(
         COMMAND
             ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/test_runtime_e2e.py
+    )
+    set(_catalog_loader_test ConSanRuntimeIntegration.CatalogAdmission)
+    add_test(
+        NAME ${_catalog_loader_test}
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/catalog_loader_test.py --prepare
+            $<TARGET_FILE:rj_consan_prepare> --artifact ${_artifact} --original
+            ${_fixture_dir}/race.hsaco --plugin $<TARGET_FILE:hsa_consan>
+            --runtime ${ROCM_PATH}/lib/libhsa-runtime64.so
+            $<TARGET_FILE:rocjitsu_bin> --config
+            ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json --
+    )
+    rj_test_runtime_dir_env(_runtime ${_catalog_loader_test})
+    set_tests_properties(
+        ${_catalog_loader_test}
+        PROPERTIES
+            TIMEOUT 120
+            LABELS "consan;simulator"
+            ENVIRONMENT "${_runtime}"
     )
 endif()
 
@@ -934,7 +1054,14 @@ if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
     foreach(
         _profile
         IN
-        ITEMS SelectedAB WrongProfile BarrierAB LoopAB NativeApplication
+        ITEMS
+            SelectedAB
+            WrongProfile
+            BarrierAB
+            LoopAB
+            NativeApplication
+            ApplicationLds
+            ApplicationLdsBarrier
     )
         set(_profile_options)
         set(_multi_case_image ${_fixture_dir}/multi-entry.hsaco)
@@ -949,6 +1076,12 @@ if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
             set(_multi_variant loop)
         elseif(_profile STREQUAL "NativeApplication")
             set(_profile_options --native-application)
+        elseif(_profile STREQUAL "ApplicationLds")
+            set(_profile_options --application)
+        elseif(_profile STREQUAL "ApplicationLdsBarrier")
+            set(_profile_options --application)
+            set(_multi_case_image ${_fixture_dir}/multi-entry-barrier.hsaco)
+            set(_multi_variant barrier)
         endif()
         set(_test ConSanMultiEntrySim.${_profile})
         add_test(

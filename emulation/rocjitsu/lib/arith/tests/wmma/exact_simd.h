@@ -10,6 +10,7 @@
 #include "common/registers.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include <bit>
 
 #include <gtest/gtest.h>
@@ -118,8 +119,8 @@ void expect_wmma_exact_simd(Call call) {
         instruction_flags |= RJ_ARITH_WMMA_HIGH_C_D;
       }
     }
-    uint64_t flags = sample % 2 ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                                : RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+    uint64_t flags = sample % 2 ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
     if ((sample / 64) % 2) {
       flags |= RJ_ARITH_FP16_OVFL;
     }
@@ -134,7 +135,7 @@ void expect_wmma_exact_simd(Call call) {
                    expected.v + 16),
               RJ_ARITH_SUCCESS);
     for (uint64_t cpu : levels) {
-      if (cpu == RJ_ARITH_CPU_BASELINE) {
+      if (cpu == RJ_CPU_BASELINE) {
         continue;
       }
       SCOPED_TRACE(::testing::Message() << sample << '/' << cpu << '/' << instruction_flags);

@@ -16,10 +16,18 @@ inline constexpr uint32_t kImageEntryLimit = 1024;
 
 enum class EntryDisposition : uint32_t { Selected = 1, Native = 2 };
 
-/// @brief Compiler certificate for a closed reachable body with no LDS accesses.
-/// @details The owning image identity and EntryKey bind this profile-specific
-/// certificate. The canonical code digest includes each reachable range's
-/// original offset, extent and bytes in ascending source-offset order.
+/// @brief One original reachable native block and its unchanged prepared bytes.
+struct NativeCodeRange {
+  uint64_t original_offset = 0;
+  uint64_t prepared_offset = 0;
+  uint64_t bytes = 0;
+  bool operator==(const NativeCodeRange &) const = default;
+};
+
+/// @brief Producer certificate that the complete native body has no LDS accesses.
+/// @details The owning image SHA and entry key bind the certificate. The digest
+/// covers each original native range's offset, byte count, and unchanged bytes;
+/// offline readers validate the certificate, not an external code-object path.
 struct NoProbesNeededProof {
   uint32_t version = 1;
   ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
@@ -27,14 +35,6 @@ struct NoProbesNeededProof {
   uint64_t code_bytes = 0;
   Digest code_sha256{};
   bool operator==(const NoProbesNeededProof &) const = default;
-};
-
-/// @brief One original reachable native block and its unchanged prepared bytes.
-struct NativeCodeRange {
-  uint64_t original_offset = 0;
-  uint64_t prepared_offset = 0;
-  uint64_t bytes = 0;
-  bool operator==(const NativeCodeRange &) const = default;
 };
 
 class ImageEntryFacts {
@@ -48,13 +48,14 @@ public:
   std::optional<Manifest> selected;
   // Native ownership follows reachable blocks, independently of entry order.
   std::vector<NativeCodeRange> native_code = {};
+  std::optional<NoProbesNeededProof> no_probes_needed = {};
   bool operator==(const ImageEntryFacts &) const = default;
 };
 
 /// @brief Owning facts for one coherent prepared image and explicit selection.
 /// @details Entries are strictly ordered by original descriptor offset. Common
 /// fields also describe native rows, which deliberately have no detector facts.
-/// Selected entries must share one qualified scope; mixed scopes are rejected.
+/// Selected entries may mix qualified LDS scopes, but cannot mix LDS and trace.
 class ImageFacts {
 public:
   ImageIdentity original;
@@ -80,7 +81,10 @@ selection_profile_digest(std::span<const EntryKey> selected_keys,
                                               WorkgroupSelection workgroups = {},
                                               CellSelection cells = {});
 
-/// @brief Return the common selected scope; mixed or missing scopes are invalid.
+/// @brief Hash selected keys and their actual scopes; homogeneous images retain their digest.
+[[nodiscard]] Digest image_selection_profile_digest(const ImageFacts &image);
+
+/// @brief Return a unique selected scope, or nullopt for mixed/missing scopes.
 [[nodiscard]] std::optional<ScopeKind> selected_scope(const ImageFacts &image);
 
 [[nodiscard]] const ImageEntryFacts *find_image_entry(const ImageFacts &image, EntryKey key);

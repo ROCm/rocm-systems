@@ -359,6 +359,33 @@ Manifest trace_example() {
   return manifest;
 }
 
+TEST(ConSanDualRangeContract, RoundTripPreservesElementIndicesAndRejectsInvalidRecipes) {
+  for (const LdsRangeShape shape : {LdsRangeShape::Dual, LdsRangeShape::DualStride64}) {
+    for (const uint32_t width : {4u, 8u}) {
+      Manifest manifest = example();
+      manifest.sites[0].width = width;
+      manifest.sites[0].lds_ranges = {.shape = shape, .offset0 = 255, .offset1 = 3};
+      const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest);
+      ASSERT_TRUE(encoded.succeeded());
+      const FailureOr<Manifest> decoded = decode_manifest(encoded.value());
+      ASSERT_TRUE(decoded.succeeded());
+      EXPECT_EQ(decoded.value(), manifest);
+      EXPECT_EQ(decoded.value().sites[0].lds_ranges.byte_offset(0, width),
+                255u * width * (shape == LdsRangeShape::DualStride64 ? 64u : 1u));
+    }
+  }
+  Manifest manifest = example();
+  manifest.sites[0].lds_ranges = {.shape = LdsRangeShape::Single, .offset1 = 1};
+  EXPECT_TRUE(encode_manifest(manifest).failed());
+  manifest.sites[0].lds_ranges = {.shape = static_cast<LdsRangeShape>(0xff)};
+  EXPECT_TRUE(encode_manifest(manifest).failed());
+  manifest.sites[0].lds_ranges = {.shape = LdsRangeShape::Dual};
+  for (const uint32_t width : {2u, 16u}) {
+    manifest.sites[0].width = width;
+    EXPECT_TRUE(encode_manifest(manifest).failed());
+  }
+}
+
 TEST(ConSanExecutionTraceContract, OwnsBoundaryFactsAndPlansEveryWorkgroupRow) {
   const Manifest manifest = trace_example();
   EXPECT_NE(manifest.options, mvp_options_digest());
@@ -746,7 +773,7 @@ TEST_F(ConSanContract, RejectsBarrierFormMismatchesInTypedAndRehashedEncodedFact
         EXPECT_TRUE(encode_manifest(invalid, error_.emitter()).failed());
         EXPECT_EQ(error_.message(), "invalid fixed barrier qualification or mapping");
         bytes_ = encoded.value();
-        constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
+        constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
         const size_t offset = bytes_.size() - kBarrierBytes - sizeof(uint32_t);
         const std::array<uint64_t, 6> fields = {barrier.original_drain, barrier.original_signal,
                                                 barrier.original_wait,  barrier.prepared_signal,
@@ -802,7 +829,7 @@ TEST_F(ConSanContract, LegacyBarrierAliasDoesNotPermitOverlappingPreparedGroups)
         EXPECT_EQ(validate_manifest(changed, error_.emitter()).failed(), overlaps);
         EXPECT_EQ(encode_manifest(changed, error_.emitter()).failed(), overlaps);
         bytes_ = encoded.value();
-        constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
+        constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
         const size_t offset = bytes_.size() - kBarrierBytes - sizeof(uint32_t);
         ASSERT_TRUE(wire::write_u64(bytes_, offset + 24, wait));
         ASSERT_TRUE(wire::write_u64(bytes_, offset + 32, wait));
@@ -869,7 +896,7 @@ TEST_F(ConSanContract, RejectsOverlappingPreparedBarrierMappings) {
     // Mutate the last encoded barrier directly, so the encoder cannot hide
     // a missing decoder check. Keep framing and checksum valid.
     bytes_ = encoded.value();
-    constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
+    constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
     const size_t barrier = bytes_.size() - kBarrierBytes - sizeof(uint32_t);
     wire::write_u64(bytes_, barrier + 24, overlap.signal);
     wire::write_u64(bytes_, barrier + 32, overlap.wait);
@@ -919,7 +946,7 @@ TEST_F(ConSanContract, RejectsBarrierCallbacksOverlappingAccessEnvelopes) {
 
     // Independently exercise decoding with valid framing and checksum.
     bytes_ = encoded.value();
-    constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
+    constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
     const size_t barrier = bytes_.size() - kBarrierBytes - sizeof(uint32_t);
     ASSERT_TRUE(wire::write_u64(bytes_, barrier + 32, mapping.wait));
     ASSERT_TRUE(wire::write_u64(bytes_, barrier + 40, mapping.wait + 4));
@@ -1014,7 +1041,7 @@ TEST_F(ConSanContract, BarrierJournalCapacityIsInclusiveForTypedAndEncodedFacts)
   // Supply all seventeen well-formed records, not just an excessive count:
   // an extent or checksum error must not mask the decoder's capacity guard.
   bytes_ = encoded.value();
-  constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
+  constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
   const size_t count = bytes_.size() - kSyncCapacity * kBarrierBytes - 2 * sizeof(uint32_t);
   const size_t tail = bytes_.size() - sizeof(uint32_t);
   bytes_.insert(bytes_.end() - sizeof(uint32_t), kBarrierBytes, 0);

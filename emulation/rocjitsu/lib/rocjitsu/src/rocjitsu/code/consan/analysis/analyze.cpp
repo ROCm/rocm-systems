@@ -20,7 +20,9 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
       return diagnostic.emit() << "entry name is not valid UTF-8 for JSON output";
     }
   }
-  if (capture.header.execution_conditions != kSupportedExecutionConditions) {
+  const std::optional<ExecutionMode> mode =
+      capture_execution_mode(capture.header.execution_conditions);
+  if (!mode) {
     return diagnostic.emit() << "unsupported capture execution conditions";
   }
   if (std::ranges::all_of(capture.header.run_identity, [](uint8_t value) { return value == 0; })) {
@@ -38,8 +40,10 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
   result.original = capture.header.image.original;
   result.selection_profile = capture.header.image.selection_profile;
   for (const ImageEntryFacts &entry : capture.header.image.entries) {
-    LdsRaceImageEntry row{
-        .key = entry.key, .name = entry.binding.name, .disposition = entry.disposition};
+    LdsRaceImageEntry row = {.key = entry.key,
+                             .name = entry.binding.name,
+                             .disposition = entry.disposition,
+                             .no_probes_needed = entry.no_probes_needed};
     if (entry.selected) {
       // Image qualification requires a common options profile across selected entries.
       result.flat_policy = saved_flat_policy(entry.selected->options);
@@ -69,13 +73,14 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
   result.execution_conditions = capture.header.execution_conditions;
   result.target = capture.header.image.target;
   result.wave_size = capture.header.image.wave_size;
-  result.scope = *selected_scope(capture.header.image);
+  result.scope = selected_scope(capture.header.image);
   result.coverage_complete = !capture.executions.empty();
   std::map<uint32_t, uint32_t> generations;
   for (const CapturedExecution &execution : capture.executions) {
     const Manifest *manifest = selected_manifest(capture.header.image, execution.entry_key);
     if (manifest == nullptr || execution.serial != result.executions.size() + 1 ||
         execution.storage_generation <= generations[execution.storage_slot] ||
+        execution.completion != completion_evidence(*mode) ||
         (manifest != nullptr &&
          execution.arguments.size() != manifest->entry.original_kernarg_bytes)) {
       return diagnostic.emit() << "invalid capture entry or execution identity";
@@ -100,6 +105,15 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
     result.coverage_complete &= analyzed.coverage_complete;
     result.executions.push_back(std::move(analyzed));
   }
+  result.provided_entry_coverage_complete =
+      result.coverage_complete &&
+      std::ranges::all_of(capture.header.image.entries, [&](const ImageEntryFacts &entry) {
+        if (entry.disposition == EntryDisposition::Native)
+          return entry.no_probes_needed.has_value();
+        return std::ranges::any_of(capture.executions, [&](const CapturedExecution &execution) {
+          return execution.entry_key == entry.key;
+        });
+      });
   return result;
 }
 

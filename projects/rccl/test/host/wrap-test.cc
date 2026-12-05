@@ -76,6 +76,15 @@
 
 namespace {
 
+auto PlannerPicksTreeLL() {
+  return [](struct ncclComm*, struct ncclTaskColl* task, int, int, int, ncclSimInfo_t*) {
+    task->algorithm = NCCL_ALGO_TREE;
+    task->protocol = NCCL_PROTO_LL;
+    task->nMaxChannels = 6;
+    return ncclSuccess;
+  };
+}
+
 // Zero-initialized heap ncclComm, mirroring MockComm.hpp's
 // new-then-memset idiom (test/common/MockComm.hpp) without pulling in that
 // header's <rccl/rccl.h> include, which targets the installed-package layout
@@ -3190,6 +3199,35 @@ TEST(WrapMicrotestIsolated, UseReduceScatterDirect_ThresholdAboveHardLimitIsClam
         EXPECT_FALSE(rcclUseReduceScatterDirect(comm, msgSize))
             << "A threshold above 8MiB must be clamped to 8388608. Seeing true here means "
                "the hard limit is gone and messages can exceed the TEMP_BUFF_SIZE headroom.";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// A negative threshold gives the device a direct limit of 0, so host selection must reject Direct RS too.
+TEST(WrapMicrotestIsolated, UseReduceScatterDirect_NegativeOneThresholdMatchesDeviceLimit) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UseReduceScatterDirect_NegativeOneThresholdMatchesDeviceLimit",
+      []() {
+        g_loadParam = ForceParam("RCCL_DIRECT_REDUCE_SCATTER_THRESHOLD", int64_t(-1));
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 8;
+        size_t msgSize = 1048576;
+        EXPECT_FALSE(rcclUseReduceScatterDirect(comm, msgSize))
+            << "threshold -1: the device limit is 0, so Direct RS must not be selected";
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, UseReduceScatterDirect_NegativeTwoThresholdMatchesDeviceLimit) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UseReduceScatterDirect_NegativeTwoThresholdMatchesDeviceLimit",
+      []() {
+        g_loadParam = ForceParam("RCCL_DIRECT_REDUCE_SCATTER_THRESHOLD", int64_t(-2));
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 8;
+        size_t msgSize = 1048576;
+        EXPECT_FALSE(rcclUseReduceScatterDirect(comm, msgSize))
+            << "threshold -2: the device limit is 0, so Direct RS must not be selected";
         DeleteCommWithArch(comm);
       });
 }
@@ -11691,15 +11729,9 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_BroadcastMustEnqueue_FallsBackToGetA
   RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_BroadcastMustEnqueue_FallsBackToGetAlgoInfo", []() {
     g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX);
     ScopedHook ll(g_broadcastDdaFabricLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
-    ScopedHook enqueue(g_collectiveMustUseEnqueuePath, [](ncclComm*) { return true; });
-    ScopedHook getAlgo(g_getAlgoInfo, [](struct ncclComm*, struct ncclTaskColl* task, int, int, int,
-                                          ncclSimInfo_t*) {
-      task->algorithm = NCCL_ALGO_TREE;
-      task->protocol = NCCL_PROTO_LL;
-      task->nMaxChannels = 6;
-      return ncclSuccess;
-    });
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
     ncclComm* comm = MakeBroadcastComm();
+    comm->checkMode = ncclCheckModeDebugLocal;
     int algo = -7, protocol = -7, maxChannels = -7;
     EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncBroadcast, 8, ncclFloat32, ncclSum, nullptr, nullptr,
                                                 /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
@@ -11710,16 +11742,31 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_BroadcastMustEnqueue_FallsBackToGetA
   });
 }
 
+TEST(WrapMicrotestIsolated, GetCollImplInfo_BroadcastSuspendedOrRevokedKeepsSelection) {
+  RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_BroadcastSuspendedOrRevokedKeepsSelection", []() {
+    g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX);
+    ScopedHook ll(g_broadcastDdaFabricLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+    ncclComm* comm = MakeBroadcastComm();
+    comm->checkMode = ncclCheckModeDebugLocal;
+    int algo = -7, protocol = -7, maxChannels = -7;
+    for (bool suspended : {true, false}) {
+      ScopedHook suspend(g_commIsSuspended, [suspended](ncclComm*) { return suspended; });
+      comm->revokedFlag = suspended ? 0 : 1;
+      EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncBroadcast, 8, ncclFloat32, ncclSum, nullptr,
+                                                  nullptr, 0, &algo, &protocol, &maxChannels));
+      EXPECT_EQ((int)RCCL_DDA_FABRIC_LL, algo);
+      EXPECT_EQ(NCCL_PROTO_LL, protocol);
+      EXPECT_EQ(151, maxChannels);
+    }
+    DeleteCommWithArch(comm);
+  });
+}
+
 TEST(WrapMicrotestIsolated, GetCollImplInfo_BroadcastFallsBackWhenSelectorReturnsRing) {
   RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_BroadcastFallsBackWhenSelectorReturnsRing", []() {
     g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX);
-    ScopedHook getAlgo(g_getAlgoInfo, [](struct ncclComm*, struct ncclTaskColl* task, int, int, int,
-                                          ncclSimInfo_t*) {
-      task->algorithm = NCCL_ALGO_TREE;
-      task->protocol = NCCL_PROTO_LL;
-      task->nMaxChannels = 6;
-      return ncclSuccess;
-    });
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
     ncclComm* comm = MakeBroadcastComm();
     int algo = -7, protocol = -7, maxChannels = -7;
     EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncBroadcast, 8, ncclFloat32, ncclSum, nullptr, nullptr,
@@ -11855,6 +11902,294 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherReachesCeRegisteredUnlikeGe
       });
 }
 
+// Check mode runs the planner's kernel, not DDA, as for Broadcast.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherMustEnqueue_ReportsPlannerKernelNotDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AllGatherMustEnqueue_ReportsPlannerKernelNotDda",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL", int64_t(1));
+        ScopedHook llEligible(g_allGatherDdaFabricLLEligible,
+                              [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)RCCL_DDA_FABRIC_LL, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo) << "the hooked planner kernel";
+        EXPECT_EQ(NCCL_PROTO_LL, protocol);
+        EXPECT_EQ(6, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllReduceMustEnqueue_ReportsPlannerKernelNotDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AllReduceMustEnqueue_ReportsPlannerKernelNotDda",
+      []() {
+        ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
+                                 [](const struct ncclComm*, size_t, ncclDataType_t, bool, bool) { return true; });
+        ScopedHook llEligible(g_allReduceDdaFabricLLEligible,
+                              [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)RCCL_DDA_FABRIC_LL, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo) << "the hooked planner kernel";
+        EXPECT_EQ(NCCL_PROTO_LL, protocol);
+        EXPECT_EQ(6, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, GetCollImplInfo_ReduceScatterMustEnqueue_ReportsPlannerKernelNotDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_ReduceScatterMustEnqueue_ReportsPlannerKernelNotDda",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL", int64_t(1));
+        ScopedHook llEligible(g_reduceScatterDdaFabricLLEligible,
+                              [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
+                                return true;
+                              });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)RCCL_DDA_FABRIC_LL, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo) << "the hooked planner kernel";
+        EXPECT_EQ(NCCL_PROTO_LL, protocol);
+        EXPECT_EQ(6, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// Suspended/revoked comms never plan, so check mode keeps the selector's answer.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_SuspendedOrRevokedCheckModeKeepsSelection) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_SuspendedOrRevokedCheckModeKeepsSelection",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL", int64_t(1));
+        ScopedHook llEligible(g_allGatherDdaFabricLLEligible,
+                              [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        comm->checkMode = ncclCheckModeDebugLocal;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        {
+          ScopedHook suspended(g_commIsSuspended, [](ncclComm*) { return true; });
+          EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                      nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+          EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, algo) << "suspended";
+        }
+        comm->revokedFlag = 1;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, algo) << "revoked";
+        comm->revokedFlag = 0;
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The decisions ncclEnqueueCheck still honours (CE registered here) must stay.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherMustEnqueue_KeepsCeRegistered) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AllGatherMustEnqueue_KeepsCeRegistered",
+      []() {
+        ScopedHook ceAvailable(
+            g_ceAvailable,
+            [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t,
+               struct ncclDevrWindow*, struct ncclDevrWindow*) { return true; });
+        ScopedHook regType(g_getSymRegType,
+            [](struct ncclDevrWindow*, struct ncclDevrWindow*, ncclSymRegType_t* out) {
+              *out = ncclSymSendNonregRecvReg;
+              return ncclSuccess;
+            });
+        g_loadParam = ForceParam("RCCL_CE_COLL_MAX_BYTES", int64_t(268435456));
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        comm->config.CTAPolicy = 0;
+        comm->checkMode = ncclCheckModeDebugLocal;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// taskAppend() extracts the symmetric kernel from a diverted call too, so check mode keeps it.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_SymmetricAllReduceCheckModeKeepsSymmetric) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_SymmetricAllReduceCheckModeKeepsSymmetric",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        ScopedHook symkAvailable(g_symkAvailable,
+                                 [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+        ScopedHook tuningCompute(g_tuningCompute,
+                                 SelectSymkTuning(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST,
+                                                  /*maxChannels=*/6));
+        ncclComm* comm = MakeSelectComm();
+        comm->symmetricSupport = 1;
+        comm->checkMode = ncclCheckModeDebugLocal;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherCheckModeKeepsCeScratch) {
+  RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_AllGatherCheckModeKeepsCeScratch", []() {
+    ScopedHook forceCe(g_paramForceCe, []() { return int64_t(1); });
+    ScopedHook ceScratch(g_ceScratchAvailable,
+                         [](ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t) { return true; });
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+    rcclArchThresholds table = MakeCeScratchTable(true);
+    uint8_t scratch[256];
+    ncclComm* comm = MakeCeScratchComm("gfx950", &table, scratch, sizeof(scratch));
+    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+    int algo = -7, protocol = -7, maxChannels = -7;
+    for (auto mode : {ncclCheckModeDefault, ncclCheckModeDebugLocal}) {
+      comm->checkMode = mode;
+      ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                  nullptr, 0, &algo, &protocol, &maxChannels));
+      EXPECT_EQ((int)RCCL_CE_SCRATCH, algo) << "check mode " << mode;
+      EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol);
+    }
+    DeleteCommWithArch(comm);
+  });
+}
+
+TEST(WrapMicrotestIsolated, GetCollImplInfo_ReduceScatterCheckModeKeepsSymmetricTdm) {
+  RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_ReduceScatterCheckModeKeepsSymmetricTdm", []() {
+    ScopedHook symRequested(g_isSymmetricKernelRequested,
+                            [](ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t, const void*, void*, bool) {
+                              return true;
+                            });
+    ScopedHook symkAvailable(g_symkAvailable,
+                             [](ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+    ScopedHook tuningCompute(g_tuningCompute,
+                             SelectSymkTuning(ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_TmaLD, 6));
+    ScopedHook kernelIsTma(g_symkKernelIdIsTma, OnlyKernelIsTma(ncclSymkKernelId_ReduceScatter_TmaLD));
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+    ncclComm* comm = MakeSelectComm();
+    comm->symmetricSupport = 1;
+    int algo = -7, protocol = -7, maxChannels = -7;
+    for (auto mode : {ncclCheckModeDefault, ncclCheckModeDebugLocal}) {
+      comm->checkMode = mode;
+      ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, 8, ncclFloat32, ncclSum, nullptr,
+                                                  nullptr, 0, &algo, &protocol, &maxChannels));
+      EXPECT_EQ((int)RCCL_SYMMETRIC_TDM, algo) << "check mode " << mode;
+      EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol);
+      EXPECT_EQ(6, maxChannels);
+    }
+    DeleteCommWithArch(comm);
+  });
+}
+
+// Direct AllGather sets up before the divert (rcclEnqueueSetupNeedsSwitch), so check mode keeps it.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_DirectAllGatherCheckModeKeepsDirect) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_DirectAllGatherCheckModeKeepsDirect",
+      []() {
+        SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 1;  // auto threshold -> 8MiB
+        comm->nRanks = 8;
+        comm->p2pnChannels = 17;
+        comm->checkMode = ncclCheckModeDebugLocal;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DIRECT_ALLGATHER, algo);
+        EXPECT_EQ(17, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// rcclGetAlgoInfo would re-pick hierarchical; check mode runs the plain kernel, packed channels included.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_HierarchicalAllGatherMustEnqueue_ReportsPlannerKernel) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_HierarchicalAllGatherMustEnqueue_ReportsPlannerKernel",
+      []() {
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ScopedHook packed(g_kernelPackedChannels,
+                          [](struct ncclComm*, ncclFunc_t, size_t, ncclDataType_t, int, int) { return 3; });
+        ncclComm* interComm = MakeCommWithArch("gfx942");
+        interComm->nRanks = 8;
+        interComm->nNodes = 8;
+        ncclComm* intraComm = MakeCommWithArch("gfx942");
+        intraComm->nRanks = 1;
+        intraComm->nNodes = 1;
+        ncclComm* comm = MakeCommWithArch("gfx942");
+        comm->nNodes = 8;
+        comm->nRanks = 8;
+        comm->hierarchicalCommsInitialized = true;
+        comm->hierarchicalInterComm = interComm;
+        comm->hierarchicalIntraComm = intraComm;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)rcclAddonAlgos_t::RCCL_HIERARCHICAL_ALLGATHER, algo) << "setup must pick hierarchical";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo);
+        EXPECT_EQ(NCCL_PROTO_LL, protocol);
+        EXPECT_EQ(3, maxChannels) << "the plain kernel's packed channel count";
+        comm->hierarchicalInterComm = nullptr;
+        comm->hierarchicalIntraComm = nullptr;
+        DeleteCommWithArch(comm);
+        DeleteHierarchicalSubComms(interComm, intraComm);
+      });
+}
+
+// A diverted DDA AllGather never sets useDirect, so check mode must not report Direct AllGather.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherMustEnqueue_DdaNotRelabeledDirect) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AllGatherMustEnqueue_DdaNotRelabeledDirect",
+      []() {
+        SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
+        ScopedHook ipcEligible(g_allGatherDdaIpcEligible,
+                               [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 1;  // auto Direct threshold -> 8MiB
+        comm->nRanks = 8;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
 TEST(WrapMicrotestIsolated, GetCollImplInfo_ReduceScatterDelegatesToSelectReduceScatter) {
   RUN_ISOLATED_TEST(
       "Wrap_GetCollImplInfo_ReduceScatterDelegatesToSelectReduceScatter",
@@ -11881,13 +12216,7 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_OtherCollFallsBackToGetAlgoInfo) {
   RUN_ISOLATED_TEST(
       "Wrap_GetCollImplInfo_OtherCollFallsBackToGetAlgoInfo",
       []() {
-        ScopedHook getAlgo(g_getAlgoInfo, [](struct ncclComm*, struct ncclTaskColl* task, int, int, int,
-                                              ncclSimInfo_t*) {
-          task->algorithm = NCCL_ALGO_TREE;
-          task->protocol = NCCL_PROTO_LL;
-          task->nMaxChannels = 6;
-          return ncclSuccess;
-        });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
         ncclComm* comm = MakeZeroedComm();
         comm->nRanks = 1;
         int algo, protocol, maxChannels;
@@ -13204,6 +13533,38 @@ TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx1250DdaLLOffFallsToLL128) {
           ASSERT_EQ(ncclSuccess, SelectA2aGfx1250(comm, perPeer, kA2aSend, kA2aRecv, false, &d));
           EXPECT_EQ((int)RCCL_DDA_FABRIC_LL128, d.algo) << perPeer;
         }
+      });
+}
+
+// A diverted DDA AlltoAll runs as per-peer Send/Recv over the p2p channels.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AlltoAllCheckModeReportsPerPeerSendRecv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AlltoAllCheckModeReportsPerPeerSendRecv",
+      []() {
+        ScopedHook enqueuePath(g_collectiveMustUseEnqueuePath,
+                               [](ncclComm* c) { return c->checkMode != ncclCheckModeDefault; });
+        ScopedHook ipcEligible(g_allToAllDdaIpcEligible,
+                               [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nRanks = 8;
+        comm->p2pnChannels = 13;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAlltoAll, /*count=*/512, ncclInt8, ncclSum,
+                                                    kA2aSend, kA2aRecv, /*graphCapturing=*/0, &algo, &protocol,
+                                                    &maxChannels));
+        ASSERT_EQ((int)RCCL_DDA_IPC, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        rcclCollDecision selected{};
+        ASSERT_EQ(ncclSuccess, rcclSelectAlltoAll(comm, kA2aSend, kA2aRecv, 512, ncclInt8, nullptr,
+                                                   /*query=*/true, /*graphCapturingHint=*/false, &selected));
+        ASSERT_EQ((int)RCCL_DDA_IPC, selected.algo) << "check mode must reach DDA before the enqueue divert";
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAlltoAll, /*count=*/512, ncclInt8, ncclSum,
+                                                    kA2aSend, kA2aRecv, /*graphCapturing=*/0, &algo, &protocol,
+                                                    &maxChannels));
+        EXPECT_EQ((int)RCCL_DIRECT_ALLTOALL, algo);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol);
+        EXPECT_EQ(13, maxChannels);
+        DeleteCommWithArch(comm);
       });
 }
 

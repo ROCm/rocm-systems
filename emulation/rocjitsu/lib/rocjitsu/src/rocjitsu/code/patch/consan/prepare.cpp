@@ -11,6 +11,7 @@
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/patch/consan/probes.h"
 #include "rocjitsu/code/patch/instrumentor.h"
+#include "rocjitsu/code/patch/trampoline_builder.h"
 #include "rocjitsu/code/scoped_cfg_edges.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
@@ -208,8 +209,14 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
         std::move(args));
   }
   for (const uint64_t offset : program.exit_offsets) {
-    add(offset, InstrumentationKind::KernelExit, trace ? "rj_consan_trace_exit" : "rj_consan_exit",
-        context_args);
+    const std::vector<InputProgram::TerminalExit>::const_iterator terminal = std::ranges::find(
+        program.terminal_exits, offset, &InputProgram::TerminalExit::original_exit);
+    if (terminal != program.terminal_exits.end()) {
+      add(terminal->deallocation, InstrumentationKind::KernelExit, "rj_consan_exit", context_args);
+    } else {
+      add(offset, InstrumentationKind::KernelExit,
+          trace ? "rj_consan_trace_exit" : "rj_consan_exit", context_args);
+    }
   }
 }
 
@@ -265,6 +272,15 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
                               .first_slot = access.site * kAddressGroupsPerSite,
                               .uniform_store_proof = access.uniform_store_proof});
   }
+  for (const InputProgram::TerminalExit &terminal : program.terminal_exits) {
+    const std::vector<InstrumentedSite>::const_iterator mapping =
+        std::ranges::find_if(sites, [&](const InstrumentedSite &site) {
+          return site.kind == InstrumentationKind::KernelExit &&
+                 site.original_offset == terminal.deallocation;
+        });
+    if (mapping == sites.end() || mapping->guest_size != 8)
+      return reject(error, "callable DBI lowering omitted a terminal exit bundle");
+  }
   for (const BarrierFacts &barrier : program.barriers) {
     const std::vector<InstrumentedSite>::const_iterator mapping =
         std::ranges::find_if(sites, [&](const auto &site) {
@@ -307,7 +323,10 @@ FailureOr<PreparedArtifact> lower(const InputProgram &program, InputError &error
   const InstrumentationOptions options{
       .kernarg_binding = DbiKernargBinding::CallerSuppliedWrapper,
       .preservation = GuestStatePreservation::DeclaredRegisters,
-      .register_growth = OriginalRegisterCounts{program.original_sgprs, program.original_vgprs}};
+      .register_growth = OriginalRegisterCounts{program.original_sgprs, program.original_vgprs},
+      .cdna5_spacing = program.target->arch == rocjitsu::IsaFamily::Cdna5
+                           ? Cdna5CallableSpacing::ConservativeKnownProducers
+                           : Cdna5CallableSpacing::Default};
   Instrumentor instrumentor(object, program.target->arch, options);
   add_program_points(instrumentor, program, probes, stride.value());
   InstrumentedCodeObject output = instrumentor.patch();
@@ -475,16 +494,9 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
          .image = std::move(single.value().image)},
         original, programs, error);
   }
-  const ScopeKind scope = program_scope(first);
   for (const InputProgram &program : programs) {
     if (program.wave_size != first.wave_size) {
       return reject(error, "selected entries have inconsistent wave modes");
-    }
-    if (program_scope(program) != scope) {
-      error = {.code = InputErrorCode::UnsupportedEntry,
-               .text_offset = {},
-               .message = "selected entries have inconsistent analysis scopes"};
-      return Result::failure();
     }
   }
   const std::span<const uint8_t> probe_image = lds_probe_image(first.target->id, first.wave_size);
@@ -498,8 +510,11 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
     requests.push_back({.descriptor_file_offset = program.kernel.descriptor_file_offset,
                         .kernarg_binding = DbiKernargBinding::CallerSuppliedWrapper,
                         .preservation = GuestStatePreservation::DeclaredRegisters,
-                        .register_growth = OriginalRegisterCounts{
-                            .sgprs = program.original_sgprs, .vgprs = program.original_vgprs}});
+                        .register_growth = OriginalRegisterCounts{.sgprs = program.original_sgprs,
+                                                                  .vgprs = program.original_vgprs},
+                        .cdna5_spacing = program.target->arch == rocjitsu::IsaFamily::Cdna5
+                                             ? Cdna5CallableSpacing::ConservativeKnownProducers
+                                             : Cdna5CallableSpacing::Default});
   }
   const InstrumentationOptions options = {.kernarg_binding = DbiKernargBinding::None,
                                           .preservation = GuestStatePreservation::LiveRegisters,
@@ -518,9 +533,14 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
   }
   InstrumentedCodeObject output = instrumentor.patch();
   if (!output.errors.empty() || output.entries.size() != programs.size()) {
-    return reject(error, "whole-image callable DBI lowering: " +
-                             (output.errors.empty() ? std::string("missing entry attribution")
-                                                    : output.errors.front()));
+    (void)reject(error, "whole-image callable DBI lowering: " +
+                            (output.errors.empty() ? std::string("missing entry attribution")
+                                                   : output.errors.front()));
+    if (!output.errors.empty() &&
+        output.trampoline_error == TrampolineBuildErrorCode::UnsupportedControlTransferRange) {
+      error.code = InputErrorCode::UnsupportedControlTransferRange;
+    }
+    return Result::failure();
   }
   PreparedImageArtifact artifact;
   artifact.image = std::move(output.elf_bytes);
@@ -547,7 +567,6 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
   facts.code_object_abi = 5;
   facts.original_text_bytes = original_text.size();
   facts.prepared_text_bytes = prepared_text.size();
-  std::vector<EntryKey> selected_keys;
   for (const KernelDescriptorInfo &kernel : original_kernels) {
     // Native names also appear in the image-level JSON disposition table.
     if (!util::is_valid_utf8(kernel.kernel_name)) {
@@ -597,7 +616,6 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
       }
       row.binding = manifest.entry;
       row.selected = std::move(manifest);
-      selected_keys.push_back(row.key);
     } else {
       row.binding = {.name = kernel.kernel_name,
                      .original_descriptor_offset = row.key,
@@ -647,10 +665,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
     facts.entries.push_back(std::move(row));
   }
   std::ranges::sort(facts.entries, {}, &ImageEntryFacts::key);
-  std::ranges::sort(selected_keys);
-  facts.selection_profile =
-      selection_profile_digest(selected_keys, scope, profile_options_digest(scope, flat_policy),
-                               site_selection, workgroups, cells);
+  facts.selection_profile = image_selection_profile_digest(facts);
   return finalize_image(std::move(artifact), original, programs, error);
 }
 

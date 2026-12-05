@@ -1200,7 +1200,7 @@ Command Modifiers:
 ### amd-smi node
 
 Gets power and baseboard information for the node. Returns information for
-node 0 (OAM_ID 0) on the system. If no node argument is provided, all node
+node 0 on the system. If no node argument is provided, all node
 information except CUIDs will be displayed.
 
 ```shell-session

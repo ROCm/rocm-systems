@@ -235,9 +235,9 @@ void check_captured(const Calls<Lanes> &calls, const Captured (&lanes)[N]) {
   for (const Captured &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                                 RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
         Registers<4, Lanes> r;
         for (int lane = 0; lane < Lanes; ++lane) {
           rocjitsu::arith::test::write_fp(r.v, lane, 64, c.input);
@@ -293,14 +293,14 @@ TEST(FpTransF64Gfx950, CapturedLanesAndQualification) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     Registers<4, 32> r;
     rocjitsu::arith::test::write_fp(r.v, 0, 64, 0x3ff0000000000000ULL);
+    EXPECT_EQ(rj_arith_v_rcp_f64_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                            1U, RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v, nullptr),
+              RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(
-        rj_arith_v_rcp_f64_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                                          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                                      1U, RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v, nullptr),
-        RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-    EXPECT_EQ(rj_arith_v_rcp_f64_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 1U, 0,
-                                            r.v + 2, r.v, nullptr),
-              RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        rj_arith_v_rcp_f64_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U,
+                                      0, r.v + 2, r.v, nullptr),
+        RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
   }
 }
 

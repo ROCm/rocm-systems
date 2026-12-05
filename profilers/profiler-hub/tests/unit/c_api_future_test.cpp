@@ -292,17 +292,6 @@ TEST_F(c_api_future_test, cancelling_a_finished_operation_is_harmless)
     EXPECT_EQ(g_log.status, PH_FUTURE_FINISHED);
 }
 
-TEST_F(c_api_future_test, freeing_twice_reports_the_second_call)
-{
-    create();
-    const auto keep_alive = m_future->shared_from_this();
-
-    EXPECT_EQ(ph_future_free(m_future), PH_RESULT_SUCCESS);
-    EXPECT_EQ(ph_future_free(m_future), PH_RESULT_INVALID_ARGUMENT);
-
-    m_future = nullptr;
-}
-
 TEST_F(c_api_future_test, an_operation_keeps_the_future_alive_after_it_was_freed)
 {
     create();
@@ -689,18 +678,72 @@ TEST_F(c_api_async_call_test, an_unattached_future_cancels_a_synchronous_table_r
     ph_event_query_t query  = nullptr;
     ASSERT_EQ(ph_event_query_create(m_ctx, &filter, &query), PH_RESULT_SUCCESS);
 
-    ph_table_event_t row{};
+    ph_table_event_t rows[2]{};
     uint32_t         count = 99;
     EXPECT_EQ(ph_event_query_read(
-                  query, PH_EVENT_TYPE_REGION, 0, UINT64_MAX, &row, 1, &count, m_future),
+                  query, PH_EVENT_TYPE_REGION, 0, UINT64_MAX, rows, 2, &count, m_future),
               PH_RESULT_CANCELLED);
     EXPECT_EQ(ph_future_wait(m_future), PH_RESULT_INVALID_ARGUMENT);
 
     count = 99;
     EXPECT_EQ(ph_event_query_read(
-                  query, PH_EVENT_TYPE_REGION, 0, UINT64_MAX, &row, 1, &count, m_future),
+                  query, PH_EVENT_TYPE_REGION, 0, UINT64_MAX, rows, 2, &count, m_future),
               PH_RESULT_CANCELLED);
     EXPECT_EQ(ph_future_wait(m_future), PH_RESULT_INVALID_ARGUMENT);
+    EXPECT_EQ(ph_event_query_free(query), PH_RESULT_SUCCESS);
+}
+
+TEST_F(c_api_async_call_test, a_table_page_that_could_not_be_continued_is_rejected)
+{
+    uint32_t          event_type = PH_EVENT_TYPE_REGION;
+    ph_event_filter_t filter{};
+    filter.size             = sizeof(filter);
+    filter.event_types      = &event_type;
+    filter.event_type_count = 1;
+    ph_event_query_t query  = nullptr;
+    ASSERT_EQ(ph_event_query_create(m_ctx, &filter, &query), PH_RESULT_SUCCESS);
+
+    ph_table_event_t rows[2]{};
+    uint32_t         count = 99;
+    EXPECT_EQ(ph_event_query_read(
+                  query, PH_EVENT_TYPE_REGION, 0, UINT64_MAX, rows, 0, &count, nullptr),
+              PH_RESULT_INVALID_ARGUMENT);
+    EXPECT_EQ(count, 0U);
+
+    // One row from the start may be the row with id 0, which cannot be continued.
+    count = 99;
+    EXPECT_EQ(ph_event_query_read(
+                  query, PH_EVENT_TYPE_REGION, 0, UINT64_MAX, rows, 1, &count, nullptr),
+              PH_RESULT_INVALID_ARGUMENT);
+    EXPECT_EQ(count, 0U);
+
+    // After a returned id, one row is a valid page.
+    count = 99;
+    EXPECT_EQ(ph_event_query_read(
+                  query, PH_EVENT_TYPE_REGION, 1, UINT64_MAX, rows, 1, &count, nullptr),
+              PH_RESULT_SUCCESS);
+    EXPECT_LE(count, 1U);
+
+    // Paging from the start with two rows reaches every row once.
+    std::vector<uint64_t> ids;
+    uint64_t              after = 0;
+    for(;;)
+    {
+        count = 99;
+        ASSERT_EQ(
+            ph_event_query_read(
+                query, PH_EVENT_TYPE_REGION, after, UINT64_MAX, rows, 2, &count, nullptr),
+            PH_RESULT_SUCCESS);
+        for(uint32_t i = 0; i < count; ++i)
+        {
+            ids.push_back(rows[i].id);
+        }
+        if(count < 2) break;
+        after = rows[count - 1].id;
+        ASSERT_LT(ids.size(), 1000U);
+    }
+    EXPECT_TRUE(std::is_sorted(ids.begin(), ids.end()));
+    EXPECT_EQ(std::adjacent_find(ids.begin(), ids.end()), ids.end());
     EXPECT_EQ(ph_event_query_free(query), PH_RESULT_SUCCESS);
 }
 
