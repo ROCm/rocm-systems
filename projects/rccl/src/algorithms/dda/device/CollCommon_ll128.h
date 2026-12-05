@@ -329,7 +329,7 @@ constexpr int kDdaLL128StageWindows = 2;
 constexpr size_t ddaLL128StageBytes(unsigned threads) {
   return (size_t)(threads / kDdaLL128Warp) * kDdaLL128StageWindows * kDdaLL128WireBytesPerSlice;
 }
-constexpr CachePolicy kDdaLL128StagePolicy = createCachePolicy(TemporalHint::RT, MemScope::SYS);
+constexpr CachePolicy kDdaLL128StagePolicy = cachePolicy<TemporalHint::RT, MemScope::SYS>;
 #if ASYNC_COPY_SUPPORTED
 // Async stores a lane issues per push of one slice; lastOps and the wait ladder count in these.
 constexpr int kDdaLL128StagePushOps = asyncAlignedCopyOps<kDdaLL128WireBytesPerSlice, kDdaLL128Warp>();
