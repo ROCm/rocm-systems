@@ -1408,12 +1408,12 @@ extern "C"
         unsigned int omp_version, const char* runtime_version) ROCPROFSYS_PUBLIC_API;
 
     // OMPT tool entry point. The OpenMP runtime calls this while holding its init lock,
-    // and offloading binaries call it from a static initializer, so the body is a plain
-    // forward with no initialization or library loading. A NULL result means
-    // rocprofiler-sdk declined the OMPT tool role and it stays with this library.
+    // and offloading binaries call it from a static initializer.
+    // The call is a no-op if the SDK is already initialized or in progress.
     ompt_start_tool_result_t* ompt_start_tool(unsigned int omp_version,
                                               const char*  runtime_version)
     {
+        rocprofiler_force_configure(&::rocprofiler_configure);
         return rocprofiler_ompt_start_tool(omp_version, runtime_version);
     }
 #endif  // ROCPROFSYS_SDK_HAS_OMPT_START_TOOL
