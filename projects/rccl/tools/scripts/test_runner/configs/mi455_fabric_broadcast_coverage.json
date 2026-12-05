@@ -1,0 +1,85 @@
+{
+  "system_configurations": {
+    "name": "RCCL-MI455X-Fabric-Broadcast-Coverage",
+    "description": "Strict gfx1250 Broadcast LL128 one-shot, two-shot, flat fan-out, and LL/LL128 transition coverage at two and four ranks."
+  },
+  "paths": {
+    "workdir": "${WORKDIR:-$PWD}",
+    "rocm_path": "${ROCM_PATH:-/opt/rocm}",
+    "mpi_path": "${MPI_PATH:-$HOME/ompi}"
+  },
+  "env_variables": {
+    "NCCL_DEBUG": "INFO",
+    "NCCL_MNNVL_ENABLE": "1",
+    "NCCL_CUMEM_ENABLE": "1",
+    "RCCL_USE_AMD_SMI_LIB": "0",
+    "HSA_NO_SCRATCH_RECLAIM": "1",
+    "UT_DDA_FABRIC_REQUIRE_INIT": "1",
+    "RCCL_DDA_ENABLE": "1",
+    "RCCL_DDA_BC": "1",
+    "RCCL_DDA_BC_ALLOW_IPC": "0",
+    "RCCL_DDA_LL": "1",
+    "RCCL_DDA_LL128": "1",
+    "RCCL_DDA_LL_THRESHOLD": "262144",
+    "RCCL_DDA_LL128_THRESHOLD": "4194304",
+    "RCCL_DDA_LL128_BC_FANOUT": "0"
+  },
+  "mpi_args": [
+    "--mca pml ob1",
+    "--mca btl ^openib",
+    "--bind-to none"
+  ],
+  "build_configuration": {
+    "install_flags": ["-l", "--debug", "-t", "--enable-mpi-tests", "--enable-code-coverage"],
+    "parallel_jobs": 16
+  },
+  "test_configurations": {
+    "fabric_2rank": {
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "tests": [
+        {
+          "name": "LL128OneShot",
+          "test_filter": "DdaMPI_BroadcastLL128.*",
+          "env_variables": {"RCCL_DDA_LL_THRESHOLD": "0"}
+        },
+        {
+          "name": "LL128TwoShot",
+          "test_filter": "DdaMPI_BroadcastLL128TwoShot.*",
+          "env_variables": {
+            "RCCL_DDA_LL_THRESHOLD": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "2097152",
+            "RCCL_DDA_LL128_BC_FANOUT": "1"
+          }
+        },
+        {
+          "name": "LL128FlatFanOut",
+          "test_filter": "DdaMPI_BroadcastLL128DefaultFanOut.*",
+          "env_variables": {
+            "RCCL_DDA_LL_THRESHOLD": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "2097152",
+            "RCCL_DDA_LL128_BC_FANOUT": "0"
+          }
+        },
+        {
+          "name": "LLAndLL128Transitions",
+          "test_filter": "DdaMPI_BroadcastTransition.*",
+          "env_variables": {}
+        }
+      ]
+    },
+    "fabric_4rank": {
+      "extends": "fabric_2rank",
+      "num_ranks": 4,
+      "num_gpus": 4
+    }
+  },
+  "test_suites": [
+    {"name": "Fabric Broadcast Coverage (2 ranks)", "config": "fabric_2rank", "enabled": true},
+    {"name": "Fabric Broadcast Coverage (4 ranks)", "config": "fabric_4rank", "enabled": true}
+  ]
+}
