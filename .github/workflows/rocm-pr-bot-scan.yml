@@ -67,7 +67,7 @@ jobs:
       (github.event.workflow_run.event == 'pull_request' &&
        (github.event.workflow_run.pull_requests[0].base.ref == 'develop' ||
         github.event.workflow_run.pull_requests[0].base.ref == ''))
-    uses: ROCm/TheRock-PR-Bot/.github/workflows/rocm-pr-bot.yml@d47f530f55fdb05d3293bddd509de40e3dc6e977 #2026-12-02
+    uses: ROCm/TheRock-PR-Bot/.github/workflows/rocm-pr-bot.yml@afaee24c73ab26e12f3eb36b387d71722e76632e #2026-12-02
     with:
       pr_number_override: ${{ github.event.inputs.pr_number }}
     secrets:
