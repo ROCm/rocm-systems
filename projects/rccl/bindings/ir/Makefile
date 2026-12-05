@@ -159,7 +159,92 @@ RCCL_IR_REDUCE_COPY_API := \
 RCCL_IR_EMPTY :=
 RCCL_IR_SPACE := $(RCCL_IR_EMPTY) $(RCCL_IR_EMPTY)
 RCCL_IR_COMMA := ,
-RCCL_DEVICE_BC_PUBLIC_API := ncclGetPeerPointerTeam,ncclCoopAnyInitThread,ncclCoopAnyInitWarp,ncclCoopAnyInitLanes,ncclCoopAnyInitWarpSpan,ncclCoopAnyInitCta,ncclCoopThreadRank,ncclCoopSize,ncclCoopNumThreads,ncclCoopSync,ncclLsaBarrierSessionInit,ncclLsaBarrierSessionArrive,ncclLsaBarrierSessionWait,ncclLsaBarrierSessionSync,ncclGinBarrierSessionInit,ncclGinBarrierSessionSync,ncclBarrierSessionInit,ncclBarrierSessionSync,$(subst $(RCCL_IR_SPACE),$(RCCL_IR_COMMA),$(strip $(RCCL_IR_REDUCE_COPY_API))),ncclLsaBarrierSessionDestroy,ncclGinBarrierSessionDestroy,ncclBarrierSessionDestroy
+# Same groups and order as RCCL_DEVICE_BC_PUBLIC_API in CMakeLists.txt;
+# tests/test_flydsl_ir_export_lists.py (nccl4py) fails if the two drift.
+RCCL_IR_NAMED_API :=
+# [A] Peer pointers (no ncclCoopAny)
+RCCL_IR_NAMED_API += ncclGetPeerPointerTeam
+# [B] ncclCoopAny: initialise a coop in caller storage, query, sync
+RCCL_IR_NAMED_API += ncclCoopAnyInitThread
+RCCL_IR_NAMED_API += ncclCoopAnyInitWarp
+RCCL_IR_NAMED_API += ncclCoopAnyInitLanes
+RCCL_IR_NAMED_API += ncclCoopAnyInitWarpSpan
+RCCL_IR_NAMED_API += ncclCoopAnyInitCta
+RCCL_IR_NAMED_API += ncclCoopThreadRank
+RCCL_IR_NAMED_API += ncclCoopSize
+RCCL_IR_NAMED_API += ncclCoopNumThreads
+RCCL_IR_NAMED_API += ncclCoopSync
+# [B] LSA barrier session, upstream by-value signatures
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionInit
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionArrive
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionWait
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionSync
+# [C] ncclDevComm field accessors (world team flattened to scalars)
+RCCL_IR_NAMED_API += ncclDevComm_Rank
+RCCL_IR_NAMED_API += ncclDevComm_NRanks
+RCCL_IR_NAMED_API += ncclDevComm_LsaRank
+RCCL_IR_NAMED_API += ncclDevComm_LsaSize
+RCCL_IR_NAMED_API += ncclDevComm_WorldTeam_NRanks_P
+RCCL_IR_NAMED_API += ncclDevComm_WorldTeam_Rank_P
+RCCL_IR_NAMED_API += ncclDevComm_WorldTeam_Stride_P
+# [C] LSA barrier session, pointer-taking shims + handle + destroy.
+# Destroy writes the session epoch back to the barrier resource buffer;
+# without it the barrier stops synchronising from the second launch.
+RCCL_IR_NAMED_API += ncclLsaBarrierSession_C_sizeof
+RCCL_IR_NAMED_API += ncclLsaBarrierHandle_sizeof
+RCCL_IR_NAMED_API += ncclDevComm_LsaBarrier_P
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionInit_P
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionInitH_P
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionArrive_P
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionWait_P
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionSync_P
+RCCL_IR_NAMED_API += ncclLsaBarrierSessionDestroy
+# [C] Multimem
+RCCL_IR_NAMED_API += ncclDevComm_LsaMultimem_P
+RCCL_IR_NAMED_API += ncclGetMultimemPointer_P
+RCCL_IR_NAMED_API += ncclGetLsaMultimemPointer_X
+# [C] Resource buffers
+RCCL_IR_NAMED_API += ncclGetResourceBufferLocalPointer_X
+RCCL_IR_NAMED_API += ncclGetResourceBufferLsaPointer_X
+RCCL_IR_NAMED_API += ncclGetResourceBufferPeerPointer_X
+RCCL_IR_NAMED_API += ncclGetResourceBufferMultimemPointer_X
+RCCL_IR_NAMED_API += ncclGetResourceBufferLsaMultimemPointer_X
+# [C] GIN context (ncclGin_C in caller storage)
+RCCL_IR_NAMED_API += ncclGin_C_sizeof
+RCCL_IR_NAMED_API += ncclGin_BackendMaskAll
+RCCL_IR_NAMED_API += ncclGin_C_init_P
+RCCL_IR_NAMED_API += ncclGin_C_initRSM_P
+RCCL_IR_NAMED_API += ncclGin_C_connectionId_P
+RCCL_IR_NAMED_API += ncclGin_C_contextId_P
+RCCL_IR_NAMED_API += ncclGin_C_ginHandle_P
+RCCL_IR_NAMED_API += ncclGin_C_signalShadows_P
+# [C] GIN data path
+RCCL_IR_NAMED_API += ncclGinPut_P
+RCCL_IR_NAMED_API += ncclGinPutValue_P
+RCCL_IR_NAMED_API += ncclGinSignal_P
+RCCL_IR_NAMED_API += ncclGinFlush_P
+# [C] GIN signals and counters
+RCCL_IR_NAMED_API += ncclGinReadSignal_P
+RCCL_IR_NAMED_API += ncclGinReadCounter_P
+RCCL_IR_NAMED_API += ncclGinResetSignal_P
+RCCL_IR_NAMED_API += ncclGinResetCounter_P
+RCCL_IR_NAMED_API += ncclGinWaitSignal_P
+RCCL_IR_NAMED_API += ncclGinWaitCounter_P
+RCCL_IR_NAMED_API += ncclGinGetSignalShadowPtr_P
+# [C] GIN and composite (LSA + GIN) barrier sessions
+RCCL_IR_NAMED_API += ncclGinBarrierSession_C_sizeof
+RCCL_IR_NAMED_API += ncclBarrierSession_C_sizeof
+RCCL_IR_NAMED_API += ncclDevComm_WorldGinBarrier_P
+RCCL_IR_NAMED_API += ncclDevComm_RailGinBarrier_P
+RCCL_IR_NAMED_API += ncclDevComm_HybridRailGinBarrier_P
+RCCL_IR_NAMED_API += ncclDevComm_HybridLsaBarrier_P
+RCCL_IR_NAMED_API += ncclGinBarrierSessionInit_P
+RCCL_IR_NAMED_API += ncclGinBarrierSessionSync_P
+RCCL_IR_NAMED_API += ncclGinBarrierSessionDestroy
+RCCL_IR_NAMED_API += ncclBarrierSessionInit_P
+RCCL_IR_NAMED_API += ncclBarrierSessionSync_P
+RCCL_IR_NAMED_API += ncclBarrierSessionDestroy
+RCCL_DEVICE_BC_PUBLIC_API := $(subst $(RCCL_IR_SPACE),$(RCCL_IR_COMMA),$(strip $(RCCL_IR_NAMED_API) $(RCCL_IR_REDUCE_COPY_API)))
 
 OPT_PASSES := --passes=internalize,inline,globaldce \
 	-internalize-public-api-list=$(RCCL_DEVICE_BC_PUBLIC_API)

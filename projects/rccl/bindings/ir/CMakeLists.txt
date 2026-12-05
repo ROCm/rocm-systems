@@ -229,12 +229,21 @@ add_custom_command(
 # but opt's `internalize` pass takes EXACT symbol names, not globs -- the
 # literal token "nccl*" matches no symbol, so every wrapper thunk gets
 # internalized and dropped to internal linkage. We list the public surface
-# explicitly instead; keep this set in sync with the NCCL_IR_EXTERN_C
-# entries in nccl_device_wrapper.h.
+# explicitly instead.
+#
+# Keep this set equal to the NCCL_IR_EXPORT definitions in
+# nccl_device_wrapper{,__impl}.h and to RCCL_DEVICE_BC_PUBLIC_API in the
+# standalone Makefile. Functions declared NCCL_IR_DEMOTED (by-value
+# ncclGinBarrierSession* / ncclBarrierSession* Init/Sync) or NCCL_IR_EXTERN_C
+# are deliberately NOT listed: they are not part of the bitcode's ABI.
+# Groups follow the [A]/[B]/[C] sections of nccl_device_wrapper.h; the
+# pointer-taking (_P) and explicit-argument (_X) shims exist because a scalar
+# FFI cannot pass ncclCoopAny / handles / ncclTeam by value.
 set(RCCL_DEVICE_BC_PUBLIC_API
-    # [A] Always-on
+    # [A] Peer pointers (no ncclCoopAny)
     ncclGetPeerPointerTeam
-    # [B] ncclCoopAny + LSA barrier session
+
+    # [B] ncclCoopAny: initialise a coop in caller storage, query, sync
     ncclCoopAnyInitThread
     ncclCoopAnyInitWarp
     ncclCoopAnyInitLanes
@@ -244,65 +253,84 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclCoopSize
     ncclCoopNumThreads
     ncclCoopSync
+
+    # [B] LSA barrier session, upstream by-value signatures
     ncclLsaBarrierSessionInit
     ncclLsaBarrierSessionArrive
     ncclLsaBarrierSessionWait
     ncclLsaBarrierSessionSync
-    # [C] GIN + composite barrier session
+
+    # [C] ncclDevComm field accessors (world team flattened to scalars)
     ncclDevComm_Rank
     ncclDevComm_NRanks
     ncclDevComm_LsaRank
     ncclDevComm_LsaSize
+    ncclDevComm_WorldTeam_NRanks_P
+    ncclDevComm_WorldTeam_Rank_P
+    ncclDevComm_WorldTeam_Stride_P
+
+    # [C] LSA barrier session, pointer-taking shims + handle + destroy.
+    # Destroy writes the session epoch back to the barrier resource buffer;
+    # without it the barrier stops synchronising from the second launch.
+    ncclLsaBarrierSession_C_sizeof
+    ncclLsaBarrierHandle_sizeof
+    ncclDevComm_LsaBarrier_P
     ncclLsaBarrierSessionInit_P
+    ncclLsaBarrierSessionInitH_P
     ncclLsaBarrierSessionArrive_P
     ncclLsaBarrierSessionWait_P
     ncclLsaBarrierSessionSync_P
-    ncclLsaBarrierSession_C_sizeof
-    ncclDevComm_LsaBarrier_P
-    ncclLsaBarrierHandle_sizeof
-    ncclLsaBarrierSessionInitH_P
+    ncclLsaBarrierSessionDestroy
+
+    # [C] Multimem
     ncclDevComm_LsaMultimem_P
     ncclGetMultimemPointer_P
     ncclGetLsaMultimemPointer_X
+
+    # [C] Resource buffers
     ncclGetResourceBufferLocalPointer_X
     ncclGetResourceBufferLsaPointer_X
     ncclGetResourceBufferPeerPointer_X
     ncclGetResourceBufferMultimemPointer_X
     ncclGetResourceBufferLsaMultimemPointer_X
+
+    # [C] GIN context (ncclGin_C in caller storage)
     ncclGin_C_sizeof
     ncclGin_BackendMaskAll
+    ncclGin_C_init_P
     ncclGin_C_initRSM_P
     ncclGin_C_connectionId_P
     ncclGin_C_contextId_P
     ncclGin_C_ginHandle_P
     ncclGin_C_signalShadows_P
-    ncclGin_C_init_P
+
+    # [C] GIN data path
+    ncclGinPut_P
+    ncclGinPutValue_P
+    ncclGinSignal_P
+    ncclGinFlush_P
+
+    # [C] GIN signals and counters
     ncclGinReadSignal_P
     ncclGinReadCounter_P
     ncclGinResetSignal_P
     ncclGinResetCounter_P
-    ncclGinFlush_P
     ncclGinWaitSignal_P
     ncclGinWaitCounter_P
     ncclGinGetSignalShadowPtr_P
-  ncclGinPutValue_P
-  ncclGinPut_P
-  ncclGinSignal_P
-  ncclDevComm_WorldTeam_NRanks_P
-  ncclDevComm_WorldTeam_Rank_P
-  ncclDevComm_WorldTeam_Stride_P
-  ncclGinBarrierSession_C_sizeof
-  ncclBarrierSession_C_sizeof
-  ncclGinBarrierSessionInit_P
-  ncclGinBarrierSessionSync_P
-  ncclBarrierSessionInit_P
-  ncclBarrierSessionSync_P
-  ncclDevComm_WorldGinBarrier_P
-  ncclDevComm_RailGinBarrier_P
-  ncclDevComm_HybridRailGinBarrier_P
-  ncclDevComm_HybridLsaBarrier_P
-    ncclLsaBarrierSessionDestroy
+
+    # [C] GIN and composite (LSA + GIN) barrier sessions
+    ncclGinBarrierSession_C_sizeof
+    ncclBarrierSession_C_sizeof
+    ncclDevComm_WorldGinBarrier_P
+    ncclDevComm_RailGinBarrier_P
+    ncclDevComm_HybridRailGinBarrier_P
+    ncclDevComm_HybridLsaBarrier_P
+    ncclGinBarrierSessionInit_P
+    ncclGinBarrierSessionSync_P
     ncclGinBarrierSessionDestroy
+    ncclBarrierSessionInit_P
+    ncclBarrierSessionSync_P
     ncclBarrierSessionDestroy
 )
 # [D] ReduceCopy: one thunk per op and type, matching NCCL_IR_TYPES /
