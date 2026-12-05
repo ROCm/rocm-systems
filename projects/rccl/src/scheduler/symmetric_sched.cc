@@ -395,6 +395,8 @@ static ncclResult_t ncclSymmetricTaskSchedulerImpl(
   const char* funcName = ncclFuncToString(headTask->func);
   const char* kernelName = ncclSymkKernelIdToString(headTask->devFuncId);
   Args* argsBuf = NULL;
+  void* agTmaSmallShardFn = nullptr;
+  size_t agTmaShardBytes = 0;  // the batch's largest per-rank shard, AllGather_TmaST only
 
   plan->isSymColl = true;
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
@@ -426,6 +428,10 @@ static ncclResult_t ncclSymmetricTaskSchedulerImpl(
   bool profilerEnabled = profilingRequested && !plan->persistent;
   plan->kernelFn = (profilerEnabled && kernelListProfile[kernelIndex] != nullptr) ? kernelListProfile[kernelIndex] :
                                                                                     kernelList[kernelIndex];
+  if (!Genk && kernelId == ncclSymkKernelId_AllGather_TmaST) {
+    agTmaSmallShardFn =
+      profilerEnabled ? comm->symkState.agTmaSmallShardKernelProfile : comm->symkState.agTmaSmallShardKernel;
+  }
   int maxDynamicSmem = kernelMaxDynamicSmem[kernelIndex];
   plan->kernelDynSmem = (1 & (ncclSymkDynamicSmemKernelMask() >> (int)kernelId)) ? maxDynamicSmem : 0;
   NCCLCHECKGOTO(symCheckTmaLaunch(kernelId, kernelName, headTask->nWarps, maxDynamicSmem), ret, fail);
@@ -434,10 +440,19 @@ static ncclResult_t ncclSymmetricTaskSchedulerImpl(
     workCount++;
     totalCount += isAlltoAllLLKernel ? task->count : alignUp(task->count, cellCount);
     logCount += task->count;
+    if (agTmaSmallShardFn != nullptr) {
+      agTmaShardBytes = std::max(agTmaShardBytes, task->count * static_cast<size_t>(ncclTypeSize(task->datatype)));
+    }
     // per-coll cgaClusterSize is applied to the plan. User should use consistent cgaClusterSize in a Group.
     if (task->cgaClusterSize != NCCL_CONFIG_UNDEF_INT) plan->cgaClusterSize = task->cgaClusterSize;
     if (task->isSymLast == 1) break;
     task = task->next;
+  }
+  // [RCCL] Per call: AllGather_TmaST launches its small-shard instance when the batch's largest per-rank shard is at
+  // most agTmaSmallShardMaxBytes (ncclSymkInitOnce() loads it). One launch runs the whole batch, so the largest shard
+  // decides. Same args, LDS and barriers as the default kernel.
+  if (agTmaSmallShardFn != nullptr && agTmaShardBytes <= comm->symkState.agTmaSmallShardMaxBytes) {
+    plan->kernelFn = agTmaSmallShardFn;
   }
   if (isAlltoAllLLKernel && workCount != 1) {
     WARN("AlltoAll_LL expects one work descriptor, got %d", workCount);

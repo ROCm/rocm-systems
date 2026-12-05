@@ -13,6 +13,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ScopedHook.h"
@@ -528,6 +529,103 @@ TEST_F(SymKernelMicrotest, AgHierLimits_EnvOverridesAndClamps) {
   g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 0}, {"SYM_AG_HIER_CHUNK_BYTES", -1}});
   EXPECT_EQ(ncclSymkAgHierMaxBlocksLimit(), ncclSymkAgHierMaxBlocks);
   EXPECT_EQ(ncclSymkAgHierMaxChunkBytesLimit(), ncclSymkAgHierMaxChunkBytes);
+}
+
+// ---- ncclSymkAgTmaSmallShardInit: whether a comm loads AllGather_TmaST's small-shard instance, and its bound ----
+
+class SymKernelAgTmaSmallShardTest : public SymKernelMicrotest {
+ protected:
+  static constexpr size_t kDefaultSmallShardMax = 2097152;  // RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES default
+
+  void SetUp() override {
+    SymKernelMicrotest::SetUp();
+    savedKernel_ = ncclSymkAgTmaSmallShardKernel;
+    savedKernelProfile_ = ncclSymkAgTmaSmallShardKernelProfile;
+    ncclSymkAgTmaSmallShardKernel = &stub_;
+    ncclSymkAgTmaSmallShardKernelProfile = &profileStub_;
+  }
+  void TearDown() override {
+    ncclSymkAgTmaSmallShardKernel = savedKernel_;
+    ncclSymkAgTmaSmallShardKernelProfile = savedKernelProfile_;
+    SymKernelMicrotest::TearDown();
+  }
+
+  // generate.py emits AllGather_TmaST only for gfx1250, and init loads no instance without it.
+  static int TmaKernelIndex() {
+    return ncclSymkGetKernelIndex(ncclSymkKernelId_AllGather_TmaST, ncclDevSum, ncclFloat32);
+  }
+  void* ExpectedKernel() { return TmaKernelIndex() >= 0 ? &stub_ : nullptr; }
+  void* ExpectedProfileKernel() { return TmaKernelIndex() >= 0 ? &profileStub_ : nullptr; }
+
+  int stub_ = 0;
+  int profileStub_ = 0;
+  void* savedKernel_ = nullptr;
+  void* savedKernelProfile_ = nullptr;
+};
+
+TEST_F(SymKernelAgTmaSmallShardTest, Default_LoadsTheInstanceUpToTwoMiB) {
+  ncclSymkAgTmaSmallShardInit(comm_.get());
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardMaxBytes, kDefaultSmallShardMax);
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernel, ExpectedKernel());
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernelProfile, ExpectedProfileKernel());
+}
+
+TEST_F(SymKernelAgTmaSmallShardTest, SmallShardMaxSet_BecomesTheShardBound) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES", 8 << 20}}));
+  ncclSymkAgTmaSmallShardInit(comm_.get());
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardMaxBytes, size_t(8) << 20);
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernel, ExpectedKernel());
+}
+
+// 0 turns the rule off, and so does a negative value: no instance, so every shard takes the default kernel.
+TEST_F(SymKernelAgTmaSmallShardTest, SmallShardMaxZeroOrNegative_DefaultKernelForEveryShard) {
+  for (int64_t value : {int64_t(0), int64_t(-1)}) {
+    ScopedHook loadParam(g_loadParam, ParamOverride({{"RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES", value}}));
+    ncclSymkAgTmaSmallShardInit(comm_.get());
+    EXPECT_EQ(comm_->symkState.agTmaSmallShardMaxBytes, 0u) << value;
+    EXPECT_EQ(comm_->symkState.agTmaSmallShardKernel, nullptr) << value;
+    EXPECT_EQ(comm_->symkState.agTmaSmallShardKernelProfile, nullptr) << value;
+  }
+}
+
+// The instance gets the default kernel's dynamic LDS limit, the size every launch passes.
+TEST_F(SymKernelAgTmaSmallShardTest, InstanceGetsTheDefaultKernelsLdsLimit) {
+  std::vector<std::pair<const void*, int>> calls;
+  ScopedHook funcSetAttribute(g_hipFuncSetAttribute, [&calls](const void* fn, hipFuncAttribute, int value) {
+    calls.emplace_back(fn, value);
+    return hipSuccess;
+  });
+  const int index = TmaKernelIndex();
+  if (index >= 0) {
+    ncclSymkKernelMaxDynamicSmem[index] = 12345;
+  }
+  ncclSymkAgTmaSmallShardInit(comm_.get());
+  if (index < 0) {
+    EXPECT_TRUE(calls.empty()) << "no AllGather_TmaST kernel in this build";
+    return;
+  }
+  ASSERT_EQ(calls.size(), 2u);
+  EXPECT_EQ(calls[0], std::make_pair(static_cast<const void*>(&stub_), 12345));
+  EXPECT_EQ(calls[1], std::make_pair(static_cast<const void*>(&profileStub_), 12345));
+}
+
+TEST_F(SymKernelAgTmaSmallShardTest, InstanceRejectsTheLdsLimit_DefaultKernel) {
+  ScopedHook funcSetAttribute(g_hipFuncSetAttribute,
+                              [](const void*, hipFuncAttribute, int) { return hipErrorInvalidValue; });
+  ncclSymkAgTmaSmallShardInit(comm_.get());
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernel, nullptr);
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernelProfile, nullptr);
+}
+
+// Only the profile sibling fails: the instance still loads and profiled calls keep the default kernel's variant.
+TEST_F(SymKernelAgTmaSmallShardTest, ProfileSiblingRejectsTheLdsLimit_LoadsOnlyTheInstance) {
+  const void* profileStub = &profileStub_;
+  ScopedHook funcSetAttribute(g_hipFuncSetAttribute, [profileStub](const void* fn, hipFuncAttribute, int) {
+    return fn == profileStub ? hipErrorInvalidValue : hipSuccess;
+  });
+  ncclSymkAgTmaSmallShardInit(comm_.get());
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernel, ExpectedKernel());
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernelProfile, nullptr);
 }
 
 // A package is a run of consecutive ranks on one physical device, and every package must be the same size.

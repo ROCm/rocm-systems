@@ -95,6 +95,17 @@ struct ncclSymkTileBar {};
 // Tiles are streamed once and read back by a peer, not by this GPU, so keep them
 // out of the local caches. Matches kRcclTdmPolicy on the SIMPLE TDM path.
 static constexpr CachePolicy kNcclSymkTilePolicy = createCachePolicy(TemporalHint::NT, MemScope::SYS);
+
+// TENSORcnt is 6 bits (CDNA5 ISA), so a wave may have at most this many TDM ops in flight.
+constexpr int ncclSymkTileCntMax = 63;
+
+// Most TDM ops one ncclSymkTileStore() of `bytes` issues (tdm::detail::warpLdsCopy): the head peel, which
+// TileAligned compiles out, the 256 B rows in runs of MAX_ROWS, and the sub-row tail.
+template <bool TileAligned>
+constexpr int ncclSymkTileStoreMaxOps(size_t bytes) {
+  return (TileAligned ? 0 : 1) +
+         int((bytes / tdm::detail::WIDTH + tdm::detail::MAX_ROWS - 1) / tdm::detail::MAX_ROWS) + 1;
+}
 #endif
 
 // The line TDM's head peel targets. Staging windows are held here so a tile whose global side is
@@ -180,6 +191,19 @@ static __device__ __forceinline__ void ncclSymkTileStoreWait(int lane) {
 #else
   (void)lane;
   tdm::tdmWait();
+#endif
+}
+
+// Drain all but the last MaxPending stores this warp started; TDM ops complete in issue order, so the oldest go
+// first. TMA counts no ops here and drains fully.
+template <int MaxPending>
+static __device__ __forceinline__ void ncclSymkTileStoreWaitUpTo(int lane) {
+#if NCCL_SYMK_TILE_TMA
+  ncclSymkTileStoreWait(lane);
+#else
+  static_assert(0 <= MaxPending && MaxPending <= ncclSymkTileCntMax, "s_wait_tensorcnt takes a 6-bit count");
+  (void)lane;
+  __builtin_amdgcn_s_wait_tensorcnt(MaxPending);
 #endif
 }
 
