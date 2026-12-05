@@ -18,11 +18,7 @@ inline constexpr std::array<uint32_t, 8> kImagePerfScales{0, 2, 5, 7, 9, 11, 14,
 /// Remap a fixed8 mip fraction, snapping the outer transition intervals to
 /// one mip. Unlike LOD conversion, the remapped fraction is truncated.
 inline uint32_t image_mip_fraction(uint32_t fraction, uint32_t perf_mip, uint32_t perf_mod) {
-  constexpr std::array<int32_t, 16> gains{16, 17, 18, 20, 24, 32, 34,  36,
-                                          40, 48, 64, 72, 80, 96, 128, 192};
-  const uint32_t index = perf_mip * kImagePerfScales[perf_mod] >> 4;
-  const int32_t scaled = 2048 + (static_cast<int32_t>(fraction) - 128) * gains[index];
-  return static_cast<uint32_t>(std::clamp(scaled, 0, 4096)) / 16;
+  return rj_arith_detail_image_mip_fraction(fraction, perf_mip, perf_mod);
 }
 
 /// GFX11/12 reciprocal mantissas for a ten-fraction-bit norm input in [1, 2).
@@ -103,8 +99,9 @@ struct ImageReciprocal {
 /// Keep the reciprocal's carry bit in the mantissa at exact powers of two.
 /// Renormalizing it changes the precision of subsequent aligned products.
 inline ImageReciprocal image_reciprocal(uint32_t value) {
-  if (value == 0)
+  if (value == 0) {
     return {0, 0};
+  }
   const uint32_t leading = std::bit_width(value) - 1;
   const uint32_t index = ((value - (1u << leading)) * 1024) >> leading;
   return {kImageNormReciprocals[index], -static_cast<int>(leading)};
@@ -126,30 +123,35 @@ public:
     const std::array transformed{gradients[0] + gradients[3], gradients[2] - gradients[1],
                                  gradients[0] - gradients[3], gradients[2] + gradients[1]};
     for (uint32_t pair = 0; pair < 2; ++pair) {
-      if (norms[pair] == 0)
+      if (norms[pair] == 0) {
         continue;
+      }
       const auto [reciprocal, reciprocal_exponent] = image_reciprocal(norms[pair]);
       exponents[pair] = 11 + reciprocal_exponent;
-      for (uint32_t i = pair * 2; i < pair * 2 + 2; ++i)
+      for (uint32_t i = pair * 2; i < pair * 2 + 2; ++i) {
         products[i] = (transformed[i] * static_cast<int32_t>(reciprocal) + 512) >> 10;
+      }
     }
     const int exponent = norms[0] == 0   ? exponents[1]
                          : norms[1] == 0 ? exponents[0]
                                          : std::max(exponents[0], exponents[1]);
     for (uint32_t i = 0; i < products.size(); ++i) {
-      if (norms[i / 2] == 0)
+      if (norms[i / 2] == 0) {
         continue;
+      }
       const uint32_t shift = exponent - exponents[i / 2];
-      if (shift)
+      if (shift) {
         products[i] = (products[i] + (1 << (shift - 1))) >> shift;
+      }
     }
     const auto component = [exponent](int32_t x, int32_t y, uint32_t extent) {
       uint32_t norm = image_polygon_norm(x, y);
       const auto [reciprocal, reciprocal_exponent] = image_reciprocal(extent);
       // Convert back to normalized coordinates before truncating the norm.
       norm = (norm * reciprocal + 512) >> 10;
-      if (const uint32_t bits = std::bit_width(norm); bits > 11)
+      if (const uint32_t bits = std::bit_width(norm); bits > 11) {
         norm = (norm >> (bits - 11)) << (bits - 11);
+      }
       return std::ldexp(double(norm), exponent + reciprocal_exponent - 12);
     };
     const std::array sum{products[0] + products[2], products[1] + products[3]};
@@ -176,75 +178,28 @@ public:
 /// Input ties round in the supplied direction (-1 or +1), or away from zero
 /// when it is zero. Unfolded cube derivatives retain the source face's rounding.
 inline ImageFootprint image_footprint(double xu, double xv, double yu, double yv, uint32_t width,
-                                      uint32_t height,
-                                      std::array<int, 4> rounding_directions = {}) {
-  const std::array<double, 4> gradients{xu, xv, yu, yv};
-  const std::array largest{std::max(std::abs(xu), std::abs(yu)),
-                           std::max(std::abs(xv), std::abs(yv))};
-  if (largest[0] == 0 && largest[1] == 0)
-    return {};
-  const std::array extents{width, height};
-  std::array<int, 2> exponents{};
-  std::array<double, 4> scaled{};
-  for (uint32_t coordinate = 0; coordinate < 2; ++coordinate) {
-    if (largest[coordinate] == 0)
-      continue;
-    int coordinate_exponent;
-    std::frexp(largest[coordinate], &coordinate_exponent);
-    const int extent_exponent = std::bit_width(extents[coordinate]) - 1;
-    // The extent multiplier retains ten fractional bits, without rounding.
-    const double extent_mantissa =
-        std::floor(std::ldexp(double(extents[coordinate]), 10 - extent_exponent)) / 1024;
-    exponents[coordinate] = coordinate_exponent + extent_exponent;
-    for (uint32_t i : {coordinate, coordinate + 2}) {
-      const double mantissa = std::ldexp(std::abs(gradients[i]), 11 - coordinate_exponent);
-      const bool toward_zero =
-          rounding_directions[i] != 0 && (rounding_directions[i] < 0) != std::signbit(gradients[i]);
-      const double significand =
-          std::min(2047.0, toward_zero ? std::ceil(mantissa - 0.5) : std::floor(mantissa + 0.5));
-      // Multiplication rounds signed ties upward after input conversion.
-      scaled[i] = std::floor(std::copysign(significand, gradients[i]) * extent_mantissa + 0.5);
-    }
-  }
-  const int exponent = largest[0] == 0   ? exponents[1]
-                       : largest[1] == 0 ? exponents[0]
-                                         : std::max(exponents[0], exponents[1]);
-  std::array<int32_t, 4> fixed{};
-  for (uint32_t i = 0; i < gradients.size(); ++i)
-    fixed[i] =
-        static_cast<int32_t>(std::floor(std::ldexp(scaled[i], exponents[i % 2] - exponent) + 0.5));
-  const uint32_t first_norm = image_polygon_norm(fixed[0] + fixed[3], fixed[1] - fixed[2]);
-  const uint32_t second_norm = image_polygon_norm(fixed[0] - fixed[3], fixed[1] + fixed[2]);
-  const uint32_t major = (first_norm + second_norm) >> 1;
-  // Round the signed difference before taking its magnitude. Negative odd
-  // differences therefore produce a larger minor axis than positive ones.
-  const uint32_t minor = std::abs((int32_t(first_norm) - int32_t(second_norm)) >> 1);
-  const auto logarithm = [exponent](uint32_t axis) -> int32_t {
-    if (axis == 0)
-      return -8192;
-    const uint32_t leading = std::bit_width(axis) - 1;
-    const uint32_t denominator = 1u << leading;
-    const uint32_t fraction = (axis - denominator) * 1024;
-    const uint32_t segment = fraction / (128 * denominator);
-    constexpr std::array<uint32_t, 8> bases{0, 175, 330, 471, 599, 717, 827, 929};
-    constexpr std::array<uint32_t, 8> slopes{176, 155, 142, 129, 119, 110, 102, 95};
-    const uint32_t logarithm =
-        (bases[segment] * 128 * denominator +
-         slopes[segment] * (fraction - segment * 128 * denominator) + 256 * denominator) /
-        (512 * denominator);
-    return (exponent - 11 + static_cast<int32_t>(leading)) * 256 + static_cast<int32_t>(logarithm);
-  };
-  return {fixed,
-          {first_norm, second_norm},
-          {logarithm(major), minor ? logarithm(minor) : kMinimumAnisotropicLodFixed}};
+                                      uint32_t height, std::array<int, 4> rounding_directions = {},
+                                      uint64_t cpu_flags = 0) {
+  const rj_arith_image_gradients input{{xu, xv, 0},
+                                       {yu, yv, 0},
+                                       {rounding_directions[0], rounding_directions[1],
+                                        rounding_directions[2], rounding_directions[3]},
+                                       0};
+  const uint32_t extents[] = {width, height, 1};
+  rj_arith_image_footprint result{};
+  rj_arith_detail_image_footprint(cpu_flags, &input, extents, 2, &result);
+  return {{result.fixed[0], result.fixed[1], result.fixed[3], result.fixed[4]},
+          {result.norms[0], result.norms[1]},
+          {result.lods[0], result.lods[1]}};
 }
 
 /// Add a footprint offset with the coordinate adder's 24-bit significand.
 /// Operand alignment truncates magnitudes; a sum carry drops the low signed
 /// bit. This differs from rounding the final sum in either host FP32 mode.
 inline double image_sample_coordinate(double coordinate, double offset) {
-  if (offset == 0)
+  if (offset == 0) {
     return coordinate;
+  }
   int coordinate_exponent, offset_exponent;
   std::frexp(coordinate, &coordinate_exponent);
   std::frexp(offset, &offset_exponent);
@@ -266,8 +221,9 @@ inline double image_sample_coordinate(double coordinate, double offset) {
 inline uint32_t image_anisotropic_filter_count(const ImageFootprint &footprint,
                                                uint32_t max_anisotropy, uint32_t threshold,
                                                uint32_t bias, uint32_t perf_mod) {
-  if (max_anisotropy == 1)
+  if (max_anisotropy == 1) {
     return 1;
+  }
   const auto [major_lod, minor_lod] = footprint.lods;
   const int32_t footprint_lod = image_anisotropic_lod(major_lod, minor_lod, max_anisotropy);
   const uint32_t perf_scale = kImagePerfScales[perf_mod];
@@ -277,8 +233,9 @@ inline uint32_t image_anisotropic_filter_count(const ImageFootprint &footprint,
   // texel. Applying all bias after that clamp miscounts sub-texel footprints.
   const int32_t biased_lod =
       major_lod - std::max(0, footprint_lod) - std::max(0, minor_lod + bias_lod - footprint_lod);
-  if (biased_lod <= 0)
+  if (biased_lod <= 0) {
     return 1;
+  }
   const double fraction_threshold = (threshold * perf_scale >> 4) * 0.25;
   const double ratio = std::exp2(biased_lod / 256.0);
   // Counts above one are even. The threshold extends each lower even count's interval.
@@ -299,8 +256,9 @@ inline double image_filter_step_truncate(double value) {
 inline double image_anisotropic_filter_step(const ImageFootprint &footprint,
                                             uint32_t max_anisotropy, uint32_t count,
                                             uint32_t unbiased_count, bool linear_mip) {
-  if (count <= 1)
+  if (count <= 1) {
     return 0;
+  }
   const auto [major_lod, minor_lod] = footprint.lods;
   const int32_t rho = std::max(0, image_anisotropic_lod(major_lod, minor_lod, max_anisotropy));
   constexpr std::array<uint16_t, 64> spans{
@@ -321,8 +279,9 @@ inline double image_anisotropic_filter_step(const ImageFootprint &footprint,
   }
   if (unbiased_count == 2) {
     const uint32_t difference = std::clamp(major_lod - rho, 0, 256);
-    if (difference == 0)
+    if (difference == 0) {
       return 0;
+    }
     const int taper = difference < 16 ? -6 : std::min(0, int(std::bit_width(difference)) - 8);
     const int fractional_bits = linear_mip || (rho % 256) < 128 ? 12 : 11;
     const uint32_t fixed =

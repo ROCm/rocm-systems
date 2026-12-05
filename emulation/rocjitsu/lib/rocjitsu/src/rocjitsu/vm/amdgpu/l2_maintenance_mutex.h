@@ -22,13 +22,13 @@
 
 #pragma once
 
+#include "util/reader_shard.h"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <mutex>
-#include <thread>
 
 #if defined(__SANITIZE_THREAD__)
 #define ROCJITSU_L2_MUTEX_TSAN 1
@@ -115,8 +115,9 @@ private:
 #endif
     auto &counter = readers_[reader_shard()].count;
     for (;;) {
-      while (writer_pending_.load(std::memory_order_acquire))
+      while (writer_pending_.load(std::memory_order_acquire)) {
         writer_pending_.wait(1, std::memory_order_acquire);
+      }
       // The counter increment, gate recheck, writer gate store, and writer
       // counter loads form one total order. Either the writer observes an
       // admitted reader, or that reader observes the closed gate and retries.
@@ -144,8 +145,9 @@ private:
       hooks.before_reader_increment();
       counter.fetch_add(1, std::memory_order_seq_cst);
       acquired = !writer_pending_.load(std::memory_order_seq_cst);
-      if (!acquired)
+      if (!acquired) {
         release_reader(counter);
+      }
     }
 #ifdef ROCJITSU_L2_MUTEX_TSAN
     __tsan_mutex_post_lock(this, flags | (acquired ? 0 : __tsan_mutex_try_lock_failed), 0);
@@ -182,13 +184,7 @@ private:
   alignas(64) std::atomic<uint32_t> writer_pending_{0};
   alignas(64) std::mutex writers_;
 
-  static std::size_t reader_shard() {
-    // Thread identity keeps inline acquisition and release consistent across
-    // translation units and shared libraries, without shared TLS registration.
-    static thread_local const std::size_t shard =
-        std::hash<std::thread::id>{}(std::this_thread::get_id()) % kReaderShards;
-    return shard;
-  }
+  static std::size_t reader_shard() { return util::reader_shard<kReaderShards>(); }
 
   void reopen_admission() {
     // Release suffices under the C++ wait/notify rules. Use seq_cst to order the
@@ -206,8 +202,9 @@ private:
     // The RMW also orders the decrement before notify_one's waiter-count check;
     // see the library compatibility requirement in reopen_admission().
     if (counter.fetch_sub(1, std::memory_order_seq_cst) == 1 &&
-        writer_pending_.load(std::memory_order_seq_cst))
+        writer_pending_.load(std::memory_order_seq_cst)) {
       counter.notify_one();
+    }
   }
 };
 

@@ -8,6 +8,8 @@
 #include "common/ProcessIsolatedTestRunner.hpp"
 
 #include "algorithms/gin/gin_all_reduce.h"
+#include "dev_runtime_internal.h"
+#include "graph/topo.h"
 #include "nccl_device/net_device.h"
 
 #include "gtest/gtest.h"
@@ -15,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 
 namespace RcclUnitTesting
 {
@@ -187,6 +190,42 @@ TEST_F(GinAllReduceEligibilityTest, Gfx1250OptIn)
             .clearVariable("NCCL_GIN_ALLREDUCE_GFX1250_ENABLE"),
         cleared(ProcessIsolatedTestRunner::TestConfig("Gfx1250EnabledBands", checkEnabled))
             .setVariable("NCCL_GIN_ALLREDUCE_GFX1250_ENABLE", "1"));
+}
+
+// Otherwise-eligible gfx950 window. GPU-only multi-segment registration publishes
+// no GIN segments, so deleting the gate would flip this from false to true.
+TEST_F(GinAllReduceEligibilityTest, RejectsGpuOnlyMultiSegment)
+{
+    Gfx1250EligibleStandIn standIn;
+    std::memset(standIn.arch_, 0, sizeof(standIn.arch_));
+    std::memcpy(standIn.arch_, "gfx950", 6);
+    const size_t count = kGinAllReduceGinTwoShotMinBytes / sizeof(float);
+    ncclDevrMemory mem{};
+    mem.maxGlobalNumSegments = 1;
+    standIn.win.memory = &mem;
+    EXPECT_TRUE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
+                                             ncclSum));
+    mem.maxGlobalNumSegments = 2;
+    EXPECT_FALSE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
+                                              ncclSum));
+}
+
+// MNNVL folds a fabric pod to one node, so the host count has to reject it.
+TEST_F(GinAllReduceEligibilityTest, RejectsPodAcrossHosts)
+{
+    Gfx1250EligibleStandIn standIn;
+    std::memset(standIn.arch_, 0, sizeof(standIn.arch_));
+    std::memcpy(standIn.arch_, "gfx950", 6);
+    const size_t count = kGinAllReduceGinTwoShotMinBytes / sizeof(float);
+    auto topo          = std::make_unique<ncclTopoSystem>();
+    standIn.comm.topo  = topo.get();
+    topo->nHosts       = 1;
+    EXPECT_TRUE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
+                                             ncclSum));
+    topo->nHosts = 2;
+    EXPECT_FALSE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
+                                              ncclSum));
+    standIn.comm.topo = nullptr;
 }
 
 #endif // ENABLE_ROCSHMEM_GIN

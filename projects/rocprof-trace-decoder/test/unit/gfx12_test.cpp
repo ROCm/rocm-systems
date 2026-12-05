@@ -359,14 +359,14 @@ TEST(Gfx12InstEdgeCaseTest, MaxFieldValues)
     inst.raw = 0;
     inst.tm = 7;     // Max for 3-bit
     inst.w64h = 1;   // Max for 1-bit
-    inst.wid = 31;   // Max for 5-bit
+    inst.raw |= (31ull << 7);
     inst.inst = 255; // Max for 8-bit
 
     inst_type_common common = inst.get();
 
     EXPECT_EQ(common.tm, 7);
     EXPECT_EQ(common.w64h, 1);
-    EXPECT_EQ(common.wid, 31);
+    EXPECT_EQ(common.wid, 15);
     EXPECT_EQ(common.inst, 255);
 }
 

@@ -30,6 +30,22 @@ target_include_directories(
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
+add_library(rocjitsu_statistics STATIC src/rocjitsu/stats/statistics.cpp)
+set_target_properties(
+    rocjitsu_statistics
+    PROPERTIES POSITION_INDEPENDENT_CODE ON
+)
+target_include_directories(
+    rocjitsu_statistics
+    PUBLIC $<BUILD_INTERFACE:${ROCJITSU_SRC_DIR}>
+)
+target_link_libraries(
+    rocjitsu_statistics
+    PUBLIC util
+    PRIVATE rocjitsu_version Threads::Threads
+)
+rj_configure_target(rocjitsu_statistics WARNINGS HIDDEN)
+
 option(
     RJ_BUILD_CONSAN_COMPILER
     "Build the experimental offline ConSan compiler"
@@ -199,7 +215,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # note. Without it the store finds no identity for the translator and turns
     # itself off, which would look like a cache that simply never hits.
     #
-    # The version script is what keeps the exported surface to the C API. HIDDEN
+    # The version script limits exports to the private C++ interface. HIDDEN
     # above only governs this target's own sources; the object libraries linked in
     # are not built that way, so unscripted this library exports 126 symbols.
     set(_gfx1250_map ${CMAKE_CURRENT_SOURCE_DIR}/rocjitsu_gfx1250_b0_to_a0.map)

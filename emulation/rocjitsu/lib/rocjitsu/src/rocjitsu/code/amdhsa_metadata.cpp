@@ -6,8 +6,10 @@
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "util/bit.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <utility>
 
@@ -19,8 +21,9 @@ public:
   explicit Cursor(std::span<const uint8_t> bytes) : bytes_(bytes) {}
 
   bool read(MetadataValue &value, unsigned depth = 0) {
-    if (depth > 32 || ++nodes_ > 65536 || offset_ >= bytes_.size())
+    if (depth > 32 || ++nodes_ > 65536 || offset_ >= bytes_.size()) {
       return false;
+    }
     value.offset = offset_;
     const uint8_t tag = bytes_[offset_++];
     uint64_t count = 0;
@@ -35,12 +38,14 @@ public:
     }
     if ((tag & 0xe0) == 0xa0 || tag == 0xd9 || tag == 0xda || tag == 0xdb) {
       value.kind = MetadataValue::Kind::String;
-      if ((tag & 0xe0) == 0xa0)
+      if ((tag & 0xe0) == 0xa0) {
         count = tag & 31;
-      else if (!big_endian(1u << (tag - 0xd9), count))
+      } else if (!big_endian(1u << (tag - 0xd9), count)) {
         return false;
-      if (count > bytes_.size() - offset_)
+      }
+      if (count > bytes_.size() - offset_) {
         return false;
+      }
       value.string = {reinterpret_cast<const char *>(bytes_.data() + offset_),
                       static_cast<size_t>(count)};
       offset_ += count;
@@ -50,22 +55,27 @@ public:
     const bool array = (tag & 0xf0) == 0x90 || tag == 0xdc || tag == 0xdd;
     if (map || array) {
       value.kind = map ? MetadataValue::Kind::Map : MetadataValue::Kind::Array;
-      if ((tag & 0xe0) == 0x80)
+      if ((tag & 0xe0) == 0x80) {
         count = tag & 15;
-      else if (!big_endian((tag == 0xdc || tag == 0xde) ? 2 : 4, count))
+      } else if (!big_endian((tag == 0xdc || tag == 0xde) ? 2 : 4, count)) {
         return false;
-      if (count > 65536 || count > bytes_.size() - offset_)
+      }
+      if (count > 65536 || count > bytes_.size() - offset_) {
         return false;
+      }
       for (uint64_t index = 0; index < count; ++index) {
         MetadataValue key;
         MetadataValue child;
-        if (map && (!read(key, depth + 1) || key.kind != MetadataValue::Kind::String))
+        if (map && (!read(key, depth + 1) || key.kind != MetadataValue::Kind::String)) {
           return false;
-        if (!read(child, depth + 1))
+        }
+        if (!read(child, depth + 1)) {
           return false;
+        }
         if (map) {
-          if (!value.map.emplace(key.string, std::move(child)).second)
+          if (!value.map.emplace(key.string, std::move(child)).second) {
             return false;
+          }
         } else {
           value.array.push_back(std::move(child));
         }
@@ -84,11 +94,13 @@ public:
 
 private:
   bool big_endian(unsigned count, uint64_t &value) {
-    if (count > 8 || count > bytes_.size() - offset_)
+    if (count > 8 || count > bytes_.size() - offset_) {
       return false;
+    }
     value = 0;
-    for (unsigned index = 0; index < count; ++index)
+    for (unsigned index = 0; index < count; ++index) {
       value = (value << 8) | bytes_[offset_++];
+    }
     return true;
   }
 
@@ -97,37 +109,52 @@ private:
   size_t nodes_ = 0;
 };
 
-std::optional<std::span<const uint8_t>> find_metadata_note(std::span<const uint8_t> image) {
+std::optional<std::span<const uint8_t>> find_metadata_note(std::span<const uint8_t> image,
+                                                           size_t *size_field = nullptr,
+                                                           size_t *capacity = nullptr) {
   Elf64_Ehdr header{};
-  if (image.size() < sizeof(header))
+  if (image.size() < sizeof(header)) {
     return std::nullopt;
+  }
   std::memcpy(&header, image.data(), sizeof(header));
-  if (header.e_shentsize != sizeof(Elf64_Shdr))
+  if (header.e_shentsize != sizeof(Elf64_Shdr)) {
     return std::nullopt;
+  }
   const std::optional<std::vector<Elf64_Shdr>> sections =
       read_elf_table<Elf64_Shdr>(image, header.e_shoff, header.e_shnum, header.e_shentsize);
-  if (!sections)
+  if (!sections) {
     return std::nullopt;
+  }
   std::optional<std::span<const uint8_t>> result;
   for (const Elf64_Shdr &section : *sections) {
-    if (section.sh_type != SHT_NOTE)
+    if (section.sh_type != SHT_NOTE) {
       continue;
-    if (!util::is_range_in_bounds(section.sh_offset, section.sh_size, image.size()))
+    }
+    if (!util::is_range_in_bounds(section.sh_offset, section.sh_size, image.size())) {
       return std::nullopt;
+    }
     const std::span<const uint8_t> bytes = image.subspan(section.sh_offset, section.sh_size);
     for (size_t offset = 0; offset < bytes.size();) {
-      if (bytes.size() - offset < 12)
+      if (bytes.size() - offset < 12) {
         return std::nullopt;
+      }
       std::array<uint32_t, 3> framing{};
       std::memcpy(framing.data(), bytes.data() + offset, 12);
       const uint64_t name_bytes = (uint64_t{framing[0]} + 3) & ~uint64_t{3};
       const uint64_t data_bytes = (uint64_t{framing[1]} + 3) & ~uint64_t{3};
-      if (name_bytes + data_bytes > bytes.size() - offset - 12)
+      if (name_bytes + data_bytes > bytes.size() - offset - 12) {
         return std::nullopt;
+      }
       if (framing[2] == NT_AMDGPU_METADATA) {
-        if (result || framing[0] != 7 || std::memcmp(bytes.data() + offset + 12, "AMDGPU", 7) != 0)
+        if (result || framing[0] != 7 ||
+            std::memcmp(bytes.data() + offset + 12, "AMDGPU", 7) != 0) {
           return std::nullopt;
+        }
         result = bytes.subspan(offset + 12 + name_bytes, framing[1]);
+        if (size_field != nullptr)
+          *size_field = section.sh_offset + offset + sizeof(uint32_t);
+        if (capacity != nullptr)
+          *capacity = data_bytes;
       }
       offset += 12 + name_bytes + data_bytes;
     }
@@ -135,9 +162,10 @@ std::optional<std::span<const uint8_t>> find_metadata_note(std::span<const uint8
   return result;
 }
 
-Result fail(std::string *error, const char *message) {
-  if (error != nullptr)
+Result fail(std::string *error, std::string_view message) {
+  if (error != nullptr) {
     *error = message;
+  }
   return Result::failure();
 }
 
@@ -151,8 +179,9 @@ const MetadataValue *MetadataValue::field(std::string_view name) const {
 std::optional<uint32_t> MetadataValue::integer_field(std::string_view name) const {
   const MetadataValue *child = field(name);
   if (child == nullptr || child->kind != Kind::Integer ||
-      child->integer > std::numeric_limits<uint32_t>::max())
+      child->integer > std::numeric_limits<uint32_t>::max()) {
     return std::nullopt;
+  }
   return static_cast<uint32_t>(child->integer);
 }
 
@@ -164,14 +193,16 @@ bool MetadataValue::text_field_is(std::string_view name, std::string_view expect
 FailureOr<MetadataDocument> MetadataDocument::parse(std::span<const uint8_t> image,
                                                     std::string *error) {
   const std::optional<std::span<const uint8_t>> payload = find_metadata_note(image);
-  if (!payload)
+  if (!payload) {
     return fail(error, "missing or invalid AMDHSA metadata note");
+  }
   MetadataDocument document;
   document.payload_ = *payload;
   Cursor cursor(*payload);
   if (!cursor.read(document.root_) || !cursor.at_end() ||
-      document.root_.kind != MetadataValue::Kind::Map)
+      document.root_.kind != MetadataValue::Kind::Map) {
     return fail(error, "unsupported AMDHSA metadata encoding");
+  }
   return document;
 }
 
@@ -180,67 +211,114 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
                                 std::optional<uint32_t> sgprs, std::optional<uint32_t> vgprs,
                                 std::string *error) {
   if (!util::is_range_in_bounds(kernel.descriptor_file_offset, sizeof(kernel.descriptor),
-                                image.size()))
+                                image.size())) {
     return fail(error, "AMDHSA descriptor lies outside the image");
+  }
   const FailureOr<MetadataDocument> document = MetadataDocument::parse(image, error);
-  if (document.failed())
+  if (document.failed()) {
     return Result::failure();
+  }
   const MetadataValue &root = document.value().root();
   const MetadataValue *version = root.field("amdhsa.version");
   if (version == nullptr || version->kind != MetadataValue::Kind::Array ||
       version->array.size() != 2 || version->array[0].kind != MetadataValue::Kind::Integer ||
       version->array[0].integer != 1 || version->array[1].kind != MetadataValue::Kind::Integer ||
-      version->array[1].integer != 2)
+      version->array[1].integer != 2) {
     return fail(error, "unsupported AMDHSA metadata version");
+  }
   const MetadataValue *kernels = root.field("amdhsa.kernels");
-  if (kernels == nullptr || kernels->kind != MetadataValue::Kind::Array)
+  if (kernels == nullptr || kernels->kind != MetadataValue::Kind::Array) {
     return fail(error, "missing AMDHSA kernel metadata");
+  }
   const MetadataValue *entry = nullptr;
   for (const MetadataValue &candidate : kernels->array) {
-    if (candidate.kind != MetadataValue::Kind::Map)
+    if (candidate.kind != MetadataValue::Kind::Map) {
       return fail(error, "invalid AMDHSA kernel metadata entry");
-    if (!candidate.text_field_is(".name", kernel.kernel_name))
+    }
+    if (!candidate.text_field_is(".name", kernel.kernel_name)) {
       continue;
-    if (entry != nullptr || !candidate.text_field_is(".symbol", kernel.kernel_name + ".kd"))
+    }
+    if (entry != nullptr || !candidate.text_field_is(".symbol", kernel.kernel_name + ".kd")) {
       return fail(error, "ambiguous AMDHSA kernel metadata");
+    }
     entry = &candidate;
   }
-  if (entry == nullptr)
+  if (entry == nullptr) {
     return fail(error, "missing AMDHSA metadata for the selected kernel");
+  }
   const std::span<const uint8_t> payload = document.value().payload();
   const size_t payload_offset = payload.data() - image.data();
   if (payload_offset < kernel.descriptor_file_offset + sizeof(kernel.descriptor) &&
-      kernel.descriptor_file_offset < payload_offset + payload.size())
+      kernel.descriptor_file_offset < payload_offset + payload.size()) {
     return fail(error, "AMDHSA metadata overlaps the kernel descriptor");
+  }
   const std::array<std::pair<std::string_view, std::optional<uint32_t>>, 4> updates = {{
       {".kernarg_segment_size", descriptor.kernarg_size},
       {".private_segment_fixed_size", descriptor.private_segment_fixed_size},
       {".sgpr_count", sgprs},
       {".vgpr_count", vgprs},
   }};
+  struct IntegerEdit {
+    size_t offset = 0;
+    size_t old_bytes = 0;
+    std::vector<uint8_t> replacement;
+  };
+  std::vector<IntegerEdit> edits;
+  size_t growth = 0;
   for (const auto &[name, number] : updates) {
-    if (!number)
+    if (!number) {
       continue;
-    const MetadataValue *value = entry->field(name);
-    if (value == nullptr || value->kind != MetadataValue::Kind::Integer)
-      return fail(error, "missing or non-integer AMDHSA resource field");
-    if ((value->integer_bytes == 0 && *number > 127) ||
-        (value->integer_bytes != 0 && value->integer_bytes < 4 &&
-         *number >= (uint64_t{1} << (8 * value->integer_bytes))))
-      return fail(error, "resource growth needs a wider metadata integer encoding");
-  }
-  for (const auto &[name, number] : updates) {
-    if (!number)
-      continue;
-    const MetadataValue &value = *entry->field(name);
-    if (value.integer_bytes == 0) {
-      image[payload_offset + value.offset] = static_cast<uint8_t>(*number);
-    } else {
-      for (unsigned index = 0; index < value.integer_bytes; ++index)
-        image[payload_offset + value.offset + 1 + index] =
-            static_cast<uint8_t>(uint64_t{*number} >> (8 * (value.integer_bytes - index - 1)));
     }
+    const MetadataValue *value = entry->field(name);
+    if (value == nullptr || value->kind != MetadataValue::Kind::Integer) {
+      return fail(error, "missing or non-integer AMDHSA resource field");
+    }
+    unsigned width = value->integer_bytes;
+    if (width == 0 && *number > 127)
+      width = 1;
+    while (width != 0 && width < 8 && *number >= (uint64_t{1} << (8 * width)))
+      width *= 2;
+    IntegerEdit edit = {
+        .offset = value->offset, .old_bytes = value->integer_bytes + 1, .replacement = {}};
+    if (width == 0) {
+      edit.replacement.push_back(static_cast<uint8_t>(*number));
+    } else {
+      const uint8_t tag = width == 1 ? 0xcc : width == 2 ? 0xcd : width == 4 ? 0xce : 0xcf;
+      edit.replacement.push_back(tag);
+      for (unsigned index = 0; index < width; ++index)
+        edit.replacement.push_back(
+            static_cast<uint8_t>(uint64_t{*number} >> (8 * (width - index - 1))));
+    }
+    growth += edit.replacement.size() - edit.old_bytes;
+    edits.push_back(std::move(edit));
   }
+  size_t size_field = 0;
+  size_t capacity = 0;
+  if (!find_metadata_note(image, &size_field, &capacity) || payload.size() > capacity ||
+      growth > capacity - payload.size() ||
+      growth > std::numeric_limits<uint32_t>::max() - payload.size())
+    return fail(
+        error, "resource growth needs a wider metadata integer encoding than note padding permits");
+  const uint64_t descriptor_end = kernel.descriptor_file_offset + sizeof(kernel.descriptor);
+  if ((payload_offset < descriptor_end &&
+       kernel.descriptor_file_offset < payload_offset + capacity) ||
+      (size_field < descriptor_end &&
+       kernel.descriptor_file_offset < size_field + sizeof(uint32_t)))
+    return fail(error, "AMDHSA metadata framing or padding overlaps the kernel descriptor");
+  // Rebuild into owning storage before publishing either bytes or note framing.
+  // Only alignment padding is consumed; ELF extents and every load address stay
+  // fixed. Existing wider integer encodings are retained rather than shrunk.
+  std::vector<uint8_t> rewritten(payload.begin(), payload.end());
+  std::ranges::sort(edits, std::greater{}, &IntegerEdit::offset);
+  for (const IntegerEdit &edit : edits) {
+    rewritten.erase(rewritten.begin() + edit.offset,
+                    rewritten.begin() + edit.offset + edit.old_bytes);
+    rewritten.insert(rewritten.begin() + edit.offset, edit.replacement.begin(),
+                     edit.replacement.end());
+  }
+  std::memcpy(image.data() + payload_offset, rewritten.data(), rewritten.size());
+  const uint32_t updated_size = static_cast<uint32_t>(rewritten.size());
+  std::memcpy(image.data() + size_field, &updated_size, sizeof(updated_size));
   return Result::success();
 }
 
