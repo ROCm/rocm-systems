@@ -47,6 +47,15 @@ class FabricAllToAllCoverageConfigTest(unittest.TestCase):
         categories = (rccl / 'test/test_categories_mpi.yaml').read_text()
         self.assertIn('"DdaFabricAllPeerBlockCap.*"', categories)
 
+    def test_simple_cases_disable_the_explicit_ll128_threshold(self):
+        for suite in self.suites:
+            for test in suite['tests']:
+                environment = (self.processor.get_env_variables() | suite.get('env_variables', {})
+                               | test.get('env_variables', {}))
+                simple = test['test_filter'].startswith(('DdaFabricSimple.', 'DdaFabricAllPeerBlockCap.'))
+                self.assertEqual(environment['RCCL_DDA_LL128'], '0' if simple else '1')
+                self.assertEqual(environment['RCCL_DDA_LL128_THRESHOLD'], '0' if simple else '4194304')
+
 
 if __name__ == '__main__':
     unittest.main()

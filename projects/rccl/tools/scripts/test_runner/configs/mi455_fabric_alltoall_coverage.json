@@ -74,37 +74,52 @@
           "name": "VectorPull",
           "test_filter": "DdaFabricSimple.AllToAllPull",
           "env_variables": {
-            "RCCL_DDA_A2A_PUSH": "0"
+            "RCCL_DDA_A2A_PUSH": "0",
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
           }
         },
         {
           "name": "PeerVectorPush",
           "test_filter": "DdaFabricSimple.AllToAllPeerVectorPush",
           "env_variables": {
-            "RCCL_DDA_A2A_TDM": "0"
+            "RCCL_DDA_A2A_TDM": "0",
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
           }
         },
         {
           "name": "AllPeerVectorBlockCap",
           "test_filter": "DdaFabricAllPeerBlockCap.AllToAllVectorPush",
           "env_variables": {
-            "RCCL_DDA_A2A_TDM": "0"
+            "RCCL_DDA_A2A_TDM": "0",
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
           }
         },
         {
           "name": "PeerTdmInterleaved",
           "test_filter": "DdaFabricSimple.AllToAllPeerTdmPushAlternatingWithLL",
-          "env_variables": {}
+          "env_variables": {
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
+          }
         },
         {
           "name": "PeerTdmUnaligned",
           "test_filter": "DdaFabricSimple.AllToAllTdmPushUnalignedChunks",
-          "env_variables": {}
+          "env_variables": {
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
+          }
         },
         {
           "name": "AllPeerTdmBlockCap",
           "test_filter": "DdaFabricAllPeerBlockCap.AllToAllTdmPush",
-          "env_variables": {}
+          "env_variables": {
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
+          }
         }
       ]
     },
