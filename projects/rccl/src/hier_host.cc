@@ -6,7 +6,6 @@
 
 #include "hier_host.h"
 
-#include "algorithms/dda/all_reduce/dda_all_reduce.h"
 #include "algorithms/dda/fabric/fabric_init.h"
 #include "alloc.h"
 #include "bootstrap.h"
@@ -23,9 +22,6 @@
 #include <vector>
 
 RCCL_PARAM(HostHierAllReduce, "HOST_HIER_ALLREDUCE", -1);
-// -1 runs host-hierarchical AllReduce in the fused DDA kernel inside rcclHostHierAllReduceFusedWindow, 1 wherever the
-// kernel applies, 0 never.
-RCCL_PARAM(HostHierAllReduceFused, "HOST_HIER_ALLREDUCE_FUSED", -1);
 
 namespace {
 
@@ -89,17 +85,6 @@ bool opSplitsAcrossStages(ncclRedOp_t op, ncclDataType_t datatype) {
   }
 }
 
-bool fusedKernelRuns(struct ncclComm* comm, const struct rcclHostLayout& layout, size_t count, ncclDataType_t datatype,
-                     ncclRedOp_t op) {
-  const int64_t fused = rcclParamHostHierAllReduceFused();
-  if (fused == 0) return false;
-  if (fused == -1 &&
-      !rcclHostHierAllReduceFusedWindow(layout.nHosts, layout.ranksPerHost, count * ncclTypeSize(datatype))) {
-    return false;
-  }
-  return ncclAllReduceDdaFabricHierEligible(comm, count, datatype, op, layout.nHosts, layout.ranksPerHost);
-}
-
 // The windows were measured against the default path of the DPX tuning table, which every rank of a comm reads only
 // when all of them ask for it (rcclSetTuningPartition).
 bool dpxTuningTable(const struct ncclComm* comm) {
@@ -141,26 +126,6 @@ bool rcclHostLayoutGet(const struct ncclComm* comm, struct rcclHostLayout* layou
   return true;
 }
 
-namespace {
-
-// Same host numbering as rcclHostLayoutGet.
-void fillHostRanks(const struct ncclComm* comm, const struct rcclHostLayout& layout, int* hostRanks) {
-  std::vector<uint64_t> hosts;
-  std::vector<int> counts;
-  for (int r = 0; r < comm->nRanks; r++) {
-    const uint64_t hash = comm->peerInfo[r].hostHash;
-    size_t idx = 0;
-    while (idx < hosts.size() && hosts[idx] != hash) idx++;
-    if (idx == hosts.size()) {
-      hosts.push_back(hash);
-      counts.push_back(0);
-    }
-    hostRanks[idx * layout.ranksPerHost + counts[idx]++] = r;
-  }
-}
-
-} // namespace
-
 const struct rcclHostLayout* rcclHostHierGetLayout(struct ncclComm* comm) {
   if (comm == nullptr) return nullptr;
   switch (comm->hostHierState) {
@@ -182,12 +147,6 @@ const struct rcclHostLayout* rcclHostHierGetLayout(struct ncclComm* comm) {
     comm->hostHierState = rcclHostHierOff;
     return nullptr;
   }
-  if (ncclCalloc(&h->hostRanks, comm->nRanks) != ncclSuccess) {
-    free(h);
-    comm->hostHierState = rcclHostHierOff;
-    return nullptr;
-  }
-  fillHostRanks(comm, layout, h->hostRanks);
   h->layout = layout;
   comm->hostHier = h;
   comm->hostHierState = rcclHostHierLayout;
@@ -271,7 +230,6 @@ ncclResult_t rcclHostHierTeardown(struct ncclComm* comm) {
   for (int i = 0; i < h->nRetired; i++) NCCLCHECKGOTO(ncclCudaFree(h->retired[i], comm->memManager), res, exit);
   if (h->scratch != nullptr) NCCLCHECKGOTO(ncclCudaFree(h->scratch, comm->memManager), res, exit);
 exit:
-  free(h->hostRanks);
   free(h);
   return res;
 }
@@ -289,9 +247,8 @@ int rcclHostHierChildren(const struct ncclComm* comm, ncclComm_t children[2]) {
   return n;
 }
 
-bool rcclHostHierAllReduceAutoWindow(int nHosts, int ranksPerHost, size_t bytes) {
+bool rcclHostHierAllReduceAutoWindow(int nHosts, size_t bytes) {
   constexpr size_t MiB = size_t{1} << 20;
-  if (ranksPerHost != 8) return false;
   switch (nHosts) {
   case 2:
     return (bytes > 1 * MiB && bytes <= 16 * MiB) || (bytes >= 64 * MiB && bytes <= 128 * MiB);
@@ -302,12 +259,6 @@ bool rcclHostHierAllReduceAutoWindow(int nHosts, int ranksPerHost, size_t bytes)
   default:
     return false;
   }
-}
-
-bool rcclHostHierAllReduceFusedWindow(int nHosts, int ranksPerHost, size_t bytes) {
-  constexpr size_t MiB = size_t{1} << 20;
-  return ranksPerHost == 8 && nHosts <= 2 &&
-         ((bytes > 2 * MiB && bytes < 7 * MiB) || (bytes > 8 * MiB && bytes <= 16 * MiB));
 }
 
 bool rcclHostHierAllReduceAutoType(ncclDataType_t datatype, ncclRedOp_t op) {
@@ -332,25 +283,23 @@ bool rcclHostHierAllReduceEligible(struct ncclComm* comm, size_t count, ncclData
   const struct rcclHostLayout* layout = rcclHostHierGetLayout(comm);
   if (layout == nullptr || count % layout->ranksPerHost != 0) return false;
   if (forced) return true;
-  return rcclHostHierAllReduceAutoWindow(layout->nHosts, layout->ranksPerHost, count * ncclTypeSize(datatype)) &&
-         dpxTuningTable(comm);
+  return layout->ranksPerHost == 8 && dpxTuningTable(comm) &&
+         rcclHostHierAllReduceAutoWindow(layout->nHosts, count * ncclTypeSize(datatype));
 }
 
 ncclResult_t rcclHostHierAllReduce(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
                                    ncclRedOp_t op, struct ncclComm* comm, cudaStream_t stream) {
   if (comm->hostHierState != rcclHostHierReady) return ncclInternalError;
   struct rcclHostHier* h = comm->hostHier;
-  const struct rcclHostLayout& layout = h->layout;
-  const bool fused = fusedKernelRuns(comm, layout, count, datatype, op);
-  const size_t chunk = count / layout.ranksPerHost;
+  const size_t chunk = count / h->layout.ranksPerHost;
   const size_t chunkBytes = chunk * ncclTypeSize(datatype);
   const bool doInter = h->inter != nullptr;
   // The inter-host AllReduce runs out of place: in place it is several times slower.
   const size_t stride = (chunkBytes + 255) & ~size_t{255};
-  const size_t stageBytes = fused ? 0 : doInter ? stride + chunkBytes : chunkBytes;
-  if (h->scratchBytes < stageBytes) {
+  const size_t scratchBytes = doInter ? stride + chunkBytes : chunkBytes;
+  if (h->scratchBytes < scratchBytes) {
     // Every rank grows on the same call, and one that cannot allocate would skip the ReduceScatter its peers wait in.
-    ncclResult_t res = reserveScratch(comm, h, stageBytes);
+    ncclResult_t res = reserveScratch(comm, h, scratchBytes);
     if (!allRanksReady(comm, &res)) {
       // The ranks may now hold scratch of different sizes and would disagree on the next grow, so every rank stops
       // using host-hierarchical AllReduce, as after a failed setup. Its scratch is freed at teardown like any other.
@@ -360,17 +309,9 @@ ncclResult_t rcclHostHierAllReduce(const void* sendbuff, void* recvbuff, size_t 
       return res;
     }
   }
-  if (fused) {
-    std::vector<int> inter(layout.nHosts);
-    for (int host = 0; host < layout.nHosts; host++) {
-      inter[host] = h->hostRanks[host * layout.ranksPerHost + layout.localRank];
-    }
-    return ncclAllReduceDdaFabricHier(sendbuff, recvbuff, count, datatype, comm, stream, layout.nHosts,
-                                      layout.ranksPerHost, layout.hostIndex, layout.localRank,
-                                      h->hostRanks + layout.hostIndex * layout.ranksPerHost, inter.data());
-  }
   char* rsOut = static_cast<char*>(h->scratch);
   char* agIn = doInter ? rsOut + stride : rsOut;
+
   // The parent AllReduce is already recorded.
   rccl::Recorder::instance().skip(true);
   ncclResult_t res = ncclSuccess;

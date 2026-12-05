@@ -55,12 +55,6 @@ ncclResult_t ncclAllGather(const void*, void*, size_t, ncclDataType_t, ncclComm_
   g_log.push_back("AllGather");
   return ncclSuccess;
 }
-// The mock comm has no DDA fabric, so the fused kernel never runs.
-bool ncclAllReduceDdaFabricHierEligible(ncclComm*, size_t, ncclDataType_t, ncclRedOp_t, int, int) { return false; }
-ncclResult_t ncclAllReduceDdaFabricHier(const void*, void*, size_t, ncclDataType_t, ncclComm*, hipStream_t, int, int,
-                                        int, int, const int*, const int*) {
-  ::abort();
-}
 const char* ncclGetErrorString(ncclResult_t) { return "faked error"; }
 
 namespace {
