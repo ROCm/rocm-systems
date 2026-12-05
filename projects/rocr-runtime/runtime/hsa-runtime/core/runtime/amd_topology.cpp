@@ -291,6 +291,22 @@ void RegisterLinkInfo(const std::unique_ptr<core::Driver>& driver, uint32_t node
 }
 
 /**
+ * On gfx950 the xGMI SDMA engines 4-7, 8-11 and 12-15 each serve two xGMI links, and KFD
+ * recommends same-parity engines of that group for both links (4/6, 8/10, 12/14). Those engine
+ * pairs contend when both links are read at the same time (~45 GB/s per link instead of ~61 GB/s);
+ * writes are unaffected. Move the second link of each group to the opposite-parity engine of the
+ * other engine pair (6/10/14 -> 7/11/15), which keeps every link on a distinct engine.
+ */
+uint32_t FixupRecSdmaEngIdMask(AMD::GpuAgent* gpu, uint32_t mask) {
+  const core::Isa* isa = gpu->supported_isas()[0];
+  if (isa->GetMajorVersion() != 9 || isa->GetMinorVersion() != 5 || isa->GetStepping() != 0 ||
+      gpu->properties().NumSdmaXgmiEngines != 14)
+    return mask;
+  constexpr uint32_t kRemapped = (1u << 6) | (1u << 10) | (1u << 14);
+  return (IsPowerOfTwo(mask) && (mask & kRemapped)) ? mask << 1 : mask;
+}
+
+/**
  * Process the list of Gpus that are surfaced to user
  */
 void SurfaceGpuList(std::vector<int32_t>& gpu_list, bool xnack_mode, bool enabled) {
@@ -523,7 +539,8 @@ bool BuildTopology() {
             gang_factor = linfo.info.max_bandwidth/linfo.info.min_bandwidth;
           else gang_factor = 1;
 
-          rec_sdma_eng_id_mask = linfo.rec_sdma_eng_id_mask;
+          rec_sdma_eng_id_mask =
+              FixupRecSdmaEngIdMask(static_cast<AMD::GpuAgent*>(src_gpu), linfo.rec_sdma_eng_id_mask);
 
           // Override the old mask if rec sdma eng verride is true
           // Using one pcie sdma for device to device copy with limited XGMI SDMA engine.
