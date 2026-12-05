@@ -226,22 +226,19 @@ include(HipFileAddLibraries)
 #-----------------------------------------------------------------------------
 # Code coverage (via llvm-cov)
 #
-# To use with the hipFile library:
-#   - Build with HIPFILE_USE_CODE_COVERAGE set to ON
-#   - Run `ctest .`
-#
-#   This should create a default.profraw file in each test directory
-#
-# In each test directory:
-#   - Run `llvm-profdata merge -output=<hipfile, etc.>.profdata default.profraw`
-#
-# The show command gives line-by-line coverage, report gives a summary
-#   - Run `llvm-cov <show|report> -instr-profile=<hipfile, etc.>.profdata`
-#
-# You can export the data to lcov or json
-#   - Run `llvm-cov export -instr-profile=ais.profdata -format=<json|lcov> > coverage.<lcov|json>`
+# Configure with Clang and HIPFILE_USE_CODE_COVERAGE set to ON, and run the
+# tests. Each test writes its own .profraw file under the build directory.
+# Then run `util/llvm-coverage.sh -b <build dir>`, with ROCm's llvm-profdata
+# and llvm-cov (in /opt/rocm/llvm/bin) on PATH. It merges the .profraw files
+# and writes coverage-report.txt (per file) and coverage-lines.txt (per
+# line) in the build directory.
 #-----------------------------------------------------------------------------
 option(HIPFILE_USE_CODE_COVERAGE "Build with code coverage flags (llvm C++ only)" OFF)
+
+if(HIPFILE_USE_CODE_COVERAGE AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR
+        "HIPFILE_USE_CODE_COVERAGE requires Clang as the C++ compiler (CMAKE_CXX_COMPILER)")
+endif()
 
 #----------------------------------------------
 # Clang "safe buffer" warnings and suggestions
