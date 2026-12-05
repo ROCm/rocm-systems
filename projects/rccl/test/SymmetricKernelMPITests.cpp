@@ -299,7 +299,7 @@ protected:
         MPIHelpers::MpiEnvUnsetGuard protoGuard("NCCL_PROTO");
         MPIHelpers::MpiEnvGuard kernelGuard("NCCL_SYM_KERNEL", kernel);
         MPIHelpers::MpiEnvGuard debugGuard("NCCL_DEBUG", "INFO");
-        MPIHelpers::MpiEnvGuard subsysGuard("NCCL_DEBUG_SUBSYS", "TUNING");
+        MPIHelpers::MpiEnvGuard subsysGuard("NCCL_DEBUG_SUBSYS", "NET,INIT,COLL,TUNING");
         MPIHelpers::TestLogAssertionContext logs(MPIHelpers::makeNcclDebugFileAssertionOptions(rank));
         ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
 
