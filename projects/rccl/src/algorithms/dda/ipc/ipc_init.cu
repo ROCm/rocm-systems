@@ -21,7 +21,7 @@
 #include <vector>
 
 using nccl_dda_detail::DdaIpcBarrierState;
-using nccl_dda_detail::ddaMaxNBlocksForScratch;
+using nccl_dda_detail::ddaIpcBarrierNBlocks;
 using nccl_dda_detail::kDdaNranks;
 
 #define HIP_CALL(cmd) \
@@ -180,7 +180,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     return ncclSuccess;
   }
 
-  const int nBlocksMax = ddaMaxNBlocksForScratch();
+  const int nBlocksMax = ddaIpcBarrierNBlocks();
   auto barrierPair = dda::common::IpcGpuBarrier::mallocAndInit(kDdaNranks, nBlocksMax, comm->rank, comm->bootstrap,
                                                                dda::common::DdaKernelParams{comm->abortFlagDev});
   // From here on every rank reaches the ready allgather below, so a local failure cannot leave peers on DDA.
