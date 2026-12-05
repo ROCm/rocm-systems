@@ -10,6 +10,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 
 * Fixed a failed decoder initialization for a GPU on Linux persisting for the rest of the process. Later `rocDecGetDecoderCaps` calls reported the codec as unsupported instead of returning the error, and `rocDecCreateDecoder` kept failing with `ROCDEC_NOT_SUPPORTED`, even after the cause was fixed. Each call now retries the initialization, and a failed attempt no longer leaves the GPU's render node open. 
 * Fixed an unpaired H.264 field shifting field pairing for the rest of the stream, merging later fields into unrelated pictures. Whether a field completes a pair is now derived from the buffer holding the previous first field rather than from a count of the fields seen, and a first field that is never completed is released instead of holding its decoded picture buffer slot.
+* Fixed an AV1 tile group wrapping the remaining tile group size past zero when its coded tile size left no room for the tile size field, so the remaining tile sizes and offsets were read from past the end of the OBU and passed to the decoder. The tile size field and the tile data it describes are now both required to fit in the remaining tile group bytes.
 
 ## rocDecode 1.13.0 for ROCm 10.3.0
 
