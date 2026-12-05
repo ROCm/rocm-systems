@@ -13,6 +13,8 @@
 
 namespace {
 
+constexpr uint64_t kBlgpMask = 7ULL << RJ_ARITH_MFMA_BLGP_SHIFT;
+
 // Keep the scalar stack buffer out of the SIMD dispatch prologue.
 template <int M, int K, int Batch, bool Bf16, rocjitsu::arith::MfmaF32Model Model>
 [[gnu::noinline]] void mfma_half_scalar(uint64_t instruction_flags, uint64_t flags,
@@ -242,19 +244,19 @@ int rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950(uint64_t flags, uint64_t instru
   return mfma<4, 4, 16, false>(flags, instruction_flags, d, a, b, c);
 }
 
-// Evaluate the gfx950 form using the existing approximate model.
+// MI355X ignores BLGP on this single-batch FP16 form.
 int rj_arith_v_mfma_f32_32x32x8_f16_w64_gfx950(uint64_t flags, uint64_t instruction_flags,
                                                uint32_t *const *d, const uint32_t *const *a,
                                                const uint32_t *const *b, const uint32_t *const *c) {
-  return mfma<32, 8, 1, false>(flags, instruction_flags, d, a, b, c);
+  return mfma<32, 8, 1, false>(flags, instruction_flags & ~kBlgpMask, d, a, b, c);
 }
 
-// Evaluate the gfx950 form using the existing approximate model.
+// MI355X ignores BLGP on this single-batch FP16 form.
 int rj_arith_v_mfma_f32_16x16x16_f16_w64_gfx950(uint64_t flags, uint64_t instruction_flags,
                                                 uint32_t *const *d, const uint32_t *const *a,
                                                 const uint32_t *const *b,
                                                 const uint32_t *const *c) {
-  return mfma<16, 16, 1, false>(flags, instruction_flags, d, a, b, c);
+  return mfma<16, 16, 1, false>(flags, instruction_flags & ~kBlgpMask, d, a, b, c);
 }
 
 // Evaluate the gfx950 form using the existing approximate model.
