@@ -10784,6 +10784,12 @@ typedef struct {
 /**
  * @brief A single AMPP profile slot descriptor (app_modes/profile_N).
  *
+ * @note @c name is the first line of the slot's driver @c name file, trimmed,
+ * only if it is 1-255 bytes of [A-Za-z0-9_-], is not "profile_" followed
+ * only by digits, and no other profile reports the same name. Otherwise
+ * (including names with spaces, dots or non-ASCII characters) it is the
+ * profile_N directory name. Lookups by name are case-sensitive.
+ *
  * @note After a driver reload, custom slots 5-7 read back as unconfigured
  * (is_configured == false) via sysfs even if they were previously
  * committed. PMFW retains the last-committed recipe internally; sysfs
@@ -10793,7 +10799,7 @@ typedef struct {
  * @cond @tag{gpu_bm_linux} @endcond
  */
 typedef struct {
-  char name[AMDSMI_MAX_STRING_LENGTH];  //!< Driver-provided readable name if present and unique,
+  char name[AMDSMI_MAX_STRING_LENGTH];  //!< Driver-provided name if eligible (see note above),
                                         //!< else the profile_N directory name (e.g. "profile_2")
   uint32_t index;                       //!< Slot index, as parsed from the profile_N dirname
   bool is_active;                       //!< True if this is app_modes/active_profile

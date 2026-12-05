@@ -1330,8 +1330,10 @@ class StaticCommands:
                     profile_entry = dict(ampp_profile)
                     if ampp_profile["is_configured"]:
                         try:
+                            # Directory name, not the readable name: a literal
+                            # profile_<N> skips the library's full re-enumeration.
                             profile_entry["fields"] = amdsmi_interface.amdsmi_get_ampp_fields(
-                                args.gpu, ampp_profile["name"]
+                                args.gpu, f"profile_{ampp_profile['index']}"
                             )
                         except amdsmi_exception.AmdSmiLibraryException as e:
                             no_data = (

@@ -807,7 +807,7 @@ Set Arguments:
   --ampp-configure PROFILE_NAME KEY=VALUE [KEY=VALUE ...]
                                                Configure an AMPP (amdsmi power profile) custom slot by staging one or
                                                 more KEY=VALUE fields, then committing them.
-                                                Use `amd-smi static --ampp` to see writable profiles and field names.
+                                                Use `amd-smi static --ampp` to see writable profiles, and `amd-smi static --ampp --json` for field names (matched case-insensitively; the human-readable FIELDS block upper-cases them for display).
                                                 Example: --ampp-configure profile_2 PPT0_Limit=300
                                                 Alternatively, pass @<path> to restore every writable profile found
                                                 in a JSON file (as produced by `amd-smi static --ampp --json`).

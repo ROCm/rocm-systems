@@ -993,6 +993,41 @@ class TestSetGpuAmppConfigureFromFile(unittest.TestCase):
         self.assertIn("profile_6:", results[1])
         self.assertIn("Unable to configure", results[1])
 
+    def test_inval_on_restore_lists_current_writable_profiles(self):
+        def _configure(gpu, name, fields=None):
+            raise _FakeLibraryException(_STATUS_INVAL, "Invalid parameters")
+
+        self.interface.amdsmi_configure_ampp_profile = _configure
+        self.interface.amdsmi_get_ampp_profiles = lambda _h: (
+            "1.0",
+            [
+                {"name": "profile_0", "is_writable": False},
+                {"name": "Balanced", "is_writable": True},
+            ],
+        )
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "profiles": [
+                                {
+                                    "name": "OldName",
+                                    "is_writable": True,
+                                    "fields": [{"name": "PPT0_Limit", "value": 550}],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        )
+
+        results = self._run_set_gpu(file_path).last_output("ampp_configure")
+        self.assertIn("OldName:", results[0])
+        self.assertIn("(Writable AMPP Profiles: [Balanced])", results[0])
+
     def test_round_trips_real_static_json_output(self):
         # Build the file the same way static.py's static_gpu() + static()
         # actually do (static_dict shape + combine_arrays_to_json wrapping),

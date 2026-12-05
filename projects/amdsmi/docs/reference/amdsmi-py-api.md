@@ -6613,7 +6613,7 @@ Output: Tuple of `(version, profiles)`:
 
 Field | Description
 ---|---
-`name` | Driver-provided readable name if present and unique, else the `profile_N` directory name (e.g. `"profile_2"`)
+`name` | Driver-provided name if it is 1-255 bytes of `[A-Za-z0-9_-]`, is not `profile_` followed only by digits, and no other profile reports it; else the `profile_N` directory name (e.g. `"profile_2"`). Name lookups are case-sensitive
 `index` | Slot index, as parsed from the `profile_N` dirname
 `is_active` | `True` if this is `app_modes/active_profile`
 `is_writable` | `True` if bit `index` is set in `config/writable_profile_mask`

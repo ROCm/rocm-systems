@@ -332,7 +332,7 @@ void TestPowerStabilizationReadWrite::Run(void) {
                                             restore_ramp_up);
 
       // Toggle between two known-valid points rather than unconditionally
-      // adding 5, which would hit the disable sentinel (1000, in tenths of
+      // adding 5, which would hit the disable value (1000, in tenths of
       // %PL/sec) if orig_ramp_up is already near the top.
       int64_t new_ramp_up = static_cast<int64_t>(orig_ramp_up) + (orig_ramp_up >= 50 ? -5 : 5);
 
@@ -359,7 +359,7 @@ void TestPowerStabilizationReadWrite::Run(void) {
           restore_ramp_down);
 
       // Toggle between two known-valid points rather than unconditionally
-      // adding 5, which would hit the disable sentinel (1000, in tenths of
+      // adding 5, which would hit the disable value (1000, in tenths of
       // %PL/sec) if orig_ramp_down is already near the top.
       int64_t new_ramp_down =
           static_cast<int64_t>(orig_ramp_down) + (orig_ramp_down >= 50 ? -5 : 5);

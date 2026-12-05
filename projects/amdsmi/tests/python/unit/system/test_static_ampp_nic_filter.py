@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """``--ampp``/``--power-stabilization`` must not unconditionally suppress NIC output.
 
-Regression guard for a bug introduced alongside the AMPP readable-name feature:
+Covers a bug introduced alongside the AMPP readable-name feature:
 ``static()`` cleared ``args.nic`` whenever ``--ampp``/``--power-stabilization`` was set,
 before ``_static_ainic()`` ever got a chance to look at ``--asic``/``--bus``/``--driver``/
 ``--numa``. That made ``amd-smi static --asic --ampp`` silently drop the NIC's ASIC block,
@@ -111,3 +111,42 @@ class TestAmppDoesNotUnconditionallyClearImplicitNic(unittest.TestCase):
         command.static(args)
         command._static_ainic.assert_not_called()
         self.assertIsNone(args.nic)
+
+
+class TestStaticAinicSkipsNicForGpuOnlyFlags(unittest.TestCase):
+    """Runs the real ``_static_ainic()``; only the library and logger are faked."""
+
+    def _run(self, **flags: bool) -> tuple:
+        static_module = _load_static()
+
+        class _Command(static_module.StaticCommands):
+            def __init__(self) -> None:
+                self.helpers = mock.Mock()
+                self.helpers.handle_ainics.return_value = (False, "nic-handle")
+                self.helpers.get_ainic_id_from_device_handle.return_value = 0
+                self.logger = mock.Mock()
+                self.logger.is_json_format.return_value = True
+                self.logger.store_nic_json_output = []
+                self.device_handles_ainics = ["nic-handle"]
+                self._get_ainics_from_args = mock.Mock(return_value=["nic-handle"])
+
+        command = _Command()
+        static_module.amdsmi_interface.amdsmi_get_ainic_info = mock.Mock(
+            return_value={"asic": {"vendor": "x"}, "bus": {"bdf": "y"}}
+        )
+        args = types.SimpleNamespace(nic="nic-handle", **flags)
+        command._static_ainic(args)
+        return command.logger.store_nic_json_output, static_module.amdsmi_interface
+
+    def test_bare_ampp_emits_no_nic_record(self) -> None:
+        records, interface = self._run(ampp=True)
+        self.assertEqual(records, [])
+        interface.amdsmi_get_ainic_info.assert_not_called()
+
+    def test_bare_power_stabilization_emits_no_nic_record(self) -> None:
+        records, _ = self._run(power_stabilization=True)
+        self.assertEqual(records, [])
+
+    def test_asic_with_ampp_still_emits_the_nic_asic_block(self) -> None:
+        records, _ = self._run(asic=True, ampp=True)
+        self.assertEqual(records, [{"nic": 0, "asic": {"vendor": "x"}}])

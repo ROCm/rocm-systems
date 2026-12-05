@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Regression guard: resolving one profile_name to its slot index must not
+// Resolving one profile_name to its slot index must not
 // depend on any OTHER profile's field content being readable, and the
 // is_configured probe (which does read field content) must only ever run
 // for writable custom slots. enumerate_profiles() (used by
@@ -120,4 +120,15 @@ TEST(GpuUnit, AmppFakeTreeNonWritableProfileIsAlwaysConfiguredEvenWithUnreadable
                                 [](const rsmi_ampp_profile_t& p) { return p.index == 0; });
   ASSERT_NE(profile_0, std::end(profiles));
   EXPECT_TRUE(profile_0->is_configured);
+}
+
+TEST(GpuUnit, AmppFakeTreeNameFileWhitespaceIsStripped) {
+  ScopedFakeAmppDevice fake;
+  WriteFile(fake.profile_field(0, "name"), " \t\f\vDefault\v\f\t \r\n");
+
+  uint32_t num_profiles = 2;
+  rsmi_ampp_profile_t profiles[2];
+  ASSERT_EQ(rsmi_dev_ampp_profiles_get(fake.dv_ind(), nullptr, &num_profiles, profiles),
+            RSMI_STATUS_SUCCESS);
+  EXPECT_STREQ(profiles[0].name, "Default");
 }

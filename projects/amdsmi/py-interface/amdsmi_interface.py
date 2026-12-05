@@ -7987,9 +7987,10 @@ def amdsmi_get_ampp_profiles(
         version is the app_modes/profile_abi string (e.g. "1.0"); this is a
         single tree-wide value, not a per-profile one.
         profiles is one dict per published profile, each with 'name' (the
-        driver's readable name if present and unique, else the profile_N
-        directory name), 'index', 'is_active', 'is_writable',
-        'is_configured'.
+        driver's name if it is 1-255 bytes of [A-Za-z0-9_-], not 'profile_'
+        followed only by digits, and unique; else the profile_N directory name;
+        lookups by name are case-sensitive), 'index', 'is_active',
+        'is_writable', 'is_configured'.
 
     Raises:
         AmdSmiParameterException: If processor_handle is invalid

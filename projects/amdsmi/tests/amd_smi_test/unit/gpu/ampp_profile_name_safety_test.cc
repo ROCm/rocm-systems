@@ -9,6 +9,7 @@
 // adversarial input.
 #include <gtest/gtest.h>
 
+#include <clocale>
 #include <string>
 
 #include "rocm_smi/rocm_smi_ampp.h"
@@ -18,6 +19,25 @@ namespace {
 using amd::smi::is_safe_ampp_profile_name;
 
 constexpr size_t kMaxBytes = 16;
+
+// Switches LC_CTYPE for the scope of one test. Skips are the caller's job: the
+// locale is only installed where it was generated (e.g. localedef).
+class ScopedCtypeLocale {
+ public:
+  explicit ScopedCtypeLocale(const char* name) {
+    const char* previous = std::setlocale(LC_CTYPE, nullptr);
+    previous_ = (previous != nullptr) ? previous : "C";
+    is_active_ = (std::setlocale(LC_CTYPE, name) != nullptr);
+  }
+  ~ScopedCtypeLocale() { std::setlocale(LC_CTYPE, previous_.c_str()); }
+  ScopedCtypeLocale(const ScopedCtypeLocale&) = delete;
+  ScopedCtypeLocale& operator=(const ScopedCtypeLocale&) = delete;
+  bool is_active() const { return is_active_; }
+
+ private:
+  std::string previous_;
+  bool is_active_ = false;
+};
 
 TEST(GpuUnit, AmppProfileNameSafetyPlainAsciiIsSafe) {
   EXPECT_TRUE(is_safe_ampp_profile_name("Custom_1", kMaxBytes));
@@ -91,6 +111,16 @@ TEST(GpuUnit, AmppProfileNameSafetyExactlyAtBoundaryIsSafe) {
 TEST(GpuUnit, AmppProfileNameSafetyAtMaxBytesIsUnsafe) {
   // No room left for a NUL terminator in a char[kMaxBytes] buffer.
   EXPECT_FALSE(is_safe_ampp_profile_name(std::string(kMaxBytes, 'a'), kMaxBytes));
+}
+
+// The allowlist is ASCII-only by contract; a legacy 8-bit LC_CTYPE (which a
+// Python host process inherits from the environment) must not widen it.
+TEST(GpuUnit, AmppProfileNameSafetyHighByteIsUnsafeInLegacy8BitLocale) {
+  ScopedCtypeLocale locale("de_DE.ISO-8859-1");
+  if (!locale.is_active()) {
+    GTEST_SKIP() << "de_DE.ISO-8859-1 locale not installed";
+  }
+  EXPECT_FALSE(is_safe_ampp_profile_name("Z\xFCrich", kMaxBytes));
 }
 
 }  // namespace

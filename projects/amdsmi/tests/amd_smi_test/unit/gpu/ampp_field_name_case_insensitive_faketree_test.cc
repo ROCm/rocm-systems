@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Hardware-free regression guard for case-insensitive AMPP field-name
+// Hardware-free tests for case-insensitive AMPP field-name
 // matching in rsmi_dev_ampp_profile_configure() (rocm_smi_ampp.cc): real
 // driver field names are a fixed, lowercase string per generation (e.g.
 // "ppt0_limit"), but amd-smi's own human-readable renderer displays them
@@ -13,6 +13,7 @@
 // ampp_node_scoped_field_faketree_test.cc.
 #include <gtest/gtest.h>
 
+#include <clocale>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -26,6 +27,25 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+// Switches LC_CTYPE for the scope of one test. Skips are the caller's job: the
+// locale is only installed where it was generated (e.g. localedef).
+class ScopedCtypeLocale {
+ public:
+  explicit ScopedCtypeLocale(const char* name) {
+    const char* previous = std::setlocale(LC_CTYPE, nullptr);
+    previous_ = (previous != nullptr) ? previous : "C";
+    is_active_ = (std::setlocale(LC_CTYPE, name) != nullptr);
+  }
+  ~ScopedCtypeLocale() { std::setlocale(LC_CTYPE, previous_.c_str()); }
+  ScopedCtypeLocale(const ScopedCtypeLocale&) = delete;
+  ScopedCtypeLocale& operator=(const ScopedCtypeLocale&) = delete;
+  bool is_active() const { return is_active_; }
+
+ private:
+  std::string previous_;
+  bool is_active_ = false;
+};
 
 void WriteFile(const fs::path& path, const std::string& contents) {
   fs::create_directories(path.parent_path());
@@ -77,6 +97,10 @@ class ScopedFakeAmppCaseDevice {
 
   std::string ReadStagedField(const std::string& canonical_name) const {
     return ReadFile(root_ / "device" / "app_modes" / "config" / canonical_name);
+  }
+
+  void AddStageableField(const std::string& name) const {
+    WriteFile(root_ / "device" / "app_modes" / "config" / name, "");
   }
 
   bool StagedFieldWithNameExists(const std::string& name) const {
@@ -153,4 +177,32 @@ TEST(GpuUnit, AmppCaseInsensitiveNodeScopedFieldUppercasedSucceedsOnPrimaryGpu) 
   EXPECT_EQ(rsmi_dev_ampp_profile_configure(fake.dv_ind(), "profile_1", &field, 1),
             RSMI_STATUS_SUCCESS);
   EXPECT_EQ(fake.ReadStagedField("node_power_limit"), "42");
+}
+
+// With both "PPT0_Limit" and "ppt0_limit" staged, an exact-case request must
+// not be redirected to the case-variant that happens to sort first.
+TEST(GpuUnit, AmppCaseInsensitiveExactCaseMatchWinsOverCaseVariant) {
+  ScopedFakeAmppCaseDevice fake(/*xgmi_physical_id=*/0);
+  fake.AddStageableField("PPT0_Limit");
+  rsmi_ampp_field_t field = MakeField("ppt0_limit", 2000);
+
+  EXPECT_EQ(rsmi_dev_ampp_profile_configure(fake.dv_ind(), "profile_1", &field, 1),
+            RSMI_STATUS_SUCCESS);
+  EXPECT_EQ(fake.ReadStagedField("ppt0_limit"), "2000");
+  EXPECT_EQ(fake.ReadStagedField("PPT0_Limit"), "");
+}
+
+// tolower('I') is 0xFD in tr_TR.ISO-8859-9, so a locale-aware compare would
+// reject "PPT0_LIMIT" against "ppt0_limit".
+TEST(GpuUnit, AmppCaseInsensitiveMatchIsLocaleIndependent) {
+  ScopedCtypeLocale locale("tr_TR.ISO-8859-9");
+  if (!locale.is_active()) {
+    GTEST_SKIP() << "tr_TR.ISO-8859-9 locale not installed";
+  }
+  ScopedFakeAmppCaseDevice fake(/*xgmi_physical_id=*/0);
+  rsmi_ampp_field_t field = MakeField("PPT0_LIMIT", 2000);
+
+  EXPECT_EQ(rsmi_dev_ampp_profile_configure(fake.dv_ind(), "profile_1", &field, 1),
+            RSMI_STATUS_SUCCESS);
+  EXPECT_EQ(fake.ReadStagedField("ppt0_limit"), "2000");
 }

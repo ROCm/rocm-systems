@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Hardware-free, end-to-end regression guard for AMPP readable-profile-name
+// Hardware-free, end-to-end tests for AMPP readable-profile-name
 // resolution (rocm_smi_ampp.cc): unlike ampp_profile_display_name_test.cc
 // (which exercises the pure name-resolution helper directly), these tests
 // fabricate a real app_modes/ tree -- including profile_N/name files -- and

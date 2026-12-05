@@ -90,6 +90,17 @@ rsmi_status_t convert_ampp_errno(int errno_val) {
   }
 }
 
+// read_sysfs_line() already cut at the first newline; trim() would build three
+// std::regex objects per call, which dominates enumerate_profiles().
+std::string strip_blanks(const std::string& s) {
+  constexpr char kBlanks[] = " \t\r\f\v";
+  const size_t first = s.find_first_not_of(kBlanks);
+  if (first == std::string::npos) {
+    return std::string();
+  }
+  return s.substr(first, ((s.find_last_not_of(kBlanks) - first) + 1));
+}
+
 bool app_modes_supported(const std::string& root) {
   std::error_code ec;
   return fs::exists(root, ec) && !ec;
@@ -171,6 +182,13 @@ rsmi_status_t read_profile_abi(const std::string& root, std::string* version) {
   return RSMI_STATUS_SUCCESS;
 }
 
+// <cctype> follows the process locale (Python sets LC_CTYPE), so tolower('I')
+// and isalnum(0xE9) differ in 8-bit locales such as tr_TR.ISO-8859-9.
+char to_lower_ascii(char c) {
+  const bool is_upper = ((c >= 'A') && (c <= 'Z'));
+  return (is_upper ? static_cast<char>((c - 'A') + 'a') : c);
+}
+
 // ASCII case-insensitive compare -- real driver field names (e.g.
 // "ppt0_limit") are a fixed string per driver generation that a caller
 // should not have to track the exact casing of, especially since
@@ -180,8 +198,7 @@ rsmi_status_t read_profile_abi(const std::string& root, std::string* version) {
 bool iequals_ascii(const std::string& a, const std::string& b) {
   if (a.size() != b.size()) return false;
   for (size_t i = 0; i < a.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) !=
-        std::tolower(static_cast<unsigned char>(b[i]))) {
+    if (to_lower_ascii(a[i]) != to_lower_ascii(b[i])) {
       return false;
     }
   }
@@ -322,7 +339,7 @@ std::vector<AmppProfileInternal> enumerate_profiles(const std::string& root,
     std::string name_line;
     if (read_sysfs_line(entry.path().string() + "/" + kAmppNameFile, &name_line) ==
         RSMI_STATUS_SUCCESS) {
-      raw_name = amd::smi::trim(name_line);
+      raw_name = strip_blanks(name_line);
     }
     profiles.push_back({idx, dir_name, raw_name, /*display_name=*/""});
   }
@@ -525,10 +542,11 @@ bool is_safe_ampp_profile_name(const std::string& name, size_t max_bytes) {
   if (name.empty() || name.size() >= max_bytes) {
     return false;
   }
-  for (char ch : name) {
-    unsigned char c = static_cast<unsigned char>(ch);
-    bool allowed = std::isalnum(c) || c == '_' || c == '-';
-    if (!allowed) {
+  for (char c : name) {
+    const bool is_ascii_alnum =
+        (((c >= '0') && (c <= '9')) || ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')));
+    const bool is_allowed = (is_ascii_alnum || (c == '_') || (c == '-'));
+    if (!is_allowed) {
       return false;
     }
   }
@@ -877,18 +895,29 @@ rsmi_status_t rsmi_dev_ampp_profile_configure(uint32_t dv_ind, const char* profi
   // amd::smi::is_node_scoped_field); on any other GPU they are not a
   // recognized field for this profile, same as an unknown name. Matching
   // is case-insensitive (see iequals_ascii()), so the node-scope check
-  // below runs against the canonical (as-enumerated, always correctly
+  // below runs against the real (as-enumerated, always correctly
   // cased) name, not the caller's input -- otherwise a caller typing e.g.
   // "NODE_POWER_LIMIT" would bypass the primary-GPU gate entirely.
   const bool primary = is_primary_gpu(dv_ind);
   auto resolve_stageable_field = [&](const std::string& name) -> const std::string* {
+    // An exact-case match wins over an earlier case-variant of the same name.
+    const std::string* match = nullptr;
     for (const auto& f : stageable_fields) {
-      if (!is_control_file(f) && iequals_ascii(f, name)) {
-        if (!primary && amd::smi::is_node_scoped_field(f)) return nullptr;
-        return &f;
+      if (is_control_file(f) || !iequals_ascii(f, name)) {
+        continue;
+      }
+      if (f == name) {
+        match = &f;
+        break;
+      }
+      if (match == nullptr) {
+        match = &f;
       }
     }
-    return nullptr;
+    if ((match != nullptr) && !primary && amd::smi::is_node_scoped_field(*match)) {
+      return nullptr;
+    }
+    return match;
   };
 
   std::vector<std::string> canonical_names(num_fields);
@@ -908,7 +937,7 @@ rsmi_status_t rsmi_dev_ampp_profile_configure(uint32_t dv_ind, const char* profi
   // Stage only the fields the caller asked for -- partial staging is
   // intentional; do not force-write the full field set (the driver
   // resolves any unset fields from the active profile or this slot's
-  // last-committed values). Written through the canonical (real) field
+  // last-committed values). Written through the real field
   // name resolved above, not the caller's possibly-differently-cased input.
   for (uint32_t i = 0; i < num_fields; ++i) {
     std::string field_path = root + "config/" + canonical_names[i];

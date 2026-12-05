@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Hardware-free regression guard: a writable custom slot's field *files*
+// Hardware-free tests: a writable custom slot's field *files*
 // always exist once its profile_N/ directory is published, regardless of
 // whether a recipe has ever actually been committed to it -- so
 // rsmi_dev_ampp_fields_get()/_profiles_get() must not infer "configured"
