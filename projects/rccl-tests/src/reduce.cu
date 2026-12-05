@@ -400,6 +400,26 @@ static testResult_t ReduceLaunchDeviceKernel(F kernel, int grid, void* sendbuff,
 }
 #endif
 
+#if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
+// Every rank's sendbuff and the root's recvbuff are accessed through LSA
+// pointers. The 2.29 requirements hook rejects a multi-node comm earlier; the
+// 2.28 one has no communicator to check. ReduceDeviceTime can launch before any
+// ReduceRunColl (-B 2 -w 0), so both check here.
+static testResult_t reduceCheckLaunch(const ncclDevComm* devComm, int root) {
+  if (devComm->lsaSize != devComm->nRanks) {
+    fprintf(stderr, "Reduce -D 3 needs every rank in one LSA team (single node); "
+                    "this communicator has %d ranks and an LSA team of %d.\n",
+            devComm->nRanks, devComm->lsaSize);
+    return testInvalidUsage;
+  }
+  if (root < 0 || root >= devComm->nRanks) {
+    fprintf(stderr, "Reduce -D 3 root %d is outside [0, %d).\n", root, devComm->nRanks);
+    return testInvalidUsage;
+  }
+  return testSuccess;
+}
+#endif
+
 testResult_t ReduceRunColl(void* sendbuff, size_t sendoffset, void* recvbuff, size_t recvoffset, size_t count, ncclDataType_t type, ncclRedOp_t op, int root, ncclComm_t comm, cudaStream_t stream, int deviceImpl, void* bias = nullptr) {
   if (deviceImpl == 0) {
     char* sptr = (char*)sendbuff + sendoffset;
@@ -409,20 +429,8 @@ testResult_t ReduceRunColl(void* sendbuff, size_t sendoffset, void* recvbuff, si
     switch(deviceImpl) {
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
       case 3: {
-        // Every rank's sendbuff and the root's recvbuff are accessed through
-        // LSA pointers. The 2.29 requirements hook rejects this earlier; the
-        // 2.28 one has no communicator to check.
         const ncclDevComm* devComm = (const ncclDevComm*)comm;
-        if (devComm->lsaSize != devComm->nRanks) {
-          fprintf(stderr, "Reduce -D 3 needs every rank in one LSA team (single node); "
-                          "this communicator has %d ranks and an LSA team of %d.\n",
-                  devComm->nRanks, devComm->lsaSize);
-          return testInvalidUsage;
-        }
-        if (root < 0 || root >= devComm->nRanks) {
-          fprintf(stderr, "Reduce -D 3 root %d is outside [0, %d).\n", root, devComm->nRanks);
-          return testInvalidUsage;
-        }
+        TESTCHECK(reduceCheckLaunch(devComm, root));
         if (count == 0) return testSuccess;
         const int grid = reduceCtas(count, wordSize(type), devComm->nRanks);
         TESTCHECK(ReduceLaunchDeviceKernel(SPECIALIZE_REDUCE_KERNEL(GinReduceKernel, type, op), grid, sendbuff, sendoffset, recvbuff, recvoffset, count, op, root, comm, stream));
@@ -452,6 +460,7 @@ testResult_t ReduceDeviceTime(struct threadArgs* args, ncclDataType_t type, nccl
 
   auto kernel = SPECIALIZE_REDUCE_KERNEL(GinReduceTimedKernel, type, op);
   if (kernel == nullptr) return testSuccess;
+  for (int i = 0; i < args->nGpus; i++) TESTCHECK(reduceCheckLaunch(testDevComms(args, i), root));
 
   const int nRanksGlobal = args->nProcs * args->nThreads * args->nGpus;
   const size_t totalBytes = count * (size_t)wordSize(type);
