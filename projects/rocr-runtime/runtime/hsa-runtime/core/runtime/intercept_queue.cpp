@@ -197,6 +197,8 @@ bool InterceptQueue::HandleRetryDoorbell(hsa_signal_value_t value, void* arg) {
   queue->retry_doorbell_->StoreRelaxed(DOORBELL_MAX);
   // Tracked retry barrier completed. Clearing here (the only clear site) lets Submit()
   // insert a fresh barrier if overflow_ remains, keeping at most one outstanding.
+  queue->retry_retired_upto_.store(queue->retry_index_.load(std::memory_order_acquire) + 1,
+                                   std::memory_order_release);
   queue->retry_outstanding_.store(false, std::memory_order_release);
   queue->StoreRelease(value);
   return true;
@@ -241,6 +243,8 @@ uint64_t InterceptQueue::Submit(const AqlPacket* packets, uint64_t count) {
   while (true) {
     uint64_t write = wrapped->LoadWriteIndexRelaxed();
     uint64_t read = wrapped->LoadReadIndexRelaxed();
+    const uint64_t retired = retry_retired_upto_.load(std::memory_order_acquire);
+    if (retired > read && retired <= write) read = retired;
     bool pending_retry_point = IsPendingRetryPoint();
 
     // Pure slot-accounting decision (overflow/underflow hardening, unit tested). The
@@ -257,6 +261,7 @@ uint64_t InterceptQueue::Submit(const AqlPacket* packets, uint64_t count) {
       assert(barrier == write &&
              "Packet intercept error: wrapped queue has been updated by another thread.\n");
       ++write;
+      retry_index_.store(barrier, std::memory_order_release);
 
       // Mark the retry outstanding BEFORE publishing the packet and ringing the doorbell.
       // The GPU may complete the barrier immediately; HandleRetryDoorbell() must then observe
