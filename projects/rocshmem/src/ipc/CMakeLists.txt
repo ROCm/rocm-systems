@@ -25,12 +25,20 @@
 ###############################################################################
 # ADD ROCSHMEM TARGET FOR FILES IN CURRENT DIRECTORY
 ###############################################################################
+# ipc_team.cpp is host-only
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem
+  PRIVATE
+    ipc_team.cpp
+)
+
+# context_ipc_host.cpp has __global__ kernels for atomic ops — stays in device lib
+# backend_ipc.cpp and context_ipc_device*.cpp have __device__ code
+target_sources(
+  rocshmem_device
   PRIVATE
     context_ipc_device.cpp
     context_ipc_host.cpp
     backend_ipc.cpp
-    ipc_team.cpp
     context_ipc_device_coll.cpp
 )

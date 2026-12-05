@@ -52,8 +52,12 @@ class TeamInfo {
   /**
    * @brief Primary constructor
    */
-  __host__ __device__ TeamInfo(Team* parent_team, int pe_start, int stride,
-                               int size);
+  __host__ __device__ TeamInfo(Team* _parent_team, int _pe_start, int _stride,
+                               int _size)
+      : parent_team(_parent_team),
+        pe_start(_pe_start),
+        stride(_stride),
+        size(_size) {}
 
   /**
    * @brief The team from which this team was created.
@@ -114,7 +118,11 @@ class Team {
    *
    * @return The PE of the process in team world.
    */
-  __host__ __device__ int get_pe_in_world(int pe);
+  __host__ __device__ int get_pe_in_world(int pe) {
+    int pe_start{tinfo_wrt_world->pe_start};
+    int stride{tinfo_wrt_world->stride};
+    return pe_start + stride * pe;
+  }
 
   /**
    * @brief Checks if a PE in team_world is in my team.
@@ -123,7 +131,21 @@ class Team {
    *
    * @return The PE of the process in my team. -1 if not in my team.
    */
-  __host__ __device__ int get_pe_in_my_team(int pe_in_world);
+  __host__ __device__ int get_pe_in_my_team(int pe_in_world) {
+    int pe_start{tinfo_wrt_world->pe_start};
+    int stride{tinfo_wrt_world->stride};
+    if (pe_in_world < pe_start) {
+      return -1;
+    }
+    if ((pe_in_world - pe_start) % stride) {
+      return -1;
+    }
+    int pe_in_my_team{(pe_in_world - pe_start) / stride};
+    if (pe_in_my_team >= num_pes) {
+      return -1;
+    }
+    return pe_in_my_team;
+  }
 
   /**
    * @brief Info about team world size.
@@ -177,7 +199,9 @@ class Team {
   TeamInfo* team_info_block_{nullptr};
 };
 
-__host__ __device__ Team* get_internal_team(rocshmem_team_t team);
+inline __host__ __device__ Team* get_internal_team(rocshmem_team_t team) {
+  return reinterpret_cast<Team*>(team);
+}
 
 ROTeam* get_internal_ro_team(rocshmem_team_t team);
 
@@ -185,8 +209,17 @@ IPCTeam* get_internal_ipc_team(rocshmem_team_t team);
 
 GDATeam* get_internal_gda_team(rocshmem_team_t team);
 
-__host__ __device__ int team_translate_pe(rocshmem_team_t src_team, int src_pe,
-                                          rocshmem_team_t dst_team);
+inline __host__ __device__ int team_translate_pe(rocshmem_team_t src_team,
+                                                  int src_pe,
+                                                  rocshmem_team_t dst_team) {
+  if (src_team == ROCSHMEM_TEAM_INVALID || dst_team == ROCSHMEM_TEAM_INVALID) {
+    return -1;
+  }
+  Team* src_team_obj{get_internal_team(src_team)};
+  Team* dst_team_obj{get_internal_team(dst_team)};
+  int src_pe_in_world{src_team_obj->get_pe_in_world(src_pe)};
+  return dst_team_obj->get_pe_in_my_team(src_pe_in_world);
+}
 
 }  // namespace rocshmem
 

@@ -25,9 +25,16 @@
 ###############################################################################
 # ADD ROCSHMEM TARGET FOR FILES IN CURRENT DIRECTORY
 ###############################################################################
+# share_strategy.cpp has __device__ functions — stays in the device library
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem_device
   PRIVATE
     share_strategy.cpp
+)
+
+# strategies.cpp is host-only
+target_sources(
+  rocshmem
+  PRIVATE
     strategies.cpp
 )

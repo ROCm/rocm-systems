@@ -33,7 +33,7 @@
 # build-time dependency.
 ###############################################################################
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem
   PRIVATE
     ibv.cpp
     ib_ctrl.cpp

@@ -121,7 +121,7 @@ install(TARGETS rocshmem_functional_tests COMPONENT tests RUNTIME DESTINATION ${
 target_link_libraries(
   ${PROJECT_NAME}
   PRIVATE
-    roc::rocshmem
+    roc::rocshmem_device
     $<TARGET_NAME_IF_EXISTS:MPI::MPI_CXX>
     $<TARGET_NAME_IF_EXISTS:PMIx::pmix>
     hiprtc
