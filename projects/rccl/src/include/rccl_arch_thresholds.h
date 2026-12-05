@@ -98,6 +98,9 @@ struct rcclArchThresholds {
   size_t symTdmMaxR2Graph[RCCL_DDA_FUNC_COUNT];
   // Upper edge across UALink trays; it only lowers the window. 0 = no cap.
   size_t symTdmCrossTrayMaxR2[RCCL_DDA_FUNC_COUNT];
+  // Per-rank shard that raises that edge to nRanks x this when higher. Still within symTdmMaxR2 / symTdmMaxR2Graph.
+  // 0 = the edge stays at symTdmCrossTrayMaxR2.
+  size_t symTdmCrossTrayMaxShardR2[RCCL_DDA_FUNC_COUNT];
   // AllGather only, R2 total bytes. On a comm where the hierarchical LSA AllGather kernel can run,
   // these replace symMinR2 / symMaxR2 / symMaxR2Graph for AllGather. 0 = no hierarchical window.
   size_t agHierSymMinR2;
