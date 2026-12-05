@@ -21759,58 +21759,60 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
     EXPECT_EQ(mode3_fixture.cu->read_vgpr(mode3_fixture.base() + 17, 0), 0xdeadbeefU);
   }
 
-  // 3) V_DOT2_F32_F16 (VOP3P) and V_DOT2C_F32_F16 (decoded VOP2 and VOP3 with nonzero old
-  // destination): exact 24-bit grid dot in mode 2; mode 3 rejects and leaves destination intact.
-  for (int form = 0; form < 3; ++form) {
+  // 3) V_DOT2_F32_F16 (VOP3P), V_DOT2C_F32_F16 (decoded VOP2 and VOP3 with nonzero old
+  // destination), and V_CVT_PKRTZ_F16_F32: exact in modes 2 and 3 with TRAPSTS unchanged.
+  for (int form = 0; form < 4; ++form) {
     for (auto sem :
          {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {sem});
-      ASSERT_NE(fixture.wave, nullptr);
-      fixture.wave->set_exec(0x7ULL);
-      fixture.wave->set_mode_raw(0x00U);
-      fixture.wave->set_trapsts(0x20U);
-      // Lane 0: subnormal 2^-24 + 2^-24 = 2^-23; lane 1 (wave2_3f row 169): 0x3c01fbff *
-      // 0x793e1591 + 0x42260000 -> 0x4727ba6c (gfx942/Loose gives 0x4727ba6b); lane 2: A=B=1.0 +
-      // (-2^-60) -> 0x3f7fffff (single IEEE/Loose gives 0x3f800000).
-      const uint32_t init_c[3] = {0U, 0x42260000U, 0xa1800000U};
-      const uint32_t expected[3] = {0x34000000U, 0x4727ba6cU, 0x3f7fffffU};
-      fixture.cu->write_vgpr(fixture.base(), 0, 0x00010001U);
-      fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x3c003c00U);
-      fixture.cu->write_vgpr(fixture.base(), 1, 0x3c01fbffU);
-      fixture.cu->write_vgpr(fixture.base() + 1, 1, 0x793e1591U);
-      fixture.cu->write_vgpr(fixture.base(), 2, 0x00003c00U);
-      fixture.cu->write_vgpr(fixture.base() + 1, 2, 0x00003c00U);
-      for (uint32_t lane = 0; lane < 3; ++lane) {
-        fixture.cu->write_vgpr(fixture.base() + 2, lane, init_c[lane]);
-        fixture.cu->write_vgpr(fixture.base() + 3, lane, 0xdeadbeefU);
+      for (uint32_t init_trapsts : {0U, 0x20U}) {
+        BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {sem});
+        ASSERT_NE(fixture.wave, nullptr);
+        fixture.wave->set_exec(0x7ULL);
+        fixture.wave->set_mode_raw(0x00U);
+        fixture.wave->set_trapsts(init_trapsts);
+        const uint32_t init_c[3] = {0U, 0x42260000U, 0xa1800000U};
+        const uint32_t expected[3] = {form == 3 ? 0x7bff7e00U : 0x34000000U,
+                                      form == 3 ? 0x3c000000U : 0x4727ba6cU,
+                                      form == 3 ? 0xc3800000U : 0x3f7fffffU};
+        fixture.cu->write_vgpr(fixture.base(), 0, form == 3 ? 0x7f800001U : 0x00010001U);
+        fixture.cu->write_vgpr(fixture.base() + 1, 0, form == 3 ? 0x47800000U : 0x3c003c00U);
+        fixture.cu->write_vgpr(fixture.base(), 1, form == 3 ? 0x33800000U : 0x3c01fbffU);
+        fixture.cu->write_vgpr(fixture.base() + 1, 1, form == 3 ? 0x3f801800U : 0x793e1591U);
+        fixture.cu->write_vgpr(fixture.base(), 2, form == 3 ? 0x00000001U : 0x00003c00U);
+        fixture.cu->write_vgpr(fixture.base() + 1, 2, form == 3 ? 0xc0700000U : 0x00003c00U);
+        for (uint32_t lane = 0; lane < 3; ++lane) {
+          fixture.cu->write_vgpr(fixture.base() + 2, lane, init_c[lane]);
+          fixture.cu->write_vgpr(fixture.base() + 3, lane, 0xdeadbeefU);
+        }
+        std::vector<uint32_t> words;
+        const uint32_t dst_reg = (form == 0 || form == 3) ? 3U : 2U;
+        if (form == 0) {
+          const auto enc = cdna4::build_vop3p(
+              cdna4::kVDot2F32F16Vop3p,
+              {.vdst = 3, .clamp = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3});
+          words.assign(enc.begin(), enc.end());
+        } else if (form == 1) {
+          const auto enc =
+              cdna4::build_vop2(cdna4::kVDot2cF32F16Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2});
+          words.assign(enc.begin(), enc.end());
+        } else if (form == 2) {
+          const auto enc =
+              cdna4::build_vop3(cdna4::kVDot2cF32F16Vop3, {.vdst = 2, .src0 = 256, .src1 = 257});
+          words.assign(enc.begin(), enc.end());
+        } else {
+          const auto enc =
+              cdna4::build_vop3(cdna4::kVCvtPkrtzF16F32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257});
+          words.assign(enc.begin(), enc.end());
+        }
+        auto dot_inst = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(dot_inst.succeeded());
+        EXPECT_TRUE(
+            fixture.cu->execute_instruction(dot_inst.value().get(), *fixture.wave).succeeded());
+        for (uint32_t lane = 0; lane < 3; ++lane) {
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + dst_reg, lane), expected[lane]);
+        }
+        EXPECT_EQ(fixture.wave->trapsts(), init_trapsts);
       }
-      std::vector<uint32_t> words;
-      const uint32_t dst_reg = form == 0 ? 3U : 2U;
-      if (form == 0) {
-        const auto enc = cdna4::build_vop3p(
-            cdna4::kVDot2F32F16Vop3p,
-            {.vdst = 3, .clamp = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3});
-        words.assign(enc.begin(), enc.end());
-      } else if (form == 1) {
-        const auto enc =
-            cdna4::build_vop2(cdna4::kVDot2cF32F16Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2});
-        words.assign(enc.begin(), enc.end());
-      } else {
-        const auto enc =
-            cdna4::build_vop3(cdna4::kVDot2cF32F16Vop3, {.vdst = 2, .src0 = 256, .src1 = 257});
-        words.assign(enc.begin(), enc.end());
-      }
-      auto dot_inst = fixture.decoder->decode_window(words);
-      ASSERT_TRUE(dot_inst.succeeded());
-      const bool reject = sem == ArithmeticSemantics::BitExactStrictWithFpStatus;
-      EXPECT_EQ(fixture.cu->execute_instruction(dot_inst.value().get(), *fixture.wave).failed(),
-                reject);
-      for (uint32_t lane = 0; lane < 3; ++lane) {
-        const uint32_t preserved = form == 0 ? 0xdeadbeefU : init_c[lane];
-        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + dst_reg, lane),
-                  reject ? preserved : expected[lane]);
-      }
-      EXPECT_EQ(fixture.wave->trapsts(), 0x20U);
     }
   }
 
