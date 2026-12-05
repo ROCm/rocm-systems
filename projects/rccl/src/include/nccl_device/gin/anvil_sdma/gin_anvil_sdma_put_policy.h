@@ -69,10 +69,11 @@ static constexpr size_t kGinPutSegBytes =
 //
 // Pure arithmetic for splitting one peer transfer into <=kGinPutSegBytes copies.
 // The Anvil-SDMA backend Put drives its ::sdma_anvil::put() loop entirely from
-// these two functions, so the same code that runs on device is what the host
-// unit test exercises. Every SDMA copy must satisfy: no segment exceeds the cap,
-// the segments tile [0,bytes) contiguously and sum back to bytes, and exactly
-// one segment is flagged final (it alone carries the caller's SignalInc).
+// ginPutLeadSegmentCount / ginPutLeadSegmentAt (below, built on these two), so
+// the same code that runs on device is what the host unit test exercises. Every
+// SDMA copy must satisfy: no segment exceeds the cap, the segments tile
+// [0,bytes) contiguously and sum back to bytes, and exactly one segment is
+// flagged final (it alone carries the caller's SignalInc).
 
 // One SDMA-copy segment of a chunked transfer.
 struct PutSegment {
@@ -100,6 +101,34 @@ GIN_SDMA_HD inline PutSegment ginPutSegmentAt(size_t bytes, size_t maxSeg, size_
   const size_t rem = bytes - s.offset;
   s.bytes = rem > maxSeg ? maxSeg : rem;
   s.isFinal = (s.offset + s.bytes >= bytes);
+  return s;
+}
+
+// Alignment of the bytes a put's first segment gives up (ginPutLeadBytes).
+static constexpr size_t kGinPutLeadAlignBytes = 4096;
+
+// Bytes a multi-segment put's first segment gives up: rel / nRanks of a segment, rounded down to
+// kGinPutLeadAlignBytes, so one sender's queues cross boundaries at different times. 0 for one segment.
+GIN_SDMA_HD inline size_t ginPutLeadBytes(size_t bytes, size_t maxSeg, int peer, int rank, int nRanks) {
+  if (nRanks <= 0 || bytes <= maxSeg) return 0;
+  const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
+  return maxSeg / static_cast<size_t>(nRanks) * static_cast<size_t>(rel) / kGinPutLeadAlignBytes *
+         kGinPutLeadAlignBytes;
+}
+
+// ginPutSegmentCount / ginPutSegmentAt for a transfer whose first segment is `lead` bytes shorter
+// than maxSeg (lead < maxSeg; ginPutLeadBytes). lead == 0 gives the same segments as those two.
+GIN_SDMA_HD inline size_t ginPutLeadSegmentCount(size_t bytes, size_t maxSeg, size_t lead) {
+  if (lead == 0 || bytes <= maxSeg - lead) return ginPutSegmentCount(bytes, maxSeg);
+  return 1 + ginPutSegmentCount(bytes - (maxSeg - lead), maxSeg);
+}
+
+GIN_SDMA_HD inline PutSegment ginPutLeadSegmentAt(size_t bytes, size_t maxSeg, size_t lead, size_t i) {
+  const size_t first = maxSeg - lead;
+  if (lead == 0 || bytes <= first) return ginPutSegmentAt(bytes, maxSeg, i);
+  if (i == 0) return PutSegment{0, first, false};
+  PutSegment s = ginPutSegmentAt(bytes - first, maxSeg, i - 1);
+  s.offset += first;
   return s;
 }
 
