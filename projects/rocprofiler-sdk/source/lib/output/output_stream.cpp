@@ -27,8 +27,9 @@
 
 #include <fmt/format.h>
 
+#include <memory>
+#include <stdexcept>
 #include <string_view>
-#include <unordered_set>
 
 namespace rocprofiler
 {
@@ -38,8 +39,17 @@ namespace fs = common::filesystem;
 
 namespace
 {
-const auto stdout_names = std::unordered_set<std::string_view>{"stdout", "STDOUT"};
-const auto stderr_names = std::unordered_set<std::string_view>{"stderr", "STDERR"};
+constexpr bool
+is_stdout(std::string_view name)
+{
+    return name == "stdout" || name == "STDOUT";
+}
+
+constexpr bool
+is_stderr(std::string_view name)
+{
+    return name == "stderr" || name == "STDERR";
+}
 
 // the file name and every directory that has to exist to write it. The prefix
 // may contain a subdirectory, so that is not always the output path itself
@@ -78,6 +88,12 @@ invalid_directory(const resolved_output& resolved)
 }
 }  // namespace
 
+bool
+is_standard_stream(std::string_view name)
+{
+    return name.empty() || is_stdout(name) || is_stderr(name);
+}
+
 std::optional<std::string>
 check_output_path(const output_config& cfg, std::string_view fname, std::string_view ext)
 {
@@ -91,8 +107,8 @@ get_output_filename(const output_config& cfg, std::string_view fname, std::strin
 
     if(auto invalid = invalid_directory(resolved))
     {
-        ROCP_FATAL << fmt::format(
-            "ROCPROFILER_OUTPUT_PATH ({}) already exists and is not a directory", *invalid);
+        throw std::runtime_error{fmt::format(
+            "ROCPROFILER_OUTPUT_PATH ({}) already exists and is not a directory", *invalid)};
     }
 
     for(const auto& itr : resolved.directories)
@@ -111,24 +127,20 @@ get_output_stream(const output_config& cfg,
 {
     auto cfg_output_path = tool::format_path(cfg.output_path);
 
-    if(stdout_names.count(cfg_output_path) > 0 || stdout_names.count(fname) > 0)
+    if(is_stdout(cfg_output_path) || is_stdout(fname))
         return {&std::cout, [](auto*&) {}};
-    else if(stderr_names.count(cfg_output_path) > 0 || stderr_names.count(fname) > 0)
+    else if(is_stderr(cfg_output_path) || is_stderr(fname))
         return {&std::cout, [](auto*&) {}};
     else if(cfg_output_path.empty() || fname.empty())
         return {&std::clog, [](auto*&) {}};
 
-    auto  output_file = get_output_filename(cfg, fname, ext);
-    auto* _ofs        = new(std::nothrow) std::ofstream{output_file, mode};
-
-    LOG_IF(FATAL, !_ofs) << fmt::format("Failed to allocate ofstream for output file '{}'",
-                                        output_file);
-    LOG_IF(FATAL, _ofs && !*_ofs) << fmt::format("Failed to open '{}' for output", output_file);
+    auto output_file = get_output_filename(cfg, fname, ext);
+    auto _ofs        = std::make_unique<std::ofstream>(output_file, mode);
+    if(!*_ofs) throw std::runtime_error{fmt::format("Failed to open '{}' for output", output_file)};
 
     ROCP_ERROR << "Opened result file: " << output_file;
 
-    return {_ofs, [](std::ostream*& v) {
-                if(v) dynamic_cast<std::ofstream*>(v)->close();
+    return {_ofs.release(), [](std::ostream*& v) {
                 delete v;
                 v = nullptr;
             }};
