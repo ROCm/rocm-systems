@@ -120,6 +120,7 @@ test_categories:
       - "TunerPluginConstants.*"
       - "CpuAffinity.*"
       - "TransportEncryption.*"
+      - "Nccl4pyVersion.*"
       - "DdaReduceScatterFabricLL.*"
       - "DdaReduceScatterFabricSpreadLL.*"
       - "DdaAllReduceFabricLL.*"
