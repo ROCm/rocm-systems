@@ -2513,6 +2513,7 @@ constexpr char kRocshmemGinSkip[] = "rocSHMEM GIN on: ncclGin would instantiate 
 
 struct WorldBarrierPutFenceResult {
   ncclResult_t ret;
+  std::vector<ncclResult_t> threadResults;
   uint32_t peerPi;     // GFDs posted to LSA peer 1's proxy queue, counting the one already outstanding
   uint32_t peerInbox;  // what this rank stored in LSA peer 1's barrier inbox
   uint32_t selfPi;     // GFDs this rank posted to its own proxy queue
@@ -2524,7 +2525,7 @@ struct WorldBarrierPutFenceResult {
 __global__ void kernelWorldBarrierPutFence(ncclDevComm comm, uint64_t timeoutCycles, ncclResult_t* ret) {
   ncclGin gin{comm, /*contextIndex=*/0};
   ncclBarrierSession<ncclCoopCta> bar(ncclCoopCta(), ncclTeamTagWorld(), gin, /*index=*/0);
-  *ret = bar.sync(ncclCoopCta(), cuda::memory_order_relaxed, ncclGinFenceLevel::Put, timeoutCycles);
+  ret[threadIdx.x] = bar.sync(ncclCoopCta(), cuda::memory_order_acq_rel, ncclGinFenceLevel::Put, timeoutCycles);
 }
 
 __global__ void kernelWorldBarrierPutFenceVoid(ncclDevComm comm) {
@@ -2536,7 +2537,8 @@ __global__ void kernelWorldBarrierPutFenceVoid(ncclDevComm comm) {
 
 // Rank 0 of 2 GIN-connected LSA peers (ginContextStride 1 < rail stride 2); every barrier signal has arrived,
 // leaving one unconsumed put to peer 1.
-static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSync, WorldBarrierPutFenceResult* res) {
+static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSync, WorldBarrierPutFenceResult* res,
+                                  int threads = 1, bool completedPut = false) {
 #if NCCL_GIN_ROCSHMEM_GDA_ENABLE || NCCL_GIN_ANVIL_SDMA_ENABLE
   return false;
 #else
@@ -2553,9 +2555,10 @@ static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSyn
   DeviceBuffer<uint32_t> d_issuedGets(kNranks), d_visibleGets(kNranks), d_abort(1);
   DeviceBuffer<uint64_t> d_signals(kNSignals), d_signalOffsets(kNSignals), d_shadows(kNSignals);
   DeviceBuffer<uint64_t> d_proxyCtx(kProxyCtxWords);
-  DeviceBuffer<ncclResult_t> d_ret(1);
+  DeviceBuffer<ncclResult_t> d_ret(threads);
   d_queues.zero();
   d_cis.zero();
+  if (completedPut) d_cis.copyFrom(std::vector<uint32_t>{0u, 1u});
   d_visibleGets.zero();
   d_signalOffsets.zero();
   d_shadows.zero();
@@ -2568,7 +2571,7 @@ static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSyn
   std::vector<uint32_t> lsa(d_lsa.count, 0u);
   lsa[4] = 1u; // LSA barrier 0 keeps its epoch at [1] and rank r's arrival at [3 + r]: peer 1 has arrived
   d_lsa.copyFrom(lsa);
-  d_ret.upload(ncclInProgress);
+  d_ret.copyFrom(std::vector<ncclResult_t>(threads, ncclInProgress));
 
   ncclGinProxyGpuCtx_t proxyCtx{};
   proxyCtx.nranks = kNranks;
@@ -2601,13 +2604,14 @@ static bool runWorldBarrierPutFence(bool flushesAllPutsOnAnySignal, bool voidSyn
 
   if (voidSync) {
     comm.abortFlag = d_abort.ptr;
-    kernelWorldBarrierPutFenceVoid<<<1, 1>>>(comm);
+    kernelWorldBarrierPutFenceVoid<<<1, threads>>>(comm);
   } else {
-    kernelWorldBarrierPutFence<<<1, 1>>>(comm, kProxyShortTimeoutCycles, d_ret.ptr);
+    kernelWorldBarrierPutFence<<<1, threads>>>(comm, kProxyShortTimeoutCycles, d_ret.ptr);
   }
   EXPECT_EQ(hipGetLastError(), hipSuccess);
   EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
-  res->ret = d_ret.download();
+  res->threadResults = d_ret.copyTo();
+  res->ret = res->threadResults[0];
   const std::vector<uint32_t> pis = pisSection(d_pis.copyTo(), kNranks, ncclGinProxyGpuPeerQueuePi);
   res->peerPi = pis[1];
   res->selfPi = pis[0];
@@ -2655,6 +2659,179 @@ TEST_F(GinDeviceTest, WorldBarrierPutFence_NoAutoFlushUsesDenseGinBarrier) {
   EXPECT_EQ(res.peerInbox, 0u) << "no LSA barrier runs when every rank is GIN-connected";
   EXPECT_EQ(res.selfPi, 1u) << "the dense GIN barrier must post exactly one GFD, its signal, to this rank's own queue";
   EXPECT_EQ(res.selfSignal, 0u) << "the self signal must be the dense barrier's (0)";
+}
+
+TEST_F(GinDeviceTest, WorldBarrierPutFence_AutoFlushCompletedPut) {
+  WorldBarrierPutFenceResult result{};
+  if (!runWorldBarrierPutFence(true, false, &result, 64, true)) {
+    GTEST_SKIP() << kRocshmemGinSkip;
+  }
+  ASSERT_EQ(result.threadResults.size(), 64u);
+  for (size_t thread = 0; thread < result.threadResults.size(); ++thread)
+    EXPECT_EQ(result.threadResults[thread], ncclSuccess) << "thread " << thread;
+  EXPECT_EQ(result.peerPi, 1u);
+  EXPECT_EQ(result.peerInbox, 1u);
+  EXPECT_EQ(result.selfPi, 1u);
+  EXPECT_EQ(result.selfSignal, 2u);
+  EXPECT_FALSE(result.selfFlushFirst);
+}
+
+TEST_F(GinDeviceTest, WorldBarrierPutFence_AutoFlushCooperativeTimeout) {
+  WorldBarrierPutFenceResult result{};
+  if (!runWorldBarrierPutFence(true, false, &result, 64)) {
+    GTEST_SKIP() << kRocshmemGinSkip;
+  }
+  ASSERT_EQ(result.threadResults.size(), 64u);
+  for (size_t thread = 0; thread < result.threadResults.size(); ++thread)
+    EXPECT_EQ(result.threadResults[thread], thread == 1 ? ncclTimeout : ncclSuccess) << "thread " << thread;
+  EXPECT_EQ(result.peerPi, 1u);
+  EXPECT_EQ(result.peerInbox, 1u);
+  EXPECT_EQ(result.selfPi, 1u);
+  EXPECT_EQ(result.selfSignal, 2u);
+}
+
+#if !NCCL_GIN_ROCSHMEM_GDA_ENABLE && !NCCL_GIN_ANVIL_SDMA_ENABLE
+__global__ void kernelGinPhaseState(ncclDevComm comm, bool allContexts, int rounds,
+                                    ncclResult_t* results, uint64_t* snapshots) {
+  ncclGinBarrierHandle handle{};
+  handle.signal0 = 1;
+  ncclGinBarrierSession<ncclCoopCta> session(ncclCoopCta{}, ncclGin{comm, 0},
+                                           ncclTeamWorld(comm), handle, 0);
+  session.fenceAllContexts = allContexts;
+  for (int round = 0; round < rounds; ++round) {
+    results[round * blockDim.x + threadIdx.x] = session.template syncPhase<true>(
+        cuda::memory_order_acq_rel, ncclGinFenceLevel::None, kProxyShortTimeoutCycles);
+    __syncthreads();
+    if (threadIdx.x == 0) {
+      for (int context = 0; context < comm.ginContextCount; ++context) {
+        for (int slot = 0; slot < 2; ++slot) {
+          snapshots[(round * comm.ginContextCount + context) * 2 + slot] =
+              comm.ginSignalShadows[context * comm.ginSignalCount + 1 + slot];
+        }
+      }
+    }
+    __syncthreads();
+  }
+}
+#endif
+
+static void checkGinPhaseState(bool allContexts, bool timeout, int initialPhase) {
+#if NCCL_GIN_ROCSHMEM_GDA_ENABLE || NCCL_GIN_ANVIL_SDMA_ENABLE
+  GTEST_SKIP() << kRocshmemGinSkip;
+#else
+  constexpr int ranks = 2;
+  constexpr int threads = 64;
+  constexpr int signalCount = 4;
+  constexpr int queueSize = 16;
+  constexpr uint64_t guard = 0x12345678abcdef09ULL;
+  constexpr uint64_t phaseBit = uint64_t{1} << 63;
+  const int contexts = allContexts ? 2 : 1;
+  const int rounds = timeout ? 1 : 4;
+  SCOPED_TRACE(::testing::Message() << "contexts=" << contexts << " timeout=" << timeout
+                                  << " initialPhase=" << initialPhase);
+  DeviceBuffer<ncclGinProxyGfd_t> queues(contexts * ranks * queueSize);
+  DeviceBuffer<uint32_t> pis(contexts * ranks * kPisPerRank), cis(contexts * ranks);
+  DeviceBuffer<uint64_t> signals(contexts * signalCount + 2), offsets(contexts * signalCount);
+  DeviceBuffer<uint64_t> shadows(contexts * signalCount + 2), snapshots(rounds * contexts * 2);
+  DeviceBuffer<ncclGinProxyGpuCtx_t> deviceContexts(contexts);
+  DeviceBuffer<ncclResult_t> results(rounds * threads);
+  queues.zero();
+  pis.zero();
+  cis.zero();
+  offsets.zero();
+  snapshots.zero();
+  results.copyFrom(std::vector<ncclResult_t>(rounds * threads, ncclInProgress));
+  std::vector<uint64_t> initialSignals(signals.count, guard);
+  std::vector<uint64_t> expectedShadows(shadows.count, guard);
+  std::vector<ncclGinProxyGpuCtx_t> hostContexts(contexts);
+  std::vector<int> initialPhases(contexts);
+  for (int context = 0; context < contexts; ++context) {
+    const uint32_t seed = context == 0 ? 0xfffffffeu : 7u;
+    const int base = 1 + context * signalCount;
+    initialPhases[context] = (initialPhase + context) % 2;
+    initialSignals[base + 1] = initialSignals[base + 2] = timeout ? seed : uint32_t(seed + 2);
+    expectedShadows[base + 1] = (initialPhases[context] ? phaseBit : 0) | seed;
+    expectedShadows[base + 2] = seed;
+    auto& proxy = hostContexts[context];
+    proxy.nranks = ranks;
+    proxy.queueSize = queueSize;
+    proxy.queues = queues.ptr + context * ranks * queueSize;
+    proxy.pis = pis.ptr + context * ranks * kPisPerRank;
+    proxy.cis = cis.ptr + context * ranks;
+    proxy.signals = signals.ptr + base;
+    proxy.signalOffsets = offsets.ptr + context * signalCount;
+  }
+  signals.copyFrom(initialSignals);
+  shadows.copyFrom(expectedShadows);
+  deviceContexts.copyFrom(hostContexts);
+  ncclDevComm comm{};
+  comm.nRanks = comm.lsaSize = ranks;
+  comm.nRanks_rcp32 = comm.lsaSize_rcp32 = nccl::utility::idivRcp32(ranks);
+  comm.ginConnectionCount = comm.ginConnectionStride = comm.ginContextStride = 1;
+  comm.ginContextCount = contexts;
+  comm.ginNetDeviceTypes[0] = NCCL_NET_DEVICE_GIN_PROXY;
+  comm.ginHandles[0] = deviceContexts.ptr;
+  comm.ginSignalCount = signalCount;
+  comm.ginSignalShadows = shadows.ptr + 1;
+  comm.ginStrongLegacySignals = true;
+  kernelGinPhaseState<<<1, threads>>>(comm, allContexts, rounds, results.ptr, snapshots.ptr);
+  ASSERT_EQ(hipSuccess, hipGetLastError());
+  ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+  const auto actualResults = results.copyTo();
+  const auto actualSnapshots = snapshots.copyTo();
+  for (int round = 0; round < rounds; ++round) {
+    for (int thread = 0; thread < threads; ++thread) {
+      EXPECT_EQ(timeout && thread < contexts ? ncclTimeout : ncclSuccess,
+                actualResults[round * threads + thread]);
+    }
+    for (int context = 0; context < contexts; ++context) {
+      const int base = 1 + context * signalCount;
+      if (!timeout) {
+        const int phase = (initialPhases[context] + round) % 2;
+        const uint32_t next = uint32_t(expectedShadows[base + 1 + phase]) + 1;
+        if (phase == 0) {
+          expectedShadows[base + 1] = phaseBit | next;
+        } else {
+          expectedShadows[base + 2] = next;
+          expectedShadows[base + 1] &= ~phaseBit;
+        }
+      }
+      for (int slot = 0; slot < 2; ++slot) {
+        EXPECT_EQ(expectedShadows[base + 1 + slot],
+                  actualSnapshots[(round * contexts + context) * 2 + slot]);
+      }
+    }
+  }
+  EXPECT_EQ(expectedShadows, shadows.copyTo());
+  EXPECT_EQ(initialSignals, signals.copyTo());
+  const auto producerIndices = pisSection(pis.copyTo(), ranks, ncclGinProxyGpuPeerQueuePi);
+  const auto actualQueues = queues.copyTo();
+  for (int context = 0; context < contexts; ++context) {
+    EXPECT_EQ(0u, producerIndices[context * ranks]);
+    EXPECT_EQ(static_cast<uint32_t>(rounds), producerIndices[context * ranks + 1]);
+    for (int round = 0; round < rounds; ++round) {
+      const auto& descriptor = actualQueues[(context * ranks + 1) * queueSize + round];
+      EXPECT_EQ(static_cast<uint32_t>(1 + (initialPhases[context] + round) % 2),
+                descriptor.qword[ncclGinProxyGfdCompletion].completion.signalId);
+    }
+  }
+#endif
+}
+
+TEST_F(GinDeviceTest, PhaseBarrier_AlternatesAndWraps) {
+  for (const bool allContexts : {false, true}) {
+    for (const int phase : {0, 1}) {
+      ASSERT_NO_FATAL_FAILURE(checkGinPhaseState(allContexts, false, phase));
+    }
+  }
+}
+
+TEST_F(GinDeviceTest, PhaseBarrier_TimeoutPreservesState) {
+  for (const bool allContexts : {false, true}) {
+    for (const int phase : {0, 1}) {
+      ASSERT_NO_FATAL_FAILURE(checkGinPhaseState(allContexts, true, phase));
+    }
+  }
 }
 
 } // namespace RcclUnitTesting
