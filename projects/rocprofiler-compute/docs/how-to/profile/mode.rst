@@ -54,6 +54,17 @@ Run ``rocprof-compute profile -h`` for more details. See
    - Some metrics may show reduced utilization compared to normal execution
      due to the lack of concurrent kernel execution.
 
+.. _profile-rdna-power-gating:
+
+.. warning::
+
+   **On RDNA3.5 and RDNA4 GPUs, profiling requires power-gating changes.**
+
+   The default ``AUTO`` performance level can gate the perfmon
+   clock. While that clock is gated, counters such as ``TCP_REQ`` report zero
+   even when the kernel issues global memory traffic. For the details and the
+   workaround, see :ref:`faq-tcp-req-zero`.
+
 .. _profile-example:
 
 Profiling example
@@ -712,6 +723,9 @@ that contains both ``roofline.csv`` and application performance counters
 
    The cache levels that are benchmarked are dependent on the memory hierarchy levels of the architecture. See the :ref:`CDNA Performance Model <cdna-performance-model>` or :ref:`RDNA Performance Model <rdna-performance-model>` pages to view more information about the hardware blocks and cache levels supported in each architecture.
 
+   On RDNA4 (gfx120x), the roofline plots the ``VRAM``, ``L0``, and ``LDS``
+   bandwidth roofs. RDNA architectures do not have HBM. See :ref:`rdna4-roofline`.
+
 Roofline options (profile)
 --------------------------
 
@@ -1074,6 +1088,9 @@ In addition to PyTorch, ROCm Compute Profiler can map performance counters to
 the Triton kernels that your code launches, such as ``@triton.jit`` functions.
 Enable it with the ``--trace-ml-api triton`` option. It writes the same
 ``ml_api_trace`` output as Torch trace and is analyzed the same way.
+Each traced Triton launch records the kernel operands on the operator tree:
+tensor dtype and shape, and scalar values. For example,
+``args=(x_ptr=float32[64x64], out_ptr=float32[64x64], n=4096, BLOCK_SIZE=1024)``.
 
 ``--trace-ml-api triton`` does not capture the Triton kernels that ``torch.compile``
 generates, because PyTorch launches those kernels itself. Use ``--trace-ml-api torch``
@@ -1123,6 +1140,10 @@ ML API trace
 
 ``--trace-ml-api`` without values traces every supported ML framework.
 Every ``--trace-ml-api`` run also records user ROCTx regions.
+
+The accepted framework values are ``torch`` and ``triton``, separated by
+spaces, as in ``--trace-ml-api torch triton``. User regions are always
+included, so ``user`` is not a profile value.
 
 .. warning::
 
