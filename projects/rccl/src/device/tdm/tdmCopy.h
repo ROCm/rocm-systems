@@ -188,7 +188,7 @@ constexpr size_t MIN_COPY_LDS_BYTES = 2 * 256 + 32 + 15;
 ///
 /// \tparam cp Compile-time cache policy (temporal hint + memory scope) baked into
 ///            the tensor load/store as their immediate cpol operand. Build one
-///            with createCachePolicy(); see cachePolicy.h. Must be a constant
+///            with cachePolicy<TemporalHint, MemScope>; see cachePolicy.h. Must be a constant
 ///            because the hardware instruction takes an immediate.
 ///
 /// \note For BLOCK-wide visibility, follow with __syncthreads() (and see the

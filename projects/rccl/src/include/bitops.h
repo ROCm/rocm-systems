@@ -230,23 +230,24 @@ static __host__ __device__ uint64_t imodFast64(uint64_t x, uint64_t y, uint64_t 
   return r;
 }
 
+// [RCCL] Select width-dependent operations at compile time.
 template <typename Int>
 static __host__ __device__ int countOneBits(Int x) {
 #if __CUDA_ARCH__
-  if (sizeof(Int) <= sizeof(unsigned int)) {
+  if constexpr (sizeof(Int) <= sizeof(unsigned int)) {
     return __popc((unsigned int)x);
-  } else if (sizeof(Int) <= sizeof(unsigned long long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(unsigned long long)) {
     return __popcll((unsigned long long)x);
   } else {
     static_assert(sizeof(Int) <= sizeof(unsigned long long), "Unsupported integer size.");
     return -1;
   }
 #else
-  if (sizeof(Int) <= sizeof(unsigned int)) {
+  if constexpr (sizeof(Int) <= sizeof(unsigned int)) {
     return COMPILER_POPCOUNT32((unsigned int)x);
-  } else if (sizeof(Int) <= sizeof(unsigned long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(unsigned long)) {
     return COMPILER_POPCOUNT64((unsigned long)x);
-  } else if (sizeof(Int) <= sizeof(unsigned long long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(unsigned long long)) {
     return COMPILER_POPCOUNT64((unsigned long long)x);
   } else {
     static_assert(sizeof(Int) <= sizeof(unsigned long long), "Unsupported integer size.");
@@ -260,19 +261,19 @@ template <typename Int>
 static __host__ __device__ int firstOneBit(Int mask) {
   int i;
 #if __CUDA_ARCH__
-  if (sizeof(Int) <= sizeof(int)) {
+  if constexpr (sizeof(Int) <= sizeof(int)) {
     i = __ffs((int)mask);
-  } else if (sizeof(Int) <= sizeof(long long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(long long)) {
     i = __ffsll((long long)mask);
   } else {
     static_assert(sizeof(Int) <= sizeof(long long), "Unsupported integer size.");
   }
 #else
-  if (sizeof(Int) <= sizeof(int)) {
+  if constexpr (sizeof(Int) <= sizeof(int)) {
     i = COMPILER_FFS((int)mask);
-  } else if (sizeof(Int) <= sizeof(long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(long)) {
     i = COMPILER_FFSL((long)mask);
-  } else if (sizeof(Int) <= sizeof(long long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(long long)) {
     i = COMPILER_FFSLL((long long)mask);
   } else {
     static_assert(sizeof(Int) <= sizeof(long long), "Unsupported integer size.");
@@ -292,10 +293,10 @@ template <typename Int>
 static __host__ __device__ int log2Down(Int x) {
   int w, n;
 #if __CUDA_ARCH__
-  if (sizeof(Int) <= sizeof(int)) {
+  if constexpr (sizeof(Int) <= sizeof(int)) {
     w = 8 * sizeof(int);
     n = __clz((int)x);
-  } else if (sizeof(Int) <= sizeof(long long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(long long)) {
     w = 8 * sizeof(long long);
     n = __clzll((long long)x);
   } else {
@@ -304,13 +305,14 @@ static __host__ __device__ int log2Down(Int x) {
 #else
   if (x == 0) {
     return -1;
-  } else if (sizeof(Int) <= sizeof(unsigned int)) {
+  }
+  if constexpr (sizeof(Int) <= sizeof(unsigned int)) {
     w = 8 * sizeof(unsigned int);
     n = COMPILER_CLZ((unsigned int)x);
-  } else if (sizeof(Int) <= sizeof(unsigned long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(unsigned long)) {
     w = 8 * sizeof(unsigned long);
     n = COMPILER_CLZL((unsigned long)x);
-  } else if (sizeof(Int) <= sizeof(unsigned long long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(unsigned long long)) {
     w = 8 * sizeof(unsigned long long);
     n = COMPILER_CLZLL((unsigned long long)x);
   } else {
@@ -325,10 +327,10 @@ static __host__ __device__ int log2Up(Int x) {
   int w, n;
   if (x != 0) x -= 1;
 #if __CUDA_ARCH__
-  if (sizeof(Int) <= sizeof(int)) {
+  if constexpr (sizeof(Int) <= sizeof(int)) {
     w = 8 * sizeof(int);
     n = __clz((int)x);
-  } else if (sizeof(Int) <= sizeof(long long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(long long)) {
     w = 8 * sizeof(long long);
     n = __clzll((long long)x);
   } else {
@@ -337,13 +339,14 @@ static __host__ __device__ int log2Up(Int x) {
 #else
   if (x == 0) {
     return 0;
-  } else if (sizeof(Int) <= sizeof(unsigned int)) {
+  }
+  if constexpr (sizeof(Int) <= sizeof(unsigned int)) {
     w = 8 * sizeof(unsigned int);
     n = COMPILER_CLZ((unsigned int)x);
-  } else if (sizeof(Int) <= sizeof(unsigned long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(unsigned long)) {
     w = 8 * sizeof(unsigned long);
     n = COMPILER_CLZL((unsigned long)x);
-  } else if (sizeof(Int) <= sizeof(unsigned long long)) {
+  } else if constexpr (sizeof(Int) <= sizeof(unsigned long long)) {
     w = 8 * sizeof(unsigned long long);
     n = COMPILER_CLZLL((unsigned long long)x);
   } else {
@@ -367,22 +370,18 @@ static __host__ __device__ Int pow2Down(Int x) {
 
 template <typename UInt, int nSubBits>
 static __host__ __device__ UInt reverseSubBits(UInt x) {
-  if (nSubBits >= 16 && 8 * sizeof(UInt) == nSubBits) {
-    switch (8 * sizeof(UInt)) {
-    case 16:
+  if constexpr (nSubBits >= 16 && 8 * sizeof(UInt) == nSubBits) {
+    if constexpr (8 * sizeof(UInt) == 16) {
       x = COMPILER_BSWAP16(x);
-      break;
-    case 32:
+    } else if constexpr (8 * sizeof(UInt) == 32) {
       x = COMPILER_BSWAP32(x);
-      break;
-    case 64:
+    } else if constexpr (8 * sizeof(UInt) == 64) {
       x = COMPILER_BSWAP64(x);
-      break;
-    default:
+    } else {
       static_assert(8 * sizeof(UInt) <= 64, "Unsupported integer type.");
     }
     return reverseSubBits<UInt, 8>(x);
-  } else if (nSubBits <= 1) {
+  } else if constexpr (nSubBits <= 1) {
     return x;
   } else {
     UInt m = UInt(-1) / ((UInt(1) << (nSubBits / 2)) + 1);
