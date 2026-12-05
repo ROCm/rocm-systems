@@ -1309,12 +1309,26 @@ bool Device::populateOCLDeviceConstants() {
     }
   }
   // The host writes these signals through the BAR. A profiler tool's host atomics on them are not
-  // atomic over PCIe, and its reads after destroy hit an unmapped batch arena.
+  // atomic over PCIe, and its reads after destroy hit an unmapped batch arena. So a tool being
+  // attached turns each kind off, unless the user forces that kind on with DEBUG_CLR_FORCE_*, and
+  // then ensures that the tool does neither.
   const bool tool_attached = amd::activity_prof::tool_attached.load(std::memory_order_relaxed);
   const bool device_signals =
-      amd::IS_HIP && info_.largeBar_ && (device_signal_pool_.handle != 0) && !tool_attached;
-  graph_device_signals_ = DEBUG_CLR_GRAPH_DEV_SIGNALS && device_signals;
-  queue_device_signals_ = DEBUG_CLR_DEV_SIGNALS && device_signals;
+      amd::IS_HIP && info_.largeBar_ && (device_signal_pool_.handle != 0);
+  graph_device_signals_ = DEBUG_CLR_GRAPH_DEV_SIGNALS && device_signals &&
+      (!tool_attached || DEBUG_CLR_FORCE_GRAPH_DEV_SIGNALS);
+  queue_device_signals_ = DEBUG_CLR_DEV_SIGNALS && device_signals &&
+      (!tool_attached || DEBUG_CLR_FORCE_DEV_SIGNALS);
+  if (tool_attached && graph_device_signals_) {
+    ClPrint(amd::LOG_WARNING, amd::LOG_INIT,
+            "DEBUG_CLR_FORCE_GRAPH_DEV_SIGNALS: graph signals in device memory with a profiler "
+            "tool attached");
+  }
+  if (tool_attached && queue_device_signals_) {
+    ClPrint(amd::LOG_WARNING, amd::LOG_INIT,
+            "DEBUG_CLR_FORCE_DEV_SIGNALS: queue signals in device memory with a profiler tool "
+            "attached");
+  }
   ClPrint(amd::LOG_INFO, amd::LOG_INIT,
           "Signal pool: %s. Device memory: graph signals %d, queue signals %d, "
           "AQL rings %d (profiler tool: %d)",

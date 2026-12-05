@@ -310,11 +310,23 @@ release(bool, DEBUG_CLR_ENABLE_KDQ, true,                                     \
 release(bool, DEBUG_CLR_GRAPH_DEV_SIGNALS, true,                              \
         "Place graph signals in device memory when ROCr reports a "           \
         "signal-capable device pool, the device has a large BAR, and no "     \
-        "profiler tool is attached")                                          \
+        "profiler tool is attached (or DEBUG_CLR_FORCE_GRAPH_DEV_SIGNALS=1)") \
 release(bool, DEBUG_CLR_DEV_SIGNALS, true,                                    \
         "Place queue signals in device memory when ROCr reports a "           \
         "signal-capable device pool, the device has a large BAR, and no "     \
-        "profiler tool is attached")                                          \
+        "profiler tool is attached (or DEBUG_CLR_FORCE_DEV_SIGNALS=1)")       \
+release(bool, DEBUG_CLR_FORCE_GRAPH_DEV_SIGNALS, false,                       \
+        "Keep DEBUG_CLR_GRAPH_DEV_SIGNALS in effect when a profiler tool is " \
+        "attached. The large BAR and signal-capable pool requirements still " \
+        "apply. Unsafe unless the tool never issues host atomics on, or "     \
+        "reads after destroy of, graph completion signals: the caller is "    \
+        "responsible for that")                                               \
+release(bool, DEBUG_CLR_FORCE_DEV_SIGNALS, false,                             \
+        "Keep DEBUG_CLR_DEV_SIGNALS in effect when a profiler tool is "       \
+        "attached. The large BAR and signal-capable pool requirements still " \
+        "apply. Unsafe unless the tool never issues host atomics on, or "     \
+        "reads after destroy of, queue completion signals: the caller is "    \
+        "responsible for that")                                               \
 release(bool, DEBUG_CLR_GRAPH_FAST_LAUNCH, true,                             \
         "Graph launches on several streams: end markers that complete a "    \
         "signal without interrupt for the other queues, fork waits without "  \
