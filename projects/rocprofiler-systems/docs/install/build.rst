@@ -113,6 +113,21 @@ set to ``AUTO``: the system LibIberty is used when available, otherwise it is bu
 the binutils sources. ``ROCPROFSYS_BUILD_LIBIBERTY`` accepts ``ON`` (always build from
 source), ``OFF`` (require the system copy and fail if it is missing), or ``AUTO``.
 
+When ``ROCPROFSYS_BUILD_DYNINST`` is ``ON``, the build also builds and installs Dyninst's
+runtime library, ``libdyninstAPI_RT``, into ``lib/rocprofiler-systems``, with the other
+Dyninst libraries, and links it as ``lib/libdyninstAPI_RT.so``. Dyninst loads this library
+into the instrumented process, and ``rocprof-sys-instrument`` tells it which file to load.
+
+When you build against an external Dyninst install instead, the build does not install a
+runtime library. That Dyninst install must provide ``libdyninstAPI_RT``, and
+``rocprof-sys-instrument`` has to find it, for example through ``LD_LIBRARY_PATH`` or
+``--dyninst-rt``. The Dyninst install should also include the
+`dyninst#34 <https://github.com/ROCm/dyninst/pull/34>`_ fix, which makes Dyninst honor
+``DYNINSTAPI_RT_LIB`` when it creates the process for runtime instrumentation. Without it,
+Dyninst ignores ``DYNINSTAPI_RT_LIB`` there and only finds a library named exactly
+``libdyninstAPI_RT.so``, so a runtime library that is only available under another name,
+such as ``libdyninstAPI_RT.so.13.0``, is not found.
+
 ROCm dependencies
 -----------------
 

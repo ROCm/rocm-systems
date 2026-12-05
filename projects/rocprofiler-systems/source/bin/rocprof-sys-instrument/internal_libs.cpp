@@ -389,8 +389,7 @@ get_internal_libs_data_impl()
     for(const auto* lib_dir : { "lib", "lib64" })
     {
         for(const auto* lib_fname :
-            { "librocprof-sys-dl.so", "librocprof-sys-causal-api.so",
-              "librocprof-sys-rt.so" })
+            { "librocprof-sys-dl.so", "librocprof-sys-causal-api.so" })
         {
             auto const libpath =
                 fmt::format("{}/{}/{}", rocprofsys_root, lib_dir, lib_fname);
@@ -399,6 +398,14 @@ get_internal_libs_data_impl()
                 _libs.emplace_back(rocprofsys::path::realpath(libpath));
             }
         }
+    }
+
+    // The runtime library may be a versioned file (wheel) or come from --dyninst-rt,
+    // so use the one find_dyn_api_rt() picked.
+    auto const _dyn_api_rt = get_env<std::string>("DYNINSTAPI_RT_LIB", "");
+    if(!_dyn_api_rt.empty() && rocprofsys::path::is_regular_file(_dyn_api_rt))
+    {
+        _libs.emplace_back(rocprofsys::path::realpath(_dyn_api_rt));
     }
 
     rocprofsys::utility::filter_sort_unique(_libs, [](const auto& itr) {
