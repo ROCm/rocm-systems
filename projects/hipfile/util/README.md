@@ -22,6 +22,14 @@ against the installed hipFile with warnings as errors. Runs the `get-version`
 example, which needs no GPU, and checks that its header and library versions
 match. Used by CI after it installs the hipFile packages.
 
+## ci-image-cleanup.sh
+
+Deletes stale CI images from GHCR: pull request, commit, and dated nightly
+images once they're older than a retention period, and untagged images. The
+`latest-rocm<ver>` images, their caches, and the newest nightly image are
+always kept. Lists what it would delete unless given `--delete`; `--test` runs
+its offline tests. Used by the nightly `hipfile-image-cleanup.yml` workflow.
+
 ## codeql-filter-sarif.py
 
 Removes the CodeQL results that come from how GoogleTest works, such as the
