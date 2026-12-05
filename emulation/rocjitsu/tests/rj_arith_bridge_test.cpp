@@ -21650,9 +21650,11 @@ TEST(ArithBridgeTest, Cdna4SfuAndDivisionExactAndGuards) {
 }
 
 TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
-  // 1) F32 MFMA: CDNA4 adjacent-block CBSZ/ABID broadcast and symmetric FP_DENORM_32 flushing.
-  {
-    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {ArithmeticSemantics::BitExactStrict});
+  // 1) F32 MFMA: CDNA4 adjacent-block CBSZ/ABID broadcast and symmetric + asymmetric FP_DENORM_32
+  // flushing across exact modes.
+  for (auto sem :
+       {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {sem});
     ASSERT_NE(fixture.wave, nullptr);
     fixture.wave->set_exec(~uint64_t{0});
     fixture.wave->set_mode_raw(0xf0U);
@@ -21681,6 +21683,51 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
     fixture.wave->set_mode_raw(0x00U);
     ASSERT_TRUE(fixture.cu->execute_instruction(sub_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 16, 0), 0U);
+
+    // Asymmetric FP_DENORM_32 on 16x16x4 (K=4): 0x00800000 * 0.125 + 0 yields 0U under d32=1
+    // (0x10U: keep in, flush out) vs 0x00100000U under d32=2 (0x20U: flush in, keep out).
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      fixture.cu->write_vgpr(fixture.base(), lane, 0x00800000U);
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x3e000000U);
+    }
+    auto asym_words = cdna4::build_vop3p_mfma(
+        cdna4::kVMfmaF3216x16x4F32Vop3pMfma,
+        {.vdst = 16, .cbsz = 0, .abid = 0, .acc_cd = 0, .src0 = 256, .src1 = 257, .src2 = 128});
+    auto asym_inst = fixture.decoder->decode_window(asym_words);
+    ASSERT_TRUE(asym_inst.succeeded());
+    fixture.wave->set_mode_raw(0x10U);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(asym_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 16, 0), 0U);
+    fixture.wave->set_mode_raw(0x20U);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(asym_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 16, 0), 0x00100000U);
+
+    // MI350X wave4c isolated initial-C subnormal witness at MODE=0x200..0x230.
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      fixture.cu->write_vgpr(fixture.base(), lane, lane == 0 ? 0x00800000U : 0U);
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, lane == 0 ? 0x3f800000U : 0U);
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        fixture.cu->write_vgpr(fixture.base() + 8 + reg, lane,
+                               (lane == 0 && reg == 0) ? 0x00000001U : 0U);
+      }
+    }
+    auto c_sub_words = cdna4::build_vop3p_mfma(
+        cdna4::kVMfmaF3216x16x4F32Vop3pMfma,
+        {.vdst = 16, .cbsz = 0, .abid = 0, .acc_cd = 0, .src0 = 256, .src1 = 257, .src2 = 264});
+    auto c_sub_inst = fixture.decoder->decode_window(c_sub_words);
+    ASSERT_TRUE(c_sub_inst.succeeded());
+    for (const auto &[mode_raw, expected_d0] :
+         {std::pair{0x00U | Wavefront::IEEE_BIT, 0x00800000U},
+          std::pair{0x10U | Wavefront::IEEE_BIT, 0x00800001U},
+          std::pair{0x20U | Wavefront::IEEE_BIT, 0x00800000U},
+          std::pair{0x30U | Wavefront::IEEE_BIT, 0x00800001U}}) {
+      fixture.wave->set_mode_raw(mode_raw);
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(c_sub_inst.value().get(), *fixture.wave).succeeded());
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 16, 0), expected_d0);
+    }
   }
 
   // 2) F64 MFMA: CBSZ source-abs modifier succeeds in mode 2; nonzero BLGP negate rejects.
@@ -21814,14 +21861,16 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
     }
   }
 
-  // 4) V_MAD_MIX_{F32,MIXLO_F16,MIXHI_F16}: single-round exact FMA in mode 2 under IEEE=1 and
-  // symmetric input/output + F16/F32 denormal flushing; uncaptured IEEE=0, asymmetric input/output
-  // flushing (FP_DENORM=1 or 2), and split F16/F32 input denormals reject strict mode 2 without
-  // touching vdst and fall back to Loose in bit_exact_best_effort.
-  {
-    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {ArithmeticSemantics::BitExactStrict});
+  // 4) V_MAD_MIX_{F32,MIXLO_F16,MIXHI_F16}: single-round exact FMA in bit_exact_best_effort,
+  // bit_exact_strict, and bit_exact_strict_with_fp_status (leaving TRAPSTS untouched) across
+  // IEEE=0/1, split F32/F16 input denormals, and asymmetric input/output denormal flushing
+  // (MI350X wave2_3f + wave3c captures).
+  for (auto sem : {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict,
+                   ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {sem});
     ASSERT_NE(fixture.wave, nullptr);
     fixture.wave->set_exec(1ULL);
+    fixture.wave->set_trapsts(0x20U);
     fixture.wave->set_mode_raw(0xf0U | Wavefront::IEEE_BIT);
     fixture.cu->write_vgpr(fixture.base(), 0, 0x4782U);
     fixture.cu->write_vgpr(fixture.base() + 1, 0, 0xda00U);
@@ -21836,11 +21885,19 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
         fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcde5a1U);
 
-    fixture.wave->set_mode_raw(0xb0U | Wavefront::IEEE_BIT); // split F32/F16 input denormals
-    EXPECT_TRUE(fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).failed());
+    // Split F32/F16 input denormals: 0xb0 flushes F16 input C=0x03e1 (-> 0xe5a2), while 0xe0
+    // flushes F32 inputs and preserves F16 input C=0x03e1 (-> 0xe5a1).
+    fixture.wave->set_mode_raw(0xb0U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcde5a2U);
+    fixture.wave->set_mode_raw(0xe0U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcde5a1U);
 
-    // MI350X wave2_3f row 32 (V_MAD_MIX_F32 all-F32 sNaN): quiets under IEEE=1, rejects IEEE=0.
+    // MI350X wave2_3f row 32 + wave3c (V_MAD_MIX_F32 all-F32 sNaN): quiets under IEEE=1 and
+    // preserves sNaN under IEEE=0 without modifying TRAPSTS.
     fixture.wave->set_mode_raw(0xf0U | Wavefront::IEEE_BIT);
     fixture.cu->write_vgpr(fixture.base(), 0, 0x7f800005U);
     fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x7f800000U);
@@ -21854,11 +21911,14 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
     ASSERT_TRUE(
         fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0x7fc00005U);
+    EXPECT_EQ(fixture.wave->trapsts(), 0x20U);
 
     fixture.cu->write_vgpr(fixture.base() + 3, 0, 0xdeadbeefU);
-    fixture.wave->set_mode_raw(0xf0U); // IEEE=0 uncaptured in strict mode 2
-    EXPECT_TRUE(fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).failed());
-    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xdeadbeefU);
+    fixture.wave->set_mode_raw(0xf0U);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0x7f800005U);
+    EXPECT_EQ(fixture.wave->trapsts(), 0x20U);
 
     // Symmetric allow_all (0xf0) vs flush_all (0x00) on MI350X wave2_3f row 2:
     fixture.cu->write_vgpr(fixture.base(), 0, 0x80000000U);
@@ -21873,33 +21933,34 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
         fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0x00000000U);
 
-    // Uncaptured FP_DENORM=(1,1) (0x50, output-only flush) and FP_DENORM=(2,2) (0xa0, input-only
-    // flush) on 0x00800000 * 0.5 + 0 reject strict mode 2 and fall back to Loose (0x00400000) in
-    // bit_exact_best_effort.
-    BridgeFixture allow_loose_fixture(rocjitsu::IsaFamily::Cdna4, 64,
-                                      {ArithmeticSemantics::BitExactBestEffort});
-    ASSERT_NE(allow_loose_fixture.wave, nullptr);
-    allow_loose_fixture.wave->set_exec(1ULL);
-    for (auto *fx : {&fixture, &allow_loose_fixture}) {
-      fx->cu->write_vgpr(fx->base(), 0, 0x00800000U);
-      fx->cu->write_vgpr(fx->base() + 1, 0, 0x3f000000U);
-      fx->cu->write_vgpr(fx->base() + 2, 0, 0U);
-    }
-    for (uint32_t mode_bits :
-         {uint32_t(0x50U | Wavefront::IEEE_BIT), uint32_t(0xa0U | Wavefront::IEEE_BIT)}) {
-      fixture.cu->write_vgpr(fixture.base() + 3, 0, 0xdeadbeefU);
-      fixture.wave->set_mode_raw(mode_bits);
-      EXPECT_TRUE(
-          fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).failed());
-      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xdeadbeefU);
+    // Opposite FP32 vs FP16 output denormal policies with both input formats preserved:
+    // - 0xd0 (FP_DENORM_32=1 flushes FP32 out; FP_DENORM_16_64=3 preserves FP16 out)
+    // - 0x70 (FP_DENORM_32=3 preserves FP32 out; FP_DENORM_16_64=1 flushes FP16 out)
+    fixture.cu->write_vgpr(fixture.base(), 0, 0x00800000U);
+    fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x3f000000U);
+    fixture.cu->write_vgpr(fixture.base() + 2, 0, 0U);
+    fixture.wave->set_mode_raw(0xd0U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0U);
+    fixture.wave->set_mode_raw(0x70U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0x00400000U);
 
-      allow_loose_fixture.cu->write_vgpr(allow_loose_fixture.base() + 3, 0, 0xdeadbeefU);
-      allow_loose_fixture.wave->set_mode_raw(mode_bits);
-      ASSERT_TRUE(allow_loose_fixture.cu
-                      ->execute_instruction(mixf32_inst.value().get(), *allow_loose_fixture.wave)
-                      .succeeded());
-      EXPECT_EQ(allow_loose_fixture.cu->read_vgpr(allow_loose_fixture.base() + 3, 0), 0x00400000U);
-    }
+    fixture.cu->write_vgpr(fixture.base(), 0, 0x0400U);
+    fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x3800U);
+    fixture.cu->write_vgpr(fixture.base() + 2, 0, 0U);
+    fixture.cu->write_vgpr(fixture.base() + 3, 0, 0xabcd1234U);
+    fixture.wave->set_mode_raw(0xd0U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcd0200U);
+    fixture.wave->set_mode_raw(0x70U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcd0000U);
+    EXPECT_EQ(fixture.wave->trapsts(), 0x20U);
   }
 }
 
