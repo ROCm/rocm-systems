@@ -202,7 +202,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 581 · build snapshot" aria-label="Stars: 581">581</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
       </ul>
     </div>
@@ -255,7 +255,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 581 · build snapshot" aria-label="Stars: 581">581</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
       </ul>
     </div>
@@ -662,10 +662,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#application-image-catalogs" class="md-nav__link">
+  <a href="#all-supplied-application-images" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Application image catalogs
+        All supplied application images
       
     </span>
   </a>
@@ -1994,10 +1994,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#application-image-catalogs" class="md-nav__link">
+  <a href="#all-supplied-application-images" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Application image catalogs
+        All supplied application images
       
     </span>
   </a>
@@ -2436,47 +2436,80 @@ log-groups-OFF build. Per-entry qualification details use the compile-time
 <code>CONSAN</code> log group (<code>-DRJ_LOG_GROUPS=CONSAN</code>); the structured report is always
 written regardless of logging configuration. Intentionally unrequested entries
 do not count as skipped and do not generate degradation warnings.</p>
+<h4 id="all-supplied-application-images">All supplied application images<a class="headerlink" href="#all-supplied-application-images" title="Permanent link">&para;</a></h4>
+<p>Use the application coordinator when a workload contains multiple code images:</p>
+<div class="highlight"><pre><span></span><code>python3<span class="w"> </span>tools/consan_prepare_application.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--prepare<span class="w"> </span>build/tools/rj_consan_prepare<span class="w"> </span>--target<span class="w"> </span>gfx1250<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--images-dir<span class="w"> </span>extracted-hsaco<span class="w"> </span>--output<span class="w"> </span>new-application-directory
+</code></pre></div>
+<p>It attempts all entries of every distinct <code>*.hsaco</code> in the supplied directory,
+including helper kernels, and deduplicates identical image bytes. Additional
+image paths can be supplied as positional arguments. This inventories the
+provided images; it does not extract embedded code objects or discover images
+that a future process might generate. Explicit <code>--entry</code> selection remains
+available on the single-image compiler CLI. <code>--require-all</code> accepts proven <code>no_probes_needed</code> entries and makes any blocked
+entry fail preparation before a launch catalog is published.</p>
+<p>For the LDS profile, the coordinator forwards <code>--sampling-preset=NAME</code> to
+<code>rj_consan_prepare</code> for each image. The compiler validates the preset name and
+applies its <a href="#sampling-presets">default sampling preset</a> when the option is
+omitted. Use <code>--sampling-preset=max</code> to sample every admitted workgroup and
+starting cell within the recorder limits.</p>
+<p><code>launch-environment.json</code> contains <code>RJ_CONSAN_APPLICATION_PROFILE=1</code> and
+<code>RJ_CONSAN_APPLICATION_CATALOG=&lt;absolute application.bin path&gt;</code>. Add these two
+variables to the application's environment alongside <code>HSA_TOOLS_LIB</code>. Catalog
+configuration excludes the legacy artifact, selection-profile, native-images,
+and capture-path variables. Installation validates bounded, checksummed catalog
+records, exact original images, selected artifacts, profiles, and targets before
+installing hooks. If catalog installation fails, the plugin prints an error and
+exits the application with a nonzero status during HSA initialization.
+An image absent from the catalog can run as its exact original after bounded
+native metadata admission. The runtime warns once for that image identity; it
+never treats an unlisted image as selected or supplies invented analysis facts.
+Unsupported native metadata and exhausted retention budgets remain admission
+errors. Images carrying the reserved <code>.rocjitsu.kernarg</code> prepared-wrapper section
+are rejected as native inputs: their probes require a selected wrapper/context,
+even when their identity is absent from the catalog. The immutable index describes <code>provided_application_images</code>, so aggregate
+results explicitly leave <code>whole_application_coverage</code> as <code>not_established</code>.
+Persisting owning coverage reasons for late images requires a runtime ledger.
+The adapter currently binds one code image per HSA executable. Distinct images
+and repeated loads use separate executables. Load transactions and finalization
+retain both active and queued callers until their ownership is settled.</p>
+<p>Each selected image has one capture shared by repeated loads of that same
+image. Different images retain independent entry-key namespaces and execution
+serials, and all captures share one application run identity. The collector
+retains each snapshot's owning image through executable destruction and writes
+it into that image's capture. Native-only images use their exact original bytes
+and create no selected capture. Configured images that were never loaded create
+no captures. A loaded but unexecuted image creates no executions.</p>
 <p>An image can contain multiple qualified LDS scopes: each entry retains its own
 no-synchronization, workgroup-barrier, or barrier-loop facts. Its selection
 identity includes the per-entry scopes. Analysis renders an explicit
 <code>native_lds_single_range_mixed_scopes</code> scope for these images. Mixing execution-trace and LDS
 entries in one selected image remains invalid.</p>
-<h4 id="application-image-catalogs">Application image catalogs<a class="headerlink" href="#application-image-catalogs" title="Permanent link">&para;</a></h4>
-<p>The C++ <code>ApplicationCatalog</code> interface describes exact selected and native
-images. <code>encode_application_catalog()</code> produces the bounded binary catalog;
-<code>decode_application_catalog()</code> and <code>load_application_catalog()</code> validate its
-producer contract, checksum, paths, identities, targets and extent budgets.
-<code>rj_consan_prepare --producer-contract</code> prints the producer token, and
-<code>rj_consan_prepare --validate-application-catalog FILE</code> validates a saved catalog.
-A selected record names its artifact directory, selection profile and capture
-path; the directory must also own its exact <code>original.hsaco</code>. A native record
-names the exact original HSACO and supplies no selected profile or capture.</p>
-<p>Enable <code>RJ_CONSAN_APPLICATION_PROFILE=1</code> and set
-<code>RJ_CONSAN_APPLICATION_CATALOG</code> to the absolute catalog path alongside
-<code>HSA_TOOLS_LIB</code>. Catalog configuration excludes the legacy artifact,
-selection-profile, native-images and capture-path variables. Installation
-validates original bytes and selected artifacts before installing hooks. If
-installation fails with <code>RJ_CONSAN_APPLICATION_CATALOG</code> set, the plugin prints
-an error and exits the application with a nonzero status during HSA initialization.</p>
-<p>An image absent from the catalog can run as its exact original after bounded
-native metadata admission. The runtime warns once for that image identity;
-it never treats the image as selected or invents analysis facts. Unsupported
-native metadata and exhausted retention budgets remain admission errors.
-Images carrying the reserved <code>.rocjitsu.kernarg</code> prepared-wrapper section are
-rejected as native inputs: their probes require a selected wrapper/context,
-even when their identity is absent from the catalog. Catalog admission
-establishes only the configured image scope; persistent owning reasons for
-late images require a runtime ledger.</p>
-<p>Each selected image has one capture shared by repeated loads of that same
-image. Different images retain independent entry-key namespaces and execution
-serials, and all captures share one application run identity. The collector
-retains each snapshot's owning image through executable destruction and writes
-it into that image's capture. Native-only images retain their original bytes
-and create no selected capture. Configured images that were never loaded do
-not create captures; a loaded but unexecuted image creates no executions.
-The adapter binds one code image per HSA executable. Distinct images and
-repeated loads use separate executables; load transactions and finalization
-retain both active and queued callers until their ownership is settled.</p>
+<p>The owning <code>application.json</code> embeds every schema 2 preparation report, absence proofs, and blocking
+reasons, plus relative capture paths. After the application finishes, run:</p>
+<div class="highlight"><pre><span></span><code>python3<span class="w"> </span>tools/consan_analyze_application.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>new-application-directory/application.json<span class="w"> </span>--analyzer<span class="w"> </span>build/tools/rj_consan_analyze
+</code></pre></div>
+<p>The analyzer verifies each capture against its owning report and joins images
+only when their run identities agree. Missing captures, selected entries that
+were not executed, blocked or unrequested entries, and incomplete observation evidence remain
+explicit coverage gaps. The aggregate <code>lds_analysis</code> says <code>performed</code> when
+nonempty LDS executions were analyzed; execution-trace-only captures never
+claim LDS analysis. The separate <code>lds_observations_present</code> flag records whether
+those executions supplied any valid LDS memory observations. A legitimately
+completed kernel whose memory operations were all masked off can therefore
+report complete execution coverage and performed analysis with no observed LDS
+accesses. A pinned test that must exercise a memory-observation path should
+assert this flag as well as the analysis outcome. A successfully written report
+returns exit 0, including reports with findings or coverage gaps. For CI,
+<code>--fail-on-findings</code> returns 1 when race or collision findings are present, and
+<code>--require-complete</code> returns 1 when provided-image coverage is incomplete. Both
+options can be combined; either unmet condition returns 1 after writing the same
+report. Invalid input or a failed child analyzer returns 2. These policy options
+do not change preparation, capture, analysis, or the recorded coverage. Replay needs only
+<code>application.json</code> and its capture files; it does not reread original images,
+prepared images, or the runtime catalog.</p>
 <p>The compiler inventories the exact original image, qualifies each selected entry,
 applies <a href="#static-site-sampling">site selection</a>, and plans probes, bootstrap and
 resources. One transactional rewrite produces a coherent replacement that
@@ -2710,10 +2743,12 @@ successful End/close/publication.</p>
 <p><code>rj_consan_analyze</code> dispatches trace captures to a separate transport analyzer.
 Its JSON says <code>scope: execution_trace</code> and <code>lds_analysis: not_performed</code>, with
 expected/completed rows, validated entry/exit event counts, per-execution gaps and
-native-uncovered entries. It emits no LDS verdict or race counters. Trace exit
-codes are 0 for complete observed transport, 1 for transport gaps, 2 for invalid
-input, and 3 for output failure; <code>--examples</code> remains an LDS-only option and does
-not change trace diagnostics. An empty execution list cannot certify transport.</p>
+native-uncovered entries. It emits no LDS verdict or race counters. A successfully
+written trace report returns exit 0, including reports with transport gaps.
+<code>--require-complete</code> returns 1 for incomplete observed transport;
+<code>--fail-on-findings</code> does not turn transport gaps into LDS findings. Invalid input
+returns 2 and output failure returns 3. <code>--examples</code> remains an LDS-only option and
+does not change trace diagnostics. An empty execution list cannot certify transport.</p>
 <p>Registered <code>ConSanExecutionTraceSim.Groups1</code>, <code>.Groups16</code> and <code>.Groups512</code> controls
 execute the original whole A/B/C/A fixture with original CPU output oracles and
 native mixing, then replay in a fresh process after removing test artifacts.
@@ -3270,12 +3305,14 @@ count observed, suppressed, and remaining groups. The corresponding
 still supplies a write observation for cross-wave read/write and write/write
 checks.</p>
 <p>The analyzer keeps ordered, confirmed unordered, and unresolved pairs separate.
-Only confirmed conflicts contribute to the findings exit status; incomplete
-coverage alone does not. <code>coverage_complete</code> describes the captured selected
+Only confirmed conflicts trigger <code>--fail-on-findings</code>; incomplete coverage alone
+does not. <code>coverage_complete</code> describes the captured selected
 executions. <code>provided_entry_coverage_complete</code> additionally requires an observed
 execution for every selected entry and a valid LDS no-probes certificate for
 every native entry in the supplied image. An unrequested or blocked native entry
-leaves this wider coverage incomplete. Zero findings with missing evidence does
+leaves this wider coverage incomplete. For LDS captures, <code>--require-complete</code>
+checks <code>provided_entry_coverage_complete</code>, including these owning-entry gaps.
+Zero findings with missing evidence does
 not establish that unobserved accesses were safe.</p>
 <h2 id="how-to-use">How to use<a class="headerlink" href="#how-to-use" title="Permanent link">&para;</a></h2>
 <p>This example runs a <strong>gfx1250 wave32</strong> assembly fixture with 64 threads in one
@@ -3381,8 +3418,11 @@ capture files are not overwritten.</p>
 <h3 id="3-offline-diagnosis">3. Offline diagnosis<a class="headerlink" href="#3-offline-diagnosis" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="s2">"</span><span class="nv">$consan_analyze</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$RJ_CONSAN_CAPTURE_PATH</span><span class="s2">"</span><span class="w"> </span>--examples<span class="w"> </span><span class="m">1</span>
 </code></pre></div>
-<p>The analyzer writes JSON to stdout. For this race example, exit 1 means a
-conflict was found; exit 0 means no findings were observed. The result includes:</p>
+<p>The analyzer writes JSON to stdout and returns exit 0 when the report is written
+successfully, including this race example. To make observed conflicts fail a CI
+step, add <code>--fail-on-findings</code>; this example then returns 1 with the same JSON.
+To also require complete provided-entry coverage, add <code>--require-complete</code>.
+The result includes:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"verdict"</span><span class="p">:</span><span class="w"> </span><span class="s2">"findings"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"target"</span><span class="p">:</span><span class="w"> </span><span class="mi">1250</span><span class="p">,</span>
@@ -3408,8 +3448,8 @@ Always inspect coverage independently of the verdict and exit code.</p>
 For LDS captures, <code>lds_analysis</code> is <code>performed</code> only when at least one selected
 execution was analyzed; an empty execution list reports <code>not_performed</code> and
 incomplete coverage. An executed dispatch with no committed LDS observations
-still counts as analysis performed. Neither status changes the findings exit
-code.</p>
+still counts as analysis performed. Neither status alone triggers
+<code>--fail-on-findings</code>; an empty execution list does trigger <code>--require-complete</code>.</p>
 <p>A native <code>no_probes_needed</code> entry carries a versioned LDS certificate in its
 owning image facts. The original image SHA256 and entry key bind its identity;
 its instruction count, reachable code extent, and canonical original-code
@@ -3420,7 +3460,11 @@ original HSACO. As with other compiler facts, this is trusted producer evidence,
 not an independent security attestation of an arbitrary binary. It does not
 create an execution or an LDS verdict. An image containing only such entries
 remains native-only and publishes no capture.</p>
-<p>Other normal nonzero analyzer statuses indicate input/output failures. See the
+<p>The default exit status reports whether diagnosis produced its output; findings
+and coverage remain separate result fields. Existing scripts that used exit 1
+as a findings gate must now pass <code>--fail-on-findings</code>. Scripts that also require
+complete coverage must pass <code>--require-complete</code>. Input/analysis errors return 2,
+and the native analyzer returns 3 on output failure. See the
 <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tools/rj_consan_analyze.cpp">analyzer CLI</a> and
 <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/code/consan/analysis/lds_race.h">analysis results</a>
 for option, status, and result details.</p>
@@ -3487,6 +3531,49 @@ Each execution retains 4,608 observations (72 physical dual-range sites, four
 base groups and eight waves) and reports 576 address-group losses. Those losses
 keep <code>coverage_complete</code> false. The checks establish analysis of the selected
 observations on the simulator.</p>
+<p>The LDS test also runs an all-image subcase through the coordinator with
+<code>--sampling-preset=max</code> so its oracle covers every admitted workgroup and
+starting cell. It attempts all 55 model kernels and all 13 helper-image entries,
+classifies 1 entry as instrumented, 60 as <code>no_probes_needed</code>, and 7 as
+blocked, and executes the resulting
+selected/native catalog against the same VMFB and numerical baseline. The
+aggregate requires performed LDS analysis and observed memory evidence. Ordered
+composition retains the earlier <code>dispatch_2_matmul_Dx256x256</code> entry, with four
+executions retaining 9,216 observations and reporting 1,152 address-group losses
+each; the later separately tested matmul cannot fit the combined branch range
+and remains native with that explicit reason. All actual coverage gaps remain
+visible rather than being called full-model coverage. A fresh index analyzer
+must reproduce the result after original images, prepared images, and the runtime
+catalog are hidden. The index and capture files own this replay.</p>
+<p>After both independent tests succeed, their combined result writes <code>coverage-report.json</code> and
+<code>coverage-report.txt</code> beside <code>result.json</code>, and prints the text report. The
+report keeps the trace control, pinned LDS control, and automatic all-image
+execution separate. Each case saves its own capture summaries and preparation
+reports; aggregation merges those scopes without replacing the sibling evidence.
+A failed case remains independently visible and cannot produce a success report.
+Entry inventory, requested preparation, excluded entries,
+instrumented entries, and captured dispatches are different counts. Native
+entry dispatch counts remain unknown because these captures only record selected
+executions; a native entry in the inventory is not evidence that it ran.</p>
+<p>Preparation exclusions retain each entry's first reason. They describe a
+best-effort native outcome rather than a count of compiler process failures.
+The report also separates static LDS access and barrier probe sites from dynamic
+observations, and records race/collision findings alongside loss and coverage.
+<code>lost_occurrences</code> already includes address-group loss, so those counters are
+not added as independent losses. No observed findings with incomplete coverage
+does not establish race freedom. LDS entry/exit callbacks are not counted from
+the access-site facts, which do not carry those boundary mappings.</p>
+<p>The saved-result command reads the combined <code>result.json</code> from the fixture
+root. It requires both control analyses (<code>analysis</code> and <code>lds_analysis</code>).
+Older combined results without <code>all_images_analysis</code> still show both controls
+and mark the all-image run unavailable (<code>runs.all_images</code> is <code>null</code> in JSON).</p>
+<div class="highlight"><pre><span></span><code>python<span class="w"> </span>emulation/rocjitsu/tests/patch/consan/consan_prefill_report.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--result<span class="w"> </span>/path/to/toy-llama-run/result.json<span class="w"> </span>--output<span class="w"> </span>/path/to/report
+</code></pre></div>
+<p>The command formats saved analyzer output without recompiling or running the
+application or analyzer. It reports unavailable preparation and static-site
+counts as unknown. The text report shows completed and expected trace rows
+alongside entry and exit event counts.</p>
 <p>The test uses the checkout's own build and pinned ROCm SDK, Python 3.12, and a
 separate environment with IREE compiler/runtime <code>3.13.0rc20261006</code>, NumPy, and
 pytest. The exact wheel pins and hashes are in the
@@ -3518,6 +3605,8 @@ then <code>--case trace --fixture /new/private/fixture</code> and
 budget arguments. Setup publishes <code>fixture.json</code> only after compilation and the
 baseline pass. Trace and LDS keep separate <code>commands.json</code>, captures, prepared
 artifacts, replay results, and failure diagnostics under <code>trace/</code> and <code>lds/</code>.
+The automatic all-image artifacts and capture index stay under <code>lds/all-images/</code>;
+their replay shares the LDS case's budget and does not run as part of trace.
 Neither case silently treats missing or failed setup as a passing test.</p>
 <h2 id="extending-consan">Extending ConSan<a class="headerlink" href="#extending-consan" title="Permanent link">&para;</a></h2>
 <p>Preparation uses the shared <code>Instrumentor</code> and <code>TrampolineBuilder</code> with
