@@ -169,6 +169,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_get_gpu_device_uuid()` not reporting the UUID length**.  
+  - `uuid_length` now returns the length of the UUID string instead of the buffer size passed in. A buffer smaller than `AMDSMI_GPU_UUID_SIZE` returns `AMDSMI_STATUS_INSUFFICIENT_SIZE` with the required size, instead of `AMDSMI_STATUS_INVAL`.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
