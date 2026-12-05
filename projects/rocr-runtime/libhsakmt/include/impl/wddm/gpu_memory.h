@@ -204,6 +204,7 @@ public:
   inline bool IsShared() const { return desc_.flags.is_shared; }
   inline bool IsExternal() const { return desc_.flags.is_external; }
   inline bool IsVaAllocated() const { return desc_.flags.is_va_required; }
+  inline bool IsImportedVramVmem() const { return desc_.flags.is_imported_vram_vmem; }
   inline bool IsBlitKernelObject() const { return desc_.flags.is_blit_kernel_object; }
   inline void forceSysMem() { desc_.domain = Wkmi::kSystem; }
   inline bool HasSwizzleInfo() const { return desc_.swizzle_valid; }
@@ -232,6 +233,7 @@ public:
   inline uint32_t Flags() const { return desc_.flags.reserved; }
   inline int GetAllocInfo() const { return desc_.mem_flags; }
   inline bool IsFineGrain() const { return (desc_.mem_flags & Wkmi::kFineGrain); }
+  inline bool IsHostAccessible() const { return (desc_.mem_flags & Wkmi::kHostAccess); }
   inline bool IsSameAdapter(const LUID &luid) const {
     return (desc_.adapter_luid.HighPart == luid.HighPart &&
       desc_.adapter_luid.LowPart == luid.LowPart);
@@ -276,6 +278,16 @@ public:
   // the allocation lifetime to prevent KMD-side eviction/trim of backing pages.
   ErrorCode LockSystemMemory();
   ErrorCode UnlockSystemMemory();
+
+  // Return a CPU view via D3DKMTLock2. Needs Wkmi::kHostAccess.
+  ErrorCode CpuMap(void** out_cpu_addr);
+  ErrorCode CpuUnmap();
+
+  // Place the Lock2 CPU view on the caller's reserved target_va, keeping ownership of the
+  // address Lock2 chose. One view per allocation: a second target_va is refused rather than
+  // silently invalidating the first.
+  ErrorCode CpuMapToVa(void* target_va, size_t size);
+  ErrorCode CpuUnmapFromVa(void* target_va, size_t size);
   ErrorCode CreatePhysicalMemory();
   ErrorCode FreePhysicalMemory();
 
@@ -318,6 +330,12 @@ private:
 
   bool is_phymem_created = false; // status of physical memory allocation
   bool is_sysmem_locked_ = false; // kSystem allocation pinned via D3DKMTLock2
+  bool is_cpu_mapped_ = false;    // CPU mapping held via CpuMap()
+
+  // CpuMapToVa() state: the caller VA the view was moved onto, and the address Lock2 picked.
+  // The latter stays ours because Unlock2 munmaps it and must not hit an unrelated mapping.
+  void* cpu_view_va_ = nullptr;
+  void* cpu_lock_addr_ = nullptr;
 
   // Number of outstanding GPU mappings of a user pointer.
   uint32_t mapping_count_ = 1;
