@@ -1,0 +1,93 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 644B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/python:3.12-slim
+#2 DONE 3.3s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [internal] load build context
+#4 transferring context: 5.43MB 0.0s done
+#4 DONE 0.0s
+
+#5 [1/5] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+#5 resolve docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 done
+#5 sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 1.75kB / 1.75kB done
+#5 sha256:d497f3e5689c500c07dd6c13dee73cd21ed4da604e09ecd99059843c09ab8cd6 5.66kB / 5.66kB done
+#5 sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861 0B / 29.84MB 0.1s
+#5 sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 10.37kB / 10.37kB done
+#5 sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861 5.24MB / 29.84MB 1.0s
+#5 sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861 15.73MB / 29.84MB 1.2s
+#5 sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861 18.87MB / 29.84MB 1.3s
+#5 sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861 29.84MB / 29.84MB 1.5s
+#5 sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861 29.84MB / 29.84MB 1.5s done
+#5 sha256:30cf67d7101c07c55eef20970bc403fbde5f8600c2c4c38b4881a2da4fffb0b6 0B / 1.29MB 1.6s
+#5 extracting sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861 0.1s
+#5 sha256:30cf67d7101c07c55eef20970bc403fbde5f8600c2c4c38b4881a2da4fffb0b6 1.05MB / 1.29MB 2.0s
+#5 sha256:30cf67d7101c07c55eef20970bc403fbde5f8600c2c4c38b4881a2da4fffb0b6 1.29MB / 1.29MB 2.2s done
+#5 sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712 0B / 12.12MB 2.2s
+#5 extracting sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861 0.6s done
+#5 extracting sha256:30cf67d7101c07c55eef20970bc403fbde5f8600c2c4c38b4881a2da4fffb0b6
+#5 sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712 1.05MB / 12.12MB 2.6s
+#5 extracting sha256:30cf67d7101c07c55eef20970bc403fbde5f8600c2c4c38b4881a2da4fffb0b6 0.2s done
+#5 sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712 3.15MB / 12.12MB 2.7s
+#5 extracting sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712
+#5 sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712 12.12MB / 12.12MB 2.8s done
+#5 sha256:286d8c291daa64125703b22c3d009462bcae0b630eaa16ad5b934502c4917233 0B / 248B 2.9s
+#5 sha256:286d8c291daa64125703b22c3d009462bcae0b630eaa16ad5b934502c4917233 248B / 248B 3.2s done
+#5 extracting sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712 0.5s done
+#5 extracting sha256:286d8c291daa64125703b22c3d009462bcae0b630eaa16ad5b934502c4917233 done
+#5 DONE 3.5s
+
+#6 [2/5] RUN python -m pip install --no-cache-dir pytest==8.4.2 ruamel.yaml==0.18.16
+#6 2.012 Collecting pytest==8.4.2
+#6 2.111   Downloading pytest-8.4.2-py3-none-any.whl.metadata (7.7 kB)
+#6 2.509 Collecting ruamel.yaml==0.18.16
+#6 2.539   Downloading ruamel.yaml-0.18.16-py3-none-any.whl.metadata (25 kB)
+#6 2.654 Collecting iniconfig>=1 (from pytest==8.4.2)
+#6 2.683   Downloading iniconfig-2.3.1-py3-none-any.whl.metadata (2.8 kB)
+#6 2.794 Collecting packaging>=20 (from pytest==8.4.2)
+#6 2.823   Downloading packaging-26.4-py3-none-any.whl.metadata (3.5 kB)
+#6 2.929 Collecting pluggy<2,>=1.5 (from pytest==8.4.2)
+#6 2.958   Downloading pluggy-1.7.0-py3-none-any.whl.metadata (5.0 kB)
+#6 3.072 Collecting pygments>=2.7.2 (from pytest==8.4.2)
+#6 3.101   Downloading pygments-2.21.0-py3-none-any.whl.metadata (2.5 kB)
+#6 3.232 Collecting ruamel.yaml.clib>=0.2.7 (from ruamel.yaml==0.18.16)
+#6 3.262   Downloading ruamel_yaml_clib-0.2.15-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (3.5 kB)
+#6 3.294 Downloading pytest-8.4.2-py3-none-any.whl (365 kB)
+#6 3.393 Downloading ruamel.yaml-0.18.16-py3-none-any.whl (119 kB)
+#6 3.424 Downloading iniconfig-2.3.1-py3-none-any.whl (7.6 kB)
+#6 3.453 Downloading packaging-26.4-py3-none-any.whl (140 kB)
+#6 3.485 Downloading pluggy-1.7.0-py3-none-any.whl (27 kB)
+#6 3.514 Downloading pygments-2.21.0-py3-none-any.whl (1.3 MB)
+#6 3.560    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.3/1.3 MB 26.5 MB/s eta 0:00:00
+#6 3.589 Downloading ruamel_yaml_clib-0.2.15-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (788 kB)
+#6 3.597    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 788.2/788.2 kB 114.0 MB/s eta 0:00:00
+#6 3.620 Installing collected packages: ruamel.yaml.clib, pygments, pluggy, packaging, iniconfig, ruamel.yaml, pytest
+#6 4.674 Successfully installed iniconfig-2.3.1 packaging-26.4 pluggy-1.7.0 pygments-2.21.0 pytest-8.4.2 ruamel.yaml-0.18.16 ruamel.yaml.clib-0.2.15
+#6 4.674 WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+#6 4.824
+#6 4.824 [notice] A new release of pip is available: 25.0.1 -> 26.3
+#6 4.824 [notice] To update, run: pip install --upgrade pip
+#6 DONE 5.4s
+
+#7 [3/5] WORKDIR /review/sdk
+#7 DONE 0.0s
+
+#8 [4/5] COPY projects/rocprofiler-sdk/source/share/rocprofiler-sdk/config.yaml source/share/rocprofiler-sdk/config.yaml
+#8 DONE 0.0s
+
+#9 [5/5] COPY projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics tests/gfx1100-cycle-metrics
+#9 DONE 0.0s
+
+#10 exporting to image
+#10 exporting layers
+#10 exporting layers 0.2s done
+#10 writing image sha256:7f5e643f81e1d75081b206549980e44ff69074bed2430e9aaeddb8fddbe7addf done
+#10 naming to docker.io/library/codex-gfx1100-sdk-review:20261202 done
+#10 DONE 0.2s
