@@ -68,6 +68,14 @@ class Event {
   int32_t get_event_type(uint32_t* ev_type);
 };
 
+// Event handles given to callers are Event pointers. Track the live ones so a
+// stale, destroyed or made-up handle is rejected instead of dereferenced.
+void RegisterEventHandle(rsmi_event_handle_t handle);
+// Returns the Event for a live handle, or nullptr when the handle is unknown.
+Event* LookupEventHandle(rsmi_event_handle_t handle);
+// Forgets a live handle. Returns false when the handle was not live.
+bool UnregisterEventHandle(rsmi_event_handle_t handle);
+
 }  // namespace amd::smi::evt
 
 #endif  // INCLUDE_ROCM_SMI_ROCM_SMI_COUNTERS_H_
