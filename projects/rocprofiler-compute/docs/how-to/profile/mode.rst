@@ -896,16 +896,17 @@ workload (counter data, traces) untouched:
 ML API trace
 ============
 
-ML API trace maps performance counters to the ML framework operators that
-launched each GPU kernel. Pass the frameworks to ``--trace-ml-api``,
-separated by spaces:
+ML API trace maps the performance counters of each GPU kernel to the ML
+framework operator that launched it. Pass the frameworks to
+``--trace-ml-api``, separated by spaces:
 
 * ``torch``: PyTorch operators (see :ref:`torch-operator-mapping`)
 * ``triton``: Triton kernels launched from Python (see :ref:`triton-trace`)
-* ``jax``: JAX compiled functions and eager primitives (see :ref:`jax-trace`)
+* ``jax``: JAX compiled calls and eager operations (see :ref:`jax-trace`)
 
 Without values, ``--trace-ml-api`` traces every framework in this list. Every
-run also records user ROCTx regions, so ``user`` is not a profile value.
+run also records user ROCTx regions, so ``--trace-ml-api`` has no ``user``
+value.
 
 .. warning::
 
@@ -927,7 +928,7 @@ it, use ``--list-operators user`` or ``--operator 'user:PATTERN'``.
    * JAX and ``torch.compile`` compile a function on its first call. While
      compiling, they try several candidate kernels to pick the fastest.
    * The candidate kernels differ between profiling passes, so analyze can
-     stop with a pass marker mismatch error.
+     stop with a "Pass marker mismatch" error.
    * To avoid this, run the workload once without the profiler to fill its
      compilation cache, then profile it. For JAX, first turn on the
      `persistent compilation cache
@@ -1134,8 +1135,9 @@ Example:
 :doc:`../analyze/cli`) to list and filter operators. ``--operator`` takes
 shell-style glob patterns, such as ``--operator 'torch:*relu*'`` or
 ``--operator '*/aten::addmm'``. A pattern can match an operator name or its
-call path. A framework prefix limits a pattern to that framework (see
-:ref:`operator-filtering`). To select all operators, pass no arguments or ``**``.
+call path. A group prefix such as ``torch:`` limits a pattern to that group
+(see :ref:`operator-filtering`). To select all operators, pass no arguments or
+``**``.
 
 Combining Torch operator with other options
 -------------------------------------------
@@ -1205,26 +1207,27 @@ To analyze the captured Triton kernels, use ``--list-operators triton`` and
 JAX trace
 =========
 
-ROCm Compute Profiler can map performance counters to the ``jax.jit``,
-``jax.pmap``, or ``jax.shard_map`` call, or the eager primitive (one JAX
-operation run outside ``jax.jit``), that launched them. Enable it with the
-``--trace-ml-api jax`` option.
+ROCm Compute Profiler can map performance counters to the JAX call that
+launched each kernel. That call is a ``jax.jit``, ``jax.pmap``, or
+``jax.shard_map`` call, or an eager operation: one JAX operation run outside
+``jax.jit``. Enable it with the ``--trace-ml-api jax`` option.
 
 .. note::
 
    * A ``jax.jit`` function called inside another one does not get its own
      operator. XLA compiles it into the outer function, so its kernels
-     appear under the outer call, like ``matmul_relu``, which ``train_step``
-     calls in the example below.
+     appear under the outer call. In the example below, the kernels of
+     ``matmul_relu`` appear under ``train_step``, which calls it.
    * Kernels that JAX launches from its own worker threads are not
-     attributed. Multi-GPU ``jax.pmap`` and ``jax.shard_map`` calls launch
-     their kernels this way. Analyze reports them as unmatched dispatches.
+     attributed to any operator. Multi-GPU ``jax.pmap`` and
+     ``jax.shard_map`` calls launch their kernels this way. Analyze reports
+     them as unmatched dispatches.
 
 Requirements
 ------------
 
-* JAX 0.11 for ROCm. See `Install JAX for ROCm
-  <https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/jax/install.html>`_.
+* JAX for ROCm in the profiling environment (see `Install JAX for ROCm
+  <https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/jax/install.html>`_).
 * The application must be a Python script or a Python command.
 
 Usage
@@ -1255,10 +1258,11 @@ To analyze the captured JAX operators, use ``--list-operators jax`` and
    jax.dot_general jax_workload.py:39 (calls: 1, dispatches: 1, total: 0.01 ms, ...)
    └─ gemm_fusion_dot_general_1 (id 3) (dispatches: 1, total: 0.01 ms)
 
-* Each root is one call of ``jax.jit``, ``jax.pmap``, or ``jax.shard_map``,
-  or one eager primitive such as ``jax.dot_general``. The source line of the
-  call follows the name.
-* The kernels under a root are the ones XLA compiled for that call.
+* Each top-level operator is one ``jax.jit``, ``jax.pmap``, or
+  ``jax.shard_map`` call, or one eager operation such as ``jax.dot_general``.
+  The file and line of the call follow its name.
+* The kernels under an operator are the kernels that XLA compiled for that
+  call.
 
 .. _profile-vllm-workloads:
 
