@@ -16,9 +16,10 @@ Three jobs, in order:
 2. **Check the code object version** of both sides before anything links.  A
    cov mismatch does not fail at link time -- it fails later, at HIP module
    load, with an error that points nowhere near the cause.  RCCL emits cov=6
-   (``amdhsa_code_object_version 600``) and FlyDSL lowers with
-   ``rocdl-attach-target abi=600``; this module asserts they agree and raises
-   at import rather than letting a doomed kernel compile.
+   (``amdhsa_code_object_version 600``) and FlyDSL lowers with ``abi=600``
+   (``rocdl-attach-target`` before FlyDSL 0.5.5, the ``#rocdl.target``
+   attribute from 0.5.5); this module asserts they agree and raises at
+   import rather than letting a doomed kernel compile.
 
 3. **Slim** it.  This is not an optimization -- it is load-bearing, and
    without it nothing in this package works.  See ``slim_bitcode`` below.
@@ -149,11 +150,58 @@ def bitcode_code_object_version(bc: Path | str) -> int:
     return int(m.group(1))
 
 
-_ABI_RE = re.compile(r"\babi=(\d+)")
+# ``abi=600`` in a pass-pipeline fragment (FlyDSL <= 0.5.x before 0.5.5) and
+# ``abi = "600"`` inside a ``#rocdl.target<...>`` attribute (FlyDSL >= 0.5.5).
+_ABI_RE = re.compile(r'\babi\s*=\s*"?(\d+)"?')
+
+
+def _abi_from_backend(backend) -> tuple[int | None, list[str]]:
+    """Find the cov FlyDSL's ROCm backend lowers to, wherever it states it.
+
+    Returns ``(cov or None, places_searched)``.  Two layouts exist:
+
+    * FlyDSL before 0.5.5 attaches the target in the pass pipeline:
+      ``rocdl-attach-target{... abi=600 ...}`` in ``pipeline_fragments()``.
+    * FlyDSL 0.5.5 moved every compile option into the one
+      ``#rocdl.target<O = 2, ..., abi = "600">`` attribute returned by
+      ``gpu_module_targets()``; the pipeline no longer names ``abi``.
+
+    Both are tried, newest first.  ``gpu_module_targets`` changed signature
+    between versions (no arguments in 0.5.0, keyword ``compile_hints`` in
+    0.5.5) and returns an empty list where the pipeline carries the target,
+    so each call is guarded.
+    """
+    searched: list[str] = []
+
+    targets_fn = getattr(backend, "gpu_module_targets", None)
+    if targets_fn is not None:
+        searched.append("gpu_module_targets()")
+        for call in (lambda: targets_fn(compile_hints={}), lambda: targets_fn()):
+            try:
+                targets = list(call() or ())
+            except TypeError:
+                continue
+            for t in targets:
+                if "rocdl.target" in t:
+                    m = _ABI_RE.search(t)
+                    if m:
+                        return int(m.group(1)), searched
+            break
+
+    frags_fn = getattr(backend, "pipeline_fragments", None)
+    if frags_fn is not None:
+        searched.append("pipeline_fragments() rocdl-attach-target")
+        for frag in frags_fn(compile_hints={}):
+            if "rocdl-attach-target" in frag:
+                m = _ABI_RE.search(frag)
+                if m:
+                    return int(m.group(1)), searched
+
+    return None, searched
 
 
 def flydsl_code_object_version() -> int:
-    """Read the cov FlyDSL will lower to, from its own pipeline.
+    """Read the cov FlyDSL will lower to, from its own backend.
 
     FlyDSL auto-detects ``chip=`` from the node it runs on, so this must be
     called where the kernel will actually be compiled -- on a login node
@@ -168,16 +216,14 @@ def flydsl_code_object_version() -> int:
             "numpy and torch -- install both."
         ) from e
 
-    frags = get_backend().pipeline_fragments(compile_hints={})
-    for frag in frags:
-        if "rocdl-attach-target" in frag:
-            m = _ABI_RE.search(frag)
-            if m:
-                return int(m.group(1))
-    raise RcclBitcodeError(
-        "no rocdl-attach-target fragment with an abi= setting in FlyDSL's "
-        "pipeline; cannot verify ABI compatibility."
-    )
+    cov, searched = _abi_from_backend(get_backend())
+    if cov is None:
+        raise RcclBitcodeError(
+            "could not find FlyDSL's code object version (abi=) in "
+            + " or ".join(searched or ["its ROCm backend"])
+            + "; cannot verify ABI compatibility with the RCCL bitcode."
+        )
+    return cov
 
 
 def check_abi(bc: Path | str, *, strict: bool = True) -> tuple[int, int]:
