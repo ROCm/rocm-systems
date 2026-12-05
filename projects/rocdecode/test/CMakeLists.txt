@@ -271,6 +271,23 @@ add_test(
 )
 set_test_env(video_decodeCaps)
 
+# rocDecodeDeviceContextTest: with a decoder on device N, rocDecGetVideoFrame,
+# rocDecReconfigureDecoder and rocDecDestroyDecoder called from a thread whose current device
+# is 0 must work on device N and leave device 0 current. Skipped with fewer than two GPUs.
+add_test(
+  NAME
+  rocDecode_Device_Context_Test
+  COMMAND
+    "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${ROCM_PATH}/share/rocdecode/test/rocDecodeDeviceContextTest"
+                              "${CMAKE_CURRENT_BINARY_DIR}/rocdecodedevicecontexttest"
+            --build-generator "${CMAKE_GENERATOR}"
+            --test-command "rocdecodedevicecontexttest"
+            -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-H265.265
+)
+set_test_env(rocDecode_Device_Context_Test)
+set_property(TEST rocDecode_Device_Context_Test PROPERTY SKIP_REGULAR_EXPRESSION "device context test skipped!")
+
 # Windows only - rocDecodeMissingVaLibTest: rocdecode.dll must fail cleanly when the
 # TheRock VA-API DLLs cannot be found. TheRock builds load them at runtime; a
 # directly linked rocdecode.dll could not even be loaded without them.
