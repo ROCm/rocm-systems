@@ -14,9 +14,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Added the arguments of each Triton launch to the operator call tree.
 
-* Added JAX to experimental ML API tracing.
-  * Profile with `--experimental --trace-ml-api jax`. With no values, `--trace-ml-api` now traces `torch`, `triton`, and `jax`.
-  * Analyze with `--list-operators jax` / `--operator jax:PATTERN`.
+* Added JAX operator tracing to the `--trace-ml-api` option.
 
 * Metric IDs now come from the metric library, such as `compute.salu_util`. The old positional IDs, such as `11.2.2`, are now called metric view IDs and are deprecated.
   * `--block` and `--list-metrics` accept metric IDs.
