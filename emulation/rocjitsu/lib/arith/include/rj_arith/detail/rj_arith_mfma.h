@@ -308,9 +308,9 @@ int rj_arith_v_mfma_f32_16x16x4_f32_w64(uint64_t flags, uint64_t controls, uint3
 
 // MI350X (gfx950) FP32 MFMA: Compatibility and Loose retain fast SIMD reduction (ignoring
 // RJ_ARITH_FP16_OVFL and applying CDNA4 adjacent-block CBSZ/ABID broadcast with lane % 16
-// clamping when 1 << CBSZ > 64 / M). bit-exact modes additionally honor symmetric
-// FP32 input/output denormal flushing and MI350X NaN/0*Inf priority; split denormal flags
-// or CBSZ >= 5 return UNSUPPORTED_SEMANTICS in strict modes and fall back when allowed.
+// clamping when 1 << CBSZ > 64 / M). bit-exact modes additionally honor independent
+// FP32 input and output denormal flushing at each accumulation step and MI350X NaN/0*Inf
+// priority; CBSZ >= 5 returns UNSUPPORTED_SEMANTICS in strict modes and falls back when allowed.
 int rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
                                                   uint32_t *const *d, const uint32_t *const *a,
                                                   const uint32_t *const *b,
