@@ -121,8 +121,6 @@ class KernelRooflineData(Base):
     l1_cache_data = Column(Float)
     l2_cache_data = Column(Float)
     device_memory_data = Column(Float)
-    # Retained for existing consumers; removal is tracked in AIPROFCOMP-1016.
-    hbm_cache_data = Column(Float)
     lds_cache_data = Column(Float)
 
     # Roofline data point can have one kernel

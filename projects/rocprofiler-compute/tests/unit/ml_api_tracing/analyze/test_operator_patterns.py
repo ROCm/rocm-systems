@@ -45,6 +45,7 @@ def test_check_backends_traced_rejects(backends, traced_frameworks, message):
     "pattern, expected",
     [
         ("torch:*conv*", ("torch", "*conv*")),
+        ("jax:*train_step*", ("jax", "*train_step*")),
         ("torch:*/aten::addmm", ("torch", "*/aten::addmm")),
         ("*/aten::addmm", (None, "*/aten::addmm")),
         ("*relu*", (None, "*relu*")),

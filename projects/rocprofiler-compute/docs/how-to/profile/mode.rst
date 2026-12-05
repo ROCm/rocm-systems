@@ -1004,8 +1004,6 @@ The Torch trace feature currently has the following limitations:
 
 * The ``--trace-ml-api torch`` option requires the application to be a Python command or Python script.
 
-* The workload's Python version must match the Python version used by ``roctx``.
-
 * This feature adds instrumentation overhead to track operator boundaries. For performance-critical measurements, consider profiling without this option first.
 
 If PyTorch and ROCm come from different installations, the workload aborts while
@@ -1061,7 +1059,7 @@ Example:
 :doc:`../analyze/cli`) to list and filter operators. ``--operator`` takes
 shell-style glob patterns, such as ``--operator 'torch:*relu*'`` or
 ``--operator '*/aten::addmm'``. A pattern can match an operator name or its
-call path. A ``torch:`` or ``triton:`` prefix limits a pattern to that
+call path. A ``torch:``, ``triton:``, or ``jax:`` prefix limits a pattern to that
 framework. To select all operators, pass no arguments or ``**``.
 
 Combining Torch operator with other options
@@ -1134,6 +1132,49 @@ pass :ref:`--trace-ml-api <ml-api-trace>` with no values.
 To analyze the captured Triton kernels, use ``--list-operators triton`` and
 ``--operator 'triton:PATTERN'`` in analyze mode (see :doc:`../analyze/cli`).
 
+.. _jax-trace:
+
+JAX trace
+=========
+
+ROCm Compute Profiler can map performance counters to the ``jax.jit``,
+``jax.pmap``, or ``jax.shard_map`` compiled call, or the eager primitive, that
+launched them. Enable it with the ``--trace-ml-api jax`` option. It writes the
+same ``ml_api_trace`` output as Torch and Triton trace and is analyzed the same
+way.
+
+A nested or inner JAX call is not listed as a child operator; its kernels stay
+under the outer compiled call or eager primitive. Kernels launched from another
+thread are not attributed.
+
+.. warning::
+
+   JAX trace is currently an experimental feature. You must pass
+   ``--experimental`` to both **profile** and **analyze** commands when using the
+   JAX trace related options (``--trace-ml-api jax`` for profile;
+   ``--list-operators jax`` and ``--operator 'jax:PATTERN'`` for analyze).
+
+Requirements
+------------
+
+* ROCm JAX in the profiling environment. See `Install JAX for ROCm
+  <https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/jax/install.html>`_.
+  JAX 0.11 requires ``numpy`` 2.1 or later.
+* The application must be a Python script or a Python command.
+
+Usage
+-----
+
+To enable JAX mapping, use ``--experimental`` with the
+``--trace-ml-api jax`` option:
+
+.. code-block:: shell-session
+
+   $ rocprof-compute profile --experimental --trace-ml-api jax --name jax_workload -- python jax_workload.py
+
+To analyze the captured JAX operators, use ``--list-operators jax`` and
+``--operator 'jax:PATTERN'`` in analyze mode (see :doc:`../analyze/cli`).
+
 .. _ml-api-trace:
 
 ML API trace
@@ -1142,8 +1183,8 @@ ML API trace
 ``--trace-ml-api`` without values traces every supported ML framework.
 Every ``--trace-ml-api`` run also records user ROCTx regions.
 
-The accepted framework values are ``torch`` and ``triton``, separated by
-spaces, as in ``--trace-ml-api torch triton``. User regions are always
+The accepted framework values are ``torch``, ``triton``, and ``jax``, separated by
+spaces, as in ``--trace-ml-api torch triton jax``. User regions are always
 included, so ``user`` is not a profile value.
 
 .. warning::
@@ -1151,12 +1192,14 @@ included, so ``user`` is not a profile value.
    ML API trace is currently an experimental feature. You must pass
    ``--experimental`` when using it.
 
+The workload's Python version must match the Python version used by ``roctx``.
+
 .. code-block:: shell-session
 
    $ rocprof-compute profile --experimental --trace-ml-api --name torch_triton_net -- python torch_triton_net.py
 
 The output is the same as naming every framework, as in
-``--trace-ml-api torch triton``. Each kernel is attributed to the framework
+``--trace-ml-api torch triton jax``. Each kernel is attributed to the framework
 that launched it. Analyze the results with ``--list-operators`` and
 ``--operator`` (see :doc:`../analyze/cli`). To select a user ROCTx region and
 the GPU work inside it, use ``--list-operators user`` or

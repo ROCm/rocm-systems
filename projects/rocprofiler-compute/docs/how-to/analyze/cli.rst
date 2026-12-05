@@ -712,12 +712,6 @@ Default file/folder name ``rocprof_compute_<uuid>`` can be overridden using ``--
 Analysis database schema
 ========================
 
-Schema version 2.5.1 adds ``device_memory_data`` to
-``compute_kernel_roofline_data``. It stores each kernel's arithmetic intensity
-at device memory, which can be HBM or VRAM. The existing ``hbm_cache_data``
-column contains the same values for compatibility. Use ``device_memory_data``
-for new queries. Existing database files keep their original schema.
-
 Analysis database tables
 
 .. image:: ../../data/analyze/analysis_data_dump_schema.png
@@ -800,7 +794,7 @@ lists the operators and ignores ``--operator``.
 List all operators
 ---------------------
 
-``--list-operators`` accepts ``torch``, ``triton``, and ``user``, separated
+``--list-operators`` accepts ``torch``, ``triton``, ``jax``, and ``user``, separated
 by spaces. For example, ``--list-operators torch user`` lists both groups.
 With no values, it lists every captured operator and user ROCTx region.
 
@@ -914,7 +908,7 @@ Filtering by Operator
 case-sensitive. A pattern can match an operator's name or its full call path,
 such as ``nn.Module.Net.forward/aten::addmm``.
 
-Use ``torch:``, ``triton:``, or ``user:`` to limit a pattern to that group.
+Use ``torch:``, ``triton:``, ``jax:``, or ``user:`` to limit a pattern to that group.
 A pattern without a prefix uses the most recent prefix. Before any prefix,
 the pattern matches every traced framework and user ROCTx regions.
 Separate patterns with spaces and quote them so the shell does not expand
@@ -992,6 +986,16 @@ After profiling with ``--experimental --trace-ml-api triton`` (see
 ``--operator 'triton:PATTERN'``, such as ``--operator 'triton:*rmsnorm_kernel*'``.
 Each Triton node shows its kernel arguments by name. Scalar and
 ``tl.constexpr`` arguments show their value (see :ref:`operator-call-tree`).
+
+
+JAX operator analysis
+=====================
+
+After profiling with ``--experimental --trace-ml-api jax`` (see
+:ref:`jax-trace`), use ``--list-operators jax`` and
+``--operator 'jax:PATTERN'``, such as ``--operator 'jax:*train_step*'``.
+They print a ``JAX Operator Call Tree:`` with kernels as children of the
+compiled function or eager primitive.
 
 
 .. _cli-debug-options:
