@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""GPU checks for the torch backend tensor method wraps."""
+"""GPU checks of the tensor methods that the torch backend wraps."""
 
 from ml_api_tracing.inject_roctx import marker_ranges
 from ml_api_tracing.inject_roctx.backends import torch as torch_backend

@@ -15,7 +15,7 @@ FAKE_JAX_INIT = "/opt/fake/jax/__init__.py"
 
 
 class FakePjitFunction:
-    """Stand-in for jaxlib._jax.PjitFunction: calls body."""
+    """Stand-in for jaxlib._jax.PjitFunction that calls body."""
 
     def __init__(self, name, body):
         self.__name__ = name
@@ -53,7 +53,7 @@ class ScopeRecorder:
 
 
 class BlockingBody:
-    """jit body that holds its range open until released."""
+    """A jit body that holds its range open until the test releases it."""
 
     def __init__(self):
         self.entered = threading.Event()

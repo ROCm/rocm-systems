@@ -778,10 +778,11 @@ Analysis database example
 ML API operator analysis
 ========================
 
-These options read a workload profiled with
-:ref:`--trace-ml-api <ml-api-trace>`. They are experimental and need
-``--experimental``. Operators belong to groups: one for each traced
-framework, such as ``torch``, and ``user`` for user ROCTx regions.
+``--list-operators`` and ``--operator`` read a workload profiled with
+:ref:`--trace-ml-api <ml-api-trace>`. Both options are experimental and need
+``--experimental``. Each operator belongs to a group. There is one group for
+each traced framework, such as ``torch``, and the ``user`` group holds user
+ROCTx regions.
 
 If you pass both ``--list-operators`` and ``--operator``, rocprof-compute
 lists the operators and ignores ``--operator``.
@@ -868,7 +869,8 @@ operator shows the source file and line it was called from, when available,
 and each kernel appears under the operator that launched it.
 
 Each operator also shows the arguments of its calls. Tensors show their data
-type and shape, and other values show their type. When all calls of an
+type and shape. For other values, PyTorch nodes show the type and Triton nodes
+show the value. When all calls of an
 operator had the same arguments, the arguments follow the operator name as
 ``args=(...)``. Otherwise, an ``args variants`` block lists the five most
 common sets, each with its number of calls. The arguments show which input
@@ -906,8 +908,8 @@ Filtering by Operator
 case-sensitive. A pattern can match an operator's name or its full call path,
 such as ``nn.Module.Net.forward/aten::addmm``.
 
-Put a group name and a colon before a pattern, such as ``torch:``, to limit it
-to that group.
+Put a group name and a colon before a pattern to limit it to that group, as
+in ``torch:*relu*``.
 A pattern without a prefix uses the most recent prefix. Before any prefix,
 the pattern matches every traced framework and user ROCTx regions.
 Separate patterns with spaces and quote them so the shell does not expand
