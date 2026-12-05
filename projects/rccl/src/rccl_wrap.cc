@@ -1310,10 +1310,16 @@ inline size_t ddaTierCapWithRsLargeComm(const rcclArchThresholds* table, const s
   return std::max(cap, largeCommMaxBytes);
 }
 
-// The table's LL tier cap, with the ReduceScatter large-comm window (ddaRsLLLargeComm*).
+// The table's LL tier cap, with the ReduceScatter large-comm window (ddaRsLLLargeComm*). A set ddaAgLLMaxBytes
+// caps the AllGather tier; it never raises it.
 inline size_t ddaLLTierCapFromTable(const rcclArchThresholds* table, ncclFunc_t func, int nRanks) {
-  return ddaTierCapWithRsLargeComm(table, table->ddaLLMax, table->ddaLLMaxPerRank, table->ddaLargeCommLLMaxPerRank,
-                                   func, nRanks, table->ddaRsLLLargeCommMinRanks, table->ddaRsLLLargeCommMaxBytes);
+  const size_t cap =
+      ddaTierCapWithRsLargeComm(table, table->ddaLLMax, table->ddaLLMaxPerRank, table->ddaLargeCommLLMaxPerRank,
+                                func, nRanks, table->ddaRsLLLargeCommMinRanks, table->ddaRsLLLargeCommMaxBytes);
+  if (func != ncclFuncAllGather || table->ddaAgLLMaxBytes == 0) {
+    return cap;
+  }
+  return std::min(cap, table->ddaAgLLMaxBytes);
 }
 
 inline size_t rcclDdaLLThresholdTab(const rcclArchThresholds* table, ncclFunc_t func, int nRanks) {
