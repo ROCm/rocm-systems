@@ -45,6 +45,7 @@ class FabricReduceScatterCoverageConfigTest(unittest.TestCase):
                                        int(environment['RCCL_DDA_LL128_THRESHOLD']))
                 if test['test_filter'].startswith(('DdaFabric', 'DdaFp8MPI_Vmm')):
                     self.assertEqual(environment['RCCL_DDA_LL128'], '0')
+                    self.assertEqual(environment['RCCL_DDA_LL128_THRESHOLD'], '0')
                 if test['test_filter'] == 'DdaFp8MPI_Vmm.ReduceScatter':
                     self.assertEqual(environment['RCCL_DDA_LL'], '0')
                     self.assertEqual(environment['RCCL_DDA_LL_THRESHOLD'], '-1')

@@ -68,7 +68,7 @@
       "num_nodes": 1,
       "num_gpus": 2,
       "timeout": 300,
-      "env_variables": {"RCCL_DDA_LL128": "0"},
+      "env_variables": {"RCCL_DDA_LL128": "0", "RCCL_DDA_LL128_THRESHOLD": "0"},
       "tests": [
         {"name": "InPlace", "test_filter": "DdaFabricSimple.ReduceScatterInPlace", "env_variables": {}},
         {"name": "OutOfPlace", "test_filter": "DdaFabricSimple.ReduceScatterOutOfPlace", "env_variables": {}},
