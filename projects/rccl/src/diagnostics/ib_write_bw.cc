@@ -50,6 +50,16 @@ NCCL_PARAM(DiagIbBwTimeout, "DIAGNOSTICS_IB_BW_TIMEOUT", 5);
 #define IB_BW_DMA_SUFFIX "_dma"
 // Per-rank outlier lines printed per mode before the remainder is reported as one count.
 #define IB_BW_OUTLIER_REPORT_MAX 8
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+// [RCCL] ROCm perftest spells it --use_rocm; a CUDA build needs libcuda.so, so that build runs from host memory.
+#define IB_BW_GPU_FLAG "--use_rocm"
+#define IB_BW_GPU_DMABUF_FLAG "--use_rocm_dmabuf"
+#define IB_BW_GPU_MEMORY "rocm"
+#else
+#define IB_BW_GPU_FLAG "--use_cuda"
+#define IB_BW_GPU_DMABUF_FLAG "--use_cuda_dmabuf"
+#define IB_BW_GPU_MEMORY "cuda"
+#endif
 
 namespace {
 
@@ -208,8 +218,8 @@ static int segmentCount(const char* name) {
 static int probeCapabilities(LocalInfo* local) {
   char output[IB_BW_TOOL_OUTPUT_BYTES];
   int exitCode = ncclDiagChildRun("ib_write_bw --help", IB_BW_TIMEOUT_SEC, output, IB_BW_TOOL_OUTPUT_BYTES);
-  local->cuda = strstr(output, "--use_cuda") != nullptr;
-  local->dmabuf = local->cuda && strstr(output, "--use_cuda_dmabuf") != nullptr;
+  local->cuda = strstr(output, IB_BW_GPU_FLAG) != nullptr;
+  local->dmabuf = local->cuda && strstr(output, IB_BW_GPU_DMABUF_FLAG) != nullptr;
   return exitCode;
 }
 
@@ -306,7 +316,7 @@ static bool buildCommand(char* out, int outSize, bool server, const LocalInfo& l
     return false;
   char cuda[80] = "";
   if (cudaEnabled) {
-    snprintf(cuda, sizeof(cuda), " --use_cuda=%d%s", cudaDev, dmabufEnabled ? " --use_cuda_dmabuf" : "");
+    snprintf(cuda, sizeof(cuda), " " IB_BW_GPU_FLAG "=%d%s", cudaDev, dmabufEnabled ? " " IB_BW_GPU_DMABUF_FLAG : "");
   }
   int n = snprintf(out, outSize, "ib_write_bw -d %s -i %d -s %d --report_gbits -q %d -p %d -n %d%s", local.device,
                    local.port, IB_BW_PAYLOAD_BYTES, qps, port, IB_BW_ITERS, cuda);
@@ -480,7 +490,7 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
                  "memory=%s %s in comm 0x%lx",
                  cross ? "cross" : "same", serverRank, serverInfo.hostname, serverInfo.device, clientRank,
                  clientInfo.hostname, clientInfo.device,
-                 cudaEnabled ? (dmabufEnabled ? "cuda+dmabuf" : "cuda") : "host", detail,
+                 cudaEnabled ? (dmabufEnabled ? IB_BW_GPU_MEMORY "+dmabuf" : IB_BW_GPU_MEMORY) : "host", detail,
                  (unsigned long)comm->commHash);
     }
   }
