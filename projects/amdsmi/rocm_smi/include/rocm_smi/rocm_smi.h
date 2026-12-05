@@ -4982,8 +4982,9 @@ rsmi_status_t rsmi_counter_available_counters_get(uint32_t dv_ind, rsmi_event_gr
  *  @retval ::RSMI_STATUS_INSUFFICIENT_SIZE is returned if there were more
  *  processes for which information was available, but not enough space was
  *  provided as indicated by @p procs and @p num_items, on input.
- *  @retval ::RSMI_STATUS_NOT_SUPPORTED in a PID namespace other than the host's
- *  whose processes cannot be read at all, as without /proc or its devices file
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED in a PID namespace other than the
+ *  initial one whose processes cannot be read at all, as without /proc or its
+ *  devices file
  *  @retval ::RSMI_STATUS_PERMISSION in such a namespace, where the caller may not
  *  open /proc/devices or list /proc
  *  @retval another status in such a namespace where a read of /proc/devices, of

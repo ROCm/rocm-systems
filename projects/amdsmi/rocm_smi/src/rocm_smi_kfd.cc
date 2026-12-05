@@ -687,7 +687,8 @@ struct LocalGpusEntry {
 // The GPUs of this PID namespace's processes by PID, and pruned_at, when the
 // reads too old to reuse were last dropped; pruned_at starts at the clock's
 // epoch. Keeping a read first drops those reads if a reuse period has passed
-// since pruned_at, so after the last call the remaining reads stay until exit.
+// since pruned_at, so after the last call that keeps a read, the remaining
+// reads stay until exit.
 // SetProcPathRootForTesting() clears both. Never destroyed, like
 // AltContextIndex().
 struct LocalGpusMemo {

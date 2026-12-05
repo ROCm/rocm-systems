@@ -514,9 +514,9 @@ TEST(GpuUnit, PidNamespaceProcessGpusAreReadOncePerProcessForAWhile) {
   }
   // By default a read is reused for half a second. The test checks that
   // loosely: 0.6 s after the last read, the process is read again, and of two
-  // reads in a row within a quarter of a second, the second keeps the GPUs of
-  // the first. Tried until two reads come within a quarter of a second, so that
-  // a slow runner does not fail it.
+  // calls within a quarter of a second, the second keeps the GPUs that the
+  // first one read. Tried up to five times, until two calls come that close,
+  // so that a slow runner rarely fails it.
   bool were_reads_close = false;
   for (int attempt = 0; attempt < 5 && !were_reads_close; ++attempt) {
     ns.MoveQueue(kPid, kKfdGpuId);
@@ -1322,7 +1322,7 @@ bool RefuseStatCalls(int err, Refused refused) {
 template <size_t N>
 bool RefuseCalls(const uint32_t (&nrs)[N], int err) {
   // With n = N calls: instruction 1 goes to 3 + n, which allows, for another
-  // architecture; 3 + i, the check of the i-th call, goes to 4 + n, which
+  // architecture; 3 + i, the check of call i (from 0), goes to 4 + n, which
   // refuses, when the number is that call's, and to the next one otherwise.
   static_assert(N <= 254, "A jump skips at most 255 instructions; the first skips N + 1");
   const auto n = static_cast<uint8_t>(N);
@@ -1342,9 +1342,9 @@ bool RefuseCalls(const uint32_t (&nrs)[N], int err) {
   return SetSeccompFilter(filter.data(), filter.size());
 }
 
-// Makes getdents64(), through which readdir() reads a directory, fail with
-// `err` in this process from now on. Returns false where a seccomp filter
-// cannot be set.
+// Makes getdents64() (and getdents(), where there is one), through which
+// readdir() reads a directory, fail with `err` in this process from now on.
+// Returns false where a seccomp filter cannot be set.
 bool RefuseDirectoryReads(int err) {
   // glibc before 2.30 reads directories with getdents() where it has one;
   // where there is none (as on aarch64), the list names getdents64() twice,
