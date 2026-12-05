@@ -1753,9 +1753,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
   if (dsts.empty() || size == 0)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   // Reject more destinations than the packet's num_of_destination field can
-  // encode; see BlitSdmaBase::kMaxMulticastDsts. Callers route a larger
-  // broadcast to fan-out rather than reaching here, so this is a packet-shape
-  // guard rather than a limit the API surfaces.
+  // encode; see BlitSdmaBase::kMaxMulticastDsts. DmaCopyBroadcast attempts the
+  // packet and routes this INVALID_ARGUMENT to fan-out, so this is a packet-shape
+  // guard rather than a limit the API surfaces. This return - like the two above
+  // - must stay before any ring or signal state is touched so the caller can
+  // safely retry (see the declaration in amd_blit_sdma.h).
   if (dsts.size() > BlitSdmaBase::kMaxMulticastDsts)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
