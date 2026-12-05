@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/memory_pipeline.h"
+#include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
@@ -33,6 +34,7 @@
 #include "util/log.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cassert>
 #include <cmath>
@@ -143,7 +145,7 @@ void MemoryPipeline::release_wait_counters(Wavefront &wf, const WaitCounterToken
   }
 }
 
-VmAccessOutcome MemoryPipeline::complete_entry(PipelineEntry entry,
+VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
                                                std::unique_ptr<Instruction> &inst) {
   assert(inst.get() == entry.inst);
   // Keep the caller empty during writeback. Restore its ownership on scope exit
@@ -390,6 +392,10 @@ void MemoryPipeline::cancel(Wavefront &wf) {
     statistics_.finish(MemoryPipelineStatistics::Terminal::Cancelled);
     return true;
   });
+  if (issued_.empty()) {
+    statistics_.retry_depth(0);
+    return;
+  }
   std::queue<PipelineEntry> retained;
   while (!issued_.empty()) {
     PipelineEntry entry = issued_.front();
@@ -506,6 +512,12 @@ VmDataRoute classify_scalar_data_route(const ScalarMemState &d, const GpuVmAcces
                     d.elem_size < sizeof(uint32_t) ? d.elem_size : d.num_dwords * sizeof(uint32_t));
   }
 
+  // A uniform local grant proves the route of every word. Without one,
+  // classify individual words to preserve mixed peer routes and fault addresses.
+  if (d.num_dwords > 1 && d.load_dword_mask == 0xffff &&
+      access.local_grant_view(d.addr, d.num_dwords * sizeof(uint32_t))) {
+    return VmDataRoute::Local;
+  }
   VmDataRoute route = VmDataRoute::Local;
   for (uint32_t index = 0; index < d.num_dwords; ++index) {
     if ((d.load_dword_mask & (1u << index)) == 0) {
@@ -717,12 +729,16 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
     return d.block_dword_enabled(word) &&
            (!d.is_block_transfer || cu.owns_vgpr_range(wf, d.dst_reg_base + word, 1));
   };
+  const uint32_t size = d.wf_size;
+  const bool raw_load = !is_atomic && !d.sign_extend && size <= cu.vgpr_storage_lane_count() &&
+                        !wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count);
+  const bool raw_dwords = raw_load && d.elem_size == sizeof(uint32_t) && !d.d16_hi && !d.d16_lo;
 
   // Zero destination VGPRs for OOB lanes. Per AMD ISA spec, out-of-bounds
   // buffer loads return 0. exec_mask is the effective issue mask; ordinary OOB
   // accesses retain it while architecturally ignored resource types clear it.
   // Lanes without a returned value receive zero if they were active at issue.
-  uint64_t oob_mask = d.exec_mask & ~result_lanes;
+  const uint64_t oob_mask = d.exec_mask & ~result_lanes;
   if (oob_mask) {
     util::Logger::vm([&](auto &os) {
       static uint64_t oob_count = 0;
@@ -733,7 +749,9 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
          << "] OOB zeroing: exec=" << std::hex << d.exec_mask << " lane=" << d.lane_mask
          << " oob=" << oob_mask << std::dec << " dst=" << d.dst_reg_base << " vgprs=" << vgpr_count;
     });
-    for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
+  }
+  if (oob_mask && !raw_dwords) {
+    for (uint32_t lane = 0; lane < size; ++lane) {
       if (!(oob_mask & (1ULL << lane))) {
         continue;
       }
@@ -752,15 +770,14 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
   }
   // A dense halfword load widens into one VGPR or updates the selected half.
   // Resolve the register and the preservation policy once per wave.
-  const bool full_wave = (d.wf_size == 32 && result_lanes == UINT32_MAX) ||
-                         (d.wf_size == 64 && result_lanes == UINT64_MAX);
-  if (!wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) && !is_atomic && full_wave &&
-      d.elem_size == sizeof(uint16_t) && d.num_elems == 1 && !d.sign_extend && writes_dword(0) &&
-      d.wf_size <= cu.vgpr_storage_lane_count()) {
+  const bool full_wave =
+      (size == 32 && result_lanes == UINT32_MAX) || (size == 64 && result_lanes == UINT64_MAX);
+  if (raw_load && full_wave && d.elem_size == sizeof(uint16_t) && d.num_elems == 1 &&
+      writes_dword(0)) {
     auto *dst = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(d.dst_reg_base));
     const uint32_t shift = d.d16_hi ? 16 : 0;
     const uint32_t preserve = (d.d16_hi || d.d16_lo) && !cu.sram_ecc() ? ~(0xffffu << shift) : 0u;
-    for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
+    for (uint32_t lane = 0; lane < size; ++lane) {
       uint16_t halfword;
       std::memcpy(&halfword, d.response_data.data() + lane * sizeof(halfword), sizeof(halfword));
       const uint32_t retained = preserve ? (dst[lane] & preserve) : 0;
@@ -773,8 +790,9 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
   // writes. Ownership is validated above for ordinary loads and per DWORD for
   // blocks, so this path can use one raw pointer per written register. Memory completion is VM
   // bookkeeping and deliberately has no instruction-side observation to preserve.
-  if (!wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) && !is_atomic &&
-      d.elem_size == sizeof(uint32_t) && !d.sign_extend && !d.d16_hi && !d.d16_lo) {
+  if (raw_dwords) {
+    const uint64_t wave_mask = size >= 64 ? UINT64_MAX : (uint64_t{1} << size) - 1;
+    const uint64_t zero_lanes = oob_mask & wave_mask;
     for (uint32_t i = 0; i < vgpr_count; ++i) {
       if (!writes_dword(i)) {
         continue;
@@ -783,13 +801,27 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
       if (full_wave) {
         const auto *source = d.response_data.data() + i * sizeof(uint32_t);
         if (vgpr_count == 1) {
-          std::memcpy(destination, source, d.wf_size * sizeof(uint32_t));
+          std::memcpy(destination, source, size * sizeof(uint32_t));
+        } else if (stride == 16) {
+          // Expose the fixed B128 stride for vectorization.
+          for (uint32_t lane = 0; lane < size; ++lane) {
+            std::memcpy(destination + lane, source + lane * 16, sizeof(uint32_t));
+          }
         } else {
-          for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
+          for (uint32_t lane = 0; lane < size; ++lane) {
             std::memcpy(destination + lane, source + lane * stride, sizeof(uint32_t));
           }
         }
         continue;
+      }
+      // Clear only active OOB lanes, using the same ownership and block
+      // checks as returned dwords. An entire wave can use a single fill.
+      if (zero_lanes == wave_mask) {
+        std::fill_n(destination, size, 0u);
+      } else {
+        for (uint64_t lanes = zero_lanes; lanes; lanes &= lanes - 1) {
+          destination[std::countr_zero(lanes)] = 0;
+        }
       }
       uint64_t lanes = result_lanes;
       while (lanes) {
@@ -1126,27 +1158,32 @@ VmAccessOutcome ScalarMemPipeline::initiate_access(Instruction &inst, Wavefront 
     }
   }
 
-  MemoryIngressAdmission ingress;
-  if (d.translated.access && has_ingress_handler()) {
-    std::vector<MemoryIngressSpan> spans;
-    if (d.atomic_op != AtomicOp::NONE) {
-      spans.push_back({d.addr, d.elem_size, VmAccessKind::Atomic});
-    } else if (d.is_load && d.elem_size < sizeof(uint32_t)) {
-      spans.push_back({d.addr, d.elem_size, VmAccessKind::Read});
-    } else if (d.is_load && d.load_dword_mask != 0xffff) {
+  const auto admit_local = [&]() -> MemoryIngressAdmission {
+    if (!d.translated.access || !has_ingress_handler()) {
+      return {};
+    }
+    const bool atomic = d.atomic_op != AtomicOp::NONE;
+    const bool narrow = d.is_load && d.elem_size < sizeof(uint32_t);
+    if (d.is_load && !atomic && !narrow && d.load_dword_mask != 0xffff) {
+      std::array<MemoryIngressSpan, std::extent_v<decltype(d.response_data)>> spans;
+      std::size_t count = 0;
       for (uint32_t i = 0; i < d.num_dwords; ++i) {
         if (d.load_dword_mask & (1u << i)) {
-          spans.push_back({d.addr + i * sizeof(uint32_t), sizeof(uint32_t), VmAccessKind::Read});
+          spans[count++] = {d.addr + i * sizeof(uint32_t), sizeof(uint32_t), VmAccessKind::Read};
         }
       }
-    } else {
-      spans.push_back({d.addr, d.num_dwords * sizeof(uint32_t),
-                       d.is_load ? VmAccessKind::Read : VmAccessKind::Write});
+      return admit_ingress(wf.process_id(), *d.translated.access, {spans.data(), count});
     }
-    ingress = admit_ingress(wf.process_id(), *d.translated.access, spans);
-    if (ingress.outcome != VmAccessOutcome::Complete) {
-      return ingress.outcome;
-    }
+    const MemoryIngressSpan span{d.addr,
+                                 atomic || narrow ? d.elem_size : d.num_dwords * sizeof(uint32_t),
+                                 atomic      ? VmAccessKind::Atomic
+                                 : d.is_load ? VmAccessKind::Read
+                                             : VmAccessKind::Write};
+    return admit_ingress(wf.process_id(), *d.translated.access, {&span, 1});
+  };
+  const MemoryIngressAdmission ingress = admit_local();
+  if (ingress.outcome != VmAccessOutcome::Complete) {
+    return ingress.outcome;
   }
 
   if (d.atomic_op != AtomicOp::NONE) {
@@ -1227,9 +1264,22 @@ ScalarMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
     return MemoryAccessCompletion::Complete;
   }
   assert(d.dst_register.width == d.num_dwords);
-  RegisterAccess registers(wf);
-  for (uint32_t i = 0; i < d.num_dwords; ++i) {
-    registers.write_scalar_unobserved(d.dst_register, i, d.response_data[i]);
+  // Completion does not emit register callbacks. Revalidate SGPR ownership for
+  // the whole tuple once, since the access may have completed after issue.
+  if (d.dst_register.storage == ScalarRegisterStorage::SGPR) {
+    auto &cu = wf.raw_cu();
+    const uint32_t base = wf.sgpr_alloc().base + d.dst_register.index;
+    if (cu.owns_sgpr_range(wf, base, d.dst_register.width)) {
+      const uint32_t count = std::min<uint32_t>(d.num_dwords, d.dst_register.width);
+      for (uint32_t i = 0; i < count; ++i) {
+        cu.write_sgpr(base + i, d.response_data[i]);
+      }
+    }
+  } else {
+    RegisterAccess registers(wf);
+    for (uint32_t i = 0; i < d.num_dwords; ++i) {
+      registers.write_scalar_unobserved(d.dst_register, i, d.response_data[i]);
+    }
   }
   // Trace: log SMEM load values for debugging.
   util::Logger::vm([&](auto &os) {
@@ -1634,7 +1684,8 @@ VmAccessOutcome execute_translated_atomic_rmw(VectorMemState &d, uint64_t lane_m
 /// path with atomic_update(), so it is atomic against host atomics on the same
 /// word. The device coherence epoch makes cached L1/L2 lines stale at the atomic
 /// boundary. Old values are stored in response_data for GLC return.
-VmAccessOutcome execute_atomic_rmw(
+/// Keep the backing page allocation scratch space off the stack of ordinary loads and stores.
+RJ_NOINLINE VmAccessOutcome execute_atomic_rmw(
     VectorMemState &d, L2Cache *l2, uint32_t vmid, uint64_t lane_mask,
     const GlobalMemPipeline::PreparedAtomicBoundaryHandler &prepared_boundary_handler) {
   const uint32_t esz = d.elem_size;
@@ -1945,34 +1996,76 @@ unsigned contiguous_ds_lanes(const uint64_t *addresses, uint64_t active, uint32_
   return 1;
 }
 
-// With a completely in-bounds native wave, a fixed-width copy avoids making the
-// scatter path rediscover alignment and transfer width at every lane.
-template <unsigned Bytes, bool Load>
-void transfer_native_ds_wave(Lds &lds, const uint64_t *addresses, unsigned lanes, uint8_t *response,
-                             const uint8_t *store) {
-  for (unsigned lane = 0; lane < lanes;) {
-    unsigned end = lane + 1;
-    while (end < lanes && addresses[end] == addresses[end - 1] + Bytes) {
-      ++end;
+} // namespace
+
+bool Lds::try_dense_transfer(std::span<const uint64_t> addresses, uint32_t bytes_per_lane,
+                             uint64_t base, uint64_t end, uint8_t *dst, const uint8_t *src) {
+  assert(addresses.size() == 32 || addresses.size() == 64);
+  assert((dst != nullptr) != (src != nullptr));
+  end = std::min<uint64_t>(end, data_.size());
+  if (end < base || bytes_per_lane == 0 || bytes_per_lane > end - base) {
+    return false;
+  }
+
+  const uint64_t first = addresses.front();
+  const uint64_t bytes = uint64_t{addresses.size()} * bytes_per_lane;
+  const uint64_t active = addresses.size() == 32 ? UINT32_MAX : UINT64_MAX;
+  if (addresses.back() == first + bytes - bytes_per_lane && first >= base && first < end &&
+      bytes <= end - first &&
+      contiguous_ds_lanes(addresses.data(), active, bytes_per_lane, bytes) == addresses.size()) {
+    if (dst) {
+      std::memcpy(dst, data_.data() + first, bytes);
+    } else {
+      std::memcpy(data_.data() + first, src, bytes);
     }
-    const unsigned count = end - lane;
-    const auto address = static_cast<uint32_t>(addresses[lane]);
-    if constexpr (Load) {
-      if (count == 1) {
-        std::as_const(lds).read(address, response + lane * Bytes, Bytes);
-      } else {
-        std::as_const(lds).read(address, response + lane * Bytes, count * Bytes);
+    return true;
+  }
+
+  // Check all complete payloads before any writes. The general path handles
+  // partial granules and grows the backing if a store needs it.
+  const uint64_t limit = end - base - bytes_per_lane;
+  bool valid = true;
+  for (uint64_t address : addresses) {
+    valid &= address - base <= limit;
+  }
+  if (!valid) {
+    return false;
+  }
+
+  const auto transfer = [&]<unsigned Bytes>() {
+    auto *backing = data_.data();
+    if (auto *out = dst) {
+      for (uint64_t address : addresses) {
+        std::memcpy(out, backing + address, Bytes);
+        out += Bytes;
       }
     } else {
-      if (count == 1) {
-        lds.write(address, store + lane * Bytes, Bytes);
-      } else {
-        lds.write(address, store + lane * Bytes, count * Bytes);
+      // Preserve lane order even for repeated or overlapping addresses.
+      const auto *in = src;
+      for (uint64_t address : addresses) {
+        std::memcpy(backing + address, in, Bytes);
+        in += Bytes;
       }
     }
-    lane += count;
+    return true;
+  };
+  switch (bytes_per_lane) {
+  case 1:
+    return transfer.template operator()<1>();
+  case 2:
+    return transfer.template operator()<2>();
+  case 4:
+    return transfer.template operator()<4>();
+  case 8:
+    return transfer.template operator()<8>();
+  case 16:
+    return transfer.template operator()<16>();
+  default:
+    return false;
   }
 }
+
+namespace {
 
 // Dispatch ordinary LDS loads, stores and atomics for uniform and mixed routes.
 // Callers prepare buffers and complete retryable global work before entering.
@@ -1997,33 +2090,11 @@ void execute_lds_access(VectorMemState &d, Wavefront &wf, Lds &lds,
   uint64_t rejected = lane_mask & d.flat_local_oob_lane_mask;
   const bool ordinary = d.atomic_op == AtomicOp::NONE && granule != 0;
   if (ordinary && native_ds && !rejected && (lane_mask == UINT32_MAX || lane_mask == UINT64_MAX) &&
-      window.end <= UINT32_MAX && window.end >= window.base &&
-      bytes_per_lane <= window.end - window.base) {
-    const unsigned count = std::popcount(lane_mask);
-    const uint64_t limit = window.end - window.base - bytes_per_lane;
-    bool valid = true;
-    for (unsigned lane = 0; lane < count; ++lane) {
-      valid &= addresses[lane] - window.base <= limit;
-    }
-    if (valid) {
-      const auto transfer = [&]<unsigned Bytes>() {
-        if (d.is_load) {
-          transfer_native_ds_wave<Bytes, true>(lds, addresses.data(), count, response_data.data(),
-                                               nullptr);
-        } else {
-          transfer_native_ds_wave<Bytes, false>(lds, addresses.data(), count, nullptr,
-                                                store_data.data());
-        }
-      };
-      switch (bytes_per_lane) {
-      case 4:
-        return transfer.template operator()<4>();
-      case 8:
-        return transfer.template operator()<8>();
-      case 16:
-        return transfer.template operator()<16>();
-      }
-    }
+      window.end <= UINT32_MAX && bytes_per_lane &&
+      lds.try_dense_transfer(std::span(addresses).first(std::popcount(lane_mask)), bytes_per_lane,
+                             window.base, window.end, d.is_load ? response_data.data() : nullptr,
+                             d.is_load ? nullptr : store_data.data())) {
+    return;
   }
   uint64_t lanes = lane_mask & ~rejected;
   while (lanes) {
@@ -2390,11 +2461,13 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
   // active requests first so one peer lane cannot enter L1 before another lane
   // reveals a route or a denial. Retain the route decision with this instruction
   // once a deferred request has been prepared.
-  MemoryIngressAdmission ingress;
-  bool local_range_admitted = false;
-  if (local_range_handler_ && request_lanes && !swizzled_lanes && d.atomic_op == AtomicOp::NONE &&
-      d.translated.access && d.translated.access->info().legacy_cache_compatible &&
-      !d.translated.peer_data_route && d.translated.requests.empty()) {
+  const auto try_local_range = [&]() -> std::optional<MemoryIngressAdmission> {
+    if (!local_range_handler_ || !request_lanes || swizzled_lanes ||
+        d.atomic_op != AtomicOp::NONE || !d.translated.access ||
+        !d.translated.access->info().legacy_cache_compatible || d.translated.peer_data_route ||
+        !d.translated.requests.empty()) {
+      return std::nullopt;
+    }
     uint64_t begin = UINT64_MAX, last = 0;
     if (request_lanes == UINT64_MAX || request_lanes == UINT32_MAX) {
       const unsigned lanes = request_lanes == UINT64_MAX ? 64 : 32;
@@ -2414,17 +2487,20 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
     // path below handles wider requests without probing unrequested pages.
     constexpr uint64_t page = IdentityAddressSpaceTranslator::kPageSize;
     if (bytes && bytes <= UINT64_MAX - last && last + bytes - begin <= 128 * page) {
-      auto local = local_range_handler_(
+      return local_range_handler_(
           wf.process_id(), *d.translated.access,
           {begin, last + bytes - begin, d.is_load ? VmAccessKind::Read : VmAccessKind::Write});
-      if (local && local->outcome == VmAccessOutcome::Complete) {
-        ingress = std::move(*local);
-        local_range_admitted = true;
-      }
     }
+    return std::nullopt;
+  };
+  // Construct the permit in place and hold it through the cache access.
+  // Release any declined range before attempting exact ingress.
+  auto ingress = try_local_range();
+  if (ingress && ingress->outcome != VmAccessOutcome::Complete) {
+    ingress.reset();
   }
-  if (!local_range_admitted && d.translated.access &&
-      d.translated.access->info().legacy_cache_compatible && !d.translated.peer_data_route) {
+  if (!ingress && d.translated.access && d.translated.access->info().legacy_cache_compatible &&
+      !d.translated.peer_data_route) {
     if (d.translated.access->revoked()) {
       auto refreshed = wf.snapshot_vm_access();
       if (!refreshed || refreshed->revoked()) {
@@ -2476,7 +2552,7 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
       (!d.translated.access->info().legacy_cache_compatible || d.translated.peer_data_route);
 
   // With no global requests, there is nothing to admit. Loads still need zero-fill below.
-  if (request_lanes && !local_range_admitted && !translated_address_space && d.translated.access &&
+  if (request_lanes && !ingress && !translated_address_space && d.translated.access &&
       has_ingress_handler()) {
     std::vector<MemoryIngressSpan> spans;
     const VmAccessKind access = d.atomic_op != AtomicOp::NONE ? VmAccessKind::Atomic
@@ -2504,9 +2580,9 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
       d.translated.requests.clear();
       d.translated.reordered_data.clear();
     }
-    ingress = admit_ingress(wf.process_id(), *d.translated.access, spans);
-    if (ingress.outcome != VmAccessOutcome::Complete) {
-      return ingress.outcome;
+    ingress.emplace(admit_ingress(wf.process_id(), *d.translated.access, spans));
+    if (ingress->outcome != VmAccessOutcome::Complete) {
+      return ingress->outcome;
     }
   }
 

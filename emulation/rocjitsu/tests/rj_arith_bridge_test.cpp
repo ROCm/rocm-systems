@@ -1275,6 +1275,33 @@ TEST(ArithBridgeTest, UnobservedVectorWritesPreserveAliasesMasksAndRejectedOutpu
   }
 }
 
+TEST(ArithBridgeTest, UnobservedVop3ReadsFollowCurrentIndexAndAllocation) {
+  BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {}, 16);
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  fixture.cu->set_plugin_group(nullptr);
+  fixture.recorder = nullptr;
+  auto &wave = *fixture.wave;
+  auto &cu = *fixture.cu;
+  wave.set_exec(1ULL << 63);
+  cu.write_sgpr(wave.sgpr_alloc().base + 5, 7);
+  for (unsigned reg : {0u, 2u, 3u, 17u}) {
+    cu.write_vgpr(fixture.base() + reg, 63, 10 + reg);
+  }
+  const auto words = cdna4::build_vop3(cdna4::kVMulLoU32Vop3, {.vdst = 1, .src0 = 258, .src1 = 5});
+  auto inst = fixture.decoder->decode_window(words);
+  ASSERT_TRUE(inst.succeeded());
+  for (unsigned index : {0u, 1u, 15u}) {
+    SCOPED_TRACE(index);
+    wave.set_mode_raw(index ? Wavefront::GPR_IDX_EN_BIT : 0u);
+    wave.set_m0((1u << 12) | index); // Index SRC0 only.
+    ASSERT_TRUE(cu.execute_instruction(inst.value().get(), wave).succeeded());
+    // The indexed V17 is physically backed but outside the allocation, so reads V0.
+    const unsigned reg = index == 15 ? 0 : 2 + index;
+    EXPECT_EQ(cu.read_vgpr(fixture.base() + 1, 63), 7u * (10 + reg));
+    EXPECT_EQ(cu.read_vgpr(fixture.base() + 1, 0), 0x3c003c00u);
+  }
+}
+
 // SUBREV routes its minuend (VSRC1), including the carry form, on both ISAs.
 TEST(ArithBridgeTest, DecodedReverseSubtractRoutesSecondSource) {
   for (bool gfx11 : {false, true}) {
