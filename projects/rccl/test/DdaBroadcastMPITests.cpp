@@ -134,6 +134,8 @@ protected:
   // Process-wide, so no two calls in a run share a payload.
   static inline uint32_t seq_{};
 
+  virtual bool ipcOnly() const { return false; }
+
   // RCCL_DDA_* settings the tests size against; set before the communicator exists.
   virtual std::vector<std::pair<const char*, std::string>> ddaEnv() const {
     return {{"RCCL_DDA_BC", "1"},
@@ -158,15 +160,33 @@ protected:
       envGuards_.push_back(std::make_unique<MPIHelpers::MpiEnvGuard>(name, value.c_str()));
 
     if (!validateTestPrerequisites(kMinProcessesForMPI)) GTEST_SKIP() << "Need at least 2 MPI ranks";
-    DDA_FABRIC_SKIP_OR_FAIL(archSkipReason("DDA fabric Broadcast requires gfx1250"));
+    if (ipcOnly()) {
+      if (!validateTestPrerequisites(8, 8, false, 1, 1)) {
+        GTEST_SKIP() << "DDA IPC Broadcast requires eight ranks on one node";
+      }
+      int device = -1;
+      hipDeviceProp_t properties{};
+      ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&device));
+      ASSERT_MPI_EQ(hipSuccess, hipGetDeviceProperties(&properties, device));
+      if (MPIHelpers::anyRankTrue(std::string(properties.gcnArchName).rfind("gfx950", 0) != 0)) {
+        GTEST_SKIP() << "DDA IPC Broadcast coverage targets gfx950";
+      }
+    } else {
+      DDA_FABRIC_SKIP_OR_FAIL(archSkipReason("DDA fabric Broadcast requires gfx1250"));
+    }
 
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
     ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(getActiveCommunicator(), &rank_));
     ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(getActiveCommunicator(), &nRanks_));
 
-    DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(getActiveCommunicator()->ddaFabricBarrierState == nullptr,
+    if (ipcOnly()) {
+      ASSERT_MPI_NE(nullptr, getActiveCommunicator()->ddaIpcMemHandler);
+      ASSERT_MPI_NE(nullptr, getActiveCommunicator()->ddaLLEpochDev);
+    } else {
+      DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(getActiveCommunicator()->ddaFabricBarrierState == nullptr,
                                                      "DDA fabric did not initialize (MNNVL off or ranks span "
                                                      "cliques), so Broadcast cannot take DDA"));
+    }
     const std::string mismatch = configMismatch();
     DDA_FABRIC_SKIP_OR_FAIL(
       mpiCoordinatedSkipReason(!mismatch.empty(), (mismatch + "; run this suite in its own process").c_str()));
@@ -398,6 +418,42 @@ protected:
 };
 
 class DdaMPI_BroadcastLL : public DdaBroadcastMPITest {};
+
+class DdaMPI_BroadcastLLIpc : public DdaBroadcastMPITest {
+protected:
+  bool ipcOnly() const override { return true; }
+  std::vector<std::pair<const char*, std::string>> ddaEnv() const override {
+    auto settings = DdaBroadcastMPITest::ddaEnv();
+    settings.emplace_back("RCCL_DDA_BC_ALLOW_IPC", "1");
+    return settings;
+  }
+};
+
+TEST_F(DdaMPI_BroadcastLLIpc, AllRootsOutOfPlace) {
+  allRoots({16, 1024, kLLMultiChunk, 64 * 1024, kLLCap}, false, RCCL_DDA_FABRIC_LL);
+}
+
+TEST_F(DdaMPI_BroadcastLLIpc, AllRootsInPlace) {
+  allRoots({16, 1024, kLLMultiChunk, 64 * 1024, kLLCap}, true, RCCL_DDA_FABRIC_LL);
+}
+
+TEST_F(DdaMPI_BroadcastLLIpc, RepeatedLaunches) {
+  for (size_t bytes : {size_t{16}, kLLMultiChunk, kLLCap}) {
+    repeated(bytes, 5, RCCL_DDA_FABRIC_LL);
+    if (HasFatalFailure() || IsSkipped()) return;
+    repeated(bytes, 4, RCCL_DDA_FABRIC_LL);
+    if (HasFatalFailure() || IsSkipped()) return;
+  }
+}
+
+TEST_F(DdaMPI_BroadcastLLIpc, UnalignedBuffers) {
+  unaligned({16, kLLMultiChunk, 64 * 1024}, kLLOffsets, std::size(kLLOffsets), RCCL_DDA_FABRIC_LL);
+}
+
+TEST_F(DdaMPI_BroadcastLLIpc, BackToBackNoSync) {
+  const size_t sizes[7] = {16, kLLMultiChunk, 64 * 1024, kLLCap, 1024, kLLMultiChunk, 16};
+  backToBackRounds(sizes, RCCL_DDA_FABRIC_LL);
+}
 
 // Every root, every LL size up to the cap, separate buffers.
 TEST_F(DdaMPI_BroadcastLL, AllRootsOutOfPlace) {
