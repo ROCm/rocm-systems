@@ -211,6 +211,8 @@ class Device {
   int readDevInfo(DevInfoTypes type, std::string* val);
   int readDevInfo(DevInfoTypes type, std::vector<std::string>* retVec);
   int readDevInfo(DevInfoTypes type, std::size_t b_size, void* p_binary_data);
+  int get_physical_device_path(std::string& device_path) const;
+  int get_sys_file_path(DevInfoTypes type, std::string& file_path) const;
   std::string get_sys_file_path_by_type(DevInfoTypes type, bool getPathOnly = false) const;
   // Get the property from a file which may contain multiple properties.
   int readDevInfo(DevInfoTypes type, const std::string& property, std::string& value);

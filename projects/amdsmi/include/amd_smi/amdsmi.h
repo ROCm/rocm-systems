@@ -5534,6 +5534,12 @@ amdsmi_status_t amdsmi_get_gpu_metrics_header_info(amdsmi_processor_handle proce
  *  ::amdsmi_gpu_metrics_t structure @p pgpu_metrics, this function will populate
  *  @p pgpu_metrics. See ::amdsmi_gpu_metrics_t for more details.
  *
+ *  On Linux compute-partitioned GPUs, this reports the backing physical GPU's
+ *  metrics table, including shared PCIe information and physical VRAM bandwidth,
+ *  not bandwidth exclusively allocated to the selected partition. The physical
+ *  PCI sysfs telemetry must be accessible, but no sibling handle is required.
+ *  Use ::amdsmi_get_gpu_partition_metrics_info for partition-local metrics.
+ *
  *  @param[in] processor_handle a processor handle
  *
  *  @param[in,out] pgpu_metrics a pointer to an ::amdsmi_gpu_metrics_t structure
@@ -8367,6 +8373,10 @@ amdsmi_status_t amdsmi_get_power_cap_info(amdsmi_processor_handle processor_hand
  *  @ingroup tagAsicBoardInfo
  *
  *  @platform{gpu_bm_linux} @platform{host} @platform{guest_1vf} @platform{guest_windows}
+ *
+ *  On Linux compute-partitioned GPUs, the link belongs to the backing physical
+ *  GPU. Its PCI sysfs telemetry must be accessible; a sibling handle is not
+ *  required.
  *
  *  @param[in] processor_handle Device which to query
  *

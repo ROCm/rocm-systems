@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/amd_smi_utils.h"
 #include "rocm_smi/rocm_smi_device.h"
 #include "rocm_smi/rocm_smi_gpu_metrics.h"
@@ -852,6 +853,35 @@ TEST(GpuUnit, PublicMetricsEntryReportsUnsupportedRevision) {
 
   EXPECT_EQ(rsmi_dev_gpu_metrics_info_get(library_device.index(), &metrics),
             rsmi_status_t::RSMI_STATUS_NOT_SUPPORTED);
+}
+
+TEST(GpuUnit, XcpTelemetryDynamicTableUsesPhysicalSource) {
+  namespace fs = std::filesystem;
+  FakeSysfsTree tree;
+  fs::create_directories(tree.root() + "/platform/amdgpu_xcp_99/drm");
+  fs::create_directory_symlink("..", tree.root() + "/platform/amdgpu_xcp_99/drm/device");
+  fs::create_directory_symlink(tree.root() + "/platform",
+                               tree.root() + "/platform/amdgpu_xcp_99/subsystem");
+  tree.WriteFile("pci/0001:05:00.0/vendor", "0x1002\n");
+  tree.WriteFile("pci/0001:05:00.0/current_compute_partition", "DPX\n");
+  const auto blob =
+      BuildDynamicBlob({{AttrId::MEM_MAX_BANDWIDTH, {7890}}, {AttrId::PCIE_LINK_WIDTH, {16}}});
+  tree.WriteFile("pci/0001:05:00.0/gpu_metrics",
+                 std::string(reinterpret_cast<const char*>(blob.data()), blob.size()));
+  amd::smi::testing::ScopedOverride<std::string> pci_root(amd::smi::test_hooks::SysfsPciRoot,
+                                                          amd::smi::test_hooks::SetSysfsPciRoot,
+                                                          tree.root() + "/pci");
+  const ScopedRocmSmiDevice library_device(tree.root() + "/platform/amdgpu_xcp_99/drm");
+  auto dev = amd::smi::RocmSMI::getInstance().devices().at(library_device.index());
+  // Exercise both documented encodings without an even-sibling handle.
+  for (const uint64_t location : {uint64_t{0x501}, uint64_t{0x10000500}}) {
+    SCOPED_TRACE(location);
+    dev->set_bdfid((uint64_t{1} << 32) | location);
+    rsmi_gpu_metrics_t metrics{};
+    ASSERT_EQ(rsmi_dev_gpu_metrics_info_get(library_device.index(), &metrics), RSMI_STATUS_SUCCESS);
+    EXPECT_EQ(metrics.vram_max_bandwidth, 7890u);
+    EXPECT_EQ(metrics.pcie_link_width, 16u);
+  }
 }
 
 // A table that cannot even hold the header it was selected by has nothing to
