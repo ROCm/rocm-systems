@@ -9,8 +9,8 @@ configs :
 
 GPU:0
 Name:gfx90a
-Counter_Name        :	processor_id_low
-Description         :	Constant value processor_id_low from agent properties
+Counter_Name        :	capability
+Description         :	Constant value capability from agent properties
 
 
 Counter_Name        :	ALUStalledByLDS
