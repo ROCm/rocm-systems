@@ -3341,7 +3341,6 @@ void VirtualGPU::dispatchBarrierPacket(uint16_t packetHeader, bool skipSignal,
   RecordAqlPacketHeader(reservation, 0, packetHeader);
   CompleteAqlSubmission(reservation);
 
-  setFenceDirty(true);
   auto cache_state = extractAqlBits(packetHeader, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
                                     HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE);
   // Tracker-owned only when the signal comes from Barriers().ActiveSignal() below; an externally
@@ -3362,7 +3361,11 @@ void VirtualGPU::dispatchBarrierPacket(uint16_t packetHeader, bool skipSignal,
 
   TrackQueueProgress(barrier_packet_, index, external_signal);
 
-  // Reset fence_dirty_ flag if we submit a barrier with system scopes
+  // A barrier packet performs no memory access, so it can never leave caches dirty: it only
+  // cleans them when it carries a system-scope release. Leaving fence_dirty_ untouched for a
+  // scopeless barrier preserves a cross-stream dirty fence propagated in profilingBegin() -
+  // while no longer forcing a system-scope flush after an explicitly scopeless marker, such as
+  // an event created with hipEventDisableSystemFence.
   if (cache_state == amd::Device::kCacheStateSystem) {
     setFenceDirty(false);
   }
@@ -3440,7 +3443,6 @@ void VirtualGPU::dispatchBarrierValuePacket(uint16_t packetHeader, bool resolveD
     return;
   }
 
-  setFenceDirty(true);
   auto cache_state = extractAqlBits(packetHeader, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
                                     HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE);
 
@@ -3466,7 +3468,8 @@ void VirtualGPU::dispatchBarrierValuePacket(uint16_t packetHeader, bool resolveD
     barrier_value_packet_.completion_signal = completionSignal;
   }
 
-  // Reset fence_dirty_ flag if we submit a barrier
+  // As in dispatchBarrierPacket(): a barrier never dirties the caches, so only a system-scope
+  // release clears the flag and a scopeless barrier leaves it as it was.
   if (cache_state == amd::Device::kCacheStateSystem) {
     setFenceDirty(false);
   }
