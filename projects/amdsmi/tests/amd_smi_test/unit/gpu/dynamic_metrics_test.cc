@@ -395,6 +395,35 @@ TEST(GpuUnit, DynamicMetricsXgmiPerLinkNarrowerTypeConvertsEachLink) {
   EXPECT_EQ(narrow.xgmi_link_status[2], 1u);
 }
 
+// A per-link value too large for the field stays unset; the next one still converts.
+TEST(GpuUnit, DynamicMetricsPerLinkValueTooLargeForTheFieldStaysUnset) {
+  const auto out = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::XGMI_LINK_STATUS, {70000, 1}}}, AttrType::TYPE_UINT32));
+  EXPECT_EQ(out.xgmi_link_status[0], UINT16_MAX);
+  EXPECT_EQ(out.xgmi_link_status[1], 1u);
+}
+
+// A per-link row longer than the field fills the field and stops there.
+TEST(GpuUnit, DynamicMetricsPerLinkRowLongerThanTheFieldStopsAtTheField) {
+  const auto out = ToPublicMetrics(BuildDynamicBlob(
+      {{AttrId::XGMI_READ_DATA_ACC, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}}, AttrType::TYPE_UINT32));
+  ASSERT_EQ(std::size(out.xgmi_read_data_acc), 8u);
+  EXPECT_EQ(out.xgmi_read_data_acc[0], 1u);
+  EXPECT_EQ(out.xgmi_read_data_acc[7], 8u);
+  // The field after it in the struct is untouched.
+  EXPECT_EQ(out.xgmi_write_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(out.xgmi_write_data_acc[1], UINT64_MAX);
+}
+
+// A row with one SOCCLK per MID fills the per-MID field whatever width the driver declares.
+TEST(GpuUnit, DynamicMetricsPerMidSocclkRowOfAnotherWidthFillsTheMidField) {
+  const auto out = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500, 600}}}, AttrType::TYPE_UINT32));
+  EXPECT_EQ(out.current_socclks_mid[0], 500u);
+  EXPECT_EQ(out.current_socclks_mid[1], 600u);
+  EXPECT_EQ(out.current_socclks[0], UINT16_MAX);
+}
+
 // The per-attribute metrics table keeps the driver's raw counts.
 TEST(GpuUnit, DynamicMetricsXgmiBandwidthAccumulatorsStayRawInTheMetricsTable) {
   const auto blob = BuildDynamicBlob({

@@ -2704,8 +2704,18 @@ AMGpuMetricsPublicLatestTupl_t GpuMetricsBaseDynamic_t::copy_internal_to_externa
         break;
       }
       case details::AMDGpuMetricAttributeId_t::CURRENT_SOCCLK: {
-        auto socclks = std::get_if<std::vector<std::uint16_t>>(&r.m_value);
-        if (socclks && socclks->size() == RSMI_MAX_NUM_CLKS_PER_MID) {
+        // A row with one SOCCLK per MID fills the per-MID field, whatever width
+        // the driver declares for it.
+        const bool per_mid = std::visit(
+            [](const auto& x) {
+              if constexpr (is_unsigned_vector_v<std::decay_t<decltype(x)>>) {
+                return x.size() == RSMI_MAX_NUM_CLKS_PER_MID;
+              } else {
+                return false;
+              }
+            },
+            r.m_value);
+        if (per_mid) {
           assign_vector(out.current_socclks_mid, r, RSMI_MAX_NUM_CLKS_PER_MID);
           break;
         }
