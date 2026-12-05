@@ -358,15 +358,21 @@ void AgentPropTest::QuerySystemInfo() {
   ASSERT_SUCCESS(hsa_system_get_info(HSA_SYSTEM_INFO_MACHINE_MODEL, &model));
   ASSERT_EQ(model, sizeof(void*) == 8 ? HSA_MACHINE_MODEL_LARGE : HSA_MACHINE_MODEL_SMALL);
 
-  // The extension bit mask must agree with hsa_system_extension_supported().
+  // The extension bit mask must agree with hsa_system_major_extension_supported().
   uint8_t extensions[128];
   memset(extensions, 0xFF, sizeof(extensions));
   ASSERT_SUCCESS(hsa_system_get_info(HSA_SYSTEM_INFO_EXTENSIONS, extensions));
   auto ext_bit = [&](uint16_t ext) { return (extensions[ext / 8] >> (ext % 8)) & 1; };
   ASSERT_TRUE(ext_bit(HSA_EXTENSION_AMD_PROFILER));
+  // hsa_system_extension_supported() is deprecated and always fails, so compare the mask against
+  // the major-version query for an extension that both report from the same state.
   bool supported = false;
-  ASSERT_SUCCESS(hsa_system_extension_supported(HSA_EXTENSION_AMD_PROFILER, 1, 0, &supported));
-  ASSERT_TRUE(supported);
+  uint16_t aqlprofile_minor = 0;
+  ASSERT_SUCCESS(hsa_system_major_extension_supported(HSA_EXTENSION_AMD_AQLPROFILE, 1,
+                                                      &aqlprofile_minor, &supported));
+  ASSERT_EQ(supported, static_cast<bool>(ext_bit(HSA_EXTENSION_AMD_AQLPROFILE)));
+  ASSERT_EQ(hsa_system_extension_supported(HSA_EXTENSION_AMD_PROFILER, 1, 0, &supported),
+            HSA_STATUS_ERROR_NOT_SUPPORTED);
   // Bits past the highest extension the runtime defines are never set.
   ASSERT_EQ(extensions[127], 0);
 
