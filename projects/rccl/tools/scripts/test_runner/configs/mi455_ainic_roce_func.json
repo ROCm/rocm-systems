@@ -174,6 +174,12 @@
         }
       ]
     },
+    "net_plugin_selection_mseg": {
+      "extends": "net_plugin_selection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
     "net_ib_base": {
       "extends": "default",
       "is_gtest": true,
@@ -2588,6 +2594,11 @@
           "test_filter": "Register.P2pIpcSegmentReuse"
         },
         {
+          "name": "Register.WindowRegisterGinOnly",
+          "description": "Verify NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC and a GIN-only window refuses LSA and peer pointer queries",
+          "test_filter": "Register.WindowRegisterGinOnly"
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"
@@ -2666,6 +2677,31 @@
           "name": "Standalone.SplitComms_RankCheck_Basic_Failure",
           "description": "Verify ncclCommUserRank fails with invalid communicator handle",
           "test_filter": "Standalone.SplitComms_RankCheck_Basic_Failure"
+        },
+        {
+          "name": "LaunchCompletionEvent.RecordedOnCollectiveStream",
+          "description": "LaunchCompletionEvent stays pending behind held streams, on one rank and on two ranks with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedOnCollectiveStream"
+        },
+        {
+          "name": "LaunchCompletionEvent.RecordedBeforeKernel",
+          "description": "LaunchCompletionEvent completes while the kernel waits on a held peer, with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedBeforeKernel"
+        },
+        {
+          "name": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage",
+          "description": "LaunchCompletionEvent second event in a group is rejected and the communicators stay usable",
+          "test_filter": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage"
+        },
+        {
+          "name": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent",
+          "description": "LaunchCompletionEvent is not recorded by a one-rank ncclSum copy",
+          "test_filter": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent"
+        },
+        {
+          "name": "LaunchCompletionEvent.ControlTestRecordedEvent",
+          "description": "LaunchCompletionEvent control: an event the test records after the collective stays pending",
+          "test_filter": "LaunchCompletionEvent.ControlTestRecordedEvent"
         },
         {
           "name": "Recorder.ParseBinary",
@@ -3006,7 +3042,7 @@
         {
           "name": "ImplicitLaunchOrder_MultiCommunicatorChain",
           "description": "Test NCCL_LAUNCH_ORDER_IMPLICIT serialization across multiple communicators",
-          "test_filter": "ImplicitLaunchOrderMPITest.MultiCommunicatorChain"
+          "test_filter": "ImplicitLaunchOrderMPITest.MultiCommunicatorChain*"
         }
       ]
     },
@@ -3641,6 +3677,32 @@
         }
       ]
     },
+    "ubr_multisegment_hybrid_reuse_sysmem": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
+          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
+        }
+      ]
+    },
     "ubr_concurrent_reg_hang": {
       "extends": "default",
       "is_gtest": true,
@@ -4121,7 +4183,80 @@
           "description": "AllReduce CE multi-chunk pipeline at a power-of-two rank count: 512 MiB yields 4 chunks per shard with no tail, covering slot recycling and the drain loop where slotChunkBytes == maxChunkBytes",
           "test_filter": "CeMPI_AllReduce.PipelinedMultiChunk",
           "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_OutOfPlace",
+          "description": "ReduceScatter CE correctness, out-of-place (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.OutOfPlace"
+        },
+        {
+          "name": "CE_ReduceScatter_InPlaceRankVaryingAlignment",
+          "description": "ReduceScatter CE in-place with rank-varying 16B alignment (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.InPlaceRankVaryingAlignment"
+        },
+        {
+          "name": "CE_ReduceScatter_Bfloat16Average",
+          "description": "ReduceScatter CE BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16Average"
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedBfloat16Average",
+          "description": "ReduceScatter CE BF16 Avg inside ncclGroupStart/End (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedBfloat16Average"
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE multi-chunk BF16 Avg inside a group (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE finite per-chunk reducer on multi-chunk BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedTwoChunkNoReuseBfloat16Average",
+          "description": "ReduceScatter CE two-chunk no-reuse BF16 Avg inside a group, two back-to-back calls (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedTwoChunkNoReuseBfloat16Average",
+          "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_GroupedTwoChunkNoReuseBfloat16Average",
+          "description": "ReduceScatter CE finite per-chunk reducer on two-chunk BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedTwoChunkNoReuseBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_Bfloat16AverageScalarTail",
+          "description": "ReduceScatter CE BF16 Avg with a scalar tail (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16AverageScalarTail"
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_Bfloat16AverageScalarTail",
+          "description": "ReduceScatter CE BF16 Avg scalar tail with RCCL_CE_REDUCE_PER_CHUNK=1 (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16AverageScalarTail",
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_AllReduce_TwoChunkNoReuse24MiB",
+          "description": "AllReduce CE exactly two chunks per shard, two back-to-back calls (8 ranks)",
+          "test_filter": "CeMPI_AllReduce.TwoChunkNoReuse24MiB",
+          "timeout": 300
         }
+
       ]
     },
     "ce_hier_alltoallv": {
@@ -5021,6 +5156,11 @@
           "name": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit",
           "description": "AICOMRCCL-1891 / NCCL 2.29.7: the finalize() guard must not suppress cleanup when init() succeeded and devices() failed",
           "test_filter": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit"
+        },
+        {
+          "name": "NetPluginSplitShare.ChildInheritsNetPluginVersion",
+          "description": "AICOMRCCL-3302 / NCCL 2.32.3: a child split from a splitShare=1 parent must inherit the net plugin version (ncclNetInitFromParent copies ncclNetVer)",
+          "test_filter": "NetPluginSplitShare.ChildInheritsNetPluginVersion"
         }
       ]
     },
@@ -5782,7 +5922,7 @@
         "NCCL_DEBUG_SUBSYS": "REG,INIT,TUNING",
         "NCCL_LOCAL_REGISTER": "1",
         "NCCL_LEGACY_CUDA_REGISTER": "1",
-        "NCCL_LAUNCH_ORDER_IMPLICIT": "1",
+        "RCCL_DDA_ENABLE": "0",
         "RCCL_DIRECT_ALLGATHER_THRESHOLD": "2147483648",
         "RCCL_MPI_LOG_ALL_RANKS": "1"
       },
@@ -5948,6 +6088,11 @@
           "name": "Symk_AllGatherHierLsaTmaStData",
           "description": "Forced AllGather_HierLsaTmaST with position-dependent data, including a per-rank size that makes each block push several chunks; own process so RCCL_SYM_K_MIN/MAX_BYTES are not read earlier; skips outside partition mode with two or more packages",
           "test_filter": "SymmetricKernelCorruptionTest.AllGatherHierLsaTmaST_PositionDependentData"
+        },
+        {
+          "name": "Symk_ReduceScatterHierLsaLDSTData",
+          "description": "Forced ReduceScatter_HierLsaLDST (sum, fp32 and bf16) with position-dependent data, in place and out of place, including per-rank sizes that make each block run several chunk rounds; own process so RCCL_SYM_K_MIN/MAX_BYTES are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.ReduceScatterHierLsaLDST_PositionDependentData"
         }
       ]
     },
@@ -6224,6 +6369,63 @@
       "extends": "dda_fabric_broadcast_ll128_base",
       "num_ranks": 8,
       "num_gpus": 8
+    },
+    "net_ib_gdr_flush_mseg": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_gdr_flush_flag_mseg": {
+      "extends": "net_ib_gdr_flush_flag",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_initialization_mseg": {
+      "extends": "net_ib_initialization",
+      "description": "The inherited NetIB_Init_PluginMatchesEnv pins IB-MSEG for NCCL_NET=IB under the switch; DefaultIsIbMseg is left out because AINIC keeps IB-CAST for an unset NCCL_NET",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_properties_mseg": {
+      "extends": "net_ib_properties",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_connection_mseg": {
+      "extends": "net_ib_connection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_memory_mseg": {
+      "extends": "net_ib_memory",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_transfer_mseg": {
+      "extends": "net_ib_transfer",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_wqe_lat_mseg": {
+      "extends": "net_ib_wqe_lat",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
     }
   },
   "test_suites": [
@@ -6302,6 +6504,12 @@
       "name": "NET - Plugin selection from NCCL_NET",
       "description": "NCCL_NET name resolution guardrails: case-insensitive matching, the ROCM-IB alias, and no silent fallback to plain IB on an unknown name (single rank, no NIC required)",
       "config": "net_plugin_selection",
+      "enabled": true
+    },
+    {
+      "name": "NET - Plugin selection from NCCL_NET (IB-MSEG)",
+      "description": "The test fixture's NCCL_NET resolution under NCCL_MULTI_SEGMENT_REGISTER=1: IB and unset select IB-MSEG (IB-CAST on AINIC), so the (IB-MSEG) NET IB suites drive the IB-MSEG plugin. The library's own selection is covered by the host plugin tests (single rank, no NIC required).",
+      "config": "net_plugin_selection_mseg",
       "enabled": true
     },
     {
@@ -6806,6 +7014,12 @@
       "enabled": true
     },
     {
+      "name": "Multi-Segment - Hybrid Window Owner FDs",
+      "description": "Hybrid device+host symmetric window run with NCCL_SYM_REUSE_SYSMEM_HANDLES=1 so the host owner-fd export and allgather run on hardware (single node, 2 ranks)",
+      "config": "ubr_multisegment_hybrid_reuse_sysmem",
+      "enabled": true
+    },
+    {
       "name": "Graph Capture Tests - Multi Node",
       "description": "Graph capture with buffer registration on multi-node (requires 2+ nodes)",
       "config": "graph_capture_multi_node",
@@ -7215,6 +7429,54 @@
       "name": "DDA Fabric Broadcast LL128 - 8-Rank",
       "description": "DDA fabric Broadcast LL128 two-shot data checks on 8 GPUs (fanOut=1 and default). Requires gfx1250 with MNNVL fabric DDA under UT_DDA_FABRIC_REQUIRE_INIT=1.",
       "config": "dda_fabric_broadcast_ll128_8rank",
+      "enabled": true
+    },
+    {
+      "name": "GDR Flush - Whitebox ncclIbIflush (Single-Node, 2-Rank) (IB-MSEG)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush: with the flush off the recv buffer keeps its unsynchronized hipMemset value (AICOMRCCL-2829), and with it on ionic rejects the flush RDMA READ.",
+      "config": "net_ib_gdr_flush_mseg",
+      "enabled": false
+    },
+    {
+      "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank) (IB-MSEG)",
+      "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush_flag: gfx1250 cannot use the flag, so every case would skip.",
+      "config": "net_ib_gdr_flush_flag_mseg",
+      "enabled": false
+    },
+    {
+      "name": "NET IB - Initialization Tests (IB-MSEG)",
+      "description": "InfiniBand plugin initialization and device enumeration. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_initialization_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Device Properties (IB-MSEG)",
+      "description": "InfiniBand device property queries. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_properties_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Connection Setup (IB-MSEG)",
+      "description": "InfiniBand connection lifecycle and rapid reconnect tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_connection_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Memory Registration (IB-MSEG)",
+      "description": "InfiniBand memory registration tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_memory_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Data Transfer (IB-MSEG)",
+      "description": "InfiniBand data transfer and stress tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_transfer_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - WQE Latency Monitor (IB-MSEG)",
+      "description": "AICOMRCCL-2013: per-QP WQE latency monitor on live connections, default QP layout. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_wqe_lat_mseg",
       "enabled": true
     }
   ]

@@ -31,6 +31,7 @@
 #define RAS_DIAG_XID_KMSG_BYTES (4 * 1024 * 1024)
 #define RAS_DIAG_XID_DMESG_BYTES (1024 * 1024)
 #define RAS_DIAG_XID_LOG_TAIL_BYTES (4 * 1024 * 1024)
+#define RAS_DIAG_XID_KMSG_MAX_OVERRUNS 16 // [RCCL]
 #define RAS_DIAG_XID_CHILD_TIMEOUT_SEC 1
 #define RAS_DIAG_XID_MAX_EVENTS 64
 #define RAS_DIAG_XID_HOST_NAME_BYTES 64
@@ -74,6 +75,12 @@ struct rasDiagnosticsXidScan {
   uint8_t nStored;
   bool scanned;
   bool truncated;
+  // [RCCL] /dev/kmsg sequence number the next scan starts at.
+  uint64_t kmsgNextSeq;
+  bool kmsgNextSeqValid;
+  bool kmsgPastWindowEnd;
+  bool kmsgRecordsLost; // Records before the next one read may have been overwritten.
+  bool fromKmsg;        // False when dmesg or a log file was scanned instead.
 };
 
 struct rasDiagnosticsXidWindow {
@@ -81,6 +88,10 @@ struct rasDiagnosticsXidWindow {
   uint64_t monotonicEndUsec;
   time_t realtimeStartSec;
   time_t realtimeEndSec;
+  // [RCCL] When valid, /dev/kmsg records are selected by sequence number instead of timestamp: printk timestamps
+  // can drift from CLOCK_MONOTONIC by seconds.
+  uint64_t kmsgStartSeq;
+  bool kmsgStartSeqValid;
 };
 
 // Automatic and client-triggered diagnostics therefore share this.
@@ -88,6 +99,12 @@ static struct {
   uint64_t monotonicUsec;
   time_t realtimeSec;
   bool initialized;
+  // [RCCL] kmsgFd is positioned by rasDiagnosticsInit() at the end of the kernel log, so the first record read from
+  // it gives the first kmsgSeq.
+  int kmsgFd;
+  bool kmsgFdOpen;
+  uint64_t kmsgSeq;
+  bool kmsgSeqValid;
 } rasDiagnosticsXidCursor;
 
 // Each process emits one host scan-status record followed by zero or more event records.
@@ -131,7 +148,14 @@ static bool rasDiagnosticsXidNow(uint64_t* monotonicUsec, time_t* realtimeSec) {
 void rasDiagnosticsInit() {
   // Capture the Xid/SXid lower bound before the asynchronous RAS thread starts so that the first scan covers the
   // complete RAS lifetime, including events reported immediately after communicator initialization.
+  if (rasDiagnosticsXidCursor.kmsgFdOpen) close(rasDiagnosticsXidCursor.kmsgFd); // [RCCL] RAS was reinitialized.
   memset(&rasDiagnosticsXidCursor, 0, sizeof(rasDiagnosticsXidCursor));
+  // [RCCL]
+  rasDiagnosticsXidCursor.kmsgFd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (rasDiagnosticsXidCursor.kmsgFd != -1) {
+    if (lseek(rasDiagnosticsXidCursor.kmsgFd, 0, SEEK_END) == -1) close(rasDiagnosticsXidCursor.kmsgFd);
+    else rasDiagnosticsXidCursor.kmsgFdOpen = true;
+  }
   if (!rasDiagnosticsXidNow(&rasDiagnosticsXidCursor.monotonicUsec, &rasDiagnosticsXidCursor.realtimeSec)) {
     WARN("RAS diagnostics could not initialize the Xid/SXid scan interval: %s", strerror(errno));
     return;
@@ -156,6 +180,8 @@ static bool rasDiagnosticsXidCaptureWindow(struct rasDiagnosticsXidWindow* windo
   window->monotonicEndUsec = monotonicUsec;
   window->realtimeStartSec = rasDiagnosticsXidCursor.realtimeSec;
   window->realtimeEndSec = realtimeSec;
+  window->kmsgStartSeq = rasDiagnosticsXidCursor.kmsgSeq; // [RCCL]
+  window->kmsgStartSeqValid = rasDiagnosticsXidCursor.kmsgSeqValid;
   return true;
 }
 
@@ -299,7 +325,9 @@ static void rasDiagnosticsXidAddEvent(struct rasDiagnosticsXidScan* scan, const 
   scan->nStored++;
 }
 
-static bool rasDiagnosticsXidKmsgTimestamp(const char* line, uint64_t* timestampUsec, const char** message) {
+// [RCCL] Parses the "prio,seq,ts_usec,flags;" prefix of a /dev/kmsg record.
+static bool rasDiagnosticsXidKmsgHeader(const char* line, uint64_t* seq, uint64_t* timestampUsec,
+                                        const char** message) {
   const char* comma1;
   const char* comma2;
   const char* comma3;
@@ -315,6 +343,13 @@ static bool rasDiagnosticsXidKmsgTimestamp(const char* line, uint64_t* timestamp
   semicolon = strchr(comma2 + 1, ';');
   if (comma3 == nullptr || semicolon == nullptr || comma3 > semicolon) return false;
 
+  // [RCCL] UINT64_MAX is rejected because the scan cursor is the next sequence number.
+  if (comma1[1] < '0' || comma1[1] > '9') return false;
+  errno = 0;
+  value = strtoull(comma1 + 1, &end, 10);
+  if (errno != 0 || end != comma2 || value == UINT64_MAX) return false;
+  *seq = (uint64_t)value;
+
   errno = 0;
   value = strtoull(comma2 + 1, &end, 10);
   if (errno != 0 || end != comma3) return false;
@@ -326,12 +361,37 @@ static bool rasDiagnosticsXidKmsgTimestamp(const char* line, uint64_t* timestamp
 static void rasDiagnosticsXidScanKmsgLine(const char* line, const struct rasDiagnosticsXidWindow* window,
                                           struct rasDiagnosticsXidScan* scan) {
   struct rasDiagnosticsXidEvent event;
+  uint64_t seq;
   uint64_t timestampUsec;
   const char* message;
+  bool inWindow;
 
-  if (!rasDiagnosticsXidKmsgTimestamp(line, &timestampUsec, &message)) return;
-  if (timestampUsec < window->monotonicStartUsec || timestampUsec >= window->monotonicEndUsec) return;
-  if (rasDiagnosticsXidParseLine(message, &event)) rasDiagnosticsXidAddEvent(scan, &event);
+  if (!rasDiagnosticsXidKmsgHeader(line, &seq, &timestampUsec, &message)) return;
+  // [RCCL] Sequence numbers increase by one per record and are never reused while the kernel runs.
+  if (window->kmsgStartSeqValid) {
+    inWindow = seq >= window->kmsgStartSeq;
+    if (inWindow && (!scan->kmsgNextSeqValid || seq >= scan->kmsgNextSeq)) {
+      scan->kmsgNextSeq = seq + 1;
+      scan->kmsgNextSeqValid = true;
+    }
+  } else {
+    inWindow = timestampUsec >= window->monotonicStartUsec && timestampUsec < window->monotonicEndUsec;
+    // Records from the window end onward are left for the next scan.
+    if (timestampUsec >= window->monotonicEndUsec) {
+      scan->kmsgPastWindowEnd = true;
+    } else if (!scan->kmsgPastWindowEnd) {
+      scan->kmsgNextSeq = seq + 1;
+      scan->kmsgNextSeqValid = true;
+    }
+  }
+  if (scan->kmsgRecordsLost) {
+    // The lost records precede this one, so they could be inside the window only if this one is past its start.
+    scan->kmsgRecordsLost = false;
+    if (window->kmsgStartSeqValid ? seq > window->kmsgStartSeq : timestampUsec >= window->monotonicStartUsec) {
+      scan->truncated = true;
+    }
+  }
+  if (inWindow && rasDiagnosticsXidParseLine(message, &event)) rasDiagnosticsXidAddEvent(scan, &event);
 }
 
 static bool rasDiagnosticsXidDmesgTimestamp(const char* line, uint64_t* timestampUsec, const char** message) {
@@ -390,19 +450,64 @@ static void rasDiagnosticsXidScanDmesgText(const char* text, const struct rasDia
   }
 }
 
+// [RCCL] Reads the first record logged since rasDiagnosticsInit() and stores its sequence number as the cursor.
+// Returns false when no record has been logged since then.
+static bool rasDiagnosticsXidKmsgStartSeq(char* buffer, size_t bufferBytes, bool* recordsLost) {
+  int nOverruns = 0;
+
+  while (true) {
+    ssize_t n = read(rasDiagnosticsXidCursor.kmsgFd, buffer, bufferBytes - 1);
+    if (n > 0) {
+      uint64_t seq;
+      uint64_t timestampUsec;
+      const char* message;
+      buffer[n] = '\0';
+      if (rasDiagnosticsXidKmsgHeader(buffer, &seq, &timestampUsec, &message)) {
+        rasDiagnosticsXidCursor.kmsgSeq = seq;
+        rasDiagnosticsXidCursor.kmsgSeqValid = true;
+      }
+      break;
+    }
+    if (n == 0 || errno == EAGAIN || errno == EWOULDBLOCK) return false;
+    if (errno == EINTR) continue;
+    // Records logged since initialization were overwritten before this read.
+    if (errno != EPIPE || ++nOverruns > RAS_DIAG_XID_KMSG_MAX_OVERRUNS) break;
+    *recordsLost = true;
+  }
+  // If no sequence number could be read, the scan falls back to the time window.
+  close(rasDiagnosticsXidCursor.kmsgFd);
+  rasDiagnosticsXidCursor.kmsgFdOpen = false;
+  return true;
+}
+
 static bool rasDiagnosticsXidScanKmsg(const struct rasDiagnosticsXidWindow* window,
                                       struct rasDiagnosticsXidScan* scan) {
   char buffer[16384];
   size_t bytesRead = 0;
+  int nOverruns = 0; // [RCCL]
+  bool recordsLost = false;
+  struct rasDiagnosticsXidWindow kmsgWindow = *window;
   int fd;
 
   memset(scan, 0, sizeof(*scan));
+  // [RCCL]
+  if (!kmsgWindow.kmsgStartSeqValid && rasDiagnosticsXidCursor.kmsgFdOpen) {
+    if (!rasDiagnosticsXidKmsgStartSeq(buffer, sizeof(buffer), &recordsLost)) {
+      scan->scanned = true;
+      return true;
+    }
+    kmsgWindow.kmsgStartSeq = rasDiagnosticsXidCursor.kmsgSeq;
+    kmsgWindow.kmsgStartSeqValid = rasDiagnosticsXidCursor.kmsgSeqValid;
+  }
   fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   if (fd == -1) return false;
 
   scan->scanned = true;
+  scan->truncated = recordsLost; // [RCCL]
+  // [RCCL] If the cursor is older than the oldest record still in the log, the records in between were overwritten.
+  scan->kmsgRecordsLost = kmsgWindow.kmsgStartSeqValid;
   (void)lseek(fd, 0, SEEK_SET);
-  while (!scan->truncated) {
+  while (true) {
     ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
     if (n > 0) {
       // /dev/kmsg normally terminates at EAGAIN. This limit only ensures that continuous logging cannot keep
@@ -413,14 +518,20 @@ static bool rasDiagnosticsXidScanKmsg(const struct rasDiagnosticsXidWindow* wind
       }
       bytesRead += (size_t)n;
       buffer[n] = '\0';
-      rasDiagnosticsXidScanKmsgLine(buffer, window, scan);
+      rasDiagnosticsXidScanKmsgLine(buffer, &kmsgWindow, scan);
       continue;
     }
     if (n == 0 || errno == EAGAIN || errno == EWOULDBLOCK) break;
     if (errno == EINTR) continue;
     if (errno == EPIPE) {
-      scan->truncated = true;
-      break;
+      // [RCCL] The kernel overwrote records this reader had not reached yet; the next read returns the oldest record
+      // still in the log.
+      if (++nOverruns > RAS_DIAG_XID_KMSG_MAX_OVERRUNS) {
+        scan->truncated = true;
+        break;
+      }
+      scan->kmsgRecordsLost = true;
+      continue;
     }
     close(fd);
     return false;
@@ -609,7 +720,10 @@ fail:
 static void rasDiagnosticsXidScanLocal(const struct rasDiagnosticsXidWindow* window,
                                        struct rasDiagnosticsXidScan* scan) {
   static const char* logs[] = {"/var/log/kern.log", "/var/log/messages", "/var/log/syslog"};
-  if (rasDiagnosticsXidScanKmsg(window, scan)) return;
+  if (rasDiagnosticsXidScanKmsg(window, scan)) {
+    scan->fromKmsg = true; // [RCCL]
+    return;
+  }
   if (rasDiagnosticsXidScanDmesg(window, scan)) return;
   for (const char* path : logs) {
     if (rasDiagnosticsXidScanLogFile(path, window, scan)) return;
@@ -714,6 +828,14 @@ ncclResult_t rasDiagnosticsXidCollectLocal(const struct rasDiagnosticsContext* c
   // newer than the window end and remain part of the next interval.
   rasDiagnosticsXidCursor.monotonicUsec = window.monotonicEndUsec;
   rasDiagnosticsXidCursor.realtimeSec = window.realtimeEndSec;
+  if (scan.kmsgNextSeqValid) { // [RCCL]
+    rasDiagnosticsXidCursor.kmsgSeq = scan.kmsgNextSeq;
+    rasDiagnosticsXidCursor.kmsgSeqValid = true;
+  } else if (scan.scanned && !scan.fromKmsg) {
+    // [RCCL] The fallback covered the time window, so the next /dev/kmsg scan starts at its end by timestamp.
+    // The init descriptor is closed by then, so it cannot be used to read a stale start sequence number.
+    rasDiagnosticsXidCursor.kmsgSeqValid = false;
+  }
   return ncclSuccess;
 }
 

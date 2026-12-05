@@ -122,6 +122,8 @@ void DecProc(RocVideoDecoder *p_dec, VideoDemuxer *demuxer, int *pn_frame, doubl
     int64_t pts = 0;
     double total_dec_time = 0.0;
     OutputSurfaceInfo *surf_info;
+    // The decoder is reused across files, and its flushed-frame count covers its whole lifetime.
+    const int flushed_before = p_dec->GetNumOfFlushedFrames();
     auto start_time = std::chrono::high_resolution_clock::now();
     do {
         demuxer->Demux(&p_video, &n_video_bytes, &pts);
@@ -142,7 +144,7 @@ void DecProc(RocVideoDecoder *p_dec, VideoDemuxer *demuxer, int *pn_frame, doubl
             }
         }
     } while (n_video_bytes);
-    n_frame += p_dec->GetNumOfFlushedFrames();
+    n_frame += p_dec->GetNumOfFlushedFrames() - flushed_before;
 
     auto end_time = std::chrono::high_resolution_clock::now();
     auto time_per_decode = std::chrono::duration<double, std::milli>(end_time - start_time).count();
@@ -311,10 +313,10 @@ int main(int argc, char **argv) {
         };
 
         // Step 1: check the decode capability of every GPU device the decoder threads use for each input file. Query
-        // rocDecGetDecoderCaps directly instead of using RocVideoDecoder::CodecSupported(), which reports a failed query
-        // the same way as an unsupported codec. A codec the GPU's VCN doesn't support (e.g. AV1 on gfx90a) or an entry
-        // that isn't a video (e.g. a subdirectory or a subtitle file) only removes that entry from the batch; a failed
-        // query is an error.
+        // rocDecGetDecoderCaps directly instead of using RocVideoDecoder::CodecSupported(), which throws on a failed
+        // query, so each failure can be reported with its status. A codec the GPU's VCN doesn't support (e.g. AV1 on
+        // gfx90a) or an entry that isn't a video (e.g. a subdirectory or a subtitle file) only removes that entry from
+        // the batch; a failed query is an error.
         std::vector<int> dec_device_ids;
         int max_threads = std::min(n_thread, static_cast<int>(input_file_paths.size()));
         for (int i = 0; i < max_threads; i++) {
