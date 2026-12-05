@@ -1,0 +1,1 @@
+* On gfx950 and gfx942, single-node 8-rank DDA IPC `ncclAlltoAll` stages multi-block messages up to 4 MiB inside the kernel, removing the separate pre-launch copy. Single-block calls with 512 B to less than 8 KiB per peer also use the per-peer staging loop; smaller peer slices retain the flat copy. Larger messages and other architectures are unchanged.

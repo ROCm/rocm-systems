@@ -112,16 +112,46 @@ TEST_F(DdaAlltoAllThresholdTest, Gfx950_4KbPerRank_UsesInKernelStagingCopy)
     EXPECT_TRUE(testRcclDdaAlltoAllThresholdEnabled(
         mockComm_.get(), kAlltoAllFloat32CountAt4KbPerRank, ncclFloat32));
     EXPECT_TRUE(testAlltoAllUsesInKernelStagingCopy(
-        kAlltoAllFloat32CountAt4KbPerRank, ncclFloat32));
+        "gfx950", kAlltoAllFloat32CountAt4KbPerRank, ncclFloat32));
 }
 
-TEST_F(DdaAlltoAllThresholdTest, Gfx950_8KbPerRank_UsesPreKernelMemcpy)
+// gfx950 stages multi-block grids in the kernel up to 4 MiB total; larger payloads keep the pre-kernel memcpy.
+TEST_F(DdaAlltoAllThresholdTest, Gfx950_InKernelStagingUpTo4MbTotal)
 {
     mockComm_.reset("gfx950:sramecc+:xnack-");
     EXPECT_TRUE(testRcclDdaAlltoAllThresholdEnabled(
         mockComm_.get(), kAlltoAllFloat32CountAt8KbPerRank, ncclFloat32));
-    EXPECT_FALSE(testAlltoAllUsesInKernelStagingCopy(
-        kAlltoAllFloat32CountAt8KbPerRank, ncclFloat32));
+    EXPECT_TRUE(testAlltoAllUsesInKernelStagingCopy("gfx950", kAlltoAllFloat32CountAt8KbPerRank, ncclFloat32));
+    EXPECT_TRUE(testAlltoAllUsesInKernelStagingCopy("gfx950", kAlltoAllFloat32CountAt4MbThreshold, ncclFloat32));
+    EXPECT_FALSE(testAlltoAllUsesInKernelStagingCopy("gfx950", kAlltoAllFloat32CountAt4MbThreshold + 4, ncclFloat32));
+}
+
+// gfx942 stages multi-block grids in the kernel up to 4 MiB total, like gfx950.
+TEST_F(DdaAlltoAllThresholdTest, Gfx942_InKernelStagingUpTo4MbTotal)
+{
+    mockComm_.reset("gfx942:sramecc+:xnack-");
+    EXPECT_TRUE(testRcclDdaAlltoAllThresholdEnabled(
+        mockComm_.get(), kAlltoAllFloat32CountAt8KbPerRank, ncclFloat32));
+    EXPECT_TRUE(testAlltoAllUsesInKernelStagingCopy(
+        "gfx942", kAlltoAllFloat32CountAt4KbPerRank, ncclFloat32));
+    EXPECT_TRUE(testAlltoAllUsesInKernelStagingCopy("gfx942", kAlltoAllFloat32CountAt8KbPerRank, ncclFloat32));
+    EXPECT_TRUE(testAlltoAllUsesInKernelStagingCopy("gfx942", kAlltoAllFloat32CountAt4MbThreshold, ncclFloat32));
+    EXPECT_FALSE(testAlltoAllUsesInKernelStagingCopy("gfx942", kAlltoAllFloat32CountAt4MbThreshold + 4, ncclFloat32));
+}
+
+// gfx950 and gfx942 open the multi-block in-kernel staging window up to 4 MiB, within their DDA cap; other tables
+// leave it closed.
+TEST(DdaAlltoAllThreshold, KernelCopyCapPerArch)
+{
+    constexpr size_t kMiB = 1024 * 1024;
+    EXPECT_EQ(rcclGetArchThresholds("gfx950")->ddaA2aIpcKernelCopyMaxBytes, 4 * kMiB);
+    EXPECT_LE(rcclGetArchThresholds("gfx950")->ddaA2aIpcKernelCopyMaxBytes,
+              rcclGetArchThresholds("gfx950")->ddaVmmMax[ncclFuncAlltoAll]);
+    EXPECT_EQ(rcclGetArchThresholds("gfx942")->ddaA2aIpcKernelCopyMaxBytes, 4 * kMiB);
+    EXPECT_LE(rcclGetArchThresholds("gfx942")->ddaA2aIpcKernelCopyMaxBytes,
+              rcclGetArchThresholds("gfx942")->ddaVmmMax[ncclFuncAlltoAll]);
+    EXPECT_EQ(rcclGetArchThresholds("gfx1250")->ddaA2aIpcKernelCopyMaxBytes, 0u);
+    EXPECT_EQ(rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX)->ddaA2aIpcKernelCopyMaxBytes, 0u);
 }
 
 TEST_F(DdaAlltoAllThresholdTest, StagingBytesAtThresholdMatches4Mb)

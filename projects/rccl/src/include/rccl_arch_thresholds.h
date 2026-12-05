@@ -231,6 +231,8 @@ struct rcclArchThresholds {
   size_t bcRingLLMaxBytes;
   size_t bcRingLL128MaxBytes;
 
+  // DDA IPC AlltoAll stages in the kernel up to this total; 0 limits that to single-block grids.
+  size_t ddaA2aIpcKernelCopyMaxBytes;
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;

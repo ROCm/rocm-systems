@@ -222,12 +222,17 @@ inline size_t divRoundUp(size_t a, size_t b) {
 }
 
 // True if per-rank data fits in one CUDA block (512 threads, 16-byte loads per thread).
-// Same threshold as getGridAndBlockDims(). DDA AlltoAll uses it to choose in-kernel
-// staging copy for small messages vs pre-kernel cudaMemcpyAsync for larger ones.
+// Same threshold as getGridAndBlockDims(). DDA AlltoAll IPC always stages these in the
+// kernel; ddaAlltoAllIpcStagesInKernel() decides for larger ones.
 inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
   constexpr uint32_t kThreadsPerBlock = 512;
   const uint32_t elementsPerThread = 16 / typeSize;
   return count < elementsPerThread * kThreadsPerBlock;
+}
+
+// DDA AlltoAll IPC stages in the kernel on a single-block grid or up to kernelCopyMaxBytes total, else copies first.
+inline bool ddaAlltoAllIpcStagesInKernel(size_t bytesPerRank, size_t totalBytes, size_t kernelCopyMaxBytes) {
+  return ddaAlltoAllSingleBlockGrid(bytesPerRank, /*typeSize=*/1) || totalBytes <= kernelCopyMaxBytes;
 }
 
 // copyFromSrcToDest loads user buffers as uint4, so both pointers have to be

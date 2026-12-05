@@ -4278,6 +4278,11 @@
           "test_filter": "DdaIpcMPI_IndexData.ReduceScatter*"
         },
         {
+          "name": "DDA_IpcAlltoAllKernelStaging_8Ranks",
+          "description": "DDA IPC AlltoAll with pair- and index-dependent data, out-of-place and in-place, across the 8 KiB/peer grid edge and the 4 MiB in-kernel staging cap",
+          "test_filter": "DdaIpcMPI_IndexData.AlltoAllKernelStaging"
+        },
+        {
           "name": "DDA_IpcCommLifecycle_8Ranks",
           "description": "DDA IPC must come up, with no HIP error pending, on communicators created after another one is destroyed; needs cuMem, which is cached per process",
           "test_filter": "DdaIpcMPI_CommLifecycle.*",
