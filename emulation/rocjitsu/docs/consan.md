@@ -144,6 +144,47 @@ identity includes the per-entry scopes. Analysis renders an explicit
 `native_lds_single_range_mixed_scopes` scope for these images. Mixing execution-trace and LDS
 entries in one selected image remains invalid.
 
+#### Application image catalogs
+
+The C++ `ApplicationCatalog` interface describes exact selected and native
+images. `encode_application_catalog()` produces the bounded binary catalog;
+`decode_application_catalog()` and `load_application_catalog()` validate its
+producer contract, checksum, paths, identities, targets and extent budgets.
+`rj_consan_prepare --producer-contract` prints the producer token, and
+`rj_consan_prepare --validate-application-catalog FILE` validates a saved catalog.
+A selected record names its artifact directory, selection profile and capture
+path; the directory must also own its exact `original.hsaco`. A native record
+names the exact original HSACO and supplies no selected profile or capture.
+
+Enable `RJ_CONSAN_APPLICATION_PROFILE=1` and set
+`RJ_CONSAN_APPLICATION_CATALOG` to the absolute catalog path alongside
+`HSA_TOOLS_LIB`. Catalog configuration excludes the legacy artifact,
+selection-profile, native-images and capture-path variables. Installation
+validates original bytes and selected artifacts before installing hooks. If
+installation fails with `RJ_CONSAN_APPLICATION_CATALOG` set, the plugin prints
+an error and exits the application with a nonzero status during HSA initialization.
+
+An image absent from the catalog can run as its exact original after bounded
+native metadata admission. The runtime warns once for that image identity;
+it never treats the image as selected or invents analysis facts. Unsupported
+native metadata and exhausted retention budgets remain admission errors.
+Images carrying the reserved `.rocjitsu.kernarg` prepared-wrapper section are
+rejected as native inputs: their probes require a selected wrapper/context,
+even when their identity is absent from the catalog. Catalog admission
+establishes only the configured image scope; persistent owning reasons for
+late images require a runtime ledger.
+
+Each selected image has one capture shared by repeated loads of that same
+image. Different images retain independent entry-key namespaces and execution
+serials, and all captures share one application run identity. The collector
+retains each snapshot's owning image through executable destruction and writes
+it into that image's capture. Native-only images retain their original bytes
+and create no selected capture. Configured images that were never loaded do
+not create captures; a loaded but unexecuted image creates no executions.
+The adapter binds one code image per HSA executable. Distinct images and
+repeated loads use separate executables; load transactions and finalization
+retain both active and queued callers until their ownership is settled.
+
 The compiler inventories the exact original image, qualifies each selected entry,
 applies [site selection](#static-site-sampling), and plans probes, bootstrap and
 resources. One transactional rewrite produces a coherent replacement that

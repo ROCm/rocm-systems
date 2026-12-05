@@ -489,6 +489,7 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
             CONSAN_ARTIFACT_FIXTURE="${_artifact}"
             CONSAN_MULTI_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry.hsaco"
             CONSAN_MULTI_ARTIFACT_FIXTURE="${_multi_artifact}"
+            CONSAN_APPLICATION_BARRIER_ORIGINAL="${_fixture_dir}/targets/gfx1100/wave32/native-15.hsaco"
             CONSAN_APPLICATION_BARRIER_ARTIFACT="${_application_barrier_artifact}"
             CONSAN_APPLICATION_LOOP_ARTIFACT="${_application_loop_artifact}"
             CONSAN_NATIVE_SHAPE_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry-abi.hsaco"
@@ -544,6 +545,26 @@ if(
         COMMAND
             ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/test_runtime_e2e.py
+    )
+    set(_catalog_loader_test ConSanRuntimeIntegration.CatalogAdmission)
+    add_test(
+        NAME ${_catalog_loader_test}
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/catalog_loader_test.py --prepare
+            $<TARGET_FILE:rj_consan_prepare> --artifact ${_artifact} --original
+            ${_fixture_dir}/race.hsaco --plugin $<TARGET_FILE:hsa_consan>
+            --runtime ${ROCM_PATH}/lib/libhsa-runtime64.so
+            $<TARGET_FILE:rocjitsu_bin> --config
+            ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json --
+    )
+    rj_test_runtime_dir_env(_runtime ${_catalog_loader_test})
+    set_tests_properties(
+        ${_catalog_loader_test}
+        PROPERTIES
+            TIMEOUT 120
+            LABELS "consan;simulator"
+            ENVIRONMENT "${_runtime}"
     )
 endif()
 
