@@ -17,6 +17,23 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 The race detector plugin contains both the core detection algorithm
 (`race_detector/core/`) and the rocjitsu adapter (`race_detector/plugin.h`).
 
+### Observing register wait hazards
+
+An execution plugin can also implement `AmdgpuRegisterHazardObserver`. Set
+top-level `wait_checking` to `"on"` when loading such a plugin. The VM checks
+that every compute unit enables ordinary wait diagnostics and disables XCNT
+replay diagnostics before installing the group.
+
+For each subscribed wave, `onAmdgpuRegisterHazard` receives the producing and
+consuming PCs, overlapping registers, lane and byte masks, access direction,
+counter and required wait threshold. It identifies a pending memory result or
+a source held by GDS or export. Instruction snapshots own the available
+encodings. Conditional image feedback is reported when the pipeline knows
+which lanes wrote the result, using the original instruction PC. An outstanding
+dependency can produce findings at successive accesses until retired, including
+after the core reaches its stderr warning limit. The bundled race plugin
+continues to use its existing register and LDS checks.
+
 ### Throughput Plugin
 
 The throughput plugin counts one instruction whenever a wavefront reaches the
@@ -173,7 +190,7 @@ The logging plugin records kernel dispatch metadata and detects MMA
 ### Perfsim compatibility plugin
 
 The optional Linux-only Perfsim adapter loads a separately built Perfsim backend at
-runtime. RocJITsu does not build, link, vendor, or install Perfsim and does not
+runtime. rocjitsu does not build, link, vendor, or install Perfsim and does not
 write a persistent Perfsim trace; Perfsim continues to own its `GPUCSIM_*`
 configuration and reports. See the [Perfsim adapter README](../lib/rocjitsu/src/rocjitsu/vm/plugins/perfsim/README.md)
 for the runtime-first setup, independent build boundary, compatibility
@@ -213,30 +230,33 @@ The default bundled plugins are `race` (`RaceDetectorPlugin`), `logging`
 `instruction-mix` (`InstructionMixPlugin`). `perfsim` (`PerfsimPlugin`) is
 available only in builds configured with `ROCJITSU_ENABLE_PERFSIM_PLUGIN=ON`.
 
-### Enabling plugins from the mirage CLI
+### Enabling plugins from the rocjitsu CLI
 
-When launching a workload through mirage, plugins can be selected on the
-command line with `--plugin <name>` instead of editing a config file.
-mirage injects each selected plugin into the rocjitsu config it synthesises
-for the run (and, for containerised profiles, bind-mounts the plugin's
-`.so` next to the interposer). The flag is repeatable and merges with any
-plugins the profile already enables:
+When launching a workload through rocjitsu, plugins can be selected on the
+command line with `--plugin <name>` instead of editing a config file. The flag
+is repeatable and merges with any plugins the selected profile or config already
+enables:
 
 ```bash
 # Enable the race detector and the kernel logger for a single run.
-mirage run --plugin race --plugin logging -- ./my_app
+rocjitsu --plugin race --plugin logging -- ./my_app
 
-# Same, when starting a session.
-mirage session start --profile mi350x --plugin race
+# Add a plugin while keeping the selected profile.
+rocjitsu --profile mi350x --plugin race -- ./my_app
 ```
 
-Each `--plugin` enables the plugin with its schema defaults. Plugins that
-take required arguments, or runs that need custom sink settings, are
-configured through a profile or an explicit `--config <file>`.
+Each `--plugin` requires that plugin to load for this launch. If the selected
+profile or config already has an entry for that plugin, the existing plugin
+configuration is preserved; schema defaults are used only when `--plugin` adds a
+plugin that was absent from the config. Required plugins from the selected
+profile stay required; unrelated configured plugins remain best-effort when
+`require_all_plugins` is false. Plugins that take required arguments, or runs
+that need custom sink settings, are configured through a profile or an explicit
+`--config <file>`.
 
 ### Plugin loader boundary
 
-Plugins are repository-owned components built and shipped with rocJitsu. The
+Plugins are repository-owned components built and shipped with rocjitsu. The
 loader boundary does not provide compatibility or versioning for independently
 built plugins; the host and plugins must always be rebuilt together.
 
@@ -336,8 +356,8 @@ Send output to both stderr and a file simultaneously:
 }
 ```
 
-> Note: plugins can also be selected on the mirage command line with
-> `mirage run --plugin <name>` (see "Enabling plugins from the mirage
+> Note: plugins can also be selected on the rocjitsu command line with
+> `rocjitsu --plugin <name> -- ./app` (see "Enabling plugins from the rocjitsu
 > CLI" above). Sink selection is still driven entirely by the config file
 > shown here.
 
@@ -450,8 +470,8 @@ Plugins can opt out of individual high-frequency hooks by overriding
 `observes_memory_instruction_routing()`, `observes_vgpr_reads()`,
 `observes_vgpr_writes()`, `observes_sgpr_reads()`,
 `observes_scalar_register_writes()`, `observes_memory_routing()`,
-`observes_tensor_dma_memory_access()`, or `observes_tensor_dma_issue()`. The
-group samples these stable flags when the plugin is added and avoids both
+`observes_tensor_dma_memory_access()`, `observes_tensor_dma_issue()`, or
+`observes_lds_barrier_arrival()`. The group samples these stable flags when the plugin is added and avoids both
 fanout and upstream observation work when no contained plugin consumes a hook.
 
 For finer-grained selection, `observes_hot_hooks_for_wavefront(wf)` controls
@@ -485,7 +505,8 @@ requests retain their VMEM counter in this field. For the full set of issued
 counters, use `onAmdgpuMemoryAccessRouted(access, inst, wf)`. For generic FLAT,
 `inst.data_as<VectorMemState>()->routed_issue_info->counter_obligations()` includes
 both VMEM and LDS on RDNA1–4 and CDNA5, even for uniform or empty requests.
-On CDNA1–4 each domain takes a position only when a lane requests it.
+On CDNA1–4 both obligations are present when EXEC is nonzero. With empty
+EXEC the simulator currently models no FLAT issue on these targets.
 
 When at least one FLAT lane requests memory and all requests use the shared
 aperture, routing selects the LDS pipeline and sets
@@ -552,7 +573,7 @@ plugins may override the observation-only
 instead override `onAmdgpuMemoryAccessRouted(access, wf)`, avoiding a shared
 identity lookup. Plugins that also need the decoded instruction may override
 the context-preserving `onAmdgpuMemoryAccessRouted(access, inst, wf)` form.
-RocJITsu calls the most specific form; its defaults forward through the
+rocjitsu calls the most specific form; its defaults forward through the
 wavefront-aware form to the observation-only form. The borrowed instruction and
 wavefront already reflect the selected route and are valid only during the
 callback.
@@ -614,6 +635,25 @@ accesses: for a tile wholly past the allocation, a load still reads its
 in-bounds tensor elements from global memory and can fault there, and a store
 still writes zeros to its global destination. Consumers must opt in through
 `observes_tensor_dma_issue()`.
+
+`onAmdgpuLdsBarrierArrived(arrival, wf)` fires for each arrival at an LDS
+barrier cell, a 64-bit LDS word holding a pending count and a phase (CDNA5 ISA
+11.2.2), after the cell has been updated. The observation gives the source of
+the arrival, the cell's LDS address, its contents before and after, and whether
+the arrival rolled the pending count under, which changes the phase.
+`ds_atomic_barrier_arrive_rtn_b64` and `ds_atomic_async_barrier_arrive_b64`
+report one arrival per active lane whose address is in range, each at that
+lane's address, in the simulator's lane order, within the issuing wavefront's
+instruction step and after `onAmdgpuMemoryAccessRouted`; with EXEC zero they
+report nothing. `ds_atomic_barrier_arrive_rtn_b64` with an update value of zero
+reads the cell without arriving, and is reported with `old_state` equal to
+`new_state`. A tensor DMA instruction whose descriptor requests an arrival
+reports one, after `onAmdgpuTensorDmaIssued` and after the transfer has written
+LDS, with `wf` the wavefront that issued it; it ignores EXEC (CDNA5 ISA
+10.11.1), and reports nothing only for a NULL descriptor. A transfer that
+waits for memory arrives when it resumes, outside any instruction step of its
+wavefront and before that wavefront issues another instruction. Consumers must
+opt in through `observes_lds_barrier_arrival()`.
 
 SGPR owner resolution is skipped when no contained plugin observes scalar
 register reads. Plugins that consume neither `onAmdgpuReadScalarRegister` nor
@@ -733,9 +773,10 @@ from this hook.
    plugin consumes. Use `observes_hot_hooks_for_wavefront()` when subscription
    also depends on the dispatched wavefront; keep that predicate lock-free,
    thread-safe, and stable after dispatch. A consumer of
-   `onAmdgpuMemoryAccessRouted`, `onAmdgpuTensorDmaMemoryAccess`, or
-   `onAmdgpuTensorDmaIssued` must explicitly return `true` from the corresponding
-   interest method because those conservative defaults are `false`.
+   `onAmdgpuMemoryAccessRouted`, `onAmdgpuTensorDmaMemoryAccess`,
+   `onAmdgpuTensorDmaIssued`, or `onAmdgpuLdsBarrierArrived` must explicitly
+   return `true` from the corresponding interest method because those
+   conservative defaults are `false`.
 7. Enable it by adding `"myname": { ... }` to the `plugins` section of
    the config file.
 8. Return `true` from `supports_async_instructions()` only when the plugin accepts

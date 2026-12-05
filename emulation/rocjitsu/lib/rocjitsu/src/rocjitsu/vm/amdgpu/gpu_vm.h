@@ -7,7 +7,6 @@
 #pragma once
 
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
-#include "rocjitsu/vm/canonical_line_freshness.h"
 #include "util/distributed_shared_mutex.h"
 
 #include <cstdint>
@@ -224,6 +223,22 @@ public:
   [[nodiscard]] virtual VmTranslationResult probe_translation(uint64_t address, std::size_t size,
                                                               VmAccessKind access) const {
     return translate(address, size, access);
+  }
+  /// Optional bulk read under a uniform local grant. Inputs are bounded by
+  /// GpuVmAccess::try_read_rows. Refuse the first unsupported row without effects.
+  [[nodiscard]] virtual size_t try_read_rows(PhysicalMemoryAccess &, const VmLocalGrantView &,
+                                             uint64_t, uint64_t, size_t,
+                                             std::span<std::byte>) const {
+    return 0;
+  }
+
+  /// Optional independent UC dword reads under a shared mapping lease.
+  /// Only an ordinary local backing may handle the request. See
+  /// GpuVmAccess::try_read_local_uc_words for prefix and observer semantics.
+  [[nodiscard]] virtual VmAccessOutcome
+  try_read_local_uc_words(PhysicalMemoryAccess &, const VmLocalGrantView &, uint64_t,
+                          std::span<uint32_t>, Mtype, const std::function<void(uint64_t)> &) const {
+    return VmAccessOutcome::Complete;
   }
 };
 
@@ -505,8 +520,9 @@ public:
   /// lifetime, or beyond the outer quantum for a borrowed snapshot.
   template <typename Operation>
   decltype(auto) with_vmid_snapshot(uint32_t vmid, Operation &&operation) const {
-    if (GpuVmAccessBatchGuard::active())
+    if (GpuVmAccessBatchGuard::active()) {
       return std::invoke(std::forward<Operation>(operation), borrow_snapshot_vmid(vmid));
+    }
     const std::optional<GpuVmAccess> access = snapshot_vmid(vmid);
     return std::invoke(std::forward<Operation>(operation), access ? &*access : nullptr);
   }
