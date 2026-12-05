@@ -231,6 +231,21 @@ struct rcclArchThresholds {
   size_t bcRingLLMaxBytes;
   size_t bcRingLL128MaxBytes;
 
+  // Single-node Broadcast Ring LL ceiling, in total bytes:
+  //   min(bcSingleNodeRingLLBaseBytes x nChannels^(p / 2) x (nRanks - 1)^(q / 2), bcSingleNodeRingLLCapBytes),
+  // p = bcSingleNodeRingLLChannelPowHalves, q = bcSingleNodeRingLLHopPowHalves, nChannels = comm->nChannels.
+  // The LL / Simple crossover grows with the ring's channel count and hop count, at a rate that differs per arch,
+  // up to a total size past which LL loses; the cap holds it there. Exponents are in halves (2 = linear,
+  // 3 = power 1.5, 4 = square, never negative) so the odd half is one sqrt, which IEEE rounds the same on every rank.
+  // When the protocol chosen so far is Ring Simple and 0 < nBytes <= the ceiling, the protocol becomes LL.
+  // Base or cap 0 = tuning model. Fitted on 2 to 8 ranks (SPX, one rank per GPU, all-pairs XGMI, P2P on); other
+  // comms keep the model.
+  // Tables with bcRingLL128MaxBytes != 0 (gfx1250 DPX) use those ceilings instead.
+  // NCCL_PROTO overrides the protocol for explicit LL or Simple measurement sweeps.
+  size_t bcSingleNodeRingLLBaseBytes;
+  unsigned int bcSingleNodeRingLLChannelPowHalves;
+  unsigned int bcSingleNodeRingLLHopPowHalves;
+  size_t bcSingleNodeRingLLCapBytes;
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;
