@@ -110,6 +110,13 @@ option(ENABLE_ASAN_PACKAGING "" OFF)
 # ON, the WSL intercept hooks and mock backend are compiled
 option(ENABLE_WSL_BACKEND "Build the experimental WSL (WDDM/dxg) GPU backend" OFF)
 
+# Revisioned GPU board/baseboard temperature tables. When OFF the new sensors read as not supported.
+option(ENABLE_REVISIONED_BOARD_TEMPS "Read revisioned GPU board and baseboard temperature tables" ON)
+if(ENABLE_REVISIONED_BOARD_TEMPS)
+    add_compile_definitions(ENABLE_REVISIONED_BOARD_TEMPS)
+endif()
+message(STATUS "ENABLE_REVISIONED_BOARD_TEMPS: ${ENABLE_REVISIONED_BOARD_TEMPS}")
+
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
     option(ENABLE_ESMI_LIB "Build ESMI Library" ON)
 else()

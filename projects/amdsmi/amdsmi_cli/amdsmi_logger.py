@@ -271,6 +271,7 @@ class AMDSMILogger:
                     "NODE",
                     "VDD",
                     "HBM",
+                    "AMC",
                 ]
             ):
                 table_values += string_value.rjust(max((len(key) + 2), 7))
