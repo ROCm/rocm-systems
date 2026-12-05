@@ -165,6 +165,11 @@ rj_add_device_kernel(vector_add_probe gfx950 OUTPUT_NAME vector_add_probe_gfx950
 # padding. Build the padded kernel anyway to keep one fixture shape per target.
 rj_add_device_kernel(vector_add_probe gfx1201 OUTPUT_NAME vector_add_probe_gfx1201)
 
+# CDNA2 build of the private-memory probe (tests/xcd_fanout_kfd_test.cpp).
+# gfx90a has no architected flat scratch: its spills go through the private
+# buffer V# and the per-wave offset SGPR, which gfx950 never exercises.
+rj_add_device_kernel(scratch_spill_probe gfx90a OUTPUT_NAME scratch_spill_probe_gfx90a)
+
 if(RJ_INSTALL_TESTS)
     set(RJ_DEVICE_KERNEL_FIXTURES
         ${KERNEL_OUTPUT_DIR}/matmul_naive.o
@@ -179,6 +184,7 @@ if(RJ_INSTALL_TESTS)
         ${KERNEL_OUTPUT_DIR}/vector_add_probe_gfx1201.o
         ${KERNEL_OUTPUT_DIR}/dynamic_copy_loop.o
         ${KERNEL_OUTPUT_DIR}/scratch_spill_probe.o
+        ${KERNEL_OUTPUT_DIR}/scratch_spill_probe_gfx90a.o
         ${KERNEL_OUTPUT_DIR}/virtual_lds_smoke.o
         ${KERNEL_OUTPUT_DIR}/cvt_pk_bf16_f32.o
         ${KERNEL_OUTPUT_DIR}/hipkittens_bf16fp32_256_256_64_32_with16x32.hsaco
@@ -297,6 +303,7 @@ add_custom_target(
         kernel_vector_add_probe_gfx1201
         kernel_dynamic_copy_loop
         kernel_scratch_spill_probe
+        kernel_scratch_spill_probe_gfx90a
         kernel_virtual_lds_smoke
         kernel_cvt_pk_bf16_f32
         kernel_multikernel_indirect_branch
