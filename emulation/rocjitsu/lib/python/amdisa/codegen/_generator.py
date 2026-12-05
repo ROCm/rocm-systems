@@ -12422,21 +12422,29 @@ class CodeGenerator:
                             )
                             arch = self.isa_spec.arch_name
                             gfx950_f32 = arch == 'cdna4' and inst.name.endswith('_F32')
-                            single_batch_gfx950_i8 = (
-                                arch == 'cdna4'
-                                and inst.name.startswith('V_MFMA_I32_')
-                                and mfma_blocks == 1
+                            cdna3_non_f32 = (
+                                arch == 'cdna3'
+                                and inst.name.startswith('V_MFMA_F32_')
+                                and not inst.name.endswith('_F32')
                             )
-                            if single_batch_gfx950_i8:
+                            ignores_broadcast = mfma_blocks == 1 and (
+                                (
+                                    arch == 'cdna4'
+                                    and inst.name.startswith('V_MFMA_I32_')
+                                )
+                                or cdna3_non_f32
+                            )
+                            if ignores_broadcast:
                                 public_members.append(
                                     cgen.Line(
                                         'static constexpr amdgpu::MfmaBroadcast mfma_broadcast() { return {}; }'
                                     )
                                 )
                             else:
+                                clamp_overwide_a = gfx950_f32 or cdna3_non_f32
                                 adjacent_blocks = (
                                     arch == 'cdna2'
-                                    or gfx950_f32
+                                    or clamp_overwide_a
                                     or (arch in ('cdna3', 'cdna4') and mfma_blocks > 1)
                                 )
                                 public_members.append(
@@ -12444,7 +12452,7 @@ class CodeGenerator:
                                         'amdgpu::MfmaBroadcast mfma_broadcast() const {'
                                         'return {static_cast<uint8_t>(inst_.cbsz), '
                                         'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
-                                        f'{rows if adjacent_blocks else 0}, {str(gfx950_f32).lower()}'
+                                        f'{rows if adjacent_blocks else 0}, {str(clamp_overwide_a).lower()}'
                                         '};}'
                                     )
                                 )
