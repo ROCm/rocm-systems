@@ -1,6 +1,6 @@
 ---
 name: rocprof-compute-torch-trace
-description: Attributes AMD GPU kernel performance counters back to the PyTorch or Triton operators that launched them, using rocprof-compute ML API tracing. Use when the user asks which PyTorch layer or operator is slow, wants to map GPU kernels to model code, profiles a training or inference script, asks about torch.compile and Inductor kernels, or wants to select user-defined ROCTx regions from a traced Python profile. Not for CUDA tools, Windows, compiled non-Python binaries, or starting and stopping a profile at ROCTx ranges.
+description: Attributes AMD GPU kernel performance counters back to the PyTorch, Triton or JAX operators that launched them, using rocprof-compute ML API tracing. Use when the user asks which PyTorch layer or operator is slow, wants to map GPU kernels to model code, profiles a training or inference script, asks about torch.compile and Inductor kernels, or wants to select user-defined ROCTx regions from a traced Python profile. Not for CUDA tools, Windows, compiled non-Python binaries, or starting and stopping a profile at ROCTx ranges.
 ---
 
 # Map GPU kernels to PyTorch operators
@@ -9,7 +9,7 @@ Profiling a PyTorch model with counters alone gives kernel names, which say
 little about the model. Torch tracing annotates the run so each kernel can be
 traced back to the operator that launched it.
 
-Torch and Triton tracing are experimental. Every command needs
+Torch, Triton and JAX tracing are experimental. Every command needs
 `--experimental`, and option names can change between releases, so run
 `rocprof-compute profile --experimental --help` first.
 
@@ -93,6 +93,13 @@ rocprof-compute profile --experimental --trace-ml-api triton --name <name> -- py
 
 `torch.compile` / Inductor fused kernels use PyTorch's static launcher, so they
 do not get `|triton` ranges. Attribute them with `--trace-ml-api torch`.
+
+For JAX programs, use `--trace-ml-api jax`. ROCm 10.4 introduced JAX tracing
+as part of ML API tracing. See JAX trace in
+[profile mode](../../docs/how-to/profile/mode.rst).
+
+Run a JAX or `torch.compile` program once before you profile it. See ML API
+trace in [profile mode](../../docs/how-to/profile/mode.rst).
 
 The two combine as `--trace-ml-api torch triton`. User-defined ROCTx regions
 are included with every `--trace-ml-api` run. A bare `--trace-ml-api` traces

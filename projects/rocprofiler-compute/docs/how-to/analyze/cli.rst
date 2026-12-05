@@ -775,15 +775,13 @@ Analysis database example
    WARNING Created file: test.db
 
 
-PyTorch operator analysis
-=========================
+ML API operator analysis
+========================
 
-.. warning::
-
-   These options require ``--experimental``. After profiling with
-   ``--experimental --trace-ml-api torch`` (see :ref:`torch-operator-profiling`),
-   use ``rocprof-compute analyze ... --experimental`` with
-   ``--list-operators torch`` or ``--operator`` as needed.
+These options read a workload profiled with
+:ref:`--trace-ml-api <ml-api-trace>`. They are experimental and need
+``--experimental``. Operators belong to groups: one for each traced
+framework, such as ``torch``, and ``user`` for user ROCTx regions.
 
 If you pass both ``--list-operators`` and ``--operator``, rocprof-compute
 lists the operators and ignores ``--operator``.
@@ -794,8 +792,8 @@ lists the operators and ignores ``--operator``.
 List all operators
 ---------------------
 
-``--list-operators`` accepts ``torch``, ``triton``, ``jax``, and ``user``, separated
-by spaces. For example, ``--list-operators torch user`` lists both groups.
+``--list-operators`` accepts one or more groups, separated by spaces. For
+example, ``--list-operators torch user`` lists both groups.
 With no values, it lists every captured operator and user ROCTx region.
 
 Display all PyTorch operators captured during profiling:
@@ -908,7 +906,8 @@ Filtering by Operator
 case-sensitive. A pattern can match an operator's name or its full call path,
 such as ``nn.Module.Net.forward/aten::addmm``.
 
-Use ``torch:``, ``triton:``, ``jax:``, or ``user:`` to limit a pattern to that group.
+Put a group name and a colon before a pattern, such as ``torch:``, to limit it
+to that group.
 A pattern without a prefix uses the most recent prefix. Before any prefix,
 the pattern matches every traced framework and user ROCTx regions.
 Separate patterns with spaces and quote them so the shell does not expand
@@ -994,8 +993,7 @@ JAX operator analysis
 After profiling with ``--experimental --trace-ml-api jax`` (see
 :ref:`jax-trace`), use ``--list-operators jax`` and
 ``--operator 'jax:PATTERN'``, such as ``--operator 'jax:*train_step*'``.
-They print a ``JAX Operator Call Tree:`` with kernels as children of the
-compiled function or eager primitive.
+See :ref:`jax-trace` for an example call tree.
 
 
 .. _cli-debug-options:
