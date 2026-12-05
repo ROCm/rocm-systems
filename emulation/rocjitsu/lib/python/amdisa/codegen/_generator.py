@@ -14586,6 +14586,18 @@ class CodeGenerator:
                         'ds_swizzle',
                         'ds_write_addtid',
                     )
+                    # RDNA4 VGLOBAL lists the full address and data tuples
+                    # for ordinary loads and stores, including D16. Block and
+                    # transpose transfers use different register footprints.
+                    if (
+                        self.isa_spec.arch_name == 'rdna4'
+                        and enc.enc_name == 'ENC_VGLOBAL'
+                        and _mem_sem
+                        and _mem_sem.semantic_class in ('flat_load', 'flat_store')
+                        and not _mem_sem.transpose_kind
+                        and _mem_sem.num_elems <= 4
+                    ):
+                        direct_memory = True
                     if (
                         self.isa_spec.arch_name in ('cdna2', 'rdna1', 'rdna2', 'rdna4')
                         and inst_sem
