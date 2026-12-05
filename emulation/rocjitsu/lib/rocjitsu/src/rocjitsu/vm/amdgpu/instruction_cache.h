@@ -125,8 +125,9 @@ public:
           if (pos + byte_count <= kCacheBytes) {
             std::memcpy(dst, bytes_ + pos, byte_count);
           } else {
-            std::memcpy(dst, bytes_ + pos, head);
-            std::memcpy(dst + head, bytes_, byte_count - head);
+            for (uint32_t i = 0; i < byte_count; ++i) {
+              dst[i] = bytes_[byte_offset(pos + i)];
+            }
           }
           return VmAccessOutcome::Complete;
         }
