@@ -1379,6 +1379,7 @@
         {"name": "ReduceScatter.ManagedMemGraph", "description": "ReduceScatter managed memory graph", "test_filter": "ReduceScatter.ManagedMemGraph"},
         {"name": "Register.ProcessIsolatedRegisterTests", "description": "Process isolated buffer registration tests", "test_filter": "Register.ProcessIsolatedRegisterTests"},
         {"name": "Register.P2pIpcSegmentReuse", "description": "Verify a reused P2P IPC registration stays in bounds when the registered buffer spans multiple cuMem segments", "test_filter": "Register.P2pIpcSegmentReuse"},
+        {"name": "Register.WindowRegisterGinOnly", "description": "Verify NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC and a GIN-only window refuses LSA and peer pointer queries", "test_filter": "Register.WindowRegisterGinOnly"},
         {"name": "SendRecv.SinglePairs", "description": "SendRecv single pairs", "test_filter": "SendRecv.SinglePairs"},
         {"name": "SendRecv.UserBufferRegister", "description": "SendRecv user buffer register", "test_filter": "SendRecv.UserBufferRegister"},
         {"name": "SendRecv.SingleRankGroupedSendRecvToSelf", "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer", "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"},
@@ -1395,6 +1396,11 @@
         {"name": "Standalone.StackSize", "description": "Verify RCCL kernel stack size for each gfx architecture", "test_filter": "Standalone.StackSize"},
         {"name": "Standalone.CommCuDevice_Check", "description": "Verify device associated with communicator in single/multi-device scenarios", "test_filter": "Standalone.CommCuDevice_Check"},
         {"name": "Standalone.SplitComms_RankCheck_Basic_Failure", "description": "Verify ncclCommUserRank fails with invalid communicator handle", "test_filter": "Standalone.SplitComms_RankCheck_Basic_Failure"},
+        {"name": "LaunchCompletionEvent.RecordedOnCollectiveStream", "description": "LaunchCompletionEvent stays pending behind held streams, on one rank and on two ranks with one and two streams", "test_filter": "LaunchCompletionEvent.RecordedOnCollectiveStream"},
+        {"name": "LaunchCompletionEvent.RecordedBeforeKernel", "description": "LaunchCompletionEvent completes while the kernel waits on a held peer, with one and two streams", "test_filter": "LaunchCompletionEvent.RecordedBeforeKernel"},
+        {"name": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage", "description": "LaunchCompletionEvent second event in a group is rejected and the communicators stay usable", "test_filter": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage"},
+        {"name": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent", "description": "LaunchCompletionEvent is not recorded by a one-rank ncclSum copy", "test_filter": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent"},
+        {"name": "LaunchCompletionEvent.ControlTestRecordedEvent", "description": "LaunchCompletionEvent control: an event the test records after the collective stays pending", "test_filter": "LaunchCompletionEvent.ControlTestRecordedEvent"},
         {"name": "Recorder.ParseBinary", "description": "Recorder parse binary trace", "test_filter": "Recorder.ParseBinary"},
         {"name": "Recorder.ParseJson", "description": "Recorder parse JSON trace", "test_filter": "Recorder.ParseJson"},
         {"name": "Recorder.VerifyMultithread", "description": "Recorder multithreaded verification", "test_filter": "Recorder.VerifyMultithread"},
@@ -5441,6 +5447,11 @@
           "name": "GIN_AllGather_Symmetric",
           "description": "Symmetric-memory multi-node AllGather (RailRing_LsaST): GIN ring over the rail team + LSA store broadcast; requires >=2 ranks/node across >=2 nodes",
           "test_filter": "GinMPIDeviceTests.AllGather_Symmetric*"
+        },
+        {
+          "name": "GIN_AllGather_RailRing_ByteTail",
+          "description": "RailRing_LsaST AllGather on uint8 counts 17/1021/4101/12301, out of place and in place: the LSA broadcast's misaligned byte head and 1-byte tail must land exactly on every peer",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
         }
       ]
     },

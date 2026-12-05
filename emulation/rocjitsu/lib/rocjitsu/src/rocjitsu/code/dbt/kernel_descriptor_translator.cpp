@@ -794,29 +794,6 @@ translate_one_descriptor(rocjitsu::IsaFamily guest_arch, rocjitsu::IsaFamily hos
 
 } // namespace
 
-Rsrc3Layout rsrc3_layout(rocjitsu::IsaFamily arch) {
-  switch (arch) {
-  case rocjitsu::IsaFamily::Cdna1:
-    return Rsrc3Layout::Reserved;
-  case rocjitsu::IsaFamily::Cdna2:
-  case rocjitsu::IsaFamily::Cdna3:
-  case rocjitsu::IsaFamily::Cdna4:
-    return Rsrc3Layout::Gfx9Accum;
-  case rocjitsu::IsaFamily::Rdna1:
-  case rocjitsu::IsaFamily::Rdna2:
-    return Rsrc3Layout::Gfx10;
-  case rocjitsu::IsaFamily::Rdna3:
-  case rocjitsu::IsaFamily::Rdna3_5:
-    return Rsrc3Layout::Gfx11;
-  case rocjitsu::IsaFamily::Rdna4:
-    return Rsrc3Layout::Gfx120;
-  case rocjitsu::IsaFamily::Cdna5:
-    return Rsrc3Layout::Gfx125;
-  default:
-    return Rsrc3Layout::Incompatible;
-  }
-}
-
 bool rsrc3_carries_verbatim(rocjitsu::IsaFamily source_arch, rocjitsu::IsaFamily target_arch) {
   // Every neighbouring pair is kept apart deliberately, because each disagrees
   // on bits the other reserves: a GFX11 or GFX12 word on a GFX10 target would
@@ -824,10 +801,6 @@ bool rsrc3_carries_verbatim(rocjitsu::IsaFamily source_arch, rocjitsu::IsaFamily
   // set bits 21:14. LLVM requires reserved bits to be zero.
   const Rsrc3Layout source = rsrc3_layout(source_arch);
   return source != Rsrc3Layout::Incompatible && source == rsrc3_layout(target_arch);
-}
-
-bool rsrc3_layout_has_shared_vgpr_count(Rsrc3Layout layout) {
-  return layout == Rsrc3Layout::Gfx10 || layout == Rsrc3Layout::Gfx11;
 }
 
 KernelDescriptorTranslator::KernelDescriptorTranslator(rocjitsu::IsaFamily guest_arch,

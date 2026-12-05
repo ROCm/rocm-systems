@@ -3766,7 +3766,7 @@ def test_generated_legacy_16bit_alu_destinations_preserve_the_other_half(
         destination = next(op for op in inst.dst_operands if op.name == 'vdst')
         assert destination.size == 16, inst.fmt_name
         mask_statement = statement
-        if (arch_name, name) == ('rdna2', 'V_MAX_I16'):
+        if legacy and name == 'V_MAX_I16':
             mask_statement = 'vdst.set_register_byte_mask((amdgpu::vop3_opsel(inst_) & 8) ? 0xc : 0x3);'
             assert statement not in body, inst.fmt_name
         assert body.count(mask_statement) == int(legacy), inst.fmt_name
@@ -6549,16 +6549,22 @@ def test_generated_dpp_commit_separates_modern_source_and_destination_masks(
 
 
 @pytest.mark.parametrize('arch', ('cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna1', 'rdna2'))
-def test_generated_vopc_dpp_is_explicitly_unsupported(
-    amdgpu_generated_root: Path, arch
-):
+def test_generated_legacy_vopc_dpp_opcode_support(amdgpu_generated_root: Path, arch):
     vopc_model = (amdgpu_generated_root / arch / 'vopc.cpp').read_text()
     vopc_exec = (amdgpu_generated_root / arch / 'vopc_exec.cpp').read_text()
     assert 'SRC_SDWA' in vopc_exec
-    assert 'SRC_DPP' not in vopc_exec
     assert 'is_src_dpp8' not in vopc_exec
-    assert 'amdgpu::dpp::apply_dpp' not in vopc_exec
-    assert 'dpp_write_mask' not in vopc_exec
+    if arch in ('rdna1', 'rdna2'):
+        bodies = re.split(r'void (\w+)::execute_modifier_impl\(', vopc_exec)
+        assert {
+            name
+            for name, body in zip(bodies[1::2], bodies[2::2])
+            if 'amdgpu::dpp::apply_dpp' in body
+        } == {'VCmpNeI16Vopc', 'VCmpNeI32Vopc'}
+    else:
+        assert 'SRC_DPP' not in vopc_exec
+        assert 'amdgpu::dpp::apply_dpp' not in vopc_exec
+        assert 'dpp_write_mask' not in vopc_exec
     assert 'throw util::UnimplementedInst' not in vopc_exec
     ctor = _generated_decode_body(vopc_model, 'VCmpEqU32Vopc')
     assert 'emit_error.emit() << "V_CMP_EQ_U32 does not support DPP"' in ctor
@@ -9452,8 +9458,9 @@ def test_cdna4_mfma_f8f6f4_decodes_dense_and_exact_abid1_scaled_encodings(
         'return std::make_unique<VMfmaF3232x32x64F8f6f4Vop3pMfma>(opcode);' in decoder
     )
     assert 'if (!isValidMfmaScaleF8f6f4(opcode))' in decoder
-    assert decoder.count('return false;') >= 2
-    assert 'return (neg & 0x3u) == 0 && (neg_hi & 0x3u) == 0;' in decoder
+    assert 'return false;' in decoder
+    assert 'neg_hi' not in decoder
+    assert 'wmma_c_modifier' not in exec_source
     assert 'class VMfmaScaleF3216x16x128F8f6f4Vop3px2 : public Vop3pMfma' in header
     assert 'class VMfmaScaleF3232x32x64F8f6f4Vop3px2 : public Vop3pMfma' in header
     for class_name, mnemonic in (
@@ -10589,3 +10596,19 @@ def test_generated_f16_sdwa_delegates_output_controls(
     )
     assert 'execute_float_binary16_sdwa' in body
     assert 'rj_arith_v_ldexp_f16_w32_gfx942' in body
+
+
+@pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
+@pytest.mark.parametrize('fmt', ['F32', 'F16', 'BF16', 'I8'])
+@pytest.mark.parametrize('m', [4, 16, 32])
+def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(arch, fmt, m):
+    k = 1 if fmt == 'F32' else 4
+    result = 'I32' if fmt == 'I8' else 'F32'
+    name = f'V_MFMA_{result}_{m}X{m}X{k}_{64 // m}B_{fmt}'
+    destination = Operand('vdst', m * 32, 'OPR_VGPR', False, True, False, False, 0)
+    body = _gen_mfma(
+        Instruction(name, 'ENC_VOP3P_MFMA', 0, [destination]),
+        arch,
+        enc_field_names={'acc_cd'},
+    )
+    assert f'permute_a_lane(lane, inst_.cbsz, inst_.abid, {m})' in body
