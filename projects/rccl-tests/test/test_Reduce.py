@@ -445,13 +445,15 @@ def test_ReduceGinSdmaTierReport(request, tier, proto, total_bytes):
 # or exiting 0 without results.
 @_reduce_gin_skip
 @pytest.mark.gin_ci
-@pytest.mark.parametrize("case", ["mulsum", "root"])
+@pytest.mark.parametrize("case", ["mulsum", "root", "root-devtime"])
 def test_ReduceGinSdmaRejects(request, case):
-    op, root, message = {
-        "mulsum": ("mulsum", 0, "no mulsum"),
-        "root": ("sum", REDUCE_NP, "is outside"),
+    op, root, message, extra = {
+        "mulsum": ("mulsum", 0, "no mulsum", []),
+        "root": ("sum", REDUCE_NP, "is outside", []),
+        # Only the timed kernel launches: no warmup, in-place pass or data check.
+        "root-devtime": ("sum", REDUCE_NP, "is outside", ["-B", "2", "-w", "0", "-O", "1", "-c", "0"]),
     }[case]
-    rc, out = _run_reduce_gin_sdma(request, MiB, "float", op, root)
+    rc, out = _run_reduce_gin_sdma(request, MiB, "float", op, root, extra=extra)
     assert rc != 0, "Reduce {} should fail but exited 0".format(case)
     assert message in (out or ""), "Reduce {} failed without the expected message '{}':\n{}".format(
         case, message, (out or "")[-2000:])
