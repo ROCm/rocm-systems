@@ -22,10 +22,11 @@
 
 #pragma once
 
+#include <absl/hash/hash.h>
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 
 // Identity types bridging an SDK dispatch to a firmware dispatch-log record.
 // Firmware identifies a dispatch as (doorbell_off, dispatch_idx_low32); the SDK
@@ -91,17 +92,13 @@ constexpr uint64_t kKfdFutureSlackNs = 100'000'000;  // 100 ms
 // now the finalizer's own unconditional postcondition (result_ready requires
 // enqueue <= start < end <= now), at a tighter bound than this helper's slack.
 
+// std::hash<uint32_t> is the identity, so a boost-style combine of it maps
+// sequential indices on nearby doorbell slots onto the same few values; mix fully.
 struct correlation_key_hash
 {
     size_t operator()(const correlation_key& key) const
     {
-        auto mix = [](size_t seed, uint32_t value) {
-            return seed ^ (std::hash<uint32_t>{}(value) + 0x9e3779b9UL + (seed << 6) + (seed >> 2));
-        };
-        size_t seed = std::hash<uint32_t>{}(key.doorbell_slot);
-        seed        = mix(seed, key.dispatch_idx_low32);
-        seed        = mix(seed, key.gpu_id);
-        return seed;
+        return absl::HashOf(key.doorbell_slot, key.dispatch_idx_low32, key.gpu_id);
     }
 };
 }  // namespace kfd

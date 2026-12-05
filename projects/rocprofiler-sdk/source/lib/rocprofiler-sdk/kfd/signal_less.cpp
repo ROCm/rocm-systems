@@ -39,6 +39,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -207,8 +208,9 @@ signal_less_abandon_in_child()
 }
 
 void
-hand_off_proven(signal_less_hub_t::proven&& p)
+hand_off_proven(signal_less_batch_t&& batch)
 {
+    if(batch.empty()) return;
     if(g_child_stale.load(std::memory_order_acquire)) return;
 
     // the g_abandoned check, the submit, and the failed-submit deferred
@@ -219,23 +221,26 @@ hand_off_proven(signal_less_hub_t::proven&& p)
     auto _gate = std::shared_lock<std::shared_mutex>{g_submit_gate};
     if(g_abandoned.load(std::memory_order_acquire))
     {
-        // Abandoned mid-handoff: this record is dropped (no emit). record_kernel_end
-        // already erased the entry, so drain_for_teardown cannot ledger it -- do it
+        // Abandoned mid-handoff: these records are dropped (no emit). The hub
+        // already erased their entries, so drain_for_teardown cannot ledger it -- do it
         // here, and mark losses so correlation_id_finalize skips it instead of
         // force-retiring it as a dangling id. Lock order: g_submit_gate (shared) then
         // the hub's m_mu, the only place they nest and never the reverse.
-        signal_less_hub().ledger_abandoned(p.correlation_id);
+        for(const auto& _p : batch)
+            signal_less_hub().ledger_abandoned(_p.correlation_id);
         note_signal_less_losses();
         return;
     }
 
-    if(submit_complete_signal_less_dispatch(p)) return;
+    if(submit_complete_signal_less_dispatch(batch)) return;
 
     // Deliberately NOT finalized here: this is the processor thread, which must
     // never run a client callback.
     auto& _d = deferred();
     auto  lk = std::lock_guard<std::mutex>{_d.mu};
-    _d.held.emplace_back(std::move(p));
+    _d.held.insert(_d.held.end(),
+                   std::make_move_iterator(batch.begin()),
+                   std::make_move_iterator(batch.end()));
 }
 
 size_t
@@ -255,9 +260,8 @@ flush_deferred_completions()
         _taken.swap(_d.held);
     }
     // Outside the deferred() lock (still under the shared gate): the finalizer runs
-    // client callbacks.
-    for(auto& _p : _taken)
-        finalize_complete_signal_less_dispatch(std::move(_p));
+    // client callbacks. One throwing callback must not strand the rest.
+    run_complete_signal_less_batch(_taken, finalize_complete_signal_less_dispatch);
     return _taken.size();
 }
 
