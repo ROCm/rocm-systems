@@ -423,7 +423,7 @@ def test_team_sync_store_visibility():
         # team_sync is the ONLY synchronization gating the cross-member read
         # below.  Per rocSHMEM semantics it must guarantee every member's
         # local store (above) is complete and visible to the other members
-        # before any of them returns. 
+        # before any of them returns.
         rocshmem_team_sync(even_team)
 
         if is_member and team_n > 1:
