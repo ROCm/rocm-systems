@@ -44,8 +44,9 @@ GIN_PYTEST_TIMEOUT="${GIN_PYTEST_TIMEOUT:-1800s}"
 # (2 sizes x 3 dtypes) + scatter-allgather + 2 hang guards.
 GIN_PYTEST_HW_CASES="${GIN_PYTEST_HW_CASES:-9}"
 # rccl-gin-reduce-pytest: default LL cap (2) + -t 2 (2) + rejects (2) +
-# SDMA threshold (2) + default SDMA threshold (2) + SDMA tier on two ranks (8).
-GIN_PYTEST_REDUCE_HW_CASES="${GIN_PYTEST_REDUCE_HW_CASES:-18}"
+# SDMA threshold (2) + default SDMA threshold (2) + default SDMA tier without
+# -V (4) + SDMA tier on two ranks (8).
+GIN_PYTEST_REDUCE_HW_CASES="${GIN_PYTEST_REDUCE_HW_CASES:-22}"
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 WORKDIR="$(cd "${script_dir}/../../../.." && pwd)"

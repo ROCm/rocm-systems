@@ -107,7 +107,7 @@
       "args": "-k GinSdma -v"
     },
     {
-      "_comment": "-D 3 sweep: sizes up to the LL cap take the LL tier, larger ones the tiled LSA kernel, and out-of-place ones from the default SDMA threshold (24 MiB at -V 16) the SDMA tier.",
+      "_comment": "-D 3 sweep without -V: sizes up to the LL cap take the LL tier and larger ones the tiled LSA kernel. It ends below the default SDMA threshold without -V (768 MiB), so the entry below covers the SDMA tier.",
       "name": "rccl-gin-reduce-d3",
       "kind": "rccl-tests",
       "bin": "reduce_perf",

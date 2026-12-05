@@ -88,21 +88,53 @@ static bool reduceUseLL(size_t bytes, int nRanks) {
   return (size_t)nRanks * unitsPerCta + 1 <= st.llHandle.nSlots;
 }
 
-// Out-of-place -D 3 messages of at least this many bytes take the SDMA tier
-// (GinSdmaReduceKernel) when it is on. NCCL_GIN_ANVIL_SDMA_THRESHOLD_REDUCE,
-// then NCCL_GIN_ANVIL_SDMA_THRESHOLD, override the default (0 = every
-// out-of-place message). Every rank must use the same value. The tiled kernel
-// speeds up with more CTAs and the SDMA tier mostly does not, so the default
-// grows with -V: on MI450 with 4 ranks (float sum, power-of-two sizes) the SDMA
-// tier is faster from 32 MiB at 16 CTAs, 64 MiB at 32, 1 GiB at 64 and 2 GiB at
-// 128, and each default sits between that size and the one below it. With
-// fewer than 2*nRanks CTAs the owners store to the root from CUs, which is far
-// slower (about 50 ms at 1 GiB with 4 CTAs), so the default leaves the tier off.
-static size_t reduceSdmaThreshold(int ctas, int nRanks) {
+// Without -V the SDMA tier runs kReduceSdmaCtas CTAs. On 2 to 4 ranks of MI455X
+// (gfx1250), against the tiled kernel's own grid, it is faster only for 4- and
+// 8-byte types with at least 3 ranks, from 1 GiB (at 512 MiB the two are within
+// a few percent), so by default it takes just those messages from
+// kReduceSdmaAutoThreshold up. With 2 ranks the one owner reduces the whole
+// message, and narrower types are bound by the owners' reduce; there the tiled
+// kernel is faster at every size up to 4 GiB.
+static constexpr int kReduceSdmaCtas = 64;
+static constexpr size_t kReduceSdmaAutoThreshold = (size_t)768 << 20;
+static constexpr int kReduceSdmaAutoMinRanks = 3;
+static constexpr size_t kReduceSdmaAutoMinEltSize = 4;
+
+// SDMA-tier grid: -V when given, else kReduceSdmaCtas.
+static inline int reduceSdmaCtas() {
+  return deviceCtaCountSet ? deviceCtaCount : kReduceSdmaCtas;
+}
+
+// NCCL_GIN_ANVIL_SDMA_THRESHOLD_REDUCE, then NCCL_GIN_ANVIL_SDMA_THRESHOLD
+// (0 = every out-of-place message), or kThresholdUnset.
+static size_t reduceSdmaEnvThreshold() {
   static const size_t envThreshold = gin_sdma::resolveThreshold(
       gin_sdma::parseSize(getenv("NCCL_GIN_ANVIL_SDMA_THRESHOLD_REDUCE")),
       gin_sdma::parseSize(getenv("NCCL_GIN_ANVIL_SDMA_THRESHOLD")), gin_sdma::kThresholdUnset);
+  return envThreshold;
+}
+
+// The default without -V or a threshold also leaves narrow types on the LSA tiers.
+static bool reduceSdmaAutoDefault() {
+  return !deviceCtaCountSet && reduceSdmaEnvThreshold() == gin_sdma::kThresholdUnset;
+}
+
+// Out-of-place -D 3 messages of at least this many bytes take the SDMA tier
+// (GinSdmaReduceKernel) when it is on. The env threshold overrides the default.
+// Every rank must use the same value. With -V the tiled kernel runs that many
+// CTAs too; it speeds up with more CTAs and the SDMA tier mostly does not, so
+// the default grows with -V: on MI450 with 4 ranks (float sum, power-of-two
+// sizes) the SDMA tier is faster from 32 MiB at 16 CTAs, 64 MiB at 32, 1 GiB at
+// 64 and 2 GiB at 128, and each default sits between that size and the one
+// below it. With fewer than 2*nRanks CTAs the owners store to the root from
+// CUs, which is far slower (about 50 ms at 1 GiB with 4 CTAs), so the default
+// leaves the tier off.
+static size_t reduceSdmaThreshold(int nRanks) {
+  const size_t envThreshold = reduceSdmaEnvThreshold();
   if (envThreshold != gin_sdma::kThresholdUnset) return envThreshold;
+  if (!deviceCtaCountSet)
+    return nRanks >= kReduceSdmaAutoMinRanks ? kReduceSdmaAutoThreshold : gin_sdma::kThresholdUnset;
+  const int ctas = deviceCtaCount;
   if (!sdmaReduceStaged(ctas, nRanks)) return gin_sdma::kThresholdUnset;
   if (ctas <= 16) return (size_t)24 << 20;
   if (ctas <= 32) return (size_t)48 << 20;
@@ -112,8 +144,10 @@ static size_t reduceSdmaThreshold(int ctas, int nRanks) {
 
 // Whether a -D 3 message of `bytes` goes to the SDMA tier. The SDMA tier keeps
 // receive slots in the non-root recvbuffs, so in-place messages never do.
-static bool reduceUseSdma(size_t bytes, int nRanks, bool inPlace) {
-  return reduceState().sdma && !inPlace && bytes >= reduceSdmaThreshold(deviceCtaCount, nRanks);
+static bool reduceUseSdma(size_t bytes, size_t eltSize, int nRanks, bool inPlace) {
+  if (!reduceState().sdma || inPlace) return false;
+  if (reduceSdmaAutoDefault() && eltSize < kReduceSdmaAutoMinEltSize) return false;
+  return bytes >= reduceSdmaThreshold(nRanks);
 }
 #endif
 
@@ -224,13 +258,13 @@ testResult_t ReduceInitData(struct threadArgs* args, ncclDataType_t type, ncclRe
     CUDACHECK(cudaMemcpy(args->expected[i], args->recvbuffs[i], args->expectedBytes, cudaMemcpyDefault));
     if (rank == root) TESTCHECK(InitDataReduce(args->expected[i], recvcount, 0, type, op, rep, nranks));
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
-    else if (deviceImpl == 3 && nranks > 1 && reduceUseSdma(args->expectedBytes, nranks, in_place)) {
+    else if (deviceImpl == 3 && nranks > 1 && reduceUseSdma(args->expectedBytes, wordSize(type), nranks, in_place)) {
       // The SDMA tier leaves each sender's slice of this rank's partition in its slot.
       const size_t pack = 16 / wordSize(type);
       const size_t part = sdmaReducePartPacks(recvcount / pack, nranks) * pack;
       const int owner = sdmaReduceOwnedPart(rank, root, nranks);
       // With issuer CTAs, the root's slot holds the reduced partition instead.
-      const bool staged = sdmaReduceStaged(deviceCtaCount, nranks);
+      const bool staged = sdmaReduceStaged(reduceSdmaCtas(), nranks);
       for (int sender = 0; sender < nranks; sender++) {
         if (sender == rank) continue;
         const int slot = sdmaReduceSlot(sender, rank);
@@ -347,23 +381,27 @@ testResult_t ReduceGetDevCommRequirements(int deviceImpl, ncclDevCommRequirement
       const bool sdmaUsable = commProperties.nRanks >= 2 && anvilBuilt &&
                               commProperties.ginType == NCCL_GIN_TYPE_ANVIL_SDMA &&
                               nThreads * nGpus == 1;
-      const size_t sdmaThreshold = reduceSdmaThreshold(deviceCtaCount, commProperties.nRanks);
+      const size_t sdmaThreshold = reduceSdmaThreshold(commProperties.nRanks);
+      const int sdmaCtas = reduceSdmaCtas();
       st.sdma = sdmaUsable && sdmaThreshold != gin_sdma::kThresholdUnset;
       if (is_main_proc && is_main_thread) {
         if (st.sdma)
-          printf("# Reduce -D 3: SDMA tier for out-of-place messages from %zu bytes (NCCL_GIN_ANVIL_SDMA_THRESHOLD_REDUCE)\n",
-                 sdmaThreshold);
-        else if (sdmaUsable)
+          printf("# Reduce -D 3: SDMA tier for out-of-place messages from %zu bytes%s on %d CTAs (NCCL_GIN_ANVIL_SDMA_THRESHOLD_REDUCE)\n",
+                 sdmaThreshold, reduceSdmaAutoDefault() ? " of 4- and 8-byte types" : "", sdmaCtas);
+        else if (sdmaUsable && deviceCtaCountSet)
           printf("# Reduce -D 3: SDMA tier off by default below %d CTAs (NCCL_GIN_ANVIL_SDMA_THRESHOLD_REDUCE)\n",
                  2 * commProperties.nRanks);
+        else if (sdmaUsable)
+          printf("# Reduce -D 3: SDMA tier off by default below %d ranks (NCCL_GIN_ANVIL_SDMA_THRESHOLD_REDUCE)\n",
+                 kReduceSdmaAutoMinRanks);
         else
           printf("# Reduce -D 3: no SDMA tier (needs NCCL_GIN_ENABLE=1 NCCL_GIN_TYPE=%d and one GPU per process)\n",
                  (int)NCCL_GIN_TYPE_ANVIL_SDMA);
       }
       if (!st.sdma) return testSuccess;
-      reqs->barrierCount = deviceCtaCount;
+      reqs->barrierCount = sdmaCtas;
       // Two sets of per-chunk signals alternated by launch parity.
-      reqs->ginSignalCount = 2 * deviceCtaCount;
+      reqs->ginSignalCount = 2 * sdmaCtas;
       memset(&g_reduceFlagReq, 0, sizeof(g_reduceFlagReq));
       g_reduceFlagReq.bufferSize = sdmaReduceTailOffset(commProperties.nRanks) +
                                    (size_t)commProperties.nRanks * (commProperties.nRanks - 1) * 16;
@@ -1069,11 +1107,12 @@ testResult_t ReduceRunColl(void* sendbuff, size_t sendoffset, void* recvbuff, si
         const int nRanks = devComm->nRanks;
         const size_t bytes = count * wordSize(type);
         const bool inPlace = sendbuff == recvbuff && sendoffset == recvoffset;
-        if (reduceUseSdma(bytes, nRanks, inPlace)) {
+        if (reduceUseSdma(bytes, wordSize(type), nRanks, inPlace)) {
           const size_t partBytes = sdmaReducePartPacks(bytes / 16, nRanks) * 16;
-          reduceReportTier(sdmaReduceStaged(deviceCtaCount, nRanks) ? ReduceLaunchTier::SdmaStaged : ReduceLaunchTier::SdmaCu);
-          TESTCHECK(ReduceLaunchDeviceKernel(SPECIALIZE_REDUCE_KERNEL(GinSdmaReduceKernel, type, op), deviceCtaCount, sendbuff, sendoffset, recvbuff, recvoffset, count, op, root, comm, stream,
-                                             sdmaReduceDmaChunks(partBytes, deviceCtaCount, nRanks), reduceState().flagHandle));
+          const int ctas = reduceSdmaCtas();
+          reduceReportTier(sdmaReduceStaged(ctas, nRanks) ? ReduceLaunchTier::SdmaStaged : ReduceLaunchTier::SdmaCu);
+          TESTCHECK(ReduceLaunchDeviceKernel(SPECIALIZE_REDUCE_KERNEL(GinSdmaReduceKernel, type, op), ctas, sendbuff, sendoffset, recvbuff, recvoffset, count, op, root, comm, stream,
+                                             sdmaReduceDmaChunks(partBytes, ctas, nRanks), reduceState().flagHandle));
           return testSuccess;
         }
         if (reduceUseLL(bytes, nRanks)) {
@@ -1122,7 +1161,7 @@ testResult_t ReduceDeviceTime(struct threadArgs* args, ncclDataType_t type, nccl
 
   const int tiledCtas = reduceCtas(count, (size_t)wordSize(type), nRanksGlobal);
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
-  if (reduceUseSdma(totalBytes, nRanksGlobal, in_place)) return testSuccess;
+  if (reduceUseSdma(totalBytes, (size_t)wordSize(type), nRanksGlobal, in_place)) return testSuccess;
   const bool useLL = reduceUseLL(totalBytes, nRanksGlobal);
   auto llKernel = SPECIALIZE_REDUCE_KERNEL(GinReduceLLTimedKernel, type, op);
   const int gridCtas = useLL ? reduceLLCtas(totalBytes) : tiledCtas;
@@ -1177,7 +1216,7 @@ testResult_t ReduceGetDeviceImplInfo(int /*deviceImpl*/, size_t count, ncclDataT
   const char* proto = "LSA";
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
   const size_t bytes = count * (size_t)wordSize(type);
-  if (reduceUseSdma(bytes, nRanks, /*inPlace=*/false)) proto = "GIN";
+  if (reduceUseSdma(bytes, (size_t)wordSize(type), nRanks, /*inPlace=*/false)) proto = "GIN";
   else if (reduceUseLL(bytes, nRanks)) proto = "LL";
 #endif
   snprintf(protoOut, 16, "%s", proto);

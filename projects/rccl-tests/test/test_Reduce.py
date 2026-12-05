@@ -222,6 +222,8 @@ REDUCE_ROW_RE = re.compile(
 REDUCE_TIER_RE = re.compile(r"^#\[reduce-tier\]\s+(\S+)", re.M)
 REDUCE_LL_CAP_RE = re.compile(r"^# Reduce -D 3: LL tier for messages up to (\d+) bytes", re.M)
 REDUCE_SDMA_THRESHOLD_RE = re.compile(r"^# Reduce -D 3: SDMA tier for out-of-place messages from (\d+) bytes", re.M)
+REDUCE_SDMA_AUTO_RE = re.compile(
+    r"^# Reduce -D 3: SDMA tier for out-of-place messages from (\d+) bytes of 4- and 8-byte types on (\d+) CTAs", re.M)
 REDUCE_DEVTIME_RE = re.compile(r"^#\[reduce-devtime\] size\s+(\d+) B\s+ctas\s+(\d+)", re.M)
 
 
@@ -567,6 +569,39 @@ def test_ReduceGinSdmaDefaultOffBelow2N(request):
                       total_bytes, REDUCE_NP, expect_tier="tiled", in_place=False)
     assert "SDMA tier off by default below" in (out or ""), (
         "Reduce -D 3 did not report the SDMA tier off:\n{}".format((out or "")[-2000:]))
+
+
+# Without -V or a threshold, the SDMA tier runs 64 CTAs and takes only 4- and
+# 8-byte types from 768 MiB with at least 3 ranks: float below the threshold and
+# bfloat16 at it stay tiled, and with 2 ranks the tier is off.
+@_reduce_gin_skip
+@pytest.mark.gin_ci
+@pytest.mark.parametrize("case, dtype, np, tier", [
+    ("below", "float", None, "tiled"),
+    ("at", "float", None, "sdma-staged"),
+    ("narrow", "bfloat16", None, "tiled"),
+    ("2ranks", "float", 2, "tiled"),
+])
+def test_ReduceGinSdmaAutoDefault(request, case, dtype, np, tier):
+    n = np or REDUCE_NP
+    if np is None and n < 3:
+        pytest.skip("the default SDMA tier without -V needs at least 3 ranks")
+    threshold = 768 * MiB
+    step = n * 16
+    total_bytes = threshold - step if case == "below" else -(-threshold // step) * step
+    rc, out = _run_reduce_gin_sdma(request, total_bytes, dtype, "sum", 0, ctas=None, np=n,
+                                   oop_only=True)
+    _assert_reduce_ok(rc, out, "-D 3 without -V, {} ({} bytes, {} ranks)".format(case, total_bytes, n),
+                      total_bytes, n, expect_tier=tier, in_place=False)
+    if case == "2ranks":
+        assert not REDUCE_SDMA_THRESHOLD_RE.search(out or "") and \
+            "SDMA tier off by default below 3 ranks" in (out or ""), (
+                "Reduce -D 3 on 2 ranks did not report the SDMA tier off:\n{}".format((out or "")[-2000:]))
+        return
+    printed = REDUCE_SDMA_AUTO_RE.search(out or "")
+    assert printed and (int(printed.group(1)), int(printed.group(2))) == (threshold, 64), (
+        "Reduce -D 3 printed SDMA default {}, expected {} bytes of 4- and 8-byte types on 64 CTAs".format(
+            printed.group(0) if printed else "nothing", threshold))
 
 
 # The SDMA tier (GinSdmaReduceKernel), forced with a threshold of 0 and run
