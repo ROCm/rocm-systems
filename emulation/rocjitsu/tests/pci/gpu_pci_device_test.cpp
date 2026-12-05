@@ -3657,6 +3657,77 @@ TEST_F(GpuDeviceSdma, ExecutesTheFirmwareFreeSdmaRingAfterA32BitDoorbell) {
   EXPECT_EQ(read_register_at(absolute(0x0203)), 64u);
 }
 
+TEST_F(GpuDeviceSdma, RestartsTheDriverRingAtZeroAfterItWasDisabled) {
+  constexpr uint64_t kSdmaBase = 0x1260;
+  constexpr uint32_t kControl = (10u << 1) | 0x1000u;
+  const auto reg = [](uint64_t index) { return (kSdmaBase + index) * sizeof(uint32_t); };
+  write_register_at(reg(0x0207), static_cast<uint32_t>(kSchedulerReadPointerGpu));
+  write_register_at(reg(0x0208), static_cast<uint32_t>(kSchedulerReadPointerGpu >> 32));
+  write_register_at(reg(0x020f), 0x10000000);
+  write_register_at(reg(0x0211), 0x800);
+
+  const auto program = [&](uint64_t ring_gpu, uint64_t ring_physical, uint32_t cursor,
+                           uint32_t value) {
+    write_register_at(reg(0x0200), kControl);
+    write_register_at(reg(0x0203), cursor);
+    write_register_at(reg(0x0204), 0);
+    write_register_at(reg(0x0201), static_cast<uint32_t>(ring_gpu >> 8));
+    write_register_at(reg(0x0202), static_cast<uint32_t>(ring_gpu >> 40));
+    store_qword(kSchedulerReadPointerPhysical, cursor);
+    // SDMA WRITE_LINEAR with one payload dword at the programmed cursor.
+    store_dword(ring_physical + cursor, 2);
+    store_qword(ring_physical + cursor + 4, kSchedulerApiStatusGpu);
+    store_dword(ring_physical + cursor + 12, 0);
+    store_dword(ring_physical + cursor + 16, value);
+    write_register_at(reg(0x0200), kControl | 1u);
+  };
+  const auto notify = [&](uint32_t cursor) {
+    auto doorbell = std::bit_cast<std::array<std::byte, 4>>(cursor);
+    ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kDoorbellBar, doorbell, 0x800, true), 4);
+  };
+  const auto check = [&](uint32_t cursor, uint32_t value) {
+    device_.drain_doorbell_inbox_for_test();
+    EXPECT_EQ(transport_.dword_at(kSchedulerApiStatusPhysical), value);
+    EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), cursor);
+    EXPECT_EQ(read_register_at(reg(0x0203)), cursor);
+  };
+
+  program(kSchedulerRingGpu, kSchedulerRingPhysical, 0, 1);
+  notify(20);
+  check(20, 1);
+
+  // The second notification is queued before disable. The replacement ring
+  // reuses the BAR offset and backing but has not published its first packet.
+  notify(40);
+  program(kSchedulerRingGpu, kSchedulerRingPhysical, 0, 2);
+  check(0, 1);
+  notify(20);
+  check(20, 2);
+
+  // Retire a memory poll on the SDMA worker while the PCI owner is idle.
+  // The old ring has completed its DMA writeback, but its register RPTR
+  // update will only be delivered after the driver has restored the ring.
+  constexpr uint64_t kPoll = kSchedulerRingPhysical + 20;
+  store_dword(kPoll, 0xb0000008);
+  store_qword(kPoll + 4, kSchedulerApiStatusGpu);
+  store_dword(kPoll + 12, 3);
+  store_dword(kPoll + 16, UINT32_MAX);
+  store_dword(kPoll + 20, 0);
+  notify(44);
+  check(20, 2);
+  store_dword(kSchedulerApiStatusPhysical, 3);
+  ASSERT_TRUE(soc_.sdma_queue_scheduler().synchronize_queue_for_test(0, 0xffff0000u));
+  ASSERT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 44u);
+  ASSERT_EQ(read_register_at(reg(0x0203)), 20u);
+
+  // A driver restore can resume at a nonzero cursor on different backing.
+  notify(80);
+  program(kSchedulerRingFenceGpu, kSchedulerRingFencePhysical, 32, 4);
+  check(32, 3);
+  notify(52);
+  check(52, 4);
+}
+
 TEST_F(GpuDeviceSdma, AppliesRegisterEffectsOnlyOnTheDoorbellOwnerThread) {
   constexpr uint64_t kSdmaBase = 0x1260;
   constexpr uint64_t kGcControlBase = 0xa000;
