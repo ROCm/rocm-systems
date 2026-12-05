@@ -9,6 +9,16 @@ All notable changes to the hipFile Python bindings will be documented in this fi
 - Building the bindings now requires CMake 3.25.2 or later, instead of 3.21,
   to match the hipFile library.
 
+### Fixed
+
+- The `FileHandle.read_async`, `FileHandle.write_async`, and `Stream`
+  docstrings said a stream must be registered before async I/O can use it.
+  Registering a stream is optional, as it is in the C API, and only improves
+  performance. The `read_async` docstring also no longer lists `OSError`,
+  which it never raised.
+- The `get_version()` docstring now says that it returns the hipFile library
+  version, not the driver version.
+
 ## [0.6.0.dev0]
 
 ## [0.5.0.dev0]
