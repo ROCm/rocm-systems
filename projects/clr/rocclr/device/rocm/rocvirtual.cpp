@@ -7,6 +7,8 @@
 #include "device/devhostcall.hpp"
 #include "device/rocm/rocdevice.hpp"
 #include "device/rocm/rocvirtual.hpp"
+// TEMPORARY INSTRUMENTATION - Remove before merging.
+#include "clr_dispatch_prof.h"
 #include "device/rocm/rockernel.hpp"
 #include "utils/nontemporal.hpp"
 #include "device/rocm/rocmemory.hpp"
@@ -2388,6 +2390,19 @@ AqlSlotReservation VirtualGPU::ReserveAqlSlots(size_t packet_count) {
   assert(packet_count > 0 && packet_count <= capacity);
   assert(largest_aql_barrier_bit_slot_ != nullptr);
 
+  // TEMPORARY INSTRUMENTATION - Remove before merging. See clr_dispatch_prof.h.
+  const bool clr_prof = ClrDispatchProf::Enabled();
+  const uint64_t clr_t0 = clr_prof ? ClrDispatchProf::NowNs() : 0;
+  uint64_t clr_stall_ns = 0;
+  uint32_t clr_yields = 0;
+  // Interval since this thread last finished reserving a slot. Everything the
+  // producer does between two dispatches lands here.
+  static thread_local uint64_t clr_last_exit_ns = 0;
+  if (clr_prof) {
+    ClrDispatchProf::I().NoteStart();
+    if (clr_last_exit_ns != 0) ClrDispatchProf::I().Gap(clr_t0 - clr_last_exit_ns);
+  }
+
   uint64_t write_index = Hsa::queue_load_write_index_relaxed(gpu_queue_);
   while (true) {
     if (write_index + packet_count - cached_read_dispatch_id_ > capacity) {
@@ -2395,7 +2410,17 @@ AqlSlotReservation VirtualGPU::ReserveAqlSlots(size_t packet_count) {
       cached_read_dispatch_id_ = Hsa::queue_load_read_index_scacquire(gpu_queue_);
       write_index = Hsa::queue_load_write_index_relaxed(gpu_queue_);
       if (write_index + packet_count - cached_read_dispatch_id_ > capacity) {
-        amd::Os::yield();
+        // The ring is full: the consumer (GPU) is behind the producer. Time spent
+        // here is the producer blocked on the GPU, which is what separates
+        // "host-bound, so freeing host work helps" from "GPU-bound, so it cannot".
+        if (clr_prof) {
+          const uint64_t y0 = ClrDispatchProf::NowNs();
+          amd::Os::yield();
+          clr_stall_ns += ClrDispatchProf::NowNs() - y0;
+          ++clr_yields;
+        } else {
+          amd::Os::yield();
+        }
         continue;
       }
     }
@@ -2404,6 +2429,12 @@ AqlSlotReservation VirtualGPU::ReserveAqlSlots(size_t packet_count) {
     const uint64_t observed_write_index = Hsa::queue_cas_write_index_screlease(
         gpu_queue_, write_index, write_index + packet_count);
     if (observed_write_index == write_index) {
+      // TEMPORARY INSTRUMENTATION - Remove before merging.
+      if (clr_prof) {
+        const uint64_t clr_t1 = ClrDispatchProf::NowNs();
+        ClrDispatchProf::I().Reserve(clr_t1 - clr_t0, clr_stall_ns, clr_yields);
+        clr_last_exit_ns = clr_t1;
+      }
       return {write_index, packet_count, barrier_bit_slot_before_reservation};
     }
     write_index = observed_write_index;
@@ -3625,6 +3656,24 @@ VirtualGPU::VirtualGPU(Device& device, bool profiling, bool cooperative,
   }
 
   aqlHeader_ = dispatchPacketHeader_;
+
+  // TEMPORARY INSTRUMENTATION - Remove before merging.
+  // ROCR_FORCE_NOSYNC_HEADER=1 drops barrierHBits from every dispatch packet.
+  // This is open item #1 in design_plans/aql_and_pm4_paths.md §8: whether the
+  // barrier bit, which forces packet-to-packet serialisation on the native-AQL
+  // path, is what accounts for the ~77% of the AQL/PM4 gap that submission cost
+  // does not explain. NoSync is already a legitimate header -- processMemObjects
+  // selects it when memory-dependency tracking is active -- so this only widens
+  // when it is used.
+  // NOTE: this removes inter-packet ordering. Valid only for workloads whose
+  // kernels are mutually independent (e.g. batchcount's empty kernels). A
+  // dependency chain will produce wrong results under this flag.
+  if (const char* e = getenv("ROCR_FORCE_NOSYNC_HEADER")) {
+    if (atoi(e) != 0) {
+      dispatchPacketHeader_ = dispatchPacketHeaderNoSync_;
+      aqlHeader_ = dispatchPacketHeaderNoSync_;
+    }
+  }
 
   // Note: Virtual GPU device creation must be a thread safe operation
   roc_device_.vgpus_.resize(roc_device_.numOfVgpus_);
