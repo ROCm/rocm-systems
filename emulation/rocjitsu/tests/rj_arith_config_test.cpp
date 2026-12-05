@@ -8,6 +8,7 @@
 #include "rocjitsu/config/checkpoint.h"
 #include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/config/effective_config.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/shader_engine.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
@@ -48,6 +49,34 @@ protected:
 private:
   std::string base_config_;
 };
+
+TEST_F(ArithConfigTest, LaunchOverridesSelectEveryModeAndPreserveDiagnostics) {
+  const auto source = arithmetic_config(R"({"semantics":"compatibility"})");
+  for (const auto name : {"loose", "bit_exact_best_effort", "bit_exact_strict",
+                          "bit_exact_strict_with_fp_status", "compatibility"}) {
+    SCOPED_TRACE(name);
+    const auto mode = amdgpu::parse_arithmetic_policy(name).value().semantics;
+    auto json =
+        config::json_with_launch_overrides(source, {.cpu_thread_budget = 1,
+                                                    .wait_checking = config::WaitChecking::Off,
+                                                    .arithmetic_semantics = mode});
+    ASSERT_TRUE(json.succeeded());
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config_from_string(json.value(), loaded));
+    EXPECT_EQ(
+        loaded.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->config().arithmetic.semantics,
+        mode);
+  }
+  auto typo = config::json_with_launch_overrides(
+      arithmetic_config(R"({"semantics":"loose","typo":1})"),
+      {.arithmetic_semantics = amdgpu::ArithmeticSemantics::BitExactStrict});
+  ASSERT_TRUE(typo.succeeded());
+  config::LoadedConfig rejected;
+  EXPECT_FALSE(test::load_valid_config_from_string(typo.value(), rejected));
+  EXPECT_TRUE(config::json_with_launch_overrides(
+                  source, {.arithmetic_semantics = static_cast<amdgpu::ArithmeticSemantics>(4)})
+                  .failed());
+}
 
 TEST_F(ArithConfigTest, DefaultsAndTopLevelPolicyReachExecution) {
   config::LoadedConfig defaults;
