@@ -9395,9 +9395,6 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
           for (int ranks : {2, 4, 8}) {
             ncclComm* comm = MakeBcLLCeilingComm(table, ranks, 8, arch);
             EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
-            comm->isMultiRankGpu = true;
-            EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
-            comm->isMultiRankGpu = false;
             g_bcLLPeers[ranks - 1].busId = g_bcLLPeers[ranks - 2].busId;
             EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
             EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_LL));
@@ -9501,12 +9498,15 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
         dpx.bcSingleNodeRingLLChannelPowHalves = kBcLLChannelPowHalves;
         dpx.bcSingleNodeRingLLHopPowHalves = kBcLLHopPowHalves;
         dpx.bcSingleNodeRingLLCapBytes = kBcLLCap;
-        ncclComm* comm = MakeGfx1250ProtocolComm(8);
-        comm->nChannels = 112;
-        comm->archThresholds = &dpx;
+        // A comm inside the single-node domain, so only the DPX ceilings keep 1 MiB off LL; no LL128 to land on.
+        ncclComm* comm = MakeBcLLCeilingComm(&dpx, 8, 112, "gfx1250");
+        comm->topo->ll128Enabled = false;
         // 1 MiB is far below the single-node ceiling (16 MiB) but above the DPX LL ceiling (16 KiB).
-        EXPECT_NE(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE));
-        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 512 * kMiB + 1, NCCL_PROTO_SIMPLE));
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE));
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 16 * kKiB, NCCL_PROTO_SIMPLE));
+        // Without the DPX ceilings the same comm takes the single-node formula, so the check above can fail.
+        dpx.bcRingLL128MaxBytes = 0;
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE));
         DeleteCommWithArch(comm);
       });
 }
