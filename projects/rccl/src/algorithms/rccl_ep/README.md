@@ -27,8 +27,9 @@ load/store access to peer memory -- no GIN backend and no rocSHMEM.
 
 The Python surface is driven from HIP through a flat C ABI rather than a torch
 extension, which keeps the binding independent of the torch version. No RCCL
-library target builds these sources; the unit tests include the headers
-directly, so the module is otherwise inert until built here.
+library target builds these sources unless RCCL is configured with
+`ENABLE_RCCL_EP_IN_LIBRCCL` (below); the unit tests compile them into their own
+binaries, so the module is otherwise inert until built here.
 
 ## Build
 
@@ -59,10 +60,11 @@ package works either way.
 It is off by default, and deliberately so: with it off, `librccl.so` exports
 exactly the symbols it would without this module -- verified identical, so the
 existing RCCL API and its consumers are unaffected. With it on, the
-kernels are compiled for the gfx9 entries in `GPU_TARGETS` only, because they are
-wave64 throughout and would compile without a diagnostic, and run wrong, on a
-wave32 target; a configure with no gfx9 target is an error rather than a silent
-empty build.
+kernels are compiled for the gfx942 and gfx950 entries in `GPU_TARGETS` only, the
+targets rccl_ep is written for: its fp8 code accounts for their two e4m3 formats
+(fnuz and OCP), and the kernels are wave64 throughout and would compile without a
+diagnostic, and run wrong, on a wave32 target. A configure with neither is an
+error rather than a silent empty build.
 
 ## Runtime contract
 
@@ -103,5 +105,6 @@ together; the process must end up with exactly one HIP runtime loaded.
 - A top-k id of -1 or outside `[0, num_experts)` is ignored; an int64 id is clamped to
   `[-1, num_experts]` before it is narrowed to int32, so none truncates onto a valid expert. An expert repeated within
   one token's top-k is delivered in each of its slots by the plain and expanded layouts.
-- The kernels are wave64: the CMake build compiles gfx9 targets only, and `ep_create`
+- The kernels are wave64: the standalone CMake build compiles gfx9 targets only (inside
+  `librccl.so`, gfx942 and gfx950 only), and `ep_create`
   fails on every rank of a group in which any rank's device is not wave64.
