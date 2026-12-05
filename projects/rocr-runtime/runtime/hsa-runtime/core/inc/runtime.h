@@ -806,12 +806,6 @@ class Runtime {
     //! Get all events for processing
     bool GetAllEvents(std::vector<AsyncEventItem>& all_events);
 
-    //! Get single event for processing
-    bool GetEvent(AsyncEventItem& event);
-
-    //! Add events back to queue (for events that need to be kept)
-    void AddEventsBack(const std::vector<AsyncEventItem>& events);
-
    private:
     // AsyncEventItem Queue
     ::rocr::MPSCQueue<AsyncEventItem*> event_queue_;
