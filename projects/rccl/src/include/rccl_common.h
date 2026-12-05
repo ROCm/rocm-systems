@@ -505,7 +505,12 @@ bool rcclIsArchSupportedForFunc(struct ncclTaskColl* info, char const* archName)
 
 // Decide the host-side value of comm->cheapPostSendFenceOff.
 // Returns 1 if the cheap post-send fence must be OFF (kernel uses the full
-// __threadfence_system()), or 0 if the cheap post-send fence can be ON.
+// __threadfence_system()), 0 if the cheap post-send fence can be ON, or
+// RCCL_POST_SEND_FENCE_GPU_SENDS (2) if the kernel decides per block with
+// rcclUseCheapPostSendFence(): cheap only for an unregistered collective of
+// a one-node communicator with no proxy or copy-engine send connection, in
+// a build with the b128 builtins. Connections are made after this runs, and
+// lazily, so the host passes that per launch (RCCL_DEV_FLAG_GPU_SENDS).
 // Simple honors the result on every arch. LL128 honors it only where FIFO
 // stores are system scope (RCCL_LL_FIFO_SYS_SCOPE, gfx1250) and otherwise
 // always uses the full fence.
@@ -519,15 +524,16 @@ bool rcclIsArchSupportedForFunc(struct ncclTaskColl* info, char const* archName)
 //                          safe when true.
 inline int rcclComputeCheapPostSendFenceOff(int cudaArch, int64_t param, bool uncachedMemSupported) {
   // Cheap fence is only safe when cache-bypassing load/store builtins are available.
-  if (!uncachedMemSupported) return 1;
-  // Force cheap fence on regardless of arch (override auto, e.g. re-enable on gfx950).
-  if (param == 2) return 0;
+  if (!uncachedMemSupported) return RCCL_POST_SEND_FENCE_FULL;
+  // Force cheap fence on regardless of arch and connection (override auto).
+  if (param == 2) return RCCL_POST_SEND_FENCE_CHEAP;
   // Any other non-zero value forces the full __threadfence_system().
-  if (param != 0) return 1;
-  // Arch-tuned auto: cheap fence on for gfx942 (940) and gfx1250 (1250);
-  // off for gfx950 (950) and everything else.
-  if (cudaArch == 940 || cudaArch == 1250) return 0;
-  return 1;
+  if (param != 0) return RCCL_POST_SEND_FENCE_FULL;
+  // Arch-tuned auto: cheap fence on for gfx942 (940) and gfx1250 (1250),
+  // per block for gfx950 (950), off for everything else.
+  if (cudaArch == 940 || cudaArch == 1250) return RCCL_POST_SEND_FENCE_CHEAP;
+  if (cudaArch == 950) return RCCL_POST_SEND_FENCE_GPU_SENDS;
+  return RCCL_POST_SEND_FENCE_FULL;
 }
 
 // gfx1250 SendRecv (ncclSend/ncclRecv only, not AlltoAll) LL128 caps for
