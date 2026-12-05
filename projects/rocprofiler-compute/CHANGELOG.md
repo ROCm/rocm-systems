@@ -36,6 +36,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Optimized
 
+* `rocprof-compute analyze` evaluates per-kernel roofline data faster on workloads with many kernels.
+
 ### Resolved issues
 
 * Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual

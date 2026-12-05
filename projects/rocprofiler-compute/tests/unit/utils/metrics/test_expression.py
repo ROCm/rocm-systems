@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from utils.metrics import expression
 from utils.metrics.expression import (
     CodeTransformer,
     InvalidExpressionError,
@@ -17,6 +18,13 @@ from utils.metrics.expression import (
     update_normal_unit_string,
 )
 from utils.utils_counter_defs import UNIT_COUNTER
+
+
+@pytest.fixture(autouse=True)
+def empty_eval_string_cache(monkeypatch):
+    """Each test translates its formulas afresh, whatever ran before it."""
+    monkeypatch.setattr(expression, "_EVAL_STRINGS", {})
+
 
 # =============================================================================
 # Tests for utils.metrics.expression
@@ -142,11 +150,21 @@ class TestExpression:
             transformer.visit(tree)
 
     def test_build_eval_string_warns_on_unsafe_formula(self) -> None:
-        """build_eval_string warns and returns empty for unsafe formulas."""
+        """build_eval_string warns and returns empty for unsafe formulas, on every
+        call: only valid formulas are cached."""
         with patch("utils.metrics.expression.console_warning") as mock_warning:
-            result = build_eval_string('"".__class__')
-        assert result == ""
-        assert mock_warning.called
+            results = [build_eval_string('"".__class__') for _ in range(2)]
+        assert results == ["", ""]
+        assert mock_warning.call_count == 2
+
+    def test_build_eval_string_translates_a_valid_formula_once(self) -> None:
+        with patch(
+            "utils.metrics.expression.transform_expression",
+            wraps=expression.transform_expression,
+        ) as transform:
+            results = [build_eval_string("SUM(SQ_WAVES) / $numCU") for _ in range(2)]
+        assert results[0] == results[1] != ""
+        assert transform.call_count == 1
 
 
 def test_columns_read_follows_built_in_variables():
