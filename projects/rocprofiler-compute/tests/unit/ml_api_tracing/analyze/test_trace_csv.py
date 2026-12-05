@@ -3,8 +3,6 @@
 
 """Unit tests for reading ML API trace CSV files."""
 
-from pathlib import Path
-
 import pandas as pd
 import pytest
 
@@ -60,11 +58,99 @@ def test_load_pairs_uses_lexical_paths_and_sibling_counter_files(
     pairs = load_ml_api_trace_pairs(tmp_path)
 
     assert [pair.marker_df["Correlation_ID"].iloc[0] for pair in pairs] == [10, 2, 1]
-    assert [pair.counter_path.relative_to(tmp_path) for pair in pairs] == [
-        Path("a/ml_api_trace_pmc_perf_10_counter_collection.csv.gz"),
-        Path("a/ml_api_trace_pmc_perf_2_counter_collection.csv.gz"),
-        Path("b/ml_api_trace_pmc_perf_1_counter_collection.csv.gz"),
-    ]
+    assert [pair.counter_df["Correlation_ID"].iloc[0] for pair in pairs] == [10, 2, 1]
+
+
+def test_load_pairs_prefers_the_markers_and_dispatches_from_the_native_tool(
+    tmp_path,
+    write_ml_api_pass,
+    write_native_tool_ml_api_pass,
+    linear_marker_row,
+    counter_row,
+    native_tool_pid,
+):
+    write_ml_api_pass(
+        tmp_path, 0, [linear_marker_row(1, 0, 100)], [counter_row(1, "kernel", 10, 20)]
+    )
+    write_native_tool_ml_api_pass(
+        tmp_path,
+        "pmc_perf_0",
+        dispatches=[(1, 7, 20, 30)],
+        markers=[(4, 8, 15, 50, "inner"), (4, 7, 10, 100, "outer")],
+    )
+
+    pairs = load_ml_api_trace_pairs(tmp_path)
+
+    assert len(pairs) == 1
+    pd.testing.assert_frame_equal(
+        pairs[0].marker_df,
+        pd.DataFrame(
+            [
+                ["outer", 4, 7, native_tool_pid, 10, 100],
+                ["inner", 4, 8, native_tool_pid, 15, 50],
+            ],
+            columns=MARKER_COLUMNS,
+        ),
+    )
+    pd.testing.assert_frame_equal(
+        pairs[0].counter_df,
+        pd.DataFrame(
+            [[7, native_tool_pid, 1, "kernel_a", 256, 64, 0, 20, 30]],
+            columns=COUNTER_COLUMNS,
+        ),
+    )
+
+
+def test_load_pairs_skips_a_native_tool_pass_without_markers(
+    tmp_path, write_native_tool_ml_api_pass
+):
+    write_native_tool_ml_api_pass(tmp_path, "pmc_perf_0", dispatches=[(1, 5, 20, 30)])
+    write_native_tool_ml_api_pass(
+        tmp_path,
+        "pmc_perf_1",
+        dispatches=[(1, 7, 20, 30)],
+        markers=[(4, 7, 10, 100, "outer")],
+    )
+
+    pairs = load_ml_api_trace_pairs(tmp_path)
+
+    assert [pair.counter_df["Correlation_ID"].tolist() for pair in pairs] == [[7]]
+
+
+def test_load_pairs_reads_the_rocpd_conversion_without_markers_from_the_native_tool(
+    tmp_path,
+    write_ml_api_pass,
+    write_native_tool_ml_api_pass,
+    linear_marker_row,
+    counter_row,
+    guid,
+):
+    write_native_tool_ml_api_pass(tmp_path, "pmc_perf_0", dispatches=[(1, 7, 20, 30)])
+    write_ml_api_pass(
+        tmp_path, 0, [linear_marker_row(1, 0, 100)], [counter_row(1, "kernel", 10, 20)]
+    )
+
+    pairs = load_ml_api_trace_pairs(tmp_path)
+
+    assert [pair.marker_df["GUID"].tolist() for pair in pairs] == [[guid]]
+
+
+def test_load_counter_csv_keeps_one_row_per_dispatch(
+    tmp_path, write_ml_api_pass, linear_marker_row, counter_row
+):
+    write_ml_api_pass(
+        tmp_path,
+        0,
+        [linear_marker_row(1, 0, 100)],
+        [
+            counter_row(1, "kernel", 10, 20, counter_name="SQ_WAVES"),
+            counter_row(1, "kernel", 10, 20, counter_name="SQ_BUSY_CYCLES"),
+        ],
+    )
+
+    counter_df = load_counter_trace_dataframe(pass_csv_path(tmp_path, 0, "counter"))
+
+    assert len(counter_df) == 1
 
 
 def test_load_pairs_skips_missing_or_plain_counter_and_plain_marker(tmp_path):

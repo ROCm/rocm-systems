@@ -47,6 +47,9 @@ public:
 
     virtual void query_available_agents(rocprofiler_query_available_agents_cb_t callback,
                                         void*                                   user_data) = 0;
+
+    /// The SDK clock, in nanoseconds, which also stamps kernel dispatches.
+    virtual rocprofiler_timestamp_t get_timestamp() = 0;
 };
 
 class SdkWrapperImpl : public SdkWrapper
@@ -83,5 +86,7 @@ public:
                                              void*                              user_data) override;
 
     void query_available_agents(rocprofiler_query_available_agents_cb_t callback, void* user_data) override;
+
+    rocprofiler_timestamp_t get_timestamp() override;
 };
 }  // namespace rocprofiler_compute_tool
