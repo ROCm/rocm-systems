@@ -84,6 +84,11 @@
           "test_filter": "RcclEpDispatchCombineTest.DispatchCombineRoundTrip"
         },
         {
+          "name": "RcclEp_RoundTripEndingMidRound",
+          "description": "Round trip at 1000 tokens, whose last 64-token plan round is partial",
+          "test_filter": "RcclEpDispatchCombineTest.RoundTripEndingMidRound"
+        },
+        {
           "name": "RcclEp_ReconfigureBetweenShapes",
           "description": "Round trips across an ep_configure to another shape and back",
           "test_filter": "RcclEpDispatchCombineTest.ReconfigureBetweenShapes"
