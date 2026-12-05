@@ -235,6 +235,9 @@ namespace envvar {
     const var<bool> spread_channels("SPREAD_CHANNELS",
         "Apply wf_id round-robin channel offset for all contexts (default: only for default ctx)",
         false);
+    const var<size_t> split_min_bytes("SPLIT_MIN_BYTES",
+        "Alltoall puts of at least this many bytes are split across SDMA queues once pod peers "
+        "share queues; 0 disables splitting", 4 * 1024 * 1024);
   }  // namespace sdma
 
   namespace lds_stage {
