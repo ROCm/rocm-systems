@@ -623,6 +623,40 @@ TEST(ExecutionPluginTest, ScalarMemoryCompletionDoesNotObserveInstructionWrite) 
       plugin->events, [](const HookEvent &event) { return event.kind == HookEvent::WRITE_SGPR; }));
 }
 
+TEST(ExecutionPluginTest, ScalarMemoryCompletionRequiresTheWholeSgprTuple) {
+  constexpr uint16_t kBlock = 104;
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(2, "rdna4", 32, kBlock));
+  auto *cu = f.cu();
+  auto *first = cu->dispatch_wf(0, 0, kBlock, 32);
+  auto *second = cu->dispatch_wf(1, 0, kBlock, 32);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_EQ(second->sgpr_alloc().base, first->sgpr_alloc().base + kBlock);
+
+  constexpr uint64_t kAddress = 0x8200;
+  constexpr uint32_t payload[] = {11, 12, 13, 14};
+  f.mem->load_image(reinterpret_cast<const uint8_t *>(payload), sizeof(payload), kAddress);
+  TestScalarMemPipeline pipeline(&cu->l1_scalar());
+  const auto load = [&](uint16_t index) {
+    auto state = std::make_unique<ScalarMemState>();
+    state->addr = kAddress;
+    state->dst_register = {ScalarRegisterStorage::SGPR, index, 4};
+    state->num_dwords = 4;
+    state->is_load = true;
+    return pipeline.issue(new TestMemoryInstruction(std::move(state)), *first);
+  };
+
+  const uint32_t base = first->sgpr_alloc().base + kBlock - 4;
+  cu->write_sgpr(base + 4, 99);
+  ASSERT_EQ(load(kBlock - 4), VmAccessOutcome::Complete);
+  ASSERT_EQ(load(kBlock - 3), VmAccessOutcome::Complete);
+  for (uint32_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(cu->read_sgpr_storage(base + i), payload[i]);
+  }
+  EXPECT_EQ(cu->read_sgpr_storage(base + 4), 99u);
+}
+
 TEST(ExecutionPluginTest, Gfx1250ScalarMemoryRoutesSpecialSelectorsAtNonzeroSgprBase) {
   constexpr uint32_t kSgprsPerWave = 128;
   PluginFixture f;

@@ -1765,6 +1765,8 @@ protected:
 
   /// @brief Update wavefront states (WAITCNT, BARRIER, ENDING transitions).
   void update_wf_states();
+  void update_waiting_wfs();
+  void poll_gws_waits();
 
   /// @brief Whether issue_instruction() issued an instruction. One that issues
   /// and then fails, faults or halts the wave still issued.
@@ -1773,8 +1775,11 @@ protected:
     NotIssued,
     Issued,
   };
+  struct InstructionVmSnapshot;
+
   /// @brief Fetch, decode, execute one instruction from the given wavefront.
-  IssueOutcome issue_instruction(Wavefront *wf);
+  IssueOutcome issue_instruction(Wavefront *wf,
+                                 InstructionVmSnapshot *&snapshot_slot = instruction_vm_snapshot_);
   /// @brief Try the diagnostic adjacent-MMA batch modes before ordinary issue.
   /// @brief Issue a bounded MMA window and drain it before returning to scheduling.
   void issue_async_instruction(Wavefront *wf, MmaAdmissionCache *admission, uint32_t wave_size,
@@ -1793,7 +1798,8 @@ protected:
   /// @brief Share ordinary instruction execution with the optional scoreboard adapter.
   /// @returns Whether an instruction issued, as for issue_instruction().
   template <bool EnableAsync>
-  IssueOutcome issue_instruction_impl(Wavefront *wf, MaybeAsyncWindow<EnableAsync> window = {},
+  IssueOutcome issue_instruction_impl(Wavefront *wf, InstructionVmSnapshot *&snapshot_slot,
+                                      MaybeAsyncWindow<EnableAsync> window = {},
                                       MaybeAsyncWindowStorage<EnableAsync> storage = {});
   /// @brief Advance CU scheduling with compile-time selection of the issue adapter.
   /// @param selected_slots Slots whose running wave may issue; every slot by default.
@@ -1900,6 +1906,8 @@ protected:
   /// under @ref wave_state_mutex_, including checkpoint placement and slot reuse.
   /// Waits and debugger stops remain active; only HALTED slots leave the range.
   uint32_t active_slot_limit_ = 0;
+  /// Resident waves outside RUNNING and HALTED, under the same lock as active_slot_limit_.
+  uint32_t waiting_wfs_ = 0;
   friend class ::rocjitsu::config::Gfx10CheckpointScheduler;
   friend class Wavefront;
   // Low/high halves count active/runnable waves. Publish both in one update
@@ -1921,27 +1929,24 @@ protected:
     WaveStateGuard(const WaveStateGuard &) = delete;
     WaveStateGuard &operator=(const WaveStateGuard &) = delete;
     ~WaveStateGuard() {
-      const bool outermost = --cu_.wave_state_depth_ == 0;
-      std::function<void()> notification_flush_hook;
-      if (outermost) {
-        notification_flush_hook = std::exchange(cu_.notification_flush_hook_for_testing_, {});
-      }
       // Inspect while locked. A later producer holds its own outer guard and
       // will flush its notifications; an ordinary instruction has none to send.
-      const bool needs_flush =
-          outermost && (cu_.has_pending_execution_notifications() || notification_flush_hook);
-      lock_.unlock();
-      if (outermost) {
-        if (notification_flush_hook) {
-          notification_flush_hook();
-        }
-        if (needs_flush) {
-          cu_.flush_execution_notifications();
-        }
+      if (--cu_.wave_state_depth_ == 0 && (cu_.has_pending_execution_notifications() ||
+                                           cu_.notification_flush_hook_for_testing_)) [[unlikely]] {
+        unlock_and_flush();
       }
     }
 
   private:
+    RJ_NOINLINE void unlock_and_flush() {
+      auto hook = std::exchange(cu_.notification_flush_hook_for_testing_, {});
+      lock_.unlock();
+      if (hook) {
+        hook();
+      }
+      cu_.flush_execution_notifications();
+    }
+
     ComputeUnitCore &cu_;
     std::unique_lock<std::recursive_mutex> lock_;
   };
@@ -2105,13 +2110,14 @@ protected:
   /// @details A null scope prevents nested memory requests from borrowing fetch access.
   class ScopedInstructionVmSnapshot {
   public:
-    explicit ScopedInstructionVmSnapshot(InstructionVmSnapshot *snapshot)
-        : previous_(std::exchange(instruction_vm_snapshot_, snapshot)) {}
+    ScopedInstructionVmSnapshot(InstructionVmSnapshot *&slot, InstructionVmSnapshot *snapshot)
+        : slot_(slot), previous_(std::exchange(slot, snapshot)) {}
     ScopedInstructionVmSnapshot(const ScopedInstructionVmSnapshot &) = delete;
     ScopedInstructionVmSnapshot &operator=(const ScopedInstructionVmSnapshot &) = delete;
-    ~ScopedInstructionVmSnapshot() { instruction_vm_snapshot_ = previous_; }
+    ~ScopedInstructionVmSnapshot() { slot_ = previous_; }
 
   private:
+    InstructionVmSnapshot *&slot_;
     InstructionVmSnapshot *previous_;
   };
   /// @brief Batch VM accesses and reuse instruction-fetch snapshots for one run
@@ -2120,11 +2126,11 @@ protected:
   class InstructionFetchScope {
   public:
     explicit InstructionFetchScope(ComputeUnitCore &cu)
-        : snapshot_{.compute_unit = &cu}, scope_(&snapshot_) {}
+        : snapshot_{.compute_unit = &cu}, scope_(instruction_vm_snapshot_, &snapshot_) {}
 
   private:
     const GpuVmAccessBatchGuard vm_access_batch_;
-    InstructionVmSnapshot snapshot_;
+    mutable InstructionVmSnapshot snapshot_;
     ScopedInstructionVmSnapshot scope_;
   };
 
@@ -2234,9 +2240,12 @@ protected:
   std::vector<uint32_t> gws_step_progress_processes_;
 
   void record_gws_instruction_progress(uint32_t process_id) {
-    if (!gws_device_->any_parked()) {
-      return;
+    if (gws_device_->any_parked()) [[unlikely]] {
+      record_parked_gws_progress(process_id);
     }
+  }
+
+  RJ_NOINLINE void record_parked_gws_progress(uint32_t process_id) {
     if (std::ranges::find(gws_progress_processes_, process_id) == gws_progress_processes_.end()) {
       gws_progress_processes_.push_back(process_id);
     }
