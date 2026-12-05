@@ -31,17 +31,6 @@
 
 namespace dda::common {
 
-// Per-shard payload cap, enforced by eligibility. The slot stride is fixed so
-// every rank addresses the same geometry. One bank is nRanks slots with the
-// 8B payload expanded to 16B: 8 MiB at 1 MiB/rank and 4 ranks.
-constexpr size_t kDdaLLRsMaxBytes = 1ULL*1024*1024;         // 1 MiB per-rank (= 4 MiB total at 4 ranks)
-constexpr size_t kDdaLLRsSlotStridePkts = kDdaLLRsMaxBytes / 8;   // 131072
-
-// Bytes in one bank: nRanks slots at the fixed stride.
-constexpr size_t ddaLLRsBankBytes(int nRanks) {
-  return (size_t)nRanks * kDdaLLRsSlotStridePkts * sizeof(LLPacket16);
-}
-
 // Packet offset of this epoch's bank. Odd epochs start at bankSize, where the
 // other LL tiers sharing this scratch put bank 1.
 constexpr size_t ddaLLRsBankOffsetPkts(uint32_t flag, size_t bankSize) {
@@ -79,7 +68,7 @@ __launch_bounds__(512)
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
   const size_t bytes = recvcount * sizeof(T);
   const size_t nPk = bytes >> 3; // 8 payload bytes per packet
-  const size_t slot = kDdaLLRsSlotStridePkts;
+  const size_t slot = ddaLLPeerSlotPkts(bankSize, nRanks);
   const size_t chunkWords = nPk * 2; // uint32 words per shard chunk
 
 #if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_global_prefetch)
