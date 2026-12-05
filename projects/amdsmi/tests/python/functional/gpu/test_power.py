@@ -4,6 +4,7 @@
 
 """GPU power: power cap set."""
 
+import time
 import unittest
 
 import common.common as common
@@ -265,10 +266,17 @@ class TestGpuPower(unittest.TestCase):
                         if not supported:
                             continue
 
+                        # The driver commits power_floor to PMFW asynchronously:
+                        # an immediate read often still returns the old value
+                        # for ~1ms, so poll briefly.
                         read_msg = f"\t### amdsmi_get_power_stabilization_info(gpu={i}) after set:"
                         info = None
                         with self.common.expect_status(read_msg, amdsmi.AmdSmiStatus.SUCCESS):
+                            deadline = time.monotonic() + 0.5
                             info = amdsmi.amdsmi_get_power_stabilization_info(gpu)
+                            while int(info[field]) != value and time.monotonic() < deadline:
+                                time.sleep(0.005)
+                                info = amdsmi.amdsmi_get_power_stabilization_info(gpu)
                         if info is not None:
                             self.assertEqual(
                                 int(info[field]),

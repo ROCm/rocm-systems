@@ -232,9 +232,18 @@ void TestPowerStabilizationReadWrite::Run(void) {
       DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_SUCCESS);
       CHK_ERR_ASRT(ret)
 
+      // The driver commits power_floor to PMFW asynchronously: an immediate
+      // read often still returns the old value for ~1ms, so poll briefly.
       DISPLAY_AMDSMI_API("amdsmi_get_power_stabilization_info", "gpu=" + std::to_string(dv_ind),
                          VERB(STANDARD));
-      ret = amdsmi_get_power_stabilization_info(processor_handles_[dv_ind], &info);
+      for (int attempt = 0; attempt < 100; ++attempt) {
+        ret = amdsmi_get_power_stabilization_info(processor_handles_[dv_ind], &info);
+        if (ret != AMDSMI_STATUS_SUCCESS ||
+            info.power_floor == static_cast<uint32_t>(new_power_floor)) {
+          break;
+        }
+        usleep(5000);
+      }
       DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_SUCCESS);
       CHK_ERR_ASRT(ret)
       ASSERT_EQ(info.power_floor, static_cast<uint32_t>(new_power_floor));
@@ -323,8 +332,8 @@ void TestPowerStabilizationReadWrite::Run(void) {
                                             restore_ramp_up);
 
       // Toggle between two known-valid points rather than unconditionally
-      // adding 5, which would write an out-of-range value (ramp rates'
-      // documented max is 100) if orig_ramp_up is already near the top.
+      // adding 5, which would hit the disable value (1000, in tenths of
+      // %PL/sec) if orig_ramp_up is already near the top.
       int64_t new_ramp_up = static_cast<int64_t>(orig_ramp_up) + (orig_ramp_up >= 50 ? -5 : 5);
 
       DISPLAY_AMDSMI_API("amdsmi_set_power_stabilization_param", "gpu=" + std::to_string(dv_ind),
@@ -350,8 +359,8 @@ void TestPowerStabilizationReadWrite::Run(void) {
           restore_ramp_down);
 
       // Toggle between two known-valid points rather than unconditionally
-      // adding 5, which would write an out-of-range value (ramp rates'
-      // documented max is 100) if orig_ramp_down is already near the top.
+      // adding 5, which would hit the disable value (1000, in tenths of
+      // %PL/sec) if orig_ramp_down is already near the top.
       int64_t new_ramp_down =
           static_cast<int64_t>(orig_ramp_down) + (orig_ramp_down >= 50 ? -5 : 5);
 
