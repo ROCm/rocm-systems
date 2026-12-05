@@ -824,6 +824,10 @@ private:
 /// never the retryable Unavailable outcome.
 class GpuVmAccess {
 public:
+  /// @brief Share this exact VM state through a separate reference count.
+  /// Copies retained by one worker then avoid contending with other workers.
+  [[nodiscard]] GpuVmAccess share_for_worker() const;
+
   /// @brief Whether this snapshot's access state is still valid.
   /// @details Replacement, invalidation, and unregistration retire ordinary snapshots.
   /// Pinned snapshots remain valid across replacement until invalidation or unregistration.
