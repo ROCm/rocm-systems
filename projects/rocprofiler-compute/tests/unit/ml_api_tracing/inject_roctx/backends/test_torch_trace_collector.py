@@ -3,10 +3,8 @@
 
 """Unit tests for the generic Torch collector ctypes loader. No GPU."""
 
-import builtins
 import ctypes
 import os
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -40,14 +38,12 @@ def make_native_library(revision=2):
 
 
 def stub_torch(monkeypatch, version="2.13.0+cpu"):
-    monkeypatch.setitem(
-        sys.modules,
+    monkeypatch.setattr(
+        loader,
         "torch",
         SimpleNamespace(__file__="/opt/fake/torch/__init__.py", __version__=version),
     )
-    monkeypatch.setitem(
-        sys.modules, "torch.torch_version", SimpleNamespace(Version=Version)
-    )
+    monkeypatch.setattr(loader, "Version", Version)
 
 
 @pytest.fixture(autouse=True)
@@ -106,16 +102,9 @@ def test_unparsable_version_uses_fallback(monkeypatch, reset_loader_state, versi
 
 
 def test_missing_torch_uses_fallback(monkeypatch, reset_loader_state):
-    real_import = builtins.__import__
-
-    def fail_torch_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "torch" or name.startswith("torch."):
-            raise ImportError("torch missing")
-        return real_import(name, globals, locals, fromlist, level)
-
-    monkeypatch.setattr(builtins, "__import__", fail_torch_import)
+    monkeypatch.setattr(loader, "torch", None)
     assert not loader.install()
-    assert "torch missing" in reset_loader_state[0]
+    assert "Could not determine the PyTorch version" in reset_loader_state[0]
 
 
 @pytest.mark.parametrize("libdir", ["lib", "lib64"])

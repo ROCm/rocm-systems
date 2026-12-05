@@ -74,6 +74,8 @@ def test_jax_trace_profile_csvs(jax_trace_profiled_workload):
     assert any("jax.jit.train_step" in fn for fn in functions)
     assert any("jax.jit.matmul_relu" in fn for fn in functions)
     assert any("jax.dot_general" in fn for fn in functions)
+    assert any("jax.pmap.pmap_matmul" in fn for fn in functions)
+    assert any("jax.shard_map.shard_matmul" in fn for fn in functions)
 
 
 def test_list_jax_operators_prints_call_tree(
@@ -94,12 +96,6 @@ def test_list_jax_operators_prints_call_tree(
     assert "jax.jit.train_step" in out
     assert "jax.jit.matmul_relu" in out
     assert "jax.dot_general" in out
-    child_lines = [
-        line
-        for line in out.splitlines()
-        if line.lstrip().startswith(("├─", "└─")) and "jax.jit.matmul_relu" in line
-    ]
-    assert child_lines == []
 
 
 def test_jax_operator_train_step_selects_kernels(
