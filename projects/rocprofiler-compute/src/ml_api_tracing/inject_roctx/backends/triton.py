@@ -8,7 +8,6 @@ appear as ROCTX markers. Inductor fused kernels that use PyTorch's static
 launcher are not wrapped.
 """
 
-import importlib.util
 import inspect
 import types
 from functools import wraps
@@ -16,9 +15,15 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from ml_api_tracing.inject_roctx import marker_ranges
-from ml_api_tracing.inject_roctx.backend_contract import register
 from ml_api_tracing.marker_format import format_args_blob, render_dtype_shape
 from utils.logger import console_log, console_warning
+
+try:
+    import triton
+    from triton.compiler import CompiledKernel
+    from triton.runtime.jit import JITFunction
+except ImportError:
+    triton = CompiledKernel = JITFunction = None
 
 _BACKEND_NAME = "triton"
 _JIT_MARKER_PREFIX = "triton.JITFunction"
@@ -29,61 +34,30 @@ _LAUNCHER_VALUE_COUNT = 9
 _LaunchArgs = Callable[[object, Tuple[Any, ...], Dict[str, Any]], str]
 
 
-def patch_triton_launcher() -> None:
-    """Wrap every available Triton launch entry point."""
-    wrapped_any = False
-    jit_function = _CoreState.jit_function
-    compiled_kernel = _CoreState.compiled_kernel
-    if jit_function is not None:
-        wrapped_any |= _wrap_launch(jit_function, _JIT_MARKER_PREFIX, _jit_launch_args)
-    if compiled_kernel is not None:
-        wrapped_any |= _wrap_launch(
-            compiled_kernel, _COMPILED_MARKER_PREFIX, _compiled_launch_args
+def install() -> None:
+    """Wrap the Triton launch entry points with ROCTX markers."""
+    if triton is None:
+        console_warning(
+            "ml api trace",
+            "Triton is not installed; skipping triton instrumentation.",
         )
-    if not wrapped_any:
+        return
+    console_log("ml api trace", f"Triton version: {triton.__version__}")
+    marker_ranges.add_framework_root(str(Path(triton.__file__).parent))
+    patch_triton_launcher()
+
+
+def patch_triton_launcher() -> None:
+    """Wrap JITFunction.run and CompiledKernel.run."""
+    wrapped_jit = _wrap_launch(JITFunction, _JIT_MARKER_PREFIX, _jit_launch_args)
+    wrapped_compiled = _wrap_launch(
+        CompiledKernel, _COMPILED_MARKER_PREFIX, _compiled_launch_args
+    )
+    if not (wrapped_jit or wrapped_compiled):
         console_warning(
             "ml api trace",
             "No Triton launch entry points found to instrument; "
             "Triton API tracing may have no effect.",
-        )
-
-
-def _resolve_triton() -> bool:
-    """Bind the triton handles on _CoreState. Returns True if triton is importable."""
-    if importlib.util.find_spec("triton") is None:
-        return False
-    try:
-        from triton.compiler import CompiledKernel as _CK
-
-        _CoreState.compiled_kernel = _CK
-    except Exception:
-        _CoreState.compiled_kernel = None
-    try:
-        from triton.runtime.jit import JITFunction as _JIT
-
-        _CoreState.jit_function = _JIT
-    except Exception:
-        _CoreState.jit_function = None
-    return _CoreState.compiled_kernel is not None or _CoreState.jit_function is not None
-
-
-def _register_framework_root() -> None:
-    """Register triton's package directory as a framework root for
-    caller-location resolution."""
-    try:
-        import triton
-
-        console_log(
-            "ml api trace",
-            f"Triton version: {getattr(triton, '__version__', '<unknown>')}",
-        )
-        triton_file = getattr(triton, "__file__", None)
-        if triton_file:
-            marker_ranges.add_framework_root(str(Path(triton_file).parent))
-    except Exception as exc:
-        console_warning(
-            "ml api trace",
-            f"Could not register triton framework root: {exc}",
         )
 
 
@@ -247,37 +221,3 @@ def _wrap_launch(owner: type, marker_prefix: str, launch_args: _LaunchArgs) -> b
         f"Wrapped {owner.__name__}.run with ROCTX markers",
     )
     return True
-
-
-class _TritonState:
-    """Resolved Triton launch entry-point handles, populated by _resolve_triton()."""
-
-    def __init__(self) -> None:
-        self.compiled_kernel: Any = None
-        self.jit_function: Any = None
-
-
-_CoreState = _TritonState()
-
-
-class TritonBackend:
-    name = "triton"
-
-    def install(self) -> None:
-        if not _resolve_triton():
-            console_warning(
-                "ml api trace",
-                "Triton is not installed; skipping triton instrumentation.",
-            )
-            return
-        if not marker_ranges.ensure_python_tier():
-            console_warning(
-                "ml api trace",
-                "ROCTX bindings not found; skipping triton instrumentation.",
-            )
-            return
-        _register_framework_root()
-        patch_triton_launcher()
-
-
-register(TritonBackend())
