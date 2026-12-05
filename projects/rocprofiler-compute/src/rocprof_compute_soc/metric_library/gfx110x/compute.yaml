@@ -1,0 +1,7 @@
+compute.valu_insts:
+  name: VALU Instructions
+  formula: SUM(SQ_INSTS_VALU_sum)
+  unit: Instructions
+  description: >-
+    Raw vector arithmetic instruction count. This includes integer and
+    floating-point instructions and is not a FLOP count.

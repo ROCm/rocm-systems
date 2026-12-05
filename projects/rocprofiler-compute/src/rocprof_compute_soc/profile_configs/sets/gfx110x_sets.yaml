@@ -1,0 +1,14 @@
+sets:
+- title: Launch Stats
+  set_option: launch_stats
+  description: >-
+    Kernel launch and resource utilization statistics: grid size, workgroup
+    size, VGPR/SGPR register usage, LDS allocation.
+  metric:
+  - 7.2.0: Grid Size
+  - 7.2.1: Workgroup Size
+  - 7.3.0: Dispatched Waves
+  - 7.2.2: VGPRs
+  - 7.2.3: SGPRs
+  - 7.2.4: LDS Allocation
+  - 7.2.5: Scratch Allocation

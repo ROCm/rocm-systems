@@ -373,6 +373,32 @@ mi_gpu_spec:
               virtual: 30136
 
   #########################################################
+  # RDNA 3 Navi 31.
+  - gpu_series: rdna3
+    gpu_archs:
+      - gpu_arch: gfx1100
+        experimental: true
+        perfmon_config:
+          SQ: 3
+          GRBM: 2
+          GL2C: 4
+        models:
+          - gpu_model: navi31
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29770  # 0x744A
+          - gpu_model: navi31_w7900
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29768  # 0x7448
+          - gpu_model: navi31_radeon
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29772  # 0x744C
+
   # RDNA 3.5 family (gfx115x)
   - gpu_series: rdna3.5
     # gfx115x parts use unified memory (no separate MCDs like a dGPU)
