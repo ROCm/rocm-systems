@@ -658,6 +658,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Offline preparation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#application-image-catalogs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Application image catalogs
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -1973,6 +1990,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Offline preparation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#application-image-catalogs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Application image catalogs
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2407,6 +2441,42 @@ no-synchronization, workgroup-barrier, or barrier-loop facts. Its selection
 identity includes the per-entry scopes. Analysis renders an explicit
 <code>native_lds_single_range_mixed_scopes</code> scope for these images. Mixing execution-trace and LDS
 entries in one selected image remains invalid.</p>
+<h4 id="application-image-catalogs">Application image catalogs<a class="headerlink" href="#application-image-catalogs" title="Permanent link">&para;</a></h4>
+<p>The C++ <code>ApplicationCatalog</code> interface describes exact selected and native
+images. <code>encode_application_catalog()</code> produces the bounded binary catalog;
+<code>decode_application_catalog()</code> and <code>load_application_catalog()</code> validate its
+producer contract, checksum, paths, identities, targets and extent budgets.
+<code>rj_consan_prepare --producer-contract</code> prints the producer token, and
+<code>rj_consan_prepare --validate-application-catalog FILE</code> validates a saved catalog.
+A selected record names its artifact directory, selection profile and capture
+path; the directory must also own its exact <code>original.hsaco</code>. A native record
+names the exact original HSACO and supplies no selected profile or capture.</p>
+<p>Enable <code>RJ_CONSAN_APPLICATION_PROFILE=1</code> and set
+<code>RJ_CONSAN_APPLICATION_CATALOG</code> to the absolute catalog path alongside
+<code>HSA_TOOLS_LIB</code>. Catalog configuration excludes the legacy artifact,
+selection-profile, native-images and capture-path variables. Installation
+validates original bytes and selected artifacts before installing hooks. If
+installation fails with <code>RJ_CONSAN_APPLICATION_CATALOG</code> set, the plugin prints
+an error and exits the application with a nonzero status during HSA initialization.</p>
+<p>An image absent from the catalog can run as its exact original after bounded
+native metadata admission. The runtime warns once for that image identity;
+it never treats the image as selected or invents analysis facts. Unsupported
+native metadata and exhausted retention budgets remain admission errors.
+Images carrying the reserved <code>.rocjitsu.kernarg</code> prepared-wrapper section are
+rejected as native inputs: their probes require a selected wrapper/context,
+even when their identity is absent from the catalog. Catalog admission
+establishes only the configured image scope; persistent owning reasons for
+late images require a runtime ledger.</p>
+<p>Each selected image has one capture shared by repeated loads of that same
+image. Different images retain independent entry-key namespaces and execution
+serials, and all captures share one application run identity. The collector
+retains each snapshot's owning image through executable destruction and writes
+it into that image's capture. Native-only images retain their original bytes
+and create no selected capture. Configured images that were never loaded do
+not create captures; a loaded but unexecuted image creates no executions.
+The adapter binds one code image per HSA executable. Distinct images and
+repeated loads use separate executables; load transactions and finalization
+retain both active and queued callers until their ownership is settled.</p>
 <p>The compiler inventories the exact original image, qualifies each selected entry,
 applies <a href="#static-site-sampling">site selection</a>, and plans probes, bootstrap and
 resources. One transactional rewrite produces a coherent replacement that
