@@ -4455,6 +4455,54 @@ def amdsmi_get_gpu_process_list_by_pid(processor_handles: list) -> list:
     return result
 
 
+def amdsmi_get_gpu_process_info_self(processor_handle: processor_handle_t) -> Dict[str, Any]:
+    """Get the calling process's usage of a GPU.
+
+    Works inside a container with its own PID namespace, as long as the
+    process has opened the handle's DRM render node (the container needs
+    /dev/dri/renderD* as well as /dev/kfd). Counts only descriptors open on
+    that render node. Memory prefers drm-total-*; on older kernels that only
+    print drm-memory-*, values can drop on eviction, and
+    amdsmi_get_gpu_process_list() reports drm-memory-* on every kernel.
+    Each call reads the fdinfo of every descriptor the process has open.
+    cu_occupancy, sdma_usage and evicted_time come from KFD and are always
+    "N/A".
+
+    Raises AmdSmiParameterException if processor_handle is not a handle, and
+    AmdSmiLibraryException with NOT_FOUND (unknown handle, or render node not
+    opened), NOT_SUPPORTED (not a GPU, no render node, unreadable
+    renderD<N>/dev, WSL, or a library older than this API), NO_PERM
+    (/proc/self/fd or an fdinfo entry may not be read), FILE_ERROR (another
+    fdinfo read failure, including the open-file limit) or UNEXPECTED_DATA
+    (malformed counters).
+    """
+    if not isinstance(processor_handle, amdsmi_wrapper.amdsmi_processor_handle):
+        raise AmdSmiParameterException(processor_handle, amdsmi_wrapper.amdsmi_processor_handle)
+
+    info = amdsmi_wrapper.amdsmi_proc_info_t()
+    _check_res(
+        _amdsmi_entry_point("amdsmi_get_gpu_process_info_self")(
+            processor_handle, ctypes.byref(info)
+        )
+    )
+
+    return {
+        # The library cuts a long path at a byte limit, possibly inside a UTF-8 character.
+        "name": info.name.decode("utf-8", errors="replace").strip() or "N/A",
+        "pid": info.pid,
+        "mem": info.mem,
+        "engine_usage": {"gfx": info.engine_usage.gfx, "enc": info.engine_usage.enc},
+        "memory_usage": {
+            "gtt_mem": info.memory_usage.gtt_mem,
+            "cpu_mem": info.memory_usage.cpu_mem,
+            "vram_mem": info.memory_usage.vram_mem,
+        },
+        "cu_occupancy": _validate_if_max_uint(info.cu_occupancy, MaxUIntegerTypes.UINT32_T),
+        "sdma_usage": _validate_if_max_uint(info.sdma_usage, MaxUIntegerTypes.UINT64_T),
+        "evicted_time": _validate_if_max_uint(info.evicted_time, MaxUIntegerTypes.UINT32_T),
+    }
+
+
 def amdsmi_get_gpu_driver_info(processor_handle: processor_handle_t) -> Dict[str, Any]:
     """Deprecated: use amdsmi_get_gpu_driver_info_v2() instead.
 
