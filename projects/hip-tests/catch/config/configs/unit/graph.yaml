@@ -1200,6 +1200,9 @@ graph:
   Unit_hipGraphAddKernelNode_Negative:
     <<: *level_default
     tags: [node, P0]
+  Unit_hipGraphAddKernelNode_gfx12_GridDimYZ:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAddKernelNode_moduleLoadKernelFn_graphNclonedGraph:
     <<: *level_default
     tags: [node]
