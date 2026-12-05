@@ -692,6 +692,8 @@ typedef enum ncclCheckMode {
   ncclCheckModeDebugGlobal = 2,
 } ncclCheckMode_t;
 
+struct rcclHostHier;
+
 struct ncclComm {
   uint64_t startMagic;
   struct ncclMemoryStack memPermanent, memScoped;
@@ -819,6 +821,14 @@ struct ncclComm {
   // Both hierarchical AG and RS use the same temp buffer,
   // so running them concurrently on same communicator across two streams is unsafe
   void* hierarchicalTempBuffer;
+
+  // Host-hierarchical collectives (hier_host.h). hostHier is allocated when the
+  // host layout is first probed and holds the child comms once they are built.
+  struct rcclHostHier* hostHier;
+  int hostHierState; // rcclHostHierState
+  // Held by setCommAbortFlags while it uses the child comms, possibly on another thread, and while the children are
+  // unlinked before their release, so a child is never freed under it (rcclHostHierLock).
+  int hostHierLock;
 
   // Force PAT algorithm for this communicator
   bool forcePatEnable;
@@ -1223,6 +1233,14 @@ inline void ncclPersistentPlanRefsLock(struct ncclComm* comm) {
 
 inline void ncclPersistentPlanRefsUnlock(struct ncclComm* comm) {
   COMPILER_ATOMIC_STORE(&comm->persistentPlanRefsLock, 0, std::memory_order_release);
+}
+
+inline void rcclHostHierLock(struct ncclComm* comm) {
+  while (COMPILER_ATOMIC_EXCHANGE(&comm->hostHierLock, 1, std::memory_order_acquire) != 0) {}
+}
+
+inline void rcclHostHierUnlock(struct ncclComm* comm) {
+  COMPILER_ATOMIC_STORE(&comm->hostHierLock, 0, std::memory_order_release);
 }
 
 inline ncclResult_t ncclCommOrphanPersistentPlans(struct ncclComm* comm) {
