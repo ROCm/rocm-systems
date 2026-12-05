@@ -378,6 +378,23 @@ TEST(GpuUnit, DynamicMetricsXgmiBandwidthAccumulatorNarrowerTypeConverts) {
   EXPECT_EQ(narrow.xgmi_write_data_acc[0], UINT64_MAX);
 }
 
+// A per-link row declared narrower converts link by link, the accumulators to KB.
+TEST(GpuUnit, DynamicMetricsXgmiPerLinkNarrowerTypeConvertsEachLink) {
+  const auto narrow =
+      ToPublicMetrics(BuildDynamicBlob({{AttrId::XGMI_READ_BANDWIDTH_ACC, {1, 2}},
+                                        {AttrId::XGMI_WRITE_BANDWIDTH_ACC, {UINT32_MAX, 4}},
+                                        {AttrId::XGMI_LINK_STATUS, {1, 0, 1}}},
+                                       AttrType::TYPE_UINT32));
+  EXPECT_EQ(narrow.xgmi_read_data_acc[0], 1000u);
+  EXPECT_EQ(narrow.xgmi_read_data_acc[1], 2000u);
+  EXPECT_EQ(narrow.xgmi_read_data_acc[2], UINT64_MAX);
+  EXPECT_EQ(narrow.xgmi_write_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(narrow.xgmi_write_data_acc[1], 4000u);
+  EXPECT_EQ(narrow.xgmi_link_status[0], 1u);
+  EXPECT_EQ(narrow.xgmi_link_status[1], 0u);
+  EXPECT_EQ(narrow.xgmi_link_status[2], 1u);
+}
+
 // The per-attribute metrics table keeps the driver's raw counts.
 TEST(GpuUnit, DynamicMetricsXgmiBandwidthAccumulatorsStayRawInTheMetricsTable) {
   const auto blob = BuildDynamicBlob({

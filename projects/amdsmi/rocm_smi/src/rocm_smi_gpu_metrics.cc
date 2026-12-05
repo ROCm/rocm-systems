@@ -520,6 +520,12 @@ GpuMetricsBasePtr amdgpu_metrics_factory(AMDGpuMetricVersionFlags_t v, bool is_p
 template <typename>
 constexpr bool is_dependent_false_v = false;
 
+template <typename>
+constexpr bool is_unsigned_vector_v = false;
+
+template <typename U, typename Alloc>
+constexpr bool is_unsigned_vector_v<std::vector<U, Alloc>> = std::is_unsigned_v<U>;
+
 template <typename T>
 constexpr T init_max_uint_types() {
   if constexpr ((std::is_same_v<T, std::uint8_t>) || (std::is_same_v<T, std::uint16_t>) ||
@@ -2505,27 +2511,36 @@ AMGpuMetricsPublicLatestTupl_t GpuMetricsBaseDynamic_t::copy_internal_to_externa
                            std::size_t cap) {
     using Dst = std::remove_reference_t<decltype(dst)>;
     using T = std::remove_cv_t<std::remove_extent_t<Dst>>;
-    auto v = std::get_if<std::vector<T>>(&r.m_value);
-    if (!v) {
-      // A single-instance row parses as a scalar (MI450's one xGMI data
-      // counter); it is element 0. The driver may declare another width, so
-      // keep its all-ones "not reported", and values that do not fit, unset.
-      std::visit(
-          [&](const auto& x) {
-            using S = std::decay_t<decltype(x)>;
-            if constexpr (std::is_unsigned_v<S>) {
-              bool unset = x == std::numeric_limits<S>::max();
-              if constexpr (sizeof(S) > sizeof(T)) {
-                unset = unset || x > std::numeric_limits<T>::max();
-              }
-              dst[0] = unset ? init_max_uint_types<T>() : static_cast<T>(x);
-            }
-          },
-          r.m_value);
+    if (const auto* v = std::get_if<std::vector<T>>(&r.m_value)) {
+      const std::size_t n = std::min<std::size_t>(v->size(), cap);
+      std::copy_n(v->data(), n, dst);
       return;
     }
-    const std::size_t n = std::min<std::size_t>(v->size(), cap);
-    std::copy_n(v->data(), n, dst);
+    // The driver may declare another width than the field's, so keep its
+    // all-ones "not reported", and values that do not fit, unset.
+    const auto convert = [](auto x) {
+      using S = decltype(x);
+      bool unset = x == std::numeric_limits<S>::max();
+      if constexpr (sizeof(S) > sizeof(T)) {
+        unset = unset || x > std::numeric_limits<T>::max();
+      }
+      return unset ? init_max_uint_types<T>() : static_cast<T>(x);
+    };
+    std::visit(
+        [&](const auto& x) {
+          using S = std::decay_t<decltype(x)>;
+          if constexpr (std::is_unsigned_v<S>) {
+            // A single-instance row parses as a scalar (MI450's one xGMI data
+            // counter); it is element 0.
+            dst[0] = convert(x);
+          } else if constexpr (is_unsigned_vector_v<S>) {
+            const std::size_t n = std::min<std::size_t>(x.size(), cap);
+            for (std::size_t i = 0; i < n; ++i) {
+              dst[i] = convert(x[i]);
+            }
+          }
+        },
+        r.m_value);
   };
 
   // Newer drivers publish the traffic of MI450's xGMI link to the CPU as bandwidth
