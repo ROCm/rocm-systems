@@ -1855,6 +1855,7 @@ bool KernelBlitManager::copyImageToBufferKernel(
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  AddSystemScopeForHostDestination(dstMemory);
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
   releaseArguments(parameters);
 
@@ -2304,6 +2305,7 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  AddSystemScopeForHostDestination(dstMemory);
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
   releaseArguments(parameters);
 
@@ -2840,6 +2842,7 @@ bool KernelBlitManager::fillBuffer1D(device::Memory& memory, const void* pattern
   size_t globalWorkOffset[3] = {0, 0, 0};
   amd::NDRangeContainer ndrange(1, globalWorkOffset, &globalWorkSize, &localWorkSize);
   address parameters = captureArguments(kernels_[kFillType]);
+  AddSystemScopeForHostDestination(memory);
   result = gpu().submitKernelInternal(ndrange, *kernels_[kFillType], parameters, nullptr);
   releaseArguments(parameters);
   synchronize();
@@ -2931,6 +2934,7 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
 
     // Execute the blit
     address parameters = captureArguments(kernels_[fillType]);
+    AddSystemScopeForHostDestination(memory);
     result = gpu().submitKernelInternal(ndrange, *kernels_[fillType], parameters, nullptr);
     releaseArguments(parameters);
   }
@@ -2965,6 +2969,7 @@ bool KernelBlitManager::fillBufferRect(device::Memory& memory, const void* patte
 
   amd::NDRangeContainer ndrange(3, globalWorkOffset, globalWorkSize, localWorkSize);
   address parameters = captureArguments(kernels_[kFillType]);
+  AddSystemScopeForHostDestination(memory);
   const bool result =
       gpu().submitKernelInternal(ndrange, *kernels_[kFillType], parameters, nullptr);
   releaseArguments(parameters);
@@ -3136,8 +3141,10 @@ bool KernelBlitManager::ShaderCopyBufferBatch(
         destination_device_memory->virtualAddress() + copy_operation.dstOffset);
     const bool source_svm_atomics =
         (source_device_memory->owner()->getMemFlags() & CL_MEM_SVM_ATOMICS) != 0;
+    // A copy into host memory also needs system scope, see AddSystemScopeForHostDestination().
     const bool needs_system_scope =
-        !source_svm_atomics && source_device_memory->isHostMemDirectAccess();
+        (!source_svm_atomics && source_device_memory->isHostMemDirectAccess()) ||
+        destination_device_memory->isHostMemDirectAccess();
 
     raw_copy_operations.push_back({source_address, destination_address, copy_operation.size,
                                    copy_operation.metadata, needs_system_scope, false});
@@ -3699,10 +3706,10 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
         // non-coherent(ie read it again from memory).
         // For device to device copy(intra device), we dont need a flush.
         // If the source is host memory and the copy is blocking(aka memory need
-        // to be coherent), then add system scope. For non blocking rely on the release
-        // scope issued by synchronization packet.
+        // to be coherent), then add system scope.
         gpu().addSystemScope();
       }
+      AddSystemScopeForHostDestination(dstMemory);
       const uint64_t localAgent = dev().getBackendDevice().handle;
       const bool localCopy = !srcMemory.isHostMemDirectAccess() &&
                              !dstMemory.isHostMemDirectAccess() &&
