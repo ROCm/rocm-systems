@@ -11,8 +11,8 @@ use the permanent coco install on Ruby and OCI. See
 
 ## What you see on a fork pull request
 
-- The check "RCCL PR gate" is red. Its message says that coco does not run
-  from a fork pull request by itself.
+- The check "RCCL PR gate" is red until a member approves. Its message says
+  that coco does not run from a fork pull request by itself.
 - A comment of `github-actions[bot]` names the head commit and shows this
   line in a code block:
 
@@ -33,15 +33,29 @@ use the permanent coco install on Ruby and OCI. See
    of the block.
 4. Post it as a new comment on the pull request. The first line of the
    comment must be exactly that line.
-5. Open the run "coco fork run for PR #<number>" on the Actions tab. The
-   summary of its "Authorize" job shows the commit that will run.
-6. Wait for the run to end. It posts the check "RCCL coco (approved)". Its
-   summary shows the same commit.
-7. The workflow then re-runs the failed jobs of the fork's own "RCCL coco
-   PR" run. Its "RCCL PR gate" reads the new check and turns green.
+5. The pull request now shows the run. The check "RCCL coco (approved)"
+   is in progress and links to the run "coco fork run for PR #<number>". The
+   comment of the bot says who approved and links to the same run. The
+   summary of the "Authorize" job shows the commit that will run.
+6. The check "RCCL PR gate" starts again and waits. It shows as running in
+   the checks list, and its log links to the run. A cluster can queue the jobs
+   for an hour or more before they start.
+7. When the cluster jobs end, the check "RCCL coco (approved)" gets the result
+   and the comment of the bot shows it. The gate turns green if coco passed,
+   red if it did not.
 
-If the re-run did not happen (the notice in the "Re-run the fork gate" job
+If coco did not pass, the comment of the bot offers the line again. Post it
+to run the same commit again. A push needs a new line.
+
+If the gate did not start again (the notice in the "Restart the fork gate" job
 says why), open the fork's "RCCL coco PR" run and click "Re-run failed jobs".
+The gate waits for up to 5 hours. A run that takes more makes the gate fail.
+The workflow then starts the gate again when the run ends.
+
+A fork pull request whose last push came before this wait existed has an old
+gate job. It does not wait. It turns green after the run ends, when the
+workflow starts it again. A new push, or closing and reopening the pull
+request, gives it the new gate job.
 
 ## What the workflow checks
 
@@ -53,6 +67,9 @@ The workflow runs when a comment starts with `/run-coco `. It checks:
 - The person who commented is an active member of `@ROCm/rccl-leads`. This
   holds even for a person with write access or admin rights. If not, the bot
   comments the reason and the run fails.
+- The commit has not passed already. If the check "RCCL coco (approved)" is
+  green for it, the bot comments the link and the run fails. A commit that
+  failed or was cancelled may run again.
 - The sha in the line is the head commit now. If the fork pushed after you
   copied the line, the bot comments that the head moved and the run fails.
   Read the new changes and copy the line from the newest comment of the bot.
@@ -68,6 +85,8 @@ If the workflow cannot read GitHub, it fails. Re-run the "Authorize" job.
 - A push also cancels the runs that were started for the older commit.
 - The check "RCCL coco (approved)" belongs to one commit. A later commit has
   no such check.
+- The gate job waits on a GitHub-hosted runner. It does not use a cluster
+  runner.
 - The comment ignores draft state. It also skips the change detection of the
   normal gate. The comment always runs the cluster jobs. This is intended.
 - Editing a comment does not start a run. Post a new comment.
@@ -143,6 +162,9 @@ Review the changes and post the line from the bot comment.
 5. A green run but a red "RCCL PR gate": the fork's own gate run did not read
    the new check. Open the fork's "RCCL coco PR" run and click "Re-run failed
    jobs".
+6. A run whose jobs stay queued: the cluster has no free runner. The check
+   "RCCL coco (approved)" stays in progress and the gate waits. Nothing is
+   wrong. Open the run and look at which cluster job waits.
 
 ## When a cluster job says "no permanent coco install"
 

@@ -4,8 +4,10 @@ name: RCCL coco PR
 # rccl-coco-scheduled.yml.
 # Fork PRs get no secrets and do not run coco from here. A member of
 # @ROCm/rccl-leads posts the comment "/run-coco <head sha>", which starts
-# rccl-coco-pr-fork.yml. That posts the check "RCCL coco (approved)", and the
-# gate below passes a fork PR only when that check passed on the same commit.
+# rccl-coco-pr-fork.yml. That posts the check "RCCL coco (approved)" as in
+# progress, restarts the gate below, and finishes the check when coco ends. The
+# gate below waits for that check and passes a fork PR only when it passed on
+# the same commit.
 # Draft PRs skip the cluster queue. The RCCL PR gate passes until the PR is
 # marked ready for review, which starts the cluster jobs.
 #
@@ -271,7 +273,8 @@ jobs:
     if: always() && github.event_name == 'pull_request'
     needs: [changes, freeze-exempt, setup, gate]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # A fork PR waits here for the approved run (APPROVAL_WAIT_MINUTES, below); no other PR waits.
+    timeout-minutes: 330
     permissions:
       contents: read
       checks: read
@@ -298,6 +301,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          APPROVAL_WAIT_MINUTES: '300'
         run: |
           set -euo pipefail
           if [[ "${CHANGES_RESULT}" != "success" ]]; then
