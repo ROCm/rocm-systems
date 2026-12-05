@@ -236,8 +236,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_configure_ampp_profile()` and `amd-smi set --ampp-configure` always failing as not supported**.  
   - Every AMPP profile was reported as not writable, so none could be configured. Writable profiles are now detected, and one with no recipe committed yet reports `is_configured` as false.
 
-- **Fixed `amd-smi static --ampp` listing the full record of every AI-NIC**.  
-  - `--ampp` now prints no NIC output, with or without `--nic`, unless `--asic`, `--bus`, `--driver` or `--numa` is also given, which print just those NIC fields.
+- **Fixed `amd-smi static --ampp` and `--power-stabilization` listing the full record of every AI-NIC**.  
+  - Neither flag prints NIC output now, with or without `--nic`, unless `--asic`, `--bus`, `--driver` or `--numa` is also given, which print just those NIC fields.
 
 - **Setting the current memory partition now cancels a pending memory partition change**.  
   - Previously, amd-smi did not send this request to the driver, so the next driver reload still applied a different partition requested earlier. Older amdgpu drivers ignore the request because of a driver bug and still apply the partition requested earlier; update to an amdgpu driver that has the fix. If a read-only `/sys` (for example, in a container) refuses the request, amd-smi now reports an error instead of success.

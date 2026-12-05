@@ -457,7 +457,8 @@ rsmi_status_t resolve_ampp_profile_dir(const std::shared_ptr<amd::smi::Device>& 
   }
 
   uint32_t literal_index = 0;
-  if (parse_profile_index(profile_name, &literal_index)) {
+  const bool has_literal_index = parse_profile_index(profile_name, &literal_index);
+  if (has_literal_index) {
     std::error_code ec;
     if (fs::is_directory(*out_root + profile_name, ec) && !ec) {
       *out_index = literal_index;
@@ -472,7 +473,8 @@ rsmi_status_t resolve_ampp_profile_dir(const std::shared_ptr<amd::smi::Device>& 
 
   const std::string requested(profile_name);
   for (const auto& p : found) {
-    if (p.dir_name == requested || p.display_name == requested) {
+    if ((p.dir_name == requested) || (p.display_name == requested) ||
+        (has_literal_index && (p.index == literal_index))) {
       *out_index = p.index;
       if (out_dir_name != nullptr) *out_dir_name = p.dir_name;
       return RSMI_STATUS_SUCCESS;

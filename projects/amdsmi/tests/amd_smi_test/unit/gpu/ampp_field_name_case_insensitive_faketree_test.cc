@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <clocale>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -27,6 +28,8 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+constexpr auto kRequireLocaleTestsEnv = "AMDSMI_REQUIRE_LOCALE_TESTS";
 
 // Switches LC_CTYPE for the scope of one test. Skips are the caller's job: the
 // locale is only installed where it was generated (e.g. localedef).
@@ -197,6 +200,9 @@ TEST(GpuUnit, AmppCaseInsensitiveExactCaseMatchWinsOverCaseVariant) {
 TEST(GpuUnit, AmppCaseInsensitiveMatchIsLocaleIndependent) {
   ScopedCtypeLocale locale("tr_TR.ISO-8859-9");
   if (!locale.is_active()) {
+    if (std::getenv(kRequireLocaleTestsEnv) != nullptr) {
+      FAIL() << "tr_TR.ISO-8859-9 locale not installed";
+    }
     GTEST_SKIP() << "tr_TR.ISO-8859-9 locale not installed";
   }
   ScopedFakeAmppCaseDevice fake(/*xgmi_physical_id=*/0);

@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <clocale>
+#include <cstdlib>
 #include <string>
 
 #include "rocm_smi/rocm_smi_ampp.h"
@@ -19,6 +20,7 @@ namespace {
 using amd::smi::is_safe_ampp_profile_name;
 
 constexpr size_t kMaxBytes = 16;
+constexpr auto kRequireLocaleTestsEnv = "AMDSMI_REQUIRE_LOCALE_TESTS";
 
 // Switches LC_CTYPE for the scope of one test. Skips are the caller's job: the
 // locale is only installed where it was generated (e.g. localedef).
@@ -118,6 +120,9 @@ TEST(GpuUnit, AmppProfileNameSafetyAtMaxBytesIsUnsafe) {
 TEST(GpuUnit, AmppProfileNameSafetyHighByteIsUnsafeInLegacy8BitLocale) {
   ScopedCtypeLocale locale("de_DE.ISO-8859-1");
   if (!locale.is_active()) {
+    if (std::getenv(kRequireLocaleTestsEnv) != nullptr) {
+      FAIL() << "de_DE.ISO-8859-1 locale not installed";
+    }
     GTEST_SKIP() << "de_DE.ISO-8859-1 locale not installed";
   }
   EXPECT_FALSE(is_safe_ampp_profile_name("Z\xFCrich", kMaxBytes));

@@ -10785,8 +10785,8 @@ typedef struct {
  * @brief A single AMPP profile slot descriptor (app_modes/profile_N).
  *
  * @note @c name is the first line of the slot's driver @c name file, trimmed,
- * only if it is 1-255 bytes of [A-Za-z0-9_-], is not "profile_" followed
- * only by digits, and no other profile reports the same name. Otherwise
+ * only if it is 1-255 bytes of [A-Za-z0-9_-], does not parse as a profile_N
+ * directory name, and no other profile reports the same name. Otherwise
  * (including names with spaces, dots or non-ASCII characters) it is the
  * profile_N directory name. Lookups by name are case-sensitive.
  *

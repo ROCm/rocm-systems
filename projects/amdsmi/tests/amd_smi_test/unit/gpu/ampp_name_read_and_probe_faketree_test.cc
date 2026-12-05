@@ -232,3 +232,20 @@ TEST(GpuUnit, AmppFakeTreeActivateByReadableNameWritesThatSlotsIndex) {
   EXPECT_EQ(status, RSMI_STATUS_SUCCESS);
   EXPECT_EQ(fake.read_active_profile(), "3");
 }
+
+/**
+ * parse_profile_index() accepts leading zeros, so profile_7 must reach a driver
+ * directory named profile_007 the same way profile_007 does.
+ */
+TEST(GpuUnit, AmppFakeTreeNumericProfileNameResolvesZeroPaddedDirectory) {
+  constexpr auto kPaddedDirName = "profile_007";
+  constexpr auto kNumericName = "profile_7";
+  auto fake = ScopedFakeAmppDevice_t{kPrimaryXgmiPhysicalId, kMaskSlot1};
+  write_file(fake.app_modes() / kPaddedDirName / kGfxclkField, "1000 MHz");
+
+  auto num_fields = uint32_t{0};
+  const auto status = rsmi_dev_ampp_fields_get(fake.dv_ind(), kNumericName, &num_fields, nullptr);
+
+  EXPECT_EQ(status, RSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_fields, 1u);
+}
