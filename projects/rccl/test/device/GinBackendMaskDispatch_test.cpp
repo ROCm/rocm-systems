@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 #include "DeviceTestBase.hpp"
@@ -180,6 +181,82 @@ __global__ void kernelOneBitMaskCall(PutRecord* records) {
                               /*required=*/cuda::thread_scope_device, /*given=*/cuda::thread_scope_device);
 }
 
+struct DispatchContractRecord {
+  int calls[kNumSlots];
+  int value;
+  int returnedValue;
+  bool referenceMatches;
+  bool constReferenceMatches;
+  bool forwardedReferencesMatch;
+};
+
+struct NoncopyableDispatchArg {
+  int value;
+  __device__ explicit NoncopyableDispatchArg(int initial) : value(initial) {}
+  NoncopyableDispatchArg(const NoncopyableDispatchArg&) = delete;
+  NoncopyableDispatchArg& operator=(const NoncopyableDispatchArg&) = delete;
+};
+
+template <ncclNetDeviceType backend>
+struct DispatchValueStub {
+  NCCL_DEVICE_INLINE static int call(ncclGinCtx ctx) {
+    auto* record = static_cast<DispatchContractRecord*>(ctx.handle);
+    record->calls[backend == NCCL_NET_DEVICE_GIN_GPI ? kGpiSlot : kEfaSlot] += 1;
+    return static_cast<int>(backend);
+  }
+};
+
+template <ncclNetDeviceType backend>
+struct DispatchReferenceStub {
+  NCCL_DEVICE_INLINE static int& call(ncclGinCtx ctx) {
+    DispatchValueStub<backend>::call(ctx);
+    return static_cast<DispatchContractRecord*>(ctx.handle)->value;
+  }
+};
+
+template <ncclNetDeviceType backend>
+struct DispatchConstReferenceStub {
+  NCCL_DEVICE_INLINE static const int& call(ncclGinCtx ctx) {
+    return DispatchReferenceStub<backend>::call(ctx);
+  }
+};
+
+template <ncclNetDeviceType backend>
+struct DispatchForwardingStub {
+  NCCL_DEVICE_INLINE static void call(ncclGinCtx ctx, NoncopyableDispatchArg& lvalue,
+                                      const NoncopyableDispatchArg& constLvalue,
+                                      NoncopyableDispatchArg&& rvalue,
+                                      const NoncopyableDispatchArg* expectedLvalue,
+                                      const NoncopyableDispatchArg* expectedConstLvalue,
+                                      const NoncopyableDispatchArg* expectedRvalue) {
+    DispatchValueStub<backend>::call(ctx);
+    auto* record = static_cast<DispatchContractRecord*>(ctx.handle);
+    record->forwardedReferencesMatch = &lvalue == expectedLvalue && &constLvalue == expectedConstLvalue &&
+                                       &rvalue == expectedRvalue && constLvalue.value == 13;
+    lvalue.value += rvalue.value;
+    record->value = lvalue.value;
+  }
+};
+
+template <typename Context>
+__global__ void kernelDispatchContract(Context ctx, DispatchContractRecord* record) {
+  ctx.handle = record;
+  static_assert(std::is_same_v<decltype(ncclGinCall<DispatchValueStub>(ctx)), int>);
+  static_assert(std::is_same_v<decltype(ncclGinCall<DispatchReferenceStub>(ctx)), int&>);
+  static_assert(std::is_same_v<decltype(ncclGinCall<DispatchConstReferenceStub>(ctx)), const int&>);
+  record->returnedValue = ncclGinCall<DispatchValueStub>(ctx);
+  int& reference = ncclGinCall<DispatchReferenceStub>(ctx);
+  record->referenceMatches = &reference == &record->value;
+  reference = 19;
+  const int& constReference = ncclGinCall<DispatchConstReferenceStub>(ctx);
+  record->constReferenceMatches = &constReference == &record->value && constReference == 19;
+  NoncopyableDispatchArg lvalue{7};
+  const NoncopyableDispatchArg constLvalue{13};
+  NoncopyableDispatchArg rvalue{11};
+  ncclGinCall<DispatchForwardingStub>(ctx, lvalue, constLvalue, static_cast<NoncopyableDispatchArg&&>(rvalue),
+                                     &lvalue, &constLvalue, &rvalue);
+}
+
 class GinBackendMaskDispatchTest : public DeviceTestBase {
 protected:
   static constexpr uintptr_t kDstToken = 0xD57000;
@@ -236,6 +313,25 @@ protected:
     args.required = cuda::thread_scope_block;
     args.optFlags = ncclGinOptFlagsAggregateRequests;
     return args;
+  }
+
+  template <typename Context>
+  void expectDispatchContract(Context ctx, ncclNetDeviceType expectedBackend) {
+    DeviceBuffer<DispatchContractRecord> record{1};
+    ASSERT_NO_FATAL_FAILURE(record.zero());
+    kernelDispatchContract<<<1, 1>>>(ctx, record.ptr);
+    syncAndCheck();
+    ASSERT_FALSE(HasFatalFailure());
+    const DispatchContractRecord observed = record.download();
+    const int expectedSlot = expectedBackend == NCCL_NET_DEVICE_GIN_GPI ? kGpiSlot : kEfaSlot;
+    for (int slot = 0; slot < kNumSlots; ++slot) {
+      EXPECT_EQ(observed.calls[slot], slot == expectedSlot ? 4 : 0);
+    }
+    EXPECT_EQ(observed.returnedValue, static_cast<int>(expectedBackend));
+    EXPECT_TRUE(observed.referenceMatches);
+    EXPECT_TRUE(observed.constReferenceMatches);
+    EXPECT_TRUE(observed.forwardedReferencesMatch);
+    EXPECT_EQ(observed.value, 18);
   }
 
   template <typename Segment, typename RemoteAction, typename LocalAction>
@@ -396,6 +492,34 @@ TEST_F(GinBackendMaskDispatchTest, OneBitMaskDispatchesToItsBackend) {
   syncAndCheck();
   ASSERT_FALSE(HasFatalFailure());
   expectOnlyCalled(d_records_.copyTo(), kEfaSlot);
+}
+
+TEST_F(GinBackendMaskDispatchTest, RuntimeMasksPreserveReturnTypesAndForwarding) {
+  for (ncclNetDeviceType backend : {NCCL_NET_DEVICE_GIN_GPI, NCCL_NET_DEVICE_GIN_EFA_GDA}) {
+    SCOPED_TRACE(static_cast<int>(backend));
+    ncclGinCtx ctx{};
+    ctx.backendMask = NCCL_GIN_BACKEND_MASK_ALL;
+    ctx.backend = backend;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
+    ctx.backendMask = 1u << backend;
+    ctx.backend = backend == NCCL_NET_DEVICE_GIN_GPI ? NCCL_NET_DEVICE_GIN_EFA_GDA : NCCL_NET_DEVICE_GIN_GPI;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
+  }
+}
+
+TEST_F(GinBackendMaskDispatchTest, ConstantMasksPreserveReturnTypesAndForwarding) {
+  ncclGinCtx_M<(1u << NCCL_NET_DEVICE_GIN_GPI)> gpi{};
+  gpi.backend = NCCL_NET_DEVICE_GIN_EFA_GDA;
+  ASSERT_NO_FATAL_FAILURE(expectDispatchContract(gpi, NCCL_NET_DEVICE_GIN_GPI));
+  ncclGinCtx_M<(1u << NCCL_NET_DEVICE_GIN_EFA_GDA)> efa{};
+  efa.backend = NCCL_NET_DEVICE_GIN_GPI;
+  ASSERT_NO_FATAL_FAILURE(expectDispatchContract(efa, NCCL_NET_DEVICE_GIN_EFA_GDA));
+  ncclGinCtx_M<NCCL_GIN_BACKEND_MASK_ALL> both{};
+  for (ncclNetDeviceType backend : {NCCL_NET_DEVICE_GIN_GPI, NCCL_NET_DEVICE_GIN_EFA_GDA}) {
+    SCOPED_TRACE(static_cast<int>(backend));
+    both.backend = backend;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(both, backend));
+  }
 }
 
 // ginConnectionStride 2 maps world rank 3 to gin rank 3 / 2 = 1 through idivFast32.
