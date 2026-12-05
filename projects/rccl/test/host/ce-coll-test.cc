@@ -35,6 +35,13 @@
 
 #include CE_COLL_CC_PATH
 
+// src/rma/rma_proxy.cc and src/dev_runtime.cc, which this binary does not link: the hierarchical CE RMA terms.
+bool ncclRmaWantInternalCtx(struct ncclComm*) { return true; }
+std::function<void*(struct ncclDevrWindow*, int)> g_devrGetRmaWin = [](struct ncclDevrWindow*, int) -> void* {
+  return nullptr;
+};
+void* ncclDevrGetRmaWin(struct ncclDevrWindow* winHost, int ctx) { return g_devrGetRmaWin(winHost, ctx); }
+
 namespace {
 
 using RcclUnitTesting::CaptureLog;
@@ -1000,5 +1007,294 @@ INSTANTIATE_TEST_SUITE_P(LaunchPaths, CeAlltoAllvSyncMicrotest,
                          ::testing::Values(LaunchPath::kSingleStream, LaunchPath::kMultiStream, LaunchPath::kBatchAsync,
                                            LaunchPath::kLegacyNullStream, LaunchPath::kGraphCapture),
                          LaunchPathName);
+
+// Hierarchical CE AllGather rail algorithm selection (ncclHierCeAllGatherUseRing). Sizes are per rank; the
+// rccl-tests size is that times nRanks, so 2 MiB per rank is 64/128/256 MiB total on 4/8/16 nodes of 8 GPUs.
+class CeCollHierAgRailSelectMicrotest : public ::testing::Test {
+ protected:
+  int64_t enable_ = -1;
+  int64_t threshold_ = -1;
+  ScopedHook<int64_t(const char*, int64_t)> loadParam_{g_loadParam, [this](const char* env, int64_t deftVal) {
+    if (std::strcmp(env, "HIER_CE_COLL_AG_RAIL_RING_ENABLE") == 0) return enable_;
+    if (std::strcmp(env, "HIER_CE_COLL_AG_RAIL_RING_THRESHOLD") == 0) return threshold_;
+    return deftVal;
+  }};
+};
+
+TEST_F(CeCollHierAgRailSelectMicrotest, Auto_TwoNodes_IsDirectAtEverySize) {
+  for (size_t bytes : {size_t(1024), 2 * kMiB, 128 * kMiB, 1024 * kMiB}) {
+    EXPECT_FALSE(ncclHierCeAllGatherUseRing(/*nNodes=*/2, bytes)) << bytes;
+  }
+}
+
+TEST_F(CeCollHierAgRailSelectMicrotest, Auto_ThreeOrMoreNodes_SwitchesToRingAtTwoMiBPerRank) {
+  for (int nNodes : {3, 4, 8, 16, 32}) {
+    EXPECT_FALSE(ncclHierCeAllGatherUseRing(nNodes, 1 * kMiB)) << nNodes;
+    EXPECT_FALSE(ncclHierCeAllGatherUseRing(nNodes, 2 * kMiB - 1)) << nNodes;
+    EXPECT_TRUE(ncclHierCeAllGatherUseRing(nNodes, 2 * kMiB)) << nNodes;
+    EXPECT_TRUE(ncclHierCeAllGatherUseRing(nNodes, 128 * kMiB)) << nNodes;
+  }
+}
+
+TEST_F(CeCollHierAgRailSelectMicrotest, Auto_ThresholdOverride_MovesTheCrossover) {
+  threshold_ = 8 * kMiB;
+  EXPECT_FALSE(ncclHierCeAllGatherUseRing(/*nNodes=*/8, 4 * kMiB));
+  EXPECT_TRUE(ncclHierCeAllGatherUseRing(/*nNodes=*/8, 8 * kMiB));
+  threshold_ = 0;
+  EXPECT_TRUE(ncclHierCeAllGatherUseRing(/*nNodes=*/8, 1024));
+  EXPECT_FALSE(ncclHierCeAllGatherUseRing(/*nNodes=*/2, 1024)) << "the threshold does not apply on two nodes";
+}
+
+TEST_F(CeCollHierAgRailSelectMicrotest, Forced_IgnoresNodesAndSize) {
+  enable_ = 1;
+  EXPECT_TRUE(ncclHierCeAllGatherUseRing(/*nNodes=*/2, 1024));
+  EXPECT_TRUE(ncclHierCeAllGatherUseRing(/*nNodes=*/16, 1024));
+  enable_ = 0;
+  EXPECT_FALSE(ncclHierCeAllGatherUseRing(/*nNodes=*/16, 1024 * kMiB));
+}
+
+// Hierarchical CE AllGather ring fan-out: the scatter batch shape follows the running runtime, and the per-piece
+// shape merges a round's arrived chunks into contiguous recvbuf pieces.
+class CeCollHierAgRingScatterMicrotest : public ::testing::Test {
+ protected:
+  void TearDown() override {
+    ncclHierCollFreeChunkPlan(&cw_);
+    ncclHierCollFreeChunkPlan(&ccw_);
+    ResetNcclStubs();
+  }
+
+  // Splits perRankBytes into cw and ccw halves the way ncclHierCeAllGatherRing does, chunked at maxChunk.
+  void Plan(size_t perRankBytes, size_t maxChunk) {
+    cwBytes_ = perRankBytes <= 1 ? perRankBytes : perRankBytes / 2;
+    size_t ccwBytes = perRankBytes - cwBytes_;
+    ASSERT_EQ(ncclSuccess, ncclHierCollBuildChunk(cwBytes_, 1, maxChunk, &cw_));
+    if (ccwBytes > 0) ASSERT_EQ(ncclSuccess, ncclHierCollBuildChunk(ccwBytes, 1, maxChunk, &ccw_));
+  }
+
+  // Pieces for a round whose cw half comes from originCw and ccw half from originCcw.
+  std::vector<ncclHierCeAgRingPiece> Pieces(size_t perRankBytes, int originCw, int originCcw) {
+    ncclHierChunkPlan* plans[2] = {&cw_, &ccw_};
+    uint8_t* bases[2] = {kRecv + originCw * perRankBytes, kRecv + originCcw * perRankBytes + cwBytes_};
+    int nChunks = (cw_.chunkStart ? cw_.chunkStart[1] : 0) + (ccw_.chunkStart ? ccw_.chunkStart[1] : 0);
+    std::vector<ncclHierCeAgRingPiece> pieces(nChunks);
+    pieces.resize(ncclHierCeAgRingScatterPieces(plans, bases, pieces.data()));
+    return pieces;
+  }
+
+  uint8_t* const kRecv = reinterpret_cast<uint8_t*>(kRecvBase);
+  ncclHierChunkPlan cw_ = {};
+  ncclHierChunkPlan ccw_ = {};
+  size_t cwBytes_ = 0;
+};
+
+TEST_F(CeCollHierAgRingScatterMicrotest, SingleBatch_OnlyOnRuntimesThatCompleteMultiCopyBatches) {
+  ncclCudaDriverVersionCache = 71726431;  // 7.17.26431 (TheRock 10.3.0a20261028) hangs on the multi-copy batch
+  EXPECT_FALSE(ncclHierCeAgRingSingleScatterBatch());
+  ncclCudaDriverVersionCache = ROCM_VER_7_18_26461 - 1;
+  EXPECT_FALSE(ncclHierCeAgRingSingleScatterBatch());
+  ncclCudaDriverVersionCache = ROCM_VER_7_18_26461;
+  EXPECT_TRUE(ncclHierCeAgRingSingleScatterBatch());
+  ncclCudaDriverVersionCache = ROCM_VER_7_12_0;
+  EXPECT_FALSE(ncclHierCeAgRingSingleScatterBatch()) << "batch-capable runtimes before the fix stay per piece";
+}
+
+TEST_F(CeCollHierAgRingScatterMicrotest, SameOrigin_AdjacentHalvesMergeIntoOnePiece) {
+  const size_t perRank = 24 * kMiB;
+  Plan(perRank, 4 * kMiB);
+  ASSERT_GT(cw_.chunkStart[1], 1) << "each half must span several chunks";
+
+  const auto pieces = Pieces(perRank, /*originCw=*/1, /*originCcw=*/1);  // 2 nodes: both halves from one rank
+
+  ASSERT_EQ(1u, pieces.size());
+  EXPECT_EQ(kRecv + 1 * perRank, pieces[0].slot);
+  EXPECT_EQ(perRank, pieces[0].bytes);
+}
+
+TEST_F(CeCollHierAgRingScatterMicrotest, DifferentOrigins_EachHalfIsItsOwnPiece) {
+  const size_t perRank = 24 * kMiB;
+  Plan(perRank, 4 * kMiB);
+
+  const auto pieces = Pieces(perRank, /*originCw=*/2, /*originCcw=*/1);  // 3+ nodes: the halves are not adjacent
+
+  ASSERT_EQ(2u, pieces.size());
+  EXPECT_EQ(kRecv + 2 * perRank, pieces[0].slot);
+  EXPECT_EQ(cwBytes_, pieces[0].bytes);
+  EXPECT_EQ(kRecv + 1 * perRank + cwBytes_, pieces[1].slot);
+  EXPECT_EQ(perRank - cwBytes_, pieces[1].bytes);
+}
+
+TEST_F(CeCollHierAgRingScatterMicrotest, SingleByte_OnlyTheCwHalfIsAPiece) {
+  Plan(/*perRankBytes=*/1, 4 * kMiB);
+
+  const auto pieces = Pieces(1, /*originCw=*/2, /*originCcw=*/1);
+
+  ASSERT_EQ(1u, pieces.size());
+  EXPECT_EQ(kRecv + 2, pieces[0].slot);
+  EXPECT_EQ(1u, pieces[0].bytes);
+}
+
+struct CeBatchShape {
+  const char* name;
+  bool chunking;
+  bool intraBatchSync;
+  size_t batches;  // hipMemcpyBatchAsync calls for the two copies CeCollBatchOpsMicrotest::Launch issues
+};
+
+// Both copies fit one intra-batch sync round; the 20 MiB one spans three 8 MiB chunks.
+constexpr CeBatchShape kCeBatchShapes[] = {
+    {"single batch", false, false, 1},
+    {"intra-batch sync", false, true, 1},
+    {"round-robin chunks", true, false, 3},
+};
+
+// Every copy of a batch launch shares attrs[0]. NCCL_CE_INTRA_GPU_MEMCPY_ENABLE (default 1) asks the runtime to
+// overlap the copies with compute.
+// NCCL_CE_INTRA_GPU_MEMCPY_ENABLE=0 drops only the overlap flag from the shared attrs[0]; copies stay stream-ordered.
+class CeCollBatchOpsMicrotest : public ::testing::Test {
+ protected:
+  struct Batch {
+    size_t numAttrs;
+    size_t attrIdx;
+    bool streamOrdered;
+    bool prefersOverlap;
+  };
+
+  void SetUp() override {
+    ResetFakes();
+#ifndef CE_BATCH_ASYNC_SUPPORTED
+    GTEST_SKIP() << "hip_runtime_api.h has no hipMemcpyBatchAsync, so ce_coll.cc builds without the batch path";
+#else
+    ncclCudaDriverVersionCache = kBatchAsyncDriverVersion;
+    g_loadParam = [this](const char* env, int64_t deftVal) -> int64_t {
+      if (intraGpuMemcpyEnable_ >= 0 && std::strcmp(env, "CE_INTRA_GPU_MEMCPY_ENABLE") == 0) {
+        return intraGpuMemcpyEnable_;
+      }
+      return deftVal;
+    };
+    g_hipMemcpyBatchAsync = [this](void**, void**, size_t*, size_t, hipMemcpyAttributes* attrs, size_t* attrIdxs,
+                                   size_t numAttrs, size_t*, hipStream_t) {
+      batches_.push_back({numAttrs, attrIdxs[0], attrs[0].srcAccessOrder == hipMemcpySrcAccessOrderStream,
+                          (attrs[0].flags & hipMemcpyFlagPreferOverlapWithCompute) != 0});
+      return hipSuccess;
+    };
+#endif
+  }
+  void TearDown() override { ResetFakes(); }
+
+  static void ResetFakes() {
+    ResetHipFakes();
+    ResetNcclFakes();
+    ResetNcclStubs();
+  }
+
+  // Launches a self copy and a peer copy from one rank, outside graph capture, and returns each batch call's attrs.
+  std::vector<Batch> Launch(const CeBatchShape& shape) {
+    auto comm = std::make_unique<ncclComm>();
+    comm->nRanks = 2;
+    comm->planner.capturingGraph.graphId = ULLONG_MAX;
+    comm->ceColl.intraBatchSyncFreq = CE_COLL_INTRA_BATCH_SYNC_FREQ;
+    ncclCeBatchOpsParams params = {};
+    if (ncclCeInitBatchOpsParams(&params, comm->nRanks) != ncclSuccess) {
+      ADD_FAILURE() << "ncclCeInitBatchOpsParams failed";
+      return {};
+    }
+    params.srcs[0] = reinterpret_cast<void*>(kSendBase);
+    params.dsts[0] = reinterpret_cast<void*>(kRecvBase);
+    params.sizes[0] = 20 * kMiB;
+    params.srcs[1] = reinterpret_cast<void*>(kSendBase + params.sizes[0]);
+    params.dsts[1] = reinterpret_cast<void*>(kPeerWindowBase + kPeerWindowStride);
+    params.sizes[1] = 4 * kMiB;
+    params.numOps = 2;
+    params.chunking = shape.chunking;
+    params.intraBatchSync = shape.intraBatchSync;
+    ncclCeCollArgs args = {};
+    args.func = ncclFuncAllGather;
+
+    batches_.clear();
+    EXPECT_EQ(ncclSuccess, ncclCeLaunchBatchOps(comm.get(), &params, reinterpret_cast<hipStream_t>(0x5717), &args));
+    ncclCeFreeBatchOpsParams(&params);
+    return batches_;
+  }
+
+  int64_t intraGpuMemcpyEnable_ = -1;  // -1 leaves the param at its default
+  std::vector<Batch> batches_;
+};
+
+TEST_F(CeCollBatchOpsMicrotest, IntraGpuMemcpyByDefault_EveryBatchPrefersOverlapWithCompute) {
+  for (const CeBatchShape& shape : kCeBatchShapes) {
+    SCOPED_TRACE(shape.name);
+
+    const std::vector<Batch> batches = Launch(shape);
+
+    ASSERT_EQ(shape.batches, batches.size());
+    for (const Batch& batch : batches) {
+      EXPECT_EQ(1u, batch.numAttrs);
+      EXPECT_EQ(0u, batch.attrIdx);
+      EXPECT_TRUE(batch.streamOrdered);
+      EXPECT_TRUE(batch.prefersOverlap);
+    }
+  }
+}
+
+TEST_F(CeCollBatchOpsMicrotest, IntraGpuMemcpyDisabled_NoBatchPrefersOverlapWithCompute) {
+  intraGpuMemcpyEnable_ = 0;
+  for (const CeBatchShape& shape : kCeBatchShapes) {
+    SCOPED_TRACE(shape.name);
+
+    const std::vector<Batch> batches = Launch(shape);
+
+    ASSERT_EQ(shape.batches, batches.size());
+    for (const Batch& batch : batches) {
+      EXPECT_EQ(1u, batch.numAttrs);
+      EXPECT_EQ(0u, batch.attrIdx);
+      EXPECT_TRUE(batch.streamOrdered);
+      EXPECT_FALSE(batch.prefersOverlap);
+    }
+  }
+}
+
+// A multi-node comm that passes every other hierarchical CE term, so only the windows' RMA handles decide.
+class HierCeAvailableMicrotest : public ::testing::Test {
+ protected:
+  std::unique_ptr<ncclComm> comm_;
+  ncclDevrWindow send_{};
+  ncclDevrWindow recv_{};
+  int handle_ = 0;
+
+  void SetUp() override {
+    comm_ = std::make_unique<ncclComm>();
+    comm_->nRanks = 16;
+    comm_->nNodes = 2;
+    comm_->maxLocalRanks = 8;
+    comm_->symmetricSupport = 1;
+    comm_->hostRmaSupport = true;
+    comm_->rmaBaseStride = 1;
+    ncclCudaDriverVersionCache = ROCM_VER_7_12_0;
+    g_devrIsOneLsaTeamValue = false;
+  }
+  void TearDown() override {
+    ncclCudaDriverVersionCache = kDefaultCudaDriverVersion;
+    g_devrIsOneLsaTeamValue = true;
+  }
+  bool Available() {
+    return ncclHierCeAvailable(comm_.get(), ncclFuncAllGather, ncclDevSum, ncclFloat32, ncclSymSendRegRecvReg, &send_,
+                               &recv_);
+  }
+};
+
+// A window whose RMA registration was skipped falls back instead of failing the put at launch.
+TEST_F(HierCeAvailableMicrotest, WindowWithoutRmaRegistration_FallsBack) {
+  std::map<ncclDevrWindow*, void*> handles{{&send_, &handle_}, {&recv_, &handle_}};
+  ScopedHook<void*(ncclDevrWindow*, int)> rmaWin{g_devrGetRmaWin, [&](ncclDevrWindow* win, int ctx) -> void* {
+                                                   EXPECT_EQ(0, ctx);
+                                                   return handles[win];
+                                                 }};
+  EXPECT_TRUE(Available());
+  handles[&recv_] = nullptr;
+  EXPECT_FALSE(Available()) << "receive window";
+  handles[&recv_] = &handle_;
+  handles[&send_] = nullptr;
+  EXPECT_FALSE(Available()) << "send window";
+}
 
 }  // namespace

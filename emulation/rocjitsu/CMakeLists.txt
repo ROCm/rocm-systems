@@ -18,6 +18,14 @@ include(CTest)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Errors are propagated through results, including across runtime callbacks.
+if(
+    CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$"
+)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>")
+endif()
+
 # Hide symbols by default so the shared library (librocjitsu.so) exports only its
 # intended ABI.
 set(CMAKE_C_VISIBILITY_PRESET hidden)
@@ -348,13 +356,6 @@ endif()
 unset(_rj_sanitizer_count)
 unset(_rj_sanitizer_kinds)
 
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/ by default).
-# Override with -DFETCHCONTENT_BASE_DIR=/path for container builds.
-if(NOT FETCHCONTENT_BASE_DIR)
-    set(FETCHCONTENT_BASE_DIR ${PROJECT_SOURCE_DIR}/third_party)
-endif()
 include(FetchContent)
 
 # Google Test
@@ -398,6 +399,12 @@ if(ROCJITSU_ENABLE_VFIO)
             "ROCJITSU_ENABLE_VFIO=ON is Linux-only: the vfio-user protocol reuses the Linux VFIO uapi definitions and the transport relies on AF_UNIX file-descriptor passing."
         )
     endif()
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        message(
+            FATAL_ERROR
+            "ROCJITSU_ENABLE_VFIO=ON needs an x86-64 host: the front end shares guest memory with the VMM through util/shared_memory.h, which is implemented for x86-64 only."
+        )
+    endif()
     include(rj_libvfio_user)
 endif()
 
@@ -407,6 +414,7 @@ endif()
 
 # rj-arith selects its own baseline and runtime-dispatched SIMD implementations.
 # Configure it before rj_host_cpu so neither library nor tests inherit its -march policy.
+add_subdirectory(lib/cpu)
 add_subdirectory(lib/arith)
 
 # Apply the host CPU policy to rocjitsu targets, after configuring dependencies.
@@ -518,6 +526,27 @@ install(
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(
+        RJ_INSTALL_MINIDEBUGINFO
+        "Compress private symbols in the installed Release librocjitsu.so"
+        ON
+    )
+    if(
+        RJ_INSTALL_MINIDEBUGINFO
+        AND NOT THEROCK_SPLIT_DEBUG_INFO
+        AND CMAKE_OBJCOPY
+        AND CMAKE_READELF
+    )
+        configure_file(
+            cmake/rj_install_minidebuginfo.cmake.in
+            rj_install_minidebuginfo.cmake
+            @ONLY
+        )
+        install(
+            SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/rj_install_minidebuginfo.cmake"
+        )
+    endif()
+
     # The translator ships alongside the hook: both must resolve to the SAME
     # shared object, or the cache identity they derive from it would differ and
     # neither could read what the other wrote.
@@ -526,6 +555,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     )
 endif()
+
+# Ship the standalone host CLI for offline code-object mutation workflows.
+install(TARGETS rj_code_mutate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # rj_pretranslate ships because the tier it fills is only worth having if an
