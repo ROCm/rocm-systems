@@ -3,13 +3,15 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <string>
 
 // Test hooks: product code reads these instead of hardcoded paths, so a unit test can point it at a
-// fake. Product code only gets the getters here. The setters are declared in the tests' own
-// test_fixture_utils.h, so product code cannot call them, and every hook is hidden so no shared
-// library exports one. Only the paths tests have needed so far are hooked; add one here when a new
-// test needs another.
+// fake. Product code only gets the getters here (RasFeaturesOpenCount() below is the one counter
+// product code also writes). The setters are declared in the tests' own test_fixture_utils.h, so
+// product code cannot call them, and every hook is hidden so no shared library exports one. Only
+// the paths tests have needed so far are hooked; add one here when a new test needs another.
 #define AMDSMI_TEST_HOOK __attribute__((visibility("hidden")))
 
 namespace amd::smi::test_hooks {
@@ -33,5 +35,10 @@ AMDSMI_TEST_HOOK const std::string& AppTmpDir();
 // trailing "/". Defaults to "/proc"; a test sets it to a FakeSysfsTree root. rocm_smi reads a PID
 // namespace's /proc through a hook of its own, amd::smi::SetProcPathRootForTesting().
 AMDSMI_TEST_HOOK const std::string& ProcRoot();
+
+// Successful opens of "ras/features" by this process. A test compares values before and after a
+// call to prove the mask is read once. Unlike an inotify watch, it ignores other processes (such as
+// an endpoint security scanner) that open the file.
+AMDSMI_TEST_HOOK std::atomic<uint32_t>& RasFeaturesOpenCount();
 
 }  // namespace amd::smi::test_hooks
