@@ -2744,11 +2744,13 @@ static void checkGinPhaseState(bool allContexts, bool timeout, int initialPhase)
   std::vector<uint64_t> initialSignals(signals.count, guard);
   std::vector<uint64_t> expectedShadows(shadows.count, guard);
   std::vector<ncclGinProxyGpuCtx_t> hostContexts(contexts);
+  std::vector<int> initialPhases(contexts);
   for (int context = 0; context < contexts; ++context) {
     const uint32_t seed = context == 0 ? 0xfffffffeu : 7u;
     const int base = 1 + context * signalCount;
+    initialPhases[context] = (initialPhase + context) % 2;
     initialSignals[base + 1] = initialSignals[base + 2] = timeout ? seed : uint32_t(seed + 2);
-    expectedShadows[base + 1] = (initialPhase ? phaseBit : 0) | seed;
+    expectedShadows[base + 1] = (initialPhases[context] ? phaseBit : 0) | seed;
     expectedShadows[base + 2] = seed;
     auto& proxy = hostContexts[context];
     proxy.nranks = ranks;
@@ -2785,7 +2787,7 @@ static void checkGinPhaseState(bool allContexts, bool timeout, int initialPhase)
     for (int context = 0; context < contexts; ++context) {
       const int base = 1 + context * signalCount;
       if (!timeout) {
-        const int phase = (initialPhase + round) % 2;
+        const int phase = (initialPhases[context] + round) % 2;
         const uint32_t next = uint32_t(expectedShadows[base + 1 + phase]) + 1;
         if (phase == 0) {
           expectedShadows[base + 1] = phaseBit | next;
@@ -2809,7 +2811,7 @@ static void checkGinPhaseState(bool allContexts, bool timeout, int initialPhase)
     EXPECT_EQ(static_cast<uint32_t>(rounds), producerIndices[context * ranks + 1]);
     for (int round = 0; round < rounds; ++round) {
       const auto& descriptor = actualQueues[(context * ranks + 1) * queueSize + round];
-      EXPECT_EQ(static_cast<uint32_t>(1 + (initialPhase + round) % 2),
+      EXPECT_EQ(static_cast<uint32_t>(1 + (initialPhases[context] + round) % 2),
                 descriptor.qword[ncclGinProxyGfdCompletion].completion.signalId);
     }
   }
