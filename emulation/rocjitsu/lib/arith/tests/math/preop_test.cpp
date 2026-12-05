@@ -70,15 +70,19 @@ uint64_t reference(int exponent, unsigned selector, unsigned mode, unsigned gues
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases for the supplied entry
 // point.
-template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
+template <int Lanes, bool Gfx12, typename Call>
+void check_preop_inputs(Call call, bool high_banks) {
   Registers<5, Lanes> input;
   std::minstd_rand random;
+  // The broad sweep reaches all 32 selectors with distinct Wave64 halves.
+  // The high-bank pass preserves the original Wave32 exponents and rotates
+  // the upper half's selectors, keeping nonzero results that expose bank reuse.
   for (int lane = 0; lane < Lanes; ++lane) {
-    int sample = lane % 32;
     input.v[0][lane] = random_word(random);
-    input.v[1][lane] =
-        (uint32_t((1023 + sample * 33) % 2048) << 20) | (random_word(random) & 0x800fffffU);
-    input.v[2][lane] = uint32_t(sample % 7) | 0xdeadbee0U;
+    input.v[1][lane] = (uint32_t((1023 + (high_banks ? lane % 32 : lane) * 33) % 2048) << 20) |
+                       (random_word(random) & 0x800fffffU);
+    input.v[2][lane] =
+        uint32_t(high_banks ? (lane % 32 + lane / 32) % 7 : (lane * 7 + 3) % 32) | 0xdeadbee0U;
   }
   for (auto cpu : supported_cpu_levels()) {
     for (auto semantics : semantics_modes()) {
@@ -90,7 +94,7 @@ template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
               (scenario & 1 ? RJ_ARITH_ALU_ABS_A : 0) | (scenario & 2 ? RJ_ARITH_ALU_NEG_A : 0) |
               (uint64_t((scenario >> 2) & 3) << 6) | (scenario & 16 ? RJ_ARITH_ALU_CLAMP : 0);
           uint32_t status = 0x80000000U;
-          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                            ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                            : RJ_ARITH_SUCCESS;
           ASSERT_EQ(
@@ -129,6 +133,14 @@ template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
       },
       RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_HALF | RJ_ARITH_ALU_CLAMP);
 }
+
+// Keep the all-selector sweep and a nonzero high-bank pass: shared-bank bugs
+// must not hide behind zero results in the out-of-table selector cases.
+template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
+  check_preop_inputs<Lanes, Gfx12>(call, false);
+  check_preop_inputs<Lanes, Gfx12>(call, true);
+}
+
 } // namespace
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases.
@@ -161,7 +173,7 @@ TEST(TrigPreop, TableTailAndOutputFlushing) {
       uint32_t status = 0;
       hi[0] = 0x7b012345;
       selector[0] = 5;
-      const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       ASSERT_EQ(call(flags, 1, 0, d, a, b, &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x0000180cc1180000ULL);
       hi[0] = 0x00012345;
@@ -199,7 +211,7 @@ TEST(TrigPreop, OmodFlushesSubnormalTableValueBeforeScaling) {
           r.v[1][lane] = uint32_t(sample.a >> 32);
           r.v[2][lane] = sample.selector;
         }
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | input_flush;
         for (int call = 0; call < 3; ++call) {
           SCOPED_TRACE(::testing::Message()

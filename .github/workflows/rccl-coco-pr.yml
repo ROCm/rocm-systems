@@ -2,7 +2,10 @@ name: RCCL coco PR
 
 # PR build/smoke via `coco pr` on Ruby and OCI. TW and Crusoe run only from
 # rccl-coco-scheduled.yml.
-# Fork PRs get no secrets, so a maintainer must dispatch this with pr_number and pr_sha.
+# Fork PRs get no secrets and do not run coco from here. A member of
+# @ROCm/rccl-leads posts the comment "/run-coco <head sha>", which starts
+# rccl-coco-pr-fork.yml. That posts the check "RCCL coco (approved)", and the
+# gate below passes a fork PR only when that check passed on the same commit.
 # Draft PRs skip the cluster queue. The RCCL PR gate passes until the PR is
 # marked ready for review, which starts the cluster jobs.
 #
@@ -31,7 +34,7 @@ on:
         description: 'ROCm/tRCCL ref for the coco harness.'
         type: string
         required: false
-        default: '1.4.x'
+        default: '1.5.x'
       dry_run:
         description: 'Resolve stacks and submissions without building or running anything.'
         type: boolean
@@ -173,7 +176,7 @@ jobs:
         id: resolve
         uses: ./.github/actions/rccl-resolve-coco-run
         with:
-          coco_ref: ${{ inputs.coco_ref || '1.4.x' }}
+          coco_ref: ${{ inputs.coco_ref || '1.5.x' }}
           dry_run: ${{ inputs.dry_run || false }}
           pr_number: ${{ inputs.pr_number }}
           pr_sha: ${{ inputs.pr_sha }}
@@ -269,7 +272,18 @@ jobs:
     needs: [changes, freeze-exempt, setup, gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
     steps:
+      # A fork run reads the approval check with its own read-only token.
+      - name: Checkout the gate script
+        if: ${{ github.event.pull_request.head.repo.fork == true }}
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Require every cluster to have passed
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
@@ -281,6 +295,9 @@ jobs:
           FREEZE: ${{ vars.RCCL_PR_FREEZE }}
           FREEZE_EXEMPT: ${{ needs.freeze-exempt.outputs.exempt }}
           GATE_RESULT: ${{ needs.gate.result }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           if [[ "${CHANGES_RESULT}" != "success" ]]; then
@@ -300,8 +317,8 @@ jobs:
             exit 1
           fi
           if [[ "${IS_FORK}" == "true" ]]; then
-            echo "::error::Fork PRs do not run coco smoke automatically. A maintainer must dispatch the 'RCCL coco PR' workflow with this PR's pr_number and pr_sha, confirm it passes, then override this check."
-            exit 1
+            python3 .github/scripts/rccl_coco_fork_gate.py approved
+            exit 0
           fi
           if [[ "${IS_DEPENDABOT}" == "true" ]]; then
             echo "::error::Dependabot PRs get no Actions secrets, so coco smoke cannot run on them. A maintainer must dispatch the 'RCCL coco PR' workflow with this PR's pr_number and pr_sha, confirm it passes, then override this check."

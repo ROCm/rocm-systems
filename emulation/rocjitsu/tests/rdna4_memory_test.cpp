@@ -5,7 +5,9 @@
 #include "execution_plugin_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/rdna4/addr_calc.h"
 #include "rocjitsu/isa/decoder.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
 
@@ -19,12 +21,12 @@ protected:
   GpuMemory memory_{"memory"};
   L2Cache l2_{"l2"};
   std::unique_ptr<ComputeUnitCore> cu_;
-  std::unique_ptr<Decoder> decoder_ = Decoder::create(ROCJITSU_CODE_ARCH_RDNA4);
+  std::unique_ptr<Decoder> decoder_ = Decoder::create(rocjitsu::IsaFamily::Rdna4);
   Wavefront *wf_ = nullptr;
   void SetUp() override {
     l2_.set_backing_memory(&memory_);
     ComputeUnitCore::Config cfg{};
-    cfg.arch = ROCJITSU_CODE_ARCH_RDNA4;
+    cfg.arch = rocjitsu::IsaFamily::Rdna4;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 106;
     cfg.vgprs_per_wf = 64;
@@ -42,8 +44,9 @@ protected:
                        /*override_launch=*/true);
   }
   void TearDown() override {
-    if (wf_)
+    if (wf_) {
       wf_->halt();
+    }
   }
   void write_vector(unsigned reg, uint32_t word, unsigned lane = 0) {
     cu_->write_vgpr(wf_->vgpr_alloc().base + reg, lane, word);
@@ -61,6 +64,118 @@ protected:
               expected);
   }
 };
+
+TEST_F(Rdna4MemoryTest, DenseDsDwordsRespectInteriorLaneAddressesAndAllocationEnd) {
+  // ds_store_b32 v1, v2 and ds_load_b32 v4, v1.
+  constexpr std::array store{0xd8340000u, 0x00000201u, 0u};
+  constexpr std::array load{0xd8d80000u, 0x04000001u, 0u};
+  wf_->set_exec(UINT32_MAX);
+  wf_->set_lds_size(32 * sizeof(uint32_t));
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    write_vector(1, lane * 4, lane);
+    write_vector(2, 100 + lane, lane);
+  }
+  issue(store);
+  issue(load);
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    EXPECT_EQ(wf_->lds().read32(lane * 4), 100u + lane);
+    EXPECT_EQ(read_vector(4, lane), 100u + lane);
+  }
+
+  // Keep both endpoints contiguous. An interior alias must still use lane
+  // store order, and a lane just beyond the wave allocation must read zero.
+  write_vector(1, 5 * 4, 6);
+  write_vector(1, 32 * 4, 17);
+  wf_->lds().write32(32 * 4, 999);
+  issue(store);
+  issue(load);
+  EXPECT_EQ(read_vector(4, 5), 106u);
+  EXPECT_EQ(read_vector(4, 6), 106u);
+  EXPECT_EQ(read_vector(4, 17), 0u);
+  EXPECT_EQ(wf_->lds().read32(32 * 4), 999u);
+}
+
+TEST_F(Rdna4MemoryTest, DenseDsSubwordTransfersHonorInteriorAliasesAndD16Hi) {
+  wf_->set_exec(UINT32_MAX);
+  wf_->set_lds_base(4096);
+  wf_->lds().materialize_range(4096, 64);
+  for (uint32_t bytes : {1u, 2u}) {
+    const auto store = rdna4::build_vds(bytes == 1 ? rdna4::kDsStoreB8Vds : rdna4::kDsStoreB16Vds,
+                                        {.addr = 1, .data0 = 2});
+    const auto load = rdna4::build_vds(
+        bytes == 1 ? rdna4::kDsLoadU8D16HiVds : rdna4::kDsLoadU16D16HiVds, {.addr = 1, .vdst = 4});
+    wf_->set_lds_size(32 * bytes);
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      write_vector(1, (lane == 18 ? 3 : lane) * bytes, lane);
+      write_vector(2, 0xabcde000u + lane, lane);
+      write_vector(4, 0x55aa0000u + lane, lane);
+    }
+    issue({store[0], store[1], 0});
+    issue({load[0], load[1], 0});
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      const uint32_t expected = (bytes == 1 ? 0u : 0xe000u) + (lane == 3 ? 18 : lane);
+      EXPECT_EQ(read_vector(4, lane), (expected << 16) | lane);
+    }
+  }
+}
+
+TEST_F(Rdna4MemoryTest, DsRunsRespectExecHolesAndStoreOrderAcrossRuns) {
+  constexpr std::array store{0xd8340000u, 0x00000201u, 0u};
+  constexpr std::array load{0xd8d80000u, 0x04000001u, 0u};
+  // Lanes 1..8 and 16..31 each access an ascending run. Lane 14 aliases
+  // an earlier lane and a later run aliases lane 0. The last store wins.
+  const uint32_t exec = 0xffff41ff;
+  wf_->set_exec(exec);
+  wf_->set_lds_size(256);
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    const unsigned address = lane == 0    ? 128
+                             : lane == 14 ? 16
+                             : lane < 16  ? lane * 4
+                                          : 128 + (lane - 16) * 4;
+    write_vector(1, address, lane);
+    write_vector(2, 100 + lane, lane);
+    write_vector(4, 0xabcd, lane);
+  }
+  issue(store);
+  issue(load);
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    const uint32_t expected = !(exec & (1u << lane)) ? 0xabcdu
+                              : lane == 0            ? 116u
+                              : lane == 4            ? 114u
+                                                     : 100u + lane;
+    EXPECT_EQ(read_vector(4, lane), expected) << lane;
+  }
+  EXPECT_EQ(wf_->lds().read32(16), 114u);
+  EXPECT_EQ(wf_->lds().read32(128), 116u);
+}
+
+TEST_F(Rdna4MemoryTest, UpperWave64DsRunEndsAtPartialDword) {
+  constexpr std::array store{0xd8340000u, 0x00000201u, 0u};
+  constexpr std::array load{0xd8d80000u, 0x04000001u, 0u};
+  wf_->halt();
+  wf_ = cu_->dispatch_wf(0, 0, 106, 32, 64);
+  ASSERT_NE(wf_, nullptr);
+  wf_->set_exec(UINT64_MAX << 48);
+  wf_->set_lds_size(254);
+  for (unsigned lane = 0; lane < 64; ++lane) {
+    wf_->lds().write32(lane * 4, 0x11223344u);
+    write_vector(1, lane * 4, lane);
+    write_vector(2, 0x55667700u + lane, lane);
+    write_vector(4, 0xaabbccddu, lane);
+  }
+  issue(store);
+  issue(load);
+  for (unsigned lane = 0; lane < 48; ++lane) {
+    EXPECT_EQ(wf_->lds().read32(lane * 4), 0x11223344u);
+    EXPECT_EQ(read_vector(4, lane), 0xaabbccddu);
+  }
+  for (unsigned lane = 48; lane < 63; ++lane) {
+    EXPECT_EQ(read_vector(4, lane), 0x55667700u + lane);
+  }
+  // gfx12 stores retain individual bytes. Loads require a whole dword.
+  EXPECT_EQ(wf_->lds().read32(63 * 4), 0x1122773fu);
+  EXPECT_EQ(read_vector(4, 63), 0u);
+}
 
 TEST_F(Rdna4MemoryTest, OrderedAddMatchesIdUpdatesTwoWordsAndReturnsOldPair) {
   // gfx1201 global_atomic_ordered_add_b64 v[0:1], v[2:3], v[4:5], off th:TH_ATOMIC_RETURN
@@ -195,6 +310,38 @@ TEST_F(Rdna4MemoryTest, DirectRouteSuppressesUnallocatedAtomicBeforeLdsUpdate) {
   EXPECT_EQ(wf_->exec(), 1u);
 }
 
+TEST_F(Rdna4MemoryTest, GlobalAddressesWrapIn64BitsAndKeepInactiveLanes) {
+  for (unsigned size : {32u, 64u}) {
+    wf_->halt();
+    wf_ = cu_->dispatch_wf(0, 0, 106, 32, size);
+    ASSERT_NE(wf_, nullptr);
+    cu_->write_sgpr(wf_->sgpr_alloc().base, 0);
+    cu_->write_sgpr(wf_->sgpr_alloc().base + 1, UINT32_MAX);
+    for (unsigned lane = 0; lane < size; ++lane) {
+      write_vector(2, UINT32_MAX - lane, lane);
+      write_vector(3, UINT32_MAX - lane, lane);
+    }
+    const uint64_t full = size == 32 ? UINT32_MAX : UINT64_MAX;
+    for (uint64_t mask : {full, full & uint64_t{0x8000000280000002}}) {
+      wf_->set_exec(mask);
+      for (bool scalar_base : {false, true}) {
+        rdna4::VglobalMachineInst inst{};
+        inst.vaddr = 2;
+        inst.saddr = scalar_base ? 0 : 0x7c;
+        inst.ioffset = scalar_base ? 16 : 0xfffff0; // +16 or -16.
+        VectorMemState state(GLOBAL_MEM);
+        state.per_lane_addr.fill(42);
+        rdna4::flat_calculate_addresses(inst, *wf_, state);
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          const uint64_t addr =
+              scalar_base ? uint64_t{15} - lane : UINT64_MAX - lane * 0x100000001ULL - 16;
+          EXPECT_EQ(state.per_lane_addr[lane], ((mask >> lane) & 1) ? addr : 42);
+        }
+      }
+    }
+  }
+}
+
 TEST_F(Rdna4MemoryTest, TransposeReadsOnlyItsAddressLanesAndWritesTheWholeWave) {
   using namespace test::execution_plugin;
   auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
@@ -245,8 +392,9 @@ TEST_F(Rdna4MemoryTest, TransposeReadsOnlyItsAddressLanesAndWritesTheWholeWave) 
         ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
         const auto reads = vgpr_read_events(*seen);
         ASSERT_EQ(reads.size(), scalar_base ? 1u : 2u);
-        for (const auto &read : reads)
+        for (const auto &read : reads) {
           EXPECT_EQ(read.lane_mask, address_lanes);
+        }
         ASSERT_NE(inst.value()->data(), nullptr);
         EXPECT_EQ(inst.value()->data_as<VectorMemState>()->lane_mask, live);
         for (unsigned lane : {0u, wave_size - 1}) {
@@ -271,8 +419,9 @@ TEST_F(Rdna4MemoryTest, GlobalTransposeAllocatesOnlyTheReturnedWaveWords) {
     wf_ = cu_->dispatch_wf(0, pc, 106, 32, wave_size);
     ASSERT_NE(wf_, nullptr);
     wf_->set_exec(wave_size == 64 ? UINT64_MAX : UINT32_MAX);
-    for (unsigned word = 0; word < 256; ++word)
+    for (unsigned word = 0; word < 256; ++word) {
       memory_.write32(0x20000 + word * 4, word + 1);
+    }
     for (unsigned lane = 0; lane < wave_size; ++lane) {
       write_vector(2, 0x20000 + 16 * lane, lane);
       write_vector(3, 0, lane);
@@ -282,8 +431,9 @@ TEST_F(Rdna4MemoryTest, GlobalTransposeAllocatesOnlyTheReturnedWaveWords) {
       for (unsigned overflow : {0u, 1u}) {
         SCOPED_TRACE(testing::Message() << wave_size << ' ' << width << ' ' << overflow);
         const unsigned dst = 32 - output_words + overflow;
-        for (unsigned reg = dst; reg < dst + width; ++reg)
+        for (unsigned reg = dst; reg < dst + width; ++reg) {
           write_vector(reg, sentinel);
+        }
         const std::array<uint32_t, 3> words{op, dst, 2u};
         auto decoded = decoder_->decode(words.data());
         ASSERT_TRUE(decoded.succeeded());
@@ -335,6 +485,79 @@ TEST_F(Rdna4MemoryTest, WaitingForAnUnallocatedLoadResultHasNoRegisterDependency
       wait.access({RegClass::VGPR, dst, 1}, 1, 0xf, false);
       EXPECT_EQ(reports, unsigned(dst == 30));
     }
+  }
+}
+
+TEST_F(Rdna4MemoryTest, WideBufferLoadsOnlyWriteReturnedAndActiveOutOfBoundsLanes) {
+  constexpr uint32_t address = 0x10000;
+  const auto base = wf_->sgpr_alloc().base;
+  cu_->write_sgpr(base, address);
+  cu_->write_sgpr(base + 1, 0);
+  cu_->write_sgpr(base + 3, (3u << 28) | (20u << 12)); // Complete range check.
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    write_vector(0, lane * 16, lane);
+    for (unsigned i = 0; i < 4; ++i) {
+      memory_.write32(address + lane * 16 + i * 4, 1 + lane * 4 + i);
+    }
+  }
+  const auto words = rdna4::build_vbuffer(rdna4::kBufferLoadB128Vbuffer,
+                                          {.soffset = kModernNullSelector, .vdata = 4, .offen = 1});
+  for (unsigned valid : {32u, 0u, 16u}) {
+    const uint64_t exec = valid == 16 ? 0xaaaaaaaau : UINT32_MAX;
+    wf_->set_exec(exec);
+    cu_->write_sgpr(base + 2, valid * 16);
+    for (unsigned lane = 0; lane < cu_->vgpr_storage_lane_count(); ++lane) {
+      for (unsigned i = 0; i < 4; ++i) {
+        write_vector(4 + i, UINT32_MAX, lane);
+      }
+    }
+    issue(words);
+    for (unsigned lane = 0; lane < cu_->vgpr_storage_lane_count(); ++lane) {
+      for (unsigned i = 0; i < 4; ++i) {
+        const uint32_t value = lane < valid ? 1 + lane * 4 + i : 0;
+        EXPECT_EQ(read_vector(4 + i, lane), exec & (uint64_t{1} << lane) ? value : UINT32_MAX)
+            << "valid=" << valid << " lane=" << lane << " word=" << i;
+      }
+    }
+  }
+}
+
+TEST_F(Rdna4MemoryTest, DirectWaitChecksCoverWideAddressesAndData) {
+  auto &wait = wf_->ensure_memory_wait_scoreboard();
+  auto check = [&](const auto &words, uint32_t mask, uint8_t bytes = 0xf) {
+    const auto decoded = decoder_->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    SCOPED_TRACE(decoded.value()->mnemonic());
+    ASSERT_TRUE(decoded.value()->flags() & DIRECT_REGISTER_ACCESSES);
+    for (uint16_t reg = 0; reg < 16; ++reg) {
+      wait.clear();
+      unsigned reports = 0;
+      wait.bind(0x100, &reports, [](void *ptr, const auto &) { ++*static_cast<unsigned *>(ptr); });
+      wait.add({wait.issue(WaitCounterKind::Ds),
+                0,
+                1,
+                {RegClass::VGPR, reg, 1},
+                WaitCounterKind::Ds,
+                bytes});
+      wait.check_instruction(*decoded.value(), *wf_);
+      EXPECT_EQ(reports, (mask >> reg) & 1u) << "v" << reg;
+    }
+  };
+  // NULL selects v[2:3]. A scalar base needs only v2.
+  check(rdna4::build_vglobal(rdna4::kGlobalLoadB128Vglobal,
+                             {.saddr = kModernNullSelector, .vdst = 8, .vaddr = 2}),
+        (3u << 2) | (15u << 8));
+  check(rdna4::build_vglobal(rdna4::kGlobalStoreB128Vglobal, {.saddr = 4, .vsrc = 8, .vaddr = 2}),
+        (1u << 2) | (15u << 8));
+  const auto half = rdna4::build_vglobal(rdna4::kGlobalLoadD16HiB16Vglobal,
+                                         {.saddr = kModernNullSelector, .vdst = 8, .vaddr = 2});
+  check(half, 3u << 2, 0x3);
+  check(half, (3u << 2) | (1u << 8), 0xc);
+  for (const auto op : {rdna4::kGlobalStoreBlockVglobal, rdna4::kGlobalLoadTrB128Vglobal}) {
+    const auto decoded =
+        decoder_->decode_window(rdna4::build_vglobal(op, {.saddr = kModernNullSelector}));
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_FALSE(decoded.value()->flags() & DIRECT_REGISTER_ACCESSES);
   }
 }
 
@@ -398,6 +621,73 @@ TEST_F(Rdna4MemoryTest, DualAddressExchangeRequiresBothDestinationTuples) {
         EXPECT_EQ(read_vector(dst + i), fits ? 11u + i : sentinel);
       }
       EXPECT_EQ(wf_->exec(), 1u);
+    }
+  }
+}
+
+TEST_F(Rdna4MemoryTest, FullWaveBufferBoundsUseWrappedOffsetsAndClampIndividualDwords) {
+  for (uint32_t width : {32u, 64u}) {
+    SCOPED_TRACE(width);
+    wf_->halt();
+    wf_ = cu_->dispatch_wf(0, 0, 106, 32, width);
+    ASSERT_NE(wf_, nullptr);
+    const uint64_t exec = UINT64_MAX >> (64 - width);
+    wf_->set_exec(exec);
+    const uint32_t sb = wf_->sgpr_alloc().base;
+    cu_->write_sgpr(sb, 0x1000);
+    cu_->write_sgpr(sb + 1, 0x8000); // Sign-extend the 48-bit address.
+    cu_->write_sgpr(sb + 2, 16 * width + 4);
+    cu_->write_sgpr(sb + 3, (3u << 28) | (20u << 12)); // Complete bounds, 32_UINT.
+    cu_->write_sgpr(sb + 4, 4);
+    for (uint32_t lane = 0; lane < width; ++lane) {
+      write_vector(0, 16 * lane - 32u, lane);
+    }
+    rdna4::VbufferMachineInst inst{};
+    inst.offen = 1;
+    inst.soffset = 4;
+    inst.ioffset = 32;
+    amdgpu::VectorMemState d(amdgpu::GLOBAL_MEM);
+    d.elem_size = 4;
+    d.num_elems = 4;
+    rdna4::mubuf_calculate_addresses(inst, *wf_, d);
+    EXPECT_EQ(d.lane_mask, exec);
+    for (uint32_t lane = 0; lane < width; ++lane) {
+      EXPECT_EQ(d.per_lane_addr[lane], 0xFFFF'8000'0000'1004ULL + 16 * lane);
+    }
+    ASSERT_EQ(d.element_lane_masks.size(), 4u);
+    EXPECT_EQ(d.element_lane_masks[3], exec);
+
+    // The last lane now has two valid dwords and lane 1 is entirely out of bounds.
+    cu_->write_sgpr(sb + 2, 16 * width - 4);
+    write_vector(0, 16 * width, 1);
+    rdna4::mubuf_calculate_addresses(inst, *wf_, d);
+    EXPECT_EQ(d.exec_mask, exec);
+    EXPECT_EQ(d.lane_mask, exec ^ 2);
+    EXPECT_EQ(d.per_lane_addr[1], 0u);
+    ASSERT_EQ(d.element_lane_masks.size(), 4u);
+    EXPECT_EQ(d.element_lane_masks[1], exec ^ 2);
+    EXPECT_EQ(d.element_lane_masks[2], (exec >> 1) ^ 2);
+
+    // The smallest wrapped offset is in a different lane. Keep its first
+    // dword even when no lane has a complete payload.
+    write_vector(0, 16 * width, 0);
+    cu_->write_sgpr(sb + 2, 40);
+    rdna4::mubuf_calculate_addresses(inst, *wf_, d);
+    EXPECT_EQ(d.lane_mask, 4u);
+    EXPECT_EQ(d.element_lane_masks[0], 4u);
+    EXPECT_EQ(d.element_lane_masks[1], 0u);
+
+    // Reducing the limit by one byte removes every request, but all EXEC
+    // lanes still participate in load writeback.
+    cu_->write_sgpr(sb + 2, 39);
+    rdna4::mubuf_calculate_addresses(inst, *wf_, d);
+    EXPECT_EQ(d.exec_mask, exec);
+    EXPECT_EQ(d.lane_mask, 0u);
+    for (auto mask : d.element_lane_masks.view()) {
+      EXPECT_EQ(mask, 0u);
+    }
+    for (uint32_t lane = 0; lane < width; ++lane) {
+      EXPECT_EQ(d.per_lane_addr[lane], 0u);
     }
   }
 }
