@@ -1,0 +1,1 @@
+* With an AMD Pensando AI NIC as the primary NIC, gfx1151 and gfx1101 now use their own tuning tables (`tuning_model_9` and `tuning_model_10`), as they already do with any other NIC. Neither was listed in the AI NIC table, so both fell back to the default table (`tuning_model_0`).
