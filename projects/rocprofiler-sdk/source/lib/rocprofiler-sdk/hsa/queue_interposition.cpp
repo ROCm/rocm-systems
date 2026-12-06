@@ -50,6 +50,9 @@
 #include "lib/rocprofiler-sdk/kfd/kfd_profiler.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_reader.hpp"
 #include "lib/rocprofiler-sdk/kfd/signal_less.hpp"
+#include "lib/rocprofiler-sdk/pc_sampling/hsa_adapter.hpp"
+#include "lib/rocprofiler-sdk/pc_sampling/queue_hooks.hpp"
+#include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
 #include "lib/rocprofiler-sdk/tracing/tracing.hpp"
 
@@ -531,7 +534,8 @@ namespace
 bool
 context_filter(const context::context* ctx)
 {
-    return (ctx->is_tracing_one_of(ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
+    return (ctx->pc_sampler != nullptr ||
+            ctx->is_tracing_one_of(ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
                                    ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH));
 }
 
@@ -745,6 +749,14 @@ emit_dispatch_records(retired_batch&& batch)
         if(emit_records)
             kernel_dispatch::dispatch_complete(session, packet, batch.dispatch_times[i]);
 
+        pc_sampling::kernel_dispatch_phase_exit_hook(
+            &session.queue,
+            packet.kernel_packet,
+            batch.session,
+            packet,
+            packet.instrumentation_packets,
+            emit_records ? batch.dispatch_times[i] : kernel_dispatch::profiling_time{});
+
         // we need to decrement this reference count at the end of the functions
         if(_corr_id)
         {
@@ -904,6 +916,8 @@ signal_less_batch_eligible(Queue*                                            que
     // Cheapest gate first: with the feature off this is one relaxed load.
     if(kfd::signal_less_child_stale()) return false;
     if(!kfd::signal_less_feature_enabled()) return false;
+    // PC sampling retires its correlation ids from the signal path's completion session.
+    if(pc_sampling::is_configured_on_agent(queue->get_agent().get_rocp_agent()->id)) return false;
 
     const auto _gpu_id = queue->get_agent().get_rocp_agent()->gpu_id;
     if(!kfd::ensure_reader_session(static_cast<uint32_t>(_gpu_id))) return false;
@@ -1525,6 +1539,18 @@ write_interceptor(Queue*                                queue,
                 _packet_data.tracing_data.external_correlation_ids,
                 thr_id,
                 ROCPROFILER_EXTERNAL_CORRELATION_REQUEST_KERNEL_DISPATCH);
+
+#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
+            // packets are forwarded 1:1, so packet i lands at _base_pkt_index + i in the ring
+            if(pc_sampling::is_pc_sample_service_configured(
+                   queue->get_agent().get_rocp_agent()->id))
+                pc_sampling::hsa::notify_inline_dispatch(
+                    queue->intercept_queue(),
+                    _base_pkt_index + i,
+                    corr_id,
+                    _packet_data.tracing_data.external_correlation_ids,
+                    dispatch_id);
+#endif
 
             if(_signal_less_batch && _signal_less_keys[i].has_value())
             {
