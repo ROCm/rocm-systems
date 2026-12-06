@@ -580,6 +580,40 @@ TEST_F(MemoryWaitScoreboardTest, AdmissionAtCapacityReleasesOnlyTheOldestOrdered
   }
 }
 
+TEST_F(MemoryWaitScoreboardTest, AdmissionCountsEachOrderedClassAcrossIssueKindChanges) {
+  const auto counter = WaitCounterKind::Ds;
+  auto decoder = Decoder::create(IsaFamily::Cdna4);
+  const auto words = cdna4::build_smem(cdna4::kSLoadDwordx2Smem, {.sdata = 4, .imm = 1});
+  const auto decoded = decoder->decode_window(words);
+  ASSERT_TRUE(decoded.succeeded());
+
+  for (int dispatch = 0; dispatch < 2; ++dispatch) {
+    for (uint16_t reg : {5, 6}) {
+      state.add({state.issue(counter, false, 1u << reg),
+                 0x100,
+                 1,
+                 {RegClass::VGPR, reg, 1},
+                 counter,
+                 0xf});
+    }
+    for (unsigned i = 0; i < 12; ++i) {
+      state.issue(counter, false, 1u << 5);
+      state.issue(counter, false, 1u << 6);
+    }
+    // Two independent FIFOs each have room for the two-unit SMEM request.
+    state.before(*decoded.value(), IsaFamily::Cdna4);
+    EXPECT_TRUE(shadow.test(5));
+    EXPECT_TRUE(shadow.test(6));
+    state.issue(counter, true);
+    state.issue(counter, false, 1u << 5);
+    EXPECT_TRUE(state.may_need_backpressure());
+    state.before(*decoded.value(), IsaFamily::Cdna4);
+    EXPECT_FALSE(shadow.test(5));
+    EXPECT_TRUE(shadow.test(6));
+    state.clear();
+  }
+}
+
 TEST_F(MemoryWaitScoreboardTest, AdmissionReservesEveryIncomingCounterUnit) {
   for (bool message : {false, true}) {
     const auto arch = message ? rocjitsu::IsaFamily::Rdna3 : rocjitsu::IsaFamily::Cdna4;
@@ -2891,6 +2925,56 @@ TEST(MemoryWaitExecutionTest, ExecZeroAsyncBarrierDoesNotAdmitOrOccupyAsynccnt) 
   }
 }
 
+TEST(MemoryWaitExecutionTest, StorePositionsContributeToPartialWaitsInTheirOwnFifo) {
+  for (auto arch : {IsaFamily::Cdna4, IsaFamily::Rdna4}) {
+    GpuMemory memory("store_wait_memory");
+    L2Cache l2("store_wait_l2");
+    ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 128;
+    config.vgprs_per_wf = 32;
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "store_wait_cu", config, &memory, &l2));
+    auto *wave = cu->dispatch_wf(0, 0x100, 128, 32);
+    ASSERT_NE(wave, nullptr);
+    auto decoder = Decoder::create(arch);
+    auto &state = wave->ensure_memory_wait_scoreboard();
+    auto check = [&](const auto &load_words, const auto &store_words, WaitCounterKind counter) {
+      state.clear();
+      auto load = decoder->decode_window(load_words);
+      auto store = decoder->decode_window(store_words);
+      ASSERT_TRUE(load.succeeded());
+      ASSERT_TRUE(store.succeeded());
+      wave->set_exec(0);
+      cu->track_memory_wait(*store.value(), *wave);
+      EXPECT_EQ(state.outstanding(counter), 0u);
+      wave->set_exec(1);
+      cu->track_memory_wait(*load.value(), *wave);
+      cu->track_memory_wait(*store.value(), *wave);
+      wave->set_exec(0);
+      cu->track_memory_wait(*store.value(), *wave);
+      EXPECT_EQ(state.outstanding(counter), counter == WaitCounterKind::Store ? 2u : 3u);
+      ASSERT_EQ(state.events().size(), 1u);
+      // Only a dedicated store counter leaves the older load pending.
+      state.wait(counter, 2);
+      EXPECT_EQ(state.empty(), counter != WaitCounterKind::Store);
+    };
+    if (arch == IsaFamily::Cdna4) {
+      check(cdna4::build_ds(cdna4::kDsReadB32Ds), cdna4::build_ds(cdna4::kDsWriteB32Ds),
+            WaitCounterKind::Ds);
+      check(cdna4::build_flat(cdna4::kFlatLoadDwordFlat, {.seg = 2}),
+            cdna4::build_mubuf(cdna4::kBufferStoreDwordMubuf), WaitCounterKind::Load);
+    } else {
+      check(rdna4::build_vds(rdna4::kDsLoadB32Vds), rdna4::build_vds(rdna4::kDsStoreB32Vds),
+            WaitCounterKind::Ds);
+      check(rdna4::build_vglobal(rdna4::kGlobalLoadB32Vglobal),
+            rdna4::build_vglobal(rdna4::kGlobalStoreB32Vglobal), WaitCounterKind::Store);
+    }
+  }
+}
+
 TEST(MemoryWaitExecutionTest, ExecZeroIssueCountsForPartialWaitsAndCapacity) {
   for (rocjitsu::IsaFamily arch :
        {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
@@ -4122,6 +4206,32 @@ TEST_F(MemoryWaitOrderingTest, Gfx10SubvectorChecksOnlyActualScratchWrites) {
           }
         }
       }
+    }
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, PairedDsWriteIgnoresSecondSourceOnlyForEqualOffsets) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Rdna2));
+  auto decoder = Decoder::create(cu->arch());
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  for (uint8_t offset : {0, 1}) {
+    const auto words = rdna2::build_ds(rdna2::kDsWrite2B32,
+                                       {.offset1 = offset, .addr = 1, .data0 = 2, .data1 = 3});
+    auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    ASSERT_TRUE(decoded.value()->flags() & DIRECT_REGISTER_ACCESSES);
+    for (uint16_t reg : {1, 2, 3, 4}) {
+      state.clear();
+      bool hazard = false;
+      state.bind(0x200, &hazard, [](void *p, const auto &) { *static_cast<bool *>(p) = true; });
+      state.add({state.issue(WaitCounterKind::Load),
+                 0x100,
+                 1,
+                 {RegClass::VGPR, reg, 1},
+                 WaitCounterKind::Load,
+                 0xf});
+      state.check_instruction(*decoded.value(), *wf);
+      EXPECT_EQ(hazard, reg < 3 || (reg == 3 && offset)) << "v" << reg;
     }
   }
 }

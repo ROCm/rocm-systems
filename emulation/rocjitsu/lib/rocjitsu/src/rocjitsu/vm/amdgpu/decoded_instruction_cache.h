@@ -133,8 +133,9 @@ private:
   }
 
   // Keep allocation and decoder setup out of the per-instruction cache-hit path.
+  // Pass the borrowed sink by value so a hit need not materialize an emitter in memory.
   RJ_NOINLINE DecodeResult decode_miss(Decoder &decoder, uint32_t vmid, Words words,
-                                       const DecodeErrorEmitter &emit_error, bool enabled) {
+                                       DecodeErrorEmitter emit_error, bool enabled) {
     if (enabled) {
       if (entries_) {
         primary_hit_ = 0;
