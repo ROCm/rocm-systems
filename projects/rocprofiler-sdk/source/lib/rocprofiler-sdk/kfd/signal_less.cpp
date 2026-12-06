@@ -298,7 +298,8 @@ add_live_queue(uint64_t queue_token, uint32_t gpu_id, std::optional<uint32_t> do
     poison_slot(gpu_id, *doorbell_slot);
 }
 
-// Per-close ceiling on the hardware drain and, reused, the closed-window GC grace.
+// Per-queue-destroy ceiling on the hardware drain, the finalization drain's logging
+// threshold and, reused, the closed-window GC grace.
 // The aggregate 2 s pool is deleted (TEARDOWN-LATENCY); this is the only
 // close-path knob.
 uint64_t
@@ -458,10 +459,10 @@ signal_less_teardown()
     //   6. join tasks-> safe only now: no producer can submit another task
     signal_less_hub().set_mode(session_mode::stopping);
     drain_signal_less_interceptor();
-    // F1: HW-drain every live queue against one shared budget BEFORE the reader
-    // quiesce, so a kernel in flight when main() returned finishes and its EOP is
-    // still copyable when the quiesce below waits for it. Residual: a kernel longer
-    // than the budget still strands, loudly, via the existing drain_for_teardown.
+    // F1: HW-drain every live queue BEFORE the reader quiesce, so a kernel in flight
+    // when main() returned finishes and its EOP is still copyable when the quiesce
+    // below waits for it. The budget is soft: wait past it for the submitted snapshot
+    // to retire before this teardown stops the reader.
     drain_signal_less_queues_hw(kfd::steady_now_ns() + close_drain_budget_ns());
     // Safe only here: steps 1-2 closed the set of records the reader still has to
     // drain, so this two-stage wait (drain_epoch then pipe.empty) covers a finite
