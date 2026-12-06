@@ -18204,16 +18204,142 @@ TEST(ArithBridgeTest, CdnaDivisionFixupGuestModesAndStatus) {
                   (width == 64 ? uint64_t(fixture.cu->read_vgpr(fixture.base() + 1, last)) << 32
                                : 0);
               EXPECT_EQ(actual, expected);
-              const uint32_t causes = width == 16     ? 0
-                                      : scenario == 0 ? 4
-                                      : scenario == 1 ? 0x28
-                                                      : 1;
+              // MODE 0x1f0 sets DX10_CLAMP=1 with IEEE=0; CDNA4 suppresses TRAPSTS under
+              // DX10_CLAMP=1 (captured at 0x300..0x3f0 with IEEE=1 and inferred here for 0x1f0, per
+              // COVERAGE.md).
+              const uint32_t causes = (arch == rocjitsu::IsaFamily::Cdna4 || width == 16) ? 0
+                                      : scenario == 0                                     ? 4
+                                      : scenario == 1                                     ? 0x28
+                                                                                          : 1;
               EXPECT_EQ(fixture.wave->trapsts(), 0x40U | causes);
               EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), 0), 0x3c003c00U);
             }
           }
         }
       }
+    }
+  }
+}
+
+TEST(ArithBridgeTest, Cdna4DivisionHelpersMode3AndDx10Trapsts) {
+  for (uint32_t lanes : {32U, 64U}) {
+    for (bool dx10_clamp : {false, true}) {
+      const uint32_t mode_raw = dx10_clamp ? 0x3f0U : 0x2f0U;
+      ArithmeticPolicy policy{};
+      policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
+
+      // V_DIV_FIXUP_{F16,LEGACY_F16,F32}: DIV0 with subnormal numerator latches 0x4 iff DX10=0.
+      for (uint16_t op16 : {cdna4::kVDivFixupF16Vop3, cdna4::kVDivFixupLegacyF16Vop3}) {
+        BridgeFixture f(rocjitsu::IsaFamily::Cdna4, lanes, policy);
+        const unsigned last = lanes - 1;
+        f.wave->set_exec(1ULL << last);
+        f.wave->set_mode_raw(mode_raw);
+        f.wave->set_trapsts(0U);
+        f.cu->write_vgpr(f.base(), last, 0x3c00U);
+        f.cu->write_vgpr(f.base() + 1, last, 0U);
+        f.cu->write_vgpr(f.base() + 2, last, 0x0001U);
+        f.cu->write_vgpr(f.base() + 3, last, 0xa5a50000U);
+        auto inst = f.decoder->decode_window(
+            cdna4::build_vop3(op16, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258}));
+        ASSERT_TRUE(inst.succeeded());
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, last),
+                  op16 == cdna4::kVDivFixupLegacyF16Vop3 ? 0x00007c00U : 0xa5a57c00U);
+        EXPECT_EQ(f.wave->trapsts(), dx10_clamp ? 0U : 0x4U);
+      }
+
+      // V_DIV_FMAS_F32: 0x7f7fffff * 2.0 + 0 overflows to +Inf and latches 0x28 iff DX10=0.
+      BridgeFixture fm(rocjitsu::IsaFamily::Cdna4, lanes, policy);
+      const unsigned last = lanes - 1;
+      fm.wave->set_exec(1ULL << last);
+      fm.wave->set_vcc_mask(0);
+      fm.wave->set_mode_raw(mode_raw);
+      fm.wave->set_trapsts(0U);
+      fm.cu->write_vgpr(fm.base(), last, 0x7f7fffffU);
+      fm.cu->write_vgpr(fm.base() + 1, last, 0x40000000U);
+      fm.cu->write_vgpr(fm.base() + 2, last, 0U);
+      auto fmas_inst = fm.decoder->decode_window(cdna4::build_vop3(
+          cdna4::kVDivFmasF32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258}));
+      ASSERT_TRUE(fmas_inst.succeeded());
+      ASSERT_TRUE(fm.cu->execute_instruction(fmas_inst.value().get(), *fm.wave).succeeded());
+      EXPECT_EQ(fm.cu->read_vgpr(fm.base() + 3, last), 0x7f800000U);
+      EXPECT_EQ(fm.wave->trapsts(), dx10_clamp ? 0U : 0x28U);
+    }
+    // FP_DENORM_32 = 2 (flush inputs, preserve outputs: MODE 0x220) is unmeasured in mode 3 on
+    // V_DIV_FMAS_F32 and rejects without touching VDST or TRAPSTS.
+    ArithmeticPolicy strict_policy{};
+    strict_policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
+    BridgeFixture bad_fmas(rocjitsu::IsaFamily::Cdna4, lanes, strict_policy);
+    bad_fmas.wave->set_exec(1ULL);
+    bad_fmas.wave->set_vcc_mask(0);
+    bad_fmas.wave->set_mode_raw(0x220U);
+    bad_fmas.wave->set_trapsts(0x01U);
+    bad_fmas.cu->write_vgpr(bad_fmas.base() + 3, 0, 0xdeadbeefU);
+    auto fmas_inst = bad_fmas.decoder->decode_window(cdna4::build_vop3(
+        cdna4::kVDivFmasF32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258}));
+    ASSERT_TRUE(fmas_inst.succeeded());
+    ASSERT_TRUE(bad_fmas.cu->execute_instruction(fmas_inst.value().get(), *bad_fmas.wave).failed());
+    EXPECT_EQ(bad_fmas.cu->read_vgpr(bad_fmas.base() + 3, 0), 0xdeadbeefU);
+    EXPECT_EQ(bad_fmas.wave->trapsts(), 0x01U);
+
+    // MI350X micro-probe: V_DIV_FMAS_F32 at MODE=0x2ff (RTZ) truncates (0x00800001, 0x3f7ffffe, 0)
+    // to 0x007fffff and latches UNDERFLOW|INEXACT (0x30).
+    BridgeFixture rtz_fmas(rocjitsu::IsaFamily::Cdna4, lanes, strict_policy);
+    rtz_fmas.wave->set_exec(1ULL);
+    rtz_fmas.wave->set_vcc_mask(0);
+    rtz_fmas.wave->set_mode_raw(0x2ffU);
+    rtz_fmas.wave->set_trapsts(0U);
+    rtz_fmas.cu->write_vgpr(rtz_fmas.base(), 0, 0x00800001U);
+    rtz_fmas.cu->write_vgpr(rtz_fmas.base() + 1, 0, 0x3f7ffffeU);
+    rtz_fmas.cu->write_vgpr(rtz_fmas.base() + 2, 0, 0U);
+    ASSERT_TRUE(
+        rtz_fmas.cu->execute_instruction(fmas_inst.value().get(), *rtz_fmas.wave).succeeded());
+    EXPECT_EQ(rtz_fmas.cu->read_vgpr(rtz_fmas.base() + 3, 0), 0x007fffffU);
+    EXPECT_EQ(rtz_fmas.wave->trapsts(), 0x30U);
+
+    // MI350X micro-probe: V_DIV_FIXUP_F32 on (0x00000001, 1.0, 0x00000001) preserves subnormal A
+    // with INPUT_DENORM (0x02) at MODE=0x210 (FP_DENORM_32=1) and flushes C to +0 -> 0 with
+    // TRAPSTS==0 at MODE=0x220 (FP_DENORM_32=2).
+    auto fixup_inst = rtz_fmas.decoder->decode_window(cdna4::build_vop3(
+        cdna4::kVDivFixupF32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258}));
+    ASSERT_TRUE(fixup_inst.succeeded());
+    for (uint32_t m : {0x210U, 0x220U}) {
+      BridgeFixture fx(rocjitsu::IsaFamily::Cdna4, lanes, strict_policy);
+      fx.wave->set_exec(1ULL);
+      fx.wave->set_mode_raw(m);
+      fx.wave->set_trapsts(0U);
+      fx.cu->write_vgpr(fx.base(), 0, 0x00000001U);
+      fx.cu->write_vgpr(fx.base() + 1, 0, 0x3f800000U);
+      fx.cu->write_vgpr(fx.base() + 2, 0, 0x00000001U);
+      ASSERT_TRUE(fx.cu->execute_instruction(fixup_inst.value().get(), *fx.wave).succeeded());
+      EXPECT_EQ(fx.cu->read_vgpr(fx.base() + 3, 0), m == 0x210U ? 0x00000001U : 0U);
+      EXPECT_EQ(fx.wave->trapsts(), m == 0x210U ? 0x02U : 0U);
+    }
+
+    // Default Compatibility at MODE=0x2f0: only plain V_DIV_FIXUP_F32(1.0, 0.0, 1.0) adds DIV0
+    // (0x40 -> 0x44); encoded clamp and inactive mul:2 suppress TRAPSTS on MI350X (idx=20).
+    for (int variant = 0; variant < 3; ++variant) {
+      BridgeFixture compat_fx(rocjitsu::IsaFamily::Cdna4, lanes,
+                              ArithmeticPolicy{ArithmeticSemantics::Compatibility});
+      compat_fx.wave->set_exec(1ULL);
+      compat_fx.wave->set_mode_raw(0x2f0U);
+      compat_fx.wave->set_trapsts(0x40U);
+      compat_fx.cu->write_vgpr(compat_fx.base(), 0, 0x3f800000U);
+      compat_fx.cu->write_vgpr(compat_fx.base() + 1, 0, 0U);
+      compat_fx.cu->write_vgpr(compat_fx.base() + 2, 0, 0x3f800000U);
+      auto v_inst = compat_fx.decoder->decode_window(
+          cdna4::build_vop3(cdna4::kVDivFixupF32Vop3, {.vdst = 3,
+                                                       .clamp = uint8_t(variant == 1 ? 1 : 0),
+                                                       .src0 = 256,
+                                                       .src1 = 257,
+                                                       .src2 = 258,
+                                                       .omod = uint8_t(variant == 2 ? 1 : 0)}));
+      ASSERT_TRUE(v_inst.succeeded());
+      ASSERT_TRUE(
+          compat_fx.cu->execute_instruction(v_inst.value().get(), *compat_fx.wave).succeeded());
+      EXPECT_EQ(compat_fx.cu->read_vgpr(compat_fx.base() + 3, 0),
+                variant == 1 ? 0x3f800000U : 0x7f800000U);
+      EXPECT_EQ(compat_fx.wave->trapsts(), variant == 0 ? 0x44U : 0x40U);
     }
   }
 }
