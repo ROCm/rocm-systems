@@ -22054,14 +22054,23 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0x00000000U);
       }
 
-      f.cu->write_vgpr(f.base(), 0, 0x00000000U);
-      f.cu->write_vgpr(f.base() + 1, 0, 0x3ff00000U);
-      f.cu->write_vgpr(f.base() + 2, 0, 0U);
-      const auto preop =
-          cdna4::build_vop3(cdna4::kVTrigPreopF64Vop3, {.vdst = 6, .src0 = 256, .src1 = 258});
-      inst = f.decoder->decode_window(preop);
-      ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      // V_TRIG_PREOP_F64 accepts both mode 2 and mode 3 without modifying TRAPSTS (MI350X Wave 3A).
+      for (uint32_t init_trapsts : {0U, 0x20U}) {
+        f.wave->set_trapsts(init_trapsts);
+        f.cu->write_vgpr(f.base(), 0, 0x00000000U);
+        f.cu->write_vgpr(f.base() + 1, 0, 0x3ff00000U);
+        f.cu->write_vgpr(f.base() + 2, 0, 0U);
+        f.cu->write_vgpr(f.base() + 6, 0, 0xdeadbeefU);
+        f.cu->write_vgpr(f.base() + 7, 0, 0xdeadbeefU);
+        const auto preop =
+            cdna4::build_vop3(cdna4::kVTrigPreopF64Vop3, {.vdst = 6, .src0 = 256, .src1 = 258});
+        inst = f.decoder->decode_window(preop);
+        ASSERT_TRUE(inst.succeeded());
+        EXPECT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0x6dc9c882U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x3fe45f30U);
+        EXPECT_EQ(f.wave->trapsts(), init_trapsts);
+      }
     }
   }
 }
