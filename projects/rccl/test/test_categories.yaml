@@ -124,6 +124,7 @@ test_categories:
       - "DdaReduceScatterFabricSpreadLL.*"
       - "DdaAllReduceFabricLL.*"
       - "DdaAllReduceFabricLL128PeerPar.*"
+      - "DdaAllGatherFabricLL128.*"
       - "RasDiagnostics.*"
       - "RasProgressCounters.CountSelfSendRecv"
       - "RasProgressCounters.DisabledByDefault"
