@@ -255,3 +255,40 @@ TEST(FpMulDx9ZeroF32W64Gfx12, Arithmetic) {
 TEST(FpMulDx9ZeroF32W64Gfx11, Arithmetic) {
   check_instruction<64>(rj_arith_v_mul_dx9_zero_f32_w64);
 }
+
+// Literal IEEE witnesses exercise the deferred SDWA output stage independently of the core.
+// These are arithmetic regression tests, not new hardware qualification evidence.
+TEST(FpMulDx9ZeroF32, SdwaOutputPolicy) {
+  for (int lanes : {32, 64}) {
+    for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+      uint32_t input_a[64] = {};
+      uint32_t input_b[64] = {};
+      uint32_t output[64];
+      const uint32_t *a[] = {input_a};
+      const uint32_t *b[] = {input_b};
+      uint32_t *d[] = {output};
+      // OMOD is gated off when output denormals are preserved. With flushing enabled,
+      // /2 produces a subnormal that must flush. Check both ends of the active wave.
+      input_a[0] = input_a[lanes - 1] = 0x00800000;
+      input_b[0] = input_b[lanes - 1] = 0x3f800000;
+      const uint64_t mask = 1ULL | (1ULL << (lanes - 1));
+      for (bool flush : {false, true}) {
+        std::fill_n(output, 64, 0xdeadbeefU);
+        uint32_t status = 0x100;
+        uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                         (flush ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
+        const uint64_t mode = RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_HALF;
+        int result =
+            lanes == 32
+                ? rj_arith_v_mul_dx9_zero_f32_w32(flags, uint32_t(mask), mode, d, a, b, &status)
+                : rj_arith_v_mul_dx9_zero_f32_w64(flags, mask, mode, d, a, b, &status);
+        ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x100U);
+        for (int lane = 0; lane < 64; ++lane) {
+          EXPECT_EQ(output[lane],
+                    lane == 0 || lane == lanes - 1 ? (flush ? 0U : 0x00800000U) : 0xdeadbeefU);
+        }
+      }
+    }
+  }
+}

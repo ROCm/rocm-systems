@@ -19352,11 +19352,13 @@ TEST(ArithBridgeTest, OlderLegacyMultiplyAndDx9Fma) {
           EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
           const bool dx9_rdna3 = c.arch == rocjitsu::IsaFamily::Rdna3_5;
           for (uint32_t lane = 0; lane < lanes; ++lane) {
+            const bool dx9_mul = !c.fma && (c.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                            c.arch == rocjitsu::IsaFamily::Rdna2);
             const uint32_t expected =
                 !((exec_mask >> lane) & 1) ? 0xdeadbeefU
-                : lane == 7 ? ((c.fma || dx9_rdna3) && !ieee ? 0x7f812345U : 0x7fc12345U)
+                : lane == 7 ? ((c.fma || dx9_mul || dx9_rdna3) && !ieee ? 0x7f812345U : 0x7fc12345U)
                 : lane == 8 ? (c.fma ? 0x3f000000U : 0U)
-                : lane == 9 ? (c.fma || dx9_rdna3 ? 0U : 0x00800000U)
+                : lane == 9 ? ((c.fma || dx9_mul || dx9_rdna3) ? 0U : 0x00800000U)
                             : (c.fma ? 0x3fc00002U : 0x3f800002U) + uint32_t(upward);
             EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), expected) << lane;
           }
@@ -22065,10 +22067,7 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
     }
   }
 }
-
-// Both RDNA2 (gfx1030) and RDNA1 (gfx1010) qualify all six VINTRP/VOP3
-// interpolation ops in strict mode 2 and reject mode 3, while producing their
-// distinct hardware F32 results (fused on RDNA2 vs unfused flush-always on RDNA1).
+// RDNA1/2 interpolation retains its independent numeric and status qualification.
 TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna1}) {
     const bool rdna2 = arch == rocjitsu::IsaFamily::Rdna2;
@@ -22277,6 +22276,127 @@ TEST(ArithBridgeTest, Gfx1010InterpMode3Wave64PartialExecStatus) {
     }
   }
 }
+// Inactive-source DPP fallback values must not create Compatibility MUL causes.
+// Valid sources still raise causes when row/bank controls suppress the store.
+TEST(ArithBridgeTest, Rdna12DppMulSourceMaskControlsExceptions) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (unsigned lanes : {32U, 64U}) {
+      for (bool valid_source : {false, true}) {
+        for (bool masked_row : {false, true}) {
+          for (uint32_t fallback : {0x3f800000U, 0x7f7fffffU}) {
+            BridgeFixture f(arch, lanes, ArithmeticPolicy{ArithmeticSemantics::Compatibility});
+            ASSERT_FALSE(::testing::Test::HasFatalFailure());
+            const unsigned lane = lanes == 64 ? 33 : 1;
+            f.wave->set_exec(1ULL << lane);
+            f.wave->set_mode_raw(0x2f0);
+            f.wave->set_trapsts(0x100);
+            f.cu->write_vgpr(f.base(), lane - 1, 0x7f7fffff);
+            f.cu->write_vgpr(f.base(), lane, fallback);
+            f.cu->write_vgpr(f.base() + 1, lane, 0x40000000);
+            f.cu->write_vgpr(f.base() + 2, lane, 0xdeadbeef);
+            const std::array<uint32_t, 2> words{
+                rdna1::build_vop2(rdna1::kVMulF32Vop2, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 2})[0],
+                (masked_row ? 0x0f000000U : 0xff000000U) | (0x111U << 8) |
+                    (uint32_t(valid_source) << 18)};
+            auto inst = f.decoder->decode_window(words);
+            ASSERT_TRUE(inst.succeeded());
+            ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+            const uint32_t causes = valid_source ? 0x28U : 0;
+            EXPECT_EQ(f.wave->trapsts(), 0x100U | causes);
+            EXPECT_EQ(f.wave->pending_alu_causes(), causes);
+            EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, lane),
+                      valid_source && !masked_row ? 0x7f800000U : 0xdeadbeefU);
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(ArithBridgeTest, Rdna12LegacyMulCapturedSdwaAndExceptions) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (unsigned lanes : {32U, 64U}) {
+      for (auto semantics :
+           {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrict}) {
+        for (unsigned modifiers : {0x6000U, 0x4000U, 0x2000U}) {
+          BridgeFixture f(arch, lanes, ArithmeticPolicy{semantics});
+          f.wave->set_mode_raw(0);
+          const unsigned lane = lanes - 1;
+          f.wave->set_exec(1ULL << lane);
+          f.wave->set_trapsts(0x100);
+          f.cu->write_vgpr(f.base(), lane, 0x3f401234);
+          f.cu->write_vgpr(f.base() + 1, lane, 0x3f800000);
+          f.cu->write_vgpr(f.base() + 2, lane, 0xdeadbeef);
+          const std::array<uint32_t, 2> words{0x0e0402f9U, 0x06061500U | modifiers};
+          auto inst = f.decoder->decode_window(words);
+          ASSERT_TRUE(inst.succeeded());
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, lane),
+                    modifiers == 0x6000 ? 0x0000beefU : 0x1234beefU);
+          EXPECT_EQ(f.wave->trapsts(), 0x100U);
+          EXPECT_EQ(f.wave->pending_alu_causes(), 0U);
+        }
+        for (bool ieee : {false, true}) {
+          struct Sample {
+            uint32_t a, b, expected;
+          };
+          const Sample samples[] = {
+              {0x7f812345, 0x3f800000, ieee ? 0x7fc12345U : 0x7f812345U},
+              {0, 0x7f812345, 0},
+              {0x3f7fffff, 0x00800000, 0},
+          };
+          for (const Sample &sample : samples) {
+            BridgeFixture f(arch, lanes, ArithmeticPolicy{semantics});
+            f.wave->set_mode_raw(ieee ? 0x200 : 0);
+            f.wave->set_exec(1);
+            f.wave->set_trapsts(0x100);
+            f.cu->write_vgpr(f.base(), 0, sample.a);
+            f.cu->write_vgpr(f.base() + 1, 0, sample.b);
+            const std::array<uint32_t, 2> words{0x0e0402f9U, 0x06060600U};
+            auto inst = f.decoder->decode_window(words);
+            ASSERT_TRUE(inst.succeeded());
+            ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+            EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), sample.expected);
+            EXPECT_EQ(f.wave->trapsts(), 0x100U);
+            EXPECT_EQ(f.wave->pending_alu_causes(), 0U);
+          }
+        }
+      }
+    }
+  }
+}
+
+// Probe 2A/6A/6B, 2026-12-03: inactive source + FI=0 obeys BOUND_CTRL
+// on both RDNA1/2 wave sizes. FI=1 instead fetches the inactive source.
+TEST(ArithBridgeTest, Rdna12LegacyMulDppInactiveBoundControl) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (unsigned lanes : {32U, 64U}) {
+      for (bool fi : {false, true}) {
+        for (bool bound : {false, true}) {
+          BridgeFixture f(arch, lanes, ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
+          const unsigned lane = lanes == 64 ? 33 : 1;
+          f.wave->set_exec(1ULL << lane);
+          f.wave->set_mode_raw(0x2f0);
+          f.cu->write_vgpr(f.base(), lane - 1, 0x3f800000);
+          f.cu->write_vgpr(f.base() + 1, lane, 0x40000000);
+          f.cu->write_vgpr(f.base() + 2, lane, 0x40400000);
+          const std::array<uint32_t, 2> words{
+              rdna1::build_vop2(rdna1::kVMulLegacyF32Vop2,
+                                {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 2})[0],
+              0xff000000U | (0x111U << 8) | (uint32_t(bound) << 19) | (uint32_t(fi) << 18)};
+          auto inst = f.decoder->decode_window(words);
+          ASSERT_TRUE(inst.succeeded());
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, lane), fi      ? 0x40000000U
+                                                         : bound ? 0U
+                                                                 : 0x40400000U);
+          EXPECT_EQ(f.wave->pending_alu_causes(), 0U);
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 } // namespace rocjitsu::amdgpu
