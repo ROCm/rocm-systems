@@ -527,6 +527,11 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaA2aLL128MaxBlocks = 72,
   .ddaA2aLL128MaxBlocksMinBytes = 256ULL*1024,
   .ddaA2aLL128MaxBlocksMaxBytes = 16ULL*1024*1024,
+  // Hierarchical AllGather from 16 MiB to 512 MiB of total receive on unregistered buffers, ahead of LL128. Larger
+  // messages fall through to the other tiers.
+  .ddaAgHierMinBytes = 16ULL*1024*1024,
+  .ddaAgHierMaxBytes = 512ULL*1024*1024,
+  .ddaAgHierScratchBytes = 512ULL*1024*1024,
 
   .ddaLL128BcTwoShotThreads = 256,  // two-shot broadcast: 256 threads
   // ReduceScatter LL128 block size, LL128 kernel crossover, and the LL cap on large comms.
