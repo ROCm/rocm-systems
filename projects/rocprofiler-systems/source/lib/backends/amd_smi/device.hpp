@@ -6,6 +6,7 @@
 #include "backends/amd_smi/gpu_types.hpp"
 #include "backends/amd_smi/nic_types.hpp"
 #include "backends/amd_smi/sdma_feature.hpp"
+#include "common/pci_bdf.hpp"
 
 #include <algorithm>
 #include <concepts>
@@ -73,6 +74,7 @@ concept sdma_session_contract = sdma_session_types<T> && sdma_session_queries<T>
 template <typename T>
 concept nic_session_types = requires {
     typename T::nic_asic_info_t;
+    typename T::nic_bus_info_t;
     typename T::nic_port_info_t;
     typename T::nic_rdma_devices_info_t;
     typename T::nic_stat_t;
@@ -80,13 +82,15 @@ concept nic_session_types = requires {
 
 template <typename T>
 concept nic_session_queries =
-    requires(T sess, T::processor_handle ph, T::nic_asic_info_t* nap,
-             T::nic_port_info_t* npp, T::nic_rdma_devices_info_t* ndp,
-             std::uint8_t port_idx, std::uint32_t* cp, T::nic_stat_t* nsp) {
-        { sess.get_nic_asic_info(ph, nap) };
-        { sess.get_nic_port_info(ph, npp) };
-        { sess.get_nic_rdma_dev_info(ph, ndp) };
-        { sess.get_nic_rdma_port_statistics(ph, port_idx, cp, nsp) };
+    requires(T sess, T::processor_handle handle, T::nic_asic_info_t* nap,
+             T::nic_bus_info_t* nbp, T::nic_port_info_t* npp,
+             T::nic_rdma_devices_info_t* ndp, std::uint8_t port_idx, std::uint32_t* count,
+             T::nic_stat_t* nsp) {
+        { sess.get_nic_asic_info(handle, nap) };
+        { sess.get_nic_bus_info(handle, nbp) };
+        { sess.get_nic_port_info(handle, npp) };
+        { sess.get_nic_rdma_dev_info(handle, ndp) };
+        { sess.get_nic_rdma_port_statistics(handle, port_idx, count, nsp) };
     };
 
 template <typename T>
@@ -212,6 +216,16 @@ public:
         typename Backend::nic_asic_info_t raw{};
         m_session->get_nic_asic_info(m_handle, &raw);
         return { raw.product_name, raw.vendor_name };
+    }
+
+    [[nodiscard]] nic::pci_address get_nic_pci_address() const
+    {
+        typename Backend::nic_bus_info_t raw{};
+        m_session->get_nic_bus_info(m_handle, &raw);
+        return { .domain = static_cast<std::uint32_t>(raw.bdf.domain_number),
+                 .location_id =
+                     common::pci_location_id(raw.bdf.bus_number, raw.bdf.device_number,
+                                             raw.bdf.function_number) };
     }
 
     [[nodiscard]] nic::port_info get_nic_port_info() const

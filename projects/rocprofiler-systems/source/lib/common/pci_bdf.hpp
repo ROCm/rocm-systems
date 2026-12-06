@@ -50,6 +50,16 @@ format_pci_bdf_from_location_id(std::uint32_t domain, std::uint32_t location_id)
     return format_pci_bdf(domain, bus, device, function);
 }
 
+// Encode bus/device/function as a KFD/rocprofiler-sdk PCIe location_id
+// (rocprofiler_agent_v0_t::location_id, agent::location_id);
+[[nodiscard]] constexpr std::uint32_t
+pci_location_id(std::uint16_t bus, std::uint16_t device, std::uint16_t function) noexcept
+{
+    return ((bus & PCI_BDF_BUS_MASK) << PCI_BDF_BUS_SHIFT) |
+           ((device & PCI_BDF_DEVICE_MASK) << PCI_BDF_DEVICE_SHIFT) |
+           (function & PCI_BDF_FUNCTION_MASK);
+}
+
 // The rocminfo "BDFID": (domain << 16) | (bus << 8) | (device << 3) | function, matching
 // ROCR's std::uint32_t HSA_AMD_AGENT_INFO_BDFID (domain in the upper 16 bits). The domain
 // keeps otherwise-identical devices distinct across PCI domains; single-domain values are
@@ -60,9 +70,7 @@ pci_bdfid(std::uint64_t domain, std::uint16_t bus, std::uint16_t device,
 {
     return static_cast<std::uint32_t>(
         ((domain & PCI_BDF_DOMAIN_MASK) << PCI_BDF_DOMAIN_SHIFT) |
-        ((bus & PCI_BDF_BUS_MASK) << PCI_BDF_BUS_SHIFT) |
-        ((device & PCI_BDF_DEVICE_MASK) << PCI_BDF_DEVICE_SHIFT) |
-        (function & PCI_BDF_FUNCTION_MASK));
+        pci_location_id(bus, device, function));
 }
 
 // Parse a canonical BDF string ("domain:bus:device.function", as produced by
