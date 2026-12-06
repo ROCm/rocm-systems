@@ -102,6 +102,10 @@ struct rcclArchThresholds {
   // these replace symMinR2 / symMaxR2 / symMaxR2Graph for AllGather. 0 = no hierarchical window.
   size_t agHierSymMinR2;
   size_t agHierSymMaxR2;
+  // The same for the hierarchical AllReduce. MultiNode applies when nHosts > 1; 0 = same as arHierSymMinR2.
+  size_t arHierSymMinR2;
+  size_t arHierSymMinR2MultiNode;
+  size_t arHierSymMaxR2;
 
   // Rank-scaled tier caps, bytes per rank. On a comm of at least
   // rankScaledMinRanks ranks, a non-zero entry replaces the matching
