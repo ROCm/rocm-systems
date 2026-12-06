@@ -274,6 +274,26 @@ TEST(ConversionCvtNearestI32F32W64Gfx1250, Arithmetic) {
                                   Conversion32::Nearest);
 }
 
+// CDNA3/4 integer-to-F32 entries validate instruction controls before declining status.
+TEST(ConversionCvtF32IntegerCdna, InvalidModifiersPrecedeUnsupportedStatus) {
+  auto check = [](auto convert) {
+    for (uint64_t exec : {uint64_t(0), UINT64_MAX}) {
+      const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      EXPECT_EQ(convert(flags, exec, RJ_ARITH_ALU_ABS_A, nullptr, nullptr),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(convert(flags, exec, 0, nullptr, nullptr), RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    }
+  };
+  check(rj_arith_v_cvt_f32_i32_w32_gfx942);
+  check(rj_arith_v_cvt_f32_i32_w64_gfx942);
+  check(rj_arith_v_cvt_f32_u32_w32_gfx942);
+  check(rj_arith_v_cvt_f32_u32_w64_gfx942);
+  check(rj_arith_v_cvt_f32_i32_w32_gfx950);
+  check(rj_arith_v_cvt_f32_i32_w64_gfx950);
+  check(rj_arith_v_cvt_f32_u32_w32_gfx950);
+  check(rj_arith_v_cvt_f32_u32_w64_gfx950);
+}
+
 // gfx942 shares the RDNA3 model and matches MI300X captures.
 TEST(ConversionCvtF32I32W32Gfx942, Arithmetic) {
   check_float32<32, false, true>(rj_arith_v_cvt_f32_i32_w32_gfx942, Conversion32::SignedToFloat);

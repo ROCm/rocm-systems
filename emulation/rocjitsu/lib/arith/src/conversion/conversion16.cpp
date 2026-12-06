@@ -915,11 +915,6 @@ int rj_arith_v_cvt_f16_i16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    if (int error =
-            rj_arith_v_cvt_f16_i16_w32_gfx12(rocjitsu::arith::without_fp_status(flags), 0,
-                                             instruction_flags, nullptr, nullptr, nullptr)) {
-      return error;
-    }
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rj_arith_v_cvt_f16_i16_w32_gfx12(flags, exec_mask, instruction_flags, d, a, nullptr);
@@ -934,11 +929,6 @@ int rj_arith_v_cvt_f16_i16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    if (int error =
-            rj_arith_v_cvt_f16_i16_w64_gfx12(rocjitsu::arith::without_fp_status(flags), 0,
-                                             instruction_flags, nullptr, nullptr, nullptr)) {
-      return error;
-    }
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rj_arith_v_cvt_f16_i16_w64_gfx12(flags, exec_mask, instruction_flags, d, a, nullptr);
@@ -953,11 +943,6 @@ int rj_arith_v_cvt_f16_u16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    if (int error =
-            rj_arith_v_cvt_f16_u16_w32_gfx12(rocjitsu::arith::without_fp_status(flags), 0,
-                                             instruction_flags, nullptr, nullptr, nullptr)) {
-      return error;
-    }
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rj_arith_v_cvt_f16_u16_w32_gfx12(flags, exec_mask, instruction_flags, d, a, nullptr);
@@ -972,11 +957,6 @@ int rj_arith_v_cvt_f16_u16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    if (int error =
-            rj_arith_v_cvt_f16_u16_w64_gfx12(rocjitsu::arith::without_fp_status(flags), 0,
-                                             instruction_flags, nullptr, nullptr, nullptr)) {
-      return error;
-    }
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rj_arith_v_cvt_f16_u16_w64_gfx12(flags, exec_mask, instruction_flags, d, a, nullptr);

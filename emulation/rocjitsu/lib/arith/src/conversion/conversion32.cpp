@@ -344,10 +344,8 @@ int rj_arith_v_cvt_f32_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
   }
 
   instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  return rj_arith_v_cvt_f32_i32_w32_gfx12(flags, exec_mask, instruction_flags, d, a, nullptr);
+  return convert<rocjitsu::arith::Conversion32::SignedToFloat, true>(flags, exec_mask,
+                                                                     instruction_flags, d, a);
 }
 
 // Convert I32 to F32 for selected lanes.
@@ -360,10 +358,8 @@ int rj_arith_v_cvt_f32_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
   }
 
   instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  return rj_arith_v_cvt_f32_i32_w64_gfx12(flags, exec_mask, instruction_flags, d, a, nullptr);
+  return convert_wave64<rocjitsu::arith::Conversion32::SignedToFloat, true>(
+      flags, exec_mask, instruction_flags, d, a);
 }
 
 // Convert U32 to F32 for selected lanes.
@@ -376,10 +372,8 @@ int rj_arith_v_cvt_f32_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
   }
 
   instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  return rj_arith_v_cvt_f32_u32_w32_gfx12(flags, exec_mask, instruction_flags, d, a, nullptr);
+  return convert<rocjitsu::arith::Conversion32::UnsignedToFloat, true>(flags, exec_mask,
+                                                                       instruction_flags, d, a);
 }
 
 // Convert U32 to F32 for selected lanes.
@@ -392,10 +386,8 @@ int rj_arith_v_cvt_f32_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
   }
 
   instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  return rj_arith_v_cvt_f32_u32_w64_gfx12(flags, exec_mask, instruction_flags, d, a, nullptr);
+  return convert_wave64<rocjitsu::arith::Conversion32::UnsignedToFloat, true>(
+      flags, exec_mask, instruction_flags, d, a);
 }
 
 // Convert F32 to I32 for selected lanes.

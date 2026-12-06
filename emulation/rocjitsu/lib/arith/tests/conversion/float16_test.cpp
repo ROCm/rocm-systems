@@ -9,6 +9,7 @@
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
 
+#include <algorithm>
 #include <bit>
 #include <gtest/gtest.h>
 #include <stdint.h>
@@ -360,6 +361,30 @@ TEST(ConversionFloat16Gfx12, ExactMatchesHardware) {
                                    0xa5a50000U);
   expect_captured_conversion<1, 1>(rj_arith_v_cvt_f32_f16_w32_gfx12, 0, 0xd70f7c01, 0, 0, d,
                                    0x7fc02000);
+}
+
+// These CDNA5 entry points reject status before validating modifiers or touching operands.
+TEST(ConversionCvtF16IntegerGfx1250, UnsupportedStatusPrecedesInvalidModifiers) {
+  auto check = [](auto convert) {
+    uint32_t input[64]{}, output[64]{};
+    const uint32_t *a = input;
+    uint32_t *d = output;
+    std::fill_n(output, 64, 0xdeadbeefU);
+    for (uint64_t exec : {uint64_t(0), UINT64_MAX}) {
+      uint32_t status = 0x8055;
+      EXPECT_EQ(convert(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec,
+                        RJ_ARITH_ALU_ABS_A, &d, &a, &status),
+                RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(status, 0x8055U);
+      for (auto word : output) {
+        EXPECT_EQ(word, 0xdeadbeefU);
+      }
+    }
+  };
+  check(rj_arith_v_cvt_f16_i16_w32_gfx1250);
+  check(rj_arith_v_cvt_f16_i16_w64_gfx1250);
+  check(rj_arith_v_cvt_f16_u16_w32_gfx1250);
+  check(rj_arith_v_cvt_f16_u16_w64_gfx1250);
 }
 
 // gfx1250 inherits the gfx12 model but stays loose-only pending gfx1250 captures.
