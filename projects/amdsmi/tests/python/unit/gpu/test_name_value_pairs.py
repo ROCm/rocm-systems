@@ -97,6 +97,9 @@ class TestAmdSmiNameValuePairs(unittest.TestCase):
 
     def test_this_build_reads_its_own_records(self):
         # No mock: the library this module was built with returns amdsmi_name_value_t records.
+        module = amdsmi.amdsmi_wrapper._module_version()
+        if module is not None and module != _utils._library_version():
+            self.skipTest("the loaded library is not from this module's build")
         pairs = [("clk_gfxclk", 1500), ("clk_socclk", 1100)]
         buffer = (_NameValue * len(pairs))()
         for i, (name, value) in enumerate(pairs):
