@@ -1628,7 +1628,6 @@ hsa_status_t hsa_amd_interop_map_buffer_with_size(uint32_t num_agents, hsa_agent
   core::Agent** core_agents = short_agents;
   if (num_agents > tinyArraySize) {
     core_agents = new core::Agent* [num_agents];
-    if (core_agents == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
 
   MAKE_SCOPE_GUARD([&]() {
@@ -1698,7 +1697,6 @@ hsa_status_t hsa_amd_ipc_memory_attach(const hsa_amd_ipc_memory_t* ipc, size_t l
     core_agents = new core::Agent*[num_agents];
   else
     core_agents = (core::Agent**)alloca(sizeof(core::Agent*) * num_agents);
-  if (core_agents == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   MAKE_SCOPE_GUARD([&]() {
     if (num_agents > tinyArraySize) delete[] core_agents;
   });
