@@ -154,15 +154,14 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
 
             int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
                               r.v + 2, r.v + 4, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (Width != 64 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
             // FP32 and FP64 support exact numeric results on this domain on both
-            // architectures; loose-only entry points reject them. Neither format currently
-            // supports FP status.
+            // architectures; loose-only entry points reject them. FP64 has separate captured status goldens.
             if (!exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               r.expect_preserved(input, 0, 0);
@@ -170,7 +169,13 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
               continue;
             }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            EXPECT_EQ(fp_status, 0x80000000U);
+            if (Width == 64 && gfx12 && exec_mask && !(instruction_flags & RJ_ARITH_ALU_CLAMP) &&
+                (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                 semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY)) {
+              EXPECT_EQ(fp_status & ~0x3bu, 0x80000000U);
+            } else {
+              EXPECT_EQ(fp_status, 0x80000000U);
+            }
             compute_fma_expected<Width>(input, exec_mask, instruction_flags, aliasing_offset,
                                         expected_registers, gfx12, Accumulate);
 

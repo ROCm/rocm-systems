@@ -61,9 +61,14 @@ inline Uint128 fma_shift_jam128(Uint128 value, int distance) {
   return (value >> distance) | Uint128((value << (128 - distance)) != 0);
 }
 
+struct FmaRoundingF64 {
+  bool inexact = false;
+  bool overflow = false;
+};
+
 // Round significand * 2^exponent to IEEE bits in the selected guest rounding mode.
 inline uint64_t fma_round_ieee(Uint128 significand, int exponent, bool negative,
-                               unsigned rounding) {
+                               unsigned rounding, FmaRoundingF64 *status = nullptr) {
   using F = FmaF64Format;
   using T = typename F::Bits;
   T sign = negative ? F::sign : 0;
@@ -72,6 +77,7 @@ inline uint64_t fma_round_ieee(Uint128 significand, int exponent, bool negative,
   }
   int highest = fma_top_bit128(significand);
   if (highest + exponent > F::bias) {
+    if (status) *status = {true, true};
     return sign | fma_overflow_ieee(negative, rounding);
   }
   int normal_shift = highest - F::fraction, subnormal_shift = 1 - F::bias - F::fraction - exponent;
@@ -85,6 +91,7 @@ inline uint64_t fma_round_ieee(Uint128 significand, int exponent, bool negative,
     guard = shift <= 128 && ((significand >> (shift - 1)) & 1) != 0;
     sticky = shift > 128 ? significand != 0 : shift > 1 && (significand << (129 - shift)) != 0;
   }
+  if (status) status->inexact = guard || sticky;
   if ((rounding == 0 && guard && (sticky || (kept & 1) != 0)) ||
       ((guard || sticky) && rounding == (negative ? 2U : 1U))) {
     ++kept;
@@ -95,6 +102,7 @@ inline uint64_t fma_round_ieee(Uint128 significand, int exponent, bool negative,
     ++result_exponent;
   }
   if (result_exponent > F::bias) {
+    if (status) *status = {true, true};
     return sign | fma_overflow_ieee(negative, rounding);
   }
   if ((Uint128(1) << F::fraction) > kept) {

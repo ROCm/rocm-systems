@@ -359,3 +359,28 @@ TEST(FpF64Cdna, InvalidOpCanonicalNegativeNan) {
     }
   }
 }
+
+TEST(FpF64Rdna, TininessAtMinimumNormalAndSeededFlags) {
+  constexpr uint64_t below_one = 0x3fefffffffffffffULL;
+  constexpr uint64_t smallest_normal = 0x0010000000000000ULL;
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    uint32_t words[8][64]{};
+    uint32_t *d[] = {words[6], words[7]};
+    const uint32_t *a[] = {words[0], words[1]}, *b[] = {words[2], words[3]};
+    const uint32_t *c[] = {words[4], words[5]};
+    words[0][63] = uint32_t(below_one);
+    words[1][63] = uint32_t(below_one >> 32);
+    words[3][63] = uint32_t(smallest_normal >> 32);
+    words[6][0] = 0xdeadbeef;
+    for (auto semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                           RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      uint32_t status = 0x80000001u;
+      ASSERT_EQ(rj_arith_v_fma_f64_w64_gfx12(cpu | semantics, 1ULL << 63, 0, d, a, b, c, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(words[7][63], uint32_t(smallest_normal >> 32));
+      EXPECT_EQ(words[6][63], 0u);
+      EXPECT_EQ(words[6][0], 0xdeadbeefu);
+      EXPECT_EQ(status, 0x80000031u);
+    }
+  }
+}

@@ -70,7 +70,7 @@ FMA64_SUFFIX = {
     'cdna5': '_gfx1250',
     'cdna1': '_gfx950',
     'cdna2': '_gfx950',
-    'rdna1': '_gfx950',
+    'rdna1': '_gfx1010',
 }
 
 
@@ -3943,10 +3943,12 @@ def test_older_radeon_fp64_routes_and_policy(arch):
         suffix = (
             '_gfx10'
             if match[1] == 'VLdexpF64'
-            else '_gfx10' if arch == 'rdna2' and match[1] == 'VFmaF64' else '_gfx950'
+            else '_gfx1010' if arch == 'rdna1' and match[1] == 'VFmaF64' else '_gfx10'
         )
         for wave in (32, 64):
             assert f'rj_arith_v_{expected[match[1]]}_f64_w{wave}{suffix},' in body
+        if match[1] in ('VAddF64', 'VMulF64', 'VFmaF64'):
+            assert 'UnsupportedOperandValue' not in body
         assert 'arithmetic_flags()' in body
         assert 'amdgpu::execute_v_' not in body
     assert found == expected.keys()

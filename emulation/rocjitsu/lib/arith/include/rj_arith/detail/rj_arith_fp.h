@@ -1121,12 +1121,13 @@ int rj_arith_v_mul_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
+// RDNA ADD/MUL/FMA preserve the existing SIMD numerical implementations. Strict
+// status accumulates INVALID, INPUT_DENORM, OVERFLOW, UNDERFLOW and INEXACT.
+// Encoded CLAMP suppresses causes. Pre-GFX12 DX10_CLAMP or encoded OMOD also
+// suppress causes; GFX12 OMOD retains operand causes and overflow. Compatibility
+// with a status pointer reports causes; numeric-only Compatibility accepts null.
 // FP64 arithmetic: two VGPRs per operand, holding each lane's low/high words.
-// Supports ALU ABS/NEG on present sources, OMOD and CLAMP. The exact arithmetic
-// matches gfx1201 and gfx1100 captures: RDNA3 and _gfx12 accept bit_exact_strict and resolve
-// Compatibility to bit_exact_strict.
-// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS. The _gfx10 FMA entry (RDNA2) is
-// loose-only. Exact and Compatibility honor guest RJ_ARITH_FP_ROUND_* for finite arithmetic and
+// Supports ALU ABS/NEG on present sources, OMOD and CLAMP. Exact and Compatibility honor guest RJ_ARITH_FP_ROUND_* for finite arithmetic and
 // output scaling without changing host controls. Loose may use host nearest rounding. Host
 // nearest-even rounding and enabled denormals are required. Whole VGPR aliases may cross operand
 // halves; sources are read before destination writes. ADD/MUL/FMA use APIs without _gfx12 for RDNA3
@@ -1181,7 +1182,33 @@ int rj_arith_v_fma_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *trapsts);
 
-// RDNA2 FMA inherits the RDNA3 numeric model; strict exact is unsupported pending gfx10 captures.
+// RDNA1/2 ADD/MUL and RDNA1 FMA preserve their inherited Loose and best-effort models.
+// Strict and Compatibility use the captured RDNA arithmetic and FP status rules.
+int rj_arith_v_add_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                           uint32_t *trapsts);
+
+int rj_arith_v_add_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                           uint32_t *trapsts);
+
+int rj_arith_v_mul_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                           uint32_t *trapsts);
+
+int rj_arith_v_mul_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                           uint32_t *trapsts);
+
+int rj_arith_v_fma_f64_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                           const uint32_t *const *c, uint32_t *trapsts);
+
+int rj_arith_v_fma_f64_w64_gfx1010(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                           const uint32_t *const *c, uint32_t *trapsts);
+
+// GFX10.3 FMA uses the captured pre-GFX12 RDNA arithmetic model.
 int rj_arith_v_fma_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,

@@ -495,7 +495,8 @@ TEST(ArithBridgeTest, Fma64DirectedGuestRounding) {
   for (bool rdna3 : {false, true}) {
     for (unsigned lanes : {32u, 64u}) {
       for (unsigned rounding = 1; rounding < 4; ++rounding) {
-        BridgeFixture fixture(rdna3, lanes);
+        BridgeFixture fixture(rdna3, lanes, {ArithmeticSemantics::BitExactStrictWithFpStatus});
+        fixture.wave->set_trapsts(0x20);
         ASSERT_FALSE(::testing::Test::HasFatalFailure());
         fixture.wave->set_mode_raw((rounding << 2) | (3u << 6));
         fixture.wave->set_exec(uint64_t{1} << (lanes - 1));
@@ -514,6 +515,8 @@ TEST(ArithBridgeTest, Fma64DirectedGuestRounding) {
         ASSERT_TRUE(instruction.succeeded());
         ASSERT_TRUE(
             fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        EXPECT_EQ(fixture.wave->trapsts(), 0x20u);
+        EXPECT_EQ(fixture.wave->pending_alu_causes(), 0x20u);
         const uint64_t actual =
             fixture.cu->read_vgpr(fixture.base() + 6, lanes - 1) |
             (uint64_t(fixture.cu->read_vgpr(fixture.base() + 7, lanes - 1)) << 32);
@@ -6863,9 +6866,11 @@ TEST(ArithBridgeTest, DoubleBinaryPairAliasesAndPolicies) {
               auto instruction = fixture.decoder->decode_window(words);
               ASSERT_TRUE(instruction.succeeded());
               fixture.recorder->writes.clear();
+              const bool minmax = operation < (rdna3 ? 2u : 4u);
+              const bool rejected = required && minmax;
               EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                             .failed(),
-                        required);
+                        rejected);
               uint64_t written[2] = {};
               for (const auto &write : fixture.recorder->writes) {
                 ASSERT_GE(write.reg, 2u);
@@ -6873,17 +6878,17 @@ TEST(ArithBridgeTest, DoubleBinaryPairAliasesAndPolicies) {
                 EXPECT_EQ(write.bytes, 0xf);
                 written[write.reg - 2] |= write.lanes;
               }
-              EXPECT_EQ(written[0], required ? 0 : exec_mask);
-              EXPECT_EQ(written[1], required ? 0 : exec_mask);
-              const double core = operation < (rdna3 ? 2u : 4u) ? (operation % 2 ? 2.5 : 1.5)
-                                                                : (operation % 2 ? 3.75 : 4.0);
+              EXPECT_EQ(written[0], rejected ? 0 : exec_mask);
+              EXPECT_EQ(written[1], rejected ? 0 : exec_mask);
+              const double core =
+                  minmax ? (operation % 2 ? 2.5 : 1.5) : (operation % 2 ? 3.75 : 4.0);
               const double result = core * (vop2 || (rdna3 && preserve_denorm) ? 1 : 2);
               for (unsigned lane = 0; lane < lanes; ++lane) {
                 const uint64_t bits =
                     fixture.cu->read_vgpr(fixture.base() + 2, lane) |
                     (uint64_t(fixture.cu->read_vgpr(fixture.base() + 3, lane)) << 32);
                 const double actual = std::bit_cast<double>(bits);
-                EXPECT_NEAR(actual, !required && ((exec_mask >> lane) & 1) ? result : 2.5, 1e-12);
+                EXPECT_NEAR(actual, !rejected && ((exec_mask >> lane) & 1) ? result : 2.5, 1e-12);
               }
             }
           }
@@ -8257,11 +8262,8 @@ TEST(ArithBridgeTest, DoubleFmaPairAliasesModifiersAndPolicies) {
               ASSERT_TRUE(instruction.succeeded());
               fixture.recorder->reads.clear();
               fixture.recorder->writes.clear();
-              // Both architectures accept strict exact numeric requests; neither reports status.
-              const bool rejected = policy_kind == 3;
-              EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                            .failed(),
-                        rejected);
+              ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                              .succeeded());
               uint64_t written[2]{};
               for (const auto &write : fixture.recorder->writes) {
                 ASSERT_GE(write.reg, destination);
@@ -8269,13 +8271,18 @@ TEST(ArithBridgeTest, DoubleFmaPairAliasesModifiersAndPolicies) {
                 EXPECT_EQ(write.bytes, 0xf);
                 written[write.reg - destination] |= write.lanes;
               }
-              EXPECT_EQ(written[0], rejected ? 0 : exec_mask);
-              EXPECT_EQ(written[1], rejected ? 0 : exec_mask);
-              EXPECT_EQ(fixture.wave->trapsts(), 0u);
+              EXPECT_EQ(written[0], exec_mask);
+              EXPECT_EQ(written[1], exec_mask);
+              // Lane zero has a denormal multiplicand. RDNA4 OMOD retains INPUT_DENORM,
+              // whereas CLAMP suppresses it. RDNA3 suppresses all causes with encoded OMOD.
+              const bool reporting = policy_kind == 0 || policy_kind == 3;
+              const bool input_denorm = reporting && !rdna3 && preserve_denorm && modifier != 7;
+              EXPECT_EQ(fixture.wave->trapsts(),
+                        input_denorm ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0U);
               for (unsigned lane = 0; lane < lanes; ++lane) {
                 uint64_t expected =
                     initial[destination][lane] | (uint64_t(initial[destination + 1][lane]) << 32);
-                if (!rejected && ((exec_mask >> lane) & 1)) {
+                if ((exec_mask >> lane) & 1) {
                   double operands[3];
                   for (unsigned i = 0; i < 3; ++i) {
                     operands[i] = inputs[i][lane];
@@ -19776,7 +19783,11 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
   };
   for (const auto &profile : profiles) {
     for (unsigned lanes : {32U, 64U}) {
-      for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrict,
+            ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
+        const bool reporting = semantics == ArithmeticSemantics::Compatibility ||
+                               semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
         BridgeFixture f(profile.arch, lanes, ArithmeticPolicy{semantics});
         ASSERT_NE(f.wave, nullptr);
         const auto encode = [&](int operation, unsigned destination, uint8_t omod = 0,
@@ -19798,7 +19809,7 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
         };
         const auto execute = [&](int operation, unsigned destination, uint32_t mode, uint64_t a,
                                  uint64_t b, uint64_t c, uint64_t expected, uint8_t omod = 0,
-                                 bool clamp = false) {
+                                 bool clamp = false, uint32_t causes = 0) {
           SCOPED_TRACE(::testing::Message() << profile.arch << '/' << lanes << '/' << int(semantics)
                                             << '/' << operation << '/' << mode << '/' << int(omod));
           f.wave->set_mode_raw(mode);
@@ -19840,10 +19851,7 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
               EXPECT_EQ(actual, wanted) << lane;
             }
           }
-          const uint32_t causes = semantics == ArithmeticSemantics::Compatibility && operation == 3
-                                      ? RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT
-                                      : 0;
-          EXPECT_EQ(f.wave->trapsts(), 0x100U | causes);
+          EXPECT_EQ(f.wave->trapsts(), 0x100U | (reporting ? causes : 0));
         };
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           for (int operation = 0; operation < 4; ++operation) {
@@ -19856,19 +19864,26 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
             const uint64_t expected =
                 operation == 3 ? uint64_t(rounding == 1)
                                : 0x3ff0000000000000ULL + (operation == 1 ? 2 : 0) + (rounding == 1);
-            execute(operation, 0, 0xf0 | (rounding << 2), a, b, 0x3ff0000000000000ULL, expected);
+            execute(operation, 0, 0xf0 | (rounding << 2), a, b, 0x3ff0000000000000ULL, expected, 0,
+                    false, RJ_ARITH_EXCEPTION_INEXACT | (operation == 3 ? RJ_ARITH_EXCEPTION_UNDERFLOW : 0));
           }
         }
         for (int operation = 0; operation < 3; ++operation) {
           for (bool ieee : {false, true}) {
-            const bool quiet = ieee || operation != 2 || profile.arch != rocjitsu::IsaFamily::Rdna2;
+            // gfx1010 and gfx1036 preserve an encoded sNaN under CLAMP when IEEE and
+            // DX10_CLAMP are clear. IEEE quiets it without changing the payload.
+            const bool loose = semantics == ArithmeticSemantics::Loose;
+            const bool quiet =
+                ieee || (loose && (operation != 2 || profile.arch != rocjitsu::IsaFamily::Rdna2));
             execute(operation, 0, 0xf0 | (ieee ? Wavefront::IEEE_BIT : 0), 0x7ff0000000000123ULL,
                     0x3ff0000000000000ULL, 0, quiet ? 0x7ff8000000000123ULL : 0x7ff0000000000123ULL,
                     0, true);
           }
           for (unsigned rounding = 0; rounding < 4; ++rounding) {
-            const bool fused_rounding =
-                operation == 2 && profile.arch != rocjitsu::IsaFamily::Rdna2;
+            // Silicon flushes this div:2 result to +0 in every rounding mode.
+            // The legacy RDNA1 Loose FMA can round it up to the minimum normal.
+            const bool fused_rounding = semantics == ArithmeticSemantics::Loose &&
+                                        operation == 2 && profile.arch == rocjitsu::IsaFamily::Rdna1;
             execute(operation, 6, 0x40 | (rounding << 2), 0x001fffffffffffffULL,
                     operation == 0 ? 0 : 0x3ff0000000000000ULL, 0,
                     fused_rounding && rounding <= 1 ? 0x0010000000000000ULL : 0, 3);

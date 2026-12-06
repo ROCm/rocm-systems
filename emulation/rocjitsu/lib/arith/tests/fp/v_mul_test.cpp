@@ -154,25 +154,29 @@ TEST(FpMulF32W64Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpMulF64W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<64, 32>(
-      rj_arith_v_mul_f64_w32_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true);
+      rj_arith_v_mul_f64_w32_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.compatibility_reports_status = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpMulF64W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<64, 32>(
-      rj_arith_v_mul_f64_w32, [](double x, double y) { return x * y; }, /*gfx12=*/false);
+      rj_arith_v_mul_f64_w32, [](double x, double y) { return x * y; }, /*gfx12=*/false,
+      /*fp_status_supported=*/true, {.compatibility_reports_status = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpMulF64W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<64, 64>(
-      rj_arith_v_mul_f64_w64_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true);
+      rj_arith_v_mul_f64_w64_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.compatibility_reports_status = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpMulF64W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<64, 64>(
-      rj_arith_v_mul_f64_w64, [](double x, double y) { return x * y; }, /*gfx12=*/false);
+      rj_arith_v_mul_f64_w64, [](double x, double y) { return x * y; }, /*gfx12=*/false,
+      /*fp_status_supported=*/true, {.compatibility_reports_status = true});
 }
 
 // Reject unqualified status domains before touching outputs; on gfx12 Compatibility reports

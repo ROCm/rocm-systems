@@ -111,9 +111,7 @@ CONVERSION_ARCH_SUFFIX = {
     'rdna2': '_gfx10',
 }
 
-# Architecture suffix of the FP64 FMA entry points. RDNA2 has no capture yet,
-# so it calls the loose-only _gfx10 entry; RDNA3, RDNA3.5, RDNA4, CDNA3, and CDNA4
-# accept bit-exact semantics.
+# RDNA1 and RDNA2 retain separate legacy entry points for loose numeric modes.
 FMA64_ARCH_SUFFIX = {
     'rdna2': '_gfx10',
     'rdna3': '',
@@ -124,7 +122,7 @@ FMA64_ARCH_SUFFIX = {
     'cdna5': '_gfx1250',
     'cdna1': '_gfx950',
     'cdna2': '_gfx950',
-    'rdna1': '_gfx950',
+    'rdna1': '_gfx1010',
 }
 
 CONVERSION16_NAMES = {
@@ -2374,10 +2372,9 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
     if len(dst) != 1 or len(src) != 2:
         return None
     api = 'rj_arith_' + mnemonic.lower()
-    if (arch.startswith('cdna') or arch in OLDER_RADEON_F64) and mnemonic in {
-        'V_ADD_F64',
-        'V_MUL_F64',
-    }:
+    if arch in OLDER_RADEON_F64 and mnemonic in ('V_ADD_F64', 'V_MUL_F64'):
+        api += '_gfx10'
+    elif arch.startswith('cdna') and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}:
         api += (
             '_gfx1250'
             if arch == 'cdna5'
@@ -2406,14 +2403,10 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         if is_vop3
         else ['  const uint64_t modifiers = 0;']
     )
-    if arch in OLDER_SELECTION_ARCHS:
-        # Leave gfx1150 FP64 ADD/MUL (_gfx950) guarded until re-routed off _gfx950.
-        guard = (
-            unqualified_half_guard()
-            if arch == 'rdna3_5' and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}
-            else inherited_half_qualification_guard(arch)
-        )
-        lines = guard + lines
+    if arch in OLDER_SELECTION_ARCHS and not (
+        arch in OLDER_RADEON_F64 and mnemonic in {'V_ADD_F64', 'V_MUL_F64'}
+    ):
+        lines = inherited_half_qualification_guard(arch) + lines
     lines += [
         f'  amdgpu::arith::execute_float_binary64(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',

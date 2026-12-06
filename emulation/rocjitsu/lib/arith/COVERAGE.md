@@ -423,15 +423,12 @@ unsuffixed RDNA3 numeric comparator, as described above.
 
 ## Older Radeon FP64 arithmetic
 
-Rocjitsu uses rj-arith for ADD, MUL, FMA and LDEXP on gfx1010 and gfx1030,
-for both wave widths. These bindings retain the inherited guest
-rounding, denormal, NaN and output-modifier policies. gfx1030 FMA keeps its
-existing Radeon model; the other bindings reuse the CDNA-named entry points
-because their preexisting numerical models agree. This reuse does not establish
-new hardware bit-exact qualification. Compatibility and Loose support these
-bindings, with scalar, AVX2 and AVX-512-v4 paths. gfx1150 instead shares
-RDNA 3's unsuffixed exact-capable FP64 arithmetic, division, rounding,
-transcendental, and `TRIG_PREOP` entry points (mode 2).
+RDNA1–4 ADD, MUL and FMA provide strict values and FP exception causes. The
+FP64 arithmetic core retains guard and sticky bits for guest-directed rounding
+and evaluates tininess at unbounded exponent precision. Both wave widths and
+all three host implementations were compared against gfx1010, gfx1036, gfx1100
+and gfx1201. gfx115x uses the gfx1100 proxy. Loose and best-effort retain their
+existing architecture-specific numeric paths. LDEXP qualifies independently.
 
 ## gfx1251 packed FP64
 
