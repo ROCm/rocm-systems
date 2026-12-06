@@ -858,7 +858,11 @@ TEST(MfmaBroadcast, F32HardwareCapture) {
 
 TEST(MfmaBroadcast, F16HardwareCapture) {
   const auto encode = [](int value) {
+#if defined(__FLT16_MANT_DIG__)
     return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
+#else
+    return uint32_t(half_bits(double(value))) * 0x10001u;
+#endif
   };
   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64, encode);
   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, encode);
