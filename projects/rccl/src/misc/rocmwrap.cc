@@ -81,7 +81,7 @@ static int ncclCuMemFunctionalProbe(CUdevice dev, int devOrdinal) {
     goto done;
 
   if (CUPROBE(cuMemCreate(&handle, granularity, &prop, 0)) != hipSuccess)
-    goto done; // 7.0.2.2-without-backport fails here
+    goto done; // 7.0.2.x without the backport fails here
   created = true;
 
   if (CUPROBE(cuMemAddressReserve(&ptr, granularity, granularity, 0, 0)) != hipSuccess) goto cleanup;
@@ -95,7 +95,7 @@ static int ncclCuMemFunctionalProbe(CUdevice dev, int devOrdinal) {
   accessDesc.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
   if (CUPROBE(cuMemSetAccess(ptr, granularity, &accessDesc, 1)) != hipSuccess) goto cleanup;
 
-  // register.cc queries: LEGACY_IPC is the op 7.0.2.2 rejects even though alloc/map above succeed.
+  // register.cc queries: a 7.0.2.x build without LEGACY_IPC support keeps cuMem off rather than failing registration.
   {
     CUdeviceptr base = 0;
     size_t baseSize = 0;
@@ -103,7 +103,7 @@ static int ncclCuMemFunctionalProbe(CUdevice dev, int devOrdinal) {
     int legacyIpcCap = 0;
     if (CUPROBE(cuMemGetAddressRange(&base, &baseSize, ptr)) != hipSuccess) goto cleanup;
     if (CUPROBE(cuPointerGetAttribute(&memType, CU_POINTER_ATTRIBUTE_MEMORY_TYPE, ptr)) != hipSuccess) goto cleanup;
-#if HIP_VERSION >= 71260540
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
     if (CUPROBE(cuPointerGetAttribute((void*)&legacyIpcCap, CU_POINTER_ATTRIBUTE_IS_LEGACY_CUDA_IPC_CAPABLE, base)) !=
         hipSuccess)
       goto cleanup;
