@@ -45,6 +45,7 @@ namespace rocjitsu {
 class SoC;
 class MesBlockModel;
 class SdmaBlockModel;
+class SmuBlockModel;
 class NbifHdpBlockModel;
 namespace amdgpu {
 class SdmaPacketCallbacks;
@@ -202,6 +203,8 @@ public:
 
   [[nodiscard]] int64_t bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
                                    bool write) override;
+  [[nodiscard]] int64_t begin_bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
+                                         bool write, std::function<void()> &completion) override;
   void dma_map(const simdojo::DmaRegion &region) override;
   void dma_unmap(const simdojo::DmaRegion &region) override;
   util::Result reset(simdojo::ResetKind kind, util::DiagnosticEmitter diag = {}) override;
@@ -293,7 +296,8 @@ private:
                                               uint64_t shared_limit, uint64_t private_base,
                                               uint64_t private_limit) override;
 
-  [[nodiscard]] int64_t access_registers(std::span<std::byte> buf, uint64_t offset, bool write);
+  [[nodiscard]] int64_t access_registers(std::span<std::byte> buf, uint64_t offset, bool write,
+                                         std::function<void()> &completion);
   [[nodiscard]] int64_t access_memory(std::span<std::byte> buf, uint64_t offset, bool write,
                                       std::span<std::byte> backing);
 
@@ -448,7 +452,9 @@ private:
   [[nodiscard]] std::function<void(const amdgpu::SdmaQueueProgress &)>
   make_sdma_progress_observer(const amdgpu::SdmaQueueContext &context);
 
-  void reset_registers();
+  void reset_registers(IpBlockModel *preserved = nullptr);
+  void reset_mode2();
+  util::Result reset_asic_state(util::DiagnosticEmitter diag, IpBlockModel *preserved = nullptr);
 
   /// @brief Build a model for every published block whose version is known, and
   ///        check that no two of them answer the same register.
@@ -553,6 +559,7 @@ private:
   /// @brief Queue-owning adapters, borrowed from @ref models_.
   MesBlockModel *mes_ = nullptr;
   SdmaBlockModel *sdma_ = nullptr;
+  SmuBlockModel *smu_ = nullptr;
   NbifHdpBlockModel *hdp_ = nullptr;
 
   /// @brief Video memory and the window onto it, owned as one thing.
