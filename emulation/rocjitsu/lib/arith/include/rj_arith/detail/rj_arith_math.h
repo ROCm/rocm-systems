@@ -188,7 +188,9 @@ int rj_arith_v_trig_preop_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // host nearest-even with denormals preserved; it never changes host controls.
 // APIs without _gfx12 take RDNA3 trapsts; _gfx12 takes excp_flag_user.
 // bit_exact_strict_with_fp_status reporting is unsupported on RDNA3 and with guest flushing on
-// RDNA4. Existing RDNA4 reporting with denormals preserved is retained; loose reporting is skipped.
+// RDNA4. With both denormal modes preserved and valid storage, gfx12 Compatibility
+// accumulates the same causes as strict-with-status. Guest flushing or a null pointer
+// selects numeric-only Compatibility.
 int rj_arith_v_sin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 
@@ -229,7 +231,9 @@ int rj_arith_v_cos_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
 // semantics preserve host FP state. Loose SIMD requires host nearest-even with denormals enabled.
 // APIs without _gfx12 take RDNA3 trapsts; _gfx12 takes excp_flag_user.
 // bit_exact_strict_with_fp_status reporting is unsupported on RDNA3 and with guest flushing on
-// RDNA4. Existing RDNA4 reporting with denormals preserved is retained; loose reporting is skipped.
+// RDNA4. With both denormal modes preserved and valid storage, gfx12 Compatibility
+// accumulates the same causes as strict-with-status. Guest flushing or a null pointer
+// selects numeric-only Compatibility.
 int rj_arith_v_sin_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 

@@ -42,7 +42,7 @@ def gen_vopd_execution(
         }
         api = 'rj_arith_' + name
         if arch == 'cdna5' and (not integer or cnd):
-            api += '_gfx12' if literal_fma else '_gfx1250'
+            api += '_gfx1250'
         if arch == 'rdna4' and not integer and not selection:
             api += '_gfx12'
         lines = [

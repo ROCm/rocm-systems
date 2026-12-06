@@ -54,6 +54,7 @@ struct BinaryArithmeticOptions {
   bool half_selectors = true;
   bool compatibility_reports_status = false;
   bool half_exact = true;
+  bool full_status_domain = false;
 };
 
 // Test ADD/SUB/SUBREV/MUL, using the independent scalar reference at the call site.
@@ -127,7 +128,8 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
                              result.v + aliasing_offset, result.v, result.v + 2, &fp_status);
             if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
                 (!fp_status_supported ||
-                 (instruction_flags & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK)))) {
+                 (!options.full_status_domain &&
+                  (instruction_flags & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK))))) {
               EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               result.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);

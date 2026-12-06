@@ -39,14 +39,6 @@ template <int Bits> int validate_compare(uint64_t flags, uint64_t mode) {
   return RJ_ARITH_SUCCESS;
 }
 
-// Accumulate across Wave64 halves before applying the inherited wave-wide
-// Compatibility switch: signaling comparisons report only when some active
-// selected operand is nonfinite.
-struct CompatibilityStatus {
-  uint32_t causes = 0;
-  bool nonfinite = false;
-};
-
 // Read one operand's selected IEEE encoding, independently of source modifiers.
 template <int Bits>
 uint64_t compare_input(const uint32_t *const *source, int lane, uint64_t mode, uint32_t high) {
@@ -60,24 +52,20 @@ uint64_t compare_input(const uint32_t *const *source, int lane, uint64_t mode, u
   return bits;
 }
 
-// Preserve the bridge's inherited signaling policy without changing numerical SIMD dispatch.
+// Classify active lanes for Compatibility without displacing numerical SIMD dispatch.
+// Matches mode 3: always reports INVALID (sNaN, plus qNaN under CLAMP) and INPUT_DENORM.
 template <int Bits>
 void classify_compatibility(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                            const uint32_t *const *a, const uint32_t *const *b,
-                            CompatibilityStatus &status) {
-  constexpr uint64_t magnitude = (1ULL << (Bits - 1)) - 1;
-  constexpr uint64_t infinity = Bits == 16   ? 0x7c00
-                                : Bits == 32 ? 0x7f800000
-                                             : 0x7ff0000000000000ULL;
+                            const uint32_t *const *a, const uint32_t *const *b, uint32_t &causes) {
+  const bool flush = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  const bool clamp = mode & RJ_ARITH_ALU_CLAMP;
   for (int lane = 0; lane < 32; ++lane) {
     if (!(exec_mask & (1U << lane))) {
       continue;
     }
     const uint64_t x = compare_input<Bits>(a, lane, mode, RJ_ARITH_ALU_HIGH_A);
     const uint64_t y = compare_input<Bits>(b, lane, mode, RJ_ARITH_ALU_HIGH_B);
-    status.nonfinite |= (x & magnitude) >= infinity || (y & magnitude) >= infinity;
-    status.causes |= rocjitsu::arith::float_compare_exceptions<Bits>(
-        x, y, flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, true);
+    causes |= rocjitsu::arith::float_compare_exceptions<Bits>(x, y, flush, clamp);
   }
 }
 
@@ -85,7 +73,7 @@ void classify_compatibility(uint64_t flags, uint32_t exec_mask, uint64_t mode,
 template <int Bits, unsigned Predicate>
 int evaluate_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                     const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user,
-                    CompatibilityStatus *compatibility_status = nullptr) {
+                    uint32_t *compatibility_status = nullptr) {
   if (!exec_mask) {
     *d = 0;
     return RJ_ARITH_SUCCESS;
@@ -187,12 +175,12 @@ int compare_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *
   if (int error = validate_compare<Bits>(flags, mode)) {
     return error;
   }
-  CompatibilityStatus status;
-  const int error = evaluate_wave32<Bits, Predicate>(
-      flags, exec_mask, mode, d, a, b, excp_flag_user,
-      compatibility && (mode & RJ_ARITH_ALU_CLAMP) ? &status : nullptr);
-  if (!error && status.nonfinite) {
-    *excp_flag_user |= status.causes;
+  uint32_t causes = 0;
+  const int error =
+      evaluate_wave32<Bits, Predicate>(flags, exec_mask, mode, d, a, b, excp_flag_user,
+                                       compatibility && excp_flag_user ? &causes : nullptr);
+  if (!error && compatibility && excp_flag_user && exec_mask) {
+    *excp_flag_user |= causes;
   }
   return error;
 }
@@ -204,8 +192,8 @@ int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *
                    const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user) {
   const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  const bool compatibility_reporting = compatibility && (mode & RJ_ARITH_ALU_CLAMP);
-  CompatibilityStatus compatibility_status;
+  const bool compatibility_reporting = compatibility && excp_flag_user;
+  uint32_t compatibility_status = 0;
   uint32_t masks[2] = {}, exceptions = 0;
 
   // Validate before source accesses or writes. Stage both halves so result or
@@ -268,8 +256,8 @@ int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *
   __builtin_memcpy(static_cast<void *>(d), &result, sizeof result);
   if (report) {
     *excp_flag_user |= exceptions;
-  } else if (compatibility_status.nonfinite) {
-    *excp_flag_user |= compatibility_status.causes;
+  } else if (compatibility_reporting && exec_mask) {
+    *excp_flag_user |= compatibility_status;
   }
   return RJ_ARITH_SUCCESS;
 }

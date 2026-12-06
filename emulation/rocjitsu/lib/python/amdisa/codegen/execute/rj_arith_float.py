@@ -2758,7 +2758,9 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
     inputs = src + dst if accumulate else src
     dx9 = 'DX9_ZERO' in mnemonic or mnemonic in GFX10_LEGACY_FMA
     api = 'rj_arith_v_fma' + ('_dx9_zero' if dx9 else '') + '_f32'
-    if arch in ('rdna4', 'cdna5'):
+    if arch == 'cdna5' and not dx9:
+        api += '_gfx1250'
+    elif arch in ('rdna4', 'cdna5'):
         api += '_gfx12'
     lines = (
         unqualified_half_guard()
@@ -3009,7 +3011,7 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     if arch == 'cdna4':
         api += '_gfx950'
     elif not selection and arch in ('rdna4', 'cdna5'):
-        api += '_gfx12'
+        api += '_gfx1250' if arch == 'cdna5' else '_gfx12'
     elif accumulate and arch in ('cdna1', 'cdna2', 'cdna3'):
         api += '_gfx942'
     if (
@@ -3515,7 +3517,9 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
     # Literal operands already appear in multiplication/addition order. FMAC
     # supplies old D explicitly so output staging cannot discard its addend.
     inputs = src + dst if accumulate else src
-    api = 'rj_arith_v_fma_f16' + ('_gfx12' if arch in ('rdna4', 'cdna5') else '')
+    api = 'rj_arith_v_fma_f16'
+    if arch in ('rdna4', 'cdna5'):
+        api += '_gfx1250' if arch == 'cdna5' else '_gfx12'
     if legacy_mad:
         api = 'rj_arith_' + (
             'v_mad_f16' if literal_mad or accumulate else mnemonic.lower()

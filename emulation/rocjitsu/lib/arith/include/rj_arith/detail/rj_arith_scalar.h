@@ -465,10 +465,10 @@ int rj_arith_s_cmp_nlt_f16(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // Scalar conversions execute once per wave and ignore EXEC, including zero;
 // d is required and SCC is unchanged. Operands are raw register bits. Sources
 // may originate from d storage. instruction_flags must be zero. Loose and exact
-// semantics are supported; explicit bit_exact_strict_with_fp_status reporting is unsupported.
-// Compatibility requires valid excp_flag_user storage and accumulates gfx12 conversion causes
+// semantics are supported. Strict-with-status and Compatibility accumulate gfx12 conversion causes
 // matching gfx1201 captures, with OVERFLOW and UNDERFLOW judged after rounding with an unbounded
-// exponent; RTZ packing leaves the status pointer unused.
+// exponent. Strict-with-status requires valid storage. Compatibility accepts null to
+// compute only the value. RTZ packing leaves the status pointer unused.
 // Integer-to-FP32
 // and FP32-to-FP16 accept RJ_ARITH_FP_ROUND_MASK (the destination format's MODE
 // field). Errors leave d unchanged. Requires host nearest-even rounding and enabled
@@ -560,8 +560,9 @@ int rj_arith_s_rndne_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d
 // zero upper half. Exact arithmetic rounds once to the destination format; Loose
 // may use an FP32 intermediate for FP16. SCC is unchanged.
 // instruction_flags must be zero. FP32 and FP16 support loose and exact semantics;
-// explicit bit_exact_strict_with_fp_status reporting is unsupported. Compatibility accumulates the
-// gfx12 scalar FMA causes into required excp_flag_user storage, judging overflow and tininess after
+// strict-with-status and Compatibility accumulate gfx12 scalar FMA causes. Explicit
+// reporting requires storage; null in Compatibility selects numeric-only execution.
+// These instructions judge overflow and tininess after
 // rounding the significand with the guest rounding mode and an unbounded exponent, as ADD and MUL
 // do (fp/rounding_status.h). A result stored as the minimum normal therefore still reports
 // UNDERFLOW when that rounding stays below it: at MODE 0xfa s_fmac_f32 stores 0x80800000 and
@@ -598,12 +599,11 @@ int rj_arith_s_fmamk_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d
 // to add/subtract/multiply; min/max ignore it. FP16_OVFL saturates finite FP16
 // overflow. Multiplication flushes tiny results before destination subnormal
 // rounding, so a value that would round up to the smallest normal may flush.
-// Loose and exact semantics are supported; explicit bit_exact_strict_with_fp_status reporting is
-// unsupported. Compatibility requires valid excp_flag_user storage and accumulates gfx12 scalar
+// Strict-with-status and Compatibility with storage accumulate gfx12 scalar
 // arithmetic/selection causes matching gfx1201 captures in every MODE: OVERFLOW and
 // UNDERFLOW are judged after rounding with the guest rounding mode and an unbounded
 // exponent, so a result stored as the minimum normal still underflows when that rounding
-// stays below it. Modes 0–2 leave status unused.
+// stays below it. Compatibility accepts null to omit status. Modes 0–2 leave status unused.
 // Add/subtract/multiply accept RJ_ARITH_FP_ROUND_MASK (the destination format's MODE
 // field). Exact results equal FMA(a, 1, b), FMA(a, 1, -b) and FMA(a, b, signed zero),
 // so subtraction negates a NaN b. A NaN selection result is the first NaN operand,

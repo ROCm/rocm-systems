@@ -166,7 +166,8 @@ void check_div_fmas(Call call, bool gfx12, const Cases &status_cases) {
             }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
             bool reporting =
-                gfx12 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+                gfx12 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                          semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY);
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {

@@ -56,6 +56,7 @@ add_library(
     dual/dual_gfx1150.cpp
     fp/scalar_repair.cpp
     fp/fma.cpp
+    fp/fma_gfx1250.cpp
     fp/separately_rounded_mad.cpp
     fp/binary.cpp
     fp/gfx1150_fp32.cpp

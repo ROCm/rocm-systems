@@ -37,7 +37,8 @@ TEST(FpAddF16W64Gfx11, Arithmetic) {
 TEST(FpAddF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_add_f32_w32_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false, {.compatibility_reports_status = true});
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -50,7 +51,8 @@ TEST(FpAddF32W32Gfx11, Arithmetic) {
 TEST(FpAddF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_add_f32_w64_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false, {.compatibility_reports_status = true});
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -111,7 +113,8 @@ TEST(FpSubF16W64Gfx11, Arithmetic) {
 TEST(FpSubF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_sub_f32_w32_gfx12, [](double x, double y) { return x - y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false, {.compatibility_reports_status = true});
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -124,7 +127,8 @@ TEST(FpSubF32W32Gfx11, Arithmetic) {
 TEST(FpSubF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_sub_f32_w64_gfx12, [](double x, double y) { return x - y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false, {.compatibility_reports_status = true});
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -257,7 +261,8 @@ TEST(FpSubrevF16W64Gfx10, Arithmetic) {
 TEST(FpSubrevF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_subrev_f32_w32_gfx12, [](double x, double y) { return y - x; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false, {.compatibility_reports_status = true});
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -270,7 +275,8 @@ TEST(FpSubrevF32W32Gfx11, Arithmetic) {
 TEST(FpSubrevF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_subrev_f32_w64_gfx12, [](double x, double y) { return y - x; }, /*gfx12=*/true,
-      /*fp_status_supported=*/false, {.compatibility_reports_status = true});
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -733,4 +739,47 @@ TEST(FpBinary, SdwaOutput) {
     check_sdwa_binary<32>(sample.wave32, sample.expected);
     check_sdwa_binary<64>(sample.wave64, sample.expected);
   }
+}
+
+// Each pair below represents x+y. SUB and SUBREV negate the corresponding source
+// to exercise the same mathematical sum through all three instruction encodings.
+TEST(FpAddSubF32Gfx12, ExactValuesAndExceptionCauses) {
+  using namespace rocjitsu::arith::test;
+  struct Case {
+    uint32_t a, b, value, causes;
+    uint64_t flags = 0, modifiers = 0;
+  };
+  const Case cases[] = {
+      {0x3f800000, 0x33800000, 0x3f800000, 0x20},
+      {0x3f800000, 0x33800000, 0x3f800001, 0x20, RJ_ARITH_FP_ROUND_UP},
+      {0x00800001, 0x80800000, 0, 0x30, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
+      {0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x28, RJ_ARITH_FP_ROUND_ZERO},
+      {0x7f000000, 0, 0x7f800000, 0x08, 0, RJ_ARITH_ALU_OMOD_2},
+      {0x7f7fffff, 0x7f7fffff, 0x3f800000, 0, 0, RJ_ARITH_ALU_CLAMP},
+  };
+  auto check = [&]<int Lanes>(auto add, auto sub, auto subrev) {
+    using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
+    for (auto cpu : supported_cpu_levels()) {
+      for (auto semantics :
+           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        for (const auto &tc : cases) {
+          for (auto op : {add, sub, subrev}) {
+            Registers<3, Lanes> r;
+            r.v[0][Lanes - 1] = tc.a ^ (op == subrev ? 0x80000000u : 0);
+            r.v[1][Lanes - 1] = tc.b ^ (op == sub ? 0x80000000u : 0);
+            uint32_t status = 0x80000000;
+            ASSERT_EQ(op(cpu | semantics | tc.flags, Mask(1) << (Lanes - 1), tc.modifiers, r.v + 2,
+                         r.v, r.v + 1, &status),
+                      RJ_ARITH_SUCCESS);
+            EXPECT_EQ(status, 0x80000000u | tc.causes);
+            EXPECT_EQ(r.v[2][Lanes - 1], tc.value);
+          }
+        }
+      }
+    }
+  };
+  check.template operator()<32>(rj_arith_v_add_f32_w32_gfx12, rj_arith_v_sub_f32_w32_gfx12,
+                                rj_arith_v_subrev_f32_w32_gfx12);
+  check.template operator()<64>(rj_arith_v_add_f32_w64_gfx12, rj_arith_v_sub_f32_w64_gfx12,
+                                rj_arith_v_subrev_f32_w64_gfx12);
 }

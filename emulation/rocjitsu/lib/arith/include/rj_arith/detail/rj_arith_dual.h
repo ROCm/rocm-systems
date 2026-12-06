@@ -30,13 +30,10 @@ extern "C" {
 // No Wave64 forms exist. Shared floating arithmetic uses RDNA3 APIs without _gfx12
 // with TRAPSTS and _gfx12 APIs with EXCP_FLAG_USER, including architecture-specific
 // NaN/IEEE behavior. DOT2ACC additionally has different accumulation models.
-// FMAC and literal FMA retain exact fused results on both architectures but reject
-// FP status reporting in bit_exact_strict_with_fp_status.
-// DUAL_MUL inherits ordinary MUL's strict nearest-even FP-status reporting contract.
-// Gfx12 Compatibility additionally reports the inherited FMA-style causes under
-// guest rounding/denormal controls, with valid status storage required. Other
-// numeric-only modes leave the pointer unused. Other dual operations retain
-// their separately documented Compatibility policies.
+// Gfx12 dual ADD, SUB, SUBREV, MUL, FMAC and literal FMA forward the flags to the
+// ordinary instruction and inherit its value and exception contracts, including
+// Compatibility storage requirements. Unsuffixed FMA slots retain numeric-only
+// Compatibility and reject explicit strict-with-status.
 // Invalid calls preserve the outputs.
 int rj_arith_v_dual_fmac_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
@@ -312,6 +309,17 @@ int rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(uint64_t flags, uint32_t exec_m
                                                  uint64_t instruction_flags, uint32_t *const *d,
                                                  const uint32_t *const *a, const uint32_t *const *b,
                                                  uint32_t *trapsts);
+
+// gfx1250 literal FMA slots retain the numeric model. Compatibility preserves
+// status and explicit strict FP status is unsupported.
+int rj_arith_v_dual_fmaak_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          uint32_t literal, uint32_t *excp_flag_user);
+int rj_arith_v_dual_fmamk_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, uint32_t literal,
+                                          const uint32_t *const *b, uint32_t *excp_flag_user);
 
 #ifdef __cplusplus
 } // extern "C"

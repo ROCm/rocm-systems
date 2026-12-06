@@ -10,6 +10,7 @@
 #include "common/alu.h"
 #include "common/validation.h"
 #include "fp/binary.h"
+#include "fp/fma_exceptions.h"
 #include "fp/mul_exceptions.h"
 #include "rj_arith/detail/rj_arith_common.h"
 
@@ -28,58 +29,9 @@ inline uint32_t binary_input_causes_f32(uint32_t bits, uint64_t flags) {
              : 0;
 }
 
-// Retain rdna4/binary_fp_status.h's input, invalid-operation and pre-OMOD overflow causes
-// for ADD/SUB/SUBREV and the selection operations.
-template <Binary Op>
-inline uint32_t gfx12_binary_causes(uint64_t flags, uint32_t modifiers, uint32_t a, uint32_t b) {
-  uint32_t causes = binary_input_causes_f32(a, flags) | binary_input_causes_f32(b, flags);
-  if constexpr (Op != Binary::Add && Op != Binary::Sub && Op != Binary::Subrev) {
-    return causes;
-  }
-  a = alu_input_bits(a, 0, flags);
-  b = alu_input_bits(b, 0, flags);
-  const uint32_t ma = a & 0x7fffffff, mb = b & 0x7fffffff;
-  a = alu_input_bits(a, modifiers);
-  b = alu_input_bits(b, modifiers >> 1);
-  if constexpr (Op == Binary::Sub) {
-    b ^= 0x80000000;
-  }
-  if constexpr (Op == Binary::Subrev) {
-    a ^= 0x80000000;
-  }
-  if ((a ^ b) & 0x80000000) {
-    return causes | (ma == 0x7f800000 && mb == 0x7f800000 ? RJ_ARITH_EXCEPTION_INVALID : 0);
-  }
-  if (ma >= 0x7f800000 || mb >= 0x7f800000 || (ma > mb ? ma : mb) < 0x7f000000) {
-    return causes;
-  }
-  // The legacy model retains the addition residual when choosing the side of
-  // an overflow boundary. FP32 operands cannot overflow or underflow FP64.
-  const double x = double(as_float(a)), y = double(as_float(b)), sum = x + y;
-  const double part = sum - x, residual = (x - (sum - part)) + (y - part);
-  uint64_t bits = double_bits(sum);
-  if (residual != 0 && !(bits & 1)) {
-    bits = (sum > 0) == (residual > 0) ? bits + 1 : bits - 1;
-  }
-  const double exact = as_double(bits), magnitude = __builtin_fabs(exact);
-  const unsigned rounding = (flags & RJ_ARITH_FP_ROUND_MASK) >> 24;
-  const bool outward = rounding == (exact < 0 ? 2U : 1U);
-  const bool overflow = rounding == 0 ? magnitude >= 0x1.ffffffp127
-                        : outward     ? magnitude > 0x1.fffffep127
-                                      : magnitude >= 0x1p128;
-  if (overflow) {
-    causes |= RJ_ARITH_EXCEPTION_OVERFLOW |
-              ((modifiers & RJ_ARITH_ALU_OMOD_MASK) ? 0 : RJ_ARITH_EXCEPTION_INEXACT);
-  }
-  return causes;
-}
-
 // Retain shared/alu_exceptions.h's native-nearest MUL classifier for RDNA3 and gfx1250.
-// Neither has a capture behind the gfx1201 rule -- gfx1100 TRAPSTS does not latch with
-// exceptions disabled, and gfx1250's inherited Compatibility policy reports range-only MUL
-// causes -- so their guests keep the causes they saw before it, and a trap handler they
-// reach today they still reach. The classifier observes raw operands, independently of the
-// guest flush/rounding applied to the numeric result.
+// These entry points retain their inherited Compatibility policy. Its cause
+// classifier observes raw inputs independently of the numeric guest controls.
 inline uint32_t compatibility_mul_causes(uint32_t a, uint32_t b, uint32_t omod, bool gfx12) {
   const uint32_t ma = a & 0x7fffffff, mb = b & 0x7fffffff;
   const float x = as_float(a), y = as_float(b);
@@ -127,9 +79,15 @@ inline uint32_t compatibility_binary_causes(uint64_t flags, uint32_t exec_mask, 
         lane_causes &= ~RJ_ARITH_EXCEPTION_INVALID;
       }
       causes |= lane_causes;
+    } else if constexpr (Op == Binary::Add || Op == Binary::Sub || Op == Binary::Subrev) {
+      if constexpr (!Rdna3 && !Gfx1250) {
+        if (write_mask & (1U << lane)) {
+          causes |= add_exceptions_f32<Op>(a[lane], b[lane], flags, modifiers);
+        }
+      }
     } else if constexpr (!Rdna3 && !Gfx1250) {
       if (write_mask & (1U << lane)) {
-        causes |= gfx12_binary_causes<Op>(flags, modifiers, a[lane], b[lane]);
+        causes |= binary_input_causes_f32(a[lane], flags) | binary_input_causes_f32(b[lane], flags);
       }
     }
   }
