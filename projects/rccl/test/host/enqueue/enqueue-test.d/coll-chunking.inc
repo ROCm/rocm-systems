@@ -344,6 +344,38 @@ TEST_F(EnqueueMicrotest, CalcCollChunking_PipelineLadder_LargeBytesStayUnhalved)
   EXPECT_EQ(uint32_t((1 << 22) / NCCL_STEPS), r.chunkSize);
 }
 
+TEST_F(EnqueueMicrotest, CalcCollChunking_PipelineRingSimple_SingleNodeGfx950UsesSmallerChunks) {
+  constexpr size_t K = 1024;
+  static char gfx950[] = "gfx950", gfx942[] = "gfx942";
+  const uint32_t step = (1 << 22) / NCCL_STEPS;
+  for (ncclFunc_t f : {ncclFuncBroadcast, ncclFuncReduce}) {
+    ChunkComm cc(1 << 22);
+    cc.comm.archName = gfx950;
+    auto t = MakeTask(f, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+    EXPECT_EQ(16384u, RunChunking(cc, t, 1, 192 * K - 1).chunkSize) << f << ": fewer than 6 chunks of 32 KiB";
+    EXPECT_EQ(32768u, RunChunking(cc, t, 1, 192 * K).chunkSize) << f << ": 6 chunks of 32 KiB";
+    EXPECT_EQ(32768u, RunChunking(cc, t, 1, 2048 * K - 1).chunkSize) << f << ": fewer than 32 chunks of 64 KiB";
+    EXPECT_EQ(65536u, RunChunking(cc, t, 1, 2048 * K).chunkSize) << f << ": 32 chunks of 64 KiB";
+    EXPECT_EQ(65536u, RunChunking(cc, t, 1, 4096 * K - 1).chunkSize) << f << ": fewer than 32 chunks of 128 KiB";
+    EXPECT_EQ(131072u, RunChunking(cc, t, 1, 4096 * K).chunkSize) << f << ": the ladder of every other arch";
+    EXPECT_EQ(step, RunChunking(cc, t, 1, size_t(1) << 30).chunkSize) << f << ": the ladder of every other arch";
+    cc.comm.nNodes = 2;
+    EXPECT_EQ(32768u, RunChunking(cc, t, 1, 150 * K).chunkSize) << f << ": two nodes";
+    EXPECT_EQ(65536u, RunChunking(cc, t, 1, 1024 * K).chunkSize) << f << ": two nodes";
+    EXPECT_EQ(step, RunChunking(cc, t, 1, size_t(1) << 30).chunkSize) << f << ": two nodes";
+    cc.comm.nNodes = 1;
+    cc.comm.maxCompCap = 1;
+    EXPECT_EQ(32768u, RunChunking(cc, t, 1, 150 * K).chunkSize) << f << ": mixed architectures";
+    EXPECT_EQ(65536u, RunChunking(cc, t, 1, 1024 * K).chunkSize) << f << ": mixed architectures";
+    EXPECT_EQ(step, RunChunking(cc, t, 1, size_t(1) << 30).chunkSize) << f << ": mixed architectures";
+    cc.comm.maxCompCap = 0;
+    cc.comm.archName = gfx942;
+    EXPECT_EQ(32768u, RunChunking(cc, t, 1, 150 * K).chunkSize) << f << ": gfx942";
+    EXPECT_EQ(65536u, RunChunking(cc, t, 1, 1024 * K).chunkSize) << f << ": gfx942";
+    EXPECT_EQ(step, RunChunking(cc, t, 1, size_t(1) << 30).chunkSize) << f << ": gfx942";
+  }
+}
+
 namespace {
 // gfx950 LL128 with the RCCL_IB_GDR_FLUSH_FLAG_TUNE x4 collective buffer: 8 nodes x 8 GPUs, a 448 KiB default
 // (send/recv) buffer, 8-word lines with 7 data words. The default chunk is 49 KiB, the x4 chunk 196 KiB, and
