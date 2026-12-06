@@ -176,8 +176,18 @@ run). The test fails only when no value can be read.
 
     $ ./rdctst --gtest_filter=rdctstReadOnly.TestRdcPollLatency
 
-In standalone mode, ``-s`` and ``-p`` select the ``rdcd`` to measure. Without
-them, ``rdctst`` stops any running ``rdcd`` and starts its own.
+``rdctst`` asks whether to run in embedded (0) or standalone (1) mode; ``-b``
+runs both without asking. In standalone mode, ``rdctst`` starts
+``/usr/sbin/rdcd``, or the ``rdcd`` that ``--start_rdcd=<path>`` names, on
+localhost port 50051, and exits if it cannot, for example when another server
+already uses that port.
+
+To measure an ``rdcd`` that is already running, start it with ``-u``: the test
+connects without authentication. For the ``rdcd`` on localhost port 50051, pass
+``--start_rdcd=`` with no path (the ``=`` is required) and answer 1 at the
+prompt or use ``-b``. For any other, answer 1 at the prompt and pass ``-s``
+(with ``-p`` for a port other than 50051); ``-b`` cannot be combined with ``-s``
+or ``-p``.
 
 Test
 ----
