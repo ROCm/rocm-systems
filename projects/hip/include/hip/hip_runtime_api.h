@@ -6255,6 +6255,10 @@ hipError_t hipMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch,
 hipError_t hipMemcpyParam2D(const hip_Memcpy2D* pCopy);
 /**
  *  @brief Copies memory for 2D arrays.
+ *
+ * On AMD, this call is synchronous with respect to the host when either operand
+ * is pageable host memory. The copy completes before the call returns.
+ *
  *  @param[in]   pCopy Parameters for the memory copy
  *  @param[in]   stream Stream to use
  *  @returns     #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidPitchValue,
@@ -6287,7 +6291,8 @@ hipError_t hipMemcpyParam2DAsync(const hip_Memcpy2D* pCopy, hipStream_t stream _
  * peerDevice argument. If enabling device peer access is not done, the API will still work, but
  * will perform the copy using a staging buffer on the host.
  *
- *  @note If host or dst are not pinned, the memory copy will be performed synchronously.  For
+ *  @note If the source or destination is pageable host memory, the copy is synchronous with
+ * respect to the host and completes before the call returns. For
  * best performance, use hipHostMalloc to allocate host memory that is transferred asynchronously.
  *
  *  @param[out]  dst Pointer to destination memory address
@@ -6491,6 +6496,9 @@ hipError_t hipMemcpy3D(const struct hipMemcpy3DParms* p);
 /**
  *  @brief Copies data between host and device asynchronously.
  *
+ * On AMD, this call is synchronous with respect to the host when either operand
+ * is pageable host memory. The copy completes before the call returns.
+ *
  *  @param[in]   p        3D memory copy parameters
  *  @param[in]   stream   Stream to use
  *  @returns     #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidPitchValue,
@@ -6513,6 +6521,9 @@ hipError_t hipMemcpy3DAsync(const struct hipMemcpy3DParms* p, hipStream_t stream
 hipError_t hipDrvMemcpy3D(const HIP_MEMCPY3D* pCopy);
 /**
  *  @brief Copies data between host and device asynchronously.
+ *
+ * On AMD, this call is synchronous with respect to the host when either operand
+ * is pageable host memory. The copy completes before the call returns.
  *
  *  @param[in]   pCopy    3D memory copy parameters
  *  @param[in]   stream   Stream to use
@@ -6607,8 +6618,14 @@ hipError_t hipExtMemcpyBatchAsync(void** dsts, void** srcs,
 /**
  * @brief Perform Batch of 3D copies
  *
+ * For an operation with #hipMemcpySrcAccessOrderDuringApiCall, source access finishes
+ * before this call returns. On AMD, device, managed, and array sources may require
+ * waiting for earlier work in @p stream and for the copy to finish. Destination work
+ * from a host-source snapshot can remain pending after the call returns.
+ *
  * @param [in] numOps  - Total number of memcpy operations.
  * @param [in] opList  - Array of size numOps containing the actual memcpy operations.
+ *                      Each operation's extent width, height, and depth must be nonzero.
  * @param [in] failIdx - Pointer to a location to return the index of the copy where a failure
  *                     - was encountered.
  * @param [in] flags   - Flags for future use, must be zero now.
@@ -6650,6 +6667,11 @@ hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src, size_t size,
  *
  * Performs the copy operation specified in @p op. @p flags specifies the flags for the copy
  * and @p stream specifies the stream to enqueue the operation in.
+ *
+ * With #hipMemcpySrcAccessOrderDuringApiCall, source access finishes before this call
+ * returns. On AMD, device, managed, and array sources may require waiting for earlier
+ * work in @p stream and for the copy to finish. Destination work from a host-source
+ * snapshot can remain pending after the call returns.
  *
  * @param [in] op     - Pointer to hipMemcpy3DBatchOp structure containing copy parameters.
  *                      Must not be NULL. The width, height and depth components of
