@@ -8,6 +8,14 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Added
 
+- **Added more GPU board and baseboard temperature types**.  
+  - Added 22 `GPUBOARD_NODE_*` types (`IBC_1` to `IBC_3`, `VDD_18*`, `54V_FUSE`, `PCB_TEMP_SENSOR_0` to `9`, `GPU_THERMAL_SENSOR_0` to `3`, `FPGA`), 6 `GPUBOARD_*` voltage regulator types (`VDDCR_X0`, `VDDCR_X1`, `VDDIO_HBM_B/D`, `VDDCR_HBM_B/D`) and 5 `BASEBOARD_*` types (`AMC_THERMAL_FPGA_DX`, `AMC_THERMAL_SENSOR_1` to `4`).
+  - Available in `amdsmi_temperature_type_t`, `AmdSmiTemperatureType`, and in the board temperatures of `amd-smi metric` and `amd-smi monitor` (baseboard ones also in `amd-smi node`).
+  - Readings come from drivers that publish the newer ``gpuboard_temp`` and ``baseboard_temp`` sensor layout. The library recognizes a table's layout by the sensors it carries, not by its ``REVISION`` attribute; a table with a ``REVISION`` other than 1 reads as not supported.
+  - On the newer layout the older ``GPUBOARD_NODE_*`` (retimer, OAM X) and ``BASEBOARD_*`` (UBB, HSC, retimer, IBC) sensors are not reported, and the readings of ``GPUBOARD_VDDCR_VDD0/1`` and ``GPUBOARD_VDDCR_11_HBM_B/D`` move to ``GPUBOARD_VDDCR_X0/X1`` and ``GPUBOARD_VDDCR_HBM_B/D``. On the older layout the new types are not supported, except ``GPUBOARD_VDDIO_HBM_B/D``.
+  - ABI: `AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST` in `amdsmi_temperature_type_t` grows from 175 to 181 to cover the new voltage regulator types. Code built against the older header stops at 175 and does not see them.
+  - Built in by default; configure with `-DENABLE_REVISIONED_BOARD_TEMPS=OFF` to disable it, in which case the new types read as not supported.
+
 - **Added ``amd-smi metric --nic --rdma [idx]`` and the Python ``amdsmi_get_nic_rdma_port_statistics()``**.  
   - Prints the RDMA hardware counters of each RDMA port of an AI-NIC. The Python function returns a dictionary of counter name to value.
 
@@ -168,6 +176,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - The Python enum members ``AmdSmiDeviceType.BRCM_NIC_DEVICE``, ``AmdSmiDeviceType.BRCM_SWITCH_DEVICE``, ``AmdSmiProcessorType.AMD_BRCM_NIC`` and ``AmdSmiProcessorType.AMD_BRCM_SWITCH`` are removed, so code that still names them raises ``AttributeError``.
 
 ### Resolved Issues
+
+- **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
+  - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
