@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="600" viewBox="0 0 1120 600" font-family="Inter, 'Noto Sans', 'DejaVu Sans', sans-serif">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64748b"/></marker></defs>
+<rect width="1120" height="600" fill="#ffffff"/>
+<text x="30" y="40" font-size="21" fill="#1f2937" font-weight="700" text-anchor="start">Where kernel replay sits in ROCprofiler-SDK</text>
+<text x="30" y="66" font-size="14.5" fill="#4b5563" font-weight="400" text-anchor="start">The application is not changed or rebuilt. The profiler steps in where a kernel launch reaches the GPU queue.</text>
+<text x="30" y="104" font-size="14" fill="#4b5563" font-weight="700" text-anchor="start">Your application</text>
+<rect x="30" y="114" width="300" height="62" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+<text x="180.0" y="141.1" font-size="15" fill="#1f2937" font-weight="600" text-anchor="middle">Application</text>
+<text x="180.0" y="161.20000000000002" font-size="12.5" fill="#1f2937" font-weight="400" text-anchor="middle">HIP, or a library built on HIP</text>
+<rect x="30" y="200" width="300" height="62" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+<text x="180.0" y="227.1" font-size="15" fill="#1f2937" font-weight="600" text-anchor="middle">HIP runtime</text>
+<text x="180.0" y="247.20000000000002" font-size="12.5" fill="#1f2937" font-weight="400" text-anchor="middle">kernel launch, hipMalloc</text>
+<rect x="30" y="286" width="300" height="62" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+<text x="180.0" y="313.09999999999997" font-size="15" fill="#1f2937" font-weight="600" text-anchor="middle">ROCr runtime</text>
+<text x="180.0" y="333.2" font-size="12.5" fill="#1f2937" font-weight="400" text-anchor="middle">GPU queues and device memory</text>
+<rect x="30" y="486" width="300" height="74" rx="8" fill="#dc2626"/>
+<text x="180.0" y="519.1" font-size="15" fill="#ffffff" font-weight="600" text-anchor="middle">AMD GPU</text>
+<text x="180.0" y="539.1999999999999" font-size="12.5" fill="#ffffff" font-weight="400" text-anchor="middle">runs the kernel, counts events</text>
+<line x1="180.0" y1="176" x2="180.0" y2="198" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="180.0" y1="262" x2="180.0" y2="284" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="180.0" y1="348" x2="180.0" y2="484" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="192.0" y="410" font-size="13" fill="#4b5563" font-weight="400" text-anchor="start">kernel launch</text>
+<text x="192.0" y="428" font-size="13" fill="#4b5563" font-weight="400" text-anchor="start">(a dispatch)</text>
+<text x="400" y="104" font-size="14" fill="#4b5563" font-weight="700" text-anchor="start">The profiler</text>
+<rect x="400" y="114" width="690" height="62" rx="8" fill="#0d9488"/>
+<text x="745.0" y="141.1" font-size="15" fill="#ffffff" font-weight="600" text-anchor="middle">rocprofv3</text>
+<text x="745.0" y="161.20000000000002" font-size="12.5" fill="#ffffff" font-weight="400" text-anchor="middle">--pmc groups, --replay-mode kernel, kernel filters, output format</text>
+<rect x="400" y="200" width="690" height="262" rx="12" fill="#f8fafc" stroke="#0d9488" stroke-width="2"/>
+<text x="418" y="228" font-size="15" fill="#1f2937" font-weight="700" text-anchor="start">ROCprofiler-SDK, loaded into the application's process</text>
+<rect x="418" y="246" width="212" height="92" rx="8" fill="#2563eb"/>
+<text x="524.0" y="288.23" font-size="14.5" fill="#ffffff" font-weight="600" text-anchor="middle">Dispatch interception</text>
+<text x="524.0" y="307.66" font-size="12.0" fill="#ffffff" font-weight="400" text-anchor="middle">sees each kernel launch</text>
+<rect x="639" y="246" width="212" height="92" rx="8" fill="#ea580c"/>
+<text x="745.0" y="288.23" font-size="14.5" fill="#ffffff" font-weight="600" text-anchor="middle">Kernel replay service</text>
+<text x="745.0" y="307.66" font-size="12.0" fill="#ffffff" font-weight="400" text-anchor="middle">runs the launch once per group</text>
+<rect x="860" y="246" width="212" height="92" rx="8" fill="#7c3aed"/>
+<text x="966.0" y="288.23" font-size="14.5" fill="#ffffff" font-weight="600" text-anchor="middle">Memory snapshot</text>
+<text x="966.0" y="307.66" font-size="12.0" fill="#ffffff" font-weight="400" text-anchor="middle">saves and restores device memory</text>
+<rect x="418" y="350" width="433" height="88" rx="8" fill="#16a34a"/>
+<text x="634.5" y="390.23" font-size="14.5" fill="#ffffff" font-weight="600" text-anchor="middle">Counter collection service</text>
+<text x="634.5" y="409.66" font-size="12.0" fill="#ffffff" font-weight="400" text-anchor="middle">reads one counter group per pass</text>
+<rect x="860" y="350" width="212" height="88" rx="8" fill="#64748b"/>
+<text x="966.0" y="390.23" font-size="14.5" fill="#ffffff" font-weight="600" text-anchor="middle">Tool callbacks</text>
+<text x="966.0" y="409.66" font-size="12.0" fill="#ffffff" font-weight="400" text-anchor="middle">pick launches and pass count</text>
+<rect x="400" y="486" width="690" height="74" rx="8" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+<text x="745.0" y="519.1" font-size="15" fill="#1f2937" font-weight="600" text-anchor="middle">Output</text>
+<text x="745.0" y="539.1999999999999" font-size="12.5" fill="#1f2937" font-weight="400" text-anchor="middle">JSON, CSV, or rocpd database: every group for a launch, under one dispatch ID</text>
+<line x1="745.0" y1="176" x2="745.0" y2="198" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="745.0" y1="462" x2="745.0" y2="484" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="330" y1="317" x2="416" y2="300" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow)"/>
+<text x="336" y="286" font-size="12.5" fill="#2563eb" font-weight="600" text-anchor="start">launch</text>
+<line x1="400" y1="440" x2="290.0" y2="484" stroke="#ea580c" stroke-width="2.5" marker-end="url(#arrow)"/>
+<text x="324" y="452" font-size="12.5" fill="#ea580c" font-weight="600" text-anchor="end">passes</text>
+</svg>

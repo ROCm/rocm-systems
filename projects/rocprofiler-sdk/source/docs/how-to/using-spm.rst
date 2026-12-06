@@ -14,7 +14,7 @@ SPM (Streaming Performance Monitor) sampling service for GPU profiling is a prof
 
 Here are the benefits of using SPM to sample counters:
 
-- Identify performance bottlenecks 
+- Identify performance bottlenecks
 - Understand kernel execution behavior
 - fine-grained, time-resolved performance data.
 
@@ -43,7 +43,7 @@ The output lists if ``rocprofv3`` supports SPM
 
       Counter_Name        :   TCC_MISS
       Description         :   Number of cache misses. UC reads count as misses.
-      Block               :   TCC 
+      Block               :   TCC
       SPM                 :   Supported
       Dimensions          :   DIMENSION_INSTANCE[0:15] DIMENSION_XCC[0:7]
 
@@ -83,6 +83,22 @@ On gfx1200 and above, the sampling interval can also use the reference clock. ``
 Requesting it on other architectures produces an error. Use
 ``rocprofv3-avail info --spm-config``
 to query the supported interval units and ranges for each agent.
+
+.. _spm-kernel-replay:
+
+Using SPM with kernel replay
+============================
+
+SPM samples counters over time. Kernel replay (:ref:`using-kernel-replay-rocprofv3`) runs a selected
+kernel launch once per ``--pmc`` group, so that several groups of dispatch counters are collected on
+that launch in one run of the application.
+
+``rocprofv3`` doesn't combine the two in one run. ``--spm`` is rejected with ``--replay-mode kernel``.
+Collect SPM samples in a separate run.
+
+A tool built on ROCprofiler-SDK can collect both in one run, on separate passes of the same launch:
+dispatch counters on one pass and SPM samples on another. ``samples/kernel_replay/spm_client.cpp``
+does this. SPM and thread trace can't share a pass. See :ref:`kernel-replay-per-pass-services`.
 
 .. _spm-cli-options:
 
