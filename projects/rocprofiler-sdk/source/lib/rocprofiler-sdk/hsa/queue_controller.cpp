@@ -28,6 +28,7 @@
 #include "lib/rocprofiler-sdk/hsa/agent_cache.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_interposition.hpp"
+#include "lib/rocprofiler-sdk/hsa/replacement_queue.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_correlation.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_profiler.hpp"
 #include "lib/rocprofiler-sdk/kfd/signal_less.hpp"
@@ -215,12 +216,6 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
                 // falls back to a system-memory ring. The flags are cleared in the descriptor
                 // below because callers (HIP) read them back after the call to decide how to
                 // write packets and kernel arguments.
-                //
-                // Known limitation: the replacement InterceptQueue does not preserve the
-                // descriptor's priority or CU-mask settings. A CU-partitioned or high-priority
-                // stream may behave differently while profiled. Passing these attributes through
-                // (e.g. via SetPriority / SetCUMasking on the replacement queue) is deferred to a
-                // follow-up change.
                 constexpr uint16_t device_mem_flags =
                     HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF |
                     HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR;
@@ -233,8 +228,7 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
                              << (device_mem_requested
                                      ? " (device-memory placement was requested; cleared from "
                                        "the descriptor flags)"
-                                     : "")
-                             << "; priority and CU mask from the descriptor are not preserved";
+                                     : "");
 
                 const auto&    compute_params = descs[desc_idx].engine.compute;
                 const uint32_t ring_packets   = static_cast<uint32_t>(
@@ -260,8 +254,18 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
                     controller->get_ext_table(),
                     &intercept_queue);
 
-                queue                 = intercept_queue;
-                descs[desc_idx].queue = intercept_queue;
+                auto attr_status = finish_replacement_queue(descs[desc_idx],
+                                                            intercept_queue,
+                                                            new_queue->ready_signal,
+                                                            new_queue->block_signal,
+                                                            controller->get_core_table(),
+                                                            controller->get_ext_table());
+                if(attr_status != HSA_STATUS_SUCCESS)
+                {
+                    if(status == HSA_STATUS_SUCCESS) status = attr_status;
+                    break;
+                }
+                queue = intercept_queue;
             }
             else
             {
