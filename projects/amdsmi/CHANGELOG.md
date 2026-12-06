@@ -17,6 +17,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Hardened the `@<path>` file loader shared by `--ampp-configure` and `--power-stabilization-configure`**.  
   - The loader now requires a regular file (rejecting symlinks, so not `/dev/stdin`), enforces a 1 MiB cap against bytes actually read, and guards against `UnicodeDecodeError`/`RecursionError`.
 
+- **`amdsmi_get_ampp_profiles()` and `amd-smi static --ampp` now show the driver's readable profile name instead of `profile_N`**.  
+  - `amdsmi_activate_ampp_profile()`/`amdsmi_configure_ampp_profile()` (and `--ampp-activate`/`--ampp-configure`) accept either name. A missing, duplicate, or unsafe driver name falls back to `profile_N`.
+
+- **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
+  - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
+
 ### Resolved Issues
 
 - **Fixed `amd-smi ras --cper` crashing with `TypeError` when no GPU devices are available**.
@@ -27,6 +33,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi set --ampp-configure=@<path>` lowercasing its file path**.  
   - The `=` form of `--ampp-configure` incorrectly lowercased its `@<path>` value, breaking case-sensitive paths. It now preserves case, matching the space-separated form.
+
+- **Fixed `amdsmi_configure_ampp_profile()` and `amd-smi set --ampp-configure` always failing as not supported**.  
+  - Every AMPP profile was reported as not writable, so none could be configured. Writable profiles are now detected, and one with no recipe committed yet reports `is_configured` as false.
+
+- **Fixed `amd-smi static --ampp` and `--power-stabilization` listing the full record of every AI-NIC**.  
+  - Neither flag prints NIC output now, with or without `--nic`, unless `--asic`, `--bus`, `--driver` or `--numa` is also given, which print just those NIC fields.
 
 ## amd_smi_lib for ROCm 10.2.0
 
