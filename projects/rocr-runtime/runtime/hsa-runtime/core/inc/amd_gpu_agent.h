@@ -761,6 +761,11 @@ class GpuAgent : public GpuAgentInt {
   std::mutex ws_retire_lock_;
   std::deque<std::array<core::Signal*, 3>> ws_retire_;
 
+  // DmaCopyBatchFallback list-form {counter, fence} pairs. fence is released by a barrier
+  // queued after the one that reads counter, so both are freed once fence reads zero.
+  std::mutex batch_fallback_retire_lock_;
+  std::deque<std::array<core::Signal*, 2>> batch_fallback_retire_;
+
   // @brief GPU tick on initialization.  Set once at construction and never
   // modified afterwards, so lock-free reads (e.g. in RawTsValid) are safe.
   HsaClockCounters t0_;
@@ -897,6 +902,10 @@ class GpuAgent : public GpuAgentInt {
 
   // Frees batch wait/signal chains whose retire fence has fired, or all of them.
   void RetireWaitSignalChains(bool all);
+
+  // Frees DmaCopyBatchFallback multi-entry counter signals that have reached
+  // zero, or all of them.
+  void RetireBatchFallbackCounters(bool all);
 
   // Validates engine_offset for this copy and redirects same-GPU copies to the shader blit.
   hsa_status_t ResolveDmaEngine(core::Agent& dst_agent, core::Agent& src_agent,
