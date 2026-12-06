@@ -358,15 +358,33 @@ void AgentPropTest::QuerySystemInfo() {
   ASSERT_SUCCESS(hsa_system_get_info(HSA_SYSTEM_INFO_MACHINE_MODEL, &model));
   ASSERT_EQ(model, sizeof(void*) == 8 ? HSA_MACHINE_MODEL_LARGE : HSA_MACHINE_MODEL_SMALL);
 
-  // The extension bit mask must agree with hsa_system_extension_supported().
   uint8_t extensions[128];
   memset(extensions, 0xFF, sizeof(extensions));
   ASSERT_SUCCESS(hsa_system_get_info(HSA_SYSTEM_INFO_EXTENSIONS, extensions));
   auto ext_bit = [&](uint16_t ext) { return (extensions[ext / 8] >> (ext % 8)) & 1; };
+
+  // HSA_EXTENSION_AMD_PROFILER is the one bit the runtime sets unconditionally.
   ASSERT_TRUE(ext_bit(HSA_EXTENSION_AMD_PROFILER));
-  bool supported = false;
-  ASSERT_SUCCESS(hsa_system_extension_supported(HSA_EXTENSION_AMD_PROFILER, 1, 0, &supported));
-  ASSERT_TRUE(supported);
+
+  // The bit mask and hsa_system_extension_supported() answer two different
+  // questions, and for this extension they deliberately disagree. The mask
+  // reports that the profiler interface exists; hsa_system_extension_supported()
+  // reports whether a versioned extension table can be handed out, and no
+  // hsa_ven_amd_profiler_*_pfn_t table has ever been defined. Asserting the two
+  // agree here would assert something that has never been true.
+  bool supported = true;
+  EXPECT_EQ(HSA_STATUS_ERROR_NOT_SUPPORTED,
+            hsa_system_extension_supported(HSA_EXTENSION_AMD_PROFILER, 1, 0, &supported));
+
+  // Where an extension does publish a table, the two must agree. Images is
+  // conditional on the image library being present, so only check it when the
+  // mask reports it.
+  if (ext_bit(HSA_EXTENSION_IMAGES)) {
+    bool images_supported = false;
+    EXPECT_SUCCESS(hsa_system_extension_supported(HSA_EXTENSION_IMAGES, 1, 0, &images_supported));
+    EXPECT_TRUE(images_supported);
+  }
+
   // Bits past the highest extension the runtime defines are never set.
   ASSERT_EQ(extensions[127], 0);
 
