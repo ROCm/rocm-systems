@@ -760,6 +760,57 @@ set_tests_properties(intercept_queue_logic_test PROPERTIES
   LABELS "quick;standard;pr;pre-commit"
   TIMEOUT 60)
 
+# GPU-free code-object debug ABI tests, including a Linux/x86-64 ptrace external consumer.
+# The target links the production marker/helper but uses synthetic objects; real HSA load/freeze
+# coverage requires a GPU-enabled integration test.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  set(CODEOBJ_DEBUG_TEST_ROOT "${ROCRTST_ROOT}/suites/functional/codeobj_debug")
+  add_executable(codeobj_debug_event_test
+    ${CODEOBJ_DEBUG_TEST_ROOT}/codeobj_debug_event_test.cc
+    ${CODEOBJ_DEBUG_TEST_ROOT}/codeobj_debug_ptrace_test.cc
+    ${HSA_RUNTIME_ROOT}/loader/codeobj_debug_event.cpp)
+  target_include_directories(codeobj_debug_event_test PRIVATE
+    ${HSA_RUNTIME_ROOT}
+    ${CODEOBJ_DEBUG_TEST_ROOT}
+    ${ROCRTST_ROOT}/gtest/include)
+  # Absolute target addresses keep the synthetic ptrace target independent of ASLR.
+  target_compile_options(codeobj_debug_event_test PRIVATE -fno-pie)
+  set_target_properties(codeobj_debug_event_test PROPERTIES LINK_FLAGS "-no-pie -rdynamic")
+  target_link_libraries(codeobj_debug_event_test ${GOOGLE_TEST_FRWK_NAME} dl pthread)
+  add_test(NAME codeobj_debug_event_test COMMAND codeobj_debug_event_test)
+  set_tests_properties(codeobj_debug_event_test PROPERTIES
+    LABELS "quick;standard;pr;pre-commit"
+    TIMEOUT 60)
+  install(TARGETS codeobj_debug_event_test RUNTIME DESTINATION bin)
+
+  # Real HSA/GPU coverage is a separate target: the fixture is generated, never checked in.
+  find_program(CODEOBJ_DEBUG_CLANG NAMES clang PATHS /opt/rocm/llvm/bin NO_DEFAULT_PATH)
+  if(CODEOBJ_DEBUG_CLANG)
+    set(CODEOBJ_DEBUG_HSACO "${CMAKE_CURRENT_BINARY_DIR}/codeobj_debug_gfx1201.hsaco")
+    add_custom_command(
+      OUTPUT ${CODEOBJ_DEBUG_HSACO}
+      COMMAND ${CODEOBJ_DEBUG_CLANG} -x cl -cl-std=CL2.0 -target amdgcn-amd-amdhsa
+              -mcpu=gfx1201 -nogpulib -O2 -DVARIANT=1
+              ${CODEOBJ_DEBUG_TEST_ROOT}/fixture.cl -o ${CODEOBJ_DEBUG_HSACO}
+      DEPENDS ${CODEOBJ_DEBUG_TEST_ROOT}/fixture.cl
+      VERBATIM)
+    add_custom_target(codeobj_debug_fixture DEPENDS ${CODEOBJ_DEBUG_HSACO})
+    add_executable(codeobj_debug_gpu_test
+      ${CODEOBJ_DEBUG_TEST_ROOT}/codeobj_debug_gpu_test.cc)
+    add_dependencies(codeobj_debug_gpu_test codeobj_debug_fixture)
+    target_include_directories(codeobj_debug_gpu_test PRIVATE
+      ${HSA_RUNTIME_ROOT}
+      ${HSA_RUNTIME_ROOT}/inc
+      ${CODEOBJ_DEBUG_TEST_ROOT}
+      ${ROCRTST_ROOT}/gtest/include)
+    target_compile_options(codeobj_debug_gpu_test PRIVATE -fno-pie)
+    set_target_properties(codeobj_debug_gpu_test PROPERTIES LINK_FLAGS "-no-pie -rdynamic")
+    target_link_libraries(codeobj_debug_gpu_test
+      hsa-runtime64::hsa-runtime64 ${GOOGLE_TEST_FRWK_NAME} dl pthread)
+    # Manual target only: all-thread ptrace control is required before real-GPU execution.
+  endif()
+endif()
+
 #Build kernels
 add_custom_target(rocrtst_kernels ALL DEPENDS ${HSACO_TARG_LIST})
 
@@ -833,6 +884,14 @@ if(EXISTS "${TEST_CATEGORIES_CMAKE}" AND EXISTS "${TEST_CATEGORIES_YAML}")
         "add_test(intercept_queue_logic_test \"../intercept_queue_logic_test\")\n"
         "set_tests_properties(intercept_queue_logic_test PROPERTIES LABELS \"quick;standard;pr;pre-commit\" TIMEOUT 60)\n\n"
     )
+    if(TARGET codeobj_debug_event_test)
+        file(
+            APPEND
+            "${INSTALL_TEST_FILE}"
+            "add_test(codeobj_debug_event_test \"../codeobj_debug_event_test\")\n"
+            "set_tests_properties(codeobj_debug_event_test PROPERTIES LABELS \"quick;standard;pr;pre-commit\" TIMEOUT 60)\n\n"
+        )
+    endif()
 
     install(
         FILES "${INSTALL_TEST_FILE}"
