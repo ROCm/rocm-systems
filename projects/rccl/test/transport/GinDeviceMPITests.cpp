@@ -8303,9 +8303,11 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric) {
   if (auto reason = intraNodeSymReason(); !reason.empty())
     GTEST_SKIP() << reason;
 
-  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8,
+                                 /*require_power_of_two=*/false))
     GTEST_SKIP() << "Requires 2-8 ranks";
 
+  MPIHelpers::MpiEnvGuard symKernelGuard("NCCL_SYM_KERNEL", "AllGather_RailRing_LsaST");
   ASSERT_EQ(ncclSuccess, createTestCommunicator());
   ncclComm_t  comm   = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
@@ -8357,6 +8359,11 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric) {
     ASSERT_MPI_EQ(hipSuccess,
         hipMemcpy(dRecv, hostRecv.data(), recvBytes, hipMemcpyHostToDevice));
 
+    int algorithm = -1, protocol = -1, channels = 0;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, count, ncclFloat32, ncclSum,
+        dSend, dRecv, /*graphCapturing=*/0, &algorithm, &protocol, &channels));
+    ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algorithm);
+
     MPI_Barrier(MPI_COMM_WORLD);
 
     ASSERT_MPI_EQ(ncclSuccess,
@@ -8388,9 +8395,11 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric_InPlace) {
   if (auto reason = intraNodeSymReason(); !reason.empty())
     GTEST_SKIP() << reason;
 
-  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8,
+                                 /*require_power_of_two=*/false))
     GTEST_SKIP() << "Requires 2-8 ranks";
 
+  MPIHelpers::MpiEnvGuard symKernelGuard("NCCL_SYM_KERNEL", "AllGather_RailRing_LsaST");
   ASSERT_EQ(ncclSuccess, createTestCommunicator());
   ncclComm_t  comm   = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
@@ -8434,6 +8443,11 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric_InPlace) {
     ASSERT_MPI_EQ(hipSuccess,
         hipMemcpy(dRecv, hostRecv.data(), recvBytes, hipMemcpyHostToDevice));
 
+    int algorithm = -1, protocol = -1, channels = 0;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, count, ncclFloat32, ncclSum,
+        dSend, dRecv, /*graphCapturing=*/0, &algorithm, &protocol, &channels));
+    ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algorithm);
+
     MPI_Barrier(MPI_COMM_WORLD);
 
     ASSERT_MPI_EQ(ncclSuccess,
@@ -8455,7 +8469,8 @@ TEST_F(GinMPIDeviceTests, AllGather_RailRing_ByteTail) {
   if (auto reason = railRingAllGatherSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
 
-  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8,
+                                 /*require_power_of_two=*/false))
     GTEST_SKIP() << "Requires 2-8 ranks";
 
   // Read at communicator init; a forced kernel that cannot run fails the call instead of falling back.
