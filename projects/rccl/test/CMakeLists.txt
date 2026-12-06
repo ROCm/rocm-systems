@@ -293,6 +293,7 @@ if(BUILD_TESTS)
     AllToAllVTests.cpp
     AsymmetricVisibilityTests.cpp
     BroadcastTests.cpp
+    CeBatchCaptureRmaTests.cpp
     CollImplInfoTests.cpp
     DeviceResourceRequirementTests.cpp
     DiagnosticsTests.cpp
