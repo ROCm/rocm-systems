@@ -785,17 +785,20 @@ TEST_F(RmaMultiSegmentMPITest, IPutSignalMultiSegment)
     ASSERT_EQ(ncclSuccess, RegMr(sigBuf, kSignalSize, &sigMh));
 
     Barrier();
+    bool ok = true;
     if (worldRank_ == 0)
     {
         void* req = nullptr;
-        ASSERT_EQ(ncclSuccess,
-                  rma_->iputSignal(rmaCtx_, 0,
-                                   /*srcOff=*/0, sendMh, kSize,
-                                   /*dstOff=*/0, recvMh, /*peerRank=*/1,
-                                   /*signalOff=*/0, sigMh, /*signalValue=*/0,
-                                   NCCL_NET_SIGNAL_OP_INC, /*isStrongSignal=*/false, ncclRmaOptFlagsDefault, &req));
-        ASSERT_TRUE(PollUntilDone(req));
+        const ncclResult_t r =
+            rma_->iputSignal(rmaCtx_, 0,
+                             /*srcOff=*/0, sendMh, kSize,
+                             /*dstOff=*/0, recvMh, /*peerRank=*/1,
+                             /*signalOff=*/0, sigMh, /*signalValue=*/0,
+                             NCCL_NET_SIGNAL_OP_INC, /*isStrongSignal=*/false, ncclRmaOptFlagsDefault, &req);
+        EXPECT_EQ(ncclSuccess, r) << "iputSignal post failed";
+        ok = r == ncclSuccess && PollUntilDone(req);
     }
+    ASSERT_TRUE(MPIHelpers::allRanksTrue(ok)) << "iputSignal failed on at least one rank";
     Barrier();
 
     if (worldRank_ == 1)
@@ -860,19 +863,21 @@ TEST_F(RmaMultiSegmentMPITest, IPutSignalInLaterSegment)
         {seg - 8,      NCCL_NET_SIGNAL_OP_ADD, 5, 5},
         {seg,          NCCL_NET_SIGNAL_OP_ADD, 7, 7},
     };
+    bool ok = true;
     if (worldRank_ == 0)
     {
         for (const auto& c : cases)
         {
             void* req = nullptr;
-            ASSERT_EQ(ncclSuccess,
-                      rma_->iputSignal(rmaCtx_, 0, 0, sendMh, kSize, 0, recvMh, 1,
-                                       c.off, sigMh, c.value, c.op,
-                                       /*isStrongSignal=*/false, ncclRmaOptFlagsDefault, &req))
-                << "signal at offset " << c.off;
-            ASSERT_TRUE(PollUntilDone(req));
+            const ncclResult_t r = rma_->iputSignal(rmaCtx_, 0, 0, sendMh, kSize, 0, recvMh, 1,
+                                                    c.off, sigMh, c.value, c.op,
+                                                    /*isStrongSignal=*/false, ncclRmaOptFlagsDefault, &req);
+            EXPECT_EQ(ncclSuccess, r) << "signal at offset " << c.off;
+            ok = r == ncclSuccess && PollUntilDone(req);
+            if (!ok) break;
         }
     }
+    ASSERT_TRUE(MPIHelpers::allRanksTrue(ok)) << "iputSignal failed on at least one rank";
     Barrier();
 
     if (worldRank_ == 1)
@@ -1538,7 +1543,7 @@ TEST_F(RmaMultiSegmentPostMPITest, ChainsAroundWrBatchSizeLandIntact)
                 ASSERT_EQ(chains.size(), 1u);
                 RunAndVerify({MakeOp(kind, srcMh_, dstMh_, chains[0], 0, aggregate)}, {0},
                              {IntoDst(chains)}, static_cast<uint64_t>(signalWrs));
-                if (HasFailure()) return;
+                if (AnyRankFailed(HasFailure())) return;
             }
         }
     }
@@ -1568,7 +1573,7 @@ TEST_F(RmaMultiSegmentPostMPITest, QueuedRequestsCompleteInAnyWaitOrder)
             SCOPED_TRACE(::testing::Message() << "aggregate=" << aggregate << " order=" << int(order));
             RunAndVerify(ops, WaitOrderFor(ops.size(), order), {IntoDst(chains)}, signals,
                          /*flushAfter=*/1);
-            if (HasFailure()) return;
+            if (AnyRankFailed(HasFailure())) return;
         }
     }
 }
@@ -1619,7 +1624,7 @@ TEST_F(RmaMultiSegmentPostMPITest, InterleavedSingleAndMultiSegmentOps)
             {getBuf->ptr, getBuf->totalSize, {GetRegion(gets[0]), GetRegion(gets[1])}, SeedOf(SendPeer())},
         };
         RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Shuffled), expects, /*signals=*/2);
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
@@ -1665,7 +1670,7 @@ TEST_F(RmaMultiSegmentPostMPITest, OpsWiderThanOneRoundLandIntact)
         };
         RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Reversed), expects,
                      /*signals=*/wide == OpKind::PutSignal ? 1u : 0u);
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
@@ -1710,7 +1715,7 @@ TEST_F(RmaMultiSegmentPostMPITest, ZeroSizeOpsCompleteWithQueuedPredecessor)
         ExpectRegions(IntoDst(chains));
         EXPECT_EQ(ReadSignal(sig_), 1u) << "signal-only put from rank " << RecvPeer();
         Barrier();
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
@@ -1845,7 +1850,7 @@ TEST_F(RmaMultiSegmentPostMPITest, RejectedOpsLeaveNoSlotOrSequenceGap)
         Barrier();
         ExpectRegions(IntoDst(chains));
         Barrier();
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
@@ -1882,7 +1887,7 @@ TEST_F(RmaMultiSegmentPostMPITest, RegistrationChurnKeepsTransfersIntact)
                      {{l.dst->ptr, l.dst->totalSize, {PutRegion(c)}, SeedOf(RecvPeer())}}, 0);
         EXPECT_EQ(ncclSuccess, DeregMr(srcMh));
         EXPECT_EQ(ncclSuccess, DeregMr(dstMh));
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
@@ -1924,7 +1929,7 @@ TEST_F(RmaMultiSegmentPostMPITest, IPutSignalAtProxyInflightCapFitsSendQueue)
             const std::vector<Op> ops(inflight, MakeOp(OpKind::PutSignal, srcMh_, dstMh_, chains[0], 0, aggregate));
             RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Reversed), {IntoDst(chains)},
                          static_cast<uint64_t>(inflight));
-            if (HasFailure()) return;
+            if (AnyRankFailed(HasFailure())) return;
         }
     }
 }
@@ -2026,7 +2031,7 @@ TEST_F(RmaMultiSegmentPostMPITest, AllPairsPutAndGetLandInOwnSlots)
             intoGet.regions.push_back(got);
         }
         RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Shuffled), {intoDst, intoGet}, 0);
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
