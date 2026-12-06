@@ -58,6 +58,7 @@
 #include <memory>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #define OPENCL_VERSION_STR XSTR(OPENCL_MAJOR) "." XSTR(OPENCL_MINOR)
@@ -3733,6 +3734,7 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
     // release a queue only once it is idle) or if it has packets left to process.
     const bool pipe_aware = pipe_dist && DEBUG_HIP_QUEUE_PIPE_AWARE;
     std::vector<uint32_t> pipe_busy(pipe_aware ? num_pipes : 0, 0);
+    std::unordered_set<hsa_queue_t*> busy_queues;
     auto is_busy = [](PoolRef candidate) {
       return candidate.second.refCount > 0 || QueueInfo::GetHwQueueDepth(candidate.first) > 0;
     };
@@ -3741,13 +3743,15 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
         for (const auto& entry : pool) {
           if (is_busy(entry)) {
             pipe_busy[entry.first->id % num_pipes]++;
+            busy_queues.insert(entry.first);
           }
         }
       }
     }
     // Busy queues on the candidate's pipe, not counting the candidate itself
-    auto other_busy_on_pipe = [&pipe_busy, num_pipes, is_busy](PoolRef candidate) {
-      return pipe_busy[candidate.first->id % num_pipes] - (is_busy(candidate) ? 1 : 0);
+    auto other_busy_on_pipe = [&pipe_busy, &busy_queues, num_pipes](PoolRef candidate) {
+      uint32_t count = pipe_busy[candidate.first->id % num_pipes];
+      return count - (count > 0 && busy_queues.count(candidate.first) != 0 ? 1 : 0);
     };
 
     lowest = std::min_element(
@@ -3772,10 +3776,9 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
               !second_candidate.second.hasDedicatedQueue_;
           if (first_is_unshared != second_is_unshared) return first_is_unshared;
 
-          // Prefer a queue whose pipe has fewer other busy queues. Sharing a pipe only
-          // time-slices it, so this comes after the unshared check: sharing a busy queue
-          // serializes behind all of its work.
-          if (pipe_aware) {
+          // Among unshared queues, prefer the pipe with fewer other busy queues.
+          // When queues are shared, keep the load metric and dedicated queue penalty primary.
+          if (pipe_aware && first_is_unshared && second_is_unshared) {
             uint32_t first_pipe_busy = other_busy_on_pipe(first_candidate);
             uint32_t second_pipe_busy = other_busy_on_pipe(second_candidate);
             if (first_pipe_busy != second_pipe_busy) return first_pipe_busy < second_pipe_busy;
