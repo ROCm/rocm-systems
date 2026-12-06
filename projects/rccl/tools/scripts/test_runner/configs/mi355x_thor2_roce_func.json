@@ -2219,6 +2219,11 @@
           "test_filter": "LaunchCompletionEvent.ControlTestRecordedEvent"
         },
         {
+          "name": "CeBatchCaptureRma.PutSignalGraphCapturesPerOpCopies",
+          "description": "Captured ncclPutSignal/ncclWaitSignal graph keeps one memcpy node per copy and replays correctly for NCCL_CE_BATCH_CAPTURE_ENABLE unset, 0 and 1",
+          "test_filter": "CeBatchCaptureRma.PutSignalGraphCapturesPerOpCopies"
+        },
+        {
           "name": "Recorder.ParseBinary",
           "description": "Recorder parse binary trace",
           "test_filter": "Recorder.ParseBinary"
