@@ -100,9 +100,15 @@ def test_completion_signal_lifecycle(completion_times):
     application, trace = completion_times
     assert application and trace
     cases = {row["Case"] for row in application}
-    assert {"reuse", "overlap-first", "overlap-last", "rejected-submission"} <= cases
+    assert {"reuse", "rejected-submission"} <= cases
+    if "overlap-skipped" in cases:
+        assert cases.isdisjoint({"overlap-first", "overlap-last"})
+    else:
+        assert {"overlap-first", "overlap-last"} <= cases
     traced = []
     for row in application:
+        if row["Case"] == "overlap-skipped":
+            continue
         frequency = int(row["Frequency"])
         start = int(row["Start"]) * 10**9 // frequency
         end = int(row["End"]) * 10**9 // frequency

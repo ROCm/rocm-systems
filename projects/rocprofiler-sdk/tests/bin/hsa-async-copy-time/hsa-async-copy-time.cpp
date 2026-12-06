@@ -178,6 +178,27 @@ main(int argc, char** argv)
     wait_for(signal, 1);
     auto previous = query_time(signal, "reuse-initial");
 
+    // Select distinct engines: the host releases the first copy's gate only
+    // after the second copy completes.
+    uint32_t h2d_mask = 0;
+    uint32_t d2h_mask = 0;
+    HSA_CHECK(hsa_amd_memory_copy_engine_status(gpu_agent, cpu_agent, &h2d_mask));
+    HSA_CHECK(hsa_amd_memory_copy_engine_status(cpu_agent, gpu_agent, &d2h_mask));
+    auto h2d = h2d_mask & -h2d_mask;
+    if(!(d2h_mask & ~h2d))
+    {
+        h2d_mask &= ~d2h_mask;
+        h2d = h2d_mask & -h2d_mask;
+    }
+    d2h_mask &= ~h2d;
+    auto       d2h         = d2h_mask & -d2h_mask;
+    const bool can_overlap = h2d && d2h;
+    if(!can_overlap)
+    {
+        fprintf(stderr, "Skipping overlap: two independent SDMA engines required\n");
+        fprintf(output, "overlap-skipped,,,,\n");
+    }
+
     for(int i = 0; i < iterations; ++i)
     {
         hsa_signal_store_screlease(signal, 1);
@@ -188,17 +209,35 @@ main(int argc, char** argv)
 
         // The gate separates completion order from submission order. Opposite directions
         // use independent copy engines and separate buffers.
-        for(int mode = 0; mode < 3; ++mode)
+        for(int mode = 0; can_overlap && mode < 3; ++mode)
         {
             hsa_signal_store_screlease(signal, 2);
             hsa_signal_store_screlease(gate, 1);
             if(mode == 1) roctxProfilerPause(0);
-            HSA_CHECK(hsa_amd_memory_async_copy(
-                dev, gpu_agent, host, cpu_agent, copy_bytes, 1, &gate, signal));
+            HSA_CHECK(
+                hsa_amd_memory_async_copy_on_engine(dev,
+                                                    gpu_agent,
+                                                    host,
+                                                    cpu_agent,
+                                                    copy_bytes,
+                                                    1,
+                                                    &gate,
+                                                    signal,
+                                                    static_cast<hsa_amd_sdma_engine_id_t>(h2d),
+                                                    true));
             if(mode == 1) roctxProfilerResume(0);
             if(mode == 2) roctxProfilerPause(0);
-            HSA_CHECK(hsa_amd_memory_async_copy(
-                other_host, cpu_agent, other_dev, gpu_agent, copy_bytes, 0, nullptr, signal));
+            HSA_CHECK(
+                hsa_amd_memory_async_copy_on_engine(other_host,
+                                                    cpu_agent,
+                                                    other_dev,
+                                                    gpu_agent,
+                                                    copy_bytes,
+                                                    0,
+                                                    nullptr,
+                                                    signal,
+                                                    static_cast<hsa_amd_sdma_engine_id_t>(d2h),
+                                                    true));
             if(mode == 2) roctxProfilerResume(0);
             wait_for(signal, 2);
             auto first = query_time(signal, "overlap-first", mode != 2, previous.end);
