@@ -8,6 +8,7 @@
 
 #include <optional>
 #include <string>
+#include <tuple>
 #include <variant>
 
 namespace amd::debug_agent
@@ -36,6 +37,25 @@ struct debug_agent_options_t
   log_level_t log_level = log_level_t::warning;
   /* The usage message was requested (-h).  No other option is valid.  */
   bool help_requested = false;
+
+  /* Two option sets are equal if every option is equal.  Update this when
+     adding an option.  */
+  bool operator== (const debug_agent_options_t &other) const
+  {
+    return std::tie (all_wavefronts, disable_sigquit, precise_memory,
+                     precise_alu_exceptions, lazy, delay_loading,
+                     code_objects_dir, output_file, log_level, help_requested)
+           == std::tie (other.all_wavefronts, other.disable_sigquit,
+                        other.precise_memory, other.precise_alu_exceptions,
+                        other.lazy, other.delay_loading,
+                        other.code_objects_dir, other.output_file,
+                        other.log_level, other.help_requested);
+  }
+
+  bool operator!= (const debug_agent_options_t &other) const
+  {
+    return !(*this == other);
+  }
 };
 
 /* Print usage message to stderr.  */
