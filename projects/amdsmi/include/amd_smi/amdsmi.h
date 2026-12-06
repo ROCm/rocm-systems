@@ -2499,7 +2499,7 @@ typedef struct {
   uint16_t average_mm_activity;   //!< UVD or VCN
 
   /**
-   * @brief Power (W) /Energy (15.259uJ per 1ns)
+   * @brief Power (W) /Energy counter (2^-16 J, or 15.2587890625 uJ, per count)
    */
   uint16_t average_socket_power;
   uint64_t energy_accumulator;  //!< v1 mod. (32->64)
@@ -4619,7 +4619,8 @@ amdsmi_status_t amdsmi_set_gpu_pci_bandwidth(amdsmi_processor_handle processor_h
  *  provided arguments.
  *
  *  @param[in,out] counter_resolution resolution of the counter @p energy_accumulator in
- *  micro Joules
+ *  microjoules per count: 15.2587890625 uJ (2^-16 J).
+ *  Multiply @p energy_accumulator by this resolution to obtain energy in microjoules.
  *
  *  @param[in,out] timestamp a pointer to uint64_t to which the timestamp
  *  will be written. Resolution: 1 ns.
