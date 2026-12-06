@@ -1439,7 +1439,7 @@ Field | Description | Units
 `gfx_voltage` | voltage gfx | mV
 `soc_voltage` | voltage soc | mV
 `mem_voltage` | voltage mem | mV
-`power_limit` | power limit | W
+`power_limit` | power limit | uW
 `ubb_power` | UBB (baseboard) node power | W
 
 Exceptions that can be thrown by `amdsmi_get_power_info` function:
@@ -4101,7 +4101,7 @@ Output: Dictionary with fields
 `average_umc_activity` | Average umc (Universal Memory Controller) activity | %
 `average_mm_activity` | Average mm (multimedia) engine activity | %
 `average_socket_power` | Average socket power | W
-`energy_accumulator` | Energy accumulated with a 15.3 uJ resolution over 1ns | uJ
+`energy_accumulator` | Energy accumulated, as a raw counter | count of 2^-16 J (15.2587890625 uJ)
 `system_clock_counter` | System clock counter | ns
 `average_gfxclk_frequency` | Average gfx clock frequency | MHz
 `average_socclk_frequency` | Average soc clock frequency | MHz
@@ -4125,7 +4125,7 @@ Output: Dictionary with fields
 `gfx_activity_acc` | gfx activity accumulated | %
 `mem_activity_acc` | Memory activity accumulated | %
 `temperature_hbm` | list of hbm temperatures | Celsius (C)
-`firmware_timestamp` | timestamp from PMFW (10ns resolution) | ns
+`firmware_timestamp` | timestamp from PMFW (10ns resolution) | count of 10 ns
 `voltage_soc` | soc voltage | mV
 `voltage_gfx` | gfx voltage | mV
 `voltage_mem` | mem voltage | mV

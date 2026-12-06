@@ -100,7 +100,9 @@ Lowering the SCLK maximum reduces peak power draw, which can reduce PVIOL percen
 
 ### Adjusting the sample rate
 
-Violations are sampled every 100ms — the fastest rate the driver can update the metric cache. Set `AMDSMI_GPU_METRICS_CACHE_MS=0` to disable AMD SMI's internal cache and let the driver control when the cache updates. See [AMD SMI C/C++ library usage](../how-to/amdsmi-cpp-lib.md) for environment variable details.
+{c:func}`amdsmi_get_violation_status` (used by `amd-smi metric --violation` and `amd-smi monitor --violation`) reads the GPU metrics, waits 100 ms and reads them again, so each call takes about 100 ms. The 100 ms is the interval of that API, not the refresh rate of the underlying counters: the GPU metrics, including the violation accumulators, refresh much faster (about every 6 ms was measured on an MI350X). To sample faster than 100 ms, read the accumulators with {c:func}`amdsmi_get_gpu_metrics_info` instead.
+
+The GPU metrics cache (`AMDSMI_GPU_METRICS_CACHE_MS`) defaults to 100 ms in the `amd-smi` CLI and to 1 ms in the C/C++ and Python libraries. Set `AMDSMI_GPU_METRICS_CACHE_MS=0` to disable AMD SMI's internal cache and let the driver control when the cache updates. See [AMD SMI C/C++ library usage](../how-to/amdsmi-cpp-lib.md) for environment variable details.
 
 ## Usage
 
@@ -216,7 +218,7 @@ amd-smi metric --violation
 amd-smi monitor --violation
 
 # MI3x+: Monitor power, temp, GFX clock, and utilization violations every second
-# AMDSMI_GPU_METRICS_CACHE_MS=0 disables the 100ms cache so the driver controls updates
+# AMDSMI_GPU_METRICS_CACHE_MS=0 disables the CLI's default 100 ms metrics cache so the driver controls updates
 AMDSMI_GPU_METRICS_CACHE_MS=0 amd-smi monitor -ptV --watch 1
 
 # Navi/MI1x/MI2x: Check throttle status via power metrics
