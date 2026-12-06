@@ -266,14 +266,14 @@ int b_lane_perm_gfx950(int lane, int blgp) {
   return (lane % 16) + (blgp - 4) * 16;
 }
 
-uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_denorm) {
+uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_in, bool flush_out) {
   using namespace rocjitsu::arith;
   auto is_sub = [](uint32_t u) { return (u & 0x7f800000U) == 0 && (u & 0x007fffffU) != 0; };
   auto is_nan = [](uint32_t u) {
     return (u & 0x7f800000U) == 0x7f800000U && (u & 0x007fffffU) != 0;
   };
   auto is_inf = [](uint32_t u) { return (u & 0x7fffffffU) == 0x7f800000U; };
-  if (flush_denorm) {
+  if (flush_in) {
     if (is_sub(a)) {
       a &= 0x80000000U;
     }
@@ -316,7 +316,7 @@ uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_denorm
     return c;
   }
   uint32_t out = as_bits(__builtin_fmaf(as_float(a), as_float(b), as_float(c)));
-  if (flush_denorm && is_sub(out)) {
+  if (flush_out && is_sub(out)) {
     out &= 0x80000000U;
   }
   return out;
@@ -325,8 +325,9 @@ uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_denorm
 // Keep exact and permuted/scalar stack buffers out of the SIMD dispatch prologue.
 template <int M, int K, int Batch>
 [[gnu::noinline]] void evaluate_gfx950_exact(int cbsz, int abid, int blgp, bool flush_in,
-                                             uint32_t *const *d, const uint32_t *const *a,
-                                             const uint32_t *const *b, const uint32_t *const *c) {
+                                             bool flush_out, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *const *c) {
   constexpr int OutputRegs = M * M * Batch / 64;
   constexpr int multirows = 64 / M;
   constexpr int blocks_per_reg = (64 + M * M / 4 - 1) / (M * M / 4);
@@ -350,7 +351,7 @@ template <int M, int K, int Batch>
         for (int k = 0; k < K; ++k) {
           const int al = a_lane_f32_gfx950(batch * M + k * M * Batch + row, M, cbsz, abid);
           const int bl = b_lane_perm_gfx950(batch * M + k * M * Batch + col, blgp);
-          acc = step_fma32_gfx950(staged_a[al], staged_b[bl], acc, flush_in);
+          acc = step_fma32_gfx950(staged_a[al], staged_b[bl], acc, flush_in, flush_out);
         }
         staged_d[oreg][olane] = acc;
       }
@@ -409,8 +410,8 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   const int blgp = int((controls >> 7) & 7);
   const bool flush_in = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
   const bool flush_out = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
-  if (is_exact(flags) && cbsz <= 4 && flush_in == flush_out) {
-    evaluate_gfx950_exact<M, K, Batch>(cbsz, abid, blgp, flush_in, d, a, b, c);
+  if (is_exact(flags) && cbsz <= 4) {
+    evaluate_gfx950_exact<M, K, Batch>(cbsz, abid, blgp, flush_in, flush_out, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
   if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
