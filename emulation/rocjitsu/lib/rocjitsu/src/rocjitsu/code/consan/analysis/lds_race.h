@@ -69,7 +69,8 @@ struct LdsRaceExecutionResult {
   uint64_t valid_observations = 0;
   uint64_t rejected_records = 0;
   // Legacy access-loss total: dropped representatives plus occurrences that
-  // exceed the four-address-group limit. Saturated counts are lower bounds.
+  // exceed the configured address-group quota (four by default). Saturated
+  // counts are lower bounds.
   uint64_t lost_occurrences = 0;
   uint64_t dropped_representatives = 0;
   uint64_t synchronization_loss = 0;

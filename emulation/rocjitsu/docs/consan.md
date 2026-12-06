@@ -692,12 +692,13 @@ analyzer reports the original offset and the reason in `flat_exclusions`.
 Two-address native LDS loads and stores support 32- and 64-bit elements,
 including stride-64 variants (`ds_read2`/`ds_write2` on gfx942/gfx950 and
 `ds_load_2addr`/`ds_store_2addr` on gfx1100/gfx1201/gfx1250).
-One guest instruction produces one occurrence and shares the four sampled
-address groups across both elements. Each group records the pre-instruction
-base and lane mask. Saved site facts retain both encoded offsets in operand
-order. Replay adds each offset times the element size to the recorded base,
-with an additional factor of 64 for stride-64 forms. For example, a b32
-operation with offsets 3 and 5 covers bytes [base + 12, base + 16) and
+One guest instruction produces one occurrence and shares the configured
+base-address group quota across both elements. The default is four groups.
+Each group records the pre-instruction base and lane mask. Saved site facts
+retain both encoded offsets in operand order. Replay adds each offset times
+the element size to the recorded base, with an additional factor of 64 for
+stride-64 forms. For example, a b32 operation with offsets 3 and 5 covers
+bytes [base + 12, base + 16) and
 [base + 20, base + 24). With equal offsets, gfx942/gfx950 coalesce the access;
 a store uses DATA0. Two read destinations do not imply two physical requests.
 
@@ -725,8 +726,11 @@ EXEC and in a short final wave. Each transpose record preserves the guest
 EXEC separately from the source lanes which actually requested the recorded
 range. Finding examples expose `mask_role` as `transpose_source_lanes` and
 `anchor_exec` as the original mask. Physical source lanes may exceed the
-number of logical workitems in the last wave. These reads share the four
-address-group retention limit with ordinary operations. [CDNA5 ISA, section 11.2.4](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf)
+number of logical workitems in the last wave. Transpose reads use the same
+configured address-group quota as ordinary operations, with a default of four.
+On gfx1250, the `cell_transpose_loss` test selects 16 distinct address groups
+per site. `--address-groups-per-site=16` retains all of them without quota
+exhaustion. [CDNA5 ISA, section 11.2.4](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf)
 
 Access widths are measured in bytes. `NativeLdsAccess::width` and
 `SiteFacts::width` default to zero, meaning unspecified and invalid. Producers
@@ -747,10 +751,10 @@ bounds-checked with wide arithmetic, independently of the other range.
 Different lane bases can make opposite ordinals of the same store collide.
 Those findings retain both lane masks and range ordinals. Coincident element
 indices follow the concrete target's request semantics: targets that ignore the
-second coincident request retain only ordinal 0. Both ordinals share the existing
-four-base-group reservation and loss evidence, rather than synthesizing a second
-probe call or barrier phase. Single-range static facts retain their zero recipe
-word and wire representation; older readers reject nonzero dual recipes.
+second coincident request retain only ordinal 0. Both ordinals share the same
+base-group reservation and loss evidence under the configured quota. Single-range
+static facts retain their zero recipe word and wire representation. Older readers
+reject nonzero dual recipes.
 
 Range admission checks bounds by subtraction before calculating ends. Diagnosis
 sweeps checked ranges, retaining grouped counts for identical ranges, excluding
