@@ -194,17 +194,21 @@ class _RsmiNameValue(ctypes.Structure):
 
 
 # First library version whose PM metrics and register table APIs return
-# amdsmi_name_value_t records. The system-library fallback can load an older
-# library, which still returns _RsmiNameValue records under the same SONAME.
+# amdsmi_name_value_t records; the same change bumped the library to it. The
+# system-library fallback can load an older library, which still returns
+# _RsmiNameValue records under the same SONAME.
 _NAME_VALUE_RECORDS_SINCE = (27, 4)
 
 
 def _library_version():
     """(major, minor) of the loaded library, or None when it does not say."""
-    version = amdsmi_wrapper.amdsmi_version_t()
-    if amdsmi_wrapper.amdsmi_get_lib_version(ctypes.byref(version)) != 0:
+    # amdsmi_version_t starts with uint32 major, minor; as in the loader, the
+    # buffer is larger than the struct so a newer layout cannot overflow it.
+    version = (ctypes.c_uint32 * 64)()
+    pointer = ctypes.cast(version, ctypes.POINTER(amdsmi_wrapper.amdsmi_version_t))
+    if amdsmi_wrapper.amdsmi_get_lib_version(pointer) != 0:
         return None
-    return (version.major, version.minor)
+    return (version[0], version[1])
 
 
 def _get_name_value(num, data) -> List[Dict[str, int]]:

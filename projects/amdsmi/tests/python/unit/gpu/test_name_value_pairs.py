@@ -59,12 +59,22 @@ class TestAmdSmiNameValuePairs(unittest.TestCase):
     def test_zero_count_returns_empty(self):
         self.assertEqual(_decode([]), [])
 
+    def test_the_new_layout_starts_at_library_27_4(self):
+        self.assertEqual(_FIXED, (27, 4))
+        pairs = [("clk_gfxclk", 1500), ("b" * 255, 7)]
+        for version in ((27, 4), (27, 5), (28, 0)):
+            with self.subTest(version=version):
+                self.assertEqual(
+                    _decode(pairs, version), [{"name": n, "value": v} for n, v in pairs]
+                )
+
     def test_older_library_records_use_the_old_layout(self):
-        # Libraries before the fix return rocm_smi's 72-byte records under the same SONAME.
+        # Libraries before 27.4 return rocm_smi's 72-byte records under the same SONAME.
         pairs = [("clk_gfxclk", 1500), ("a" * 63, 0xFFFFFFFFFFFFFFFF), ("next", 8)]
-        older = (_FIXED[0], _FIXED[1] - 1)
-        decoded = _decode(pairs, older, _utils._RsmiNameValue)
-        self.assertEqual(decoded, [{"name": n, "value": v} for n, v in pairs])
+        for version in ((27, 3), (27, 0), (26, 9)):
+            with self.subTest(version=version):
+                decoded = _decode(pairs, version, _utils._RsmiNameValue)
+                self.assertEqual(decoded, [{"name": n, "value": v} for n, v in pairs])
 
     def test_library_without_a_version_uses_the_old_layout(self):
         pairs = [("clk_gfxclk", 1500), ("clk_socclk", 1100)]
@@ -77,7 +87,21 @@ class TestAmdSmiNameValuePairs(unittest.TestCase):
         self.assertEqual(_utils._RsmiNameValue.value.offset, 64)
 
     def test_library_version_comes_from_the_loaded_library(self):
-        version = _utils._library_version()
-        self.assertIsNotNone(version)
-        soname_major = int(amdsmi.amdsmi_wrapper._AMDSMI_LIB_SONAME.rsplit(".", 1)[1])
-        self.assertEqual(version[0], soname_major)
+        expected = amdsmi.amdsmi_wrapper.amdsmi_version_t()
+        self.assertEqual(amdsmi.amdsmi_wrapper.amdsmi_get_lib_version(ctypes.byref(expected)), 0)
+        self.assertEqual(_utils._library_version(), (expected.major, expected.minor))
+
+    def test_library_that_cannot_report_its_version_gives_none(self):
+        with mock.patch.object(amdsmi.amdsmi_wrapper, "amdsmi_get_lib_version", return_value=1):
+            self.assertIsNone(_utils._library_version())
+
+    def test_this_build_reads_its_own_records(self):
+        # No mock: the library this module was built with returns amdsmi_name_value_t records.
+        pairs = [("clk_gfxclk", 1500), ("clk_socclk", 1100)]
+        buffer = (_NameValue * len(pairs))()
+        for i, (name, value) in enumerate(pairs):
+            buffer[i].name = name.encode()
+            buffer[i].value = value
+        pointer = ctypes.cast(buffer, ctypes.POINTER(_NameValue))
+        decoded = amdsmi.amdsmi_interface._get_name_value(ctypes.c_uint32(len(pairs)), pointer)
+        self.assertEqual(decoded, [{"name": n, "value": v} for n, v in pairs])
