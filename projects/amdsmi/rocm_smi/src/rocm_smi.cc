@@ -103,6 +103,14 @@ static uint64_t get_multiplier_from_char(char units_char) {
   return multiplier;
 }
 
+// Renoir/Vangogh append the live clock with no "<index>:" prefix when it
+// matches no DPM entry. That trailing line is telemetry, not a level.
+static bool is_dpm_level_line(const std::string& line) {
+  std::istringstream fs(line);
+  std::string first;
+  return (fs >> first) && first.find(':') != std::string::npos;
+}
+
 /**
  * Parse a string of the form:
  *        "<int index>:  <int freq><freq. unit string> <|*>"
@@ -145,6 +153,9 @@ static uint64_t freq_string_to_int(const std::vector<std::string>& freq_lines, b
     } else {
       *is_curr = false;
     }
+  }
+  if (units_str.empty()) {
+    throw amd::smi::rsmi_exception(RSMI_STATUS_UNEXPECTED_DATA, __FUNCTION__);
   }
   long double multiplier = get_multiplier_from_char(units_str[0]);
 
@@ -1285,6 +1296,14 @@ static rsmi_status_t get_frequencies(amd::smi::DevInfoTypes type, rsmi_clk_type_
     return ret;
   }
   assert(val_vec.size() <= RSMI_MAX_NUM_FREQUENCIES);
+
+  if (val_vec.empty()) {
+    return RSMI_STATUS_NOT_YET_IMPLEMENTED;
+  }
+
+  val_vec.erase(std::remove_if(val_vec.begin(), val_vec.end(),
+                               [](const std::string& l) { return !is_dpm_level_line(l); }),
+                val_vec.end());
 
   if (val_vec.empty()) {
     return RSMI_STATUS_NOT_YET_IMPLEMENTED;
