@@ -58,6 +58,7 @@
 #include <memory>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #define OPENCL_VERSION_STR XSTR(OPENCL_MAJOR) "." XSTR(OPENCL_MINOR)
@@ -3724,13 +3725,39 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
     uint32_t mode = settings().dynamic_queues_;
 
     // gfx9XX pipe distribution: queues map to pipes via queue_id % num_pipes
-    const bool pipe_dist = settings().queue_pipe_dist_;
+    const bool pipe_dist = settings().queue_pipe_dist_ && numHwPipes_ > 0;
     const uint32_t num_pipes = numHwPipes_;
+
+    // A pipe dispatches from one of its queues at a time, so work on an idle queue still waits
+    // while another queue on the same pipe is dispatching a long kernel. Count the busy queues of
+    // every pipe across all priority pools: a queue is busy if a stream holds it (dynamic queues
+    // release a queue only once it is idle) or if it has packets left to process.
+    const bool pipe_aware = pipe_dist && DEBUG_HIP_QUEUE_PIPE_AWARE;
+    std::vector<uint32_t> pipe_busy(pipe_aware ? num_pipes : 0, 0);
+    std::unordered_set<hsa_queue_t*> busy_queues;
+    auto is_busy = [](PoolRef candidate) {
+      return candidate.second.refCount > 0 || QueueInfo::GetHwQueueDepth(candidate.first) > 0;
+    };
+    if (pipe_aware) {
+      for (const auto& pool : queuePool_) {
+        for (const auto& entry : pool) {
+          if (is_busy(entry)) {
+            pipe_busy[entry.first->id % num_pipes]++;
+            busy_queues.insert(entry.first);
+          }
+        }
+      }
+    }
+    // Busy queues on the candidate's pipe, not counting the candidate itself
+    auto other_busy_on_pipe = [&pipe_busy, &busy_queues, num_pipes](PoolRef candidate) {
+      uint32_t count = pipe_busy[candidate.first->id % num_pipes];
+      return count - (count > 0 && busy_queues.count(candidate.first) != 0 ? 1 : 0);
+    };
 
     lowest = std::min_element(
         queuePool_[qIndex].begin(), queuePool_[qIndex].end(),
-        [mode, pipe_dist, num_pipes, excluded_ids](PoolRef first_candidate,
-                                                   PoolRef second_candidate) {
+        [mode, pipe_dist, pipe_aware, num_pipes, excluded_ids, &other_busy_on_pipe](
+            PoolRef first_candidate, PoolRef second_candidate) {
           // Exclusion filtering: prefer non-excluded queues over excluded ones
           bool first_is_excluded =
               excluded_ids && excluded_ids->count(first_candidate.first->id) > 0;
@@ -3748,6 +3775,14 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
               second_candidate.second.refCount == 0 &&
               !second_candidate.second.hasDedicatedQueue_;
           if (first_is_unshared != second_is_unshared) return first_is_unshared;
+
+          // Among unshared queues, prefer the pipe with fewer other busy queues.
+          // When queues are shared, keep the load metric and dedicated queue penalty primary.
+          if (pipe_aware && first_is_unshared && second_is_unshared) {
+            uint32_t first_pipe_busy = other_busy_on_pipe(first_candidate);
+            uint32_t second_pipe_busy = other_busy_on_pipe(second_candidate);
+            if (first_pipe_busy != second_pipe_busy) return first_pipe_busy < second_pipe_busy;
+          }
 
           if (mode >= 1) {
             // Mode 1+: Advanced weighted metric with dedicated queue penalty
@@ -3770,14 +3805,16 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
           }
         });
 
+    const int selected_pipe_busy = pipe_aware ? static_cast<int>(other_busy_on_pipe(*lowest)) : -1;
     lowest->second.refCount++;
     ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
-            "Selected queue (mode=%u): %p refCount: %d, depth: %lu, metric: %lu, pipe: %d%s%s",
-            mode, lowest->first->base_address, lowest->second.refCount,
+            "Selected queue (mode=%u): %p id: %lu refCount: %d, depth: %lu, metric: %lu,"
+            " pipe: %d, other busy queues on pipe: %d%s%s",
+            mode, lowest->first->base_address, lowest->first->id, lowest->second.refCount,
             QueueInfo::GetHwQueueDepth(lowest->first),
             lowest->second.GetLoadMetric(lowest->first, mode),
-            pipe_dist ? (lowest->first->id % num_pipes) : -1,
-            force_reuse ? " (forced)" : "",
+            pipe_dist ? static_cast<int>(lowest->first->id % num_pipes) : -1,
+            selected_pipe_busy, force_reuse ? " (forced)" : "",
             (excluded_ids && excluded_ids->count(lowest->first->id) > 0)
                 ? " (excluded-fallback)" : "");
     return lowest->first;

@@ -280,6 +280,8 @@ release(uint, DEBUG_HIP_DYNAMIC_QUEUES, 1,                                    \
         " 2=1 + dedicated null-stream queue")                                 \
 release(bool, DEBUG_HIP_IGNORE_STREAM_PRIORITY, true,                         \
         "Treat all streams as normal priority")                               \
+release(bool, DEBUG_HIP_QUEUE_PIPE_AWARE, true,                               \
+        "When reusing a HW queue, prefer queues on pipes with no busy queue") \
 release(uint, HIP_SKIP_ABORT_ON_GPU_ERROR, true,                              \
         "Set this to true, to avoid host side abort for GPU errors")          \
 release(bool, HIP_FORCE_SPIRV_CODEOBJECT, false,                              \
