@@ -7,7 +7,9 @@
  ************************************************************************/
 
 #include "rccl_metadata.h"
+#if !defined(__HIP_PLATFORM_AMD__)
 #include "network/unpack/unpack.h"
+#endif
 #include "coll_sizes.h"
 #include <cassert>
 
@@ -28,8 +30,11 @@ class Primitives<T, RedOp, Fan, Direct,
   static constexpr int RoleInput = 0x01, RoleOutput = 0x02, RoleWaitRecv = 0x04, RoleWaitSend = 0x08,
                        RolePostSend = 0x10, RolePostRecv = 0x20, Aborted = 0x40, NetRegMode = 0x80,
                        ConnFifoEnabled = 0x100, DirectWrite = 0x200, DirectRead = 0x400, PatMode = 0x800,
-                       NvlsMinPolling = 0x1000, NetDeviceUnpack = 0x2000, AnyNetDeviceUnpack = 0x4000,
+                       NvlsMinPolling = 0x1000,
                        RoleWaitPatNvls = 0x8000, RolePostPatNvls = 0x10000, SysAcquireStep = 0x20000;
+#if !defined(__HIP_PLATFORM_AMD__)
+  static constexpr int NetDeviceUnpack = 0x2000, AnyNetDeviceUnpack = 0x4000;
+#endif
   const int tid, tidInBlock;
   const int nthreads;
   int nworkers;
@@ -52,7 +57,9 @@ class Primitives<T, RedOp, Fan, Direct,
   // [RCCL] int, where NCCL 2.32.6 uses uint32_t: ncclConnInfo::stepSize is buffSize / NCCL_STEPS, far below 2^31 on
   // AMD, and the 2 GiB FIFO slot strides upstream widened it for are NVLS-only, which RCCL does not build.
   int connStepSize; // Connection step size in elements
+#if !defined(__HIP_PLATFORM_AMD__)
   void* netDeviceHandle;
+#endif
   uint64_t accSize;
   uint32_t* next_hdp_reg;
   uint64_t* barriers;
@@ -238,9 +245,11 @@ class Primitives<T, RedOp, Fan, Direct,
         // coverity[dead_error_line]
         ptrs[index] = connEltsFifo + (step % NCCL_STEPS) * connStepSize;
       }
+#if !defined(__HIP_PLATFORM_AMD__)
       if (flags & NetDeviceUnpack) {
         ncclNetDeviceIncrementHead(group, index);
       }
+#endif
       step += StepPerSlice;
     }
     sqtt_marker_exit("PRIM_SIMPLE_WAIT_PEER");
@@ -321,6 +330,7 @@ class Primitives<T, RedOp, Fan, Direct,
         /* if user abort the kernel, we don't need to actually perform copy/reduce; just set size
          * to 0 to avoid unnecessary workload. */
         int workSize = ncclShmem.aborted ? 0 : sliceSize;
+#if !defined(__HIP_PLATFORM_AMD__)
         if (flags & AnyNetDeviceUnpack) {
           ncclNetDeviceUnpack<Recv>(tid, tidInBlock, nworkers, group,
                                     ncclShmem.groups[group].devicePlugin.unpack.unpackNetDeviceIndexMask, Src,
@@ -328,6 +338,7 @@ class Primitives<T, RedOp, Fan, Direct,
           // Sync here to make sure all workers are reading from the updated srcs)
           subBarrier();
         }
+#endif
 
         if (DirectRecv &&
             ncclShmem.groups[group].srcs[0] == ncclShmem.groups[group].dsts[0]
@@ -587,6 +598,7 @@ private:
   __device__ __forceinline__ void loadRecvConn(ncclDevChannelPeer* peer, int connIndex, uint32_t direct, int ipcRegFlag,
                                                int netRegFlag) {
     conn = &peer->recv[connIndex];
+#if !defined(__HIP_PLATFORM_AMD__)
     if (conn->netDeviceHandle.netDeviceType == NCCL_NET_DEVICE_UNPACK) {
       // handle must be a device ptr
       netDeviceHandle = conn->netDeviceHandle.handle;
@@ -594,6 +606,7 @@ private:
       ncclNetDeviceUnpackSetup(netDeviceHandle, group, index);
       flags |= NetDeviceUnpack;
     }
+#endif
     step = conn->step;
     step = roundUp(step, SlicePerChunk * StepPerSlice);
     if (flags & RolePostRecv) {
@@ -834,16 +847,6 @@ public:
                     !anyRecvConnFifo(channel, recvPeers, nrecv, connIndexRecv);
 #endif
 
-    // if (barrierAny(flags & NetDeviceUnpack)) {
-    //   flags |= AnyNetDeviceUnpack;
-    //   // RoleWaitRecv starts at tid=0, so this creates the bitmask of which recv peers
-    //   // have NetDeviceUnpack.
-    //   uint32_t mask = __ballot_sync(~0u, ((flags & RoleWaitRecv) && (flags & NetDeviceUnpack)) ? 1 : 0);
-    //   if (tid == 0) {
-    //     ncclShmem.groups[this->group].devicePlugin.unpack.unpackNetDeviceIndexMask = mask;
-    //   }
-    // }
-
     // coverity[negative_returns:FALSE] => coverity thinks that index could be -1 but that's not actually the case
     // coverity[var_deref_model] => coverity thinks work can dereferenced if NULL but this is not the case
     setDataPtrs(inputBuf, outputBuf, redOpArg, (struct ncclDevWorkCollReg*)collWork, sendIpcReg || recvIpcReg, peer,
@@ -943,9 +946,11 @@ __forceinline__ __device__ ~Primitives() {
       if (checkAbort(flags, Aborted, spins)) break;
   }
 
+#if !defined(__HIP_PLATFORM_AMD__)
   if (flags & NetDeviceUnpack) {
     ncclNetDeviceSaveHead(netDeviceHandle, group, index);
   }
+#endif
 
   // Make sure all threads are done writing back conn->step and done using
   // ncclShmem.groups[group]

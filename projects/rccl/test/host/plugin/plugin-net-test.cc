@@ -530,13 +530,16 @@ TEST_F(PluginNetMicrotest, LoadPropagatesACloseFailure) {
 
 // Device version check
 
-TEST_F(PluginNetMicrotest, CheckDeviceVersionAcceptsHostAndMatchingUnpack) {
+TEST_F(PluginNetMicrotest, CheckDeviceVersionAcceptsHostAndRejectsUnpackOnAmd) {
   ncclNet_t net = FakeNet<kExtA>::Make("ExtA");
   EXPECT_EQ(ncclNetCheckDeviceVersion(comm_.get(), &net, 0), ncclSuccess);
 
   g_net[kExtA].deviceType = NCCL_NET_DEVICE_UNPACK;
   g_net[kExtA].deviceVersion = NCCL_NET_DEVICE_UNPACK_VERSION;
-  EXPECT_EQ(ncclNetCheckDeviceVersion(comm_.get(), &net, 0), ncclSuccess);
+  const std::string log = CaptureLog([&] {
+    EXPECT_EQ(ncclNetCheckDeviceVersion(comm_.get(), &net, 0), ncclInternalError);
+  });
+  EXPECT_TRUE(Logged(NCCL_LOG_WARN, "NCCL_NET_DEVICE_UNPACK is not supported on AMD GPUs")) << log;
 }
 
 TEST_F(PluginNetMicrotest, CheckDeviceVersionRejectsOtherUnpackVersionsAndUnknownTypes) {
@@ -789,9 +792,7 @@ TEST_F(PluginNetMicrotest, NetInitSecondCommReusesTheEnabledPlugin) {
   EXPECT_EQ(Lib(0).ncclNetPluginRefCount, 2);
 }
 
-// A rejected plugin's finalize drops a refcount it never took, so the library is never unloaded.
-// Pins AICOMRCCL-2983; a fix flips this pin.
-TEST_F(PluginNetMicrotest, NetInit_KnownBug_RejectedPluginLeavesANegativeRefCount) {
+TEST_F(PluginNetMicrotest, NetInitUnloadsARejectedPluginWithoutDroppingAnUnownedReference) {
   g_libs["ext"] = {12, 0};
   g_net[kExtA].deviceType = NCCL_NET_DEVICE_GIN_ANVIL_SDMA;
   BuildList("ext");
@@ -799,10 +800,61 @@ TEST_F(PluginNetMicrotest, NetInit_KnownBug_RejectedPluginLeavesANegativeRefCoun
 
   EXPECT_EQ(comm_->ncclNet, &ncclNetIb);
   EXPECT_EQ(g_net[kExtA].finalizeCalls, 1);
-  EXPECT_EQ(Lib(0).ncclNetPluginRefCount, -1);
-  EXPECT_EQ(Lib(0).dlHandle, kLibHandles[0]);
-  EXPECT_EQ(Lib(0).ncclNetPluginState, ncclNetPluginStateEnabled);
-  EXPECT_TRUE(g_closed.empty());
+  EXPECT_EQ(Lib(0).ncclNetPluginRefCount, 0);
+  EXPECT_EQ(Lib(0).dlHandle, nullptr);
+  EXPECT_EQ(Lib(0).ncclNetPluginState, ncclNetPluginStateLoadReady);
+  ASSERT_EQ(g_closed.size(), 1u);
+  EXPECT_EQ(g_closed[0].first, kLibHandles[0]);
+}
+
+TEST_F(PluginNetMicrotest, NetInitRejectsUnpackAndFallsBackToIbOnEachComm) {
+  g_libs["ext"] = {12, 12};
+  g_net[kExtA].deviceType = NCCL_NET_DEVICE_UNPACK;
+  g_net[kExtA].deviceVersion = NCCL_NET_DEVICE_UNPACK_VERSION;
+  BuildList("ext");
+
+  for (int attempt = 1; attempt <= 2; ++attempt) {
+    SCOPED_TRACE(attempt);
+    ASSERT_EQ(ncclNetInit(comm_.get()), ncclSuccess);
+    EXPECT_EQ(comm_->ncclNet, &ncclNetIb);
+    EXPECT_EQ(comm_->netContext, &g_net[kIb]);
+    EXPECT_EQ(comm_->ncclCollNet, nullptr);
+    EXPECT_EQ(g_net[kExtA].finalizeCalls, attempt);
+    EXPECT_EQ(g_coll[0].finalizeCalls, attempt);
+    EXPECT_EQ(Lib(0).ncclNetPluginRefCount, 0);
+    EXPECT_EQ(Lib(0).dlHandle, nullptr);
+    EXPECT_EQ(g_closed.size(), size_t(attempt));
+    ASSERT_EQ(ncclNetFinalize(comm_.get()), ncclSuccess);
+  }
+  EXPECT_EQ(g_opened, (std::vector<std::string>{"ext", "ext"}));
+}
+
+TEST_F(PluginNetMicrotest, NetInitRejectsAnExplicitUnpackNetWithoutSelectingAnotherNet) {
+  g_libs["ext"] = {12, 0};
+  g_net[kExtA].deviceType = NCCL_NET_DEVICE_UNPACK;
+  g_net[kExtA].deviceVersion = NCCL_NET_DEVICE_UNPACK_VERSION;
+  BuildList("ext");
+  comm_->config.netName = "ExtA";
+
+  EXPECT_EQ(ncclNetInit(comm_.get()), ncclInvalidUsage);
+  EXPECT_EQ(comm_->ncclNet, nullptr);
+  EXPECT_EQ(g_net[kIb].initCalls, 0);
+  EXPECT_EQ(g_net[kSocket].initCalls, 0);
+  EXPECT_EQ(g_net[kExtA].finalizeCalls, 1);
+  EXPECT_EQ(Lib(0).ncclNetPluginRefCount, 0);
+  EXPECT_EQ(Lib(0).dlHandle, nullptr);
+}
+
+TEST_F(PluginNetMicrotest, NetInitReportsRejectedPluginCleanupFailure) {
+  g_libs["ext"] = {12, 0};
+  g_net[kExtA].deviceType = NCCL_NET_DEVICE_UNPACK;
+  g_net[kExtA].deviceVersion = NCCL_NET_DEVICE_UNPACK_VERSION;
+  g_net[kExtA].finalizeResult = ncclSystemError;
+  BuildList("ext");
+
+  EXPECT_EQ(ncclNetInit(comm_.get()), ncclSystemError);
+  EXPECT_EQ(g_net[kIb].initCalls, 0);
+  EXPECT_EQ(Lib(0).ncclNetPluginRefCount, 0);
 }
 
 // Finalize
