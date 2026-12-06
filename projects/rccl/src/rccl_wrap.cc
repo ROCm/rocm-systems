@@ -1550,6 +1550,14 @@ size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) {
   return std::min(nRanks * shard, table->ddaRsLL128PeerMaxBytes);
 }
 
+const rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  if (table == nullptr || table->rankScaledMinRanks <= 0 || comm->nRanks < table->rankScaledMinRanks) {
+    return nullptr;
+  }
+  return table;
+}
+
 size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
   return table != nullptr ? table->ddaArTreeKernelCopyMaxBytes : 0;
