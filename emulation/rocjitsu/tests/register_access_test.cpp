@@ -1778,6 +1778,25 @@ TEST(RegisterAccessTest, CdnaValuDiscardFollowsTheBankForEveryDestinationRegiste
   }
 }
 
+TEST(RegisterAccessTest, RdnaValuDiscardAtIssueDependsOnTargetAndAllocation) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2, IsaFamily::Rdna3, IsaFamily::Rdna3_5,
+                    IsaFamily::Rdna4}) {
+    SCOPED_TRACE(arch);
+    Fixture fx(arch, kSgprsPerWave, 1, 64, 32, 8);
+    ASSERT_NE(fx.wf, nullptr);
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    const bool checks =
+        arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2 || arch == IsaFamily::Rdna3_5;
+    for (uint32_t reg : {7u, 8u}) {
+      const uint32_t mov[] = {0x7e000300u | (reg << 17), 0}; // v_mov_b32 vREG, v0
+      auto decoded = decoder->decode(mov);
+      ASSERT_TRUE(decoded.succeeded());
+      EXPECT_EQ(fx.wf->discards_valu_result(*decoded.value()), checks && reg >= 8);
+    }
+  }
+}
+
 TEST(RegisterAccessTest, OutOfRangeScalarWritesDoNotAcquirePendingDestinations) {
   constexpr uint64_t code = 0x1000, data = 0x4000;
   for (const auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,

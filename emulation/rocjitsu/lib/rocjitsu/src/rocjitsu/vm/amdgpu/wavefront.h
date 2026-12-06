@@ -9,6 +9,7 @@
 #include "rocjitsu/base/api.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
+#include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/gpu_handles.h"
@@ -374,13 +375,16 @@ public:
 
   /// @brief Share the dispatch-scoped VM snapshot with this wave.
   void set_vm_access(util::IntrusiveSharedPtr<const GpuVmAccessSnapshot> access) {
-    if (access && !execution_root_access_) {
-      execution_root_access_ = access;
+    // The first active snapshot also pins the execution root. Keep its
+    // owner separately only when replacing or clearing the active snapshot.
+    if (vm_access_ && !execution_root_access_) {
+      execution_root_access_ = std::move(vm_access_);
     }
     vm_access_ = std::move(access);
   }
   [[nodiscard]] bool same_execution_root(const GpuVmAccess &access) const {
-    return !execution_root_access_ || execution_root_access_->value.same_root_lineage(access);
+    const auto &root = execution_root_access_ ? execution_root_access_ : vm_access_;
+    return !root || root->value.same_root_lineage(access);
   }
   void set_execution_effect_guard(std::shared_ptr<std::atomic_bool> marker) {
     execution_effect_possible_ = std::move(marker);
@@ -549,7 +553,14 @@ public:
   bool vgpr_destinations_allocated(const Instruction &inst) const;
 
   /// VALU issue, including any scalar side results, depends on its destination allocation.
-  bool discards_valu_result(const Instruction &inst) const;
+  bool discards_valu_result(const Instruction &inst) const {
+    if (valu_destination_check_ == ValuDestinationCheck::None || !(inst.flags() & VALU)) {
+      return false;
+    }
+    return valu_destination_check_ == ValuDestinationCheck::All
+               ? !valu_destinations_allocated(inst)
+               : !vgpr_destinations_allocated(inst);
+  }
 
   /// Active lanes for memory planning, including GFX10 destination suppression.
   uint64_t memory_exec(const Instruction &inst) const;
@@ -912,7 +923,9 @@ public:
   void clear_instruction_execution_error() {
     instruction_execution_error_ = InstructionExecutionError::None;
     instruction_execution_error_detail_ = nullptr;
-    instruction_execution_error_mnemonic_.clear();
+    if (!instruction_execution_error_mnemonic_.empty()) [[unlikely]] {
+      instruction_execution_error_mnemonic_.clear();
+    }
   }
 
   struct LdsSourceRead {
@@ -1470,6 +1483,31 @@ public:
     queue_id_ = 0;
   }
 
+  uint32_t trace_inst_count_ = 0; ///< Debug: instruction count for trace.
+
+private:
+  // The CU checks readiness for every resident wave on each step. Keep these
+  // fields and the per-instruction bookkeeping together near ThreadContext::pc.
+  uint32_t status_raw_ = 0; ///< STATUS register state.
+  uint64_t nop_ready_cycle_ = 0;
+  uint32_t sleep_cycles_ = 0;       ///< Cycles left on an in-flight S_SLEEP.
+  WfState state_ = WfState::HALTED; ///< Current execution state.
+  bool debug_halted_ = false;       ///< Stopped by the debugger (skipped by scheduler).
+  bool debug_suspended_ = false;    ///< Queue-suspended for a stable CWSR snapshot.
+  bool runtime_suspended_ = false;  ///< Queue-suspended by the runtime (queue_percentage 0).
+  bool single_step_ = false;        ///< Execute one instruction on resume, then re-stop.
+  bool in_trap_handler_ = false;    ///< Executing the configured trap-handler shader.
+  enum class MemoryTrapDelivery : uint8_t { None, TrapShaderOnly, Unmaskable };
+  MemoryTrapDelivery pending_memory_trap_ = MemoryTrapDelivery::None;
+  uint8_t prefetch_lines_ = 0;
+  uint32_t mode_raw_ = 0;           ///< MODE register state.
+  uint32_t pending_alu_causes_ = 0; ///< EXCP causes from the current instruction.
+  uint8_t clause_remaining_ = 0;
+  uint8_t clause_kind_ = 0;
+  uint8_t clause_interval_ = 0;
+  uint8_t clause_run_ = 0;
+  mutable LdsSourceRead lds_source_read_{}; ///< Valid for one instruction when bytes is nonzero.
+
 protected:
   /// @brief Construct a wavefront bound to a CU slot.
   /// @param cu Parent compute unit (permanent binding).
@@ -1511,6 +1549,11 @@ protected:
   uint32_t queue_id_ = 0; ///< KFD queue ID that launched this wave (debugger correlation).
   mutable InstructionExecutionError instruction_execution_error_ = InstructionExecutionError::None;
   uint8_t exec_written_words_ = 0;
+  // The target is fixed for the lifetime of the slot. Register counts and
+  // indexing still come from the issuing wave.
+  enum class ValuDestinationCheck : uint8_t { None, Vgpr, All };
+  static ValuDestinationCheck valu_destination_check(IsaFamily arch);
+  const ValuDestinationCheck valu_destination_check_;
   mutable const char *instruction_execution_error_detail_ = nullptr;
   mutable std::string instruction_execution_error_mnemonic_;
   uint32_t lds_base_ = 0;     ///< Per-WG LDS base offset (set per dispatch).
@@ -1565,8 +1608,6 @@ private:
   SgprPair vcc_;
   uint32_t m0_ = 0; ///< M0 special register (misc addressing).
   uint32_t ib_sts2_gfx11_ = 0;
-  uint32_t status_raw_ = 0;          ///< STATUS register state.
-  uint32_t mode_raw_ = 0;            ///< MODE register state.
   bool mode_has_gpr_idx_en_ = false; ///< True when MODE[27] is GPR_IDX_EN.
   // Immutable across wave reuse and helper execution. Disabled accesses skip
   // register indexing and shadow loads before consulting diagnostic state.
@@ -1610,20 +1651,14 @@ private:
   uint64_t gws_wait_progress_ = 0; ///< Last observed process instruction progress.
   uint32_t gws_wait_steps_ =
       0; ///< Unpaused CU steps since this process last executed an instruction.
-  WfState state_ = WfState::HALTED; ///< Current execution state.
   MemoryWaitShadow memory_wait_shadow_;
   std::unique_ptr<MemoryWaitScoreboard> memory_wait_scoreboard_;
   WaitCounters wait_counters_; ///< Outstanding memory operation counters.
 
-  uint32_t ttmp_[16] = {};          ///< Trap temporary registers (TTMP0-15).
-  uint32_t trapsts_ = 0;            ///< Trap status register (EXCP flags).
-  uint32_t pending_alu_causes_ = 0; ///< EXCP causes from the current instruction.
-  uint32_t sleep_cycles_ = 0;       ///< Cycles left on an in-flight S_SLEEP.
-  enum class MemoryTrapDelivery : uint8_t { None, TrapShaderOnly, Unmaskable };
-  MemoryTrapDelivery pending_memory_trap_ = MemoryTrapDelivery::None;
+  uint32_t ttmp_[16] = {}; ///< Trap temporary registers (TTMP0-15).
+  uint32_t trapsts_ = 0;   ///< Trap status register (EXCP flags).
   bool sleep_wakeup_ = false;
   std::vector<ShaderExportRow> shader_exports_;
-  bool in_trap_handler_ = false;               ///< Executing the configured trap-handler shader.
   bool trap_resume_exec_edited_ = false;       ///< Debugger supplied a new application EXEC.
   bool trap_interrupt_sent_ = false;           ///< Handler issued MSG_INTERRUPT for this entry.
   uint64_t trap_queue_exception_status_ = 0;   ///< Queue-exception bits reported by the handler.
@@ -1631,19 +1666,13 @@ private:
   bool self_halted_ = false;                   ///< STATUS.HALT came from this wave's s_sendmsghalt.
   uint32_t trap_saved_status_ = 0; ///< Interrupted STATUS restored after handler completion.
   uint64_t trap_saved_exec_ = 0; ///< Application EXEC published in the CWSR while the handler runs.
-  bool debug_halted_ = false;    ///< Stopped by the debugger (skipped by scheduler).
-  bool debug_suspended_ = false; ///< Queue-suspended for a stable CWSR snapshot.
-  bool runtime_suspended_ = false; ///< Queue-suspended by the runtime (queue_percentage 0).
   bool fatal_exception_pending_ = false;
   bool fatal_exception_cwsr_valid_ = false;
   MemoryRejection memory_rejection_; ///< See take_memory_rejection().
-  bool single_step_ = false;         ///< Execute one instruction on resume, then re-stop.
   uint32_t trap_id_ = 0;             ///< Trap id from the last s_trap (breakpoint = 1).
   uint64_t debug_wave_id_ = 0;       ///< Stable debugger wave id (TTMP4:5); 0 until assigned.
 
 public:
-  uint32_t trace_inst_count_ = 0; ///< Debug: instruction count for trace.
-
   /// @brief Cycle at which this WF became RUNNING (for scheduler priority).
   uint64_t ready_cycle() const { return ready_cycle_; }
   void set_ready_cycle(uint64_t c) { ready_cycle_ = c; }
@@ -1681,16 +1710,9 @@ private:
   bool hot_hook_subscriptions_valid_ = false;
   mutable bool observing_lds_direct_read_ = false;
   uint64_t ready_cycle_ = 0;
-  uint64_t nop_ready_cycle_ = 0;
   uint64_t last_prefetch_line_ = ~uint64_t{0};
-  uint8_t prefetch_lines_ = 0;
-  uint8_t clause_remaining_ = 0;
-  uint8_t clause_kind_ = 0;
-  uint8_t clause_interval_ = 0;
-  uint8_t clause_run_ = 0;
   EndReason end_reason_ = EndReason::None;
-  WaitTarget wait_target_;                  ///< Current s_waitcnt thresholds.
-  mutable LdsSourceRead lds_source_read_{}; ///< Valid for one instruction when bytes is nonzero.
+  WaitTarget wait_target_; ///< Current s_waitcnt thresholds.
 
   friend class ::rocjitsu::config::Gfx10CheckpointResources;
   friend class ::rocjitsu::config::Gfx10CheckpointScheduler;

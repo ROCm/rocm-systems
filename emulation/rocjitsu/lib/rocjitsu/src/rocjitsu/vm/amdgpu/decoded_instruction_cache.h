@@ -130,8 +130,9 @@ private:
   }
 
   // Keep allocation and decoder setup out of the per-instruction cache-hit path.
-  RJ_NOINLINE DecodeResult decode_miss(Decoder &decoder, Words words,
-                                       const DecodeErrorEmitter &emit_error, bool enabled) {
+  // Pass the borrowed sink by value so a hit need not materialize an emitter in memory.
+  RJ_NOINLINE DecodeResult decode_miss(Decoder &decoder, Words words, DecodeErrorEmitter emit_error,
+                                       bool enabled) {
     if (enabled && !entries_) {
       entries_ = std::make_unique<Table>();
     }
