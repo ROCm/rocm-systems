@@ -85,6 +85,7 @@ CPU_SMOKE_TESTS = (
     "tests/test_comm_properties_facade.py",
     "tests/test_nvls_host_mode_config.py",
     "tests/test_gin_custom_peers.py",
+    "tests/test_struct_buffer_semantics.py",
 )
 
 # Optional GPU-backed modules; each self-skips without enough HIP devices.
