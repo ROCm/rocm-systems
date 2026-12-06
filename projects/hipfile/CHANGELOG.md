@@ -29,6 +29,7 @@
 * The API reference now documents the `HIPFILE_API` and `HIPFILE_NODISCARD` macros.
 * The installed `batch-roundtrip` example now builds as C++17, like the other installed examples. Previously, its `CMakeLists.txt` required C++20.
 * hipFile now writes a message to the system log when `hipFileGetStatsL3()` can't get a GPU's UUID, which it still reports as zeros, and when cleaning up after the last `hipFileDriverClose()` fails. Previously, it ignored both errors without reporting them.
+* The last `hipFileDriverClose()` now cleans up the driver's state without blocking other hipFile calls. Previously, every other call, including I/O, waited while it canceled batch operations, released registered files and buffers, and destroyed the fallback path's streams. Files and buffers registered, and batches set up, while the cleanup runs are kept.
 
 ### Fixed
 

@@ -533,6 +533,9 @@ private:
 
 class BatchContextMap {
 public:
+    /// @brief Batch contexts, by handle
+    using Contexts = std::unordered_map<hipFileBatchHandle_t, std::shared_ptr<IBatchContext>>;
+
     /*!
      * @brief Create a new batch context
      * @param capacity Maximum number of outstanding operations that this context can manage
@@ -554,13 +557,20 @@ public:
     std::shared_ptr<IBatchContext> get(hipFileBatchHandle_t handle);
 
     /*!
-     * @brief Clear the contents
+     * @brief Remove every batch context, without canceling their operations
+     * @return The removed batch contexts
+     */
+    Contexts detach();
+
+    /*!
+     * @brief Clear the contents, canceling each batch context's operations and
+     *        waiting for the ones that are running
      */
     void clear();
 
 private:
     /// batch context lookup table
-    std::unordered_map<hipFileBatchHandle_t, std::shared_ptr<IBatchContext>> active_contexts;
+    Contexts active_contexts;
 
     /// Mutex to protect the active context map
     mutable std::shared_mutex batch_mutex;
