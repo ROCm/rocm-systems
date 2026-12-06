@@ -105,7 +105,7 @@ inline void ncclGroupCommJoin(struct ncclComm* comm, int type) {
       ncclKernelPlanner::Peer* tmp = comm->planner.peers;
       ncclIntruQueue<ncclTaskRma, &ncclTaskRma::next>* tmpRmaQueues = comm->planner.rmaTaskQueues;
       int numRmaCtx = comm->config.numRmaCtx;
-      memset(&comm->planner, 0, sizeof(comm->planner));
+      rcclPlannerReset(&comm->planner);
       comm->planner.peers = tmp;
       comm->planner.bcast_info.minBcastPeer = INT_MAX;
       comm->planner.bcast_info.maxBcastPeer = INT_MIN;

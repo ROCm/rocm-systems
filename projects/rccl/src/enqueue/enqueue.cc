@@ -256,7 +256,7 @@ static ncclResult_t addProxyOpIfNeeded(struct ncclComm* comm, struct ncclKernelP
   if (needed) {
     struct ncclProxyOp* q = ncclMemoryPoolAlloc<struct ncclProxyOp>(&comm->memPool_ncclProxyOp, &comm->memPermanent);
     *q = *op; // C++ struct assignment
-    ncclIntruQueueEnqueue(&comm->planner.wipPlan.channels[op->channelId].proxyOpQueue, q);
+    ncclIntruQueueEnqueue(&rcclWipPlanChannel(&comm->planner, op->channelId)->proxyOpQueue, q);
   }
   return ncclSuccess;
 }
@@ -264,7 +264,7 @@ static ncclResult_t addProxyOpIfNeeded(struct ncclComm* comm, struct ncclKernelP
 static void addWorkBatchToPlan(struct ncclComm* comm, struct ncclKernelPlan* plan, int channelId,
                                enum ncclDevWorkType workType, int devFuncId, int progressSlot, uint32_t workOffset,
                                int p2pRound = -1, bool batchP2P = false) {
-  ncclKernelPlanner::WipPlan::Channel* chan = &comm->planner.wipPlan.channels[channelId];
+  ncclKernelPlanner::WipPlan::Channel* chan = rcclWipPlanChannel(&comm->planner, channelId);
   size_t workSize = ncclDevWorkSize(workType);
   // Conditions causing us to create a new blank batch.
   bool newBatch = (chan->workBatchQueue.tail == nullptr);
@@ -380,7 +380,10 @@ static void finishPlan(struct ncclComm* comm, struct ncclKernelPlan* plan) {
   // must be located at batchZero[blockIdx.x]. To achieve this we round robin
   // over the channels in ascending order until they're exhausted.
   struct channelMasks hasBatchMask = plan->channelMask;
-  struct ncclDevWorkBatch* batchPrev[MAXCHANNELS] = {}; // {0...}
+  // Channels past nChannelsUsed have no batches and no proxy ops.
+  int const nChannelsUsed = comm->planner.wipPlan.nChannelsUsed;
+  struct ncclDevWorkBatch* batchPrev[MAXCHANNELS];
+  for (int c = 0; c < nChannelsUsed; c++) batchPrev[c] = nullptr;
   struct ncclDevWorkBatch* batchZero = (struct ncclDevWorkBatch*)(plan->kernelArgs + 1);
 
   // [RCCL] Preparing batchZero slightly different to support > 64 Channels
@@ -390,7 +393,7 @@ static void finishPlan(struct ncclComm* comm, struct ncclKernelPlan* plan) {
   int done = 0;
   while (!done) {
     done = 1;
-    for (int c = 0; c < MAXCHANNELS; c++) {
+    for (int c = 0; c < nChannelsUsed; c++) {
       if (hasBatchMask.masks[c / 64] & (1ULL << (c % 64))) {
         if (!ncclIntruQueueEmpty(&wipChannels[c].workBatchQueue)) {
           struct ncclWorkBatchList* batchNode = ncclIntruQueueDequeue(&wipChannels[c].workBatchQueue);
@@ -414,7 +417,7 @@ static void finishPlan(struct ncclComm* comm, struct ncclKernelPlan* plan) {
   uint64_t headIds[MAXCHANNELS];
   int nHeads = 0;
   int channelUbound = 0;
-  for (int c = 0; c < MAXCHANNELS; c++) {
+  for (int c = 0; c < nChannelsUsed; c++) {
     struct ncclProxyOp* op = ncclIntruQueueHead(&wipChannels[c].proxyOpQueue);
     headIds[c] = op ? op->opCount : uint64_t(-1);
     if (op) nHeads += 1;
@@ -917,7 +920,7 @@ ncclResult_t ncclAddProxyOpIfNeeded(struct ncclComm* comm, struct ncclKernelPlan
   if (needed) {
     struct ncclProxyOp* q = ncclMemoryPoolAlloc<struct ncclProxyOp>(&comm->memPool_ncclProxyOp, &comm->memPermanent);
     *q = *op; // C++ struct assignment
-    ncclIntruQueueEnqueue(&comm->planner.wipPlan.channels[op->channelId].proxyOpQueue, q);
+    ncclIntruQueueEnqueue(&rcclWipPlanChannel(&comm->planner, op->channelId)->proxyOpQueue, q);
   }
   return ncclSuccess;
 }
@@ -2787,7 +2790,7 @@ ncclResult_t ncclLaunchPrepare(struct ncclComm* comm) {
       !ncclIntruQueueEmpty(&planner->collSymTaskQueue) || !ncclIntruQueueEmpty(&planner->collCeTaskQueue) ||
       planner->nTasksRma != 0) {
     do {
-      memset(&planner->wipPlan, 0, sizeof(planner->wipPlan));
+      rcclWipPlanReset(planner);
 
       struct ncclKernelPlan* plan =
         ncclMemoryPoolAlloc<struct ncclKernelPlan>(&comm->memPool_ncclKernelPlan, &comm->memPermanent);
