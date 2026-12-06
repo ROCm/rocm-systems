@@ -29,7 +29,6 @@ namespace {
 using dda::common::ddaBankSize;
 using dda::common::ddaLLBlocksPerPeer;
 using dda::common::ddaLLPeerSlotPkts;
-using dda::common::kDdaLLMaxBytes;
 using nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer;
 
 // Single source of the launch geometry: grid.x = peer (nRanks), grid.y = the
@@ -58,10 +57,10 @@ static ncclResult_t ncclAllToAllDdaFabricLLTyped(
   const dim3 block = gridBlock.second;
   const int blocksPerPeer = (int)grid.y;
 
-  T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
+  T** peers = reinterpret_cast<T**>(comm->ddaRegionLL.peersDev);
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
-  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
+  const size_t bankSize = ddaBankSize(comm->ddaRegionLL.bytes);
 
   INFO(NCCL_COLL, "DDA fabric AllToAll LL: nRanks=%d perChunkBytes=%zu grid=%ux%u block=%u (block-per-peer, bpp=%d)",
        nRanks, perChunkBytes, grid.x, grid.y, block.x, blocksPerPeer);
@@ -100,7 +99,8 @@ bool ncclAllToAllDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void*
   if (comm == nullptr || comm->bootstrap == nullptr) {
     return false;
   }
-  if (comm->ddaFabricMemHandler == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
+  if (comm->ddaFabricMemHandler == nullptr || comm->ddaRegionLL.self == nullptr ||
+      comm->ddaRegionLL.peersDev == nullptr) {
     return false;
   }
   if (count == 0) {
@@ -118,12 +118,8 @@ bool ncclAllToAllDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void*
   if (perChunkBytes % 16 != 0) {
     return false;
   }
-  // expand from 8B to 16B
-  if (perChunkBytes * 2 > kDdaLLMaxBytes) {
-    return false;
-  }
   // One packet carries 8B of payload, so each peer's chunk has to fit the slot the bank gives it.
-  if ((perChunkBytes >> 3) > ddaLLPeerSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) {
+  if ((perChunkBytes >> 3) > ddaLLPeerSlotPkts(ddaBankSize(comm->ddaRegionLL.bytes), comm->nRanks)) {
     return false;
   }
 
