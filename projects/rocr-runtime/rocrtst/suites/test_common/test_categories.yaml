@@ -165,6 +165,9 @@ test_categories:
       - "rocrtstFunc.TrapHandler_NoTrap"
       - "rocrtstFunc.TrapHandler_Abort"
       - "rocrtstFunc.TrapHandler_Generic"
+      - "rocrtstFunc.TrapHandler_MemoryViolation"
+      - "rocrtstFunc.TrapHandler_ApertureViolation"
+      - "rocrtstFunc.TrapHandler_ScratchUndeclared"
     labels:
       - "standard"
       - "pr"
@@ -184,6 +187,50 @@ test_categories:
       - "standard"
       - "pr"
       - "isolated"
+
+  # A GPU memory fault leaves the process's queues on that GPU evicted, so a later
+  # test in the same process hangs. Each faulting test gets its own process.
+  isolated_memory_violation:
+    description: "TrapHandler_MemoryViolation in its own process (every tier)"
+    test_patterns:
+      - "rocrtstFunc.TrapHandler_MemoryViolation"
+    labels:
+      - "standard"
+      - "pr"
+      - "isolated"
+      - "comprehensive"
+      - "nightly"
+      - "full"
+      - "weekly"
+      - "all"
+
+  isolated_aperture_violation:
+    description: "TrapHandler_ApertureViolation in its own process (every tier)"
+    test_patterns:
+      - "rocrtstFunc.TrapHandler_ApertureViolation"
+    labels:
+      - "standard"
+      - "pr"
+      - "isolated"
+      - "comprehensive"
+      - "nightly"
+      - "full"
+      - "weekly"
+      - "all"
+
+  isolated_scratch_undeclared:
+    description: "TrapHandler_ScratchUndeclared in its own process (every tier)"
+    test_patterns:
+      - "rocrtstFunc.TrapHandler_ScratchUndeclared"
+    labels:
+      - "standard"
+      - "pr"
+      - "isolated"
+      - "comprehensive"
+      - "nightly"
+      - "full"
+      - "weekly"
+      - "all"
 
   comprehensive:
     description: "Extended testing - Run nightly (target: < 2 hours)"
@@ -317,6 +364,10 @@ test_categories:
       - "rocrtstFunc.Heap_Reservation"
     exclude:
       - "rocrtstFunc.Memory_Max_Mem"
+      # Run in their own isolated_* category.
+      - "rocrtstFunc.TrapHandler_MemoryViolation"
+      - "rocrtstFunc.TrapHandler_ApertureViolation"
+      - "rocrtstFunc.TrapHandler_ScratchUndeclared"
     labels:
       - "comprehensive"
       - "nightly"
@@ -455,6 +506,10 @@ test_categories:
       - "rocrtstFunc.Heap_Reservation"
     exclude:
       - "rocrtstFunc.Memory_Max_Mem"
+      # Run in their own isolated_* category.
+      - "rocrtstFunc.TrapHandler_MemoryViolation"
+      - "rocrtstFunc.TrapHandler_ApertureViolation"
+      - "rocrtstFunc.TrapHandler_ScratchUndeclared"
     labels:
       - "full"
       - "weekly"
@@ -468,6 +523,9 @@ exclude_gpu:
       - "quick"
       - "standard"
       - "isolated"
+      - "isolated_memory_violation"
+      - "isolated_aperture_violation"
+      - "isolated_scratch_undeclared"
       - "comprehensive"
       - "full"
       - "ex_gpu_gfx950"
@@ -479,5 +537,8 @@ execution_settings:
     quick: 300
     standard: 1800
     isolated: 600
+    isolated_memory_violation: 300
+    isolated_aperture_violation: 300
+    isolated_scratch_undeclared: 300
     comprehensive: 7200
     full: 14400

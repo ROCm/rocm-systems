@@ -302,9 +302,10 @@ class AqlQueue : public core::Queue, private core::LocalSignal, public core::Doo
   void FreeMainScratchSpace();
   void FreeAltScratchSpace();
 
-  /// @brief Handle insufficient scratch
-  void HandleInsufficientScratch(hsa_signal_value_t& error_code, hsa_signal_value_t& waitVal,
-                                 bool& changeWait);
+  /// @brief Handle insufficient scratch. Returns HSA_STATUS_SUCCESS once scratch state has
+  /// been updated and the queue resumed, or an error if the condition could not be handled.
+  hsa_status_t HandleInsufficientScratch(hsa_signal_value_t& error_code,
+                                         hsa_signal_value_t& waitVal, bool& changeWait);
 
   /// @brief Handler for hardware queue events.
   template <bool HandleExceptions>
