@@ -30,6 +30,10 @@ wait_for_attach_ready() {
     local elapsed=0
     echo "Waiting for rocp-bg-attach thread in PID ${pid}..."
     while [ $elapsed -lt $max_wait ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo "PID $pid exited before rocp-bg-attach became ready" >&2
+            return 1
+        fi
         if grep -ql "rocp-bg-attach" /proc/${pid}/task/*/comm 2>/dev/null; then
             echo "Attachment ready (${elapsed}s elapsed)"
             return 0
@@ -84,8 +88,28 @@ fi
 # Start the test application in the background with --fork-child so it spawns
 # a child process, exercising rocprofv3 --attach-children tree attachment.
 echo "Launching test application: ${TEST_APP}"
-LD_PRELOAD=${ROCPROF_PRELOAD} ${TEST_APP} --fork-child &
+# Give the app and its descendants a dedicated process group for failure cleanup.
+set -m
+LD_PRELOAD=${ROCPROF_PRELOAD} "${TEST_APP}" --fork-child &
 APP_PID=$!
+set +m
+
+cleanup_app_on_exit() {
+    local rc=$?
+    if (( rc != 0 )); then
+        echo "Attachment test failed (status $rc). App process group $APP_PID at cleanup:" >&2
+        ps -eLo pgid=,pid=,ppid=,tid=,stat=,wchan:32=,comm= |
+            awk -v group="$APP_PID" '$1 == group' >&2 || true
+        # The parent may already have exited while its child still holds CTest's pipe.
+        # Let the app join its workers and reap its child before forcing shutdown.
+        kill -INT -- "-$APP_PID" 2>/dev/null || true
+        # Bound graceful shutdown so cleanup fits inside the native CTest deadline.
+        timeout 2s tail --pid="$APP_PID" -f /dev/null || true
+        kill -KILL -- "-$APP_PID" 2>/dev/null || true
+        wait "$APP_PID" 2>/dev/null || true
+    fi
+}
+trap cleanup_app_on_exit EXIT
 
 # Wait for the parent to be ready for attachment
 wait_for_attach_ready $APP_PID
@@ -100,7 +124,6 @@ fi
 CHILD_PID=$(pgrep -P $APP_PID | head -1)
 if [ -z "$CHILD_PID" ]; then
     echo "Error: could not find child process of PID $APP_PID"
-    kill $APP_PID 2>/dev/null
     exit 1
 fi
 
@@ -111,7 +134,6 @@ echo "Test application started with PID: $APP_PID, child PID: $CHILD_PID"
 
 if [ ! -f "${ROCPROFV3}" ]; then
     echo "Error: rocprofv3 not found at ${ROCPROFV3}"
-    kill $APP_PID 2>/dev/null
     exit 1
 fi
 
@@ -125,71 +147,44 @@ ROCPROF_PID=$!
 echo "rocprofv3 PID: $ROCPROF_PID"
 
 # Wait for the attach process to complete
-wait $ROCPROF_PID
-ROCPROF_EXIT_CODE=$?
-
-if [ $ROCPROF_EXIT_CODE -ne 0 ]; then
-    echo "rocprofv3_attach test failed with exit code $ROCPROF_EXIT_CODE"
-    kill $APP_PID 2>/dev/null
-    exit 1
-fi
+wait "$ROCPROF_PID" || {
+    rc=$?
+    echo "rocprofv3_attach test failed with exit code $rc" >&2
+    exit "$rc"
+}
 
 echo "Profiler detached successfully"
 
 # End the running application
 echo "Sending SIGINT to application..."
 kill -2 $APP_PID 2>/dev/null
-wait $APP_PID
-APP_EXIT_CODE=$?
+wait "$APP_PID" || {
+    rc=$?
+    echo "Test application failed with exit code $rc" >&2
+    exit "$rc"
+}
 
-if [ $APP_EXIT_CODE -ne 0 ]; then
-    echo "Test application failed with exit code $APP_EXIT_CODE"
-    exit 1
-fi
-
+trap - EXIT
 echo "Test application completed successfully"
 
 echo "Checking for generated output files..."
 ls -laR ${OUTPUT_DIR}/${OUTPUT_SUBDIR}/
 
-# Check if expected output files were created
-JSON_COUNT=$(find ${OUTPUT_DIR}/${OUTPUT_SUBDIR}/ -name "*.json" | wc -l)
-if [ $JSON_COUNT -eq 0 ]; then
-    echo "Error: No JSON files were generated"
-    exit 1
-else
-    echo "Found $JSON_COUNT JSON file(s)"
-fi
-
 # Locate the child process's output files. With default naming the files are
 # under a subdirectory named after the hostname and contain the PID in the
 # filename, e.g. attachment-output/<hostname>/<child_pid>_results.json
-CHILD_JSON=$(find ${OUTPUT_DIR}/${OUTPUT_SUBDIR}/ -name "${CHILD_PID}_results.json" | head -1)
-if [ -z "$CHILD_JSON" ]; then
-    echo "Error: Could not find child (PID ${CHILD_PID}) JSON output in ${OUTPUT_DIR}/${OUTPUT_SUBDIR}/"
+mapfile -t child_outputs < <(find "${OUTPUT_DIR}/${OUTPUT_SUBDIR}" -regextype posix-extended -type f \
+    -regex ".*/${CHILD_PID}(_[0-9]+)?_results[.]json")
+if (( ${#child_outputs[@]} != 1 )); then
+    echo "Expected one results JSON for child PID $CHILD_PID, found ${#child_outputs[@]}" >&2
     exit 1
 fi
+CHILD_JSON=${child_outputs[0]}
 echo "Found child JSON output: $CHILD_JSON"
 
-CHILD_DIR=$(dirname "$CHILD_JSON")
-
-# Rename child output files to well-known names so CMakeLists.txt can
-# reference them without knowing the hostname or PID at configure time.
-for src in "${CHILD_DIR}/${CHILD_PID}"_*.json "${CHILD_DIR}/${CHILD_PID}"_*.db; do
-    [ -f "$src" ] || continue
-    dst_name=$(basename "$src" | sed "s/^${CHILD_PID}_/${OUTPUT_FILENAME}_/")
-    cp "$src" "${OUTPUT_DIR}/${OUTPUT_SUBDIR}/${dst_name}"
-    echo "Copied $(basename $src) -> ${dst_name}"
-done
-
-# Verify the well-known files exist
-for expected_file in "${OUTPUT_FILENAME}_results.json" "${OUTPUT_FILENAME}_results.db"; do
-    if [ ! -f "${OUTPUT_DIR}/${OUTPUT_SUBDIR}/${expected_file}" ]; then
-        echo "Error: Expected output file ${OUTPUT_DIR}/${OUTPUT_SUBDIR}/${expected_file} not found"
-        exit 1
-    else
-        echo "Found ${expected_file}"
-    fi
+# Use the same PID and optional numeric suffix for both fixture outputs.
+for ext in json db; do
+    cp "${CHILD_JSON%.json}.$ext" "${OUTPUT_DIR}/${OUTPUT_SUBDIR}/${OUTPUT_FILENAME}_results.$ext"
 done
 
 echo "Attachment tree test completed successfully"
