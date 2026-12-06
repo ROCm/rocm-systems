@@ -1627,6 +1627,25 @@ hsa_status_t GpuAgent::DmaPreferredEngine(core::Agent& dst_agent, core::Agent& s
   return HSA_STATUS_SUCCESS;
 }
 
+hsa_status_t GpuAgent::QueryPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                            uint32_t* recommended_ids_mask) {
+  hsa_status_t err = DmaPreferredEngine(dst_agent, src_agent, recommended_ids_mask);
+  if (err != HSA_STATUS_SUCCESS) return err;
+
+  // gfx94x: recommend only ENGINE_1 for host copies. It gives the best D2H rate, and a
+  // caller that finds it taken falls back to ENGINE_0, which runs alongside ENGINE_1
+  // faster than ENGINE_2 does. Internal routing is unchanged.
+  const bool isGfx94x = (supported_isas()[0]->GetMajorVersion() == 9 &&
+                         supported_isas()[0]->GetMinorVersion() == 4);
+  const bool host_copy = (src_agent.device_type() == core::Agent::kAmdCpuDevice &&
+                          dst_agent.device_type() == core::Agent::kAmdGpuDevice) ||
+                         (src_agent.device_type() == core::Agent::kAmdGpuDevice &&
+                          dst_agent.device_type() == core::Agent::kAmdCpuDevice);
+  if (isGfx94x && num_h2d_d2h_engines_ > 1 && host_copy)
+    *recommended_ids_mask = HSA_AMD_SDMA_ENGINE_1;
+  return HSA_STATUS_SUCCESS;
+}
+
 hsa_status_t GpuAgent::DmaCopyFanOutOp(
     hsa_amd_memory_copy_op_type_t op,
     core::Signal& out_signal,
