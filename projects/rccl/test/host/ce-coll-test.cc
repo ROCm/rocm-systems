@@ -1008,8 +1008,6 @@ INSTANTIATE_TEST_SUITE_P(LaunchPaths, CeAlltoAllvSyncMicrotest,
                                            LaunchPath::kLegacyNullStream, LaunchPath::kGraphCapture),
                          LaunchPathName);
 
-// A driver that can capture batch copies: RCCL's capture minimum is INT_MAX, so only a scripted version reaches it.
-constexpr int kBatchCaptureDriverVersion = INT_MAX;
 // 16 copies at intraBatchSyncFreq 2 form 8 rounds: 7 syncs between rounds, plus 1 under capture to keep the count even.
 constexpr int kSyncedOps = 16;
 constexpr uint32_t kSyncFreq = 2;
@@ -1095,7 +1093,7 @@ class CeBatchCaptureMicrotest : public CeCollDoneEventMicrotest {
   }
   ncclResult_t LaunchSyncedOps(bool capturing, int numOps = kSyncedOps) {
     comm_->ceColl.intraBatchSyncFreq = kSyncFreq;
-    return LaunchOps(capturing, kBatchCaptureDriverVersion, numOps, /*intraBatchSync=*/true);
+    return LaunchOps(capturing, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION, numOps, /*intraBatchSync=*/true);
   }
 
   uint32_t Barriers() const { return comm_->ceColl.ceSeqNum; }
@@ -1116,7 +1114,7 @@ class CeBatchCaptureBatchedMicrotest : public CeBatchCaptureMicrotest {
 };
 
 TEST_F(CeBatchCaptureMicrotest, Capturing_DefaultOff_FallsBackToPerOpCopies) {
-  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, kBatchCaptureDriverVersion));
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
   EXPECT_TRUE(batches_.counts.empty());
   EXPECT_EQ(kDefaultOps, copies_);
 }
@@ -1130,14 +1128,22 @@ TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOnBatchAsyncMinimumDriver_Falls
 
 TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOneBelowTheCaptureMinimum_FallsBackToPerOpCopies) {
   captureEnable_ = 1;
-  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, kBatchCaptureDriverVersion - 1));
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION - 1));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+// No HIP driver captures batch copies yet, which CeBatchCaptureRma also expects; update both when one does.
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInBelowIntMax_FallsBackToPerOpCopies) {
+  captureEnable_ = 1;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, INT_MAX - 1));
   EXPECT_TRUE(batches_.counts.empty());
   EXPECT_EQ(kDefaultOps, copies_);
 }
 
 TEST_F(CeBatchCaptureMicrotest, NotCapturing_LegacyNullStream_FallsBackToPerOpCopies) {
   stream_ = nullptr;
-  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/false, kBatchCaptureDriverVersion));
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/false, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
   EXPECT_TRUE(batches_.counts.empty());
   EXPECT_EQ(kDefaultOps, copies_);
 }
@@ -1145,7 +1151,7 @@ TEST_F(CeBatchCaptureMicrotest, NotCapturing_LegacyNullStream_FallsBackToPerOpCo
 TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOnLegacyNullStream_FallsBackToPerOpCopies) {
   stream_ = nullptr;
   captureEnable_ = 1;
-  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, kBatchCaptureDriverVersion));
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
   EXPECT_TRUE(batches_.counts.empty());
   EXPECT_EQ(kDefaultOps, copies_);
 }
@@ -1175,7 +1181,7 @@ TEST_F(CeBatchCaptureMicrotest, Capturing_IntraBatchSyncOddRounds_PerOpPathAddsN
 }
 
 TEST_F(CeBatchCaptureBatchedMicrotest, NotCapturing_UsesBatchCopy) {
-  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/false, kBatchCaptureDriverVersion));
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/false, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
   EXPECT_EQ(std::vector<size_t>{kDefaultOps}, batches_.counts);
   EXPECT_EQ(0, copies_);
 }
@@ -1183,7 +1189,7 @@ TEST_F(CeBatchCaptureBatchedMicrotest, NotCapturing_UsesBatchCopy) {
 TEST_F(CeBatchCaptureBatchedMicrotest, Capturing_OptedInOnCapableDriver_BatchesEveryCopyOnce) {
   captureEnable_ = 1;
 
-  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, kBatchCaptureDriverVersion));
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
 
   EXPECT_EQ(std::vector<size_t>{kDefaultOps}, batches_.counts) << "NCCL_CE_BATCH_CAPTURE_ENABLE=1 must batch copies";
   EXPECT_EQ(std::vector<void*>(dsts_, dsts_ + kDefaultOps), batches_.dsts);

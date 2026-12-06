@@ -9,7 +9,6 @@
 
 #include <unistd.h>
 
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -54,16 +53,25 @@ class PhaseBarrier {
  public:
   explicit PhaseBarrier(int count) : count_(count) {}
 
-  void Wait() {
+  void RequestStop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stop_requested_ = true;
+  }
+
+  // Returns whether any rank asked to stop before the last one arrived, so
+  // every rank of one boundary gets the same answer.
+  bool Wait() {
     std::unique_lock<std::mutex> lock(mutex_);
     const int generation = generation_;
     if (++arrived_ == count_) {
       arrived_ = 0;
+      stop_latched_ = stop_requested_;
       ++generation_;
       cv_.notify_all();
-      return;
+      return stop_latched_;
     }
     cv_.wait(lock, [&] { return generation != generation_; });
+    return stop_latched_;
   }
 
  private:
@@ -72,14 +80,15 @@ class PhaseBarrier {
   const int count_;
   int arrived_ = 0;
   int generation_ = 0;
+  bool stop_requested_ = false;
+  bool stop_latched_ = false;
 };
 
-// State the rank threads share. Any rank that fails or skips sets stop, and
-// every rank leaves at the next phase boundary.
+// State the rank threads share. Any rank that fails or skips asks the barrier
+// to stop, and every rank leaves at the next phase boundary.
 struct SharedState {
   ncclUniqueId id = {};
   PhaseBarrier barrier{kRanks};
-  std::atomic<bool> stop{false};
   std::mutex skip_mutex;
   std::string skip_reason;
   int memcpy_nodes[kRanks] = {-1, -1};
@@ -103,7 +112,7 @@ bool HipOk(SharedState& shared, hipError_t err, const char* what) {
     return true;
   }
   ADD_FAILURE() << what << ": " << hipGetErrorString(err);
-  shared.stop = true;
+  shared.barrier.RequestStop();
   return false;
 }
 
@@ -112,7 +121,7 @@ bool NcclOk(SharedState& shared, ncclResult_t res, const char* what) {
     return true;
   }
   ADD_FAILURE() << what << ": " << ncclGetErrorString(res);
-  shared.stop = true;
+  shared.barrier.RequestStop();
   return false;
 }
 
@@ -121,13 +130,12 @@ void HandSkip(SharedState& shared, const std::string& reason) {
   if (shared.skip_reason.empty()) {
     shared.skip_reason = reason;
   }
-  shared.stop = true;
+  shared.barrier.RequestStop();
 }
 
 // Ends a phase; returns whether every rank may go on to the next one.
 bool EndPhase(SharedState& shared) {
-  shared.barrier.Wait();
-  return !shared.stop;
+  return !shared.barrier.Wait();
 }
 
 int LeftOf(int rank) {
@@ -175,7 +183,7 @@ bool CheckReceived(SharedState& shared, RankState& r, int seed,
     if (got[i] != want) {
       ADD_FAILURE() << what << ": rank " << r.rank << " byte " << i
                     << " is " << int{got[i]} << ", want " << int{want};
-      shared.stop = true;
+      shared.barrier.RequestStop();
       return false;
     }
   }
@@ -236,14 +244,16 @@ std::string CeRmaUnsupportedReason(SharedState& shared, ncclComm_t comm) {
   return "";
 }
 
-// Every rank runs every phase boundary, even after a failure, so one rank
-// cannot leave the other blocked in a collective or a replay.
+// All ranks pass each boundary and stop together at the first one after a
+// failure. A rank failing inside a shared call can hold its peer to timeout.
 void RunRank(SharedState& shared, int rank) {
   RankState r;
   r.rank = rank;
-  bool ok = HipOk(shared, hipSetDevice(rank), "hipSetDevice") &&
-            NcclOk(shared, ncclCommInitRank(&r.comm, kRanks, shared.id, rank),
-                   "ncclCommInitRank");
+  bool ok = HipOk(shared, hipSetDevice(rank), "hipSetDevice");
+  ok = EndPhase(shared) && ok;
+  ok = ok && NcclOk(shared,
+                    ncclCommInitRank(&r.comm, kRanks, shared.id, rank),
+                    "ncclCommInitRank");
 
   ok = EndPhase(shared) && ok;
   if (ok) {
@@ -261,13 +271,14 @@ void RunRank(SharedState& shared, int rank) {
                "hipStreamCreateWithFlags") &&
          NcclOk(shared, ncclMemAlloc(&raw, 2 * kBytes), "ncclMemAlloc");
     r.buf = static_cast<uint8_t*>(raw);
-    ok = ok && NcclOk(shared,
-                      ncclCommWindowRegister(r.comm, r.buf, 2 * kBytes, &r.win,
-                                             NCCL_WIN_COLL_SYMMETRIC),
-                      "ncclCommWindowRegister");
-    if (ok && r.win == nullptr) {
-      HandSkip(shared, "symmetric window registration was declined");
-    }
+  }
+  ok = EndPhase(shared) && ok;
+  ok = ok && NcclOk(shared,
+                    ncclCommWindowRegister(r.comm, r.buf, 2 * kBytes, &r.win,
+                                           NCCL_WIN_COLL_SYMMETRIC),
+                    "ncclCommWindowRegister");
+  if (ok && r.win == nullptr) {
+    HandSkip(shared, "symmetric window registration was declined");
   }
 
   // Eager put: the CE RMA path moves data before any capture.
@@ -292,7 +303,7 @@ void RunRank(SharedState& shared, int rank) {
     shared.memcpy_nodes[rank] = ok ? CountMemcpyNodes(shared, r.graph) : -1;
     // A graph of another shape hung in replay, so no rank replays it.
     if (ok && shared.memcpy_nodes[rank] != kExpectedMemcpyNodes) {
-      shared.stop = true;
+      shared.barrier.RequestStop();
     }
   }
 
