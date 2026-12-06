@@ -168,15 +168,9 @@ uint32_t run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, con
       value = (exponent << 23) | (normalized & 0x7fffffULL);
       if constexpr (!Reciprocal) {
         if (report_rdna_inexact) {
-          uint32_t check = ordinary_mask & (exec_mask >> base);
-          while (check) {
-            int lane = __builtin_ctz(check);
-            check &= check - 1;
-            const double root = double(bit_cast<float>(uint32_t(value[lane])));
-            if (root * root != double(bit_cast<float>(uint32_t(input[lane])))) {
-              inexact |= 1U << (base + lane);
-            }
-          }
+          // For positive normal powers of four the fraction is zero and the biased exponent odd.
+          V power_of_four = (V)((magnitude & 0x00ffffffULL) == 0x00800000ULL);
+          inexact |= bits(ordinary & ~power_of_four) << base;
         }
       }
     }

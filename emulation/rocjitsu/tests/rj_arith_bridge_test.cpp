@@ -9014,6 +9014,32 @@ TEST(ArithBridgeTest, Rdna35RcpIflagMode3RejectsDppBeforeSourceReads) {
   }
 }
 
+TEST(ArithBridgeTest, RdnaSqrtExactSquareCanRaiseInexact) {
+  for (bool rdna3 : {false, true}) {
+    for (unsigned lanes : {32u, 64u}) {
+      for (bool select_nine : {false, true}) {
+        BridgeFixture fixture(rdna3, lanes, {ArithmeticSemantics::BitExactStrictWithFpStatus});
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+        fixture.wave->set_mode_raw(0x2f0);
+        fixture.wave->set_exec(1ULL << (select_nine ? lanes - 1 : 0));
+        fixture.wave->set_trapsts(0x22u);
+        fixture.cu->write_vgpr(fixture.base(), 0, 0x41800000u);
+        fixture.cu->write_vgpr(fixture.base(), lanes - 1, 0x41100000u);
+        auto words = rdna3 ? rdna3::build_vop1(rdna3::kVSqrtF32Vop1, {.src0 = 256, .vdst = 0})
+                           : rdna4::build_vop1(rdna4::kVSqrtF32Vop1, {.src0 = 256, .vdst = 0});
+        auto decoded = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(decoded.succeeded());
+        EXPECT_FALSE(fixture.cu->execute_instruction(decoded.value().get(), *fixture.wave).failed());
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), 0), select_nine ? 0x41800000u : 0x40800000u);
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lanes - 1),
+                  select_nine ? 0x40400000u : 0x41100000u);
+        EXPECT_EQ(fixture.wave->trapsts(), 0x22u);
+        EXPECT_EQ(fixture.wave->pending_alu_causes(), select_nine ? 0x20u : 0u);
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Rdna35SqrtReportsAndRcpIflagRefusesMode3) {
   for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna3_5}) {
     for (uint32_t lanes : {32u, 64u}) {

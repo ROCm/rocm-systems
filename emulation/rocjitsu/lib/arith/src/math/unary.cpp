@@ -193,8 +193,9 @@ template <rocjitsu::arith::Unary Op, bool QuietNan = false>
             causes |= RJ_ARITH_EXCEPTION_INVALID;
           } else if (!(input >> 31) && magnitude >= 0x800000U && magnitude < 0x7f800000U &&
                      !(mode & RJ_ARITH_ALU_OMOD_MASK)) {
-            const double root = double(rocjitsu::arith::as_float(result[lane]));
-            if (root * root != double(rocjitsu::arith::as_float(input))) {
+            // Only powers of four have a clear INEXACT on silicon, even for exact roots.
+            const bool power_of_four = (magnitude & 0x00ffffffU) == 0x00800000U;
+            if (!power_of_four) {
               causes |= RJ_ARITH_EXCEPTION_INEXACT;
             }
           }

@@ -381,6 +381,9 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
         {0xbf800000U, RJ_ARITH_EXCEPTION_INVALID},
         {0x40000000U, RJ_ARITH_EXCEPTION_INEXACT},
         {0x40800000U, 0},
+        {0x41100000U, RJ_ARITH_EXCEPTION_INEXACT}, // 9 -> 3
+        {0x41800000U, 0},                          // 16 -> 4
+        {0x3e800000U, 0},                          // 1/4 -> 1/2
         {0x7f800001U, RJ_ARITH_EXCEPTION_INVALID},
         {0x80000001U, 0U},
     };
