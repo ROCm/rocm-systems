@@ -1446,6 +1446,8 @@ class VirtualDevice : public amd::ReferenceCountedObject {
 
   //! Returns fence state of the VirtualGPU
   virtual bool isFenceDirty() const = 0;
+  //! Sets the fence state of the VirtualGPU (ROCm specific)
+  virtual void setFenceDirty(bool state) {}
   //! Init hidden heap for device memory allocations
   virtual void HiddenHeapInit() = 0;
 
