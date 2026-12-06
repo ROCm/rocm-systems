@@ -34,7 +34,7 @@ import sys
 import venv
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent          # python/rocshmem
+HERE = Path(__file__).resolve().parent
 
 
 def _onoff(v):
