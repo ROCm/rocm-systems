@@ -4500,15 +4500,23 @@ hsa_status_t Runtime::VMemoryHandleCreate(const MemoryRegion* region, size_t siz
   core::DriverMemoryHandle driver_handle = {};
   auto agentOwner = region->owner();
 
-  /* Host memory has no DRM device of its own, so the GTT allocation and the DRM import 
-  that follows must be done using the same GPU. Rocr chooses the first enabled GPU here
-  and passes it down instead of letting thunk fall back to the default gpu node 0 */
+  /* Host memory has no DRM device of its own, so the GTT allocation and the DRM import
+  that follows must be done using the same GPU. Rocr chooses that GPU here and passes it
+  down instead of letting thunk fall back to the default gpu node 0 */
   core::Agent* agent_for_drm = agentOwner;
   core::Agent* drm_owner = nullptr;
   uint32_t alloc_node_id = 0;
   if (agentOwner->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
     if (gpu_agents().empty()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     agent_for_drm = gpu_agents()[0];
+    // The driver places GTT pages on the NUMA node of the GPU that allocates them, so
+    // prefer a GPU attached to the owning CPU agent's node.
+    for (auto gpu : gpu_agents()) {
+      if (gpu->GetNearestCpuAgent() == agentOwner) {
+        agent_for_drm = gpu;
+        break;
+      }
+    }
     drm_owner = agent_for_drm;
     alloc_node_id = agent_for_drm->node_id();
     alloc_flags |= MemoryRegion::AllocateGTTAccess;
