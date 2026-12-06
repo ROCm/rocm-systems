@@ -46,8 +46,8 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
             const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
             const int result =
                 call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v, &state);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               actual.expect_preserved(input, 0, 0);
               EXPECT_EQ(state, expected_state);
@@ -98,8 +98,8 @@ template <int Lanes, bool Gfx1250, typename Call> void check_rcp_iflag(Call call
               uint32_t state = 0x80000000U;
               const int result = call(cpu | semantics | fp, exec_mask, mode,
                                       actual.v + aliasing_offset, actual.v, &state);
-              if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                  semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+              if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                  semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
                 EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
                 actual.expect_preserved(input, 0, 0);
                 EXPECT_EQ(state, 0x80000000U);
@@ -297,8 +297,8 @@ template <int Lanes, typename Call> void check_sdwa(Call call, uint32_t bits, ui
         const int error =
             call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v, &status);
         EXPECT_EQ(status, 0x80000000U);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           actual.expect_preserved(input, 0, 0);
           continue;
@@ -376,7 +376,7 @@ void check_gfx950(Call call, Call reference) {
           const uint64_t flags = cpu | semantics | fp;
           const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 3;
           const int result = call(flags, exec_mask, mode, actual.v + 1, actual.v, &state);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
@@ -385,14 +385,14 @@ void check_gfx950(Call call, Call reference) {
           const bool active_omod = !ActiveOmodCaptured && (mode & RJ_ARITH_ALU_OMOD_MASK) &&
                                    !(fp & RJ_ARITH_FP_IEEE_MODE) &&
                                    (!DenormGatesOmod || (fp & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
-          if (active_omod && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+          if (active_omod && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
             continue;
           }
           const uint64_t ref_flags =
-              active_omod && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE
+              active_omod && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
                   ? (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE
                   : flags;
           ASSERT_EQ(result, reference(ref_flags, exec_mask, mode, expected.v + 1, expected.v,
@@ -425,6 +425,36 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
   check_gfx950<32, false, false>(rj_arith_v_cos_f32_w32_gfx950, rj_arith_v_cos_f32_w32);
   check_gfx950<64, false, false>(rj_arith_v_cos_f32_w64_gfx950, rj_arith_v_cos_f32_w64);
 
+  // Active SDWA OMOD (IEEE=0) is captured on RCP/RSQ_F32 with preserved FP32 subnormals (0x0f0),
+  // while denormal-flushing FP32 modes (including 0x000) and uncaptured EXP_F32 SDWA OMOD reject
+  // mode 2 without writing destination lanes.
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    const uint64_t m2 = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const uint64_t sdwa_omod = RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2;
+    rocjitsu::arith::test::Registers<2, 64> r;
+    r.v[0][0] = 0x40800000U;
+    ASSERT_EQ(rj_arith_v_rcp_f32_w64_gfx950(m2, 1ULL, sdwa_omod, r.v + 1, r.v, nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x3f000000U);
+    ASSERT_EQ(rj_arith_v_rsq_f32_w64_gfx950(m2, 1ULL, sdwa_omod, r.v + 1, r.v, nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x3f800000U);
+    for (uint64_t flush :
+         {uint64_t{RJ_ARITH_FP_FLUSH_INPUT_DENORMALS}, uint64_t{RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
+          uint64_t{RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}}) {
+      for (auto fn : {rj_arith_v_rcp_f32_w64_gfx950, rj_arith_v_rsq_f32_w64_gfx950}) {
+        r.v[1][0] = 0xdeadbeefU;
+        EXPECT_EQ(fn(m2 | flush, 1ULL, sdwa_omod, r.v + 1, r.v, nullptr),
+                  RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+        EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+      }
+    }
+    r.v[1][0] = 0xdeadbeefU;
+    EXPECT_EQ(rj_arith_v_exp_f32_w64_gfx950(m2, 1ULL, sdwa_omod, r.v + 1, r.v, nullptr),
+              RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+    EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+  }
+
   // Verify MI350X RCP_IFLAG IEEE-gated sNaN preservation, Compatibility INT_DIV0, and guards.
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool ieee : {false, true}) {
@@ -441,13 +471,13 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
       EXPECT_EQ(state, 0x10U | RJ_ARITH_EXCEPTION_INT_DIV0);
 
       uint32_t mode2_state = 0x10U;
-      ASSERT_EQ(rj_arith_v_rcp_iflag_f32_w32_gfx950(
-                    flags | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 3U, 0, r.v + 1,
-                    r.v, &mode2_state),
+      ASSERT_EQ(rj_arith_v_rcp_iflag_f32_w32_gfx950(flags | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 3U,
+                                                    0, r.v + 1, r.v, &mode2_state),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(mode2_state, 0x10U);
-      EXPECT_EQ(rj_arith_v_rcp_iflag_f32_w32_gfx950(flags | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL,
-                                                    3U, 0, r.v + 1, r.v, &mode2_state),
+      EXPECT_EQ(rj_arith_v_rcp_iflag_f32_w32_gfx950(
+                    flags | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3U, 0, r.v + 1, r.v,
+                    &mode2_state),
                 RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     }
   }

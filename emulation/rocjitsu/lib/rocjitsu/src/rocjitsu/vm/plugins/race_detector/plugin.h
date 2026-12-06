@@ -7,8 +7,8 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
-#include "rocjitsu/vm/plugins/race_detector/core/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
@@ -157,7 +157,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
-  ///        [2, kTraceHistorySize]. Null or empty uses the default context.
+  ///        [2, kTraceHistorySize] and boolean lds_waw (default false).
+  ///        Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
   util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic = {});
   ~RaceDetectorPlugin() override;
@@ -229,6 +230,7 @@ public:
 private:
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
+  bool lds_waw_ = false;
 
   struct KernelNames {
     std::string name;

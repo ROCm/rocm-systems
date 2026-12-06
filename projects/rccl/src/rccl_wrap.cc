@@ -786,6 +786,12 @@ ncclResult_t rcclHierarchicalAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, ui
   return ncclSuccess;
 }
 
+static void rcclAlltoAllFallback(struct ncclComm* comm, struct rcclCollDecision* decision) {
+  decision->algo = RCCL_DIRECT_ALLTOALL;
+  decision->protocol = NCCL_PROTO_SIMPLE;
+  decision->nMaxChannels = comm->p2pnChannels;
+}
+
 ncclResult_t rcclGetAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                              int collNetSupport, int nvlsSupport, int numPipeOps, int* algo, int* protocol,
                              int* maxChannels) {
@@ -807,9 +813,11 @@ ncclResult_t rcclGetAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t co
   // Send/Recv over the p2p channels, so report that shape. The backend-aware
   // answer (DDA / CE / pivot for these operands) comes from rcclGetCollImplInfo().
   if (coll == ncclFuncAlltoAll) {
-    *algo = rcclAddonAlgos_t::RCCL_DIRECT_ALLTOALL;
-    *protocol = NCCL_PROTO_SIMPLE;
-    *maxChannels = comm->p2pnChannels;
+    struct rcclCollDecision decision{};
+    rcclAlltoAllFallback(comm, &decision);
+    *algo = decision.algo;
+    *protocol = decision.protocol;
+    *maxChannels = decision.nMaxChannels;
     return ncclSuccess;
   }
   struct ncclTaskColl task = {};
@@ -828,6 +836,10 @@ ncclResult_t rcclGetAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t co
   return ncclSuccess;
 }
 
+static ncclResult_t rcclRingFallback(struct ncclComm* comm, const void* sendbuff, void* recvbuff, ncclFunc_t func,
+                                     size_t count, ncclDataType_t datatype, bool query,
+                                     struct rcclCollDecision* decision, uint32_t* threadsPerBlock);
+
 ncclResult_t rcclGetCollImplInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                                  ncclRedOp_t op, const void* sendbuff, void* recvbuff, int graphCapturing, int* algo,
                                  int* protocol, int* maxChannels) {
@@ -839,49 +851,41 @@ ncclResult_t rcclGetCollImplInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_
   // these operands so rccl-tests can label numbers with the implementation that
   // ran. graphCapturing lets the caller declare graph mode, which the
   // (out-of-capture) query cannot detect on its own -- see the header comment.
-  if (coll == ncclFuncAllReduce) {
+  if (coll == ncclFuncAllReduce || coll == ncclFuncAllGather || coll == ncclFuncReduceScatter ||
+      coll == ncclFuncAlltoAll) {
     struct rcclCollDecision decision;
-    NCCLCHECK(rcclSelectAllReduce(comm, sendbuff, recvbuff, (size_t)count, dataType, op, /*stream=*/nullptr,
-                                  /*query=*/true, /*graphCapturingHint=*/graphCapturing != 0, &decision));
+    const bool capturing = graphCapturing != 0;
+    if (coll == ncclFuncAllReduce) {
+      NCCLCHECK(rcclSelectAllReduce(comm, sendbuff, recvbuff, (size_t)count, dataType, op, /*stream=*/nullptr,
+                                    /*query=*/true, /*graphCapturingHint=*/capturing, &decision));
+    } else if (coll == ncclFuncAllGather) {
+      NCCLCHECK(rcclSelectAllGather(comm, sendbuff, recvbuff, (size_t)count, dataType, /*stream=*/nullptr,
+                                    /*query=*/true, /*graphCapturingHint=*/capturing, &decision));
+    } else if (coll == ncclFuncReduceScatter) {
+      NCCLCHECK(rcclSelectReduceScatter(comm, sendbuff, recvbuff, (size_t)count, dataType, op, /*query=*/true,
+                                        &decision, /*graphCapturingHint=*/capturing));
+    } else {
+      NCCLCHECK(rcclSelectAlltoAll(comm, sendbuff, recvbuff, (size_t)count, dataType, /*stream=*/nullptr,
+                                   /*query=*/true, /*graphCapturingHint=*/capturing, &decision));
+    }
+    if (rcclCollectiveEnqueueWillPlan(comm) && !rcclEnqueueRunsDecision(coll, decision.algo)) {
+      if (coll == ncclFuncAlltoAll) {
+        // taskAppend() splits AlltoAll into per-peer Send/Recv over the p2p channels.
+        rcclAlltoAllFallback(comm, &decision);
+      } else {
+        NCCLCHECK(rcclRingFallback(comm, sendbuff, recvbuff, coll, (size_t)count, dataType, /*query=*/true,
+                                   &decision, /*threadsPerBlock=*/nullptr));
+      }
+    }
     *algo = decision.algo;
     *protocol = decision.protocol;
     *maxChannels = decision.nMaxChannels;
     return ncclSuccess;
   }
 
-  if (coll == ncclFuncAllGather) {
-    struct rcclCollDecision decision;
-    NCCLCHECK(rcclSelectAllGather(comm, sendbuff, recvbuff, (size_t)count, dataType, /*stream=*/nullptr,
-                                  /*query=*/true, /*graphCapturingHint=*/graphCapturing != 0, &decision));
-    *algo = decision.algo;
-    *protocol = decision.protocol;
-    *maxChannels = decision.nMaxChannels;
-    return ncclSuccess;
-  }
-
-  if (coll == ncclFuncReduceScatter) {
-    struct rcclCollDecision decision;
-    NCCLCHECK(rcclSelectReduceScatter(comm, sendbuff, recvbuff, (size_t)count, dataType, op, /*query=*/true,
-                                      &decision, /*graphCapturingHint=*/graphCapturing != 0));
-    *algo = decision.algo;
-    *protocol = decision.protocol;
-    *maxChannels = decision.nMaxChannels;
-    return ncclSuccess;
-  }
-
-  if (coll == ncclFuncAlltoAll) {
-    struct rcclCollDecision decision;
-    NCCLCHECK(rcclSelectAlltoAll(comm, sendbuff, recvbuff, (size_t)count, dataType, /*stream=*/nullptr,
-                                 /*query=*/true, /*graphCapturingHint=*/graphCapturing != 0, &decision));
-    *algo = decision.algo;
-    *protocol = decision.protocol;
-    *maxChannels = decision.nMaxChannels;
-    return ncclSuccess;
-  }
-
-  // Broadcast: report DDA when picked, else the generic query below. Check-mode, suspended and
-  // revoked comms always enqueue, so they skip the selector like ncclBroadcast_impl does.
-  if (coll == ncclFuncBroadcast && !rcclCollectiveMustUseEnqueuePath(comm)) {
+  // Broadcast uses the same planning gate as the other collectives. Suspended
+  // and revoked communicators never plan, so they keep the selector's answer.
+  if (coll == ncclFuncBroadcast && !rcclCollectiveEnqueueWillPlan(comm)) {
     struct rcclCollDecision decision;
     NCCLCHECK(rcclSelectBroadcast(comm, (size_t)count, dataType, /*root=*/0, /*query=*/true, &decision));
     if (decision.algo >= NCCL_NUM_ALGORITHMS) {
@@ -3114,9 +3118,7 @@ ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, voi
   // Direct, so it is named that way rather than Ring. The ring/tree tuning model
   // has no AllToAll entry, so querying it would only invent an algorithm this
   // collective never runs.
-  decision->algo = RCCL_DIRECT_ALLTOALL;
-  decision->protocol = NCCL_PROTO_SIMPLE;
-  decision->nMaxChannels = comm->p2pnChannels;
+  rcclAlltoAllFallback(comm, decision);
   return rcclSelectDone("A2A", query, decision);
 }
 
@@ -3142,15 +3144,17 @@ bool rcclUseReduceScatterDirect(struct ncclComm* comm, size_t& msgSize) {
     return false;
   }
 
-  size_t threshold = rcclParamDirectReduceScatterThreshold();
-  if (threshold != (size_t)-1) {
-    // Set threshold to 8MiB hard limit
-    // NOTE: If the DirectReduceScatterThreshold / hard-limit is increased, ensure TEMP_BUFF_SIZE (init.cc)
-    // is increased accordingly -> TEMP_BUFF_SIZE >= 2 * (max enabled msgSize) for headroom.
-    threshold = std::min(threshold, (size_t)8388608);
-  } else {
-    threshold = 8388608;
+  int64_t thresholdParam = rcclParamDirectReduceScatterThreshold();
+  // enqueue.cc gives the device a direct limit of 0 for a negative threshold, so the kernel would run its
+  // ring body on a plan built without proxy ops. Never select Direct then.
+  if (thresholdParam < 0) {
+    INFO(NCCL_INIT, "RCCL DIRECT REDUCE-SCATTER disabled: negative threshold %ld", (long)thresholdParam);
+    return false;
   }
+  // Set threshold to 8MiB hard limit
+  // NOTE: If the DirectReduceScatterThreshold / hard-limit is increased, ensure TEMP_BUFF_SIZE (init.cc)
+  // is increased accordingly -> TEMP_BUFF_SIZE >= 2 * (max enabled msgSize) for headroom.
+  size_t threshold = std::min((size_t)thresholdParam, (size_t)8388608);
   INFO(NCCL_INIT, "RCCL DIRECT REDUCE-SCATTER threshold set to: %zu", threshold);
 
   if (msgSize > threshold) return false;
@@ -3611,7 +3615,14 @@ ncclResult_t rcclCommSetP2pShiftSize(struct ncclComm* comm) {
   int shiftSize = rcclParamP2pChannelShiftSize();
 
   // Use bit-reversal for default/invalid shiftSize (device uses shiftSize==-1 for that path).
-  if (shiftSize >= nChannelsLog2) {
+  // A shift is only valid if it leaves a distinct channel for every part of a peer: the device
+  // recovers the part from the channel id, masked with (nP2pChannels >> shiftSize) - 1.
+  if (shiftSize < 0 || shiftSize >= nChannelsLog2 || (nP2pChannels >> shiftSize) < comm->p2pnChannelsPerPeer) {
+    // The device reads the shift only past 2 nodes (ncclP2pChannelForPart).
+    if (shiftSize >= 0 && shiftSize < nChannelsLog2 && comm->nNodes > 2) {
+      INFO(NCCL_INIT, "RCCL_P2P_SHIFT_SIZE=%d leaves %d channels for %d parts per peer; using bit reversal",
+           shiftSize, nP2pChannels >> shiftSize, comm->p2pnChannelsPerPeer);
+    }
     comm->p2pChannelShiftSize = -1;
   } else {
     comm->p2pChannelShiftSize = shiftSize;

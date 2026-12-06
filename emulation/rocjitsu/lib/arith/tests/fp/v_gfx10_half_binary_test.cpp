@@ -31,9 +31,8 @@ void check_status(Call call, uint16_t overflow_a, uint16_t overflow_b) {
       {overflow_a, overflow_b, RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-          RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                               RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       for (const auto &c : cases) {
         Registers<3, Lanes> input;
         input.v[0][Lanes - 1] = c.a;

@@ -61,7 +61,7 @@ template <int Bits, int Lanes, typename Call> void check_gfx1150_compare(Call ca
         const uint64_t flags =
             cpu | semantics | (scenario ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0) |
             ((scenario & 1) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE : 0);
-        const bool rejected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        const bool rejected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         Mask expected = ~Mask(0);
         if (!rejected) {
           ASSERT_EQ(numeric(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask, mode, &expected,

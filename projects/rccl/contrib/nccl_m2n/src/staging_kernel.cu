@@ -28,19 +28,24 @@
 #include <mutex>
 #include <utility>
 
-/* Role partitioning in the staging kernels is done in hardware warps. A split
- * on 32-lane boundaries would put two roles into one 64-lane AMD wavefront, and
- * a lane-0 spin in one role then stalls the other role for good. Host (launch
- * geometry) and device passes must agree, so this cannot use WARP_SIZE, which
- * is 32 in the HIP host pass. */
-#if defined(__HIP_PLATFORM_AMD__)
-#if defined(__HIP_DEVICE_COMPILE__) && !defined(__GFX9__)
-#error "nccl_m2n staging kernels require a wave64 (GFX9) target on AMD"
-#endif
-#define STAGING_WARP_SIZE 64
+/* Roles span whole wavefronts, so a lane-0 spin in one role cannot stall
+ * another. Device-pass value only; host code sizes launches from stagingDeviceWarpSize(). */
+#if defined(WARP_SIZE)
+#define STAGING_WARP_SIZE WARP_SIZE
+#elif defined(__HIP_PLATFORM_AMD__)
+#error "staging_kernel.cu needs WARP_SIZE from nccl_device/coop.h"
 #else
 #define STAGING_WARP_SIZE 32
 #endif
+
+/* WARP_SIZE follows __GFX9__, not the compiled wavefront size, so a non-GFX9
+ * build with -mwavefrontsize64 would put two roles in one wave. The builtin is
+ * a per-target constant, so this folds away when the sizes match. */
+__device__ __forceinline__ void stagingCheckWavefrontSize() {
+#if defined(__HIP_DEVICE_COMPILE__)
+  if (__builtin_amdgcn_wavefrontsize() != STAGING_WARP_SIZE) __builtin_trap();
+#endif
+}
 
 // ============================================================================
 // Error-check macros (host-side only)
@@ -167,7 +172,7 @@ void stagingPipeLaunchCompletionFinalize() {
 }
 
 #if defined(__HIP_PLATFORM_AMD__)
-// gfx950 has no hardware named barriers; emulate a subset barrier with a
+// AMD targets have no hardware named barriers; emulate a subset barrier with a
 // block-scoped, sense-reversing shared-memory barrier. State is zeroed once
 // at kernel entry via barrier_subset_init().
 __shared__ unsigned m2n_bar_arrive[8];
@@ -230,21 +235,27 @@ __device__ __forceinline__ void barrier_sync_subset(int id, int count) {
 
 #define DIRECT_TYPE4_NUM_WARPS 4
 #define DIRECT_TYPE4_WARP_START DIRECT_TYPE1_NUM_WARPS
-#define DIRECT_SOURCE_TOTAL_WARPS (DIRECT_TYPE1_NUM_WARPS + DIRECT_TYPE4_NUM_WARPS)
-
 #define DIRECT_TYPE6_NUM_GROUPS 4
 #define DIRECT_TYPE6_THREADS_PER_GROUP 64
 #define DIRECT_TYPE6_WARPS_PER_GROUP (DIRECT_TYPE6_THREADS_PER_GROUP / STAGING_WARP_SIZE)
 #define DIRECT_TYPE6_TOTAL_WARPS (DIRECT_TYPE6_NUM_GROUPS * DIRECT_TYPE6_WARPS_PER_GROUP)
 #define DIRECT_TYPE6_BARRIER_ID_BASE 2
 
-#define DIRECT_TOTAL_WARPS \
-  (DIRECT_SOURCE_TOTAL_WARPS > DIRECT_TYPE6_TOTAL_WARPS ? DIRECT_SOURCE_TOTAL_WARPS : DIRECT_TYPE6_TOTAL_WARPS)
+static_assert(DIRECT_TYPE1_THREADS % 64 == 0 && DIRECT_TYPE6_THREADS_PER_GROUP % 64 == 0,
+              "DIRECT role sizes must be whole wavefronts on wave32 and wave64 targets");
+
+__host__ __device__ constexpr int directThreads(int warp_size) {
+  return DIRECT_TYPE1_THREADS + DIRECT_TYPE4_NUM_WARPS * warp_size >
+             DIRECT_TYPE6_NUM_GROUPS * DIRECT_TYPE6_THREADS_PER_GROUP
+           ? DIRECT_TYPE1_THREADS + DIRECT_TYPE4_NUM_WARPS * warp_size
+           : DIRECT_TYPE6_NUM_GROUPS * DIRECT_TYPE6_THREADS_PER_GROUP;
+}
 
 /* __launch_bounds__ caps register usage to keep the per-CTA register
  * budget below the 65536 SM limit. */
-__global__ __launch_bounds__(DIRECT_TOTAL_WARPS * STAGING_WARP_SIZE, 1) void StagingReshardKernel_Direct(
+__global__ __launch_bounds__(directThreads(STAGING_WARP_SIZE), 1) void StagingReshardKernel_Direct(
   StagingKernelParams* __restrict__ params, ncclDevComm devComm) {
+  stagingCheckWavefrontSize();
   const int channel_id = (int)blockIdx.x;
 #if defined(__HIP_PLATFORM_AMD__)
   barrier_subset_init();
@@ -561,19 +572,73 @@ __global__ __launch_bounds__(DIRECT_TOTAL_WARPS * STAGING_WARP_SIZE, 1) void Sta
   bar.sync(ncclCoopCta(), cuda::memory_order_acquire, ncclGinFenceLevel::Relaxed);
 }
 
+namespace {
+
+constexpr int kWarpSizeCacheDevices = 64;
+
+/* Cached per thread and device: on HIP the attribute queries rebuild the whole
+ * device-properties struct, and this runs on every staging launch. Failures are
+ * not cached. */
+thread_local int cachedWarpSize[kWarpSizeCacheDevices] = {};
+
+ncclResult_t stagingDeviceWarpSize(int* warp_size) {
+  int cudaDev = -1;
+  NCCL_M2N_CUDACHECK(cudaGetDevice(&cudaDev));
+  const bool cacheable = cudaDev >= 0 && cudaDev < kWarpSizeCacheDevices;
+  if (cacheable && cachedWarpSize[cudaDev] != 0) {
+    *warp_size = cachedWarpSize[cudaDev];
+    return ncclSuccess;
+  }
+  int ws = 0;
+  NCCL_M2N_CUDACHECK(cudaDeviceGetAttribute(&ws, cudaDevAttrWarpSize, cudaDev));
+  if (ws != 32 && ws != 64) {
+    NCCL_M2N_FAIL(ncclInternalError, -1, "Unsupported warp size %d on device %d", ws, cudaDev);
+  }
+#if defined(__HIP_PLATFORM_AMD__)
+  /* The launch bound of the loaded code object must match the geometry for
+   * this warp size. All staging kernels share one geometry rule, so checking
+   * one is enough. */
+  cudaFuncAttributes attr{};
+  NCCL_M2N_CUDACHECK(cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(StagingReshardKernel_Direct)));
+  if (attr.maxThreadsPerBlock != directThreads(ws)) {
+    NCCL_M2N_FAIL(ncclInternalError, -1,
+                  "Staging kernels on device %d were built for another warp size "
+                  "(DIRECT max threads %d, expected %d for warp size %d)",
+                  cudaDev, attr.maxThreadsPerBlock, directThreads(ws), ws);
+  }
+#endif
+  if (cacheable) cachedWarpSize[cudaDev] = ws;
+  *warp_size = ws;
+  return ncclSuccess;
+}
+
+} // namespace
+
+#ifdef NCCL_M2N_TESTING
+ncclResult_t stagingDeviceWarpSizeForTest(int* warp_size) {
+  return stagingDeviceWarpSize(warp_size);
+}
+
+int stagingCachedWarpSizeForTest(int cudaDev) {
+  return cudaDev >= 0 && cudaDev < kWarpSizeCacheDevices ? cachedWarpSize[cudaDev] : 0;
+}
+#endif
+
 // ============================================================================
 // Host-Side Launch Wrapper — Direct Algorithm
 // ============================================================================
 
 ncclResult_t launchStagingReshardDirect(StagingKernelParams* devParams, struct ncclDevComm* devComm, int numCtas,
                                         cudaStream_t stream, bool verbose) {
-  const int threads_per_cta = DIRECT_TOTAL_WARPS * STAGING_WARP_SIZE;
+  int warp_size = 0;
+  NCCL_M2N_CHECK(stagingDeviceWarpSize(&warp_size));
+  const int threads_per_cta = directThreads(warp_size);
 
   if (verbose) {
-    printf("[STAGING_KERNEL_DIRECT] Launching: grid=%d, block=%d "
+    printf("[STAGING_KERNEL_DIRECT] Launching: grid=%d, block=%d, warpSize=%d "
            "(Type1=%d, Type4=%d, Type6=%dx%d), stream=%p\n",
-           numCtas, threads_per_cta, DIRECT_TYPE1_NUM_WARPS, DIRECT_TYPE4_NUM_WARPS, DIRECT_TYPE6_NUM_GROUPS,
-           DIRECT_TYPE6_WARPS_PER_GROUP, (void*)stream);
+           numCtas, threads_per_cta, warp_size, DIRECT_TYPE1_THREADS / warp_size, DIRECT_TYPE4_NUM_WARPS,
+           DIRECT_TYPE6_NUM_GROUPS, DIRECT_TYPE6_THREADS_PER_GROUP / warp_size, (void*)stream);
     fflush(stdout);
   }
 
@@ -678,9 +743,11 @@ __device__ __forceinline__ void pipe_edge_chunk_range(const StagingPipePeerEdge&
 #define PIPE_TRAINER_PACK_THREADS 512
 #define PIPE_TRAINER_PACK_WARPS (PIPE_TRAINER_PACK_THREADS / STAGING_WARP_SIZE)
 #define PIPE_TRAINER_PACK_WARP_START PIPE_TRAINER_CONTROL_WARPS
-#define PIPE_TRAINER_TOTAL_WARPS (PIPE_TRAINER_CONTROL_WARPS + PIPE_TRAINER_PACK_WARPS)
-#define PIPE_TRAINER_THREADS (PIPE_TRAINER_TOTAL_WARPS * STAGING_WARP_SIZE)
 #define PIPE_TRAINER_PACK_BARRIER_ID 1
+
+__host__ __device__ constexpr int pipeTrainerThreads(int warp_size) {
+  return PIPE_TRAINER_CONTROL_WARPS * warp_size + PIPE_TRAINER_PACK_THREADS;
+}
 
 /* Per-CTA thread layout for destination/generator ranks.
  *   warp 0       : control path. It polls RDMA/LSA tails, optionally forwards
@@ -691,9 +758,21 @@ __device__ __forceinline__ void pipe_edge_chunk_range(const StagingPipePeerEdge&
 #define PIPE_GENERATOR_UNPACK_THREADS 512
 #define PIPE_GENERATOR_UNPACK_WARPS (PIPE_GENERATOR_UNPACK_THREADS / STAGING_WARP_SIZE)
 #define PIPE_GENERATOR_UNPACK_WARP_START PIPE_GENERATOR_CONTROL_WARPS
-#define PIPE_GENERATOR_TOTAL_WARPS (PIPE_GENERATOR_CONTROL_WARPS + PIPE_GENERATOR_UNPACK_WARPS)
-#define PIPE_GENERATOR_THREADS (PIPE_GENERATOR_TOTAL_WARPS * STAGING_WARP_SIZE)
 #define PIPE_GENERATOR_UNPACK_BARRIER_ID 1
+
+__host__ __device__ constexpr int pipeGeneratorThreads(int warp_size) {
+  return PIPE_GENERATOR_CONTROL_WARPS * warp_size + PIPE_GENERATOR_UNPACK_THREADS;
+}
+
+static_assert(PIPE_TRAINER_PACK_THREADS % 64 == 0 && PIPE_GENERATOR_UNPACK_THREADS % 64 == 0,
+              "PIPE role sizes must be whole wavefronts on wave32 and wave64 targets");
+
+/* Launch geometry per wavefront size. The kernel role layouts depend on these
+ * values, so a change needs a hardware run on both sizes. */
+static_assert(directThreads(64) == 512 && directThreads(32) == 384, "DIRECT launch geometry changed");
+static_assert(pipeTrainerThreads(64) == 576 && pipeTrainerThreads(32) == 544, "PIPE trainer launch geometry changed");
+static_assert(pipeGeneratorThreads(64) == 576 && pipeGeneratorThreads(32) == 544,
+              "PIPE generator launch geometry changed");
 #ifndef PIPE_GENERATOR_QUEUE_DEPTH
 #define PIPE_GENERATOR_QUEUE_DEPTH 2
 #endif
@@ -963,9 +1042,10 @@ __device__ __forceinline__ void pipe_unpack_chunk(char* user_dst, const char* st
   }
 }
 
-__global__ __launch_bounds__(PIPE_TRAINER_THREADS, 1) void StagingReshardKernel_PipeTrainer(
+__global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void StagingReshardKernel_PipeTrainer(
   StagingKernelParams* params, const StagingPipeDevicePlan* pipe_plan, StagingPipeCallParams call,
   struct ncclDevComm devCommA, struct ncclDevComm devCommB) {
+  stagingCheckWavefrontSize();
   /* One active CTA owns one logical staging channel.  The launch map skips
    * idle channels so blockIdx.x is compact while channel_id remains stable. */
   int channel_id = -1;
@@ -1155,9 +1235,10 @@ __global__ __launch_bounds__(PIPE_TRAINER_THREADS, 1) void StagingReshardKernel_
  *                        separate compact CTA sets for the two phases. */
 template <int TmaTileSize, bool DoRdmaSources, bool DoRingForward, bool DoLsaForward, bool DoLsaSources,
           bool SplitMixedRoleCtas>
-__global__ __launch_bounds__(PIPE_GENERATOR_THREADS, 1) void StagingReshardKernel_PipeGenerator(
+__global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void StagingReshardKernel_PipeGenerator(
   StagingKernelParams* params, const StagingPipeDevicePlan* pipe_plan, StagingPipeCallParams call,
   struct ncclDevComm devCommA, struct ncclDevComm devCommB) {
+  stagingCheckWavefrontSize();
   /* Generator CTAs can be role-specialized at launch:
    *   RDMA phase: poll trainer/ring input and unpack/forward it.
    *   LSA phase : TMA-pull from an in-domain leader and unpack it.
@@ -1739,6 +1820,9 @@ static ncclResult_t launchPipeGeneratorSpecialized(const StagingKernelParams* ho
   if (grid <= 0) {
     return ncclSuccess;
   }
+  int warp_size = 0;
+  NCCL_M2N_CHECK(stagingDeviceWarpSize(&warp_size));
+  const int threads_per_cta = pipeGeneratorThreads(warp_size);
   /* The template booleans below strip unused generator stages from the kernel
    * body.  That keeps RDMA-only, LSA-only, and mixed generator roles on the
    * same data-flow path without carrying every stage's live state. */
@@ -1757,7 +1841,7 @@ static ncclResult_t launchPipeGeneratorSpecialized(const StagingKernelParams* ho
 #if NCCLM2N_PIPE_HAS_LAUNCH_COMPLETION_EVENT
   if (pipeLaunchOrderingEnabled()) {
     NCCL_M2N_CHECK(
-      (launchPipeKernelOrdered(dim3(grid), dim3(PIPE_GENERATOR_THREADS), dynamic_smem_bytes, stream,
+      (launchPipeKernelOrdered(dim3(grid), dim3(threads_per_cta), dynamic_smem_bytes, stream,
                                StagingReshardKernel_PipeGenerator<TmaTileSize, DoRdmaSources, DoRingForward,
                                                                   DoLsaForward, DoLsaSources, SplitMixedRoleCtas>,
                                devParams, devPipePlan, call, *devCommA, *devCommB)));
@@ -1766,8 +1850,8 @@ static ncclResult_t launchPipeGeneratorSpecialized(const StagingKernelParams* ho
   {
     StagingReshardKernel_PipeGenerator<TmaTileSize, DoRdmaSources, DoRingForward, DoLsaForward, DoLsaSources,
                                        SplitMixedRoleCtas>
-      <<<grid, PIPE_GENERATOR_THREADS, dynamic_smem_bytes, stream>>>(devParams, devPipePlan, call, *devCommA,
-                                                                     *devCommB);
+      <<<grid, threads_per_cta, dynamic_smem_bytes, stream>>>(devParams, devPipePlan, call, *devCommA,
+                                                              *devCommB);
   }
   NCCL_M2N_CUDACHECK(cudaGetLastError());
   return ncclSuccess;
@@ -1840,16 +1924,19 @@ ncclResult_t launchStagingReshardPipeSplit(const StagingKernelParams* hostParams
   const int generator_grid = launch_generator ? pipeCountGeneratorLaunchChannels(hostParams) : 0;
 
   if (launch_trainer && trainer_grid > 0) {
+    int warp_size = 0;
+    NCCL_M2N_CHECK(stagingDeviceWarpSize(&warp_size));
+    const int trainer_threads = pipeTrainerThreads(warp_size);
 #if NCCLM2N_PIPE_HAS_LAUNCH_COMPLETION_EVENT
     if (pipeLaunchOrderingEnabled()) {
-      NCCL_M2N_CHECK((launchPipeKernelOrdered(dim3(trainer_grid), dim3(PIPE_TRAINER_THREADS), 0, stream,
+      NCCL_M2N_CHECK((launchPipeKernelOrdered(dim3(trainer_grid), dim3(trainer_threads), 0, stream,
                                             StagingReshardKernel_PipeTrainer, devParams, devPipePlan, *call, *devCommA,
                                             *devCommB)));
     } else
 #endif
     {
-      StagingReshardKernel_PipeTrainer<<<trainer_grid, PIPE_TRAINER_THREADS, 0, stream>>>(devParams, devPipePlan, *call,
-                                                                                          *devCommA, *devCommB);
+      StagingReshardKernel_PipeTrainer<<<trainer_grid, trainer_threads, 0, stream>>>(devParams, devPipePlan, *call,
+                                                                                     *devCommA, *devCommB);
     }
     NCCL_M2N_CUDACHECK(cudaGetLastError());
   }

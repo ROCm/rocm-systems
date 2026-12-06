@@ -43,10 +43,9 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
         for (int lane = 0; lane < Lanes; ++lane) {
           r.v[0][lane] = base + lane;
         }
-        ASSERT_EQ(
-            call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | RJ_ARITH_FP_IEEE_MODE,
-                 WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v + 1, r.v, nullptr),
-            RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_IEEE_MODE,
+                       WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v + 1, r.v, nullptr),
+                  RJ_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           half_table[base + lane] = uint16_t(r.v[1][lane]);
           hash = capture_hash_word(hash, half_table[base + lane]);
@@ -96,7 +95,7 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
           auto actual = input;
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
           uint32_t status = 0x80000000U;
-          int wanted = !Gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+          int wanted = !Gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                            ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                            : RJ_ARITH_SUCCESS;
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, &status),
@@ -107,7 +106,7 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
             continue;
           }
           EXPECT_EQ(status & 0xffffff80U, 0x80000000U);
-          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(status, 0x80000000U);
           }
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -166,13 +165,11 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
               expected = half_value(half_bits(expected));
               expect_f32(std::bit_cast<uint32_t>(f16_value(uint16_t(actual.v[d][lane] >> shift))),
                          float(expected),
-                         exact ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                               : RJ_ARITH_SEMANTICS_LOOSE,
+                         exact ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/0.0005f, /*rtol=*/0.0f);
             } else {
               expect_f32(actual.v[d][lane], float(expected),
-                         exact ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                               : RJ_ARITH_SEMANTICS_LOOSE,
+                         exact ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/8e-7f, /*rtol=*/0.0f);
             }
           }
@@ -204,8 +201,8 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
     for (int i = 0; i < 65536; ++i) {
       r.v[0][0] = Half ? uint32_t(i) : (uint32_t(i) << 16) | ((uint32_t(i) * 0x9e37U) & 0xffffU);
       uint32_t status = 0xffffff80U;
-      ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, WaveMask<Lanes>(1), 0, r.v + 1, r.v,
-                     &status),
+      ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, WaveMask<Lanes>(1), 0,
+                     r.v + 1, r.v, &status),
                 RJ_ARITH_SUCCESS);
       hash = capture_hash_word(hash, status & 127);
     }
@@ -287,8 +284,7 @@ TEST(MathCosF16W64Gfx12, Arithmetic) {
 // gfx1201 replay: SIN div:2 underflows to -0; multiplying tiny results flushes to +0.
 TEST(MathSinF32W32Gfx12, OutputDenormalSigns) {
   for (auto cpu : supported_cpu_levels()) {
-    for (auto semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (auto semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       Registers<2, 32> r;
       r.v[0][0] = 0x80219d40U;
       r.v[0][1] = 0x80000001U;
