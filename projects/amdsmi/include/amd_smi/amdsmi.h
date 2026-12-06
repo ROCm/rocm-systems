@@ -3557,8 +3557,13 @@ amdsmi_status_t amdsmi_get_socket_handles(uint32_t* socket_count,
  *  @param[in] socket_handle a socket handle
  *
  *  @param[in] len the length of the caller provided buffer @p name.
+ *  If @p len is 0, this function returns ::AMDSMI_STATUS_INVAL.
  *
  *  @param[out] name The id of the socket.
+ *
+ *  @note ::AMDSMI_STATUS_INSUFFICIENT_SIZE is returned if @p len bytes is not
+ *  large enough to hold the entire id. In this case, the first @p len - 1
+ *  characters and a terminating NUL are written.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
  */
@@ -4254,6 +4259,11 @@ amdsmi_status_t amdsmi_get_gpu_vendor_name(amdsmi_processor_handle processor_han
  *  vram vendor will be written
  *
  *  @param[in] len the length of the caller provided buffer @p brand.
+ *  If @p len is 0, this function returns ::AMDSMI_STATUS_INVAL.
+ *
+ *  @note ::AMDSMI_STATUS_INSUFFICIENT_SIZE is returned if @p len bytes is not
+ *  large enough to hold the entire vendor string. In this case, the first
+ *  @p len - 1 characters and a terminating NUL are written.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
  */
