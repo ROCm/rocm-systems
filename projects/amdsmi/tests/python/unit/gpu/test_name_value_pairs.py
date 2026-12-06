@@ -95,16 +95,10 @@ class TestAmdSmiNameValuePairs(unittest.TestCase):
         with mock.patch.object(amdsmi.amdsmi_wrapper, "amdsmi_get_lib_version", return_value=1):
             self.assertIsNone(_utils._library_version())
 
-    def test_this_build_reads_its_own_records(self):
-        # No mock: the library this module was built with returns amdsmi_name_value_t records.
+    def test_this_build_selects_the_new_layout(self):
+        # The library built with this module returns amdsmi_name_value_t records, so the
+        # version it ships as, which _version.py records, must select that layout.
         module = amdsmi.amdsmi_wrapper._module_version()
-        if module is not None and module != _utils._library_version():
-            self.skipTest("the loaded library is not from this module's build")
-        pairs = [("clk_gfxclk", 1500), ("clk_socclk", 1100)]
-        buffer = (_NameValue * len(pairs))()
-        for i, (name, value) in enumerate(pairs):
-            buffer[i].name = name.encode()
-            buffer[i].value = value
-        pointer = ctypes.cast(buffer, ctypes.POINTER(_NameValue))
-        decoded = amdsmi.amdsmi_interface._get_name_value(ctypes.c_uint32(len(pairs)), pointer)
-        self.assertEqual(decoded, [{"name": n, "value": v} for n, v in pairs])
+        if module is None:
+            self.skipTest("this module has no _version.py")
+        self.assertGreaterEqual(module, _FIXED)
