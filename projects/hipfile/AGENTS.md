@@ -102,7 +102,9 @@ other project without asking.
   CXX, and HIP languages, and configuring needs ROCm's HIP compiler.
   `amdclang++` is the usual C++ compiler, and the one TheRock uses, but the
   code has to build with upstream Clang and GCC too (see
-  [C and C++](#c-and-c)). Set `CMAKE_HIP_ARCHITECTURES` to limit the GPU
+  [C and C++](#c-and-c)). The standard library has to provide `<format>`:
+  libstdc++ 13 (GCC 13) or later, which is the oldest that CI's images and
+  TheRock use. Set `CMAKE_HIP_ARCHITECTURES` to limit the GPU
   targets the kernel is built for; CI's list is in
   [hipfile-build.yml](../../.github/workflows/hipfile-build.yml).
 
@@ -370,10 +372,23 @@ async-monitor locks. Batch operations run on an internal thread pool
   rest of the `ato*` family, the `strto*` family, or `sscanf()`). They
   report errors badly or not at all. Use `std::from_chars`, and check both
   the error code and that it consumed all the text.
-- **Advisory: don't print with `printf()` or its relatives.** Their
-  arguments arrive without their types. Format with `std::format()`, whose
-  format string is checked against the arguments when it compiles. The
-  examples are the exception, since they're C++17.
+- **Format text with `std::format()`, not `printf()` and its relatives.**
+  `printf()`'s arguments arrive without their types. `std::format()`'s
+  format string is checked against the arguments when it compiles, and `{}`
+  works for any type, so there's no `%ld`-style specifier to get wrong. Use
+  it as well when you build text from pieces, rather than a string stream or
+  a chain of `+` and `std::to_string()`.
+  - `std::print()` is C++23. To print, write the formatted string to a
+    stream (`std::cerr << std::format(...)`) or pass it to `Sys::syslog()`.
+  - To append to a string, use `std::format_to(std::back_inserter(text), ...)`.
+    To fill a fixed-size buffer, use `std::format_to_n()`, which doesn't
+    NUL-terminate what it writes.
+  - `<<` can stay where it only streams a value, with no text or formatting
+    around it, such as `std::cerr << e.what() << '\n'`.
+  - `std::format()` allocates its result, so keep it off the hot path (see
+    [Data path performance](#data-path-performance)).
+  - The examples are the exception, since they're C++17, and so is
+    `test/legacy`, which is temporary.
 
 ## Portability
 
@@ -386,9 +401,9 @@ model.
   `size_t` for sizes, `ptrdiff_t` for pointer differences, the fixed-width
   types from `<cstdint>` for everything with a defined width, and `hoff_t`
   for file offsets at the API.
-- **Watch the APIs that are tied to `long`**: `printf()`'s `%ld`/`%lu` (use
-  the `<cinttypes>` macros, or `%zu` for `size_t`) and integer literal
-  suffixes (`L`, `UL`).
+- **Watch the APIs that are tied to `long`**: `printf()`'s `%ld`/`%lu`,
+  where `printf()` is still used (use the `<cinttypes>` macros, or `%zu` for
+  `size_t`), and integer literal suffixes (`L`, `UL`).
 - **Keep Linux-specific code behind the wrappers.** System calls go through
   `Sys`, and mount information through `MountInfo`
   ([`src/amd_detail/mountinfo.h`](src/amd_detail/mountinfo.h)). Don't

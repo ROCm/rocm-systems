@@ -213,7 +213,9 @@ TEST_F(HipFileConfiguration, FastpathDisabledIfDxgProbeIsInconclusive)
     expect_configuration_fastpath(nullptr);
     testing::internal::CaptureStderr();
     ASSERT_FALSE(Configuration().fastpath());
-    ASSERT_THAT(testing::internal::GetCapturedStderr(), HasSubstr("disabling the fastpath"));
+    ASSERT_THAT(testing::internal::GetCapturedStderr(),
+                AllOf(HasSubstr("/dev/dxg"), HasSubstr(std::generic_category().message(ENOMEM)),
+                      HasSubstr("disabling the fastpath")));
 }
 
 TEST_F(HipFileConfiguration, FastpathDisabledOnWslIfDxgDetectionIsNotZero)
@@ -280,7 +282,9 @@ TEST_F(HipFileConfiguration, FallbackForcedOnWhenForceCompatTrueAndAllowCompatFa
     // HIPFILE_FORCE_COMPAT_MODE=true + HIPFILE_ALLOW_COMPAT_MODE=false would disable both backends.
     // The guard must force the fallback path back on.
     expect_configuration_fallback("true", "false");
+    testing::internal::CaptureStderr();
     ASSERT_TRUE(Configuration().fallback());
+    ASSERT_THAT(testing::internal::GetCapturedStderr(), HasSubstr("enabling the fallback path"));
 }
 
 TEST_F(HipFileConfiguration, FallbackEnabledWhenForceCompatTrueAndAllowCompatTrue)
