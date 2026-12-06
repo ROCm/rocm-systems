@@ -1,0 +1,30 @@
+CounterClientSample (priority=0) is using rocprofiler-sdk v1.5.2 (1.5.2)
+W1201 07:25:32.182419     385 firmware_restrictions.cpp:110] Failed to parse firmware restrictions from '/root/develop/pmc-local-fix-20261201/config/after/config.yaml'
+W1201 07:25:32.186575     385 controller.cpp:98] Agent 3 (renderD130) has power_dpm_force_performance_level='auto'. Set it to 'profile_standard' (e.g. via 'amd-smi set --perf-level STABLE_STD') for stable GPU counter collection. Please refer to the rocprofv3 documentation, 'Setting GPU performance level for PMC profiling' section, for more information.
+W1201 07:25:32.231076     385 queue_controller.cpp:230] [queue-intercept] replacing hsa_amd_queue_create queue with a system-memory InterceptQueue for agent 107216833965392; priority and CU mask from the descriptor are not preserved
+Counter: 68 GRBM_COUNT
+Counter: 69 GRBM_GUI_ACTIVE
+Counter: 71 SQ_BUSY_CYCLES
+Counter: 77 SQ_INSTS_TEX_LOAD
+Counter: 78 SQ_INSTS_TEX_STORE
+Counter: 83 SQ_WAIT_INST_LDS
+Counter: 84 SQ_WAVES
+Counter: 85 SQ_WAVE_CYCLES
+Counter: 86 SQ_INST_CYCLES_VALU
+Counter: 89 TA_TA_BUSY
+Counter: 99 ALUStalledByLDS
+Counter: 100 CU_NUM
+Counter: 101 SIMD_NUM
+Counter: 111 MeanOccupancyPerActiveCU
+Counter: 112 MeanOccupancyPerCU
+Counter: 113 OccupancyPercent
+Counter: 114 MemUnitBusy
+Counter: 118 TA_BUSY_avr
+Counter: 119 TA_BUSY_max
+Counter: 120 TA_BUSY_min
+Counter: 121 VALUBusy
+Counter: 123 SIMD_UTILIZATION
+Counter: 124 ValuPipeIssueUtil
+Counter: 143 PMC_SQ_CYCLES
+LDS_TIMER i=0 loops=256 conflict=1 start=5493 end=137918 delta=132425
+VERIFIED LDS repeats=1 errors=0 pci=0000:23:00.0

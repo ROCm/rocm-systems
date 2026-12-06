@@ -1,0 +1,55 @@
+trim trailing whitespace.................................................Passed
+fix end of files.........................................................Passed
+check yaml...............................................................Passed
+check for added large files..............................................Passed
+black (skip-string-normalization)....................(no files to check)Skipped
+black....................................................................Passed
+clang-format (C/C++/ObjC)............................(no files to check)Skipped
+gersemi..............................................(no files to check)Skipped
+cmake-format (rocprofiler-sdk)...........................................Passed
+[users/Zhu-Jingwen/gfx1100-sdk-cycle-metrics 57d21e47d6] fix(rocprofiler-sdk): correct gfx1100 cycle metrics
+ 46 files changed, 81936 insertions(+), 13 deletions(-)
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/.gitattributes
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/CMakeLists.txt
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/Dockerfile
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/README.md
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/conftest.py
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_dual_trial1/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_dual_trial1/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_dual_trial2/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_dual_trial2/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_dual_trial3/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_dual_trial3/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_lds_trial1/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_lds_trial1/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_lds_trial2/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_lds_trial2/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_lds_trial3/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_lds_trial3/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_valu_trial1/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_valu_trial1/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_valu_trial2/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_valu_trial2/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_valu_trial3/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/after_valu_trial3/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_dual_trial1/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_dual_trial1/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_dual_trial2/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_dual_trial2/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_dual_trial3/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_dual_trial3/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_lds_trial1/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_lds_trial1/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_lds_trial2/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_lds_trial2/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_lds_trial3/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_lds_trial3/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_valu_trial1/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_valu_trial1/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_valu_trial2/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_valu_trial2/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_valu_trial3/counters.native.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/native/before_valu_trial3/workload.log
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/data/recorded-inputs.json
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/replay.py
+ create mode 100644 projects/rocprofiler-sdk/tests/gfx1100-cycle-metrics/validate.py
