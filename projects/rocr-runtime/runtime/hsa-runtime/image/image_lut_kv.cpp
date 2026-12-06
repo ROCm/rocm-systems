@@ -270,7 +270,41 @@ const ImageProperty ImageLutKv::kPropLut_[ORDER_COUNT][TYPE_COUNT] = {
      {0, 0, 0, 0},
      {0, 0, 0, 0},
      {ROWO, 4, FMT_32, TYPE_FLOAT}},
-    {}  // HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH_STENCIL
+    {},  // HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH_STENCIL
+    {     // HSA_EXT_IMAGE_CHANNEL_ORDER_SR
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {RO, 1, FMT_8, TYPE_SRGB},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0}},
+    {     // HSA_EXT_IMAGE_CHANNEL_ORDER_SRG
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {RO, 2, FMT_8_8, TYPE_SRGB},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0}}
 };
 
 const Swizzle ImageLutKv::kSwizzleLut_[ORDER_COUNT] = {
@@ -293,7 +327,9 @@ const Swizzle ImageLutKv::kSwizzleLut_[ORDER_COUNT] = {
     {SEL_X, SEL_X, SEL_X, SEL_X},  // HSA_EXT_IMAGE_CHANNEL_ORDER_INTENSITY
     {SEL_X, SEL_X, SEL_X, SEL_1},  // HSA_EXT_IMAGE_CHANNEL_ORDER_LUMINANCE
     {SEL_X, SEL_0, SEL_0, SEL_0},  // HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH
-    {SEL_Y, SEL_0, SEL_0, SEL_0}   // HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH_STENCIL
+    {SEL_Y, SEL_0, SEL_0, SEL_0},  // HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH_STENCIL
+    {SEL_X, SEL_0, SEL_0, SEL_1},  // HSA_EXT_IMAGE_CHANNEL_ORDER_SR
+    {SEL_X, SEL_Y, SEL_0, SEL_1}   // HSA_EXT_IMAGE_CHANNEL_ORDER_SRG
 };
 
 const uint32_t ImageLutKv::kMaxDimensionLut_[GEOMETRY_COUNT][4] = {
@@ -340,6 +376,8 @@ ImageProperty ImageLutKv::MapFormat(const hsa_ext_image_format_t& format,
         case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBX:
         case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA:
         case HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA:
+        case HSA_EXT_IMAGE_CHANNEL_ORDER_SR:
+        case HSA_EXT_IMAGE_CHANNEL_ORDER_SRG:
           break;
         default:
           switch (format.channel_type) {
@@ -394,6 +432,8 @@ Swizzle ImageLutKv::MapSwizzle(hsa_ext_image_channel_order32_t order) const {
     case HSA_EXT_IMAGE_CHANNEL_ORDER_LUMINANCE:
     case HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH:
     case HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH_STENCIL:
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SR:
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SRG:
       return kSwizzleLut_[order];
     default:
       assert(false && "Should not reach here");

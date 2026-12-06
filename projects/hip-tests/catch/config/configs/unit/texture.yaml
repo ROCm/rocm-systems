@@ -255,6 +255,30 @@ texture:
   Unit_hipTextureObj2DCheckSRGBAModes:
     <<: *level_default
     tags: [texobj, image]
+  Unit_hipTextureObjSRGB1Channel_array:
+    <<: *level_default
+    tags: [texobj, image]
+  Unit_hipTextureObjSRGB1Channel_arrayLinear:
+    <<: *level_default
+    tags: [texobj, image]
+  Unit_hipTextureObjSRGB2Channel_array:
+    <<: *level_default
+    tags: [texobj, image]
+  Unit_hipTextureObjSRGB2Channel_arrayLinear:
+    <<: *level_default
+    tags: [texobj, image]
+  Unit_hipTextureObjSRGB1And2Channel_unsupportedFormat:
+    <<: *level_default
+    tags: [texobj, image]
+  Unit_hipTextureObjSRGB1And2Channel_linearRejected:
+    <<: *level_default
+    tags: [texobj, image]
+  Unit_hipTextureObjSRGB1And2Channel_pitch2DMatches4Channel:
+    <<: *level_default
+    tags: [texobj, image]
+  Unit_hipTextureObjSRGB1And2Channel_reportedRepro:
+    <<: *level_default
+    tags: [texobj, image]
   Unit_TexObjectCreate_NullptrParams:
     <<: *level_default
     tags: [texobj, image]
