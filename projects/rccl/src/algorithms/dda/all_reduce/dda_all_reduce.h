@@ -75,8 +75,9 @@ ncclResult_t ncclAllReduceDdaFabricLL128(const void* sendbuff, void* recvbuff, s
 // operands. Mirrors the launch grid math so reporting reflects real occupancy.
 uint32_t ncclAllReduceDdaIpcBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype);
 uint32_t ncclAllReduceDdaFabricBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype, rcclDdaLaunchCap cap = {});
-uint32_t ncclAllReduceDdaFabricLLBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype,
-                                        rcclDdaLaunchCap cap = {});
+// The LL tier also takes the call's buffers, which do not change its grid.
+uint32_t ncclAllReduceDdaFabricLLBlocks(ncclComm* comm, const void* sendbuff, const void* recvbuff, size_t count,
+                                        ncclDataType_t datatype, rcclDdaLaunchCap cap = {});
 uint32_t ncclAllReduceDdaFabricLL128Blocks(ncclComm* comm, size_t count, ncclDataType_t datatype,
                                            rcclDdaLaunchCap cap = {});
 

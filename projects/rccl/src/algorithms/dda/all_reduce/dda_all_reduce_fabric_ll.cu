@@ -44,6 +44,7 @@ RCCL_PARAM_DECLARE(DdaLL);
 RCCL_PARAM_DECLARE(DdaLL128OneShotThreshold);
 RCCL_PARAM_DECLARE(DdaLL128AsyncWire);
 RCCL_PARAM_DECLARE(DdaLL128ArPeerParallel);
+RCCL_PARAM_DECLARE(DdaLLArPeerParallel);
 
 namespace {
 
@@ -174,6 +175,193 @@ static std::pair<dim3, dim3> ddaArLLOneShotTierGeom(ncclComm* comm, size_t bytes
   return *spread ? spreadGeom : ddaArLLOneShotGeom(comm, bytes, cap);
 }
 
+// The LL tier's own picks (ddaArLLOneShotTierPick) are tuned for gfx1250 wave32 and run on uncapped calls only.
+static bool ddaArLLGfx1250Uncapped(const ncclComm* comm, rcclDdaLaunchCap cap) {
+  return cap.blocks == 0 && cap.threads == 0 && comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250") &&
+         comm->WarpSize == kDdaLL128Warp;
+}
+
+// The default CTA policy; EFFICIENCY and ZERO ask for fewer CUs.
+static bool ddaArLLMoreCtasPolicy(const ncclComm* comm) {
+  return (comm->config.CTAPolicy & (NCCL_CTA_POLICY_EFFICIENCY | NCCL_CTA_POLICY_ZERO)) == 0;
+}
+
+// Blocks the LL tier's own picks may use: comm->ddaFabricMaxBlocks, within the LL epoch cells.
+static size_t ddaArLLPickMaxBlocks(const ncclComm* comm) {
+  size_t blocks = (size_t)std::max(comm->ddaFabricMaxBlocks, 1);
+  if (comm->ddaLLEpochLen > 0) {
+    blocks = std::min(blocks, (size_t)comm->ddaLLEpochLen);
+  }
+  return blocks;
+}
+
+// Kernels of the LL one-shot tier: the rule's one-shot and spread, and the picks of ddaArLLOneShotTierPick.
+enum class DdaArLLShot { kOneShot, kSpread, kPeerPar, kLL128PeerPar, kLL128PeerParTwoShot };
+
+// An LL one-shot tier launch. teamBlocks are the blocks that fold; with `split` the sender columns follow them.
+struct DdaArLLTierLaunch {
+  DdaArLLShot shot;
+  dim3 grid;
+  dim3 block;
+  int teamBlocks;
+  bool split;
+};
+
+// Whether a pick's grid may replace the rule's launch: more blocks only under the default CTA policy. CTAPolicy is
+// communicator config, the same on every rank, so every rank picks alike.
+static bool ddaArLLPickGridOk(const ncclComm* comm, const dim3& grid, const DdaArLLTierLaunch& rule) {
+  return ddaArLLMoreCtasPolicy(comm) || grid.x <= rule.grid.x;
+}
+
+// LL peer-parallel one-shot: messages up to two LL128 slices of data, where LL128 lines carry as much wire as LL.
+constexpr size_t kDdaArLLPeerParMaxBytes = 2 * 1024;
+// Wire of the LL one-shot's single block from which its threads' serial peer loops bound the call.
+constexpr size_t kDdaArLLPeerParMinBlockWire = 32 * 1024;
+// Its grid (ddaArLLPeerParGeom): a block per two peers plus one per kDdaArLLPeerParBlockWire of wire, raised so a block
+// holds at most kDdaArLLPeerParBlockItems (peer, packet) items in one LDS pass. Where ddaArLLPickMaxBlocks cannot hold
+// that, the rule's launch runs.
+constexpr size_t kDdaArLLPeerParBlockWire = 64 * 1024;
+constexpr size_t kDdaArLLPeerParBlockItems = 256;
+
+// LL peer-parallel one-shot grid (ddaAllReduceFlatLLPeerPar): threads cover a block's items in whole granules.
+static std::pair<dim3, dim3> ddaArLLPeerParGeom(const ncclComm* comm, size_t bytes) {
+  constexpr size_t kGranule = dda::common::kDdaThreadGranule;
+  const size_t peers = (size_t)std::max(comm->nRanks - 1, 1);
+  const size_t pkts = std::max<size_t>(bytes >> 3, 1);
+  const size_t wire = peers * sizeof(dda::common::LLPacket16) * pkts;
+  size_t blocks = (peers + 1) / 2 + (wire + kDdaArLLPeerParBlockWire - 1) / kDdaArLLPeerParBlockWire;
+  const size_t passPkts = dda::common::ddaLLSpreadPassPkts(comm->nRanks);
+  blocks = std::max(blocks, (pkts + passPkts - 1) / passPkts);
+  const size_t blockPkts = std::max<size_t>(kDdaArLLPeerParBlockItems / peers, 1);
+  blocks = std::max(blocks, (pkts + blockPkts - 1) / blockPkts);
+  blocks = std::max<size_t>(std::min({blocks, pkts, ddaArLLPickMaxBlocks(comm)}), 1);
+  const size_t items = peers * ((pkts + blocks - 1) / blocks);
+  const size_t threads = std::min<size_t>((items + kGranule - 1) / kGranule * kGranule, kDdaArLLOneShotThreads);
+  return std::make_pair(dim3((unsigned)blocks), dim3((unsigned)threads));
+}
+
+static_assert(kDdaArLLOneShotThreads <= (unsigned)dda::common::kDdaLLSpreadThreads,
+              "ddaArLLPeerParGeom blocks must fit ddaAllReduceFlatLLPeerPar's __launch_bounds__");
+
+// LL128 peer-parallel kernels in the LL tier: fold rounds of a slice group, at most. Past it the poll rounds cost what
+// the extra CUs save.
+constexpr size_t kDdaArLL128PeerParMaxRankRounds = 2;
+// One-shot egress, (nRanks - 1) x bytes, up to which the LL128 peer-parallel one-shot takes a message, and from which
+// it replaces the rule's one-shot: there its 1920 B a 2 KiB line (LL: 8 B a 16 B line) pays for its sync.
+constexpr size_t kDdaArLL128PeerParMaxEgress = 4 * 1024 * 1024;
+constexpr size_t kDdaArLL128PeerParMinEgress = 832 * 1024;
+// Shard (bytes / nRanks) from which the one-shot leaves the spread rule's messages to the spread, which does as well.
+constexpr size_t kDdaArLL128PeerParMaxSpreadShard = 16 * 1024;
+// Smallest shard the LL128 peer-parallel two-shot takes past kDdaArLL128PeerParMaxEgress; below it the spread wins.
+constexpr size_t kDdaArLL128PeerParTwoShotMinShard = 128 * 1024;
+
+// The LL128 tiers' kernel choice and grid (defined with their launchers below); the LL tier's LL128 picks reuse both.
+static bool ddaArLL128PeerPar(const ncclComm* comm, size_t bytes, bool oneShot, rcclDdaLaunchCap cap);
+static std::pair<dim3, dim3> ddaArLL128Geom(const ncclComm* comm, size_t bytes, bool oneShot, rcclDdaLaunchCap cap);
+
+// The LL128 tiers' peer-parallel grid (ddaArLL128Geom) of an uncapped `bytes` one-shot or two-shot, within
+// ddaArLLPickMaxBlocks; the kernels stride the rest.
+static std::pair<dim3, dim3> ddaArLL128PeerParGeom(const ncclComm* comm, size_t bytes, bool oneShot) {
+  auto geom = ddaArLL128Geom(comm, bytes, oneShot, {});
+  geom.first.x = (unsigned)std::min<size_t>(geom.first.x, ddaArLLPickMaxBlocks(comm));
+  return geom;
+}
+
+// LL128 peer-parallel one-shot launch: the split send where it fits ddaArLLPickMaxBlocks, a sender column per peer
+// after the team blocks, each tall enough that a sender warp pushes at most one slice. In place and out of place alike.
+static DdaArLLTierLaunch ddaArLL128PeerParOneShotLaunch(const ncclComm* comm, size_t bytes) {
+  const size_t slices = ddaLL128Slices(bytes);
+  const auto geom = ddaArLL128PeerParGeom(comm, bytes, /*oneShot=*/true);
+  DdaArLLTierLaunch launch{DdaArLLShot::kLL128PeerPar, geom.first, geom.second, (int)geom.first.x, false};
+  const size_t cols = (size_t)std::max(comm->nRanks - 1, 1);
+  const size_t warps = std::max<size_t>(geom.second.x / kDdaLL128Warp, 1);
+  const size_t height = std::max<size_t>((slices + warps - 1) / warps, 1);
+  const size_t total = (size_t)geom.first.x + cols * height;
+  if (total <= ddaArLLPickMaxBlocks(comm)) {
+    launch.split = true;
+    launch.grid.x = (unsigned)total;
+  }
+  return launch;
+}
+
+// The LL one-shot tier's launch of a `bytes` message: the rule's one-shot or spread (ddaArLLOneShotTierGeom), except
+// where ddaArLLGfx1250Uncapped, which picks by bytes, one-shot wire, egress and fold rounds:
+//  1. the LL peer-parallel one-shot up to kDdaArLLPeerParMaxBytes once the one-shot block's wire, (nRanks - 1) x 16 B x
+//     packets, reaches kDdaArLLPeerParMinBlockWire, where its grid holds at most kDdaArLLPeerParBlockItems items a
+//     block. RCCL_DDA_LL_AR_PEER_PARALLEL=0 keeps the rule's launch;
+//  2. while the AllReduce LL128 tier is on, a slice group folds in at most kDdaArLL128PeerParMaxRankRounds rounds and
+//     ddaArLL128PeerPar allows the peer-parallel kernel:
+//     a. the LL128 peer-parallel one-shot up to kDdaArLL128PeerParMaxEgress, where the spread rule on full-width blocks
+//        picks the spread on shards below kDdaArLL128PeerParMaxSpreadShard, or the rule runs the one-shot from
+//        kDdaArLL128PeerParMinEgress; past one fold round only with the split send;
+//     b. past that egress, the LL128 peer-parallel two-shot on whole 16 B shards of kDdaArLL128PeerParTwoShotMinShard;
+//  3. else the rule's launch.
+// Under the EFFICIENCY or ZERO CTA policy a pick runs only on at most the rule's blocks (ddaArLLPickGridOk).
+// Every rank must take the same kernel family, as LL and LL128 slots and flags differ, so the pick keys only on
+// comm-wide facts, never on this rank's buffers: in place takes the out-of-place launch, and any alignment launches.
+// Every grid stays within ddaArLLPickMaxBlocks.
+static DdaArLLTierLaunch ddaArLLOneShotTierPick(ncclComm* comm, size_t bytes, rcclDdaLaunchCap cap) {
+  bool spread = false;
+  const auto geom = ddaArLLOneShotTierGeom(comm, bytes, cap, &spread);
+  const DdaArLLTierLaunch rule{spread ? DdaArLLShot::kSpread : DdaArLLShot::kOneShot, geom.first, geom.second,
+                               (int)geom.first.x, false};
+  if (!ddaArLLGfx1250Uncapped(comm, cap) || comm->nRanks < 2) {
+    return rule;
+  }
+  const size_t peers = (size_t)comm->nRanks - 1;
+  const size_t blockPkts = std::min<size_t>(bytes >> 3, kDdaArLLOneShotThreads);
+  const size_t blockWire = peers * sizeof(dda::common::LLPacket16) * blockPkts;
+  if (bytes <= kDdaArLLPeerParMaxBytes && blockWire >= kDdaArLLPeerParMinBlockWire) {
+    if (rcclParamDdaLLArPeerParallel() == 0) {
+      return rule;
+    }
+    const auto peerPar = ddaArLLPeerParGeom(comm, bytes);
+    const size_t pkts = std::max<size_t>(bytes >> 3, 1);
+    if (peers * ((pkts + peerPar.first.x - 1) / peerPar.first.x) <= kDdaArLLPeerParBlockItems &&
+        ddaArLLPickGridOk(comm, peerPar.first, rule)) {
+      return {DdaArLLShot::kPeerPar, peerPar.first, peerPar.second, (int)peerPar.first.x, false};
+    }
+  }
+  const size_t n = (size_t)comm->nRanks;
+  const size_t groupWarps = ddaArLL128SliceThreads(comm, /*peerPar=*/true, {}) / kDdaLL128Warp;
+  if (rcclDdaLL128Threshold(comm, ncclFuncAllReduce) == 0 || bytes % 16 != 0 ||
+      (n + groupWarps - 1) / groupWarps > kDdaArLL128PeerParMaxRankRounds || comm->ddaLLEpochDev == nullptr ||
+      comm->ddaLLEpochLen < 1) {
+    return rule;
+  }
+  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
+  const size_t egress = peers * bytes;
+  const size_t shard = bytes / n;
+  if (egress <= kDdaArLL128PeerParMaxEgress) {
+    const bool narrowSpread = shard < kDdaArLL128PeerParMaxSpreadShard &&
+                              ddaLLArSpreadWins(bytes, comm->nRanks, dda::common::kDdaLLSpreadThreads);
+    const bool fits =
+      ddaLL128Slices(bytes) * (size_t)kDdaLL128WireWordsPerSlice <= ddaLL128ArSlotWords(bankSize, comm->nRanks);
+    if (!fits || !(narrowSpread || (!spread && egress >= kDdaArLL128PeerParMinEgress)) ||
+        !ddaArLL128PeerPar(comm, bytes, /*oneShot=*/true, cap)) {
+      return rule;
+    }
+    const DdaArLLTierLaunch launch = ddaArLL128PeerParOneShotLaunch(comm, bytes);
+    if (!launch.split && n > groupWarps) {
+      return rule;
+    }
+    if (!ddaArLLPickGridOk(comm, launch.grid, rule)) {
+      return rule;
+    }
+    return launch;
+  }
+  if (bytes % n != 0 || shard % 16 != 0 || shard < kDdaArLL128PeerParTwoShotMinShard ||
+      ddaLL128Slices(shard) * (size_t)kDdaLL128WireWordsPerSlice > ddaLL128ArTwoShotSlotWords(bankSize, comm->nRanks) ||
+      !ddaArLL128PeerPar(comm, bytes, /*oneShot=*/false, cap)) {
+    return rule;
+  }
+  const auto twoShot = ddaArLL128PeerParGeom(comm, bytes, /*oneShot=*/false);
+  if (!ddaArLLPickGridOk(comm, twoShot.first, rule)) {
+    return rule;
+  }
+  return {DdaArLLShot::kLL128PeerParTwoShot, twoShot.first, twoShot.second, (int)twoShot.first.x, false};
+}
+
 // The LDS-staged writers need gfx1250's async LDS stores (ASYNC_COPY_SUPPORTED) and one LL128 warp per wave.
 static bool ddaArLL128StagedWireOk(const ncclComm* comm) {
   return comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250") && comm->WarpSize == kDdaLL128Warp;
@@ -192,6 +380,64 @@ static auto ddaArPickRanksCt(int nRanks, Pick pick) {
   }
 }
 
+// Signature of the LL128 one-shot and two-shot kernels.
+template <typename T>
+using DdaArLL128Kernel = void (*)(T* const*, T*, const T*, size_t, int, int, uint32_t*, int, size_t, size_t,
+                                  dda::common::DdaKernelParams);
+
+// Launches an LL128 pick of ddaArLLOneShotTierPick on the LL128 tiers' slots and the shared LL epoch, with a wire slice
+// of LDS a warp. Buffers not both 16 B aligned take the kAligned=false instance (runtime ranks only, as such calls are
+// rare), whose wire is the aligned instance's.
+template <typename T>
+static ncclResult_t ddaArLLTierLL128Launch(const DdaArLLTierLaunch& launch, const void* sendbuff, void* recvbuff,
+                                           size_t count, ncclComm* comm, cudaStream_t stream) {
+  const int nRanks = comm->nRanks;
+  const size_t bytes = count * sizeof(T);
+  const bool twoShot = launch.shot == DdaArLLShot::kLL128PeerParTwoShot;
+  const size_t payload = twoShot ? bytes / (size_t)nRanks : bytes;
+  const size_t slices = ddaLL128Slices(payload);
+  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
+  const size_t lds = dda::common::ddaLL128ArPeerLdsBytes(launch.block.x);
+  T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
+  T* out = static_cast<T*>(recvbuff);
+  const T* in = static_cast<const T*>(sendbuff);
+  const dda::common::DdaKernelParams params{comm->abortFlagDev};
+  const bool aligned16 =
+    reinterpret_cast<uintptr_t>(sendbuff) % 16 == 0 && reinterpret_cast<uintptr_t>(recvbuff) % 16 == 0;
+  INFO(NCCL_COLL,
+       "DDA fabric AllReduce LL128 peer-parallel %s in the LL tier: nRanks=%d bytes=%zu slices=%zu grid=%u block=%u "
+       "split=%d teamBlocks=%d lds=%zu aligned=%d",
+       twoShot ? "two-shot" : "one-shot", nRanks, bytes, slices, launch.grid.x, launch.block.x, (int)launch.split,
+       launch.teamBlocks, lds, (int)aligned16);
+  const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
+  if (launch.split) {
+    using SplitKernel = void (*)(T* const*, T*, const T*, size_t, int, int, uint32_t*, int, size_t, size_t,
+                                 dda::common::DdaKernelParams, int);
+    const SplitKernel kernel = !aligned16 ? &dda::common::ddaAllReduceFlatLL128PeerParSplitSend<T, 0, false>
+                                          : ddaArPickRanksCt(nRanks, [](auto n) -> SplitKernel {
+                                              constexpr int kN = decltype(n)::value;
+                                              return &dda::common::ddaAllReduceFlatLL128PeerParSplitSend<T, kN>;
+                                            });
+    hipExtLaunchKernelGGL(kernel, launch.grid, launch.block, lds, stream, /*startEvent=*/nullptr, stopEvent,
+                          /*flags=*/0, peers, out, in, payload, comm->rank, nRanks, comm->ddaLLEpochDev,
+                          comm->ddaLLEpochLen, slices, bankSize, params, launch.teamBlocks);
+  } else {
+    const DdaArLL128Kernel<T> unaligned = twoShot ? &dda::common::ddaAllReduceTwoShotLL128PeerPar<T, 0, false>
+                                                  : &dda::common::ddaAllReduceFlatLL128PeerPar<T, 0, false>;
+    const DdaArLL128Kernel<T> kernel =
+      !aligned16 ? unaligned : ddaArPickRanksCt(nRanks, [twoShot](auto n) -> DdaArLL128Kernel<T> {
+        constexpr int kN = decltype(n)::value;
+        return twoShot ? &dda::common::ddaAllReduceTwoShotLL128PeerPar<T, kN>
+                       : &dda::common::ddaAllReduceFlatLL128PeerPar<T, kN>;
+      });
+    hipExtLaunchKernelGGL(kernel, launch.grid, launch.block, lds, stream, /*startEvent=*/nullptr, stopEvent,
+                          /*flags=*/0, peers, out, in, payload, comm->rank, nRanks, comm->ddaLLEpochDev,
+                          comm->ddaLLEpochLen, slices, bankSize, params);
+  }
+  CUDACHECK(cudaGetLastError());
+  return ncclSuccess;
+}
+
 template <typename T>
 static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* recvbuff, size_t count, ncclComm* comm,
                                                   cudaStream_t stream, rcclDdaLaunchCap cap) {
@@ -207,11 +453,23 @@ static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* re
   const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
-  bool spread = false;
-  const auto geom = ddaArLLOneShotTierGeom(comm, bytes, cap, &spread);
-  const dim3 grid = geom.first;
-  const dim3 block = geom.second;
-  if (spread) {
+  const DdaArLLTierLaunch launch = ddaArLLOneShotTierPick(comm, bytes, cap);
+  if (launch.shot == DdaArLLShot::kLL128PeerPar || launch.shot == DdaArLLShot::kLL128PeerParTwoShot) {
+    return ddaArLLTierLL128Launch<T>(launch, sendbuff, recvbuff, count, comm, stream);
+  }
+  const dim3 grid = launch.grid;
+  const dim3 block = launch.block;
+  if (launch.shot == DdaArLLShot::kPeerPar) {
+    INFO(NCCL_COLL, "DDA fabric AllReduce LL peer-parallel one-shot: nRanks=%d bytes=%zu nPk=%zu grid=%u block=%u",
+         nRanks, bytes, nPk, grid.x, block.x);
+    const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
+    hipExtLaunchKernelGGL((dda::common::ddaAllReduceFlatLLPeerPar<T>), grid, block, 0, stream, /*startEvent=*/nullptr,
+                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
+                          count, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
+    CUDACHECK(cudaGetLastError());
+    return ncclSuccess;
+  }
+  if (launch.shot == DdaArLLShot::kSpread) {
     INFO(NCCL_COLL, "DDA fabric AllReduce LL spread two-shot: nRanks=%d bytes=%zu nPk=%zu grid=%u block=%u", nRanks,
          bytes, nPk, grid.x, block.x);
     const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
@@ -290,11 +548,6 @@ static size_t ddaArLL128SharedBytes(int wire, bool peerPar, unsigned threads) {
   return wire == dda::common::kDdaLL128WireCoop ? 0 : dda::common::ddaLL128StageBytes(threads);
 }
 
-// Signature of the LL128 one-shot and two-shot kernels.
-template <typename T>
-using DdaArLL128Kernel = void (*)(T* const*, T*, const T*, size_t, int, int, uint32_t*, int, size_t, size_t,
-                                  dda::common::DdaKernelParams);
-
 // Whether `cap` bounds the launch: a call DDA takes over from another backend (rccl_wrap.cc).
 static inline bool ddaArCapped(rcclDdaLaunchCap cap) {
   return cap.blocks != 0 || cap.threads != 0;
@@ -364,8 +617,8 @@ static ncclResult_t ncclAllReduceDdaFabricLL128OneShotTyped(const void* sendbuff
   const dim3 block = geom.second;
 
   T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
-  // Same epoch counter the LL tiers use: they share a scratch layout, so one
-  // monotonic flag is what keeps either from accepting a line the other left.
+  // Same epoch counter and banks as the LL tiers. An LL128 poll needs both halves of a flag word to hold this call's
+  // epoch, so it skips a line any earlier call left there, LL or LL128.
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
 
@@ -445,8 +698,9 @@ static ncclResult_t ncclAllReduceDdaFabricLLTwoShotTyped(const void* sendbuff, v
   const dim3 block = geom.second;
 
   T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
-  // Same epoch counter the one-shot tier uses: the two share a scratch layout, so
-  // one monotonic flag is what keeps either from accepting a line the other left.
+  // Same epoch counter and banks as the other LL and LL128 tiers. An LL poll reads words 1 and 3 of a line as its
+  // flags: a line an earlier LL call left holds an older epoch there, but one an LL128 call left may hold payload,
+  // so it passes only if both words happen to equal this call's epoch (data-dependent and rare).
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
   const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
@@ -816,17 +1070,17 @@ ncclResult_t ncclAllReduceDdaFabricLL128(const void* sendbuff, void* recvbuff, s
   return ncclInternalError;
 }
 
-// Reports the grid of the tier ncclAllReduceDdaFabricLL launches: one-shot (or the spread) when eligible,
-// else two-shot.
-uint32_t ncclAllReduceDdaFabricLLBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype, rcclDdaLaunchCap cap) {
+// Reports the grid of the tier ncclAllReduceDdaFabricLL launches: the one-shot tier's pick (ddaArLLOneShotTierPick)
+// when eligible, else two-shot.
+uint32_t ncclAllReduceDdaFabricLLBlocks(ncclComm* comm, const void* /*sendbuff*/, const void* /*recvbuff*/,
+                                        size_t count, ncclDataType_t datatype, rcclDdaLaunchCap cap) {
   const size_t bytes = count * ncclTypeSize(datatype);
   const bool oneShot = ddaLLArOneShotEligible(comm, nullptr, nullptr, count, datatype, ncclSum);
   if (!oneShot) {
     const dim3 grid = ddaArLLTwoShotGeom(comm, bytes, cap).first;
     return grid.x * grid.y;
   }
-  bool spread = false;
-  const dim3 grid = ddaArLLOneShotTierGeom(comm, bytes, cap, &spread).first;
+  const dim3 grid = ddaArLLOneShotTierPick(comm, bytes, cap).grid;
   return grid.x * grid.y;
 }
 

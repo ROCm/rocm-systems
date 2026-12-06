@@ -115,6 +115,9 @@ RCCL_PARAM(DdaLL128AsyncWire, "DDA_LL128_ASYNC_WIRE", 0);
 // LL128 one-shot and cooperative two-shot AllReduce spread each slice's peer loop over a warp group
 // (all_reduce_dda_ll128_peerpar.h); 0 keeps the one-warp-per-slice kernels.
 RCCL_PARAM(DdaLL128ArPeerParallel, "DDA_LL128_AR_PEER_PARALLEL", 1);
+// LL one-shot AllReduce messages up to 2 KiB on many ranks share each block's (peer, packet) items over its threads
+// (ddaAllReduceFlatLLPeerPar on gfx1250 wave32); 0 keeps a thread per packet that walks every peer.
+RCCL_PARAM(DdaLLArPeerParallel, "DDA_LL_AR_PEER_PARALLEL", 1);
 RCCL_PARAM(DdaLL128, "DDA_LL128", kDdaThresholdUnset);
 RCCL_PARAM(DdaLL128Threshold, "DDA_LL128_THRESHOLD", kDdaThresholdUnset);
 // Broadcast DDA: unset follows the arch table (any Broadcast DDA tier), 0 off, >0 on.
@@ -2284,7 +2287,7 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
           rcclCollDecision cand = *decision;
           cand.algo = RCCL_DDA_FABRIC_LL; cand.protocol = NCCL_PROTO_LL;
           cand.ddaCap = ddaCap;
-          cand.nMaxChannels = ncclAllReduceDdaFabricLLBlocks(comm, count, datatype, ddaCap);
+          cand.nMaxChannels = ncclAllReduceDdaFabricLLBlocks(comm, sendbuff, recvbuff, count, datatype, ddaCap);
           rcclCandSearchRecord(cs, RCCL_BACKEND_DDA, cand, msgBytes <= arDdaLLMax);
           if (!query) INFO(NCCL_TUNING, "AR cand DDA-LL: inWindow=%d preferred=%d fallback=%d", (int)(msgBytes <= arDdaLLMax), (int)cs.bestPreferredFound, (int)cs.bestFallbackFound);
         }

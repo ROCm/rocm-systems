@@ -1720,10 +1720,11 @@ threshold table introduced for gfx1250.
           entry (currently gfx1250 only). ``1`` forces the tier on but still reads
           its ceiling from the arch table, so it yields the same effective cap as
           ``-1`` in every current configuration; ``0`` disables the tier on all
-          architectures.
+          architectures. While the ``ncclAllReduce`` LL128 tier is off, the DDA LL
+          ``ncclAllReduce`` tier launches no LL128 kernel either.
       - | ``-1``: Auto-enabled only when the arch table has non-zero LL128 thresholds
           (default).
-        | ``0``: Disabled on all architectures.
+        | ``0``: Disabled on all architectures, including the LL tier's LL128 kernels.
         | ``1``: Force-enabled; ceiling is still read from the arch table (same cap
           as ``-1`` in every current configuration).
     * - | ``RCCL_DDA_LL128_THRESHOLD``
@@ -1731,7 +1732,8 @@ threshold table introduced for gfx1250.
           to VMM/Simple or Ring. When ``-1`` (default), resolved from ``ddaLL128Max``
           in the arch table. When set explicitly, it takes precedence over ``RCCL_DDA_LL128=0`` (the env var is read before the flag check).
       - | ``-1``: Resolved from the per-arch table at runtime (default).
-        | ``0``: Disable the DDA LL128 tier.
+        | ``0``: Disable the DDA LL128 tier. For ``ncclAllReduce`` the DDA LL tier then
+          launches no LL128 kernel either.
         | ``N`` (bytes): Use ``N`` as the LL128 tier ceiling, overriding the table.
           Pre-table default: ``0`` (LL128 tier was off before the arch table).
 
@@ -1771,9 +1773,28 @@ threshold table introduced for gfx1250.
           The peer-parallel kernels give each slice a group of up to 16 warps, one
           per rank, that split its peers, so the per-slice peer loop shrinks as
           ``nRanks`` grows. With them, the one-shot cap is rank-scaled (4 MiB /
-          ``nRanks`` on gfx1250 SPX).
+          ``nRanks`` on gfx1250 SPX). On gfx1250 wave32 communicators the DDA LL
+          ``ncclAllReduce`` one-shot tier also runs these kernels: the one-shot up
+          to 4 MiB of egress (``nRanks - 1`` times the message) on up to 32 ranks,
+          and the two-shot past that on shards of at least 128 KiB. Where the blocks
+          fit, the one-shot moves the sends to a column of blocks per peer, in place
+          and out of place alike. Under the
+          ``EFFICIENCY`` or ``ZERO`` CTA policy the LL tier runs them only on at most
+          the blocks of its previous launch.
       - | ``1``: Peer-parallel kernels (default).
-        | ``0``: One warp per slice, and the fixed one-shot cap.
+        | ``0``: One warp per slice, the fixed one-shot cap, and the LL tier's own
+          kernels in the LL tier.
+
+    * - | ``RCCL_DDA_LL_AR_PEER_PARALLEL``
+        | Selects the DDA LL ``ncclAllReduce`` one-shot kernel on gfx1250 wave32
+          communicators for messages up to 2 KiB that put at least 32 KiB of wire on
+          one one-shot block (9 or more ranks at 2 KiB, 17 or more at 1 KiB). The
+          peer-parallel kernel shares each block's peer sends and polls over its
+          threads, so a thread no longer walks every peer. Under the ``EFFICIENCY``
+          or ``ZERO`` CTA policy it runs only on at most the blocks of the previous
+          launch.
+      - | ``1``: Peer-parallel kernel (default).
+        | ``0``: The LL one-shot tier's previous launch for these messages.
 
     * - | ``RCCL_DDA_A2A_PUSH``
         | Selects the ``ncclAllToAll`` kernel on the DDA fabric (VMM) tier. The push
