@@ -85,7 +85,7 @@ enum struct ncclIbCastUDMAPolicy : int {
   // starting pipeline and consecutive per-device QP indexes alternate. The default
   // NCCL_IB_QPS_PER_CONNECTION of 2 is enough. With one QP per device per connection
   // (NCCL_IB_QPS_PER_CONNECTION=1, or RCCL_IB_QPS_PER_P2P=1 for P2P) every QP has
-  // qpIdx 0 and this reduces to channel-id popcount parity. RMA comms also use one QP.
+  // qpIdx 0 and this reduces to channel-id popcount parity.
   SplitConnection = 3,
   // New values go before Count; First/Last bound the RCCL_IB_UDMA_POLICY range
   // check, so update the static_asserts below when adding one.

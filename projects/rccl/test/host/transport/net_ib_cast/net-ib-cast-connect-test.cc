@@ -1286,13 +1286,14 @@ TEST_F(NetIbCastConnectQpMicrotest, Create_IonicGdaOrUdmaFailureStillCreatesTheQ
 class NetIbCastConnectUdmaMicrotest : public NetIbCastConnectQpMicrotest {
  protected:
   // The uDMA mask the ionic path programs for a QP, or 0 when it leaves the PD alone.
-  int Mask(int channelId, bool data, int qpIdx = 0, int isP2p = 0, int group = -1, int ibDevN = 0) {
+  int Mask(int channelId, bool data, int qpIdx = 0, int isP2p = 0, int group = -1, int ibDevN = 0, bool rma = false) {
     ncclIbQpCreateAttr a = Attr(/*ionic=*/true);
     a.channelId = channelId;
     a.isDataQp = data;
     a.qpIdx = qpIdx;
     a.isP2p = isP2p;
     a.ibDevN = ibDevN;
+    a.isRMA = rma;
     if (group >= 0) {
       a.isQpSharingEnabled = true;
       a.qpSharingGroupIdx = group;
@@ -1301,6 +1302,10 @@ class NetIbCastConnectUdmaMicrotest : public NetIbCastConnectQpMicrotest {
     ncclIbQp qp = {};
     EXPECT_EQ(IbCastQpCreate(&qp, &a), ncclSuccess);
     return udmaMasks_.size() == before ? 0 : udmaMasks_.back();
+  }
+  // An RMA data QP. Every peer of a GIN context connects on the context's one channel id.
+  int RmaMask(int channelId, bool data = true, int ibDevN = 0) {
+    return Mask(channelId, data, 0, 0, -1, ibDevN, /*rma=*/true);
   }
   static constexpr int kLow = IONIC_UDMA_MASK_LOW;
   static constexpr int kHigh = IONIC_UDMA_MASK_HIGH;
@@ -1359,6 +1364,54 @@ TEST_F(NetIbCastConnectUdmaMicrotest, SharedQps_FollowTheGroupOrTheQpIndexWithOn
   Param("RCCL_IB_COMM_NGROUPS", 1);
   EXPECT_EQ(Mask(5, true, 1, 0, 0), kHigh);
   EXPECT_EQ(Mask(5, true, 2, 0, 0), kLow);
+}
+
+TEST_F(NetIbCastConnectUdmaMicrotest, Rma_AlternatesPerConnectionWithinAContext) {
+  const int ctx = MAXCHANNELS - 1;
+  EXPECT_EQ(RmaMask(ctx), kLow);
+  EXPECT_EQ(RmaMask(ctx), kHigh);
+  EXPECT_EQ(RmaMask(ctx), kLow);
+  EXPECT_EQ(RmaMask(ctx), kHigh);
+  // Receive QPs and other devices keep their own rotation.
+  EXPECT_EQ(RmaMask(ctx, false), kLow);
+  EXPECT_EQ(RmaMask(ctx, false), kHigh);
+  EXPECT_EQ(RmaMask(ctx, true, 1), kLow);
+  // Non-RMA QPs on the context's channel id, like its flush QPs, get the channel's pipeline, and the context
+  // advanced the channel rotation only once.
+  EXPECT_EQ(Mask(ctx, true), kLow);
+  EXPECT_EQ(Mask(ctx, true), kLow);
+  EXPECT_EQ(Mask(5, true), kHigh);
+}
+
+TEST_F(NetIbCastConnectUdmaMicrotest, Rma_ConsecutiveContextsStillStartOnDifferentPipelines) {
+  // Each context connects to itself, then to one rail peer; the rail QPs of the two contexts still split.
+  const int ctx0 = MAXCHANNELS - 1, ctx1 = MAXCHANNELS - 2;
+  EXPECT_EQ(RmaMask(ctx0), kLow);
+  EXPECT_EQ(RmaMask(ctx0), kHigh);
+  EXPECT_EQ(RmaMask(ctx1), kHigh);
+  EXPECT_EQ(RmaMask(ctx1), kLow);
+}
+
+TEST_F(NetIbCastConnectUdmaMicrotest, Rma_AlternatesUnderEveryPolicyButDriverDefault) {
+  const int ctx = 0b11;  // even popcount, so SplitConnection starts low
+  for (auto policy : {ncclIbCastUDMAPolicy::P2pRoundRobin, ncclIbCastUDMAPolicy::SplitConnection}) {
+    SCOPED_TRACE(static_cast<int>(policy));
+    Param("RCCL_IB_UDMA_POLICY", static_cast<int>(policy));
+    memset(nccl_channel_ud_map, 0, sizeof(nccl_channel_ud_map));
+    memset(nccl_channel_last_ud, 0, sizeof(nccl_channel_last_ud));
+    EXPECT_EQ(RmaMask(ctx), kLow);
+    EXPECT_EQ(RmaMask(ctx), kHigh);
+  }
+  Param("RCCL_IB_UDMA_POLICY", static_cast<int>(ncclIbCastUDMAPolicy::DriverDefault));
+  EXPECT_EQ(RmaMask(ctx), 0);
+}
+
+TEST_F(NetIbCastConnectUdmaMicrotest, Rma_CyclesThroughTheDevicesEngines) {
+  Ainic(4);
+  IbCastDevs[1].capsProvider.ionic.udmaCount = 3;
+  const int ctx = MAXCHANNELS - 1;
+  for (int i = 0; i < 5; i++) EXPECT_EQ(RmaMask(ctx), 1 << (i % 4)) << i;
+  for (int i = 0; i < 4; i++) EXPECT_EQ(RmaMask(ctx, true, 1), 1 << (i % 3)) << i;
 }
 
 TEST_F(NetIbCastConnectUdmaMicrotest, Ainic_EveryPolicyCyclesThroughTheDevicesEngines) {
@@ -1910,6 +1963,35 @@ TEST_F(NetIbCastConnectHandshakeMicrotest, Rma_UsesOneQpAndAFlushQp) {
   EXPECT_NE(r->devs[0].gpuFlush.qp.qp, nullptr);
   EXPECT_EQ(r->devs[0].gpuFlush.gpuFlushGpuMem, nullptr);
   EXPECT_EQ(r->devs[0].gpuFlush.dmabufFd, -1);
+}
+
+TEST_F(NetIbCastConnectHandshakeMicrotest, Rma_AinicSpreadsOneContextsPeersOverThePipelines) {
+  Param("RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING", 0);
+  Ainic();
+  // Two peers of one GIN context: both connections carry the context's channel id.
+  ncclNet_ctxt_t sendCtx = {MAXCHANNELS - 1}, recvCtx = {MAXCHANNELS - 1};
+  ncclIbSendComm* s[2] = {};
+  ncclIbRecvComm* r[2] = {};
+  for (int i = 0; i < 2; i++) {
+    void* lc = nullptr;
+    ncclIbHandle h = Listen(0, &lc);
+    h.isRMA = true;
+    ASSERT_EQ(Handshake(&h, lc, &s[i], &r[i], 0, nullptr, reinterpret_cast<ncclNetDeviceHandle_t**>(&sendCtx),
+                        reinterpret_cast<ncclNetDeviceHandle_t**>(&recvCtx)),
+              ncclSuccess);
+  }
+  // Every QP here takes the ionic path, which programs one mask right before each create.
+  ASSERT_EQ(udmaMasks_.size(), verbs_.creates.size());
+  auto maskOf = [&](const ibv_qp* qp) -> int {
+    for (size_t i = 0; i < verbs_.creates.size(); i++)
+      if (verbs_.creates[i].qp == qp) return udmaMasks_[i];
+    ADD_FAILURE() << "QP not created";
+    return -1;
+  };
+  EXPECT_NE(maskOf(s[0]->base.qps[0].qp), maskOf(s[1]->base.qps[0].qp));
+  EXPECT_NE(maskOf(r[0]->base.qps[0].qp), maskOf(r[1]->base.qps[0].qp));
+  // Flush QPs keep the channel's pipeline and leave the data QPs' rotation alone.
+  EXPECT_EQ(maskOf(r[0]->devs[0].gpuFlush.qp.qp), maskOf(r[1]->devs[0].gpuFlush.qp.qp));
 }
 
 TEST_F(NetIbCastConnectHandshakeMicrotest, CtsOffload_ForcesByOrderAndOptionalRecvCompletion) {
