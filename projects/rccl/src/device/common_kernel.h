@@ -130,7 +130,8 @@ __device__ __forceinline__ static void reduceCopyPacks(int nThreads, int& thread
       }
     }
 
-#pragma unroll Unroll
+    // Loops over sources and destinations do not take Unroll: "#pragma unroll 1" forbids unrolling.
+#pragma unroll
     for (int s = 1; s < MinSrcs; s++) {
       // Yes, for some template arguments this code will be unreachable.  That's fine.
       // coverity[dead_error_begin]
@@ -179,7 +180,7 @@ __device__ __forceinline__ static void reduceCopyPacks(int nThreads, int& thread
       for (int u = 0; u < Unroll; u++) acc[u] = applyPostOp(redFn, acc[u]);
     }
 
-#pragma unroll Unroll
+#pragma unroll
     for (int d = 0; d < MinDsts; d++) {
       // Yes, for some template arguments this code will be unreachable.  That's fine.
       // coverity[dead_error_condition]
@@ -233,7 +234,7 @@ template <typename RedFn, typename SrcPtrFn, typename IntBytes, int MultimemSrcs
 __device__ __forceinline__ void loadSources(const RedFn& redFn, const SrcPtrFn& srcPtrFn, IntBytes& globalOffset,
                                             uintptr_t* minSrcs, BytePack<BytePerPack> buff[MaxSrcs + !MaxSrcs][Unroll],
                                             int nSrcs) {
-#pragma unroll Unroll
+#pragma unroll
   for (int s = 0; s < MinSrcs; s++) {
 #pragma unroll Unroll
     for (int u = 0; u < Unroll; u++) {
@@ -279,7 +280,7 @@ __device__ __forceinline__ void reduceAndStore(RedFn redFn, BytePack<BytePerPack
     for (int u = 0; u < Unroll; u++) buff[0][u] = applyPostOp(redFn, buff[0][u]);
   }
 
-#pragma unroll Unroll
+#pragma unroll
   for (int d = 0; d < MinDsts; d++) {
     // Yes, for some template arguments this code will be unreachable.  That's fine.
     // coverity[dead_error_condition]
@@ -494,7 +495,7 @@ __device__ __forceinline__ void reduceCopyPacksWithBias(int nThreads, int& threa
       }
     }
 
-#pragma unroll Unroll
+#pragma unroll
     for (int s = 1; s < MinSrcs; s++) {
       // Yes, for some template arguments this code will be unreachable.  That's fine.
       // coverity[dead_error_begin]
@@ -542,7 +543,7 @@ __device__ __forceinline__ void reduceCopyPacksWithBias(int nThreads, int& threa
       for (int u = 0; u < Unroll; u++) acc[u] = applyPostOp(redFn, acc[u]);
     }
 
-#pragma unroll Unroll
+#pragma unroll
     for (int d = 0; d < MinDsts; d++) {
 #pragma unroll Unroll
       // Yes, for some template arguments this code will be unreachable.  That's fine.
