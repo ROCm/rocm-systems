@@ -114,6 +114,15 @@ hip_add_exe_to_target(NAME MemoryTest1
   TEST_SRC ${TEST_SRC}
   TEST_TARGET_NAME build_tests COMMON_SHARED_SRC ${COMMON_SHARED_SRC})
 
+if(HIP_PLATFORM MATCHES "amd" AND UNIX)
+  # hipMemDiscardBatchAsync queries the runtime's XNACK mode directly.
+  find_package(hsa-runtime64 REQUIRED CONFIG HINTS ${ROCM_PATH})
+  target_link_libraries(MemoryTest1 hsa-runtime64::hsa-runtime64)
+  if(STANDALONE_TESTS)
+    target_link_libraries(hipMemDiscardBatchAsync hsa-runtime64::hsa-runtime64)
+  endif()
+endif()
+
 if(UNIX)
   # link libnuma for numa_available(), numa_max_node(), move_pages(), etc.
   find_package(NUMA QUIET)
