@@ -60,7 +60,8 @@ struct file_buffer_stream_tuple {
 // * A positive reference count means the driver is initialized for
 //   normal use
 // * When the driver transitions to a reference count of zero, the
-//   BufferMap and FileMap will be cleared
+//   batch contexts, BufferMap, and FileMap will be cleared, after
+//   state_mutex is released
 //
 class DriverState {
 public:
@@ -172,7 +173,9 @@ public:
 
     /// @brief Decrement the driver's reference count
     ///
-    /// When the count gets to 0, the buffer and file maps will be destroyed.
+    /// When the count gets to 0, the batch contexts and the buffer and file
+    /// maps are detached, and then cleared and the backends torn down without
+    /// state_mutex held. Registrations made while that runs aren't affected.
     ///
     /// @throws DriverNotInitialized if the count is already 0
     virtual void decrRefCount();
@@ -226,7 +229,8 @@ private:
     // Manages the driver's File objects
     std::unique_ptr<FileMap> file_map;
 
-    // Manages the allocated Batch Context's
+    // Manages the allocated Batch Context's. Not guarded by state_mutex,
+    // since it has its own lock.
     std::unique_ptr<BatchContextMap> batch_map;
 
     // Manages the driver's Buffer objects
@@ -238,7 +242,8 @@ private:
     // Backends available to service IO requests
     mutable std::vector<std::shared_ptr<Backend>> backends;
 
-    /// Mutex to protect the state
+    /// Mutex to protect the state: ref_count, and file_map, buffer_map, and
+    /// stream_map and their contents
     mutable std::shared_mutex state_mutex;
 };
 

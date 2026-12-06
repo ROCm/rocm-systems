@@ -498,22 +498,19 @@ BatchContext::completeCanceledOperations()
     }
 }
 
+BatchContextMap::Contexts
+BatchContextMap::detach()
+{
+    std::unique_lock<std::shared_mutex> ulock{batch_mutex};
+    return std::exchange(active_contexts, {});
+}
+
 void
 BatchContextMap::clear()
 {
-    std::vector<std::shared_ptr<IBatchContext>> contexts;
-
-    {
-        std::unique_lock<std::shared_mutex> ulock{batch_mutex};
-        contexts.reserve(active_contexts.size());
-        for (auto &context : active_contexts) {
-            contexts.push_back(std::move(context.second));
-        }
-        active_contexts.clear();
-    }
-
-    for (const auto &context : contexts) {
-        context->cancelOperationsAndWait();
+    // Wait without batch_mutex held, since the operations can take a while
+    for (const auto &entry : detach()) {
+        entry.second->cancelOperationsAndWait();
     }
 }
 
