@@ -34,9 +34,10 @@ struct TrapTestData {
  *
  * Test coverage:
  * - S_TRAP instructions (abort, debug, generic)
- * - Memory violations (NULL pointer, aperture violation)
  * - Illegal instruction execution
- * - Math exceptions (divide by zero)
+ *
+ * Faults that are reported as VM faults rather than queue exceptions are
+ * covered by TrapHandlerFaultTest instead; they never reach this callback.
  *
  * Each test verifies:
  * 1. Queue error callback is invoked
@@ -67,51 +68,35 @@ class TrapHandlerTest : public TestBase {
    * @brief Test S_TRAP 3 (debugger trap)
    *
    * Dispatches kernel that executes __builtin_debugtrap().
-   * When debugger is not attached, expects queue error.
-   * Expects: HSA_STATUS_ERROR_EXCEPTION via callback
+   * With no debugger attached the handler advances the PC past the trap and
+   * resumes, so the kernel completes and no queue error is raised.
+   * Expects: HSA_STATUS_SUCCESS and out[i] == i
    */
   void TestTrapDebugger();
 
   /**
-   * @brief Test S_TRAP 1 (generic trap / __builtin_trap)
+   * @brief Test the generic trap emitted by __builtin_trap()
    *
-   * Dispatches kernel that executes __builtin_trap().
+   * Dispatches kernel that executes __builtin_trap(). That lowers to a bare
+   * s_trap 2 on most generations, and to a simulated trap that raises the
+   * wave-abort interrupt itself on the gfx11.0 family, so unlike TestTrapAbort
+   * this test does not skip gfx110X.
    * Expects: HSA_STATUS_ERROR_EXCEPTION via callback
    */
   void TestTrapGeneric();
 
   /**
-   * @brief Test memory violation (NULL pointer dereference)
-   *
-   * Dispatches kernel with NULL pointer argument.
-   * Expects: HSA_STATUS_ERROR_MEMORY_FAULT via callback
-   */
-  void TestTrapMemoryViolation();
-
-  /**
    * @brief Test illegal instruction execution
    *
-   * Dispatches kernel that executes an illegal opcode.
+   * Dispatches kernel that executes the designated-illegal code word
+   * 0xFFFFFFFF.
    * Expects: HSA_STATUS_ERROR_ILLEGAL_INSTRUCTION via callback
    */
   void TestTrapIllegalInstruction();
 
-  /**
-   * @brief Test math exception (divide by zero)
-   *
-   * Dispatches kernel with divisor=0.
-   * Note: Behavior varies by GFX generation - some may not trap.
-   * Expects: HSA_STATUS_ERROR_EXCEPTION via callback (if supported)
-   */
-  void TestTrapMathException();
-
-  /**
-   * @brief Test aperture violation (invalid address access)
-   *
-   * Dispatches kernel that accesses invalid memory address.
-   * Expects: HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION via callback
-   */
-  void TestTrapApertureViolation();
+  // An aperture-hole access may be delivered as a VM fault rather than as a
+  // queue exception, and a VM fault is not recoverable in-process, so that
+  // case lives in TrapHandlerFaultTest, which forks.
 
   /**
    * @brief Control test - no trap
@@ -132,11 +117,14 @@ class TrapHandlerTest : public TestBase {
    * @param expected_status Expected HSA status in callback (HSA_STATUS_SUCCESS means no callback
    * expected)
    * @param pass_null_ptr If true, pass NULL as first kernel argument
-   * @param divisor_value Value for divisor argument (math exception test)
+   * @param out_multiplier If non-zero, verify out[i] == i * out_multiplier after
+   * a clean completion. Only meaningful when expected_status is
+   * HSA_STATUS_SUCCESS; a kernel that traps leaves the buffer undefined.
    * @return true if test passed, false otherwise
    */
   bool RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent, const char* kernel_name,
-                   hsa_status_t expected_status, bool pass_null_ptr = false, int divisor_value = 1);
+                   hsa_status_t expected_status, bool pass_null_ptr = false,
+                   int out_multiplier = 0);
 
   /**
    * @brief Helper to iterate over all GPU agents and run test
@@ -144,11 +132,12 @@ class TrapHandlerTest : public TestBase {
    * @param kernel_name Kernel to dispatch
    * @param expected_status Expected callback status
    * @param pass_null_ptr Pass NULL argument flag
-   * @param divisor_value Divisor for math test
+   * @param skip_gfx110x Skip gfx110X, which does not service s_trap 2
+   * @param out_multiplier Verify out[i] == i * out_multiplier when non-zero
    */
   void RunTestOnAllGPUs(const char* kernel_name, hsa_status_t expected_status,
-                        bool pass_null_ptr = false, int divisor_value = 1,
-                        bool skip_gfx110x = false);
+                        bool pass_null_ptr = false, bool skip_gfx110x = false,
+                        int out_multiplier = 0);
 
   // Test results tracking
   int tests_passed_{0};
