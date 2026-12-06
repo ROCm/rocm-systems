@@ -128,6 +128,9 @@ void rasCollFree(struct rasCollective* coll) {
 
 void rasCollReqInit(struct rasCollRequest* req) { req->rootId = ++g_collReqLastRootId; }
 
+std::vector<struct rasCommId> g_diagInitCollected;
+void rasDiagInitCollected(const struct rasCommId* commId) { g_diagInitCollected.push_back(*commId); }
+
 ncclResult_t rasNetSendCollReq(const struct rasCollRequest* req, bool* pAllDone, struct rasCollective** pColl,
                                struct rasConnection* fromConn) {
   ++g_netSendCollReqCalls;
@@ -360,6 +363,7 @@ void ResetWholeFileSeams() {
   g_collFreeCalls = 0;
   g_lastCollFree = nullptr;
   g_collReqLastRootId = 0;
+  g_diagInitCollected.clear();
   g_netSendCollReqCalls = 0;
   g_netSendCollReqResult = ncclSuccess;
   g_netSendCollReqAllDone = true;
@@ -782,6 +786,50 @@ TEST_F(RasDiagnosticsMicrotest, CollDiagInit_ScopedRequestPassesFilterToChecks) 
   EXPECT_EQ(4, secondHeader->payloadBytes);
   EXPECT_EQ(0, memcmp(reinterpret_cast<char*>(secondHeader + 1), "next", 4));
   free(data);
+}
+
+TEST_F(RasDiagnosticsMicrotest, CollDiagInit_ScopedRequestReleasesTeardownWaitAfterCollecting) {
+  struct rasCollRequest req{};
+  req.diag.hasCommFilter = true;
+  req.diag.commFilter.commHash = 0x99;
+  req.diag.commFilter.hostHash = 0x88;
+  req.diag.commFilter.pidHash = 0x77;
+  char* data = nullptr;
+  int nData = 0;
+  size_t reqLen = 0;
+  struct rasCollRequest* pReq = &req;
+  ASSERT_EQ(ncclSuccess, rasCollDiagInit(&pReq, &reqLen, &data, &nData));
+  for (const auto& hook : g_checkHooks) EXPECT_EQ(1, hook.collectLocalCalls);
+  ASSERT_EQ(1u, g_diagInitCollected.size());
+  EXPECT_EQ(0x99u, g_diagInitCollected[0].commHash);
+  EXPECT_EQ(0x88u, g_diagInitCollected[0].hostHash);
+  EXPECT_EQ(0x77u, g_diagInitCollected[0].pidHash);
+  free(data);
+}
+
+TEST_F(RasDiagnosticsMicrotest, CollDiagInit_UnscopedRequestDoesNotReleaseTeardownWait) {
+  struct rasCollRequest req{};
+  char* data = nullptr;
+  int nData = 0;
+  size_t reqLen = 0;
+  struct rasCollRequest* pReq = &req;
+  ASSERT_EQ(ncclSuccess, rasCollDiagInit(&pReq, &reqLen, &data, &nData));
+  EXPECT_TRUE(g_diagInitCollected.empty());
+  free(data);
+}
+
+TEST_F(RasDiagnosticsMicrotest, CollDiagInit_FailedScopedCollectionStillReleasesTeardownWait) {
+  struct rasCollRequest req{};
+  req.diag.hasCommFilter = true;
+  req.diag.commFilter.commHash = 0x99;
+  g_checkHooks[RAS_DIAG_CHECK_ECC].collectLocalResult = ncclSystemError;
+  char* data = nullptr;
+  int nData = 0;
+  size_t reqLen = 0;
+  struct rasCollRequest* pReq = &req;
+  EXPECT_EQ(ncclSystemError, rasCollDiagInit(&pReq, &reqLen, &data, &nData));
+  ASSERT_EQ(1u, g_diagInitCollected.size());
+  EXPECT_EQ(0x99u, g_diagInitCollected[0].commHash);
 }
 
 TEST_F(RasDiagnosticsMicrotest, CollDiagInit_CheckWithZeroRecordsIsOmitted) {
