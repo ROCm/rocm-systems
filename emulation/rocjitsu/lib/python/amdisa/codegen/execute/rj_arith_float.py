@@ -97,7 +97,7 @@ NORMALIZED_NAMES = {
 # Architecture suffix of conversion entry points. RDNA3/3.5 use the qualified
 # unsuffixed entries, RDNA4 _gfx12, CDNA3 _gfx942 and CDNA4 _gfx950.
 # CDNA1/2 retain isolated loose-only _gfx9 entries; RDNA1/2 use _gfx10
-# and gfx1250 uses _gfx1250 pending qualification.
+# with numeric mode 2 qualified by captures; gfx1250 remains unqualified.
 CONVERSION_ARCH_SUFFIX = {
     'rdna3': '',
     'rdna3_5': '',
@@ -1318,10 +1318,9 @@ def gen_packed_conversion(ctx: ExecuteContext) -> str | None:
         lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
         modifiers = 'modifiers'
     if arch in ('rdna1', 'rdna2') and not is_vop3:
-        sdwa_api = 'rj_arith_' + mnemonic.lower()
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
-            f'    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, {wave_api(sdwa_api, 32)}, {wave_api(sdwa_api, 64)},',
+            f'    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
             f'        flags, {dst[0]}, {src[0]}, {src[1]});',
             '    return;',
             '  }',

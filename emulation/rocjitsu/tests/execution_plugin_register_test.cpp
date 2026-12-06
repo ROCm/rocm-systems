@@ -2325,7 +2325,7 @@ TEST(ExecutionPluginTest, SdwaPackedF16ClampTreatsEachHalfIndependently) {
   }
 }
 
-TEST(ExecutionPluginTest, SdwaPackedConversionClampsBothHalvesBeforePlacement) {
+TEST(ExecutionPluginTest, SdwaPackedConversionIgnoresClampBeforePlacement) {
   constexpr uint32_t kSrc0 = 2;
   constexpr uint32_t kSrc1 = 3;
   constexpr uint32_t kDst = 5;
@@ -2334,13 +2334,12 @@ TEST(ExecutionPluginTest, SdwaPackedConversionClampsBothHalvesBeforePlacement) {
     float src0;
     float src1;
     uint32_t unclamped;
-    uint32_t clamped;
   };
   constexpr std::array cases{
-      Case{2.0f, -0.5f, 0xB8004000u, 0x00003C00u},
-      Case{-0.5f, 2.0f, 0x4000B800u, 0x3C000000u},
-      Case{2.0f, 0.5f, 0x38004000u, 0x38003C00u},
-      Case{0.5f, 2.0f, 0x40003800u, 0x3C003800u},
+      Case{2.0f, -0.5f, 0xB8004000u},
+      Case{-0.5f, 2.0f, 0x4000B800u},
+      Case{2.0f, 0.5f, 0x38004000u},
+      Case{0.5f, 2.0f, 0x40003800u},
   };
   for (const auto &[arch, arch_name] : {std::pair{rocjitsu::IsaFamily::Rdna1, "rdna1"},
                                         std::pair{rocjitsu::IsaFamily::Rdna2, "rdna2"}}) {
@@ -2373,7 +2372,7 @@ TEST(ExecutionPluginTest, SdwaPackedConversionClampsBothHalvesBeforePlacement) {
           ASSERT_NE(instruction, nullptr);
           for (const Case &test_case : cases) {
             SCOPED_TRACE(test_case.unclamped);
-            const uint32_t result = clamp ? test_case.clamped : test_case.unclamped;
+            const uint32_t result = test_case.unclamped;
             const uint32_t expected = selection == amdgpu::sdwa::DWORD ? result
                                       : selection == amdgpu::sdwa::WORD_0
                                           ? 0xBEEF0000u | (result & 0xFFFFu)

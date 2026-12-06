@@ -371,53 +371,65 @@ TEST(ConversionCvtNearestI32F32W64Gfx950, Arithmetic) {
   check_float32<64, false, true>(rj_arith_v_cvt_nearest_i32_f32_w64_gfx950, Conversion32::Nearest);
 }
 
-// gfx10/gfx115x/gfx908/gfx90a share the RDNA3 numeric model via loose-only _gfx10 wrappers.
+// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 numeric model across all 84 MODEs.
 TEST(ConversionCvtF32I32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_f32_i32_w32_gfx10, Conversion32::SignedToFloat);
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_i32_w32_gfx10, Conversion32::SignedToFloat);
 }
 
 TEST(ConversionCvtF32I32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_f32_i32_w64_gfx10, Conversion32::SignedToFloat);
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_i32_w64_gfx10, Conversion32::SignedToFloat);
 }
 
 TEST(ConversionCvtF32U32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_f32_u32_w32_gfx10, Conversion32::UnsignedToFloat);
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_u32_w32_gfx10, Conversion32::UnsignedToFloat);
 }
 
 TEST(ConversionCvtF32U32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_f32_u32_w64_gfx10, Conversion32::UnsignedToFloat);
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_u32_w64_gfx10, Conversion32::UnsignedToFloat);
 }
 
 TEST(ConversionCvtI32F32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_i32_f32_w32_gfx10, Conversion32::FloatToSigned);
+  check_float32<32, false, true>(rj_arith_v_cvt_i32_f32_w32_gfx10, Conversion32::FloatToSigned);
 }
 
 TEST(ConversionCvtI32F32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_i32_f32_w64_gfx10, Conversion32::FloatToSigned);
+  check_float32<64, false, true>(rj_arith_v_cvt_i32_f32_w64_gfx10, Conversion32::FloatToSigned);
 }
 
 TEST(ConversionCvtU32F32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_u32_f32_w32_gfx10, Conversion32::FloatToUnsigned);
+  check_float32<32, false, true>(rj_arith_v_cvt_u32_f32_w32_gfx10, Conversion32::FloatToUnsigned);
 }
 
 TEST(ConversionCvtU32F32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_u32_f32_w64_gfx10, Conversion32::FloatToUnsigned);
+  check_float32<64, false, true>(rj_arith_v_cvt_u32_f32_w64_gfx10, Conversion32::FloatToUnsigned);
 }
 
 TEST(ConversionCvtFloorI32F32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_floor_i32_f32_w32_gfx10, Conversion32::Floor);
+  check_float32<32, false, true>(rj_arith_v_cvt_floor_i32_f32_w32_gfx10, Conversion32::Floor);
 }
 
 TEST(ConversionCvtFloorI32F32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_floor_i32_f32_w64_gfx10, Conversion32::Floor);
+  check_float32<64, false, true>(rj_arith_v_cvt_floor_i32_f32_w64_gfx10, Conversion32::Floor);
 }
 
 TEST(ConversionCvtNearestI32F32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_nearest_i32_f32_w32_gfx10, Conversion32::Nearest);
+  check_float32<32, false, true>(rj_arith_v_cvt_nearest_i32_f32_w32_gfx10, Conversion32::Nearest);
 }
 
 TEST(ConversionCvtNearestI32F32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_nearest_i32_f32_w64_gfx10, Conversion32::Nearest);
+  check_float32<64, false, true>(rj_arith_v_cvt_nearest_i32_f32_w64_gfx10, Conversion32::Nearest);
+}
+
+// RX 5700 XT (gfx1010) and RX 6800 XT (gfx1030) hardware captures (hw2-gfx1010 / hw2-gfx1030).
+TEST(ConversionFloat32Gfx10, ExactMatchesHardware) {
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_f32_i32_w32_gfx10, 0x1f5, 0, 0x7fffffff, 0, 0, 0, 0x4f000000U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_f32_i32_w32_gfx10, 0x1fa, 0, 0x7fffffff, 0, 0, 0, 0x4effffffU);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_f32_u32_w32_gfx10, 0x100, RJ_ARITH_ALU_OMOD_2, 1, 0, 0, 0, 0x40000000U);
+  rocjitsu::arith::test::expect_captured_conversion_gfx11<1, 1, 32>(
+      rj_arith_v_cvt_i32_f32_w32_gfx10, 0x1f0, 0, 0x7f7fffff, 0, 0, 0, 0x7fffffffU);
 }
 
 // gfx1100 (W7900, mkm2) lanes: hw1100-noieee (2026-09-25, MODE.IEEE clear) for 0x1f0/0x100 and
