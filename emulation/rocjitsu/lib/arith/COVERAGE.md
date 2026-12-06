@@ -165,9 +165,17 @@ All 49 CDNA4 (`_gfx950`) `V_CVT_SCALEF32_*` instructions (short and wide `PK32`
 widening from FP8/BF8/FP6/BF6/FP4 to F32/F16/BF16, plus short and wide
 `PK`/`2XPK16`/`PK32`/`SR` narrowing to FP8/BF8/FP6/BF6/FP4) are calibrated
 against MI350X hardware captures across scalar, AVX2 and AVX-512-v4, accept
-explicit strict modes (no FP status output; Compatibility resolves to `bit_exact_strict`),
-and honor guest denormal flushing (`FP_FLUSH_OUTPUT_DENORMALS` on widening and
-`FP_FLUSH_INPUT_DENORMALS` on narrowing). The gfx1250 (`_gfx1250`) E8M0 scaled
+`bit_exact_strict` (`Compatibility` resolves to `bit_exact_strict`), and honor
+guest denormal flushing (`FP_FLUSH_OUTPUT_DENORMALS` on widening and
+`FP_FLUSH_INPUT_DENORMALS` on narrowing). In Wave 4A MI350X captures across 8
+`MODE` presets (`0x2f0`, `0x200`, `0x0f0`, `0x000`, `0x2ff`, `0x2f0` +
+`FP16_OVFL`, `0x3f0`, `0x300`), the 14 BF16 forms (`PK_BF16_{FP8,BF8,FP4}`,
+`PK32_BF16_{FP6,BF6}`, `PK_{FP8,BF8,FP4}_BF16`, `SR_{FP8,BF8}_BF16`,
+`PK32_{FP6,BF6}_BF16`, `SR_PK32_{FP6,BF6}_BF16`) leave `TRAPSTS` unchanged and
+accept `bit_exact_strict_with_fp_status`, while the 35 F32/F16
+widening/narrowing forms and `SR_PK_FP4_BF16` latch `TRAPSTS` without a status
+output parameter and return `RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in
+`bit_exact_strict_with_fp_status`. The gfx1250 (`_gfx1250`) E8M0 scaled
 `PK8`/`PK16` entry points remain loose-only.
 
 ### Floating-point selection

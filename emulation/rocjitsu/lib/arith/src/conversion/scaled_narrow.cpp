@@ -44,6 +44,15 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   if (int error = validate(flags, mode & ~known, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
     return error;
   }
+  // MI350X Wave 4A (raw HW_REG_TRAPSTS[8:0]): F32/F16-source scaled narrowing and SR_PK_FP4_BF16
+  // latch INVALID (0x01) and INPUT_DENORM (0x02) in TRAPSTS (gated on DX10_CLAMP clear for FP8/BF8,
+  // unconditional across DX10_CLAMP for FP4); the five other BF16-source forms never modify
+  // TRAPSTS.
+  if constexpr (Src != Source::Bf16 || (fp4 && Stochastic)) {
+    if (reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+  }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
