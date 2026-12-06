@@ -108,6 +108,8 @@ static const std::map<rdc_field_t, const char*> temp_field_map_k = {
     {RDC_FI_PROF_CPF_CPF_TCIU_IDLE, "CPF_CPF_TCIU_IDLE"},
     {RDC_FI_PROF_CPF_CPF_TCIU_STALL, "CPF_CPF_TCIU_STALL"},
     {RDC_FI_PROF_SIMD_UTILIZATION, "SIMD_UTILIZATION"},
+    // raw counter, not divided by time passed (RDC_FI_PROF_EVAL_MEM_R_BW is the rate)
+    {RDC_FI_PROF_FETCH_SIZE, "FETCH_SIZE"},
 };
 
 rdc_status_t RdcRocpBase::run_profiler(uint32_t agent_index, rdc_field_t field, double* value) {
