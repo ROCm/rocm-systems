@@ -417,9 +417,47 @@ and VOP3 floating-point comparisons.
 | `compatibility` (temporary default) | 7 | Per instruction | Per instruction |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
-Modes 4–6 are reserved and unavailable. Strict requests fail through the
+Modes 4–6 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.
+
+For one invocation, both launchers provide the shorthand `--bit-exact`:
+
+```sh
+rocjitsu --config gpu.json --bit-exact -- ./program
+mirage run --profile mi350x --bit-exact -- python3 program.py
+```
+
+This boolean flag selects `bit_exact_best_effort`, overriding the JSON/profile
+policy on every CU and GPU without changing the source file. It prefers exact
+arithmetic where supported by rj-arith, with approximate fallback otherwise; it
+neither guarantees exactness nor requests FP status. Omission (or
+`--bit-exact=false`) leaves the configured policy unchanged. Use the JSON setting
+for the complete expert choice, including strict modes.
+
+The flag composes with `--cpu-thread-budget` and `--wait-checking`. Mirage also
+accepts the persistent profile option `arithmetic_semantics`; `--bit-exact` takes
+precedence over that option and `-o arithmetic_semantics=MODE` when enabled.
+The native launcher rejects it with `--attach`: select the policy when starting
+the daemon. Both launchers reject an explicit CPU policy override with hardware
+DBT execution, which does not execute CPU arithmetic, or an enabled DBT guest
+using an external `dbt_guest.simulator_config`, which requires configuring
+`arithmetic.semantics` in the host simulator's file instead. When DBT uses the CPU simulator, strict
+mode checks the translated instructions that execute on the simulated host.
+For example, one gfx950 BF16 16×16×32 MFMA can lower to two gfx942 16×16×16
+MFMAs. Strict support for those two instructions does not establish exactness
+for the original gfx950 operation.
+
+Loose permits numerical differences, including NaN handling and intermediate
+rounding, and skips FP status reporting. For instructions handled by rj-arith,
+strict modes reject unsupported requests rather than silently weakening their
+contract; FP status is required only for instructions to which it applies.
+
+The shared rocjitsu library logs the effective arithmetic policies once per VM
+initialization at info level. This includes per-CU policies, checkpoint restores
+and all GPUs. The log defaults to warn, so no arithmetic message is printed in
+normal launches; use `RJ_LOG=info` to see it. Neither launcher prints its own
+arithmetic-semantics message.
 
 A supplied top-level object overrides every CU's policy; an omitted `semantics`
 field uses mode 7. Without that object, CU topology `config` entries may set
