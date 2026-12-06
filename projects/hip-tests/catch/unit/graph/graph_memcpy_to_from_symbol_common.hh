@@ -30,7 +30,8 @@ constexpr size_t kArraySize = 5;
 
 template <typename T, typename F>
 void MemcpyFromSymbolShell(F f, const void* symbol, size_t offset, const std::vector<T> expected) {
-  const auto alloc_type = GENERATE(LinearAllocs::hipMalloc, LinearAllocs::hipHostMalloc);
+  const auto alloc_type =
+      GENERATE(LinearAllocs::hipMalloc, LinearAllocs::hipHostMalloc, LinearAllocs::malloc);
   const auto size = expected.size() * sizeof(T);
   LinearAllocGuard<T> dst_alloc(alloc_type, size);
 
@@ -50,7 +51,8 @@ void MemcpyFromSymbolShell(F f, const void* symbol, size_t offset, const std::ve
 
 template <typename T, typename F>
 void MemcpyToSymbolShell(F f, const void* symbol, size_t offset, const std::vector<T> set_values) {
-  const auto alloc_type = GENERATE(LinearAllocs::hipMalloc, LinearAllocs::hipHostMalloc);
+  const auto alloc_type =
+      GENERATE(LinearAllocs::hipMalloc, LinearAllocs::hipHostMalloc, LinearAllocs::malloc);
   const auto size = set_values.size() * sizeof(T);
   LinearAllocGuard<T> src_alloc(alloc_type, size);
   HIP_CHECK(hipMemcpy(src_alloc.ptr(), set_values.data(), size, hipMemcpyDefault));
