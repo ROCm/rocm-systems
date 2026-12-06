@@ -1370,16 +1370,6 @@ class BatchCopyMemoryCommand : public Command {
 
   //! Return the number of copy operations in the batch
   size_t count() const { return copyOps_.size(); }
-
-  //! Validate peer memory access for all operations
-  bool validatePeerMemory() const {
-    for (const auto& op : copyOps_) {
-      if (op.srcMemory == nullptr || op.dstMemory == nullptr) {
-        return false;
-      }
-    }
-    return true;
-  }
 };
 
 /*! \brief  A batch copy memory command for multiple pitched buffer-to-buffer box copies
