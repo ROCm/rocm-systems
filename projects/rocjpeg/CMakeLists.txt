@@ -223,35 +223,6 @@ if(HIP_FOUND AND Libva_FOUND AND Libdrm_amdgpu_FOUND AND Threads_FOUND)
       ROCJPEG_ROCP_REG_VERSION_PATCH=${VERSION_PATCH})
   endif()
 
-  # Set a default compile option to reuse the interop buffer. Disable this option if the ROCm version is below 7.0.0.
-  target_compile_definitions(${PROJECT_NAME} PRIVATE ENABLE_INTEROP_BUFFER_REUSE=1)
-  # rocm version
-  set(ROCM_VERSION_FILE  ${ROCM_PATH}/.info/version-rocm)
-  if(EXISTS "${ROCM_VERSION_FILE}")
-      file(READ "${ROCM_VERSION_FILE}" ROCM_VERSION_STRING)
-      string(STRIP "${ROCM_VERSION_STRING}" ROCM_VERSION_STRING)
-      message(STATUS "Full ROCm version string: ${ROCM_VERSION_STRING}")
-      # Match version string with regex
-      string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)-([0-9]+)$" _ "${ROCM_VERSION_STRING}")
-      if(CMAKE_MATCH_COUNT GREATER 0)
-          set(rocm_major_version "${CMAKE_MATCH_1}")
-          set(rocm_minor_version "${CMAKE_MATCH_2}")
-          set(rocm_patch_version "${CMAKE_MATCH_3}")
-          set(rocm_build_number "${CMAKE_MATCH_4}")
-          message(STATUS "ROCm Major Version: ${rocm_major_version}")
-          message(STATUS "ROCm Minor Version: ${rocm_minor_version}")
-          message(STATUS "ROCm Patch Version: ${rocm_patch_version}")
-          message(STATUS "ROCm Build Number: ${rocm_build_number}")
-          # Convert strings to integers
-          math(EXPR ROCM_VERSION_INT "${rocm_major_version} * 10000 + ${rocm_minor_version} * 100 + ${rocm_patch_version}")
-          set(TARGET_VERSION_INT 70000)
-          if(ROCM_VERSION_INT LESS TARGET_VERSION_INT)
-              message(STATUS "ROCm version is below the required threshold (>= 7.0.0) for reusing the interop buffer, so the compile option: ENABLE_INTEROP_BUFFER_REUSE is disabled.")
-              target_compile_definitions(${PROJECT_NAME} PRIVATE ENABLE_INTEROP_BUFFER_REUSE=0)
-          endif()
-      endif()
-  endif()
-
   #Generate BUILD_INFO
   configure_file( ${CMAKE_CURRENT_SOURCE_DIR}/api/rocjpeg_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/rocjpeg_version.h @ONLY )
 
