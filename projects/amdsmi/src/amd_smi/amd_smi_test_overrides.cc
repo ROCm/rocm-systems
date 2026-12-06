@@ -10,6 +10,7 @@ namespace {
 // amd::smi::testing::ScopedOverride), never while another thread may be using the library.
 // Production only reads them, possibly from several threads.
 std::string g_sysfs_drm_root = "/sys/class/drm";
+std::string g_sysfs_pci_root = "/sys/bus/pci/devices";
 std::string g_app_tmp_dir = "/tmp";
 std::string g_kfd_nodes_path_root = "/sys/class/kfd/kfd/topology/nodes";
 }  // namespace
@@ -20,6 +21,10 @@ std::string g_kfd_nodes_path_root = "/sys/class/kfd/kfd/topology/nodes";
 const std::string& SysfsDrmRoot() { return g_sysfs_drm_root; }
 
 AMDSMI_TEST_HOOK void SetSysfsDrmRoot(const std::string& root) { g_sysfs_drm_root = root; }
+
+const std::string& SysfsPciRoot() { return g_sysfs_pci_root; }
+
+AMDSMI_TEST_HOOK void SetSysfsPciRoot(const std::string& root) { g_sysfs_pci_root = root; }
 
 const std::string& KfdNodesPathRoot() { return g_kfd_nodes_path_root; }
 
