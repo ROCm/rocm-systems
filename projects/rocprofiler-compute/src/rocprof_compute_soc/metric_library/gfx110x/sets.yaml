@@ -1,0 +1,10 @@
+launch_stats:
+  title: Launch Stats
+  metrics:
+  - dispatch.grid_size
+  - dispatch.workgroup_size
+  - wave.dispatched_wavefronts
+  - dispatch.vgprs
+  - dispatch.sgprs
+  - dispatch.lds_allocation
+  - dispatch.scratch_allocation

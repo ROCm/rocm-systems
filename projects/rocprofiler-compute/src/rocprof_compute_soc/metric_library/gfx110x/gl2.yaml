@@ -1,0 +1,14 @@
+gl2.ea_read_bw:
+  name: L2 External Read Bandwidth
+  formula: SUM(32 * GL2C_EA_RDREQ_32B_sum + 64 * GL2C_EA_RDREQ_64B_sum + 96 * GL2C_EA_RDREQ_96B_sum +
+    128 * GL2C_EA_RDREQ_128B_sum) / SUM(End_Timestamp - Start_Timestamp)
+  unit: GB/s
+  description: Read request bytes leaving L2 per nanosecond. Requests can be served downstream of L2,
+    including by Infinity Cache on discrete GPUs. Physical VRAM bandwidth is unavailable.
+gl2.ea_write_bw:
+  name: L2 External Write Bandwidth
+  formula: 32 * SUM(GL2C_MC_WRREQ_sum + GL2C_EA_WRREQ_64B_sum) / SUM(End_Timestamp - Start_Timestamp)
+  unit: GB/s
+  description: Write request bytes leaving L2 per nanosecond, including write-class atomics. The total
+    includes 32-byte and 64-byte requests. The 64-byte subset contributes an additional 32 bytes per request.
+    Physical VRAM bandwidth is unavailable.

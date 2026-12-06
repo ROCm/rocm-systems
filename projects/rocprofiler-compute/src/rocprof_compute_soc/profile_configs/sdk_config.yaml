@@ -794,6 +794,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -809,6 +810,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -824,6 +826,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -839,6 +842,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -850,6 +854,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -882,6 +887,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -1127,6 +1133,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx908
       - gfx90a
       - gfx942
@@ -1229,6 +1236,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx908
       - gfx90a
       - gfx942
@@ -1865,6 +1873,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -2207,6 +2216,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx908
       - gfx90a
       - gfx942
@@ -3735,6 +3745,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -4767,6 +4778,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -4777,6 +4789,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -4787,6 +4800,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -4797,6 +4811,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -4808,6 +4823,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -4832,6 +4848,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx1150
       - gfx1151
       - gfx1152
@@ -4867,6 +4884,7 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
+      - gfx1100
       - gfx908
       - gfx90a
       - gfx942

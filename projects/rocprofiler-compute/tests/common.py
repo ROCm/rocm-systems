@@ -34,6 +34,7 @@ SUPPORTED_ARCHS = {
     "gfx90a": {"mi200": ["MI210", "MI250", "MI250X"]},
     "gfx942": {"mi300": ["MI300A_A1", "MI300X_A1"]},
     "gfx950": {"mi350": ["MI350"]},
+    "gfx1100": {"navi31": ["NAVI31", "NAVI31_W7900", "NAVI31_RADEON"]},
     "gfx1150": {"rdna35_point_1": ["RDNA35_POINT_1"]},
     "gfx1151": {"rdna35_halo": ["RDNA35_HALO"]},
     "gfx1152": {"rdna35_point_2": ["RDNA35_POINT_2"]},
