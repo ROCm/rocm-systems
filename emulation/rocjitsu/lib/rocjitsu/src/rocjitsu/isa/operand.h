@@ -323,6 +323,8 @@ public:
            "fieldless caps: writable/is_vgpr require reads_value");
     fieldless_ = true;
     decoded_vgpr_width_ = 0;
+    scalar_encoding_ = ScalarEncoding::None;
+    simd_vgpr_ = false;
     reads_value_ = reads_value;
     writable_ = writable;
     is_vgpr_ = is_vgpr;
@@ -377,6 +379,26 @@ public:
       return std::nullopt;
     }
     return RegisterRef{RegClass::VGPR, decoded_vgpr_index_, decoded_vgpr_width_};
+  }
+
+  enum class ScalarEncoding : uint8_t { None, Selector, Immediate };
+
+  /// Executable scalar selectors and word immediates can share the same raw bits.
+  /// A delegate supplies its own values regardless of the original encoding.
+  [[nodiscard]] ScalarEncoding decoded_scalar_encoding() const {
+    return delegate_ ? ScalarEncoding::None : scalar_encoding_;
+  }
+
+  /// Ordinary whole VGPRs with an execution backend support SIMD access.
+  /// Check the original selector and width because tuple extraction can adjust
+  /// either without changing the decoded reference. Dynamic indexing and
+  /// allocation bounds still have to be resolved against the issuing wave.
+  [[nodiscard]] std::optional<uint32_t> decoded_simd_vgpr() const {
+    if (!simd_vgpr_ || delegate_ || size_bits_ != 32 * decoded_vgpr_width_ ||
+        encoding_value_ != decoded_vgpr_index_ + (biased_vgpr_selector_ ? 256 : 0)) {
+      return std::nullopt;
+    }
+    return decoded_vgpr_index_;
   }
 
   /// @brief Number of consecutive VGPRs this operand spans.
@@ -531,11 +553,25 @@ protected:
 
   void defer_encoding_error(EncodingError error) { encoding_error_ = error; }
 
+  /// Called only with a captured AMDGPU execution backend. Keep the kind,
+  /// since a copy extracted from a wider operand can advance its selector.
+  void initialize_scalar_encoding(bool immediate, bool selector) {
+    if (immediate) {
+      scalar_encoding_ = ScalarEncoding::Immediate;
+    } else if (selector && static_cast<uint32_t>(encoding_value_) < 256) {
+      scalar_encoding_ = ScalarEncoding::Selector;
+    }
+  }
+
   /// Construction-only normalization of a selector into its decoded register.
   void initialize_vgpr_reference(uint16_t index) {
     decoded_vgpr_index_ = index;
     assert(size_bits_ >= 0);
     decoded_vgpr_width_ = static_cast<uint8_t>(std::max(1u, unsigned(size_bits_) / 32));
+    biased_vgpr_selector_ = encoding_value_ == index + 256;
+    simd_vgpr_ = index < 256 && size_bits_ == 32 * decoded_vgpr_width_ &&
+                 (encoding_value_ == index || biased_vgpr_selector_) &&
+                 execution_backend_available();
   }
 
   /// @brief Capability/role flags, immutable after decoded operands are ready.
@@ -557,7 +593,10 @@ protected:
   LaneInlineFloatFormat lane_inline_float_format_ : 2 = LaneInlineFloatFormat::F16;
   bool preserve_unwritten_bytes_ : 1 = false;
   EncodingError encoding_error_ = EncodingError::None;
-  bool vopd_source_ = false;
+  bool vopd_source_ : 1 = false;
+  ScalarEncoding scalar_encoding_ : 2 = ScalarEncoding::None;
+  bool simd_vgpr_ : 1 = false;
+  bool biased_vgpr_selector_ : 1 = false;
 
 private:
   // Private SIMD fast-path backend for RegisterAccess.
