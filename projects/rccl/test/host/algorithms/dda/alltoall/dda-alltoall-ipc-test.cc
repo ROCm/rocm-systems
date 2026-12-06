@@ -5,12 +5,13 @@
  ************************************************************************/
 
 // Host-only microtests for src/algorithms/dda/alltoall/dda_alltoall_ipc.cu: eligibility, the scratch check, the
-// in-kernel versus pre-kernel staging copy, the 24-block grid, and the launch.
+// in-kernel versus pre-kernel staging copy, the in-place instance, the 24-block grid, and the launch.
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "../common/DdaIpcTestHelpers.hpp"
@@ -32,10 +33,13 @@ const hipStream_t kStream = reinterpret_cast<hipStream_t>(0x88);
 const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
 // One 512-thread block of 16 B loads covers 8 KiB per peer; below that the kernel stages the copy itself.
 constexpr size_t kSingleBlockFloats = 8192 / 4;
+// The kernel copy cap the staging tests set, and the fp32 count per peer that fills it over 8 peers.
+constexpr size_t kCapBytes = 4u << 20;
+constexpr size_t kCapFloats = kCapBytes / 8 / 4;
 
-template <bool kStagingCopyInKernel>
+template <bool kStagingCopyInKernel, bool kInPlace = false>
 const void* Kernel() {
-  return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kStagingCopyInKernel>);
+  return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kStagingCopyInKernel, kInPlace>);
 }
 
 class DdaAlltoallIpcMicrotest : public ::testing::Test {
@@ -61,6 +65,10 @@ class DdaAlltoallIpcMicrotest : public ::testing::Test {
 
   ncclResult_t Run(size_t count, ncclDataType_t datatype = ncclFloat32) {
     return ncclAllToAllDdaIpc(kSendbuff, kRecvbuff, count, datatype, mock_.get(), kStream);
+  }
+
+  ncclResult_t RunInPlace(size_t count, ncclDataType_t datatype = ncclFloat32) {
+    return ncclAllToAllDdaIpc(kRecvbuff, kRecvbuff, count, datatype, mock_.get(), kStream);
   }
 
   DdaIpcMockComm mock_;
@@ -168,6 +176,64 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_LargerPayloadIsStagedIntoScratchBeforeThe
   EXPECT_EQ(copies_[0].bytes, 8 * kSingleBlockFloats * 4);
   EXPECT_EQ(copies_[0].kind, hipMemcpyDeviceToDevice);
   EXPECT_EQ(copies_[0].stream, kStream);
+  EXPECT_EQ(copies_[0].launchesBefore, 0u);
+}
+
+// ddaA2aIpcKernelCopyMaxBytes stages multi-block payloads in the kernel up to that total; 0 copies them before it.
+TEST_F(DdaAlltoallIpcMicrotest, Launch_KernelCopyCapStagesMultiBlockGridsInsideTheKernel) {
+  rcclArchThresholds table{};
+  comm().archThresholds = &table;
+  const std::pair<size_t, bool> cases[] = {{kSingleBlockFloats, true}, {kCapFloats, true}, {kCapFloats + 4, false}};
+  for (size_t cap : {size_t{0}, kCapBytes}) {
+    table.ddaA2aIpcKernelCopyMaxBytes = cap;
+    for (const auto& [count, inKernelWithCap] : cases) {
+      const bool inKernel = cap != 0 && inKernelWithCap;
+      g_ddaLaunches.clear();
+      copies_.clear();
+      ASSERT_EQ(Run(count), ncclSuccess);
+      ASSERT_EQ(g_ddaLaunches.size(), 1u);
+      EXPECT_EQ(g_ddaLaunches[0].kernel, inKernel ? Kernel<true>() : Kernel<false>()) << "cap " << cap << " count "
+                                                                                      << count;
+      EXPECT_EQ(copies_.size(), inKernel ? 0u : 1u) << "cap " << cap << " count " << count;
+    }
+  }
+}
+
+// sendbuff == recvbuff picks the kInPlace instance, which reads its input through recvbuff; distinct buffers do not.
+TEST_F(DdaAlltoallIpcMicrotest, Launch_InPlaceKernelCopyLaunchesTheInPlaceInstance) {
+  ASSERT_NE((Kernel<true, true>()), Kernel<true>());
+  rcclArchThresholds table{};
+  table.ddaA2aIpcKernelCopyMaxBytes = kCapBytes;
+  comm().archThresholds = &table;
+  ASSERT_EQ(RunInPlace(kSingleBlockFloats - 4), ncclSuccess);
+  ASSERT_EQ(Run(kSingleBlockFloats - 4), ncclSuccess);
+  ASSERT_EQ(RunInPlace(kCapFloats), ncclSuccess);
+  ASSERT_EQ(RunInPlace(kCapFloats, ncclBfloat16), ncclSuccess);
+  ASSERT_EQ(Run(kCapFloats), ncclSuccess);
+  ASSERT_EQ(g_ddaLaunches.size(), 5u);
+  EXPECT_EQ(g_ddaLaunches[0].kernel, (Kernel<true, true>()));
+  EXPECT_EQ(g_ddaLaunches[0].grid.x, 1u);
+  EXPECT_EQ(g_ddaLaunches[0].Arg<int8_t*>(1), kRecvbuff);
+  EXPECT_EQ(g_ddaLaunches[0].Arg<const int8_t*>(3), kRecvbuff);
+  EXPECT_EQ(g_ddaLaunches[1].kernel, Kernel<true>());
+  EXPECT_EQ(g_ddaLaunches[2].kernel, (Kernel<true, true>()));
+  EXPECT_GT(g_ddaLaunches[2].grid.x, 1u);
+  EXPECT_EQ(g_ddaLaunches[3].kernel, (Kernel<true, true>()));
+  EXPECT_EQ(g_ddaLaunches[4].kernel, Kernel<true>());
+  EXPECT_TRUE(copies_.empty());
+}
+
+// The host-copied kernel never reads sendbuff, so in place above the cap keeps the one pre-copied instance.
+TEST_F(DdaAlltoallIpcMicrotest, Launch_InPlaceAboveTheKernelCopyCapKeepsTheHostCopiedKernel) {
+  rcclArchThresholds table{};
+  table.ddaA2aIpcKernelCopyMaxBytes = kCapBytes;
+  comm().archThresholds = &table;
+  ASSERT_EQ(RunInPlace(kCapFloats + 4), ncclSuccess);
+  ASSERT_EQ(g_ddaLaunches.size(), 1u);
+  EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<false>());
+  ASSERT_EQ(copies_.size(), 1u);
+  EXPECT_EQ(copies_[0].src, kRecvbuff);
+  EXPECT_EQ(copies_[0].dst, comm().ddaScratch);
   EXPECT_EQ(copies_[0].launchesBefore, 0u);
 }
 
