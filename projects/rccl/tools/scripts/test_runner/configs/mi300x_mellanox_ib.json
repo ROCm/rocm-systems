@@ -170,6 +170,16 @@
           }
         },
         {
+          "name": "P2P_RegBasicBuffers_CuMem",
+          "description": "ROCM-33799: registered send/recv on hipMalloc buffers with cuMem enabled must not leave a stale HIP error",
+          "test_filter": "P2pMPITest.P2pRegistrationBasicBuffersTest",
+          "env_variables": {
+            "NCCL_P2P_USE_CUDA_MEMCPY": "0",
+            "NCCL_LEGACY_CUDA_REGISTER": "0",
+            "NCCL_CUMEM_ENABLE": "1"
+          }
+        },
+        {
           "name": "P2P_AllTests",
           "description": "All peer-to-peer transport tests",
           "test_filter": "P2pMPITest.*"
@@ -216,6 +226,32 @@
           "env_variables": {
             "NCCL_ELASTIC_BUFFER_REGISTER": "0"
           }
+        }
+      ]
+    },
+    "ubr_multisegment_hybrid_reuse_sysmem": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
+          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
         }
       ]
     },
@@ -330,8 +366,19 @@
           "name": "GdrFlush_RepeatedFlushBurst",
           "description": "50-iteration GPU recv+flush burst over the dma-buf scratchpad; an intermittent QP async-fatal would surface as a non-success flush. The whole burst must stay clean.",
           "test_filter": "GdrFlushTest.RepeatedFlush_NoFaultBurst"
+        },
+        {
+          "name": "GdrFlush_ScratchpadWriteRoundTrip",
+          "description": "The chained flush must write the host sentinel into the RO=0 scratchpad and read it back. Dropping the write leaves the scratchpad zero.",
+          "test_filter": "GdrFlushTest.ScratchpadWrite_RoundTripsSentinel"
         }
       ]
+    },
+    "net_ib_gdr_flush_mseg": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
     "net_ib_gdr_flush_flag_base": {
       "extends": "net_ib_base",
@@ -360,6 +407,12 @@
         }
       ]
     },
+    "net_ib_gdr_flush_flag_mseg": {
+      "extends": "net_ib_gdr_flush_flag",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
     "net_ib_gdr_flush_flag_4qps": {
       "extends": "net_ib_gdr_flush_flag_base",
       "env_variables": {
@@ -387,7 +440,13 @@
         }
       ]
     },
-    "net_transport_eth_multinode": {
+    "net_ib_gdr_flush_cast": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GDR_FLUSH_DISABLE": "0"
+      }
+    },    "net_transport_eth_multinode": {
       "extends": "default",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
@@ -607,7 +666,7 @@
       ]
     },
     "cast_multithread": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 600,
       "command_args": "--net_ib_nthreads=4",
       "env_variables": {
@@ -629,7 +688,7 @@
       ]
     },
     "fault_inject_multithread": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 600,
       "command_args": "--net_ib_nthreads=4",
       "env_variables": {
@@ -670,6 +729,19 @@
         }
       ]
     },
+    "net_ib_initialization_mseg": {
+      "extends": "net_ib_initialization",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_Init_DefaultIsIbMseg",
+          "description": "With NCCL_MULTI_SEGMENT_REGISTER=1 and NCCL_NET unset, the fixture drives IB-MSEG, so these suites cannot pass on net_ib",
+          "test_filter": "NetIbMPITest.DefaultPluginIsIbMsegUnderMultiSegmentRegister"
+        }
+      ]
+    },
     "net_ib_properties": {
       "extends": "net_ib_base",
       "timeout": 60,
@@ -685,6 +757,12 @@
           "test_filter": "NetIbMPITest.GetDevicePropertiesInvalidDevice"
         }
       ]
+    },
+    "net_ib_properties_mseg": {
+      "extends": "net_ib_properties",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
     "net_ib_connection": {
       "extends": "net_ib_base",
@@ -702,6 +780,12 @@
         }
       ]
     },
+    "net_ib_connection_mseg": {
+      "extends": "net_ib_connection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
     "net_ib_memory": {
       "extends": "net_ib_base",
       "timeout": 120,
@@ -717,6 +801,12 @@
           "test_filter": "NetIbMPITest.RegisterGpuMemory"
         }
       ]
+    },
+    "net_ib_memory_mseg": {
+      "extends": "net_ib_memory",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
     "net_ib_transfer": {
       "extends": "net_ib_base",
@@ -766,6 +856,12 @@
           "timeout": 300
         }
       ]
+    },
+    "net_ib_transfer_mseg": {
+      "extends": "net_ib_transfer",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
     "net_ib_coverage_env": {
       "extends": "net_ib_base",
@@ -1074,14 +1170,19 @@
           "test_filter": "P2pMaxNchannels*"
         },
         {
+          "name": "P2pCeChannelCap",
+          "description": "Copy Engine P2P channel, connection, step-size, and shared-stream policies",
+          "test_filter": "P2pCeChannelCapTests.*"
+        },
+        {
           "name": "RcclAlltoAllDecision",
           "description": "AlltoAll dispatch decision unit tests (DDA, CE, pivot selection)",
           "test_filter": "RcclAlltoAllDecision.*"
         },
         {
-          "name": "RcclCeAr2ShotMax",
+          "name": "RcclCeNonRegMax",
           "description": "CE AllReduce 2-shot arch threshold upper-bound tests",
-          "test_filter": "RcclCeAr2ShotMax.*"
+          "test_filter": "RcclCeNonRegMax.*"
         },
         {
           "name": "RcclCeArGrownBuffer",
@@ -1092,6 +1193,11 @@
           "name": "SkipPresetTopoMatching",
           "description": "SkipPreset arch topology matching and threshold lookup tests",
           "test_filter": "SkipPresetTopoMatching.*"
+        },
+        {
+          "name": "SocketCrypt",
+          "description": "Socket encryption over loopback sockets: ncclSetEncryption API contract, plaintext wire capture, no-TLS-support failure. The TLS cases skip unless the build uses -DTLS_BACKEND=OPENSSL3",
+          "test_filter": "SocketCrypt.*"
         }
       ]
     },
@@ -1347,8 +1453,11 @@
         {"name": "ReduceScatter.ManagedMem", "description": "ReduceScatter managed memory", "test_filter": "ReduceScatter.ManagedMem"},
         {"name": "ReduceScatter.ManagedMemGraph", "description": "ReduceScatter managed memory graph", "test_filter": "ReduceScatter.ManagedMemGraph"},
         {"name": "Register.ProcessIsolatedRegisterTests", "description": "Process isolated buffer registration tests", "test_filter": "Register.ProcessIsolatedRegisterTests"},
+        {"name": "Register.P2pIpcSegmentReuse", "description": "Verify a reused P2P IPC registration stays in bounds when the registered buffer spans multiple cuMem segments", "test_filter": "Register.P2pIpcSegmentReuse"},
+        {"name": "Register.WindowRegisterGinOnly", "description": "Verify NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC and a GIN-only window refuses LSA and peer pointer queries", "test_filter": "Register.WindowRegisterGinOnly"},
         {"name": "SendRecv.SinglePairs", "description": "SendRecv single pairs", "test_filter": "SendRecv.SinglePairs"},
         {"name": "SendRecv.UserBufferRegister", "description": "SendRecv user buffer register", "test_filter": "SendRecv.UserBufferRegister"},
+        {"name": "SendRecv.SingleRankGroupedSendRecvToSelf", "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer", "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"},
         {"name": "GroupCall.Identical", "description": "GroupCall identical", "test_filter": "GroupCall.Identical"},
         {"name": "GroupCall.Different", "description": "GroupCall different", "test_filter": "GroupCall.Different"},
         {"name": "GroupCall.Multistream", "description": "GroupCall multistream", "test_filter": "GroupCall.Multistream"},
@@ -1362,11 +1471,19 @@
         {"name": "Standalone.StackSize", "description": "Verify RCCL kernel stack size for each gfx architecture", "test_filter": "Standalone.StackSize"},
         {"name": "Standalone.CommCuDevice_Check", "description": "Verify device associated with communicator in single/multi-device scenarios", "test_filter": "Standalone.CommCuDevice_Check"},
         {"name": "Standalone.SplitComms_RankCheck_Basic_Failure", "description": "Verify ncclCommUserRank fails with invalid communicator handle", "test_filter": "Standalone.SplitComms_RankCheck_Basic_Failure"},
+        {"name": "LaunchCompletionEvent.RecordedOnCollectiveStream", "description": "LaunchCompletionEvent stays pending behind held streams, on one rank and on two ranks with one and two streams", "test_filter": "LaunchCompletionEvent.RecordedOnCollectiveStream"},
+        {"name": "LaunchCompletionEvent.RecordedBeforeKernel", "description": "LaunchCompletionEvent completes while the kernel waits on a held peer, with one and two streams", "test_filter": "LaunchCompletionEvent.RecordedBeforeKernel"},
+        {"name": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage", "description": "LaunchCompletionEvent second event in a group is rejected and the communicators stay usable", "test_filter": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage"},
+        {"name": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent", "description": "LaunchCompletionEvent is not recorded by a one-rank ncclSum copy", "test_filter": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent"},
+        {"name": "LaunchCompletionEvent.ControlTestRecordedEvent", "description": "LaunchCompletionEvent control: an event the test records after the collective stays pending", "test_filter": "LaunchCompletionEvent.ControlTestRecordedEvent"},
         {"name": "Recorder.ParseBinary", "description": "Recorder parse binary trace", "test_filter": "Recorder.ParseBinary"},
         {"name": "Recorder.ParseJson", "description": "Recorder parse JSON trace", "test_filter": "Recorder.ParseJson"},
         {"name": "Recorder.VerifyMultithread", "description": "Recorder multithreaded verification", "test_filter": "Recorder.VerifyMultithread"},
         {"name": "Recorder.RedOpRecordJson", "description": "Recorder RedOp record JSON output", "test_filter": "Recorder.RedOpRecordJson"},
         {"name": "Recorder.RedOpRecordBinary", "description": "Recorder RedOp record binary output", "test_filter": "Recorder.RedOpRecordBinary"},
+        {"name": "Recorder.LogLevelNonNumeric", "description": "Recorder rejects non-numeric log levels without throwing and keeps the default", "test_filter": "Recorder.LogLevelNonNumeric", "timeout": 60},
+        {"name": "Recorder.LogLevelNumeric", "description": "Recorder accepts a numeric log level and writes named-call records", "test_filter": "Recorder.LogLevelNumeric", "timeout": 60},
+        {"name": "Recorder.LogLevelNumericSuffixRejected", "description": "Recorder rejects numeric log levels with trailing characters and keeps the default", "test_filter": "Recorder.LogLevelNumericSuffixRejected", "timeout": 60},
         {"name": "IbvSymbolsEnv.DefaultLoadsLibrary", "description": "NCCL_IBVERBS_LIB unset loads default libibverbs", "test_filter": "IbvSymbolsEnv.DefaultLoadsLibrary"},
         {"name": "IbvSymbolsEnv.EnvOverrideValidSoname", "description": "NCCL_IBVERBS_LIB override to a valid soname is honored", "test_filter": "IbvSymbolsEnv.EnvOverrideValidSoname"},
         {"name": "IbvSymbolsEnv.BogusPathFallsBackToDefault", "description": "NCCL_IBVERBS_LIB bogus path falls back to default libibverbs", "test_filter": "IbvSymbolsEnv.BogusPathFallsBackToDefault"},
@@ -1491,7 +1608,8 @@
         {"name": "NetPluginAssignFail.SurvivesMultipleCommCycles", "description": "NCCL 2.28.7: failed assignment cleanup leaves no orphaned state across multiple comm cycles", "test_filter": "NetPluginAssignFail.SurvivesMultipleCommCycles"},
         {"name": "NetPluginInitFail.DoesNotFinalizeAfterFailedInit", "description": "AICOMRCCL-1891 / NCCL 2.29.7: ncclNetPluginInit() must not call finalize() for a plugin whose init() failed (crashes on v10 and older, where the compat layer leaves ncclNet.finalize null until init() succeeds)", "test_filter": "NetPluginInitFail.DoesNotFinalizeAfterFailedInit"},
         {"name": "NetPluginInitFail.FailedPluginIsNotRetriedOrFinalized", "description": "AICOMRCCL-1891 / NCCL 2.29.7: a plugin disabled by a failed init() is neither re-inited nor finalized by later comm cycles", "test_filter": "NetPluginInitFail.FailedPluginIsNotRetriedOrFinalized"},
-        {"name": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit", "description": "AICOMRCCL-1891 / NCCL 2.29.7: the finalize() guard must not suppress cleanup when init() succeeded and devices() failed", "test_filter": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit"}
+        {"name": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit", "description": "AICOMRCCL-1891 / NCCL 2.29.7: the finalize() guard must not suppress cleanup when init() succeeded and devices() failed", "test_filter": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit"},
+        {"name": "NetPluginSplitShare.ChildInheritsNetPluginVersion", "description": "AICOMRCCL-3302 / NCCL 2.32.3: a child split from a splitShare=1 parent must inherit the net plugin version (ncclNetInitFromParent copies ncclNetVer)", "test_filter": "NetPluginSplitShare.ChildInheritsNetPluginVersion"}
       ]
     },
     "gin_plugin_init_fail": {
@@ -1620,6 +1738,21 @@
         }
       ]
     },
+    "unit_tests_gin_scatter_reduce_gpu": {
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsGinScatterReduceGpu",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 1,
+      "timeout": 300,
+      "tests": [
+        {
+          "name": "GinScatterReduceGpu_AllTests",
+          "description": "GinScatter local reduce, including 64 MiB and 1 GiB multi-rank sums",
+          "test_filter": "*"
+        }
+      ]
+    },
     "unit_tests_gin_sdma_allgather_policy": {
       "is_gtest": true,
       "binary": "rccl-UnitTestsGinSdmaAllGatherPolicy",
@@ -1683,7 +1816,28 @@
         {
           "name": "ImplicitLaunchOrder_MultiCommunicatorChain",
           "description": "Test NCCL_LAUNCH_ORDER_IMPLICIT serialization across multiple communicators",
-          "test_filter": "ImplicitLaunchOrderMPITest.MultiCommunicatorChain"
+          "test_filter": "ImplicitLaunchOrderMPITest.MultiCommunicatorChain*"
+        }
+      ]
+    },
+    "net_ll128_post_send_fence": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "description": "LL128 Ring AllReduce with every ring hop on NET/IB with GPU Direct RDMA. NCCL_P2P_DISABLE and NCCL_SHM_DISABLE are cached per process, so they are set before launch.",
+      "env_variables": {
+        "NCCL_P2P_DISABLE": "1",
+        "NCCL_SHM_DISABLE": "1"
+      },
+      "tests": [
+        {
+          "name": "NetLl128_RingAllReduceEveryHopOnNet",
+          "description": "Regression test for the LL128 post-send fence: without the full fence the NIC could send stale 128-byte lines and the receiver hung",
+          "test_filter": "NetLl128MPITest.RingAllReduceCompletesWithEveryHopOnNet"
         }
       ]
     },
@@ -2262,7 +2416,7 @@
         "NCCL_DEBUG_SUBSYS": "REG,INIT,TUNING",
         "NCCL_LOCAL_REGISTER": "1",
         "NCCL_LEGACY_CUDA_REGISTER": "1",
-        "NCCL_LAUNCH_ORDER_IMPLICIT": "1",
+        "RCCL_DDA_ENABLE": "0",
         "RCCL_DIRECT_ALLGATHER_THRESHOLD": "2147483648",
         "RCCL_MPI_LOG_ALL_RANKS": "1"
       },
@@ -2317,7 +2471,7 @@
         }
       ]
     },
-    "cast_base": {
+    "cast_scheduler_base": {
       "extends": "net_ib_base",
       "num_nodes": 2,
       "num_gpus": 1,
@@ -2327,12 +2481,34 @@
         "RCCL_IB_QP_SCHED_WEIGHT":          "0",
         "RCCL_IB_QP_SCHED_UPDATE_INTERVAL": "50",
         "RCCL_IB_QP_SCHED_RESET_INTERVAL":  "60000",
-        "RCCL_IB_QP_SCHED_SPLIT_DATA_MIN":  "65536"
+        "RCCL_IB_QP_SCHED_SPLIT_DATA_MIN":  "65536",
+        "NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME": "0"
       }
     },
 
+    "cast_setup": {
+      "extends": "net_ib_base",
+      "timeout": 120,
+      "env_variables": {
+        "NCCL_IB_QPS_PER_CONNECTION": "2",
+        "NCCL_IB_SPLIT_DATA_ON_QPS": "1"
+      },
+      "tests": [
+        {
+          "name": "Cast_SetupUnilateralConnectFailureReported",
+          "description": "One invalid connect-side device must fail setup on both ranks without hanging",
+          "test_filter": "NetIbMPITest.CastSetupUnilateralConnectFailureReported"
+        },
+        {
+          "name": "Cast_SetupPeerFailurePropagates",
+          "description": "A post-connect failure must reach the healthy peer through setup reduction",
+          "test_filter": "NetIbMPITest.CastSetupPeerFailurePropagates"
+        }
+      ]
+    },
+
     "cast_wrr_split": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -2382,11 +2558,12 @@
           "description": "regMr, regMrDmaBuf and deregMr reject a null communicator, and regMr rejects a zero size, instead of dereferencing it",
           "test_filter": "NetIbMPITest.CastRegistrationRejectsBadArguments"
         }
+
       ]
     },
 
     "cast_wrr_no_split": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -2426,7 +2603,7 @@
     },
 
     "cast_single_qp": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 60,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "1",
@@ -2442,7 +2619,7 @@
     },
 
     "cast_four_qp": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "4",
@@ -2463,7 +2640,7 @@
     },
 
     "cast_max_qp": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "128",
@@ -2479,7 +2656,7 @@
     },
 
     "cast_stress": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -2495,7 +2672,7 @@
     },
 
     "fault_inject_cast": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "RCCL_INJECT_FAULTS":                 "1",
@@ -2591,7 +2768,7 @@
     },
 
     "resiliency_failover": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_RESILIENCY_PORT_FAILOVER": "1",
@@ -2639,7 +2816,7 @@
     },
 
     "resiliency_recovery": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_RESILIENCY_PORT_FAILOVER": "1",
@@ -2982,7 +3159,7 @@
       "num_nodes": 1,
       "num_gpus": 2,
       "timeout": 180,
-      "description": "NCCL_CHECK_MODE validation (AICOMRCCL-806). The SymAbort_Kernel abort tests exist in the binary but are omitted here until CI has a host with working cuMem VMM (kernel >= 6.8, ROCm >= 7.12 driver), where the symmetric kernels actually park and ncclCommAbort can release them. Each test runs as its own process.",
+      "description": "NCCL_CHECK_MODE validation (AICOMRCCL-806). The SymAbort_Kernel abort tests exist in the binary but are omitted here until CI has a host with working cuMem VMM (ROCm >= 7.12 driver), where the symmetric kernels actually park and ncclCommAbort can release them. Each test runs as its own process.",
       "env_variables": {
         "NCCL_DEBUG": "INFO",
         "NCCL_CUMEM_ENABLE": "1",
@@ -3005,6 +3182,7 @@
         { "name": "NetIB_Branch_MrCacheRefCount",   "description": "Double-register same buffer: refs reach 2, first dereg keeps MR, second frees it",  "test_filter": "NetIbMPITest.MrCacheRefCount" },
         { "name": "NetIB_Branch_SendSizeClamping",  "description": "isend with size > maxRecvs*maxSize is clamped to maxSize, data integrity verified",  "test_filter": "NetIbMPITest.SendSizeClamping" },
         { "name": "NetIB_Branch_NullCommClose",     "description": "closeSend/closeRecv/closeListen on NULL comm returns ncclSuccess without crash",     "test_filter": "NetIbMPITest.NullCommClose" },
+        { "name": "NetIB_Branch_NullCommCastDataPath", "description": "IB-CAST isend/irecv/iflush reject a NULL comm instead of dereferencing it", "test_filter": "NetIbMPITest.NullCommCastDataPath" },
         { "name": "NetIB_Branch_SetNetAttrNoOp",    "description": "ncclNetPlugin_v9.setAttr returns ncclSuccess for all known attribute types",         "test_filter": "NetIbMPITest.SetNetAttrNoOp" }
       ]
     },
@@ -3662,7 +3840,80 @@
           "description": "AllReduce CE multi-chunk pipeline at a power-of-two rank count: 512 MiB yields 4 chunks per shard with no tail, covering slot recycling and the drain loop where slotChunkBytes == maxChunkBytes",
           "test_filter": "CeMPI_AllReduce.PipelinedMultiChunk",
           "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_OutOfPlace",
+          "description": "ReduceScatter CE correctness, out-of-place (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.OutOfPlace"
+        },
+        {
+          "name": "CE_ReduceScatter_InPlaceRankVaryingAlignment",
+          "description": "ReduceScatter CE in-place with rank-varying 16B alignment (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.InPlaceRankVaryingAlignment"
+        },
+        {
+          "name": "CE_ReduceScatter_Bfloat16Average",
+          "description": "ReduceScatter CE BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16Average"
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedBfloat16Average",
+          "description": "ReduceScatter CE BF16 Avg inside ncclGroupStart/End (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedBfloat16Average"
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE multi-chunk BF16 Avg inside a group (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE finite per-chunk reducer on multi-chunk BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedTwoChunkNoReuseBfloat16Average",
+          "description": "ReduceScatter CE two-chunk no-reuse BF16 Avg inside a group, two back-to-back calls (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedTwoChunkNoReuseBfloat16Average",
+          "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_GroupedTwoChunkNoReuseBfloat16Average",
+          "description": "ReduceScatter CE finite per-chunk reducer on two-chunk BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedTwoChunkNoReuseBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_Bfloat16AverageScalarTail",
+          "description": "ReduceScatter CE BF16 Avg with a scalar tail (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16AverageScalarTail"
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_Bfloat16AverageScalarTail",
+          "description": "ReduceScatter CE BF16 Avg scalar tail with RCCL_CE_REDUCE_PER_CHUNK=1 (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16AverageScalarTail",
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_AllReduce_TwoChunkNoReuse24MiB",
+          "description": "AllReduce CE exactly two chunks per shard, two back-to-back calls (8 ranks)",
+          "test_filter": "CeMPI_AllReduce.TwoChunkNoReuse24MiB",
+          "timeout": 300
         }
+
       ]
     },
     "ce_hier_alltoallv": {
@@ -3739,6 +3990,19 @@
           }
         },
         {
+          "name": "DDA_AllGatherSlicePlacement_8Ranks",
+          "description": "DDA IPC AllGather writes each rank's slice at the sender's offset on every rank, out of place and in place, at one-block and grid-stride sizes",
+          "test_filter": "DdaMPI_AllGather.SlicePlacement*"
+        },
+        {
+          "name": "DDA_AllGatherThresholdAboveScratch_8Ranks",
+          "description": "RCCL_DDA_THRESHOLD above the IPC scratch: an AllGather whose total exceeds scratch falls back and succeeds instead of returning ncclInvalidArgument",
+          "test_filter": "DdaMPI_AllGatherThreshold.AboveScratchFallsBack",
+          "env_variables": {
+            "RCCL_DDA_THRESHOLD": "1073741824"
+          }
+        },
+        {
           "name": "DDA_IpcAllReduceIndexData_8Ranks",
           "description": "DDA IPC flat and tree AllReduce with rank- and index-dependent fp32/bf16 data, out-of-place and in-place, checked exactly on every rank",
           "test_filter": "DdaIpcMPI_IndexData.AllReduce*"
@@ -3747,6 +4011,14 @@
           "name": "DDA_IpcReduceScatterIndexData_8Ranks",
           "description": "DDA IPC ReduceScatter with rank- and index-dependent fp32/bf16 data: every rank must receive its own reduced slice",
           "test_filter": "DdaIpcMPI_IndexData.ReduceScatter*"
+        },
+        {
+          "name": "DDA_IpcCommLifecycle_8Ranks",
+          "description": "DDA IPC must come up, with no HIP error pending, on communicators created after another one is destroyed; needs cuMem, which is cached per process",
+          "test_filter": "DdaIpcMPI_CommLifecycle.*",
+          "env_variables": {
+            "NCCL_CUMEM_ENABLE": "1"
+          }
         },
         {
           "name": "HostApi_DenseAllToAllPutSignal_8Ranks",
@@ -3783,8 +4055,11 @@
         },
         {
           "name": "CE_Internal_Launch",
-          "description": "ncclCeLaunchBatchOps: empty batch succeeds; 4-op batch transfers data correctly",
-          "test_filter": "CeInternalMPITest.Launch*"
+          "description": "ncclCeLaunchBatchOps: empty batch succeeds; 4-op batch transfers data correctly; chunked unequal sizes copy without overrun",
+          "test_filter": "CeInternalMPITest.Launch*",
+          "env_variables": {
+            "RCCL_CE_BATCH_ASYNC_ENABLE": "1"
+          }
         },
         {
           "name": "CE_Internal_Neg",
@@ -3918,6 +4193,108 @@
       ]
     },
 
+    "bootstrap_tls_mpi_2rank": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "tests": [
+        {
+          "name": "BootstrapTls_2Rank",
+          "description": "Communicator lifecycle with a socket encryption key set, 2 ranks and default bootstrap settings. With 2 ranks every bootstrap ring AllGather step is one-way, so the write-only clients exposed the TLS session-ticket reset. Without -DTLS_BACKEND=OPENSSL3 only the no-TLS-support check runs",
+          "test_filter": "BootstrapTlsMPITest.*"
+        }
+      ]
+    },
+    "bootstrap_tls_mpi_bidir": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_BOOTSTRAP_BIDIR_ALLGATHER": "1",
+        "NCCL_BOOTSTRAP_BIDIR_THRESHOLD": "0"
+      },
+      "tests": [
+        {
+          "name": "BootstrapTls_Bidir",
+          "description": "Communicator lifecycle with a socket encryption key set, bidirectional bootstrap ring AllGather (needs at least 3 ranks). Without -DTLS_BACKEND=OPENSSL3 only the no-TLS-support check runs",
+          "test_filter": "BootstrapTlsMPITest.*"
+        },
+        {
+          "name": "BootstrapStrayPeer_Bidir",
+          "description": "A connection that fails the socket handshake does not end the bootstrap root",
+          "test_filter": "BootstrapStrayPeerMPITest.*"
+        }
+      ]
+    },
+    "bootstrap_tls_mpi_unidir": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_BOOTSTRAP_BIDIR_ALLGATHER": "0"
+      },
+      "tests": [
+        {
+          "name": "BootstrapTls_Unidir",
+          "description": "Same with the unidirectional bootstrap ring AllGather, whose write-only clients exposed the TLS session-ticket reset",
+          "test_filter": "BootstrapTlsMPITest.*"
+        },
+        {
+          "name": "BootstrapStrayPeer_Unidir",
+          "description": "A connection that fails the socket handshake does not end the bootstrap root",
+          "test_filter": "BootstrapStrayPeerMPITest.*"
+        }
+      ]
+    },
+    "grow_mpi_tests_netbidir": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "NCCL_OOB_NET_ENABLE": "1",
+        "NCCL_BOOTSTRAP_BIDIR_NET": "1"
+      },
+      "tests": [
+        {
+          "name": "Grow_SendRecv_NetBidir",
+          "description": "Regression for AICOMRCCL-3004: ncclCommGrow with NCCL_OOB_NET_ENABLE=1 and NCCL_BOOTSTRAP_BIDIR_NET=1 (4 ranks) must not hang; net bidir reverse ring is disabled during grow",
+          "test_filter": "GrowMPITest.Grow_SendRecv"
+        },
+        {
+          "name": "DoubleGrow_AllReduce_NetBidir",
+          "description": "Regression for AICOMRCCL-3004: two sequential grows with net bidir OOB enabled complete and AllReduce verifies on the grown communicator",
+          "test_filter": "GrowMPITest.DoubleGrow_AllReduce"
+        },
+        {
+          "name": "Grow_RankPreservation_NetBidir",
+          "description": "Regression for AICOMRCCL-3004: rank indices preserved after grow with net bidir OOB enabled",
+          "test_filter": "GrowMPITest.Grow_RankPreservation"
+        },
+        {
+          "name": "Grow_CoordinatorOnlyUniqueId_NetBidir",
+          "description": "Regression for AICOMRCCL-3004: coordinator-only uniqueId grow with net bidir OOB enabled, exercising inner existing ranks that run with nHandles==0 under NCCL_BOOTSTRAP_BIDIR_NET=1",
+          "test_filter": "GrowMPITest.Grow_CoordinatorOnlyUniqueId"
+        }
+      ]
+    },
     "grow_mpi_tests": {
       "extends": "default",
       "is_gtest": true,
@@ -4307,6 +4684,23 @@
     "net_ib_stress_inline_cast": {
       "extends": "net_ib_stress_inline",
       "env_variables": { "NCCL_NET": "ib-cast" }
+    },
+    "rccl_ep_python_dispatch": {
+      "extends": "default",
+      "is_pytest": true,
+      "setup_venv": true,
+      "test_dir": "test/rccl_ep",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": "auto",
+      "timeout": 600,
+      "tests": [
+        {
+          "name": "RcclEp_Python_Dispatch_ScaleDtype",
+          "description": "ElasticBuffer.dispatch fp8 scale cast to contiguous float32 (single-process, stubbed lib)",
+          "test_filter": "ALL"
+        }
+      ]
     },
     "nccl4py_build_smoke": {
       "extends": "default",
@@ -4898,7 +5292,7 @@
         {
           "name": "GIN_DeviceMPI_AllTests",
           "description": "GIN proxy device-side MPI tests over IB across two nodes (put/signal/counter/barrier/alltoall/recycle/splitShare)",
-          "test_filter": "GinMPIDeviceTests.*:GinProxyNthreadsSplitTests.*-GinMPIDeviceTests.MultiContext_NonPowerOf2:GinMPIDeviceTests.RailConnection_Create:GinMPIDeviceTests.*_MultiContext:GinMPIDeviceTests.Signal_ExplicitWeak:GinMPIDeviceTests.Signal_ExplicitStrong:GinMPIDeviceTests.QpCount_GinStaysBelowConnectionEnv:GinMPIDeviceTests.Log_ReportsUsedBackend",
+          "test_filter": "GinMPIDeviceTests.*:GinProxyNthreadsSplitTests.*-GinMPIDeviceTests.MultiContext_NonPowerOf2:GinMPIDeviceTests.RailConnection_Create:GinMPIDeviceTests.*_MultiContext:GinMPIDeviceTests.Signal_ExplicitWeak:GinMPIDeviceTests.Signal_ExplicitStrong:GinMPIDeviceTests.QpCount_GinStaysBelowConnectionEnv:GinMPIDeviceTests.Log_ReportsUsedBackend:GinMPIDeviceTests.Timeout_*:GinMPIDeviceTests.GinContextCount_ReportsRoundedUp",
           "timeout": 600
         },
         {
@@ -4925,6 +5319,14 @@
           "test_filter": "GinMPIDeviceTests.MultiContext_NonPowerOf2",
           "env_variables": {
             "NCCL_GIN_NCONTEXTS": "3"
+          }
+        },
+        {
+          "name": "GIN_ContextCount_ReportsRoundedUp",
+          "description": "ginContextCount reports the allocation after rounding up to NCCL_GIN_NCONNECTIONS=2",
+          "test_filter": "GinMPIDeviceTests.GinContextCount_ReportsRoundedUp",
+          "env_variables": {
+            "NCCL_GIN_NCONNECTIONS": "2"
           }
         },
         {
@@ -4964,6 +5366,11 @@
           "name": "GIN_Log_ReportsUsedBackend",
           "description": "GIN logs the backend each DevComm uses (IB proxy, NCCL_GIN_TYPE=2)",
           "test_filter": "GinMPIDeviceTests.Log_ReportsUsedBackend"
+        },
+        {
+          "name": "GIN_DeviceMPI_Timeouts",
+          "description": "Device-side timeouts over the IB proxy: flush, flushAsync + wait, waitSignal (indexed and VA), waitCounter and their C entry points",
+          "test_filter": "GinMPIDeviceTests.Timeout_*"
         }
       ]
     },
@@ -5116,6 +5523,11 @@
           "name": "GIN_AllGather_Symmetric",
           "description": "Symmetric-memory multi-node AllGather (RailRing_LsaST): GIN ring over the rail team + LSA store broadcast; requires >=2 ranks/node across >=2 nodes",
           "test_filter": "GinMPIDeviceTests.AllGather_Symmetric*"
+        },
+        {
+          "name": "GIN_AllGather_RailRing_ByteTail",
+          "description": "RailRing_LsaST AllGather on uint8 counts 17/1021/4101/12301, out of place and in place: the LSA broadcast's misaligned byte head and 1-byte tail must land exactly on every peer",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
         }
       ]
     },
@@ -5352,9 +5764,21 @@
       "enabled": true
     },
     {
+      "name": "GDR Flush - Whitebox ncclIbIflush (Single-Node, 2-Rank) (IB-MSEG)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_gdr_flush_mseg",
+      "enabled": true
+    },
+    {
       "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank)",
       "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes",
       "config": "net_ib_gdr_flush_flag",
+      "enabled": true
+    },
+    {
+      "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank) (IB-MSEG)",
+      "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_gdr_flush_flag_mseg",
       "enabled": true
     },
     {
@@ -5370,6 +5794,12 @@
       "enabled": true
     },
     {
+      "name": "GDR Flush - Whitebox ncclIbIflush (Single-Node, 2-Rank) (IB-CAST)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst",
+      "config": "net_ib_gdr_flush_cast",
+      "enabled": true
+    },
+    {
       "name": "GDR Flush - cuMem AllGather (Multi-Node)",
       "description": "Cross-node AllGather over cuMem/DMA-BUF GDR exercising the base recv+flush path with the RO=0 scratchpad write+read fence",
       "config": "gdr_flush_cumem_multinode",
@@ -5382,9 +5812,21 @@
       "enabled": true
     },
     {
+      "name": "NET IB - Initialization Tests (IB-MSEG)",
+      "description": "InfiniBand plugin initialization and device enumeration. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_initialization_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Device Properties",
       "description": "InfiniBand device property queries",
       "config": "net_ib_properties",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Device Properties (IB-MSEG)",
+      "description": "InfiniBand device property queries. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_properties_mseg",
       "enabled": true
     },
     {
@@ -5394,15 +5836,33 @@
       "enabled": true
     },
     {
+      "name": "NET IB - Connection Setup (IB-MSEG)",
+      "description": "InfiniBand connection lifecycle and rapid reconnect tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_connection_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Memory Registration",
       "description": "InfiniBand memory registration tests",
       "config": "net_ib_memory",
       "enabled": true
     },
     {
+      "name": "NET IB - Memory Registration (IB-MSEG)",
+      "description": "InfiniBand memory registration tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_memory_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Data Transfer",
       "description": "InfiniBand data transfer and stress tests",
       "config": "net_ib_transfer",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Data Transfer (IB-MSEG)",
+      "description": "InfiniBand data transfer and stress tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_transfer_mseg",
       "enabled": true
     },
     {
@@ -5532,6 +5992,12 @@
       "enabled": true
     },
     {
+      "name": "Unit Tests - GinScatter reduce GPU",
+      "description": "All rccl-UnitTestsGinScatterReduceGpu cases",
+      "config": "unit_tests_gin_scatter_reduce_gpu",
+      "enabled": true
+    },
+    {
       "name": "Unit Tests - GIN-SDMA AllGather policy",
       "description": "All rccl-UnitTestsGinSdmaAllGatherPolicy cases",
       "config": "unit_tests_gin_sdma_allgather_policy",
@@ -5604,6 +6070,12 @@
       "enabled": true
     },
     {
+      "name": "Multi-Segment - Hybrid Window Owner FDs",
+      "description": "Hybrid device+host symmetric window run with NCCL_SYM_REUSE_SYSMEM_HANDLES=1 so the host owner-fd export and allgather run on hardware (single node, 2 ranks)",
+      "config": "ubr_multisegment_hybrid_reuse_sysmem",
+      "enabled": true
+    },
+    {
       "name": "Multi-Segment - LSA plus GIN (Multi-Node)",
       "description": "Two-node UBR multi-segment tests including Generic rcclNet.nSegments",
       "config": "ubr_multisegment_lsagin_multinode",
@@ -5619,6 +6091,12 @@
       "name": "NET IB - CAST WRR+Split (QPS=2, splitData=1)",
       "description": "White-box WRR scheduler tests with split-data path enabled: token counts, threshold boundary, split/WRR token accounting, sched enable/disable",
       "config": "cast_wrr_split",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - CAST Setup Failure Propagation",
+      "description": "Rank-agreed CAST setup failures must report cleanly without hanging",
+      "config": "cast_setup",
       "enabled": true
     },
     {
@@ -5862,6 +6340,30 @@
       "enabled": true
     },
     {
+      "name": "Grow MPI Tests - Net Bidir Regression (4-rank, single-node)",
+      "description": "AICOMRCCL-3004: ncclCommGrow over the network bootstrap with NCCL_BOOTSTRAP_BIDIR_NET=1 at 4 ranks on one node, guarding against the bidirectional-net reverse-ring hang during grow (Grow_SendRecv, DoubleGrow_AllReduce, Grow_RankPreservation, Grow_CoordinatorOnlyUniqueId).",
+      "config": "grow_mpi_tests_netbidir",
+      "enabled": true
+    },
+    {
+      "name": "Bootstrap TLS - Default Settings (2-rank, single-node)",
+      "description": "BootstrapTlsMPITest.* on 2 ranks with default bootstrap settings, where the ring AllGather is one-way",
+      "config": "bootstrap_tls_mpi_2rank",
+      "enabled": true
+    },
+    {
+      "name": "Bootstrap TLS - Bidirectional Ring (4-rank, single-node)",
+      "description": "BootstrapTlsMPITest.* and BootstrapStrayPeerMPITest.* with the bidirectional bootstrap ring AllGather",
+      "config": "bootstrap_tls_mpi_bidir",
+      "enabled": true
+    },
+    {
+      "name": "Bootstrap TLS - Unidirectional Ring (4-rank, single-node)",
+      "description": "BootstrapTlsMPITest.* and BootstrapStrayPeerMPITest.* with the unidirectional bootstrap ring AllGather",
+      "config": "bootstrap_tls_mpi_unidir",
+      "enabled": true
+    },
+    {
       "name": "Grow MPI Tests (8-rank, single-node)",
       "description": "ncclCommGrow scenarios requiring 3-8 ranks on one node: coordinator-only uniqueId (NCCL convention), elastic grow/shrink cycles, double/triple grow with magic chain verification, multi-rank jump (4 ranks at once), and coordinator-at-last-rank bootstrap path",
       "config": "grow_mpi_tests_8rank",
@@ -5979,6 +6481,12 @@
       "name": "NET IB - Stress Inline CTS (ib-cast)",
       "description": "InfiniBand inline CTS stress via ib-cast plugin (NCCL_NET=ib-cast)",
       "config": "net_ib_stress_inline_cast",
+      "enabled": true
+    },
+    {
+      "name": "RCCL EP Python Dispatch Scale Dtype",
+      "description": "Single-process pytest of ElasticBuffer.dispatch fp8 scale dtype handling with a stubbed library",
+      "config": "rccl_ep_python_dispatch",
       "enabled": true
     },
     {

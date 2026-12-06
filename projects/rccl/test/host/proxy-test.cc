@@ -101,7 +101,7 @@ static void Track(void* p) {
   std::lock_guard<std::mutex> lock(g_leftoverMutex);
   if (p != nullptr) g_leftovers.insert(p);
 }
-static void ProxyTestFree(void* p) {
+static void TrackedFree(void* p) {
   if (p != nullptr && p == g_watchedFree) g_watchedFreed = true;
   {
     std::lock_guard<std::mutex> lock(g_leftoverMutex);
@@ -109,7 +109,7 @@ static void ProxyTestFree(void* p) {
   }
   std::free(p);
 }
-static void* ProxyTestMalloc(size_t n) {
+static void* TrackedMalloc(size_t n) {
   void* p = g_mallocCalls++ == g_mallocFailAt ? nullptr : std::malloc(n);
   Track(p);
   return p;
@@ -138,15 +138,14 @@ static hipError_t ProxyTestHipDeviceSynchronize() {
 #define ncclCalloc(...) ProxyTestCalloc(__FILE__, __LINE__, __func__, __VA_ARGS__)
 #undef ncclRealloc
 #define ncclRealloc(ptr, o, n) ProxyTestRealloc(ptr, o, n, __FILE__, __LINE__, __func__)
-#define malloc(n) ProxyTestMalloc(n)
-#define free(p) ProxyTestFree(p)
 #define hipDeviceSynchronize ProxyTestHipDeviceSynchronize
 
+#include "fakes/libc_fakes.h"
+#include "fakes/libc_seam.h"
 #include "fakes/param_redirect.h"
 #include PROXY_CC_PATH
+#include "fakes/libc_seam_undef.h"
 
-#undef malloc
-#undef free
 #undef hipDeviceSynchronize
 
 namespace {
@@ -192,6 +191,9 @@ class ProxyFixture : public ::testing::Test {
 
   std::vector<int> fds_;
   std::unique_ptr<ncclComm> comm_ = std::make_unique<ncclComm>();
+  // The unit's malloc/free, through libc_seam.h: failure injection and leftover tracking.
+  ScopedHook<void*(size_t)> malloc_{g_malloc, TrackedMalloc};
+  ScopedHook<void(void*)> free_{g_free, TrackedFree};
   ScopedHook<hipError_t(int)> setDevice_{g_hipSetDevice, [](int dev) {
     std::lock_guard<std::mutex> lock(g_hipMutex);
     g_hipSetDevices.push_back(dev);
@@ -336,11 +338,6 @@ class ProxyResponseQueueMicrotest : public ProxyFixture {
     for (auto* e = state_.expectedResponses; e; e = e->next) ids.push_back(e->opId);
     return ids;
   }
-  static void* Heap(int v) {
-    int* p = (int*)std::malloc(sizeof(int));
-    *p = v;
-    return p;
-  }
   ncclProxyState state_ = {};
   char a_, b_, c_;
 };
@@ -368,13 +365,17 @@ TEST_F(ProxyResponseQueueMicrotest, Enqueue_AllocationFailures) {
   EXPECT_EQ(Ids(), (std::vector<void*>{&a_}));
 }
 
-TEST_F(ProxyResponseQueueMicrotest, Store_CopiesAndFreesTheBufferAndMarksDone) {
+// Store only copies: the caller keeps (and frees) its buffer, so a stack value works.
+TEST_F(ProxyResponseQueueMicrotest, Store_CopiesTheBufferAndMarksDone) {
   ASSERT_EQ(expectedProxyResponseEnqueue(&state_, &a_, 0), ncclSuccess);
   ASSERT_EQ(expectedProxyResponseEnqueue(&state_, &b_, sizeof(int)), ncclSuccess);
-  ASSERT_EQ(expectedProxyResponseStore(&state_, &b_, Heap(42), sizeof(int), ncclRemoteError), ncclSuccess);
+  int value = 42;
+  ASSERT_EQ(expectedProxyResponseStore(&state_, &b_, &value, sizeof(int), ncclRemoteError), ncclSuccess);
+  value = 0;
   auto* e = state_.expectedResponses->next;
   EXPECT_TRUE(e->done);
   EXPECT_EQ(e->res, ncclRemoteError);
+  EXPECT_NE(e->respBuff, (void*)&value);
   EXPECT_EQ(*(int*)e->respBuff, 42);
   ASSERT_EQ(expectedProxyResponseStore(&state_, &a_, nullptr, 0, ncclSuccess), ncclSuccess);
   EXPECT_TRUE(state_.expectedResponses->done);
@@ -382,17 +383,17 @@ TEST_F(ProxyResponseQueueMicrotest, Store_CopiesAndFreesTheBufferAndMarksDone) {
 
 TEST_F(ProxyResponseQueueMicrotest, Store_RejectsSizeMismatchRepeatsAndUnknownIds) {
   ASSERT_EQ(expectedProxyResponseEnqueue(&state_, &a_, sizeof(int)), ncclSuccess);
-  void* buf = Heap(1);
-  EXPECT_EQ(expectedProxyResponseStore(&state_, &a_, buf, 2, ncclSuccess), ncclInternalError);
+  int buf = 1;
+  EXPECT_EQ(expectedProxyResponseStore(&state_, &a_, &buf, 2, ncclSuccess), ncclInternalError);
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "got 2, expected 4"));
   EXPECT_FALSE(state_.expectedResponses->done);
-  ASSERT_EQ(expectedProxyResponseStore(&state_, &a_, buf, sizeof(int), ncclSuccess), ncclSuccess);
-  buf = Heap(2);
-  EXPECT_EQ(expectedProxyResponseStore(&state_, &a_, buf, sizeof(int), ncclSuccess), ncclInternalError);
+  ASSERT_EQ(expectedProxyResponseStore(&state_, &a_, &buf, sizeof(int), ncclSuccess), ncclSuccess);
+  buf = 2;
+  EXPECT_EQ(expectedProxyResponseStore(&state_, &a_, &buf, sizeof(int), ncclSuccess), ncclInternalError);
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "already completed"));
-  EXPECT_EQ(expectedProxyResponseStore(&state_, &b_, buf, sizeof(int), ncclSuccess), ncclInternalError);
+  EXPECT_EQ(*(int*)state_.expectedResponses->respBuff, 1);
+  EXPECT_EQ(expectedProxyResponseStore(&state_, &b_, &buf, sizeof(int), ncclSuccess), ncclInternalError);
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "doesn't match any expected response"));
-  free(buf);
 }
 
 TEST_F(ProxyResponseQueueMicrotest, Dequeue_ReturnsOnlyCompletedResponsesAndUnlinksThem) {
@@ -401,8 +402,9 @@ TEST_F(ProxyResponseQueueMicrotest, Dequeue_ReturnsOnlyCompletedResponsesAndUnli
   int out = 0, found = 7;
   EXPECT_EQ(expectedProxyResponseDequeue(&state_, &b_, &out, &found), ncclSuccess);
   EXPECT_EQ(found, 0);
-  ASSERT_EQ(expectedProxyResponseStore(&state_, &b_, Heap(5), sizeof(int), ncclRemoteError), ncclSuccess);
-  ASSERT_EQ(expectedProxyResponseStore(&state_, &a_, Heap(6), sizeof(int), ncclSuccess), ncclSuccess);
+  int five = 5, six = 6;
+  ASSERT_EQ(expectedProxyResponseStore(&state_, &b_, &five, sizeof(int), ncclRemoteError), ncclSuccess);
+  ASSERT_EQ(expectedProxyResponseStore(&state_, &a_, &six, sizeof(int), ncclSuccess), ncclSuccess);
   EXPECT_EQ(expectedProxyResponseDequeue(&state_, &b_, &out, &found), ncclRemoteError);
   EXPECT_EQ(found, 1);
   EXPECT_EQ(out, 5);
@@ -1181,11 +1183,12 @@ TEST_F(ProxyAppendMicrotest, OpToArgs_FirstSubCopiesTheOpAndLaterSubsMustMatch) 
   ncclProxyOp op = Op(1, 7);
   op.nChannels = 4;
   op.nPeers = 3;
+  op.minPeers = 5;
   op.prevRank = 5;
   op.nextRank = 6;
   op.commHash = 99;
   op.channelId = 2;
-  ASSERT_EQ(ncclProxyOpToArgs(&op, &a, 0), ncclSuccess);
+  ASSERT_EQ(ncclProxyOpToArgs(&op, &a, 0, ps_.profilerContext), ncclSuccess);
   EXPECT_EQ(a.nsubs, 1);
   EXPECT_EQ(a.opCount, 7u);
   EXPECT_EQ(a.state, ncclProxyOpReady);
@@ -1194,6 +1197,7 @@ TEST_F(ProxyAppendMicrotest, OpToArgs_FirstSubCopiesTheOpAndLaterSubsMustMatch) 
   EXPECT_EQ(a.send, 1);
   EXPECT_EQ(a.prevRank, 5);
   EXPECT_EQ(a.nextRank, 6);
+  EXPECT_EQ(a.minPeers, 5);
   EXPECT_EQ(a.subs[0].channelId, 2);
   EXPECT_EQ(a.subs[0].nsteps, 4);
   EXPECT_EQ(a.subs[0].commHash, 0u);
@@ -1201,32 +1205,51 @@ TEST_F(ProxyAppendMicrotest, OpToArgs_FirstSubCopiesTheOpAndLaterSubsMustMatch) 
   g_proxyDiagEnabled = true;
   op.nChannels = 2;
   op.nPeers = 9;
+  op.minPeers = 2;
   op.totalBytes = 1234;
-  ASSERT_EQ(ncclProxyOpToArgs(&op, &a, 1), ncclSuccess);
+  ASSERT_EQ(ncclProxyOpToArgs(&op, &a, 1, ps_.profilerContext), ncclSuccess);
   EXPECT_EQ(a.nsubs, 2);
   EXPECT_EQ(a.nChannels, 2);
   EXPECT_EQ(a.nPeers, 3);
+  EXPECT_EQ(a.minPeers, 2);  // NCCL 2.32.6: the smallest minPeers of the merged subs
   EXPECT_EQ(a.subs[1].commHash, 99u);
   EXPECT_EQ(a.subs[1].profExtras.totalBytes, 1234u);
   for (int field = 0; field < 6; field++) {
     ncclProxyOp bad = op;
     uint8_t* f[] = {&bad.sliceSteps, &bad.chunkSteps, &bad.protocol, &bad.dtype, &bad.redOp, &bad.coll};
     (*f[field])++;
-    EXPECT_EQ(ncclProxyOpToArgs(&bad, &a, 2), ncclInternalError) << field;
+    EXPECT_EQ(ncclProxyOpToArgs(&bad, &a, 2, ps_.profilerContext), ncclInternalError) << field;
   }
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "Proxy append mismatch"));
   a.state = ncclProxyOpProgress;
-  EXPECT_EQ(ncclProxyOpToArgs(&op, &a, 2), ncclInternalError);
+  EXPECT_EQ(ncclProxyOpToArgs(&op, &a, 2, ps_.profilerContext), ncclInternalError);
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "Proxy append on running operation"));
-  EXPECT_EQ(ncclProxyOpToArgs(&op, &a, NCCL_PROXY_MAX_SUBS), ncclInternalError);
+  EXPECT_EQ(ncclProxyOpToArgs(&op, &a, NCCL_PROXY_MAX_SUBS, ps_.profilerContext), ncclInternalError);
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "Proxy append out of bounds"));
+}
+
+// NCCL 2.32.6: a sub keeps the op's profiler context only when its connection is in the same process; a foreign
+// context is replaced by the proxy's own, which ProxyAppend passes in.
+TEST_F(ProxyAppendMicrotest, OpToArgs_ForeignProcessProfilerContextIsReplacedByTheLocalOne) {
+  int opCtx = 0, localCtx = 0;
+  ps_.profilerContext = &localCtx;
+  ncclProxyOp same = Op(0, 1), foreign = Op(1, 1);
+  same.profilerContext = foreign.profilerContext = &opCtx;
+  conns_[0].sameProcess = 1;
+  conns_[1].sameProcess = 0;
+
+  ASSERT_EQ(ProxyAppend(&ps_, &same), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &foreign), ncclSuccess);
+
+  EXPECT_EQ(args_[0].subs[0].profilerContext, &opCtx);
+  EXPECT_EQ(args_[1].subs[0].profilerContext, &localCtx);
 }
 
 TEST_F(ProxyAppendMicrotest, Append_NewPeersJoinTheActiveListInOrder) {
   ncclProxyOp op0 = Op(0, 1), op1 = Op(1, 1), op2 = Op(2, 1);
-  ASSERT_EQ(ProxyAppend(&st(), &op0), ncclSuccess);
-  ASSERT_EQ(ProxyAppend(&st(), &op1), ncclSuccess);
-  ASSERT_EQ(ProxyAppend(&st(), &op2), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op0), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op1), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op2), ncclSuccess);
   EXPECT_EQ(Active(), (std::vector<ncclProxyArgs*>{&args_[0], &args_[1], &args_[2]}));
   EXPECT_EQ(conns_[1].proxyAppend, &args_[1]);
 }
@@ -1234,15 +1257,15 @@ TEST_F(ProxyAppendMicrotest, Append_NewPeersJoinTheActiveListInOrder) {
 TEST_F(ProxyAppendMicrotest, Append_SharedSameOpCountBecomesASubElseANextPeer) {
   conns_[0].shared = 1;
   ncclProxyOp op = Op(0, 3);
-  ASSERT_EQ(ProxyAppend(&st(), &op), ncclSuccess);
-  ASSERT_EQ(ProxyAppend(&st(), &op), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op), ncclSuccess);
   EXPECT_EQ(args_[0].nsubs, 2);
   op.opCount = 4;
-  ASSERT_EQ(ProxyAppend(&st(), &op), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op), ncclSuccess);
   EXPECT_EQ(args_[0].nextPeer, &args_[1]);
   EXPECT_EQ(conns_[0].proxyAppend, &args_[1]);
   conns_[0].shared = 0;  // unshared connections never merge, even on equal opCount
-  ASSERT_EQ(ProxyAppend(&st(), &op), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op), ncclSuccess);
   EXPECT_EQ(args_[1].nextPeer, &args_[2]);
   EXPECT_EQ(Active(), (std::vector<ncclProxyArgs*>{&args_[0]}));
 }
@@ -1250,17 +1273,17 @@ TEST_F(ProxyAppendMicrotest, Append_SharedSameOpCountBecomesASubElseANextPeer) {
 TEST_F(ProxyAppendMicrotest, Append_ErrorsPropagate) {
   conns_[0].shared = 1;
   ncclProxyOp op = Op(0, 3);
-  ASSERT_EQ(ProxyAppend(&st(), &op), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op), ncclSuccess);
   op.coll++;
-  EXPECT_EQ(ProxyAppend(&st(), &op), ncclInternalError);  // mismatched sub
+  EXPECT_EQ(ProxyAppend(&ps_, &op), ncclInternalError);  // mismatched sub
   st().pool = nullptr;
   g_callocFailAt = g_callocCalls;
   op.opCount = 5;
-  EXPECT_EQ(ProxyAppend(&st(), &op), ncclSystemError);  // nextPeer allocation
+  EXPECT_EQ(ProxyAppend(&ps_, &op), ncclSystemError);  // nextPeer allocation
   EXPECT_EQ(args_[0].nextPeer, nullptr);
   g_callocFailAt = g_callocCalls;
   ncclProxyOp other = Op(1, 1);
-  EXPECT_EQ(ProxyAppend(&st(), &other), ncclSystemError);  // new list entry allocation
+  EXPECT_EQ(ProxyAppend(&ps_, &other), ncclSystemError);  // new list entry allocation
   EXPECT_EQ(Active(), (std::vector<ncclProxyArgs*>{&args_[0]}));
 }
 
@@ -1268,9 +1291,9 @@ TEST_F(ProxyAppendMicrotest, Append_ErrorsPropagate) {
 TEST_F(ProxyAppendMicrotest, Append_CountsAMismatchedSubBeforeRejectingIt) {
   conns_[0].shared = 1;
   ncclProxyOp op = Op(0, 3);
-  ASSERT_EQ(ProxyAppend(&st(), &op), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op), ncclSuccess);
   op.coll++;
-  EXPECT_EQ(ProxyAppend(&st(), &op), ncclInternalError);
+  EXPECT_EQ(ProxyAppend(&ps_, &op), ncclInternalError);
   EXPECT_EQ(args_[0].nsubs, 2);
 }
 
@@ -1278,7 +1301,7 @@ class ProxyProgressOpsMicrotest : public ProxyProgressFixture {};
 
 TEST_F(ProxyProgressOpsMicrotest, RemoveOp_PromotesNextPeerOrUnlinksAndRecycles) {
   ncclProxyOp a = Op(0, 1), b = Op(1, 1), b2 = Op(1, 2), c = Op(2, 1);
-  for (ncclProxyOp* op : {&a, &b, &b2, &c}) ASSERT_EQ(ProxyAppend(&st(), op), ncclSuccess);
+  for (ncclProxyOp* op : {&a, &b, &b2, &c}) ASSERT_EQ(ProxyAppend(&ps_, op), ncclSuccess);
   // active: A0 -> B1(nextPeer B2) -> C3
   ncclProxyArgs *prev = &args_[0], *op = &args_[1];
   ASSERT_EQ(removeOp(&st(), &op, &prev), ncclSuccess);
@@ -1298,7 +1321,7 @@ TEST_F(ProxyProgressOpsMicrotest, RemoveOp_PromotesNextPeerOrUnlinksAndRecycles)
   ASSERT_EQ(removeOp(&st(), &op, &prev), ncclSuccess);  // middle without nextPeer
   EXPECT_EQ(Active(), (std::vector<ncclProxyArgs*>{&args_[2]}));
   ncclProxyOp b3 = Op(1, 3);
-  ASSERT_EQ(ProxyAppend(&st(), &b3), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &b3), ncclSuccess);
   prev = nullptr;
   op = &args_[2];
   ASSERT_EQ(removeOp(&st(), &op, &prev), ncclSuccess);  // head with nextPeer
@@ -1309,7 +1332,7 @@ TEST_F(ProxyProgressOpsMicrotest, RemoveOp_PromotesNextPeerOrUnlinksAndRecycles)
 TEST_F(ProxyProgressOpsMicrotest, ProgressOps_RemovesFinishedOrFailedOpsAndReportsTheFirstError) {
   for (int c = 0; c < 4; c++) {
     ncclProxyOp op = Op(c, 1);
-    ASSERT_EQ(ProxyAppend(&st(), &op), ncclSuccess);
+    ASSERT_EQ(ProxyAppend(&ps_, &op), ncclSuccess);
   }
   ScopedHook progress(g_progressFn, [&](ncclProxyArgs* a) {
     int i = a - args_;
@@ -1386,7 +1409,7 @@ TEST_F(ProxyGetPostedOpsMicrotest, GetPostedOps_StopsAtTheBatchSizeAndResumesWit
 TEST_F(ProxyGetPostedOpsMicrotest, GetPostedOps_WithActiveOpsNeverWaitsForNewPostsOrTheLock) {
   MakeOpsPool();
   ncclProxyOp op = Op(0, 1);
-  ASSERT_EQ(ProxyAppend(&st(), &op), ncclSuccess);
+  ASSERT_EQ(ProxyAppend(&ps_, &op), ncclSuccess);
   int added = 0;
   ASSERT_EQ(ncclProxyGetPostedOps(&ps_, &added), ncclSuccess);
   auto [first, last] = Chain({{0, 1, 1}});
@@ -1576,6 +1599,8 @@ TEST_F(ProxyShmPoolMicrotest, ProgressInit_MapsThePoolOnceThreadsFreeListsAndSta
   ASSERT_NE(pool, nullptr);
   EXPECT_EQ(g_shm.opens, 1);
   EXPECT_EQ(g_shm.lastRefcount, 3);
+  // Sized for the 3 local ranks, not NCCL_MAX_LOCAL_RANKS: /dev/shm is charged for every byte.
+  EXPECT_EQ(g_shm.lastSize, offsetof(ncclProxyOpsPool, ops) + 3 * MAX_OPS_PER_PEER * sizeof(ncclProxyOp));
   EXPECT_STREQ(st().opsPoolShmSuffix, "AbC123");
   EXPECT_EQ(pool->nextOps, -1);
   for (int r = 0; r < 3; r++) {
@@ -1852,6 +1877,7 @@ TEST_F(ProxyCallMicrotest, Poll_BuffersOtherResponsesAndServesThemFromTheQueue) 
   EXPECT_EQ(ncclPollProxyResponse(comm_.get(), &conn_, &out, &other), ncclSuccess);
   EXPECT_EQ(out, 7);
   EXPECT_EQ(ps_.expectedResponses, nullptr);
+  EXPECT_EQ(LeftoverCount(), 0u);  // including the buffer the stored response was received into
 }
 
 TEST_F(ProxyCallMicrotest, Poll_SocketFailuresBeforeOrInsideTheHeader) {
@@ -1884,16 +1910,25 @@ TEST_F(ProxyCallMicrotest, Poll_OtherResponseAllocationOrRecvFailures) {
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "Could not allocate proxy response buffer"));
 }
 
-// The failed recv returns without freeing the response buffer it allocated. Pins a leak; a fix flips this pin.
-TEST_F(ProxyCallMicrotest, Poll_KnownBug_RecvFailureLeaksTheResponseBuffer) {
+TEST_F(ProxyCallMicrotest, Poll_RecvFailureFreesTheBufferForAnotherOpsResponse) {
   int theirs = Peer(1);
   char other;
   int value = 1, out;
   Reply(theirs, &other, ncclSuccess, &value, sizeof(value));
   g_sock.recvFailAt = 0;
   EXPECT_EQ(ncclPollProxyResponse(comm_.get(), &conn_, &out, this), ncclRemoteError);
-  EXPECT_EQ(LeftoverCount(), 1u);
-  FreeUnitLeftovers();
+  EXPECT_EQ(LeftoverCount(), 0u);
+}
+
+// A response for an opId nobody expects cannot be stored, so its buffer is freed rather than kept.
+TEST_F(ProxyCallMicrotest, Poll_UnstorableResponseFreesItsBuffer) {
+  int theirs = Peer(1);
+  char other;
+  int value = 1, out;
+  Reply(theirs, &other, ncclSuccess, &value, sizeof(value));
+  EXPECT_EQ(ncclPollProxyResponse(comm_.get(), &conn_, &out, this), ncclInternalError);
+  EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "doesn't match any expected response"));
+  EXPECT_EQ(LeftoverCount(), 0u);
 }
 
 TEST_F(ProxyCallMicrotest, Poll_UnexpectedOpIdsFail) {
@@ -1971,6 +2006,7 @@ TEST_F(ProxyConnectMicrotest, Connect_RejectsRanksOutsideTheCommAndTheTopParent)
 
 TEST_F(ProxyConnectMicrotest, Connect_ConnectsInitsAndMapsThePeerOpsPoolOnce) {
   ServeInit(&remote_, 9);
+  ps_.tpLocalnRanks = kRanks;
   ncclProxyConnector pc = {};
   ASSERT_EQ(ncclProxyConnect(comm_.get(), /*transport*/ 0, /*send*/ 1, /*proxyRank*/ 2, &pc), ncclSuccess);
   EXPECT_TRUE(pc.initialized);
@@ -1996,6 +2032,8 @@ TEST_F(ProxyConnectMicrotest, Connect_ConnectsInitsAndMapsThePeerOpsPoolOnce) {
   EXPECT_EQ(req.tpRank, 0);
   EXPECT_EQ(req.sameProcess, 0);
   EXPECT_EQ(g_shm.lastPath, "/dev/shm/nccl-QwErTy");
+  // Must match the creator's size in proxyProgressInit: the shm refcount sits right after the pool.
+  EXPECT_EQ(g_shm.lastSize, offsetof(ncclProxyOpsPool, ops) + kRanks * MAX_OPS_PER_PEER * sizeof(ncclProxyOp));
   ncclProxyOps& ops = ps_.proxyOps[2];
   ASSERT_NE(ops.pool, nullptr);
   EXPECT_EQ(ops.nextOps, -1);
@@ -2226,7 +2264,7 @@ class ProxyServiceFixture : public ProxyFixture {
     ps_.listenSock = nullptr;
   }
   static void CloseUnlessClosed(int fd) {
-    if (std::find(g_closedFds.begin(), g_closedFds.end(), fd) == g_closedFds.end()) close(fd);
+    if (std::find(g_closedSocketFds.begin(), g_closedSocketFds.end(), fd) == g_closedSocketFds.end()) close(fd);
   }
 
   // A client the service will accept on its next poll; returns the client's end.
@@ -2269,6 +2307,27 @@ class ProxyServiceFixture : public ProxyFixture {
   int asyncOps_ = 0;
   char op1_, op2_, op3_;
 };
+
+// ncclProxyCreate copies the comm's net multi-segment flag next to dmaBufSupport; both services exit at once here.
+TEST_F(ProxyServiceFixture, Create_CopiesTheCommMultiSegNetFlag) {
+  for (bool multiSeg : {true, false}) {
+    SCOPED_TRACE(multiSeg);
+    auto comm = std::make_unique<ncclComm>();
+    comm->proxyState = &ps_;
+    comm->abortFlag = &abort_;
+    comm->rcclMultiSegNet = multiSeg;
+    comm->dmaBufSupport = true;
+    ps_.refCount = 1;
+    ps_.rcclMultiSegNet = !multiSeg;
+    g_sock.getFdFailAt = g_sock.getFds;
+    g_ipc.getFdResult = ncclInternalError;
+    ASSERT_EQ(ncclProxyCreate(comm.get()), ncclSuccess);
+    ps_.thread.join();
+    ps_.threadUDS.join();
+    EXPECT_EQ(multiSeg, ps_.rcclMultiSegNet);
+    EXPECT_TRUE(ps_.dmaBufSupport);
+  }
+}
 
 class ProxyServiceOpMicrotest : public ProxyServiceFixture {
  protected:
@@ -2475,6 +2534,63 @@ TEST_F(ProxyServiceLoopMicrotest, Service_ServesAPeerUntilStopThenTearsEverythin
   EXPECT_TRUE(g_ncclOsSetAffinityMasks.empty());
 }
 
+// Records the fds of every poll() the unit makes, then forwards to the real poll. If the poll list ever
+// drops an open connection's fd, or puts it in the wrong slot, the service never reads that
+// connection's socket (it may carry the Stop) and would spin forever, so past kMaxPolls it sets the abort flag
+// instead.
+struct SpyOnPoll {
+  static constexpr size_t kMaxPolls = 32;
+  explicit SpyOnPoll(uint32_t* abortFlag) : abortFlag_(abortFlag) {}
+  uint32_t* abortFlag_;
+  std::vector<std::vector<int>> polled;
+  ScopedHook<int(struct pollfd*, nfds_t, int)> hook{g_poll, [this](struct pollfd* fds, nfds_t n, int timeout) {
+                                                      std::vector<int> v;
+                                                      for (nfds_t i = 0; i < n; i++) v.push_back(fds[i].fd);
+                                                      polled.push_back(std::move(v));
+                                                      if (polled.size() > kMaxPolls)
+                                                        COMPILER_ATOMIC_STORE(abortFlag_, 1, std::memory_order_release);
+                                                      return ::poll(fds, n, timeout);
+                                                    }};
+};
+
+// The service polls a dense list (the listen socket plus the fds of open connections), not the whole connection table.
+TEST_F(ProxyServiceLoopMicrotest, Service_PollsOnlyTheListenSocketAndOpenConnections) {
+  ps_.tpnRanks = 1;  // NCCL_MAX_PROXY_CONNECTIONS slots, far more than the one connection
+  SpyOnPoll spy(&abort_);
+  int a = Connect();
+  int aFd = g_sock.acceptFds.back();
+  Put(a, (int)ncclProxyMsgStop);
+  int listenFd = ps_.listenSock->socketDescriptor;  // read now: the unit frees listenSock on exit
+  ncclProxyService(&ps_);
+  EXPECT_EQ(spy.polled, (std::vector<std::vector<int>>{{listenFd}, {listenFd, aFd}}));
+}
+
+// Three connections, all just socketpair fds driven from this thread: a stays silent, b is closed and c is
+// served. c's fd moves down a slot in the poll list, so a wrong index-to-slot mapping would leave c unserved.
+TEST_F(ProxyServiceLoopMicrotest, Service_PollListIsCompactedAroundAClosedConnection) {
+  ps_.tpnRanks = 1;
+  SpyOnPoll spy(&abort_);
+  int a = Connect();
+  int aFd = g_sock.acceptFds.back();
+  int b = Connect();
+  int bFd = g_sock.acceptFds.back();
+  int c = Connect();
+  int cFd = g_sock.acceptFds.back();
+  int listenFd = ps_.listenSock->socketDescriptor;
+  (void)a;
+  Put(b, (int)ncclProxyMsgClose);
+  Init(c, {0, 1, 0, 0, 0}, &op1_);
+  Put(c, (int)ncclProxyMsgStop);
+  ncclProxyService(&ps_);
+  EXPECT_EQ(Response<ncclProxyInitResp>(c, &op1_).connId, 0);
+  EXPECT_EQ(spy.polled, (std::vector<std::vector<int>>{{listenFd},
+                                                      {listenFd, aFd},
+                                                      {listenFd, aFd, bFd},
+                                                      {listenFd, aFd, cFd},
+                                                      {listenFd, aFd, cFd},
+                                                      {listenFd, aFd}}));  // a is swept once c has set stop
+}
+
 TEST_F(ProxyServiceLoopMicrotest, Service_ClosedOrFailingPeersAreDroppedWhileOthersAreServed) {
   int quiet = Connect();             // forced closed once the service stops
   int closer = Connect();            // sends Close
@@ -2509,11 +2625,11 @@ TEST_F(ProxyServiceLoopMicrotest, Service_ClosedOrFailingPeersAreDroppedWhileOth
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_INFO, "Connection closed by localRank"));
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "Failed to execute operation Setup"));
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_INFO, "Force closing peer=0"));
-  FreeUnitLeftovers();  // the queued setup, see Service_KnownBug_StopLeaksAForceClosedPeersQueuedSetup
+  EXPECT_EQ(LeftoverCount(), 0u);
 }
 
-// Force-closing a peer at stop does not drain its queued setup. Pins a leak; a fix flips this pin.
-TEST_F(ProxyServiceLoopMicrotest, Service_KnownBug_StopLeaksAForceClosedPeersQueuedSetup) {
+// Force-closing a peer at stop drains its queued setup like any other close.
+TEST_F(ProxyServiceLoopMicrotest, Service_StopDrainsAForceClosedPeersQueuedSetup) {
   int pending = Connect();
   int stopper = Connect();
   Init(pending, {0, 1, 0, 0, 0}, &op1_);
@@ -2524,8 +2640,8 @@ TEST_F(ProxyServiceLoopMicrotest, Service_KnownBug_StopLeaksAForceClosedPeersQue
   });
   ncclProxyService(&ps_);
   EXPECT_EQ(Response<ncclProxyInitResp>(pending, &op1_).connId, 0);
-  EXPECT_EQ(LeftoverCount(), 1u);
-  FreeUnitLeftovers();
+  EXPECT_TRUE(ProxyLogged(NCCL_LOG_INFO, "Force closing peer=0"));
+  EXPECT_EQ(LeftoverCount(), 0u);
 }
 
 TEST_F(ProxyServiceLoopMicrotest, Service_ClosingAPeerDrainsAllItsPendingOps) {
@@ -2581,7 +2697,8 @@ TEST_F(ProxyServiceLoopMicrotest, Service_RecvErrorsCloseThePeerAndAreQuietOnceA
 
 TEST_F(ProxyServiceLoopMicrotest, Service_AbortWithCuMemHostClosesPeersWhenStopped) {
   int a = Connect();
-  g_cuMemEnabled = g_cuMemHostEnabled = 1;
+  // NCCL 2.32.6 reads the comm-wide cuMem host consensus init.cc stores in the proxy state.
+  ps_.cuMemHostEnabled = true;
   ps_.stop = 1;
   abort_ = 1;
   ncclProxyService(&ps_);
@@ -2883,6 +3000,8 @@ TEST_F(ProxyLifecycleMicrotest, Create_CopiesCommSettingsAndStartsBothServiceThr
   comm_->buffSizes[1] = 777;
   comm_->ll128LineElems = 9;
   abort_ = 1;
+  ps->p2pCeStream = reinterpret_cast<hipStream_t>(0x77);
+  ps->p2pCeStreamRefs = 9;
   ps->refCount = 2;  // a split comm sharing an already running proxy
   ASSERT_EQ(ncclProxyCreate(comm_.get()), ncclSuccess);
   EXPECT_FALSE(ps->thread.joinable());
@@ -2899,7 +3018,8 @@ TEST_F(ProxyLifecycleMicrotest, Create_CopiesCommSettingsAndStartsBothServiceThr
   EXPECT_EQ(ps->p2pChunkSize, 1 << 19);
   EXPECT_EQ(ps->buffSizes[1], 777);
   EXPECT_EQ(ps->ll128LineElems, 9);
-  EXPECT_EQ(ps->ginState, &res_.ginState);
+  EXPECT_EQ(ps->p2pCeStream, nullptr);
+  EXPECT_EQ(ps->p2pCeStreamRefs, 0);
   EXPECT_EQ(g_threadNames, 2);
   EXPECT_EQ(g_hipSetDevices, (std::vector<int>{5, 5}));
 }

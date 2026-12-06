@@ -708,6 +708,17 @@ hip_7.18 {
 global:
     hipDeviceFlushGPUDirectRDMAWrites;
     hipKernelSetCacheConfig;
+    hipExtMemcpyBatchAsync;
+    hipMemcpyWithAttributesAsync;
+    hipMemcpy3DWithAttributesAsync;
+    hipArrayGetSparseProperties;
+    hipGraphNodeGetLocalId;
+    hipGraphNodeGetToolsId;
+    hipGraphGetId;
+    hipGraphExecGetId;
+    hipDeviceGetExecAffinitySupport;
+    hipArrayGetPlane;
+    hipArrayGetMemoryRequirements;
 local:
     *;
 } hip_7.17;

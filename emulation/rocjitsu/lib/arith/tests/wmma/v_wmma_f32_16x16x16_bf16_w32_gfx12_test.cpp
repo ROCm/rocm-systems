@@ -9,13 +9,16 @@
 #include "common/floating_point.h"
 #include "common/registers.h"
 #include "common/semantics.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
+#include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/bf16_boundaries.h"
+#include "wmma/exact_simd.h"
 #include "wmma/helpers.h"
 
 #include <algorithm>
 #include <bit>
 #include <gtest/gtest.h>
+#include <iterator>
 #include <limits>
 #include <random>
 #include <stdint.h>
@@ -27,6 +30,18 @@ using Registers = rocjitsu::arith::test::Registers<33, 32>;
 // Check matrix results, operand aliases, and instruction-flag contracts across supported CPUs
 // and semantics.
 TEST(WmmaF32BF16W32Gfx12, Arithmetic) {
+  rocjitsu::arith::test::expect_bf16_loose_subnormal<32, false>(
+      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+  rocjitsu::arith::test::expect_bf16_tiny_accumulator<32>(
+      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+  rocjitsu::arith::test::expect_wmma_exact_simd<true, 32, false, false>(
+      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+
+  rocjitsu::arith::test::expect_matrix_modifiers<true, 32, false>(
+      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+  rocjitsu::arith::test::expect_wmma_fixed_controls<true, 32, false, false>(
+      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+
   Registers input;
 
   // Named engine with its standardized default seed and explicit mapping (no distributions).
@@ -91,40 +106,81 @@ TEST(WmmaF32BF16W32Gfx12, Arithmetic) {
   // clang-format on
 
   // Invalid requests must be rejected before operand access or output writes.
-  // Instruction flags are not supported by this slice.
+  // Six NEG/ABS modifiers are supported, without DPP controls.
   rocjitsu::arith::test::expect_matrix_invalid_flags(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12,
-                                                     input, 16, 0, 4, 8, 0);
+                                                     input, 16, 0, 4, 8,
+                                                     rocjitsu::arith::test::kFloatingWmmaModifiers);
 
   // A=VGPRs 0..3, B=4..7, C=8..15; D spans eight registers. These cover
   // A/B overlap, partial A/B/C overlap, B/C overlap, C alias, and disjoint D.
-  const std::vector<uint64_t> cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
-  for (uint64_t cpu : cpu_levels) {
-    for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
-      for (uint64_t fp_flags : {uint64_t{0}, RJ_ARITH_FP16_OVFL}) {
-        for (int aliasing_offset : {0, 2, 4, 8, 16}) {
-          SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << aliasing_offset);
-          Registers r = input;
-          ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(cpu | semantics | fp_flags, 0,
-                                                                r.v + aliasing_offset, r.v, r.v + 4,
-                                                                r.v + 8),
-                    RJ_ARITH_SUCCESS);
-          for (int row = 0; row < 16; ++row) {
-            for (int col = 0; col < 16; ++col) {
-              float expected = golden[row][col];
-              uint32_t actual =
-                  rocjitsu::arith::test::wmma_gfx12_acc<32>(r.v + aliasing_offset, row, col);
-              if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
-                rocjitsu::arith::test::expect_f32(actual, expected, semantics, /*atol=*/1e-5,
-                                                  /*rtol=*/1e-5);
-              } else {
-                EXPECT_EQ(actual, std::bit_cast<uint32_t>(expected));
-              }
-            }
+  rocjitsu::arith::test::expect_wmma_f32_arithmetic</*Gfx11=*/false>(
+      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12, input, golden, {0, 2, 4, 8, 16},
+      {0, RJ_ARITH_FP16_OVFL});
+}
+
+// Compare against the scalar DOT4 model with empty rows or columns, aliases,
+// signed zeros, subnormal C, signaling NaNs and invalid infinite products.
+TEST(WmmaF32BF16W32Gfx12, EmptyProducts) {
+  constexpr uint32_t accumulators[] = {0x80000000, 0,          1,          0x807fffff, 0x7f800001,
+                                       0xff800001, 0x7f800000, 0xff800000, 0x3f800000, 0x7f7fffff};
+  for (int sparse : {0, 4}) {
+    for (int count : {0, 1, 15}) {
+      for (uint32_t factor : {0x3f803f80u, 0x7f803f80u, 0x3f80ff81u}) {
+        Registers input;
+        for (int reg = 0; reg < 4; ++reg) {
+          for (int lane = 0; lane < 32; ++lane) {
+            input.v[sparse + reg][lane] = lane % 16 < count ? 0x3f800000u : 0x80000000u;
+            input.v[4 - sparse + reg][lane] = 0x3f803f80u;
           }
-          r.expect_preserved(input, aliasing_offset, 8);
+        }
+        input.v[4 - sparse + 3][31] = factor;
+        for (int reg = 8; reg < 16; ++reg) {
+          for (int lane = 0; lane < 32; ++lane) {
+            input.v[reg][lane] = accumulators[(reg + lane) % std::size(accumulators)];
+          }
+        }
+        auto evaluate = [](Registers &r, uint64_t cpu) {
+          return rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
+              cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+              RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_NEG_LO_A | RJ_ARITH_WMMA_NEG_HI_B, r.v + 2, r.v,
+              r.v + 4, r.v + 8);
+        };
+        auto expected = input;
+        ASSERT_EQ(evaluate(expected, RJ_CPU_BASELINE), RJ_ARITH_SUCCESS);
+        for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+          auto actual = input;
+          ASSERT_EQ(evaluate(actual, cpu), RJ_ARITH_SUCCESS);
+          for (int reg = 2; reg < 10; ++reg) {
+            EXPECT_TRUE(std::equal(actual.v[reg], actual.v[reg] + 32, expected.v[reg]))
+                << sparse << '/' << count << '/' << factor << '/' << cpu << '/' << reg;
+          }
         }
       }
     }
+  }
+}
+
+// Only the last K component of A[14] and B[:, 0] contributes.
+TEST(WmmaF32BF16W32Gfx12, LastPairAfterEmptyRows) {
+  Registers input;
+  for (int reg = 0; reg < 16; ++reg) {
+    std::fill_n(input.v[reg], 32, 0u);
+  }
+  rocjitsu::arith::test::set_wmma_gfx12_half<32>(input.v, 14, 15, 0x3f80);
+  rocjitsu::arith::test::set_wmma_gfx12_half<32>(input.v + 4, 0, 15, 0x3f80);
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    auto r = input;
+    ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                          0, r.v + 16, r.v, r.v + 4, r.v + 8),
+              RJ_ARITH_SUCCESS);
+    for (int row = 0; row < 16; ++row) {
+      for (int col = 0; col < 16; ++col) {
+        EXPECT_EQ(rocjitsu::arith::test::wmma_gfx12_acc<32>(r.v + 16, row, col),
+                  row == 14 && col == 0 ? 0x3f800000u : 0u)
+            << row << '/' << col << '/' << cpu;
+      }
+    }
+    r.expect_preserved(input, 16, 8);
   }
 }
 
@@ -136,13 +192,6 @@ TEST(WmmaF32BF16W32Gfx12, ExactIntermediateOverflowCancellation) {
 
 TEST(WmmaF32BF16W32Gfx12, ExactExponentGaps) {
   rocjitsu::arith::test::expect_bf16_exponent_gaps<32>(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
-}
-
-// Reject controls not implemented by this slice, before accessing operands.
-TEST(WmmaF32BF16W32Gfx12, UnsupportedGuestControls) {
-  rocjitsu::arith::test::expect_unsupported_guest_controls([&](uint64_t flag) {
-    return rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(flag, 0, nullptr, nullptr, nullptr, nullptr);
-  });
 }
 
 } // namespace

@@ -75,6 +75,13 @@ public:
                    std::unique_ptr<Queue>,
                    bool is_compute = true,
                    bool is_attach  = false);
+
+    // Register a queue that already existed before this process began intercepting. Checks
+    // and inserts under one lock acquisition, so two threads may construct a Queue for the
+    // same queue and only the first is registered; the loser is destroyed here along with
+    // its block_signal. Opens no signal-less window and creates no interposition state.
+    bool adopt_queue(hsa_queue_t*, std::unique_ptr<Queue>);
+
     void destroy_queue(hsa_queue_t*);
 
     // Add callback to queues associated with the agent. Returns a client
@@ -198,11 +205,21 @@ queue_controller_init(HsaApiTable* table);
 void
 queue_controller_fini();
 
-// Best-effort drain of every intercepted queue. Returns false if any queue's drain timed out with
-// kernels still active, so callers that tear state down behind the drain can say so; callers that
-// only want a fence may ignore it.
+// Best-effort drain of the queue interceptor and every intercepted queue. Returns the records
+// still outstanding across them. @p timeout_ns bounds each wait individually, not the call as a
+// whole.
+uint64_t
+queue_controller_sync(const uint64_t timeout_ns = 0);
+
+// Total async packets still in flight across every intercepted queue, without waiting.
+uint64_t
+queue_controller_peek_active_async_packets();
+
+// Register a queue that already existed when interception began, so that records can be
+// emitted for it. Safe to call repeatedly; only the first call registers. Returns false
+// when the queue was not adopted, which is not an error.
 bool
-queue_controller_sync();
+queue_controller_adopt_existing_queue(const hsa_queue_t* queue);
 
 void
 queue_controller_init(RocAttachDispatchTable* table);

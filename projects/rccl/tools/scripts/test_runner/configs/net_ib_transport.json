@@ -15,7 +15,8 @@
     "thor2": "--oversubscribe --mca plm_rsh_agent srun --mca oob_tcp_if_include eno8303 --mca btl_tcp_if_include eno8303 --mca btl ^openib --bind-to none"
   },
   "env_variables": {
-    "NCCL_DEBUG": "INFO"
+    "NCCL_DEBUG": "INFO",
+    "NCCL_SOCKET_IFNAME": "^lo,docker,br-,veth,virbr,usb"
   },
   "system_env_variables": {
     "mellanox": {
@@ -46,6 +47,32 @@
         "NCCL_LAUNCH_MODE": "GROUP"
       }
     },
+    "ubr_multisegment_hybrid_reuse_sysmem": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
+          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
+        }
+      ]
+    },
 
     "socket_poll_bootstrap": {
       "is_gtest": true,
@@ -62,6 +89,29 @@
           "test_filter": "SocketPollTimeout.*"
         }
       ]
+    },
+
+    "net_plugin_selection": {
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 1,
+      "timeout": 60,
+      "description": "NCCL_NET name resolution. Pure logic, single rank, no NIC required.",
+      "tests": [
+        {
+          "name": "NetPlugin_Selection",
+          "description": "NCCL_NET resolves case-insensitively, ROCM-IB selects the ib-cast plugin, unset follows the detected NIC, and unknown names resolve to nothing instead of falling back to plain IB",
+          "test_filter": "NetPluginSelection.*"
+        }
+      ]
+    },
+    "net_plugin_selection_mseg": {
+      "extends": "net_plugin_selection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
 
     "net_ib_base": {
@@ -113,8 +163,19 @@
           "name": "GdrFlush_RepeatedFlushBurst",
           "description": "50-iteration GPU recv+flush burst over the dma-buf scratchpad; an intermittent QP async-fatal would surface as a non-success flush. The whole burst must stay clean.",
           "test_filter": "GdrFlushTest.RepeatedFlush_NoFaultBurst"
+        },
+        {
+          "name": "GdrFlush_ScratchpadWriteRoundTrip",
+          "description": "The chained flush must write the host sentinel into the RO=0 scratchpad and read it back. Dropping the write leaves the scratchpad zero.",
+          "test_filter": "GdrFlushTest.ScratchpadWrite_RoundTripsSentinel"
         }
       ]
+    },
+    "net_ib_gdr_flush_mseg": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
     "net_ib_gdr_flush_flag_base": {
       "extends": "net_ib_base",
@@ -143,6 +204,12 @@
         }
       ]
     },
+    "net_ib_gdr_flush_flag_mseg": {
+      "extends": "net_ib_gdr_flush_flag",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
     "net_ib_gdr_flush_flag_4qps": {
       "extends": "net_ib_gdr_flush_flag_base",
       "env_variables": {
@@ -170,6 +237,13 @@
         }
       ]
     },
+    "net_ib_gdr_flush_cast": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GDR_FLUSH_DISABLE": "0"
+      }
+    },
     "net_ib_initialization": {
       "extends": "net_ib_base",
       "timeout": 60,
@@ -183,6 +257,24 @@
           "name": "NetIB_Init_GetDeviceCount",
           "description": "Query and validate InfiniBand device count",
           "test_filter": "NetIbMPITest.GetDeviceCount"
+        },
+        {
+          "name": "NetIB_Init_PluginMatchesEnv",
+          "description": "The plugin the fixture loaded is the one NCCL_NET names; inherited by the ib-cast variant, which is where the strcmp mismatch used to go unnoticed",
+          "test_filter": "NetIbMPITest.PluginMatchesNcclNetEnv"
+        }
+      ]
+    },
+    "net_ib_initialization_mseg": {
+      "extends": "net_ib_initialization",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_Init_DefaultIsIbMseg",
+          "description": "With NCCL_MULTI_SEGMENT_REGISTER=1 and NCCL_NET unset, the fixture drives IB-MSEG, so these suites cannot pass on net_ib",
+          "test_filter": "NetIbMPITest.DefaultPluginIsIbMsegUnderMultiSegmentRegister"
         }
       ]
     },
@@ -215,6 +307,12 @@
           }
         }
       ]
+    },
+    "net_ib_properties_mseg": {
+      "extends": "net_ib_properties",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
 
     "net_ib_connection": {
@@ -258,6 +356,12 @@
         }
       ]
     },
+    "net_ib_connection_mseg": {
+      "extends": "net_ib_connection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
 
     "net_ib_memory": {
       "extends": "net_ib_base",
@@ -284,6 +388,12 @@
           "test_filter": "NetIbMPITest.DeregisterNullHandle"
         }
       ]
+    },
+    "net_ib_memory_mseg": {
+      "extends": "net_ib_memory",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
 
     "net_ib_transfer": {
@@ -340,6 +450,12 @@
           "test_filter": "NetIbMPITest.MultidirectionalTransfer"
         }
       ]
+    },
+    "net_ib_transfer_mseg": {
+      "extends": "net_ib_transfer",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
 
     "net_ib_flush": {
@@ -541,6 +657,12 @@
         }
       ]
     },
+    "net_ib_wqe_lat_mseg": {
+      "extends": "net_ib_wqe_lat",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
 
     "net_ib_wqe_lat_multi_qp_split": {
       "extends": "net_ib_wqe_lat",
@@ -578,7 +700,7 @@
       }
     },
 
-    "cast_base": {
+    "cast_scheduler_base": {
       "extends": "net_ib_base",
       "env_variables": {
         "RCCL_IB_QP_SCHED_ENABLE":          "1",
@@ -586,12 +708,34 @@
         "RCCL_IB_QP_SCHED_WEIGHT":          "0",
         "RCCL_IB_QP_SCHED_UPDATE_INTERVAL": "50",
         "RCCL_IB_QP_SCHED_RESET_INTERVAL":  "60000",
-        "RCCL_IB_QP_SCHED_SPLIT_DATA_MIN":  "65536"
+        "RCCL_IB_QP_SCHED_SPLIT_DATA_MIN":  "65536",
+        "NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME": "0"
       }
     },
 
+    "cast_setup": {
+      "extends": "net_ib_base",
+      "timeout": 120,
+      "env_variables": {
+        "NCCL_IB_QPS_PER_CONNECTION": "2",
+        "NCCL_IB_SPLIT_DATA_ON_QPS": "1"
+      },
+      "tests": [
+        {
+          "name": "Cast_SetupUnilateralConnectFailureReported",
+          "description": "One invalid connect-side device must fail setup on both ranks without hanging",
+          "test_filter": "NetIbMPITest.CastSetupUnilateralConnectFailureReported"
+        },
+        {
+          "name": "Cast_SetupPeerFailurePropagates",
+          "description": "A post-connect failure must reach the healthy peer through setup reduction",
+          "test_filter": "NetIbMPITest.CastSetupPeerFailurePropagates"
+        }
+      ]
+    },
+
     "cast_wrr_split": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -638,11 +782,12 @@
           "description": "regMr, regMrDmaBuf and deregMr reject a null communicator, and regMr rejects a zero size, instead of dereferencing it",
           "test_filter": "NetIbMPITest.CastRegistrationRejectsBadArguments"
         }
+
       ]
     },
 
     "cast_wrr_no_split": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -673,7 +818,7 @@
     },
 
     "cast_single_qp": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 60,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "1",
@@ -689,7 +834,7 @@
     },
 
     "cast_four_qp": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "4",
@@ -710,7 +855,7 @@
     },
 
     "cast_max_qp": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "128",
@@ -726,7 +871,7 @@
     },
 
     "cast_shim_leak_guard": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "description": "Runs the shim-leak probe in a plain CAST configuration, where RCCL_IB_FAULT_INJECTION is simply absent. The damage a leak does is process-wide and has nothing to do with threading, so the guard belongs in an ordinary run and not only in the threaded fault suites.",
       "env_variables": {
@@ -742,7 +887,7 @@
       ]
     },
     "cast_stress": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 600,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -828,7 +973,7 @@
     },
 
     "fault_inject_cast": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_SPLIT_DATA_ON_QPS":          "1",
@@ -870,7 +1015,7 @@
     },
 
     "resiliency_gid_change": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_RESILIENCY_PORT_FAILOVER": "1",
@@ -915,6 +1060,7 @@
         { "name": "NetIB_Branch_MrCacheRefCount",   "description": "Double-register same buffer: refs reach 2, first dereg keeps MR, second frees it",  "test_filter": "NetIbMPITest.MrCacheRefCount" },
         { "name": "NetIB_Branch_SendSizeClamping",  "description": "isend with size > maxRecvs*maxSize is clamped to maxSize, data integrity verified",  "test_filter": "NetIbMPITest.SendSizeClamping" },
         { "name": "NetIB_Branch_NullCommClose",     "description": "closeSend/closeRecv/closeListen on NULL comm returns ncclSuccess without crash",     "test_filter": "NetIbMPITest.NullCommClose" },
+        { "name": "NetIB_Branch_NullCommCastDataPath", "description": "IB-CAST isend/irecv/iflush reject a NULL comm instead of dereferencing it",         "test_filter": "NetIbMPITest.NullCommCastDataPath" },
         { "name": "NetIB_Branch_SetNetAttrNoOp",    "description": "ncclNetPlugin_v9.setAttr returns ncclSuccess for all known attribute types",         "test_filter": "NetIbMPITest.SetNetAttrNoOp" }
       ]
     },
@@ -1065,8 +1211,31 @@
         { "name": "NetIB_GIN_PeerMem_MixedIPutIGetIPutSignal_Ctx1_1MiB", "description": "GIN peermem: mixed iput/iget/iput-signal (Ctx1, 1MiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx1_1MiB_RegMr" },
         { "name": "NetIB_GIN_PeerMem_MixedIPutIGetIPutSignal_Ctx2_4KiB", "description": "GIN peermem: mixed iput/iget/iput-signal (Ctx2, 4KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx2_4KiB_RegMr" },
         { "name": "NetIB_GIN_PeerMem_MixedIPutIGetIPutSignal_Ctx2_64KiB", "description": "GIN peermem: mixed iput/iget/iput-signal (Ctx2, 64KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx2_64KiB_RegMr" },
-        { "name": "NetIB_GIN_PeerMem_MixedIPutIGetIPutSignal_Ctx2_1MiB", "description": "GIN peermem: mixed iput/iget/iput-signal (Ctx2, 1MiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx2_1MiB_RegMr" }
+        { "name": "NetIB_GIN_PeerMem_MixedIPutIGetIPutSignal_Ctx2_1MiB", "description": "GIN peermem: mixed iput/iget/iput-signal (Ctx2, 1MiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx2_1MiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedPutsClosedByDefault_Ctx1_4KiB", "description": "GIN peermem: aggregated puts closed by a default op (Ctx1, 4KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedPutsClosedByDefault/Ctx1_4KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedPutsClosedByDefault_Ctx2_4KiB", "description": "GIN peermem: aggregated puts closed by a default op (Ctx2, 4KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedPutsClosedByDefault/Ctx2_4KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_IFlushAfterAggregatedPuts_Ctx1_4KiB", "description": "GIN peermem: flush after aggregated puts (Ctx1, 4KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.IFlushAfterAggregatedPuts/Ctx1_4KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_IFlushAfterAggregatedPuts_Ctx2_4KiB", "description": "GIN peermem: flush after aggregated puts (Ctx2, 4KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.IFlushAfterAggregatedPuts/Ctx2_4KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedIPutsCompleteBySequence_Ctx1_4KiB", "description": "GIN peermem: aggregated iputs complete by sequence (Ctx1, 4KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx1_4KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedIPutsCompleteBySequence_Ctx1_64KiB", "description": "GIN peermem: aggregated iputs complete by sequence (Ctx1, 64KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx1_64KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedIPutsCompleteBySequence_Ctx1_1MiB", "description": "GIN peermem: aggregated iputs complete by sequence (Ctx1, 1MiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx1_1MiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedIPutsCompleteBySequence_Ctx2_4KiB", "description": "GIN peermem: aggregated iputs complete by sequence (Ctx2, 4KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx2_4KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedIPutsCompleteBySequence_Ctx2_64KiB", "description": "GIN peermem: aggregated iputs complete by sequence (Ctx2, 64KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx2_64KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedIPutsCompleteBySequence_Ctx2_1MiB", "description": "GIN peermem: aggregated iputs complete by sequence (Ctx2, 1MiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx2_1MiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedMixedBatchCompletesInPostingOrder_Ctx1_4KiB", "description": "GIN peermem: aggregated iget/iput/iput-signal batch completes in posting order (Ctx1, 4KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx1_4KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedMixedBatchCompletesInPostingOrder_Ctx1_64KiB", "description": "GIN peermem: aggregated iget/iput/iput-signal batch completes in posting order (Ctx1, 64KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx1_64KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedMixedBatchCompletesInPostingOrder_Ctx1_1MiB", "description": "GIN peermem: aggregated iget/iput/iput-signal batch completes in posting order (Ctx1, 1MiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx1_1MiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedMixedBatchCompletesInPostingOrder_Ctx2_4KiB", "description": "GIN peermem: aggregated iget/iput/iput-signal batch completes in posting order (Ctx2, 4KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx2_4KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedMixedBatchCompletesInPostingOrder_Ctx2_64KiB", "description": "GIN peermem: aggregated iget/iput/iput-signal batch completes in posting order (Ctx2, 64KiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx2_64KiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedMixedBatchCompletesInPostingOrder_Ctx2_1MiB", "description": "GIN peermem: aggregated iget/iput/iput-signal batch completes in posting order (Ctx2, 1MiB, RegMr)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx2_1MiB_RegMr" },
+        { "name": "NetIB_GIN_PeerMem_AggregatedIPutSignalStress", "description": "GIN peermem: 4096 aggregated iput-signals, one doorbell per 16-op window (RegMr)", "test_filter": "RmaMPIStressTest.AggregatedIPutSignalStress" }
       ]
+    },
+    "net_ib_gin_peermem_mseg": {
+      "extends": "net_ib_gin_peermem",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
     },
     "net_ib_gin_dmabuf": {
       "extends": "net_ib_base",
@@ -1126,7 +1295,23 @@
         { "name": "NetIB_GIN_DmaBuf_MixedIPutIGetIPutSignal_Ctx1_1MiB", "description": "GIN dmabuf: mixed iput/iget/iput-signal (Ctx1, 1MiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx1_1MiB_DmaBuf" },
         { "name": "NetIB_GIN_DmaBuf_MixedIPutIGetIPutSignal_Ctx2_4KiB", "description": "GIN dmabuf: mixed iput/iget/iput-signal (Ctx2, 4KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx2_4KiB_DmaBuf" },
         { "name": "NetIB_GIN_DmaBuf_MixedIPutIGetIPutSignal_Ctx2_64KiB", "description": "GIN dmabuf: mixed iput/iget/iput-signal (Ctx2, 64KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx2_64KiB_DmaBuf" },
-        { "name": "NetIB_GIN_DmaBuf_MixedIPutIGetIPutSignal_Ctx2_1MiB", "description": "GIN dmabuf: mixed iput/iget/iput-signal (Ctx2, 1MiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx2_1MiB_DmaBuf" }
+        { "name": "NetIB_GIN_DmaBuf_MixedIPutIGetIPutSignal_Ctx2_1MiB", "description": "GIN dmabuf: mixed iput/iget/iput-signal (Ctx2, 1MiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.MixedIPutIGetIPutSignal/Ctx2_1MiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedPutsClosedByDefault_Ctx1_4KiB", "description": "GIN dmabuf: aggregated puts closed by a default op (Ctx1, 4KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedPutsClosedByDefault/Ctx1_4KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedPutsClosedByDefault_Ctx2_4KiB", "description": "GIN dmabuf: aggregated puts closed by a default op (Ctx2, 4KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedPutsClosedByDefault/Ctx2_4KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_IFlushAfterAggregatedPuts_Ctx1_4KiB", "description": "GIN dmabuf: flush after aggregated puts (Ctx1, 4KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.IFlushAfterAggregatedPuts/Ctx1_4KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_IFlushAfterAggregatedPuts_Ctx2_4KiB", "description": "GIN dmabuf: flush after aggregated puts (Ctx2, 4KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.IFlushAfterAggregatedPuts/Ctx2_4KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedIPutsCompleteBySequence_Ctx1_4KiB", "description": "GIN dmabuf: aggregated iputs complete by sequence (Ctx1, 4KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx1_4KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedIPutsCompleteBySequence_Ctx1_64KiB", "description": "GIN dmabuf: aggregated iputs complete by sequence (Ctx1, 64KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx1_64KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedIPutsCompleteBySequence_Ctx1_1MiB", "description": "GIN dmabuf: aggregated iputs complete by sequence (Ctx1, 1MiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx1_1MiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedIPutsCompleteBySequence_Ctx2_4KiB", "description": "GIN dmabuf: aggregated iputs complete by sequence (Ctx2, 4KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx2_4KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedIPutsCompleteBySequence_Ctx2_64KiB", "description": "GIN dmabuf: aggregated iputs complete by sequence (Ctx2, 64KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx2_64KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedIPutsCompleteBySequence_Ctx2_1MiB", "description": "GIN dmabuf: aggregated iputs complete by sequence (Ctx2, 1MiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedIPutsCompleteBySequence/Ctx2_1MiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedMixedBatchCompletesInPostingOrder_Ctx1_4KiB", "description": "GIN dmabuf: aggregated iget/iput/iput-signal batch completes in posting order (Ctx1, 4KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx1_4KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedMixedBatchCompletesInPostingOrder_Ctx1_64KiB", "description": "GIN dmabuf: aggregated iget/iput/iput-signal batch completes in posting order (Ctx1, 64KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx1_64KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedMixedBatchCompletesInPostingOrder_Ctx1_1MiB", "description": "GIN dmabuf: aggregated iget/iput/iput-signal batch completes in posting order (Ctx1, 1MiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx1_1MiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedMixedBatchCompletesInPostingOrder_Ctx2_4KiB", "description": "GIN dmabuf: aggregated iget/iput/iput-signal batch completes in posting order (Ctx2, 4KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx2_4KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedMixedBatchCompletesInPostingOrder_Ctx2_64KiB", "description": "GIN dmabuf: aggregated iget/iput/iput-signal batch completes in posting order (Ctx2, 64KiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx2_64KiB_DmaBuf" },
+        { "name": "NetIB_GIN_DmaBuf_AggregatedMixedBatchCompletesInPostingOrder_Ctx2_1MiB", "description": "GIN dmabuf: aggregated iget/iput/iput-signal batch completes in posting order (Ctx2, 1MiB, DmaBuf)", "test_filter": "CtxAndSize/RmaMPITest.AggregatedMixedBatchCompletesInPostingOrder/Ctx2_1MiB_DmaBuf" }
       ]
     },
     "net_ib_host_api_fused": {
@@ -1352,7 +1537,7 @@
       "command_args": "--net_ib_nthreads=4"
     },
     "cast_multithread": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 300,
       "env_variables": {
         "NCCL_IB_QPS_PER_CONNECTION": "2",
@@ -1457,7 +1642,7 @@
     },
 
     "cast_opt_recv_disabled_sched": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "description": "QP scheduler on (cast_base): optRecvCompletion must stay off.",
       "env_variables": {
@@ -1481,7 +1666,7 @@
     },
 
     "cast_wrr_split_long_interval": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "description": "Extends cast_base rather than cast_wrr_split so it does not also inherit that suite's tests, several of which need the RTT timer to fire and would fail at this interval.",
       "env_variables": {
@@ -1498,7 +1683,7 @@
       ]
     },
     "cast_wrr_no_split_long_interval": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 120,
       "description": "Extends cast_base rather than cast_wrr_no_split for the same reason as its split counterpart.",
       "env_variables": {
@@ -1525,7 +1710,7 @@
       ]
     },
     "fault_multithread_base": {
-      "extends": "cast_base",
+      "extends": "cast_scheduler_base",
       "timeout": 600,
       "description": "IB-CAST fault environment for the threaded suites, carrying no tests of its own for the reason given in net_ib_multithread_base. Port failover is on and port recovery is left at its default of off: the failover tests here assert that failover absorbed the error and that the device is no longer Ok, which recovery would undo underneath them. Concurrent recovery is covered by fault_recovery_multithread_2 and the nightly drift suite, which enable it. RCCL_IB_FAULT_INJECTION stays off: these tests use the per-communicator pre-call hooks and have no use for the libibverbs ops shims, which add two acquisitions of one process-global mutex to every poll_cq and whose registry is per device, so one worker's clear disarms every other worker's faults.",
       "env_variables": {
@@ -1629,9 +1814,27 @@
       "enabled": true
     },
     {
+      "name": "NET - Plugin selection from NCCL_NET",
+      "description": "NCCL_NET name resolution guardrails: case-insensitive matching, the ROCM-IB alias, and no silent fallback to plain IB on an unknown name (single rank, no NIC required)",
+      "config": "net_plugin_selection",
+      "enabled": true
+    },
+    {
+      "name": "NET - Plugin selection from NCCL_NET (IB-MSEG)",
+      "description": "The test fixture's NCCL_NET resolution under NCCL_MULTI_SEGMENT_REGISTER=1: IB and unset select IB-MSEG (IB-CAST on AINIC), so the (IB-MSEG) NET IB suites drive the IB-MSEG plugin. The library's own selection is covered by the host plugin tests (single rank, no NIC required).",
+      "config": "net_plugin_selection_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Initialization",
       "description": "InfiniBand plugin initialization and device enumeration",
       "config": "net_ib_initialization",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Initialization (IB-MSEG)",
+      "description": "InfiniBand plugin initialization and device enumeration. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_initialization_mseg",
       "enabled": true
     },
     {
@@ -1641,9 +1844,21 @@
       "enabled": true
     },
     {
+      "name": "NET IB - GDR Flush (Whitebox ncclIbIflush) (IB-MSEG)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_gdr_flush_mseg",
+      "enabled": true
+    },
+    {
       "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank)",
       "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes",
       "config": "net_ib_gdr_flush_flag",
+      "enabled": true
+    },
+    {
+      "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank) (IB-MSEG)",
+      "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_gdr_flush_flag_mseg",
       "enabled": true
     },
     {
@@ -1659,9 +1874,21 @@
       "enabled": true
     },
     {
+      "name": "NET IB - GDR Flush (Whitebox ncclIbIflush) (IB-CAST)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst",
+      "config": "net_ib_gdr_flush_cast",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Device Properties",
       "description": "InfiniBand device property queries",
       "config": "net_ib_properties",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Device Properties (IB-MSEG)",
+      "description": "InfiniBand device property queries. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_properties_mseg",
       "enabled": true
     },
     {
@@ -1671,15 +1898,33 @@
       "enabled": true
     },
     {
+      "name": "NET IB - Connection Setup (IB-MSEG)",
+      "description": "InfiniBand listen/connect/accept and error handling. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_connection_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Memory Registration",
       "description": "InfiniBand memory registration and deregistration",
       "config": "net_ib_memory",
       "enabled": true
     },
     {
+      "name": "NET IB - Memory Registration (IB-MSEG)",
+      "description": "InfiniBand memory registration and deregistration. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_memory_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - Data Transfer",
       "description": "InfiniBand send/recv with various sizes",
       "config": "net_ib_transfer",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Data Transfer (IB-MSEG)",
+      "description": "InfiniBand send/recv with various sizes. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_transfer_mseg",
       "enabled": true
     },
     {
@@ -1737,6 +1982,12 @@
       "enabled": true
     },
     {
+      "name": "NET IB - WQE Latency Monitor (IB-MSEG)",
+      "description": "AICOMRCCL-2013: per-QP WQE latency monitor on live net_ib connections, default QP layout. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_wqe_lat_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - WQE Latency Monitor Multi-QP Split",
       "description": "AICOMRCCL-2013: per-QP WQE latency monitor with 4 QPs, data split across QPs",
       "config": "net_ib_wqe_lat_multi_qp_split",
@@ -1764,6 +2015,12 @@
       "name": "NET IB - CAST WRR+Split (QPS=2, splitData=1)",
       "description": "White-box WRR scheduler tests with split-data path enabled: token counts, threshold boundary, split/WRR token accounting, sched enable/disable",
       "config": "cast_wrr_split",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - CAST Setup Failure Propagation",
+      "description": "Rank-agreed CAST setup failures must report cleanly without hanging",
+      "config": "cast_setup",
       "enabled": true
     },
     {
@@ -1929,6 +2186,12 @@
       "enabled": true
     },
     {
+      "name": "NET IB - GIN Peermem (IB-MSEG)",
+      "description": "GIN plugin tests with peermem support. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1).",
+      "config": "net_ib_gin_peermem_mseg",
+      "enabled": true
+    },
+    {
       "name": "NET IB - GIN DmaBuf",
       "description": "GIN plugin tests with dma-buf support",
       "config": "net_ib_gin_dmabuf",
@@ -2058,6 +2321,12 @@
       "name": "NET IB - CAST Recovery Nightly Drift (2)",
       "description": "Open finding: post-recovery ping-pong drifts a message apart",
       "config": "fault_recovery_nightly_drift",
+      "enabled": false
+    },
+    {
+      "name": "Multi-Segment - Hybrid Window Owner FDs",
+      "description": "Disabled: LSA-only single-node test with no NET IB transport path; the platform configs run it",
+      "config": "ubr_multisegment_hybrid_reuse_sysmem",
       "enabled": false
     }
   ]

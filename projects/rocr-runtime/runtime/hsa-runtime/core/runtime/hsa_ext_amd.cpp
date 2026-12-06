@@ -596,7 +596,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
     if (op.wait.scope > HSA_FENCE_SCOPE_SYSTEM)
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     if (op.wait.function != HSA_AMD_MEMORY_COPY_WAIT_ALWAYS &&
-        op.wait.addr == nullptr)
+        (op.wait.addr == nullptr || !IsMultipleOf(op.wait.addr, sizeof(uint64_t))))
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     if (op.wait.function == HSA_AMD_MEMORY_COPY_WAIT_ALWAYS) {
       if (op.wait.addr != nullptr || op.wait.value != 0 || op.wait.mask != 0)
@@ -613,7 +613,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
     if (op.signal.scope > HSA_FENCE_SCOPE_SYSTEM)
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     if (op.signal.operation != HSA_AMD_MEMORY_COPY_SIGNAL_NONE &&
-        op.signal.addr == nullptr)
+        (op.signal.addr == nullptr || !IsMultipleOf(op.signal.addr, sizeof(uint64_t))))
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     if (op.signal.operation == HSA_AMD_MEMORY_COPY_SIGNAL_NONE) {
       if (op.signal.addr != nullptr || op.signal.data != 0 || op.signal.scope != 0)
@@ -1026,18 +1026,22 @@ static hsa_status_t SelectInterruptSignal(uint32_t num_consumers, const hsa_agen
   bool use_default = (attributes & HSA_AMD_SIGNAL_IPC) ||
       (attributes & HSA_AMD_SIGNAL_AMD_GPU_ONLY) || (!core::g_use_interrupt_wait);
 
-  if ((!use_default) && (num_consumers != 0)) {
+  // A duplicated consumer list is invalid even when the signal will not be an
+  // interrupt signal (WSL, HSA_ENABLE_INTERRUPT=0, IPC, or GPU-only).
+  if (num_consumers != 0) {
     IS_BAD_PTR(consumers);
 
-    // Check for duplicates in consumers.
     std::set<hsa_agent_t, AgentHandleCompare> consumer_set(consumers, consumers + num_consumers);
     if (consumer_set.size() != num_consumers) {
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     }
 
-    use_default = true;
-    for (const core::Agent* cpu_agent : core::Runtime::runtime_singleton_->cpu_agents()) {
-      use_default &= (consumer_set.find(cpu_agent->public_handle()) == consumer_set.end());
+    // An interrupt signal is only useful if some consumer is a CPU.
+    if (!use_default) {
+      use_default = true;
+      for (const core::Agent* cpu_agent : core::Runtime::runtime_singleton_->cpu_agents()) {
+        use_default &= (consumer_set.find(cpu_agent->public_handle()) == consumer_set.end());
+      }
     }
   }
 
@@ -1101,8 +1105,14 @@ hsa_status_t hsa_amd_signal_batch_create(uint32_t count,
     return static_cast<hsa_status_t>(HSA_STATUS_ERROR_INVALID_MEMORY_POOL);
   }
 
-  const bool host_access_via_hdp =
-      device_pool && static_cast<const AMD::GpuAgent*>(region->owner())->PcieStoresNeedFlush();
+  const auto* owner_gpu =
+      device_pool ? static_cast<const AMD::GpuAgent*>(region->owner()) : nullptr;
+  const bool host_access_via_hdp = device_pool && owner_gpu->PcieStoresNeedFlush();
+  // The host reaches a discrete GPU's memory across PCIe or XGMI, uncached, whether or not its
+  // stores need an HDP flush. An APU's device pool is in memory the host shares and caches.
+  const bool host_access_across_link = device_pool && !owner_gpu->properties().Integrated;
+  // Over coherent XGMI the host maps device memory write-back
+  const bool host_caches_arena = host_access_across_link && owner_gpu->HostAtomicsSupported();
 
   bool use_interrupt;
   hsa_status_t status =
@@ -1122,9 +1132,11 @@ hsa_status_t hsa_amd_signal_batch_create(uint32_t count,
     }
   }
 
+  const bool uncached = device_pool && (attributes & HSA_AMD_SIGNAL_UNCACHED);
   core::SignalBatch* signal_batch;
   status = core::SignalBatch::Create(count, initial_values, use_interrupt, region, access_agents,
-                                     host_access_via_hdp, &signal_batch, signals);
+                                     host_access_via_hdp, host_access_across_link,
+                                     host_caches_arena, uncached, &signal_batch, signals);
   if (status != HSA_STATUS_SUCCESS) return status;
 
   *batch = core::SignalBatch::Convert(signal_batch);
@@ -1828,7 +1840,8 @@ hsa_status_t hsa_amd_register_deallocation_callback(void* ptr,
 
   if (status == HSA_STATUS_SUCCESS) {
     if (info.type == HSA_EXT_POINTER_TYPE_HSA_VMEM ||
-        info.type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR) {
+        info.type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR ||
+        info.type == HSA_EXT_POINTER_TYPE_SVM) {
       // Route to vmem registry (vmem or reserved addresses)
       hsa_status_t vmem_status = g_vmem_registry.register_dealloc_callback(ptr, callback, user_data);
       if (vmem_status != HSA_STATUS_ERROR_INVALID_ALLOCATION) {
@@ -1861,7 +1874,8 @@ hsa_status_t hsa_amd_deregister_deallocation_callback(void* ptr,
 
   if (status == HSA_STATUS_SUCCESS &&
       (info.type == HSA_EXT_POINTER_TYPE_HSA_VMEM ||
-       info.type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR)) {
+       info.type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR ||
+       info.type == HSA_EXT_POINTER_TYPE_SVM)) {
     // Route to vmem registry (vmem or reserved addresses)
     hsa_status_t vmem_status = g_vmem_registry.deregister_dealloc_callback(ptr, callback);
     if (vmem_status != HSA_STATUS_ERROR_INVALID_ALLOCATION) {

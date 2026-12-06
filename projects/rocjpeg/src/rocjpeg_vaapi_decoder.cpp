@@ -199,7 +199,9 @@ bool RocJpegVaapiMemoryPool::DeleteIdleEntry() {
  * idle entry exists, every entry is still in flight and the pool is allowed to grow past the target:
  * on a GPU with a single JPEG core the batched decoder submits one image per call, so each image in
  * the batch holds its own busy entry and a batch larger than the target legitimately needs more live
- * entries than the target allows. Failing here would reject valid work.
+ * entries than the target allows. Failing here would reject valid work. An entry also stays busy
+ * until every one of its surfaces is released, so a caller that syncs only some images of a batched
+ * decode before submitting again can likewise grow the pool past the target until the rest are released.
  *
  * @param surface_format The surface format for which the pool entry is being added.
  * @param pool_entry The pool entry to be added.
@@ -231,10 +233,11 @@ RocJpegVaapiMemPoolEntry RocJpegVaapiMemoryPool::GetEntry(uint32_t surface_forma
     for (auto& entry : mem_pool_[surface_format]) {
         if (entry.image_width >= image_width && entry.image_height >= image_height && entry.va_surface_ids.size() == num_surfaces && entry.entry_status == kIdle) {
             entry.entry_status = kBusy;
+            std::fill(entry.surface_status.begin(), entry.surface_status.end(), kBusy);
             return entry;
         }
     }
-    return {0, 0, kIdle, {}, {}};
+    return {0, 0, kIdle, {}, {}, {}};
 }
 
 bool RocJpegVaapiMemoryPool::FindSurfaceId(VASurfaceID surface_id) {
@@ -251,6 +254,72 @@ bool RocJpegVaapiMemoryPool::FindSurfaceId(VASurfaceID surface_id) {
 
 
 /**
+ * @brief Creates the HipInteropDeviceMem of a VA surface.
+ *
+ * This function exports the VASurfaceID as a DRM prime surface handle, imports it as an external memory object,
+ * and gets the mapped buffer for the external memory. hip_interop is written only if all three steps succeed; if
+ * the mapping fails, the imported external memory object is destroyed. HIP does not take ownership of the exported
+ * file descriptors, so they are closed whether or not the import and the mapping succeed.
+ *
+ * @param va_display The VADisplay that owns the surface.
+ * @param surface_id The VASurfaceID to export.
+ * @param hip_interop [out] The HipInteropDeviceMem to fill in.
+ * @return RocJpegStatus Returns ROCJPEG_STATUS_SUCCESS on success, or ROCJPEG_STATUS_EXECUTION_FAILED if the export,
+ *         the import, or the mapping fails.
+ */
+static RocJpegStatus CreateHipInteropMem(VADisplay va_display, VASurfaceID surface_id, HipInteropDeviceMem& hip_interop) {
+    VADRMPRIMESurfaceDescriptor va_drm_prime_surface_desc = {};
+    CHECK_VAAPI(vaExportSurfaceHandle(va_display, surface_id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+        VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+        &va_drm_prime_surface_desc));
+
+    hipExternalMemoryHandleDesc external_mem_handle_desc = {};
+    hipExternalMemoryBufferDesc external_mem_buffer_desc = {};
+    external_mem_handle_desc.type = hipExternalMemoryHandleTypeOpaqueFd;
+    external_mem_handle_desc.handle.fd = va_drm_prime_surface_desc.objects[0].fd;
+    external_mem_handle_desc.size = va_drm_prime_surface_desc.objects[0].size;
+
+    hipExternalMemory_t hip_ext_mem = nullptr;
+    uint8_t* hip_mapped_device_mem = nullptr;
+    hipError_t import_status = hipImportExternalMemory(&hip_ext_mem, &external_mem_handle_desc);
+    hipError_t map_status = hipSuccess;
+    if (import_status == hipSuccess) {
+        external_mem_buffer_desc.size = va_drm_prime_surface_desc.objects[0].size;
+        map_status = hipExternalMemoryGetMappedBuffer((void**)&hip_mapped_device_mem, hip_ext_mem, &external_mem_buffer_desc);
+        // Nothing else holds the external memory object, so destroy it if it cannot be mapped.
+        if (map_status != hipSuccess && hipDestroyExternalMemory(hip_ext_mem) != hipSuccess) {
+            ErrorLog(g_rocjpeg_logger, "hipDestroyExternalMemory failed!");
+        }
+    }
+    // HIP does not take ownership of the exported file descriptors, so close them on success and on failure.
+    for (uint32_t i = 0; i < va_drm_prime_surface_desc.num_objects; ++i) {
+        close(va_drm_prime_surface_desc.objects[i].fd);
+    }
+    CHECK_HIP(import_status);
+    CHECK_HIP(map_status);
+
+    uint32_t surface_format = va_drm_prime_surface_desc.fourcc;
+    // Workaround Mesa <= 24.3 returning non-standard VA fourcc
+    if (surface_format == VA_FOURCC('Y', 'U', 'Y', 'V'))
+        surface_format = VA_FOURCC_YUY2;
+
+    hip_interop.hip_ext_mem = hip_ext_mem;
+    hip_interop.hip_mapped_device_mem = hip_mapped_device_mem;
+    hip_interop.surface_format = surface_format;
+    hip_interop.width = va_drm_prime_surface_desc.width;
+    hip_interop.height = va_drm_prime_surface_desc.height;
+    hip_interop.size = va_drm_prime_surface_desc.objects[0].size;
+    hip_interop.offset[0] = va_drm_prime_surface_desc.layers[0].offset[0];
+    hip_interop.offset[1] = va_drm_prime_surface_desc.layers[1].offset[0];
+    hip_interop.offset[2] = va_drm_prime_surface_desc.layers[2].offset[0];
+    hip_interop.pitch[0] = va_drm_prime_surface_desc.layers[0].pitch[0];
+    hip_interop.pitch[1] = va_drm_prime_surface_desc.layers[1].pitch[0];
+    hip_interop.pitch[2] = va_drm_prime_surface_desc.layers[2].pitch[0];
+    hip_interop.num_layers = va_drm_prime_surface_desc.num_layers;
+    return ROCJPEG_STATUS_SUCCESS;
+}
+
+/**
  * @brief Retrieves the HipInteropDeviceMem associated with a given VASurfaceID from the memory pool.
  *
  * This function searches the memory pool for the entry that matches the provided VASurfaceID.
@@ -258,12 +327,14 @@ bool RocJpegVaapiMemoryPool::FindSurfaceId(VASurfaceID surface_id) {
  * it initializes the HipInteropDeviceMem by exporting the VASurfaceID as a DRM prime surface handle,
  * importing it as an external memory object, and getting the mapped buffer for the external memory.
  * The function then updates the HipInteropDeviceMem with the surface format, width, height, offsets,
- * pitches, and number of layers from the exported surface descriptor.
+ * pitches, and number of layers from the exported surface descriptor. If any of these steps fails,
+ * the HipInteropDeviceMem is left uninitialized, so a later call starts over.
  *
  * @param surface_id The VASurfaceID to retrieve the HipInteropDeviceMem for.
  * @param hip_interop [out] The retrieved HipInteropDeviceMem.
  * @return RocJpegStatus Returns ROCJPEG_STATUS_SUCCESS if the HipInteropDeviceMem is successfully retrieved,
- *         ROCJPEG_STATUS_INVALID_PARAMETER if the requested surface_id is not found in the memory pool.
+ *         ROCJPEG_STATUS_INVALID_PARAMETER if the requested surface_id is not found in the memory pool, or
+ *         ROCJPEG_STATUS_EXECUTION_FAILED if a VA-API or HIP call fails.
  */
 RocJpegStatus RocJpegVaapiMemoryPool::GetHipInteropMem(VASurfaceID surface_id, HipInteropDeviceMem& hip_interop) {
     std::lock_guard<std::mutex> lock(pool_mutex_);
@@ -276,84 +347,22 @@ RocJpegStatus RocJpegVaapiMemoryPool::GetHipInteropMem(VASurfaceID surface_id, H
             #if defined(ENABLE_INTEROP_BUFFER_REUSE) && ENABLE_INTEROP_BUFFER_REUSE > 0
                 // Perform the VA-API/HIP interop once for each surface in the memory pool and store it for reuse.
                 if (it->hip_interops[idx].hip_mapped_device_mem == nullptr) {
-                    VADRMPRIMESurfaceDescriptor va_drm_prime_surface_desc = {};
-                    CHECK_VAAPI(vaExportSurfaceHandle(va_display_, surface_id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-                        VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS,
-                        &va_drm_prime_surface_desc));
-
-                    hipExternalMemoryHandleDesc external_mem_handle_desc = {};
-                    hipExternalMemoryBufferDesc external_mem_buffer_desc = {};
-                    external_mem_handle_desc.type = hipExternalMemoryHandleTypeOpaqueFd;
-                    external_mem_handle_desc.handle.fd = va_drm_prime_surface_desc.objects[0].fd;
-                    external_mem_handle_desc.size = va_drm_prime_surface_desc.objects[0].size;
-
-                    CHECK_HIP(hipImportExternalMemory(&it->hip_interops[idx].hip_ext_mem, &external_mem_handle_desc));
-                    external_mem_buffer_desc.size = va_drm_prime_surface_desc.objects[0].size;
-                    CHECK_HIP(hipExternalMemoryGetMappedBuffer((void**)&it->hip_interops[idx].hip_mapped_device_mem, it->hip_interops[idx].hip_ext_mem, &external_mem_buffer_desc));
-
-                    uint32_t surface_format = va_drm_prime_surface_desc.fourcc;
-                    // Workaround Mesa <= 24.3 returning non-standard VA fourcc
-                    if (surface_format == VA_FOURCC('Y', 'U', 'Y', 'V'))
-                        surface_format = VA_FOURCC_YUY2;
-
-                    it->hip_interops[idx].surface_format = surface_format;
-                    it->hip_interops[idx].width = va_drm_prime_surface_desc.width;
-                    it->hip_interops[idx].height = va_drm_prime_surface_desc.height;
-                    it->hip_interops[idx].size = va_drm_prime_surface_desc.objects[0].size;
-                    it->hip_interops[idx].offset[0] = va_drm_prime_surface_desc.layers[0].offset[0];
-                    it->hip_interops[idx].offset[1] = va_drm_prime_surface_desc.layers[1].offset[0];
-                    it->hip_interops[idx].offset[2] = va_drm_prime_surface_desc.layers[2].offset[0];
-                    it->hip_interops[idx].pitch[0] = va_drm_prime_surface_desc.layers[0].pitch[0];
-                    it->hip_interops[idx].pitch[1] = va_drm_prime_surface_desc.layers[1].pitch[0];
-                    it->hip_interops[idx].pitch[2] = va_drm_prime_surface_desc.layers[2].pitch[0];
-                    it->hip_interops[idx].num_layers = va_drm_prime_surface_desc.num_layers;
-
-                    for (uint32_t i = 0; i < va_drm_prime_surface_desc.num_objects; ++i) {
-                        close(va_drm_prime_surface_desc.objects[i].fd);
-                    }
+                    CHECK_ROCJPEG(CreateHipInteropMem(va_display_, surface_id, it->hip_interops[idx]));
                 }
             #else
+                // Release the previous interop of this surface, clearing each pointer once it is released, so that a
+                // failure in CreateHipInteropMem below leaves nothing to be released twice. A pointer whose release
+                // fails is kept for the next call to retry (hipFree can fail without freeing, for example while
+                // another thread captures a stream).
                 if (it->hip_interops[idx].hip_mapped_device_mem != nullptr) {
                     CHECK_HIP(hipFree(it->hip_interops[idx].hip_mapped_device_mem));
-                    if (it->hip_interops[idx].hip_ext_mem != nullptr) {
-                        CHECK_HIP(hipDestroyExternalMemory(it->hip_interops[idx].hip_ext_mem));
-                    }
+                    it->hip_interops[idx].hip_mapped_device_mem = nullptr;
                 }
-                VADRMPRIMESurfaceDescriptor va_drm_prime_surface_desc = {};
-                CHECK_VAAPI(vaExportSurfaceHandle(va_display_, surface_id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-                    VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS,
-                    &va_drm_prime_surface_desc));
-
-                hipExternalMemoryHandleDesc external_mem_handle_desc = {};
-                hipExternalMemoryBufferDesc external_mem_buffer_desc = {};
-                external_mem_handle_desc.type = hipExternalMemoryHandleTypeOpaqueFd;
-                external_mem_handle_desc.handle.fd = va_drm_prime_surface_desc.objects[0].fd;
-                external_mem_handle_desc.size = va_drm_prime_surface_desc.objects[0].size;
-
-                CHECK_HIP(hipImportExternalMemory(&it->hip_interops[idx].hip_ext_mem, &external_mem_handle_desc));
-                external_mem_buffer_desc.size = va_drm_prime_surface_desc.objects[0].size;
-                CHECK_HIP(hipExternalMemoryGetMappedBuffer((void**)&it->hip_interops[idx].hip_mapped_device_mem, it->hip_interops[idx].hip_ext_mem, &external_mem_buffer_desc));
-
-                uint32_t surface_format = va_drm_prime_surface_desc.fourcc;
-                // Workaround Mesa <= 24.3 returning non-standard VA fourcc
-                if (surface_format == VA_FOURCC('Y', 'U', 'Y', 'V'))
-                    surface_format = VA_FOURCC_YUY2;
-
-                it->hip_interops[idx].surface_format = surface_format;
-                it->hip_interops[idx].width = va_drm_prime_surface_desc.width;
-                it->hip_interops[idx].height = va_drm_prime_surface_desc.height;
-                it->hip_interops[idx].size = va_drm_prime_surface_desc.objects[0].size;
-                it->hip_interops[idx].offset[0] = va_drm_prime_surface_desc.layers[0].offset[0];
-                it->hip_interops[idx].offset[1] = va_drm_prime_surface_desc.layers[1].offset[0];
-                it->hip_interops[idx].offset[2] = va_drm_prime_surface_desc.layers[2].offset[0];
-                it->hip_interops[idx].pitch[0] = va_drm_prime_surface_desc.layers[0].pitch[0];
-                it->hip_interops[idx].pitch[1] = va_drm_prime_surface_desc.layers[1].pitch[0];
-                it->hip_interops[idx].pitch[2] = va_drm_prime_surface_desc.layers[2].pitch[0];
-                it->hip_interops[idx].num_layers = va_drm_prime_surface_desc.num_layers;
-
-                for (uint32_t i = 0; i < va_drm_prime_surface_desc.num_objects; ++i) {
-                    close(va_drm_prime_surface_desc.objects[i].fd);
+                if (it->hip_interops[idx].hip_ext_mem != nullptr) {
+                    CHECK_HIP(hipDestroyExternalMemory(it->hip_interops[idx].hip_ext_mem));
+                    it->hip_interops[idx].hip_ext_mem = nullptr;
                 }
+                CHECK_ROCJPEG(CreateHipInteropMem(va_display_, surface_id, it->hip_interops[idx]));
             #endif
             hip_interop = it->hip_interops[idx];
             return ROCJPEG_STATUS_SUCCESS;
@@ -368,8 +377,17 @@ bool RocJpegVaapiMemoryPool::SetSurfaceAsIdle(VASurfaceID surface_id) {
     std::lock_guard<std::mutex> lock(pool_mutex_);
     for (auto& pair : mem_pool_) {
         for (auto& entry : pair.second) {
-            if (std::find(entry.va_surface_ids.begin(), entry.va_surface_ids.end(), surface_id) != entry.va_surface_ids.end()) {
-                entry.entry_status = kIdle;
+            auto it = std::find(entry.va_surface_ids.begin(), entry.va_surface_ids.end(), surface_id);
+            if (it != entry.va_surface_ids.end()) {
+                size_t idx = std::distance(entry.va_surface_ids.begin(), it);
+                if (idx >= entry.surface_status.size()) {
+                    ErrorLog(g_rocjpeg_logger, "The surface_status of the pool entry for surface_id: " + ROCJPEG_TOSTR(surface_id) + " does not match its surfaces!");
+                    return false;
+                }
+                entry.surface_status[idx] = kIdle;
+                if (std::all_of(entry.surface_status.begin(), entry.surface_status.end(), [](MemPoolEntryStatus status) { return status == kIdle; })) {
+                    entry.entry_status = kIdle;
+                }
                 return true;
             }
         }
@@ -385,7 +403,7 @@ bool RocJpegVaapiMemoryPool::SetSurfaceAsIdle(VASurfaceID surface_id) {
  * @param device_id The ID of the device to be used for decoding.
  */
 RocJpegVappiDecoder::RocJpegVappiDecoder(int device_id) : device_id_{device_id}, drm_fd_{-1}, min_picture_width_{64}, min_picture_height_{64},
-    max_picture_width_{4096}, max_picture_height_{4096}, default_surface_width_{3840}, default_surface_height_{2160}, supports_modifiers_{false}, va_display_{0}, va_config_attrib_{{}}, va_config_id_{0}, va_profile_{VAProfileJPEGBaseline},
+    max_picture_width_{4096}, max_picture_height_{4096}, default_surface_width_{3840}, default_surface_height_{2160}, supports_modifiers_{false}, va_display_{0}, va_context_id_{0}, va_config_attrib_{{}}, va_config_id_{0}, va_profile_{VAProfileJPEGBaseline},
     vaapi_mem_pool_(std::make_unique<RocJpegVaapiMemoryPool>()), current_vcn_jpeg_spec_{1, false, false}, va_picture_parameter_buf_id_{0}, va_quantization_matrix_buf_id_{0}, va_huffmantable_buf_id_{0},
     va_slice_param_buf_id_{0}, va_slice_data_buf_id_{0} {
 #ifdef ROCJPEG_USE_DLOPEN_VA
@@ -775,14 +793,34 @@ RocJpegStatus RocJpegVappiDecoder::DestroyDataBuffers() {
 }
 
 /**
+ * @brief Checks whether the VCN JPEG decoder can decode the sampling layout of a JPEG stream.
+ *
+ * Two layouts are classified as 4:4:0: Y 1x2 with Cb and Cr 1x1, and Y 2x2 with Cb and Cr 2x1 (horizontal x vertical
+ * sampling factors). Only the first one is accepted. The VCN JPEG decoder writes no output for the second one: on
+ * VCN 4.0 none of the 422V, YUY2, 444P, and NV12 surfaces receives any, so submitting it would report success and leave
+ * the surface's previous contents in the output, zeros for a new surface or an earlier image for a reused one.
+ *
+ * @param jpeg_stream_params The parsed JPEG stream parameters.
+ * @return true if the sampling layout can be decoded, false otherwise.
+ */
+static bool IsSamplingLayoutSupported(const JpegStreamParameters &jpeg_stream_params) {
+    return jpeg_stream_params.chroma_subsampling != CSS_440 ||
+           (jpeg_stream_params.picture_parameter_buffer.components[0].h_sampling_factor == 1 &&
+            jpeg_stream_params.picture_parameter_buffer.components[0].v_sampling_factor == 2);
+}
+
+/**
  * @brief Submits a JPEG decode operation to the VAAPI decoder.
  *
  * This function submits a JPEG decode operation to the VAAPI decoder using the provided JPEG stream parameters.
- * It checks for invalid parameters and unsupported image resolutions before proceeding with the decode operation.
+ * It checks for invalid parameters, unsupported image resolutions, and unsupported sampling layouts before proceeding
+ * with the decode operation.
  * The output format is determined based on the requested format and the capabilities of the hardware decoder.
  *
  * @param jpeg_stream_params The JPEG stream parameters for the decode operation.
- * @param surface_id [out] The ID of the output surface where the decoded image will be stored.
+ * @param surface_id [out] The ID of the output surface where the decoded image will be stored. It is left unchanged
+ *        until a pool surface is assigned and stays set if the function fails after that, in which case the caller
+ *        must sync and release that surface.
  * @param decode_params Additional parameters for the decode operation.
  * @return The status of the decode operation.
  *         - ROCJPEG_STATUS_SUCCESS if the decode operation was successful.
@@ -808,6 +846,11 @@ RocJpegStatus RocJpegVappiDecoder::SubmitDecode(const JpegStreamParameters *jpeg
             ErrorLog(g_rocjpeg_logger, "The JPEG image resolution is not supported!");
             return ROCJPEG_STATUS_JPEG_NOT_SUPPORTED;
         }
+
+    if (!IsSamplingLayoutSupported(*jpeg_stream_params)) {
+        ErrorLog(g_rocjpeg_logger, "The 4:4:0 chroma subsampling is only supported by the VCN hardware with Y sampled 1x2 (Cb and Cr 1x1)!");
+        return ROCJPEG_STATUS_JPEG_NOT_SUPPORTED;
+    }
 
     uint32_t surface_format;
     std::vector<VASurfaceAttrib> surface_attribs;
@@ -901,6 +944,7 @@ RocJpegStatus RocJpegVappiDecoder::SubmitDecode(const JpegStreamParameters *jpeg
         mem_pool_entry.image_width = surface_width;
         mem_pool_entry.image_height = surface_height;
         mem_pool_entry.hip_interops.resize(1, HipInteropDeviceMem());
+        mem_pool_entry.surface_status.resize(1, kBusy);
         surface_id = mem_pool_entry.va_surface_ids[0];
         mem_pool_entry.entry_status = kBusy;
         CHECK_ROCJPEG(vaapi_mem_pool_->AddPoolEntry(surface_pixel_format, mem_pool_entry));
@@ -953,6 +997,11 @@ RocJpegStatus RocJpegVappiDecoder::SubmitDecodeBatched(JpegStreamParameters *jpe
                 ErrorLog(g_rocjpeg_logger, "The JPEG image resolution is not supported!");
                 return ROCJPEG_STATUS_JPEG_NOT_SUPPORTED;
             }
+
+        if (!IsSamplingLayoutSupported(jpeg_streams_params[i])) {
+            ErrorLog(g_rocjpeg_logger, "The 4:4:0 chroma subsampling is only supported by the VCN hardware with Y sampled 1x2 (Cb and Cr 1x1)!");
+            return ROCJPEG_STATUS_JPEG_NOT_SUPPORTED;
+        }
 
         // Keep in sync with the hw_rgb_* fields reported by RocJpegDecoder::GetDecoderCaps().
         if ((decode_params[i].output_format == ROCJPEG_OUTPUT_RGB || decode_params[i].output_format == ROCJPEG_OUTPUT_RGB_PLANAR) && current_vcn_jpeg_spec_.can_convert_to_rgb && jpeg_streams_params[i].chroma_subsampling != CSS_440) {
@@ -1041,6 +1090,7 @@ RocJpegStatus RocJpegVappiDecoder::SubmitDecodeBatched(JpegStreamParameters *jpe
                 surface_ids[indices[i]] = mem_pool_entry.va_surface_ids[i];
             }
             mem_pool_entry.hip_interops.resize(indices.size(), HipInteropDeviceMem());
+            mem_pool_entry.surface_status.resize(indices.size(), kBusy);
             mem_pool_entry.entry_status = kBusy;
             CHECK_ROCJPEG(vaapi_mem_pool_->AddPoolEntry(key.pixel_format, mem_pool_entry));
         } else {

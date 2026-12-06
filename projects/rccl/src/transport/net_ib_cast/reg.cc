@@ -6,6 +6,10 @@
  *************************************************************************/
 
 #include "common_cast.h"
+#include <type_traits>
+
+static_assert(std::is_trivially_copyable<ncclIbMr>::value,
+              "ncclIbMr must be trivially copyable for cache entry moves");
 
 // File-local helper. IB-CAST is a self-contained fork of net_ib; mark static so
 // it does not collide with net_ib/reg.cc's identically-named definition at link time.
@@ -30,13 +34,11 @@ static ncclResult_t ncclIbRegMrDmaBufInternal2(ncclIbNetCommDevBase* base, void*
       bool relaxedOrdering = IbCastRelaxedOrderingEnabled && (mrFlags & NCCL_NET_MR_FLAG_FORCE_SO) == 0;
       if (relaxedOrdering) flags |= IBV_ACCESS_RELAXED_ORDERING;
       if (fd != -1) {
-        /* DMA-BUF support */
-        if (IbCastDevs[base->ibDevN].ibProvider != IB_PROVIDER_MLX5 || !IbCastDevs[base->ibDevN].capsProvider.mlx5.dataDirect) {
-          NCCLCHECK(wrap_ibv_reg_dmabuf_mr(&mr, base->pd, offset, pages * pageSize, addr, fd, flags));
-        } else {
-          NCCLCHECK(wrap_mlx5dv_reg_dmabuf_mr(&mr, base->pd, offset, pages * pageSize, addr, fd, flags,
-                                              MLX5DV_REG_DMABUF_ACCESS_DATA_DIRECT));
-        }
+        /* DMA-BUF fd. Only an mlx5 data-direct device tries mlx5 first.
+           capsProvider is a union, so an AINIC udmaCount must not be read as dataDirect. */
+        NCCLCHECK(wrap_reg_dmabuf_mr(&mr, base->pd, offset, pages * pageSize, addr, fd, flags,
+                                     IbCastDevs[base->ibDevN].ibProvider == IB_PROVIDER_MLX5 &&
+                                         IbCastDevs[base->ibDevN].capsProvider.mlx5.dataDirect));
       } else {
         if (relaxedOrdering) {
           // Use IBVERBS_1.8 API - needed for IBV_ACCESS_RELAXED_ORDERING support
@@ -113,7 +115,8 @@ ncclResult_t IbCastDeregMrInternal(ncclIbNetCommDevBase* base, ibv_mr* mhandle) 
   for (int i = 0; i < cache->population; i++) {
     if (mhandle == cache->slots[i].mr) {
       if (0 == --cache->slots[i].refs) {
-        memmove(&cache->slots[i], &cache->slots[--cache->population], sizeof(struct ncclIbMr));
+        cache->population--;
+        memmove(cache->slots + i, cache->slots + i + 1, (cache->population - i) * sizeof(struct ncclIbMr));
         if (cache->population == 0) {
           free(cache->slots);
           cache->slots = NULL;

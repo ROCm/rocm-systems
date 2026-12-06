@@ -48,7 +48,7 @@ struct ProxySockFakes {
   int lastInitType;
 };
 extern ProxySockFakes g_sock;
-extern std::vector<int> g_closedFds;  // every descriptor the unit closed, so fail-path cleanup never double-closes
+extern std::vector<int> g_closedSocketFds;  // every descriptor the unit closed, so fail-path cleanup never double-closes
 bool WaitReadable(int fd);
 
 // IPC (UDS) sockets: recorded, never touch the filesystem.
@@ -75,6 +75,7 @@ extern ProxyIpcFakes g_ipc;
 struct ProxyShmFakes {
   ncclResult_t openResult, closeResult, unlinkResult;
   int opens, closes, unlinks, lastRefcount;
+  size_t lastSize;
   std::string lastPath;
 };
 extern ProxyShmFakes g_shm;

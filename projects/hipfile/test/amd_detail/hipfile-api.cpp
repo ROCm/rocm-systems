@@ -44,6 +44,7 @@
 #include <optional>
 #include <stdexcept>
 #include <sys/types.h>
+#include <syslog.h>
 #include <system_error>
 #include <vector>
 
@@ -102,6 +103,15 @@ struct HipFileUnit : public HipFileUnopened {
         EXPECT_CALL(mock_state, getFileAndBuffer(param.fh, param.u.batch.devPtr_base))
             .WillOnce(Return(file_buffer_pair{batch_file, batch_buffer}));
     }
+
+    /// @brief Create a mock batch context with the given capacity.
+    static std::shared_ptr<StrictMock<MBatchContext>>
+    makeBatchContext(unsigned capacity = IBatchContext::MAX_SIZE)
+    {
+        auto context = std::make_shared<StrictMock<MBatchContext>>();
+        EXPECT_CALL(*context, getCapacity).WillRepeatedly(Return(capacity));
+        return context;
+    }
 };
 
 TEST_F(HipFileUnit, TestHipFileBatchIOSetupSuccess)
@@ -137,7 +147,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitSuccess)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
     expectBatchLookup(io_param);
@@ -155,7 +165,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitBadHandle)
 {
     hipFileBatchHandle_t                       b_handle = nullptr;
     hipFileIOParams_t                          io_param;
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Throw(InvalidBatchHandle()));
     EXPECT_CALL(*mock_b_context, submitOperations(_)).Times(0);
@@ -169,7 +179,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitBadArgument)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
     expectBatchLookup(io_param);
@@ -183,7 +193,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitBatchFull)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
     expectBatchLookup(io_param);
@@ -193,11 +203,46 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitBatchFull)
     ASSERT_EQ(result, HipFileOpError(hipFileBatchFull));
 }
 
+TEST_F(HipFileUnit, TestHipFileBatchIOSubmitAtCapacity)
+{
+    hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
+    hipFileIOParams_t                          io_param = makeBatchParam();
+    std::array<hipFileIOParams_t, 2>           io_params{io_param, io_param};
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext(io_params.size());
+
+    EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
+    EXPECT_CALL(mock_state, getFileAndBuffer(io_param.fh, io_param.u.batch.devPtr_base))
+        .Times(2)
+        .WillRepeatedly(Return(file_buffer_pair{batch_file, batch_buffer}));
+    EXPECT_CALL(*mock_b_context, submitOperations(_)).WillOnce([](BatchOperations ops) {
+        EXPECT_EQ(ops.size(), 2);
+    });
+
+    auto result = hipFileBatchIOSubmit(b_handle, io_params.size(), io_params.data(), 0);
+    ASSERT_EQ(result, HIPFILE_SUCCESS);
+}
+
+TEST_F(HipFileUnit, TestHipFileBatchIOSubmitExceedsCapacity)
+{
+    hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
+    hipFileIOParams_t                          io_param = makeBatchParam();
+    std::array<hipFileIOParams_t, 2>           io_params{io_param, io_param};
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext(io_params.size() - 1);
+
+    // The submission is rejected before any request is read.
+    EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
+    EXPECT_CALL(mock_state, getFileAndBuffer).Times(0);
+    EXPECT_CALL(*mock_b_context, submitOperations).Times(0);
+
+    auto result = hipFileBatchIOSubmit(b_handle, io_params.size(), io_params.data(), 0);
+    ASSERT_EQ(result, HipFileOpError(hipFileBatchFull));
+}
+
 TEST_F(HipFileUnit, TestHipFileBatchIOSubmitInvalidOperation)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
     io_param.u.batch.file_offset                              = -1;
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
@@ -212,7 +257,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitNegativeBufferOffset)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
     io_param.u.batch.devPtr_offset                            = -1;
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
@@ -227,7 +272,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitBufferOffsetTooLarge)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
     // The mocked buffer is one byte long, so any offset is past its end.
     io_param.u.batch.devPtr_offset = 1;
 
@@ -243,7 +288,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitIOSizeTooLarge)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
     // The mocked buffer is one byte long.
     io_param.u.batch.size = 2;
 
@@ -259,7 +304,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitInvalidOpcode)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
     io_param.opcode = invalidEnum<hipFileOpcode_t>(maxEnum<hipFileOpcode_t>());
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
@@ -274,7 +319,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitInvalidMode)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
     io_param.mode = invalidEnum<hipFileBatchMode_t>(maxEnum<hipFileBatchMode_t>());
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
@@ -290,7 +335,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitInvalidSecondOperationDoesNotSubmit)
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
     std::array<hipFileIOParams_t, 2>           io_params{io_param, io_param};
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
     io_params[1].u.batch.file_offset                          = -1;
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
@@ -307,7 +352,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitFileNotRegistered)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
     EXPECT_CALL(mock_state, getFileAndBuffer(io_param.fh, io_param.u.batch.devPtr_base))
@@ -322,7 +367,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitDriverNotInitialized)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
     EXPECT_CALL(mock_state, getFileAndBuffer(io_param.fh, io_param.u.batch.devPtr_base))
@@ -337,7 +382,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitInvalidMemoryType)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
     hipFileIOParams_t                          io_param = makeBatchParam();
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
     EXPECT_CALL(mock_state, getFileAndBuffer(io_param.fh, io_param.u.batch.devPtr_base))
@@ -351,7 +396,7 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitInvalidMemoryType)
 TEST_F(HipFileUnit, TestHipFileBatchIOSubmitNullptrParams)
 {
     hipFileBatchHandle_t                       b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
-    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
 
     // With a nullptr iocbp, the API must reject the call before
     // ever reaching the batch context (avoids dereferencing the nullptr).
@@ -617,6 +662,7 @@ struct HipFileIoParam : public TestWithParam<IoType> {
     const void                      *unreg_bufptr{reinterpret_cast<void *>(0xFACEFEED)};
     shared_ptr<StrictMock<MBackend>> mbackend{make_shared<StrictMock<MBackend>>()};
     vector<shared_ptr<Backend>>      mbackends{mbackend};
+    vector<hipMemoryType>            unsupported_memory_types;
 
     HipFileIoParam()
     {
@@ -632,6 +678,9 @@ struct HipFileIoParam : public TestWithParam<IoType> {
             expect_buffer_registration(mhip, hipMemoryTypeDevice);
             Context<DriverState>::get()->registerBuffer(bufptr, buflen, 0);
         }
+
+        vector supported_memory_types = set_union(SupportedFastpathMemoryTypes, SupportedHostMemoryTypes);
+        unsupported_memory_types      = set_difference(KnownHipMemoryTypes, supported_memory_types);
     }
 };
 
@@ -639,12 +688,12 @@ TEST_P(HipFileIoParam, HipFileIoHandlesHipPointerGetAttributesError)
 {
     StrictMock<MHip> mhip;
     EXPECT_CALL(mhip, hipPointerGetAttributes).WillOnce(testing::Throw(Hip::RuntimeError(hipErrorUnknown)));
-    ASSERT_EQ(hipFileIo(GetParam(), file_handle, unreg_bufptr, 0, 0, 0, mbackends), -hipErrorUnknown);
+    ASSERT_EQ(hipFileIo(GetParam(), file_handle, unreg_bufptr, 0, 0, 0, mbackends), -hipFileHipDriverError);
 }
 
 TEST_P(HipFileIoParam, HipFileIoHandlesUnsupportedHipMemoryType)
 {
-    for (const auto memoryType : UnsupportedHipMemoryTypes) {
+    for (const auto memoryType : unsupported_memory_types) {
         StrictMock<MHip>      mhip;
         hipPointerAttribute_t attrs{};
         attrs.type = memoryType;
@@ -673,7 +722,7 @@ TEST_P(HipFileIoParam, HipFileIoHandlesHipRuntimeError)
 {
     EXPECT_CALL(*mbackend, score).WillOnce(Return(1));
     EXPECT_CALL(*mbackend, io).WillOnce(Throw(Hip::RuntimeError(hipErrorUnknown)));
-    ASSERT_EQ(hipFileIo(GetParam(), file_handle, bufptr, buflen, 0, 0, mbackends), -hipErrorUnknown);
+    ASSERT_EQ(hipFileIo(GetParam(), file_handle, bufptr, buflen, 0, 0, mbackends), -hipFileHipDriverError);
 }
 
 TEST_P(HipFileIoParam, HipFileIoHandlesInvalidArgumentError)
@@ -920,16 +969,19 @@ TEST_F(HipFileGetStatsL1, DerivesAverageLatency)
     EXPECT_EQ(out.write_lat_avg_us, 0u);
 }
 
-TEST_F(HipFileGetStatsL1, DerivesBandwidth)
+TEST_F(HipFileGetStatsL1, DerivesBandwidthFromBusyTimeNotLatency)
 {
-    // 1e6 bytes over 1e6 us -> 1e6 bytes/sec
+    // 1e6 bytes over 1e6 us of wall-clock busy time -> 1e6 bytes/sec. The summed
+    // latency is deliberately half the busy time (as if two IOs overlapped); using
+    // it would wrongly report 2e6 bytes/sec. Bandwidth must use the busy time.
     stats.getPerGpuStats(0, StatsBackend::Fastpath)
         ->ioSizeBytes[static_cast<size_t>(IoType::Read)]
         .buckets[0] = 1000000;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->ioCount[static_cast<size_t>(IoType::Read)].buckets[0] =
-        1;
+        2;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->ioTimeUs[static_cast<size_t>(IoType::Read)].buckets[0] =
-        1000000;
+        2000000;
+    stats.busyByType(IoType::Read)->busyUs = 1000000;
 
     hipFileStatsLevel1_t out{};
     ASSERT_EQ(hipFileGetStatsL1(&out), HIPFILE_SUCCESS);
@@ -1109,7 +1161,10 @@ TEST_F(HipFileGetStatsL3, PerGpuUuidPopulated)
 
 TEST_F(HipFileGetStatsL3, PerGpuUuidZeroFilledOnHipError)
 {
+    const StrictMock<MSys> msys{};
+
     EXPECT_CALL(mhip, hipDeviceGetUuid(0)).WillOnce(testing::Throw(Hip::RuntimeError{hipErrorInvalidDevice}));
+    EXPECT_CALL(msys, syslog(LOG_WARNING, HasSubstr("UUID of GPU 0")));
 
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->inUse = 1;
 
@@ -1147,19 +1202,24 @@ TEST_F(HipFileGetStatsL3, PerGpuErrorCountsPopulated)
     EXPECT_EQ(out.per_gpu_stats[0].n_writes_err, 9u);
 }
 
-TEST_F(HipFileGetStatsL3, PerGpuBandwidthDerived)
+TEST_F(HipFileGetStatsL3, PerGpuBandwidthDerivedFromBusyTime)
 {
-    // 1e6 bytes over 1e6 us -> 1e6 bytes/sec
+    // 1e6 bytes over 1e6 us of this GPU's wall-clock busy time -> 1e6 bytes/sec.
+    // The summed latency is twice the busy time (overlapping IO); bandwidth must
+    // use the busy time, not the latency.
     stats.getPerGpuStats(0, StatsBackend::Fastpath)
         ->ioSizeBytes[static_cast<size_t>(IoType::Read)]
         .buckets[0] = 1000000;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->ioTimeUs[static_cast<size_t>(IoType::Read)].buckets[0] =
-        1000000;
+        2000000;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->inUse = 1;
+    stats.busyByGpuType(0, IoType::Read)->busyUs           = 1000000;
 
     hipFileStatsLevel3_t out{};
     ASSERT_EQ(hipFileGetStatsL3(&out), HIPFILE_SUCCESS);
     EXPECT_EQ(out.per_gpu_stats[0].read_bw_bytes_per_sec, 1000000u);
+    // The duration field keeps carrying the summed latency.
+    EXPECT_EQ(out.per_gpu_stats[0].read_duration_us, 2000000u);
 }
 
 TEST_F(HipFileGetStatsL3, InactiveGpuSlotIsZero)

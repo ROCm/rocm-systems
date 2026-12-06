@@ -198,6 +198,8 @@ static inline mlx5dv_devx_umem* mlx5_umem_reg(const mlx5dv_funcs_t& mlx5dv,
   // to use dmabuf_fd, set comp_mask = MLX5DV_UMEM_MASK_DMABUF
   if (ibv.is_dmabuf_supported() && is_device_ptr(addr)) {
     CHECK_HSA(hsa_amd_portable_export_dmabuf(addr, size, &dmabuf_fd, &dmabuf_offset));
+    // man 3 mlx5dv_devx_umem_reg_ex: 'addr is interpreted as the starting offset of the dmabuf'
+    umem_in.addr = reinterpret_cast<void*>(dmabuf_offset);
     umem_in.comp_mask = MLX5DV_UMEM_MASK_DMABUF;
     umem_in.dmabuf_fd = dmabuf_fd;
   }
@@ -311,6 +313,24 @@ static inline void mlx5_query_rmac(const mlx5dv_funcs_t& mlx5dv,
   CHECK_ZERO(err, "ibv_destroy_ah");
 }
 
+static const char* mlx5dv_devx_alloc_uar_error_cause(int errnum) {
+  switch (errnum) {
+  case ENOMEM:
+    /* Tried to allocate too many UARs, usually caused by ROCSHMEM_MAX_NUM_CONTEXTS. */
+    return "Maximum UAR allocation limit reached, cannot allocate additional UARs. "
+           "Try decreasing ROCSHMEM_MAX_NUM_CONTEXTS and ROCSHMEM_NUM_QPS_PER_PE_{DEFAULT,USR}_CTX: "
+           "rocshmem_n_pes() * (ROCSHMEM_NUM_QPS_PER_PE_DEFAULT_CTX + "
+                               "ROCSHMEM_NUM_QPS_PER_PE_USR_CTX * ROCSHMEM_MAX_NUM_CONTEXTS) < 4096.";
+  case EOPNOTSUPP:
+    /* It is recommended that the user upgrade their network stack.
+     * However, this is a fall-back mechanism to notify the user of this issue. */
+    return "MLX5DV_UAR_ALLOC_TYPE_NC_DEDICATED is not supported by the installed rdma-core/OFED. "
+           "Please upgrade network stack to rdma-core v45 or later.";
+  default:
+    return "Unknown cause.";
+  }
+}
+
 int mlx5dv_funcs_t::create_qp(mlx5_devx_qp& qp, struct ibv_context *ctx,
                               struct ibv_pd* pd, uint16_t sq_depth) {
   const mlx5dv_funcs_t& mlx5dv = *this;
@@ -344,15 +364,10 @@ int mlx5dv_funcs_t::create_qp(mlx5_devx_qp& qp, struct ibv_context *ctx,
   errno = 0;
   qp.uar = mlx5dv.devx_alloc_uar(qp.ctx, MLX5DV_UAR_ALLOC_TYPE_NC_DEDICATED);
 
-  /* It is recommended that the user upgrade their network stack.
-   * However, this is a fall-back mechanism to notify the user of this issue.  */
-  if (!qp.uar && EOPNOTSUPP == errno) {
-    fprintf(stderr,
-            "[Warning] Cannot provide dedicated DBs to each QP, "
-            "rocSHMEM correctness is not guaranteed "
-            "MLX5DV_UAR_ALLOC_TYPE_NC_DEDICATED is not supported by the installed rdma-core/OFED."
-            "Please upgrade network stack to rdma-core v45 or later.\n");
-
+  if (!qp.uar) {
+    LOG_WARN("Cannot provide dedicated doorbells to each queue pair, "
+             "rocSHMEM correctness is not guaranteed: %s (errno %d: %s)",
+             mlx5dv_devx_alloc_uar_error_cause(errno), errno, strerror(errno));
     qp.uar = mlx5dv.devx_alloc_uar(qp.ctx, MLX5DV_UAR_ALLOC_TYPE_BF);
   }
   CHECK_NNULL(qp.uar, "mlx5dv_devx_alloc_uar");
