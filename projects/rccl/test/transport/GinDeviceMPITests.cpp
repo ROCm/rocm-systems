@@ -329,11 +329,20 @@ std::string sdmaInternalA2AEnvSkipReason() {
   return "";
 }
 
+// Across hosts Anvil SDMA stays active only in a fabric pod every rank opted in to.
+bool anvilSdmaActive(ncclComm_t comm) {
+  ncclCommProperties_t props = NCCL_COMM_PROPERTIES_INITIALIZER;
+  return ncclCommQueryProperties(comm, &props) == ncclSuccess && props.ginSupport[NCCL_GIN_TYPE_ANVIL_SDMA];
+}
+
 // Comm-side subset of ncclAllToAllGinSdmaEligible in gin_alltoall_sdma.cu, which is
 // the source of truth. Skipping keeps an ineligible setup from failing opaquely.
 std::string sdmaInternalA2ACommSkipReason(ncclComm_t comm) {
-  if (comm->nNodes != 1 || comm->topo->nHosts > 1)
-    return "GIN-SDMA alltoall is scaleup on one host only (requires nNodes=1 and nHosts=1)";
+  if (comm->nNodes != 1)
+    return "GIN-SDMA alltoall is scaleup only (requires nNodes=1)";
+  if (comm->topo->nHosts > 1 && !anvilSdmaActive(comm))
+    return "GIN-SDMA alltoall across hosts requires a fabric pod (RCCL_GIN_ANVIL_FABRIC_POD=1, "
+           "RCCL_GIN_ANVIL_FABRIC_MEM=1)";
   if (!comm->symmetricSupport)
     return "GIN-SDMA alltoall requires symmetric memory support";
   if (comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL)
@@ -363,8 +372,11 @@ std::string sdmaInternalAgCommSkipReason(ncclComm_t comm) {
     if (gfx1250 == nullptr || std::strcmp(gfx1250, "1") != 0)
       return "GIN-SDMA allgather on gfx1250 requires NCCL_GIN_ALLGATHER_GFX1250_ENABLE=1";
   }
-  if (comm->nNodes != 1 || comm->topo->nHosts > 1)
-    return "GIN-SDMA allgather is scaleup on one host only (requires nNodes=1 and nHosts=1)";
+  if (comm->nNodes != 1)
+    return "GIN-SDMA allgather is scaleup only (requires nNodes=1)";
+  if (comm->topo->nHosts > 1 && !anvilSdmaActive(comm))
+    return "GIN-SDMA allgather across hosts requires a fabric pod (RCCL_GIN_ANVIL_FABRIC_POD=1, "
+           "RCCL_GIN_ANVIL_FABRIC_MEM=1)";
   if (!comm->symmetricSupport)
     return "GIN-SDMA allgather requires symmetric memory support";
   if (comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL)
@@ -5328,7 +5340,8 @@ TEST_F(GinMPIDeviceTests, Alltoall_SdmaInternal) {
   ASSERT_GE(nRanks, 2);
   ASSERT_LE(nRanks, 8);
 
-  // Mirrors the NCCL_GIN_A2A_SDMA_MIN_BYTES default (enforced by the env skip).
+  // The NCCL_GIN_A2A_SDMA_MIN_BYTES default (the env skip keeps it unset) is 8 MiB per peer,
+  // or just over 256 KiB on gfx1250, so these sizes hit the same tiers on every arch.
   // Below it ncclAllToAllGinSdma runs ncclGinA2AKernel<false>, at or above <true>.
   constexpr size_t kSdmaMinBytesPerPeer = size_t{8} << 20;
   const std::vector<size_t> counts = {
