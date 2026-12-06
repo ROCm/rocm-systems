@@ -4,6 +4,12 @@
   "breaks": [
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_gfx_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_mm_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
-    {"path": "semantics/field:amdsmi_apu_metrics_t.average_vcn_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"}
+    {"path": "semantics/field:amdsmi_apu_metrics_t.average_vcn_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
+    {"path": "semantics/field:amdsmi_od_volt_freq_data_t.curr_fclk_range", "old": {"unit": ["MHz"]}, "new": {"unit": ["Hz"]}, "why": "#17598: the header said MHz; the API returns Hz"},
+    {"path": "semantics/field:amdsmi_od_volt_freq_data_t.curr_mclk_range", "old": {"unit": ["MHz"]}, "new": {"unit": ["Hz"]}, "why": "#17598: the header said MHz; the API returns Hz"},
+    {"path": "semantics/field:amdsmi_od_volt_freq_data_t.curr_sclk_range", "old": {"unit": ["MHz"]}, "new": {"unit": ["Hz"]}, "why": "#17598: the header said MHz; the API returns Hz"},
+    {"path": "semantics/field:amdsmi_od_volt_freq_data_t.fclk_freq_limits", "old": {"unit": ["MHz"]}, "new": {"unit": ["Hz"]}, "why": "#17598: the header said MHz; the API returns Hz"},
+    {"path": "semantics/field:amdsmi_od_volt_freq_data_t.mclk_freq_limits", "old": {"unit": ["MHz"]}, "new": {"unit": ["Hz"]}, "why": "#17598: the header said MHz; the API returns Hz"},
+    {"path": "semantics/field:amdsmi_od_volt_freq_data_t.sclk_freq_limits", "old": {"unit": ["MHz"]}, "new": {"unit": ["Hz"]}, "why": "#17598: the header said MHz; the API returns Hz"}
   ]
 }
