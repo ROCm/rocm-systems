@@ -3258,6 +3258,7 @@ TEST(RcclDdaTierThresholds, SymTdmWindowPerArch)
     EXPECT_EQ(spx->symTdmMaxR2[ncclFuncAllGather], 128 * MiB);
     EXPECT_EQ(spx->symTdmMaxR2Graph[ncclFuncAllGather], 4096 * MiB);
     EXPECT_EQ(spx->symTdmCrossTrayMaxR2[ncclFuncAllGather], 512 * MiB);
+    EXPECT_EQ(spx->symTdmCrossTrayMaxShardR2[ncclFuncAllGather], 32 * MiB);
     const rcclArchThresholds* tables[] = {spx, rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX),
                                           rcclGetArchThresholds("gfx950"), rcclGetArchThresholds("gfx942")};
     for (const rcclArchThresholds* t : tables)
@@ -3270,6 +3271,7 @@ TEST(RcclDdaTierThresholds, SymTdmWindowPerArch)
             EXPECT_EQ(t->symTdmMaxR2[f], 0u) << f;
             EXPECT_EQ(t->symTdmMaxR2Graph[f], 0u) << f;
             EXPECT_EQ(t->symTdmCrossTrayMaxR2[f], 0u) << f;
+            EXPECT_EQ(t->symTdmCrossTrayMaxShardR2[f], 0u) << f;
         }
     }
 }
