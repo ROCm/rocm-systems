@@ -10,9 +10,9 @@ This driver validates CI execution and captured output, not the accuracy of
 profiler timings. Profiler/report correctness fixes are owned by PR #11881 and
 separate follow-ups; failed output checks remain visible here.
 
-AllToAll is intentionally excluded. Its current fallback is represented as
-grouped P2P Send/Recv tasks, while the ACCL plugin currently correlates only
-collective event parents. That work belongs in a separate RCCL/profiler ticket.
+AllToAll is not in the sweep yet. The plugin records AlltoAll calls that RCCL
+runs as per-peer Send/Recv tasks, as it does Direct AllGather, but RCCL also has
+pivot, CE and GDA AlltoAll paths whose coverage on this cluster is unchecked.
 """
 
 from __future__ import annotations
@@ -202,6 +202,22 @@ def message_sizes(config: RunConfig, collective: str) -> set[int]:
         sizes.add(count * 4)
         size *= config.step_factor
     return sizes
+
+
+def direct_allgather_max_bytes(config: RunConfig) -> int | None:
+    """Largest per-rank AllGather descriptor size RCCL runs as Direct AllGather.
+
+    Mirrors rcclSelectAllGather (src/rccl_wrap.cc) on gfx950 with no RCCL_DDA_*,
+    RCCL_HIERARCHICAL_* or RCCL_DIRECT_ALLGATHER_* override and no AINIC. Direct
+    needs a rank count that is a multiple of 8 and takes every call whose total
+    buffer is at most nodes * 2 MiB, but only on 2 to 7 nodes: DDA AllGather
+    comes first on one node, and hierarchical AllGather from 8 nodes, and each
+    takes every size Direct would. Returns None when Direct is never taken. The
+    plugin records those calls with coll_algo "P2P".
+    """
+    if config.ranks % 8 or not 2 <= config.nodes <= 7:
+        return None
+    return config.nodes * 2 * 1024**2 // config.ranks
 
 
 def _find_artifact(root: Path, relative_path: str, name: str) -> Path:
@@ -698,13 +714,21 @@ def validate_collective_output(
     expected_ranks: int,
     warmup_iterations: int,
     expected_sizes: set[int] | None = None,
+    p2p_max_bytes: int | None = None,
 ) -> dict:
+    """Validate one collective's profiler output.
+
+    p2p_max_bytes is the largest size RCCL should run as per-peer Send/Recv
+    tasks, which the plugin records as coll_algo "P2P": smaller-or-equal sizes
+    must be P2P and larger ones must not. None means no record may be P2P.
+    """
     files = sorted(output_dir.glob("*.jsonl")) if output_dir.is_dir() else []
     if not files:
         raise ValueError(f"No profiler JSONL files in {output_dir}")
 
     rank_sizes: dict[int, set[int]] = {}
     sample_counts: dict[tuple[int, int], int] = {}
+    wrong_path: set[tuple[int, str]] = set()
     record_count = 0
 
     for path in files:
@@ -776,6 +800,11 @@ def validate_collective_output(
             if not isinstance(kernel_events, list) or not kernel_events:
                 raise ValueError(f"Missing kernel events in {path}")
 
+            algo = coll_perf.get("coll_algo")
+            expect_p2p = p2p_max_bytes is not None and size <= p2p_max_bytes
+            if (algo == "P2P") != expect_p2p:
+                wrong_path.add((size, str(algo)))
+
             rank_sizes.setdefault(rank, set()).add(size)
             key = (rank, size)
             sample_counts[key] = sample_counts.get(key, 0) + 1
@@ -783,6 +812,18 @@ def validate_collective_output(
             record_count += 1
         if file_records == 0:
             raise ValueError(f"No collective records in {path}")
+
+    if wrong_path:
+        rule = (
+            "no size may be recorded as coll_algo P2P"
+            if p2p_max_bytes is None
+            else f"sizes <= {p2p_max_bytes} must be recorded as coll_algo P2P "
+            "and larger ones must not"
+        )
+        raise ValueError(
+            f"P2P path mismatch in {output_dir}: {rule}; got "
+            + ", ".join(f"size={size} algo={algo}" for size, algo in sorted(wrong_path))
+        )
 
     expected_rank_set = set(range(expected_ranks))
     observed_rank_set = set(rank_sizes)
@@ -924,8 +965,8 @@ def build_manifest(
         },
         "deferred": {
             "alltoall_perf": (
-                "Requires ACCL support for ncclProfileP2p parent correlation; "
-                "tracked separately from AICOMRCCL-2172."
+                "Coverage of RCCL's pivot, CE and GDA AlltoAll paths under the "
+                "profiler is unchecked."
             )
         },
         "environment": RUBY_RCCL_ENV,
@@ -1070,6 +1111,9 @@ def main() -> int:
                 config.ranks,
                 config.warmup_iterations,
                 expected_sizes[expected_name],
+                direct_allgather_max_bytes(config)
+                if expected_name == "AllGather"
+                else None,
             )
         except (OSError, ValueError) as exc:
             errors.append(f"{binary}: {exc}")
