@@ -19,6 +19,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <syslog.h>
+#include <unordered_map>
 #include <utility>
 
 using namespace std;
@@ -265,29 +266,61 @@ DriverState::incrRefCount()
 void
 DriverState::decrRefCount()
 {
-    unique_lock<shared_mutex> ulock{state_mutex};
+    // What the driver held when the count reached zero. It's released after
+    // state_mutex is, since releasing it waits for batch operations, closes
+    // files, and makes HIP calls. Declared in this order so that buffers are
+    // released before files if the teardown throws.
+    unique_ptr<FileMap>       old_file_map;
+    unique_ptr<BufferMap>     old_buffer_map;
+    BatchContextMap::Contexts old_batch_contexts;
 
-    // Check and decrement under the same lock, so that concurrent callers
-    // can't both see a count of one and both decrement it
-    if (ref_count == 0) {
-        throw DriverNotInitialized();
+    {
+        unique_lock<shared_mutex> ulock{state_mutex};
+
+        // Check and decrement under the same lock, so that concurrent callers
+        // can't both see a count of one and both decrement it
+        if (ref_count == 0) {
+            throw DriverNotInitialized();
+        }
+
+        if (ref_count == 1) {
+            // Swap in empty maps, so that registrations made once the lock is
+            // released go into the new ones. Allocate them first, so that a
+            // failure leaves the state unchanged.
+            auto new_file_map   = std::make_unique<FileMap>();
+            auto new_buffer_map = std::make_unique<BufferMap>();
+            old_file_map        = std::exchange(file_map, std::move(new_file_map));
+            old_buffer_map      = std::exchange(buffer_map, std::move(new_buffer_map));
+
+            // The batch map has its own lock, and is used without state_mutex,
+            // so it's emptied rather than replaced
+            old_batch_contexts = batch_map->detach();
+        }
+
+        ref_count--;
     }
 
-    ref_count--;
+    if (!old_file_map) {
+        return;
+    }
 
-    // Clear the maps if the reference count just hit zero
-    if (ref_count == 0) {
-        batch_map->clear();
-        buffer_map->clear();
-        file_map->clear();
-        for (auto &backend : getBackends()) {
-            try {
-                backend->driver_state_teardown();
-            }
-            catch (...) {
-                // Keep going, so the other backends are torn down too
-                Context<Sys>::get()->syslog(LOG_ERR, "Unable to tear down a backend's driver state");
-            }
+    for (const auto &entry : old_batch_contexts) {
+        entry.second->cancelOperationsAndWait();
+    }
+    old_batch_contexts.clear();
+
+    // Clear the maps before they're destroyed. Their destructors log entries
+    // that are still in use, and in-flight I/O can still hold some.
+    old_buffer_map->clear();
+    old_file_map->clear();
+
+    for (auto &backend : getBackends()) {
+        try {
+            backend->driver_state_teardown();
+        }
+        catch (...) {
+            // Keep going, so the other backends are torn down too
+            Context<Sys>::get()->syslog(LOG_ERR, "Unable to tear down a backend's driver state");
         }
     }
 }
