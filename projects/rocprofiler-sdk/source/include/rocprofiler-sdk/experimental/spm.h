@@ -38,6 +38,10 @@ typedef enum ROCPROFILER_SDK_EXPERIMENTAL rocprofiler_spm_parameter_type_t
     ROCPROFILER_SPM_PARAMETER_TYPE_NONE = 0,
     ROCPROFILER_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL_SCLK_CYCLES,
     ROCPROFILER_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL_REFCLK_CYCLES,
+    // Internal use only. SDK injects this to choose whether end_pkt waits for consumer drain
+    // before the unconditional stop packet.
+    // It is not intended to be accepted from end-user config paths.
+    ROCPROFILER_SPM_PARAMETER_TYPE_EMIT_WAIT_BEFORE_STOP,
     ROCPROFILER_SPM_PARAMETER_TYPE_LAST,
 } rocprofiler_spm_parameter_type_t;
 

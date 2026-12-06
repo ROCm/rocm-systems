@@ -94,10 +94,14 @@ namespace
 std::unique_ptr<hsa::SPMPacket>
 construct_aql_pkt(std::shared_ptr<spm::spm_counter_config>& profile)
 {
+    auto spm_parameters = profile->spm_parameters;
+    spm_parameters.push_back({.size  = sizeof(rocprofiler_spm_parameters_t),
+                              .type  = ROCPROFILER_SPM_PARAMETER_TYPE_EMIT_WAIT_BEFORE_STOP,
+                              .value = 0});
     auto pkt = rocprofiler::aql::spm_construct_packet(
         CHECK_NOTNULL(profile->agent)->id,
         std::vector<counters::Metric>{profile->metrics.begin(), profile->metrics.end()},
-        profile->spm_parameters);
+        spm_parameters);
     if(!pkt)
     {
         ROCP_ERROR << "SPM device counting packet construction failed";
