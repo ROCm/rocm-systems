@@ -559,8 +559,9 @@ warnings have their own suppression mechanism, described under
   them.
 - **Sanitizer-clean**: the unit tests must run without a report from any
   sanitizer, and any change that involves pointers, memory, or concurrency
-  must be tested this way. The sanitizers need Clang (`amdclang++` or
-  `clang++`). Build in two build directories, one configured with
+  must be tested this way. The sanitizers work with Clang (`amdclang++` or
+  `clang++`) and GCC, but GCC has fewer of the checks, so use Clang if you
+  build with only one. Build in two build directories, one configured with
   `-DHIPFILE_USE_SANITIZERS=ON` (AddressSanitizer, LeakSanitizer,
   UndefinedBehaviorSanitizer, and the other checks listed in
   [`HipFileSanitizers.cmake`](cmake/HipFileSanitizers.cmake)) and one with
@@ -576,9 +577,9 @@ warnings have their own suppression mechanism, described under
   the ROCm runtime; don't add suppressions for hipFile's own code. Don't add
   sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
-  with `amdclang++`, which also runs the `batch_mt` and `state_mt` stress
-  tests under ThreadSanitizer (`state_mt` on an AIS runner, since it needs a
-  GPU).
+  with `amdclang++` and `g++`, which also runs the `batch_mt` stress test
+  under ThreadSanitizer with both, and the `state_mt` stress test with
+  `amdclang++` on an AIS runner, since it needs a GPU.
 - **Advisory: valgrind-clean.** Valgrind's memcheck finds reads of
   uninitialized memory, which the sanitizers don't look for. Run it on the
   unit tests in a GCC build without the sanitizers (valgrind can't run a

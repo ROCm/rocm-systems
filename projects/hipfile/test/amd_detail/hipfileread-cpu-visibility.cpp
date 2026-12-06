@@ -617,7 +617,10 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
                         const ReadState state{read_state.load(std::memory_order_acquire)};
                         // The acquire load orders cacheable memory, but PCIe GPU memory is mapped
                         // write-combined, which x86 allows to be read speculatively and out of order.
+                        // The fence orders reads of GPU memory, which ThreadSanitizer doesn't track.
+                        HIPFILE_WARN_TSAN_FENCE_OFF
                         std::atomic_thread_fence(std::memory_order_seq_cst);
+                        HIPFILE_WARN_TSAN_FENCE_ON
                         const uint32_t observed{*value};
                         if (observed == new_value) {
                             break;
