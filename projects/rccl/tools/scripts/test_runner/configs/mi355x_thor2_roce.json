@@ -2507,6 +2507,30 @@
       },
       "description": "Forced PAT at 4 ranks with RCCL_PAT_SHARED_QPS=0, so ReduceScatter and AllGather each build their own connection set; the flag is cached for the process lifetime, so it is set here before launch."
     },
+    "allreduce_bias_tree_simple_mpi": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 16,
+      "num_nodes": 2,
+      "num_gpus": 8,
+      "timeout": 300,
+      "description": "ncclAllReduceWithBias under forced Tree + Simple at 16 ranks on 2 nodes. With a bias buffer Tree + Simple runs the split tree kernel (runTreeSplit). On gfx942 and gfx950 tuning drops Tree + Simple when every rank is on one node, so this needs 2 nodes. rccl_wrap.cc caches per process whether NCCL_ALGO and NCCL_PROTO are set, so they are set here before launch.",
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "NCCL_ALGO": "Tree",
+        "NCCL_PROTO": "Simple"
+      },
+      "tests": [
+        {
+          "name": "AllReduceBiasMPITests_TreeSimple",
+          "description": "AllReduce with bias (sum, max; float, bf16; two counts) is correct and the profiler reports algo TREE, proto SIMPLE on every call.",
+          "test_filter": "AllReduceBiasMPITest.TreeSimple",
+          "timeout": 300
+        }
+      ]
+    },
     "ubr_multi_node": {
       "extends": "default",
       "is_gtest": true,
@@ -6192,6 +6216,12 @@
       "name": "PAT Forced MPI Tests - 4-Rank (separate connection sets)",
       "description": "The same rows with RCCL_PAT_SHARED_QPS=0",
       "config": "pat_forced_mpi_tests_separate_qps",
+      "enabled": true
+    },
+    {
+      "name": "AllReduce Bias Tree/Simple MPI Tests - 16-Rank (2-Node)",
+      "description": "ncclAllReduceWithBias under forced Tree + Simple on 16 ranks over 2 nodes, algo checked through the recorder profiler plugin",
+      "config": "allreduce_bias_tree_simple_mpi",
       "enabled": true
     },
     {
