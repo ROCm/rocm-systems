@@ -26,7 +26,7 @@
 // RCCL_DDA_AG_HIER: 1 (default) lets the selector take the hierarchical fabric AllGather inside the arch table's
 // ddaAgHier window; 0 turns it off.
 RCCL_PARAM(DdaAgHier, "DDA_AG_HIER", 1);
-// RCCL_DDA_AG_HIER_BLOCKS: grid size, at most the init block cap. 0 (default) = kDdaAgHierDefaultBlocks.
+// RCCL_DDA_AG_HIER_BLOCKS: grid size, at most the init block cap. 0 (default) = 96 for up to 16 ranks, 64 above.
 // Must be the same on every rank.
 RCCL_PARAM(DdaAgHierBlocks, "DDA_AG_HIER_BLOCKS", 0);
 // RCCL_DDA_AG_HIER_CHUNK_BYTES: largest chunk a block moves between flags. 0 (default) = kDdaAgHierDefaultChunkBytes;
@@ -39,14 +39,18 @@ using dda::common::kDdaAgHierMaxScaleIn;
 using nccl_dda_detail::DdaFabricBarrierState;
 
 constexpr uint32_t kDdaAgHierThreads = 256;
-constexpr size_t kDdaAgHierDefaultBlocks = 64;
-// Matches ncclSymkAgHierMaxChunkBytes of the symmetric hierarchical AllGather.
-constexpr size_t kDdaAgHierDefaultChunkBytes = 256 << 10;
+// Default grid: 96 blocks up to 16 ranks, 64 above.
+constexpr size_t kDdaAgHierDefaultBlocksSmall = 96;
+constexpr size_t kDdaAgHierDefaultBlocksLarge = 64;
+constexpr int kDdaAgHierSmallCommMaxRanks = 16;
+constexpr size_t kDdaAgHierDefaultChunkBytes = 32 << 10;
 
 // Every rank gets the same grid: it depends only on the chunk size, the env and the init-time block cap.
 static inline std::pair<dim3, dim3> ddaAllGatherFabricHierGeom(ncclComm* comm, size_t bytes) {
   const int64_t forced = rcclParamDdaAgHierBlocks();
-  size_t blocks = forced > 0 ? static_cast<size_t>(forced) : kDdaAgHierDefaultBlocks;
+  const size_t defaultBlocks =
+    comm->nRanks <= kDdaAgHierSmallCommMaxRanks ? kDdaAgHierDefaultBlocksSmall : kDdaAgHierDefaultBlocksLarge;
+  size_t blocks = forced > 0 ? static_cast<size_t>(forced) : defaultBlocks;
   // No block without a full row of lines to copy.
   blocks = std::min(blocks, std::max<size_t>(1, bytes / sizeof(uint4) / kDdaAgHierThreads));
   blocks = std::min(blocks, static_cast<size_t>(std::max(comm->ddaFabricMaxBlocks, 1)));

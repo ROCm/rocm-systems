@@ -1531,7 +1531,12 @@ int rcclDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t totalBytes) {
 
 static bool rcclDdaFabricAgHierInWindow(const ncclComm* comm, size_t totalBytes) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
-  return table != nullptr && rcclWindowFits(totalBytes, table->ddaAgHierMinBytes, table->ddaAgHierMaxBytes);
+  if (table == nullptr) return false;
+  const bool manyNodes = table->ddaAgHierManyNodes > 0 && comm->nNodes >= table->ddaAgHierManyNodes;
+  const size_t maxBytes = manyNodes ? table->ddaAgHierManyNodesMaxBytes : table->ddaAgHierMaxBytes;
+  const bool largeComm = table->ddaAgHierSmallCommMaxRanks > 0 && comm->nRanks > table->ddaAgHierSmallCommMaxRanks;
+  const size_t minBytes = largeComm ? table->ddaAgHierLargeCommMinBytes : table->ddaAgHierMinBytes;
+  return rcclWindowFits(totalBytes, minBytes, maxBytes);
 }
 
 int rcclDdaFabricBcLL128Threads(const ncclComm* comm) {
@@ -1576,7 +1581,10 @@ inline size_t rcclDdaEntryThresholdTab(const rcclArchThresholds* table, ncclFunc
   cap = std::max(cap, rcclDdaLLThresholdTab(table, func, nRanks));
   cap = std::max(cap, rcclDdaLL128ThresholdTab(table, func, nRanks));
   if (table != nullptr)    cap = std::max(cap, funcThresholdFromTable(table->ddaVmmMaxGraph, func));
-  if (table != nullptr && func == ncclFuncAllGather) cap = std::max(cap, table->ddaAgHierMaxBytes);
+  if (table != nullptr && func == ncclFuncAllGather) {
+    cap = std::max(cap, table->ddaAgHierMaxBytes);
+    cap = std::max(cap, table->ddaAgHierManyNodesMaxBytes);
+  }
   return cap;
 }
 size_t rcclDdaEntryThreshold(const ncclComm* comm, ncclFunc_t func) {

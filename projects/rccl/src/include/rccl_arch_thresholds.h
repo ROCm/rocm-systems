@@ -198,6 +198,14 @@ struct rcclArchThresholds {
   // larger than the fabric scratch goes through it in rounds.
   size_t ddaAgHierMinBytes;
   size_t ddaAgHierMaxBytes;
+  // On comms of more than ddaAgHierSmallCommMaxRanks ranks the window's min is ddaAgHierLargeCommMinBytes instead of
+  // ddaAgHierMinBytes. ddaAgHierSmallCommMaxRanks 0 = ddaAgHierMinBytes at any rank count.
+  int ddaAgHierSmallCommMaxRanks;
+  size_t ddaAgHierLargeCommMinBytes;
+  // On comms of at least ddaAgHierManyNodes nodes (comm->nNodes) the window's max is ddaAgHierManyNodesMaxBytes
+  // instead of ddaAgHierMaxBytes. ddaAgHierManyNodes 0 = ddaAgHierMaxBytes at any node count.
+  int ddaAgHierManyNodes;
+  size_t ddaAgHierManyNodesMaxBytes;
   // Fabric scratch the hierarchical AllGather asks for; the scratch is sized to cover it.
   size_t ddaAgHierScratchBytes;
 
