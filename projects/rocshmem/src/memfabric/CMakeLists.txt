@@ -27,7 +27,7 @@
 ###############################################################################
 # Always compile pod_detection.cpp (provides stubs when fabric support unavailable)
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem
   PRIVATE
     pod_detection.cpp
 )
@@ -35,7 +35,7 @@ target_sources(
 # Only compile amdsmi_loader.cpp when fabric support is available
 if(HAVE_AMDSMI_GPU_FABRIC_INFO)
   target_sources(
-    ${PROJECT_NAME}
+    rocshmem
     PRIVATE
       amdsmi_loader.cpp
   )
