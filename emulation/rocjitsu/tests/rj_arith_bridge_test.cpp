@@ -1129,9 +1129,9 @@ TEST(ArithBridgeTest, CompatibilityMulDppStatusIncludesWriteSuppressedLanes) {
 // gfx1201 SALU rounds narrowing conversions with the destination rounding field.
 // A numerically identical minimum-normal result can still carry different causes.
 TEST(ArithBridgeTest, Gfx12ScalarConversionUsesSplitModeAndAccumulatesCauses) {
-  for (const auto semantics : {ArithmeticSemantics::BitExactStrict,
-                               ArithmeticSemantics::BitExactStrictWithFpStatus,
-                               ArithmeticSemantics::Compatibility}) {
+  for (const auto semantics :
+       {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
+        ArithmeticSemantics::Compatibility}) {
     BridgeFixture fixture(false, 32, {semantics});
     const auto sgprs = fixture.wave->sgpr_alloc().base;
     auto inst = fixture.decoder->decode_window(std::array<uint32_t, 1>{0xbe826800u});
@@ -6166,8 +6166,9 @@ TEST(ArithBridgeTest, ScalarConversionsPreserveOperandFormatsAndRejectedOutputs)
           ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
           ArithmeticSemantics::Compatibility}) {
       ArithmeticPolicy policy{semantics};
-      // Every conversion supports exact semantics but not FP status.
-      const bool reporting = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+      // Packed RTZ has a separate reporting qualification.
+      const bool rejected =
+          test.packed && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
       BridgeFixture fixture(false, 64, policy);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       fixture.wave->set_exec(0);
@@ -6185,9 +6186,9 @@ TEST(ArithBridgeTest, ScalarConversionsPreserveOperandFormatsAndRejectedOutputs)
       ASSERT_TRUE(instruction.succeeded());
       EXPECT_EQ(
           fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded(),
-          !reporting);
-      EXPECT_EQ(fixture.recorder->scalar_writes.size(), reporting ? 0u : 1u);
-      EXPECT_EQ(fixture.cu->read_sgpr(base), reporting ? test.a : test.expected);
+          !rejected);
+      EXPECT_EQ(fixture.recorder->scalar_writes.size(), rejected ? 0u : 1u);
+      EXPECT_EQ(fixture.cu->read_sgpr(base), rejected ? test.a : test.expected);
       EXPECT_TRUE(fixture.wave->read_scc());
       EXPECT_EQ(fixture.wave->trapsts(), 0x80000010u);
     }
@@ -7504,7 +7505,7 @@ TEST(ArithBridgeTest, WordConversionsRoundingSaturationAndPolicies) {
                   const bool success =
                       fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                           .succeeded();
-                  ASSERT_EQ(success, policy_kind < 3);
+                  ASSERT_EQ(success, policy_kind < 3 || (rdna3 && op < 2));
                   uint64_t read_lanes = 0, written = 0;
                   for (const auto &read : fixture.recorder->reads) {
                     EXPECT_EQ(read.reg, 0u);
@@ -7707,10 +7708,11 @@ TEST(ArithBridgeTest, HalfConversionsSelectedBytesModesAndPolicies) {
                     ASSERT_TRUE(instruction.succeeded());
                     fixture.recorder->reads.clear();
                     fixture.recorder->writes.clear();
+                    const bool accepted = !required || (rdna3 && op < 2);
                     ASSERT_EQ(
                         fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                             .succeeded(),
-                        !required);
+                        accepted);
                     // Packed E32 halves must use one bulk read, not a per-lane
                     // fallback.
                     EXPECT_EQ(fixture.recorder->reads.size(), 1u);
@@ -7726,10 +7728,10 @@ TEST(ArithBridgeTest, HalfConversionsSelectedBytesModesAndPolicies) {
                       EXPECT_EQ(write.bytes, destination_half ? (high_d ? 0xc : 0x3) : 0xf);
                       written |= write.lanes;
                     }
-                    EXPECT_EQ(written, required ? 0u : exec_mask);
+                    EXPECT_EQ(written, accepted ? exec_mask : 0u);
                     for (unsigned lane = 0; lane < lanes; ++lane) {
                       uint32_t want = destination == 0 ? inputs[lane % 4] : 0x12345678;
-                      if (!required && ((exec_mask >> lane) & 1)) {
+                      if (accepted && ((exec_mask >> lane) & 1)) {
                         const unsigned shift = high_d ? 16 : 0;
                         want = destination_half
                                    ? (want & ~(0xffffu << shift)) | (expected[lane % 4] << shift)
@@ -8772,6 +8774,29 @@ TEST(ArithBridgeTest, FmaGuestControlsChangeResults) {
       }
       ASSERT_FALSE(fixture.wave->instruction_execution_failed());
       EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), test.expected);
+    }
+  }
+}
+
+// Selected half operand A is +2^-24. gfx1010 and gfx1036 follow the F16
+// input denormal field independently of the F32 field.
+TEST(ArithBridgeTest, Gfx10MixedFmaSelectsSourceDenormalMode) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    BridgeFixture fixture(arch);
+    auto instruction =
+        fixture.decoder->decode_window(std::array<uint32_t, 2>{0xcc200003, 0x0c0a0300});
+    ASSERT_TRUE(instruction.succeeded());
+    fixture.wave->set_exec(1);
+    fixture.cu->write_vgpr(fixture.base(), 0, 1);
+    fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x3f800000);
+    fixture.cu->write_vgpr(fixture.base() + 2, 0, 0);
+    for (const auto &[mode, expected] : {std::pair{0x30u, 0u}, std::pair{0xc0u, 0x33800000u}}) {
+      fixture.wave->set_mode_raw(mode);
+      fixture.wave->set_trapsts(0x55);
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), expected);
+      EXPECT_EQ(fixture.wave->trapsts(), 0x55u);
     }
   }
 }
@@ -14295,7 +14320,7 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
               } else {
                 const int shift = (lane & 3) * 8;
                 const uint32_t byte = op == 2     ? ((arch == rocjitsu::IsaFamily::Cdna3 ||
-                                                  arch == rocjitsu::IsaFamily::Cdna4)
+                                                      arch == rocjitsu::IsaFamily::Cdna4)
                                                          ? 2
                                                          : 1)
                                       : modifiers ? 0
@@ -20659,8 +20684,9 @@ TEST(ArithBridgeTest, ConversionStrictExactAcceptancePerArchitecture) {
       auto instruction = fixture.decoder->decode_window(words);
       ASSERT_TRUE(instruction.succeeded());
       const bool qualified =
-          arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna4 ||
-          arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4;
+          arch == rocjitsu::IsaFamily::Rdna2 || arch == rocjitsu::IsaFamily::Rdna3 ||
+          arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna3 ||
+          arch == rocjitsu::IsaFamily::Cdna4;
       const bool success =
           fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded();
       SCOPED_TRACE(::testing::Message() << "arch " << int(arch) << " strict " << strict);

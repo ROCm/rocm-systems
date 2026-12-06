@@ -233,6 +233,20 @@ follows the same `DX10_CLAMP` gate pending a dedicated `0x1f0` capture);
 (signaling NaNs, or any NaN with `CLAMP`) and `INPUT_DENORM` (unflushed finite
 subnormal pairs, suppressed when paired with `±Inf` or `NaN`).
 
+## RDNA integer-to-float conversions and mixed FMA controls
+
+On gfx1010, gfx1036 and gfx1100, I/U32 to FP32 can raise INEXACT. I/U16
+to FP16 can raise INEXACT and OVERFLOW. Both widths suppress all causes when
+DX10_CLAMP is set, CLAMP is encoded, or the encoded OMOD is nonzero. The numeric
+path still uses the effective OMOD. The decoded bridge selects the destination
+rounding field. The new RDNA1–3.5 reporting exports accumulate into a supplied
+Compatibility status pointer and accept null for numeric-only Compatibility.
+The gfx10 integer-to-half SDWA form retains its separate qualification gate.
+
+The gfx1010/gfx1036 mixed FMA bridge selects input denormal mode separately for
+each FP16 or FP32 operand. A half destination selects the FP16 output denormal
+and rounding fields. A word destination selects the FP32 fields.
+
 ## Scalar floating point
 
 gfx12 scalar arithmetic, comparisons, rounding and conversions use rj-arith in

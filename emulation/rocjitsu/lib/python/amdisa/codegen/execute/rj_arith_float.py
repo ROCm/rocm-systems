@@ -1595,18 +1595,22 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
         return None
     to_float = mnemonic in ('V_CVT_F32_I32', 'V_CVT_F32_U32')
     fixed_round = mnemonic in ('V_CVT_NEAREST_I32_F32', 'V_CVT_FLOOR_I32_F32')
-    reports = not to_float and not fixed_round
+    pre_gfx12 = arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5')
+    reports = not fixed_round and (not to_float or pre_gfx12)
     # Fixed-rounding forms share one RDNA entry.
     api = 'rj_arith_' + mnemonic.lower()
     if not (fixed_round and arch == 'rdna4'):
         api += CONVERSION_ARCH_SUFFIX[arch]
-    # Conversion does not use DX10 clamp; only integer-to-float uses MODE rounding.
+    # Before gfx12, DX10_CLAMP suppresses integer-to-float conversion causes.
+    status_controls = pre_gfx12 and to_float
+    rdna_flags = status_controls or arch in ('cdna2', 'rdna3', 'cdna3', 'cdna4')
     ignored = 'RJ_ARITH_FP_DX10_CLAMP_OFF'
     if not to_float:
         ignored += ' | RJ_ARITH_FP_ROUND_MASK'
+    mask = '' if status_controls else f' & ~({ignored})'
     lines = [
         '  const uint64_t flags = amdgpu::arith::float32_flags(',
-        f'      wf, wf.cu().arithmetic_flags(), {str(arch in ("cdna2", "rdna3", "cdna3", "cdna4")).lower()}) & ~({ignored});',
+        f'      wf, wf.cu().arithmetic_flags(), {str(rdna_flags).lower()}){mask};',
     ]
     modifiers = []
     if is_vop3:
@@ -2878,7 +2882,7 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
         '  const unsigned narrow_sources = ' + ' | '.join(narrow) + ';',
         f'  amdgpu::arith::execute_mixed_fma(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
-        f'      {dst[0]}, {", ".join(src)}, narrow_sources, {byte_mask}, {str(older_radeon or arch in ("rdna3", "rdna3_5", "cdna1", "cdna2", "cdna3", "cdna4")).lower()}, {str(older_radeon or arch == "cdna5").lower()}{", true" if arch == "cdna1" else ""});',
+        f'      {dst[0]}, {", ".join(src)}, narrow_sources, {byte_mask}, {str(older_radeon or arch in ("rdna3", "rdna3_5", "cdna1", "cdna2", "cdna3", "cdna4")).lower()}, {str(arch == "cdna5").lower()}{", true" if arch == "cdna1" else ""});',
     ]
     if older_radeon:
         lines = inherited_half_qualification_guard(arch) + lines

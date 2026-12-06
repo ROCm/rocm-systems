@@ -26,7 +26,7 @@ enum class Conversion32 {
 // Check FP32/integer conversion results, modifiers, and aliasing for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, bool Gfx12, bool Exact = true, typename Call>
-void check_float32(Call call, Conversion32 operation) {
+void check_float32(Call call, Conversion32 operation, bool reports = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(32);
   if (op < 2) {
@@ -79,16 +79,37 @@ void check_float32(Call call, Conversion32 operation) {
         }
       },
       modifiers, Exact,
-      RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/false);
+      (reports ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0) | RJ_ARITH_FP_IEEE_MODE |
+          RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+      /*separately_tested_modifiers=*/0, /*status_free=*/false, reports);
 }
 
 } // namespace
 
+TEST(ConversionCvtF32U32, RdnaIntegerRoundingAndStickyStatus) {
+  for (auto call : {rj_arith_v_cvt_f32_u32_w32, rj_arith_v_cvt_f32_u32_w32_gfx10}) {
+    uint32_t lanes[32]{};
+    const uint32_t *a = lanes;
+    uint32_t *d = lanes;
+    for (auto cpu : supported_cpu_levels()) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+        uint32_t status = 0x55;
+        lanes[31] = 0x01000001;
+        ASSERT_EQ(call(cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_ROUND_UP,
+                       1u << 31, 0, &d, &a, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(lanes[31], 0x4b800001u);
+        EXPECT_EQ(status, semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ? 0x55u : 0x75u);
+      }
+    }
+  }
+}
+
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtF32I32W32Gfx11, Arithmetic) {
-  check_float32<32, false>(rj_arith_v_cvt_f32_i32_w32, Conversion32::SignedToFloat);
+  check_float32<32, false>(rj_arith_v_cvt_f32_i32_w32, Conversion32::SignedToFloat, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
@@ -98,7 +119,7 @@ TEST(ConversionCvtF32I32W32Gfx12, Arithmetic) {
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtF32U32W32Gfx11, Arithmetic) {
-  check_float32<32, false>(rj_arith_v_cvt_f32_u32_w32, Conversion32::UnsignedToFloat);
+  check_float32<32, false>(rj_arith_v_cvt_f32_u32_w32, Conversion32::UnsignedToFloat, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
@@ -138,7 +159,7 @@ TEST(ConversionCvtFloorI32F32W32, Arithmetic) {
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtF32I32W64Gfx11, Arithmetic) {
-  check_float32<64, false>(rj_arith_v_cvt_f32_i32_w64, Conversion32::SignedToFloat);
+  check_float32<64, false>(rj_arith_v_cvt_f32_i32_w64, Conversion32::SignedToFloat, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
@@ -148,7 +169,7 @@ TEST(ConversionCvtF32I32W64Gfx12, Arithmetic) {
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtF32U32W64Gfx11, Arithmetic) {
-  check_float32<64, false>(rj_arith_v_cvt_f32_u32_w64, Conversion32::UnsignedToFloat);
+  check_float32<64, false>(rj_arith_v_cvt_f32_u32_w64, Conversion32::UnsignedToFloat, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
@@ -373,19 +394,23 @@ TEST(ConversionCvtNearestI32F32W64Gfx950, Arithmetic) {
 
 // gfx10/gfx115x/gfx908/gfx90a share the RDNA3 numeric model via loose-only _gfx10 wrappers.
 TEST(ConversionCvtF32I32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_f32_i32_w32_gfx10, Conversion32::SignedToFloat);
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_i32_w32_gfx10, Conversion32::SignedToFloat,
+                                 true);
 }
 
 TEST(ConversionCvtF32I32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_f32_i32_w64_gfx10, Conversion32::SignedToFloat);
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_i32_w64_gfx10, Conversion32::SignedToFloat,
+                                 true);
 }
 
 TEST(ConversionCvtF32U32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_f32_u32_w32_gfx10, Conversion32::UnsignedToFloat);
+  check_float32<32, false, true>(rj_arith_v_cvt_f32_u32_w32_gfx10, Conversion32::UnsignedToFloat,
+                                 true);
 }
 
 TEST(ConversionCvtF32U32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_f32_u32_w64_gfx10, Conversion32::UnsignedToFloat);
+  check_float32<64, false, true>(rj_arith_v_cvt_f32_u32_w64_gfx10, Conversion32::UnsignedToFloat,
+                                 true);
 }
 
 TEST(ConversionCvtI32F32W32Gfx10, Arithmetic) {

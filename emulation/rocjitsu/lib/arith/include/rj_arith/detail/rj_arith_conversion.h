@@ -822,7 +822,7 @@ int rj_arith_v_cvt_pk_u8_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *c, uint32_t *trapsts);
 
 // FP16 conversions, one VGPR per operand; loose and bit-exact numeric semantics,
-// with Compatibility resolving to bit_exact_strict. HIGH_A selects
+// with destination rounding selected by the caller. HIGH_A selects
 // a 16-bit source half, HIGH_D selects a 16-bit destination half, preserving the
 // other half. The corresponding selector is invalid for a full FP32 operand.
 // Floating inputs support ABS/NEG; integer inputs reject them. Floating outputs
@@ -830,8 +830,9 @@ int rj_arith_v_cvt_pk_u8_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // FP16_OVFL at both rounding stages. Nonzero OMOD flushes initially tiny
 // results and either initial zero to +0; newly tiny scaled results become
 // signed zero. APIs without _gfx12 use RDNA3 TRAPSTS; _gfx12 APIs use EXCP_FLAG_USER.
-// FP status reporting (bit_exact_strict_with_fp_status) is unavailable; other modes leave it
-// untouched. RDNA3 ignores OMOD when IEEE is set or output denormals are preserved. RDNA4 applies
+// RDNA1–3.5 integer-to-FP16 conversions report INEXACT/OVERFLOW with DX10_CLAMP_OFF
+// and no encoded OMOD or CLAMP. Compatibility reports when the caller supplies status.
+// RDNA3 ignores numerical OMOD when IEEE is set or output denormals are preserved. RDNA4 applies
 // OMOD independently. Guest IEEE/input/output-denormal flags are accepted. Input flushing precedes
 // conversion and output flushing uses tininess before subnormal rounding. Widening F16 to F32
 // flushes half subnormals when input flush is set; it quiets NaNs on RDNA4, or on RDNA3 with IEEE
@@ -1319,9 +1320,10 @@ int rj_arith_v_cvt_f32_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_
 // to the destination range and supports ABS/NEG. Truncating forms map NaNs to
 // zero; nearest/floor forms map them to the signed limit selected by the NaN sign
 // after source modifiers. CLAMP is accepted but does not affect integer results.
-// Truncating forms also accept OMOD without numeric scaling. GPU exceptions are
-// not modeled. bit_exact_strict_with_fp_status FP status reporting is unsupported on both
-// architectures, also for forms without a status operand; other modes leave FP status untouched.
+// Truncating forms also accept OMOD without numeric scaling. On RDNA1–3.5 the
+// integer-to-FP32 entries report INEXACT with DX10_CLAMP_OFF and no encoded OMOD
+// or CLAMP. Compatibility accumulates with a supplied status pointer, or computes
+// only the numeric result with a null pointer.
 // Truncating forms without _gfx12 use
 // RDNA3 TRAPSTS, while _gfx12 forms use EXCP_FLAG_USER.
 // Integer-to-FP32 forms without _gfx12 select RDNA3: OMOD is ignored with IEEE mode
@@ -1332,7 +1334,7 @@ int rj_arith_v_cvt_f32_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_
 // All six forms support DPP8/DPP16 on A.
 
 int rj_arith_v_cvt_f32_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a);
+                               uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 
 // gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
 int rj_arith_v_cvt_f32_i32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
@@ -1352,7 +1354,7 @@ int rj_arith_v_cvt_f32_i32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                        const uint32_t *const *a);
 
 int rj_arith_v_cvt_f32_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a);
+                               uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 
 // gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
 int rj_arith_v_cvt_f32_u32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
@@ -1456,7 +1458,7 @@ int rj_arith_v_cvt_floor_i32_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
 // Wave64 FP32/integer conversions use the same layouts, rounding, modifiers
 // and semantics. Optional-state restrictions remain unchanged.
 int rj_arith_v_cvt_f32_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a);
+                               uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 
 // gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
 int rj_arith_v_cvt_f32_i32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
@@ -1475,7 +1477,7 @@ int rj_arith_v_cvt_f32_i32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a);
 int rj_arith_v_cvt_f32_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a);
+                               uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 
 // gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
 int rj_arith_v_cvt_f32_u32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
@@ -1569,16 +1571,19 @@ int rj_arith_v_cvt_floor_i32_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a);
 
-// RDNA1/2 inherit the RDNA3 FP32/integer conversion model;
-// strict exact stays unsupported pending per-architecture captures.
+// RDNA1/2 share the qualified RDNA3 integer-to-FP32 model.
 int rj_arith_v_cvt_f32_i32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a);
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *trapsts);
 int rj_arith_v_cvt_f32_i32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a);
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *trapsts);
 int rj_arith_v_cvt_f32_u32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a);
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *trapsts);
 int rj_arith_v_cvt_f32_u32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a);
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *trapsts);
 int rj_arith_v_cvt_i32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts);
