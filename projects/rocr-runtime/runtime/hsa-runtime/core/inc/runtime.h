@@ -1142,6 +1142,7 @@ class Runtime {
     MemoryRegion::AllocateFlags alloc_flag;
     core::Agent* drm_owner;  // Gpu agent used for import of host memory, NULL for device
                              // memory/imported handles
+    bool host_accessible;    // Backing store needs nothing further for the CPU to map it
   };
   // hsa_amd_vmem_alloc_handle_t (MemoryHandle*) to MemoryHandle mapping. Owns MemoryHandle
   // lifetime. Uniqueness is guaranteed by the runtime, independent of any driver-supplied
@@ -1170,6 +1171,8 @@ class Runtime {
     DriverMemoryHandle driver_handle;
     // False when driver_handle is borrowed from MemoryHandle::driver_handle (drm_owner reuse path)
     bool owns_driver_handle = true;
+    // va holds a CPU view we created and must drop, not just the caller's reservation.
+    bool host_mapped = false;
   };
 
   struct MappedHandle {
@@ -1196,6 +1199,13 @@ class Runtime {
   hsa_status_t VMemorySetAccessPerHandle(void* va, MappedHandle& MappedHandle,
                                          const hsa_amd_memory_access_desc_t* desc,
                                          const size_t desc_cnt);
+
+  // Call before taking memory_lock_ on any path that can grant a CPU agent access.
+  // host_agent is the agent being granted, or nullptr when none is.
+  void PrepareHostAccessCopy(const Agent* host_agent);
+
+  // Rebuilds a device-local handle CPU-mappable, keeping its contents and grants. Needs the lock.
+  hsa_status_t MigrateHandleToHostAccess(MemoryHandle* memHandle);
 
   void InitIPCDmaBufSupport();
   bool ipc_dmabuf_supported_;

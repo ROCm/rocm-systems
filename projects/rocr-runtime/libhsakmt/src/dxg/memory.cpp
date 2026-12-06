@@ -258,6 +258,12 @@ HSAKMT_STATUS hsaKmtAllocMemoryAlignInternal(HSAuint32 PreferredNode,
   if (!MemFlags.ui32.CoarseGrain)
     create_info.mem_flags = Wkmi::kFineGrain;
 
+  /* VidMm refuses a Lockable FB allocation, so this forces the handle to GART: never add it. */
+#if defined(__linux__)  // WSL only: native Windows builds these same sources.
+  if (MemFlags.ui32.NoAddress && MemFlags.ui32.HostAccess)
+    create_info.mem_flags |= Wkmi::kHostAccess;
+#endif
+
   //In hsa-runtime, only kernarg region set Uncached.
   if (MemFlags.ui32.Uncached)
     create_info.mem_flags |= Wkmi::kKernarg;
@@ -1425,11 +1431,78 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMap(HsaMemoryObjectHandle Handle,
 {
 	CHECK_DXG_OPEN();
   wsl::thunk::GpuMemory *gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory *>(Handle);
+  // Imported vmem handles keep driver_handle.handle == 0, so a null handle is reachable.
+  if (!gpu_mem || !out_cpu_ptr)
+    return HSAKMT_STATUS_INVALID_HANDLE;
   *out_cpu_ptr = nullptr;
   if (gpu_mem->IsSysMemFd()) {
     *out_cpu_ptr = gpu_mem->CpuAddress();
+    return HSAKMT_STATUS_SUCCESS;
   }
+
+  // kLocal also excludes IPC imports, which copy mem_flags and need the null-pointer path.
+  if (!gpu_mem->IsLocal() || !gpu_mem->IsHostAccessible())
+    return HSAKMT_STATUS_SUCCESS;
+
+  if (gpu_mem->CpuMap(out_cpu_ptr) != ErrorCode::Success)
+    return HSAKMT_STATUS_ERROR;
+
   return HSAKMT_STATUS_SUCCESS;
+}
+
+HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
+              void* TargetVa, HSAuint64 Offset, HSAuint64 Size)
+{
+	CHECK_DXG_OPEN();
+  wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
+  if (!gpu_mem)
+    return HSAKMT_STATUS_INVALID_HANDLE;
+  if (!TargetVa || !Size)
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+  // Lock2 maps a whole allocation, never a sub-range.
+  if (Offset != 0)
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+
+  // No CPU view here, and granting one anyway would SIGSEGV on first touch.
+  if (gpu_mem->IsSysMemFd() || !gpu_mem->IsLocal())
+    return HSAKMT_STATUS_NOT_SUPPORTED;
+
+  // An import carries none of the creator's mem_flags; let D3DKMTLock2 below answer instead.
+  if (!gpu_mem->IsImportedVramVmem() && !gpu_mem->IsHostAccessible())
+    return HSAKMT_STATUS_NOT_SUPPORTED;
+
+  switch (gpu_mem->CpuMapToVa(TargetVa, static_cast<size_t>(Size))) {
+    case ErrorCode::Success:
+      return HSAKMT_STATUS_SUCCESS;
+    case ErrorCode::UnSupported:
+      return HSAKMT_STATUS_NOT_SUPPORTED;
+    case ErrorCode::InvalidateParams:
+      return HSAKMT_STATUS_INVALID_PARAMETER;
+    default:
+      return HSAKMT_STATUS_ERROR;
+  }
+}
+
+HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuUnmapFromVa(HsaMemoryObjectHandle Handle,
+              void* TargetVa, HSAuint64 Offset, HSAuint64 Size)
+{
+	CHECK_DXG_OPEN();
+  wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
+  if (!gpu_mem)
+    return HSAKMT_STATUS_INVALID_HANDLE;
+  if (!TargetVa || !Size)
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+  if (Offset != 0)
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+
+  switch (gpu_mem->CpuUnmapFromVa(TargetVa, static_cast<size_t>(Size))) {
+    case ErrorCode::Success:
+      return HSAKMT_STATUS_SUCCESS;
+    case ErrorCode::InvalidateParams:
+      return HSAKMT_STATUS_INVALID_PARAMETER;
+    default:
+      return HSAKMT_STATUS_ERROR;
+  }
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryGetCpuAddr(HsaAMDGPUDeviceHandle DeviceHandle,

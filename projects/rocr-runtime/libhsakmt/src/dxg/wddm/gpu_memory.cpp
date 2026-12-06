@@ -5,11 +5,14 @@
  */
 
 #include <sys/stat.h>
+#include <atomic>
 #include <cinttypes>
 #include <cassert>
 #include "impl/wddm/gpu_memory.h"
 #include "impl/wddm/device.h"
+#include "util/os.h"
 #include "util/utils.h"
+#include "dxcore_loader.h"
 
 using namespace std;
 
@@ -116,6 +119,7 @@ GpuMemory::~GpuMemory() {
   // Release the Lock2 pin before tearing down the allocation handles, since
   // DestroyAllocation invalidates the handles Unlock2 needs.
   UnlockSystemMemory();
+  CpuUnmap();
   // A peer view maps the owner's VA. The owner frees that reservation.
   if (owner_ == nullptr) {
     FreeGpuVirtualAddress(GpuAddress(), Size());
@@ -410,75 +414,108 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
   if (!priv_drv_data)
     return ErrorCode::OutOfMemory;
 
-  memset(priv_drv_data, 0, total_size);
-  Wkmi::FillinAllocPrivDrvData(priv_drv_data, priv_alloc_data_size);
-
   priv_alloc_data = static_cast<unsigned char*>(priv_drv_data) + priv_drv_data_size;
   auto alloc_info = reinterpret_cast<D3DDDI_ALLOCATIONINFO2*>(
        static_cast<unsigned char*>(priv_alloc_data) + priv_alloc_data_size * num_allocations);
 
-  size_t size = desc_.size;
-  uint64_t addr = desc_.gpu_addr;
-  char *cpu_addr = static_cast<char *>(desc_.cpu_addr);
   const auto &device_info = GetDevice()->DeviceInfo();
 
-  for (size_t i = 0; i < num_allocations; i++) {
+  // Host-accessible local mem: try GPU-local visible FB on large-BAR parts, fall back to GART.
+  // Some stacks refuse a lockable FB allocation outright: latch it instead of retrying forever.
+  static std::atomic<bool> visible_fb_refused(false);
+  const bool try_visible_fb =
+      IsLocal() && (desc_.mem_flags & Wkmi::kHostAccess) &&
+      GetDevice()->LocalVisibleHeapSize() != 0 &&
+      !visible_fb_refused.load(std::memory_order_relaxed);
 
-    void* priv_data = (void*)((char*)priv_alloc_data + priv_alloc_data_size * i);
-    size_t block_size = std::min(size, WDDMDevice::GpuMemoryChunkSize);
+  auto status = ErrorCode::Success;
+  for (int attempt = 0; attempt < (try_visible_fb ? 2 : 1); ++attempt) {
+    uint32_t attempt_flags = desc_.mem_flags;
+    if (try_visible_fb && attempt == 0) attempt_flags |= Wkmi::kHostAccessVisibleFB;
 
-    if (IsUserMemory() || IsSystem()) {
-      Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, 0, desc_.mem_flags, desc_.engine_flag, device_info);
-      alloc_info[i].pSystemMem = static_cast<void *>(cpu_addr);
-      cpu_addr += block_size;
-    } else {
-      Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, addr, desc_.mem_flags, desc_.engine_flag, device_info);
+    // SetAllocationInfo ORs flags in, so reset the private data before each attempt.
+    memset(priv_drv_data, 0, total_size);
+    Wkmi::FillinAllocPrivDrvData(priv_drv_data, priv_alloc_data_size);
+
+    size_t size = desc_.size;
+    uint64_t addr = desc_.gpu_addr;
+    char *cpu_addr = static_cast<char *>(desc_.cpu_addr);
+
+    for (size_t i = 0; i < num_allocations; i++) {
+
+      void* priv_data = (void*)((char*)priv_alloc_data + priv_alloc_data_size * i);
+      size_t block_size = std::min(size, WDDMDevice::GpuMemoryChunkSize);
+
+      if (IsUserMemory() || IsSystem()) {
+        Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, 0, attempt_flags, desc_.engine_flag, device_info);
+        alloc_info[i].pSystemMem = static_cast<void *>(cpu_addr);
+        cpu_addr += block_size;
+      } else {
+        Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, addr, attempt_flags, desc_.engine_flag, device_info);
+      }
+
+      size -= block_size;
+      addr += block_size;
+
+      alloc_info[i].pPrivateDriverData = priv_data;
+      alloc_info[i].PrivateDriverDataSize = priv_alloc_data_size;
+      alloc_info[i].VidPnSourceId = D3DDDI_ID_UNINITIALIZED;
     }
 
-    size -= block_size;
-    addr += block_size;
+    D3DKMT_CREATEALLOCATION args = {};
+    args.hDevice = device_->DeviceHandle();
+    args.pPrivateDriverData = priv_drv_data;
+    args.PrivateDriverDataSize = priv_drv_data_size;
+    args.NumAllocations = num_allocations;
+    args.pAllocationInfo2 = alloc_info;
 
-    alloc_info[i].pPrivateDriverData = priv_data;
-    alloc_info[i].PrivateDriverDataSize = priv_alloc_data_size;
-    alloc_info[i].VidPnSourceId = D3DDDI_ID_UNINITIALIZED;
+    /* The PhysicallyContiguous flag causes allocation failure
+     * args.Flags.PhysicallyContiguous = IsPhysicalContiguous();
+     */
+
+    SharedHandleInfo shared_info;
+    if (IsShared()) {
+      shared_info.size = desc_.size;
+      shared_info.client_size = desc_.client_size;
+      shared_info.domain = desc_.domain;
+      shared_info.adapter_luid = desc_.adapter_luid;
+      shared_info.flags = static_cast<uint32_t>(desc_.flags.reserved);
+      shared_info.mem_flags = attempt_flags;
+      shared_info.pid = dxg_runtime->parent_pid;
+      shared_info.gpu_addr = desc_.gpu_addr;
+      args.pPrivateRuntimeData = &shared_info;
+      args.PrivateRuntimeDataSize = sizeof(shared_info);
+      args.Flags.NtSecuritySharing = 1;
+      args.Flags.CreateShared = 1;
+      args.Flags.CreateResource = 1;
+    }
+
+    // Keep the raw NTSTATUS; TranslateNtStatus collapses it to ErrorCode::Unknown.
+    const NTSTATUS raw = DXCORE_CALL(D3DKMTCreateAllocation2(&args));
+    status = TranslateNtStatus(raw);
+
+    if (status == ErrorCode::Success) {
+      for (size_t i = 0; i < num_allocations; i++)
+        alloc_handles_ptr_[i] = alloc_info[i].hAllocation;
+
+      resource_ = args.hResource;
+      is_phymem_created = 1;
+      break;
+    }
+
+    // The visible-FB placement is an optimization; on any failure retry with the known-good GART.
+    if (!(try_visible_fb && attempt == 0))
+      break;
+
+    // pr_err on purpose: pr_warn expands to nothing under NDEBUG. Reported once.
+    if (!visible_fb_refused.exchange(true, std::memory_order_relaxed))
+      pr_err("[host-alloc] visible-FB placement refused by KMD "
+             "(NTSTATUS=0x%08x, code=%d, size=%zu, visible_heap=%llu); "
+             "using GART for host-accessible device memory from here on\n",
+             static_cast<unsigned>(raw), static_cast<int>(status), desc_.size,
+             static_cast<unsigned long long>(GetDevice()->LocalVisibleHeapSize()));
   }
 
-  D3DKMT_CREATEALLOCATION args = {};
-  args.hDevice = device_->DeviceHandle();
-  args.pPrivateDriverData = priv_drv_data;
-  args.PrivateDriverDataSize = priv_drv_data_size;
-  args.NumAllocations = num_allocations;
-  args.pAllocationInfo2 = alloc_info;
-
-  /* The PhysicallyContiguous flag causes allocation failure
-   * args.Flags.PhysicallyContiguous = IsPhysicalContiguous();
-   */
-
-  SharedHandleInfo shared_info;
-  if (IsShared()) {
-    shared_info.size = desc_.size;
-    shared_info.client_size = desc_.client_size;
-    shared_info.domain = desc_.domain;
-    shared_info.adapter_luid = desc_.adapter_luid;
-    shared_info.flags = static_cast<uint32_t>(desc_.flags.reserved);
-    shared_info.mem_flags = desc_.mem_flags;
-    shared_info.pid = dxg_runtime->parent_pid;
-    shared_info.gpu_addr = desc_.gpu_addr;
-    args.pPrivateRuntimeData = &shared_info;
-    args.PrivateRuntimeDataSize = sizeof(shared_info);
-    args.Flags.NtSecuritySharing = 1;
-    args.Flags.CreateShared = 1;
-    args.Flags.CreateResource = 1;
-  }
-
-  auto status = d3dthunk::CreateAllocation(&args);
-  if (status == ErrorCode::Success) {
-    for (size_t i = 0; i < num_allocations; i++)
-      alloc_handles_ptr_[i] = alloc_info[i].hAllocation;
-
-    resource_ = args.hResource;
-    is_phymem_created = 1;
-  }
   free(priv_drv_data);
   return status;
 }
@@ -494,6 +531,9 @@ ErrorCode GpuMemory::FreePhysicalMemory() {
 
   alloc_handle_ = 0;
   alloc_handles_ptr_ = &alloc_handle_;
+
+  // DestroyAllocation took the resource down too; keeping it dangles on the next free.
+  resource_ = 0;
 
   is_phymem_created = 0;
   return code;
@@ -574,6 +614,151 @@ ErrorCode GpuMemory::UnlockSystemMemory() {
   is_sysmem_locked_ = false;
   return final_code;
 }
+
+ErrorCode GpuMemory::CpuMap(void** out_cpu_addr) {
+  *out_cpu_addr = nullptr;
+
+  // kSystem recorded its host pointer at Init().
+  if (desc_.cpu_addr) {
+    *out_cpu_addr = desc_.cpu_addr;
+    return ErrorCode::Success;
+  }
+
+  // The caller relocates the mapping, so drop any earlier one.
+  if (is_cpu_mapped_)
+    CpuUnmap();
+
+  // Lock2 maps one handle, so chunks cannot form a contiguous CPU range.
+  if (NumChunks() != 1) {
+    pr_err("[cpu-map] cannot map a %zu-chunk allocation as one CPU range\n", NumChunks());
+    return ErrorCode::UnSupported;
+  }
+
+  D3DKMT_LOCK2 args = {};
+  args.hDevice = device_->DeviceHandle();
+  args.hAllocation = GetAllocationHandle(0);
+
+  // Keep the raw NTSTATUS; TranslateNtStatus collapses it to ErrorCode::Unknown.
+  const NTSTATUS raw = DXCORE_CALL(D3DKMTLock2(&args));
+  auto code = TranslateNtStatus(raw);
+  if (code != ErrorCode::Success) {
+    // Expected when the allocation was not created lockable.
+    pr_err("[cpu-map] D3DKMTLock2 failed (NTSTATUS=0x%08x, code=%d) size=%llu mem_flags=0x%x\n",
+           static_cast<unsigned>(raw), static_cast<int>(code),
+           static_cast<unsigned long long>(desc_.size),
+           static_cast<unsigned>(desc_.mem_flags));
+    return code;
+  }
+
+  // Not desc_.cpu_addr: that is the thunk's own kSystem mapping; this one moves.
+  is_cpu_mapped_ = true;
+  *out_cpu_addr = args.pData;
+  return ErrorCode::Success;
+}
+
+ErrorCode GpuMemory::CpuUnmap() {
+  if (!is_cpu_mapped_)
+    return ErrorCode::Success;
+
+  D3DKMT_UNLOCK2 args = {};
+  args.hDevice = device_->DeviceHandle();
+  args.hAllocation = GetAllocationHandle(0);
+
+  auto code = d3dthunk::Unlock2(&args);
+  if (code != ErrorCode::Success)
+    pr_err("[cpu-map] D3DKMTUnlock2 failed (code=%d)\n", static_cast<int>(code));
+
+  is_cpu_mapped_ = false;
+  cpu_view_va_ = nullptr;
+  cpu_lock_addr_ = nullptr;
+  return code;
+}
+
+#if defined(__linux__)
+ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size) {
+  if (target_va == nullptr || size == 0)
+    return ErrorCode::InvalidateParams;
+
+  // kSystem's host pointer is the thunk's own mapping from Init(); not ours to relocate.
+  if (desc_.cpu_addr)
+    return ErrorCode::UnSupported;
+
+  // Re-granting the same VA: already mapped and still pinned.
+  if (cpu_view_va_ == target_va)
+    return ErrorCode::Success;
+
+  // One view per allocation: mremap cannot map the PFN range twice, and tearing the first
+  // one down here would leave it aliasing whatever the host maps next.
+  if (cpu_view_va_ != nullptr) {
+    pr_err("[cpu-map] handle already has a CPU view at %p; refusing a second at %p\n",
+           cpu_view_va_, target_va);
+    return ErrorCode::UnSupported;
+  }
+
+  // Lock2 maps a whole allocation, never a sub-range or a multi-chunk span.
+  if (NumChunks() != 1) {
+    pr_err("[cpu-map] cannot map a %zu-chunk allocation as one CPU range\n", NumChunks());
+    return ErrorCode::UnSupported;
+  }
+  if (size != desc_.size) {
+    pr_err("[cpu-map] partial CPU view (%zu of %llu bytes) is not supported\n", size,
+           static_cast<unsigned long long>(desc_.size));
+    return ErrorCode::UnSupported;
+  }
+
+  void* cpu_ptr = nullptr;
+  auto code = CpuMap(&cpu_ptr);
+  if (code != ErrorCode::Success)
+    return code;
+  if (cpu_ptr == nullptr)
+    return ErrorCode::UnSupported;
+
+  // KeepSource would avoid vacating the lock address, but the kernel refuses
+  // MREMAP_DONTUNMAP for VM_PFNMAP, so in practice this falls through to move-then-reclaim.
+  if (!rocr::os::RemapMemoryKeepSource(cpu_ptr, target_va, size)) {
+    if (!rocr::os::RemapMemory(cpu_ptr, target_va, size)) {
+      pr_err("[cpu-map] failed to relocate the lock view %p onto %p\n", cpu_ptr, target_va);
+      CpuUnmap();
+      return ErrorCode::Unknown;
+    }
+
+    // Unlock2 munmaps the lock address, so it must stay ours. mremap leaves it briefly free
+    // and there is no atomic move-and-reclaim, so reclaim without replacing: clobbering a
+    // thread that won the race would corrupt it later via Unlock2. Failing here is safer.
+    if (!rocr::os::ReserveFixedNoReplace(cpu_ptr, size)) {
+      pr_err("[cpu-map] lost the race to reclaim the vacated lock address %p; "
+             "refusing the host grant\n", cpu_ptr);
+      rocr::os::UncommitMemory(target_va, size);
+      CpuUnmap();
+      return ErrorCode::Unknown;
+    }
+  }
+
+  cpu_lock_addr_ = cpu_ptr;
+  cpu_view_va_ = target_va;
+  return ErrorCode::Success;
+}
+
+ErrorCode GpuMemory::CpuUnmapFromVa(void* target_va, size_t size) {
+  if (cpu_view_va_ == nullptr)
+    return ErrorCode::Success;
+  if (cpu_view_va_ != target_va || size != desc_.size)
+    return ErrorCode::InvalidateParams;
+
+  // Return the range to a bare reservation first: the PFN mapping lives at target_va, but
+  // Unlock2 only knows the address it handed out.
+  if (!rocr::os::UncommitMemory(target_va, size)) {
+    pr_err("[cpu-map] failed to return %p to a reservation\n", target_va);
+    return ErrorCode::Unknown;
+  }
+
+  // Drops the pin and munmaps cpu_lock_addr_, ours since the relocation.
+  return CpuUnmap();
+}
+#else
+ErrorCode GpuMemory::CpuMapToVa(void*, size_t) { return ErrorCode::UnSupported; }
+ErrorCode GpuMemory::CpuUnmapFromVa(void*, size_t) { return ErrorCode::UnSupported; }
+#endif  // defined(__linux__)
 
 ErrorCode GpuMemory::Evict() {
 
