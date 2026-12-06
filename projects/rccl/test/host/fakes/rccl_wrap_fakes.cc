@@ -389,6 +389,7 @@ void ResetRcclWrapFakes() {
   g_rcclUpdateRemoteFlushAlgoProtoChannels = 0;
   g_rcclScaleCollLl128BuffSizeCalls = 0;
   g_rcclScaleCollLl128BuffSizeFactor = 1;
+  g_rcclSetP2pNetChunkSizeValue = 1 << 17;
   g_rcclUpdateCollectiveChannelsCalls = 0;
   g_rcclSetPipeliningCalls = 0;
   g_rcclUpdateThreadThresholdCalls = 0;
@@ -451,7 +452,8 @@ void rcclSetDefaultBuffSizes(struct ncclComm*, int* defaults) {
   defaults[1] = 1 << 18;  // LL128
   defaults[2] = 1 << 22;  // SIMPLE
 }
-void rcclSetP2pNetChunkSize(struct ncclComm*, int& sz) { sz = 1 << 17; }
+int g_rcclSetP2pNetChunkSizeValue = 1 << 17;
+void rcclSetP2pNetChunkSize(struct ncclComm*, int& sz) { sz = g_rcclSetP2pNetChunkSizeValue; }
 
 bool rcclCeAllReduceEnabled(const struct ncclComm*) {
   if (g_rcclParamCeAllReduce >= 0) return g_rcclParamCeAllReduce != 0;
