@@ -85,10 +85,10 @@ class BlitSdmaBase : public core::Blit {
   /// multicast packet is submitted through the classic prologue/copy/epilogue
   /// path so start/end timestamps are collected.  Otherwise it fuses the GCR
   /// invalidate prologue, poll+copy+signal, and the GCR writeback + mailbox
-  /// epilogue into a single ring reservation: dep_signals[0] folds into each
-  /// chunk's packet WAIT and out_signal is decremented by every chunk's SIGNAL
-  /// (the count is pre-loaded accordingly); any remaining dep_signals are
-  /// emitted as poll commands.
+  /// epilogue into a single ring reservation: dep_signals[0] folds into the
+  /// first chunk's packet WAIT, only the final chunk's inline SIGNAL
+  /// decrements out_signal (a single decrement, no host pre-load of the
+  /// count), and any remaining dep_signals are emitted as poll commands.
   virtual hsa_status_t SubmitLinearCopyMulticastCommand(
       const std::vector<void*>& dsts, const void* src, size_t size,
       std::vector<core::Signal*>& dep_signals,
@@ -117,10 +117,12 @@ class BlitSdmaBase : public core::Blit {
   virtual size_t MaxSingleLinearCopySize() const = 0;
 
   /// @brief Single-doorbell WaitSignal copy for gfx125+ single copies.
-  /// Emits GCR invalidate + dep polls + N WaitSignal copy packets +
-  /// GCR writeback + mailbox/trap — all in one ring reservation.
-  /// On the unprofiled path every copy packet waits on the first dependency
-  /// and signals, so out_signal is pre-incremented by num_copy_command - 1.
+  /// Emits [GCR invalidate when useGCR] + dep polls + N WaitSignal copy
+  /// packets + [GCR writeback when useGCR] + [mailbox fence + trap when
+  /// out_signal has a mailbox], all in one ring reservation.
+  /// On the unprofiled path only the first copy packet carries an inline
+  /// WAIT and only the last an inline SIGNAL, giving out_signal a single
+  /// decrement.
   /// When profiling is enabled, every dependency is polled before the start
   /// SDMA timestamp, the end timestamp follows the copy packets, the packets
   /// carry no inline WAIT or SIGNAL, and out_signal completes after the end
@@ -176,11 +178,12 @@ class BlitSdmaBase : public core::Blit {
   ///   other ops' decrements.
   /// @param prologue_signal  If non-null, prologue logic fires this signal after
   ///   dep handling; other engines' bodies can poll on it.
-  /// @param group_signal  Non-null exactly when FusedEpilogueRequired() is true.
-  ///   Preset to the number of engine groups; the final body packet of every
-  ///   group decrements it, and the epilogue polls it for 0 before decrementing
-  ///   out_signal once. When null there is no epilogue and the coordinator's
-  ///   final body packet decrements out_signal directly.
+  /// @param group_signal  Non-null when FusedEpilogueRequired() is true or more
+  ///   than one engine group carries entries. Preset to the number of engine
+  ///   groups; the final body packet of every group decrements it, and the
+  ///   epilogue polls it for 0 before decrementing out_signal once. When null
+  ///   there is no epilogue and the coordinator's final body packet
+  ///   decrements out_signal directly.
   /// @param body_deps  Dependencies for the body WaitSignal packets on this ring.
   ///   When prologue is on the same ring, these are satisfied in-order (the wait
   ///   resolves immediately), but are still encoded for packet correctness.
@@ -483,7 +486,8 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   void BuildMulticastWaitSignalCopyCommand(
       char* cmd_addr, uint32_t num_copy_command,
       const std::vector<void*>& dsts, const void* src, size_t size,
-      const core::Signal* wait_signal, core::Signal* signal_signal);
+      const core::Signal* wait_signal, core::Signal* signal_signal,
+      bool boundary_wait_signal);
 
   void BuildSwapCopyCommand(char* cmd_addr, uint32_t num_copy_command,
                             void* addr_a, void* addr_b, size_t size);
