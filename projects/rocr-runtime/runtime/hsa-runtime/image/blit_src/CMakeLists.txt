@@ -55,11 +55,61 @@ if (NOT DEFINED TARGET_DEVICES)
 endif()
 set( TARGET_DEVICES ${TARGET_DEVICES} CACHE STRING "Build targets" FORCE )
 
+include(amd_gfx_target_probe)
+
+# Drop the targets this toolchain cannot build - an ISA it does not know, or one
+# its device libraries do not cover.  The blit objects are keyed by target name
+# at run time, so a missing target costs image blit support for that target only.
+#
+# TARGET_DEVICES itself is left alone: it is the cache entry naming what was
+# asked for, and the diagnostics below need it to say what was dropped from what.
+amd_get_clang_path(CLANG_EXECUTABLE)
+
+if(WIN32)
+  set (WIN_CL_PROBE_OPTION "-fshort-wchar")
+endif()
+set (BLIT_CL_FLAGS -O2 -Xclang -finclude-default-header -cl-denorms-are-zero
+                   -cl-std=CL2.0 -mcode-object-version=4 ${WIN_CL_PROBE_OPTION})
+
+amd_filter_gfx_targets("${CLANG_EXECUTABLE}" opencl "${TARGET_DEVICES}"
+                       KNOWN_DEVICES UNKNOWN_DEVICES ${BLIT_CL_FLAGS})
+
+# Knowing the target exists is not enough - compile the real kernels, since a
+# target whose device libraries are incomplete fails only on the real source.
+set (BUILDABLE_DEVICES "")
+set (ABSENT_BLIT_OBJECTS "")
+foreach(dev ${UNKNOWN_DEVICES})
+  list (APPEND ABSENT_BLIT_OBJECTS "ocl_blit_object_${dev}")
+endforeach(dev)
+foreach(dev ${KNOWN_DEVICES})
+  amd_can_build_gfx_source("${CLANG_EXECUTABLE}" opencl ${dev}
+                           "${CMAKE_CURRENT_SOURCE_DIR}/imageblit_kernels.cl"
+                           can_build ${BLIT_CL_FLAGS})
+  if(can_build)
+    list (APPEND BUILDABLE_DEVICES ${dev})
+  else()
+    list (APPEND ABSENT_BLIT_OBJECTS "ocl_blit_object_${dev}")
+  endif()
+endforeach(dev)
+
+if(NOT BUILDABLE_DEVICES)
+  # No blit object for any target is a broken toolchain, not a target gap.
+  message(FATAL_ERROR
+    "No image blit kernel could be built for any of: ${TARGET_DEVICES}.\n"
+    "Check the compiler and the device libraries it resolves.")
+endif()
+
+# blit_kernel.cpp names every object in the full list unconditionally, so the
+# dropped ones are still defined, as stubs, by the collator below.
+if(ABSENT_BLIT_OBJECTS)
+  message(STATUS "Image blit objects this toolchain cannot build: ${ABSENT_BLIT_OBJECTS}")
+endif()
+
 if(${CMAKE_VERBOSE_MAKEFILE})
   get_property(clang_path TARGET clang PROPERTY LOCATION)
   message("Using clang from: ${clang_path}")
   message("Build Setting:")
-  message("  Target Devices*: ${TARGET_DEVICES}")
+  message("  Target Devices*: ${BUILDABLE_DEVICES}")
   message("  (Specify \";\" separated list of target IDs.)")
   message("       Clang path: ${clang_path}")
 endif()
@@ -113,7 +163,7 @@ function(build_kernel_for_devices BLIT_NAME)
 
   set(HSACO_TARG_LIST "")
 
-  foreach(dev ${TARGET_DEVICES})
+  foreach(dev ${BUILDABLE_DEVICES})
     if(${CMAKE_VERBOSE_MAKEFILE})
       message("\n  Generating: ${dev} ...")
     endif()
@@ -129,17 +179,23 @@ endfunction(build_kernel_for_devices)
 ##==========================================
 function(generate_blit_file BFILE)
 
+  ## Objects this toolchain could not build are defined as stubs, not emitted.
+  set (ABSENT_ARGS "")
+  if (ABSENT_BLIT_OBJECTS)
+    set (ABSENT_ARGS "--absent" ${ABSENT_BLIT_OBJECTS})
+  endif()
+
   ## Add a custom command that generates opencl_blit_objects.cpp
   ## This depends on all the generated code object files and the C++ generator script.
   if (UNIX)
     add_custom_command(OUTPUT ${BFILE}.cpp
-                     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/create_hsaco_ascii_file.sh ${CMAKE_CURRENT_BINARY_DIR}/${BFILE}.cpp
+                     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/create_hsaco_ascii_file.sh ${CMAKE_CURRENT_BINARY_DIR}/${BFILE}.cpp ${ABSENT_ARGS}
                      DEPENDS ${HSACO_TARG_LIST} create_hsaco_ascii_file.sh )
   else()
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_custom_command(
       OUTPUT ${BFILE}.cpp
-      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/create_hsaco_ascii_file.py ${CMAKE_CURRENT_BINARY_DIR}/${BFILE}.cpp ${HSACO_TARG_LIST}
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/create_hsaco_ascii_file.py ${CMAKE_CURRENT_BINARY_DIR}/${BFILE}.cpp ${HSACO_TARG_LIST} ${ABSENT_ARGS}
       COMMENT "Collating blit shaders..."
       DEPENDS ${HSACO_TARG_LIST} create_hsaco_ascii_file.py)
   endif()

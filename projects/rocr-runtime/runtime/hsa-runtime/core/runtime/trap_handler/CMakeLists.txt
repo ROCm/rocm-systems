@@ -46,6 +46,8 @@ cmake_minimum_required ( VERSION 3.7 )
 find_package(Clang REQUIRED HINTS ${CMAKE_PREFIX_PATH}/llvm PATHS /opt/rocm/llvm )
 find_package(LLVM REQUIRED HINTS ${CMAKE_PREFIX_PATH}/llvm PATHS /opt/rocm/llvm )
 
+include(amd_gfx_target_probe)
+
 # gfx1250 is built twice from the same source.  The default build takes no
 # -defsym and so drops the trap-during-VOP3PX instruction fixup; it serves
 # revision 1 and later.  The _rev0 build opts the fixup back in with
@@ -74,12 +76,23 @@ if (NOT _n_postfix EQUAL _n_devs OR
     "SOURCE_SUFFIX=${_n_suffix} ASM_DEFSYM=${_n_defsym}")
 endif()
 
+# A target this clang does not know cannot be assembled, so drop it rather than
+# failing the build.  The blob it would have produced is still declared by the
+# generated header, and AssembleShader rejects it at run time.
+amd_get_clang_path(CLANG_EXECUTABLE)
+# Probe the distinct targets only - gfx1250 is listed twice - and leave
+# TARGET_DEVS itself alone, since it is indexed in parallel with the lists above.
+set (PROBE_DEVS ${TARGET_DEVS})
+list (REMOVE_DUPLICATES PROBE_DEVS)
+amd_filter_gfx_targets("${CLANG_EXECUTABLE}" assembler "${PROBE_DEVS}"
+                       SUPPORTED_DEVS UNSUPPORTED_DEVS)
+
 if(${CMAKE_VERBOSE_MAKEFILE})
   get_property(clang_path TARGET clang PROPERTY LOCATION)
   get_property(objcopy_path TARGET llvm-objcopy PROPERTY LOCATION)
   message("Using clang from: ${clang_path}")
   message("Using llvm-objcopy from: ${objcopy_path}")
-  message("Trap handlers assembled for: ${TARGET_DEVS}")
+  message("Trap handlers assembled for: ${SUPPORTED_DEVS}")
 endif()
 
 ##==========================================
@@ -144,21 +157,87 @@ endfunction(build_kernel)
 function(build_kernel_for_devices TRAP_HANDLER_NAME)
 
   set(HSACO_TARG_LIST "")
+  set(ABSENT_BLOB_LIST "")
 
   list(LENGTH TARGET_DEVS dev_count)
   math(EXPR dev_count "${dev_count} - 1")
+
+  ## First pass: decide, per entry, whether this toolchain can produce the blob.
+  ## Two ways it cannot: clang does not know the target at all, or it knows it
+  ## but cannot assemble this revision of the handler source for it.
+  set(CAN_BUILD_LIST "")
+  set(BROKEN_DEVS "")
+  foreach(ind RANGE ${dev_count})
+    list(GET TARGET_DEVS ${ind} dev)
+    list(GET SOURCE_SUFFIX ${ind} suffix)
+    list(GET ASM_DEFSYM ${ind} defsym)
+
+    set(can_build TRUE)
+    if(NOT dev IN_LIST SUPPORTED_DEVS)
+      set(can_build FALSE)
+    else()
+      set(defsym_arg "")
+      if(NOT "${defsym}" STREQUAL "")
+        set(defsym_arg "-Wa,-defsym,${defsym}")
+      endif()
+      amd_can_build_gfx_source("${CLANG_EXECUTABLE}" assembler ${dev}
+                               "${CMAKE_CURRENT_SOURCE_DIR}/trap_handler${suffix}.s"
+                               can_build ${defsym_arg})
+    endif()
+
+    list(APPEND CAN_BUILD_LIST ${can_build})
+    if(NOT can_build)
+      list(APPEND BROKEN_DEVS ${dev})
+    endif()
+  endforeach(ind)
+
+  ## A target listed more than once is one target built several ways, and
+  ## AssembleShader selects between those blobs by ASIC revision.  Dropping one
+  ## of them leaves the selector a valid pointer to the wrong blob, which binds
+  ## a handler built for a different revision instead of failing.  So the
+  ## variants of a target stand or fall together.
+  if(BROKEN_DEVS)
+    list(REMOVE_DUPLICATES BROKEN_DEVS)
+  endif()
+
+  ## Second pass: emit the blobs that survived, name the rest.
   foreach(ind RANGE ${dev_count})
     list(GET TARGET_DEVS ${ind} dev)
     list(GET POSTFIX ${ind} post)
     list(GET SOURCE_SUFFIX ${ind} suffix)
     list(GET ASM_DEFSYM ${ind} defsym)
+    list(GET CAN_BUILD_LIST ${ind} can_build)
+
+    if(dev IN_LIST BROKEN_DEVS)
+      set(can_build FALSE)
+    endif()
+
+    if(NOT can_build)
+      ## Still name the blob for the generated header, so that the shader table
+      ## in amd_gpu_agent.cpp compiles against a toolchain missing this target.
+      list(APPEND ABSENT_BLOB_LIST "${TRAP_HANDLER_NAME}_${post}")
+      continue()
+    endif()
+
     if(${CMAKE_VERBOSE_MAKEFILE})
       message("\n  Generating: ${dev} ...")
     endif()
     build_kernel(${TRAP_HANDLER_NAME} ${dev} ${post} "${suffix}" "${defsym}")
   endforeach(ind)
 
+  if(NOT HSACO_TARG_LIST)
+    ## No trap handler for any target is a broken toolchain, not a target gap.
+    message(FATAL_ERROR
+      "No trap handler could be built for any of: ${TARGET_DEVS}.\n"
+      "Check the compiler and the device libraries it resolves.")
+  endif()
+
+  if(ABSENT_BLOB_LIST)
+    message(STATUS "Trap handler blobs this toolchain cannot build: ${ABSENT_BLOB_LIST}")
+  endif()
+
   set(HSACO_TARG_LIST ${HSACO_TARG_LIST} PARENT_SCOPE)
+  set(ABSENT_BLOB_LIST ${ABSENT_BLOB_LIST} PARENT_SCOPE)
 
 endfunction(build_kernel_for_devices)
 
@@ -169,6 +248,11 @@ function(generate_bytecodeStrm HeaderFILE)
 
   separate_arguments(ARG_LIST UNIX_COMMAND "${CMAKE_CURRENT_BINARY_DIR}/${HeaderFILE}.h")
   set(ARG_LIST ${ARG_LIST} ${HSACO_TARG_LIST})
+
+  ## Blobs this toolchain could not assemble are declared, not emitted.
+  if(ABSENT_BLOB_LIST)
+    set(ARG_LIST ${ARG_LIST} "--absent" ${ABSENT_BLOB_LIST})
+  endif()
 
   ## Add a custom command that generates amd_trap_handler_v2.h
   ## This depends on all the generated code object files and the Python generator script.
