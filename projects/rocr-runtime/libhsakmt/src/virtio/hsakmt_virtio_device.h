@@ -123,6 +123,7 @@ struct vhsakmt_device {
 struct vhsakmt_bo {
   rbtree_node_t rbtn;
   interval_tree_node_t itn;
+  struct vhsakmt_bo* next_free; /* links userptr BOs being deregistered */
   struct vhsakmt_device* dev;
 
   int refcount;
