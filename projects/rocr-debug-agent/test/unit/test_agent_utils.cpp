@@ -18,6 +18,25 @@ TEST (AgentUtilsTest, HexStringReversesBytes)
   EXPECT_EQ (hex_string (std::vector<uint8_t>{ 0x01, 0xab }), "ab01");
 }
 
+/* A parameter without '=' is kept with an empty value, and empty parameters
+   from a stray '&' are ignored.  */
+TEST (AgentUtilsTest, ParseUriParamWithoutValue)
+{
+  using params_t = std::unordered_map<std::string, std::string>;
+
+  const params_t flag_and_value = { { "flag", "" }, { "k", "v" } };
+  EXPECT_EQ (parse_code_object_uri ("file:///a#flag&k=v").params,
+             flag_and_value);
+
+  const params_t flag_only = { { "flag", "" } };
+  EXPECT_EQ (parse_code_object_uri ("file:///a#flag").params, flag_only);
+
+  const params_t value_only = { { "k", "v" } };
+  EXPECT_EQ (parse_code_object_uri ("file:///a#&k=v&").params, value_only);
+
+  EXPECT_TRUE (parse_code_object_uri ("file:///a#").params.empty ());
+}
+
 /* A file:// URI has protocol "file" and the decoded path after "://".  */
 TEST (AgentUtilsTest, ParseFileUri)
 {
