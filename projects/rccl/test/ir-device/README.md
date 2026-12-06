@@ -11,7 +11,8 @@ active API exported by `nccl_device_wrapper__impl.h` on real GPU hardware:
 | A | `ncclGetPeerPointerTeam` |
 | B1–B5 | `ncclCoopAnyInit{Thread,Warp,Lanes,WarpSpan,Cta}` + `ncclCoopSize/ThreadRank/NumThreads` |
 | B6 | `ncclCoopSync` (all five coop types) |
-| B7 | `ncclLsaBarrierSession_C` structural check (runtime calls skipped) |
+| B7 | `ncclLsaBarrierSession_C` structural check; `ncclLsaBarrierSession{Init,Sync,Destroy}` on a one-rank stand-in communicator (multi-rank runtime calls skipped) |
+| B7/C | every barrier-session thunk `nccl_device_wrapper.h` declares, Destroy included, is exported (no GPU needed) |
 | D | typed ReduceCopy thunks: exactly the `src/util.h` op/type set exported (D0, no GPU needed); `ncclLocalReduceSumCopy_{I8,F32,BF16}` run (D1, `IR_reduce_copy_test.cpp`) |
 
 Unlike the rest of `rccl-UnitTests`, this test cannot be built by the default

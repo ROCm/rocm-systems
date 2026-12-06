@@ -18,9 +18,11 @@
  *   [B5] ncclCoopAnyInitCta      + ncclCoopSize/ThreadRank/NumThreads
  *          tested with block-size 64 and 128
  *   [B6] ncclCoopSync — all five coop types; kernel-completion check
- *   [B7] ncclLsaBarrierSession{Init,Arrive,Wait,Sync}
+ *   [B7] ncclLsaBarrierSession{Init,Arrive,Wait,Sync,Destroy}
  *          — sizeof / alignment structural check: PASS
- *          — runtime invocations: SKIP (require a live ncclDevComm)
+ *          — Init/Sync/Destroy on a one-rank stand-in ncclDevComm: Destroy
+ *            persists the epoch the next session starts from
+ *          — other runtime invocations: SKIP (require a live ncclDevComm)
  *   [C0] bucket-C export/link coverage — takes the device address of all four
  *          ncclGin/composite barrier thunks and checks each resolves from the
  *          bitcode (covers the functions without needing live resources)
@@ -550,11 +552,81 @@ TEST_F(IRDeviceTest, B7a_LsaBarrierSessionStructural) {
 }
 
 TEST_F(IRDeviceTest, B7b_LsaBarrierSessionRuntime) {
-  /* Runtime calls require a live ncclDevComm with a mapped resource buffer;
-   * without it the constructor immediately dereferences
-   * ncclGetResourceBufferLocalPointer() → segfault. */
-  GTEST_SKIP() << "ncclLsaBarrierSession{Init,Arrive,Wait,Sync} require a "
-                  "live ncclDevComm (not set up here)";
+  /* Runtime calls across ranks require a live ncclDevComm with mapped peer
+   * resource buffers; without one the constructor dereferences
+   * ncclGetResourceBufferLocalPointer() → segfault. B7c covers one rank. */
+  GTEST_SKIP() << "multi-rank ncclLsaBarrierSession{Init,Arrive,Wait,Sync} "
+                  "require a live ncclDevComm (not set up here)";
+}
+
+/* [B7c] A session reads its epoch from the barrier's state word on Init and
+ * counts it up on every Sync; Destroy writes it back, so the next session on
+ * the same handle and index starts where this one stopped. A one-rank team
+ * touches no peer inbox, so a stand-in ncclDevComm whose resource window is a
+ * plain device buffer is enough: ncclGetResourceBufferLocalPointer only adds
+ * the handle's 128-byte blocks to lsaFlatBase.
+ *
+ * The weak fallback keeps the device link working when the thunk does not
+ * resolve from the bitcode (not exported, or declared without NCCL_IR_EXPORT
+ * and so with C++ linkage); it counts its calls, and the epoch check fails. */
+__device__ unsigned int lsaDestroyFallbackCalls;
+__device__ __attribute__((weak)) void ncclLsaBarrierSessionDestroy(ncclLsaBarrierSession_C*) {
+  atomicAdd(&lsaDestroyFallbackCalls, 1u);
+}
+
+constexpr int      kLsaBarriers   = 4;
+constexpr uint32_t kLsaIndex      = 2;
+constexpr int      kLsaEpochWord  = kLsaBarriers + kLsaIndex;  /* unicast epoch: state[nBarriers + index] */
+constexpr int      kLsaStateWords = 128 / sizeof(uint32_t);    /* one resource block, bufHandle 0 */
+
+__global__ void k_lsa_barrier_session(uint32_t* state, int nSyncs, bool destroy) {
+  ncclDevComm comm{};
+  comm.nRanks = comm.lsaSize = 1;
+  comm.resourceWindow_inlined.lsaFlatBase = reinterpret_cast<char*>(state);
+  ncclLsaBarrierHandle handle{};
+  handle.nBarriers = kLsaBarriers;
+  ncclCoopAny coop;
+  ncclCoopAnyInitThread(&coop);
+  alignas(ncclLsaBarrierSession_C) unsigned char storage[sizeof(ncclLsaBarrierSession_C)];
+  ncclLsaBarrierSession_C* session = reinterpret_cast<ncclLsaBarrierSession_C*>(storage);
+  ncclLsaBarrierSessionInit(session, coop, comm, ncclTeam{1, 0, 1}, handle, kLsaIndex);
+  for (int i = 0; i < nSyncs; ++i) ncclLsaBarrierSessionSync(session, coop, cuda::memory_order_relaxed);
+  if (destroy) ncclLsaBarrierSessionDestroy(session);
+}
+
+TEST_F(IRDeviceTest, B7c_LsaBarrierSessionDestroyPersistsEpoch) {
+  constexpr uint32_t kEpoch0 = 1000, kFill = 0xA5A5A5A5u;
+  std::vector<uint32_t> state(kLsaStateWords, kFill);
+  state[kLsaEpochWord] = kEpoch0;
+  uint32_t* d = nullptr;
+  HIP_ASSERT(hipMalloc(&d, sizeof(uint32_t) * kLsaStateWords));
+  HIP_ASSERT(hipMemcpy(d, state.data(), sizeof(uint32_t) * kLsaStateWords, hipMemcpyHostToDevice));
+  const unsigned int zero = 0;
+  HIP_ASSERT(hipMemcpyToSymbol(HIP_SYMBOL(lsaDestroyFallbackCalls), &zero, sizeof zero));
+
+  struct Step { int nSyncs; bool destroy; uint32_t epoch; const char* what; };
+  const Step steps[] = {
+    {3, false, kEpoch0,     "Init and 3 Syncs without Destroy leave the state word"},
+    {3, true,  kEpoch0 + 3, "Destroy persists the epoch after 3 Syncs"},
+    {2, true,  kEpoch0 + 5, "the next session starts from the persisted epoch"},
+  };
+  for (const Step& s : steps) {
+    SCOPED_TRACE(s.what);
+    k_lsa_barrier_session<<<1, 1>>>(d, s.nSyncs, s.destroy);
+    HIP_ASSERT(hipGetLastError());
+    HIP_ASSERT(hipDeviceSynchronize());
+    HIP_ASSERT(hipMemcpy(state.data(), d, sizeof(uint32_t) * kLsaStateWords, hipMemcpyDeviceToHost));
+    EXPECT_EQ(state[kLsaEpochWord], s.epoch);
+    for (int w = 0; w < kLsaStateWords; ++w) {
+      if (w != kLsaEpochWord) EXPECT_EQ(state[w], kFill) << "state word " << w << " changed";
+    }
+  }
+  unsigned int fallbackCalls = 0;
+  HIP_ASSERT(hipMemcpyFromSymbol(&fallbackCalls, HIP_SYMBOL(lsaDestroyFallbackCalls), sizeof fallbackCalls));
+  HIP_ASSERT(hipFree(d));
+  EXPECT_EQ(fallbackCalls, 0u)
+      << "the weak fallback ran: librccl_device.bc does not export ncclLsaBarrierSessionDestroy, "
+         "or nccl_device_wrapper.h declares it without NCCL_IR_EXPORT";
 }
 
 /* =====================================================================

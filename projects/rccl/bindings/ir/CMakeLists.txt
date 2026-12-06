@@ -229,7 +229,7 @@ add_custom_command(
 # but opt's `internalize` pass takes EXACT symbol names, not globs -- the
 # literal token "nccl*" matches no symbol, so every wrapper thunk gets
 # internalized and dropped to internal linkage. We list the public surface
-# explicitly instead; keep this set in sync with the NCCL_IR_EXTERN_C
+# explicitly instead; keep this set in sync with the NCCL_IR_EXPORT
 # entries in nccl_device_wrapper.h.
 set(RCCL_DEVICE_BC_PUBLIC_API
     # [A] Always-on
@@ -248,11 +248,14 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclLsaBarrierSessionArrive
     ncclLsaBarrierSessionWait
     ncclLsaBarrierSessionSync
+    ncclLsaBarrierSessionDestroy
     # [C] GIN + composite barrier session
     ncclGinBarrierSessionInit
     ncclGinBarrierSessionSync
+    ncclGinBarrierSessionDestroy
     ncclBarrierSessionInit
     ncclBarrierSessionSync
+    ncclBarrierSessionDestroy
 )
 # [D] ReduceCopy: one thunk per op and type, matching NCCL_IR_TYPES /
 # NCCL_IR_MULTIMEM_TYPES in src/util.h.
