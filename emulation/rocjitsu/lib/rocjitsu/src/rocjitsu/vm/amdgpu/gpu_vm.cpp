@@ -662,6 +662,17 @@ VmTranslationResult IdentityAddressSpaceTranslator::translate(uint64_t address, 
                           .permissions = {.readable = true, .writable = true, .executable = true}}};
 }
 
+GpuVmAccess GpuVmAccess::share_for_worker() const {
+  // Keep the original owner alive for the VM's weak list of pinned states.
+  // The alias points directly to the same state, including its revocation
+  // gate and cache identity. Align owners to separate reference-count traffic.
+  struct alignas(64) Owner {
+    std::shared_ptr<GpuVmAccessState> state;
+  };
+  auto owner = std::make_shared<Owner>(access_state_);
+  return GpuVmAccess(address_space_, info_, {std::move(owner), access_state_.get()});
+}
+
 bool GpuVmAccess::is_current() const {
   return access_state_ != nullptr && access_state_->valid.load(std::memory_order_acquire);
 }

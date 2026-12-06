@@ -2869,10 +2869,19 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
     void onAmdgpuDispatchExecutionBegin(uint32_t) override { before_setup_(); }
 
     void onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) override {
+      ASSERT_NE(wf.vm_access(), nullptr);
+      EXPECT_TRUE(wf.vm_access()->is_current());
+      if (preloaded_values.empty()) {
+        identity = wf.vm_access()->cache_identity();
+      }
+      EXPECT_EQ(wf.vm_access()->cache_identity(), identity);
+      cu_ids.push_back(wf.cu().id());
       preloaded_values.push_back(wf.debug_read_sgpr(0));
       scratch_bases.push_back(wf.scratch_base());
     }
 
+    uint64_t identity = 0;
+    std::vector<simdojo::ComponentID> cu_ids;
     std::vector<uint32_t> preloaded_values;
     std::vector<uint64_t> scratch_bases;
 
@@ -2891,7 +2900,14 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
       SCOPED_TRACE(testing::Message()
                    << "scratch=" << scratch << ", root_change=" << static_cast<int>(root_change));
       VmFixture fixture;
-      ASSERT_NO_FATAL_FAILURE(fixture.initialize("cdna5", /*num_cus=*/1, /*num_wf_slots=*/2));
+      // Retry a revoked preload with one wave on each CU to exercise replacement
+      // of CU-local owners captured before the preload failed.
+      const bool parallel_retry = !scratch && root_change == RootChange::Invalidate;
+      ASSERT_NO_FATAL_FAILURE(
+          fixture.initialize("cdna5", parallel_retry ? 2 : 1, parallel_retry ? 1 : 2));
+      if (parallel_retry) {
+        fixture.soc_ptr->set_dispatch_threads(2);
+      }
       auto translator = std::make_shared<amdgpu::IdentityAddressSpaceTranslator>();
       auto physical = std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*fixture.mem());
       uint32_t snapshot_faults = 0;
@@ -2967,7 +2983,7 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
       queue.exception_event_id = kExceptionEvent;
       queue.exception_event_sink = owner.sink();
       fixture.cp()->register_queue(queue);
-      auto packet = make_dispatch_packet(kernel, kCompletionSignal, 64, 64);
+      auto packet = make_dispatch_packet(kernel, kCompletionSignal, 64, parallel_retry ? 32 : 64);
       packet.kernarg_address = reinterpret_cast<void *>(kKernargAddress);
       fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
                                 queue.ring_base_va);
@@ -2990,6 +3006,9 @@ TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
       }
       if (observed->preloaded_values.size() != 2) {
         continue;
+      }
+      if (parallel_retry) {
+        EXPECT_NE(observed->cu_ids[0], observed->cu_ids[1]);
       }
       if (scratch) {
         EXPECT_GT(allocations, 0u);
@@ -7570,6 +7589,37 @@ TEST(RdnaDispatchTest, PackedTidHonorsRequestedComponents) {
       EXPECT_EQ(wf0->vgpr(0, 9), amdgpu::pack_workitem_id({1, 1, 0}, component_count));
       EXPECT_EQ(wf1->vgpr(0, 8), amdgpu::pack_workitem_id({0, 1, 1}, component_count));
       EXPECT_EQ(wf1->vgpr(0, 31), amdgpu::pack_workitem_id({7, 3, 1}, component_count));
+    }
+  }
+}
+
+TEST(RdnaDispatchTest, PackedTidAcrossRowsAndInactiveTail) {
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 1, 10, /*lds_size_kb=*/64, /*sgprs_per_wf=*/128));
+  const auto endpgm = build_s_endpgm(f.cu()->arch());
+  ASSERT_TRUE(endpgm.succeeded());
+  const uint32_t code[] = {endpgm.value()};
+  auto *snap = f.capture_halts();
+  test::AqlQueue queue(f.mem(), f.cp());
+  hsa_kernel_dispatch_packet_t pkt{};
+  pkt.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  pkt.setup = 3;
+  pkt.workgroup_size_x = pkt.grid_size_x = 19;
+  pkt.workgroup_size_y = pkt.grid_size_y = 2;
+  pkt.workgroup_size_z = pkt.grid_size_z = 2;
+  pkt.kernel_object = f.write_kernel(0x1000, code, sizeof(code), 104, 32, 2, 0, false, 2);
+  queue.submit(pkt);
+  step_until_halted(*f.engine, {f.cu()});
+
+  ASSERT_EQ(snap->snapshots().size(), 3u);
+  for (uint32_t w = 0; w < 3; ++w) {
+    const auto *wf = snap->by_wf_id(w);
+    ASSERT_NE(wf, nullptr);
+    EXPECT_EQ(wf->exec, w == 2 ? 0xfffu : UINT32_MAX);
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint32_t flat = w * 32 + lane;
+      EXPECT_EQ(wf->vgpr(0, lane),
+                amdgpu::pack_workitem_id({flat % 19, flat / 19 % 2, flat / 38}, 2));
     }
   }
 }
