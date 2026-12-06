@@ -869,6 +869,7 @@ class AMDSMILogger:
                         writer = csv.DictWriter(output_file, csv_header)
                         writer.writeheader()
                         writer.writerows(stored_csv_output)
+                        output_file.write("\n")
 
     def _print_dual_csv_output(self, multiple_device_enabled=False, watching_output=False):
         if multiple_device_enabled:
