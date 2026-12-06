@@ -1255,6 +1255,14 @@ target_compile_options(rccl-UnitTestsMicroCollectives PRIVATE
 include("${CMAKE_CURRENT_LIST_DIR}/device/host_tests.cmake")
 
 # ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroCollSizes -- src/include/coll_sizes.h and src/channel.cc's ncclCollTrafficPerChannel
+# ---------------------------------------------------------------------------
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroCollSizes coll-sizes-test.cc
+  OBJECT_PREFIX rccl-root-obj
+  SOURCES
+    fakes/channel_fakes.cc)
+
+# ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroCpuset -- src/include/cpuset.h
 # ---------------------------------------------------------------------------
 rccl_add_unit_micro_binary(rccl-UnitTestsMicroCpuset cpuset-test.cc
