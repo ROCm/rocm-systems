@@ -104,7 +104,9 @@ GIN_SDMA_HD inline PutSegment ginPutSegmentAt(size_t bytes, size_t maxSeg, size_
   return s;
 }
 
-// Alignment of the bytes a put's first segment gives up (ginPutLeadBytes).
+// Alignment of the bytes a put's first segment gives up (ginPutLeadBytes). Any multiple of the copy
+// descriptor's 32 B length alignment would do; 4 KiB also keeps every later copy at the page alignment
+// the put starts with.
 static constexpr size_t kGinPutLeadAlignBytes = 4096;
 
 // Bytes a multi-segment put's first segment gives up: rel / nRanks of a segment, rounded down to

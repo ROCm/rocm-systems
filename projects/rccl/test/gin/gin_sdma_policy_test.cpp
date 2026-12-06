@@ -179,6 +179,12 @@ TEST(GinPutSeg, LeadShortensOnlyTheFirstSegment) {
     EXPECT_EQ(segs[0].bytes, maxSeg - lead);
     EXPECT_EQ(segs[1].bytes, maxSeg);
     EXPECT_EQ(segs[2].bytes, lead);
+    // bytes + lead a whole number of segments: the put ends on a full segment, with no empty copy.
+    for (size_t k = 2; k <= 4; ++k) {
+      const std::vector<PutSegment> whole = leadSegments(k * maxSeg - lead, lead);
+      ASSERT_EQ(whole.size(), k) << "lead=" << lead << " k=" << k;
+      EXPECT_EQ(whole.back().bytes, maxSeg) << "lead=" << lead << " k=" << k;
+    }
   }
   const std::vector<PutSegment> exact = leadSegments(maxSeg + maxSeg / 4, maxSeg / 4);
   ASSERT_EQ(exact.size(), 2u);
