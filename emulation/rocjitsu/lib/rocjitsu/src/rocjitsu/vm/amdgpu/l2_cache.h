@@ -19,6 +19,7 @@
 #include "simdojo/sim/message.h"
 
 #include "util/diagnostic.h"
+#include "util/hash.h"
 
 #include <algorithm>
 #include <array>
@@ -27,13 +28,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -770,7 +771,7 @@ private:
   std::shared_ptr<DeviceCacheCoherence> coherence_;
   uint64_t coherence_epoch_ = 0;
   std::mutex dirty_bytes_mutex_;
-  std::map<std::pair<uint32_t, uint64_t>, DirtyMask> dirty_bytes_;
+  std::unordered_map<std::pair<uint32_t, uint64_t>, DirtyMask, util::PairHash> dirty_bytes_;
   std::atomic<bool> has_dirty_lines_{false};
   // Scoped invalidation must preserve SHARED lines. If none can remain
   // after writeback, it can use whole-cache invalidation.

@@ -7178,6 +7178,33 @@ TEST(L2CacheTest, FullLineStoreReplacesResidentDirtyBytes) {
   EXPECT_EQ(actual, external);
 }
 
+TEST(L2CacheTest, WriteThroughClearsOnlyOverwrittenDirtyBytes) {
+  using rocjitsu::amdgpu::VmAccessOutcome;
+  GpuMemory memory("memory");
+  L2Cache l2("l2");
+  l2.set_backing_memory(&memory);
+  constexpr uint64_t kDirty = 0x180000;
+  constexpr uint64_t kClean = kDirty + L2Cache::LINE_SIZE;
+  const std::array<uint8_t, L2Cache::LINE_SIZE> data{1, 2, 3, 4};
+  const std::array<uint8_t, 4> external{5, 6, 7, 8};
+  std::array<uint8_t, 4> actual{};
+  ASSERT_EQ(l2.writeback_line(kDirty, data.data(), 0, 4, Mtype::RW, 0), VmAccessOutcome::Complete);
+  for (uint64_t addr : {kClean, kDirty}) {
+    ASSERT_EQ(l2.write(addr + 1, data.data() + 1, 1), VmAccessOutcome::Complete);
+    ASSERT_EQ(l2.writeback_line(addr, data.data(), 2, 1, Mtype::CC, 0), VmAccessOutcome::Complete);
+    memory.read_block(addr, actual);
+    EXPECT_EQ(actual[1], 2u);
+    EXPECT_EQ(actual[2], 3u);
+    memory.write_block(addr, external);
+  }
+
+  ASSERT_EQ(l2.flush_all(), VmAccessOutcome::Complete);
+  memory.read_block(kClean, actual);
+  EXPECT_EQ(actual, external);
+  memory.read_block(kDirty, actual);
+  EXPECT_EQ(actual, (std::array<uint8_t, 4>{1, 6, 7, 4}));
+}
+
 TEST(L2CacheTest, UnalignedVectorStoreSkipsBackingReads) {
   GpuMemory memory("memory");
   L2Cache l2("l2");
