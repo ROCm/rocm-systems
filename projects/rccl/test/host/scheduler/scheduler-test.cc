@@ -648,7 +648,7 @@ TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_AllPeersEmpty_SkipsEachAndRe
   EXPECT_EQ(g_testBudgetCalls, 0);  // never reached: every peer was skipped
 }
 
-TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesFirstPeer_StopsBeforeAccumulating) {
+TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesFirstPeer_ReturnsInvalidUsage) {
   ScheduleBcastTasksToPlan_Scene scene(/*numPeers=*/1);
   ncclTaskBcast task{};
   task.count = 100;
@@ -662,10 +662,37 @@ TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesFirstPeer_StopsB
     return false;
   });
 
-  EXPECT_EQ(ncclScheduleBcastTasksToPlan(scene.comm.get(), scene.plan.get(), nullptr), ncclSuccess);
+  // The plan is empty, so the bcast would never fit: an error, not a retry.
+  ncclResult_t rc = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog(
+      [&] { rc = ncclScheduleBcastTasksToPlan(scene.comm.get(), scene.plan.get(), nullptr); });
+  EXPECT_EQ(rc, ncclInvalidUsage);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "does not fit an empty kernel plan")) << log;
+  EXPECT_EQ(scene.comm->planner.nTasksBcast, 1);
   EXPECT_EQ(budgetHook.calls, 1);
   EXPECT_EQ(recordedNWorkBatches, 1);
   EXPECT_EQ(recordedNWorkBytes, static_cast<ssize_t>(sizeof(ncclDevWorkBcast)));
+}
+
+TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesSecondPeer_SchedulesFirstAndReturnsSuccess) {
+  ScheduleBcastTasksToPlan_Scene scene(/*numPeers=*/2);
+  scene.comm->planner.nTasksBcast = 2;
+  ncclTaskBcast task0{};
+  ncclTaskBcast task1{};
+  scene.peers[0].bcastQueue.head = &task0;
+  scene.peers[1].bcastQueue.head = &task1;
+
+  int budgetCalls = 0;
+  ScopedHook budgetHook(g_testBudget, [&](struct ncclKernelPlanBudget*, int, ssize_t) { return budgetCalls++ == 0; });
+  auto algoInfoHook = ScheduleBcastTasksToPlan_StubAlgoInfoAndFuncId(NCCL_PROTO_SIMPLE, /*nMaxChannels=*/0);
+
+  // One bcast is already in the batch, so the denied one waits for the next plan.
+  EXPECT_EQ(ncclScheduleBcastTasksToPlan(scene.comm.get(), scene.plan.get(), nullptr), ncclSuccess);
+  EXPECT_EQ(budgetCalls, 2);
+  EXPECT_EQ(scene.plan->nTasksBcast, 1);
+  EXPECT_EQ(scene.comm->planner.nTasksBcast, 1);
+  EXPECT_EQ(scene.peers[0].bcastQueue.head, nullptr);
+  EXPECT_EQ(scene.peers[1].bcastQueue.head, &task1);
 }
 
 // nChannels=1/numPeers<=64 (every test above) cannot distinguish the real formula from either
