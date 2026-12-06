@@ -177,7 +177,7 @@ uint32_t conversion_causes(uint64_t flags, uint32_t a, uint32_t result) {
   }
 }
 
-// Compatibility preserves scalar conversion status; explicit reporting support is unchanged.
+// The gfx12 scalar conversion ABI already accumulates into the supplied status in Compatibility.
 template <Convert Op>
 int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b,
                uint32_t *status) {
@@ -186,15 +186,17 @@ int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t 
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if constexpr (Op == Convert::PackedHalfRtz) {
+    if (rocjitsu::arith::reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
   }
   if (mode >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   int error = run<Op>(flags, uint32_t(mode), d, a, b);
   if constexpr (Op != Convert::PackedHalfRtz) {
-    if (!error && compatibility) {
+    if (!error && (compatibility || rocjitsu::arith::reports_fp_status(flags))) {
       *status |= conversion_causes<Op>(flags, a, *d);
     }
   }

@@ -237,8 +237,9 @@ subnormal pairs, suppressed when paired with `±Inf` or `NaN`).
 
 gfx12 scalar arithmetic, comparisons, rounding and conversions use rj-arith in
 every semantics, including Compatibility. Compatibility retains the inherited
-scalar FP-status model; arithmetic and conversions still reject explicit `bit_exact_strict_with_fp_status`
-where reporting is not qualified. Scalar comparisons and rounding support `bit_exact_strict_with_fp_status`.
+scalar FP-status model. The seven unary gfx12 conversions accumulate the same causes in
+`bit_exact_strict_with_fp_status`. Integer destinations suppress fractional INEXACT.
+Scalar comparisons and rounding also support explicit reporting.
 The VM owns SGPR/SCC writes and trap delivery. gfx1150 and gfx1250 use the
 architecture-specific library policies documented below.
 

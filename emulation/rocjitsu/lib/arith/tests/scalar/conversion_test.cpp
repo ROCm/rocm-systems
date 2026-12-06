@@ -14,7 +14,7 @@
 
 // Check scalar FP results and the expected semantics/status policy.
 TEST(s_cvt_f32_i32, Arithmetic) {
-  rocjitsu::arith::test::check_scalar_fp<false>(
+  rocjitsu::arith::test::check_scalar_fp<false, true>(
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
@@ -27,12 +27,12 @@ TEST(s_cvt_f32_i32, Arithmetic) {
 
         return rocjitsu::arith::test::conversion32_reference(0, a, 0);
       },
-      true, 0, false);
+      true, 0);
 }
 
 // Check scalar FP results and the expected semantics/status policy.
 TEST(s_cvt_f32_u32, Arithmetic) {
-  rocjitsu::arith::test::check_scalar_fp<false>(
+  rocjitsu::arith::test::check_scalar_fp<false, true>(
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
@@ -45,12 +45,12 @@ TEST(s_cvt_f32_u32, Arithmetic) {
 
         return rocjitsu::arith::test::conversion32_reference(1, a, 0);
       },
-      true, 0, false);
+      true, 0);
 }
 
 // Check scalar FP results and the expected semantics/status policy.
 TEST(s_cvt_i32_f32, Arithmetic) {
-  rocjitsu::arith::test::check_scalar_fp<false>(
+  rocjitsu::arith::test::check_scalar_fp<false, true>(
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
@@ -65,12 +65,12 @@ TEST(s_cvt_i32_f32, Arithmetic) {
 
         return rocjitsu::arith::test::conversion32_reference(2, a, 0);
       },
-      true, 1, false);
+      true, 1);
 }
 
 // Check scalar FP results and the expected semantics/status policy.
 TEST(s_cvt_u32_f32, Arithmetic) {
-  rocjitsu::arith::test::check_scalar_fp<false>(
+  rocjitsu::arith::test::check_scalar_fp<false, true>(
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
@@ -85,12 +85,12 @@ TEST(s_cvt_u32_f32, Arithmetic) {
 
         return rocjitsu::arith::test::conversion32_reference(3, a, 0);
       },
-      true, 1, false);
+      true, 1);
 }
 
 // Check scalar FP results and the expected semantics/status policy.
 TEST(s_cvt_f16_f32, Arithmetic) {
-  rocjitsu::arith::test::check_scalar_fp<false>(
+  rocjitsu::arith::test::check_scalar_fp<false, true>(
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
@@ -105,12 +105,12 @@ TEST(s_cvt_f16_f32, Arithmetic) {
 
         return rocjitsu::arith::test::conversion16_reference(4, a, 0, 0, false);
       },
-      true, 2, false);
+      true, 2);
 }
 
 // Check scalar FP results and the expected semantics/status policy.
 TEST(s_cvt_f32_f16, Arithmetic) {
-  rocjitsu::arith::test::check_scalar_fp<false>(
+  rocjitsu::arith::test::check_scalar_fp<false, true>(
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
@@ -125,12 +125,12 @@ TEST(s_cvt_f32_f16, Arithmetic) {
 
         return rocjitsu::arith::test::conversion16_reference(5, a, 0, 0, false);
       },
-      true, 0, false);
+      true, 0);
 }
 
 // Check scalar FP results and the expected semantics/status policy.
 TEST(s_cvt_hi_f32_f16, Arithmetic) {
-  rocjitsu::arith::test::check_scalar_fp<false>(
+  rocjitsu::arith::test::check_scalar_fp<false, true>(
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
@@ -145,7 +145,7 @@ TEST(s_cvt_hi_f32_f16, Arithmetic) {
 
         return rocjitsu::arith::test::conversion16_reference(5, a, 0, 0, false);
       },
-      true, 0, false);
+      true, 0);
 }
 
 // Check scalar FP results and the expected semantics/status policy.
@@ -275,7 +275,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_f32_i32_captures[] = {
 };
 
 TEST(s_cvt_f32_i32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
         return rj_arith_s_cvt_f32_i32(f, 0, d, a, status);
       },
@@ -304,7 +304,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_f32_u32_captures[] = {
 };
 
 TEST(s_cvt_f32_u32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
         return rj_arith_s_cvt_f32_u32(f, 0, d, a, status);
       },
@@ -366,7 +366,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_f16_f32_captures[] = {
 };
 
 TEST(s_cvt_f16_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
         return rj_arith_s_cvt_f16_f32(f, 0, d, a, status);
       },
@@ -398,7 +398,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_i32_f32_captures[] = {
 };
 
 TEST(s_cvt_i32_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
         return rj_arith_s_cvt_i32_f32(f, 0, d, a, status);
       },
@@ -427,7 +427,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_u32_f32_captures[] = {
 };
 
 TEST(s_cvt_u32_f32, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
         return rj_arith_s_cvt_u32_f32(f, 0, d, a, status);
       },
@@ -452,7 +452,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_f32_f16_captures[] = {
 };
 
 TEST(s_cvt_f32_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
         return rj_arith_s_cvt_f32_f16(f, 0, d, a, status);
       },
@@ -470,7 +470,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_hi_f32_f16_captures[] = {
 };
 
 TEST(s_cvt_hi_f32_f16, Gfx1201Captures) {
-  rocjitsu::arith::test::check_scalar_captures(
+  rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
         return rj_arith_s_cvt_hi_f32_f16(f, 0, d, a, status);
       },

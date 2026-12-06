@@ -24,7 +24,7 @@ namespace rocjitsu::arith::test {
 // Check numerical results, aliases and separate numerical/FP-status rejection.
 // Loose arithmetic uses wider mathematical references; integral rounding has
 // exactly representable integer or signed-zero results.
-template <bool Half, typename Call, typename Reference>
+template <bool Half, bool Conversion = false, typename Call, typename Reference>
 void check_scalar_fp(Call call, Reference reference, bool exact = false, int output_format = 0,
                      bool report = true) {
   constexpr uint32_t inf = Half ? 0x7c00U : 0x7f800000U, quiet = Half ? 0x200U : 0x400000U;
@@ -77,11 +77,18 @@ void check_scalar_fp(Call call, Reference reference, bool exact = false, int out
                        /*atol=*/0x1p-149f, /*rtol=*/1.2e-7f);
           }
           if (exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            uint32_t magnitude = a & (sign - 1);
-            if (magnitude > inf && !(magnitude & quiet)) {
-              expected_status |= RJ_ARITH_EXCEPTION_INVALID;
-            } else if (magnitude && !(magnitude & inf) && !flush) {
-              expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+            if constexpr (Conversion) {
+              uint32_t compatibility_result = c;
+              ASSERT_EQ(call((flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_COMPATIBILITY,
+                             0, &compatibility_result, a, b, c, &expected_status),
+                        RJ_ARITH_SUCCESS);
+            } else {
+              uint32_t magnitude = a & (sign - 1);
+              if (magnitude > inf && !(magnitude & quiet)) {
+                expected_status |= RJ_ARITH_EXCEPTION_INVALID;
+              } else if (magnitude && !(magnitude & inf) && !flush) {
+                expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+              }
             }
           }
           // A separate alias call uses an identical snapshotted accumulator.
@@ -141,9 +148,9 @@ inline uint64_t scalar_capture_flags(uint32_t mode, int input_bits, int output_b
 }
 
 // Check captured results in every semantics mode that resolves to exact arithmetic, and
-// the captured causes under Compatibility; mode 3 FP status is rejected before outputs
-// change. call(flags, d, a, b, c, status) receives d preloaded with c.
-template <size_t N, typename Call>
+// the captured causes under Compatibility and any qualified explicit reporting mode.
+// call(flags, d, a, b, c, status) receives d preloaded with c.
+template <bool Reporting = false, size_t N, typename Call>
 void check_scalar_captures(Call call, const ScalarCapture (&captures)[N], int input_bits,
                            int output_bits, bool rounded = true) {
   for (auto cpu : supported_cpu_levels()) {
@@ -160,9 +167,9 @@ void check_scalar_captures(Call call, const ScalarCapture (&captures)[N], int in
         const bool status = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         uint32_t d = test.c, fp_status = 0x80000000U;
         ASSERT_EQ(call(flags, &d, test.a, test.b, test.c, &fp_status),
-                  status ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
-        EXPECT_EQ(d, status ? test.c : test.d);
-        if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+                  status && !Reporting ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
+        EXPECT_EQ(d, status && !Reporting ? test.c : test.d);
+        if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY || (status && Reporting)) {
           EXPECT_EQ(fp_status, 0x80000000U | test.causes);
         } else {
           EXPECT_EQ(fp_status, 0x80000000U);

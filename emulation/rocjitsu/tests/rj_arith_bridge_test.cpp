@@ -1126,6 +1126,28 @@ TEST(ArithBridgeTest, CompatibilityMulDppStatusIncludesWriteSuppressedLanes) {
   }
 }
 
+// gfx1201 SALU rounds narrowing conversions with the destination rounding field.
+// A numerically identical minimum-normal result can still carry different causes.
+TEST(ArithBridgeTest, Gfx12ScalarConversionUsesSplitModeAndAccumulatesCauses) {
+  for (const auto semantics : {ArithmeticSemantics::BitExactStrict,
+                               ArithmeticSemantics::BitExactStrictWithFpStatus,
+                               ArithmeticSemantics::Compatibility}) {
+    BridgeFixture fixture(false, 32, {semantics});
+    const auto sgprs = fixture.wave->sgpr_alloc().base;
+    auto inst = fixture.decoder->decode_window(std::array<uint32_t, 1>{0xbe826800u});
+    ASSERT_TRUE(inst.succeeded()); // s_cvt_f16_f32 s2, s0
+    for (const auto &[mode, cause] : {std::pair{0xf1u, 0x30u}, std::pair{0xf4u, 0x20u}}) {
+      fixture.wave->set_mode_raw(mode);
+      fixture.wave->set_trapsts(0x40);
+      fixture.cu->write_sgpr(sgprs, 0x387fef00);
+      ASSERT_TRUE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded());
+      EXPECT_EQ(fixture.cu->read_sgpr(sgprs + 2), 0x400u);
+      EXPECT_EQ(fixture.wave->trapsts(),
+                0x40u | (semantics == ArithmeticSemantics::BitExactStrict ? 0u : cause));
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Gfx12ExceptionalOperandsUpdateUserFlags) {
   for (const bool report : {true, false}) {
     const util::FailureOr<ArithmeticPolicy> maybe_policy =
