@@ -730,6 +730,29 @@ uint64_t goamdsmi_gpu_dev_power_get(uint32_t dv_ind) {
   return gpu_power;
 }
 
+uint64_t goamdsmi_gpu_dev_energy_count_get(uint32_t dv_ind) {
+  bool readSuccess = false;
+  uint64_t gpu_energy = GOAMDSMI_UINT64_MAX;
+  uint64_t energy_accumulator = 0;
+  float counter_resolution = 0;
+  uint64_t timestamp = 0;
+
+  if ((dv_ind < num_gpu_devices_inAllSocket) &&
+      (AMDSMI_STATUS_SUCCESS ==
+       amdsmi_get_energy_count(amdsmi_processor_handle_all_gpu_device_across_socket[dv_ind],
+                               &energy_accumulator, &counter_resolution, &timestamp))) {
+    readSuccess = true;
+    // The driver counter is a raw tick count; micro Joules is count * resolution.
+    gpu_energy = (uint64_t)(((double)energy_accumulator) * ((double)counter_resolution));
+  }
+  if (enable_debug_level(GOAMDSMI_DEBUG_LEVEL_1)) {
+    printf("AMDSMI, %s for Gpu:%d, GpuEnergy:%llu, GpuEnergyInJoule:%.6f\n",
+           readSuccess ? "Success" : "Failed", dv_ind, (unsigned long long)(gpu_energy),
+           ((double)(gpu_energy)) / 1000000);
+  }
+  return gpu_energy;
+}
+
 uint64_t goamdsmi_gpu_dev_temp_metric_get(uint32_t dv_ind, uint32_t sensor, uint32_t metric) {
   bool readSuccess = false;
   uint64_t gpu_temperature = GOAMDSMI_UINT64_MAX;
