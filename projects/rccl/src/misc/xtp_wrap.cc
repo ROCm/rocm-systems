@@ -1,0 +1,233 @@
+// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+
+#include "xtp_wrap.h"
+
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+
+#include "comm.h"
+#include "debug.h"
+#include "graph/topo.h"
+#include "os.h"
+#include "param.h"
+
+namespace {
+
+// The reader's C ABI, copied from its header so RCCL builds without the reader
+// installed. The loader rejects a reader with a different ABI version, and the
+// static_asserts below catch layout drift. The reader names these types it_*.
+constexpr int kAbiMajor = 0;
+constexpr int kAbiMinor = 1;
+
+// The reader's filename. Change it here if the reader ships under another name.
+constexpr const char* kReaderLibrary = "libintellitune.so";
+
+enum xtp_tag { XTP_INT, XTP_BOOL, XTP_DOUBLE, XTP_STR, XTP_RANGE };
+
+struct xtp_value {
+  xtp_tag tag;
+  union {
+    int64_t i;
+    bool b;
+    double d;
+    const char* s;
+    struct {
+      int64_t lo, hi;
+      bool lo_inf, hi_inf;
+    } range;
+  };
+};
+
+struct xtp_kv {
+  const char* key;
+  xtp_value value;
+};
+
+// Must match the reader's declaration; the static_asserts below catch drift.
+struct xtp_descriptor {
+  const char* arch;
+  int32_t n_nodes;
+  int32_t ranks_per_node;
+  int32_t n_ranks;
+  int32_t n_domains;
+  int32_t ranks_per_domain;
+  const char* nic_type;
+  int32_t nic_count;
+  // Optional manifest-staleness check. RCCL does not set it, so it stays NULL.
+  const char* hash;
+};
+
+static_assert(offsetof(xtp_descriptor, arch) == 0, "XTP descriptor: arch moved");
+static_assert(offsetof(xtp_descriptor, n_nodes) == 8, "XTP descriptor: n_nodes moved");
+static_assert(offsetof(xtp_descriptor, ranks_per_node) == 12, "XTP descriptor: ranks_per_node moved");
+static_assert(offsetof(xtp_descriptor, n_ranks) == 16, "XTP descriptor: n_ranks moved");
+static_assert(offsetof(xtp_descriptor, n_domains) == 20, "XTP descriptor: n_domains moved");
+static_assert(offsetof(xtp_descriptor, ranks_per_domain) == 24, "XTP descriptor: ranks_per_domain moved");
+static_assert(offsetof(xtp_descriptor, nic_type) == 32, "XTP descriptor: nic_type moved");
+static_assert(offsetof(xtp_descriptor, nic_count) == 40, "XTP descriptor: nic_count moved");
+static_assert(offsetof(xtp_descriptor, hash) == 48, "XTP descriptor: hash moved");
+static_assert(sizeof(xtp_descriptor) == 56, "XTP descriptor: size changed");
+
+struct xtp_ctx;
+struct xtp_comm;
+typedef bool (*xtp_resolver)(void* user, void* launch, const char* key, xtp_value* out);
+
+constexpr int kXtpOk = 0;
+
+struct XtpApi {
+  xtp_ctx* (*open)(const char* bundlePath, char** errReason);
+  void (*close)(xtp_ctx* ctx);
+  xtp_comm* (*bindComm)(xtp_ctx* ctx, const xtp_descriptor* desc, xtp_resolver resolver, void* user);
+  void (*unbindComm)(xtp_comm* comm);
+  int (*classA)(xtp_comm* comm, const xtp_kv** out, size_t* nOut);
+  const char* (*version)();
+};
+
+XtpApi api;
+xtp_ctx* xtpCtx = nullptr;
+std::mutex xtpLock;
+
+// The descriptor a binding was built from, to know when to re-bind.
+struct Binding {
+  xtp_descriptor desc;
+  xtp_comm* comm; // null when no profile matched that descriptor
+};
+std::unordered_map<const ncclComm*, Binding> xtpComms;
+
+// Parses "ABI <major>.<minor>" from the version string; unreadable counts as a mismatch.
+bool abiMatches(const char* version) {
+  if (version == nullptr) return false;
+  const char* abi = strstr(version, "ABI ");
+  int major = -1, minor = -1;
+  if (abi == nullptr || sscanf(abi, "ABI %d.%d", &major, &minor) != 2) return false;
+  return major == kAbiMajor && minor == kAbiMinor;
+}
+
+template <typename Fn>
+bool resolveSymbol(void* handle, const char* name, Fn& slot) {
+  slot = reinterpret_cast<Fn>(ncclOsDlsym(handle, name));
+  if (slot == nullptr) {
+    ATTN("XTP: %s is missing symbol %s; profile ignored", kReaderLibrary, name);
+    return false;
+  }
+  return true;
+}
+
+// Loads the reader and opens the RCCL_XTP bundle once per process. Unset means nothing loads.
+void loadOnce() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    const char* bundle = ncclGetEnv("RCCL_XTP");
+    if (bundle == nullptr || bundle[0] == '\0') return;
+
+    void* handle = ncclOsDlopen(kReaderLibrary);
+    if (handle == nullptr) {
+      INFO(NCCL_INIT, "XTP: RCCL_XTP is set but %s could not be loaded (%s)", kReaderLibrary, ncclOsDlerror());
+      return;
+    }
+
+    if (!resolveSymbol(handle, "it_open", api.open) || !resolveSymbol(handle, "it_close", api.close) ||
+        !resolveSymbol(handle, "it_bind_comm", api.bindComm) ||
+        !resolveSymbol(handle, "it_unbind_comm", api.unbindComm) ||
+        !resolveSymbol(handle, "it_class_a", api.classA) || !resolveSymbol(handle, "it_version", api.version)) {
+      return;
+    }
+
+    const char* version = api.version();
+    if (!abiMatches(version)) {
+      ATTN("XTP: %s reports \"%s\", which is not ABI %d.%d; profile ignored", kReaderLibrary,
+           version ? version : "(null)", kAbiMajor, kAbiMinor);
+      return;
+    }
+
+    char* err = nullptr;
+    xtpCtx = api.open(bundle, &err);
+    if (xtpCtx == nullptr) {
+      ATTN("XTP: could not load bundle %s (%s); using built-in tuning", bundle, err ? err : "unknown");
+      return;
+    }
+    INFO(NCCL_INIT, "XTP: loaded bundle %s (%s)", bundle, version);
+  });
+}
+
+// Binds on first use and re-binds when the descriptor changes: PXN is read before
+// nNodes and maxLocalRanks are known, while later knobs see the full topology.
+// Caller holds xtpLock.
+xtp_comm* commHandleLocked(struct ncclComm* comm) {
+  xtp_descriptor desc = {};
+  desc.arch = comm->topo->nodes[GPU].nodes[0].gpu.gcn;
+  desc.n_nodes = comm->nNodes;
+  // The largest node, so every rank builds the same descriptor even when nodes are uneven.
+  desc.ranks_per_node = comm->maxLocalRanks;
+  // Always set: nRanks is known before any knob is read.
+  desc.n_ranks = comm->nRanks;
+
+  auto found = xtpComms.find(comm);
+  if (found != xtpComms.end()) {
+    // Unchanged facts reuse the last answer, including "no match".
+    if (memcmp(&found->second.desc, &desc, sizeof(desc)) == 0) return found->second.comm;
+    if (found->second.comm != nullptr) api.unbindComm(found->second.comm);
+    xtpComms.erase(found);
+  }
+
+  // No resolver: Class A matches on topology alone.
+  xtp_comm* bound = api.bindComm(xtpCtx, &desc, nullptr, comm);
+  xtpComms[comm] = Binding{desc, bound};
+  if (bound == nullptr) {
+    INFO(NCCL_INIT, "XTP: no profile matches arch=%s nodes=%d ranks_per_node=%d nranks=%d; using built-in tuning",
+         desc.arch, desc.n_nodes, desc.ranks_per_node, desc.n_ranks);
+  }
+  return bound;
+}
+
+// Copies the value out under the lock, since the reader owns the memory behind it.
+bool lookup(struct ncclComm* comm, const char* key, xtp_value* out) {
+  loadOnce();
+  if (xtpCtx == nullptr || comm == nullptr || comm->topo == nullptr) return false;
+
+  std::lock_guard<std::mutex> guard(xtpLock);
+  xtp_comm* bound = commHandleLocked(comm);
+  if (bound == nullptr) return false;
+
+  const xtp_kv* kvs = nullptr;
+  size_t n = 0;
+  if (api.classA(bound, &kvs, &n) != kXtpOk || kvs == nullptr) return false;
+  for (size_t i = 0; i < n; i++) {
+    if (strcmp(kvs[i].key, key) == 0) {
+      *out = kvs[i].value;
+      return true;
+    }
+  }
+  return false;
+}
+
+} // namespace
+
+bool rcclXtpClassAInt(struct ncclComm* comm, const char* key, int64_t* out) {
+  xtp_value value;
+  if (!lookup(comm, key, &value)) return false;
+  if (value.tag != XTP_INT) {
+    ATTN("XTP: %s is not an integer in this profile; using built-in value", key);
+    return false;
+  }
+  *out = value.i;
+  return true;
+}
+
+bool rcclXtpActive() {
+  loadOnce();
+  return xtpCtx != nullptr;
+}
+
+void rcclXtpCommFree(struct ncclComm* comm) {
+  if (xtpCtx == nullptr) return;
+  std::lock_guard<std::mutex> guard(xtpLock);
+  auto found = xtpComms.find(comm);
+  if (found == xtpComms.end()) return;
+  if (found->second.comm != nullptr) api.unbindComm(found->second.comm);
+  xtpComms.erase(found);
+}

@@ -26,11 +26,13 @@ THE SOFTWARE.
 #include "graph/topo.h"
 #include "enqueue.h"
 #include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <vector>
 #include "debug.h"
 #include "net.h"
 #include "amdsmi_wrap.h"
+#include "xtp_wrap.h"
 #include "include/graph.h"
 #include "register.h"
 #include "info.h"
@@ -3184,6 +3186,24 @@ bool rcclUseHierarchicalReduceScatter(struct ncclComm* comm, size_t msgSize) {
   return threshold > 0 && msgSize <= threshold;
 }
 
+// Reads a comm-level knob from the XTP profile. Returns false, leaving the
+// built-in in charge, if the env var is set (envValue), the profile has no value,
+// or the value is out of range. Called where each knob is read, since PXN is read
+// before the topology is fully known.
+static bool rcclTuningFromXtp(struct ncclComm* comm, const char* envValue, const char* key, int64_t lo, int64_t hi,
+                              int* out) {
+  if (envValue != nullptr) return false;
+  int64_t value = 0;
+  if (!rcclXtpClassAInt(comm, key, &value)) return false;
+  if (value < lo || value > hi) {
+    ATTN("XTP: %s is %ld, expected %ld..%ld; using built-in value", key, (long)value, (long)lo, (long)hi);
+    return false;
+  }
+  INFO(NCCL_INIT, "RCCL %s set to %ld by XTP (nRanks=%d)", key, (long)value, comm->nRanks);
+  *out = (int)value;
+  return true;
+}
+
 void rcclSetPxn(struct ncclComm* comm, int& rcclPxnDisable) {
   if (comm->pxnDisable != RCCL_VALUE_UNSET) {
     rcclPxnDisable = comm->pxnDisable;
@@ -3195,7 +3215,15 @@ void rcclSetPxn(struct ncclComm* comm, int& rcclPxnDisable) {
   const bool archGfx1250 = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1250");
   comm->enableCustColl = (archGfx942 || archGfx950) && (inputStr && !atoi(inputStr));
 
-  // gfx1250: keep PXN off unless NCCL_PXN_DISABLE explicitly asks for it.
+  // The XTP profile wins over the built-in, but not over NCCL_PXN_DISABLE.
+  int pxnProfile = 0;
+  if (rcclTuningFromXtp(comm, inputStr, "PXN_DISABLE", 0, 1, &pxnProfile)) {
+    comm->enableCustColl = !pxnProfile;
+    rcclPxnDisable = comm->pxnDisable = pxnProfile;
+    return;
+  }
+
+  // gfx1250 defaults PXN off unless NCCL_PXN_DISABLE or the profile says otherwise.
   if (archGfx1250 && !inputStr) {
     INFO(NCCL_INIT, "RCCL PXN disabled by default on gfx1250");
     rcclPxnDisable = comm->pxnDisable = 1;
@@ -3222,6 +3250,15 @@ void rcclSetP2pNetChunkSize(struct ncclComm* comm, int& rcclP2pNetChunkSize) {
   const char* inputStr = getenv("NCCL_P2P_NET_CHUNKSIZE");
   const bool archGfx942 = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx942");
   const bool archGfx950 = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950");
+
+  // The XTP profile wins over the built-in, but not over NCCL_P2P_NET_CHUNKSIZE.
+  int chunkProfile = 0;
+  // Capped so p2pChunkSize * NCCL_STEPS cannot overflow an int at init.
+  if (rcclTuningFromXtp(comm, inputStr, "P2P_NET_CHUNKSIZE", 1, INT_MAX / NCCL_STEPS, &chunkProfile)) {
+    rcclP2pNetChunkSize = comm->p2pNetChunkSize = chunkProfile;
+    return;
+  }
+
   if ((!archGfx942 && !archGfx950) || inputStr) {
     rcclP2pNetChunkSize = comm->p2pNetChunkSize = RCCL_VALUE_INVALID;
     return;

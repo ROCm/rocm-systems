@@ -35,6 +35,7 @@
 #include "fakes/sym_kernels_fakes.h"                 // g_symkFinalize, g_symkHierAvailable
 #include "fakes/rccl_wrap_fakes.h"                   // g_rcclScaleCollLl128BuffSize{Calls,Factor}
 #include "fakes/mgmt_task_enq_fakes.h"               // g_ncclMgmtTaskEnqueue
+#include "fakes/xtp_fakes.h"                         // g_xtpActive, g_xtpCommFree
 #include "../common/LogCapture.hpp"                 // CaptureLog: assert on WARN/INFO text
 #include "../common/ProcessIsolatedTestRunner.hpp"  // fork+execv process isolation
 
@@ -2794,6 +2795,23 @@ TEST_F(InitMicrotest, DevCommSetup_HostAllocFails_ReturnsError) {
 // commFree() ends in free(comm), so the comm MUST be ncclCalloc()'d (malloc-backed) exactly like production, NOT new'd.
 TEST_F(InitMicrotest, CommFree_Null_ReturnsSuccess) {
   EXPECT_EQ(ncclSuccess, commFree(nullptr));
+}
+
+TEST_F(InitMicrotest, CommFree_ReleasesTheXtpBinding) {
+  InstallCommAllocSuccess();
+  ncclComm* comm = nullptr;
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&comm, 1));
+  ASSERT_EQ(ncclSuccess, commAlloc(comm, /*parent=*/nullptr, /*ndev=*/8, /*rank=*/0));
+  uint32_t abortFlag = 0;
+  int abortRef = 2;
+  comm->abortFlag = &abortFlag;
+  comm->abortFlagRefCount = &abortRef;
+  ncclComm* freed = nullptr;
+  g_xtpCommFree = [&](ncclComm* c) { freed = c; };
+  ncclComm* const original = comm;
+  EXPECT_EQ(ncclSuccess, commFree(comm));  // frees comm; only compare the pointer afterwards
+  ResetXtpFakes();
+  EXPECT_EQ(original, freed);
 }
 
 TEST_F(InitMicrotest, CommFree_AfterCommAlloc_ReturnsSuccessAndFrees) {
@@ -11240,6 +11258,7 @@ struct Tr_AllGatherInfo {
   int nc;
   int romeTopoModelIdx;
   int treeCompact;
+  int xtpActive;
   // CE ReduceScatter per-chunk mode and resolved staging-slot count. Ranks that
   // disagree size peer windows differently and can SDMA past them.
   int ceReducePerChunk;
@@ -11873,6 +11892,34 @@ TEST_F(InitMicrotest, InitTransportsRank_NoNetPlugin_SkipsTheDeviceProbe) {
   EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
   EXPECT_EQ(1, g_ncclTopoPostsetCalls);
   EXPECT_EQ(0, byBw.calls);  // comm->ncclNet->devices is null, so :1949-1953 never runs
+}
+
+// --- The XTP reader check (initTransportsRank, after the AllGather3) ---
+
+// ncclInvalidUsage is also the harness terminator, so a mismatch is told apart by never reaching postset.
+TEST_F(InitMicrotest, InitTransportsRank_XtpLoadedOnOnlyOneRank_FailsBeforeTopoPostset) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_xtpActive = [] { return true; };
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r == 2) row.xtpActive = 0;  // rank 2 did not load the reader
+  });
+  ncclResult_t res = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog([&] { res = initTransportsRank(c.get(), nullptr, c.timers()); });
+  ResetXtpFakes();
+  EXPECT_EQ(ncclInvalidUsage, res);
+  EXPECT_EQ(0, g_ncclTopoPostsetCalls);
+  EXPECT_TRUE(LogHas(log, "RCCL_XTP mismatch")) << "actual log:\n" << log;
+}
+
+TEST_F(InitMicrotest, InitTransportsRank_XtpLoadedOnAllRanks_ReachesTopoPostset) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_xtpActive = [] { return true; };
+  const auto gathers = Tr_InstallGathers(c);  // every row copies this rank's, so all agree
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  ResetXtpFakes();
+  EXPECT_EQ(1, g_ncclTopoPostsetCalls);
 }
 
 TEST_F(InitMicrotest, InitTransportsRank_CollNetPlugin_ReportsItsDeviceCount) {
