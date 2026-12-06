@@ -533,7 +533,10 @@ int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // Packed APIs without _gfx12 use RDNA3 TRAPSTS; _gfx12 APIs use EXCP_FLAG_USER.
 // The FP16 RTZ form honors input and output-denormal flushing; integer forms
 // accept those controls without numerical effect. Guest IEEE has no effect.
-// FP status reporting (bit_exact_strict_with_fp_status) is unsupported.
+// FP status reporting (bit_exact_strict_with_fp_status) is unsupported except on
+// _gfx950 RTZ FP16 packing, where MI350X trap32 captures leave TRAPSTS unchanged
+// across six guest FP MODE presets (0x2f0, 0x200, 0x0f0, 0x2ff, 0x2f0 + FP16_OVFL,
+// 0x3f0; IEEE=0 with denormal flushing is extrapolated from those presets).
 
 // Unsuffixed RTZ accepts CVT_SDWA: effective OMOD finalizes tiny/zero halves without
 // multiplying; CLAMP and guest IEEE/DX10 gates apply only to that encoding.
@@ -542,7 +545,8 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
+// _gfx950 also accepts mode 3 and leaves trapsts unchanged.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
@@ -608,7 +612,8 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
+// _gfx950 also accepts mode 3 and leaves trapsts unchanged.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
