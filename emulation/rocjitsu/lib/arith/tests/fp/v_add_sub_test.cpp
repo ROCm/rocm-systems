@@ -783,3 +783,46 @@ TEST(FpAddSubF32Gfx12, ExactValuesAndExceptionCauses) {
   check.template operator()<64>(rj_arith_v_add_f32_w64_gfx12, rj_arith_v_sub_f32_w64_gfx12,
                                 rj_arith_v_subrev_f32_w64_gfx12);
 }
+
+// Gfx1010, gfx1036 and gfx1100 raw witnesses. The encoded OMOD suppresses
+// even INVALID when IEEE mode makes the numeric OMOD inactive.
+TEST(RdnaFp32Binary, OrdinaryStatusAndEncodedControls) {
+  auto check = []<int Width>(auto add, auto sub, auto reverse, auto mul) {
+    using namespace rocjitsu::arith::test;
+    using Mask = WaveMask<Width>;
+    constexpr Mask last = Mask(1) << (Width - 1);
+    for (auto call : {add, sub, reverse, mul}) {
+      for (auto cpu : supported_cpu_levels()) {
+        for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+          for (auto controls : {0U, RJ_ARITH_ALU_CLAMP, RJ_ARITH_ALU_OMOD_2}) {
+            for (auto dx10 : {uint64_t(0), RJ_ARITH_FP_DX10_CLAMP_OFF}) {
+              Registers<2, Width> r;
+              r.v[0][Width - 1] = 0x7f800001;
+              r.v[1][Width - 1] = 0x3f800000;
+              uint32_t status = 0x80;
+              const auto flags = cpu | policy | RJ_ARITH_FP_IEEE_MODE | dx10;
+              ASSERT_EQ(call(flags, last, controls, r.v, r.v, r.v + 1, &status), RJ_ARITH_SUCCESS);
+              EXPECT_EQ(status, 0x80U | (dx10 && !controls ? RJ_ARITH_EXCEPTION_INVALID : 0));
+            }
+          }
+        }
+      }
+    }
+    Registers<2, Width> r;
+    r.v[0][Width - 1] = 0x00800000;
+    r.v[1][Width - 1] = 0x3f000001;
+    uint32_t status = 0x80;
+    ASSERT_EQ(mul(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_DX10_CLAMP_OFF,
+                  last, 0, r.v, r.v, r.v + 1, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[0][Width - 1], 0x00400000U);
+    EXPECT_EQ(status, 0xb0U);
+    EXPECT_EQ(add(RJ_ARITH_SEMANTICS_COMPATIBILITY, last, 0, r.v, r.v, r.v + 1, nullptr),
+              RJ_ARITH_SUCCESS);
+  };
+  check.template operator()<32>(rj_arith_v_add_f32_w32_gfx10, rj_arith_v_sub_f32_w32_gfx10,
+                                rj_arith_v_subrev_f32_w32_gfx10, rj_arith_v_mul_f32_w32_gfx10);
+  check.template operator()<64>(rj_arith_v_add_f32_w64_gfx10, rj_arith_v_sub_f32_w64_gfx10,
+                                rj_arith_v_subrev_f32_w64_gfx10, rj_arith_v_mul_f32_w64_gfx10);
+}

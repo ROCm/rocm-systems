@@ -417,6 +417,48 @@ int binary_policy_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint
   return RJ_ARITH_SUCCESS;
 }
 
+// Ordinary VOP binary arithmetic on GFX10/11, including the gfx1100 VALU
+// proxy for gfx115x. Keep routed controls on the inherited entry until the
+// DPP and SDWA contracts are decided independently.
+template <rocjitsu::arith::Binary Op, typename Mask, typename Numeric>
+int rdna_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
+                const uint32_t *const *a, const uint32_t *const *b, uint32_t *state,
+                Numeric numeric) {
+  using namespace rocjitsu::arith;
+  if ((mode >> 32) || (mode & RJ_ARITH_ALU_SDWA)) {
+    return numeric(flags, exec_mask, mode, d, a, b, state);
+  }
+  flags = resolve_compatibility(flags, state ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                             : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (int error = validate_semantics(flags)) {
+    return error;
+  }
+  const uint64_t numeric_flags = without_fp_status(flags);
+  // Encoded OMOD suppresses every cause even when MODE disables numeric scaling.
+  if (!reports_fp_status(flags) || !exec_mask || !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ||
+      (mode & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK))) {
+    return numeric(numeric_flags, exec_mask, mode, d, a, b, nullptr);
+  }
+  if (int error = numeric(numeric_flags, 0, mode, nullptr, nullptr, nullptr, nullptr)) {
+    return error;
+  }
+  uint32_t raised = 0;
+  for (Mask lanes = exec_mask; lanes; lanes &= lanes - 1) {
+    const int lane = __builtin_ctzll(lanes);
+    if constexpr (Op == Binary::Mul) {
+      raised |= mul_exceptions_f32(a[0][lane], b[0][lane], flags, uint32_t(mode));
+    } else {
+      raised |= add_exceptions_f32<Op>(a[0][lane], b[0][lane], flags, uint32_t(mode));
+    }
+  }
+  // Sources may alias D. Collect causes first and publish after numeric success.
+  const int error = numeric(numeric_flags, exec_mask, mode, d, a, b, nullptr);
+  if (!error) {
+    *state |= raised;
+  }
+  return error;
+}
+
 } // namespace
 
 // Add the operands for selected lanes.
@@ -441,6 +483,13 @@ int rj_arith_v_add_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Add the operands for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rj_arith_v_add_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts) {
+  return rdna_binary<rocjitsu::arith::Binary::Add>(flags, exec_mask, instruction_flags, d, a, b,
+                                                   trapsts, rj_arith_v_add_f32_w32);
+}
+
 int rj_arith_v_add_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *excp_flag_user) {
@@ -470,6 +519,13 @@ int rj_arith_v_sub_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Subtract B from A for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rj_arith_v_sub_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts) {
+  return rdna_binary<rocjitsu::arith::Binary::Sub>(flags, exec_mask, instruction_flags, d, a, b,
+                                                   trapsts, rj_arith_v_sub_f32_w32);
+}
+
 int rj_arith_v_sub_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *excp_flag_user) {
@@ -499,6 +555,13 @@ int rj_arith_v_subrev_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 // Subtract A from B for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rj_arith_v_subrev_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts) {
+  return rdna_binary<rocjitsu::arith::Binary::Subrev>(flags, exec_mask, instruction_flags, d, a, b,
+                                                      trapsts, rj_arith_v_subrev_f32_w32);
+}
+
 int rj_arith_v_subrev_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *excp_flag_user) {
@@ -519,6 +582,13 @@ int rj_arith_v_mul_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rj_arith_v_mul_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts) {
+  return rdna_binary<rocjitsu::arith::Binary::Mul>(flags, exec_mask, instruction_flags, d, a, b,
+                                                   trapsts, rj_arith_v_mul_f32_w32);
+}
+
 int rj_arith_v_mul_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *excp_flag_user) {
@@ -663,6 +733,13 @@ int rj_arith_v_add_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Add the operands for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rj_arith_v_add_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts) {
+  return rdna_binary<rocjitsu::arith::Binary::Add>(flags, exec_mask, instruction_flags, d, a, b,
+                                                   trapsts, rj_arith_v_add_f32_w64);
+}
+
 int rj_arith_v_add_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *excp_flag_user) {
@@ -693,6 +770,13 @@ int rj_arith_v_sub_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Subtract B from A for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rj_arith_v_sub_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts) {
+  return rdna_binary<rocjitsu::arith::Binary::Sub>(flags, exec_mask, instruction_flags, d, a, b,
+                                                   trapsts, rj_arith_v_sub_f32_w64);
+}
+
 int rj_arith_v_sub_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *excp_flag_user) {
@@ -723,6 +807,13 @@ int rj_arith_v_subrev_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 // Subtract A from B for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rj_arith_v_subrev_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts) {
+  return rdna_binary<rocjitsu::arith::Binary::Subrev>(flags, exec_mask, instruction_flags, d, a, b,
+                                                      trapsts, rj_arith_v_subrev_f32_w64);
+}
+
 int rj_arith_v_subrev_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *excp_flag_user) {
@@ -743,6 +834,13 @@ int rj_arith_v_mul_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rj_arith_v_mul_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, uint32_t *trapsts) {
+  return rdna_binary<rocjitsu::arith::Binary::Mul>(flags, exec_mask, instruction_flags, d, a, b,
+                                                   trapsts, rj_arith_v_mul_f32_w64);
+}
+
 int rj_arith_v_mul_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *excp_flag_user) {

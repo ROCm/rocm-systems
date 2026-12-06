@@ -2638,6 +2638,13 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
     gfx1150_status = arch == "rdna3_5" and mnemonic in ordinary
     wave32 = gfx1150_compatibility_api(api, 32) if gfx1150_status else wave_api(api, 32)
     wave64 = gfx1150_compatibility_api(api, 64) if gfx1150_status else wave_api(api, 64)
+    if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') and mnemonic in ordinary:
+        lines += [
+            '  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||',
+            '                      inst_.src0 == amdgpu::SRC_SDWA;',
+        ]
+        wave32 = f'(routed ? {wave32} : {wave_api(api + "_gfx10", 32)})'
+        wave64 = f'(routed ? {wave64} : {wave_api(api + "_gfx10", 64)})'
     controls = f'/*rdna3=*/{str(arch in ("rdna3", "rdna3_5", "cdna1", "cdna3", "cdna4", *OLDER_BINARY_F32)).lower()}, /*compatibility_mul=*/{str(mnemonic == "V_MUL_F32" and not (gfx908 or gfx1150_status)).lower()}'
     helper, receiver = 'execute_float_binary32', 'wf'
     if arch in ('cdna3', 'cdna4') and not is_vop3:

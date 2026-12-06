@@ -133,9 +133,13 @@ void VAddF32Vop2::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_sdwa_binary32(*this, wf, rj_arith_v_add_f32_w32, rj_arith_v_add_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
-                                       /*rdna3=*/true, /*compatibility_mul=*/false);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
+  amdgpu::arith::execute_sdwa_binary32(
+      *this, wf, (routed ? rj_arith_v_add_f32_w32 : rj_arith_v_add_f32_w32_gfx10),
+      (routed ? rj_arith_v_add_f32_w64 : rj_arith_v_add_f32_w64_gfx10), wf.cu().arithmetic_flags(),
+      0, vdst, src0, vsrc1,
+      /*rdna3=*/true, /*compatibility_mul=*/false);
 }
 
 RJ_NOINLINE void VAddF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -171,9 +175,13 @@ RJ_NOINLINE void VAddF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  amdgpu::arith::execute_sdwa_binary32(*this, wf, rj_arith_v_add_f32_w32, rj_arith_v_add_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
-                                       /*rdna3=*/true, /*compatibility_mul=*/false);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
+  amdgpu::arith::execute_sdwa_binary32(
+      *this, wf, (routed ? rj_arith_v_add_f32_w32 : rj_arith_v_add_f32_w32_gfx10),
+      (routed ? rj_arith_v_add_f32_w64 : rj_arith_v_add_f32_w64_gfx10), wf.cu().arithmetic_flags(),
+      0, vdst, src0, vsrc1,
+      /*rdna3=*/true, /*compatibility_mul=*/false);
   dpp_write_mask_scope_.restore();
 }
 
@@ -183,9 +191,13 @@ void VSubF32Vop2::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_sdwa_binary32(*this, wf, rj_arith_v_sub_f32_w32, rj_arith_v_sub_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
-                                       /*rdna3=*/true, /*compatibility_mul=*/false);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
+  amdgpu::arith::execute_sdwa_binary32(
+      *this, wf, (routed ? rj_arith_v_sub_f32_w32 : rj_arith_v_sub_f32_w32_gfx10),
+      (routed ? rj_arith_v_sub_f32_w64 : rj_arith_v_sub_f32_w64_gfx10), wf.cu().arithmetic_flags(),
+      0, vdst, src0, vsrc1,
+      /*rdna3=*/true, /*compatibility_mul=*/false);
 }
 
 RJ_NOINLINE void VSubF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -221,9 +233,13 @@ RJ_NOINLINE void VSubF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  amdgpu::arith::execute_sdwa_binary32(*this, wf, rj_arith_v_sub_f32_w32, rj_arith_v_sub_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
-                                       /*rdna3=*/true, /*compatibility_mul=*/false);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
+  amdgpu::arith::execute_sdwa_binary32(
+      *this, wf, (routed ? rj_arith_v_sub_f32_w32 : rj_arith_v_sub_f32_w32_gfx10),
+      (routed ? rj_arith_v_sub_f32_w64 : rj_arith_v_sub_f32_w64_gfx10), wf.cu().arithmetic_flags(),
+      0, vdst, src0, vsrc1,
+      /*rdna3=*/true, /*compatibility_mul=*/false);
   dpp_write_mask_scope_.restore();
 }
 
@@ -233,10 +249,13 @@ void VSubrevF32Vop2::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_sdwa_binary32(*this, wf, rj_arith_v_subrev_f32_w32,
-                                       rj_arith_v_subrev_f32_w64, wf.cu().arithmetic_flags(), 0,
-                                       vdst, src0, vsrc1,
-                                       /*rdna3=*/true, /*compatibility_mul=*/false);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
+  amdgpu::arith::execute_sdwa_binary32(
+      *this, wf, (routed ? rj_arith_v_subrev_f32_w32 : rj_arith_v_subrev_f32_w32_gfx10),
+      (routed ? rj_arith_v_subrev_f32_w64 : rj_arith_v_subrev_f32_w64_gfx10),
+      wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
+      /*rdna3=*/true, /*compatibility_mul=*/false);
 }
 
 RJ_NOINLINE void VSubrevF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -272,10 +291,13 @@ RJ_NOINLINE void VSubrevF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  amdgpu::arith::execute_sdwa_binary32(*this, wf, rj_arith_v_subrev_f32_w32,
-                                       rj_arith_v_subrev_f32_w64, wf.cu().arithmetic_flags(), 0,
-                                       vdst, src0, vsrc1,
-                                       /*rdna3=*/true, /*compatibility_mul=*/false);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
+  amdgpu::arith::execute_sdwa_binary32(
+      *this, wf, (routed ? rj_arith_v_subrev_f32_w32 : rj_arith_v_subrev_f32_w32_gfx10),
+      (routed ? rj_arith_v_subrev_f32_w64 : rj_arith_v_subrev_f32_w64_gfx10),
+      wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
+      /*rdna3=*/true, /*compatibility_mul=*/false);
   dpp_write_mask_scope_.restore();
 }
 
@@ -351,9 +373,13 @@ void VMulF32Vop2::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_sdwa_binary32(*this, wf, rj_arith_v_mul_f32_w32, rj_arith_v_mul_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
-                                       /*rdna3=*/true, /*compatibility_mul=*/true);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
+  amdgpu::arith::execute_sdwa_binary32(
+      *this, wf, (routed ? rj_arith_v_mul_f32_w32 : rj_arith_v_mul_f32_w32_gfx10),
+      (routed ? rj_arith_v_mul_f32_w64 : rj_arith_v_mul_f32_w64_gfx10), wf.cu().arithmetic_flags(),
+      0, vdst, src0, vsrc1,
+      /*rdna3=*/true, /*compatibility_mul=*/true);
 }
 
 RJ_NOINLINE void VMulF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -389,9 +415,13 @@ RJ_NOINLINE void VMulF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  amdgpu::arith::execute_sdwa_binary32(*this, wf, rj_arith_v_mul_f32_w32, rj_arith_v_mul_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, vsrc1,
-                                       /*rdna3=*/true, /*compatibility_mul=*/true);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
+  amdgpu::arith::execute_sdwa_binary32(
+      *this, wf, (routed ? rj_arith_v_mul_f32_w32 : rj_arith_v_mul_f32_w32_gfx10),
+      (routed ? rj_arith_v_mul_f32_w64 : rj_arith_v_mul_f32_w64_gfx10), wf.cu().arithmetic_flags(),
+      0, vdst, src0, vsrc1,
+      /*rdna3=*/true, /*compatibility_mul=*/true);
   dpp_write_mask_scope_.restore();
 }
 

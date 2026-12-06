@@ -717,6 +717,30 @@ TEST(ArithBridgeTest, FloatUnaryRejectedStateReportingDoesNotCommit) {
   }
 }
 
+TEST(ArithBridgeTest, Rdna3BinaryRaisesUnderflowOnlyWithoutEncodedOmod) {
+  for (auto semantics :
+       {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
+    for (uint8_t omod : {0u, 1u}) {
+      ArithmeticPolicy policy{};
+      policy.semantics = semantics;
+      BridgeFixture fixture(true, 64, policy);
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      fixture.wave->set_mode_raw(0x2f0); // IEEE on, preserve denormals, DX10 off.
+      fixture.wave->set_trapsts(0x80);
+      fixture.wave->set_exec(1ULL << 63);
+      fixture.cu->write_vgpr(fixture.base(), 63, 0x00800000);
+      fixture.cu->write_vgpr(fixture.base() + 1, 63, 0x3f000001);
+      auto words = rdna3::build_vop3(rdna3::kVMulF32Vop3,
+                                     {.vdst = 0, .src0 = 256, .src1 = 257, .omod = omod});
+      auto inst = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      ASSERT_TRUE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded());
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), 63), 0x00400000U);
+      EXPECT_EQ(fixture.wave->trapsts(), omod ? 0x80U : 0xb0U);
+    }
+  }
+}
+
 TEST(ArithBridgeTest, FloatBinaryPreservesAliasedInputsModifiersAndMasks) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
@@ -9307,17 +9331,15 @@ TEST(ArithBridgeTest, MulReportingPolicyPreservesDirectedNumericalExecution) {
             auto instruction = fixture.decoder->decode_window(words);
             ASSERT_TRUE(instruction.succeeded());
             fixture.recorder->writes.clear();
-            // Only gfx12 nearest-even without CLAMP has qualified reporting. gfx12
-            // Compatibility reports the shared hardware classifier in every configuration,
-            // and gfx1201 raises nothing under CLAMP; RDNA3 keeps the inherited classifier,
-            // which reads the raw operands and so still reports under CLAMP.
-            const bool reporting_supported = !rdna3 && !rounding && !clamp;
+            // GFX10/11 accepts directed modes. This MODE sets DX10_CLAMP,
+            // so neither reporting policy raises any causes on those targets.
+            const bool reporting_supported = rdna3 || (!rounding && !clamp);
             const bool rejected = policy_kind == 2 && !reporting_supported;
             EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                           .succeeded(),
                       !rejected);
-            const bool report = (policy_kind == 0 && (rdna3 || !clamp)) ||
-                                (reporting_supported && policy_kind == 2);
+            const bool report =
+                !rdna3 && !clamp && (policy_kind == 0 || (reporting_supported && policy_kind == 2));
             EXPECT_EQ(fixture.wave->trapsts(), 0x80000000u | (report ? 40u : 0u));
             const uint32_t expected = rejected                           ? 0x7f7fffffu
                                       : clamp                            ? 0x3f800000u
@@ -20668,12 +20690,14 @@ TEST(ArithBridgeTest, OlderBinaryFp32) {
             for (unsigned rounding = 0; rounding < 4; ++rounding) {
               run(op, form, operation == 3 ? 0x3f800001 : 0x3f800000,
                   operation == 3 ? 0x3f800001 : 0x33800000, rounding == 1 ? op.upward : op.nearest,
-                  operation == 3 ? RJ_ARITH_EXCEPTION_INEXACT : 0, rounding);
+                  (operation == 3 || (!cdna && operation == 0)) ? RJ_ARITH_EXCEPTION_INEXACT : 0,
+                  rounding);
             }
             for (bool ieee : {false, true}) {
               const uint32_t nan =
                   (operation == 2 ? 0xff800123 : 0x7f800123) | (ieee ? 0x400000 : 0);
-              run(op, form, 0x7f800123, 0x3f800000, nan, 0, 0, ieee);
+              run(op, form, 0x7f800123, 0x3f800000, nan, cdna ? 0 : RJ_ARITH_EXCEPTION_INVALID, 0,
+                  ieee);
             }
           }
           run(op, 2, 0xbfa00000, 0xbe800000, op.scaled);

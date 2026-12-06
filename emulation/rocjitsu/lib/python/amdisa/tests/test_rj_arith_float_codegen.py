@@ -1358,7 +1358,12 @@ def test_binary32_architecture_argument(arch, expected, name, gfx12):
         return
     suffix = '_gfx12' if arch == 'rdna4' and gfx12 else ''
     for wave in (32, 64):
-        assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
+        symbol = f'rj_arith_{name.lower()}_w{wave}{suffix}'
+        if arch == 'rdna3' and name in {'V_ADD_F32', 'V_MUL_F32'}:
+            assert f'(routed ? {symbol} : {symbol}_gfx10)' in body
+            assert 'amdgpu::SRC_DPP' in body and 'amdgpu::SRC_SDWA' in body
+        else:
+            assert symbol + ',' in body
     assert f'/*compatibility_mul=*/{str(name == "V_MUL_F32").lower()}' in body
     assert f'/*rdna3=*/{expected}' in body
 
@@ -4240,12 +4245,16 @@ def test_older_binary_fp32_routes(arch):
             found.add(match[1])
             op = re.sub(r'Vop[23]$', '', match[1])[1:-3].lower()
             for wave in (32, 64):
-                assert f'rj_arith_v_{op}_f32_w{wave},' in body
+                api = f'rj_arith_v_{op}_f32_w{wave}'
+                if arch in ('rdna1', 'rdna2'):
+                    assert f'(routed ? {api} : {api}_gfx10)' in body
+                else:
+                    assert api + ',' in body
             assert 'arithmetic_flags()' in body
             assert 'amdgpu::execute_v_' not in body
             assert '/*rdna3=*/true' in body
             assert ('/*compatibility_mul=*/true' in body) == (op == 'mul')
-            assert ('execute_sdwa_binary32(*this, wf' in body) == (encoding == 'vop2')
+            assert (re.search(r'execute_sdwa_binary32\(\s*\*this, wf', body) is not None) == (encoding == 'vop2')
             if encoding == 'vop3':
                 for operand in 'AB':
                     assert 'RJ_ARITH_ALU_ABS_' + operand in body
