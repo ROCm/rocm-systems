@@ -1859,6 +1859,34 @@ bool Device::populateOCLDeviceConstants() {
     LogInfo("Can not get image support info from ISA meta");
   }
 
+#if HSA_AMD_INTERFACE_VERSION_MINOR >= 42
+  // Needs the symbol (an older loaded ROCr lacks it) plus both the major and
+  // minor extension version, since minor is only meaningful relative to major.
+  uint16_t ext_version_major = 0;
+  uint16_t ext_version_minor = 0;
+  const hsa_status_t ext_major_status =
+      Hsa::system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MAJOR, &ext_version_major);
+  const hsa_status_t ext_minor_status =
+      Hsa::system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR, &ext_version_minor);
+  if (HSA_STATUS_SUCCESS == ext_major_status && HSA_STATUS_SUCCESS == ext_minor_status) {
+    const bool version_ok = (ext_version_major > HSA_AMD_INTERFACE_VERSION_MAJOR) ||
+        (ext_version_major == HSA_AMD_INTERFACE_VERSION_MAJOR && ext_version_minor >= 42);
+    batch_copy_v2_supported_ = Hsa::memory_async_batch_copy_v2_resolved() && version_ok;
+  } else {
+    // An old ROCr may not know one or both attributes either; that is an
+    // expected case here, not a real failure, so it is logged at info level
+    // and the status is kept for it.
+    LogPrintfInfo("HSA_AMD_SYSTEM_INFO_EXT_VERSION_MAJOR/MINOR query returned %d/%d; "
+                  "v2 batch copy disabled",
+                  static_cast<int>(ext_major_status), static_cast<int>(ext_minor_status));
+  }
+  if (!batch_copy_v2_supported_) {
+    LogPrintfInfo("Batch copy v2 unavailable (ext %u.%u, symbol resolved %d); using v1",
+                  ext_version_major, ext_version_minor,
+                  Hsa::memory_async_batch_copy_v2_resolved());
+  }
+#endif
+
   // Generic support for HMM interfaces
   if (HSA_STATUS_SUCCESS !=
       Hsa::system_get_info(HSA_AMD_SYSTEM_INFO_SVM_SUPPORTED, &info_.hmmSupported_)) {
