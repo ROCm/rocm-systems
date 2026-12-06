@@ -81,6 +81,9 @@ std::vector<RegisterClaim> SdmaBlockModel::claims() const {
 
 bool SdmaBlockModel::reset() {
   teardown_queues();
+  for (auto &generation : ring_generations_) {
+    generation.store(0);
+  }
 
   bool defined = true;
   for (const uint32_t offset : {0u, kSecondEngineRegisterOffset}) {
@@ -116,6 +119,30 @@ void SdmaBlockModel::teardown_queues() {
   }
 }
 
+void SdmaBlockModel::observe_register_write(uint64_t byte_offset, PciMemoryAccess &) {
+  for (uint32_t engine = 0; engine < ring_generations_.size(); ++engine) {
+    const uint32_t reg = kQueueControl + (engine == 0 ? 0 : kSecondEngineRegisterOffset);
+    if (registers_.resolve(kSdmaSegment, reg) != byte_offset) {
+      continue;
+    }
+    const bool enabled = (registers_.read(kSdmaSegment, reg) & kQueueEnable) != 0;
+    // Even generations denote a disabled ring, odd ones an enabled ring.
+    // Repeated control writes that preserve RB_ENABLE leave the binding intact.
+    const uint64_t generation = ring_generations_[engine].load();
+    if (enabled != ((generation & 1u) != 0)) {
+      ring_generations_[engine].store(generation + 1);
+    }
+    return;
+  }
+}
+
+std::optional<uint64_t> SdmaBlockModel::bound_ring_generation(uint32_t engine) const {
+  if (engine >= register_queues_.size() || !register_queues_[engine]) {
+    return std::nullopt;
+  }
+  return register_queues_[engine]->generation;
+}
+
 SdmaBlockModel::Queue SdmaBlockModel::configured_queue(uint32_t engine) const {
   const uint32_t offset = engine == 0 ? 0 : kSecondEngineRegisterOffset;
   const uint32_t control = registers_.read(kSdmaSegment, kQueueControl + offset);
@@ -139,6 +166,9 @@ SdmaBlockModel::Queue SdmaBlockModel::configured_queue(uint32_t engine) const {
   queue.address_space =
       soc_ != nullptr ? soc_->gpu_vm().gart_address_space() : amdgpu::AddressSpaceHandle{};
   queue.initial_read_pointer = queue.read_pointer;
+  // Read the generation after the configuration. A concurrent reprogram must
+  // not supply new addresses to an old notification.
+  queue.generation = ring_generations_[engine].load();
   return queue;
 }
 
@@ -178,13 +208,14 @@ amdgpu::QueueSubmissionStatus SdmaBlockModel::process_queue(Queue &queue, uint64
   return result.status;
 }
 
-void SdmaBlockModel::update_queue_progress(uint32_t engine, uint64_t consumer_cursor,
-                                           bool terminal) {
+void SdmaBlockModel::update_queue_progress(uint32_t engine, uint64_t generation,
+                                           uint64_t consumer_cursor, bool terminal) {
   if (engine >= register_queues_.size() || !register_queues_[engine]) {
     return;
   }
   Queue &queue = *register_queues_[engine];
-  if (!queue.queue_handle) {
+  if (!queue.queue_handle || queue.generation != generation ||
+      ring_generations_[engine].load() != generation) {
     return;
   }
   queue.read_pointer = std::max(queue.read_pointer, consumer_cursor);
@@ -200,21 +231,34 @@ void SdmaBlockModel::update_queue_progress(uint32_t engine, uint64_t consumer_cu
   }
 }
 
-DoorbellDisposition SdmaBlockModel::observe_doorbell_write(uint64_t byte_offset,
-                                                           uint64_t write_pointer,
-                                                           std::size_t width,
-                                                           PciMemoryAccess &memory) {
-  (void)memory;
+DoorbellDisposition SdmaBlockModel::submit_doorbell(uint64_t byte_offset, uint64_t write_pointer,
+                                                    std::size_t width,
+                                                    const std::array<uint64_t, 2> &generations) {
   if (width != sizeof(uint32_t) && width != sizeof(uint64_t)) {
     return DoorbellDisposition::Ignored;
   }
   for (uint32_t engine = 0; engine < register_queues_.size(); ++engine) {
     Queue configured = configured_queue(engine);
-    if (configured.doorbell_offset != byte_offset) {
+    if (!configured.active || configured.doorbell_offset != byte_offset ||
+        (configured.generation & 1u) == 0 || configured.generation != generations[engine]) {
       continue;
     }
 
     std::optional<Queue> &runtime = register_queues_[engine];
+    if (runtime && runtime->generation != configured.generation) {
+      if (runtime->queue_handle) {
+        // Reprobe resets the ring cursors even when it reuses the same buffer.
+        // Leave committed packet effects with the old ring until it can close.
+        const auto closed = soc_->queue_registry().unregister_queue(runtime->queue_handle);
+        if (closed.status == amdgpu::QueueCloseStatus::Busy) {
+          return DoorbellDisposition::Retry;
+        }
+        if (!closed.found || closed.status != amdgpu::QueueCloseStatus::Closed) {
+          return DoorbellDisposition::Faulted;
+        }
+      }
+      runtime.reset();
+    }
     bool replace = !runtime;
     if (runtime) {
       replace = runtime->ring_base != configured.ring_base ||
