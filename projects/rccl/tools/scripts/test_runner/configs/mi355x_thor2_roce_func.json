@@ -1643,6 +1643,88 @@
         }
       ]
     },
+    "fp8_verifiable": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTests",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_DEBUG": "",
+        "UT_MIN_GPUS": "8",
+        "UT_MAX_GPUS": "8",
+        "UT_PROCESS_MASK": "2"
+      },
+      "tests": [
+        {
+          "name": "Fp8Verifiable.PreMultScalarDevice_E4M3",
+          "description": "FP8 E4M3 device scalar with a Simple tail",
+          "test_filter": "Fp8Verifiable.PreMultScalarDevice_E4M3"
+        },
+        {
+          "name": "Fp8Verifiable.PreMultScalarDevice_E5M2",
+          "description": "FP8 E5M2 device scalar with a Simple tail",
+          "test_filter": "Fp8Verifiable.PreMultScalarDevice_E5M2"
+        },
+        {
+          "name": "Fp8Verifiable.SumSimpleByteTail",
+          "description": "FP8 Simple sum with three trailing bytes",
+          "test_filter": "Fp8Verifiable.SumSimpleByteTail"
+        },
+        {
+          "name": "Fp8Verifiable.AllReduce",
+          "description": "FP8 AllReduce with an independent reference",
+          "test_filter": "Fp8Verifiable.AllReduce"
+        },
+        {
+          "name": "Fp8Verifiable.Reduce",
+          "description": "FP8 Reduce with an independent reference",
+          "test_filter": "Fp8Verifiable.Reduce"
+        },
+        {
+          "name": "Fp8Verifiable.ReduceScatter",
+          "description": "FP8 ReduceScatter with an independent reference",
+          "test_filter": "Fp8Verifiable.ReduceScatter"
+        },
+        {
+          "name": "Fp8Verifiable.AllReduceSymmetric",
+          "description": "FP8 AllReduceSymmetric with an independent reference",
+          "test_filter": "Fp8Verifiable.AllReduceSymmetric"
+        },
+        {
+          "name": "Fp8Verifiable.ReduceScatterSymmetric",
+          "description": "FP8 ReduceScatterSymmetric with an independent reference",
+          "test_filter": "Fp8Verifiable.ReduceScatterSymmetric"
+        },
+        {
+          "name": "Fp8Verifiable.AvgAllReduce",
+          "description": "FP8 AvgAllReduce with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgAllReduce"
+        },
+        {
+          "name": "Fp8Verifiable.AvgReduce",
+          "description": "FP8 AvgReduce with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgReduce"
+        },
+        {
+          "name": "Fp8Verifiable.AvgReduceScatter",
+          "description": "FP8 AvgReduceScatter with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgReduceScatter"
+        },
+        {
+          "name": "Fp8Verifiable.AvgAllReduceSymmetric",
+          "description": "FP8 AvgAllReduceSymmetric with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgAllReduceSymmetric"
+        },
+        {
+          "name": "Fp8Verifiable.AvgReduceScatterSymmetric",
+          "description": "FP8 AvgReduceScatterSymmetric with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgReduceScatterSymmetric"
+        }
+      ]
+    },
     "unit_tests_standard": {
       "is_gtest": true,
       "binary": "rccl-UnitTests",
@@ -4674,6 +4756,12 @@
       "name": "Unit Tests - Standard Collectives",
       "description": "Basic collective operation tests",
       "config": "unit_tests_standard",
+      "enabled": true
+    },
+    {
+      "name": "Unit Tests - FP8 Verifiable",
+      "description": "FP8 collectives with eight GPU workers and one process per test case",
+      "config": "fp8_verifiable",
       "enabled": true
     },
     {
