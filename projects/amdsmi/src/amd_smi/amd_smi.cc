@@ -2042,6 +2042,10 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
                                        amdsmi_temperature_metric_t metric, int64_t* temperature) {
   AMDSMI_CHECK_INIT();
 
+  if (!smi_amdgpu_is_valid_temp_query(sensor_type, metric)) {
+    return AMDSMI_STATUS_INVAL;
+  }
+
 #ifdef ENABLE_WSL_BACKEND
   amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
   amdsmi_status_t r = get_gpu_device_from_handle(processor_handle, &gpu_device);
@@ -2056,16 +2060,25 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
   // PLX comes from gpu_metrics. The unit tests cover the helper; this
   // delegation is covered by TempRead on an APU, where the sensor is absent.
   if (sensor_type == AMDSMI_TEMPERATURE_TYPE_PLX) {
+    // gpu_metrics carries only the current PLX reading, no limits.
+    if (metric != AMDSMI_TEMP_CURRENT) return AMDSMI_STATUS_NOT_SUPPORTED;
     amdsmi_gpu_metrics_t metric_info;
     auto r_status = amdsmi_get_gpu_metrics_info(processor_handle, &metric_info);
     if (r_status != AMDSMI_STATUS_SUCCESS) return r_status;
     return smi_amdgpu_plx_temp_from_metrics(metric_info, temperature);
   }
+  // hwmon has no shutdown-temperature attribute, so the backend has no source.
+  if (metric == AMDSMI_TEMP_SHUTDOWN) {
+    return AMDSMI_STATUS_NOT_SUPPORTED;
+  }
+  int64_t millidegrees = 0;
   amdsmi_status_t amdsmi_status = rsmi_wrapper(
       rsmi_dev_temp_metric_get, processor_handle, 0, static_cast<uint32_t>(sensor_type),
-      static_cast<rsmi_temperature_metric_t>(metric), temperature);
-  *temperature /= 1000;
-  return amdsmi_status;
+      static_cast<rsmi_temperature_metric_t>(metric), &millidegrees);
+  if (amdsmi_status != AMDSMI_STATUS_SUCCESS) {
+    return amdsmi_status;
+  }
+  return smi_amdgpu_temp_from_millidegrees(millidegrees, temperature);
 }
 
 // amdsmi_get_npm_info() memcpy's rsmi_npm_info_t directly into
