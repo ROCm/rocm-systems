@@ -1200,7 +1200,10 @@ static int topology_create_temp_cpu_cache_list(int node,
 		this_cpu->num_caches = num_subdirs(path, "index");
 		this_cpu->cache_prop = calloc(this_cpu->num_caches,
 					sizeof(HsaCacheProperties));
-		if (!this_cpu->cache_prop) {
+		/* calloc(0, ...) may return NULL; a CPU without cache entries is
+		 * not an allocation failure.
+		 */
+		if (!this_cpu->cache_prop && this_cpu->num_caches) {
 			pr_err("Fail to allocate cache_info\n");
 			topology_destroy_temp_cpu_cache_list(p_temp_cpu_ci_list);
 			cache_cnt = 0;
