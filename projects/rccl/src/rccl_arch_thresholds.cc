@@ -199,7 +199,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .ddaLLMaxPerRank = {
     0,                   // [0] Broadcast      -- not used
     0,                   // [1] Reduce          -- not used
-    16ULL*1024,          // [2] AllGather       -- LL beats LL128 to 128K/256K/512K/1M at 8/16/32/64
+    16ULL*1024,          // [2] AllGather       -- LL beats LL128 to 128K/256K/512K at 8/16/32 (ddaAgLLMaxBytes)
     0,                   // [3] ReduceScatter   -- ddaLLMax total: LL128 takes over at 2M-4M on 8 and 16 ranks,
                          //                        and LL runs to 2M from 32 ranks (ddaRsLLLargeComm*)
     0,                   // [4] AllReduce       -- not rank-scaled: LL stops at 1M at every rank count
@@ -232,6 +232,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   },
   .rankScaledMinRanks = 8,
   .rankScaledMaxBytes = 256ULL*1024*1024,
+  // AllGather LL stops at 512K at every rank count; LL128 takes the sizes above it.
+  .ddaAgLLMaxBytes = 512ULL*1024,
   // Off: peer-parallel LL128 beats AllReduce VMM 2.3-3.4x between 4M and 16M on 32 ranks, so VMM no longer
   // goes ahead of the LL tiers.
   .ddaArVmmFirstMinRanks = 0,
