@@ -154,6 +154,63 @@ TEST(PipeGraphPathPlannerTest, KeepsPackSourceFifoLayout) {
   gReshardCopyAlgorithm = savedCopyAlgorithm;
 }
 
+bool anyChannelHasEdge(const StagingPeerInfo (&edges)[STAGING_MAX_CHANNELS][MAX_TARGETS], int edge, int channels) {
+  for (int ch = 0; ch < channels; ++ch) {
+    if (edges[ch][edge].active) return true;
+  }
+  return false;
+}
+
+bool anyChannelHasEdge(const StagingPeerInfo (&edges)[STAGING_MAX_CHANNELS][MAX_SOURCES], int edge, int channels) {
+  for (int ch = 0; ch < channels; ++ch) {
+    if (edges[ch][edge].active) return true;
+  }
+  return false;
+}
+
+/* Colors 0 and 2 land in the same group of a 2-channel PIPE plan, so the
+ * receiver's two sources must split that group's data region. */
+TEST(PipeGraphPathPlannerTest, SourcesSharingAChannelGroupSplitItsRegion) {
+  const ReshardCopyAlgorithm savedCopyAlgorithm = gReshardCopyAlgorithm;
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+
+  StagingBufferState state = makePlannerOnlyStagingState();
+  state.numChannels = 2;
+  state.capacityChannels = state.numChannels;
+  state.totalSize = (size_t)state.numChannels * state.channelSize;
+  state.dataCapacity = (size_t)state.numChannels * state.channelDataSize;
+
+  StagingTransferDescriptor desc = {};
+  desc.isDest = true;
+  desc.myWorldRank = 2;
+  desc.numSources = 2;
+  for (int j = 0; j < 2; ++j) {
+    desc.sources[j].isRdma = false;
+    desc.sources[j].peerWorldRank = j;
+    desc.sources[j].peerLocalRank = j;
+    desc.sourceLsaHeadIndexOnProvider[j] = 0;
+  }
+  desc.sourceColor[0] = 0;
+  desc.sourceColor[1] = 2;
+
+  StagingKernelParams params = {};
+  ASSERT_EQ(ncclSuccess, stagingPrepareTransfer(&state, &desc, nullptr, nullptr, &params));
+  ASSERT_EQ(2, params.numLsaSources);
+  const StagingPeerInfo& first = params.lsaSources[0][0];
+  const StagingPeerInfo& second = params.lsaSources[0][1];
+  ASSERT_TRUE(first.active);
+  ASSERT_TRUE(second.active);
+  EXPECT_FALSE(params.lsaSources[1][0].active);
+  EXPECT_FALSE(params.lsaSources[1][1].active);
+  const size_t firstBytes = first.fc.peerChunkSize * (size_t)first.fc.peerNumSlots;
+  EXPECT_GT(firstBytes, 0u);
+  EXPECT_EQ(first.fc.peerDataOffset + firstBytes, second.fc.peerDataOffset);
+  EXPECT_LE(second.fc.peerDataOffset + second.fc.peerChunkSize * (size_t)second.fc.peerNumSlots,
+            params.lsaRegions[0].dataOffset + params.lsaRegions[0].regionSize);
+
+  gReshardCopyAlgorithm = savedCopyAlgorithm;
+}
+
 class PipeGraphPathTest : public ::testing::Test {
 protected:
   void SetUp() override {
@@ -478,6 +535,344 @@ TEST_F(PipeGraphPathTest, ThreeDestinationDomainsCoverGeneratorRingIngressForwar
   }
 
   gReshardCopyAlgorithm = savedCopyAlgorithm;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
+  ASSERT_NCCL(ncclCommDestroy(comm));
+}
+
+/* Five source shards into three destination shards: the boundaries do not
+ * line up, so source shards 1 and 3 each feed two destination shards. Every
+ * rank has to place its PIPE edges on distinct channel groups: the kernel
+ * serves at most one RDMA target and one RDMA source per channel. */
+TEST_F(PipeGraphPathTest, MisalignedShardBoundariesPlanOnEveryRank) {
+  if (world_ != 8) {
+    GTEST_SKIP() << "requires 8 MPI ranks (got " << world_ << ")";
+  }
+
+  ncclComm_t comm = nullptr;
+  initComm(&comm);
+  ASSERT_NE(nullptr, comm);
+
+  const ReshardCopyAlgorithm savedCopyAlgorithm = gReshardCopyAlgorithm;
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+
+  int srcMeshDims[2] = {5, 1};
+  int dstMeshDims[2] = {3, 1};
+  int srcPlacements[2] = {NCCL_RESHARD_SHARD(0), NCCL_RESHARD_REPLICATE};
+  int dstPlacements[2] = {NCCL_RESHARD_SHARD(0), NCCL_RESHARD_REPLICATE};
+  size_t srcLocalShape[2] = {3, 4};
+  size_t dstLocalShape[2] = {5, 4};
+
+  ncclMesh_t srcMesh = NCCL_M2N_MESH_INITIALIZER;
+  srcMesh.ndims = 2;
+  srcMesh.dims = srcMeshDims;
+  srcMesh.startRank = 0;
+  ncclMesh_t dstMesh = NCCL_M2N_MESH_INITIALIZER;
+  dstMesh.ndims = 2;
+  dstMesh.dims = dstMeshDims;
+  dstMesh.startRank = 5;
+
+  ncclDistTensor_t src = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  src.dataPtr = rank_ < 5 ? reinterpret_cast<void*>(0x8000) : nullptr;
+  src.localShape = srcLocalShape;
+  src.ndims = 2;
+  src.dtype = ncclUint8;
+  src.mesh = &srcMesh;
+  src.placements = srcPlacements;
+  ncclDistTensor_t dst = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  dst.dataPtr = rank_ >= 5 ? reinterpret_cast<void*>(0x9000) : nullptr;
+  dst.localShape = dstLocalShape;
+  dst.ndims = 2;
+  dst.dtype = ncclUint8;
+  dst.mesh = &dstMesh;
+  dst.placements = dstPlacements;
+
+  /* Only rank 0 prints, so each rank folds its checks into one flag and every
+   * rank asserts on the reduced value. A rank whose planning failed still
+   * joins the reduction instead of leaving the others waiting. */
+  int localBad = validateStagingPlanLimits(rank_, &src, srcLocalShape, &dst, dstLocalShape, RESHARD_COPY_ALGO_PIPE, 1) !=
+                 ncclSuccess;
+  StagingTransferDescriptor desc = {};
+  StagingKernelParams params = {};
+  preparePipeParams(comm, &src, &dst, 1, 1, &desc, &params);
+  localBad |= HasFatalFailure() ? 1 : 0;
+
+  const int expectedTargets[5] = {1, 2, 1, 2, 1};
+  const int expectedSources[3] = {2, 3, 2};
+  if (!localBad && rank_ < 5) {
+    localBad |= !desc.isSource || desc.numTargets != expectedTargets[rank_] ||
+                params.numRdmaTargets != expectedTargets[rank_];
+    for (int t = 0; t < params.numRdmaTargets; ++t) {
+      localBad |= !anyChannelHasEdge(params.rdmaTargets, t, params.numChannels);
+    }
+    for (int ch = 0; ch < params.numChannels; ++ch) {
+      int active = 0;
+      for (int t = 0; t < params.numRdmaTargets; ++t) active += params.rdmaTargets[ch][t].active;
+      localBad |= active > 1;
+    }
+  } else if (!localBad) {
+    localBad |= !desc.isDest || desc.numSources != expectedSources[rank_ - 5] ||
+                params.numRdmaSources != expectedSources[rank_ - 5];
+    for (int s = 0; s < params.numRdmaSources; ++s) {
+      localBad |= !anyChannelHasEdge(params.rdmaSources, s, params.numChannels);
+    }
+    for (int ch = 0; ch < params.numChannels; ++ch) {
+      int active = 0;
+      for (int s = 0; s < params.numRdmaSources; ++s) active += params.rdmaSources[ch][s].active;
+      localBad |= active > 1;
+    }
+  }
+  int badRanks = 0;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Allreduce(&localBad, &badRanks, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD));
+  EXPECT_EQ(0, badRanks) << "ranks with a planning failure, an unplaced edge, or two RDMA peers on one channel";
+
+  gReshardCopyAlgorithm = savedCopyAlgorithm;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
+  ASSERT_NCCL(ncclCommDestroy(comm));
+}
+
+/* A {Replicate, Shard(1)} source into a 2x2 {Shard(0), Shard(1)} dest: each
+ * source shard feeds two dest shards two indices apart. An edge's channel
+ * group must not depend on how far apart a shard's peers are, so every rank
+ * still keeps at most one RDMA target and one RDMA source per channel. */
+TEST_F(PipeGraphPathTest, StridedTargetShardsPlanOnEveryRank) {
+  if (world_ != 8) {
+    GTEST_SKIP() << "requires 8 MPI ranks (got " << world_ << ")";
+  }
+
+  ncclComm_t comm = nullptr;
+  initComm(&comm);
+  ASSERT_NE(nullptr, comm);
+
+  const ReshardCopyAlgorithm savedCopyAlgorithm = gReshardCopyAlgorithm;
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+
+  int srcMeshDims[2] = {1, 4};
+  int dstMeshDims[2] = {2, 2};
+  int srcPlacements[2] = {NCCL_RESHARD_REPLICATE, NCCL_RESHARD_SHARD(1)};
+  int dstPlacements[2] = {NCCL_RESHARD_SHARD(0), NCCL_RESHARD_SHARD(1)};
+  size_t srcLocalShape[2] = {4, 2};
+  size_t dstLocalShape[2] = {2, 4};
+
+  ncclMesh_t srcMesh = NCCL_M2N_MESH_INITIALIZER;
+  srcMesh.ndims = 2;
+  srcMesh.dims = srcMeshDims;
+  srcMesh.startRank = 0;
+  ncclMesh_t dstMesh = NCCL_M2N_MESH_INITIALIZER;
+  dstMesh.ndims = 2;
+  dstMesh.dims = dstMeshDims;
+  dstMesh.startRank = 4;
+
+  ncclDistTensor_t src = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  src.dataPtr = rank_ < 4 ? reinterpret_cast<void*>(0xa000) : nullptr;
+  src.localShape = srcLocalShape;
+  src.ndims = 2;
+  src.dtype = ncclUint8;
+  src.mesh = &srcMesh;
+  src.placements = srcPlacements;
+  ncclDistTensor_t dst = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  dst.dataPtr = rank_ >= 4 ? reinterpret_cast<void*>(0xb000) : nullptr;
+  dst.localShape = dstLocalShape;
+  dst.ndims = 2;
+  dst.dtype = ncclUint8;
+  dst.mesh = &dstMesh;
+  dst.placements = dstPlacements;
+
+  /* Only rank 0 prints, so each rank folds its checks into one flag and every
+   * rank asserts on the reduced value. */
+  int localBad = validateStagingPlanLimits(rank_, &src, srcLocalShape, &dst, dstLocalShape, RESHARD_COPY_ALGO_PIPE, 1) !=
+                 ncclSuccess;
+  StagingTransferDescriptor desc = {};
+  StagingKernelParams params = {};
+  preparePipeParams(comm, &src, &dst, 1, 1, &desc, &params);
+  localBad |= HasFatalFailure() ? 1 : 0;
+
+  if (!localBad && rank_ < 4) {
+    localBad |= !desc.isSource || desc.numTargets != 2 || params.numRdmaTargets != 2;
+    for (int t = 0; t < params.numRdmaTargets; ++t) {
+      localBad |= !anyChannelHasEdge(params.rdmaTargets, t, params.numChannels);
+    }
+    for (int ch = 0; ch < params.numChannels; ++ch) {
+      int active = 0;
+      for (int t = 0; t < params.numRdmaTargets; ++t) active += params.rdmaTargets[ch][t].active;
+      localBad |= active > 1;
+    }
+  } else if (!localBad) {
+    localBad |= !desc.isDest || desc.numSources != 2 || params.numRdmaSources != 2;
+    for (int s = 0; s < params.numRdmaSources; ++s) {
+      localBad |= !anyChannelHasEdge(params.rdmaSources, s, params.numChannels);
+    }
+    for (int ch = 0; ch < params.numChannels; ++ch) {
+      int active = 0;
+      for (int s = 0; s < params.numRdmaSources; ++s) active += params.rdmaSources[ch][s].active;
+      localBad |= active > 1;
+    }
+  }
+  int badRanks = 0;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Allreduce(&localBad, &badRanks, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD));
+  EXPECT_EQ(0, badRanks) << "ranks with a planning failure, an unplaced edge, or two RDMA peers on one channel";
+
+  gReshardCopyAlgorithm = savedCopyAlgorithm;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
+  ASSERT_NCCL(ncclCommDestroy(comm));
+}
+
+/* With a {Shard(0), Shard(1)} source, each destination shard is fed by
+ * non-adjacent source shards {0,2} or {1,3}. Every rank must still place each
+ * PIPE edge on its own channel group. */
+TEST_F(PipeGraphPathTest, NonAdjacentSourceShardsPlanOnEveryRank) {
+  if (world_ != 8) {
+    GTEST_SKIP() << "requires 8 MPI ranks (got " << world_ << ")";
+  }
+
+  ncclComm_t comm = nullptr;
+  initComm(&comm);
+  ASSERT_NE(nullptr, comm);
+
+  const ReshardCopyAlgorithm savedCopyAlgorithm = gReshardCopyAlgorithm;
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+
+  int srcMeshDims[2] = {2, 2};
+  int dstMeshDims[2] = {1, 4};
+  int srcPlacements[2] = {NCCL_RESHARD_SHARD(0), NCCL_RESHARD_SHARD(1)};
+  int dstPlacements[2] = {NCCL_RESHARD_REPLICATE, NCCL_RESHARD_SHARD(1)};
+  size_t srcLocalShape[2] = {2, 4};
+  size_t dstLocalShape[2] = {4, 2};
+
+  ncclMesh_t srcMesh = NCCL_M2N_MESH_INITIALIZER;
+  srcMesh.ndims = 2;
+  srcMesh.dims = srcMeshDims;
+  srcMesh.startRank = 0;
+  ncclMesh_t dstMesh = NCCL_M2N_MESH_INITIALIZER;
+  dstMesh.ndims = 2;
+  dstMesh.dims = dstMeshDims;
+  dstMesh.startRank = 4;
+
+  ncclDistTensor_t src = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  src.dataPtr = rank_ < 4 ? reinterpret_cast<void*>(0xc000) : nullptr;
+  src.localShape = srcLocalShape;
+  src.ndims = 2;
+  src.dtype = ncclUint8;
+  src.mesh = &srcMesh;
+  src.placements = srcPlacements;
+  ncclDistTensor_t dst = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  dst.dataPtr = rank_ >= 4 ? reinterpret_cast<void*>(0xd000) : nullptr;
+  dst.localShape = dstLocalShape;
+  dst.ndims = 2;
+  dst.dtype = ncclUint8;
+  dst.mesh = &dstMesh;
+  dst.placements = dstPlacements;
+
+  int localBad = validateStagingPlanLimits(rank_, &src, srcLocalShape, &dst, dstLocalShape, RESHARD_COPY_ALGO_PIPE, 1) !=
+                 ncclSuccess;
+  StagingTransferDescriptor desc = {};
+  StagingKernelParams params = {};
+  preparePipeParams(comm, &src, &dst, 1, 1, &desc, &params);
+  localBad |= HasFatalFailure() ? 1 : 0;
+
+  if (!localBad && rank_ < 4) {
+    localBad |= !desc.isSource || desc.numTargets != 2 || params.numRdmaTargets != 2;
+    for (int t = 0; t < params.numRdmaTargets; ++t) {
+      localBad |= !anyChannelHasEdge(params.rdmaTargets, t, params.numChannels);
+    }
+    for (int ch = 0; ch < params.numChannels; ++ch) {
+      int active = 0;
+      for (int t = 0; t < params.numRdmaTargets; ++t) active += params.rdmaTargets[ch][t].active;
+      localBad |= active > 1;
+    }
+  } else if (!localBad) {
+    localBad |= !desc.isDest || desc.numSources != 2 || params.numRdmaSources != 2;
+    for (int s = 0; s < params.numRdmaSources; ++s) {
+      localBad |= !anyChannelHasEdge(params.rdmaSources, s, params.numChannels);
+    }
+    for (int ch = 0; ch < params.numChannels; ++ch) {
+      int active = 0;
+      for (int s = 0; s < params.numRdmaSources; ++s) active += params.rdmaSources[ch][s].active;
+      localBad |= active > 1;
+    }
+  }
+  int badRanks = 0;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Allreduce(&localBad, &badRanks, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD));
+  EXPECT_EQ(0, badRanks) << "ranks with a planning failure, an unplaced edge, or two RDMA peers on one channel";
+
+  gReshardCopyAlgorithm = savedCopyAlgorithm;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
+  ASSERT_NCCL(ncclCommDestroy(comm));
+}
+
+TEST_F(PipeGraphPathTest, StridedSplitInjectionKeepsRingOnItsChain) {
+  if (world_ != 8) {
+    GTEST_SKIP() << "requires 8 MPI ranks (got " << world_ << ")";
+  }
+
+  ncclComm_t comm = nullptr;
+  initComm(&comm);
+  ASSERT_NE(nullptr, comm);
+
+  const ReshardCopyAlgorithm savedCopyAlgorithm = gReshardCopyAlgorithm;
+  const ReshardLoadBalanceMode savedLbMode = gReshardLbMode;
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+  gReshardLbMode = RESHARD_LB_NODE_AWARE;
+
+  // Two source replicas (ranks 0-1) and three destination replicas of two shards, one domain each
+  // (ranks 2-3, 4-5, 6-7). Strided injection with K=2 gives chains {rep0, rep2} and {rep1}.
+  int srcMeshDims[2] = {2, 1};
+  int dstMeshDims[2] = {3, 2};
+  int srcPlacements[2] = {NCCL_RESHARD_REPLICATE, NCCL_RESHARD_SHARD(0)};
+  int dstPlacements[2] = {NCCL_RESHARD_REPLICATE, NCCL_RESHARD_SHARD(1)};
+  size_t srcLocalShape[2] = {2, 4};
+  size_t dstLocalShape[2] = {2, 2};
+
+  ncclMesh_t srcMesh = NCCL_M2N_MESH_INITIALIZER;
+  srcMesh.ndims = 2;
+  srcMesh.dims = srcMeshDims;
+  srcMesh.startRank = 0;
+  ncclMesh_t dstMesh = NCCL_M2N_MESH_INITIALIZER;
+  dstMesh.ndims = 2;
+  dstMesh.dims = dstMeshDims;
+  dstMesh.startRank = 2;
+
+  ncclDistTensor_t src = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  src.dataPtr = rank_ < 2 ? reinterpret_cast<void*>(0x6000) : nullptr;
+  src.localShape = srcLocalShape;
+  src.ndims = 2;
+  src.dtype = ncclUint8;
+  src.mesh = &srcMesh;
+  src.placements = srcPlacements;
+  ncclDistTensor_t dst = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  dst.dataPtr = rank_ >= 2 ? reinterpret_cast<void*>(0x7000) : nullptr;
+  dst.localShape = dstLocalShape;
+  dst.ndims = 2;
+  dst.dtype = ncclUint8;
+  dst.mesh = &dstMesh;
+  dst.placements = dstPlacements;
+
+  /* Each rank folds its checks into one flag so a failing rank still reaches the reduction. */
+  int localBad = validateStagingPlanLimits(rank_, &src, srcLocalShape, &dst, dstLocalShape, RESHARD_COPY_ALGO_PIPE, 2,
+                                           nullptr, /*splitStrided=*/true, /*splitNumInjectionDomains=*/2,
+                                           /*splitDomainsPerRep=*/1, /*nodeAnchorAtMeshStart=*/true) != ncclSuccess;
+  StagingTransferDescriptor desc = {};
+  localBad |= buildStagingTransferDescriptor(comm, src.dataPtr, src.localShape, 2, &src, dst.dataPtr, dst.localShape,
+                                             &dst, 2, 2, 0, &desc, /*splitStrided=*/true,
+                                             /*splitNumInjectionDomains=*/2, /*splitDomainsPerRep=*/1,
+                                             /*nodeAnchorAtMeshStart=*/true) != ncclSuccess;
+
+  if (!localBad && rank_ >= 2) {
+    const int rep = (rank_ - 2) / 2;
+    const int shard = (rank_ - 2) % 2;
+    // rep0 and rep1 are fed by source replicas 0 and 1; rep2 by rep0 over the ring.
+    const int expectedPrev = rep == 0 ? 0 : (rep == 1 ? 1 : 2 + shard);
+    localBad |= desc.numSources != 1 || !desc.sources[0].isRdma || desc.sources[0].peerWorldRank != expectedPrev;
+    localBad |= desc.numRingTargets != (rep == 0 ? 1 : 0);
+    if (rep == 0 && desc.numRingTargets == 1) {
+      localBad |= desc.targets[desc.numTargets - 1].peerWorldRank != 6 + shard;
+    }
+  }
+  int badRanks = 0;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Allreduce(&localBad, &badRanks, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD));
+  EXPECT_EQ(0, badRanks) << "ranks with a validation or planning failure, or a ring edge off its chain";
+
+  gReshardCopyAlgorithm = savedCopyAlgorithm;
+  gReshardLbMode = savedLbMode;
   ASSERT_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
   ASSERT_NCCL(ncclCommDestroy(comm));
 }
