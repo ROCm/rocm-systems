@@ -3644,6 +3644,15 @@ TEST_F(P2pSetupMicrotest, SendSetup_SameProcessPeer_SelectsDirectAndFillsConnect
     EXPECT_TRUE(send_.conn.flags & NCCL_P2P_WRITE);
     EXPECT_FALSE(send_.conn.flags & NCCL_P2P_READ);
     EXPECT_TRUE(send_.conn.flags & NCCL_GPU_PRODUCER);
+    // A kernel-to-kernel send leaves the gfx950 auto fence rule cheap for the comm.
+    ncclSharedResources shared{};
+    comm_.sharedRes = &shared;
+    comm_.cheapPostSendFenceOff = RCCL_POST_SEND_FENCE_GPU_SENDS;
+    comm_.nNodes = 1;
+    rcclNoteSendSetup(&comm_, &send_);
+    EXPECT_EQ(shared.proxySendSetup, 0);
+    EXPECT_TRUE(rcclCommGpuSendsOnly(&comm_));
+    comm_.sharedRes = nullptr;
 
     // Setup drove the proxy with a Setup message.
     EXPECT_EQ(lastProxyMsg_, ncclProxyMsgSetup);
@@ -4095,6 +4104,15 @@ TEST_F(P2pSetupMicrotest, SendSetup_CopyEngineMode_KeepsSysAcquire)
     EXPECT_TRUE(send_.conn.flags & NCCL_P2P_WRITE);
     EXPECT_FALSE(send_.conn.flags & NCCL_GPU_PRODUCER);
     EXPECT_TRUE(ncclConnStepNeedsSysAcquire(send_.conn.flags));
+    // A copy-engine send puts every later launch of the comm on the full fence.
+    ncclSharedResources shared{};
+    comm_.sharedRes = &shared;
+    comm_.cheapPostSendFenceOff = RCCL_POST_SEND_FENCE_GPU_SENDS;
+    comm_.nNodes = 1;
+    rcclNoteSendSetup(&comm_, &send_);
+    EXPECT_EQ(shared.proxySendSetup, 1);
+    EXPECT_FALSE(rcclCommGpuSendsOnly(&comm_));
+    comm_.sharedRes = nullptr;
 
     p2pTransport.send.free(&comm_, &send_);
 }
@@ -4112,6 +4130,104 @@ TEST(ConnStepAcquireMicrotest, GpuPublishedStep_StaysRelaxed)
     EXPECT_FALSE(ncclConnStepNeedsSysAcquire(NCCL_GPU_PRODUCER | NCCL_P2P_WRITE));
     EXPECT_FALSE(ncclConnStepNeedsSysAcquire(NCCL_GPU_PRODUCER | NCCL_P2P_READ));
     EXPECT_FALSE(ncclConnStepNeedsSysAcquire(NCCL_GPU_PRODUCER));
+}
+
+// gpuSends of the gfx950 auto post-send fence rule, over a channel with three peers:
+// 0 = kernel-to-kernel P2P, 1 = copy engine or SHM (connFifo), 2 = NET.
+class P2pBlockConnsGpuProducedMicrotest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        for (int i = 0; i < 3; i++) peerPtrs_[i] = &peers_[i];
+        channel_.peers = peerPtrs_;
+        peers_[0].send[0].flags = NCCL_GPU_PRODUCER | NCCL_P2P_WRITE;
+        peers_[0].recv[0].flags = NCCL_GPU_PRODUCER | NCCL_P2P_WRITE;
+        peers_[1].send[0].flags = NCCL_P2P_WRITE;
+        peers_[1].send[0].connFifo = &fifo_;
+        peers_[1].recv[0].flags = NCCL_P2P_WRITE;
+        peers_[2].send[0].flags = NCCL_DIRECT_NIC;
+        peers_[2].send[0].connFifo = &fifo_;
+        // Connection index 1 of peer 0 is not connected.
+    }
+    bool Scan(std::initializer_list<int> send, std::initializer_list<int> recv, int connIndex = 0) {
+        return ncclBlockConnsGpuProduced(&channel_, send.begin(), static_cast<int>(send.size()), connIndex,
+                                         recv.begin(), static_cast<int>(recv.size()), connIndex);
+    }
+    ncclDevChannelPeer peers_[3] = {};
+    ncclDevChannelPeer* peerPtrs_[3] = {};
+    ncclDevChannel channel_ = {};
+    ncclConnFifo fifo_ = {};
+};
+
+TEST_F(P2pBlockConnsGpuProducedMicrotest, AllKernelToKernel_IsGpuProduced)
+{
+    EXPECT_TRUE(Scan({0}, {0}));
+    EXPECT_TRUE(Scan({0, 0}, {0, 0}));
+    EXPECT_TRUE(Scan({0}, {}));
+}
+
+TEST_F(P2pBlockConnsGpuProducedMicrotest, AnyProxyOrCopyEngineSend_IsNot)
+{
+    EXPECT_FALSE(Scan({1}, {0}));
+    EXPECT_FALSE(Scan({2}, {0}));
+    EXPECT_FALSE(Scan({0, 1}, {0}));
+    EXPECT_FALSE(Scan({2, 0}, {0}));
+}
+
+TEST_F(P2pBlockConnsGpuProducedMicrotest, ProxyOrCopyEngineReceive_IsNot)
+{
+    // The mixed block of a multi-node ring: receive from NET, send over P2P.
+    EXPECT_FALSE(Scan({0}, {2}));
+    EXPECT_FALSE(Scan({0}, {0, 1}));
+}
+
+TEST_F(P2pBlockConnsGpuProducedMicrotest, ReceiveOnlyBlock_IsNot)
+{
+    EXPECT_FALSE(Scan({}, {0}));
+    EXPECT_FALSE(Scan({}, {}));
+}
+
+TEST_F(P2pBlockConnsGpuProducedMicrotest, UnconnectedSend_IsNot)
+{
+    EXPECT_FALSE(Scan({0}, {}, /*connIndex=*/1));
+}
+
+TEST_F(P2pBlockConnsGpuProducedMicrotest, GpuProducedSendWithConnFifo_IsNot)
+{
+    peers_[0].send[0].connFifo = &fifo_;
+    EXPECT_FALSE(Scan({0}, {0}));
+}
+
+// RCCL_DEV_FLAG_GPU_SENDS: what finishPlan passes to the kernel per launch.
+TEST(P2pCommGpuSendsOnlyMicrotest, NeedsGfx950AutoOneNodeAndNoProxySend)
+{
+    ncclSharedResources shared{};
+    auto commOwner = std::make_unique<ncclComm>();
+    auto childOwner = std::make_unique<ncclComm>();
+    ncclComm& comm = *commOwner;
+    ncclComm& child = *childOwner;
+    comm.sharedRes = &shared;
+    comm.nNodes = 1;
+    comm.cheapPostSendFenceOff = RCCL_POST_SEND_FENCE_GPU_SENDS;
+    EXPECT_TRUE(rcclCommGpuSendsOnly(&comm));
+
+    comm.nNodes = 2;
+    EXPECT_FALSE(rcclCommGpuSendsOnly(&comm));
+    comm.nNodes = 1;
+
+    for (int off : {RCCL_POST_SEND_FENCE_CHEAP, RCCL_POST_SEND_FENCE_FULL}) {
+        comm.cheapPostSendFenceOff = off;
+        EXPECT_FALSE(rcclCommGpuSendsOnly(&comm));
+    }
+    comm.cheapPostSendFenceOff = RCCL_POST_SEND_FENCE_GPU_SENDS;
+
+    // Sticky, and shared by every comm on the same shared resources.
+    ncclConnector net{};
+    ncclConnector p2p{};
+    p2p.conn.flags = NCCL_GPU_PRODUCER;
+    child.sharedRes = &shared;
+    rcclNoteSendSetup(&child, &net);
+    rcclNoteSendSetup(&child, &p2p);
+    EXPECT_FALSE(rcclCommGpuSendsOnly(&comm));
 }
 
 TEST_F(P2pSetupMicrotest, SendSetupThenConnect_WritePath_WiresConnBuffers)

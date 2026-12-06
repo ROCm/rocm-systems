@@ -157,6 +157,7 @@ struct ncclSharedResources {
   struct ncclComm* owner; /* comm which creates this shared res. */
   struct ncclChannelPeer* peers[MAXCHANNELS];
   struct ncclDevChannelPeer* devPeers[MAXCHANNELS];
+  int proxySendSetup; // RCCL: sticky, a send connector that is not GPU-produced was set up on these peers
   /* P2P operation counter, one per channel */
   uint64_t p2pOpCount[MAXCHANNELS];
   /* Collective operation counter */
@@ -786,7 +787,7 @@ struct ncclComm {
   int node;
   int nNodes;
   int rcclUseOneSlice; // RCCL: true if this comm is using one slice per primitive
-  int cheapPostSendFenceOff; // RCCL: true if cheap post-send fence is disabled
+  int cheapPostSendFenceOff; // RCCL: RCCL_POST_SEND_FENCE_* from rcclComputeCheapPostSendFenceOff()
 #if ENABLE_TDM_SIMPLE
   int tdmSimpleEnable; // RCCL: route copy-shaped SIMPLE slices through the TDM mover
   int tdmSimpleReduceEnable; // RCCL: route reduction-shaped SIMPLE slices through the TDM mover
@@ -1346,6 +1347,20 @@ static inline hipEvent_t rcclTakeAddonStopEvent(struct ncclComm* comm) {
   hipEvent_t stopEvent = comm->addonStopEvent;
   comm->addonStopEvent = nullptr;
   return stopEvent;
+}
+
+// RCCL: call after every send connector setup, before the connector can be used.
+static inline void rcclNoteSendSetup(struct ncclComm* comm, const struct ncclConnector* send) {
+  if ((send->conn.flags & NCCL_GPU_PRODUCER) == 0) {
+    __atomic_store_n(&comm->sharedRes->proxySendSetup, 1, __ATOMIC_RELAXED);
+  }
+}
+
+// RCCL_DEV_FLAG_GPU_SENDS: gfx950 auto fence, one node, and every send connector set up so far on the shared peers
+// is GPU-produced. Read per launch: connectors are set up lazily, after the device comm is pushed.
+static inline bool rcclCommGpuSendsOnly(const struct ncclComm* comm) {
+  return comm->cheapPostSendFenceOff == RCCL_POST_SEND_FENCE_GPU_SENDS && comm->nNodes == 1 &&
+         !__atomic_load_n(&comm->sharedRes->proxySendSetup, __ATOMIC_RELAXED);
 }
 
 ncclResult_t ncclCommEnsureReady(ncclComm_t comm);
