@@ -9247,14 +9247,16 @@ TEST(ArithBridgeTest, MulReportingPolicyPreservesDirectedNumericalExecution) {
 
 TEST(ArithBridgeTest, DivisionScaleWritesExplicitHighConditionBit) {
   for (rocjitsu::IsaFamily arch :
-       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+       {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
     for (uint32_t lanes : {32U, 64U}) {
       for (bool wide : {false, true}) {
-        BridgeFixture fixture(arch, lanes);
+        BridgeFixture fixture(arch, lanes, {ArithmeticSemantics::BitExactStrictWithFpStatus});
         ASSERT_FALSE(::testing::Test::HasFatalFailure());
         fixture.wave->set_exec(1ULL | (1ULL << (lanes - 1)));
         fixture.wave->set_mode_raw(0x1f0);
         fixture.wave->set_vcc(0x55);
+        fixture.wave->set_trapsts(0x55);
         const uint64_t one = wide ? 0x3ff0000000000000ULL : 0x3f800000ULL;
         const uint64_t tiny = wide ? 0x0010000000000000ULL : 0x00800000ULL;
         for (uint32_t lane : {0U, lanes - 1}) {
@@ -9267,7 +9269,15 @@ TEST(ArithBridgeTest, DivisionScaleWritesExplicitHighConditionBit) {
           }
         }
         const auto words =
-            arch == rocjitsu::IsaFamily::Rdna3_5
+            arch == rocjitsu::IsaFamily::Rdna1
+                ? rdna1::build_vop3_sdst_enc(
+                      wide ? rdna1::kVDivScaleF64Vop3SdstEnc : rdna1::kVDivScaleF32Vop3SdstEnc,
+                      {.vdst = 4, .sdst = 4, .src0 = 256, .src1 = 258, .src2 = 260})
+            : arch == rocjitsu::IsaFamily::Rdna2
+                ? rdna2::build_vop3_sdst_enc(
+                      wide ? rdna2::kVDivScaleF64Vop3SdstEnc : rdna2::kVDivScaleF32Vop3SdstEnc,
+                      {.vdst = 4, .sdst = 4, .src0 = 256, .src1 = 258, .src2 = 260})
+            : arch == rocjitsu::IsaFamily::Rdna3_5
                 ? rdna3_5::build_vop3_sdst_enc(
                       wide ? rdna3_5::kVDivScaleF64Vop3SdstEnc : rdna3_5::kVDivScaleF32Vop3SdstEnc,
                       {.vdst = 4, .sdst = 4, .src0 = 256, .src1 = 258, .src2 = 260})
@@ -9287,6 +9297,8 @@ TEST(ArithBridgeTest, DivisionScaleWritesExplicitHighConditionBit) {
         if (lanes == 64) {
           EXPECT_EQ(fixture.cu->read_sgpr(sb + 5), 0x80000000U);
         }
+        EXPECT_EQ(fixture.wave->trapsts(), 0x55u);
+        EXPECT_EQ(fixture.wave->pending_alu_causes(), 0u);
         EXPECT_EQ(fixture.wave->vcc(), 0x55U);
         fixture.wave->set_exec(0);
         fixture.cu->write_sgpr(sb + 4, 0xdeadbeefU);

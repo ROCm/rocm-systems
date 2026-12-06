@@ -5170,9 +5170,9 @@ void VDivScaleF32Vop3SdstEnc::execute_impl(amdgpu::Wavefront &wf) {
       ((inst_.neg & 4) ? RJ_ARITH_ALU_NEG_C : 0u) | (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) |
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_division<32, amdgpu::arith::DivisionOperation::Scale>(
-      wf, rj_arith_v_div_scale_f32_w32_gfx942, rj_arith_v_div_scale_f32_w64_gfx942,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, src2,
-      /*rdna3=*/true, commit_result, /*preserve_inactive_condition=*/true);
+      wf, rj_arith_v_div_scale_f32_w32, rj_arith_v_div_scale_f32_w64, wf.cu().arithmetic_flags(),
+      modifiers, vdst, src0, src1, src2,
+      /*rdna3=*/true, commit_result);
 }
 
 void VDivScaleF64Vop3SdstEnc::execute_impl(amdgpu::Wavefront &wf) {
@@ -5185,9 +5185,9 @@ void VDivScaleF64Vop3SdstEnc::execute_impl(amdgpu::Wavefront &wf) {
       ((inst_.neg & 4) ? RJ_ARITH_ALU_NEG_C : 0u) | (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) |
       (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_division<64, amdgpu::arith::DivisionOperation::Scale>(
-      wf, rj_arith_v_div_scale_f64_w32_gfx942, rj_arith_v_div_scale_f64_w64_gfx942,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, src2,
-      /*rdna3=*/true, commit_result, /*preserve_inactive_condition=*/true);
+      wf, rj_arith_v_div_scale_f64_w32, rj_arith_v_div_scale_f64_w64, wf.cu().arithmetic_flags(),
+      modifiers, vdst, src0, src1, src2,
+      /*rdna3=*/true, commit_result);
 }
 
 void VMadU64U32Vop3SdstEnc::execute_impl(amdgpu::Wavefront &wf) {

@@ -125,6 +125,10 @@ hardware captures and accept `bit_exact_strict` across register, non-`row_newbca
 while legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE` `OMOD`/`CLAMP`,
 `row_newbcast` `DPP16`, and uncaptured effective `OMOD` paths remain rejected
 in `bit_exact_strict`.
+RDNA1 and RDNA2 DIV_SCALE_F32/F64 use the pre-GFX12 RDNA value and condition
+model for both wave widths. The condition output clears inactive bits. These
+operations preserve guest FP causes. FMAS, FIXUP and LDEXP qualify separately.
+
 
 ### Matrix instructions
 

@@ -40,7 +40,7 @@ def gen_division(ctx: ExecuteContext) -> str | None:
     dst, src = ctx.dst_ops, ctx.src_ops
     is_vop3, result_writer = ctx.is_vop3, ctx.result_writer
     older = arch in OLDER_DIVISION_ARCHS
-    inherited_scale = (older or arch in ('cdna3', 'cdna4', 'cdna5')) and mnemonic in {
+    inherited_scale = arch.startswith('cdna') and mnemonic in {
         'V_DIV_SCALE_F32',
         'V_DIV_SCALE_F64',
     }
@@ -96,7 +96,9 @@ def gen_division(ctx: ExecuteContext) -> str | None:
         'cdna4': '_gfx950',
         'cdna5': '_gfx1250',
     }.get(arch, '')
-    if inherited_scale and arch != 'cdna4':
+    if scale and arch in ('rdna1', 'rdna2'):
+        suffix = ''
+    elif inherited_scale and arch != 'cdna4':
         suffix = '_gfx942'
     api = 'rj_arith_' + mnemonic.lower() + suffix
     # gfx1250 is Wave32-only; the generic adapter still needs a typed Wave64 callback.

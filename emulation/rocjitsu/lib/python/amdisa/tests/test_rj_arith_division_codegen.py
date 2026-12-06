@@ -176,14 +176,16 @@ def test_legacy_half_fixup_uses_cdna_policy(arch):
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize('name', sorted(DIVISION_NAMES))
-def test_older_division_reuses_the_inherited_model(arch, name):
+def test_older_division_selects_guest_model(arch, name):
     scale = '_SCALE_' in name
     dst = ['d', 'condition'] if scale else ['d']
     body = gen_division(context(arch, name, dst, ['a', 'b', 'c'], True))
+    rdna_scale = scale and arch in ('rdna1', 'rdna2')
+    suffix = '' if rdna_scale else '_gfx942'
     for wave in (32, 64):
-        assert f'rj_arith_{name.lower()}_w{wave}_gfx942,' in body
+        assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
     assert 'rdna3=*/true' in body
-    assert ('preserve_inactive_condition=*/true' in body) == scale
+    assert ('preserve_inactive_condition=*/true' in body) == (scale and not rdna_scale)
     if name.endswith('F16'):
         assert 'low_dst_zeroes_high=*/false' in body
 
