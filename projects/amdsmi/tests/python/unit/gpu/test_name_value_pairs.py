@@ -97,8 +97,9 @@ class TestAmdSmiNameValuePairs(unittest.TestCase):
 
     def test_this_build_selects_the_new_layout(self):
         # The library built with this module returns amdsmi_name_value_t records, so the
-        # version it ships as, which _version.py records, must select that layout.
+        # version it ships as, which _version.py records, must decode them.
         module = amdsmi.amdsmi_wrapper._module_version()
         if module is None:
             self.skipTest("this module has no _version.py")
-        self.assertGreaterEqual(module, _FIXED)
+        pairs = [("clk_gfxclk", 1500), ("b" * 255, 7)]
+        self.assertEqual(_decode(pairs, module), [{"name": n, "value": v} for n, v in pairs])
