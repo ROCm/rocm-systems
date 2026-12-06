@@ -5,7 +5,6 @@
 """Tests for hipfile.file.FileHandle."""
 
 # pylint: disable=missing-function-docstring,redefined-outer-name,protected-access
-# pylint: disable=import-error  # hipfile not installed in lint env; extension faked
 
 import errno
 import os

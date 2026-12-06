@@ -5,7 +5,6 @@
 """Tests for hipfile.driver.Driver."""
 
 # pylint: disable=missing-function-docstring,redefined-outer-name
-# pylint: disable=import-error  # hipfile not installed in lint env; extension faked
 
 from unittest import mock
 
