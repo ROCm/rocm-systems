@@ -452,11 +452,15 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
           // fused signal on the FINAL segment (or the explicit SignalInc emitted
           // below when the copy is not fused) still means the whole message landed.
           // See gin_anvil_sdma_put_policy.h. A <=128 MiB put is one segment, so the
-          // common path is unchanged.
+          // common path is unchanged. A longer put's first segment is shortened by
+          // gin_sdma::ginPutLeadBytes, so one sender's queues cross segment
+          // boundaries at different times.
           const size_t segMax = gin_sdma::kGinPutSegBytes;
-          const size_t nSeg = gin_sdma::ginPutSegmentCount(bytes, segMax);
+          const size_t lead =
+            gin_sdma::ginPutLeadBytes(bytes, segMax, peer, loadConst(&rsCtx->rank), loadConst(&rsCtx->nRanks));
+          const size_t nSeg = gin_sdma::ginPutLeadSegmentCount(bytes, segMax, lead);
           for (size_t si = 0; si < nSeg; ++si) {
-            const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(bytes, segMax, si);
+            const gin_sdma::PutSegment seg = gin_sdma::ginPutLeadSegmentAt(bytes, segMax, lead, si);
             void* segDst = static_cast<void*>(static_cast<char*>(dstAddr) + seg.offset);
             void* segSrc = static_cast<void*>(static_cast<char*>(srcAddr) + seg.offset);
             if (seg.isFinal && sdmaFusedSignal) {
