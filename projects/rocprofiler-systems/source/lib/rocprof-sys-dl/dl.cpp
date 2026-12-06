@@ -1245,8 +1245,7 @@ get_default_mode()
     auto const _link_map = get_link_map(nullptr);
     for(const auto& itr : _link_map)
     {
-        if(itr.find("librocprof-sys-rt.so") != std::string::npos ||
-           itr.find("libdyninstAPI_RT.so") != std::string::npos)
+        if(itr.find("libdyninstAPI_RT.so") != std::string::npos)
         {
             return "trace";
         }
@@ -1333,8 +1332,7 @@ rocprofsys_preload()
         get_env(env_vars::INSTRUMENT_MODE, dl::instrument_mode::binary_rewrite);
     for(const auto& itr : _link_map)
     {
-        if(itr.find("librocprof-sys-rt.so") != std::string::npos ||
-           itr.find("libdyninstAPI_RT.so") != std::string::npos)
+        if(itr.find("libdyninstAPI_RT.so") != std::string::npos)
         {
             rocprofsys_set_instrumented(static_cast<int>(_instr_mode));
             break;
