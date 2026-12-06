@@ -423,8 +423,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   uint32_t num_poll_command = 0;
   uint32_t num_poll_signals = 0;
 
-  // Cached copy of dep_signals[i]->LoadRelaxed
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   for (size_t i = 0; i < dep_signals.size(); ++i) {
     // The signal is 64 bit value, and poll checks for 32 bit value.
@@ -850,7 +856,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   const bool emit_deps = !fused_bodies || profiling_enabled;
 
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   if (emit_deps) {
     for (size_t i = 0; i < dep_signals.size(); ++i) {
@@ -1141,7 +1154,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   // --- Prologue size computation ---
   uint32_t prologue_size = 0;
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   if (need_prologue) {
     const bool emit_deps = profiling_enabled;
