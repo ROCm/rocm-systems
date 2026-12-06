@@ -48,6 +48,9 @@ typedef unsigned int GLenum;
 /**
  * @brief Queries devices associated with the current OpenGL context.
  *
+ * The calling thread must have a current OpenGL context. Returns #hipErrorInvalidValue
+ * if no context is current or its HIP interop association cannot be initialized or refreshed.
+ *
  * @param [out] pHipDeviceCount - Pointer of number of devices on the current GL context.
  * @param [out] pHipDevices - Pointer of devices on the current OpenGL context.
  * @param [in] hipDeviceCount - Size of device.
