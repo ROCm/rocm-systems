@@ -423,7 +423,8 @@ inline void execute_float_unary32(Wavefront &wave, FloatUnary32Function wave32,
 template <typename Inst>
 inline void execute_float_round_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Function wave32,
                                      FloatUnary64Function wave64, uint64_t flags,
-                                     const Operand &destination, const Operand &source) {
+                                     const Operand &destination, const Operand &source,
+                                     bool guest_rounding = true) {
   if (!wave.exec()) {
     return;
   }
@@ -434,6 +435,9 @@ inline void execute_float_round_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Fu
     return;
   }
   flags = float32_flags(wave, flags, true);
+  if (!guest_rounding) {
+    flags &= ~RJ_ARITH_FP_ROUND_MASK;
+  }
   uint32_t result[64]{}, causes = 0;
   uint32_t *d = result;
   const uint64_t modifiers = sdwa_float_modifiers(inst);
@@ -448,6 +452,10 @@ inline void execute_float_round_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Fu
     if (exec_mask & (1ULL << lane)) {
       sdwa::write_lane(inst, wave, destination, lane, result[lane]);
     }
+  }
+  if (causes) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
   }
 }
 
@@ -628,14 +636,14 @@ inline void execute_packed_rtz_sdwa(Inst &inst, Wavefront &wave, FloatBinary32Fu
 }
 
 // Execute binary arithmetic and let the library compute optional FP causes.
-// DPP can suppress vector stores without suppressing Compatibility MUL status;
-// stage only that differing-mask case, preserving the ordinary direct SIMD call.
+// DPP row/bank masks suppress stores, but valid sources still contribute MUL status.
+// Source suppression excludes both stores and causes; preserve the ordinary direct SIMD call.
 template <typename Write>
-inline void execute_float_binary32_with_writer(Wavefront &wave, FloatBinary32Function wave32,
-                                               FloatBinary64Function wave64, uint64_t flags,
-                                               uint64_t modifiers, const Operand &lhs,
-                                               const Operand &rhs, bool rdna3,
-                                               bool compatibility_mul, Write write) {
+inline void
+execute_float_binary32_with_writer(Wavefront &wave, FloatBinary32Function wave32,
+                                   FloatBinary64Function wave64, uint64_t flags, uint64_t modifiers,
+                                   const Operand &lhs, const Operand &rhs, bool rdna3,
+                                   bool compatibility_mul, uint64_t source_mask, Write write) {
   if (!wave.exec()) {
     return;
   }
@@ -660,8 +668,8 @@ inline void execute_float_binary32_with_writer(Wavefront &wave, FloatBinary32Fun
     uint32_t results[64]{};
     uint32_t *output = results;
     if (::rocjitsu::arith::mul_f32_compatibility_staged(
-            flags, wave.exec(), write_mask, wave.wf_size(), rdna3, uint32_t(modifiers), &output,
-            &a.data, &b.data, &causes,
+            flags, wave.exec() & source_mask, write_mask, wave.wf_size(), rdna3,
+            uint32_t(modifiers), &output, &a.data, &b.data, &causes,
             wave.cu().arch() == rocjitsu::IsaFamily::Cdna5) != RJ_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       return;
@@ -693,13 +701,15 @@ inline void execute_float_binary32_with_writer(Wavefront &wave, FloatBinary32Fun
 inline void execute_float_binary32(Wavefront &wave, FloatBinary32Function wave32,
                                    FloatBinary64Function wave64, uint64_t flags, uint64_t modifiers,
                                    const Operand &destination, const Operand &lhs,
-                                   const Operand &rhs, bool rdna3, bool compatibility_mul = false) {
-  execute_float_binary32_with_writer(
-      wave, wave32, wave64, flags, modifiers, lhs, rhs, rdna3, compatibility_mul, [&](auto invoke) {
-        RegisterAccess registers(wave);
-        return write_vector32_result(wave, registers, destination,
-                                     wave.exec() & wave.vgpr_write_mask(), invoke);
-      });
+                                   const Operand &rhs, bool rdna3, bool compatibility_mul = false,
+                                   uint64_t source_mask = ~0ULL) {
+  execute_float_binary32_with_writer(wave, wave32, wave64, flags, modifiers, lhs, rhs, rdna3,
+                                     compatibility_mul, source_mask, [&](auto invoke) {
+                                       RegisterAccess registers(wave);
+                                       return write_vector32_result(
+                                           wave, registers, destination,
+                                           wave.exec() & wave.vgpr_write_mask(), invoke);
+                                     });
 }
 
 // Evaluate A * B + C, including explicit accumulator/literal operands. Rejected
@@ -1487,12 +1497,15 @@ template <typename Inst>
 inline void execute_half_unary_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Function wave32,
                                     FloatUnary64Function wave64, uint64_t flags,
                                     const Operand &destination, const Operand &source,
-                                    uint64_t extra_modifiers = 0) {
+                                    uint64_t extra_modifiers = 0, bool guest_rounding = true) {
   if (!wave.exec()) {
     return;
   }
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   flags = float16_flags(wave, flags, true);
+  if (!guest_rounding) {
+    flags &= ~RJ_ARITH_FP_ROUND_MASK;
+  }
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, source, wave.exec(), 0x3);
   if (wave.instruction_execution_failed()) {

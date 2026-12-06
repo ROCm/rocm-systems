@@ -261,8 +261,18 @@ TEST(IntegralRoundingF64, Arithmetic) {
                     const rocjitsu::test::FloatingOutput output{
                         scale ? sample.omod : 0, wave->fp_round_mode_f16_f64(), sample.clamp,
                         modern || wave->dx10_clamp()};
-                    expected = std::bit_cast<uint64_t>(rocjitsu::test::finish_floating(
-                        integral_reference::evaluate(op, std::bit_cast<double>(raw)), output));
+                    const bool rdna12 = family.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                        family.arch == rocjitsu::IsaFamily::Rdna2;
+                    const bool preserve_snan =
+                        rdna12 && !wave->ieee_mode() &&
+                        (raw & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL &&
+                        (!sample.clamp || !wave->dx10_clamp());
+                    expected =
+                        preserve_snan
+                            ? raw
+                            : std::bit_cast<uint64_t>(rocjitsu::test::finish_floating(
+                                  integral_reference::evaluate(op, std::bit_cast<double>(raw)),
+                                  output));
                   }
                   const uint64_t actual =
                       cu->read_vgpr(base + aliasing_offset, lane) |

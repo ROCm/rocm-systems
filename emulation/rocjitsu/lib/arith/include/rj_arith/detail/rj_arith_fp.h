@@ -1103,16 +1103,18 @@ int rj_arith_v_mul_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
 
 // FP64 arithmetic: two VGPRs per operand, holding each lane's low/high words.
 // Supports ALU ABS/NEG on present sources, OMOD and CLAMP. The exact arithmetic
-// matches gfx1201 and gfx1100 captures: RDNA3 and _gfx12 accept bit_exact_strict and resolve
-// Compatibility to bit_exact_strict.
-// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS. The _gfx10 FMA entry (RDNA2) is
-// loose-only. Exact and Compatibility honor guest RJ_ARITH_FP_ROUND_* for finite arithmetic and
-// output scaling without changing host controls. Loose may use host nearest rounding. Host
-// nearest-even rounding and enabled denormals are required. Whole VGPR aliases may cross operand
-// halves; sources are read before destination writes. ADD/MUL/FMA use APIs without _gfx12 for RDNA3
-// and _gfx12 variants for RDNA4. RDNA3 ignores OMOD when output denormals are preserved or
-// RJ_ARITH_FP_IEEE_MODE is set; RDNA4 applies it regardless. These three families accept guest
-// input/output denormal flushing, also in Wave64. Exact and Compatibility take NaNs in source
+// matches gfx1201 and gfx1100 captures: RDNA3 and _gfx12 accept mode 2 and resolve
+// Compatibility to mode 2.
+// Mode 3 returns UNSUPPORTED_FP_STATUS. The _gfx10 FMA entry is qualified for
+// RDNA1/2 numeric mode 2 and resolves Compatibility to mode 2.
+// Exact and Compatibility honor guest RJ_ARITH_FP_ROUND_* for finite arithmetic
+// and output scaling without changing host controls. Loose may use host nearest rounding.
+// Host nearest-even rounding and enabled denormals are required. Whole VGPR
+// aliases may cross operand halves; sources are read before destination writes.
+// ADD/MUL/FMA use APIs without _gfx12 for RDNA3 and _gfx12 variants for RDNA4.
+// RDNA3 ignores OMOD when output denormals are preserved or RJ_ARITH_FP_IEEE_MODE is
+// set; RDNA4 applies it regardless. These three families accept guest input/output
+// denormal flushing, also in Wave64. Exact and Compatibility take NaNs in source
 // order, quieted; RDNA3 keeps signaling NaNs with IEEE clear. Loose may use native
 // NaN selection/quieting and invalid-product precedence, differing across CPU paths.
 // Output flushing and OMOD test tininess after rounding: a MUL or FMA result that
@@ -1161,7 +1163,8 @@ int rj_arith_v_fma_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *trapsts);
 
-// RDNA2 FMA inherits the RDNA3 numeric model; strict exact is unsupported pending gfx10 captures.
+// RDNA1/2 FMA uses the captured RDNA3 numeric model; mode 2 is supported,
+// Compatibility resolves to mode 2, and mode 3 is unsupported.
 int rj_arith_v_fma_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
@@ -1245,7 +1248,8 @@ int rj_arith_v_fract_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *excp_flag_user);
 
 // FP64 SQRT/RCP/RSQ: exact semantics, and Compatibility, evaluate the empirical
-// TRANS-unit model matching gfx1201 and gfx1100 bit for bit. It reads the top 29
+// TRANS-unit model matching retained gfx1010/gfx1030/gfx1100/gfx1201 captures.
+// Native gfx1010/gfx1030 witnesses include RCP(3.0)=0x3fd5555554000000. It reads the top 29
 // (RCP, RSQ) or 28 (SQRT) significand bits and returns 34 (RCP) or 35 fraction
 // bits, within the ISA's 2^29-ULP bound. A negative RSQ/SQRT source gives
 // 0xfff8000000000000; gfx12 entry points always quiet signaling NaNs, the others
@@ -1408,7 +1412,8 @@ int rj_arith_v_ldexp_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 // FP status reporting remains unsupported.
 // Output flushing and active OMOD test tininess before rounding.
 // Both RDNA3 widths accept DX10_CLAMP_OFF to preserve NaNs under CLAMP.
-// The FP32 form supports DPP8/DPP16 on A; B is not permuted.
+// The FP32 form supports DPP8/DPP16 on A; B is not permuted. RDNA1/2
+// decoded LDEXP uses this API with captured numeric mode 2 qualification.
 int rj_arith_v_ldexp_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint32_t *trapsts);
@@ -2794,15 +2799,14 @@ int rj_arith_v_pk_maximum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           uint32_t *excp_flag_user);
 
-// gfx1010/gfx1030 preserve their inherited FP16 arithmetic policies. gfx1010
-// quiets input NaNs and judges output tininess after destination rounding;
-// gfx1030 retains the gfx11 numeric model. Guest rounding/denormal controls,
-// FP16 overflow, ABS/NEG, OMOD/CLAMP, DPP and overlap are supported. Operands
-// occupy low halves of one VGPR each; the upper destination half is preserved.
-// Loose and bit_exact_best_effort leave trapsts unused. Compatibility accumulates legacy
-// TRAPSTS causes for gfx1010 ADD and all four gfx1030 operations; those calls
-// require a valid trapsts pointer. gfx1010 SUB/SUBREV/MUL leave it unused.
-// bit_exact_strict and bit_exact_strict_with_fp_status remain unsupported.
+// gfx1010/gfx1030 FP16 ADD/SUB/SUBREV/MUL accept numeric mode 2. Compatibility
+// resolves to the captured numeric model; mode 3 is unsupported. IEEE controls
+// input sNaN quieting; guest rounding/denormals and FP16 overflow are honored.
+// ABS/NEG, OMOD/CLAMP, DPP and overlap are supported. Operands occupy low halves
+// of one VGPR each; the upper destination half is preserved. Mode 2 and Loose
+// leave status unused. Compatibility retains legacy TRAPSTS causes for gfx1010
+// ADD and all four gfx1030 operations, requiring a valid status pointer.
+// gfx1010 SUB/SUBREV/MUL leave status unused.
 int rj_arith_v_add_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts);
@@ -3127,7 +3131,8 @@ int rj_arith_v_frexp_mant_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                          [[maybe_unused]] uint32_t *trapsts);
 
 // LDEXP retains unconditional NaN quieting, guest rounding and older OMOD/DX10 policy.
-// gfx942 also serves gfx950; FP32 forms serve gfx908/gfx90a/gfx1010/gfx1030.
+// These APIs retain the older CDNA compatibility model. RDNA1/2/3.5
+// decoded LDEXP uses the qualified unsuffixed APIs instead.
 // Compatibility/allow-Loose are supported; explicit exact modes remain unqualified.
 // One VGPR holds the signed integer exponent, with no source modifiers on it.
 int rj_arith_v_ldexp_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

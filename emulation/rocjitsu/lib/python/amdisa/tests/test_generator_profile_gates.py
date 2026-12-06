@@ -3440,7 +3440,7 @@ def test_generated_special_vop3_true16_paths_use_selected_halves(
     div_fixup = _generated_function_body(
         rdna2_vop3, 'void VDivFixupF16Vop3::execute_impl'
     )
-    assert_routes_symbol(div_fixup, 'rj_arith_v_div_fixup_f16_w32_gfx942')
+    assert_routes_symbol(div_fixup, 'rj_arith_v_div_fixup_f16_w32')
     assert 'execute_float_ternary16' in div_fixup
 
     pack = _generated_function_body(rdna2_vop3, 'void VPackB32F16Vop3::execute_impl')
@@ -3504,7 +3504,7 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
         (amdgpu_generated_root / 'rdna2' / 'vop3_exec.cpp').read_text(),
         'void VCeilF16Vop3::execute_impl',
     )
-    assert_routes_symbol(unary, 'rj_arith_v_ceil_f16_w32_gfx908')
+    assert re.search(r'\brj_arith_v_ceil_f16_w32\b', unary)
     assert 'RJ_ARITH_ALU_HIGH_A' not in unary
     assert 'execute_float_unary16' in unary
 
@@ -10505,13 +10505,13 @@ def test_generated_f16_sdwa_uses_arithmetic_entrypoints(
     )
     if operation == 'add':
         assert 'execute_float_binary16_sdwa' in body
-        suffix = 'gfx1010' if arch == 'rdna1' else 'gfx1030'
+        suffix = '_gfx1010' if arch == 'rdna1' else '_gfx1030'
     else:
         assert 'execute_half_unary_sdwa' in body
-        suffix = 'gfx908'
-    assert_routes_symbol(body, f'rj_arith_v_{operation}_f16_w32_{suffix}')
+        suffix = ''
+    assert re.search(rf'\brj_arith_v_{operation}_f16_w32{suffix}\b', body)
     if operation in {'rcp', 'rsq', 'sqrt', 'sin', 'cos', 'exp', 'log'}:
-        assert 'RJ_ARITH_ALU_SDWA' in body
+        assert '/*guest_rounding=*/false' in body
 
 
 @pytest.mark.parametrize(
@@ -10534,7 +10534,7 @@ def test_generated_f16_sdwa_delegates_output_controls(
             source, 'void VFractF16Vop1::execute_modifier_impl('
         )
         assert 'execute_half_unary_sdwa' in body
-        assert_routes_symbol(body, 'rj_arith_v_fract_f16_w32_gfx908')
+        assert re.search(r'\brj_arith_v_fract_f16_w32\b', body)
         return
     if instruction in {'V_MIN_F16', 'V_MAX_F16'}:
         # Both generation modes keep migrated arithmetic out of shared executors.
@@ -10564,7 +10564,7 @@ def test_generated_f16_sdwa_delegates_output_controls(
         source, 'void VLdexpF16Vop2::execute_modifier_impl('
     )
     assert 'execute_float_binary16_sdwa' in body
-    assert_routes_symbol(body, 'rj_arith_v_ldexp_f16_w32_gfx942')
+    assert re.search(r'\brj_arith_v_ldexp_f16_w32\b', body)
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])

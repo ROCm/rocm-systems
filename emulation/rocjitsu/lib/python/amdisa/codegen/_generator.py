@@ -15336,7 +15336,7 @@ class CodeGenerator:
                                         '    dpp_old_vcc_ = wf.vcc();\n'
                                     )
                                 if _supports_dpp_encoding:
-                                    if _modern_dpp_sources:
+                                    if _modern_dpp_compare:
                                         _dpp_preamble += (
                                             '  uint64_t dpp_old_exec_ = wf.exec();\n'
                                             '  uint64_t dpp_row_bank_mask_ = ~0ULL;\n'
@@ -15348,7 +15348,7 @@ class CodeGenerator:
                                     else:
                                         _dpp_old_exec_line = (
                                             '  uint64_t dpp_old_exec_ = wf.exec();\n'
-                                            if _is_cmpx_vopc
+                                            if _is_cmpx_vopc or _modern_dpp_sources
                                             else ''
                                         )
                                         _dpp_preamble += (
@@ -15849,7 +15849,7 @@ class CodeGenerator:
                         _pre_execute_guard = ''
                         if (
                             _rj_arith_arithmetic
-                            and self.isa_spec.arch_name == 'rdna3_5'
+                            and self.isa_spec.arch_name in ('rdna1', 'rdna2', 'rdna3_5')
                             and inst.name in ('V_RCP_IFLAG_F32', 'V_SQRT_F32')
                         ):
                             # Reject before SDWA/DPP stages observable operand reads.
@@ -15862,6 +15862,19 @@ class CodeGenerator:
                             )
                         _local_execute_body = _local_body
                         _ordinary_local_execute_body = _local_body
+                        if (
+                            self.isa_spec.arch_name in ('rdna1', 'rdna2')
+                            and inst.name == 'V_MUL_F32'
+                            and enc.enc_name == 'ENC_VOP2'
+                        ):
+                            # Only the modifier body owns the staged DPP plan.
+                            # Row/bank masks control stores, not valid-source causes.
+                            _local_execute_body = _local_execute_body.replace(
+                                '/*compatibility_mul=*/true',
+                                '/*compatibility_mul=*/true, '
+                                '/*source_mask=*/inst_.src0 == amdgpu::SRC_DPP '
+                                '? dpp_plan_.source_write_mask : ~0ULL',
+                            )
                         if _has_dpp_encoding and not body_unimplemented:
                             class_members.extend(
                                 [

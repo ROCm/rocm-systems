@@ -67,14 +67,6 @@ TEST(LegacyNativeF32, Arithmetic) {
        &cdna2::execution_backend(),
        {cdna2::kVRcpF32Vop1, cdna2::kVRsqF32Vop1, cdna2::kVSqrtF32Vop1, cdna2::kVRcpIflagF32Vop1},
        {cdna2::kVRcpF32Vop3, cdna2::kVRsqF32Vop3, cdna2::kVSqrtF32Vop3, cdna2::kVRcpIflagF32Vop3}},
-      {rocjitsu::IsaFamily::Rdna1,
-       &rdna1::execution_backend(),
-       {rdna1::kVRcpF32Vop1, rdna1::kVRsqF32Vop1, rdna1::kVSqrtF32Vop1, rdna1::kVRcpIflagF32Vop1},
-       {rdna1::kVRcpF32Vop3, rdna1::kVRsqF32Vop3, rdna1::kVSqrtF32Vop3, rdna1::kVRcpIflagF32Vop3}},
-      {rocjitsu::IsaFamily::Rdna2,
-       &rdna2::execution_backend(),
-       {rdna2::kVRcpF32Vop1, rdna2::kVRsqF32Vop1, rdna2::kVSqrtF32Vop1, rdna2::kVRcpIflagF32Vop1},
-       {rdna2::kVRcpF32Vop3, rdna2::kVRsqF32Vop3, rdna2::kVSqrtF32Vop3, rdna2::kVRcpIflagF32Vop3}},
   };
   struct Scenario {
     bool vop3;
