@@ -48,6 +48,7 @@ FAKE_NAME = "librdc_fake_amdsmi.so"
 NUM_GPUS = 4
 DMON_FIELDS = [100, 101, 200, 201, 300, 500, 501, 502, 504]
 RDC_EVNT_NOTIF_VMFAULT = 2000
+RDC_ST_NOT_FOUND = 6  # rdc.h
 # The lock files of a root rdcd and of any other rdcd; see _rdcd_lock_problem().
 RDCD_LOCKS = ("/var/run/rdcd.lock", "/tmp/rdcd.lock")
 
@@ -62,11 +63,6 @@ UNREACHED_APIS = {
     "amdsmi_get_afids_from_cper": "needs CPER records; the fake reports none by default",
     "amdsmi_get_gpu_accelerator_partition_profile_config": "partition profile query",
     "amdsmi_get_gpu_compute_process_gpus": "needs processes; the fake reports none by default",
-    "amdsmi_get_lib_version": "component version query, not exposed by rdci",
-    "amdsmi_get_power_cap_info": "rdci config has no --host option",
-    "amdsmi_set_power_cap": "rdci config has no --host option",
-    "amdsmi_set_gpu_clk_limit": "rdci config has no --host option",
-    "amdsmi_set_gpu_perf_level": "rdci config has no --host option",
     "amdsmi_reset_gpu": "policy reset action needs a breached threshold",
 }
 
@@ -547,7 +543,9 @@ def test_policy_lifecycle(rdcd):
     out = rdcd.ok("policy", "-g", gid, "--get")
     assert re.search(r"Temperature Limit\s*\|\s*95\s*\|\s*Notify", out), out
     rdcd.ok("policy", "-g", gid, "--clear")
-    assert "Temperature Limit" not in rdcd.ok("policy", "-g", gid, "--get")
+    r = rdcd.rdci("policy", "-g", gid, "--get")
+    assert r.returncode == RDC_ST_NOT_FOUND, r.stdout + r.stderr
+    assert f"No policy is set on GPU group {gid}" in r.stdout, r.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -722,6 +720,9 @@ def _workload_commands(field_ids):
         ("policy", "-g", "{gid}", "-T", "95", "-A", "0"),
         ("policy", "-g", "{gid}", "--get"),
         ("policy", "-g", "{gid}", "--clear"),
+        ("config", "-g", "{gid}", "-s", "-p", "400", "-x", "1500", "-m", "1200"),
+        ("config", "-g", "{gid}", "-c"),
+        ("discovery", "-v"),
         ("diag", "-g", "{gid}", "-r", "1"),
     ]
 
