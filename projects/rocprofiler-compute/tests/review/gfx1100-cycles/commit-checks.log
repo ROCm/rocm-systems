@@ -1,0 +1,21 @@
+check yaml...............................................................Passed
+fix end of files.........................................................Passed
+trim trailing whitespace.................................................Passed
+ruff check...............................................................Passed
+ruff format..............................................................Passed
+gersemi..............................................(no files to check)Skipped
+clang-format.........................................(no files to check)Skipped
+Reject staged Python bytecode........................(no files to check)Skipped
+Copyright header check...................................................Passed
+Sets metric ID validation............................(no files to check)Skipped
+Metric library validation............................(no files to check)Skipped
+Membw tree spec metric validation....................(no files to check)Skipped
+Hash consistency check...................................................Passed
+Memory chart layout formatting.......................(no files to check)Skipped
+YAML metric equation formatting......................(no files to check)Skipped
+[users/Zhu-Jingwen/gfx1100-compute-cycle-metrics 8acfdad36c] fix(rocprofiler-compute): correct gfx1100 cycle metrics
+ 7 files changed, 952 insertions(+), 271 deletions(-)
+ create mode 100644 projects/rocprofiler-compute/docker/Dockerfile.gfx1100-cycles
+ create mode 100644 projects/rocprofiler-compute/docs/reference/gfx1100_cycle_metrics.rst
+ create mode 100644 projects/rocprofiler-compute/tests/unit/rocprof_compute_soc/data/gfx1100_cycle_corrections.json
+ create mode 100644 projects/rocprofiler-compute/tests/unit/rocprof_compute_soc/data/gfx1100_cycle_inputs.json

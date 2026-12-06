@@ -1,0 +1,512 @@
+{
+  "schema_version": 1,
+  "architecture": "gfx1100",
+  "source_date": "2026-12-01",
+  "runtime": "ROCm 10 SDK 1.5.2 private V3",
+  "records": [
+    {
+      "id": "before_valu_trial1",
+      "phase": "before",
+      "case": "valu",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 50506752.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 367880.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 286.0237033815375,
+        "ValuPipeIssueUtil": 286.0237033815375
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 71.50592584538437,
+        "ValuPipeIssueUtil": 71.50592584538437
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 286.0237033815375,
+        "ValuPipeIssueUtil": 286.0237033815375
+      },
+      "native_sha256": "72368b4d89195004fb877ebda2f4f1c4b295b1c8d57af0f518b5d58c7232feef"
+    },
+    {
+      "id": "after_valu_trial1",
+      "phase": "after",
+      "case": "valu",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 50506752.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 366018.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 71.86968946882394,
+        "ValuPipeIssueUtil": 71.86968946882394
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 71.86968946882394,
+        "ValuPipeIssueUtil": 71.86968946882394
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 287.47875787529574,
+        "ValuPipeIssueUtil": 287.47875787529574
+      },
+      "native_sha256": "4d1b4b24b318effd4c9d5d2208d2ae6dec6452c09a8b404871b0c65450855db2"
+    },
+    {
+      "id": "before_valu_trial2",
+      "phase": "before",
+      "case": "valu",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 50506752.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 370390.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 284.08542347255593,
+        "ValuPipeIssueUtil": 284.08542347255593
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 71.02135586813898,
+        "ValuPipeIssueUtil": 71.02135586813898
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 284.08542347255593,
+        "ValuPipeIssueUtil": 284.08542347255593
+      },
+      "native_sha256": "1c19de8a3bd4f5ec0569a6ab6a47efa56b7a6339caab61ba06b202aa83ead716"
+    },
+    {
+      "id": "after_valu_trial2",
+      "phase": "after",
+      "case": "valu",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 50506752.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 368414.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 71.40228112938162,
+        "ValuPipeIssueUtil": 71.40228112938162
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 71.40228112938162,
+        "ValuPipeIssueUtil": 71.40228112938162
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 285.6091245175265,
+        "ValuPipeIssueUtil": 285.6091245175265
+      },
+      "native_sha256": "912e0583321c6454ef01d857b35eaf9a4f720cd5caa5370e40a187b635e044f9"
+    },
+    {
+      "id": "before_valu_trial3",
+      "phase": "before",
+      "case": "valu",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 50506752.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 365585.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 287.8192486015564,
+        "ValuPipeIssueUtil": 287.8192486015564
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 71.9548121503891,
+        "ValuPipeIssueUtil": 71.9548121503891
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 287.8192486015564,
+        "ValuPipeIssueUtil": 287.8192486015564
+      },
+      "native_sha256": "07eb7e8a79173e51c0a057b3eec7b090fa7834b099e68895ee7c8d025a6334db"
+    },
+    {
+      "id": "after_valu_trial3",
+      "phase": "after",
+      "case": "valu",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 50506752.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 365674.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 71.93729934313076,
+        "ValuPipeIssueUtil": 71.93729934313076
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 71.93729934313076,
+        "ValuPipeIssueUtil": 71.93729934313076
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 287.74919737252304,
+        "ValuPipeIssueUtil": 287.74919737252304
+      },
+      "native_sha256": "5293d21e2eff290940412af7bb28d53d728482b22d26fa7e61eb4d35491df02a"
+    },
+    {
+      "id": "before_dual_trial1",
+      "phase": "before",
+      "case": "dual",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 25340928.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 249160.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 211.88633809600256,
+        "ValuPipeIssueUtil": 211.88633809600256
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 52.97158452400064,
+        "ValuPipeIssueUtil": 52.97158452400064
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 211.88633809600256,
+        "ValuPipeIssueUtil": 211.88633809600256
+      },
+      "native_sha256": "5c2453337379ea1dbd58e32a73a381ec48e10d75ebd28ea1a31b3bb530e74b9b"
+    },
+    {
+      "id": "after_dual_trial1",
+      "phase": "after",
+      "case": "dual",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 25340928.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 233702.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 56.475340390754035,
+        "ValuPipeIssueUtil": 56.475340390754035
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 56.475340390754035,
+        "ValuPipeIssueUtil": 56.475340390754035
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 225.90136156301614,
+        "ValuPipeIssueUtil": 225.90136156301614
+      },
+      "native_sha256": "8497901e375c4f4a6fcffece54776a87dc1b4fc909e4122b75838c394d37470d"
+    },
+    {
+      "id": "before_dual_trial2",
+      "phase": "before",
+      "case": "dual",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 25340928.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 233949.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 225.6628581442964,
+        "ValuPipeIssueUtil": 225.6628581442964
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 56.4157145360741,
+        "ValuPipeIssueUtil": 56.4157145360741
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 225.6628581442964,
+        "ValuPipeIssueUtil": 225.6628581442964
+      },
+      "native_sha256": "74f62c25839665060a00d310d7cf7014fca05427a1fc6e30e16f22d4f873b820"
+    },
+    {
+      "id": "after_dual_trial2",
+      "phase": "after",
+      "case": "dual",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 25340928.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 234003.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 56.40269569193558,
+        "ValuPipeIssueUtil": 56.40269569193558
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 56.40269569193558,
+        "ValuPipeIssueUtil": 56.40269569193558
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 225.6107827677423,
+        "ValuPipeIssueUtil": 225.6107827677423
+      },
+      "native_sha256": "24d8d63b6b7c1c1da870a4697f442a589292272ebcb51c96cb573ff040c3076c"
+    },
+    {
+      "id": "before_dual_trial3",
+      "phase": "before",
+      "case": "dual",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 25340928.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 249576.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 211.53316023976663,
+        "ValuPipeIssueUtil": 211.53316023976663
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 52.88329005994166,
+        "ValuPipeIssueUtil": 52.88329005994166
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 211.53316023976663,
+        "ValuPipeIssueUtil": 211.53316023976663
+      },
+      "native_sha256": "705179696e71e7c02e39548d89b75bb23d3ae492eff397ee53828b6591ed227d"
+    },
+    {
+      "id": "after_dual_trial3",
+      "phase": "after",
+      "case": "dual",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 0.0,
+        "SQ_WAVES": 3072.0,
+        "SQ_INST_CYCLES_VALU": 25340928.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 233931.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 56.420055486446856,
+        "ValuPipeIssueUtil": 56.420055486446856
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 56.420055486446856,
+        "ValuPipeIssueUtil": 56.420055486446856
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 0.0,
+        "VALUBusy": 225.68022194578742,
+        "ValuPipeIssueUtil": 225.68022194578742
+      },
+      "native_sha256": "7c905fb738e0f9cdc1e2bf84ee8d35334a708917cb186789c40e37f2e5ab717f"
+    },
+    {
+      "id": "before_lds_trial1",
+      "phase": "before",
+      "case": "lds",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 47501.0,
+        "SQ_WAVES": 1.0,
+        "SQ_INST_CYCLES_VALU": 53.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 190625.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 99.67422950819672,
+        "VALUBusy": 0.0005792349726775957,
+        "ValuPipeIssueUtil": 0.0005792349726775957
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 24.91855737704918,
+        "VALUBusy": 0.00014480874316939892,
+        "ValuPipeIssueUtil": 0.00014480874316939892
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 99.67422950819672,
+        "VALUBusy": 0.0005792349726775957,
+        "ValuPipeIssueUtil": 0.0005792349726775957
+      },
+      "native_sha256": "aaf8e10852808d3b26c09a2c91bdd90f2e2e225a78a03639cb7c68a6ff53b16f"
+    },
+    {
+      "id": "after_lds_trial1",
+      "phase": "after",
+      "case": "lds",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 47501.0,
+        "SQ_WAVES": 1.0,
+        "SQ_INST_CYCLES_VALU": 53.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 190275.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 24.964393640783076,
+        "VALUBusy": 0.000145075110585556,
+        "ValuPipeIssueUtil": 0.000145075110585556
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 24.964393640783076,
+        "VALUBusy": 0.000145075110585556,
+        "ValuPipeIssueUtil": 0.000145075110585556
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 99.8575745631323,
+        "VALUBusy": 0.000580300442342224,
+        "ValuPipeIssueUtil": 0.000580300442342224
+      },
+      "native_sha256": "60aee7a4d64c730b8e530af3176d7ec76b5d5cf75463edfc8d15cd8b0cf4acf1"
+    },
+    {
+      "id": "before_lds_trial2",
+      "phase": "before",
+      "case": "lds",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 47501.0,
+        "SQ_WAVES": 1.0,
+        "SQ_INST_CYCLES_VALU": 53.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 192844.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 98.52730704610981,
+        "VALUBusy": 0.0005725698837747955,
+        "ValuPipeIssueUtil": 0.0005725698837747955
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 24.631826761527453,
+        "VALUBusy": 0.00014314247094369888,
+        "ValuPipeIssueUtil": 0.00014314247094369888
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 98.52730704610981,
+        "VALUBusy": 0.0005725698837747955,
+        "ValuPipeIssueUtil": 0.0005725698837747955
+      },
+      "native_sha256": "e5fd2f132e0e590fe1bff1de9a5e35c593e4c513cf315dec69fbd02244c176e6"
+    },
+    {
+      "id": "after_lds_trial2",
+      "phase": "after",
+      "case": "lds",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 47501.0,
+        "SQ_WAVES": 1.0,
+        "SQ_INST_CYCLES_VALU": 53.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 192364.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 24.69328980474517,
+        "VALUBusy": 0.0001434996499691557,
+        "ValuPipeIssueUtil": 0.0001434996499691557
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 24.69328980474517,
+        "VALUBusy": 0.0001434996499691557,
+        "ValuPipeIssueUtil": 0.0001434996499691557
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 98.77315921898068,
+        "VALUBusy": 0.0005739985998766228,
+        "ValuPipeIssueUtil": 0.0005739985998766228
+      },
+      "native_sha256": "e8020667dc3cf6bf8cce10280da2501fd717a01f67ef0879f830ee599506c84f"
+    },
+    {
+      "id": "before_lds_trial3",
+      "phase": "before",
+      "case": "lds",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 47501.0,
+        "SQ_WAVES": 1.0,
+        "SQ_INST_CYCLES_VALU": 53.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 187290.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 101.44908964707139,
+        "VALUBusy": 0.0005895491839749408,
+        "ValuPipeIssueUtil": 0.0005895491839749408
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 25.362272411767847,
+        "VALUBusy": 0.0001473872959937352,
+        "ValuPipeIssueUtil": 0.0001473872959937352
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 101.44908964707139,
+        "VALUBusy": 0.0005895491839749408,
+        "ValuPipeIssueUtil": 0.0005895491839749408
+      },
+      "native_sha256": "1d8e44f8d6b23c84c7ded1611f6d883c028e642e75487d769258d4050e7000ab"
+    },
+    {
+      "id": "after_lds_trial3",
+      "phase": "after",
+      "case": "lds",
+      "raw": {
+        "SQ_WAIT_INST_LDS": 47501.0,
+        "SQ_WAVES": 1.0,
+        "SQ_INST_CYCLES_VALU": 53.0,
+        "SIMD_NUM": 192.0,
+        "GRBM_GUI_ACTIVE": 191147.0
+      },
+      "measured": {
+        "ALUStalledByLDS": 24.85050772442152,
+        "VALUBusy": 0.00014441328750473023,
+        "ValuPipeIssueUtil": 0.00014441328750473023
+      },
+      "corrected_reference": {
+        "ALUStalledByLDS": 24.85050772442152,
+        "VALUBusy": 0.00014441328750473023,
+        "ValuPipeIssueUtil": 0.00014441328750473023
+      },
+      "legacy_reference": {
+        "ALUStalledByLDS": 99.40203089768607,
+        "VALUBusy": 0.0005776531500189209,
+        "ValuPipeIssueUtil": 0.0005776531500189209
+      },
+      "native_sha256": "da72b257aea8c5c77b03f337d23f2c66f02f57d5de2b9cda804e5dc0f264c97a"
+    }
+  ]
+}
