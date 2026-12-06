@@ -47,6 +47,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <optional>
 #include <set>
 #include <typeinfo>
 #include <utility>
@@ -802,15 +803,27 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
   }
 
   // All or nothing: every gated packet is reserved, or the call fails, before any op is submitted.
-  AMD::BlitQueueBudget blit_budget(gated);
+  // A ring that is only busy right now is retried on a fresh budget, but only for a bounded time:
+  // room held by a dependency this caller releases after return would never appear. emplace()
+  // destroys the old budget first, so the thread-local BlitQueueBudget::Current() stays valid.
+  std::optional<AMD::BlitQueueBudget> blit_budget;
+  blit_budget.emplace(gated);
   if (gated) {
-    for (auto& [copy_agent, ops] : agent_batches) {
-      hsa_status_t status = copy_agent->PlanDmaCopyBatch(
-          ops.data(), static_cast<uint32_t>(ops.size()), dep_signal_list);
-      if (status != HSA_STATUS_SUCCESS) return status;
+    constexpr uint64_t kReserveRetryNanos = 5ull * 1000 * 1000 * 1000;
+    const uint64_t retry_deadline = os::TimeNanos() + kReserveRetryNanos;
+    for (;;) {
+      for (auto& [copy_agent, ops] : agent_batches) {
+        hsa_status_t status = copy_agent->PlanDmaCopyBatch(
+            ops.data(), static_cast<uint32_t>(ops.size()), dep_signal_list);
+        if (status != HSA_STATUS_SUCCESS) return status;
+      }
+      bool out_of_room = false;
+      hsa_status_t status = blit_budget->Reserve(&out_of_room);
+      if (status == HSA_STATUS_SUCCESS) break;
+      if (!out_of_room || os::TimeNanos() >= retry_deadline) return status;
+      blit_budget.emplace(gated);
+      os::YieldThread();
     }
-    hsa_status_t status = blit_budget.Reserve();
-    if (status != HSA_STATUS_SUCCESS) return status;
   }
 
   // Dispatch each agent's batch via DmaCopyBatch.

@@ -2568,11 +2568,26 @@ hsa_status_t GpuAgent::DmaCopyIndirect(
 
 hsa_status_t GpuAgent::DmaCopyBatchFallback(
     const hsa_amd_memory_copy_op_t& op,
-    std::vector<core::Signal*>& dep_signals) {
+    std::vector<core::Signal*>& dep_signals, bool linear_on_gpu) {
   core::Signal& out_signal = *core::Signal::Convert(op.completion_signal);
 
   switch (op.type) {
   case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
+    if (linear_on_gpu) {
+      // GPU BARRIER_AND packets gate every entry on dep_signals, so the caller may release a
+      // dependency after this call returns.
+      lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
+      if (op.num_entries == 0) {
+        void* const dst[1] = {op.dst};
+        const void* const src[1] = {op.src};
+        const size_t size[1] = {op.size};
+        return blit_dev->SubmitLinearCopyListCommand(1, dst, src, size, dep_signals, out_signal);
+      }
+      return blit_dev->SubmitLinearCopyListCommand(
+          op.num_entries, op.dst_list, const_cast<const void* const*>(op.src_list),
+          op.size_list, dep_signals, out_signal);
+    }
+
     // BlitDevToDev linear copy shader. Covers both the multi-entry batch
     // (hipMemcpyBatchAsync H2D/D2H) and the single scalar op. Under SDMA=0
     // this is the same shader the single-entry LINEAR path lands on, since
@@ -2683,7 +2698,22 @@ void GpuAgent::RetireWaitSignalChains(bool all) {
 bool GpuAgent::BatchOpUsesShaderFallback(const hsa_amd_memory_copy_op_t& op) {
   return (op.type == HSA_AMD_MEMORY_COPY_OP_RECT)
       ? core::Runtime::runtime_singleton_->flag().enable_sdma() == Flag::SDMA_DISABLE
-      : !GetBlitObject(BlitHostToDev)->isSDMA();
+      : (!PrefersSdmaBlit() || !GetBlitObject(BlitHostToDev)->isSDMA());
+}
+
+bool GpuAgent::FallbackLinearOnGpu(const hsa_amd_memory_copy_op_t* ops, uint32_t num_ops,
+                                   size_t num_deps) {
+  // DTIF fast copy is a host memcpy inside DmaCopy; keep that path.
+  if (core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy()) return false;
+  std::vector<uint32_t> entries;
+  for (uint32_t i = 0; i < num_ops; ++i) {
+    if (ops[i].type != HSA_AMD_MEMORY_COPY_OP_LINEAR || !BatchOpUsesShaderFallback(ops[i]))
+      continue;
+    entries.push_back(ops[i].num_entries == 0 ? 1u : uint32_t(ops[i].num_entries));
+  }
+  if (entries.empty()) return false;
+  return GetBlitObject(BlitDevToDev)
+      ->LinearCopyListsFit(entries.data(), uint32_t(entries.size()), num_deps);
 }
 
 hsa_status_t GpuAgent::PlanSwapShaderBlit(const hsa_amd_memory_copy_op_t& op, size_t num_deps) {
@@ -2737,10 +2767,19 @@ lazy_ptr<core::Blit>& GpuAgent::RectBlit(hsa_amd_copy_direction_t dir, core::Age
 }
 
 hsa_status_t GpuAgent::PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& op,
-                                                std::vector<core::Signal*>& dep_signals) {
+                                                std::vector<core::Signal*>& dep_signals,
+                                                bool linear_on_gpu) {
   lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
   switch (op.type) {
   case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
+    if (linear_on_gpu) {
+      if (op.num_entries == 0) {
+        const size_t size[1] = {op.size};
+        return blit_dev->PlanLinearCopyListCommand(1, size, dep_signals.size());
+      }
+      return blit_dev->PlanLinearCopyListCommand(op.num_entries, op.size_list,
+                                                 dep_signals.size());
+    }
     // The fallback host-waits its dependencies; that wait must come before any reservation, so
     // an unwritten reserved range is never held across it.
     BlitQueueBudget* budget = BlitQueueBudget::Current();
@@ -2769,6 +2808,7 @@ hsa_status_t GpuAgent::PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& 
 hsa_status_t GpuAgent::PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uint32_t num_ops,
                                         std::vector<core::Signal*>& dep_signals) {
   // Mirrors the routing of DmaCopyBatch for every op that can reach a shader blit.
+  const bool linear_on_gpu = FallbackLinearOnGpu(ops, num_ops, dep_signals.size());
   for (uint32_t i = 0; i < num_ops; ++i) {
     const hsa_amd_memory_copy_op_t& op = ops[i];
     const bool has_wait = op.wait.function != HSA_AMD_MEMORY_COPY_WAIT_ALWAYS;
@@ -2778,7 +2818,7 @@ hsa_status_t GpuAgent::PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uin
 
     if (BatchOpUsesShaderFallback(op)) {
       if (has_ws) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-      status = PlanDmaCopyBatchFallback(op, dep_signals);
+      status = PlanDmaCopyBatchFallback(op, dep_signals, linear_on_gpu);
       if (status != HSA_STATUS_SUCCESS) return status;
       continue;
     }
@@ -2866,6 +2906,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
   }
 
   bool retired = false;
+  const bool linear_on_gpu = FallbackLinearOnGpu(ops, num_ops, dep_signals.size());
   for (uint32_t i = 0; i < num_ops; ++i) {
     const bool has_wait = ops[i].wait.function != HSA_AMD_MEMORY_COPY_WAIT_ALWAYS;
     const bool has_signal = ops[i].signal.operation != HSA_AMD_MEMORY_COPY_SIGNAL_NONE;
@@ -2889,7 +2930,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
     if (BatchOpUsesShaderFallback(ops[i])) {
       // Shader blits cannot poll or signal user memory.
       if (has_wait || has_signal) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-      status = DmaCopyBatchFallback(ops[i], dep_signals);
+      status = DmaCopyBatchFallback(ops[i], dep_signals, linear_on_gpu);
       if (status != HSA_STATUS_SUCCESS)
         return status;
       continue;

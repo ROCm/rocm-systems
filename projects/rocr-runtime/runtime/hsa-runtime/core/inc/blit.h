@@ -161,6 +161,22 @@ class Blit {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
+  /// @brief Submit @p num_entries linear copies gated on the GPU by @p dep_signals, with no host
+  /// wait. All entries share @p out_signal. Only valid when LinearCopyListsFit() is true.
+  virtual hsa_status_t SubmitLinearCopyListCommand(
+      uint32_t num_entries, void* const* dst_list, const void* const* src_list,
+      const size_t* size_list, std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  /// @brief Whether @p count lists of SubmitLinearCopyListCommand, of @p num_entries[i] entries
+  /// each and all gated on @p num_dep_signals signals, fit one reservation together.
+  virtual bool LinearCopyListsFit(const uint32_t* num_entries, uint32_t count,
+                                  size_t num_dep_signals) const {
+    return false;
+  }
+
   /// @brief Plan* record, on the batch call's engaged queue budget, the queue packets the
   /// matching Submit* call will write, and fail as it would. Blits without AQL packets record none.
   virtual hsa_status_t PlanLinearCopyCommand(size_t num_dep_signals, size_t size) {
@@ -178,6 +194,12 @@ class Blit {
   virtual hsa_status_t PlanBroadcastCopyCommand(const void* src, void* const* dst_list,
                                                uint32_t num_destinations, size_t size,
                                                size_t num_dep_signals) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  /// @brief Plan* counterpart of SubmitLinearCopyListCommand.
+  virtual hsa_status_t PlanLinearCopyListCommand(uint32_t num_entries, const size_t* size_list,
+                                                 size_t num_dep_signals) {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
