@@ -184,6 +184,29 @@ def _format_bad_page_info(bad_page_info, bad_page_count: ctypes.c_uint32) -> Lis
     return table_records
 
 
+class _RsmiNameValue(ctypes.Structure):
+    """Record that libraries before _NAME_VALUE_RECORDS_SINCE return from the PM
+    metrics and register table APIs: rocm_smi's rsmi_name_value_t, a 64-byte
+    name and a uint64 value (72 bytes), not the 264-byte amdsmi_name_value_t
+    declared in amdsmi.h."""
+
+    _fields_ = [("name", ctypes.c_char * 64), ("value", ctypes.c_uint64)]
+
+
+# First library version whose PM metrics and register table APIs return
+# amdsmi_name_value_t records. The system-library fallback can load an older
+# library, which still returns _RsmiNameValue records under the same SONAME.
+_NAME_VALUE_RECORDS_SINCE = (27, 4)
+
+
+def _library_version():
+    """(major, minor) of the loaded library, or None when it does not say."""
+    version = amdsmi_wrapper.amdsmi_version_t()
+    if amdsmi_wrapper.amdsmi_get_lib_version(ctypes.byref(version)) != 0:
+        return None
+    return (version.major, version.minor)
+
+
 def _get_name_value(num, data) -> List[Dict[str, int]]:
     """
     Extracts a list of name-value pairs from a ctypes array buffer.
@@ -191,11 +214,17 @@ def _get_name_value(num, data) -> List[Dict[str, int]]:
     Parameters:
         num (ctypes.c_uint32): Number of elements in the array.
         data: POINTER(amdsmi_name_value_t) to the array returned by the library.
+            A library older than _NAME_VALUE_RECORDS_SINCE, or one that does not
+            report its version, is read as _RsmiNameValue records, which never
+            reads past either array.
 
     Returns:
         List[Dict[str, int]]: A list of dictionaries, each with keys 'name' (str)
             and 'value' (int) extracted from the buffer.
     """
+    version = _library_version()
+    if version is None or version < _NAME_VALUE_RECORDS_SINCE:
+        data = ctypes.cast(data, ctypes.POINTER(_RsmiNameValue))
     return [
         {"name": data[i].name.decode("utf-8", errors="replace"), "value": data[i].value}
         for i in range(num.value)

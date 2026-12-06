@@ -12,21 +12,26 @@ tests/amd_smi_test/unit/gpu/name_value_info_test.cc.
 """
 
 import ctypes
+import importlib
 import unittest
+from unittest import mock
 
 from common.common import amdsmi
 
 _NameValue = amdsmi.amdsmi_wrapper.amdsmi_name_value_t
+_utils = importlib.import_module(amdsmi.__name__ + ".amdsmi_interface_utils")
+_FIXED = _utils._NAME_VALUE_RECORDS_SINCE
 
 
-def _decode(pairs):
-    """Decode *pairs* from a buffer laid out like the one the library returns."""
-    buffer = (_NameValue * max(1, len(pairs)))()
+def _decode(pairs, version=_FIXED, record=_NameValue):
+    """Decode *pairs* from a buffer of *record*s, as a library of *version* returns it."""
+    buffer = (record * max(1, len(pairs)))()
     for i, (name, value) in enumerate(pairs):
         buffer[i].name = name.encode()
         buffer[i].value = value
     pointer = ctypes.cast(buffer, ctypes.POINTER(_NameValue))
-    return amdsmi.amdsmi_interface._get_name_value(ctypes.c_uint32(len(pairs)), pointer)
+    with mock.patch.object(_utils, "_library_version", return_value=version):
+        return amdsmi.amdsmi_interface._get_name_value(ctypes.c_uint32(len(pairs)), pointer)
 
 
 class TestAmdSmiNameValuePairs(unittest.TestCase):
@@ -53,3 +58,26 @@ class TestAmdSmiNameValuePairs(unittest.TestCase):
 
     def test_zero_count_returns_empty(self):
         self.assertEqual(_decode([]), [])
+
+    def test_older_library_records_use_the_old_layout(self):
+        # Libraries before the fix return rocm_smi's 72-byte records under the same SONAME.
+        pairs = [("clk_gfxclk", 1500), ("a" * 63, 0xFFFFFFFFFFFFFFFF), ("next", 8)]
+        older = (_FIXED[0], _FIXED[1] - 1)
+        decoded = _decode(pairs, older, _utils._RsmiNameValue)
+        self.assertEqual(decoded, [{"name": n, "value": v} for n, v in pairs])
+
+    def test_library_without_a_version_uses_the_old_layout(self):
+        pairs = [("clk_gfxclk", 1500), ("clk_socclk", 1100)]
+        decoded = _decode(pairs, None, _utils._RsmiNameValue)
+        self.assertEqual(decoded, [{"name": n, "value": v} for n, v in pairs])
+
+    def test_old_record_layout_is_rsmi_name_value_t(self):
+        # char name[64] followed by a uint64_t value.
+        self.assertEqual(ctypes.sizeof(_utils._RsmiNameValue), 72)
+        self.assertEqual(_utils._RsmiNameValue.value.offset, 64)
+
+    def test_library_version_comes_from_the_loaded_library(self):
+        version = _utils._library_version()
+        self.assertIsNotNone(version)
+        soname_major = int(amdsmi.amdsmi_wrapper._AMDSMI_LIB_SONAME.rsplit(".", 1)[1])
+        self.assertEqual(version[0], soname_major)
