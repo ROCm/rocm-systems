@@ -2780,7 +2780,27 @@ TEST_F(InitMicrotest, CommAlloc_MultiSegNetFollowsIbMsegPlugin) {
   auto comm = FreshComm();
   ASSERT_EQ(ncclSuccess, commAlloc(comm.get(), nullptr, 8, 0));
   EXPECT_FALSE(comm->rcclMultiSegNet) << "another net keeps the single-MR path";
-  EXPECT_EQ((std::vector<bool>{true, false}), asked);
+  // Each comm asks for the net, then for its RMA backend, which is not IB-MSEG's here.
+  EXPECT_EQ((std::vector<bool>{true, false, false, false}), asked);
+}
+
+// The RMA flag follows IbMsegRmaIbProxy; a split comm takes its parent's flag.
+TEST_F(InitMicrotest, CommAlloc_MultiSegRmaFollowsIbMsegRmaProxy) {
+  InstallCommAllocSuccess();
+  g_multiSegOn = [](bool perSegment) { return perSegment; };
+  auto comm = FreshComm();
+  comm->rmaState.rmaProxyState.ncclRma = &IbMsegRmaIbProxy;
+  ASSERT_EQ(ncclSuccess, commAlloc(comm.get(), nullptr, 8, 0));
+  EXPECT_TRUE(comm->rcclMultiSegRma);
+
+  auto other = FreshComm();
+  ASSERT_EQ(ncclSuccess, commAlloc(other.get(), nullptr, 8, 0));
+  EXPECT_FALSE(other->rcclMultiSegRma) << "another RMA backend keeps one MR per registration";
+  EXPECT_TRUE(comm->rcclMultiSegRma) << "a later comm leaves an earlier comm's flag alone";
+
+  auto child = FreshComm();
+  ASSERT_EQ(ncclSuccess, commAlloc(child.get(), comm.get(), 8, 0));
+  EXPECT_TRUE(child->rcclMultiSegRma) << "the split comm keeps the parent's RMA backend";
 }
 
 // The switch and DMA-BUF gates live in rcclMultiSegOn; its false wins even for IB-MSEG.

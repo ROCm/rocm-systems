@@ -1168,6 +1168,7 @@ if(BUILD_TESTS)
       transport/NetIbMPI/NetIbWqeLatMonUnitTests.cpp
       transport/NetIbMPI/NetIbWqeLatMonTests.cpp
       transport/RmaMPI/RmaMPITests.cpp
+      transport/RmaMPI/RmaMultiSegmentMPITests.cpp
       transport/NetIbMPI/StressTests.cpp
       transport/NetIbMPI/QpSharingTests.cpp
       transport/GinDeviceMPITests.cpp

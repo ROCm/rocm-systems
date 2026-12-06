@@ -536,6 +536,10 @@ static ncclResult_t ginDevCommSetupWithBackend(
   };
 
   for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
+    // RCCL: the GIN proxy's in-flight cap reads this comm's RMA flag from the coll comm inside createContext.
+    if (backend->ginType == NCCL_GIN_TYPE_PROXY) {
+      rcclGinProxySetMultiSeg(backend->ginComms[commIdx], comm->rcclMultiSegRma);
+    }
     NCCLCHECKGOTO(backend->ncclGin->createContext(backend->ginComms[commIdx], &ginConfig,
                                                   &ginStateDevComm->ginCtx[commIdx],
                                                   &ginStateDevComm->devHandles[commIdx]),
