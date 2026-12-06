@@ -1,7 +1,7 @@
 ---
 name: amdsmi-review-tests
 description: "Test review subagent. Checks test coverage, quality, missing tests. Use when: test review, coverage check, test quality."
-tools: execute/runInTerminal, read/readFile, search/textSearch, search/fileSearch, search/listDirectory
+tools: execute/runInTerminal, execute/getTerminalOutput, execute/awaitTerminal, read/readFile, search/textSearch, search/fileSearch, search/listDirectory
 model: "Claude Sonnet 5.5"
 user-invocable: false
 applyTo: "projects/amdsmi/**"
@@ -25,11 +25,11 @@ warning is a false positive there. Doc/config-only changes auto-pass.
 
 ## Test Validation
 
-**C++ (amdsmitst):** The build subagent builds and installs first. To run GTest:
+**C++ (amdsmitst):** Run from the `build/` folder of the code under review. If it's missing (e.g. `no-build`), say tests were not run — don't report a failure. To run GTest:
 ```bash
-cd build/tests
-source ../../tests/amd_smi_test/amdsmitst.exclude
-source ../../tests/amd_smi_test/detect_asic_filter.sh
+cd build/tests/amd_smi_test
+source ../../../tests/amd_smi_test/amdsmitst.exclude
+source ../../../tests/amd_smi_test/detect_asic_filter.sh
 ./amdsmitst --gtest_filter="-${GTEST_EXCLUDE}"
 ```
 Parse output: any `[  FAILED  ]` → ❌ BLOCKING.
@@ -38,7 +38,7 @@ Parse output: any `[  FAILED  ]` → ❌ BLOCKING.
 
 ## Project Layout
 
-Project structure and test directories are stored in repo memories.
+Project structure and test directories are in `.claude/rules/project-layout.md`. Read it before reviewing.
 
 ## Your Job
 
@@ -52,6 +52,7 @@ Project structure and test directories are stored in repo memories.
 8. **Evaluate testability as a design property** — hard-to-test code is a design smell. When code is difficult to test (hidden dependencies, global state, monolithic functions), flag it and suggest a more testable structure (pure functions, explicit inputs, narrow interfaces).
 9. **Challenge redundant tests** — excessive or duplicated tests that test implementation details rather than behavior should be flagged for consolidation. Tests should specify behavior, not mirror the implementation.
 10. **Check that each test can fail** — a test hook or mock that forces one branch (a fake root path that also forces one mode) leaves the other branch to hardware-only tests: check that a hardware-free test reaches each new branch. A stress, churn or retry test must assert that what it provokes happened at least once (a positive control), or it passes when nothing ran.
+11. **Check the test reaches the change** — a test that never calls the changed API/CLI path (only a helper or a struct default) is ⚠️ IMPORTANT. So is a fix with no evidence the new test failed on the base code.
 
 ## CI Evidence (when available)
 
