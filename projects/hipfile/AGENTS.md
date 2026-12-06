@@ -569,11 +569,15 @@ warnings have their own suppression mechanism, described under
   time it's configured. If ThreadSanitizer aborts at startup with an
   "unexpected memory mapping" error, lower the address-space randomization
   with `sudo sysctl vm.mmap_rnd_bits=28`. The LeakSanitizer suppressions in
-  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) cover only
+  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) and the
+  ThreadSanitizer suppressions in
+  [`cmake/tsan-suppressions.supp`](cmake/tsan-suppressions.supp) cover only
   the ROCm runtime; don't add suppressions for hipFile's own code. Don't add
   sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
-  with `amdclang++`.
+  with `amdclang++`, which also runs the `batch_mt` and `state_mt` stress
+  tests under ThreadSanitizer (`state_mt` on an AIS runner, since it needs a
+  GPU).
 - **Advisory: valgrind-clean.** Valgrind's memcheck finds reads of
   uninitialized memory, which the sanitizers don't look for. Run it on the
   unit tests in a GCC build without the sanitizers (valgrind can't run a
