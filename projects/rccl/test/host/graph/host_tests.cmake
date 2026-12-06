@@ -25,6 +25,7 @@ unset(_micro_graph_fakes_on)
 set(_MICRO_GRAPH_DEFS
   ${_MICRO_AMDSMI_DEF}
   CONNECT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/connect.cc"
+  GRAPH_TUNING_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/tuning.cc"
   PATHS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/paths.cc"
   RCCL_GRAPH_GEN_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/rccl_graph_gen.cc"
   RINGS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/rings.cc"
@@ -80,6 +81,13 @@ rccl_add_graph_micro_binary(rccl-UnitTestsMicroGraphRcclGraphGen rccl-graph-gen-
     fakes/nccl_fakes.cc)
 
 rccl_add_graph_micro_binary(rccl-UnitTestsMicroGraphTrees trees-test.cc)
+
+rccl_add_graph_micro_binary(rccl-UnitTestsMicroGraphTuning graph-tuning-test.cc
+  SOURCES
+    fakes/env_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/transport_stubs.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 
 # The graph_fakes.cc binaries share their objects, so they all drop ENABLE_WARP_SPEED: the GraphConnect cases
 # assert the non-warp-speed channel caps (gfx1250, MNNVL), and that arm calls rccl_wrap.cc, which none link.
