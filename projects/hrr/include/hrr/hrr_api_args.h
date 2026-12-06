@@ -107,8 +107,11 @@
  * those events as the wrong API.
  * v17: hipArrayGetPlane was appended to HipDispatchTable, shifting the
  * compiler API IDs up by one. A v16 reader would decode those events as
- * the wrong API. */
-#define HRR_VERSION ((uint16_t)17u)
+ * the wrong API.
+ * v18: hipArrayGetMemoryRequirements and hipStreamBeginRecaptureToGraph
+ * were appended to HipDispatchTable, shifting the compiler API IDs up by
+ * two. A v17 reader would decode those events as the wrong API. */
+#define HRR_VERSION ((uint16_t)18u)
 
 /* Written once at byte 0 of events.bin. */
 #pragma pack(push, 1)
@@ -6035,6 +6038,25 @@ typedef struct {
     uint32_t planeIdx;
 } hrr_args_hipArrayGetPlane;
 
+/* hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements, hipArray_t array, hipDevice_t device) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t memoryRequirements;
+    uint64_t array;
+    uint64_t device;
+} hrr_args_hipArrayGetMemoryRequirements;
+
+/* hipError_t hipStreamBeginRecaptureToGraph(hipStream_t stream, hipStreamCaptureMode mode, hipGraph_t graph, hipGraphRecaptureCallbackData* callbackData) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t stream;
+    int32_t mode;
+    uint64_t graph;
+    uint64_t callbackData;
+} hrr_args_hipStreamBeginRecaptureToGraph;
+
 /* ---- API id enumeration ---- */
 typedef enum hrr_api_id {
     HRR_API_HIPAPINAME = 0,
@@ -6596,16 +6618,18 @@ typedef enum hrr_api_id {
     HRR_API_HIPGRAPHEXECGETID = 556,
     HRR_API_HIPDEVICEGETEXECAFFINITYSUPPORT = 557,
     HRR_API_HIPARRAYGETPLANE = 558,
-    HRR_API_HIPPOPCALLCONFIGURATION = 559,
-    HRR_API_HIPPUSHCALLCONFIGURATION = 560,
-    HRR_API_HIPREGISTERFATBINARY = 561,
-    HRR_API_HIPREGISTERFUNCTION = 562,
-    HRR_API_HIPREGISTERMANAGEDVAR = 563,
-    HRR_API_HIPREGISTERSURFACE = 564,
-    HRR_API_HIPREGISTERTEXTURE = 565,
-    HRR_API_HIPREGISTERVAR = 566,
-    HRR_API_HIPUNREGISTERFATBINARY = 567,
-    HRR_API_COUNT = 568
+    HRR_API_HIPARRAYGETMEMORYREQUIREMENTS = 559,
+    HRR_API_HIPSTREAMBEGINRECAPTURETOGRAPH = 560,
+    HRR_API_HIPPOPCALLCONFIGURATION = 561,
+    HRR_API_HIPPUSHCALLCONFIGURATION = 562,
+    HRR_API_HIPREGISTERFATBINARY = 563,
+    HRR_API_HIPREGISTERFUNCTION = 564,
+    HRR_API_HIPREGISTERMANAGEDVAR = 565,
+    HRR_API_HIPREGISTERSURFACE = 566,
+    HRR_API_HIPREGISTERTEXTURE = 567,
+    HRR_API_HIPREGISTERVAR = 568,
+    HRR_API_HIPUNREGISTERFATBINARY = 569,
+    HRR_API_COUNT = 570
 } hrr_api_id_t;
 
 /* Array of API names indexed by hrr_api_id_t */
@@ -7170,6 +7194,8 @@ const char* const hrr_api_names[HRR_API_COUNT] = {
     "hipGraphExecGetId",
     "hipDeviceGetExecAffinitySupport",
     "hipArrayGetPlane",
+    "hipArrayGetMemoryRequirements",
+    "hipStreamBeginRecaptureToGraph",
     "__hipPopCallConfiguration",
     "__hipPushCallConfiguration",
     "__hipRegisterFatBinary",

@@ -719,6 +719,7 @@ global:
     hipDeviceGetExecAffinitySupport;
     hipArrayGetPlane;
     hipArrayGetMemoryRequirements;
+    hipStreamBeginRecaptureToGraph;
 local:
     *;
 } hip_7.17;
