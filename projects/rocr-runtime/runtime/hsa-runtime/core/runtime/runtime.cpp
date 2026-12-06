@@ -4716,12 +4716,20 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
 
     MemoryHandle* memHandle = mappedHandle->mem_handle;
 
-    // For imported handles, we don't have a region/drm_owner 
-    // we can import into first enabled gpu agent for getting an mmap_offset
+    // Imported handles have no drm_owner, so import into a GPU agent to get an mmap_offset.
+    // Use the GPU that owns the memory when the dmabuf names one: importing a peer GPU's VRAM
+    // through another GPU makes that GPU the handle's DRM owner. Fall back to the first GPU
+    // agent for host memory and for handles whose placement is unknown (fabric handles).
     if (!memHandle->drm_owner && memHandle->imported) {
-      const auto& gpus = core::Runtime::runtime_singleton_->gpu_agents();
-      if (gpus.empty()) return HSA_STATUS_ERROR;
-      core::Agent* defaultDrm = gpus[0];
+      core::Agent* defaultDrm = nullptr;
+      if (memHandle->region != nullptr && memHandle->region->owner() != nullptr &&
+          memHandle->region->owner()->device_type() == core::Agent::kAmdGpuDevice) {
+        defaultDrm = memHandle->region->owner();
+      } else {
+        const auto& gpus = core::Runtime::runtime_singleton_->gpu_agents();
+        if (gpus.empty()) return HSA_STATUS_ERROR;
+        defaultDrm = gpus[0];
+      }
 
       core::DriverMemoryHandle imported = {};
       hsa_status_t status = defaultDrm->driver().ImportMemoryHandle(
