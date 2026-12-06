@@ -3068,6 +3068,15 @@ void GraphExecBase::OnLaunchComplete(cl_event event, cl_int command_exec_status,
     signal_set.manager->ReleaseSet(signal_set.device, signal_set.signals);
   }
   delete cleanup;
+  // With an event this runs on the HSA async signal handler thread, which must not block in
+  // ~GraphExecBase() waiting on the graph's streams: their completion is signalled on this
+  // same thread. Hand a final reference to the device's cleanup thread instead.
+  if (IS_LINUX && event != nullptr) {
+    if (!execBase->releaseIfNotLast()) {
+      execBase->Device()->EnqueueDeferredRelease(execBase);
+    }
+    return;
+  }
   execBase->release();
 }
 

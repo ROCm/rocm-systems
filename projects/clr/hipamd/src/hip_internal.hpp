@@ -15,6 +15,7 @@
 #include "hip_graph_capture.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -715,6 +716,12 @@ namespace hip {
     /// Wait for the pending barriers of all deferred IPC signals on this device and free them.
     void DrainDeferredIpcSignals();
 
+    /// Hand an object's final reference to this device's cleanup thread, for callers that
+    /// must not block in the object's destructor (e.g. the HSA async signal handler thread).
+    void EnqueueDeferredRelease(amd::ReferenceCountedObject* obj);
+    /// Wait until every object queued by EnqueueDeferredRelease() has been released.
+    void DrainDeferredReleases();
+
     // --- Device activity ---
 
     void SetActiveStatus() { isActive_.store(true, std::memory_order_release); }
@@ -802,6 +809,15 @@ namespace hip {
     /// Drain inline once the queue reaches this many entries, bounding memory if an app
     /// destroys many IPC events without an intervening device sync.
     static constexpr size_t kDeferredIpcDrainThreshold = 256;
+
+    void DeferredReleaseLoop();
+
+    std::mutex deferredReleaseLock_;               //!< Guards the deferred release state
+    std::condition_variable deferredReleaseCv_;    //!< Signals queued work and completed batches
+    std::vector<amd::ReferenceCountedObject*> deferredReleases_;  //!< Objects awaiting release
+    std::thread deferredReleaseThread_;            //!< Cleanup thread, started on first use
+    bool deferredReleaseBusy_ = false;             //!< Cleanup thread is releasing a batch
+    bool deferredReleaseStop_ = false;             //!< Tells the cleanup thread to exit
   };
 
   /// Per-thread state aggregator for HIP runtime (one instance per thread via thread_local).
