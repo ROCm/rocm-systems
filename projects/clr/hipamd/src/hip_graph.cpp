@@ -1826,6 +1826,8 @@ hipError_t ihipGraphLaunch(hip::GraphExecBase* graphExec, hipStream_t stream) {
 
 hipError_t hipGraphLaunch_common(hip::GraphExecBase* graphExec, hipStream_t stream) {
   if (graphExec == nullptr || !hip::GraphExecBase::isGraphExecValid(graphExec)) {
+    ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "[hipGraph] hipGraphLaunch: graphExec %p invalid/null",
+            graphExec);
     return hipErrorInvalidValue;
   }
   if (!hip::isValid(stream)) {
