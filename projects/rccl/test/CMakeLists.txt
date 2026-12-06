@@ -343,6 +343,7 @@ if(BUILD_TESTS)
     _RecorderTests.cpp
     IbvSymbolsEnvTests.cpp
     DiagnosticsNetBwTests.cpp
+    Nccl4pyVersionTests.cpp
     common/main.cpp
     common/CallCollectiveForked.cpp
     common/CollectiveArgs.cpp
@@ -407,6 +408,18 @@ if(BUILD_TESTS)
   target_compile_definitions(rccl-UnitTests PRIVATE
     RCCL_TEST_PROFILER_STUB_NAME="$<TARGET_FILE_NAME:rccl-test-profiler-stub>"
     RCCL_TEST_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}")
+
+  # Nccl4pyVersionTests reads the generated nccl4py bindings from the source tree; it skips
+  # in an installed run, where they are absent. Check the path at configure time so that a
+  # moved or renamed bindings directory fails the build-tree configure instead of turning
+  # both tests into skips that the runners count as a pass.
+  set(RCCL_NCCL4PY_BINDINGS_DIR "${PROJECT_SOURCE_DIR}/bindings/nccl4py/nccl/bindings")
+  if(NOT EXISTS "${RCCL_NCCL4PY_BINDINGS_DIR}/nccl.pyx")
+    message(FATAL_ERROR "Nccl4pyVersionTests: nccl4py bindings not found at "
+      "${RCCL_NCCL4PY_BINDINGS_DIR}; update RCCL_NCCL4PY_BINDINGS_DIR if they moved.")
+  endif()
+  set_source_files_properties(Nccl4pyVersionTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_NCCL4PY_BINDINGS_DIR=\"${RCCL_NCCL4PY_BINDINGS_DIR}\"")
 
   # The test suite also runs from an install: TheRock CI executes the packaged
   # rccl-UnitTests with no build tree present, so the stub has to ship with it.
