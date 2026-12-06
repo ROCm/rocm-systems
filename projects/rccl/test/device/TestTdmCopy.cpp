@@ -423,7 +423,7 @@ TEST_F(TdmTwoTeamTest, Async)    { run<true>(8192, 2048, 256);  }
 
 // A non-default cache policy proves the cp template argument threads all the way
 // through the tensor load/store as their immediate cpol operand.
-constexpr CachePolicy kTdmAltCachePolicy = createCachePolicy(TemporalHint::NT, MemScope::DEV);
+constexpr CachePolicy kTdmAltCachePolicy = cachePolicy<TemporalHint::NT, MemScope::DEV>;
 
 class TdmCachePolicyTest : public TdmCopyTest {
 protected:
