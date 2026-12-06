@@ -1894,7 +1894,7 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
         body = emitter(context(arch, name, ['d'], sources, is_vop3=True))
         api = 'rj_arith_' + ('v_fma_f32' if fma else name.lower())
         suffix = (
-            ('_gfx12' if name == 'V_LDEXP_F32' or fma else '_gfx1250')
+            ('_gfx12' if name == 'V_LDEXP_F32' else '_gfx1250')
             if arch == 'cdna5'
             else (
                 '_gfx950'
@@ -1944,7 +1944,7 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
         sources = ['a', 'b'] if name == 'V_FMAC_F32' else ['a', 'b', 'c']
         body = gen_float_fma32(context(arch, name, ['d'], sources))
         for wave in (32, 64):
-            api = f'rj_arith_v_fma_f32_w{wave}' + ('_gfx12' if arch == 'cdna5' else '')
+            api = f'rj_arith_v_fma_f32_w{wave}' + ('_gfx1250' if arch == 'cdna5' else '')
             assert api + ',' in body
         assert (
             re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
@@ -1957,7 +1957,7 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
         )
         method_body = source.split(method, 1)[1].split('\n}', 1)[0]
         for wave in (32, 64):
-            suffix = '_gfx12' if arch == 'cdna5' else ''
+            suffix = '_gfx1250' if arch == 'cdna5' else ''
             assert f'rj_arith_v_fma_f32_w{wave}{suffix},' in method_body
 
 
@@ -2329,7 +2329,7 @@ def test_cdna_half_fma_policy_and_destination(arch):
     body = gen_float_fma16(
         context(arch, 'V_FMA_F16', ['d'], ['a', 'b', 'c'], is_vop3=True)
     )
-    suffix = '_gfx12' if arch == 'cdna5' else ''
+    suffix = '_gfx1250' if arch == 'cdna5' else ''
     for lanes in (32, 64):
         assert f'rj_arith_v_fma_f16_w{lanes}{suffix},' in body
     assert (
@@ -2413,7 +2413,7 @@ def test_cdna_packed_fmac_retains_modifiers_and_omod(arch, encoding):
         context(arch, 'V_PK_FMAC_F16', ['d'], ['a', 'b'], enc_name=encoding)
     )
     suffix = (
-        '_gfx12' if arch == 'cdna5' else '_gfx950' if arch == 'cdna4' else '_gfx942'
+        '_gfx1250' if arch == 'cdna5' else '_gfx950' if arch == 'cdna4' else '_gfx942'
     )
     for wave in (32, 64):
         assert f'rj_arith_v_pk_fmac_f16_w{wave}{suffix},' in body
@@ -2456,7 +2456,7 @@ def test_cdna_packed_half_arithmetic(arch):
             if arch == 'cdna4'
             else (
                 ('_gfx1250' if arch == 'cdna5' else '_gfx942')
-                if name == 'V_PK_MUL_F16'
+                if name == 'V_PK_MUL_F16' or (fma and arch == 'cdna5')
                 or (name == 'V_PK_ADD_F16' and arch != 'cdna5')
                 else ('_gfx12' if arch == 'cdna5' else '')
             )
