@@ -6345,7 +6345,10 @@ class RegisteredAr {
         return vmmEligible_ && op == ncclSum;
       }};
   HookFor<decltype(g_allReduceDdaFabricLL128Blocks)> ll128Blocks_{g_allReduceDdaFabricLL128Blocks, CappedReport(114u)};
-  HookFor<decltype(g_allReduceDdaFabricLLBlocks)> llBlocks_{g_allReduceDdaFabricLLBlocks, CappedReport(113u)};
+  HookFor<decltype(g_allReduceDdaFabricLLBlocks)> llBlocks_{
+      g_allReduceDdaFabricLLBlocks,
+      [report = CappedReport(113u)](ncclComm* comm, const void*, const void*, size_t count, ncclDataType_t type,
+                                    rcclDdaLaunchCap cap) { return report(comm, count, type, cap); }};
   HookFor<decltype(g_allReduceDdaFabricBlocks)> vmmBlocks_{g_allReduceDdaFabricBlocks, CappedReport(112u)};
   HookFor<decltype(g_getAlgoInfo)> ringInfo_{
       g_getAlgoInfo, [this](struct ncclComm* comm, struct ncclTaskColl* task, int, int, int, ncclSimInfo_t*) {

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -119,8 +120,9 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
     return fn(mock_.get(), sendbuff, recvbuff, count, datatype, op);
   }
 
-  ncclResult_t RunLL(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {}) {
-    return ncclAllReduceDdaFabricLL(kSendbuff, kRecvbuff, count, datatype, ncclSum, mock_.get(), kStream, cap);
+  ncclResult_t RunLL(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {},
+                     const void* sendbuff = kSendbuff, void* recvbuff = kRecvbuff) {
+    return ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, ncclSum, mock_.get(), kStream, cap);
   }
 
   ncclResult_t RunLL128(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {}) {
@@ -132,9 +134,10 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
     return g_ddaLaunches.at(0);
   }
 
-  const DdaLaunch& RunOneLL(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {}) {
+  const DdaLaunch& RunOneLL(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {},
+                           const void* sendbuff = kSendbuff, void* recvbuff = kRecvbuff) {
     g_ddaLaunches.clear();
-    EXPECT_EQ(RunLL(count, datatype, cap), ncclSuccess);
+    EXPECT_EQ(RunLL(count, datatype, cap, sendbuff, recvbuff), ncclSuccess);
     return Only();
   }
 
@@ -172,7 +175,7 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
   template <typename Tier>
   uint32_t ReportTier(const Tier& tier, size_t count, ncclDataType_t datatype, rcclDdaLaunchCap cap) {
     return tier.ll128 ? ncclAllReduceDdaFabricLL128Blocks(mock_.get(), count, datatype, cap)
-                      : ncclAllReduceDdaFabricLLBlocks(mock_.get(), count, datatype, cap);
+                      : ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, count, datatype, cap);
   }
 
   // Common to all four tiers: everything the shape checks look at but the size.
@@ -537,13 +540,13 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_OneShotGridFollowsMessagePackets) {
   EXPECT_EQ(RunOneLL(516).grid.x, 2u);
   EXPECT_EQ(RunOneLL(1024, ncclFloat16).grid.x, 1u);
   EXPECT_EQ(RunOneLL(1u << 16).grid.x, 128u);
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 128u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 1u << 16, ncclFloat32), 128u);
   comm().ddaFabricMaxBlocks = 5;
   EXPECT_EQ(RunOneLL(1u << 16).grid.x, 5u);
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 5u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 1u << 16, ncclFloat32), 5u);
   comm().ddaFabricMaxBlocks = 0;
   EXPECT_EQ(RunOneLL(1u << 16).grid.x, 1u);
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 1u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 1u << 16, ncclFloat32), 1u);
 }
 
 // Two-shot LL: a block per 1024 packets of one shard.
@@ -566,7 +569,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, Run_WithoutNarrowThreadsKeepsTheWideBlocks
   comm().ddaScratchBytes = 1u << 30;
   EXPECT_EQ(RunOneLL(1u << 16).block.x, 512u);
   EXPECT_EQ(Only().grid.x, 64u);
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 64u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 1u << 16, ncclFloat32), 64u);
   comm().nRanks = 16;
   EXPECT_EQ(RunOneLL(Floats(4096)).kernel, (LLSpread<float, 0>())) << "512 packets x 16 B x 15 = 120 KiB a block";
   comm().nRanks = 8;
@@ -726,7 +729,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, Run_CapBoundsTheGridAndTheReporterInEveryT
 }
 
 TEST_F(DdaAllReduceFabricLLMicrotest, Blocks_EmptyMessageStillReportsOneBlock) {
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 0, ncclFloat32), 1u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 0, ncclFloat32), 1u);
   EXPECT_EQ(ncclAllReduceDdaFabricLL128Blocks(mock_.get(), 0, ncclFloat32), 1u);
 }
 
@@ -792,7 +795,9 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadTakesItsOwnGridAndArguments) {
     const DdaLaunch& launch = RunOneLL(Floats(bytes));
     ASSERT_EQ(launch.kernel, (LLSpread<float, 0>())) << bytes;
     EXPECT_EQ(launch.grid.x, std::max<size_t>(1, bytes / 8 / 512)) << bytes;
-    EXPECT_EQ(launch.grid.x, ncclAllReduceDdaFabricLLBlocks(mock_.get(), Floats(bytes), ncclFloat32)) << bytes;
+    EXPECT_EQ(launch.grid.x,
+              ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, Floats(bytes), ncclFloat32))
+      << bytes;
     EXPECT_EQ(launch.block.x, 512u);
     EXPECT_EQ(launch.sharedMemBytes, 0u);
     EXPECT_EQ(launch.stopEvent, kStopEvent);
@@ -890,7 +895,8 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadNeedsFullWidthBlocksUnderACap)
     EXPECT_EQ(capped.kernel, (LLSpread<float, 0>())) << cap.blocks;
     EXPECT_EQ(capped.block.x, 512u) << cap.blocks;
     EXPECT_EQ(capped.grid.x, cap.blocks) << cap.blocks;
-    EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), count, ncclFloat32, cap), cap.blocks) << cap.blocks;
+    EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, count, ncclFloat32, cap), cap.blocks)
+      << cap.blocks;
   }
 }
 
@@ -1179,6 +1185,625 @@ TEST_F(DdaAllReduceFabricLL128PeerParMicrotest, LL128OneShotEligible_PastTheRank
   const DdaLaunch& capped = RunOneLL128(splits, ncclFloat32, cap);
   EXPECT_EQ(capped.kernel, (LL128OneShot<float, 4>())) << "capped: the one-warp one-shot";
   EXPECT_EQ(ncclAllReduceDdaFabricLL128Blocks(mock_.get(), splits, ncclFloat32, cap), capped.grid.x);
+}
+
+// The LL tier on gfx1250 wave32 comms, uncapped (ddaArLLGfx1250Uncapped), at the production defaults.
+class DdaAllReduceFabricLLGfx1250Microtest : public DdaAllReduceFabricLLMicrotest {
+ protected:
+  void SetUp() override {
+    DdaAllReduceFabricLLMicrotest::SetUp();
+    pinned_.clear();  // the production default: the LL128 peer-parallel kernels on
+    // The SPX table's narrow LL one-shot blocks, for 16 ranks or fewer only (ddaNarrowMaxRanks).
+    g_rcclDdaFabricNarrowThreads = [](const ncclComm* c) { return c->nRanks <= 16 ? 256 : 0; };
+    comm().WarpSize = 32;
+    comm().ddaScratchBytes = 1u << 30;
+    // The gfx1250 tables' AllReduce LL128 tier: on at every rank count.
+    g_rcclDdaLL128Threshold = [](const ncclComm*, ncclFunc_t func) {
+      return func == ncclFuncAllReduce ? size_t{256} << 20 : 0;
+    };
+  }
+
+  // The launch of a bf16 message of `bytes` on nRanks, by default out of place on 16 B aligned buffers.
+  const DdaLaunch& RunBytes(int nRanks, size_t bytes, const void* sendbuff = kSendbuff, void* recvbuff = kRecvbuff) {
+    comm().nRanks = nRanks;
+    return RunOneLL(bytes / sizeof(bf16), ncclBfloat16, {}, sendbuff, recvbuff);
+  }
+
+  // The same launch in place.
+  const DdaLaunch& RunBytesInPlace(int nRanks, size_t bytes) { return RunBytes(nRanks, bytes, kRecvbuff, kRecvbuff); }
+
+  // Blocks the reporter gives the same message, by default out of place.
+  uint32_t Reported(int nRanks, size_t bytes, const void* sendbuff = kSendbuff, const void* recvbuff = kRecvbuff) {
+    comm().nRanks = nRanks;
+    return ncclAllReduceDdaFabricLLBlocks(mock_.get(), sendbuff, recvbuff, bytes / sizeof(bf16), ncclBfloat16);
+  }
+};
+
+// The split-send instance of the LL128 peer-parallel one-shot.
+template <typename T, int N>
+const void* LL128SplitSendPP() {
+  return KernelPtr(&dda::common::ddaAllReduceFlatLL128PeerParSplitSend<T, N>);
+}
+
+// The kAligned=false instances the LL tier launches on buffers that are not 16 B aligned: runtime ranks only.
+template <typename T>
+const void* LL128OneShotPPUnaligned() {
+  return KernelPtr(&dda::common::ddaAllReduceFlatLL128PeerPar<T, 0, false>);
+}
+template <typename T>
+const void* LL128SplitSendPPUnaligned() {
+  return KernelPtr(&dda::common::ddaAllReduceFlatLL128PeerParSplitSend<T, 0, false>);
+}
+template <typename T>
+const void* LL128TwoShotPPUnaligned() {
+  return KernelPtr(&dda::common::ddaAllReduceTwoShotLL128PeerPar<T, 0, false>);
+}
+
+// The kernel family of a bf16 LL tier launch. Families differ in slot layout or flag placement, so every rank of a
+// call must launch the same one; the instance (rank count, alignment, split send) may differ.
+template <int N>
+void AddBf16Families(std::map<const void*, std::string>& families) {
+  families[LLOneShot<bf16, N>()] = "LL one-shot";
+  families[LLSpread<bf16, N>()] = "LL spread";
+  families[LL128OneShotPP<bf16, N>()] = "LL128 one-shot";
+  families[LL128SplitSendPP<bf16, N>()] = "LL128 one-shot";
+  families[LL128TwoShotPP<bf16, N>()] = "LL128 two-shot";
+}
+std::string Bf16Family(const void* kernel) {
+  static const std::map<const void*, std::string> families = [] {
+    std::map<const void*, std::string> m;
+    AddBf16Families<0>(m);
+    AddBf16Families<4>(m);
+    AddBf16Families<8>(m);
+    m[KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>)] = "LL peer-parallel";
+    m[LL128OneShotPPUnaligned<bf16>()] = "LL128 one-shot";
+    m[LL128SplitSendPPUnaligned<bf16>()] = "LL128 one-shot";
+    m[LL128TwoShotPPUnaligned<bf16>()] = "LL128 two-shot";
+    return m;
+  }();
+  const auto it = families.find(kernel);
+  return it == families.end() ? "unknown" : it->second;
+}
+
+// Buffers no LL128 kernel may take as 16 B aligned: 8 B off, which the LL kernels' 4 B words still take.
+void* const kSendbuffOff8 = reinterpret_cast<void*>(0x1008);
+void* const kRecvbuffOff8 = reinterpret_cast<void*>(0x2008);
+
+// The LL peer-parallel one-shot: up to 2 KiB, from 32 KiB of one-shot block wire, (nRanks - 1) x 16 B x packets.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParUpTo2KiBFrom32KiBOfBlockWire) {
+  struct Case {
+    int nRanks;
+    size_t bytes;
+    unsigned blocks;   // a block per two peers + one per 64 KiB of wire, raised to 256 items a block, one LDS pass
+    unsigned threads;  // a block's (peer, packet) items in 64-thread granules
+  };
+  const Case cases[] = {{16, 2048, 16, 256}, {17, 1024, 9, 256}, {32, 1024, 17, 256}, {32, 2048, 32, 256},
+                        {64, 1024, 34, 256}, {64, 2048, 64, 256}, {12, 2048, 12, 256}};
+  for (const Case& c : cases) {
+    const DdaLaunch& launch = RunBytes(c.nRanks, c.bytes);
+    EXPECT_EQ(launch.kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>)) << c.nRanks << " " << c.bytes;
+    EXPECT_EQ(launch.grid.x, c.blocks) << c.nRanks << " " << c.bytes;
+    EXPECT_EQ(launch.block.x, c.threads) << c.nRanks << " " << c.bytes;
+    EXPECT_EQ(launch.sharedMemBytes, 0u) << "static LDS only";
+    EXPECT_EQ(Reported(c.nRanks, c.bytes), c.blocks) << c.nRanks << " " << c.bytes;
+    ASSERT_EQ(launch.args.size(), 10u);
+    EXPECT_EQ(launch.Arg<bf16**>(0), comm().ddaPeerPtrsDev);
+    EXPECT_EQ(launch.Arg<bf16*>(1), kRecvbuff);
+    EXPECT_EQ(launch.Arg<const bf16*>(2), kSendbuff);
+    EXPECT_EQ(launch.Arg<size_t>(3), c.bytes / sizeof(bf16));
+    EXPECT_EQ(launch.Arg<int>(4), 5);
+    EXPECT_EQ(launch.Arg<int>(5), c.nRanks);
+    EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
+    EXPECT_EQ(launch.Arg<int>(7), comm().ddaLLEpochLen);
+    EXPECT_EQ(launch.Arg<size_t>(8), size_t{1} << 29);
+    EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(9).flag, comm().abortFlagDev);
+  }
+  // Below 32 KiB of block wire: 16 ranks x 1 KiB is 30 KiB, 8 ranks x 2 KiB 28 KiB. Both keep the one-shot.
+  EXPECT_EQ(RunBytes(16, 1024).kernel, LLTypeTier(false, ncclBfloat16, 16));
+  EXPECT_EQ(RunBytes(8, 2048).kernel, LLTypeTier(false, ncclBfloat16, 8));
+  // Past 2 KiB the LL128 peer-parallel one-shot takes the 32-rank spread.
+  EXPECT_EQ(RunBytes(32, 2048 + 16).kernel, (LL128SplitSendPP<bf16, 0>()));
+}
+
+// 33 ranks at 2 KiB hold exactly 256 (peer, packet) items a block: 32 peers x 8 packets on 32 blocks. With 31 epoch
+// cells a block would hold 32 x 9, so the rule's spread runs.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParTakesExactly256ItemsABlock) {
+  const DdaLaunch& launch = RunBytes(33, 2048);
+  EXPECT_EQ(launch.kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>));
+  EXPECT_EQ(launch.grid.x, 32u);
+  EXPECT_EQ(launch.block.x, 256u);
+  comm().ddaLLEpochLen = 31;
+  const DdaLaunch& rule = RunBytes(33, 2048);
+  EXPECT_EQ(rule.kernel, LLTypeTier(true, ncclBfloat16, 33));
+  EXPECT_EQ(rule.grid.x, 1u);
+}
+
+// A cap on the threads alone also keeps the rule: the LL one-shot on its capped blocks, as the spread needs full
+// 512-thread blocks.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, ThreadsOnlyCapKeepsTheRule) {
+  comm().nRanks = 32;
+  for (const size_t bytes : {size_t{1024}, size_t{4} << 10, size_t{128} << 10}) {
+    const DdaLaunch& capped = RunOneLL(bytes / sizeof(bf16), ncclBfloat16, {0, 256});
+    EXPECT_EQ(capped.kernel, LLTypeTier(false, ncclBfloat16, 32)) << bytes;
+    EXPECT_EQ(capped.block.x, 256u) << bytes;
+    EXPECT_EQ(capped.grid.x, std::max<size_t>(bytes / 8 / 256, 1)) << bytes;
+    EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, bytes / sizeof(bf16), ncclBfloat16,
+                                             {0, 256}),
+              capped.grid.x)
+      << bytes;
+  }
+}
+
+// Wave64, another arch, or a launch cap keep the rule's one-shot.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParOffOtherArchesWave64AndCaps) {
+  ASSERT_EQ(RunBytes(32, 1024).kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>));
+  comm().WarpSize = 64;
+  EXPECT_EQ(RunBytes(32, 1024).kernel, LLTypeTier(false, ncclBfloat16, 32));
+  EXPECT_EQ(Reported(32, 1024), 1u);
+  comm().WarpSize = 32;
+  comm().archName = const_cast<char*>("gfx950");
+  EXPECT_EQ(RunBytes(32, 1024).kernel, LLTypeTier(false, ncclBfloat16, 32));
+  comm().archName = const_cast<char*>("gfx1250");
+  comm().nRanks = 32;
+  const DdaLaunch& capped = RunOneLL(1024 / sizeof(bf16), ncclBfloat16, {16, 0});
+  EXPECT_EQ(capped.kernel, LLTypeTier(false, ncclBfloat16, 32));
+  EXPECT_EQ(capped.grid.x, 1u);
+  const size_t count = 1024 / sizeof(bf16);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, count, ncclBfloat16, {16, 0}), 1u);
+}
+
+// Each datatype launches its own LL peer-parallel instance.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParEachDatatypeLaunchesItsOwnKernel) {
+  comm().nRanks = 32;
+  EXPECT_EQ(RunOneLL(1024 / 4, ncclFloat32).kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<float>));
+  EXPECT_EQ(RunOneLL(1024 / 2, ncclFloat16).kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<half>));
+  EXPECT_EQ(RunOneLL(1024 / 2, ncclBfloat16).kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>));
+  EXPECT_EQ(RunOneLL(1024, ncclFloat8e4m3).kernel,
+            KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<dda::common::fp8e4m3>));
+  EXPECT_EQ(RunOneLL(1024, ncclFloat8e5m2).kernel,
+            KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<dda::common::fp8e5m2>));
+}
+
+// The LL peer-parallel grid stays within the LL epoch cells; where they cannot hold 256 items a block, the rule.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParGridKeepsTheEpochCells) {
+  EXPECT_EQ(RunBytes(64, 2048).grid.x, 64u);
+  comm().ddaLLEpochLen = 64;
+  EXPECT_EQ(RunBytes(64, 2048).kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>));
+  EXPECT_EQ(Reported(64, 2048), 64u);
+  comm().ddaLLEpochLen = 63;  // 63 x 5 items a block
+  const DdaLaunch& rule = RunBytes(64, 2048);
+  EXPECT_EQ(rule.kernel, LLTypeTier(true, ncclBfloat16, 64));
+  EXPECT_EQ(rule.grid.x, 1u);
+  EXPECT_EQ(Reported(64, 2048), 1u);
+}
+
+// The LL peer-parallel one-shot needs a grid of at most 256 (peer, packet) items a block within the CUs: 96 ranks at
+// 2 KiB want 128 blocks of 95 x 2 items; on 96 CUs a block would hold 95 x 3, so the rule's spread runs.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParNeedsAtMost256ItemsABlock) {
+  const DdaLaunch& wide = RunBytes(96, 2048);
+  EXPECT_EQ(wide.kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>));
+  EXPECT_EQ(wide.grid.x, 128u);
+  EXPECT_EQ(wide.block.x, 192u);
+  comm().ddaFabricMaxBlocks = 96;
+  const DdaLaunch& rule = RunBytes(96, 2048);
+  EXPECT_EQ(rule.kernel, LLTypeTier(true, ncclBfloat16, 96));
+  EXPECT_EQ(rule.grid.x, 1u);
+  EXPECT_EQ(rule.block.x, 512u);
+  EXPECT_EQ(Reported(96, 2048), 1u);
+  // 1 KiB holds 95 x 2 items on 64 of the 96 blocks.
+  const DdaLaunch& oneKiB = RunBytes(96, 1024);
+  EXPECT_EQ(oneKiB.kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>));
+  EXPECT_EQ(oneKiB.grid.x, 64u);
+  EXPECT_EQ(oneKiB.block.x, 192u);
+}
+
+// The LL128 peer-parallel one-shot's grid: a block a slice group while it fits the CUs, plus a sender column per peer
+// where that fits too. The default CTA policy lets it take more blocks than the rule's launch.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParOneShotGridAndSplit) {
+  struct Case {
+    int nRanks;
+    size_t bytes;
+    unsigned blocks;
+    unsigned threads;
+    int teamBlocks;
+    bool split;
+  };
+  const Case cases[] = {
+    {16, 4 << 10, 18, 512, 3, true},       // 3 slices + 15 one-block columns
+    {32, 4 << 10, 34, 512, 3, true},
+    {32, 64 << 10, 128, 512, 35, true},    // 35 + 31 x 3
+    {32, 128 << 10, 224, 512, 69, true},   // egress 3.9 MiB: 69 + 31 x 5
+    {16, 128 << 10, 144, 512, 69, true},   // 69 + 15 x 5
+    {8, 128 << 10, 132, 256, 69, true},    // egress 896 KiB: 69 + 7 x 9
+    {8, 256 << 10, 137, 256, 137, false},  // 137 + 7 x 18 passes 256: no split
+    {4, 512 << 10, 242, 256, 137, true},   // 274 slices: two groups a block, 137 + 3 x 35
+    {4, 1 << 20, 242, 512, 137, true},     // 547 slices: four groups a block, 137 + 3 x 35
+  };
+  for (const Case& c : cases) {
+    const DdaLaunch& launch = RunBytes(c.nRanks, c.bytes);
+    const int ct = c.nRanks == 4 || c.nRanks == 8 ? c.nRanks : 0;
+    const void* kernel = ct == 4   ? (c.split ? LL128SplitSendPP<bf16, 4>() : LL128OneShotPP<bf16, 4>())
+                         : ct == 8 ? (c.split ? LL128SplitSendPP<bf16, 8>() : LL128OneShotPP<bf16, 8>())
+                                   : (c.split ? LL128SplitSendPP<bf16, 0>() : LL128OneShotPP<bf16, 0>());
+    EXPECT_EQ(launch.kernel, kernel) << c.nRanks << " " << c.bytes;
+    EXPECT_EQ(launch.grid.x, c.blocks) << c.nRanks << " " << c.bytes;
+    EXPECT_EQ(launch.block.x, c.threads) << c.nRanks << " " << c.bytes;
+    EXPECT_EQ(Reported(c.nRanks, c.bytes), c.blocks) << c.nRanks << " " << c.bytes;
+    EXPECT_EQ(launch.sharedMemBytes, c.threads / 32 * kSliceWire) << "a wire slice of LDS a warp";
+    // The split-send kernel takes the team blocks after the one-shot's arguments; without a split they are the grid.
+    ASSERT_EQ(launch.args.size(), c.split ? 12u : 11u);
+    EXPECT_EQ(launch.Arg<size_t>(3), c.bytes);
+    EXPECT_EQ(launch.Arg<size_t>(8), (c.bytes + kSliceData - 1) / kSliceData);
+    EXPECT_EQ(launch.Arg<size_t>(9), size_t{1} << 29);
+    if (c.split) {
+      EXPECT_EQ(launch.Arg<int>(11), c.teamBlocks) << c.nRanks << " " << c.bytes;
+    }
+  }
+}
+
+// Under the EFFICIENCY CTA policy an LL128 pick replaces the rule only on at most its blocks: 4 ranks at 1 MiB and
+// 512 KiB (242 of 256), not 8 ranks at 128 KiB (132 of 64) or 16 ranks at 4 KiB and 128 KiB, where the spread rule
+// on 512-thread blocks picks the spread but the one-shot runs, nor the 32-rank spread on 1 block.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParEgressPickKeepsTheRulesBlocksUnderEfficiency) {
+  comm().config.CTAPolicy = NCCL_CTA_POLICY_EFFICIENCY;
+  EXPECT_EQ(RunBytes(4, 1 << 20).kernel, (LL128SplitSendPP<bf16, 4>()));
+  EXPECT_EQ(RunBytes(4, 1 << 20).grid.x, 242u);
+  EXPECT_EQ(RunBytes(4, 512 << 10).kernel, (LL128SplitSendPP<bf16, 4>()));
+  EXPECT_EQ(RunBytes(4, 512 << 10).grid.x, 242u);
+  const DdaLaunch& eight = RunBytes(8, 128 << 10);
+  EXPECT_EQ(eight.kernel, LLTypeTier(false, ncclBfloat16, 8));
+  EXPECT_EQ(eight.grid.x, 64u);
+  EXPECT_EQ(Reported(8, 128 << 10), 64u);
+  EXPECT_EQ(RunBytes(8, 256 << 10).grid.x, 128u);
+  for (const size_t bytes : {size_t{4} << 10, size_t{128} << 10}) {
+    const DdaLaunch& sixteen = RunBytes(16, bytes);
+    EXPECT_EQ(sixteen.kernel, LLTypeTier(false, ncclBfloat16, 16)) << bytes;
+    EXPECT_EQ(sixteen.grid.x, bytes / 8 / 256) << bytes;
+    EXPECT_EQ(sixteen.block.x, 256u) << bytes;
+  }
+  const DdaLaunch& spread = RunBytes(32, 4 << 10);
+  EXPECT_EQ(spread.kernel, LLTypeTier(true, ncclBfloat16, 32));
+  EXPECT_EQ(spread.grid.x, 1u);
+  EXPECT_EQ(Reported(32, 4 << 10), 1u);
+}
+
+// EFFICIENCY and ZERO keep the rule's grid for every pick: the LL peer-parallel one-shot (32 ranks at 1 KiB, 17 blocks
+// over 1), the LL128 one-shot over the spread (32 ranks at 4 KiB, 34 over 1); a pick on exactly the rule's blocks runs
+// (4 ranks at 1 MiB on 242 CUs: 137 team blocks + 3 x 35 sender blocks), and the two-shot on fewer.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, CtaPolicyKeepsTheRulesGridForEveryPick) {
+  for (const int policy : {NCCL_CTA_POLICY_EFFICIENCY, NCCL_CTA_POLICY_ZERO}) {
+    SCOPED_TRACE(::testing::Message() << "CTA policy " << policy);
+    comm().config.CTAPolicy = policy;
+    comm().ddaFabricMaxBlocks = DDA_FABRIC_MAXBLOCKS;
+    const DdaLaunch& ll = RunBytes(32, 1024);
+    EXPECT_EQ(ll.kernel, LLTypeTier(false, ncclBfloat16, 32));
+    EXPECT_EQ(ll.grid.x, 1u);
+    EXPECT_EQ(Reported(32, 1024), 1u);
+    EXPECT_EQ(RunBytesInPlace(32, 1024).grid.x, 1u);
+    const DdaLaunch& spread = RunBytes(32, 4 << 10);
+    EXPECT_EQ(spread.kernel, LLTypeTier(true, ncclBfloat16, 32));
+    EXPECT_EQ(spread.grid.x, 1u);
+    EXPECT_EQ(RunBytesInPlace(32, 4 << 10).kernel, LLTypeTier(true, ncclBfloat16, 32));
+    const DdaLaunch& twoShot = RunBytes(8, 1 << 20);
+    EXPECT_EQ(twoShot.kernel, (LL128TwoShotPP<bf16, 8>()));
+    EXPECT_EQ(twoShot.grid.x, 69u);
+    comm().ddaFabricMaxBlocks = 242;
+    const DdaLaunch& equal = RunBytes(4, 1 << 20);
+    EXPECT_EQ(equal.kernel, (LL128SplitSendPP<bf16, 4>()));
+    EXPECT_EQ(equal.grid.x, 242u);
+    EXPECT_EQ(Reported(4, 1 << 20), 242u);
+    comm().ddaFabricMaxBlocks = 241;  // the split no longer fits: the one-shot's 137 team blocks, within 241
+    const DdaLaunch& noSplit = RunBytes(4, 1 << 20);
+    EXPECT_EQ(noSplit.kernel, (LL128OneShotPP<bf16, 4>()));
+    EXPECT_EQ(noSplit.grid.x, 137u);
+  }
+}
+
+// Under EFFICIENCY and ZERO no launch of the LL tier takes more blocks than the rule's (the launch with the picks off,
+// here on wave64), in place or out of place; under the default policy some do.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, CtaPolicyGridNeverPassesTheRulesGrid) {
+  int wider = 0;
+  for (const int policy : {NCCL_CTA_POLICY_DEFAULT, NCCL_CTA_POLICY_EFFICIENCY, NCCL_CTA_POLICY_ZERO}) {
+    comm().config.CTAPolicy = policy;
+    for (const int nRanks : {4, 8, 9, 16, 17, 24, 32, 33, 64, 96}) {
+      for (size_t bytes = 256; bytes <= (size_t{1} << 20); bytes *= 2) {
+        comm().WarpSize = 64;
+        const unsigned ruleGrid = RunBytes(nRanks, bytes).grid.x;
+        comm().WarpSize = 32;
+        const unsigned outOfPlace = RunBytes(nRanks, bytes).grid.x;
+        const unsigned inPlace = RunBytesInPlace(nRanks, bytes).grid.x;
+        if (policy == NCCL_CTA_POLICY_DEFAULT) {
+          wider += outOfPlace > ruleGrid ? 1 : 0;
+          continue;
+        }
+        EXPECT_LE(outOfPlace, ruleGrid) << "policy " << policy << ", " << nRanks << " ranks, " << bytes << " B";
+        EXPECT_LE(inPlace, ruleGrid) << "policy " << policy << ", " << nRanks << " ranks, " << bytes << " B in place";
+      }
+    }
+  }
+  EXPECT_GT(wider, 0) << "no pick took more blocks than the rule under the default policy";
+}
+
+// In place the LL128 peer-parallel one-shot launches the split send on the out-of-place call's grid and arguments.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParInPlaceLaunchesTheSplitGrid) {
+  const DdaLaunch& inPlace = RunBytesInPlace(16, 4 << 10);
+  EXPECT_EQ(inPlace.kernel, (LL128SplitSendPP<bf16, 0>()));
+  EXPECT_EQ(inPlace.grid.x, 18u);  // 3 team blocks + 15 one-block columns
+  EXPECT_EQ(inPlace.block.x, 512u);
+  EXPECT_EQ(inPlace.sharedMemBytes, 512 / 32 * kSliceWire);
+  ASSERT_EQ(inPlace.args.size(), 12u);
+  EXPECT_EQ(inPlace.Arg<bf16*>(1), kRecvbuff);
+  EXPECT_EQ(inPlace.Arg<const bf16*>(2), kRecvbuff);
+  EXPECT_EQ(inPlace.Arg<int>(11), 3);
+  // The reporter gives in place the grid out of place reports.
+  EXPECT_EQ(Reported(16, 4 << 10, kRecvbuff, kRecvbuff), 18u);
+  EXPECT_EQ(Reported(16, 4 << 10), 18u);
+  EXPECT_EQ(Reported(32, 128 << 10, kRecvbuff, kRecvbuff), 224u);
+  EXPECT_EQ(Reported(32, 128 << 10), 224u);
+}
+
+// Buffers that are not 16 B aligned take the kAligned=false instance on the aligned launch's grid, block, LDS and
+// arguments, so the rank meets aligned peers: misaligned sendbuff or recvbuff, out of place or in place.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParUnalignedBuffersKeepTheFamilyAndTheGrid) {
+  struct Case {
+    int nRanks;
+    size_t bytes;
+    const void* aligned;  // the out-of-place, 16 B aligned instance
+    const void* unaligned;
+  };
+  const Case cases[] = {
+    {8, 128 << 10, LL128SplitSendPP<bf16, 8>(), LL128SplitSendPPUnaligned<bf16>()},
+    {16, 4 << 10, LL128SplitSendPP<bf16, 0>(), LL128SplitSendPPUnaligned<bf16>()},
+    {32, 4 << 10, LL128SplitSendPP<bf16, 0>(), LL128SplitSendPPUnaligned<bf16>()},
+    {8, 256 << 10, LL128OneShotPP<bf16, 8>(), LL128OneShotPPUnaligned<bf16>()},  // no split
+    {8, 1 << 20, LL128TwoShotPP<bf16, 8>(), LL128TwoShotPPUnaligned<bf16>()},
+  };
+  const std::pair<const void*, void*> misaligned[] = {{kSendbuffOff8, kRecvbuff}, {kSendbuff, kRecvbuffOff8}};
+  for (const Case& c : cases) {
+    const DdaLaunch aligned = RunBytes(c.nRanks, c.bytes);
+    ASSERT_EQ(aligned.kernel, c.aligned) << c.nRanks << " " << c.bytes;
+    for (const auto& [send, recv] : misaligned) {
+      const DdaLaunch& launch = RunBytes(c.nRanks, c.bytes, send, recv);
+      EXPECT_EQ(launch.kernel, c.unaligned) << c.nRanks << " " << c.bytes;
+      EXPECT_EQ(launch.grid.x, aligned.grid.x) << c.nRanks << " " << c.bytes;
+      EXPECT_EQ(launch.block.x, aligned.block.x) << c.nRanks << " " << c.bytes;
+      EXPECT_EQ(launch.sharedMemBytes, aligned.sharedMemBytes) << c.nRanks << " " << c.bytes;
+      ASSERT_EQ(launch.args.size(), aligned.args.size()) << c.nRanks << " " << c.bytes;
+      EXPECT_EQ(launch.Arg<bf16*>(1), recv);
+      EXPECT_EQ(launch.Arg<const bf16*>(2), send);
+      EXPECT_EQ(launch.Arg<size_t>(3), aligned.Arg<size_t>(3));
+      EXPECT_EQ(launch.Arg<size_t>(8), aligned.Arg<size_t>(8));
+    }
+  }
+  // In place on a misaligned buffer: the unaligned split send on the aligned grid and team blocks.
+  comm().nRanks = 16;
+  const DdaLaunch& inPlace = RunOneLL((4 << 10) / sizeof(bf16), ncclBfloat16, {}, kRecvbuffOff8, kRecvbuffOff8);
+  EXPECT_EQ(inPlace.kernel, LL128SplitSendPPUnaligned<bf16>());
+  EXPECT_EQ(inPlace.grid.x, 18u);
+  ASSERT_EQ(inPlace.args.size(), 12u);
+  EXPECT_EQ(inPlace.Arg<int>(11), 3);
+}
+
+// In place takes the out-of-place call's launch at 17 to 32 ranks, where a slice folds in two rounds, and the reporter
+// says so. Pinned grids are teamBlocks + (nRanks - 1) x column height. Where out of place does not split, both keep
+// the rule.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParInPlaceTakesTheOutOfPlaceLaunch) {
+  struct Pinned {
+    int nRanks;
+    size_t bytes;
+    unsigned blocks;
+    int teamBlocks;
+  };
+  const Pinned pinned[] = {
+    {32, 4 << 10, 34, 3}, {32, 8 << 10, 36, 5}, {32, 16 << 10, 40, 9}, {32, 32 << 10, 80, 18},
+    {24, 4 << 10, 26, 3}, {24, 8 << 10, 28, 5}, {24, 16 << 10, 32, 9}, {24, 32 << 10, 64, 18},
+  };
+  for (const Pinned& p : pinned) {
+    const DdaLaunch inPlace = RunBytesInPlace(p.nRanks, p.bytes);
+    EXPECT_EQ(inPlace.kernel, (LL128SplitSendPP<bf16, 0>())) << p.nRanks << " " << p.bytes;
+    EXPECT_EQ(inPlace.grid.x, p.blocks) << p.nRanks << " " << p.bytes;
+    ASSERT_EQ(inPlace.args.size(), 12u) << p.nRanks << " " << p.bytes;
+    EXPECT_EQ(inPlace.Arg<int>(11), p.teamBlocks) << p.nRanks << " " << p.bytes;
+    EXPECT_EQ(Reported(p.nRanks, p.bytes, kRecvbuff, kRecvbuff), p.blocks) << p.nRanks << " " << p.bytes;
+  }
+  int split = 0;
+  for (int nRanks = 17; nRanks <= 32; ++nRanks) {
+    for (size_t bytes = 4 << 10; bytes <= (32 << 10); bytes *= 2) {
+      const DdaLaunch outOfPlace = RunBytes(nRanks, bytes);
+      const DdaLaunch inPlace = RunBytesInPlace(nRanks, bytes);
+      EXPECT_EQ(inPlace.kernel, outOfPlace.kernel) << nRanks << " " << bytes;
+      EXPECT_EQ(inPlace.grid.x, outOfPlace.grid.x) << nRanks << " " << bytes;
+      EXPECT_EQ(inPlace.block.x, outOfPlace.block.x) << nRanks << " " << bytes;
+      EXPECT_EQ(inPlace.sharedMemBytes, outOfPlace.sharedMemBytes) << nRanks << " " << bytes;
+      ASSERT_EQ(inPlace.args.size(), outOfPlace.args.size()) << nRanks << " " << bytes;
+      EXPECT_EQ(Reported(nRanks, bytes, kRecvbuff, kRecvbuff), Reported(nRanks, bytes)) << nRanks << " " << bytes;
+      if (outOfPlace.kernel == (LL128SplitSendPP<bf16, 0>())) {
+        ++split;
+        EXPECT_EQ(inPlace.Arg<int>(11), outOfPlace.Arg<int>(11)) << nRanks << " " << bytes;
+      }
+    }
+  }
+  EXPECT_GT(split, 0) << "no cell took the split send";
+  // 17 ranks at 256 KiB would need 137 + 16 x 9 sender blocks: no split, so the rule's spread in and out of place.
+  EXPECT_EQ(RunBytes(17, 256 << 10).kernel, LLTypeTier(true, ncclBfloat16, 17));
+  EXPECT_EQ(RunBytesInPlace(17, 256 << 10).kernel, LLTypeTier(true, ncclBfloat16, 17));
+}
+
+// Every rank of a call launches the same kernel family whatever its buffers: out of place or in place, 16 B aligned
+// or 8 B off, under each CTA policy, at rank counts and sizes on every side of the picks' edges.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, KernelFamilyIgnoresThisRanksBuffers) {
+  const std::pair<const void*, void*> buffers[] = {{kSendbuff, kRecvbuff},     {kRecvbuff, kRecvbuff},
+                                                   {kSendbuffOff8, kRecvbuff}, {kSendbuff, kRecvbuffOff8},
+                                                   {kRecvbuffOff8, kRecvbuffOff8}};
+  int ll128Cells = 0;
+  for (const int policy : {NCCL_CTA_POLICY_DEFAULT, NCCL_CTA_POLICY_EFFICIENCY, NCCL_CTA_POLICY_ZERO}) {
+    comm().config.CTAPolicy = policy;
+    for (const int nRanks : {2, 4, 8, 9, 12, 16, 17, 24, 32, 33, 48, 64, 96}) {
+      for (size_t bytes = 256; bytes <= (size_t{1} << 20); bytes *= 2) {
+        std::string family;
+        for (const auto& [send, recv] : buffers) {
+          const std::string got = Bf16Family(RunBytes(nRanks, bytes, send, recv).kernel);
+          ASSERT_NE(got, "unknown") << nRanks << " " << bytes;
+          if (family.empty()) {
+            family = got;
+            ll128Cells += family.rfind("LL128", 0) == 0 ? 1 : 0;
+          }
+          EXPECT_EQ(got, family) << "policy " << policy << ", " << nRanks << " ranks, " << bytes << " B, send "
+                                 << send << ", recv " << recv;
+        }
+      }
+    }
+  }
+  EXPECT_GT(ll128Cells, 0) << "no cell reached an LL128 pick";
+}
+
+// Rule edges: two ranks a warp at most (32 ranks yes, 33 and 64 no), egress to 4 MiB, from 832 KiB off the spread.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParRankRoundsAndEgressEdges) {
+  EXPECT_EQ(RunBytes(32, 8 << 10).kernel, (LL128SplitSendPP<bf16, 0>()));
+  EXPECT_EQ(RunBytes(33, 8 << 10).kernel, LLTypeTier(true, ncclBfloat16, 33));
+  const DdaLaunch& wide = RunBytes(64, 8 << 10);
+  EXPECT_EQ(wide.kernel, LLTypeTier(true, ncclBfloat16, 64));
+  EXPECT_EQ(wide.grid.x, 2u);
+  // 32 ranks: 31 x 135296 B is 4 MiB - 128 B of egress; 16 B more is past it and no 16 B shard, so the spread.
+  EXPECT_EQ(RunBytes(32, 135296).kernel, (LL128SplitSendPP<bf16, 0>()));
+  EXPECT_EQ(RunBytes(32, 135312).kernel, LLTypeTier(true, ncclBfloat16, 32));
+  // 9 ranks run the one-shot: 8 x 104 KiB is 832 KiB of egress, 16 B less keeps the rule's one-shot.
+  EXPECT_EQ(RunBytes(9, 104 << 10).kernel, (LL128SplitSendPP<bf16, 0>()));
+  const DdaLaunch& below = RunBytes(9, (104 << 10) - 16);
+  EXPECT_EQ(below.kernel, LLTypeTier(false, ncclBfloat16, 9));
+  EXPECT_EQ(below.grid.x, 52u);
+  EXPECT_EQ(below.block.x, 256u);
+  // 4 and 8 ranks: 768 and 448 KiB of egress keep the rule's one-shot.
+  EXPECT_EQ(RunBytes(4, 256 << 10).kernel, LLTypeTier(false, ncclBfloat16, 4));
+  EXPECT_EQ(RunBytes(8, 64 << 10).kernel, LLTypeTier(false, ncclBfloat16, 8));
+  // Where the rule runs the spread on 16 KiB shards or more it keeps it, whatever the egress.
+  const DdaLaunch& spread16 = RunBytes(16, 256 << 10);
+  EXPECT_EQ(spread16.kernel, LLTypeTier(true, ncclBfloat16, 16));
+  EXPECT_EQ(spread16.grid.x, 64u);
+  EXPECT_EQ(RunBytes(8, 512 << 10).kernel, LLTypeTier(true, ncclBfloat16, 8));
+  EXPECT_EQ(RunBytes(16, (256 << 10) - 16 * 16).kernel, (LL128OneShotPP<bf16, 0>()));  // shard 16 KiB - 16 B
+}
+
+// 17 ranks at 256 KiB send exactly 4 MiB of egress on 15420 B shards, where the spread rule picks the spread: the
+// LL128 split send takes it once its 137 + 16 x 9 blocks fit the CUs. 16 B more passes 4 MiB, and no 16 B shard
+// splits it, so the rule's spread runs.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParOneShotTakesExactly4MiBOfEgress) {
+  comm().ddaFabricMaxBlocks = 512;
+  comm().ddaLLEpochLen = 512;
+  const DdaLaunch& launch = RunBytes(17, 256 << 10);
+  EXPECT_EQ(launch.kernel, (LL128SplitSendPP<bf16, 0>()));
+  EXPECT_EQ(launch.grid.x, 281u);
+  ASSERT_EQ(launch.args.size(), 12u);
+  EXPECT_EQ(launch.Arg<int>(11), 137);
+  EXPECT_EQ(RunBytes(17, (256 << 10) + 16).kernel, LLTypeTier(true, ncclBfloat16, 17));
+}
+
+// Past 4 MiB of egress the LL128 peer-parallel two-shot takes whole 16 B shards from 128 KiB, a group a slice.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParTwoShotFrom128KiBShards) {
+  const DdaLaunch& launch = RunBytes(8, 1 << 20);
+  EXPECT_EQ(launch.kernel, (LL128TwoShotPP<bf16, 8>()));
+  EXPECT_EQ(launch.grid.x, 69u);
+  EXPECT_EQ(launch.block.x, 256u);
+  EXPECT_EQ(Reported(8, 1 << 20), 69u);
+  EXPECT_EQ(launch.sharedMemBytes, 256 / 32 * kSliceWire) << "a wire slice of LDS a warp";
+  ASSERT_EQ(launch.args.size(), 11u);
+  const size_t shard = (1 << 20) / 8;
+  EXPECT_EQ(launch.Arg<size_t>(3), shard);
+  EXPECT_EQ(launch.Arg<size_t>(8), (shard + kSliceData - 1) / kSliceData);
+  // 16 B under 128 KiB shards, and 64 KiB shards, keep the rule's spread.
+  EXPECT_EQ(RunBytes(8, (1 << 20) - 8 * 16).kernel, LLTypeTier(true, ncclBfloat16, 8));
+  const DdaLaunch& small = RunBytes(16, 1 << 20);
+  EXPECT_EQ(small.kernel, LLTypeTier(true, ncclBfloat16, 16));
+  EXPECT_EQ(small.grid.x, 256u);
+  EXPECT_EQ(RunBytes(32, 1 << 20).kernel, LLTypeTier(true, ncclBfloat16, 32));
+  // A message no rank count divides into 16 B shards keeps the rule.
+  EXPECT_EQ(RunBytes(12, 1 << 20).kernel, LLTypeTier(true, ncclBfloat16, 12));
+}
+
+// Wave64, another arch, or a launch cap keep the rule's launch.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParOffOtherArchesWave64AndCaps) {
+  const size_t bytes = 4096;  // 32 ranks: the spread on its one-shot grid, 1 block
+  ASSERT_EQ(RunBytes(32, bytes).kernel, (LL128SplitSendPP<bf16, 0>()));
+  comm().WarpSize = 64;
+  EXPECT_EQ(RunBytes(32, bytes).kernel, LLTypeTier(true, ncclBfloat16, 32));
+  EXPECT_EQ(RunBytes(32, bytes).grid.x, 1u);
+  EXPECT_EQ(Reported(32, bytes), 1u);
+  comm().WarpSize = 32;
+  comm().archName = const_cast<char*>("gfx950");
+  EXPECT_EQ(RunBytes(32, bytes).kernel, LLTypeTier(true, ncclBfloat16, 32));
+  comm().archName = const_cast<char*>("gfx1250");
+  comm().nRanks = 32;
+  const DdaLaunch& capped = RunOneLL(bytes / sizeof(bf16), ncclBfloat16, {16, 0});
+  EXPECT_EQ(capped.kernel, LLTypeTier(true, ncclBfloat16, 32));
+  EXPECT_EQ(capped.grid.x, 1u);
+}
+
+// Each datatype launches its own LL128 peer-parallel instance.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParEachDatatypeLaunchesItsOwnKernel) {
+  comm().nRanks = 32;
+  EXPECT_EQ(RunOneLL(4096 / 4, ncclFloat32).kernel, (LL128SplitSendPP<float, 0>()));
+  EXPECT_EQ(RunOneLL(4096 / 2, ncclFloat16).kernel, (LL128SplitSendPP<half, 0>()));
+  EXPECT_EQ(RunOneLL(4096 / 2, ncclBfloat16).kernel, (LL128SplitSendPP<bf16, 0>()));
+  EXPECT_EQ(RunOneLL(4096, ncclFloat8e4m3).kernel, (LL128SplitSendPP<dda::common::fp8e4m3, 0>()));
+  EXPECT_EQ(RunOneLL(4096, ncclFloat8e5m2).kernel, (LL128SplitSendPP<dda::common::fp8e5m2, 0>()));
+}
+
+// The LL128 picks' grids stay within the CUs and the LL epoch cells.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParGridsKeepTheEpochCells) {
+  comm().ddaLLEpochLen = 100;
+  EXPECT_EQ(RunBytes(16, 128 << 10).grid.x, 69u);  // 69 + 75 sender blocks would pass 100 cells: no split
+  EXPECT_EQ(RunBytes(16, 128 << 10).args.size(), 11u);
+  comm().ddaLLEpochLen = 40;
+  EXPECT_EQ(RunBytes(4, 1 << 20).grid.x, 40u);  // 547 slices on 40 blocks of four groups
+  EXPECT_EQ(RunBytes(4, 1 << 20).block.x, 512u);
+}
+
+// With the AllReduce LL128 tier off (RCCL_DDA_LL128=0 or RCCL_DDA_LL128_THRESHOLD=0) no LL128 kernel runs: the LL128
+// picks keep the rule's launch, one-shot and two-shot alike; the LL peer-parallel one-shot stays.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128TierOffKeepsTheRuleForTheLL128Picks) {
+  ASSERT_EQ(RunBytes(32, 4 << 10).kernel, (LL128SplitSendPP<bf16, 0>()));
+  ASSERT_EQ(RunBytes(8, 1 << 20).kernel, (LL128TwoShotPP<bf16, 8>()));
+  g_rcclDdaLL128Threshold = [](const ncclComm*, ncclFunc_t) { return size_t{0}; };
+  const DdaLaunch& spread = RunBytes(32, 4 << 10);
+  EXPECT_EQ(spread.kernel, LLTypeTier(true, ncclBfloat16, 32));
+  EXPECT_EQ(spread.grid.x, 1u);
+  EXPECT_EQ(Reported(32, 4 << 10), 1u);
+  EXPECT_EQ(RunBytesInPlace(32, 4 << 10).kernel, LLTypeTier(true, ncclBfloat16, 32));
+  EXPECT_EQ(RunBytes(8, 1 << 20).kernel, LLTypeTier(true, ncclBfloat16, 8));
+  EXPECT_EQ(RunBytes(16, 128 << 10).kernel, LLTypeTier(false, ncclBfloat16, 16));
+  EXPECT_EQ(RunBytes(32, 1024).kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>));
+  // Only the AllReduce entry gates them.
+  g_rcclDdaLL128Threshold = [](const ncclComm*, ncclFunc_t func) {
+    return func == ncclFuncAllReduce ? size_t{0} : size_t{256} << 20;
+  };
+  EXPECT_EQ(RunBytes(32, 4 << 10).kernel, LLTypeTier(true, ncclBfloat16, 32));
+}
+
+// RCCL_DDA_LL_AR_PEER_PARALLEL=0 keeps the rule's launch where the LL peer-parallel one-shot would run, also at 2 KiB,
+// where the LL128 one-shot would otherwise take the 32-rank spread; the LL128 picks past 2 KiB stay.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParOffKeepsTheRuleForItsMessages) {
+  params_["RCCL_DDA_LL_AR_PEER_PARALLEL"] = 0;
+  const DdaLaunch& oneShot = RunBytes(32, 1024);
+  EXPECT_EQ(oneShot.kernel, LLTypeTier(false, ncclBfloat16, 32));
+  EXPECT_EQ(oneShot.grid.x, 1u);
+  EXPECT_EQ(oneShot.block.x, 512u);
+  EXPECT_EQ(Reported(32, 1024), 1u);
+  EXPECT_EQ(RunBytesInPlace(32, 1024).kernel, LLTypeTier(false, ncclBfloat16, 32));
+  const DdaLaunch& spread = RunBytes(32, 2048);
+  EXPECT_EQ(spread.kernel, LLTypeTier(true, ncclBfloat16, 32));
+  EXPECT_EQ(spread.grid.x, 1u);
+  EXPECT_EQ(RunBytes(96, 512).kernel, LLTypeTier(false, ncclBfloat16, 96));
+  EXPECT_EQ(RunBytes(16, 2048).kernel, LLTypeTier(false, ncclBfloat16, 16));
+  EXPECT_EQ(RunBytes(32, 4 << 10).kernel, (LL128SplitSendPP<bf16, 0>()));
+  EXPECT_EQ(RunBytes(8, 1 << 20).kernel, (LL128TwoShotPP<bf16, 8>()));
+}
+
+// RCCL_DDA_LL128_AR_PEER_PARALLEL=0 takes the LL128 picks back to the rule's launch; the LL peer-parallel one stays.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParOffKeepsTheRuleForTheLL128Picks) {
+  params_["RCCL_DDA_LL128_AR_PEER_PARALLEL"] = 0;
+  EXPECT_EQ(RunBytes(32, 4 << 10).kernel, LLTypeTier(true, ncclBfloat16, 32));
+  EXPECT_EQ(RunBytes(8, 1 << 20).kernel, LLTypeTier(true, ncclBfloat16, 8));
+  EXPECT_EQ(RunBytes(32, 1024).kernel, KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>));
 }
 
 }  // namespace
