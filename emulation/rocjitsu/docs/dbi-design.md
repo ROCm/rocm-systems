@@ -555,8 +555,8 @@ address. `patch()` keeps such references on their data:
 - `Instrumentor` decodes the source `.text` once and runs indirect-branch
   discovery with a PC link table (`code/analysis/pc_links.h`). A getpc whose
   value is one fully built address in allocated data becomes a data reference
-  when its delta is a 64-bit literal, or a split add/addc whose high half is
-  also a literal.
+  when its delta is a 64-bit literal, or a split add/addc whose low half is a
+  literal and whose high half is a literal or an inline constant.
 - A getpc is code when every value discovery observes is a `.text` address
   that a jump or call uses. A code address that any other instruction reads,
   such as an add of a delta held in other SGPRs, a load through its
@@ -570,7 +570,10 @@ address. `patch()` keeps such references on their data:
   is not detected. Following values across blocks is future work.
 - Each reference becomes a `PcRelativeDataRelocation` for `replace_text()`,
   which writes the new delta from the getpc to the data's final address: the
-  64-bit literal, or the low and high 32 bits of a split chain.
+  64-bit literal, or the low and high 32 bits of a split chain. When the addc
+  takes an inline constant, only the low 32 bits are written; the hardware
+  carries them into the high half, so `replace_text()` fails if the new
+  delta's high 32 bits no longer equal the constant.
 - A getpc is never an anchor, so a chain's value does not depend on where its
   literals execute. When a trampoline replays the instruction holding a
   literal, the record names the copy that executes. A chain whose getpc a
@@ -578,9 +581,9 @@ address. `patch()` keeps such references on their data:
 - Chains to code need nothing, since `.text` is only appended to.
 
 Once growth moves storage after `.text`, `patch()` refuses any other getpc,
-such as an inline-constant high half to data, the subtract form, a delta held in
-other SGPRs, a chain finished after a branch, a load displaced from the raw PC,
-a lane stash, or a value discovery cannot follow. It refuses as well when the
+such as the subtract form, a delta held in other SGPRs, a chain finished after
+a branch, a load displaced from the raw PC, a lane stash, or a value discovery
+cannot follow. It refuses as well when the
 source `.text` does not decode end to end, since nothing is then known about its
 getpcs. The result publishes no ELF
 bytes; `refusal` holds `PatchRefusalCode::UnsupportedPcRelativeAddress` with the

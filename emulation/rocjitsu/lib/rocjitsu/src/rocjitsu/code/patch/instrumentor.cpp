@@ -740,7 +740,8 @@ pc_relative_data_relocations(std::span<const PcDataReferences::Reference> refere
     relocations.push_back({.target_getpc_offset = reference.getpc_offset,
                            .target_literal_offset = *low,
                            .source_target_vaddr = reference.target_vaddr,
-                           .target_high_literal_offset = high});
+                           .target_high_literal_offset = high,
+                           .fixed_high_half = reference.fixed_high_half});
   }
   return relocations;
 }
@@ -2800,16 +2801,23 @@ const PcDataReferences &Instrumentor::ensure_pc_data_references() {
     const PcLiteralOperands literals =
         getpc_links.empty() ? PcLiteralOperands{} : getpc_links.front().literals;
     const bool rebasable =
-        literals.form == PcLiteralForm::Lit64 ||
-        (literals.form == PcLiteralForm::SplitAdd && literals.high_offset.has_value());
+        literals.form == PcLiteralForm::Lit64 || literals.form == PcLiteralForm::SplitAdd;
     if (target.kind != PcLinkTargetKind::Data || !rebasable) {
       computed->unsupported.push_back(getpc);
       continue;
     }
-    computed->references.push_back(
-        {.getpc_offset = getpc,
-         .literals = literals,
-         .target_vaddr = sections[target.section_index].sh_addr + target.section_offset});
+    const uint64_t target_vaddr = sections[target.section_index].sh_addr + target.section_offset;
+    std::optional<uint32_t> fixed_high_half;
+    if (literals.form == PcLiteralForm::SplitAdd && !literals.high_offset) {
+      // A getpc leaves the address of the instruction after it.
+      const uint64_t delta =
+          target_vaddr - (sections[*text_index].sh_addr + getpc + sizeof(uint32_t));
+      fixed_high_half = static_cast<uint32_t>(delta >> 32);
+    }
+    computed->references.push_back({.getpc_offset = getpc,
+                                    .literals = literals,
+                                    .target_vaddr = target_vaddr,
+                                    .fixed_high_half = fixed_high_half});
   }
   return *computed;
 }

@@ -88,6 +88,9 @@ struct PcDataReferences {
     uint64_t getpc_offset = 0;
     PcLiteralOperands literals;
     uint64_t target_vaddr = 0;
+    /// The source delta's high 32 bits when the chain's addc takes an inline constant, which no
+    /// rebase can change.
+    std::optional<uint32_t> fixed_high_half;
   };
   std::vector<Reference> references;
   std::vector<uint64_t> unsupported;

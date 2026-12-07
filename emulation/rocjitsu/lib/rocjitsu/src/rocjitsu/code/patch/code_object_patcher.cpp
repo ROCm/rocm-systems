@@ -1702,9 +1702,10 @@ bool CodeObjectPatcher::replace_text(
   };
   for (const PcRelativeDataRelocation &relocation : data_relocations) {
     const bool split = relocation.target_high_literal_offset.has_value();
-    if (!fits_in_text(relocation.target_getpc_offset, sizeof(uint32_t)) ||
+    const bool low_only = relocation.fixed_high_half.has_value();
+    if ((split && low_only) || !fits_in_text(relocation.target_getpc_offset, sizeof(uint32_t)) ||
         !fits_in_text(relocation.target_literal_offset,
-                      split ? sizeof(uint32_t) : sizeof(uint64_t)) ||
+                      split || low_only ? sizeof(uint32_t) : sizeof(uint64_t)) ||
         (split && !fits_in_text(*relocation.target_high_literal_offset, sizeof(uint32_t)))) {
       return false;
     }
@@ -1852,6 +1853,14 @@ bool CodeObjectPatcher::replace_text(
       const auto high_half = static_cast<uint32_t>(delta >> 32);
       std::memcpy(text + resolved.relocation.target_literal_offset, &low_half, sizeof(low_half));
       std::memcpy(text + *high, &high_half, sizeof(high_half));
+      continue;
+    }
+    if (const std::optional<uint32_t> fixed = resolved.relocation.fixed_high_half) {
+      if (static_cast<uint32_t>(delta >> 32) != *fixed) {
+        return false;
+      }
+      const auto low_half = static_cast<uint32_t>(delta);
+      std::memcpy(text + resolved.relocation.target_literal_offset, &low_half, sizeof(low_half));
       continue;
     }
     std::memcpy(text + resolved.relocation.target_literal_offset, &delta, sizeof(delta));

@@ -203,48 +203,79 @@ void move_rodata_below_text(std::vector<uint8_t> &image) {
   test_support::write_elf_struct_for_test(image, symbol_offset, symbol);
 }
 
+constexpr uint64_t kInlineHighAddc = 12;
 constexpr uint64_t kInlineHighLoad = 16;
+constexpr uint16_t kInlineZero = 128;
 
 // getpc s[4:5]; s_add_u32 s4, lo; s_addc_u32 s5, 0; s_load_dwordx2 s[6:7], s[4:5]; s_endpgm. The
-// inline-zero high half leaves no literal to rewrite.
-[[nodiscard]] std::vector<uint8_t> make_inline_high_chain_kernel(bool rodata_below_text) {
+// addc takes an inline zero, so only the low literal can be rewritten.
+[[nodiscard]] std::vector<uint8_t> make_inline_high_chain_kernel() {
   const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
   const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, kLiteralOperand, kArch);
-  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, 128, kArch);
+  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, kInlineZero, kArch);
   const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(6, 4, 0, kArch);
   const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
   EXPECT_TRUE(getpc.succeeded() && low.succeeded() && high.succeeded() && load.succeeded() &&
               end.succeeded());
   constexpr uint64_t kTextSize = 7 * sizeof(uint32_t);
   constexpr uint64_t kDelta = kTextSize + kLoadAlign - sizeof(uint32_t);
-  std::vector<uint8_t> image =
+  return test::with_descriptor_metadata(
       test::make_amdgpu_kernel_elf({getpc.value(), low.value(), static_cast<uint32_t>(kDelta),
                                     high.value(), load.value()[0], load.value()[1], end.value()},
-                                   0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950);
+                                   0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950),
+      kArch);
+}
+
+TEST(PcRelativeRebase, FindsADataChainWhoseAddcTakesAnInlineZero) {
+  const std::vector<uint8_t> image = make_inline_high_chain_kernel();
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  Instrumentor instrumentor(source, kArch);
+  const PcDataReferences &found = InstrumentorTestAccess::pc_data_references(instrumentor);
+  EXPECT_TRUE(found.unsupported.empty());
+  ASSERT_EQ(found.references.size(), 1u);
+  const PcDataReferences::Reference &reference = found.references.front();
+  EXPECT_EQ(reference.target_vaddr, section_vaddr(source, ".rodata"));
+  EXPECT_EQ(reference.literals.form, PcLiteralForm::SplitAdd);
+  EXPECT_EQ(reference.literals.low_offset, kLowLiteral);
+  EXPECT_FALSE(reference.literals.high_offset.has_value());
+  EXPECT_EQ(reference.fixed_high_half, 0u);
+}
+
+constexpr uint64_t kSgprLoad = 28;
+
+// getpc s[4:5]; s_mov_b32 s8, lo; s_mov_b32 s9, hi; s_add_u32 s4, s4, s8; s_addc_u32 s5, s5, s9;
+// s_load_dwordx2 s[6:7], s[4:5]; s_endpgm reaches .rodata through adds discovery cannot evaluate.
+[[nodiscard]] std::vector<uint8_t> make_sgpr_delta_chain_kernel(bool rodata_below_text) {
+  const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
+  const util::FailureOr<uint32_t> low_delta = build_s_mov_b32(8, kLiteralOperand, kArch);
+  const util::FailureOr<uint32_t> high_delta = build_s_mov_b32(9, kLiteralOperand, kArch);
+  const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, 8, kArch);
+  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, 9, kArch);
+  const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(6, 4, 0, kArch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
+  EXPECT_TRUE(getpc.succeeded() && low_delta.succeeded() && high_delta.succeeded() &&
+              low.succeeded() && high.succeeded() && load.succeeded() && end.succeeded());
+  constexpr uint64_t kTextSize = 10 * sizeof(uint32_t);
+  constexpr uint64_t kDelta = kTextSize + kLoadAlign - sizeof(uint32_t);
+  std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
+      {getpc.value(), low_delta.value(), static_cast<uint32_t>(kDelta), high_delta.value(), 0,
+       low.value(), high.value(), load.value()[0], load.value()[1], end.value()},
+      0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950);
   if (rodata_below_text) {
     move_rodata_below_text(image);
   }
   return test::with_descriptor_metadata(image, kArch);
 }
 
-TEST(PcRelativeRebase, SkipsDataChainsWithoutAHighLiteral) {
-  const std::vector<uint8_t> image = make_inline_high_chain_kernel(/*rodata_below_text=*/false);
-  const AmdGpuCodeObject source(image.data(), image.size());
-  ASSERT_TRUE(source.is_valid());
-  Instrumentor instrumentor(source, kArch);
-  const PcDataReferences &found = InstrumentorTestAccess::pc_data_references(instrumentor);
-  EXPECT_TRUE(found.references.empty());
-  EXPECT_EQ(found.unsupported, std::vector<uint64_t>{0});
-}
-
 TEST(PcRelativeRebase, RefusesAGetpcItCannotRebaseOnlyWhenStorageMoves) {
   for (const bool rodata_below_text : {false, true}) {
     SCOPED_TRACE(rodata_below_text);
-    const std::vector<uint8_t> image = make_inline_high_chain_kernel(rodata_below_text);
+    const std::vector<uint8_t> image = make_sgpr_delta_chain_kernel(rodata_below_text);
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
     Instrumentor instrumentor(source, kArch);
-    instrumentor.add_point_by_offset(kInlineHighLoad);
+    instrumentor.add_point_by_offset(kSgprLoad);
     const Instrumentor::ValidationResult validation = instrumentor.validate_points();
     const InstrumentedCodeObject result = instrumentor.patch();
     if (rodata_below_text) {
@@ -284,37 +315,6 @@ TEST(PcRelativeRebase, RefusesAJumpWhoseHighHalfIsInlineMinusOne) {
   const InstrumentedCodeObject result = instrumentor.patch();
   ASSERT_TRUE(result.refusal.has_value());
   EXPECT_EQ(result.refusal->offset, 4u);
-}
-
-TEST(PcRelativeRebase, RefusesADeltaHeldInOtherSgprs) {
-  // getpc s[4:5]; s_mov_b32 s8, lo; s_mov_b32 s9, hi; s_add_u32 s4, s4, s8; s_addc_u32 s5, s5, s9;
-  // s_load_dwordx2 s[6:7], s[4:5]; s_endpgm reaches .rodata through adds discovery cannot evaluate.
-  const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(4, kArch);
-  const util::FailureOr<uint32_t> low_delta = build_s_mov_b32(8, kLiteralOperand, kArch);
-  const util::FailureOr<uint32_t> high_delta = build_s_mov_b32(9, kLiteralOperand, kArch);
-  const util::FailureOr<uint32_t> low = build_s_add_u32(4, 4, 8, kArch);
-  const util::FailureOr<uint32_t> high = build_s_addc_u32(5, 5, 9, kArch);
-  const util::FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(6, 4, 0, kArch);
-  const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
-  ASSERT_TRUE(getpc.succeeded() && low_delta.succeeded() && high_delta.succeeded() &&
-              low.succeeded() && high.succeeded() && load.succeeded() && end.succeeded());
-  constexpr uint64_t kTextSize = 10 * sizeof(uint32_t);
-  constexpr uint64_t kDelta = kTextSize + kLoadAlign - sizeof(uint32_t);
-  constexpr uint64_t kSgprLoad = 28;
-  const std::vector<uint8_t> image = test::with_descriptor_metadata(
-      test::make_amdgpu_kernel_elf({getpc.value(), low_delta.value(), static_cast<uint32_t>(kDelta),
-                                    high_delta.value(), 0, low.value(), high.value(),
-                                    load.value()[0], load.value()[1], end.value()},
-                                   0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950),
-      kArch);
-  const AmdGpuCodeObject source(image.data(), image.size());
-  ASSERT_TRUE(source.is_valid());
-  Instrumentor instrumentor(source, kArch);
-  instrumentor.add_point_by_offset(kSgprLoad);
-  const InstrumentedCodeObject result = instrumentor.patch();
-  ASSERT_TRUE(result.refusal.has_value());
-  EXPECT_EQ(result.refusal->code, PatchRefusalCode::UnsupportedPcRelativeAddress);
-  EXPECT_EQ(result.refusal->offset, 0u);
 }
 
 // A kernel whose raw PC from the getpc at 0 becomes a .rodata address outside the getpc's block
@@ -371,7 +371,7 @@ TEST(PcRelativeRebase, RefusesARawPcThatBecomesDataOutsideItsChain) {
 }
 
 TEST(PcRelativeRebase, ExplicitEntriesCarryTheRefusal) {
-  const std::vector<uint8_t> image = make_inline_high_chain_kernel(/*rodata_below_text=*/false);
+  const std::vector<uint8_t> image = make_sgpr_delta_chain_kernel(/*rodata_below_text=*/false);
   const AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
   const Section &text = *source.text_sections().front();
@@ -383,7 +383,7 @@ TEST(PcRelativeRebase, ExplicitEntriesCarryTheRefusal) {
       {.register_growth = std::nullopt,
        .entries = {{.descriptor_file_offset = kernels.front().descriptor_file_offset,
                     .register_growth = std::nullopt}}});
-  instrumentor.add_point_by_offset(kInlineHighLoad);
+  instrumentor.add_point_by_offset(kSgprLoad);
   const Instrumentor::ValidationResult validation = instrumentor.validate_points();
   const InstrumentedCodeObject result = instrumentor.patch();
   ASSERT_TRUE(validation.refusal.has_value());
@@ -441,7 +441,7 @@ TEST(PcRelativeRebase, IgnoresTheChainOfAGetpcAReplacementRemoves) {
       SCOPED_TRACE(rebasable);
       SCOPED_TRACE(deletions.size());
       const std::vector<uint8_t> image = rebasable ? make_rodata_chain_kernel()
-                                                   : make_inline_high_chain_kernel(
+                                                   : make_sgpr_delta_chain_kernel(
                                                          /*rodata_below_text=*/false);
       const AmdGpuCodeObject source(image.data(), image.size());
       ASSERT_TRUE(source.is_valid());
@@ -481,10 +481,11 @@ struct PatchedChain {
   uint32_t high = 0;
 };
 
-// Patch one probe-less point at @p anchor and read the chain's literals where they execute: in
-// place, or in the trampoline copy when the point displaces the instruction holding them.
-void patch_chain(uint64_t anchor, bool skip_rebase, PatchedChain &out) {
-  const std::vector<uint8_t> image = make_rodata_chain_kernel();
+// Patch one probe-less point at @p anchor of @p image and read the chain's low literal and the word
+// at @p high_word where they execute: in place, or in the trampoline copy when the point displaces
+// the instruction holding them.
+void patch_chain(const std::vector<uint8_t> &image, uint64_t anchor, uint64_t high_word,
+                 bool skip_rebase, PatchedChain &out) {
   const AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
   const std::optional<uint64_t> source_rodata = section_vaddr(source, ".rodata");
@@ -512,7 +513,7 @@ void patch_chain(uint64_t anchor, bool skip_rebase, PatchedChain &out) {
   };
   out.expected_delta = *rodata - (kTextVaddr + sizeof(uint32_t));
   out.low = text_word(patched, executing(kLowLiteral));
-  out.high = text_word(patched, executing(kHighLiteral));
+  out.high = text_word(patched, executing(high_word));
 }
 
 TEST(PcRelativeRebase, RewritesADataChainWhereverItsLiteralsExecute) {
@@ -520,15 +521,32 @@ TEST(PcRelativeRebase, RewritesADataChainWhereverItsLiteralsExecute) {
   for (const uint64_t anchor : {kLoad, uint64_t{4}, uint64_t{12}}) {
     SCOPED_TRACE(anchor);
     PatchedChain chain;
-    ASSERT_NO_FATAL_FAILURE(patch_chain(anchor, /*skip_rebase=*/false, chain));
+    ASSERT_NO_FATAL_FAILURE(patch_chain(make_rodata_chain_kernel(), anchor, kHighLiteral,
+                                        /*skip_rebase=*/false, chain));
     EXPECT_EQ(chain.low, static_cast<uint32_t>(chain.expected_delta));
     EXPECT_EQ(chain.high, static_cast<uint32_t>(chain.expected_delta >> 32));
   }
 }
 
+TEST(PcRelativeRebase, RewritesOnlyTheLowLiteralUnderAnInlineZeroHighHalf) {
+  // At the load nothing moves; at the low add or the addc the anchor's copy holds the word.
+  const util::FailureOr<uint32_t> addc = build_s_addc_u32(5, 5, kInlineZero, kArch);
+  ASSERT_TRUE(addc.succeeded());
+  for (const uint64_t anchor : {kInlineHighLoad, uint64_t{4}, kInlineHighAddc}) {
+    SCOPED_TRACE(anchor);
+    PatchedChain chain;
+    ASSERT_NO_FATAL_FAILURE(patch_chain(make_inline_high_chain_kernel(), anchor, kInlineHighAddc,
+                                        /*skip_rebase=*/false, chain));
+    ASSERT_EQ(chain.expected_delta >> 32, 0u);
+    EXPECT_EQ(chain.low, static_cast<uint32_t>(chain.expected_delta));
+    EXPECT_EQ(chain.high, addc.value());
+  }
+}
+
 TEST(PcRelativeRebase, WithoutTheRebaseTheChainKeepsItsSourceDelta) {
   PatchedChain chain;
-  ASSERT_NO_FATAL_FAILURE(patch_chain(kLoad, /*skip_rebase=*/true, chain));
+  ASSERT_NO_FATAL_FAILURE(
+      patch_chain(make_rodata_chain_kernel(), kLoad, kHighLiteral, /*skip_rebase=*/true, chain));
   constexpr uint64_t kSourceDelta = 8 * sizeof(uint32_t) + kLoadAlign - sizeof(uint32_t);
   EXPECT_EQ(chain.low, static_cast<uint32_t>(kSourceDelta));
   EXPECT_NE(chain.low, static_cast<uint32_t>(chain.expected_delta));

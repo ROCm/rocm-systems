@@ -612,6 +612,67 @@ TEST(RelocationFunctionTable, PatcherRejectsSplitDataLiteralOutsideText) {
   }
 }
 
+TEST(RelocationFunctionTable, PatcherRebasesOnlyTheLowLiteralUnderAFixedHighHalf) {
+  const auto image = make_relocation_function_table_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  CodeObjectPatcher patcher(object);
+
+  // As in PatcherRebasesSplitDataLiterals, but each addc takes an inline constant. The second low
+  // literal is the last word of the text, which is room for 32 bits only.
+  const std::array<uint32_t, 6> expanded_text = {0xbf800000u, 0xbf800000u, 0xbf800000u,
+                                                 0xbf800000u, 0xbf800000u, 0xbf800000u};
+  const std::array<PcRelativeDataRelocation, 2> data_mappings = {
+      PcRelativeDataRelocation{.target_getpc_offset = 0,
+                               .target_literal_offset = 4,
+                               .source_target_vaddr = 0x3000,
+                               .target_high_literal_offset = std::nullopt,
+                               .fixed_high_half = 0},
+      PcRelativeDataRelocation{.target_getpc_offset = 12,
+                               .target_literal_offset = 20,
+                               .source_target_vaddr = 0x2018,
+                               .target_high_literal_offset = std::nullopt,
+                               .fixed_high_half = 0},
+  };
+  const auto bytes = std::span<const uint8_t>(
+      reinterpret_cast<const uint8_t *>(expanded_text.data()), sizeof(expanded_text));
+  ASSERT_TRUE(patcher.replace_text(bytes, {}, data_mappings));
+
+  const auto patched = patcher.emit();
+  std::array<uint32_t, 6> words{};
+  std::memcpy(words.data(), patched.data() + patcher.text_offset(), sizeof(words));
+  EXPECT_EQ(words[1], 0x3008u - 0x1004u);
+  EXPECT_EQ(words[5], 0x2020u - 0x1010u);
+  for (const size_t untouched : {size_t{0}, size_t{2}, size_t{3}, size_t{4}}) {
+    EXPECT_EQ(words[untouched], 0xbf800000u) << untouched;
+  }
+}
+
+TEST(RelocationFunctionTable, PatcherRejectsADeltaThatOutgrowsItsFixedHighHalf) {
+  const auto image = make_relocation_function_table_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  const std::array<uint32_t, 6> expanded_text = {0xbf800000u, 0xbf800000u, 0xbf800000u,
+                                                 0xbf800000u, 0xbf800000u, 0xbf800000u};
+  const auto bytes = std::span<const uint8_t>(
+      reinterpret_cast<const uint8_t *>(expanded_text.data()), sizeof(expanded_text));
+  // The new delta's high half is 0, so an addc of 1 cannot reach the target; and a record cannot
+  // both name a high literal and fix the high half.
+  for (const std::optional<uint64_t> high_literal :
+       {std::optional<uint64_t>{}, std::optional<uint64_t>{8}}) {
+    SCOPED_TRACE(high_literal.has_value());
+    CodeObjectPatcher patcher(object);
+    const std::array<PcRelativeDataRelocation, 1> data_mappings = {
+        PcRelativeDataRelocation{.target_getpc_offset = 0,
+                                 .target_literal_offset = 4,
+                                 .source_target_vaddr = 0x3000,
+                                 .target_high_literal_offset = high_literal,
+                                 .fixed_high_half = high_literal ? 0u : 1u},
+    };
+    EXPECT_FALSE(patcher.replace_text(bytes, {}, data_mappings));
+  }
+}
+
 TEST(RelocationFunctionTable, PatcherRejectsRelativeTextAddendWithoutExactOffsetMap) {
   const auto image = make_relocation_function_table_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
