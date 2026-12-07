@@ -549,6 +549,13 @@ void RemoteDriver::watch_disconnect(int socket) {
 }
 
 int RemoteDriver::open() {
+  if (open_connection() < 0) {
+    return -1;
+  }
+  return reissue_synthetic_kfd_fd();
+}
+
+int RemoteDriver::open_connection() {
   assert(sock_ >= 0 && "open called on disconnected RemoteDriver");
   ptracer_verdict_.reset();
   closing_.store(false, std::memory_order_release);
@@ -657,12 +664,10 @@ int RemoteDriver::open() {
   // open() whose effect outlives the connection that prompted it.
   ptracer_verdict_ = authorize_daemon_address_space_access(sock_);
 
-  const int fd = reissue_synthetic_kfd_fd();
-  if (fd < 0 || !on_disconnect_) {
-    return fd;
+  if (!on_disconnect_) {
+    return 0;
   }
   if (shutdown_efd_ < 0) {
-    syscall(SYS_close, fd);
     errno = EMFILE;
     return -1;
   }
@@ -675,12 +680,11 @@ int RemoteDriver::open() {
       },
       this);
   if (started != 0) {
-    syscall(SYS_close, fd);
     errno = started;
     return -1;
   }
   disconnect_monitor_started_ = true;
-  return fd;
+  return 0;
 }
 
 const Sysfs::GpuInfo *RemoteDriver::gpu_info_for_render_minor(uint32_t minor) const {
@@ -738,8 +742,13 @@ int RemoteDriver::reissue_synthetic_kfd_fd() {
   }
   // Use the raw syscall, not fcntl(): this shared object exports an interposed
   // fcntl with default visibility, so an unqualified call would re-enter the
-  // shim (reserve_dup_backend/untrack_dup, fd_mutex_) for a plain eventfd dup.
+  // shim for a plain eventfd dup.
   int fd = static_cast<int>(syscall(SYS_fcntl, raw_fd, F_DUPFD_CLOEXEC, fd_min));
+  // Independent opens can fill the preferred high range. The original
+  // eventfd already carries CLOEXEC and remains usable in that case.
+  if (fd < 0 && (errno == EMFILE || errno == EINVAL)) {
+    return raw_fd;
+  }
   syscall(SYS_close, raw_fd);
   return fd;
 }

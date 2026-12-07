@@ -501,22 +501,8 @@ public:
   [[nodiscard]] int fd() const override { return fd_.load(std::memory_order_acquire); }
   [[nodiscard]] uint32_t local_process_id() const { return local_process_id_; }
 
-  /// @brief Forget the primary KFD fd number without touching the process.
-  /// @details Used by the interposer when dup2/dup3 atomically overwrites the
-  /// primary KFD fd number: the number no longer refers to this driver, so stop
-  /// classifying it as the local primary (fd() must no longer match it). Only
-  /// clears if @p fd matches the current primary, so a stale call is a no-op.
-  /// @returns kClearedDropRef if @p fd matched and was cleared (the local primary
-  ///          holds one counted open reference, so the caller drops it via
-  ///          close()); kNotPrimary if it did not match (a concurrent overwrite
-  ///          won the race), so the caller must not release a reference.
-  /// @details Runs under process_mutex_ so the CAS on fd_ is serialized with
-  /// open()'s fd creation/selection/return: a racing dup2 can no longer clear
-  /// fd_ in the window between open() publishing it and open() returning it, so
-  /// open() never hands back -1 or an already-overwritten descriptor. Lock-free
-  /// readers (driver_fd()/kfd_backend_of()/is_kfd_primary()) still observe fd_
-  /// atomically.
-  [[nodiscard]] PrimaryInvalidation invalidate_primary_fd(int fd) override;
+  [[nodiscard]] int open_app_backing() override { return open(); }
+  bool invalidate_primary_fd(int fd) override;
 
   /// @brief Open-reference count of the local process, or 0 if none is alive.
   /// @details Each live KFD fd (the primary plus every dup) holds one reference;

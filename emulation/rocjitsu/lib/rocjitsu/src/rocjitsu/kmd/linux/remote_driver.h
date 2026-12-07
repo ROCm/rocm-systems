@@ -158,12 +158,12 @@ public:
   /// @retval -1 Handshake failed (socket error or daemon rejected).
   int open() override;
 
-  /// @brief Mint a fresh synthetic KFD fd WITHOUT reconnecting or re-handshaking.
-  /// @details Used when the interposer's cached primary fd number was lost (e.g.
-  /// dup2 overwrote it) but the RPC connection is still live and must keep a
-  /// valid primary fd number to hand back to open("/dev/kfd"). Unlike open(),
-  /// this performs no RPC and does not disturb the connection/metadata.
-  /// @retval >=0 A new synthetic KFD fd. @retval -1 eventfd creation failed.
+  /// @brief Handshake and start the disconnect monitor without allocating
+  /// the application descriptor. Returns zero on success or -1 on failure.
+  [[nodiscard]] int open_connection();
+
+  /// @brief Allocate a pollable application descriptor without RPC. The
+  /// interposer serializes this with fd replacement after open_connection().
   [[nodiscard]] int reissue_synthetic_kfd_fd();
 
   /// @brief Send RPC_CLOSE, receive its result, and release local RPC resources.
