@@ -144,7 +144,10 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload, Metadata, Pi
       int spins = 0;
       while (sendConnHeadCache + NCCL_STEPS < sendConnHead + 1) {
         __builtin_amdgcn_s_sleep(1);
-        sendConnHeadCache = atomicAdd((unsigned long long*)sendConnHeadPtr, 0);
+        // The receiver, another GPU, writes head; over SHM it is in host memory, where a device-scope read can stay
+        // stale and deadlock the ring.
+        sendConnHeadCache =
+          __scoped_atomic_load_n((uint64_t*)sendConnHeadPtr, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
         if (checkAbort(abort, 1, spins)) break;
       }
       if (sendConnFifo) {
