@@ -1306,7 +1306,8 @@ rdc_status_t rdc_device_get_component_version(rdc_handle_t p_rdc_handle, rdc_com
  *  @param[in] p_rdc_handle The RDC handler.
  *
  *  @param[in] type The type of the group. RDC_GROUP_DEFAULT includes all the
- *  GPUs on the node, and RDC_GROUP_EMPTY creates an empty group.
+ *  GPUs on the node, and RDC_GROUP_EMPTY creates an empty group. For another
+ *  value, the call returns ::RDC_ST_BAD_PARAMETER and creates no group.
  *
  *  @param[in] group_name The group name specified as NULL terminated C String.
  *  A name must be valid UTF-8 (RFC 3629) and hold no control character: no C0
@@ -1436,6 +1437,8 @@ rdc_status_t rdc_group_field_create(rdc_handle_t p_rdc_handle, uint32_t num_fiel
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_FLDGROUP_NOT_FOUND is returned if the field group does not exist.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned for field group 0, RDC's own group of
+ *  the fields of job statistics.
  */
 rdc_status_t rdc_group_field_add_field(rdc_handle_t p_rdc_handle,
                                        rdc_field_grp_t rdc_field_group_id, rdc_field_t field_id);
