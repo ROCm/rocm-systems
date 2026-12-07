@@ -47,6 +47,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - A non-root `rdcd` no longer refuses to start when it cannot read the lock file of the root `rdcd`, `/var/run/rdcd.lock`. It still stops when it can read that file and the root `rdcd` holds it.
 
+- **`rdc_get_num_partition()` returns 1 for each GPU that RDC lists in a partition mode such as DPX or CPX**, so programs that add the partitions of every listed GPU, such as dynolog, no longer fail. `RDC_FI_GPU_PARTITION_COUNT` still reports how many partitions the GPU is split into.
+  - With this `rdcd`, an `rdci` from ROCm 10.1 or 10.2 rejects `rdci dmon -i gS.P` for P above 0 and shows no partitions in `rdci discovery -i`.
+
 ### Resolved Issues
 
 - `rdcd` no longer keeps a thread and memory for each policy registration whose client went away, and no longer hangs at shutdown while policy registrations arrive. Unregistering the policies of a group also ends a registration whose client stays connected but stopped reading notifications.
@@ -175,6 +178,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdcd` no longer crashes during `rdci diag`, and later diagnostic runs and profiler fields keep working. Repeated `rdci diag` runs also no longer use up GPU memory in `rdcd`.
   - After the first `rdci diag`, `rdcd` keeps the ROCm runtime loaded until it stops, as it already does after the first profiler field read, so changing the GPU partition mode needs `rdcd` stopped. `rdci diag` requests now run one at a time.
+
+- A GPU that cannot count `RDC_FI_PROF_SIMD_UTILIZATION`, such as an AMD Instinct MI450 series GPU, no longer samples its other profiler fields for 500 ms when that field is watched. They use the 100 ms window, as when it is not watched, so raw counts such as `RDC_FI_PROF_ACTIVE_CYCLES` and `RDC_FI_PROF_ELAPSED_CYCLES` of such a GPU cover 100 ms instead of 500 ms.
 
 - The node topology diagnostic names the GPUs of each pair by index.
 

@@ -19,7 +19,7 @@ template <int Lanes, bool Multiply, typename Function> void check(Function funct
     // Loose and fallback-permitted modes retain selectors/signs while allowing
     // native rounding. Use exactly representable values to isolate that contract.
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE}) {
+         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       uint32_t a_words[2][Lanes] = {}, b_words[2][Lanes] = {}, output[2][Lanes] = {};
       a_words[0][0] = 0x40000000U;
       a_words[1][0] = 0x40400000U;

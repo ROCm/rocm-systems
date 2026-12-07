@@ -249,13 +249,14 @@ def _detect_arch(rocminfo_lines: List[str]) -> Optional[Tuple[str, int]]:
     unsupported_gpu_arch: Set[str] = set()
 
     for idx, line_text in enumerate(rocminfo_lines):
-        # The regex stops at the first non-alphanumeric character (e.g. `-`)
-        # on purpose: variants like gfx1250-strict map to their base arch gfx1250.
         gpu_arch = search_pattern(
-            r"^\s*Name\s*:\s* ([Gg][Ff][Xx][a-zA-Z0-9]+).*\s*$", line_text
+            r"^\s*Name\s*:\s* ([Gg][Ff][Xx][\w-]+)\s*$", line_text
         )
         if not gpu_arch:
             continue
+        # gfx1250-strict GPUs are profiled as gfx1250.
+        if gpu_arch == "gfx1250-strict":
+            gpu_arch = "gfx1250"
 
         if gpu_arch in supported_gpu_arch:
             return (gpu_arch, idx)

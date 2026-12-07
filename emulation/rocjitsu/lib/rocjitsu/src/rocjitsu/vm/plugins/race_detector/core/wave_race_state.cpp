@@ -428,7 +428,7 @@ void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCount
       if (eventComplete) {
         retireEventRegisters(eventId);
         detector->markEventWaveComplete(eventId);
-        if (!events.isTrimmable(eventId)) {
+        if (events.status(eventId) == EventStatus::WAVE_COMPLETE) {
           // An event whose LDS access completed earlier is already queued for a
           // barrier while its LDS bytes are live, and leaves that queue only
           // when a barrier retires it.
