@@ -18,7 +18,7 @@ using backend::asic_info;
 using backend::pci_address;
 using backend::port_info;
 using backend::rdma_info;
-using backend::stat_entry;
+using backend::stat_view;
 
 /**
  * @brief Bitfield union for selecting which NIC RDMA metrics to collect.

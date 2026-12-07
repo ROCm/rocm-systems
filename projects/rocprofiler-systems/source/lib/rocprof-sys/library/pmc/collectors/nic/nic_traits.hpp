@@ -35,7 +35,7 @@ using ::rocprofsys::pmc::nic_device_filter;
  *
  * @note This traits class bridges the NIC-specific requirements to the base::collector:
  * - Name-based device filtering (vs GPU's index-based filtering)
- * - Device context storage for NIC-specific API signatures (device_name, product_name)
+ * - Device context storage for NIC-specific API signatures (device_name, vendor_name)
  * - Agent registration during device enumeration
  *
  * @tparam BackendProvider Device provider type.
@@ -130,7 +130,7 @@ struct nic_traits
 
             if(should_include)
             {
-                if(!device->is_supported())
+                if(!device->discover())
                 {
                     // Warn only when the user explicitly requested this device; under
                     // ALL an unsupported (e.g. non-RDMA) NIC is expected, not an error.
