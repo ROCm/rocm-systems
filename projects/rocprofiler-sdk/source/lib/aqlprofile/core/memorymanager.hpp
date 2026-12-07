@@ -266,45 +266,13 @@ public:
         return extra_output_buffers.back().get();
     }
 
-    struct HostBuffer
-    {
-        std::unique_ptr<void, MemoryDeleter> data = nullptr;
-        size_t                               size = 0;
-    };
-
     // Host-visible, GPU-mapped scratch used as the landing buffer for trace readback.
-    HostBuffer AcquireHostBuffer(size_t size)
+    std::unique_ptr<void, MemoryDeleter> AllocHostBuffer(size_t size)
     {
-        HostBuffer buffer{};
-        {
-            auto lock = std::lock_guard{host_buffer_mutex};
-            std::swap(buffer, host_buffer);
-        }
-        if(buffer.data && buffer.size >= size) return buffer;
-        buffer = {};
-
         aqlprofile_buffer_desc_flags_t flags{};
         flags.host_access = flags.device_access = true;
         flags.memory_hint                       = AQLPROFILE_MEMORY_HINT_HOST;
-
-        size_t rounded = MIN_HOST_BUFFER_SIZE;
-        while(rounded < size)
-            rounded *= 2;
-        if(rounded > size)
-        {
-            try
-            {
-                return HostBuffer{AllocMemory(rounded, flags), rounded};
-            } catch(hsa_status_t)
-            {}
-        }
-        return HostBuffer{AllocMemory(size, flags), size};
-    }
-
-    void ReleaseHostBuffer(HostBuffer buffer)
-    {
-        auto lock = std::lock_guard{host_buffer_mutex};
-        if(buffer.size > host_buffer.size) std::swap(buffer, host_buffer);
+        return AllocMemory(size, flags);
     }
 
     void* AddExtraCmdBuf(size_t size)
@@ -382,10 +350,6 @@ protected:
 
     std::vector<std::unique_ptr<void, MemoryDeleter>> extra_output_buffers{};
     std::vector<std::unique_ptr<void, MemoryDeleter>> extra_cmd_buffers{};
-
-    static constexpr size_t MIN_HOST_BUFFER_SIZE = 1 << 20;
-    std::mutex              host_buffer_mutex{};
-    HostBuffer              host_buffer{};
 };
 
 class CodeobjMemoryManager : public MemoryManager

@@ -405,33 +405,6 @@ TEST(TraceMemoryManagerTest, GetBufferPacketsReturnsAllocationFailure)
 
 namespace
 {
-struct alloc_counts_t
-{
-    size_t allocs   = 0;
-    size_t deallocs = 0;
-};
-
-hsa_status_t
-counting_alloc(void** ptr, size_t size, aqlprofile_buffer_desc_flags_t flags, void* data)
-{
-    ++static_cast<alloc_counts_t*>(data)->allocs;
-    return dummy_alloc(ptr, size, flags, nullptr);
-}
-
-void
-counting_dealloc(void* ptr, void* data)
-{
-    ++static_cast<alloc_counts_t*>(data)->deallocs;
-    dummy_dealloc(ptr, nullptr);
-}
-
-hsa_status_t
-limited_alloc(void** ptr, size_t size, aqlprofile_buffer_desc_flags_t flags, void* data)
-{
-    if(size > *static_cast<size_t*>(data)) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-    return dummy_alloc(ptr, size, flags, nullptr);
-}
-
 struct reentrant_state_t
 {
     aqlprofile_handle_t handle{};
@@ -452,76 +425,6 @@ reentrant_callback(uint32_t, void*, uint64_t, void* userdata)
     return HSA_STATUS_SUCCESS;
 }
 }  // namespace
-
-TEST(TraceMemoryManagerTest, HostBufferIsReusedAndOnlyGrows)
-{
-    aqlprofile_agent_handle_t agent = {.handle = 1};
-    alloc_counts_t            counts{};
-    {
-        TraceMemoryManager mgr(agent, counting_alloc, counting_dealloc, dummy_copy, &counts);
-
-        auto first = mgr.AcquireHostBuffer(4096);
-        ASSERT_NE(first.data, nullptr);
-        void* first_ptr = first.data.get();
-        mgr.ReleaseHostBuffer(std::move(first));
-
-        auto reused = mgr.AcquireHostBuffer(1024);
-        EXPECT_EQ(reused.data.get(), first_ptr);
-        EXPECT_EQ(counts.allocs, 1u);
-        mgr.ReleaseHostBuffer(std::move(reused));
-
-        auto grown = mgr.AcquireHostBuffer(3u << 20);
-        ASSERT_NE(grown.data, nullptr);
-        std::memset(grown.data.get(), 0, 3u << 20);
-        void* grown_ptr = grown.data.get();
-        EXPECT_EQ(counts.allocs, 2u);
-        EXPECT_EQ(counts.deallocs, 1u);
-        mgr.ReleaseHostBuffer(std::move(grown));
-
-        auto small = mgr.AcquireHostBuffer(1024);
-        EXPECT_EQ(small.data.get(), grown_ptr);
-        EXPECT_EQ(counts.allocs, 2u);
-        mgr.ReleaseHostBuffer(std::move(small));
-    }
-    EXPECT_EQ(counts.deallocs, counts.allocs);
-}
-
-TEST(TraceMemoryManagerTest, HostBufferIsNotSharedWhileCheckedOut)
-{
-    aqlprofile_agent_handle_t agent = {.handle = 1};
-    alloc_counts_t            counts{};
-    {
-        TraceMemoryManager mgr(agent, counting_alloc, counting_dealloc, dummy_copy, &counts);
-
-        auto outer = mgr.AcquireHostBuffer(4096);
-        auto inner = mgr.AcquireHostBuffer(4096);
-        ASSERT_NE(outer.data, nullptr);
-        ASSERT_NE(inner.data, nullptr);
-        EXPECT_NE(outer.data.get(), inner.data.get());
-        EXPECT_EQ(counts.allocs, 2u);
-
-        mgr.ReleaseHostBuffer(std::move(inner));
-        mgr.ReleaseHostBuffer(std::move(outer));
-        EXPECT_EQ(counts.deallocs, 1u);
-    }
-    EXPECT_EQ(counts.deallocs, counts.allocs);
-}
-
-TEST(TraceMemoryManagerTest, HostBufferFallsBackToExactSize)
-{
-    aqlprofile_agent_handle_t agent = {.handle = 1};
-    size_t                    limit = 6u << 20;
-    TraceMemoryManager        mgr(agent, limited_alloc, dummy_dealloc, dummy_copy, &limit);
-
-    const size_t size   = (5u << 20) + 8;
-    auto         buffer = mgr.AcquireHostBuffer(size);
-    ASSERT_NE(buffer.data, nullptr);
-    EXPECT_EQ(buffer.size, size);
-    std::memset(buffer.data.get(), 0, size);
-    mgr.ReleaseHostBuffer(std::move(buffer));
-
-    EXPECT_THROW(mgr.AcquireHostBuffer(limit + 1), hsa_status_t);
-}
 
 TEST(TraceMemoryManagerTest, IterateDataCallbackCanReenter)
 {
