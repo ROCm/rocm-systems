@@ -29,3 +29,4 @@ hsa_runtime64 tests::shutdown_waits_for_retained_native_call
 rocddi memory::device::virtual_memory::tests::live_device_mapping_rejects_overlap_and_reuses_freed_interval
 rocddi memory::device::virtual_memory::tests::live_host_mapping_rejects_overlap_and_reuses_freed_interval
 rocloader loaded_image::tests::diagnostic_regions_include_retained_native_trampoline
+rocloader loaded_image::tests::publish_owned_and_caller_images_before_freeze
