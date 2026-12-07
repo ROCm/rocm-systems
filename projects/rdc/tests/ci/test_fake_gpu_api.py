@@ -174,6 +174,94 @@ def test_listed_partition_counts_one(tools, tmp_path, parts):
     assert result["physical"] == [[0, parts]] * gpus + [missing] * (listed - gpus), result
 
 
+# The statuses of the calls that take a GPU index, through embedded RDC, for each index of
+# argv[2]: rdc_device_get_attributes(), rdc_device_topology_get(), rdc_get_num_partition(),
+# rdc_instance_profile_get() and rdc_group_gpu_add() to an empty group.
+_GPU_INDEX_CALLS = r"""
+import ctypes, json, sys
+lib = ctypes.CDLL(sys.argv[1])
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+handle, group = ctypes.c_void_p(), ctypes.c_uint32()
+call("rdc_init", ctypes.c_uint64(0))
+call("rdc_start_embedded", 0, ctypes.byref(handle))
+call("rdc_group_gpu_create", handle, 1, b"indexes", ctypes.byref(group))  # RDC_GROUP_EMPTY
+out = ctypes.create_string_buffer(1 << 16)  # larger than each output structure
+count = ctypes.c_uint16(0)
+statuses = {}
+for index in json.loads(sys.argv[2]):
+    i = ctypes.c_uint32(index)
+    statuses[index] = [
+        lib.rdc_device_get_attributes(handle, i, out),
+        lib.rdc_device_topology_get(handle, i, out),
+        lib.rdc_get_num_partition(handle, i, ctypes.byref(count)),
+        lib.rdc_instance_profile_get(handle, i, 0, out),  # RDC_ACCELERATOR_XCC
+        lib.rdc_group_gpu_add(handle, group, i),
+    ]
+call("rdc_stop_embedded", handle)
+call("rdc_shutdown")
+print(json.dumps(statuses))
+"""
+
+RDC_ST_PERM_ERROR = 14
+
+
+def _gpu_index_calls(tools, tmp_path, indexes, **fake):
+    bootstrap = _first_file(os.path.join(PREFIX, "lib", "librdc_bootstrap.so"))
+    if bootstrap is None:
+        _missing("librdc_bootstrap.so")
+    env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS="2", RDC_DISABLE_ROCP="yes", **fake)
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", _GPU_INDEX_CALLS, bootstrap, json.dumps(indexes)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60 * FACTOR,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("GPU index child hung (killed)")
+    assert r.returncode == 0, f"GPU index child exited {r.returncode}\n{r.stdout}{r.stderr[-3000:]}"
+    return {int(k): v for k, v in json.loads(r.stdout.strip().splitlines()[-1]).items()}
+
+
+def test_an_index_that_names_no_gpu_is_not_found(tools, tmp_path):
+    # Two GPUs, 0 and 1. The others name no GPU: GPU 2; device 1024 (bit 10) and
+    # instance 1024 (bit 21), which RDC read as GPU 0; an unused bit (26); role 3; a CPU,
+    # which this build cannot watch; type 7; and instance 1 of a physical GPU.
+    no_gpu = [2, 1 << 10, 1 << 21, 1 << 26, 3 << 27, 1 << 29, 7 << 29, 1 << 11]
+    result = _gpu_index_calls(tools, tmp_path, [0, 1] + no_gpu)
+    for gpu in (0, 1):
+        assert result[gpu][:3] == [0, 0, 0] and result[gpu][4] == 0, result
+    for index in no_gpu:
+        assert result[index] == [RDC_ST_NOT_FOUND] * 5, f"index {index:#x}: {result[index]}"
+
+
+def test_a_partition_is_found_if_its_gpu_has_it(tools, tmp_path):
+    # Two GPUs of 4 partitions each: partitions 0 to 3 of each GPU are found, 4 and 8 are not.
+    def partition(gpu, instance):
+        return (1 << 27) | (instance << 11) | gpu
+
+    found = [partition(gpu, i) for gpu in (0, 1) for i in range(4)]
+    not_found = [partition(gpu, i) for gpu in (0, 1) for i in (4, 8)]
+    result = _gpu_index_calls(tools, tmp_path, found + not_found, RDC_FAKE_PARTITIONS="4")
+    for index in found:
+        # rdc_device_get_attributes() is left out: RDC reads no device name for a partition.
+        assert result[index][1:] == [0, 0, 0, 0], f"index {index:#x}: {result[index]}"
+    for index in not_found:
+        assert result[index] == [RDC_ST_NOT_FOUND] * 5, f"index {index:#x}: {result[index]}"
+
+
+def test_a_partition_profile_that_needs_root_is_a_permission_error(tools, tmp_path):
+    config = "amdsmi_get_gpu_accelerator_partition_profile_config"
+    result = _gpu_index_calls(
+        tools, tmp_path, [0], RDC_FAKE_FAIL=f"{config}@0=AMDSMI_STATUS_NO_PERM"
+    )
+    assert result[0][3] == RDC_ST_PERM_ERROR, result
+
+
 def test_amdsmi_version_without_a_build_string(tools, tmp_path):
     # amdsmi_get_lib_version() reports 27.0.0 with a NULL build string, which
     # amd-smi never does.

@@ -1274,7 +1274,8 @@ rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND is returned for a GPU that AMD SMI cannot
- *  identify (see rdc_device_get_all()).
+ *  identify (see rdc_device_get_all()), and for a gpu_index that names no GPU or
+ *  GPU partition of this machine.
  */
 rdc_status_t rdc_device_get_attributes(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
                                        rdc_device_attributes_t* p_rdc_attr);
@@ -1336,7 +1337,9 @@ rdc_status_t rdc_group_gpu_create(rdc_handle_t p_rdc_handle, rdc_group_type_t ty
  *  @param[in] gpu_index The GPU index to be added to the group.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_NOT_FOUND is returned if the GPU index does not exist.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the GPU index does not exist. An index
+ *  that sets an unused bit (see rdc_get_info_from_entity_index()) does not exist, nor
+ *  does a CPU entity index when RDC is built without CPU support.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND is returned if the GPU group does not exist.
  */
 rdc_status_t rdc_group_gpu_add(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
@@ -2074,7 +2077,9 @@ typedef struct {
  * | Type    | Role  |     Instance       |     Device                |
  * |---------|-------|--------------------|---------------------------|
  *  the 32 bit entity index is crafted based on above structure, this function
- *  will decode them into a data structure
+ *  will decode them into a data structure. Bits 26 to 22 are unused: this function
+ *  ignores them, and the calls that take a GPU index return ::RDC_ST_NOT_FOUND for
+ *  an index that sets one.
  *
  *  @param[in] entity_index The entity index.
  *
@@ -2091,7 +2096,8 @@ rdc_entity_info_t rdc_get_info_from_entity_index(uint32_t entity_index);
  * | Type    | Role  |     Instance       |     Device                |
  * |---------|-------|--------------------|---------------------------|
  *  the 32 bit entity index is crafted based on above structure, this function
- *  will encode them to index
+ *  will encode them to index. Each field keeps only the bits it has, so
+ *  device_index and instance_index range from 0 to 2047.
  *
  *  @param[in] info The entity info to encode.
  *
@@ -2144,7 +2150,10 @@ typedef struct {
  *  is resource_type.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, or an instance of one.
+ *  @retval ::RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, or an instance of one,
+ *  and for an entity_index that names no GPU or GPU partition of this machine.
+ *  @retval ::RDC_ST_PERM_ERROR if AMD SMI lets only root read the partition profiles.
+ *  Other AMD SMI failures return the RDC status that matches them.
  */
 rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity_index,
                                       rdc_instance_resource_type_t resource_type,
@@ -2169,7 +2178,8 @@ rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity
  * @retval ::RDC_ST_OK on success.
  * @retval ::RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, unless
  * it can identify another partition of the same GPU (see rdc_device_get_all()),
- * and for a partition instance index of a physical GPU that does not exist.
+ * and for an index that names no GPU or GPU partition of this machine, such as a
+ * partition instance index of a physical GPU that does not exist.
  */
 rdc_status_t rdc_get_num_partition(rdc_handle_t p_rdc_handle, uint32_t index,
                                    uint16_t* num_partition);

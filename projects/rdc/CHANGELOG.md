@@ -141,6 +141,11 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - GPU indexes no longer shift when AMD SMI fails to identify a GPU, unless AMD SMI also lists CPUs and no identified GPU shares that GPU's socket. That GPU keeps its index and is reported as unavailable until AMD SMI identifies it: `rdci discovery` lists it as `unavailable`, `rdci link` shows no links for it, `rdci topo` shows no link to it, and its fields read N/A instead of another GPU's values. `rdci config` sets and clears the settings of a group that holds such a GPU on the other GPUs, instead of stopping at it; after a set, that GPU gets the settings once AMD SMI identifies it.
 
+- `rdc_device_get_attributes()`, `rdc_device_topology_get()`, `rdc_get_num_partition()`, `rdc_instance_profile_get()` and `rdc_group_gpu_add()` return `RDC_ST_NOT_FOUND` for an index that names no GPU or GPU partition, such as a partition the GPU does not have, an index past the last GPU, one with unused bits set, or a CPU entity in a build without CPU support. The first three returned GPU 0's data for many such indexes, `rdc_group_gpu_add()` added them, and some calls returned `RDC_ST_UNKNOWN_ERROR`.
+  - `rdc_instance_profile_get()` returns `RDC_ST_PERM_ERROR` when only root may read the partition profiles. It returned `RDC_ST_UNKNOWN_ERROR`.
+
+- Entity indexes have the 11-bit device and instance fields that `rdc.h` documents. A device or instance of 1024 or more was encoded as a lower one.
+
 - The node topology check of `rdci diag` reports the link weight between each pair of GPUs in the group. It reported each GPU's weight to itself.
 
 - Opening or stopping an RDC handle no longer crashes the process when another handle is in use, and concurrent `rdc_connect()` calls no longer fail at random.

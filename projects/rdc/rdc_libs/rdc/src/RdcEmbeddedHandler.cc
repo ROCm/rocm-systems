@@ -30,6 +30,7 @@ THE SOFTWARE.
 #include "amd_smi/amdsmi.h"
 #include "common/rdc_fields_supported.h"
 #include "rdc/rdc.h"
+#include "rdc_lib/RdcEntityCodec.h"
 #include "rdc_lib/RdcException.h"
 #include "rdc_lib/RdcLogger.h"
 #include "rdc_lib/RdcNotification.h"
@@ -44,6 +45,7 @@ THE SOFTWARE.
 #include "rdc_lib/impl/RdcPolicyImpl.h"
 #include "rdc_lib/impl/RdcTopologyLinkImpl.h"
 #include "rdc_lib/impl/RdcWatchTableImpl.h"
+#include "rdc_lib/impl/SmiUtils.h"
 #include "rdc_lib/rdc_common.h"
 
 // Called through dlsym by rdc_start_embedded(): no exception may leave it.
@@ -62,6 +64,40 @@ amd::rdc::RdcHandler* make_handler(rdc_operation_mode_t op_mode) {
 
 namespace amd {
 namespace rdc {
+
+namespace {
+
+// Whether entity_index names a GPU or a GPU partition by the layout in rdc.h: no unused bit
+// set, type GPU, and instance 0 for a physical GPU. rdc_get_info_from_entity_index() drops
+// the unused bits, so other values decoded as a GPU, mostly GPU 0. The fields are read as
+// numbers: a type or role outside its enum is not read through the enum.
+bool names_gpu_or_partition(uint32_t entity_index) {
+  constexpr uint32_t kUsedBits = (RDC_ENTITY_TYPE_MASK << RDC_ENTITY_TYPE_SHIFT) |
+                                 (RDC_ENTITY_ROLE_MASK << RDC_ENTITY_ROLE_SHIFT) |
+                                 (RDC_ENTITY_INSTANCE_MASK << RDC_ENTITY_INSTANCE_SHIFT) |
+                                 (RDC_ENTITY_DEVICE_MASK << RDC_ENTITY_DEVICE_SHIFT);
+  const uint32_t type = (entity_index >> RDC_ENTITY_TYPE_SHIFT) & RDC_ENTITY_TYPE_MASK;
+  const uint32_t role = (entity_index >> RDC_ENTITY_ROLE_SHIFT) & RDC_ENTITY_ROLE_MASK;
+  const uint32_t instance = (entity_index >> RDC_ENTITY_INSTANCE_SHIFT) & RDC_ENTITY_INSTANCE_MASK;
+  if ((entity_index & ~kUsedBits) != 0 || type != RDC_DEVICE_TYPE_GPU) {
+    return false;
+  }
+  return role == RDC_DEVICE_ROLE_PARTITION_INSTANCE ||
+         (role == RDC_DEVICE_ROLE_PHYSICAL && instance == 0);
+}
+
+// RDC_ST_NOT_FOUND for an index that names no GPU or GPU partition of this machine. A GPU
+// that AMD SMI cannot identify keeps its index: the call itself reports it.
+rdc_status_t check_gpu_index(uint32_t entity_index) {
+  amdsmi_processor_handle handle = nullptr;
+  if (!names_gpu_or_partition(entity_index) ||
+      get_processor_handle_from_id(entity_index, &handle) == AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS) {
+    return RDC_ST_NOT_FOUND;
+  }
+  return RDC_ST_OK;
+}
+
+}  // namespace
 
 // TODO(bill_liu): make it configurable
 const uint32_t METIC_UPDATE_FREQUENCY = 1000;  // shortest sleep between updates, in microseconds
@@ -207,6 +243,10 @@ rdc_status_t RdcEmbeddedHandler::rdc_device_get_attributes(uint32_t gpu_index,
   if (!p_rdc_attr) {
     return RDC_ST_BAD_PARAMETER;
   }
+  rdc_status_t index_status = check_gpu_index(gpu_index);
+  if (index_status != RDC_ST_OK) {
+    return index_status;
+  }
   rdc_field_value device_name;
   rdc_status_t status = metric_fetcher_->fetch_smi_field(gpu_index, RDC_FI_DEV_NAME, &device_name);
   if (status != RDC_ST_OK) {
@@ -283,6 +323,20 @@ rdc_status_t RdcEmbeddedHandler::rdc_group_gpu_add(rdc_gpu_group_t group_id, uin
   }
 
   rdc_entity_info_t info = rdc_get_info_from_entity_index(gpu_index);
+#ifdef ENABLE_ESMI_LIB
+  // A build with CPU support adds CPU entities as before. The type is read as a number, as in
+  // names_gpu_or_partition().
+  const bool cpu =
+      ((gpu_index >> RDC_ENTITY_TYPE_SHIFT) & RDC_ENTITY_TYPE_MASK) == RDC_DEVICE_TYPE_CPU &&
+      rdc_get_entity_index_from_info(info) == gpu_index;
+#else
+  const bool cpu = false;
+#endif
+  if (!cpu && check_gpu_index(gpu_index) != RDC_ST_OK) {
+    RDC_LOG(RDC_INFO, "Fail to add GPU index " << gpu_index << " to group " << group_id
+                                               << " as it names no GPU.");
+    return RDC_ST_NOT_FOUND;
+  }
 
   uint32_t physical_gpu = info.device_index;
 
@@ -557,6 +611,13 @@ rdc_status_t RdcEmbeddedHandler::rdc_health_clear(rdc_gpu_group_t group_id) {
 
 rdc_status_t RdcEmbeddedHandler::rdc_device_topology_get(uint32_t gpu_index,
                                                          rdc_device_topology_t* results) {
+  if (results == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  rdc_status_t index_status = check_gpu_index(gpu_index);
+  if (index_status != RDC_ST_OK) {
+    return index_status;
+  }
   return topologylink_->rdc_device_topology_get(gpu_index, results);
 }
 
@@ -582,12 +643,26 @@ rdc_status_t RdcEmbeddedHandler::rdc_config_clear(rdc_gpu_group_t group_id) {
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_get_num_partition(uint32_t index, uint16_t* num_partition) {
+  if (num_partition == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  rdc_status_t index_status = check_gpu_index(index);
+  if (index_status != RDC_ST_OK) {
+    return index_status;
+  }
   return partition_->rdc_get_num_partition_impl(index, num_partition);
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_instance_profile_get(
     uint32_t entity_index, rdc_instance_resource_type_t resource_type,
     rdc_resource_profile_t* profile) {
+  if (profile == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  rdc_status_t index_status = check_gpu_index(entity_index);
+  if (index_status != RDC_ST_OK) {
+    return index_status;
+  }
   return partition_->rdc_instance_profile_get_impl(entity_index, resource_type, profile);
 }
 }  // namespace rdc
