@@ -4020,6 +4020,40 @@
         }
       ]
     },
+    "simple_allgatherv": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTests",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_ALLGATHERV_ENABLE": "1",
+        "NCCL_PROTO": "Simple",
+        "RCCL_DDA_ENABLE": "0",
+        "NCCL_ENV_PLUGIN": "none",
+        "UT_MIN_GPUS": "4",
+        "UT_MAX_GPUS": "4",
+        "UT_PROCESS_MASK": "2",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "INIT,TUNING,COLL"
+      },
+      "tests": [
+        {
+          "name": "MultiRootBroadcast",
+          "test_filter": "GroupCall.MultiRootBroadcast"
+        },
+        {
+          "name": "MultiRootBroadcastUnalignedSizes",
+          "test_filter": "GroupCall.MultiRootBroadcastUnalignedSizes"
+        },
+        {
+          "name": "MultiRootBroadcastChannelCounts",
+          "test_filter": "GroupCall.MultiRootBroadcastChannelCounts"
+        }
+      ]
+    },
     "simple_net_registration": {
       "extends": "simple_net_base",
       "tests": [
@@ -4836,6 +4870,12 @@
       "name": "GIN Device MPI - Get/Flush Visibility (1 MiB post cap)",
       "description": "GIN get/flush tests with RCCL_IB_MAX_MSG_SIZE=1 MiB",
       "config": "gin_device_get_flush_max_msg",
+      "enabled": true
+    },
+    {
+      "name": "Simple AllGatherV",
+      "description": "Run grouped broadcasts through Ring/Simple AllGatherV on four GPUs",
+      "config": "simple_allgatherv",
       "enabled": true
     },
     {
