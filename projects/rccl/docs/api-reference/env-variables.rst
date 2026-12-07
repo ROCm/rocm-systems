@@ -959,6 +959,18 @@ in the following table.
       - | String path to a directory with the same layout as the sysfs tree.
         | Default: unset (falls back silently when sysfs is also absent).
 
+    * - | ``NCCL_P2P_READ_ENABLE``
+        | Selects whether a P2P receiver reads its peer's buffer or the sender
+        | writes to its peer's buffer. This does not enable P2P on an
+        | unsupported connection. Set before process startup.
+      - | Unset: use the topology default, which is write mode on AMD GPUs.
+        | ``0``: Use P2P writes.
+        | ``1``: Use P2P reads.
+        | Use ``NCCL_PROTO=Simple`` and ``NCCL_P2P_USE_CUDA_MEMCPY=0`` when
+        | testing registered-buffer reads through the kernel transport.
+        | With ``NCCL_DEBUG=INFO`` and ``NCCL_DEBUG_SUBSYS=INIT,P2P``, a
+        | selected read connection includes ``/read`` in its P2P log entry.
+
     * - | ``RCCL_P2P_CE_CHANNELS_PER_PEER``
         | Caps P2P channels per peer on gfx1250 when
         | ``NCCL_P2P_USE_CUDA_MEMCPY=1`` selects the Copy Engine transport.
