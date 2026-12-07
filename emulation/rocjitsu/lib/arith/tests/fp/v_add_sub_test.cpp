@@ -833,7 +833,15 @@ TEST(FpBinaryF32Gfx10, DppSourceRoutingAndCausesUseTheOriginalWave64Exec) {
   const uint64_t row_shr1 = RJ_ARITH_DPP16 | (uint64_t{0x111} << RJ_ARITH_DPP_CTRL_SHIFT) |
                             (uint64_t{4} << RJ_ARITH_DPP_ROW_SHIFT) |
                             (uint64_t{2} << RJ_ARITH_DPP_BANK_SHIFT);
-  for (auto op : {rj_arith_v_add_f32_w64_gfx10, rj_arith_v_mul_f32_w64_gfx10}) {
+  struct Case {
+    decltype(&rj_arith_v_add_f32_w64_gfx10) op;
+    uint32_t zero_result, nan_result;
+  };
+  for (const auto &[op, zero_result, nan_result] :
+       {Case{rj_arith_v_add_f32_w64_gfx10, 0x3f800000, 0x7fc00001},
+        Case{rj_arith_v_sub_f32_w64_gfx10, 0xbf800000, 0x7fc00001},
+        Case{rj_arith_v_subrev_f32_w64_gfx10, 0x3f800000, 0xffc00001},
+        Case{rj_arith_v_mul_f32_w64_gfx10, 0, 0x7fc00001}}) {
     for (bool fi : {false, true}) {
       for (bool bound : {false, true}) {
         uint32_t raw[64]{}, rhs[64]{};
@@ -846,8 +854,7 @@ TEST(FpBinaryF32Gfx10, DppSourceRoutingAndCausesUseTheOriginalWave64Exec) {
         const uint64_t descriptor =
             row_shr1 | (fi ? RJ_ARITH_DPP_FI : 0) | (bound ? RJ_ARITH_DPP_BOUND_CTRL : 0);
         ASSERT_EQ(op(flags, 1ULL << 36, descriptor, &d, &a, &b, &state), RJ_ARITH_SUCCESS);
-        const uint32_t zero_result = op == rj_arith_v_add_f32_w64_gfx10 ? 0x3f800000 : 0;
-        EXPECT_EQ(raw[36], fi ? 0x7fc00001u : bound ? zero_result : 0xdeadbeefu);
+        EXPECT_EQ(raw[36], fi ? nan_result : bound ? zero_result : 0xdeadbeefu);
         EXPECT_EQ(raw[35], 0x7f800001u);
         EXPECT_EQ(state, 0x40u | (fi ? RJ_ARITH_EXCEPTION_INVALID : 0));
       }

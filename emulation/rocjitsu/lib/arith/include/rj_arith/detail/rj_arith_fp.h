@@ -3323,7 +3323,7 @@ int rj_arith_v_frexp_mant_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 // RDNA1-3.5 ordinary FP32 binary arithmetic. Compatibility with a status pointer
 // and explicit strict-with-status use the same sticky causes. Encoded CLAMP,
 // encoded OMOD and active DX10_CLAMP suppress causes on these targets.
-// Compatibility with null storage selects numeric strict. ADD/MUL DPP8 and
+// Compatibility with null storage selects numeric strict. ADD/SUB/SUBREV/MUL DPP8 and
 // DPP16 use the original EXEC for source routing and report only qualifying
 // destinations. SDWA and routed SUB/SUBREV retain the inherited policy.
 int rj_arith_v_add_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

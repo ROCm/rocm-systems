@@ -511,7 +511,7 @@ accumulates both slots' causes into the incoming EXCP_FLAG_USER.
 Ordinary FP32 ADD/SUB/SUBREV/MUL on gfx1010, gfx1036 and gfx1100 use the
 pre-gfx12 status model. DX10_CLAMP suppresses their causes. Gfx115x VALU
 uses gfx1100 as a proxy. Gfx1201 ADD and MUL use their RDNA4 status model.
-For measured ADD/MUL DPP8 and DPP16 encodings, rj-arith routes source A and
+For measured ADD/SUB/SUBREV/MUL DPP8 and DPP16 encodings, rj-arith routes source A and
 uses the effective destination mask for every cause and write. Source A can
 be read from a lane whose destination is excluded. Native captures cover both
 wave widths, including sparse EXEC, FI, BOUND_CTRL, and row/bank suppression.

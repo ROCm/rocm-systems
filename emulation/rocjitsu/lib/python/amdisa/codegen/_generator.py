@@ -3794,7 +3794,7 @@ class CodeGenerator:
                         # These opcodes suppress the destination for an inactive source when BC=0.
                         qualified = [
                             inst.opcode for inst in inst_enc.insts
-                            if inst.name in ('V_ADD_F32', 'V_MUL_F32')
+                            if inst.name in ('V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32')
                         ]
                         if qualified:
                             inactive = self._opcode_set_condition(qualified)

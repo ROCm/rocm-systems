@@ -20639,11 +20639,19 @@ TEST(ArithBridgeTest, RdnaBinaryDppSelectsPhysicalSourceAndDestinationLanes) {
       BridgeFixture f(arch, 64, ArithmeticPolicy{semantics});
       ASSERT_NE(f.wave, nullptr);
       f.wave->set_mode_raw(arch == Family::Rdna4 ? 0xf0 : 0x2f0);
-      for (bool mul : {false, true}) {
+      struct Op {
+        unsigned gfx10_op, gfx11_op;
+        uint32_t injected, nan;
+      };
+      for (const auto &[old_opcode, new_opcode, injected, nan] :
+           {Op{rdna2::kVAddF32Vop2, rdna3::kVAddF32Vop2, 0x3f800000, 0x7fc00001},
+            Op{rdna2::kVSubF32Vop2, rdna3::kVSubF32Vop2, 0xbf800000, 0x7fc00001},
+            Op{rdna2::kVSubrevF32Vop2, rdna3::kVSubrevF32Vop2, 0x3f800000, 0xffc00001},
+            Op{rdna2::kVMulF32Vop2, rdna3::kVMulF32Vop2, 0, 0x7fc00001}}) {
         for (bool dpp8 : {false, true}) {
           for (bool fi : {false, true}) {
             for (bool active : {false, true}) {
-              SCOPED_TRACE(::testing::Message() << int(arch) << '/' << int(semantics) << '/' << mul
+              SCOPED_TRACE(::testing::Message() << int(arch) << '/' << int(semantics) << '/' << old_opcode
                                                 << '/' << dpp8 << '/' << fi << '/' << active);
               uint64_t exec = (1ULL << 36) | (active ? 1ULL << 35 : 0);
               f.wave->set_exec(exec);
@@ -20655,8 +20663,7 @@ TEST(ArithBridgeTest, RdnaBinaryDppSelectsPhysicalSourceAndDestinationLanes) {
               f.cu->write_vgpr(f.base(), 36, 0xdeadbeefu); // A aliases the destination.
               uint16_t selector =
                   dpp8 ? (fi ? amdgpu::SRC_DPP8_FI_1 : amdgpu::SRC_DPP8_FI_0) : amdgpu::SRC_DPP;
-              const auto opcode = gfx10 ? (mul ? rdna2::kVMulF32Vop2 : rdna2::kVAddF32Vop2)
-                                        : (mul ? rdna3::kVMulF32Vop2 : rdna3::kVAddF32Vop2);
+              const auto opcode = gfx10 ? old_opcode : new_opcode;
               const auto first =
                   rdna2::build_vop2(opcode, {.src0 = selector, .vsrc1 = 1, .vdst = 0});
               // Lane 36 selects lane 35. DPP16 bank 1 excludes lane 35 from writeback.
@@ -20666,8 +20673,7 @@ TEST(ArithBridgeTest, RdnaBinaryDppSelectsPhysicalSourceAndDestinationLanes) {
               auto inst = f.decoder->decode_window(std::array{first[0], ext});
               ASSERT_TRUE(inst.succeeded());
               ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
-              const uint32_t injected = mul ? 0u : 0x3f800000u;
-              EXPECT_EQ(f.cu->read_vgpr(f.base(), 36), (fi || active) ? 0x7fc00001u
+              EXPECT_EQ(f.cu->read_vgpr(f.base(), 36), (fi || active) ? nan
                                                        : dpp8         ? injected
                                                                       : 0xdeadbeefu);
               EXPECT_EQ(f.wave->trapsts(),

@@ -4173,7 +4173,7 @@ def test_gfx1150_native_fp32_method_routes(name):
         for body in methods:
             api = 'v_fma_f32' if fused else name.lower()
             if 'execute_dpp_binary_f32' in body:
-                assert name in ('V_ADD_F32', 'V_MUL_F32')
+                assert name in ('V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32')
                 assert_routes_to(body, f'rj_arith_{api}', '_gfx10')
                 continue
             if literal:

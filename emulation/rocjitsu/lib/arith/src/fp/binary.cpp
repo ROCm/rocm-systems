@@ -460,18 +460,15 @@ int routed_binary(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
 }
 
 // Ordinary VOP binary arithmetic on GFX10/11, including the gfx1100 VALU proxy.
-template <rocjitsu::arith::Binary Op, typename Mask, typename Numeric>
+template <rocjitsu::arith::Binary Op, typename Mask, typename Numeric, typename Wave32>
 int rdna_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                 const uint32_t *const *a, const uint32_t *const *b, uint32_t *state,
-                Numeric numeric) {
+                Numeric numeric, Wave32 wave32) {
   using namespace rocjitsu::arith;
-  if constexpr (Op == Binary::Add || Op == Binary::Mul) {
-    if (mode >> 32) {
-      auto half = Op == Binary::Add ? rj_arith_v_add_f32_w32_gfx10 : rj_arith_v_mul_f32_w32_gfx10;
-      return routed_binary(flags, exec_mask, mode, d, a, b, state, half);
-    }
+  if (mode >> 32) {
+    return routed_binary(flags, exec_mask, mode, d, a, b, state, wave32);
   }
-  if ((mode >> 32) || (mode & RJ_ARITH_ALU_SDWA)) {
+  if (mode & RJ_ARITH_ALU_SDWA) {
     return numeric(flags, exec_mask, mode, d, a, b, state);
   }
   flags = resolve_compatibility(flags, state ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
@@ -533,7 +530,7 @@ int rj_arith_v_add_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Add>(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts, rj_arith_v_add_f32_w32);
+                                                   trapsts, rj_arith_v_add_f32_w32, rj_arith_v_add_f32_w32_gfx10);
 }
 
 int rj_arith_v_add_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -569,7 +566,8 @@ int rj_arith_v_sub_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Sub>(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts, rj_arith_v_sub_f32_w32);
+                                                   trapsts, rj_arith_v_sub_f32_w32,
+                                                   rj_arith_v_sub_f32_w32_gfx10);
 }
 
 int rj_arith_v_sub_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -605,7 +603,8 @@ int rj_arith_v_subrev_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Subrev>(flags, exec_mask, instruction_flags, d, a, b,
-                                                      trapsts, rj_arith_v_subrev_f32_w32);
+                                                      trapsts, rj_arith_v_subrev_f32_w32,
+                                                      rj_arith_v_subrev_f32_w32_gfx10);
 }
 
 int rj_arith_v_subrev_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -632,7 +631,8 @@ int rj_arith_v_mul_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Mul>(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts, rj_arith_v_mul_f32_w32);
+                                                   trapsts, rj_arith_v_mul_f32_w32,
+                                                   rj_arith_v_mul_f32_w32_gfx10);
 }
 
 int rj_arith_v_mul_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -783,7 +783,7 @@ int rj_arith_v_add_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Add>(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts, rj_arith_v_add_f32_w64);
+                                                   trapsts, rj_arith_v_add_f32_w64, rj_arith_v_add_f32_w32_gfx10);
 }
 
 int rj_arith_v_add_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -820,7 +820,8 @@ int rj_arith_v_sub_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Sub>(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts, rj_arith_v_sub_f32_w64);
+                                                   trapsts, rj_arith_v_sub_f32_w64,
+                                                   rj_arith_v_sub_f32_w32_gfx10);
 }
 
 int rj_arith_v_sub_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -857,7 +858,8 @@ int rj_arith_v_subrev_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Subrev>(flags, exec_mask, instruction_flags, d, a, b,
-                                                      trapsts, rj_arith_v_subrev_f32_w64);
+                                                      trapsts, rj_arith_v_subrev_f32_w64,
+                                                      rj_arith_v_subrev_f32_w32_gfx10);
 }
 
 int rj_arith_v_subrev_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -884,7 +886,8 @@ int rj_arith_v_mul_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Mul>(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts, rj_arith_v_mul_f32_w64);
+                                                   trapsts, rj_arith_v_mul_f32_w64,
+                                                   rj_arith_v_mul_f32_w32_gfx10);
 }
 
 int rj_arith_v_mul_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
