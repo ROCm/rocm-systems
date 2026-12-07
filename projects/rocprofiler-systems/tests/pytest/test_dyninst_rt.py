@@ -21,6 +21,26 @@ from conftest import RocprofsysTest
 pytestmark = [pytest.mark.dyninst_rt]
 
 RT_LIB = "libdyninstAPI_RT"
+ELF_MAGIC = b"\x7fELF"
+
+
+def find_elf_executable(name: str) -> str:
+    """Returns the first ELF executable called name on PATH, following symlinks.
+
+    rocprof-sys-instrument rejects files without NUL bytes as text, and some systems
+    ship a text wrapper at /usr/bin/true, so shutil.which() alone is not enough.
+    """
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if not directory:
+            continue
+        candidate = Path(directory) / name
+        if not (candidate.is_file() and os.access(candidate, os.X_OK)):
+            continue
+        path = candidate.resolve()
+        with path.open("rb") as f:
+            if f.read(len(ELF_MAGIC)) == ELF_MAGIC:
+                return str(path)
+    pytest.skip(f"no ELF executable named {name} found on PATH")
 
 
 def rt_regex(file_name: str) -> str:
@@ -95,9 +115,7 @@ def library_path(rocprof_config, root: Path) -> str:
 class TestDyninstRtLookup(RocprofsysTest):
 
     def run_instrument(self, rocprof_config, root: Path, instrument_args=(), **kwargs):
-        true_cmd = shutil.which("true")
-        if not true_cmd:
-            pytest.skip("true command not found")
+        true_cmd = find_elf_executable("true")
 
         return self.run_test(
             "baseline",
@@ -286,9 +304,7 @@ def installed_prefix(tmp_path, rocprof_config):
 class TestDyninstRtInstall(RocprofsysTest):
 
     def rewrite_and_run(self, rocprof_config, root: Path, tmp_path, **kwargs):
-        true_cmd = shutil.which("true")
-        if not true_cmd:
-            pytest.skip("true command not found")
+        true_cmd = find_elf_executable("true")
 
         env = {"LD_LIBRARY_PATH": library_path(rocprof_config, root)}
         rewritten = tmp_path / "true.inst"
@@ -302,8 +318,9 @@ class TestDyninstRtInstall(RocprofsysTest):
             fail_on_not_found=True,
         )
 
-        # rocprof-sys-run only has <prefix>/lib on LD_LIBRARY_PATH, so the rewritten
-        # binary needs the link there.
+        # The test's LD_LIBRARY_PATH has <prefix>/lib but not lib/rocprofiler-systems,
+        # so the rewritten binary only loads libdyninstAPI_RT through the RUNPATH that
+        # rocprof-sys-instrument adds to it.
         return self.run_test(
             "baseline",
             target="rocprof-sys-run",
@@ -322,12 +339,15 @@ class TestDyninstRtInstall(RocprofsysTest):
         if not real or not real[0].is_file() or real[0].is_symlink():
             pytest.fail(f"no real {RT_LIB} file in {real_dir}")
 
-        # The pip wheel only keeps lib/rocprofiler-systems/**, so no real file in lib/
-        link = lib_dir / f"{RT_LIB}.so"
+        link = real_dir / f"{RT_LIB}.so"
         if not link.is_symlink():
             pytest.fail(f"{link} is not a symbolic link")
-        if link.resolve().parent != real_dir.resolve():
-            pytest.fail(f"{link} points to {link.resolve()}, not into {real_dir}")
+
+        # Like the other third-party libraries, it is only in lib/rocprofiler-systems,
+        # which is also the only place the pip wheel keeps.
+        stray = sorted(p.name for p in lib_dir.glob(f"{RT_LIB}*"))
+        if stray:
+            pytest.fail(f"{lib_dir} must not have {RT_LIB} files, found {stray}")
 
     def test_ldconfig(self, rocprof_config, installed_prefix):
         if rocprof_config.is_installed:
@@ -339,32 +359,24 @@ class TestDyninstRtInstall(RocprofsysTest):
         # ldconfig creates SONAME links that no package owns, which dangle after removal,
         # so the install must provide its own links.
         lib_dir = installed_prefix / "lib"
+        folders = [lib_dir, lib_dir / "rocprofiler-systems"]
 
         def runtime_entries():
             return {
-                p.name: os.readlink(p)
-                for p in lib_dir.iterdir()
+                str(p): os.readlink(p)
+                for folder in folders
+                for p in folder.iterdir()
                 if p.is_symlink() and p.name.startswith(RT_LIB)
             }
 
         before = runtime_entries()
-        subprocess.run([ldconfig, "-n", str(lib_dir)], capture_output=True, check=False)
+        for folder in folders:
+            subprocess.run(
+                [ldconfig, "-n", str(folder)], capture_output=True, check=False
+            )
         after = runtime_entries()
         if after != before:
             pytest.fail(f"ldconfig changed the runtime library links:\n{before}\n{after}")
 
     def test_rewrite(self, rocprof_config, installed_prefix, tmp_path):
         self.rewrite_and_run(rocprof_config, installed_prefix, tmp_path)
-
-    def test_rewrite_without_link(self, rocprof_config, installed_prefix, tmp_path):
-        if rocprof_config.is_installed:
-            pytest.skip("does not modify an existing installation")
-
-        # The negative case shows that test_rewrite can catch the missing link
-        (installed_prefix / "lib" / f"{RT_LIB}.so").unlink()
-        self.rewrite_and_run(
-            rocprof_config,
-            installed_prefix,
-            tmp_path,
-            fail_on_pass=True,
-        )

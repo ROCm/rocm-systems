@@ -16,19 +16,17 @@ if(NOT TARGET dyninstAPI_RT)
     return()
 endif()
 
-# Build tree: rocprof-sys-instrument searches lib/rocprofiler-systems, rewritten
-# binaries need lib
-set(_rt_dir ${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR})
-file(MAKE_DIRECTORY ${_rt_dir}/${PROJECT_NAME})
+# Build tree: like the install tree, the library is only in lib/rocprofiler-systems, where
+# rocprof-sys-instrument looks for it and adds that folder to the RUNPATH of the binaries
+# it rewrites.
+set(_rt_dir ${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/${PROJECT_NAME})
+file(MAKE_DIRECTORY ${_rt_dir})
 add_custom_target(
     rocprofiler-systems-dyninstAPI_RT-link
     ALL
     COMMAND
         ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:dyninstAPI_RT>
         ${_rt_dir}/libdyninstAPI_RT.so
-    COMMAND
-        ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:dyninstAPI_RT>
-        ${_rt_dir}/${PROJECT_NAME}/libdyninstAPI_RT.so
     DEPENDS dyninstAPI_RT
     COMMENT "Linking dyninstAPI_RT into the build tree"
 )
@@ -41,16 +39,8 @@ install(
     COMPONENT dyninst
 )
 
-# Rewritten binaries record the name libdyninstAPI_RT.so, so link it in lib (running
-# them fails with exit 127 otherwise). Only this name is safe with ldconfig; any other
-# link needs its SONAME link installed too (ROCm/omnitrace#355).
-install(
-    CODE
-        "
-    set(_libdir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}\")
-    file(CREATE_LINK
-        \"${PROJECT_NAME}/$<TARGET_SONAME_FILE_NAME:dyninstAPI_RT>\"
-        \"\${_libdir}/libdyninstAPI_RT.so\" SYMBOLIC)
-    "
-    COMPONENT dyninst
-)
+# Nothing is linked in lib/: like the other third-party libraries, libdyninstAPI_RT only
+# lives in lib/rocprofiler-systems. Rewritten binaries record the bare name
+# libdyninstAPI_RT.so, and rocprof-sys-instrument adds that folder to their RUNPATH so it
+# is found. Do not add links with other names to lib/ without installing their SONAME link
+# too: ldconfig would create it and no package would own it (ROCm/omnitrace#355).

@@ -1015,7 +1015,8 @@ The ``DYNINST_API_RT:`` line that ``rocprof-sys-instrument`` prints at startup s
 it picked, or ``<unknown>`` if it found none.
 
 The library is installed in the ``lib/rocprofiler-systems`` folder of the installation, with the other
-Dyninst libraries. ``lib/libdyninstAPI_RT.so`` is a link to it.
+Dyninst libraries. ``rocprof-sys-instrument -o`` adds that folder to the RUNPATH of the rewritten binary,
+which is how the binary finds the library when it runs.
 
 ``rocprof-sys-instrument`` picks the library in this order:
 

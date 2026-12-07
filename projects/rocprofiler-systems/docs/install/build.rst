@@ -115,8 +115,9 @@ source), ``OFF`` (require the system copy and fail if it is missing), or ``AUTO`
 
 When ``ROCPROFSYS_BUILD_DYNINST`` is ``ON``, the build also builds and installs Dyninst's
 runtime library, ``libdyninstAPI_RT``, into ``lib/rocprofiler-systems``, with the other
-Dyninst libraries, and links it as ``lib/libdyninstAPI_RT.so``. Dyninst loads this library
-into the instrumented process, and ``rocprof-sys-instrument`` tells it which file to load.
+Dyninst libraries. Dyninst loads this library into the instrumented process, and
+``rocprof-sys-instrument`` tells it which file to load. ``rocprof-sys-instrument -o``
+adds ``lib/rocprofiler-systems`` to the RUNPATH of the rewritten binary, so it finds it there.
 
 When you build against an external Dyninst install instead, the build does not install a
 runtime library. That Dyninst install must provide ``libdyninstAPI_RT``, and

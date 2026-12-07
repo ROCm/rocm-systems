@@ -1916,6 +1916,22 @@ try
         load_library(get_library_ext({ itr }));
     }
 
+    if(app_binary)
+    {
+        // Dyninst records the runtime in the rewritten file by its bare name (e.g.
+        // libdyninstAPI_RT.so), so add the folder it was found in to the binary's
+        // RUNPATH. Only the rewritten binary searches it: unlike LD_LIBRARY_PATH,
+        // it does not reach the other libraries or the processes it starts.
+        auto runtime_lib = rocprofsys::get_env<std::string>("DYNINSTAPI_RT_LIB", "");
+        auto runtime_dir = path::parent_path(runtime_lib);
+        if(!runtime_lib.empty() && !runtime_dir.empty() && !runtime_lib.ends_with(".a") &&
+           !app_binary->addRunPath(runtime_dir.c_str()))
+        {
+            verbprintf(0, "Warning! Could not add %s to the RUNPATH of the output\n",
+                       runtime_dir.c_str());
+        }
+    }
+
     // Refresh objects after loading libraries, track newly added ones
     auto new_objects = std::vector<object_t*>{};
     {
