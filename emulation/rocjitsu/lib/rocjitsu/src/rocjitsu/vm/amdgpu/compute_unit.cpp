@@ -1865,6 +1865,8 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   }
   const bool observe_routed_access =
       observes_memory_routing_ && plugin_group_->observes_memory_routing(wf);
+  // The plugins and the CU's routed-memory listener share one observation.
+  const bool build_routed_observation = observe_routed_access || routed_memory_listener_ != nullptr;
   const uint8_t decoded_route_tag = inst->data()->tag();
   bool normalized_to_local = false;
   uint64_t flat_local_lane_mask = 0;
@@ -1911,7 +1913,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       d.flat_local_allocation_end = d.lds_allocation->end;
     }
     if (flat_shared_lane_mask != 0) {
-      if (observe_routed_access) {
+      if (build_routed_observation) {
         std::ranges::copy_n(d.per_lane_addr.begin(), wf_size, pre_routing_address_storage.begin());
         pre_routing_addresses = {pre_routing_address_storage.data(), wf_size};
       }
@@ -1994,7 +1996,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
 
   const uint8_t route_tag = inst->data()->tag();
   if (route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Rdna2 &&
-      (deferred_gds_sources || observe_routed_access) &&
+      (deferred_gds_sources || build_routed_observation) &&
       (wf.mode_raw() & Wavefront::kRdna2MemoryViolationEnable)) {
     auto &data = *inst->data_as<VectorMemState>();
     if (data.gds_m0) {
@@ -2011,10 +2013,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   }
   // After the aperture rewrite, before the pipeline takes the instruction:
   // this is the one point at which the space, the counter, and the addresses
-  // are all the ones the memory system is about to use. Gated on a plugin that
-  // wants it rather than on any plugin at all, because building the
-  // observation is real work on the per-instruction path and most plugins have
-  // no use for it.
+  // are all the ones the memory system is about to use. Built only for the
+  // listener or a plugin that wants it rather than for any plugin at all,
+  // because building the observation is real work on the per-instruction path
+  // and most plugins have no use for it.
   if (route_tag == LOCAL_MEM && !normalized_to_local) {
     auto &data = *inst->data_as<VectorMemState>();
     if (native_ds_atomic_misaligned(data, arch(),
@@ -2022,9 +2024,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       data.ds_memviol = true;
     }
   }
-  if (observe_routed_access) {
+  if (build_routed_observation) {
     report_routed_access(*inst, wf, route_tag, decoded_route_tag, normalized_to_local,
-                         pre_routing_addresses, flat_local_lane_mask, flat_dds_lane_mask);
+                         pre_routing_addresses, flat_local_lane_mask, flat_dds_lane_mask,
+                         observe_routed_access);
   }
   if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
@@ -2718,7 +2721,7 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
                                            bool normalized_to_local,
                                            std::span<const uint64_t> pre_routing_addresses,
                                            uint64_t flat_local_lane_mask,
-                                           uint64_t flat_dds_lane_mask) {
+                                           uint64_t flat_dds_lane_mask, bool notify_plugins) {
   std::vector<ImageSampleFootprint> image_footprints;
   std::array<uint64_t, 16> scalar_element_masks;
   MemoryAccessObservation access;
@@ -2877,7 +2880,14 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     break;
   }
 
-  plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, wf);
+  if (notify_plugins) {
+    plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, wf);
+  }
+  // The listener hears only of an access a pipeline is about to take.
+  if (routed_memory_listener_ && access.route != MemoryRoute::UNKNOWN &&
+      !wf.instruction_execution_failed()) {
+    routed_memory_listener_->memory_routed(access, inst, wf);
+  }
 }
 
 void ComputeUnitCore::update_wf_states() {

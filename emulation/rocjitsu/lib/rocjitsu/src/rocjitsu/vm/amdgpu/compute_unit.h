@@ -303,6 +303,47 @@ public:
   /// @returns The selected slots whose wave issued an instruction.
   uint64_t run_issue_cycle(uint64_t selected_slots);
 
+  /// @brief Receives each memory access the CU routes to a memory pipeline.
+  /// @details A clocked driver times a memory access by what it touches: the
+  /// lanes' addresses, the access size, and the pipeline it goes to. The CU
+  /// performs the access as it routes it, inside run_issue_cycle(), and the
+  /// state that describes the access is gone once that returns. The CU calls
+  /// memory_routed() with the same MemoryAccessObservation plugins receive
+  /// through onAmdgpuMemoryAccessRouted(): after the FLAT shared-aperture
+  /// rewrite, with the addresses and the route the memory pipeline is about to
+  /// use, and before the pipeline takes the instruction.
+  ///
+  /// @code
+  ///   run_issue_cycle() --> route_memory_inst()
+  ///                           |  FLAT aperture rewrite
+  ///                           +--> plugins' onAmdgpuMemoryAccessRouted(access)
+  ///                           +--> memory_routed(access, inst, wf)
+  ///                           v
+  ///   SCALAR_MEM / LOCAL_MEM / GLOBAL_MEM pipeline (performs the access)
+  /// @endcode
+  ///
+  /// Only accesses that reach one of those three pipelines are passed: never
+  /// one whose route is MemoryRoute::UNKNOWN, nor one a plugin failed. The
+  /// listener is not told when a pipeline later cancels an access it took.
+  class RoutedMemoryListener {
+  public:
+    virtual ~RoutedMemoryListener() = default;
+
+    /// @param access The access as the memory system is about to see it. Its
+    /// spans refer to CU state valid only for the duration of the call.
+    /// @param inst The routed instruction.
+    /// @param wf The issuing wave.
+    virtual void memory_routed(const MemoryAccessObservation &access, const Instruction &inst,
+                               const Wavefront &wf) = 0;
+  };
+  /// @brief Set the listener of routed memory accesses; null for none.
+  /// @details Set it before the CU runs; the CU does not synchronize the
+  /// change with its execution. The CU calls the listener on the thread that
+  /// runs it, as the instruction issues.
+  void set_routed_memory_listener(RoutedMemoryListener *listener) {
+    routed_memory_listener_ = listener;
+  }
+
   /// @brief Free a halted wavefront's register allocations and reset its slot.
   /// @details Called from Wavefront::halt() at s_endpgm so a terminated wave
   /// releases its SGPR/VGPR blocks immediately, exactly as hardware reclaims
@@ -1849,8 +1890,8 @@ protected:
   }
   void qualify_cdna4_memory_destination(Instruction &inst, const Wavefront &wf);
 
-  /// @brief Tell the plugin group what the memory system is about to be asked
-  ///        for, once routing has settled.
+  /// @brief Tell the plugin group and the routed-memory listener what the
+  ///        memory system is about to be asked for, once routing has settled.
   /// @param inst The routed instruction.
   /// @param wf The issuing wavefront.
   /// @param route_tag The pipeline tag the instruction ended up with.
@@ -1859,10 +1900,13 @@ protected:
   /// @param pre_routing_addresses Original addresses when routing rewrote them.
   /// @param flat_local_lane_mask Requesting FLAT lanes in the LDS aperture half.
   /// @param flat_dds_lane_mask Requesting FLAT lanes in the DDS aperture half.
+  /// @param notify_plugins Whether the plugin group observes this access; the
+  ///        listener, when set, is told regardless.
   void report_routed_access(const Instruction &inst, Wavefront &wf, uint8_t route_tag,
                             uint8_t decoded_route_tag, bool normalized_to_local,
                             std::span<const uint64_t> pre_routing_addresses,
-                            uint64_t flat_local_lane_mask, uint64_t flat_dds_lane_mask);
+                            uint64_t flat_local_lane_mask, uint64_t flat_dds_lane_mask,
+                            bool notify_plugins);
 
   /// @brief Fire the on_idle callback if registered.
   void notify_idle() {
@@ -2189,6 +2233,7 @@ protected:
   bool pool_driven_ = false;
   bool observes_memory_routing_ = false;
   bool observes_register_access_ = false;
+  RoutedMemoryListener *routed_memory_listener_ = nullptr;
   uint64_t memory_wait_diagnostic_count_ = 0;
   // Written only when decoding or executing fails and cleared once reported,
   // so the issue loop does not construct and destroy them per instruction.
