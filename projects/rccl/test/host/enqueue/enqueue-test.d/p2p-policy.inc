@@ -489,3 +489,11 @@ TEST_F(EnqueueMicrotest, ComputeP2pChunkSize_NetworkShrinkIsSizeAndProtocolDepen
   EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_LL, kStep - 1, /*network=*/true));
 }
 
+// Legacy LL spends half the wire on flag words; LL128's line/data ratio is applied by the caller,
+// so this helper must leave both LL128 and SIMPLE alone.
+TEST_F(EnqueueMicrotest, P2pPayloadPerChunk_OnlyLegacyLlHalvesTheWire) {
+  EXPECT_EQ(2048, p2pPayloadPerChunk(4096, NCCL_PROTO_LL));
+  EXPECT_EQ(4096, p2pPayloadPerChunk(4096, NCCL_PROTO_SIMPLE));
+  EXPECT_EQ(4096, p2pPayloadPerChunk(4096, NCCL_PROTO_LL128));
+}
+
