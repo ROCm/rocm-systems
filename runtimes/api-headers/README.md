@@ -13,6 +13,13 @@ The headers are organized by API family under `include/`.
 - [HSA](include/hsa/), the Heterogeneous System Architecture API
 - [Linux UAPI](include/uapi/), the userspace API headers used by ROCm runtimes
 
+**HSA image callers** should use the
+[provider's image attribute widths](../ddi/libhsa/README.md#image-attributes-and-linear-layouts).
+The mirrored [image header](include/hsa/hsa_ext_image.h) describes attributes
+`0x3000` through `0x300B` as `size_t` values. This provider writes
+`uint32_t` elements for those limits to preserve the deployed ROCr ABI.
+The row pitch alignment remains `size_t` and image support remains `bool`.
+
 ## Source authority
 
 | Headers | Authoritative source |

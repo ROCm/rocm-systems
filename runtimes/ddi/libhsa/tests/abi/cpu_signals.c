@@ -4,8 +4,10 @@
 /* CPU-only signal lifetime, pool queries, and prefetch completion rejection. */
 #include <hsa/hsa.h>
 #include <hsa/hsa_ext_amd.h>
+#include <hsa/hsa_ext_image.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <string.h>
 
 #define REQUIRE(condition)                                                      \
   do {                                                                          \
@@ -40,6 +42,50 @@ static hsa_status_t find_cpu_pool(hsa_agent_t agent, void *data) {
   struct cpu_info *cpu = data;
   cpu->agent = agent;
   return hsa_amd_agent_iterate_memory_pools(agent, find_pool, &cpu->pool);
+}
+
+/* CPU agents report zero for each image attribute. Check the exact number of
+   bytes written, including ROCr's 32-bit image limits on 64-bit hosts. */
+static int check_image_attributes(hsa_agent_t cpu) {
+  static const struct {
+    unsigned attribute;
+    size_t bytes;
+  } cases[] = {
+      {HSA_EXT_AGENT_INFO_IMAGE_1D_MAX_ELEMENTS, sizeof(uint32_t)},
+      {HSA_EXT_AGENT_INFO_IMAGE_1DA_MAX_ELEMENTS, sizeof(uint32_t)},
+      {HSA_EXT_AGENT_INFO_IMAGE_1DB_MAX_ELEMENTS, sizeof(uint32_t)},
+      {HSA_EXT_AGENT_INFO_IMAGE_2D_MAX_ELEMENTS, sizeof(uint32_t[2])},
+      {HSA_EXT_AGENT_INFO_IMAGE_2DA_MAX_ELEMENTS, sizeof(uint32_t[2])},
+      {HSA_EXT_AGENT_INFO_IMAGE_2DDEPTH_MAX_ELEMENTS, sizeof(uint32_t[2])},
+      {HSA_EXT_AGENT_INFO_IMAGE_2DADEPTH_MAX_ELEMENTS, sizeof(uint32_t[2])},
+      {HSA_EXT_AGENT_INFO_IMAGE_3D_MAX_ELEMENTS, sizeof(uint32_t[3])},
+      {HSA_EXT_AGENT_INFO_IMAGE_ARRAY_MAX_LAYERS, sizeof(uint32_t)},
+      {HSA_EXT_AGENT_INFO_MAX_IMAGE_RD_HANDLES, sizeof(uint32_t)},
+      {HSA_EXT_AGENT_INFO_MAX_IMAGE_RORW_HANDLES, sizeof(uint32_t)},
+      {HSA_EXT_AGENT_INFO_MAX_SAMPLER_HANDLERS, sizeof(uint32_t)},
+      {HSA_EXT_AGENT_INFO_IMAGE_LINEAR_ROW_PITCH_ALIGNMENT, sizeof(size_t)},
+      {HSA_EXT_AGENT_INFO_IMAGE_SUPPORT, sizeof(bool)},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const hsa_agent_info_t attribute = (hsa_agent_info_t)cases[i].attribute;
+    const bool dimension = cases[i].attribute <= HSA_EXT_AGENT_INFO_IMAGE_ARRAY_MAX_LAYERS;
+    for (unsigned query = 0; query < (dimension ? 2u : 1u); ++query) {
+      union {
+        size_t alignment;
+        uint32_t limits[3];
+        bool support;
+        unsigned char bytes[4 * sizeof(size_t)];
+      } storage;
+      memset(&storage, 0xff, sizeof(storage));
+      hsa_status_t status = query ? hsa_amd_image_get_info_max_dim(cpu, attribute, &storage)
+                                  : hsa_agent_get_info(cpu, attribute, &storage);
+      REQUIRE(status == HSA_STATUS_SUCCESS);
+      for (size_t j = 0; j < sizeof(storage.bytes); ++j) {
+        REQUIRE(storage.bytes[j] == (j < cases[i].bytes ? 0 : 0xff));
+      }
+    }
+  }
+  return 0;
 }
 
 static int check_group(hsa_agent_t cpu) {
@@ -98,6 +144,7 @@ int main(void) {
     struct cpu_info cpu = {0};
     REQUIRE(hsa_iterate_agents(find_cpu_pool, &cpu) == HSA_STATUS_SUCCESS);
     REQUIRE(cpu.pool.handle != 0);
+    REQUIRE(check_image_attributes(cpu.agent) == 0);
     uint16_t minor = 0;
     REQUIRE(hsa_system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR, &minor) ==
             HSA_STATUS_SUCCESS);

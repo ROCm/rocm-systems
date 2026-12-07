@@ -6,8 +6,9 @@
 libhsa implements the HSA C ABI over [rocddi](../rocddi/README.md). It reports
 HSA runtime version 1.21 and AMD extension version 1.41. The frontend
 does not yet provide complete ROCr compatibility. The
-[HSA headers](../../api-headers/include/hsa/) define the public ABI; an
-exported entry point does not imply that every request is supported.
+[HSA headers](../../api-headers/include/hsa/) define the public ABI, with a
+[documented exception for image attribute widths](#image-attributes-and-linear-layouts).
+An exported entry point does not imply that every request is supported.
 
 ## Runtime model
 
@@ -113,6 +114,34 @@ The CMake build stages `libhsa-runtime64.so.1` with `ROCR_1` symbol versions.
 Its `libamdf.so` alias exports AMDF from the same image. The two ABIs have
 separate frontend lifecycles and rocddi sessions; process-lifetime KFD context
 resources are shared by rocddi. HSA calls do not route through AMDF.
+
+## Image attributes and linear layouts
+
+Use the following result types for `hsa_agent_get_info`. The dimension and
+layer queries through `hsa_amd_image_get_info_max_dim` use the same types.
+
+| Image extension attributes | C result type |
+| --- | --- |
+| 1D, 1DA and 1DB element limits (`0x3000`–`0x3002`) | `uint32_t` |
+| 2D, 2DA, 2DDEPTH and 2DADEPTH dimensions (`0x3003`–`0x3006`) | `uint32_t[2]` |
+| 3D dimensions (`0x3007`) | `uint32_t[3]` |
+| Array layers and image or sampler handle limits (`0x3008`–`0x300B`) | `uint32_t` |
+| Linear row pitch alignment (`0x300C`) | `size_t` |
+| Image support (`0x300D`) | `bool` |
+
+The mirrored [image header](../../api-headers/include/hsa/hsa_ext_image.h)
+describes the first four rows as `size_t` elements. The provider preserves
+the deployed ROCr widths because neither query carries a buffer size.
+On a 64-bit host, read dimensions into a `uint32_t` array and widen each
+element separately if needed.
+
+For an explicit linear layout, a zero row pitch requests the packed byte
+width. A zero slice pitch requests one row for 1DA and the row pitch times
+height for 3D, 2DA and 2DADEPTH. Other geometries require zero slice pitch.
+Both the size query and image creation return
+`HSA_EXT_STATUS_ERROR_IMAGE_PITCH_UNSUPPORTED` if the requested strides
+cannot be represented. Supply explicit aligned pitches when padding is
+needed, or use an opaque layout to let the runtime select the strides.
 
 ## Loader host-address queries
 
