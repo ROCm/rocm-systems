@@ -443,7 +443,13 @@ sysfs_node_candidates()
     return {
         common::get_env("ROCPROFILER_KFD_TOPOLOGY", ""),  // rocprofiler-sdk specific
         common::get_env("AMD_KFD_TOPOLOGY", ""),          // universal AMD KFD topology env var
-        common::get_env("HSA_MODEL_TOPOLOGY", ""),        // HSA specific env var
+        // HSA model library: names the topology root, the other candidates name its nodes dir
+        []() {
+            auto root = common::get_env("HSA_MODEL_TOPOLOGY", "");
+            if(root.empty()) return root;
+            auto nodes = fs::path{root} / "nodes";
+            return fs::is_directory(nodes) ? nodes.string() : root;
+        }(),
         std::string{"/sys/devices/virtual/kfd/kfd/topology/nodes"},
         std::string{"/sys/class/kfd/kfd/topology/nodes"},
     };
