@@ -74,6 +74,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <unistd.h>
 #include <unordered_set>
@@ -3855,8 +3856,8 @@ tmp_file::touch() const
     }
 
     // if the filepath does not exist, open in out mode to create it
-    auto _ofs = std::ofstream{ filename };
-    if(!_ofs.is_open())
+    auto ofs = std::ofstream{ filename };
+    if(!ofs.is_open())
     {
         LOG_ERROR("Failed to create temporary file '{}': {}", filename,
                   std::generic_category().message(errno));
