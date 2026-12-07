@@ -8262,11 +8262,8 @@ TEST(ArithBridgeTest, BitPackingSelectorsAliasingAndPolicies) {
                 ASSERT_TRUE(instruction.succeeded());
                 fixture.recorder->reads.clear();
                 fixture.recorder->writes.clear();
-                // Half packing reports causes on both target architectures.
-                const bool success = policy_kind < 3 || half;
-                ASSERT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                              .succeeded(),
-                          success);
+                ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                                .succeeded());
                 uint64_t read_lanes[3] = {}, written = 0;
                 for (const auto &read : fixture.recorder->reads) {
                   ASSERT_LT(read.reg, half ? 2u : 3u);
@@ -8281,10 +8278,10 @@ TEST(ArithBridgeTest, BitPackingSelectorsAliasingAndPolicies) {
                   EXPECT_EQ(write.bytes, 0xf);
                   written |= write.lanes;
                 }
-                EXPECT_EQ(written, success ? exec_mask : 0);
+                EXPECT_EQ(written, exec_mask);
                 for (unsigned lane = 0; lane < lanes; ++lane) {
                   uint32_t expected = destination < 3 ? inputs[destination][lane] : 0xdeadbeef;
-                  if (success && ((exec_mask >> lane) & 1)) {
+                  if ((exec_mask >> lane) & 1) {
                     if (half) {
                       // rj-arith's captured RDNA4 PACK rule quiets signaling
                       // NaNs, preserving payload/sign after selected-half

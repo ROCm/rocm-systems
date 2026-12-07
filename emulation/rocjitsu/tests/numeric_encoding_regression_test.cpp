@@ -692,7 +692,6 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
 
 TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
-  const auto arch = std::get<0>(GetParam());
   for (auto semantics :
        {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
         ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
@@ -708,16 +707,14 @@ TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
       put(4, 0xdeadbeef);
       wave_->set_exec(exec_mask);
       wave_->set_mode_raw(0xf0);
+      wave_->set_trapsts(0x55);
       const std::array<uint32_t, 2> words{0xcc200004, 0x040a0300};
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
-      const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                        (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                         semantics == ArithmeticSemantics::BitExactStrict));
-      EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
+      ASSERT_TRUE(cu_->execute_instruction(instruction.get(), *wave_).succeeded());
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
-                exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
+                exec_mask ? 0x40400000U : 0xdeadbeefU);
+      EXPECT_EQ(wave_->trapsts(), 0x55U);
     }
   }
 }

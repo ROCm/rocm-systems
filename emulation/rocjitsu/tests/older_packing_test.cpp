@@ -6,6 +6,7 @@
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
+#include "rj_arith/detail/rj_arith_common.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/execution_backend.h"
@@ -283,6 +284,7 @@ TEST(OlderPacking, Arithmetic) {
                 wave->set_vgpr_write_mask(dpp ? exec_mask : all);
                 wave->set_mode_raw(sample.mode);
                 wave->set_trapsts(0x100);
+                wave->clear_pending_alu_causes();
                 cu->write_sgpr(wave->sgpr_alloc().base, 0x3fc00000);
                 for (int lane = 0; lane < lanes; ++lane) {
                   cu->write_vgpr(base + destination, lane, 0xdeadbeef);
@@ -321,7 +323,17 @@ TEST(OlderPacking, Arithmetic) {
                 std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
                 ASSERT_NE(instruction, nullptr);
                 ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-                EXPECT_EQ(wave->trapsts(), 0x100U);
+                const uint32_t causes = wave->pending_alu_causes();
+                EXPECT_EQ(wave->trapsts(), 0x100U | causes);
+                if (cdna || semantics != ArithmeticSemantics::Compatibility ||
+                    operation != Packing::Halves) {
+                  EXPECT_EQ(causes, 0u);
+                } else if (sample.form == Form::Vop3 && sample.mode == 0xf0) {
+                  EXPECT_EQ(causes, RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM);
+                } else {
+                  EXPECT_EQ(
+                      causes & ~(RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM), 0u);
+                }
                 for (int lane = 0; lane < lanes; ++lane) {
                   const uint32_t old =
                       aliasing_offset < 3 ? input[aliasing_offset][lane] : 0xdeadbeef;
