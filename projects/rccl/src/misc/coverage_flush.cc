@@ -15,12 +15,22 @@
 // calling _exit().
 
 #include <cstdlib>
+#include <string>
+#include <unistd.h>
 
 extern "C" int __llvm_profile_write_file(void);
 extern "C" void __llvm_profile_set_filename(const char*);
 
 extern "C" __attribute__((visibility("default"))) int rcclCoverageWriteFile(void) {
   const char* filename = std::getenv("LLVM_PROFILE_FILE");
-  if (filename != nullptr) __llvm_profile_set_filename(filename);
+  if (filename != nullptr) {
+    std::string pattern(filename);
+    const std::string processId = std::to_string(getpid());
+    for (size_t position = pattern.find("%p"); position != std::string::npos;
+         position = pattern.find("%p", position + processId.size())) {
+      pattern.replace(position, 2, processId);
+    }
+    __llvm_profile_set_filename(pattern.c_str());
+  }
   return __llvm_profile_write_file();
 }

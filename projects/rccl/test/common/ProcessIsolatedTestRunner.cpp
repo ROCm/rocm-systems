@@ -621,7 +621,15 @@ void ProcessIsolatedTestRunner::exitChild(int code)
     fflush(NULL);
 #if defined(RCCL_TEST_CODE_COVERAGE)
     const char* filename = std::getenv("LLVM_PROFILE_FILE");
-    if(filename != nullptr) __llvm_profile_set_filename(filename);
+    if(filename != nullptr) {
+        std::string pattern(filename);
+        const std::string processId = std::to_string(getpid());
+        for(size_t position = pattern.find("%p"); position != std::string::npos;
+            position = pattern.find("%p", position + processId.size())) {
+            pattern.replace(position, 2, processId);
+        }
+        __llvm_profile_set_filename(pattern.c_str());
+    }
     __llvm_profile_write_file();
     using WriteFn = int (*)(void);
     auto libWrite = reinterpret_cast<WriteFn>(
