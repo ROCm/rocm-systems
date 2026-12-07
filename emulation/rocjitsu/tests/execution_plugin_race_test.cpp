@@ -3635,6 +3635,23 @@ TEST_F(ClusterLoadRaceTest, TwoWavesOfOneWorkgroupRequestingIsAWaw) {
                   /*wave=*/1, /*lane=*/0);
 }
 
+/// ClusterLoadRaceTest with LDS write/write checking off, the plugin's default.
+class ClusterLoadWithoutLdsWawRaceTest : public ClusterLoadRaceTest {
+protected:
+  ClusterLoadWithoutLdsWawRaceTest() { race_config = R"({"lds_waw":false})"; }
+};
+
+// Without `lds_waw`, two waves of a workgroup requesting into the same bytes
+// are not reported. Both loads are still tracked: another read of the bytes
+// races.
+TEST_F(ClusterLoadWithoutLdsWawRaceTest, TwoWavesOfOneWorkgroupRequestingIsNotReported) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
+  EXPECT_EQ(cluster_load(wave(0, 1), kBothRanks), "");
+  EXPECT_EQ(detector_of(0).liveLdsWriteEvents(), 2u);
+  expect_one_race(ds(wave(0, 1), kTile), kRaw, "read", /*workgroup=*/0, kTile, /*wave=*/1,
+                  /*lane=*/0);
+}
+
 // Cluster loads are kept in order with other loads on their counter (CDNA5
 // ISA 10.7). The detector reads that as the order of completion, which async
 // loads also keep while a pair of them may write LDS out of order (10.8). So,
