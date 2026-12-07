@@ -6,7 +6,7 @@
 static int writerStatus = 0;
 static int writerCalls = 0;
 
-extern "C" int rcclCoverageWriteFile() {
+extern "C" int rcclCoverageFinalize() {
   ++writerCalls;
   return writerStatus;
 }

@@ -7,6 +7,38 @@ import unittest
 
 
 class CoverageFlushTests(unittest.TestCase):
+    def test_finalization_preserves_the_first_profile(self):
+        compiler = shutil.which("clang++")
+        if compiler is None:
+            self.skipTest("Clang with the LLVM profile runtime is required")
+        source = Path(__file__).resolve().parents[4] / "src/misc/coverage_flush.cc"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            program = root / "finalize.cpp"
+            program.write_text("""
+#include <fstream>
+extern "C" int rcclCoverageFinalize(void);
+int main(int argc, char** argv) {
+  if (argc != 3 || rcclCoverageFinalize() != 0) return 1;
+  std::ifstream profile(argv[1], std::ios::binary);
+  std::ofstream snapshot(argv[2], std::ios::binary);
+  snapshot << profile.rdbuf();
+  if (!profile || !snapshot) return 2;
+  return rcclCoverageFinalize();
+}
+""")
+            binary = root / "finalize-test"
+            subprocess.run([compiler, "-std=c++17", "-fprofile-instr-generate",
+                            str(source), str(program), "-o", str(binary)], check=True,
+                           capture_output=True, text=True)
+            profile = root / "final.profraw"
+            snapshot = root / "snapshot.profraw"
+            subprocess.run([str(binary), str(profile), str(snapshot)], check=True,
+                           capture_output=True, text=True,
+                           env=dict(os.environ, LLVM_PROFILE_FILE=str(profile)))
+            self.assertGreater(profile.stat().st_size, 0)
+            self.assertEqual(profile.read_bytes(), snapshot.read_bytes())
+
     def test_forked_children_write_distinct_profiles(self):
         compiler = shutil.which("clang++")
         if compiler is None:

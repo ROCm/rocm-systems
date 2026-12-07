@@ -19,9 +19,10 @@
 #include <unistd.h>
 
 extern "C" int __llvm_profile_write_file(void);
+extern "C" int __llvm_profile_dump(void);
 extern "C" void __llvm_profile_set_filename(const char*);
 
-extern "C" __attribute__((visibility("default"))) int rcclCoverageWriteFile(void) {
+static void refreshProfileFilename() {
   const char* filename = std::getenv("LLVM_PROFILE_FILE");
   if (filename != nullptr) {
     std::string pattern(filename);
@@ -32,5 +33,14 @@ extern "C" __attribute__((visibility("default"))) int rcclCoverageWriteFile(void
     }
     __llvm_profile_set_filename(pattern.c_str());
   }
+}
+
+extern "C" __attribute__((visibility("default"))) int rcclCoverageWriteFile(void) {
+  refreshProfileFilename();
   return __llvm_profile_write_file();
+}
+
+extern "C" __attribute__((visibility("default"))) int rcclCoverageFinalize(void) {
+  refreshProfileFilename();
+  return __llvm_profile_dump();
 }
