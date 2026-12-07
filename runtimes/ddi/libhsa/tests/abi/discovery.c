@@ -4,6 +4,7 @@
 /* Cross-check discovery through the public agent, ISA and system interfaces. */
 #include <hsa/hsa.h>
 #include <hsa/hsa_ext_amd.h>
+#include <hsa/hsa_ext_finalize.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,32 @@
   } while (0)
 #define OK(expr) CHECK((expr) == HSA_STATUS_SUCCESS)
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+/* The optional HSAIL plugin is absent. Its exported compatibility
+   functions must leave caller outputs alone even after HSA starts. */
+static void check_absent_finalizer(void) {
+  const hsa_status_t absent = HSA_STATUS_ERROR_NOT_INITIALIZED;
+  hsa_ext_program_t program = {.handle = UINT64_MAX};
+  hsa_code_object_t object = {.handle = UINT64_MAX};
+  hsa_profile_t profile = HSA_PROFILE_FULL;
+  bool supported = true;
+  OK(hsa_system_extension_supported(HSA_EXTENSION_FINALIZER, 1, 0, &supported));
+  CHECK(!supported);
+  CHECK(hsa_ext_program_create(HSA_MACHINE_MODEL_LARGE, HSA_PROFILE_BASE,
+                               HSA_DEFAULT_FLOAT_ROUNDING_MODE_NEAR, NULL,
+                               &program) == absent);
+  CHECK(program.handle == UINT64_MAX);
+  CHECK(hsa_ext_program_get_info(program, HSA_EXT_PROGRAM_INFO_PROFILE,
+                                 &profile) == absent);
+  CHECK(profile == HSA_PROFILE_FULL);
+  CHECK(hsa_ext_program_add_module(program, NULL) == absent);
+  CHECK(hsa_ext_program_iterate_modules(program, NULL, NULL) == absent);
+  hsa_ext_control_directives_t directives = {0};
+  CHECK(hsa_ext_program_finalize(program, (hsa_isa_t){0}, 0, directives, NULL,
+                                 HSA_CODE_OBJECT_TYPE_PROGRAM, &object) == absent);
+  CHECK(object.handle == UINT64_MAX);
+  CHECK(hsa_ext_program_destroy(program) == absent);
+}
 
 static void check_system(void) {
   uint16_t major, minor;
@@ -387,6 +414,7 @@ int main(int argc, char **argv) {
   unsigned counts[2] = {0};
   OK(hsa_init());
   check_system();
+  check_absent_finalizer();
   OK(hsa_iterate_agents(inspect, counts));
   CHECK(counts[HSA_DEVICE_TYPE_CPU] && !!counts[HSA_DEVICE_TYPE_GPU] == gpu);
   OK(hsa_shut_down());
