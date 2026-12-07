@@ -7,10 +7,11 @@
  * @file sampler.hpp
  * @brief Online CPU stack recorder for ALL threads of the current process.
  *
- *   * One perf_event_open fd + mmap ring per tid in /proc/self/task.
- *   * One internal worker thread polls all rings, decodes
- *     PERF_RECORD_SAMPLE into POD frame chains and streams them, encoded
- *     on the wire format, to a host-supplied sink (see config::streaming).
+ *   * One POSIX timer per tid in /proc/self/task; its signal handler copies
+ *     the registers and the top of the stack into a per-thread ring.
+ *   * One internal worker thread drains all rings, unwinds each snapshot
+ *     with libdwfl and streams the frame chains, encoded on the wire
+ *     format, to a host-supplied sink (see config::streaming).
  *   * Periodic rescan of /proc/self/task picks up new threads.
  *
  * This class is the HOT PATH. It does NO symbol resolution, NO
@@ -53,10 +54,9 @@
 #include "cpu_snap/core/frame_limits.hpp"
 #include "cpu_snap/core/raw_sample.hpp"
 #include "cpu_snap/core/types.hpp"
-#include "cpu_snap/sampling/backend_selection.hpp"
+#include "cpu_snap/sampling/backend_kind.hpp"
 #include "cpu_snap/sampling/clock_kind.hpp"
 #include "cpu_snap/sampling/logger.hpp"
-#include "cpu_snap/sampling/sampler_capabilities.hpp"
 #include "cpu_snap/sampling/streaming_pipeline.hpp"
 #include "cpu_snap/sampling/thread_tracker.hpp"
 #include "cpu_snap/sampling/triggers/i_trigger.hpp"
@@ -72,9 +72,9 @@ inline constexpr std::uint32_t k_default_sample_freq_hz = 200;
 /**
  * @brief Per-thread CPU stack recorder.
  *
- * Opens one perf_event_open fd + mmap ring per existing tid in
- * /proc/self/task, drains on an internal worker thread, and
- * optionally rescans for newly spawned threads.
+ * Arms one signal timer per existing tid in /proc/self/task, drains
+ * the snapshot rings on an internal worker thread, and optionally
+ * rescans for newly spawned threads.
  *
  * @note The instance is the HOT PATH. It performs no symbol resolution,
  *       no user-facing filtering, and invokes no callbacks during
@@ -88,46 +88,17 @@ class sampler
 {
 public:
     /**
-     * @brief perf_event_open attribute options.
+     * @brief Stack-capture options: how many frames, and how they are unwound.
      *
-     * Knobs that map directly to struct perf_event_attr fields and
-     * the kernel-side sampling behavior.
+     * The name is left from the removed perf backend.
      */
     struct perf_attr_options
     {
-        /** Target sample rate in Hertz. Kernel auto-tunes the period. */
-        std::uint32_t sample_freq_hz = k_default_sample_freq_hz;
-
         /**
          * Maximum number of frames stored per sample, at most
-         * core::k_max_callchain_depth. In frame-pointer mode on the perf backend the
-         * kernel additionally caps the chain at kernel.perf_event_max_stack.
+         * core::k_max_callchain_depth.
          */
         std::uint32_t callchain_depth = core::k_default_callchain_depth;
-
-        /**
-         * Number of data pages in each per-tid mmap ring. Must be a power of
-         * two. 0 (default) sizes the ring automatically: 8 pages for
-         * frame_pointer, and in dwarf mode enough pages to hold at least 8
-         * samples of dwarf_stack_bytes each. An explicit value must hold at
-         * least one full sample record, otherwise the sampler throws.
-         */
-        std::uint32_t kernel_pages_per_tid = 0;
-
-        /** When true, attr.exclude_kernel = 1 (no kernel-mode IPs captured). */
-        bool exclude_kernel = true;
-
-        /** When true, attr.exclude_hv = 1 (no hypervisor IPs captured). */
-        bool exclude_hv = true;
-
-        /**
-         * Bytes of user stack to snapshot per sample in DWARF mode (perf
-         * backend). Must be 8-byte aligned and at most 65528 (kernel limit).
-         * Larger = more frames walkable, more mmap-ring pressure. The 32 KiB
-         * default covers deep HIP/LLVM stacks; a shallower snapshot truncates
-         * them and splits outer frames such as main in the timeline.
-         */
-        std::uint32_t dwarf_stack_bytes = 32768;
 
         /** Stack-walk strategy. See unwind_mode. */
         unwind_mode unwind = unwind_mode::auto_best;
@@ -140,7 +111,7 @@ public:
      * arms one per-thread wall-time (CLOCK_MONOTONIC) timer (SIGEV_THREAD_ID) delivering
      * a realtime signal; the handler snapshots regs + a bounded stack copy into a
      * preallocated per-thread ring, and the worker runs an off-handler unwind
-     * (DWARF or frame-pointer, per @ref perf_attr_options::unwind) to emit the
+     * (DWARF, per @ref perf_attr_options::unwind) to emit the
      * full frame chain. Sampling is wall-time per thread (see signal/backend.hpp
      * for why the clock is not per-thread CPU-time).
      */
@@ -222,9 +193,6 @@ public:
          * sampler without a sink throws cpu_snap::config_error. For a
          * bounded in-memory capture (analyze after stop() in this
          * process), use core::memory_sink plus core::sample_reconstructor.
-         * Compatible with every unwind_mode, including dwarf: the perf
-         * backend unwinds on the worker thread before handing frames to
-         * the pipeline, same as the signal backend does.
          */
         cpu_snap::core::sink_fn sink;
 
@@ -242,8 +210,8 @@ public:
      * @brief Recorder configuration.
      *
      * Aggregates the backend selector plus four groups of knobs:
-     *   - @ref backend, which capture mechanism to build (default automatic)
-     *   - @ref perf, perf_event_open attributes and kernel-side sampling
+     *   - @ref backend, which capture mechanism to build (only signal)
+     *   - @ref perf, frame count and unwind mode
      *   - @ref threads, which tids the recorder attaches to
      *   - @ref streaming, streaming-pipeline options (sink is mandatory)
      *   - @ref signal, signal/timer-backend options (used when backend == signal)
@@ -251,14 +219,14 @@ public:
      * Passed by value to sampler at construction. Designated init recommended.
      *
      * @note perf / threads / streaming keep their position and shape; existing
-     *       call sites compile unchanged. backend defaults to automatic.
+     *       call sites compile unchanged.
      */
     struct config
     {
         perf_attr_options     perf{};
         thread_attach_options threads{};
         streaming_options     streaming{};
-        backend_kind          backend = backend_kind::automatic;
+        backend_kind          backend = backend_kind::signal;
         signal_attr_options   signal{};
 
         /**
@@ -270,11 +238,9 @@ public:
 
         /**
          * Clock of every timestamp the library produces: sample timestamps
-         * (perf attr.clockid / signal-handler clock_gettime), module records,
-         * and log_record::timestamp_ns. Not affected: timer scheduling
-         * clocks, and the thread rescan period. With the perf backend a
-         * non-monotonic clock the kernel rejects makes thread attach throw
-         * cpu_snap::environment_error instead of falling back.
+         * (signal-handler clock_gettime), module records, and
+         * log_record::timestamp_ns. Not affected: timer scheduling clocks,
+         * and the thread rescan period.
          */
         clock_kind clock = clock_kind::monotonic;
     };
@@ -282,41 +248,19 @@ public:
     /**
      * @brief Construct the recorder.
      *
-     * Validates @p cfg and probes kernel/CPU capabilities. Does NOT
-     * open any perf events yet.
+     * Validates @p cfg. Does not arm any timer yet.
      *
      * @param cfg Configuration (see sampler::config).
      * @param backend Optional capture trigger to use instead of the one
      *        selected by cfg.backend (null = build the configured one).
-     * @throws cpu_snap::environment_error When cfg.backend is perf (explicit)
-     *         and perf_event_open is not permitted (code() is the errno).
      * @throws cpu_snap::config_error When streaming.sink is unset (a sink is
      *         mandatory; see core::memory_sink for a bounded in-memory sink).
      * @throws cpu_snap::config_error When callchain_depth is zero or above
-     *         core::k_max_callchain_depth, kernel_pages_per_tid is not a power
-     *         of two (or, for the perf backend, too small for one sample
-     *         record), or dwarf_stack_bytes is zero, misaligned or above 65528.
-     * @throws cpu_snap::config_error When the requested unwind_mode is not
-     *         supported on this kernel/CPU, or the selected (trigger,
-     *         unwinder) pair is incompatible.
+     *         core::k_max_callchain_depth, or a signal option is out of range.
+     * @throws cpu_snap::config_error When the selected (trigger, unwinder)
+     *         pair is incompatible.
      */
     explicit sampler(config cfg, std::unique_ptr<triggers::i_trigger> backend = nullptr);
-
-    /**
-     * @brief Capabilities probed at construction time.
-     * @return Const reference to the probed capability set.
-     */
-    [[nodiscard]] const sampler_capabilities& caps() const noexcept { return m_caps; }
-
-    /**
-     * @brief Backend actually in use after resolving backend_kind::automatic.
-     * @return The chosen backend; kind is never automatic. reason is non-empty
-     *         only when automatic fell back to signal.
-     */
-    [[nodiscard]] const backend_choice& selected_backend() const noexcept
-    {
-        return m_choice;
-    }
 
     /**
      * @brief Unwind mode actually in use after auto_best resolution.
@@ -355,12 +299,12 @@ public:
     /**
      * @brief Start the recorder.
      *
-     * Opens one perf_event fd + mmap ring per existing thread, spawns
+     * Arms one signal timer per existing thread, spawns
      * the internal worker thread, and arms the rescan loop. Idempotent
      * (re-entry is a no-op).
      *
-     * @throws cpu_snap::environment_error On perf_event_open, mmap, epoll or
-     *         timer failure, or when /proc/self/task cannot be enumerated.
+     * @throws cpu_snap::environment_error On a timer, signal or eventfd
+     *         failure, or when /proc/self/task cannot be enumerated.
      * @throws cpu_snap::resource_error When a backend capacity is exhausted
      *         (e.g. the signal backend's tid table is full). On either, the
      *         recorder is rolled back to its pre-start state first: every
@@ -406,7 +350,7 @@ public:
     /**
      * @brief Stop the recorder.
      *
-     * Disables every fd, joins the worker thread, performs one final
+     * Disarms every timer, joins the worker thread, performs one final
      * drain, flushes the streaming pipeline, and releases all rings.
      * Idempotent.
      */
@@ -484,7 +428,7 @@ public:
      * Those words come from the sampled process's live memory, which may
      * differ from the memory at sample time, so a high count relative to
      * total_samples() means parts of the stacks may be stale. Raise
-     * perf.dwarf_stack_bytes or signal.stack_snapshot_bytes to shrink it.
+     * signal.stack_snapshot_bytes to shrink it.
      * Cumulative for the sampler's lifetime and still readable after stop().
      * Counted over every sampled thread, so one thread with a deep stack (even
      * an idle one) raises it.
@@ -547,8 +491,6 @@ private:
     void worker_loop() noexcept;
 
     config                                      m_cfg;
-    sampler_capabilities                        m_caps;
-    backend_choice                              m_choice;
     unwind::unwinder                            m_unwinder{};
     std::unique_ptr<triggers::i_trigger>        m_backend;
     std::optional<internal::streaming_pipeline> m_streaming;

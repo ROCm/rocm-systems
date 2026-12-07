@@ -127,8 +127,7 @@ public:
      * process's current memory, which may differ from the memory at sample
      * time. A high count relative to the number of unwinds means parts of
      * the recovered stacks may be stale. The remedy is a larger snapshot
-     * window: `perf.dwarf_stack_bytes` (perf backend) or
-     * `signal.stack_snapshot_bytes` (signal backend).
+     * window: `signal.stack_snapshot_bytes`.
      *
      * Safe to call from any thread while another thread unwinds; the value
      * is a relaxed snapshot.

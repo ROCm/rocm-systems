@@ -42,7 +42,7 @@ namespace cpu_snap::sampling::triggers::signal
  * Fixed-size POD. The register array is packed in the same PERF_REG_X86_* slot
  * order every regs_and_stack unwinder consumes (see k_perf_dwarf_n_regs_x86_64),
  * so a snapshot can be fed straight into dwarf_unwinder::unwind or
- * fp_copy_unwinder::unwind without repacking. The stack copy is a bounded
+ * dwarf_unwinder::unwind without repacking. The stack copy is a bounded
  * slab starting at the interrupted RSP.
  *
  * @note The handler fills regs + stack_size bytes of stack + the scalar fields;

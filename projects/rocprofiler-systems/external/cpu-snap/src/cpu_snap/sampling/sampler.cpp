@@ -36,18 +36,13 @@
 #include <csignal>
 
 #include "cpu_snap/error.hpp"
-#include "cpu_snap/sampling/backend_selection.hpp"
 #include "cpu_snap/sampling/fork_registry.hpp"
 #include "cpu_snap/sampling/logger.hpp"
-#include "cpu_snap/sampling/sampler_capabilities.hpp"
 #include "cpu_snap/sampling/sampler_plan.hpp"
 #include "cpu_snap/sampling/streaming_pipeline.hpp"
 #include "cpu_snap/sampling/thread_comm.hpp"
 #include "cpu_snap/sampling/thread_tracker.hpp"
 #include "cpu_snap/sampling/time.hpp"
-#include "cpu_snap/sampling/triggers/perf/backend.hpp"
-#include "cpu_snap/sampling/triggers/perf/kernel_drain.hpp"
-#include "cpu_snap/sampling/triggers/perf/ring_sizing.hpp"
 #include "cpu_snap/sampling/triggers/signal/backend.hpp"
 #include "cpu_snap/sampling/unwind_mode.hpp"
 
@@ -63,40 +58,6 @@ required_capture_of(const unwind::unwinder& unw) noexcept
     return std::visit(
         [](const auto& u) { return std::decay_t<decltype(u)>::required_capture(); }, unw);
 }
-
-// dwarf_unwinder is neither copyable nor movable (owns a non-relocatable
-// libdwfl session), so the variant itself has no move/copy assignment;
-// emplace() is the only way to (re)select an alternative in place.
-void
-select_unwinder(unwind_mode resolved, backend_kind bk, unwind::unwinder& unw)
-{
-    if(resolved == unwind_mode::dwarf)
-    {
-        unw.emplace<unwind::dwarf_unwinder>();
-    }
-    else if(bk == backend_kind::signal)
-    {
-        unw.emplace<unwind::fp_copy_unwinder>();
-    }
-    else
-    {
-        unw.emplace<unwind::kernel_callchain_unwinder>();
-    }
-}
-
-[[nodiscard]] std::string_view
-backend_name(backend_kind kind) noexcept
-{
-    return kind == backend_kind::perf ? "perf" : "signal";
-}
-
-[[nodiscard]] std::string_view
-unwind_name(unwind_mode mode) noexcept
-{
-    return mode == unwind_mode::dwarf ? "dwarf" : "frame_pointer";
-}
-
-constexpr std::uint32_t k_frame_pointer_hint_freq_hz = 10000;
 
 [[nodiscard]] std::string_view
 clock_name(clock_kind clock) noexcept
@@ -129,37 +90,22 @@ describe_exception(std::exception_ptr error)
 
 sampler::sampler(config cfg, std::unique_ptr<triggers::i_trigger> backend)
 : m_cfg{}
-, m_caps{ probe_sampler_capabilities() }
 , m_backend{ std::move(backend) }
 {
-    auto plan =
-        internal::resolve_plan(std::move(cfg), &probe_perf_open, m_backend != nullptr);
+    auto plan = internal::resolve_plan(std::move(cfg), m_backend != nullptr);
     m_cfg                      = std::move(plan.cfg);
-    m_choice                   = std::move(plan.choice);
     const bool unwind_was_auto = plan.unwind_was_auto;
-    select_unwinder(m_cfg.perf.unwind, m_cfg.backend, m_unwinder);
     m_threads.emplace(internal::proc_thread_source(), m_cfg.logger, m_cfg.clock,
                       m_cfg.threads.include_main_thread, m_cfg.threads.is_excluded);
 
     if(!m_backend)
     {
-        switch(m_cfg.backend)
-        {
-            case backend_kind::perf:
-                m_backend = std::make_unique<triggers::perf::backend>(
-                    internal::make_drain_config(m_cfg));
-                break;
-            case backend_kind::signal:
-                m_backend = std::make_unique<triggers::signal::backend>(
-                    internal::make_signal_config(m_cfg));
-                break;
-            case backend_kind::automatic: break;
-        }
+        m_backend =
+            std::make_unique<triggers::signal::backend>(internal::make_signal_config(m_cfg));
     }
 
     // capture_kind handshake, checked once here against the real constructed
-    // trigger (resolve_plan already validated this via the
-    // context-free capability query, ahead of construction).
+    // trigger (an injected one may not provide what the unwinder needs).
     if(!m_backend->can_provide(required_capture_of(m_unwinder)))
     {
         throw config_error(
@@ -167,24 +113,11 @@ sampler::sampler(config cfg, std::unique_ptr<triggers::i_trigger> backend)
             "chosen unwinder requires");
     }
 
-    internal::emit(m_cfg.logger, m_cfg.clock,
-                   m_choice.reason.empty() ? log_level::info : log_level::warn,
-                   describe_backend_choice(m_choice));
-    const auto freq = m_cfg.backend == backend_kind::perf ? m_cfg.perf.sample_freq_hz
-                                                          : m_cfg.signal.sample_freq_hz;
     internal::emit(m_cfg.logger, m_cfg.clock, log_level::info, [&] {
-        return "configuration: backend=" + std::string(backend_name(m_cfg.backend)) +
-               " clock=" + std::string(clock_name(m_cfg.clock)) +
-               " unwind=" + std::string(unwind_name(m_cfg.perf.unwind)) +
-               (unwind_was_auto ? " (auto_best)" : "") + " freq=" + std::to_string(freq) +
-               "Hz";
+        return "configuration: backend=signal clock=" + std::string(clock_name(m_cfg.clock)) +
+               " unwind=dwarf" + (unwind_was_auto ? " (auto_best)" : "") +
+               " freq=" + std::to_string(m_cfg.signal.sample_freq_hz) + "Hz";
     });
-    if(m_cfg.perf.unwind == unwind_mode::dwarf && freq >= k_frame_pointer_hint_freq_hz)
-    {
-        internal::emit(m_cfg.logger, m_cfg.clock, log_level::info,
-                       "hint: at >= 10 kHz unwind=frame_pointer costs roughly 20x less "
-                       "sampler CPU if the target binaries keep frame pointers");
-    }
 }
 
 sampler::~sampler()
@@ -251,12 +184,8 @@ sampler::start()
     }
 
     internal::emit(m_cfg.logger, m_cfg.clock, log_level::info, [this] {
-        const auto freq = m_cfg.backend == backend_kind::perf
-                              ? m_cfg.perf.sample_freq_hz
-                              : m_cfg.signal.sample_freq_hz;
-        return "sampler started: backend=" + std::string(backend_name(m_cfg.backend)) +
-               " freq=" + std::to_string(freq) +
-               " unwind=" + std::string(unwind_name(m_cfg.perf.unwind));
+        return "sampler started: backend=signal freq=" +
+               std::to_string(m_cfg.signal.sample_freq_hz) + " unwind=dwarf";
     });
 }
 

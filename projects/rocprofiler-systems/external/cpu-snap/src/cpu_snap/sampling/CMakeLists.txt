@@ -12,10 +12,8 @@ add_library(sampling STATIC
     sampler_plan.cpp
     streaming_pipeline.cpp
     thread_tracker.cpp
-    triggers/perf/backend.cpp
     triggers/signal/backend.cpp
-    unwind/dwarf_unwinder.cpp
-    unwind/fp_copy_unwinder.cpp)
+    unwind/dwarf_unwinder.cpp)
 add_library(cpu_snap::sampling ALIAS sampling)
 
 target_include_directories(sampling PUBLIC

@@ -109,7 +109,7 @@ static_assert(std::atomic<void*>::is_always_lock_free);
 // backend that sampled it, and a cached ring* would dangle.
 
 // glibc greg indices in the PERF_REG_X86_* output-slot order every
-// regs_and_stack unwinder (dwarf_unwinder, fp_copy_unwinder) consumes
+// regs_and_stack unwinder (dwarf_unwinder) consumes
 // (output slot i <- gregs[k_greg_order[i]]). RSP lands at output slot 7, RIP
 // at slot 8.
 constexpr std::array<int, unwind::k_perf_dwarf_n_regs_x86_64> k_greg_order = {

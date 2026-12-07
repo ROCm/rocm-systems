@@ -11,8 +11,6 @@
 
 #include "cpu_snap/core/frame_limits.hpp"
 #include "cpu_snap/error.hpp"
-#include "cpu_snap/sampling/triggers/perf/backend.hpp"
-#include "cpu_snap/sampling/triggers/perf/ring_sizing.hpp"
 
 namespace cpu_snap::sampling::internal
 {
@@ -36,12 +34,6 @@ validate_config(const sampler::config& cfg)
     if(cfg.perf.callchain_depth > core::k_max_callchain_depth)
     {
         throw config_error("callchain_depth exceeds core::k_max_callchain_depth");
-    }
-    if((cfg.perf.kernel_pages_per_tid & (cfg.perf.kernel_pages_per_tid - 1)) != 0)
-    {
-        throw config_error(
-            "kernel_pages_per_tid must be a power of 2 (0 selects a size from the "
-            "snapshot)");
     }
 }
 
@@ -76,80 +68,6 @@ validate_signal_config(const sampler::config& cfg)
     }
 }
 
-// Context-free capability query (see triggers::perf::backend::supports /
-// triggers::signal::backend::supports): needed here because kernel_drain's
-// perf_event_attr shape must be fixed BEFORE a perf trigger instance exists,
-// so unwind_mode resolution cannot wait for a constructed i_trigger to
-// virtually answer can_provide(). Mirrors each concrete backend's
-// can_provide() override; sampler's constructor separately re-checks the
-// real constructed instance below (the official capture_kind handshake).
-bool
-trigger_supports(backend_kind bk, unwind::capture_kind kind) noexcept
-{
-    switch(bk)
-    {
-        case backend_kind::perf: return triggers::perf::backend::supports(kind);
-        case backend_kind::signal: return triggers::signal::backend::supports(kind);
-        case backend_kind::automatic: break;
-    }
-    return false;
-}
-
-unwind_mode
-resolve_unwind_mode(const sampler::config& cfg)
-{
-    if(cfg.perf.unwind == unwind_mode::auto_best)
-    {
-        return unwind_mode::dwarf;
-    }
-
-    if(!trigger_supports(cfg.backend, capture_kind_for(cfg.perf.unwind, cfg.backend)))
-    {
-        throw config_error(
-            "sampler: selected backend cannot provide the requested unwind_mode");
-    }
-    return cfg.perf.unwind;
-}
-
-void
-validate_unwind_constraints(const sampler::config& cfg, unwind_mode resolved)
-{
-    if(resolved == unwind_mode::dwarf && (cfg.perf.dwarf_stack_bytes & 7U) != 0)
-    {
-        throw config_error("sampler: dwarf_stack_bytes must be 8-byte aligned");
-    }
-}
-
-void
-resolve_perf_ring_sizing(sampler::config& cfg, unwind_mode resolved)
-{
-    const bool          dwarf = resolved == unwind_mode::dwarf;
-    const std::uint32_t stack = cfg.perf.dwarf_stack_bytes;
-    if(dwarf && (stack == 0 || stack > triggers::perf::k_max_dwarf_stack_bytes))
-    {
-        throw config_error(
-            "sampler: dwarf_stack_bytes must be in [8, " +
-            std::to_string(triggers::perf::k_max_dwarf_stack_bytes) + "]");
-    }
-
-    const auto page_bytes = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
-    auto&      pages      = cfg.perf.kernel_pages_per_tid;
-    if(pages == 0)
-    {
-        pages = triggers::perf::default_ring_pages(resolved, stack, page_bytes);
-        return;
-    }
-    if(!triggers::perf::ring_holds_a_record(resolved, stack, pages, page_bytes))
-    {
-        throw config_error(
-            "sampler: kernel_pages_per_tid (" + std::to_string(pages) +
-            ") is too small for one sample record of " +
-            std::to_string(triggers::perf::max_sample_record_bytes(resolved, stack)) +
-            " bytes; raise it, set it to 0 to size it automatically, or lower "
-            "dwarf_stack_bytes");
-    }
-}
-
 }  // namespace
 
 triggers::signal::backend::config
@@ -166,75 +84,18 @@ make_signal_config(const sampler::config& cfg) noexcept
     };
 }
 
-/**
- * @brief capture_kind an explicit (non-auto_best) unwind_mode maps onto for
- *        @p bk.
- *
- * frame_pointer means different capture kinds per trigger: perf's kernel
- * already walks the stack (kernel_callchain), while the signal trigger has
- * no such kernel facility and instead frame-pointer-walks a copied stack
- * itself (fp_copy_unwinder, regs_and_stack).
- */
-unwind::capture_kind
-capture_kind_for(unwind_mode m, backend_kind bk) noexcept
-{
-    if(m == unwind_mode::dwarf)
-    {
-        return unwind::capture_kind::regs_and_stack;
-    }
-    return (bk == backend_kind::signal) ? unwind::capture_kind::regs_and_stack
-                                        : unwind::capture_kind::kernel_callchain;
-}
-
-triggers::perf::kernel_drain::config
-make_drain_config(const sampler::config& cfg) noexcept
-{
-    return triggers::perf::kernel_drain::config{
-        .sample_freq_hz       = cfg.perf.sample_freq_hz,
-        .callchain_depth      = cfg.perf.callchain_depth,
-        .kernel_pages_per_tid = cfg.perf.kernel_pages_per_tid,
-        .exclude_kernel       = cfg.perf.exclude_kernel,
-        .exclude_hv           = cfg.perf.exclude_hv,
-        .dwarf_stack_bytes    = cfg.perf.dwarf_stack_bytes,
-        .unwind               = cfg.perf.unwind,
-        .clock                = cfg.clock,
-    };
-}
-
 resolved_plan
-resolve_plan(sampler::config cfg, perf_probe_fn probe, bool trigger_injected)
+resolve_plan(sampler::config cfg, bool trigger_injected)
 {
     validate_config(cfg);
-    backend_choice choice;
-    if(trigger_injected)
-    {
-        if(cfg.backend == backend_kind::automatic) cfg.backend = backend_kind::perf;
-        choice.kind = cfg.backend;
-    }
-    else
-    {
-        const backend_kind requested = cfg.backend;
-        choice = resolve_backend(requested, cfg.perf.exclude_kernel, probe);
-        cfg.backend = choice.kind;
-        // signal.sample_freq_hz is a separate field; honor a perf rate set for the default backend
-        if(requested == backend_kind::automatic && choice.kind == backend_kind::signal &&
-           cfg.signal.sample_freq_hz == k_default_sample_freq_hz)
-        {
-            cfg.signal.sample_freq_hz = cfg.perf.sample_freq_hz;
-        }
-    }
+    // dwarf is the only unwinder; auto_best resolves to it.
     const bool unwind_was_auto = cfg.perf.unwind == unwind_mode::auto_best;
-    cfg.perf.unwind            = resolve_unwind_mode(cfg);
-    validate_unwind_constraints(cfg, cfg.perf.unwind);
-    if(cfg.backend == backend_kind::perf)
-    {
-        resolve_perf_ring_sizing(cfg, cfg.perf.unwind);
-    }
-    else if(!trigger_injected)
+    cfg.perf.unwind            = unwind_mode::dwarf;
+    if(!trigger_injected)
     {
         validate_signal_config(cfg);
     }
-    return resolved_plan{ std::move(cfg), std::move(choice), unwind_was_auto };
+    return resolved_plan{ std::move(cfg), unwind_was_auto };
 }
 
 }  // namespace cpu_snap::sampling::internal

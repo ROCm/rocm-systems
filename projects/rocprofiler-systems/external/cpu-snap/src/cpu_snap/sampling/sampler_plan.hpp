@@ -9,10 +9,8 @@
 #include <cstdint>
 
 #include "cpu_snap/core/types.hpp"
-#include "cpu_snap/sampling/backend_selection.hpp"
 #include "cpu_snap/sampling/clock_kind.hpp"
 #include "cpu_snap/sampling/sampler.hpp"
-#include "cpu_snap/sampling/triggers/perf/kernel_drain.hpp"
 #include "cpu_snap/sampling/triggers/signal/backend.hpp"
 #include "cpu_snap/sampling/unwind/unwinder.hpp"
 #include "cpu_snap/sampling/unwind_mode.hpp"
@@ -20,34 +18,24 @@
 namespace cpu_snap::sampling::internal
 {
 
-/** @brief Effective configuration: backend, unwind mode and perf ring size resolved. */
+/** @brief Effective configuration: unwind mode resolved. */
 struct resolved_plan
 {
     sampler::config cfg;
-    backend_choice  choice;
     bool            unwind_was_auto;
 };
 
 /**
- * @brief Validate @p cfg and resolve backend, unwind mode and perf ring sizing.
+ * @brief Validate @p cfg and resolve the unwind mode.
  *
- * @param probe Perf availability probe; not called for an explicit signal
- *        backend nor when @p trigger_injected.
- * @param trigger_injected The caller supplies its own trigger: automatic
- *        resolves to perf without probing.
+ * @param trigger_injected The caller supplies its own trigger, so the signal
+ *        options are not validated.
  * @throws cpu_snap::config_error On an invalid configuration.
- * @throws cpu_snap::environment_error When perf is requested but unavailable.
  */
 [[nodiscard]] resolved_plan
-resolve_plan(sampler::config cfg, perf_probe_fn probe, bool trigger_injected);
-
-[[nodiscard]] triggers::perf::kernel_drain::config
-make_drain_config(const sampler::config& cfg) noexcept;
+resolve_plan(sampler::config cfg, bool trigger_injected);
 
 [[nodiscard]] triggers::signal::backend::config
 make_signal_config(const sampler::config& cfg) noexcept;
-
-[[nodiscard]] unwind::capture_kind
-capture_kind_for(unwind_mode m, backend_kind bk) noexcept;
 
 }  // namespace cpu_snap::sampling::internal
