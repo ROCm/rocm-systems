@@ -21,6 +21,7 @@
 
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi.h"
+#include "rocm_smi/rocm_smi_counters.h"
 #include "rocm_smi/rocm_smi_device.h"
 #include "rocm_smi/rocm_smi_exception.h"
 #include "rocm_smi/rocm_smi_kfd.h"
@@ -390,6 +391,7 @@ void RocmSMI::Initialize(uint64_t flags) {
 }
 
 void RocmSMI::Cleanup() {
+  amd::smi::evt::ClearEvents();
   euid_ = 0;
   kfd_node_map_.clear();
   io_link_map_.clear();
