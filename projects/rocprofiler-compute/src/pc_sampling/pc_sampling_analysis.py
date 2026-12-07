@@ -145,9 +145,14 @@ def load_pc_sample_records(tool_data: dict[str, Any]) -> pd.DataFrame:
             "stall_reason": (
                 None
                 if record.get("wave_issued")
-                else record.get("snapshot", {}).get("stall_reason")
+                else _strip_prefix(
+                    record.get("snapshot", {}).get("stall_reason"),
+                    PC_SAMPLING_NOT_ISSUE_PREFIX,
+                )
             ),
-            "inst_type": record.get("inst_type"),
+            "inst_type": _strip_prefix(
+                record.get("inst_type"), PC_SAMPLING_INST_TYPE_PREFIX
+            ),
         })
 
     df = pd.DataFrame(rows, columns=NORMALIZED_RECORD_COLUMNS)
@@ -403,6 +408,13 @@ def _to_instruction_line_record(row: Any) -> InstructionLineRecord:  # noqa: ANN
     )
 
 
+def _strip_prefix(name: Optional[str], prefix: str) -> Optional[str]:
+    """Remove the SDK enum prefix from a name, leaving a missing name missing."""
+    if name is not None and name.startswith(prefix):
+        return name[len(prefix) :]
+    return name
+
+
 def _count_set_bits(exec_masks: pd.Series) -> pd.Series:
     """Count the set lanes of every mask, leaving missing masks missing."""
     set_bits = pd.Series(pd.NA, index=exec_masks.index, dtype="Float64")
@@ -438,19 +450,17 @@ def _aggregate_stall_reason(stall_reason: pd.Series) -> Optional[dict[str, int]]
     present = stall_reason.dropna()
     if present.empty:
         return None
-    stripped = present.str[len(PC_SAMPLING_NOT_ISSUE_PREFIX) :]
-    valid = stripped[stripped.isin(STALL_REASON_KEYS)]
+    valid = present[present.isin(STALL_REASON_KEYS)]
     return valid.value_counts().to_dict()
 
 
 def _aggregate_inst_type(inst_type: pd.Series) -> Optional[dict[str, int]]:
     """Count sampled instruction types as a descending {type: count} dict.
 
-    None when no inst_type info exists. The raw SDK enum prefix is stripped so
-    stored values read as VALU, FLAT, NO_INST, etc.
+    None when no inst_type info exists. The loader has already stripped the SDK
+    enum prefix, so stored values read as VALU, FLAT, NO_INST, etc.
     """
     present = inst_type.dropna()
     if present.empty:
         return None
-    stripped = present.str[len(PC_SAMPLING_INST_TYPE_PREFIX) :]
-    return stripped.value_counts().to_dict()
+    return present.value_counts().to_dict()

@@ -432,6 +432,29 @@ def test_load_pc_sample_records_missing_snapshot() -> None:
     assert df.iloc[0]["stall_reason"] is None
 
 
+def test_when_record_has_inst_type__loaded_inst_type_has_no_sdk_prefix() -> None:
+    """The SDK enum prefix is removed, so inst_type reads VALU, FLAT, NO_INST."""
+    record = make_record(5, 0x10, 0, dispatch_id=0, inst_type=f"{INST_PREFIX}VALU")
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df.iloc[0]["inst_type"] == "VALU"
+
+
+def test_when_wave_did_not_issue__loaded_stall_reason_has_no_sdk_prefix() -> None:
+    """The SDK enum prefix is removed, so stall_reason reads WAITCNT, OTHER_WAIT."""
+    record = make_record(
+        5, 0x10, 0, dispatch_id=0, wave_issued=False, stall_reason=f"{PREFIX}WAITCNT"
+    )
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df.iloc[0]["stall_reason"] == "WAITCNT"
+
+
+def test_when_record_has_no_inst_type__loaded_inst_type_is_none() -> None:
+    """A missing inst_type stays None instead of failing on the prefix."""
+    record = make_record(5, 0x10, 0, dispatch_id=0)
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df.iloc[0]["inst_type"] is None
+
+
 def test_load_pc_sample_records_skips_incomplete_pc() -> None:
     """Records missing code_object_id / offset / inst_index are skipped."""
     valid = make_record(1, 0x10, 0, dispatch_id=0)
