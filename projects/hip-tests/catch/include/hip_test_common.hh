@@ -575,6 +575,17 @@ inline bool isKernelArgPrefetchSupported() {
 #endif
 }
 
+inline bool areNamedBarriersSupported(int deviceId)
+{
+#if HT_AMD
+  hipDeviceProp_t props;
+  HIP_CHECK(hipGetDeviceProperties(&props, deviceId));
+  return props.major == 12 && props.minor >= 5;
+#else
+  return false;
+#endif
+}
+
 /**
  * Canonical skip reasons for HIP_SKIP_TEST (stable strings for logs / ctest filters).
  * Use these instead of duplicating slightly different wording for the same condition.
