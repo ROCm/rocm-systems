@@ -45,7 +45,7 @@ void check_integer(Call call, IntegerConversion operation) {
       call, input,
       [=](uint64_t a, uint32_t b, uint32_t, uint32_t d, uint64_t, uint32_t mode) {
         return op == 5   ? pack_reference(bool(mode & RJ_ARITH_ALU_HIGH_D), uint32_t(a), b,
-                                          mode & RJ_ARITH_ALU_HIGH_D ? d : 0)
+                                        mode & RJ_ARITH_ALU_HIGH_D ? d : 0)
                : op == 4 ? pack_reference(bool(mode & RJ_ARITH_ALU_HIGH_D), uint32_t(a), b, d)
                          : integer_conversion_reference(op, uint32_t(a), b, mode);
       },

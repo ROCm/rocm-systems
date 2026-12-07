@@ -7458,7 +7458,11 @@ class CodeGenerator:
             ):
                 rj_arith_body = handler(ctx)
                 if rj_arith_body is not None:
-                    return rj_arith_body if isinstance(rj_arith_body, RjArithBody) else RjArithBody(rj_arith_body)
+                    return (
+                        rj_arith_body
+                        if isinstance(rj_arith_body, RjArithBody)
+                        else RjArithBody(rj_arith_body)
+                    )
 
         from amdisa.codegen.execute.scalar_state import gen_scalar_state
 
@@ -14330,7 +14334,8 @@ class CodeGenerator:
                         # stochastic byte or packed half, including DPP.
                         mask = (
                             '1u << ((inst_.opsel >> 2) & 3)'
-                            if '_SR_' in inst.name else '(inst_.opsel & 8) ? 0xc : 0x3'
+                            if '_SR_' in inst.name
+                            else '(inst_.opsel & 8) ? 0xc : 0x3'
                         )
                         ctor_body_parts.append(f'vdst.set_register_byte_mask({mask});')
 
@@ -14828,7 +14833,11 @@ class CodeGenerator:
                             # Modern Radeon DPP acquires A as a physical VGPR
                             # word before mixed FMA selects its numerical half.
                             unrouted = ''
-                            if i == 0 and self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4'):
+                            if i == 0 and self.isa_spec.arch_name in (
+                                'rdna3',
+                                'rdna3_5',
+                                'rdna4',
+                            ):
                                 unrouted = 'inst_.src0 != amdgpu::SRC_DPP && !amdgpu::dpp::is_src_dpp8(inst_.src0) && '
                             ctor_body_parts.append(
                                 f'src{i}.set_register_byte_mask({unrouted}src{i}.decoded_vgpr() && ({half}) ? '
@@ -14848,7 +14857,12 @@ class CodeGenerator:
 
                     # Packed half conversions read each selected source half, including routed A.
                     if (
-                        inst.name in ('V_PACK_B32_F16', 'V_CVT_PK_NORM_I16_F16', 'V_CVT_PK_NORM_U16_F16')
+                        inst.name
+                        in (
+                            'V_PACK_B32_F16',
+                            'V_CVT_PK_NORM_I16_F16',
+                            'V_CVT_PK_NORM_U16_F16',
+                        )
                         and self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4')
                         and enc.enc_name == 'ENC_VOP3'
                     ):

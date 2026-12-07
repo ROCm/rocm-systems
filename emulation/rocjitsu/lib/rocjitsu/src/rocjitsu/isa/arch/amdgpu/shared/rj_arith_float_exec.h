@@ -874,10 +874,10 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
   const unsigned replicate = narrow_sources && !arch_is_rdna(wave.cu().arch()) ? narrow_sources : 0;
   PackedFloatInput a(registers, wave, lhs, route ? route->source_mask : wave.exec(),
                      narrow_sources & 1, replicate & 1, false, route ? 0xf : source_bytes(0));
-  PackedFloatInput b(registers, wave, rhs, wave.exec(), narrow_sources & 2, replicate & 2,
-                     false, source_bytes(1));
-  PackedFloatInput c(registers, wave, third, wave.exec(), narrow_sources & 4, replicate & 4,
-                     false, source_bytes(2));
+  PackedFloatInput b(registers, wave, rhs, wave.exec(), narrow_sources & 2, replicate & 2, false,
+                     source_bytes(1));
+  PackedFloatInput c(registers, wave, third, wave.exec(), narrow_sources & 4, replicate & 4, false,
+                     source_bytes(2));
   if (route) {
     modifiers |= route->descriptor;
   }
@@ -888,8 +888,7 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
         const uint64_t exec = route ? wave.exec() : write_mask;
         uint32_t *state = &causes;
         return wave.wf_size() == 32
-                   ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &b.data, &c.data,
-                            state)
+                   ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &b.data, &c.data, state)
                    : wave64(flags, exec, modifiers, d, &a.data, &b.data, &c.data, state);
       },
       !half_output && (!route || stores == eligible), destination_bytes);

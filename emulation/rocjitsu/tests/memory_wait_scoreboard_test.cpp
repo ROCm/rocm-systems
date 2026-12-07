@@ -6704,8 +6704,8 @@ TEST(MemoryWaitFootprintTest, RdnaDppPackF16WaitsOnRhsUnderIncomingExec) {
       {0xd7110814, 0x00022afa, 0x0f051114}, // Row mask excludes all destinations.
       {0xd7110814, 0x00022afa, 0xff011114}, // FI=0, BC=0 excludes inactive shifted sources.
   };
-  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
-                          rocjitsu::IsaFamily::Rdna4}) {
+  for (const auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
     for (unsigned width : {32u, 64u}) {
       check_vector_footprints(arch, width, 32, cases);
     }
@@ -6717,8 +6717,8 @@ TEST(MemoryWaitFootprintTest, MixedFmaDppReadsRoutedAAndSelectedBCBytes) {
       {0xcc207716, 0xbbca2afa, 0xff051114}, // Three FP16 inputs, high inline C.
       {0xcc212314, 0x6c5a2aea, 0xde54c114}, // DPP8 FI reads an inactive low-half A, D=A.
   };
-  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
-                          rocjitsu::IsaFamily::Rdna4}) {
+  for (const auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
     for (unsigned width : {32u, 64u}) {
       check_vector_footprints(arch, width, 32, cases);
     }

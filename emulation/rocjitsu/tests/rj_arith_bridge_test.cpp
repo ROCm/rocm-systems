@@ -7916,8 +7916,9 @@ TEST(ArithBridgeTest, PackedConversionsFixedRoundingModifiersAliasesAndPolicies)
                 fixture.recorder->reads.clear();
                 fixture.recorder->writes.clear();
 
-                ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                              .succeeded());
+                ASSERT_TRUE(
+                    fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                        .succeeded());
                 uint64_t read_lanes[2] = {}, written = 0;
                 for (const auto &read : fixture.recorder->reads) {
                   ASSERT_LT(read.reg, 2u);
@@ -8058,7 +8059,8 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
                     fixture.recorder->reads.clear();
                     fixture.recorder->writes.clear();
 
-                    ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                    ASSERT_TRUE(
+                        fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                             .succeeded());
                     if (form == 0) {
                       EXPECT_EQ(fixture.recorder->reads.size(), 1u);
@@ -8124,10 +8126,11 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
 TEST(ArithBridgeTest, PackF16DppMaskedRowObservesRhsWithoutPublishingCauses) {
   // V_PACK_B32_F16 with row_mask:0, FI=1, A high and B low.
   const std::array<uint32_t, 3> words{0xd7110814, 0x00022afa, 0x0f051114};
-  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
-                          rocjitsu::IsaFamily::Rdna4}) {
+  for (const auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
     for (const unsigned width : {32u, 64u}) {
-      BridgeFixture f(arch, width, ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
+      BridgeFixture f(arch, width,
+                      ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
       const uint64_t exec = uint64_t{1} << (width - 1);
       f.wave->set_exec(exec);
       f.wave->set_mode_raw(0xf0);
@@ -8262,8 +8265,9 @@ TEST(ArithBridgeTest, BitPackingSelectorsAliasingAndPolicies) {
                 ASSERT_TRUE(instruction.succeeded());
                 fixture.recorder->reads.clear();
                 fixture.recorder->writes.clear();
-                ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                                .succeeded());
+                ASSERT_TRUE(
+                    fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                        .succeeded());
                 uint64_t read_lanes[3] = {}, written = 0;
                 for (const auto &read : fixture.recorder->reads) {
                   ASSERT_LT(read.reg, half ? 2u : 3u);
@@ -14485,7 +14489,7 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
               } else {
                 const int shift = (lane & 3) * 8;
                 const uint32_t byte = op == 2     ? ((arch == rocjitsu::IsaFamily::Cdna3 ||
-                                                      arch == rocjitsu::IsaFamily::Cdna4)
+                                                  arch == rocjitsu::IsaFamily::Cdna4)
                                                          ? 2
                                                          : 1)
                                       : modifiers ? 0

@@ -530,9 +530,9 @@ FLOAT_NAMES = (
 
 class RjArithBody(str):
     """An emitted body whose arithmetic and SIMD dispatch belong to rj-arith."""
+
     native_dpp: str = ''
     native_dpp_complete: bool = False
-
 
 
 def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:
@@ -1344,11 +1344,17 @@ def gen_packed_conversion(ctx: ExecuteContext) -> str | None:
             ]
             modifiers = 'compact_signs'
         body.native_dpp_complete = True
-        body.native_dpp = '\n'.join(route_setup + [
-            '  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',
-            f'  amdgpu::arith::execute_float_pack<true>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-            f'      flags, {modifiers}, {dst[0]}, {src[0]}, {src[1]}, false, 0xf, route);',
-        ]) + '\n'
+        body.native_dpp = (
+            '\n'.join(
+                route_setup
+                + [
+                    '  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',
+                    f'  amdgpu::arith::execute_float_pack<true>(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                    f'      flags, {modifiers}, {dst[0]}, {src[0]}, {src[1]}, false, 0xf, route);',
+                ]
+            )
+            + '\n'
+        )
     return body
 
 
@@ -1619,11 +1625,17 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
     body = RjArithBody('\n'.join(lines))
     if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
         body.native_dpp_complete = True
-        body.native_dpp = '\n'.join(route_setup + [
-            f'  amdgpu::arith::execute_dpp_conversion<{str(source.startswith("F")).lower()}>(*this, wf,',
-            f'      {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-            f'      {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
-        ]) + '\n'
+        body.native_dpp = (
+            '\n'.join(
+                route_setup
+                + [
+                    f'  amdgpu::arith::execute_dpp_conversion<{str(source.startswith("F")).lower()}>(*this, wf,',
+                    f'      {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                    f'      {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
+                ]
+            )
+            + '\n'
+        )
     return body
 
 
@@ -1714,10 +1726,16 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
     body = RjArithBody('\n'.join(lines))
     if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
         body.native_dpp_complete = True
-        body.native_dpp = '\n'.join(route_setup + [
-            f'  amdgpu::arith::execute_dpp_conversion<{str(not to_float).lower()}>(*this, wf,',
-            f'      {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers, {dst[0]}, {src[0]});',
-        ]) + '\n'
+        body.native_dpp = (
+            '\n'.join(
+                route_setup
+                + [
+                    f'  amdgpu::arith::execute_dpp_conversion<{str(not to_float).lower()}>(*this, wf,',
+                    f'      {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers, {dst[0]}, {src[0]});',
+                ]
+            )
+            + '\n'
+        )
     return body
 
 
@@ -2172,13 +2190,19 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         ]
     if arch == 'rdna4':
         operands = ', '.join(dst + src)
+
         def emit(routed: bool) -> str:
             route = '<true>' if routed else ''
-            descriptor = ', amdgpu::arith::decode_native_dpp(*this, wf)' if routed else ''
-            return '\n'.join(lines + [
-                f'  amdgpu::arith::execute_float_pack{route}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-                f'      {operands}, /*half_sources=*/false, destination_bytes{descriptor});',
-            ])
+            descriptor = (
+                ', amdgpu::arith::decode_native_dpp(*this, wf)' if routed else ''
+            )
+            return '\n'.join(
+                lines
+                + [
+                    f'  amdgpu::arith::execute_float_pack{route}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                    f'      {operands}, /*half_sources=*/false, destination_bytes{descriptor});',
+                ]
+            )
 
         body = RjArithBody(emit(False))
         body.native_dpp_complete = True
@@ -2272,19 +2296,30 @@ def gen_fp8_widen(ctx: ExecuteContext) -> str | None:
     adapter = 'execute_widen32_to_pair' if packed and not half else 'execute_unary32'
     destination = ', (selector & 8) ? 0xC : 0x3' if half and not packed else ''
     operands = f'{destination_operand}, {source_operand}, source_bytes{destination}'
-    body = RjArithBody('\n'.join(lines + [
-        f'  amdgpu::arith::{adapter}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        f'      {flags}, modifiers,',
-        f'      {operands});',
-    ]))
+    body = RjArithBody(
+        '\n'.join(
+            lines
+            + [
+                f'  amdgpu::arith::{adapter}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                f'      {flags}, modifiers,',
+                f'      {operands});',
+            ]
+        )
+    )
     if arch == 'rdna4' and not packed:
         # The physical DPP read observes the whole word. The byte selection
         # occurs inside the conversion ABI after routing.
         body.native_dpp_complete = True
-        body.native_dpp = '\n'.join(route_setup + [
-            '  amdgpu::arith::execute_dpp_conversion<false>(*this, wf,',
-            f'      {wave_api(api, 32)}, {wave_api(api, 64)}, {flags}, modifiers, {destination_operand}, {source_operand});',
-        ]) + '\n'
+        body.native_dpp = (
+            '\n'.join(
+                route_setup
+                + [
+                    '  amdgpu::arith::execute_dpp_conversion<false>(*this, wf,',
+                    f'      {wave_api(api, 32)}, {wave_api(api, 64)}, {flags}, modifiers, {destination_operand}, {source_operand});',
+                ]
+            )
+            + '\n'
+        )
     return body
 
 
@@ -2339,16 +2374,28 @@ def gen_byte_nibble_conversion(ctx: ExecuteContext) -> str | None:
         '  if (!(wf.fp_denorm_mode_f32() & 2)) flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;',
         f'  const uint64_t modifiers = {modifiers};',
     ]
-    body = RjArithBody('\n'.join(setup + sdwa + [
-        f'  amdgpu::arith::execute_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-        f'      {dst[0]}, {src[0]}, {1 << byte});',
-    ]))
+    body = RjArithBody(
+        '\n'.join(
+            setup
+            + sdwa
+            + [
+                f'  amdgpu::arith::execute_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                f'      {dst[0]}, {src[0]}, {1 << byte});',
+            ]
+        )
+    )
     if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
         body.native_dpp_complete = True
-        body.native_dpp = '\n'.join(setup + [
-            f'  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-            f'      flags, modifiers, {dst[0]}, {src[0]}, {1 << byte});',
-        ]) + '\n'
+        body.native_dpp = (
+            '\n'.join(
+                setup
+                + [
+                    f'  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                    f'      flags, modifiers, {dst[0]}, {src[0]}, {1 << byte});',
+                ]
+            )
+            + '\n'
+        )
     return body
 
 
@@ -2437,22 +2484,29 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
     lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
     helper = 'execute_float_pack' if half else 'execute_byte_pack'
     operands = ', '.join(dst + src) + (', /*half_sources=*/true' if half else '')
+
     def emit(call: str, arguments: str, setup: tuple[str, ...] = ()) -> str:
-        return '\n'.join([
-            *lines, *setup,
-            f'  amdgpu::arith::{call}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-            '      flags, modifiers,',
-            f'      {arguments});',
-        ])
+        return '\n'.join(
+            [
+                *lines,
+                *setup,
+                f'  amdgpu::arith::{call}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                '      flags, modifiers,',
+                f'      {arguments});',
+            ]
+        )
 
     body = RjArithBody(emit(helper, operands))
     if arch in ('rdna3', 'rdna3_5', 'rdna4'):
         body.native_dpp_complete = True
-        body.native_dpp = emit(
-            'execute_float_pack<true>' if half else helper,
-            operands + (', 0xf, route' if half else ', &route'),
-            ('  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',),
-        ) + '\n'
+        body.native_dpp = (
+            emit(
+                'execute_float_pack<true>' if half else helper,
+                operands + (', 0xf, route' if half else ', &route'),
+                ('  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',),
+            )
+            + '\n'
+        )
     return body
 
 
@@ -3006,17 +3060,32 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
         '  const unsigned narrow_sources = ' + ' | '.join(narrow) + ';',
     ]
     operands = ', '.join(dst + src)
-    pre12 = older_radeon or arch in ('rdna3', 'rdna3_5', 'cdna1', 'cdna2', 'cdna3', 'cdna4')
+    pre12 = older_radeon or arch in (
+        'rdna3',
+        'rdna3_5',
+        'cdna1',
+        'cdna2',
+        'cdna3',
+        'cdna4',
+    )
     profile = f'{str(pre12).lower()}, {str(arch == "cdna5").lower()}'
 
     def emit(native: bool) -> str:
         extra = ', false, &route' if native else (', true' if arch == 'cdna1' else '')
-        setup = ['  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);'] if native else []
-        return '\n'.join(lines + setup + [
-            f'  amdgpu::arith::execute_mixed_fma(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-            '      wf.cu().arithmetic_flags(), modifiers,',
-            f'      {operands}, narrow_sources, {byte_mask}, {profile}{extra});',
-        ])
+        setup = (
+            ['  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);']
+            if native
+            else []
+        )
+        return '\n'.join(
+            lines
+            + setup
+            + [
+                f'  amdgpu::arith::execute_mixed_fma(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                '      wf.cu().arithmetic_flags(), modifiers,',
+                f'      {operands}, narrow_sources, {byte_mask}, {profile}{extra});',
+            ]
+        )
 
     body = RjArithBody(emit(False))
     if arch in ('rdna3', 'rdna3_5', 'rdna4'):

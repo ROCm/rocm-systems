@@ -75,7 +75,8 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     return error;
   }
   // Each conversion has one model. Entry points accept exact requests once their results have
-  // been checked against hardware captures. The reporting unary wrapper observes the original source.
+  // been checked against hardware captures. The reporting unary wrapper observes the original
+  // source.
   if (!AcceptExact && (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -457,7 +458,8 @@ int rj_arith_v_cvt_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           const uint32_t *const *a, uint32_t *status) {
   if ((flags & RJ_ARITH_SEMANTICS_MASK) < RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return rj_arith_v_cvt_norm_i16_f16_w32_gfx942(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask, instruction_flags, d, a);
+    return rj_arith_v_cvt_norm_i16_f16_w32_gfx942(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask,
+                                                  instruction_flags, d, a);
   }
   return normalized_half_rdna<false, false>(flags, exec_mask, instruction_flags, d, a, status);
 }
@@ -466,7 +468,8 @@ int rj_arith_v_cvt_norm_i16_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           const uint32_t *const *a, uint32_t *status) {
   if ((flags & RJ_ARITH_SEMANTICS_MASK) < RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return rj_arith_v_cvt_norm_i16_f16_w64_gfx942(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask, instruction_flags, d, a);
+    return rj_arith_v_cvt_norm_i16_f16_w64_gfx942(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask,
+                                                  instruction_flags, d, a);
   }
   return normalized_half_rdna<false, false>(flags, exec_mask, instruction_flags, d, a, status);
 }
@@ -475,7 +478,8 @@ int rj_arith_v_cvt_norm_u16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           const uint32_t *const *a, uint32_t *status) {
   if ((flags & RJ_ARITH_SEMANTICS_MASK) < RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return rj_arith_v_cvt_norm_u16_f16_w32_gfx942(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask, instruction_flags, d, a);
+    return rj_arith_v_cvt_norm_u16_f16_w32_gfx942(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask,
+                                                  instruction_flags, d, a);
   }
   return normalized_half_rdna<true, false>(flags, exec_mask, instruction_flags, d, a, status);
 }
@@ -484,7 +488,8 @@ int rj_arith_v_cvt_norm_u16_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           const uint32_t *const *a, uint32_t *status) {
   if ((flags & RJ_ARITH_SEMANTICS_MASK) < RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return rj_arith_v_cvt_norm_u16_f16_w64_gfx942(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask, instruction_flags, d, a);
+    return rj_arith_v_cvt_norm_u16_f16_w64_gfx942(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask,
+                                                  instruction_flags, d, a);
   }
   return normalized_half_rdna<true, false>(flags, exec_mask, instruction_flags, d, a, status);
 }

@@ -876,7 +876,9 @@ def test_fp8_widen_selectors_and_pair_result(packed):
                 assert 'execute_dpp_conversion<false>' in body.native_dpp
                 assert 'dst, src);' in body.native_dpp
                 assert 'uint64_t(byte) << 16' in body.native_dpp
-                assert_routes_symbol(body.native_dpp, 'rj_arith_' + name.lower() + '_w64')
+                assert_routes_symbol(
+                    body.native_dpp, 'rj_arith_' + name.lower() + '_w64'
+                )
 
             assert 'arithmetic_flags()' in body
             assert ('amdgpu::vop3_opsel(inst_)' in body) == vop3
@@ -1054,9 +1056,7 @@ def test_conversion16_halves_and_guest_modes(arch):
             assert 'arithmetic_flags()' in body
             assert 'arithmetic_reports_fp_status' not in body
             assert ('RJ_ARITH_FP16_OVFL' in body) == (output == 'F16')
-            assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (
-                arch != 'rdna4'
-            )
+            assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (arch != 'rdna4')
             if output.startswith('F'):
                 rounding = (
                     'fp_round_mode_f32' if output == 'F32' else 'fp_round_mode_f16_f64'
@@ -1139,7 +1139,9 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
             assert ('RJ_ARITH_ALU_HIGH_B' in body) == (packed and half and vop3)
             assert ('RJ_ARITH_ALU_HIGH_D' in body) == (not packed)
             assert 'RJ_ARITH_ALU_OMOD_2' not in body
-            assert ('RJ_ARITH_ALU_CLAMP' in body) == (vop3 and (packed or arch.startswith('rdna')))
+            assert ('RJ_ARITH_ALU_CLAMP' in body) == (
+                vop3 and (packed or arch.startswith('rdna'))
+            )
             assert 'fp_round_mode' not in body
         if packed and arch in ('cdna3', 'cdna4'):
             assert gen_normalized(
@@ -1206,7 +1208,9 @@ def test_bit_pack_input_layouts_and_state_policy(arch):
         assert ('RJ_ARITH_ALU_HIGH_B' in body) == half
         assert ('RJ_ARITH_ALU_ABS_B' in body) == half
         assert ('RJ_ARITH_ALU_CLAMP' in body) == (not half)
-        assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (half and arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5'))
+        assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (
+            half and arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5')
+        )
         assert 'RJ_ARITH_ALU_OMOD' not in body
         assert 'RJ_ARITH_ALU_NEG_C' not in body
         assert 'RJ_ARITH_ALU_HIGH_D' not in body
@@ -4666,11 +4670,17 @@ def test_rdna35_root_mode3_refuses_before_operand_staging(arch, name, vop3):
         'amdgpu::arith::execute_'
     )
 
+
 @pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])
 def test_rdna_conversion_routes_pass_original_operands(arch):
     from amdisa.codegen.execute.rj_arith_float import (
-        CONVERSION16_NAMES, CONVERSION32_NAMES, gen_conversion16, gen_conversion32,
-        gen_normalized, gen_packed_conversion, gen_byte_nibble_conversion,
+        CONVERSION16_NAMES,
+        CONVERSION32_NAMES,
+        gen_conversion16,
+        gen_conversion32,
+        gen_normalized,
+        gen_packed_conversion,
+        gen_byte_nibble_conversion,
     )
 
     modern = arch in ('rdna3', 'rdna3_5', 'rdna4')
@@ -4685,9 +4695,14 @@ def test_rdna_conversion_routes_pass_original_operands(arch):
         for generate, name, inputs in cases:
             body = generate(context(arch, name, ['d'], inputs, is_vop3=vop3))
             assert body.native_dpp_complete
-            assert 'execute_dpp_conversion' in body.native_dpp or 'execute_float_pack<true>' in body.native_dpp
+            assert (
+                'execute_dpp_conversion' in body.native_dpp
+                or 'execute_float_pack<true>' in body.native_dpp
+            )
             assert 'StagedOperand' not in body.native_dpp
     if modern:
-        body = gen_normalized(context(arch, 'V_CVT_PK_NORM_I16_F32', ['d'], ['a', 'b'], is_vop3=True))
+        body = gen_normalized(
+            context(arch, 'V_CVT_PK_NORM_I16_F32', ['d'], ['a', 'b'], is_vop3=True)
+        )
         assert body.native_dpp_complete
         assert 'execute_float_pack<true>' in body.native_dpp
