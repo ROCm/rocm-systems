@@ -410,6 +410,32 @@ individual XCC mode; fork-PR validation; every `GPU_TARGETS` arch other than gfx
 `ROCPROFILER_PC_SAMPLING_BETA_ENABLED` is conditioned on mi200/mi300a, and **no active runner row
 matches either**, so that step never fires).
 
+### Reproducing a CI failure
+
+Local build and single-test mechanics — including turning `ctest -N -V -R <test-name>` output into a
+script you can run under `gdb` — are in
+[CONTRIBUTING.md → "Testing Guidelines"](./CONTRIBUTING.md#testing-guidelines). That much is
+reproducible by anyone with supported hardware.
+
+Reproducing a *specific CI lane* additionally needs that lane's container image and its GPU-isolation
+settings, which are AMD-internal.
+
+> **Internal links — AMD employees only.** The two pages below live on AMD's internal wiki and are
+> **not reachable by external contributors.** They are listed so AMD engineers can find them; nothing
+> else in this document depends on them.
+>
+> - **4. CI/CD (Continuous Integration/Delivery)** — runner infrastructure, the GPU co-location
+>   model, and the `ROCR_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES` isolation variables supplied to
+>   test containers. <https://amd.atlassian.net/wiki/spaces/BLTZ/pages/534788847>
+> - **CDash** — reading the build/test dashboard that `run-ci.py` submits to, down to individual test
+>   results. <https://amd.atlassian.net/wiki/spaces/BLTZ/pages/1615925461>
+
+**External contributors:** the CI container images (`rocm/rocprofiler-private:*`) require
+credentials, so a CI lane cannot be reproduced byte-for-byte outside AMD. Everything that determines
+*what* CI runs is public and readable in `/.github/workflows/rocprofiler-sdk-*.yml` — the CMake
+options, the `ctest` invocation and the per-GPU exclusions are all there — and a local build on
+comparable hardware exercises the same tests.
+
 ---
 
 ## 4a. Customer Workflows — Covered and Not Covered
