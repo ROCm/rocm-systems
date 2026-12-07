@@ -8,7 +8,8 @@
 # the specified GPU target. AMDCXX, ROCM_PATH, and KERNEL_OUTPUT_DIR
 # must be set before including this module.
 #
-# Usage: rj_add_device_kernel(<name> <offload_arch> [OUTPUT_NAME <output_name>])
+# Usage: rj_add_device_kernel(<name> <offload_arch> [OUTPUT_NAME <output_name>]
+#                            [COMPILE_OPTIONS <options>...])
 #   name         - base name of the .hip source (without extension)
 #   offload_arch - GPU target (e.g. gfx942, gfx950)
 #   OUTPUT_NAME  - optional; basename of the output .o (default: ${name}).
@@ -20,7 +21,13 @@
 #                  executable.cpp::load_hip_fatbin.)
 function(rj_add_device_kernel name offload_arch)
     set(oneValueArgs OUTPUT_NAME)
-    cmake_parse_arguments(RJ_KERNEL "" "${oneValueArgs}" "" ${ARGN})
+    cmake_parse_arguments(
+        RJ_KERNEL
+        ""
+        "${oneValueArgs}"
+        "COMPILE_OPTIONS"
+        ${ARGN}
+    )
 
     set(output_name "${name}")
     if(RJ_KERNEL_OUTPUT_NAME)
@@ -35,7 +42,7 @@ function(rj_add_device_kernel name offload_arch)
         COMMAND
             ${AMDCXX} -x hip --offload-arch=${offload_arch}
             --rocm-path=${ROCM_PATH} -fno-exceptions -fPIC -c -O2 -o ${out}
-            ${src}
+            ${RJ_KERNEL_COMPILE_OPTIONS} ${src}
         DEPENDS ${src} ${AMDCXX}
         COMMENT "Compiling device kernel: ${output_name} (${offload_arch})"
     )

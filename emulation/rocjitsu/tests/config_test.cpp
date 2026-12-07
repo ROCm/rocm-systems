@@ -4591,6 +4591,36 @@ TEST(ConfigLoaderTest, RejectsTargetVersionMismatch) {
                                "vm target does not match device.gfx_target_version");
 }
 
+TEST(ConfigLoaderTest, Rdna4TargetMatchesDeviceVersion) {
+  const struct {
+    const char *config_file;
+    rj_code_target_id_t target;
+    uint32_t version;
+    const char *target_field;
+    const char *other_target_field;
+  } cases[] = {
+      {"gfx1200_synthetic.json", ROCJITSU_CODE_TARGET_GFX1200, 120000, R"("target": "gfx1200")",
+       R"("target": "gfx1201")"},
+      {"gfx1201_r9700.json", ROCJITSU_CODE_TARGET_GFX1201, 120001, R"("target": "gfx1201")",
+       R"("target": "gfx1200")"},
+  };
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(test_case.config_file);
+    std::ifstream file(test::config_path(test_case.config_file));
+    ASSERT_TRUE(file.is_open());
+    std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    util::StringDiagnostic diagnostic;
+    auto loaded =
+        config::load_config_from_string(json, rocjitsu::kEmbeddedSchema, diagnostic.emitter());
+    ASSERT_TRUE(loaded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(loaded.value().target, test_case.target);
+    EXPECT_EQ(loaded.value().device.gfx_target_version, test_case.version);
+
+    ASSERT_TRUE(replace_exactly_once(json, test_case.target_field, test_case.other_target_field));
+    expect_config_target_failure(json, "vm target does not match device.gfx_target_version");
+  }
+}
+
 TEST(ConfigLoaderTest, DispatchDistributesAcrossCUs) {
   util::StringDiagnostic admission_diagnostic;
   const char *json = R"({"max_ticks":10000,"num_threads":1,

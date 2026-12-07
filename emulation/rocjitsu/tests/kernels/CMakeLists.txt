@@ -152,7 +152,22 @@ rj_add_asm_fixture(hipkittens_bf16fp32_256_256_64_32_with32x16 gfx950)
 # multi-target fat binary would be cleaner but the Executable loader has a
 # pre-existing single-bundle assumption — see executable.cpp::load_hip_fatbin.)
 rj_add_device_kernel(vector_add gfx90a OUTPUT_NAME vector_add_gfx90a)
-rj_add_device_kernel(vector_add gfx1201 OUTPUT_NAME vector_add_gfx1201)
+rj_add_device_kernel(
+    vector_add gfx1201 OUTPUT_NAME vector_add_gfx1201
+    COMPILE_OPTIONS -mno-wavefrontsize64
+)
+
+# The compiled RDNA4 simulation tests exercise both descriptor wave sizes.
+rj_add_device_kernel(
+    vector_add gfx1200 OUTPUT_NAME vector_add_gfx1200
+    COMPILE_OPTIONS -mno-wavefrontsize64
+)
+foreach(target IN ITEMS gfx1200 gfx1201)
+    rj_add_device_kernel(
+        vector_add ${target} OUTPUT_NAME vector_add_${target}_wave64
+        COMPILE_OPTIONS -mwavefrontsize64
+    )
+endforeach()
 
 # Register-padded vector_add for the DBI probe-CALL smoke test
 # (tests/dbi/hsa_dbi_nop_probe_test.cpp). Forces .sgpr_count >= 32 so the
@@ -175,7 +190,10 @@ if(RJ_INSTALL_TESTS)
         ${KERNEL_OUTPUT_DIR}/vector_add_gfx90a.o
         ${KERNEL_OUTPUT_DIR}/vector_add_probe_gfx90a.o
         ${KERNEL_OUTPUT_DIR}/vector_add_probe_gfx950.o
+        ${KERNEL_OUTPUT_DIR}/vector_add_gfx1200.o
+        ${KERNEL_OUTPUT_DIR}/vector_add_gfx1200_wave64.o
         ${KERNEL_OUTPUT_DIR}/vector_add_gfx1201.o
+        ${KERNEL_OUTPUT_DIR}/vector_add_gfx1201_wave64.o
         ${KERNEL_OUTPUT_DIR}/vector_add_probe_gfx1201.o
         ${KERNEL_OUTPUT_DIR}/dynamic_copy_loop.o
         ${KERNEL_OUTPUT_DIR}/scratch_spill_probe.o
@@ -293,7 +311,10 @@ add_custom_target(
         kernel_vector_add_gfx90a
         kernel_vector_add_probe_gfx90a
         kernel_vector_add_probe_gfx950
+        kernel_vector_add_gfx1200
+        kernel_vector_add_gfx1200_wave64
         kernel_vector_add_gfx1201
+        kernel_vector_add_gfx1201_wave64
         kernel_vector_add_probe_gfx1201
         kernel_dynamic_copy_loop
         kernel_scratch_spill_probe

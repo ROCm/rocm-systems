@@ -1,0 +1,72 @@
+{
+  "max_ticks": 10000,
+  "exec_mode": "functional",
+  "vm": {
+    "arch": "rdna4",
+    "target": "gfx1200",
+    "gpu": {
+      "device": {
+        "gpu_id": 1200,
+        "gfx_target_version": 120000,
+        "marketing_name": "Synthetic gfx1200 functional simulator target",
+        "simd_count": 4,
+        "max_waves_per_simd": 16,
+        "num_sdma_engines": 1,
+        "num_sdma_queues_per_engine": 1,
+        "num_shader_engines": 1,
+        "num_shader_arrays_per_engine": 1,
+        "num_cu_per_sh": 2,
+        "simd_per_cu": 2,
+        "wave_front_size": 32,
+        "local_mem_size": 1073741824
+      }
+    }
+  },
+  "topology": {
+    "root": {
+      "name": "soc",
+      "type": "soc",
+      "children": [
+        { "name": "vram", "type": "gpu_memory" },
+        {
+          "name": "xcd0",
+          "type": "xcd",
+          "children": [
+            { "name": "l2", "type": "l2_cache" },
+            { "name": "cp", "type": "command_processor" },
+            {
+              "name": "se0",
+              "type": "shader_engine",
+              "children": [
+                {
+                  "name": "cu[0:2]",
+                  "type": "compute_unit",
+                  "config": [
+                    { "key": "num_wf_slots", "value": "32" },
+                    { "key": "sgprs_per_wf", "value": "128" },
+                    { "key": "vgprs_per_wf", "value": "256" },
+                    { "key": "lds_size_kb", "value": "64" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "links": [
+      {
+        "pattern": "xcd0.cp.req_[i] -> xcd0.se0.cu[i].cpl",
+        "for_ranges": [{ "var_name": "i", "start": 0, "end": 2 }],
+        "latency": 1,
+        "weight": 2
+      },
+      {
+        "pattern": "xcd0.se0.cu[i].req -> xcd0.l2.cpl_[i]",
+        "for_ranges": [{ "var_name": "i", "start": 0, "end": 2 }],
+        "latency": 1,
+        "weight": 10
+      }
+    ]
+  }
+}

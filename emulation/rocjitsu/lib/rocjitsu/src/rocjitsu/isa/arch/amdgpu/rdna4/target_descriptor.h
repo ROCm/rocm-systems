@@ -12,22 +12,23 @@
 namespace rocjitsu::rdna4 {
 
 inline constexpr std::array<std::string_view, 2> kTargetAliases{"gfx1200", "gfx1201"};
-inline constexpr std::array<IsaTargetBinding, 2> kModelGpuTargets{{
-    {ROCJITSU_CODE_TARGET_GFX1200, "gfx1200", EF_AMDGPU_MACH_AMDGCN_GFX1200},
-    {ROCJITSU_CODE_TARGET_GFX1201, "gfx1201", EF_AMDGPU_MACH_AMDGCN_GFX1201},
-}};
-inline constexpr std::array<IsaTargetBinding, 2> kExecutionGpuTargets{{
-    {ROCJITSU_CODE_TARGET_GFX1200,
-     "gfx1200",
-     EF_AMDGPU_MACH_AMDGCN_GFX1200,
-     0,
-     {.execution_implemented = true}},
-    {ROCJITSU_CODE_TARGET_GFX1201,
-     "gfx1201",
-     EF_AMDGPU_MACH_AMDGCN_GFX1201,
-     0,
-     {.execution_implemented = true}},
-}};
+constexpr std::array<IsaTargetBinding, 2> gpu_targets(bool supports_execution) {
+  return {{
+      {ROCJITSU_CODE_TARGET_GFX1200,
+       "gfx1200",
+       EF_AMDGPU_MACH_AMDGCN_GFX1200,
+       120000,
+       {.execution_implemented = supports_execution}},
+      {ROCJITSU_CODE_TARGET_GFX1201,
+       "gfx1201",
+       EF_AMDGPU_MACH_AMDGCN_GFX1201,
+       120001,
+       {.execution_implemented = supports_execution}},
+  }};
+}
+
+inline constexpr auto kModelGpuTargets = gpu_targets(false);
+inline constexpr auto kExecutionGpuTargets = gpu_targets(true);
 
 constexpr IsaTargetDescriptor
 make_target_descriptor(std::span<const IsaTargetBinding> bindings, bool supports_execution,

@@ -18,6 +18,7 @@
 #include "embedded_schema.h"
 #include "rocjitsu/code/executable.h"
 #include "rocjitsu/code/kernel_descriptor_abi.h"
+#include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
@@ -34,6 +35,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -707,6 +710,102 @@ TEST(VectorAddStressTest, FanoutSingleQueueGoldenReference_MultiThreaded) {
   run_fanout_golden_reference(/*num_threads=*/TOTAL_XCDS);
 }
 
+struct Rdna4VectorAddCase {
+  const char *name;
+  const char *config;
+  const char *fixture;
+  rj_code_target_id_t target;
+  uint32_t wave_size;
+};
+
+class Rdna4CompiledKernelTest : public testing::TestWithParam<Rdna4VectorAddCase> {};
+
+TEST_P(Rdna4CompiledKernelTest, ExecutesMatchingVectorAdd) {
+  const Rdna4VectorAddCase &test_case = GetParam();
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config(test::config_path(test_case.config), loaded));
+  ASSERT_EQ(loaded.target, test_case.target);
+  auto *soc = loaded.soc();
+  auto *memory = loaded.memory();
+  ASSERT_NE(soc, nullptr);
+  ASSERT_NE(memory, nullptr);
+
+  Executable executable(kernel_path(test_case.fixture));
+  ASSERT_TRUE(executable.is_valid());
+  ASSERT_EQ(executable.num_code_objects(loaded.target), 1u);
+  AmdGpuCodeObject *code_object = executable.code_object(loaded.target, 0);
+  ASSERT_NE(code_object, nullptr);
+  ASSERT_EQ(code_object->target_id(), loaded.target);
+  ASSERT_EQ(code_object->text_sections().size(), 1u);
+  const Section &text = *code_object->text_sections().front();
+  const auto *image = reinterpret_cast<const uint8_t *>(code_object->image_data());
+  const auto kernels = scan_kernel_descriptors({image, code_object->image_size()},
+                                               text.sectionOffset(), text.size());
+  const auto kernel = std::ranges::find(kernels, "vector_add", &KernelDescriptorInfo::kernel_name);
+  ASSERT_NE(kernel, kernels.end());
+  EXPECT_EQ(kernel_wavefront_size(IsaFamily::Rdna4, kernel->descriptor), test_case.wave_size);
+  const uint64_t descriptor_offset = code_object->kernel_descriptor_offset("vector_add");
+  ASSERT_NE(descriptor_offset, 0u);
+
+  util::StringDiagnostic diagnostic;
+  simdojo::SimulationEngine engine(loaded.engine_config);
+  engine.topology().set_root(loaded.take_root());
+  ASSERT_TRUE(loaded.wire_links(engine.topology(), diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+  code_object->load_to_memory(memory, KD_ADDR);
+
+  constexpr uint32_t kElementCount = 64;
+  std::array<float, kElementCount> input_a, input_b, output;
+  output.fill(-1.0f);
+  for (uint32_t index = 0; index < kElementCount; ++index) {
+    input_a[index] = static_cast<float>(index);
+    input_b[index] = static_cast<float>(index * 2);
+  }
+  memory->load_image(reinterpret_cast<const uint8_t *>(input_a.data()), sizeof(input_a), A_ADDR);
+  memory->load_image(reinterpret_cast<const uint8_t *>(input_b.data()), sizeof(input_b), B_ADDR);
+  memory->load_image(reinterpret_cast<const uint8_t *>(output.data()), sizeof(output), C_ADDR);
+  struct {
+    uint64_t input_a, input_b, output;
+    uint32_t element_count;
+  } arguments{A_ADDR, B_ADDR, C_ADDR, kElementCount};
+  memory->load_image(reinterpret_cast<const uint8_t *>(&arguments), sizeof(arguments),
+                     KERNARG_ADDR);
+
+  auto *command_processor = soc->xcd(0)->command_processor();
+  test::AqlQueue queue(memory, command_processor);
+  queue.dispatch(KD_ADDR + descriptor_offset, kElementCount, kElementCount, KERNARG_ADDR);
+  engine.run();
+  soc->flush_all();
+
+  ASSERT_EQ(command_processor->dispatched_count(), 1u);
+  for (uint32_t index = 0; index < kElementCount; ++index) {
+    EXPECT_EQ(memory->read32(C_ADDR + index * sizeof(float)),
+              std::bit_cast<uint32_t>(input_a[index] + input_b[index]))
+        << "element " << index;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Rdna4, Rdna4CompiledKernelTest,
+    testing::Values(Rdna4VectorAddCase{"Gfx1200Wave32", "gfx1200_synthetic.json",
+                                       "vector_add_gfx1200", ROCJITSU_CODE_TARGET_GFX1200, 32},
+                    Rdna4VectorAddCase{"Gfx1200Wave64", "gfx1200_synthetic.json",
+                                       "vector_add_gfx1200_wave64", ROCJITSU_CODE_TARGET_GFX1200,
+                                       64},
+                    Rdna4VectorAddCase{"Gfx1201Wave32", "gfx1201_r9700.json", "vector_add_gfx1201",
+                                       ROCJITSU_CODE_TARGET_GFX1201, 32},
+                    Rdna4VectorAddCase{"Gfx1201Wave64", "gfx1201_r9700.json",
+                                       "vector_add_gfx1201_wave64", ROCJITSU_CODE_TARGET_GFX1201,
+                                       64}),
+    [](const auto &info) { return info.param.name; });
+
 } // namespace
+
+#else
+
+TEST(Rdna4CompiledKernelTest, DeviceKernelFixturesUnavailable) {
+  GTEST_SKIP() << "RDNA4 device-kernel fixtures are unavailable; see CMake configure output";
+}
 
 #endif // HAS_DEVICE_KERNELS
