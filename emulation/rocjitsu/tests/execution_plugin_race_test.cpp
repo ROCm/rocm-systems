@@ -3245,8 +3245,9 @@ TEST_F(TensorDmaRaceTest, MultiLaneDtlSkipsALaneFarOutsideTheBacking) {
   EXPECT_TRUE(ds_read(1, 72));
 }
 
-// A load none of whose lanes has an LDS destination writes no LDS, but it
-// issued, so it holds its ASYNCcnt slot (CDNA5 ISA 10.8). With an older load
+// A load none of whose lanes has an LDS destination writes no LDS: the write
+// of a lane whose address is out of range is dropped (CDNA5 ISA 3.3.3). It
+// issued, so it holds its ASYNCcnt slot (10.8). With an older load
 // pending, a wait for all but one completes the older load only because the
 // empty one counts as the one left.
 TEST_F(TensorDmaRaceTest, MultiLaneDtlWithNoDestinationKeepsItsAsynccntSlot) {
@@ -3705,7 +3706,10 @@ TEST_F(ClusterLoadRaceTest, OverAPendingTensorStoreSource) {
                   /*workgroup=*/0, kTile, /*wave=*/0, /*lane=*/0);
 }
 
-// Every width: the load writes its whole element at each lane's address.
+// Every width: the load writes its whole element at each lane's address,
+// B8 = 1, B32 = 4, B64 = 8 and B128 = 16 bytes (CDNA5 ISA 10.8.1). The B8
+// cluster load is in the ISA's opcode table, though 10.7 names only the B32,
+// B64 and B128 forms.
 TEST_F(ClusterLoadRaceTest, EveryWidthWritesItsWholeElement) {
   struct Width {
     uint16_t opcode;
@@ -3734,7 +3738,9 @@ TEST_F(ClusterLoadRaceTest, EveryWidthWritesItsWholeElement) {
 
 // At the end of the workgroup's LDS allocation, the detector tracks the bytes
 // the load writes there and no others: an element that fits, one that
-// straddles the end, and one wholly outside it.
+// straddles the end, and one wholly outside it. An async load whose LDS
+// address is out of range of the allocation has its write dropped (CDNA5 ISA
+// 3.3.3).
 TEST_F(ClusterLoadRaceTest, ElementAtTheEndOfTheAllocationTracksWhatIsWritten) {
   constexpr uint8_t kUntouched = 0xaa;
   constexpr uint32_t kElementBytes = 8;
@@ -3858,7 +3864,11 @@ protected:
     }
     std::array<uint32_t, 2> words{};
     if (buffer) {
-      // s[4:7]: a raw buffer of 64 bytes at kSource.
+      // s[4:7]: a raw buffer of 64 bytes at kSource. The words are the base
+      // address (low, then high with no stride), the size in bytes, and the
+      // format word of a one-component 32-bit buffer in this target's
+      // resource layout: destination select X (4) in bits [2:0], a number
+      // format (7) in bits [14:12] and the 32-bit data format (4) from bit 15.
       cu.write_sgpr(sgprs + 4, static_cast<uint32_t>(kSource));
       cu.write_sgpr(sgprs + 5, 0);
       cu.write_sgpr(sgprs + 6, 64);
@@ -3870,6 +3880,8 @@ protected:
           GetParam().load == LegacyLdsLoad::GlobalDword   ? cdna4::kGlobalLoadLdsDwordFlat
           : GetParam().load == LegacyLdsLoad::GlobalUbyte ? cdna4::kGlobalLoadLdsUbyteFlat
                                                           : cdna4::kGlobalLoadLdsSshortFlat;
+      // The global form of the FLAT encoding (segment 2), addressed by v0:v1
+      // with no SGPR base: 0x7f in the SGPR field selects none.
       words = cdna4::build_flat(opcode, {.seg = 2, .addr = 0, .saddr = 0x7f});
     }
     wave.set_exec(kExec);
@@ -3998,10 +4010,12 @@ TEST_P(LegacyDirectToLdsRaceTest, ReadOfTheDestinationNeedsVmcntAndABarrier) {
         ASSERT_NO_FATAL_FAILURE(reset());
         ASSERT_NO_FATAL_FAILURE(load());
         const uint64_t load_pc = producer().pc;
+        // A field of s_waitcnt at its maximum waits for nothing: 63 for the
+        // six bits of vmcnt and 15 for the four bits of lgkmcnt.
         if (mode == Wait::LgkmcntZero) {
-          wait(producer(), 63, 0);
+          wait(producer(), /*vmcnt=*/63, /*lgkmcnt=*/0);
         } else if (mode == Wait::VmcntZero || mode == Wait::VmcntZeroBarrier) {
-          wait(producer(), 0, 15);
+          wait(producer(), /*vmcnt=*/0, /*lgkmcnt=*/15);
         }
         if (mode == Wait::VmcntZeroBarrier) {
           barrier();
