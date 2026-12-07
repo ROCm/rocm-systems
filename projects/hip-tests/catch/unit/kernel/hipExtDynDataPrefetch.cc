@@ -481,6 +481,11 @@ constexpr int kGraphLaunches = 3;
 // hipGraphExecUpdate drops the prefetch of one node and adds it to another.
 constexpr uint32_t kUpdateRemovesWorkgroup = 99;
 constexpr uint32_t kUpdateAddsWorkgroup = 100;
+// A fork: after the producer, the consumer runs on a second stream beside a peer on the
+// first, and an update adds the prefetch to the consumer.
+constexpr uint32_t kForkProducerWorkgroup = 101;
+constexpr uint32_t kForkConsumerWorkgroup = 102;
+constexpr uint32_t kForkPeerWorkgroup = 103;
 // amd_format of an ext kernel dispatch that carries a launch descriptor
 // (HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD).
 constexpr int kDispatchWithLaunchDescriptor = 4;
@@ -555,6 +560,137 @@ void launchAndUpdatePrefetch(hipStream_t stream, uint32_t workgroup, const uint3
   HIP_CHECK(hipGraphDestroy(graph));
 }
 
+// Captures the producer on |stream|, then the peer on |stream| and the consumer on |side|,
+// joined back.
+hipGraph_t captureFork(hipStream_t stream, hipStream_t side, hipEvent_t fork, hipEvent_t join,
+                       const uint32_t* in, uint32_t* out, size_t regionBytes,
+                       bool consumerPrefetch) {
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
+  launchWithPrefetch(stream, kForkProducerWorkgroup, in, out, regionBytes, false);
+  HIP_CHECK(hipEventRecord(fork, stream));
+  HIP_CHECK(hipStreamWaitEvent(side, fork, 0));
+  launchWithPrefetch(stream, kForkPeerWorkgroup, in, out, regionBytes, false);
+  launchWithPrefetch(side, kForkConsumerWorkgroup, in, out, regionBytes, consumerPrefetch);
+  HIP_CHECK(hipEventRecord(join, side));
+  HIP_CHECK(hipStreamWaitEvent(stream, join, 0));
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  return graph;
+}
+
+// Launches the fork without prefetch, updates the consumer to prefetch and launches again.
+void launchForkAndAddPrefetch(hipStream_t stream, const uint32_t* in, uint32_t* out,
+                              size_t regionBytes) {
+  hipStream_t side = nullptr;
+  hipEvent_t fork = nullptr;
+  hipEvent_t join = nullptr;
+  HIP_CHECK(hipStreamCreate(&side));
+  HIP_CHECK(hipEventCreateWithFlags(&fork, hipEventDisableTiming));
+  HIP_CHECK(hipEventCreateWithFlags(&join, hipEventDisableTiming));
+
+  hipGraph_t graph = captureFork(stream, side, fork, join, in, out, regionBytes, false);
+  hipGraphExec_t graphExec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graphExec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  hipGraph_t updated = captureFork(stream, side, fork, join, in, out, regionBytes, true);
+  hipGraphNode_t errorNode = nullptr;
+  hipGraphExecUpdateResult result = hipGraphExecUpdateError;
+  HIP_CHECK(hipGraphExecUpdate(graphExec, updated, &errorNode, &result));
+  REQUIRE(result == hipGraphExecUpdateSuccess);
+  HIP_CHECK(hipGraphLaunch(graphExec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipGraphExecDestroy(graphExec));
+  HIP_CHECK(hipGraphDestroy(updated));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipEventDestroy(join));
+  HIP_CHECK(hipEventDestroy(fork));
+  HIP_CHECK(hipStreamDestroy(side));
+}
+
+// The text of a trace line after its "[pid:... tid: ...] " prefix.
+std::string LineBody(const std::string& line) {
+  const size_t tid = line.find("tid:");
+  const size_t end = tid == std::string::npos ? std::string::npos : line.find("] ", tid);
+  return end == std::string::npos ? line : line.substr(end + 2);
+}
+
+// The thread token ("tid: 0x...") of a trace line.
+std::string LineThread(const std::string& line) {
+  const size_t tid = line.find("tid:");
+  const size_t end = tid == std::string::npos ? std::string::npos : line.find(']', tid);
+  return end == std::string::npos ? std::string() : line.substr(tid, end - tid);
+}
+
+// The launch descriptor contents logged after |dispatch| on its thread: its "launch_desc"
+// and "prefetch[N]" lines, without the line prefixes.
+std::vector<std::string> LaunchDescriptorDump(const std::string& log,
+                                              const std::string& dispatch) {
+  std::vector<std::string> dump;
+  const size_t pos = log.find(dispatch);
+  if (pos == std::string::npos) {
+    return dump;
+  }
+  const std::string thread = LineThread(dispatch);
+  std::istringstream stream(log.substr(pos + dispatch.size()));
+  std::string line;
+  while (std::getline(stream, line)) {
+    if (LineThread(line) != thread) {
+      continue;
+    }
+    const std::string body = LineBody(line);
+    if (body.rfind("launch_desc ", 0) != 0 && body.rfind("prefetch[", 0) != 0) {
+      break;
+    }
+    dump.push_back(body);
+  }
+  return dump;
+}
+
+// The HW queue token ("HWq=0x...") of a trace line.
+std::string LineQueue(const std::string& line) {
+  const size_t pos = line.find("HWq=");
+  const size_t end = pos == std::string::npos ? std::string::npos : line.find(',', pos);
+  return end == std::string::npos ? std::string() : line.substr(pos, end - pos);
+}
+
+// Whether |consumer| waits for something: its own dep_signal, or a barrier with a dependency
+// on its queue logged between |producer| and |consumer|.
+bool WaitsAfter(const std::string& log, const std::string& producer,
+                const std::string& consumer) {
+  if (aqllog::FieldValue(consumer, "amd_format=").value_or(-1) !=
+          kDispatchWithLaunchDescriptor &&
+      consumer.find("dep_signal=0x0,") == std::string::npos &&
+      consumer.find("dep_signal=") != std::string::npos) {
+    return true;
+  }
+  const size_t begin = log.find(producer);
+  const size_t end = log.find(consumer);
+  if (begin == std::string::npos || end == std::string::npos || end < begin) {
+    return false;
+  }
+  const std::string queue = LineQueue(consumer);
+  std::istringstream stream(log.substr(begin, end - begin));
+  std::string line;
+  while (std::getline(stream, line)) {
+    const bool barrierAnd = line.find("Barrier-AND Header") != std::string::npos ||
+                            line.find("Barrier-OR Header") != std::string::npos;
+    const bool barrierValue = line.find("BarrierValue Header") != std::string::npos;
+    if ((!barrierAnd && !barrierValue) || LineQueue(line) != queue) {
+      continue;
+    }
+    if (barrierValue && line.find("), signal=0x0,") == std::string::npos) {
+      return true;
+    }
+    if (barrierAnd && line.find("dep_signal=[0x0, 0x0, 0x0, 0x0, 0x0]") == std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // All dispatch lines of the trace for a 1D kernel of |workgroup| threads.
 std::vector<std::string> DispatchLines(const std::string& log, uint32_t workgroup) {
   std::vector<std::string> lines;
@@ -578,7 +714,8 @@ std::vector<std::string> DispatchLines(const std::string& log, uint32_t workgrou
  *    launches a kernel with a prefetch region, then captures two such launches into a
  *    graph and launches the graph several times, so the AQL trace holds both paths. Then
  *    updates two launched graphs with hipGraphExecUpdate, one dropping and one adding the
- *    prefetch, and launches each again.
+ *    prefetch, and launches each again. Last, adds the prefetch by update to the second
+ *    branch of a fork.
  * Test source
  * ------------------------
  *  - catch/unit/kernel/hipExtDynDataPrefetch.cc
@@ -620,6 +757,7 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
 
   launchAndUpdatePrefetch(stream, kUpdateRemovesWorkgroup, in, out, kRegionBytes, true);
   launchAndUpdatePrefetch(stream, kUpdateAddsWorkgroup, in, out, kRegionBytes, false);
+  launchForkAndAddPrefetch(stream, in, out, kRegionBytes);
   HIP_CHECK(hipStreamDestroy(stream));
   HIP_CHECK(hipFree(out));
   HIP_CHECK(hipFree(in));
@@ -635,8 +773,10 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
  *    replay. If it does not while the queue has a metadata ring, prefetch was dropped and
  *    the test fails. Only a queue without a metadata ring, where launch descriptors cannot
  *    be used, skips.
+ *  - Every launch descriptor holds the same regions as the plain stream launch's.
  *  - hipGraphExecUpdate to a launch without prefetch drops the launch descriptor, and to a
- *    launch with prefetch adds one.
+ *    launch with prefetch adds one. Adding it to a kernel that waits for another stream
+ *    keeps the wait.
  *  - Runs with the default graph executor and with DEBUG_HIP_GRAPH_CLASSIC_PATH=1.
  * Test source
  * ------------------------
@@ -679,6 +819,13 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
   }
   // Format 4 with a NULL descriptor is never valid: the CP would not prefetch.
   REQUIRE(LaunchDescriptorPointer(baseline[0]).value_or(0) != 0);
+  // The stream launch's descriptor is the reference for every graph dispatch: same kernel
+  // arguments, region and hint.
+  const std::vector<std::string> baselineDump = LaunchDescriptorDump(log, baseline[0]);
+  INFO("stream launch descriptor: " << (baselineDump.size() > 1 ? baselineDump[1] : ""));
+  REQUIRE(baselineDump.size() > 1);
+  REQUIRE(baselineDump[1].rfind("prefetch[0]: ", 0) == 0);
+  REQUIRE(aqllog::FieldValue(baselineDump[1], "mode=").value_or(0) != 0);
 
   std::set<uint64_t> pointers;
   size_t replays = 0;
@@ -690,6 +837,7 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
               kDispatchWithLaunchDescriptor);
       const uint64_t pointer = LaunchDescriptorPointer(line).value_or(0);
       REQUIRE(pointer != 0);
+      REQUIRE(LaunchDescriptorDump(log, line) == baselineDump);
       pointers.insert(pointer);
     }
   }
@@ -715,6 +863,19 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
   REQUIRE(aqllog::FieldValue(added[1], "amd_format=").value_or(-1) ==
           kDispatchWithLaunchDescriptor);
   REQUIRE(LaunchDescriptorPointer(added[1]).value_or(0) != 0);
+  REQUIRE(LaunchDescriptorDump(log, added[1]) == baselineDump);
+
+  // The consumer of the fork waits for its producer before and after the update.
+  const std::vector<std::string> producer = DispatchLines(log, kForkProducerWorkgroup);
+  const std::vector<std::string> consumer = DispatchLines(log, kForkConsumerWorkgroup);
+  REQUIRE(producer.size() == 2);
+  REQUIRE(consumer.size() == 2);
+  INFO("fork consumer: " << consumer[0] << " -> " << consumer[1]);
+  REQUIRE(WaitsAfter(log, producer[0], consumer[0]));
+  REQUIRE(aqllog::FieldValue(consumer[1], "amd_format=").value_or(-1) ==
+          kDispatchWithLaunchDescriptor);
+  REQUIRE(LaunchDescriptorDump(log, consumer[1]) == baselineDump);
+  REQUIRE(WaitsAfter(log, producer[1], consumer[1]));
 }
 
 #endif  // HT_AMD && HT_LINUX

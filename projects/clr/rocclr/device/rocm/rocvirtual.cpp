@@ -3229,8 +3229,9 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
       // Per-packet fixups: profiling signals, kernel-name printing, inline barrier logging.
       if (profiled || kLogBatch) {
         if (kLogBatch) {
-          // Logging reads the bodies back from the ring; drain the NT stores first.
-          amd::nontemporalStoreFence();
+          // Logging reads the bodies back from the ring. SFENCE does not order later loads,
+          // so use a full fence.
+          amd::streamingLoadFence();
         }
         for (size_t i = chunkStart; i < chunkEnd; ++i) {
           const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;

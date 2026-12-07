@@ -415,6 +415,17 @@ static bool IsUncapturedSdmaMemcpy(const std::vector<bool>& capture_status,
   return (memcpy_node == nullptr) || !memcpy_node->WillBypassSdmaEngine();
 }
 
+// True for a format-3 ext kernel dispatch, the only packet with a dep_signal of its own.
+static bool IsExtDispatchFormat3(const uint8_t* pkt) {
+  uint16_t hdr;
+  memcpy(&hdr, pkt, sizeof(hdr));
+  constexpr uint16_t kPktTypeMask = 0xFF;
+  constexpr uint16_t kVendorSpecificType = 0;
+  constexpr uint8_t kExtKernelDispatchFormat = 3;
+  return ((hdr & kPktTypeMask) == kVendorSpecificType) && (hdr != 0) &&
+         (pkt[2] == kExtKernelDispatchFormat);
+}
+
 // ================================================================================================
 void GraphExecSegmented::BuildSyncPlan() {
   // Clean up any prior barrier packets
@@ -499,18 +510,7 @@ void GraphExecSegmented::BuildSyncPlan() {
   // An ext kernel dispatch can carry one dependency in its own dep_signal, so a segment whose
   // first packet is one needs no separate wait packet for a single dependency.
   auto starts_with_ext_dispatch = [](const PacketBatch& batch) {
-    if (batch.dispatchPackets.empty()) {
-      return false;
-    }
-    const uint8_t* pkt = batch.dispatchPackets[0];
-    uint16_t first_hdr;
-    memcpy(&first_hdr, pkt, sizeof(first_hdr));
-    constexpr uint16_t kPktTypeMask = 0xFF;
-    constexpr uint16_t kVendorSpecificType = 0;
-    constexpr uint8_t kExtKernelDispatchFormat = 3;
-    uint8_t amd_format = pkt[2];
-    return ((first_hdr & kPktTypeMask) == kVendorSpecificType) && (first_hdr != 0) &&
-           (amd_format == kExtKernelDispatchFormat);
+    return !batch.dispatchPackets.empty() && IsExtDispatchFormat3(batch.dispatchPackets[0]);
   };
 
   // follows_level_peer[seg.id]: the segment is queued behind a segment of the same level on its
@@ -2768,6 +2768,22 @@ hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   const std::vector<uint8_t*>& newPackets = node->GetAqlPackets();
   const std::vector<uint8_t*>& newMetadataPackets = node->GetMetadataPackets();
   const std::string* newKernelName = node->GetKernelName();
+
+  // BuildSyncPlan embeds a single dependency only in a format-3 ext dispatch's dep_signal.
+  // Format 4 keeps its launch descriptor in those dwords, so when the update changes that
+  // packet's format, rebuild the plan to wait with a barrier instead.
+  for (const auto& owned : packetBatch.ownedPatches) {
+    const auto& patch = sync_plan_.patch_list[owned.patch];
+    if (patch.dep_slot != amd::Device::HwEventPatch::kExtDispatchDepSignal) {
+      continue;
+    }
+    for (size_t i = 0; i < range.packetCount; ++i) {
+      if (patch.packet == packetBatch.dispatchPackets[range.startIndex + i] &&
+          (i >= newPackets.size() || !IsExtDispatchFormat3(newPackets[i]))) {
+        return rebuildPackets();
+      }
+    }
+  }
   // Number of packets per node can change
   const size_t oldPacketCount = range.packetCount;
   const size_t newPacketCount = newPackets.size();
