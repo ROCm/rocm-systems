@@ -6,20 +6,18 @@
  *        the cpu_snap v1 wire format and hands each completed chunk
  *        to a host-supplied sink_fn.
  *
- * The first thing emitted on start() is the 64-byte file_header;
- * subsequent emissions are chunks of [chunk_header | records body]
- * (no footer, no checksum).
+ * Each emission is one chunk of [chunk_header | records body] (no
+ * footer, no checksum).
  *
  * Layout invariants:
  *   * Records never span a chunk: if appending the next record would
  *     overflow chunk_bytes, the current chunk is sealed and a new one
  *     started first.
- *   * Inter-record alignment is 4 bytes; records_byte_count in the
- *     chunk header equals the unpadded body length, NOT including the
- *     trailing alignment pad of the last record.
+ *   * Each record is [u8 type | u16 body_size | body], with no padding;
+ *     records_byte_count in the chunk header equals the body length.
  *
  * Threading: not reentrant. Sink callbacks are invoked synchronously
- * from inside write() / flush() / start(). Exceptions thrown by the
+ * from inside write() / flush(). Exceptions thrown by the
  * sink are caught and counted in sink_errors(); they do NOT propagate
  * to the caller, keeping the collector worker alive.
  *
@@ -54,8 +52,11 @@ static_assert(std::endian::native == std::endian::little,
 // (sampling) can default their configs to it without pulling this
 // header's heavy transitive include set.
 
+/** @brief Wire size of a record header: u8 type, u16 body_size. */
+inline constexpr std::uint32_t k_record_header_bytes = 3;
+
 /** @brief Tightest body the framer can accommodate (must hold one record header). */
-inline constexpr std::uint32_t k_min_chunk_bytes = sizeof(chunk_header) + 4;
+inline constexpr std::uint32_t k_min_chunk_bytes = sizeof(chunk_header) + k_record_header_bytes;
 
 /** @brief u16 record body_size limit. */
 inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
@@ -79,30 +80,22 @@ inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
 class chunk_framer
 {
 public:
-    /** @brief Construction parameters captured into the file_header at start(). */
+    /** @brief Construction parameters. */
     struct config
     {
         /** Soft flush threshold in bytes; defaults to k_default_chunk_bytes (1 MiB). */
-        std::uint32_t chunk_bytes   = k_default_chunk_bytes;
-        /** Bitfield copied into file_header.flags (see core::with_stream_clock for the clock bits). */
-        std::uint16_t flags         = 0;
-        /** Process id stamped into file_header (0 = let framer query getpid()). */
-        std::uint64_t pid           = 0;
-        /** Unix-epoch nanoseconds for the start-of-capture instant (0 = framer fills it). */
-        std::uint64_t start_unix_ns = 0;
-        /** Process label written into the file_header (empty = /proc/self/comm). */
-        std::string   process_name;
+        std::uint32_t chunk_bytes = k_default_chunk_bytes;
     };
 
     /**
      * @brief Construct a framer that will emit through @p sink.
-     * @param cfg  Header values + chunk-size target. cfg.chunk_bytes
+     * @param cfg  Chunk-size target. cfg.chunk_bytes
      *             acts as a soft flush threshold and must be in the
      *             closed range [k_min_chunk_bytes, k_default_chunk_bytes];
      *             the underlying buffer is always sized at
      *             k_default_chunk_bytes (1 MiB).
-     * @param sink Host callback invoked once per emitted file-header
-     *             and once per completed chunk. Must not be null.
+     * @param sink Host callback invoked once per completed chunk. Must
+     *             not be null.
      * @throws cpu_snap::config_error if sink is null, chunk_bytes is
      *         below k_min_chunk_bytes, or chunk_bytes exceeds
      *         k_default_chunk_bytes.
@@ -135,7 +128,7 @@ public:
     chunk_framer& operator=(chunk_framer&&)      = delete;
 
     /**
-     * @brief Emit the file_header.
+     * @brief Open the first chunk.
      *
      * Must be called exactly once before write().
      * @throws cpu_snap::usage_error if called more than once.
@@ -147,21 +140,6 @@ public:
             throw usage_error("chunk_framer::start called twice");
         }
         m_started = true;
-
-        file_header hdr{};
-        hdr.magic         = { 'C', 'S', 'N', 'P' };
-        hdr.version_major = k_record_format_version_major;
-        hdr.version_minor = k_record_format_version_minor;
-        hdr.start_unix_ns = m_cfg.start_unix_ns;
-        hdr.pid           = m_cfg.pid;
-        hdr.chunk_bytes   = m_cfg.chunk_bytes;
-        hdr.flags         = m_cfg.flags;
-        copy_process_name(hdr.process_name, m_cfg.process_name);
-
-        std::array<std::byte, sizeof(file_header)> bytes{};
-        std::memcpy(bytes.data(), &hdr, sizeof(hdr));
-        emit_to_sink(std::span<const std::byte>(bytes.data(), bytes.size()));
-
         open_chunk();
     }
 
@@ -189,7 +167,7 @@ public:
             throw resource_error("chunk_framer: record body exceeds u16 limit");
         }
 
-        const std::uint32_t record_total = align4(sizeof(record_header_wire) + body_size);
+        const std::uint32_t record_total = k_record_header_bytes + body_size;
         if(static_cast<std::uint32_t>(m_chunk_pos) + record_total > m_cfg.chunk_bytes)
         {
             seal_and_emit_chunk();
@@ -205,32 +183,6 @@ public:
     }
 
     /**
-     * @brief Append a checkpoint, split across as many CHECKPOINT records
-     *        as needed to respect the u16 body limit.
-     *
-     * Every record carries the same wall_ns and a disjoint slice of the
-     * entries. An empty checkpoint is still written as one record.
-     */
-    void write_split(const checkpoint_record& rec)
-    {
-        constexpr std::size_t per_record =
-            (k_max_record_body_bytes - sizeof(std::uint64_t) - 2 * sizeof(std::uint32_t)) /
-            sizeof(per_tid_checkpoint_entry);
-
-        checkpoint_record part;
-        part.wall_ns = rec.wall_ns;
-        std::size_t pos = 0;
-        do
-        {
-            const std::size_t count = std::min(per_record, rec.entries.size() - pos);
-            part.entries.assign(rec.entries.begin() + static_cast<std::ptrdiff_t>(pos),
-                                rec.entries.begin() + static_cast<std::ptrdiff_t>(pos + count));
-            write(part);
-            pos += count;
-        } while(pos < rec.entries.size());
-    }
-
-    /**
      * @brief Append a module snapshot, split across as many MAPS_INIT
      *        records as needed to respect the u16 body limit.
      *
@@ -239,7 +191,7 @@ public:
      */
     void write_split(const maps_init_record& rec)
     {
-        constexpr std::uint32_t fixed = sizeof(std::uint64_t) + 2 * sizeof(std::uint32_t);
+        constexpr std::uint32_t fixed = sizeof(std::uint64_t) + sizeof(std::uint32_t);
 
         maps_init_record part;
         part.wall_ns       = rec.wall_ns;
@@ -277,36 +229,6 @@ public:
     [[nodiscard]] std::uint64_t sink_errors() const noexcept { return m_sink_errors; }
 
 private:
-    // Wire-form record header struct used purely for sizeof; emission
-    // is done field-by-field through append_*.
-    struct record_header_wire
-    {
-        std::uint8_t  type;
-        std::uint8_t  reserved;
-        std::uint16_t body_size;
-    };
-    static_assert(sizeof(record_header_wire) == 4,
-                  "record header must be 4 bytes on the wire");
-
-    static std::uint32_t align4(std::uint32_t value) noexcept
-    {
-        return (value + 3U) & ~3U;
-    }
-
-    static void copy_process_name(std::array<char, 32>& dst,
-                                  const std::string&    src) noexcept
-    {
-        const std::size_t copy_bytes = std::min(src.size(), dst.size());
-        if(copy_bytes > 0)
-        {
-            std::memcpy(dst.data(), src.data(), copy_bytes);
-        }
-        if(copy_bytes < dst.size())
-        {
-            std::memset(dst.data() + copy_bytes, 0, dst.size() - copy_bytes);
-        }
-    }
-
     void emit_to_sink(std::span<const std::byte> bytes) noexcept
     {
         try
@@ -345,27 +267,16 @@ private:
 
     void write_record(const record_variant& rec, std::uint32_t body_size)
     {
-        // Caller (write()) guarantees the padded record fits within the
-        // soft cap, which is itself <= the inline buffer capacity.
-        record_header_wire rh{};
-        rh.type      = static_cast<std::uint8_t>(type_of(rec));
-        rh.reserved  = 0;
-        rh.body_size = static_cast<std::uint16_t>(body_size);
-        std::memcpy(m_chunk_buf.data() + m_chunk_pos, &rh, sizeof(rh));
-        m_chunk_pos += sizeof(record_header_wire);
+        // Caller (write()) guarantees the record fits within the soft cap,
+        // which is itself <= the inline buffer capacity.
+        std::byte* cur = m_chunk_buf.data() + m_chunk_pos;
+        put(cur, static_cast<std::uint8_t>(type_of(rec)));
+        put(cur, static_cast<std::uint16_t>(body_size));
+        m_chunk_pos += k_record_header_bytes;
 
         std::byte* body = m_chunk_buf.data() + m_chunk_pos;
         std::visit([&](const auto& body_rec) { encode_body(body, body_rec); }, rec);
         m_chunk_pos += body_size;
-
-        const std::uint32_t padded =
-            align4(static_cast<std::uint32_t>(sizeof(record_header_wire) + body_size));
-        const std::size_t pad_bytes = padded - (sizeof(record_header_wire) + body_size);
-        if(pad_bytes > 0)
-        {
-            std::memset(m_chunk_buf.data() + m_chunk_pos, 0, pad_bytes);
-            m_chunk_pos += pad_bytes;
-        }
     }
 
     // std::visit can theoretically throw bad_variant_access; record_variant is
@@ -389,33 +300,15 @@ private:
     {
         return 16;
     }
-    static std::uint32_t body_size_of(const lost_record& /*unused*/) noexcept
-    {
-        return 16;
-    }
-    static std::uint32_t body_size_of(const eof_record& /*unused*/) noexcept
-    {
-        return 16;
-    }
-
-    static std::uint32_t body_size_of(const checkpoint_record& rec) noexcept
-    {
-        return static_cast<std::uint32_t>(
-            sizeof(std::uint64_t) + 2 * sizeof(std::uint32_t) +
-            rec.entries.size() * sizeof(per_tid_checkpoint_entry));
-    }
-
     static std::uint32_t module_size_on_wire(const module_info& mod) noexcept
     {
-        const std::uint32_t fixed = 3 * sizeof(std::uint64_t) + 2 * sizeof(std::uint32_t);
-        const auto          var =
-            static_cast<std::uint32_t>(mod.build_id.size() + mod.path.size());
-        return align4(fixed + var);
+        const std::uint32_t fixed = 3 * sizeof(std::uint64_t) + sizeof(std::uint32_t);
+        return fixed + static_cast<std::uint32_t>(mod.path.size());
     }
 
     static std::uint32_t body_size_of(const maps_init_record& rec) noexcept
     {
-        std::uint32_t total = sizeof(std::uint64_t) + 2 * sizeof(std::uint32_t);
+        std::uint32_t total = sizeof(std::uint64_t) + sizeof(std::uint32_t);
         for(const auto& mod : rec.modules)
         {
             total += module_size_on_wire(mod);
@@ -425,8 +318,7 @@ private:
 
     static std::uint32_t body_size_of(const maps_delta_record& rec) noexcept
     {
-        const std::uint32_t prefix =
-            sizeof(std::uint64_t) + 4 + sizeof(std::uint32_t);  // wall_ns, op+pad3, _u32
+        const std::uint32_t prefix = sizeof(std::uint64_t) + sizeof(std::uint8_t);  // wall_ns, op
         return prefix + module_size_on_wire(rec.module);
     }
 
@@ -463,56 +355,19 @@ private:
         put(body, rec.leaf_node_id);
     }
 
-    static void encode_body(std::byte* body, const lost_record& rec) noexcept
-    {
-        put(body, rec.wall_ns);
-        put(body, rec.tid);
-        put(body, rec.lost_count_delta);
-    }
-
-    static void encode_body(std::byte* body, const eof_record& rec) noexcept
-    {
-        put(body, rec.wall_ns);
-        put(body, rec.total_samples_emitted);
-    }
-
-    static void encode_body(std::byte* body, const checkpoint_record& rec) noexcept
-    {
-        put(body, rec.wall_ns);
-        put(body, static_cast<std::uint32_t>(rec.entries.size()));
-        put(body, static_cast<std::uint32_t>(0));
-        for(const auto& entry : rec.entries)
-        {
-            put(body, entry.tid);
-            put(body, entry.leaf_id);
-            put(body, entry.samples);
-            put(body, entry.lost);
-        }
-    }
-
     static void encode_module(std::byte*& body, const module_info& mod) noexcept
     {
-        std::byte* start = body;
         put(body, mod.base_va);
         put(body, mod.size);
         put(body, mod.file_offset);
-        put(body, static_cast<std::uint32_t>(mod.build_id.size()));
         put(body, static_cast<std::uint32_t>(mod.path.size()));
-        put_bytes(body, mod.build_id.data(), mod.build_id.size());
         put_bytes(body, mod.path.data(), mod.path.size());
-        const auto          written = static_cast<std::uint32_t>(body - start);
-        const std::uint32_t padded  = align4(written);
-        for(std::uint32_t i = written; i < padded; ++i)
-        {
-            put<std::uint8_t>(body, 0);
-        }
     }
 
     static void encode_body(std::byte* body, const maps_init_record& rec) noexcept
     {
         put(body, rec.wall_ns);
         put(body, static_cast<std::uint32_t>(rec.modules.size()));
-        put(body, static_cast<std::uint32_t>(0));
         for(const auto& mod : rec.modules)
         {
             encode_module(body, mod);
@@ -523,10 +378,6 @@ private:
     {
         put(body, rec.wall_ns);
         put(body, static_cast<std::uint8_t>(rec.operation));
-        put(body, static_cast<std::uint8_t>(0));
-        put(body, static_cast<std::uint8_t>(0));
-        put(body, static_cast<std::uint8_t>(0));
-        put(body, static_cast<std::uint32_t>(0));
         encode_module(body, rec.module);
     }
 

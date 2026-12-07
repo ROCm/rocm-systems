@@ -234,14 +234,8 @@ public:
         /** Sample-count cadence for dl_module_watcher polling. */
         std::size_t maps_poll_interval = internal::k_default_pipeline_interval;
 
-        /** Sample-count cadence for CHECKPOINT emission. */
-        std::size_t checkpoint_interval = internal::k_default_pipeline_interval;
-
         /** Hard cap on frame_trie node count (default 2^22). Zero = uncapped. */
         std::size_t trie_max_nodes = internal::k_default_trie_max_nodes;
-
-        /** Process name embedded in file_header. Empty = read /proc/self/comm. */
-        std::string process_name;
     };
 
     /**
@@ -277,9 +271,7 @@ public:
         /**
          * Clock of every timestamp the library produces: sample timestamps
          * (perf attr.clockid / signal-handler clock_gettime), module records,
-         * lost/checkpoint/eof record wall_ns, and log_record::timestamp_ns. The
-         * choice is recorded in file_header.flags bits 3-4. Not affected:
-         * file_header.start_unix_ns (always CLOCK_REALTIME), timer scheduling
+         * and log_record::timestamp_ns. Not affected: timer scheduling
          * clocks, and the thread rescan period. With the perf backend a
          * non-monotonic clock the kernel rejects makes thread attach throw
          * cpu_snap::environment_error instead of falling back.

@@ -5,8 +5,8 @@
  * @file reader.cpp
  * @brief Implementation of rocprofsys::callstack::reader.
  *
- * The state machine cycles through EXPECT_FILE_HEADER ->
- * EXPECT_CHUNK_HEADER -> EXPECT_CHUNK_BODY -> (back to header).
+ * The state machine cycles through EXPECT_CHUNK_HEADER ->
+ * EXPECT_CHUNK_BODY -> (back to header).
  * Each step accumulates exactly the next expected number of bytes
  * into m_pending (header) or m_chunk_buf (body), then dispatches.
  *
@@ -46,20 +46,13 @@ namespace rocprofsys::callstack
 {
 
 // The wire records stay in cpu-snap until they move here (L1).
-using ::cpu_snap::core::checkpoint_record;
 using ::cpu_snap::core::chunk_header;
-using ::cpu_snap::core::eof_record;
 using ::cpu_snap::core::event_fn;
-using ::cpu_snap::core::file_header;
 using ::cpu_snap::core::k_default_chunk_bytes;
-using ::cpu_snap::core::k_per_tid_checkpoint_entry_bytes;
-using ::cpu_snap::core::k_record_format_version_major;
-using ::cpu_snap::core::lost_record;
 using ::cpu_snap::core::maps_delta_record;
 using ::cpu_snap::core::maps_init_record;
 using ::cpu_snap::core::module_info;
 using ::cpu_snap::core::new_node_record;
-using ::cpu_snap::core::per_tid_checkpoint_entry;
 using ::cpu_snap::core::record_type;
 using ::cpu_snap::core::record_variant;
 using ::cpu_snap::core::sample_record;
@@ -68,13 +61,10 @@ namespace
 {
 
 // NOLINTBEGIN(readability-identifier-naming): k_*-lowercase project convention
-constexpr std::size_t k_file_header_bytes   = sizeof(file_header);
 constexpr std::size_t k_chunk_header_bytes  = sizeof(chunk_header);
-constexpr std::size_t k_record_header_bytes = 4;
+constexpr std::size_t k_record_header_bytes = 3;  // u8 type, u16 body_size
 
-// header + one empty record <= chunk_bytes <= the writer's buffer capacity
-constexpr std::uint32_t k_reader_min_chunk_bytes =
-    static_cast<std::uint32_t>(k_chunk_header_bytes) + 4;
+// A chunk never exceeds the writer's buffer capacity.
 constexpr std::uint32_t k_reader_max_chunk_bytes = k_default_chunk_bytes;
 
 // Upper bound on trie nodes the reader will hold; above the writer's default
@@ -84,17 +74,6 @@ constexpr std::size_t k_reader_max_trie_nodes = std::size_t{ 1 } << 24;
 // Reject a resync candidate whose chunk_seq jumps forward implausibly far.
 constexpr std::uint64_t k_max_resync_seq_jump = 1'000'000;
 // NOLINTEND(readability-identifier-naming)
-
-/**
- * @brief Round @p value up to the next 4-byte boundary.
- * @param value Unsigned value to align.
- * @return Smallest multiple of 4 not less than @p value.
- */
-constexpr std::uint32_t
-align4(std::uint32_t value) noexcept
-{
-    return (value + 3U) & ~3U;
-}
 
 /**
  * @brief Load a little-endian POD from a byte buffer.
@@ -152,81 +131,11 @@ decode_sample(const std::byte* body, std::uint16_t body_size, sample_record& out
 }
 
 /**
- * @brief Decode a LOST record body.
- * @param body      Pointer to body bytes.
- * @param body_size Body byte count. Must equal 16.
- * @param out       Destination record.
- * @return true on success, false on size mismatch.
- */
-[[nodiscard]] bool
-decode_lost(const std::byte* body, std::uint16_t body_size, lost_record& out) noexcept
-{
-    if(body_size != 16) return false;
-    out.wall_ns          = load_le<std::uint64_t>(body);
-    out.tid              = load_le<std::uint32_t>(body + 8);
-    out.lost_count_delta = load_le<std::uint32_t>(body + 12);
-    return true;
-}
-
-/**
- * @brief Decode an EOF record body.
- * @param body      Pointer to body bytes.
- * @param body_size Body byte count. Must equal 16.
- * @param out       Destination record.
- * @return true on success, false on size mismatch.
- */
-[[nodiscard]] bool
-decode_eof(const std::byte* body, std::uint16_t body_size, eof_record& out) noexcept
-{
-    if(body_size != 16) return false;
-    out.wall_ns               = load_le<std::uint64_t>(body);
-    out.total_samples_emitted = load_le<std::uint64_t>(body + 8);
-    return true;
-}
-
-/**
- * @brief Decode a CHECKPOINT record body (variable length).
- *
- * Body layout: u64 wall_ns; u32 n_entries; u32 reserved; then
- * n_entries * per_tid_checkpoint_entry_bytes of per-tid state.
- *
- * @param body      Pointer to body bytes.
- * @param body_size Body byte count.
- * @param out       Destination record.
- * @return true on success, false on size mismatch.
- */
-[[nodiscard]] bool
-decode_checkpoint(const std::byte* body, std::uint16_t body_size, checkpoint_record& out)
-{
-    if(body_size < 16) return false;
-    out.wall_ns          = load_le<std::uint64_t>(body);
-    const auto n_entries = load_le<std::uint32_t>(body + 8);
-    // body[12..16] is the reserved padding word; skip.
-    const std::size_t need =
-        std::size_t{ 16 } + std::size_t{ n_entries } * k_per_tid_checkpoint_entry_bytes;
-    if(need != body_size) return false;
-
-    out.entries.resize(n_entries);
-    const std::byte* cur = body + 16;
-    for(std::uint32_t i = 0; i < n_entries; ++i)
-    {
-        per_tid_checkpoint_entry entry{};
-        entry.tid      = load_le<std::uint32_t>(cur);
-        entry.leaf_id  = load_le<std::uint32_t>(cur + 4);
-        entry.samples  = load_le<std::uint64_t>(cur + 8);
-        entry.lost     = load_le<std::uint64_t>(cur + 16);
-        out.entries[i] = entry;
-        cur += k_per_tid_checkpoint_entry_bytes;
-    }
-    return true;
-}
-
-/**
  * @brief Decode a single module sub-record at the cursor.
  *
- * Fixed prefix: u64 base_va; u64 size; u64 file_offset; u32 build_id_len;
- * u32 path_len. Variable tail: build_id bytes + path bytes, padded to a
- * 4-byte boundary. On success, advances @p cur past the decoded module.
+ * Fixed prefix: u64 base_va; u64 size; u64 file_offset; u32 path_len.
+ * Variable tail: path bytes, no padding. On success, advances @p cur past
+ * the decoded module.
  *
  * @param cur Cursor into the module-list slab; advanced on success.
  * @param end One-past-end of the readable region.
@@ -236,41 +145,28 @@ decode_checkpoint(const std::byte* body, std::uint16_t body_size, checkpoint_rec
 [[nodiscard]] bool
 decode_module(const std::byte*& cur, const std::byte* end, module_info& out)
 {
-    const std::size_t fixed = 3 * sizeof(std::uint64_t) + 2 * sizeof(std::uint32_t);
+    const std::size_t fixed = 3 * sizeof(std::uint64_t) + sizeof(std::uint32_t);
     if(static_cast<std::size_t>(end - cur) < fixed) return false;
 
-    const std::byte* start = cur;
-    out.base_va            = load_le<std::uint64_t>(cur);
-    out.size               = load_le<std::uint64_t>(cur + 8);
-    out.file_offset        = load_le<std::uint64_t>(cur + 16);
-    const auto bid_len     = load_le<std::uint32_t>(cur + 24);
-    const auto path_len    = load_le<std::uint32_t>(cur + 28);
+    out.base_va         = load_le<std::uint64_t>(cur);
+    out.size            = load_le<std::uint64_t>(cur + 8);
+    out.file_offset     = load_le<std::uint64_t>(cur + 16);
+    const auto path_len = load_le<std::uint32_t>(cur + 24);
     cur += fixed;
 
-    if(static_cast<std::size_t>(end - cur) < std::size_t{ bid_len } + path_len)
-    {
-        return false;
-    }
+    if(static_cast<std::size_t>(end - cur) < path_len) return false;
 
-    out.build_id.assign(reinterpret_cast<const std::uint8_t*>(cur),
-                        reinterpret_cast<const std::uint8_t*>(cur) + bid_len);
-    cur += bid_len;
     out.path.assign(reinterpret_cast<const char*>(cur),
                     reinterpret_cast<const char*>(cur) + path_len);
     cur += path_len;
-
-    const auto          written = static_cast<std::uint32_t>(cur - start);
-    const std::uint32_t padded  = align4(written);
-    if(static_cast<std::size_t>(end - cur) < padded - written) return false;
-    cur += padded - written;
     return true;
 }
 
 /**
  * @brief Decode a MAPS_INIT record body (variable length).
  *
- * Body layout: u64 wall_ns; u32 n_modules; u32 reserved; then
- * n_modules module sub-records via decode_module().
+ * Body layout: u64 wall_ns; u32 n_modules; then n_modules module
+ * sub-records via decode_module().
  *
  * @param body      Pointer to body bytes.
  * @param body_size Body byte count.
@@ -280,18 +176,18 @@ decode_module(const std::byte*& cur, const std::byte* end, module_info& out)
 [[nodiscard]] bool
 decode_maps_init(std::span<const std::byte> body, maps_init_record& out)
 {
-    if(body.size() < 16) return false;
+    constexpr std::size_t k_prefix_bytes = sizeof(std::uint64_t) + sizeof(std::uint32_t);
+    if(body.size() < k_prefix_bytes) return false;
     out.wall_ns       = load_le<std::uint64_t>(body.data());
     const auto n_mods = load_le<std::uint32_t>(body.data() + 8);
-    // body[12..16] reserved.
 
     // Each module entry is at least k_min_module_bytes.
-    constexpr std::size_t k_min_module_bytes = 32;
+    constexpr std::size_t k_min_module_bytes = 28;
     const std::size_t     need =
-        std::size_t{ 16 } + (std::size_t{ n_mods } * k_min_module_bytes);
+        k_prefix_bytes + (std::size_t{ n_mods } * k_min_module_bytes);
     if(need > body.size()) return false;
 
-    const std::byte* cur = body.data() + 16;
+    const std::byte* cur = body.data() + k_prefix_bytes;
     const std::byte* end = body.data() + body.size();
     out.modules.resize(n_mods);
     for(std::uint32_t i = 0; i < n_mods; ++i)
@@ -304,8 +200,8 @@ decode_maps_init(std::span<const std::byte> body, maps_init_record& out)
 /**
  * @brief Decode a MAPS_DELTA record body (variable length).
  *
- * Body layout: u64 wall_ns; u8 op; u8[3] op-padding; u32 reserved; then
- * exactly one module sub-record via decode_module().
+ * Body layout: u64 wall_ns; u8 op; then exactly one module sub-record via
+ * decode_module().
  *
  * @param body      Pointer to body bytes.
  * @param body_size Body byte count.
@@ -315,12 +211,11 @@ decode_maps_init(std::span<const std::byte> body, maps_init_record& out)
 [[nodiscard]] bool
 decode_maps_delta(const std::byte* body, std::uint16_t body_size, maps_delta_record& out)
 {
-    const std::size_t prefix = sizeof(std::uint64_t) + 4 + sizeof(std::uint32_t);
+    const std::size_t prefix = sizeof(std::uint64_t) + sizeof(std::uint8_t);
     if(body_size < prefix) return false;
     out.wall_ns        = load_le<std::uint64_t>(body);
     const auto op_byte = static_cast<std::uint8_t>(body[8]);
     out.operation      = static_cast<maps_delta_record::op>(op_byte);
-    // body[9..12] op-padding; body[12..16] reserved word.
 
     const std::byte* cur = body + prefix;
     const std::byte* end = body + body_size;
@@ -431,7 +326,7 @@ public:
         while(pos + k_record_header_bytes <= body.size())
         {
             const auto        type_byte = static_cast<std::uint8_t>(body[pos]);
-            const auto        body_size = load_le<std::uint16_t>(body.data() + pos + 2);
+            const auto        body_size = load_le<std::uint16_t>(body.data() + pos + 1);
             const std::size_t body_off  = pos + k_record_header_bytes;
             if(body_off + body_size > body.size())
             {
@@ -455,9 +350,7 @@ public:
                 ++parse_errors;
             }
 
-            const std::uint32_t consumed =
-                static_cast<std::uint32_t>(k_record_header_bytes) + body_size;
-            pos += align4(consumed);
+            pos += k_record_header_bytes + body_size;
         }
         return parse_errors;
     }
@@ -503,30 +396,6 @@ private:
                     m_emit(rec);
                     return dispatch_result::ok;
                 }
-                case record_type::lost:
-                {
-                    lost_record rec{};
-                    if(!decode_lost(body, body_size, rec))
-                        return dispatch_result::decode_error;
-                    m_emit(rec);
-                    return dispatch_result::ok;
-                }
-                case record_type::eof:
-                {
-                    eof_record rec{};
-                    if(!decode_eof(body, body_size, rec))
-                        return dispatch_result::decode_error;
-                    m_emit(rec);
-                    return dispatch_result::ok;
-                }
-                case record_type::checkpoint:
-                {
-                    checkpoint_record rec{};
-                    if(!decode_checkpoint(body, body_size, rec))
-                        return dispatch_result::decode_error;
-                    m_emit(rec);
-                    return dispatch_result::ok;
-                }
                 case record_type::maps_init:
                 {
                     maps_init_record rec{};
@@ -565,7 +434,7 @@ private:
 /**
  * @brief File-header + chunk-header/body state machine.
  *
- * Owns the partial-chunk buffer and the file header. On each complete
+ * Owns the partial-chunk buffer. On each complete
  * chunk body, invokes @c on_chunk_ready(body span) so the surrounding
  * reader can hand the bytes to the record_walker.
  */
@@ -574,7 +443,6 @@ class chunk_assembler
 public:
     enum class state : std::uint8_t
     {
-        expect_file_header,
         expect_chunk_header,
         expect_chunk_body,
     };
@@ -586,27 +454,15 @@ public:
     , m_on_chunk{ std::move(on_chunk) }
     {}
 
-    [[nodiscard]] bool is_fatal() const noexcept { return m_fatal; }
-
     void feed(std::span<const std::byte> data) noexcept
     {
         m_counters->bytes_fed += data.size();
-        if(m_fatal) return;
 
         std::size_t off = 0;
         while(off < data.size())
         {
             switch(m_state)
             {
-                case state::expect_file_header:
-                    off += consume_into_pending(data, off, k_file_header_bytes);
-                    if(m_pending.size() == k_file_header_bytes)
-                    {
-                        finish_file_header();
-                        if(m_fatal) return;
-                    }
-                    break;
-
                 case state::expect_chunk_header:
                     off += consume_into_pending(data, off, k_chunk_header_bytes);
                     if(m_pending.size() == k_chunk_header_bytes)
@@ -658,35 +514,16 @@ private:
         return have;
     }
 
-    void finish_file_header() noexcept
-    {
-        std::memcpy(&m_hdr, m_pending.data(), sizeof(m_hdr));
-        m_pending.clear();
-
-        const bool magic_ok = m_hdr.magic[0] == 'C' && m_hdr.magic[1] == 'S' &&
-                              m_hdr.magic[2] == 'N' && m_hdr.magic[3] == 'P';
-        const bool chunk_bytes_ok = m_hdr.chunk_bytes >= k_reader_min_chunk_bytes &&
-                                    m_hdr.chunk_bytes <= k_reader_max_chunk_bytes;
-        if(!magic_ok || m_hdr.version_major != k_record_format_version_major ||
-           !chunk_bytes_ok)
-        {
-            ++m_counters->parse_errors;
-            m_fatal = true;
-            return;
-        }
-        m_state = state::expect_chunk_header;
-    }
-
     /** @return true if @p ch is structurally plausible: known magic/version,
-     *          a records_byte_count that fits inside the advertised
-     *          chunk_bytes, and (once a first chunk has been seen) a
+     *          a records_byte_count that fits inside the largest
+     *          chunk, and (once a first chunk has been seen) a
      *          chunk_seq that is a small forward step from the last one. */
     [[nodiscard]] bool is_plausible_chunk_header(const chunk_header& ch) const noexcept
     {
         if(ch.magic.at(0) != 'C' || ch.magic.at(1) != 'H') return false;
         if(ch.version != 0) return false;
         const std::uint32_t max_records_bytes =
-            m_hdr.chunk_bytes - static_cast<std::uint32_t>(k_chunk_header_bytes);
+            k_reader_max_chunk_bytes - static_cast<std::uint32_t>(k_chunk_header_bytes);
         if(ch.records_byte_count > max_records_bytes) return false;
         if(m_first_chunk_seen)
         {
@@ -798,9 +635,7 @@ private:
 
     reader_counters* m_counters;
     on_chunk_fn      m_on_chunk;
-    state            m_state = state::expect_file_header;
-    bool             m_fatal = false;
-    file_header      m_hdr{};
+    state            m_state = state::expect_chunk_header;
 
     std::vector<std::byte> m_pending;
     std::vector<std::byte> m_chunk_buf;
@@ -883,12 +718,6 @@ const reader_counters&
 reader::counters() const noexcept
 {
     return m_impl->counters_v;
-}
-
-bool
-reader::is_fatal() const noexcept
-{
-    return m_impl->assembler.is_fatal();
 }
 
 }  // namespace rocprofsys::callstack

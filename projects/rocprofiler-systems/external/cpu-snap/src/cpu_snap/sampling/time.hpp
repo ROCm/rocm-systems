@@ -15,20 +15,6 @@
 namespace cpu_snap::sampling::utils
 {
 
-/**
- * Wall-clock nanoseconds since the Unix epoch (system_clock).
- *
- * @return Current value of std::chrono::system_clock cast to ns since epoch.
- */
-[[nodiscard]] inline std::uint64_t
-wall_unix_ns_now() noexcept
-{
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::system_clock::now().time_since_epoch())
-            .count());
-}
-
 /** @return The POSIX clock id that implements @p kind. */
 [[nodiscard]] constexpr clockid_t
 clock_id_of(clock_kind kind) noexcept

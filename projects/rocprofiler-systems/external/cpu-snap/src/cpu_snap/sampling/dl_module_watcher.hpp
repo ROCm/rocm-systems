@@ -89,7 +89,7 @@ public:
      *
      * Modules with the same path but a different base_va are reported
      * as a remove of the old entry followed by an add of the new one.
-     * Same-key updates to size / file_offset / build_id emit no delta
+     * Same-key updates to size / file_offset emit no delta
      * (v1 simplification).
      *
      * When the dynamic linker's load/unload counters (dlpi_adds/dlpi_subs)

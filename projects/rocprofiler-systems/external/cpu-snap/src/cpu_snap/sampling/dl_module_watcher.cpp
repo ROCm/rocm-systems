@@ -32,64 +32,9 @@ namespace
 {
 
 // NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
-constexpr std::uint32_t      k_nt_gnu_build_id      = 3;
-constexpr std::size_t        k_note_align           = 4;
-constexpr std::array<char, 4> k_gnu_note_name       = { 'G', 'N', 'U', '\0' };
 constexpr const char*        k_vdso_path            = "[vdso]";
 constexpr const char*        k_main_exe_path        = "[main-exe]";
 // NOLINTEND(readability-identifier-naming)
-
-/**
- * Round @p n up to the next multiple of k_note_align. ELF notes pad
- * their name[] and desc[] fields to 4-byte boundaries.
- */
-[[nodiscard]] constexpr std::size_t
-align_up_note(std::size_t n) noexcept
-{
-    return (n + k_note_align - 1) & ~(k_note_align - 1);
-}
-
-/**
- * Scan a PT_NOTE segment for an NT_GNU_BUILD_ID note and copy the
- * descriptor bytes out.
- *
- * Layout: each note is `Elf64_Nhdr` (12 B) + name[n_namesz] padded
- * up to 4-byte alignment + desc[n_descsz] padded up to 4-byte
- * alignment. We only recognise notes whose name field is exactly the
- * string "GNU\0" (4 bytes including the terminator).
- */
-[[nodiscard]] std::vector<std::uint8_t>
-read_build_id_from_note(const std::uint8_t* base, std::size_t size) noexcept
-{
-    std::size_t offset = 0;
-    while(offset + sizeof(ElfW(Nhdr)) <= size)
-    {
-        ElfW(Nhdr) nhdr{};
-        std::memcpy(&nhdr, base + offset, sizeof(nhdr));
-
-        const std::size_t name_off  = offset + sizeof(nhdr);
-        const std::size_t name_size = align_up_note(nhdr.n_namesz);
-        const std::size_t desc_off  = name_off + name_size;
-        const std::size_t desc_size = align_up_note(nhdr.n_descsz);
-        const std::size_t next_off  = desc_off + desc_size;
-
-        if(next_off > size) break;
-
-        const bool is_gnu =
-            nhdr.n_namesz == k_gnu_note_name.size() &&
-            std::memcmp(base + name_off, k_gnu_note_name.data(),
-                        k_gnu_note_name.size()) == 0;
-
-        if(is_gnu && nhdr.n_type == k_nt_gnu_build_id && nhdr.n_descsz > 0)
-        {
-            std::vector<std::uint8_t> out(nhdr.n_descsz);
-            std::memcpy(out.data(), base + desc_off, nhdr.n_descsz);
-            return out;
-        }
-        offset = next_off;
-    }
-    return {};
-}
 
 struct phdr_collect_ctx
 {
@@ -121,16 +66,6 @@ build_module_from_phdr(const dl_phdr_info& info, const std::string& path_overrid
             mod.size        = seg_end - seg_start;
             mod.file_offset = phdr.p_offset & ~(page_size - 1);
             found_text      = true;
-        }
-        if(phdr.p_type == PT_NOTE && mod.build_id.empty())
-        {
-            // dl_phdr_info reports addresses as integers; the segment lives in
-            // process memory, so reinterpreting the sum as a pointer is safe.
-            // NOLINTBEGIN(performance-no-int-to-ptr)
-            const auto* note_base =
-                reinterpret_cast<const std::uint8_t*>(info.dlpi_addr + phdr.p_vaddr);
-            // NOLINTEND(performance-no-int-to-ptr)
-            mod.build_id = read_build_id_from_note(note_base, phdr.p_memsz);
         }
     }
     return mod;

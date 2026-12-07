@@ -186,29 +186,6 @@ capture_kind_for(unwind_mode m, backend_kind bk) noexcept
                                         : unwind::capture_kind::kernel_callchain;
 }
 
-core::stream_clock
-stream_clock_for(clock_kind clock) noexcept
-{
-    switch(clock)
-    {
-        case clock_kind::boottime: return core::stream_clock::boottime;
-        case clock_kind::wallclock: return core::stream_clock::wallclock;
-        case clock_kind::monotonic: break;
-    }
-    return core::stream_clock::monotonic;
-}
-
-// file_header.flags bit 1 = frame-pointer stack, bit 2 = DWARF-unwound
-// stack, bits 3-4 = stream clock. resolved is never auto_best
-// (resolve_unwind_mode already collapses it to a concrete mode before this runs).
-std::uint16_t
-streaming_flags_for(unwind_mode resolved, clock_kind clock) noexcept
-{
-    const std::uint32_t unwind_bits = resolved == unwind_mode::dwarf ? 0x4U : 0x2U;
-    return static_cast<std::uint16_t>(
-        core::with_stream_clock(unwind_bits, stream_clock_for(clock)));
-}
-
 triggers::perf::kernel_drain::config
 make_drain_config(const sampler::config& cfg) noexcept
 {

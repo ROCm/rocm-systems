@@ -33,7 +33,6 @@ module_map::add_module(const module_info& mod, std::uint64_t load_ts)
     iv.mod.base_va     = mod.base_va;
     iv.mod.size        = mod.size;
     iv.mod.file_offset = mod.file_offset;
-    iv.mod.build_id    = mod.build_id;
     iv.mod.path        = mod.path;
     iv.load_ts         = load_ts;
     m_max_size         = std::max(m_max_size, mod.size);

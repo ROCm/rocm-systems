@@ -47,12 +47,6 @@ make_drain_config(const sampler::config& cfg) noexcept;
 [[nodiscard]] triggers::signal::backend::config
 make_signal_config(const sampler::config& cfg) noexcept;
 
-[[nodiscard]] core::stream_clock
-stream_clock_for(clock_kind clock) noexcept;
-
-[[nodiscard]] std::uint16_t
-streaming_flags_for(unwind_mode resolved, clock_kind clock) noexcept;
-
 [[nodiscard]] unwind::capture_kind
 capture_kind_for(unwind_mode m, backend_kind bk) noexcept;
 

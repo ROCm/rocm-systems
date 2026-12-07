@@ -335,20 +335,13 @@ internal::streaming_pipeline::config
 sampler::build_streaming_config()
 {
     return internal::streaming_pipeline::config{
-        .sink          = m_cfg.streaming.sink,
-        .chunk_bytes   = m_cfg.streaming.chunk_bytes,
-        .flags         = internal::streaming_flags_for(m_cfg.perf.unwind, m_cfg.clock),
-        .pid           = static_cast<std::uint64_t>(::getpid()),
-        .start_unix_ns = utils::wall_unix_ns_now(),
-        .process_name  = m_cfg.streaming.process_name.empty()
-                             ? utils::read_proc_self_comm()
-                             : m_cfg.streaming.process_name,
-        .maps_poll_interval  = m_cfg.streaming.maps_poll_interval,
-        .checkpoint_interval = m_cfg.streaming.checkpoint_interval,
-        .trie_max_nodes      = m_cfg.streaming.trie_max_nodes,
-        .total_counter       = &m_total,
-        .lost_counter        = &m_lost,
-        .clock               = m_cfg.clock,
+        .sink               = m_cfg.streaming.sink,
+        .chunk_bytes        = m_cfg.streaming.chunk_bytes,
+        .maps_poll_interval = m_cfg.streaming.maps_poll_interval,
+        .trie_max_nodes     = m_cfg.streaming.trie_max_nodes,
+        .total_counter      = &m_total,
+        .lost_counter       = &m_lost,
+        .clock              = m_cfg.clock,
     };
 }
 

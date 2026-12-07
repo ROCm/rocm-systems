@@ -82,20 +82,14 @@ struct cpu_snap_decoder::impl
             case record_type::sample:
                 on_sample(std::get<::cpu_snap::core::sample_record>(record));
                 return;
-            case record_type::lost:
-                lost_samples +=
-                    std::get<::cpu_snap::core::lost_record>(record).lost_count_delta;
-                return;
             case record_type::maps_init:
                 modules.apply(std::get<::cpu_snap::core::maps_init_record>(record));
                 return;
             case record_type::maps_delta:
                 modules.apply(std::get<::cpu_snap::core::maps_delta_record>(record));
                 return;
-            // The reader keeps the frame trie itself; the rest carries no slice.
-            case record_type::new_node:
-            case record_type::checkpoint:
-            case record_type::eof: return;
+            // The reader keeps the frame trie itself.
+            case record_type::new_node: return;
             default:
                 throw std::logic_error(
                     fmt::format("cpu_snap::core::record_type {} not handled",
@@ -204,7 +198,6 @@ struct cpu_snap_decoder::impl
     std::vector<address_at> pending;
     // Timestamp of each thread's previous sample, by tid.
     std::unordered_map<std::uint32_t, std::uint64_t> previous_timestamp;
-    std::uint64_t                                    lost_samples       = 0;
     std::uint64_t                                    unresolved_samples = 0;
 };
 
@@ -226,21 +219,10 @@ cpu_snap_decoder::feed(const cpu_snap_sample& chunk)
 void
 cpu_snap_decoder::report_losses() const
 {
-    if(m_impl->lost_samples > 0)
-    {
-        LOG_WARNING("{}: {} samples lost by the kernel", k_cpu_snap_display_name,
-                    m_impl->lost_samples);
-    }
     if(m_impl->unresolved_samples > 0)
     {
         LOG_WARNING("{}: {} samples dropped, their call stack is unknown",
                     k_cpu_snap_display_name, m_impl->unresolved_samples);
-    }
-
-    if(m_impl->reader.is_fatal())
-    {
-        LOG_WARNING("{}: the stream header is unreadable, nothing was decoded",
-                    k_cpu_snap_display_name);
     }
     const auto& counters = m_impl->reader.counters();
     if(counters.parse_errors > 0 || counters.gap_count > 0 ||

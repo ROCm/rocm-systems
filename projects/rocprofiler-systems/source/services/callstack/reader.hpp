@@ -56,9 +56,7 @@ struct reader_counters
  *
  * feed(span) is the sole mutating entry point and never throws;
  * partial buffers carry across calls. On unknown record types the
- * reader bumps parse_errors and stops walking the current chunk. A
- * fatal magic mismatch on the very first 64 bytes sets an internal
- * fatal flag and silences future emissions.
+ * reader bumps parse_errors and stops walking the current chunk.
  */
 class reader
 {
@@ -108,15 +106,6 @@ public:
      * @return Reference to the counter block, valid until the next feed() call.
      */
     [[nodiscard]] const reader_counters& counters() const noexcept;
-
-    /**
-     * @brief Whether the reader has hit a non-recoverable framing error.
-     * @return True once a fatal error has been observed (currently:
-     *         bad file-header magic, unsupported major version, or a
-     *         chunk_bytes field outside the supported range). No
-     *         further events will be emitted.
-     */
-    [[nodiscard]] bool is_fatal() const noexcept;
 
 private:
     struct impl;
