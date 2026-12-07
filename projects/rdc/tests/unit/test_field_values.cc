@@ -254,6 +254,25 @@ TEST(FieldValues, AGpuWithoutAnOamIdHasNone) {
             });
 }
 
+// amd-smi reports a device ID, a compute unit count or a graphics version that it cannot
+// read at its maximum: the field has no value then. RDC_FI_DEV_ID reported 2^64 - 1.
+TEST(FieldValues, AnAsicValueThatAmdSmiCannotReadHasNone) {
+  with_fake({{"RDC_FAKE_SENTINEL", "amdsmi_get_gpu_asic_info@1"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              for (rdc_field_t field :
+                   {RDC_FI_DEV_ID, RDC_FI_NUM_OF_COMPUTE_UNITS, RDC_FI_TARGET_GRAPHICS_VERSION}) {
+                SCOPED_TRACE("field " + std::to_string(field));
+                rdc_field_value value = dirty_value();
+                ASSERT_EQ(fetcher.fetch_smi_field(2, field, &value), RDC_ST_OK);
+                EXPECT_NE(value.value.l_int, 0);
+                value = dirty_value();
+                EXPECT_NE(fetcher.fetch_smi_field(1, field, &value), RDC_ST_OK);
+                EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+                EXPECT_EQ(value.value.l_int, 0);
+              }
+            });
+}
+
 // When its profile cannot be read, a GPU counts as one partition: a partition
 // past that has no clock, rather than one read past the valid clocks.
 TEST(FieldValues, APartitionPastThePartitionCountHasNoClock) {

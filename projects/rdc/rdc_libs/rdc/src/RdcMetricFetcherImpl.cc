@@ -1201,7 +1201,12 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
           value->value.l_int = asic_info.oam_id;
         }
       } else if (field_id == RDC_FI_DEV_ID) {
-        value->value.l_int = asic_info.device_id;
+        // amd-smi reports a device ID that it cannot read as UINT64_MAX.
+        if (asic_info.device_id == 0xFFFFFFFFFFFFFFFF) {
+          value->status = AMDSMI_STATUS_NOT_SUPPORTED;
+        } else {
+          value->value.l_int = asic_info.device_id;
+        }
       } else if (field_id == RDC_FI_REV_ID) {
         value->value.l_int = asic_info.rev_id;
       } else if (field_id == RDC_FI_TARGET_GRAPHICS_VERSION) {

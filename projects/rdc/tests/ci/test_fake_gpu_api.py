@@ -352,11 +352,19 @@ def test_device_attributes_carry_the_asic_info(tools, tmp_path, mode):
     if bootstrap is None:
         _missing("librdc_bootstrap.so")
     rdcd = None
+    # GPU 1's ASIC info holds what amd-smi reports for values it cannot read.
+    unreadable = "amdsmi_get_gpu_asic_info@1"
     if mode == "embedded":
-        env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS=str(NUM_GPUS))
+        env = dict(
+            os.environ,
+            LD_PRELOAD=tools[2],
+            RDC_FAKE_GPUS=str(NUM_GPUS),
+            RDC_FAKE_SENTINEL=unreadable,
+        )
         target = "embedded"
     else:
-        rdcd = Rdcd(tools, tmp_path).start()
+        rdcd = Rdcd(tools, tmp_path, RDC_FAKE_SENTINEL=unreadable).start()
+        rdcd.arm()  # an Rdcd applies the fake's faults once armed
         env = rdcd.rdci_env
         target = f"127.0.0.1:{rdcd.port}"
     try:
@@ -377,4 +385,5 @@ def test_device_attributes_carry_the_asic_info(tools, tmp_path, mode):
     )
     # The fake's amdsmi_get_gpu_asic_info() (tests/fake_amdsmi/fake_amdsmi.cc).
     want = [[f"Fake AMD Instinct GPU {g}", 0x74A1, 304, 90402] for g in range(NUM_GPUS)]
+    want[1][1:] = [0, 0, 0]  # rdc.h: a value that AMD SMI does not report reads as 0
     assert json.loads(r.stdout.strip().splitlines()[-1]) == want
