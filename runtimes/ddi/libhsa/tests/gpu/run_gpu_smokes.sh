@@ -7,8 +7,8 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 workspace_root=$(cd -- "$script_dir/../../../.." && pwd)
 if [[ $# -lt 1 || $# -gt 2 || ! -d "$1" ||
-      ( $# -eq 2 && $2 != --skip-pc-sampling ) ]]; then
-  printf 'usage: %s LIBRARY_DIRECTORY [--skip-pc-sampling]\n' "$0" >&2
+      ( $# -eq 2 && $2 != --skip-pc-sampling && $2 != --stopped-pc-sampling ) ]]; then
+  printf 'usage: %s LIBRARY_DIRECTORY [--skip-pc-sampling|--stopped-pc-sampling]\n' "$0" >&2
   exit 2
 fi
 library_dir=$(cd -- "$1" && pwd)
@@ -49,11 +49,11 @@ for probe in callback_shutdown_smoke callback_copy_smoke intercept_queue_smoke q
 done
 
 build_probe "$script_dir/pc_sampling_smoke.c"
-if [[ ${2-} != --skip-pc-sampling ]]; then
-  run pc_sampling_smoke
-else
-  run pc_sampling_smoke --query-only
-fi
+case ${2-} in
+  --skip-pc-sampling) run pc_sampling_smoke --query-only ;;
+  --stopped-pc-sampling) run pc_sampling_smoke --stopped ;;
+  *) run pc_sampling_smoke ;;
+esac
 build_probe "$script_dir/file_logging_smoke.c"
 logging_output=$(run file_logging_smoke 2>&1)
 printf '%s\n' "$logging_output"
