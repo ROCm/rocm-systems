@@ -4554,6 +4554,14 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
   uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
+  // CDNA3/CDNA4 preload kernargs through the firmware compatibility window:
+  // firmware that writes the preload SGPRs, as init_wf() does, enters
+  // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
+  // s_load fallback. The binary translator makes the same decision from the
+  // guest arch of the code object, which is assumed to match this device's.
+  if (kernarg_preload_length(kd) != 0 && uses_kernarg_preload_firmware_skip(arch)) {
+    entry_pc += kKernargPreloadSkipBytes;
+  }
   uint64_t code_load_bias = 0;
 
   uint32_t wg_size =
