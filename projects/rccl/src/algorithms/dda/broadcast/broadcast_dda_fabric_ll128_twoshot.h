@@ -69,8 +69,7 @@ __device__ __forceinline__ void ddaBcLL128RootScatter(
     else
       for (int u = 0; u < kDdaLL128WordsPerThread; ++u) regs[u] = 0;
     ddaLL128StoreWire(scatterDst + wireOff, regs, flag, flagLane);
-    if (elt > 0 && sendbuff != reinterpret_cast<const int8_t*>(recvbuff))
-      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, regs, elt, lane, flagLane);
+    // EXPERIMENT: recvbuff write deferred to after scatter phase
   }
 }
 
@@ -261,6 +260,27 @@ __global__ void ddaBroadcastFabricLL128TwoShot(
   if (isRoot) {
     ddaBcLL128RootScatter(peerScratch, recvbuff, sendbuff, totalBytes, chunkSlices,
                           col, peer, bankWords, gwarp, wstride, lane, flagLane, flag);
+
+    // EXPERIMENT: deferred recvbuff write — all warps copy sendbuff → recvbuff
+    // after scatter completes, so the copy does not compete with remote stores.
+    if (sendbuff != reinterpret_cast<const int8_t*>(recvbuff)) {
+      const size_t totalDataSlices = (totalBytes + (size_t)kDdaLL128DataBytesPerSlice - 1)
+                                     / (size_t)kDdaLL128DataBytesPerSlice;
+      const size_t gwarp_rv = (size_t)flatBlockId * (size_t)nwarps + (size_t)warp;
+      const size_t wstride_rv = (size_t)totalBlk * (size_t)nwarps;
+      for (size_t s = gwarp_rv; s < totalDataSlices; s += wstride_rv) {
+        const size_t dOff = s * (size_t)kDdaLL128DataBytesPerSlice;
+        const size_t rem = totalBytes > dOff ? totalBytes - dOff : 0;
+        const int elt = rem < (size_t)kDdaLL128DataBytesPerSlice
+                          ? (int)rem : kDdaLL128DataBytesPerSlice;
+        if (elt > 0) {
+          uint64_t rv[kDdaLL128WordsPerThread];
+          ddaLL128LoadRegsBatched<int8_t>(rv, sendbuff + dOff, elt, lane, flagLane);
+          ddaLL128StoreRegs<int8_t>(recvbuff + dOff, rv, elt, lane, flagLane);
+        }
+      }
+    }
+
     ddaBcLL128RootWait(peerScratch, selfRank, peer, gatherOff, slotWireWords,
                        gwarp, lane, flag, params);
   } else {
