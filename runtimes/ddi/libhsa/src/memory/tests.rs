@@ -512,9 +512,9 @@ fn ais_transfer_preserves_offsets_partial_reads_and_status()
                 AisOperation::Write,
             )
         },
-        ERROR
+        INVALID_ARGUMENT
     );
-    assert_eq!((copied, status), (0, -9));
+    assert_eq!((copied, status), (0, -libc::EBADF));
     drop(file);
     std::fs::remove_file(path)?;
     Ok(())

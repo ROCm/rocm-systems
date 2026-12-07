@@ -30,9 +30,10 @@ static void staged(unsigned char *first, unsigned char *second, size_t span) {
   hsa_signal_t uploaded = signal_with_value(1);
   hsa_signal_t downloaded = signal_with_value(1);
   hsa_agent_t automatic = {0};
-  CHECK(hsa_amd_memory_async_copy(first + 1, automatic, input + 2, automatic,
+  memset(output + 2, 0xc3, bytes - 3);
+  CHECK(hsa_amd_memory_async_copy(second + 1, automatic, input + 2, automatic,
                                   bytes - 3, 1, &gate, uploaded));
-  CHECK(hsa_amd_memory_async_copy(output + 2, host.agent, first + 1,
+  CHECK(hsa_amd_memory_async_copy(output + 2, host.agent, second + 1,
                                   device.agent, bytes - 3, 1, &uploaded,
                                   downloaded));
   // Pending copies retain their backing. An attempted multi-mapping change
@@ -43,7 +44,7 @@ static void staged(unsigned char *first, unsigned char *second, size_t span) {
   EXPECT(hsa_amd_vmem_set_access(first, span, &revoke, 1),
          HSA_STATUS_ERROR_OUT_OF_RESOURCES);
   hsa_access_permission_t grant;
-  CHECK(hsa_amd_vmem_get_access(second, &grant, device.agent));
+  CHECK(hsa_amd_vmem_get_access(first, &grant, device.agent));
   REQUIRE(grant == HSA_ACCESS_PERMISSION_RW);
   REQUIRE(hsa_signal_load_scacquire(uploaded) == 1);
   REQUIRE(hsa_signal_load_scacquire(downloaded) == 1);
@@ -98,23 +99,23 @@ static void engines(unsigned char *first, unsigned char *second, bool compute) {
 }
 
 static void rectangular(unsigned char *local, bool compute) {
-  unsigned char input[bytes], expected[bytes], actual[bytes];
+  unsigned char input[bytes], expected[bytes];
   for (size_t i = 0; i < bytes; ++i)
     input[i] = (unsigned char)(i ^ (i >> 3));
   memset(expected, 0x66, bytes);
-  memset(actual, 0x66, bytes);
-  for (unsigned z = 0; z < 2; ++z)
-    for (unsigned y = 0; y < 2; ++y)
-      memcpy(expected + z * 400 + (y + 2) * 80 + 8,
-             input + z * 256 + (y + 1) * 64 + 4, 32);
+  if (!compute)
+    for (unsigned z = 0; z < 2; ++z)
+      for (unsigned y = 0; y < 2; ++y)
+        memcpy(expected + z * 400 + (y + 2) * 80 + 8,
+               input + z * 256 + (y + 1) * 64 + 4, 32);
   CHECK(hsa_memory_copy(local, input, bytes));
 
   // Retain the page cover until unlock. Use an interior, non-page-aligned
   // interval to check translation between the host and GPU aliases.
   void *storage;
-  REQUIRE(posix_memalign(&storage, host.granule, bytes + host.granule) == 0);
+  REQUIRE(posix_memalign(&storage, host.granule, 2 * host.granule) == 0);
   unsigned char *output = (unsigned char *)storage + 16;
-  memcpy(output, actual, bytes);
+  memset(output, 0x66, bytes);
   void *alias = NULL;
   EXPECT(hsa_amd_memory_lock_to_pool(output, bytes, &device.agent, 1,
                                      device.pool, 0, &alias),
@@ -144,10 +145,8 @@ static void rectangular(unsigned char *local, bool compute) {
     hsa_signal_store_screlease(gate, 0);
     join(done);
     profile(done);
-    REQUIRE(!memcmp(output, expected, bytes));
-  } else {
-    REQUIRE(!memcmp(output, actual, bytes));
   }
+  REQUIRE(!memcmp(output, expected, bytes));
   CHECK(hsa_amd_memory_unlock(output));
   free(storage);
   CHECK(hsa_signal_destroy(done));
@@ -198,9 +197,19 @@ static void fanout(unsigned char *first, unsigned char *second, bool compute) {
            HSA_STATUS_ERROR_INVALID_ARGUMENT);
   } else {
     // The valid prefix of a rejected batch must never be submitted.
-    ops[1].version = 0;
-    EXPECT(hsa_amd_memory_async_batch_copy(ops, 2, 0, NULL),
+    ops[1].traffic_class = 1;
+    EXPECT(hsa_amd_memory_async_batch_copy(ops, 2, 1, &gate),
+           HSA_STATUS_ERROR_NOT_SUPPORTED);
+    ops[1].traffic_class = 0;
+    ops[1].wait.function = 1;
+    EXPECT(hsa_amd_memory_async_batch_copy(ops, 2, 1, &gate),
            HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    ops[1].wait.function = 0;
+    ops[1].version = 0;
+    EXPECT(hsa_amd_memory_async_batch_copy(ops, 2, 1, &gate),
+           HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    // A submitted prefix would be blocked by the gate and retain memory.
+    CHECK(hsa_amd_agents_allow_access(1, &device.agent, NULL, memory));
     ops[1].version = HSA_AMD_MEMORY_COPY_OP_VERSION;
     CHECK(hsa_amd_memory_async_batch_copy(ops, 2, 1, &gate));
     EXPECT(hsa_amd_memory_pool_free(memory), HSA_STATUS_ERROR_OUT_OF_RESOURCES);
