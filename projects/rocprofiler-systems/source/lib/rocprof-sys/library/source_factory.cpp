@@ -100,9 +100,13 @@ add_amd_smi_sources(sources_t& result, const collection::source_options& options
                      pmc::pollers::gpu_smi<amd_smi_provider_t, gpu_device_t, settings_t>>(
         provider, options));
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-    result.push_back(std::make_unique<
-                     pmc::pollers::nic_smi<amd_smi_provider_t, nic_device_t, settings_t>>(
-        provider, options));
+    if(config::get_use_ainic())
+    {
+        result.push_back(
+            std::make_unique<
+                pmc::pollers::nic_smi<amd_smi_provider_t, nic_device_t, settings_t>>(
+                provider, options));
+    }
 #endif
 }
 
