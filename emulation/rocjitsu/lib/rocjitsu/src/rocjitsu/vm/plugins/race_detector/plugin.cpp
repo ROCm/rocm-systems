@@ -17,7 +17,6 @@
 #include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/log.h"
 #include "util/result.h"
 
 #include "flatbuffers/flexbuffers.h"
@@ -1259,10 +1258,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
           // async loads (10.8). Register an event without LDS lanes so it takes
           // its counter slot.
           if (!obligations.empty()) {
-            const uint32_t noAddrs[64] = {};
-            rs->registerLdsEvent(instruction, MemoryEventType::GLOBAL_TO_LDS, /*execMask=*/0,
-                                 wf.wf_size(), std::span<const uint32_t>(noAddrs, wf.wf_size()),
-                                 perLaneBytes, obligations, memoryOrder);
+            rs->registerEventWithIntervals(instruction, MemoryEventType::GLOBAL_TO_LDS,
+                                           IntervalSet{}, obligations, memoryOrder);
           }
           return;
         }
