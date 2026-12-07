@@ -1522,8 +1522,10 @@ TEST(ConfigLoaderTest, LoadCdna2Config) {
                                           loaded.device.num_cu_per_sh * loaded.device.simd_per_cu);
 }
 
+/// Dispatch two workgroups to an XCD of two single-CU shader engines with
+/// @p dispatch_threads CP dispatch threads, and count the waves each CU received.
 util::FailureOr<std::pair<uint32_t, uint32_t>>
-run_two_spi_dispatch(util::DiagnosticEmitter emit_error) {
+run_two_spi_dispatch(uint32_t dispatch_threads, util::DiagnosticEmitter emit_error) {
   const char *json = R"({"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
@@ -1596,8 +1598,8 @@ run_two_spi_dispatch(util::DiagnosticEmitter emit_error) {
 
   auto *xcd = soc->xcd(0);
   auto *cp = xcd->command_processor();
-  cp->set_dispatch_threads(2);
-  assert(cp->dispatch_threads() == 2);
+  cp->set_dispatch_threads(dispatch_threads);
+  assert(cp->dispatch_threads() == dispatch_threads);
 
   test::AqlQueue queue(soc->memory(), cp);
   queue.dispatch(KD_ADDR, 128, 64);
@@ -4670,12 +4672,15 @@ TEST(ConfigLoaderTest, DispatchDistributesAcrossCUs) {
 
 TEST(ConfigLoaderTest, DispatchPlacementDoesNotFollowHostThreadCount) {
   util::StringDiagnostic diagnostic;
-  auto result = run_two_spi_dispatch(diagnostic.emitter());
-  ASSERT_TRUE(result.succeeded()) << diagnostic.message();
-  auto [se0_wfs, se1_wfs] = result.value();
+  auto serial = run_two_spi_dispatch(1, diagnostic.emitter());
+  ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+  auto threaded = run_two_spi_dispatch(2, diagnostic.emitter());
+  ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
 
-  EXPECT_EQ(se0_wfs, 2u);
-  EXPECT_EQ(se1_wfs, 0u);
+  // Workgroups are dealt to the shader engines in turn, however many host
+  // threads dispatch them.
+  EXPECT_EQ(serial.value(), (std::pair<uint32_t, uint32_t>{1, 1}));
+  EXPECT_EQ(threaded.value(), serial.value());
 }
 
 std::string functional_quantum_checkpoint_config(uint32_t first, uint32_t second,

@@ -1138,6 +1138,7 @@ void CommandProcessor::bind_retirement(ComputeUnitCore &cu) {
 
 void CommandProcessor::add_spi(ShaderProcessorInput *spi) {
   spis_.push_back(spi);
+  spi_cluster_cursors_.push_back(0);
   for (auto *cu : spi->compute_units()) {
     if (std::ranges::find(cus_, cu) != cus_.end()) {
       bind_retirement(*cu);
@@ -2751,6 +2752,16 @@ CommandProcessor::cluster_lds_targets(uint32_t dispatch_id, uint32_t wg_id, uint
   return targets;
 }
 
+std::vector<ComputeUnitCore *> CommandProcessor::spi_visible_cus(size_t spi_index) const {
+  std::vector<ComputeUnitCore *> visible;
+  for (ComputeUnitCore *cu : spis_[spi_index]->compute_units()) {
+    if (std::ranges::find(cus_, cu) != cus_.end()) {
+      visible.push_back(cu);
+    }
+  }
+  return visible;
+}
+
 CommandProcessor::DispatchWorkgroupResult
 CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
   assert(!cus_.empty() && "command processor has no compute units");
@@ -2959,8 +2970,8 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     if (entry.has_workgroup_clusters()) {
       assert(!entry.wgp_mode && "workgroup clusters are gfx1250-only and use CU mode");
       // The SPI interface chooses one WG at a time and cannot reserve all peers
-      // in a cluster atomically. Plan clusters directly across the CP-visible CU
-      // list until SPI grows an all-or-nothing cluster placement API.
+      // in a cluster atomically. Plan clusters directly across CP-visible CUs
+      // until SPI grows an all-or-nothing cluster placement API.
       uint32_t cluster_size = entry.cluster_size();
       assert(entry.dispatched_wgs % cluster_size == 0 &&
              "clustered dispatch advances by whole clusters");
@@ -2971,14 +2982,39 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       uint32_t cluster_ordinal = entry.chunk_ordinal_for(entry.dispatched_wgs / cluster_size);
       uint32_t local_wg_id = entry.cluster_base_local_wg_id_for_ordinal(cluster_ordinal);
       std::vector<PlannedWorkgroup> plan;
-      size_t planned_next_cu = next_cu_;
-      if (!plan_cluster_workgroups(entry, local_wg_id, next_cu_, cus_, plan, planned_next_cu)) {
+      bool planned = false;
+      if (spis_.empty()) {
+        size_t planned_next_cu = next_cu_;
+        planned =
+            plan_cluster_workgroups(entry, local_wg_id, next_cu_, cus_, plan, planned_next_cu);
+        if (planned) {
+          next_cu_ = planned_next_cu;
+        }
+      }
+      // Clusters take the shader-engine turn of single workgroups, and a cluster
+      // never spans shader engines: it is planned over one SPI's CP-visible CUs,
+      // from that SPI's own cursor, and moves on to the next SPI if it does not fit.
+      for (size_t attempt = 0; !planned && attempt < spis_.size(); ++attempt) {
+        const size_t spi_index = (next_spi_ + attempt) % spis_.size();
+        const std::vector<ComputeUnitCore *> visible = spi_visible_cus(spi_index);
+        if (visible.empty()) {
+          continue;
+        }
+        const size_t start_cu = spi_cluster_cursors_[spi_index] % visible.size();
+        size_t planned_next_cu = start_cu;
+        planned =
+            plan_cluster_workgroups(entry, local_wg_id, start_cu, visible, plan, planned_next_cu);
+        if (planned) {
+          spi_cluster_cursors_[spi_index] = planned_next_cu;
+          next_spi_ = (spi_index + 1) % spis_.size();
+        }
+      }
+      if (!planned) {
         if (!any_active_wavefronts(cus_)) {
           return {.dispatched = dispatched, .outcome = VmAccessOutcome::Malformed};
         }
         break;
       }
-      next_cu_ = planned_next_cu;
       // A cluster is all-or-nothing: dispatch_to_placement() commits each peer's WG
       // bookkeeping (begin_workgroup) and LDS cluster pin (register_cluster_workgroup)
       // as it succeeds. If a later peer fails, the already-committed peers would
@@ -3028,12 +3064,17 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     uint32_t global_wg_id = local_wg_id + entry.workgroup_id_offset;
 
     // SPI selects the CU or sibling-CU WGP based on descriptor mode and
-    // resource availability.
+    // resource availability. Workgroups are dealt to the SPIs round-robin,
+    // starting after the SPI that accepted the previous workgroup and skipping
+    // any that cannot fit it, so work spreads across shader engines rather than
+    // filling the first one before the next receives any.
     std::optional<ShaderProcessorInput::WorkgroupPlacement> placement;
     if (!spis_.empty()) {
-      for (auto *spi : spis_) {
-        placement = spi->allocate_workgroup(entry, global_wg_id);
+      for (size_t attempt = 0; attempt < spis_.size(); ++attempt) {
+        const size_t spi_index = (next_spi_ + attempt) % spis_.size();
+        placement = spis_[spi_index]->allocate_workgroup(entry, global_wg_id);
         if (placement) {
+          next_spi_ = (spi_index + 1) % spis_.size();
           break;
         }
       }

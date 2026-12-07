@@ -769,6 +769,9 @@ private:
   /// is returned. The caller must then fault the dispatch without retaining a
   /// reference into the queue entry container across that operation.
   [[nodiscard]] DispatchWorkgroupResult dispatch_workgroups(DispatchEntry &entry);
+  /// @brief The compute units of SPI @p spi_index that this CP dispatches to,
+  /// in the SPI's order.
+  [[nodiscard]] std::vector<ComputeUnitCore *> spi_visible_cus(size_t spi_index) const;
   [[nodiscard]] bool execute_aql_pm4(ComputeQueueRecord &queue, DispatchEntry &entry,
                                      simdojo::Tick now);
   void cancel_queue_dispatches(const ComputeQueueRecord &queue);
@@ -1010,6 +1013,11 @@ private:
   size_t active_queue_registrations_ = 0;
 
   size_t next_cu_ = 0;
+  /// SPI that receives the next workgroup; advances past each SPI that accepts one.
+  size_t next_spi_ = 0;
+  /// Per SPI, where the next cluster planned on it starts: an index into
+  /// spi_visible_cus() of that SPI, taken modulo its size.
+  std::vector<size_t> spi_cluster_cursors_;
   size_t next_queue_idx_ = 0;
   // Almost always accessed under hw_queue_mutex_, but the teardown path in
   // handle_doorbell() must clear it AFTER unlocking (stop_doorbell_monitor() joins
