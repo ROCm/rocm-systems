@@ -46,7 +46,7 @@ ADDC_RE = re.compile(r"^s_addc_u32\s+s(\d+),\s*s(\d+),\s*(?:lit\()?(0x[0-9a-fA-F
 SWAPPC_RE = re.compile(r"^s_swappc_b64\s+s\[30:31\],\s*s\[(\d+):(\d+)\]$")
 DST_RE = re.compile(r"^\S+\s+s(?:\[(\d+):(\d+)\]|(\d+))\s*(?:,|$)")
 DEFINE_RE = re.compile(r'^define\b.*?@"?([^("\s]+)')
-TRIPLE_RE = re.compile(rb"hip[v0-9]*-amdgcn-amd-amdhsa--[A-Za-z0-9_]+(?::[A-Za-z0-9_-]+[+-])*")
+TRIPLE_RE = re.compile(rb"hip[v0-9]*-amdgcn-amd-amdhsa--[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*(?::[A-Za-z0-9_-]+[+-])*")
 CENSUS_FIELDS = ["mangled", "demangled", "template_base", "status", "calls"]
 
 
