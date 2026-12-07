@@ -256,7 +256,7 @@ mpirun -np 8 -x RCCL_TESTS_A2A_HIER_GROUP_SIZE=4 ./build/alltoall_perf -b 1M -e 
 `alltoall_perf -D 3` sends every peer with `gin.put`. When one LSA team covers every rank (a single node, or an MNNVL clique), it can instead send sizes up to a threshold with a load/store kernel that writes straight into each peer's receive window and signals with LL flags (`ncclLLA2ASession`). Sizes above the threshold stay on `gin.put`. It needs a CMake build with `-DENABLE_DEVICE_API=ON` against RCCL 2.29 or newer.
 
 - `RCCL_TESTS_A2A_LSA_LANE=1` opts in. Default: off.
-- `RCCL_TESTS_A2A_LSA_THRESHOLD=<bytes>` overrides the total-size threshold (ranks × bytes per peer). Default: nRanks² MiB. `0` keeps every size on `gin.put`.
+- `RCCL_TESTS_A2A_LSA_THRESHOLD=<bytes>` overrides the total-size threshold (ranks × bytes per peer). Default: nRanks² MiB, at most 64 MiB. `0` keeps every size on `gin.put`.
 - `RCCL_TESTS_A2A_LANE_LOG=1` prints `#[a2a-lane] lsa` or `#[a2a-lane] gin-put` once for each lane a run takes.
 
 Every rank must opt in, be in a full LSA team, and set the same threshold; otherwise every rank stays on `gin.put`, because the two lanes do not wait on each other. So that every rank asks `ncclDevCommCreate` for the same resources, a `-D 3` communicator with a full LSA team reserves the lane's flags even without the opt-in: 33 KiB of device-communicator memory at 16 ranks, 129 KiB at most.

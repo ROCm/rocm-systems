@@ -87,15 +87,20 @@ ALLTOALL_LSA_LANE_HD inline Algo select(bool laneOn, int nRanks, size_t bytesPer
   return laneOn && sizeOk(nRanks, bytesPerPeer, threshold) ? Algo::Lsa : Algo::Put;
 }
 
-// Default total-size threshold, nRanks^2 MiB. On MI450 the lane's crossover
-// with gin.put grows with the rank count: between 4 and 8 MiB total at 2 ranks,
-// 16 MiB at 4 (1P4G) and 64 MiB at 8 (2P8G). At 16 ranks (4P16G) it lies
-// between 64 and 128 MiB, below the 256 MiB this gives, so 4P16G sizes from
-// 128 to 256 MiB take the lane although gin.put is faster there.
+// Default total-size threshold, nRanks^2 MiB up to 64 MiB (8 ranks), then 64 MiB.
+// On MI450 the lane's crossover with gin.put is between 4 and 8 MiB total at
+// 2 ranks, about 16 MiB at 4 (1P4G) and about 64 MiB at 8 (2P8G), then grows
+// more slowly. At 12 ranks (3P12G, 4P12G) the lane wins up to 48 MiB, roughly
+// ties from 52 to 60 MiB and is slower at 64 MiB; at 16 (4P16G) the crossover
+// is between 112 and 128 MiB, so 4P16G sizes from 64 to 112 MiB run on gin.put
+// although the lane is faster there. A lower cap would cost 16 ranks more than
+// it saves 12. Counts above 16 ranks were not measured.
 constexpr size_t defaultThresholdUnit = (size_t)1024 * 1024;
+constexpr size_t defaultThresholdCap = 64 * defaultThresholdUnit;
 
 ALLTOALL_LSA_LANE_HD inline size_t defaultThreshold(int nRanks) {
-  return (size_t)nRanks * (size_t)nRanks * defaultThresholdUnit;
+  const size_t t = (size_t)nRanks * (size_t)nRanks * defaultThresholdUnit;
+  return t < defaultThresholdCap ? t : defaultThresholdCap;
 }
 
 // This rank's threshold: envThreshold (RCCL_TESTS_A2A_LSA_THRESHOLD, negative

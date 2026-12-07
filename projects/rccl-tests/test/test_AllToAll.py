@@ -169,7 +169,7 @@ def test_AllToAllGinSdma2GiBTotalHangGuard(request):
 # The LSA lane arms only where one LSA team covers every rank (one node, or an
 # MI450 MNNVL clique; pass NCCL_MNNVL_ENABLE=1 through RCCL_TESTS_A2A_XENV
 # there). Elsewhere the opt-in leaves -D 3 on gin.put. 64 KiB per peer keeps the
-# total under the nRanks^2 MiB default threshold at any rank count.
+# total under the default threshold (nRanks^2 MiB, at most 64 MiB) at any rank count.
 _LSA_LANE_ENV = ("RCCL_TESTS_A2A_LSA_LANE=1",)
 
 
