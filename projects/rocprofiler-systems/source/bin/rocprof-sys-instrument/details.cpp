@@ -10,6 +10,7 @@
 #include <timemory/components/rusage/components.hpp>
 #include <timemory/components/timing/wall_clock.hpp>
 
+#include <InstructionCategories.h>
 #include <Symbol.h>
 
 #include "common/path.hpp"
@@ -1117,6 +1118,30 @@ filter_modules(std::vector<module_t*> const* app_modules)
     return _result;
 }
 
+// Returns true if the exit point is a tail call, i.e. its block ends in a branch.
+// getInsnAtPoint() is only valid for instruction points, not for function exit
+// points. Dyninst places an exit point at the last instruction of its block.
+static bool
+is_tail_call_exit(point_t* point)
+{
+    auto  insns = std::vector<instruction_t>{};
+    auto* block = point->getBlock();
+    if(!block || !block->getInstructions(insns) || insns.empty())
+    {
+        return false;
+    }
+
+    auto category = insns.back().getCategory();
+    if(category != Dyninst::InstructionAPI::c_BranchInsn)
+    {
+        return false;
+    }
+
+    verbprintf(1, "Skipping exit point at %p: %s is a tail call\n", point->getAddress(),
+               std::to_string(category).c_str());
+    return true;
+}
+
 std::vector<point_t*>
 filter_tail_call_points(std::vector<point_t*> const* exit_points)
 {
@@ -1128,27 +1153,10 @@ filter_tail_call_points(std::vector<point_t*> const* exit_points)
 
     for(auto* point : *exit_points)
     {
-        if(!point)
+        if(point && !is_tail_call_exit(point))
         {
-            continue;
+            kept_points.emplace_back(point);
         }
-
-        // getInsnAtPoint() is only valid for instruction points, not for function exit
-        // points. Dyninst places an exit point at the last instruction of its block.
-        auto  insns = std::vector<instruction_t>{};
-        auto* block = point->getBlock();
-        if(block && block->getInstructions(insns))
-        {
-            auto category = insns.back().getCategory();
-            if(category == Dyninst::InstructionAPI::c_BranchInsn)
-            {
-                verbprintf(1, "Skipping exit point at %p: %s is a tail call\n",
-                           point->getAddress(), std::to_string(category).c_str());
-                continue;
-            }
-        }
-
-        kept_points.emplace_back(point);
     }
 
     return kept_points;

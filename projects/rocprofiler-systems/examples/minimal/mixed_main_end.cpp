@@ -36,7 +36,10 @@ run_workload()
 int
 main(int argc, char** /*argv*/)
 {
-    if(argc == 2) return run_workload();
+    if(argc == 2)
+    {
+        return run_workload();
+    }
     if(argc > 2)
     {
         run_workload();

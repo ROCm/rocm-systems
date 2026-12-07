@@ -1028,24 +1028,29 @@ TEST_F(category_region_policy_test, handle_destruction_hands_open_frame_to_flush
 
     mocked_region_cache_t region;
 
+    constexpr auto k_tid        = 42u;
+    constexpr auto k_start_ts   = 10u;
+    constexpr auto k_handoff_ts = 999u;
+    constexpr auto k_flush_ts   = 2000u;
+
     // start (10), the hand-off end_ts (999), then the flush-all (2000), which the
     // handed-over frame must not use
     EXPECT_CALL(*test_globals::g_clock_gmock, now())
-        .WillOnce(Return(10u))
-        .WillOnce(Return(999u))
-        .WillOnce(Return(2000u));
+        .WillOnce(Return(k_start_ts))
+        .WillOnce(Return(k_handoff_ts))
+        .WillOnce(Return(k_flush_ts));
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_current_thread()).Times(0);
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
         .Times(1)
-        .WillOnce(Return(42u));
-    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(42u)).Times(1);
+        .WillOnce(Return(k_tid));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid)).Times(1);
     EXPECT_CALL(*test_globals::g_region_sink_gmock,
-                store_region(42u, std::string{ "entry [incomplete]" }, 10u, 999u,
-                             std::string{ "cat" }, _))
+                store_region(k_tid, std::string{ "entry [incomplete]" }, k_start_ts,
+                             k_handoff_ts, std::string{ "cat" }, _))
         .Times(1);
 
     {
-        mocked_region_cache_t::registry_handle_t handle{ &region };
+        const mocked_region_cache_t::registry_handle_t handle{ &region };
         region.cache_start("entry", "cat");
     }
     // The handle left the registry, so the frame is no longer reachable through the
@@ -1069,7 +1074,7 @@ TEST_F(category_region_policy_test, handle_destruction_without_open_frames_emits
         .Times(0);
 
     {
-        mocked_region_cache_t::registry_handle_t handle{ &region };
+        const mocked_region_cache_t::registry_handle_t handle{ &region };
     }
 
     mocked_region_cache_t::flush_all_pending_cached_entries();
@@ -1082,20 +1087,24 @@ TEST_F(category_region_policy_test, handed_over_frames_are_emitted_only_once)
 
     mocked_region_cache_t region;
 
+    constexpr auto k_tid      = 7u;
+    constexpr auto k_start_ts = 5u;
+    constexpr auto k_end_ts   = 50u;
+
     EXPECT_CALL(*test_globals::g_clock_gmock, now())
-        .WillOnce(Return(5u))
-        .WillRepeatedly(Return(50u));
+        .WillOnce(Return(k_start_ts))
+        .WillRepeatedly(Return(k_end_ts));
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
         .Times(1)
-        .WillOnce(Return(7u));
-    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(7u)).Times(1);
+        .WillOnce(Return(k_tid));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid)).Times(1);
     EXPECT_CALL(*test_globals::g_region_sink_gmock,
-                store_region(7u, std::string{ "once [incomplete]" }, 5u, 50u,
-                             std::string{ "cat" }, _))
+                store_region(k_tid, std::string{ "once [incomplete]" }, k_start_ts,
+                             k_end_ts, std::string{ "cat" }, _))
         .Times(1);
 
     {
-        mocked_region_cache_t::registry_handle_t handle{ &region };
+        const mocked_region_cache_t::registry_handle_t handle{ &region };
         region.cache_start("once", "cat");
     }
 
@@ -1111,20 +1120,25 @@ TEST_F(category_region_policy_test, frames_of_an_exited_thread_keep_that_threads
 
     std::thread::id worker_tid = {};
 
+    constexpr auto k_tid        = 77u;
+    constexpr auto k_start_ts   = 20u;
+    constexpr auto k_handoff_ts = 2000u;
+    constexpr auto k_flush_ts   = 3000u;
+
     // start (20) and hand-off (2000) on the worker, then the flush-all (3000)
     EXPECT_CALL(*test_globals::g_clock_gmock, now())
-        .WillOnce(Return(20u))
-        .WillOnce(Return(2000u))
-        .WillOnce(Return(3000u));
+        .WillOnce(Return(k_start_ts))
+        .WillOnce(Return(k_handoff_ts))
+        .WillOnce(Return(k_flush_ts));
     // the frame belongs to the worker, not to the thread that finalizes
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_current_thread()).Times(0);
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
         .Times(1)
-        .WillOnce(Return(77u));
+        .WillOnce(Return(k_tid));
 
     std::thread worker{ [&worker_tid] {
         mocked_region_cache_t region;
-        mocked_region_cache_t::registry_handle_t handle{ &region };
+        const mocked_region_cache_t::registry_handle_t handle{ &region };
         worker_tid = std::this_thread::get_id();
         region.cache_start("worker-frame", "cat");
     } };
@@ -1134,10 +1148,10 @@ TEST_F(category_region_policy_test, frames_of_an_exited_thread_keep_that_threads
     // a later thread may reuse the worker's std::thread::id, so the flush must not
     // resolve it
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_thread(worker_tid)).Times(0);
-    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(77u)).Times(1);
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid)).Times(1);
     EXPECT_CALL(*test_globals::g_region_sink_gmock,
-                store_region(77u, std::string{ "worker-frame [incomplete]" }, 20u, 2000u,
-                             std::string{ "cat" }, _))
+                store_region(k_tid, std::string{ "worker-frame [incomplete]" },
+                             k_start_ts, k_handoff_ts, std::string{ "cat" }, _))
         .Times(1);
 
     mocked_region_cache_t::flush_all_pending_cached_entries();
@@ -1151,33 +1165,41 @@ TEST_F(category_region_policy_test, sequential_workers_keep_their_own_system_tid
     using ::testing::_;
     using ::testing::Return;
 
+    constexpr auto k_tid_a        = 11u;
+    constexpr auto k_tid_b        = 22u;
+    constexpr auto k_a_start_ts   = 10u;
+    constexpr auto k_a_handoff_ts = 100u;
+    constexpr auto k_b_start_ts   = 150u;
+    constexpr auto k_b_handoff_ts = 300u;
+    constexpr auto k_flush_ts     = 999u;
+
     // worker A: start 10, hand-off 100; worker B: start 150, hand-off 300; flush-all 999
     EXPECT_CALL(*test_globals::g_clock_gmock, now())
-        .WillOnce(Return(10u))
-        .WillOnce(Return(100u))
-        .WillOnce(Return(150u))
-        .WillOnce(Return(300u))
-        .WillOnce(Return(999u));
+        .WillOnce(Return(k_a_start_ts))
+        .WillOnce(Return(k_a_handoff_ts))
+        .WillOnce(Return(k_b_start_ts))
+        .WillOnce(Return(k_b_handoff_ts))
+        .WillOnce(Return(k_flush_ts));
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
-        .WillOnce(Return(11u))
-        .WillOnce(Return(22u));
+        .WillOnce(Return(k_tid_a))
+        .WillOnce(Return(k_tid_b));
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_thread(_)).Times(0);
-    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(11u)).Times(1);
-    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(22u)).Times(1);
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid_a)).Times(1);
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid_b)).Times(1);
     EXPECT_CALL(*test_globals::g_region_sink_gmock,
-                store_region(11u, std::string{ "job-a [incomplete]" }, 10u, 100u,
-                             std::string{ "cat" }, _))
+                store_region(k_tid_a, std::string{ "job-a [incomplete]" }, k_a_start_ts,
+                             k_a_handoff_ts, std::string{ "cat" }, _))
         .Times(1);
     EXPECT_CALL(*test_globals::g_region_sink_gmock,
-                store_region(22u, std::string{ "job-b [incomplete]" }, 150u, 300u,
-                             std::string{ "cat" }, _))
+                store_region(k_tid_b, std::string{ "job-b [incomplete]" }, k_b_start_ts,
+                             k_b_handoff_ts, std::string{ "cat" }, _))
         .Times(1);
 
     for(const auto* name : { "job-a", "job-b" })
     {
         std::thread worker{ [name] {
             mocked_region_cache_t region;
-            mocked_region_cache_t::registry_handle_t handle{ &region };
+            const mocked_region_cache_t::registry_handle_t handle{ &region };
             region.cache_start(name, "cat");
         } };
         worker.join();

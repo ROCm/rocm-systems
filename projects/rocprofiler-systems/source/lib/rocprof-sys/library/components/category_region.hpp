@@ -144,16 +144,16 @@ struct thread_metadata_source
     // Registers the metadata of the thread with the given OS thread id
     void register_thread(std::uint64_t thread_id) const
     {
-        constexpr size_t UNKNOWN_TIME = 0;
+        constexpr size_t k_unknown_time = 0;
         rocprofsys::trace_cache::get_metadata_registry().ensure_thread(
             thread_id, [thread_id] {
                 return rocprofsys::trace_cache::info::thread{ .parent_process_id =
                                                                   getppid(),
                                                               .process_id = getpid(),
                                                               .thread_id  = thread_id,
-                                                              .start      = UNKNOWN_TIME,
-                                                              .end        = UNKNOWN_TIME,
-                                                              .extdata    = "{}" };
+                                                              .start   = k_unknown_time,
+                                                              .end     = k_unknown_time,
+                                                              .extdata = "{}" };
             });
     }
 };
@@ -177,7 +177,7 @@ struct category_region
     {
         std::uint64_t                                         system_tid = 0;
         timestamp_t                                           handoff_ts = 0;
-        std::map<entry_key, std::vector<pending_cache_entry>> entries    = {};
+        std::map<entry_key, std::vector<pending_cache_entry>> entries;
     };
 
     // Global directory of every thread's category_region instance, so finalization can
