@@ -170,11 +170,62 @@ static void discard(unsigned char *ptr, size_t page) {
   CHECK(hsa_signal_destroy(gate));
 }
 
+// Two adjacent mappings and a committed SVM page share a reservation.
+// A request ending halfway through the second mapping must leave both intact.
+static void mixed_backing(size_t page) {
+  void *base;
+  CHECK(hsa_amd_vmem_address_reserve(&base, 5 * page, 0,
+                                     HSA_AMD_VMEM_ADDRESS_NO_REGISTER));
+  unsigned char *ptr = base;
+  unsigned char *tail = ptr + 4 * page;
+  pair preferred = {HSA_AMD_SVM_ATTRIB_PREFERRED_LOCATION, host.agent.handle};
+  CHECK(hsa_amd_svm_attributes_set(tail, page, &preferred, 1));
+  *tail = 0xd5;
+  hsa_amd_vmem_alloc_handle_t handle;
+  CHECK(hsa_amd_vmem_handle_create(host.pool, 4 * page, MEMORY_TYPE_NONE, 0,
+                                   &handle));
+  EXPECT(hsa_amd_vmem_map(tail, page, 0, handle, 0),
+         HSA_STATUS_ERROR_INVALID_ALLOCATION);
+  CHECK(hsa_amd_vmem_map(ptr, 2 * page, 0, handle, 0));
+  CHECK(hsa_amd_vmem_map(ptr + 2 * page, 2 * page, 2 * page, handle, 0));
+  CHECK(hsa_amd_vmem_handle_release(handle));
+
+  hsa_access_permission_t grant = HSA_ACCESS_PERMISSION_EX;
+  EXPECT(hsa_amd_vmem_get_access(ptr, &grant, host.agent),
+         HSA_STATUS_ERROR_INVALID_ALLOCATION);
+  REQUIRE(grant == HSA_ACCESS_PERMISSION_EX);
+  hsa_amd_memory_access_desc_t access = {HSA_ACCESS_PERMISSION_RW, host.agent};
+  CHECK(hsa_amd_vmem_set_access(ptr, 4 * page, &access, 1));
+  ptr[0] = 0x1a;
+  ptr[4 * page - 1] = 0x2b;
+  access.permissions = HSA_ACCESS_PERMISSION_NONE;
+  EXPECT(hsa_amd_vmem_set_access(ptr, 3 * page, &access, 1),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_amd_vmem_unmap(ptr, 3 * page), HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_amd_vmem_address_free(ptr, 4 * page),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  for (size_t i = 0; i < 4; ++i) {
+    CHECK(hsa_amd_vmem_get_access(ptr + i * page, &grant, host.agent));
+    REQUIRE(grant == HSA_ACCESS_PERMISSION_RW);
+    REQUIRE(describe(ptr + i * page).type == HSA_EXT_POINTER_TYPE_HSA_VMEM);
+  }
+  REQUIRE(ptr[0] == 0x1a && ptr[4 * page - 1] == 0x2b && *tail == 0xd5);
+  CHECK(hsa_amd_vmem_unmap(ptr, 4 * page));
+  REQUIRE(describe(ptr).type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR);
+  REQUIRE(describe(tail).type == HSA_EXT_POINTER_TYPE_SVM);
+  CHECK(hsa_amd_svm_attributes_set(ptr, 4 * page, &preferred, 1));
+  hsa_amd_pointer_info_t info = describe(tail);
+  REQUIRE(info.hostBaseAddress == ptr && info.sizeInBytes == 5 * page);
+  REQUIRE(*tail == 0xd5);
+  CHECK(hsa_amd_vmem_address_free(ptr, 5 * page));
+}
+
 int main(void) {
   start();
   long size = sysconf(_SC_PAGESIZE);
   REQUIRE(size > 0);
   size_t page = (size_t)size;
+  mixed_backing(page);
   void *base = NULL;
   CHECK(hsa_amd_vmem_address_reserve_align(&base, 4 * page, 0, 2 * page,
                                            HSA_AMD_VMEM_ADDRESS_NO_REGISTER));
