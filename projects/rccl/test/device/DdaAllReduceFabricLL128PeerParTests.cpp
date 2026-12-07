@@ -42,6 +42,7 @@ constexpr unsigned kMaxGrid = 48;  // epoch cells: room for 2 team blocks and 23
 constexpr size_t kMaxOffset = 16;  // spare bytes past each user buffer for the misaligned cases
 constexpr auto kSettle = std::chrono::milliseconds(50);  // lets the kernel reach its polls before the late peer sends
 constexpr auto kWatchdog = std::chrono::seconds(30);
+constexpr auto kPollStep = std::chrono::milliseconds(5);
 
 enum class Kind { kOneShot, kSplitSend, kTwoShot };
 
@@ -129,6 +130,13 @@ __global__ void UnpackSlot(const uint64_t* slot, int8_t* out, size_t bytes, uint
     return;
   }
   dda::common::ddaLL128StoreRegs<int8_t>(out + sliceByte, vr, elt, lane, flagLane);
+}
+
+// Sets count read marks to flag, as the sender columns would.
+__global__ void WriteMarks(uint64_t* marks, size_t count, uint64_t flag) {
+  for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < count; i += (size_t)gridDim.x * blockDim.x) {
+    __scoped_atomic_store_n(marks + i, flag, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  }
 }
 
 // The kernel of c over T: the NRANKS_CT N instance, or with kAligned=false the one for buffers off 16 B.
@@ -386,6 +394,25 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     expectSpareUntouched(/*inPlace=*/true);
   }
 
+  // Waits for the kernel on kernelStream. Past kWatchdog it raises the abort flag from sideStream, so a kernel that
+  // never sees what it waits for still ends; returns false then.
+  bool finishOrAbort(hipStream_t kernelStream, hipStream_t sideStream) {
+    static const uint32_t raise = 1;
+    bool finished = true;
+    const auto deadline = std::chrono::steady_clock::now() + kWatchdog;
+    while (hipStreamQuery(kernelStream) == hipErrorNotReady) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        HIP_EXPECT(hipMemcpyAsync(abort_.ptr, &raise, sizeof(raise), hipMemcpyHostToDevice, sideStream));
+        HIP_EXPECT(hipStreamSynchronize(sideStream));
+        finished = false;
+        break;
+      }
+      std::this_thread::yield();
+    }
+    HIP_EXPECT(hipStreamSynchronize(kernelStream));
+    return finished;
+  }
+
   // Runs c_ in place while peer `late` holds its lines back until the kernel has polled for kSettle: the kernel must
   // still be running then, and once the lines land it must finish with the rank-order fold. Past kWatchdog the test
   // raises the abort flag rather than hang.
@@ -398,7 +425,6 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     dRows.copyFrom(rows);
     DeviceBuffer<int> dLate(1);
     dLate.upload(late);
-    const uint32_t raise = 1;
     hipStream_t kernelStream = nullptr;
     hipStream_t peerStream = nullptr;
     HIP_CHECK(hipStreamCreateWithFlags(&kernelStream, hipStreamNonBlocking));
@@ -412,18 +438,7 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
                        slotWords(c_.kind, c_.nRanks, c_.bytes), c_.bytes);
     HIP_CHECK(hipGetLastError());
     HIP_CHECK(hipStreamSynchronize(peerStream));
-    bool finished = true;
-    const auto deadline = std::chrono::steady_clock::now() + kWatchdog;
-    while (hipStreamQuery(kernelStream) == hipErrorNotReady) {
-      if (std::chrono::steady_clock::now() > deadline) {
-        HIP_CHECK(hipMemcpyAsync(abort_.ptr, &raise, sizeof(raise), hipMemcpyHostToDevice, peerStream));
-        HIP_CHECK(hipStreamSynchronize(peerStream));
-        finished = false;
-        break;
-      }
-      std::this_thread::yield();
-    }
-    HIP_CHECK(hipStreamSynchronize(kernelStream));
+    const bool finished = finishOrAbort(kernelStream, peerStream);
     HIP_CHECK(hipStreamDestroy(peerStream));
     HIP_CHECK(hipStreamDestroy(kernelStream));
     ASSERT_TRUE(finished) << "kernel never saw the late peer";
@@ -431,6 +446,49 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     expectSent();
     expectEpochAdvanced();
     expectReadMarks(/*inPlace=*/true);
+  }
+
+  // Runs c_ out of place, then in place on its team blocks alone, so no sender column reads a slice or marks it read.
+  // With every peer's lines already there, the team must still hold each unpack: for kSettle the kernel keeps running
+  // and sendbuff keeps my input. Once a second stream sets every mark, it finishes with the out-of-place result.
+  template <typename T>
+  void expectInPlaceUnpackWaitsForTheReadMarks() {
+    expectRankOrderFold<T>();
+    const std::vector<uint8_t> outOfPlace = result();
+    c_.grid = (unsigned)c_.teamBlocks;
+    reset(0);
+    const size_t markCount = slices(c_.bytes) * (size_t)(c_.nRanks - 1);
+    uint64_t* marks = reinterpret_cast<uint64_t*>(scratch_[(size_t)c_.self].ptr) +
+                      (size_t)c_.self * slotWords(c_.kind, c_.nRanks, c_.bytes);
+    std::vector<uint8_t> input(messageBytes(c_));
+    hipStream_t kernelStream = nullptr;
+    hipStream_t sideStream = nullptr;
+    HIP_CHECK(hipStreamCreateWithFlags(&kernelStream, hipStreamNonBlocking));
+    HIP_CHECK(hipStreamCreateWithFlags(&sideStream, hipStreamNonBlocking));
+
+    start<T>(/*inPlace=*/true, kernelStream);
+    bool early = false;
+    const auto settled = std::chrono::steady_clock::now() + kSettle;
+    while (!early && std::chrono::steady_clock::now() < settled) {
+      early = hipStreamQuery(kernelStream) != hipErrorNotReady;
+      std::this_thread::sleep_for(kPollStep);
+    }
+    HIP_EXPECT(hipMemcpyAsync(input.data(), sendBuf_->ptr + sendOffset_, input.size(), hipMemcpyDeviceToHost,
+                              sideStream));
+    HIP_EXPECT(hipStreamSynchronize(sideStream));
+    const uint64_t flag = ((uint64_t)kFlag << 32) | kFlag;
+    hipLaunchKernelGGL(WriteMarks, dim3(1), dim3(256), 0, sideStream, marks, markCount, flag);
+    HIP_EXPECT(hipGetLastError());
+    HIP_EXPECT(hipStreamSynchronize(sideStream));
+    const bool finished = finishOrAbort(kernelStream, sideStream);
+    HIP_CHECK(hipStreamDestroy(sideStream));
+    HIP_CHECK(hipStreamDestroy(kernelStream));
+    EXPECT_FALSE(early) << "finished before any slice was marked read";
+    EXPECT_TRUE(input == send_[(size_t)c_.self]) << "unpacked over sendbuff before every column read it";
+    ASSERT_TRUE(finished) << "kernel never saw the read marks";
+    EXPECT_TRUE(result(/*inPlace=*/true) == outOfPlace) << "in place left the out-of-place result";
+    expectSpareUntouched(/*inPlace=*/true);
+    expectEpochAdvanced();
   }
 
   Case c_{};
@@ -703,6 +761,17 @@ TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceWaitsForALatePeer) {
     const auto send = FloatMessages(c.nRanks, messageBytes(c));
     setUp(c, send, FloatRankOrderFold(send));
     expectInPlaceWaitsForALatePeer<float>((c.self + 2) % c.nRanks);
+  }
+}
+
+// In place, the team blocks unpack no slice until every sender column has marked it read: launched without columns, the
+// kernel holds sendbuff until a second stream sets the marks.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceUnpackWaitsForTheReadMarks) {
+  for (const Case& c : {kSplitCases[1], kSplitCases[3], kSplitCases[4]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send));
+    expectInPlaceUnpackWaitsForTheReadMarks<float>();
   }
 }
 
