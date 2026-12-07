@@ -6644,10 +6644,10 @@ Output: Tuple of `(version, profiles)`:
 
 Field | Description
 ---|---
-`name` | Opaque profile name (e.g. `"profile_2"`)
+`name` | Driver-provided name if it is 1-255 bytes of `[A-Za-z0-9_-]`, does not parse as a `profile_N` directory name, and no other profile reports it. Otherwise the `profile_N` directory name (e.g. `"profile_2"`). Name lookups are case-sensitive
 `index` | Slot index, as parsed from the `profile_N` dirname
 `is_active` | `True` if this is `app_modes/active_profile`
-`is_writable` | `True` if bit `index` is set in `config/writable_slot_mask`
+`is_writable` | `True` if bit `index` is set in `config/writable_profile_mask`
 `is_configured` | `False` for an empty, unconfigured custom slot
 
 Exceptions that can be thrown by `amdsmi_get_ampp_profiles` function:
@@ -6660,7 +6660,7 @@ Exceptions that can be thrown by `amdsmi_get_ampp_profiles` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/` (AMPP not
   implemented on this ASIC)
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
   malformed (missing `0x` prefix or unparsable)
 - `AMDSMI_STATUS_OUT_OF_RESOURCES` - The caller-supplied `profiles` buffer
   is smaller than the number of published profiles
@@ -6697,8 +6697,9 @@ AMDSMI-defined enum.
 Input parameters:
 
 * `processor_handle` the device handle
-* `profile_name` name of the profile to query (e.g. `"profile_2"`), as
-  returned by `amdsmi_get_ampp_profiles`
+* `profile_name` name of the profile to query -- either its `name` field or
+  its `profile_N` directory name (e.g. `"profile_2"`), as returned by
+  `amdsmi_get_ampp_profiles`
 
 Output: List of dicts, one per published field:
 
@@ -6722,8 +6723,8 @@ Exceptions that can be thrown by `amdsmi_get_ampp_fields` function:
 - `AMDSMI_STATUS_NO_DATA` - `profile_name` is a writable but unconfigured
   custom slot
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
-  `profile_N` directory
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
+  profile's name or `profile_N` directory name
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
   malformed (missing `0x` prefix or unparsable)
 - `AMDSMI_STATUS_OUT_OF_RESOURCES` - The caller-supplied `fields` buffer is
   smaller than the number of published fields for this profile
@@ -6760,8 +6761,9 @@ Description: Activate an AMPP profile.
 Input parameters:
 
 * `processor_handle` the device handle
-* `profile_name` name of the profile to activate (e.g. `"profile_2"`), as
-  returned by `amdsmi_get_ampp_profiles`
+* `profile_name` name of the profile to activate -- either its `name` field
+  or its `profile_N` directory name (e.g. `"profile_2"`), as returned by
+  `amdsmi_get_ampp_profiles`
 
 Output: `None`
 
@@ -6775,7 +6777,7 @@ Exceptions that can be thrown by `amdsmi_activate_ampp_profile` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/`
 - `AMDSMI_STATUS_NO_PERM` - The caller lacks root/`CAP_SYS_ADMIN`
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
-  `profile_N`
+  profile's name or `profile_N` directory name
 
 Example:
 
@@ -6805,8 +6807,9 @@ Description: Configure a custom AMPP profile slot.
 Input parameters:
 
 * `processor_handle` the device handle
-* `profile_name` name of the profile to configure (e.g. `"profile_5"`), as
-  returned by `amdsmi_get_ampp_profiles`
+* `profile_name` name of the profile to configure -- either its `name` field
+  or its `profile_N` directory name (e.g. `"profile_5"`), as returned by
+  `amdsmi_get_ampp_profiles`
 * `fields` list of dicts with `name` and `value` to stage (partial staging
   is allowed), but at least one field is required -- the driver's
   `config/commit` rejects with `-EINVAL` if `config/profile` was never set
@@ -6823,12 +6826,12 @@ Exceptions that can be thrown by `amdsmi_configure_ampp_profile` function:
 #### Possible Library Exceptions
 
 - `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/`, or the
-  profile is not listed in `config/writable_slot_mask`
+  profile is not listed in `config/writable_profile_mask`
 - `AMDSMI_STATUS_NO_PERM` - The caller lacks root/`CAP_SYS_ADMIN`
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
-  `profile_N`, `fields` contains a field name not recognized for this
-  profile, or `fields` is `None`/empty
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
+  profile's name or `profile_N` directory name, `fields` contains a field
+  name not recognized for this profile, or `fields` is `None`/empty
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
   malformed (missing `0x` prefix or unparsable)
 
 Example:
@@ -6996,8 +6999,8 @@ Field | Description
 `delay` | Insertion delay, milliseconds
 `insertion_priority` | HAWK insertion priority (`AmdSmiHawkInsertionPriority`)
 `ramp_enabled` | Ramp Management enabled
-`ramp_max_ramp_up_rate` | Max ramp-up rate, %PL/sec (100 disables ramp-up management)
-`ramp_max_ramp_down_rate` | Max ramp-down rate, %PL/sec (100 disables ramp-down management)
+`ramp_max_ramp_up_rate` | Max ramp-up rate, tenths of %PL/sec (1000 disables ramp-up management)
+`ramp_max_ramp_down_rate` | Max ramp-down rate, tenths of %PL/sec (1000 disables ramp-down management)
 `ramp_min_time_at_power_floor` | Minimum time at Power Floor, seconds
 `ramp_stop_delay` | Ramp stop delay, seconds
 
@@ -7047,7 +7050,7 @@ Input parameters:
 
 * `processor_handle` the device handle
 * `param_id` parameter to set (`AmdSmiPowerStabilizationParamId`)
-* `value` new value, written as a signed 64-bit integer: every `param_id`, including `RAMP_MAX_RAMP_UP_RATE` and `RAMP_MAX_RAMP_DOWN_RATE` despite being a %PL/sec rate, accepts an `int` only (`bool` is rejected since it is an `int` subclass; this parameter's sysfs node cannot accept floating-point values)
+* `value` new value, written as a signed 64-bit integer: every `param_id`, including `RAMP_MAX_RAMP_UP_RATE` and `RAMP_MAX_RAMP_DOWN_RATE` despite being a tenths-of-%PL/sec rate, accepts an `int` only (`bool` is rejected since it is an `int` subclass; this parameter's sysfs node cannot accept floating-point values)
 
 Output: None
 
