@@ -83,8 +83,9 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
         for (int reg = 0; reg < D; ++reg) {
           disjoint[Dest + reg] = input[aliasing_offset + reg];
         }
-        ASSERT_EQ(invoke(target, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, disjoint, Dest),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(
+            invoke(target, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, disjoint, Dest),
+            RJ_ARITH_SUCCESS);
         for (int reg = 0; reg < D; ++reg) {
           exact_expected[aliasing_offset + reg] = disjoint[Dest + reg];
         }
@@ -98,8 +99,8 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
               semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
             ASSERT_EQ(status, RJ_ARITH_SUCCESS);
             EXPECT_EQ(actual, exact_expected);
-          } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(actual, input);
           } else {
@@ -115,9 +116,11 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
             for (int reg = 0; reg < D; ++reg) {
               disjoint[Dest + reg] = input[aliasing_offset + reg];
             }
-            ASSERT_EQ(invoke(target, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL,
-                             disjoint, Dest),
-                      RJ_ARITH_SUCCESS);
+            ASSERT_EQ(
+                invoke(target,
+                       RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL,
+                       disjoint, Dest),
+                RJ_ARITH_SUCCESS);
             for (int reg = 0; reg < D; ++reg) {
               exact_ovfl[aliasing_offset + reg] = disjoint[Dest + reg];
             }
@@ -143,9 +146,10 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
       constexpr int metadata_bits = 4 * (M * K / 256);
       const int set = (controls & 3) ? 0 : (controls >> 3) % (32 / metadata_bits);
       const int shift = metadata_bits * set;
-      for (uint64_t mode : {uint64_t(RJ_ARITH_SEMANTICS_COMPATIBILITY),
-                            uint64_t(target == gfx942 ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                                                      : RJ_ARITH_SEMANTICS_COMPATIBILITY)}) {
+      for (uint64_t mode :
+           {uint64_t(RJ_ARITH_SEMANTICS_COMPATIBILITY),
+            uint64_t(target == gfx942 ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                      : RJ_ARITH_SEMANTICS_COMPATIBILITY)}) {
         auto expected = input;
         for (auto &word : expected[Index]) {
           word >>= shift;
@@ -302,9 +306,9 @@ TEST(SparseFloatMatrix, smfmac_f32_32x32x64_bf8_bf8_w64) {
 // qNaN -> 0x00000000) and multi-step NaN flushing where step 0 produces NaN and step 1
 // accumulates a finite dot product.
 TEST(SparseFloatMatrix, Gfx942Fp16OvflMatchesCapturedSparseF16AndFp8) {
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     for (Entry fn :
          {rj_arith_v_smfmac_f32_16x16x32_f16_w64, rj_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64}) {
       std::array<std::array<uint32_t, 64>, 2> a_zero{};

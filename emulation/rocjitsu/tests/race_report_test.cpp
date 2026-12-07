@@ -22,6 +22,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -434,9 +435,14 @@ TEST(RaceReportDescriptionTest, DescribesRegisterAndLdsDirectionsAcrossCompletio
   for (const auto &test : cases) {
     SCOPED_TRACE(test.operation);
     RaceDetector detector(2, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+    IntervalSet footprint;
+    if (test.space == Space::LDS) {
+      footprint.append(2, 3);
+    }
     const EventId event = detector.allocateEventId(
-        WaveId{test.owner}, testInstruction(0x100), test.event_type, {2}, 1, 0xf, {},
-        CounterObligations(WaitCounterType::LGKMCNT, MemoryOrderClass::LDS), MemoryOrderClass::LDS);
+        WaveId{test.owner}, testInstruction(0x100), test.event_type, {2}, 1, 0xf,
+        std::move(footprint), CounterObligations(WaitCounterType::LGKMCNT, MemoryOrderClass::LDS),
+        MemoryOrderClass::LDS);
     if (test.complete) {
       for (const auto obligation : detector.events().counterObligations(event)) {
         detector.satisfyEventWaitCounter(event, obligation.wait_counter_type());
@@ -543,9 +549,12 @@ TEST(RaceReportDescriptionTest, ArchitecturalCounterNamesPreservePendingSubsetCh
 
 TEST(RaceReportDescriptionTest, ExactCrossWaveCompletedReadConflict) {
   RaceDetector detector(2, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+  IntervalSet footprint;
+  footprint.append(16, 17);
   const EventId event = detector.allocateEventId(
-      WaveId{1}, testInstruction(0x100), MemoryEventType::LDS_TO_VGPR, {2}, 1, 0xf, {},
-      CounterObligations(WaitCounterType::LGKMCNT, MemoryOrderClass::LDS), MemoryOrderClass::LDS);
+      WaveId{1}, testInstruction(0x100), MemoryEventType::LDS_TO_VGPR, {2}, 1, 0xf,
+      std::move(footprint), CounterObligations(WaitCounterType::LGKMCNT, MemoryOrderClass::LDS),
+      MemoryOrderClass::LDS);
   for (const auto obligation : detector.events().counterObligations(event)) {
     detector.satisfyEventWaitCounter(event, obligation.wait_counter_type());
   }

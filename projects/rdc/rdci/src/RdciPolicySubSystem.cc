@@ -289,7 +289,10 @@ void RdciPolicySubSystem::process() {
         result = RDC_ST_NOT_FOUND;
       }
       if (result == RDC_ST_NOT_FOUND) {
+        // No failure, as for --clear
         std::cout << "No policy is set on GPU group " << group_id_ << std::endl;
+        result = RDC_ST_OK;
+        break;
       }
       if (result == RDC_ST_OK) {
         std::cout << "Policy information \n";

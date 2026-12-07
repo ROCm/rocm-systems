@@ -254,7 +254,13 @@ void RdciConfigSubSystem::process() {
       if (result == RDC_ST_OK) {
         display_config_settings(settings);
       } else if (result == RDC_ST_NOT_FOUND) {
-        std::cout << "No configuration found for group " << group_id_ << std::endl;
+        // No failure
+        if (is_json_output()) {
+          std::cout << "\"group_id\": " << group_id_ << ",\"config_list\" : []" << std::endl;
+        } else {
+          std::cout << "No configuration found for group " << group_id_ << std::endl;
+        }
+        result = RDC_ST_OK;
       } else {
         std::cout << "Error retrieving config for group " << group_id_ << std::endl;
       }

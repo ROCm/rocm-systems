@@ -213,6 +213,19 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
     }
   }
 
+  // Each GPU index's socket and partition; a socket's count is read through its first
+  // partition instance
+  const std::vector<GpuPartition> partitions =
+      GpuPartitions(num_partitions, available, [this](uint32_t socket, uint16_t* socket_count) {
+        rdc_entity_info_t first_instance = {};
+        first_instance.device_index = socket;
+        first_instance.instance_index = 0;
+        first_instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+        first_instance.device_type = RDC_DEVICE_TYPE_GPU;
+        return rdc_get_num_partition(rdc_handle_, rdc_get_entity_index_from_info(first_instance),
+                                     socket_count);
+      });
+
   // Print header.
   if (!is_json_output()) {
     std::cout << count << " GPUs found." << std::endl;
@@ -234,9 +247,6 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
     }
     return std::to_string(profile->partition_resource);
   };
-  // Each GPU index's socket and partition
-  const std::vector<GpuPartition> partitions = GpuPartitions(num_partitions);
-
   // Loop over each GPU.
   for (uint32_t i = 0; i < count; i++) {
     const rdc_device_attributes_t& attribute = attributes[i];

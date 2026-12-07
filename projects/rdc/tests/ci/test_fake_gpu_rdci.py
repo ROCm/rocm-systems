@@ -3,7 +3,8 @@ checks rdcd applies to names and policies it gets from any client.
 
 Runs from the installed fake-GPU suite and uses test_fake_gpu.py's harness. Some tests preload
 librdc_fake_client.so (tests/fake_amdsmi/fake_rdc_client.cc) into rdci, for replies that a
-well-behaved rdcd does not send: a failing call, or names with control characters.
+well-behaved rdcd does not send: a failing call, or names, values, messages and versions with
+control characters.
 
 Environment, besides test_fake_gpu.py's:
   RDC_FAKE_CLIENT_LIB   librdc_fake_client.so to use (default: next to the fake amd-smi)
@@ -22,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fake_gpu_golden as golden  # noqa: E402
 from test_fake_gpu import (  # noqa: E402, F401 (rdcd and tools are fixtures)
     FACTOR,
+    NUM_GPUS,
     PREFIX,
     Rdcd,
     _all_gpus_group,
@@ -37,7 +39,6 @@ CLIENT_NAME = "librdc_fake_client.so"
 RDC_ST_OK = 0
 RDC_ST_NOT_SUPPORTED = 1
 RDC_ST_BAD_PARAMETER = 5
-RDC_ST_NOT_FOUND = 6
 
 
 @pytest.fixture(scope="module")
@@ -86,7 +87,8 @@ def _strings(doc):
 
 
 # ---------------------------------------------------------------------------
-# rdci config: -m takes its value, --host works, and failures are reported
+# rdci config: -m takes its value, --host works, --get shows what is set, and failures are
+# reported
 # ---------------------------------------------------------------------------
 CONFIG_SET = ("-s", "-p", "400", "-x", "1500", "-m", "1200")  # inside the fake's ranges
 
@@ -96,6 +98,15 @@ def test_config_sets_every_limit_through_host(rdcd):
     try:
         out = rdcd.ok("config", "-g", gid, *CONFIG_SET)
         assert f"Successfully configured GPU Id belongs to group: {gid}" in out, out
+        # config --get lists each GPU's limit as set: (setting, GPU index, limit) rows
+        out = rdcd.ok("config", "-g", gid, "--get")
+        for setting, limit in (
+            ("power_limit", 400),
+            ("gfx_clock_limit", 1500),
+            ("memory_clock_limit", 1200),
+        ):
+            rows = re.findall(rf"^{setting}\s+(\d+)\s+(\d+)\s", out, re.M)
+            assert rows == [(str(gpu), str(limit)) for gpu in range(NUM_GPUS)], (setting, out)
     finally:
         rdcd.rdci("config", "-g", gid, "-c")
 
@@ -150,6 +161,16 @@ def test_config_clear_without_a_field_group(rdcd):
     out = rdcd.ok("config", "-g", gid, "-c")
     assert f"Successfully cleared all configuration for group: {gid}" in out, out
     assert "Successfully deleted the field group" not in out, out
+
+
+def test_config_get_without_a_configuration(rdcd):
+    gid = _all_gpus_group(rdcd, "cfg")
+    r = rdcd.rdci("config", "-g", gid, "--get")
+    assert r.returncode == RDC_ST_OK, r.stdout + r.stderr
+    assert r.stdout.strip() == f"No configuration found for group {gid}", r.stdout + r.stderr
+    r = rdcd.rdci("config", "-g", gid, "--get", "--json")
+    assert r.returncode == RDC_ST_OK, r.stdout + r.stderr
+    assert json.loads(r.stdout) == {"group_id": int(gid), "config_list": []}, r.stdout
 
 
 def test_config_clear_fails_when_its_field_group_stays(rdcd, client):
@@ -213,7 +234,8 @@ def test_policy_get_and_clear_on_a_group_without_policy(rdcd):
     gid = _all_gpus_group(rdcd, "pol")
     message = f"No policy is set on GPU group {gid}"
     r = rdcd.rdci("policy", "-g", gid, "--get")
-    assert r.returncode == RDC_ST_NOT_FOUND and message in r.stdout, r.stdout + r.stderr
+    assert r.returncode == RDC_ST_OK, r.stdout + r.stderr
+    assert r.stdout.strip() == message, r.stdout + r.stderr
     r = rdcd.rdci("policy", "-g", gid, "--clear")
     assert r.returncode == RDC_ST_OK and message in r.stdout, r.stdout + r.stderr
     assert "Policy is cleared" not in r.stdout, r.stdout
@@ -224,8 +246,8 @@ def test_policy_clear_of_a_group_with_one_condition(rdcd):
     rdcd.ok("policy", "-g", gid, "-T", "95")
     assert f"Policy is cleared on GPU group {gid}" in rdcd.ok("policy", "-g", gid, "--clear")
     r = rdcd.rdci("policy", "-g", gid, "--get")
-    assert r.returncode == RDC_ST_NOT_FOUND, r.stdout + r.stderr
-    assert f"No policy is set on GPU group {gid}" in r.stdout, r.stdout
+    assert r.returncode == RDC_ST_OK, r.stdout + r.stderr
+    assert r.stdout.strip() == f"No policy is set on GPU group {gid}", r.stdout + r.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -407,14 +429,19 @@ def test_dmon_fails_when_its_watch_fails(rdcd, client):
     assert "rdci-dmon" not in rdcd.ok("group", "-l"), "dmon left its group behind"
 
 
-def _dmon_events(d, fields):
-    """dmon on GPUs 0 and 1 with the fake's events armed once dmon has started and read the
-    events already there; returns dmon's output."""
+def _dmon_events(d, fields, **env):
+    """dmon on GPUs 0 and 1, with `env` added to its environment, with the fake's events armed
+    once dmon has started and read the events already there; returns dmon's output."""
     samples = int(4 + 2 * FACTOR)
     cmd = [d.rdci_path, "dmon", "-i", "0,1", "-e", fields, "-c", str(samples), "-d", "1000"]
     cmd += ["-u", "--host", f"127.0.0.1:{d.port}"]
     proc = subprocess.Popen(
-        cmd, env=d.rdci_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        cmd,
+        env=dict(d.rdci_env, **env),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
     )
     try:
         time.sleep(2 * FACTOR)
@@ -494,6 +521,39 @@ def test_discovery_shows_each_partition_once_with_its_id(tools, tmp_path):
             dmon = d.ok("dmon", "-i", partition, "-e", "100", "-c", "1", "-d", "200")
             m = re.search(rf"^{re.escape(partition)}\s+(\S+)", dmon, re.M)
             assert m and m.group(1) == str(golden.expected(100, socket)), dmon
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
+
+
+# Three GPUs in DPX, listed as GPU indexes 0-5: partition p of GPU s is GPU index 2s + p. AMD SMI
+# cannot identify the GPU indexes in `unidentified`, which rdci lists as unavailable; every other
+# GPU index shows the ID of its own partition.
+@pytest.mark.parametrize("unidentified", [[1], [0, 1], [2, 3]])
+def test_discovery_ids_after_an_unidentified_gpu_index(tools, tmp_path, unidentified):
+    d = Rdcd(
+        tools,
+        tmp_path,
+        gpus=3,
+        RDC_FAKE_PARTITIONS=2,
+        RDC_FAKE_FAIL=",".join(f"amdsmi_get_processor_type@{p}" for p in unidentified),
+    )
+    d.arm()  # rdcd lists the GPUs when it starts
+    d.start()
+    try:
+        out = d.ok("discovery", "-i")
+        rows, index = {}, None
+        for line in out.splitlines():
+            if m := re.match(r"^(\d+)\s{2,}(.*)$", line):
+                index = int(m.group(1))
+                rows[index] = (m.group(2).strip() == "unavailable", [])
+            elif m := re.match(r"^\s+(g\d+\.\d+)\s", line):
+                rows[index][1].append(m.group(1))
+        want = {
+            i: (True, []) if i in unidentified else (False, [f"g{i // 2}.{i % 2}"])
+            for i in range(6)
+        }
+        assert rows == want, out
     finally:
         code = d.stop()
     assert code == 0, f"rdcd exited with {code}\n{d.output()}"
@@ -630,6 +690,58 @@ def test_rdci_shows_control_characters_from_rdcd_escaped(rdcd, client):
     finally:
         rdcd.rdci("stats", "-x", "named_job")
         rdcd.rdci("stats", "-r", "named_job")
+
+
+def test_rdci_shows_control_characters_in_values_and_results_escaped(rdcd, client):
+    gid = _all_gpus_group(rdcd, "texts")
+    rdcd.ok("config", "-g", gid, *CONFIG_SET)  # config --get shows each limit's current value
+    rdcd.ok("health", "-g", gid, "-s", "a")
+    try:
+        # The current values come from the watch config --set starts: wait for them
+        deadline = time.monotonic() + 10 * FACTOR
+        out = rdcd.ok("config", "-g", gid, "--get")
+        while "N/A" in out and time.monotonic() < deadline:
+            time.sleep(0.2)
+            out = rdcd.ok("config", "-g", gid, "--get")
+        assert "N/A" not in out, out
+        for command, json_too in (
+            (("dmon", "-i", "0", "-e", "100", "-c", "1", "-d", "200"), False),
+            (("config", "-g", gid, "--get"), True),
+            (("health", "-g", gid, "-c"), True),
+            (("diag", "-g", gid, "-r", "1"), False),
+            (("discovery", "-l"), True),
+            (("discovery", "-i"), True),
+            (("discovery", "-v"), True),
+        ):
+            r = _rdci(rdcd, *command, client=client, timeout=120, RDC_FAKE_CLIENT_TEXT=NAME)
+            assert r.returncode == RDC_ST_OK, (command, _text(r))
+            assert b"\x1b" not in r.stdout and b"\xc2\x9b" not in r.stdout, (command, r.stdout)
+            assert NAME_IN_TEXT in r.stdout, (command, r.stdout)
+            if not json_too:
+                continue
+            r = _rdci(rdcd, *command, "--json", client=client, RDC_FAKE_CLIENT_TEXT=NAME)
+            assert r.returncode == RDC_ST_OK, (command, _text(r))
+            assert b"\x1b" not in r.stdout and b"\xc2\x9b" not in r.stdout, (command, r.stdout)
+            try:
+                doc = json.loads(r.stdout)
+            except ValueError as e:
+                pytest.fail(f"rdci {' '.join(command)} --json is not JSON ({e}):\n{r.stdout!r}")
+            assert any(NAME_IN_JSON in s for s in _strings(doc)), (command, doc)
+    finally:
+        rdcd.rdci("health", "-g", gid, "--clear")
+        rdcd.rdci("config", "-g", gid, "-c")
+
+
+def test_dmon_shows_control_characters_in_events_escaped(tools, tmp_path, client):
+    d = Rdcd(tools, tmp_path, gpus=2, RDC_FAKE_EVENTS="1@0").start()
+    try:
+        out = _dmon_events(d, "2000", LD_PRELOAD=client, RDC_FAKE_CLIENT_TEXT=NAME)
+        assert re.search(r"^0\s+\*\*Event: VM_PAGE_FAULT", out, re.M), out
+        assert "\x1b" not in out and "\x9b" not in out, out
+        assert NAME_IN_TEXT.decode() in out, out
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
 
 
 # ---------------------------------------------------------------------------

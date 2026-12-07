@@ -59,6 +59,7 @@ const std::vector<std::string> kUnclean = {
     "\xff",              // never in UTF-8
     "\xc0\x80",          // overlong NUL
     "\xe0\x80\x9b",      // overlong CSI
+    "\xf0\x8f\xbf\xbf",  // overlong U+FFFF
     "\xed\xa0\x80",      // a UTF-16 surrogate
     "\xf4\x90\x80\x80",  // above U+10FFFF
     "\xf5\x80\x80\x80",  // a lead byte past U+10FFFF
@@ -71,6 +72,8 @@ TEST(RdcEscapeText, KeepsPrintableText) {
   EXPECT_EQ(escape("\xc2\xa0"), "\xc2\xa0");                  // U+00A0 is no control
   EXPECT_EQ(escape("\xe2\x82\xac 5"), "\xe2\x82\xac 5");      // U+20AC, three bytes
   EXPECT_EQ(escape("\xf0\x9f\x98\x80"), "\xf0\x9f\x98\x80");  // U+1F600, four bytes
+  EXPECT_EQ(escape("\xf0\x90\x80\x80"), "\xf0\x90\x80\x80");  // U+10000, the first of them
+  EXPECT_EQ(escape("\xf4\x8f\xbf\xbf"), "\xf4\x8f\xbf\xbf");  // U+10FFFF, the last
   EXPECT_EQ(escape("a\"b\\c"), "a\"b\\c");  // quotes and backslashes are text outside JSON
 }
 
@@ -94,6 +97,7 @@ TEST(RdcEscapeText, EscapesC1ControlsAndEachByteOfInvalidUtf8) {
   EXPECT_EQ(escape("\xff"), "\\xff");
   EXPECT_EQ(escape("\xc0\x80"), "\\xc0\\x80");
   EXPECT_EQ(escape("\xe0\x80\x9b"), "\\xe0\\x80\\x9b");
+  EXPECT_EQ(escape("\xf0\x8f\xbf\xbf"), "\\xf0\\x8f\\xbf\\xbf");
   EXPECT_EQ(escape("\xed\xa0\x80"), "\\xed\\xa0\\x80");
   EXPECT_EQ(escape("\xf4\x90\x80\x80"), "\\xf4\\x90\\x80\\x80");
   EXPECT_EQ(escape("\xf5\x80\x80\x80"), "\\xf5\\x80\\x80\\x80");
@@ -117,6 +121,7 @@ TEST(RdcIsCleanText, AcceptsPrintableUtf8) {
   EXPECT_TRUE(clean(""));
   EXPECT_TRUE(clean("rdci-dmon-group"));
   EXPECT_TRUE(clean("calf\xc3\xa9 \xc2\xa0 \xe2\x82\xac \xf0\x9f\x98\x80"));
+  EXPECT_TRUE(clean("\xf0\x90\x80\x80 \xf4\x8f\xbf\xbf"));  // U+10000 and U+10FFFF
   EXPECT_TRUE(clean("a\"b\\c"));
 }
 
@@ -134,14 +139,38 @@ TEST(RdcIsCleanText, ChecksOnlyTheGivenLength) {
 }
 
 // GpuPartitions() takes, for each GPU index, the partition count rdc_get_num_partition()
-// reports: its socket's count, 1 for a partitionable GPU in SPX mode, UINT16_MAX for a GPU that
-// cannot be partitioned.
+// reports (its socket's count from an older rdcd, 1 for each partition from this one, 1 for a
+// partitionable GPU in SPX mode, UINT16_MAX for a GPU that cannot be partitioned) and whether AMD
+// SMI identifies it, and reads a socket's count when it needs it.
 using Slots = std::vector<std::pair<uint32_t, int32_t>>;  // (socket, partition or -1)
 constexpr uint16_t kNotPartitionable = UINT16_MAX;
+constexpr uint16_t kUnread = 0;  // the count of a GPU index that AMD SMI cannot identify
 
-Slots slots(const std::vector<uint16_t>& counts) {
+// What a socket's count reads as
+struct Socket {
+  rdc_status_t status;
+  uint16_t count;
+};
+constexpr Socket kNoGpu = {RDC_ST_NOT_FOUND, 0};  // a socket with no identified GPU
+
+// Each GPU index's (socket, partition) when the sockets' counts read as `sockets`, and as an
+// older rdcd fails them (RDC_ST_UNKNOWN_ERROR) past those, and AMD SMI cannot identify the GPU
+// indexes in `unidentified`.
+Slots slots(const std::vector<uint16_t>& counts, const std::vector<Socket>& sockets = {},
+            const std::vector<uint32_t>& unidentified = {}) {
+  std::vector<bool> available(counts.size(), true);
+  for (uint32_t index : unidentified) {
+    available.at(index) = false;
+  }
+  auto socket_count = [&sockets](uint32_t socket, uint16_t* count) {
+    if (socket >= sockets.size()) {
+      return RDC_ST_UNKNOWN_ERROR;
+    }
+    *count = sockets[socket].count;
+    return sockets[socket].status;
+  };
   Slots out;
-  for (const amd::rdc::GpuPartition& p : amd::rdc::GpuPartitions(counts)) {
+  for (const amd::rdc::GpuPartition& p : amd::rdc::GpuPartitions(counts, available, socket_count)) {
     out.emplace_back(p.socket, p.partition);
   }
   return out;
@@ -179,6 +208,41 @@ TEST(GpuPartitions, AnotherCountEndsASocket) {
 }
 
 TEST(GpuPartitions, NoGpus) { EXPECT_TRUE(slots({}).empty()); }
+
+// This rdcd counts each partition it lists 1: a socket's count is read.
+TEST(GpuPartitions, ThePartitionsThisRdcdLists) {
+  EXPECT_EQ(slots({1, 1, 1, 1, 1}, {{RDC_ST_OK, 2}, {RDC_ST_OK, 1}, {RDC_ST_OK, 2}}),
+            (Slots{{0, 0}, {0, 1}, {1, -1}, {2, 0}, {2, 1}}));
+}
+
+// A partition that AMD SMI cannot identify keeps its place in its socket, so the GPU indexes
+// after it keep their sockets.
+TEST(GpuPartitions, AnUnidentifiedPartitionKeepsItsPlace) {
+  const Slots want = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+  EXPECT_EQ(slots({1, kUnread, 1, 1}, {{RDC_ST_OK, 2}, {RDC_ST_OK, 2}}, {1}), want);
+  EXPECT_EQ(slots({2, kUnread, 2, 2}, {}, {1}), want);  // an older rdcd
+}
+
+// The GPU indexes of a GPU that AMD SMI cannot identify at all take one socket.
+TEST(GpuPartitions, AnUnidentifiedGpuTakesOneSocket) {
+  EXPECT_EQ(slots({kUnread, kUnread, 1, 1}, {kNoGpu, {RDC_ST_OK, 2}}, {0, 1}),
+            (Slots{{0, -1}, {0, -1}, {1, 0}, {1, 1}}));
+  EXPECT_EQ(slots({1, 1, kUnread, kUnread, 1, 1}, {{RDC_ST_OK, 2}, kNoGpu, {RDC_ST_OK, 2}}, {2, 3}),
+            (Slots{{0, 0}, {0, 1}, {1, -1}, {1, -1}, {2, 0}, {2, 1}}));
+}
+
+// A socket without an identified GPU is passed: the GPU index belongs to a later socket.
+TEST(GpuPartitions, ASocketWithoutAGpuIsPassed) {
+  EXPECT_EQ(slots({1, 1}, {kNoGpu, {RDC_ST_OK, 2}}), (Slots{{1, 0}, {1, 1}}));
+}
+
+// A socket listed once, with its count, then a socket of the same count: this rdcd counts the
+// second socket's partitions 1, which tells the two apart. An older rdcd gives them all the
+// count, and the first socket reads as one with the second.
+TEST(GpuPartitions, ASocketListedOnceThenOneOfTheSameCount) {
+  EXPECT_EQ(slots({2, 1, 1}, {{RDC_ST_OK, 2}, {RDC_ST_OK, 2}}), (Slots{{0, 0}, {1, 0}, {1, 1}}));
+  EXPECT_EQ(slots({2, 2, 2}), (Slots{{0, 0}, {0, 1}, {1, 0}}));
+}
 
 TEST(FieldIds, TheFieldTablesIdsAreValid) {
   EXPECT_TRUE(amd::rdc::is_field_id_valid(RDC_FI_GPU_CLOCK));

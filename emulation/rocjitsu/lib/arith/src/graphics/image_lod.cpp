@@ -8,13 +8,14 @@
 #include "graphics/image_lod_output.h"
 #include "graphics/image_lod_scalar.h"
 #include "rj_arith/detail/rj_arith_graphics.h"
+#include "rj_cpu/rj_cpu.h"
 
 // Reuse the footprint model across the library boundary without inline ISA symbols.
 void rj_arith_detail_image_footprint([[maybe_unused]] uint64_t cpu_flags,
                                      const rj_arith_image_gradients *input, const uint32_t *extents,
                                      uint32_t dimensions, rj_arith_image_footprint *output) {
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(cpu_flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(cpu_flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::image_footprint_single_x86_64_v3(input, extents, int(dimensions), output);
     return;
   }
@@ -53,7 +54,7 @@ int get_lod(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *
   uint32_t result[2 * (Lanes / 4)]{};
   bool vectorized = false;
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (!vectorized && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (!vectorized && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     image_get_lod_x86_64_v3(Gfx10, Lanes / 4, gradients, *control, result);
     vectorized = true;
   }

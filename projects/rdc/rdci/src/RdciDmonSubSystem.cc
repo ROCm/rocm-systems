@@ -357,9 +357,21 @@ void RdciDmonSubSystem::resolve_device_indexes() {
                                  std::to_string(partition) + " is invalid");
         }
       } else {
-        // GPU-specific validation: Check GPU partitioning
+        // GPU-specific validation: Check GPU partitioning. Partitions are numbered by
+        // physical GPU, so ask for the count of that GPU through its first partition
+        // instance (a GPU index can name one partition, whose count is 1).
+        rdc_entity_info_t first_instance = {};
+        first_instance.device_index = physicalDevice;
+        first_instance.instance_index = 0;
+        first_instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+        first_instance.device_type = RDC_DEVICE_TYPE_GPU;
         uint16_t num_partitions = 0;
-        rdc_status_t st = rdc_get_num_partition(rdc_handle_, physicalDevice, &num_partitions);
+        rdc_status_t st = rdc_get_num_partition(
+            rdc_handle_, rdc_get_entity_index_from_info(first_instance), &num_partitions);
+        if (st == RDC_ST_NOT_FOUND) {
+          throw RdcException(st, "Fail to find physical GPU " + std::to_string(physicalDevice) +
+                                     " of partition " + vec_id);
+        }
         if (st != RDC_ST_OK) {
           throw RdcException(
               st, "Failed to get partition info for GPU " + std::to_string(physicalDevice));

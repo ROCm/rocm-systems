@@ -84,11 +84,11 @@ struct LdsRaceExecutionResult {
   // Read/read pairs contribute to neither count.
   uint64_t cross_wave_pairs = 0;
   uint64_t cross_wave_lane_pairs = 0;
-  // Each write observation with multiple lanes sharing its address contributes
-  // one group; lane pairs count the unordered lane combinations within it.
   // Suppressed groups are excluded from the finding totals below.
   uint64_t suppressed_collision_groups = 0;
   uint64_t suppressed_collision_lane_pairs = 0;
+  // A write observation with multiple lanes sharing an address, or two
+  // cross-range base groups reaching one address in a store, contributes a group.
   uint64_t collision_groups = 0;
   uint64_t collision_lane_pairs = 0;
   bool coverage_complete = true;
@@ -132,7 +132,8 @@ struct LdsRaceResult {
   uint32_t execution_conditions = 0;
   uint32_t target = 0;
   uint32_t wave_size = 0;
-  ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
+  // nullopt means the image mixes qualified LDS scopes; executions retain exact manifests.
+  std::optional<ScopeKind> scope = ScopeKind::NativeLdsNoSynchronization;
   std::optional<FlatPolicy> flat_policy;
   bool has_group_flat = false;
   bool has_dual_ranges = false;

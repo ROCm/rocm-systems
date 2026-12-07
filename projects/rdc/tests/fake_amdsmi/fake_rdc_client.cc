@@ -31,6 +31,13 @@ THE SOFTWARE.
 //       rdc_group_gpu_get_info's and rdc_group_field_get_info's replies carry <text> as the
 //       group's name, and rdc_job_get_stats's reply as its first process's name (a reply with no
 //       process gets one).
+//   RDC_FAKE_CLIENT_TEXT=<text>
+//       rdc_field_get_latest_value and rdc_field_get_value_since return <text> as each value, a
+//       string; rdc_device_get_attributes as the device name, and rdc_device_get_component_version
+//       and get_mixed_component_version as the version. rdc_health_check's incidents carry it as
+//       their message (a reply with no incident gets one: a PCIe warning for GPU index 0), and
+//       rdc_diagnostic_run's results as their information and as each GPU's message (a reply
+//       with no result gets one, and a result with no GPU result one for GPU index 0).
 //
 // It links no RDC library: it finds the real calls with dlsym(RTLD_NEXT).
 
@@ -41,6 +48,7 @@ THE SOFTWARE.
 #include <cstring>
 
 #include "rdc/rdc.h"
+#include "rdc/rdc_private.h"
 
 namespace {
 
@@ -70,16 +78,30 @@ rdc_status_t injected_failure(const char* call) {
   return static_cast<rdc_status_t>(strtol(rule + length + 1, nullptr, 0));
 }
 
-// Copies RDC_FAKE_CLIENT_NAME into a name buffer of `size` bytes; false when it is not set.
-bool inject_name(char* name, size_t size) {
-  const char* text = getenv("RDC_FAKE_CLIENT_NAME");
-  if (text == nullptr) {
+// Copies the environment variable `env` into a text buffer of `size` bytes; false when it is
+// not set.
+bool inject(const char* env, char* text, size_t size) {
+  const char* value = getenv(env);
+  if (value == nullptr) {
     return false;
   }
-  const size_t length = strnlen(text, size - 1);
-  memcpy(name, text, length);
-  name[length] = '\0';
+  const size_t length = strnlen(value, size - 1);
+  memcpy(text, value, length);
+  text[length] = '\0';
   return true;
+}
+
+// Copies RDC_FAKE_CLIENT_NAME into a name buffer of `size` bytes; false when it is not set.
+bool inject_name(char* name, size_t size) { return inject("RDC_FAKE_CLIENT_NAME", name, size); }
+
+// Copies RDC_FAKE_CLIENT_TEXT into a text buffer of `size` bytes; false when it is not set.
+bool inject_text(char* text, size_t size) { return inject("RDC_FAKE_CLIENT_TEXT", text, size); }
+
+// Makes a field value the string RDC_FAKE_CLIENT_TEXT, when it is set.
+void inject_text(rdc_field_value* value) {
+  if (inject_text(value->value.str, sizeof(value->value.str))) {
+    value->type = STRING;
+  }
 }
 
 }  // namespace
@@ -139,6 +161,106 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
     process.pid = 4242;
     process.start_time = 1000000;
     process.stop_time = 2000000;
+  }
+  return status;
+}
+
+rdc_status_t rdc_field_get_latest_value(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
+                                        rdc_field_t field, rdc_field_value* value) {
+  rdc_status_t status = real<decltype(&rdc_field_get_latest_value)>("rdc_field_get_latest_value")(
+      p_rdc_handle, gpu_index, field, value);
+  if (status == RDC_ST_OK) {
+    inject_text(value);
+  }
+  return status;
+}
+
+rdc_status_t rdc_field_get_value_since(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
+                                       rdc_field_t field, uint64_t since_time_stamp,
+                                       uint64_t* next_since_time_stamp, rdc_field_value* value) {
+  rdc_status_t status = real<decltype(&rdc_field_get_value_since)>("rdc_field_get_value_since")(
+      p_rdc_handle, gpu_index, field, since_time_stamp, next_since_time_stamp, value);
+  if (status == RDC_ST_OK) {
+    inject_text(value);
+  }
+  return status;
+}
+
+rdc_status_t rdc_device_get_attributes(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
+                                       rdc_device_attributes_t* p_rdc_attr) {
+  rdc_status_t status = real<decltype(&rdc_device_get_attributes)>("rdc_device_get_attributes")(
+      p_rdc_handle, gpu_index, p_rdc_attr);
+  if (status == RDC_ST_OK) {
+    inject_text(p_rdc_attr->device_name, sizeof(p_rdc_attr->device_name));
+  }
+  return status;
+}
+
+rdc_status_t rdc_device_get_component_version(rdc_handle_t p_rdc_handle, rdc_component_t component,
+                                              rdc_component_version_t* p_rdc_compv) {
+  rdc_status_t status = real<decltype(&rdc_device_get_component_version)>(
+      "rdc_device_get_component_version")(p_rdc_handle, component, p_rdc_compv);
+  if (status == RDC_ST_OK) {
+    inject_text(p_rdc_compv->version, sizeof(p_rdc_compv->version));
+  }
+  return status;
+}
+
+rdc_status_t get_mixed_component_version(rdc_handle_t p_rdc_handle, mixed_component_t component,
+                                         mixed_component_version_t* p_mixed_compv) {
+  rdc_status_t status = real<decltype(&get_mixed_component_version)>("get_mixed_component_version")(
+      p_rdc_handle, component, p_mixed_compv);
+  if (status == RDC_ST_OK) {
+    inject_text(p_mixed_compv->version, sizeof(p_mixed_compv->version));
+  }
+  return status;
+}
+
+rdc_status_t rdc_health_check(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
+                              rdc_health_response_t* response) {
+  rdc_status_t status =
+      real<decltype(&rdc_health_check)>("rdc_health_check")(p_rdc_handle, group_id, response);
+  if (status != RDC_ST_OK || getenv("RDC_FAKE_CLIENT_TEXT") == nullptr) {
+    return status;
+  }
+  if (response->incidents_count == 0) {
+    response->incidents_count = 1;
+    response->incidents[0] = {};
+    response->incidents[0].component = RDC_HEALTH_WATCH_PCIE;
+    response->incidents[0].health = RDC_HEALTH_RESULT_WARN;
+  }
+  for (unsigned int i = 0; i < response->incidents_count && i < HEALTH_MAX_ERROR_ITEMS; ++i) {
+    rdc_health_detail_t& error = response->incidents[i].error;
+    inject_text(error.msg, sizeof(error.msg));
+  }
+  return status;
+}
+
+rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
+                                rdc_diag_level_t level, const char* config, size_t config_size,
+                                rdc_diag_response_t* response, rdc_diag_callback_t* callback) {
+  rdc_status_t status = real<decltype(&rdc_diagnostic_run)>("rdc_diagnostic_run")(
+      p_rdc_handle, group_id, level, config, config_size, response, callback);
+  if (status != RDC_ST_OK || getenv("RDC_FAKE_CLIENT_TEXT") == nullptr) {
+    return status;
+  }
+  if (response->results_count == 0) {
+    response->results_count = 1;
+    response->diag_info[0] = {};
+    response->diag_info[0].test_case = RDC_DIAG_COMPUTE_PROCESS;
+    response->diag_info[0].status = RDC_DIAG_RESULT_PASS;
+  }
+  for (uint32_t i = 0; i < response->results_count && i < MAX_TEST_CASES; ++i) {
+    rdc_diag_test_result_t& result = response->diag_info[i];
+    inject_text(result.info, sizeof(result.info));
+    if (result.per_gpu_result_count == 0) {
+      result.per_gpu_result_count = 1;
+      result.gpu_results[0] = {};
+    }
+    for (uint32_t j = 0; j < result.per_gpu_result_count && j < RDC_MAX_NUM_DEVICES; ++j) {
+      rdc_diag_detail_t& detail = result.gpu_results[j].gpu_result;
+      inject_text(detail.msg, sizeof(detail.msg));
+    }
   }
   return status;
 }

@@ -9,10 +9,21 @@
 #
 #   NO_SAFE_BUFFERS     Don't apply the HIPFILE_WARN_UNSAFE_BUFFER_OPS
 #                       flags (see HipFileClangSafeBuffers.cmake)
+#
+# NOTE: HIPFILE_WERROR sets the target's COMPILE_WARNING_AS_ERROR
+#       property rather than adding -Werror, so CMake's
+#       --compile-no-warning-as-error option turns it off. With
+#       HIPFILE_WERROR off, the property keeps the value
+#       CMAKE_COMPILE_WARNING_AS_ERROR gave it, so setting that turns it
+#       on for every target, including third-party ones.
 
 include(HipFileClangCompilerOptions)
 include(HipFileGNUCompilerOptions)
 include(HipFileSanitizers)
+
+# Off by default so a superproject build is never broken by a warning from
+# a compiler version that hipFile hasn't been tested with. CI turns it on.
+option(HIPFILE_WERROR "Treat compiler warnings as errors in hipFile targets" OFF)
 
 function(hipfile_set_compiler_flags target)
     cmake_parse_arguments(arg "NO_SAFE_BUFFERS" "" "" ${ARGN})
@@ -64,6 +75,10 @@ function(hipfile_set_compiler_flags target)
                 $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-Wunsafe-buffer-usage -fsafe-buffer-usage-suggestions>
             )
         endif()
+    endif()
+
+    if(HIPFILE_WERROR)
+        set_target_properties(${target} PROPERTIES COMPILE_WARNING_AS_ERROR ON)
     endif()
 
     if(HIPFILE_USE_SANITIZERS OR HIPFILE_USE_THREAD_SANITIZER)
