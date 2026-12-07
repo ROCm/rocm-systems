@@ -51,8 +51,8 @@ template <bool Half> void check() {
                                   (shift ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D : 0) |
                                   (omod & 1 ? RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A : 0);
             uint32_t status = 0x55;
-            const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL ||
-                                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+            const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
             ASSERT_EQ(call(cpu | semantics, exec_mask, mode, d, a, &status),
                       strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
             EXPECT_EQ(status, 0x55U);

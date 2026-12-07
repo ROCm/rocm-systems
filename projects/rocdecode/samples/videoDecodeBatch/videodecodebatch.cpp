@@ -122,6 +122,8 @@ void DecProc(RocVideoDecoder *p_dec, VideoDemuxer *demuxer, int *pn_frame, doubl
     int64_t pts = 0;
     double total_dec_time = 0.0;
     OutputSurfaceInfo *surf_info;
+    // The decoder is reused across files, and its flushed-frame count covers its whole lifetime.
+    const int flushed_before = p_dec->GetNumOfFlushedFrames();
     auto start_time = std::chrono::high_resolution_clock::now();
     do {
         demuxer->Demux(&p_video, &n_video_bytes, &pts);
@@ -142,7 +144,7 @@ void DecProc(RocVideoDecoder *p_dec, VideoDemuxer *demuxer, int *pn_frame, doubl
             }
         }
     } while (n_video_bytes);
-    n_frame += p_dec->GetNumOfFlushedFrames();
+    n_frame += p_dec->GetNumOfFlushedFrames() - flushed_before;
 
     auto end_time = std::chrono::high_resolution_clock::now();
     auto time_per_decode = std::chrono::duration<double, std::milli>(end_time - start_time).count();

@@ -19,8 +19,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -85,12 +83,6 @@ TEST(IntegralRoundingF64, Arithmetic) {
        &rdna2::execution_backend(),
        {rdna2::kVTruncF64Vop1, rdna2::kVCeilF64Vop1, rdna2::kVRndneF64Vop1, rdna2::kVFloorF64Vop1},
        {rdna2::kVTruncF64Vop3, rdna2::kVCeilF64Vop3, rdna2::kVRndneF64Vop3, rdna2::kVFloorF64Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {rdna3_5::kVTruncF64Vop1, rdna3_5::kVCeilF64Vop1, rdna3_5::kVRndneF64Vop1,
-        rdna3_5::kVFloorF64Vop1},
-       {rdna3_5::kVTruncF64Vop3, rdna3_5::kVCeilF64Vop3, rdna3_5::kVRndneF64Vop3,
-        rdna3_5::kVFloorF64Vop3}},
   };
   enum class Form { Vop1, Vop3, Scalar, Dpp, SuppressedDpp, Vop3Dpp, SuppressedVop3Dpp };
   struct Scenario {

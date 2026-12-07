@@ -500,7 +500,7 @@ collected in the following table.
       - | Total bytes
         | Default: ``8388608`` (8 MiB). This is also a hard upper limit, so
           larger values are clamped to it and only lower values change
-          behavior.
+          behavior. A negative value disables the direct algorithm.
         | Leave unset or set to ``8388608`` to use the default.
 
     * - | ``RCCL_HIERARCHICAL_ALLGATHER_MIN_BYTES_PER_RANK``
@@ -597,7 +597,13 @@ Network and topology
 ====================
 
 The network and topology environment variables for RCCL are collected
-in the following table.
+in the following table. The ``IB-MSEG`` network plugin, a copy of the ``IB``
+transport, reads the same ``NCCL_IB_*`` and ``RCCL_IB_*`` variables as ``IB``.
+``NCCL_MULTI_SEGMENT_REGISTER=1`` puts ``IB-MSEG`` only in the internal ``IB``
+slot. IB-CAST (``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` or AINIC
+autodetection) keeps the internal slot unless ``NCCL_NET_PLUGIN`` names an
+external plugin, and an external plugin that loads is tried before the
+internal slot.
 
 .. list-table::
     :header-rows: 1
@@ -620,12 +626,13 @@ in the following table.
     * - | ``NCCL_IB_QUERY_PORT_SPEED``
         | Controls whether RCCL queries the port speed with
           ``ibv_query_port_speed`` (``IBVERBS_1.16``) when it initializes
-          devices. Applies to both the ``IB`` and ``IB-CAST`` transports. If
-          the installed ``libibverbs`` does not export this function, or the
-          query fails, RCCL falls back to the port's ``active_speed_ex``
-          (for ``XDR`` or newer rates) or ``active_speed``, combined with
-          ``active_width``. Disabling it also turns off runtime speed-change
-          detection, which only the ``IB`` transport supports.
+          devices. Applies to the ``IB``, ``IB-MSEG`` and ``IB-CAST``
+          transports. If the installed ``libibverbs`` does not export this
+          function, or the query fails, RCCL falls back to the port's
+          ``active_speed_ex`` (for ``XDR`` or newer rates) or ``active_speed``,
+          combined with ``active_width``. Disabling it also turns off runtime
+          speed-change detection, which only the ``IB`` and ``IB-MSEG``
+          transports support.
       - | ``1``: Query the port speed (default).
         | ``0``: Use ``active_speed_ex``/``active_speed`` and
           ``active_width`` only.
@@ -698,6 +705,16 @@ in the following table.
         | ``1``: Allow GIN on partitions on any number of nodes.
         | ``0``: Disable GIN whenever any rank runs on a partition.
         | A communicator with no partitioned rank is unaffected by any value.
+
+    * - | ``RCCL_ALLOW_CROSS_DOMAIN_NIC``
+        | On gfx1250, a NIC can only access the memory of the GPU in its own
+          PCI domain, and using a NIC from another domain can hang the host.
+          GIN and RMA pick the NIC in the GPU's domain. If the only NIC left is
+          in another domain (for example because of ``NCCL_IB_HCA``), RCCL
+          fails with ``ncclInvalidUsage`` and a warning that names the NIC and
+          the GPU. Other architectures are not checked.
+      - | ``0``: Refuse a GIN or RMA NIC outside the GPU's PCI domain (default).
+        | ``1``: Skip the check.
 
     * - | ``NCCL_SOCKET_IFNAME``
         | Specifies which IP interfaces to use for communication.
@@ -839,6 +856,8 @@ in the following table.
           vNIC chosen by ``NCCL_IB_SUBNET_AWARE_ROUTING``), a request spans
           more than 8 QPs, or the flag memory cannot be registered. LL and
           LL128 receives never use the flag.
+        | The same applies to the ``IB-MSEG`` network plugin when
+          ``NCCL_MULTI_SEGMENT_REGISTER=1`` or ``NCCL_NET=IB-MSEG`` selects it.
         | On gfx950 with 2 to 8 nodes of 8 GPUs, a communicator using it also
           adjusts the ``ncclAllReduce`` algorithm and protocol choice from
           16 MB per node upward, and switches ``ncclReduceScatter`` from LL128
@@ -934,6 +953,18 @@ in the following table.
         | Values ``<= 0`` other than ``NCCL_CONFIG_UNDEF_INT`` set through
         | ``ncclConfig_t`` are rejected with ``ncclInvalidArgument`` at
         | communicator initialization.
+
+    * - | ``RCCL_P2P_SHIFT_SIZE``
+        | Controls how transfer parts are assigned to P2P channels for
+          communicators with more than two nodes. It does not affect channel
+          mapping on one or two nodes.
+      - | Integer shift (default: ``-1``, which selects bit reversal).
+        | A nonnegative shift must be less than ``log2(P2P channel count)``
+          and leave at least one distinct channel per part:
+          ``(P2P channel count >> shift) >= parts per peer``.
+        | Negative or invalid values fall back to ``-1``. For more than two
+          nodes, an in-range shift that leaves too few channels also logs
+          an informational message.
 
     * - | ``RCCL_BCM_LINKS_PATH``
         | Fallback directory for Broadcom PEX inter-switch link topology.
@@ -1120,6 +1151,16 @@ in the following table.
       - | Unset or ``0``: off (default). Anvil SDMA serves single-host
           communicators only.
         | ``1``: on.
+
+    * - | ``NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES``
+        | Smallest Anvil SDMA GIN put, in bytes, that is split across SDMA
+          queues. Puts are split only when peers share queues, as in a
+          fabric pod with more remote GPUs than SDMA engines (for example 4
+          hosts with 4 GPUs each). A split put spreads over up to 4 queues,
+          so an all-to-all puts the same bytes on every queue. Layouts with a
+          queue per peer, and puts with a fused signal, are never split.
+      - | ``4194304`` (4 MiB, default)
+        | ``0``: never split
 
     * - | ``NCCL_RMA_PLUGIN``
         | Selects external one-sided RMA plugins, which are also the backend

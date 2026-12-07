@@ -61,13 +61,13 @@ void check_signaling_clamp_compare(Call call, Call numeric) {
         const uint64_t flags =
             cpu | semantics |
             (scenario & 1 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE : 0);
-        const bool rejected = !Constant && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        const bool rejected =
+            !Constant && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         Mask expected = ~Mask(0);
         if (!rejected) {
           const uint64_t numeric_flags =
-              Constant && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                  ? (flags & ~RJ_ARITH_SEMANTICS_MASK) |
-                        RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+              Constant && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                  ? (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
                   : flags;
           ASSERT_EQ(
               numeric(numeric_flags, exec_mask, mode, &expected, input.v, input.v + 2, nullptr),
@@ -76,7 +76,7 @@ void check_signaling_clamp_compare(Call call, Call numeric) {
         uint32_t expected_status = 0x100;
         if (!rejected &&
             (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-             (Constant && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL)) &&
+             (Constant && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)) &&
             scenario) {
           for (int lane = 0; lane < Lanes; ++lane) {
             if ((exec_mask >> lane) & 1) {
