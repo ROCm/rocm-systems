@@ -8,6 +8,34 @@
 
 namespace RcclUnitTesting
 {
+  TEST(Fp8Verifiable, HostMultiplyOperators)
+  {
+    struct ProductCase
+    {
+      float left;
+      float right;
+      float expected;
+    };
+    ProductCase const cases[] = {
+      {0.0f, 2.0f, 0.0f},
+      {1.0f, 1.0f, 1.0f},
+      {-2.0f, 3.0f, -6.0f},
+      {7.0f, -0.5f, -3.5f},
+      {-0.25f, -0.5f, 0.125f},
+    };
+    for (auto const& product : cases)
+    {
+      rccl_float8 const leftE4M3(product.left);
+      rccl_float8 const rightE4M3(product.right);
+      rccl_bfloat8 const leftE5M2(product.left);
+      rccl_bfloat8 const rightE5M2(product.right);
+      EXPECT_FLOAT_EQ(operator*(leftE4M3, rightE4M3), product.expected);
+      EXPECT_FLOAT_EQ(operator*(leftE4M3, product.right), product.expected);
+      EXPECT_FLOAT_EQ(operator*(leftE5M2, rightE5M2), product.expected);
+      EXPECT_FLOAT_EQ(operator*(leftE5M2, product.right), product.expected);
+    }
+  }
+
   static ErrCode PrepareFp8DeviceScalarData(CollectiveArgs& args)
   {
     CHECK_CALL(CheckAllocation(args));
