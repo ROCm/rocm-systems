@@ -756,8 +756,23 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   so put new settings in `Doxyfile`. CI:
   [hipfile-doxygen.yml](../../.github/workflows/hipfile-doxygen.yml), which
   builds the target, PDF included. It's started with the C++ build, so it
-  doesn't run when only Markdown or reStructuredText files change. Nothing in
-  hipFile's CI runs Sphinx.
+  doesn't run when only Markdown or reStructuredText files change.
+
+  Sphinx must not warn either. The packages in
+  `docs/sphinx/requirements.txt` need Python 3.10 to 3.12, the versions
+  Read the Docs uses. To build the way CI does, with warnings as errors:
+
+  ```bash
+  python3 -m sphinx -b html -W --keep-going \
+    -D external_projects_remote_repository= docs docs/_build/html
+  ```
+
+  `-D external_projects_remote_repository=` makes `rocm_docs` use the list
+  of ROCm projects bundled with it, rather than fetching it from GitHub,
+  which warns when GitHub rate-limits the request. CI:
+  [hipfile-sphinx.yml](../../.github/workflows/hipfile-sphinx.yml), when
+  anything in `docs`, `hipfile.h`, the top-level `CMakeLists.txt` (which
+  holds the version), or the workflow file changes.
 - **Document user-visible behavior.** A new environment variable or
   configuration setting goes in
   [docs/reference/hipFile-environment-variables.rst](docs/reference/hipFile-environment-variables.rst),
