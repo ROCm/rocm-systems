@@ -2015,4 +2015,29 @@ TEST_F(HierCeAvailableMicrotest, WindowWithoutRmaRegistration_FallsBack) {
   EXPECT_FALSE(Available()) << "send window";
 }
 
+// ---------------------------------------------------------------------------
+// Captured CE batch copies (ce_coll.cc:94, :117)
+//
+// ncclCeLaunchBatchOps only sets batchUnderCapture when NCCL_CE_BATCH_CAPTURE_ENABLE
+// opts in AND the driver reaches CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION. Both
+// gates are shut on AMD: the param is opt-in and the driver bar is INT_MAX, because
+// hipMemcpyBatchAsync captures correctly in no HIP release yet. Lowering the bar is
+// the whole of the change that would turn the path on, and it is one token wide.
+// ---------------------------------------------------------------------------
+class CeBatchCaptureGateMicrotest : public ::testing::Test {
+ protected:
+  void SetUp() override { ResetNcclFakes(); }
+  void TearDown() override { ResetNcclFakes(); }
+};
+
+TEST_F(CeBatchCaptureGateMicrotest, CapturedBatchCopiesAreOptInAndNoHipDriverClearsTheBar) {
+  EXPECT_EQ(0, ncclParamCeBatchCaptureEnable()) << "captured batch copies must stay opt-in";
+  EXPECT_EQ(INT_MAX, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION);
+  // The newest HIP milestones rocmwrap.h names are the most capable runtimes RCCL knows about, and
+  // the batch-capture bar still rejects every one of them.
+  for (int driverVersion : {ROCM_VER_7_12_0, ROCM_VER_7_12_60540, ROCM_VER_7_18_26461}) {
+    EXPECT_LT(driverVersion, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION) << driverVersion;
+  }
+}
+
 }  // namespace
