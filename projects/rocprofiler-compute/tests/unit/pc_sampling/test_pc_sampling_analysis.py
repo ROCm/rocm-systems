@@ -13,6 +13,7 @@ import pytest
 
 from pc_sampling import pc_sampling_analysis
 from pc_sampling.pc_sampling_analysis import (
+    add_sample_weight,
     aggregate_instruction_lines,
     aggregate_pc_sample_records,
     detect_pc_sampling_method,
@@ -1116,6 +1117,70 @@ def test_enrich_kernel_name_unmapped_is_none() -> None:
         make_aggregated_row(kernel_id=999), tool_data, attach={"kernel_name"}
     )
     assert df.iloc[0]["kernel_name"] is None
+
+
+# ═══════════════════════════════════════════════════════════════
+# add_sample_weight
+# ═══════════════════════════════════════════════════════════════
+
+
+def load_records_with_wave_counts(*wave_counts: int | None) -> pd.DataFrame:
+    """Load one stochastic sample per given wave count."""
+    records = [
+        make_record(5, 0x10 * index, index, dispatch_id=0, wave_cnt=wave_count)
+        for index, wave_count in enumerate(wave_counts)
+    ]
+    return load_pc_sample_records(make_tool_data(stochastic=records))
+
+
+def test_when_max_waves_per_cu_is_known__weight_is_wave_count_over_it() -> None:
+    """A sample that saw 8 of 32 wave slots in use weighs 0.25."""
+    records = load_records_with_wave_counts(8, 32)
+    weighted = add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert weighted["weight"].tolist() == [0.25, 1.0]
+
+
+def test_when_max_waves_per_cu_is_known__weight_is_a_nullable_float() -> None:
+    """Float64 keeps a missing weight missing through later arithmetic."""
+    records = load_records_with_wave_counts(8)
+    weighted = add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert weighted["weight"].dtype == "Float64"
+
+
+def test_when_max_waves_per_cu_is_a_string__it_is_read_as_a_number() -> None:
+    """sysinfo.csv values can arrive as text."""
+    records = load_records_with_wave_counts(8)
+    weighted = add_sample_weight(records, {"max_waves_per_cu": "32"})
+    assert weighted["weight"].tolist() == [0.25]
+
+
+@pytest.mark.parametrize(
+    "sys_info", [{}, {"max_waves_per_cu": None}, {"max_waves_per_cu": "n/a"}]
+)
+def test_when_max_waves_per_cu_is_unknown__weights_are_missing(
+    sys_info: dict,
+) -> None:
+    """An unknown spec leaves the weight unknown instead of failing."""
+    records = load_records_with_wave_counts(8)
+    weighted = add_sample_weight(records, sys_info)
+    assert weighted["weight"].isna().all()
+
+
+@pytest.mark.parametrize("max_waves_per_cu", [0, -1])
+def test_when_max_waves_per_cu_is_not_positive__weights_are_missing(
+    max_waves_per_cu: int,
+) -> None:
+    """A bad spec leaves the weight unknown instead of raising."""
+    records = load_records_with_wave_counts(8)
+    weighted = add_sample_weight(records, {"max_waves_per_cu": max_waves_per_cu})
+    assert weighted["weight"].isna().all()
+
+
+def test_when_wave_count_is_missing__weight_is_missing() -> None:
+    """A sample without a wave count has no weight."""
+    records = load_records_with_wave_counts(None, 8)
+    weighted = add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert weighted["weight"].isna().tolist() == [True, False]
 
 
 # ═══════════════════════════════════════════════════════════════

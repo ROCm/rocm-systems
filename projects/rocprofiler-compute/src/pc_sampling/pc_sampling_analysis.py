@@ -18,6 +18,7 @@ from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
     issue_column_name,
     stall_column_name,
 )
+from pc_sampling.pc_samples_derived_stats.pc_sample_weight import PCSampleWeight
 from utils.logger import console_warning
 
 PC_SAMPLING_NOT_ISSUE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
@@ -195,6 +196,20 @@ def load_pc_sample_records(tool_data: dict[str, Any]) -> pd.DataFrame:
     return df
 
 
+def add_sample_weight(
+    records_df: pd.DataFrame, sys_info: dict[str, Any]
+) -> pd.DataFrame:
+    """Add the weight of each sample: the share of a CU's wave slots in use."""
+    max_waves_per_cu = pd.to_numeric(sys_info.get("max_waves_per_cu"), errors="coerce")
+    # A spec that is missing or not positive leaves the weight unknown, like
+    # the other percentages that depend on it.
+    if not max_waves_per_cu > 0:
+        unknown = pd.Series(pd.NA, index=records_df.index, dtype="Float64")
+        return records_df.assign(weight=unknown)
+    weights = PCSampleWeight(max_waves_per_cu).calculate(records_df["wave_cnt"])
+    return records_df.assign(weight=weights)
+
+
 def aggregate_pc_sample_records(
     records_df: pd.DataFrame,
     group_by: list[str],
@@ -332,7 +347,7 @@ def load_aggregated_pc_sampling(
     (code_object_id, offset, kernel_id) so each line is attributed to the kernel
     its dispatch ran, then joins the code object catalog (load_base).
     """
-    records_df = load_pc_sample_records(tool_data)
+    records_df = add_sample_weight(load_pc_sample_records(tool_data), sys_info)
     aggregated_df = aggregate_pc_sample_records(
         records_df,
         group_by=["code_object_id", "code_object_offset", "kernel_id"],
