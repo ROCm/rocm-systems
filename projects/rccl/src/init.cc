@@ -5151,16 +5151,27 @@ static ncclResult_t setCommAbortFlags(ncclComm_t comm, int value) {
   return ncclSuccess;
 }
 
-// The host-hierarchical children were split with splitShare = 0, so a sync of the comm's deviceStream does not wait
-// for their kernels. Their abort flags must stay raised until these syncs return.
+// The host-hierarchical children run uncaptured on the user stream, which no deviceStream sync waits for. Every such
+// launch records the child's doneEvent, except an addon one with RCCL_ADDON_DONE_EVENT_ORDERING=0, so that case
+// synchronizes the device instead. The children's abort flags must stay raised until this returns.
 static ncclResult_t syncHostHierChildren(ncclComm_t comm) {
   ncclResult_t ret = ncclSuccess;
   ncclComm_t hierChildren[2];
   rcclHostHierLock(comm);
   const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
-  for (int i = 0; i < nHierChildren; i++) {
-    const ncclResult_t res = ncclStrongStreamSynchronize(&hierChildren[i]->sharedRes->deviceStream);
-    if (res != ncclSuccess && ret == ncclSuccess) ret = res;
+  if (nHierChildren > 0 && rcclParamAddonDoneEventOrdering() == 0) {
+    int savedDev = -1;
+    if (cudaGetDevice(&savedDev) != cudaSuccess || cudaSetDevice(comm->cudaDev) != cudaSuccess ||
+        cudaDeviceSynchronize() != cudaSuccess) {
+      ret = ncclUnhandledCudaError;
+    }
+    if (savedDev >= 0 && savedDev != comm->cudaDev) (void)cudaSetDevice(savedDev);
+  } else {
+    for (int i = 0; i < nHierChildren; i++) {
+      if (hierChildren[i]->doneEvent != nullptr && cudaEventSynchronize(hierChildren[i]->doneEvent) != cudaSuccess) {
+        ret = ncclUnhandledCudaError;
+      }
+    }
   }
   rcclHostHierUnlock(comm);
   return ret;
