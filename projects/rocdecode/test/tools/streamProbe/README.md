@@ -52,7 +52,7 @@ $P $C/Av1Conformance/Streams/* | grep -v ' fg_surface=0 '
 # HEVC and VP9 streams that change coded size
 $P $C/HevcConformance/Streams/* $C/Vp9Conformance/Streams/* | grep -v ' coded_sizes=1 '
 
-# Streams whose sequence callback runs more than once, with or without a format change;
+# Streams whose sequence callback runs more than once (another SPS or a format change);
 # RocVideoDecoder flushes its pending frames at each
 $P $C/HevcConformance/Streams/* | grep -v ' sequences=1 '
 
