@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "common/ProcessIsolatedTestRunner.hpp"
-#include "common/TestChecks.hpp"
 
 namespace RcclUnitTesting
 {
@@ -95,7 +94,7 @@ namespace RcclUnitTesting
     // One-rank non-blocking comm: optionally one rejected call, then an AllReduce, finalize and destroy.
     void singleRankNonBlocking(bool rejectOneCall)
     {
-      HIP_CHECK(hipSetDevice(0));
+      ASSERT_EQ(hipSetDevice(0), hipSuccess);
       ncclUniqueId id;
       ASSERT_EQ(ncclGetUniqueId(&id), ncclSuccess);
       ncclConfig_t config = NCCL_CONFIG_INITIALIZER;
@@ -106,14 +105,14 @@ namespace RcclUnitTesting
       ASSERT_EQ(waitForComm(comm), ncclSuccess);
 
       hipStream_t stream;
-      HIP_CHECK(hipStreamCreate(&stream));
+      ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
       float* send = nullptr;
       float* recv = nullptr;
-      HIP_CHECK(hipMalloc(&send, kCount * sizeof(float)));
-      HIP_CHECK(hipMalloc(&recv, kCount * sizeof(float)));
+      ASSERT_EQ(hipMalloc(&send, kCount * sizeof(float)), hipSuccess);
+      ASSERT_EQ(hipMalloc(&recv, kCount * sizeof(float)), hipSuccess);
       std::vector<float> in(kCount, 3.0f), out(kCount, 0.0f);
-      HIP_CHECK(hipMemcpy(send, in.data(), kCount * sizeof(float), hipMemcpyHostToDevice));
-      HIP_CHECK(hipMemset(recv, 0, kCount * sizeof(float)));
+      ASSERT_EQ(hipMemcpy(send, in.data(), kCount * sizeof(float), hipMemcpyHostToDevice), hipSuccess);
+      ASSERT_EQ(hipMemset(recv, 0, kCount * sizeof(float)), hipSuccess);
 
       if (rejectOneCall) {
         // Peer 1 is out of range on a 1-rank comm, so ArgsCheck in ncclEnqueueCheck rejects the call.
@@ -128,8 +127,8 @@ namespace RcclUnitTesting
       res = ncclAllReduce(send, recv, kCount, ncclFloat32, ncclSum, comm, stream);
       ASSERT_TRUE(res == ncclSuccess || res == ncclInProgress) << ncclGetErrorString(res);
       ASSERT_EQ(waitForComm(comm), ncclSuccess);
-      HIP_CHECK(hipStreamSynchronize(stream));
-      HIP_CHECK(hipMemcpy(out.data(), recv, kCount * sizeof(float), hipMemcpyDeviceToHost));
+      ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+      ASSERT_EQ(hipMemcpy(out.data(), recv, kCount * sizeof(float), hipMemcpyDeviceToHost), hipSuccess);
       EXPECT_EQ(in, out);
 
       res = ncclCommFinalize(comm);
@@ -144,9 +143,9 @@ namespace RcclUnitTesting
                                       << ncclGetErrorString(state);
       }
       EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
-      HIP_EXPECT(hipFree(send));
-      HIP_EXPECT(hipFree(recv));
-      HIP_EXPECT(hipStreamDestroy(stream));
+      EXPECT_EQ(hipFree(send), hipSuccess);
+      EXPECT_EQ(hipFree(recv), hipSuccess);
+      EXPECT_EQ(hipStreamDestroy(stream), hipSuccess);
     }
 
     ProcessIsolatedTestRunner::TestConfig isolated(const std::string& name, bool rejectOneCall)
