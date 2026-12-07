@@ -6,6 +6,8 @@
 #include "backends/amd_smi/nic_types.hpp"
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace rocprofsys::pmc::collectors::nic
 {
@@ -18,6 +20,7 @@ using backend::asic_info;
 using backend::pci_address;
 using backend::port_info;
 using backend::rdma_info;
+using backend::rdma_port;
 using backend::stat_view;
 
 /**
@@ -31,6 +34,38 @@ struct counter_value
 
 static_assert(sizeof(counter_value) == 2 * sizeof(std::uint64_t),
               "counter_value is cached as raw bytes and must not have padding");
+
+/**
+ * @brief One counter that a NIC samples.
+ */
+struct counter
+{
+    std::uint64_t id = 0;  ///< dense per NIC: in port order, then in name order
+    std::string   name;
+    rdma_port     port;
+};
+
+/**
+ * @brief Whether discovery found something to sample on a NIC, or why not.
+ */
+enum class discovery_outcome : std::uint8_t
+{
+    sampled,               ///< at least one counter is selected
+    no_pci_address,        ///< its agent could not be told apart from another NIC's
+    no_rdma_port,          ///< no RDMA driver, or not an RDMA NIC
+    no_rdma_counters,      ///< no port read reported a counter
+    no_selected_counters,  ///< ROCPROFSYS_AINIC_METRICS selects none of its counters
+};
+
+/**
+ * @brief What discovering a NIC found.
+ */
+struct discovery_result
+{
+    discovery_outcome        outcome = discovery_outcome::sampled;
+    std::string              error;  ///< AMD SMI's message, if listing ports failed
+    std::vector<std::string> counter_names;  ///< every counter its ports report, sorted
+};
 
 /**
  * @brief Bitfield union for selecting which NIC RDMA metrics to collect.
