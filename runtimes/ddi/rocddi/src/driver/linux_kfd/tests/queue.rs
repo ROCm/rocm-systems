@@ -206,6 +206,7 @@ struct State {
     destroy_errno: VecDeque<i32>,
     free_errno: VecDeque<i32>,
     doorbell_map_errno: Option<i32>,
+    completed_on_map_error: u32,
     doorbell_unmap_errno: VecDeque<Option<i32>>,
     doorbell_maps: usize,
     doorbell_unmaps: usize,
@@ -320,10 +321,12 @@ impl Fixture {
                         if doorbell {
                             state.doorbell_maps += 1;
                             if let Some(errno) = state.doorbell_map_errno {
+                                args.success = state.completed_on_map_error;
                                 return Err(io::Error::from_raw_os_error(errno));
                             }
                         } else if devices.contains(&43) {
                             if let Some(errno) = state.peer_map_errno.pop_front() {
+                                args.success = state.completed_on_map_error;
                                 return Err(io::Error::from_raw_os_error(errno));
                             }
                         }
@@ -1668,6 +1671,9 @@ fn caller_service_resumes_only_pure_cp_scratch_pauses() {
     let address = queue
         .enable_scratch_service(Some((0x1234_5000, 42)))
         .unwrap();
+    assert!(queue.enable_scratch_service(None).is_err());
+    assert!(queue.enable_async_scratch().is_err());
+    assert!(queue.set_scratch(None).is_err());
     let backing = queue.backing[1].as_ref().unwrap();
     let word = |offset| backing.queue_word(offset).unwrap();
     let inactive = word(AQL_INACTIVE_VALUE);
@@ -1709,6 +1715,22 @@ fn caller_service_resumes_only_pure_cp_scratch_pauses() {
     let location = offset_of!(AqlControlLayout, scratch_backing_memory_location);
     // SAFETY: The scripted queue has no producers or device execution.
     unsafe {
+        let wave64 = QueueScratch {
+            lanes_per_wave: 64,
+            maximum_wave_count: 64,
+            ..scratch
+        };
+        assert_eq!(
+            queue
+                .update_serviced_scratch(Some(wave64))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidArgument
+        );
+        assert_eq!(
+            queue.update_serviced_scratch(None).unwrap_err().kind(),
+            ErrorKind::Busy
+        );
         assert!(queue.update_serviced_scratch(Some(invalid)).is_err());
         assert_eq!(inactive.load(Ordering::Acquire), 0x401);
         assert_eq!(fixture.read_aql_u64(&queue, location), 0);
@@ -1872,6 +1894,14 @@ fn invalid_scratch_geometry_fails_before_native_acquisition() {
         maximum_wave_count: 128,
     };
     for invalid in [
+        QueueScratch {
+            lanes_per_wave: 16,
+            ..scratch
+        },
+        QueueScratch {
+            maximum_private_segment_byte_length: 0,
+            ..scratch
+        },
         QueueScratch {
             device_address: scratch.device_address + 1,
             ..scratch
@@ -2786,6 +2816,153 @@ fn failed_device_doorbell_mapping_rolls_back_before_queue_cleanup() {
 }
 
 #[test]
+fn peer_doorbell_requires_the_original_slice_and_a_shared_address_aperture() {
+    let mut fixture = Fixture::new(true);
+    let vm = &fixture.vm;
+    let lookup = |peer, offset| vm.doorbells.peer_address(vm, peer, offset);
+    assert_eq!(
+        lookup(fixture.peer(), 0).unwrap_err().kind(),
+        ErrorKind::DriverContract
+    );
+    let local = vm.doorbells.addresses(vm, 0, true).unwrap().device.unwrap();
+    let last = DOORBELL_SLICE as u64 - 8;
+    assert_eq!(lookup(vm.clone(), last).unwrap(), local + last);
+    for offset in [1, last + 8] {
+        assert_eq!(
+            lookup(fixture.peer(), offset).unwrap_err().kind(),
+            ErrorKind::DriverContract
+        );
+    }
+    let foreign = Fixture::new(true);
+    assert_eq!(
+        lookup(foreign.vm.clone(), 0).unwrap_err().kind(),
+        ErrorKind::InvalidArgument
+    );
+    let narrow = fixture.peer_with_range((local, local + last - 1));
+    assert_eq!(
+        lookup(narrow, 0).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(fixture.state.lock().unwrap().doorbell_maps, 1);
+    Shared::get_mut(&mut fixture.vm).unwrap().close().unwrap();
+    fixture.assert_released();
+}
+
+#[test]
+fn failed_peer_ring_map_releases_only_a_reported_mapping_before_retry() {
+    for completed in [0, 1] {
+        let mut fixture = Fixture::new(true);
+        let mut desc = descriptor(QueueParameters::Sdma);
+        desc.device_producer = true;
+        let mut queue = fixture.create(desc).unwrap();
+        let peer = fixture.peer();
+        {
+            let mut state = fixture.state.lock().unwrap();
+            state.completed_on_map_error = completed;
+            state.peer_map_errno.push_back(errno::EOPNOTSUPP);
+        }
+        assert_eq!(
+            queue.map_device(peer.clone()).unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+        {
+            let state = fixture.state.lock().unwrap();
+            assert_eq!(
+                state.unmaps.iter().filter(|(_, gpu)| *gpu == 43).count(),
+                completed as usize
+            );
+        }
+        queue.map_device(peer).unwrap();
+        queue.destroy().unwrap();
+        drop(queue);
+        Shared::get_mut(&mut fixture.vm).unwrap().close().unwrap();
+        fixture.assert_released();
+    }
+}
+
+#[test]
+fn interrupted_peer_doorbell_rollback_blocks_republication_until_cleanup() {
+    let mut fixture = Fixture::new(true);
+    let vm = &fixture.vm;
+    vm.doorbells.addresses(vm, 0, true).unwrap();
+    let peer = fixture.peer();
+    let map = || vm.doorbells.peer_address(vm, peer.clone(), 0);
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.doorbell_map_errno = Some(errno::EIO);
+        state.completed_on_map_error = 1;
+        state.doorbell_unmap_errno.push_back(Some(errno::EBUSY));
+    }
+    assert_eq!(map().unwrap_err().kind(), ErrorKind::Busy);
+    assert_eq!(map().unwrap_err().kind(), ErrorKind::DriverContract);
+    assert_eq!(fixture.state.lock().unwrap().doorbell_maps, 2);
+    Shared::get_mut(&mut fixture.vm).unwrap().close().unwrap();
+    assert_eq!(fixture.state.lock().unwrap().doorbell_unmaps, 3);
+    fixture.assert_released();
+}
+
+#[test]
+fn ambiguous_doorbell_maps_are_neither_replayed_nor_released() {
+    for peer_failure in [false, true] {
+        let fixture = Fixture::new(true);
+        let vm = &fixture.vm;
+        let peer = fixture.peer();
+        if peer_failure {
+            vm.doorbells.addresses(vm, 0, true).unwrap();
+        }
+        fixture.state.lock().unwrap().doorbell_map_errno = Some(errno::EFAULT);
+        let map = || {
+            if peer_failure {
+                vm.doorbells.peer_address(vm, peer.clone(), 0)
+            } else {
+                vm.doorbells
+                    .addresses(vm, 0, true)
+                    .map(|pair| pair.device.unwrap())
+            }
+        };
+        assert_eq!(map().unwrap_err().kind(), ErrorKind::Driver);
+        assert_eq!(map().unwrap_err().kind(), ErrorKind::DriverContract);
+        let mut mapping = vm.doorbells.mapping.lock().unwrap();
+        let record = mapping.as_mut().unwrap();
+        assert_eq!(
+            record.close(vm.kfd()).unwrap_err().kind(),
+            ErrorKind::DriverContract
+        );
+        let state = fixture.state.lock().unwrap();
+        assert_eq!(state.doorbell_maps, 1 + usize::from(peer_failure));
+        assert_eq!(state.doorbell_unmaps, 0);
+        assert_eq!(state.buffers.len(), 1);
+        // As with the other uncertain-outcome fixtures, Drop retains the VA.
+    }
+}
+
+#[test]
+fn owner_doorbell_cleanup_cannot_republish_a_partly_unmapped_slice() {
+    let mut fixture = Fixture::new(true);
+    let vm = &fixture.vm;
+    fixture.state.lock().unwrap().fail_allocation = Some(1);
+    assert!(vm.doorbells.addresses(vm, 0, true).is_err());
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.doorbell_map_errno = Some(errno::EIO);
+        state.completed_on_map_error = 1;
+        state.doorbell_unmap_errno.push_back(Some(errno::EBUSY));
+    }
+    assert_eq!(
+        vm.doorbells.addresses(vm, 0, true).err().unwrap().kind(),
+        ErrorKind::Busy
+    );
+    assert_eq!(
+        vm.doorbells.addresses(vm, 0, true).err().unwrap().kind(),
+        ErrorKind::DriverContract
+    );
+    assert_eq!(fixture.state.lock().unwrap().doorbell_maps, 1);
+    Shared::get_mut(&mut fixture.vm).unwrap().close().unwrap();
+    assert_eq!(fixture.state.lock().unwrap().doorbell_unmaps, 2);
+    fixture.assert_released();
+}
+
+#[test]
 fn doorbell_cleanup_retries_only_the_unfinished_native_step() {
     let mut fixture = Fixture::new(true);
     let mut desc = descriptor(QueueParameters::Sdma);
@@ -2867,6 +3044,69 @@ fn pm4_progress_expands_a_ring_relative_read_index_after_multiple_wraps() {
 }
 
 #[test]
+fn gfx9_scratch_requires_wave64_and_encodes_per_xcc_extents() {
+    let mut properties = native_node().queues;
+    properties.target_profile = GpuTargetProfile::Gfx9;
+    properties.wavefront_size = 64;
+    properties.xcc_count = 2;
+    let scratch = QueueScratch {
+        device_address: 0x1234_5678_0000,
+        byte_length: 128 * 64 * 64,
+        maximum_private_segment_byte_length: 64,
+        lanes_per_wave: 64,
+        maximum_wave_count: 128,
+    };
+    let control = validate_scratch(properties, Some(scratch))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        control.resource,
+        [0x5678_0000, 0x8000_1234, 262_144, 0x00ea_4fac]
+    );
+    assert_eq!(control.tmpring_size, 64 | (4 << 12));
+    let mut bytes = [0; std::mem::size_of::<AqlControlLayout>()];
+    put_aql_scratch(&mut bytes, properties.target_profile, None);
+    let resource = offset_of!(AqlControlLayout, scratch_resource_descriptor);
+    assert_eq!(
+        &bytes[resource + 4..resource + 8],
+        &(1_u32 << 31).to_ne_bytes()
+    );
+    assert_eq!(
+        &bytes[resource + 12..resource + 16],
+        &0x00ea_4fac_u32.to_ne_bytes()
+    );
+
+    let wave32 = QueueScratch {
+        lanes_per_wave: 32,
+        ..scratch
+    };
+    assert_eq!(
+        validate_scratch(properties, Some(wave32))
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::InvalidArgument
+    );
+    properties.xcc_count = 0;
+    assert_eq!(
+        validate_scratch(properties, Some(scratch))
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    properties.xcc_count = 2;
+    properties.wavefront_size = 32;
+    assert_eq!(
+        validate_scratch(properties, Some(scratch))
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+}
+
+#[test]
 fn rdna_scratch_uses_the_correct_swizzle_resource_and_wave_limits() {
     for (profile, swizzle, word3, wave_count) in [
         (GpuTargetProfile::Gfx10, 1 << 31, 0x2181_4fac, 128),
@@ -2930,6 +3170,14 @@ fn async_scratch_reclaim_preserves_the_last_use_bound_after_reconnect() {
         }))
         .unwrap();
     queue.enable_async_scratch().unwrap();
+    // CP must acknowledge the capability before any update disconnects execution.
+    assert_eq!(
+        queue
+            .reclaim_scratch(&AtomicBool::new(false))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
     let backing = queue.backing[1].as_mut().unwrap();
     backing
         .write_bytes(offset_of!(AqlControlLayout, caps), &3_u32.to_ne_bytes())
@@ -2949,6 +3197,8 @@ fn async_scratch_reclaim_preserves_the_last_use_bound_after_reconnect() {
     queue
         .reclaim_scratch(&std::sync::atomic::AtomicBool::new(false))
         .unwrap();
+    // Repeated reclaim must leave the saved last-use bound intact.
+    queue.reclaim_scratch(&AtomicBool::new(false)).unwrap();
     assert!(queue.aql.as_ref().unwrap().scratch.is_none());
     assert_eq!(
         fixture.read_aql_u32(&queue, offset_of!(AqlControlLayout, scratch_max_use_index)),
