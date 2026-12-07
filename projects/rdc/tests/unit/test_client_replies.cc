@@ -307,4 +307,34 @@ TEST_F(RdcClientRepliesTest, RejectsMoreGpusThanAJobHolds) {
       ::testing::ExitedWithCode(0), "");
 }
 
+// The client sent all the field IDs it was given: rdcd refused more than a field group
+// holds, which the client returned as RDC_ST_CLIENT_ERROR, and a count larger than the
+// array made it read past the array. Like embedded RDC, it now returns RDC_ST_MAX_LIMIT
+// without reading the IDs or calling rdcd (the service here does not create field groups).
+TEST_F(RdcClientRepliesTest, RefusesMoreFieldIdsThanAFieldGroupHolds) {
+  EXPECT_EXIT(
+      {
+        bool ok = false;
+        {
+          Session session;
+          rdc_field_t ids[RDC_MAX_FIELD_IDS_PER_FIELD_GROUP + 1];
+          for (rdc_field_t& id : ids) {
+            id = RDC_FI_GPU_TEMP;
+          }
+          constexpr rdc_field_grp_t kUnset = 12345;  // must stay as it is
+          rdc_field_grp_t group = kUnset;
+          const rdc_status_t over = rdc_group_field_create(
+              session.handle(), RDC_MAX_FIELD_IDS_PER_FIELD_GROUP + 1, ids, "fields", &group);
+          const rdc_status_t huge =
+              rdc_group_field_create(session.handle(), UINT32_MAX, ids, "fields", &group);
+          ok = over == RDC_ST_MAX_LIMIT && huge == RDC_ST_MAX_LIMIT && group == kUnset;
+          if (!ok) {
+            fprintf(stderr, "status %d and %d, group %u\n", over, huge, group);
+          }
+        }
+        _exit(ok ? 0 : 1);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+
 }  // namespace

@@ -27,6 +27,7 @@ THE SOFTWARE.
 // exercising the codec directly locks down the contract that dispatch depends on.
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <cstdint>
 
@@ -120,6 +121,42 @@ TEST(EntityCodec, PartitionStringParsing) {
 
   // Out-of-range partition index (>= RDC_MAX_NUM_PARTITIONS) must be rejected.
   EXPECT_FALSE(rdc_is_partition_string("g0.99"));
+}
+
+// A number too large for an int made std::stoi() throw, which ended the calling process;
+// both helpers now reject any index out of range, however many digits it has, and bytes
+// that are not ASCII digits. A rejected string leaves the outputs as they were.
+TEST(EntityCodec, PartitionStringIndexesOutOfRange) {
+  for (const char* s : {"g99999999999.0", "g0.99999999999", "g4294967296.1", "c0.2147483648",
+                        "g128.0", "g0.8", "g\xd9.1", "g1.\xb2", "g1.2.3", "g.1", "g1."}) {
+    uint32_t socket = 11;
+    uint32_t partition = 22;
+    EXPECT_FALSE(rdc_is_partition_string(s)) << s;
+    EXPECT_FALSE(rdc_parse_partition_string(s, &socket, &partition)) << s;
+    EXPECT_EQ(socket, 11u) << s;
+    EXPECT_EQ(partition, 22u) << s;
+  }
+
+  uint32_t socket = 0;
+  uint32_t partition = 0;
+  EXPECT_TRUE(rdc_parse_partition_string("g127.7", &socket, &partition));
+  EXPECT_EQ(socket, 127u);
+  EXPECT_EQ(partition, 7u);
+  EXPECT_TRUE(rdc_parse_partition_string("c007.0", &socket, &partition));  // leading zeros
+  EXPECT_EQ(socket, 7u);
+  EXPECT_EQ(partition, 0u);
+}
+
+// A NULL output made the parse write through it. Each call runs in a child process, which
+// that crashed.
+TEST(EntityCodec, PartitionStringNullOutputs) {
+  uint32_t index = 0;
+  EXPECT_EXIT(_exit(rdc_parse_partition_string("g1.2", nullptr, &index) ? 1 : 0),
+              ::testing::ExitedWithCode(0), "");
+  EXPECT_EXIT(_exit(rdc_parse_partition_string("g1.2", &index, nullptr) ? 1 : 0),
+              ::testing::ExitedWithCode(0), "");
+  EXPECT_EXIT(_exit(rdc_parse_partition_string("g1.2", nullptr, nullptr) ? 1 : 0),
+              ::testing::ExitedWithCode(0), "");
 }
 
 }  // namespace

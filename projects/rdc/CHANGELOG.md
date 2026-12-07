@@ -46,6 +46,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **C API calls check more of their arguments** and return an error instead of crashing the process or breaking a field's cache: `get_field_id_from_name()` returns `RDC_FI_INVALID` for a NULL name, `rdc_is_partition_string()` and `rdc_parse_partition_string()` return `false` for a socket or partition number of any length that is out of range and for a NULL output, and `rdc_field_watch()` returns `RDC_ST_BAD_PARAMETER` for a `max_keep_age` that is NaN, infinite or negative, as `rdc_policy_register()` does for a NULL callback.
+  - `rdc_group_field_create()` through `rdcd` returns `RDC_ST_MAX_LIMIT` for more than 128 field IDs, as in embedded mode, without reading them; it returned `RDC_ST_CLIENT_ERROR`.
+
 - `rdcd` no longer keeps a thread and memory for each policy registration whose client went away, and no longer hangs at shutdown while policy registrations arrive. Unregistering the policies of a group also ends a registration whose client stays connected but stopped reading notifications.
 
 - All clients registered for the policies of one GPU group receive every notification. Each notification went to only one of them, and a client could miss some when several GPUs met a condition at once.

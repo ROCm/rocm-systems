@@ -450,6 +450,10 @@ rdc_status_t RdcStandaloneHandler::rdc_group_field_create(uint32_t num_field_ids
   if (!field_ids || !field_group_name || !rdc_field_group_id) {
     return RDC_ST_BAD_PARAMETER;
   }
+  // As in embedded mode: a field group holds at most this many, and the IDs are not read.
+  if (num_field_ids > RDC_MAX_FIELD_IDS_PER_FIELD_GROUP) {
+    return RDC_ST_MAX_LIMIT;
+  }
 
   ::rdc::CreateFieldGroupRequest request;
   ::rdc::CreateFieldGroupResponse reply;
