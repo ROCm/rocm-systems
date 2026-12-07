@@ -232,8 +232,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 
   comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
-  // Only when every rank has IPC Broadcast LL ready (ready == 2, which needs rcclDdaIpcLLWanted()) does the LL region
-  // above this stay free of Simple staging (dda::common::kDdaIpcLLRegionBytes); else Simple keeps the whole scratch.
+  // Only when every rank has an IPC LL tier ready (ready == 2; Broadcast, AllReduce or ReduceScatter per
+  // rcclDdaIpcLLWanted()) does the top LL region stay free of Simple staging; else Simple keeps the whole scratch.
   comm->ddaScratchBytes = bytes - (ready >= 2 ? dda::common::kDdaIpcLLRegionBytes : 0);
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
