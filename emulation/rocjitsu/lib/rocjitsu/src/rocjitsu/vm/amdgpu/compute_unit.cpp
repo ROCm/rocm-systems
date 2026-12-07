@@ -537,13 +537,7 @@ static std::unique_ptr<ComputeUnitCore> create_functional_cu(std::string name,
 
 util::Result ComputeUnitCore::validate(const Config &config, util::DiagnosticEmitter emit_error) {
   const IsaTargetRegistry &registry = default_isa_target_registry();
-  if (config.target == ROCJITSU_CODE_TARGET_INVALID) {
-    // An image links only the ISA targets it was built with; a compute unit of
-    // any other architecture would have no decoder.
-    if (registry.find(config.arch) == nullptr) {
-      return emit_error.emit() << "architecture is not linked into this image";
-    }
-  } else {
+  if (config.target != ROCJITSU_CODE_TARGET_INVALID) {
     const IsaTargetDescriptor *target_descriptor = registry.find(config.target);
     const IsaTargetBinding *target_binding = registry.find_target(config.target);
     if (target_descriptor == nullptr || target_binding == nullptr) {
@@ -561,7 +555,16 @@ util::Result ComputeUnitCore::validate(const Config &config, util::DiagnosticEmi
 
   return with_compute_unit_isa(
       config.arch,
-      [&]<GpuIsa Isa>() { return validate_compute_unit_config<Isa>(config, emit_error); },
+      [&]<GpuIsa Isa>() -> util::Result {
+        // An image links only the ISA targets it was built with; a compute unit
+        // of any other architecture would have no decoder. Checking this after
+        // the architecture-to-ISA mapping keeps an architecture that has no
+        // compute unit at all diagnosed as unsupported.
+        if (registry.find(config.arch) == nullptr) {
+          return emit_error.emit() << "architecture is not linked into this image";
+        }
+        return validate_compute_unit_config<Isa>(config, emit_error);
+      },
       emit_error);
 }
 
