@@ -1,0 +1,1 @@
+* `RCCL_DDA_IPC_BANKED_SCRATCH` (default `-1`): turns the two 8 MiB DDA IPC staging banks on or off for gfx950 and gfx942 single-node 8-rank `ncclAllReduce`, `ncclAllGather`, `ncclReduceScatter` and `ncclAllToAll`. `-1` follows the per-architecture table, `0` turns the banks off, and any other value turns them on; the banks are used only when every rank turns them on.

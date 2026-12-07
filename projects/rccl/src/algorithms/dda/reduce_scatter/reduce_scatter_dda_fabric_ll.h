@@ -4,8 +4,8 @@
  * LL-protocol reduce-scatter device kernel for the DDA fabric and single-node IPC
  * paths. Each 16-byte line holds 8 bytes of payload and two 4-byte flags; the
  * flags carry cross-rank sync, so no GPU barrier is needed. Staging uses the LL
- * region (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the
- * region past ddaScratchBytes, peer-table entries [kDdaNranks, 2*kDdaNranks).
+ * region (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
+ * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).
  *
  * Reduce-scatter combines the personalized scatter of all-to-all with the fold
  * of all-reduce: rank selfRank owns output shard selfRank, so recvbuff[i] =
