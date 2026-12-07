@@ -268,9 +268,10 @@ ParserResult Av1VideoParser::NotifyNewSequence(Av1SequenceHeader *p_seq_header, 
     video_format_params_.display_area.bottom = std::min(p_frame_header->render_size.render_height, pic_height_);
     video_format_params_.bitrate = 0;
 
-    // Display aspect ratio
-    int disp_width = (video_format_params_.display_area.right - video_format_params_.display_area.left);
-    int disp_height = (video_format_params_.display_area.bottom - video_format_params_.display_area.top);
+    // Display aspect ratio. 6.8.6: the render size is the intended display size, so it gives the
+    // ratio even where the rectangle above is bounded by the coded size.
+    int disp_width = p_frame_header->render_size.render_width;
+    int disp_height = p_frame_header->render_size.render_height;
     int gcd = std::gcd(disp_width, disp_height); // greatest common divisor
     if (gcd) {
         video_format_params_.display_aspect_ratio.x = disp_width / gcd;
