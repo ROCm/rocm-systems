@@ -184,6 +184,38 @@ static uint32_t check_sdma(hsa_agent_t gpu, hsa_queue_t *q) {
   return id;
 }
 
+static void check_external_semaphores(hsa_agent_t gpu, hsa_queue_t *compute,
+                                      hsa_queue_t *sdma) {
+  /* KFD has no external semaphore import. A nonzero placeholder exercises
+     the provider's unsupported branch. Neither call may submit a packet. */
+  const hsa_amd_external_semaphore_handle_descriptor_t desc = {
+      .type = HSA_AMD_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD,
+      .handle.fd = -1};
+  hsa_amd_external_semaphore_t empty = {0}, placeholder = {.handle = 1};
+  EXPECT(hsa_amd_external_semaphore_handle_open(gpu, NULL, &empty),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_amd_external_semaphore_handle_open(gpu, &desc, &empty),
+         (hsa_status_t)HSA_STATUS_ERROR_NOT_SUPPORTED);
+  REQUIRE(!empty.handle);
+  EXPECT(hsa_amd_queue_signal_external_semaphore(NULL, placeholder, 1),
+         HSA_STATUS_ERROR_INVALID_QUEUE);
+  EXPECT(hsa_amd_queue_wait_external_semaphore(NULL, placeholder, 1),
+         HSA_STATUS_ERROR_INVALID_QUEUE);
+  EXPECT(hsa_amd_queue_signal_external_semaphore(sdma, placeholder, 1),
+         HSA_STATUS_ERROR_INVALID_QUEUE);
+  EXPECT(hsa_amd_queue_wait_external_semaphore(sdma, placeholder, 1),
+         HSA_STATUS_ERROR_INVALID_QUEUE);
+  EXPECT(hsa_amd_queue_signal_external_semaphore(compute, empty, 1),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_amd_queue_wait_external_semaphore(compute, empty, 1),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_amd_queue_signal_external_semaphore(compute, placeholder, 1),
+         (hsa_status_t)HSA_STATUS_ERROR_NOT_SUPPORTED);
+  EXPECT(hsa_amd_queue_wait_external_semaphore(compute, placeholder, 1),
+         (hsa_status_t)HSA_STATUS_ERROR_NOT_SUPPORTED);
+  REQUIRE(hsa_queue_load_write_index_relaxed(compute) == 0);
+}
+
 static void check_batch(hsa_agent_t gpu) {
   /* A recognized but unavailable engine precedes a malformed descriptor.
      Both neighboring successful queues must remain independently usable. */
@@ -208,6 +240,8 @@ static void check_batch(hsa_agent_t gpu) {
   REQUIRE(hardware(compute, gpu, HSA_AMD_QUEUE_ENGINE_COMPUTE) !=
           hardware(sdma, gpu, HSA_AMD_QUEUE_ENGINE_SDMA));
   REQUIRE(compute->id != sdma->id);
+  check_external_semaphores(gpu, compute, sdma);
+  EXPECT(hsa_amd_counted_queue_release(compute), HSA_STATUS_ERROR);
   check_compute(gpu, compute);
   uint32_t engine = check_sdma(gpu, sdma);
   CHECK(hsa_queue_inactivate(sdma));
@@ -313,7 +347,44 @@ static void check_live(hsa_queue_t **live, const uint32_t *ids,
   }
 }
 
+/* Reserve through one logical handle, then publish through its sibling.
+   Hardware completion checks the common ring, indices and doorbell. */
+static void shared_dispatch(hsa_queue_t *a, hsa_queue_t *b) {
+  hsa_signal_t done;
+  CHECK(hsa_signal_create(1, 0, NULL, &done));
+  REQUIRE(hsa_queue_add_write_index_relaxed(a, 1) == 0);
+  REQUIRE(hsa_queue_load_write_index_scacquire(b) == 1);
+  hsa_barrier_and_packet_t *slot = b->base_address;
+  const hsa_barrier_and_packet_t packet = {.completion_signal = done};
+  memcpy((char *)slot + sizeof(slot->header),
+         (const char *)&packet + sizeof(packet.header),
+         sizeof(packet) - sizeof(packet.header));
+  uint16_t header =
+      (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) |
+      (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+      (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+  __atomic_store_n(&slot->header, header, __ATOMIC_RELEASE);
+  hsa_signal_store_screlease(b->doorbell_signal, 0);
+  while (hsa_signal_wait_scacquire(done, HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
+                                   HSA_WAIT_STATE_BLOCKED) != 0)
+    ;
+  CHECK(hsa_signal_destroy(done));
+}
+
 static void check_counted(hsa_agent_t gpu) {
+  const hsa_amd_queue_priority_t normal = HSA_AMD_QUEUE_PRIORITY_NORMAL;
+  hsa_queue_t *out = NULL;
+  EXPECT(hsa_amd_counted_queue_acquire(gpu, HSA_QUEUE_TYPE_SINGLE, normal, NULL,
+                                       NULL, 0, &out),
+         HSA_STATUS_ERROR_INVALID_QUEUE_CREATION);
+  EXPECT(hsa_amd_counted_queue_acquire(gpu, HSA_QUEUE_TYPE_MULTI,
+                                       (hsa_amd_queue_priority_t)UINT32_MAX,
+                                       NULL, NULL, 0, &out),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_amd_counted_queue_acquire(gpu, HSA_QUEUE_TYPE_MULTI, normal, NULL,
+                                       NULL, 0, NULL),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  REQUIRE(!out);
   hsa_queue_t *low = acquire(gpu, HSA_AMD_QUEUE_PRIORITY_LOW);
   const uint32_t low_id = hardware(low, gpu, HSA_AMD_QUEUE_ENGINE_COMPUTE);
   EXPECT(hsa_amd_queue_set_priority(low, HSA_AMD_QUEUE_PRIORITY_NORMAL),
@@ -336,6 +407,13 @@ static void check_counted(hsa_agent_t gpu) {
       REQUIRE(ids[i] == pool[slot] && uses[slot] <= uses[1 - slot]);
       ++uses[slot];
       check_live(live, ids, i + 1);
+    }
+    if (order == 23) {
+      unsigned sibling = 1;
+      while (sibling < 4 && ids[sibling] != ids[0])
+        ++sibling;
+      REQUIRE(sibling < 4);
+      shared_dispatch(live[0], live[sibling]);
     }
     /* Mixed-radix selection visits all 4! release orders. Compact the live
        set before releasing a handle so it can never be queried afterward. */
