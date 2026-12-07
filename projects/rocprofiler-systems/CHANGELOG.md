@@ -4,6 +4,14 @@
 
 Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.amd.com/projects/rocprofiler-systems/en/latest/](https://rocm.docs.amd.com/projects/rocprofiler-systems/en/latest/).
 
+## ROCm Systems Profiler 1.11.0 for ROCm 10.4 (unreleased)
+
+### Resolved issues
+
+- Fixed process sampler counter tracks, such as GPU, CPU, and NIC metrics, showing their
+  last value across a paused stretch when several `--selected-regions` regions closed
+  during one sampler sweep. Each region close now records its own zero-valued sample.
+
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 
 ### Added

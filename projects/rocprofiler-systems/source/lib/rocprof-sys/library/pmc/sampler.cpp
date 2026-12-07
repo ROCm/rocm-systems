@@ -7,6 +7,7 @@
 
 #include "common/clocks.hpp"
 #include "library/pmc/collectors/common/collector_slice.hpp"
+#include "library/pmc/collectors/common/pending_pauses.hpp"
 #include "library/pmc/collectors/common/settings.hpp"
 #include "library/pmc/collectors/gpu/cache_policy.hpp"
 #include "library/pmc/collectors/gpu/collector.hpp"
@@ -57,6 +58,7 @@
 #include <timemory/mpl/type_traits.hpp>
 #include <timemory/utility/locking.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <memory>
@@ -174,9 +176,9 @@ std::vector<collectors::collector_slice> g_collector_slices;
 
 std::atomic<bool> g_reinit_pending{ false };
 
-// Timestamp of a pause whose zero-valued sample could not be written because the
-// sampling thread held the AMD SMI lock. Zero means nothing is outstanding.
-std::atomic<std::int64_t> g_pending_pause_ts{ 0 };
+// Pauses whose zero-valued samples could not be written because the sampling thread
+// held the AMD SMI lock.
+collectors::pending_pauses g_pending_pauses;
 
 // Requires type_mutex<category::amd_smi> to be held.
 void
@@ -192,6 +194,21 @@ write_pause_samples(std::int64_t timestamp)
         g_gpu_perf_counter_collector->pause(timestamp);
     }
 #endif
+}
+
+// Requires type_mutex<category::amd_smi> to be held. The queue is emptied while the
+// lock is held so that pauses reach the trace cache oldest first.
+void
+write_pending_pause_samples()
+{
+    const auto timestamps = g_pending_pauses.take_all();
+
+    if(pmc::get_state() != state::process::Active || !is_initialized())
+    {
+        return;
+    }
+
+    std::ranges::for_each(timestamps, write_pause_samples);
 }
 
 // Tears down the AMD SMI collector slices and marks the sampler uninitialized.
@@ -303,6 +320,10 @@ sample()
         g_gpu_perf_counter_collector->sample(timestamp);
     }
 #endif
+
+    // Pauses raised during this sweep were queued instead of written, so write them
+    // now rather than waiting for the next wake.
+    write_pending_pause_samples();
 }
 
 void
@@ -394,45 +415,33 @@ post_process()
 void
 pause()
 {
-    const auto timestamp = static_cast<std::int64_t>(clocks::timeline::now_ns());
+    g_pending_pauses.push(static_cast<std::int64_t>(clocks::timeline::now_ns()));
 
     // sample() holds this lock for a whole AMD SMI sweep, and the caller is an
-    // application thread leaving a traced region. Hand the timestamp to the
+    // application thread leaving a traced region. Leave the pause queued for the
     // sampling thread rather than waiting for the sweep to finish.
     const std::unique_lock pause_lock{ type_mutex<category::amd_smi>(),
                                        std::try_to_lock };
 
     if(!pause_lock.owns_lock())
     {
-        g_pending_pause_ts.store(timestamp, std::memory_order_release);
         return;
     }
 
-    if(pmc::get_state() != state::process::Active || !is_initialized())
-    {
-        return;
-    }
-
-    write_pause_samples(timestamp);
+    write_pending_pause_samples();
 }
 
 void
 flush_pending_pause()
 {
-    const auto timestamp = g_pending_pause_ts.exchange(0, std::memory_order_acq_rel);
-    if(timestamp == 0)
+    if(g_pending_pauses.empty())
     {
         return;
     }
 
     auto_lock_t pause_lock{ type_mutex<category::amd_smi>() };
 
-    if(pmc::get_state() != state::process::Active || !is_initialized())
-    {
-        return;
-    }
-
-    write_pause_samples(timestamp);
+    write_pending_pause_samples();
 }
 
 void
@@ -487,11 +496,15 @@ prefork_lock_sampler()
     // Child that inherits the locked mutex needs to use
     // postfork_child_reset_sampler_lock()
     type_mutex<category::amd_smi>().lock();
+    // The pause queue is locked too, so a thread cannot be inside push()/take_all()
+    // at fork time and leave the child with a lock that nobody will release.
+    g_pending_pauses.lock();
 }
 
 void
 postfork_parent_unlock_sampler()
 {
+    g_pending_pauses.unlock();
     // Same kernel tid as thread that called prefork_lock_sampler(),
     // so the unlock succeeds
     type_mutex<category::amd_smi>().unlock();
@@ -508,6 +521,9 @@ postfork_child_reset_sampler_lock()
         std::remove_reference<decltype(type_mutex<category::amd_smi>())>::type;
     auto& _m = type_mutex<category::amd_smi>();
     ::new(static_cast<void*>(&_m)) mutex_type{};
+    // A spin lock has no owner thread, so the child can release the copy of the
+    // queue lock that prefork_lock_sampler() left locked.
+    g_pending_pauses.unlock();
 }
 
 #if ROCPROFILER_VERSION >= 600
