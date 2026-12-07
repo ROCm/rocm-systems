@@ -307,10 +307,6 @@ void TestPerfCntrReadWrite::testDestroyedHandle(amdsmi_processor_handle dv_ind) 
   }
 
   ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &old_handle);
-  if (ret == AMDSMI_STATUS_NOT_SUPPORTED || ret == AMDSMI_STATUS_NO_PERM) {
-    std::cout << "\tCannot create a counter on this device. Skipping." << std::endl;
-    return;
-  }
   ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS);
   // Stopping a counter that never started fails, but the counter is freed anyway.
   ASSERT_NE(amdsmi_gpu_destroy_counter(old_handle), AMDSMI_STATUS_INVAL);
@@ -335,12 +331,8 @@ void TestPerfCntrReadWrite::testDestroyedHandle(amdsmi_processor_handle dv_ind) 
 void TestPerfCntrReadWrite::testConcurrentDestroy(amdsmi_processor_handle dv_ind) {
   for (int i = 0; i < 200; ++i) {
     amdsmi_event_handle_t handle;
-    amdsmi_status_t ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle);
-    if (ret == AMDSMI_STATUS_NOT_SUPPORTED || ret == AMDSMI_STATUS_NO_PERM) {
-      std::cout << "\tCannot create a counter on this device. Skipping." << std::endl;
-      return;
-    }
-    ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS);
+    ASSERT_EQ(amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle),
+              AMDSMI_STATUS_SUCCESS);
 
     std::atomic<bool> go{false};
     amdsmi_status_t first;
@@ -400,18 +392,25 @@ void TestPerfCntrReadWrite::testUseRacingDestroy(amdsmi_processor_handle dv_ind)
   }
 }
 
-// Shutting down frees every counter, so a handle must not outlive it.
+// INVAL, or NOT_INIT should the counter APIs ever check for initialization first.
+static bool IsInvalOrNotInit(amdsmi_status_t ret) {
+  return ret == AMDSMI_STATUS_INVAL || ret == AMDSMI_STATUS_NOT_INIT;
+}
+
+// The final shutdown frees every counter, so a handle must not outlive it.
 void TestPerfCntrReadWrite::testHandleAfterShutdown(amdsmi_processor_handle dv_ind) {
   amdsmi_event_handle_t handle;
   amdsmi_counter_value_t val;
 
-  amdsmi_status_t ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle);
-  if (ret == AMDSMI_STATUS_NOT_SUPPORTED || ret == AMDSMI_STATUS_NO_PERM) {
-    std::cout << "\tCannot create a counter on this device. Skipping." << std::endl;
-    return;
-  }
-  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle),
+            AMDSMI_STATUS_SUCCESS);
   ASSERT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
+
+  EXPECT_PRED1(IsInvalOrNotInit, amdsmi_gpu_read_counter(handle, &val));
+  EXPECT_PRED1(IsInvalOrNotInit,
+               amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr));
+  EXPECT_PRED1(IsInvalOrNotInit, amdsmi_gpu_destroy_counter(handle));
+
   ASSERT_EQ(amdsmi_init(AMDSMI_INIT_AMD_GPUS), AMDSMI_STATUS_SUCCESS);
 
   EXPECT_EQ(amdsmi_gpu_read_counter(handle, &val), AMDSMI_STATUS_INVAL);

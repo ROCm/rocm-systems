@@ -70,6 +70,7 @@ class Event {
 };
 
 // Never-reused IDs: a destroyed handle never refers to a newer Event; unknown IDs return nullptr.
+// ClearEvents() drops every Event on the final shutdown.
 rsmi_event_handle_t AddEvent(std::shared_ptr<Event> event);
 std::shared_ptr<Event> FindEvent(rsmi_event_handle_t handle);
 std::shared_ptr<Event> RemoveEvent(rsmi_event_handle_t handle);
