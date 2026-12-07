@@ -39,6 +39,14 @@ THE SOFTWARE.
 namespace amd {
 namespace rdc {
 
+namespace {
+// rdcd's progress messages, printed as the client library printed them before it passed them
+// to the callback.
+void print_progress(void* /*cookie*/, void* message) {
+  std::cout << "LOG: " << static_cast<const char*>(message) << std::endl;
+}
+}  // namespace
+
 RdciDiagSubSystem::RdciDiagSubSystem() : diag_ops_(DIAG_RUN), run_level_(RDC_DIAG_LVL_SHORT) {}
 
 RdciDiagSubSystem::~RdciDiagSubSystem() {}
@@ -157,8 +165,9 @@ void RdciDiagSubSystem::process() {
   if (response == nullptr) {
     throw RdcException(RDC_ST_INSUFF_RESOURCES, "Not enough memory for the diagnostic results");
   }
+  rdc_diag_callback_t progress = {print_progress, nullptr};
   result = rdc_diagnostic_run(rdc_handle_, group_id_, run_level_, config_test_.c_str(),
-                              config_test_.length(), response.get(), nullptr);
+                              config_test_.length(), response.get(), &progress);
 
   if (result != RDC_ST_OK) {
     std::string error_msg = rdc_status_string(result);

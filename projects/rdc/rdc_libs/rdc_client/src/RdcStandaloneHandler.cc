@@ -709,11 +709,23 @@ rdc_status_t RdcStandaloneHandler::rdc_field_unwatch(rdc_gpu_group_t group_id,
 }
 
 // Diagnostic API
+
+namespace {
+// A progress message of rdcd goes to the caller's callback, as in embedded mode. The library
+// prints nothing.
+void pass_on_progress(const std::string& message, rdc_diag_callback_t* callback) {
+  if (callback != nullptr && callback->callback != nullptr) {
+    std::string text = message;
+    callback->callback(callback->cookie, text.data());
+  }
+}
+}  // namespace
+
 rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
                                                       rdc_diag_level_t level, const char* config,
                                                       size_t config_size,
                                                       rdc_diag_response_t* response,
-                                                      rdc_diag_callback_t* /*callback*/) {
+                                                      rdc_diag_callback_t* callback) {
   if (!response) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -724,7 +736,8 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
   request.set_group_id(group_id);
   request.set_level(level);
   if (config != nullptr) {
-    request.set_config(config);
+    // config_size bytes, as in embedded mode: the configuration needs no terminating NUL.
+    request.set_config(config, config_size);
   }
   request.set_config_size(config_size);
 
@@ -739,8 +752,7 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
   rdc_status_t run_status = RDC_ST_OK;
   while (reader->Read(&reply)) {
     if (reply.has_log()) {
-      // TODO: Add different logging levels
-      std::cout << "LOG: " << reply.log() << std::endl;
+      pass_on_progress(reply.log(), callback);
       continue;
     }
     if (reply.status() != RDC_ST_OK) {
@@ -797,7 +809,7 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
                                                      rdc_diag_test_cases_t test_case,
                                                      const char* config, size_t config_size,
                                                      rdc_diag_test_result_t* to_result,
-                                                     rdc_diag_callback_t* /*callback*/) {
+                                                     rdc_diag_callback_t* callback) {
   if (!to_result) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -807,7 +819,8 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
 
   request.set_group_id(group_id);
   if (config != nullptr) {
-    request.set_config(config);
+    // config_size bytes, as in embedded mode: the configuration needs no terminating NUL.
+    request.set_config(config, config_size);
   }
   request.set_config_size(config_size);
   request.set_test_case(static_cast<::rdc::DiagnosticTestCaseRunRequest_TestCaseType>(test_case));
@@ -818,7 +831,7 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
   rdc_status_t run_status = RDC_ST_OK;
   while (reader->Read(&reply)) {
     if (reply.has_log()) {
-      std::cout << "LOG: " << reply.log() << std::endl;
+      pass_on_progress(reply.log(), callback);
       continue;
     }
     if (reply.status() != RDC_ST_OK) {

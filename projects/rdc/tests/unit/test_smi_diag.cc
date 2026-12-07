@@ -1336,3 +1336,75 @@ TEST(SmiDiagModule, ACustomRunLogsNothingAtErrorLevel) {
   for (size_t pos = 0; (pos = log.find(" ERROR ", pos)) != std::string::npos; ++pos) ++errors;
   EXPECT_EQ(errors, 0u) << log;
 }
+
+// A level other than the three ran no test (RDC_DIAG_LVL_INVALID, or a value that does not
+// fit in a signed int) or the short run (above RDC_DIAG_LVL_LONG), and returned RDC_ST_OK.
+TEST(SmiDiagModule, ALevelOtherThanShortMediumOrLongIsABadParameter) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto response = std::make_unique<rdc_diag_response_t>();
+  rdc_group_info_t gpus = group_of(1);
+  for (uint32_t value : {0u, 4u, 99u, 0xFFFFFFFFu}) {
+    // As a client can send it: the value is copied into the enum's bytes, not converted.
+    rdc_diag_level_t level;
+    static_assert(sizeof(level) == sizeof(value), "rdc_diag_level_t has 32 bits");
+    std::memcpy(&level, &value, sizeof(level));
+    EXPECT_EQ(diag.rdc_diagnostic_run(gpus, level, nullptr, 0, response.get(), nullptr),
+              RDC_ST_BAD_PARAMETER)
+        << "level " << value;
+  }
+  EXPECT_TRUE(module->gpu_counts.empty());
+  for (rdc_diag_level_t level : {RDC_DIAG_LVL_SHORT, RDC_DIAG_LVL_MED, RDC_DIAG_LVL_LONG}) {
+    EXPECT_EQ(diag.rdc_diagnostic_run(gpus, level, nullptr, 0, response.get(), nullptr), RDC_ST_OK)
+        << "level " << level;
+    EXPECT_EQ(response->results_count, 1u) << "level " << level;
+  }
+}
+
+// A custom configuration ran no test and returned RDC_ST_OK. A configuration of 0 bytes is
+// none.
+TEST(SmiDiagModule, ACustomConfigurationIsNotSupported) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto response = std::make_unique<rdc_diag_response_t>();
+  rdc_group_info_t gpus = group_of(1);
+  EXPECT_EQ(diag.rdc_diagnostic_run(gpus, RDC_DIAG_LVL_SHORT, "abc", 3, response.get(), nullptr),
+            RDC_ST_NOT_SUPPORTED);
+  EXPECT_TRUE(module->gpu_counts.empty());
+  EXPECT_EQ(diag.rdc_diagnostic_run(gpus, RDC_DIAG_LVL_SHORT, "abc", 0, response.get(), nullptr),
+            RDC_ST_OK);
+  EXPECT_EQ(module->gpu_counts.size(), 1u);
+}
+
+namespace {
+
+// The progress messages that the callback got, with their cookies.
+std::vector<std::pair<void*, std::string>> g_progress;
+
+void record_progress(void* cookie, void* message) {
+  g_progress.emplace_back(cookie, static_cast<const char*>(message));
+}
+
+}  // namespace
+
+// The callback was not called when its cookie was NULL.
+TEST(SmiDiagModule, TheCallbackGetsItsCookieAlsoANullOne) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto response = std::make_unique<rdc_diag_response_t>();
+  rdc_group_info_t gpus = group_of(1);
+  int cookie = 0;
+  for (void* given : {static_cast<void*>(&cookie), static_cast<void*>(nullptr)}) {
+    g_progress.clear();
+    rdc_diag_callback_t callback = {record_progress, given};
+    EXPECT_EQ(
+        diag.rdc_diagnostic_run(gpus, RDC_DIAG_LVL_SHORT, nullptr, 0, response.get(), &callback),
+        RDC_ST_OK);
+    const std::vector<std::pair<void*, std::string>> want = {
+        {given, "DiagnosticRun started"}, {given, "Test 1 / 1"}, {given, "DiagnosticRun finished"}};
+    EXPECT_EQ(g_progress, want) << "cookie " << given;
+  }
+}

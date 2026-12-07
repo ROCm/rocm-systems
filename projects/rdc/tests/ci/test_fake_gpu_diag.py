@@ -35,6 +35,7 @@ DETAILS = " =============== Diagnostic Details =================="
 LIMITS = 13
 NO_LIMIT = "No temperature or voltage limit could be compared."
 STACK_LIMIT = 2 << 20  # a diagnostic response is about 7 MB
+RDC_ST_NOT_SUPPORTED = 1  # rdci exits with the status of a call that failed
 
 
 def _small_stack():
@@ -236,11 +237,12 @@ def test_each_check_of_an_empty_group_is_skipped(tools, tmp_path):
         assert _info(check, "The group has no GPU.") in details, details
 
 
-def test_a_custom_run_logs_no_error(tools, tmp_path):
+def test_a_custom_run_is_not_supported_and_logs_no_error(tools, tmp_path):
     with _rdcd(tools, tmp_path) as d:
         gid = _group(d, "custom", range(NUM_GPUS))
         for _ in range(3):
-            d.ok("diag", "-g", gid, "-r", "1", "-c", "custom", timeout=60)
+            r = d.rdci("diag", "-g", gid, "-r", "1", "-c", "custom", timeout=60)
+            assert r.returncode == RDC_ST_NOT_SUPPORTED, f"{r.returncode}\n{r.stdout}{r.stderr}"
         log = d.out_log.read_text(errors="replace")
     errors = [line for line in log.splitlines() if " ERROR " in line]
     assert not [line for line in errors if "Custom diagnostic run" in line], errors
