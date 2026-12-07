@@ -129,7 +129,8 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
   const size_t phys_occ = phys_simds * std::min(MaxWavesPerSimd, GprWaves);
   int wave_slot_limit_per_cu = waves_per_block > 0
       ? static_cast<int>(phys_occ / waves_per_block) : INT_MAX;
-  int named_barriers_limit_per_cu = std::min(64u, named_barriers_per_block);
+  int named_barriers_limit_per_cu = named_barriers_per_block != 0?
+    static_cast<int>(64u / named_barriers_per_block) : INT_MAX;
 
   // Scale to WGP if the kernel uses WGP mode (2 physical CUs per scheduling unit)
   if (wrkGrpInfo->isWGPMode_) {
