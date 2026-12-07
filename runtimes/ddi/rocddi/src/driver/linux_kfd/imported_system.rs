@@ -484,10 +484,20 @@ impl DrmImportedSystem {
 
     pub(crate) fn free(&mut self) -> Result<(), Error> {
         self.freeing = true;
-        while let Some(mapping) = self.mappings.last_mut() {
+        // Each VM can detach independently. Preserve the common address and
+        // backing until every detach succeeds, even if the caller cannot retry.
+        let mut first_error = None;
+        for index in (0..self.mappings.len()).rev() {
+            let mapping = &mut self.mappings[index];
             mapping.retiring = true;
-            mapping.mapping.free()?;
-            self.mappings.pop();
+            if let Err(error) = mapping.mapping.free() {
+                first_error.get_or_insert(error);
+            } else {
+                self.mappings.remove(index);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         if let Some(host) = &mut self.host {
             host.free()?;
@@ -728,6 +738,67 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn system_import_free_attempts_each_vm_and_retries_only_unfinished_work() {
+        use super::super::errno;
+        use drm::TestCall::*;
+
+        for both_fail in [false, true] {
+            let devices = fixtures();
+            let mut imported = drm::with_script(
+                [
+                    ImportGem(11),
+                    CreateSyncobj(1),
+                    Map(Ok(())),
+                    Wait(Ok(())),
+                    ImportGem(22),
+                    CreateSyncobj(2),
+                    Map(Ok(())),
+                    Wait(Ok(())),
+                ],
+                || mapped(&devices).unwrap(),
+            );
+
+            let mut calls = vec![Unmap(Ok(())), Wait(Err(errno::EIO)), Unmap(Ok(()))];
+            if both_fail {
+                calls.push(Wait(Err(errno::EINVAL)));
+            } else {
+                calls.extend([Wait(Ok(())), CloseGem(Ok(()))]);
+            }
+            let error = drm::with_script(calls, || imported.free().unwrap_err());
+            assert_eq!(
+                error.native_status().unwrap().errno_code(),
+                Some(errno::EIO)
+            );
+            assert_eq!(imported.mappings.len(), if both_fail { 2 } else { 1 });
+            assert!(imported.mappings.iter().all(|entry| entry.retiring));
+            assert!(imported.host.is_some());
+            assert!(imported.address.is_some());
+            assert!(imported.memory.is_some());
+
+            // The outstanding UNMAPs were submitted. Resume their waits without replay.
+            let mut retry = vec![Wait(Ok(())), CloseGem(Ok(()))];
+            if both_fail {
+                retry.extend([Wait(Ok(())), CloseGem(Ok(()))]);
+            }
+            retry.extend([DestroySyncobj, DestroySyncobj]);
+            drm::with_script(retry, || {
+                imported.free().unwrap();
+                assert!(imported.host.is_none());
+                assert!(imported.address.is_none());
+                assert!(imported.memory.is_none());
+                for device in &devices {
+                    device
+                        .vmem
+                        .lock()
+                        .unwrap()
+                        .close(device.render().unwrap())
+                        .unwrap();
+                }
+            });
+        }
     }
 
     #[test]
