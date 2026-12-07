@@ -1202,24 +1202,6 @@ TEST_F(NetIbCastGinDataMicrotest, IPut_UnsetEnvAndPortMax_SplitsAtThePortValue) 
                    IBV_SEND_SIGNALED);
 }
 
-TEST_F(NetIbCastGinDataMicrotest, IPut_Gfx1250AndUnsetEnv_SplitsAt256MiB) {
-  constexpr uint32_t kCap = 256u * kMiB;
-  constexpr size_t kSize = (size_t)kCap + 128;
-  ScopedHook props(g_hipGetDeviceProperties, [](hipDeviceProp_t* prop, int) {
-    *prop = hipDeviceProp_t{};
-    std::snprintf(prop->gcnArchName, sizeof(prop->gcnArchName), "gfx1250:sramecc+:xnack-");
-    return hipSuccess;
-  });
-  ApplyMaxMsgSize(-1, 0);
-  EXPECT_EQ(IbCastMaxPostSendBytes, kCap);
-  void* request = nullptr;
-  ASSERT_EQ(IbCastRmaIbProxy.iput(proxyCtx_, 0, 8, &src_, kSize, 16, &dst_, 1, 0, &request), ncclSuccess);
-  ASSERT_EQ(posted_.size(), 2u);
-  ExpectDataChunks(2, IBV_WR_RDMA_WRITE, kIPutLocal, kIPutRemote, kIPutLkey, kIPutRkey, kCap, kSize,
-                   IBV_SEND_SIGNALED);
-  EXPECT_EQ(static_cast<struct ncclIbRequest*>(request)->events[0], 1);
-}
-
 TEST_F(NetIbCastGinDataMicrotest, IPut_RequestedCapBelowOneMiB_PostsOneMiBChunks) {
   constexpr size_t kSize = 2u * kMiB + 64;
   ApplyMaxMsgSize(4096, 0);
@@ -1256,13 +1238,8 @@ TEST_F(NetIbCastGinDataMicrotest, IPut_TwoPorts_UsesTheSmallerLimit) {
   EXPECT_EQ(IbCastMaxPostSendBytes, kSmaller);
 }
 
-TEST_F(NetIbCastGinDataMicrotest, IPut_RequestedCap_OverridesGfx1250AndThePort) {
+TEST_F(NetIbCastGinDataMicrotest, IPut_RequestedCap_OverridesThePort) {
   constexpr uint32_t kRequested = 512u * kMiB;
-  ScopedHook props(g_hipGetDeviceProperties, [](hipDeviceProp_t* prop, int) {
-    *prop = hipDeviceProp_t{};
-    std::snprintf(prop->gcnArchName, sizeof(prop->gcnArchName), "gfx1250:sramecc+:xnack-");
-    return hipSuccess;
-  });
   ApplyMaxMsgSize(kRequested, 2u * kMiB);
   EXPECT_EQ(IbCastMaxPostSendBytes, kRequested);
 }

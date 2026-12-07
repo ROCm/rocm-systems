@@ -820,11 +820,10 @@ internal slot.
           write-with-immediate.
       - | Integer bytes. Default: ``-1`` (unset).
         | A positive value explicitly sets the cap, overriding the automatic
-          gfx1250 and port limits. The result is raised to at least 1 MiB and
+          port limits. The result is raised to at least 1 MiB and
           rounded down to a multiple of 128 bytes.
-        | When unset, gfx1250 is limited to 256 MiB and every architecture is
-          limited by the smallest non-zero port ``max_msg_sz`` across devices.
-          A port that reports 0 does not participate. The same 1 MiB floor and
+        | When unset, the cap is the smallest non-zero port ``max_msg_sz``
+          across devices. A port that reports 0 does not participate. The same 1 MiB floor and
           128-byte rounding apply. ``0`` is treated as unset.
 
     * - | ``RCCL_NET_SHARED_HOST_HUGEPAGES``
