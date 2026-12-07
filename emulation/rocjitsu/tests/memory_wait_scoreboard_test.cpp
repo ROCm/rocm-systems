@@ -6715,6 +6715,22 @@ TEST(MemoryWaitFootprintTest, DppCompareWaitsMatchUnpermutedReadsAndModifierStag
   }
 }
 
+TEST(MemoryWaitFootprintTest, Gfx10ArithmeticDppWaitsRespectBoundControl) {
+  // Inactive source, BC=0, FI=0. The encoded first VGPR is v2.
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    std::vector<std::vector<uint32_t>> cases;
+    for (const auto op :
+         {rdna1::kVAddF16Vop2, rdna1::kVSubF16Vop2, rdna1::kVSubrevF16Vop2, rdna1::kVMulF16Vop2,
+          rdna1::kVFmacF16Vop2, rdna1::kVFmacF32Vop2, rdna1::kVMulLegacyF32Vop2}) {
+      const auto inst = rdna1::build_vop2(op, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 4});
+      cases.push_back({inst[0], 0xff011102u});
+    }
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(arch, width, 16, cases);
+    }
+  }
+}
+
 TEST(MemoryWaitFootprintTest, PackedDppFmacReadsGenerationSpecificSourceBytes) {
   // v_pk_fmac_f16 v4, v2, v1 row_shr:1, or DPP8 pair swap.
   const std::vector<std::vector<uint32_t>> cases{{0x780802fau, 0x1f011102u},
