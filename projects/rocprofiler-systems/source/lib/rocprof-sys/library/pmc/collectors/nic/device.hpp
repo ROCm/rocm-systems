@@ -7,6 +7,7 @@
 #include "logger/debug.hpp"
 
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -22,7 +23,7 @@ namespace rocprofsys::pmc::collectors::nic
 // Contract the NIC collector requires of its backend (the data producer).
 template <typename Backend>
 concept nic_backend_contract =
-    requires(const Backend& const_backend, Backend& backend, std::uint8_t port) {
+    requires(const Backend& const_backend, Backend& backend, std::uint32_t port) {
         { const_backend.get_nic_asic_info() } -> std::same_as<asic_info>;
         { const_backend.get_nic_pci_address() } -> std::same_as<pci_address>;
         { const_backend.get_nic_port_info() } -> std::same_as<port_info>;
@@ -79,7 +80,7 @@ public:
         try
         {
             auto const rdma   = m_backend->get_nic_rdma_info();
-            m_rdma_port_count = rdma.port_count;
+            m_rdma_port_count = rdma.ports.size();
         } catch(const std::runtime_error& e)
         {
             LOG_DEBUG("NIC device [{}]: {}", m_index, e.what());
@@ -238,7 +239,7 @@ private:
     std::string                m_product_name;
     std::string                m_vendor_name;
     std::optional<pci_address> m_pci_address;
-    std::uint8_t               m_rdma_port_count = 0;
+    std::size_t                m_rdma_port_count = 0;
 };
 
 }  // namespace rocprofsys::pmc::collectors::nic

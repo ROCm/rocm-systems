@@ -7,6 +7,7 @@
 
 #include <gmock/gmock.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -126,16 +127,23 @@ struct mock_nic_port_info_t
     mock_nic_port_t ports[1]  = {};  // NOLINT(cppcoreguidelines-avoid-c-arrays)
 };
 
+struct mock_nic_rdma_port_info_t
+{
+    const char*  netdev    = "";
+    std::uint8_t rdma_port = 0;
+};
+
 struct mock_rdma_dev_info_t
 {
-    std::uint8_t num_rdma_ports = 0;
+    const char*                              rdma_dev       = "";
+    std::uint8_t                             num_rdma_ports = 0;
+    std::array<mock_nic_rdma_port_info_t, 2> rdma_port_info{};
 };
 
 struct mock_nic_rdma_devices_info_t
 {
-    std::uint32_t num_rdma_dev = 0;
-    mock_rdma_dev_info_t
-        rdma_dev_info[1] = {};  // NOLINT(cppcoreguidelines-avoid-c-arrays)
+    std::uint32_t                       num_rdma_dev = 0;
+    std::array<mock_rdma_dev_info_t, 2> rdma_dev_info{};
 };
 
 struct mock_nic_stat_t
@@ -194,7 +202,7 @@ struct gmock_backend_api
     MOCK_METHOD(mock_status_t, get_nic_rdma_dev_info,
                 (std::uint64_t handle, mock_nic_rdma_devices_info_t* out));
     MOCK_METHOD(mock_status_t, get_nic_rdma_port_statistics,
-                (std::uint64_t handle, std::uint8_t port_idx, std::uint32_t* count,
+                (std::uint64_t handle, std::uint32_t port_idx, std::uint32_t* count,
                  mock_nic_stat_t* stats));
 };
 
@@ -327,7 +335,7 @@ struct mock_backend
         return g_mock_backend->get_nic_rdma_dev_info(handle, out);
     }
 
-    status_t get_nic_rdma_port_statistics(processor_handle handle, std::uint8_t port_idx,
+    status_t get_nic_rdma_port_statistics(processor_handle handle, std::uint32_t port_idx,
                                           std::uint32_t* count, nic_stat_t* stats) const
     {
         return g_mock_backend->get_nic_rdma_port_statistics(handle, port_idx, count,

@@ -202,7 +202,11 @@ protected:
 
         EXPECT_CALL(backend, get_nic_rdma_info())
             .Times(1)
-            .WillOnce(Return(rdma_info{ .port_count = 1 }));
+            .WillOnce(
+                Return(rdma_info{ .ports = { { .index       = 0,
+                                               .rdma_device = "rdma_" + nic.port_name,
+                                               .port_number = 1,
+                                               .netdev      = nic.port_name } } }));
 
         EXPECT_CALL(backend, read_nic_rdma_port_statistics(0))
             .Times(1)
@@ -217,9 +221,7 @@ protected:
                                        .vendor_name  = "AMD",
                                        .address      = unique_pci_address() });
 
-        EXPECT_CALL(backend, get_nic_rdma_info())
-            .Times(1)
-            .WillOnce(Return(rdma_info{ .port_count = 0 }));
+        EXPECT_CALL(backend, get_nic_rdma_info()).Times(1).WillOnce(Return(rdma_info{}));
     }
 
     // A NIC that is never discovered: StrictMock fails the test on any RDMA read.
