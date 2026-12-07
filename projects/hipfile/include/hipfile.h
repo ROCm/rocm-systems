@@ -263,7 +263,7 @@ typedef struct HIPFILE_NODISCARD hipFileError {
  * @return true/false
  */
 #ifndef IS_HIP_DRV_ERR
-#define IS_HIP_DRV_ERR(hip_err) (hip_err.err == hipFileHipDriverError)
+#define IS_HIP_DRV_ERR(hip_err) ((hip_err).err == hipFileHipDriverError)
 #endif
 
 /*!
@@ -279,7 +279,7 @@ typedef struct HIPFILE_NODISCARD hipFileError {
  * @return The hipError_t component of err
  */
 #ifndef HIP_DRV_ERR
-#define HIP_DRV_ERR(hip_err) (hip_err.hip_drv_err)
+#define HIP_DRV_ERR(hip_err) ((hip_err).hip_drv_err)
 #endif
 
 // ***********************************************************************
