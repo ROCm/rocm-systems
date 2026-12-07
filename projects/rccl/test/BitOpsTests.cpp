@@ -17,6 +17,48 @@
 namespace RcclUnitTesting
 {
 
+TEST(BitOpsHostHelpers, MinAndAlignment) {
+    static_assert(minval(7, -2, 4, 0) == -2, "minimum remains constexpr");
+    static_assert(alignDown(uint64_t{65}, uint64_t{16}) == 64, "alignment remains constexpr");
+    EXPECT_EQ(minval(7), 7);
+    EXPECT_EQ(minval(UINT64_MAX, uint64_t{1}, uint64_t{0}), 0);
+    EXPECT_EQ(alignDown(UINT64_MAX, uint64_t{16}), UINT64_MAX - 15);
+}
+
+TEST(BitOpsHostHelpers, ReciprocalDivision) {
+    const uint64_t divisors[] = {1, 2, 3, 7, 16, UINT32_MAX, uint64_t{1} << 32, UINT64_MAX};
+    for (uint64_t divisor : divisors) {
+        const uint64_t reciprocal = idivRcp64(divisor);
+        const uint64_t numerators[] = {0, 1, divisor - 1, divisor, UINT64_MAX - 1, UINT64_MAX};
+        for (uint64_t numerator : numerators) {
+            uint64_t quotient = 0;
+            uint64_t remainder = 0;
+            idivmodFast64(&quotient, &remainder, numerator, divisor, reciprocal);
+            EXPECT_EQ(quotient, numerator / divisor);
+            EXPECT_EQ(remainder, numerator % divisor);
+            EXPECT_EQ(idivFast64(numerator, divisor, reciprocal), static_cast<uint32_t>(numerator / divisor));
+            EXPECT_EQ(imodFast64(numerator, divisor, reciprocal), numerator % divisor);
+            if (divisor <= UINT32_MAX && numerator <= UINT32_MAX) {
+                EXPECT_EQ(idivFast32(numerator, divisor, idivRcp32(divisor)), numerator / divisor);
+            }
+        }
+    }
+}
+
+TEST(BitOpsHostHelpers, ReciprocalProducts) {
+    const uint32_t factors[] = {1, 2, 3, 7, 16, 65535};
+    for (uint32_t first : factors) {
+        for (uint32_t second : factors) {
+            EXPECT_EQ(imulRcp32(first, idivRcp32(first), second, idivRcp32(second)), idivRcp32(first * second));
+            EXPECT_EQ(imulRcp64(first, idivRcp64(first), second, idivRcp64(second)),
+                      idivRcp64(uint64_t{first} * second));
+        }
+    }
+    EXPECT_EQ(mul64hi(UINT64_MAX, UINT64_MAX), UINT64_MAX - 1);
+    EXPECT_EQ(mul64hi(uint64_t{1} << 63, 2), 1);
+    EXPECT_EQ(mul64hi(0, UINT64_MAX), 0);
+}
+
 TEST(DIVUP, DIVUPSuccess) {
     EXPECT_EQ(DIVUP(0, 8), 0);
     EXPECT_EQ(DIVUP(1, 8), 1);

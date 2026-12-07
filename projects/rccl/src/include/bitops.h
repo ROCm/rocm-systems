@@ -22,16 +22,12 @@
 #endif
 
 template <typename Int>
-constexpr static __host__ __device__ Int minval(Int a) {
+constexpr static __host__ Int minval(Int a) {
   return a;
 }
 template <typename Int, typename... More>
-constexpr static __host__ __device__ Int minval(Int a, Int b, More... more) {
-#if __CUDA_ARCH__
-  return minval(min(a, b), more...);
-#else
+constexpr static __host__ Int minval(Int a, Int b, More... more) {
   return minval(a < b ? a : b, more...);
-#endif
 }
 
 template <typename Int>
@@ -85,7 +81,7 @@ static __host__ __device__ T* alignUp(T* x, size_t a) {
 
 // assumes second argument is a power of 2
 template <typename X, typename Y, typename Z = decltype(X() + Y())>
-static __host__ __device__ constexpr Z alignDown(X x, Y a) {
+static __host__ constexpr Z alignDown(X x, Y a) {
   return x & ((Z)0 - Z(a));
 }
 
@@ -96,7 +92,7 @@ static __host__ __device__ T* alignDown(T* x, size_t a) {
 }
 
 template <typename Int>
-constexpr __host__ __device__ bool isPow2(Int x) {
+constexpr __host__ bool isPow2(Int x) {
   return (x & (x - 1)) == 0;
 }
 
@@ -139,7 +135,7 @@ static __host__ __device__ T decWrap4G(T ptr, uint32_t delta4G, uint32_t lo4G, u
 constexpr __host__ __device__ uint32_t idivRcp32(uint32_t x) {
   return uint32_t(uint64_t(0x100000000) / x);
 }
-constexpr __host__ __device__ uint64_t idivRcp64(uint64_t x) {
+constexpr __host__ uint64_t idivRcp64(uint64_t x) {
   return uint64_t(-1) / x + isPow2(x);
 }
 
@@ -150,10 +146,8 @@ static __host__ __device__ uint32_t mul32hi(uint32_t a, uint32_t b) {
   return uint64_t(a) * b >> 32;
 #endif
 }
-static __host__ __device__ uint64_t mul64hi(uint64_t a, uint64_t b) {
-#if __CUDA_ARCH__
-  return __umul64hi(a, b);
-#elif defined(NCCL_OS_WINDOWS)
+static __host__ uint64_t mul64hi(uint64_t a, uint64_t b) {
+#if defined(NCCL_OS_WINDOWS)
   return __umulh(a, b);
 #else
   return (uint64_t)(((unsigned __int128)a) * b >> 64);
@@ -162,7 +156,7 @@ static __host__ __device__ uint64_t mul64hi(uint64_t a, uint64_t b) {
 
 // Produce the reciprocal of x*y given their respective reciprocals. This incurs
 // no integer division on device.
-static __host__ __device__ uint32_t imulRcp32(uint32_t x, uint32_t xrcp, uint32_t y, uint32_t yrcp) {
+static __host__ uint32_t imulRcp32(uint32_t x, uint32_t xrcp, uint32_t y, uint32_t yrcp) {
   if (xrcp == 0) return yrcp;
   if (yrcp == 0) return xrcp;
   uint32_t rcp = mul32hi(xrcp, yrcp);
@@ -170,7 +164,7 @@ static __host__ __device__ uint32_t imulRcp32(uint32_t x, uint32_t xrcp, uint32_
   if (x * y <= rem) rcp += 1;
   return rcp;
 }
-static __host__ __device__ uint64_t imulRcp64(uint64_t x, uint64_t xrcp, uint64_t y, uint64_t yrcp) {
+static __host__ uint64_t imulRcp64(uint64_t x, uint64_t xrcp, uint64_t y, uint64_t yrcp) {
   if (xrcp == 0) return yrcp;
   if (yrcp == 0) return xrcp;
   uint64_t rcp = mul64hi(xrcp, yrcp);
@@ -194,7 +188,7 @@ static __host__ __device__ void idivmodFast32(uint32_t* quo, uint32_t* rem, uint
   *quo = q;
   *rem = r;
 }
-static __host__ __device__ void idivmodFast64(uint64_t* quo, uint64_t* rem, uint64_t x, uint64_t y, uint64_t yrcp) {
+static __host__ void idivmodFast64(uint64_t* quo, uint64_t* rem, uint64_t x, uint64_t y, uint64_t yrcp) {
   uint64_t q = x, r = 0;
   if (yrcp != 0) {
     q = mul64hi(x, yrcp);
@@ -208,12 +202,12 @@ static __host__ __device__ void idivmodFast64(uint64_t* quo, uint64_t* rem, uint
   *rem = r;
 }
 
-static __host__ __device__ uint32_t idivFast32(uint32_t x, uint32_t y, uint32_t yrcp) {
+static __host__ uint32_t idivFast32(uint32_t x, uint32_t y, uint32_t yrcp) {
   uint32_t q, r;
   idivmodFast32(&q, &r, x, y, yrcp);
   return q;
 }
-static __host__ __device__ uint32_t idivFast64(uint64_t x, uint64_t y, uint64_t yrcp) {
+static __host__ uint32_t idivFast64(uint64_t x, uint64_t y, uint64_t yrcp) {
   uint64_t q, r;
   idivmodFast64(&q, &r, x, y, yrcp);
   return (uint32_t)q;
@@ -224,7 +218,7 @@ static __host__ __device__ uint32_t imodFast32(uint32_t x, uint32_t y, uint32_t 
   idivmodFast32(&q, &r, x, y, yrcp);
   return r;
 }
-static __host__ __device__ uint64_t imodFast64(uint64_t x, uint64_t y, uint64_t yrcp) {
+static __host__ uint64_t imodFast64(uint64_t x, uint64_t y, uint64_t yrcp) {
   uint64_t q, r;
   idivmodFast64(&q, &r, x, y, yrcp);
   return r;
@@ -303,21 +297,19 @@ static __host__ __device__ int log2Down(Int x) {
     static_assert(sizeof(Int) <= sizeof(long long), "Unsupported integer size.");
   }
 #else
-  if (x == 0) {
-    return -1;
-  }
   if constexpr (sizeof(Int) <= sizeof(unsigned int)) {
     w = 8 * sizeof(unsigned int);
-    n = COMPILER_CLZ((unsigned int)x);
+    n = COMPILER_CLZ((unsigned int)x | 1u);
   } else if constexpr (sizeof(Int) <= sizeof(unsigned long)) {
     w = 8 * sizeof(unsigned long);
-    n = COMPILER_CLZL((unsigned long)x);
+    n = COMPILER_CLZL((unsigned long)x | 1ul);
   } else if constexpr (sizeof(Int) <= sizeof(unsigned long long)) {
     w = 8 * sizeof(unsigned long long);
-    n = COMPILER_CLZLL((unsigned long long)x);
+    n = COMPILER_CLZLL((unsigned long long)x | 1ull);
   } else {
     static_assert(sizeof(Int) <= sizeof(unsigned long long), "Unsupported integer size.");
   }
+  n += (x == 0);
 #endif
   return (w - 1) - n;
 }
@@ -466,13 +458,8 @@ static __host__ __device__ Int reverseBits(Int x, int nBits) {
 // has nearly the full range of uint32_t except it only keeps the top 3 bits
 // beneath the leading 1 bit and thus has a max value of 0xf0000000.
 
-static __host__ __device__ uint32_t u32fpEncode(uint32_t x, int bitsPerPow2) {
-  int log2x;
-#if __CUDA_ARCH__
-  log2x = 31 - __clz(x | 1);
-#else
-  log2x = 31 - COMPILER_CLZ(x | 1);
-#endif
+static __host__ uint32_t u32fpEncode(uint32_t x, int bitsPerPow2) {
+  int log2x = 31 - COMPILER_CLZ(x | 1);
   uint32_t mantissa = x >> (log2x >= bitsPerPow2 ? log2x - bitsPerPow2 : 0) & ((1u << bitsPerPow2) - 1);
   uint32_t exponent = log2x >= bitsPerPow2 ? log2x - (bitsPerPow2 - 1) : 0;
   return exponent << bitsPerPow2 | mantissa;
@@ -489,7 +476,7 @@ constexpr uint32_t u32fp8MaxValue() {
   return 0xf0000000;
 }
 
-static __host__ __device__ uint8_t u32fp8Encode(uint32_t x) {
+static __host__ uint8_t u32fp8Encode(uint32_t x) {
   return u32fpEncode(x, 3);
 }
 static __host__ __device__ uint32_t u32fp8Decode(uint8_t x) {
@@ -498,7 +485,7 @@ static __host__ __device__ uint32_t u32fp8Decode(uint8_t x) {
 
 // The hash isn't just a function of the bytes but also where the bytes are split
 // into different calls to eatHash().
-static __host__ __device__ void eatHash(uint64_t acc[2], const void* bytes, size_t size) {
+static __host__ void eatHash(uint64_t acc[2], const void* bytes, size_t size) {
   char const* ptr = (char const*)bytes;
   acc[0] ^= size;
   while (size != 0) {
@@ -521,11 +508,11 @@ static __host__ __device__ void eatHash(uint64_t acc[2], const void* bytes, size
 }
 
 template <typename T>
-static __host__ __device__ void eatHash(uint64_t acc[2], const T* bytes) {
+static __host__ void eatHash(uint64_t acc[2], const T* bytes) {
   eatHash(acc, (const void*)bytes, sizeof(T));
 }
 
-static __host__ __device__ uint64_t digestHash(uint64_t const acc[2]) {
+static __host__ uint64_t digestHash(uint64_t const acc[2]) {
   uint64_t h = acc[0];
   h ^= h >> 31;
   h *= 0xbac3bd562846de6b;
@@ -535,13 +522,13 @@ static __host__ __device__ uint64_t digestHash(uint64_t const acc[2]) {
   return h;
 }
 
-static __host__ __device__ uint64_t getHash(const void* bytes, size_t size) {
+static __host__ uint64_t getHash(const void* bytes, size_t size) {
   uint64_t acc[2] = {1, 1};
   eatHash(acc, bytes, size);
   return digestHash(acc);
 }
 template <typename T>
-static __host__ __device__ uint64_t getHash(const T* bytes) {
+static __host__ uint64_t getHash(const T* bytes) {
   return getHash((const void*)bytes, sizeof(T));
 }
 
