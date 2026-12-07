@@ -14586,6 +14586,18 @@ class CodeGenerator:
                         'ds_swizzle',
                         'ds_write_addtid',
                     )
+                    # RDNA4 VGLOBAL lists the full address and data tuples
+                    # for ordinary loads and stores, including D16. Block and
+                    # transpose transfers use different register footprints.
+                    if (
+                        self.isa_spec.arch_name == 'rdna4'
+                        and enc.enc_name == 'ENC_VGLOBAL'
+                        and _mem_sem
+                        and _mem_sem.semantic_class in ('flat_load', 'flat_store')
+                        and not _mem_sem.transpose_kind
+                        and _mem_sem.num_elems <= 4
+                    ):
+                        direct_memory = True
                     if (
                         self.isa_spec.arch_name in ('cdna2', 'rdna1', 'rdna2', 'rdna4')
                         and inst_sem
@@ -15834,6 +15846,20 @@ class CodeGenerator:
                             self._shared_execute_candidates[
                                 (inst.mnemonic, enc.enc_name)
                             ] = (inst, sem, body, enc.enc_name, body_true16_vop3)
+                        _pre_execute_guard = ''
+                        if (
+                            _rj_arith_arithmetic
+                            and self.isa_spec.arch_name == 'rdna3_5'
+                            and inst.name in ('V_RCP_IFLAG_F32', 'V_SQRT_F32')
+                        ):
+                            # Reject before SDWA/DPP stages observable operand reads.
+                            _pre_execute_guard = (
+                                '  if (wf.exec() && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==\n'
+                                '      RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+                                '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                                '    return;\n'
+                                '  }\n'
+                            )
                         _local_execute_body = _local_body
                         _ordinary_local_execute_body = _local_body
                         if _has_dpp_encoding and not body_unimplemented:
@@ -15875,6 +15901,7 @@ class CodeGenerator:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
                                     f'(amdgpu::Wavefront &wf) {{\n'
+                                    f'{_pre_execute_guard}'
                                     f'  if ({_modifier_marker_condition}) {{\n'
                                     '    execute_modifier_impl(wf);\n'
                                     '    return;\n'
@@ -15897,6 +15924,7 @@ class CodeGenerator:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
                                     f'(amdgpu::Wavefront &wf) {{\n'
+                                    f'{_pre_execute_guard}'
                                     f'{_result_commit_setup}'
                                     f'{_shared_execute_call}'
                                     '}'
@@ -15944,6 +15972,7 @@ class CodeGenerator:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
                                     f'(amdgpu::Wavefront &wf) {{\n'
+                                    f'{_pre_execute_guard}'
                                     f'  if ({_modifier_marker_condition}) {{\n'
                                     '    execute_modifier_impl(wf);\n'
                                     '    return;\n'
@@ -15966,6 +15995,7 @@ class CodeGenerator:
                                 exec_impl = cgen.Line(
                                     f'void {inst.fmt_name}::execute_impl'
                                     f'(amdgpu::Wavefront &wf) {{\n'
+                                    f'{_pre_execute_guard}'
                                     f'{_result_commit_setup}'
                                     f'{_local_execute_body}\n'
                                     '}'

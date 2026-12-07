@@ -32,6 +32,7 @@ def _make_buffer():
     buf.num_topk = TOPK
     buf.allow_multiple_reduction = False
     buf._h = 0
+    buf._device = torch.cuda.current_device()
     buf._configured = (EXPERTS, TOPK)
     return buf
 
@@ -139,6 +140,25 @@ def test_combine_checks_topk_weights_against_the_handle(monkeypatch, expanded):
     _, out_w, _ = buf.combine(x, handle, topk_weights=torch.ones(shape, device="cuda"))
     assert len(calls["ep_combine"]) == 1
     assert out_w.shape == (TOKENS, TOPK)
+
+
+@pytest.mark.parametrize("call", ["dispatch", "combine", "barrier"])
+def test_data_path_refuses_another_current_device(monkeypatch, call):
+    # Built on one GPU and called after torch.cuda.set_device(another): the window and devComm are
+    # the first GPU's, so nothing may launch, even with every tensor on the current device.
+    _install_stubs(monkeypatch)
+    buf = _make_buffer()
+    _, _, _, handle, _ = buf.dispatch(_x(), topk_idx=_topk())
+    x = torch.zeros((RECV, HIDDEN), dtype=torch.bfloat16, device="cuda")
+    calls = _install_stubs(monkeypatch)
+    monkeypatch.setattr(rccl_ep.torch.cuda, "current_device", lambda: buf._device + 1)
+    run = {"dispatch": lambda: buf.dispatch(_x(), topk_idx=_topk()),
+           "combine": lambda: buf.combine(x, handle),
+           "barrier": buf.barrier}[call]
+    with pytest.raises(RuntimeError, match=f"built on cuda:{buf._device}, but the current device is "
+                                           f"cuda:{buf._device + 1}"):
+        run()
+    assert not calls
 
 
 def test_combine_bias_must_be_on_the_current_device(monkeypatch):

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+// RDNA3.5 LDEXP callers use the unsuffixed RDNA3 API under gfx1100 equivalence.
+
 // IWYU pragma: private, include "rj_arith/rj_arith.h"
 
 #ifndef RJ_ARITH_FP_H_
@@ -41,13 +43,14 @@ int rj_arith_v_pk_max_num_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *excp_flag_user);
 
-// gfx908/gfx90a/gfx1010 MAD: round A*B to FP32, then add C and round again.
+// gfx908/gfx90a MAD: round A*B to FP32, then add C and round again.
 // Inputs and both intermediate/output results flush subnormals regardless of
 // the denormal flags. ABS/NEG, guest rounding and CLAMP are supported. OMOD is
 // disabled under IEEE mode or when guest output denormals are preserved.
 // LEGACY makes a product +0 if either flushed multiplier is zero. All operands
 // occupy one VGPR. Inactive lanes and aliased sources are preserved correctly.
 // Compatibility inherits rocjitsu's two-step model; FP status is unsupported.
+// RDNA1 callers must use the _gfx1010 entries below.
 int rj_arith_v_mad_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *excp_flag_user);
@@ -62,6 +65,33 @@ int rj_arith_v_mad_legacy_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
+
+// gfx1010 (RDNA1) FP32 MAD/MAC/MADAK/MADMK: round A*B to FP32, then add C and
+// round again. Inputs, intermediate product, and output unconditionally flush
+// denormals with unbounded-exponent tininess (before subnormal packing). Under
+// IEEE=0, signaling NaNs pass through unquieted and OMOD is active regardless
+// of guest denormal mode; under IEEE=1, signaling NaNs quiet and OMOD is
+// ignored. LEGACY forces a +0 product when either flushed multiplier is zero
+// (including 0*Inf and 0*NaN). Supports ABS/NEG, guest rounding, OMOD, CLAMP,
+// and DX10_CLAMP_OFF. Compatibility resolves to mode 2 (bit-exact without FP
+// status); mode 3 returns RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS. Loose retains
+// the fast approximate path.
+int rj_arith_v_mad_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_mad_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_mad_legacy_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_mad_legacy_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c, uint32_t *excp_flag_user);
 
 // gfx1250 mixed BF16/FP32 FMA: one VGPR per operand, Wave32. MIX_BF16_A/B/C
 // select BF16 in the half selected by ALU_HIGH_A/B/C; other sources are FP32.
@@ -3097,10 +3127,9 @@ int rj_arith_v_frexp_mant_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                          [[maybe_unused]] uint32_t *trapsts);
 
 // LDEXP retains unconditional NaN quieting, guest rounding and older OMOD/DX10 policy.
-// gfx942 also serves gfx950; FP32 forms serve gfx908/gfx90a/gfx1010/gfx1030/gfx1150.
-// Compatibility/bit_exact_best_effort are supported; bit_exact_strict and
-// bit_exact_strict_with_fp_status remain unqualified. One VGPR holds the signed integer exponent,
-// with no source modifiers on it.
+// gfx942 also serves gfx950; FP32 forms serve gfx908/gfx90a/gfx1010/gfx1030.
+// Compatibility/allow-Loose are supported; explicit exact modes remain unqualified.
+// One VGPR holds the signed integer exponent, with no source modifiers on it.
 int rj_arith_v_ldexp_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts);

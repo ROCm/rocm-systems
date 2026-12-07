@@ -847,17 +847,33 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
   // v0[29:20]=Z. TIDIG_COMP_CNT controls which components the SPI supplies;
   // unused packed components are zero.
   uint32_t vbase = wf->vgpr_alloc().base;
-  for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-    const WorkitemCoord id = workitem_local_coord(pkt, wf_index_in_wg, lane, wf->wf_size());
-    if (packed_tid_) {
-      cu->write_vgpr(vbase, lane, pack_workitem_id(id, pkt.enable_vgpr_workitem_id));
-    } else {
-      cu->write_vgpr(vbase, lane, id.x);
-      if (pkt.enable_vgpr_workitem_id >= 1) {
-        cu->write_vgpr(vbase + 1, lane, id.y);
+  if (packed_tid_ && wf->num_vgprs() != 0 && !wf->shared_vgprs().contains(vbase)) {
+    // Only X varies within a row. Resolve the physical register once and
+    // initialize every lane, including the inactive lanes of a partial wave.
+    auto *v0 = reinterpret_cast<uint32_t *>(cu->raw_vgpr_data(vbase));
+    const uint32_t lanes = wf->wf_size();
+    const uint32_t components = pkt.enable_vgpr_workitem_id;
+    for (uint32_t lane = 0; lane < lanes;) {
+      const WorkitemCoord first = workitem_local_coord(pkt, wf_index_in_wg, lane, lanes);
+      const uint32_t count = std::min(lanes - lane, nonzero_dim(pkt.workgroup_size_x) - first.x);
+      for (uint32_t i = 0; i < count; ++i) {
+        v0[lane + i] = pack_workitem_id({first.x + i, first.y, first.z}, components);
       }
-      if (pkt.enable_vgpr_workitem_id >= 2) {
-        cu->write_vgpr(vbase + 2, lane, id.z);
+      lane += count;
+    }
+  } else {
+    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+      const WorkitemCoord id = workitem_local_coord(pkt, wf_index_in_wg, lane, wf->wf_size());
+      if (packed_tid_) {
+        cu->write_vgpr(vbase, lane, pack_workitem_id(id, pkt.enable_vgpr_workitem_id));
+      } else {
+        cu->write_vgpr(vbase, lane, id.x);
+        if (pkt.enable_vgpr_workitem_id >= 1) {
+          cu->write_vgpr(vbase + 1, lane, id.y);
+        }
+        if (pkt.enable_vgpr_workitem_id >= 2) {
+          cu->write_vgpr(vbase + 2, lane, id.z);
+        }
       }
     }
   }
@@ -2756,6 +2772,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       return {.dispatched = 0, .outcome = VmAccessOutcome::Revoked};
     }
     entry.execution_translation_epoch = replacement->info().translation_epoch;
+    entry.cu_execution_access.clear();
     entry.execution_access =
         util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(std::move(*replacement));
   }
@@ -2793,6 +2810,18 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     }
     ComputeUnitCore *cu = placement.cu;
     uint32_t lds_base = placement.lds_base;
+    // Memory instructions take and release a snapshot on the executing CU.
+    // Share a reference count within that CU so parallel workers need not
+    // modify the same host cache line for every instruction.
+    const auto *access = &entry.execution_access;
+    if (entry.execution_access && dispatch_threads_ > 1 && entry.total_wgs > 1) {
+      auto &owner = entry.cu_execution_access[cu];
+      if (!owner) {
+        owner = util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(
+            entry.execution_access->value.share_for_worker());
+      }
+      access = &owner;
+    }
     // Reserve AND fully initialize all waves BEFORE committing WG-completion
     // bookkeeping. begin_workgroup() installs the WG refcount and
     // register_cluster_workgroup() installs the LDS pin; both are released only via
@@ -2867,7 +2896,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       wf->set_code_load_bias(entry.code_load_bias);
       wf->set_wave_in_group(w);
       wf->set_address_space(entry.address_space);
-      wf->set_vm_access(entry.execution_access);
+      wf->set_vm_access(*access);
       wf->set_execution_effect_guard(entry.execution_effect_possible);
       wf->set_process_id(entry.process_id, entry.process_identity_kind);
       // Live queues share the host clock used for GPU timestamp calibration.
@@ -2914,6 +2943,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     }
 
     ++entry.dispatched_wgs;
+    if (entry.dispatched_wgs == entry.total_wgs) {
+      entry.cu_execution_access.clear();
+    }
     ++dispatched;
     dispatched_workgroups_.fetch_add(1, std::memory_order_relaxed);
     return VmAccessOutcome::Complete;

@@ -10,6 +10,7 @@
 #include "common/simd.h"
 #include "dot/gfx11_dot2.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/flags.h"
 
 #include <stdint.h>
@@ -98,7 +99,7 @@ int wmma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4) &&
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4) &&
         !rocjitsu::arith::is_exact(flags)) {
       rocjitsu::arith::wmma_x86_64_v4_bf16<Lanes, true, Packed>(uint32_t(instruction_flags), d, a,
                                                                 b, c);
@@ -108,7 +109,7 @@ int wmma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     if (rocjitsu::arith::is_exact(flags)) {
       rocjitsu::arith::wmma_exact_x86_64_v4<Bf16, Lanes, true, Packed>(
           uint32_t(instruction_flags), flags & RJ_ARITH_FP16_OVFL, d, a, b, c);
@@ -120,7 +121,7 @@ int wmma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if (rocjitsu::arith::is_exact(flags)) {
       rocjitsu::arith::wmma_exact_x86_64_v3<Bf16, Lanes, true, Packed>(
           uint32_t(instruction_flags), flags & RJ_ARITH_FP16_OVFL, d, a, b, c);
@@ -193,21 +194,21 @@ int integer_wmma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
     return error;
   }
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
     rocjitsu::arith::integer_wmma_replicated_avx512vnni<Bits, Lanes>(uint32_t(instruction_flags), d,
                                                                      a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::integer_wmma_replicated_x86_64_v4<Bits, Lanes>(uint32_t(instruction_flags), d,
                                                                     a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::integer_wmma_replicated_x86_64_v3<Bits, Lanes>(uint32_t(instruction_flags), d,
                                                                     a, b, c);
     return RJ_ARITH_SUCCESS;

@@ -84,6 +84,11 @@
           "test_filter": "RcclEpDispatchCombineTest.DispatchCombineRoundTrip"
         },
         {
+          "name": "RcclEp_RoundTripEndingMidRound",
+          "description": "Round trip at 1000 tokens, whose last 64-token plan round is partial",
+          "test_filter": "RcclEpDispatchCombineTest.RoundTripEndingMidRound"
+        },
+        {
           "name": "RcclEp_ReconfigureBetweenShapes",
           "description": "Round trips across an ep_configure to another shape and back",
           "test_filter": "RcclEpDispatchCombineTest.ReconfigureBetweenShapes"
@@ -1638,6 +1643,30 @@
         }
       ]
     },
+    "symmetric_work_boundaries": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_SYM_CTAS": "4"
+      },
+      "tests": [
+        {
+          "name": "SymmetricKernelCorruptionTest.GroupedAllGather_ChannelBoundaries",
+          "description": "Check grouped AllGather data across exact and partial channel boundaries.",
+          "test_filter": "SymmetricKernelCorruptionTest.GroupedAllGather_ChannelBoundaries"
+        },
+        {
+          "name": "SymmetricKernelCorruptionTest.GroupedReduceScatter_ChannelBoundaries",
+          "description": "Check grouped ReduceScatter data across exact and partial channel boundaries.",
+          "test_filter": "SymmetricKernelCorruptionTest.GroupedReduceScatter_ChannelBoundaries"
+        }
+      ]
+    },
     "unit_tests_standard": {
       "is_gtest": true,
       "binary": "rccl-UnitTests",
@@ -2282,6 +2311,16 @@
           "name": "CollTraceUtils.getSizeMb",
           "description": "CollTrace utils get size MB",
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost",
+          "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuUniformHosts",
+          "description": "Duplicate GPU on one host is refused with uniform hosts",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"
         }
       ]
     },
@@ -4663,6 +4702,12 @@
       "name": "Unit Tests - Fixtures (Debug)",
       "description": "Non-MPI unit tests accessing internal symbols (Debug only)",
       "config": "unit_tests_fixtures_debug",
+      "enabled": true
+    },
+    {
+      "name": "Symmetric Work Boundaries",
+      "description": "Grouped symmetric collectives on one gfx950 node with eight ranks, one MPI launch per case.",
+      "config": "symmetric_work_boundaries",
       "enabled": true
     },
     {

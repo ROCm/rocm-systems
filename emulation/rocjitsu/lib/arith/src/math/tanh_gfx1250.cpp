@@ -11,6 +11,7 @@
 #include "math/x86_64/tanh_loose.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -45,13 +46,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (!compatibility && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (!compatibility && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     tanh_loose_x86_64_v4<Half>(exec_mask, uint32_t(mode), d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (!compatibility && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (!compatibility && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     tanh_loose_x86_64_v3<Half>(exec_mask, uint32_t(mode), d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }

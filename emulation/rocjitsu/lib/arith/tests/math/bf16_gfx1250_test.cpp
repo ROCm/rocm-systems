@@ -7,6 +7,7 @@
 #include "common/floating_point.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -167,7 +168,7 @@ TEST(Gfx1250Bf16Math, VectorModelParity) {
   };
   for (Call call : operations) {
     for (uint64_t cpu : supported_cpu_levels()) {
-      if (cpu == RJ_ARITH_CPU_BASELINE) {
+      if (cpu == RJ_CPU_BASELINE) {
         continue;
       }
       for (int first = 0; first < 65536; first += 32) {

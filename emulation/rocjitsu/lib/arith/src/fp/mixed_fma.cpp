@@ -11,6 +11,7 @@
 #include "fp/mixed_fma_scalar.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -57,7 +58,7 @@ int mixed_fma(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, ui
   }
   bool exact = rocjitsu::arith::is_exact(flags);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     if (exact || (flags & RJ_ARITH_FP_ROUND_MASK)) {
       rocjitsu::arith::mixed_fma_exact_x86_64_v4(
           Dst, Rdna3, flags, exec_mask, uint32_t(instruction_flags), d[0], a[0], b[0], c[0]);
@@ -69,7 +70,7 @@ int mixed_fma(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, ui
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (exact && rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3) &&
+  if (exact && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3) &&
       (Dst != rocjitsu::arith::MixedFma::Float || !(flags & RJ_ARITH_FP_ROUND_MASK))) {
     if constexpr (Dst == rocjitsu::arith::MixedFma::Float) {
       rocjitsu::arith::mixed_fma_float_exact_x86_64_v3(
@@ -83,7 +84,7 @@ int mixed_fma(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, ui
     }
     return RJ_ARITH_SUCCESS;
   }
-  if (!exact && rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (!exact && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if constexpr (Dst == rocjitsu::arith::MixedFma::Float) {
       if (flags & (RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                    RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK)) {
